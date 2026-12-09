@@ -17,6 +17,9 @@ jobs:
         with:
           path: tools/as2c/tests/build
           key: as2c-tests-${{ runner.os }}-${{ hashFiles('as3/**', 'flash/**', 'platform/**', 'tools/as2c/**') }}
+      - name: Pillow and NumPy
+        # the test pictures and fonts are converted as a game's (tools/port.py convert_png, convert_font, depth_file)
+        run: python -m pip install pillow numpy
       - name: run_tests.py
         run: python tools/as2c/tests/run_tests.py
 
@@ -26,10 +29,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Python
-        # devkitpro/devkitarm is Debian: Python comes from apt (dkp-pacman holds only devkitPro's packages)
+        # devkitpro/devkitarm is Debian: Python comes from apt (dkp-pacman holds only devkitPro's packages).
+        # Pillow and NumPy convert the test pictures and fonts; gcc builds the sound encoder for this PC (port.py dspenc_tool)
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3
+          apt-get install -y --no-install-recommends python3 python3-pil python3-numpy gcc libc6-dev
           python3 --version
       - name: devkitARM compile check
         run: python3 tools/as2c/tests/run_tests.py --3ds-compile
