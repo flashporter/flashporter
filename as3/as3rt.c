@@ -1,5 +1,6 @@
 /* AS3 runtime for code translated by tools/as2c (see as3rt.h). */
 #include "as3rt.h"
+#include "as3rt_internal.h"
 #ifdef AS3_ALLOC_STATS
 #undef List_new
 #undef List_of
@@ -40,31 +41,71 @@ void *As3_traceFile;
 
 void as3_trace(const char *text)
 {
-	fprintf(As3_traceFile ? (FILE *)As3_traceFile : stdout, "%s\n", text ? text : "null");
+	FILE *out = As3_traceFile ? (FILE *)As3_traceFile : stdout;
+	fprintf(out, "%s\n", text ? text : "null");
+	fflush(out); /* a trace right before a crash must be seen (its buffer is lost on abort) */
 }
 
 /* ---- diagnostics ------------------------------------------------------------------------ */
 
+/* a problem that AS3 would ignore silently: each text printed once (a problem in update() would
+   otherwise print 60 lines a second) and counted, so the end of the run can sum it up by count, as
+   Flash3DS's compatibility report does */
+typedef struct WarnRow {
+	const char *what, *detail;
+	uint32_t count;
+} WarnRow;
+static WarnRow warnRows[256];
+static int warnCount;
+
 void as3_warn(const char *what, const char *detail)
 {
-	/* each text once: a problem in update() would otherwise print 60 lines a second */
-	static const char *seen[256];
-	static int count;
-	for (int i = 0; i < count; i++)
-		if (seen[i] == detail || strcmp(seen[i], detail) == 0) {
+	for (int i = 0; i < warnCount; i++)
+		if (strcmp(warnRows[i].detail, detail) == 0) {
+			warnRows[i].count++;
 			return;
 		}
-	if (count < 256) {
-		seen[count++] = as3_strdup(detail);
+	if (warnCount < 256) {
+		warnRows[warnCount].what = as3_strdup(what);
+		warnRows[warnCount].detail = as3_strdup(detail);
+		warnRows[warnCount].count = 1;
+		warnCount++;
 	}
 	fprintf(stderr, "as3: %s: %s\n", what, detail);
+}
+
+void as3_warn_report(FILE *out)
+{
+	if (out == NULL || warnCount == 0) {
+		return;
+	}
+	/* most seen first (insertion sort: 256 rows at most) */
+	int order[256];
+	for (int i = 0; i < warnCount; i++) {
+		int j = i;
+		order[j] = i;
+		for (; j > 0; j--) {
+			const WarnRow *a = &warnRows[order[j]], *b = &warnRows[order[j - 1]];
+			if (a->count < b->count || (a->count == b->count && strcmp(a->detail, b->detail) >= 0)) {
+				break;
+			}
+			int swap = order[j];
+			order[j] = order[j - 1];
+			order[j - 1] = swap;
+		}
+	}
+	fprintf(out, "as3 warnings by count (%d texts):\n", warnCount);
+	for (int i = 0; i < warnCount; i++) {
+		const WarnRow *row = &warnRows[order[i]];
+		fprintf(out, "%6lu  %s: %s\n", (unsigned long)row->count, row->what, row->detail);
+	}
+	fflush(out);
 }
 
 /* a class by its name: the program's (game/gen/classes.c As3_classTable, the translated library too) */
 
 const As3Class *as3_class_named(const char *name)
 {
-	extern const As3Class *const As3_classTable[];
 	if (name == NULL) {
 		return NULL;
 	}
@@ -109,6 +150,28 @@ const As3Class *as3_class_named(const char *name)
 		return as3_class_named(simple);
 	}
 	return NULL;
+}
+
+/* ApplicationDomain.getQualifiedDefinitionNames (lib/flash/system/ApplicationDomain.as): every class
+   and interface of the program, by its name. Flash keeps the player's built-ins in another domain;
+   there is one domain here, so the game's and the translated library's definitions are all of it. */
+As3List *NativeClasses_names(void)
+{
+	As3List *out = List_new();
+	for (int i = 0; As3_classTable[i] != NULL; i++) {
+		List_push(out, any_str(As3_classTable[i]->name));
+	}
+	for (int i = 0; As3_interfaceTable != NULL && As3_interfaceTable[i].klass != NULL; i++) {
+		List_push(out, any_str(As3_interfaceTable[i].klass->name));
+	}
+	return out;
+}
+/* the platform's on-screen keyboard (lib_native/NativeKeyboard.as): NULL on a machine without one */
+const char *(*NativeKeyboard_openHook)(const char *initial, int32_t maxChars, const char *restrictChars);
+
+const char *NativeKeyboard_open(const char *initial, int32_t maxChars, const char *restrictChars)
+{
+	return NativeKeyboard_openHook != NULL ? NativeKeyboard_openHook(initial, maxChars, restrictChars) : NULL;
 }
 As3Try *as3_tryTop;
 int32_t as3_argc = -1;
@@ -253,10 +316,9 @@ int32_t as3_getTimer(void)
    Snailiad's mini map names 240 animations of each of its 572 cells "0".."239" (137k strings, 3DS out of
    memory, 2026-11-22); a tile map's CSV is a million such pieces (split). A string that is one of them
    also gives its number back without being read (as3_str_num: Number(piece) of a CSV, 2026-11-26). */
-enum { SMALL_NUMS = 4096, SMALL_NUM_SIZE = 5 };
 static char smallNum[SMALL_NUMS][SMALL_NUM_SIZE];
 
-static const char *small_num_str(int v)
+const char *small_num_str(int v)
 {
 	char *s = smallNum[v];
 	if (s[0] == 0) {
@@ -302,7 +364,7 @@ const char *as3_num_str(Number n)
 		return "0";
 	}
 	/* a whole number below 2^53 is just its digits (what the search below finds, up to 17 snprintf calls) */
-	if (n == floor(n) && fabs(n) < 9007199254740992.0) {
+	if (n == as3_floor(n) && fabs(n) < 9007199254740992.0) {
 		char w[24];
 		snprintf(w, sizeof w, "%lld", (long long)n);
 		return as3_strdup(w);
@@ -487,7 +549,7 @@ const char *as3_num_toString(Number n, int32_t radix)
 	/* Infinity and NaN are written as such in any radix; a whole number of any size digit by digit in
 	   Number (the cast to uint64_t of Infinity or of 2^64 and more was undefined: (1/0).toString(16) gave
 	   "8000000000000000", T_AuditLang). 1100 characters: the largest Number in base 2. */
-	if (radix == 10 || radix < 2 || radix > 36 || n != floor(n) || isinf(n)) {
+	if (radix == 10 || radix < 2 || radix > 36 || n != as3_floor(n) || isinf(n)) {
 		return as3_num_str(n);
 	}
 	char b[1100];
@@ -497,7 +559,7 @@ const char *as3_num_toString(Number n, int32_t radix)
 	b[i] = 0;
 	do {
 		b[--i] = "0123456789abcdefghijklmnopqrstuvwxyz"[(int)fmod(v, (Number)radix)];
-		v = floor(v / radix);
+		v = as3_floor(v / radix);
 	} while (v > 0 && i > 1);
 	if (neg) {
 		b[--i] = '-';
@@ -666,7 +728,7 @@ static void put_surrogate(char *out, uint32_t unit)
 }
 
 /* a copy of n bytes (positions found by the C code itself, not AS3 character positions) */
-static const char *bytes_dup(const char *p, size_t n)
+const char *bytes_dup(const char *p, size_t n)
 {
 	char *out = as3_alloc_atomic(n + 1);
 	memcpy(out, p, n);
@@ -679,12 +741,7 @@ static const char *bytes_dup(const char *p, size_t n)
    ~5 KB in one frame, 11 MB, and the 3DS ran out of memory at the save point in Mare Carelina
    (2026-11-22). The block is a collector block (an exception thrown by a piece's toString leaks
    nothing); it is the finished string itself. */
-typedef struct StrBuf {
-	char *p;
-	size_t len, cap;
-} StrBuf;
-
-static void sb_addn(StrBuf *b, const char *s, size_t k)
+void sb_addn(StrBuf *b, const char *s, size_t k)
 {
 	if (b->len + k + 2 > b->cap) { /* + 1 for the end, + 1 for a joined surrogate pair (3 bytes -> 4) */
 		size_t cap = b->cap ? b->cap * 2 : 64;
@@ -706,7 +763,7 @@ static void sb_addn(StrBuf *b, const char *s, size_t k)
 	b->len = (size_t)(q - b->p);
 }
 
-static void sb_add(StrBuf *b, const char *s)
+void sb_add(StrBuf *b, const char *s)
 {
 	if (s == NULL) {
 		s = "null"; /* AS3: "a" + null is "anull" (as3_cat_n) */
@@ -714,7 +771,7 @@ static void sb_add(StrBuf *b, const char *s)
 	sb_addn(b, s, strlen(s));
 }
 
-static const char *sb_done(const StrBuf *b)
+const char *sb_done(const StrBuf *b)
 {
 	return b->p != NULL ? b->p : "";
 }
@@ -845,20 +902,248 @@ const char *as3_str_slice(const char *s, int32_t start, int32_t end)
 	return substr_bytes(s, start, end);
 }
 
+/* Case mappings of the BMP, generated from Unicode's data (python str.lower / str.upper):
+   ranges of [start, end, kind, delta] - kind 0: c + delta, 1: (c & ~1) | 1, 2: (c + 1) & ~1,
+   3: c & ~1. A mapping to more than one character (ß -> SS, İ -> i + a dot) is not here:
+   that character stays as it is. ASCII is the C library's. */
+static const int32_t lowerCase[] = {
+	192,214,0,32,216,222,0,32,256,302,1,0,306,310,
+	1,0,313,327,2,0,330,374,1,0,376,376,0,-121,
+	377,381,2,0,385,385,0,210,386,388,1,0,390,390,
+	0,206,391,391,2,0,393,394,0,205,395,395,2,0,
+	398,398,0,79,399,399,0,202,400,400,0,203,401,401,
+	2,0,403,403,0,205,404,404,0,207,406,406,0,211,
+	407,407,0,209,408,408,1,0,412,412,0,211,413,413,
+	0,213,415,415,0,214,416,420,1,0,422,422,0,218,
+	423,423,2,0,425,425,0,218,428,428,1,0,430,430,
+	0,218,431,431,2,0,433,434,0,217,435,437,2,0,
+	439,439,0,219,440,440,1,0,444,444,1,0,452,452,
+	0,2,453,453,2,0,455,455,0,2,456,456,1,0,
+	458,458,0,2,459,475,2,0,478,494,1,0,497,497,
+	0,2,498,500,1,0,502,502,0,-97,503,503,0,-56,
+	504,542,1,0,544,544,0,-130,546,562,1,0,570,570,
+	0,10795,571,571,2,0,573,573,0,-163,574,574,0,10792,
+	577,577,2,0,579,579,0,-195,580,580,0,69,581,581,
+	0,71,582,590,1,0,880,882,1,0,886,886,1,0,
+	895,895,0,116,902,902,0,38,904,906,0,37,908,908,
+	0,64,910,911,0,63,913,929,0,32,931,939,0,32,
+	975,975,0,8,984,1006,1,0,1012,1012,0,-60,1015,1015,
+	2,0,1017,1017,0,-7,1018,1018,1,0,1021,1023,0,-130,
+	1024,1039,0,80,1040,1071,0,32,1120,1152,1,0,1162,1214,
+	1,0,1216,1216,0,15,1217,1229,2,0,1232,1326,1,0,
+	1329,1366,0,48,4256,4293,0,7264,4295,4295,0,7264,4301,4301,
+	0,7264,5024,5103,0,38864,5104,5109,0,8,7305,7305,2,0,
+	7312,7354,0,-3008,7357,7359,0,-3008,7680,7828,1,0,7838,7838,
+	0,-7615,7840,7934,1,0,7944,7951,0,-8,7960,7965,0,-8,
+	7976,7983,0,-8,7992,7999,0,-8,8008,8013,0,-8,8025,8025,
+	0,-8,8027,8027,0,-8,8029,8029,0,-8,8031,8031,0,-8,
+	8040,8047,0,-8,8072,8079,0,-8,8088,8095,0,-8,8104,8111,
+	0,-8,8120,8121,0,-8,8122,8123,0,-74,8124,8124,0,-9,
+	8136,8139,0,-86,8140,8140,0,-9,8152,8153,0,-8,8154,8155,
+	0,-100,8168,8169,0,-8,8170,8171,0,-112,8172,8172,0,-7,
+	8184,8185,0,-128,8186,8187,0,-126,8188,8188,0,-9,8486,8486,
+	0,-7517,8490,8490,0,-8383,8491,8491,0,-8262,8498,8498,0,28,
+	8544,8559,0,16,8579,8579,2,0,9398,9423,0,26,11264,11311,
+	0,48,11360,11360,1,0,11362,11362,0,-10743,11363,11363,0,-3814,
+	11364,11364,0,-10727,11367,11371,2,0,11373,11373,0,-10780,11374,11374,
+	0,-10749,11375,11375,0,-10783,11376,11376,0,-10782,11378,11378,1,0,
+	11381,11381,2,0,11390,11391,0,-10815,11392,11490,1,0,11499,11501,
+	2,0,11506,11506,1,0,42560,42604,1,0,42624,42650,1,0,
+	42786,42798,1,0,42802,42862,1,0,42873,42875,2,0,42877,42877,
+	0,-35332,42878,42886,1,0,42891,42891,2,0,42893,42893,0,-42280,
+	42896,42898,1,0,42902,42920,1,0,42922,42922,0,-42308,42923,42923,
+	0,-42319,42924,42924,0,-42315,42925,42925,0,-42305,42926,42926,0,-42308,
+	42928,42928,0,-42258,42929,42929,0,-42282,42930,42930,0,-42261,42931,42931,
+	0,928,42932,42946,1,0,42948,42948,0,-48,42949,42949,0,-42307,
+	42950,42950,0,-35384,42951,42953,2,0,42955,42955,0,-42343,42956,42956,
+	1,0,42960,42960,1,0,42966,42970,1,0,42972,42972,0,-42561,
+	42997,42997,2,0,65313,65338,0,32
+};
+static const int32_t upperCase[] = {
+	181,181,0,743,224,246,0,-32,248,254,0,-32,255,255,
+	0,121,257,303,3,0,305,305,0,-232,307,311,3,0,
+	314,314,0,-1,316,316,0,-1,318,318,0,-1,320,320,
+	0,-1,322,322,0,-1,324,324,0,-1,326,326,0,-1,
+	328,328,0,-1,331,375,3,0,378,378,0,-1,380,380,
+	0,-1,382,382,0,-1,383,383,0,-300,384,384,0,195,
+	387,389,3,0,392,392,0,-1,396,396,0,-1,402,402,
+	0,-1,405,405,0,97,409,409,3,0,410,410,0,163,
+	411,411,0,42561,414,414,0,130,417,421,3,0,424,424,
+	0,-1,429,429,3,0,432,432,0,-1,436,436,0,-1,
+	438,438,0,-1,441,441,3,0,445,445,3,0,447,447,
+	0,56,453,453,3,0,454,454,0,-2,456,456,0,-1,
+	457,457,0,-2,459,459,3,0,460,460,0,-2,462,462,
+	0,-1,464,464,0,-1,466,466,0,-1,468,468,0,-1,
+	470,470,0,-1,472,472,0,-1,474,474,0,-1,476,476,
+	0,-1,477,477,0,-79,479,495,3,0,498,498,0,-1,
+	499,499,0,-2,501,501,3,0,505,543,3,0,547,563,
+	3,0,572,572,0,-1,575,576,0,10815,578,578,0,-1,
+	583,591,3,0,592,592,0,10783,593,593,0,10780,594,594,
+	0,10782,595,595,0,-210,596,596,0,-206,598,599,0,-205,
+	601,601,0,-202,603,603,0,-203,604,604,0,42319,608,608,
+	0,-205,609,609,0,42315,611,611,0,-207,612,612,0,42343,
+	613,613,0,42280,614,614,0,42308,616,616,0,-209,617,617,
+	0,-211,618,618,0,42308,619,619,0,10743,620,620,0,42305,
+	623,623,0,-211,625,625,0,10749,626,626,0,-213,629,629,
+	0,-214,637,637,0,10727,640,640,0,-218,642,642,0,42307,
+	643,643,0,-218,647,647,0,42282,648,648,0,-218,649,649,
+	0,-69,650,651,0,-217,652,652,0,-71,658,658,0,-219,
+	669,669,0,42261,670,670,0,42258,837,837,0,84,881,883,
+	3,0,887,887,3,0,891,893,0,130,940,940,0,-38,
+	941,943,0,-37,945,961,0,-32,962,962,0,-31,963,971,
+	0,-32,972,972,0,-64,973,974,0,-63,976,976,0,-62,
+	977,977,0,-57,981,981,0,-47,982,982,0,-54,983,983,
+	0,-8,985,1007,3,0,1008,1008,0,-86,1009,1009,0,-80,
+	1010,1010,0,7,1011,1011,0,-116,1013,1013,0,-96,1016,1016,
+	0,-1,1019,1019,3,0,1072,1103,0,-32,1104,1119,0,-80,
+	1121,1153,3,0,1163,1215,3,0,1218,1218,0,-1,1220,1220,
+	0,-1,1222,1222,0,-1,1224,1224,0,-1,1226,1226,0,-1,
+	1228,1228,0,-1,1230,1230,0,-1,1231,1231,0,-15,1233,1327,
+	3,0,1377,1414,0,-48,4304,4346,0,3008,4349,4351,0,3008,
+	5112,5117,0,-8,7296,7296,0,-6254,7297,7297,0,-6253,7298,7298,
+	0,-6244,7299,7300,0,-6242,7301,7301,0,-6243,7302,7302,0,-6236,
+	7303,7303,0,-6181,7304,7304,0,35266,7306,7306,0,-1,7545,7545,
+	0,35332,7549,7549,0,3814,7566,7566,0,35384,7681,7829,3,0,
+	7835,7835,0,-59,7841,7935,3,0,7936,7943,0,8,7952,7957,
+	0,8,7968,7975,0,8,7984,7991,0,8,8000,8005,0,8,
+	8017,8017,0,8,8019,8019,0,8,8021,8021,0,8,8023,8023,
+	0,8,8032,8039,0,8,8048,8049,0,74,8050,8053,0,86,
+	8054,8055,0,100,8056,8057,0,128,8058,8059,0,112,8060,8061,
+	0,126,8112,8113,0,8,8126,8126,0,-7205,8144,8145,0,8,
+	8160,8161,0,8,8165,8165,0,7,8526,8526,0,-28,8560,8575,
+	0,-16,8580,8580,0,-1,9424,9449,0,-26,11312,11359,0,-48,
+	11361,11361,3,0,11365,11365,0,-10795,11366,11366,0,-10792,11368,11368,
+	0,-1,11370,11370,0,-1,11372,11372,0,-1,11379,11379,3,0,
+	11382,11382,0,-1,11393,11491,3,0,11500,11500,0,-1,11502,11502,
+	0,-1,11507,11507,3,0,11520,11557,0,-7264,11559,11559,0,-7264,
+	11565,11565,0,-7264,42561,42605,3,0,42625,42651,3,0,42787,42799,
+	3,0,42803,42863,3,0,42874,42874,0,-1,42876,42876,0,-1,
+	42879,42887,3,0,42892,42892,0,-1,42897,42899,3,0,42900,42900,
+	0,48,42903,42921,3,0,42933,42947,3,0,42952,42952,0,-1,
+	42954,42954,0,-1,42957,42957,3,0,42961,42961,3,0,42967,42971,
+	3,0,42998,42998,0,-1,43859,43859,0,-928,43888,43967,0,-38864,
+	65345,65370,0,-32
+};
+
+static int32_t case_lookup(const int32_t *t, int count, int32_t c)
+{
+	int lo = 0, hi = count - 1;
+	while (lo <= hi) {
+		int mid = (lo + hi) >> 1;
+		if (c < t[mid * 4]) {
+			hi = mid - 1;
+		} else if (c > t[mid * 4 + 1]) {
+			lo = mid + 1;
+		} else {
+			int k = t[mid * 4 + 2];
+			if (k == 1) {
+				return (c & ~1) | 1;
+			}
+			if (k == 2) {
+				return (c + 1) & ~1;
+			}
+			if (k == 3) {
+				return c & ~1;
+			}
+			return c + t[mid * 4 + 3];
+		}
+	}
+	return c;
+}
+
+/* one UTF-8 character: its code point, and how many bytes it took */
+static int32_t utf8_char(const unsigned char **pp, int *n)
+{
+	const unsigned char *p = *pp;
+	int32_t c;
+	/* a sequence cut short (the string ends, or a byte that is no continuation, in text read from a file):
+	   its first byte alone, so the reader never steps over the closing NUL */
+	int want = p[0] < 0x80 ? 1 : p[0] < 0xE0 ? 2 : p[0] < 0xF0 ? 3 : 4;
+	for (int k = 1; k < want; k++) {
+		if ((p[k] & 0xC0) != 0x80) {
+			*n = 1;
+			*pp += 1;
+			return p[0];
+		}
+	}
+	if (p[0] < 0x80) {
+		c = p[0], *n = 1;
+	} else if (p[0] < 0xE0) {
+		c = ((p[0] & 0x1F) << 6) | (p[1] & 0x3F), *n = 2;
+	} else if (p[0] < 0xF0) {
+		c = ((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F), *n = 3;
+	} else {
+		c = (int32_t)wide_code(p), *n = 4;
+	}
+	*pp += *n;
+	return c;
+}
+
+static int utf8_put(char *b, int32_t c)
+{
+	if (c == 0) { /* C0 80, as as3_fromCharCode: not the end of the C string */
+		b[0] = (char)0xC0, b[1] = (char)0x80;
+		return 2;
+	}
+	if (c < 0x80) {
+		b[0] = (char)c;
+		return 1;
+	}
+	if (c < 0x800) {
+		b[0] = (char)(0xC0 | (c >> 6)), b[1] = (char)(0x80 | (c & 63));
+		return 2;
+	}
+	b[0] = (char)(0xE0 | (c >> 12)), b[1] = (char)(0x80 | ((c >> 6) & 63)), b[2] = (char)(0x80 | (c & 63));
+	return 3;
+}
+
+static const char *map_case(const char *s, bool upper)
+{
+	if (s == NULL) {
+		s = "";
+	}
+	bool ascii = true;
+	for (const unsigned char *q = (const unsigned char *)s; *q; q++) {
+		if (*q >= 0x80) {
+			ascii = false;
+			break;
+		}
+	}
+	if (ascii) {
+		char *p = as3_strdup(s);
+		for (char *q = p; *q; q++) {
+			*q = (char)(upper ? toupper((unsigned char)*q) : tolower((unsigned char)*q));
+		}
+		return p;
+	}
+	const int32_t *t = upper ? upperCase : lowerCase;
+	int count = upper ? (int)(sizeof upperCase / sizeof upperCase[0] / 4) : (int)(sizeof lowerCase / sizeof lowerCase[0] / 4);
+	StrBuf out = {0};
+	const unsigned char *p = (const unsigned char *)s;
+	while (*p) {
+		const unsigned char *at = p;
+		int n;
+		int32_t c = utf8_char(&p, &n);
+		int32_t mapped = c < 0x80 ? (upper ? toupper((int)c) : tolower((int)c)) : case_lookup(t, count, c);
+		if (mapped == c) {
+			sb_addn(&out, (const char *)at, (size_t)n);
+		} else {
+			char b[4];
+			int k = utf8_put(b, mapped);
+			sb_addn(&out, b, (size_t)k);
+		}
+	}
+	return sb_done(&out);
+}
+
 const char *as3_str_toLowerCase(const char *s)
 {
-	char *p = as3_strdup(s ? s : "");
-	for (char *q = p; *q; q++)
-		*q = (char)tolower((unsigned char)*q);
-	return p;
+	return map_case(s, false);
 }
 
 const char *as3_str_toUpperCase(const char *s)
 {
-	char *p = as3_strdup(s ? s : "");
-	for (char *q = p; *q; q++)
-		*q = (char)toupper((unsigned char)*q);
-	return p;
+	return map_case(s, true);
 }
 
 void as3_box_bad_pointer(const void *p)
@@ -908,59 +1193,105 @@ const struct Point *List_c_points(const As3List *l)
 	return (const struct Point *)out;
 }
 
+/* The AS3 RegExp class of the program (tools/as2c/lib/RegExp.as), when it is linked. In Flash a
+   String pattern of match/search is a RegExp; replace keeps a String pattern literal. NULL: the
+   class is not in this program, the old C path stays. */
+static const As3Class *regexp_class(void)
+{
+	static const As3Class *klass;
+	static bool looked;
+	if (!looked) {
+		looked = true;
+		klass = as3_class_named("RegExp");
+	}
+	return klass;
+}
+
+static bool is_regexp(Any v)
+{
+	const As3Class *k = regexp_class();
+	return k != NULL && v.tag == ANY_T_OBJ && v.u.p != NULL && as3_is(v.u.p, k);
+}
+
+static bool is_function(Any v)
+{
+	return v.tag == ANY_T_OBJ && v.u.p != NULL && ((const As3Object *)v.u.p)->klass == &As3Closure_class;
+}
+
+/* the text a String pattern stands for (a null pattern is "null", as RegExp(null)) */
+static const char *pattern_text(Any pattern)
+{
+	const char *s = pattern.tag == ANY_T_NULL ? "null" : any_to_str(pattern);
+	return s != NULL ? s : "";
+}
+
+/* new RegExp(pattern), the constructor's own coercion (undefined: the empty pattern, null: "null");
+   ANY_UNDEF when the class is not linked or makes no object */
+static Any regexp_of(Any pattern)
+{
+	const As3Class *k = regexp_class();
+	if (k == NULL) {
+		return ANY_UNDEF;
+	}
+	Any re = as3_newv(k, 1, &pattern);
+	return re.tag == ANY_T_OBJ ? re : ANY_UNDEF;
+}
+
+/* RegExp.<method>(...); ANY_UNDEF when the class is not linked */
+static Any regexp_static(const char *method, int argc, Any *argv)
+{
+	const As3Class *k = regexp_class();
+	return k != NULL ? dyn_callv(any_class(k), method, argc, argv) : ANY_UNDEF;
+}
+
 const char *as3_str_replace(const char *s, Any pattern, Any with)
 {
-	/* a null pattern or replacement is the String "null" in Flash (it was read through NULL: audit
-	   AUD-035, T_AuditArgs) */
-	const char *pat = pattern.tag == ANY_T_NULL ? "null" : any_to_str(pattern);
-	const char *w = with.tag == ANY_T_NULL ? "null" : any_to_str(with);
 	if (s == NULL) {
 		return NULL;
 	}
+	if (is_regexp(pattern)) {
+		/* an untyped RegExp: the engine, with $& $1 and a function replacement (RF-38/39) */
+		Any args[3] = { any_str(s), pattern, with };
+		Any r = regexp_static("stringReplace", 3, args);
+		if (r.tag == ANY_T_STR) {
+			return r.u.s;
+		}
+	}
+	/* a null pattern or replacement is the String "null" in Flash (it was read through NULL: audit
+	   AUD-035, T_AuditArgs) */
+	const char *pat = pattern.tag == ANY_T_NULL ? "null" : any_to_str(pattern);
+	bool fn = is_function(with);
+	const char *w = fn || with.tag == ANY_T_NULL ? "null" : any_to_str(with);
 	if (pat == NULL) {
 		pat = "";
 	}
 	if (w == NULL) {
 		w = "";
 	}
-	/* a RegExp literal arrives as "/text/flags": only plain text patterns are supported; "g" = all */
-	bool all = false;
-	if (pat[0] == '/' && strrchr(pat + 1, '/') != NULL) {
-		const char *end = strrchr(pat + 1, '/');
-		all = strchr(end, 'g') != NULL;
-		pat = bytes_dup(pat + 1, (size_t)(end - pat - 1));
-	}
-	if (pat[0] == 0) { /* "abc".replace("", "-") is "-abc" (it was "abc": code scan KS-34) */
-		if (!all) {
-			return AS3_CAT(w, s);
-		}
-		StrBuf ev = {0};
-		for (const char *q = s;;) {
-			sb_add(&ev, w);
-			if (*q == 0) {
-				break;
-			}
-			const char *e = q + 1;
-			while (((unsigned char)*e & 0xC0) == 0x80)
-				e++;
-			sb_addn(&ev, q, (size_t)(e - q));
-			q = e;
-		}
-		return sb_done(&ev);
+	/* a String pattern is literal in Flash (ECMA-262 String.prototype.replace): no /.../ reading.
+	   A RegExp object came in above, through the engine. */
+	if (pat[0] == 0 && !fn) { /* "abc".replace("", "-") is "-abc" (it was "abc": code scan KS-34) */
+		return AS3_CAT(w, s);
 	}
 	StrBuf out = {0};
 	const char *p = s;
 	for (;;) {
-		const char *hit = strstr(p, pat);
+		const char *hit = strstr(p, pat); /* an empty pattern is found at 0: the function gets ("", 0, s) */
 		if (hit == NULL) {
 			break;
 		}
 		sb_addn(&out, p, (size_t)(hit - p));
-		sb_add(&out, w);
-		p = hit + strlen(pat);
-		if (!all) {
-			break;
+		if (fn) {
+			/* Flash calls the function with (match, index, whole String); its result is the text */
+			Any args[3] = { any_str(pat), any_num((Number)(hit - s)), any_str(s) };
+			Any r = any_callv(with, 3, args);
+			const char *t = r.tag == ANY_T_NULL ? "null" : any_to_str(r);
+			sb_add(&out, t != NULL ? t : "");
+		} else {
+			sb_add(&out, w); /* a String pattern's replacement is literal (Ruffle: no $ substitution) */
 		}
+		p = hit + strlen(pat);
+		break; /* a String pattern is not global */
 	}
 	sb_add(&out, p);
 	return sb_done(&out);
@@ -968,10 +1299,32 @@ const char *as3_str_replace(const char *s, Any pattern, Any with)
 
 As3List *as3_str_match(const char *s, Any pattern)
 {
-	const char *re = pattern.tag == ANY_T_NULL ? "null" : any_to_str(pattern);
-	if (re == NULL) {
-		re = "";
+	Any args[2] = { any_str(s), pattern };
+	if (is_regexp(pattern)) {
+		/* an untyped RegExp: the engine itself (RF-39: it was read as "/source/flags" text) */
+		Any r = regexp_static("stringMatch", 2, args);
+		if (r.tag == ANY_T_OBJ) {
+			return (As3List *)r.u.p;
+		}
+		if (r.tag != ANY_T_UNDEF) {
+			return NULL;
+		}
 	}
+	if (regexp_class() != NULL) {
+		/* a String pattern is a RegExp in Flash (ECMA-262 String.prototype.match) */
+		Any re = regexp_of(pattern);
+		if (re.tag == ANY_T_OBJ) {
+			args[1] = re;
+			Any r = regexp_static("stringMatch", 2, args);
+			if (r.tag == ANY_T_OBJ) {
+				return (As3List *)r.u.p;
+			}
+			if (r.tag != ANY_T_UNDEF) {
+				return NULL;
+			}
+		}
+	}
+	const char *re = pattern_text(pattern);
 	size_t n = strlen(re);
 	char *body = NULL;
 	const char *end = n >= 2 && re[0] == '/' ? strrchr(re, '/') : NULL;
@@ -985,6 +1338,9 @@ As3List *as3_str_match(const char *s, Any pattern)
 		re = body;
 	}
 	As3Array *found = As3String_match(s, re);
+	if (found->length == 0) {
+		return NULL; /* Flash: null when nothing matched, not an empty Array (RF-05) */
+	}
 	As3List *out = List_new();
 	for (uint32_t k = 0; k < found->length; k++)
 		List_push(out, any_str((const char *)found->items[k]));
@@ -993,7 +1349,24 @@ As3List *as3_str_match(const char *s, Any pattern)
 
 int32_t as3_str_search(const char *s, Any pattern)
 {
-	return as3_str_indexOf(s, any_to_str(pattern), 0);
+	Any args[2] = { any_str(s), pattern };
+	if (is_regexp(pattern)) {
+		Any r = regexp_static("stringSearch", 2, args);
+		if (r.tag == ANY_T_NUM) {
+			return AS3_INT(r.u.n);
+		}
+	}
+	if (regexp_class() != NULL) {
+		Any re = regexp_of(pattern);
+		if (re.tag == ANY_T_OBJ) {
+			args[1] = re;
+			Any r = regexp_static("stringSearch", 2, args);
+			if (r.tag == ANY_T_NUM) {
+				return AS3_INT(r.u.n);
+			}
+		}
+	}
+	return as3_str_indexOf(s, pattern_text(pattern), 0);
 }
 
 /* ---- Any ---------------------------------------------------------------------------------- */
@@ -1055,7 +1428,7 @@ const char *any_to_str_slow(Any a)
 	}
 }
 
-static bool is_xml(Any v)
+bool is_xml(Any v)
 {
 	return v.tag == ANY_T_OBJ && v.u.p != NULL && ((const As3Object *)v.u.p)->klass == &As3Xml_class;
 }
@@ -1245,7 +1618,7 @@ const char *any_superclassName(Any a)
 const char *any_className(Any a)
 {
 	switch (a.tag) {
-	case ANY_T_NUM: return a.u.n == floor(a.u.n) ? "int" : "Number";
+	case ANY_T_NUM: return a.u.n == as3_floor(a.u.n) ? "int" : "Number";
 	case ANY_T_BOOL: return "Boolean";
 	case ANY_T_STR: return "String";
 	case ANY_T_OBJ: return ((As3Object *)a.u.p)->klass ? ((As3Object *)a.u.p)->klass->name : "Object";
@@ -1275,7 +1648,7 @@ static bool list_items_inside(const As3List *l)
 	return (const char *)l->items == (const char *)l + LIST_INSIDE_AT;
 }
 
-static As3List *list_new_with(uint32_t n)
+As3List *list_new_with(uint32_t n)
 {
 	if (n == 0 || n > LIST_INSIDE_MAX) {
 		return List_new();
@@ -1287,7 +1660,7 @@ static As3List *list_new_with(uint32_t n)
 	return l;
 }
 
-static void list_reserve_to(As3List *l, uint32_t n, bool exact)
+void list_reserve_to(As3List *l, uint32_t n, bool exact)
 {
 	if (n <= l->capacity) {
 		return;
@@ -1298,11 +1671,15 @@ static void list_reserve_to(As3List *l, uint32_t n, bool exact)
 	/* a list owns its items alone, and every function here reads l->items again after this: a large
 	   block grows in place (as3_gc_grow), without the holes that made Snailiad's map not fit (3DS) */
 	size_t each = l->compact ? sizeof(int16_t) : sizeof(AnyBox); /* As3List.compact: short items */
+	size_t bytes;
+	if (!as3_size_mul(cap, each, &bytes)) {
+		as3_gc_no_room(cap); /* 32-bit: the size wraps (a huge index set at once): no small block and a big write */
+	}
 	void *items;
-	if (l->items != NULL && !list_items_inside(l) && cap * each >= 64u * 1024u) {
-		items = as3_gc_grow(l->items, cap * each);
+	if (l->items != NULL && !list_items_inside(l) && bytes >= 64u * 1024u) {
+		items = as3_gc_grow(l->items, bytes);
 	} else {
-		items = l->compact ? SHORTS_ALLOC(cap * each) : ITEMS_ALLOC(cap * each);
+		items = l->compact ? SHORTS_ALLOC(bytes) : ITEMS_ALLOC(bytes);
 		if (l->length) {
 			memcpy(items, l->items, l->length * each);
 		}
@@ -1318,7 +1695,11 @@ void list_widen(As3List *l)
 		return;
 	}
 	uint32_t cap = l->capacity ? l->capacity : 1;
-	AnyBox *items = ITEMS_ALLOC(cap * sizeof *items); /* zeroed: undefined */
+	size_t bytes;
+	if (!as3_size_mul(cap, sizeof(AnyBox), &bytes)) {
+		as3_gc_no_room(cap);
+	}
+	AnyBox *items = ITEMS_ALLOC(bytes); /* zeroed: undefined */
 	const int16_t *s = (const int16_t *)(const void *)l->items;
 	for (uint32_t i = 0; i < l->length; i++)
 		if (s[i] != LIST_SHORT_UNDEF) {
@@ -1373,6 +1754,21 @@ void Vector_set_fixed(As3List *l, bool fixed)
 	if (l != NULL) {
 		l->vector = fixed ? 2 : 1;
 	}
+}
+
+bool as3_is_vector(Any v)
+{
+	As3List *l;
+	if (v.tag != ANY_T_OBJ || v.u.p == NULL) {
+		return false;
+	}
+	l = (As3List *)v.u.p;
+	return as3_is(l, &As3List_class) && l->vector != 0;
+}
+
+As3List *as3_as_vector(Any v)
+{
+	return as3_is_vector(v) ? (As3List *)v.u.p : NULL;
 }
 
 /* the items from `from` up to `to` are past the list's end now: emptied, as the collector scans the
@@ -1451,7 +1847,7 @@ As3List *List_filled(int32_t length, Any value)
    Array and 1.5 one item: audit LSCAN-12, 2026-11-25) */
 As3List *List_newLength(Number n)
 {
-	if (!(n >= 0 && n <= 4294967295.0 && n == floor(n))) {
+	if (!(n >= 0 && n <= 4294967295.0 && n == as3_floor(n))) {
 		char m[96];
 		snprintf(m, sizeof m, "Error #1005: Array index is not a positive integer (%s).", any_to_str(any_num(n)));
 		as3_throw(as3_make_error("RangeError", as3_strdup(m), 1005));
@@ -1779,7 +2175,9 @@ const char *List_join(const As3List *l, const char *sep)
 
 const char *List_toString(const As3List *l)
 {
-	return List_join(l, ",");
+	/* a null Array traced: Flash prints "null" (trace(null)); Array.toString itself never gets NULL
+	   (the call is made on the object) */
+	return l == NULL ? "null" : List_join(l, ",");
 }
 
 As3List *List_slice(const As3List *l, int32_t start, int32_t end)
@@ -2204,6 +2602,12 @@ As3List *as3_str_split(const char *s, const char *sep, int32_t limit)
 		/* every character, not every byte ("\u00e4".split("") was 2 pieces: code scan KS-31). ADAPTATION: a
 		   character outside the BMP is one piece (Flash splits it into its two UTF-16 halves, which UTF-8
 		   text cannot hold) */
+		if (*s == 0) { /* Flash: "".split("") is [""], not [] */
+			if (limit > 0) {
+				List_push(out, any_str(""));
+			}
+			return out;
+		}
 		for (int32_t i = 0; s[i] && (int32_t)out->length < limit;) {
 			int32_t j = i + 1;
 			while (((unsigned char)s[j] & 0xC0) == 0x80)
@@ -2375,6 +2779,16 @@ As3Dict *Dict_newWeak(bool weakKeys)
 	return d;
 }
 
+/* the class value and the super() call of AS3 code that extends Dictionary */
+const As3Class Dictionary_class = {"Dictionary", &As3Dict_class, NULL};
+
+void Dictionary_ctor(Dictionary *self)
+{
+	if (self->klass == NULL) {
+		self->klass = &Dictionary_class;
+	}
+}
+
 static const char *key_str(Any key)
 {
 	if (key.tag == ANY_T_STR) {
@@ -2505,7 +2919,7 @@ Any any_as_prim(Any v, char kind)
 	case 'i':
 		return v.tag == ANY_T_NUM && v.u.n == (Number)(int32_t)v.u.n && !(v.u.n == 0 && signbit(v.u.n)) ? v : ANY_NULL;
 	case 'u':
-		return v.tag == ANY_T_NUM && v.u.n >= 0 && v.u.n <= 4294967295.0 && v.u.n == floor(v.u.n) && !(v.u.n == 0 && signbit(v.u.n)) ? v : ANY_NULL;
+		return v.tag == ANY_T_NUM && v.u.n >= 0 && v.u.n <= 4294967295.0 && v.u.n == as3_floor(v.u.n) && !(v.u.n == 0 && signbit(v.u.n)) ? v : ANY_NULL;
 	case 'n':
 		return v.tag == ANY_T_NUM ? v : ANY_NULL;
 	case 's':
@@ -2567,7 +2981,6 @@ static void data_path(char *out, size_t size, const char *name, bool legacy)
 
 const char *NativeFile_read(const char *path)
 {
-	extern const char *Embed_root;
 	if (path == NULL) {
 		return NULL;
 	}
@@ -2576,6 +2989,44 @@ const char *NativeFile_read(const char *path)
 	char full[600];
 	snprintf(full, sizeof full, "%s/%s", Embed_root, path[0] == '/' ? path + 1 : path);
 	return read_whole(full);
+}
+
+/* the same file, whole and binary: a text read stops at a NUL byte and changes what is not UTF-8
+   (URLStream reads the game's own files) */
+As3Bytes *NativeFile_readBytes(const char *path)
+{
+	if (path == NULL) {
+		return NULL;
+	}
+	while (path[0] == '.' && path[1] == '/') {
+		path += 2;
+	}
+	char full[600];
+	snprintf(full, sizeof full, "%s/%s", Embed_root, path[0] == '/' ? path + 1 : path);
+	FILE *in = fopen(full, "rb");
+	if (in == NULL) {
+		return NULL;
+	}
+	As3Bytes *b = As3Bytes_new();
+	long size = 0;
+	if (fseek(in, 0, SEEK_END) == 0) {
+		size = ftell(in);
+	}
+	if (size < 0) {
+		size = 0;
+	}
+	rewind(in);
+	As3Bytes_set_length(b, (uint32_t)size);
+	for (long i = 0; i < size; i++) {
+		int c = fgetc(in);
+		if (c == EOF) {
+			As3Bytes_set_length(b, (uint32_t)i);
+			break;
+		}
+		As3Bytes_set(b, (int32_t)i, c);
+	}
+	fclose(in);
+	return b;
 }
 
 static const char *data_read(const char *name, bool legacy)
@@ -2932,7 +3383,7 @@ bool as3_is_value(Any value, Any classValue)
 	if (n != NULL) {
 		if (!strcmp(n, "Number")) { return value.tag == ANY_T_NUM; }
 		if (!strcmp(n, "int")) { return value.tag == ANY_T_NUM && value.u.n == (Number)(int32_t)value.u.n; }
-		if (!strcmp(n, "uint")) { return value.tag == ANY_T_NUM && value.u.n >= 0 && value.u.n <= 4294967295.0 && value.u.n == floor(value.u.n); }
+		if (!strcmp(n, "uint")) { return value.tag == ANY_T_NUM && value.u.n >= 0 && value.u.n <= 4294967295.0 && value.u.n == as3_floor(value.u.n); }
 		if (!strcmp(n, "String")) { return value.tag == ANY_T_STR; }
 		if (!strcmp(n, "Boolean")) { return value.tag == ANY_T_BOOL; }
 		if (!strcmp(n, "Object")) { return value.tag != ANY_T_UNDEF && value.tag != ANY_T_NULL; }
@@ -3191,7 +3642,7 @@ static Any callv_this(Any f, Any thisArg, int argc, const Any *argv)
 
 /* ---- Math functions as values --------------------------------------------------------------------- */
 
-static Number m_floor(Number a) { return floor(a); }
+static Number m_floor(Number a) { return as3_floor(a); }
 static Number m_ceil(Number a) { return ceil(a); }
 static Number m_round(Number a) { return Math_round(a); }
 static Number m_abs(Number a) { return fabs(a); }
@@ -3248,859 +3699,9 @@ Any as3_math_fn(const char *name)
 	return ANY_UNDEF;
 }
 
-/* ---- XML ----------------------------------------------------------------------------------------------- */
-
-/* the children of an element without any (most of a map's are so): one list for all, never written (xml_push) */
-static As3List xmlNoChildren = {.klass = &As3List_class};
-
-static As3Xml *xml_new(const char *name)
-{
-	As3Xml *x = as3_alloc(sizeof *x);
-	x->klass = &As3Xml_class;
-	x->name = name;
-	x->text = "";
-	x->childList = &xmlNoChildren;
-	return x;
-}
-
-static void xml_push(As3Xml *x, Any child)
-{
-	if (x->childList == &xmlNoChildren) {
-		As3List *own = List_new();
-		AS3_STORE_WB(As3List *, x->childList, own);
-	}
-	List_push(x->childList, child);
-}
-
-static const char *xml_unescape(const char *s, size_t n)
-{
-	if (memchr(s, '&', n) == NULL) {
-		return bytes_dup(s, n);
-	}
-	char *out = as3_alloc_atomic(n + 1), *q = out;
-	for (size_t i = 0; i < n; i++) {
-		if (s[i] == '&') {
-			static const struct { const char *ent; char ch; } ents[] = {{"&lt;", '<'}, {"&gt;", '>'}, {"&amp;", '&'}, {"&quot;", '"'}, {"&apos;", '\''}};
-			bool done = false;
-			for (unsigned k = 0; k < 5 && !done; k++) {
-				size_t len = strlen(ents[k].ent);
-				if (i + len <= n && strncmp(s + i, ents[k].ent, len) == 0) {
-					*q++ = ents[k].ch;
-					i += len - 1;
-					done = true;
-				}
-			}
-			if (done) {
-				continue;
-			}
-		}
-		*q++ = s[i];
-	}
-	*q = 0;
-	return out;
-}
-
-/* THE NAMES OF ONE TEXT: a map file has a few dozen element and attribute names, thousands of times each. One string
-   for each (a string never changes). On the stack while a text is read: the collector sees them there. */
-#define XML_NAMES 128
-typedef struct {
-	const char *names[XML_NAMES];
-} XmlNames;
-
-static const char *xml_name(XmlNames *t, const char *s, size_t n)
-{
-	uint32_t h = 2166136261u;
-	for (size_t i = 0; i < n; i++)
-		h = (h ^ (uint8_t)s[i]) * 16777619u;
-	const char **at = &t->names[(h ^ h >> 11) & (XML_NAMES - 1)];
-	if (*at == NULL || strncmp(*at, s, n) != 0 || (*at)[n] != 0) {
-		*at = bytes_dup(s, n);
-	}
-	return *at;
-}
-
-/* a value: a whole number 0..4095 as it is written ("17", not "007") is the shared string of that number, which also
-   gives the number back without being read (small_num_of) */
-static const char *xml_value(const char *s, size_t n)
-{
-	if (n > 0 && n <= 4 && (s[0] != '0' || n == 1)) {
-		int v = 0;
-		size_t i = 0;
-		while (i < n && s[i] >= '0' && s[i] <= '9')
-			v = v * 10 + (s[i++] - '0');
-		if (i == n && v < SMALL_NUMS) {
-			return small_num_str(v);
-		}
-	}
-	if (n == 0) {
-		return "";
-	}
-	return xml_unescape(s, n);
-}
-
-static void xml_skip_ws(const char **p)
-{
-	while (**p == ' ' || **p == '\t' || **p == '\n' || **p == '\r')
-		(*p)++;
-}
-
-As3Again *as3_again(void **cell)
-{
-	return cell != NULL ? AS3_WB(As3Again *, *cell) : NULL;
-}
-
-void **as3_again_hold(const char *text, uint32_t bytes, void *made)
-{
-	char *own = as3_alloc_atomic((size_t)bytes + 1);
-	memcpy(own, text, bytes);
-	own[bytes] = 0;
-	As3Again *a = as3_alloc(sizeof *a);
-	AS3_STORE_WB(const char *, a->text, own);
-	AS3_STORE_WB(void *, a->made, made);
-	void **cell = as3_gc_alloc(sizeof(void *), AS3_GC_WEAK);
-	*cell = a;
-	return cell;
-}
-
-static void xml_add_attr(As3Xml *x, const char *name, const char *value)
-{
-	const char **names = as3_alloc((x->attrCount + 1) * sizeof *names);
-	const char **values = as3_alloc((x->attrCount + 1) * sizeof *values);
-	if (x->attrCount) {
-		memcpy(names, x->attrNames, x->attrCount * sizeof *names);
-		memcpy(values, x->attrValues, x->attrCount * sizeof *values);
-	}
-	names[x->attrCount] = AS3_WB(const char *, name); /* stored after another block was made: the barrier */
-	values[x->attrCount] = AS3_WB(const char *, value);
-	x->attrNames = names, x->attrValues = values;
-	x->attrCount++;
-}
-
-/* the first attributes of x: one block, the names and then the values (xml_add_attr makes two of it when one is added) */
-static void xml_attrs(As3Xml *x, const char *const *names, const char *const *values, uint32_t n)
-{
-	const char **t = as3_alloc(2 * n * sizeof *t);
-	for (uint32_t i = 0; i < n; i++) {
-		t[i] = AS3_WB(const char *, names[i]); /* made before this block: the barrier */
-		t[n + i] = AS3_WB(const char *, values[i]);
-	}
-	x->attrNames = t, x->attrValues = t + n;
-	x->attrCount = n;
-}
-
-#define XML_ATTRS 24 /* this many are read before their tables are made, once; the rest one by one */
-static As3Xml *xml_element(const char **pp, XmlNames *known)
-{
-	/* the characters that end a name: one look each */
-	static const uint8_t ends[256] = {[0] = 3, [' '] = 3, ['\t'] = 1, ['\n'] = 1, ['\r'] = 1, ['>'] = 3, ['/'] = 3, ['='] = 2};
-	const char *p = *pp;
-	/* skip prolog, comments, doctype */
-	for (;;) {
-		xml_skip_ws(&p);
-		if (p[0] != '<' || (p[1] != '?' && p[1] != '!')) {
-			break;
-		}
-		if (p[1] == '?') {
-			const char *e = strstr(p, "?>");
-			p = e ? e + 2 : p + strlen(p);
-		} else if (strncmp(p, "<!--", 4) == 0) {
-			const char *e = strstr(p, "-->");
-			p = e ? e + 3 : p + strlen(p);
-		} else {
-			const char *e = strchr(p, '>');
-			p = e ? e + 1 : p + strlen(p);
-		}
-	}
-	if (*p != '<') {
-		*pp = p;
-		return NULL;
-	}
-	p++;
-	const char *n0 = p;
-	while ((ends[(uint8_t)*p] & 1) == 0)
-		p++;
-	As3Xml *x = xml_new(xml_name(known, n0, (size_t)(p - n0)));
-	const char *names[XML_ATTRS], *values[XML_ATTRS];
-	uint32_t attrs = 0;
-	for (;;) {
-		xml_skip_ws(&p);
-		if (*p == 0 || *p == '>' || *p == '/') {
-			break;
-		}
-		const char *a0 = p;
-		while ((ends[(uint8_t)*p] & 2) == 0)
-			p++;
-		const char *aname = xml_name(known, a0, (size_t)(p - a0));
-		xml_skip_ws(&p);
-		const char *value = "";
-		if (*p == '=') {
-			p++;
-			xml_skip_ws(&p);
-			char quote = *p;
-			if (quote == '"' || quote == '\'') {
-				const char *v0 = ++p;
-				while (*p && *p != quote)
-					p++;
-				value = xml_value(v0, (size_t)(p - v0));
-				if (*p) {
-					p++;
-				}
-			}
-		}
-		if (attrs < XML_ATTRS) {
-			names[attrs] = aname, values[attrs++] = value;
-			continue;
-		}
-		if (x->attrCount == 0) {
-			xml_attrs(x, names, values, attrs);
-		}
-		xml_add_attr(x, aname, value);
-	}
-	if (x->attrCount == 0 && attrs > 0) {
-		xml_attrs(x, names, values, attrs);
-	}
-	if (*p == '/') { /* <a ... /> */
-		p++;
-		if (*p == '>') {
-			p++;
-		}
-		*pp = p;
-		return x;
-	}
-	if (*p == '>') {
-		p++;
-	}
-	for (;;) {
-		const char *t0 = p;
-		xml_skip_ws(&p); /* the spaces between two elements are no text: not copied */
-		if (*p && *p != '<') {
-			const char *e = strchr(p, '<');
-			p = e ? e : p + strlen(p);
-			const char *t = xml_unescape(t0, (size_t)(p - t0));
-			if (x->text[0]) {
-				t = AS3_CAT(x->text, t);
-			}
-			AS3_STORE_WB(const char *, x->text, t);
-		}
-		if (*p == 0) {
-			break;
-		}
-		if (p[1] == '/') {
-			const char *e = strchr(p, '>');
-			p = e ? e + 1 : p + strlen(p);
-			break;
-		}
-		if (p[1] == '!' && strncmp(p, "<![CDATA[", 9) == 0) {
-			const char *e = strstr(p, "]]>");
-			size_t n = e ? (size_t)(e - p - 9) : strlen(p + 9);
-			x->text = AS3_CAT(x->text, bytes_dup(p + 9, (size_t)n));
-			p = e ? e + 3 : p + strlen(p);
-			continue;
-		}
-		/* a comment may be the last thing in its element, or have text after it. Skipped by xml_element, which wants an element
-		   next, the closing tag was read as one and the whole rest stood a level too deep (Level Up!: 4 of 39 scenes) */
-		bool comment = p[1] == '!' && strncmp(p, "<!--", 4) == 0;
-		if (comment || p[1] == '?') {
-			const char *e = strstr(p, comment ? "-->" : "?>");
-			p = e ? e + (comment ? 3 : 2) : p + strlen(p);
-			continue;
-		}
-		As3Xml *child = xml_element(&p, known);
-		if (child == NULL) {
-			break;
-		}
-		child->parentNode = x;
-		xml_push(x, any_obj(child));
-	}
-	*pp = p;
-	return x;
-}
-
-static As3Xml *xml_read(const char *text)
-{
-	const char *p = text;
-	XmlNames known = {{NULL}};
-	As3Xml *x = xml_element(&p, &known);
-	return x ? x : xml_new("");
-}
-
-As3Xml *Xml_parse(const char *text)
-{
-	if (text == NULL) {
-		return xml_new("");
-	}
-	size_t n = strlen(text);
-	if (n < AS3_AGAIN_MIN || n > AS3_AGAIN_MAX) {
-		return xml_read(text);
-	}
-	/* as3rt.h: the same again. A text seen once is only its length and a few of its bytes */
-	static struct {
-		uint32_t bytes, some;
-		void **cell;
-	} seen[AS3_AGAIN];
-	static unsigned next;
-	uint32_t some = 2166136261u;
-	for (size_t i = 0; i < n; i += n / 256)
-		some = (some ^ (uint8_t)text[i]) * 16777619u;
-	unsigned k = 0;
-	while (k < AS3_AGAIN && (seen[k].bytes != n || seen[k].some != some))
-		k++;
-	if (k == AS3_AGAIN) {
-		k = next++ % AS3_AGAIN;
-		seen[k].bytes = (uint32_t)n, seen[k].some = some;
-		seen[k].cell = NULL;
-		return xml_read(text);
-	}
-	As3Again *a = as3_again(seen[k].cell);
-	if (a != NULL && memcmp(a->text, text, n) == 0) {
-		return Xml_copy(a->made);
-	}
-	As3Xml *x = xml_read(text);
-	seen[k].cell = as3_again_hold(text, (uint32_t)n, Xml_copy(x));
-	return x;
-}
-
-const char *Xml_attr(const As3Xml *x, const char *name)
-{
-	if (name == NULL) {
-		name = "null"; /* attribute(null): the attribute named "null", as String(null) (code scan KS-41) */
-	}
-	for (uint32_t i = 0; x != NULL && i < x->attrCount; i++)
-		if (x->attrNames[i][0] == name[0] && strcmp(x->attrNames[i], name) == 0) {
-			return x->attrValues[i];
-		}
-	return "";
-}
-
-const char *Xml_setAttr(As3Xml *x, const char *name, const char *value)
-{
-	if (x == NULL) {
-		return value;
-	}
-	if (value == NULL) {
-		value = "null";
-	}
-	if (name == NULL) {
-		name = "null";
-	}
-	for (uint32_t i = 0; i < x->attrCount; i++)
-		if (strcmp(x->attrNames[i], name) == 0) {
-			x->attrValues[i] = AS3_WB(const char *, value);
-			return value;
-		}
-	xml_add_attr(x, name, value);
-	return value;
-}
-
-As3List *Xml_children(const As3Xml *x)
-{
-	/* a copy: AS3 code appends to the node while it loops over its children */
-	return x ? List_slice(x->childList, 0, 0x7fffffff) : List_new();
-}
-
-As3List *Xml_elements(const As3Xml *x, const char *name)
-{
-	if (name == NULL || strcmp(name, "*") == 0) {
-		return Xml_children(x);
-	}
-	return Xml_child(x, name);
-}
-
-As3Xml *any_to_xml(Any v)
-{
-	if (v.tag == ANY_T_STR) {
-		return Xml_parse(v.u.s);
-	}
-	if (v.tag != ANY_T_OBJ || v.u.p == NULL) {
-		return NULL;
-	}
-	if (((const As3Object *)v.u.p)->klass == &As3Xml_class) {
-		return v.u.p;
-	}
-	if (as3_is_list_class(((const As3Object *)v.u.p)->klass)) { /* an XMLList of one element */
-		return Xml_first(v.u.p);
-	}
-	as3_warn("not XML where XML is wanted", any_className(v));
-	return NULL;
-}
-
-/* the children of x called name: how many (*n), and the one at index at (NULL: there is none) */
-static As3Xml *xml_find(const As3Xml *x, const char *name, uint32_t at, uint32_t *n)
-{
-	uint32_t count = x != NULL ? x->childList->length : 0, got = 0;
-	As3Xml *found = NULL;
-	if (name == NULL) { /* child(null): the name "null" */
-		name = "null";
-	}
-	if (name[0] == '*' && name[1] == 0) { /* xml.* and child("*"): every element */
-		*n = count;
-		return at < count ? LIST_AT(x->childList, at).u.p : NULL;
-	}
-	if (name[0] >= '0' && name[0] <= '9') { /* child(2): the third one (no element's name begins with a digit; E4X 13.4.4.6) */
-		char *end;
-		unsigned long k = strtoul(name, &end, 10);
-		*n = *end == 0 && k < count;
-		return *n != 0 && at == 0 ? LIST_AT(x->childList, k).u.p : NULL;
-	}
-	for (uint32_t i = 0; i < count; i++) {
-		As3Xml *c = LIST_AT(x->childList, i).u.p;
-		if (c->name == name || (c->name[0] == name[0] && strcmp(c->name, name) == 0)) {
-			if (got++ == at) {
-				found = c;
-			}
-		}
-	}
-	*n = got;
-	return found;
-}
-
-As3List *Xml_child(const As3Xml *x, const char *name)
-{
-	uint32_t n, put = 0;
-	As3Xml *one = xml_find(x, name, 0, &n);
-	if (n <= 1) {
-		return n == 0 ? List_new() : List_of(1, (Any[]){any_obj(one)});
-	}
-	As3List *out = list_new_with(n);
-	list_reserve_to(out, n, true);
-	const char *of = name != NULL ? name : "null";
-	bool all = of[0] == '*' && of[1] == 0;
-	for (uint32_t i = 0; put < n; i++) {
-		As3Xml *c = LIST_AT(x->childList, i).u.p;
-		if (all || c->name == of || (c->name[0] == of[0] && strcmp(c->name, of) == 0)) {
-			LIST_PUT(out, put, any_obj(c));
-			put++;
-		}
-	}
-	out->length = n;
-	return out;
-}
-
-int32_t Xml_childCount(const As3Xml *x, const char *name)
-{
-	uint32_t n;
-	xml_find(x, name, 0, &n);
-	return (int32_t)n;
-}
-
-As3Xml *Xml_childAt(const As3Xml *x, const char *name, int32_t i)
-{
-	uint32_t n;
-	return i < 0 ? NULL : xml_find(x, name, (uint32_t)i, &n);
-}
-
-static void xml_descend(const As3Xml *x, const char *name, As3List *out)
-{
-	for (uint32_t i = 0; x != NULL && i < x->childList->length; i++) {
-		As3Xml *c = LIST_AT(x->childList, i).u.p;
-		if (strcmp(c->name, name) == 0 || strcmp(name, "*") == 0) {
-			List_push(out, any_obj(c));
-		}
-		xml_descend(c, name, out);
-	}
-}
-
-As3List *Xml_descendants(const As3Xml *x, const char *name)
-{
-	As3List *out = List_new();
-	xml_descend(x, name, out);
-	return out;
-}
-
-As3List *Xml_attributes(const As3Xml *x)
-{
-	As3List *out = List_new();
-	for (uint32_t i = 0; x != NULL && i < x->attrCount; i++) {
-		/* XML nodes: Level Up! takes them with for each (var a:XML ...), and a string was parsed as markup then: "" (T_XmlIndex) */
-		As3Xml *a = xml_new(x->attrNames[i]);
-		a->text = x->attrValues[i];
-		a->attribute = true;
-		List_push(out, any_obj(a));
-	}
-	return out;
-}
-
-As3List *Xml_text(const As3Xml *x)
-{
-	As3List *out = List_new();
-	if (x != NULL && x->text[0]) {
-		List_push(out, any_str(x->text));
-	}
-	return out;
-}
-
-As3Xml *Xml_first(const As3List *list)
-{
-	if (list == NULL || list->length == 0 || LIST_AT(list, 0).tag != ANY_T_OBJ) {
-		return NULL;
-	}
-	return LIST_AT(list, 0).u.p;
-}
-
-/* E4X ToString of a value that becomes text: null is "null" (never a NULL text, which the writer read) */
-static const char *xml_value_text(Any v)
-{
-	const char *t = v.tag == ANY_T_NULL ? "null" : any_to_str(v);
-	return t ? t : "";
-}
-
-Any Xml_setChild(As3Xml *x, const char *name, Any value)
-{
-	if (x == NULL || name == NULL) {
-		return value;
-	}
-	if (name[0] == '@') {
-		Xml_setAttr(x, name + 1, any_to_str(value));
-		return value;
-	}
-	bool isXml = is_xml(value);
-	/* an XMLList puts its elements there; any other value (an Array [1, 2], a number, null) is
-	   converted to a String: <b>1,2</b>, <c>null</c>. An Array's items were taken for XML nodes
-	   (audit AUD-002, AUD-036, T_AuditXml) */
-	bool isList = value.tag == ANY_T_OBJ && value.u.p != NULL && as3_is_list_class(((As3Object *)value.u.p)->klass);
-	for (uint32_t i = 0; isList && i < ((const As3List *)value.u.p)->length; i++)
-		isList = is_xml(LIST_AT((const As3List *)value.u.p, i));
-	/* the first child of that name keeps its place; the others go */
-	int32_t at = -1;
-	As3List *kept = List_new();
-	for (uint32_t i = 0; i < x->childList->length; i++) {
-		As3Xml *c = LIST_AT(x->childList, i).u.p;
-		if (strcmp(c->name, name) == 0) {
-			if (at < 0) {
-				at = (int32_t)kept->length;
-			}
-			continue;
-		}
-		List_push(kept, LIST_AT(x->childList, i));
-	}
-	As3List *put = List_new();
-	if (isXml) {
-		List_push(put, value);
-	} else if (isList) {
-		const As3List *l = value.u.p;
-		for (uint32_t i = 0; i < l->length; i++)
-			List_push(put, LIST_AT(l, i));
-	} else { /* text: an element of that name holding it */
-		As3Xml *e = xml_new(name);
-		e->text = xml_value_text(value);
-		List_push(put, any_obj(e));
-	}
-	if (at < 0) {
-		at = (int32_t)kept->length;
-	}
-	As3List *out = List_new();
-	for (uint32_t i = 0; i < kept->length; i++) {
-		if ((int32_t)i == at) {
-			for (uint32_t j = 0; j < put->length; j++)
-				List_push(out, LIST_AT(put, j));
-		}
-		List_push(out, LIST_AT(kept, i));
-	}
-	if (at == (int32_t)kept->length) {
-		for (uint32_t j = 0; j < put->length; j++)
-			List_push(out, LIST_AT(put, j));
-	}
-	for (uint32_t j = 0; j < out->length; j++)
-		((As3Xml *)LIST_AT(out, j).u.p)->parentNode = AS3_WB(As3Xml *, x);
-	x->childList = out;
-	return value;
-}
-
-As3Xml *Xml_appendChild(As3Xml *x, Any child)
-{
-	if (x == NULL) {
-		return x;
-	}
-	if (child.tag == ANY_T_OBJ && ((As3Object *)child.u.p)->klass == &As3Xml_class) {
-		As3Xml *c = child.u.p;
-		c->parentNode = AS3_WB(As3Xml *, x);
-		xml_push(x, child);
-	} else if (child.tag == ANY_T_OBJ && as3_is_list_class(((As3Object *)child.u.p)->klass)) {
-		const As3List *l = child.u.p;
-		for (uint32_t i = 0; i < l->length; i++)
-			Xml_appendChild(x, LIST_AT(l, i));
-	} else if (child.tag != ANY_T_UNDEF) { /* a String, number, Boolean or null: a text node (T_AuditXml) */
-		x->text = AS3_CAT(x->text, xml_value_text(child));
-	}
-	return x;
-}
-
-/* new XML(v): an XML is copied, an XMLList of one item gives a copy of that item, anything else is
-   read as text. as2c made it Xml_parse(String(v)): String() of an element without children is its text
-   (""), so Snailiad's `new XML(<vars/>)` became an element without a name; the save data's <vars> was
-   never found again, the snail came back at (0, 0) after dying, died, came back... (2026-11-23,
-   T_XmlNew) */
-As3Xml *Xml_new(Any v)
-{
-	if (v.tag == ANY_T_OBJ && v.u.p != NULL) {
-		const As3Class *k = ((As3Object *)v.u.p)->klass;
-		if (k == &As3Xml_class) {
-			return Xml_copy(v.u.p);
-		}
-		if (as3_is_list_class(k)) {
-			const As3List *l = v.u.p;
-			if (l->length == 1 && LIST_AT(l, 0).tag == ANY_T_OBJ && LIST_AT(l, 0).u.p != NULL &&
-				((As3Object *)LIST_AT(l, 0).u.p)->klass == &As3Xml_class) {
-				return Xml_copy(LIST_AT(l, 0).u.p);
-			}
-		}
-	}
-	if (v.tag == ANY_T_UNDEF || v.tag == ANY_T_NULL) {
-		return Xml_parse("");
-	}
-	return Xml_parse(any_to_str(v));
-}
-
-As3Xml *Xml_copy(const As3Xml *x)
-{
-	if (x == NULL) {
-		return NULL;
-	}
-	As3Xml *c = xml_new(x->name);
-	c->text = x->text;
-	if (x->attrCount > 0) {
-		xml_attrs(c, x->attrNames, x->attrValues, x->attrCount);
-	}
-	for (uint32_t i = 0; i < x->childList->length; i++) {
-		As3Xml *k = Xml_copy(LIST_AT(x->childList, i).u.p);
-		k->parentNode = c;
-		xml_push(c, any_obj(k));
-	}
-	return c;
-}
-
-int32_t Xml_length(const As3Xml *x)
-{
-	return x ? 1 : 0;
-}
-
-int32_t Xml_childIndex(const As3Xml *x)
-{
-	if (x == NULL || x->parentNode == NULL) {
-		return -1;
-	}
-	return List_indexOf(x->parentNode->childList, any_obj(x));
-}
-
-bool Xml_hasOwnProperty(const As3Xml *x, const char *name)
-{
-	if (x == NULL || name == NULL) {
-		return false;
-	}
-	if (name[0] == '@') {
-		for (uint32_t i = 0; i < x->attrCount; i++)
-			if (strcmp(x->attrNames[i], name + 1) == 0) {
-				return true;
-			}
-		return false;
-	}
-	return Xml_child(x, name)->length > 0;
-}
-
-static void xml_escape_into(StrBuf *out, const char *s, bool attr)
-{
-	const char *run = s;
-	for (const char *p = s;; p++) {
-		const char *rep = *p == '<' ? "&lt;" : *p == '>' ? "&gt;" : *p == '&' ? "&amp;" : (*p == '"' && attr) ? "&quot;" : NULL;
-		if (rep != NULL || *p == 0) {
-			sb_addn(out, run, (size_t)(p - run));
-			if (rep != NULL) {
-				sb_add(out, rep);
-			}
-			run = p + 1;
-		}
-		if (*p == 0) {
-			break;
-		}
-	}
-}
-
-static const char *xml_escape(const char *s, bool attr)
-{
-	StrBuf out = {0};
-	xml_escape_into(&out, s, attr);
-	return sb_done(&out);
-}
-
-static void xml_write(StrBuf *s, const As3Xml *x, int depth)
-{
-	char indent[64];
-	int n = depth * 2 < 62 ? depth * 2 : 62;
-	memset(indent, ' ', (size_t)n);
-	indent[n] = 0;
-	sb_add(s, indent);
-	sb_add(s, "<");
-	sb_add(s, x->name);
-	for (uint32_t i = 0; i < x->attrCount; i++) {
-		const char *name = x->attrNames[i], *value = x->attrValues[i];
-		size_t n = strlen(name), v = strcspn(value, "<>&\"");
-		char piece[96];
-		if (value[v] == 0 && n + v + 4 <= sizeof piece && (unsigned char)name[0] < 0x80 && (unsigned char)value[0] < 0x80) {
-			/* most of them: one piece instead of six */
-			piece[0] = ' ';
-			memcpy(piece + 1, name, n);
-			piece[n + 1] = '=', piece[n + 2] = '"';
-			memcpy(piece + n + 3, value, v);
-			piece[n + 3 + v] = '"';
-			sb_addn(s, piece, n + v + 4);
-			continue;
-		}
-		sb_add(s, " ");
-		sb_add(s, name);
-		sb_add(s, "=\"");
-		xml_escape_into(s, value, true);
-		sb_add(s, "\"");
-	}
-	if (x->childList->length == 0 && x->text[0] == 0) {
-		sb_add(s, "/>");
-		return;
-	}
-	sb_add(s, ">");
-	xml_escape_into(s, x->text, false);
-	for (uint32_t i = 0; i < x->childList->length; i++) {
-		sb_add(s, "\n");
-		xml_write(s, LIST_AT(x->childList, i).u.p, depth + 1);
-	}
-	if (x->childList->length) {
-		sb_add(s, "\n");
-		sb_add(s, indent);
-	}
-	sb_add(s, "</");
-	sb_add(s, x->name);
-	sb_add(s, ">");
-}
-
-static const char *xml_string(const As3Xml *x, int depth)
-{
-	if (x->attribute) {
-		return x->text;
-	}
-	StrBuf s = {0};
-	xml_write(&s, x, depth);
-	return sb_done(&s);
-}
-
-const char *Xml_toXMLString(const As3Xml *x)
-{
-	return x ? xml_string(x, 0) : "";
-}
-
-const char *Xml_value(Any v, bool attr)
-{
-	if (!attr && v.tag == ANY_T_OBJ && v.u.p != NULL) {
-		const As3Class *k = ((const As3Object *)v.u.p)->klass;
-		if (k == &As3Xml_class) { /* an element: put in as markup */
-			return Xml_toXMLString(v.u.p);
-		}
-		if (as3_is_list_class(k)) { /* an XMLList: each of its elements */
-			const As3List *l = v.u.p;
-			StrBuf out = {0};
-			for (uint32_t i = 0; i < l->length; i++) {
-				Any e = LIST_AT(l, i);
-				if (e.tag == ANY_T_OBJ && e.u.p != NULL && ((const As3Object *)e.u.p)->klass == &As3Xml_class) {
-					xml_write(&out, e.u.p, 0);
-				} else {
-					sb_add(&out, xml_escape(any_to_str(e), false));
-				}
-			}
-			return sb_done(&out);
-		}
-	}
-	const char *s = any_to_str(v);
-	if (s == NULL) {
-		s = v.tag == ANY_T_UNDEF ? "undefined" : "null";
-	}
-	s = xml_escape(s, attr);
-	return attr ? AS3_CAT("\"", s, "\"") : s;
-}
-
-static const As3Xml *xml_item(const As3List *l, uint32_t i)
-{
-	Any v = LIST_AT(l, i);
-	return v.tag == ANY_T_OBJ && ((As3Object *)v.u.p)->klass == &As3Xml_class ? v.u.p : NULL;
-}
-
-const char *XmlList_toXMLString(const As3List *l)
-{
-	StrBuf out = {0};
-	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
-		const As3Xml *x = xml_item(l, i);
-		if (x != NULL) {
-			if (i != 0) {
-				sb_add(&out, "\n");
-			}
-			xml_write(&out, x, 0);
-		} else if (LIST_AT(l, i).tag == ANY_T_STR) { /* a text node (Xml_text) */
-			if (i != 0) {
-				sb_add(&out, "\n");
-			}
-			xml_escape_into(&out, LIST_AT(l, i).u.s, false);
-		}
-	}
-	return sb_done(&out);
-}
-
-const char *XmlList_toString(const As3List *l)
-{
-	if (l != NULL && l->length == 1 && LIST_AT(l, 0).tag == ANY_T_STR) {
-		return LIST_AT(l, 0).u.s; /* x.text() as a String was "" (2026-12-03, T_ArrayEqNum) */
-	}
-	if (l != NULL && l->length == 1 && xml_item(l, 0) != NULL) {
-		return Xml_toString(xml_item(l, 0));
-	}
-	return XmlList_toXMLString(l);
-}
-
-const char *XmlList_attribute(const As3List *l, const char *name)
-{
-	StrBuf out = {0};
-	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
-		const As3Xml *x = xml_item(l, i);
-		if (x != NULL) {
-			sb_add(&out, Xml_attr(x, name));
-		}
-	}
-	return sb_done(&out);
-}
-
-As3List *XmlList_children(const As3List *l)
-{
-	As3List *out = List_new();
-	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
-		const As3Xml *x = xml_item(l, i);
-		As3List *c = x != NULL ? Xml_children(x) : NULL;
-		for (uint32_t j = 0; c != NULL && j < c->length; j++)
-			List_push(out, LIST_AT(c, j));
-	}
-	return out;
-}
-
-As3List *XmlList_child(const As3List *l, const char *name)
-{
-	As3List *out = List_new();
-	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
-		const As3Xml *x = xml_item(l, i);
-		As3List *c = x != NULL ? Xml_child(x, name) : NULL;
-		for (uint32_t j = 0; c != NULL && j < c->length; j++)
-			List_push(out, LIST_AT(c, j));
-	}
-	return out;
-}
-
-const char *Xml_toString(const As3Xml *x)
-{
-	if (x == NULL) {
-		return "";
-	}
-	if (x->childList->length == 0) {
-		return x->text; /* simple content: the text */
-	}
-	return xml_string(x, 0);
-}
+/* ---- XML: as3xml.c (its own file, 2026-12-07) ------------------------------------------------ */
 
 /* ---- ByteArray ----------------------------------------------------------------------------------------- */
-
-const char *Embed_string(const char *embedName); /* flash/flash.h */
 
 /* ---- reflection ------------------------------------------------------------------------------------------ */
 
@@ -4350,6 +3951,49 @@ static Any field_read(const As3FieldInfo *f, void *base)
 	}
 }
 
+/* the last name of an AS3 type: "flash.geom.Point" or "mx.core::Point" -> "Point" */
+static bool as3_type_named(const char *declared, const char *simple)
+{
+	if (declared == NULL) {
+		return true;
+	}
+	const char *colon = strstr(declared, "::");
+	const char *dot = strrchr(declared, '.');
+	const char *last = colon != NULL ? colon + 2 : dot != NULL ? dot + 1 : declared;
+	return strcmp(last, simple) == 0;
+}
+
+/* a value written into a field of a known type: the class it must be (Flash throws #1034 on a wrong one) */
+static bool field_value_ok(const As3FieldInfo *f, Any v, void *o)
+{
+	if (f->as3type == NULL) {
+		return true;
+	}
+	if (f->type == 'P' || f->type == 'p' || f->type == 'R' || f->type == 'q') {
+		bool isPoint = f->type == 'P' || f->type == 'p';
+		if (v.tag == (isPoint ? ANY_T_POINT : ANY_T_RECT)) {
+			return as3_type_named(f->as3type, isPoint ? "Point" : "Rectangle");
+		}
+		if (v.tag != ANY_T_OBJ || o == NULL) {
+			return false;
+		}
+		const As3Class *want = as3_class_named(f->as3type);
+		if (want != NULL) {
+			return as3_is(o, want);
+		}
+		/* the declared class is not in the class table: its name, on the value's class or a parent of it
+		   (a subclass instance is that type too) */
+		for (const As3Class *k = ((const As3Object *)o)->klass; k != NULL; k = k->super) {
+			if (k->name != NULL && as3_type_named(f->as3type, k->name)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	/* another struct stored in place: its class is not in the value, at least its size must fit */
+	return f->size == 0 || (o != NULL && as3_gc_size(o) >= f->size);
+}
+
 static void field_write(const As3FieldInfo *f, void *base, Any v)
 {
 	void *p = f->address ? f->address : (char *)base + f->offset;
@@ -4360,7 +4004,15 @@ static void field_write(const As3FieldInfo *f, void *base, Any v)
 	case 'b': *(bool *)p = any_to_bool(v); break;
 	/* the write barrier (as3.h): a field of an object (a static is a global: scanned again at the end) */
 	case 's': AS3_STORE_WB(const char *, *(const char **)p, any_coerce_str(v)); break;
-	case 'o': case 'p': case 'q': case 'r': AS3_STORE_WB(void *, *(void **)p, any_to_obj(v)); break;
+	case 'o': case 'r': AS3_STORE_WB(void *, *(void **)p, any_to_obj(v)); break;
+	case 'p': case 'q': {
+		if (v.tag != ANY_T_NULL && v.tag != ANY_T_UNDEF && !field_value_ok(f, v, any_to_obj(v))) {
+			as3_throw(as3_make_error("TypeError", "Error #1034: Type Coercion failed", 1034));
+			break;
+		}
+		AS3_STORE_WB(void *, *(void **)p, any_to_obj(v));
+		break;
+	}
 	case 'F': {
 		As3CallbackRaw cb = as3_to_callback(v, 2); /* the kind only chooses the trampoline: see field_read */
 		AS3_STORE_WB(void *, ((void **)p)[0], cb.self);
@@ -4368,11 +4020,17 @@ static void field_write(const As3FieldInfo *f, void *base, Any v)
 		break;
 	}
 	case 'a': AS3_STORE_WB_ANY(*(Any *)p, v); break;
-	case 'v': case 'P': case 'R':
-		if (any_to_obj(v) != NULL) {
-			memcpy(p, any_to_obj(v), f->size);
+	case 'v': case 'P': case 'R': {
+		void *o = any_to_obj(v);
+		if (o != NULL) {
+			if (!field_value_ok(f, v, o)) {
+				as3_throw(as3_make_error("TypeError", "Error #1034: Type Coercion failed", 1034));
+				break;
+			}
+			memcpy(p, o, f->size);
 		}
 		break;
+	}
 	}
 }
 
@@ -4414,9 +4072,9 @@ typedef struct ClassExtra {
 	As3Dict *props; /* the class object's own dynamic properties */
 	As3Dict *proto; /* its prototype object */
 } ClassExtra;
-#define MAX_CLASS_EXTRA 128
-static ClassExtra classExtra[MAX_CLASS_EXTRA];
-static int classExtraCount;
+static ClassExtra *classExtra; /* grown on demand; this pointer is the GC root that reaches the entries */
+static int classExtraCount, classExtraCap;
+static bool classExtraRooted;
 
 static void builtin_proto_fill(const As3Class *k, As3Dict *proto);
 
@@ -4426,11 +4084,21 @@ static ClassExtra *class_extra(const As3Class *k, bool create)
 		if (classExtra[i].klass == k) {
 			return &classExtra[i];
 		}
-	if (!create || classExtraCount == MAX_CLASS_EXTRA) {
+	if (!create) {
 		return NULL;
 	}
-	if (classExtraCount == 0) {
-		as3_gc_add_root(classExtra, sizeof classExtra);
+	if (!classExtraRooted) {
+		as3_gc_add_root(&classExtra, sizeof classExtra);
+		classExtraRooted = true;
+	}
+	if (classExtraCount == classExtraCap) {
+		int cap = classExtraCap ? classExtraCap * 2 : 16;
+		ClassExtra *grown = as3_realloc(classExtra, sizeof *grown * (size_t)cap);
+		if (grown == NULL) {
+			return NULL; /* no memory: the caller takes NULL, it never crashes */
+		}
+		classExtra = grown;
+		classExtraCap = cap;
 	}
 	ClassExtra *e = &classExtra[classExtraCount++];
 	e->klass = k;
@@ -4442,7 +4110,6 @@ static ClassExtra *class_extra(const As3Class *k, bool create)
 
 const As3Class *as3_builtin_class(const char *name)
 {
-	extern const As3Class As3Bytes_class;
 	if (strcmp(name, "Array") == 0) {
 		return &As3List_class;
 	}
@@ -4473,7 +4140,6 @@ const As3Class *as3_builtin_class(const char *name)
    (any_classref; code scan KS-07: `var c:Class = String; trace(c)` printed the struct's bytes) */
 static bool is_builtin_class(const void *k)
 {
-	extern const As3Class As3Bytes_class;
 	if (k == &As3List_class || k == &As3Dict_class || k == &As3Closure_class || k == &As3Xml_class || k == &As3Bytes_class) {
 		return true;
 	}
@@ -4633,12 +4299,9 @@ Any dyn_get_in(const As3Class *scope, Any object, const char *name)
 				return any_num(b->objectEncoding);
 			}
 		}
-		{
-			/* flash.display.Bitmap (flash/flash.h): {class, BitmapData *bitmapData} */
-			extern const As3Class NativeBitmap_class;
-			if (k == &NativeBitmap_class && strcmp(name, "bitmapData") == 0) {
-				return any_raw(((void **)object.u.p)[1]);
-			}
+		Any native = as3_native_get(k, object.u.p, name);
+		if (native.tag != ANY_T_UNDEF) {
+			return native;
 		}
 	}
 	const As3FieldInfo *f = find_field(k, name, isClass, scope);
@@ -4663,7 +4326,8 @@ Any dyn_get_in(const As3Class *scope, Any object, const char *name)
 	}
 	if (isClass) {
 		if (strcmp(name, "prototype") == 0) {
-			return any_obj(class_extra(k, true)->proto);
+			ClassExtra *e = class_extra(k, true);
+			return e != NULL ? any_obj(e->proto) : ANY_NULL;
 		}
 		ClassExtra *e = class_extra(k, false);
 		if (e != NULL && Dict_has(e->props, name)) {
@@ -4765,7 +4429,10 @@ Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
 			return Dict_sets(props, name, value);
 		}
 	} else {
-		return Dict_sets(class_extra(k, true)->props, name, value); /* a class object is dynamic */
+		ClassExtra *e = class_extra(k, true); /* a class object is dynamic */
+		if (e != NULL) {
+			return Dict_sets(e->props, name, value);
+		}
 	}
 	missing("no such member (write)", object, name);
 	return value;
@@ -4779,9 +4446,52 @@ Any dyn_callv(Any object, const char *name, int argc, const Any *argv)
 /* a class whose instances dyn_get_in / dyn_callv_in treat by their own rules before the class tables */
 static bool plain_instance(const As3Class *k)
 {
-	extern const As3Class NativeBitmap_class;
 	return k != NULL && k != &As3Dict_class && !as3_is_list_class(k) && k != &As3Xml_class && k != &As3Closure_class &&
-		!as3_is_bytes_class(k) && k != &NativeBitmap_class;
+		!as3_is_bytes_class(k) && !as3_is_native_class(k);
+}
+
+/* native classes of a layer (as3rt.h): the registry */
+enum { NATIVE_MAX = 16 };
+static const As3Class *nativeKlass[NATIVE_MAX];
+static As3NativeGet nativeGet[NATIVE_MAX];
+static unsigned nativeCount;
+
+void as3_native_class(const As3Class *klass, As3NativeGet get)
+{
+	if (klass == NULL) {
+		return;
+	}
+	for (unsigned i = 0; i < nativeCount; i++) {
+		if (nativeKlass[i] == klass) {
+			nativeGet[i] = get;
+			return;
+		}
+	}
+	if (nativeCount < NATIVE_MAX) {
+		nativeKlass[nativeCount] = klass;
+		nativeGet[nativeCount] = get;
+		nativeCount++;
+	}
+}
+
+bool as3_is_native_class(const As3Class *klass)
+{
+	for (unsigned i = 0; i < nativeCount; i++) {
+		if (nativeKlass[i] == klass) {
+			return true;
+		}
+	}
+	return false;
+}
+
+Any as3_native_get(const As3Class *klass, const void *object, const char *name)
+{
+	for (unsigned i = 0; i < nativeCount; i++) {
+		if (nativeKlass[i] == klass && nativeGet[i] != NULL) {
+			return nativeGet[i](object, name);
+		}
+	}
+	return ANY_UNDEF;
 }
 
 /* as3rt.h As3DynSite.at: the place of `name` in a plain Object's keys, -1 if it has no such key */
@@ -4995,6 +4705,8 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 		if (strcmp(name, "toLocaleLowerCase") == 0) { return any_str(as3_str_toLowerCase(s)); }
 		if (strcmp(name, "toLocaleUpperCase") == 0) { return any_str(as3_str_toUpperCase(s)); }
 		if (strcmp(name, "replace") == 0 && argc > 1) { return any_str(as3_str_replace(s, argv[0], argv[1])); }
+		if (strcmp(name, "search") == 0) { return any_num(as3_str_search(s, a0)); }
+		if (strcmp(name, "match") == 0) { return any_obj(as3_str_match(s, a0)); }
 		as3_warn("no such String method", name);
 		return ANY_UNDEF;
 	}
@@ -5188,6 +4900,12 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 			}
 		}
 	}
+	/* Object.prototype.hasOwnProperty, inherited by every object: reached only when the class
+	   declares no own one (a native method such as Graphics.lineStyle counts as a member, as in
+	   Flash) */
+	if (!isClass && strcmp(name, "hasOwnProperty") == 0 && argc > 0) {
+		return any_bool(dyn_has_in(scope, object, argv[0]));
+	}
 	missing("no such method", object, name);
 	return ANY_UNDEF;
 }
@@ -5303,7 +5021,7 @@ bool dyn_has_in(const As3Class *scope, Any object, Any name)
 			/* an index is a whole number written as such ("1", not "0.5" nor "01"); "length" is there;
 			   any other name is a dynamic property (audit LSCAN-04) */
 			Number i = as3_str_num(n);
-			if (!isnan(i) && i >= 0 && i == floor(i) && i < 4294967295.0 && as3_streq(any_to_str(any_num(i)), n)) {
+			if (!isnan(i) && i >= 0 && i == as3_floor(i) && i < 4294967295.0 && as3_streq(any_to_str(any_num(i)), n)) {
 				return i < ((As3List *)object.u.p)->length && list_has_item((As3List *)object.u.p, (uint32_t)i);
 			}
 			if (strcmp(n, "length") == 0) {
@@ -5387,7 +5105,7 @@ bool dyn_delete(Any object, Any key)
 		/* delete a[i] on an Array: the item becomes a hole, the length stays (audit LSCAN-10) */
 		As3List *l = object.u.p;
 		Number i = key.tag == ANY_T_NUM ? key.u.n : as3_str_num(key.u.s);
-		if (l->vector == 0 && !isnan(i) && i >= 0 && i == floor(i) && i < 4294967295.0 &&
+		if (l->vector == 0 && !isnan(i) && i >= 0 && i == as3_floor(i) && i < 4294967295.0 &&
 		    (key.tag == ANY_T_NUM || as3_streq(any_to_str(any_num(i)), key.u.s))) {
 			if (i < l->length) {
 				list_put_hole(l, (uint32_t)i);
@@ -5467,19 +5185,68 @@ As3List *any_keys(Any object)
 
 static bool is_real_class(const void *k)
 {
-	extern const As3Class *const As3_classTable[];
 	if (is_builtin_class(k)) {
 		return true;
 	}
-	for (int i = 0; As3_classTable[i] != NULL; i++)
+	for (int i = 0; As3_classTable[i] != NULL; i++) {
 		if (As3_classTable[i] == k) {
 			return true;
 		}
-	for (const As3ClassInfo *ci = As3_reflectTable; ci != NULL && ci->klass != NULL; ci++)
+	}
+	/* interfaces are classes too: a classref to one is not an embed path (T_JooIs: x is IFoo) */
+	for (int i = 0; As3_interfaceTable != NULL && As3_interfaceTable[i].klass != NULL; i++) {
+		if (As3_interfaceTable[i].klass == k) {
+			return true;
+		}
+	}
+	for (const As3ClassInfo *ci = As3_reflectTable; ci != NULL && ci->klass != NULL; ci++) {
 		if (ci->klass == k) {
 			return true;
 		}
+	}
 	return false;
+}
+
+/* [Embed] Class values: one real class object per asset path, so `data is Class` is true and
+   `new data` gives the embedded object (as3_newv). Its name is the path, so trace is safe. */
+typedef struct {
+	As3Class klass;
+	const char *path;
+} EmbedClass;
+static EmbedClass *embedClasses[256];
+static unsigned embedClassCount;
+
+static const char *embed_class_path(const As3Class *klass)
+{
+	for (unsigned i = 0; i < embedClassCount; i++) {
+		if (&embedClasses[i]->klass == klass) {
+			return embedClasses[i]->path;
+		}
+	}
+	return NULL;
+}
+
+Any any_embed_class(const char *path)
+{
+	static bool rooted;
+	if (!rooted) {
+		as3_gc_add_root(embedClasses, sizeof embedClasses);
+		rooted = true;
+	}
+	for (unsigned i = 0; i < embedClassCount; i++) {
+		if (!strcmp(embedClasses[i]->path, path)) {
+			return any_class(&embedClasses[i]->klass);
+		}
+	}
+	if (embedClassCount >= 256) {
+		return any_str(path);
+	}
+	EmbedClass *e = as3_alloc(sizeof *e);
+	memset(e, 0, sizeof *e);
+	e->klass.name = path;
+	e->path = path;
+	embedClasses[embedClassCount++] = e;
+	return any_class(&e->klass);
 }
 
 Any any_classref(const void *klass)
@@ -5487,7 +5254,7 @@ Any any_classref(const void *klass)
 	if (klass == NULL) {
 		return ANY_NULL;
 	}
-	return is_real_class(klass) ? any_class(klass) : any_str((const char *)klass);
+	return is_real_class(klass) ? any_class(klass) : any_embed_class((const char *)klass);
 }
 
 const void *any_to_classref(Any a)
@@ -5495,7 +5262,11 @@ const void *any_to_classref(Any a)
 	if (a.tag == ANY_T_STR) {
 		return a.u.s;
 	}
-	return any_to_obj(a);
+	const void *k = any_to_obj(a);
+	/* an embed's C value is the path of its file (the comment above): the runtime object of
+	   any_classref gives the path back, so a Class value read and compared is the same */
+	const char *path = k != NULL ? embed_class_path(k) : NULL;
+	return path != NULL ? path : k;
 }
 
 Any as3_newv(const void *klass, int argc, const Any *argv)
@@ -5508,14 +5279,14 @@ Any as3_newv(const void *klass, int argc, const Any *argv)
 	{
 		/* An AS3 `Class` value is either a real class or an [Embed] (in C: the path of the file).
 		   `new EmbeddedImage()` gives a Bitmap. Real classes are the ones in the class tables. */
-		extern const As3Class *const As3_classTable[];
 		bool real = false;
 		for (int i = 0; As3_classTable[i] != NULL && !real; i++)
 			real = As3_classTable[i] == k;
 		for (const As3ClassInfo *ci = As3_reflectTable; ci != NULL && ci->klass != NULL && !real; ci++)
 			real = ci->klass == k;
 		if (!real) {
-			return Embed_object((const char *)klass);
+			const char *embed = embed_class_path(k);
+			return Embed_object(embed != NULL ? embed : (const char *)klass);
 		}
 	}
 	const As3MethodInfo *m = find_method(k, "$new", AS3_SCOPE_ALL);
@@ -5613,44 +5384,42 @@ As3List *List_ofInts(const int32_t *items, uint32_t count, bool isUnsigned)
 	return l;
 }
 
-struct BitmapData;
-struct BitmapData *Embed_bitmapData(const char *embedName); /* flash/flash.h */
-void *NativeBitmap_new(struct BitmapData *bitmapData);
-extern const As3Class NativeBitmap_class;
-
-/* `new EmbeddedClass()` where the class is only known at run time (`new CSV_Data.minimap_csv[name]`).
-   Flash: a picture gives a Bitmap, any other file (mimeType="application/octet-stream": csv, xml,
-   txt...) a ByteArray, whose String() is the text. Before, every embed was taken for a picture:
-   Anodyne's minimaps loaded nothing (width 0, then a division by zero in arrayToCSV). */
-static bool is_picture(const char *path)
-{
-	const char *dot = strrchr(path, '.');
-	if (dot == NULL) {
-		return false;
-	}
-	char ext[8] = {0};
-	for (int i = 0; i < 7 && dot[i + 1]; i++)
-		ext[i] = (char)((dot[i + 1] >= 'A' && dot[i + 1] <= 'Z') ? dot[i + 1] + 32 : dot[i + 1]);
-	return !strcmp(ext, "png") || !strcmp(ext, "jpg") || !strcmp(ext, "jpeg") || !strcmp(ext, "gif");
-}
-
+/* `new EmbeddedClass()` where the class is only known at run time (`new CSV_Data.minimap_csv[name]`):
+   a picture gives a Bitmap, any other file a ByteArray, as Flash does (flash/flash.c Flash_embed_object) */
 Any Embed_object(const char *embedName)
 {
-	if (embedName != NULL && !is_picture(embedName)) {
-		/* a sound ([Embed] mp3 / wav): flash.media.Sound of the AS3 library when the program has it */
-		const char *dot = strrchr(embedName, '.');
-		const As3Class *sound = as3_class_named("Sound");
-		if (sound != NULL && dot != NULL && (!strcmp(dot, ".mp3") || !strcmp(dot, ".wav") || !strcmp(dot, ".MP3") || !strcmp(dot, ".WAV"))) {
-			Any s = as3_newv(sound, 0, NULL);
-			dyn_callv(s, "loadEmbedded", 1, (Any[]){any_str(embedName)});
-			return s;
-		}
-		return any_obj(Embed_bytes(embedName));
+	if (as3_embed_object == NULL) {
+		as3_throw(as3_make_error("Error", "embedded assets need the Flash layer", 1000));
 	}
-	/* translated Flixel: flash.display.Bitmap of the AS3 library (a DisplayObject), else the engine's holder */
-	const As3Class *bitmap = as3_class_named("Bitmap");
-	if (bitmap != NULL && bitmap != (const As3Class *)&NativeBitmap_class) {
-		return as3_newv(bitmap, 1, (Any[]){any_raw(Embed_bitmapData(embedName))});
-	}
-	return any_obj(NativeBitmap_new(Embed_bitmapData(embedName)));
+	return as3_embed_object(embedName);
 }
+
+/* ---- Math.random() --------------------------------------------------------------
+ * ADAPTATION: Flash's Math.random algorithm is not documented; this is a seeded
+ * generator (xorshift64*) so runs are reproducible. A game that defines its own
+ * Math_random (Kingdom: game/Utils.c) builds with -DAS3_GAME_MATH_RANDOM.
+ * (Math is AS3, not Flash: it lives in the runtime, 2026-12-07) */
+#ifndef AS3_GAME_MATH_RANDOM
+static uint64_t math_random_state = 0x853c49e6748fea9bULL;
+
+void Math_random_seed(uint32_t seed)
+{
+	math_random_state = 0x853c49e6748fea9bULL ^ seed;
+}
+
+/* as3.h: where the sequence is: two runs that took another number of random numbers differ here */
+uint32_t Math_random_where(void)
+{
+	return (uint32_t)(math_random_state ^ math_random_state >> 32);
+}
+
+Number Math_random(void)
+{
+	math_random_state ^= math_random_state >> 12;
+	math_random_state ^= math_random_state << 25;
+	math_random_state ^= math_random_state >> 27;
+	uint64_t r = math_random_state * 2685821657736338717ULL;
+	return (Number)(r >> 11) / 9007199254740992.0;
+}
+#endif
+

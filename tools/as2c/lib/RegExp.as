@@ -29,7 +29,10 @@ package
 		{
 			if (re is RegExp) {
 				var r:RegExp = re as RegExp;
-				init(r.source, flags != "" ? flags : r.flagText());
+				// Flash: no flags when one RegExp is made from another (Error #1100)
+				if (flags != null && flags != "")
+					throw new Error("Error #1100: Cannot supply flags when constructing one RegExp from another.", 1100);
+				init(r.source, r.flagText());
 			} else
 				init(re === undefined ? "(?:)" : String(re), flags == null ? "" : flags);
 		}
@@ -152,7 +155,9 @@ package
 				else if (_s.substr(_p, 2) == "?!") { _p += 2; look = 2; }
 				else if (_s.substr(_p, 2) == "?P" || _s.substr(_p, 2) == "?<") { // named group: (?P<name>...) / (?<name>...)
 					var gt:int = _s.indexOf(">", _p);
-					_p = gt + 1;
+					// no ">": the pattern is broken; go to its end (with -1 the position went back to 0
+					// and the whole parse began again for ever)
+					_p = gt >= 0 ? gt + 1 : _s.length;
 					capture = ++_groups;
 				} else capture = ++_groups;
 				var alts:Array = parseAlternatives();
@@ -168,7 +173,10 @@ package
 			// ranges [lo, hi, lo, hi...] for \d \w \s
 			if (e == "d") return [48, 57];
 			if (e == "w") return [48, 57, 65, 90, 95, 95, 97, 122];
-			if (e == "s") return [9, 13, 32, 32, 160, 160, 0x2028, 0x2029, 0xFEFF, 0xFEFF];
+			// \s: ECMA-262 (3rd ed.) WhiteSpace + LineTerminator: TAB VT FF SP NBSP BOM,
+			// every other Unicode space separator (<USP>, e.g. U+2003) and the line ends
+			if (e == "s") return [9, 13, 32, 32, 160, 160, 0x1680, 0x1680, 0x2000, 0x200A,
+				0x2028, 0x2029, 0x202F, 0x202F, 0x205F, 0x205F, 0x3000, 0x3000, 0xFEFF, 0xFEFF];
 			return null;
 		}
 
@@ -188,11 +196,54 @@ package
 		private function parseEscape(inClass:Boolean):Array
 		{
 			var e:String = _s.charAt(_p++);
+			if (e == "c") {
+				// \cA: the control character (ECMA-262 CharacterEscape: ControlLetter)
+				if (_p < _s.length) {
+					var nc:String = _s.charAt(_p);
+					var up:String = nc.toUpperCase();
+					if (up >= "A" && up <= "Z") {
+						_p++;
+						return [1, up.charCodeAt(0) % 32];
+					}
+					if (inClass && ((nc >= "0" && nc <= "9") || nc == "_")) {
+						_p++;
+						return [1, nc.charCodeAt(0) & 31];
+					}
+				}
+				// not a control escape: the backslash and the c are two literal characters (Ruffle/Flash)
+				_p--;
+				return [1, 92];
+			}
+			if (e == "0") {
+				// \0 and up to two more octal digits (ES3 legacy DecimalEscape): \012 is the line feed
+				var oct:String = "0";
+				while (oct.length < 3 && !atEnd() && peek() >= "0" && peek() <= "7")
+					oct += _s.charAt(_p++);
+				return [1, parseInt(oct, 8)];
+			}
+			if (e == "x" || e == "u") {
+				// \xHH / \uHHHH; an incomplete one is an identity escape: x / u, then the text as it is
+				// (Ruffle regress, non-unicode mode)
+				var need:int = e == "x" ? 2 : 4;
+				var hx:String = _s.substr(_p, need);
+				var isHex:Boolean = hx.length == need;
+				for (var h:int = 0; h < hx.length && isHex; h++) {
+					var hc:String = hx.charAt(h).toLowerCase();
+					isHex = (hc >= "0" && hc <= "9") || (hc >= "a" && hc <= "f");
+				}
+				if (isHex) {
+					_p += need;
+					return [1, parseInt(hx, 16)];
+				}
+				return [1, e.charCodeAt(0)];
+			}
 			var r:Array = classEscape(e.toLowerCase());
 			if (r != null)
 				return [3, r, e != e.toLowerCase()];
+			// \b is the backspace character inside a class, a word boundary outside (ECMA-262 15.10.2.19)
+			if (e == "b")
+				return inClass ? [1, 8] : [6];
 			if (!inClass) {
-				if (e == "b") return [6];
 				if (e == "B") return [7];
 				if (e >= "1" && e <= "9") {
 					var n:String = e;
@@ -208,9 +259,9 @@ package
 			var negate:Boolean = false;
 			if (peek() == "^") { negate = true; _p++; }
 			var ranges:Array = [];
-			var first:Boolean = true;
-			while (!atEnd() && (peek() != "]" || first)) {
-				first = false;
+			// an empty class is allowed: [] matches nothing, [^] any character (ECMA-262 15.10.2.11);
+			// the first ] closes it too (it was read as a member: /[]/ matched a ])
+			while (!atEnd() && peek() != "]") {
 				var lo:int;
 				var c:String = _s.charAt(_p++);
 				if (c == "\\") {
@@ -252,11 +303,97 @@ package
 		}
 
 		// ---- matcher ------------------------------------------------------------------------------
+		// The simple case folding of Unicode (BMP), generated from Unicode's CaseFolding data
+		// (python: str.casefold): ranges of [start, end, kind, delta] - kind 0: c + delta, 1: the
+		// even/odd upper/lower pair (c & ~1) | 1, 2: the pair the other way (c + 1) & ~1.
+		// U+0130 folds to i (the Turkish reading); ASCII and Latin-1 are handled before it.
+		private static const FOLD:Array = [
+			256,302,1,0,304,304,0,-199,306,310,1,0,313,327,
+			2,0,330,374,1,0,376,376,0,-121,377,381,2,0,
+			383,383,0,-268,385,385,0,210,386,388,1,0,390,390,
+			0,206,391,391,2,0,393,394,0,205,395,395,2,0,
+			398,398,0,79,399,399,0,202,400,400,0,203,401,401,
+			2,0,403,403,0,205,404,404,0,207,406,406,0,211,
+			407,407,0,209,408,408,1,0,412,412,0,211,413,413,
+			0,213,415,415,0,214,416,420,1,0,422,422,0,218,
+			423,423,2,0,425,425,0,218,428,428,1,0,430,430,
+			0,218,431,431,2,0,433,434,0,217,435,437,2,0,
+			439,439,0,219,440,440,1,0,444,444,1,0,452,452,
+			0,2,453,453,2,0,455,455,0,2,456,456,1,0,
+			458,458,0,2,459,475,2,0,478,494,1,0,497,497,
+			0,2,498,500,1,0,502,502,0,-97,503,503,0,-56,
+			504,542,1,0,544,544,0,-130,546,562,1,0,570,570,
+			0,10795,571,571,2,0,573,573,0,-163,574,574,0,10792,
+			577,577,2,0,579,579,0,-195,580,580,0,69,581,581,
+			0,71,582,590,1,0,837,837,0,116,880,882,1,0,
+			886,886,1,0,895,895,0,116,902,902,0,38,904,906,
+			0,37,908,908,0,64,910,911,0,63,913,929,0,32,
+			931,939,0,32,962,962,1,0,975,975,0,8,976,976,
+			0,-30,977,977,0,-25,981,981,0,-15,982,982,0,-22,
+			984,1006,1,0,1008,1008,0,-54,1009,1009,0,-48,1012,1012,
+			0,-60,1013,1013,0,-64,1015,1015,2,0,1017,1017,0,-7,
+			1018,1018,1,0,1021,1023,0,-130,1024,1039,0,80,1040,1071,
+			0,32,1120,1152,1,0,1162,1214,1,0,1216,1216,0,15,
+			1217,1229,2,0,1232,1326,1,0,1329,1366,0,48,4256,4293,
+			0,7264,4295,4295,0,7264,4301,4301,0,7264,5112,5117,0,-8,
+			7296,7296,0,-6222,7297,7297,0,-6221,7298,7298,0,-6212,7299,7300,
+			0,-6210,7301,7301,0,-6211,7302,7302,0,-6204,7303,7303,0,-6180,
+			7304,7304,0,35267,7305,7305,2,0,7312,7354,0,-3008,7357,7359,
+			0,-3008,7680,7828,1,0,7835,7835,0,-58,7840,7934,1,0,
+			7944,7951,0,-8,7960,7965,0,-8,7976,7983,0,-8,7992,7999,
+			0,-8,8008,8013,0,-8,8025,8025,0,-8,8027,8027,0,-8,
+			8029,8029,0,-8,8031,8031,0,-8,8040,8047,0,-8,8120,8121,
+			0,-8,8122,8123,0,-74,8126,8126,0,-7173,8136,8139,0,-86,
+			8152,8153,0,-8,8154,8155,0,-100,8168,8169,0,-8,8170,8171,
+			0,-112,8172,8172,0,-7,8184,8185,0,-128,8186,8187,0,-126,
+			8486,8486,0,-7517,8490,8490,0,-8383,8491,8491,0,-8262,8498,8498,
+			0,28,8544,8559,0,16,8579,8579,2,0,9398,9423,0,26,
+			11264,11311,0,48,11360,11360,1,0,11362,11362,0,-10743,11363,11363,
+			0,-3814,11364,11364,0,-10727,11367,11371,2,0,11373,11373,0,-10780,
+			11374,11374,0,-10749,11375,11375,0,-10783,11376,11376,0,-10782,11378,11378,
+			1,0,11381,11381,2,0,11390,11391,0,-10815,11392,11490,1,0,
+			11499,11501,2,0,11506,11506,1,0,42560,42604,1,0,42624,42650,
+			1,0,42786,42798,1,0,42802,42862,1,0,42873,42875,2,0,
+			42877,42877,0,-35332,42878,42886,1,0,42891,42891,2,0,42893,42893,
+			0,-42280,42896,42898,1,0,42902,42920,1,0,42922,42922,0,-42308,
+			42923,42923,0,-42319,42924,42924,0,-42315,42925,42925,0,-42305,42926,42926,
+			0,-42308,42928,42928,0,-42258,42929,42929,0,-42282,42930,42930,0,-42261,
+			42931,42931,0,928,42932,42946,1,0,42948,42948,0,-48,42949,42949,
+			0,-42307,42950,42950,0,-35384,42951,42953,2,0,42955,42955,0,-42343,
+			42956,42956,1,0,42960,42960,1,0,42966,42970,1,0,42972,42972,
+			0,-42561,42997,42997,2,0,43888,43967,0,-38864,65313,65338,0,32
+		];
+
 		private static function fold(c:int):int
 		{
 			if (c >= 65 && c <= 90) return c + 32;
 			if (c >= 192 && c <= 222 && c != 215) return c + 32;
+			if (c < 0x100) return c;
+			var lo:int = 0, hi:int = int(FOLD.length / 4) - 1;
+			while (lo <= hi) {
+				var mid:int = (lo + hi) >> 1;
+				var at:int = mid * 4;
+				if (c < FOLD[at]) {
+					hi = mid - 1;
+				} else if (c > FOLD[at + 1]) {
+					lo = mid + 1;
+				} else {
+					var k:int = FOLD[at + 2];
+					if (k == 1) return (c & ~1) | 1;
+					if (k == 2) return (c + 1) & ~1;
+					return c + FOLD[at + 3];
+				}
+			}
 			return c;
+		}
+
+		// ignoreCase, two strings: each character folded (a backreference: ECMA-262 canonicalization)
+		private static function sameFolded(a:String, b:String):Boolean
+		{
+			if (a.length != b.length) return false;
+			for (var i:int = 0; i < a.length; i++)
+				if (fold(a.charCodeAt(i)) != fold(b.charCodeAt(i))) return false;
+			return true;
 		}
 
 		private function inClass(node:Array, c:int):Boolean
@@ -267,8 +404,13 @@ package
 				if (c >= r[i] && c <= r[i + 1]) hit = true;
 				else if (ignoreCase) {
 					var f:int = fold(c);
-					var u:int = (c >= 97 && c <= 122) ? c - 32 : c;
-					if ((f >= r[i] && f <= r[i + 1]) || (u >= r[i] && u <= r[i + 1])) hit = true;
+					// the upper form of c too: a class written with capitals ([É]) and c lower case
+					var u:int = c >= 97 && c <= 122 ? c - 32 : (c >= 224 && c <= 254 && c != 247 ? c - 32 : c);
+					// and the range's own folded ends (Latin Extended-A: [Ā] takes ā), only when the range
+					// folds as a whole (the same width): [@-Z] folds to 64..122, which would take [ \ ] ^ _ `
+					var lo:int = fold(r[i]), hi:int = fold(r[i + 1]);
+					var whole:Boolean = hi - lo == r[i + 1] - r[i];
+					if ((f >= r[i] && f <= r[i + 1]) || (u >= r[i] && u <= r[i + 1]) || (whole && f >= lo && f <= hi)) hit = true;
 				}
 			}
 			return hit != node[2];
@@ -328,7 +470,7 @@ package
 				if (cap == null || cap[0] < 0) return matchSeq(seq, i + 1, pos, next);
 				var text:String = _s.substring(cap[0], cap[1]);
 				var here:String = _s.substr(pos, text.length);
-				if (ignoreCase ? here.toLowerCase() != text.toLowerCase() : here != text) return -1;
+				if (ignoreCase ? !sameFolded(here, text) : here != text) return -1;
 				return matchSeq(seq, i + 1, pos + text.length, next);
 			}
 			if (k == 9)
@@ -374,11 +516,21 @@ package
 			var min:int = node[2], max:int = node[3], greedy:Boolean = node[4];
 			var self:RegExp = this;
 			var canMore:Boolean = (max < 0 || count < max) && pos != lastPos; // an empty step does not repeat
+			var mine:Array = captureIndices(node[1], []); // the groups inside: reset at each iteration (ECMA-262)
 			var more:Function = function():int {
-				return self.matchSeq([node[1]], 0, pos, function(p:int):int { return self.matchRepeat(node, count + 1, p, pos, next); });
+				var saved:Array = self.copyCaps(); // a failed iteration gives the captures of the last one back
+				for (var k:int = 0; k < mine.length; k++) self._caps[mine[k]] = null;
+				var r:int = self.matchSeq([node[1]], 0, pos, function(p:int):int { return self.matchRepeat(node, count + 1, p, pos, next); });
+				if (r < 0) self._caps = saved;
+				return r;
 			};
-			if (count < min)
-				return (max < 0 || count < max) ? self.matchSeq([node[1]], 0, pos, function(p:int):int { return self.matchRepeat(node, count + 1, p, -1, next); }) : -1;
+			if (count < min) {
+				var saved2:Array = copyCaps();
+				for (var k2:int = 0; k2 < mine.length; k2++) _caps[mine[k2]] = null;
+				var r2:int = (max < 0 || count < max) ? matchSeq([node[1]], 0, pos, function(p:int):int { return self.matchRepeat(node, count + 1, p, -1, next); }) : -1;
+				if (r2 < 0) _caps = saved2;
+				return r2;
+			}
 			if (greedy) {
 				if (canMore) {
 					var r:int = more();
@@ -389,6 +541,21 @@ package
 			var e:int = next(pos);
 			if (e >= 0) return e;
 			return canMore ? more() : -1;
+		}
+
+		// the capture group numbers inside a node (a quantified atom resets them each time)
+		private function captureIndices(node:Array, out:Array):Array
+		{
+			if (node == null) return out;
+			if (node[0] == 9) {
+				if (node[2] >= 0) out.push(node[2]);
+				var alts:Array = node[1];
+				for (var i:int = 0; i < alts.length; i++)
+					for (var j:int = 0; j < alts[i].length; j++) captureIndices(alts[i][j], out);
+			} else if (node[0] == 10) {
+				captureIndices(node[1], out);
+			}
+			return out;
 		}
 
 		private function copyCaps():Array
@@ -421,6 +588,9 @@ package
 				var c:Array = m[2][g];
 				out.push(c == null ? undefined : s.substring(c[0], c[1]));
 			}
+			// as Flash (and ECMA-262): the match Array also has the match's place and the input
+			out.index = m[0];
+			out.input = s;
 			return out;
 		}
 
@@ -458,7 +628,7 @@ package
 				from = m[1] > m[0] ? m[1] : m[1] + 1;
 			}
 			re.lastIndex = 0;
-			return all.length == 0 ? null : all;
+			return all; /* an empty Array, not null, when nothing matched (Flash: Ruffle string.rs) */
 		}
 
 		// String.search(re)

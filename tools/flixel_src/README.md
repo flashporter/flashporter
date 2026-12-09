@@ -9,4 +9,5 @@ has no Flixel of its own: it uses the official source kept here.
   (`2.55/license.txt`). Untouched: every difference from the Flash Player is fixed in tools/as2c,
   the AS3 library (tools/as2c/lib) or the runtime, never in these files.
 
-port.json can name another one: `"translated": {"flixel": "<folder of FlxG.as>"}`.
+port.json can name another one: `"translated": {"libraries": ["<folder of FlxG.as>"]}` (the old
+`"flixel"` key is still read).

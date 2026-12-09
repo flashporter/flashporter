@@ -42,6 +42,7 @@ typedef struct GpuCmd {
 	uint8_t cont;          /* REFLECT strip: reuse the scene copy of the previous strip */
 	uint8_t smooth;        /* IMAGE: bilinear filtering (BitmapData.draw smoothing=true) */
 	uint8_t deferred;      /* IMAGE: tint includes src's pending colour transform (flash.h ctPending) */
+	uint8_t clipped;       /* IMAGE: cut to clipX, clipY, clipW, clipH by the players (a turned matrix with a clip) */
 	BitmapData *view;      /* the camera buffer this command draws into (gpuView); NULL = Gpu_screen */
 	int16_t dx;
 	BitmapData *target;    /* NULL = screen, else a gpuSurface bitmap */            /* right-eye shift (Stereo_dx when recorded) */
@@ -51,6 +52,7 @@ typedef struct GpuCmd {
 	float tint[4];         /* r, g, b, a multipliers */
 	uint32_t color;        /* FILL: ARGB */
 	float fx, fy, fw, fh;  /* FILL rectangle */
+	float clipX, clipY, clipW, clipH; /* IMAGE clipped: the clip rectangle in target pixels */
 	/* IMAGE drawn as strips (segN > 0): list->segs[seg0 .. seg0 + segN) are pieces of src, each drawn with this
 	   command's matrix, tint and blend but its own source rectangle, translation and stereo shift; sx..sh is
 	   their bounds. A DisplacementMapFilter on a GPU surface (flash/gpu.c ripple_strips): one command, one

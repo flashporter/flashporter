@@ -27,6 +27,12 @@ package
 			trace(String(n), String(u), String(o), String(n).length, String(3), String(true));
 			var keep:String = n;
 			trace(keep == null);
+			var vv:Vector.<String> = new <String>["a"];
+			var oo:Object = vv;
+			var cc:Vector.<String> = oo as Vector.<String>;
+			trace(cc != null, cc.length, cc[0]);
+			var aa:Array = [1];
+			trace(aa is Vector.<String>, (aa as Vector.<String>) == null, (null as Vector.<String>) == null);
 		}
 	}
 }

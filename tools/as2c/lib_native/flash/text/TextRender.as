@@ -8,6 +8,7 @@ package flash.text
 	public class TextRender
 	{
 		public static function advance(font:String, size:int, code:int):int { return 0; }
+		public static function advanceText(font:String, size:int, text:String):int { return 0; }
 		public static function ascent(font:String, size:int):int { return 0; }
 		public static function descent(font:String, size:int):int { return 0; }
 		public static function lineHeight(font:String, size:int):int { return 0; }

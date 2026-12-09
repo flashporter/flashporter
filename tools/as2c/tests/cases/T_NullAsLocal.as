@@ -61,6 +61,16 @@ package
 			trace(typed());
 			trace(mixed());
 			trace(closure());
+			// a null Array's item: TypeError #1009 in Flash (it was undefined)
+			var none:Array = null;
+			try
+			{
+				trace(none[0]);
+			}
+			catch (e:Error)
+			{
+				trace("array", e.errorID);
+			}
 		}
 	}
 }

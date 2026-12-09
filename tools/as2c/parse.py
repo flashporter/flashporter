@@ -63,8 +63,19 @@ class Tok:
 NAMESPACES = {}
 
 
+def section_name(inner):
+    """FFDec's §name§: the name as the program keeps it. The characters an AS3 identifier cannot
+    have become '_' and a name that starts with a digit gets a leading '_' (0A_png$... is no C
+    identifier: the class would not compile). as2c.py's keep_linked uses the same rule to find
+    the classes named this way."""
+    name = re.sub(r"[^A-Za-z0-9_$]", "_", inner) or "_"
+    return "_" + name if name[0].isdigit() else name
+
+
 def tokenize(src):
     """-> (tokens, comments). comments: list of (line, text, own_line)"""
+    # a non-breaking space in a decompiled source is a space (Away3D's Sound3D.as:52, AwayStats.as:639)
+    src = src.replace("\xa0", " ")
     gap = [False]  # a space, newline or comment since the last token
 
     class Tokens(list):
@@ -88,11 +99,15 @@ def tokenize(src):
             # FFDec writes a name that is not an AS3 identifier between section signs: one identifier
             end = src.find("§", i + 1)
             if end > i:
-                inner = re.sub(r"[^A-Za-z0-9_$]", "_", src[i + 1:end]) or "_"
-                toks.append(Tok("id", inner, line, nl))
+                toks.append(Tok("id", section_name(src[i + 1:end]), line, nl))
                 nl = False
                 i = end + 1
                 continue
+        if src[i] == "." and nl and src.startswith(".trace(", i):
+            # FFDec lost the object of a call and wrote a statement as `.trace(x)`; trace is a
+            # global function, so the dot is dropped (nothing is valid in front of a statement's dot)
+            i += 1
+            continue
         m = TOKEN_RE.match(src, i)
         if m:
             k = m.lastgroup
@@ -327,6 +342,9 @@ class Parser:
                 self.expect("}")
                 continue
             meta = self.metadata()
+            if self.at("use"):  # use namespace ns; after a [Meta] (Away3D's Clipping.as:43)
+                self.skip_namespace_decl()
+                continue
             mods = self.modifiers()
             if self.tok.v == "namespace":
                 self.skip_namespace_decl()
@@ -561,11 +579,26 @@ class Parser:
         t = self.tok
         line = t.line
         v = t.v if t.t in ("kw", "punct") else None
+        if t.t in ("id", "kw") and t.v == "CONFIG" and self.peek().v == "::":
+            self.p += 2  # CONFIG ::
+            name = self.name_any()
+            if self.at("{"):
+                return Node("ConfigBlock", line, name=name, body=self.block())
+            self.expect(";")
+            return Node("Empty", line)
         if v == "{":
             return self.block()
         if v == ";":
             self.p += 1
             return Node("Empty", line)
+        if t.v == "default" and self.peek().v == "xml" and self.peek(2).v == "namespace":
+            # `default xml namespace = expr;` (E4X): it only changes how XML names resolve, which
+            # as2c's XML runtime does itself; the expression is evaluated and dropped
+            self.p += 3
+            self.expect("=")
+            e = self.expression()
+            self.end_statement()
+            return Node("Expr", line, expr=e)
         if v in ("var", "const"):
             s = self.var_statement()
             self.end_statement()
@@ -855,6 +888,8 @@ class Parser:
                 return Node("Name", line, name="Vector.<%s>" % inner)
             if self.at("::") and self.peek().t in ("id", "kw"):  # ns::name
                 self.p += 1
+                if t.v == "CONFIG":  # CONFIG::name: a compile-time constant (mxmlc)
+                    return Node("Config", line, name=self.name_any())
                 return Node("Name", line, name=self.name_any())
             return Node("Name", line, name=t.v)
         if t.t == "kw":

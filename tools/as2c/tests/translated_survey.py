@@ -41,7 +41,7 @@ def run(name):
         for f in out.glob("*"):
             f.unlink()
     out.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, str(AS2C), "--src", str(game / src), "--flixel", str(game / flixel), "--out", str(out)] + (["--skip"] + skip if skip else [])
+    cmd = [sys.executable, str(AS2C), "--src", str(game / src), "--library", str(game / flixel), "--out", str(out)] + (["--skip"] + skip if skip else [])
     r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
     kinds = Counter()
     for c in out.glob("*.c"):

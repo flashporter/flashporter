@@ -1,0 +1,9449 @@
+{
+ "about": "Derived by tools/api_registry/build.py: a status is evidence, never a guess. implemented = a source defines it; unsupported = missing_flash_api.csv; partial / stub / platform-limited = a person's note and a test (run_tests.py 'api'). Members are added as they are verified.",
+ "classes": {
+  "ArgumentError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ArgumentError": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_BitmapView",
+    "T_Display",
+    "T_Errors",
+    "T_Text"
+   ],
+   "where": [
+    "tools/as2c/lib/ArgumentError.as"
+   ]
+  },
+  "Bitmap": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {},
+   "status": "implemented",
+   "tests": [
+    "T_LoaderNames",
+    "T_LoadPng",
+    "T_PaletteImage"
+   ],
+   "where": [
+    "flash/flash.c"
+   ]
+  },
+  "BitmapData": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "applyColorMatrixFilter": "native",
+    "applyDisplacementFilter": "native",
+    "applyFilter": "native",
+    "blendOver": "native",
+    "check": "native",
+    "clone": "native",
+    "colorTransform": "native",
+    "copyPixels": "native",
+    "copyPixelsMasked": "native",
+    "ctor": "native",
+    "dispose": "native",
+    "draw": "native",
+    "drawPixels": "native",
+    "fillRect": "native",
+    "fillSpan": "native",
+    "flushDisposed": "native",
+    "fromEmbed": "native",
+    "getPixel": "native",
+    "getPixel32": "native",
+    "get_rect": "native",
+    "hitTest": "native",
+    "lock": "native",
+    "new": "native",
+    "noise": "native",
+    "packIdle": "native",
+    "perlinNoise": "native",
+    "pixelsNow": "native",
+    "rowsUniform": "native",
+    "setPixel": "native",
+    "setPixel32": "native",
+    "settleNow": "native",
+    "unlock": "native",
+    "unshare": "native"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditGfx",
+    "T_AuditOrder",
+    "T_BitmapFill",
+    "T_BitmapView",
+    "T_BlendModes",
+    "T_CopyMask",
+    "T_CopyNegative",
+    "T_EvalOnce",
+    "T_Flash",
+    "T_GraphicsData",
+    "T_LazyBitmap",
+    "T_LoadPng",
+    "T_NurseryBitmap",
+    "T_PaletteImage",
+    "T_Pixels",
+    "T_ScanFilter",
+    "T_ScanRaster",
+    "T_ScanText",
+    "T_SimpleButton",
+    "T_SortSaveMask",
+    "T_Stage3D",
+    "T_Text",
+    "T_TextField",
+    "T_TextGrown"
+   ],
+   "where": [
+    "flash/flash.c"
+   ]
+  },
+  "Date": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Date": "method",
+    "UTC": "method",
+    "date": "set",
+    "dateUTC": "set",
+    "day": "get",
+    "dayUTC": "get",
+    "fullYear": "set",
+    "fullYearUTC": "set",
+    "getDate": "method",
+    "getDay": "method",
+    "getFullYear": "method",
+    "getHours": "method",
+    "getMilliseconds": "method",
+    "getMinutes": "method",
+    "getMonth": "method",
+    "getSeconds": "method",
+    "getTime": "method",
+    "getTimezoneOffset": "method",
+    "getUTCDate": "method",
+    "getUTCDay": "method",
+    "getUTCFullYear": "method",
+    "getUTCHours": "method",
+    "getUTCMilliseconds": "method",
+    "getUTCMinutes": "method",
+    "getUTCMonth": "method",
+    "getUTCSeconds": "method",
+    "hours": "set",
+    "hoursUTC": "set",
+    "milliseconds": "set",
+    "millisecondsUTC": "set",
+    "minutes": "set",
+    "minutesUTC": "set",
+    "month": "set",
+    "monthUTC": "set",
+    "parse": "method",
+    "seconds": "set",
+    "secondsUTC": "set",
+    "setDate": "method",
+    "setFullYear": "method",
+    "setHours": "method",
+    "setMilliseconds": "method",
+    "setMinutes": "method",
+    "setMonth": "method",
+    "setSeconds": "method",
+    "setTime": "method",
+    "setUTCDate": "method",
+    "setUTCFullYear": "method",
+    "setUTCHours": "method",
+    "setUTCMilliseconds": "method",
+    "setUTCMinutes": "method",
+    "setUTCMonth": "method",
+    "setUTCSeconds": "method",
+    "time": "set",
+    "timezoneOffset": "get",
+    "toDateString": "method",
+    "toLocaleDateString": "method",
+    "toLocaleString": "method",
+    "toLocaleTimeString": "method",
+    "toString": "method",
+    "toTimeString": "method",
+    "toUTCString": "method",
+    "valueOf": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Date",
+    "T_ObjectNumber"
+   ],
+   "where": [
+    "tools/as2c/lib/Date.as"
+   ]
+  },
+  "DefinitionError": {
+   "games": [],
+   "members": {
+    "DefinitionError": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/DefinitionError.as"
+   ]
+  },
+  "Error": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Error": "method",
+    "errorID": "get",
+    "getStackTrace": "method",
+    "message": "field",
+    "name": "field",
+    "toString": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditArgs",
+    "T_AuditLib",
+    "T_AuditLine",
+    "T_AuditOrder",
+    "T_BitmapView",
+    "T_BytesPages",
+    "T_Dynamic",
+    "T_Errors",
+    "T_FieldWrite",
+    "T_Finally",
+    "T_IsClassValue",
+    "T_JooCatch",
+    "T_JooIs",
+    "T_JooStatements",
+    "T_Kingdom",
+    "T_MapNumbers",
+    "T_NameSearch",
+    "T_NullAsLocal",
+    "T_NullThrow",
+    "T_PreSwitchThrow",
+    "T_RegExp",
+    "T_ScanBytes",
+    "T_ScanLang",
+    "T_SortSaveMask",
+    "T_Try",
+    "T_ValueLocals"
+   ],
+   "where": [
+    "tools/as2c/lib/Error.as"
+   ]
+  },
+  "EvalError": {
+   "games": [],
+   "members": {
+    "EvalError": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/EvalError.as"
+   ]
+  },
+  "JSON": {
+   "games": [
+    "blockscometh",
+    "fearless",
+    "kingdom",
+    "levelup",
+    "snailiad"
+   ],
+   "members": {
+    "parse": "method",
+    "stringify": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditLib",
+    "T_LangGaps"
+   ],
+   "where": [
+    "tools/as2c/lib/JSON.as"
+   ]
+  },
+  "JSONParser": {
+   "games": [
+    "blockscometh",
+    "fearless",
+    "kingdom",
+    "levelup",
+    "snailiad"
+   ],
+   "members": {
+    "JSONParser": "method",
+    "at": "field",
+    "fail": "method",
+    "space": "method",
+    "text": "field",
+    "value": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/JSONParser.as"
+   ]
+  },
+  "NativeClasses": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "names": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib_native/NativeClasses.as"
+   ]
+  },
+  "NativeClock": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "now": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib_native/NativeClock.as"
+   ]
+  },
+  "NativeError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "uncaught": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib_native/NativeError.as"
+   ]
+  },
+  "NativeFile": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "bytesOfHex": "method",
+    "deleteData": "method",
+    "hexOf": "method",
+    "read": "method",
+    "readBytes": "method",
+    "readData": "method",
+    "readDataLegacy": "method",
+    "writeData": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_SharedObjectBytes"
+   ],
+   "where": [
+    "tools/as2c/lib_native/NativeFile.as"
+   ]
+  },
+  "NativeGc": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "frameEnd": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_NurseryBitmap",
+    "T_NurseryCards",
+    "T_NurseryStores"
+   ],
+   "where": [
+    "tools/as2c/lib_native/NativeGc.as"
+   ]
+  },
+  "NativeKeyboard": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "open": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib_native/NativeKeyboard.as"
+   ]
+  },
+  "NativeReflect": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "publicVars": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib_native/NativeReflect.as"
+   ]
+  },
+  "NativeText": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "screen": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib_native/NativeText.as"
+   ]
+  },
+  "NativeWeak": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "get": "method",
+    "hold": "method",
+    "same": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib_native/NativeWeak.as"
+   ]
+  },
+  "Point": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "add": "native",
+    "alloc": "native",
+    "clone": "native",
+    "copyFrom": "native",
+    "ctor": "native",
+    "distance": "native",
+    "equals": "native",
+    "get_length": "native",
+    "interpolate": "native",
+    "new": "native",
+    "normalize": "native",
+    "offset": "native",
+    "polar": "native",
+    "setTo": "native",
+    "subtract": "native",
+    "toString": "native"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditGfx",
+    "T_AuditOrder",
+    "T_BitmapView",
+    "T_BlendModes",
+    "T_CopyMask",
+    "T_CopyNegative",
+    "T_Display",
+    "T_EvalOnce",
+    "T_FieldWrite",
+    "T_Flash",
+    "T_Geom",
+    "T_IndexOfObject",
+    "T_IsClassValue",
+    "T_LazyBitmap",
+    "T_NurseryBitmap",
+    "T_PaletteImage",
+    "T_Pixels",
+    "T_ScanFilter",
+    "T_ScanRaster",
+    "T_ScanStruct",
+    "T_ValuePtr"
+   ],
+   "where": [
+    "flash/flash.c"
+   ]
+  },
+  "QName": {
+   "games": [
+    "snailiad"
+   ],
+   "members": {
+    "QName": "method",
+    "localName": "field",
+    "toString": "method",
+    "uri": "field",
+    "valueOf": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_LangGaps"
+   ],
+   "where": [
+    "tools/as2c/lib/QName.as"
+   ]
+  },
+  "RangeError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "RangeError": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AmfVector",
+    "T_AuditArgs",
+    "T_AuditLine",
+    "T_Display",
+    "T_Errors",
+    "T_Globals",
+    "T_ScanLength",
+    "T_Text",
+    "T_Utils3D"
+   ],
+   "where": [
+    "tools/as2c/lib/RangeError.as"
+   ]
+  },
+  "Rectangle": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "alloc": "native",
+    "clone": "native",
+    "contains": "native",
+    "containsPoint": "native",
+    "containsRect": "native",
+    "copyFrom": "native",
+    "ctor": "native",
+    "equals": "native",
+    "get_bottom": "native",
+    "get_bottomRight": "native",
+    "get_left": "native",
+    "get_right": "native",
+    "get_size": "native",
+    "get_top": "native",
+    "get_topLeft": "native",
+    "inflate": "native",
+    "inflatePoint": "native",
+    "intersection": "native",
+    "intersects": "native",
+    "isEmpty": "native",
+    "new": "native",
+    "offset": "native",
+    "offsetPoint": "native",
+    "setEmpty": "native",
+    "setTo": "native",
+    "set_bottom": "native",
+    "set_left": "native",
+    "set_right": "native",
+    "set_top": "native",
+    "toString": "native",
+    "union": "native"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditGfx",
+    "T_AuditOrder",
+    "T_AuditSwitchAdd",
+    "T_BitmapView",
+    "T_BlendModes",
+    "T_CopyMask",
+    "T_CopyNegative",
+    "T_Display",
+    "T_EvalOnce",
+    "T_FieldWrite",
+    "T_Flash",
+    "T_Geom",
+    "T_IndexOfObject",
+    "T_IsClassValue",
+    "T_LazyBitmap",
+    "T_NurseryBitmap",
+    "T_PaletteImage",
+    "T_Pixels",
+    "T_PushRect",
+    "T_RectInArray",
+    "T_ScanFilter",
+    "T_ScanLib",
+    "T_ScanRaster",
+    "T_ScanStruct",
+    "T_SortSaveMask"
+   ],
+   "where": [
+    "flash/flash.c"
+   ]
+  },
+  "ReferenceError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ReferenceError": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Errors",
+    "T_Try"
+   ],
+   "where": [
+    "tools/as2c/lib/ReferenceError.as"
+   ]
+  },
+  "RegExp": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "RegExp": "method",
+    "dotall": "field",
+    "exec": "method",
+    "extended": "field",
+    "global": "field",
+    "ignoreCase": "field",
+    "lastIndex": "field",
+    "multiline": "field",
+    "source": "field",
+    "stringMatch": "method",
+    "stringReplace": "method",
+    "stringSearch": "method",
+    "stringSplit": "method",
+    "test": "method",
+    "toString": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditArgs",
+    "T_Kingdom",
+    "T_RegExp"
+   ],
+   "where": [
+    "tools/as2c/lib/RegExp.as"
+   ]
+  },
+  "SecurityError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "fearless",
+    "kingdom",
+    "levelup",
+    "robotwantskitty",
+    "snailiad"
+   ],
+   "members": {
+    "SecurityError": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/SecurityError.as"
+   ]
+  },
+  "SoftKeyboard": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "answer": "field",
+    "ask": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_TextField"
+   ],
+   "where": [
+    "tools/as2c/lib/SoftKeyboard.as"
+   ]
+  },
+  "SyntaxError": {
+   "games": [
+    "blockscometh",
+    "fearless",
+    "kingdom",
+    "levelup",
+    "snailiad"
+   ],
+   "members": {
+    "SyntaxError": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditLib"
+   ],
+   "where": [
+    "tools/as2c/lib/SyntaxError.as"
+   ]
+  },
+  "TypeError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "TypeError": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_ArgsNul",
+    "T_AuditLib",
+    "T_Errors",
+    "T_JooCast",
+    "T_JooIs",
+    "T_LangGaps",
+    "T_LangMore",
+    "T_NullAsLocal",
+    "T_NullThrow",
+    "T_PrivateByName",
+    "T_ScanNull",
+    "T_Text"
+   ],
+   "where": [
+    "tools/as2c/lib/TypeError.as"
+   ]
+  },
+  "URICodec": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "decode": "method",
+    "encode": "method",
+    "escape": "method",
+    "unescape": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/URICodec.as"
+   ]
+  },
+  "URIError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "URIError": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Globals"
+   ],
+   "where": [
+    "tools/as2c/lib/URIError.as"
+   ]
+  },
+  "VerifyError": {
+   "games": [],
+   "members": {
+    "VerifyError": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/VerifyError.as"
+   ]
+  },
+  "flash.accessibility": {
+   "games": [],
+   "members": {},
+   "note": "3DS'te anlamsiz",
+   "package": true,
+   "priority": "Low",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.accessibility.Accessibility": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "active": "get",
+    "sendEvent": "method",
+    "updateProperties": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/accessibility/Accessibility.as"
+   ]
+  },
+  "flash.accessibility.AccessibilityProperties": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "AccessibilityProperties": "method",
+    "description": "field",
+    "forceSimple": "field",
+    "name": "field",
+    "noAutoLabeling": "field",
+    "shortcut": "field",
+    "silent": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/accessibility/AccessibilityProperties.as"
+   ]
+  },
+  "flash.debugger": {
+   "games": [],
+   "members": {},
+   "note": "3DS'te anlamsiz",
+   "package": true,
+   "priority": "Low",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.desktop.NativeApplication": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "activate": "method",
+    "activeWindow": "field",
+    "applicationDescriptor": "field",
+    "applicationID": "field",
+    "autoExit": "field",
+    "exit": "method",
+    "idleThreshold": "field",
+    "nativeApplication": "get",
+    "publisherID": "field",
+    "runtimeVersion": "field",
+    "supportsDockIcon": "get",
+    "supportsMenu": "get",
+    "supportsSystemTrayIcon": "get",
+    "systemIdleMode": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/desktop/NativeApplication.as"
+   ]
+  },
+  "flash.desktop.NativeProcess": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "NativeProcess": "method",
+    "closeInput": "method",
+    "exit": "method",
+    "isSupported": "get",
+    "running": "field",
+    "standardError": "field",
+    "standardInput": "field",
+    "standardOutput": "field",
+    "start": "method"
+   },
+   "note": "the API inventory says missing (Medium): Native process",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/desktop/NativeProcess.as"
+   ]
+  },
+  "flash.desktop.NativeProcessStartupInfo": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "NativeProcessStartupInfo": "method",
+    "arguments": "field",
+    "executable": "field",
+    "workingDirectory": "field"
+   },
+   "note": "the API inventory says missing (Medium): Native process startup info",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/desktop/NativeProcessStartupInfo.as"
+   ]
+  },
+  "flash.desktop.SystemIdleMode": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "KEEP_AWAKE": "const",
+    "NORMAL": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/desktop/SystemIdleMode.as"
+   ]
+  },
+  "flash.display.Bitmap": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Bitmap": "method",
+    "bitmapData": "field",
+    "pixelSnapping": "field",
+    "smoothing": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_PaletteImage"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/Bitmap.as"
+   ]
+  },
+  "flash.display.BitmapDataChannel": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ALPHA": "const",
+    "BLUE": "const",
+    "GREEN": "const",
+    "RED": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/BitmapDataChannel.as"
+   ]
+  },
+  "flash.display.BlendMode": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ADD": "const",
+    "ALPHA": "const",
+    "DARKEN": "const",
+    "DIFFERENCE": "const",
+    "ERASE": "const",
+    "HARDLIGHT": "const",
+    "INVERT": "const",
+    "LAYER": "const",
+    "LIGHTEN": "const",
+    "MULTIPLY": "const",
+    "NORMAL": "const",
+    "OVERLAY": "const",
+    "SCREEN": "const",
+    "SHADER": "const",
+    "SUBTRACT": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/BlendMode.as"
+   ]
+  },
+  "flash.display.CapsStyle": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "NONE": "const",
+    "ROUND": "const",
+    "SQUARE": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/CapsStyle.as"
+   ]
+  },
+  "flash.display.DisplayObject": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "DisplayObject": "method",
+    "IDENTITY_CT": "const",
+    "accessibilityProperties": "field",
+    "addBounds": "method",
+    "addBoundsAsChild": "method",
+    "addContentBounds": "method",
+    "adoptingClass": "field",
+    "adoptingStage": "field",
+    "alpha": "field",
+    "blendMode": "field",
+    "blendShader": "set",
+    "boundsThrough": "method",
+    "broadcast": "method",
+    "cacheAsBitmap": "field",
+    "childCT": "method",
+    "composeCT": "method",
+    "concatMatrix": "method",
+    "concatenatedMatrix": "method",
+    "contentBoundsThrough": "method",
+    "contentBox": "method",
+    "contentCacheKey": "method",
+    "contentRecordable": "method",
+    "contentRect": "method",
+    "drawContent": "method",
+    "drawOnto": "method",
+    "filters": "field",
+    "getBounds": "method",
+    "getRect": "method",
+    "globalToLocal": "method",
+    "height": "set",
+    "hitTestObject": "method",
+    "hitTestPoint": "method",
+    "invertMatrix": "method",
+    "isBroadcast": "method",
+    "isMaskObject": "method",
+    "layerTarget": "field",
+    "layersBegin": "method",
+    "loadedBy": "field",
+    "loaderInfo": "get",
+    "localMatrix": "method",
+    "localToGlobal": "method",
+    "mask": "set",
+    "matrixIn": "method",
+    "mouseHitTest": "method",
+    "mouseX": "get",
+    "mouseY": "get",
+    "name": "field",
+    "opaqueBackground": "field",
+    "ownColorTransform": "method",
+    "parent": "get",
+    "pixelContent": "method",
+    "pointerX": "field",
+    "pointerY": "field",
+    "rectThrough": "method",
+    "renderClipped": "method",
+    "renderContent": "method",
+    "renderTree": "method",
+    "root": "get",
+    "rotation": "set",
+    "rotationX": "field",
+    "rotationY": "field",
+    "rotationZ": "field",
+    "scale9Grid": "field",
+    "scaleX": "field",
+    "scaleY": "field",
+    "scaleZ": "field",
+    "scrollRect": "field",
+    "setOwnColorTransform": "method",
+    "stage": "get",
+    "transform": "set",
+    "unionBounds": "method",
+    "visible": "field",
+    "width": "set",
+    "withAlpha": "method",
+    "x": "field",
+    "y": "field",
+    "z": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Globals",
+    "T_SimpleButton"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/DisplayObject.as"
+   ]
+  },
+  "flash.display.DisplayObjectContainer": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "DisplayObjectContainer": "method",
+    "addChild": "method",
+    "addChildAt": "method",
+    "adoptDocument": "method",
+    "broadcastTree": "method",
+    "contains": "method",
+    "getChildAt": "method",
+    "getChildByName": "method",
+    "getChildIndex": "method",
+    "getObjectsUnderPoint": "method",
+    "mouseChildren": "field",
+    "mouseTargetAt": "method",
+    "numChildren": "get",
+    "removeChild": "method",
+    "removeChildAt": "method",
+    "removeChildren": "method",
+    "setChildIndex": "method",
+    "swapChildren": "method",
+    "swapChildrenAt": "method",
+    "tabChildren": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/DisplayObjectContainer.as"
+   ]
+  },
+  "flash.display.FrameLabel": {
+   "games": [
+    "fearless",
+    "zfstarlingtd",
+    "splitscreen",
+    "flixel",
+    "kingdomgen"
+   ],
+   "members": {},
+   "note": "MovieClip frame etiketi",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.display.GradientType": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "LINEAR": "const",
+    "RADIAL": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_ScanRaster"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/GradientType.as"
+   ]
+  },
+  "flash.display.Graphics": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "beginBitmapFill": "method",
+    "beginFill": "method",
+    "beginGradientFill": "method",
+    "bounds": "method",
+    "boundsShared": "method",
+    "clear": "method",
+    "contentKey": "method",
+    "copyFrom": "method",
+    "cubicCurveTo": "method",
+    "curveTo": "method",
+    "drawCircle": "method",
+    "drawEllipse": "method",
+    "drawGraphicsData": "method",
+    "drawPath": "method",
+    "drawRect": "method",
+    "drawRoundRect": "method",
+    "endFill": "method",
+    "hasPaths": "method",
+    "lineGradientStyle": "method",
+    "lineStyle": "method",
+    "lineTo": "method",
+    "moveTo": "method",
+    "recordableOn": "method",
+    "render": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_GraphicsData"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/Graphics.as"
+   ]
+  },
+  "flash.display.GraphicsBitmapFill": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "GraphicsBitmapFill": "method",
+    "bitmapData": "field",
+    "matrix": "field",
+    "repeat": "field",
+    "smooth": "field"
+   },
+   "note": "the API inventory says missing (High): Bitmap fill veri sinifi",
+   "priority": "High",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/GraphicsBitmapFill.as"
+   ]
+  },
+  "flash.display.GraphicsEndFill": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "GraphicsEndFill": "method"
+   },
+   "note": "the API inventory says missing (High): End fill veri sinifi",
+   "priority": "High",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/GraphicsEndFill.as"
+   ]
+  },
+  "flash.display.GraphicsGradientFill": {
+   "games": [],
+   "members": {},
+   "note": "Gradient fill veri sinifi",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.display.GraphicsPath": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "GraphicsPath": "method",
+    "commands": "field",
+    "data": "field",
+    "winding": "field"
+   },
+   "note": "the API inventory says missing (High): drawPath + fill pikseli",
+   "priority": "High",
+   "status": "partial",
+   "tests": [
+    "T_GraphicsData"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/GraphicsPath.as"
+   ]
+  },
+  "flash.display.GraphicsPathCommand": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "CURVE_TO": "const",
+    "LINE_TO": "const",
+    "MOVE_TO": "const",
+    "NO_OP": "const",
+    "WIDE_LINE_TO": "const",
+    "WIDE_MOVE_TO": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_GraphicsData"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/GraphicsPathCommand.as"
+   ]
+  },
+  "flash.display.GraphicsRaster": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "fillPolygon": "method",
+    "recordable": "method",
+    "stageBitmap": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib_native/flash/display/GraphicsRaster.as"
+   ]
+  },
+  "flash.display.GraphicsSolidFill": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "GraphicsSolidFill": "method",
+    "alpha": "field",
+    "color": "field"
+   },
+   "note": "the API inventory says missing (High): Solid fill veri sinifi",
+   "priority": "High",
+   "status": "partial",
+   "tests": [
+    "T_GraphicsData"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/GraphicsSolidFill.as"
+   ]
+  },
+  "flash.display.GraphicsStroke": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "GraphicsStroke": "method",
+    "caps": "field",
+    "fill": "field",
+    "joints": "field",
+    "miterLimit": "field",
+    "pixelHinting": "field",
+    "scaleMode": "field",
+    "thickness": "field"
+   },
+   "note": "the API inventory says missing (High): Stroke veri sinifi",
+   "priority": "High",
+   "status": "partial",
+   "tests": [
+    "T_GraphicsData"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/GraphicsStroke.as"
+   ]
+  },
+  "flash.display.GraphicsTrianglePath": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "GraphicsTrianglePath": "method",
+    "culling": "field",
+    "indices": "field",
+    "uvtData": "field",
+    "vertices": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/GraphicsTrianglePath.as"
+   ]
+  },
+  "flash.display.InteractiveObject": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "InteractiveObject": "method",
+    "contextMenu": "field",
+    "doubleClickEnabled": "field",
+    "focusRect": "field",
+    "mouseEnabled": "field",
+    "needsSoftKeyboard": "field",
+    "tabEnabled": "field",
+    "tabIndex": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_ScanLib",
+    "T_SimpleButton"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/InteractiveObject.as"
+   ]
+  },
+  "flash.display.InterpolationMethod": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "LINEAR_RGB": "const",
+    "RGB": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/InterpolationMethod.as"
+   ]
+  },
+  "flash.display.JointStyle": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BEVEL": "const",
+    "MITER": "const",
+    "ROUND": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/JointStyle.as"
+   ]
+  },
+  "flash.display.KongregateOffline": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "KongregateOffline": "method",
+    "images": "field",
+    "isApiUrl": "method",
+    "mtx": "field",
+    "scores": "field",
+    "services": "field",
+    "sharedContent": "field",
+    "stats": "field",
+    "user": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/KongregateOffline.as"
+   ]
+  },
+  "flash.display.KongregateOfflinePart": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "KongregateOfflinePart": "method",
+    "connect": "method",
+    "getGameAuthToken": "method",
+    "getUserId": "method",
+    "getUsername": "method",
+    "isConnected": "method",
+    "isGuest": "method",
+    "requestList": "method",
+    "setMode": "method",
+    "showRegistrationBox": "method",
+    "showSignInBox": "method",
+    "submit": "method",
+    "submitArray": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/KongregateOfflinePart.as"
+   ]
+  },
+  "flash.display.LineScaleMode": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "HORIZONTAL": "const",
+    "NONE": "const",
+    "NORMAL": "const",
+    "VERTICAL": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/LineScaleMode.as"
+   ]
+  },
+  "flash.display.Loader": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Loader": "method",
+    "close": "method",
+    "content": "get",
+    "contentLoaderInfo": "get",
+    "decodePng": "method",
+    "isPicture": "method",
+    "load": "method",
+    "loadBytes": "method",
+    "swfFrames": "method",
+    "uncaughtErrorEvents": "field",
+    "unload": "method",
+    "unloadAndStop": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditLoaderTimer",
+    "T_LoaderNames",
+    "T_LoadPng",
+    "T_MadeSound",
+    "T_ScanLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/Loader.as"
+   ]
+  },
+  "flash.display.LoaderInfo": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "LoaderInfo": "method",
+    "actionScriptVersion": "field",
+    "applicationDomain": "field",
+    "bytes": "field",
+    "bytesLoaded": "field",
+    "bytesTotal": "field",
+    "childAllowsParent": "field",
+    "content": "field",
+    "contentType": "field",
+    "frameRate": "field",
+    "height": "field",
+    "isURLInaccessible": "field",
+    "loader": "field",
+    "loaderURL": "field",
+    "parameters": "field",
+    "parentAllowsChild": "field",
+    "sameDomain": "field",
+    "sharedEvents": "field",
+    "swfVersion": "field",
+    "url": "field",
+    "width": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/LoaderInfo.as"
+   ]
+  },
+  "flash.display.MovieClip": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "MovieClip": "method",
+    "addFrameScript": "method",
+    "advanceAll": "method",
+    "currentFrame": "get",
+    "currentFrameLabel": "field",
+    "currentLabel": "field",
+    "currentScene": "field",
+    "enabled": "field",
+    "framesLoaded": "get",
+    "gotoAndPlay": "method",
+    "gotoAndStop": "method",
+    "isPlaying": "get",
+    "nextFrame": "method",
+    "play": "method",
+    "prevFrame": "method",
+    "scenes": "field",
+    "setTimeline": "method",
+    "stop": "method",
+    "totalFrames": "get",
+    "trackAsMenu": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Display"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/MovieClip.as"
+   ]
+  },
+  "flash.display.NativePicture": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "exists": "method",
+    "gen": "method",
+    "load": "method",
+    "recorded": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib_native/flash/display/NativePicture.as"
+   ]
+  },
+  "flash.display.PixelSnapping": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ALWAYS": "const",
+    "AUTO": "const",
+    "NEVER": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/PixelSnapping.as"
+   ]
+  },
+  "flash.display.Scene": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "fearless",
+    "kingdomgen",
+    "platformgame",
+    "splitscreen",
+    "starling-samples",
+    "zfstarlingtd"
+   ],
+   "members": {},
+   "note": "MovieClip metadata",
+   "priority": "Medium",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.display.Shader": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Shader": "method",
+    "byteCode": "set",
+    "data": "field",
+    "precisionHint": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/Shader.as"
+   ]
+  },
+  "flash.display.ShaderData": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ShaderData": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/ShaderData.as"
+   ]
+  },
+  "flash.display.ShaderInput": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ShaderInput": "method",
+    "channels": "field",
+    "height": "field",
+    "index": "field",
+    "input": "field",
+    "width": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/ShaderInput.as"
+   ]
+  },
+  "flash.display.ShaderJob": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ShaderJob": "method",
+    "cancel": "method",
+    "height": "field",
+    "progress": "field",
+    "shader": "field",
+    "start": "method",
+    "target": "field",
+    "width": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/ShaderJob.as"
+   ]
+  },
+  "flash.display.ShaderParameter": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ShaderParameter": "method",
+    "index": "field",
+    "type": "field",
+    "value": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/ShaderParameter.as"
+   ]
+  },
+  "flash.display.Shape": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Shape": "method",
+    "graphics": "get"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_BitmapFill",
+    "T_Flash",
+    "T_GraphicsData",
+    "T_ScanRaster"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/Shape.as"
+   ]
+  },
+  "flash.display.SimpleButton": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "SimpleButton": "method",
+    "downState": "field",
+    "enabled": "set",
+    "hitTestState": "field",
+    "overState": "field",
+    "soundTransform": "field",
+    "trackAsMenu": "field",
+    "upState": "field",
+    "useHandCursor": "field"
+   },
+   "note": "the API inventory says missing (High): State/hitTest/click",
+   "priority": "High",
+   "status": "partial",
+   "tests": [
+    "T_SimpleButton"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/SimpleButton.as"
+   ]
+  },
+  "flash.display.SpreadMethod": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "PAD": "const",
+    "REFLECT": "const",
+    "REPEAT": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/SpreadMethod.as"
+   ]
+  },
+  "flash.display.Sprite": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Sprite": "method",
+    "buttonMode": "field",
+    "graphics": "get",
+    "hitArea": "field",
+    "soundTransform": "field",
+    "startDrag": "method",
+    "stopDrag": "method",
+    "useHandCursor": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditFrame",
+    "T_AuditLoaderTimer",
+    "T_AuditSwitchAdd",
+    "T_Display",
+    "T_Globals",
+    "T_PreSuper",
+    "T_ScanLib",
+    "T_SimpleButton",
+    "T_SortSaveMask",
+    "T_Text",
+    "T_TextGrown"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/Sprite.as"
+   ]
+  },
+  "flash.display.Stage": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Stage": "method",
+    "align": "field",
+    "allowsFullScreen": "field",
+    "allowsFullScreenInteractive": "field",
+    "autoOrients": "field",
+    "color": "field",
+    "colorCorrection": "field",
+    "colorCorrectionSupport": "field",
+    "contentsScaleFactor": "field",
+    "deviceOrientation": "field",
+    "displayState": "field",
+    "enterFrame": "method",
+    "focus": "field",
+    "frameRate": "field",
+    "fullScreenHeight": "field",
+    "fullScreenSourceRect": "field",
+    "fullScreenWidth": "field",
+    "invalidate": "method",
+    "mouseChildrenEnabled": "field",
+    "orientation": "field",
+    "quality": "field",
+    "scaleMode": "field",
+    "setActive": "method",
+    "showDefaultContextMenu": "field",
+    "softKeyboardRect": "field",
+    "stage3Ds": "field",
+    "stageFocusRect": "field",
+    "stageHeight": "field",
+    "stageWidth": "field",
+    "wmodeGPU": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditFrame",
+    "T_AuditLoaderTimer",
+    "T_AuditSwitchAdd",
+    "T_Display",
+    "T_Globals",
+    "T_ScanLib",
+    "T_SimpleButton",
+    "T_Stage3D",
+    "T_TextField",
+    "T_WeakListeners"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/Stage.as"
+   ]
+  },
+  "flash.display.Stage3D": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Stage3D": "method",
+    "context3D": "field",
+    "requestContext3D": "method",
+    "requestContext3DMatchingProfiles": "method",
+    "visible": "field",
+    "x": "field",
+    "y": "field"
+   },
+   "note": "the API inventory says missing (Low): 3DS'te anlamsiz",
+   "priority": "Low",
+   "status": "partial",
+   "tests": [
+    "T_Stage3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/Stage3D.as"
+   ]
+  },
+  "flash.display.StageAlign": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BOTTOM": "const",
+    "BOTTOM_LEFT": "const",
+    "BOTTOM_RIGHT": "const",
+    "LEFT": "const",
+    "RIGHT": "const",
+    "TOP": "const",
+    "TOP_LEFT": "const",
+    "TOP_RIGHT": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/StageAlign.as"
+   ]
+  },
+  "flash.display.StageDisplayState": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "FULL_SCREEN": "const",
+    "FULL_SCREEN_INTERACTIVE": "const",
+    "NORMAL": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/StageDisplayState.as"
+   ]
+  },
+  "flash.display.StageOrientation": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "DEFAULT": "const",
+    "ROTATED_LEFT": "const",
+    "ROTATED_RIGHT": "const",
+    "UNKNOWN": "const",
+    "UPSIDE_DOWN": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/StageOrientation.as"
+   ]
+  },
+  "flash.display.StageQuality": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BEST": "const",
+    "HIGH": "const",
+    "HIGH_16X16": "const",
+    "HIGH_16X16_LINEAR": "const",
+    "HIGH_8X8": "const",
+    "HIGH_8X8_LINEAR": "const",
+    "LOW": "const",
+    "MEDIUM": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/StageQuality.as"
+   ]
+  },
+  "flash.display.StageScaleMode": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "EXACT_FIT": "const",
+    "NO_BORDER": "const",
+    "NO_SCALE": "const",
+    "SHOW_ALL": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/StageScaleMode.as"
+   ]
+  },
+  "flash.display.TriangleCulling": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "NEGATIVE": "const",
+    "NONE": "const",
+    "POSITIVE": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/TriangleCulling.as"
+   ]
+  },
+  "flash.display3D": {
+   "games": [],
+   "members": {},
+   "note": "3DS'te anlamsiz",
+   "package": true,
+   "priority": "Low",
+   "status": "unsupported",
+   "tests": [
+    "T_Stage3D"
+   ],
+   "where": []
+  },
+  "flash.display3D.Context3D": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Context3D": "method",
+    "clear": "method",
+    "configureBackBuffer": "method",
+    "createIndexBuffer": "method",
+    "createProgram": "method",
+    "createTexture": "method",
+    "createVertexBuffer": "method",
+    "dispose": "method",
+    "drawToBitmapData": "method",
+    "drawTriangles": "method",
+    "driverInfo": "get",
+    "enableErrorChecking": "field",
+    "present": "method",
+    "setBlendFactors": "method",
+    "setCulling": "method",
+    "setDepthTest": "method",
+    "setProgram": "method",
+    "setProgramConstantsFromMatrix": "method",
+    "setProgramConstantsFromVector": "method",
+    "setRenderToBackBuffer": "method",
+    "setRenderToTexture": "method",
+    "setScissorRectangle": "method",
+    "setTextureAt": "method",
+    "setVertexBufferAt": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Stage3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display3D/Context3D.as"
+   ]
+  },
+  "flash.display3D.Context3DBlendFactor": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "DESTINATION_ALPHA": "const",
+    "DESTINATION_COLOR": "const",
+    "ONE": "const",
+    "ONE_MINUS_DESTINATION_ALPHA": "const",
+    "ONE_MINUS_DESTINATION_COLOR": "const",
+    "ONE_MINUS_SOURCE_ALPHA": "const",
+    "ONE_MINUS_SOURCE_COLOR": "const",
+    "SOURCE_ALPHA": "const",
+    "SOURCE_COLOR": "const",
+    "ZERO": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Stage3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display3D/Context3DBlendFactor.as"
+   ]
+  },
+  "flash.display3D.Context3DCompareMode": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ALWAYS": "const",
+    "EQUAL": "const",
+    "GREATER": "const",
+    "GREATER_EQUAL": "const",
+    "LESS": "const",
+    "LESS_EQUAL": "const",
+    "NEVER": "const",
+    "NOT_EQUAL": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display3D/Context3DCompareMode.as"
+   ]
+  },
+  "flash.display3D.Context3DProgramType": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "FRAGMENT": "const",
+    "VERTEX": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Stage3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display3D/Context3DProgramType.as"
+   ]
+  },
+  "flash.display3D.Context3DTextureFormat": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BGRA": "const",
+    "COMPRESSED": "const",
+    "COMPRESSED_ALPHA": "const",
+    "RGBA_HALF_FLOAT": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Stage3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display3D/Context3DTextureFormat.as"
+   ]
+  },
+  "flash.display3D.Context3DTriangleFace": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BACK": "const",
+    "FRONT": "const",
+    "FRONT_AND_BACK": "const",
+    "NONE": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Stage3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display3D/Context3DTriangleFace.as"
+   ]
+  },
+  "flash.display3D.Context3DVertexBufferFormat": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BYTES_4": "const",
+    "FLOAT_1": "const",
+    "FLOAT_2": "const",
+    "FLOAT_3": "const",
+    "FLOAT_4": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Stage3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display3D/Context3DVertexBufferFormat.as"
+   ]
+  },
+  "flash.display3D.IndexBuffer3D": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "IndexBuffer3D": "method",
+    "data": "field",
+    "dispose": "method",
+    "numIndices": "field",
+    "uploadFromByteArray": "method",
+    "uploadFromVector": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Stage3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display3D/IndexBuffer3D.as"
+   ]
+  },
+  "flash.display3D.Program3D": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "dispose": "method",
+    "fragmentCode": "field",
+    "upload": "method",
+    "vertexCode": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Stage3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display3D/Program3D.as"
+   ]
+  },
+  "flash.display3D.Stage3DRender": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "clear": "method",
+    "drawTriangles": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib_native/flash/display3D/Stage3DRender.as"
+   ]
+  },
+  "flash.display3D.VertexBuffer3D": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "VertexBuffer3D": "method",
+    "data": "field",
+    "data32PerVertex": "field",
+    "dispose": "method",
+    "numVertices": "field",
+    "uploadFromByteArray": "method",
+    "uploadFromVector": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Stage3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display3D/VertexBuffer3D.as"
+   ]
+  },
+  "flash.display3D.textures.Texture": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Texture": "method",
+    "bitmapData": "field",
+    "dispose": "method",
+    "format": "field",
+    "height": "field",
+    "uploadCompressedTextureFromByteArray": "method",
+    "uploadFromBitmapData": "method",
+    "uploadFromByteArray": "method",
+    "width": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Stage3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display3D/textures/Texture.as"
+   ]
+  },
+  "flash.errors.EOFError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "EOFError": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_ByteArray"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/errors/EOFError.as"
+   ]
+  },
+  "flash.errors.IOError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "IOError": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditFile",
+    "T_Errors"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/errors/IOError.as"
+   ]
+  },
+  "flash.errors.IllegalOperationError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "IllegalOperationError": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/errors/IllegalOperationError.as"
+   ]
+  },
+  "flash.errors.InvalidSWFError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "InvalidSWFError": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/errors/InvalidSWFError.as"
+   ]
+  },
+  "flash.errors.MemoryError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "MemoryError": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/errors/MemoryError.as"
+   ]
+  },
+  "flash.errors.ScriptTimeoutError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ScriptTimeoutError": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/errors/ScriptTimeoutError.as"
+   ]
+  },
+  "flash.errors.StackOverflowError": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "StackOverflowError": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/errors/StackOverflowError.as"
+   ]
+  },
+  "flash.events.AsyncErrorEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ASYNC_ERROR": "const",
+    "AsyncErrorEvent": "method",
+    "error": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/events/AsyncErrorEvent.as"
+   ]
+  },
+  "flash.events.ContextMenuEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ContextMenuEvent": "method",
+    "MENU_ITEM_SELECT": "const",
+    "MENU_SELECT": "const",
+    "contextMenuOwner": "field",
+    "isMouseTargetInaccessible": "field",
+    "mouseTarget": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/events/ContextMenuEvent.as"
+   ]
+  },
+  "flash.events.ErrorEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ERROR": "const",
+    "ErrorEvent": "method",
+    "errorID": "get"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/events/ErrorEvent.as"
+   ]
+  },
+  "flash.events.Event": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ACTIVATE": "const",
+    "ADDED": "const",
+    "ADDED_TO_STAGE": "const",
+    "CANCEL": "const",
+    "CHANGE": "const",
+    "CLEAR": "const",
+    "CLOSE": "const",
+    "CLOSING": "const",
+    "COMPLETE": "const",
+    "CONNECT": "const",
+    "DEACTIVATE": "const",
+    "ENTER_FRAME": "const",
+    "EXITING": "const",
+    "EXIT_FRAME": "const",
+    "Event": "method",
+    "FRAME_CONSTRUCTED": "const",
+    "FULLSCREEN": "const",
+    "ID3": "const",
+    "INIT": "const",
+    "MOUSE_LEAVE": "const",
+    "NETWORK_CHANGE": "const",
+    "OPEN": "const",
+    "REMOVED": "const",
+    "REMOVED_FROM_STAGE": "const",
+    "RENDER": "const",
+    "RESIZE": "const",
+    "SCROLL": "const",
+    "SELECT": "const",
+    "SOUND_COMPLETE": "const",
+    "STANDARD_ERROR_CLOSE": "const",
+    "STANDARD_INPUT_CLOSE": "const",
+    "STANDARD_OUTPUT_CLOSE": "const",
+    "UNLOAD": "const",
+    "USER_IDLE": "const",
+    "USER_PRESENT": "const",
+    "bubbles": "field",
+    "cancelable": "field",
+    "clone": "method",
+    "currentTarget": "field",
+    "eventPhase": "field",
+    "immediateStopped": "field",
+    "isDefaultPrevented": "method",
+    "preventDefault": "method",
+    "propagationStopped": "field",
+    "stopImmediatePropagation": "method",
+    "stopPropagation": "method",
+    "target": "field",
+    "toString": "method",
+    "type": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_ArgsNul",
+    "T_AuditFrame",
+    "T_AuditLib",
+    "T_AuditLoaderTimer",
+    "T_AuditSwitchAdd",
+    "T_Display",
+    "T_Events",
+    "T_FlashLib",
+    "T_MadeSound",
+    "T_MethodValue",
+    "T_ScanLib",
+    "T_Stage3D",
+    "T_TextField",
+    "T_WeakListeners"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/events/Event.as"
+   ]
+  },
+  "flash.events.EventDispatcher": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "EventDispatcher": "method",
+    "addEventListener": "method",
+    "dispatchEvent": "method",
+    "eventParent": "method",
+    "fireListeners": "method",
+    "hasEventListener": "method",
+    "holdsMethodsWeakly": "method",
+    "removeEventListener": "method",
+    "willTrigger": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_ArgsNul",
+    "T_AuditLib",
+    "T_Events",
+    "T_WeakListeners"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/events/EventDispatcher.as"
+   ]
+  },
+  "flash.events.EventPhase": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "AT_TARGET": "const",
+    "BUBBLING_PHASE": "const",
+    "CAPTURING_PHASE": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/events/EventPhase.as"
+   ]
+  },
+  "flash.events.FocusEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "FOCUS_IN": "const",
+    "FOCUS_OUT": "const",
+    "FocusEvent": "method",
+    "KEY_FOCUS_CHANGE": "const",
+    "MOUSE_FOCUS_CHANGE": "const",
+    "keyCode": "field",
+    "relatedObject": "field",
+    "shiftKey": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/events/FocusEvent.as"
+   ]
+  },
+  "flash.events.HTTPStatusEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "HTTPStatusEvent": "method",
+    "HTTP_RESPONSE_STATUS": "const",
+    "HTTP_STATUS": "const",
+    "redirected": "field",
+    "responseHeaders": "field",
+    "responseURL": "field",
+    "status": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/events/HTTPStatusEvent.as"
+   ]
+  },
+  "flash.events.IOErrorEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "IOErrorEvent": "method",
+    "IO_ERROR": "const",
+    "STANDARD_ERROR_IO_ERROR": "const",
+    "STANDARD_INPUT_IO_ERROR": "const",
+    "STANDARD_OUTPUT_IO_ERROR": "const",
+    "errorID": "field",
+    "text": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_ScanLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/events/IOErrorEvent.as"
+   ]
+  },
+  "flash.events.KeyboardEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "KEY_DOWN": "const",
+    "KEY_UP": "const",
+    "KeyboardEvent": "method",
+    "altKey": "field",
+    "charCode": "field",
+    "ctrlKey": "field",
+    "keyCode": "field",
+    "keyLocation": "field",
+    "shiftKey": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Events",
+    "T_TextField"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/events/KeyboardEvent.as"
+   ]
+  },
+  "flash.events.ListenerEntry": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ListenerEntry": "method",
+    "fn": "method",
+    "listener": "field",
+    "matches": "method",
+    "priority": "field",
+    "useCapture": "field",
+    "weak": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/events/ListenerEntry.as"
+   ]
+  },
+  "flash.events.MouseEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "CLICK": "const",
+    "DOUBLE_CLICK": "const",
+    "MOUSE_DOWN": "const",
+    "MOUSE_MOVE": "const",
+    "MOUSE_OUT": "const",
+    "MOUSE_OVER": "const",
+    "MOUSE_UP": "const",
+    "MOUSE_WHEEL": "const",
+    "MouseEvent": "method",
+    "ROLL_OUT": "const",
+    "ROLL_OVER": "const",
+    "altKey": "field",
+    "buttonDown": "field",
+    "ctrlKey": "field",
+    "delta": "field",
+    "localX": "field",
+    "localY": "field",
+    "relatedObject": "field",
+    "shiftKey": "field",
+    "stageX": "field",
+    "stageY": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_SimpleButton",
+    "T_TextField"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/events/MouseEvent.as"
+   ]
+  },
+  "flash.events.NativeProcessExitEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "EXIT": "const",
+    "NativeProcessExitEvent": "method",
+    "exitCode": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/events/NativeProcessExitEvent.as"
+   ]
+  },
+  "flash.events.NetStatusEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "NET_STATUS": "const",
+    "NetStatusEvent": "method",
+    "info": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/events/NetStatusEvent.as"
+   ]
+  },
+  "flash.events.ProgressEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "PROGRESS": "const",
+    "ProgressEvent": "method",
+    "SOCKET_DATA": "const",
+    "STANDARD_ERROR_DATA": "const",
+    "STANDARD_INPUT_PROGRESS": "const",
+    "STANDARD_OUTPUT_DATA": "const",
+    "bytesLoaded": "field",
+    "bytesTotal": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/events/ProgressEvent.as"
+   ]
+  },
+  "flash.events.SampleDataEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "SAMPLE_DATA": "const",
+    "SampleDataEvent": "method",
+    "data": "field",
+    "position": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_MadeSound"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/events/SampleDataEvent.as"
+   ]
+  },
+  "flash.events.SecurityErrorEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "SECURITY_ERROR": "const",
+    "SecurityErrorEvent": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/events/SecurityErrorEvent.as"
+   ]
+  },
+  "flash.events.StageOrientationEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ORIENTATION_CHANGE": "const",
+    "ORIENTATION_CHANGING": "const",
+    "StageOrientationEvent": "method",
+    "afterOrientation": "field",
+    "beforeOrientation": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/events/StageOrientationEvent.as"
+   ]
+  },
+  "flash.events.StatusEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "STATUS": "const",
+    "StatusEvent": "method",
+    "code": "field",
+    "level": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/events/StatusEvent.as"
+   ]
+  },
+  "flash.events.TextEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "LINK": "const",
+    "TEXT_INPUT": "const",
+    "TextEvent": "method",
+    "text": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_FlashLib",
+    "T_TextField"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/events/TextEvent.as"
+   ]
+  },
+  "flash.events.TimerEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "TIMER": "const",
+    "TIMER_COMPLETE": "const",
+    "TimerEvent": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditLoaderTimer",
+    "T_Globals"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/events/TimerEvent.as"
+   ]
+  },
+  "flash.events.TouchEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "TOUCH_BEGIN": "const",
+    "TOUCH_END": "const",
+    "TOUCH_MOVE": "const",
+    "TOUCH_OUT": "const",
+    "TOUCH_OVER": "const",
+    "TOUCH_ROLL_OUT": "const",
+    "TOUCH_ROLL_OVER": "const",
+    "TOUCH_TAP": "const",
+    "TouchEvent": "method",
+    "altKey": "field",
+    "ctrlKey": "field",
+    "isPrimaryTouchPoint": "field",
+    "localX": "field",
+    "localY": "field",
+    "pressure": "field",
+    "relatedObject": "field",
+    "shiftKey": "field",
+    "sizeX": "field",
+    "sizeY": "field",
+    "stageX": "field",
+    "stageY": "field",
+    "touchPointID": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/events/TouchEvent.as"
+   ]
+  },
+  "flash.events.TransformGestureEvent": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "GESTURE_DIRECTIONAL_TAP": "const",
+    "GESTURE_PAN": "const",
+    "GESTURE_ROTATE": "const",
+    "GESTURE_SWIPE": "const",
+    "GESTURE_ZOOM": "const",
+    "TransformGestureEvent": "method",
+    "localX": "field",
+    "localY": "field",
+    "offsetX": "field",
+    "offsetY": "field",
+    "phase": "field",
+    "rotation": "field",
+    "scaleX": "field",
+    "scaleY": "field",
+    "velocity": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/events/TransformGestureEvent.as"
+   ]
+  },
+  "flash.events.UncaughtErrorEvent": {
+   "games": [
+    "zfstarlingtd"
+   ],
+   "members": {},
+   "note": "Yakalanmamis hata olayi",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.external.ExtensionContext": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ExtensionContext": "method",
+    "actionScriptData": "field",
+    "call": "method",
+    "createExtensionContext": "method",
+    "dispose": "method",
+    "getExtensionDirectory": "method"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/external/ExtensionContext.as"
+   ]
+  },
+  "flash.external.ExternalInterface": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "addCallback": "method",
+    "available": "const",
+    "call": "method",
+    "marshallExceptions": "field",
+    "objectID": "const"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/external/ExternalInterface.as"
+   ]
+  },
+  "flash.filesystem.File": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "File": "method",
+    "applicationDirectory": "get",
+    "applicationStorageDirectory": "get",
+    "cacheDirectory": "get",
+    "canonicalize": "method",
+    "clone": "method",
+    "copyTo": "method",
+    "createDirectory": "method",
+    "deleteDirectory": "method",
+    "deleteFile": "method",
+    "desktopDirectory": "get",
+    "documentsDirectory": "get",
+    "downloaded": "field",
+    "exists": "get",
+    "getDirectoryListing": "method",
+    "isDirectory": "field",
+    "isHidden": "field",
+    "isPackage": "field",
+    "isSymbolicLink": "field",
+    "lineEnding": "const",
+    "moveTo": "method",
+    "nativePath": "field",
+    "parent": "get",
+    "permissionStatus": "const",
+    "preventBackup": "field",
+    "resolvePath": "method",
+    "separator": "const",
+    "systemCharset": "const",
+    "url": "get",
+    "userDirectory": "get"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_AuditFile",
+    "T_SaveKey",
+    "T_ScanFile"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/filesystem/File.as"
+   ]
+  },
+  "flash.filesystem.FileMode": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "APPEND": "const",
+    "READ": "const",
+    "UPDATE": "const",
+    "WRITE": "const"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_AuditFile",
+    "T_ScanFile"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/filesystem/FileMode.as"
+   ]
+  },
+  "flash.filesystem.FileStream": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "FileStream": "method",
+    "bytesAvailable": "get",
+    "close": "method",
+    "open": "method",
+    "openAsync": "method",
+    "position": "set",
+    "readByte": "method",
+    "readBytes": "method",
+    "readInt": "method",
+    "readMultiByte": "method",
+    "readUTF": "method",
+    "readUTFBytes": "method",
+    "readUnsignedByte": "method",
+    "truncate": "method",
+    "writeByte": "method",
+    "writeBytes": "method",
+    "writeInt": "method",
+    "writeMultiByte": "method",
+    "writeUTF": "method",
+    "writeUTFBytes": "method"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_AuditFile",
+    "T_ScanFile"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/filesystem/FileStream.as"
+   ]
+  },
+  "flash.filters.BevelFilter": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BevelFilter": "method",
+    "angle": "field",
+    "blurX": "field",
+    "blurY": "field",
+    "distance": "field",
+    "highlightAlpha": "field",
+    "highlightColor": "field",
+    "knockout": "field",
+    "quality": "field",
+    "shadowAlpha": "field",
+    "shadowColor": "field",
+    "strength": "field",
+    "type": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/filters/BevelFilter.as"
+   ]
+  },
+  "flash.filters.BitmapFilter": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "applyTo": "method",
+    "boxBlur": "method",
+    "clone": "method",
+    "over": "method",
+    "read": "method",
+    "shadow": "method",
+    "write": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/filters/BitmapFilter.as"
+   ]
+  },
+  "flash.filters.BitmapFilterQuality": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "HIGH": "const",
+    "LOW": "const",
+    "MEDIUM": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/filters/BitmapFilterQuality.as"
+   ]
+  },
+  "flash.filters.BitmapFilterType": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "FULL": "const",
+    "INNER": "const",
+    "OUTER": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/filters/BitmapFilterType.as"
+   ]
+  },
+  "flash.filters.BlurFilter": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BlurFilter": "method",
+    "blurX": "field",
+    "blurY": "field",
+    "quality": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_EvalOnce"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/filters/BlurFilter.as"
+   ]
+  },
+  "flash.filters.ColorMatrixFilter": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ColorMatrixFilter": "method",
+    "matrix": "set"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Flash"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/filters/ColorMatrixFilter.as"
+   ]
+  },
+  "flash.filters.ConvolutionFilter": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ConvolutionFilter": "method",
+    "alpha": "field",
+    "bias": "field",
+    "clamp": "field",
+    "color": "field",
+    "divisor": "field",
+    "matrix": "field",
+    "matrixX": "field",
+    "matrixY": "field",
+    "preserveAlpha": "field"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/filters/ConvolutionFilter.as"
+   ]
+  },
+  "flash.filters.DisplacementMapFilter": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "DisplacementMapFilter": "method",
+    "alpha": "field",
+    "color": "field",
+    "componentX": "field",
+    "componentY": "field",
+    "mapBitmap": "field",
+    "mapPoint": "field",
+    "mode": "field",
+    "scaleX": "field",
+    "scaleY": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Flash",
+    "T_ScanFilter"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/filters/DisplacementMapFilter.as"
+   ]
+  },
+  "flash.filters.DropShadowFilter": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "DropShadowFilter": "method",
+    "alpha": "field",
+    "angle": "field",
+    "blurX": "field",
+    "blurY": "field",
+    "color": "field",
+    "distance": "field",
+    "hideObject": "field",
+    "inner": "field",
+    "knockout": "field",
+    "quality": "field",
+    "strength": "field"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/filters/DropShadowFilter.as"
+   ]
+  },
+  "flash.filters.FilterNative": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "colorMatrix": "method",
+    "displacement": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib_native/flash/filters/FilterNative.as"
+   ]
+  },
+  "flash.filters.GlowFilter": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "GlowFilter": "method",
+    "alpha": "field",
+    "blurX": "field",
+    "blurY": "field",
+    "color": "field",
+    "inner": "field",
+    "knockout": "field",
+    "quality": "field",
+    "strength": "field"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/filters/GlowFilter.as"
+   ]
+  },
+  "flash.filters.GradientBevelFilter": {
+   "games": [],
+   "members": {},
+   "note": "Gradient bevel filtresi",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.filters.GradientGlowFilter": {
+   "games": [],
+   "members": {},
+   "note": "Gradient glow filtresi",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.filters.ShaderFilter": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ShaderFilter": "method",
+    "bottomExtension": "field",
+    "leftExtension": "field",
+    "rightExtension": "field",
+    "shader": "field",
+    "topExtension": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/filters/ShaderFilter.as"
+   ]
+  },
+  "flash.geom.Matrix3D": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Matrix3D": "method",
+    "append": "method",
+    "appendRotation": "method",
+    "appendScale": "method",
+    "appendTranslation": "method",
+    "clone": "method",
+    "copyFrom": "method",
+    "copyRawDataFrom": "method",
+    "copyRawDataTo": "method",
+    "deltaTransformVector": "method",
+    "determinant": "get",
+    "identity": "method",
+    "invert": "method",
+    "pointAt": "method",
+    "position": "set",
+    "prepend": "method",
+    "prependRotation": "method",
+    "prependScale": "method",
+    "prependTranslation": "method",
+    "rawData": "set",
+    "transformVector": "method",
+    "transformVectors": "method",
+    "transpose": "method"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_Stage3D",
+    "T_Utils3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/geom/Matrix3D.as"
+   ]
+  },
+  "flash.geom.Orientation3D": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "AXIS_ANGLE": "const",
+    "EULER_ANGLES": "const",
+    "QUATERNION": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/geom/Orientation3D.as"
+   ]
+  },
+  "flash.geom.PerspectiveProjection": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "PerspectiveProjection": "method",
+    "fieldOfView": "field",
+    "focalLength": "set",
+    "projectionCenter": "field",
+    "toMatrix3D": "method"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/geom/PerspectiveProjection.as"
+   ]
+  },
+  "flash.geom.Transform": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Transform": "method",
+    "colorTransform": "set",
+    "concatenatedColorTransform": "get",
+    "concatenatedMatrix": "get",
+    "getRelativeMatrix3D": "method",
+    "matrix": "set",
+    "matrix3D": "set",
+    "perspectiveProjection": "set",
+    "pixelBounds": "get"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/geom/Transform.as"
+   ]
+  },
+  "flash.geom.Utils3D": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "pointTowards": "method",
+    "projectVector": "method",
+    "projectVectors": "method"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_Utils3D"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/geom/Utils3D.as"
+   ]
+  },
+  "flash.geom.Vector3D": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Vector3D": "method",
+    "X_AXIS": "const",
+    "Y_AXIS": "const",
+    "Z_AXIS": "const",
+    "add": "method",
+    "angleBetween": "method",
+    "clone": "method",
+    "copyFrom": "method",
+    "crossProduct": "method",
+    "decrementBy": "method",
+    "distance": "method",
+    "dotProduct": "method",
+    "equals": "method",
+    "incrementBy": "method",
+    "length": "get",
+    "lengthSquared": "get",
+    "nearEquals": "method",
+    "negate": "method",
+    "normalize": "method",
+    "project": "method",
+    "scaleBy": "method",
+    "setTo": "method",
+    "subtract": "method",
+    "toString": "method",
+    "w": "field",
+    "x": "field",
+    "y": "field",
+    "z": "field"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/geom/Vector3D.as"
+   ]
+  },
+  "flash.globalization": {
+   "games": [],
+   "members": {},
+   "note": "3DS'te anlamsiz",
+   "package": true,
+   "priority": "Low",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.media.AudioPlaybackMode": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "AMBIENT": "const",
+    "MEDIA": "const",
+    "VOICE": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/media/AudioPlaybackMode.as"
+   ]
+  },
+  "flash.media.Camera": {
+   "games": [],
+   "members": {},
+   "note": "3DS'te anlamsiz",
+   "priority": "Low",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.media.Microphone": {
+   "games": [],
+   "members": {},
+   "note": "3DS'te anlamsiz",
+   "priority": "Low",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.media.Sound": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Sound": "method",
+    "bytesLoaded": "get",
+    "bytesTotal": "get",
+    "close": "method",
+    "extract": "method",
+    "id3": "field",
+    "isBuffering": "field",
+    "isURLInaccessible": "field",
+    "length": "get",
+    "load": "method",
+    "loadEmbedded": "method",
+    "loadPCMFromByteArray": "method",
+    "play": "method",
+    "url": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_MadeSound"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/media/Sound.as"
+   ]
+  },
+  "flash.media.SoundBackend": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "exists": "method",
+    "finished": "method",
+    "fromBytes": "method",
+    "length": "method",
+    "load": "method",
+    "play": "method",
+    "position": "method",
+    "prepared": "method",
+    "setMasterVolume": "method",
+    "setTransform": "method",
+    "stop": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_MadeSound"
+   ],
+   "where": [
+    "tools/as2c/lib_native/flash/media/SoundBackend.as"
+   ]
+  },
+  "flash.media.SoundChannel": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "SoundChannel": "method",
+    "applyMaster": "method",
+    "leftPeak": "field",
+    "poll": "method",
+    "position": "get",
+    "rightPeak": "field",
+    "soundTransform": "set",
+    "start": "method",
+    "stop": "method",
+    "stopAll": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_MadeSound"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/media/SoundChannel.as"
+   ]
+  },
+  "flash.media.SoundLoaderContext": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "SoundLoaderContext": "method",
+    "bufferTime": "field",
+    "checkPolicyFile": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/media/SoundLoaderContext.as"
+   ]
+  },
+  "flash.media.SoundMixer": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "areSoundsInaccessible": "method",
+    "audioPlaybackMode": "field",
+    "bufferTime": "field",
+    "computeSpectrum": "method",
+    "soundTransform": "set",
+    "stopAll": "method",
+    "useSpeakerphoneForVoice": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Spectrum"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/media/SoundMixer.as"
+   ]
+  },
+  "flash.media.SoundTransform": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "SoundTransform": "method",
+    "leftToLeft": "field",
+    "leftToRight": "field",
+    "pan": "field",
+    "rightToLeft": "field",
+    "rightToRight": "field",
+    "volume": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/media/SoundTransform.as"
+   ]
+  },
+  "flash.media.StageVideo": {
+   "games": [],
+   "members": {},
+   "note": "3DS'te anlamsiz",
+   "priority": "Low",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.media.SwfSound": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "SwfSound": "method",
+    "prepared": "method",
+    "read": "method",
+    "start": "method",
+    "toString": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_MadeSound"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/media/SwfSound.as"
+   ]
+  },
+  "flash.media.Video": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Video": "method",
+    "attachCamera": "method",
+    "attachNetStream": "method",
+    "clear": "method",
+    "deblocking": "field",
+    "smoothing": "field",
+    "videoHeight": "field",
+    "videoWidth": "field"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/media/Video.as"
+   ]
+  },
+  "flash.net.DatagramSocket": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "DatagramSocket": "method",
+    "bind": "method",
+    "close": "method",
+    "connect": "method",
+    "localPort": "get",
+    "send": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/net/DatagramSocket.as"
+   ]
+  },
+  "flash.net.FileFilter": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "FileFilter": "method",
+    "description": "field",
+    "extension": "field",
+    "macType": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/net/FileFilter.as"
+   ]
+  },
+  "flash.net.FileReference": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "FileReference": "method",
+    "browse": "method",
+    "cancel": "method",
+    "creationDate": "field",
+    "creator": "field",
+    "data": "field",
+    "download": "method",
+    "extension": "field",
+    "load": "method",
+    "modificationDate": "field",
+    "name": "field",
+    "save": "method",
+    "size": "field",
+    "type": "field",
+    "upload": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/net/FileReference.as"
+   ]
+  },
+  "flash.net.FileReferenceList": {
+   "games": [],
+   "members": {},
+   "note": "Coklu dosya secimi",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.net.LocalConnection": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "LocalConnection": "method",
+    "allowDomain": "method",
+    "allowInsecureDomain": "method",
+    "client": "field",
+    "close": "method",
+    "connect": "method",
+    "domain": "get",
+    "isPerUser": "field",
+    "isSupported": "const",
+    "send": "method"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/net/LocalConnection.as"
+   ]
+  },
+  "flash.net.NetConnection": {
+   "games": [],
+   "members": {},
+   "note": "3DS'te anlamsiz",
+   "priority": "Low",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.net.NetStream": {
+   "games": [],
+   "members": {},
+   "note": "3DS'te anlamsiz",
+   "priority": "Low",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.net.ObjectEncoding": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "AMF0": "const",
+    "AMF3": "const",
+    "DEFAULT": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/net/ObjectEncoding.as"
+   ]
+  },
+  "flash.net.Responder": {
+   "games": [
+    "snailiad"
+   ],
+   "members": {},
+   "note": "NetConnection callback",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.net.SecureSocket": {
+   "games": [],
+   "members": {},
+   "note": "Guvenli soket",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.net.SharedObject": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "SharedObject": "method",
+    "aliases": "field",
+    "clear": "method",
+    "client": "field",
+    "close": "method",
+    "connect": "method",
+    "data": "field",
+    "decode": "method",
+    "defaultObjectEncoding": "field",
+    "encode": "method",
+    "fileName": "method",
+    "flush": "method",
+    "fps": "field",
+    "getLocal": "method",
+    "getRemote": "method",
+    "objectEncoding": "field",
+    "send": "method",
+    "setDirty": "method",
+    "setProperty": "method",
+    "size": "get"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditSave",
+    "T_SaveKey",
+    "T_SharedObjectBytes",
+    "T_SortSaveMask"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/net/SharedObject.as"
+   ]
+  },
+  "flash.net.SharedObjectFlushStatus": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "FLUSHED": "const",
+    "PENDING": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/net/SharedObjectFlushStatus.as"
+   ]
+  },
+  "flash.net.Socket": {
+   "games": [],
+   "members": {},
+   "note": "TCP soket",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.net.URLLoader": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "URLLoader": "method",
+    "bytesLoaded": "field",
+    "bytesTotal": "field",
+    "close": "method",
+    "data": "field",
+    "dataFormat": "field",
+    "isLocal": "method",
+    "load": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_ScanLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/net/URLLoader.as"
+   ]
+  },
+  "flash.net.URLLoaderDataFormat": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BINARY": "const",
+    "TEXT": "const",
+    "VARIABLES": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/net/URLLoaderDataFormat.as"
+   ]
+  },
+  "flash.net.URLRequest": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "URLRequest": "method",
+    "authenticate": "field",
+    "cacheResponse": "field",
+    "contentType": "field",
+    "data": "field",
+    "digest": "field",
+    "followRedirects": "field",
+    "idleTimeout": "field",
+    "manageCookies": "field",
+    "method": "field",
+    "requestHeaders": "field",
+    "url": "field",
+    "useCache": "field",
+    "userAgent": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_AuditLoaderTimer",
+    "T_ScanLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/net/URLRequest.as"
+   ]
+  },
+  "flash.net.URLRequestHeader": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "URLRequestHeader": "method",
+    "name": "field",
+    "value": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/net/URLRequestHeader.as"
+   ]
+  },
+  "flash.net.URLRequestMethod": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "DELETE": "const",
+    "GET": "const",
+    "HEAD": "const",
+    "OPTIONS": "const",
+    "POST": "const",
+    "PUT": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/net/URLRequestMethod.as"
+   ]
+  },
+  "flash.net.URLStream": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "URLStream": "method",
+    "bytesAvailable": "get",
+    "close": "method",
+    "connected": "field",
+    "endian": "field",
+    "load": "method",
+    "objectEncoding": "field",
+    "readBytes": "method",
+    "readInt": "method",
+    "readUTFBytes": "method",
+    "readUnsignedByte": "method"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/net/URLStream.as"
+   ]
+  },
+  "flash.net.URLVariables": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "URLVariables": "method",
+    "decode": "method",
+    "toString": "method"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_AuditLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/net/URLVariables.as"
+   ]
+  },
+  "flash.net.XMLSocket": {
+   "games": [],
+   "members": {},
+   "note": "XML soket",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.printing.PrintJob": {
+   "games": [],
+   "members": {},
+   "note": "3DS'te anlamsiz",
+   "priority": "Low",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.sampler": {
+   "games": [],
+   "members": {},
+   "note": "3DS'te anlamsiz",
+   "package": true,
+   "priority": "Low",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.system.ApplicationDomain": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ApplicationDomain": "method",
+    "MIN_DOMAIN_MEMORY_LENGTH": "const",
+    "currentDomain": "get",
+    "domainMemory": "field",
+    "getDefinition": "method",
+    "getQualifiedDefinitionNames": "method",
+    "hasDefinition": "method",
+    "parentDomain": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_ApplicationDomain",
+    "T_Avm2Memory"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/system/ApplicationDomain.as"
+   ]
+  },
+  "flash.system.Capabilities": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "avHardwareDisable": "const",
+    "cpuArchitecture": "const",
+    "hasAccessibility": "const",
+    "hasAudio": "const",
+    "hasIME": "const",
+    "hasMP3": "const",
+    "hasMultiChannelAudio": "method",
+    "hasStreamingAudio": "const",
+    "isDebugger": "const",
+    "isEmbeddedInAcrobat": "const",
+    "language": "const",
+    "localFileReadDisable": "const",
+    "manufacturer": "const",
+    "os": "const",
+    "pixelAspectRatio": "const",
+    "playerType": "const",
+    "screenColor": "const",
+    "screenDPI": "const",
+    "screenResolutionX": "const",
+    "screenResolutionY": "const",
+    "supports32BitProcesses": "const",
+    "supports64BitProcesses": "const",
+    "touchscreenType": "const",
+    "version": "const"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/system/Capabilities.as"
+   ]
+  },
+  "flash.system.LoaderContext": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "LoaderContext": "method",
+    "allowCodeImport": "field",
+    "allowLoadBytesCodeExecution": "field",
+    "applicationDomain": "field",
+    "checkPolicyFile": "field",
+    "imageDecodingPolicy": "field",
+    "parameters": "field",
+    "requestedContentParent": "field",
+    "securityDomain": "field"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/system/LoaderContext.as"
+   ]
+  },
+  "flash.system.Security": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "APPLICATION": "const",
+    "LOCAL_TRUSTED": "const",
+    "LOCAL_WITH_FILE": "const",
+    "LOCAL_WITH_NETWORK": "const",
+    "REMOTE": "const",
+    "allowDomain": "method",
+    "allowInsecureDomain": "method",
+    "exactSettings": "field",
+    "loadPolicyFile": "method",
+    "sandboxType": "const",
+    "showSettings": "method"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/system/Security.as"
+   ]
+  },
+  "flash.system.SecurityDomain": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "currentDomain": "get",
+    "domainID": "field"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/system/SecurityDomain.as"
+   ]
+  },
+  "flash.system.System": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "exit": "method",
+    "freeMemory": "get",
+    "gc": "method",
+    "pause": "method",
+    "pauseForGCIfCollectionImminent": "method",
+    "privateMemory": "get",
+    "resume": "method",
+    "setClipboard": "method",
+    "totalMemory": "get",
+    "totalMemoryNumber": "get",
+    "useCodePage": "field"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/system/System.as"
+   ]
+  },
+  "flash.text.AntiAliasType": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ADVANCED": "const",
+    "NORMAL": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/AntiAliasType.as"
+   ]
+  },
+  "flash.text.Font": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Font": "method",
+    "enumerateFonts": "method",
+    "fontName": "field",
+    "fontStyle": "field",
+    "fontType": "field",
+    "hasGlyphs": "method",
+    "registerFont": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/Font.as"
+   ]
+  },
+  "flash.text.FontStyle": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BOLD": "const",
+    "BOLD_ITALIC": "const",
+    "ITALIC": "const",
+    "REGULAR": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/FontStyle.as"
+   ]
+  },
+  "flash.text.FontType": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "DEVICE": "const",
+    "EMBEDDED": "const",
+    "EMBEDDED_CFF": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/FontType.as"
+   ]
+  },
+  "flash.text.GridFitType": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "NONE": "const",
+    "PIXEL": "const",
+    "SUBPIXEL": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/GridFitType.as"
+   ]
+  },
+  "flash.text.StyleSheet": {
+   "games": [
+    "snailiad",
+    "zfstarlingtd"
+   ],
+   "members": {},
+   "note": "TextField CSS uygulamasi yok",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.text.TextField": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "TextField": "method",
+    "alwaysShowSelection": "field",
+    "antiAliasType": "field",
+    "appendText": "method",
+    "autoSize": "set",
+    "background": "field",
+    "backgroundColor": "field",
+    "border": "field",
+    "borderColor": "field",
+    "bottomScrollV": "get",
+    "caretIndex": "get",
+    "condenseWhite": "field",
+    "defaultTextFormat": "set",
+    "displayAsPassword": "field",
+    "embedFonts": "field",
+    "getLineIndexOfChar": "method",
+    "getLineLength": "method",
+    "getLineMetrics": "method",
+    "getLineOffset": "method",
+    "getLineText": "method",
+    "getTextFormat": "method",
+    "gridFitType": "field",
+    "htmlText": "set",
+    "insertXMLText": "method",
+    "length": "get",
+    "maxChars": "field",
+    "maxScrollH": "get",
+    "maxScrollV": "get",
+    "mouseWheelEnabled": "field",
+    "multiline": "set",
+    "numLines": "get",
+    "replaceText": "method",
+    "requestKeyboard": "method",
+    "restrict": "field",
+    "scrollH": "field",
+    "scrollV": "set",
+    "selectable": "field",
+    "selectionBeginIndex": "get",
+    "selectionEndIndex": "get",
+    "setSelection": "method",
+    "setTextFormat": "method",
+    "sharpness": "field",
+    "styleSheet": "field",
+    "text": "set",
+    "textColor": "set",
+    "textHeight": "get",
+    "textWidth": "get",
+    "thickness": "field",
+    "type": "field",
+    "useRichTextClipboard": "field",
+    "wordWrap": "set"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_PortTexts",
+    "T_ScanText",
+    "T_Text",
+    "T_TextChars",
+    "T_TextField",
+    "T_TextGrown",
+    "T_TextSameAgain"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/text/TextField.as"
+   ]
+  },
+  "flash.text.TextFieldAutoSize": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "CENTER": "const",
+    "LEFT": "const",
+    "NONE": "const",
+    "RIGHT": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_FlashLib",
+    "T_Text"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/text/TextFieldAutoSize.as"
+   ]
+  },
+  "flash.text.TextFieldType": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "DYNAMIC": "const",
+    "INPUT": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_TextField"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/text/TextFieldType.as"
+   ]
+  },
+  "flash.text.TextFormat": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "TextFormat": "method",
+    "align": "field",
+    "blockIndent": "field",
+    "bold": "field",
+    "bullet": "field",
+    "color": "field",
+    "copy": "method",
+    "display": "field",
+    "font": "field",
+    "indent": "field",
+    "italic": "field",
+    "kerning": "field",
+    "leading": "field",
+    "leftMargin": "field",
+    "letterSpacing": "field",
+    "mergeFrom": "method",
+    "rightMargin": "field",
+    "size": "field",
+    "tabStops": "field",
+    "target": "field",
+    "underline": "field",
+    "url": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_ScanText",
+    "T_Text",
+    "T_TextField",
+    "T_TextGrown",
+    "T_TextSameAgain"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/text/TextFormat.as"
+   ]
+  },
+  "flash.text.TextFormatAlign": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "CENTER": "const",
+    "END": "const",
+    "JUSTIFY": "const",
+    "LEFT": "const",
+    "RIGHT": "const",
+    "START": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/TextFormatAlign.as"
+   ]
+  },
+  "flash.text.TextLineMetrics": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "TextLineMetrics": "method",
+    "ascent": "field",
+    "descent": "field",
+    "height": "field",
+    "leading": "field",
+    "width": "field",
+    "x": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/TextLineMetrics.as"
+   ]
+  },
+  "flash.text.TextRender": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "advance": "method",
+    "advanceText": "method",
+    "ascent": "method",
+    "descent": "method",
+    "drawText": "method",
+    "lineHeight": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_TextChars"
+   ],
+   "where": [
+    "tools/as2c/lib_native/flash/text/TextRender.as"
+   ]
+  },
+  "flash.text.TextRenderer": {
+   "games": [
+    "lava-river",
+    "zfstarlingtd"
+   ],
+   "members": {},
+   "note": "Metin render yonetimi",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.text.TextSnapshot": {
+   "games": [
+    "snailiad",
+    "levelup"
+   ],
+   "members": {},
+   "note": "Metin icerigi okuma",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.text.engine": {
+   "games": [],
+   "members": {},
+   "note": "Var (lib'de",
+   "package": true,
+   "priority": "Medium",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.text.engine.ElementFormat": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ElementFormat": "method",
+    "alpha": "field",
+    "color": "field",
+    "fontDescription": "field",
+    "fontSize": "field",
+    "locale": "field",
+    "trackingRight": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/engine/ElementFormat.as"
+   ]
+  },
+  "flash.text.engine.FontDescription": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "FontDescription": "method",
+    "cffHinting": "field",
+    "fontLookup": "field",
+    "fontName": "field",
+    "fontPosture": "field",
+    "fontWeight": "field",
+    "isDeviceFontCompatible": "method",
+    "isFontCompatible": "method",
+    "renderingMode": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/engine/FontDescription.as"
+   ]
+  },
+  "flash.text.engine.FontLookup": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "DEVICE": "const",
+    "EMBEDDED_CFF": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/engine/FontLookup.as"
+   ]
+  },
+  "flash.text.engine.FontPosture": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ITALIC": "const",
+    "NORMAL": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/engine/FontPosture.as"
+   ]
+  },
+  "flash.text.engine.FontWeight": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BOLD": "const",
+    "NORMAL": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/engine/FontWeight.as"
+   ]
+  },
+  "flash.text.engine.TextBlock": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "TextBlock": "method",
+    "content": "field",
+    "createTextLine": "method",
+    "firstLine": "field",
+    "lastLine": "field",
+    "releaseLines": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/engine/TextBlock.as"
+   ]
+  },
+  "flash.text.engine.TextElement": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "TextElement": "method",
+    "elementFormat": "field",
+    "text": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/engine/TextElement.as"
+   ]
+  },
+  "flash.text.engine.TextLine": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "TextLine": "method",
+    "ascent": "field",
+    "descent": "field",
+    "rawTextLength": "field",
+    "textHeight": "field",
+    "textWidth": "field",
+    "unjustifiedTextWidth": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/engine/TextLine.as"
+   ]
+  },
+  "flash.ui.ContextMenu": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ContextMenu": "method",
+    "builtInItems": "field",
+    "clone": "method",
+    "customItems": "field",
+    "hideBuiltInItems": "method",
+    "isSupported": "get",
+    "items": "field"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/ui/ContextMenu.as"
+   ]
+  },
+  "flash.ui.ContextMenuBuiltInItems": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ContextMenuBuiltInItems": "method",
+    "forwardAndBack": "field",
+    "loop": "field",
+    "play": "field",
+    "print": "field",
+    "quality": "field",
+    "rewind": "field",
+    "save": "field",
+    "zoom": "field"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/ui/ContextMenuBuiltInItems.as"
+   ]
+  },
+  "flash.ui.ContextMenuItem": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ContextMenuItem": "method",
+    "caption": "field",
+    "enabled": "field",
+    "separatorBefore": "field",
+    "visible": "field"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/ui/ContextMenuItem.as"
+   ]
+  },
+  "flash.ui.GameInput": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "isSupported": "const",
+    "numDevices": "get"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/ui/GameInput.as"
+   ]
+  },
+  "flash.ui.Keyboard": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "A": "const",
+    "ALTERNATE": "const",
+    "B": "const",
+    "BACK": "const",
+    "BACKQUOTE": "const",
+    "BACKSLASH": "const",
+    "BACKSPACE": "const",
+    "C": "const",
+    "CAPS_LOCK": "const",
+    "COMMA": "const",
+    "COMMAND": "const",
+    "CONTROL": "const",
+    "D": "const",
+    "DELETE": "const",
+    "DOWN": "const",
+    "E": "const",
+    "END": "const",
+    "ENTER": "const",
+    "EQUAL": "const",
+    "ESCAPE": "const",
+    "F": "const",
+    "F1": "const",
+    "F10": "const",
+    "F11": "const",
+    "F12": "const",
+    "F13": "const",
+    "F14": "const",
+    "F15": "const",
+    "F2": "const",
+    "F3": "const",
+    "F4": "const",
+    "F5": "const",
+    "F6": "const",
+    "F7": "const",
+    "F8": "const",
+    "F9": "const",
+    "G": "const",
+    "H": "const",
+    "HOME": "const",
+    "I": "const",
+    "INSERT": "const",
+    "J": "const",
+    "K": "const",
+    "L": "const",
+    "LEFT": "const",
+    "LEFTBRACKET": "const",
+    "M": "const",
+    "MENU": "const",
+    "MINUS": "const",
+    "N": "const",
+    "NUMBER_0": "const",
+    "NUMBER_1": "const",
+    "NUMBER_2": "const",
+    "NUMBER_3": "const",
+    "NUMBER_4": "const",
+    "NUMBER_5": "const",
+    "NUMBER_6": "const",
+    "NUMBER_7": "const",
+    "NUMBER_8": "const",
+    "NUMBER_9": "const",
+    "NUMPAD": "const",
+    "NUMPAD_0": "const",
+    "NUMPAD_1": "const",
+    "NUMPAD_2": "const",
+    "NUMPAD_3": "const",
+    "NUMPAD_4": "const",
+    "NUMPAD_5": "const",
+    "NUMPAD_6": "const",
+    "NUMPAD_7": "const",
+    "NUMPAD_8": "const",
+    "NUMPAD_9": "const",
+    "NUMPAD_ADD": "const",
+    "NUMPAD_DECIMAL": "const",
+    "NUMPAD_DIVIDE": "const",
+    "NUMPAD_ENTER": "const",
+    "NUMPAD_MULTIPLY": "const",
+    "NUMPAD_SUBTRACT": "const",
+    "O": "const",
+    "P": "const",
+    "PAGE_DOWN": "const",
+    "PAGE_UP": "const",
+    "PERIOD": "const",
+    "Q": "const",
+    "QUOTE": "const",
+    "R": "const",
+    "RIGHT": "const",
+    "RIGHTBRACKET": "const",
+    "S": "const",
+    "SEARCH": "const",
+    "SEMICOLON": "const",
+    "SHIFT": "const",
+    "SLASH": "const",
+    "SPACE": "const",
+    "T": "const",
+    "TAB": "const",
+    "U": "const",
+    "UP": "const",
+    "V": "const",
+    "W": "const",
+    "X": "const",
+    "Y": "const",
+    "Z": "const",
+    "capsLock": "const",
+    "hasVirtualKeyboard": "const",
+    "isAccessible": "method",
+    "numLock": "const",
+    "physicalKeyboardType": "const"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Globals"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/ui/Keyboard.as"
+   ]
+  },
+  "flash.ui.KeyboardType": {
+   "games": [],
+   "members": {},
+   "note": "Klavye tipi",
+   "priority": "Medium",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.ui.Mouse": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "cursor": "field",
+    "hidden": "get",
+    "hide": "method",
+    "registerCursor": "method",
+    "show": "method",
+    "supportsCursor": "const",
+    "supportsNativeCursor": "const",
+    "unregisterCursor": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_Globals"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/ui/Mouse.as"
+   ]
+  },
+  "flash.ui.MouseCursor": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "ARROW": "const",
+    "AUTO": "const",
+    "BUTTON": "const",
+    "HAND": "const",
+    "IBEAM": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/ui/MouseCursor.as"
+   ]
+  },
+  "flash.ui.MouseCursorData": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "data": "field",
+    "frameRate": "field",
+    "hotSpot": "field"
+   },
+   "note": "the API inventory says missing (Medium): Mouse cursor verisi",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/ui/MouseCursorData.as"
+   ]
+  },
+  "flash.ui.Multitouch": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "inputMode": "field",
+    "mapTouchToMouse": "const",
+    "maxTouchPoints": "const",
+    "supportsGestureEvents": "const",
+    "supportsTouchEvents": "const"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/ui/Multitouch.as"
+   ]
+  },
+  "flash.ui.MultitouchInputMode": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "GESTURE": "const",
+    "NONE": "const",
+    "TOUCH_POINT": "const"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_FlashLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/ui/MultitouchInputMode.as"
+   ]
+  },
+  "flash.ui.Orientation3D": {
+   "games": [],
+   "members": {},
+   "note": "3D yonelim",
+   "priority": "Medium",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.utils.Endian": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BIG_ENDIAN": "const",
+    "LITTLE_ENDIAN": "const"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/utils/Endian.as"
+   ]
+  },
+  "flash.utils.Proxy": {
+   "games": [
+    "blockscometh",
+    "snailiad",
+    "lava-river",
+    "zfstarlingtd",
+    "starling",
+    "particle-system",
+    "platformgame",
+    "levelup",
+    "whack",
+    "hungryhero",
+    "fearless"
+   ],
+   "members": {},
+   "note": "Dinamik dispatch (getProperty/setProperty/hasProperty/deleteProperty/callProperty/nextName/nextValue) yok",
+   "priority": "High",
+   "status": "unsupported",
+   "tests": [],
+   "where": []
+  },
+  "flash.utils.Timer": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "Timer": "method",
+    "currentCount": "get",
+    "delay": "set",
+    "repeatCount": "set",
+    "reset": "method",
+    "running": "get",
+    "start": "method",
+    "stop": "method"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_AuditLoaderTimer",
+    "T_Globals"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/utils/Timer.as"
+   ]
+  },
+  "flash.utils.TimerQueue": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "add": "method",
+    "remove": "method",
+    "tick": "method"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/utils/TimerQueue.as"
+   ]
+  },
+  "flash.xml.XMLNode": {
+   "games": [
+    "anodyne",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "mode",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "XMLNode": "method",
+    "appendChild": "method",
+    "attributes": "field",
+    "childNodes": "field",
+    "firstChild": "get",
+    "hasChildNodes": "method",
+    "lastChild": "get",
+    "nodeName": "field",
+    "nodeType": "field",
+    "nodeValue": "field",
+    "parentNode": "field",
+    "toString": "method"
+   },
+   "note": "the API inventory says missing (Medium): Var (lib'de)",
+   "priority": "Medium",
+   "status": "partial",
+   "tests": [
+    "T_AuditLib"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/xml/XMLNode.as"
+   ]
+  }
+ },
+ "schema": 1
+}

@@ -19,8 +19,13 @@ package flash.geom
 				var p:Vector3D = projectVector(m, new Vector3D(verts[i], verts[i + 1], verts[i + 2], 1));
 				projectedVerts[(i / 3) * 2] = p.x;
 				projectedVerts[(i / 3) * 2 + 1] = p.y;
-				if (uvts != null && i + 2 < uvts.length)
+				if (uvts != null) {
+					// the t value of the vertex: a Vector grows only at its end, and a 3D engine
+					// passes an empty one (Away3D's screen uvt store) - Flash fills it too
+					while (uvts.length < i + 3)
+						uvts.push(0);
 					uvts[i + 2] = 1 / p.w;
+				}
 			}
 		}
 

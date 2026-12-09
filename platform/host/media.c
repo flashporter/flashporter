@@ -15,7 +15,6 @@
 #define MAX_VOICES 24
 #define RATE 22050
 #define LOOP_FOREVER 9999
-extern const char *Embed_root;
 
 static char names[MAX_HOST_SOUNDS][96];
 static Number lengths[MAX_HOST_SOUNDS]; /* ms */

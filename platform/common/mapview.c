@@ -1,5 +1,6 @@
 /* a window on a map: mapview.h */
 #include "mapview.h"
+#include "../../as3/as3.h" /* as3_floor */
 #include <math.h>
 
 /* the middle of the window so that the map fills it; a map that is smaller stands in the middle */
@@ -39,8 +40,8 @@ void MapView_step(MapView *v, int w, int h, double mapW, double mapH, double her
 		v->y += fabs(dy) * v->zoom < 0.5 ? dy : dy * 0.2;
 	}
 	v->x = inside(v->x, ww, mapW), v->y = inside(v->y, hh, mapH);
-	*left = (int)floor(w / 2.0 - v->x * v->zoom + 0.5);
-	*top = (int)floor(h / 2.0 - v->y * v->zoom + 0.5);
+	*left = (int)as3_floor(w / 2.0 - v->x * v->zoom + 0.5);
+	*top = (int)as3_floor(h / 2.0 - v->y * v->zoom + 0.5);
 }
 
 bool MapView_zoom(MapView *v, const double *zooms, int count, int step)

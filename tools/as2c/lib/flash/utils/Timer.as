@@ -1,6 +1,7 @@
 // flash.utils.Timer: TimerEvent.TIMER every `delay` ms (through TimerQueue, one per frame at most),
-// TIMER_COMPLETE after repeatCount timers (0: forever). Errors: #2066 negative / infinite delay,
-// #2007 negative repeatCount (RangeError).
+// TIMER_COMPLETE after repeatCount timers (0: forever). Error: #2066 negative / infinite delay.
+// ADAPTATION: repeatCount is not range-checked: a negative value repeats forever like 0 (Flash
+// throws RangeError #2007).
 package flash.utils
 {
 	import flash.events.EventDispatcher;

@@ -111,7 +111,6 @@ int32_t SoundBackend_prepared(As3Bytes *b)
    load cannot tell (audit EKT-06, 2026-11-25). The converted file (.dsp / .pcm) or the file itself. */
 bool SoundBackend_exists(const char *embedName)
 {
-	extern const char *Embed_root;
 	static const char *const ext[] = {".dsp", ".pcm", ""};
 	if (embedName == NULL) {
 		return false;

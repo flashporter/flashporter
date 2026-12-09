@@ -9,6 +9,7 @@
  * Output: frame_00060_top.png (400 x 240, what the console shows), frame_00060_stage.png, trace.csv
  */
 #include "flash_port.h"
+#include "../../as3/as3rt.h" /* as3_warn_report */
 #include "../common/script.h"
 #include <sys/stat.h>
 #include <time.h> /* clock: FLASH_GC_BENCH */
@@ -16,9 +17,6 @@
 #include <direct.h>
 #define mkdir(path, mode) _mkdir(path)
 #endif
-
-extern const char *TextField_fontRoot;
-extern const char *Embed_root;
 
 #include "../host/png.inc"
 #include "../../flash/gpu.h" /* Gpu_list: the commands of a frame (last line) */
@@ -28,22 +26,13 @@ void host_profile_start(void); /* platform/host/sampler.c */
 void host_profile_report(FILE *out);
 void host_crash_handler(void);
 
-/* trace.csv: the frame, getTimer() and, for a Flixel game (a class FlxG with a static `state`, any
-   Flixel version), the current state's class and FlxG.score, so two runs of a game can be compared
-   frame by frame */
+/* trace.csv: the frame, getTimer() and, for a game with a state hook, the current state's class and
+   its score hook, so two runs of a game can be compared frame by frame */
 static void trace_row(FILE *trace, uint32_t frame)
 {
-	static const As3Class *flxg;
-	static bool looked, hasScore;
-	if (!looked) {
-		looked = true;
-		flxg = as3_class_named("FlxG");
-		hasScore = flxg != NULL && dyn_has(any_class(flxg), any_str("score"));
-	}
-	Any s = Flash_flixelState();
+	Any s = PortHooks_state();
 	const char *state = s.tag == ANY_T_OBJ ? any_className(s) : "";
-	Any score = hasScore ? dyn_get(any_class(flxg), "score") : ANY_UNDEF;
-	fprintf(trace, "%u,%d,%s,%g\n", frame, as3_getTimer(), state ? state : "", score.tag == ANY_T_NUM ? score.u.n : 0.0);
+	fprintf(trace, "%u,%d,%s,%g\n", frame, as3_getTimer(), state ? state : "", PortHooks_score());
 }
 
 /* FLASH_BITMAPS=1: the live bitmaps at the end, largest first */
@@ -70,6 +59,77 @@ static bool pick_bitmap(const void *object)
 	const BitmapData *bd = object;
 	return bd->width == pickW && bd->height == pickH && bd->pixels != NULL; /* one with pixels made */
 }
+/* FLASH_VRAM_KB=<n>: the 3DS's video memory modelled on the PC (diagnosis): a bitmap becomes an automatic GPU surface only
+   while the surfaces of the bitmaps not freed yet take less than n KB, each as the 3DS's target_bytes (platform/3ds/gpu.c:
+   a width of a power of two, 64 at least). A refusal asks for a collection, which the frame loop forces as main_3ds.c does
+   (at most every 2 s, the wait doubling up to a minute when asked again right after one). What the console does when its
+   video memory is full: Kingdom after a game over, 2026-12-10. The PC still draws every surface: only the choice is the
+   console's. */
+/* As on the 3DS, a surface holds its memory until the bitmap gives it back (Gpu_releaseTexture: its finalizer, a dispose,
+   a return to the CPU): a dead bitmap not swept yet still holds it. The owners are kept hidden (AS3_HIDE), so that this
+   table keeps none alive. */
+static uint64_t vramBudget, vramUsed;
+static uint32_t vramRefused;
+#define VRAM_OWNERS 256
+static struct { uintptr_t owner; uint64_t bytes; } vramOwners[VRAM_OWNERS];
+static uint64_t vram_bytes(int w, int h)
+{
+	uint64_t tw = 64;
+	while (tw < (uint64_t)w) {
+		tw <<= 1;
+	}
+	return tw * (uint64_t)h * 4;
+}
+static void count_surface(void *object, void *arg)
+{
+	(void)arg;
+	const BitmapData *bd = object;
+	if (!bd->gpuSurface) {
+		return;
+	}
+	int open = -1;
+	for (int i = 0; i < VRAM_OWNERS; i++) {
+		if (vramOwners[i].owner == AS3_HIDE(bd)) {
+			return;
+		}
+		if (vramOwners[i].owner == 0 && open < 0) {
+			open = i;
+		}
+	}
+	if (open >= 0) {
+		vramOwners[open].owner = AS3_HIDE(bd);
+		vramOwners[open].bytes = vram_bytes(bd->width, bd->height);
+	}
+}
+static void vram_count(void)
+{
+	as3_gc_each(&BitmapData_class, count_surface, NULL); /* the surfaces made since the last count */
+	vramUsed = 0;
+	for (int i = 0; i < VRAM_OWNERS; i++) {
+		vramUsed += vramOwners[i].owner != 0 ? vramOwners[i].bytes : 0;
+	}
+}
+static void host_release_texture(BitmapData *bd)
+{
+	for (int i = 0; i < VRAM_OWNERS; i++) {
+		if (vramOwners[i].owner == AS3_HIDE(bd)) {
+			vramOwners[i].owner = 0;
+		}
+	}
+}
+static uint32_t vramFullFrom, vramFullTo; /* FLASH_VRAM_FULL=<from>-<to>: no room in those frames (a collection that came late) */
+static bool host_surface_room(int w, int h)
+{
+	vram_count();
+	bool full = Flash_commandFrame >= vramFullFrom && Flash_commandFrame <= vramFullTo && vramFullTo != 0;
+	if (full || vramUsed + vram_bytes(w, h) > vramBudget) {
+		vramRefused++;
+		Gpu_wantCollect = true;
+		return false;
+	}
+	return true;
+}
+
 static uint32_t bitmapCount;
 static void note_bitmap(void *object, void *arg)
 {
@@ -214,6 +274,7 @@ int main(int argc, char **argv)
 	as3_gc_set_stack_base((const char *)&stackBase + 256);
 	/* flash.h: a translated game reaches pixels only through the engine. FLASH_NO_LAZY=1: every bitmap gets
 	   its pixels at once (to compare pictures) */
+	As3_traceOn = getenv("AS3_TRACE") != NULL; /* AS3_TRACE=1: the program's trace() lines */
 	BitmapData_lazyPixels = getenv("FLASH_NO_LAZY") == NULL;
 	BitmapData_packing = BitmapData_lazyPixels && getenv("FLASH_NO_PACK") == NULL; /* flash.h: packed pixels */
 	/* as3.h: the collection spread over the frames (every store goes through the write barrier in translated
@@ -232,6 +293,17 @@ int main(int argc, char **argv)
 	}
 	host_gc_roots();
 	host_crash_handler();
+	if (getenv("FLASH_VRAM_KB")) { /* diagnosis: the 3DS's video memory limit for surfaces (host_surface_room) */
+		vramBudget = (uint64_t)atol(getenv("FLASH_VRAM_KB")) << 10;
+		Gpu_surfaceRoom = host_surface_room;
+		Gpu_releaseTexture = host_release_texture;
+		if (getenv("FLASH_VRAM_FULL")) {
+			unsigned from = 0, to = 0;
+			if (sscanf(getenv("FLASH_VRAM_FULL"), "%u-%u", &from, &to) == 2) {
+				vramFullFrom = from, vramFullTo = to;
+			}
+		}
+	}
 	/* the program's own settings (translated/game/flash_game.c); the options below override them */
 	uint32_t frames = 600, pngEvery = 0, color = Flash_game.color;
 	int w = Flash_game.width, h = Flash_game.height;
@@ -354,6 +426,25 @@ int main(int argc, char **argv)
 						c->src ? c->src->height : 0, c->sx, c->sy, c->sw, c->sh, c->a, c->b, c->c, c->d, c->tx, c->ty,
 						(unsigned)c->color, c->fx, c->fy, c->fw, c->fh);
 				}
+			}
+		}
+		if (vramBudget != 0) { /* FLASH_VRAM_KB: the collection the 3DS forces when surfaces found no room (main_3ds.c) */
+			static uint32_t lastForced, forcedGap = 120;
+			if (Gpu_wantCollect && frame - lastForced > forcedGap) {
+				if (lastForced != 0 && frame - lastForced < 2 * forcedGap) {
+					forcedGap = forcedGap * 2 < 3600 ? forcedGap * 2 : 3600;
+				} else {
+					forcedGap = 120;
+				}
+				lastForced = frame;
+				as3_gc_request();
+			}
+			Gpu_wantCollect = false;
+			if (frame % 60 == 59) {
+				vram_count();
+				fprintf(stderr, "vram frame %u: surfaces %u KB of %u, refused %u times, collections %u\n", (unsigned)frame,
+					(unsigned)(vramUsed >> 10), (unsigned)(vramBudget >> 10), (unsigned)vramRefused, (unsigned)as3_gc_runs);
+				vramRefused = 0;
 			}
 		}
 		as3_gc_safe_point();
@@ -489,5 +580,6 @@ int main(int argc, char **argv)
 		extern int HostMedia_plays(const char *part);
 		printf("sounds played: %d\n", HostMedia_plays(""));
 	}
+	as3_warn_report(stderr); /* the missing APIs and untranslated places met, most seen first */
 	return 0;
 }

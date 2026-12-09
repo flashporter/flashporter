@@ -14,15 +14,18 @@ wrong, fix the tool, runtime or shared Flash library and run it again.
 ## Tests: run them after EVERY change of the tool or the runtime
 
 ```
-python tools/as2c/tests/run_tests.py          all (each test three times, see below; several minutes)
+python tools/as2c/tests/run_tests.py          all (each test several times: the checks below; several minutes)
 python tools/as2c/tests/run_tests.py T_Xml    one
 python tools/as2c/tests/run_tests.py --3ds    the same tests built with devkitARM and run in Azahar
 python tools/as2c/tests/gen_fuzz.py           writes the generated T_Fuzz* / T_FuzzStr* tests again
 ```
 
+`PORT_TEST_TIMEOUT` (seconds) overrides the limit of one test run: 300 s for the stress runs (they
+collect at every allocation; 120 s was not enough while other builds ran), 60 s otherwise.
+
 The default run also runs `roots` (what `--roots` keeps) and "3ds compile" (engine and generated
 C checked with devkitARM GCC). This check is compile-time evidence. `--3ds` runs the unit tests in
-Azahar. Dated test records: `flixel-3ds/audit/AUDIT_VERDICT.md` (the repository it was split from). Test
+Azahar. Dated test records: `../flixel-3ds/audit/AUDIT_VERDICT.md` (the repository it was split from). Test
 pictures (`cases/pics`) are converted as a translated game's are (palette files) and the tests run
 with bitmap packing on.
 
@@ -46,6 +49,8 @@ A test passes only when it is clean in EVERY check (the right output alone is no
 | PC collector stress (`T_X [collector stress]`) | an object C code keeps where the collector does not look (malloc memory): it is freed while in use | the same test again with the collector ON, collecting at EVERY allocation (`as3_gc_stress = 1`); a stress run that never collected fails too |
 | PC pool (`pool`, one line) | a bug of the collector's small-block pool or its lazy sweep: ASan builds have no pool, so the runs above never see one | a second build WITHOUT the sanitizer runs C scenarios of the runtime (`@pack_dead`: dead bitmaps in flash.c's pack list after a collection) |
 | PC incremental (`T_X [incremental]`) | a pointer stored into a block without the write barrier | the incremental collector takes a step at every allocation, then AS3_GC_VERIFY marks everything again: a marked block pointing to an unmarked one is reported by name |
+| PC nursery (`T_X [nursery]`) | a pointer stored into a block without the write barrier, found by a minor collection | the nursery on: a minor collection at every allocation, each checked against a full marking; one more after the test |
+| PC nursery + marking (`T_X [nursery+marking]`) | a store not noted while a major marking goes on | the same, with a step of a major (incremental) marking every 97th allocation |
 | 3DS: Azahar's log (`--3ds`) | a NULL pointer / write past an array: Azahar only logs "unmapped Read/Write" and goes on, a REAL 3DS crashes | after the run the log is read; if there is such a line, the tests run one by one to name the guilty test, with the C function (addr2line) |
 
 Each check was proven by planting a bug on purpose (2026-11-14): a 1-byte heap overflow in
@@ -95,12 +100,23 @@ memory and the largest textures.
 | `parse.py` | AS3 text -> syntax tree (`Node`) |
 | `model.py` | class table of the game + what the engine has in C (prototypes, struct fields from the headers) + Flash built-ins |
 | `names.py` | classes by their full name (packages) |
-| `emit.py` | syntax tree -> C. Every expression becomes `E(c text, AS3 type, C type)`; `conv()` inserts conversions |
+| `emit.py` | syntax tree -> C. Every expression becomes `E(c text, AS3 type, C type)`; `conv()` inserts conversions; `split_numbers` reads an Array of `text.split(...)` as numbers |
+| `emit_types.py` | the type system of the emitter: an AS3 type -> its C type, and the conversions (`E` carries both) |
+| `emit_expressions.py` | the AS3 expressions (`x_*`): literals, operators, member access, XML / E4X, filters |
+| `emit_calls.py` | the calls: argument order and conversions, method resolution, callbacks, default arguments |
+| `emit_stmt.py` | the AS3 statements (`s_*`): blocks, loops, switch, try/catch, labels |
+| `emit_classes.py` | one class's C and H: fields, statics, the virtual table (GVT), interface checks |
+| `emit_opt.py` | the optimisations of the emitted C (dynamic site caches, XML lists, Rectangle items...) |
+| `emit_base.py` | what those groups share: `E`, the C control stack, small helpers |
+| `emit_config.py` | `CONFIG::` compile constants, from port.json `"config"` (false when undefined) |
+| `texts.py` | `port/texts.json`: the game's texts changed for the port |
+| `players.py` | the sound-module players a game carries (a song computed once on the PC) |
+| `flash_api.py` | the Flash API registry (`tools/api_registry/flash_api.json`) for the reports |
 | `reflect.py` | tables for access by name (`game/gen/reflect.c`) and the class list (`classes.c`) |
 | `as2c.py` | the command; writes `game/gen/*.c`, `gen.h`, `gen_report.txt` |
 
 A review of the tool from 2026-11-16 (a snapshot: test results, findings, priorities) is in
-[`audit/AS2C_REVIEW_2026-11-16.md`](../../audit/AS2C_REVIEW_2026-11-16.md).
+[`audit/AS2C_REVIEW_2026-11-16.md`](../../audit/reports/AS2C_REVIEW_2026-11-16.md).
 
 ## Running it
 
@@ -109,9 +125,12 @@ from port.json and writes `generated/game/gen`; `generated/game/gen/gen_report.t
 classes not linked, names no source defines and run-time class lookups. By hand:
 
 ```
-python tools/as2c/as2c.py --src <AS3 root> --flixel <the game's own org/flixel> --out <folder> \
-    [--roots <document class> ...] [--skip <regex of files not to translate> ...] [--strict]
+python tools/as2c/as2c.py --src <AS3 root> --library <an AS3 library, e.g. the game's own org/flixel> --out <folder> \
+    [--roots <document class> ...] [--only <class> ...] [--skip <regex of files not to translate> ...] [--strict]
 ```
+
+`--only X` keeps X and everything it reaches (as `--roots` does for a document class), so the output is a
+whole program that links; it does not filter the written files alone.
 
 Then run `python tools/port.py --game ../<game> debug`. In `as3:` diagnostics, distinguish an
 untranslated operation from a thrown AS3 exception. For example, null member access can throw
@@ -130,7 +149,8 @@ untranslated operation from a thrown AS3 exception. For example, null member acc
 
 ## History: compared with a translation made by hand (2026-11-14 .. 19)
 
-Kingdom was translated by hand (kingdom-3ds, flixel-3ds) before this tool existed. Translating it
+The paths and commands below are from that time (the hand ports are in `../_native_backup/` since
+2026-12-05). Kingdom was translated by hand (kingdom-3ds, flixel-3ds) before this tool existed. Translating it
 again with the tool (then on the hand-written C Flixel) and comparing the two, function by function,
 showed what the tool did differently. First run, 2026-11-14: 3 parse errors, 38 untranslated places, 169 compiler errors. After
 the fixes in the table below (each with a test): 0 parse errors, 0 compiler errors, 15 untranslated
@@ -236,6 +256,26 @@ listed here.)
 | `throw new Error("x")` threw the text, `e.message` was undefined (test T_Errors) | Error was special-cased as a string | tools/as2c/lib/Error.as and subclasses (AS3 sources); catch by the value's type; runtime errors are objects |
 | anonymous / local functions were AS2C_TODO, `f.apply` missing (test T_Closures) | no closure conversion | emit.py setup_env / emit_nested: heap environment, typed C function + thunk |
 | a class's static initialiser read another class's statics before they were set (test T_Statics) | Game_static_init ran all initialisers in name order | X_inited guards: parent first, run on first use from other code |
+| `/[]/` matched a `]`, `[\b]` was the letter b, `\s` missed U+2003, `\cA` was "cA", `\012` was NUL + "12", `/[É]/i` missed `é`, `/[Ğ]/i` missed `ğ` (test T_RegExp) | the class parser read a first `]` as a member; `\b` had no in-class form; `\s` had only the basic ES3 set; `\c` had no control form; `\0` took no octal digits; the class's `ignoreCase` mapped only ASCII to upper case; Latin Extended-A had no folding | RegExp.as `parseClass` / `parseEscape` / `classEscape` / `inClass`: an empty class, backspace in a class, every Unicode space separator, ControlLetter and octal escapes, full BMP simple folding (a generated `FOLD` range table) |
+| `trace` of a null Array printed nothing (T_RegExp, first line) | `List_toString(NULL)` joined an empty list | as3rt.c `List_toString`: "null", as `String(null)` |
+| `"abc".match("x")` was `[]`, `"a1b".search("\\d")` was -1 (T_RegExp) | a String pattern was not made a RegExp; no match gave an empty Array; `replace` did not call a function replacement | as3rt.c `as3_str_match` / `as3_str_search` / `as3_str_replace`: `RegExp(pattern)` through the linked RegExp.as (now always linked), `null` on no match, function replacement; `split` stays literal as in Flash |
+| URLStream read a file as text (a NUL byte ended it, other bytes changed) | `NativeFile.read` returns a C string | `NativeFile_readBytes` (as3rt.c) returns a ByteArray with every byte; URLStream uses it (`@file_bytes` reads 00 01 80 FF back) |
+| `ApplicationDomain.getQualifiedDefinitionNames` returned an empty Vector (T_ApplicationDomain) | it was a stub | `NativeClasses.names` (as3rt.c) walks the class and interface tables; ApplicationDomain.as builds the Vector |
+| a turned `BitmapData.draw` with a clip on a GPU picture lost the clip (`@gfx_turned_clip`) | a GPU IMAGE command had no clip, and the source part is not an upright rectangle for a turned matrix | `GpuCmd.clipped` + the clip rectangle: the PC player passes it to `BitmapData.draw`, the 3DS player sets `C3D_SetScissor` |
+| a Rectangle written into a Point field (and the reverse) was stored as it was (T_FieldWrite) | `field_write` stored the value without its class | `As3FieldInfo.as3type` from reflect.c; `field_write` checks Point / Rectangle (and the struct size) and throws #1034 as Flash |
+| an INPUT TextField took no typed text (T_TextField) | no key path and no selection; `maxChars` / `restrict` were only fields | TextField.as edits on the key events the platform sends to `stage.focus`: insert / delete / caret, `maxChars`, `restrict`, `TEXT_INPUT` (cancelable), `CHANGE`; a click focuses an INPUT field, puts the caret there (`indexAt`), opens the console keyboard (`SoftKeyboard` -> `NativeKeyboard.open` -> `swkbd` on the 3DS), and a drag selects from the anchor; HOME / END go to the caret's line in a multiline field, UP / DOWN keep the x on the line above or below |
+| `"".split("")` was `[]` (T_Strings) | the empty string made no character | Flash gives `[""]` (Ruffle's `String.split`: one empty item); as3rt.c as3_str_split pushes it when the limit allows |
+| a bitmap fill with `repeat=false` repeated anyway (T_BitmapFill) | the fill record kept `repeat`, but raster.c read only the matrix | `Fill.repeat` from the record; `fill_color` and the aligned span give transparent pixels outside the bitmap (raster.c) |
+| a null Array's item read as undefined (T_NullAsLocal) | `List_get(NULL, i)` went to `List_getMiss` | `List_get`: `as3_null_error()` for a NULL list (TypeError #1009, as Flash); out of range on a real list is unchanged |
+| `toDateString` / `toTimeString` of an invalid Date printed the year-0 form (T_Date) | only `toString` / `toUTCString` guarded `isNaN` | both return "Invalid Date" too (Date.as) |
+| `toLowerCase` / `toUpperCase` changed only ASCII (T_Strings) | the C library's byte functions | as3rt.c `map_case`: UTF-8 decoded, Unicode's lower / upper range tables for the BMP (generated), ASCII as before |
+| `Date.parse("1970-01-01T00:00:00Z")` was NaN (T_Date) | only the toString forms were read | ISO 8601: date, optional time with a fraction, `Z` / `+hh:mm` / `-hh:mm` zone (Date.as `parse`) |
+| `computeSpectrum` left the ByteArray as it was (T_Spectrum) | an empty body | SoundMixer.as fills 512 zero floats (256 per channel, 2048 bytes) as Flash does when no sound plays; a real spectrum needs a software mixer |
+| `new RegExp("").source` was "" (T_RegExp) | the source was the pattern as it came | ECMA-262 15.10.4.1: an empty source is "(?:)" (RegExp.as `init`) |
+| `\x1` was the character 1 and `\c` only "c" (T_RegExp) | an incomplete hex escape consumed what it found; `\c` without a letter dropped the backslash | Ruffle/regress: an incomplete `\x`/`\u` is an identity escape; `\c` without a control letter is the two characters `\` and `c` (RegExp.as `parseEscape`) |
+| a backreference under `i` did not fold beyond ASCII (T_RegExp) | it compared with `toLowerCase` | RegExp.as `sameFolded`: each character through `fold` (Latin-1 and Latin Extended-A) |
+| a finalizer that asked for a collection started one inside the sweep (`@final_reenter`) | no guard: a collection could run while the sweep rebuilt its lists | `inFinalizer` around every finalizer call; `as3_gc_collect` / `minor_collect` do not start inside one (as3gc.c); a finalizer must not allocate |
+| `exec`'s Array had no `index`/`input`, and `"/a/"` as a String pattern was read as a RegExp (T_RegExp) | `result()` made a plain Array; `as3_str_replace` stripped `/.../` from String patterns | RegExp.as `result` sets `index` and `input`; as3rt.c `as3_str_replace` keeps a String pattern literal (a RegExp object goes through the engine) |
 
 ## How to find a slow or hanging start-up on the console
 

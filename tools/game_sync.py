@@ -22,7 +22,7 @@ from pathlib import Path
 LOCK = "flashporter.lock"
 OWNED = ("engine", "generated", "assets")
 ENGINE_DIRS = ("as3", "flash", "platform", "vendor")
-ENGINE_TOOLS = ("port.py", "port_override.py", "braces.py", "plays.py", "game_sync.py", "home/cia.py", "home/cia.rsf", "home/home_art.py",
+ENGINE_TOOLS = ("port.py", "port_hooks_gen.py", "port_layers.py", "port_override.py", "braces.py", "plays.py", "game_sync.py", "game_schema.py", "controls_report.py", "api_registry/flash_api.json", "home/cia.py", "home/cia.rsf", "home/home_art.py",
                 "home/icon.png", "azahar/azahar_shot.ps1",
                 "flixel_src/2.55/org/flixel/data/nokiafc22.ttf")
 TEXT = (".c", ".h", ".inc", ".py", ".rsf", ".ps1", ".md")
@@ -90,10 +90,15 @@ def readme(cfg, name, title, programs):
             % (name, name, name), "", "START + SELECT leaves the game.", "",
             "## Build", "", "```", "python engine/tools/port.py build        release/%s.3dsx" % name,
             "python engine/tools/port.py cia          release/%s.cia (needs makerom and bannertool)" % name, "```", "",
-            "Needs devkitPro (3ds-dev), Python 3.9 or newer and Pillow.", "",
+            "Needs devkitPro (3ds-dev), Python 3.10 or newer and Pillow.", "",
             "`engine/`, `generated/`, `assets/` and `flashporter.lock` are written by FlashPorter: changes made there by hand are lost. "
             "The game's own files are `original/` (its source), `port/` (functions replaced on the 3DS), `home/` (icon and banner), "
-            "`tests/` and `port.json`.", "", "## Source", "", "Original game: %s" % (cfg.get("original_repo") or "see original/") + "."]
+            "`tests/` and `port.json`.", "",
+            "## Own code", "",
+            "`port/` holds what the 3DS needs beyond the translated game (the lower screen, 3D depth, touch menus, a menu that has no "
+            "sense without a mouse): whole generated functions replaced, in `port/common`, `port/3ds` or `port/pc`, and `port/assets` "
+            "for a replaced picture or data file. The [porting guide](https://github.com/flashporter/flashporter/blob/main/docs/PORTING_GUIDE.md#71-replacing-a-generated-function-for-one-game-port-overrides) "
+            "explains the format and the `as2c-base` hash.", "", "## Source", "", "Original game: %s" % (cfg.get("original_repo") or "see original/") + "."]
     if not programs:
         text += ["", "No license came with the original game: the rights are its authors'."]
     return "\n".join(text) + "\n"
@@ -114,7 +119,7 @@ def sync(game, eng, name, title, cfg):
         data = (eng / "tools/game_repo" / src).read_bytes().replace(b"\r\n", b"\n").replace(b"@NAME@", name.encode()).replace(b"@TITLE@", title.encode("utf-8"))
         if dst != "BUILD.cmd":
             put(game / dst, data)
-        elif not (game / dst).exists():  # (a game with a hand port beside it has its own)
+        elif not (game / dst).exists():  # (a game's own BUILD.cmd is kept)
             put(game / dst, data.replace(b"\n", b"\r\n"))
     for old in OLD_REPO_FILES:
         if (game / old).is_file() and (game / old).read_bytes().startswith(WRITTEN_BY):

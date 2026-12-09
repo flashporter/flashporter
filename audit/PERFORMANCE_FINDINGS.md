@@ -3,9 +3,10 @@
 > İlk tarama 24 Kasım 2026 (Azahar runtime.log'ları ve kaynak). Düzeltilen bulgular (PF-03, PF-06, PF-07,
 > PF-08, PF-13, PF-15, PF-16, PF-22, PF-24, PF-25), elenenler (PF-04, PF-17, PF-18, PF-20) ve native
 > port bulgusu (PF-23) 27 Kasım'da silindi; kayıtları [eski kopyada](../../flixel-3ds/audit/PERFORMANCE_FINDINGS.md).
-> Satır numaraları ilk taramanın tarihine aittir. [Açık işler listesi](3DS_AS2C_BIRLESIK_AUDIT.md).
+> Satır numaraları ilk taramanın tarihine aittir. [Açık işler listesi](OPEN_WORK.md).
+> 8 Aralık 2026: PF-19 (kayıt yazımı) kapandı ve buradan çıkarıldı; ayrıntısı git geçmişinde ve OPEN_WORK.md'de.
 
-## 2. Log alanlarını doğru okumak
+## 1. Log alanlarını doğru okumak
 
 `platform/flash/main_3ds.c` istatistikleri 60 **oyun** frame'inde bir yazar (`STAT_FRAMES`, satır 35; blok 567–607). Pencere 1 saniye değildir; 27 fps'te ~2.2 s'dir.
 
@@ -24,7 +25,7 @@
 | `commands` | Son oyun frame'inin komut sayısı; pencere ortalaması değil | 572, `Gpu_list.count` |
 | `gc runs / last` | Toplam koleksiyon ve son koleksiyonun en uzun pause'u | 573 |
 
-### 2.1 `gpu play` neden "GPU" değil?
+### 1.1 `gpu play` neden "GPU" değil?
 
 `playSum` her **döngüde** toplanır (610–632), ama 571–576'da `STAT_FRAMES`'e bölünür. Ekran 60, oyun 30 ise iki döngü aynı Flash frame'ine düşer; değer ~2 katına çıkar. `playPart[1] += vsync` (632) vblank beklemesini de "wait" içine katar. Fearless örneği:
 
@@ -39,9 +40,13 @@ frames 720 flash fps 30.2 (of 30)  screen fps 58.8  game avg 4.0 ... gpu play av
 
 ---
 
+## 2. Bulgular
+
 ### PF-01 — Autotest modu `stage.frameRate`'i uygulamıyor; logdaki `flash fps` oyun hızı değil
 
 **Durum:** CONFIRMED — ölçüm tuzağı · **Önem:** Yüksek (yorum)
+
+**8 Aralık 2026:** hâlâ geçerli: autotest'te her ekran döngüsü bir Flash karesi çalıştırır (`Script_realtime` yoksa) ve istatistik penceresi 60 karedir; normal oyunda 600. Bu yüzden autotest FPS'i hedef FPS ile kıyaslanmaz (PORTING_GUIDE §5).
 
 **Kod:**
 - `platform/flash/main_3ds.c:369` — `autotest = Script_load("autotest.txt") >= 0`.
@@ -122,6 +127,8 @@ Aynı oyunun `stage.frameRate`'i oyun sırasında değişebilir (Snailiad 24 →
 ### PF-09 — GPU render target switch/queue restart yükü (Kingdom)
 
 **Durum:** CONFIRMED — ikincil · **Önem:** Yüksek
+
+**8 Aralık 2026:** büyük kısmı düzeltildi (3 Aralık): her hedef değişimi komut listesini bitirmiyor; `begin()` yalnız hedefi değiştirir, `restart_queue` komut/vertex tamponu dolmak üzereyken çalışır (`gpu.c` SPLIT_BUDGET). Hedef değişimi sayısı `target switches` olarak hâlâ loglanıyor.
 
 **Kod:**
 - `platform/3ds/gpu.c:666-700` — `SPLIT_BUDGET 24`, `SPLIT_LEFT 20`; `restart_queue`: `C3D_FrameEnd(GX_CMDLIST_FLUSH)` + `C3D_FrameBegin(0)`; `begin`: `C2D_Flush`, `C3D_FrameSplit`, `C2D_SceneBegin`.
@@ -206,6 +213,8 @@ Restart 0 olan pencerelerde render 7.4–8.2 ms; 42–84 restart olanlarda 9.2�
 
 **Durum:** CONFIRMED — zincir · **Önem:** Orta-Yüksek
 
+**8 Aralık 2026:** hâlâ açık: `Gpu_wantCollect` ve en fazla 2 s'de bir GC isteği duruyor (`flash/gpu.c`, `platform/3ds/gpu.c`, `main_3ds.c`).
+
 **Kod:**
 - `main_3ds.c:493-506` — `Gpu_wantCollect` ise en fazla 2 s'de bir `as3_gc_request`; tekrarında bekleme 60 s'ye kadar ikiye katlanır.
 - `platform/3ds/gpu.c:642` — VRAM/linear fail → `Gpu_wantCollect = true`.
@@ -225,6 +234,8 @@ Restart 0 olan pencerelerde render 7.4–8.2 ms; 42–84 restart olanlarda 9.2�
 
 **Durum:** LIKELY — tanı maliyeti · **Önem:** Düşük-Orta
 
+**8 Aralık 2026:** hâlâ açık: her 600 karede `as3_gc_memory_text` ve doku/ses raporları çalışıyor (`main_3ds.c`).
+
 **Kod:**
 - `main_3ds.c:586-601` — her 600 frame'de `as3_gc_memory_text`, `Gpu3ds_textureReport`, `Media3ds_report`.
 - `as3/as3gc.c:2383-2422` — `as3_gc_memory_text`: `blockCount`, `deadCount`, tablolar üzerinde döngü.
@@ -238,20 +249,11 @@ Restart 0 olan pencerelerde render 7.4–8.2 ms; 42–84 restart olanlarda 9.2�
 
 ---
 
-### PF-19 — Translated kayıt yazımı oyun akışında senkron
-
-**Durum:** Kod yolu doğrulandı · Kayıt kaynaklı takılma ölçülmedi.
-
-- Translated `SharedObject.flush()`, `encode(data)` sonucunu `NativeFile.writeData`'ya verir (`tools/as2c/lib/flash/net/SharedObject.as:53-59`). C tarafı dosyayı `fopen/fwrite/fclose` ile aynı çağrı içinde yazar (`as3/as3rt.c:1843`).
-- `savedemo-tr` örnek penceresi 59,8 FPS. Bu pencere büyük bir kayıt senaryosunda kodlama, yazma ve kapatma sürelerini ayrı ölçmüyor. Snailiad'ın kayıt dosyası ~9,6 KB (27 Kasım).
-
-**Doğrulama:** Büyük kayıt sırasında kodlama, dosya yazımı ve kareler arasındaki gerçek süreyi ayrı ölç. 3DS SD kartı için cihaz ölçümü gerekir.
-
----
-
 ### PF-21 — Flixel hot path'leri: tilemap başına `copyPixels`, kamera dolgusu, quadtree
 
 **Durum:** CANDIDATE — profiler gerekli · **Önem:** Orta
+
+**8 Aralık 2026:** aday olarak açık. O günden beri gelen genel optimizasyonlar (isim araması, sayı bölme, kare içi tekrarlar) bazı maliyetleri düşürdü ama bu maddelerin her biri ayrı ölçülmedi.
 
 **Kod:**
 - `flixel/FlxTilemap.c:254-302` — `FlxTilemap_drawTilemap`: her tile için `BitmapData_copyPixels` (281-283). 600 tile/frame → 600 çağrı.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run port.py commands for every game in the folders next to flashporter.
+"""Run port.py commands for every game of games.txt (the folders next to flashporter).
 
   python tools/all_games.py check build deploy
   python tools/all_games.py --mode translated check build deploy      (the same: the only mode)
@@ -11,9 +11,9 @@
   python tools/all_games.py --only kingdom,canabalt check     some games only
   python tools/all_games.py --jobs 1 check                       one game after the other (default: 4 at a time; with azahar always 1)
 
-A game folder is any folder beside flashporter that has a port.json and the ActionScript of a Flixel game
-(original_swf/scripts or original/). Use this after every change here. The result table at the end
-says which game failed at which step.
+A game folder is a folder beside flashporter named in games.txt (each with its port.json and its
+ActionScript). Use this after every change here. The result table at the end says which game failed
+at which step.
 """
 import argparse
 import subprocess
@@ -26,20 +26,19 @@ from pathlib import Path
 ENGINE = Path(__file__).resolve().parent.parent
 
 
-def has_actionscript(game):
-    """a Flixel game with its ActionScript (its sources or its decompiled SWF). A game on another engine
-    (Starling: hungryhero, ...) or without its ActionScript is not one of these."""
-    for d in ("original_swf/scripts", "original"):
-        if not (game / d).exists():
-            continue
-        for f in (game / d).rglob("*.as"):
-            text = f.read_text(encoding="utf-8", errors="replace")
-            if "org.flixel" in text or "adamatomic.flixel" in text or "package flixel" in text or "import flixel" in text:
-                return True
-    return False
+def game_names():
+    """the game folder names of games.txt, in its order (# comments and empty lines left out)"""
+    names = (ENGINE / "games.txt").read_text(encoding="utf-8").splitlines()
+    return [n.strip() for n in names if n.strip() and not n.startswith("#")]
 
 
-GAMES = sorted(p.parent for p in ENGINE.parent.glob("*/port.json") if p.parent != ENGINE and has_actionscript(p.parent))
+def game_folders():
+    """the games of games.txt (the same list the sync workflow uses), each a folder with a port.json:
+    no framework or engine is looked at or named here (2026-12-07)"""
+    return sorted(p for p in (ENGINE.parent / n for n in game_names()) if (p / "port.json").exists())
+
+
+GAMES = game_folders()
 
 
 def main():

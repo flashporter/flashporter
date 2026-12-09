@@ -3,9 +3,13 @@
 // readData / writeData: the game's saved data (SharedObject) in the data folder of the console.
 package
 {
+	import flash.utils.ByteArray;
+
 	public class NativeFile
 	{
 		public static function read(path:String):String { return null; }
+		// readBytes: the same file whole and binary (a NUL byte and any byte, not UTF-8 text): URLStream
+		public static function readBytes(path:String):ByteArray { return null; }
 		public static function readData(name:String):String { return null; }
 		// readDataLegacy: the file under its name before code scan KS-42 (any byte other than letters,
 		// digits, - _ . was '_'): for SharedObject's read of a save of an older name

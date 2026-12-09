@@ -122,6 +122,22 @@ package flash.geom
 		public function appendRotation(degrees:Number, axis:Vector3D, pivot:Vector3D = null):void { append(rotation(degrees, axis, pivot)); }
 		public function prependRotation(degrees:Number, axis:Vector3D, pivot:Vector3D = null):void { prepend(rotation(degrees, axis, pivot)); }
 
+		// the matrix that puts pos at the origin of a frame whose +z axis points to at
+		// (rawData is column-major: the first column is the x axis)
+		public function pointAt(pos:Vector3D, at:Vector3D, up:Vector3D = null):void
+		{
+			var dir:Vector3D = at.subtract(pos);
+			dir.normalize();
+			var upAxis:Vector3D = up != null ? up : new Vector3D(0, 1, 0);
+			var right:Vector3D = upAxis.crossProduct(dir);
+			right.normalize();
+			var trueUp:Vector3D = dir.crossProduct(right);
+			m[0] = right.x; m[1] = right.y; m[2] = right.z; m[3] = 0;
+			m[4] = trueUp.x; m[5] = trueUp.y; m[6] = trueUp.z; m[7] = 0;
+			m[8] = dir.x; m[9] = dir.y; m[10] = dir.z; m[11] = 0;
+			m[12] = pos.x; m[13] = pos.y; m[14] = pos.z; m[15] = 1;
+		}
+
 		public function transformVector(v:Vector3D):Vector3D
 		{
 			return new Vector3D(m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12],

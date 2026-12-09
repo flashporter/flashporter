@@ -8,6 +8,21 @@ line TOGETHER WITH ITS OWN FLIXEL (1.x, 2.35, 2.55 or a changed copy) into C by 
 written by hand: a wrong result is fixed in the translator, the runtime or the Flash layer, for every
 game at once.
 
+**Contents:** [1. The folders](#1-the-folders) · [2. A new game](#2-a-new-game) ·
+[3. Controls and screens](#3-controls-and-screens) ·
+[4. Test on the PC](#4-test-on-the-pc-every-time-you-change-something) ·
+[5. Build for the 3DS](#5-build-for-the-3ds-and-test-in-the-emulator)
+([5.0 icon, banner, .cia](#50-the-icon-the-banner-and-the-cia) ·
+[5.1 recordings](#51-what-a-person-played-recordings-problems-tests) ·
+[5.2 the game's repository](#52-the-games-own-repository)) ·
+[6. Record how far you got](#6-record-how-far-you-got) ·
+[7. When the output is wrong](#7-when-the-output-is-wrong)
+([7.1 port/ overrides](#71-replacing-a-generated-function-for-one-game-port-overrides) ·
+[7.2 lower screen and 3D](#72-a-lower-screen-and-3d-depth-of-the-games-own) ·
+[7.3 relief depth](#73-3d-for-a-game-seen-from-above-and-for-one-picture) ·
+[7.4 texts](#74-a-games-texts-word-for-word-porttextsjson)) ·
+[8. Mistakes that already happened](#8-mistakes-that-already-happened-do-not-repeat-them)
+
 ---
 
 ## 1. The folders
@@ -31,7 +46,7 @@ flashporter/           THE TRANSLATOR AND ITS RUNTIME. The only place where engi
   original/            the original .as files and assets (never edit)
   original_swf/        the published SWF decompiled again (FFDec), when there is one: scripts/ is what gets translated
   port.json            name, title, settings (section 2); what belongs to one console is in its section ("3ds")
-  port/                functions replaced by hand: common/, 3ds/, host/ (section 7.1)
+  port/                functions replaced by hand: common/, 3ds/, pc/ (section 7.1)
   home/3ds/            the icon and the banner of the HOME menu and their art.json (section 5.0)
   tests/               test scripts (play.txt, scenarios/), recorded plays, approved pictures (golden/)
   generated/           WRITTEN BY FLASHPORTER: the C of the game (game/gen)
@@ -62,20 +77,47 @@ data: the approved pictures in `tests/golden` (section 4); controls and the top-
 {
   "name": "mygame",
   "title": "My Game",
+  "description": "My Game (Flixel) for Nintendo 3DS",
   "author": "...",
+  "original_repo": "author/mygame",
   "asset_root": "original/src",
+  "hooks": {
+    "state": {"class": "FlxG", "member": "state", "game": "_game"},
+    "camera": {"class": "FlxG", "member": "camera"},
+    "mouse": {"class": "FlxG", "member": "mouse"},
+    "stageWidth": {"class": "FlxG", "member": "width"},
+    "score": {"class": "FlxG", "member": "score"}
+  },
   "translated": {},
   "3ds": {}
 }
 ```
 
-`asset_root` is the folder the `[Embed(source="...")]` paths start from. Settings of
-`"translated"` (all optional):
+The keys of `port.json` (the schema is `tools/game_schema.py`; an unknown key is a WARNING, not an
+error, so an old game's file stays valid):
+
+| key | meaning |
+|---|---|
+| `name` | the program's name: `release/<name>.3dsx`, the SD folder `sdmc:/3ds/<name>` and the .cia's title number (do not change it after a release, section 5.0) |
+| `title` | the name on the HOME menu |
+| `description`, `author` | the HOME menu's texts |
+| `original_repo`, `original_commit` | where the source came from (the README and the provenance) |
+| `asset_root` | the folder the `[Embed(source="...")]` paths start from |
+| `data_root` | the game's folder on the SD card (default `sdmc:/3ds/<name>`) |
+| `font_sizes` | extra font sizes to embed (the defaults are 8, 10, 12, 16, 20, 24, 32, 40, 48, 50, 64) |
+| `hooks` | the framework members the platform asks for: `state` (`PortHooks_state`, the current screen object; `"game"` is the member that holds it in older Flixel), `camera`, `mouse`, `stageWidth`, `score` (section 7.2) |
+| `layers` | the generated draw functions to wrap for `PortHooks_layer` (section 7.2) |
+| `translated` | how the game is translated (below) |
+| `3ds` | what belongs to this console (below) |
+| `azahar_sdmc` | the emulator's SD folder (default `%APPDATA%/Azahar/sdmc`) |
+| `devkitpro`, `azahar_exe` | tool paths when they are not where `doctor` expects them |
+
+Settings of `"translated"` (all optional):
 
 | key | meaning |
 |---|---|
 | `src` | the ActionScript to translate (default `original_swf/scripts`, else `asset_root`) |
-| `flixel` | the game's own Flixel folder (default: the folder of its `FlxG.as`, else `tools/flixel_src/2.55`) |
+| `libraries` | the game's own framework folder(s): a list, one folder for each library (default: the folder of its `FlxG.as`, else `tools/flixel_src/2.55`). The old single `flixel` key is still read |
 | `document` | `{"class", "width", "height", "color", "frameRate"}` when the sources have no `[SWF(...)]` |
 | `skip` | regular expressions of source files to leave out |
 | `keep` | classes reached only by a name made at run time (`gen_report.txt` lists such lookups) |
@@ -134,7 +176,14 @@ screens at depth 0.
   Flixel button with that text while the console button is down ("click to start", menu buttons).
 * Without `"keys"`: the default (D-pad ->
   arrows, A -> X, B -> C, X -> Z, Y -> SPACE, L -> SHIFT, R -> CONTROL, SELECT -> ESCAPE, START -> ENTER).
-  START always also gives SPACE and ENTER when the table does not use it (a title screen's "press space").
+  When a game gives its own `keys` table and it has no START, START is added as SPACE and ENTER (a title
+  screen's "press space").
+* The mapping can be proposed from the game's own code: `python tools/port.py --game ../<name> controls`
+  reads the sources for `Key.isDown`, `FlxG.keys`, key constants, mouse handlers and visible texts
+  ("press X") and writes `build/controls.json`: the keys found, where, the suggested `keys` rows, a
+  confidence level and the reasons. `--apply` writes them into `port.json` (`--dry-run` only shows the
+  change; state rows already there are kept). It is a static reading: a key drawn as a picture or
+  built at run time is not seen, so check the mapping in the game.
 * `"focus": {"state": "PlayState", "object": "player", "dy": 0}`: a stage larger than 400x240 is shown
   1:1 (sharp pixels) through a window that keeps `FlxG.state.player` in view while the state is a
   `PlayState`; `dy` moves the point down. Without it the whole stage is scaled down.
@@ -191,7 +240,7 @@ waiting for the GPU (queue restarts: only a frame that nearly fills the vertex o
 adds a line `gpu play CPU` with that CPU time by eye (left, right with 3D) and kind (`strips`: images with
 a DisplacementMapFilter's strips, `surface`: draws into GPU surfaces, `upload`, `switch`: render target
 changes); it costs about 1 ms a frame itself. `slider V` runs the same script with the 3D slider at V.
-[Timing fields and limits](../audit/PERFORMANCE_FINDINGS.md#2-log-alanlarını-doğru-okumak)
+[Timing fields and limits](../audit/PERFORMANCE_FINDINGS.md#1-log-alanlarını-doğru-okumak)
 
 | the log says | meaning | fix |
 |---|---|---|
@@ -370,8 +419,36 @@ both port/common and port/3ds is taken from port/3ds. The file may also have `#i
 sees that file's own static functions and closures. Write includes as `#include "game/game.h"` or with
 a path next to the override file.
 
+**Step by step** (the first override of a game):
+
+1. Translate once: `python tools/port.py --game ../<game> gen`. Find the class in
+   `generated/game/gen/` (`MenuState.c` for `MenuState.as`) and the function in it
+   (`MenuState_create`, `MenuState_update`...). Read the C around it: the game's fields are
+   `self->field`, the AS3 types have their C names (`FlxText *`, `int32_t`, `Any`).
+2. Make `<game>/port/common/` and copy the WHOLE function, signature and body, into
+   `<game>/port/common/MenuState.c`. Keep the generated signature exactly: same return type, same
+   parameter types and names (the build compares them).
+3. Change the body. Call the game's own C functions and the engine's helpers
+   (`PortHooks_*` in `port_hooks.h`, `FlxG_*`). Do not rename or reorder parameters; a function that
+   needs another value reads it from `self` or from a static of the generated file.
+4. Put the hash of the generated function above it:
+   `/* as2c-base: 9e036209acb0 */` (`port.py override-accept` writes it for you the first time; see
+   below).
+5. Test the override: `python tools/port.py --game ../<game> host` builds the PC program with the
+   overrides, `run` runs it with the test script and writes the pictures to `build/translated/out/`.
+   `check` still builds the plain generated C (it only checks that the overrides merge), so look at
+   `host`/`run` pictures for the change itself. For a lower screen use `tests/plays/<name>/play.txt`
+   (section 4) and both eyes on the PC: `<name>_host_port.exe ... --stereo 8`.
+6. Build for the 3DS: `python tools/port.py --game ../<game> build` (the overrides are merged into
+   `build/translated/port/<platform>/`), then `deploy` / `azahar`.
+
+A full example:
+
+    /* MenuState.c: one generated function replaced (port/common) */
+    #include "game/game.h"
+
     /* as2c-base: 9e036209acb0 */
-    void PlayState_create(PlayState *self)
+    void MenuState_create(MenuState *self)
     {
         AS3_SELF(self);
         FlxGroup_add((FlxGroup *)self, (FlxBasic *)FlxText_new(0, 0, 100, "Hello, 3DS!", true));
@@ -384,6 +461,10 @@ change into the override, then `python tools/port.py --game ../<game> override-a
 current hashes; also the first time). A file without a generated file of its name, a function that is
 not in it (and not static), a different signature, a function twice, an old hash, anything other than
 functions / includes / static helpers: an error, also for a platform that is not being built.
+
+`port/` is the game's own folder: it is committed in the game's repository, never written by `sync`
+(the one exception is `override-accept`, which only writes the hashes). `port.py --base` builds
+without any override, to compare the plain generated C.
 
 A picture or data file can be replaced the same way: `<game>/port/assets/<path>` takes the place of the source file
 `<path>` (relative to the sources, as `[Embed]` names it) when `port.py assets` makes the game's assets. Anodyne's
@@ -417,10 +498,12 @@ errors name the override's own lines. `generated/` and the AS3 sources stay as t
   No speed code here: what makes a game faster goes into the engine, for every game.
   Also: `PortHooks_picture`, `PortHooks_textBox` (lines split between words), `PortHooks_start` (a title that waits for a click). An
   action that changes the menu is done after all of it is drawn, else one half picture is seen. At most 64 areas for one picture.
-* `PortHooks_layer(object, &depth)` (Flixel 2.5) is asked before each sprite, text, button and tile map is drawn: -1 out of the
-  screen, 0 on it, +1 far away; return false for what the lower screen shows already. Nothing else is needed: the engine wraps
-  Flixel's draw functions (`platform/flash/flixel25/`). Rules: the left eye is the original picture; what is drawn over another
-  thing is never behind it.
+* `PortHooks_layer(object, &depth)` is asked before each wrapped draw (a sprite, text, button, tile map): -1 out of the
+  screen, 0 on it, +1 far away; return false for what the lower screen shows already. Nothing else is needed:
+  `port.json` `"layers"` names the generated functions to wrap, e.g.
+  `{"file": "FlxSprite.c", "function": "FlxSprite_draw", "stereo": true}` (`tools/port_layers.py` writes a small
+  wrapper that asks the hook and calls the generated `__base`; `"stereo": false` keeps the depth out of the draw).
+  Rules: the left eye is the original picture; what is drawn over another thing is never behind it.
 
 Look at `ezplatformer/port/common/PortHooks.c` (short) and `flxteroids` (a radar). Other Flixel versions: wrap the draw
 function in the game's `port/` (`fearless/port/common/FlxSprite.c`). Check both eyes on the PC:

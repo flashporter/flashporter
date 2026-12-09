@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 ENG = Path(__file__).resolve().parent.parent
-DIRS = ("as3", "flash", "platform", "vendor")
+DIRS = ("as3", "flash", "platform", "vendor", "tools/as2c/tests/c")  # the last: the C tests of run_tests.py
 TOKEN = re.compile(r"""
     (?P<skip>\s+ | /\*.*?\*/ | //[^\n]*)
   | (?P<pp>\#(?:\\\r?\n|/\*.*?\*/|[^\n])*)
@@ -116,8 +116,23 @@ def _indent(text, pos):
 
 def _line_rest(text, pos):
     """the end of what follows on the line when that is only white space and comments, else pos"""
-    m = re.compile(r"[ \t]*(?:/\*(?:(?!\*/)[^\n])*\*/[ \t]*)*(?://[^\n]*)?(?=\r?\n|$)").match(text, pos)
-    return m.end() if m else pos
+    i, n = pos, len(text)
+    while True:
+        while i < n and text[i] in " \t":
+            i += 1
+        if not text.startswith("/*", i):
+            break
+        end = text.find("*/", i + 2)
+        nl = text.find("\n", i + 2)
+        if end < 0 or (0 <= nl < end):
+            return pos  # not closed on this line
+        i = end + 2
+    if text.startswith("//", i):
+        nl = text.find("\n", i)
+        return n if nl < 0 else nl
+    if i == n or text[i] == "\n" or (text[i] == "\r" and i + 1 < n and text[i + 1] == "\n"):
+        return i
+    return pos
 
 
 def fix_text(text, name="?"):

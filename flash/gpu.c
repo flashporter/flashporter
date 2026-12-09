@@ -579,7 +579,7 @@ static void reflection_after(const BitmapData *drawn, const BitmapData *alias, c
 					ddx = ((Number)channel(m, pending.cx) - 128) * pending.scaleX / 256;
 					ddy = ((Number)channel(m, pending.cy) - 128) * pending.scaleY / 256;
 				}
-				strip(t, toScreen, x, y, x + 16 < t->width ? x + 16 : t->width, y + 1, floor(ddx), floor(ddy), cont);
+				strip(t, toScreen, x, y, x + 16 < t->width ? x + 16 : t->width, y + 1, as3_floor(ddx), as3_floor(ddy), cont);
 				cont = true;
 			}
 	}
@@ -797,14 +797,26 @@ void Gpu_stageBitmap(BitmapData *bd)
 
 static void canvas_early(BitmapData *self)
 {
-	if (self == NULL || !self->stageCanvas || self->gpuSurface || !Gpu_autoSurfaces || !Gpu_recording || !self->solid || self->gpuView ||
-		self->gpuNoAuto || self->ctPending || self == Gpu_screen || self->width * self->height < AUTO_MIN_PIXELS) {
+	/* one colour (its first draw), or refused a surface for room at it and waiting since (gpuRoomWait) */
+	if (self == NULL || !self->stageCanvas || self->gpuSurface || !Gpu_autoSurfaces || !Gpu_recording || !(self->solid || self->gpuRoomWait) ||
+		self->gpuView || self->gpuNoAuto || self->ctPending || self == Gpu_screen || self->width * self->height < AUTO_MIN_PIXELS) {
+		return;
+	}
+	/* A CANVAS REFUSED FOR ROOM TRIES AGAIN. At a new state the last one's surfaces hold the video memory until the
+	   collection gives them back: the new canvas, one colour only at its first draw, was refused there. Its later frames
+	   each changed it once in a way the GPU cannot record (shown resets for that), so neither path took it again: Kingdom's
+	   whole picture was drawn on the CPU after a game over, 60 -> 5 fps (2026-12-10). It asks again at a draw of a later
+	   frame, once a frame (each refusal probes the video memory and asks for a collection); its CPU pixels are the new
+	   surface's first picture (gpuSeed), so nothing drawn before is lost. */
+	if (!self->solid && self->gpuRoomTried == frameNo) {
 		return;
 	}
 	int k = canvas_size(self, false);
 	if (k >= 0 && !canvasSizes[k].never) {
+		self->gpuRoomTried = frameNo;
 		promote(self);
 		self->gpuEarly = self->gpuSurface;
+		self->gpuRoomWait = !self->gpuSurface && Gpu_surfaceRoom != NULL;
 	}
 }
 
@@ -1138,7 +1150,7 @@ static int seg_reserve(int n)
    NOT rounded; 0 outside the map, as before */
 static Number ripple_move(const SurfaceRipple *rp, Number px, int32_t y, uint32_t channelSel, Number scale)
 {
-	int32_t mx = (int32_t)floor(px - rp->mapPoint.x), my = (int32_t)floor(y - rp->mapPoint.y);
+	int32_t mx = (int32_t)as3_floor(px - rp->mapPoint.x), my = (int32_t)as3_floor(y - rp->mapPoint.y);
 	if (mx < 0 || my < 0 || mx >= rp->map->width || my >= rp->map->height) {
 		return 0;
 	}
@@ -1160,7 +1172,7 @@ static bool ripple_piece(const SurfaceRipple *rp, const Matrix *m, int32_t x, in
 {
 	bool endIn = x + sw0 - rp->mapPoint.x < rp->map->width;
 	Number dA = ripple_move(rp, x, y, rp->cx, rp->scaleX), dB = endIn ? ripple_move(rp, x + sw0, y, rp->cx, rp->scaleX) : dA;
-	return ripple_cut(m, x, y, sw0, rows, W, H, dA, dB, floor(ripple_move(rp, x + floor(sw0 / 2), y, rp->cy, rp->scaleY)), g);
+	return ripple_cut(m, x, y, sw0, rows, W, H, dA, dB, as3_floor(ripple_move(rp, x + as3_floor(sw0 / 2), y, rp->cy, rp->scaleY)), g);
 }
 
 /* the strip with its moves known: dA and dB at its ends, ddy down */
@@ -1254,7 +1266,7 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 	Number moveX[256], moveY[256];
 	for (int v = 0; direct && v < 256; v++) {
 		moveX[v] = ((Number)v - 128) * rp->scaleX / 256;
-		moveY[v] = floor(((Number)v - 128) * rp->scaleY / 256);
+		moveY[v] = as3_floor(((Number)v - 128) * rp->scaleY / 256);
 	}
 	for (int32_t y = y0; y < y1; y += rowStep) {
 		const uint32_t *mapRow = direct && y >= mapY && y - mapY < rp->map->height ? mapPx + (size_t)(y - mapY) * (size_t)mapW : NULL;
@@ -1496,7 +1508,7 @@ static inline double quick_trunc(double x)
 static inline double quick_floor(double x)
 {
 	if (!(x > -1e9 && x < 1e9)) {
-		return floor(x);
+		return as3_floor(x);
 	}
 	int32_t i = (int32_t)x;
 	return (double)(i - ((double)i > x));
@@ -1515,7 +1527,7 @@ static inline bool copy_cut(const BitmapData *self, const BitmapData *source, Re
 	double w = quick_floor(r.x + r.width) - sx0, h = quick_floor(r.y + r.height) - sy0;
 	/* the destination point is cut toward ZERO, as Flash does (int()): Flixel adds +-0.0000001 AWAY from
 	   zero to every point it draws at (getScreenXY, FlxTilemap.draw) exactly so that this cut never
-	   loses a pixel. floor() turned the -0.0000001 of a map at x = 0 into -1: tilemapdemo's whole map
+	   loses a pixel. as3_floor() turned the -0.0000001 of a map at x = 0 into -1: tilemapdemo's whole map
 	   was drawn 1 px up and left (the edge pixels of its corner tiles missing), on the PC and the 3DS. */
 	double dx0 = quick_trunc(p.x), dy0 = quick_trunc(p.y);
 	/* copyPixels also clips the source rectangle to the source bitmap (copyPixels_impl).
@@ -1756,13 +1768,15 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 	bool offsets = ct != NULL && (ct->redOffset != 0 || ct->greenOffset != 0 || ct->blueOffset != 0 || ct->alphaOffset != 0);
 	/* a clip of whole pixels around a picture that only scales and moves is a part of the source: recorded as that. (All of it
 	   went through the CPU and to the GPU again in every frame: the maps of the lower screens, 1.5 .. 2.7 ms each, 2026-12-03) */
-	bool part = clipRect != NULL && !offsets && m.b == 0 && m.c == 0 && m.a > 0 && m.d > 0 && clipRect->x == floor(clipRect->x) &&
-		clipRect->y == floor(clipRect->y) && clipRect->width == floor(clipRect->width) && clipRect->height == floor(clipRect->height);
+	bool part = clipRect != NULL && !offsets && m.b == 0 && m.c == 0 && m.a > 0 && m.d > 0 && clipRect->x == as3_floor(clipRect->x) &&
+		clipRect->y == as3_floor(clipRect->y) && clipRect->width == as3_floor(clipRect->width) && clipRect->height == as3_floor(clipRect->height);
 	if ((clipRect != NULL || offsets) && !part && !source->gpuSurface && !source->gpuView) {
 		BITMAP_SETTLE(source);
 	} /* a packed or not yet made source has pixels from here on: it is baked as well.
 		                          It was drawn without its clip and with the offsets dropped (code scan KS-53) */
 	Rectangle srcPart = Rectangle_new(0, 0, source->width, source->height);
+	bool keepClip = false;
+	Rectangle cmdClip = Rectangle_new(0, 0, 0, 0);
 	if (clipRect != NULL && (part || source->gpuSurface || source->gpuView || source->pixels == NULL)) {
 		/* no CPU pixels to bake: the clip is the part of the source that lands in it, while the matrix only
 		   scales and moves (KS-53). A turned matrix keeps the whole source. */
@@ -1776,11 +1790,11 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 			}
 			srcPart = Rectangle_new(cx0, cy0, cx1 - cx0, cy1 - cy0);
 		} else {
-			static bool told;
-			if (!told) {
-				fprintf(stderr, "gpu: BitmapData.draw: a clip rectangle with a turned matrix on a GPU picture is not kept\n");
-			}
-			told = true;
+			/* a turned matrix: the part of the source that lands in the clip is not an upright
+			   rectangle. The players cut the picture with the clip rectangle instead (GpuCmd
+			   clipped: the PC player and the 3DS scissor). CPU pixels are baked below. */
+			keepClip = true;
+			cmdClip = *clipRect;
 		}
 	}
 	if (offsets && (source->gpuSurface || source->gpuView || source->pixels == NULL)) {
@@ -1805,7 +1819,7 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 			x1 = x1 < clipRect->x + clipRect->width ? x1 : clipRect->x + clipRect->width;
 			y1 = y1 < clipRect->y + clipRect->height ? y1 : clipRect->y + clipRect->height;
 		}
-		x0 = floor(x0 > 0 ? x0 : 0), y0 = floor(y0 > 0 ? y0 : 0);
+		x0 = as3_floor(x0 > 0 ? x0 : 0), y0 = as3_floor(y0 > 0 ? y0 : 0);
 		x1 = ceil(x1 < self->width ? x1 : self->width), y1 = ceil(y1 < self->height ? y1 : self->height);
 		if (x1 <= x0 || y1 <= y0) {
 			return true; /* nothing of it lands on the target */
@@ -1837,6 +1851,11 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 	GpuCmd *c = push();
 	c->op = GPUCMD_IMAGE;
 	c->smooth = smoothing;
+	if (keepClip) {
+		c->clipped = 1;
+		c->clipX = (float)cmdClip.x, c->clipY = (float)cmdClip.y;
+		c->clipW = (float)cmdClip.width, c->clipH = (float)cmdClip.height;
+	}
 	use_src(c, (BitmapData *)source);
 	c->sx = (float)srcPart.x, c->sy = (float)srcPart.y; /* the clipped part (KS-53), else the whole */
 	c->sw = (float)srcPart.width, c->sh = (float)srcPart.height;
@@ -1881,7 +1900,7 @@ int Gpu_stereoWaterDxAt(Number screenY)
 	Number span = screen_now()->height - Gpu_stereoWaterTop;
 	Number t = span > 0 ? (screenY - Gpu_stereoWaterTop) / span : 0;
 	t = t < 0 ? 0 : (t > 1 ? 1 : t);
-	return -(int)floor(slope * t + 0.5);
+	return -(int)as3_floor(slope * t + 0.5);
 }
 
 static int water_row_dx(int slope, Number rowY, Number topY)
@@ -1892,7 +1911,7 @@ static int water_row_dx(int slope, Number rowY, Number topY)
 	Number span = screen_now()->height - topY;
 	Number t = span > 0 ? (rowY - topY) / span : 0;
 	t = t < 0 ? 0 : (t > 1 ? 1 : t);
-	return Stereo_dx - (int)floor(slope * t + 0.5);
+	return Stereo_dx - (int)as3_floor(slope * t + 0.5);
 }
 
 bool Gpu_drawSprite(BitmapData *screen, BitmapData *sheet, BitmapData *frame, Number sx, Number sy, Number w, Number h,
@@ -2114,8 +2133,8 @@ static void play_into(const GpuList *list, int from, int upto, BitmapData *dst, 
 		}
 		if (c->op == GPUCMD_FILL && target == NULL && (c->color >> 24) != 0xFF) {
 			/* a translucent fill of the picture (FlxCamera.fill with BlendAlpha): blended, as the GPU does */
-			int32_t x0 = (int32_t)floor(c->fx + dx), y0 = (int32_t)floor(c->fy);
-			int32_t x1 = (int32_t)floor(c->fx + dx + c->fw), y1 = (int32_t)floor(c->fy + c->fh);
+			int32_t x0 = (int32_t)as3_floor(c->fx + dx), y0 = (int32_t)as3_floor(c->fy);
+			int32_t x1 = (int32_t)as3_floor(c->fx + dx + c->fw), y1 = (int32_t)as3_floor(c->fy + c->fh);
 			x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0;
 			x1 = x1 > dst->width ? dst->width : x1, y1 = y1 > dst->height ? dst->height : y1;
 			BITMAP_OWN(dst); /* flash.h views */
@@ -2205,8 +2224,8 @@ static void play_one(const GpuList *list, const GpuCmd *c, BitmapData *dst, cons
 			return;
 		}
 		/* a translucent fill of the picture (FlxCamera.fill with BlendAlpha): blended, as the GPU does */
-		int32_t x0 = (int32_t)floor(c->fx + dx), y0 = (int32_t)floor(c->fy);
-		int32_t x1 = (int32_t)floor(c->fx + dx + c->fw), y1 = (int32_t)floor(c->fy + c->fh);
+		int32_t x0 = (int32_t)as3_floor(c->fx + dx), y0 = (int32_t)as3_floor(c->fy);
+		int32_t x1 = (int32_t)as3_floor(c->fx + dx + c->fw), y1 = (int32_t)as3_floor(c->fy + c->fh);
 		x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0;
 		x1 = x1 > dst->width ? dst->width : x1, y1 = y1 > dst->height ? dst->height : y1;
 		BITMAP_OWN(dst); /* flash.h views */
@@ -2239,7 +2258,7 @@ static void play_image(const GpuCmd *c, BitmapData *dst, const BitmapData *src, 
 	}
 	/* the part from the first whole pixel (copyPixels floors the rectangle), placed there: a stretched strip of a
 	   DisplacementMapFilter starts between pixels. The same for whole-pixel rectangles (every other command) */
-	Number fsx = floor(c->sx), fsy = floor(c->sy);
+	Number fsx = as3_floor(c->sx), fsy = as3_floor(c->sy);
 	BitmapData *part = BitmapData_new((int32_t)ceil(c->sx + c->sw - fsx), (int32_t)ceil(c->sy + c->sh - fsy), true, 0);
 	BitmapData_copyPixels(part, src, Rectangle_new(fsx, fsy, ceil(c->sx + c->sw - fsx), ceil(c->sy + c->sh - fsy)), Point_new(0, 0), false);
 	if (opaque && !src->transparent) { /* an opaque source (a camera picture) has no alpha to copy */
@@ -2255,19 +2274,32 @@ static void play_image(const GpuCmd *c, BitmapData *dst, const BitmapData *src, 
 	/* both edges rounded, not an edge and the size: two strips that meet left a column empty between them. A pixel whose
 	   centre is right on the edge belongs to the piece that begins there, as the draw below and the GPU have it: rounded up
 	   to the one before it, nobody drew it (strips of 3 rows at 1.5x: a black row in every 9, 2026-12-04) */
-	Number cx0 = ceil(fmin(x0, x0 + c->a * c->sw) - 0.5), cy0 = ceil(fmin(y0, y0 + c->d * c->sh) - 0.5);
-	Rectangle clipTo = Rectangle_new(cx0, cy0, ceil(fmax(x0, x0 + c->a * c->sw) - 0.5) - cx0, ceil(fmax(y0, y0 + c->d * c->sh) - 0.5) - cy0);
+	/* the multiplies in Number: the fields are float, and a float result was only then widened (CodeQL, 2026-12-07) */
+	Number xw = (Number)c->a * c->sw, yh = (Number)c->d * c->sh;
+	Number cx0 = ceil(fmin(x0, x0 + xw) - 0.5), cy0 = ceil(fmin(y0, y0 + yh) - 0.5);
+	Rectangle clipTo = Rectangle_new(cx0, cy0, ceil(fmax(x0, x0 + xw) - 0.5) - cx0, ceil(fmax(y0, y0 + yh) - 0.5) - cy0);
 	/* not a plain copy: starts between pixels, or scaled (a strip of a DisplacementMapFilter stretched between
 	   the moves at its ends: copied 1:1, its own move only, the PC pictures showed the steps the GPU has not) */
-	bool stretched = c->sx != fsx || c->sy != fsy || c->sw != floor(c->sw) || c->a != 1 || c->b != 0 || c->c != 0 || c->d != 1;
-	if (c->blend == GPUBLEND_REPLACE && !stretched) {
+	bool stretched = c->sx != fsx || c->sy != fsy || c->sw != as3_floor(c->sw) || c->a != 1 || c->b != 0 || c->c != 0 || c->d != 1;
+	Rectangle clipUse = clipTo;
+	bool clipOn = stretched && upright;
+	if (c->clipped) {
+		/* the draw's own clip rectangle (a turned matrix): exactly it, as the CPU draw takes it */
+		clipUse = Rectangle_new(c->clipX, c->clipY, c->clipW, c->clipH);
+		clipOn = true;
+	}
+	if (clipOn && (clipUse.width <= 0 || clipUse.height <= 0)) {
+		BitmapData_dispose(part);
+		return;
+	}
+	if (c->blend == GPUBLEND_REPLACE && !stretched && !clipOn) {
 		replace_tint(part, c);
 		BitmapData_copyPixels(dst, part, Rectangle_new(0, 0, part->width, part->height), Point_new(m.tx, m.ty), false);
 	} else if (c->blend == GPUBLEND_REPLACE) {
 		replace_tint(part, c);
-		BitmapData_draw(dst, part, &m, &ct, Gpu_blendName(c->blend), upright ? &clipTo : NULL, c->smooth); /* REPLACE: "normal" */
+		BitmapData_draw(dst, part, &m, &ct, Gpu_blendName(c->blend), clipOn ? &clipUse : NULL, c->smooth); /* REPLACE: "normal" */
 	} else {
-		BitmapData_draw(dst, part, &m, &ct, Gpu_blendName(c->blend), stretched && upright ? &clipTo : NULL, c->smooth);
+		BitmapData_draw(dst, part, &m, &ct, Gpu_blendName(c->blend), clipOn ? &clipUse : NULL, c->smooth);
 	}
 	BitmapData_dispose(part);
 }
@@ -2347,7 +2379,7 @@ bool Gpu_skipDisplacement(const BitmapData *self, const BitmapData *map, Point m
 			   mapPoint.x is a multiple of that; else every column */
 			int32_t half = Gpu_waterSeg / 2 > 0 ? Gpu_waterSeg / 2 : 1;
 			if (map != NULL) {
-				((BitmapData *)map)->gpuSparse = mapPoint.x == floor(mapPoint.x) && ((int32_t)mapPoint.x % half) == 0 ? 0 : -1;
+				((BitmapData *)map)->gpuSparse = mapPoint.x == as3_floor(mapPoint.x) && ((int32_t)mapPoint.x % half) == 0 ? 0 : -1;
 			}
 			return true; /* applied by the GPU when the surface is drawn */
 		}

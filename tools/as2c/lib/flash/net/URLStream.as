@@ -21,15 +21,15 @@ package flash.net
 
 		public function load(request:URLRequest):void
 		{
-			var text:String = URLLoader.isLocal(request.url) ? NativeFile.read(request.url) : null;
+			// the file whole and binary: a text read stops at a NUL byte and changes what is not UTF-8
+			var data:ByteArray = URLLoader.isLocal(request.url) ? NativeFile.readBytes(request.url) : null;
 			var self:URLStream = this;
 			TimerQueue.add(function():void {
-				if (text == null) {
+				if (data == null) {
 					self.dispatchEvent(new IOErrorEvent(IOErrorEvent.IO_ERROR, false, false, "Error #2032: Stream Error. URL: " + request.url, 2032));
 					return;
 				}
-				self._bytes = new ByteArray();
-				self._bytes.writeUTFBytes(text);
+				self._bytes = data;
 				self._bytes.position = 0;
 				self.connected = true;
 				self.dispatchEvent(new Event(Event.OPEN));

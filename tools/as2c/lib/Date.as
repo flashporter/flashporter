@@ -14,6 +14,8 @@ package
 		public function Date(yearOrTimevalue:Object = null, month:Number = NaN, date:Number = 1, hour:Number = 0, minute:Number = 0,
 			second:Number = 0, millisecond:Number = 0)
 		{
+			// (by isNaN(month): reading arguments.length here exposed an as3_argc
+			// quirk in a compound expression - see audit/reports/DATE_AUDIT_2026-12-08.md)
 			if (yearOrTimevalue == null && isNaN(month))
 				_t = NativeClock.now();
 			else if (isNaN(month)) {
@@ -111,6 +113,30 @@ package
 		// the forms toString / toUTCString write, "YYYY/MM/DD [HH:MM[:SS]]" and "Mon DD YYYY [HH:MM:SS]"
 		public static function parse(s:String):Number
 		{
+			// ISO 8601 too: "YYYY-MM-DD", "YYYY-MM-DDThh:mm[:ss[.mmm]]", a "Z" or +hh:mm / -hh:mm zone
+			if (s.length >= 10 && s.charAt(4) == "-" && s.charAt(7) == "-") {
+				var yy:Number = Number(s.substring(0, 4)), mo:Number = Number(s.substring(5, 7)) - 1, dd:Number = Number(s.substring(8, 10));
+				var hh:Number = 0, mm:Number = 0, ss:Number = 0, ms:Number = 0, zone:Number = 0;
+				var rest:String = s.substring(10);
+				if (rest.charAt(0) == "T" || rest.charAt(0) == " ")
+					rest = rest.substring(1);
+				if (rest.length > 0) {
+					var plus:int = rest.lastIndexOf("+"), minus:int = rest.lastIndexOf("-"), zAt:int = rest.indexOf("Z");
+					var zoneAt:int = zAt >= 0 ? zAt : plus > 0 ? plus : minus > 0 ? minus : -1;
+					var timePart:String = zoneAt >= 0 ? rest.substring(0, zoneAt) : rest;
+					if (zoneAt >= 0 && rest.charAt(zoneAt) != "Z") {
+						var zp:Array = rest.substring(zoneAt + 1).split(":");
+						zone = (Number(zp[0]) * 60 + (zp.length > 1 ? Number(zp[1]) : 0)) * (rest.charAt(zoneAt) == "-" ? -1 : 1);
+					}
+					var tp:Array = timePart.split(":");
+					hh = Number(tp[0]);
+					mm = tp.length > 1 ? Number(tp[1]) : 0;
+					ss = tp.length > 2 ? Number(tp[2]) : 0;
+					ms = Math.round((ss - Math.floor(ss)) * 1000);
+					ss = Math.floor(ss);
+				}
+				return timeClip(makeDate(makeDay(yy, mo, dd), makeTime(hh, mm, ss, ms)) - zone * 60000);
+			}
 			var words:Array = s.split(",").join(" ").split("  ").join(" ").split(" ");
 			var y:Number = NaN, m:Number = NaN, d:Number = NaN, h:Number = 0, mi:Number = 0, se:Number = 0;
 			for (var i:int = 0; i < words.length; i++) {
@@ -236,24 +262,35 @@ package
 		public function set milliseconds(v:Number):void { setMilliseconds(v); }
 		public function get timezoneOffset():Number { return 0; }
 		public function get fullYearUTC():Number { return getFullYear(); }
+		public function set fullYearUTC(v:Number):void { setUTCFullYear(v); }
 		public function get monthUTC():Number { return getMonth(); }
+		public function set monthUTC(v:Number):void { setUTCMonth(v); }
 		public function get dateUTC():Number { return getDate(); }
+		public function set dateUTC(v:Number):void { setUTCDate(v); }
 		public function get dayUTC():Number { return getDay(); }
 		public function get hoursUTC():Number { return getHours(); }
+		public function set hoursUTC(v:Number):void { setUTCHours(v); }
 		public function get minutesUTC():Number { return getMinutes(); }
+		public function set minutesUTC(v:Number):void { setUTCMinutes(v); }
 		public function get secondsUTC():Number { return getSeconds(); }
+		public function set secondsUTC(v:Number):void { setUTCSeconds(v); }
 		public function get millisecondsUTC():Number { return getMilliseconds(); }
+		public function set millisecondsUTC(v:Number):void { setUTCMilliseconds(v); }
 
 		// ---- text (the forms Flash Player writes) ------------------------------------------------------
 		private static function two(n:Number):String { return n < 10 ? "0" + n : String(n); }
 
 		public function toTimeString():String
 		{
+			if (isNaN(_t))
+				return "Invalid Date";
 			return two(getHours()) + ":" + two(getMinutes()) + ":" + two(getSeconds()) + " GMT+0000";
 		}
 
 		public function toDateString():String
 		{
+			if (isNaN(_t))
+				return "Invalid Date";
 			return DAYS[getDay()] + " " + MONTHS[getMonth()] + " " + getDate() + " " + getFullYear();
 		}
 

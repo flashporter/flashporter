@@ -68,6 +68,13 @@ package
 			f6.copyPixels(sheet4, sheet4.rect, new Point());
 			sheet4.dispose();
 			trace(f6.getPixel32(1, 1).toString(16), f6.getPixel32(0, 0).toString(16));
+			// Flash's bitmap size limit: a huge one is an ArgumentError, not an overflow
+			try {
+				new BitmapData(100000, 100000);
+				trace("no limit");
+			} catch (e:Error) {
+				trace("too large", e.errorID);
+			}
 		}
 	}
 }

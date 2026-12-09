@@ -37,8 +37,6 @@ void as3_gc_skip_root(const void *start, size_t bytes); /* as3/as3gc.c */
 #define BUF_BYTES 32768              /* one stream buffer: PCM_CHUNK * 2 >= ADPCM_CHUNK_FRAMES * 8 */
 #define LOOP_FOREVER 9999            /* Flixel's "loop forever" loop count */
 
-extern const char *Embed_root;
-
 typedef struct LoadedSound {
 	char name[96];
 	char path[256];
@@ -85,7 +83,7 @@ typedef struct Voice {
    screen) reads it (READ_BUSY -> READ_DONE), and the next poll queues it to the DSP. The first two
    buffers of a sound are read at once, as before (it starts playing at once). */
 enum { READ_NONE, READ_ASKED, READ_BUSY, READ_DONE };
-static Voice voices[MAX_VOICES]; /* (defined below) */
+static Voice voices[MAX_VOICES];
 static Thread reader;
 static LightEvent readerWake;
 static LightLock readerLock;
@@ -172,7 +170,6 @@ uint32_t Media_playCalls, Media_playFailed, Media_loadFailed, Media_readAhead;
 int Media_lastFail;
 static LoadedSound sounds[MAX_SOUNDS];
 static int soundCount;
-static Voice voices[MAX_VOICES];
 static bool channelUsed[CHANNELS];
 
 static uint32_t rd32(const uint8_t *p)

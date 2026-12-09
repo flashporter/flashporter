@@ -1,0 +1,261 @@
+/* @ checks: the runtime's data: arrays, bytes, files, saves, XML (as3/). Each is `run_tests.py @name`; its return value is the program's exit code. */
+
+/* @inflate: as3_inflate_into against Python's zlib */
+static int check_inflate(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	if (!(argc > 2)) {
+		return 3;
+	}
+	return inflate_check(argv[2]);
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @list_tail: pop / shift / splice / length = 0 empty the slots */
+static int check_list_tail(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	int bad = 0;
+	for (int way = 0; way < 4; way++) {
+		As3List *l = List_new();
+		for (int i = 0; i < 8; i++) List_push(l, any_obj(List_new()));
+		if (way == 0) { while (l->length) List_pop(l); }
+		if (way == 1) { while (l->length) List_shift(l); }
+		if (way == 2) { List_splice(l, 0, 8, NULL); }
+		if (way == 3) { List_setLength(l, 0, ANY_UNDEF); }
+		for (uint32_t i = 0; i < l->capacity; i++)
+			if (l->items[i].v != 0) { /* all zero bits: undefined */ printf("way %d: slot %u still holds a value\n", way, (unsigned)i); bad++; break; }
+	}
+	if (!bad) { printf("ok\n"); }
+	return bad != 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @array_grow */
+static int check_array_grow(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	size_t n = 0;
+	int bad = !as3_size_mul(16, 4, &n) || n != 64;
+	bad += as3_size_mul(SIZE_MAX / 2 + 1, 2, &n); /* must overflow */
+	bad += !as3_size_mul(SIZE_MAX / 4, 4, &n);
+	bad += !as3_size_mul(0, SIZE_MAX, &n) || n != 0;
+	if (sizeof(void *) == 4) { bad += as3_size_mul(0x40000000u, sizeof(void *), &n); } /* the 3DS: it must overflow */
+	As3Array a = {0};
+	As3Array_set_length(&a, 1000); /* over the first doubling: a capacity that holds it */
+	bad += a.length != 1000 || a.capacity < 1000;
+	As3Array_set_length(&a, 10); /* shrinking */
+	bad += a.length != 10;
+	as3_free(a.items);
+	if (bad) { printf("array grow: %d checks failed\n", bad); } else { printf("ok\n"); }
+	return bad != 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @missing_api */
+static int check_missing_api(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	Any a = AS2C_MISSING_API("Test.member", "unsupported");
+	if (a.tag != ANY_T_UNDEF) { return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @save_old: as3rt.c NativeFile_writeData keeps the last good save (DS-01) */
+static int check_save_old(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const char *before = NativeFile_readData("as2c_ds01");
+	bool wrote = NativeFile_writeData("as2c_ds01", "new");
+	const char *after = NativeFile_readData("as2c_ds01");
+	printf("before %s, write %d, after %s\n", before ? before : "(none)", (int)wrote, after ? after : "(none)");
+	if (before == NULL || strcmp(before, "kept") != 0 || wrote || after == NULL || strcmp(after, "kept") != 0) { return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @save_queue: as3rt.c NativeFile_writeData, NativeFile_writeWaiting */
+static int check_save_queue(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	int bad = 0, n = 0;
+	As3_dataRoot = ".";
+	#define SAVED(want) do { FILE *f = fopen("./as2c_queue.sol", "rb"); char b[40] = ""; if (f) { b[fread(b, 1, 39, f)] = 0; fclose(f); } \
+		if (strcmp(b, want) != 0) { printf("%d: the file has '%s' instead of '%s'\n", __LINE__, b, want); bad++; } } while (0)
+	#define OK(c) do { if (!(c)) { printf("%d: %s\n", __LINE__, #c); bad++; } } while (0)
+	OK(NativeFile_writeData("as2c_queue", "a")); SAVED("a");
+	OK(NativeFile_writeData("as2c_queue", "b")); SAVED("b"); /* no thread: at once */
+	NativeFile_wake = save_wake;
+	OK(NativeFile_writeData("as2c_queue", "c")); SAVED("c"); /* the first of a file at once: is the card there? */
+	OK(saveWakes == 0 && !NativeFile_unsaved());
+	OK(NativeFile_writeData("as2c_queue", "d")); OK(NativeFile_writeData("as2c_queue", "e")); OK(NativeFile_writeData("as2c_queue", "f"));
+	SAVED("c"); OK(saveWakes == 3 && NativeFile_unsaved());
+	while (NativeFile_writeWaiting()) n++;
+	OK(n == 1); SAVED("f"); OK(!NativeFile_unsaved());
+	OK(NativeFile_writeData("as2c_queue", "g"));
+	const char *r = NativeFile_readData("as2c_queue"); OK(r != NULL && strcmp(r, "g") == 0); /* read after write */
+	OK(NativeFile_writeData("as2c_queue", "h")); OK(NativeFile_deleteData("as2c_queue"));
+	OK(!NativeFile_writeWaiting()); OK(NativeFile_readData("as2c_queue") == NULL);
+	OK(NativeFile_writeData("as2c_queue", "i")); while (NativeFile_writeWaiting()) {} SAVED("i");
+	/* a write in the background that failed: the next one is at once and tells it (Error #2130) */
+	OK(system("mkdir as2c_queue.sol.new") == 0);
+	OK(NativeFile_writeData("as2c_queue", "j")); while (NativeFile_writeWaiting()) {} SAVED("i");
+	OK(!NativeFile_writeData("as2c_queue", "k")); OK(!NativeFile_writeData("as2c_queue", "l"));
+	OK(system("rmdir as2c_queue.sol.new") == 0);
+	OK(NativeFile_writeData("as2c_queue", "m")); SAVED("m");
+	OK(NativeFile_writeData("as2c_queue", "n")); SAVED("m"); NativeFile_settle(); SAVED("n");
+	/* more files than places: those are written at once */
+	for (int k = 0; k < 40; k++) { char name[40], v[8]; snprintf(name, sizeof name, "as2c_queue%d", k); snprintf(v, sizeof v, "v%d", k);
+		OK(NativeFile_writeData(name, "x")); OK(NativeFile_writeData(name, v)); }
+	for (int k = 0; k < 40; k++) { char name[40], v[8]; snprintf(name, sizeof name, "as2c_queue%d", k); snprintf(v, sizeof v, "v%d", k);
+		r = NativeFile_readData(name); OK(r != NULL && strcmp(r, v) == 0); NativeFile_deleteData(name); }
+	NativeFile_deleteData("as2c_queue");
+	if (bad) { return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @bytes_self: bytes.c As3Bytes_readBytes into itself (code scan KS-44) */
+static int check_bytes_self(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	As3Bytes *b = As3Bytes_new();
+	As3Bytes_writeUTFBytes(b, "abcd");
+	b->position = 0;
+	As3Bytes_readBytes(b, b, 3, 4); /* overlapping ranges, and the block grows */
+	if (b->length != 7 || memcmp(b->data, "abcabcd", 7) != 0) { printf("got %.*s\n", (int)b->length, (const char *)b->data); return 1; }
+	As3Bytes *c = As3Bytes_new();
+	for (int i = 0; i < 1000; i++) As3Bytes_writeUTFBytes(c, i % 2 ? "y" : "x");
+	c->position = 0;
+	As3Bytes_readBytes(c, c, 200000, 1000); /* a growth that moves the block: the source read after it */
+	if (c->length != 201000 || c->data[200000] != 'x' || c->data[200999] != 'y') { printf("the moved copy is wrong\n"); return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @list_source: as3rt.c List_setLength on a view of an engine array (code scan KS-37) */
+static int check_list_source(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	As3Array a = {0};
+	As3Array_push(&a, List_new());
+	As3Array_push(&a, List_new());
+	As3List *l = List_fromArray(&a);
+	List_setLength(l, 1, ANY_UNDEF);
+	if (a.length != 1) { printf("shortened: the engine array has %u items\n", (unsigned)a.length); return 1; }
+	List_setLength(l, 0, ANY_UNDEF);
+	if (a.length != 0) { printf("emptied: the engine array has %u items\n", (unsigned)a.length); return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @xml_same */
+static int check_xml_same(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	char *text = malloc(200000), *q = text;
+	q += sprintf(q, "<?xml version='1.0'?><!-- c --><!DOCTYPE m>\n<map w = \"12\" h='007' e=\"a&lt;b&amp;&bad;&quot;\" e=\"2\" flag >\n\t ");
+	uint32_t seed = 3;
+	for (int i = 0; i < 900; i++) {
+		seed = seed * 1103515245u + 12345u;
+		uint32_t r = seed >> 9;
+		q += sprintf(q, "<%s%u x=\"%u\" y='%u.%u' n%u=\"-%u\" z=''", i % 3 ? "obj" : "t", r % 130, r % 5000, r % 90, r % 10, r % 200, r % 77);
+		if (i == 400) { for (int k = 0; k < 40; k++) q += sprintf(q, " a%d=\"%d\"", k, k * k); }
+		if (r % 4 == 0) { q += sprintf(q, "/>%s", r % 8 ? "\n  " : ""); }
+		else if (r % 4 == 1) { q += sprintf(q, "> some &gt; text %u <in k=\"1\"/> \t tail &#x; </e>", r % 100); }
+		else if (r % 4 == 2) { q += sprintf(q, "><![CDATA[ <raw> & %u ]]> \n</e>\n", r % 100); }
+		else { q += sprintf(q, ">  \n <in/>&amp;<in2 a='b'>0042</in2></e>"); }
+	}
+	q += sprintf(q, "</map>");
+	As3Xml *x = Xml_parse(text);
+	uint32_t sum = xml_sum(x, 2166136261u);
+	bool tail = Xml_parse("<a b='1' ") != NULL && Xml_parse("<") != NULL && Xml_parse("") != NULL && strcmp(Xml_attr(Xml_parse("<a b='1"), "b"), "1") == 0;
+	Xml_setAttr(x, "w", "99"); Xml_setAttr(x, "new", "1"); /* the tables grow afterwards as before */
+	sum = xml_sum(x, sum);
+	printf("sum of the tree %08x, cut off texts %d\n", (unsigned)sum, tail);
+	if (sum != 0x0353948fu || !tail) { return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @floor_same */
+static int check_floor_same(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const double at[] = {0.0, -0.0, 0.5, -0.5, 1, -1, 1e-300, -1e-300, 2147483646.5, 2147483647.0, 2147483647.5, 2147483648.0, -2147483647.5, -2147483648.0, -2147483648.5, 1e300, -1e300, INFINITY, -INFINITY, NAN};
+	int bad = 0; uint32_t r = 1;
+	for (int i = 0; i < 2000000; i++) {
+		double x;
+		r = r * 1664525u + 1013904223u;
+		if (i < (int)(sizeof at / sizeof at[0])) { x = at[i]; } else { x = ((double)r - 2147483648.0) / (double)(1u << (i % 31)); }
+		double a = floor(x), b = (floor)(x);
+		if (memcmp(&a, &b, sizeof a) != 0 && !(a != a && b != b)) { bad++; }
+	}
+	printf("%d different\n", bad);
+	if (bad) { return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @xml_deep: as3xml.c xml_element: a depth limit, not the stack's end */
+static int check_xml_deep(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { N = 100000 };
+	char *deep = malloc((size_t)N * 7 + 1), *q = deep;
+	for (int i = 0; i < N; i++) { memcpy(q, "<a>", 3); q += 3; }
+	for (int i = 0; i < N; i++) { memcpy(q, "</a>", 4); q += 4; }
+	*q = 0;
+	As3Xml *x = Xml_parse(deep);
+	int depth = 0;
+	for (const As3Xml *e = x; e != NULL && e->childList->length > 0; e = LIST_AT(e->childList, 0).u.p) depth++;
+	free(deep);
+	printf("depth %d\n", depth);
+	if (x == NULL || depth <= 0 || depth > 1000) { printf("the depth limit did not hold\n"); return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @xml_null_list: as3xml.c Xml_value: a null item of an XMLList is "null" (any_to_str gave NULL, which the escaper read) */
+static int check_xml_null_list(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	As3List *l = List_new();
+	List_push(l, ANY_NULL);
+	List_push(l, any_str("t"));
+	const char *s = Xml_value(any_obj(l), false);
+	printf("[%s]\n", s);
+	if (strcmp(s, "nullt") != 0) { printf("the null item was not written as null\n"); return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @file_bytes: as3rt.c NativeFile_readBytes: a NUL byte and every byte, not UTF-8 text */
+static int check_file_bytes(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const char *dir = argc > 2 ? argv[2] : ".";
+	char path[600];
+	snprintf(path, sizeof path, "%s/bin.dat", dir);
+	FILE *f = fopen(path, "wb");
+	if (f == NULL) { printf("cannot write %s\n", path); return 1; }
+	fputc(0, f); fputc(1, f); fputc(0x80, f); fputc(0xFF, f);
+	fclose(f);
+	Embed_root = dir;
+	As3Bytes *b = NativeFile_readBytes("bin.dat");
+	remove(path);
+	if (b == NULL || b->length != 4 || As3Bytes_get(b, 0) != 0 || As3Bytes_get(b, 1) != 1 || As3Bytes_get(b, 2) != 0x80 || As3Bytes_get(b, 3) != 0xFF) { printf("the binary file was not read whole\n"); return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}

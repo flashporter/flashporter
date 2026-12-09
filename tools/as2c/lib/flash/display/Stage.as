@@ -33,13 +33,16 @@ package flash.display
 		public var wmodeGPU:Boolean = false;
 		public var colorCorrection:String = "default";
 		public var colorCorrectionSupport:String = "unsupported";
-		public var stage3Ds:Vector.<Object> = new Vector.<Object>();
+		public var stage3Ds:Vector.<Stage3D> = new Vector.<Stage3D>();
 
 		public function Stage(width:int = 400, height:int = 240)
 		{
 			super();
 			stageWidth = width;
 			stageHeight = height;
+			// one Stage3D slot, as Starling's Stage.stage3Ds[0] expects (the 3D context is made by
+			// Stage3D.requestContext3D)
+			stage3Ds.push(new Stage3D());
 			// the SWF's size (its LoaderInfo, shared by the program's objects): it was 0 x 0, and a game that
 			// lays itself out by loaderInfo.width did so for nothing (code scan KS-69)
 			loaderInfo.width = width;

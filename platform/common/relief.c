@@ -7,7 +7,6 @@
 /* THE DEPTH FILES (tools/port.py depth_file): "DPTH", u16 width, u16 height of a frame, u32 frames, u32 the place of each frame and the
    end; a frame is a raw deflate stream of its rows, each pixel as the difference to what its neighbours (left, above)
    promise. A frame of no bytes: there is no depth map */
-extern const char *Embed_root;
 enum { FILES = 32, FRAMES = 6, NAME = 48 };
 static struct { char name[NAME]; int w, h, frames; } files[FILES]; /* frames 0: there is no such file */
 static int fileCount;

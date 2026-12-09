@@ -65,7 +65,7 @@ package flash.display
 					var inner:InteractiveObject = DisplayObjectContainer(c).mouseTargetAt(qx, qy);
 					if (inner != null)
 						hit = DisplayObjectContainer(c).mouseChildren ? inner : DisplayObjectContainer(c);
-				} else if (c.hitTestPoint(qx, qy)) {
+				} else if (c.mouseHitTest(qx, qy)) {
 					hit = c is InteractiveObject ? InteractiveObject(c) : this;
 				}
 				while (hit != null && !hit.mouseEnabled)
@@ -77,8 +77,9 @@ package flash.display
 			return hitTestPoint(x, y) && mouseEnabled ? this : null;
 		}
 
-		// flash.display.DisplayObjectContainer.getObjectsUnderPoint: every object whose picture covers
-		// the stage point, the deepest first under each child, in drawing order
+		// flash.display.DisplayObjectContainer.getObjectsUnderPoint: every object whose hit box covers
+		// the stage point (visible and mask are not checked), in drawing order; a child comes before
+		// the objects inside it
 		public function getObjectsUnderPoint(point:Point):Array
 		{
 			var out:Array = [];

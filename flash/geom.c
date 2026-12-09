@@ -43,9 +43,7 @@ Point *Point_polar(Number len, Number angle)
 
 /* ---- Rectangle ------------------------------------------------------------------------------ */
 
-static bool rect_empty(const Rectangle *r) { return r->width <= 0 || r->height <= 0; }
-
-bool Rectangle_isEmpty(const Rectangle *r) { return rect_empty(r); }
+bool Rectangle_isEmpty(const Rectangle *r) { return r->width <= 0 || r->height <= 0; }
 void Rectangle_setEmpty(Rectangle *r) { r->x = r->y = r->width = r->height = 0; }
 Rectangle *Rectangle_clone(const Rectangle *r) { return Rectangle_alloc(r->x, r->y, r->width, r->height); }
 void Rectangle_copyFrom(Rectangle *r, const Rectangle *s) { *r = *s; }
@@ -73,7 +71,7 @@ bool Rectangle_containsPoint(const Rectangle *r, const Point *p)
 
 bool Rectangle_containsRect(const Rectangle *r, const Rectangle *s)
 {
-	if (rect_empty(s)) {
+	if (Rectangle_isEmpty(s)) {
 		return false;
 	}
 	return s->x >= r->x && s->y >= r->y && s->x + s->width <= r->x + r->width && s->y + s->height <= r->y + r->height;
@@ -81,7 +79,7 @@ bool Rectangle_containsRect(const Rectangle *r, const Rectangle *s)
 
 bool Rectangle_intersects(const Rectangle *r, const Rectangle *s)
 {
-	if (rect_empty(r) || rect_empty(s)) {
+	if (Rectangle_isEmpty(r) || Rectangle_isEmpty(s)) {
 		return false;
 	}
 	return s->x < r->x + r->width && r->x < s->x + s->width && s->y < r->y + r->height && r->y < s->y + s->height;
@@ -99,10 +97,10 @@ Rectangle *Rectangle_intersection(const Rectangle *r, const Rectangle *s)
 
 Rectangle *Rectangle_union(const Rectangle *r, const Rectangle *s)
 {
-	if (rect_empty(r)) {
+	if (Rectangle_isEmpty(r)) {
 		return Rectangle_clone(s);
 	}
-	if (rect_empty(s)) {
+	if (Rectangle_isEmpty(s)) {
 		return Rectangle_clone(r);
 	}
 	Number x0 = fmin(r->x, s->x), y0 = fmin(r->y, s->y);

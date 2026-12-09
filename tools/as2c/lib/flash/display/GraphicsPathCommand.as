@@ -1,0 +1,14 @@
+// flash.display.GraphicsPathCommand: the values of GraphicsPath.commands. NO_OP is 0; a
+// WIDE_* command is followed by four numbers (the x and y as 32-bit fixed, then the real x, y).
+package flash.display
+{
+	public final class GraphicsPathCommand
+	{
+		public static const NO_OP:int = 0;
+		public static const MOVE_TO:int = 1;
+		public static const LINE_TO:int = 2;
+		public static const CURVE_TO:int = 3;
+		public static const WIDE_MOVE_TO:int = 4;
+		public static const WIDE_LINE_TO:int = 5;
+	}
+}

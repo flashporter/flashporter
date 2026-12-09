@@ -1,0 +1,400 @@
+/* @ checks: the collector (as3/as3gc.c) and the runtime's own tables. Each is `run_tests.py @name`; its return value is the program's exit code. */
+
+/* @gc_paced: as3gc.c as3_gc_safe_point: ended before in_frame_limit() */
+static int check_gc_paced(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&pacedChain, sizeof pacedChain);
+	as3_gc_enabled = true;
+	as3_gc_incremental = true;
+	as3_gc_free_kb = paced_free_kb;
+	for (int i = 0; i < 120000; i++) { void **b = as3_gc_alloc(64, 0); b[0] = pacedChain; pacedChain = b; }
+	uint32_t runs0 = as3_gc_runs, seen = as3_gc_runs; int atOnce = 0;
+	for (int frame = 0; frame < 800 && as3_gc_runs - runs0 < 4; frame++) {
+		for (int k = 0; k < 800; k++) as3_gc_alloc(256, 0);
+		as3_gc_safe_point();
+		if (as3_gc_runs != seen) {
+			seen = as3_gc_runs;
+			printf("collection %u at frame %d: live %u KB, cause '%s'\n", (unsigned)(seen - runs0), frame, (unsigned)as3_gc_lastLiveKB, as3_gc_cause);
+			if (as3_gc_cause[0] != 0) { atOnce++; }
+		}
+	}
+	if (as3_gc_runs - runs0 < 4) { printf("only %u collections\n", (unsigned)(as3_gc_runs - runs0)); return 1; }
+	if (atOnce) { printf("%d collections ended at once, not paced\n", atOnce); return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @gc_young_marking: as3gc.c minor_collect: deadIndexed */
+static int check_gc_young_marking(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(staleRoot, sizeof staleRoot);
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	as3_gc_incremental = true;
+	as3_gc_nursery = as3_gc_remembering = true;
+	for (int i = 0; i < 100000; i++) { void **b = as3_gc_alloc(64, 0); b[0] = markingChain; markingChain = b; }
+	as3_gc_minor_at_safe_point(); /* the chain is old now */
+	uintptr_t hidden[32];
+	for (int i = 0; i < 32; i++) hidden[i] = big_young_hidden(); /* young: made before the marking (nursery_note) */
+	as3_gc_request(); /* an incremental marking begins: its index lists them */
+	if (!as3_gc_marking) { printf("no marking began\n"); return 1; }
+	as3_gc_minor_at_safe_point(); /* frees them: nothing points to them */
+	int freed = 0, rounds = 0;
+	for (int i = 0; i < 32; i++) if (!as3_gc_is_live((void *)(hidden[i] ^ STALE_MASK))) { freed++; }
+	for (int i = 0; i < 3 && as3_gc_marking; i++) as3_gc_safe_point(); /* the dead back to malloc, steps of the marking */
+	for (int i = 0; i < 4; i++) staleRoot[i] = hidden[i * 8] ^ STALE_MASK; /* stale words: the next scans look them up (find) */
+	if (!as3_gc_marking) { printf("the marking ended too soon\n"); return 1; }
+	while (as3_gc_marking && rounds < 400) {
+		as3_gc_minor_at_safe_point();
+		as3_gc_safe_point();
+		rounds++;
+	}
+	as3_gc_collect();
+	as3_gc_minor_at_safe_point();
+	as3_gc_safe_point();
+	printf("%d big young blocks freed while marking, in %d rounds\n", freed, rounds);
+	if (freed < 16) { return 1; } /* the scene was not made: the test proves nothing */
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @find_nopage: as3gc.c find() without the page index (code scan KS-01) */
+static int check_find_nopage(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	as3_gc_incremental = true;
+	as3_gc_noPageIndex = true;
+	for (int i = 0; i < 64; i++) { void **b = as3_gc_alloc(16384, 0); b[0] = markingChain; markingChain = b; }
+	as3_gc_request(); /* a marking begins: its index lists 64 blocks */
+	if (!as3_gc_marking) { printf("no marking began\n"); return 1; }
+	/* made while it marks: blockCount grows past the index (find searched up to blockCount) */
+	for (int i = 0; i < 64; i++) { void **b = as3_gc_alloc(16384, 0); b[0] = markingChain; markingChain = b; }
+	int rounds = 0;
+	while (as3_gc_marking && rounds < 4000) { as3_gc_safe_point(); rounds++; }
+	as3_gc_collect();
+	int kept = 0;
+	for (void **b = markingChain; b != NULL; b = b[0]) {
+		if (!as3_gc_is_live(b)) { printf("a reachable block was freed\n"); return 1; }
+		kept++;
+	}
+	printf("%d blocks kept, %d rounds\n", kept, rounds);
+	if (kept != 128) { return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @dstack: as3rt.c as3_dstack_push / pop: any depth (code scan KS-43) */
+static int check_dstack(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	for (int round = 0; round < 3; round++) {
+		for (int i = 0; i < 100; i++)
+			as3_dstack_push(any_str(AS3_CAT("v", as3_num_str(i))));
+		as3_gc_collect(); /* the values are kept by the stack */
+		for (int i = 99; i >= 0; i--) {
+			Any v = as3_dstack_pop();
+			if (v.tag != ANY_T_STR || strcmp(v.u.s, AS3_CAT("v", as3_num_str(i))) != 0) { printf("item %d lost\n", i); return 1; }
+		}
+		if (as3_dstack_pop().tag != ANY_T_UNDEF) { printf("the empty stack gave a value\n"); return 1; }
+	}
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @weak_full: as3gc.c weak_add when its list cannot grow (code scan KS-48) */
+static int check_weak_full(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	as3_gc_failTables = true;
+	enum { N = 1000 };
+	void **cells = as3_gc_alloc(N * sizeof(void *), 0);
+	markingChain = (void *)cells;
+	for (int i = 0; i < N; i++) {
+		void **cell = as3_gc_alloc(sizeof(void *), AS3_GC_WEAK);
+		uint32_t *target = as3_gc_alloc(64, AS3_GC_ATOMIC); /* only the weak cell points to it */
+		target[0] = 7;
+		cell[0] = target;
+		cells[i] = cell;
+	}
+	as3_gc_collect();
+	as3_gc_collect();
+	int cleared = 0, kept = 0;
+	for (int i = 0; i < N; i++) {
+		void **cell = cells[i];
+		if (cell[0] == NULL) { cleared++; continue; }
+		if (!as3_gc_is_live(cell[0])) { printf("cell %d points to a freed block\n", i); return 1; }
+		kept++;
+	}
+	printf("%d cleared, %d kept\n", cleared, kept);
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @gc_huge: as3.h: the third place, for huge blocks (Level Up!'s song, 2026-12-04) */
+static int check_gc_huge(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	return huge_blocks();
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @heap_region: as3gc.c the two-ended heap: superblocks from the top down, malloc's limit following (Snailiad's NEW GAME, 2026-12-03) */
+static int check_heap_region(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	enum { MB = 1 << 20 };
+	char *heap = malloc(16 * MB);
+	regionMallocEnd = heap; /* malloc's memory ends at the bottom: the region may grow down to it */
+	char *top = heap + 16 * MB;
+	as3_gc_heap_region(top, &regionLimit, region_malloc_end);
+	char *regionTop = regionLimit; /* the top, rounded down to a superblock */
+	if (regionTop > top || regionTop < top - 256 * 1024) { printf("the region's top %p is not the heap's %p\n", (void *)regionTop, (void *)top); return 1; }
+	chain_blocks(60000); /* ~4 MB of 64-byte blocks: superblocks of their own */
+	size_t taken = as3_gc_region_bytes();
+	if (taken < 2 * MB) { printf("the region took %lu KB, not the pool's superblocks\n", (unsigned long)(taken / 1024)); return 1; }
+	if (regionLimit != regionTop - taken) { printf("malloc's limit %p is not the region's bottom %p\n", (void *)regionLimit, (void *)(regionTop - taken)); return 1; }
+	int inRegion = 0, n = 0;
+	for (void **b = markingChain; b != NULL; b = b[0], n++)
+		inRegion += (char *)b >= regionLimit && (char *)b < regionTop;
+	if (inRegion < n / 2) { printf("%d of %d blocks in the region\n", inRegion, n); return 1; }
+	markingChain = NULL; /* all dead: their superblocks go back, the bottom ones to malloc */
+	scrub_stack();
+	as3_gc_collect();
+	as3_gc_collect();
+	as3_gc_collect();
+	size_t after = as3_gc_region_bytes();
+	if (after >= taken) { printf("the region kept %lu KB of %lu KB after the blocks died\n", (unsigned long)(after / 1024), (unsigned long)(taken / 1024)); return 1; }
+	if (regionLimit != regionTop - after) { printf("malloc's limit did not follow the bottom up\n"); return 1; }
+	/* no room below the region (malloc's memory reaches it): the pool takes from malloc, as before */
+	regionMallocEnd = regionLimit;
+	chain_blocks(60000);
+	n = 0;
+	for (void **b = markingChain; b != NULL; b = b[0], n++)
+		if (!as3_gc_is_live(b)) { printf("block %d is not live\n", n); return 1; }
+	if (n != 60000) { printf("%d blocks, not 60000\n", n); return 1; }
+	/* malloc has no room for a large block: the region's free superblocks between the used ones (region_run) */
+	markingChain = NULL;
+	scrub_stack();
+	for (int i = 0; i < 3; i++) as3_gc_collect();
+	regionMallocEnd = heap;
+	chain_blocks(60000);
+	void **second = markingChain; /* lower superblocks: they stay, the ones above them die */
+	(void)second;
+	{
+		void **top_ = markingChain;
+		int kept = 0;
+		void **b = top_;
+		while (b != NULL && kept < 2000) b = b[0], kept++; /* the last 2000 made live on */
+		if (b != NULL) { b[0] = NULL; }
+	}
+	second = NULL;
+	scrub_stack();
+	for (int i = 0; i < 3; i++) as3_gc_collect();
+	size_t freeBytes = as3_gc_region_free_bytes();
+	if (freeBytes < 2 * MB) { printf("%lu KB free in the region, 2 MB or more expected\n", (unsigned long)(freeBytes / 1024)); return 1; }
+	if (region_big(freeBytes, regionTop) != 0) { return 1; }
+	regionBig = NULL;
+	scrub_stack();
+	for (int i = 0; i < 3; i++) as3_gc_collect();
+	markingChain = NULL;
+	scrub_stack();
+	for (int i = 0; i < 4; i++) as3_gc_collect();
+	as3_gc_safe_point();
+	if (as3_gc_region_bytes() - as3_gc_region_free_bytes() > MB) { char mt[400]; as3_gc_memory_text(mt, sizeof mt); puts(mt); printf("the region kept %lu KB at the end, %lu KB of them free\n", (unsigned long)(as3_gc_region_bytes() / 1024), (unsigned long)(as3_gc_region_free_bytes() / 1024)); return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @gc_table_reserve: as3gc.c gc_table_grow: a collector table that cannot grow while the reserve is held (Snailiad's new game, Azahar, 2026-12-02) */
+static int check_gc_table_reserve(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	for (int i = 0; i < 64; i++)
+		as3_gc_safe_point(); /* takes the reserve, a piece a frame */
+	enum { N = 20000 };
+	void **head = NULL;
+	for (int i = 0; i < N; i++) { /* a chain: the marking's list (todo) and the minor's survivors grow past their first size */
+		void **b = as3_gc_alloc(2 * sizeof(void *), 0);
+		b[0] = head, b[1] = (void *)(uintptr_t)i;
+		head = b;
+		markingChain = (void *)head;
+	}
+	as3_gc_tablesNeedReserve = true;
+	as3_gc_collect();
+	as3_gc_collect();
+	as3_gc_tablesNeedReserve = false;
+	int n = 0;
+	for (void **b = markingChain; b != NULL; b = b[0], n++)
+		if (!as3_gc_is_live(b) || (int)(uintptr_t)b[1] != N - 1 - n) { printf("block %d of the chain is wrong\n", n); return 1; }
+	if (n != N) { printf("the chain has %d blocks, not %d\n", n, (int)N); return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @final_full: as3gc.c final_put when its table cannot grow (code scan KS-49) */
+static int check_final_full(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	/* 800 blocks with a finalizer, made while the collector is off (a collection on the way would empty
+	   the table): the first table (1024) passes three quarters at 768 and would grow */
+	make_finals(0, 700); /* (in a function: no pointer to them stays on this stack) */
+	as3_gc_failTables = true;
+	make_finals(700, 800);
+	finalsRun = 0;
+	scrub_stack(); /* the pointers make_finals left on the stack */
+	as3_gc_enabled = true;
+	as3_gc_collect();
+	as3_gc_collect(); /* finishes the lazy sweep of the first one (mark_begin): the finalizers run there */
+	printf("%d finalizers ran\n", finalsRun);
+	if (finalsRun < 790) { return 1; } /* 800 made; one may still be on the stack (the scan is conservative). Dropped entries: about 33 */
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @gc_grow_twice: as3gc.c nursery_moved: a block twice in freshOld (code scan KS-50) */
+static int check_gc_grow_twice(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	as3_gc_nursery = as3_gc_remembering = true;
+	void **b = as3_gc_alloc(16384, 0);
+	markingChain = (void *)b;
+	as3_gc_minor_at_safe_point(); /* b is old now */
+	as3_gc_remember_block(b);
+	as3_gc_remember_block(b); /* twice in the list */
+	b = as3_gc_grow(b, 65536); /* moves it (realloc) */
+	markingChain = (void *)b;
+	void **y = as3_gc_alloc(64, AS3_GC_NEW);
+	y[0] = NULL;
+	b[1] = y; /* written without the barrier: the block is remembered */
+	as3_gc_minor_at_safe_point(); /* read the freed old place through the second entry (ASan) */
+	if (!as3_gc_is_live(b[1])) { printf("the young block was freed\n"); return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @gc_minor_pace */
+static int check_gc_minor_pace(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	as3_gc_nursery = as3_gc_remembering = true;
+	as3_gc_minor_at_safe_point();
+	uint32_t before = as3_gc_minors;
+	for (int i = 0; i < 500; i++) as3_alloc(24);
+	as3_gc_safe_point();
+	uint32_t few = as3_gc_minors - before;
+	for (int i = 0; i < 9000; i++) as3_alloc(24);
+	as3_gc_safe_point();
+	printf("minor collections: after 500 old blocks %u, after 9000 more %u\n", (unsigned)few, (unsigned)(as3_gc_minors - before));
+	if (few != 0 || as3_gc_minors - before != 1) { return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @gc_young_final: as3gc.c minor_collect: youngFinal */
+static int check_gc_young_final(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	as3_gc_nursery = as3_gc_remembering = true;
+	young_final_make(64);
+	as3_gc_minor_at_safe_point(); /* they die */
+	as3_gc_collect(); /* finishes the lazy sweeps first (mark_begin), before any dead block is given back */
+	for (int i = 0; i < 40; i++) as3_gc_safe_point();
+	printf("%d finalizers ran, %d found their pixels freed\n", youngFinalRan, youngFinalBad);
+	if (youngFinalRan < 32 || youngFinalBad != 0) { return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @class_extra: as3rt.c class_extra: more than 128 classes, grown and kept by the collector */
+static int check_class_extra(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static As3Class many[200];
+	for (int i = 0; i < 200; i++) { many[i].name = "Extra"; }
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	for (int i = 0; i < 200; i++) {
+		Any p = dyn_get(any_class(&many[i]), "prototype");
+		if (p.tag != ANY_T_OBJ) { printf("no prototype for %d\n", i); return 1; }
+		dyn_set(any_class(&many[i]), "mine", any_num(i));
+	}
+	as3_gc_collect();
+	as3_gc_collect();
+	for (int i = 0; i < 200; i++) {
+		Any v = dyn_get(any_class(&many[i]), "mine");
+		Any p = dyn_get(any_class(&many[i]), "prototype");
+		if (v.tag != ANY_T_NUM || v.u.n != i || p.tag != ANY_T_OBJ) { printf("lost the extra of %d\n", i); return 1; }
+	}
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @final_reenter: a finalizer that asks for a collection: none starts inside the sweep */
+static int check_final_reenter(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	make_final_block();
+	scrub_stack();
+	as3_gc_collect();
+	as3_gc_collect();
+	if (finalAgain != 1) { printf("the finalizer ran %d times\n", finalAgain); return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}

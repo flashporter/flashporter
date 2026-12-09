@@ -30,6 +30,9 @@ package
 			for (var i:int = 0; i < 3; i++) built += i;
 			trace(built);
 			trace("abc".lastIndexOf("c"), "".length);
+			// case beyond ASCII (Unicode's data)
+			trace("Ğ".toLowerCase(), "σ".toUpperCase(), "ж".toUpperCase(), "AbC".toLowerCase());
+			trace("".split("").length); // Flash: [""]
 		}
 	}
 }

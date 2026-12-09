@@ -24,7 +24,7 @@ class Member:
         self.node = node        # Var or Function node (None for built-ins)
         self.const = const
         self.embed = embed      # path of an [Embed], relative to the source root
-        self.params = None      # methods: [(name, type, default_node_or_text)]
+        self.params = None      # methods: [(name, type, default, rest)]
 
     @property
     def access(self):
@@ -64,7 +64,19 @@ def norm_ctype(t):
 
 
 PROTO_RE = re.compile(r"^(?:extern\s+|static\s+inline\s+)?([A-Za-z_][\w ]*?[\w\*]\s*\**)\s*\b([A-Za-z_]\w*)\(([^;{}()]*(?:\([^()]*\)[^;{}()]*)*)\)\s*(?:;|\{)", re.M)
-FIELD_RE = re.compile(r"^\s*((?:const\s+)?(?:struct\s+)?[A-Za-z_]\w*(?:\s*\*+\s*|\s+))([A-Za-z_]\w*(?:\s*,\s*\**\s*[A-Za-z_]\w*)*)\s*(?:\[[^\]]*\])?;")
+# a struct field: the type, then the names checked one by one (field_names). One repetition over the
+# line, so no nested quantifier can backtrack (CodeQL, 2026-12-07)
+FIELD_RE = re.compile(r"^\s*((?:const\s+)?(?:struct\s+)?[A-Za-z_]\w*(?:\s*\*+\s*|\s+))([^;]*);")
+NAME_RE = re.compile(r"^\*+\s*[A-Za-z_]\w*$|^[A-Za-z_]\w*$")
+
+
+def field_names(text):
+    """'a, **b, c[4]' -> ['a', '**b', 'c']; None when it is not a list of names (a prototype's
+    parameters, an initializer...)"""
+    text = re.sub(r"\s*\[[^\]]*\]$", "", text.strip())
+    names = [nm.strip() for nm in text.split(",")]
+    return names if all(NAME_RE.match(nm) for nm in names) else None
+
 
 
 def split_params(text):
@@ -91,6 +103,9 @@ def parse_param(p):
     if "(*" in p:  # function pointer
         m = re.search(r"\(\*\s*(\w+)\)", p)
         return ("fnptr", m.group(1) if m else "fn")
+    m = re.match(r"^(.*?)\s*(\w+)\s*\[[^\]]*\]\s*$", p)  # an array parameter: T name[N] is T *name
+    if m:
+        return (norm_ctype(m.group(1) + " *"), m.group(2))
     m = re.match(r"^(.*?)(\w+)$", p)
     if not m:
         return (norm_ctype(p), "")
@@ -130,6 +145,7 @@ class World:
         self.cnames = set()      # #define names, enum members and extern variables of the engine headers
         self.errors = []
         self.source_errors = []  # parsed, but not a valid program (an [Embed] without a file): --strict fails
+        self.config = {}  # CONFIG::name values (as2c --config); undefined is false, as mxmlc
         self.files = []  # (File node, path) of game sources
 
     # ---- AS3 side
@@ -360,8 +376,6 @@ class World:
                     ret = "const char *"  # a new string: for the translated code a String like any other
                 self.cprotos[name] = CProto(ret, ps)
             # struct fields: FIELDS macros and plain typedef structs
-            for m in re.finditer(r"#define\s+([A-Z0-9_]+)_FIELDS\b(.*?)(?:\n(?!.*\\\n)|\Z)", text, re.S):
-                pass
             self._c_struct_fields(text)
 
     def _c_struct_fields(self, text):
@@ -370,26 +384,50 @@ class World:
             macros[m.group(1)] = m.group(2).replace("\\\n", "\n")
         self._macros = getattr(self, "_macros", {})
         self._macros.update(macros)
-        for m in re.finditer(r"typedef\s+struct\s+(\w+)\s*\{(.*?)\}\s*(\w+)\s*;", text, re.S):
-            name, body = m.group(3), m.group(2)
+        # a struct's body ends at ITS closing brace: Any has a union inside, and the first `}` taken
+        # named the union `u` as the struct (its own fields then lost, 2026-12-07)
+        for name, body in self._typedef_structs(text):
             fields = {}
             self._fields_of(body, fields)
             self.cfields[name] = fields
 
+    @staticmethod
+    def _typedef_structs(text):
+        """(name, body) of every typedef struct { ... } name; - braces balanced"""
+        for m in re.finditer(r"typedef\s+struct(?:\s+\w+)?\s*\{", text):
+            i = m.end() - 1
+            depth = 0
+            for j in range(i, len(text)):
+                if text[j] == "{":
+                    depth += 1
+                elif text[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+            rest = re.match(r"\s*(\w+)\s*;", text[j + 1:])
+            if rest:
+                yield rest.group(1), text[i + 1:j]
+
     def _fields_of(self, body, fields):
+        depth = 0
         for line in body.split("\n"):
             line = line.strip()
             if not line:
                 continue
+            opens, closes = line.count("{"), line.count("}")
+            if depth > 0 or opens:
+                depth += opens - closes
+                continue  # inside a nested struct/union: its members are not fields of this one
             mm = re.match(r"^(\w+_FIELDS)\b", line)
             if mm and mm.group(1) in self._macros:
                 self._fields_of(self._macros[mm.group(1)], fields)
                 continue
             for decl in line.split(";"):
                 fm = FIELD_RE.match(decl.strip() + ";")
-                if fm:
+                names = field_names(fm.group(2)) if fm else None
+                if names is not None:
                     base = norm_ctype(fm.group(1))
-                    for nm in fm.group(2).split(","):
+                    for nm in names:
                         nm = nm.strip()
                         stars = len(nm) - len(nm.lstrip("*"))
                         fields[nm.lstrip("* ")] = norm_ctype(base + " " + "*" * stars) if stars else base
@@ -441,6 +479,15 @@ class World:
     def cfield(self, cstruct, name):
         f = self.cfields.get(cstruct)
         return f.get(name) if f else None
+
+
+# the C members a builtin's struct already has (as3rt.h's DICTIONARY_FIELDS...): a translated
+# class extending the builtin and declaring one of these gets a renamed C field (as2c.py),
+# as it does for a field of a parent class
+BUILTIN_C_FIELDS = {
+    "Dictionary": {"keys", "values", "length", "capacity", "buckets", "bucketCount",
+                   "keyObjects", "weakKeys", "weakSweep"},
+}
 
 
 def add_language_builtins(w):

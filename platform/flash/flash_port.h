@@ -82,10 +82,9 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY);
 void Flash_fit(Number *scale, Number *ox, Number *oy);
 /* the stage's place on the lower screen (320 x 240), the same way */
 void Flash_fitBottom(Number *scale, Number *ox, Number *oy);
-/* a Flixel game's current state (FlxG.state, any version), else ANY_NULL */
-Any Flash_flixelState(void);
+#include "port_hooks.h" /* PortHooks_state/camera/mouse/stageWidth/score: the game's defaults are generated */
 /* the game's state as a number, the same on the PC and the 3DS: the random numbers taken so far and the class of
-   Flixel's state. A replay compares it once a second (platform/common/script.h `check`) */
+   the state. A replay compares it once a second (platform/common/script.h `check`) */
 uint32_t Flash_stateHash(void);
 void Flash_frame(void);
 /* the console's HOME menu or sleep (false) and the return (true): Event.DEACTIVATE / ACTIVATE */
@@ -122,6 +121,13 @@ extern uint32_t Flash_commandFrame; /* the frame number written by `log` (the pl
 BitmapData *Flash_bottom(void);
 /* microseconds spent in PortHooks_drawBottom (Flash_profClock), summed; the platform logs and clears it */
 extern uint64_t Flash_bottomUs;
+/* where Flash_frame's time goes, microseconds summed over the frames (Flash_partsClock set: every frame, four clock
+   reads): the frame's start (a new display list, the layers), the game's enterFrame (its update and its own draws),
+   the window, the stage picture (the display tree drawn or recorded), the lower screen and the sounds. The platform
+   logs and clears them (runtime.log "game parts") */
+enum { FLASH_PART_BEGIN, FLASH_PART_ENTER, FLASH_PART_WINDOW, FLASH_PART_STAGE, FLASH_PART_AFTER, FLASH_PARTS };
+extern uint64_t (*Flash_partsClock)(void);
+extern uint64_t Flash_parts[FLASH_PARTS];
 BitmapData *Flash_bottomView(void);
 /* the screen picture (FLASH_SCREEN_W x FLASH_SCREEN_H), drawn again */
 BitmapData *Flash_render(void);

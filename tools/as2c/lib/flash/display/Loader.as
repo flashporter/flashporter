@@ -60,6 +60,16 @@ package flash.display
 			return u.length >= x.length && u.lastIndexOf(x) == u.length - x.length;
 		}
 
+		// the IOErrorEvent #2035 of a URL that cannot be loaded, once after the current frame
+		private function failSoon(url:String):void
+		{
+			var self:Loader = this;
+			_pending = TimerQueue.add(function():void {
+				self._pending = 0;
+				self._info.dispatchEvent(new IOErrorEvent(IOErrorEvent.IO_ERROR, false, false, "Error #2035: URL Not Found. URL: " + url, 2035));
+			}, 0, [], false);
+		}
+
 		public function load(request:URLRequest, context:Object = null):void
 		{
 			var url:String = request == null ? null : request.url;
@@ -70,21 +80,13 @@ package flash.display
 				return;
 			}
 			if (url != null && url.indexOf("://") > 0) {
-				var self:Loader = this;
-				_pending = TimerQueue.add(function():void {
-					self._pending = 0;
-					self._info.dispatchEvent(new IOErrorEvent(IOErrorEvent.IO_ERROR, false, false, "Error #2035: URL Not Found. URL: " + url, 2035));
-				}, 0, [], false);
+				failSoon(url);
 				return;
 			}
 			if (isPicture(url) && !NativePicture.exists(url)) {
 				// a picture that is not in the game's files: Flash's IOErrorEvent #2035, as for a URL. It
 				// completed with an empty Bitmap (code scan KS-68)
-				var me:Loader = this;
-				_pending = TimerQueue.add(function():void {
-					me._pending = 0;
-					me._info.dispatchEvent(new IOErrorEvent(IOErrorEvent.IO_ERROR, false, false, "Error #2035: URL Not Found. URL: " + url, 2035));
-				}, 0, [], false);
+				failSoon(url);
 				return;
 			}
 			if (isPicture(url))

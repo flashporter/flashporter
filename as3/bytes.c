@@ -277,7 +277,6 @@ void As3Bytes_loadEmbedded(As3Bytes *b, const char *embedName)
 	As3Bytes_set_length(b, 0);
 	b->position = 0;
 	/* the file's bytes as they are (binary data may hold NULs) */
-	extern const char *Embed_root;
 	char path[600];
 	const char *name = embedName ? embedName : "";
 	static struct { /* as3rt.h: the same again */
@@ -327,7 +326,7 @@ void As3Bytes_loadEmbedded(As3Bytes *b, const char *embedName)
 		}
 		return;
 	}
-	const char *text = Embed_string(embedName); /* the engine's own lookup (letter case, .txt...) */
+	const char *text = as3_embed_string ? as3_embed_string(embedName) : NULL; /* the engine's own lookup (letter case, .txt...) */
 	uint32_t n = text ? (uint32_t)strlen(text) : 0;
 	As3Bytes_set_length(b, n);
 	copy_in(b, 0, text ? text : "", n);
@@ -769,7 +768,7 @@ static void amf_value(AmfWriter *w, Any v, int depth)
 	case ANY_T_BOOL: amf_u8(b, any_to_bool(v) ? AMF_TRUE : AMF_FALSE); return;
 	case ANY_T_NUM: {
 		Number d = v.u.n;
-		if (d == floor(d) && d >= -268435456.0 && d <= 268435455.0 && !(d == 0 && signbit(d))) {
+		if (d == as3_floor(d) && d >= -268435456.0 && d <= 268435455.0 && !(d == 0 && signbit(d))) {
 			amf_u8(b, AMF_INT);
 			amf_u29(b, (uint32_t)(int32_t)d);
 		} else {

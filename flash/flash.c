@@ -215,6 +215,41 @@ static void pack_forget(BitmapData *bd)
 	bd->packSlot = 0;
 }
 
+#ifdef FLASH_BITMAP_CHECK
+/* flash.h BITMAP_CHECK: the states BITMAPDATA_FIELDS promises, checked at every BITMAP_* use in the
+   test builds (run_tests.py -DFLASH_BITMAP_CHECK). A wrong one ends the program: an invariant that
+   only "usually" holds would hide the bug it is for. The table is docs/MIMARI_HEDEFLER.md 2.4. */
+void BitmapData_check(const BitmapData *bd, const char *where)
+{
+	if (bd == NULL) {
+		return;
+	}
+	const char *bad = NULL;
+	if (bd->width < 0 || bd->height < 0) {
+		bad = "a negative size";
+	} else if (bd->pixels != NULL && (bd->viewPixels != NULL || bd->packed != NULL)) {
+		bad = "pixels and a view or a packed block at once";
+	} else if (bd->viewPixels != NULL && bd->packed != NULL) {
+		bad = "a view and a packed block at once";
+	} else if (bd->viewPacked && bd->viewPixels == NULL) {
+		bad = "viewPacked without a view";
+	} else if ((bd->viewOf != NULL) != (bd->viewPixels != NULL)) {
+		bad = "viewOf and viewPixels disagree";
+	} else if (bd->gpuAuto && bd->cpuState > 2) {
+		bad = "cpuState above 2";
+	} else if (bd->packSlot != 0 && (bd->packSlot > packCount || packList[bd->packSlot - 1] != bd)) {
+		bad = "packSlot does not name it in the pack list";
+	} else if (bd->viewSlot != 0 && (bd->viewSlot > viewCount || viewList[bd->viewSlot - 1] != bd)) {
+		bad = "viewSlot does not name it in the view list";
+	}
+	if (bad != NULL) {
+		fprintf(stderr, "BITMAP_CHECK at %s: bitmap %u (%dx%d): %s\n", where, bd->serial, (int)bd->width,
+			(int)bd->height, bad);
+		abort();
+	}
+}
+#endif
+
 static bool pack_with(BitmapData *bd, uint32_t *block);
 
 /* the pixels from the palette (BitmapData_pixelsNow) */
@@ -388,8 +423,21 @@ BitmapData *BitmapData_new(int32_t width, int32_t height, bool transparent, uint
 
 void BitmapData_ctor(BitmapData *bd, int32_t width, int32_t height, bool transparent, uint32_t fillColor)
 {
+	static bool registered;
+	if (!registered) {
+		registered = true;
+		as3_gc_register_kind(&BitmapData_class); /* the collector's probe knows it from here, not by a Flash name */
+	}
 	if (width < 0) { width = 0; }
 	if (height < 0) { height = 0; }
+	/* Flash's bitmap size limits (Ruffle bitmap::is_size_valid, the modern ones): without them
+	   32-bit width * height * 4 wraps and a small block is written past. A 0 side stays allowed
+	   here (the engine makes empty pictures; Flash's AS3 constructor would refuse it). */
+	if (width > 0 && height > 0 &&
+		((uint64_t)width * (uint64_t)height > 0x20000000u || width > 0x666666 || height > 0x666666)) {
+		as3_throw(as3_make_error("ArgumentError", "Error #2015: Invalid BitmapData.", 2015));
+		return;
+	}
 	bd->width = width;
 	bd->height = height;
 	bd->transparent = transparent;
@@ -411,7 +459,7 @@ void BitmapData_ctor(BitmapData *bd, int32_t width, int32_t height, bool transpa
 	bd->solidColor = fillColor;
 }
 
-bool BitmapData_lazyPixels; /* flash.h: on in translated games (platform/flash), off in native ones */
+bool BitmapData_lazyPixels; /* flash.h: on in a game's run (platform/flash/main_3ds.c, host_main.c); the tests set it themselves */
 void (*BitmapData_viewHook)(const BitmapData *bd);
 
 /* flash.h BITMAP_PIXELS: the pixels made now, every one the fill colour */
@@ -664,10 +712,10 @@ typedef struct IRect {
 static IRect clip(Rectangle r, int32_t w, int32_t h)
 {
 	IRect c;
-	c.x0 = (int32_t)floor(r.x);
-	c.y0 = (int32_t)floor(r.y);
-	c.x1 = (int32_t)floor(r.x + r.width);
-	c.y1 = (int32_t)floor(r.y + r.height);
+	c.x0 = (int32_t)as3_floor(r.x);
+	c.y0 = (int32_t)as3_floor(r.y);
+	c.x1 = (int32_t)as3_floor(r.x + r.width);
+	c.y1 = (int32_t)as3_floor(r.y + r.height);
 	if (c.x0 < 0) { c.x0 = 0; }
 	if (c.y0 < 0) { c.y0 = 0; }
 	if (c.x1 > w) { c.x1 = w; }
@@ -789,12 +837,12 @@ static void BitmapData_copyPixels_impl(BitmapData *self, const BitmapData *sourc
 	BITMAP_PIXELS(source);
 	BITMAP_WRITTEN(self);
 	self->solid = false;
-	int32_t sx0 = (int32_t)floor(sourceRect.x), sy0 = (int32_t)floor(sourceRect.y);
-	int32_t w = (int32_t)floor(sourceRect.x + sourceRect.width) - sx0;
-	int32_t h = (int32_t)floor(sourceRect.y + sourceRect.height) - sy0;
+	int32_t sx0 = (int32_t)as3_floor(sourceRect.x), sy0 = (int32_t)as3_floor(sourceRect.y);
+	int32_t w = (int32_t)as3_floor(sourceRect.x + sourceRect.width) - sx0;
+	int32_t h = (int32_t)as3_floor(sourceRect.y + sourceRect.height) - sy0;
 	/* the destination point is cut toward ZERO, as Flash does (int()): Flixel adds +-0.0000001 AWAY from
 	   zero to every point it draws at (getScreenXY, FlxTilemap.draw) exactly so that this cut never
-	   loses a pixel. floor() turned the -0.0000001 of a map at x = 0 into -1: tilemapdemo's whole map
+	   loses a pixel. as3_floor() turned the -0.0000001 of a map at x = 0 into -1: tilemapdemo's whole map
 	   was drawn 1 px up and left (the edge pixels of its corner tiles missing), on the PC and the 3DS. */
 	int32_t dx0 = (int32_t)trunc(destPoint.x), dy0 = (int32_t)trunc(destPoint.y);
 	/* clip the copied area against both bitmaps once */
@@ -1045,7 +1093,7 @@ void BitmapData_drawPixels(BitmapData *self, const BitmapData *source, const Mat
    colours weighted by alpha (premultiplied), as the GPU's filtering of premultiplied texels */
 static uint32_t sample_bilinear(const BitmapData *src, Number x, Number y)
 {
-	int32_t x0 = (int32_t)floor(x), y0 = (int32_t)floor(y);
+	int32_t x0 = (int32_t)as3_floor(x), y0 = (int32_t)as3_floor(y);
 	Number wx = x - x0, wy = y - y0;
 	Number acc[4] = {0, 0, 0, 0};
 	for (int k = 0; k < 4; k++) {
@@ -1102,8 +1150,8 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 	   is filtered below: rounded here it gave another picture than the same draw with a clip rectangle
 	   that cut nothing (audit GFX-06, 2026-11-25). */
 	if (m.a == 1 && m.b == 0 && m.c == 0 && m.d == 1 && clipRect == NULL &&
-	    (!smoothing || (m.tx == floor(m.tx) && m.ty == floor(m.ty)))) {
-		int32_t ox = (int32_t)floor(m.tx + 0.5), oy = (int32_t)floor(m.ty + 0.5);
+	    (!smoothing || (m.tx == as3_floor(m.tx) && m.ty == as3_floor(m.ty)))) {
+		int32_t ox = (int32_t)as3_floor(m.tx + 0.5), oy = (int32_t)as3_floor(m.ty + 0.5);
 		NativeBlendMode fmode = BlendMode_fromString(blendMode);
 		for (int32_t sy = 0; sy < source->height; sy++) {
 			int32_t y = sy + oy;
@@ -1173,7 +1221,7 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 		int32_t maxX = (source->width - 1) << 16, maxY = (source->height - 1) << 16;
 		for (int32_t x = c.x0; x < c.x1; x++) {
 			Number sx = (x + 0.5 - m.tx) / m.a - 0.5;
-			int32_t f = (int32_t)floor(sx * 65536.0);
+			int32_t f = (int32_t)as3_floor(sx * 65536.0);
 			/* a pixel whose centre is outside the source is not the picture's: the bounds have one more
 			   column and row, and the edge clamp painted them (2x of 1x1 gave 3x3: audit GFX-05) */
 			fxs[x - c.x0] = sx + 0.5 < 0 || sx + 0.5 >= source->width ? -1 : f < 0 ? 0 : f > maxX ? maxX : f;
@@ -1183,7 +1231,7 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 			if (syf + 0.5 < 0 || syf + 0.5 >= source->height) {
 				continue;
 			}
-			int32_t fy = (int32_t)floor(syf * 65536.0);
+			int32_t fy = (int32_t)as3_floor(syf * 65536.0);
 			fy = fy < 0 ? 0 : fy > maxY ? maxY : fy;
 			int32_t y0 = fy >> 16, y1 = y0 + 1 < source->height ? y0 + 1 : y0;
 			uint32_t wy = ((uint32_t)fy >> 8) & 255;
@@ -1237,9 +1285,9 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 		IRect c = clip(bounds, self->width, self->height);
 		int32_t *cols = malloc(sizeof(int32_t) * (size_t)(c.x1 > c.x0 ? c.x1 - c.x0 : 1));
 		for (int32_t x = c.x0; x < c.x1; x++)
-			cols[x - c.x0] = (int32_t)floor((x + 0.5 - m.tx) / m.a);
+			cols[x - c.x0] = (int32_t)as3_floor((x + 0.5 - m.tx) / m.a);
 		for (int32_t y = c.y0; y < c.y1; y++) {
-			int32_t sy = (int32_t)floor((y + 0.5 - m.ty) / m.d);
+			int32_t sy = (int32_t)as3_floor((y + 0.5 - m.ty) / m.d);
 			if (sy < 0 || sy >= source->height) {
 				continue;
 			}
@@ -1292,7 +1340,7 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 					continue;
 				}
 			} else {
-				int32_t sx = (int32_t)floor(fx), sy = (int32_t)floor(fy);
+				int32_t sx = (int32_t)as3_floor(fx), sy = (int32_t)as3_floor(fy);
 				if (sx < 0 || sy < 0 || sx >= source->width || sy >= source->height) {
 					continue;
 				}
@@ -2041,7 +2089,7 @@ BitmapData *Stereo_rightPicture(const BitmapData *source, bool left, bool right)
 static int32_t stand_dx(int32_t feet, Number row)
 {
 	Number up = standing.ground - row;
-	int32_t dx = feet - (up > 0 ? (int32_t)floor(up * standing.rise * Stereo_maxShift / 8 + 0.5) : 0);
+	int32_t dx = feet - (up > 0 ? (int32_t)as3_floor(up * standing.rise * Stereo_maxShift / 8 + 0.5) : 0);
 	int32_t nearest = (int32_t)floorf(standing.nearest * (float)Stereo_maxShift + 0.5f);
 	return dx < nearest ? (nearest < feet ? nearest : feet) : dx;
 }
@@ -2191,7 +2239,7 @@ static bool copy_as_view(BitmapData *self, const BitmapData *source, Rectangle r
 		self->transparent != source->transparent || source->disposed || source->viewUnshares >= 4 /* written often: copies */) {
 		return false;
 	}
-	if (at.x != 0 || at.y != 0 || r.width != self->width || r.height != self->height || r.x != floor(r.x) || r.y != floor(r.y) ||
+	if (at.x != 0 || at.y != 0 || r.width != self->width || r.height != self->height || r.x != as3_floor(r.x) || r.y != as3_floor(r.y) ||
 		r.x < 0 || r.y < 0 || r.x + r.width > source->width || r.y + r.height > source->height || self->width <= 0 || self->height <= 0) {
 		return false;
 	}
@@ -2265,8 +2313,8 @@ static bool view_copy_gpu(BitmapData *self, const BitmapData *source, Rectangle 
 	if (of == NULL || of->gpuSurface || of->gpuView || of == Gpu_screen) {
 		return false;
 	}
-	int32_t sx0 = (int32_t)floor(r.x), sy0 = (int32_t)floor(r.y);
-	int32_t w = (int32_t)floor(r.x + r.width) - sx0, h = (int32_t)floor(r.y + r.height) - sy0;
+	int32_t sx0 = (int32_t)as3_floor(r.x), sy0 = (int32_t)as3_floor(r.y);
+	int32_t w = (int32_t)as3_floor(r.x + r.width) - sx0, h = (int32_t)as3_floor(r.y + r.height) - sy0;
 	Number px = trunc(p.x), py = trunc(p.y);
 	if (sx0 < 0) { w += sx0; px -= sx0; sx0 = 0; }
 	if (sy0 < 0) { h += sy0; py -= sy0; sy0 = 0; }
@@ -2305,9 +2353,9 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 		}
 		if (!mergeAlpha || a == 255) {
 			/* the part of sourceRect inside the source, as copyPixels_impl cuts it */
-			int32_t sx0 = (int32_t)floor(sourceRect.x), sy0 = (int32_t)floor(sourceRect.y);
-			int32_t w = (int32_t)floor(sourceRect.x + sourceRect.width) - sx0;
-			int32_t h = (int32_t)floor(sourceRect.y + sourceRect.height) - sy0;
+			int32_t sx0 = (int32_t)as3_floor(sourceRect.x), sy0 = (int32_t)as3_floor(sourceRect.y);
+			int32_t w = (int32_t)as3_floor(sourceRect.x + sourceRect.width) - sx0;
+			int32_t h = (int32_t)as3_floor(sourceRect.y + sourceRect.height) - sy0;
 			int32_t dx0 = (int32_t)trunc(destPoint.x), dy0 = (int32_t)trunc(destPoint.y);
 			if (sx0 < 0) { w += sx0; dx0 -= sx0; sx0 = 0; }
 			if (sy0 < 0) { h += sy0; dy0 -= sy0; sy0 = 0; }
@@ -2342,9 +2390,9 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 		   whole sheet's pixels for one frame unpacked Snailiad's 1280x256 player sheet (1.25 MB) at every
 		   animation frame after it was packed, again and again, until no 1.25 MB block was left: OUT OF
 		   MEMORY on the 3DS with 25 MB free (2026-11-23). The part is cut as copyPixels_impl cuts it. */
-		int32_t sx0 = (int32_t)floor(sourceRect.x), sy0 = (int32_t)floor(sourceRect.y);
-		int32_t w = (int32_t)floor(sourceRect.x + sourceRect.width) - sx0;
-		int32_t h = (int32_t)floor(sourceRect.y + sourceRect.height) - sy0;
+		int32_t sx0 = (int32_t)as3_floor(sourceRect.x), sy0 = (int32_t)as3_floor(sourceRect.y);
+		int32_t w = (int32_t)as3_floor(sourceRect.x + sourceRect.width) - sx0;
+		int32_t h = (int32_t)as3_floor(sourceRect.y + sourceRect.height) - sy0;
 		int32_t dx0 = (int32_t)trunc(destPoint.x), dy0 = (int32_t)trunc(destPoint.y);
 		if (sx0 < 0) { w += sx0; dx0 -= sx0; sx0 = 0; }
 		if (sy0 < 0) { h += sy0; dy0 -= sy0; sy0 = 0; }
@@ -2464,9 +2512,9 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
 	BITMAP_WRITTEN(self);
 	self->solid = false;
 	self->copyFrom = 0;
-	int32_t sx0 = (int32_t)floor(sourceRect.x), sy0 = (int32_t)floor(sourceRect.y);
-	int32_t w = (int32_t)floor(sourceRect.x + sourceRect.width) - sx0;
-	int32_t h = (int32_t)floor(sourceRect.y + sourceRect.height) - sy0;
+	int32_t sx0 = (int32_t)as3_floor(sourceRect.x), sy0 = (int32_t)as3_floor(sourceRect.y);
+	int32_t w = (int32_t)as3_floor(sourceRect.x + sourceRect.width) - sx0;
+	int32_t h = (int32_t)as3_floor(sourceRect.y + sourceRect.height) - sy0;
 	int32_t dx0 = (int32_t)trunc(destPoint.x), dy0 = (int32_t)trunc(destPoint.y);
 	int32_t ax0 = (int32_t)trunc(alphaPoint.x), ay0 = (int32_t)trunc(alphaPoint.y);
 	/* the same cut against the source, the target and the mask */
@@ -2673,7 +2721,8 @@ typedef struct EmbedText {
 } EmbedText;
 static EmbedText *embed_texts;
 
-const char *Embed_string(const char *embedName)
+const char *(*as3_embed_string)(const char *embedName) = Embed_string; /* as3/bytes.c */
+const char *Embed_string(const char *embedName) /* as3/bytes.c reads an embedded text file through this */
 {
 	for (EmbedText *e = embed_texts; e != NULL; e = e->next)
 		if (strcmp(e->name, embedName) == 0) {
@@ -2709,43 +2758,6 @@ const char *Embed_string(const char *embedName)
 	return e->text;
 }
 
-/* ---- Math.random() --------------------------------------------------------------
- * ADAPTATION: Flash's Math.random algorithm is not documented; this is a seeded
- * generator (xorshift64*) so runs are reproducible. A game that defines its own
- * Math_random (Kingdom: game/Utils.c) builds with -DAS3_GAME_MATH_RANDOM. */
-#ifndef AS3_GAME_MATH_RANDOM
-static uint64_t math_random_state = 0x853c49e6748fea9bULL;
-
-void Math_random_seed(uint32_t seed)
-{
-	math_random_state = 0x853c49e6748fea9bULL ^ seed;
-}
-
-/* as3.h: where the sequence is: two runs that took another number of random numbers differ here */
-uint32_t Math_random_where(void)
-{
-	return (uint32_t)(math_random_state ^ math_random_state >> 32);
-}
-
-Number Math_random(void)
-{
-	math_random_state ^= math_random_state >> 12;
-	math_random_state ^= math_random_state << 25;
-	math_random_state ^= math_random_state >> 27;
-	uint64_t r = math_random_state * 2685821657736338717ULL;
-	return (Number)(r >> 11) / 9007199254740992.0;
-}
-#endif
-
-#include <time.h>
-uint32_t getTimer(void)
-{
-	extern int32_t As3_fixedClockMs;
-	if (As3_fixedClockMs >= 0) {
-		return (uint32_t)As3_fixedClockMs;
-	}
-	return (uint32_t)((double)clock() * 1000.0 / CLOCKS_PER_SEC);
-}
 
 /* BitmapData.hitTest(firstPoint, firstAlphaThreshold, secondObject:Point): is the
    pixel of the bitmap under secondObject at least as opaque as the threshold */
@@ -2753,7 +2765,7 @@ bool BitmapData_hitTest(const BitmapData *self, Point firstPoint, uint32_t first
 {
 	BITMAP_SETTLE(self);
 	BITMAP_READ(self);
-	int32_t x = (int32_t)floor(secondPoint.x - firstPoint.x), y = (int32_t)floor(secondPoint.y - firstPoint.y);
+	int32_t x = (int32_t)as3_floor(secondPoint.x - firstPoint.x), y = (int32_t)as3_floor(secondPoint.y - firstPoint.y);
 	if (x < 0 || y < 0 || x >= self->width || y >= self->height) {
 		return false;
 	}
@@ -2796,13 +2808,79 @@ static const As3ClassInfo engineReflect[] = {
 };
 const As3ClassInfo *const As3_engineReflectTable = engineReflect;
 
+/* as3rt.c dyn_get: the properties of a native class that have no field in the reflection table */
+static Any native_bitmap_get(const void *object, const char *name)
+{
+	if (strcmp(name, "bitmapData") == 0) {
+		return any_raw(((const NativeBitmap *)object)->bitmapData);
+	}
+	return ANY_UNDEF;
+}
+
 NativeBitmap *NativeBitmap_new(BitmapData *bitmapData)
 {
+	static bool registered;
+	if (!registered) {
+		registered = true;
+		as3_native_class(&NativeBitmap_class, native_bitmap_get); /* as3rt.c plain_instance / dyn_get */
+		as3_gc_register_kind(&NativeBitmap_class);
+	}
 	NativeBitmap *b = as3_alloc(sizeof *b);
 	b->klass = &NativeBitmap_class;
 	b->bitmapData = bitmapData;
 	return b;
 }
+
+/* as3rt.c Embed_object: what an embedded file gives - a picture: Bitmap; a sound: Sound; any other file
+   (mimeType="application/octet-stream": csv, xml, txt...) a ByteArray, whose String() is the text. Before,
+   every embed was taken for a picture: Anodyne's minimaps loaded nothing (width 0, then a division by zero
+   in arrayToCSV). */
+static bool embed_is_picture(const char *path)
+{
+	const char *dot = strrchr(path, '.');
+	if (dot == NULL) {
+		return false;
+	}
+	char ext[8] = {0};
+	for (int i = 0; i < 7 && dot[i + 1]; i++)
+		ext[i] = (char)((dot[i + 1] >= 'A' && dot[i + 1] <= 'Z') ? dot[i + 1] + 32 : dot[i + 1]);
+	return !strcmp(ext, "png") || !strcmp(ext, "jpg") || !strcmp(ext, "jpeg") || !strcmp(ext, "gif");
+}
+
+Any Flash_embed_object(const char *embedName)
+{
+	if (embedName != NULL && !embed_is_picture(embedName)) {
+		/* a sound ([Embed] mp3 / wav): flash.media.Sound of the AS3 library when the program has it */
+		const char *dot = strrchr(embedName, '.');
+		const As3Class *sound = as3_class_named("Sound");
+		if (sound != NULL && dot != NULL && (!strcmp(dot, ".mp3") || !strcmp(dot, ".wav") || !strcmp(dot, ".MP3") || !strcmp(dot, ".WAV"))) {
+			Any s = as3_newv(sound, 0, NULL);
+			dyn_callv(s, "loadEmbedded", 1, (Any[]){any_str(embedName)});
+			return s;
+		}
+		/* an embedded SWF whose symbol the asset step packed as a picture (port.py
+		   extract_swf_symbol): the Sprite the AS3 code casts it to */
+		if (dot != NULL && (!strcmp(dot, ".swf") || !strcmp(dot, ".SWF")) && Embed_exists(embedName)) {
+			const As3Class *sprite = as3_class_named("Sprite");
+			const As3Class *bitmap = as3_class_named("Bitmap");
+			if (sprite != NULL && bitmap != NULL) {
+				Any picture = as3_newv(bitmap, 1, (Any[]){any_raw(Embed_bitmapData(embedName))});
+				Any container = as3_newv(sprite, 0, NULL);
+				dyn_callv(container, "addChild", 1, (Any[]){picture});
+				return container;
+			}
+		}
+		return any_obj(Embed_bytes(embedName));
+	}
+	/* translated Flixel: flash.display.Bitmap of the AS3 library (a DisplayObject), else the engine's holder */
+	const As3Class *bitmap = as3_class_named("Bitmap");
+	if (bitmap != NULL && bitmap != (const As3Class *)&NativeBitmap_class) {
+		return as3_newv(bitmap, 1, (Any[]){any_raw(Embed_bitmapData(embedName))});
+	}
+	return any_obj(NativeBitmap_new(Embed_bitmapData(embedName)));
+}
+
+Any (*as3_embed_object)(const char *embedName) = Flash_embed_object; /* as3rt.c Embed_object */
 
 Rectangle BitmapData_get_rect(const BitmapData *self)
 {

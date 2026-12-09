@@ -1,0 +1,39 @@
+context: true true true
+triangle centroid: ok
+triangle corner: ok
+triangle blended: ok
+present: ok
+texture texels: ok
+texture midpoint: ok
+dp3: ok
+dp4: ok
+abs: ok
+neg: ok
+sat: ok
+m33: ok
+m34: ok
+pow: ok
+slt: ok
+sge: ok
+rcp: ok
+sqt: ok
+rsq: ok
+log: ok
+exp: ok
+nrm: ok
+sin: ok
+cos: ok
+sgn: ok
+seq: ok
+sne: ok
+crs: ok
+ife taken: ok
+ife not taken: ok
+ine taken: ok
+ifg taken: ok
+ifg not taken: ok
+ifl taken: ok
+if without els: ok
+ddx/ddy: ok
+ddx of a constant: ok
+unknown opcode: ok

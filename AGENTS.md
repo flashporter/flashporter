@@ -50,6 +50,8 @@ python tools/port.py --game ../<name> gen|check|build|deploy|azahar
 python tools/port.py --game ../<name> sync|verify   engine/ and flashporter.lock of the game's own repository (guide 5.2)
 python tools/port.py --game ../<name> override-accept   port/ overrides looked at again: new hashes
 python tools/port.py --game ../<name> icon|cia      home/3ds/art.json -> icon + banner; release/<name>.cia (guide 5.0)
+python tools/port.py --game ../<name> controls       the keys the sources use and the 3DS mapping they suggest
+                                                    (build/controls.json; --apply writes port.json, guide 3)
 python tools/all_games.py check build deploy          every game next to flashporter
 python tools/all_games.py check sync build cia        also the games' own copies of the engine, and the .cia files
 python tools/all_games.py publish                     commit + push what sync wrote in every game (the user runs it)

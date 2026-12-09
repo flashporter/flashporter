@@ -2,7 +2,7 @@ animal ...
 cat ...
 true
 true
-pics/BOX.png
+[class pics/BOX.png]
 10,20,30
 
 true

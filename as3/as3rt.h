@@ -264,6 +264,10 @@ Any as3_fromCharCode_value(void);
    the program, and int / uint / Number / String / Boolean / Array / Object / Function by name */
 bool as3_is_value(Any value, Any classValue);
 Any as3_as_value(Any value, Any classValue); /* x as c (c a Class value): x or null */
+/* x is / as Vector.<T>: the runtime keeps no element type (As3List.vector says Array, Vector or
+   fixed Vector only), so any Vector passes; ADAPTATION: a Vector.<int> is a Vector.<String> too. */
+bool as3_is_vector(Any value);
+struct As3List *as3_as_vector(Any value);
 struct As3List *List_toVector(const struct As3List *src, const char *elementType); /* Vector.<T>(array) */
 /* the wall clock for Date (tools/as2c/lib/Date.as): milliseconds since 1970 UTC */
 Number NativeClock_now(void);
@@ -275,6 +279,7 @@ void NativeText_setScreen(const char *const *pairs);
 void NativeGc_frameEnd(void);
 /* files for the AS3 library (tools/as2c/lib_native/NativeFile.as): the game's own files (Embed_root) and
    its saved data (As3_dataRoot: the console's folder of the game, set by the platform) */
+extern const char *Embed_root; /* the folder the game's files are in (the platform sets it; flash.c's default "assets") */
 extern const char *As3_dataRoot;
 const char *NativeFile_read(const char *path);
 const char *NativeFile_readData(const char *name);
@@ -443,9 +448,14 @@ static inline Any list_item(const As3List *l, uint32_t i)
 /* An item that is a string or an object is read here, without the call and the cases of list_item: a search over
    animation names and a tile map's CSV are millions of such reads (Snailiad's 11 s world setup on the 3DS: list_item
    was 8 % of it, 2026-12-03) */
+void as3_null_error(void); /* a member of null: TypeError #1009 */
 static inline Any List_get(const As3List *l, int32_t i)
 {
-	if (l == NULL || (uint32_t)i >= l->length) {
+	if (l == NULL) {
+		as3_null_error(); /* as Flash: a null Array's item is TypeError #1009, not undefined */
+		return ANY_UNDEF; /* not reached: it throws */
+	}
+	if ((uint32_t)i >= l->length) {
 		return List_getMiss(l, i);
 	}
 	if (!l->compact) {
@@ -550,6 +560,15 @@ typedef struct As3Dict {
 	bool weakKeys;
 	uint32_t weakSweep;
 } As3Dict;
+
+/* Dictionary can be extended by AS3 code (Away3D's AnimationLibrary extends Dictionary): as2c
+   emits DICTIONARY_FIELDS for the base layout, Dictionary_class as the superclass and
+   Dictionary_ctor for the super() call. The fields repeat As3Dict's, as ARRAY_FIELDS does. */
+#define DICTIONARY_FIELDS AS3_OBJECT_FIELDS const char **keys; Any *values; uint32_t length; uint32_t capacity; \
+	int32_t *buckets; uint32_t bucketCount; Any *keyObjects; bool weakKeys; uint32_t weakSweep;
+typedef As3Dict Dictionary;
+extern const As3Class Dictionary_class;
+void Dictionary_ctor(Dictionary *self);
 
 As3Dict *Dict_new(void);
 As3Dict *Dict_newWeak(bool weakKeys); /* new Dictionary(weakKeys) */
@@ -748,12 +767,22 @@ Any any_deep_copy(Any value); /* copies Object / Array / XML trees; other values
 As3Xml *as3_describeType(Any klass); /* <type><variable name=".."/>...</type> of a class's static variables */
 As3Bytes *Embed_bytes(const char *embedName);
 As3Bytes *As3Bytes_new(void);
+As3Bytes *NativeFile_readBytes(const char *path); /* a file of the game's own data, whole and binary (URLStream) */
 Any Embed_object(const char *embedName); /* new EmbeddedImage(): a Bitmap */
 /* a class by name (getDefinitionByName, the library's Error classes) */
 const As3Class *as3_class_named(const char *name);
+/* the names of every class and interface (ApplicationDomain.getQualifiedDefinitionNames) */
+As3List *NativeClasses_names(void);
+/* the platform's on-screen keyboard (lib_native/NativeKeyboard.as): the text, or NULL when cancelled.
+   NULL hook: no keyboard on this machine (the PC runner). The 3DS sets it (swkbd). */
+extern const char *(*NativeKeyboard_openHook)(const char *initial, int32_t maxChars, const char *restrictChars);
+const char *NativeKeyboard_open(const char *initial, int32_t maxChars, const char *restrictChars);
 /* an AS3 `Class` value as Any: a class object (any_class), or for an [Embed] (a file path in C)
    the path as a String, which is what loadGraphic & co. want */
 Any any_classref(const void *klass);
+/* an [Embed] Class value: a real class object (name = the asset path) whose `new` gives the
+   embedded object, so `data is Class` is true (as3_newv, as3rt.c) */
+Any any_embed_class(const char *path);
 const void *any_to_classref(Any a); /* the other way: a class object, or the path of an embedded file */
 void *as3_copy(const void *value, size_t size); /* a heap copy of a struct value (Point, Rectangle...) */
 struct As3Array;
@@ -763,9 +792,9 @@ As3List *List_fromArray(const struct As3Array *array);
    and "(\d)" / "(\d+)" groups). Flash gives null when nothing matches; here: an empty Array. */
 As3List *as3_str_match(const char *s, Any pattern);
 /* a C array of object pointers with its count beside it (FlxTilemap._tileObjects +
-   _tileObjectCount) as an Array: a copy, for reading */
+   _tileObjectCount), or an engine array (FlxGroup.members), as an Array: a copy, for reading */
 As3List *List_ofPointers(void *const *items, uint32_t count);
-As3List *List_ofInts(const int32_t *items, uint32_t count, bool isUnsigned); /* FlxAnim.frames + frames_length */ /* an engine array (FlxGroup.members) as an Array: a copy */
+As3List *List_ofInts(const int32_t *items, uint32_t count, bool isUnsigned); /* FlxAnim.frames + frames_length */
 const char *As3Bytes_readUTFBytes(As3Bytes *b, uint32_t count);
 const char *As3Bytes_toString(As3Bytes *b);
 
@@ -777,6 +806,7 @@ typedef struct As3FieldInfo {
 	uint32_t offset; /* instance field: offset in the object */
 	void *address;   /* static field: its address (offset unused) */
 	char access;     /* 0 public; 'p' private; 'o' protected or internal (reached by name: see AS3_SCOPE_ALL) */
+	const char *as3type; /* the AS3 type it was declared with, when known (reflect.c): a check on writes of P / R / v */
 } As3FieldInfo;
 typedef struct As3MethodInfo {
 	const char *name;
@@ -800,7 +830,7 @@ typedef struct As3ClassInfo {
 } As3ClassInfo;
 /* generated by as2c (game/gen/reflect.c); ends with an entry whose klass is NULL */
 /* The table that as2c generates (game/gen/reflect.c: `As3_reflect`). The generated
-   Game_static_init() stores it here; hand-translated games have none (NULL: no member is found). */
+   Game_static_init() stores it here; a program without translated classes has none (NULL: no member is found). */
 extern const As3ClassInfo *As3_reflectTable;
 /* the interfaces (classes.c): `x is t` where the Class t is one (emit.py emit_interface_checks); ends with a NULL */
 typedef struct As3InterfaceInfo {
@@ -816,6 +846,8 @@ typedef struct As3StaticInfo {
 	size_t size;
 } As3StaticInfo;
 extern const As3StaticInfo *As3_staticTable;
+/* the program's classes (classes.c): every class and interface by name; ends with a NULL */
+extern const As3Class *const As3_classTable[];
 /* as2c --trace (port.json "translated": {"trace"}): called with "file.as line N" before each top-level
    statement of the traced functions, to find a slow or hanging line; platform/flash sets it to
    Port_note (runtime.log); NULL = nothing */
@@ -932,10 +964,6 @@ void as3_throw(Any error);
  *     if (setjmp(t.jb) == 0) { body; as3_try_leave(); }
  *     else if (as3_error_is(t.error, "ReferenceError")) { catch body }
  * as3_throw removes the try it jumps to; a return / break out of a try body calls as3_try_leave() first. */
-/* Flash: a property or method of null -> TypeError #1009 (thrown: a try, or the event dispatch, catches
-   it; Flash Player goes on). The translated program checks every object it reads a member of
-   (as2c, translated mode): AS3_NN on the object, AS3_SELF at the top of every instance method. */
-void as3_null_error(void);
 Number as3_struct_num(const void *p);
 Any as3_undefined_name(const char *name); /* ReferenceError #1065 */
 /* decompiled code (FFDec): the AVM2 operand stack across statements (§§push / §§pop), the global object */
@@ -944,6 +972,9 @@ Any as3_dstack_pop(void);
 Any as3_global(void);
 /* lib EventDispatcher (lib_native/NativeError.as): an error no listener caught; Flash Player goes on */
 void NativeError_uncaught(Any error);
+/* Flash: a property or method of null -> TypeError #1009 (thrown: a try, or the event dispatch, catches
+   it; Flash Player goes on). The translated program checks every object it reads a member of
+   (as2c, translated mode): AS3_NN on the object, AS3_SELF at the top of every instance method. */
 static inline void *as3_nn(const void *p)
 {
 	if (p == NULL) {
@@ -978,8 +1009,26 @@ Any as3_make_error(const char *type, const char *message, int32_t id);
 /* getDefinitionByName(name): the class, or a ReferenceError (as3_throw) */
 const As3Class *as3_getDefinitionByName(const char *name);
 void as3_warn(const char *what, const char *detail); /* a problem that AS3 would ignore silently: logged once per text */
+void as3_warn_report(FILE *out); /* the warnings so far, most seen first (nothing when there is none) */
 
 /* what as2c could not translate: evaluates to undefined and logs the place once */
 #define AS2C_TODO(reason) (as3_warn("untranslated", reason), ANY_UNDEF)
+/* a place as2c could not translate because the API registry has that class or member as missing (the
+   report tells it apart from a language gap). Evaluates to undefined, logs the place once */
+#define AS2C_MISSING_API(name, why) (as3_warn("missing API", name " " why), ANY_UNDEF)
+
+/* native classes of a layer: the Flash layer registers its own (Bitmap...), so the runtime knows no Flash
+   name. Their instances are not plain Objects in dyn_get_in / dyn_callv_in, and a property read by name
+   comes from the getter (NULL: no property of its own) */
+typedef Any (*As3NativeGet)(const void *object, const char *name);
+void as3_native_class(const As3Class *klass, As3NativeGet get); /* once, before an instance is read */
+bool as3_is_native_class(const As3Class *klass);
+Any as3_native_get(const As3Class *klass, const void *object, const char *name);
+
+/* Embed_object: the Flash layer's (flash/flash.c makes a Bitmap, a Sound or a ByteArray of the file);
+   NULL: no Flash layer, an Error */
+extern Any (*as3_embed_object)(const char *embedName);
+/* Embed_string: the Flash layer's (an embedded text file); NULL: no Flash layer */
+extern const char *(*as3_embed_string)(const char *embedName);
 
 #endif

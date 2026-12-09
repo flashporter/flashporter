@@ -221,12 +221,12 @@ void BitmapData_applyDisplacementFilter(BitmapData *self, const BitmapData *sour
 	BITMAP_WRITTEN(self);
 	self->solid = false;
 	BitmapData *src = BitmapData_clone(source);
-	int32_t x0 = (int32_t)floor(sourceRect.x), y0 = (int32_t)floor(sourceRect.y);
+	int32_t x0 = (int32_t)as3_floor(sourceRect.x), y0 = (int32_t)as3_floor(sourceRect.y);
 	int32_t w = (int32_t)sourceRect.width, h = (int32_t)sourceRect.height;
 	uint32_t outside = ((uint32_t)(f->alpha * 255 + 0.5) << 24) | (f->color & 0x00FFFFFFu);
 	for (int32_t j = 0; j < h; j++)
 		for (int32_t i = 0; i < w; i++) {
-			int32_t dx = (int32_t)floor(destPoint.x) + i, dy = (int32_t)floor(destPoint.y) + j;
+			int32_t dx = (int32_t)as3_floor(destPoint.x) + i, dy = (int32_t)as3_floor(destPoint.y) + j;
 			if (dx < 0 || dy < 0 || dx >= self->width || dy >= self->height) {
 				continue;
 			}
@@ -238,7 +238,7 @@ void BitmapData_applyDisplacementFilter(BitmapData *self, const BitmapData *sour
 			/* ADAPTATION: nearest-pixel sampling of the displaced position. */
 			Number ox = ((Number)channel_of(m, f->componentX) - 128) * f->scaleX / 256;
 			Number oy = ((Number)channel_of(m, f->componentY) - 128) * f->scaleY / 256;
-			int32_t sx = x0 + i + (int32_t)floor(ox), sy = y0 + j + (int32_t)floor(oy);
+			int32_t sx = x0 + i + (int32_t)as3_floor(ox), sy = y0 + j + (int32_t)as3_floor(oy);
 			/* a place outside the source: "wrap" (Flash's default) takes it from the other side, "clamp" from the
 			   nearest edge. Both gave a transparent pixel (code scan KS-56); "ignore" and "color" below */
 			if (as3_streq(f->mode, "wrap") && src->width > 0 && src->height > 0) {
@@ -317,11 +317,11 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 	BITMAP_PIXELS(source);
 	BITMAP_WRITTEN(self);
 	self->solid = false;
-	int32_t x0 = (int32_t)floor(sourceRect.x), y0 = (int32_t)floor(sourceRect.y);
+	int32_t x0 = (int32_t)as3_floor(sourceRect.x), y0 = (int32_t)as3_floor(sourceRect.y);
 	int32_t w = (int32_t)sourceRect.width, h = (int32_t)sourceRect.height;
 	/* the filter applied from a bitmap onto itself at another place: the rows (split between threads too)
 	   read pixels already written; from a copy (audit GFX-01, 2026-11-25) */
-	if (source == self && ((int32_t)floor(destPoint.x) != x0 || (int32_t)floor(destPoint.y) != y0)) {
+	if (source == self && ((int32_t)as3_floor(destPoint.x) != x0 || (int32_t)as3_floor(destPoint.y) != y0)) {
 		source = BitmapData_clone(source);
 	}
 	/* ADAPTATION: single precision is enough for 8-bit channels */
@@ -344,7 +344,7 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 		memcpy(lastM, fm, sizeof fm);
 		prodValid = true;
 	}
-	ColorMatrixRows job = {self, source, x0, y0, w, (int32_t)floor(destPoint.x), (int32_t)floor(destPoint.y), fm};
+	ColorMatrixRows job = {self, source, x0, y0, w, (int32_t)as3_floor(destPoint.x), (int32_t)as3_floor(destPoint.y), fm};
 	if (FlashParallel_split != NULL && h >= 32) {
 		FlashParallel_split(color_matrix_rows, &job, h);
 	} else {
@@ -371,6 +371,21 @@ void BitmapData_applyColorMatrixFilter(BitmapData *self, const BitmapData *sourc
 	if (self == Stereo_left && source == Stereo_left && Stereo_right) {
 		BitmapData_applyColorMatrixFilter_impl(Stereo_right, Stereo_right, sourceRect, destPoint, matrix);
 	}
+}
+
+/* ---- BitmapData.applyFilter ---------------------------------------------- */
+
+void BitmapData_applyFilter(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint, Any filter)
+{
+	FLASH_PROF(FLASH_PROF_FILTER, self, source);
+	/* The filter applies itself: applyTo (tools/as2c/lib/flash/filters/*.as), the very call that
+	   as2c writes when it knows the filter's type at once (emit.py applyFilter -> filter.applyTo).
+	   A filter without one changes nothing, as filters on display objects are not drawn (ADAPTATION). */
+	if (!dyn_has(filter, any_str("applyTo"))) {
+		return;
+	}
+	dyn_callv(filter, "applyTo", 4,
+		(Any[]){any_obj(self), any_obj(source), any_rect(&sourceRect), any_point(&destPoint)});
 }
 
 /* ---- the AS3 library's filters (tools/as2c/lib/flash/filters/ColorMatrixFilter.as, DisplacementMapFilter.as) ---- */

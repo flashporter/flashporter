@@ -1,6 +1,7 @@
-// flash.system.Capabilities on the 3DS / PC build: a stand-alone player (playerType "StandAlone"),
-// no debugger; version in the Flash form "<platform> <major>,<minor>,<build>,<internal>" so code
-// that splits it keeps working; the screen is the 3DS top screen.
+// flash.system.Capabilities on the 3DS: a stand-alone player (playerType "StandAlone"), no debugger;
+// version in the Flash form "<platform> <major>,<minor>,<build>,<internal>" so code that splits it
+// keeps working; the screen is the 3DS top screen.
+// ADAPTATION: the values are fixed to the 3DS (os "3DS", ARM, 400x240); the PC build reports them too.
 package flash.system
 {
 	public final class Capabilities

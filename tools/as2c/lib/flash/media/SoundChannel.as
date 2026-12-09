@@ -16,6 +16,7 @@ package flash.media
 		// (Flixel sets it every frame: 27 906 of 27 963 were repeats; audit CALLBACK_CARPISMA_FONT_SES)
 		private var _sentVolume:Number = -1;
 		private var _sentPan:Number = 0;
+		// ADAPTATION: the sound backend gives no peak level: both stay 0 (FlxSound's amplitude is 0).
 		public var leftPeak:Number = 0;
 		public var rightPeak:Number = 0;
 

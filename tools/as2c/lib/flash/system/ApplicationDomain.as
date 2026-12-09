@@ -36,7 +36,11 @@ package flash.system
 
 		public function getQualifiedDefinitionNames():Vector.<String>
 		{
-			return new Vector.<String>();
+			var out:Vector.<String> = new Vector.<String>();
+			var names:Array = NativeClasses.names();
+			for (var i:int = 0; names != null && i < names.length; i++)
+				out.push(names[i]);
+			return out;
 		}
 
 		public static const MIN_DOMAIN_MEMORY_LENGTH:uint = 1024;

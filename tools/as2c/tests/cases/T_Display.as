@@ -1,5 +1,6 @@
 package
 {
+	import flash.display.MovieClip;
 	import flash.display.Sprite;
 	import flash.display.Stage;
 	import flash.events.Event;
@@ -95,6 +96,10 @@ package
 			c.addEventListener("ping", function(e:Event):void { log.push("c"); });
 			c.dispatchEvent(new Event("ping", true));
 			trace(log, c.willTrigger("ping"), new Sprite().willTrigger("ping"));
+			// the class the AVM1 line reaches by name (as3/avm1.c)
+			var clip:MovieClip = new MovieClip();
+			clip.x = 5;
+			trace(clip.x);
 		}
 	}
 }

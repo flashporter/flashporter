@@ -28,6 +28,7 @@ GAME_H = """/* a game translated with its own Flixel (as2c) */
 #include "../as3/as3rt.h"
 #include "../flash/flash.h"
 #include "../flash/text.h"
+#include "../flash/stage3d.h"
 #include "../flash/filters.h"
 #include "../flash/sound_backend.h"
 #include "gen/gen.h"

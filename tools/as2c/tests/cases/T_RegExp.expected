@@ -1,0 +1,29 @@
+null
+a
+abc
+true false
+Bx
+true false
+_________
+a
+1
+null
+a[b1]c
+<03>abc
+a|b
+1 abc
+x-y
+true true false
+true true
+true true
+a[$&]c a$$c a<$`>c a<$'>c
+true true false
+true
+false true true
+true true
+true true true
+true true true
+true false
+0 true
+flags error 1100
+ac a undefined c

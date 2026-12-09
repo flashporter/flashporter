@@ -15,6 +15,10 @@ package flash.text
 {
 	import flash.display.BitmapData;
 	import flash.display.InteractiveObject;
+	import flash.events.Event;
+	import flash.events.KeyboardEvent;
+	import flash.events.MouseEvent;
+	import flash.events.TextEvent;
 	import flash.geom.Rectangle;
 
 	public class TextField extends InteractiveObject
@@ -53,12 +57,22 @@ package flash.text
 		private var _height:Number = 100;
 		private var _scrollV:int = 1;
 		private var _lines:Array;   // [start, length, width] per line, null when the text changed
+		private var _selBegin:int = 0; // the selection: from caret to anchor (input text)
+		private var _selEnd:int = 0;
+		private var _anchor:int = 0;   // where the mouse went down: a drag selects from there
+		private var _dragging:Boolean = false;
 
 		public function TextField()
 		{
 			super();
 			_default = new TextFormat("Times New Roman", 12, 0, false, false, false, "", "", "left", 0, 0, 0, 0);
 			_format = _default.copy();
+			// the platform sends a key event to stage.focus when it is set (platform/flash/flash_port.c):
+			// an INPUT field that has it edits its text here
+			addEventListener(KeyboardEvent.KEY_DOWN, keyDown);
+			addEventListener(MouseEvent.MOUSE_DOWN, mouseDown);
+			addEventListener(MouseEvent.MOUSE_MOVE, mouseMove);
+			addEventListener(MouseEvent.MOUSE_UP, mouseUp);
 		}
 
 		// ---- the format ------------------------------------------------------------------------
@@ -126,6 +140,9 @@ package flash.text
 			if (cr == _text && _formatIsDefault && _lines != null)
 				return;
 			_text = cr;
+			_scrollV = 1; /* a new text starts at its top (an old scroll position showed nothing) */
+			scrollH = 0;
+			_selBegin = _selEnd = cr.length;
 			if (!_formatIsDefault) {
 				_format = _default.copy();
 				_formatIsDefault = true;
@@ -137,6 +154,7 @@ package flash.text
 		public function appendText(newText:String):void
 		{
 			_text += toCR(newText);
+			_selBegin = _selEnd = _text.length;
 			_lines = null;
 			autoSizeNow();
 		}
@@ -159,6 +177,9 @@ package flash.text
 		public function replaceText(beginIndex:int, endIndex:int, newText:String):void
 		{
 			_text = _text.substring(0, beginIndex) + newText + _text.substring(endIndex);
+			_scrollV = 1;
+			scrollH = 0;
+			_selBegin = _selEnd = _text.length;
 			_lines = null;
 			autoSizeNow();
 		}
@@ -313,13 +334,11 @@ package flash.text
 		// ---- layout ------------------------------------------------------------------------------
 		private function widthOf(s:String):int
 		{
-			var w:int = 0;
 			var f:String = fontName();
 			var size:int = fontSize();
 			var spacing:int = _format.letterSpacing == null ? 0 : int(_format.letterSpacing);
-			for (var i:int = 0; i < s.length; i++)
-				w += TextRender.advance(f, size, s.charCodeAt(i)) + spacing;
-			return w;
+			// the font's advances over the UTF-8 text (a code point may take more than one byte)
+			return TextRender.advanceText(f, size, s) + spacing * s.length;
 		}
 
 		private function layout():Array
@@ -462,11 +481,276 @@ package flash.text
 
 		public function setSelection(beginIndex:int, endIndex:int):void
 		{
+			var n:int = _text.length;
+			_selBegin = beginIndex < 0 ? 0 : beginIndex > n ? n : beginIndex;
+			_selEnd = endIndex < 0 ? 0 : endIndex > n ? n : endIndex;
+			ensureCaretVisible();
 		}
 
-		public function get selectionBeginIndex():int { return 0; }
-		public function get selectionEndIndex():int { return 0; }
-		public function get caretIndex():int { return 0; }
+		public function get selectionBeginIndex():int { return _selBegin < _selEnd ? _selBegin : _selEnd; }
+		public function get selectionEndIndex():int { return _selBegin < _selEnd ? _selEnd : _selBegin; }
+		public function get caretIndex():int { return _selEnd; }
+
+		// ---- input (type INPUT, with the stage's focus) ------------------------------------------
+		// the platform sends a key event to stage.focus (platform/flash/flash_port.c key_event)
+		private function keyDown(e:KeyboardEvent):void
+		{
+			if (type != TextFieldType.INPUT || stage == null || stage.focus != this)
+				return;
+			var code:int = int(e.keyCode);
+			if (code == 8) { // BACKSPACE
+				edited(true);
+				return;
+			}
+			if (code == 46) { // DELETE
+				edited(false);
+				return;
+			}
+			if (code == 37) { // LEFT
+				moveCaret(-1);
+				return;
+			}
+			if (code == 39) { // RIGHT
+				moveCaret(1);
+				return;
+			}
+			if (code == 38 || code == 40) { // UP / DOWN: the same x on the line above/below
+				if (!_multiline)
+					return;
+				var pt:Point = caretPoint();
+				_selBegin = _selEnd = indexAt(pt.x, pt.y + (code == 38 ? -lineHeight() : lineHeight()));
+				ensureCaretVisible();
+				return;
+			}
+			if (code == 36) { // HOME: the line's start (the whole text when not multiline)
+				_selBegin = _selEnd = _multiline ? lineOf(selectionEndIndex)[0] : 0;
+				ensureCaretVisible();
+				return;
+			}
+			if (code == 35) { // END: the line's end
+				if (_multiline) {
+					var last:Array = lineOf(selectionEndIndex);
+					_selBegin = _selEnd = last[0] + last[1];
+				} else {
+					_selBegin = _selEnd = _text.length;
+				}
+				ensureCaretVisible();
+				return;
+			}
+			if (code == 13 && !_multiline)
+				return;
+			if (e.charCode == 0)
+				return;
+			insert(String.fromCharCode(e.charCode));
+		}
+
+		// the layout line a character index is on (the \r at a line's end counts as that line)
+		private function lineOf(index:int):Array
+		{
+			var lines:Array = layout();
+			if (lines.length == 0)
+				return [0, 0, 0];
+			for (var i:int = 0; i < lines.length; i++)
+				if (index < lines[i][0] + lines[i][1] + 1)
+					return lines[i];
+			return lines[lines.length - 1];
+		}
+
+		// the caret's line in view: scrollV follows it (as Flash does while typing or moving)
+		private function ensureCaretVisible():void
+		{
+			var lines:Array = layout();
+			var line:Array = lineOf(selectionEndIndex);
+			var row:int = 0;
+			for (var i:int = 0; i < lines.length; i++)
+				if (lines[i] == line) {
+					row = i;
+					break;
+				}
+			var visible:int = Math.max(1, int((_height - 4) / Math.max(1, lineHeight())));
+			if (row < _scrollV - 1)
+				scrollV = row + 1;
+			else if (row >= _scrollV - 1 + visible)
+				scrollV = row - visible + 2;
+			// the same sideways: the caret stays inside the field's width
+			var caretX:Number = widthOf(_text.substr(line[0], selectionEndIndex - line[0]));
+			var w:int = int(_width) - 4;
+			if (caretX < scrollH)
+				scrollH = int(caretX);
+			else if (w > 0 && caretX > scrollH + w)
+				scrollH = int(caretX - w);
+		}
+
+		// the caret's place in the field (x: the line's left edge plus its text before the caret)
+		private function caretPoint():Point
+		{
+			var lines:Array = layout();
+			var line:Array = lineOf(selectionEndIndex);
+			var row:int = 0;
+			for (var i:int = 0; i < lines.length; i++)
+				if (lines[i] == line) {
+					row = i;
+					break;
+				}
+			var prefix:String = _text.substr(line[0], selectionEndIndex - line[0]);
+			return new Point(lineX(line[2]) + widthOf(prefix), 2 + row * lineHeight() + lineHeight() / 2);
+		}
+
+		// the character place nearest to a point of the field (the caret after a click)
+		private function indexAt(x:Number, y:Number):int
+		{
+			var lines:Array = layout();
+			if (lines.length == 0)
+				return 0;
+			var lh:int = lineHeight();
+			var row:int = lh > 0 ? int((y - 2) / lh) : 0;
+			row = row < 0 ? 0 : row >= lines.length ? lines.length - 1 : row;
+			var start:int = lines[row][0], len:int = lines[row][1];
+			var w:Number = lineX(lines[row][2]);
+			var f:String = fontName(), size:int = fontSize();
+			var spacing:int = _format.letterSpacing == null ? 0 : int(_format.letterSpacing);
+			for (var k:int = 0; k < len; k++) {
+				var a:int = TextRender.advance(f, size, _text.charCodeAt(start + k)) + spacing;
+				if (x < w + a / 2)
+					break;
+				w += a;
+			}
+			return start + k;
+		}
+
+		private function mouseDown(e:MouseEvent):void
+		{
+			if (stage == null)
+				return;
+			if (type == TextFieldType.INPUT)
+				stage.focus = this; // as Flash: a click on an input field focuses it
+			if (selectable || type == TextFieldType.INPUT) {
+				_selBegin = _selEnd = _anchor = indexAt(e.localX, e.localY);
+				_dragging = true;
+				ensureCaretVisible();
+			} else {
+				_dragging = false;
+			}
+			if (type == TextFieldType.INPUT)
+				requestKeyboard(); // after the caret: the text goes in where it was clicked
+		}
+
+		private function mouseMove(e:MouseEvent):void
+		{
+			if (!_dragging || !e.buttonDown)
+				return;
+			_selBegin = _anchor;
+			_selEnd = indexAt(e.localX, e.localY);
+			ensureCaretVisible();
+		}
+
+		private function mouseUp(e:MouseEvent):void
+		{
+			_dragging = false;
+		}
+
+		// the console's on-screen keyboard (SoftKeyboard, the platform): what it gives is typed in,
+		// so maxChars and restrict are applied as for a key
+		public function requestKeyboard():void
+		{
+			if (type != TextFieldType.INPUT)
+				return;
+			var got:String = SoftKeyboard.ask(_text, maxChars, restrict);
+			if (got == null)
+				return;
+			for (var i:int = 0; i < got.length; i++)
+				insert(got.charAt(i));
+		}
+
+		// removes the selection, or one character beside the caret (back: before it)
+		private function edited(back:Boolean):void
+		{
+			var b:int = selectionBeginIndex, e:int = selectionEndIndex;
+			if (b == e) {
+				if (back) {
+					if (b == 0)
+						return;
+					b--;
+				} else {
+					if (e >= _text.length)
+						return;
+					e++;
+				}
+			}
+			_text = _text.substring(0, b) + _text.substring(e);
+			_selBegin = _selEnd = b;
+			_lines = null;
+			autoSizeNow();
+			ensureCaretVisible();
+			dispatchEvent(new Event(Event.CHANGE));
+		}
+
+		private function moveCaret(by:int):void
+		{
+			var c:int = by < 0 ? selectionBeginIndex : selectionEndIndex;
+			c += by;
+			c = c < 0 ? 0 : c > _text.length ? _text.length : c;
+			_selBegin = _selEnd = c;
+			ensureCaretVisible();
+		}
+
+		private function insert(ch:String):void
+		{
+			var b:int = selectionBeginIndex, e:int = selectionEndIndex;
+			if (maxChars > 0) {
+				var room:int = maxChars - (_text.length - (e - b));
+				if (room <= 0)
+					return;
+				if (ch.length > room)
+					ch = ch.substring(0, room);
+			}
+			if (!allowed(ch))
+				return;
+			// TEXT_INPUT first: a listener may prevent it (preventDefault)
+			if (!dispatchEvent(new TextEvent(TextEvent.TEXT_INPUT, false, true, ch)))
+				return;
+			_text = _text.substring(0, b) + ch + _text.substring(e);
+			_selBegin = _selEnd = b + ch.length;
+			_lines = null;
+			autoSizeNow();
+			ensureCaretVisible();
+			dispatchEvent(new Event(Event.CHANGE));
+		}
+
+		// restrict: the characters allowed, ranges "a-z"; ^ first: all but them; \ escapes
+		private function allowed(s:String):Boolean
+		{
+			if (restrict == null || restrict.length == 0)
+				return true;
+			var pat:String = restrict;
+			var negate:Boolean = pat.charAt(0) == "^";
+			if (negate)
+				pat = pat.substring(1);
+			for (var i:int = 0; i < s.length; i++) {
+				if (allowedOne(s.charAt(i), pat) == negate)
+					return false;
+			}
+			return true;
+		}
+
+		private static function allowedOne(ch:String, pat:String):Boolean
+		{
+			for (var k:int = 0; k < pat.length; k++) {
+				var c:String = pat.charAt(k);
+				if (c == "\\" && k + 1 < pat.length) {
+					k++;
+					if (pat.charAt(k) == ch)
+						return true;
+				} else if (k + 2 < pat.length && pat.charAt(k + 1) == "-") {
+					if (ch >= c && ch <= pat.charAt(k + 2))
+						return true;
+					k += 2;
+				} else if (c == ch) {
+					return true;
+				}
+			}
+			return false;
+		}
 
 		private function lineX(lineWidth:Number):Number
 		{

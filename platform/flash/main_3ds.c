@@ -1,5 +1,5 @@
-/* Nintendo 3DS program of a game translated WITH ITS OWN Flixel (as2c --flixel-mode translated,
- * tools/port.py --mode translated). THE SAME FILE FOR EVERY SUCH GAME; the game's settings are in
+/* Nintendo 3DS program of a game translated WITH ITS OWN Flixel (tools/port.py; the translator is
+ * tools/as2c). THE SAME FILE FOR EVERY SUCH GAME; the game's settings are in
  * Flash_game (translated/game/flash_game.c, written by port.py).
  *
  * The program is a Flash program: flash_port.c plays the Flash Player (stage, events, frames).
@@ -29,6 +29,7 @@
 #include <signal.h>
 #include <string.h>
 #include "flash_port.h"
+#include "../../as3/as3rt.h"
 #include "../../flash/media.h"
 #include "../common/script.h"
 #include "../3ds/screen3ds.h"
@@ -89,9 +90,6 @@ void __wrap___system_allocateHeaps(void)
 	}
 	__real___system_allocateHeaps();
 }
-
-extern const char *TextField_fontRoot;
-extern const char *Embed_root;
 
 static FILE *rlog;
 
@@ -566,7 +564,7 @@ static const char *state_text(void)
 {
 	static char text[96];
 	static const char *last;
-	Any s = Flash_flixelState();
+	Any s = PortHooks_state();
 	const char *name = s.tag == ANY_T_OBJ ? any_className(s) : NULL;
 	snprintf(text, sizeof text, "%s%s", name == last ? "" : "new ", name != NULL ? name : "no state");
 	last = name;
@@ -600,7 +598,7 @@ static C3D_RenderTarget *screen_new(gfxScreen_t screen, gfx3dSide_t side)
 	return t;
 }
 
-#define STEREO_MAX_SHIFT 8 /* right-eye shift in stage pixels at the slider's top (as the hand ports) */
+#define STEREO_MAX_SHIFT 8 /* right-eye shift in stage pixels at the slider's top */
 
 /* diagnosis (autotest "gpu_dump N"): every command of a recorded frame, with where it draws and what it reads */
 static void gpu_dump(FILE *log, const GpuList *list, uint32_t frame)
@@ -622,8 +620,27 @@ static void gpu_dump(FILE *log, const GpuList *list, uint32_t frame)
 	fflush(log);
 }
 
+/* the 3DS software keyboard (NativeKeyboard.open in lib_native, for an editable TextField):
+   the text typed, or NULL when it was cancelled. TextField applies maxChars/restrict as it
+   takes each character, so the keyboard only gives the text. */
+static const char *show_keyboard(const char *initial, int32_t maxChars, const char *restrictChars)
+{
+	(void)restrictChars;
+	static SwkbdState kb;
+	static char text[512];
+	int len = maxChars > 0 && maxChars < (int)sizeof text ? maxChars : (int)sizeof text - 1;
+	swkbdInit(&kb, SWKBD_TYPE_NORMAL, 2, len);
+	swkbdSetInitialText(&kb, initial != NULL ? initial : "");
+	swkbdSetHintText(&kb, "Enter text");
+	if (swkbdInputText(&kb, text, sizeof text) != SWKBD_BUTTON_CONFIRM) {
+		return NULL;
+	}
+	return as3_strdup(text);
+}
+
 int main(void)
 {
+	NativeKeyboard_openHook = show_keyboard;
 	u64 startTick = svcGetSystemTick();
 	volatile char stackBase = 0;
 	as3_gc_set_stack_base((const char *)&stackBase + 256);
@@ -647,6 +664,7 @@ int main(void)
 	   newlib's sbrk reads fake_heap_end at every call, so the line moves with the pool */
 	as3_gc_heap_region(fake_heap_end, &fake_heap_end, malloc_end);
 	Flash_profClock = clock_us;
+	Flash_partsClock = clock_us; /* runtime.log "game parts": four clock reads a frame */
 
 	gfxInitDefault();
 	osSetSpeedupEnable(true); /* New 3DS: 804 MHz + L2 cache */
@@ -769,6 +787,9 @@ int main(void)
 	u64 playSum = 0;
 	u64 lastPlayMs = 0; /* the GPU play of the last loop (slow frame lines) */
 	u64 playPart[4] = {0}; /* gpu play: prepare, wait (C3D_FrameBegin), render (uploads + commands), present + end */
+	u64 beginWait = 0, screenWait = 0; /* the two waits in "wait": for the GPU's last frame (C3D_FrameBegin), for the screen */
+	double gpuDrawSum = 0, gpuDrawMax = 0; /* the GPU's own time per frame (citro3d C3D_GetDrawingTime: from the queue's start to its end) */
+	unsigned gpuDrawN = 0;
 	u64 playUpload = 0;    /* bytes of CPU pixels uploaded to textures */
 
 	while (aptMainLoop()) {
@@ -795,7 +816,10 @@ int main(void)
 			/* ADAPTATION: the 3D slider sets the right eye's largest shift (Flash has no stereo picture);
 			   a game's depth comes from its port/ overrides (flash.h Stereo_enter) */
 			float slider = osGet3DSliderState();
-			Gpu3ds_profiling = autotest && Script_gpuProf;
+			/* the GPU player's CPU time by eye and kind ("gpu play CPU" in runtime.log): in a person's play too, in the
+			   last 60 frames of each statistics line only (measuring costs ~1 ms a frame). Without it a log from a real
+			   console said only "render 5.4 ms", not what of it (Kingdom 30 fps, 2026-12-10) */
+			Gpu3ds_profiling = autotest ? Script_gpuProf : frames % STAT_FRAMES >= STAT_FRAMES - 60;
 			if (autotest && Script_slider >= 0) {
 				slider = Script_slider; /* autotest "slider V": the same run with the 3D picture at V (0 = off) */
 			}
@@ -1133,7 +1157,19 @@ int main(void)
 					Gpu3ds_restartWaitTicks / (double)CPU_TICKS_PER_MSEC / (loops ? loops : 1),
 					playPart[3] / (double)(loops ? loops : 1), playUpload / 1024.0 / STAT_FRAMES, Gpu3ds_frameRestarts, Gpu3ds_targetSwitches / (double)STAT_FRAMES, (unsigned long)Gpu_playedNow);
 				Gpu_playedNow = 0;
-				if (Gpu3ds_profiling) { /* the player's CPU time by eye and kind (platform/3ds/gpu.c) */
+				{
+					/* 60 fps wants all of a frame's CPU work under 16.7 ms, and the GPU's own drawing too (it runs while the
+					   next frame is made): which of them is over (Kingdom: 30 fps on a New 3DS, 2026-12-05) */
+					double n = loops ? loops : 1;
+					fprintf(rlog, "   game parts ms/frame: start %.1f enterFrame %.1f window %.1f stage %.1f after %.1f; waits ms/screen frame: the GPU's last frame %.1f, the screen %.1f; GPU drawing avg %.1f max %.1f ms\n",
+						Flash_parts[FLASH_PART_BEGIN] / 1000.0 / STAT_FRAMES, Flash_parts[FLASH_PART_ENTER] / 1000.0 / STAT_FRAMES,
+						Flash_parts[FLASH_PART_WINDOW] / 1000.0 / STAT_FRAMES, Flash_parts[FLASH_PART_STAGE] / 1000.0 / STAT_FRAMES,
+						Flash_parts[FLASH_PART_AFTER] / 1000.0 / STAT_FRAMES, beginWait / n, screenWait / n, gpuDrawN ? gpuDrawSum / gpuDrawN : 0.0, gpuDrawMax);
+					memset(Flash_parts, 0, sizeof Flash_parts);
+					beginWait = screenWait = 0;
+					gpuDrawSum = gpuDrawMax = 0, gpuDrawN = 0;
+				}
+				if (Gpu3ds_profiling || !autotest) { /* the player's CPU time by eye and kind (platform/3ds/gpu.c) */
 					char gp[700];
 					Gpu3ds_profReport(gp, sizeof gp);
 					fprintf(rlog, "   gpu play CPU ms/frame (slot ms/commands): %s\n", gp);
@@ -1163,6 +1199,10 @@ int main(void)
 						fprintf(rlog, "   linear %lu KB free (given back for others: %lu textures, %lu sounds; put together %lu times; surfaces parked %lu, back %lu; VRAM %lu KB free); %s\n", (unsigned long)(linearSpaceFree() / 1024),
 							(unsigned long)Gpu3ds_gaveTextures, (unsigned long)Gpu3ds_gaveSounds, (unsigned long)Gpu3ds_compactions,
 							(unsigned long)Gpu3ds_parks, (unsigned long)Gpu3ds_unparks, (unsigned long)(vramSpaceFree() / 1024), tex);
+						/* a canvas left on the CPU: was it refused a surface, and why (gpu.c surface_room) */
+						fprintf(rlog, "   surfaces: %d slots open; refused since the last line: %lu for slots, %lu for video memory\n",
+							Gpu3ds_openSlots(), (unsigned long)Gpu3ds_refusedSlots, (unsigned long)Gpu3ds_refusedVram);
+						Gpu3ds_refusedSlots = Gpu3ds_refusedVram = 0;
 					}
 					{ /* sound: plays, failures, and what the DSP plays now (platform/3ds/media.c) */
 						void Media3ds_report(char *out, size_t size);
@@ -1205,6 +1245,16 @@ int main(void)
 			playPart[2] += p3 - p2;
 			playPart[3] += p4 - p3 - vsync;
 			playPart[1] += vsync; /* "wait": the GPU's last frame and the screen */
+			beginWait += p2 - p1, screenWait += vsync;
+			{
+				double d = C3D_GetDrawingTime(); /* the last frame's, ended before C3D_FrameBegin returned */
+				if (d > 0) {
+					gpuDrawSum += d, gpuDrawN++;
+					if (d > gpuDrawMax) {
+						gpuDrawMax = d;
+					}
+				}
+			}
 		} else {
 		C3D_FrameBegin(0);
 		begunAt = C3D_FrameCounter(0);
@@ -1269,6 +1319,10 @@ int main(void)
 	if (autotest && Script_checks > 0 && rlog != NULL) {
 		fprintf(rlog, "replay: %lu of %lu checks different\n", (unsigned long)Script_differs, (unsigned long)Script_checks);
 	}
+	if (rlog != NULL) {
+		as3_warn_report(rlog);
+	}
+	as3_warn_report(stderr);
 	if (rlog != NULL) {
 		fclose(rlog);
 	}

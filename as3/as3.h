@@ -60,15 +60,27 @@ static inline bool as3_streq(const char *a, const char *b)
 	return strcmp(a, b) == 0;
 }
 
+/* a * b without overflow: false when it does not fit in size_t (32-bit on the 3DS: a length of an
+   Array or a bitmap's pixels is checked against this before it is allocated, 2026-12-07) */
+static inline bool as3_size_mul(size_t a, size_t b, size_t *out)
+{
+	if (a != 0 && b > SIZE_MAX / a) {
+		return false;
+	}
+	*out = a * b;
+	return true;
+}
+
 static inline Number Math_max(Number a, Number b) { return (a > b || isnan(a)) ? a : b; }
 static inline Number Math_min(Number a, Number b) { return (a < b || isnan(a)) ? a : b; }
 static inline Number Math_abs(Number a) { return fabs(a); }
-/* AS3 Math.random(): seeded xorshift, defined in game/Utils.c (ADAPTATION: Flash's
-   generator is not documented). Declared here so the Flixel layer can call it. */
+/* AS3 Math.random(): seeded xorshift, defined in as3/as3rt.c (ADAPTATION: Flash's generator is not
+   documented); a game may define its own with AS3_GAME_MATH_RANDOM. */
 Number Math_random(void);
-uint32_t Math_random_where(void); /* flash.c: the generator's state, to compare two runs (flash_port.h Flash_stateHash) */
+uint32_t Math_random_where(void); /* as3rt.c: the generator's state, to compare two runs (flash_port.h Flash_stateHash) */
 /* floor without the C library's call (the ARM11 has no instruction for it: 6 % of Level Up!'s time, Azahar,
-   2026-12-03). The same value, the same -0 and NaN. (floor) is the library's. */
+   2026-12-03). The same value, the same -0 and NaN. Called as as3_floor everywhere (as2c emits it too):
+   no macro hides the library's floor. */
 static inline double as3_floor(double x)
 {
 	if (!(x > -2147483648.0 && x < 2147483647.0)) {
@@ -77,13 +89,12 @@ static inline double as3_floor(double x)
 	double t = (double)(int32_t)x; /* toward zero */
 	return t == x ? x : t > x ? t - 1.0 : t;
 }
-#define floor(x) as3_floor(x)
 
-/* AS3 Math.round: halves round up. Not floor(a + 0.5): that sum is rounded first, and
+/* AS3 Math.round: halves round up. Not as3_floor(a + 0.5): that sum is rounded first, and
    0.49999999999999994 became 1, 4503599627370497 (2^52 + 1) 4503599627370498. -0.5 <= a < 0 gives -0. */
 static inline Number Math_round(Number a)
 {
-	Number f = floor(a);
+	Number f = as3_floor(a);
 	Number r = (a - f >= 0.5) ? f + 1 : f;
 	return (r == 0 && (a < 0 || signbit(a))) ? -0.0 : r;
 }
@@ -177,6 +188,9 @@ enum {
 	                      (AS3_STORE_WB, AS3_STORE_WB_ANY, list_put). as3_alloc_obj: translated objects */
 };
 void *as3_gc_alloc(size_t size, unsigned flags);
+void as3_gc_no_room(size_t size); /* the heap cannot hold this at all (the arithmetic would overflow): the
+                                    collector's out-of-memory path, which reports and ends the program */
+void as3_gc_register_kind(const As3Class *klass); /* a layer's runtime class: the nursery probe counts it apart */
 void as3_free(void *p);                  /* a block given back at once (never free() it) */
 void *as3_realloc(void *p, size_t size); /* a bigger copy; the old block is given back */
 void *as3_gc_grow(void *p, size_t size); /* a bigger Any block (a list's items) grown in place when it can; the
@@ -201,7 +215,7 @@ extern bool (*as3_gc_rootPathPick)(const void *object); /* ... with a class: onl
 extern bool as3_gc_enabled;
 extern size_t as3_gc_threshold, as3_gc_sinceLast;
 extern uint32_t as3_gc_runs, as3_gc_lastFreedKB, as3_gc_lastLiveKB, as3_gc_lastMs;
-extern uint32_t as3_gc_lastPartMs[3], as3_gc_lastBlocks; /* sort, mark, sweep ms; blocks */
+extern uint32_t as3_gc_lastPartMs[3], as3_gc_lastBlocks; /* full: sort, mark, sweep ms; incremental: begin, longest step, end ms; blocks */
 extern uint32_t (*as3_gc_now_ms)(void);
 /* platform: the free memory of the heap in KB (may stay NULL). The collector also runs when it gets low:
    the rule "after as many new bytes as were live" let Fearless (42 MB live) fill the 3DS heap to 1 MB
@@ -391,11 +405,20 @@ static inline void As3Array_set_length(As3Array *a, uint32_t length)
 {
 	if (length > a->capacity) {
 		uint32_t capacity = a->capacity ? a->capacity : 8;
-		while (capacity < length)
+		while (capacity < length) {
+			if (capacity > UINT32_MAX / 2) { /* doubling would wrap (a length over 2^31): the exact length is the last try */
+				capacity = length;
+				break;
+			}
 			capacity *= 2;
-		void **items = as3_realloc(a->items, capacity * sizeof(void *)); /* not realloc: the collector must see the items */
+		}
+		size_t bytes;
+		if (!as3_size_mul(capacity, sizeof(void *), &bytes)) {
+			as3_gc_no_room(capacity); /* the 32-bit size_t cannot hold it (a length over 2^29 items) */
+		}
+		void **items = as3_realloc(a->items, bytes); /* not realloc: the collector must see the items */
 		if (items == NULL) {
-			abort();
+			as3_gc_no_room(bytes);
 		}
 		memset(items + a->capacity, 0, (capacity - a->capacity) * sizeof(void *));
 		a->items = items;
@@ -429,14 +452,6 @@ static inline int32_t As3Array_indexOf(const As3Array *a, const void *value)
 			return (int32_t)i;
 		}
 	return -1;
-}
-
-static inline void As3Array_splice1(As3Array *a, uint32_t index)
-{
-	memmove(a->items + index, a->items + index + 1, (a->length - index - 1) * sizeof(void *));
-	as3_gc_remember_block(a->items); /* values moved without the barrier (as3gc.c CARDS) */
-	a->length--;
-	a->items[a->length] = NULL;
 }
 
 /* ---- String, Array of values, RegExp (PlayState progress strings) ----

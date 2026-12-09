@@ -10,6 +10,7 @@
 #ifndef FLASHPORTER_FLASH_H
 #define FLASHPORTER_FLASH_H
 #include "../as3/as3.h"
+#include "../as3/as3rt.h" /* Any: the filter of BitmapData_applyFilter */
 
 /* ---- flash.geom ------------------------------------------------------- */
 
@@ -42,9 +43,6 @@ const char *Point_toString(const Point *p);
 const char *Rectangle_toString(const Rectangle *r);
 const char *Matrix_toString(const Matrix *m);
 const char *ColorTransform_toString(const ColorTransform *c);
-
-/* flash.utils.getTimer(): milliseconds since the program started */
-uint32_t getTimer(void);
 
 static inline Point Point_new(Number x, Number y) { return (Point){x, y}; }
 static inline Rectangle Rectangle_new(Number x, Number y, Number w, Number h) { return (Rectangle){x, y, w, h}; }
@@ -160,9 +158,9 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	void *gpu;        /* platform texture, owned by the GPU backend */ \
 	uint32_t gpuGen;  /* gen the texture was uploaded from */ \
 	bool gpuLost;     /* set by the platform: the GPU surface could not be made, its content must be drawn again */ \
-	bool gpuSurface;  /* composed on the GPU: draws into it are recorded, not rasterised */ \
+	bool gpuSurface;  /* composed on the GPU: draws into it are recorded, not rasterised (e.g. PlayState.darkness) */ \
 	bool gpuView;     /* shown through the GPU as a view of the scene (gpuview.h) */ \
-	int8_t gpuSparse;  /* >= 0: only columns x % 16 == gpuSparse are read (GPU ripple map) */  /* composed on the GPU (e.g. PlayState.darkness) */ \
+	int8_t gpuSparse;  /* >= 0: the ripple map's columns at steps of Gpu_waterSeg/2 from 0 are computed (GPU strips); -1: every column */ \
 	struct BitmapData *stereoTwin; /* 3DS stereo: the right-eye copy of this bitmap (camera buffers), else NULL */ \
 	uint32_t shownGen; /* Gpu_autoSurfaces: gen when it was last drawn onto the stage picture */ \
 	uint8_t shownChanged; /* ... and how many times in a row it had changed since the time before */ \
@@ -179,6 +177,8 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	uint32_t backFrame; /* ... the frame of the last one seen */ \
 	uint32_t changedFrame; /* the last frame it was shown with new pixels (flash/gpu.c shown) */ \
 	bool gpuEarly;    /* a surface since its first draw (flash/gpu.c canvas_early) */ \
+	bool gpuRoomWait; /* refused a surface for room at its first draw: asks again at later draws (flash/gpu.c canvas_early) */ \
+	uint32_t gpuRoomTried; /* the frame it last asked (once a frame) */ \
 	bool stageCanvas; /* shown by a Bitmap of the display list (flash/gpu.c Gpu_stageBitmap) */ \
 	bool gpuWhole;    /* drawn smoothed once: its 3DS texture is not split into power-of-two pieces (seams) */ \
 	uint8_t gpuLostTimes; /* how often no surface could be made for it (flash/gpu.c lost) */ \
@@ -250,14 +250,22 @@ static inline void BitmapData_fillSpan(uint32_t *p, uint32_t color, int32_t n)
    it turns back into a CPU bitmap (flash/gpu.c, Gpu_cpuWrote) */
 void Gpu_cpuWrote(struct BitmapData *bd);
 extern uint32_t Gpu_epoch; /* counts every time the recorded commands were played or dropped */
+/* debug builds (-DFLASH_BITMAP_CHECK, run_tests.py): what BITMAPDATA_FIELDS promises is checked at every
+   BITMAP_* use (flash.c BitmapData_check): the storage states never mix, the view and pack lists agree */
+#ifdef FLASH_BITMAP_CHECK
+void BitmapData_check(const struct BitmapData *bd, const char *where);
+#define BITMAP_CHECK(bd, where) BitmapData_check((const struct BitmapData *)(bd), where)
+#else
+#define BITMAP_CHECK(bd, where) ((void)0)
+#endif
 /* the CPU is about to read bd's pixels: those of a GPU surface are brought up to date first */
 void Gpu_cpuReads(const struct BitmapData *bd);
-#define BITMAP_READ(bd) do { if ((bd)->gpuAuto && (bd)->cpuState == 0) Gpu_cpuReads(bd); } while (0)
+#define BITMAP_READ(bd) do { if ((bd)->gpuAuto && (bd)->cpuState == 0) Gpu_cpuReads(bd); BITMAP_CHECK(bd, "READ"); } while (0)
 /* the pending colour transform of bd applied to its pixels, before the CPU reads or writes them
    (flash.c BitmapData_colorTransform: Flixel's FlxSprite.calcFrame transforms its frame on every alpha or
    colour change; Snailiad's fading story pictures cost 18 ms a frame on the 3DS, 2026-11-21) */
 void BitmapData_settleNow(struct BitmapData *bd);
-#define BITMAP_SETTLE(bd) do { if ((bd) != NULL && ((bd)->ctPending || (bd)->pixels == NULL)) BitmapData_settleNow((struct BitmapData *)(bd)); } while (0)
+#define BITMAP_SETTLE(bd) do { if ((bd) != NULL && ((bd)->ctPending || (bd)->pixels == NULL)) BitmapData_settleNow((struct BitmapData *)(bd)); BITMAP_CHECK(bd, "SETTLE"); } while (0)
 /* Pixels made when first used (BitmapData_lazyPixels): a new bitmap has pixels == NULL, every pixel its
    fill colour (lazyColor), until something reads or writes them. Flixel makes bitmaps that are never
    touched: Snailiad's FlxSprite and FlxText keep a bounds bitmap each (_bbb, drawn only with
@@ -267,7 +275,7 @@ void BitmapData_settleNow(struct BitmapData *bd);
    tests' own main. */
 extern bool BitmapData_lazyPixels;
 uint32_t *BitmapData_pixelsNow(const struct BitmapData *bd);
-#define BITMAP_PIXELS(bd) do { if ((bd) != NULL && (bd)->pixels == NULL) BitmapData_pixelsNow((const struct BitmapData *)(bd)); } while (0)
+#define BITMAP_PIXELS(bd) do { if ((bd) != NULL && (bd)->pixels == NULL) BitmapData_pixelsNow((const struct BitmapData *)(bd)); BITMAP_CHECK(bd, "PIXELS"); } while (0)
 /* VIEWS (copy on write): a copyPixels of a whole lazy bitmap from a part of another one (Flixel's calcFrame:
    a sprite's frame from its sheet into _framePixels) copies nothing. The bitmap keeps pixels == NULL and
    viewPixels = the source's pixel block; its pixels are made from there when something needs them
@@ -288,12 +296,12 @@ extern bool BitmapData_packing; /* on in translated games (platform/flash); FLAS
 /* no pixels and nothing to make them from but its colour (lazyColor): not a view, not packed */
 #define BITMAP_ONE_COLOUR(bd) ((bd)->pixels == NULL && (bd)->viewPixels == NULL && (bd)->packed == NULL)
 extern void (*BitmapData_viewHook)(const struct BitmapData *bd); /* diagnosis: a view's pixels are made (PC FLASH_VIEW_TRACE) */
-#define BITMAP_OWN(bd) do { if ((bd)->pixelsShared) BitmapData_unshare(bd); } while (0)
+#define BITMAP_OWN(bd) do { if ((bd)->pixelsShared) BitmapData_unshare(bd); BITMAP_CHECK(bd, "OWN"); } while (0)
 /* A bitmap a command recorded in this frame draws from, written by the CPU before the frame is played: the
    commands take a copy of its pixels as they are now (flash/gpu.c Gpu_sourceWritten). They read the bitmap
    when played, after the write, and so drew its later pixels (audit GFX-02). */
 void Gpu_sourceWritten(struct BitmapData *bd);
-#define BITMAP_WRITTEN(bd) do { if ((bd)->gpuReadFrame != 0) Gpu_sourceWritten(bd); BITMAP_OWN(bd); (bd)->gen++; (bd)->gpuAlias = NULL; if ((bd)->gpuAuto && ((bd)->cpuState != 2 || (bd)->cpuEpoch != Gpu_epoch)) Gpu_cpuWrote(bd); } while (0)
+#define BITMAP_WRITTEN(bd) do { if ((bd)->gpuReadFrame != 0) Gpu_sourceWritten(bd); BITMAP_OWN(bd); (bd)->gen++; (bd)->gpuAlias = NULL; if ((bd)->gpuAuto && ((bd)->cpuState != 2 || (bd)->cpuEpoch != Gpu_epoch)) Gpu_cpuWrote(bd); BITMAP_CHECK(bd, "WRITTEN"); } while (0)
 
 /* new BitmapData(width, height, transparent=true, fillColor=0xFFFFFFFF) */
 BitmapData *BitmapData_new(int32_t width, int32_t height, bool transparent, uint32_t fillColor);
@@ -304,7 +312,7 @@ void BitmapData_dispose(BitmapData *self);
 
 uint32_t BitmapData_getPixel(const BitmapData *self, int32_t x, int32_t y);
 uint32_t BitmapData_getPixel32(const BitmapData *self, int32_t x, int32_t y);
-/* floor(v) as an int32 for v inside the int32 range: the same value as (int32_t)floor(v), without the call of
+/* as3_floor(v) as an int32 for v inside the int32 range: the same value as (int32_t)as3_floor(v), without the call of
    the C library (a function on the 3DS: 5.5% of Kingdom's time in text and gradient drawing, 2026-11-27) */
 static inline int32_t Flash_ifloor(double v)
 {
@@ -375,6 +383,13 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 	Point destPoint, bool mergeAlpha);
 void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
 	const BitmapData *alphaBitmap, Point alphaPoint, bool mergeAlpha);
+
+/* applyFilter(source, sourceRect, destPoint, filter): the filter applied to source's part, written
+   into self at destPoint. The filter does the work itself (its applyTo, tools/as2c/lib/flash/filters:
+   ColorMatrixFilter and DisplacementMapFilter through flash/filters.c); one without an applyTo
+   changes nothing, as filters on display objects are not drawn (ADAPTATION). */
+void BitmapData_applyFilter(BitmapData *self, const BitmapData *source, Rectangle sourceRect,
+	Point destPoint, Any filter);
 
 void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTransform *colorTransform);
 

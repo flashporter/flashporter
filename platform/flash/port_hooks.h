@@ -21,17 +21,34 @@
 
 bool PortHooks_drawBottom(BitmapData *dst);
 
-/*   PortHooks_layer        (Flixel 2.5) asked for every FlxSprite (texts, buttons, particles too) and FlxTilemap before
+/*   PortHooks_layer        asked for every wrapped draw (a sprite, text, button, tile map: port.json "layers") before
  *                          it is drawn: false = not drawn (the lower screen shows it already); else *depth, 0 when it
  *                          is asked: -1 = out of the screen .. 0 = on it .. +1 = far away (the 3D slider; flash.h
  *                          Stereo_enter). A thing drawn over another is never behind it: the eyes would not agree.
- *                          Only a game whose port/ defines it is asked (tools/port_override.py puts
- *                          platform/flash/flixel25/ around the generated draw functions then).
+ *                          Only a game whose port/ defines it is asked (port.json "layers" names the
+ *                          generated draw functions to wrap: tools/port_layers.py).
  */
 bool PortHooks_layer(void *object, float *depth);
 
-/* FlxG.state when it is a T, else NULL (also while the preloader runs; Flixel 2.5) */
-#define PORT_STATE(T) ((T *)(FlxG__game != NULL && FlxG__game->_state != NULL && as3_is(FlxG__game->_state, &T##_class) ? FlxG__game->_state : NULL))
+/* The game's current screen object (a menu, a play state): the lower screen, the focus window, the
+   touch lines and the run log use it. Its default comes from the game's own configuration -
+   port.json "hooks": {"state": {"class": "FlxG", "member": "state", "game": "_game"}} - which
+   tools/port.py writes into generated/game/gen/PortHooks.c; a game's port/ code can replace it.
+   NULL: none (a preloader). The platform never names a framework class itself. */
+Any PortHooks_state(void);
+/* PortHooks_state() when it is of klass, else NULL */
+void *PortHooks_stateOf(const As3Class *klass);
+/* The framework's camera object (the focus window, a button's place): the game's configuration
+   port.json "hooks": {"camera": {"class": "FlxG", "member": "camera"}}; NULL: none */
+Any PortHooks_camera(void);
+/* the mouse object (the cursor picture) */
+Any PortHooks_mouse(void);
+/* the stage width in the game's own pixels (a button's place on the stage): 0 = unknown */
+Number PortHooks_stageWidth(void);
+/* the score written in trace.csv */
+Number PortHooks_score(void);
+/* the game's state when it is a T, else NULL */
+#define PORT_STATE(T) ((T *)PortHooks_stateOf(&T##_class))
 
 /* a filled rectangle (colour 0xAARRGGBB; an alpha below 0xFF is blended) */
 void PortHooks_rect(BitmapData *dst, int x, int y, int w, int h, uint32_t color);

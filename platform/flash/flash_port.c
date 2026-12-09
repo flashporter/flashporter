@@ -2,6 +2,7 @@
 #include "../common/pen.h"
 #include "flash_port.h"
 #include "port_hooks.h"
+#include "../../flash/stage3d.h"
 
 void Game_static_init(void); /* game/gen/classes.c */
 
@@ -18,12 +19,36 @@ static uint32_t stageColor;
 static uint32_t lastButtons;
 static bool lastTouching;
 static BitmapData *screen, *stagePicture;
+/* Stage3D.present: the last presented back buffer and its place: the stage picture gets it behind
+   the display list every frame (the context keeps the bitmap alive while it exists) */
+static BitmapData *stage3dBuffer;
+static Number stage3dX, stage3dY;
+
+static void stage3d_present(BitmapData *backBuffer, Number x, Number y)
+{
+	stage3dBuffer = backBuffer;
+	stage3dX = x;
+	stage3dY = y;
+}
+
+/* after the background clear, before the display list is drawn over it */
+static void stage3d_composite(void)
+{
+	if (stage3dBuffer == NULL || stagePicture == NULL) {
+		return;
+	}
+	BitmapData_copyPixels(stagePicture, stage3dBuffer,
+		Rectangle_new(0, 0, stage3dBuffer->width, stage3dBuffer->height),
+		Point_new(stage3dX, stage3dY), false);
+}
 /* the game's own lower screen (port_hooks.h PortHooks_drawBottom): its CPU picture, and on the GPU path
    the view it is copied into (gpuview.h) */
 static BitmapData *bottomPicture, *bottomView;
 static bool bottomOwn;
 uint32_t PortHooks_frame;
 uint64_t Flash_bottomUs;
+uint64_t (*Flash_partsClock)(void);
+uint64_t Flash_parts[FLASH_PARTS];
 
 bool Flash_gpu, Flash_gpuReference;
 /* what the GPU player reads (platform/common/gpuview.h) */
@@ -99,6 +124,7 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 		Gpu_noteHook = Port_note;
 		dyn_set(any_class(display), "layerTarget", any_raw(stagePicture));
 	}
+	Stage3D_presentHook = stage3d_present; /* Stage3D.present draws into the stage picture */
 	Any doc = as3_newv(docClass, 0, NULL);
 	dyn_set(any_class(display), "adoptingStage", ANY_NULL);
 	dyn_set(any_class(display), "adoptingClass", ANY_NULL);
@@ -205,7 +231,7 @@ static bool click_on_release(void)
 	if (n == NULL) {
 		return false;
 	}
-	Any s = Flash_flixelState();
+	Any s = PortHooks_state();
 	for (; *n != NULL; n++) {
 		const As3Class *k = as3_class_named(*n);
 		if (strcmp(*n, "*") == 0 || (k != NULL && s.tag == ANY_T_OBJ && as3_is(s.u.p, k))) {
@@ -218,34 +244,21 @@ static bool click_on_release(void)
 uint32_t Flash_stateHash(void)
 {
 	uint32_t h = 2166136261u ^ Math_random_where();
-	Any s = Flash_flixelState();
+	Any s = PortHooks_state();
 	const char *name = s.tag == ANY_T_OBJ ? any_className(s) : NULL;
 	for (; name != NULL && *name; name++)
 		h = (h ^ (uint8_t)*name) * 16777619u;
 	return h;
 }
 
-Any Flash_flixelState(void)
+/* flash.h PORT_STATE: the state object when it is of this class (the state itself is the game's hook) */
+void *PortHooks_stateOf(const As3Class *klass)
 {
-	static const As3Class *flxg;
-	static bool looked, hasState, hasGame;
-	if (!looked) {
-		looked = true;
-		flxg = as3_class_named("FlxG");
-		if (flxg != NULL) {
-			hasState = dyn_has(any_class(flxg), any_str("state"));
-			hasGame = dyn_has(any_class(flxg), any_str("_game"));
-		}
+	Any state = PortHooks_state();
+	if (state.tag != ANY_T_OBJ || state.u.p == NULL || !as3_is(state.u.p, klass)) {
+		return NULL;
 	}
-	if (!hasState) {
-		return ANY_NULL;
-	}
-	/* Flixel 2.x: the `state` getter reads FlxG._game, null until FlxGame is made (a preloader) */
-	if (hasGame && dyn_get(any_class(flxg), "_game").tag != ANY_T_OBJ) {
-		return ANY_NULL;
-	}
-	Any s = dyn_get(any_class(flxg), "state");
-	return s.tag == ANY_T_OBJ ? s : ANY_NULL;
+	return state.u.p;
 }
 
 /* does a key line count now: no state, or FlxG.state is of its class */
@@ -255,7 +268,7 @@ static bool line_active(const FlashKey *k)
 		return true;
 	}
 	const As3Class *klass = as3_class_named(k->state);
-	Any s = Flash_flixelState();
+	Any s = PortHooks_state();
 	return klass != NULL && s.tag == ANY_T_OBJ && as3_is(s.u.p, klass);
 }
 
@@ -299,16 +312,17 @@ static Any find_button(Any o, const char *label, int depth)
 /* where on the stage the middle of the Flixel button with this label is; false when there is none */
 static bool button_point(const char *label, Number *x, Number *y)
 {
-	Any b = find_button(Flash_flixelState(), label, 0);
+	Any b = find_button(PortHooks_state(), label, 0);
 	if (b.tag != ANY_T_OBJ) {
 		return false;
 	}
-	const As3Class *flxg = as3_class_named("FlxG");
-	Any g = any_class(flxg);
-	Number gameW = num_member(g, "width", Flash_stageW);
-	Number zoom = gameW > 0 ? Flash_stageW / gameW : 1;
-	Any camera = member(g, "camera");
-	Any scroll = camera.tag == ANY_T_OBJ ? member(camera, "scroll") : member(g, "scroll");
+	Number gameW = PortHooks_stageWidth();
+	if (gameW <= 0) {
+		gameW = Flash_stageW;
+	}
+	Number zoom = Flash_stageW / gameW;
+	Any camera = PortHooks_camera();
+	Any scroll = camera.tag == ANY_T_OBJ ? member(camera, "scroll") : ANY_UNDEF;
 	Any factor = member(b, "scrollFactor");
 	Number sx = num_member(scroll, "x", 0) * num_member(factor, "x", 1), sy = num_member(scroll, "y", 0) * num_member(factor, "y", 1);
 	*x = (num_member(b, "x", 0) - sx + num_member(b, "width", 0) / 2) * zoom;
@@ -399,16 +413,10 @@ static void cursor_hide(bool touching)
 	static Any seen; /* the cursor object that was looked at last */
 	static bool standard, hidden;
 	static Number alpha;
-	static const As3Class *flxg;
-	static int has = -1;
-	if (has < 0) {
-		flxg = as3_class_named("FlxG");
-		has = flxg != NULL && dyn_has(any_class(flxg), any_str("mouse"));
-	}
-	if (!has) {
+	Any mouse = PortHooks_mouse();
+	if (mouse.tag != ANY_T_OBJ) {
 		return;
 	}
-	Any mouse = dyn_get(any_class(flxg), "mouse");
 	Any cursor = member(mouse, "_cursor");
 	if (cursor.tag != ANY_T_OBJ) {
 		cursor = member(mouse, "cursor");
@@ -648,7 +656,7 @@ static void focus_point(Number *fx, Number *fy)
 {
 	*fx = Flash_stageW / 2.0, *fy = Flash_stageH / 2.0;
 	const As3Class *klass = as3_class_named(Flash_game.focus.state);
-	Any s = Flash_flixelState();
+	Any s = PortHooks_state();
 	if (klass == NULL || s.tag != ANY_T_OBJ || !as3_is(s.u.p, klass)) {
 		return;
 	}
@@ -658,8 +666,7 @@ static void focus_point(Number *fx, Number *fy)
 	}
 	Number x = num_member(o, "x", 0) + num_member(o, "width", 0) / 2;
 	Number y = num_member(o, "y", 0) + num_member(o, "height", 0) / 2 + Flash_game.focus.dy;
-	const As3Class *flxg = as3_class_named("FlxG");
-	Any cam = flxg != NULL ? member(any_class(flxg), "camera") : ANY_UNDEF;
+	Any cam = PortHooks_camera();
 	if (cam.tag == ANY_T_OBJ) {
 		Number zoom = num_member(cam, "zoom", 1);
 		Any scroll = member(cam, "scroll");
@@ -692,8 +699,8 @@ static void window_update(void)
 	Number dx = tx - windowX, dy = ty - windowY;
 	windowX += dx > 4 ? 4 : dx < -4 ? -4 : dx;
 	windowY += dy > 4 ? 4 : dy < -4 ? -4 : dy;
-	windowX = floor(windowX + 0.5);
-	windowY = floor(windowY + 0.5);
+	windowX = as3_floor(windowX + 0.5);
+	windowY = as3_floor(windowY + 0.5);
 }
 
 /* the GPU path: the stage into the stage picture, recorded (Gpu_screen); the views of the frame */
@@ -701,6 +708,7 @@ static void gpu_stage(void)
 {
 	Gpu_recording = true;
 	BitmapData_fillRect(stagePicture, Rectangle_new(0, 0, Flash_stageW, Flash_stageH), 0xFF000000u | stageColor);
+	stage3d_composite(); /* Stage3D content is behind the display list */
 	render_into(stagePicture, 1, 0, 0);
 	Gpu_recording = false;
 	/* the scene is the stage at the size the top screen shows it (never larger than the stage): every
@@ -863,7 +871,7 @@ void PortHooks_picture(BitmapData *dst, const BitmapData *picture, Number x, Num
 	}
 	Matrix m = {scale, 0, 0, scale, x, y};
 	ColorTransform ct = ColorTransform_new(1, 1, 1, alpha, 0, 0, 0, 0);
-	BitmapData_draw(dst, picture, &m, alpha < 1 ? &ct : NULL, NULL, NULL, scale != floor(scale));
+	BitmapData_draw(dst, picture, &m, alpha < 1 ? &ct : NULL, NULL, NULL, scale != as3_floor(scale));
 }
 
 void PortHooks_map(MapView *v, int x, int y, int w, int h, Number mapW, Number mapH, Number hereX, Number hereY, int *left, int *top)
@@ -1011,7 +1019,7 @@ int PortHooks_buttons(BitmapData *dst, int x, int y, int w, int h)
 	static Any found[12], state;
 	static int count;
 	static uint32_t at;
-	Any now = Flash_flixelState();
+	Any now = PortHooks_state();
 	if (now.u.p != state.u.p || now.tag != state.tag || PortHooks_frame - at >= 20) {
 		state = now, at = PortHooks_frame;
 		count = 0;
@@ -1128,8 +1136,23 @@ void PortHooks_text(BitmapData *dst, int x, int y, int w, const char *text, int 
 	}
 }
 
+/* Flash_parts: the time since the last mark into part k */
+static uint64_t partAt;
+static void part_mark(int k)
+{
+	if (Flash_partsClock == NULL) {
+		return;
+	}
+	uint64_t now = Flash_partsClock();
+	if (k >= 0) {
+		Flash_parts[k] += now - partAt;
+	}
+	partAt = now;
+}
+
 void Flash_frame(void)
 {
+	part_mark(-1);
 	Stereo_dx = 0; /* a throw out of a draw skips its Stereo_leave */
 	if (Flash_gpu) {
 		Gpu_beginFrame(stagePicture); /* a new, empty display list */
@@ -1140,18 +1163,23 @@ void Flash_frame(void)
 		dyn_callv(any_class(display), "layersBegin", 0, NULL);
 		Gpu_recording = true;
 	}
+	part_mark(FLASH_PART_BEGIN);
 	dyn_callv(stage, "enterFrame", 0, NULL);
+	part_mark(FLASH_PART_ENTER);
 	window_update();
+	part_mark(FLASH_PART_WINDOW);
 	if (Flash_gpu) {
 		Gpu_recording = false;
 		gpu_stage();
 	}
+	part_mark(FLASH_PART_STAGE);
 	bottom_frame();
 	/* between frames: SOUND_COMPLETE of the sounds that ended (flash.media.SoundChannel, when the program has it) */
 	const As3Class *channel = as3_class_named("SoundChannel");
 	if (channel != NULL) {
 		dyn_callv(any_class(channel), "poll", 0, NULL);
 	}
+	part_mark(FLASH_PART_AFTER);
 }
 
 static void render_into(BitmapData *target, Number s, Number ox, Number oy)
@@ -1180,8 +1208,8 @@ static void fit_part(int w, int h, Number partW, Number partH, Number *scale, Nu
 		s = (Number)h / partH;
 	}
 	*scale = s;
-	*ox = floor((w - partW * s) / 2);
-	*oy = floor((h - partH * s) / 2);
+	*ox = as3_floor((w - partW * s) / 2);
+	*oy = as3_floor((h - partH * s) / 2);
 }
 
 static void fit(int w, int h, Number *scale, Number *ox, Number *oy)
@@ -1197,7 +1225,7 @@ static void view_edges(BitmapData *dst)
 	}
 	Number s, ox, oy;
 	Flash_fit(&s, &ox, &oy);
-	int x = (int)(ox + floor(view.x * s + 0.5)), y = (int)(oy + floor(view.y * s + 0.5));
+	int x = (int)(ox + as3_floor(view.x * s + 0.5)), y = (int)(oy + as3_floor(view.y * s + 0.5));
 	int w = (int)(view.width * s + 0.5), h = (int)(view.height * s + 0.5);
 	BitmapData_fillRect(dst, Rectangle_new(0, 0, FLASH_SCREEN_W, y), 0xFF000000u);
 	BitmapData_fillRect(dst, Rectangle_new(0, y + h, FLASH_SCREEN_W, FLASH_SCREEN_H - y - h), 0xFF000000u);
@@ -1217,11 +1245,11 @@ void Flash_fit(Number *scale, Number *ox, Number *oy)
 		fit_part(FLASH_SCREEN_W, FLASH_SCREEN_H, view.width, view.height, scale, ox, oy);
 		if (*scale > 1) {
 			*scale = 1;
-			*ox = floor((FLASH_SCREEN_W - view.width) / 2);
-			*oy = floor((FLASH_SCREEN_H - view.height) / 2);
+			*ox = as3_floor((FLASH_SCREEN_W - view.width) / 2);
+			*oy = as3_floor((FLASH_SCREEN_H - view.height) / 2);
 		}
-		*ox -= floor(view.x * *scale + 0.5);
-		*oy -= floor(view.y * *scale + 0.5);
+		*ox -= as3_floor(view.x * *scale + 0.5);
+		*oy -= as3_floor(view.y * *scale + 0.5);
 		return;
 	}
 	if (windowOn) {
@@ -1256,7 +1284,7 @@ BitmapData *Flash_render(void)
 		/* the stage picture (played by Flash_frame on the PC) scaled as the GPU shows it (smooth) */
 		BitmapData_fillRect(screen, Rectangle_new(0, 0, FLASH_SCREEN_W, FLASH_SCREEN_H), 0xFF000000u);
 		Matrix m = {s, 0, 0, s, ox, oy};
-		BitmapData_draw(screen, stagePicture, &m, NULL, NULL, NULL, s != floor(s));
+		BitmapData_draw(screen, stagePicture, &m, NULL, NULL, NULL, s != as3_floor(s));
 		view_edges(screen);
 		return screen;
 	}
@@ -1286,7 +1314,7 @@ BitmapData *Flash_renderRight(void)
 	Flash_fit(&s, &ox, &oy);
 	BitmapData_fillRect(right, Rectangle_new(0, 0, FLASH_SCREEN_W, FLASH_SCREEN_H), 0xFF000000u);
 	Matrix m = {s, 0, 0, s, ox, oy};
-	BitmapData_draw(right, rightStage, &m, NULL, NULL, NULL, s != floor(s));
+	BitmapData_draw(right, rightStage, &m, NULL, NULL, NULL, s != as3_floor(s));
 	view_edges(right);
 	return right;
 }
@@ -1300,6 +1328,7 @@ BitmapData *Flash_stagePicture(void)
 		stagePicture = BitmapData_new(Flash_stageW, Flash_stageH, false, 0xFF000000u);
 	}
 	BitmapData_fillRect(stagePicture, Rectangle_new(0, 0, Flash_stageW, Flash_stageH), 0xFF000000u | stageColor);
+	stage3d_composite(); /* Stage3D content is behind the display list */
 	render_into(stagePicture, 1, 0, 0);
 	return stagePicture;
 }
@@ -1426,6 +1455,13 @@ static const char *next_word(const char **rest, char *word, size_t size)
 	return word;
 }
 
+/* `why`: the object at its path is not the one asked about */
+static const void *whyKeep;
+static bool why_pick(const void *object)
+{
+	return object != whyKeep;
+}
+
 void Flash_command(const char *command)
 {
 	char verb[16], path[200];
@@ -1459,6 +1495,31 @@ void Flash_command(const char *command)
 		}
 		out[n] = 0;
 		fprintf(stderr, "SCRIPT %u %s\n", (unsigned)Flash_commandFrame, out);
+		fflush(stderr);
+		return;
+	}
+	if (strcmp(verb, "why") == 0) {
+		/* why <Class> [path]: what keeps the objects of a class alive, on stderr (stderr.txt on the 3DS): their count and
+		   the kinds of blocks that point to them, then the chain from a root to one that is not the object at path
+		   (diagnosis: `why PlayState FlxG.state` - an old state kept after a new one began; Kingdom after a game over,
+		   2026-12-10) */
+		char cls[64];
+		next_word(&rest, cls, sizeof cls);
+		next_word(&rest, path, sizeof path);
+		const As3Class *k = as3_class_named(cls);
+		if (k == NULL) {
+			fprintf(stderr, "SCRIPT %u why: no class %s\n", (unsigned)Flash_commandFrame, cls);
+			return;
+		}
+		Any keep = ANY_UNDEF;
+		whyKeep = path[0] && path_value(path, &keep, true) && keep.tag == ANY_T_OBJ ? keep.u.p : NULL;
+		as3_gc_collect(); /* the live ones only */
+		fprintf(stderr, "SCRIPT %u why %s:\n", (unsigned)Flash_commandFrame, cls);
+		as3_gc_referrers(k, stderr);
+		as3_gc_rootPathPick = why_pick;
+		as3_gc_root_path(k, stderr);
+		as3_gc_rootPathPick = NULL;
+		whyKeep = NULL;
 		fflush(stderr);
 		return;
 	}

@@ -10,6 +10,8 @@ for a game folder next to it (its ActionScript, assets and port.json):
   python tools/port.py --game ../<name> verify   engine/, generated/ and assets/ are what FlashPorter wrote
   python tools/port.py --game ../<name> deploy   copy it to the Azahar emulator's SD card (sdmc/3ds/)
   python tools/port.py --game ../<name> azahar   run it in Azahar, picture and runtime.log
+  python tools/port.py --game ../<name> controls what the game's code asks of the controls: a report, and
+                                                the 3DS key mapping it suggests (--apply writes port.json)
   (also: doctor, assets, host, run, debug, rules, icon, all, override-accept)
 
 A game's folder holds a copy of this file and of the runtime (engine/): `python engine/tools/port.py build` there builds
@@ -22,7 +24,7 @@ host / run / debug (common + pc). `check` builds the plain generated C (and only
 Everything is written in the game's generated/, assets/, build/translated/ and release/. The name, title and SD
 folder come from port.json. (`--mode translated` is accepted and means nothing more.)
 
-Every setting comes from port.json in the game folder (see docs/PORTING_GUIDE.md, section 10).
+Every setting comes from port.json in the game folder (see docs/PORTING_GUIDE.md, section 2).
 Exit code 0 = success, 1 = something failed (read the message, fix it, run again).
 """
 import argparse
@@ -67,10 +69,10 @@ def set_game(folder):
     if not CFG_PATH.exists():
         fail("%s has no port.json" % ROOT)
     CFG = json.loads(CFG_PATH.read_text(encoding="utf-8"))
-    NAME = CFG.get("name", "game")
+    NAME = CFG.get("name") if isinstance(CFG.get("name"), str) else "game"  # a wrong type is the schema's to report
     ROMFS, BUILD, OUT = ROOT / "romfs", ROOT / "build", ROOT / "out"
     DATA_ROOT = CFG.get("data_root", "sdmc:/3ds/" + NAME)
-    TITLE = CFG.get("title", NAME)
+    TITLE = CFG.get("title") if isinstance(CFG.get("title"), str) else NAME
     TR = ROOT / "generated"
     TCFG = CFG.get("translated", {})
     PCFG = CFG.get("3ds", {})
@@ -118,7 +120,7 @@ def apply_overrides(platform):
     copies of the generated files under build/translated/port/<platform>. -> {generated path: merged path}"""
     from port_override import OverrideError, merge
     try:
-        mapping, report = merge(TR / "game/gen", ROOT / "port", platform, BUILD / "port" / platform)
+        mapping, report = merge(TR / "game/gen", ROOT / "port", platform, BUILD / "port" / platform, layer_wrappers())
     except OverrideError as e:
         fail("port/ overrides (%s build):\n  %s" % (platform, str(e).replace("\n", "\n  ")))
     for line in report:
@@ -157,6 +159,17 @@ def cmd_doctor(_a):
         ok = ok and good
 
     line("port.json", CFG_PATH.exists(), "copy it from another game and edit it")
+    if CFG_PATH.exists():
+        import game_schema
+        try:
+            cfg = json.loads(CFG_PATH.read_text(encoding="utf-8"))
+        except ValueError as e:
+            line("port.json is JSON", False, str(e))
+        else:
+            errors, warnings = game_schema.validate(cfg)
+            for w in warnings:
+                print("  [warn] port.json: " + w)
+            line("port.json fields", not errors, "; ".join(errors[:4]))
     try:
         import PIL  # noqa: F401
         line("Python Pillow", True)
@@ -299,13 +312,35 @@ def is_current_argb(path: Path, deflate: bool = True):
         return False
 
 
-def convert_font(ttf: Path, name: str, size: int, out_dir: Path):
-    """<name>_<size>.font: ascent, descent, line height, then 95 glyphs (ASCII 32..126) as 8-bit alpha"""
+FONT_MAGIC = 0x544E4F46  # "FONT", the first word of format 2 (flash/text.c)
+FONT_VERSION = 2
+DEFAULT_CODEPOINTS = list(range(32, 127))  # ASCII, what a font needed before format 2
+# the marks a Flash text has even when the sources spell them another way (Flash3DS's font_whitelist.py list)
+TYPOGRAPHIC_CODEPOINTS = (0x0152, 0x0153, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0x20AC, 0x2122)
+
+
+def font_codepoints(texts):
+    """the code points the fonts need: ASCII, Latin-1, the common typographic marks, and every printable
+    character of the given texts (the game's strings and data files; Flash3DS's font whitelist idea)"""
+    import unicodedata
+    codes = set(DEFAULT_CODEPOINTS) | set(range(160, 256)) | set(TYPOGRAPHIC_CODEPOINTS)
+    for text in texts:
+        for ch in text:
+            code = ord(ch)
+            if code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF and (ch.isalnum() or unicodedata.category(ch)[0] in "MPSZ"):
+                codes.add(code)
+    return sorted(codes)
+
+
+def convert_font(ttf: Path, name: str, size: int, out_dir: Path, codepoints=None):
+    """<name>_<size>.font, format 2: ascent, descent, line height, then for every code point (default:
+    ASCII 32..126) its glyph as 8-bit alpha, sorted. flash/text.c reads it (and the older format 1)."""
     from PIL import Image, ImageDraw, ImageFont
+    codepoints = sorted(set(DEFAULT_CODEPOINTS if codepoints is None else codepoints))
     font = ImageFont.truetype(str(ttf), size)
     ascent, descent = font.getmetrics()
-    out = bytearray(struct.pack("<iii", ascent, descent, ascent + descent))
-    for code in range(32, 127):
+    out = bytearray(struct.pack("<IIiiiI", FONT_MAGIC, FONT_VERSION, ascent, descent, ascent + descent, len(codepoints)))
+    for code in codepoints:
         ch = chr(code)
         advance = int(round(font.getlength(ch)))
         canvas_w, canvas_h = max(1, advance + size), ascent + descent + size
@@ -313,6 +348,7 @@ def convert_font(ttf: Path, name: str, size: int, out_dir: Path):
         draw = ImageDraw.Draw(img)
         draw.fontmode = "1"  # pixel fonts: no smoothing
         draw.text((0, 0), ch, font=font, fill=255)
+        out += struct.pack("<I", code)
         bbox = img.getbbox()
         if bbox is None:
             out += struct.pack("<BBBbb", min(advance, 255), 0, 0, 0, 0)
@@ -414,9 +450,10 @@ class Sources:
                 if name:
                     self.old[name] = made_from
 
-    def stale(self, dst, *sources):
-        """notes that dst is made from these files. True: it has to be made now"""
+    def stale(self, dst, *sources, salt=b""):
+        """notes that dst is made from these files (and this salt: settings the files do not hold). True: it has to be made now"""
         h = hashlib.sha1()
+        h.update(salt)
         for s in sources:
             data = s.read_bytes()
             h.update(data.replace(b"\r\n", b"\n") if s.suffix in (".c", ".as") else data)
@@ -450,39 +487,40 @@ def cmd_assets(_a):
 
 def tr_sources():
     """the game's ActionScript (port.json "translated": {"src"}; default original_swf/scripts, the
-    decompiled SWF, else asset_root) and its own Flixel folder ("flixel"; default: the folder of FlxG.as)"""
+    decompiled SWF, else asset_root) and its AS3 libraries ("libraries": a list; the old "flixel" is
+    still read; default: the framework sources inside the game, else the standard Flixel 2.55)"""
     src = TCFG.get("src")
     if src is None:
         src = "original_swf/scripts" if (ROOT / "original_swf/scripts").exists() else CFG.get("asset_root", "original/src")
     src = ROOT / src
     if not src.exists():
         fail("translated sources %s do not exist (port.json \"translated\": {\"src\": ...})" % src)
-    flixel = TCFG.get("flixel")
-    if flixel is None:
+    libraries = TCFG.get("libraries")
+    if libraries is None and TCFG.get("flixel") is not None:
+        libraries = [TCFG["flixel"]]
+    if libraries is None:
         found = sorted(src.rglob("FlxG.as"), key=lambda f: len(f.parts))
-        # no Flixel of its own: written against the standard Flixel 2.55 (tools/flixel_src/README.md)
-        flixel = found[0].parent if found else ENG / "tools/flixel_src/2.55/org/flixel"
-    else:
-        flixel = ROOT / flixel
-    return src, flixel
+        # no library named: the framework sources inside the game are used, else the standard Flixel 2.55
+        # (tools/flixel_src/README.md). This old default knows Flixel; another framework sets "libraries".
+        libraries = [found[0].parent if found else ENG / "tools/flixel_src/2.55/org/flixel"]
+    return src, [ROOT / l for l in libraries]
+
+
+def layer_wrappers():
+    """the PortHooks_layer wrappers of port.json "layers" (tools/port_layers.py)"""
+    import port_layers
+    return port_layers.wrappers(TR / "game/gen", BUILD, CFG.get("layers") or [], fail)
 
 
 def package_base(folder):
     """as tools/as2c/as2c.py package_base: the folder the package names start from (org/flixel -> above org)"""
-    import re
-    for f in sorted(folder.glob("*.as")):
-        m = re.search(r"^\s*package\s+([\w.]+)", f.read_text(encoding="utf-8", errors="replace"), re.M)
-        if m:
-            base = folder
-            for _ in m.group(1).split("."):
-                base = base.parent
-            return base
-    return folder
+    sys.path.insert(0, str(ENG / "tools/as2c"))
+    from as2c import package_base as base
+    return base(folder)
 
 
 def swf_roots(src):
     """the classes the Flash compiler starts linking from: the [SWF] class and its [Frame] factoryClass"""
-    import re
     roots = []
     for f in sorted(src.rglob("*.as")):
         text = f.read_text(encoding="utf-8", errors="replace")
@@ -498,7 +536,6 @@ def swf_roots(src):
 
 def swf_document(src):
     """(document class, width, height, colour, frame rate) from [SWF(...)] and its [Frame(factoryClass)]"""
-    import re
     for f in sorted(src.rglob("*.as")):
         text = f.read_text(encoding="utf-8", errors="replace")
         m = re.search(r"\[SWF\s*\(([^)]*)\)\]", text)
@@ -519,6 +556,7 @@ TR_GAME_H = """/* written by tools/port.py: a game translated with its own Flixe
 #include "as3/as3rt.h"
 #include "flash/flash.h"
 #include "flash/text.h"
+#include "flash/stage3d.h"
 #include "flash/filters.h"
 #include "flash/sound_backend.h"
 #include "gen/gen.h"
@@ -544,6 +582,45 @@ bool PortHooks_layer(void *object, float *depth)
 	return true; /* (asked only when the game's port/ has its own: port_hooks.h) */
 }
 """
+
+
+def port_state_c(hooks):
+    """PortHooks_state's default (port_hooks.h): the game's current state object, from port.json
+    "hooks": {"state": {"class": "FlxG", "member": "state", "game": "_game"}}. The platform only asks;
+    the framework's names are the game's configuration, never the engine's."""
+    h = (hooks or {}).get("state")
+    if not h:
+        return """
+Any PortHooks_state(void)
+{
+	return ANY_NULL; /* no state configured (port.json "hooks") */
+}
+"""
+    klass, member, game = h["class"], h["member"], h.get("game")
+    decl = "\tstatic bool looked, hasState%s;\n" % (", hasGame" if game else "")
+    game_look = "\t\t\thasGame = dyn_has(any_class(stateClass), any_str(\"%s\"));\n" % game if game else ""
+    guard = """	if (hasGame && dyn_get(any_class(stateClass), "%s").tag != ANY_T_OBJ) {
+		return ANY_NULL; /* the framework has no state yet (a preloader) */
+	}
+""" % game if game else ""
+    return """
+Any PortHooks_state(void)
+{
+	static const As3Class *stateClass;
+%s	if (!looked) {
+		looked = true;
+		stateClass = as3_class_named("%s");
+		if (stateClass != NULL) {
+			hasState = dyn_has(any_class(stateClass), any_str("%s"));
+%s		}
+	}
+	if (!hasState) {
+		return ANY_NULL;
+	}
+%s	Any s = dyn_get(any_class(stateClass), "%s");
+	return s.tag == ANY_T_OBJ ? s : ANY_NULL;
+}
+""" % (decl, klass, member, game_look, guard, member)
 
 BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", "RIGHT", "SELECT", "START", "TOUCH"]
 
@@ -613,13 +690,17 @@ def screen_texts():
 
 def cmd_gen(_a):
     """translated mode: the game and its own Flixel -> generated/game/gen (as2c)"""
-    src, flixel = tr_sources()
+    src, libraries = tr_sources()
     gen = TR / "game/gen"
     gen.mkdir(parents=True, exist_ok=True)
     tmp = BUILD / "gen_new"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
-    cmd = [sys.executable, ENG / "tools/as2c/as2c.py", "--src", src, "--flixel", flixel, "--out", tmp, "--strict"]
+    cmd = [sys.executable, ENG / "tools/as2c/as2c.py", "--src", src, "--out", tmp, "--strict"]
+    for k, v in (CFG.get("config") or {}).items():  # CONFIG::name constants
+        cmd += ["--config", "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v)]
+    for library in libraries:
+        cmd += ["--library", library]
     if TCFG.get("skip"):
         cmd += ["--skip", *TCFG["skip"]]
     if TCFG.get("trace"):
@@ -648,7 +729,8 @@ def cmd_gen(_a):
     if (tmp / "PortHooks.c").exists():
         shutil.rmtree(tmp, ignore_errors=True)
         fail("the game has a class PortHooks: its C file would be the per-game hooks file (platform/flash/port_hooks.h)")
-    (tmp / "PortHooks.c").write_text(PORT_HOOKS_C, encoding="utf-8", newline="\n")
+    import port_hooks_gen
+    (tmp / "PortHooks.c").write_text(PORT_HOOKS_C + port_state_c(CFG.get("hooks")) + port_hooks_gen.extra(CFG.get("hooks")), encoding="utf-8", newline="\n")
     # only files whose text changed get a new time: the build compiles only those again
     new = {f.name for f in tmp.iterdir()}
     for f in gen.iterdir():
@@ -684,22 +766,123 @@ def own_asset(rel, f):
     return mine if mine.is_file() else f
 
 
+def swf_symbol_id(path, symbol):
+    """the character id the SWF's export table gives `symbol` (ExportAssets tag 56 or SymbolClass 76)"""
+    import zlib
+    data = path.read_bytes()
+    if data[:3] == b"CWS":
+        body = zlib.decompress(data[8:])
+    elif data[:3] == b"FWS":
+        body = data[8:]
+    else:
+        return None
+    nbits = body[0] >> 3
+    p = (5 + nbits * 4 + 7) // 8 + 4  # the rect, the frame rate, the frame count
+    while p + 2 <= len(body):
+        code = struct.unpack_from("<H", body, p)[0]
+        p += 2
+        tag, length = code >> 6, code & 63
+        if length == 63:
+            length = struct.unpack_from("<I", body, p)[0]
+            p += 4
+        payload = body[p:p + length]
+        p += length
+        if tag == 0:
+            break
+        if tag in (56, 76) and len(payload) >= 2:
+            count = struct.unpack_from("<H", payload, 0)[0]
+            q = 2
+            for _ in range(count):
+                if q + 2 > len(payload):
+                    break
+                ident = struct.unpack_from("<H", payload, q)[0]
+                q += 2
+                end = payload.find(b"\0", q)
+                if end < 0:
+                    break
+                name = payload[q:end].decode("utf-8", "replace")
+                q = end + 1
+                if name == symbol or name.rsplit(".", 1)[-1] == symbol:
+                    return ident
+    return None
+
+
+def ffdec_tool():
+    candidates = (os.environ.get("FFDEC"), shutil.which("ffdec-cli.cmd"), shutil.which("ffdec"),
+                  str(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/FFDec/bin/ffdec-cli.cmd"))
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return Path(candidate)
+    return None
+
+
+def extract_swf_symbol(swf, symbol, dst):
+    """[Embed(source="x.swf", symbol="Name")]: the symbol as the runtime's picture (.argb), drawn by our
+    own rasterizer (tools/swfdraw) first; FFDec only for what it cannot draw cleanly, until it proves itself"""
+    ident = swf_symbol_id(swf, symbol)
+    if ident is None:
+        fail("embedded SWF symbol %s of %s is not in the SWF's export table" % (symbol, swf))
+    why = "tools/swfdraw/draw.py is missing"
+    drawn = False
+    tool = ENG / "tools" / "swfdraw" / "draw.py"
+    if tool.is_file():
+        if dst.exists():
+            dst.unlink()
+        r = subprocess.run([sys.executable, str(tool), str(swf), "--id", str(ident), "--argb", str(dst)],
+                           capture_output=True, text=True, errors="replace")
+        drawn = r.returncode == 0 and dst.is_file()
+        lines = [l for l in ((r.stdout or "") + (r.stderr or "")).splitlines() if l.strip()]
+        why = lines[-1][:300] if lines else "no output"
+        if drawn and not (r.stderr or "").strip():  # no warning: the rasterizer drew everything
+            return
+    ffdec = ffdec_tool()
+    if ffdec is None:
+        if drawn:  # a partial drawing is better than none when FFDec is not there
+            print("  [warn] %s: drawn with warnings: %s" % (symbol, why))
+            return
+        fail("embedded SWF symbol %s of %s could not be drawn and FFDec is not installed: %s" % (symbol, swf, why))
+    print("  [warn] %s: %s; trying FFDec" % (symbol, why))
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        r = subprocess.run([str(ffdec), "-selectId", str(ident), "-export", "sprite", tmp, str(swf)],
+                           capture_output=True, text=True, errors="replace")
+        pngs = sorted(Path(tmp).rglob("*.png"))
+        if r.returncode != 0 or not pngs:
+            fail("embedded SWF symbol %s of %s could not be exported: %s" % (symbol, swf, ((r.stdout or "") + (r.stderr or ""))[-300:]))
+        convert_png(pngs[0], dst, rle=True, palette=True, deflate=True)
+
+
 def assets_translated():
     """translated mode: every picture, sound and data file under the sources and the Flixel folder,
     at its path relative to the sources (as [Embed(source=...)] names it); fonts (Flixel's nokiafc22 as
     "system" and every .ttf of the game) -> assets. A file in the game's port/assets/ takes the place
     of the source file at the same path (own_asset)"""
-    src, flixel = tr_sources()
+    src, libraries = tr_sources()
     mine = ROOT / "port" / "assets"
     unused = {p.relative_to(mine).as_posix() for p in mine.rglob("*") if p.is_file()} if mine.is_dir() else set()
     counts = {"images": 0, "sounds": 0, "text": 0}
     sound_jobs = []  # (source, romfs name): encoded together at the end, in parallel
     made = Sources(ROMFS / ".sources_manifest")
+    font_text = []  # the text the fonts must have glyphs for (font_codepoints)
     encoder = ENG / "tools/dspadpcm/dspenc.c"
     # a data file goes in when the game's code names it: next to the sources lie the authors' own working files too
     # (Anodyne: an 8.8 MB .aiff, .xcf, .zip, .bak)
     code = "\n".join(c.read_text(encoding="utf-8", errors="replace") for c in sorted((TR / "game/gen").glob("*.c")))
-    for root in (src, flixel):
+    # [Embed(source="x.swf", symbol="Name")]: the symbol is packed as a picture too, next to the raw
+    # SWF (the runtime's Embed thunk makes the Sprite from it: flash.c Flash_embed_object)
+    symbol_embeds = {}
+    for root in [src] + libraries:
+        for c in sorted(root.rglob("*.as")):
+            text = c.read_text(encoding="utf-8", errors="replace")
+            font_text.append(text)
+            for match in re.finditer(r"\[Embed\(([^)]*)\)\]", text):
+                args = match.group(1)
+                source = re.search(r'source\s*=\s*"([^"]+)"', args)
+                symbol = re.search(r'symbol\s*=\s*"([^"]+)"', args)
+                if source and symbol:
+                    base = c.relative_to(src).parent if src in c.parents else Path(".")
+                    symbol_embeds[(base / source.group(1)).as_posix()] = symbol.group(1)
+    for root in [src] + libraries:
         for f in sorted(root.rglob("*")):
             if not f.is_file() or f.suffix.lower() == ".as" or ".git" in f.parts:
                 continue
@@ -707,6 +890,10 @@ def assets_translated():
             unused.discard(rel.as_posix())
             f = own_asset(rel, f)
             suffix = f.suffix.lower()
+            if suffix == ".swf" and rel.as_posix() in symbol_embeds:
+                dst = ROMFS / (str(rel) + ".argb")
+                if made.stale(dst, f):
+                    extract_swf_symbol(f, symbol_embeds[rel.as_posix()], dst)
             if suffix in (".png", ".jpg", ".jpeg", ".gif"):
                 dst = ROMFS / (str(rel) + ".argb")
                 if made.stale(dst, f) or not is_current_argb(dst):
@@ -720,13 +907,14 @@ def assets_translated():
                 if made.stale(dst, f):
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(f, dst)
+                if suffix in (".xml", ".json", ".txt", ".csv", ".ini") and f.stat().st_size < 2_000_000:
+                    font_text.append(f.read_text(encoding="utf-8", errors="replace"))
                 counts["text"] += 1
     # files above the sources: as2c names them "_up/..." (one "_up" per ".."; emit.py embed_path). The
     # generated code lists every one it embeds.
-    import re as _re
     ups = set()
     for c in sorted((TR / "game" / "gen").glob("*.c")):
-        ups.update(_re.findall(r'"((?:_up/)+[^"]+)"', c.read_text(encoding="utf-8", errors="replace")))
+        ups.update(re.findall(r'"((?:_up/)+[^"]+)"', c.read_text(encoding="utf-8", errors="replace")))
     for name in sorted(ups):
         parts = name.split("/")
         k = 0
@@ -753,6 +941,8 @@ def assets_translated():
             if made.stale(dst, f):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, dst)
+            if suffix in (".xml", ".json", ".txt", ".csv", ".ini") and f.stat().st_size < 2_000_000:
+                font_text.append(f.read_text(encoding="utf-8", errors="replace"))
             counts["text"] += 1
     if unused:
         fail("port/assets/ has files that are not in the sources, so they replace nothing: %s" % ", ".join(sorted(unused)[:10]))
@@ -790,6 +980,11 @@ def assets_translated():
     ROMFS.mkdir(parents=True, exist_ok=True)
     sizes = sorted(set(DEFAULT_FONT_SIZES + list(CFG.get("font_sizes", []))))
     families = set()
+    # the code points the fonts must hold: the game's own text, not a fixed range (Flash3DS's whitelist)
+    if TEXTS.exists():
+        font_text.append(TEXTS.read_text(encoding="utf-8", errors="replace"))
+    font_chars = font_codepoints(font_text)
+    font_salt = ("font %d %s" % (FONT_VERSION, " ".join(map(str, font_chars)))).encode()
     # Flixel's font: the copy in tools/flixel_src
     for ttf in [ENG / "tools/flixel_src/2.55/org/flixel/data/nokiafc22.ttf"] + sorted(src.rglob("*.ttf")):
         stem = "system" if ttf.name == "nokiafc22.ttf" else ttf.stem
@@ -807,9 +1002,9 @@ def assets_translated():
         for name in names:
             families.add(name)
             for size in sizes:
-                if made.stale(ROMFS / "fonts" / f"{name}_{size}.font", ttf):
+                if made.stale(ROMFS / "fonts" / f"{name}_{size}.font", ttf, salt=font_salt):
                     try:
-                        convert_font(ttf, name, size, ROMFS / "fonts")
+                        convert_font(ttf, name, size, ROMFS / "fonts", font_chars)
                     except Exception as e:  # a font file PIL cannot read
                         print("  font %s: %s" % (ttf.name, e))
                         break
@@ -1162,7 +1357,7 @@ def cmd_check(a):
         from port_override import OverrideError, merge
         for plat in ("3ds", "pc"):
             try:
-                _m, report = merge(TR / "game/gen", ROOT / "port", plat)
+                _m, report = merge(TR / "game/gen", ROOT / "port", plat, engine_layers=layer_wrappers())
             except OverrideError as e:
                 fail("port/ overrides (%s):\n  %s" % (plat, str(e).replace("\n", "\n  ")))
             for line in report:
@@ -1200,7 +1395,6 @@ def scenario_check(a):
     """translated mode: each tests/scenarios/<name>.txt that has an approved native picture
     tests/golden/<name>_top.png runs to its `# freeze N` frame; the top picture must match the
     native port's (the same game drawn by the hand-checked port). Writes out/scenario_<name>_top.png."""
-    import re
     from PIL import Image, ImageChops
     sdir, gdir = ROOT / "tests/scenarios", ROOT / "tests/golden"
     if not sdir.is_dir() or not gdir.is_dir():
@@ -1513,6 +1707,22 @@ def cmd_override_accept(_a):
     print("%d override(s) accepted" % len(changed))
 
 
+def cmd_controls(a):
+    """the keys the game's ActionScript uses and the 3DS mapping they suggest (tools/controls_report.py)"""
+    from controls_report import analyze, apply_recommendation, summary
+    report = analyze(ROOT)
+    out = Path(a.out) if a.out else ROOT / "build" / "controls.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(summary(report))
+    print("report: %s" % out)
+    if a.apply:
+        changed = apply_recommendation(ROOT, report, dry_run=a.dry_run)
+        print("port.json %s" % ("would change" if a.dry_run and changed else "changed" if changed else "unchanged"))
+    else:
+        print("(nothing written to port.json: --apply does that)")
+
+
 def cmd_all(a):
     cmd_check(a)
     cmd_build(a)
@@ -1539,6 +1749,10 @@ def main():
         if name == "debug":
             p.add_argument("--opt", action="store_true",
                            help="optimize like the normal build (/O2, -O2): a bug that only the optimized code shows")
+    p = sub.add_parser("controls")
+    p.add_argument("--apply", action="store_true", help="write the suggested keys into port.json")
+    p.add_argument("--dry-run", action="store_true", help="with --apply: only show the change")
+    p.add_argument("--out", help="report file (default build/controls.json)")
     p = sub.add_parser("cia")
     p.add_argument("--cxi", action="store_true", help="only the program (.cxi), which Azahar starts without installing it")
     p = sub.add_parser("publish")
@@ -1569,7 +1783,8 @@ def main():
         fail("%s: only FlashPorter translates a game (https://github.com/flashporter/flashporter); here: build, cia, icon, deploy, host, run, verify" % a.cmd)
     {"gen": cmd_gen, "doctor": cmd_doctor, "assets": cmd_assets, "host": cmd_host, "run": cmd_run, "rules": cmd_rules, "check": cmd_check,
      "build": cmd_build, "cia": cmd_cia, "debug": cmd_debug, "deploy": cmd_deploy, "all": cmd_all, "azahar": cmd_azahar,
-     "icon": cmd_icon, "sync": cmd_sync, "publish": cmd_publish, "verify": cmd_verify, "override-accept": cmd_override_accept}[a.cmd](a)
+     "icon": cmd_icon, "sync": cmd_sync, "publish": cmd_publish, "verify": cmd_verify, "override-accept": cmd_override_accept,
+     "controls": cmd_controls}[a.cmd](a)
 
 
 if __name__ == "__main__":

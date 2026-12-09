@@ -1,0 +1,861 @@
+/* XML (E4X): the XML section that was in as3rt.c, its own file (2026-12-07) */
+#include "as3rt_internal.h"
+
+/* ---- XML ----------------------------------------------------------------------------------------------- */
+
+/* the children of an element without any (most of a map's are so): one list for all, never written (xml_push) */
+static As3List xmlNoChildren = {.klass = &As3List_class};
+
+As3Xml *xml_new(const char *name)
+{
+	As3Xml *x = as3_alloc(sizeof *x);
+	x->klass = &As3Xml_class;
+	x->name = name;
+	x->text = "";
+	x->childList = &xmlNoChildren;
+	return x;
+}
+
+static void xml_push(As3Xml *x, Any child)
+{
+	if (x->childList == &xmlNoChildren) {
+		As3List *own = List_new();
+		AS3_STORE_WB(As3List *, x->childList, own);
+	}
+	List_push(x->childList, child);
+}
+
+static const char *xml_unescape(const char *s, size_t n)
+{
+	if (memchr(s, '&', n) == NULL) {
+		return bytes_dup(s, n);
+	}
+	char *out = as3_alloc_atomic(n + 1), *q = out;
+	for (size_t i = 0; i < n; i++) {
+		if (s[i] == '&') {
+			static const struct { const char *ent; char ch; } ents[] = {{"&lt;", '<'}, {"&gt;", '>'}, {"&amp;", '&'}, {"&quot;", '"'}, {"&apos;", '\''}};
+			bool done = false;
+			for (unsigned k = 0; k < 5 && !done; k++) {
+				size_t len = strlen(ents[k].ent);
+				if (i + len <= n && strncmp(s + i, ents[k].ent, len) == 0) {
+					*q++ = ents[k].ch;
+					i += len - 1;
+					done = true;
+				}
+			}
+			if (done) {
+				continue;
+			}
+		}
+		*q++ = s[i];
+	}
+	*q = 0;
+	return out;
+}
+
+/* THE NAMES OF ONE TEXT: a map file has a few dozen element and attribute names, thousands of times each. One string
+   for each (a string never changes). On the stack while a text is read: the collector sees them there. */
+#define XML_NAMES 128
+typedef struct {
+	const char *names[XML_NAMES];
+} XmlNames;
+
+static const char *xml_name(XmlNames *t, const char *s, size_t n)
+{
+	uint32_t h = 2166136261u;
+	for (size_t i = 0; i < n; i++)
+		h = (h ^ (uint8_t)s[i]) * 16777619u;
+	const char **at = &t->names[(h ^ h >> 11) & (XML_NAMES - 1)];
+	if (*at == NULL || strncmp(*at, s, n) != 0 || (*at)[n] != 0) {
+		*at = bytes_dup(s, n);
+	}
+	return *at;
+}
+
+/* a value: a whole number 0..4095 as it is written ("17", not "007") is the shared string of that number, which also
+   gives the number back without being read (small_num_of) */
+static const char *xml_value(const char *s, size_t n)
+{
+	if (n > 0 && n <= 4 && (s[0] != '0' || n == 1)) {
+		int v = 0;
+		size_t i = 0;
+		while (i < n && s[i] >= '0' && s[i] <= '9')
+			v = v * 10 + (s[i++] - '0');
+		if (i == n && v < SMALL_NUMS) {
+			return small_num_str(v);
+		}
+	}
+	if (n == 0) {
+		return "";
+	}
+	return xml_unescape(s, n);
+}
+
+static void xml_skip_ws(const char **p)
+{
+	while (**p == ' ' || **p == '\t' || **p == '\n' || **p == '\r')
+		(*p)++;
+}
+
+As3Again *as3_again(void **cell)
+{
+	return cell != NULL ? AS3_WB(As3Again *, *cell) : NULL;
+}
+
+void **as3_again_hold(const char *text, uint32_t bytes, void *made)
+{
+	char *own = as3_alloc_atomic((size_t)bytes + 1);
+	memcpy(own, text, bytes);
+	own[bytes] = 0;
+	As3Again *a = as3_alloc(sizeof *a);
+	AS3_STORE_WB(const char *, a->text, own);
+	AS3_STORE_WB(void *, a->made, made);
+	void **cell = as3_gc_alloc(sizeof(void *), AS3_GC_WEAK);
+	*cell = a;
+	return cell;
+}
+
+void xml_add_attr(As3Xml *x, const char *name, const char *value)
+{
+	const char **names = as3_alloc((x->attrCount + 1) * sizeof *names);
+	const char **values = as3_alloc((x->attrCount + 1) * sizeof *values);
+	if (x->attrCount) {
+		memcpy(names, x->attrNames, x->attrCount * sizeof *names);
+		memcpy(values, x->attrValues, x->attrCount * sizeof *values);
+	}
+	names[x->attrCount] = AS3_WB(const char *, name); /* stored after another block was made: the barrier */
+	values[x->attrCount] = AS3_WB(const char *, value);
+	x->attrNames = names, x->attrValues = values;
+	x->attrCount++;
+}
+
+/* the first attributes of x: one block, the names and then the values (xml_add_attr makes two of it when one is added) */
+static void xml_attrs(As3Xml *x, const char *const *names, const char *const *values, uint32_t n)
+{
+	const char **t = as3_alloc(2 * n * sizeof *t);
+	for (uint32_t i = 0; i < n; i++) {
+		t[i] = AS3_WB(const char *, names[i]); /* made before this block: the barrier */
+		t[n + i] = AS3_WB(const char *, values[i]);
+	}
+	x->attrNames = t, x->attrValues = t + n;
+	x->attrCount = n;
+}
+
+#define XML_ATTRS 24 /* this many are read before their tables are made, once; the rest one by one */
+/* ADAPTATION: a depth limit. Flash parses a nesting as deep as memory allows; here the parser is
+   recursive and the 3DS stack is small, so a deeper document is cut (the first XML_MAX_DEPTH levels
+   stay, the rest is dropped as malformed input would be). AMF has its own limit (AMF_MAX_DEPTH). */
+#define XML_MAX_DEPTH 256
+
+static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
+{
+	/* the characters that end a name: one look each */
+	static const uint8_t ends[256] = {[0] = 3, [' '] = 3, ['\t'] = 1, ['\n'] = 1, ['\r'] = 1, ['>'] = 3, ['/'] = 3, ['='] = 2};
+	const char *p = *pp;
+	if (depth > XML_MAX_DEPTH) {
+		*pp = p + strlen(p); /* nothing deeper is read: the parent ends its element */
+		return NULL;
+	}
+	/* skip prolog, comments, doctype */
+	for (;;) {
+		xml_skip_ws(&p);
+		if (p[0] != '<' || (p[1] != '?' && p[1] != '!')) {
+			break;
+		}
+		if (p[1] == '?') {
+			const char *e = strstr(p, "?>");
+			p = e ? e + 2 : p + strlen(p);
+		} else if (strncmp(p, "<!--", 4) == 0) {
+			const char *e = strstr(p, "-->");
+			p = e ? e + 3 : p + strlen(p);
+		} else {
+			const char *e = strchr(p, '>');
+			p = e ? e + 1 : p + strlen(p);
+		}
+	}
+	if (*p != '<') {
+		*pp = p;
+		return NULL;
+	}
+	p++;
+	const char *n0 = p;
+	while ((ends[(uint8_t)*p] & 1) == 0)
+		p++;
+	As3Xml *x = xml_new(xml_name(known, n0, (size_t)(p - n0)));
+	const char *names[XML_ATTRS], *values[XML_ATTRS];
+	uint32_t attrs = 0;
+	for (;;) {
+		xml_skip_ws(&p);
+		if (*p == 0 || *p == '>' || *p == '/') {
+			break;
+		}
+		const char *a0 = p;
+		while ((ends[(uint8_t)*p] & 2) == 0)
+			p++;
+		const char *aname = xml_name(known, a0, (size_t)(p - a0));
+		xml_skip_ws(&p);
+		const char *value = "";
+		if (*p == '=') {
+			p++;
+			xml_skip_ws(&p);
+			char quote = *p;
+			if (quote == '"' || quote == '\'') {
+				const char *v0 = ++p;
+				while (*p && *p != quote)
+					p++;
+				value = xml_value(v0, (size_t)(p - v0));
+				if (*p) {
+					p++;
+				}
+			}
+		}
+		if (attrs < XML_ATTRS) {
+			names[attrs] = aname, values[attrs++] = value;
+			continue;
+		}
+		if (x->attrCount == 0) {
+			xml_attrs(x, names, values, attrs);
+		}
+		xml_add_attr(x, aname, value);
+	}
+	if (x->attrCount == 0 && attrs > 0) {
+		xml_attrs(x, names, values, attrs);
+	}
+	if (*p == '/') { /* <a ... /> */
+		p++;
+		if (*p == '>') {
+			p++;
+		}
+		*pp = p;
+		return x;
+	}
+	if (*p == '>') {
+		p++;
+	}
+	for (;;) {
+		const char *t0 = p;
+		xml_skip_ws(&p); /* the spaces between two elements are no text: not copied */
+		if (*p && *p != '<') {
+			const char *e = strchr(p, '<');
+			p = e ? e : p + strlen(p);
+			const char *t = xml_unescape(t0, (size_t)(p - t0));
+			if (x->text[0]) {
+				t = AS3_CAT(x->text, t);
+			}
+			AS3_STORE_WB(const char *, x->text, t);
+		}
+		if (*p == 0) {
+			break;
+		}
+		if (p[1] == '/') {
+			const char *e = strchr(p, '>');
+			p = e ? e + 1 : p + strlen(p);
+			break;
+		}
+		if (p[1] == '!' && strncmp(p, "<![CDATA[", 9) == 0) {
+			const char *e = strstr(p, "]]>");
+			size_t n = e ? (size_t)(e - p - 9) : strlen(p + 9);
+			x->text = AS3_CAT(x->text, bytes_dup(p + 9, (size_t)n));
+			p = e ? e + 3 : p + strlen(p);
+			continue;
+		}
+		/* a comment may be the last thing in its element, or have text after it. Skipped by xml_element, which wants an element
+		   next, the closing tag was read as one and the whole rest stood a level too deep (Level Up!: 4 of 39 scenes) */
+		bool comment = p[1] == '!' && strncmp(p, "<!--", 4) == 0;
+		if (comment || p[1] == '?') {
+			const char *e = strstr(p, comment ? "-->" : "?>");
+			p = e ? e + (comment ? 3 : 2) : p + strlen(p);
+			continue;
+		}
+		As3Xml *child = xml_element(&p, known, depth + 1);
+		if (child == NULL) {
+			break;
+		}
+		child->parentNode = x;
+		xml_push(x, any_obj(child));
+	}
+	*pp = p;
+	return x;
+}
+
+static As3Xml *xml_read(const char *text)
+{
+	const char *p = text;
+	XmlNames known = {{NULL}};
+	As3Xml *x = xml_element(&p, &known, 0);
+	return x ? x : xml_new("");
+}
+
+As3Xml *Xml_parse(const char *text)
+{
+	if (text == NULL) {
+		return xml_new("");
+	}
+	size_t n = strlen(text);
+	if (n < AS3_AGAIN_MIN || n > AS3_AGAIN_MAX) {
+		return xml_read(text);
+	}
+	/* as3rt.h: the same again. A text seen once is only its length and a few of its bytes */
+	static struct {
+		uint32_t bytes, some;
+		void **cell;
+	} seen[AS3_AGAIN];
+	static unsigned next;
+	uint32_t some = 2166136261u;
+	for (size_t i = 0; i < n; i += n / 256)
+		some = (some ^ (uint8_t)text[i]) * 16777619u;
+	unsigned k = 0;
+	while (k < AS3_AGAIN && (seen[k].bytes != n || seen[k].some != some))
+		k++;
+	if (k == AS3_AGAIN) {
+		k = next++ % AS3_AGAIN;
+		seen[k].bytes = (uint32_t)n, seen[k].some = some;
+		seen[k].cell = NULL;
+		return xml_read(text);
+	}
+	As3Again *a = as3_again(seen[k].cell);
+	if (a != NULL && memcmp(a->text, text, n) == 0) {
+		return Xml_copy(a->made);
+	}
+	As3Xml *x = xml_read(text);
+	seen[k].cell = as3_again_hold(text, (uint32_t)n, Xml_copy(x));
+	return x;
+}
+
+const char *Xml_attr(const As3Xml *x, const char *name)
+{
+	if (name == NULL) {
+		name = "null"; /* attribute(null): the attribute named "null", as String(null) (code scan KS-41) */
+	}
+	for (uint32_t i = 0; x != NULL && i < x->attrCount; i++)
+		if (x->attrNames[i][0] == name[0] && strcmp(x->attrNames[i], name) == 0) {
+			return x->attrValues[i];
+		}
+	return "";
+}
+
+const char *Xml_setAttr(As3Xml *x, const char *name, const char *value)
+{
+	if (x == NULL) {
+		return value;
+	}
+	if (value == NULL) {
+		value = "null";
+	}
+	if (name == NULL) {
+		name = "null";
+	}
+	for (uint32_t i = 0; i < x->attrCount; i++)
+		if (strcmp(x->attrNames[i], name) == 0) {
+			x->attrValues[i] = AS3_WB(const char *, value);
+			return value;
+		}
+	xml_add_attr(x, name, value);
+	return value;
+}
+
+As3List *Xml_children(const As3Xml *x)
+{
+	/* a copy: AS3 code appends to the node while it loops over its children */
+	return x ? List_slice(x->childList, 0, 0x7fffffff) : List_new();
+}
+
+As3List *Xml_elements(const As3Xml *x, const char *name)
+{
+	if (name == NULL || strcmp(name, "*") == 0) {
+		return Xml_children(x);
+	}
+	return Xml_child(x, name);
+}
+
+As3Xml *any_to_xml(Any v)
+{
+	if (v.tag == ANY_T_STR) {
+		return Xml_parse(v.u.s);
+	}
+	if (v.tag != ANY_T_OBJ || v.u.p == NULL) {
+		return NULL;
+	}
+	if (((const As3Object *)v.u.p)->klass == &As3Xml_class) {
+		return v.u.p;
+	}
+	if (as3_is_list_class(((const As3Object *)v.u.p)->klass)) { /* an XMLList of one element */
+		return Xml_first(v.u.p);
+	}
+	as3_warn("not XML where XML is wanted", any_className(v));
+	return NULL;
+}
+
+/* the children of x called name: how many (*n), and the one at index at (NULL: there is none) */
+static As3Xml *xml_find(const As3Xml *x, const char *name, uint32_t at, uint32_t *n)
+{
+	uint32_t count = x != NULL ? x->childList->length : 0, got = 0;
+	As3Xml *found = NULL;
+	if (name == NULL) { /* child(null): the name "null" */
+		name = "null";
+	}
+	if (name[0] == '*' && name[1] == 0) { /* xml.* and child("*"): every element */
+		*n = count;
+		return at < count ? LIST_AT(x->childList, at).u.p : NULL;
+	}
+	if (name[0] >= '0' && name[0] <= '9') { /* child(2): the third one (no element's name begins with a digit; E4X 13.4.4.6) */
+		char *end;
+		unsigned long k = strtoul(name, &end, 10);
+		*n = *end == 0 && k < count;
+		return *n != 0 && at == 0 ? LIST_AT(x->childList, k).u.p : NULL;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		As3Xml *c = LIST_AT(x->childList, i).u.p;
+		if (c->name == name || (c->name[0] == name[0] && strcmp(c->name, name) == 0)) {
+			if (got++ == at) {
+				found = c;
+			}
+		}
+	}
+	*n = got;
+	return found;
+}
+
+As3List *Xml_child(const As3Xml *x, const char *name)
+{
+	uint32_t n, put = 0;
+	As3Xml *one = xml_find(x, name, 0, &n);
+	if (n <= 1) {
+		return n == 0 ? List_new() : List_of(1, (Any[]){any_obj(one)});
+	}
+	As3List *out = list_new_with(n);
+	list_reserve_to(out, n, true);
+	const char *of = name != NULL ? name : "null";
+	bool all = of[0] == '*' && of[1] == 0;
+	for (uint32_t i = 0; put < n; i++) {
+		As3Xml *c = LIST_AT(x->childList, i).u.p;
+		if (all || c->name == of || (c->name[0] == of[0] && strcmp(c->name, of) == 0)) {
+			LIST_PUT(out, put, any_obj(c));
+			put++;
+		}
+	}
+	out->length = n;
+	return out;
+}
+
+int32_t Xml_childCount(const As3Xml *x, const char *name)
+{
+	uint32_t n;
+	xml_find(x, name, 0, &n);
+	return (int32_t)n;
+}
+
+As3Xml *Xml_childAt(const As3Xml *x, const char *name, int32_t i)
+{
+	uint32_t n;
+	return i < 0 ? NULL : xml_find(x, name, (uint32_t)i, &n);
+}
+
+static void xml_descend(const As3Xml *x, const char *name, As3List *out)
+{
+	for (uint32_t i = 0; x != NULL && i < x->childList->length; i++) {
+		As3Xml *c = LIST_AT(x->childList, i).u.p;
+		if (strcmp(c->name, name) == 0 || strcmp(name, "*") == 0) {
+			List_push(out, any_obj(c));
+		}
+		xml_descend(c, name, out);
+	}
+}
+
+As3List *Xml_descendants(const As3Xml *x, const char *name)
+{
+	As3List *out = List_new();
+	xml_descend(x, name, out);
+	return out;
+}
+
+As3List *Xml_attributes(const As3Xml *x)
+{
+	As3List *out = List_new();
+	for (uint32_t i = 0; x != NULL && i < x->attrCount; i++) {
+		/* XML nodes: Level Up! takes them with for each (var a:XML ...), and a string was parsed as markup then: "" (T_XmlIndex) */
+		As3Xml *a = xml_new(x->attrNames[i]);
+		a->text = x->attrValues[i];
+		a->attribute = true;
+		List_push(out, any_obj(a));
+	}
+	return out;
+}
+
+As3List *Xml_text(const As3Xml *x)
+{
+	As3List *out = List_new();
+	if (x != NULL && x->text[0]) {
+		List_push(out, any_str(x->text));
+	}
+	return out;
+}
+
+As3Xml *Xml_first(const As3List *list)
+{
+	if (list == NULL || list->length == 0 || LIST_AT(list, 0).tag != ANY_T_OBJ) {
+		return NULL;
+	}
+	return LIST_AT(list, 0).u.p;
+}
+
+/* E4X ToString of a value that becomes text: null is "null" (never a NULL text, which the writer read) */
+static const char *xml_value_text(Any v)
+{
+	const char *t = v.tag == ANY_T_NULL ? "null" : any_to_str(v);
+	return t ? t : "";
+}
+
+Any Xml_setChild(As3Xml *x, const char *name, Any value)
+{
+	if (x == NULL || name == NULL) {
+		return value;
+	}
+	if (name[0] == '@') {
+		Xml_setAttr(x, name + 1, any_to_str(value));
+		return value;
+	}
+	bool isXml = is_xml(value);
+	/* an XMLList puts its elements there; any other value (an Array [1, 2], a number, null) is
+	   converted to a String: <b>1,2</b>, <c>null</c>. An Array's items were taken for XML nodes
+	   (audit AUD-002, AUD-036, T_AuditXml) */
+	bool isList = value.tag == ANY_T_OBJ && value.u.p != NULL && as3_is_list_class(((As3Object *)value.u.p)->klass);
+	for (uint32_t i = 0; isList && i < ((const As3List *)value.u.p)->length; i++)
+		isList = is_xml(LIST_AT((const As3List *)value.u.p, i));
+	/* the first child of that name keeps its place; the others go */
+	int32_t at = -1;
+	As3List *kept = List_new();
+	for (uint32_t i = 0; i < x->childList->length; i++) {
+		As3Xml *c = LIST_AT(x->childList, i).u.p;
+		if (strcmp(c->name, name) == 0) {
+			if (at < 0) {
+				at = (int32_t)kept->length;
+			}
+			continue;
+		}
+		List_push(kept, LIST_AT(x->childList, i));
+	}
+	As3List *put = List_new();
+	if (isXml) {
+		List_push(put, value);
+	} else if (isList) {
+		const As3List *l = value.u.p;
+		for (uint32_t i = 0; i < l->length; i++)
+			List_push(put, LIST_AT(l, i));
+	} else { /* text: an element of that name holding it */
+		As3Xml *e = xml_new(name);
+		e->text = xml_value_text(value);
+		List_push(put, any_obj(e));
+	}
+	if (at < 0) {
+		at = (int32_t)kept->length;
+	}
+	As3List *out = List_new();
+	for (uint32_t i = 0; i < kept->length; i++) {
+		if ((int32_t)i == at) {
+			for (uint32_t j = 0; j < put->length; j++)
+				List_push(out, LIST_AT(put, j));
+		}
+		List_push(out, LIST_AT(kept, i));
+	}
+	if (at == (int32_t)kept->length) {
+		for (uint32_t j = 0; j < put->length; j++)
+			List_push(out, LIST_AT(put, j));
+	}
+	for (uint32_t j = 0; j < out->length; j++)
+		((As3Xml *)LIST_AT(out, j).u.p)->parentNode = AS3_WB(As3Xml *, x);
+	x->childList = out;
+	return value;
+}
+
+As3Xml *Xml_appendChild(As3Xml *x, Any child)
+{
+	if (x == NULL) {
+		return x;
+	}
+	if (child.tag == ANY_T_OBJ && ((As3Object *)child.u.p)->klass == &As3Xml_class) {
+		As3Xml *c = child.u.p;
+		c->parentNode = AS3_WB(As3Xml *, x);
+		xml_push(x, child);
+	} else if (child.tag == ANY_T_OBJ && as3_is_list_class(((As3Object *)child.u.p)->klass)) {
+		const As3List *l = child.u.p;
+		for (uint32_t i = 0; i < l->length; i++)
+			Xml_appendChild(x, LIST_AT(l, i));
+	} else if (child.tag != ANY_T_UNDEF) { /* a String, number, Boolean or null: a text node (T_AuditXml) */
+		x->text = AS3_CAT(x->text, xml_value_text(child));
+	}
+	return x;
+}
+
+/* new XML(v): an XML is copied, an XMLList of one item gives a copy of that item, anything else is
+   read as text. as2c made it Xml_parse(String(v)): String() of an element without children is its text
+   (""), so Snailiad's `new XML(<vars/>)` became an element without a name; the save data's <vars> was
+   never found again, the snail came back at (0, 0) after dying, died, came back... (2026-11-23,
+   T_XmlNew) */
+As3Xml *Xml_new(Any v)
+{
+	if (v.tag == ANY_T_OBJ && v.u.p != NULL) {
+		const As3Class *k = ((As3Object *)v.u.p)->klass;
+		if (k == &As3Xml_class) {
+			return Xml_copy(v.u.p);
+		}
+		if (as3_is_list_class(k)) {
+			const As3List *l = v.u.p;
+			if (l->length == 1 && LIST_AT(l, 0).tag == ANY_T_OBJ && LIST_AT(l, 0).u.p != NULL &&
+				((As3Object *)LIST_AT(l, 0).u.p)->klass == &As3Xml_class) {
+				return Xml_copy(LIST_AT(l, 0).u.p);
+			}
+		}
+	}
+	if (v.tag == ANY_T_UNDEF || v.tag == ANY_T_NULL) {
+		return Xml_parse("");
+	}
+	return Xml_parse(any_to_str(v));
+}
+
+As3Xml *Xml_copy(const As3Xml *x)
+{
+	if (x == NULL) {
+		return NULL;
+	}
+	As3Xml *c = xml_new(x->name);
+	c->text = x->text;
+	if (x->attrCount > 0) {
+		xml_attrs(c, x->attrNames, x->attrValues, x->attrCount);
+	}
+	for (uint32_t i = 0; i < x->childList->length; i++) {
+		As3Xml *k = Xml_copy(LIST_AT(x->childList, i).u.p);
+		k->parentNode = c;
+		xml_push(c, any_obj(k));
+	}
+	return c;
+}
+
+int32_t Xml_length(const As3Xml *x)
+{
+	return x ? 1 : 0;
+}
+
+int32_t Xml_childIndex(const As3Xml *x)
+{
+	if (x == NULL || x->parentNode == NULL) {
+		return -1;
+	}
+	return List_indexOf(x->parentNode->childList, any_obj(x));
+}
+
+bool Xml_hasOwnProperty(const As3Xml *x, const char *name)
+{
+	if (x == NULL || name == NULL) {
+		return false;
+	}
+	if (name[0] == '@') {
+		for (uint32_t i = 0; i < x->attrCount; i++)
+			if (strcmp(x->attrNames[i], name + 1) == 0) {
+				return true;
+			}
+		return false;
+	}
+	return Xml_child(x, name)->length > 0;
+}
+
+static void xml_escape_into(StrBuf *out, const char *s, bool attr)
+{
+	const char *run = s;
+	for (const char *p = s;; p++) {
+		const char *rep = *p == '<' ? "&lt;" : *p == '>' ? "&gt;" : *p == '&' ? "&amp;" : (*p == '"' && attr) ? "&quot;" : NULL;
+		if (rep != NULL || *p == 0) {
+			sb_addn(out, run, (size_t)(p - run));
+			if (rep != NULL) {
+				sb_add(out, rep);
+			}
+			run = p + 1;
+		}
+		if (*p == 0) {
+			break;
+		}
+	}
+}
+
+static const char *xml_escape(const char *s, bool attr)
+{
+	StrBuf out = {0};
+	xml_escape_into(&out, s, attr);
+	return sb_done(&out);
+}
+
+static void xml_write(StrBuf *s, const As3Xml *x, int depth)
+{
+	char indent[64];
+	int n = depth * 2 < 62 ? depth * 2 : 62;
+	memset(indent, ' ', (size_t)n);
+	indent[n] = 0;
+	sb_add(s, indent);
+	sb_add(s, "<");
+	sb_add(s, x->name);
+	for (uint32_t i = 0; i < x->attrCount; i++) {
+		const char *name = x->attrNames[i], *value = x->attrValues[i];
+		size_t n = strlen(name), v = strcspn(value, "<>&\"");
+		char piece[96];
+		if (value[v] == 0 && n + v + 4 <= sizeof piece && (unsigned char)name[0] < 0x80 && (unsigned char)value[0] < 0x80) {
+			/* most of them: one piece instead of six */
+			piece[0] = ' ';
+			memcpy(piece + 1, name, n);
+			piece[n + 1] = '=', piece[n + 2] = '"';
+			memcpy(piece + n + 3, value, v);
+			piece[n + 3 + v] = '"';
+			sb_addn(s, piece, n + v + 4);
+			continue;
+		}
+		sb_add(s, " ");
+		sb_add(s, name);
+		sb_add(s, "=\"");
+		xml_escape_into(s, value, true);
+		sb_add(s, "\"");
+	}
+	if (x->childList->length == 0 && x->text[0] == 0) {
+		sb_add(s, "/>");
+		return;
+	}
+	sb_add(s, ">");
+	xml_escape_into(s, x->text, false);
+	for (uint32_t i = 0; i < x->childList->length; i++) {
+		sb_add(s, "\n");
+		xml_write(s, LIST_AT(x->childList, i).u.p, depth + 1);
+	}
+	if (x->childList->length) {
+		sb_add(s, "\n");
+		sb_add(s, indent);
+	}
+	sb_add(s, "</");
+	sb_add(s, x->name);
+	sb_add(s, ">");
+}
+
+static const char *xml_string(const As3Xml *x, int depth)
+{
+	if (x->attribute) {
+		return x->text;
+	}
+	StrBuf s = {0};
+	xml_write(&s, x, depth);
+	return sb_done(&s);
+}
+
+const char *Xml_toXMLString(const As3Xml *x)
+{
+	return x ? xml_string(x, 0) : "";
+}
+
+const char *Xml_value(Any v, bool attr)
+{
+	if (!attr && v.tag == ANY_T_OBJ && v.u.p != NULL) {
+		const As3Class *k = ((const As3Object *)v.u.p)->klass;
+		if (k == &As3Xml_class) { /* an element: put in as markup */
+			return Xml_toXMLString(v.u.p);
+		}
+		if (as3_is_list_class(k)) { /* an XMLList: each of its elements */
+			const As3List *l = v.u.p;
+			StrBuf out = {0};
+			for (uint32_t i = 0; i < l->length; i++) {
+				Any e = LIST_AT(l, i);
+				if (e.tag == ANY_T_OBJ && e.u.p != NULL && ((const As3Object *)e.u.p)->klass == &As3Xml_class) {
+					xml_write(&out, e.u.p, 0);
+				} else {
+					sb_add(&out, xml_escape(xml_value_text(e), false));
+				}
+			}
+			return sb_done(&out);
+		}
+	}
+	const char *s = any_to_str(v);
+	if (s == NULL) {
+		s = v.tag == ANY_T_UNDEF ? "undefined" : "null";
+	}
+	s = xml_escape(s, attr);
+	return attr ? AS3_CAT("\"", s, "\"") : s;
+}
+
+static const As3Xml *xml_item(const As3List *l, uint32_t i)
+{
+	Any v = LIST_AT(l, i);
+	return v.tag == ANY_T_OBJ && ((As3Object *)v.u.p)->klass == &As3Xml_class ? v.u.p : NULL;
+}
+
+const char *XmlList_toXMLString(const As3List *l)
+{
+	StrBuf out = {0};
+	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
+		const As3Xml *x = xml_item(l, i);
+		if (x != NULL) {
+			if (i != 0) {
+				sb_add(&out, "\n");
+			}
+			xml_write(&out, x, 0);
+		} else if (LIST_AT(l, i).tag == ANY_T_STR) { /* a text node (Xml_text) */
+			if (i != 0) {
+				sb_add(&out, "\n");
+			}
+			xml_escape_into(&out, LIST_AT(l, i).u.s, false);
+		}
+	}
+	return sb_done(&out);
+}
+
+const char *XmlList_toString(const As3List *l)
+{
+	if (l != NULL && l->length == 1 && LIST_AT(l, 0).tag == ANY_T_STR) {
+		return LIST_AT(l, 0).u.s; /* x.text() as a String was "" (2026-12-03, T_ArrayEqNum) */
+	}
+	if (l != NULL && l->length == 1 && xml_item(l, 0) != NULL) {
+		return Xml_toString(xml_item(l, 0));
+	}
+	return XmlList_toXMLString(l);
+}
+
+const char *XmlList_attribute(const As3List *l, const char *name)
+{
+	StrBuf out = {0};
+	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
+		const As3Xml *x = xml_item(l, i);
+		if (x != NULL) {
+			sb_add(&out, Xml_attr(x, name));
+		}
+	}
+	return sb_done(&out);
+}
+
+As3List *XmlList_children(const As3List *l)
+{
+	As3List *out = List_new();
+	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
+		const As3Xml *x = xml_item(l, i);
+		As3List *c = x != NULL ? Xml_children(x) : NULL;
+		for (uint32_t j = 0; c != NULL && j < c->length; j++)
+			List_push(out, LIST_AT(c, j));
+	}
+	return out;
+}
+
+As3List *XmlList_child(const As3List *l, const char *name)
+{
+	As3List *out = List_new();
+	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
+		const As3Xml *x = xml_item(l, i);
+		As3List *c = x != NULL ? Xml_child(x, name) : NULL;
+		for (uint32_t j = 0; c != NULL && j < c->length; j++)
+			List_push(out, LIST_AT(c, j));
+	}
+	return out;
+}
+
+const char *Xml_toString(const As3Xml *x)
+{
+	if (x == NULL) {
+		return "";
+	}
+	if (x->childList->length == 0) {
+		return x->text; /* simple content: the text */
+	}
+	return xml_string(x, 0);
+}

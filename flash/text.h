@@ -45,6 +45,7 @@ NativeTextLineMetrics NativeTextField_getLineMetrics(NativeTextField *t, uint32_
    tools/as2c/lib_native/flash/text/TextRender.as): the font's numbers and the drawing of one line.
    font: the TextFormat font name ("system" or null: Flixel's nokiafc22), size in pixels. */
 int32_t TextRender_advance(const char *font, int32_t size, int32_t code);
+int32_t TextRender_advanceText(const char *font, int32_t size, const char *text); /* the width of a UTF-8 text */
 int32_t TextRender_ascent(const char *font, int32_t size);
 int32_t TextRender_descent(const char *font, int32_t size);
 int32_t TextRender_lineHeight(const char *font, int32_t size);

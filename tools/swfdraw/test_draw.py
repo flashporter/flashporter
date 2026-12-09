@@ -1,0 +1,1008 @@
+"""The tests of tools/swfdraw: shapes, matrices, sprites, depth order, masks
+of malformed tags, curves, and the output formats.
+
+    python tools/swfdraw/test_draw.py
+
+Fixtures are built in memory: a small tag writer (bits, RECT, MATRIX, CXFORM)
+and the SWF around it, then read by movie.read_movie through a temporary file.
+"""
+import os
+import struct
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import draw  # noqa: E402
+import movie  # noqa: E402
+import output  # noqa: E402
+import shape  # noqa: E402
+
+try:  # the optional decoder of movie.py
+    from PIL import Image
+    HAVE_PIL = True
+except ImportError:
+    HAVE_PIL = False
+
+
+# --- a fixture writer ----------------------------------------------------------
+
+class Bits:
+    def __init__(self):
+        self.out = []
+        self.acc = 0
+        self.n = 0
+
+    def write(self, v, n):
+        for i in range(n - 1, -1, -1):
+            self.acc = (self.acc << 1) | ((v >> i) & 1)
+            self.n += 1
+            if self.n == 8:
+                self.out.append(self.acc)
+                self.acc = 0
+                self.n = 0
+
+    def signed(self, v, n):
+        self.write(v & ((1 << n) - 1), n)
+
+    def align(self):
+        while self.n:
+            self.write(0, 1)
+
+    def bytes(self):
+        self.align()
+        return bytes(self.out)
+
+
+def rect(xmin, xmax, ymin, ymax):
+    vals = [xmin, xmax, ymin, ymax]
+    n = max([abs(v).bit_length() + 1 for v in vals] + [1])
+    b = Bits()
+    b.write(n, 5)
+    for v in vals:
+        b.signed(v, n)
+    return b.bytes()
+
+
+def matrix(a=1.0, b=0.0, c=0.0, d=1.0, tx=0, ty=0):
+    m = Bits()
+    sx, sy = int(round(a * 65536)), int(round(d * 65536))
+    if sx != 65536 or sy != 65536:
+        m.write(1, 1)
+        n = max(1, max(abs(sx), abs(sy)).bit_length() + 1)
+        m.write(n, 5)
+        m.signed(sx, n)
+        m.signed(sy, n)
+    else:
+        m.write(0, 1)
+    rb, rc = int(round(b * 65536)), int(round(c * 65536))
+    if rb or rc:
+        m.write(1, 1)
+        n = max(1, max(abs(rb), abs(rc)).bit_length() + 1)
+        m.write(n, 5)
+        m.signed(rb, n)
+        m.signed(rc, n)
+    else:
+        m.write(0, 1)
+    n = max(1, max(abs(tx), abs(ty)).bit_length() + 1)
+    m.write(n, 5)
+    m.signed(tx, n)
+    m.signed(ty, n)
+    return m.bytes()
+
+
+def cxform(mult=(256, 256, 256, 256), add=(0, 0, 0, 0)):
+    b = Bits()
+    has_mult = any(v != 256 for v in mult)
+    has_add = any(v != 0 for v in add)
+    b.write(1 if has_add else 0, 1)
+    b.write(1 if has_mult else 0, 1)
+    n = max([abs(v).bit_length() + 1 for v in list(mult) + list(add)] + [1])
+    b.write(n, 4)
+    if has_mult:
+        for v in mult:
+            b.write(v, n)
+    if has_add:
+        for v in add:
+            b.signed(v, n)
+    return b.bytes()
+
+
+def tag(code, body):
+    if len(body) < 63:
+        return struct.pack("<H", (code << 6) | len(body)) + body
+    return struct.pack("<HI", (code << 6) | 63, len(body)) + body
+
+
+def swf(tags, width=11000, height=8000):
+    body = rect(0, width, 0, height) + struct.pack("<HH", 12 * 256, 1)
+    body += b"".join(tags) + struct.pack("<H", 0)
+    return b"FWS" + bytes([10]) + struct.pack("<I", len(body) + 8) + body
+
+
+def _rect_edges(b, box):
+    x0, y0, x1, y1 = box
+    for p, q in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        n = max(0, max(abs(dx), abs(dy)).bit_length() - 1)
+        b.write(1, 1)  # an edge
+        b.write(1, 1)  # straight
+        b.write(n, 4)
+        if dx and dy:
+            b.write(1, 1)
+            b.signed(dx, n + 2)
+            b.signed(dy, n + 2)
+        elif dx:
+            b.write(0, 1)
+            b.write(0, 1)
+            b.signed(dx, n + 2)
+        else:
+            b.write(0, 1)
+            b.write(1, 1)
+            b.signed(dy, n + 2)
+
+
+def shape_tag(code, sid, box, color=(255, 0, 0, 255), bounds=None, line=None):
+    """A shape of one rectangle contour: fill style 1, or a line style 1 of
+    (width, color) when line is given."""
+    rgba = code not in (2, 22)
+    x0, y0, x1, y1 = box
+    bounds = bounds or (min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1))
+    out = struct.pack("<H", sid) + rect(*bounds)
+    fills = [] if line else [bytes([0x00]) + (bytes(color) if rgba else bytes(color[:3]))]
+    out += bytes([len(fills)]) + b"".join(fills)
+    lines = [struct.pack("<H", line[0]) + (bytes(line[1]) if rgba else bytes(line[1][:3]))] if line else []
+    out += bytes([len(lines)]) + b"".join(lines)
+    b = Bits()
+    b.write(1 if fills else 0, 4)  # NumFillBits
+    b.write(1 if lines else 0, 4)  # NumLineBits
+    b.write(0, 1)  # a style change
+    b.write(0x01 | (0x04 if fills else 0x08), 5)  # moveTo + fill1 / line
+    b.write(16, 5)
+    b.signed(x0, 16)
+    b.signed(y0, 16)
+    if fills:
+        b.write(1, 1)
+    if lines:
+        b.write(1, 1)
+    _rect_edges(b, box)
+    b.write(0, 1)  # EndShapeRecord
+    b.write(0, 5)
+    return tag(code, out + b.bytes())
+
+
+def two_box_shape(sid, box1, box2, color=(255, 0, 0, 255)):
+    """One fill style 1 over two square contours: for the winding rule."""
+    out = struct.pack("<H", sid) + rect(0, 3000, 0, 3000)
+    out += bytes([1, 0x00]) + bytes(color)
+    out += bytes([0])
+    b = Bits()
+    b.write(1, 4)
+    b.write(0, 4)
+    for box in (box1, box2):
+        b.write(0, 1)
+        b.write(0x01 | 0x04, 5)
+        b.write(16, 5)
+        b.signed(box[0], 16)
+        b.signed(box[1], 16)
+        b.write(1, 1)
+        _rect_edges(b, box)
+    b.write(0, 1)
+    b.write(0, 5)
+    return tag(32, out + b.bytes())
+
+
+def le16(b, v):
+    """A UI16 of the bit stream: low byte first (SWF's little-endian)."""
+    b.write(v & 255, 8)
+    b.write((v >> 8) & 255, 8)
+
+
+def painted_shape(sid, box, fill, line=None):
+    """A Shape3 whose fill style 1 and shape records are written into ONE bit
+    stream (as SWF packs them: a gradient's 4-bit stop count is not realigned):
+    fill(b) writes the fill style, line(b) the line style."""
+    x0, y0, x1, y1 = box
+    b = Bits()
+    le16(b, sid)
+    for byte in rect(min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)):
+        b.write(byte, 8)
+    b.write(1, 8)  # one fill style
+    fill(b)
+    b.write(1 if line else 0, 8)
+    if line:
+        line(b)
+    b.write(1, 4)  # NumFillBits
+    b.write(1 if line else 0, 4)  # NumLineBits
+    b.write(0, 1)
+    b.write(0x01 | 0x04 | (0x08 if line else 0), 5)
+    b.write(16, 5)
+    b.signed(x0, 16)
+    b.signed(y0, 16)
+    b.write(1, 1)
+    if line:
+        b.write(1, 1)
+    _rect_edges(b, box)
+    b.write(0, 1)
+    b.write(0, 5)
+    return tag(32, b.bytes())
+
+
+def solid_fill(color):
+    def write(b):
+        b.write(0x00, 8)
+        for v in color:
+            b.write(v, 8)
+    return write
+
+
+def linear_fill(stops, matrix_bytes):
+    def write(b):
+        b.write(0x10, 8)
+        for byte in matrix_bytes:
+            b.write(byte, 8)
+        b.write(len(stops), 8)  # UB[2] spread, UB[2] interpolation, UB[4] NumGradients
+        for ratio, r, g, bl, a in stops:
+            b.write(ratio, 8)
+            for v in (r, g, bl, a):
+                b.write(v, 8)
+    return write
+
+
+def newstyles_shape(sid, box1, box2, shift=(500, 500)):
+    """A Shape3 with two style sets: the second (StateNewStyles) starts at an
+    odd bit position, so its arrays must be read from the next byte boundary."""
+    b = Bits()
+    le16(b, sid)
+    for byte in rect(0, 2500, 0, 2500):
+        b.write(byte, 8)
+    b.write(1, 8)  # one fill: red
+    b.write(0x00, 8)
+    for v in (255, 0, 0, 255):
+        b.write(v, 8)
+    b.write(0, 8)  # no lines
+    b.write(1, 4)
+    b.write(0, 4)
+    # a move + fill1 record, then the first contour
+    b.write(0, 1)
+    b.write(0x01 | 0x04, 5)
+    b.write(1, 5)  # moveBits
+    b.signed(0, 1)
+    b.signed(0, 1)
+    b.write(1, 1)  # fill1 = 1
+    _rect_edges(b, box1)
+    # move + fill0 + fill1 + newStyles: 15 bits, so the arrays start mid-byte
+    b.write(0, 1)
+    b.write(0x01 | 0x02 | 0x04 | 0x10, 5)
+    b.write(12, 5)  # moveBits
+    b.signed(shift[0], 12)
+    b.signed(shift[1], 12)
+    b.write(0, 1)  # fill0 = 0
+    b.write(0, 1)  # fill1 = 0
+    b.align()      # the arrays are written from the next byte boundary
+    b.write(1, 8)  # one fill: blue
+    b.write(0x00, 8)
+    for v in (0, 0, 255, 255):
+        b.write(v, 8)
+    b.write(0, 8)  # no lines
+    b.write(1, 4)
+    b.write(0, 4)
+    b.write(0, 1)
+    b.write(0x04, 5)  # fill1 = 1 (of the new set); no move: the pen stays at shift
+    b.write(1, 1)
+    _rect_edges(b, box2)
+    b.write(0, 1)
+    b.write(0, 5)
+    return tag(32, b.bytes())
+
+
+def moved_shape(sid):
+    """Two squares: the second MoveTo is stored (0,0) - absolute in Flash, a
+    delta from the pen (back at 500,500) per the spec's wording."""
+    b = Bits()
+    le16(b, sid)
+    for byte in rect(0, 2000, 0, 2000):
+        b.write(byte, 8)
+    b.write(1, 8)
+    b.write(0x00, 8)
+    for v in (255, 0, 0, 255):
+        b.write(v, 8)
+    b.write(0, 8)
+    b.write(1, 4)
+    b.write(0, 4)
+    b.write(0, 1)
+    b.write(0x05, 5)
+    b.write(10, 5)
+    b.signed(500, 10)
+    b.signed(500, 10)
+    b.write(1, 1)  # fill1 = 1
+    _rect_edges(b, (500, 500, 1500, 1500))
+    # the pen is back at (500,500); this move is (0,0)
+    b.write(0, 1)
+    b.write(0x01, 5)
+    b.write(10, 5)
+    b.signed(0, 10)
+    b.signed(0, 10)
+    _rect_edges(b, (0, 0, 400, 400))  # fill1 is still 1
+    b.write(0, 1)
+    b.write(0, 5)
+    return tag(32, b.bytes())
+
+
+def bitmap_fill(bid, matrix_bytes):
+    def write(b):
+        b.write(0x20, 8)  # repeating smoothed bitmap
+        le16(b, bid)
+        for byte in matrix_bytes:
+            b.write(byte, 8)
+    return write
+
+
+def lossless2(sid, w, h, pixels):
+    """DefineBitsLossless2, format 5 (32-bit): pixels are (r, g, b, a), stored ARGB."""
+    raw = b"".join(bytes([a, r, g, b]) for r, g, b, a in pixels)
+    return tag(36, struct.pack("<HBHH", sid, 5, w, h) + zlib.compress(raw))
+
+
+def shape4(sid, box, color=(255, 0, 0, 255)):
+    """DefineShape4: bounds, edge bounds, the flags byte, a solid fill and a
+    LINESTYLE2 line (0 width: only its record is read)."""
+    x0, y0, x1, y1 = box
+    rb = rect(min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1))
+    b = Bits()
+    le16(b, sid)
+    for byte in rb:
+        b.write(byte, 8)
+    for byte in rb:  # edge bounds
+        b.write(byte, 8)
+    b.write(0x04, 8)  # UsesFillWindingRule
+    b.write(1, 8)
+    b.write(0x00, 8)
+    for v in color:
+        b.write(v, 8)
+    b.write(1, 8)  # one line style
+    le16(b, 0)  # width
+    le16(b, 0x1000)  # LINESTYLE2 flags: join round, no fill
+    for v in color:
+        b.write(v, 8)
+    b.write(1, 4)
+    b.write(1, 4)
+    b.write(0, 1)
+    b.write(0x05, 5)
+    b.write(16, 5)
+    b.signed(x0, 16)
+    b.signed(y0, 16)
+    b.write(1, 1)
+    _rect_edges(b, box)
+    b.write(0, 1)
+    b.write(0, 5)
+    return tag(83, b.bytes())
+
+
+def place2(char, depth, m=None, cx=None, move=False, clip=None):
+    f = (0x01 if move else 0) | (0x02 if char is not None else 0) | (0x04 if m is not None else 0)
+    f |= 0x08 if cx is not None else 0
+    f |= 0x40 if clip is not None else 0
+    body = struct.pack("<BH", f, depth)
+    if char is not None:
+        body += struct.pack("<H", char)
+    if m is not None:
+        body += m
+    if cx is not None:
+        body += cx
+    if clip is not None:
+        body += struct.pack("<H", clip)
+    return tag(26, body)
+
+
+def place3(char, depth, m=None):
+    f = 0x0002 | (0x0004 if m is not None else 0)
+    body = struct.pack("<HH", f, depth)
+    if char is not None:
+        body += struct.pack("<H", char)
+    if m is not None:
+        body += m
+    return tag(70, body)
+
+
+def sprite(sid, inner, frames=1):
+    return tag(39, struct.pack("<HH", sid, frames) + b"".join(inner))
+
+
+def show_frame():
+    return tag(1, b"")
+
+
+def exports(pairs):
+    return tag(56, struct.pack("<H", len(pairs)) + b"".join(
+        struct.pack("<H", cid) + name.encode() + b"\0" for cid, name in pairs))
+
+
+def symbol_class(pairs):
+    return tag(76, struct.pack("<H", len(pairs)) + b"".join(
+        struct.pack("<H", cid) + name.encode() + b"\0" for cid, name in pairs))
+
+
+def text_tag(sid, bounds):
+    """DefineText: id, bounds, then bytes nothing here reads (its room is kept)."""
+    return tag(11, struct.pack("<H", sid) + rect(*bounds) + b"\x00" * 8)
+
+
+def button2(bid, records):
+    """DefineButton2: (state, character id, depth, matrix, cxform bytes)."""
+    body = struct.pack("<HBH", bid, 0, 0)
+    for state, ch, depth, mat, cx in records:
+        body += bytes([state]) + struct.pack("<HH", ch, depth) + mat + cx
+    return tag(34, body + b"\x00")
+
+
+def button(bid, records):
+    """DefineButton: (state, character id, depth, matrix), no cxform a record."""
+    body = struct.pack("<H", bid)
+    for state, ch, depth, mat in records:
+        body += bytes([state]) + struct.pack("<HH", ch, depth) + mat
+    return tag(7, body + b"\x00")
+
+
+def jpeg2(sid, data):
+    """DefineBitsJPEG2: a JPEG, PNG or GIF payload."""
+    return tag(21, struct.pack("<H", sid) + data)
+
+
+def jpeg3(sid, data, alpha):
+    """DefineBitsJPEG3: the image, then zlib alpha."""
+    return tag(35, struct.pack("<H", sid) + struct.pack("<I", len(data)) + data + zlib.compress(bytes(alpha)))
+
+
+def load(data):
+    with tempfile.NamedTemporaryFile(suffix=".swf", delete=False) as f:
+        f.write(data)
+        name = f.name
+    try:
+        return movie.read_movie(name)
+    finally:
+        os.unlink(name)
+
+
+def pixel(rgba, w, x, y):
+    o = (y * w + x) * 4
+    return tuple(rgba[o:o + 4])
+
+
+def inflate(block):
+    zlen, rawlen = struct.unpack_from("<II", block)
+    raw = zlib.decompress(block[8:8 + zlen], -15)
+    assert len(raw) == rawlen
+    return raw
+
+
+def decode_argb(data):
+    word, h = struct.unpack_from("<II", data)
+    w = word & output.ARGB_WIDTH
+    p = 8
+    if word & output.ARGB_PALETTE:
+        count = struct.unpack_from("<I", data, p)[0]
+        p += 4
+        pal = list(struct.unpack_from("<%dI" % count, data, p))
+        p += 4 * count
+        raw = inflate(data[p:]) if word & output.ARGB_DEFLATE else data[p:]
+        px = [pal[i] for i in raw]
+    elif word & output.ARGB_RLE:
+        raw = inflate(data[p:]) if word & output.ARGB_DEFLATE else data[p:]
+        tokens = struct.unpack("<%dI" % (len(raw) // 4), raw)
+        px, k = [], 0
+        while k < len(tokens):
+            t = tokens[k]
+            k += 1
+            n = t & 0x7FFFFFFF
+            if t & 0x80000000:
+                px += [tokens[k]] * n
+                k += 1
+            else:
+                px += list(tokens[k:k + n])
+                k += n
+    else:
+        raw = inflate(data[p:]) if word & output.ARGB_DEFLATE else data[p:]
+        px = list(struct.unpack("<%dI" % (len(raw) // 4), raw))
+    return w, h, px
+
+
+# --- tests ---------------------------------------------------------------------
+
+class ShapeTest(unittest.TestCase):
+    def test_rectangle(self):
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 2000))]))
+        w, h, rgba = draw.render(m, 1)
+        self.assertEqual((w, h), (100, 100))
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
+        self.assertEqual(pixel(rgba, w, 0, 0), (255, 0, 0, 255))
+        self.assertEqual(pixel(rgba, w, 99, 99), (255, 0, 0, 255))
+
+    def test_shape3_alpha(self):
+        m = load(swf([shape_tag(32, 1, (0, 0, 2000, 2000), color=(255, 0, 0, 128))]))
+        w, h, rgba = draw.render(m, 1, ss=1)
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 128))
+
+    def test_bounds_bigger_than_the_drawing(self):
+        m = load(swf([shape_tag(2, 1, (0, 0, 1000, 1000), bounds=(0, 2000, 0, 2000))]))
+        w, h, rgba = draw.render(m, 1)
+        self.assertEqual((w, h), (100, 100))
+        self.assertEqual(pixel(rgba, w, 25, 25), (255, 0, 0, 255))
+        self.assertEqual(pixel(rgba, w, 75, 75), (0, 0, 0, 0))
+
+    def test_stroke(self):
+        m = load(swf([shape_tag(32, 1, (0, 0, 2000, 2000), line=(200, (0, 255, 0, 255)))]))
+        w, h, rgba = draw.render(m, 1)
+        self.assertEqual((w, h), (100, 100))
+        self.assertEqual(pixel(rgba, w, 50, 2)[:3], (0, 255, 0))  # on the top edge
+        self.assertEqual(pixel(rgba, w, 50, 50), (0, 0, 0, 0))    # the inside is not filled
+
+    def test_curve_flatten(self):
+        pts = shape.flatten((0, 0), (100, 0), (100, 100))
+        self.assertEqual(pts[-1], (100, 100))
+        self.assertGreater(len(pts), 1)
+        # every point is near the curve x^2-ish: just check it stays in the box
+        for x, y in pts:
+            self.assertTrue(0 <= x <= 100 and 0 <= y <= 100)
+        self.assertEqual(shape.flatten((0, 0), (50, 0), (100, 0)), [(100, 0)])  # already a chord
+
+    def test_malformed_shape(self):
+        bad = tag(32, struct.pack("<H", 1) + b"\x00\x00")
+        m = load(swf([bad]))
+        self.assertTrue(m.errors)
+        self.assertIn(1, m.unsupported)
+        self.assertNotIn(1, m.shapes)
+        with self.assertRaises(shape.ShapeError):
+            shape.read_shape(32, struct.pack("<H", 1) + b"\x00\x00")
+        with self.assertRaises(draw.DrawError):
+            draw.render(m, 1)
+
+    def test_shape4(self):
+        m = load(swf([shape4(1, (0, 0, 2000, 2000))]))
+        s = m.shapes[1]
+        self.assertTrue(s.winding_nonzero)
+        self.assertEqual(len(s.paths), 1)  # the fill (the 0-width line has no edges)
+        w, h, rgba = draw.render(m, 1)
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
+
+    def test_linear_gradient(self):
+        # the gradient square (-16384..16384 twips) stretched over the 2000 twips of the shape
+        scale = 2000 / 32768.0
+        m = load(swf([painted_shape(1, (0, 0, 2000, 2000),
+                                    linear_fill([(0, 255, 0, 0, 255), (255, 0, 0, 255, 255)],
+                                                matrix(scale, 0, 0, scale, 1000, 1000)))]))
+        w, h, rgba = draw.render(m, 1, ss=1)
+        left = pixel(rgba, w, 0, 50)
+        mid = pixel(rgba, w, 50, 50)
+        right = pixel(rgba, w, 99, 50)
+        self.assertGreater(left[0], 240)
+        self.assertLess(left[2], 15)
+        self.assertGreater(right[2], 240)
+        self.assertLess(right[0], 15)
+        self.assertTrue(100 <= mid[0] <= 160 and 100 <= mid[2] <= 160)
+
+    def test_move_to_is_absolute(self):
+        # Flash places MoveTo absolutely; as a delta the second square would be at (500,500)
+        m = load(swf([moved_shape(1)]))
+        w, h, rgba = draw.render(m, 1, ss=1)
+        self.assertEqual((w, h), (100, 100))
+        self.assertEqual(pixel(rgba, w, 10, 10), (255, 0, 0, 255))
+        self.assertEqual(pixel(rgba, w, 70, 70), (255, 0, 0, 255))
+
+    def test_newstyles_midbyte(self):
+        # the second style set starts at an odd bit: its arrays are byte-aligned
+        m = load(swf([newstyles_shape(1, (0, 0, 1000, 1000), (500, 500, 2500, 2500))]))
+        s = m.shapes[1]
+        self.assertEqual(len(s.paths), 2)
+        self.assertEqual(s.paths[0].fill.color, (255, 0, 0, 255))
+        self.assertEqual(s.paths[1].fill.color, (0, 0, 255, 255))
+        w, h, rgba = draw.render(m, 1, ss=1)
+        self.assertEqual((w, h), (125, 125))  # the tag bounds
+        self.assertEqual(pixel(rgba, w, 10, 10), (255, 0, 0, 255))   # red only
+        self.assertEqual(pixel(rgba, w, 40, 40), (0, 0, 255, 255))   # both: blue is later
+        self.assertEqual(pixel(rgba, w, 75, 75), (0, 0, 255, 255))   # blue only
+
+    def test_bitmap_fill(self):
+        bmp = lossless2(5, 2, 2, [(255, 0, 0, 255), (0, 255, 0, 255),
+                                 (0, 0, 255, 255), (255, 255, 0, 255)])
+        m = load(swf([bmp, painted_shape(1, (0, 0, 2000, 2000),
+                                        bitmap_fill(5, matrix(1000, 0, 0, 1000)))]))
+        w, h, rgba = draw.render(m, 1, ss=1)
+        self.assertEqual(pixel(rgba, w, 25, 25), (255, 0, 0, 255))
+        self.assertEqual(pixel(rgba, w, 75, 25), (0, 255, 0, 255))
+        self.assertEqual(pixel(rgba, w, 25, 75), (0, 0, 255, 255))
+        self.assertEqual(pixel(rgba, w, 75, 75), (255, 255, 0, 255))
+        # the bitmap character itself, drawn at its natural size
+        w, h, rgba = draw.render(m, 5, ss=1)
+        self.assertEqual((w, h), (2, 2))
+        self.assertEqual(pixel(rgba, w, 0, 0), (255, 0, 0, 255))
+        self.assertEqual(pixel(rgba, w, 1, 1), (255, 255, 0, 255))
+
+    def test_winding(self):
+        # two overlapping squares of one fill: even-odd (SWF's rule) makes a
+        # hole, --winding nonzero their union
+        m = load(swf([two_box_shape(1, (0, 0, 2000, 2000), (1000, 1000, 3000, 3000))]))
+        w, h, rgba = draw.render(m, 1, ss=1)
+        self.assertEqual((w, h), (150, 150))
+        self.assertEqual(pixel(rgba, w, 75, 75), (0, 0, 0, 0))
+        w, h, rgba = draw.render(m, 1, ss=1, winding="nonzero")
+        self.assertEqual(pixel(rgba, w, 75, 75), (255, 0, 0, 255))
+
+
+class MatrixTest(unittest.TestCase):
+    def test_scale(self):
+        inner = [place2(1, 1, matrix(2.0, 0, 0, 2.0)), show_frame()]
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 1000)), sprite(10, inner)]))
+        w, h, rgba = draw.render(m, 10)
+        self.assertEqual((w, h), (200, 100))
+        self.assertEqual(pixel(rgba, w, 100, 50), (255, 0, 0, 255))
+        self.assertEqual(pixel(rgba, w, 190, 90), (255, 0, 0, 255))
+
+    def test_rotate_90(self):
+        inner = [place2(1, 1, matrix(0, 1, -1, 0)), show_frame()]
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 1000)), sprite(10, inner)]))
+        w, h, rgba = draw.render(m, 10)
+        self.assertEqual((w, h), (50, 100))  # 100x50 turned
+        self.assertEqual(pixel(rgba, w, 25, 50), (255, 0, 0, 255))
+
+    def test_translate(self):
+        inner = [place2(1, 1, matrix(tx=1000, ty=500)), show_frame()]
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 1000)), sprite(10, inner)]))
+        w, h, _rgba = draw.render(m, 10)
+        self.assertEqual((w, h), (100, 50))  # the bounds move with it
+
+    def test_cxform_alpha(self):
+        inner = [place2(1, 1, cx=cxform(mult=(256, 256, 256, 128))), show_frame()]
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 1000)), sprite(10, inner)]))
+        w, h, rgba = draw.render(m, 10, ss=1)
+        self.assertEqual(pixel(rgba, w, 50, 25), (255, 0, 0, 128))
+
+
+class SpriteTest(unittest.TestCase):
+    def _two(self, blue_depth, red_depth):
+        inner = [
+            place2(2, blue_depth, matrix(tx=500, ty=500)),
+            place2(1, red_depth),
+            show_frame(),
+        ]
+        return load(swf([
+            shape_tag(2, 1, (0, 0, 2000, 2000), color=(255, 0, 0, 255)),
+            shape_tag(2, 2, (0, 0, 1000, 1000), color=(0, 0, 255, 255)),
+            sprite(10, inner),
+        ]))
+
+    def test_depth_order(self):
+        m = self._two(blue_depth=2, red_depth=1)
+        w, h, rgba = draw.render(m, 10)
+        self.assertEqual((w, h), (100, 100))
+        self.assertEqual(pixel(rgba, w, 50, 50), (0, 0, 255, 255))  # the blue is above
+        self.assertEqual(pixel(rgba, w, 10, 10), (255, 0, 0, 255))
+
+    def test_depth_order_reversed(self):
+        m = self._two(blue_depth=1, red_depth=2)
+        w, h, rgba = draw.render(m, 10)
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))  # the red is above
+
+    def test_frames(self):
+        inner = [
+            place2(1, 1, matrix()),
+            show_frame(),
+            place2(2, 1, matrix(), move=True),
+            show_frame(),
+        ]
+        m = load(swf([
+            shape_tag(2, 1, (0, 0, 1000, 1000), color=(255, 0, 0, 255)),
+            shape_tag(2, 2, (0, 0, 1000, 1000), color=(0, 0, 255, 255)),
+            sprite(10, inner, frames=2),
+        ]))
+        w, h, rgba = draw.render(m, 10, frame=0, ss=1)
+        self.assertEqual(pixel(rgba, w, 25, 25), (255, 0, 0, 255))
+        w, h, rgba = draw.render(m, 10, frame=1, ss=1)
+        self.assertEqual(pixel(rgba, w, 25, 25), (0, 0, 255, 255))
+
+    def test_nested_sprite(self):
+        outer = [place2(20, 1), show_frame()]
+        inner = [place2(1, 1), show_frame()]
+        m = load(swf([
+            shape_tag(2, 1, (0, 0, 2000, 2000)),
+            sprite(20, inner),
+            sprite(30, outer),
+        ]))
+        w, h, rgba = draw.render(m, 30)
+        self.assertEqual((w, h), (100, 100))
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
+
+    def test_place3(self):
+        inner = [place3(1, 1, matrix(tx=0, ty=0)), show_frame()]
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 2000)), sprite(10, inner)]))
+        w, h, rgba = draw.render(m, 10)
+        self.assertEqual((w, h), (100, 100))
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
+
+    def test_root_timeline(self):
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 2000)), place2(1, 1), show_frame()]))
+        w, h, rgba = draw.render(m, None, frame=0)
+        self.assertEqual((w, h), (550, 400))  # the stage
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
+        self.assertEqual(pixel(rgba, w, 200, 200), (255, 255, 255, 255))  # white, the default
+
+    def test_root_background(self):
+        m = load(swf([tag(9, bytes((10, 20, 30)))]))
+        w, h, rgba = draw.render(m, None)
+        self.assertEqual((w, h), (550, 400))
+        self.assertEqual(pixel(rgba, w, 0, 0), (10, 20, 30, 255))
+        self.assertEqual(pixel(rgba, w, 549, 399), (10, 20, 30, 255))
+        # content over it
+        m = load(swf([tag(9, bytes((10, 20, 30))), shape_tag(2, 1, (0, 0, 2000, 2000)),
+                      place2(1, 1), show_frame()]))
+        w, h, rgba = draw.render(m, None, ss=1)
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
+        self.assertEqual(pixel(rgba, w, 200, 200), (10, 20, 30, 255))
+        # a character is still transparent behind its own bounds
+        m = load(swf([tag(9, bytes((10, 20, 30))), shape_tag(2, 1, (0, 0, 2000, 2000))]))
+        w, h, rgba = draw.render(m, 1)
+        self.assertEqual((w, h), (100, 100))
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
+
+    def test_sprite_cycle_is_caught(self):
+        # a sprite that places itself: depth limit, a warning, no crash
+        inner = [place2(10, 1), show_frame()]
+        m = load(swf([sprite(10, inner)]))
+        with self.assertRaises(draw.DrawError):
+            draw.render(m, 10)
+
+    def test_mask(self):
+        # the green square at depth 1 (clip 2) masks the red one at depth 2:
+        # only the green square's part of the red is drawn, the clipper is not
+        inner = [
+            place2(2, 1, clip=2),
+            place2(1, 2),
+            show_frame(),
+        ]
+        m = load(swf([
+            shape_tag(2, 1, (0, 0, 2000, 2000), color=(255, 0, 0, 255)),
+            shape_tag(2, 2, (0, 0, 1000, 1000), color=(0, 255, 0, 255)),
+            sprite(10, inner),
+        ]))
+        w, h, rgba = draw.render(m, 10, ss=1)
+        self.assertEqual(pixel(rgba, w, 25, 25), (255, 0, 0, 255))  # red under the mask
+        self.assertEqual(pixel(rgba, w, 75, 75), (0, 0, 0, 0))      # red outside it
+        self.assertEqual(pixel(rgba, w, 5, 5), (255, 0, 0, 255))    # the red shows, the green clipper is not drawn
+
+    def test_canvas_includes_room_of_undrawn(self):
+        # a text's room counts in the canvas although it is not drawn (as FFDec's export)
+        inner = [place2(1, 1), place2(50, 2), show_frame()]
+        m = load(swf([shape_tag(2, 1, (0, 0, 1000, 1000)), text_tag(50, (0, 2000, 0, 500)),
+                      sprite(10, inner)]))
+        w, h, rgba = draw.render(m, 10, ss=1)
+        self.assertEqual((w, h), (100, 50))
+        self.assertEqual(pixel(rgba, w, 25, 25), (255, 0, 0, 255))
+        self.assertEqual(pixel(rgba, w, 75, 10), (0, 0, 0, 0))
+
+    def test_canvas_includes_button_room(self):
+        # the button (over state only, not drawn) places the shape 1000 twips right:
+        # its room is in the canvas, its pixels are not
+        inner = [place2(1, 1), place2(60, 2), show_frame()]
+        m = load(swf([shape_tag(2, 1, (0, 0, 1000, 1000)),
+                      button2(60, [(2, 1, 1, matrix(tx=1000), cxform())]),
+                      sprite(10, inner)]))
+        w, h, rgba = draw.render(m, 10, ss=1)
+        self.assertEqual((w, h), (100, 50))
+        self.assertEqual(pixel(rgba, w, 10, 10), (255, 0, 0, 255))  # the shape itself
+        self.assertEqual(pixel(rgba, w, 75, 10), (0, 0, 0, 0))     # the button's room only
+
+    def test_button_two_records(self):
+        # DefineButton (7): two shape records, drawn by depth (the blue is higher)
+        recs = [(1, 2, 2, matrix(tx=500, ty=500)),  # blue 50x50 at (25,25), depth 2
+                (1, 1, 1, matrix())]                # red 100x100, depth 1
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 2000), color=(255, 0, 0, 255)),
+                      shape_tag(2, 2, (0, 0, 1000, 1000), color=(0, 0, 255, 255)),
+                      button(40, recs)]))
+        w, h, rgba = draw.render(m, 40, ss=1)
+        self.assertEqual((w, h), (100, 100))
+        self.assertEqual(pixel(rgba, w, 10, 10), (255, 0, 0, 255))
+        self.assertEqual(pixel(rgba, w, 30, 30), (0, 0, 255, 255))
+
+    def test_button2_only_up_state(self):
+        recs = [(1, 1, 1, matrix(), cxform()),  # up: red
+                (2, 2, 1, matrix(), cxform()),  # over: blue, not drawn
+                (4, 2, 1, matrix(), cxform())]  # down: blue, not drawn
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 2000), color=(255, 0, 0, 255)),
+                      shape_tag(2, 2, (0, 0, 2000, 2000), color=(0, 0, 255, 255)),
+                      button2(41, recs)]))
+        w, h, rgba = draw.render(m, 41, ss=1)
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
+
+    def test_button2_cxform(self):
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 2000)),
+                      button2(42, [(1, 1, 1, matrix(), cxform(mult=(256, 256, 256, 128)))])]))
+        w, h, rgba = draw.render(m, 42, ss=1)
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 128))
+
+    def test_nested_sprite_in_button(self):
+        inner = [place2(1, 1), show_frame()]
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 2000)),
+                      sprite(20, inner),
+                      button2(43, [(1, 20, 1, matrix(), cxform())])]))
+        w, h, rgba = draw.render(m, 43, ss=1)
+        self.assertEqual((w, h), (100, 100))
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
+
+    def test_nested_button(self):
+        inner = button2(44, [(1, 1, 1, matrix(tx=500), cxform())])
+        outer = button2(45, [(1, 44, 1, matrix(), cxform())])
+        m = load(swf([shape_tag(2, 1, (0, 0, 1000, 1000)), inner, outer]))
+        w, h, rgba = draw.render(m, 45, ss=1)
+        self.assertEqual((w, h), (50, 50))  # the shape through two buttons, moved 500 twips
+        self.assertEqual(pixel(rgba, w, 25, 25), (255, 0, 0, 255))
+
+    def test_symbol(self):
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 2000)), exports([(1, "com.example.Box")])]))
+        self.assertEqual(draw._symbol_id(m, "Box"), 1)
+        self.assertEqual(draw._symbol_id(m, "com.example.Box"), 1)
+        self.assertIsNone(draw._symbol_id(m, "Nope"))
+
+    def test_symbolclass(self):
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 2000)), symbol_class([(1, "com.example.Box")])]))
+        self.assertEqual(draw._symbol_id(m, "Box"), 1)
+
+    def test_scale_option(self):
+        m = load(swf([shape_tag(2, 1, (0, 0, 2000, 2000))]))
+        w, h, _rgba = draw.render(m, 1, scale=2.0)
+        self.assertEqual((w, h), (200, 200))
+
+
+class MovieTest(unittest.TestCase):
+    def test_compressed(self):
+        # the same picture from a FWS, a CWS and a ZWS
+        fws = swf([shape_tag(2, 1, (0, 0, 2000, 2000))])
+        body = fws[8:]
+        cws = b"CWS" + fws[3:8] + zlib.compress(body)
+        import lzma
+        filters = [{"id": lzma.FILTER_LZMA1, "dict_size": 1 << 16, "lc": 3, "lp": 0, "pb": 2}]
+        comp = lzma.LZMACompressor(format=lzma.FORMAT_RAW, filters=filters)
+        stream = comp.compress(body) + comp.flush()
+        props = bytes([(2 * 5 + 0) * 9 + 3]) + struct.pack("<I", 1 << 16)
+        zws = b"ZWS" + fws[3:8] + struct.pack("<I", len(props) + len(stream)) + props + stream
+        for data in (fws, cws, zws):
+            m = load(data)
+            w, h, rgba = draw.render(m, 1)
+            self.assertEqual((w, h), (100, 100))
+            self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
+
+
+def _encoded(fmt, size=(4, 4), color=(200, 30, 40)):
+    import io
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, fmt)
+    return buf.getvalue()
+
+
+@unittest.skipUnless(HAVE_PIL, "Pillow is not installed")
+class JpegTest(unittest.TestCase):
+    def test_jpeg_bitmap(self):
+        m = load(swf([jpeg2(5, _encoded("JPEG"))]))
+        w, h, rgba = draw.render(m, 5, ss=1)
+        self.assertEqual((w, h), (4, 4))
+        r, g, b, a = pixel(rgba, w, 2, 2)
+        self.assertEqual(a, 255)
+        self.assertLessEqual(abs(r - 200), 16)
+        self.assertLessEqual(abs(g - 30), 24)
+        self.assertLessEqual(abs(b - 40), 24)
+
+    def test_jpeg_alpha(self):
+        alpha = [0, 64, 128, 255] * 4
+        m = load(swf([jpeg3(5, _encoded("JPEG"), alpha)]))
+        w, h, rgba = draw.render(m, 5, ss=1)
+        self.assertEqual((w, h), (4, 4))
+        self.assertEqual([rgba[i * 4 + 3] for i in range(16)], alpha)
+
+    def test_jpeg_bitmap_fill(self):
+        m = load(swf([jpeg2(5, _encoded("JPEG")),
+                      painted_shape(1, (0, 0, 2000, 2000), bitmap_fill(5, matrix(500, 0, 0, 500)))]))
+        w, h, rgba = draw.render(m, 1, ss=1)
+        self.assertEqual((w, h), (100, 100))
+        r, _g, _b, a = pixel(rgba, w, 10, 10)
+        self.assertEqual(a, 255)
+        self.assertLessEqual(abs(r - 200), 16)
+
+    def test_gif_bitmap(self):
+        m = load(swf([jpeg2(5, _encoded("GIF", color=(20, 200, 60)))]))  # a GIF in DefineBitsJPEG2
+        w, h, rgba = draw.render(m, 5, ss=1)
+        self.assertEqual((w, h), (4, 4))
+        r, g, b, _a = pixel(rgba, w, 2, 2)
+        self.assertLessEqual(abs(r - 20), 8)
+        self.assertLessEqual(abs(g - 200), 8)
+        self.assertLessEqual(abs(b - 60), 8)
+
+    def test_jpeg_without_pillow(self):
+        # Pillow missing: the same clear error as before, no crash
+        import unittest.mock as mock
+        data = _encoded("JPEG")
+        with mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+            with self.assertRaises(ValueError) as cm:
+                movie._image(data)
+        self.assertIn("only PNG is decoded", str(cm.exception))
+
+
+class OutputTest(unittest.TestCase):
+    def test_png_round_trip(self):
+        rgba = bytes([255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 1, 2, 3, 4])
+        w, h, back = output.decode_png(output.png_bytes(2, 2, rgba))
+        self.assertEqual((w, h), (2, 2))
+        self.assertEqual(back, rgba)
+
+    def test_argb_palette(self):
+        rgba = bytes([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255])
+        data = output.argb_bytes(3, 1, rgba)
+        word = struct.unpack_from("<I", data)[0]
+        self.assertTrue(word & output.ARGB_PALETTE)
+        self.assertTrue(word & output.ARGB_DEFLATE)
+        w, h, px = decode_argb(data)
+        self.assertEqual((w, h), (3, 1))
+        self.assertEqual(px, [0xFFFF0000, 0xFF00FF00, 0xFF0000FF])
+
+    def test_argb_rle(self):
+        # more than 256 colours: the palette cannot hold it, the run-length codes do
+        rgba = bytearray()
+        for i in range(400):
+            rgba += bytes([i % 256, i // 256, (i * 13) % 256, 255])
+        data = output.argb_bytes(20, 20, bytes(rgba))
+        word = struct.unpack_from("<I", data)[0]
+        self.assertFalse(word & output.ARGB_PALETTE)
+        self.assertTrue(word & output.ARGB_RLE)
+        w, h, px = decode_argb(data)
+        self.assertEqual((w, h), (20, 20))
+        self.assertEqual(px, output.argb_pixels(bytes(rgba)))
+
+    def test_argb_runs(self):
+        rgba = bytes([10, 20, 30, 255]) * 10
+        data = output.argb_bytes(5, 2, rgba, palette=False)
+        self.assertTrue(struct.unpack_from("<I", data)[0] & output.ARGB_RLE)
+        self.assertEqual(decode_argb(data)[2], [0xFF0A141E] * 10)
+
+    def test_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "in.swf"
+            src.write_bytes(swf([shape_tag(2, 1, (0, 0, 2000, 2000))]))
+            out, argb = Path(tmp) / "out.png", Path(tmp) / "out.argb"
+            self.assertEqual(draw.main([str(src), "--id", "1", "--out", str(out), "--argb", str(argb)]), 0)
+            self.assertTrue(out.is_file())
+            self.assertTrue(argb.is_file())
+            self.assertEqual(draw.main([str(src), "--id", "99", "--out", str(out)]), 1)  # not in the SWF
+
+
+REAL_SWF = Path(r"C:\Users\furka\Documents\GitHub\_platformgame\assets_r2\sprites_0005.swf")
+
+
+@unittest.skipUnless(REAL_SWF.is_file(), "the real SWF is not there")
+class RealSwfTest(unittest.TestCase):
+    """the shapes that desynced: a gradient's flags byte, new styles mid-byte"""
+
+    def test_shapes_6_10_12(self):
+        m = movie.read_movie(REAL_SWF)
+        self.assertEqual(m.errors, [])
+        for cid in (6, 10, 12):
+            self.assertIn(cid, m.shapes)
+        w, h, rgba = draw.render(m, 6)
+        self.assertEqual((w, h), (37, 38))
+        self.assertGreater(sum(1 for i in range(3, len(rgba), 4) if rgba[i] > 0), 900)
+
+    def test_contours_fit_bounds(self):
+        # a MoveTo read as a delta took contours far outside the declared bounds
+        m = movie.read_movie(REAL_SWF)
+        for cid, s in m.shapes.items():
+            xmin, xmax, ymin, ymax = s.bounds
+            for p in s.paths:
+                for ct in p.contours:
+                    for x, y in ct:
+                        self.assertTrue(xmin - 40 <= x <= xmax + 40 and ymin - 40 <= y <= ymax + 40,
+                                        "shape %d: point %r outside %r" % (cid, (x, y), s.bounds))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

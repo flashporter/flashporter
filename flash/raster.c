@@ -52,7 +52,7 @@ static Number clamp255(Number v)
 /* AS3 Math.round */
 static Number round_as3(Number v)
 {
-	/* floor(v + 0.5): colour channels and alphas (0..255 and so), well inside the int32 range */
+	/* as3_floor(v + 0.5): colour channels and alphas (0..255 and so), well inside the int32 range */
 	return (Number)Flash_ifloor(v + 0.5);
 }
 
@@ -93,6 +93,7 @@ enum { FILL_SOLID, FILL_LINEAR, FILL_RADIAL, FILL_BITMAP };
 
 typedef struct Fill {
 	int kind;
+	bool repeat; /* a bitmap fill: false = outside the bitmap is transparent (beginBitmapFill's repeat) */
 	uint32_t rgb;
 	Number alpha;
 	const BitmapData *bitmap;
@@ -123,10 +124,14 @@ static uint32_t fill_color(const Fill *f, Number px, Number py, const Number inv
 		if (bd == NULL || bd->width <= 0 || bd->height <= 0) {
 			return 0;
 		}
-		int32_t bx = (int32_t)floor(bi[0] * sx + bi[2] * sy + bi[4]);
-		int32_t by = (int32_t)floor(bi[1] * sx + bi[3] * sy + bi[5]);
-		bx = ((bx % bd->width) + bd->width) % bd->width;
-		by = ((by % bd->height) + bd->height) % bd->height;
+		int32_t bx = (int32_t)as3_floor(bi[0] * sx + bi[2] * sy + bi[4]);
+		int32_t by = (int32_t)as3_floor(bi[1] * sx + bi[3] * sy + bi[5]);
+		if (f->repeat) {
+			bx = ((bx % bd->width) + bd->width) % bd->width;
+			by = ((by % bd->height) + bd->height) % bd->height;
+		} else if (bx < 0 || by < 0 || bx >= bd->width || by >= bd->height) {
+			return 0; /* outside the bitmap: no fill (beginBitmapFill(bitmap, matrix, false)) */
+		}
 		uint32_t c = BitmapData_getPixel32(bd, bx, by);
 		return argb(c & 0xFFFFFF, (c >> 24) / 255.0, ct);
 	}
@@ -274,7 +279,7 @@ static void gradient_span(BitmapData *target, int32_t y, int32_t xa, int32_t xb,
 }
 
 /* The path is one axis-aligned rectangle (drawRect: 4 corners, maybe the first again): the scan lines
-   below give exactly rows yT <= y + 0.5 < yB, columns ceil(xL - 0.5) .. floor(xR - 0.5). Filled here
+   below give exactly rows yT <= y + 0.5 < yB, columns ceil(xL - 0.5) .. as3_floor(xR - 0.5). Filled here
    without them, the same pixels: an opaque colour as ONE fillRect (one GPU command when the target is
    recorded) instead of one per row, a bitmap fill that is only moved (no scale, no rotation, no colour
    transform) read straight from the bitmap instead of through fill_color's two matrices per pixel.
@@ -317,7 +322,7 @@ static bool rect_fill(BitmapData *target, const Number *pts, uint32_t count, con
 		return false;
 	}
 	int32_t y0 = (int32_t)ceil(yT - 0.5), y1 = (int32_t)ceil(yB - 0.5) - 1;
-	int32_t xa = (int32_t)ceil(xL - 0.5), xb = (int32_t)floor(xR - 0.5);
+	int32_t xa = (int32_t)ceil(xL - 0.5), xb = (int32_t)as3_floor(xR - 0.5);
 	if (y0 < 0) { y0 = 0; }
 	if (y1 > target->height - 1) { y1 = target->height - 1; }
 	if (xa < 0) { xa = 0; }
@@ -345,8 +350,13 @@ static bool rect_fill(BitmapData *target, const Number *pts, uint32_t count, con
 	}
 	for (int32_t x = xa; x <= xb; x++) {
 		Number sx = inv[0] * (x + 0.5) + inv[4];
-		int32_t bx = (int32_t)floor(bi[0] * sx + bi[4]);
-		cols[x - xa] = ((bx % bd->width) + bd->width) % bd->width;
+		int32_t bx = (int32_t)as3_floor(bi[0] * sx + bi[4]);
+		if (f->repeat) {
+			bx = ((bx % bd->width) + bd->width) % bd->width;
+		} else if (bx < 0 || bx >= bd->width) {
+			bx = -1; /* outside the bitmap */
+		}
+		cols[x - xa] = bx;
 	}
 	bool direct = false;
 	uint32_t lastS = 0, lastC = 0, lastRc = 0, lastD = 0, lastR = 0;
@@ -354,12 +364,20 @@ static bool rect_fill(BitmapData *target, const Number *pts, uint32_t count, con
 	BITMAP_WRITTEN(target); /* before the rows are taken (as gradient_span: code scan KS-51) */
 	for (int32_t y = y0; y <= y1; y++) {
 		Number sy = inv[3] * (y + 0.5) + inv[5];
-		int32_t by = (int32_t)floor(bi[3] * sy + bi[5]);
-		by = ((by % bd->height) + bd->height) % bd->height;
+		int32_t by = (int32_t)as3_floor(bi[3] * sy + bi[5]);
+		if (f->repeat) {
+			by = ((by % bd->height) + bd->height) % bd->height;
+		} else if (by < 0 || by >= bd->height) {
+			continue; /* nothing of this row is in the bitmap */
+		}
 		const uint32_t *srcRow = &bd->pixels[by * bd->width];
 		uint32_t *row = &target->pixels[y * target->width];
 		for (int32_t x = xa; x <= xb; x++) {
-			uint32_t s0 = srcRow[cols[x - xa]];
+			int32_t col = cols[x - xa];
+			if (col < 0) {
+				continue; /* outside the bitmap */
+			}
+			uint32_t s0 = srcRow[col];
 			if (bd->transparent && (s0 >> 24) == 0) {
 				s0 = 0; /* as getPixel32 reads it */
 			}
@@ -405,7 +423,7 @@ static bool is_rect(const Number *pts, uint32_t count);
 
 /* A linear gradient over one axis-aligned rectangle whose colour changes along one axis of the target only
    (the gradient box not turned against it: Utils.gradientOverlay's vertical one). The same pixels as the scan
-   lines: rows yT <= y + 0.5 < yB, columns ceil(xL - 0.5) .. floor(xR - 0.5), the colour of each row (or
+   lines: rows yT <= y + 0.5 < yB, columns ceil(xL - 0.5) .. as3_floor(xR - 0.5), the colour of each row (or
    column) from the ramp at its first pixel's centre, as gradient_span takes it. Returns false when it is not
    such a fill; else the clipped rectangle (*rx..) and the colour along the axis in colors (malloc'd). */
 static bool gradient_rect(const BitmapData *target, const Number *pts, uint32_t count, const Fill *f, const Number inv[6],
@@ -434,7 +452,7 @@ static bool gradient_rect(const BitmapData *target, const Number *pts, uint32_t 
 		return false;
 	}
 	int32_t y0 = (int32_t)ceil(yT - 0.5), y1 = (int32_t)ceil(yB - 0.5) - 1;
-	int32_t xa = (int32_t)ceil(xL - 0.5), xb = (int32_t)floor(xR - 0.5);
+	int32_t xa = (int32_t)ceil(xL - 0.5), xb = (int32_t)as3_floor(xR - 0.5);
 	if (y0 < 0) { y0 = 0; }
 	if (y1 > target->height - 1) { y1 = target->height - 1; }
 	if (xa < 0) { xa = 0; }
@@ -551,6 +569,8 @@ static bool read_path(Path *p, As3List *ptsList, As3List *fillList, As3List *mLi
 		f->kind = FILL_BITMAP;
 		Any b = List_get(fillList, 1);
 		f->bitmap = (b.tag == ANY_T_RAW || b.tag == ANY_T_OBJ) ? (const BitmapData *)b.u.p : NULL;
+		Any rep = List_get(fillList, 3);
+		f->repeat = rep.tag == ANY_T_UNDEF ? true : any_to_bool(rep); /* beginBitmapFill's default: true */
 		Number fm[6];
 		matrix_of(any_to_obj(List_get(fillList, 2)), fm);
 		invert(fm, f->fi);
@@ -687,7 +707,7 @@ void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *f
 		minY = INFINITY;
 	}
 	if (minY <= maxY) {
-		int32_t y0 = (int32_t)ceil(minY - 0.5), y1 = (int32_t)floor(maxY - 0.5);
+		int32_t y0 = (int32_t)ceil(minY - 0.5), y1 = (int32_t)as3_floor(maxY - 0.5);
 		if (y0 < 0) { y0 = 0; }
 		if (y1 > target->height - 1) { y1 = target->height - 1; }
 		Number *xs = malloc(sizeof(Number) * (count / 2 + 2));
@@ -716,7 +736,7 @@ void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *f
 			}
 			qsort(xs, nx, sizeof *xs, by_number);
 			for (uint32_t q = 0; q + 1 < nx; q += 2) {
-				int32_t xa = (int32_t)ceil(xs[q] - 0.5), xb = (int32_t)floor(xs[q + 1] - 0.5);
+				int32_t xa = (int32_t)ceil(xs[q] - 0.5), xb = (int32_t)as3_floor(xs[q + 1] - 0.5);
 				if (xa < 0) { xa = 0; }
 				if (xb > target->width - 1) { xb = target->width - 1; }
 				if (f.kind == FILL_SOLID) {

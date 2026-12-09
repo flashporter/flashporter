@@ -333,7 +333,7 @@ def _check_override(path, base_funcs, problems, gen_names=frozenset(), hashed=Tr
             problems.append("%s:%d: the signature of %s differs from the generated one\n    port:      %s\n    generated: %s"
                             % (path, ln, it.name, norm_sig(it.sig), norm_sig(b.sig)))
             continue
-        if not hashed:  # the engine's own wrappers (FLIXEL25): they only wrap, whatever the body is
+        if not hashed:  # the engine's own wrappers (port.json "layers"): they only wrap, whatever the body is
             repl[it.name] = it
             continue
         want = base_hash(b)
@@ -435,17 +435,10 @@ def _merge_one(gen_path, layers, problems):
     return "".join(out)
 
 
-# the engine's wrappers around Flixel 2.5's draw functions, for a game whose port/ defines PortHooks_layer
-FLIXEL25 = Path(__file__).resolve().parent.parent / "platform" / "flash" / "flixel25"
-
-
-def _wants_layers(files):
-    return any(re.search(r"\bPortHooks_layer\s*\(", _strip_comments(_read(p))) for p in files.get("PortHooks", {}).values())
-
-
-def merge(gen_dir, port_dir, platform, out_dir=None):
+def merge(gen_dir, port_dir, platform, out_dir=None, engine_layers=None):
     """the generated files changed for one target. -> ({generated path: merged path}, report lines).
-    out_dir None: only checked (nothing written). Raises OverrideError with every problem."""
+    out_dir None: only checked (nothing written). engine_layers: {stem: path} of wrapper C written by
+    tools/port.py (port.json "layers"), checked like the engine's own. Raises OverrideError with every problem."""
     gen_dir, port_dir = Path(gen_dir), Path(port_dir)
     if platform not in PLATFORMS:
         raise OverrideError("unknown platform %r" % platform)
@@ -453,12 +446,9 @@ def merge(gen_dir, port_dir, platform, out_dir=None):
     files = _port_files(port_dir, gen_dir, problems)
     gen_names = _gen_names(gen_dir) if files else set()
     mapping, report = {}, []
-    if _wants_layers(files):
-        if not (gen_dir / "FlxSprite.c").exists() or "void FlxSprite_draw(FlxSprite *self)" not in _read(gen_dir / "FlxSprite.c"):
-            problems.append("%s: PortHooks_layer needs Flixel 2.5 (a generated FlxSprite.c with FlxSprite_draw)" % port_dir)
-        for f in sorted(FLIXEL25.glob("*.c")):
-            if (gen_dir / f.name).exists() and not problems:
-                files.setdefault(f.stem, {})["engine"] = f
+    if engine_layers:
+        for stem, path in sorted(engine_layers.items()):
+            files.setdefault(stem, {})["engine"] = path
     for stem, by in sorted(files.items()):
         gen_path = gen_dir / (stem + ".c")
         try:

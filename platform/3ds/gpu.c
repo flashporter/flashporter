@@ -23,6 +23,9 @@
 #include <citro3d.h>
 #include <math.h>
 #include "gpu3ds.h"
+#include "pica.h" /* the AGAL -> PICA instruction encoder */
+#include "../../flash/stage3d.h" /* the AGAL opcode numbers of the PICA plan */
+#include <stdarg.h>
 #include <stdio.h>
 void Port_note(const char *text); /* a line in runtime.log (platform/flash/main_3ds.c) */
 
@@ -1042,12 +1045,18 @@ static void vram_wanted(int w, int h)
 	uint32_t bytes = target_bytes(w, h);
 	vramWanted = bytes > vramWanted ? bytes : vramWanted;
 }
-static bool surface_room(int w, int h)
+uint32_t Gpu3ds_refusedSlots, Gpu3ds_refusedVram;
+int Gpu3ds_openSlots(void)
 {
 	int open = 0;
 	for (int i = 0; i < MAX_SURFACES; i++)
 		open += surfaces[i].owner == 0;
-	if (open < 2) {
+	return open;
+}
+static bool surface_room(int w, int h)
+{
+	if (Gpu3ds_openSlots() < 2) {
+		Gpu3ds_refusedSlots++;
 		Gpu_wantCollect = true; /* dead bitmaps may hold slots */
 		return false;
 	}
@@ -1056,6 +1065,7 @@ static bool surface_room(int w, int h)
 	}
 	void *probe = vramAlloc(target_bytes(w, h));
 	if (probe == NULL) {
+		Gpu3ds_refusedVram++;
 		Gpu_wantCollect = true; /* dead bitmaps may hold video memory */
 		vram_wanted(w, h);
 		return false;
@@ -1096,7 +1106,7 @@ static void blend(int mode)
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ZERO, GPU_SRC_ALPHA, GPU_ZERO, GPU_SRC_ALPHA);
 	} else if (mode == GPUBLEND_ERASE) { /* ... times (1 - the source's) */
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ZERO, GPU_ONE_MINUS_SRC_ALPHA, GPU_ZERO, GPU_ONE_MINUS_SRC_ALPHA);
-	} else if (mode == 100 || mode == GPUBLEND_REPLACE) { /* replace (fillRect into a surface, copyPixels without mergeAlpha) */
+	} else if (mode == GPUBLEND_REPLACE) { /* replace (fillRect into a surface, copyPixels without mergeAlpha) */
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
 	} else {
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
@@ -1458,6 +1468,8 @@ static void release_texture(BitmapData *bd)
 	}
 }
 
+static void pica_init(void); /* the Stage3D -> PICA hooks, defined at the end */
+
 bool Gpu3ds_init(void)
 {
 	Gpu_releaseTexture = release_texture;
@@ -1472,6 +1484,7 @@ bool Gpu3ds_init(void)
 	for (int i = 0; i < PORT_VRAM_TAKE_KB; i += 64)
 		(void)vramAlloc(64 * 1024);
 #endif
+	pica_init(); /* the AGAL -> PICA writer (its plan goes to runtime.log at the first Stage3D program) */
 	return target_make(&scene[0], 400, 240); /* (`lower`: Gpu3ds_prepare, when it is wanted) */
 }
 
@@ -2001,7 +2014,7 @@ static bool scene_to_copy(Target *s)
 	q.sw = (float)s->tw, q.sh = (float)s->rows, q.a = q.d = 1;
 	begin(copyT.target);
 	clip_off();
-	blend(100);
+	blend(GPUBLEND_REPLACE);
 	quad_target(s, 0, 0, &q, 0, &plain);
 	return true;
 }
@@ -2038,7 +2051,7 @@ static void seed(Target *s, BitmapData *bd)
 	memset(&c, 0, sizeof c);
 	c.sw = (float)bd->width, c.sh = (float)bd->height, c.a = c.d = 1;
 	c.tint[0] = c.tint[1] = c.tint[2] = c.tint[3] = 1;
-	blend(100);
+	blend(GPUBLEND_REPLACE);
 	quad_tex(t, &c, 0, &plain);
 	(void)s;
 }
@@ -2056,7 +2069,7 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 			clip_off();
 			surfaceClip = false;
 		}
-		blend(100);
+		blend(GPUBLEND_REPLACE);
 		C2D_DrawRectSolid(0, 0, 0.5f, (float)s->tw, (float)s->rows, C2D_Color32(0, 0, 0, 0));
 		s->fresh = false;
 		seed(s, c->target);
@@ -2072,14 +2085,25 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 	if (c->op == GPUCMD_FILL) {
 		room(1);
 		if (currentBlend != GPUBLEND_NORMAL || (c->color >> 24) != 0xFF) { /* (an opaque colour replaces what is below it there too) */
-			blend(100);
+			blend(GPUBLEND_REPLACE);
 		}
 		C2D_DrawRectSolid(c->fx + dx, c->fy, 0.5f, c->fw, c->fh, premul(c->color, &plain));
 	} else if (c->op == GPUCMD_IMAGE) {
+		bool cut = c->clipped != 0;
+		if (cut) { /* the draw's clip, inside the surface's own */
+			float x0 = c->clipX, y0 = c->clipY, x1 = x0 + c->clipW, y1 = y0 + c->clipH;
+			x0 = x0 > 0 ? x0 : 0, y0 = y0 > 0 ? y0 : 0;
+			x1 = x1 < (float)c->target->width ? x1 : (float)c->target->width;
+			y1 = y1 < (float)c->target->height ? y1 : (float)c->target->height;
+			scissor(s, x0, y0, x1 - x0, y1 - y0);
+		}
 		if (!quad_again(c, dx)) {
 			image(c, dx, &plain, eye, true);
 		} /* (strips have shifts of their own: without them KingdomGen's water, which a
 			                                    translated game draws into its canvas, had no depth, 2026-12-03) */
+		if (cut) {
+			scissor(s, 0, 0, (float)c->target->width, (float)c->target->height);
+		}
 	}
 	else if (c->op == GPUCMD_MATRIX) {
 		color_matrix_surface(&Gpu_list, c, s);
@@ -2109,7 +2133,7 @@ static void mosaic(const PortView *v, int eye, int stride)
 	c.tint[0] = c.tint[1] = c.tint[2] = c.tint[3] = 1;
 	/* scene -> small. The sample point of a small pixel is the centre of its square. */
 	begin(small.target);
-	blend(100);
+	blend(GPUBLEND_REPLACE);
 	c.sx = v->x, c.sy = v->y, c.sw = v->w, c.sh = v->h;
 	c.a = c.d = 1.0f / k;
 	c.tx = -v->x / k, c.ty = -v->y / k;
@@ -2117,7 +2141,7 @@ static void mosaic(const PortView *v, int eye, int stride)
 	/* small -> scene */
 	begin(scene[eye].target);
 	scissor(&scene[eye], v->x, v->y, v->w, v->h);
-	blend(100);
+	blend(GPUBLEND_REPLACE);
 	c.sx = 0, c.sy = 0, c.sw = ceilf(v->w / k), c.sh = ceilf(v->h / k);
 	c.a = c.d = k;
 	c.tx = v->x, c.ty = v->y;
@@ -2195,12 +2219,12 @@ static void color_matrix_into(const GpuList *list, const GpuCmd *c, Target *dst,
 	q.sx = x, q.sy = y, q.sw = w, q.sh = h, q.a = q.d = 1;
 	/* the picture so far -> copyT (same place) */
 	begin(copyT.target);
-	blend(100);
+	blend(GPUBLEND_REPLACE);
 	quad_target(dst, 0, 0, &q, 0, &plain);
 	/* copyT -> the picture, one channel at a time */
 	begin(dst->target);
 	scissor(dst, x, y, w, h);
-	blend(100);
+	blend(GPUBLEND_REPLACE);
 	static const GPU_WRITEMASK masks[3] = {GPU_WRITE_RED, GPU_WRITE_GREEN, GPU_WRITE_BLUE};
 	for (int r = 0; r < 3; r++) {
 		const Number *row = m + r * 5;
@@ -2493,7 +2517,20 @@ static void play(const GpuList *list, int eye)
 			} else if (c->op == GPUCMD_MATRIX) {
 				color_matrix(list, c, v, eye);
 			} else {
+				/* a command with a clip of its own (a turned matrix): the scissor cuts it, the view's
+				   rectangle stays around it */
+				bool cut = c->clipped != 0;
+				if (cut) {
+					float x0 = pl.ox + c->clipX * pl.scale, y0 = pl.oy + c->clipY * pl.scale;
+					float x1 = x0 + c->clipW * pl.scale, y1 = y0 + c->clipH * pl.scale;
+					float vx0 = x0 > v->x ? x0 : v->x, vy0 = y0 > v->y ? y0 : v->y;
+					float vx1 = x1 < v->x + v->w ? x1 : v->x + v->w, vy1 = y1 < v->y + v->h ? y1 : v->y + v->h;
+					scissor(&scene[eye], vx0, vy0, vx1 - vx0, vy1 - vy0);
+				}
 				draw_cmd(c, eye ? c->dx : 0, &pl, eye);
+				if (cut) {
+					scissor(&scene[eye], v->x, v->y, v->w, v->h);
+				}
 			}
 			if (c->op == GPUCMD_MOSAIC || c->op == GPUCMD_MATRIX) {
 				cur = &scene[eye]; /* both end drawing into the scene again */
@@ -2686,7 +2723,7 @@ static void show_surfaces(void)
 {
 	static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
 	begin(lower.target);
-	blend(100);
+	blend(GPUBLEND_REPLACE);
 	C2D_DrawRectSolid(0, 0, 0.5f, (float)lower.tw, (float)lower.rows, C2D_Color32(40, 0, 40, 255));
 	int cell = 0;
 	for (int i = 0; i < MAX_SURFACES && cell < 6; i++) {
@@ -2857,7 +2894,7 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 		/* clear it first: video memory is NOT empty on a real console. Where the panel does not
 		   paint, the Homebrew Launcher's last picture showed through (Azahar starts with zeros,
 		   so only the real 3DS showed it) */
-		blend(100);
+		blend(GPUBLEND_REPLACE);
 		C2D_DrawRectSolid(0, 0, 0.5f, (float)lower.tw, (float)lower.rows, C2D_Color32(0, 0, 0, 255));
 		blend(GPUBLEND_NORMAL);
 		lower.fresh = false;
@@ -2970,4 +3007,223 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 	}
 	C2D_Flush();
 	currentBlend = -1;
+}
+
+/* ---- Stage3D on the PICA: the AGAL mapping plan -------------------------------------------
+ * The CPU reference (flash/stage3d_render.c) executes every AGAL opcode and stays the
+ * fallback.  The PICA200's VERTEX (and geometry) units run shaders of their own, but its
+ * FRAGMENT stage is fixed-function (3dbrew "Shader Instruction Set"; libctru has
+ * shaderProgramSetVsh / SetGsh, no Fsh - a fragment program is texture env / alpha test
+ * setup there).  So a fragment AGAL program can only be approximated by the fixed-function
+ * combiners; the CPU reference draws it.  This project has no shader toolchain yet (the
+ * native Samorost port reuses Citro2D's render2d shader, samorost1-3ds/source/canvas.c).
+ *
+ * The table is what a PICA vertex-shader writer will read: for each AGAL opcode, the PICA
+ * instructions (nihstro/3dbrew names: MOV MUL ADD DP3 DP4 RCP RSQ EX2 LG2 FLR MIN MAX SGE
+ * SLT) or the reason it cannot run there.  The real games' own shaders use only
+ * mov mul tex add sub frc max div (the source inventory of the Samorost scripts).
+ */
+typedef struct {
+	GpuPicaKind kind;
+	const char *note;
+} PicaPlan;
+
+static const PicaPlan picaPlan[] = {
+	[AGAL_MOV] = {GpuPicaAlu, "MOV"},
+	[AGAL_ADD] = {GpuPicaAlu, "ADD"},
+	[AGAL_SUB] = {GpuPicaAlu, "ADD, the second source negated"},
+	[AGAL_MUL] = {GpuPicaAlu, "MUL"},
+	[AGAL_DIV] = {GpuPicaSequence, "RCP b, then MUL"},
+	[AGAL_RCP] = {GpuPicaAlu, "RCP"},
+	[AGAL_MIN] = {GpuPicaAlu, "MIN"},
+	[AGAL_MAX] = {GpuPicaAlu, "MAX"},
+	[AGAL_FRC] = {GpuPicaSequence, "FLR, then ADD with the floor negated"},
+	[AGAL_SQT] = {GpuPicaSequence, "RSQ, then MUL"},
+	[AGAL_RSQ] = {GpuPicaAlu, "RSQ"},
+	[AGAL_POW] = {GpuPicaSequence, "LG2, MUL, EX2"},
+	[AGAL_LOG] = {GpuPicaAlu, "LG2"},
+	[AGAL_EXP] = {GpuPicaAlu, "EX2"},
+	[AGAL_NRM] = {GpuPicaSequence, "DP3, RSQ, MUL"},
+	[AGAL_SIN] = {GpuPicaCpu, "the PICA has no sine"},
+	[AGAL_COS] = {GpuPicaCpu, "the PICA has no cosine"},
+	[AGAL_CRS] = {GpuPicaSequence, "MUL and MAD a component"},
+	[AGAL_DP3] = {GpuPicaAlu, "DP3"},
+	[AGAL_DP4] = {GpuPicaAlu, "DP4"},
+	[AGAL_ABS] = {GpuPicaSequence, "MAX(x, -x)"},
+	[AGAL_NEG] = {GpuPicaAlu, "MOV, the source negated"},
+	[AGAL_SAT] = {GpuPicaSequence, "MAX with 0, then MIN with 1"},
+	[AGAL_M33] = {GpuPicaSequence, "three DP3"},
+	[AGAL_M44] = {GpuPicaSequence, "four DP4"},
+	[AGAL_M34] = {GpuPicaSequence, "three DP4"},
+	[AGAL_DDX] = {GpuPicaCpu, "a screen derivative: the fragment stage is fixed-function"},
+	[AGAL_DDY] = {GpuPicaCpu, "a screen derivative: the fragment stage is fixed-function"},
+	[AGAL_IFE] = {GpuPicaBranch, "IF/JMP of the PICA's flow control"},
+	[AGAL_INE] = {GpuPicaBranch, "IF/JMP of the PICA's flow control"},
+	[AGAL_IFG] = {GpuPicaBranch, "IF/JMP of the PICA's flow control"},
+	[AGAL_IFL] = {GpuPicaBranch, "IF/JMP of the PICA's flow control"},
+	[AGAL_ELS] = {GpuPicaBranch, "JMP past the else part"},
+	[AGAL_EIF] = {GpuPicaBranch, "the end of the block"},
+	[AGAL_KIL] = {GpuPicaCpu, "fragment only: the fixed-function alpha test, not a shader instruction"},
+	[AGAL_TEX] = {GpuPicaCpu, "fragment only: the fixed-function texture unit (no TEX in a vertex shader)"},
+	[AGAL_SGE] = {GpuPicaAlu, "SGE"},
+	[AGAL_SLT] = {GpuPicaAlu, "SLT"},
+	[AGAL_SGN] = {GpuPicaSequence, "SLT and SGE, then a select of -1 / 0 / 1"},
+	[AGAL_SEQ] = {GpuPicaSequence, "SGE both ways, MUL (1 when equal)"},
+	[AGAL_SNE] = {GpuPicaSequence, "SGE both ways, then 1 minus the product"},
+};
+
+GpuPicaKind GpuPica_plan(uint32_t agal)
+{
+	return agal < sizeof picaPlan / sizeof picaPlan[0] ? picaPlan[agal].kind : GpuPicaCpu;
+}
+
+const char *GpuPica_planNote(uint32_t agal)
+{
+	return agal < sizeof picaPlan / sizeof picaPlan[0] && picaPlan[agal].note != NULL
+		? picaPlan[agal].note
+		: "not an AGAL opcode";
+}
+
+/* Port_note takes one finished line: the formatted notes of the PICA plan go through here */
+static void pica_note(const char *format, ...)
+{
+	char line[256];
+	va_list args;
+	va_start(args, format);
+	vsnprintf(line, sizeof line, format, args);
+	va_end(args);
+	Port_note(line);
+}
+
+void GpuPica_report(void)
+{
+	int counts[5] = {0};
+	int opcodes = 0;
+	for (uint32_t i = 0; i < sizeof picaPlan / sizeof picaPlan[0]; i++) {
+		if (picaPlan[i].note == NULL) {
+			continue; /* 34-38: no AGAL opcode has these numbers */
+		}
+		counts[picaPlan[i].kind]++;
+		opcodes++;
+	}
+	pica_note("Stage3D PICA plan: %d ALU, %d sequence, %d branch, %d sampler, %d CPU of %d AGAL opcodes",
+	          counts[GpuPicaAlu], counts[GpuPicaSequence], counts[GpuPicaBranch], counts[GpuPicaSampler],
+	          counts[GpuPicaCpu], opcodes);
+	/* the instruction encoder's own checks against 3dbrew's documented layout */
+	pica_note("Stage3D PICA encoder self-check: %d failures", Pica_selfCheck());
+}
+
+/* The DVLB reader: what a shader binary holds, the shape a PICA writer must
+ * produce (libctru shbin.h).  A port that ships one calls this to see it. */
+/* ---- the AGAL -> PICA bridge: stage3d_render.c hands over a vertex program ---------------- */
+
+static PicaProgram picaProgram;
+
+/* an AGAL register to a PICA register number: DST has o0-o15 and r0-r15, SRC v, r and c
+ * (3dbrew "Registers"); a varying write is an output (o0 is the position) */
+static uint8_t picaRegister(uint8_t type, uint8_t index, bool dst)
+{
+	switch (type) {
+	case AGAL_REG_ATTRIBUTE: return PICA_SRC_VERTEX_ATTR(index);
+	case AGAL_REG_CONSTANT: return PICA_SRC_CONSTANT(index);
+	case AGAL_REG_TEMP: return dst ? PICA_DST_TEMP(index) : PICA_SRC_TEMP(index);
+	case AGAL_REG_OUTPUT: return PICA_DST_OUTPUT(index);
+	case AGAL_REG_VARYING: return PICA_DST_OUTPUT(index + 1);
+	default: return 0;
+	}
+}
+
+/* AGAL has component i at bit i (mask) or bits 2i (swizzle); PICA has the mask at 3-i and
+ * the swizzle at 6-2i */
+static uint8_t picaMask(uint8_t mask)
+{
+	uint8_t out = 0;
+	for (int i = 0; i < 4; i++) {
+		if (mask & (1u << i)) {
+			out |= (uint8_t)(1u << (3 - i));
+		}
+	}
+	return out;
+}
+
+static uint8_t picaSwizzle(uint8_t swz)
+{
+	uint8_t out = 0;
+	for (int i = 0; i < 4; i++) {
+		out |= (uint8_t)(((swz >> (2 * i)) & 3) << (6 - 2 * i));
+	}
+	return out;
+}
+
+static void stage3d_pica_begin(void)
+{
+	static bool reported;
+	if (!reported) { /* once, at the first Stage3D program: a game without Stage3D never pays for it */
+		reported = true;
+		GpuPica_report();
+	}
+	Pica_programInit(&picaProgram);
+}
+
+static void stage3d_pica_instr(const Stage3DAgalInstr *in)
+{
+	PicaOp op;
+	memset(&op, 0, sizeof op);
+	op.agal = in->opcode;
+	op.dst = picaRegister(in->dstType, in->dstIndex, true);
+	op.dstMask = picaMask(in->dstMask);
+	op.src1 = picaRegister(in->srcType[0], in->srcIndex[0], false);
+	op.src1Swz = picaSwizzle(in->srcSwizzle[0]);
+	op.src2 = picaRegister(in->srcType[1], in->srcIndex[1], false);
+	op.src2Swz = picaSwizzle(in->srcSwizzle[1]);
+	Pica_programAdd(&picaProgram, &op);
+}
+
+static void stage3d_pica_end(void)
+{
+	static uint32_t binary[512];
+	PicaShader shader;
+	Pica_shaderInit(&shader);
+	shader.program = picaProgram;
+	/* the first slice's fixed tables: one matrix uniform and the position output */
+	shader.uniforms[0].name = "vc0";
+	shader.uniforms[0].reg = 0;
+	shader.uniformCount = 1;
+	shader.outputs[0].type = 0; /* position */
+	shader.outputs[0].reg = 0;
+	shader.outputs[0].mask = 0xF;
+	shader.outputCount = 1;
+	uint32_t size = Pica_writeShader(&shader, binary, sizeof binary);
+	GpuPica_reportDvlb(binary, size);
+}
+
+static void pica_init(void)
+{
+	Stage3D_picaBeginHook = stage3d_pica_begin;
+	Stage3D_picaInstrHook = stage3d_pica_instr;
+	Stage3D_picaEndHook = stage3d_pica_end;
+}
+
+void GpuPica_reportDvlb(const void *data, uint32_t size)
+{
+	if (data == NULL || size < 16) {
+		Port_note("PICA DVLB: no shader binary");
+		return;
+	}
+	DVLB_s *dvlb = DVLB_ParseFile((u32 *)(uintptr_t)data, size);
+	if (dvlb == NULL) {
+		Port_note("PICA DVLB: not a shader binary");
+		return;
+	}
+	pica_note("PICA DVLB: %lu code words, %lu operand descriptor words, %lu entries",
+	          (unsigned long)(dvlb->DVLP.codeSize / 4), (unsigned long)(dvlb->DVLP.opdescSize / 4),
+	          (unsigned long)dvlb->numDVLE);
+	for (u32 i = 0; i < dvlb->numDVLE; i++) {
+		DVLE_s *entry = &dvlb->DVLE[i];
+		pica_note("PICA DVLE %lu: %s, main %lu..%lu, %lu constants, %lu outputs",
+		          (unsigned long)i, entry->type == VERTEX_SHDR ? "vertex" : "geometry",
+		          (unsigned long)entry->mainOffset, (unsigned long)entry->endmainOffset,
+		          (unsigned long)entry->constTableSize, (unsigned long)entry->outTableSize);
+	}
+	DVLB_Free(dvlb);
 }

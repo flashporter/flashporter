@@ -1,10 +1,11 @@
-"""as2c: translate the ActionScript 3 sources of a Flixel game to C (the engine's conventions).
+"""as2c: translate ActionScript 3 sources to C (the engine's conventions).
 
-    python tools/as2c/as2c.py --src original/src --flixel original/src/org/flixel --out game/gen
+    python tools/as2c/as2c.py --src original/src --library original/src/org/flixel --out game/gen
                               [--skip REGEX ...] [--only Class ...] [--engine DIR]
 
 --src      root of the game's .as files (the folder the packages start in)
---flixel   the game's own Flixel sources (any version): translated like the game
+--library  an AS3 library the game uses, translated like the game (its own Flixel or any
+           framework; repeatable; the old name --flixel is still accepted)
 --skip     regular expressions of source paths to leave out
 --out      folder for the generated files: one .c per class, gen.h, gen_report.txt
 
@@ -16,7 +17,8 @@ import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from model import World, add_language_builtins  # noqa: E402
+from model import World, add_language_builtins, BUILTIN_C_FIELDS  # noqa: E402
+from parse import section_name  # noqa: E402
 from players import use_prepared  # noqa: E402
 from emit import Emitter  # noqa: E402
 from reflect import emit_reflect, emit_class_table  # noqa: E402
@@ -75,7 +77,14 @@ def keep_linked(w, files, roots, always=(), unparsed=()):
     for f in files:
         path = getattr(f, "path", None)
         text = path.read_text(encoding="utf-8", errors="replace") if path else ""
-        words[f] = set(re.findall(r"[A-Za-z_$][\w$]*", _CODE_ONLY.sub(lambda m: m.group(1) or " ", text)))
+        # a word may start with a digit: FFDec writes the SWF's own names as §0A_png$...§ and
+        # parse.py keeps 0A_png$... (a class name that is no AS3 identifier but a real class)
+        code = _CODE_ONLY.sub(lambda m: m.group(1) or " ", text)
+        words[f] = set(re.findall(r"[A-Za-z0-9_$][\w$]*", code))
+        # and §1_png$...-497...§ is kept as the sanitized 1_png$..._497...: the same rule as
+        # parse.py's tokenizer, or the '-' hides the class from the search
+        for inner in re.findall(r"§([^§\n]*)§", code):
+            words[f].add(section_name(inner))
     needed = {"Error", "ReferenceError", "TypeError"} | set(always) | set(roots)
     todo = list(needed)
     seen_files = set()
@@ -124,14 +133,19 @@ def computed_class_lookups(files):
     return out
 
 
+def error_stem(e):
+    """a file's stem from a World error ("path: message"): a Windows drive letter is not a separator"""
+    p = e.split(":")[0] if not re.match(r"^[A-Za-z]:", e) else e[:2] + e[2:].split(":")[0]
+    return pathlib.Path(p).stem
+
+
 def package_base(folder):
     """the folder that the package names of `folder`'s classes start from (org/flixel/FlxG.as with
     `package org.flixel` -> the folder above org): a Flixel outside the game's sources then names its
     files (and its [Embed]s) org/flixel/... as one inside them would"""
-    import re as _re
     folder = pathlib.Path(folder)
     for f in sorted(folder.glob("*.as")):
-        m = _re.search(r"^\s*package\s+([\w.]+)", f.read_text(encoding="utf-8", errors="replace"), _re.M)
+        m = re.search(r"^\s*package\s+([\w.]+)", f.read_text(encoding="utf-8", errors="replace"), re.M)
         if m:
             base = folder
             for _ in m.group(1).split("."):
@@ -143,29 +157,40 @@ def package_base(folder):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", required=True)
-    ap.add_argument("--flixel", required=True)
+    ap.add_argument("--library", action="append", default=[], metavar="DIR",
+                    help="an AS3 library the game uses, translated like the game (its own Flixel or any "
+                         "framework); repeatable")
+    ap.add_argument("--flixel", action="append", dest="library", help=argparse.SUPPRESS)  # the old name
     ap.add_argument("--out", required=True)
     ap.add_argument("--skip", nargs="*", default=[])
     ap.add_argument("--roots", nargs="*", default=[],
                     help="translated: the document classes (the SWF's class and its [Frame] factoryClass): only the "
                          "classes they reach are translated, as the Flash compiler links only those")
-    ap.add_argument("--only", nargs="*", default=[])
+    ap.add_argument("--only", nargs="*", default=[], help="translate only these classes and what they reach (a linkable subset)")
     ap.add_argument("--trace", nargs="*", default=[],
                     help="C names of functions that get a log line (As3_stepHook) before each top-level statement: "
                          "to find a slow or hanging line on the console. Remove again when found.")
     ap.add_argument("--texts", default=None,
                     help="the game's port/texts.json: its \"code\" texts, word for word, are changed in the game's and its "
                          "Flixel's code (texts.py); a text that is nowhere stops the translation")
+    ap.add_argument("--config", action="append", default=[], metavar="NAME=VALUE",
+                    help="a CONFIG::name compile constant (port.json config); undefined is false, as mxmlc")
     ap.add_argument("--engine", default=str(pathlib.Path(__file__).resolve().parents[2]))
     # the game's own Flixel sources (any version) are translated like the game, on top of the flash.* runtime
     # (flash/, tools/as2c/lib)
     ap.add_argument("--strict", action="store_true",
-                    help="exit 1 when a source did not parse or a class crashed the tool (port.py gen: the "
-                         "output is then not published and the last good translation stays)")
+                    help="exit 1 when a source did not parse, a class crashed the tool, or a place stayed untranslated "
+                         "(AS2C_TODO, an engine function the headers do not declare): port.py gen does not publish the "
+                         "output then and the last good translation stays")
+    ap.add_argument("--allow-todo", action="store_true",
+                    help="with --strict: untranslated places are reported but do not fail (a partial port)")
     a = ap.parse_args()
 
     engine = pathlib.Path(a.engine)
     w = World()
+    for kv in a.config:
+        k, _, val = kv.partition("=")
+        w.config[k] = val if val != "" else "true"
     add_language_builtins(w)
     headers = [engine / "as3" / "as3.h"] + sorted((engine / "flash").glob("*.h"))
     rt = engine / "as3" / "as3rt.h"
@@ -173,16 +198,18 @@ def main():
         headers.append(rt)
     w.add_c_headers(headers)
     w.derive_builtin_methods()
-    flixel = pathlib.Path(a.flixel).resolve()
-    if not any(flixel.rglob("*.as")):
-        # without the Flixel sources every Flixel name is unknown: hundreds of AS2C_TODOs, no clear error
-        sys.exit("as2c: no Flixel sources (.as files) under --flixel %s (port.json \"translated\": {\"flixel\"})" % flixel)
+    libraries = [pathlib.Path(p).resolve() for p in a.library]
+    for library in libraries:
+        if not any(library.rglob("*.as")):
+            # without the library sources its names are all unknown: hundreds of AS2C_TODOs, no clear error
+            sys.exit("as2c: no ActionScript sources (.as files) under --library %s (port.json \"translated\": {\"libraries\"})" % library)
     src = pathlib.Path(a.src).resolve()
-    first_flixel = len(w.files)
-    w.add_source_tree(flixel, engine=False, rel_root=src if src in flixel.parents else package_base(flixel))
-    flixel_files = w.files[first_flixel:]
-    rel_flixel = flixel.relative_to(src).as_posix() if src in flixel.parents else None
-    skip = list(a.skip) + (["^" + rel_flixel + "/"] if rel_flixel else [])
+    first_library = len(w.files)
+    for library in libraries:
+        w.add_source_tree(library, engine=False, rel_root=src if src in library.parents else package_base(library))
+    library_files = w.files[first_library:]
+    rel_libraries = [library.relative_to(src).as_posix() for library in libraries if src in library.parents]
+    skip = list(a.skip) + ["^" + r + "/" for r in rel_libraries]
     # tools/as2c/lib: the parts of the AS3 language and of flash.* that are written in AS3 (Error and its
     # subclasses...), translated like the game's classes. First, so a game's own class of the same name wins.
     lib = pathlib.Path(__file__).resolve().parent / "lib"
@@ -197,11 +224,11 @@ def main():
         text_table = texts.load(a.texts) if a.texts else []
     except texts.TextTableError as e:
         sys.exit("as2c: %s" % e)
-    nowhere = texts.apply(text_table, flixel_files + w.files[first_game:])
+    nowhere = texts.apply(text_table, library_files + w.files[first_game:])
     if nowhere:
         # a typing error in the table, or the game's code changed: the port would show the old text, unseen
         sys.exit("as2c: %s: no string of the code is %s" % (a.texts, ", ".join(repr(t) for t in nowhere)))
-    players = use_prepared(flixel_files + w.files[first_game:])  # players.py
+    players = use_prepared(library_files + w.files[first_game:])  # players.py
     w.register_sources()
     # the library's classes stand for the Flash Player's native ones: see Emitter.lib_fields_function
     for f in lib_files:
@@ -214,8 +241,7 @@ def main():
         # the game, its Flixel and the library: what the compiler links from the document class; the
         # Flash Player part (platform/flash) makes Stage, KeyboardEvent... by name
         # a file that did not parse still counts as a name (a linked class naming it keeps its error)
-        error_stem = lambda e: pathlib.Path(e.split(":")[0] if not re.match(r"^[A-Za-z]:", e) else e[:2] + e[2:].split(":")[0]).stem  # noqa: E731
-        not_linked, linked = keep_linked(w, list(w.files), a.roots, always=("Stage", "KeyboardEvent", "MouseEvent", "Bitmap", "DisplayObject"),
+        not_linked, linked = keep_linked(w, list(w.files), a.roots, always=("Stage", "KeyboardEvent", "MouseEvent", "Bitmap", "DisplayObject", "RegExp"),
                                          unparsed={error_stem(e) for e in w.errors})
         # a file that did not parse: an error only when its class is linked (file name = class name)
         kept = [e for e in w.errors if error_stem(e) in linked]
@@ -224,8 +250,18 @@ def main():
         lookups = computed_class_lookups(w.files)
     else:
         # no document class (the tests): the library classes the game and its Flixel use
-        keep_used_library(w, lib, lib_files, src, w.files[first_game:], flixel_files, exclude=(),
-                          always=("Stage", "KeyboardEvent", "MouseEvent", "Bitmap", "DisplayObject"))
+        keep_used_library(w, lib, lib_files, src, w.files[first_game:], library_files, exclude=(),
+                          always=("Stage", "KeyboardEvent", "MouseEvent", "Bitmap", "DisplayObject", "RegExp"))
+    if a.only:
+        # --only X: X and everything it reaches, so the output is a whole program (as --roots for a
+        # document class). Filtering only the written files left gen.h, reflect.c and the GVT
+        # dispatch naming classes that were not there: the output did not link (2026-12-08).
+        known = {ci.name for ci in w.classes.values()}
+        roots = [n for n in a.only if n in known]
+        if not roots:
+            sys.exit("as2c: --only: no such class: %s" % ", ".join(a.only))
+        keep_linked(w, list(w.files), roots, always=("Stage", "KeyboardEvent", "MouseEvent", "Bitmap", "DisplayObject", "RegExp"),
+                    unparsed={error_stem(e) for e in w.errors})
     # an engine class (tools/as2c/lib_native: declarations of C) is not built on the library's AS3
     # classes: a C struct has no fields of an AS3 parent, and a member typed with a library class holds
     # no such object in C: it is used as an untyped value.
@@ -254,12 +290,20 @@ def main():
         for m in ci.members.values():
             if m.kind == "field" and (m.static or m.embed) and "%s_%s" % (ci.name, m.name) in w.classes:
                 m.scname = m.name + "_"
-    # a field that a parent class also has (AS3 keeps both: private fields of two classes): its own C name
+    # a field that a parent class also has: AS3 keeps both only when the parent's field is private
+    # (not visible to the subclass), so only that one gets its own C name. A visible parent field
+    # cannot be redeclared in AS3 (compiler 1152); code that still does it means the parent's field
+    # (Away3D's Swf.ini is AbstractParser.ini), so the declaration is an alias of it.
     for ci in w.classes.values():
         if ci.engine or ci.interface:
             continue
         for m in ci.members.values():
             if m.kind != "field" or m.static:
+                continue
+            # a builtin parent's C struct fields (DICTIONARY_FIELDS...): Away3D's
+            # MaterialLibrary extends Dictionary and declares its own length
+            if m.name in BUILTIN_C_FIELDS.get(ci.extends, ()):
+                m.cname = "%s__%s" % (ci.name, m.name)
                 continue
             p = w.classes.get(ci.extends) if ci.extends else None
             seen = set()
@@ -267,14 +311,16 @@ def main():
                 seen.add(p.name)
                 pm = p.members.get(m.name)
                 if pm is not None and pm.kind == "field" and not pm.static:
-                    m.cname = "%s__%s" % (ci.name, m.name)
+                    if pm.access == "'p'" or p.builtin or p.engine:
+                        m.cname = "%s__%s" % (ci.name, m.name)
+                    else:
+                        m.inherited_field = pm
                     break
                 p = w.classes.get(p.extends) if p.extends else None
 
     em = Emitter(w, src)
     em.undefined = []
-    em.unparsed = {pathlib.Path(e.split(":")[0] if not re.match(r"^[A-Za-z]:", e) else e[:2] + e[2:].split(":")[0]).stem
-                   for e in w.errors}
+    em.unparsed = {error_stem(e) for e in w.errors}
     em.trace = set(a.trace)
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -286,8 +332,6 @@ def main():
             ci = w.classes[cnode.name]
             if ci.node is not cnode:
                 continue  # a second class with the same name: the last one wins
-            if a.only and ci.name not in a.only:
-                continue
             try:
                 c, h = em.emit_class(ci)
             except Exception as e:  # report and go on: one bad class must not hide the others
@@ -307,7 +351,7 @@ def main():
     header += em.emit_interface_checks()
     refl, no_thunk = emit_reflect(em)
     (out / "reflect.c").write_text("\n".join(refl) + "\n", encoding="utf-8", newline="\n")
-    names = sorted(ci.name for ci in w.classes.values() if not ci.engine and not ci.interface and (not a.only or ci.name in a.only))
+    names = sorted(ci.name for ci in w.classes.values() if not ci.engine and not ci.interface)
     (out / "classes.c").write_text("\n".join(emit_class_table(em, names)) + "\n", encoding="utf-8", newline="\n")
     header += ["", "#endif"]
     (out / "gen.h").write_text("\n".join(header) + "\n", encoding="utf-8", newline="\n")
@@ -346,10 +390,11 @@ def main():
     print("crashed: %d, todo: %d, missing engine functions: %d, dynamic names: %d" % (len(failed), len(em.todos), len(em.missing_c), len(em.dyn_names)))
     for e in w.source_errors:
         print("as2c: " + e, file=sys.stderr)
-    if a.strict and (w.errors or w.source_errors or failed):
+    if a.strict and (w.errors or w.source_errors or failed or (not a.allow_todo and (em.todos or em.missing_c))):
         # a source that did not parse is a class the C does not have: the rest still compiles and the
         # game fails later where it reaches that class (audit F3DS-03, 2026-11-25)
-        print("as2c: %d parse errors, %d classes crashed the tool (see %s)" % (len(w.errors), len(failed), out / "gen_report.txt"),
+        print("as2c: %d parse errors, %d classes crashed the tool, %d untranslated places, %d engine functions not declared (see %s)"
+              % (len(w.errors), len(failed), len(em.todos), len(em.missing_c), out / "gen_report.txt"),
               file=sys.stderr)
         sys.exit(1)
 

@@ -7,18 +7,16 @@ package flash.media
 
 	public class Video extends DisplayObject
 	{
+		// ADAPTATION: the console plays no video (no NetStream decoder, no camera): these four are kept
+		// for the API shape but do nothing (videoWidth/videoHeight stay 0); width/height are ignored.
 		public var deblocking:int = 0;
 		public var smoothing:Boolean = false;
 		public var videoWidth:int = 0;
 		public var videoHeight:int = 0;
-		private var w:Number;
-		private var h:Number;
 
 		public function Video(width:int = 320, height:int = 240)
 		{
 			super();
-			w = width;
-			h = height;
 		}
 
 		public function attachNetStream(netStream:Object):void {}

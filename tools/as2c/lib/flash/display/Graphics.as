@@ -209,6 +209,70 @@ package flash.display
 			}
 		}
 
+		// flash.display.GraphicsPathCommand: a path as commands and the numbers they take
+		public function drawPath(commands:Vector.<int>, data:Vector.<Number>, winding:String = "evenOdd"):void
+		{
+			if (commands == null || data == null)
+				return;
+			var i:int = 0, d:int = 0;
+			while (i < commands.length) {
+				var command:int = commands[i++];
+				if (command == GraphicsPathCommand.MOVE_TO) {
+					moveTo(data[d], data[d + 1]);
+					d += 2;
+				} else if (command == GraphicsPathCommand.LINE_TO) {
+					lineTo(data[d], data[d + 1]);
+					d += 2;
+				} else if (command == GraphicsPathCommand.CURVE_TO) {
+					curveTo(data[d], data[d + 1], data[d + 2], data[d + 3]);
+					d += 4;
+				} else if (command == GraphicsPathCommand.WIDE_MOVE_TO) {
+					// a WIDE_* command has four numbers: x and y as 32-bit fixed, then the real x and y
+					moveTo(data[d + 2], data[d + 3]);
+					d += 4;
+				} else if (command == GraphicsPathCommand.WIDE_LINE_TO) {
+					lineTo(data[d + 2], data[d + 3]);
+					d += 4;
+				} else if (command == 6) {
+					// CUBIC_CURVE_TO (Flash Player 11): six numbers; left unread, every later point was off
+					cubicCurveTo(data[d], data[d + 1], data[d + 2], data[d + 3], data[d + 4], data[d + 5]);
+					d += 6;
+				}
+			}
+		}
+
+		// fills, strokes and paths in one call (the items of a GraphicsPath drawing)
+		public function drawGraphicsData(graphicsData:Vector.<IGraphicsData>):void
+		{
+			if (graphicsData == null)
+				return;
+			for (var i:int = 0; i < graphicsData.length; i++) {
+				var item:Object = graphicsData[i];
+				if (item is GraphicsSolidFill) {
+					var fill:GraphicsSolidFill = item as GraphicsSolidFill;
+					beginFill(fill.color, fill.alpha);
+				} else if (item is GraphicsBitmapFill) {
+					var bitmapFill:GraphicsBitmapFill = item as GraphicsBitmapFill;
+					beginBitmapFill(bitmapFill.bitmapData, bitmapFill.matrix, bitmapFill.repeat, bitmapFill.smooth);
+				} else if (item is GraphicsEndFill) {
+					endFill();
+				} else if (item is GraphicsStroke) {
+					var stroke:GraphicsStroke = item as GraphicsStroke;
+					var color:uint = 0, alpha:Number = 1;
+					if (stroke.fill is GraphicsSolidFill) {
+						color = (stroke.fill as GraphicsSolidFill).color;
+						alpha = (stroke.fill as GraphicsSolidFill).alpha;
+					}
+					lineStyle(stroke.thickness, color, alpha, stroke.pixelHinting, stroke.scaleMode,
+					          stroke.caps, stroke.joints, stroke.miterLimit);
+				} else if (item is GraphicsPath) {
+					var path:GraphicsPath = item as GraphicsPath;
+					drawPath(path.commands, path.data, path.winding);
+				}
+				// GraphicsTrianglePath: this raster path fills no textured triangles
+			}
+		}
+
 		public function copyFrom(source:Graphics):void
 		{
 			_version++;

@@ -1,0 +1,140 @@
+// flash.display.SimpleButton written in AS3 (tools/as2c/lib). Rules from the Flash Player
+// documentation:
+// * the four states are DisplayObjects drawn in the button's space; they are NOT children of
+//   the button in the display list (it is no container), so their own matrix is applied after
+//   the button's;
+// * hitTestState is the hit area for the mouse; with none the button is inactive (the
+//   Flash Player docs: "the SimpleButton is inactive - it does not respond to user input
+//   events"). hitTestPoint is the geometric test of the state drawn now (as Flash's is:
+//   Ruffle tests the current state child there);
+// * enabled = false: no mouse hit, and the up state is shown;
+// * the state drawn: up (away), over (pointer over it), down (pressed over it); a missing
+//   state falls back down -> over -> up, over -> up;
+// * the pointer events (ROLL_OVER / ROLL_OUT / MOUSE_DOWN / MOUSE_UP / CLICK, sent to the
+//   button by the platform: platform/flash/flash_port.c) move it between them.
+package flash.display
+{
+	import flash.events.Event;
+	import flash.events.MouseEvent;
+
+	public class SimpleButton extends InteractiveObject
+	{
+		public var upState:DisplayObject;
+		public var overState:DisplayObject;
+		public var downState:DisplayObject;
+		public var hitTestState:DisplayObject;
+		public var useHandCursor:Boolean = true;
+		public var trackAsMenu:Boolean = false;
+		public var soundTransform:Object;
+
+		private var _enabled:Boolean = true;
+		// the pointer as the button's events have shown it
+		private var over:Boolean = false;
+		private var pressed:Boolean = false;
+
+		public function SimpleButton(upState:DisplayObject = null, overState:DisplayObject = null,
+		                             downState:DisplayObject = null, hitTestState:DisplayObject = null)
+		{
+			super();
+			this.upState = upState;
+			this.overState = overState;
+			this.downState = downState;
+			this.hitTestState = hitTestState;
+		}
+
+		public function get enabled():Boolean
+		{
+			return _enabled;
+		}
+
+		// Flash sets a disabled button back to its up state (Ruffle: set_enabled)
+		public function set enabled(value:Boolean):void
+		{
+			_enabled = value;
+			if (!value) {
+				over = false;
+				pressed = false;
+			}
+		}
+
+		// the state drawn now
+		private function currentState():DisplayObject
+		{
+			if (!_enabled)
+				return upState;
+			if (pressed)
+				return downState != null ? downState : (overState != null ? overState : upState);
+			if (over)
+				return overState != null ? overState : upState;
+			return upState;
+		}
+
+		// the state drawn now, in this button's space
+		private function stateThrough(s:DisplayObject, m:Array):Array
+		{
+			return s == null ? null : s.boundsThrough(concatMatrix(s.localMatrix(), m));
+		}
+
+		// hitTestPoint is the geometric test of what is drawn now (DisplayObject.hitTestPoint)
+		override public function hitTestPoint(x:Number, y:Number, shapeFlag:Boolean = false):Boolean
+		{
+			var b:Array = stateThrough(currentState(), concatenatedMatrix());
+			return b != null && x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
+		}
+
+		// what the mouse goes to (mouseTargetAt): the hit area, hitTestState, in this button's
+		// space -- the states are not children of the button. No hitTestState: inactive
+		override public function mouseHitTest(x:Number, y:Number):Boolean
+		{
+			if (!_enabled)
+				return false;
+			var h:DisplayObject = hitTestState;
+			if (h == null || !h.visible)
+				return false;
+			var b:Array = stateThrough(h, concatenatedMatrix());
+			return b != null && x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
+		}
+
+		// the state's content and children count for the button's bounds, as a child's would
+		override public function addBounds(a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
+		{
+			var s:DisplayObject = currentState();
+			if (s != null && s.visible)
+				s.addBoundsAsChild(a, b, c, d, tx, ty);
+		}
+
+		override public function renderContent(target:BitmapData, m:Array, ct:Array):void
+		{
+			var s:DisplayObject = currentState();
+			if (s != null && s.visible && s.alpha > 0)
+				s.renderTree(target, s.matrixIn(m), s.childCT(ct));
+		}
+
+		// The platform sends the pointer events at the object mouseTargetAt found (this
+		// button): the state changes before the listeners run, as in Flash Player.
+		override public function dispatchEvent(event:Event):Boolean
+		{
+			if (event is MouseEvent)
+				pointer((event as MouseEvent).type, (event as MouseEvent).buttonDown);
+			return super.dispatchEvent(event);
+		}
+
+		private function pointer(type:String, pressedNow:Boolean):void
+		{
+			if (type == MouseEvent.ROLL_OVER || type == MouseEvent.MOUSE_OVER) {
+				over = true;
+				pressed = pressedNow; // rolling back onto it with the button still down
+			} else if (type == MouseEvent.ROLL_OUT || type == MouseEvent.MOUSE_OUT) {
+				over = false;
+				pressed = false;
+			} else if (type == MouseEvent.MOUSE_DOWN) {
+				pressed = true;
+			} else if (type == MouseEvent.MOUSE_UP) {
+				pressed = false;
+			} else if (type == MouseEvent.CLICK || type == MouseEvent.DOUBLE_CLICK) {
+				pressed = false;
+				over = true; // a click only comes when the pointer went down and up on it
+			}
+		}
+	}
+}

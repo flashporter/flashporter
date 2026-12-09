@@ -1,6 +1,6 @@
 /* A RECORDED PLAY, written (platform/common/script.h has the format and reads it back). The caller gives every
  * game frame's input and clock before the frame runs; the lines are put together here without printf: a frame costs
- * a few comparisons, and its clock 3 characters ("steps": the ms since the frame before, 60 frames to a line). */
+ * a few comparisons, and its clock at most 5 characters ("steps": the ms since the frame before, 60 frames to a line). */
 #ifndef FLASHPORTER_PLAYLOG_H
 #define FLASHPORTER_PLAYLOG_H
 #include <stdbool.h>

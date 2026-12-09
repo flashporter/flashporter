@@ -174,9 +174,9 @@ package flash.display
 		}
 
 		public var blendMode:String = "normal";
-		private var _blendShader:Shader;
-		/* a Shader as the blend mode (Pixel Bender): kept; drawn as BlendMode.NORMAL */
-		public function set blendShader(value:Shader):void { _blendShader = value; blendMode = "shader"; }
+		// ADAPTATION: a Shader as the blend mode (Pixel Bender) is not run on the console and there is
+		// no blendShader getter: the value is dropped; it draws as BlendMode.NORMAL.
+		public function set blendShader(value:Shader):void { blendMode = "shader"; }
 		public var filters:Array = [];
 		public var scrollRect:Rectangle;
 		public var opaqueBackground:Object;
@@ -525,6 +525,14 @@ package flash.display
 		{
 			var b:Array = boundsThrough(concatenatedMatrix());
 			return b != null && x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
+		}
+
+		// What the mouse goes to (DisplayObjectContainer.mouseTargetAt): the same as
+		// hitTestPoint, except where the mouse's area is not what is drawn -- a SimpleButton's
+		// is its hitTestState (Flash: mouse picking and hitTestPoint differ there).
+		public function mouseHitTest(x:Number, y:Number):Boolean
+		{
+			return hitTestPoint(x, y);
 		}
 
 		// ---- drawing (the Stage onto the screen, BitmapData.draw(displayObject)) --------------------

@@ -12,7 +12,9 @@ Flash (ActionScript 3) games on the Nintendo 3DS, **translated line by line** to
   scripted runs and pictures) and on the 3DS; `platform/3ds` and `platform/host` hold the GPU and
   sound players.
 * `tools/`: the commands (`port.py`, `all_games.py`, `plays.py`) and their helpers (`port_override.py`,
-  `game_sync.py`, `braces.py`); `tools/home` the HOME menu (icon, banner, .cia); `tools/azahar` runs in the
+  `port_hooks_gen.py`, `port_layers.py`, `game_schema.py`, `game_sync.py`, `braces.py`, `api_report.py`,
+  `controls_report.py`);
+  `tools/home` the HOME menu (icon, banner, .cia); `tools/azahar` runs in the
   emulator (`azahar_shot.ps1`, the profiler, long soak scripts); `tools/pictures` picture checks and 3D depth
   maps; `tools/dspadpcm` the sound encoder; `tools/game_repo` the files every game repository gets;
   `tools/flixel_src` Flixel 2.55 for the tests.
@@ -23,12 +25,13 @@ were taken out on 2026-12-05 (`../_native_backup/`); the translated program is e
 
 * Rules for AI agents: [AGENTS.md](AGENTS.md)
 * How to port a game: [docs/PORTING_GUIDE.md](docs/PORTING_GUIDE.md)
+* Adding your own code to a game (port/ overrides, hooks, layers): [guide section 7.1](docs/PORTING_GUIDE.md#71-replacing-a-generated-function-for-one-game-port-overrides)
 * Plan and history: [docs/AS2C_GENERAL_PLAN.md](docs/AS2C_GENERAL_PLAN.md)
 
 ```
 python tools/all_games.py check sync build deploy
 ```
-translates every Flixel game in the folders next to this one (`../<name>`), tests each on the
+translates every game of `games.txt` (the folders next to this one, `../<name>`), tests each on the
 PC, builds the .3dsx files and puts them on the Azahar emulator's SD card. `python tools/all_games.py cia` then
 makes the .cia files for the HOME menu.
 

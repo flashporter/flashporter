@@ -17,6 +17,13 @@ package
 			trace(j.getMonth(), j.getDate(), j.setHours(25), j.getDay());
 			var now:Date = new Date();
 			trace(now.fullYear >= 2024, now.getTimezoneOffset(), new Date(99, 0).getFullYear(), new Date(NaN).toString());
+			trace(new Date(NaN).toDateString(), new Date(NaN).toTimeString());
+			// ISO 8601 dates
+			trace(Date.parse("1970-01-01T00:00:00Z"), Date.parse("1970-01-01T01:00:00+01:00"), Date.parse("2000-01-01") == Date.UTC(2000, 0, 1));
+			// the UTC property setters
+			var utc:Date = new Date(0);
+			utc.fullYearUTC = 1990;
+			trace(utc.fullYearUTC, utc.getUTCFullYear());
 			trace(new Date(5) < new Date(6), new Date(7).valueOf() + 1);
 		}
 	}

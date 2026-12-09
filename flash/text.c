@@ -9,6 +9,7 @@
 const char *TextField_fontRoot = "assets/fonts";
 
 typedef struct Glyph {
+	uint32_t code; /* the code point, sorted: a binary search finds it */
 	uint8_t advance, w, h;
 	int8_t xoff, yoff;
 	uint8_t *alpha;
@@ -18,9 +19,14 @@ typedef struct Font {
 	char name[32];
 	int size;
 	int ascent, descent, lineHeight;
-	Glyph glyphs[96];
+	Glyph *glyphs; /* from the .font file: format 1 is the 95 ASCII glyphs, format 2 the ones the text needs */
+	int glyphCount;
 	struct Font *next;
 } Font;
+
+#define FONT_MAGIC 0x544E4F46u /* "FONT", the first word of format 2 */
+#define FONT_VERSION 2
+#define FONT_MAX_GLYPHS 65536
 
 static Font *fonts;
 
@@ -33,39 +39,134 @@ static const char *font_file(const char *name)
 	return name;
 }
 
-/* read <root>/<name>_<size>.font into f: false when there is no such file */
+/* one glyph entry after its code point: 5 header bytes then w*h alpha bytes */
+static bool glyph_read(Glyph *gl, FILE *in)
+{
+	uint8_t g[5];
+	if (fread(g, 5, 1, in) != 1) {
+		return false;
+	}
+	gl->advance = g[0];
+	gl->w = g[1];
+	gl->h = g[2];
+	gl->xoff = (int8_t)g[3];
+	gl->yoff = (int8_t)g[4];
+	gl->alpha = as3_alloc((size_t)(gl->w * gl->h) + 1);
+	return !(gl->w && gl->h) || fread(gl->alpha, (size_t)(gl->w * gl->h), 1, in) == 1;
+}
+
+/* read <root>/<name>_<size>.font into f: false when there is no such file (or it is broken).
+   format 2 (tools/port.py convert_font): magic, version, ascent, descent, line height, count,
+   then count x {code point, glyph}; format 1 (older assets): ascent, descent, line height, 95 ASCII glyphs */
 static bool font_read(Font *f, const char *name, int size)
 {
 	char path[512];
 	snprintf(path, sizeof path, "%s/%s_%d.font", TextField_fontRoot, name, size);
 	FILE *in = fopen(path, "rb");
-	if (in != NULL) {
+	if (in == NULL) {
+		return false;
+	}
+	f->glyphCount = 0;
+	uint32_t magic = 0;
+	if (fread(&magic, sizeof magic, 1, in) != 1) {
+		fclose(in);
+		return false;
+	}
+	if (magic == FONT_MAGIC) {
+		uint32_t version = 0, count = 0;
 		int32_t header[3];
-		if (fread(header, sizeof header, 1, in) == 1) {
+		bool ok = fread(&version, sizeof version, 1, in) == 1 && version == FONT_VERSION &&
+			fread(header, sizeof header, 1, in) == 1 && fread(&count, sizeof count, 1, in) == 1 &&
+			count <= FONT_MAX_GLYPHS;
+		if (ok) {
 			f->ascent = header[0];
 			f->descent = header[1];
 			f->lineHeight = header[2];
-			for (int c = 0; c < 95; c++) {
-				uint8_t g[5];
-				if (fread(g, 5, 1, in) != 1) {
-					break;
-				}
+			f->glyphs = as3_alloc((count ? count : 1) * sizeof *f->glyphs);
+			for (uint32_t c = 0; c < count; c++) {
 				Glyph *gl = &f->glyphs[c];
-				gl->advance = g[0];
-				gl->w = g[1];
-				gl->h = g[2];
-				gl->xoff = (int8_t)g[3];
-				gl->yoff = (int8_t)g[4];
-				gl->alpha = as3_alloc((size_t)(gl->w * gl->h) + 1);
-				if (gl->w && gl->h && fread(gl->alpha, (size_t)(gl->w * gl->h), 1, in) != 1) {
+				if (fread(&gl->code, sizeof gl->code, 1, in) != 1 || !glyph_read(gl, in)) {
+					ok = false;
 					break;
 				}
+				f->glyphCount = (int)c + 1;
 			}
 		}
 		fclose(in);
-		return true;
+		return ok;
 	}
-	return false;
+	/* format 1: the header begins at the file start */
+	if (fseek(in, 0, SEEK_SET) != 0) {
+		fclose(in);
+		return false;
+	}
+	int32_t header[3];
+	if (fread(header, sizeof header, 1, in) != 1) {
+		fclose(in);
+		return false;
+	}
+	f->ascent = header[0];
+	f->descent = header[1];
+	f->lineHeight = header[2];
+	f->glyphs = as3_alloc(95 * sizeof *f->glyphs);
+	for (int c = 0; c < 95; c++) {
+		Glyph *gl = &f->glyphs[c];
+		gl->code = 32u + (uint32_t)c;
+		if (!glyph_read(gl, in)) {
+			break; /* a cut file: what was read stays (as before) */
+		}
+		f->glyphCount = c + 1;
+	}
+	fclose(in);
+	return true;
+}
+
+/* the glyph of a code point, NULL when the font has none */
+static Glyph *font_glyph(Font *f, uint32_t code)
+{
+	/* both formats begin with ASCII 32..126: the common text needs no search */
+	if (code >= 32 && code < 127 && f->glyphCount >= 95 && f->glyphs[0].code == 32 && f->glyphs[94].code == 126) {
+		return &f->glyphs[code - 32];
+	}
+	int lo = 0, hi = f->glyphCount - 1;
+	while (lo <= hi) {
+		int mid = (lo + hi) / 2;
+		if (f->glyphs[mid].code == code) {
+			return &f->glyphs[mid];
+		}
+		if (f->glyphs[mid].code < code) {
+			lo = mid + 1;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	return NULL;
+}
+
+/* the code point at p (a NUL-terminated UTF-8 text) and the bytes it takes; an invalid byte is a
+   code point of its own (no glyph: skipped) */
+static uint32_t utf8_next(const unsigned char *p, int *bytes)
+{
+	uint32_t c = p[0];
+	if (c < 0x80) {
+		*bytes = 1;
+		return c;
+	}
+	if ((c & 0xE0) == 0xC0 && p[1] != 0 && (p[1] & 0xC0) == 0x80) {
+		*bytes = 2;
+		return ((c & 0x1Fu) << 6) | (p[1] & 0x3Fu);
+	}
+	if ((c & 0xF0) == 0xE0 && p[1] != 0 && p[2] != 0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
+		*bytes = 3;
+		return ((c & 0x0Fu) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
+	}
+	if ((c & 0xF8) == 0xF0 && p[1] != 0 && p[2] != 0 && p[3] != 0 &&
+		(p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) {
+		*bytes = 4;
+		return ((c & 0x07u) << 18) | ((p[1] & 0x3Fu) << 12) | ((p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu);
+	}
+	*bytes = 1;
+	return c;
 }
 
 /* the sizes tools/port.py makes (DEFAULT_FONT_SIZES, plus a game's own font_sizes) */
@@ -132,6 +233,8 @@ static Font *font_load(const char *name, int size)
 	Font *f = as3_alloc(sizeof *f);
 	snprintf(f->name, sizeof f->name, "%s", name);
 	f->size = size;
+	f->glyphs = NULL;
+	f->glyphCount = 0;
 	/* not there: the same font at the nearest size, else Flixel's system font. Flash draws a text whose
 	   font is missing with a device font: it is still seen. Here it was drawn with no glyphs at all
 	   (Level Up!'s system_18, a "Times New Roman" default, Snailiad's fonts under file names: no text,
@@ -164,11 +267,15 @@ NativeTextField *NativeTextField_new(void)
 static int text_width(Font *f, const char *s, size_t n)
 {
 	int w = 0;
-	for (size_t i = 0; i < n; i++) {
-		unsigned char c = (unsigned char)s[i];
-		if (c >= 32 && c < 127) {
-			w += f->glyphs[c - 32].advance;
+	const unsigned char *p = (const unsigned char *)s;
+	for (size_t i = 0; i < n && p[i];) {
+		int bytes;
+		uint32_t code = utf8_next(p + i, &bytes);
+		Glyph *g = font_glyph(f, code);
+		if (g != NULL) {
+			w += g->advance;
 		}
+		i += (size_t)bytes;
 	}
 	return w;
 }
@@ -250,8 +357,13 @@ NativeTextLineMetrics NativeTextField_getLineMetrics(NativeTextField *t, uint32_
 
 int32_t TextRender_advance(const char *font, int32_t size, int32_t code)
 {
-	Font *f = font_get(font, size);
-	return code >= 32 && code < 127 ? f->glyphs[code - 32].advance : 0;
+	Glyph *g = font_glyph(font_get(font, size), code > 0 ? (uint32_t)code : 0);
+	return g != NULL ? g->advance : 0;
+}
+
+int32_t TextRender_advanceText(const char *font, int32_t size, const char *text)
+{
+	return text != NULL ? text_width(font_get(font, size), text, strlen(text)) : 0;
 }
 
 int32_t TextRender_ascent(const char *font, int32_t size)
@@ -297,18 +409,21 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 	   between them (Fear Less!'s preloader, a TextField in a sprite of scale 2, was a grid of dots; 2026-12-04) */
 	Number det = a * d - b * c;
 	bool grown = (a * a + b * b > 1.0001 || c * c + d * d > 1.0001) && det != 0;
-	for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
-		if (*p < 32 || *p >= 127) {
+	for (const unsigned char *p = (const unsigned char *)text; *p;) {
+		int bytes;
+		uint32_t code = utf8_next(p, &bytes);
+		p += bytes;
+		Glyph *gl = font_glyph(f, code);
+		if (gl == NULL) {
 			continue;
 		}
-		Glyph *gl = &f->glyphs[*p - 32];
 		if (grown) {
 			Number left = x + gl->xoff, top = y + f->ascent + gl->yoff, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
 			for (int k = 0; k < 4 && gl->w > 0 && gl->h > 0; k++) { /* its four corners in the target */
 				Number px = left + (k & 1 ? gl->w : 0), py = top + (k & 2 ? gl->h : 0), cx = a * px + c * py + tx, cy = b * px + d * py + ty;
 				x0 = fmin(x0, cx), x1 = fmax(x1, cx), y0 = fmin(y0, cy), y1 = fmax(y1, cy);
 			}
-			int32_t fromX = (int32_t)fmax(0, floor(x0)), fromY = (int32_t)fmax(0, floor(y0));
+			int32_t fromX = (int32_t)fmax(0, as3_floor(x0)), fromY = (int32_t)fmax(0, as3_floor(y0));
 			int32_t toX = (int32_t)fmin(target->width, ceil(x1)), toY = (int32_t)fmin(target->height, ceil(y1));
 			for (int32_t dy = fromY; dy < toY; dy++)
 				for (int32_t dx = fromX; dx < toX; dx++) {
