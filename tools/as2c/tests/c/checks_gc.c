@@ -416,7 +416,14 @@ static int check_gc_store_field(int argc, char **argv)
 	void **big = as3_gc_alloc(16384, AS3_GC_NEW);
 	void **young = as3_gc_alloc(64, AS3_GC_NEW);
 	void **newest = as3_gc_alloc(64, AS3_GC_NEW); /* young is not the block made last */
+	/* the store list is made at its first note: one store into the old block first, so before is a place in it
+	   (it was NULL in the pool build, and the count below was the list's address) */
+	AS3_STORE_FIELD(void *, old, old[1], newest);
 	void **before = as3_gc_storeTop;
+	if (before == NULL) {
+		printf("a store into an old block was not noted\n");
+		return 1;
+	}
 	AS3_STORE_FIELD(void *, young, young[0], newest);
 	if (as3_gc_storeTop != before) {
 		printf("a store into a young block was noted\n");
