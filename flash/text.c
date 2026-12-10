@@ -439,14 +439,22 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 			x += gl->advance;
 			continue;
 		}
+		/* moved only (no scale, no turn: most texts): the glyph's corner once, its pixels whole steps from it */
+		bool moved = a == 1 && b == 0 && c == 0 && d == 1;
+		int32_t cornerX = moved ? Flash_ifloor(x + gl->xoff + tx) : 0, cornerY = moved ? Flash_ifloor(y + f->ascent + gl->yoff + ty) : 0;
 		for (int gy = 0; gy < gl->h; gy++)
 			for (int gx = 0; gx < gl->w; gx++) {
 				uint32_t al = gl->alpha[gy * gl->w + gx];
 				if (al == 0) {
 					continue;
 				}
-				Number px = x + gl->xoff + gx, py = y + f->ascent + gl->yoff + gy;
-				int32_t dx = Flash_ifloor(a * px + c * py + tx), dy = Flash_ifloor(b * px + d * py + ty);
+				int32_t dx, dy;
+				if (moved) {
+					dx = cornerX + gx, dy = cornerY + gy;
+				} else {
+					Number px = x + gl->xoff + gx, py = y + f->ascent + gl->yoff + gy;
+					dx = Flash_ifloor(a * px + c * py + tx), dy = Flash_ifloor(b * px + d * py + ty);
+				}
 				if (dx < 0 || dy < 0 || dx >= target->width || dy >= target->height) {
 					continue;
 				}

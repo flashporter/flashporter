@@ -94,6 +94,26 @@ int PortHooks_buttons(BitmapData *dst, int x, int y, int w, int h);
 void PortHooks_map(MapView *v, int x, int y, int w, int h, Number mapW, Number mapH, Number hereX, Number hereY, int *left, int *top);
 /* a picture with its corner at left, top, only what is in the window x, y, w, h */
 void PortHooks_pictureIn(BitmapData *dst, const BitmapData *picture, Number left, Number top, Number scale, int x, int y, int w, int h);
+/* THE LANGUAGE (port/lang, as3rt.h NativeText_lang): the game's languages from 0 ("en", the console's wording of its own
+   texts), as port.py lists them in Flash_game.languages; 0 of them: the game has no tables. The choice is saved in the
+   game's data folder and used from the next start: the texts the game read at its start (its data files, the menus it
+   made) stay as they are until then. */
+int PortHooks_languageCount(void);
+const char *PortHooks_languageCode(int i);
+const char *PortHooks_languageName(int i); /* in that language: "Fran\303\247ais" */
+int PortHooks_language(void);       /* the one the game runs in */
+int PortHooks_languageChosen(void); /* the one for the next start */
+bool PortHooks_chooseLanguage(int i); /* false: not saved */
+void PortHooks_startLanguage(void);   /* flash_port.c Flash_init: the saved choice, its tables */
+/* one row for any number of languages: "<", the chosen language's name, ">"; a touch on an arrow (or on the name: the
+   next one) steps through them, round. Under it a line when a start is needed (in the chosen language). Returns the
+   height it took (0: fewer than two languages, nothing drawn). */
+int PortHooks_languagePicker(BitmapData *dst, int x, int y, int w, int h);
+/* a text of the port's own lower screen in the chosen language: PORT_TEXT("menu", "MENU") is the id "port.menu" of
+   port/lang (port.py lang-scan lists them from the C files of port/common); the id and the text are string literals */
+#define PORT_TEXT(id, text) NativeText_lang("port." id, text)
+/* the same with an id made at run time (a line of a list: "port.weapon1"); id must stay (a literal, or static) */
+#define PORT_TEXT_ID(id, text) NativeText_lang(id, text)
 /* frames shown so far (blinking) */
 extern uint32_t PortHooks_frame;
 

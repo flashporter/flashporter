@@ -46,6 +46,120 @@ static void stage3d_composite(void)
 static BitmapData *bottomPicture, *bottomView;
 static bool bottomOwn;
 uint32_t PortHooks_frame;
+
+/* ---------------------------------------------------------------- the language (port/lang) */
+
+static int languageNow, languageChosen; /* indexes in Flash_game.languages: the running one, the one for the next start */
+static bool languageSaveFailed;
+#define LANGUAGE_FILE "flashporter_language" /* in the game's data folder: the code of the language chosen */
+
+int PortHooks_languageCount(void)
+{
+	int n = 0;
+	for (const char *const *l = Flash_game.languages; l != NULL && l[0] != NULL; l += 2) {
+		n++;
+	}
+	return n;
+}
+
+const char *PortHooks_languageCode(int i)
+{
+	return i >= 0 && i < PortHooks_languageCount() ? Flash_game.languages[2 * i] : "en";
+}
+
+const char *PortHooks_languageName(int i)
+{
+	return i >= 0 && i < PortHooks_languageCount() ? Flash_game.languages[2 * i + 1] : "English";
+}
+
+int PortHooks_language(void)
+{
+	return languageNow;
+}
+
+int PortHooks_languageChosen(void)
+{
+	return languageChosen;
+}
+
+static void load_language_table(int slot, const char *code)
+{
+	char path[128];
+	snprintf(path, sizeof path, "lang/%s.txt", code);
+	NativeText_setTable(slot, NativeFile_read(path)); /* no file: an empty slot */
+}
+
+void PortHooks_startLanguage(void)
+{
+	int count = PortHooks_languageCount();
+	languageNow = 0;
+	if (count == 0) {
+		return;
+	}
+	const char *saved = NativeFile_readData(LANGUAGE_FILE);
+	for (int i = 0; saved != NULL && i < count; i++) {
+		size_t n = strlen(PortHooks_languageCode(i));
+		if (strncmp(saved, PortHooks_languageCode(i), n) == 0 && (saved[n] == 0 || saved[n] == '\n' || saved[n] == '\r')) {
+			languageNow = i;
+		}
+	}
+	languageChosen = languageNow;
+	NativeText_useLanguage(PortHooks_languageCode(languageNow));
+	load_language_table(0, "en"); /* the console's wording of the game's own texts */
+	if (languageNow != 0) {
+		load_language_table(1, PortHooks_languageCode(languageNow));
+	}
+}
+
+bool PortHooks_chooseLanguage(int i)
+{
+	if (i < 0 || i >= PortHooks_languageCount()) {
+		return false;
+	}
+	char text[16];
+	snprintf(text, sizeof text, "%s\n", PortHooks_languageCode(i));
+	languageSaveFailed = !NativeFile_writeData(LANGUAGE_FILE, text);
+	languageChosen = i;
+	return !languageSaveFailed;
+}
+
+/* "Restart the game for the new language" in the language chosen (the one the player reads) */
+static const char *restart_text(const char *code)
+{
+	if (strcmp(code, "fr") == 0) {
+		return "Relancez le jeu pour changer de langue";
+	}
+	if (strcmp(code, "tr") == 0) {
+		return "Dil, oyun yeniden a\303\247\304\261l\304\261nca de\304\237i\305\237ir";
+	}
+	return "Restart the game to change the language";
+}
+
+int PortHooks_languagePicker(BitmapData *dst, int x, int y, int w, int h)
+{
+	static int held = -1; /* the part touched in the last picture: a touch steps once, not once a picture */
+	int count = PortHooks_languageCount();
+	if (count < 2) {
+		return 0;
+	}
+	int gap = 4, aw = h + 8, nw = w - 2 * (aw + gap);
+	bool back = PortHooks_button(dst, x, y, aw, h, "lang:back", "<", false);
+	bool name = PortHooks_button(dst, x + aw + gap, y, nw, h, "lang:name", PortHooks_languageName(languageChosen),
+		languageChosen != 0);
+	bool next = PortHooks_button(dst, x + w - aw, y, aw, h, "lang:next", ">", false);
+	int touched = back ? 0 : name ? 1 : next ? 2 : -1;
+	if (touched >= 0 && touched != held) {
+		PortHooks_chooseLanguage((languageChosen + (touched == 0 ? count - 1 : 1)) % count);
+	}
+	held = touched;
+	if (languageSaveFailed) {
+		PortHooks_text(dst, x, y + h + 2, w, "The choice could not be saved", 8, 0xFFFF8080u, "center", NULL);
+	} else if (languageChosen != languageNow) {
+		PortHooks_text(dst, x, y + h + 2, w, restart_text(PortHooks_languageCode(languageChosen)), 8, 0xFFFFFF80u,
+			"center", NULL);
+	}
+	return h + 12;
+}
 uint64_t Flash_bottomUs;
 uint64_t (*Flash_partsClock)(void);
 uint64_t Flash_parts[FLASH_PARTS];
@@ -88,7 +202,7 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 	/* a Flash program never frees memory itself: the collector is always on (as3/as3gc.c) */
 	as3_gc_enabled = true;
 	As3_stepHook = Port_note; /* as2c --trace: a line before each statement of the traced functions */
-	NativeText_setScreen(Flash_game.screenTexts);
+	PortHooks_startLanguage();
 	Game_static_init();
 	if (Flash_game.keys != NULL) {
 		int n = 0;
@@ -923,11 +1037,21 @@ int PortHooks_textBox(BitmapData *dst, int x, int y, int w, const char *text, in
 		size_t n = 0, fits = 0;
 		int wide = 0;
 		while (text[n] && text[n] != '\n' && text[n] != '\r' && n < sizeof line - 1) {
-			wide += TextRender_advance(font, size, (unsigned char)text[n]);
+			/* one code point (its UTF-8 bytes) at a time, never cut inside one */
+			char one[5] = {text[n], 0, 0, 0, 0};
+			size_t k = 1;
+			while (k < 4 && ((unsigned char)text[n + k] & 0xC0) == 0x80) {
+				one[k] = text[n + k];
+				k++;
+			}
+			if (n + k > sizeof line - 1) {
+				break;
+			}
+			wide += TextRender_advanceText(font, size, one);
 			if (wide > w) {
 				break;
 			}
-			n++;
+			n += k;
 			if (text[n] == ' ' || text[n] == 0 || text[n] == '\n' || text[n] == '\r') {
 				fits = n;
 			}
@@ -977,9 +1101,7 @@ bool PortHooks_button(BitmapData *dst, int x, int y, int w, int h, const char *l
 		text = label;
 	}
 	bevel(dst, x, y, w, h, lit || on ? 2 : 0);
-	int wide = 0;
-	for (const char *c = text; *c; c++)
-		wide += TextRender_advance("system", 16, (unsigned char)*c);
+	int wide = TextRender_advanceText("system", 16, text); /* by code point: "Türkçe" is UTF-8 */
 	int size = wide + 8 > w || h < 24 ? 8 : 16;
 	PortHooks_text(dst, x, y + (h - size - 4) / 2, w, text, size, on && !lit ? 0xFFFFFFFFu : 0xFF333333u, "center", NULL);
 	return lit;
@@ -1110,9 +1232,9 @@ void PortHooks_text(BitmapData *dst, int x, int y, int w, const char *text, int 
 		}
 		memcpy(line, text, n);
 		line[n] = 0;
-		int width = 0;
-		for (size_t k = 0; k < n; k++)
-			width += TextRender_advance(font, size, (unsigned char)line[k]);
+		/* by code point, not by byte: a letter of two UTF-8 bytes (İ, Ş, é) measured as two wrong ones moved a centred
+		   line (Snailiad's Turkish menu, 2026-12-10) */
+		int width = TextRender_advanceText(font, size, line);
 		int lx = x;
 		if (align != NULL && !strcmp(align, "center")) {
 			lx = x + (w - width) / 2;

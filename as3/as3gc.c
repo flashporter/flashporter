@@ -1167,7 +1167,7 @@ static uint32_t drop_dead(GcHeader **list, uint32_t n);
 static GcHeader **fresh; /* the incremental marking's blocks made during it (defined with born) */
 static uint32_t freshCount, freshCap;
 static void born(GcHeader *h);
-static void nursery_note(GcHeader *h, unsigned flags);
+static inline void nursery_note(GcHeader *h, unsigned flags);
 static void minor_collect(bool safePoint);
 static void big_since_index(GcHeader *h);
 static void fresh_to_todo(void);
@@ -1415,7 +1415,8 @@ void as3_gc_no_room(size_t size)
 	out_of_memory(size);
 }
 
-void *as3_gc_alloc(size_t size, unsigned flags)
+/* as3_gc_alloc's rare parts, out of its way: the tests' stresses ... */
+static void alloc_stress(void)
 {
 	if (as3_gc_minorStress != 0 && as3_gc_remembering) {
 		/* tests: a minor collection at every N-th allocation, inside the program (not a safe point) */
@@ -1436,18 +1437,23 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 			}
 		}
 	}
-	if (as3_gc_enabled && as3_gc_sinceLast >= in_frame_limit()) {
+}
+
+/* ... and the collections inside a frame (as3_gc_enabled, 1 MB made at least) */
+static void alloc_checks(void)
+{
+	if (as3_gc_sinceLast >= in_frame_limit()) {
 		snprintf(inFrameCause, sizeof inFrameCause, "in a frame: %lu MB made (%s)",
 			(unsigned long)(as3_gc_sinceLast >> 20),
 			in_frame_limit() > IN_FRAME_LIMIT ? "twice the last live" : "the 24 MB limit");
 		as3_gc_cause = inFrameCause;
 		as3_gc_collect();
 		give_back_dead(UINT32_MAX);
-	} else if (as3_gc_enabled && as3_gc_sinceLast >= FRAME_BURST && burst_without_room()) {
+	} else if (as3_gc_sinceLast >= FRAME_BURST && burst_without_room()) {
 		as3_gc_cause = "in a frame: much made, little room in one piece";
 		as3_gc_collect();
 		sweep_all_back();
-	} else if (as3_gc_enabled && as3_gc_free_kb != NULL && as3_gc_sinceLast >= (1u << 20)) {
+	} else if (as3_gc_free_kb != NULL) {
 		static uint32_t count;
 		if (++count % FREE_CHECK_EVERY == 0 && free_kb() < LOW_FREE_IN_FRAME_KB) {
 			give_back_dead(UINT32_MAX);
@@ -1457,6 +1463,18 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 				give_back_dead(UINT32_MAX);
 			}
 		}
+	}
+}
+
+void *as3_gc_alloc(size_t size, unsigned flags)
+{
+	/* the tests' stresses and the in-frame checks behind one test each: every allocation passes here (2026-12-10) */
+	if ((as3_gc_minorStress | as3_gc_stress) != 0) {
+		alloc_stress();
+	}
+	/* every check below needs 1 MB made since the last collection (IN_FRAME_LIMIT 24 MB, FRAME_BURST 8 MB) */
+	if (as3_gc_enabled && as3_gc_sinceLast >= (1u << 20)) {
+		alloc_checks();
 	}
 #ifdef GC_POOL
 	if (HDR + size <= POOL_MAX) {
@@ -3078,7 +3096,7 @@ static void list_push(GcHeader ***list, uint32_t *count, uint32_t *cap, GcHeader
 
 /* young: AS3_GC_NEW, a pool block, or a big one made while no major marking goes on (in the index the next minor
    collection builds, or in the marking's if one begins) */
-static void nursery_note(GcHeader *h, unsigned flags)
+static inline void nursery_note(GcHeader *h, unsigned flags)
 {
 	if (flags & AS3_GC_NEW) {
 		h->flags |= GC_YOUNG;
@@ -3306,8 +3324,9 @@ static void nursery_sweep_chunk(Chunk *c)
 	}
 	uint32_t used = 0;
 	GcHeader *first = NULL, *last = NULL;
-	for (uint32_t i = 0; i < c->slots; i++) {
-		GcHeader *h = (GcHeader *)(c->data + (size_t)i * c->slot);
+	char *at = c->data;
+	for (uint32_t i = 0; i < c->slots; i++, at += c->slot) {
+		GcHeader *h = (GcHeader *)at;
 		uint32_t f = h->flags;
 		if (f & GC_SLOT_LIVE) {
 			if (!(f & GC_YOUNG)) { /* old: one that lived through an earlier collection */
@@ -3339,7 +3358,7 @@ static void nursery_sweep_chunk(Chunk *c)
 			poolLive--;
 			as3_gc_poolFreeBytes += c->slot;
 		}
-		*(GcHeader **)payload(h) = NULL;
+		/* chained: the link of the last one is written after the loop (no NULL first, then the next one's place) */
 		if (last != NULL) {
 			*(GcHeader **)payload(last) = h;
 		} else {

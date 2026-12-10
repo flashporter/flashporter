@@ -1314,6 +1314,18 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 				continue;
 			}
 			g->dx = cmdDx;
+			/* the strip just left of it in the row with the same move: one quad for both (the same source rows, the
+			   same scale and translation, the source and the picture going on where it ends: what is drawn is the
+			   same, one strip fewer for the 3DS drawer, 0.7 us each in Azahar, 2026-12-10) */
+			if (k > c->seg0) {
+				GpuSeg *p = g - 1;
+				if (p->sy == g->sy && p->sh == g->sh && p->a == g->a && p->b == g->b && p->tx == g->tx && p->ty == g->ty &&
+					p->dx == g->dx && p->sx + p->sw == g->sx) {
+					p->sw += g->sw;
+					Gpu_list.segCount--;
+					continue;
+				}
+			}
 			Gpu_stripsMade++;
 		}
 	}

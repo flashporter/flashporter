@@ -250,7 +250,8 @@ def show_methods(abc):
 
 def operand_text(abc, kind, value, offset):
     if kind == "branch":
-        return "%+d -> %d" % (value, offset + value)
+        # relative to the end of the branch (1 opcode byte + 3 offset bytes), as the AVM2 counts it
+        return "%+d -> %d" % (value, offset + 4 + value)
     if kind == "switch":
         default, targets = value
         parts = ["default %+d -> %d" % (default, offset + default)]

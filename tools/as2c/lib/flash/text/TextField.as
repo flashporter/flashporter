@@ -131,9 +131,7 @@ package flash.text
 		{
 			if (value == null)
 				throw new TypeError("Error #2007: Parameter text must be non-null.", 2007);
-			// ADAPTATION: a text of the game's port/texts.json "screen" is shown as the port wrote it (a key
-			// of the keyboard named as the console's button; as3rt.c NativeText_screen): the whole text, word for word
-			var cr:String = toCR(NativeText.screen(value));
+			var cr:String = toCR(value);
 			// the same text in the default format: nothing changes, the lines stay laid out. Flixel's FlxText and
 			// the games set their text every frame; each set laid it out again, character by character (Kingdom:
 			// ~10% of the 3DS's time in TextField.widthOf / TextRender.advance, azahar_profile.py 2026-11-27)
@@ -192,7 +190,6 @@ package flash.text
 		// the text of the HTML without its tags; <br> and </p> end a line; the usual entities
 		public function set htmlText(value:String):void
 		{
-			value = NativeText.screen(value); // port/texts.json "screen", as in set text
 			var out:String = "";
 			var i:int = 0;
 			while (i < value.length) {

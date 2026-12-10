@@ -50,7 +50,10 @@ int main(int argc, char **argv)
 	Embed_root = TEST_FILES; /* embedded files: build/files (embed_files) */
 	{ extern const char *As3_dataRoot; As3_dataRoot = TEST_DATA; } /* SharedObject files (data_dir) */
 	{ extern const char *TextField_fontRoot; TextField_fontRoot = TEST_FILES "/fonts"; }
-	{ static const char *const screen[] = {"SCREEN WAS", "SCREEN NOW", NULL}; NativeText_setScreen(screen); } /* T_PortTexts */
+	/* cases/T_Lang: the tests' port/lang in French (run_tests.py embed_files), as flash_port.c PortHooks_startLanguage */
+	NativeText_useLanguage("fr");
+	NativeText_setTable(0, NativeFile_read("lang/en.txt"));
+	NativeText_setTable(1, NativeFile_read("lang/fr.txt"));
 	Game_static_init();
 	FlxTestSetUp_static_init();
 	FlxTestSetUp_setUp(); /* FlxG.init without a FlxGame (cases/FlxTestSetUp.as) */

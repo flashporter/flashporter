@@ -1,80 +1,247 @@
 # Instructions for AI agents working in this folder
 
-This is **FlashPorter** (folder `flashporter`): the ActionScript 3 -> C translator `as2c`
-(`tools/as2c`) and the runtime it runs on (the AS3 language
-runtime `as3/`, the Flash layer `flash/` + `tools/as2c/lib`, the platform code `platform/`), for
-Flash games on the Nintendo 3DS. A game is translated line by line WITH ITS OWN Flixel (or other
-library) sources: no hand-written game code, no game-specific rules.
+Read this whole file before you change anything. It is short on purpose. When a rule here and your own idea
+disagree, the rule wins. When you are not sure, STOP and ask the user; do not guess.
 
-It was split out of `../flixel-3ds` (2026-11-27, first named as2c). flixel-3ds keeps the hand-written C Flixel and
-is left as it is: do not change it from here.
+## 1. What this is
 
-Read `docs/PORTING_GUIDE.md` and `docs/AS2C_GENERAL_PLAN.md`.
+**FlashPorter** (folder `flashporter`) puts Flash (ActionScript 3) games on the Nintendo 3DS. It does not rewrite a
+game by hand: the translator `as2c` (`tools/as2c`) turns the game's own ActionScript, with its own Flixel, into C, line
+by line. That C runs on a runtime: `as3/` (the language), `flash/` + `tools/as2c/lib` + `tools/as2c/lib_native` (the
+Flash API), `platform/` (the PC runner and the 3DS).
 
-## Hard rules
+Each game is a folder next to this one (`../<name>`, for example `../anodyne`), and a git repository of its own.
 
-1. Never edit generated code (`generated/` of a game). Fix the translator (`tools/as2c`), the
-   runtime (`as3/`), the Flash layer (`flash/`, `tools/as2c/lib`, `lib_native`) or the platform
-   (`platform/`), for every game at once. Never a rule for one game in the tools. The one place for
-   a single game's change is its own `port/` folder: whole generated functions replaced for the 3DS
-   and/or PC build (guide section 7.1, tools/port_override.py), only when the change is not right
-   for every game, and small.
-2. A translator bug gets a test in `tools/as2c/tests/cases` first (it fails before the fix).
-3. After an engine change: `python tools/as2c/tests/run_tests.py` (all must pass) and
-   `python tools/all_games.py check sync build deploy` (every game must pass).
-4. A deviation from Flash needs an `ADAPTATION:` comment with the reason.
-5. No mouse pointer: buttons and the lower touch screen replace the mouse (guide section 3; the arrow is never drawn).
-6. Speed is checked, not assumed: `runtime.log` must show the frame rate (guide section 5).
-7. Report honestly: say what you looked at (PC pictures, emulator picture, speed log) and what
-   you did not verify. Real hardware is not verified unless a person did it.
-8. Never close an Azahar emulator window you did not start. Do not commit or push unless the
-   user asks.
-9. Shell here-documents swallow backslashes: do not generate C source through them. Write the
-   file with an editor tool. A hook (.claude/hooks/no_heredoc_backslash.py) refuses such commands.
-10. The games' own folders (`../<name>`, each a repository of the organization): from here only `generated/`, `assets/`,
-    `build/` and `release/` are written by a build, and `engine/`, `flashporter.lock` and the workflows by `sync` (guide 5.2).
-    Nothing in `engine/`, `generated/` and `assets/` is changed by hand. The translated program is a game's only version (the
-    hand ports of 22 games are in `../_native_backup/` since 2026-12-05, Kingdom's in `kingdom_hand_2026-12-05.zip` there
-    since the same day). `port/` (the game's function
-    overrides) is written by people; from here only `port.py override-accept` writes in it (the
-    as2c-base hashes), and only when asked.
-11. Every `if` and `else` of the C code has braces, also around one line (`else if` is one chain).
-    `python tools/braces.py --fix` writes them; run_tests.py and the build of a game's `port/` files
-    refuse code without them. A line added in front of the only statement of an `else` made that
-    statement run always (2026-12-03: a lower screen drawn twice a frame).
+More detail: `docs/PORTING_GUIDE.md` (how to port, section by section) and `docs/AS2C_GENERAL_PLAN.md` (history).
+Read the guide section your task needs before you start it.
 
-## Commands (run in this folder)
+## 2. Where you may write: the one table to remember
+
+| Folder or file | Who writes it | May you edit it by hand? |
+|---|---|---|
+| `../<game>/generated/` | `port.py gen` | **NO, never.** It is thrown away at the next gen. |
+| `../<game>/engine/`, `flashporter.lock`, `.github/` | `port.py sync` | **NO, never.** |
+| `../<game>/assets/` | `port.py assets` | **NO, never.** |
+| `../<game>/build/`, `release/` | the build | No (they are outputs). |
+| `../<game>/original/` | the game's author | **NO.** It is the untouched source. |
+| `../<game>/port/` | people | Yes, but only for that game's own changes (section 4), and only when the user asked. |
+| `../<game>/port.json` | people | Yes, when the task needs it (keys, hooks, screens). |
+| `tools/as2c/` (translator) | this repository | Yes: a fix here helps every game. Needs a test (rule 3). |
+| `as3/`, `flash/`, `platform/`, `tools/as2c/lib*` | this repository | Yes: fixes for every game. |
+| `../flixel-3ds`, `../kingdom-3ds*`, `../_starling*`, `../*starling*` | other projects | **NO, do not touch.** |
+| `../_native_backup/` | old hand ports | **NO, do not touch.** |
+
+## 3. Hard rules (never break these)
+
+1. **Never edit generated code** (`generated/` of a game). If the C is wrong, fix the translator, the runtime, the
+   Flash layer or the platform, for every game at once.
+2. **No rule for one game in the tools.** Never write `if game == "anodyne"` (or a class name of one game) in
+   `tools/`, `as3/`, `flash/` or `platform/`. A change only one game needs goes in that game's `port/` (section 4).
+3. **A translator or engine bug gets a test first.** Add a case in `tools/as2c/tests/cases` (`T_Name.as` +
+   `T_Name.expected`). Run it: it must FAIL before your fix and PASS after it. Say both in your report.
+4. **After any engine change run both checks, and both must pass:**
+   `python tools/as2c/tests/run_tests.py` (all tests) and `python tools/all_games.py --jobs 1 check build`
+   (every game). Never start a second all_games run while one is running: they break each other's builds.
+5. **Every `if` and `else` in C has braces**, even around one line. `python tools/braces.py --fix` adds them; the
+   build refuses code without them.
+6. **A change from how Flash behaves gets an `ADAPTATION:` comment** that says why.
+7. **No mouse pointer.** Buttons and the lower touch screen replace the mouse; the arrow is never drawn (guide 3).
+8. **Speed is measured, not assumed.** `runtime.log` shows the frame rate (guide 5). Speed fixes go in the engine,
+   for every game, never in one game's `port/`.
+9. **Do not write C (or any text with backslashes) through a shell here-document** (`<<EOF`). The shell eats the
+   backslashes: `\n` becomes a real line break. Write the file with your editor/Write tool, then run it. A user-wide
+   hook refuses such commands; when it blocks you, do not try to get around it.
+10. **Never commit, push, tag or create repositories.** The user does that.
+11. **Never close an Azahar emulator window you did not start.** Never delete a save file; copy saves before a test
+    and put them back after.
+12. **Report honestly.** Say what you checked (PC pictures, emulator picture, speed log) and what you did NOT check.
+    A real 3DS is never "verified" unless a person ran it there. Do not say "fixed" when you only built it.
+13. **Downloads need the user's yes**, and deleting anything the user made needs the user's yes.
+
+## 4. How to add something to ONE game (the `port/` folder)
+
+Only when the change is wrong for other games. Otherwise fix the engine (rules 1-2).
+
+| You want to... | Do this | Guide |
+|---|---|---|
+| Change what one generated function does | Copy that whole function into `port/common/<Class>.c` (both builds), `port/3ds/` or `port/pc/`; change the copy; keep it small. `port.py check` tells you when the original changed (then `override-accept`, only when the user asks). | 7.1 |
+| Draw the lower screen, a menu, buttons | Write `PortHooks_drawBottom` etc. in `port/common/PortHooks.c` (see `platform/flash/port_hooks.h` for the hooks). Menus go on the lower screen, not as buttons on top. | 7.1, 7.2 |
+| Add 3D depth | `port/depth/`, layers in `port.json` | 7.2, 7.3 |
+| Change keys | `port.json` `"3ds": {"keys": ...}`; `port.py controls` suggests them | 3 |
+| Change or translate texts | `port/lang/<language>.json` by id (`port.py lang-scan` lists the ids); never edit the game's source text | 7.4 |
+| Icon, banner, .cia | `home/3ds/art.json`, then `port.py icon` / `cia` | 5.0 |
+
+## 5. How to do the usual tasks, step by step
+
+Run every command from this folder (`flashporter`).
+
+**Check one game after a change**
+1. `python tools/port.py --game ../<name> check` (translates, runs on the PC, writes pictures in the `out/` folder that its last line names).
+2. LOOK at the pictures. "CHECK OK" alone is not enough: a black or empty picture is a failure.
+3. `python tools/port.py --game ../<name> build` (the 3DS file).
+
+**Fix a bug in the translated game**
+1. Find the wrong line in `generated/game/gen/*.c` (read only).
+2. Decide: is the translator wrong (it would be wrong for every game)? Then rule 3: test, fix in `tools/as2c`, rule 4.
+   Is it only this game's own need? Then section 4.
+3. For a player's bug: replay their recording (`python tools/plays.py --game ../<name> list`, guide 5.1), do not
+   guess by playing again.
+
+**Port a new game**: follow `docs/PORTING_GUIDE.md` section 2 step by step, in order.
+
+## 6. How to check your work
+
+A check you did not do is a check you must not claim. Go from cheap to expensive: the tests, the PC, the emulator.
+
+**6.1 The PC (always first)**
+1. `python tools/port.py --game ../<name> check`. It translates, converts the assets, builds the PC program, plays
+   the game's test script (`tests/play_translated.txt`, else `tests/play.txt`) and the recordings in `tests/plays/`,
+   runs the scenarios (`tests/scenarios/`) and runs under collector stress.
+2. Open the pictures in `out/` with your image viewer/Read tool and LOOK: is the screen drawn, are the texts there,
+   is the player where they should be? A black, empty or frozen picture is a FAILURE even when it says CHECK OK.
+3. `generated/game/gen/gen_report.txt`: every `AS2C_TODO` is a place the translator could not translate. More TODOs
+   than before your change = you broke something.
+4. A crash or a strange value: `python tools/port.py --game ../<name> debug` (address sanitizer: file and line).
+5. Picture tools (all games or `--only a,b`): `python tools/pictures/compare_pictures.py gpu` (GPU path against CPU
+   path), `... azahar` (emulator top screen against the PC at the same frame). Results: `out/compare/<mode>.md`.
+6. Does the test script still reach the part you changed? If not, write a script that does (section 7.2) and say so.
+
+**6.2 The emulator (Azahar), after the PC is fine**
+1. `python tools/port.py --game ../<name> build`, then `deploy` (copies the `.3dsx` to Azahar's SD card), then
+   `azahar`. Never `azahar` without `deploy`: it would run the OLD program.
+2. `azahar` starts its OWN Azahar window, plays the same test script, takes a picture (`out/azahar.png`) and closes
+   that window. Options: `--wait 30` (seconds), `--freeze N` (stop at frame N), `--stall 10` (stop a hang),
+   `--script FILE`, `--stereo` (3D picture), `--keep-saves`.
+3. It puts the game's saves aside and back afterwards. Without `--keep-saves` the player's saves are safe; WITH it,
+   copy `%APPDATA%/Azahar/sdmc/3ds/<name>/` somewhere first.
+4. Never start Azahar any other way while the user has an Azahar window open, and never close a window you did not
+   start (no `Stop-Process azahar`, no "kill all"). Only one Azahar run at a time.
+5. Read BOTH logs: `%APPDATA%/Azahar/sdmc/3ds/<name>/runtime.log` (the game: fps, memory, start-up, errors) and
+   `%APPDATA%/Azahar/log/azahar_log.txt` (the emulator: an "unmapped Read32/Write32" line is a crash on a real 3DS,
+   even though the emulator goes on).
+6. Speed: compare `flash fps` in runtime.log with the game's frame rate. A normal test script runs with a fixed
+   clock: for real speed put `realtime 1` in the script (guide 5).
+7. The emulator is not the console: it is faster at reading the card, its video memory starts empty, it does not
+   crash where the console does (guide section 8). Say "Azahar", never "3DS", for what you saw there.
+
+**6.3 The real 3DS**: only a person can do it. Ask the user; give them the `.3dsx`/`.cia` from `release/` and tell
+them what to look at. Their logs come back as `runtime.log` and `plays/` from the card (`plays.py --sd E:\`).
+
+## 7. How to write tests
+
+**7.1 Translator and engine tests** (`tools/as2c/tests/cases`)
+1. Write the smallest ActionScript that shows the bug: `T_<Name>.as`, a class `T_<Name>` in the empty package with
+   `public static function run():void` that prints with `trace()`. Look at a similar existing test first
+   (`T_Strings.as`, `T_Arrays.as`, `T_Lang.as`) and copy its shape.
+2. Write `T_<Name>.expected`: the exact lines Flash Player prints, one per `trace`. They must be what FLASH does, not
+   what our program does. When unsure, run the code in Flash (section 8) or say in a comment in the `.as` why you
+   believe it.
+3. Put a comment at the top of the `.as`: the date, what was wrong, which game showed it.
+4. Run only it: `python tools/as2c/tests/run_tests.py T_<Name>`. It must FAIL. Then fix the tool, run it again: it
+   must PASS. Then run all tests (rule 4). Never "fix" a test by changing its `.expected` to the wrong output.
+5. A test of one of the Python tools (`tools/port.py`, `game_sync.py`...): a `unittest` file in `tools/tests/`
+   (see `test_port_state.py`), run with `python -m unittest discover tools/tests`.
+6. On the console too: `python tools/as2c/tests/run_tests.py --3ds` runs the same tests in Azahar.
+
+**7.2 A game's test scripts** (`../<name>/tests/`)
+- `play.txt`: the input of a PC run, one line per event: `<frame> btn A down`, `<frame> btn A up`,
+  `<frame> touch X Y`, `<frame> touch up` (all commands: `platform/common/script.h`). Frames count the game's own frames: in a 30 fps game frame
+  600 is 20 s, in a 60 fps game 10 s. It should start the game and press every important button.
+- `scenarios/<name>.txt`: a script with `# freeze N`; with `tests/golden/<name>_top.png` the picture at frame N is
+  compared with that approved picture. Make a new golden picture ONLY when the user approved how it looks.
+- `plays/<name>/play.txt`: a player's recording kept as a test (`plays.py keep N name`); `check` plays it again.
+- Write your own throwaway scripts in a temporary folder and pass them with `--script`; do not change the game's
+  `tests/` files unless the task is to improve them.
+
+## 8. How to check against the original game and its old sources
+
+The translated game must do what the ORIGINAL Flash game does. When you are not sure what that is, look; do not guess.
+
+- `../<name>/original/`: the author's sources, untouched. `../<name>/original_swf/scripts/`: the published SWF
+  decompiled with FFDec. When both exist, the SWF's scripts are translated: the published game can differ from its
+  sources (Kingdom, guide mistake 8). Compare the two files of a class when a behaviour looks wrong.
+- The SWFs are in `../<name>/original*` or `../_swf_sources/<name>/`.
+
+**8.1 FFDec (JPEXS Free Flash Decompiler) and our own SWF tools**
+
+FFDec is installed on this computer (`ffdec-cli.cmd` on PATH; `port.py` also looks at `%FFDEC%` and
+`%LOCALAPPDATA%/Programs/FFDec/bin`). Do not download or update it without the user's yes.
+
+| You need | Use | Notes |
+|---|---|---|
+| The ActionScript of a SWF, to TRANSLATE | **FFDec**: `ffdec-cli -exportembed -export script ../<name>/original_swf <the.swf>` | Writes `original_swf/scripts/` (the classes) and `scripts/_assets/` (the `[Embed]` files), which `port.py` translates and converts. Only for a new game, or when the user asks to decompile again; never over a folder that exists without asking (move it aside first). |
+| To READ what the SWF's code does, or a second opinion on FFDec's text | `python tools/as3export/export_as3.py <the.swf> <out>` (ours) | No Java. Writes FFDec's layout: the classes, `_assets` and the `[Embed]`/`[SWF]` lines. Translates as well as FFDec's text on six games (below), but FFDec stays the source of `original_swf/scripts` unless the user decides otherwise. |
+| The truth when FFDec's text looks wrong | `python tools/abcdump/abcdump.py <the.swf> --pcode --methods` (ours) | The bytecode itself. FFDec printed Fear Less!'s `frame = (list = p) ? 0 : 2` as `frame = this.list = p ? 0 : 2`; the bytecode showed it. |
+| Pictures, sounds, binary data, texts | `python tools/swfexport/export_assets.py <the.swf> <out>` (ours) | Replaces FFDec's asset export. |
+| One shape or sprite as a picture | `tools/swfdraw/draw.py` (ours) | `port.py` uses it first and FFDec only when it cannot draw a symbol. |
+| Fonts | `tools/swffont/export_fonts.py` (ours) | |
+| Change a SWF (remove, replace, list tags) | `tools/swfedit/swfedit.py` (ours) | `--list` writes nothing. |
+| AS2 / AVM1 games | `tools/as2export/export_as2.py` (ours) | For reading; the AS2 line is not translated. |
+
+Every one of our tools has a README next to it and a `test_*.py`.
+
+**`as3export` against FFDec** (measured 2026-12-10 on Canabalt, Blocks Cometh, Fear Less!, LevelUp, Robot Wants
+Kitty and Snailiad; table in `tools/as3export/README.md`): translated with as2c, our export gives the same class count,
+0 parse errors and 0 `AS2C_TODO` on all six, like FFDec's text. Its `_assets` files and `[Embed]` lines are FFDec's.
+Canabalt and Robot Wants Kitty, built from our export in a scratch copy, drew the same pictures as from FFDec's text
+(`check`: 14 of 14 identical each); the other four were not run. A game's `port/` overrides were made from the C of
+FFDec's text: where our text gives different C, `check` stops at the override and the override must be looked at.
+So FFDec still makes `original_swf/scripts`. Do not put `as3export` output there or in `port.json` `"src"` unless the
+user asks; if they do, move the old folder aside first and run the full `check` of that game.
+
+FFDec makes mistakes too: its `§§push` / `§§pop` lines and some assignments inside conditions are known cases that
+as2c reads specially (`tools/as2c/emit.py`, e.g. `ffdec_flag_ternary`). When a decompiled line looks odd, compare it
+with `abcdump` before you trust it, and fix the reading in as2c (with a test), never the decompiled file.
+- To see the real game run: play the original SWF in Ruffle (a Flash player in the browser), in the built-in browser
+  pane if you have one. Some games check the site they run on (Fear Less! needed its own site's name). Compare what
+  you see with the PC pictures at the same moment.
+- What Flash itself does (a String or Array function, a rounding rule): Ruffle's sources and the Flash API
+  documentation; write the answer down in the test (section 7.1).
+- The old hand-written 3DS ports are in `../_native_backup/` (zips). They are for READING only (how a screen or key
+  was laid out before); never copy their code into a game or the engine, never unpack them into a game folder.
+- `tools/flixel_src/2.55` is Flixel 2.55 for the tests; a game's OWN Flixel copy (often older or changed) is the one
+  that gets translated with it. Never "update" a game's Flixel.
+- Downloading anything (an SWF, a tool, Ruffle) needs the user's yes first.
+
+## 9. Before you say you are done
+
+- [ ] `run_tests.py` passed (when you changed the engine or translator), with the count.
+- [ ] `all_games.py --jobs 1 check build`: 0 failures (when you changed the engine or translator).
+- [ ] You looked at the pictures of the games you changed.
+- [ ] A new test failed before your fix and passes after it (when you fixed a bug).
+- [ ] After an Azahar run: you read runtime.log AND azahar_log.txt, and you closed no window you did not start.
+- [ ] Saves you touched are back as they were.
+- [ ] `python tools/braces.py` says 0 without braces.
+- [ ] Nothing in `generated/`, `engine/`, `assets/` or `original/` was edited by hand.
+- [ ] Your report says what is NOT verified (at least: the real 3DS).
+- [ ] Nothing was committed or pushed.
+
+## 10. All commands
 
 ```
 python tools/port.py --game ../<name> gen|check|build|deploy|azahar
 python tools/port.py --game ../<name> sync|verify   engine/ and flashporter.lock of the game's own repository (guide 5.2)
-python tools/port.py --game ../<name> override-accept   port/ overrides looked at again: new hashes
+python tools/port.py --game ../<name> override-accept   port/ overrides looked at again: new hashes (only when asked)
 python tools/port.py --game ../<name> icon|cia      home/3ds/art.json -> icon + banner; release/<name>.cia (guide 5.0)
 python tools/port.py --game ../<name> controls       the keys the sources use and the 3DS mapping they suggest
-                                                    (build/controls.json; --apply writes port.json, guide 3)
-python tools/all_games.py check build deploy          every game next to flashporter
-python tools/all_games.py check sync build cia        also the games' own copies of the engine, and the .cia files
-python tools/all_games.py publish                     commit + push what sync wrote in every game (the user runs it)
+python tools/port.py --game ../<name> lang-scan      the text ids for port/lang (guide 7.4)
+python tools/all_games.py --jobs 1 check build        every game next to flashporter
 python tools/all_games.py --only kingdom check        some games only
+python tools/all_games.py publish                     commit + push of every game: the USER runs it, never you
 python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
+python tools/braces.py [--fix]                        braces in C
 ```
 
-(`--mode translated` is accepted everywhere and is the only mode.)
+`--mode translated` is accepted everywhere and is the only mode. Heavy runs (all_games, Azahar) take long: run
+them at low priority and one at a time.
 
-A player's bug in a game: replay their recording (`python tools/plays.py --game ../<name> list`, guide section 5.1)
-instead of guessing, and keep it as a test (`keep`) when the user wants it. Back up their save folder first and put it back afterwards.
+## 11. Background you may need
 
-## No C Flixel here
-
-as2c translates a game's own Flixel: there is no `flixel/` folder, no native mode, no `sync-engine`,
-and the runtime has no C Flixel types (no As3VTable / CALL, no FlixelExt). The tests translate Flixel
-2.55 (`tools/flixel_src`) like a game's own and set up FlxG without a FlxGame
-(`tools/as2c/tests/cases/FlxTestSetUp.as`). Flixel's font is
-`tools/flixel_src/2.55/org/flixel/data/nokiafc22.ttf`.
-
-No game folder holds a hand port any more. What is left of them is data: the approved pictures
-(`tests/golden`, the scenario check). Controls and the top-screen window come from port.json `"3ds":
-{"keys", "focus"}` only.
-
-`audit/` holds the dated audit records (copied from flixel-3ds at the split); paths in them are
-those of that time.
+- There is no hand-written C Flixel here: no `flixel/` folder, no native mode, no `sync-engine` command. The tests
+  translate Flixel 2.55 (`tools/flixel_src`) like a game's own (`tools/as2c/tests/cases/FlxTestSetUp.as`).
+- The old hand ports of the games are in `../_native_backup/` (since 2026-12-05). The translated program is each
+  game's only version. Approved pictures are in each game's `tests/golden`.
+- `docs/PORTING_GUIDE.md` section 8 lists mistakes that already happened (tiny numbers on the 3DS, CPU drawing too
+  slow, video memory not empty on the console, ...). Read it before engine work.
+- `audit/` holds dated records in Turkish; paths in old ones may be out of date.
+- Split out of `../flixel-3ds` on 2026-11-27; that folder is left as it is.

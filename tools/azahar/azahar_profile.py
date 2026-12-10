@@ -27,18 +27,32 @@ ENG = Path(__file__).resolve().parents[2]
 NM = Path(os.environ.get("DEVKITARM", r"C:\devkitPro\devkitARM")) / "bin" / "arm-none-eabi-nm.exe"
 
 
+def starter_text(log):
+    """the last lines azahar_shot.ps1 wrote (its log file), for an error message"""
+    if log is None or not Path(log).exists():
+        return "(no output)"
+    lines = Path(log).read_text(encoding="utf-8", errors="replace").splitlines()
+    return "\n".join("  " + l for l in lines[-15:]) or "(no output)"
+
+
 class Gdb:
-    def __init__(self, port):
+    def __init__(self, port, starter=None, starter_log=None):
+        """starter: the azahar_shot.ps1 process. When it ends before the port opens (another Azahar running, the
+        game not found...) its own message is shown, not only "no GDB server" (its output was thrown away, and a
+        refused run looked like an emulator that does not answer, 2026-12-10)"""
         last = None
-        for _ in range(200):  # Azahar opens the port once the game is loaded
+        for _ in range(240):  # Azahar opens the port once the game is loaded
             try:
                 self.s = socket.create_connection(("127.0.0.1", port), timeout=5)
                 break
             except OSError as e:
                 last = e
+                if starter is not None and starter.poll() is not None:
+                    raise SystemExit("azahar_shot.ps1 ended (exit %d) before the GDB server opened:\n%s"
+                                     % (starter.returncode, starter_text(starter_log)))
                 time.sleep(0.25)
         else:
-            raise SystemExit("no GDB server on port %d: %s" % (port, last))
+            raise SystemExit("no GDB server on port %d: %s\nazahar_shot.ps1 so far:\n%s" % (port, last, starter_text(starter_log)))
         self.s.settimeout(10)
         self.buf = b""
 
@@ -111,6 +125,10 @@ def main():
         raise SystemExit("no %s: build first" % elf)
     table = symbols(elf)
     script = Path(a.script) if a.script else None
+    if script is not None and not script.is_absolute() and not script.exists() and game is not None and (game / script).exists():
+        script = game / script  # as port.py azahar --script: a path in the game's folder
+    if script is not None and not script.exists():
+        raise SystemExit("no script %s (here or in the game's folder)" % a.script)
     if script is None and game is not None:
         for n in ("tests/play_translated.txt", "tests/play.txt"):
             if (game / n).exists():
@@ -123,9 +141,12 @@ def main():
         cmd += ["-Azahar", os.path.expandvars(cfg["azahar_exe"])]
     if script is not None:
         cmd += ["-ScriptFile", str(script)]
-    shot = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    shot_log = ENG / "out" / "azahar_profile_shot.log"
+    shot_log.parent.mkdir(parents=True, exist_ok=True)
+    with open(shot_log, "w", encoding="utf-8") as out:
+        shot = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)
     try:
-        g = Gdb(a.port)
+        g = Gdb(a.port, shot, shot_log)
         g.send("?")
         if a.catch:  # a program that ends by itself passes one of these (abort: an uncaught error, OUT OF MEMORY)
             addrs, names = table

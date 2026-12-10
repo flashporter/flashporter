@@ -58,12 +58,12 @@ TITLE = CFG.get("title", NAME)
 TR = ROOT / "generated"  # game/game.h, game/flash_game.c, game/gen
 TCFG = CFG.get("translated", {})  # how the game is translated
 PCFG = CFG.get("3ds", {})  # what belongs to this console: keys, focus, touch, screens, cia
-TEXTS = ROOT / "port" / "texts.json"  # the game's texts as the port shows them (tools/as2c/texts.py)
+LANG = ROOT / "port" / "lang"  # the game's texts by id: the console's wording and other languages (tools/as2c/lang.py)
 
 
 def set_game(folder):
     """--game <folder>: build that game with THIS engine (the game's copy in engine/ is written by sync only)"""
-    global ROOT, CFG_PATH, CFG, NAME, ROMFS, BUILD, OUT, DATA_ROOT, TITLE, TR, TCFG, PCFG, TEXTS
+    global ROOT, CFG_PATH, CFG, NAME, ROMFS, BUILD, OUT, DATA_ROOT, TITLE, TR, TCFG, PCFG, LANG
     ROOT = Path(folder).resolve()
     CFG_PATH = ROOT / "port.json"
     if not CFG_PATH.exists():
@@ -76,7 +76,7 @@ def set_game(folder):
     TR = ROOT / "generated"
     TCFG = CFG.get("translated", {})
     PCFG = CFG.get("3ds", {})
-    TEXTS = ROOT / "port" / "texts.json"
+    LANG = ROOT / "port" / "lang"
 
 
 def set_translated():
@@ -332,22 +332,120 @@ def font_codepoints(texts):
     return sorted(codes)
 
 
+FONT_SYNTH = 1  # the made letters' version (FontGlyphs): a change makes the fonts again
+# accents a font may have as letters of their own, by the combining mark of a letter's decomposition (NFD)
+SPACING_MARKS = {0x300: "`", 0x301: "´", 0x302: "^", 0x303: "~", 0x306: "˘", 0x307: "˙", 0x308: "¨",
+                 0x30A: "˚", 0x30B: "˝", 0x30C: "ˇ", 0x327: "¸", 0x328: "˛"}
+MARKS_BELOW = (0x327, 0x328)
+# the same accents as pixels, for a font that has not got them: (x, y) in units of size / 8
+PIXEL_MARKS = {0x300: ((0, 0), (1, 1)), 0x301: ((1, 0), (0, 1)), 0x302: ((1, 0), (0, 1), (2, 1)),
+               0x303: ((1, 0), (2, 0), (0, 1), (3, 0)), 0x306: ((0, 0), (2, 0), (1, 1)), 0x307: ((0, 0),),
+               0x308: ((0, 0), (2, 0)), 0x30A: ((1, 0), (0, 1), (2, 1), (1, 2)), 0x30B: ((1, 0), (0, 1), (3, 0), (2, 1)),
+               0x30C: ((0, 0), (2, 0), (1, 1)), 0x327: ((1, 0), (1, 1), (0, 2)), 0x328: ((1, 0), (0, 1), (1, 2), (2, 2))}
+
+
+class FontGlyphs:
+    """the pictures of a font's letters; a letter the font has not got is made from what it has (ADAPTATION: the
+    game's own font, for texts of the port's languages): an accented letter from its letter and its accent (the font's
+    own, else a few pixels), ı from i without its dot, İ from I and a dot, œ Œ from o e / O E, « » from < >"""
+
+    def __init__(self, font, size):
+        from PIL import Image, ImageDraw
+        self.Image, self.ImageDraw = Image, ImageDraw
+        self.font, self.size = font, size
+        self.ascent, self.descent = font.getmetrics()
+        self.pad = size  # room above the line for an accent over a capital
+        self.unit = max(1, size // 8)
+        # what the font draws for a letter it has not got (its .notdef): a private-use code point no font has
+        self.missing = self.render("")[0].tobytes(), int(round(font.getlength("")))
+
+    def render(self, ch):
+        advance = int(round(self.font.getlength(ch)))
+        img = self.Image.new("L", (max(1, advance + 2 * self.size), self.ascent + self.descent + 2 * self.pad), 0)
+        draw = self.ImageDraw.Draw(img)
+        draw.fontmode = "1"  # pixel fonts: no smoothing
+        draw.text((0, self.pad), ch, font=self.font, fill=255)
+        return img, advance
+
+    def has(self, ch):
+        img, advance = self.render(ch)
+        return (img.tobytes(), advance) != self.missing or not ch.strip()
+
+    def glyph(self, ch):
+        """(picture, advance): the picture has the line's top at y = pad"""
+        if self.has(ch):
+            return self.render(ch)
+        made = self.make(ch)
+        return made if made is not None else self.render(ch)
+
+    def paste(self, dst, src, x, y):
+        """src's ink onto dst at x, y (the lighter pixel of the two)"""
+        from PIL import ImageChops
+        layer = self.Image.new("L", dst.size, 0)
+        layer.paste(src, (x, y))
+        return ImageChops.lighter(dst, layer)
+
+    def make(self, ch):
+        import unicodedata
+        two = {"œ": "oe", "Œ": "OE", "«": "<<", "»": ">>"}.get(ch)
+        if two is not None and all(self.has(c) for c in two):
+            a, wa = self.render(two[0])
+            b, wb = self.render(two[1])
+            step = wa - (self.unit if two[0] in "oO" else max(1, wa // 2))
+            return self.paste(a, b, step, 0), step + wb
+        if ch == "ı" and self.has("i"):  # dotless i: the i without what is above its first empty row
+            img, advance = self.render("i")
+            box = img.getbbox()
+            if box is None:
+                return None
+            rows = [any(img.getpixel((x, y)) for x in range(box[0], box[2])) for y in range(box[1], box[3])]
+            gap = next((k for k in range(1, len(rows)) if not rows[k] and rows[k - 1]), None)
+            if gap is None:
+                return img, advance
+            ink = next(k for k in range(gap, len(rows)) if rows[k])
+            img.paste(0, (0, 0, img.size[0], box[1] + ink))
+            return img, advance
+        parts = unicodedata.normalize("NFD", "İ" if ch == "İ" else ch)
+        if len(parts) < 2 or not self.has(parts[0]):
+            return None
+        img, advance = self.render(parts[0])
+        for mark in map(ord, parts[1:]):
+            if mark not in PIXEL_MARKS:
+                return None
+            box = img.getbbox() or (0, self.pad, advance, self.pad + self.ascent)
+            spacing = SPACING_MARKS.get(mark)
+            if spacing is not None and self.has(spacing) and spacing.strip():
+                m_img, _a = self.render(spacing)
+                mb = m_img.getbbox()
+                piece = m_img.crop(mb)
+            else:
+                u = self.unit
+                cells = PIXEL_MARKS[mark]
+                w = (max(x for x, _y in cells) + 1) * u
+                h = (max(y for _x, y in cells) + 1) * u
+                piece = self.Image.new("L", (w, h), 0)
+                for x, y in cells:
+                    piece.paste(255, (x * u, y * u, x * u + u, y * u + u))
+            cx = (box[0] + box[2]) // 2 - piece.size[0] // 2
+            if mark in MARKS_BELOW:
+                y = box[3] - (self.unit if mark == 0x328 else 0)
+            else:
+                y = box[1] - self.unit - piece.size[1]
+            img = self.paste(img, piece, max(0, cx), max(0, y))
+        return img, advance
+
+
 def convert_font(ttf: Path, name: str, size: int, out_dir: Path, codepoints=None):
     """<name>_<size>.font, format 2: ascent, descent, line height, then for every code point (default:
     ASCII 32..126) its glyph as 8-bit alpha, sorted. flash/text.c reads it (and the older format 1)."""
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import ImageFont
     codepoints = sorted(set(DEFAULT_CODEPOINTS if codepoints is None else codepoints))
     font = ImageFont.truetype(str(ttf), size)
     ascent, descent = font.getmetrics()
+    glyphs = FontGlyphs(font, size)
     out = bytearray(struct.pack("<IIiiiI", FONT_MAGIC, FONT_VERSION, ascent, descent, ascent + descent, len(codepoints)))
     for code in codepoints:
-        ch = chr(code)
-        advance = int(round(font.getlength(ch)))
-        canvas_w, canvas_h = max(1, advance + size), ascent + descent + size
-        img = Image.new("L", (canvas_w, canvas_h), 0)
-        draw = ImageDraw.Draw(img)
-        draw.fontmode = "1"  # pixel fonts: no smoothing
-        draw.text((0, 0), ch, font=font, fill=255)
+        img, advance = glyphs.glyph(chr(code))
         out += struct.pack("<I", code)
         bbox = img.getbbox()
         if bbox is None:
@@ -355,7 +453,7 @@ def convert_font(ttf: Path, name: str, size: int, out_dir: Path, codepoints=None
             continue
         x0, y0, x1, y1 = bbox
         glyph = img.crop(bbox)
-        out += struct.pack("<BBBbb", min(advance, 255), x1 - x0, y1 - y0, x0, y0 - ascent)
+        out += struct.pack("<BBBbb", min(advance, 255), x1 - x0, y1 - y0, x0, y0 - glyphs.pad - ascent)
         out += glyph.tobytes()
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / f"{name}_{size}.font").write_bytes(bytes(out))
@@ -584,10 +682,13 @@ bool PortHooks_layer(void *object, float *depth)
 """
 
 
-def port_state_c(hooks):
+def port_state_c(hooks, gen_h=""):
     """PortHooks_state's default (port_hooks.h): the game's current state object, from port.json
     "hooks": {"state": {"class": "FlxG", "member": "state", "game": "_game"}}. The platform only asks;
-    the framework's names are the game's configuration, never the engine's."""
+    the framework's names are the game's configuration, never the engine's. gen_h: the translated gen.h; when it
+    has the member as a static object variable or getter (and the game one as a variable), they are used by their C
+    names: a game's port/ asks for the state for each sprite every frame (PORT_STATE), and the lookup by name was two
+    dyn_gets a call (2026-12-10)."""
     h = (hooks or {}).get("state")
     if not h:
         return """
@@ -597,6 +698,22 @@ Any PortHooks_state(void)
 }
 """
     klass, member, game = h["class"], h["member"], h.get("game")
+    getter = re.search(r"^\w+ \*%s_get_%s\(void\);$" % (re.escape(klass), re.escape(member)), gen_h, re.M)
+    var = re.search(r"^extern \w+ \*%s_%s;$" % (re.escape(klass), re.escape(member)), gen_h, re.M)
+    game_var = re.search(r"^extern \w+ \*%s_%s;$" % (re.escape(klass), re.escape(game)), gen_h, re.M) if game else None
+    if (getter or var) and (game_var or not game):
+        guard = """	if (%s_%s == NULL) {
+		return ANY_NULL; /* the framework has no state yet (a preloader) */
+	}
+""" % (klass, game) if game else ""
+        read = "%s_get_%s()" % (klass, member) if getter else "%s_%s" % (klass, member)
+        return """
+Any PortHooks_state(void)
+{
+	/* by the translated C names (port.py port_state_c): no lookup by name, it is asked for each sprite */
+%s	return any_obj(%s);
+}
+""" % (guard, read)
     decl = "\tstatic bool looked, hasState%s;\n" % (", hasGame" if game else "")
     game_look = "\t\t\thasGame = dyn_has(any_class(stateClass), any_str(\"%s\"));\n" % game if game else ""
     guard = """	if (hasGame && dyn_get(any_class(stateClass), "%s").tag != ANY_T_OBJ) {
@@ -625,7 +742,7 @@ Any PortHooks_state(void)
 BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", "RIGHT", "SELECT", "START", "TOUCH"]
 
 
-def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, screen_texts=()):
+def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, languages=()):
     """generated/game/flash_game.c: Flash_game (platform/flash/flash_port.h)"""
     lines = ["/* written by tools/port.py --mode translated from the [SWF] metadata and port.json: do not edit */",
              '#include "platform/flash/flash_port.h"', ""]
@@ -658,16 +775,14 @@ def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, scr
         fail('port.json 3ds.screens: "tall" (a portrait stage over both screens) or nothing')
     if screens == "tall" and not (w <= 400 and 240 < h <= 480):
         fail('port.json 3ds.screens "tall": the stage is %dx%d; it must fit 400x480 and be higher than 240' % (w, h))
-    if screen_texts:
-        # port/texts.json "screen": texts the game makes while it runs, as the port shows them (as3rt.c NativeText_screen)
-        def c_text(s):
-            return '"%s"' % s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
-        lines.append("static const char *const screenTexts[] = {%s\n\tNULL};" % "".join(
-            "\n\t%s, %s," % (c_text(was), c_text(now)) for was, now in screen_texts))
+    if languages:
+        # port/lang: code, name, ..., NULL (flash_port.h Flash_game.languages)
+        lines.append("static const char *const languages[] = {%s, NULL};" % ", ".join(
+            "%s, %s" % (c_string(code), c_string(name)) for code, name in languages))
     lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s, %s, %s};' % (
         title.replace('"', "'"), doc, w, h, color, float(fps), key_ref, focus_c, "clickOnRelease" if release else "NULL",
         "false" if touch.get("cursor", True) else "true", "true" if screens == "tall" else "false",
-        "screenTexts" if screen_texts else "NULL"))
+        "languages" if languages else "NULL"))
     return "\n".join(lines) + "\n"
 
 
@@ -678,14 +793,173 @@ def write_if_changed(path, text):
         path.write_text(text, encoding="utf-8", newline="\n")
 
 
-def screen_texts():
-    """port/texts.json "screen": (was, now) pairs for the engine (tools/as2c/texts.py)"""
+def c_string(text):
+    """a C string literal of a text: UTF-8, every byte above ASCII as an octal escape (any compiler's source encoding)"""
+    out = []
+    for b in text.encode("utf-8"):
+        c = chr(b)
+        if c in '\\"':
+            out.append("\\" + c)
+        elif c == "\n":
+            out.append("\\n")
+        elif 32 <= b < 127:
+            out.append(c)
+        else:
+            out.append("\\%03o" % b)
+    return '"%s"' % "".join(out)
+
+
+LANGUAGE_NAMES = {"en": "English", "fr": "Français", "tr": "Türkçe", "de": "Deutsch", "es": "Español", "it": "Italiano",
+                  "pt": "Português", "nl": "Nederlands", "ru": "Русский", "ja": "日本語"}
+
+
+# the lines platform/flash/flash_port.c PortHooks_languagePicker writes under the picker (their letters go into the fonts)
+LANGUAGE_NOTES = ("Restart the game to change the language", "Relancez le jeu pour changer de langue",
+                  "Dil, oyun yeniden açılınca değişir", "The choice could not be saved")
+
+
+def lang_tables():
+    """port/lang -> [(code, name, table)]: "en" first (the console's wording of the game's own texts: an empty table
+    without en.json), then the other languages by code. table: {"code": {id: text or {"whole": text}}, "data": {...}}"""
+    if not LANG.is_dir():
+        return []
+    out = []
+    for path in sorted(LANG.glob("*.json")):
+        if path.name == "source.json":
+            continue
+        if not re.match(r"^[a-z]{2,3}$", path.stem):
+            fail("port/lang/%s: a language's table is <code>.json, the code two or three small letters (fr, tr)" % path.name)
+        try:
+            table = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as e:
+            fail("port/lang/%s: %s" % (path.name, e))
+        out.append((path.stem, table.get("name") or LANGUAGE_NAMES.get(path.stem, path.stem), table))
+    if not out:
+        return []  # a port/lang of other files only (Anodyne's Turkish scripts)
+    if not any(code == "en" for code, _n, _t in out):
+        out.append(("en", "English", {}))
+    return sorted(out, key=lambda x: (x[0] != "en", x[0]))
+
+
+def lang_text_line(lid, text):
+    return "%s\t%s" % (lid, text.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r"))
+
+
+def lang_assets(font_text):
+    """port/lang -> assets/lang/<code>.txt (the code's texts: as3rt.c NativeText_setTable) and assets/lang/<code>/<file>
+    (a data file with its texts replaced: as3rt.c as3_embed_path reads it in place of the game's). A language's file is
+    the game's with en's texts and then its own (its own win). The texts go into font_text (the fonts' letters)."""
     sys.path.insert(0, str(ENG / "tools/as2c"))
-    import texts
-    try:
-        return texts.screen_texts(TEXTS)
-    except texts.TextTableError as e:
-        fail(str(e))
+    import lang
+    tables = lang_tables()
+    out_dir = ROMFS / "lang"
+    wanted = set()
+    english = dict(tables[0][2].get("data", {})) if tables else {}
+    if len(tables) > 1:
+        font_text.extend(LANGUAGE_NOTES)
+    for code, name, table in tables:
+        font_text.append(name)
+        lines = []
+        for lid, v in table.get("code", {}).items():
+            text = v["whole"] if isinstance(v, dict) else v
+            font_text.append(text)
+            lines.append((lid.encode("utf-8"), lang_text_line(lid, text)))
+        if lines:
+            dst = out_dir / (code + ".txt")
+            wanted.add(dst)
+            write_if_changed(dst, "\n".join(line for _k, line in sorted(lines)) + "\n")
+        data = {}
+        for rel, texts in english.items():
+            data.setdefault(rel, {}).update(texts)
+        for rel, texts in table.get("data", {}).items():
+            data.setdefault(rel, {}).update(texts)
+        for rel, texts in sorted(data.items()):
+            src = ROMFS / rel
+            if not src.is_file():
+                fail("port/lang/%s.json: \"data\" names %s, which is not one of the game's files in assets/" % (code, rel))
+            raw = src.read_bytes()
+            bom = raw.startswith(b"\xef\xbb\xbf")
+            text, missing = lang.xml_translate(raw.decode("utf-8-sig"), texts)
+            if missing:
+                fail("port/lang: %s has no text at %s (port.py lang-scan lists the ids)" % (rel, ", ".join(missing[:5])))
+            font_text.extend(texts.values())
+            dst = out_dir / code / rel
+            wanted.add(dst)
+            body = ("\ufeff" if bom else "") + text
+            if not dst.exists() or dst.read_bytes() != body.encode("utf-8"):
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(body.encode("utf-8"))
+    if out_dir.is_dir():
+        for f in sorted(out_dir.rglob("*"), reverse=True):
+            if f.is_file() and f not in wanted:
+                f.unlink()
+            elif f.is_dir() and not any(f.iterdir()):
+                f.rmdir()
+    return len(tables)
+
+
+def as2c_command(src, libraries, out):
+    cmd = [sys.executable, ENG / "tools/as2c/as2c.py", "--src", src, "--out", out, "--strict"]
+    for k, v in (CFG.get("config") or {}).items():  # CONFIG::name constants
+        cmd += ["--config", "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v)]
+    for library in libraries:
+        cmd += ["--library", library]
+    if TCFG.get("skip"):
+        cmd += ["--skip", *TCFG["skip"]]
+    roots = swf_roots(src)
+    if TCFG.get("document"):
+        roots.append(TCFG["document"]["class"])
+    if roots:
+        # port.json "translated": {"keep": [class names]}: classes the original SWF had that the code
+        # reaches only by a name made at run time (gen_report.txt lists such lookups)
+        cmd += ["--roots", *roots, *TCFG.get("keep", [])]
+    return cmd
+
+
+def cmd_lang_scan(_a):
+    """every text of the game's code and of its data files with its id -> build/lang_scan.json (what a table can name);
+    port/lang/source.json: the code's text of every id a table names, as it is now (as2c stops when the code changes)"""
+    src, libraries = tr_sources()
+    tmp = BUILD / "lang_scan_gen"
+    shutil.rmtree(tmp, ignore_errors=True)
+    scan = BUILD / "lang_scan_code.json"
+    run(as2c_command(src, libraries, tmp) + ["--lang-scan", scan])
+    shutil.rmtree(tmp, ignore_errors=True)
+    code = json.loads(scan.read_text(encoding="utf-8"))
+    # the port's own texts (port_hooks.h PORT_TEXT("id", "text") in port/*/*.c): "port.<id>"
+    for c in sorted((ROOT / "port").rglob("*.c")):
+        text = c.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r'PORT_TEXT\(\s*"([A-Za-z0-9_.]+)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)', text):
+            literal = m.group(2).encode("utf-8").decode("unicode_escape").encode("latin-1").decode("utf-8")
+            code["port." + m.group(1)] = {"text": literal, "where": "%s:%d" % (c.relative_to(ROOT).as_posix(),
+                                                                          text.count("\n", 0, m.start()) + 1)}
+        # PORT_TEXT_ID: the ids written whole ("port.area0"), the texts in a list beside them
+        for m in re.finditer(r'"(port\.[A-Za-z0-9_.]+)"', text):
+            code.setdefault(m.group(1), {"text": "", "where": "%s:%d" % (c.relative_to(ROOT).as_posix(),
+                                                                         text.count("\n", 0, m.start()) + 1)})
+    sys.path.insert(0, str(ENG / "tools/as2c"))
+    import lang
+    data = {}
+    for f in sorted(ROMFS.rglob("*")):
+        if f.is_file() and f.suffix.lower() in (".xml", ".bin") and "lang" not in f.relative_to(ROMFS).parts[:1]:
+            head = f.read_bytes()[:200].lstrip(b"\xef\xbb\xbf \t\r\n")
+            if head.startswith(b"<"):
+                texts = lang.xml_texts(f.read_bytes().decode("utf-8-sig", errors="replace"))
+                if texts:
+                    data[f.relative_to(ROMFS).as_posix()] = {lid: text for lid, _s, _e, text in texts}
+    out = BUILD / "lang_scan.json"
+    out.write_text(json.dumps({"code": code, "data": data}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    named = set()
+    for _code, _name, table in lang_tables():
+        named.update(table.get("code", {}))
+    if named:
+        unknown = sorted(n for n in named if n not in code)
+        if unknown:
+            fail("port/lang names ids the code does not have: %s" % ", ".join(unknown[:8]))
+        source = {"why": "the code's text of each id the tables name, written by port.py lang-scan: do not edit",
+                  "code": {n: code[n]["text"] for n in sorted(named) if not n.startswith("port.")}}
+        write_if_changed(LANG / "source.json", json.dumps(source, ensure_ascii=False, indent=1) + "\n")
+    print("lang-scan: %d texts in the code, %d data files -> %s" % (len(code), len(data), out.relative_to(ROOT)))
 
 
 def cmd_gen(_a):
@@ -696,26 +970,15 @@ def cmd_gen(_a):
     tmp = BUILD / "gen_new"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
-    cmd = [sys.executable, ENG / "tools/as2c/as2c.py", "--src", src, "--out", tmp, "--strict"]
-    for k, v in (CFG.get("config") or {}).items():  # CONFIG::name constants
-        cmd += ["--config", "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v)]
-    for library in libraries:
-        cmd += ["--library", library]
-    if TCFG.get("skip"):
-        cmd += ["--skip", *TCFG["skip"]]
+    if (ROOT / "port/texts.json").exists():
+        print("NOTE port/texts.json is no longer read: its texts are in port/lang/en.json by id (guide 7.4); it can go")
+    cmd = as2c_command(src, libraries, tmp)
     if TCFG.get("trace"):
         # C functions that log each top-level statement (Port_note: runtime.log), for a slow or hanging line
         cmd += ["--trace", *TCFG["trace"]]
-    if TEXTS.exists():
-        # the game's texts as the port shows them, word for word (tools/as2c/texts.py; guide 7.2)
-        cmd += ["--texts", TEXTS]
-    roots = swf_roots(src)
-    if TCFG.get("document"):
-        roots.append(TCFG["document"]["class"])
-    if roots:
-        # port.json "translated": {"keep": [class names]}: classes the original SWF had that the code
-        # reaches only by a name made at run time (gen_report.txt lists such lookups)
-        cmd += ["--roots", *roots, *TCFG.get("keep", [])]
+    if lang_tables():
+        # the game's texts by id: the console's wording and other languages (tools/as2c/lang.py; guide 7.2)
+        cmd += ["--lang", LANG]
     run(cmd)
     # the document before anything is put in place: a missing [SWF] failed AFTER the new C was copied
     # into game/gen, which then did not go with the old flash_game.c (audit F3DS-03, 2026-11-26)
@@ -730,7 +993,8 @@ def cmd_gen(_a):
         shutil.rmtree(tmp, ignore_errors=True)
         fail("the game has a class PortHooks: its C file would be the per-game hooks file (platform/flash/port_hooks.h)")
     import port_hooks_gen
-    (tmp / "PortHooks.c").write_text(PORT_HOOKS_C + port_state_c(CFG.get("hooks")) + port_hooks_gen.extra(CFG.get("hooks")), encoding="utf-8", newline="\n")
+    gen_h = (tmp / "gen.h").read_text(encoding="utf-8", errors="replace") if (tmp / "gen.h").exists() else ""
+    (tmp / "PortHooks.c").write_text(PORT_HOOKS_C + port_state_c(CFG.get("hooks"), gen_h) + port_hooks_gen.extra(CFG.get("hooks")), encoding="utf-8", newline="\n")
     # only files whose text changed get a new time: the build compiles only those again
     new = {f.name for f in tmp.iterdir()}
     for f in gen.iterdir():
@@ -752,7 +1016,7 @@ def cmd_gen(_a):
         keys = list(keys) + [("START", 32, None, None), ("START", 13, None, None)]
     # the top-screen window: port.json "3ds": {"focus"}
     focus = PCFG.get("focus")
-    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, PCFG.get("touch"), PCFG.get("screens"), screen_texts()))
+    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, PCFG.get("touch"), PCFG.get("screens"), [(c, n) for c, n, _t in lang_tables()]))
     report = gen / "gen_report.txt"
     todo = sum(f.read_text(encoding="utf-8", errors="replace").count("AS2C_TODO(\"") for f in gen.glob("*.c"))
     print("gen: %d files, document %s %dx%d, %d AS2C_TODO%s" % (len(new), doc[0], doc[1], doc[2], todo,
@@ -981,10 +1245,9 @@ def assets_translated():
     sizes = sorted(set(DEFAULT_FONT_SIZES + list(CFG.get("font_sizes", []))))
     families = set()
     # the code points the fonts must hold: the game's own text, not a fixed range (Flash3DS's whitelist)
-    if TEXTS.exists():
-        font_text.append(TEXTS.read_text(encoding="utf-8", errors="replace"))
+    lang_assets(font_text)  # port/lang: the texts' tables and data files (their letters too)
     font_chars = font_codepoints(font_text)
-    font_salt = ("font %d %s" % (FONT_VERSION, " ".join(map(str, font_chars)))).encode()
+    font_salt = ("font %d %d %s" % (FONT_VERSION, FONT_SYNTH, " ".join(map(str, font_chars)))).encode()
     # Flixel's font: the copy in tools/flixel_src
     for ttf in [ENG / "tools/flixel_src/2.55/org/flixel/data/nokiafc22.ttf"] + sorted(src.rglob("*.ttf")):
         stem = "system" if ttf.name == "nokiafc22.ttf" else ttf.stem
@@ -1736,7 +1999,7 @@ def main():
     ap.add_argument("--base", action="store_true",
                     help="build the plain generated C without the game's port/ overrides (to compare the two)")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("doctor", "assets", "host", "rules", "build", "icon", "gen", "sync", "verify", "override-accept"):
+    for name in ("doctor", "assets", "host", "rules", "build", "icon", "gen", "sync", "verify", "override-accept", "lang-scan"):
         sub.add_parser(name)
     for name in ("run", "check", "all", "debug"):
         p = sub.add_parser(name)
@@ -1784,7 +2047,7 @@ def main():
     {"gen": cmd_gen, "doctor": cmd_doctor, "assets": cmd_assets, "host": cmd_host, "run": cmd_run, "rules": cmd_rules, "check": cmd_check,
      "build": cmd_build, "cia": cmd_cia, "debug": cmd_debug, "deploy": cmd_deploy, "all": cmd_all, "azahar": cmd_azahar,
      "icon": cmd_icon, "sync": cmd_sync, "publish": cmd_publish, "verify": cmd_verify, "override-accept": cmd_override_accept,
-     "controls": cmd_controls}[a.cmd](a)
+     "controls": cmd_controls, "lang-scan": cmd_lang_scan}[a.cmd](a)
 
 
 if __name__ == "__main__":

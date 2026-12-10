@@ -22,7 +22,7 @@ from parse import section_name  # noqa: E402
 from players import use_prepared  # noqa: E402
 from emit import Emitter  # noqa: E402
 from reflect import emit_reflect, emit_class_table  # noqa: E402
-import texts  # noqa: E402
+import lang  # noqa: E402
 
 
 def keep_used_library(w, lib, lib_files, src, game_files, more_files=(), exclude=(), always=()):
@@ -170,9 +170,11 @@ def main():
     ap.add_argument("--trace", nargs="*", default=[],
                     help="C names of functions that get a log line (As3_stepHook) before each top-level statement: "
                          "to find a slow or hanging line on the console. Remove again when found.")
-    ap.add_argument("--texts", default=None,
-                    help="the game's port/texts.json: its \"code\" texts, word for word, are changed in the game's and its "
-                         "Flixel's code (texts.py); a text that is nowhere stops the translation")
+    ap.add_argument("--lang", default=None, metavar="DIR",
+                    help="the game's port/lang: the texts its language tables name by id (\"<Class>.<member>#<n>\") become "
+                         "NativeText.lang(id, text), the chosen language's text at run time (lang.py)")
+    ap.add_argument("--lang-scan", default=None, metavar="FILE",
+                    help="write every string literal of the game's and its libraries' code with its id (JSON; port.py lang-scan)")
     ap.add_argument("--config", action="append", default=[], metavar="NAME=VALUE",
                     help="a CONFIG::name compile constant (port.json config); undefined is false, as mxmlc")
     ap.add_argument("--engine", default=str(pathlib.Path(__file__).resolve().parents[2]))
@@ -220,14 +222,19 @@ def main():
     w.add_source_tree(lib.parent / "lib_native", engine=True)
     first_game = len(w.files)
     w.add_source_tree(src, engine=False, skip=skip)
+    texts_of = library_files + w.files[first_game:]
+    if a.lang_scan:
+        import json
+        pathlib.Path(a.lang_scan).write_text(json.dumps(lang.scan(texts_of), ensure_ascii=False, indent=1) + "\n",
+                                             encoding="utf-8", newline="\n")
     try:
-        text_table = texts.load(a.texts) if a.texts else []
-    except texts.TextTableError as e:
+        lang_ids, lang_source = lang.load(a.lang) if a.lang else ({}, {})
+    except lang.LangError as e:
         sys.exit("as2c: %s" % e)
-    nowhere = texts.apply(text_table, library_files + w.files[first_game:])
-    if nowhere:
-        # a typing error in the table, or the game's code changed: the port would show the old text, unseen
-        sys.exit("as2c: %s: no string of the code is %s" % (a.texts, ", ".join(repr(t) for t in nowhere)))
+    lang_found, lang_problems = lang.apply(lang_ids, lang_source, texts_of)
+    if lang_problems:
+        # a typing error in a table, or the game's code changed: the port would show the old text, unseen
+        sys.exit("as2c: %s:\n  %s" % (a.lang, "\n  ".join(lang_problems)))
     players = use_prepared(library_files + w.files[first_game:])  # players.py
     w.register_sources()
     # the library's classes stand for the Flash Player's native ones: see Emitter.lib_fields_function
@@ -374,7 +381,7 @@ def main():
     for k in sorted(kinds, key=lambda k: -len(kinds[k])):
         rep.append("  [%d] %s" % (len(kinds[k]), k))
         rep += ["      " + x for x in kinds[k][:12]]
-    rep += texts.report(text_table)
+    rep += lang.report(lang_found, lang_ids)
     rep += ["", "engine functions that are called but not declared in the engine headers: %d" % len(em.missing_c)]
     rep += ["  %4d %s" % (n, name) for name, n in sorted(em.missing_c.items(), key=lambda x: -x[1])]
     if em.case_fixes:

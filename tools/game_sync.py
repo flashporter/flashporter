@@ -10,7 +10,7 @@ These belong to FlashPorter and are written again by the next sync, so nothing i
   generated/         the game's C (port.py gen)
   assets/            the converted pictures, sounds and data (port.py assets)
   flashporter.lock   the FlashPorter version and the SHA-256 of these three folders
-  .github/workflows/build-3dsx.yml, .gitignore, .gitattributes   (tools/game_repo/)
+  .github/workflows/build-3dsx.yml, .gitignore, .gitattributes, AGENTS.md, CLAUDE.md   (tools/game_repo/)
 README.md and BUILD.cmd are written once, when there is none. Everything else (original/, port/, home/, tests/, port.json) is the game's.
 """
 import hashlib
@@ -28,7 +28,8 @@ ENGINE_TOOLS = ("port.py", "port_hooks_gen.py", "port_layers.py", "port_override
 TEXT = (".c", ".h", ".inc", ".py", ".rsf", ".ps1", ".md")
 # in tools/game_repo/ -> in the game
 REPO_FILES = {"gitignore": ".gitignore", "gitattributes": ".gitattributes", "BUILD.cmd": "BUILD.cmd",
-              "workflows/build-3dsx.yml": ".github/workflows/build-3dsx.yml"}
+              "workflows/build-3dsx.yml": ".github/workflows/build-3dsx.yml",
+              "AGENTS.md": "AGENTS.md", "CLAUDE.md": "CLAUDE.md"}  # 2026-12-10: the rules for AI agents in the game
 # files an older FlashPorter wrote: sync removes them while they still start with its line
 OLD_REPO_FILES = (".github/workflows/build-cia.yml",)  # 2026-12-05: build-3dsx.yml makes the .cia too
 WRITTEN_BY = b"# written by FlashPorter"

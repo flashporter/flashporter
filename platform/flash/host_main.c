@@ -4,6 +4,9 @@
  *   game_flash.exe --assets romfs --frames 600 --png-every 60 --out out --script tests/play.txt
  *                  [--document Preloader --stage 864x480 --color 000000 --fps 30]  (default: Flash_game)
  *
+ * --screen-hz 60: getTimer() as on the 3DS, whose screen runs at most 60 game frames a second: a game that asks for more
+ *   (Canabalt 90, Snailiad 120) gets 1000 / 60 ms a frame there, not 1000 / its rate. Default 0: 1000 / its rate.
+ *
  * --songs <list>: no test run; makes the songs of the game's module player (port.py assets, tools/as2c/players.py).
  *
  * Output: frame_00060_top.png (400 x 240, what the console shows), frame_00060_stage.png, trace.csv
@@ -311,6 +314,7 @@ int main(int argc, char **argv)
 	const char *script = NULL, *songs = NULL, *out = "out", *doc = Flash_game.document;
 	int treeAt = -1;
 	bool profile = false, cpu = false;
+	Number screenHz = 0; /* --screen-hz: the most game frames a second, as a console's screen (0: no limit) */
 	for (int i = 1; i + 1 < argc; i += 2) {
 		if (!strcmp(argv[i], "--frames")) { frames = (uint32_t)atoi(argv[i + 1]); }
 		else if (!strcmp(argv[i], "--script")) { script = argv[i + 1]; }
@@ -322,6 +326,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--stage")) { sscanf(argv[i + 1], "%dx%d", &w, &h); }
 		else if (!strcmp(argv[i], "--color")) { color = (uint32_t)strtoul(argv[i + 1], NULL, 16); }
 		else if (!strcmp(argv[i], "--fps")) { fps = atof(argv[i + 1]); }
+		else if (!strcmp(argv[i], "--screen-hz")) { screenHz = atof(argv[i + 1]); }
 		else if (!strcmp(argv[i], "--tree")) { treeAt = atoi(argv[i + 1]); } /* print the display list at that frame */
 		else if (!strcmp(argv[i], "--cpu")) { cpu = atoi(argv[i + 1]) != 0; } /* 1: the old CPU drawing, not the GPU path */
 		else if (!strcmp(argv[i], "--profile")) { profile = atoi(argv[i + 1]) != 0; } /* where the time goes (platform/host/sampler.c) */
@@ -391,7 +396,11 @@ int main(int argc, char **argv)
 	for (uint32_t frame = 0; frame < frames; frame++) {
 		NativeFile_settle(); /* what the last frame saved (the 3DS: a thread) */
 		As3_fixedClockMs = (int32_t)clockMs; /* each frame 1000 / stage.frameRate ms (it may change) */
-		clockMs += 1000.0 / Flash_frameRate();
+		Number rate = Flash_frameRate();
+		if (screenHz > 0 && rate > screenHz) {
+			rate = screenHz; /* the 3DS: one game frame a screen frame at most (main_3ds.c) */
+		}
+		clockMs += 1000.0 / rate;
 		Flash_commandFrame = frame;
 		Script_apply(frame, &input);
 		if (input.clockSet) {

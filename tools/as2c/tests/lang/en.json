@@ -1,0 +1,9 @@
+{
+ "why": "the tests' port/lang (tools/as2c/lang.py): cases/T_Lang.as",
+ "code": {
+  "T_Lang.parts#6": {
+   "whole": "Hey {1}"
+  },
+  "T_Lang.run#1": "PRESS A"
+ }
+}

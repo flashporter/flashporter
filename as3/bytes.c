@@ -297,7 +297,7 @@ void As3Bytes_loadEmbedded(As3Bytes *b, const char *embedName)
 		b->length = seen[k].bytes;
 		return;
 	}
-	snprintf(path, sizeof path, "%s/%s", Embed_root, name[0] == '/' ? name + 1 : name);
+	as3_embed_path(path, sizeof path, name, "");
 	FILE *f = fopen(path, "rb");
 	if (f != NULL) {
 		fseek(f, 0, SEEK_END);

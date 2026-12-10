@@ -50,7 +50,9 @@ def paren(v, prec):
 
 
 def binary(a, op, b, prec):
-    return Value("%s %s %s" % (paren(a, prec), op, paren(b, prec + 1)), prec)
+    r = Value("%s %s %s" % (paren(a, prec), op, paren(b, prec + 1)), prec)
+    r.bin = (a, op, b)       # for `x op= y` (body.py emit)
+    return r
 
 
 def not_value(v):
@@ -209,6 +211,7 @@ SKIP = {"nop", "label", "bkpt", "debug", "debugline", "debugfile", "bkptline",
         "timestamp", "dxns", "dxnslate", "kill", "popscope"}
 
 RUNTIME_NAME_KINDS = (0x0F, 0x10, 0x11, 0x12, 0x1B, 0x1C)
+ATTRIBUTE_KINDS = (0x0D, 0x0E, 0x10, 0x12, 0x1C)
 
 
 def debug_names(abc, instructions, local_count):
@@ -225,6 +228,9 @@ def debug_names(abc, instructions, local_count):
     return names
 
 
+GLOBAL_SCOPE = "/*global scope*/"
+
+
 class MethodEmitter:
     """one method body, walked with a symbolic stack"""
 
@@ -237,6 +243,7 @@ class MethodEmitter:
         self.method = method
         self.local_names = list(local_names)
         self.slots = slots or {}
+        self.global_slots = {}      # slot id -> name in the script object (getglobalscope; getslot)
         self.ins, errors = disassemble(body.code)
         self._read_debug_names()
         self.index_of = {ins.offset: k for k, ins in enumerate(self.ins)}
@@ -440,14 +447,55 @@ class MethodEmitter:
             return False
         return pool.multinames[mn_index].kind in RUNTIME_NAME_KINDS
 
+    def attribute(self, mn_index):
+        """"@" for an XML attribute name (QNameA, MultinameA, RTQNameA, RTQNameLA, MultinameLA): classInfo.@name"""
+        pool = self.abc.pool
+        if not (0 <= mn_index < len(pool.multinames)) or pool.multinames[mn_index] is None:
+            return ""
+        return "@" if pool.multinames[mn_index].kind in ATTRIBUTE_KINDS else ""
+
+    def runtime_count(self, mn_index):
+        """how many values a runtime multiname takes from the stack: RTQName its namespace, MultinameL its name,
+        RTQNameL both"""
+        if not self.runtime_name(mn_index):
+            return 0
+        return 2 if self.abc.pool.multinames[mn_index].kind in (0x11, 0x12) else 1
+
+    def pop_runtime(self, mn, ins):
+        """(namespace Value or None, name Value or None) of a runtime multiname, taken from the stack"""
+        kind = self.abc.pool.multinames[mn].kind if self.runtime_name(mn) else None
+        index = self.pop(ins) if kind in (0x11, 0x12, 0x1B, 0x1C) else None
+        ns = self.pop(ins) if kind in (0x0F, 0x10, 0x11, 0x12) else None
+        return ns, index
+
+    def runtime_member(self, obj, mn, ns, index):
+        """obj.ns::name (RTQName: LevelUp's `mx_internal::backupApplicationDomain`), obj.ns::[name] (RTQNameL) or
+        obj[name] (MultinameL)"""
+        at = self.attribute(mn)
+        if ns is not None:
+            part = "%s%s::%s" % (at, ns.text, "[%s]" % index.text if index is not None else self.names.short(mn))
+            if obj.kind == "scope":
+                return part
+            return "%s.%s" % (paren(obj, P_MEMBER), part)
+        if at:
+            return "%s.@[%s]" % (paren(obj, P_MEMBER), index.text)
+        return "%s[%s]" % (paren(obj, P_MEMBER), index.text)
+
+    def named_member(self, obj, mn):
+        """obj.name, or obj.@name for an attribute"""
+        if self.attribute(mn):
+            return Value("%s.@%s" % (paren(obj, P_MEMBER), self.names.short(mn) or "*"), P_MEMBER, "member")
+        return self.member_value(obj, self.names.short(mn))
+
     def shape(self, ins):
-        """stack_shape(), plus the extra name value of a runtime multiname"""
+        """stack_shape(), plus the extra name and namespace values of a runtime multiname"""
         shape = stack_shape(ins)
         if shape is not None and ins.name in (
-                "getproperty", "setproperty", "initproperty", "deleteproperty",
+                "getproperty", "setproperty", "initproperty", "deleteproperty", "findpropstrict", "findproperty",
                 "callproperty", "callproplex", "callpropvoid") and ins.operands:
-            if self.runtime_name(ins.operands[0][1]):
-                return (shape[0] + 1, shape[1])
+            extra = self.runtime_count(ins.operands[0][1])
+            if extra:
+                return (shape[0] + extra, shape[1])
         return shape
 
     def member_value(self, obj, name):
@@ -1151,12 +1199,12 @@ class MethodEmitter:
         if name == "deleteproperty":
             mn = ins.operands[0][1]
             if self.runtime_name(mn):
-                index = self.pop(ins)
+                ns, index = self.pop_runtime(mn, ins)
                 obj = self.pop(ins)
-                target = "%s[%s]" % (paren(obj, P_MEMBER), index.text)
+                target = self.runtime_member(obj, mn, ns, index)
             else:
                 obj = self.pop(ins)
-                target = self.member_text(obj, self.names.short(mn))
+                target = (self.named_member(obj, mn).text if self.attribute(mn) else self.member_text(obj, self.names.short(mn)))
             self.stack.append(Value("delete %s" % target, P_UNARY, "delete"))
             self.handled += 1
             return []
@@ -1175,6 +1223,9 @@ class MethodEmitter:
             args = [self.pop(ins) for _ in range(argc)][::-1]
             receiver = self.pop(ins)
             fn = self.pop(ins)
+            if fn.kind == "this" and getattr(self, "class_name", None):
+                # a static method's `this` is its class: ResourceBundle(x), a conversion (LevelUp ResourceBundle)
+                fn = Value(self.class_name.rsplit(".", 1)[-1], P_ATOM, "global")
             if receiver.kind == "scope":
                 text = "%s(%s)" % (paren(fn, P_MEMBER), ", ".join(a.text for a in args))
             else:
@@ -1250,11 +1301,22 @@ class MethodEmitter:
             return self.new_function(ins, indent)
         if name == "getlex":
             mn = ins.operands[0][1]
-            self.stack.append(Value(self.names.ref(mn), P_ATOM, "global", raw=mn))
+            if self.attribute(mn):
+                # an attribute of a `with` scope: the item of an E4X filter, `.(@access != "writeonly")`
+                self.stack.append(Value("@" + (self.names.short(mn) or "*"), P_ATOM, "member"))
+            else:
+                self.stack.append(Value(self.names.ref(mn), P_ATOM, "global", raw=mn))
             self.handled += 1
             return []
         if name in ("findpropstrict", "findproperty", "finddef"):
             mn = ins.operands[0][1]
+            if name != "finddef":
+                ns, index = self.pop_runtime(mn, ins)
+                if ns is not None or index is not None:
+                    # the scope that has ns::name: written as the scope itself, the name goes on the get or call
+                    self.stack.append(Value("this", P_ATOM, "scope", raw=mn))
+                    self.handled += 1
+                    return []
             short = self.names.short(mn)
             text = short if short in set(self.slots.values()) else self.names.ref(mn)
             self.stack.append(Value(text, P_ATOM, "scope", raw=mn))
@@ -1274,7 +1336,7 @@ class MethodEmitter:
             self.handled += 1
             return []
         if name == "getglobalscope":
-            self.stack.append(Value("/*global scope*/", kind="scope"))
+            self.stack.append(Value(GLOBAL_SCOPE, kind="scope"))
             self.handled += 1
             return []
         if name in ("getslot", "setslot"):
@@ -1432,38 +1494,36 @@ class MethodEmitter:
     def get_property(self, ins):
         name = ins.name
         mn = ins.operands[0][1]
-        index = None
-        if self.runtime_name(mn):
-            index = self.pop(ins)
+        ns, index = self.pop_runtime(mn, ins)
         obj = self.pop(ins)
         if name == "getsuper":
             obj = Value("super", P_ATOM, "member")
-        if name == "getproperty" and obj.kind == "scope":
+        if ns is not None or index is not None:
+            self.stack.append(Value(self.runtime_member(obj, mn, ns, index), P_MEMBER, "member"))
+        elif name == "getproperty" and obj.kind == "scope" and self.attribute(mn):
+            # an attribute of the filter's item: classInfo..accessor.(@access != "writeonly") (Snailiad ObjectUtil)
+            self.stack.append(Value("@" + (self.names.short(mn) or "*"), P_ATOM, "member"))
+        elif name == "getproperty" and obj.kind == "scope":
             short = self.names.short(mn)
             text = short if short in set(self.slots.values()) else self.names.ref(mn)
             self.stack.append(Value(text, P_ATOM, "global", raw=mn))
-        elif index is not None:
-            self.stack.append(Value("%s[%s]" % (paren(obj, P_MEMBER), index.text),
-                                    P_MEMBER, "member"))
         else:
-            self.stack.append(self.member_value(obj, self.names.short(mn)))
+            self.stack.append(self.named_member(obj, mn))
         self.handled += 1
         return []
 
     def set_property(self, ins, indent):
         name = ins.name
         mn = ins.operands[0][1]
-        index = None
         value = self.pop(ins)          # the value is on top
-        if self.runtime_name(mn):     # setproperty: obj, name, value
-            index = self.pop(ins)
+        ns, index = self.pop_runtime(mn, ins)     # setproperty: obj, [ns], [name], value
         obj = self.pop(ins)
         if name == "setsuper":
             obj = Value("super", P_ATOM, "member")
-        if index is not None:
-            target = "%s[%s]" % (paren(obj, P_MEMBER), index.text)
+        if ns is not None or index is not None:
+            target = self.runtime_member(obj, mn, ns, index)
         else:
-            target = self.member_text(obj, self.names.short(mn))
+            target = (self.named_member(obj, mn).text if self.attribute(mn) else self.member_text(obj, self.names.short(mn)))
         self.handled += 1
         if value.text == target or (value.kind == "function"
                                     and value.text == target.split(".")[-1]):
@@ -1498,7 +1558,8 @@ class MethodEmitter:
             mn = ins.operands[0][1]
             ctor = self.names.ref(mn) if obj.kind == "scope" else self.member_text(obj, self.names.short(mn))
         else:
-            ctor = obj.text
+            # `new (x as Class)()`: without the brackets `new x as Class()` is read as (new x) as Class()
+            ctor = obj.text if obj.prec >= P_MEMBER and obj.kind not in ("call", "new") else "(%s)" % obj.text
         self.stack.append(Value("new %s(%s)" % (ctor, ", ".join(a.text for a in args)),
                                 P_MEMBER, "new"))
         self.handled += 1
@@ -1518,6 +1579,8 @@ class MethodEmitter:
                     self.stack.append(Value(member, P_ATOM, "local", raw=slot))
             elif obj.kind == "scope" and slot in self.catch_names:
                 self.stack.append(Value(self.catch_names[slot], P_ATOM, "local", raw=slot))
+            elif obj.text == GLOBAL_SCOPE and slot in self.global_slots:
+                self.stack.append(Value(self.global_slots[slot], P_ATOM, "global"))
             else:
                 member = self.slot_name(obj, slot, ins)
                 self.stack.append(self.member_value(obj, member))
@@ -1526,6 +1589,8 @@ class MethodEmitter:
         value = self.pop(ins)
         obj = self.pop(ins)
         self.handled += 1
+        if obj.text == GLOBAL_SCOPE and slot in self.global_slots:
+            return [self.ind(indent) + "%s = %s;" % (self.global_slots[slot], value.text)]
         if obj.kind == "activation":
             member = self.slots.get(slot)
             if member is None:
@@ -1550,6 +1615,12 @@ class MethodEmitter:
     def object_key(self, key):
         if key.kind == "str" and isinstance(key.raw, str):
             return key.raw if IDENT.match(key.raw) else quote(key.raw)
+        # a number key is converted to a string first: `{String(5): "bg"}` is not AS3, FFDec writes `{"5": "bg"}`
+        base = getattr(key, "conv_of", None) or key
+        if base.kind == "num" and base.raw is not None:
+            return quote(str(base.raw))
+        if key.kind == "num":
+            return quote(key.text)
         return key.text
 
     def push_value(self, ins):
@@ -1559,8 +1630,14 @@ class MethodEmitter:
             return Value(quote(s), P_ATOM, "str", raw=s)
         if name in ("pushbyte", "pushshort", "pushint"):
             v = ins.operands[0][1]
-            if name == "pushbyte" and v >= 0x80:   # the operand is a signed byte
+            if name == "pushint":                  # an index into the int pool, not the value (printed `return 25`)
+                v = self.abc.pool.int_at(v)
+            elif name == "pushbyte" and v >= 0x80:   # the operand is a signed byte
                 v -= 0x100
+            elif name == "pushshort":                # a u30 that the AVM2 reads as a signed 16-bit number
+                v &= 0xFFFF
+                if v >= 0x8000:
+                    v -= 0x10000
             return Value(str(v), P_ATOM, "num", raw=v)
         if name == "pushuint":
             return Value(str(self.abc.pool.uint_at(ins.operands[0][1])), P_ATOM, "num")

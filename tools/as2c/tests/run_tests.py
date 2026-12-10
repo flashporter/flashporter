@@ -122,6 +122,11 @@ def embed_files():
     for png in sorted((FILES / "pics").rglob("*.png")):
         convert_png(png, png.with_name(png.name + ".argb"), rle=True, palette=True, deflate=True)  # as a translated game's (port.py)
     depth_files()
+    # tests/lang as a game's port/lang (port.py lang_assets): build/files/lang/<code>.txt and the French copy of
+    # pics/lang.xml (cases/T_Lang; the test main runs in French)
+    import port
+    port.ROMFS, port.LANG = FILES, HERE / "lang"
+    port.lang_assets([])
     # Flixel's font (nokiafc22) as the engine reads it: TextField tests measure and draw with it.
     # Ã© too (T_TextChars): a code point above ASCII, which nokiafc22 has a glyph for
     for size in (8, 16):
@@ -153,7 +158,7 @@ def translate():
     embed_files()
     gen = WORK / "game" / "gen"
     r = subprocess.run([sys.executable, str(HERE.parent / "as2c.py"), "--src", str(CASES), "--library", str(FLIXEL),
-                        "--out", str(gen), "--engine", str(ENGINE), "--texts", str(HERE / "texts.json")],
+                        "--out", str(gen), "--engine", str(ENGINE), "--lang", str(HERE / "lang")],
                        capture_output=True, text=True)
     print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "", r.stderr.strip())
     if r.returncode != 0:
@@ -688,27 +693,32 @@ def roots_check():
     return problems
 
 
-def texts_check():
-    """as2c --texts (port/texts.json, tools/as2c/texts.py) refuses a table that would do less than it says: a "was"
-    that no string of the code is, the same "was" twice, an entry without "now". (What it changes: cases/T_PortTexts.)
-    -> list of problems"""
-    out = WORK / "texts_out"
-    table = WORK / "texts_case.json"
+def lang_check():
+    """as2c --lang (port/lang, tools/as2c/lang.py) refuses a table that would do less than it says: an id the code does
+    not have, an id whose text in the code is no longer the one source.json has (the source changed), a "whole" of a
+    literal that starts no "+" chain, a key that is not an id. (What it changes: cases/T_Lang.) -> list of problems"""
+    out = WORK / "lang_out"
+    folder = WORK / "lang_case"
     problems = []
-    cases = (('{"code": [{"was": "no game has this text", "now": "x"}]}', "no string of the code is 'no game has this text'"),
-             ('{"code": [{"was": "a", "now": "b"}, {"was": "a", "now": "c"}]}', "the same \"was\" twice"),
-             ('{"code": [{"was": "a"}]}', '"was" (a text, not empty) and "now"'),
-             ('{"code": [{"was": "a", "now": "b", "in": 3}]}', '"in" is a class name'),
-             ('{"words": []}', 'an object with "code" and/or "screen"'))
-    for text, want in cases:
-        table.write_text(text, encoding="utf-8")
+    cases = (({"code": {"Main.nothing#1": "x"}}, {}, "Main.nothing#1: no such literal in the code"),
+             ({"code": {"Main.Main#1": "x"}}, {"Main.Main#1": "another text"}, "port/lang/source.json has 'another text'"),
+             ({"code": {"Main.Main#1": {"whole": "x"}}}, {}, "the literal starts no \"+\" chain"),
+             ({"code": {"Main": "x"}}, {}, "is not an id"),
+             ({"code": {"Main.Main#1": 3}}, {}, "Main.Main#1: a text"),
+             ({"words": {}}, {}, 'an object with "code" and/or "data"'))
+    import json
+    for table, source, want in cases:
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        (folder / "fr.json").write_text(json.dumps(table), encoding="utf-8")
+        (folder / "source.json").write_text(json.dumps({"code": source}), encoding="utf-8")
         r = subprocess.run([sys.executable, str(HERE.parent / "as2c.py"), "--src", str(HERE / "roots_case"),
                             "--library", str(ENGINE / "tools/flixel_src/2.55/org/flixel"), "--out", str(out), "--roots", "Main",
-                            "--texts", str(table)], capture_output=True, text=True)
+                            "--lang", str(folder)], capture_output=True, text=True)
         if r.returncode == 0 or want not in r.stderr:
-            problems.append("%s: exit %d, wanted an error with %r: %s" % (text, r.returncode, want, (r.stderr or r.stdout)[-300:]))
+            problems.append("%s: exit %d, wanted an error with %r: %s" % (table, r.returncode, want, (r.stderr or r.stdout)[-300:]))
     shutil.rmtree(out, ignore_errors=True)
-    table.unlink()
+    shutil.rmtree(folder, ignore_errors=True)
     return problems
 
 
@@ -1561,14 +1571,14 @@ def main():
                 print("      " + p)
         else:
             print("ok    roots (as2c --roots keeps what is reached, lists computed class lookups)")
-        problems = texts_check()
+        problems = lang_check()
         if problems:
             failed += 1
-            print("FAIL  texts (as2c --texts refuses a table that does less than it says)")
+            print("FAIL  lang (as2c --lang refuses a table that does less than it says)")
             for p in problems:
                 print("      " + p)
         else:
-            print("ok    texts (as2c --texts refuses a table that does less than it says)")
+            print("ok    lang (as2c --lang refuses a table that does less than it says)")
     if not on_3ds and (not wanted or "tools" in args):
         keys.append("tools")
         problems = tools_check()

@@ -60,6 +60,7 @@ class Names:
         self.abc = abc
         self.references = set()   # dotted AS3 names seen, for the imports
         self.unresolved = set()   # namespace URIs that are not packages
+        self._toplevel = None     # (package, name) of the script traits: classes, functions, variables
 
     def _mn(self, index):
         pool = self.abc.pool
@@ -73,9 +74,25 @@ class Names:
             return pool.namespaces[index]
         return None
 
-    def _ns_package(self, ns_index):
+    def toplevel(self):
+        if self._toplevel is None:
+            self._toplevel = set()
+            for script in self.abc.scripts:
+                for trait in script.traits:
+                    mn = self._mn(trait.name)
+                    if mn is not None and mn.kind in (0x07, 0x0D):
+                        ns = self._ns(mn.ns)
+                        uri = self.abc.string(ns.name) if ns is not None else ""
+                        self._toplevel.add((uri, self.abc.string(mn.name)))
+        return self._toplevel
+
+    def _ns_package(self, ns_index, name=None):
         ns = self._ns(ns_index)
         if ns is None:
+            return ""
+        if ns.kind == 0x17 and name is not None and (self.abc.string(ns.name), name) not in self.toplevel():
+            # package-internal: an `internal` member of a class, not a definition of the package
+            # (FlxGame's `internal var _console` was written org.flixel._console)
             return ""
         uri = self.abc.string(ns.name)
         if not uri or uri.startswith(("http://", "https://")):
@@ -95,13 +112,14 @@ class Names:
         mn = self._mn(index)
         if mn is None:
             return ""
+        name = self.abc.string(mn.name) if mn.kind in (0x07, 0x0D, 0x09, 0x0E) else None
         if mn.kind in (0x07, 0x0D):
-            return self._ns_package(mn.ns)
+            return self._ns_package(mn.ns, name)
         if mn.kind in (0x09, 0x0E, 0x1B, 0x1C):
             pool = self.abc.pool
             if 0 <= mn.ns_set < len(pool.ns_sets):
                 for ns in pool.ns_sets[mn.ns_set]:
-                    p = self._ns_package(ns)
+                    p = self._ns_package(ns, name)
                     if p:
                         return p
         return ""

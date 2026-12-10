@@ -20,7 +20,7 @@ game at once.
 ([7.1 port/ overrides](#71-replacing-a-generated-function-for-one-game-port-overrides) ·
 [7.2 lower screen and 3D](#72-a-lower-screen-and-3d-depth-of-the-games-own) ·
 [7.3 relief depth](#73-3d-for-a-game-seen-from-above-and-for-one-picture) ·
-[7.4 texts](#74-a-games-texts-word-for-word-porttextsjson)) ·
+[7.4 texts and languages](#74-a-games-texts-and-languages-portlang)) ·
 [8. Mistakes that already happened](#8-mistakes-that-already-happened-do-not-repeat-them)
 
 ---
@@ -70,7 +70,9 @@ data: the approved pictures in `tests/golden` (section 4); controls and the top-
 
 1. Make the folder `../<name>` with the original in `original/` (sources and assets) and, when the
    published SWF differs from the sources, the SWF decompiled with FFDec into `original_swf/`
-   (mistake 8).
+   (mistake 8): `ffdec-cli -exportembed -export script ../<name>/original_swf <the.swf>` writes `scripts/` and
+   `scripts/_assets/`. Our own `tools/as3export` is for reading a SWF's code, not for this: its text does not translate
+   yet (AGENTS.md section 8.1).
 2. Write `port.json`:
 
 ```json
@@ -214,7 +216,10 @@ collector stress, and runs every scenario.
   file and line of the bad memory access; read the first stack lines in `generated/game/gen`).
 * The PC runner itself: `build/translated/<name>_host.exe --assets assets --out <folder>
   --frames N` with `--cpu 1` (the CPU drawing instead of the GPU path), `--tree N` (the display list at
-  frame N), `--profile 1`, `--gc-stress N`.
+  frame N), `--profile 1`, `--gc-stress N`, `--screen-hz 60` (getTimer() as on the 3DS, which runs at most 60 game
+  frames a second: a game that asks for more gets 1000 / 60 ms a frame; checked 2026-12-10 that Canabalt (90), Robot
+  Wants Kitty (90) and Snailiad (120) are then where they are at their own rate at the same moment, Snailiad's clock
+  too, because their Flixel moves by the time passed, capped at 1/30 s).
 
 ---
 
@@ -346,8 +351,8 @@ In the game's own folder: `python engine/tools/port.py build` (or `cia`, `icon`,
   "FlashPorter <commit>" and pushes it; a changed file of the game's own (`port/`, `home/`, `README.md`, ...) stays out and is
   named. It refuses while FlashPorter has uncommitted changes or the lock names another commit (sync again). `--no-push` (port.py)
   commits only. The workflow **Sync games** below does the same on GitHub.
-* `README.md` and `BUILD.cmd` are written once, when the game has none. The workflows come from `tools/game_repo/`: change them
-  there, not in a game.
+* `README.md` and `BUILD.cmd` are written once, when the game has none. The workflows and the rules for AI agents
+  (`AGENTS.md`, `CLAUDE.md`, written at every sync) come from `tools/game_repo/`: change them there, not in a game.
 * A game's workflow: **Build 3DSX and CIA** (`build-3dsx.yml`, every push). The `.3dsx` is built in devkitPro's container; the
   `.cia` is made from the same program on Ubuntu 24.04, because the Linux makerom and bannertool need a newer glibc than the
   container has. The release (`latest`, or one of its own for a tag) gets the `.3dsx`, the `.cia` and a QR code of the `.cia`'s
@@ -570,27 +575,44 @@ that `port/` has already (KingdomGen, LevelUp, Snailiad, Canabalt); flat colours
 Proof for all: the LEFT eye is the picture without 3D, pixel for pixel: `python tools/pictures/compare_pictures.py eyes [--only game] [--script file --frames N
 --every N]`, after `port.py host`. It also makes `out/compare/eyes/<game>.png`: left eye | right eye | red/cyan. Look at it.
 
-### 7.4 A game's texts, word for word (port/texts.json)
+### 7.4 A game's texts and languages (port/lang)
 
-A text that names a keyboard key or the mouse ("SPACE BAR TO START", "click to test") names the console's button instead
-(the game's port.json keys say which). There is no automatic rewriting: each game lists its own sentences in
-`port/texts.json`, each as the game's code writes it ("was") and as the port shows it ("now"):
+A text is named by its PLACE in the code, never by what it says (2026-12-10; the old port/texts.json searched for the
+words). One system does two jobs: the console's wording of the game's own English ("SPACE BAR TO START" names the
+console's button), and other languages the player chooses on the lower screen. It is for games without a language
+system of their own; one that has one (Anodyne) keeps it for its languages and uses this only for its key names.
 
-```
-{"why": "...", "code": [{"was": "SPACE BAR TO START", "now": "PRESS START TO PLAY", "in": "titleScreen", "why": "..."}],
- "screen": [{"was": "...", "now": "..."}]}
-```
+`<game>/port/lang/`:
 
-- `"code"`: the translator (tools/as2c/texts.py, `as2c --texts`) changes a string of the game's or its Flixel's code only
-  when the WHOLE string is a "was", letter for letter; pieces that are all literals ("a" + "b") count as the string they
-  make. `"in"` (a class or a list) limits it to those classes. A "was" that no string is (a typing error, a changed game)
-  stops `port.py gen`; gen_report.txt lists where each text was changed. No port/ override is needed for these.
-- `"screen"`: texts the game makes while it runs (joined from variables, read from a data file). The engine (as3rt.c
-  NativeText_screen, through flash_game.c) shows a TextField text that is wholly a "was" as its "now". It cannot check
-  that a text ever comes; texts drawn with a bitmap font (not a TextField) are not seen by it: those need an override.
-- A text built from parts that change (a key name from a settings table, Anodyne's Registry.controls) is changed where
-  the part is made, in a port/ override (Anodyne's Keys.c), not here.
-- A translation of the port's own can use the same table later (a "now" per language); today the table has one language.
+- `en.json`: the console's wording, always used. `<code>.json` (`fr.json`, `tr.json`...): a language, on top of en (a
+  text a language does not name is en's, then the game's). `"name"`: the language's name in itself ("Français").
+- `"code"`: `{"<Class>.<member>#<n>": "text"}`: the n-th string literal (from 1) of that function or variable, in the order
+  of the code (`"a" + "b"` is one). A getter is `get_<name>`, a setter `set_<name>`. `{"whole": "text"}` replaces the whole
+  `+` chain the literal starts (a text made at run time: Fear Less's `" Jump: " + key`). In it `{1}`, `{2}`... are the
+  chain's parts that are not literals, in the code's order, each worked out once (as3rt.c NativeText_langParts): Snailiad's
+  `"Hiya, " + name + "! ... press \"" + Player.JUMP_KEY + "\"!"` is `"Hiya, {1}! ... press \"A\"!"`, the name kept and
+  the key name, which the game makes at run time, written out; a language puts `{1}` where its word order wants it.
+  `{{` is a `{`. `port.<name>`: a text of the
+  port's own lower screen, `PORT_TEXT("name", "text")` in port/common/*.c (platform/flash/port_hooks.h).
+- `"data"`: `{"<file under assets/>": {"<XML path>": "text"}}`: an element's text in a data file the game reads (LevelUp's
+  dialogue), the path as `data/scenes[1]/scene[2]/event[1]/speak[3]` (the n-th child of that name, from 1).
+- `source.json`: the code's text of every id the tables name. `port.py lang-scan` writes it, and
+  `build/translated/lang_scan.json` with every text of the code and of the data files and its id (what a table can name).
+  When the game's code changes, an id whose text is no longer the one in source.json stops `port.py gen`: look at the
+  translations again, then lang-scan.
+
+How it works: as2c turns each named literal into `NativeText.lang(id, text)` (tools/as2c/lang.py; as3rt.c NativeText_lang:
+a sorted table, looked up once per place). `port.py assets` writes `assets/lang/<code>.txt` and, for "data", a copy of the
+file with its texts replaced, `assets/lang/<code>/<file>`, which the engine reads in place of the game's (as3_embed_path).
+The fonts get the tables' letters; a letter a font has not got is made from its parts (port.py FontGlyphs: é from e and
+´, ı from i, œ from o and e). The choice is saved in the data folder (`flashporter_language`) and used from the next start:
+`PortHooks_languagePicker(dst, x, y, w, h)` on a game's lower screen draws one row for any number of languages: `<`, the
+chosen name, `>`.
+
+Keep a translated text as long as the English where the game lays it out by hand (a menu column, a padded table). A
+literal the game compares (Snailiad's `addOption(...) == "LOAD GAME"`) must have the same words in both places, and a
+word used as a key (LevelUp's level names, given to the codex) is not translated at all. LevelUp's said lines are
+`Speaker:"text"`, split at ':': a translation has no ':'.
 
 ---
 
@@ -603,7 +625,7 @@ A text that names a keyboard key or the mouse ("SPACE BAR TO START", "click to t
    reads a recorded picture back to the CPU costs a full copy.
 3. **Shell scripts eat backslashes.** When you generate C code from a shell command, `\n` inside a C
    string can turn into a real line break. Write files with an editor/tool that does not interpret the
-   text. A hook (`.claude/hooks/no_heredoc_backslash.py`) refuses such commands.
+   text. A user-wide hook (`~/.claude/hooks/no_heredoc_backslash.py`, in the user settings) refuses such commands.
 4. **Render targets.** In `platform/3ds/gpu.c`, textures the GPU draws into are created before
    `C3D_FrameBegin`, and the target is switched as rarely as possible. Switching it for every command
    hangs the console.

@@ -109,7 +109,7 @@ memory and the largest textures.
 | `emit_opt.py` | the optimisations of the emitted C (dynamic site caches, XML lists, Rectangle items...) |
 | `emit_base.py` | what those groups share: `E`, the C control stack, small helpers |
 | `emit_config.py` | `CONFIG::` compile constants, from port.json `"config"` (false when undefined) |
-| `texts.py` | `port/texts.json`: the game's texts changed for the port |
+| `lang.py` | `port/lang`: the game's texts by id, the console's wording and other languages (guide 7.4) |
 | `players.py` | the sound-module players a game carries (a song computed once on the PC) |
 | `flash_api.py` | the Flash API registry (`tools/api_registry/flash_api.json`) for the reports |
 | `reflect.py` | tables for access by name (`game/gen/reflect.c`) and the class list (`classes.c`) |

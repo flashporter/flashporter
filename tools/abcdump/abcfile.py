@@ -344,7 +344,13 @@ class AbcFile:
         if kind == 0x04:
             return str(self.pool.uint_at(index))
         if kind == 0x06:
-            return repr(self.pool.double_at(index))
+            # as AS3 source: repr() gave nan / inf, which as3export wrote into declarations (2026-12-10)
+            v = self.pool.double_at(index)
+            if v != v:
+                return "NaN"
+            if v in (float("inf"), float("-inf")):
+                return "Infinity" if v > 0 else "-Infinity"
+            return repr(v)
         if kind == 0x00:
             return "undefined"
         if kind == 0x0A:

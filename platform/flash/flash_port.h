@@ -63,9 +63,9 @@ typedef struct FlashGame {
 	/* port.json "screens": "tall": a portrait stage, at most 400 x 480, 1:1 over both screens: its last 240 rows are the lower
 	   screen, what is above them the upper one */
 	bool tall;
-	/* port/texts.json "screen": texts the game makes while it runs, as the port shows them (as3rt.c
-	   NativeText_screen): was, now, ..., NULL; NULL = none */
-	const char *const *screenTexts;
+	/* port/lang: the languages of the game's texts, code and name ("en", "English", "fr", "Fran\303\247ais", ...,
+	   NULL), "en" first; NULL = the game has no tables (tools/as2c/lang.py, as3rt.h NativeText_lang) */
+	const char *const *languages;
 } FlashGame;
 extern const FlashGame Flash_game;
 /* the default: D-pad -> arrow keys, A -> X, B -> C, X -> Z, Y -> SPACE, L -> SHIFT, R -> CONTROL,

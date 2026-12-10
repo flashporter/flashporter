@@ -9,6 +9,7 @@ P-code fallback and the bad-input paths.
 import contextlib
 import io
 import json
+import re
 import struct
 import sys
 import tempfile
@@ -79,6 +80,11 @@ class AbcBuilder:
         self.multinames.append(("qname", ns, name))
         return len(self.multinames)
 
+    def multiname(self, kind, *fields):
+        """any other kind, its u30 fields as written: QNameA (0x0D, ns, name), RTQName (0x0F, name)"""
+        self.multinames.append(("raw", kind, fields))
+        return len(self.multinames)
+
     def typename(self, base, params):
         self.multinames.append(("typename", base, params))
         return len(self.multinames)
@@ -122,6 +128,8 @@ class AbcBuilder:
         def write_mn(mn):
             if mn[0] == "qname":
                 return bytes([0x07]) + u30(mn[1]) + u30(mn[2])
+            if mn[0] == "raw":
+                return bytes([mn[1]]) + b"".join(u30(x) for x in mn[2])
             _kind, base, params = mn
             return bytes([0x1D]) + u30(base) + u30(len(params)) + b"".join(u30(p) for p in params)
         self._pool(out, self.multinames, write_mn)
@@ -215,7 +223,7 @@ class TestClassFile(unittest.TestCase):
         self.assertIn("public class Test", text)
         self.assertIn("private var foo:int;", text)
         self.assertIn("public function Test()", text)
-        self.assertIn("return;", text)
+        self.assertNotIn("return;", text)    # the last statement: the method ends there anyway
         self.assertEqual(stats.full, 2)      # ctor and foo
         self.assertEqual(stats.declared, 2)   # m_bar and m_decl have no body
 
@@ -231,23 +239,21 @@ class TestClassFile(unittest.TestCase):
                 IFFALSE, 5, 0, 0, GETLOCAL_0, PUSHBYTE, 1, SETPROPERTY, 2, RETURNVOID]
         abc = parse_base({"foo": code})
         text, _stats = export_as3.class_file(abc, 0, "Test", None)
-        self.assertIn("if (this.foo) {", text)
+        self.assertIn("if (this.foo)\n", text)
         self.assertIn("this.bar = 1;", text)
         self.assertNotIn("goto", text)
 
     def test_pcode_comment_fallback(self):
         abc = parse_base({"foo": [GETLOCAL_0, PUSHSCOPE, 0xFE]})
         text, stats = export_as3.class_file(abc, 0, "Test", None)
-        self.assertIn("// pcode:", text)
-        self.assertIn("unknown 0xFE", text)
-        self.assertEqual(stats.partial, 1)
-        self.assertEqual(stats.failed, 0)
+        self.assertIn("// ERROR: the code could not be read: unknown opcode 0xFE", text)
+        self.assertEqual(stats.partial, 0)
+        self.assertEqual(stats.failed, 1)
 
     def test_one_bad_method_does_not_stop_the_class(self):
         abc = parse_base({"foo": [0xFE], "bar": [GETLOCAL_0, PUSHSCOPE, RETURNVOID]})
         text, stats = export_as3.class_file(abc, 0, "Test", None)
         self.assertIn("public function bar()", text)
-        self.assertIn("return;", text)
         self.assertEqual(stats.failed, 1)    # foo: unknown opcode, nothing emitted
         self.assertEqual(stats.full, 2)      # ctor and bar
 
@@ -256,8 +262,9 @@ class TestClassFile(unittest.TestCase):
         code = [GETLOCAL_0, PUSHSCOPE, JUMP, 2, 0, 0, PUSHBYTE, 7, RETURNVOID]
         abc = parse_base({"foo": code})
         text, _stats = export_as3.class_file(abc, 0, "Test", None)
-        self.assertIn("goto L8;", text)
-        self.assertIn("L8:", text)
+        # the pushbyte it jumps over is dead: nothing is written, and no goto
+        self.assertNotIn("goto", text)
+        self.assertNotIn("7", text.split("function foo")[1])
 
     def test_max_method_lines(self):
         sets = []
@@ -300,7 +307,7 @@ class TestPackageAndImports(unittest.TestCase):
         text, _stats = export_as3.class_file(abc, 0, "com/example/Thing", None)
         self.assertIn("package com.example", text)
         self.assertIn("import flash.display.Sprite;", text)
-        self.assertIn("public class Thing extends flash.display.Sprite", text)
+        self.assertIn("public class Thing extends Sprite", text)
 
 
 def export_to_dir(abc, outdir, block_name="Test"):
@@ -320,8 +327,8 @@ class TestSummary(unittest.TestCase):
         self.assertEqual(summary.classes, 1)
         self.assertEqual(summary.methods, 3)   # ctor, foo, bar (baz has no body)
         self.assertEqual(summary.full, 1)      # ctor
-        self.assertEqual(summary.partial, 1)   # foo
-        self.assertEqual(summary.failed, 1)    # bar
+        self.assertEqual(summary.partial, 0)
+        self.assertEqual(summary.failed, 2)    # foo (unknown opcode), bar (empty)
         self.assertEqual(summary.declared, 1)  # baz
         self.assertAlmostEqual(summary.percent(), 100.0 * summary.full / summary.methods)
 
@@ -361,7 +368,7 @@ class TestLogicalChains(unittest.TestCase):
                 POP, PUSHBYTE, 1, RETURNVALUE]
         abc = parse_base({"foo": code})
         text, stats = export_as3.class_file(abc, 0, "Test", None)
-        self.assertIn("return (0 || 1);", text)
+        self.assertIn("return 0 || 1;", text)
         self.assertEqual(stats.partial, 0)
 
     def test_and_chain(self):
@@ -369,7 +376,7 @@ class TestLogicalChains(unittest.TestCase):
                 POP, PUSHBYTE, 1, RETURNVALUE]
         abc = parse_base({"foo": code})
         text, stats = export_as3.class_file(abc, 0, "Test", None)
-        self.assertIn("return (0 && 1);", text)
+        self.assertIn("return 0 && 1;", text)
         self.assertEqual(stats.partial, 0)
 
     def test_nested_or_chain(self):
@@ -380,10 +387,107 @@ class TestLogicalChains(unittest.TestCase):
                 PUSHBYTE, 2, RETURNVALUE]
         abc = parse_base({"foo": code})
         text, _stats = export_as3.class_file(abc, 0, "Test", None)
-        self.assertIn("return ((0 || 1) || 2);", text)
+        self.assertIn("return 0 || 1 || 2;", text)
+        self.assertEqual(text.count("0 || 1"), 1)   # the inner value is not written (run) twice
+
+
+class TestDupOfAssignment(unittest.TestCase):
+    def test_a_copied_assignment_runs_once(self):
+        # 2026-12-10, Blocks Cometh GTween.staticTick: `v; dup; dup; setlocal` in a block that ends in a test
+        # printed `(_loc1_ = this.bar())` in both copies: the call twice. Now `_loc1_ = this.bar();` once.
+        CALLPROPERTY, ASTYPELATE = 0x46, 0x87
+        code = [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, CALLPROPERTY, 2, 0, DUP, SETLOCAL_2,
+                GETLOCAL_0, ASTYPELATE, DUP, DUP, SETLOCAL_1,
+                GETPROPERTY, 1, GETLOCAL_1, GETPROPERTY, 3, IFFALSE, 0, 0, 0, SETPROPERTY, 3, RETURNVOID]
+        abc = parse_base({"foo": code})
+        text, stats = export_as3.class_file(abc, 0, "Test", None)
+        self.assertEqual(stats.failed, 0, text)
+        self.assertEqual(text.count("this.bar()"), 1, text)
+        self.assertEqual(text.count("_loc2_ ="), 1, text)
+
+
+class TestRuntimeAndAttributeNames(unittest.TestCase):
+    def with_names(self, code, extra):
+        """base_abc plus extra multinames (indexes from 6 on), foo's code given"""
+        b = base_abc({"foo": code})
+        for make in extra:
+            make(b)
+        return parse(b.build())
+
+    def test_attribute_name(self):
+        # 2026-12-10, Blocks Cometh JSONEncoder: `classInfo.@name` was written `classInfo.name` (QNameA lost its @)
+        abc = self.with_names([GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, GETPROPERTY, 6, RETURNVALUE],
+                              [lambda b: b.multiname(0x0D, 0, b.string("id"))])
+        text, stats = export_as3.class_file(abc, 0, "Test", None)
+        self.assertIn("return this.@id;", text)
+
+    def test_rtqname_takes_its_namespace(self):
+        # 2026-12-10, LevelUp ResourceBundle: findpropstrict and getproperty of `mx_internal::backup` (RTQName) each
+        # take the namespace from the stack; the stack depths differed and the method failed
+        GETLEX, FINDPROPSTRICT = 0x60, 0x5D
+        abc = self.with_names([GETLOCAL_0, PUSHSCOPE, GETLEX, 7, FINDPROPSTRICT, 6, GETLEX, 7, GETPROPERTY, 6,
+                               RETURNVALUE],
+                              [lambda b: b.multiname(0x0F, b.string("backup")),
+                               lambda b: b.qname(0, b.string("mx_internal"))])
+        text, stats = export_as3.class_file(abc, 0, "Test", None)
+        self.assertEqual(stats.failed, 0, text)
+        self.assertIn("return mx_internal::backup;", text)
+
+    def test_this_called_in_a_static_method_is_the_class(self):
+        # 2026-12-10, LevelUp ResourceBundle.getResourceBundle: `ResourceBundle(x)` in a static method is
+        # getlocal_0, getscopeobject 0, getlocal_1, call 1; it was written `this(_loc1_)`
+        GETSCOPEOBJECT, CALL = 0x65, 0x41
+        abc = parse_base({"foo": [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, GETSCOPEOBJECT, 0, GETLOCAL_1, CALL, 1,
+                                  RETURNVALUE]})
+        text, stats = export_as3.class_file(abc, 0, "Test", None)
+        self.assertIn("return Test(_loc1_);", text)
+        self.assertNotIn("this(", text)
+
+
+class TestCompoundAssignment(unittest.TestCase):
+    def test_plus_equals(self):
+        # 2026-12-10, Robot Wants Kitty FlxTilemap.render: FFDec writes `_p.x += _tileSize;`, we wrote
+        # `_p.x = _p.x + _tileSize;`; the generated C differed from the one the game's port/ override was made from
+        ADD = 0xA0
+        code = [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, GETLOCAL_0, GETPROPERTY, 2, PUSHBYTE, 5, ADD, SETPROPERTY, 2,
+                RETURNVOID]
+        abc = parse_base({"foo": code})
+        text, _stats = export_as3.class_file(abc, 0, "Test", None)
+        self.assertIn("this.bar += 5;", text)
+
+
+class TestScopeInRegister(unittest.TestCase):
+    def test_post_increment_of_a_name(self):
+        # 2026-12-10, Canabalt NameUtil.createUniqueName `return s + counter++;`: findpropstrict counter; dup;
+        # setlocal kept the scope object in a register, written `(_loc2_ = bar).bar` (as2c read bar's own `bar`:
+        # a null error when the game ran), and the old value was read after the store
+        FINDPROPSTRICT = 0x5D
+        code = [GETLOCAL_0, PUSHSCOPE, FINDPROPSTRICT, 2, DUP, SETLOCAL_2, GETPROPERTY, 2, DUP, INCREMENT_I,
+                SETLOCAL_3, GETLOCAL_2, GETLOCAL_3, SETPROPERTY, 2, RETURNVALUE]
+        abc = parse_base({"foo": code})
+        text, stats = export_as3.class_file(abc, 0, "Test", None)
+        self.assertEqual(stats.failed, 0, text)
+        self.assertNotIn(").bar", text)
+        self.assertNotIn("_loc2_ =", text)
+        m = re.search(r"(_tmp\d+_) = bar;", text)
+        self.assertIsNotNone(m, text)
+        self.assertLess(text.index(m.group(0)), text.index("bar = _loc3_;"), text)
+        self.assertIn("return %s;" % m.group(1), text)
 
 
 class TestForIn(unittest.TestCase):
+    def test_for_in_that_runs_once(self):
+        # 2026-12-10, Snailiad EmbeddedFontRegistry: `for (k in o) { x = k; break; }` has no back edge and was
+        # written `if (hasNext(o, i)) { k = nextName(o, i); ... }`, which as2c cannot translate
+        NEXTNAME = 0x1E
+        code = [PUSHBYTE, 0, SETLOCAL_1, HASNEXT2, 2, 1, IFFALSE, 6, 0, 0,
+                GETLOCAL_2, GETLOCAL_1, NEXTNAME, COERCE, 4, SETLOCAL_3, RETURNVOID]
+        abc = parse_base({"foo": code})
+        text, stats = export_as3.class_file(abc, 0, "Test", None)
+        self.assertIn("for (_loc3_ in _loc2_)", text)
+        self.assertIn("break;", text)
+        self.assertNotIn("hasNext", text)
+
     def test_for_each(self):
         # jump to the condition, nextvalue into local 3, hasnext2 2, 1, iftrue back
         code = [PUSHBYTE, 0, SETLOCAL_1, JUMP, 8, 0, 0,
@@ -392,7 +496,8 @@ class TestForIn(unittest.TestCase):
                 HASNEXT2, 2, 1, IFTRUE, 0xF1, 0xFF, 0xFF, RETURNVOID]
         abc = parse_base({"foo": code})
         text, stats = export_as3.class_file(abc, 0, "Test", None)
-        self.assertIn("for each (var local3:int in local2)", text)
+        self.assertIn("for each (_loc3_ in _loc2_)", text)
+        self.assertIn("var _loc3_:int;", text)
         self.assertNotIn("hasNext", text)
         self.assertEqual(stats.partial, 0)
 
@@ -403,7 +508,8 @@ class TestForIn(unittest.TestCase):
                 HASNEXT2, 2, 1, IFTRUE, 0xF1, 0xFF, 0xFF, RETURNVOID]
         abc = parse_base({"foo": code})
         text, _stats = export_as3.class_file(abc, 0, "Test", None)
-        self.assertIn("for (var local3:int in local2)", text)
+        self.assertIn("for (_loc3_ in _loc2_)", text)
+        self.assertIn("var _loc3_:int;", text)
 
 
 class TestTryCatch(unittest.TestCase):
@@ -461,8 +567,8 @@ class TestLoops(unittest.TestCase):
                 RETURNVOID]
         abc = parse_base({"foo": code})
         text, stats = export_as3.class_file(abc, 0, "Test", None)
-        self.assertIn("while (local1 < 2)", text)
-        self.assertIn("local1 = 1;", text)
+        self.assertIn("while (_loc1_ < 2)", text)
+        self.assertIn("_loc1_ = 1;", text)
         self.assertEqual(stats.partial, 0)
 
     def test_for_with_increment(self):
@@ -474,8 +580,9 @@ class TestLoops(unittest.TestCase):
                 RETURNVOID]
         abc = parse_base({"foo": code})
         text, stats = export_as3.class_file(abc, 0, "Test", None)
-        self.assertIn("for (; local1 < 2; local1 = int(local1 + 1))", text)
-        self.assertIn("local2 = 5;", text)
+        self.assertIn("while (_loc1_ < 2)", text)
+        self.assertIn("_loc2_ = 5;", text)
+        self.assertIn("_loc1_++;", text)
         self.assertEqual(stats.partial, 0)
 
     def test_do_while(self):
@@ -486,7 +593,7 @@ class TestLoops(unittest.TestCase):
         abc = parse_base({"foo": code})
         text, stats = export_as3.class_file(abc, 0, "Test", None)
         self.assertIn("do", text)
-        self.assertIn("while (local1 < 3);", text)
+        self.assertIn("while (_loc1_ < 3);", text)
         self.assertEqual(stats.partial, 0)
 
 
@@ -507,7 +614,7 @@ class TestClosure(unittest.TestCase):
         b.script(init=outer)
         abc = parse(b.build())
         text, stats = export_as3.class_file(abc, 0, "Test", None)
-        self.assertIn("function foo() : *", text)
+        self.assertIn("this.foo = function() : *", text)
         self.assertIn('return "hi";', text)
         self.assertNotIn("foo = foo;", text)
         self.assertNotIn("pcode", text)

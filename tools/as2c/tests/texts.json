@@ -1,8 +1,0 @@
-{
-  "why": "the tests' port/texts.json (tools/as2c/texts.py): cases/T_PortTexts.as",
-  "code": [
-    {"was": "PRESS SPACE", "now": "PRESS A", "in": "T_PortTexts", "why": "only in that class"},
-    {"was": "SPACE BAR TO START", "now": "PRESS START", "why": "written in pieces: \"SPACE \" + \"BAR TO START\""},
-    {"was": "Hit \"Z\"\nto jump", "now": "Hit \"A\"\nto jump"}
-  ]
-}

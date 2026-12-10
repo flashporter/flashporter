@@ -1,0 +1,18 @@
+{
+ "why": "the language the test main runs in (cases/T_Lang.as)",
+ "code": {
+  "T_Lang.parts#2": {
+   "whole": "{2} : {1}, appuie sur A {{ok} {9}"
+  },
+  "T_Lang.run#2": "Bonjour",
+  "T_Lang.run#5": {
+   "whole": " Saut : A"
+  },
+  "T_LangOther.text#1": "Autre"
+ },
+ "data": {
+  "pics/lang.xml": {
+   "data/line[1]": "Bonjour <toi>"
+  }
+ }
+}

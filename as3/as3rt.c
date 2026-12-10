@@ -2987,7 +2987,7 @@ const char *NativeFile_read(const char *path)
 	while (path[0] == '.' && path[1] == '/')
 		path += 2;
 	char full[600];
-	snprintf(full, sizeof full, "%s/%s", Embed_root, path[0] == '/' ? path + 1 : path);
+	as3_embed_path(full, sizeof full, path, "");
 	return read_whole(full);
 }
 
@@ -3002,7 +3002,7 @@ As3Bytes *NativeFile_readBytes(const char *path)
 		path += 2;
 	}
 	char full[600];
-	snprintf(full, sizeof full, "%s/%s", Embed_root, path[0] == '/' ? path + 1 : path);
+	as3_embed_path(full, sizeof full, path, "");
 	FILE *in = fopen(full, "rb");
 	if (in == NULL) {
 		return NULL;
@@ -3306,21 +3306,227 @@ void NativeGc_frameEnd(void)
 int64_t As3_dateStart = -1;
 void (*as3_problemHook)(const char *kind, const char *text);
 
-static const char *const *screenTexts;
+/* as3rt.h NativeText_lang: two tables (the console's English, the chosen language), each its file's copy with the
+   ids and the texts in it, sorted by id; a cache of the answers by the id's address (as2c writes each id as a string
+   literal: one address a place), so a text set every frame is looked up once */
+typedef struct {
+	char *data;
+	const char **ids, **texts;
+	uint32_t count;
+} LangTable;
+static LangTable langTables[2];
+static bool langAny;
+#define LANG_CACHE 1024u
+static struct {
+	const char *id, *text; /* text NULL: no table has the id */
+} langCache[LANG_CACHE];
+char NativeText_language[8];
 
-void NativeText_setScreen(const char *const *pairs)
+static void lang_unescape(char *s)
 {
-	screenTexts = pairs;
-}
-
-const char *NativeText_screen(const char *text)
-{
-	for (const char *const *p = screenTexts; p != NULL && text != NULL && p[0] != NULL; p += 2) {
-		if (strcmp(text, p[0]) == 0) {
-			return p[1];
+	char *w = s;
+	for (const char *r = s; *r; r++) {
+		if (r[0] == '\\' && r[1] != 0) {
+			r++;
+			*w++ = *r == 'n' ? '\n' : *r == 't' ? '\t' : *r == 'r' ? '\r' : *r;
+		} else {
+			*w++ = *r;
 		}
 	}
-	return text;
+	*w = 0;
+}
+
+bool NativeText_setTable(int slot, const char *text)
+{
+	if (slot < 0 || slot > 1) {
+		return false;
+	}
+	LangTable *t = &langTables[slot];
+	free(t->data), free(t->ids), free(t->texts);
+	memset(t, 0, sizeof *t);
+	memset(langCache, 0, sizeof langCache);
+	langAny = langTables[0].count + langTables[1].count > 0;
+	if (text == NULL || text[0] == 0) {
+		return true;
+	}
+	size_t n = strlen(text);
+	uint32_t lines = 1;
+	for (size_t i = 0; i < n; i++) {
+		lines += text[i] == '\n';
+	}
+	t->data = malloc(n + 1);
+	t->ids = malloc(sizeof *t->ids * lines);
+	t->texts = malloc(sizeof *t->texts * lines);
+	if (t->data == NULL || t->ids == NULL || t->texts == NULL) {
+		free(t->data), free(t->ids), free(t->texts);
+		memset(t, 0, sizeof *t);
+		return false;
+	}
+	memcpy(t->data, text, n + 1);
+	for (char *line = t->data; line != NULL && *line;) {
+		char *end = strchr(line, '\n');
+		if (end != NULL) {
+			*end = 0;
+		}
+		size_t len = strlen(line);
+		if (len > 0 && line[len - 1] == '\r') {
+			line[len - 1] = 0;
+		}
+		if (line[0] != 0 && line[0] != '#') {
+			char *tab = strchr(line, '\t');
+			if (tab == NULL) {
+				fprintf(stderr, "lang: a line without a tab: %.60s\n", line);
+				free(t->data), free(t->ids), free(t->texts);
+				memset(t, 0, sizeof *t);
+				langAny = langTables[0].count + langTables[1].count > 0;
+				return false;
+			}
+			*tab = 0;
+			lang_unescape(tab + 1);
+			t->ids[t->count] = line;
+			t->texts[t->count++] = tab + 1;
+		}
+		line = end != NULL ? end + 1 : NULL;
+	}
+	langAny = langTables[0].count + langTables[1].count > 0;
+	return true;
+}
+
+static const char *lang_find(const LangTable *t, const char *id)
+{
+	uint32_t lo = 0, hi = t->count;
+	while (lo < hi) {
+		uint32_t mid = (lo + hi) / 2;
+		int d = strcmp(t->ids[mid], id);
+		if (d == 0) {
+			return t->texts[mid];
+		}
+		if (d < 0) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	return NULL;
+}
+
+/* the tables' text of id (the chosen language, then en), NULL when neither names it */
+static const char *lang_text(const char *id)
+{
+	if (!langAny || id == NULL) {
+		return NULL;
+	}
+	uint32_t h = (uint32_t)(((uintptr_t)id >> 2) * 2654435761u) % LANG_CACHE;
+	for (uint32_t k = 0; k < 8; k++) {
+		uint32_t i = (h + k) % LANG_CACHE;
+		if (langCache[i].id == id) {
+			return langCache[i].text;
+		}
+		if (langCache[i].id == NULL) {
+			const char *found = lang_find(&langTables[1], id);
+			if (found == NULL) {
+				found = lang_find(&langTables[0], id);
+			}
+			langCache[i].id = id;
+			langCache[i].text = found;
+			return found;
+		}
+	}
+	/* (a full neighbourhood: looked up without the cache) */
+	const char *found = lang_find(&langTables[1], id);
+	if (found == NULL) {
+		found = lang_find(&langTables[0], id);
+	}
+	return found;
+}
+
+const char *NativeText_lang(const char *id, const char *text)
+{
+	const char *found = lang_text(id);
+	return found != NULL ? found : text;
+}
+
+/* the n-th (from 1) part of a chain that is not a literal ('V' in mask), as text; NULL: there is none */
+static const char *lang_hole(const As3List *list, const char *mask, long n)
+{
+	long seen = 0;
+	for (uint32_t i = 0; i < list->length && mask[i] != 0; i++) {
+		if (mask[i] == 'V' && ++seen == n) {
+			return any_to_str(LIST_AT(list, i));
+		}
+	}
+	return NULL;
+}
+
+const char *NativeText_langParts(const char *id, Any parts, const char *mask)
+{
+	if (parts.tag != ANY_T_OBJ || !as3_is_list_class(((const As3Object *)parts.u.p)->klass) || mask == NULL) {
+		return "";
+	}
+	const As3List *list = parts.u.p;
+	const char *found = lang_text(id);
+	if (found == NULL) { /* the code's own text: the parts joined, as its "+" did */
+		const char *s = "";
+		for (uint32_t i = 0; i < list->length; i++) {
+			s = AS3_CAT(s, any_to_str(LIST_AT(list, i)));
+		}
+		return s;
+	}
+	/* the table's text, "{n}" the n-th part that is not a literal; "{{" a "{" */
+	size_t len = 0;
+	for (int pass = 0; pass < 2; pass++) {
+		char *out = pass == 1 ? as3_alloc_atomic(len + 1) : NULL;
+		size_t at = 0;
+		for (const char *p = found; *p;) {
+			const char *piece = p;
+			size_t k = 1;
+			if (p[0] == '{' && p[1] == '{') {
+				p += 2;
+			} else if (p[0] == '{' && p[1] >= '1' && p[1] <= '9') {
+				char *end;
+				long n = strtol(p + 1, &end, 10);
+				const char *hole = *end == '}' ? lang_hole(list, mask, n) : NULL;
+				if (hole != NULL) {
+					piece = hole;
+					k = strlen(hole);
+					p = end + 1;
+				} else {
+					p++;
+				}
+			} else {
+				p++;
+			}
+			if (out != NULL) {
+				memcpy(out + at, piece, k);
+			}
+			at += k;
+		}
+		if (out != NULL) {
+			out[at] = 0;
+			return out;
+		}
+		len = at;
+	}
+	return found;
+}
+
+void NativeText_useLanguage(const char *code)
+{
+	snprintf(NativeText_language, sizeof NativeText_language, "%s", code != NULL ? code : "");
+}
+
+void as3_embed_path(char *out, size_t room, const char *name, const char *suffix)
+{
+	const char *rel = name[0] == '/' ? name + 1 : name;
+	if (NativeText_language[0] != 0) {
+		snprintf(out, room, "%s/lang/%s/%s%s", Embed_root, NativeText_language, rel, suffix);
+		FILE *f = fopen(out, "rb");
+		if (f != NULL) {
+			fclose(f);
+			return;
+		}
+	}
+	snprintf(out, room, "%s/%s%s", Embed_root, rel, suffix);
 }
 
 Number NativeClock_now(void)

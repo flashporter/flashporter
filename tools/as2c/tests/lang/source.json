@@ -1,0 +1,11 @@
+{
+ "why": "the code's text of each id the tables name (port.py lang-scan writes a game's)",
+ "code": {
+  "T_Lang.parts#2": "Hi, ",
+  "T_Lang.parts#6": "Yo ",
+  "T_Lang.run#1": "PRESS SPACE",
+  "T_Lang.run#2": "Hello",
+  "T_Lang.run#5": " Jump: ",
+  "T_LangOther.text#1": "Other"
+ }
+}

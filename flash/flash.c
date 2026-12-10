@@ -810,6 +810,11 @@ static inline uint32_t over(uint32_t src, uint32_t dst, bool dstTransparent)
 		rb = ((rb + 0x00010001u + ((rb >> 8) & 0x00FF00FFu)) >> 8) & 0x00FF00FFu; /* div255 of both lanes */
 		return 0xFF000000u | rb | div255(g) << 8;
 	}
+	if (da == 0) {
+		/* over nothing: oa = sa and each channel (s*sa)/sa = s, the source as it is, without the three divisions
+		   (a text drawn into a cleared FlxText buffer: every pixel of it, 2026-12-10) */
+		return src;
+	}
 	uint32_t oa = sa + da * (255 - sa) / 255;
 	if (oa == 0) {
 		return 0;
@@ -1530,7 +1535,7 @@ static EmbedImage *embed_entry(const char *embedName)
 static bool embed_read(const char *embedName, EmbedImage *e, uint32_t *(*pixelsFor)(EmbedImage *, void *), void *arg)
 {
 	char path[512];
-	snprintf(path, sizeof path, "%s/%s.argb", Embed_root, embedName[0] == '/' ? embedName + 1 : embedName);
+	as3_embed_path(path, sizeof path, embedName, ".argb");
 	FILE *f = fopen(path, "rb");
 	uint32_t header[2] = {0, 0};
 	if (f == NULL || fread(header, sizeof header, 1, f) != 1) {
@@ -1659,7 +1664,7 @@ static uint32_t *pixels_cache(EmbedImage *e, void *arg)
 static uint32_t *embed_read_packed(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes)
 {
 	char path[512];
-	snprintf(path, sizeof path, "%s/%s.argb", Embed_root, embedName[0] == '/' ? embedName + 1 : embedName);
+	as3_embed_path(path, sizeof path, embedName, ".argb");
 	FILE *f = fopen(path, "rb");
 	uint32_t header[3] = {0, 0, 0};
 	if (f == NULL || fread(header, sizeof(uint32_t), 2, f) != 2) {
@@ -2729,7 +2734,7 @@ const char *Embed_string(const char *embedName) /* as3/bytes.c reads an embedded
 			return e->text;
 		}
 	char path[512];
-	snprintf(path, sizeof path, "%s/%s", Embed_root, embedName[0] == '/' ? embedName + 1 : embedName);
+	as3_embed_path(path, sizeof path, embedName, "");
 	EmbedText *e = as3_alloc(sizeof *e);
 	e->name = as3_strdup(embedName);
 	FILE *f = fopen(path, "rb");

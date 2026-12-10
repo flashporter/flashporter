@@ -271,10 +271,28 @@ struct As3List *as3_as_vector(Any value);
 struct As3List *List_toVector(const struct As3List *src, const char *elementType); /* Vector.<T>(array) */
 /* the wall clock for Date (tools/as2c/lib/Date.as): milliseconds since 1970 UTC */
 Number NativeClock_now(void);
-/* a game's texts as the port shows them (port/texts.json "screen", tools/as2c/lib/flash/text/TextField.as): the
-   text itself, or the "now" of the pair whose "was" it is, letter for letter. pairs: was, now, ..., NULL */
-const char *NativeText_screen(const char *text);
-void NativeText_setScreen(const char *const *pairs);
+/* A GAME'S TEXTS IN THE CHOSEN LANGUAGE (port/lang, tools/as2c/lang.py). as2c turns a text a table names by its id
+   ("<Class>.<member>#<n>", its place in the code) into NativeText_lang(id, text): the chosen language's text for the
+   id, else the console's English (port/lang/en.json: "Press A" where the game said "Press Z"), else text itself.
+   The tables are port.py's lang/<code>.txt: one "id<TAB>text" line each, sorted by id (byte order), with \n \t \\
+   for a line break, a tab and a backslash. */
+const char *NativeText_lang(const char *id, const char *text);
+/* a "whole" text whose "+" chain has parts that are not literals ("Hi, " + name + "! Press " + key): parts is the
+   chain's parts in order, mask one letter a part ('L' a literal, 'V' the others). The table's text has {1}, {2}...
+   for the 'V' parts (a name kept, put where the language wants it; "{{" is a "{"); without a table text, the parts
+   joined, as the code's "+" did. Each part is worked out once, in the code's order. */
+const char *NativeText_langParts(const char *id, Any parts, const char *mask);
+/* slot 0: the console's English (en), slot 1: the chosen language; text NULL empties the slot. The text is copied.
+   false: a line without a tab (the table is not used) */
+bool NativeText_setTable(int slot, const char *text);
+/* the language the game runs in ("en", "fr"...; "" before the platform chose) and its data folder: a game's file
+   (an embedded XML of texts, a picture with words on it) is read from <Embed_root>/lang/<code>/<name> when that
+   file is there (port.py writes the translated copies), else from <Embed_root>/<name> */
+extern char NativeText_language[8];
+void NativeText_useLanguage(const char *code);
+/* the path of an embedded file (name: as the game names it, "/" first or not), the language's copy first; suffix: "" or
+   ".argb"... -> out */
+void as3_embed_path(char *out, size_t room, const char *name, const char *suffix);
 /* tests (tools/as2c/lib_native/NativeGc.as): the nursery's work of the safe point between frames */
 void NativeGc_frameEnd(void);
 /* files for the AS3 library (tools/as2c/lib_native/NativeFile.as): the game's own files (Embed_root) and
