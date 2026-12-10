@@ -21,6 +21,9 @@ int as3_list_line;
 #include <stdarg.h>
 #include <ctype.h>
 #include <time.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 static As3Class builtinMade[32]; /* as3_builtin_class: the classes without a C class object */
 static int builtinMadeCount;
@@ -2979,9 +2982,31 @@ static Any fromCharCode_thunk(void *self, int argc, const Any *argv)
 
 const char *As3_dataRoot = ".";
 
+/* a folder of this name (not a file). Linux opens a folder with fopen "rb", and ftell then says LONG_MAX: a read asked
+   for 2^63 bytes and a save's "is there one?" took the folder for it (@save_old on CI, 2026-12-10). Windows and the
+   3DS do not open a folder; a stat that fails (a file system without it) is "not a folder" */
+static bool is_folder(const char *path)
+{
+#ifdef _WIN32
+	(void)path;
+	return false;
+#else
+	struct stat st;
+	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+
+static FILE *open_file(const char *path)
+{
+	if (is_folder(path)) {
+		return NULL;
+	}
+	return fopen(path, "rb");
+}
+
 static const char *read_whole(const char *path)
 {
-	FILE *f = fopen(path, "rb");
+	FILE *f = open_file(path);
 	if (f == NULL) {
 		return NULL;
 	}
@@ -3041,7 +3066,7 @@ As3Bytes *NativeFile_readBytes(const char *path)
 	}
 	char full[600];
 	as3_embed_path(full, sizeof full, path, "");
-	FILE *in = fopen(full, "rb");
+	FILE *in = open_file(full);
 	if (in == NULL) {
 		return NULL;
 	}
@@ -3119,7 +3144,7 @@ static bool write_file(const char *path, const char *text)
 	   aside to .old, the new one takes its name, then .old goes. With no <name>.sol, a .old there is
 	   the last good save (readData reads it): it stays until the new one has taken its place. Before,
 	   it was removed first, and a failed rename then left no save at all (audit DS-01, 2026-11-26). */
-	FILE *cur = fopen(path, "rb");
+	FILE *cur = open_file(path);
 	bool had = false;
 	if (cur != NULL) {
 		fclose(cur);

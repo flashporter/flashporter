@@ -373,7 +373,11 @@ def headers_check():
                 or name in ("flash_prof_end",):  # GCC only (__attribute__((cleanup))): not in this configuration
             continue  # a macro of the name, varargs, or a function-pointer parameter: not checked this way
         params = ", ".join("%s %s" % (ct, pn or ("a%d" % i)) for i, (ct, pn) in enumerate(p.params)) or "void"
-        lines.append("\t%s (*const chk_%s)(%s) = %s; (void)chk_%s;" % (p.ret, name, params, name, name))
+        lines.append("\t%s (*const chk_%s)(%s) = %s; (void)chk_%s;" % (p.c_ret, name, params, name, name))
+        # the same type exactly, with every compiler: MSVC takes a pointer to a `char *` function as one to a
+        # `const char *` function without a word, gcc 14 (CI) refuses it (2026-12-10); _Generic has no match then
+        types = ", ".join(ct for ct, _pn in p.params) or "void"
+        lines.append("\t(void)_Generic(%s, %s (*)(%s): 0);" % (name, p.c_ret, types))
     for s, fields in sorted(w.cfields.items()):
         if s == "FlashProf":  # GCC only (flash.h __attribute__((cleanup))): not in this configuration
             continue

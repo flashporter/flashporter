@@ -51,9 +51,12 @@ class ClassInfo:
 
 
 class CProto:
-    def __init__(self, ret, params):
+    def __init__(self, ret, params, c_ret=None):
         self.ret = ret
         self.params = params  # [(ctype, name)]
+        # the return type as the header writes it: ret is `const char *` for a C `char *` (a new string is a String
+        # like any other for the translated code), which a function-pointer check must not use (gcc 14: an error)
+        self.c_ret = c_ret or ret
 
 
 def norm_ctype(t):
@@ -371,10 +374,10 @@ class World:
                 if name in ("if", "while", "for", "switch", "return", "sizeof", "defined"):
                     continue
                 ps = [q for q in (parse_param(p) for p in split_params(params)) if q]
-                ret = norm_ctype(ret)
+                c_ret = ret = norm_ctype(ret)
                 if ret == "char *":
                     ret = "const char *"  # a new string: for the translated code a String like any other
-                self.cprotos[name] = CProto(ret, ps)
+                self.cprotos[name] = CProto(ret, ps, c_ret)
             # struct fields: FIELDS macros and plain typedef structs
             self._c_struct_fields(text)
 
