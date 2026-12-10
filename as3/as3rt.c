@@ -35,6 +35,44 @@ const As3Class As3Xml_class = {"XML", NULL, NULL};
 const As3ClassInfo *As3_reflectTable;
 const As3InterfaceInfo *As3_interfaceTable;
 const As3StaticInfo *As3_staticTable;
+
+/* as3rt.h as3_statics_keep / _restore: the bytes of every static of the table, one after the other (malloc: not a
+   root of the collector, and what it holds is the values before the first line: no object of the heap) */
+static unsigned char *staticsKept;
+static const As3StaticInfo *staticsKeptOf;
+
+bool as3_statics_keep(void)
+{
+	size_t bytes = 0;
+	for (const As3StaticInfo *si = As3_staticTable; si != NULL && si->name != NULL; si++) {
+		bytes += si->size;
+	}
+	free(staticsKept);
+	staticsKept = malloc(bytes > 0 ? bytes : 1);
+	staticsKeptOf = staticsKept != NULL ? As3_staticTable : NULL;
+	unsigned char *at = staticsKept;
+	for (const As3StaticInfo *si = staticsKeptOf; si != NULL && si->name != NULL; si++) {
+		memcpy(at, si->address, si->size);
+		at += si->size;
+	}
+	return staticsKept != NULL;
+}
+
+bool as3_statics_restore(void)
+{
+	if (staticsKept == NULL || staticsKeptOf != As3_staticTable) {
+		return false;
+	}
+	const unsigned char *at = staticsKept;
+	for (const As3StaticInfo *si = As3_staticTable; si != NULL && si->name != NULL; si++) {
+		/* only what changed is written: a static the translator made a C constant is never stored into */
+		if (memcmp((const void *)si->address, at, si->size) != 0) {
+			memcpy((void *)si->address, at, si->size);
+		}
+		at += si->size;
+	}
+	return true;
+}
 void (*As3_stepHook)(const char *what);
 bool As3_traceOn;
 void *As3_traceFile;
@@ -3315,6 +3353,9 @@ typedef struct {
 	uint32_t count;
 } LangTable;
 static LangTable langTables[2];
+/* the tables before the last NativeText_setTable of each slot: a text the game took from one may still be in an object
+   until the game is started again (platform/flash: a language chosen), so they go one table later */
+static LangTable langOld[2];
 static bool langAny;
 #define LANG_CACHE 1024u
 static struct {
@@ -3342,7 +3383,9 @@ bool NativeText_setTable(int slot, const char *text)
 		return false;
 	}
 	LangTable *t = &langTables[slot];
-	free(t->data), free(t->ids), free(t->texts);
+	LangTable *old = &langOld[slot];
+	free(old->data), free(old->ids), free(old->texts);
+	*old = *t;
 	memset(t, 0, sizeof *t);
 	memset(langCache, 0, sizeof langCache);
 	langAny = langTables[0].count + langTables[1].count > 0;

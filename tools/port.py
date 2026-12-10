@@ -845,6 +845,31 @@ def lang_text_line(lid, text):
     return "%s\t%s" % (lid, text.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r"))
 
 
+PICTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif")
+
+
+def lang_pictures(code):
+    """port/lang/pictures/<code>/<path>: a language's own copy of the game's picture <path> (words drawn in the picture:
+    LevelUp's title). {path: file}, en's first and then the language's own (its own win), as for the data files.
+    as3rt.c as3_embed_path reads assets/lang/<code>/<path>.argb in place of the game's picture."""
+    out = {}
+    for c in (["en"] if code != "en" else []) + [code]:
+        folder = LANG / "pictures" / c
+        if not folder.is_dir():
+            continue
+        for f in sorted(folder.rglob("*")):
+            if not f.is_file():
+                continue
+            rel = f.relative_to(folder).as_posix()
+            if f.suffix.lower() not in PICTURE_SUFFIXES:
+                fail("port/lang/pictures/%s/%s: only pictures go here (%s)" % (c, rel, " ".join(PICTURE_SUFFIXES)))
+            if not (ROMFS / (rel + ".argb")).is_file():
+                fail("port/lang/pictures/%s/%s replaces no picture: assets/ has no %s.argb (the path is the game's own, "
+                     "as in port/assets/)" % (c, rel, rel))
+            out[rel] = f
+    return out
+
+
 def lang_assets(font_text):
     """port/lang -> assets/lang/<code>.txt (the code's texts: as3rt.c NativeText_setTable) and assets/lang/<code>/<file>
     (a data file with its texts replaced: as3rt.c as3_embed_path reads it in place of the game's). A language's file is
@@ -889,6 +914,12 @@ def lang_assets(font_text):
             if not dst.exists() or dst.read_bytes() != body.encode("utf-8"):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes(body.encode("utf-8"))
+        for rel, f in sorted(lang_pictures(code).items()):
+            dst = out_dir / code / (rel + ".argb")
+            wanted.add(dst)
+            if not dst.exists() or dst.stat().st_mtime < f.stat().st_mtime or not is_current_argb(dst):
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                convert_png(f, dst, rle=True, palette=True, deflate=True)
     if out_dir.is_dir():
         for f in sorted(out_dir.rglob("*"), reverse=True):
             if f.is_file() and f not in wanted:

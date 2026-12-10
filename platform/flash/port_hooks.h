@@ -96,18 +96,19 @@ void PortHooks_map(MapView *v, int x, int y, int w, int h, Number mapW, Number m
 void PortHooks_pictureIn(BitmapData *dst, const BitmapData *picture, Number left, Number top, Number scale, int x, int y, int w, int h);
 /* THE LANGUAGE (port/lang, as3rt.h NativeText_lang): the game's languages from 0 ("en", the console's wording of its own
    texts), as port.py lists them in Flash_game.languages; 0 of them: the game has no tables. The choice is saved in the
-   game's data folder and used from the next start: the texts the game read at its start (its data files, the menus it
-   made) stay as they are until then. */
+   game's data folder, and the game starts again in it before the next frame, in the same program (flash_port.c
+   restart_game: its statics as before its first line, its texts, data files and pictures read again; saves stay). */
 int PortHooks_languageCount(void);
 const char *PortHooks_languageCode(int i);
 const char *PortHooks_languageName(int i); /* in that language: "Fran\303\247ais" */
 int PortHooks_language(void);       /* the one the game runs in */
-int PortHooks_languageChosen(void); /* the one for the next start */
+int PortHooks_languageChosen(void); /* the one chosen (the game runs in it from the next frame) */
 bool PortHooks_chooseLanguage(int i); /* false: not saved */
 void PortHooks_startLanguage(void);   /* flash_port.c Flash_init: the saved choice, its tables */
-/* one row for any number of languages: "<", the chosen language's name, ">"; a touch on an arrow (or on the name: the
-   next one) steps through them, round. Under it a line when a start is needed (in the chosen language). Returns the
-   height it took (0: fewer than two languages, nothing drawn). */
+/* one row for any number of languages: "<", a language's name, ">". The arrows step through the names, round, and
+   nothing else; a touch on a name other than the running language's chooses it (PortHooks_chooseLanguage: the game
+   starts again once, in it). Under it a line: "touch the language" in the language shown, or that the choice could
+   not be saved. Returns the height it took (0: fewer than two languages, nothing drawn). */
 int PortHooks_languagePicker(BitmapData *dst, int x, int y, int w, int h);
 /* a text of the port's own lower screen in the chosen language: PORT_TEXT("menu", "MENU") is the id "port.menu" of
    port/lang (port.py lang-scan lists them from the C files of port/common); the id and the text are string literals */

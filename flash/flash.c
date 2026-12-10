@@ -2763,6 +2763,22 @@ const char *Embed_string(const char *embedName) /* as3/bytes.c reads an embedded
 	return e->text;
 }
 
+void Embed_forget(void)
+{
+	/* a bitmap made from a kept image has its own copy of the pixels (embed_packed, Embed_bitmapData): no one points into these */
+	for (EmbedImage *e = embedImages, *next; e != NULL; e = next) {
+		next = e->next;
+		free(e->pixels);
+		free(e->packed);
+		free(e->name);
+		free(e);
+	}
+	embedImages = NULL;
+	embedCacheBytes = 0;
+	/* the texts are the collector's (as3_alloc): an object of the old start that still has one keeps it */
+	embed_texts = NULL;
+}
+
 
 /* BitmapData.hitTest(firstPoint, firstAlphaThreshold, secondObject:Point): is the
    pixel of the bitmap under secondObject at least as opaque as the threshold */

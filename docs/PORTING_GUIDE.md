@@ -604,6 +604,10 @@ system of their own; one that has one (Anodyne) keeps it for its languages and u
 How it works: as2c turns each named literal into `NativeText.lang(id, text)` (tools/as2c/lang.py; as3rt.c NativeText_lang:
 a sorted table, looked up once per place). `port.py assets` writes `assets/lang/<code>.txt` and, for "data", a copy of the
 file with its texts replaced, `assets/lang/<code>/<file>`, which the engine reads in place of the game's (as3_embed_path).
+Words drawn inside a picture (LevelUp's title and its "READY!" button) are not texts: put the language's own copy of the
+picture at `port/lang/pictures/<code>/<the picture's path in the sources>` (the same path as in `port/assets/`); it becomes
+`assets/lang/<code>/<path>.argb`, read the same way. A language without its own copy uses en's, then the game's. A copy
+that replaces no picture of the game stops the build. LevelUp keeps the scripts that drew its copies next to them.
 The fonts get the tables' letters; a letter a font has not got is made from its parts (port.py FontGlyphs: é from e and
 ´, ı from i, œ from o and e). The choice is saved in the data folder (`flashporter_language`) and used from the next start:
 `PortHooks_languagePicker(dst, x, y, w, h)` on a game's lower screen draws one row for any number of languages: `<`, the

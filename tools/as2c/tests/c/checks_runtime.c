@@ -259,3 +259,21 @@ static int check_file_bytes(int argc, char **argv)
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
+
+/* @statics_again (2026-12-10, the language chosen on the lower screen starts the game again in the same program):
+   as3rt.c as3_statics_restore puts every static back as it was kept, the classes' "initialised" guards too, so a
+   class's static initialiser runs again at its next use (cases/StaticsB: runs counts its runs) */
+static int check_statics_again(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	if (!as3_statics_keep()) { printf("the statics were not kept\n"); return 1; }
+	T_Statics_run();
+	int32_t first = StaticsB_runs;
+	StaticsB_b = 7;
+	if (!as3_statics_restore()) { printf("the statics were not put back\n"); return 1; }
+	if (StaticsB_inited || StaticsB_runs != 0) { printf("not as before the first line: inited %d, runs %d\n", (int)StaticsB_inited, (int)StaticsB_runs); return 1; }
+	T_Statics_run();
+	if (StaticsB_runs != first || StaticsB_b != 40) { printf("the second start differs: runs %d (first %d), b %d\n", (int)StaticsB_runs, (int)first, (int)StaticsB_b); return 1; }
+	printf("ok\n");
+	return 0;
+}

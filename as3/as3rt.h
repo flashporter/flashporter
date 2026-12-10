@@ -864,6 +864,12 @@ typedef struct As3StaticInfo {
 	size_t size;
 } As3StaticInfo;
 extern const As3StaticInfo *As3_staticTable;
+/* A new start of the game in the same program (platform/flash: a language chosen on the lower screen). _keep copies
+   every static of the table (the classes' "initialised" guards with them) as it is before the game's first line;
+   _restore puts those values back: the next use of a class runs its static initialiser again, as at the start.
+   false: not kept (no memory). */
+bool as3_statics_keep(void);
+bool as3_statics_restore(void);
 /* the program's classes (classes.c): every class and interface by name; ends with a NULL */
 extern const As3Class *const As3_classTable[];
 /* as2c --trace (port.json "translated": {"trace"}): called with "file.as line N" before each top-level

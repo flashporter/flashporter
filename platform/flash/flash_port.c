@@ -49,8 +49,12 @@ uint32_t PortHooks_frame;
 
 /* ---------------------------------------------------------------- the language (port/lang) */
 
-static int languageNow, languageChosen; /* indexes in Flash_game.languages: the running one, the one for the next start */
+static int languageNow, languageChosen; /* indexes in Flash_game.languages: the running one, the one chosen */
 static bool languageSaveFailed;
+static bool restartWanted; /* a language was chosen: the game starts again before the next frame (restart_game) */
+static const char *documentName; /* Flash_init's: the game's start again */
+static Number documentRate;
+static bool start_document(void);
 #define LANGUAGE_FILE "flashporter_language" /* in the game's data folder: the code of the language chosen */
 
 int PortHooks_languageCount(void)
@@ -120,43 +124,55 @@ bool PortHooks_chooseLanguage(int i)
 	snprintf(text, sizeof text, "%s\n", PortHooks_languageCode(i));
 	languageSaveFailed = !NativeFile_writeData(LANGUAGE_FILE, text);
 	languageChosen = i;
+	restartWanted = languageChosen != languageNow; /* restart_game, before the next frame (saved or not) */
 	return !languageSaveFailed;
 }
 
-/* "Restart the game for the new language" in the language chosen (the one the player reads) */
-static const char *restart_text(const char *code)
+/* "Touch the language to change to it", in that language (the one the player reads while choosing) */
+static const char *apply_text(const char *code)
 {
 	if (strcmp(code, "fr") == 0) {
-		return "Relancez le jeu pour changer de langue";
+		return "Touchez la langue pour la choisir";
 	}
 	if (strcmp(code, "tr") == 0) {
-		return "Dil, oyun yeniden a\303\247\304\261l\304\261nca de\304\237i\305\237ir";
+		return "De\304\237i\305\237tirmek i\303\247in dile dokun";
 	}
-	return "Restart the game to change the language";
+	return "Touch the language to change to it";
 }
 
 int PortHooks_languagePicker(BitmapData *dst, int x, int y, int w, int h)
 {
-	static int held = -1; /* the part touched in the last picture: a touch steps once, not once a picture */
+	static int held = -1;  /* the part touched in the last picture: a touch acts once, not once a picture */
+	static int shown = -1; /* the language whose name is shown: the arrows step it, the game is not started again
+	                          for each one passed (three languages: en -> fr went through tr) */
 	int count = PortHooks_languageCount();
 	if (count < 2) {
 		return 0;
 	}
+	if (shown < 0 || shown >= count) {
+		shown = languageNow;
+	}
 	int gap = 4, aw = h + 8, nw = w - 2 * (aw + gap);
+	int drawn = shown; /* the name in this picture: the line under it in the same language, also when an arrow is touched */
+	bool other = shown != languageNow;
 	bool back = PortHooks_button(dst, x, y, aw, h, "lang:back", "<", false);
-	bool name = PortHooks_button(dst, x + aw + gap, y, nw, h, "lang:name", PortHooks_languageName(languageChosen),
-		languageChosen != 0);
+	bool name = PortHooks_button(dst, x + aw + gap, y, nw, h, "lang:name", PortHooks_languageName(shown), other);
 	bool next = PortHooks_button(dst, x + w - aw, y, aw, h, "lang:next", ">", false);
 	int touched = back ? 0 : name ? 1 : next ? 2 : -1;
 	if (touched >= 0 && touched != held) {
-		PortHooks_chooseLanguage((languageChosen + (touched == 0 ? count - 1 : 1)) % count);
+		if (touched == 1) {
+			if (other) {
+				PortHooks_chooseLanguage(shown); /* saved; the game starts again in it before the next frame */
+			}
+		} else {
+			shown = (shown + (touched == 0 ? count - 1 : 1)) % count;
+		}
 	}
 	held = touched;
 	if (languageSaveFailed) {
 		PortHooks_text(dst, x, y + h + 2, w, "The choice could not be saved", 8, 0xFFFF8080u, "center", NULL);
-	} else if (languageChosen != languageNow) {
-		PortHooks_text(dst, x, y + h + 2, w, restart_text(PortHooks_languageCode(languageChosen)), 8, 0xFFFFFF80u,
-			"center", NULL);
+	} else if (other && !restartWanted) {
+		PortHooks_text(dst, x, y + h + 2, w, apply_text(PortHooks_languageCode(drawn)), 8, 0xFFFFFF80u, "center", NULL);
 	}
 	return h + 12;
 }
@@ -213,32 +229,44 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 	Flash_stageW = stageWidth;
 	Flash_stageH = stageHeight;
 	stageColor = color;
-	stage = make("Stage", 2, (Any[]){any_num(stageWidth), any_num(stageHeight)});
-	if (stage.tag != ANY_T_OBJ) {
-		return false;
-	}
-	dyn_set(stage, "color", any_num(color));
-	dyn_set(stage, "frameRate", any_num(frameRate));
-	/* the document class is made on the stage: `stage` works in its constructor (Flash) */
-	const As3Class *display = need_class("DisplayObject");
-	if (display == NULL) {
-		return false;
-	}
-	dyn_set(any_class(display), "adoptingStage", stage);
-	const As3Class *docClass = need_class(documentClass);
-	if (docClass == NULL) {
-		return false;
-	}
-	dyn_set(any_class(display), "adoptingClass", any_class(docClass));
+	documentName = documentClass;
+	documentRate = frameRate;
+	/* the statics as they are before the game's first line: a language chosen starts the game again from them */
+	as3_statics_keep();
 	if (Flash_gpu) {
 		/* the GPU path: the stage picture is the recorded screen (DisplayObject.layerTarget: what is
 		   drawn pixel by pixel goes into it through small layer bitmaps) */
 		stagePicture = BitmapData_new(stageWidth, stageHeight, false, 0xFF000000u | color);
 		Gpu_autoSurfaces = true;
 		Gpu_noteHook = Port_note;
-		dyn_set(any_class(display), "layerTarget", any_raw(stagePicture));
 	}
 	Stage3D_presentHook = stage3d_present; /* Stage3D.present draws into the stage picture */
+	return start_document();
+}
+
+/* the stage and the document class on it: the game's start (Flash_init, and again for a language chosen) */
+static bool start_document(void)
+{
+	stage = make("Stage", 2, (Any[]){any_num(Flash_stageW), any_num(Flash_stageH)});
+	if (stage.tag != ANY_T_OBJ) {
+		return false;
+	}
+	dyn_set(stage, "color", any_num(stageColor));
+	dyn_set(stage, "frameRate", any_num(documentRate));
+	/* the document class is made on the stage: `stage` works in its constructor (Flash) */
+	const As3Class *display = need_class("DisplayObject");
+	if (display == NULL) {
+		return false;
+	}
+	dyn_set(any_class(display), "adoptingStage", stage);
+	const As3Class *docClass = need_class(documentName);
+	if (docClass == NULL) {
+		return false;
+	}
+	dyn_set(any_class(display), "adoptingClass", any_class(docClass));
+	if (Flash_gpu) {
+		dyn_set(any_class(display), "layerTarget", any_raw(stagePicture));
+	}
 	Any doc = as3_newv(docClass, 0, NULL);
 	dyn_set(any_class(display), "adoptingStage", ANY_NULL);
 	dyn_set(any_class(display), "adoptingClass", ANY_NULL);
@@ -1272,8 +1300,44 @@ static void part_mark(int k)
 	partAt = now;
 }
 
+/* ADAPTATION: a language chosen on the lower screen starts the game again at once, in the same program, where
+   Flash has no languages to choose. The game's texts, its data files and pictures in that language (as3_embed_path)
+   are read again as at a start; the saves are files and stay. Between two frames, never inside one: what the old
+   start's objects hold is let go with them (the collector takes them; no game code runs between) */
+static void restart_game(void)
+{
+	restartWanted = false;
+	const As3Class *mixer = as3_class_named("SoundMixer");
+	if (mixer != NULL) {
+		dyn_callv(any_class(mixer), "stopAll", 0, NULL); /* the old start's sounds: no object will stop them later */
+	}
+	languageNow = languageChosen;
+	NativeText_useLanguage(PortHooks_languageCode(languageNow));
+	if (languageNow != 0) {
+		load_language_table(1, PortHooks_languageCode(languageNow));
+	} else {
+		NativeText_setTable(1, NULL);
+	}
+	Embed_forget();
+	if (!as3_statics_restore()) {
+		Port_note("language: the statics were not kept, the game goes on as it is");
+		return;
+	}
+	stage = downTarget = overTarget = ANY_NULL;
+	stage3dBuffer = NULL;
+	view = (Rectangle){0, 0, 0, 0};
+	windowX = windowY = -1;
+	if (!start_document()) {
+		Port_note("language: the game could not be started again");
+	}
+	as3_gc_collect(); /* the old start's objects, at once: two of them at a time would not fit on the 3DS */
+}
+
 void Flash_frame(void)
 {
+	if (restartWanted) {
+		restart_game();
+	}
 	part_mark(-1);
 	Stereo_dx = 0; /* a throw out of a draw skips its Stereo_leave */
 	if (Flash_gpu) {

@@ -452,6 +452,9 @@ int32_t Embed_bitmapWidth(const char *embedName);
 /* `new EmbeddedTextFile` (a .txt/.csv/.fgr embedded with mimeType="application/octet-stream"):
    the file's text, loaded once from <Embed_root>/<embedName>. Returns "" when the file is missing. */
 const char *Embed_string(const char *embedName);
+/* the embedded pictures and texts kept so far are read again from their files when next asked for (a new start of the
+   game in another language: as3_embed_path finds that language's own files) */
+void Embed_forget(void);
 /* Math.random() seed (the platform seeds it from the clock) */
 void Math_random_seed(uint32_t seed);
 extern const char *Embed_root;

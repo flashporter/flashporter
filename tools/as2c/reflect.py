@@ -208,10 +208,14 @@ def emit_class_table(em, names):
     out.append("")
     out += ["static bool is_%s(const void *o) { return as3_is_%s(o); }" % (f, f) for f in faces]
     out += ["static const As3InterfaceInfo interfaces[] = {"] + ["\t{&%s_class, is_%s}," % (f, f) for f in faces] + ["\t{NULL, NULL},", "};", ""]
-    # every static variable with its name: the memory collector's diagnosis names roots with it
+    # every static variable with its name: the memory collector's diagnosis names roots with it, and a new start
+    # in the same program (as3rt.h as3_statics_keep / as3_statics_restore: a language chosen) puts them back as
+    # they were before the game's first line. So the guards of the static initialisers (X_inited) are here too
     out += ["static const As3StaticInfo statics[] = {"]
     for n in names:
         ci = em.w.classes[n]
+        if em.needs_static_init(ci):
+            out.append('\t{"%s.<inited>", &%s_inited, sizeof(%s_inited)},' % (n, n, n))
         for m in ci.members.values():
             if m.kind == "field" and m.static and not m.embed:
                 out.append('\t{"%s.%s", &%s_%s, sizeof(%s_%s)},' % (n, m.name, n, scid(m), n, scid(m)))
