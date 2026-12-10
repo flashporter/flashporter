@@ -211,7 +211,9 @@ collector stress, and runs every scenario.
 * Scenarios: `tests/scenarios/<name>.txt`, a test script with `# freeze N` (the frame to check). With an
   approved picture `tests/golden/<name>_top.png` the top picture is compared with it; a difference fails
   `check` only with `"like_native": true` (the golden pictures were approved on the old hand ports, which may
-  frame the screen differently).
+  frame the screen differently). A difference a person looked at and explained goes in `tests/golden/known.json`,
+  `{"<name>": {"max": <percent>, "why": "<the reason>"}}`: check names it as known instead of warning, and warns again
+  when the difference grows past max (Kingdom's night: its golden is of the old letterboxed screen).
 * Crash or strange behaviour: `python tools/port.py --game ../mygame debug` (address sanitizer: the
   file and line of the bad memory access; read the first stack lines in `generated/game/gen`).
 * The PC runner itself: `build/translated/<name>_host.exe --assets assets --out <folder>
@@ -501,7 +503,9 @@ errors name the override's own lines. `generated/` and the AS3 sources stay as t
   "port x")`. Some Flixel versions give null for the mirrored picture when only the plain one is in the cache: Snailiad fell at the start
   of its story, from empty saves only. So play the lower screen from empty saves too (`tests/plays/lower_screen`).
   No speed code here: what makes a game faster goes into the engine, for every game.
-  Also: `PortHooks_picture`, `PortHooks_textBox` (lines split between words), `PortHooks_start` (a title that waits for a click). An
+  Also: `PortHooks_picture`, `PortHooks_textBox` (lines split between words), `PortHooks_start` (a title that waits for a click),
+  `PortHooks_embedPicture` (one of the game's pictures by its [Embed] name, read once: never `Embed_bitmapData` each frame, it
+  makes a new copy every time) and `PortHooks_pictureFrame` (one frame of an animation strip; Kingdom's title: its campfire). An
   action that changes the menu is done after all of it is drawn, else one half picture is seen. At most 64 areas for one picture.
 * `PortHooks_layer(object, &depth)` is asked before each wrapped draw (a sprite, text, button, tile map): -1 out of the
   screen, 0 on it, +1 far away; return false for what the lower screen shows already. Nothing else is needed:
@@ -604,14 +608,35 @@ system of their own; one that has one (Anodyne) keeps it for its languages and u
 How it works: as2c turns each named literal into `NativeText.lang(id, text)` (tools/as2c/lang.py; as3rt.c NativeText_lang:
 a sorted table, looked up once per place). `port.py assets` writes `assets/lang/<code>.txt` and, for "data", a copy of the
 file with its texts replaced, `assets/lang/<code>/<file>`, which the engine reads in place of the game's (as3_embed_path).
-Words drawn inside a picture (LevelUp's title and its "READY!" button) are not texts: put the language's own copy of the
+Words drawn inside a picture (LevelUp's title and its "READY!" button) are not texts, and no search finds them:
+`python tools/pictures/picture_sheets.py ../<game>` puts every picture of the game on a few sheets
+(`build/picture_sheets/`) to look at. Put the language's own copy of the
 picture at `port/lang/pictures/<code>/<the picture's path in the sources>` (the same path as in `port/assets/`); it becomes
 `assets/lang/<code>/<path>.argb`, read the same way. A language without its own copy uses en's, then the game's. A copy
 that replaces no picture of the game stops the build. LevelUp keeps the scripts that drew its copies next to them.
 The fonts get the tables' letters; a letter a font has not got is made from its parts (port.py FontGlyphs: é from e and
-´, ı from i, œ from o and e). The choice is saved in the data folder (`flashporter_language`) and used from the next start:
-`PortHooks_languagePicker(dst, x, y, w, h)` on a game's lower screen draws one row for any number of languages: `<`, the
-chosen name, `>`.
+´, ı from i, œ from o and e).
+
+The language picker: `PortHooks_languagePicker(dst, x, y, w, h)` on a game's lower screen (port/common/PortHooks.c)
+draws one row for any number of languages, `<`, a name, `>`, and returns the height it took. A game only calls it; the
+rest is the engine's (platform/flash/flash_port.c), the same for every game:
+
+- The arrows only step through the names; nothing changes yet. While the name shown is not the language in use, it is
+  lit and the line under it says "touch the language to change to it" (in that language).
+- A touch on the name chooses it: the choice is saved in the data folder (`flashporter_language`, read at every start)
+  and the game STARTS AGAIN in the same program, between two frames (restart_game): the sounds stop, the language's
+  table and its data files and pictures are read again (Embed_forget), every static variable of the game goes back to
+  what it was before the game's first line (as3_statics_keep at the start, as3_statics_restore; as2c lists each class's
+  `<inited>` guard in classes.c for it), a new Stage and document class are made, and the old start's objects are
+  collected. The saves are files and stay.
+- So the game's code needs nothing for it: no "reload texts" function, no second program start. A port's own C state
+  (a static in port/common/*.c that remembers a screen or a choice) is NOT put back: keep such state small, or read it
+  from the game's objects each frame.
+- Measured 2026-12-10 (Azahar, 8 changes in a row): Snailiad's live memory after a restart stayed at 4.5 MB and its
+  free heap at ~81.5 MB after the first change; LevelUp's live memory grew 1955 -> 2318 KB over the first four
+  changes (each language's letters and texts, once) and then stayed. Not measured on a real 3DS.
+- Test it with a script that touches the arrows and the name (the picker's place is in the game's PortHooks.c); a
+  title that waits for a touch after each start needs that touch in the script too.
 
 Keep a translated text as long as the English where the game lays it out by hand (a menu column, a padded table). A
 literal the game compares (Snailiad's `addOption(...) == "LOAD GAME"`) must have the same words in both places, and a

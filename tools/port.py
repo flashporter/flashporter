@@ -1685,6 +1685,23 @@ def cmd_check(a):
 SCENARIO_MAX_DIFF = 0.06
 
 
+def known_goldens(gdir):
+    """tests/golden/known.json: {"<scenario>": {"max": <percent>, "why": "<what a person found>"}}: a difference from the
+    approved picture that was looked at and explained (Kingdom's night: the golden is of the old letterboxed screen). A
+    new golden needs the user's yes; until then this keeps check from warning about the same thing every time."""
+    path = gdir / "known.json"
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        fail("tests/golden/known.json: %s" % e)
+    for name, v in data.items():
+        if not isinstance(v, dict) or not isinstance(v.get("max"), (int, float)) or not str(v.get("why", "")).strip():
+            fail('tests/golden/known.json: "%s" needs {"max": <percent>, "why": "<the reason>"}' % name)
+    return data
+
+
 def scenario_check(a):
     """translated mode: each tests/scenarios/<name>.txt that has an approved native picture
     tests/golden/<name>_top.png runs to its `# freeze N` frame; the top picture must match the
@@ -1695,6 +1712,7 @@ def scenario_check(a):
         return
     exe = host_exe()
     checked, bad = 0, []
+    known_golden = known_goldens(gdir)
     for script in sorted(sdir.glob("*.txt")):
         golden = gdir / (script.stem + "_top.png")
         m = re.search(r"#\s*freeze\s+(\d+)", script.read_text(errors="replace"))
@@ -1733,7 +1751,16 @@ def scenario_check(a):
         diff = ImageChops.lighter(ImageChops.lighter(r_, g_), b_).point(lambda v: 255 if v > 24 else 0)
         share = sum(diff.histogram()[255:]) / float(g.size[0] * g.size[1])
         print("scenario %s: %.1f%% of the top picture differs from the native port's (tests/golden)" % (script.stem, share * 100))
-        if share > SCENARIO_MAX_DIFF:
+        known = known_golden.get(script.stem)
+        if share > SCENARIO_MAX_DIFF and known is not None and share * 100 <= known["max"]:
+            # a difference a person looked at and explained (tests/golden/known.json): said, not a warning; a
+            # larger one than the share written there is a warning again (something else changed too)
+            print("scenario %s: known difference (tests/golden/known.json): %s" % (script.stem, known["why"]))
+        elif share > SCENARIO_MAX_DIFF:
+            if known is not None:
+                bad.append("%s: %.1f%% differs, more than the known %.1f%% of tests/golden/known.json" % (
+                    script.stem, share * 100, known["max"]))
+                continue
             bad.append("%s: %.1f%% differs (region %s)" % (script.stem, share * 100, diff.getbbox()))
     if bad:
         text = ("the translated port does not look like the native port (tests/golden, approved):\n  " + "\n  ".join(bad) +

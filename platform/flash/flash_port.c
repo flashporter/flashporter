@@ -1016,6 +1016,59 @@ void PortHooks_picture(BitmapData *dst, const BitmapData *picture, Number x, Num
 	BitmapData_draw(dst, picture, &m, alpha < 1 ? &ct : NULL, NULL, NULL, scale != as3_floor(scale));
 }
 
+/* the game's pictures a lower screen asked for, each read once (Embed_bitmapData makes a new copy at every call:
+   once a frame it was a new bitmap a frame). Kept in this table, a root of the collector; emptied when the game
+   starts again in another language (restart_game), whose copy of a picture may differ (port/lang/pictures) */
+#define MAX_KEPT_PICTURES 32
+static struct {
+	const char *name;
+	BitmapData *picture;
+} keptPictures[MAX_KEPT_PICTURES];
+
+BitmapData *PortHooks_embedPicture(const char *embedName)
+{
+	int i = 0;
+	for (; i < MAX_KEPT_PICTURES && keptPictures[i].name != NULL; i++) {
+		if (strcmp(keptPictures[i].name, embedName) == 0) {
+			return keptPictures[i].picture;
+		}
+	}
+	BitmapData *picture = Embed_bitmapData(embedName);
+	if (i < MAX_KEPT_PICTURES) {
+		keptPictures[i].name = embedName;
+		keptPictures[i].picture = picture;
+	} else {
+		char line[300];
+		snprintf(line, sizeof line, "PortHooks_embedPicture: more than %d pictures, %s is read again each time",
+			MAX_KEPT_PICTURES, embedName);
+		Port_note(line);
+	}
+	return picture;
+}
+
+static void forget_kept_pictures(void)
+{
+	memset(keptPictures, 0, sizeof keptPictures);
+}
+
+void PortHooks_pictureFrame(BitmapData *dst, const BitmapData *strip, int frameW, int frameH, int frame, Number x, Number y,
+	Number scale)
+{
+	if (strip == NULL || frameW <= 0 || frameH <= 0 || scale <= 0) {
+		return;
+	}
+	int perRow = strip->width / frameW;
+	if (perRow <= 0) {
+		return;
+	}
+	int fx = frame % perRow, fy = frame / perRow;
+	/* the whole strip, moved so that this frame is at x, y, and cut to it: no copy of the frame, so two frames of one
+	   picture can be drawn in one picture (a copy changed for the second would show twice on the GPU's list) */
+	Matrix m = {scale, 0, 0, scale, x - fx * frameW * scale, y - fy * frameH * scale};
+	Rectangle clip = Rectangle_new(x, y, frameW * scale, frameH * scale);
+	BitmapData_draw(dst, strip, &m, NULL, NULL, &clip, scale != as3_floor(scale));
+}
+
 void PortHooks_map(MapView *v, int x, int y, int w, int h, Number mapW, Number mapH, Number hereX, Number hereY, int *left, int *top)
 {
 	bool touching = PortHooks_touchArea(x, y, w, h, "#portmap");
@@ -1319,6 +1372,7 @@ static void restart_game(void)
 		NativeText_setTable(1, NULL);
 	}
 	Embed_forget();
+	forget_kept_pictures();
 	if (!as3_statics_restore()) {
 		Port_note("language: the statics were not kept, the game goes on as it is");
 		return;

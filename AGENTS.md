@@ -230,6 +230,7 @@ python tools/all_games.py --only kingdom check        some games only
 python tools/all_games.py publish                     commit + push of every game: the USER runs it, never you
 python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
 python tools/braces.py [--fix]                        braces in C
+python tools/pictures/picture_sheets.py ../<name>     a game's pictures on sheets, to look for words in them
 ```
 
 `--mode translated` is accepted everywhere and is the only mode. Heavy runs (all_games, Azahar) take long: run
@@ -245,3 +246,54 @@ them at low priority and one at a time.
   slow, video memory not empty on the console, ...). Read it before engine work.
 - `audit/` holds dated records in Turkish; paths in old ones may be out of date.
 - Split out of `../flixel-3ds` on 2026-11-27; that folder is left as it is.
+
+## 12. Traps that already caught agents (read before you trust a result)
+
+Each of these cost an agent time on 2026-12-10 or before. When something looks like a bug, check this list first.
+
+**A result that looks wrong but is not**
+1. **A check warning you did not cause.** `check` can say `WARNING: ... does not look like the native port` for an old
+   approved picture (Kingdom's night: the golden is of the old letterboxed screen). Do not "fix" the game for it and do
+   not make a new golden (that needs the user's yes). Compare with the golden yourself; when the difference is explained,
+   write it in the game's `tests/golden/known.json` (`{"night": {"max": 45, "why": "..."}}`): check then names it as known,
+   and warns again only when it grows.
+2. **Numbers from different moments.** Free memory, live memory and fps change with what the game is doing (loading, an
+   intro, a menu). Compare the SAME moment: the same frame of the same script, or the same point of a repeated cycle.
+   "3 MB lost per language change" was the title screen compared with an intro (2026-12-10); over 8 changes there was none.
+3. **A touch that "did nothing".** A script's frame was often too early: Snailiad's title waits for a touch after every
+   start, and its menu comes ~490 frames after a restart. Look at the pictures around that frame before you change code.
+4. **generated/ changed though you changed no tool.** A text added to `port/lang/*.json` turns that literal into
+   `NativeText_lang(...)` in the generated C (28 files for Snailiad's texts). That is gen doing its job.
+5. **CHECK OK but a black or empty picture.** Still a failure (section 6.1). Open the pictures.
+
+**Things the code does not tell you**
+6. **`Embed_bitmapData` makes a new copy at every call.** In `PortHooks_drawBottom` use `PortHooks_embedPicture(name)` (read
+   once, kept) and `PortHooks_pictureFrame` for one frame of an animation strip (port_hooks.h). A bitmap a port/ file
+   keeps in a C static is safe from the collector (globals are roots), but a temporary bitmap changed twice in one frame
+   shows its last content twice on the GPU's list.
+7. **A language change restarts the game in the same program** (guide 7.4): the game's statics go back to their start,
+   but a static of a port/ C file does NOT. Keep such state small or read it from the game's objects each frame.
+8. **Text ids are places, not words** (`<Class>.<member>#<n>`, guide 7.4). When the game's code changes, numbers can move
+   and `port.py gen` stops: look at the translations again, then `lang-scan`. Never guess an id: read
+   `build/translated/lang_scan.json`.
+9. **Words inside pictures** cannot be found by a text search. Make contact sheets
+   (`python tools/pictures/picture_sheets.py ../<game>`) and LOOK at them. The copy goes to
+   `port/lang/pictures/<code>/<path under assets/ without .argb>`; draw letters in the picture's own style (from its own
+   glyphs); never paint words over with the background colour.
+
+**The machine**
+10. **No heredoc with backslashes** (rule 9): a hook refuses it every time. Write the script with your editor, then run it.
+    Do not retry the same command.
+11. **Windows PowerShell 5.1**: no `&&`, no `-Encoding utf8NoBOM`. Python here is newer than CI's (3.10,
+    `.github/workflows/tests.yml`): no `rmtree(onexc=...)` and other 3.12+ features in tools.
+12. **Azahar runs the deployed file**: `build`, then `deploy`, then `azahar`, every time. One run at a time; read both logs;
+    never close a window you did not start.
+13. **Heavy runs one at a time, at low priority** (`PORT_JOBS=4`, idle priority, `all_games --jobs 1`). Two all_games runs
+    break each other's builds.
+
+**What the user decided (keep to it)**
+- Menus and buttons go on the lower screen, never over the game above.
+- Language picker: the arrows only change the name shown; a touch on the name applies it with ONE restart (a restart per
+  arrow press was turned down).
+- Fixes go in the engine for every game; `port/` only for one game's own needs (rule 2); speed fixes never in `port/`.
+- The user's messages are in Turkish; answer in Turkish, keep code, comments and docs in English.

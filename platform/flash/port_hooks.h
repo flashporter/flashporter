@@ -72,6 +72,14 @@ void PortHooks_key(uint32_t keyCode);
 void PortHooks_view(Number x, Number y, Number w, Number h);
 /* a whole picture with its top-left corner at x, y (a sprite's framePixels, a text's) */
 void PortHooks_picture(BitmapData *dst, const BitmapData *picture, Number x, Number y, Number scale, Number alpha);
+/* One of the game's pictures for a lower screen, by its [Embed] name ("/assets/gfx/coin.png", as the generated C names it),
+   read once and kept (up to 32; read again after a language change). Use this, not Embed_bitmapData, in PortHooks_drawBottom:
+   that one makes a new copy at every call. The name is kept, not copied: a literal or the generated constant. */
+BitmapData *PortHooks_embedPicture(const char *embedName);
+/* Frame `frame` of a picture of frames frameW x frameH (side by side, then row after row, as Flixel's loadGraphic), its corner
+   at x, y, scale times as large. Two frames of one picture may be drawn in one frame. */
+void PortHooks_pictureFrame(BitmapData *dst, const BitmapData *strip, int frameW, int frameH, int frame, Number x, Number y,
+	Number scale);
 /* The game's own sprites on the lower screen, as the game draws them (colours, transparency, animation): a transparent picture
    of this size (the camera's), empty at the beginning of each frame. While a sprite is drawn that belongs to the lower screen,
    the port/ file puts it in the place of the camera's buffer. PortHooks_drawBottom then shows it, at any place and size:
