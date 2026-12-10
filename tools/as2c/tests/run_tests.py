@@ -481,14 +481,24 @@ def run_host(tests):
 
 
 def devkitpro():
+    """devkitPro's folder, or None without it (the PC job of CI has none: the checks that only compile for the 3DS
+    are skipped there; this exited before, and the whole run stopped in tools_check, 2026-12-10)"""
     for p in (os.environ.get("DEVKITPRO"), "C:/devkitPro", "/opt/devkitpro"):
         if p and pathlib.Path(p, "devkitARM").exists():
             return pathlib.Path(p)
-    sys.exit("devkitPro not found (set DEVKITPRO)")
+    return None
+
+
+def need_devkitpro():
+    """devkitPro's folder for what cannot run without it (the 3DS build and its log): stops the run without it"""
+    s = devkitpro()
+    if s is None:
+        sys.exit("devkitPro not found (set DEVKITPRO)")
+    return s
 
 
 def build_3ds(tests):
-    s = devkitpro()
+    s = need_devkitpro()
     cc = s / "devkitARM" / "bin" / ("arm-none-eabi-gcc" + (".exe" if os.name == "nt" else ""))
     shutil.copy2(HERE / "main_3ds.c", WORK / "main_3ds.c")
     # each test's class set up first, as the PC main does (write_main)
@@ -591,7 +601,7 @@ def bad_accesses():
         m = UNMAPPED.search(line)
         if m:
             found.setdefault((test, m.group(1), m.group(3)), m.group(2))
-    tool = devkitpro() / "devkitARM" / "bin" / "arm-none-eabi-addr2line"
+    tool = need_devkitpro() / "devkitARM" / "bin" / "arm-none-eabi-addr2line"
     out = {}
     for (test, kind, pc), addr in sorted(found.items()):
         r = subprocess.run([str(tool), "-f", "-e", str(WORK / "as2c_tests.elf"), pc], capture_output=True, text=True).stdout.split("\n")
@@ -859,7 +869,7 @@ def override_check():
         run_fn = next((it for it in ritems if it.kind == "func" and it.name == "T_ScanText_run"), None)
         if run_fn is None:
             problems.append("T_ScanText_run was not found in the generated T_ScanText.c")
-        else:
+        elif devkitpro() is not None:  # the compile is devkitARM's: skipped without it (CI's PC job)
             rgen = real.parent  # read only (the merge writes its copy under override_case)
             rport = root / "real" / "port" / "3ds"
             rport.mkdir(parents=True)

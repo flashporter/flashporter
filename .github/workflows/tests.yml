@@ -1,6 +1,7 @@
 # The translator tests on every push: the PC run (address sanitizer + collector stress + incremental +
 # nursery) and the devkitARM compile check. The 3DS run itself (--3ds) needs Azahar and is not here.
-# The tests are developed on Windows with MSVC (run_tests.py finds Visual Studio with vswhere).
+# The tests are developed on Windows with MSVC (run_tests.py finds Visual Studio with vswhere); CI runs
+# them on Linux with gcc (run_tests.py's other build path), which is quicker to start (2026-12-10).
 name: Tests
 on: [push, pull_request]
 
@@ -10,7 +11,11 @@ permissions:
 
 jobs:
   pc:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
+    env:
+      # gcc's address sanitizer also looks for leaks at exit on Linux (MSVC's does not): the collector frees
+      # nothing at exit, so every run would fail on what it still holds
+      ASAN_OPTIONS: detect_leaks=0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,7 +31,7 @@ jobs:
         run: python -m pip install pillow numpy
       - name: run_tests.py
         # -u: unbuffered, so an error (stderr) stands in the log after the line of the check that raised it, not
-        # above the whole buffered list (the first failure here showed only "exit code 1" after its last ok line)
+        # above the whole buffered list (a failure here showed only "exit code 1" after its last ok line)
         run: python -u tools/as2c/tests/run_tests.py
 
   three-ds-compile:
