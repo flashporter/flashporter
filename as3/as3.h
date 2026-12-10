@@ -347,10 +347,33 @@ static inline void *as3_store_ptr(void *slot, const void *p)
 	memcpy(slot, &p, sizeof p);
 	return (void *)p;
 }
+/* obj->field = p (as2c: obj an instance of a translated class, a block of the collector): whether obj is young is read from
+   its own header, the flags right before it (as3gc_internal.h GcHeader: its last word, the header a multiple of 8 bytes),
+   instead of finding its block among the pool's chunks (as3_gc_note_place, pool_find). Young, small and live: not noted
+   (a minor collection scans a young block that lives); anything else is decided by as3_gc_note_place as before. Kingdom's
+   collision tree stores into its new nodes and list items: as3_gc_note_place was 3 % of the console's time (Azahar
+   profile, 2026-12-10). The bits are as3gc_internal.h's GC_SMALL | GC_SLOT_LIVE | GC_YOUNG (as3gc.c checks them). */
+#define AS3_GC_YOUNG_SLOT 0x64000000u
+static inline void *as3_store_field(const void *obj, void *slot, const void *p)
+{
+	if (p != NULL) {
+		if (as3_gc_remembering && (uintptr_t)slot - as3_gc_newStart >= as3_gc_newSize &&
+			(((const uint32_t *)obj)[-1] & AS3_GC_YOUNG_SLOT) != AS3_GC_YOUNG_SLOT) {
+			as3_gc_note_place(slot);
+		}
+		if (as3_gc_marking) {
+			as3_gc_shade(p);
+		}
+	}
+	memcpy(slot, &p, sizeof p);
+	return (void *)p;
+}
 #ifdef AS3_GC_PROBE
 #define AS3_STORE_WB(T, field, p) ((T)as3_gc_probe_assign_ptr(&(field), (const void *)(p)))
+#define AS3_STORE_FIELD(T, obj, field, p) AS3_STORE_WB(T, field, p)
 #else
 #define AS3_STORE_WB(T, field, p) ((T)as3_store_ptr((void *)&(field), (const void *)(p)))
+#define AS3_STORE_FIELD(T, obj, field, p) ((T)as3_store_field((const void *)(obj), (void *)&(field), (const void *)(p)))
 #endif
 /* an engine array written every frame without the barrier (the GPU's commands, flash/gpu.c): the block
    *slot points to is scanned again, whole, at the end of each incremental collection */

@@ -736,7 +736,12 @@ class EmitExpressions:
             tmp = self.new_tmp("Number")
             return E("(%s = %s, %s = %s, %s)" % (tmp, self.num(v), te.c, self.conv(E(tmp, "Number", "Number"), te.t, tct), tmp),
                      "Number", "Number")
-        return E(self.wb_assign(te.c, tct, self.conv(v, te.t, tct), self.in_block(target)), te.t, tct, kind="assign")
+        obj_c = None
+        if target.kind == "Name" and te.c.startswith("self->") and self.cls is not None and not self.fn_static:
+            obj_c = self.field_object(te.c, self.cls.name)
+        elif target.kind == "Member" and target.object.kind != "Super":
+            obj_c = self.field_object(te.c, self.expr(target.object).t)
+        return E(self.wb_assign(te.c, tct, self.conv(v, te.t, tct), self.in_block(target), obj_c), te.t, tct, kind="assign")
 
     def x_CText(self, n):
         return E(n.c, n.t, n.ct)

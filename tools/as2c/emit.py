@@ -697,18 +697,35 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         return Node("Assign", n.line, op="=", target=n.target, value=Node("Cond", c.line, cond=cond, a=c.a, b=c.b))
 
     @staticmethod
-    def wb_assign(target_c, ct, value_c, into_block):
+    def wb_assign(target_c, ct, value_c, into_block, obj_c=None):
         """Stores into object and closure fields with the incremental write barrier.
         into_block: the target is in collector memory (an object field, a closure's environment, a list
         item), not a local variable or a global. The caller decides from what the target IS, not from
         the text of the C it wrote (a store written another way used to miss the barrier, 2026-12-07).
+        obj_c: the object whose field it is, when that is an instance of a translated class (made by its _new, so
+        a block of the collector with its header in front) named without side effects (it is evaluated twice):
+        AS3_STORE_FIELD reads whether it is young from that header instead of finding the block (as3.h).
         Probe builds also record the destination field for pointer and Any stores."""
         if into_block:
             if ct == "Any":
                 return "AS3_STORE_WB_ANY(%s, %s)" % (target_c, value_c)
             if ct.endswith("*") and ct not in ("int32_t *", "uint32_t *", "Number *", "const int32_t *"):
+                if obj_c is not None:
+                    return "AS3_STORE_FIELD(%s, %s, %s, %s)" % (ct, obj_c, target_c, value_c)
                 return "AS3_STORE_WB(%s, %s, %s)" % (ct, target_c, value_c)
         return "%s = %s" % (target_c, value_c)
+
+    # the object of a field store, as2c's own C for it: self, a local, or AS3_NN(T *, local) (no side effects)
+    FIELD_OBJECT = re.compile(r"^(self|[A-Za-z_][A-Za-z_0-9]*|AS3_NN\([A-Za-z_][A-Za-z_0-9]* \*, [A-Za-z_][A-Za-z_0-9]*\))->[A-Za-z_][A-Za-z_0-9]*$")
+
+    def field_object(self, target_c, class_name):
+        """obj_c for wb_assign: the object of target_c (obj->field) when it is an instance of the translated class
+        class_name (not the engine's, not a built-in) and named without side effects; else None"""
+        ci = self.w.classes.get(class_name) if class_name else None
+        if ci is None or ci.builtin or ci.engine or getattr(ci, "interface", False):
+            return None
+        m = self.FIELD_OBJECT.match(target_c)
+        return m.group(1) if m else None
 
     def in_block(self, target):
         """is the store's destination in collector memory? A local variable and a global are not (the

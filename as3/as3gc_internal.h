@@ -72,7 +72,8 @@ typedef struct Chunk {
 	char *data;         /* CHUNK_BYTES, aligned to CHUNK_BYTES */
 	uint32_t slot;      /* bytes a slot */
 	uint32_t slots;     /* slots in the chunk */
-	uint32_t used;      /* live slots */
+	uint32_t used;      /* live slots at its last sweep. Not counted between sweeps: nothing reads it then, and pool_alloc
+	                       and pool_free looked the chunk up for it at every block (2026-12-10) */
 	uint32_t recip;     /* ceil(2^32 / slot): offset -> slot index without a division (the ARM11 has none) */
 	uint8_t cls;
 	bool unswept;       /* marked by the last collection, its dead not given back yet (sweep_step) */

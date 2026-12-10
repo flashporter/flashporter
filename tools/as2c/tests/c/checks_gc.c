@@ -398,3 +398,43 @@ static int check_final_reenter(int argc, char **argv)
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
+
+/* @gc_store_field: as3.h as3_store_field (AS3_STORE_FIELD: obj->field = p, obj known): whether obj is young is read
+   from its header. A store into a young pool block is not noted, into an old one or a big young one it is, and what
+   was stored lives through the next minor collection */
+static int check_gc_store_field(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	as3_gc_nursery = as3_gc_remembering = true;
+	void **old = as3_gc_alloc(64, AS3_GC_NEW);
+	markingChain = (void *)old;
+	as3_gc_minor_at_safe_point(); /* old is old now */
+	void **big = as3_gc_alloc(16384, AS3_GC_NEW);
+	void **young = as3_gc_alloc(64, AS3_GC_NEW);
+	void **newest = as3_gc_alloc(64, AS3_GC_NEW); /* young is not the block made last */
+	void **before = as3_gc_storeTop;
+	AS3_STORE_FIELD(void *, young, young[0], newest);
+	if (as3_gc_storeTop != before) {
+		printf("a store into a young block was noted\n");
+		return 1;
+	}
+	AS3_STORE_FIELD(void *, old, old[0], young);
+	AS3_STORE_FIELD(void *, big, big[0], young);
+	if (as3_gc_storeTop != before + 2) {
+		printf("%d of 2 stores into an old and a big young block noted\n", (int)(as3_gc_storeTop - before));
+		return 1;
+	}
+	young = newest = big = NULL;
+	as3_gc_minor_at_safe_point();
+	void **kept = old[0];
+	if (!as3_gc_is_live(kept) || !as3_gc_is_live(kept[0])) {
+		printf("a block stored into an old one was freed\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}

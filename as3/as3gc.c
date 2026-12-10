@@ -202,6 +202,9 @@ static inline GcHeader *header_of(const void *p)
 {
 	return (GcHeader *)((char *)p - HDR);
 }
+/* as3.h as3_store_field reads the flags as the word right before a block, with these bits */
+_Static_assert(AS3_GC_YOUNG_SLOT == (GC_SMALL | GC_SLOT_LIVE | GC_YOUNG), "as3.h AS3_GC_YOUNG_SLOT: the flags of a young pool block");
+_Static_assert(offsetof(GcHeader, flags) + sizeof(uint32_t) == HDR, "as3.h as3_store_field: the flags are the header's last word");
 
 void (*as3_gc_report)(const char *line);
 
@@ -861,10 +864,6 @@ static GcHeader *pool_alloc(size_t size, bool young)
 			h->flags = GC_SMALL | GC_SLOT_LIVE | ((uint32_t)cls << CLASS_SHIFT);
 			as3_gc_poolFreeBytes -= classSize[cls];
 			poolLive++;
-			Chunk *c = chunk_at((uintptr_t)h);
-			if (c != NULL) {
-				c->used++;
-			}
 			poolGotYoung = true;
 			return h;
 		}
@@ -899,10 +898,6 @@ static GcHeader *pool_alloc(size_t size, bool young)
 	h->flags = GC_SMALL | GC_SLOT_LIVE | ((uint32_t)cls << CLASS_SHIFT);
 	as3_gc_poolFreeBytes -= classSize[cls];
 	poolLive++;
-	Chunk *c = chunk_at((uintptr_t)h);
-	if (c != NULL) {
-		c->used++;
-	}
 	return h;
 }
 
@@ -926,9 +921,6 @@ static void pool_free(GcHeader *h)
 	}
 	as3_gc_poolFreeBytes += classSize[cls];
 	poolLive--;
-	if (c != NULL) {
-		c->used--;
-	}
 }
 
 /* the live small block whose payload holds address v, NULL if none (v is in no chunk, or in a free slot) */

@@ -142,7 +142,8 @@ class EmitClasses:
                     continue
                 v = self.slot_default(m)
                 if v:
-                    out.append("\t%s;" % self.wb_assign("self->%s" % fcid(m), self.ctype(m.type), v, True))
+                    out.append("\t%s;" % self.wb_assign("self->%s" % fcid(m), self.ctype(m.type), v, True,
+                                                        self.field_object("self->%s" % fcid(m), ci.name)))
         return out
 
     def field_inits(self, ci, slots=True):
@@ -157,7 +158,8 @@ class EmitClasses:
                 continue
             if m.node.init is not None:
                 e = self.expr(m.node.init)
-                out += self.with_pre("\t", "\t%s;" % self.wb_assign("self->%s" % fcid(m), self.ctype(m.type), self.conv(e, m.type), True))
+                out += self.with_pre("\t", "\t%s;" % self.wb_assign("self->%s" % fcid(m), self.ctype(m.type), self.conv(e, m.type), True,
+                                                                     self.field_object("self->%s" % fcid(m), ci.name)))
             elif m.type == "Number":
                 out.append("\tself->%s = NAN;" % fcid(m))
             elif self.ctype(m.type) == "Any":

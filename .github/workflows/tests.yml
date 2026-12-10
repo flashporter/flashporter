@@ -4,6 +4,10 @@
 name: Tests
 on: [push, pull_request]
 
+# the tests only read the repository (CodeQL: a workflow without permissions gets the token's default, which may write)
+permissions:
+  contents: read
+
 jobs:
   pc:
     runs-on: windows-latest
@@ -21,7 +25,9 @@ jobs:
         # the test pictures and fonts are converted as a game's (tools/port.py convert_png, convert_font, depth_file)
         run: python -m pip install pillow numpy
       - name: run_tests.py
-        run: python tools/as2c/tests/run_tests.py
+        # -u: unbuffered, so an error (stderr) stands in the log after the line of the check that raised it, not
+        # above the whole buffered list (the first failure here showed only "exit code 1" after its last ok line)
+        run: python -u tools/as2c/tests/run_tests.py
 
   three-ds-compile:
     runs-on: ubuntu-latest
@@ -36,4 +42,4 @@ jobs:
           apt-get install -y --no-install-recommends python3 python3-pil python3-numpy gcc libc6-dev
           python3 --version
       - name: devkitARM compile check
-        run: python3 tools/as2c/tests/run_tests.py --3ds-compile
+        run: python3 -u tools/as2c/tests/run_tests.py --3ds-compile
