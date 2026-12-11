@@ -536,7 +536,9 @@ def build_3ds(tests):
         files += sorted((WORK / d).glob("*.c"))
     files += [WORK / "platform" / "3ds" / "media.c", WORK / "main_3ds.c"]
     arch = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft"]
-    flags = arch + ["-O2", "-g", "-w", "-D__3DS__", "-std=gnu11", "-fwrapv", '-DPORT_DATA_ROOT="sdmc:/3ds/as2c_tests"',
+    # -DAS3_CHECK_CASTS: the tests' 3DS run checks casts as the PC does (as3rt.h AS3_ANY_TO), so T_UntypedToClass
+    # prints the same there; the compile checks below leave it out and compile the games' 3DS form
+    flags = arch + ["-O2", "-g", "-w", "-D__3DS__", "-DAS3_CHECK_CASTS", "-std=gnu11", "-fwrapv", '-DPORT_DATA_ROOT="sdmc:/3ds/as2c_tests"',
                     "-I%s" % (WORK / "vendor"), "-I%s" % WORK, "-I%s" % (s / "libctru" / "include"),
                     "-I%s" % (s / "portlibs" / "3ds" / "include")] + os.environ.get("PORT_CFLAGS", "").split()
     objs = []
