@@ -978,6 +978,18 @@ static inline void *any_cast(Any value, const As3Class *klass)
 {
 	return value.tag <= ANY_T_NULL ? NULL : as3_is(any_to_inst(value), klass) ? value.u.p : as3_cast_fail(value, klass->name);
 }
+/* a value of no type (*, Object, a property read by name) put where a game class is expected (emit_types.py
+   conv): Flash checks it (TypeError #1034); an unchecked cast reads other memory through the wrong struct
+   (Level Up!'s save read into a SavData, T_UntypedToClass). ADAPTATION: checked on the PC (port.py check,
+   plays.py replay) and in the tests (-DAS3_CHECK_CASTS); a game's 3DS build casts without a look, for speed. */
+/* AS3_ITEM_TO: an Array's item, `item` its Any (List_get), `direct` the same item's pointer (List_getObj, faster) */
+#if !defined(__3DS__) || defined(AS3_CHECK_CASTS)
+#define AS3_ANY_TO(T, value, klass) ((T)any_cast((value), (klass)))
+#define AS3_ITEM_TO(T, item, direct, klass) ((T)any_cast((item), (klass)))
+#else
+#define AS3_ANY_TO(T, value, klass) ((T)any_to_obj(value))
+#define AS3_ITEM_TO(T, item, direct, klass) ((T)(direct))
+#endif
 #define AS3_AS(object, T) ((T *)as3_as((object), &T##_class))
 static inline void *as3_as(const void *object, const As3Class *klass) { return as3_is(object, klass) ? (void *)object : NULL; }
 

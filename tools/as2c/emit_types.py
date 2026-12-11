@@ -154,9 +154,16 @@ class EmitTypes:
                 # checked: an XML object, a String parsed (XML(text)), else null. A save file's Object
                 # read as XML crashed Anodyne's Registry.patch_some_tree (load.data.stateful)
                 return "any_to_xml(%s)" % c
+            ci = self.w.classes.get(t)
+            checked = ci is not None and ct == t + " *" and not (ci.engine or ci.builtin or ci.interface) and t not in VALUE_STRUCTS
             direct = self.list_get_obj(c)
             if direct is not None:
+                if checked:
+                    return "AS3_ITEM_TO(%s, %s, %s, &%s_class)" % (ct, c, direct, t)
                 return "((%s)%s)" % (ct, direct)
+            if checked:
+                # a game class: checked on the PC (as3rt.h AS3_ANY_TO), a plain cast in a game's 3DS build
+                return "AS3_ANY_TO(%s, %s, &%s_class)" % (ct, c, t)
             return "((%s)any_to_obj(%s))" % (ct, c)
         if ct == "bool":
             if sct in NUM_CT:
