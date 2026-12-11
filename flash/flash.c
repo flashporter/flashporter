@@ -1415,6 +1415,7 @@ const char *Embed_root = "assets";
    class for every object (Robot Wants Kitty: each new Alien, 280 reads in 3000 frames, each a stall on
    the 3DS). Every call gets its own BitmapData, a copy. A large image is decoded straight into it. */
 #define EMBED_CACHE_BYTES ((size_t)6u << 20)
+size_t Embed_cacheBytes = EMBED_CACHE_BYTES; /* flash.h: the platform may make it smaller */
 #define EMBED_CACHE_ONE ((size_t)256u << 10) /* larger images are not kept */
 /* the width word's flags (tools/port.py): run-length coded pixels; a PALETTE image (its colours, then a byte
    a pixel: the PACKED form of flash.h, loaded so when packing is on); written by a converter that tries
@@ -1648,7 +1649,7 @@ static uint32_t *pixels_cache(EmbedImage *e, void *arg)
 {
 	(void)arg;
 	size_t bytes = (size_t)e->width * e->height * sizeof(uint32_t);
-	if (embedCacheOff || bytes > EMBED_CACHE_ONE || embedCacheBytes + bytes > EMBED_CACHE_BYTES) {
+	if (embedCacheOff || bytes > EMBED_CACHE_ONE || embedCacheBytes + bytes > Embed_cacheBytes) {
 		return NULL;
 	}
 	as3_gc_squeeze_hook = embed_cache_drop;
@@ -1721,7 +1722,7 @@ static BitmapData *embed_packed(const char *embedName, EmbedImage *e)
 		}
 	}
 	if (e->packed == NULL && !embedCacheOff && e->packedBytes <= EMBED_CACHE_ONE &&
-		embedCacheBytes + e->packedBytes <= EMBED_CACHE_BYTES) {
+		embedCacheBytes + e->packedBytes <= Embed_cacheBytes) {
 		if (fresh == NULL) {
 			fresh = embed_read_packed(embedName, e, NULL, 0);
 		}

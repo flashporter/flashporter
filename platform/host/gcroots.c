@@ -5,6 +5,26 @@
 
 void as3_gc_add_root(const void *start, size_t bytes);
 
+/* The address sanitizer's own defaults for every PC build made with it (port.py debug, run_tests.py). The collector
+ * finds what a function holds by reading the stack; gcc's and clang's sanitizer on Linux put the locals whose address
+ * is taken on a "fake stack" in its heap instead (detect_stack_use_after_return, on by default there): the collector
+ * did not see them and freed blocks still in use (33 failures on Linux CI, 2026-12-11; none with MSVC). ASAN_OPTIONS
+ * still wins over these. */
+#if defined(__SANITIZE_ADDRESS__)
+#define HOST_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define HOST_ASAN 1
+#endif
+#endif
+#ifdef HOST_ASAN
+const char *__asan_default_options(void);
+const char *__asan_default_options(void)
+{
+	return "detect_stack_use_after_return=0";
+}
+#endif
+
 #ifdef _WIN32
 #include <windows.h>
 

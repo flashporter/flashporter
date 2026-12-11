@@ -211,6 +211,7 @@ void as3_gc_each(const void *klass, void (*fn)(void *object, void *arg), void *a
 void as3_gc_root_path(const void *klass, void *file); /* diagnosis: the chain from a global to one of them */
 /* ... klass NULL: to a block of data (a string, pixels) of this many bytes or more */
 extern size_t as3_gc_rootPathSize;
+extern bool as3_gc_rootPathItems; /* ... true: to an Array's items (boxed values) of that many bytes or more instead */
 extern bool (*as3_gc_rootPathPick)(const void *object); /* ... with a class: only the objects this accepts (NULL: all) */
 extern bool as3_gc_enabled;
 extern size_t as3_gc_threshold, as3_gc_sinceLast;

@@ -293,6 +293,9 @@ void BitmapData_unshare(struct BitmapData *bd);
    between frames (platform). */
 void BitmapData_packIdle(void);
 extern bool BitmapData_packing; /* on in translated games (platform/flash); FLASH_NO_PACK=1 turns it off on the PC */
+/* the image cache's limit in bytes (flash.c, small decoded images kept between Embed_bitmapData calls): the
+   platform makes it smaller when the console gave the program little memory */
+extern size_t Embed_cacheBytes;
 /* no pixels and nothing to make them from but its colour (lazyColor): not a view, not packed */
 #define BITMAP_ONE_COLOUR(bd) ((bd)->pixels == NULL && (bd)->viewPixels == NULL && (bd)->packed == NULL)
 extern void (*BitmapData_viewHook)(const struct BitmapData *bd); /* diagnosis: a view's pixels are made (PC FLASH_VIEW_TRACE) */

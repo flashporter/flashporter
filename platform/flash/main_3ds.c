@@ -677,6 +677,11 @@ int main(void)
 	as3_gc_now_us = clock_us;
 	as3_gc_free_kb = free_memory_kb;
 	as3_gc_oom_hook = heap_report;
+	/* the image cache (flash.h Embed_cacheBytes, 6 MB): kept until memory runs out, a seventh of the heap of a 64 MB
+	   console (~44 MB). A third of it there (2026-12-11) */
+	if (__ctru_heap_size < (64u << 20)) {
+		Embed_cacheBytes = (size_t)2u << 20;
+	}
 	as3_gc_spare_alloc = huge_alloc; /* as3.h: the place of the huge blocks */
 	as3_gc_spare_free = linearFree;
 	as3_gc_spare_has = in_linear;

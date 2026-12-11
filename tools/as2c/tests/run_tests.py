@@ -52,6 +52,20 @@ WORK = HERE / "build"
 FLIXEL = ENGINE / "tools" / "flixel_src" / "2.55" / "org" / "flixel"
 FILES = WORK / "files"  # the embedded files as the game reads them (pictures converted like port.py assets)
 ASAN = True  # --no-asan switches it off
+
+
+def asan_options(current):
+    """ASAN_OPTIONS for the test programs: no "fake stack", whose locals the collector does not see (why:
+    platform/host/gcroots.c, which also asks for it itself), and no leak search (the collector frees nothing at
+    exit; gcc's sanitizer on Linux looks for leaks, MSVC's does not)"""
+    have = [o for o in (current or "").split(":") if o]
+    for o in ("detect_stack_use_after_return=0", "detect_leaks=0"):
+        if not any(h.split("=")[0] == o.split("=")[0] for h in have):
+            have.append(o)
+    return ":".join(have)
+
+
+os.environ["ASAN_OPTIONS"] = asan_options(os.environ.get("ASAN_OPTIONS"))
 for _s in (sys.stdout, sys.stderr):
     try:
         _s.reconfigure(errors="replace")

@@ -3964,6 +3964,7 @@ void as3_gc_referrers(const void *klass, void *out)
    breadth-first over every block. as3_gc_why_alive goes backwards from the object and can circle in a
    cycle (Canabalt: PlayState -> FlxLayer -> FlxArray -> FlxButton -> closure -> PlayState). */
 size_t as3_gc_rootPathSize = 4096; /* as3.h */
+bool as3_gc_rootPathItems; /* as3.h */
 bool (*as3_gc_rootPathPick)(const void *object);
 void as3_gc_root_path(const void *klass, void *out)
 {
@@ -4030,7 +4031,7 @@ void as3_gc_root_path(const void *klass, void *out)
 		GcHeader *h = all[i];
 		if (klass != NULL ? h->size >= sizeof(void *) && *(const void *const *)payload(h) == klass &&
 				(as3_gc_rootPathPick == NULL || as3_gc_rootPathPick(payload(h))) :
-			(h->flags & AS3_GC_ATOMIC) && h->size >= as3_gc_rootPathSize) {
+			(h->flags & (as3_gc_rootPathItems ? AS3_GC_ANYS : AS3_GC_ATOMIC)) && h->size >= as3_gc_rootPathSize) {
 			target = (int32_t)i; /* the last one reached: the newest, farthest */
 		}
 		if (h->flags & AS3_GC_ATOMIC) {

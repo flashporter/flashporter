@@ -536,6 +536,12 @@ int main(int argc, char **argv)
 		as3_gc_rootPathSize = (size_t)atol(getenv("FLASH_ROOT_OF_DATA"));
 		as3_gc_root_path(NULL, stderr);
 	}
+	if (getenv("FLASH_ROOT_OF_ITEMS")) { /* diagnosis: FLASH_ROOT_OF_ITEMS=1024 -> what keeps an Array's items that big alive */
+		as3_gc_rootPathSize = (size_t)atol(getenv("FLASH_ROOT_OF_ITEMS"));
+		as3_gc_rootPathItems = true;
+		as3_gc_root_path(NULL, stderr);
+		as3_gc_rootPathItems = false;
+	}
 	if (getenv("FLASH_BITMAPS")) { /* diagnosis: the live bitmaps by size (what fills the memory) */
 		as3_gc_collect(); /* only the live ones: without it the garbage since the last collection was counted too */
 		bitmapCount = 0;
