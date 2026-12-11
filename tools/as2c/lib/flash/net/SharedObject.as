@@ -1,14 +1,16 @@
 // flash.net.SharedObject (local only): `data` kept in a file of the console's data folder
 // (NativeFile.writeData, one file per name), written by flush() and by the program's end in Flash
-// (here: flush(), close() and clear(); not at the end: a console program is switched off, it does not end). The values: null, undefined, Boolean, Number,
-// String, Array, Object, Date, XML (Anodyne keeps its world state in XML), ByteArray (Snailiad keeps its
-// whole save in one: it was written as an empty Object, so no game was ever continued, 2026-11-23,
-// T_SharedObjectBytes), plain objects (their dynamic and public fields);
-// ADAPTATION: a typed object (registerClassAlias) comes back as a plain Object.
+// (here: flush(), close() and clear(); not at the end: a console program is switched off, it does not
+// end). The values: null, undefined, Boolean, Number, String, Array, Object, Date, XML (Anodyne keeps its
+// world state in XML), ByteArray (Snailiad keeps its whole save in one: it was written as an empty Object,
+// so no game was ever continued, 2026-11-23, T_SharedObjectBytes), objects (their dynamic and public
+// fields): one of a class with an alias (registerClassAlias) comes back as that class (T_SaveAlias),
+// any other as a plain Object, as in Flash.
 package flash.net
 {
 	import flash.events.EventDispatcher;
 	import flash.utils.ByteArray;
+	import flash.utils.getQualifiedClassName;
 
 	public class SharedObject extends EventDispatcher
 	{
@@ -182,7 +184,19 @@ package flash.net
 			for (var k:String in v)
 				if (keys.indexOf(k) < 0)
 					keys.push(k);
-			out = "o" + keys.length + ":";
+			// an object of a class with an alias (registerClassAlias): "c", the alias, then the object, so it
+			// comes back as that class (AMF writes the alias too; T_SaveAlias)
+			out = "";
+			var own:String = null;
+			for (var alias:String in aliases) {
+				if (own == null)
+					own = getQualifiedClassName(v);
+				if (getQualifiedClassName(aliases[alias]) == own) {
+					out = "c" + encode(alias);
+					break;
+				}
+			}
+			out += "o" + keys.length + ":";
 			for (i = 0; i < keys.length; i++)
 				out += encode(keys[i]) + encode(v[keys[i]]);
 			return out;
@@ -192,6 +206,20 @@ package flash.net
 		public static function decode(s:String, at:Array):*
 		{
 			var c:String = s.charAt(at[0]++);
+			if (c == "c") {
+				// an object of a class with an alias: a new object of the class the program gave that alias,
+				// its values set by name (as Flash: the constructor without arguments, then the fields). An
+				// alias the program did not register gives the plain Object.
+				var aliasName:String = decode(s, at);
+				var values:* = decode(s, at);
+				var cls:Class = aliases[aliasName] as Class;
+				if (cls == null || values == null)
+					return values;
+				var made:* = new cls();
+				for (var field:String in values)
+					made[field] = values[field];
+				return made;
+			}
 			if (c == "u") return undefined;
 			if (c == "n") return null;
 			if (c == "t") return true;
