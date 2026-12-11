@@ -1020,6 +1020,12 @@ def tools_check():
 def own_assets_check(game):
     """port/assets/<path> takes the place of the source file <path> in the game's assets (port.py own_asset: Anodyne's font
     with Turkish letters), and a file there that replaces nothing stops the build. -> list of problems"""
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        # the asset build converts the engine's own sound too, and without ffmpeg it stops on purpose (port.py
+        # assets_translated): the check would fail on that, not on port/assets. GitHub's Linux runner has no
+        # ffmpeg; the PC where the tests are developed has it, so the check still runs there (2026-12-11)
+        print("skip  port/assets check (ffmpeg / ffprobe not found)")
+        return []
     from PIL import Image
     problems = []
     (game / "src/res").mkdir(parents=True, exist_ok=True)
