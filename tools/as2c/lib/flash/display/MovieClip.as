@@ -21,6 +21,8 @@ package flash.display
 		private static var _moving:Array = [];
 		// a clip of a SWF symbol: what shows a frame's content, the labels, the frame scripts by frame
 		private var _swfShow:Function;
+		private var _swfDraw:Function;
+		private var _swfQuiet:Boolean = false;
 		private var _labelNames:Array;
 		private var _labelFrames:Array;
 		private var _scripts:Object;
@@ -54,6 +56,38 @@ package flash.display
 			_labelFrames = labelFrames;
 			show(1);
 			moving();
+		}
+
+		// a clip of the timeline with no instance names: nothing in it is reached by the code, so its frame says what it
+		// shows (SwfClip.draw)
+		public function setSwfQuiet(quiet:Boolean):void
+		{
+			_swfQuiet = quiet;
+		}
+
+		override public function sigOf(h:Number):Number
+		{
+			h = h * 0.97 + _frame * 13.7;
+			if (!_swfQuiet)
+				return super.sigOf(h);
+			if (pixelContent()) {
+				sigBad = true;
+				return h;
+			}
+			return sigBase(h * 0.97 + numChildren * 1.9);
+		}
+
+		// SwfClip.draw: a clip that stays still is drawn as one picture (true: it drew itself)
+		public function setSwfDraw(draw:Function):void
+		{
+			_swfDraw = draw;
+		}
+
+		override public function renderTree(target:BitmapData, m:Array, ct:Array):void
+		{
+			if (_swfDraw != null && _swfDraw(target, m, ct))
+				return;
+			super.renderTree(target, m, ct);
 		}
 
 		// a symbol's clip has come to another frame

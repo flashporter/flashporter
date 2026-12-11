@@ -47,12 +47,51 @@ package flash.display
 			if (value != null)
 				value._maskOwner = this;
 		}
+		private var _maskLayer:Boolean = false;
+		// a mask layer of a SWF's timeline (SwfClip, clipDepth): Flash never draws it, also in a frame where nothing
+		// lies in its range (it masks nothing then, and was drawn like any shape: GROW CUBE's black slab)
+		public function setMaskLayer():void { _maskLayer = true; }
 		public function isMaskObject():Boolean
 		{
-			return _maskOwner != null && _maskOwner._mask == this;
+			return _maskLayer || (_maskOwner != null && _maskOwner._mask == this);
 		}
 		internal var _parent:DisplayObjectContainer;
 		private var _rotation:Number = 0;
+
+		// A number that stands for what the object and its children look like, for a clip that is drawn as one picture
+		// while nothing changes (SwfClip.draw): sigOf mixes the object's place, scale, rotation, alpha, colour and what it
+		// shows into h. Only objects that are known to be pictures take part: anything else (text, bitmaps, vector
+		// drawing, a mask, a filter, a scroll rectangle, another blend mode) sets sigBad, and then the clip is drawn as
+		// it is. A number that is not the same as before says "changed" (NaN too).
+		public static var sigBad:Boolean = false;
+
+		public function sigOf(h:Number):Number
+		{
+			sigBad = true;
+			return h;
+		}
+
+		// (Numbers, not ints: int(x * 32) is a modulo of a double on the console, a fifth of a frame for 800 clips)
+		public function sigBase(h:Number):Number
+		{
+			if (scrollRect != null || filters.length > 0 || (blendMode != "normal" && blendMode != "layer") ||
+					(_mask != null && _mask._parent != _parent)) {
+				sigBad = true;
+				return h;
+			}
+			if (_mask != null) {
+				// a mask layer of the same parent (a timeline's clipDepth): what the mask looks like decides what shows
+				h = _mask.sigOf(h);
+				if (sigBad)
+					return h;
+			}
+			h = h * 0.97 + x * 1.31 + y * 1.73 + scaleX * 37.1 + scaleY * 41.3 + _rotation * 0.57 + alpha * 53.9;
+			if (_ct != null) {
+				for (var i:int = 0; i < 8; i++)
+					h = h * 0.97 + _ct[i] * (3.1 + i);
+			}
+			return h;
+		}
 
 		// The document class: Flash makes it a child of the stage before its constructor runs (`stage`
 		// works inside the constructor, no ADDED_TO_STAGE for it). The platform sets this just before
@@ -632,7 +671,12 @@ package flash.display
 		{
 			layerUsed = 0;
 			layerFrame++;
+			bakeBudget = BAKES_PER_FRAME;
 		}
+		// pictures SwfClip may still make this frame: a clip of hundreds of children that changes as a whole (a restart)
+		// would make all its pictures in one frame, half a second
+		public static const BAKES_PER_FRAME:int = 3;
+		public static var bakeBudget:int = BAKES_PER_FRAME;
 		private static var layerFrame:int = 0;
 
 		// the key of what renderContent draws, when only it decides (-1: no cache; Sprite, Shape: their

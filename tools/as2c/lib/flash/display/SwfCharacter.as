@@ -17,8 +17,13 @@ package flash.display
 		public var scale:Number = 1;
 		public var width:Number = 0;
 		public var height:Number = 0;
-		// TIMELINE: [[SwfPlace]] a frame, and the frame labels
+		// TIMELINE: a frame holds what changed since the frame before: frames[i] is [SwfPlace] it places or changes,
+		// taken[i] is [int] the depths it takes away (version 2 of the file, tools/swftimeline/README.md); and the frame
+		// labels. clips: some placement masks the ones above it
 		public var frames:Array;
+		public var taken:Array;
+		public var clips:Boolean = false;		// the sounds frames start: by frame (0-based), null or [[sound id, flags, loops]]
+		public var sounds:Array;
 		public var labelNames:Array;
 		public var labelFrames:Array;
 		// BUTTON: [up, over, down, hit], each [SwfPlace]

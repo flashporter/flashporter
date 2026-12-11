@@ -10,6 +10,7 @@ flxblur
 flxcollisions
 flxinvaders
 flxteroids
+growcube
 helloworld
 kingdom
 levelup

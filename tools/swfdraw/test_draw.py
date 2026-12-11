@@ -124,26 +124,61 @@ def swf(tags, width=11000, height=8000):
     return b"FWS" + bytes([10]) + struct.pack("<I", len(body) + 8) + body
 
 
+def _line_edge(b, p, q):
+    """a straight edge record from p to q"""
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    n = max(0, max(abs(dx), abs(dy)).bit_length() - 1)
+    b.write(1, 1)  # an edge
+    b.write(1, 1)  # straight
+    b.write(n, 4)
+    if dx and dy:
+        b.write(1, 1)
+        b.signed(dx, n + 2)
+        b.signed(dy, n + 2)
+    elif dx:
+        b.write(0, 1)
+        b.write(0, 1)
+        b.signed(dx, n + 2)
+    else:
+        b.write(0, 1)
+        b.write(1, 1)
+        b.signed(dy, n + 2)
+
+
 def _rect_edges(b, box):
     x0, y0, x1, y1 = box
     for p, q in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
-        dx, dy = q[0] - p[0], q[1] - p[1]
-        n = max(0, max(abs(dx), abs(dy)).bit_length() - 1)
-        b.write(1, 1)  # an edge
-        b.write(1, 1)  # straight
-        b.write(n, 4)
-        if dx and dy:
-            b.write(1, 1)
-            b.signed(dx, n + 2)
-            b.signed(dy, n + 2)
-        elif dx:
-            b.write(0, 1)
-            b.write(0, 1)
-            b.signed(dx, n + 2)
-        else:
-            b.write(0, 1)
-            b.write(1, 1)
-            b.signed(dy, n + 2)
+        _line_edge(b, p, q)
+
+
+def split_square_shape(sid, size=2000, color=(255, 0, 0, 255)):
+    """One fill whose outline comes in three pieces, as Flash writes the faces of a bevelled tile (GROW CUBE's
+    buttons): A->B->C on the fill's right side (fill1), then D->C and A->D on its left (fill0), each after a move."""
+    a, bb, c, d = (0, 0), (size, 0), (size, size), (0, size)
+    out = struct.pack("<H", sid) + rect(0, size, 0, size) + bytes([1, 0x00]) + bytes(color) + bytes([0])
+    b = Bits()
+    b.write(1, 4)
+    b.write(0, 4)
+    b.write(0, 1)
+    b.write(0x01 | 0x04, 5)  # moveTo A, fill1 = 1
+    b.write(16, 5)
+    b.signed(a[0], 16)
+    b.signed(a[1], 16)
+    b.write(1, 1)
+    _line_edge(b, a, bb)
+    _line_edge(b, bb, c)
+    for start, end in ((d, c), (a, d)):
+        b.write(0, 1)
+        b.write(0x01 | 0x02 | 0x04, 5)  # moveTo, fill0 = 1, fill1 = 0
+        b.write(16, 5)
+        b.signed(start[0], 16)
+        b.signed(start[1], 16)
+        b.write(1, 1)
+        b.write(0, 1)
+        _line_edge(b, start, end)
+    b.write(0, 1)
+    b.write(0, 5)
+    return tag(32, out + b.bytes())
 
 
 def shape_tag(code, sid, box, color=(255, 0, 0, 255), bounds=None, line=None):
@@ -578,6 +613,15 @@ class ShapeTest(unittest.TestCase):
         w, h, rgba = draw.render(m, 1)
         for x, y in ((2, 2), (97, 2), (97, 97), (2, 97)):  # each corner, where an edge and a join overlap
             self.assertEqual(pixel(rgba, w, x, y), (0, 255, 0, 255), (x, y))
+
+    def test_fill_outline_in_pieces_is_joined(self):
+        # a fill's edges come as pieces (the right and the left side of the edges, a move between them) and the
+        # outline is where they meet: each piece closed on its own gave one triangle of the square and nothing of
+        # the rest (GROW CUBE's buttons had a grey triangle and the scene behind the other half, 2026-12-11)
+        w, h, rgba = draw.render(load(swf([split_square_shape(1)])), 1)
+        self.assertEqual(pixel(rgba, w, 90, 10), (255, 0, 0, 255))  # in the triangle A-B-C
+        self.assertEqual(pixel(rgba, w, 10, 90), (255, 0, 0, 255))  # in the other one, A-C-D
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
 
     def test_curve_flatten(self):
         pts = shape.flatten((0, 0), (100, 0), (100, 100))

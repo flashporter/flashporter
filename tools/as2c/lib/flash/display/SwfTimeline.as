@@ -4,7 +4,10 @@
 package flash.display
 {
 	import flash.geom.ColorTransform;
+	import flash.media.Sound;
+	import flash.media.SoundChannel;
 	import flash.text.TextField;
+	import flash.utils.getTimer;
 	import flash.text.TextFormat;
 	import flash.utils.ByteArray;
 
@@ -12,6 +15,29 @@ package flash.display
 	{
 		public static var symbolId:Function; // (o:Object):int: the character an object's class is linked to, or -1
 		public static var symbolCreate:Function; // (id:int):DisplayObject: an object of the linked class, or null
+
+		// the sounds frames start (StartSound): the sound's number -> [its channel, the getTimer() it began, ms it lasts]
+		private static var _voices:Object = {};
+		public static var soundsStarted:int = 0; // how many starts there were (a test counts them)
+
+		// a frame that starts a sound is entered: flags 1 stops the sound, 2 does not start it while it plays
+		public static function startSound(id:int, flags:int, loops:int):void
+		{
+			var voice:Array = _voices[id];
+			if ((flags & 1) != 0) {
+				if (voice != null && voice[0] != null)
+					(voice[0] as SoundChannel).stop();
+				_voices[id] = null;
+				return;
+			}
+			if ((flags & 2) != 0 && voice != null && getTimer() < voice[1] + voice[2])
+				return;
+			var s:Sound = new Sound();
+			s.loadEmbedded("_swf/sound" + id + ".mp3");
+			var channel:SoundChannel = s.play(0, loops - 1);
+			soundsStarted++;
+			_voices[id] = [channel, getTimer(), s.length * loops];
+		}
 
 		private static var _characters:Array; // by character id
 		private static const BLEND_MODES:Array = ["normal", "normal", "layer", "multiply", "screen", "lighten", "darken",
@@ -139,8 +165,8 @@ package flash.display
 		{
 			_characters = [];
 			var data:ByteArray = NativeFile.readBytes("_swf/timeline.bin");
-			if (data == null || data.readUTFBytes(4) != "SWTL" || data.readUnsignedByte() != 1) {
-				trace("SwfTimeline: no _swf/timeline.bin of version 1 in the game's files");
+			if (data == null || data.readUTFBytes(4) != "SWTL" || data.readUnsignedByte() != 2) {
+				trace("SwfTimeline: no _swf/timeline.bin of version 2 in the game's files");
 				return;
 			}
 			data.readUnsignedShort(); // the stage's width and height
@@ -177,8 +203,30 @@ package flash.display
 					c.labelNames.push(data.readUTF());
 				}
 				c.frames = [];
+				c.taken = [];
+				for (i = 0; i < n; i++) {
+					var changed:Array = places(data);
+					c.frames.push(changed);
+					for (var j:int = 0; j < changed.length; j++)
+						if ((changed[j] as SwfPlace).clipDepth > 0)
+							c.clips = true;
+					var gone:Array = [];
+					var m:int = data.readUnsignedShort();
+					for (var k:int = 0; k < m; k++)
+						gone.push(data.readUnsignedShort());
+					c.taken.push(gone);
+				}
+				c.sounds = [];
+				var heard:int = data.readUnsignedShort();
 				for (i = 0; i < n; i++)
-					c.frames.push(places(data));
+					c.sounds.push(null);
+				for (i = 0; i < heard; i++) {
+					var at:int = data.readUnsignedShort() - 1;
+					var start:Array = [data.readUnsignedShort(), data.readUnsignedByte(), data.readUnsignedShort()];
+					if (c.sounds[at] == null)
+						c.sounds[at] = [];
+					c.sounds[at].push(start);
+				}
 			} else if (c.kind == SwfCharacter.BUTTON) {
 				c.states = [];
 				for (i = 0; i < 4; i++)

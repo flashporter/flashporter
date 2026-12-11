@@ -30,7 +30,7 @@ from swf import tag_stream  # noqa: E402
 from swfread import Cursor, apply, read_matrix, read_rect  # noqa: E402
 
 MAGIC = b"SWTL"
-VERSION = 1
+VERSION = 2  # 2: a sprite's frame holds what it changed (frames()); 1 held every placement of every frame
 NOTHING, PICTURE, SPRITE, BUTTON, EDITTEXT = range(5)
 FONT_TAGS = (10, 48, 75)
 MAX_SCALE = 3.0  # a picture is drawn at the largest scale it is placed with, at least 1, at most this
@@ -58,6 +58,7 @@ class Swf:
         self.texts = {}   # id -> (code, body) of DefineText / DefineText2
         self.edits = {}   # id -> body of DefineEditText
         self.classes = {}  # id -> SymbolClass name
+        self.sounds = {}  # id -> (format, the sound's data) of DefineSound
         data = Path(path).read_bytes()
         body = movie.decompress(data)
         c = Cursor(body)
@@ -72,6 +73,9 @@ class Swf:
                 self.texts[struct.unpack_from("<H", t.body, 0)[0]] = (t.code, t.body)
             elif t.code == 37:
                 self.edits[struct.unpack_from("<H", t.body, 0)[0]] = t.body
+            elif t.code == 14 and len(t.body) >= 7:  # DefineSound: id, format (4 bits) rate (2) 16 bit (1) stereo (1), samples
+                sid, how = struct.unpack_from("<HB", t.body, 0)
+                self.sounds[sid] = (how >> 4, t.body[7:])
             elif t.code == 76:
                 cur = Cursor(t.body)
                 for _ in range(cur.u16()):
@@ -94,6 +98,20 @@ class Swf:
             for t in tags:
                 if t.code == 43:
                     out.append((n, t.body.split(b"\0")[0].decode("utf-8", "replace")))
+        return out
+
+    def sound_events(self, char):
+        """[(frame, sound id, flags, loops)] the StartSound tags of a sprite's frames: flags 1 stop the sound, 2 not
+        while it is playing (SyncStop, SyncNoMultiple); loops: how often it plays (1: once)"""
+        out = []
+        for n, tags in enumerate(self.frames_of(char), 1):
+            for t in tags:
+                if t.code != 15 or len(t.body) < 3:
+                    continue
+                sid, info = struct.unpack_from("<HB", t.body, 0)
+                at = 3 + (4 if info & 1 else 0) + (4 if info & 2 else 0)
+                loops = struct.unpack_from("<H", t.body, at)[0] if info & 4 and len(t.body) >= at + 2 else 1
+                out.append((n, sid, (1 if info & 0x20 else 0) | (2 if info & 0x10 else 0), max(1, loops)))
         return out
 
     def button_states(self, char):
@@ -289,14 +307,54 @@ def entries(items):
     return out
 
 
-def export(swf_path, out_dir, warn=print):
-    """writes out_dir/timeline.bin and its pictures; -> {"sprites": n, "pictures": n, ...}"""
+def _same(a, b):
+    """two placements of one depth that the program need not tell apart"""
+    return (a.char, a.placed_frame, tuple(a.matrix), tuple(a.cxform), a.name, a.clip_depth, a.blend) == \
+           (b.char, b.placed_frame, tuple(b.matrix), tuple(b.cxform), b.name, b.clip_depth, b.blend)
+
+
+def frames(states):
+    """a sprite's frames, each as what it places or changes since the frame before (the first: everything), then
+    the depths it takes away: u16 count, entries, u16 count, u16 depths. Written whole, GROW CUBE's cube (1029
+    frames of up to 820 placements, 2621 of them new or moved) was 835 000 places and 38 MB in the program."""
+    out, before = [], {}
+    for items in states:
+        now = {it.depth: it for it in items}
+        changed = [it for it in items if it.depth not in before or not _same(before[it.depth], it)]
+        taken = sorted(d for d in before if d not in now)
+        out.append(entries(changed) + struct.pack(">H", len(taken)) + b"".join(struct.pack(">H", d) for d in taken))
+        before = now
+    return out
+
+
+MP3 = 2  # DefineSound's format number of MP3
+
+
+def sound_events(swf, char, used, warn):
+    """a sprite's StartSound events as the file has them: u16 count, then u16 frame, u16 sound, u8 flags, u16 loops.
+    Only MP3 sounds (the others are not carried over); the numbers of those used are added to `used`."""
+    events = []
+    for frame, sid, flags, loops in swf.sound_events(char):
+        if sid not in swf.sounds:
+            continue  # a sound the SWF does not define
+        if swf.sounds[sid][0] != MP3:
+            warn("  [warn] timeline: sound %d is not an MP3 (format %d): it is not carried over" % (sid, swf.sounds[sid][0]))
+            continue
+        used.add(sid)
+        events.append(struct.pack(">HHBH", frame, sid, flags, min(loops, 0xFFFF)))
+    return struct.pack(">H", len(events)) + b"".join(events)
+
+
+def export(swf_path, out_dir, warn=print, sounds_dir=None):
+    """writes out_dir/timeline.bin and its pictures; -> {"sprites": n, "pictures": n, ...}. With sounds_dir the
+    MP3 of every sound a frame starts is written there as <sound id>.mp3 (tools/port.py makes them .dsp)."""
     swf = Swf(swf_path)
     m = swf.m
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     reached = swf.reach()
-    records, count = [], {"sprites": 0, "buttons": 0, "texts": 0, "pictures": 0, "skipped": 0}
+    used = set()
+    records, count = [], {"sprites": 0, "buttons": 0, "texts": 0, "pictures": 0, "skipped": 0, "sounds": 0}
     for char in sorted(reached):
         kind, data = NOTHING, b""
         scale = min(MAX_SCALE, max(1.0, reached[char]))
@@ -306,7 +364,8 @@ def export(swf_path, out_dir, warn=print):
                 states = swf.states(char) or [[]]
                 data = struct.pack(">HH", len(states), len(labels))
                 data += b"".join(struct.pack(">H", n) + utf(name) for n, name in labels)
-                data += b"".join(entries(items) for items in states)
+                data += b"".join(frames(states))
+                data += sound_events(swf, char, used, warn)
                 kind = SPRITE
                 count["sprites"] += 1
             elif char in m.buttons:
@@ -338,6 +397,15 @@ def export(swf_path, out_dir, warn=print):
         records.append(struct.pack(">HBI", char, kind, len(data)) + data)
     head = MAGIC + struct.pack(">BHHH", VERSION, m.width, m.height, len(records))
     (out_dir / "timeline.bin").write_bytes(head + b"".join(records))
+    if sounds_dir is not None and used:
+        sounds_dir = Path(sounds_dir)
+        sounds_dir.mkdir(parents=True, exist_ok=True)
+        for sid in sorted(used):
+            data = swf.sounds[sid][1][2:]  # after the 2 bytes of seek samples
+            target = sounds_dir / ("%d.mp3" % sid)
+            if not target.exists() or target.read_bytes() != data:  # a file that did not change keeps its time:
+                target.write_bytes(data)                           # port.py makes the .dsp only of a newer one
+    count["sounds"] = len(used)
     return count
 
 
@@ -348,7 +416,7 @@ def main(argv):
     count = export(argv[0], argv[1])
     print("timeline: %(sprites)d sprites, %(buttons)d buttons, %(texts)d text fields, %(pictures)d pictures, "
           "%(skipped)d left out" % count)
-    return 0
+    return 0  # (no sounds_dir here: tools/port.py assets makes the sounds)
 
 
 if __name__ == "__main__":

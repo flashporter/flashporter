@@ -6,6 +6,10 @@ package {
 
     public dynamic class SwfPanelCase extends MovieClip {
         public var ball:MovieClip;
+        public var steps:MovieClip;
+        public var gate:MovieClip;
+        public var voice:MovieClip;
+        public var still:MovieClip;
         public var go_btn:SimpleButton;
         public var label_txt:TextField;
         public var ownField:int = 3;

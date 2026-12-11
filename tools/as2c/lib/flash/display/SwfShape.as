@@ -17,6 +17,12 @@ package flash.display
 			_c = c;
 		}
 
+		// a picture that does not change (DisplayObject.sigOf)
+		override public function sigOf(h:Number):Number
+		{
+			return sigBase(h * 0.97 + _c.id * 2.3);
+		}
+
 		override public function contentRect():Array
 		{
 			var bd:BitmapData = _c.picture();

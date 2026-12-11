@@ -32,9 +32,30 @@ def movie():
             label("second"), fx.place2(None, 1, fx.matrix(tx=200), move=True), fx.show_frame()]
     states = [(bit, 1, 1, fx.matrix(tx=x * 20), fx.cxform()) for bit, x in ((1, 0), (2, 5), (4, 7), (8, 0))]
     panel = [named(2, 1, "ball", 100, 40), named(3, 2, "go_btn", 200, 0), named(5, 3, "label_txt", 0, 100),
+             named(6, 4, "steps", 0, 200), named(7, 5, "gate", 0, 400), named(8, 6, "voice", 300, 400),
+             named(10, 7, "still", 0, 500), fx.show_frame()]
+    # a clip whose frames start a sound (an MP3 here, number 9): frame 1 once, frame 3 twice, frame 4 stops it
+    mp3 = struct.pack("<HBIh", 9, 0x28, 100, 0) + b"\xff\xfb\x90\x00x"
+    voice = [fx.tag(15, struct.pack("<HB", 9, 0)), fx.show_frame(), fx.show_frame(),
+             fx.tag(15, struct.pack("<HBH", 9, 0x04, 2)), fx.show_frame(), fx.tag(15, struct.pack("<HB", 9, 0x20)),
              fx.show_frame()]
+    # a frame holds only what changed (tools/swftimeline): depth 1 masks depth 2 and stays still; depth 2 comes on
+    # frame 2 (x 100), moves on frame 3 (x 300) and goes on frame 4
+    steps = [fx.place2(1, 1, fx.matrix(), clip=2), fx.show_frame(),
+             fx.place2(1, 2, fx.matrix(tx=2000)), fx.show_frame(),
+             fx.place2(None, 2, fx.matrix(tx=6000), move=True), fx.show_frame(),
+             fx.tag(28, struct.pack("<H", 2)), fx.show_frame()]
+    # a clip of nothing but pictures (SwfClip draws it as one picture once it stays still): squares of 20 px at x 0
+    # and one at x 30; frame 2 moves that one to x 60
+    # (8 pictures: a clip of fewer is not worth one, and 8 is one run of SwfClip; the first 7 lie on each other)
+    still = [fx.place2(1, d, fx.matrix()) for d in range(1, 8)] + [fx.place2(1, 8, fx.matrix(tx=600)), fx.show_frame(),
+             fx.place2(None, 8, fx.matrix(tx=1200), move=True), fx.show_frame()]
     return fx.swf([fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.sprite(2, ball, frames=2), fx.button2(3, states),
-                   edit_text(5, "hello"), fx.sprite(4, panel), fx.symbol_class([(4, "SwfPanelCase")]), fx.show_frame()])
+                   fx.sprite(10, still, frames=2),
+                   edit_text(5, "hello"), fx.sprite(6, steps, frames=4),
+                   fx.sprite(7, [fx.place2(1, 1, fx.matrix(), clip=2), fx.show_frame()]), fx.tag(14, mp3),
+                   fx.sprite(8, voice, frames=4), fx.sprite(4, panel),
+                   fx.symbol_class([(4, "SwfPanelCase")]), fx.show_frame()])
 
 
 def write(folder):

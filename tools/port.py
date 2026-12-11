@@ -1272,6 +1272,15 @@ def assets_translated():
             counts["text"] += 1
     if unused:
         fail("port/assets/ has files that are not in the sources, so they replace nothing: %s" % ", ".join(sorted(unused)[:10]))
+    # the timeline's sounds (StartSound of a sprite's frame): its MP3s join the sounds below as _swf/sound<id>.mp3
+    timeline_count = None
+    if timeline_swf():
+        import export_timeline
+        tl_sounds = ROOT / "build" / "timeline_sounds"
+        timeline_count = export_timeline.export(timeline_swf(), ROMFS / "_swf", sounds_dir=tl_sounds)
+        for mp3 in sorted(tl_sounds.glob("*.mp3")) if tl_sounds.is_dir() else []:
+            sound_jobs.append((mp3, "_swf/sound" + mp3.name))
+            counts["sounds"] += 1
     # sounds: DSP-ADPCM .dsp files (convert_audio_dsp); the old PCM file of the same sound goes
     todo = []
     for f, name in sound_jobs:
@@ -1297,11 +1306,9 @@ def assets_translated():
         if (ROMFS / (name + ".dsp")).exists():
             (ROMFS / (name + ".pcm")).unlink(missing_ok=True)
     songs = module_songs(src, made, encoder)
-    if timeline_swf():
-        import export_timeline
-        count = export_timeline.export(timeline_swf(), ROMFS / "_swf")
+    if timeline_count is not None:
         print("timeline: %(sprites)d sprites, %(buttons)d buttons, %(texts)d text fields, %(pictures)d pictures, "
-              "%(skipped)d left out" % count)
+              "%(skipped)d left out, %(sounds)d sounds" % timeline_count)
     for f in sorted((ROOT / "port/depth").glob("*.png")):
         dst = ROMFS / "_depth" / (f.stem.partition("@")[0] + ".depth")
         if made.stale(dst, f):

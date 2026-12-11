@@ -1,4 +1,4 @@
-3 3 3
+7 7 3
 100 40 ball true true
 1 2 first 0
 2 second 10
@@ -11,3 +11,25 @@ hello -2 98 60
 1
 script of frame 2
 2 false
+4 1 0
+2 100 true true
+2 300
+1
+2 300 true
+1 0
+1 0
+1 true
+0
+0
+1
+1
+2
+255 255 0 0 true
+255 255 0 0 true
+255 255 0 1 true
+255 255 0 1 true
+255 0 255 1 true
+255 0 255 1 true
+255 0 255 2 true
+255 0 255 2 true
+255 0 255 2 true

@@ -13,6 +13,7 @@ package flash.display
 	import flash.display.BitmapData;
 	import flash.events.Event;
 	import flash.geom.Point;
+	import flash.geom.Rectangle;
 
 	public class DisplayObjectContainer extends InteractiveObject
 	{
@@ -275,13 +276,71 @@ package flash.display
 			return false;
 		}
 
+		// DisplayObject.sigOf: the container's own look, then the children in order
+		override public function sigOf(h:Number):Number
+		{
+			h = sigBase(h);
+			return sigBad ? h : sigChildren(h);
+		}
+
+		public function sigChildren(h:Number):Number
+		{
+			return sigRange(h * 0.97 + _children.length * 1.9, 0, _children.length);
+		}
+
+		// the children from up to (not including) to
+		public function sigRange(h:Number, from:int, to:int):Number
+		{
+			for (var i:int = from; i < to; i++) {
+				var c:DisplayObject = _children[i];
+				if (!c.visible || c.alpha <= 0 || c.isMaskObject()) {
+					h = h * 0.97 + 7.7; // not drawn (renderTree skips these): only that it is not
+					continue;
+				}
+				h = c.sigOf(h);
+				if (sigBad)
+					return h;
+			}
+			return h;
+		}
+
+		// the rectangle (xmin, ymin, xmax, ymax) the children from up to to cover, in this object's space; null: none
+		public function rangeBounds(from:int, to:int):Array
+		{
+			var r:Array = null;
+			for (var i:int = from; i < to; i++) {
+				var c:DisplayObject = _children[i];
+				if (!c.visible || c.alpha <= 0 || c.isMaskObject())
+					continue;
+				var b:Rectangle = c.getBounds(this);
+				if (b.width <= 0 && b.height <= 0)
+					continue;
+				if (r == null)
+					r = [b.x, b.y, b.right, b.bottom];
+				else {
+					r[0] = Math.min(r[0], b.x);
+					r[1] = Math.min(r[1], b.y);
+					r[2] = Math.max(r[2], b.right);
+					r[3] = Math.max(r[3], b.bottom);
+				}
+			}
+			return r;
+		}
+
 		override public function renderTree(target:BitmapData, m:Array, ct:Array):void
 		{
 			var above:String = blendFromAbove;
 			if (blendMode != "normal" && blendMode != "layer")
 				blendFromAbove = blendMode;
 			drawContent(target, m, ct);
-			for (var i:int = 0; i < _children.length; i++) {
+			renderRange(target, m, ct, 0, _children.length);
+			blendFromAbove = above;
+		}
+
+		// the children from up to to, as renderTree draws them (the caller has set blendFromAbove)
+		public function renderRange(target:BitmapData, m:Array, ct:Array, from:int, to:int):void
+		{
+			for (var i:int = from; i < to && i < _children.length; i++) {
 				var c:DisplayObject = _children[i];
 				if (!c.visible || c.alpha <= 0 || c.isMaskObject())
 					continue; // an object that is another's mask is not drawn itself (Flash)
@@ -290,7 +349,6 @@ package flash.display
 				else
 					c.renderTree(target, c.matrixIn(m), c.childCT(ct));
 			}
-			blendFromAbove = above;
 		}
 
 		// the content and every child (DisplayObject: bounds without Arrays)

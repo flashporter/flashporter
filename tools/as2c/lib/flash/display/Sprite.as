@@ -18,6 +18,16 @@ package flash.display
 			return _graphics;
 		}
 
+		// vector drawing of the code is not known to stay: not a picture (DisplayObject.sigOf)
+		override public function sigOf(h:Number):Number
+		{
+			if (_graphics != null) {
+				sigBad = true;
+				return h;
+			}
+			return super.sigOf(h);
+		}
+
 		override public function contentRect():Array
 		{
 			return _graphics == null ? null : _graphics.bounds();

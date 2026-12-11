@@ -183,6 +183,7 @@ def _read_shape(code, body):
             continue
         contours = list(done.get(("f0", g, idx), ()))
         contours += [ct[::-1] for ct in done.get(("f1", g, idx), ())]
+        contours = join_pieces(contours)
         if contours:
             paths.append(Path(fill=style_fills[idx - 1], contours=contours))
     for g, idx in sorted({(k[1], k[2]) for k in done if k[0] == "l"}):
@@ -193,6 +194,37 @@ def _read_shape(code, body):
         paint, width = style_lines[idx - 1]
         paths.append(Path(line=paint, width=width, contours=done[("l", g, idx)]))
     return Shape(sid, bounds, paths, winding, warnings)
+
+
+def join_pieces(contours):
+    """A fill's outline is made of the edges at its sides, in the order the file has them, and a move or a
+    style change between them cuts it into pieces. Flash fills the outline where the pieces meet: a piece that
+    ends where another begins is one line with it. A piece closed by the filler on its own (the last point to
+    the first) is another shape: 3 pieces of a square were a triangle and two lines with no area (GROW CUBE's
+    buttons). -> the closed contours as they were, and the open pieces joined end to start."""
+    closed = [c for c in contours if len(c) > 2 and c[0] == c[-1]]
+    pieces = [c for c in contours if not (len(c) > 2 and c[0] == c[-1])]
+    starts = {}
+    for i, c in enumerate(pieces):
+        starts.setdefault(c[0], []).append(i)
+    ends = {c[-1] for c in pieces}
+    used = set()
+    out = list(closed)
+    # first the pieces nothing leads into, then what is left: loops of pieces
+    for first in ([i for i, c in enumerate(pieces) if c[0] not in ends], range(len(pieces))):
+        for i in first:
+            if i in used:
+                continue
+            used.add(i)
+            chain = list(pieces[i])
+            while not (len(chain) > 2 and chain[-1] == chain[0]):
+                nxt = next((j for j in starts.get(chain[-1], ()) if j not in used), None)
+                if nxt is None:
+                    break
+                used.add(nxt)
+                chain += pieces[nxt][1:]
+            out.append(chain)
+    return out
 
 
 # --- styles -------------------------------------------------------------------

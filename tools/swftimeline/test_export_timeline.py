@@ -46,6 +46,12 @@ class Reader:
         return out
 
 
+    def frame(self):
+        """a sprite's frame (version 2): what it places or changes, and the depths it takes away; -> (entries, removed)"""
+        entries = self.entries()
+        return entries, [self.get("H") for _ in range(self.get("H"))]
+
+
 def read_timeline(path):
     """-> (width, height, {id: (kind, Reader of its data)})"""
     data = path.read_bytes()
@@ -74,22 +80,72 @@ class ExportTest(unittest.TestCase):
             count = export_timeline.export(swf, Path(tmp) / "out", warn=self.fail)
             width, height, chars = read_timeline(Path(tmp) / "out" / "timeline.bin")
             self.assertEqual((width, height), (550, 400))
-            self.assertEqual(count, {"sprites": 2, "buttons": 0, "texts": 0, "pictures": 1, "skipped": 0})
+            self.assertEqual(count, {"sprites": 2, "buttons": 0, "texts": 0, "pictures": 1, "skipped": 0, "sounds": 0})
             root = chars[0][1]
             self.assertEqual(root.get("HH"), (1, 0))
-            placed = root.entries()
+            placed, taken = root.frame()
+            self.assertEqual(taken, [])
             self.assertEqual([(e["depth"], e["char"]) for e in placed], [(3, 2)])
             self.assertEqual(placed[0]["matrix"], (1.0, 0.0, 0.0, 1.0, 100.0, 40.0))
             kind, clip = chars[2]
             self.assertEqual(kind, export_timeline.SPRITE)
             self.assertEqual(clip.get("HH"), (2, 0))
-            first, second = clip.entries(), clip.entries()
+            first, second = clip.frame()[0], clip.frame()[0]
             self.assertEqual(first[0]["matrix"][4], 0.0)
             self.assertEqual(second[0]["matrix"][4], 10.0)
             self.assertEqual(first[0]["key"], second[0]["key"])  # the same instance, moved
             kind, picture = chars[1]
             self.assertEqual((kind, picture.get("3f")), (export_timeline.PICTURE, (0.0, 0.0, 1.0)))
             self.assertTrue((Path(tmp) / "out" / "1.argb").exists())
+
+    def test_a_frame_holds_only_what_changed(self):
+        # GROW CUBE's cube: 1029 frames of up to 820 placements, 2621 of them new or moved. Written whole (version 1)
+        # that was 835 000 places and 38 MB in the program's memory. Here: a still child (depth 1) all the way, a
+        # child (depth 2) that comes on frame 2, moves on frame 3 and goes on frame 4, a frame with no change at all
+        still, comes, moves, goes = (fx.place2(1, 1, fx.matrix()), fx.place2(1, 2, fx.matrix(tx=20)),
+                                     fx.place2(None, 2, fx.matrix(tx=60), move=True), fx.tag(28, struct.pack("<H", 2)))
+        inner = [still, fx.show_frame(), comes, fx.show_frame(), moves, fx.show_frame(), goes, fx.show_frame(),
+                 fx.show_frame()]
+        data = fx.swf([fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.sprite(2, inner, frames=5),
+                       fx.symbol_class([(2, "pack.Clip")]), fx.place2(2, 1, fx.matrix()), fx.show_frame()])
+        with tempfile.TemporaryDirectory() as tmp:
+            swf = Path(tmp) / "t.swf"
+            swf.write_bytes(data)
+            export_timeline.export(swf, Path(tmp) / "out", warn=self.fail)
+            _, _, chars = read_timeline(Path(tmp) / "out" / "timeline.bin")
+            clip = chars[2][1]
+            self.assertEqual(clip.get("HH"), (5, 0))
+            frames = [clip.frame() for _ in range(5)]
+            self.assertEqual([[(e["depth"], e["matrix"][4]) for e in f[0]] for f in frames],
+                             [[(1, 0.0)], [(2, 1.0)], [(2, 3.0)], [], []])
+            self.assertEqual([f[1] for f in frames], [[], [], [], [2], []])
+            self.assertEqual(frames[1][0][0]["key"], frames[2][0][0]["key"])  # the same instance, moved
+
+    def test_sounds_started_by_frames(self):
+        # GROW CUBE's sound effects are clips whose frames start the sounds (StartSound): the program needs which
+        # frame starts which sound (stop, one at a time, loops) and the sound itself, MP3 as the file has it
+        mp3 = b"\xff\xfb\x90\x00MP3FRAMES"
+        define = fx.tag(14, struct.pack("<HBIh", 5, 0x28, 100, 0) + mp3)  # sound 5: MP3, 22 kHz, mono
+        start = lambda info, extra=b"": fx.tag(15, struct.pack("<HB", 5, info) + extra)  # noqa: E731
+        inner = [fx.show_frame(), start(0x00), fx.show_frame(), start(0x04, struct.pack("<H", 3)), fx.show_frame(),
+                 start(0x10), start(0x20), fx.show_frame()]
+        data = fx.swf([define, fx.sprite(2, inner, frames=4), fx.symbol_class([(2, "pack.Clip")]),
+                       fx.place2(2, 1, fx.matrix()), fx.show_frame()])
+        with tempfile.TemporaryDirectory() as tmp:
+            swf = Path(tmp) / "t.swf"
+            swf.write_bytes(data)
+            count = export_timeline.export(swf, Path(tmp) / "out", warn=self.fail, sounds_dir=Path(tmp) / "sounds")
+            self.assertEqual(count["sounds"], 1)
+            self.assertEqual((Path(tmp) / "sounds" / "5.mp3").read_bytes(), mp3)
+            _, _, chars = read_timeline(Path(tmp) / "out" / "timeline.bin")
+            clip = chars[2][1]
+            self.assertEqual(clip.get("HH"), (4, 0))
+            for _ in range(4):
+                clip.frame()
+            self.assertEqual(clip.get("H"), 4)
+            events = [clip.get("HHBH") for _ in range(4)]
+            # (frame, sound, flags: 1 stop 2 not while it plays, loops)
+            self.assertEqual(events, [(2, 5, 0, 1), (3, 5, 0, 3), (4, 5, 2, 1), (4, 5, 1, 1)])
 
     def test_instance_names(self):
         self.assertEqual(export_timeline.field_name("in"), "in")

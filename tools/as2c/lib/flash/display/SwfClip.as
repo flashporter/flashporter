@@ -3,76 +3,296 @@
 // object; an instance name becomes a property of the clip; a removed child (also by the code) stays removed.
 // ADAPTATION: a property the code has changed is set again when the timeline itself changes it (Flash gives up
 // that object's placement to the code for good).
+// A frame of the file holds what changed since the frame before (SwfCharacter.frames, taken): the next frame is
+// made from the changes alone, any other frame (a jump, going back) from the changes of all frames up to it.
 package flash.display
 {
+	import flash.geom.ColorTransform;
+	import flash.geom.Matrix;
+	import flash.geom.Rectangle;
 	import flash.text.TextField;
 
 	public class SwfClip
 	{
+		// ADAPTATION: a clip of many children that are plain pictures or clips of pictures (GROW CUBE's cube: 800 bricks,
+		// each a clip, walked and drawn one by one every frame: 11 frames a second in Azahar). Its children are cut into
+		// runs of CHUNK; a run that looks the same for STILL draws in a row is drawn as ONE picture of itself, made at
+		// the STILLth draw, until what it looks like changes (DisplayObject.sigOf is a number made of its children's
+		// places, frames and colours, found again at every draw: far cheaper than drawing them). Text, bitmaps, vector
+		// drawing, filters and the like among the children keep that run as it was (sigBad). A clip of the timeline
+		// without instance names is taken to be what its frame says (MovieClip.setSwfQuiet): a program that moves a
+		// picture inside such a clip through getChildAt does not see it move.
+		public static const STILL:int = 4; // draws in a row: a picture costs a few draws of the children, walking them costs more every frame
+		private static const BAKE_MIN:int = 8; // children: fewer are not worth a picture
+		private static const CHUNK:int = 8; // children: a run with one clip that moves is walked whole, so it is short
+		private static const BAKE_MAX:int = 600 * 600; // pixels of one picture
+		private static const BACK_OFF:int = 30; // draws before a run that is not a picture is looked at again
+		public static var bakes:int = 0; // how many pictures were made (a test counts them)
+
 		private var _target:Sprite;
 		private var _c:SwfCharacter;
 		private var _shown:Array = []; // [SwfLive]
+		private var _at:Array = []; // [SwfLive] by depth, null where there is none
+		private var _frame:int = 0; // the frame the children show now (0: none yet)
+		private var _chunks:Array; // [SwfChunk] of the children as they are numbered now
+		private var _seenSx:Number = 0; // the scale the pictures were made at
+		private var _seenSy:Number = 0;
+		private var _baking:Boolean = false;
 
 		public function SwfClip(target:Sprite, c:SwfCharacter)
 		{
 			_target = target;
 			_c = c;
-			if (target is MovieClip)
+			if (target is MovieClip) {
 				(target as MovieClip).setSwfTimeline(c.frames.length, c.labelNames, c.labelFrames, show);
-			else
+				(target as MovieClip).setSwfDraw(draw);
+				(target as MovieClip).setSwfQuiet(!named(c));
+			} else {
 				show(1);
+			}
+		}
+
+		// does a frame of the timeline give an instance a name (the code may reach it)?
+		private static function named(c:SwfCharacter):Boolean
+		{
+			for (var f:int = 0; f < c.frames.length; f++) {
+				var places:Array = c.frames[f];
+				for (var i:int = 0; i < places.length; i++) {
+					if ((places[i] as SwfPlace).name != null)
+						return true;
+				}
+			}
+			return false;
+		}
+
+		// MovieClip.renderTree: true when the clip has drawn its children (some as pictures)
+		public function draw(target:BitmapData, m:Array, ct:Array):Boolean
+		{
+			var n:int = _target.numChildren;
+			if (_baking || n < BAKE_MIN)
+				return false;
+			var sx:Number = Math.sqrt(m[0] * m[0] + m[1] * m[1]);
+			var sy:Number = Math.sqrt(m[2] * m[2] + m[3] * m[3]);
+			if (sx < 0.05 || sy < 0.05 || sx > 4 || sy > 4 || _target.pixelContent()) {
+				return false;
+			}
+			var count:int = (n + CHUNK - 1) / CHUNK;
+			if (_chunks == null || Math.abs(sx / _seenSx - 1) > 0.02 || Math.abs(sy / _seenSy - 1) > 0.02) {
+				// another scale: every picture is made again
+				_chunks = [];
+				_seenSx = sx;
+				_seenSy = sy;
+			}
+			// More or fewer children (the game adds and takes people and effects at the end): the runs keep what they are,
+			// a run whose children are other ones has another key and is made again by itself
+			while (_chunks.length < count)
+				_chunks.push(new SwfChunk());
+			while (_chunks.length > count)
+				_chunks.pop();
+			var k:int;
+			var above:String = DisplayObject.blendFromAbove;
+			if (_target.blendMode != "normal" && _target.blendMode != "layer")
+				DisplayObject.blendFromAbove = _target.blendMode;
+			var plain:Boolean = ct[0] == 1 && ct[1] == 1 && ct[2] == 1 && ct[3] == 1 && ct[4] == 0 && ct[5] == 0 && ct[6] == 0 && ct[7] == 0;
+			for (k = 0; k < count; k++) {
+				var chunk:SwfChunk = _chunks[k];
+				var from:int = k * CHUNK, to:int = Math.min(n, from + CHUNK);
+				if (!picture(chunk, from, to, sx, sy)) {
+					_target.renderRange(target, m, ct, from, to);
+					continue;
+				}
+				// the picture, at the clip's place: its pixels are sx, sy to a unit of the clip's space
+				var mx:Matrix = new Matrix(m[0] / sx, m[1] / sx, m[2] / sy, m[3] / sy,
+					m[0] * chunk.ox + m[2] * chunk.oy + m[4], m[1] * chunk.ox + m[3] * chunk.oy + m[5]);
+				target.draw(chunk.picture, mx, plain ? null : new ColorTransform(ct[0], ct[1], ct[2], ct[3], ct[4], ct[5], ct[6], ct[7]),
+					_target.drawBlend(), null, true);
+			}
+			DisplayObject.blendFromAbove = above;
+			return true;
+		}
+
+		// is the run from..to a picture now? Made when it has looked the same for STILL draws
+		private function picture(chunk:SwfChunk, from:int, to:int, sx:Number, sy:Number):Boolean
+		{
+			if (chunk.skip > 0) {
+				chunk.skip--;
+				return false;
+			}
+			DisplayObject.sigBad = false;
+			var key:Number = _target.sigRange(to - from, from, to);
+			if (DisplayObject.sigBad) {
+				DisplayObject.sigBad = false;
+				chunk.still = 0;
+				chunk.ready = false;
+				chunk.skip = BACK_OFF;
+				return false;
+			}
+			if (!chunk.seen || !(key == chunk.key)) {
+				chunk.seen = true;
+				chunk.key = key;
+				chunk.still = 1;
+				chunk.ready = false;
+				return false;
+			}
+			if (chunk.still < STILL)
+				chunk.still++;
+			if (chunk.still < STILL)
+				return false;
+			if (chunk.ready)
+				return true;
+			if (DisplayObject.bakeBudget <= 0)
+				return false; // the picture is made in one of the next frames; the children are drawn as they are till then
+			return bake(chunk, from, to, sx, sy);
+		}
+
+		// the children drawn into a picture of their own: one pixel of room around them
+		private function bake(chunk:SwfChunk, from:int, to:int, sx:Number, sy:Number):Boolean
+		{
+			var b:Array = _target.rangeBounds(from, to);
+			var w:int = 0, h:int = 0;
+			if (b != null) {
+				w = Math.ceil((b[2] - b[0]) * sx) + 2;
+				h = Math.ceil((b[3] - b[1]) * sy) + 2;
+			}
+			if (b == null || w * h > BAKE_MAX) {
+				chunk.still = 0; // nothing to draw, or too large: it is walked, and looked at again later
+				chunk.skip = BACK_OFF;
+				return false;
+			}
+			chunk.ox = b[0] - 1 / sx;
+			chunk.oy = b[1] - 1 / sy;
+			// the same bitmap again when it has the size (a new one is a new texture: cleared, uploaded, and a collection
+			// later); one is made at most once a frame, and the frame before has been played (as DisplayObject._cacheBd)
+			// (a bitmap that is a little larger does: its texture is the same, and the sizes of a run that animates differ by
+			// a few pixels from one picture to the next; so the sizes are rounded up to 16)
+			var made:BitmapData = chunk.picture;
+			if (made != null && made.width >= w && made.height >= h && made.width * made.height <= 2 * w * h + 4096) {
+				made.fillRect(new Rectangle(0, 0, made.width, made.height), 0);
+			} else {
+				if (made != null)
+					made.dispose();
+				made = new BitmapData(Math.ceil(w / 16) * 16, Math.ceil(h / 16) * 16, true, 0);
+			}
+			_baking = true;
+			var above:String = DisplayObject.blendFromAbove;
+			DisplayObject.blendFromAbove = null;
+			_target.renderRange(made, [sx, 0, 0, sy, -chunk.ox * sx, -chunk.oy * sy], DisplayObject.IDENTITY_CT, from, to);
+			DisplayObject.blendFromAbove = above;
+			_baking = false;
+			chunk.picture = made;
+			chunk.ready = true;
+			DisplayObject.bakeBudget--;
+			bakes++;
+			return true;
 		}
 
 		public function show(frame:int):void
 		{
-			var entries:Array = _c.frames[frame - 1];
+			if (frame == _frame)
+				return;
 			var i:int, j:int;
 			var live:SwfLive;
 			var e:SwfPlace;
-			for (i = _shown.length - 1; i >= 0; i--) {
-				live = _shown[i];
-				e = null;
-				for (j = 0; j < entries.length; j++)
-					if ((entries[j] as SwfPlace).depth == live.place.depth)
-						e = entries[j];
-				if (e == null || e.id != live.place.id || e.key != live.place.key) {
-					remove(live);
-					_shown.splice(i, 1);
+			var gone:Array;
+			var changed:Array;
+			if (frame == _frame + 1) {
+				// the next frame: its changes
+				gone = _c.taken[frame - 1];
+				for (i = 0; i < gone.length; i++)
+					take(gone[i]);
+				changed = _c.frames[frame - 1];
+				for (j = 0; j < changed.length; j++)
+					place(changed[j]);
+			} else {
+				// any other frame: what all the frames up to it have placed, kept by depth
+				var state:Array = [];
+				for (var f:int = 0; f < frame; f++) {
+					gone = _c.taken[f];
+					for (i = 0; i < gone.length; i++)
+						state[gone[i]] = null;
+					changed = _c.frames[f];
+					for (j = 0; j < changed.length; j++)
+						state[(changed[j] as SwfPlace).depth] = changed[j];
+				}
+				for (i = _shown.length - 1; i >= 0; i--) {
+					live = _shown[i];
+					e = state[live.place.depth];
+					if (e == null || e.id != live.place.id || e.key != live.place.key)
+						take(live.place.depth);
+				}
+				for (j = 0; j < state.length; j++) {
+					if (state[j] != null)
+						place(state[j]);
 				}
 			}
+			_frame = frame;
+			if (_c.clips)
+				mask();
+			var heard:Array = _c.sounds != null ? _c.sounds[frame - 1] : null;
+			if (heard != null) {
+				for (i = 0; i < heard.length; i++)
+					SwfTimeline.startSound(heard[i][0], heard[i][1], heard[i][2]);
+			}
+		}
+
+		// a placement that is new or changed: the object is made, or moved when it is the same one
+		private function place(e:SwfPlace):void
+		{
+			var live:SwfLive = _at[e.depth];
+			if (live != null && (e.id != live.place.id || e.key != live.place.key)) {
+				take(e.depth);
+				live = null;
+			}
+			if (live == null) {
+				var made:DisplayObject = SwfTimeline.create(e.id);
+				if (made == null)
+					return;
+				live = new SwfLive();
+				live.object = made;
+				live.place = e;
+				SwfTimeline.placeOn(made, e);
+				if (e.clipDepth > 0)
+					made.setMaskLayer();
+				insert(live);
+				_at[e.depth] = live;
+				if (e.name != null) {
+					made.name = e.name;
+					if (_target is MovieClip || e.field in _target)
+						_target[e.field] = made;
+				}
+			} else if (live.place != e) {
+				SwfTimeline.moveOn(live.object, live.place, e);
+				live.place = e;
+			}
+		}
+
+		// the object at a depth goes
+		private function take(depth:int):void
+		{
+			var live:SwfLive = _at[depth];
+			if (live == null)
+				return;
+			remove(live);
+			_shown.splice(_shown.indexOf(live), 1);
+			_at[depth] = null;
+		}
+
+		// a placement masks the ones above it up to its clip depth
+		private function mask():void
+		{
 			var clipTo:int = 0;
 			var clip:DisplayObject = null;
-			for (j = 0; j < entries.length; j++) {
-				e = entries[j];
-				live = null;
-				for (i = 0; i < _shown.length; i++)
-					if ((_shown[i] as SwfLive).place.depth == e.depth)
-						live = _shown[i];
-				if (live == null) {
-					var made:DisplayObject = SwfTimeline.create(e.id);
-					if (made == null)
-						continue;
-					live = new SwfLive();
-					live.object = made;
-					live.place = e;
-					SwfTimeline.placeOn(made, e);
-					insert(live);
-					if (e.name != null) {
-						made.name = e.name;
-						if (_target is MovieClip || e.field in _target)
-							_target[e.field] = made;
-					}
-				} else if (live.place != e) {
-					SwfTimeline.moveOn(live.object, live.place, e);
-					live.place = e;
-				}
-				if (e.depth > clipTo)
+			for (var d:int = 0; d < _at.length; d++) {
+				var live:SwfLive = _at[d];
+				if (live == null)
+					continue;
+				if (d > clipTo)
 					clip = null;
 				if (clip != null)
 					live.object.mask = clip;
-				if (e.clipDepth > 0) {
+				if (live.place.clipDepth > 0) {
 					clip = live.object;
-					clipTo = e.clipDepth;
+					clipTo = live.place.clipDepth;
 				}
 			}
 		}
@@ -80,21 +300,48 @@ package flash.display
 		// above the timeline's objects of a lower depth, below what the code added on top
 		private function insert(live:SwfLive):void
 		{
+			var depth:int = live.place.depth;
+			var n:int = _shown.length;
+			var lower:SwfLive = null; // the nearest below, the nearest above
+			var upper:SwfLive = null;
+			var count:int = 0;
+			var i:int;
+			var other:SwfLive;
+			for (i = 0; i < n; i++) {
+				other = _shown[i];
+				var d:int = other.place.depth;
+				if (d < depth) {
+					count++;
+					if (lower == null || d > lower.place.depth)
+						lower = other;
+				} else if (upper == null || d < upper.place.depth) {
+					upper = other;
+				}
+			}
+			// nothing but the timeline's objects here, in the order of their depths: its place is the number below it
+			// (checked at both neighbours); this was a search of every child by getChildIndex, too slow for a clip of
+			// hundreds (GROW CUBE's cube)
+			if (_target.numChildren == n && (lower == null || _target.getChildAt(count - 1) == lower.object)
+					&& (upper == null || _target.getChildAt(count) == upper.object)) {
+				_target.addChildAt(live.object, count);
+				_shown.push(live);
+				return;
+			}
 			var at:int = -1;
 			var below:int = -1;
-			for (var i:int = 0; i < _shown.length; i++) {
-				var other:SwfLive = _shown[i];
+			for (i = 0; i < n; i++) {
+				other = _shown[i];
 				if (other.object.parent != _target)
 					continue;
 				var index:int = _target.getChildIndex(other.object);
-				if (other.place.depth > live.place.depth) {
+				if (other.place.depth > depth) {
 					if (at < 0 || index < at)
 						at = index;
 				} else if (index > below) {
 					below = index;
 				}
 			}
-			_target.addChildAt(live.object, at >= 0 ? at : (below >= 0 ? below + 1 : (_shown.length == 0 ? _target.numChildren : 0)));
+			_target.addChildAt(live.object, at >= 0 ? at : (below >= 0 ? below + 1 : (n == 0 ? _target.numChildren : 0)));
 			_shown.push(live);
 		}
 

@@ -942,3 +942,29 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
 70. **The PC pictures do not show what the 3DS GPU draws.** A skewed matrix (a turned child of a squashed clip: the
     aiming arrow) was right on the PC and wrong on the console: C2D_DrawImage only turns and scales. Compare the same
     frame with `python tools/pictures/compare_pictures.py azahar --only <game> --frame N` while the thing is on screen.
+71. **A timeline that holds every placement of every frame is gigabytes** (GROW CUBE: one clip of 1029 frames with
+    up to 820 placements each, 38 MB of file, 400 MB to 2.5 GB live). `timeline.bin` version 2 holds only what a frame
+    changes (`tools/swftimeline/README.md`); `SwfClip` makes the next frame from the changes. Look at a new game with
+    `FLASH_CENSUS=1` on the PC run (what the live heap is made of) before the console does it for you.
+72. **A fill outline that comes in pieces is not closed by the file** (GROW CUBE's bevelled button tiles): the edges of
+    one fill style can be several open pieces; `swfdraw/shape.py join_pieces` joins them end to start. Without it the tile
+    was drawn as a grey triangle.
+73. **A mask layer of the timeline (clipDepth) is never drawn, also when it masks nothing** (GROW CUBE's black slab in the
+    first frame): `DisplayObject.setMaskLayer`.
+74. **A strict translation stops at a call no class defines** (Naya's Quest calls an `init()` that nothing has): the
+    game's `port.json` says `"translated": {"allow_undefined": ["init"]}`. Use it only after reading the call in the
+    SWF's code; never to hide a missing engine function.
+75. **A SWF's frames start sounds** (`StartSound`, GROW CUBE's effects): `swftimeline` carries the MP3 of every sound a
+    frame starts, `tools/port.py assets` makes the `.dsp` as `_swf/sound<id>.mp3`, `SwfClip.show` starts it when the frame
+    is entered. MP3 only; an envelope and in / out points are left out.
+76. **A scene of hundreds of pictures costs the CPU, not the GPU** (GROW CUBE's cube: 790 bricks, each a clip: 66 ms a
+    frame in Azahar, 10 fps of 21). `SwfClip.draw` cuts a big clip's children into runs of 8; a run that looks the same
+    for four draws (`DisplayObject.sigOf`, a number made of places, frames, colours: Numbers, an `int()` is a `fmod` on
+    the console) is drawn as ONE picture: 68 commands instead of 800. The runs keep their pictures when children are
+    added or taken at the end (the game does it all the time: people, effects; a reset of every run at each change cost
+    51 pictures made again, back to 10 fps). Only plain pictures and clips of them take part (text, bitmaps, vector
+    drawing, filters keep the old path: `sigBad`). Measured by replaying a player's recording in real time (guide 5.1,
+    66; the scripted test only touched the items): 9-10 fps -> 17.5-21 fps in Azahar, idle 40. Tried and worse: waiting
+    longer before a picture is made (10, or doubling after a short-lived one: walking costs more than baking), runs
+    of 4 (more GPU commands), runs of 16 (the whole run is made again for one brick). Azahar's times are a PC's: the
+    console will be slower, so measure again on one.
