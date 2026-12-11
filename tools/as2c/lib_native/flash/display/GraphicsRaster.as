@@ -5,6 +5,9 @@ package flash.display
 	public class GraphicsRaster
 	{
 		public static function fillPolygon(target:BitmapData, pts:Array, fill:Array, m:Array, ct:Array):void {}
+		// flash/raster.c GraphicsRaster_strokeLine: an opaque 1 px segment drawn from one repeating piece; false:
+		// not taken (Graphics.strokeRuns draws it)
+		public static function strokeLine(target:BitmapData, x0:int, y0:int, x1:int, y1:int, c:uint):Boolean { return false; }
 		// flash/raster.c: a Bitmap shows bd (flash/gpu.c Gpu_stageBitmap: it may be the game's canvas)
 		public static function stageBitmap(bd:BitmapData):void {}
 		// flash/raster.c GraphicsRaster_recordable: target is recorded for the GPU and the GPU draws this fill by

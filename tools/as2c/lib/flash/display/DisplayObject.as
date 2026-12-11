@@ -174,6 +174,15 @@ package flash.display
 		}
 
 		public var blendMode:String = "normal";
+		// ADAPTATION: Flash draws a container with a blend mode as one picture and blends that. Here the pictures in
+		// it (Bitmap, a timeline's shape) are each drawn with it, without a layer of the stage's size every frame:
+		// the same where they do not overlap. Its Graphics drawing and texts stay "normal".
+		public static var blendFromAbove:String;
+
+		public function drawBlend():String
+		{
+			return blendMode != "normal" || blendFromAbove == null ? blendMode : blendFromAbove;
+		}
 		// ADAPTATION: a Shader as the blend mode (Pixel Bender) is not run on the console and there is
 		// no blendShader getter: the value is dropped; it draws as BlendMode.NORMAL.
 		public function set blendShader(value:Shader):void { blendMode = "shader"; }

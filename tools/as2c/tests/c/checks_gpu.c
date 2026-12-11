@@ -212,6 +212,212 @@ static int check_gfx_frame_view(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @gfx_glyph_tint: flash.c a letter stamped through a small bitmap and painted one colour with ct.color
+   (multipliers 0, offsets the colour) while a GPU frame is recorded: drawn from one white copy of the font with
+   the colour as tint, no pixels made. Naya's Quest did this for ~60 letters a frame: each was coloured on the
+   CPU and uploaded as a texture of its own (11 fps and a full linear memory on the 3DS, 2026-12-11). */
+static int check_gfx_glyph_tint(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true; /* views need the collector (copy_as_view) */
+	BitmapData_lazyPixels = true;
+	BitmapData *font = BitmapData_new(8, 4, true, 0);
+	BitmapData_setPixel32(font, 0, 0, 0xFFFFFFFFu); /* the first letter: its left pixel */
+	BitmapData_setPixel32(font, 5, 0, 0xFF000000u); /* the second: its right pixel, black in the font */
+	BitmapData *letter = BitmapData_new(4, 4, true, 0);
+	BitmapData *screen = BitmapData_new(16, 4, false, 0x000000);
+	BitmapData_pixelsNow(screen);
+	Rectangle all = Rectangle_new(0, 0, 4, 4);
+	ColorTransform red = ColorTransform_new(0, 0, 0, 1, 255, 0, 0, 1), green = ColorTransform_new(0, 0, 0, 1, 0, 128, 0, 1);
+	Gpu_beginFrame(screen);
+	Gpu_recording = true;
+	const BitmapData *src[2];
+	for (int k = 0; k < 2; k++) {
+		BitmapData_fillRect(letter, all, 0);
+		BitmapData_copyPixels(letter, font, Rectangle_new(4 * k, 0, 4, 4), Point_new(0, 0), false);
+		BitmapData_colorTransform(letter, all, k == 0 ? &red : &green);
+		BitmapData_copyPixels(screen, letter, all, Point_new(4 * k, 0), false);
+		src[k] = Gpu_list.count > 0 ? Gpu_list.cmds[Gpu_list.count - 1].src : NULL;
+	}
+	bool pixels = letter->pixels != NULL;
+	Gpu_recording = false;
+	Gpu_playSoftware(&Gpu_list, screen, false);
+	uint32_t a = BitmapData_getPixel32(screen, 0, 0), clear = BitmapData_getPixel32(screen, 1, 0), b = BitmapData_getPixel32(screen, 5, 0);
+	uint32_t read = BitmapData_getPixel32(letter, 1, 0), readClear = BitmapData_getPixel32(letter, 0, 0);
+	printf("drawn %08x %08x %08x; read back %08x %08x; the letter has pixels %d, drawn from itself %d, one source %d\n",
+		(unsigned)a, (unsigned)clear, (unsigned)b, (unsigned)read, (unsigned)readClear, (int)pixels,
+		(int)(src[0] == letter || src[1] == letter), (int)(src[0] == src[1]));
+	if (a != 0xFFFF0000u || (clear >> 16) > 0xFF01u || b != 0xFF008000u) { return 1; }
+	if (read != 0xFF008000u || (readClear >> 24) > 1) { return 1; }
+	if (pixels || src[0] == letter || src[1] == letter) { return 1; }
+
+	/* the way the game does it: the letter (2x2) is smaller than the bitmap it is stamped into (4x4), and only
+	   its own rectangle is painted and copied on. The same letter again, another colour: the same source */
+	BitmapData *wide = BitmapData_new(4, 4, true, 0), *out = BitmapData_new(16, 4, false, 0x000000);
+	BitmapData_pixelsNow(out);
+	BitmapData_pixelsNow(wide); /* the game's has been drawn into before: it has pixels of its own */
+	BitmapData_setPixel32(wide, 3, 3, 0xFFFFFFFFu);
+	Rectangle small = Rectangle_new(0, 0, 2, 2);
+	Gpu_beginFrame(out);
+	Gpu_recording = true;
+	const BitmapData *from[3];
+	for (int k = 0; k < 3; k++) {
+		BitmapData_fillRect(wide, all, 0);
+		BitmapData_copyPixels(wide, font, Rectangle_new(0, 0, 2, 2), Point_new(0, 0), false);
+		BitmapData_colorTransform(wide, small, k == 1 ? &green : &red);
+		BitmapData_copyPixels(out, wide, small, Point_new(4 * k, 0), false);
+		from[k] = Gpu_list.count > 0 ? Gpu_list.cmds[Gpu_list.count - 1].src : NULL;
+	}
+	pixels = wide->pixels != NULL;
+	Gpu_recording = false;
+	Gpu_playSoftware(&Gpu_list, out, false);
+	uint32_t p0 = BitmapData_getPixel32(out, 0, 0), p1 = BitmapData_getPixel32(out, 4, 0), p2 = BitmapData_getPixel32(out, 8, 0);
+	uint32_t in = BitmapData_getPixel32(wide, 0, 0), outside = BitmapData_getPixel32(wide, 3, 3);
+	printf("small letter: drawn %08x %08x %08x; read back %08x %08x; pixels %d, same source %d\n", (unsigned)p0, (unsigned)p1,
+		(unsigned)p2, (unsigned)in, (unsigned)outside, (int)pixels, (int)(from[0] == from[1] && from[1] == from[2]));
+	if (p0 != 0xFFFF0000u || p1 != 0xFF008000u || p2 != 0xFFFF0000u) { return 1; }
+	if (in != 0xFFFF0000u || (outside >> 24) > 1) { return 1; }
+	if (pixels || from[0] == wide || from[0] != from[1] || from[1] != from[2]) { return 1; }
+
+	/* a big font: its white copy is large enough to be packed away while it is not written (BitmapData_packIdle).
+	   Painted again after that, the letter was drawn from a bitmap without pixels: nothing (the title's
+	   apostrophe vanished) */
+	BitmapData_packing = true;
+	BitmapData *big = BitmapData_new(96, 96, true, 0), *glyph = BitmapData_new(8, 8, true, 0);
+	BitmapData_setPixel32(big, 0, 0, 0xFFFFFFFFu);
+	BitmapData *shown = BitmapData_new(8, 8, false, 0x000000);
+	BitmapData_pixelsNow(shown);
+	Rectangle eight = Rectangle_new(0, 0, 8, 8);
+	bool packed = false;
+	uint32_t got[2];
+	for (int k = 0; k < 2; k++) {
+		Gpu_beginFrame(shown);
+		Gpu_recording = true;
+		BitmapData_fillRect(glyph, eight, 0);
+		BitmapData_copyPixels(glyph, big, eight, Point_new(0, 0), false);
+		BitmapData_colorTransform(glyph, eight, &red);
+		BitmapData_copyPixels(shown, glyph, eight, Point_new(0, 0), false);
+		Gpu_recording = false;
+		Gpu_playSoftware(&Gpu_list, shown, false);
+		got[k] = BitmapData_getPixel32(shown, 0, 0);
+		BitmapData_fillRect(shown, eight, 0xFF000000u);
+		BitmapData_fillRect(glyph, eight, 0); /* the letter lets go of the white copy */
+		for (int i = 0; k == 0 && i < 5000 && (big->whiteMask == NULL || big->whiteMask->packed == NULL); i++) {
+			BitmapData_packIdle();
+		}
+		packed = packed || (big->whiteMask != NULL && big->whiteMask->packed != NULL);
+	}
+	printf("big font: drawn %08x, then %08x with its white copy packed %d\n", (unsigned)got[0], (unsigned)got[1], (int)packed);
+	if (got[0] != 0xFFFF0000u || got[1] != 0xFFFF0000u) { return 1; }
+	if (!packed) { printf("nothing was packed: the test proves nothing\n"); return 1; }
+
+	/* draw() with ct.color and a turned matrix (the game's key hint): the white copy with the colour as the
+	   command's tint. The colour offsets sent the picture through a layer made on the CPU each frame */
+	BitmapData *hint = BitmapData_new(2, 2, true, 0xFFFFFFFFu);
+	BitmapData_pixelsNow(hint);
+	Matrix quarter = Matrix_new();
+	quarter.a = 0, quarter.b = 1, quarter.c = -1, quarter.d = 0, quarter.tx = 2;
+	Gpu_beginFrame(shown);
+	Gpu_recording = true;
+	const BitmapData *drawn[2];
+	for (int k = 0; k < 2; k++) {
+		Matrix at = quarter;
+		at.tx += 4 * k;
+		BitmapData_draw(shown, hint, &at, k == 1 ? &green : &red, NULL, NULL, false);
+		drawn[k] = Gpu_list.count > 0 ? Gpu_list.cmds[Gpu_list.count - 1].src : NULL;
+	}
+	Gpu_recording = false;
+	Gpu_playSoftware(&Gpu_list, shown, false);
+	uint32_t d0 = BitmapData_getPixel32(shown, 0, 0), d1 = BitmapData_getPixel32(shown, 4, 0);
+	bool white = hint->whiteMask != NULL && drawn[0] == hint->whiteMask && drawn[1] == hint->whiteMask;
+	printf("turned hint: drawn %08x %08x, from the white copy %d\n", (unsigned)d0, (unsigned)d1, (int)white);
+	if (d0 != 0xFFFF0000u || d1 != 0xFF008000u || !white) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @gfx_stroke_tiles: flash/raster.c GraphicsRaster_strokeLine, an opaque 1 px diagonal line in a recorded
+   frame: one white copy of its repeating piece, drawn in the line's colour. As fillRects a slanted line was a
+   command every 2 px: Naya's Quest's background grid was 1632 of them a frame */
+static void stroke_reference(BitmapData *to, int x0, int y0, int x1, int y1, uint32_t c)
+{
+	int dx = abs(x1 - x0), dy = -abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy;
+	while (1) {
+		BitmapData_fillRect(to, Rectangle_new(x0, y0, 1, 1), c);
+		if (x0 == x1 && y0 == y1) {
+			break;
+		}
+		int e2 = 2 * err;
+		if (e2 >= dy) {
+			err += dy;
+			x0 += sx;
+		}
+		if (e2 <= dx) {
+			err += dx;
+			y0 += sy;
+		}
+	}
+}
+
+static int check_gfx_stroke_tiles(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	/* long ones (several pieces and a rest), every direction, steep and flat, partly outside */
+	static const int lines[][4] = {{0, 100, 300, 0}, {319, 100, 19, 0}, {10, 0, 49, 117}, {300, 110, 100, 10},
+		{5, 5, 125, 65}, {-40, 90, 160, -10}, {0, 118, 319, 11}, {200, 0, 200, 119}};
+	BitmapData *drawn = BitmapData_new(320, 120, false, 0x000000), *expected = BitmapData_new(320, 120, false, 0x000000);
+	BitmapData_pixelsNow(drawn);
+	BitmapData_pixelsNow(expected);
+	int worst = 0, wrong = 0;
+	for (int i = 0; i < 8; i++) {
+		const int *p = lines[i];
+		uint32_t c = 0xFF000000u | (uint32_t)(40 + 25 * i) << 16 | (uint32_t)(255 - 30 * i) << 8 | (uint32_t)(i * 33);
+		stroke_reference(expected, p[0], p[1], p[2], p[3], c);
+		Gpu_beginFrame(drawn);
+		Gpu_recording = true;
+		bool taken = GraphicsRaster_strokeLine(drawn, p[0], p[1], p[2], p[3], c);
+		int commands = Gpu_list.count;
+		Gpu_recording = false;
+		bool straight = p[0] == p[2] || p[1] == p[3];
+		if (taken) {
+			Gpu_playSoftware(&Gpu_list, drawn, false);
+			worst = commands > worst ? commands : worst;
+		} else {
+			if (!straight && i != 6) {
+				printf("line %d was not taken\n", i);
+				return 1;
+			}
+			stroke_reference(drawn, p[0], p[1], p[2], p[3], c); /* as the library: its fillRects */
+		}
+		for (int y = 0; y < 120; y++) {
+			for (int x = 0; x < 320; x++) {
+				wrong += BitmapData_getPixel32(drawn, x, y) != BitmapData_getPixel32(expected, x, y);
+			}
+		}
+	}
+	/* every channel value comes out exact through the tint */
+	int offColour = 0;
+	for (int v = 0; v < 256; v++) {
+		uint32_t c = 0xFF000000u | (uint32_t)v << 16 | (uint32_t)(255 - v) << 8 | (uint32_t)(v ^ 0x55);
+		Gpu_beginFrame(drawn);
+		Gpu_recording = true;
+		bool taken = GraphicsRaster_strokeLine(drawn, 0, 0, 40, 20, c);
+		Gpu_recording = false;
+		if (!taken) {
+			printf("a colour line was not taken\n");
+			return 1;
+		}
+		Gpu_playSoftware(&Gpu_list, drawn, false);
+		offColour += BitmapData_getPixel32(drawn, 20, 10) != c;
+	}
+	printf("wrong pixels %d, most commands for a line %d, colours off %d\n", wrong, worst, offColour);
+	if (wrong != 0 || worst > 6 || offColour != 0) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @gfx_surface_alias: flash.c a whole copy of a GPU surface */
 static int check_gfx_surface_alias(int argc, char **argv)
 {

@@ -115,6 +115,8 @@ def _collect(m, tags, place, depth):
     symbols) are collected into m as they are met, sprites recursively."""
     frames = [[]]
     for t in tags:
+        if t.code == 0:  # End: no part of a frame (it made one more frame after the last ShowFrame)
+            break
         if t.code == 1:  # ShowFrame
             frames.append([])
             continue

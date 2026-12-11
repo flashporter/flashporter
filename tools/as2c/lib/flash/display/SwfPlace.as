@@ -1,0 +1,21 @@
+// One placement on a frame of a SWF's timeline (SwfCharacter.frames).
+package flash.display
+{
+	public class SwfPlace
+	{
+		public var depth:int;
+		public var id:int;
+		public var key:int; // the frame that placed the instance: another key at the same depth is another object
+		public var a:Number;
+		public var b:Number;
+		public var c:Number;
+		public var d:Number;
+		public var tx:Number;
+		public var ty:Number;
+		public var color:Array; // [redMul, greenMul, blueMul, alphaMul, redOff, greenOff, blueOff, alphaOff] or null
+		public var name:String; // the instance name, or null
+		public var field:String; // the property it is bound to
+		public var clipDepth:int; // > 0: it masks the placements above it up to this depth
+		public var blend:int; // PlaceObject3's blend mode, 0: normal
+	}
+}

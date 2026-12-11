@@ -947,7 +947,14 @@ class Parser:
                 while not self.at("}"):
                     kt = self.tok
                     self.p += 1
-                    key = self.string_value(kt.v) if kt.t == "str" else kt.v
+                    if kt.t != "str" and kt.v == "(":
+                        # a key made at run time, as FFDec writes the bytecode's newobject (T_ComputedKey)
+                        saved, self.no_in = self.no_in, False
+                        key = self.expression()
+                        self.no_in = saved
+                        self.expect(")")
+                    else:
+                        key = self.string_value(kt.v) if kt.t == "str" else kt.v
                     self.expect(":")
                     items.append((key, self.assign()))
                     if not self.accept(","):

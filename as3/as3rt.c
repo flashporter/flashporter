@@ -3583,9 +3583,38 @@ void NativeText_useLanguage(const char *code)
 	snprintf(NativeText_language, sizeof NativeText_language, "%s", code != NULL ? code : "");
 }
 
+#ifdef _WIN32
+/* declared here: <windows.h> has a Rectangle and a Point of its own */
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int codePage, unsigned long flags, const char *text,
+	int length, wchar_t *out, int room);
+__declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned int codePage, unsigned long flags,
+	const wchar_t *text, int length, char *out, int room, const char *missing, int *usedMissing);
+
+/* the PC program's fopen reads a path in the ANSI code page, an embedded file's name is UTF-8 (FFDec's
+   `§1_png§.png`, T_EmbedName): the name in that code page; unchanged when it is ASCII or does not fit it.
+   The 3DS and Linux take UTF-8 as it is. */
+static const char *ansi_name(const char *name, char *out, int room)
+{
+	const char *p = name;
+	while (*p != '\0' && (unsigned char)*p < 128) {
+		p++;
+	}
+	wchar_t wide[512];
+	if (*p != '\0' && MultiByteToWideChar(65001, 0, name, -1, wide, 512) > 0 &&
+		WideCharToMultiByte(0, 0, wide, -1, out, room, NULL, NULL) > 0) {
+		return out;
+	}
+	return name;
+}
+#endif
+
 void as3_embed_path(char *out, size_t room, const char *name, const char *suffix)
 {
 	const char *rel = name[0] == '/' ? name + 1 : name;
+#ifdef _WIN32
+	char ansi[512];
+	rel = ansi_name(rel, ansi, sizeof ansi);
+#endif
 	if (NativeText_language[0] != 0) {
 		snprintf(out, room, "%s/lang/%s/%s%s", Embed_root, NativeText_language, rel, suffix);
 		FILE *f = fopen(out, "rb");

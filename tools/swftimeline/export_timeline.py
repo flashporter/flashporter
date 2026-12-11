@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""The timeline of a SWF for the game's own program: what its sprites, buttons and text fields are made of.
+
+    python tools/swftimeline/export_timeline.py INPUT.swf OUTDIR
+
+OUTDIR/timeline.bin holds every character the root timeline or a SymbolClass sprite reaches; OUTDIR/<id>.argb is
+the picture of a shape, a placed bitmap or a static text. tools/port.py assets runs it for port.json "timeline";
+the program reads it with flash.display.SwfTimeline (tools/as2c/lib). The format is in README.md here.
+
+Stdlib only; the SWF is read with tools/swfdraw and tools/swffont.
+"""
+import math
+import re
+import struct
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+for folder in ("swfdraw", "swffont", "avm1", "as2c"):
+    sys.path.insert(0, str(HERE.parent / folder))
+
+import display  # noqa: E402
+import draw  # noqa: E402
+import movie  # noqa: E402
+import output  # noqa: E402
+import raster  # noqa: E402
+from export_fonts import parse_font_tag  # noqa: E402
+from parse import section_name  # noqa: E402
+from swf import tag_stream  # noqa: E402
+from swfread import Cursor, apply, read_matrix, read_rect  # noqa: E402
+
+MAGIC = b"SWTL"
+VERSION = 1
+NOTHING, PICTURE, SPRITE, BUTTON, EDITTEXT = range(5)
+FONT_TAGS = (10, 48, 75)
+MAX_SCALE = 3.0  # a picture is drawn at the largest scale it is placed with, at least 1, at most this
+
+
+class TimelineError(ValueError):
+    pass
+
+
+def field_name(name):
+    """the property an instance name is bound to: as the translator names it (parse.py section_name)"""
+    return name if re.fullmatch(r"[A-Za-z_$][\w$]*", name) else section_name(name)
+
+
+def utf(text):
+    """as ByteArray.readUTF takes it"""
+    data = text.encode("utf-8")[:0xFFFF]
+    return struct.pack(">H", len(data)) + data
+
+
+class Swf:
+    def __init__(self, path):
+        self.m = movie.read_movie(path)
+        self.fonts = {}   # id -> export_fonts.Font
+        self.texts = {}   # id -> (code, body) of DefineText / DefineText2
+        self.edits = {}   # id -> body of DefineEditText
+        self.classes = {}  # id -> SymbolClass name
+        data = Path(path).read_bytes()
+        body = movie.decompress(data)
+        c = Cursor(body)
+        read_rect(c)
+        c.u16()
+        c.u16()
+        for t in tag_stream(body[c.pos >> 3:]):
+            if t.code in FONT_TAGS:
+                font = parse_font_tag(t.code, t.body)
+                self.fonts[font.id] = font
+            elif t.code in (11, 33):
+                self.texts[struct.unpack_from("<H", t.body, 0)[0]] = (t.code, t.body)
+            elif t.code == 37:
+                self.edits[struct.unpack_from("<H", t.body, 0)[0]] = t.body
+            elif t.code == 76:
+                cur = Cursor(t.body)
+                for _ in range(cur.u16()):
+                    cid = cur.u16()
+                    self.classes[cid] = cur.cstr()
+
+    # ---- timelines
+
+    def frames_of(self, char):
+        return self.m.root if char == 0 else self.m.sprites[char]
+
+    def states(self, char):
+        """[[display.Placed]]: the display list of each frame of a sprite (0: the root)"""
+        frames = self.frames_of(char)
+        return [display.play(frames, n) for n in range(1, len(frames) + 1)]
+
+    def labels(self, char):
+        out = []
+        for n, tags in enumerate(self.frames_of(char), 1):
+            for t in tags:
+                if t.code == 43:
+                    out.append((n, t.body.split(b"\0")[0].decode("utf-8", "replace")))
+        return out
+
+    def button_states(self, char):
+        """[up, over, down, hit]: each the [display.Placed] of that state"""
+        out = []
+        for bit in (1, 2, 4, 8):
+            recs = sorted((r for r in self.m.buttons[char] if r[0] & bit), key=lambda r: r[2])
+            out.append([display.Placed(ch, depth, matrix, cx, placed_frame=1) for _s, ch, depth, matrix, cx in recs])
+        return out
+
+    # ---- what is reached, and how large
+
+    def reach(self):
+        """{character id: the largest scale it is placed with} from the root and every sprite with a class"""
+        best = {}
+        todo = [(0, 1.0)] + [(cid, 1.0) for cid in self.classes if cid in self.m.sprites]
+        while todo:
+            char, scale = todo.pop()
+            if char in best and scale <= best[char] * 1.01:
+                continue
+            best[char] = max(scale, best.get(char, 0.0))
+            if char == 0 or char in self.m.sprites:
+                lists = self.states(char)
+            elif char in self.m.buttons:
+                lists = self.button_states(char)
+            else:
+                continue
+            for items in lists:
+                for it in items:
+                    a, b, c, d = it.matrix[:4]
+                    todo.append((it.char, min(64.0, scale * max(math.hypot(a, b), math.hypot(c, d)))))
+        return best
+
+
+# ---- pictures
+
+def shape_picture(swf, char, scale):
+    """-> (x, y, width, height, RGBA) of a shape or bitmap: x, y its top left corner in the character's space"""
+    m = swf.m
+    if char in m.shapes:
+        x0, _x1, y0, _y1 = m.shapes[char].bounds
+        x, y = x0 / 20.0, y0 / 20.0
+    else:
+        x = y = 0.0
+    w, h, rgba = draw.render(m, char, 0, scale)
+    return x, y, w, h, rgba
+
+
+def flatten(commands, matrix, factor, origin):
+    """a glyph's path commands -> closed polygons in twips, placed: point * factor + origin, then the text matrix"""
+    ox, oy = origin
+
+    def at(x, y):
+        return apply(matrix, ox + x * factor, oy + y * factor)
+
+    polys, cur, last = [], [], (0, 0)
+    for c in commands:
+        if c[0] == "M":
+            if len(cur) > 2:
+                polys.append(cur)
+            cur = [at(c[1], c[2])]
+            last = (c[1], c[2])
+        elif c[0] == "L":
+            cur.append(at(c[1], c[2]))
+            last = (c[1], c[2])
+        elif c[0] == "Q":
+            for i in range(1, 7):
+                t = i / 6.0
+                u = 1 - t
+                cur.append(at(u * u * last[0] + 2 * u * t * c[1] + t * t * c[3],
+                              u * u * last[1] + 2 * u * t * c[2] + t * t * c[4]))
+            last = (c[3], c[4])
+    if len(cur) > 2:
+        polys.append(cur)
+    return polys
+
+
+def read_text(swf, char):
+    """DefineText(2) -> (bounds in twips (xmin, xmax, ymin, ymax), [(polygons in twips, RGBA)])"""
+    code, body = swf.texts[char]
+    c = Cursor(body)
+    c.u16()
+    bounds = read_rect(c)
+    c.align()
+    matrix = read_matrix(c)
+    c.align()
+    glyph_bits, advance_bits = c.u8(), c.u8()
+    font, colour, x, y, height = None, (0, 0, 0, 255), 0.0, 0.0, 0.0
+    out = []
+    while True:
+        flags = c.u8()
+        if flags == 0:
+            break
+        font_id = c.u16() if flags & 0x08 else None
+        if flags & 0x04:
+            rgb = tuple(c.take(4 if code == 33 else 3))
+            colour = rgb if code == 33 else rgb + (255,)
+        if flags & 0x01:
+            x = float(signed16(c.u16()))
+        if flags & 0x02:
+            y = float(signed16(c.u16()))
+        if flags & 0x08:
+            height = float(c.u16())
+            font = swf.fonts.get(font_id)
+        polys = []
+        for _ in range(c.u8()):
+            index = c.bits(glyph_bits)
+            advance = c.signed(advance_bits)
+            if font is not None and font.em and index < len(font.glyphs):
+                polys += flatten(font.glyphs[index].commands, matrix, height / font.em, (x, y))
+            x += advance
+        c.align()
+        if polys:
+            out.append((polys, colour))
+    return bounds, out
+
+
+def signed16(v):
+    return v - 0x10000 if v & 0x8000 else v
+
+
+def text_picture(swf, char, scale):
+    """-> (x, y, width, height, RGBA) of a static text, or None when it has nothing to draw"""
+    (xmin, xmax, ymin, ymax), runs = read_text(swf, char)
+    s = scale / 20.0
+    w, h = int(math.ceil((xmax - xmin) * s - 1e-9)), int(math.ceil((ymax - ymin) * s - 1e-9))
+    if not runs or w < 1 or h < 1:
+        return None
+    layers = [raster.Layer([[((px - xmin) * s, (py - ymin) * s) for px, py in poly] for poly in polys],
+                           raster.Solid(colour), nonzero=False)
+              for polys, colour in runs]
+    return xmin / 20.0, ymin / 20.0, w, h, raster.render(w, h, layers, ss=4)
+
+
+# ---- records
+
+def edit_record(swf, char):
+    """DefineEditText as the program takes it (README.md type 4)"""
+    c = Cursor(swf.edits[char])
+    c.u16()
+    xmin, xmax, ymin, ymax = read_rect(c)
+    c.align()
+    flags, more = c.u8(), c.u8()
+    font_id = c.u16() if flags & 0x01 else None
+    if more & 0x80:
+        c.cstr()  # a font class
+    height = c.u16() if flags & 0x01 else 240
+    colour = (0, 0, 0, 255)
+    if flags & 0x04:
+        colour = tuple(c.take(4))
+    if flags & 0x02:
+        c.u16()  # max length
+    align, leading = 0, 0
+    if more & 0x20:
+        align = c.u8()
+        c.u16()
+        c.u16()
+        c.u16()
+        leading = signed16(c.u16())
+    c.cstr()  # the variable name
+    text = c.cstr() if flags & 0x80 else ""
+    font = swf.fonts.get(font_id)
+    bits = 0
+    for bit, on in ((1, flags & 0x20), (2, flags & 0x40), (4, flags & 0x10), (8, not more & 0x10), (16, more & 0x02),
+                    (32, more & 0x01), (64, more & 0x08), (128, font is not None and font.flags.get("bold")),
+                    (256, font is not None and font.flags.get("italic")), (512, flags & 0x08)):
+        if on:
+            bits |= bit
+    r, g, b, a = colour
+    return (struct.pack(">4f", xmin / 20.0, ymin / 20.0, (xmax - xmin) / 20.0, (ymax - ymin) / 20.0)
+            + utf(font.name.rstrip("\0") if font is not None else "")
+            + struct.pack(">fIBHf", height / 20.0, (a << 24) | (r << 16) | (g << 8) | b, align, bits, leading / 20.0)
+            + utf(text))
+
+
+def entries(items):
+    """[display.Placed] -> the records of one frame or button state"""
+    out = struct.pack(">H", len(items))
+    for it in items:
+        a, b, c, d, tx, ty = it.matrix
+        rm, gm, bm, am, ra, ga, ba, aa = it.cxform
+        plain = (rm, gm, bm, am) == (1, 1, 1, 1) and (ra, ga, ba, aa) == (0, 0, 0, 0)
+        flags = (0 if plain else 1) | (2 if it.name else 0) | (4 if it.clip_depth else 0) | (8 if it.blend > 1 else 0)
+        out += struct.pack(">3H6fB", it.depth, it.char, it.placed_frame, a, b, c, d, tx / 20.0, ty / 20.0, flags)
+        if flags & 1:
+            out += struct.pack(">8f", rm, gm, bm, am, ra, ga, ba, aa)
+        if flags & 2:
+            out += utf(it.name) + utf(field_name(it.name))
+        if flags & 4:
+            out += struct.pack(">H", it.clip_depth)
+        if flags & 8:
+            out += struct.pack(">B", it.blend)
+    return out
+
+
+def export(swf_path, out_dir, warn=print):
+    """writes out_dir/timeline.bin and its pictures; -> {"sprites": n, "pictures": n, ...}"""
+    swf = Swf(swf_path)
+    m = swf.m
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    reached = swf.reach()
+    records, count = [], {"sprites": 0, "buttons": 0, "texts": 0, "pictures": 0, "skipped": 0}
+    for char in sorted(reached):
+        kind, data = NOTHING, b""
+        scale = min(MAX_SCALE, max(1.0, reached[char]))
+        try:
+            if char == 0 or char in m.sprites:
+                labels = swf.labels(char)
+                states = swf.states(char) or [[]]
+                data = struct.pack(">HH", len(states), len(labels))
+                data += b"".join(struct.pack(">H", n) + utf(name) for n, name in labels)
+                data += b"".join(entries(items) for items in states)
+                kind = SPRITE
+                count["sprites"] += 1
+            elif char in m.buttons:
+                data = b"".join(entries(items) for items in swf.button_states(char))
+                kind = BUTTON
+                count["buttons"] += 1
+            elif char in swf.edits:
+                data = edit_record(swf, char)
+                kind = EDITTEXT
+                count["texts"] += 1
+            else:
+                picture = None
+                if char in swf.texts:
+                    picture = text_picture(swf, char, scale)
+                elif char in m.shapes or char in m.bitmaps:
+                    picture = shape_picture(swf, char, scale)
+                else:
+                    raise TimelineError(m.unsupported.get(char, "not in the SWF"))
+                if picture is not None:
+                    x, y, w, h, rgba = picture
+                    (out_dir / ("%d.argb" % char)).write_bytes(output.argb_bytes(w, h, rgba))
+                    data = struct.pack(">3f", x, y, scale)
+                    kind = PICTURE
+                    count["pictures"] += 1
+        except Exception as e:  # one character that cannot be read does not stop the rest
+            warn("  [warn] timeline: character %d is left out: %s" % (char, e))
+            count["skipped"] += 1
+            kind, data = NOTHING, b""
+        records.append(struct.pack(">HBI", char, kind, len(data)) + data)
+    head = MAGIC + struct.pack(">BHHH", VERSION, m.width, m.height, len(records))
+    (out_dir / "timeline.bin").write_bytes(head + b"".join(records))
+    return count
+
+
+def main(argv):
+    if len(argv) != 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    count = export(argv[0], argv[1])
+    print("timeline: %(sprites)d sprites, %(buttons)d buttons, %(texts)d text fields, %(pictures)d pictures, "
+          "%(skipped)d left out" % count)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

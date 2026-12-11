@@ -136,7 +136,9 @@ def computed_class_lookups(files):
 def error_stem(e):
     """a file's stem from a World error ("path: message"): a Windows drive letter is not a separator"""
     p = e.split(":")[0] if not re.match(r"^[A-Za-z]:", e) else e[:2] + e[2:].split(":")[0]
-    return pathlib.Path(p).stem
+    stem = pathlib.Path(p).stem
+    # §name§.as: the class is linked under the name the translator keeps (parse.py section_name)
+    return section_name(stem[1:-1]) if len(stem) > 2 and stem[0] == stem[-1] == "\u00a7" else stem
 
 
 def package_base(folder):
@@ -186,6 +188,9 @@ def main():
                          "output then and the last good translation stays")
     ap.add_argument("--allow-todo", action="store_true",
                     help="with --strict: untranslated places are reported but do not fail (a partial port)")
+    ap.add_argument("--allow-undefined", nargs="+", default=[], metavar="NAME",
+                    help="with --strict: calls of these names, which no source defines, do not fail: the game's code reaches "
+                         "them only where Flash Player throws ReferenceError too (port.json translated.allow_undefined)")
     a = ap.parse_args()
 
     engine = pathlib.Path(a.engine)
@@ -327,6 +332,7 @@ def main():
 
     em = Emitter(w, src)
     em.undefined = []
+    em.undefined_calls = []
     em.unparsed = {error_stem(e) for e in w.errors}
     em.trace = set(a.trace)
     out = pathlib.Path(a.out)
@@ -397,11 +403,13 @@ def main():
     print("crashed: %d, todo: %d, missing engine functions: %d, dynamic names: %d" % (len(failed), len(em.todos), len(em.missing_c), len(em.dyn_names)))
     for e in w.source_errors:
         print("as2c: " + e, file=sys.stderr)
-    if a.strict and (w.errors or w.source_errors or failed or (not a.allow_todo and (em.todos or em.missing_c))):
+    undefined_calls = [n for n in em.undefined_calls if n not in a.allow_undefined]
+    if a.strict and (w.errors or w.source_errors or failed or (not a.allow_todo and (em.todos or em.missing_c or undefined_calls))):
         # a source that did not parse is a class the C does not have: the rest still compiles and the
         # game fails later where it reaches that class (audit F3DS-03, 2026-11-25)
-        print("as2c: %d parse errors, %d classes crashed the tool, %d untranslated places, %d engine functions not declared (see %s)"
-              % (len(w.errors), len(failed), len(em.todos), len(em.missing_c), out / "gen_report.txt"),
+        print("as2c: %d parse errors, %d classes crashed the tool, %d untranslated places, %d engine functions not declared, "
+              "%d calls of a function no source defines (see %s)"
+              % (len(w.errors), len(failed), len(em.todos), len(em.missing_c), len(undefined_calls), out / "gen_report.txt"),
               file=sys.stderr)
         sys.exit(1)
 

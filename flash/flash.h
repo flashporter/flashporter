@@ -211,7 +211,13 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	uint32_t aliasEpoch; /* ... Gpu_epoch then */ \
 	uint8_t cpuState; /* a GPU surface's CPU pixels (flash/gpu.c canvas_now): 0 old, 1 the surface's picture, 2 newer */ \
 	uint32_t cpuEpoch; /* ... Gpu_epoch when the command that puts them back was recorded, 0 none */ \
-	struct BitmapData *cpuPatch; /* ... the bitmap that command draws: it has the same pixels */
+	struct BitmapData *cpuPatch; /* ... the bitmap that command draws: it has the same pixels */ \
+	struct BitmapData *whiteMask; /* this bitmap's alpha with white colours, for views painted one colour (flash.c) */ \
+	uint32_t whiteGen;   /* ... this bitmap's gen when it was made */ \
+	struct BitmapData *stamped; /* a part of this bitmap in a clear one of another size (flash.c copy_as_stamp) */ \
+	int32_t stampAt[6];  /* ... the part (x, y, width, height) and that size */ \
+	uint32_t stampGen;   /* ... this bitmap's gen when it was made */ \
+	int32_t inkW, inkH;  /* a stamped one: everything not clear is inside this size at its corner, 0 = unknown */
 typedef struct BitmapData {
 	BITMAPDATA_FIELDS
 } BitmapData;
@@ -386,6 +392,11 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 	Point destPoint, bool mergeAlpha);
 void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
 	const BitmapData *alphaBitmap, Point alphaPoint, bool mergeAlpha);
+
+/* merge(source, sourceRect, destPoint, red, green, blue, alpha): per channel
+   (source * multiplier + target * (256 - multiplier)) / 256 */
+void BitmapData_merge(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	uint32_t redMultiplier, uint32_t greenMultiplier, uint32_t blueMultiplier, uint32_t alphaMultiplier);
 
 /* applyFilter(source, sourceRect, destPoint, filter): the filter applied to source's part, written
    into self at destPoint. The filter does the work itself (its applyTo, tools/as2c/lib/flash/filters:

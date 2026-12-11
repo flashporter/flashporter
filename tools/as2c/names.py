@@ -24,7 +24,16 @@ from parse import Node
 C_RESERVED_CLASS_NAMES = {"main", "exit", "abort", "free", "malloc", "calloc", "realloc", "printf", "time", "clock",
                           "floor", "ceil", "round", "sqrt", "pow", "abs", "rand", "remove", "rename", "signal", "stdin",
                           "stdout", "stderr", "errno", "assert", "index", "select", "random", "sin", "cos", "tan", "log",
-                          "exp", "atan2", "min", "max"}
+                          "exp", "atan2", "min", "max",
+                          # POSIX functions the 3DS headers declare (<unistd.h>): Microputt's class `link`
+                          "access", "alarm", "chdir", "close", "dup", "execl", "execv", "fork", "link", "lseek",
+                          "nice", "open", "pause", "pipe", "read", "rmdir", "sleep", "stat", "sync", "truncate",
+                          "unlink", "usleep", "write",
+                          # C's own words: an obfuscated SWF names its classes `if` and `for` (T_KeywordClass)
+                          "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum",
+                          "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return",
+                          "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void",
+                          "volatile", "while", "bool"}
 
 
 def _key(qualified):

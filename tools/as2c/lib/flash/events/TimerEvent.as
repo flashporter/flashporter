@@ -10,6 +10,11 @@ package flash.events
 			super(type, bubbles, cancelable);
 		}
 
+		// ADAPTATION: Flash redraws the screen now; the port draws every frame anyway
+		public function updateAfterEvent():void
+		{
+		}
+
 		override public function clone():Event
 		{
 			return new TimerEvent(type, bubbles, cancelable);

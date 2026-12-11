@@ -2196,6 +2196,26 @@ void BitmapData_fillRect(BitmapData *self, Rectangle rect, uint32_t color)
 		lazy_recolour(self, self->transparent ? color : (color | 0xFF000000u));
 		return;
 	}
+	/* a view (flash.h) filled all over: its pixels were never made and are not needed now. Made for the fill, the
+	   bitmap could not be a view again: a letter cleared and stamped anew was copied pixel by pixel every time.
+	   The same for a small bitmap with pixels cleared to nothing while a frame is recorded (the next stamp makes
+	   it a view again) */
+	if (self != NULL && self->packed == NULL && covers(self, rect) &&
+		((self->viewPixels != NULL && self->pixels == NULL) ||
+			(self->pixels != NULL && Gpu_recording && BitmapData_lazyPixels && as3_gc_enabled && self->transparent &&
+				(color >> 24) == 0 && self->width * self->height <= 4096)) &&
+		!self->gpuSurface && !self->gpuView && !self->gpuAuto && !self->disposed && self != Gpu_screen &&
+		!(Stereo_twins && self->stereoTwin != NULL) && self != Stereo_left && self != Stereo_right) {
+		settle_drop(self);
+		BITMAP_WRITTEN(self); /* a command that read the pixels keeps a copy of them */
+		self->pixels = NULL;
+		self->viewPixels = NULL;
+		self->viewOf = NULL;
+		self->viewPacked = false;
+		self->solid = false;
+		lazy_recolour(self, self->transparent ? color : (color | 0xFF000000u));
+		return;
+	}
 	/* the GPU stage picture: a recorded fill needs no CPU pixels (they were never more than the first fill:
 	   800x480, 1.5 MB on the 3DS for nothing, Snailiad 2026-11-22) */
 	if (self == Gpu_screen && self->pixels == NULL && Gpu_fillRect(self, rect, color)) {
@@ -2296,13 +2316,82 @@ static bool copy_as_view(BitmapData *self, const BitmapData *source, Rectangle r
 static const BitmapData *view_root(const BitmapData *v)
 {
 	const BitmapData *of = v->viewOf;
-	if (v->pixels != NULL || v->viewPixels == NULL || of == NULL || of->disposed || v->ctPending) {
+	if (v->pixels != NULL || v->viewPixels == NULL || of == NULL || of->disposed) {
 		return NULL;
 	}
 	if (v->viewPacked ? of->packed != v->viewPixels : of->pixels != v->viewPixels) {
 		return NULL;
 	}
 	return of;
+}
+
+/* A PICTURE STAMPED INTO THE CORNER OF A CLEAR BITMAP, while a GPU frame is recorded: a letter into the larger
+   bitmap it is painted in (Naya's Quest). Copied there pixel by pixel and uploaded at every letter, it is instead
+   a view of a bitmap of that size with the part in its corner, made once per part and kept on the source. */
+static bool copy_as_stamp(BitmapData *self, const BitmapData *source, Rectangle r, Point at, bool mergeAlpha)
+{
+#ifdef FLASH_NO_VIEWS
+	return false; /* diagnosis: build without views */
+#endif
+	if (!Gpu_recording || !BitmapData_lazyPixels || !as3_gc_enabled || mergeAlpha || source == self || !self->transparent ||
+		!source->transparent || source->disposed || self->disposed) {
+		return false;
+	}
+	/* a small clear bitmap without pixels */
+	if (!BITMAP_ONE_COLOUR(self) || (self->lazyColor >> 24) != 0 || self->ctPending || self->gpuSurface || self->gpuView ||
+		self == Gpu_screen || (Stereo_twins && self->stereoTwin != NULL) || self == Stereo_left || self == Stereo_right ||
+		self->width <= 0 || self->height <= 0 || self->width * self->height > 4096) {
+		return false;
+	}
+	if (source->gpuSurface || source->gpuView || source->gpuAuto || source == Gpu_screen || source->ctPending ||
+		(Stereo_twins && source->stereoTwin != NULL) || source == Stereo_left || source == Stereo_right) {
+		return false;
+	}
+	if (at.x != 0 || at.y != 0 || r.x != as3_floor(r.x) || r.y != as3_floor(r.y) || r.width != as3_floor(r.width) ||
+		r.height != as3_floor(r.height) || r.x < 0 || r.y < 0 || r.width <= 0 || r.height <= 0 || r.x + r.width > source->width ||
+		r.y + r.height > source->height || r.width > self->width || r.height > self->height) {
+		return false;
+	}
+	int32_t x = (int32_t)r.x, y = (int32_t)r.y, w = (int32_t)r.width, h = (int32_t)r.height;
+	const BitmapData *root = source;
+	if (source->pixels == NULL) {
+		root = view_root(source);
+		if (root == NULL || source->viewPacked) {
+			return false;
+		}
+		x += source->viewX, y += source->viewY;
+	}
+	if (root->pixels == NULL || !root->transparent || root->ctPending || root->gpuSurface || root->gpuView) {
+		return false;
+	}
+	BitmapData *of = (BitmapData *)root;
+	const int32_t key[6] = {x, y, w, h, self->width, self->height};
+	if (of->stamped == NULL || of->stampGen != of->gen || memcmp(of->stampAt, key, sizeof key) != 0) {
+		BitmapData *made = BitmapData_new(self->width, self->height, true, 0);
+		BitmapData_pixelsNow(made);
+		for (int32_t row = 0; row < h; row++) {
+			memcpy(made->pixels + (size_t)row * (size_t)made->width, root->pixels + (size_t)(y + row) * (size_t)root->width + x,
+				(size_t)w * sizeof *made->pixels);
+		}
+		made->solid = false;
+		made->inkW = w, made->inkH = h;
+		as3_store_ptr(&of->stamped, made);
+		memcpy(of->stampAt, key, sizeof key);
+		of->stampGen = of->gen;
+	}
+	BitmapData *made = of->stamped;
+	BITMAP_PIXELS(made); /* packed while idle: a view needs the pixel block */
+	BITMAP_WRITTEN(self);
+	self->recGen++;
+	self->solid = false;
+	self->copyFrom = 0;
+	as3_store_ptr(&self->viewPixels, made->pixels);
+	as3_store_ptr((void **)&self->viewOf, (void *)made);
+	self->viewStride = made->width, self->viewX = 0, self->viewY = 0;
+	self->viewPacked = false;
+	made->pixelsShared = true;
+	view_note(self);
+	return true;
 }
 
 /* A view (a sprite's frame: Flixel's calcFrame copies it from the sheet every frame) copied into a picture
@@ -2319,6 +2408,11 @@ static bool view_copy_gpu(BitmapData *self, const BitmapData *source, Rectangle 
 	if (of == NULL || of->gpuSurface || of->gpuView || of == Gpu_screen) {
 		return false;
 	}
+	/* a view with a tint (a letter painted with ct.color, below): the root is drawn and the tint goes into the
+	   command. A root of one colour would be recorded as a fill, which takes no tint */
+	if (source->ctPending && (of->solid || of->ctPending)) {
+		return false;
+	}
 	int32_t sx0 = (int32_t)as3_floor(r.x), sy0 = (int32_t)as3_floor(r.y);
 	int32_t w = (int32_t)as3_floor(r.x + r.width) - sx0, h = (int32_t)as3_floor(r.y + r.height) - sy0;
 	Number px = trunc(p.x), py = trunc(p.y);
@@ -2330,11 +2424,90 @@ static bool view_copy_gpu(BitmapData *self, const BitmapData *source, Rectangle 
 		return true; /* nothing of the view is copied */
 	}
 	BITMAP_PIXELS(self);
-	return Gpu_copyPixels(self, of, Rectangle_new(sx0 + source->viewX, sy0 + source->viewY, w, h), Point_new(px, py), mergeAlpha);
+	int first = Gpu_list.count;
+	bool done = Gpu_copyPixels(self, of, Rectangle_new(sx0 + source->viewX, sy0 + source->viewY, w, h), Point_new(px, py), mergeAlpha);
+	if (done && source->ctPending) {
+		Gpu_tintFrom(first, of, source->ctMul);
+	}
+	return done;
+}
+
+/* the alpha of `of` with white colours, made once while `of` stays as it is: what a view of it painted one
+   colour is drawn from (the colour is the tint), so it is uploaded once whatever the colour */
+static BitmapData *white_mask(BitmapData *of)
+{
+	if (of->whiteMask != NULL && of->whiteGen == of->gen) {
+		BITMAP_PIXELS(of->whiteMask); /* packed while idle: a view needs the pixel block */
+		return of->whiteMask;
+	}
+	BitmapData *mask = BitmapData_new(of->width, of->height, true, 0);
+	BitmapData_pixelsNow(mask);
+	for (int32_t i = 0; i < of->width * of->height; i++) {
+		mask->pixels[i] = (of->transparent ? of->pixels[i] & 0xFF000000u : 0xFF000000u) | 0x00FFFFFFu;
+	}
+	mask->solid = false;
+	as3_store_ptr(&of->whiteMask, mask);
+	of->whiteGen = of->gen;
+	return mask;
+}
+
+/* ct.color: every pixel gets one colour (the offsets) and keeps its alpha. An alphaOffset of up to 1 counts as
+   none (paint_view's ADAPTATION) */
+static bool one_colour_transform(const ColorTransform *ct)
+{
+	return ct->redMultiplier == 0 && ct->greenMultiplier == 0 && ct->blueMultiplier == 0 && ct->alphaMultiplier >= 0 &&
+		ct->alphaMultiplier <= 1 && ct->alphaOffset >= 0 && ct->alphaOffset <= 1 && ct->redOffset >= 0 && ct->redOffset <= 255 &&
+		ct->greenOffset >= 0 && ct->greenOffset <= 255 && ct->blueOffset >= 0 && ct->blueOffset <= 255;
+}
+
+/* ct.color on a view while a GPU frame is recorded (multipliers 0, offsets the colour): every pixel gets that
+   colour and keeps its alpha. The view then looks at the white copy of its root and the colour is its pending
+   tint: no pixels made, nothing new to upload. Naya's Quest stamped each letter into a small bitmap, painted it
+   and copied it on: ~60 letters a frame coloured on the CPU, each a texture of its own (T: @gfx_glyph_tint).
+   ADAPTATION: an alphaOffset of up to 1 (new ColorTransform(0,0,0,1,255,255,255,1)) is left out: Flash gives the
+   clear pixels around a letter an alpha of 1 in 255. */
+static bool paint_view(BitmapData *self, Rectangle rect, const ColorTransform *ct)
+{
+	if (!Gpu_recording || self == NULL || self->viewPixels == NULL || self->pixels != NULL || self->ctPending || self->disposed ||
+		self->viewPacked || stereo_target(self) != NULL) {
+		return false;
+	}
+	if (!one_colour_transform(ct)) {
+		return false;
+	}
+	const BitmapData *of = view_root(self);
+	if (of == NULL || of->pixels == NULL || of->ctPending || of->gpuSurface || of->gpuView || of->solid) {
+		return false;
+	}
+	/* the whole bitmap, or at least everything in it that is not clear (a stamped letter's own rectangle): a clear
+	   pixel stays as it is either way */
+	if (!covers(self, rect) && !(of->inkW > 0 && self->viewX == 0 && self->viewY == 0 && rect.x <= 0 && rect.y <= 0 &&
+			rect.x + rect.width >= of->inkW && rect.y + rect.height >= of->inkH)) {
+		return false;
+	}
+	BitmapData *mask = white_mask((BitmapData *)of);
+	BITMAP_WRITTEN(self);
+	self->recGen++;
+	self->copyFrom = 0;
+	as3_store_ptr(&self->viewPixels, mask->pixels);
+	as3_store_ptr((void **)&self->viewOf, (void *)mask);
+	mask->pixelsShared = true;
+	self->ctMul[0] = self->transparent ? (float)ct->alphaMultiplier : 1;
+	self->ctMul[1] = (float)(ct->redOffset / 255.0);
+	self->ctMul[2] = (float)(ct->greenOffset / 255.0);
+	self->ctMul[3] = (float)(ct->blueOffset / 255.0);
+	self->ctPending = true;
+	return true;
 }
 
 void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint, bool mergeAlpha)
 {
+	/* a transparent source on an opaque target is blended with or without mergeAlpha, as in Flash: the
+	   target has no alpha to take, so a copy turned the clear pixels around Naya's Quest's letters into
+	   their colour (white blocks; T_CopyPixelsOpaque) */
+	if (self != NULL && source != NULL && source->transparent && !self->transparent) {
+		mergeAlpha = true;
+	}
 	if (standing.on && stand_copy(self, source, sourceRect, destPoint, mergeAlpha)) {
 		return;
 	}
@@ -2375,7 +2548,8 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 			return;
 		}
 	}
-	if (copy_as_view(self, source, sourceRect, destPoint, mergeAlpha)) {
+	if (copy_as_view(self, source, sourceRect, destPoint, mergeAlpha) ||
+		copy_as_stamp(self, source, sourceRect, destPoint, mergeAlpha)) {
 		return;
 	}
 	/* a view drawn: its pixels are made (BITMAP_PIXELS below). Drawing it from the bitmap it looks at instead
@@ -2484,6 +2658,84 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
    multiplied by the alpha of the mask pixel at alphaPoint + (the pixel's place in sourceRect). Only the
    part of sourceRect that the mask covers is copied. On the CPU (no game draws with it every frame; the
    converter used to drop the mask without a word: FlxFlectrum's bars were drawn unmasked). */
+static inline uint32_t merge_channel(uint32_t src, uint32_t dst, int shift, uint32_t mult)
+{
+	return ((((src >> shift) & 255u) * mult + ((dst >> shift) & 255u) * (256u - mult)) >> 8) << shift;
+}
+
+void BitmapData_merge(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	uint32_t redMultiplier, uint32_t greenMultiplier, uint32_t blueMultiplier, uint32_t alphaMultiplier)
+{
+	if (self == NULL || source == NULL) {
+		return;
+	}
+	/* 0..256 */
+	uint32_t r = redMultiplier < 256u ? redMultiplier : 256u;
+	uint32_t g = greenMultiplier < 256u ? greenMultiplier : 256u;
+	uint32_t b = blueMultiplier < 256u ? blueMultiplier : 256u;
+	uint32_t a = alphaMultiplier < 256u ? alphaMultiplier : 256u;
+	/* An opaque picture merged into an opaque one with one multiplier for the three colours is that picture
+	   drawn over it with this alpha: the GPU does it where the target is its picture (Naya's Quest merges its
+	   fades and text boxes into the canvas it paints every frame; read back for this, the canvas went to the
+	   CPU). ADAPTATION: the GPU's rounding can differ by one in a channel. */
+	bool lerp = !self->transparent && r == g && g == b &&
+		(!source->transparent || (source->solid && (source->solidColor >> 24) == 255));
+	if (lerp && r == 0) {
+		return; /* the target's colours as they are */
+	}
+	if (lerp && source != self && Gpu_records(self)) {
+		Number sx = as3_floor(sourceRect.x), sy = as3_floor(sourceRect.y);
+		Number dx = trunc(destPoint.x), dy = trunc(destPoint.y);
+		Matrix m = {1, 0, 0, 1, dx - sx, dy - sy};
+		ColorTransform ct = {1, 1, 1, r / 256.0, 0, 0, 0, 0};
+		Rectangle to = Rectangle_new(dx, dy, as3_floor(sourceRect.x + sourceRect.width) - sx,
+			as3_floor(sourceRect.y + sourceRect.height) - sy);
+		BitmapData_draw(self, source, &m, &ct, NULL, &to, false);
+		return;
+	}
+	FLASH_PROF(FLASH_PROF_COPY, self, source);
+	BITMAP_SETTLE(source);
+	BITMAP_SETTLE(self);
+	cpu_call("merge", source, self);
+	BITMAP_WRITTEN(self);
+	if (lerp) {
+		self->recGen++; /* the GPU could have done this: it does not keep the bitmap on the CPU (gpu.c shown) */
+	}
+	self->solid = false;
+	self->copyFrom = 0;
+	int32_t sx0 = (int32_t)as3_floor(sourceRect.x), sy0 = (int32_t)as3_floor(sourceRect.y);
+	int32_t w = (int32_t)as3_floor(sourceRect.x + sourceRect.width) - sx0;
+	int32_t h = (int32_t)as3_floor(sourceRect.y + sourceRect.height) - sy0;
+	int32_t dx0 = (int32_t)trunc(destPoint.x), dy0 = (int32_t)trunc(destPoint.y);
+	/* the same cut against the source and the target */
+	if (sx0 < 0) { w += sx0; dx0 -= sx0; sx0 = 0; }
+	if (sy0 < 0) { h += sy0; dy0 -= sy0; sy0 = 0; }
+	if (dx0 < 0) { w += dx0; sx0 -= dx0; dx0 = 0; }
+	if (dy0 < 0) { h += dy0; sy0 -= dy0; dy0 = 0; }
+	if (w > source->width - sx0) { w = source->width - sx0; }
+	if (h > source->height - sy0) { h = source->height - sy0; }
+	if (w > self->width - dx0) { w = self->width - dx0; }
+	if (h > self->height - dy0) { h = self->height - dy0; }
+	if (w <= 0 || h <= 0) {
+		return;
+	}
+	/* a bitmap merged into itself: the rows from the bottom when they move down, so none is read after it is
+	   written */
+	bool up = source == self && dy0 > sy0;
+	bool left = source == self && dx0 > sx0;
+	for (int32_t row = 0; row < h; row++) {
+		int32_t y = up ? h - 1 - row : row;
+		const uint32_t *from = &source->pixels[(sy0 + y) * source->width + sx0];
+		uint32_t *to = &self->pixels[(dy0 + y) * self->width + dx0];
+		for (int32_t col = 0; col < w; col++) {
+			int32_t x = left ? w - 1 - col : col;
+			uint32_t src = from[x], dst = to[x];
+			uint32_t alpha = self->transparent ? merge_channel(src, dst, 24, a) : 0xFF000000u;
+			to[x] = alpha | merge_channel(src, dst, 16, r) | merge_channel(src, dst, 8, g) | merge_channel(src, dst, 0, b);
+		}
+	}
+}
+
 void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
 	const BitmapData *alphaBitmap, Point alphaPoint, bool mergeAlpha)
 {
@@ -2635,6 +2887,9 @@ void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTran
 	if (noDefer < 0) {
 		noDefer = getenv("FLASH_NO_CT_DEFER") != NULL;
 	}
+	if (!noDefer && paint_view(self, rect, colorTransform)) {
+		return;
+	}
 	if (!noDefer && Gpu_recording && self != NULL && (self->pixels != NULL || self->viewPixels != NULL) && !self->gpuSurface &&
 		!self->gpuView && self != Gpu_screen &&
 		!self->solid && !self->disposed && covers(self, rect) && stereo_target(self) == NULL && ct0->redOffset == 0 &&
@@ -2690,6 +2945,22 @@ void BitmapData_draw(BitmapData *self, const BitmapData *source, const Matrix *m
 		return;
 	}
 	FLASH_PROF(FLASH_PROF_DRAW, self, source);
+	/* draw() with ct.color in a recorded frame: the white copy of the source with the colour as the tint (paint_view
+	   does the same for copies). The GPU has no colour offsets, so the whole picture went through a layer made on the
+	   CPU: 4 ms a frame for one turned 60x56 key hint (Naya's Quest; T: @gfx_glyph_tint). ADAPTATION: as
+	   paint_view, an alphaOffset of up to 1 is left out */
+	ColorTransform tint;
+	if (colorTransform != NULL && colorTransform != &tint && Gpu_records(self) && one_colour_transform(colorTransform) &&
+		source != NULL && source != self && source != Gpu_screen && !source->gpuView && !source->gpuSurface && !source->gpuAuto &&
+		source->gpuAlias == NULL && !source->disposed && source->width > 0 && source->height > 0 &&
+		!(Stereo_twins && source->stereoTwin != NULL) && source != Stereo_left && source != Stereo_right) {
+		BITMAP_PIXELS(source);
+		BITMAP_SETTLE(source);
+		tint = ColorTransform_new(colorTransform->redOffset / 255.0, colorTransform->greenOffset / 255.0,
+			colorTransform->blueOffset / 255.0, source->transparent ? colorTransform->alphaMultiplier : 1, 0, 0, 0, 0);
+		source = white_mask((BitmapData *)source);
+		colorTransform = &tint;
+	}
 	/* the GPU's own pictures (the stage picture, a camera view, a GPU surface): their CPU pixels are not
 	   the picture, a recorded draw needs none (Snailiad: 800x480 and 400x240 made for nothing, 2026-11-22) */
 	if (!(self == Gpu_screen || self->gpuView || self->gpuSurface)) {
@@ -2824,8 +3095,131 @@ static const As3FieldInfo bitmapDataFields[] = {
 	{"height", 'i', 0, offsetof(BitmapData, height), NULL},
 	{"transparent", 'b', 0, offsetof(BitmapData, transparent), NULL},
 };
+
+/* BitmapData's `rect` and methods on an untyped value (`letters[i].rect`, `images[i].colorTransform(..)`: Naya's
+   Quest's bitmap fonts). Typed code calls the C functions directly; these are the same ones behind Any arguments. */
+static Any arg(int argc, const Any *argv, int i)
+{
+	return i < argc ? argv[i] : ANY_UNDEF;
+}
+
+static void *arg_object(int argc, const Any *argv, int i, const char *name)
+{
+	void *p = any_to_obj(arg(argc, argv, i));
+	if (p == NULL) {
+		as3_throw(as3_make_error("TypeError", AS3_CAT("Error #2007: Parameter ", name, " must be non-null."), 2007));
+	}
+	return p;
+}
+
+static int32_t arg_int(int argc, const Any *argv, int i)
+{
+	return AS3_INT(any_to_num(arg(argc, argv, i)));
+}
+
+static uint32_t arg_uint(int argc, const Any *argv, int i)
+{
+	return AS3_UINT(any_to_num(arg(argc, argv, i)));
+}
+
+static Any dyn_get_rect(void *self, int argc, const Any *argv)
+{
+	(void)argc, (void)argv;
+	const BitmapData *bd = self;
+	return any_rect(Rectangle_alloc(0, 0, bd->width, bd->height));
+}
+
+static Any dyn_clone(void *self, int argc, const Any *argv)
+{
+	(void)argc, (void)argv;
+	return any_obj(BitmapData_clone(self));
+}
+
+static Any dyn_dispose(void *self, int argc, const Any *argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_dispose(self);
+	return ANY_UNDEF;
+}
+
+static Any dyn_getPixel(void *self, int argc, const Any *argv)
+{
+	return any_num(BitmapData_getPixel(self, arg_int(argc, argv, 0), arg_int(argc, argv, 1)));
+}
+
+static Any dyn_getPixel32(void *self, int argc, const Any *argv)
+{
+	return any_num(BitmapData_getPixel32(self, arg_int(argc, argv, 0), arg_int(argc, argv, 1)));
+}
+
+static Any dyn_setPixel(void *self, int argc, const Any *argv)
+{
+	BitmapData_setPixel(self, arg_int(argc, argv, 0), arg_int(argc, argv, 1), arg_uint(argc, argv, 2));
+	return ANY_UNDEF;
+}
+
+static Any dyn_setPixel32(void *self, int argc, const Any *argv)
+{
+	BitmapData_setPixel32(self, arg_int(argc, argv, 0), arg_int(argc, argv, 1), arg_uint(argc, argv, 2));
+	return ANY_UNDEF;
+}
+
+static Any dyn_fillRect(void *self, int argc, const Any *argv)
+{
+	BitmapData_fillRect(self, *(Rectangle *)arg_object(argc, argv, 0, "rect"), arg_uint(argc, argv, 1));
+	return ANY_UNDEF;
+}
+
+static Any dyn_copyPixels(void *self, int argc, const Any *argv)
+{
+	const BitmapData *source = arg_object(argc, argv, 0, "sourceBitmapData");
+	const Rectangle *rect = arg_object(argc, argv, 1, "sourceRect");
+	const Point *dest = arg_object(argc, argv, 2, "destPoint");
+	const BitmapData *alphaBitmap = any_to_obj(arg(argc, argv, 3));
+	bool merge = any_to_bool(arg(argc, argv, 5));
+	if (alphaBitmap != NULL) {
+		const Point *at = any_to_obj(arg(argc, argv, 4));
+		Point origin = {0, 0};
+		BitmapData_copyPixelsMasked(self, source, *rect, *dest, alphaBitmap, at != NULL ? *at : origin, merge);
+	} else {
+		BitmapData_copyPixels(self, source, *rect, *dest, merge);
+	}
+	return ANY_UNDEF;
+}
+
+static Any dyn_colorTransform(void *self, int argc, const Any *argv)
+{
+	const Rectangle *rect = arg_object(argc, argv, 0, "rect");
+	BitmapData_colorTransform(self, *rect, arg_object(argc, argv, 1, "colorTransform"));
+	return ANY_UNDEF;
+}
+
+static Any dyn_merge(void *self, int argc, const Any *argv)
+{
+	const BitmapData *source = arg_object(argc, argv, 0, "sourceBitmapData");
+	const Rectangle *rect = arg_object(argc, argv, 1, "sourceRect");
+	const Point *dest = arg_object(argc, argv, 2, "destPoint");
+	BitmapData_merge(self, source, *rect, *dest, arg_uint(argc, argv, 3), arg_uint(argc, argv, 4),
+		arg_uint(argc, argv, 5), arg_uint(argc, argv, 6));
+	return ANY_UNDEF;
+}
+
+static const As3MethodInfo bitmapDataMethods[] = {
+	{"merge", (void *)BitmapData_merge, dyn_merge, false, 7, 0},
+	{"get_rect", (void *)dyn_get_rect, dyn_get_rect, false, 0, 0},
+	{"clone", (void *)BitmapData_clone, dyn_clone, false, 0, 0},
+	{"dispose", (void *)BitmapData_dispose, dyn_dispose, false, 0, 0},
+	{"getPixel", (void *)BitmapData_getPixel, dyn_getPixel, false, 2, 0},
+	{"getPixel32", (void *)BitmapData_getPixel32, dyn_getPixel32, false, 2, 0},
+	{"setPixel", (void *)BitmapData_setPixel, dyn_setPixel, false, 3, 0},
+	{"setPixel32", (void *)BitmapData_setPixel32, dyn_setPixel32, false, 3, 0},
+	{"fillRect", (void *)BitmapData_fillRect, dyn_fillRect, false, 2, 0},
+	{"copyPixels", (void *)BitmapData_copyPixels, dyn_copyPixels, false, 6, 0},
+	{"colorTransform", (void *)BitmapData_colorTransform, dyn_colorTransform, false, 2, 0},
+};
 static const As3ClassInfo engineReflect[] = {
-	{&BitmapData_class, bitmapDataFields, 3, NULL, 0, 0},
+	{&BitmapData_class, bitmapDataFields, 3, bitmapDataMethods,
+	 sizeof bitmapDataMethods / sizeof bitmapDataMethods[0], 0},
 	{NULL, NULL, 0, NULL, 0, 0},
 };
 const As3ClassInfo *const As3_engineReflectTable = engineReflect;

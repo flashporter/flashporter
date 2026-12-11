@@ -348,7 +348,7 @@ def lossless2(sid, w, h, pixels):
     return tag(36, struct.pack("<HBHH", sid, 5, w, h) + zlib.compress(raw))
 
 
-def shape4(sid, box, color=(255, 0, 0, 255)):
+def shape4(sid, box, color=(255, 0, 0, 255), style=0, limit=False):
     """DefineShape4: bounds, edge bounds, the flags byte, a solid fill and a
     LINESTYLE2 line (0 width: only its record is read)."""
     x0, y0, x1, y1 = box
@@ -366,7 +366,9 @@ def shape4(sid, box, color=(255, 0, 0, 255)):
         b.write(v, 8)
     b.write(1, 8)  # one line style
     le16(b, 0)  # width
-    le16(b, 0x1000)  # LINESTYLE2 flags: join round, no fill
+    le16(b, style)  # LINESTYLE2 flags, as bits of the little-endian UI16: join at 4-5, has fill at 3
+    if limit:
+        le16(b, 3 << 8)  # a miter join's limit, 3.0
     for v in color:
         b.write(v, 8)
     b.write(1, 4)
@@ -541,6 +543,42 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(pixel(rgba, w, 50, 2)[:3], (0, 255, 0))  # on the top edge
         self.assertEqual(pixel(rgba, w, 50, 50), (0, 0, 0, 0))    # the inside is not filled
 
+    def test_open_stroke_stays_open(self):
+        # Flash closes a fill's outline, never a line's: Microputt's walls are open polylines, and the segment
+        # that closed one stood across the course (2026-12-11)
+        out = struct.pack("<H", 1) + rect(0, 2000, 0, 2000)
+        out += bytes([0, 1]) + struct.pack("<H", 200) + bytes((0, 255, 0, 255))  # no fill; one line style
+        b = Bits()
+        b.write(0, 4)  # NumFillBits
+        b.write(1, 4)  # NumLineBits
+        b.write(0, 1)  # a style change: moveTo (0, 0) + line style 1
+        b.write(0x01 | 0x08, 5)
+        b.write(16, 5)
+        b.signed(0, 16)
+        b.signed(0, 16)
+        b.write(1, 1)
+        for dx, dy in ((2000, 0), (0, 2000)):  # along the top, then down the right side: two sides of a square
+            b.write(1, 1)  # an edge
+            b.write(1, 1)  # straight
+            b.write(11, 4)
+            b.write(1, 1)  # a general line
+            b.signed(dx, 13)
+            b.signed(dy, 13)
+        b.write(0, 1)  # EndShapeRecord
+        b.write(0, 5)
+        w, h, rgba = draw.render(load(swf([tag(32, out + b.bytes())])), 1)
+        self.assertEqual(pixel(rgba, w, 50, 2)[:3], (0, 255, 0))
+        self.assertEqual(pixel(rgba, w, 97, 50)[:3], (0, 255, 0))
+        self.assertEqual(pixel(rgba, w, 50, 50), (0, 0, 0, 0))  # no line back to where it began
+
+    def test_stroke_ends_and_joins_are_solid(self):
+        # the discs of the joins were wound against the edges' quads: under non-zero the two cancelled and a
+        # stroke had holes at every corner (2026-12-11, Microputt's walls)
+        m = load(swf([shape_tag(32, 1, (0, 0, 2000, 2000), line=(200, (0, 255, 0, 255)))]))
+        w, h, rgba = draw.render(m, 1)
+        for x, y in ((2, 2), (97, 2), (97, 97), (2, 97)):  # each corner, where an edge and a join overlap
+            self.assertEqual(pixel(rgba, w, x, y), (0, 255, 0, 255), (x, y))
+
     def test_curve_flatten(self):
         pts = shape.flatten((0, 0), (100, 0), (100, 100))
         self.assertEqual(pts[-1], (100, 100))
@@ -566,6 +604,17 @@ class ShapeTest(unittest.TestCase):
         s = m.shapes[1]
         self.assertTrue(s.winding_nonzero)
         self.assertEqual(len(s.paths), 1)  # the fill (the 0-width line has no edges)
+        w, h, rgba = draw.render(m, 1)
+        self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
+
+    def test_end_tag_is_no_frame(self):
+        m = load(swf([shape4(1, (0, 0, 2000, 2000)), place2(1, 1, matrix()), show_frame()]))
+        self.assertEqual(len(m.root), 1)
+
+    def test_shape4_miter_join(self):
+        # the miter limit follows the flags: read from the wrong byte, every later record was out of step
+        m = load(swf([shape4(1, (0, 0, 2000, 2000), style=0x0020, limit=True)]))
+        self.assertEqual(m.unsupported, {})
         w, h, rgba = draw.render(m, 1)
         self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
 

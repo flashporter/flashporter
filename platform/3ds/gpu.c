@@ -1503,6 +1503,34 @@ static u32 premul(uint32_t argb, const Place *pl)
 		(argb & 255) / 255.0f * pl->tint[2] * a, a);
 }
 
+/* a matrix whose axes are not at a right angle: a turned child of a squashed clip (Microputt's aiming arrow).
+   C2D_DrawImage only turns and scales: drawn that way the shear was lost and the picture pointed elsewhere */
+static bool sheared(const GpuCmd *c)
+{
+	if (c->b == 0 && c->c == 0) {
+		return false;
+	}
+	float x2 = c->a * c->a + c->b * c->b, y2 = c->c * c->c + c->d * c->d;
+	return fabsf(c->a * c->c + c->b * c->d) > 0.001f * sqrtf(x2 * y2);
+}
+
+/* the command's whole matrix as the view transform: the picture is drawn at its own size, and citro2d's shader puts
+   each corner where Flash does. A draw call of its own: sheared pictures are few */
+static void quad_sheared(C2D_Image image, const C2D_ImageTint *tint, const GpuCmd *c, float x, float y, const Place *pl)
+{
+	C3D_Mtx view, m;
+	C2D_ViewSave(&view);
+	Mtx_Identity(&m);
+	m.r[0].x = c->a * pl->scale, m.r[0].y = c->c * pl->scale, m.r[0].w = pl->ox + x * pl->scale;
+	m.r[1].x = c->b * pl->scale, m.r[1].y = c->d * pl->scale, m.r[1].w = pl->oy + y * pl->scale;
+	C2D_ViewRestore(&m);
+	C2D_DrawParams params = {{0, 0, c->sw, c->sh}, {0, 0}, 0.5f, 0};
+	C2D_DrawImage(image, &params, tint);
+	C2D_Flush(); /* drawn while its transform is the one in place */
+	C2D_ViewRestore(&view);
+	run.on = false;
+}
+
 /* textured quad: rectangle (sx,sy,sw,sh) of the command's source, found in a texture of
    size pw x ph whose pixel (0,0) is source pixel (ox,oy), mapped by the command's matrix */
 static bool quadNarrow; /* quad_tex of a narrow texture (rows_uniform) */
@@ -1543,6 +1571,15 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 		sub.top -= TURNED_INSET / ph, sub.bottom += TURNED_INSET / ph;
 	}
 	C2D_Image image = {tex, &sub};
+	float x = c->a * c->sx + c->c * c->sy + c->tx + dx, y = c->b * c->sx + c->d * c->sy + c->ty;
+	float ta = c->tint[3] * pl->tint[3];
+	C2D_ImageTint tint;
+	C2D_PlainImageTint(&tint, C2D_Color32f(c->tint[0] * pl->tint[0] * ta, c->tint[1] * pl->tint[1] * ta, c->tint[2] * pl->tint[2] * ta, ta), 1.0f);
+	boundTex = tex;
+	if (sheared(c)) {
+		quad_sheared(image, &tint, c, x, y, pl);
+		return;
+	}
 	float scaleX, scaleY, angle;
 	if (c->b == 0 && c->c == 0) { /* axis-aligned: no trig */
 		scaleX = c->a, scaleY = c->d, angle = 0;
@@ -1554,7 +1591,6 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 		angle = atan2f(c->b, c->a);
 		scaleY = (c->a * c->d - c->b * c->c) / scaleX;
 	}
-	float x = c->a * c->sx + c->c * c->sy + c->tx + dx, y = c->b * c->sx + c->d * c->sy + c->ty;
 	/* Citro2D mirrors a negative-size quad in place (it spans pos .. pos+|size|);
 	   the matrix mirrors around pos: move the anchor. */
 	if (angle == 0) {
@@ -1567,10 +1603,6 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 	}
 	C2D_DrawParams params = {{pl->ox + x * pl->scale, pl->oy + y * pl->scale, c->sw * scaleX * pl->scale, c->sh * scaleY * pl->scale},
 		{0, 0}, 0.5f, angle};
-	float ta = c->tint[3] * pl->tint[3];
-	C2D_ImageTint tint;
-	C2D_PlainImageTint(&tint, C2D_Color32f(c->tint[0] * pl->tint[0] * ta, c->tint[1] * pl->tint[1] * ta, c->tint[2] * pl->tint[2] * ta, ta), 1.0f);
-	boundTex = tex;
 	C2dBuffers *b = &__C2Di_Context;
 	u32 at = b->vtxPos, ix = b->idxPos;
 	bool drawn = C2D_DrawImage(image, &params, &tint);

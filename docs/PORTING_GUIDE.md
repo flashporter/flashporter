@@ -123,6 +123,7 @@ Settings of `"translated"` (all optional):
 | `document` | `{"class", "width", "height", "color", "frameRate"}` when the sources have no `[SWF(...)]` |
 | `skip` | regular expressions of source files to leave out |
 | `keep` | classes reached only by a name made at run time (`gen_report.txt` lists such lookups) |
+| `allow_undefined` | names the code calls but no source defines (`gen_report.txt`: "names no source defines"), reached only where Flash Player throws ReferenceError too (Naya's Quest: `init`); `gen` fails on any other |
 | `trace` | C function names that log every top-level statement to runtime.log (a slow or hanging line; take it out afterwards) |
 | `like_native` | the scenario pictures must match `tests/golden` (section 4) |
 
@@ -146,6 +147,20 @@ python tools/port.py --game ../mygame check      (translate, convert assets, PC 
 
 `gen` writes `generated/game/gen/gen_report.txt`: every `AS2C_TODO` (a place the tool could not
 translate), every class left out and every run-time class lookup. 0 TODOs is the goal.
+
+**A game without Flixel** (plain `flash.*`, for example `../nayasquest`) works the same way, with these differences:
+
+4. `port.json` has no `hooks`. The keys come from the key codes the game's code reads (`port.py controls`).
+5. Only SWF: put it in `original/`, decompile it into `original_swf/`, and set `"asset_root": "original_swf/scripts"`.
+   An `[Embed]` of a symbol in a game's sources is still an empty MovieClip: check that before porting such a game.
+7. A game built on the SWF's timeline (levels, buttons and named instances placed in the Flash editor; for example
+   `../microputt`): add `"timeline": "original/<game>.swf"` to port.json. `assets` then writes `assets/_swf/`
+   (`tools/swftimeline`, its README says what is carried over) and `gen` the class table `SwfSymbols`. Shapes are
+   pictures there: they blur when scaled far beyond their placed size. A game whose pointer acts on a click usually
+   wants `"3ds": {"touch": {"click_on_release": ["*"]}}`: drag to aim, lift to click.
+6. Make it part of the set: add the folder name to `games.txt`, write `home/3ds/art.json` from the game's own art, then
+   `port.py icon` and `port.py sync`. Creating its GitHub repository is the user's job; ask whether the game's rights allow
+   publishing it.
 
 ---
 
@@ -899,3 +914,31 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
 62. **One frame of seconds in a console's log may be the Rosalina menu.** L + DOWN + SELECT opens Luma3DS's menu and the program
     stands still until it is closed; the time is then in any part of that frame (game, gpu play). Six recordings of 2026-12-04
     had one such frame of 4 to 6 s, each where play.txt has the three buttons down. Look there before looking for slow code.
+63. **A method called on an untyped value must exist by name too.** `images[i].colorTransform(..)` and `letters[i].rect` on a
+    BitmapData in an Array did nothing or crashed: the engine's classes had no members by name (`flash.c bitmapDataMethods`,
+    test `T_DynBitmapData`). A silent no-op had even been recorded as a test's expected output (`T_NurseryBitmap`): when an
+    expected value changes, work out by hand which one Flash gives.
+64. **A game that draws everything itself is slow through its drawing calls, not its logic** (Naya's Quest, no Flixel:
+    11 fps -> 57). Read "drawing by site" in runtime.log and take the line with the most ms or calls. Each of these was one:
+    shape strokes written pixel by pixel kept the canvas on the CPU (`Graphics.strokeRuns`); a letter stamped into a small
+    bitmap and painted with `ct.color` made a texture per letter (`flash.c paint_view`, `copy_as_stamp`); `draw()` with
+    colour offsets baked a layer on the CPU each frame (a white copy of the source with the colour as the tint); a slanted
+    line was a command every 2 px (`raster.c GraphicsRaster_strokeLine`: one repeating piece, drawn along it).
+65. **A bitmap the engine keeps to draw from is packed while it is idle** (`BitmapData_packIdle`): its `pixels` are NULL then.
+    Call `BITMAP_PIXELS` before using the block. The letters of a title vanished only after a while, and under collector stress.
+66. **A scripted run does not reach the slow rooms.** The test script ran at 60 fps; the user's own play fell to 37 in later
+    rooms. Copy their recording (`sdmc:/3ds/<name>/plays/N/play.txt`), put `realtime 1` first, run it with `azahar --script`
+    and compare the two runtime.logs by the same frames. When an Azahar window is already open the script refuses and the log
+    you read afterwards is the player's, not yours.
+67. **A SWF's timeline shows Flash rules the code never exercised** (Microputt): a faded splash with
+    `mouseEnabled = false` must let the tap through; a placement's blend mode ("screen" over a white panel) must be
+    applied to the pictures in its sprite; `htmlText +=` starts a new paragraph; classes named like C or POSIX
+    functions (`if`, `link`) must be renamed. Tap every button and open every panel on the PC before calling it done.
+68. **A new class of the SWF is linked only when something names it** (sounds made by `getDefinitionByName("thud1")`):
+    `SwfSymbols` names every SymbolClass entry, and the platform starts it before the document class.
+69. **A vector rule broken in the picture tool is a game rule broken** (Microputt's walls are strokes): `swfdraw` closed
+    every open line, so a wall that is not in the SWF held the ball in the first area. Flash closes fills, never lines.
+    When a collision is wrong, draw the level's shapes with the ball's traced path on top and look.
+70. **The PC pictures do not show what the 3DS GPU draws.** A skewed matrix (a turned child of a squashed clip: the
+    aiming arrow) was right on the PC and wrong on the console: C2D_DrawImage only turns and scales. Compare the same
+    frame with `python tools/pictures/compare_pictures.py azahar --only <game> --frame N` while the thing is on screen.

@@ -24,6 +24,11 @@ package flash.events
 			shiftKey = shiftKeyValue;
 		}
 
+		// ADAPTATION: Flash redraws the screen now; the port draws every frame anyway
+		public function updateAfterEvent():void
+		{
+		}
+
 		override public function clone():Event
 		{
 			return new KeyboardEvent(type, bubbles, cancelable, charCode, keyCode, keyLocation, ctrlKey, altKey, shiftKey);

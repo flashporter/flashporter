@@ -1485,6 +1485,19 @@ static const BitmapData *alias_of(const BitmapData *bd)
 	return bd;
 }
 
+void Gpu_tintFrom(int first, const BitmapData *drawn, const float mul[4])
+{
+	for (int i = first; i < Gpu_list.count; i++) {
+		GpuCmd *c = &Gpu_list.cmds[i];
+		if (c->op != GPUCMD_IMAGE || c->src != drawn) {
+			continue;
+		}
+		c->tint[3] *= alpha_step(mul[0]), c->tint[0] *= mul[1];
+		c->tint[1] *= mul[2], c->tint[2] *= mul[3];
+		c->deferred = 1; /* no later copy joins it (Gpu_copyJoins) */
+	}
+}
+
 bool Gpu_copyPixels(BitmapData *self, const BitmapData *source, Rectangle r, Point p, bool mergeAlpha)
 {
 	int first = Gpu_list.count;

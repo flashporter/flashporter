@@ -324,18 +324,34 @@ package flash.display
 			return b;
 		}
 
+		// the most rectangles the strokes of one drawing may be before a layer (one picture) is cheaper
+		private static const STROKE_RUNS:int = 512;
+
 		// does the GPU draw every path by itself into target (flash/raster.c GraphicsRaster_recordable: target
-		// recorded, fills only, each an opaque colour or a gradient along one axis over one rectangle)? Then
-		// render() goes straight into target, with no layer of its own (DisplayObject.drawContent)
+		// recorded, fills that are an opaque colour or a gradient along one axis over one rectangle, and opaque
+		// strokes, which are rectangles too: strokeRuns)? Then render() goes straight into target, with no layer
+		// of its own (DisplayObject.drawContent)
 		public function recordableOn(target:BitmapData, m:Array, ct:Array):Boolean
 		{
 			flush();
 			if (_paths.length == 0)
 				return false;
+			var runs:int = 0;
 			for (var p:int = 0; p < _paths.length; p++) {
 				var path:Array = _paths[p];
-				if (path[1] != null)
-					return false; // a stroke: scan lines on the CPU
+				if (path[1] != null) {
+					if (!NativePicture.recorded(target) || (argb(path[1][1], path[1][2], ct) >>> 24) != 255)
+						return false; // a translucent stroke: pixel by pixel on the CPU
+					var s:Array = path[2];
+					for (var k:int = 0; k + 3 < s.length; k += 2) {
+						if (isNaN(s[k]) || isNaN(s[k + 2]))
+							continue;
+						var ex:Number = s[k + 2] - s[k], ey:Number = s[k + 3] - s[k + 1];
+						runs += Math.min(Math.abs(m[0] * ex + m[2] * ey), Math.abs(m[1] * ex + m[3] * ey)) + 1;
+					}
+					if (runs > STROKE_RUNS)
+						return false;
+				}
 				if (path[0] == null)
 					continue;
 				var pts:Array = [];
@@ -408,6 +424,36 @@ package flash.display
 			GraphicsRaster.fillPolygon(target, pts, fill, m, ct);
 		}
 
+		// An opaque segment: the pixels of the loop in strokePolygon (a w x w square at every step of the
+		// Bresenham line), written as one rectangle for each run of steps along the longer axis. A fillRect is
+		// recorded by the GPU and a setPixel32 is not: a canvas with lines in it stayed on the CPU
+		// (T_StrokePixels).
+		private static function strokeRuns(target:BitmapData, x0:int, y0:int, x1:int, y1:int, w:int, c:uint):void
+		{
+			var dx:int = Math.abs(x1 - x0), dy:int = -Math.abs(y1 - y0);
+			var sx:int = x0 < x1 ? 1 : -1, sy:int = y0 < y1 ? 1 : -1;
+			var err:int = dx + dy;
+			var flat:Boolean = dx >= -dy;
+			var fromX:int = x0, fromY:int = y0;
+			while (true) {
+				var lastX:int = x0, lastY:int = y0;
+				var end:Boolean = x0 == x1 && y0 == y1;
+				if (!end) {
+					var e2:int = 2 * err;
+					if (e2 >= dy) { err += dy; x0 += sx; }
+					if (e2 <= dx) { err += dx; y0 += sy; }
+				}
+				if (end || (flat ? y0 != lastY : x0 != lastX)) {
+					target.fillRect(new Rectangle(Math.min(fromX, lastX) - (w >> 1), Math.min(fromY, lastY) - (w >> 1),
+						Math.abs(lastX - fromX) + w, Math.abs(lastY - fromY) + w), c);
+					if (end)
+						break;
+					fromX = x0;
+					fromY = y0;
+				}
+			}
+		}
+
 		private static function strokePolygon(target:BitmapData, pts:Array, line:Array, scale:Number, ct:Array):void
 		{
 			var c:uint = argb(line[1], line[2], ct);
@@ -422,6 +468,11 @@ package flash.display
 				var dx:int = Math.abs(x1 - x0), dy:int = -Math.abs(y1 - y0);
 				var sx:int = x0 < x1 ? 1 : -1, sy:int = y0 < y1 ? 1 : -1;
 				var err:int = dx + dy;
+				if ((c >>> 24) == 255) {
+					if (w != 1 || !GraphicsRaster.strokeLine(target, x0, y0, x1, y1, c))
+						strokeRuns(target, x0, y0, x1, y1, w, c);
+					continue;
+				}
 				while (true) {
 					if (w == 1)
 						plot(target, x0, y0, c);

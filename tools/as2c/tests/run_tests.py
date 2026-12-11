@@ -43,6 +43,7 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
 ENGINE = HERE.parents[2]
@@ -136,6 +137,10 @@ def embed_files():
     for png in sorted((FILES / "pics").rglob("*.png")):
         convert_png(png, png.with_name(png.name + ".argb"), rle=True, palette=True, deflate=True)  # as a translated game's (port.py)
     depth_files()
+    # a SWF's timeline as port.py assets exports it (cases/T_SwfTimeline)
+    sys.path.insert(0, str(HERE))
+    import timeline_case
+    timeline_case.write(FILES / "_swf")
     # tests/lang as a game's port/lang (port.py lang_assets): build/files/lang/<code>.txt and the French copy of
     # pics/lang.xml (cases/T_Lang; the test main runs in French)
     import port
@@ -296,7 +301,7 @@ def run_pool_checks():
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@save_queue"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]), (exe, ["@array_grow"]), (exe, ["@missing_api"]), (exe, ["@bitmap_matrix"]),
             (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_tiles"]), (exe, ["@stereo_helper"]), (exe, ["@stereo_stand"]), (exe, ["@stereo_picture"]), (exe, ["@stereo_many"]), (exe, ["@relief"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_pieces"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@gfx_canvas_room_late"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
-            (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_huge"]), (exe, ["@gc_grow_twice"]), (exe, ["@gc_store_field"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"]), (exe, ["@gfx_turned_clip"]), (exe, ["@final_reenter"]), (exe, ["@avm1"]), (exe, ["@pica_branches"]), (exe, ["@class_extra"]), (exe, ["@xml_deep"]), (exe, ["@xml_null_list"]), (exe, ["@file_bytes", str(FILES)]), (exe, ["@statics_again"])]
+            (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_huge"]), (exe, ["@gc_grow_twice"]), (exe, ["@gc_store_field"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_glyph_tint"]), (exe, ["@gfx_stroke_tiles"]), (exe, ["@gfx_surface_alias"]), (exe, ["@gfx_turned_clip"]), (exe, ["@final_reenter"]), (exe, ["@avm1"]), (exe, ["@pica_branches"]), (exe, ["@class_extra"]), (exe, ["@xml_deep"]), (exe, ["@xml_null_list"]), (exe, ["@file_bytes", str(FILES)]), (exe, ["@statics_again"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
         runs.append((WORK / "as2c_tests.exe", ["@gc_young_marking"]))
@@ -474,32 +479,53 @@ def data_dir(base=None):
     return d
 
 
+HOST_MODES = (("", []), (" [collector stress]", ["gc"]), (" [incremental]", ["inc"]), (" [nursery]", ["nur"]), (" [nursery+marking]", ["nurm"]))
+
+
+def run_host_test(exe, t, mode, extra, number):
+    """one test in one mode, in a folder of its own: the tests that write files (File, SharedObject) wrote
+    them next to each other, and several runs go at the same time (run_host) -> (key, (out, err, code))"""
+    home = WORK / "runs" / ("%s_%d" % (t, number))
+    shutil.rmtree(home, ignore_errors=True)
+    home.mkdir(parents=True)
+    try:
+        # the stress runs collect very often: T_BlockSizes [collector stress] with the sanitizer took 59 s
+        # alone, and over 120 s while other builds ran: 300 s, or PORT_TEST_TIMEOUT
+        limit = int(os.environ.get("PORT_TEST_TIMEOUT") or 0) or (300 if extra else 60)
+        r = subprocess.run([str(exe), t] + extra, capture_output=True, timeout=limit, cwd=home)
+        out = r.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n").splitlines()
+        err = r.stderr.decode("utf-8", errors="replace").strip()
+        code = r.returncode
+        if "ERROR: AddressSanitizer" in err:  # keep the part that names the place
+            err = err[err.index("ERROR: AddressSanitizer"):][:1500]
+        elif extra:
+            # the stress run must really have collected, or it proves nothing
+            m = re.search(r"collections: (\d+)", err)
+            if code == 0 and (m is None or int(m.group(1)) == 0):
+                err, code = "the collector never ran in the stress run", -1
+            elif m:
+                err = err.replace(m.group(0), "").strip()
+        result = (out, err, code)
+    except subprocess.TimeoutExpired:
+        result = ([], "timeout", -1)
+    shutil.rmtree(home, ignore_errors=True)
+    return t + mode, result
+
+
 def run_host(tests):
+    """every run (a test in a mode) is its own process in its own folder, several at a time (2026-12-11: one after
+    the other it was ~1200 runs on one core of twelve, ~10 minutes; most take 0.3 s, T_Stage3D and T_BlockSizes in
+    the collector's stress modes 40-150 s). PORT_JOBS sets how many at a time (default: half the cores). The
+    runs of the stress and nursery modes start first: they are the long ones, and the quick ones fill the gaps."""
     write_main(tests)
     exe = build()
+    jobs = int(os.environ.get("PORT_JOBS") or 0) or max(1, (os.cpu_count() or 2) // 2)
+    order = [1, 3, 2, 4, 0]  # HOST_MODES: stress, nursery, incremental, nursery+marking, plain
+    work = [(t, *HOST_MODES[m], n) for n, m in enumerate(order) for t in tests]
     results = {}
-    for t in tests:
-        for mode, extra in (("", []), (" [collector stress]", ["gc"]), (" [incremental]", ["inc"]), (" [nursery]", ["nur"]), (" [nursery+marking]", ["nurm"])):
-            try:
-                # the stress runs collect very often: T_BlockSizes [collector stress] with the sanitizer took 59 s
-                # alone, and over 120 s while other builds ran: 300 s, or PORT_TEST_TIMEOUT
-                limit = int(os.environ.get("PORT_TEST_TIMEOUT") or 0) or (300 if extra else 60)
-                r = subprocess.run([str(exe), t] + extra, capture_output=True, timeout=limit)
-                out = r.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n").splitlines()
-                err = r.stderr.decode("utf-8", errors="replace").strip()
-                code = r.returncode
-                if "ERROR: AddressSanitizer" in err:  # keep the part that names the place
-                    err = err[err.index("ERROR: AddressSanitizer"):][:1500]
-                elif extra:
-                    # the stress run must really have collected, or it proves nothing
-                    m = re.search(r"collections: (\d+)", err)
-                    if code == 0 and (m is None or int(m.group(1)) == 0):
-                        err, code = "the collector never ran in the stress run", -1
-                    elif m:
-                        err = err.replace(m.group(0), "").strip()
-                results[t + mode] = (out, err, code)
-            except subprocess.TimeoutExpired:
-                results[t + mode] = ([], "timeout", -1)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for key, result in pool.map(lambda w: run_host_test(exe, w[0], w[1], w[2], w[3]), work):
+            results[key] = result
     return results
 
 
@@ -565,6 +591,7 @@ def build_3ds(tests):
         shutil.rmtree(romfs)
     shutil.copytree(FILES / "pics", romfs / "pics")
     shutil.copytree(FILES / "fonts", romfs / "fonts")
+    shutil.copytree(FILES / "_swf", romfs / "_swf")
     (romfs / "expected").mkdir()
     for n in tests:  # started by hand on a console the program compares by itself
         shutil.copy2(CASES / (n + ".expected"), romfs / "expected" / (n + ".txt"))
@@ -597,7 +624,12 @@ def gcc_check():
     # 3DS build failed while this check, which did not look there, passed (2026-12-09)
     for d in ("as3", "flash", "game/gen", "platform/3ds", "platform/common"):
         files += sorted((WORK / d).glob("*.c"))
-    flags = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-fsyntax-only", "-w", "-D__3DS__",
+    # as platform/flash/main_3ds.c does: the game's class names next to the POSIX headers' (a class `link` stopped
+    # Microputt's 3DS build, 2026-12-11, while this check passed)
+    posix = WORK / "posix_names.c"
+    posix.write_text('#include <unistd.h>\n#include "game/game.h"\n', encoding="utf-8")
+    files.append(posix)
+    flags =["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-fsyntax-only", "-w", "-D__3DS__",
              "-std=gnu11", "-fwrapv", '-DPORT_DATA_ROOT="sdmc:/3ds/as2c_tests"', "-I%s" % (WORK / "vendor"), "-I%s" % WORK,
              "-I%s" % (base / "libctru" / "include"), "-I%s" % (base / "portlibs" / "3ds" / "include")]
     import concurrent.futures
@@ -941,6 +973,15 @@ def tools_check():
     # an [Embed] without a source file: the emitter crashed on it and the class was missing from classes.c
     # (code scan KS-25). An error of the source: --strict fails and names it, the survey writes every class
     (tmp / "src" / "Broken.as").unlink()
+    # the document class itself did not parse: it is not "a class nothing reaches" (Microputt, 2026-12-11). Its
+    # file has the name FFDec wrote between section signs, matched as the translator keeps it
+    (tmp / "src" / "§_-d§.as").write_text("package {\n  public class §_-d§ {\n    public function f( {\n  }\n}\n",
+                                                    encoding="utf-8")
+    r = subprocess.run(base + ["--strict", "--roots", "__d"], capture_output=True, text=True)
+    if r.returncode == 0:
+        problems.append("as2c --strict returned 0 with a document class that does not parse (§_-d§.as)")
+    (tmp / "src" / "§_-d§.as").unlink()
+    shutil.rmtree(tmp / "out", ignore_errors=True)
     (tmp / "src" / "NoSource.as").write_text("package {\n  public class NoSource {\n    [Embed(mimeType=\"image/png\")]\n"
                                              "    public static var Pic:Class;\n  }\n}\n", encoding="utf-8")
     r = subprocess.run(base + ["--strict"], capture_output=True, text=True)
@@ -962,6 +1003,14 @@ def tools_check():
     r = subprocess.run(base + ["--strict", "--allow-todo"], capture_output=True, text=True)
     if r.returncode != 0:
         problems.append("as2c --strict --allow-todo failed on an untranslated place: " + (r.stderr or r.stdout)[-300:])
+    # a call of a name no source defines (a ReferenceError where Flash Player has it too, Naya's Quest: init()) is
+    # accepted by a game that names it (port.json translated.allow_undefined), and only that name (2026-12-11)
+    r = subprocess.run(base + ["--strict", "--allow-undefined", "mysteryFunction"], capture_output=True, text=True)
+    if r.returncode != 0:
+        problems.append("as2c --strict --allow-undefined mysteryFunction failed on that call: " + (r.stderr or r.stdout)[-300:])
+    r = subprocess.run(base + ["--strict", "--allow-undefined", "otherName"], capture_output=True, text=True)
+    if r.returncode == 0:
+        problems.append("as2c --strict --allow-undefined otherName accepted a call of mysteryFunction")
     # api_report.py: the per-game API side in one report (2026-12-07)
     case = tmp / "api_case"
     (case / "generated" / "game" / "gen").mkdir(parents=True)

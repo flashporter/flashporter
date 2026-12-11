@@ -253,8 +253,8 @@ def _line_styles(c, code):
         width = _u16(c)
         if code == 83:  # LINESTYLE2: caps/join flags, then a colour or a fill style
             flags = _u16(c)
-            join = (flags >> 12) & 3
-            has_fill = (flags >> 11) & 1
+            join = (flags >> 4) & 3  # (the UI16 as read: the first byte holds start cap, join, has fill)
+            has_fill = (flags >> 3) & 1
             if has_fill:
                 paint = _fill(c, code)
             else:

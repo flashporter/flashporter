@@ -617,6 +617,17 @@ def package_base(folder):
     return base(folder)
 
 
+def class_after(text):
+    """the name of the first class declared in text, as the translator keeps it: FFDec writes a name that is no AS3
+    identifier between section signs (as3 parse.py section_name)"""
+    name = re.search(r"class\s+(§[^§\n]*§|[\w$]+)", text).group(1)
+    if not name.startswith("§"):
+        return name
+    sys.path.insert(0, str(ENG / "tools/as2c"))
+    from parse import section_name
+    return section_name(name[1:-1])
+
+
 def swf_roots(src):
     """the classes the Flash compiler starts linking from: the [SWF] class and its [Frame] factoryClass"""
     roots = []
@@ -625,7 +636,7 @@ def swf_roots(src):
         m = re.search(r"\[SWF\s*\(([^)]*)\)\]", text)
         if not m:
             continue
-        roots.append(re.search(r"class\s+(\w+)", text[m.end():]).group(1))
+        roots.append(class_after(text[m.end():]))
         fr = re.search(r'\[Frame\s*\(\s*factoryClass\s*=\s*"([\w.]+)"', text)
         if fr:
             roots.append(fr.group(1).split(".")[-1])
@@ -640,7 +651,7 @@ def swf_document(src):
         if not m:
             continue
         args = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', m.group(1)))
-        cls = re.search(r"class\s+(\w+)", text[m.end():]).group(1)
+        cls = class_after(text[m.end():])
         fr = re.search(r'\[Frame\s*\(\s*factoryClass\s*=\s*"([\w.]+)"', text)
         doc = fr.group(1).split(".")[-1] if fr else cls
         color = args.get("backgroundColor", "#FFFFFF").replace("#", "").replace("0x", "")
@@ -929,6 +940,17 @@ def lang_assets(font_text):
     return len(tables)
 
 
+def timeline_swf():
+    """port.json "timeline": the SWF whose sprites, buttons and text fields the game is built of, or None"""
+    if not CFG.get("timeline"):
+        return None
+    swf = ROOT / CFG["timeline"]
+    if not swf.is_file():
+        fail("port.json \"timeline\": %s does not exist" % swf)
+    sys.path.insert(0, str(ENG / "tools/swftimeline"))
+    return swf
+
+
 def as2c_command(src, libraries, out):
     cmd = [sys.executable, ENG / "tools/as2c/as2c.py", "--src", src, "--out", out, "--strict"]
     for k, v in (CFG.get("config") or {}).items():  # CONFIG::name constants
@@ -937,9 +959,18 @@ def as2c_command(src, libraries, out):
         cmd += ["--library", library]
     if TCFG.get("skip"):
         cmd += ["--skip", *TCFG["skip"]]
+    if TCFG.get("allow_undefined"):
+        cmd += ["--allow-undefined", *TCFG["allow_undefined"]]
     roots = swf_roots(src)
     if TCFG.get("document"):
         roots.append(TCFG["document"]["class"])
+    if timeline_swf():
+        # flash.display.SwfSymbols, from the SWF's SymbolClass table: one more library, and linked itself
+        import symbols
+        folder = symbols.write(timeline_swf(), src, BUILD / "swf_symbols")
+        if folder:
+            cmd += ["--library", folder]
+            roots.append("SwfSymbols")
     if roots:
         # port.json "translated": {"keep": [class names]}: classes the original SWF had that the code
         # reaches only by a name made at run time (gen_report.txt lists such lookups)
@@ -1266,6 +1297,11 @@ def assets_translated():
         if (ROMFS / (name + ".dsp")).exists():
             (ROMFS / (name + ".pcm")).unlink(missing_ok=True)
     songs = module_songs(src, made, encoder)
+    if timeline_swf():
+        import export_timeline
+        count = export_timeline.export(timeline_swf(), ROMFS / "_swf")
+        print("timeline: %(sprites)d sprites, %(buttons)d buttons, %(texts)d text fields, %(pictures)d pictures, "
+              "%(skipped)d left out" % count)
     for f in sorted((ROOT / "port/depth").glob("*.png")):
         dst = ROMFS / "_depth" / (f.stem.partition("@")[0] + ".depth")
         if made.stale(dst, f):

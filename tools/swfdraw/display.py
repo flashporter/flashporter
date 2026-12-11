@@ -32,6 +32,7 @@ class Placed:
     placed_frame: int = 1
     name: str = ""
     visible: bool = True
+    blend: int = 0           # PlaceObject3's blend mode (0 and 1: normal)
 
 
 @dataclass
@@ -102,7 +103,7 @@ def _tag(tag, dl, n, errors):
             _move(dl, rec, bool(f & 0x0001), errors)
             return
         if f & 0x0200:  # blend mode
-            c.u8()
+            rec.blend = c.u8()
         if f & 0x0400:  # bitmap cache
             c.u8()
         if f & 0x2000:  # visible
@@ -150,6 +151,8 @@ def _move(dl, rec, move, errors):
             old.cxform = rec.cxform
         if rec.clip_depth is not None:
             old.clip_depth = rec.clip_depth
+        if rec.blend:
+            old.blend = rec.blend
         if rec.name:
             old.name = rec.name
         if not rec.visible:
@@ -435,7 +438,9 @@ def _ramp(stops, t):
 
 def _stroke(contours, width):
     """A contour's stroke as polygons: a quad an edge and a disc a vertex (round
-    joins and caps), in shape space, so a matrix scales the width with it."""
+    joins and caps), in shape space, so a matrix scales the width with it.
+    The edges drawn are the ones the shape has: Flash closes a fill's outline,
+    never a line's."""
     polys = []
     hw = max(width, 0.0) / 2.0
     if hw <= 0:
@@ -445,8 +450,6 @@ def _stroke(contours, width):
         if n < 2:
             continue
         segs = [(pts[i], pts[i + 1]) for i in range(n - 1)]
-        if pts[0] != pts[-1]:
-            segs.append((pts[-1], pts[0]))
         for p, q in segs:
             dx, dy = q[0] - p[0], q[1] - p[1]
             d = math.hypot(dx, dy)
@@ -455,7 +458,7 @@ def _stroke(contours, width):
             nx, ny = -dy / d * hw, dx / d * hw
             polys.append([(p[0] + nx, p[1] + ny), (q[0] + nx, q[1] + ny),
                           (q[0] - nx, q[1] - ny), (p[0] - nx, p[1] - ny)])
-        for p in pts:
-            polys.append([(p[0] + hw * math.cos(2 * math.pi * k / 12),
-                           p[1] + hw * math.sin(2 * math.pi * k / 12)) for k in range(12)])
+        for p in pts:  # wound as the quads are: under non-zero, opposite windings would cancel
+            polys.append([(p[0] + hw * math.cos(-2 * math.pi * k / 12),
+                           p[1] + hw * math.sin(-2 * math.pi * k / 12)) for k in range(12)])
     return polys

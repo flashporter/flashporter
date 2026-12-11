@@ -121,8 +121,11 @@ class EmitExpressions:
     def x_Object_inner(self, n):
         if not n.items:
             return E("any_obj(Dict_new())", "Object", "Any")
-        values = self.in_order_texts([v for k, v in n.items], [self.conv(self.expr(v), "*", "Any") for k, v in n.items], "Any")
-        parts = ", ".join("%s, %s" % (cstr(k), t) for (k, v), t in zip(n.items, values))
+        # the values, and before each the key when it is made at run time: evaluated in this order
+        nodes = [x for k, v in n.items for x in ((v,) if isinstance(k, str) else (k, v))]
+        texts = iter(self.in_order_texts(nodes, [self.conv(self.expr(x), "*", "Any") for x in nodes], "Any"))
+        parts = ", ".join("%s, %s" % (cstr(k) if isinstance(k, str) else "any_to_str(%s)" % next(texts), next(texts))
+                          for k, v in n.items)
         return E("any_obj(Dict_of(%d, %s))" % (len(n.items), parts), "Object", "Any")
 
     def x_XmlLit(self, n):
@@ -847,6 +850,10 @@ class EmitExpressions:
                     # Object's own methods called without `this.` (Anodyne's FlxSprite: hasOwnProperty("player"))
                     return self.x_Call(Node("Call", n.line, callee=Node("Member", n.line, object=Node("This", n.line), name=name),
                                             args=n.args))
+                if not name[0].isupper() and self.undefined_function(name):
+                    # the name is looked up before the arguments are evaluated: they are not (T_UndefinedCall)
+                    self.undefined_calls.append(name)  # --strict fails on it as on a TODO (as2c.py)
+                    return E(self.undefined_name(n, name), "*", "Any")
         if callee.kind == "Member":
             r = self.builtin_method_call(callee, n)
             if r is not None:

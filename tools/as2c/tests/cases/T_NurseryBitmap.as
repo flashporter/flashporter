@@ -8,6 +8,9 @@ package
 	// (young) pixels later: when it is first written (its pixels are made then), when a copy of it is
 	// unshared, when it is cloned. The engine stores the block through as3_store_ptr; without the note the
 	// next minor collection frees pixels the old bitmap still uses (GC VERIFY stops the [nursery] runs).
+	// 2026-12-11: `old[4].setPixel32(...)` is a call on an untyped value; the engine had no BitmapData methods
+	// by name then and the call did nothing. The expected line was recorded so (26992 / 4608: the 0x77 pixel
+	// missing from old[4], [5] and [6], 3 x 114 a round). Flash writes the pixel: 31096 / 4950.
 	public class T_NurseryBitmap
 	{
 		public static var old:Array;

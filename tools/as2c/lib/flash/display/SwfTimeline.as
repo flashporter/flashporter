@@ -1,0 +1,235 @@
+// The sprites, buttons and text fields a SWF was built with (tools/swftimeline writes assets/_swf/ for port.json
+// "timeline"). tools/port.py generates the class SwfSymbols, which sets symbolId and symbolCreate from the SWF's
+// SymbolClass table and hooks attach into Sprite's constructor: a game without a timeline links none of this.
+package flash.display
+{
+	import flash.geom.ColorTransform;
+	import flash.text.TextField;
+	import flash.text.TextFormat;
+	import flash.utils.ByteArray;
+
+	public class SwfTimeline
+	{
+		public static var symbolId:Function; // (o:Object):int: the character an object's class is linked to, or -1
+		public static var symbolCreate:Function; // (id:int):DisplayObject: an object of the linked class, or null
+
+		private static var _characters:Array; // by character id
+		private static const BLEND_MODES:Array = ["normal", "normal", "layer", "multiply", "screen", "lighten", "darken",
+			"difference", "add", "subtract", "invert", "alpha", "erase", "overlay", "hardlight"];
+
+		// Sprite's constructor: Flash makes a symbol's content while the class's native base is constructed, so it
+		// is there when the class's own constructor goes on after super()
+		public static function attach(target:Sprite):void
+		{
+			var id:int = symbolId(target);
+			if (id < 0)
+				return;
+			var c:SwfCharacter = character(id);
+			if (c != null && c.kind == SwfCharacter.TIMELINE)
+				new SwfClip(target, c);
+		}
+
+		public static function character(id:int):SwfCharacter
+		{
+			if (_characters == null)
+				load();
+			return id < _characters.length ? _characters[id] : null;
+		}
+
+		public static function create(id:int):DisplayObject
+		{
+			var c:SwfCharacter = character(id);
+			if (c == null)
+				return null;
+			if (c.kind == SwfCharacter.PICTURE)
+				return new SwfShape(c);
+			if (c.kind == SwfCharacter.EDITTEXT)
+				return textField(c);
+			var linked:DisplayObject = symbolCreate(id); // its constructor attaches the timeline
+			if (linked != null)
+				return linked;
+			if (c.kind == SwfCharacter.BUTTON)
+				return new SimpleButton(state(c.states[0]), state(c.states[1]), state(c.states[2]), state(c.states[3]));
+			var clip:MovieClip = new MovieClip();
+			new SwfClip(clip, c);
+			return clip;
+		}
+
+		private static function state(places:Array):DisplayObject
+		{
+			if (places.length == 0)
+				return null;
+			var s:Sprite = new Sprite();
+			for (var i:int = 0; i < places.length; i++) {
+				var e:SwfPlace = places[i];
+				var o:DisplayObject = create(e.id);
+				if (o == null)
+					continue;
+				placeOn(o, e);
+				s.addChild(o);
+			}
+			return s;
+		}
+
+		private static function textField(c:SwfCharacter):TextField
+		{
+			var t:TextField = new TextField();
+			var align:String = c.align == 1 ? "right" : (c.align == 2 ? "center" : (c.align == 3 ? "justify" : "left"));
+			var format:TextFormat = new TextFormat(c.font, c.size, c.color);
+			format.align = align;
+			format.leading = c.leading;
+			t.defaultTextFormat = format;
+			t.width = c.width;
+			t.height = c.height;
+			t.multiline = (c.flags & 1) != 0;
+			t.wordWrap = (c.flags & 2) != 0;
+			t.displayAsPassword = (c.flags & 4) != 0;
+			t.selectable = (c.flags & 8) != 0;
+			t.embedFonts = (c.flags & 32) != 0;
+			t.border = (c.flags & 64) != 0;
+			if ((c.flags & 16) != 0)
+				t.htmlText = c.text;
+			else
+				t.text = c.text;
+			return t;
+		}
+
+		// the placement's transform and colour; a text field's own place is its box's corner
+		public static function placeOn(o:DisplayObject, e:SwfPlace):void
+		{
+			transformOn(o, e);
+			if (e.color != null)
+				o.setOwnColorTransform(e.color);
+			if (e.blend > 0)
+				o.blendMode = BLEND_MODES[e.blend];
+		}
+
+		public static function moveOn(o:DisplayObject, before:SwfPlace, e:SwfPlace):void
+		{
+			if (e.a != before.a || e.b != before.b || e.c != before.c || e.d != before.d || e.tx != before.tx || e.ty != before.ty)
+				transformOn(o, e);
+			var c:Array = e.color, was:Array = before.color;
+			if (c == null && was != null)
+				o.setOwnColorTransform([1, 1, 1, 1, 0, 0, 0, 0]);
+			else if (c != null && (was == null || c.join() != was.join()))
+				o.setOwnColorTransform(c);
+			if (e.blend != before.blend)
+				o.blendMode = BLEND_MODES[e.blend];
+		}
+
+		private static function transformOn(o:DisplayObject, e:SwfPlace):void
+		{
+			var x:Number = e.tx, y:Number = e.ty;
+			if (o is TextField) {
+				var box:SwfCharacter = character(e.id);
+				x += e.a * box.x + e.c * box.y;
+				y += e.b * box.x + e.d * box.y;
+			}
+			o.x = x;
+			o.y = y;
+			var sy:Number = Math.sqrt(e.c * e.c + e.d * e.d);
+			if (e.a * e.d - e.b * e.c < 0)
+				sy = -sy;
+			o.scaleX = Math.sqrt(e.a * e.a + e.b * e.b);
+			o.scaleY = sy;
+			o.rotation = Math.atan2(e.b, e.a) * 180 / Math.PI;
+		}
+
+		private static function load():void
+		{
+			_characters = [];
+			var data:ByteArray = NativeFile.readBytes("_swf/timeline.bin");
+			if (data == null || data.readUTFBytes(4) != "SWTL" || data.readUnsignedByte() != 1) {
+				trace("SwfTimeline: no _swf/timeline.bin of version 1 in the game's files");
+				return;
+			}
+			data.readUnsignedShort(); // the stage's width and height
+			data.readUnsignedShort();
+			var count:int = data.readUnsignedShort();
+			for (var i:int = 0; i < count; i++) {
+				var c:SwfCharacter = new SwfCharacter();
+				c.id = data.readUnsignedShort();
+				c.kind = data.readUnsignedByte();
+				var size:uint = data.readUnsignedInt();
+				var end:uint = data.position + size;
+				read(data, c);
+				data.position = end;
+				while (_characters.length <= c.id)
+					_characters.push(null);
+				_characters[c.id] = c;
+			}
+		}
+
+		private static function read(data:ByteArray, c:SwfCharacter):void
+		{
+			var i:int, n:int;
+			if (c.kind == SwfCharacter.PICTURE) {
+				c.x = data.readFloat();
+				c.y = data.readFloat();
+				c.scale = data.readFloat();
+			} else if (c.kind == SwfCharacter.TIMELINE) {
+				n = data.readUnsignedShort();
+				var labels:int = data.readUnsignedShort();
+				c.labelNames = [];
+				c.labelFrames = [];
+				for (i = 0; i < labels; i++) {
+					c.labelFrames.push(data.readUnsignedShort());
+					c.labelNames.push(data.readUTF());
+				}
+				c.frames = [];
+				for (i = 0; i < n; i++)
+					c.frames.push(places(data));
+			} else if (c.kind == SwfCharacter.BUTTON) {
+				c.states = [];
+				for (i = 0; i < 4; i++)
+					c.states.push(places(data));
+			} else if (c.kind == SwfCharacter.EDITTEXT) {
+				c.x = data.readFloat();
+				c.y = data.readFloat();
+				c.width = data.readFloat();
+				c.height = data.readFloat();
+				c.font = data.readUTF();
+				c.size = data.readFloat();
+				c.color = data.readUnsignedInt() & 0xFFFFFF;
+				c.align = data.readUnsignedByte();
+				c.flags = data.readUnsignedShort();
+				c.leading = data.readFloat();
+				c.text = data.readUTF();
+			}
+		}
+
+		private static function places(data:ByteArray):Array
+		{
+			var out:Array = [];
+			var n:int = data.readUnsignedShort();
+			for (var i:int = 0; i < n; i++) {
+				var e:SwfPlace = new SwfPlace();
+				e.depth = data.readUnsignedShort();
+				e.id = data.readUnsignedShort();
+				e.key = data.readUnsignedShort();
+				e.a = data.readFloat();
+				e.b = data.readFloat();
+				e.c = data.readFloat();
+				e.d = data.readFloat();
+				e.tx = data.readFloat();
+				e.ty = data.readFloat();
+				var flags:int = data.readUnsignedByte();
+				if (flags & 1) {
+					e.color = [];
+					for (var k:int = 0; k < 8; k++)
+						e.color.push(data.readFloat());
+				}
+				if (flags & 2) {
+					e.name = data.readUTF();
+					e.field = data.readUTF();
+				}
+				if (flags & 4)
+					e.clipDepth = data.readUnsignedShort();
+				if (flags & 8)
+					e.blend = data.readUnsignedByte();
+				out.push(e);
+			}
+			return out;
+		}
+	}
+}

@@ -46,9 +46,9 @@ package flash.display
 			var plain:Boolean = ct[0] == 1 && ct[1] == 1 && ct[2] == 1 && ct[3] == 1 && ct[4] == 0 && ct[5] == 0 && ct[6] == 0 && ct[7] == 0;
 			var mx:Matrix = new Matrix(m[0], m[1], m[2], m[3], m[4], m[5]);
 			if (plain)
-				target.draw(bitmapData, mx, null, blendMode, null, smoothing);
+				target.draw(bitmapData, mx, null, drawBlend(), null, smoothing);
 			else
-				target.draw(bitmapData, mx, new ColorTransform(ct[0], ct[1], ct[2], ct[3], ct[4], ct[5], ct[6], ct[7]), blendMode, null, smoothing);
+				target.draw(bitmapData, mx, new ColorTransform(ct[0], ct[1], ct[2], ct[3], ct[4], ct[5], ct[6], ct[7]), drawBlend(), null, smoothing);
 		}
 	}
 }

@@ -26,6 +26,29 @@ from emit_base import E, NUMERIC, NUM_CT, PRIM_CT, VALUE_STRUCTS, cid, cstr, fci
 AS3_TOP_LEVEL = {"ArgumentError", "Array", "Boolean", "Class", "Date", "DefinitionError", "Error", "EvalError", "Function",
                  "JSON", "Math", "Namespace", "Number", "Object", "QName", "RangeError", "ReferenceError", "RegExp",
                  "SecurityError", "String", "SyntaxError", "TypeError", "URIError", "Vector", "VerifyError", "XML", "XMLList"}
+# the display classes whose methods FLASH_FUNCTIONS lists in full (Object stands for the end of every chain)
+FLASH_DISPLAY_CLASSES = {"Object", "EventDispatcher", "DisplayObject", "InteractiveObject", "DisplayObjectContainer",
+                         "Sprite", "MovieClip"}
+# every function a bare name() can mean in Flash Player besides the program's own: the top level, the package
+# functions, the methods of FLASH_DISPLAY_CLASSES (Emitter.undefined_function)
+FLASH_FUNCTIONS = set("""
+    trace int uint Number String Boolean Object Array Date XML XMLList RegExp Error Class Function Vector
+    parseInt parseFloat isNaN isFinite isXMLName escape unescape encodeURI decodeURI encodeURIComponent
+    decodeURIComponent
+    getTimer setTimeout clearTimeout setInterval clearInterval describeType getDefinitionByName
+    getQualifiedClassName getQualifiedSuperclassName escapeMultiByte unescapeMultiByte flash_proxy
+    navigateToURL sendToURL registerClassAlias getClassByAlias fscommand profile showRedrawRegions
+    enterDebugger
+    hasOwnProperty isPrototypeOf propertyIsEnumerable setPropertyIsEnumerable toString toLocaleString valueOf
+    addEventListener removeEventListener dispatchEvent hasEventListener willTrigger
+    getBounds getRect globalToLocal globalToLocal3D localToGlobal localToGlobal3D local3DToGlobal
+    hitTestObject hitTestPoint requestSoftKeyboard
+    addChild addChildAt removeChild removeChildAt removeChildren getChildAt getChildByName getChildIndex
+    setChildIndex swapChildren swapChildrenAt contains getObjectsUnderPoint areInaccessibleObjectsUnderPoint
+    stopAllMovieClips
+    startDrag stopDrag startTouchDrag stopTouchDrag
+    play stop gotoAndPlay gotoAndStop nextFrame prevFrame nextScene prevScene addFrameScript
+""".split())
 # the names as2c gives its own temporaries (new_tmp _t1, switch _s1, dyn sites _ds1...): a game's
 # variable of that name gets a "_" (code scan KS-18: `var _t1:int` was declared twice)
 class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressions, EmitCalls, EmitConfig):
@@ -58,6 +81,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
 
     # ------------------------------------------------------------ helpers
     undefined = None
+    undefined_calls = None  # bare calls nothing resolves (undefined_function)
 
     def todo(self, node, reason, api=None):
         """an untranslated place: AS2C_TODO(reason), or AS2C_MISSING_API(name, why) when the API
@@ -269,8 +293,32 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         imports = getattr(self.cls.file, "imports", None) or [] if self.cls is not None else []
         return not any(i.startswith("flash.") and (i.endswith("." + name) or i.endswith(".*")) for i in imports)
 
+    def undefined_function(self, name):
+        """a bare call name() that nothing can resolve (Naya's Quest: Main calls an init() no class has):
+        Flash Player throws ReferenceError #1065 when the code reaches it. Only where that is certain: a
+        function of Flash's the library lacks stays a TODO, so it is not turned into a run-time error
+        nobody asked for. The name must not be a Flash function (the top level, a package, a method of the
+        display classes), and the class's chain must be the game's own classes and those display classes,
+        none of them dynamic (a dynamic object may get the property at run time)."""
+        if self.cls is None or name in FLASH_FUNCTIONS or name in getattr(self, "unparsed", ()) \
+                or self.missing_api(None, name):
+            return False
+        imports = getattr(self.cls.file, "imports", None) or []
+        if any(i.endswith("." + name) for i in imports):
+            return False
+        chain = self.w.chain(self.cls.name)
+        if not chain or (chain[-1].extends or "Object") != "Object":
+            return False  # a superclass nothing declares: what it has is not known
+        for ci in chain:
+            flash = ci.builtin or ci.engine or getattr(ci, "lib", False)
+            if flash and ci.name not in FLASH_DISPLAY_CLASSES:
+                return False
+            if not flash and "dynamic" in (getattr(ci.node, "mods", None) or ()):
+                return False
+        return True
+
     def undefined_name(self, node, name):
-        """a class the program's sources do not have (Kingdom's MochiWrapper, kept out of its repository):
+        """a name the program's sources do not have (Kingdom's MochiWrapper, kept out of its repository):
         Flash Player throws ReferenceError #1065 when the code reaches it (as3rt.c as3_undefined_name);
         listed in gen_report.txt"""
         self.undefined.append((self.cls.file.rel if self.cls else "?", getattr(node, "line", 0), name))

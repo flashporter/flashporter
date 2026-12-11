@@ -106,8 +106,12 @@ package flash.display
 		override public function renderContent(target:BitmapData, m:Array, ct:Array):void
 		{
 			var s:DisplayObject = currentState();
+			var above:String = blendFromAbove;
+			if (blendMode != "normal" && blendMode != "layer")
+				blendFromAbove = blendMode;
 			if (s != null && s.visible && s.alpha > 0)
 				s.renderTree(target, s.matrixIn(m), s.childCT(ct));
+			blendFromAbove = above;
 		}
 
 		// The platform sends the pointer events at the object mouseTargetAt found (this

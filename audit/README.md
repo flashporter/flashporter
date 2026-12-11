@@ -48,7 +48,7 @@ Karşılaştırma: [FFDec tekrar denetimi](games/FFDEC_REAUDIT_2026-12-06.md).
 | [ELEMENTS port fizibilite auditi, 6 Aralık 2026](games/ELEMENTS_PORT_AUDIT_2026-12-06.md) | MainTimeline doğru decompile ile derlendi (70/70); frame 0/599 siyah. İki aşamalı Loader ve URL gate kaynakta doğrulandı; SWF sembol/timeline runtime açığı. |
 | [Fracuum port fizibilite auditi, 6 Aralık 2026](games/FRACUUM_PORT_AUDIT_2026-12-06.md) | 135 sınıf, 0 parse/TODO; 159 C derlendi, host 0xC0000409 ile kapanıyor. 18 doğrudan MP3 pakette; ilk frame siyah, host 0xC0000409; frame script ve sembol runtime açığı. |
 | [Alone: Zombiewoods port audit, 2026-12-06](games/ALONE_ZOMBIEWOODS_PORT_AUDIT_2026-12-06.md) | 188 sınıf, 0 parse/TODO; 212 C derlendi, host 0xC0000409. 64 oyun MP3'ü pakette; host 0xC0000409, yalnız koyu yeşil fon; 224 SWF sembolünün display-list'i taşınmıyor. |
-| [Naya's Quest port fizibilite auditi, 6 Aralık 2026](games/NAYAS_QUEST_PORT_AUDIT_2026-12-06.md) | 32 invalid ad normalize edildi; 140 sınıf, 1 init() TODO; assetler ve C build geçiyor, host 0xC0000005. colorTransform desteği yok. |
+| [Naya's Quest port fizibilite auditi, 6 Aralık 2026](games/NAYAS_QUEST_PORT_AUDIT_2026-12-06.md) | **11 Aralık: port tamamlandı** (`../nayasquest`; Azahar'da ortalama 57,5 fps). Gerçek 3DS doğrulanmadı. |
 | [Run 3 port fizibilite auditi, 6 Aralık 2026](games/RUN3_PORT_AUDIT_2026-12-06.md) | 4.239 ad normalize edildi; 1.280 sınıf, 0 parse. C derlemesi Dictionary/Rectangle hatalarıyla duruyor; Stage3D renderer'ı da yok. |
 | [Flash Cat port audit, 2026-12-06](games/FLASH_CAT_PORT_AUDIT_2026-12-06.md) | AS3 shell; embedded SWF v8/AS2. FFDec export OK; as2c --strict: 46 parse errors, 226 TODO. |
 

@@ -253,6 +253,12 @@ static bool start_document(void)
 	}
 	dyn_set(stage, "color", any_num(stageColor));
 	dyn_set(stage, "frameRate", any_num(documentRate));
+	/* a game with a timeline (port.json "timeline"): its SwfSymbols hooks the SWF's symbols in when it is first
+	   used, which is here, before the first object is made; also at a new start in the same program */
+	const As3Class *symbols = as3_class_named("SwfSymbols");
+	if (symbols != NULL) {
+		as3_newv(symbols, 0, NULL);
+	}
 	/* the document class is made on the stage: `stage` works in its constructor (Flash) */
 	const As3Class *display = need_class("DisplayObject");
 	if (display == NULL) {

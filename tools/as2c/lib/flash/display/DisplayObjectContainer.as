@@ -30,12 +30,34 @@ package flash.display
 			return _children.length;
 		}
 
+		// with shapeFlag the shapes of the content, not the box around all of it (a hole between two children is
+		// no hit): each child's own test, then the container's own drawing
+		override public function hitTestPoint(x:Number, y:Number, shapeFlag:Boolean = false):Boolean
+		{
+			if (!shapeFlag || _children.length == 0)
+				return super.hitTestPoint(x, y, shapeFlag);
+			for (var i:int = 0; i < _children.length; i++)
+				if ((_children[i] as DisplayObject).hitTestPoint(x, y, true))
+					return true;
+			var own:Array = contentRect();
+			if (own == null)
+				return false;
+			var b:Array = rectThrough(own[0], own[1], own[2] - own[0], own[3] - own[1], concatenatedMatrix());
+			return b != null && x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
+		}
+
 		// The object a mouse event at stage point (x, y) goes to (the platform asks the Stage): the
 		// top-most visible object there, from the last child down; a picture without mouse events of its
-		// own (Bitmap, Shape) gives its container; mouseChildren = false makes the container the target;
-		// a target with mouseEnabled = false passes it to its parent. null: nothing here (the Stage).
+		// own (Bitmap, Shape) gives its container; mouseChildren = false makes the container the target.
+		// What takes no mouse (mouseEnabled = false) lets an object under it be picked; only when there is
+		// none the parent takes it (Ruffle: mouse_pick_avm2). Between the children there is no hit on the
+		// container. null: nothing here (the Stage).
+		private var passedUp:Boolean; // the last search found only what takes no mouse
+
 		public function mouseTargetAt(x:Number, y:Number):InteractiveObject
 		{
+			var passed:Boolean = false;
+			passedUp = false;
 			for (var i:int = _children.length - 1; i >= 0; i--) {
 				var c:DisplayObject = _children[i];
 				if (!c.visible)
@@ -62,19 +84,32 @@ package flash.display
 					continue;
 				var hit:InteractiveObject = null;
 				if (c is DisplayObjectContainer) {
-					var inner:InteractiveObject = DisplayObjectContainer(c).mouseTargetAt(qx, qy);
+					var box:DisplayObjectContainer = DisplayObjectContainer(c);
+					var inner:InteractiveObject = box.mouseTargetAt(qx, qy);
 					if (inner != null)
-						hit = DisplayObjectContainer(c).mouseChildren ? inner : DisplayObjectContainer(c);
+						hit = box.mouseChildren ? inner : box;
+					else if (box.passedUp)
+						passed = true;
 				} else if (c.mouseHitTest(qx, qy)) {
 					hit = c is InteractiveObject ? InteractiveObject(c) : this;
 				}
-				while (hit != null && !hit.mouseEnabled)
-					hit = hit.parent;
-				if (hit != null)
-					return hit;
+				if (hit != null) {
+					if (hit.mouseEnabled)
+						return hit;
+					passed = true;
+				}
 			}
 			// the container's own drawing (a Sprite's graphics)
-			return hitTestPoint(x, y) && mouseEnabled ? this : null;
+			var own:Array = contentRect();
+			if (own != null) {
+				var b:Array = rectThrough(own[0], own[1], own[2] - own[0], own[3] - own[1], concatenatedMatrix());
+				if (b != null && x >= b[0] && x < b[2] && y >= b[1] && y < b[3])
+					passed = true;
+			}
+			if (passed && mouseEnabled)
+				return this;
+			passedUp = passed;
+			return null;
 		}
 
 		// flash.display.DisplayObjectContainer.getObjectsUnderPoint: every object whose hit box covers
@@ -242,6 +277,9 @@ package flash.display
 
 		override public function renderTree(target:BitmapData, m:Array, ct:Array):void
 		{
+			var above:String = blendFromAbove;
+			if (blendMode != "normal" && blendMode != "layer")
+				blendFromAbove = blendMode;
 			drawContent(target, m, ct);
 			for (var i:int = 0; i < _children.length; i++) {
 				var c:DisplayObject = _children[i];
@@ -252,6 +290,7 @@ package flash.display
 				else
 					c.renderTree(target, c.matrixIn(m), c.childCT(ct));
 			}
+			blendFromAbove = above;
 		}
 
 		// the content and every child (DisplayObject: bounds without Arrays)

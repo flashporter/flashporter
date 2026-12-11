@@ -668,6 +668,90 @@ bool GraphicsRaster_recordable(BitmapData *target, As3List *ptsList, As3List *fi
 	return ok;
 }
 
+/* GraphicsRaster.strokeLine (tools/as2c/lib_native): an opaque 1 px segment in a recorded frame. The pixels of
+   a Bresenham line repeat after dx/g, dy/g steps (g their greatest common divisor), so one white piece of whole
+   periods is made once and drawn along the line in its colour: a few commands. As fillRect runs a slanted line
+   was a command every 2 px; Naya's Quest's background grid was 1632 of them a frame, 5 ms of the 17
+   (T: @gfx_stroke_tiles). False: not taken (the caller draws the runs) */
+#define STROKE_PIECE 128 /* the longer side of a piece: a 128x64 texture for a slope of 1/2 */
+#define STROKE_PIECES 8
+
+bool GraphicsRaster_strokeLine(BitmapData *target, int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t color)
+{
+	static struct {
+		int32_t tx, ty; /* the piece goes from one corner this far */
+		BitmapData *white;
+	} pieces[STROKE_PIECES];
+	static int next;
+	if (target == NULL || (color >> 24) != 255 || !Gpu_records(target)) {
+		return false;
+	}
+	int32_t dx = abs(x1 - x0), dy = abs(y1 - y0);
+	if (dx < 4 || dy < 4) {
+		return false; /* upright, level or nearly so: a few runs */
+	}
+	int32_t g = dx, rest = dy;
+	while (rest != 0) {
+		int32_t t = g % rest;
+		g = rest, rest = t;
+	}
+	int32_t px = dx / g, py = dy / g, longer = px > py ? px : py;
+	if (longer >= STROKE_PIECE) {
+		return false;
+	}
+	int32_t periods = (STROKE_PIECE - 1) / longer;
+	periods = periods > g ? g : periods;
+	int32_t sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+	int32_t tx = sx * px * periods, ty = sy * py * periods;
+	int32_t w = abs(tx) + 1, h = abs(ty) + 1;
+	int32_t ax = tx < 0 ? -tx : 0, ay = ty < 0 ? -ty : 0; /* the piece's first pixel */
+	BitmapData *white = NULL;
+	for (int i = 0; i < STROKE_PIECES; i++) {
+		if (pieces[i].white != NULL && pieces[i].tx == tx && pieces[i].ty == ty) {
+			white = pieces[i].white;
+		}
+	}
+	if (white == NULL) {
+		white = BitmapData_new(w, h, true, 0);
+		BITMAP_PIXELS(white);
+		int32_t x = ax, y = ay, ex = abs(tx), ey = -abs(ty), err = ex + ey;
+		while (true) { /* the loop of the library's strokeRuns */
+			white->pixels[y * w + x] = 0xFFFFFFFFu;
+			if (x == ax + tx && y == ay + ty) {
+				break;
+			}
+			int32_t e2 = 2 * err;
+			if (e2 >= ey) {
+				err += ey, x += sx;
+			}
+			if (e2 <= ex) {
+				err += ex, y += sy;
+			}
+		}
+		white->solid = false;
+		pieces[next].tx = tx, pieces[next].ty = ty, pieces[next].white = white;
+		next = (next + 1) % STROKE_PIECES;
+	}
+	BITMAP_PIXELS(white); /* packed while idle: the command needs the pixels */
+	float tint[4] = {1, (float)(((color >> 16) & 255) / 255.0), (float)(((color >> 8) & 255) / 255.0), (float)((color & 255) / 255.0)};
+	for (int32_t done = 0; done < g; done += periods) {
+		int32_t n = g - done < periods ? g - done : periods; /* the last piece: a part of it */
+		int32_t endX = ax + sx * px * n, endY = ay + sy * py * n;
+		int32_t cx = ax < endX ? ax : endX, cy = ay < endY ? ay : endY;
+		int32_t cw = abs(endX - ax) + 1, ch = abs(endY - ay) + 1;
+		int32_t atX = x0 + sx * px * done - ax + cx, atY = y0 + sy * py * done - ay + cy;
+		if (atX >= target->width || atY >= target->height || atX + cw <= 0 || atY + ch <= 0) {
+			continue; /* outside the picture */
+		}
+		int first = Gpu_list.count;
+		if (!Gpu_copyPixels(target, white, Rectangle_new(cx, cy, cw, ch), Point_new(atX, atY), true)) {
+			return false;
+		}
+		Gpu_tintFrom(first, white, tint);
+	}
+	return true;
+}
+
 void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *fillList, As3List *mList, As3List *ctList)
 {
 	FLASH_PROF(FLASH_PROF_SHAPE, target, NULL);

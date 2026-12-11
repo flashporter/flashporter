@@ -7,6 +7,9 @@ package flash.display
 		public var hitArea:Sprite;
 		public var soundTransform:Object;
 		private var _graphics:Graphics;
+		// set by the program's SwfSymbols (port.json "timeline"): makes the content of the symbol the object's
+		// class is linked to. Null in a game without a timeline.
+		public static var swfAttach:Function;
 
 		public function get graphics():Graphics
 		{
@@ -47,6 +50,8 @@ package flash.display
 		public function Sprite()
 		{
 			super();
+			if (swfAttach != null)
+				swfAttach(this);
 		}
 	}
 }

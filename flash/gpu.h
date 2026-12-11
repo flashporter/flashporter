@@ -170,6 +170,9 @@ bool Gpu_copyPixels(BitmapData *self, const BitmapData *source, Rectangle r, Poi
 /* bd's pending colour transform is being applied to its pixels: the commands of this frame that carry it
    as a tint lose it (the played texture will have it) */
 void Gpu_settleTint(BitmapData *bd);
+/* the commands recorded from index `first` on that draw `drawn` get this tint (a, r, g, b): a tinted view drawn
+   from its root (flash.c view_copy_gpu) */
+void Gpu_tintFrom(int first, const BitmapData *drawn, const float mul[4]);
 uint32_t Gpu_frameNumber(void); /* the recorded frame (counts up in Gpu_beginFrame) */
 bool Gpu_draw(BitmapData *self, const BitmapData *source, const Matrix *m, const ColorTransform *ct, const char *blend,
 	const Rectangle *clipRect, bool smoothing);

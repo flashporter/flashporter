@@ -1,4 +1,6 @@
-// flash.display.MovieClip: a code-made MovieClip has one frame. A SWF loaded with Loader.loadBytes has
+// flash.display.MovieClip: a MovieClip of a SWF symbol (port.json "timeline", SwfTimeline) plays its frames:
+// it loops, and addFrameScript's functions run when the playhead enters their frame. A code-made MovieClip has
+// one frame. A SWF loaded with Loader.loadBytes has
 // its frame COUNT (from the SWF header) but nothing of its pictures or frame scripts: its playhead still
 // moves one frame per stage frame while it plays, so a game that waits for a frame of it goes on.
 // The Blocks Cometh starts a game only when its transition clip reaches frame 12 (titleScreen.update:
@@ -17,6 +19,12 @@ package flash.display
 		private var _listed:Boolean = false;
 		// the clips with more than one frame that play: Stage.enterFrame moves them (advanceAll)
 		private static var _moving:Array = [];
+		// a clip of a SWF symbol: what shows a frame's content, the labels, the frame scripts by frame
+		private var _swfShow:Function;
+		private var _labelNames:Array;
+		private var _labelFrames:Array;
+		private var _scripts:Object;
+		private static var _due:Array = []; // frame scripts to run: their functions
 
 		public function MovieClip()
 		{
@@ -36,6 +44,34 @@ package flash.display
 			moving();
 		}
 
+		// SwfClip: the clip is a symbol's, with frames of content (frame 1 is shown now)
+		public function setSwfTimeline(frames:int, labelNames:Array, labelFrames:Array, show:Function):void
+		{
+			_frames = frames > 1 ? frames : 1;
+			_frame = 1;
+			_swfShow = show;
+			_labelNames = labelNames;
+			_labelFrames = labelFrames;
+			show(1);
+			moving();
+		}
+
+		// a symbol's clip has come to another frame
+		private function entered(from:int):void
+		{
+			if (_swfShow == null || _frame == from)
+				return;
+			_swfShow(_frame);
+			if (_scripts != null && _scripts[_frame] != null)
+				_due.push(_scripts[_frame]);
+		}
+
+		public static function runFrameScripts():void
+		{
+			while (_due.length > 0)
+				(_due.shift() as Function)();
+		}
+
 		private function moving():void
 		{
 			var want:Boolean = _playing && _frames > 1;
@@ -50,25 +86,39 @@ package flash.display
 
 		private function frameOf(frame:Object):int
 		{
-			var f:int = frame is String ? 1 : int(frame); // a label: no labels without the timeline
+			var f:int = 1;
+			if (!(frame is String))
+				f = int(frame);
+			else if (_labelNames != null && _labelNames.indexOf(frame) >= 0)
+				f = _labelFrames[_labelNames.indexOf(frame)];
+			else if (String(int(frame)) == frame)
+				f = int(frame);
 			return f < 1 ? 1 : (f > _frames ? _frames : f);
 		}
 
 		public function play():void { _playing = true; moving(); }
 		public function stop():void { _playing = false; moving(); }
-		public function nextFrame():void { if (_frame < _frames) _frame++; _playing = false; moving(); }
-		public function prevFrame():void { if (_frame > 1) _frame--; _playing = false; moving(); }
-		public function gotoAndStop(frame:Object, scene:String = null):void { _frame = frameOf(frame); _playing = false; moving(); }
-		public function gotoAndPlay(frame:Object, scene:String = null):void { _frame = frameOf(frame); _playing = true; moving(); }
+		public function nextFrame():void { var was:int = _frame; if (_frame < _frames) _frame++; _playing = false; moving(); entered(was); }
+		public function prevFrame():void { var was:int = _frame; if (_frame > 1) _frame--; _playing = false; moving(); entered(was); }
+		public function gotoAndStop(frame:Object, scene:String = null):void { var was:int = _frame; _frame = frameOf(frame); _playing = false; moving(); entered(was); }
+		public function gotoAndPlay(frame:Object, scene:String = null):void { var was:int = _frame; _frame = frameOf(frame); _playing = true; moving(); entered(was); }
 
 		// once per stage frame, before ENTER_FRAME (Flash moves the playheads first). At the last frame the
 		// clip stops: its frame scripts (a transition's stop() at the end) do not run here, and looping
 		// played the frame a game waits for again: The Blocks Cometh's game screen started over every
 		// 30 frames (titleScreen/BlocksGameScreen switch state at frame 12 of the transition).
+		// a symbol's clip loops, as in Flash Player; a clip made at this frame moves from the next one on
 		public static function advanceAll():void
 		{
-			for (var i:int = 0; i < _moving.length; i++) {
+			var there:int = _moving.length;
+			for (var i:int = 0; i < _moving.length && i < there; i++) {
 				var mc:MovieClip = _moving[i] as MovieClip;
+				if (mc._swfShow != null) {
+					var was:int = mc._frame;
+					mc._frame = was < mc._frames ? was + 1 : 1;
+					mc.entered(was);
+					continue;
+				}
 				if (mc._frame < mc._frames)
 					mc._frame++;
 				if (mc._frame >= mc._frames) {
@@ -85,13 +135,38 @@ package flash.display
 		public function addFrameScript(...args):void
 		{
 			for (var i:int = 0; i + 1 < args.length; i += 2) {
-				if (int(args[i]) == 0 && args[i + 1] is Function)
+				if (_swfShow != null) {
+					if (_scripts == null)
+						_scripts = {};
+					_scripts[int(args[i]) + 1] = args[i + 1];
+					if (int(args[i]) + 1 == _frame && args[i + 1] is Function)
+						_due.push(args[i + 1]);
+				} else if (int(args[i]) == 0 && args[i + 1] is Function)
 					flash.utils.TimerQueue.add(args[i + 1] as Function, 0, [], false);
 			}
 		}
 
-		public var currentLabel:String;
-		public var currentFrameLabel:String;
+		// the label of the playhead's frame, or of the last labelled frame before it
+		public function get currentLabel():String
+		{
+			var out:String = null;
+			var best:int = 0;
+			for (var i:int = 0; _labelNames != null && i < _labelNames.length; i++) {
+				if (_labelFrames[i] <= _frame && _labelFrames[i] >= best) {
+					best = _labelFrames[i];
+					out = _labelNames[i];
+				}
+			}
+			return out;
+		}
+
+		public function get currentFrameLabel():String
+		{
+			if (_labelNames == null || _labelFrames.indexOf(_frame) < 0)
+				return null;
+			return _labelNames[_labelFrames.indexOf(_frame)];
+		}
+
 		public var currentScene:Object;
 		public var scenes:Array = [];
 		public var trackAsMenu:Boolean = false;

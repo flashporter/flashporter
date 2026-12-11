@@ -1,5 +1,14 @@
 # Naya's Quest port fizibilite auditi — 6 Aralık 2026
 
+## Sonuç — 2026-12-11: port tamamlandı (`../nayasquest`)
+
+Aşağıdaki engellerin hepsi motorda çözüldü; 6 Aralık ölçümü artık tarihçedir.
+
+- Çökme ve eksikler: tipsiz `BitmapData` üyeleri, `BitmapData.merge`, `updateAfterEvent`, tipsiz `toString(taban)`, Türkçe/§ adlı embed dosyaları, hiçbir sınıfta olmayan `init()` çağrısı (artık Flash gibi çalışma anında ReferenceError).
+- Hız (Azahar, kullanıcının kendi oynayış kaydı): ortalama 46 → 57,5 fps; en yavaş bölümler 37 → 59 fps. Dersler: [PORTING_GUIDE bölüm 8, 63-66](../../docs/PORTING_GUIDE.md).
+- Açık: bazı sahneler 51-57 fps; birkaç yerde 0,5-0,7 sn'lik takılma (nedeni incelenmedi).
+- Doğrulanmadı: gerçek 3DS.
+
 ## FFDec tekrar denetimi — 2026-12-06
 
 **Bu bölüm güncel ve bağlayıcı sonuçtur.** FFDec 26.3.0 ile şu CLI akışı kullanıldı: `-config autoDeobfuscate=1 -exportembed -export script,binaryData,image,sound,font,symbolClass,text`. Geçersiz ActionScript adları yalnız tanı kopyalarında yeniden adlandırıldı; kaynak SWF’ler değiştirilmedi. Normalleştirilen ad sayıları: Microputt 422, Naya’s Quest 32, ELEMENTS _e15.swf 78, Run 3 4.239. Diğer dört oyunda ham SWF’den auto-deob export yeterli oldu.

@@ -5,7 +5,7 @@ A field this module does not know is a WARNING, not an error: an old game's port
 them and fails on the errors.
 """
 _TOP = {"name", "title", "description", "author", "original_repo", "original_commit", "asset_root", "data_root",
-        "font_sizes", "hooks", "layers", "config", "translated", "3ds", "azahar_sdmc", "devkitpro", "azahar_exe"}
+        "timeline", "font_sizes", "hooks", "layers", "config", "translated", "3ds", "azahar_sdmc", "devkitpro", "azahar_exe"}
 
 
 def _is_str(v):
@@ -30,7 +30,7 @@ def validate(cfg):
             continue
         if k not in _TOP:
             warnings.append("unknown key %r (an old field is still read; a typo is not)" % k)
-    for k in ("name", "title", "description", "author", "original_repo", "original_commit", "asset_root", "data_root", "azahar_sdmc", "devkitpro", "azahar_exe"):
+    for k in ("name", "title", "description", "author", "original_repo", "original_commit", "asset_root", "data_root", "timeline", "azahar_sdmc", "devkitpro", "azahar_exe"):
         if k in cfg and not _is_str(cfg[k]):
             errors.append("%s: a string" % k)
     if "font_sizes" in cfg and not (isinstance(cfg["font_sizes"], list) and all(_is_num(v) for v in cfg["font_sizes"])):
@@ -69,7 +69,7 @@ def validate(cfg):
                 errors.append("translated.libraries: a list of path strings")
             if "like_native" in t and not isinstance(t["like_native"], bool):
                 errors.append("translated.like_native: true or false")
-            for k in ("skip", "trace", "keep"):
+            for k in ("skip", "trace", "keep", "allow_undefined"):
                 if k in t and not _str_list(t[k]):
                     errors.append("translated.%s: a list of strings" % k)
             d = t.get("document")

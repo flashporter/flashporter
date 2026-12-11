@@ -13,7 +13,9 @@ flxteroids
 helloworld
 kingdom
 levelup
+microputt
 mode
+nayasquest
 particlesdemo
 pathfinding
 replaydemo

@@ -38,6 +38,11 @@ package flash.events
 			this.delta = delta;
 		}
 
+		// ADAPTATION: Flash redraws the screen now; the port draws every frame anyway
+		public function updateAfterEvent():void
+		{
+		}
+
 		override public function clone():Event
 		{
 			return new MouseEvent(type, bubbles, cancelable, localX, localY, relatedObject, ctrlKey, altKey, shiftKey, buttonDown, delta);

@@ -182,9 +182,21 @@ package flash.text
 			autoSizeNow();
 		}
 
+		// as Flash: each line a paragraph, so that what a game adds after it starts a new line (htmlText +=).
+		// ADAPTATION: no TEXTFORMAT and FONT markup around them (the setter reads no formats); a field with one
+		// line gives its text as it is.
 		public function get htmlText():String
 		{
-			return _text;
+			if (!multiline || _text.length == 0)
+				return _text;
+			var align:String = _format.align == null ? "LEFT" : String(_format.align).toUpperCase();
+			var lines:Array = _text.split("\r");
+			var out:String = "";
+			for (var i:int = 0; i < lines.length; i++) {
+				var line:String = String(lines[i]).split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;");
+				out += "<P ALIGN=\"" + align + "\">" + line + "</P>";
+			}
+			return out;
 		}
 
 		// the text of the HTML without its tags; <br> and </p> end a line; the usual entities
