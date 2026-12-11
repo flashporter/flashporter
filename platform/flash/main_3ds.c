@@ -69,7 +69,17 @@ u32 __ctru_linear_heap_size = PORT_LINEAR_HEAP_KB * 1024;
    leaves. With 24 MB of linear heap a game of less than ~4 MB of code got 98 MB: the console refuses that, and the
    program ended before main (svcBreak; Canabalt, Collisions Demo and EZPlatformer on a New 3DS, 2026-12-04). Azahar
    allows more, so no emulator run shows it. What does not fit goes to the linear heap.
-   (port.py links with --wrap=__system_allocateHeaps) */
+   (port.py links with --wrap=__system_allocateHeaps)
+   THE 64 MB APPLICATION REGION (an Old 3DS, or a New 3DS whose Homebrew Launcher runs in 64 MB mode: the same .3dsx got
+   64 MB or 124 MB on the user's New 3DS, by how it was started) leaves ~56 MB for both heaps. 24 MB of linear heap left
+   31 MB of heap: Snailiad ran out of memory where its world is made (its mini map: 240 animations a tile, ~18 MB), and
+   LevelUp had 2.8 MB left. Those runs used 11 MB of linear heap at most (2026-12-11), and a full linear heap only gives
+   textures back (gpu.c linear_give): there it is PORT_SMALL_LINEAR_HEAP_KB. */
+#ifndef PORT_SMALL_LINEAR_HEAP_KB
+#define PORT_SMALL_LINEAR_HEAP_KB (12 * 1024)
+#endif
+/* PORT_CFLAGS=-DPORT_SIM_LEFT_KB=56328: the heaps as if only that much were left for them (the 64 MB region of a real
+   console; Azahar always gives 124 MB), to try the small region in the emulator */
 extern u32 __ctru_heap_size;
 void __real___system_allocateHeaps(void);
 void __wrap___system_allocateHeaps(void)
@@ -82,9 +92,19 @@ void __wrap___system_allocateHeaps(void)
 			R_SUCCEEDED(svcGetResourceLimitCurrentValues(&used, limits, &type, 1))) {
 			const u32 place = 94u << 20; /* a little under it: 94.1 MB were given on the console (Anodyne) */
 			u32 left = (u32)(most - used) & ~0xfffu;
+#ifdef PORT_SIM_LEFT_KB
+			if (left > (u32)PORT_SIM_LEFT_KB * 1024u) {
+				left = (u32)PORT_SIM_LEFT_KB * 1024u;
+			}
+#endif
 			if (left > place && left - place > __ctru_linear_heap_size) {
 				__ctru_linear_heap_size = left - place;
+			} else if (left < (64u << 20) && __ctru_linear_heap_size > PORT_SMALL_LINEAR_HEAP_KB * 1024u) {
+				__ctru_linear_heap_size = PORT_SMALL_LINEAR_HEAP_KB * 1024u;
 			}
+#ifdef PORT_SIM_LEFT_KB
+			__ctru_heap_size = left - __ctru_linear_heap_size; /* libctru would give the heap all the rest */
+#endif
 		}
 		svcCloseHandle(limits);
 	}
@@ -753,6 +773,14 @@ int main(void)
 			Flash_game.title, isNew3ds, (unsigned long)ndspRes, autotest);
 		fprintf(rlog, "document %s, stage %dx%d, %.0f fps, drawing on the %s\n", Flash_game.document, Flash_game.width,
 			Flash_game.height, (double)Flash_game.frameRate, Flash_gpu ? "GPU" : "CPU");
+		/* How the console started us and which memory layout it chose: the same .cia was given the 64 MB region at
+		 * one start and 124 MB at the next (real New 3DS, 2026-12-11). app memtype is the kernel's own value
+		 * (0..5: Old 3DS layouts, 64 MB = 0; 6: 124 MB; 7: 178 MB). */
+		u64 programId = 0;
+		APT_GetProgramID(&programId);
+		fprintf(rlog, "launched as %s, program id %016llX, kernel app memtype %u\n",
+			envIsHomebrew() ? "3dsx (Homebrew Launcher)" : "installed title (cia)", (unsigned long long)programId,
+			(unsigned)OS_KernelConfig->app_memtype);
 		fflush(rlog);
 	}
 

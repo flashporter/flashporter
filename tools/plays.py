@@ -142,7 +142,8 @@ def run_azahar(folder, sd, frame_limit, wait):
             moved.append(f.name)
         for f in folder.glob("*.sol"):
             shutil.copy2(f, sd / f.name)
-        a = argparse.Namespace(script=str(script), wait=str(wait), freeze=str(frames - 1), stall="60", stereo=False, out=None, keep_saves=True)
+        a = argparse.Namespace(script=str(script), wait=str(wait), freeze=str(frames - 1), stall="60", stereo=False, out=None, keep_saves=True,
+                               cxi=False)
         port.cmd_azahar(a)
     finally:
         for f in sd.glob("*.sol*"):
