@@ -1,6 +1,6 @@
 // flash.net.SharedObject (local only): `data` kept in a file of the console's data folder
 // (NativeFile.writeData, one file per name), written by flush() and by the program's end in Flash
-// (here: flush() only; Flixel's FlxSave flushes). The values: null, undefined, Boolean, Number,
+// (here: flush(), close() and clear(); not at the end: a console program is switched off, it does not end). The values: null, undefined, Boolean, Number,
 // String, Array, Object, Date, XML (Anodyne keeps its world state in XML), ByteArray (Snailiad keeps its
 // whole save in one: it was written as an empty Object, so no game was ever continued, 2026-11-23,
 // T_SharedObjectBytes), plain objects (their dynamic and public fields);
@@ -126,7 +126,13 @@ package flash.net
 			NativeFile.writeData(_name, encode(data));
 		}
 
-		public function close():void {}
+		// a local save is written when it is closed, as in Flash (flush's documentation: "when you call
+		// SharedObject.clear() or SharedObject.close()"); Level Up! saves its progress with close() alone
+		// (T_SaveClose, 2026-12-11). A failed write throws nothing here: Flash's close() reports nothing.
+		public function close():void
+		{
+			NativeFile.writeData(_name, encode(data));
+		}
 		public function connect(myConnection:Object, params:String = null):void {}
 		public function send(...args):void {}
 
