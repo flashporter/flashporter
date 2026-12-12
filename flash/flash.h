@@ -459,6 +459,8 @@ static inline bool NativePicture_exists(const char *path) { return Embed_exists(
 /* NativePicture.recorded(bd): is what is drawn into bd now recorded as GPU commands (a GPU surface or
    camera view while a frame is recorded)? Then pixels written straight into it are never shown:
    DisplayObject.drawContent draws vector shapes and text through a layer bitmap instead (gpu.c) */
+/* A snapshot for repeated shape tests on an immutable picture. */
+As3Bytes *NativePicture_alphaMask(const BitmapData *bd);
 bool NativePicture_recorded(const BitmapData *bd);
 int32_t NativePicture_gen(const BitmapData *bd); /* changes whenever its pixels change (bd->gen) */
 /* `(new Graphic).bitmapData.width` without decoding the pixels. */

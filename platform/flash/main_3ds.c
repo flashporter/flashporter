@@ -207,20 +207,32 @@ static void on_abort(int sig)
    then Event.ACTIVATE at the next frame, as a Flash game whose window lost and got back the focus (its
    focus listeners pause the sounds, clear the held keys: audit OT-09, 2026-11-25) */
 static volatile bool appWasAway;
+/* Report once after return. No extra card writes in the hook. The user's time away is excluded. */
+static volatile struct {
+	bool sleep;
+	u64 flush, logs, saves;
+} awayTicks;
 
 static void apt_hook(APT_HookType type, void *param)
 {
 	(void)param;
 	if (type == APTHOOK_ONSUSPEND || type == APTHOOK_ONSLEEP) {
-		appWasAway = true;
+		u64 start = svcGetSystemTick();
 		AsyncLog_away(true);
 		fflush(stderr);
 		PlayLog_flush(); /* the HOME menu may close the program: the recording so far is on the card */
 		if (rlog != NULL) {
 			fflush(rlog);
 		}
+		u64 flushed = svcGetSystemTick();
 		AsyncLog_sync();
+		u64 synced = svcGetSystemTick();
 		NativeFile_settle();
+		awayTicks.sleep = type == APTHOOK_ONSLEEP;
+		awayTicks.flush = flushed - start;
+		awayTicks.logs = synced - flushed;
+		awayTicks.saves = svcGetSystemTick() - synced;
+		appWasAway = true;
 	} else if (type == APTHOOK_ONRESTORE || type == APTHOOK_ONWAKEUP) {
 		AsyncLog_away(false);
 	}
@@ -828,8 +840,16 @@ int main(void)
 	while (aptMainLoop()) {
 		if (appWasAway && !autotest) {
 			appWasAway = false;
+			u64 activate = svcGetSystemTick();
 			Flash_active(false);
 			Flash_active(true);
+			activate = svcGetSystemTick() - activate;
+			if (rlog != NULL) {
+				double ms = 1.0 / CPU_TICKS_PER_MSEC;
+				fprintf(rlog, "%s return frame %lu (ms): flush %.1f logs %.1f saves %.1f activate %.1f\n",
+					awayTicks.sleep ? "sleep" : "suspend", (unsigned long)frames, awayTicks.flush * ms,
+					awayTicks.logs * ms, awayTicks.saves * ms, activate * ms);
+			}
 			last = osGetTime(); /* the time away is not a game step */
 			As3_dateStart = (int64_t)(last - 2208988800000ULL) - As3_fixedClockMs; /* but the time of day went on */
 			PlayLog_away(frames, As3_dateStart + As3_fixedClockMs);
@@ -1229,9 +1249,13 @@ int main(void)
 					if (Flash_gpu) { /* linear memory: the live textures by size (platform/3ds/gpu.c) */
 						char tex[400];
 						Gpu3ds_textureReport(tex, sizeof tex);
-						fprintf(rlog, "   linear %lu KB free (given back for others: %lu textures, %lu sounds; put together %lu times; surfaces parked %lu, back %lu; VRAM %lu KB free); %s\n", (unsigned long)(linearSpaceFree() / 1024),
+						/* the video memory's largest piece too: free memory cut into holes refuses a surface (memprobe.h) */
+						size_t vramAny, vramA, vramB;
+						Gpu3ds_vramLargest(&vramAny, &vramA, &vramB);
+						fprintf(rlog, "   linear %lu KB free (given back for others: %lu textures, %lu sounds; put together %lu times; surfaces parked %lu, back %lu; VRAM %lu KB free, the largest piece %lu KB: A %lu, B %lu); %s\n", (unsigned long)(linearSpaceFree() / 1024),
 							(unsigned long)Gpu3ds_gaveTextures, (unsigned long)Gpu3ds_gaveSounds, (unsigned long)Gpu3ds_compactions,
-							(unsigned long)Gpu3ds_parks, (unsigned long)Gpu3ds_unparks, (unsigned long)(vramSpaceFree() / 1024), tex);
+							(unsigned long)Gpu3ds_parks, (unsigned long)Gpu3ds_unparks, (unsigned long)(vramSpaceFree() / 1024),
+							(unsigned long)(vramAny / 1024), (unsigned long)(vramA / 1024), (unsigned long)(vramB / 1024), tex);
 						/* a canvas left on the CPU: was it refused a surface, and why (gpu.c surface_room) */
 						fprintf(rlog, "   surfaces: %d slots open; refused since the last line: %lu for slots, %lu for video memory\n",
 							Gpu3ds_openSlots(), (unsigned long)Gpu3ds_refusedSlots, (unsigned long)Gpu3ds_refusedVram);

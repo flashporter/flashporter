@@ -94,3 +94,16 @@ def scid(m):
     return cid(getattr(m, "scname", None) or m.name)
 
 NUMERIC = ("int", "uint", "Number")
+
+
+def any_binary(op, left, right):
+    """Shared AS2/AS3 runtime operations on already evaluated Any operands."""
+    if op == "+":
+        return E("any_add(%s, %s)" % (left, right), "*", "Any")
+    if op in ("==", "==="):
+        fn = "any_strict_eq" if op == "===" else "any_eq"
+        return E("%s(%s, %s)" % (fn, left, right), "Boolean")
+    if op not in ("-", "*", "/", "==num", "<", ">"):
+        raise ValueError(op)
+    kind = "Boolean" if op in ("==num", "<", ">") else "Number"
+    return E("any_to_num(%s) %s any_to_num(%s)" % (left, "==" if op == "==num" else op, right), kind)

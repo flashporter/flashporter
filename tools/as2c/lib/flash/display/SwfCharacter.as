@@ -2,14 +2,19 @@
 // text, as SwfTimeline reads it from assets/_swf/timeline.bin.
 package flash.display
 {
+	import flash.utils.ByteArray;
 	public class SwfCharacter
 	{
 		public static const PICTURE:int = 1;
 		public static const TIMELINE:int = 2;
 		public static const BUTTON:int = 3;
 		public static const EDITTEXT:int = 4;
+		public static const TILED:int = 5;
 
 		public var id:int;
+		public var offset:uint = 0;
+		// Cropped pages: byte offsets and 9-bit dimensions packed separately.
+		public var regions:Array;
 		public var kind:int;
 		// PICTURE: its top left corner and its pixels a SWF pixel; EDITTEXT: its box
 		public var x:Number = 0;
@@ -36,6 +41,85 @@ package flash.display
 		public var flags:int;
 		public var leading:Number;
 		public var text:String;
+
+		// Shared by all instances. Retain at most 12 MiB of decoded 256-square
+		// tiles. Dropping a reference leaves any queued draw commands intact.
+		private static var pages:Array = [];
+		private static var owners:Array = [];
+		private static var indices:Array = [];
+		private static var ages:Array = [];
+		private static var clock:uint = 0;
+		private static var pixels:int = 0;
+		private static var free:Array = [];
+		private var slots:Array;
+
+		private static function evict():void
+		{
+			var slot:int = -1;
+			for (var i:int = 0; i < pages.length; i++)
+				if (pages[i] != null && (slot < 0 || ages[i] < ages[slot]))
+					slot = i;
+			var old:SwfCharacter = owners[slot];
+			old.slots[indices[slot]] = 0;
+			var page:BitmapData = pages[slot];
+			pixels -= page.width * page.height;
+			pages[slot] = null;
+			owners[slot] = null;
+			free.push(slot);
+		}
+
+		public function tile(index:int):BitmapData
+		{
+			if (slots == null)
+				slots = [];
+			var slot:int = int(slots[index]) - 1;
+			if (slot < 0) {
+				// Narrow edge tiles should only cost their decoded size.
+				var page:BitmapData = NativePicture.load("_swf/" + id + "_" + index);
+				var cost:int = page.width * page.height;
+				while (pixels > 0 && (pixels + cost > 3145728 || (free.length == 0 && pages.length >= 128)))
+					evict();
+				slot = free.length > 0 ? int(free.pop()) : pages.length;
+				pages[slot] = page;
+				pixels += cost;
+				owners[slot] = this;
+				indices[slot] = index;
+				slots[index] = slot + 1;
+			}
+			clock++;
+			ages[slot] = clock;
+			return pages[slot];
+		}
+
+		// Collision can keep testing a page after its colour texture is evicted.
+		// Independent ring of 64 masks, at most 512 KiB for 256-square pages.
+		private static var masks:Array = [];
+		private static var maskOwners:Array = [];
+		private static var maskIndices:Array = [];
+		private static var nextMask:int = 0;
+		private var maskSlots:Array;
+
+		public function tileHit(index:int, px:int, py:int, stride:int):Boolean
+		{
+			if (maskSlots == null)
+				maskSlots = [];
+			var slot:int = int(maskSlots[index]) - 1;
+			if (slot < 0) {
+				slot = nextMask;
+				nextMask = (nextMask + 1) & 63;
+				if (slot < masks.length) {
+					var old:SwfCharacter = maskOwners[slot];
+					old.maskSlots[maskIndices[slot]] = 0;
+				}
+				masks[slot] = NativePicture.alphaMask(tile(index));
+				maskOwners[slot] = this;
+				maskIndices[slot] = index;
+				maskSlots[index] = slot + 1;
+			}
+			var bits:ByteArray = masks[slot];
+			var bit:int = py * stride + px;
+			return (int(bits[bit >> 3]) & (1 << (bit & 7))) != 0;
+		}
 
 		private var _picture:BitmapData;
 

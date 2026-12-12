@@ -15,6 +15,7 @@
 #include "platform/common/pen.h"
 #include "platform/common/mapview.h"
 #include "platform/common/relief.h"
+#include "platform/common/memprobe.h"
 enum { RELIEF_MAP = TEST_RELIEF_MAP }; static int relief_map[RELIEF_MAP * RELIEF_MAP]; static int relief_tile(const void *map, int col, int row) { return ((const int *)map)[row * RELIEF_MAP + col]; }
 static const uint8_t *depth_mid(uint32_t key) { static uint8_t v[16 * 16]; memset(v, key == 1000 ? 0 : 85, sizeof v); return key == 1001 ? NULL : v; }
 static uint32_t xml_sum(const As3Xml *x, uint32_t h)

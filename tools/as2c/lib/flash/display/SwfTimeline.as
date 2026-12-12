@@ -39,6 +39,10 @@ package flash.display
 			_voices[id] = [channel, getTimer(), s.length * loops];
 		}
 
+		// The AVM1 player already holds its clip timelines in C. Decode AS3 timelines
+		// only when a button state or a linked symbol needs one.
+		public static var deferTimelines:Boolean = false;
+		private static var _source:ByteArray;
 		private static var _characters:Array; // by character id
 		private static const BLEND_MODES:Array = ["normal", "normal", "layer", "multiply", "screen", "lighten", "darken",
 			"difference", "add", "subtract", "invert", "alpha", "erase", "overlay", "hardlight"];
@@ -59,15 +63,21 @@ package flash.display
 		{
 			if (_characters == null)
 				load();
-			return id < _characters.length ? _characters[id] : null;
+			var c:SwfCharacter = id >= 0 && id < _characters.length ? _characters[id] : null;
+			if (c != null && c.offset != 0) {
+				_source.position = c.offset;
+				read(_source, c);
+				c.offset = 0;
+			}
+			return c;
 		}
 
 		public static function create(id:int):DisplayObject
 		{
 			var c:SwfCharacter = character(id);
-			if (c == null)
+			if (c == null || c.kind == 0) // unsupported character, no timeline data
 				return null;
-			if (c.kind == SwfCharacter.PICTURE)
+			if (c.kind == SwfCharacter.PICTURE || c.kind == SwfCharacter.TILED)
 				return new SwfShape(c);
 			if (c.kind == SwfCharacter.EDITTEXT)
 				return textField(c);
@@ -178,7 +188,14 @@ package flash.display
 				c.kind = data.readUnsignedByte();
 				var size:uint = data.readUnsignedInt();
 				var end:uint = data.position + size;
-				read(data, c);
+				if (c.kind == SwfCharacter.TILED && size > 16)
+					c.regions = [];
+				if (deferTimelines && (c.kind == SwfCharacter.TIMELINE || c.kind == SwfCharacter.TILED)) {
+					_source = data;
+					c.offset = data.position;
+				} else {
+					read(data, c);
+				}
 				data.position = end;
 				while (_characters.length <= c.id)
 					_characters.push(null);
@@ -189,10 +206,24 @@ package flash.display
 		private static function read(data:ByteArray, c:SwfCharacter):void
 		{
 			var i:int, n:int;
-			if (c.kind == SwfCharacter.PICTURE) {
+			if (c.kind == SwfCharacter.PICTURE || c.kind == SwfCharacter.TILED) {
 				c.x = data.readFloat();
 				c.y = data.readFloat();
 				c.scale = data.readFloat();
+				if (c.kind == SwfCharacter.TILED) {
+					c.width = data.readUnsignedShort();
+					c.height = data.readUnsignedShort();
+					if (c.regions != null) {
+						n = ((int(c.width) + 255) >> 8) * ((int(c.height) + 255) >> 8);
+						for (i = 0; i < n; i++) {
+							var offset:int = data.readUnsignedShort();
+							var tw:int = data.readUnsignedShort();
+							var th:int = data.readUnsignedShort();
+							c.regions.push(offset);
+							c.regions.push(tw | (th << 9));
+						}
+					}
+				}
 			} else if (c.kind == SwfCharacter.TIMELINE) {
 				n = data.readUnsignedShort();
 				var labels:int = data.readUnsignedShort();

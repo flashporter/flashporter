@@ -1,6 +1,6 @@
 """A SWF (Flash movie) read for the AS2 / AVM1 line: the tag list, the sprite
 timelines, and every place that holds AVM1 action code (DoAction, DoInitAction,
-clip actions of PlaceObject2, DefineButton / DefineButton2).
+clip actions of PlaceObject2/3, DefineButton / DefineButton2).
 
     from swf import read
     movie = read(r"game.swf")          # Movie
@@ -41,7 +41,9 @@ class Timeline:
     """one movie clip's frames: the tags of each, in order (ShowFrame ends one)"""
     frames: list = field(default_factory=list)
     labels: dict = field(default_factory=dict)  # frame number -> label
-    places: list = field(default_factory=list)  # (frame, depth, character id or 0 = removed, name)
+    places: list = field(default_factory=list)  # (frame, depth, character id: -1 move, 0 remove, name, matrix)
+    opacity: dict = field(default_factory=dict)  # place index -> alpha multiplier in 8.8 format
+    events: dict = field(default_factory=dict)  # place index -> [(flags, key or 0, action bytes)]
 
 
 @dataclass
@@ -65,7 +67,11 @@ class Movie:
         """-> (actions by place, errors): every action block decoded"""
         blocks = {}
         errors = []
+        seen = {}
         for place, block in self.action_blocks:
+            seen[place] = seen.get(place, 0) + 1
+            if seen[place] > 1:
+                place += " #%d" % seen[place]
             actions, bad = decode_block(block)
             blocks[place] = actions
             for at, why in bad:
@@ -133,18 +139,22 @@ def read_matrix(r):
 
 
 def read_cxform(r, alpha):
-    """skips a CXFORM (or CXFORMWITHALPHA: four values instead of three)"""
+    """Read CXFORM and preserve the alpha multiplier for the display bridge."""
     b = Bits(r.data, r.at)
     add, mult = b.read(1), b.read(1)
     n = b.read(4)
+    opacity = 256
     if mult:
-        for _ in range(4 if alpha else 3):
-            b.signed(n)
+        for i in range(4 if alpha else 3):
+            value = b.signed(n)
+            if i == 3:
+                opacity = value
     if add:
         for _ in range(4 if alpha else 3):
             b.signed(n)
     b.align()
     r.at = b.byte()
+    return opacity
 
 
 def read_rect(data, at):
@@ -177,20 +187,71 @@ def tag_stream(body, base=0):
             return
 
 
-def _clip_actions(r, version, where, movie):
-    """CLIPACTIONS of PlaceObject2: the records' action blocks"""
+def skip_filters(r):
+    """Skip a FILTERLIST, keeping the reader at the next placement or button field."""
+    fixed = {0: 23, 1: 9, 2: 15, 3: 27, 6: 80}  # shadow, blur, glow, bevel, color matrix
+    for _ in range(r.u8()):
+        kind = r.u8()
+        if kind in fixed:
+            r.take(fixed[kind])
+        elif kind in (4, 7):  # gradient glow / bevel: RGBA and ratio per stop
+            r.take(5 * r.u8() + 19)
+        elif kind == 5:  # convolution: divisor, bias, kernel, default RGBA, flags
+            r.take(13 + 4 * r.u8() * r.u8())
+        else:
+            raise DecodeError("unknown filter %d" % kind)
+
+
+def _clip_actions(r, version):
+    """CLIPACTIONRECORD size includes the optional key code, never the size field."""
     r.u16()  # reserved
-    all_flags = r.u16() if version <= 5 else r.u32()
-    del all_flags
-    key_press = 0 if version <= 5 else 0x00020000  # ClipEventFlag::KEY_PRESS (1 << 17)
-    while r.left() > 0:
-        flags = r.u16() if version <= 5 else r.u32()
-        if flags == 0:
-            return
-        if key_press and flags & key_press:
-            r.u8()  # key code
-        size = r.u32()
-        movie.action_blocks.append(("%s clip event 0x%X" % (where, flags), r.take(size)))
+    read_flags = r.u16 if version <= 5 else r.u32
+    read_flags()  # union of all events
+    records = []
+    while True:
+        flags = read_flags()
+        if not flags:
+            return records
+        record = Reader(r.take(r.u32()))
+        key = record.u8() if flags & 0x20000 else 0
+        records.append((flags, key, record.take(record.left())))
+
+
+def _placement(t, movie, tl, place, version):
+    r = Reader(t.body)
+    f = r.u16() if t.code == 70 else r.u8()
+    depth = r.u16()
+    if f & 0x0800 or (f & 0x1000 and not (f & 2)):
+        r.cstr()  # class name
+    cid = r.u16() if f & 2 else -1
+    mat = read_matrix(r) if f & 4 else None
+    opacity = read_cxform(r, True) if f & 8 else None
+    if f & 0x10:
+        r.u16()  # ratio
+    name = r.cstr() if f & 0x20 else None
+    if f & 0x40:
+        r.u16()  # clip depth
+    frame = len(tl.frames) + 1
+    index = len(tl.places)
+    if cid >= 0 or f & 1:
+        tl.places.append((frame, depth, cid, name, mat))
+        if opacity is not None:
+            tl.opacity[index] = opacity
+    if not f & 0x80:
+        return
+    if f & 0x0100:
+        skip_filters(r)
+    for flag in (0x0200, 0x0400, 0x2000):  # blend, cache, visible
+        if f & flag:
+            r.u8()
+    if f & 0x4000:
+        r.take(4)  # background
+    records = _clip_actions(r, version)
+    if index < len(tl.places):
+        tl.events[index] = records
+    where = "%s frame %d depth %d%s" % (place, frame, depth, "" if name is None else " " + name)
+    for flags, key, block in records:
+        movie.action_blocks.append(("%s clip event 0x%X" % (where, flags), block))
 
 
 def _timeline(body, movie, place, version):
@@ -215,29 +276,11 @@ def _timeline(body, movie, place, version):
         elif code == 39 and len(b) >= 4:  # DefineSprite: id, frames, tags
             sid = struct.unpack_from("<H", b, 0)[0]
             movie.sprites[sid] = _timeline(b[4:], movie, "sprite %d" % sid, version)
-        elif code in (26, 70) and len(b) >= 3:  # PlaceObject2 / 3
-            r = Reader(b)
-            f = r.u16() if code == 70 else r.u8()
-            depth = r.u16()
-            cid = -1
-            mat = None
-            if f & 0x02:  # character
-                cid = r.u16()
-            if f & 0x04:  # matrix
-                mat = read_matrix(r)
-            if f & 0x08:  # cxform
-                read_cxform(r, True)
-            if f & 0x10:  # ratio
-                r.u16()
-            name = None
-            if f & 0x20:  # name
-                name = r.cstr()
-            if f & 0x40:  # clip depth
-                r.u16()
-            if f & 0x80:  # clip actions
-                _clip_actions(r, version, "%s frame %d depth %d%s" % (place, len(tl.frames) + 1, depth, "" if name is None else " " + name), movie)
-            if cid >= 0:
-                tl.places.append((len(tl.frames) + 1, depth, cid, name, mat))
+        elif code in (26, 70):
+            try:
+                _placement(t, movie, tl, place, version)
+            except (DecodeError, IndexError) as e:
+                movie.errors.append(("%s frame %d %s" % (place, len(tl.frames) + 1, t.name), str(e)))
             frame.append(t)
         elif code == 28 and len(b) >= 2:  # RemoveObject2
             tl.places.append((len(tl.frames) + 1, struct.unpack_from("<H", b, 0)[0], 0, None, None))
@@ -249,7 +292,8 @@ def _timeline(body, movie, place, version):
             r = Reader(b)
             cid, depth = r.u16(), r.u16()
             mat = read_matrix(r)
-            read_cxform(r, False)
+            if r.left():
+                read_cxform(r, False)
             tl.places.append((len(tl.frames) + 1, depth, cid, None, mat))
             frame.append(t)
         elif code == 43 and len(b) >= 2:  # FrameLabel
@@ -321,17 +365,11 @@ def read(path):
             bid = r.u16()
             r.u8()  # flags
             action_offset = r.u16()
-            while r.left() > 0:
-                state = r.u8()
-                if state == 0:
-                    break
-                r.u16(), r.u16()
-                read_matrix(r)
-                read_cxform(r, True)
-                if state & 0x20:  # blend mode (one byte)
-                    r.u8()
-                # (a record with the filter-list bit (0x10): not in the games surveyed)
-            if action_offset:  # the action records follow the records (Ruffle reads them so)
+            if action_offset:  # relative to the offset field, independent of the visual records
+                if action_offset < 2 or 3 + action_offset > len(b) - 4:
+                    movie.errors.append(("button %d" % bid, "bad action offset %d" % action_offset))
+                    continue
+                r.at = 3 + action_offset
                 records = []
                 while r.left() >= 4:
                     length = r.u16()  # of this record, the 4 bytes of length and conditions included
@@ -339,7 +377,8 @@ def read(path):
                     if length == 0:  # the last record: the data goes to the end
                         records.append((conditions, r.take(r.left())))
                         break
-                    if length < 4:
+                    if length < 4 or length - 4 > r.left():
+                        movie.errors.append(("button %d" % bid, "bad action size %d" % length))
                         break
                     records.append((conditions, r.take(length - 4)))
                 movie.buttons[bid] = records

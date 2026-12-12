@@ -31,7 +31,7 @@ from swfread import Cursor, apply, read_matrix, read_rect  # noqa: E402
 
 MAGIC = b"SWTL"
 VERSION = 2  # 2: a sprite's frame holds what it changed (frames()); 1 held every placement of every frame
-NOTHING, PICTURE, SPRITE, BUTTON, EDITTEXT = range(5)
+NOTHING, PICTURE, SPRITE, BUTTON, EDITTEXT, TILED = range(6)
 FONT_TAGS = (10, 48, 75)
 MAX_SCALE = 3.0  # a picture is drawn at the largest scale it is placed with, at least 1, at most this
 
@@ -89,8 +89,7 @@ class Swf:
 
     def states(self, char):
         """[[display.Placed]]: the display list of each frame of a sprite (0: the root)"""
-        frames = self.frames_of(char)
-        return [display.play(frames, n) for n in range(1, len(frames) + 1)]
+        return display.states(self.frames_of(char))
 
     def labels(self, char):
         out = []
@@ -125,9 +124,9 @@ class Swf:
     # ---- what is reached, and how large
 
     def reach(self):
-        """{character id: the largest scale it is placed with} from the root and every sprite with a class"""
+        """{character id: the largest scale it is placed with} from the root and linked sprites"""
         best = {}
-        todo = [(0, 1.0)] + [(cid, 1.0) for cid in self.classes if cid in self.m.sprites]
+        todo = [(0, 1.0)] + [(cid, 1.0) for cid in self.m.exports if cid in self.m.sprites]
         while todo:
             char, scale = todo.pop()
             if char in best and scale <= best[char] * 1.01:
@@ -139,16 +138,20 @@ class Swf:
                 lists = self.button_states(char)
             else:
                 continue
+            largest = {}
             for items in lists:
                 for it in items:
                     a, b, c, d = it.matrix[:4]
-                    todo.append((it.char, min(64.0, scale * max(math.hypot(a, b), math.hypot(c, d)))))
+                    size = min(64.0, scale * max(math.hypot(a, b), math.hypot(c, d)))
+                    if it.char not in largest or size > largest[it.char]:
+                        largest[it.char] = size
+            todo.extend(largest.items())
         return best
 
 
 # ---- pictures
 
-def shape_picture(swf, char, scale):
+def shape_picture(swf, char, scale, ss=4):
     """-> (x, y, width, height, RGBA) of a shape or bitmap: x, y its top left corner in the character's space"""
     m = swf.m
     if char in m.shapes:
@@ -156,7 +159,7 @@ def shape_picture(swf, char, scale):
         x, y = x0 / 20.0, y0 / 20.0
     else:
         x = y = 0.0
-    w, h, rgba = draw.render(m, char, 0, scale)
+    w, h, rgba = draw.render(m, char, 0, scale, ss=ss)
     return x, y, w, h, rgba
 
 
@@ -320,7 +323,8 @@ def frames(states):
     out, before = [], {}
     for items in states:
         now = {it.depth: it for it in items}
-        changed = [it for it in items if it.depth not in before or not _same(before[it.depth], it)]
+        changed = [it for it in items if it.depth not in before or
+                   (before[it.depth] is not it and not _same(before[it.depth], it))]
         taken = sorted(d for d in before if d not in now)
         out.append(entries(changed) + struct.pack(">H", len(taken)) + b"".join(struct.pack(">H", d) for d in taken))
         before = now
@@ -345,7 +349,27 @@ def sound_events(swf, char, used, warn):
     return struct.pack(">H", len(events)) + b"".join(events)
 
 
-def export(swf_path, out_dir, warn=print, sounds_dir=None):
+def tile_region(w, h, rgba):
+    """Keep only the painted part of a page. None represents a transparent page."""
+    alpha = rgba[3::4]
+    used = alpha.strip(b"\0")
+    if not used:
+        return None
+    top = (len(alpha) - len(alpha.lstrip(b"\0"))) // w
+    bottom = (len(alpha.rstrip(b"\0")) - 1) // w + 1
+    left, right = w, 0
+    for y in range(top, bottom):
+        row = alpha[y * w:(y + 1) * w]
+        left = min(left, w - len(row.lstrip(b"\0")))
+        right = max(right, len(row.rstrip(b"\0")))
+    # A transparent border keeps the filtered edge from bleeding into adjacent pixels.
+    left, top = max(0, left - 1), max(0, top - 1)
+    right, bottom = min(w, right + 1), min(h, bottom + 1)
+    pixels = b"".join(rgba[(y * w + left) * 4:(y * w + right) * 4] for y in range(top, bottom))
+    return left, top, right - left, bottom - top, pixels
+
+
+def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False):
     """writes out_dir/timeline.bin and its pictures; -> {"sprites": n, "pictures": n, ...}. With sounds_dir the
     MP3 of every sound a frame starts is written there as <sound id>.mp3 (tools/port.py makes them .dsp)."""
     swf = Swf(swf_path)
@@ -357,14 +381,15 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None):
     records, count = [], {"sprites": 0, "buttons": 0, "texts": 0, "pictures": 0, "skipped": 0, "sounds": 0}
     for char in sorted(reached):
         kind, data = NOTHING, b""
-        scale = min(MAX_SCALE, max(1.0, reached[char]))
+        # ADAPTATION: large AVM1 libraries can opt into smaller textures for the handheld.
+        scale = 1.0 if compact else min(MAX_SCALE, max(1.0, reached[char]))
         try:
             if char == 0 or char in m.sprites:
                 labels = swf.labels(char)
-                states = swf.states(char) or [[]]
-                data = struct.pack(">HH", len(states), len(labels))
+                changes = frames(swf.states(char)) or frames([[]])
+                data = struct.pack(">HH", len(changes), len(labels))
                 data += b"".join(struct.pack(">H", n) + utf(name) for n, name in labels)
-                data += b"".join(frames(states))
+                data += b"".join(changes)
                 data += sound_events(swf, char, used, warn)
                 kind = SPRITE
                 count["sprites"] += 1
@@ -381,14 +406,47 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None):
                 if char in swf.texts:
                     picture = text_picture(swf, char, scale)
                 elif char in m.shapes or char in m.bitmaps:
-                    picture = shape_picture(swf, char, scale)
+                    if compact:
+                        # ADAPTATION: large scenery is paged, with a cap on export
+                        # size for extreme SWF bounds. Keep the same scale on both axes.
+                        if char in m.shapes:
+                            left, right, top, bottom = m.shapes[char].bounds
+                            width, height = (right - left) / 20.0, (bottom - top) / 20.0
+                        else:
+                            bitmap = m.bitmaps[char]
+                            width, height = bitmap.width, bitmap.height
+                        scale = min(1.0, 3072 / max(1, width, height),
+                                    math.sqrt(2097152 / max(1, width * height)))
+                    picture = shape_picture(swf, char, scale, 1 if compact else 4)
                 else:
                     raise TimelineError(m.unsupported.get(char, "not in the SWF"))
                 if picture is not None:
                     x, y, w, h, rgba = picture
-                    (out_dir / ("%d.argb" % char)).write_bytes(output.argb_bytes(w, h, rgba))
                     data = struct.pack(">3f", x, y, scale)
-                    kind = PICTURE
+                    if compact and (w > 512 or h > 512):
+                        kind = TILED
+                        data += struct.pack(">HH", w, h)
+                        regions = bytearray()
+                        index = 0
+                        for row in range(0, h, 256):
+                            th = min(256, h - row)
+                            for col in range(0, w, 256):
+                                tw = min(256, w - col)
+                                tile = b"".join(rgba[a:a + tw * 4] for a in
+                                                range((row * w + col) * 4, ((row + th) * w + col) * 4, w * 4))
+                                region = tile_region(tw, th, tile)
+                                if region is None:
+                                    regions.extend(bytes(6))
+                                else:
+                                    dx, dy, rw, rh, pixels = region
+                                    regions.extend(struct.pack(">BBHH", dx, dy, rw, rh))
+                                    dst = out_dir / ("%d_%d.argb" % (char, index))
+                                    dst.write_bytes(output.argb_bytes(rw, rh, pixels))
+                                index += 1
+                        data += regions
+                    else:
+                        (out_dir / ("%d.argb" % char)).write_bytes(output.argb_bytes(w, h, rgba))
+                        kind = PICTURE
                     count["pictures"] += 1
         except Exception as e:  # one character that cannot be read does not stop the rest
             warn("  [warn] timeline: character %d is left out: %s" % (char, e))

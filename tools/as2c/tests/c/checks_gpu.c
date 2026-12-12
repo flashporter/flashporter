@@ -364,6 +364,42 @@ static void stroke_reference(BitmapData *to, int x0, int y0, int x1, int y1, uin
 static int check_gfx_stroke_tiles(int argc, char **argv)
 {
 	(void)argc, (void)argv;
+	/* A shallow, translucent polygon should record a few blended runs.
+	   Compare it to the unrecorded scanline rasterizer, including clipping. */
+	{
+		Number coords[] = {-4, 5, 8, 3, 16, 6, 22, 4, 34, 6, 34, 30, -4, 30, -4, 5};
+		Number matrix[] = {1, 0, 0, 1, 0, 0}, tint[] = {1, 1, 1, 1, 0, 0, 0, 0};
+		As3List *points = num_list(coords, 16), *m = num_list(matrix, 6), *ct = num_list(tint, 8);
+		As3List *fill = List_new();
+		List_push(fill, any_str("solid"));
+		List_push(fill, any_num(0x4080C0));
+		List_push(fill, any_num(0.5));
+		BitmapData *cpu = BitmapData_new(32, 24, false, 0);
+		BitmapData *gpu = BitmapData_new(32, 24, false, 0);
+		BitmapData_pixelsNow(cpu);
+		BitmapData_pixelsNow(gpu);
+		GraphicsRaster_fillPolygon(cpu, points, fill, m, ct);
+		Gpu_beginFrame(gpu);
+		Gpu_recording = true;
+		bool ok = GraphicsRaster_recordable(gpu, points, fill, m, ct);
+		if (ok) {
+			GraphicsRaster_fillPolygon(gpu, points, fill, m, ct);
+		}
+		Gpu_recording = false;
+		if (!ok || Gpu_list.count < 1 || Gpu_list.count > 10) {
+			printf("translucent spans were not combined\n");
+			return 1;
+		}
+		Gpu_playSoftware(&Gpu_list, gpu, false);
+		for (int y = 0; y < 24; y++) {
+			for (int x = 0; x < 32; x++) {
+				if (BitmapData_getPixel32(cpu, x, y) != BitmapData_getPixel32(gpu, x, y)) {
+					printf("translucent span mismatch %d %d\n", x, y);
+					return 1;
+				}
+			}
+		}
+	}
 	/* long ones (several pieces and a rest), every direction, steep and flat, partly outside */
 	static const int lines[][4] = {{0, 100, 300, 0}, {319, 100, 19, 0}, {10, 0, 49, 117}, {300, 110, 100, 10},
 		{5, 5, 125, 65}, {-40, 90, 160, -10}, {0, 118, 319, 11}, {200, 0, 200, 119}};

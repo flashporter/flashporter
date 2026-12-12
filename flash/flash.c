@@ -1780,6 +1780,29 @@ BitmapData *Embed_bitmapData(const char *embedName)
 	return bd;
 }
 
+/* One bit per pixel, contiguous across rows, least significant bit first.
+   Callers cache only immutable SWF assets. Read the same alpha as getPixel32. */
+As3Bytes *NativePicture_alphaMask(const BitmapData *bd)
+{
+	As3Bytes *bits = As3Bytes_new();
+	if (bd == NULL || bd->width <= 0 || bd->height <= 0) {
+		return bits;
+	}
+	uint32_t count = (uint32_t)bd->width * (uint32_t)bd->height;
+	As3Bytes_set_length(bits, (count + 7) / 8);
+	BITMAP_PIXELS(bd);
+	for (uint32_t i = 0; i < count; i += 8) {
+		unsigned byte = 0;
+		for (uint32_t j = 0; j < 8 && i + j < count; j++) {
+			if (bd->pixels[i + j] >> 24) {
+				byte |= 1u << j;
+			}
+		}
+		As3Bytes_set(bits, (int32_t)(i >> 3), (int32_t)byte);
+	}
+	return bits;
+}
+
 bool Embed_exists(const char *embedName)
 {
 	EmbedImage *e = embed_entry(embedName);

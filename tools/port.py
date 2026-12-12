@@ -2,6 +2,7 @@
 """FlashPorter: a Flash game translated with its own Flixel (any version) to the 3DS. Run it in the flashporter folder,
 for a game folder next to it (its ActionScript, assets and port.json):
 
+  python tools/port.py --game ../<name> inspect-swf  audit an AVM1 source without generating a game
   python tools/port.py --game ../<name> gen      as2c -> generated/game/gen
   python tools/port.py --game ../<name> check    gen + rules + assets + PC build + run -> build/translated/out/*.png
   python tools/port.py --game ../<name> build    3DS build -> release/<name>.3dsx
@@ -1057,6 +1058,13 @@ def cmd_gen(_a):
     import port_hooks_gen
     gen_h = (tmp / "gen.h").read_text(encoding="utf-8", errors="replace") if (tmp / "gen.h").exists() else ""
     (tmp / "PortHooks.c").write_text(PORT_HOOKS_C + port_state_c(CFG.get("hooks"), gen_h) + port_hooks_gen.extra(CFG.get("hooks")), encoding="utf-8", newline="\n")
+    header = TR_GAME_H
+    if CFG.get("avm1", {}).get("player"):
+        source = ROOT / CFG["avm1"]["source"]
+        if timeline_swf() != source:
+            fail("The AVM1 player requires the same SWF for its timeline and action tables")
+        run([sys.executable, ENG / "tools/avm1/avm1c.py", source, "--symbols", "--native", "--out", tmp / "movie_actions.c"])
+        header = "#define FLASH_AVM1_PLAYER 1\n" + header
     # only files whose text changed get a new time: the build compiles only those again
     new = {f.name for f in tmp.iterdir()}
     for f in gen.iterdir():
@@ -1068,7 +1076,7 @@ def cmd_gen(_a):
             shutil.copy2(f, dst)
             os.utime(dst, None)
     shutil.rmtree(tmp, ignore_errors=True)
-    write_if_changed(TR / "game/game.h", TR_GAME_H)
+    write_if_changed(TR / "game/game.h", header)
     # the controls: port.json "3ds": {"keys"}, else Flash_keyMap's default
     keys = PCFG.get("keys")
     if keys and not any(str(k[0]).upper() == "START" for k in keys):
@@ -1277,7 +1285,8 @@ def assets_translated():
     if timeline_swf():
         import export_timeline
         tl_sounds = ROOT / "build" / "timeline_sounds"
-        timeline_count = export_timeline.export(timeline_swf(), ROMFS / "_swf", sounds_dir=tl_sounds)
+        timeline_count = export_timeline.export(timeline_swf(), ROMFS / "_swf", sounds_dir=tl_sounds,
+                                                compact=CFG.get("avm1", {}).get("compact", False))
         for mp3 in sorted(tl_sounds.glob("*.mp3")) if tl_sounds.is_dir() else []:
             sound_jobs.append((mp3, "_swf/sound" + mp3.name))
             counts["sounds"] += 1
@@ -1471,7 +1480,7 @@ def obj_name(f):
 
 def include_roots():
     """include folders after vendor/: generated/ first (platform/flash includes "game/game.h")"""
-    return [TR, ENG]
+    return [TR, ENG] + ([ENG / "as3"] if CFG.get("avm1", {}).get("player") else [])
 
 
 def has_overrides():
@@ -2087,6 +2096,23 @@ def cmd_controls(a):
         print("(nothing written to port.json: --apply does that)")
 
 
+def cmd_inspect_swf(a):
+    """Read-only check for AVM1 projects. The AS3 build needs a document class."""
+    config = CFG.get("avm1", {})
+    source = a.swf or (config.get("source") if isinstance(config, dict) else None)
+    if not isinstance(source, str) or not source:
+        fail('pass --swf FILE or set port.json "avm1": {"source": "original/movie.swf"}')
+    path = Path(source).resolve() if a.swf else (ROOT / source).resolve()
+    if not path.is_file():
+        fail("missing SWF %s (an explicit --swf FILE overrides the project path)" % path)
+    tools = ENG / "tools/avm1"
+    if not (tools / "swf_survey.py").exists():
+        fail("inspect-swf needs the full FlashPorter tools folder")
+    run([sys.executable, tools / "swf_survey.py", "--vm", "--strict-as2", path])
+    run([sys.executable, tools / "avm1c.py", path, "--symbols", "--verify"])
+    print("AVM1 data checked. No game was built or run.")
+
+
 def cmd_all(a):
     cmd_check(a)
     cmd_build(a)
@@ -2100,6 +2126,8 @@ def main():
     ap.add_argument("--base", action="store_true",
                     help="build the plain generated C without the game's port/ overrides (to compare the two)")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("inspect-swf", help="inspect an AVM1 source and verify its action tables in memory")
+    p.add_argument("--swf", help="SWF path relative to the current directory, overriding avm1.source")
     for name in ("doctor", "assets", "host", "rules", "build", "icon", "gen", "sync", "verify", "override-accept", "lang-scan"):
         sub.add_parser(name)
     for name in ("run", "check", "all", "debug"):
@@ -2145,7 +2173,7 @@ def main():
     set_translated()
     if not (ENG / "tools/as2c").is_dir() and a.cmd in ("gen", "assets", "check", "all", "sync", "publish", "override-accept"):
         fail("%s: only FlashPorter translates a game (https://github.com/flashporter/flashporter); here: build, cia, icon, deploy, host, run, verify" % a.cmd)
-    {"gen": cmd_gen, "doctor": cmd_doctor, "assets": cmd_assets, "host": cmd_host, "run": cmd_run, "rules": cmd_rules, "check": cmd_check,
+    {"inspect-swf": cmd_inspect_swf, "gen": cmd_gen, "doctor": cmd_doctor, "assets": cmd_assets, "host": cmd_host, "run": cmd_run, "rules": cmd_rules, "check": cmd_check,
      "build": cmd_build, "cia": cmd_cia, "debug": cmd_debug, "deploy": cmd_deploy, "all": cmd_all, "azahar": cmd_azahar,
      "icon": cmd_icon, "sync": cmd_sync, "publish": cmd_publish, "verify": cmd_verify, "override-accept": cmd_override_accept,
      "controls": cmd_controls, "lang-scan": cmd_lang_scan}[a.cmd](a)

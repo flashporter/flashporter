@@ -50,6 +50,9 @@ extern uint32_t Gpu3ds_parks, Gpu3ds_unparks; /* surfaces moved to linear memory
 /* automatic surfaces refused by Gpu_surfaceRoom (gpu.c surface_room): no two slots open, no video memory; runtime.log */
 extern uint32_t Gpu3ds_refusedSlots, Gpu3ds_refusedVram;
 int Gpu3ds_openSlots(void); /* surface slots without an owner */
+/* the largest block of video memory that can be had now, in either bank and in each (gpu.c, platform/common/memprobe.h):
+   with vramSpaceFree, whether the free memory is in one piece. Runs on the main thread only (VRAM is taken there) */
+void Gpu3ds_vramLargest(size_t *any, size_t *bankA, size_t *bankB);
 /* media.c: the memory of one sound (or stream buffer) that is not playing given back; false: none left */
 bool Media3ds_giveOne(void);
 /* media.c, once a frame: the short sounds not played yet are read one after the other, by the reader thread */

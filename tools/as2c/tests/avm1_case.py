@@ -1,0 +1,35 @@
+"""Build a real AVM1 movie for @avm1_places, through the production packer."""
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(TOOLS / "avm1"))
+sys.path.insert(0, str(TOOLS / "swfdraw"))
+import assemble as a
+import test_draw as fx
+
+
+def write(folder):
+    load = a.push("start", "this") + a.op("getVariable") + a.push("_x") + a.op("getMember") + a.op("setVariable")
+    tick = a.push("ticks", "ticks") + a.op("getVariable") + a.op("increment") + a.op("setVariable")
+    load += a.push("ticks", 0) + a.op("setVariable")
+    for prop in ("getBytesLoaded", "getBytesTotal"):
+        load += a.push(prop + "Result", 0, "this") + a.op("getVariable") + a.push(prop) + a.op("callMethod") + a.op("setVariable")
+    events = struct.pack("<HI", 0, 3)
+    for flags, code in [(1, load), (2, tick)]:
+        events += struct.pack("<II", flags, len(code) + 1) + code + b"\0"
+    place = fx.tag(26, struct.pack("<BHH", 0xAE, 1, 7) + fx.matrix(tx=200) + fx.cxform((256, 256, 256, 0)) + b"child\0" + events + bytes(4))
+    move = fx.place2(None, 1, fx.matrix(0, 1, -1, 0, tx=400), move=True)
+    stop = fx.tag(12, a.op("stop") + a.op("end"))
+    mark = fx.tag(12, a.push("ok", 4) + a.op("pushDuplicate") + a.op("add") + a.op("setVariable") + a.op("end"))
+    data = fx.swf([fx.sprite(7, [stop, mark, fx.show_frame()]), place, fx.show_frame(),
+                   move, stop, fx.show_frame(), fx.tag(28, struct.pack("<H", 1)), fx.show_frame(),
+                   place, fx.show_frame(), move, fx.show_frame(), fx.show_frame()])
+    path = folder / "actions.swf"
+    # fx.swf writes a one-frame header. The root in this test has six ShowFrames.
+    frame_count = 8 + len(fx.rect(0, 11000, 0, 8000)) + 2
+    path.write_bytes(data[:frame_count] + struct.pack("<H", 6) + data[frame_count + 2:])
+    subprocess.run([sys.executable, str(TOOLS / "avm1/avm1c.py"), str(path), "--native", "--out", str(folder / "actions.inc")],
+                   check=True)

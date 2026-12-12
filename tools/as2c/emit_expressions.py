@@ -2,7 +2,7 @@
 A responsibility group of emit.py, mixed into Emitter."""
 import re
 
-from emit_base import E, NUM_CT, PRIM_CT, VALUE_STRUCTS, cstr
+from emit_base import E, any_binary, NUM_CT, PRIM_CT, VALUE_STRUCTS, cstr
 from parse import Node
 
 
@@ -358,12 +358,14 @@ class EmitExpressions:
                     if other.kind == "method":  # a method (`init != null`): never null
                         return E("true" if neg else "false", "Boolean")
                     return E("%sany_is_null(%s)" % (neg, self.conv(other, "*", "Any")), "Boolean")
-                return E("%s%s(%s, %s)" % (neg, "any_strict_eq" if strict else "any_eq", self.conv(a, "*", "Any"), self.conv(b, "*", "Any")), "Boolean")
+                expr = any_binary("===" if strict else "==", self.conv(a, "*", "Any"), self.conv(b, "*", "Any"))
+                return E(neg + expr.c, "Boolean")
             if (a.t in ("XML", "XMLList") or b.t in ("XML", "XMLList")) and a.c != "NULL" and b.c != "NULL" and (a.t != b.t or not strict):
                 # E4X: XML against a String, a number... compares its text (npc_list.(ID == 3)); XML against XML and
                 # XMLList against XMLList by content (any_eq, ECMA-357 11.5.1), not as the same object: x.p == y.p
                 # was false for two <p>5</p> (2026-12-02, T_XmlEqualsE4X). === stays identity
-                return E("%s%s(%s, %s)" % (neg, "any_strict_eq" if strict else "any_eq", self.conv(a, "*", "Any"), self.conv(b, "*", "Any")), "Boolean")
+                expr = any_binary("===" if strict else "==", self.conv(a, "*", "Any"), self.conv(b, "*", "Any"))
+                return E(neg + expr.c, "Boolean")
             if (act.startswith("As3") and "Callback" in act) or (bct.startswith("As3") and "Callback" in bct):
                 cb = a if "Callback" in act else b
                 return E("(%s.fn %s NULL)" % (self.paren(cb.c), op[:2]), "Boolean")
@@ -383,7 +385,7 @@ class EmitExpressions:
                 if act != "const char *" and bct != "const char *":
                     # an untyped value + anything: number addition or string concatenation, decided by the
                     # value at run time (v + 1 is 2 for 1 and "11" for "1")
-                    return E("any_add(%s, %s)" % (self.conv(a, "*", "Any"), self.conv(b, "*", "Any")), "*", "Any")
+                    return any_binary("+", self.conv(a, "*", "Any"), self.conv(b, "*", "Any"))
             parts = self.cat_parts(n)
             return E("AS3_CAT(%s)" % ", ".join(parts), "String")
         if op == "in":

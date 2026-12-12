@@ -2930,6 +2930,18 @@ As3Dict *Dict_of(int count, ...)
 	return d;
 }
 
+/* A stored undefined value still shadows the prototype. */
+bool Dict_tryGet(const As3Dict *d, const char *key, Any *out, uint32_t *slot)
+{
+	int32_t i = dict_find(d, key);
+	if (i < 0) {
+		return false;
+	}
+	*slot = (uint32_t)i;
+	*out = d->values[i];
+	return true;
+}
+
 bool Dict_has(const As3Dict *d, const char *key)
 {
 	return dict_find(d, key) >= 0;

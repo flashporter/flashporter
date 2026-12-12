@@ -28,6 +28,54 @@ static int check_pen(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @mem_largest: platform/common/memprobe.h against a first-fit allocator of fixed holes (free memory in pieces) */
+static size_t memHoles[4];
+static int memHoleCount, memTries;
+static char memBlock;
+static void *mem_take(size_t bytes)
+{
+	memTries++;
+	for (int i = 0; i < memHoleCount; i++) {
+		if (memHoles[i] >= bytes) {
+			return &memBlock;
+		}
+	}
+	return NULL;
+}
+static void mem_give(void *block)
+{
+	(void)block;
+}
+static int check_mem_largest(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const struct { const char *name; size_t holes[4]; int count; size_t upTo, grain, low, high; } t[] = {
+		{"holes, exact", {300, 1000, 50}, 3, 1350, 1, 1000, 1000},
+		{"holes, 16 apart", {300, 1000, 50}, 3, 1350, 16, 985, 1000},
+		{"one block, all of it", {4096}, 1, 4096, 1, 4096, 4096},
+		{"nothing free", {0}, 0, 0, 1, 0, 0},
+		{"none fits the total", {64, 64, 64}, 3, 192, 1, 64, 64}};
+	int bad = 0;
+	for (int k = 0; k < (int)(sizeof t / sizeof t[0]); k++) {
+		memHoleCount = t[k].count;
+		for (int i = 0; i < t[k].count; i++) {
+			memHoles[i] = t[k].holes[i];
+		}
+		memTries = 0;
+		size_t got = Mem_largest(mem_take, mem_give, t[k].upTo, t[k].grain);
+		if (got < t[k].low || got > t[k].high || memTries > 16) {
+			printf("%s: %lu (%d tries) instead of %lu..%lu\n", t[k].name, (unsigned long)got, memTries, (unsigned long)t[k].low,
+				(unsigned long)t[k].high);
+			bad++;
+		}
+	}
+	if (bad) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @map_view */
 static int check_map_view(int argc, char **argv)
 {

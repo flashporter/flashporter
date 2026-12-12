@@ -50,7 +50,13 @@ def movie():
     # (8 pictures: a clip of fewer is not worth one, and 8 is one run of SwfClip; the first 7 lie on each other)
     still = [fx.place2(1, d, fx.matrix()) for d in range(1, 8)] + [fx.place2(1, 8, fx.matrix(tx=600)), fx.show_frame(),
              fx.place2(None, 8, fx.matrix(tx=1200), move=True), fx.show_frame()]
-    return fx.swf([fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.sprite(2, ball, frames=2), fx.button2(3, states),
+    blur = bytes([1, 1]) + bytes(9)  # count, BlurFilter, two FIXEDs and flags
+    record = struct.pack("<HH", 1, 1) + fx.matrix() + fx.cxform()
+    button = fx.tag(34, struct.pack("<HBH", 11, 0, 0) + bytes([0x11]) + record + blur +
+                    bytes([2]) + record + bytes([0]))
+    filtered = fx.tag(70, struct.pack("<HHH", 0x306, 1, 1) + fx.matrix() + blur + bytes([8]))
+    return fx.swf([fx.place2(13, 3, fx.matrix()), button, fx.sprite(12, [filtered, fx.show_frame()]), fx.place2(11, 1, fx.matrix()),
+                   fx.place2(12, 2, fx.matrix()), fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.sprite(2, ball, frames=2), fx.button2(3, states),
                    fx.sprite(10, still, frames=2),
                    edit_text(5, "hello"), fx.sprite(6, steps, frames=4),
                    fx.sprite(7, [fx.place2(1, 1, fx.matrix(), clip=2), fx.show_frame()]), fx.tag(14, mp3),
@@ -63,3 +69,9 @@ def write(folder):
         swf = Path(tmp) / "case.swf"
         swf.write_bytes(movie())
         export_timeline.export(swf, folder)
+
+    # One more than the resident set. Distinct colours catch a stale slot.
+    for index in range(129):
+        width = 3 if index == 128 else 256
+        pixels = bytes([index + 1, 0, 0, 255]) * (width * 4)
+        (Path(folder) / ("90_%d.argb" % index)).write_bytes(export_timeline.output.argb_bytes(width, 4, pixels))

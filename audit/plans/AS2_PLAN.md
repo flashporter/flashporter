@@ -1,5 +1,7 @@
 # AS2 / AVM1 desteği - Yol B planı
 
+> **13 December 2026.** [B2 decision and implementation plan](AVM1_AOT_2026-12-13.md) supersedes the initial B1 priority below. The SM63 measurements support moving to whole-function compilation through AS2C.
+
 **Tarih:** 8 Aralık 2026. **Kaynak analiz:** [AS2 vs AS3](../topics/AS2_VS_AS3.md) (§5-9),
 [büyük projeler planı](../plans/BIG_PROJECTS_PLAN.md) §2, [AVM1 taraması](#1-tarama-verisi).
 
@@ -79,6 +81,16 @@ durumları kapsar, doğruluğu önce ölçülür. 3DS'te hız yetmezse (measure!
 modelinin (`Any`, `As3List`, `As3Dict`) üstünde. B2, yalnız ölçüm gösterirse gündeme gelir. Bu yüzden
 çevirici hattının işi bytecode'u C verisine gömmek (bir `tools/avm1/avm1c.py` paketleyici) ve
 zaman çizelgesi/sembol tablolarını üretmek; çalışma anı VM'i yorumlar.
+
+**Düzeltme (12 Aralık 2026): ince adaptör.** Mimari kayıt şu şekilde düzeltilir: AS2 hattı ayrı bir
+runtime dünyası olarak değil, mevcut runtime üzerinde **ince bir adaptör** olarak ele alınır
+([AS2_VS_AS3](../topics/AS2_VS_AS3.md) §6: tek runtime, çift API yüzeyi - property alias'ları, tek
+listener listesi, tek XML ağacı, tek Sound struct'ı). Seçilme nedeni **bakımın daha kolay olmasıdır**:
+her özellik tek kez uygulanır, iki API yüzeyi aynı veriye erişir ve iki ayrı runtime'ı senkron tutma
+yükü doğmaz. Bugünkü `as3/avm1.c` bu yönün ilk adımıdır: kendi değer modelini, GC'sini ve display
+list'ini yazmaz; AS3'ün `Any`/`As3List`/`As3Dict`, GC ve display list'ini kullanır. B1 yorumlayıcı
+kararı bununla çelişmez: yorumlayıcı, ince adaptörün AS2 tarafındaki yürütücüsüdür; B2 yalnız ölçüm
+gerekirse devreye girer.
 
 ---
 
@@ -246,7 +258,9 @@ clip/button olayları, AS2 API köprüleri, `lib_as2/` sınıfları, AVM1 test a
 - **Zaman çizelgesi semantiği:** kare script'leri, clip olayları, `gotoAndPlay` sonrası davranış
   ince ayrıntı; Ruffle kaynağı ve oyunlarla doğrulanmalı.
 - **Performans:** AVM1 yorumlayıcısı 3DS'te yeterli olmayabilir; ölçüm sonrası B2 kararı.
-- **Bakım:** iki hattın (AS3 + AS2) ayrı runtime'ı uzun vadede yük.
+- **Bakım:** İnce adaptör yaklaşımı bu yükü azaltmak için seçildi (tek runtime, çift API yüzeyi;
+  gerekçe: bakım kolaylığı). Kalan yük AVM1 semantiği ile geniş AS2 API yüzeyidir; iki test dünyası
+  ayrı kalır.
 - **Doğruluk kaynağı:** Flash Player yok; Ruffle en iyi referans, ama birebir değil.
 - **Kullanıcı kararı:** B1 mi B2 mi başlanacağı ve AS2'ye ne kadar öncelik verileceği.
 

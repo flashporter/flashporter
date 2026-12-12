@@ -638,6 +638,79 @@ void GraphicsRaster_stageBitmap(BitmapData *bd)
 	Gpu_stageBitmap(bd);
 }
 
+static uint32_t crossings(const Number *pts, uint32_t count, Number cy, Number *xs)
+{
+	uint32_t nx = 0;
+	/* the edges of every subpath, each closed */
+	uint32_t s = 0;
+	while (s < count) {
+		uint32_t e = s;
+		while (e < count && !isnan(pts[e]))
+			e += 2;
+		uint32_t n = (e - s) / 2;
+		for (uint32_t k = 0; k < n; k++) {
+			Number ax = pts[s + k * 2], ay = pts[s + k * 2 + 1];
+			uint32_t j = (k + 1) % n;
+			Number bx = pts[s + j * 2], by = pts[s + j * 2 + 1];
+			if ((ay <= cy && by > cy) || (by <= cy && ay > cy)) {
+				xs[nx++] = ax + (cy - ay) / (by - ay) * (bx - ax);
+			}
+		}
+		s = e + 2;
+	}
+	qsort(xs, nx, sizeof *xs, by_number);
+	return nx;
+}
+
+/* Coalesce equal runs of a translucent solid into blended GPU rectangles.
+   Bound both work and command count. Validate the entire shape before
+   recording anything so a complex path can still use the CPU layer. */
+static bool blended_runs(BitmapData *target, const Path *path, bool draw)
+{
+	if (path->f.kind != FILL_SOLID || path->count < 6 || path->count > 192 ||
+		(path->count & 1) || !Gpu_records(target) || target->height > 1024) {
+		return false;
+	}
+	uint32_t color = argb(path->f.rgb, path->f.alpha, path->ct);
+	if ((color >> 24) == 255 || is_rect(path->pts, path->count)) {
+		return false;
+	}
+	for (uint32_t i = 0; i < path->count; i++) {
+		if (!isfinite(path->pts[i]) || fabs(path->pts[i]) > 1e7) {
+			return false;
+		}
+	}
+	struct Span { int x, y, w, h; } runs[48];
+	Number xs[98];
+	int nr = 0;
+	int y0 = (int)ceil(path->minY - 0.5), y1 = (int)as3_floor(path->maxY - 0.5);
+	if (y0 < 0) { y0 = 0; }
+	if (y1 >= target->height) { y1 = target->height - 1; }
+	for (int y = y0; y <= y1; y++) {
+		uint32_t nx = crossings(path->pts, path->count, y + 0.5, xs);
+		for (uint32_t i = 0; i + 1 < nx; i += 2) {
+			int a = (int)ceil(xs[i] - 0.5), b = (int)as3_floor(xs[i + 1] - 0.5);
+			if (a < 0) { a = 0; }
+			if (b >= target->width) { b = target->width - 1; }
+			if (a > b) { continue; }
+			int w = b - a + 1;
+			if (nr && runs[nr - 1].x == a && runs[nr - 1].w == w && runs[nr - 1].y + runs[nr - 1].h == y) {
+				runs[nr - 1].h++;
+			} else {
+				if (nr == 48) { return false; }
+				runs[nr++] = (struct Span){a, y, w, 1};
+			}
+		}
+	}
+	if (draw) {
+		for (int i = 0; i < nr; i++) {
+			struct Span r = runs[i];
+			Gpu_fillBlend(target, Rectangle_new(r.x, r.y, r.w, r.h), color);
+		}
+	}
+	return true;
+}
+
 /* GraphicsRaster.recordable (tools/as2c/lib_native): is target recorded for the GPU and is this fill one the GPU
    draws by itself (an opaque colour or a gradient along one axis, over one axis-aligned rectangle)? Then the
    library fills it straight into target (DisplayObject.drawContent) instead of into a layer bitmap of its own
@@ -652,7 +725,7 @@ bool GraphicsRaster_recordable(BitmapData *target, As3List *ptsList, As3List *fi
 	if (!read_path(&p, ptsList, fillList, mList, ctList)) {
 		return false;
 	}
-	bool ok = false;
+	bool ok = blended_runs(target, &p, false);
 	if (is_rect(p.pts, p.count)) {
 		if (p.f.kind == FILL_SOLID) {
 			ok = (argb(p.f.rgb, p.f.alpha, p.ct) >> 24) == 255; /* rect_fill: one fillRect */
@@ -762,6 +835,10 @@ void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *f
 	if (!read_path(&path, ptsList, fillList, mList, ctList)) {
 		return;
 	}
+	if (blended_runs(target, &path, true)) {
+		free_path(&path);
+		return;
+	}
 	Number *pts = path.pts;
 	uint32_t count = path.count;
 	Number minY = path.minY, maxY = path.maxY;
@@ -800,25 +877,7 @@ void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *f
 		ramp_init(&ramp, &f, ct);
 		for (int32_t y = y0; xs != NULL && y <= y1; y++) {
 			Number cy = y + 0.5;
-			uint32_t nx = 0;
-			/* the edges of every subpath, each closed */
-			uint32_t s = 0;
-			while (s < count) {
-				uint32_t e = s;
-				while (e < count && !isnan(pts[e]))
-					e += 2;
-				uint32_t n = (e - s) / 2;
-				for (uint32_t k = 0; k < n; k++) {
-					Number ax = pts[s + k * 2], ay = pts[s + k * 2 + 1];
-					uint32_t j = (k + 1) % n;
-					Number bx = pts[s + j * 2], by = pts[s + j * 2 + 1];
-					if ((ay <= cy && by > cy) || (by <= cy && ay > cy)) {
-						xs[nx++] = ax + (cy - ay) / (by - ay) * (bx - ax);
-					}
-				}
-				s = e + 2;
-			}
-			qsort(xs, nx, sizeof *xs, by_number);
+			uint32_t nx = crossings(pts, count, cy, xs);
 			for (uint32_t q = 0; q + 1 < nx; q += 2) {
 				int32_t xa = (int32_t)ceil(xs[q] - 0.5), xb = (int32_t)as3_floor(xs[q + 1] - 0.5);
 				if (xa < 0) { xa = 0; }

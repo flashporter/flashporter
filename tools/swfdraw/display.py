@@ -10,7 +10,7 @@ timeline, one frame a parent frame, looping (its scripts are not run) and
 limited by MAX_DEPTH. A placement's clip depth masks the objects under it.
 """
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import raster
 import shape
@@ -56,12 +56,24 @@ def play(frames, frame, errors=None):
     if frame > len(frames):
         _error(errors, "frame %d of %d: the last frame is drawn" % (frame, len(frames)))
     for n in range(1, min(frame, len(frames)) + 1):
-        for tag in frames[n - 1]:
-            try:
-                _tag(tag, dl, n, errors)
-            except Exception as e:
-                _error(errors, "frame %d tag %d: %s" % (n, tag.code, e))
+        _apply_frame(frames[n - 1], dl, n, errors)
     return [dl[d] for d in sorted(dl)]
+
+
+def states(frames, errors=None):
+    """One pass. A move replaces its record so earlier frames keep their own transforms."""
+    dl = {}
+    for n, tags in enumerate(frames, 1):
+        _apply_frame(tags, dl, n, errors)
+        yield [dl[d] for d in sorted(dl)]
+
+
+def _apply_frame(tags, dl, n, errors):
+    for tag in tags:
+        try:
+            _tag(tag, dl, n, errors)
+        except Exception as e:
+            _error(errors, "frame %d tag %d: %s" % (n, tag.code, e))
 
 
 def _tag(tag, dl, n, errors):
@@ -89,7 +101,7 @@ def _tag(tag, dl, n, errors):
         c = _cur(tag)
         f = c.u16()
         rec = Placed(0, c.u16(), placed_frame=n)
-        if f & 0x0800:  # class name
+        if f & 0x0800 or (f & 0x1000 and not (f & 2)):  # class name
             c.cstr()
         rec.char = c.u16() if f & 0x0002 else None
         rec.matrix = read_matrix(c) if f & 0x0004 else None
@@ -99,9 +111,9 @@ def _tag(tag, dl, n, errors):
         if f & 0x0020:
             rec.name = c.cstr()
         rec.clip_depth = c.u16() if f & 0x0040 else None
-        if f & 0x0100:  # filter list: not read, and the fields after it cannot be reached
-            _move(dl, rec, bool(f & 0x0001), errors)
-            return
+        if f & 0x0100:
+            from swf import skip_filters
+            skip_filters(c)
         if f & 0x0200:  # blend mode
             rec.blend = c.u8()
         if f & 0x0400:  # bitmap cache
@@ -142,6 +154,7 @@ def _place(dl, rec):
 def _move(dl, rec, move, errors):
     old = dl.get(rec.depth)
     if move and old is not None:
+        old = dl[rec.depth] = replace(old)
         if rec.char is not None:
             old.char = rec.char
             old.placed_frame = rec.placed_frame

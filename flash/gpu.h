@@ -127,6 +127,7 @@ extern BitmapData *Gpu_screen;
 extern GpuList Gpu_list;
 
 void Gpu_beginFrame(BitmapData *screen);
+void Gpu_pruneCopies(void); /* after recording both screens, before GPU submission */
 /* platform: frees the texture of a bitmap being disposed */
 extern void (*Gpu_releaseTexture)(BitmapData *self);
 /* the platform writes a GPU surface's picture (as the last played frame left it) into its CPU pixels; false: it cannot.

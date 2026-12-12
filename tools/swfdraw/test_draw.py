@@ -977,6 +977,19 @@ def _encoded(fmt, size=(4, 4), color=(200, 30, 40)):
 
 @unittest.skipUnless(HAVE_PIL, "Pillow is not installed")
 class JpegTest(unittest.TestCase):
+    def test_shared_tables(self):
+        # 2026-12-12: DefineBits with its own SOI failed after JPEGTables (Super Mario 63).
+        jpeg = _encoded("JPEG")
+        start = jpeg.index(b"\xff\xdb")  # extract just the first quantization table
+        end = start + 2 + struct.unpack_from(">H", jpeg, start + 2)[0]
+        tables = jpeg[:2] + jpeg[start:end] + jpeg[-2:]
+        image = jpeg[:start] + jpeg[end:]
+        ref = load(swf([jpeg2(5, jpeg)])).bitmaps[5]
+        for part in (image, image[2:]):
+            m = load(swf([tag(8, tables), tag(6, struct.pack("<H", 5) + part)]))
+            self.assertFalse(m.errors)
+            self.assertEqual(m.bitmaps[5], ref)
+
     def test_jpeg_bitmap(self):
         m = load(swf([jpeg2(5, _encoded("JPEG"))]))
         w, h, rgba = draw.render(m, 5, ss=1)

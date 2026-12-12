@@ -15,6 +15,26 @@ FlashKey Flash_keyMap[FLASH_MAX_KEYS] = {
 int Flash_stageW, Flash_stageH;
 /* FlashMediaBackend_musicEnabled / masterVolume: flash/sound_backend.c */
 static Any stage;
+#ifdef FLASH_AVM1_PLAYER
+#include "../../as3/avm1.h"
+extern const Avm1ClipData avm1_clips[];
+extern const Avm1ButtonData avm1_buttons[];
+extern const Avm1Symbol avm1_symbols[];
+extern const int avm1_clipCount, avm1_buttonCount, avm1_symbolCount;
+extern const uint32_t avm1_movieBytes;
+extern const Avm1Program avm1_program;
+extern const double avm1_movieRate;
+static Avm1 *movieVM;
+static Any movieRoot;
+static double movieTime;
+static unsigned movieMouse;
+static bool movie_key(uint32_t code);
+static Any movie_picture(int id)
+{
+	DisplayObject *picture = SwfTimeline_create(id);
+	return picture ? any_obj(picture) : ANY_UNDEF;
+}
+#endif
 static uint32_t stageColor;
 static uint32_t lastButtons;
 static bool lastTouching;
@@ -274,6 +294,28 @@ static bool start_document(void)
 		dyn_set(any_class(display), "layerTarget", any_raw(stagePicture));
 	}
 	Any doc = as3_newv(docClass, 0, NULL);
+#ifdef FLASH_AVM1_PLAYER
+	if (doc.tag == ANY_T_OBJ) {
+		movieVM = Avm1_new();
+		movieVM->program = &avm1_program;
+		movieVM->movieBytes = avm1_movieBytes;
+		movieVM->picture = movie_picture;
+		movieVM->keyDown = movie_key;
+		Avm1Movie_setButtons(movieVM, avm1_buttons, avm1_buttonCount);
+		Avm1Movie_setSymbols(movieVM, avm1_symbols, avm1_symbolCount);
+		movieRoot = Avm1Movie_new(movieVM, avm1_clips, avm1_clipCount);
+		if (movieRoot.tag != ANY_T_OBJ) {
+			return false;
+		}
+		Any displayRoot = Dict_get(movieRoot.u.p, any_str("@display"));
+		if (displayRoot.tag != ANY_T_OBJ) {
+			return false;
+		}
+		dyn_callv(doc, "addChild", 1, &displayRoot);
+		movieTime = 0;
+		movieMouse = 0;
+	}
+#endif
 	dyn_set(any_class(display), "adoptingStage", ANY_NULL);
 	dyn_set(any_class(display), "adoptingClass", ANY_NULL);
 	return doc.tag == ANY_T_OBJ;
@@ -509,6 +551,17 @@ static uint32_t ownKeys[MAX_OWN_KEYS];
 static int ownKeyCount;
 
 static uint32_t keysDown[FLASH_MAX_KEYS]; /* key codes that are down (sent keyDown), 0-terminated */
+#ifdef FLASH_AVM1_PLAYER
+static bool movie_key(uint32_t code)
+{
+	for (int i = 0; i < FLASH_MAX_KEYS && keysDown[i]; i++) {
+		if (keysDown[i] == code) {
+			return true;
+		}
+	}
+	return false;
+}
+#endif
 
 static bool own_key(uint32_t code)
 {
@@ -739,6 +792,9 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		downTarget = mouse_target(sx, sy);
 		mouse_over(downTarget, sx, sy, false);
 		mouse_event(downTarget, "mouseDown", sx, sy, true);
+#ifdef FLASH_AVM1_PLAYER
+		movieMouse |= 1;
+#endif
 	} else if (touching) {
 		Any t = mouse_target(sx, sy);
 		mouse_over(t, sx, sy, true);
@@ -747,6 +803,9 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		/* the stylus has left the screen: where it was last */
 		Any up = mouse_target(lastX, lastY);
 		mouse_event(up, "mouseUp", lastX, lastY, false);
+#ifdef FLASH_AVM1_PLAYER
+		movieMouse |= 2;
+#endif
 		if (up.u.p == downTarget.u.p) {
 			mouse_event(up, "click", lastX, lastY, false);
 		}
@@ -1410,6 +1469,22 @@ void Flash_frame(void)
 		Gpu_recording = true;
 	}
 	part_mark(FLASH_PART_BEGIN);
+#ifdef FLASH_AVM1_PLAYER
+	/* ADAPTATION: a 60 Hz presentation can span more ticks than the original movie. */
+	movieTime += avm1_movieRate;
+	while (documentRate > 0 && movieTime >= documentRate) {
+		movieTime -= documentRate;
+		Avm1Movie_advance(movieVM, movieRoot);
+		/* ADAPTATION: stylus contact provides the first hover position. */
+		if (movieMouse & 1) {
+			Avm1Movie_mouse(movieVM, movieRoot, true);
+		}
+		if (movieMouse & 2) {
+			Avm1Movie_mouse(movieVM, movieRoot, false);
+		}
+		movieMouse = 0;
+	}
+#endif
 	dyn_callv(stage, "enterFrame", 0, NULL);
 	part_mark(FLASH_PART_ENTER);
 	window_update();
@@ -1420,6 +1495,10 @@ void Flash_frame(void)
 	}
 	part_mark(FLASH_PART_STAGE);
 	bottom_frame();
+	if (Flash_gpu) {
+		/* The bottom hook may still read a surface alias by its original command index. */
+		Gpu_pruneCopies();
+	}
 	/* between frames: SOUND_COMPLETE of the sounds that ended (flash.media.SoundChannel, when the program has it) */
 	const As3Class *channel = as3_class_named("SoundChannel");
 	if (channel != NULL) {

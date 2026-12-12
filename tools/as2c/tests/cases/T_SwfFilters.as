@@ -1,0 +1,75 @@
+// 2026-12-12: filtered PlaceObject3 hid later fields in the Super Mario 63 SWF.
+// Flash applies the blend mode after the filter list. The filtered button also
+// has a second state, even when we do not draw its blur.
+package {
+    import flash.display.DisplayObject;
+    import flash.display.MovieClip;
+    import flash.display.SimpleButton;
+    import flash.display.SwfTimeline;
+    import flash.display.Sprite;
+    import flash.display.BitmapData;
+    import flash.display.SwfCharacter;
+    import flash.display.SwfShape;
+    import flash.geom.Matrix;
+    import flash.display.NativePicture;
+    import flash.utils.ByteArray;
+    public class T_SwfFilters {
+        public static function run():void {
+            SwfTimeline.deferTimelines = true;
+            SwfTimeline.symbolCreate = function(id:int):DisplayObject { return null; };
+            trace(SwfTimeline.create(13) == null); // a skipped character has no frames
+            var button:SimpleButton = SwfTimeline.create(11) as SimpleButton;
+            trace(button.upState != null, button.overState != null);
+            trace((SwfTimeline.create(12) as MovieClip).getChildAt(0).blendMode);
+            // A collapsed parent has no hit area. The inverse used to map every
+            // stage point to the same painted pixel during a level transition.
+            var layer:Sprite = new Sprite();
+            layer.addChild(SwfTimeline.create(1));
+            trace(layer.hitTestPoint(5, 5, true));
+            layer.scaleX = 0;
+            trace(layer.hitTestPoint(5, 5, true));
+            layer.scaleX = -1;
+            trace(layer.hitTestPoint(-5, 5, true));
+            // Cross a tile seam, visit the narrow final tile, evict the first,
+            // and mirror the view. Hit testing uses the very same texels.
+            var c:SwfCharacter = new SwfCharacter();
+            c.id = 90;
+            c.kind = SwfCharacter.TILED;
+            c.scale = 1;
+            c.width = 32771;
+            c.height = 4;
+            var shape:SwfShape = new SwfShape(c);
+            var bd:BitmapData = new BitmapData(4, 4, true, 0);
+            bd.draw(shape, new Matrix(1, 0, 0, 1, -254, 0));
+            trace(bd.getPixel(1, 1) >> 16, bd.getPixel(2, 1) >> 16);
+            var original:BitmapData = c.tile(0);
+            for (var k:int = 1; k <= 40; k++)
+                c.tile(k);
+            trace(c.tile(0) == original);
+            for (var i:int = 0; i <= 128; i++)
+                c.tile(i);
+            trace(c.tile(0) != original);
+            trace(c.tile(128).getPixel(2, 1) >> 16, c.tile(0).getPixel(0, 1) >> 16);
+            trace(shape.hitTestPoint(32770, 1, true), shape.hitTestPoint(32771, 1, true));
+            bd.draw(shape, new Matrix(-1, 0, 0, 1, 258, 0));
+            trace(bd.getPixel(1, 1) >> 16, bd.getPixel(2, 1) >> 16);
+            // The cropped image starts inside its cell. An empty cell
+            // must never sample the adjacent image or request a file.
+            c.width = 512;
+            c.height = 10;
+            c.regions = [0, 0, (6 << 8) | 3, 250 | (4 << 9)];
+            trace(shape.hitTestPoint(2, 3, true), shape.hitTestPoint(261, 3, true),
+                  shape.hitTestPoint(262, 3, true), shape.hitTestPoint(263, 7, true));
+            var cropped:BitmapData = new BitmapData(4, 4, true, 0);
+            cropped.draw(shape, new Matrix(1, 0, 0, 1, -260, -2));
+            trace(cropped.getPixel(1, 1) >> 16, cropped.getPixel(2, 1) >> 16);
+            // 5 pixels per row: bit 7 and bit 8 are neighbours on row 2.
+            var alpha:BitmapData = new BitmapData(5, 3, true, 0);
+            alpha.setPixel32(2, 1, 0x01000000);
+            alpha.setPixel32(3, 1, 0xff000000);
+            alpha.setPixel32(4, 2, 0x80000000);
+            var bits:ByteArray = NativePicture.alphaMask(alpha);
+            trace(bits.length, bits[0], bits[1]);
+        }
+    }
+}

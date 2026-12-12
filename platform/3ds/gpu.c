@@ -32,54 +32,46 @@ void Port_note(const char *text); /* a line in runtime.log (platform/flash/main_
 uint32_t Gpu3ds_diag[4]; /* 0 surface missing when drawn, 1 surface could not be made, 2 commands into surfaces, 3 surface pictures drawn */
 uint32_t Gpu3ds_uploadedBytes; /* texture bytes uploaded this frame (speed log) */
 
-/* ---- where the player's CPU time goes (runtime.log, Gpu3ds_profReport) ----
-   Each moment of Gpu3ds_render is charged to one slot of the eye being played (exclusive: a target switch
-   inside an image counts as the switch, not as the image). For deciding what to make faster, e.g. what
-   the right eye's second play costs (KingdomGen with 3D: 6.7 ms of CPU a frame, 2026-11-28). */
-enum { PROF_OTHER, PROF_BEGIN, PROF_RESTART, PROF_UPLOAD, PROF_FILL, PROF_IMAGE, PROF_REFLECT, PROF_SURFACE,
-	PROF_MATRIX, PROF_MOSAIC, PROF_BOTTOM, PROF_STRIPS, PROF_N };
-static const char *const profName[PROF_N] = {"other", "switch", "restart", "upload", "fill", "image", "reflect",
-	"surface", "matrix", "mosaic", "lower", "strips"}; /* strips: images with strips (DisplacementMapFilter), wherever drawn */
-static u64 prof[2][PROF_N];
-static uint32_t profCmds[2][PROF_N], profQuads[2], profFrames;
-static int profEye, profSlot;
-static u64 profT;
-static bool profOn; /* only inside Gpu3ds_render (begin and uploads happen while presenting too) */
-bool Gpu3ds_profiling;
-/* from now on charge `slot`; returns the slot charged until now (to go back to) */
-static int prof_to(int slot)
-{
-	if (!profOn) {
-		return profSlot;
-	}
-	u64 n = svcGetSystemTick();
-	prof[profEye][profSlot] += n - profT;
-	profT = n;
-	int was = profSlot;
-	profSlot = slot;
-	return was;
-}
+#include "gpu_profile.h"
+#include "../common/memprobe.h"
 
-void Gpu3ds_profReport(char *out, size_t size)
+/* the largest piece of the linear memory and of the video memory (runtime.log): 4 KB exact */
+#define LARGEST_GRAIN ((size_t)4096)
+static void *linear_take(size_t bytes)
 {
-	size_t len = 0;
-	double f = profFrames > 0 ? (double)profFrames : 1;
-	for (int e = 0; e < 2 && len < size; e++) {
-		double sum = 0;
-		for (int s = 0; s < PROF_N; s++)
-			sum += prof[e][s];
-		len += snprintf(out + len, size - len, "%s%s eye %.2f ms (%.0f quads):", e ? "\n   " : "", e ? "right" : "left",
-			sum / CPU_TICKS_PER_MSEC / f, profQuads[e] / f);
-		for (int s = 0; s < PROF_N && len < size; s++)
-			if (prof[e][s] > 0) {
-				len += snprintf(out + len, size - len, " %s %.2f/%.0f", profName[s], prof[e][s] / CPU_TICKS_PER_MSEC / f,
-					profCmds[e][s] / f);
-			}
-	}
-	memset(prof, 0, sizeof prof);
-	memset(profCmds, 0, sizeof profCmds);
-	memset(profQuads, 0, sizeof profQuads);
-	profFrames = 0;
+	return linearAlloc(bytes);
+}
+static void *vram_take(size_t bytes)
+{
+	return vramAlloc(bytes);
+}
+static void *vram_take_a(size_t bytes)
+{
+	return vramAllocAt(bytes, VRAM_ALLOC_A);
+}
+static void *vram_take_b(size_t bytes)
+{
+	return vramAllocAt(bytes, VRAM_ALLOC_B);
+}
+/* only after an allocation failed: the sound reader thread takes linear memory too (memprobe.h) */
+static size_t linear_largest(void)
+{
+	return Mem_largest(linear_take, linearFree, linearSpaceFree(), LARGEST_GRAIN);
+}
+void Gpu3ds_vramLargest(size_t *any, size_t *bankA, size_t *bankB)
+{
+	size_t room = vramSpaceFree();
+	*any = Mem_largest(vram_take, vramFree, room, LARGEST_GRAIN);
+	*bankA = Mem_largest(vram_take_a, vramFree, room, LARGEST_GRAIN);
+	*bankB = Mem_largest(vram_take_b, vramFree, room, LARGEST_GRAIN);
+}
+/* " (free N KB, the largest piece M KB: A a, B b)" for a line about the video memory */
+static void vram_text(char *out, size_t size)
+{
+	size_t any, a, b;
+	Gpu3ds_vramLargest(&any, &a, &b);
+	snprintf(out, size, "VRAM free %lu KB, the largest piece %lu KB (bank A %lu, bank B %lu)", (unsigned long)(vramSpaceFree() / 1024),
+		(unsigned long)(any / 1024), (unsigned long)(a / 1024), (unsigned long)(b / 1024));
 }
 
 /* ---- one BitmapData = one or more texture pages (the GPU limit is 1024 px per side) ----
@@ -477,8 +469,8 @@ static void linear_failed(size_t bytes, const char *what)
 	}
 	said++;
 	char line[400];
-	int n = snprintf(line, sizeof line, "LINEAR MEMORY FULL: no %lu KB for a %s (free %lu KB in holes); ", (unsigned long)(bytes / 1024), what,
-		(unsigned long)(linearSpaceFree() / 1024));
+	int n = snprintf(line, sizeof line, "LINEAR MEMORY FULL: no %lu KB for a %s (free %lu KB in holes, the largest %lu KB); ",
+		(unsigned long)(bytes / 1024), what, (unsigned long)(linearSpaceFree() / 1024), (unsigned long)(linear_largest() / 1024));
 	Gpu3ds_textureReport(line + n, sizeof line - (size_t)n);
 	Port_note(line);
 }
@@ -985,7 +977,8 @@ static bool vram_fits(size_t bytes, vramAllocPos bank)
 }
 static vramAllocPos vram_bank(size_t bytes)
 {
-	static const vramAllocPos banks[2] = {VRAM_ALLOC_A, VRAM_ALLOC_B};
+	/* Leave bank A for late, short targets. Only bank B ends at the VRAM boundary. */
+	static const vramAllocPos banks[2] = {VRAM_ALLOC_B, VRAM_ALLOC_A};
 	int any = -1;
 	for (int i = 0; i < 2; i++) {
 		bool before = vram_fits(VRAM_LARGE, banks[i]);
@@ -1004,9 +997,21 @@ static vramAllocPos vram_bank(size_t bytes)
 	}
 	return any >= 0 ? banks[any] : VRAM_ALLOC_ANY;
 }
-static void *vram_alloc(size_t bytes)
+/* The rasterizer maps the entire power-of-two texture even when only the top rows
+   can be sampled. A short allocation at the end of bank B covered the pixels but
+   its declared texture crossed the end of VRAM (stereo, Azahar: 0x18600000). */
+static void *vram_alloc(size_t bytes, size_t extent)
 {
-	return bytes >= VRAM_LARGE ? vramAlloc(bytes) : vramAllocAt(bytes, vram_bank(bytes));
+	void *p = bytes >= VRAM_LARGE ? vramAlloc(bytes) : vramAllocAt(bytes, vram_bank(bytes));
+	if (p && (uintptr_t)p + extent > OS_VRAM_VADDR + OS_VRAM_SIZE) {
+		vramFree(p);
+		p = vramAllocAt(bytes, VRAM_ALLOC_A);
+		if (p && (uintptr_t)p + extent > OS_VRAM_VADDR + OS_VRAM_SIZE) {
+			vramFree(p);
+			return NULL;
+		}
+	}
+	return p;
 }
 /* for a block that citro3d allocates itself (a screen): the other bank is taken meanwhile. vramFree the result (or NULL) */
 void *Gpu3ds_vramSteer(size_t bytes)
@@ -1031,7 +1036,7 @@ static bool tex_rows(C3D_Tex *tex, int tw, int th, int rows, bool vram)
 	} else {
 		linearFree(tex->data);
 	}
-	tex->data = vram ? vram_alloc(bytes) : Gpu3ds_linearAlloc(bytes);
+	tex->data = vram ? vram_alloc(bytes, (size_t)tw * th * 4) : Gpu3ds_linearAlloc(bytes);
 	if (tex->data == NULL) {
 		return false;
 	}
@@ -1063,7 +1068,7 @@ static bool surface_room(int w, int h)
 	if (w <= 0 || h <= 0 || w > 1024 || h > 1024) {
 		return true; /* surface_of says why */
 	}
-	void *probe = vramAlloc(target_bytes(w, h));
+	void *probe = vram_alloc(target_bytes(w, h), (size_t)pow2(w, 64) * pow2(h, 64) * 4);
 	if (probe == NULL) {
 		Gpu3ds_refusedVram++;
 		Gpu_wantCollect = true; /* dead bitmaps may hold video memory */
@@ -1361,9 +1366,9 @@ static void surface_failed(const BitmapData *bd, const char *why)
 		return;
 	}
 	said = true;
-	char line[160];
-	snprintf(line, sizeof line, "GPU surface %dx%d not made: %s (VRAM free %lu KB)", (int)bd->width, (int)bd->height, why,
-		(unsigned long)(vramSpaceFree() / 1024));
+	char vram[120], line[240];
+	vram_text(vram, sizeof vram);
+	snprintf(line, sizeof line, "GPU surface %dx%d not made: %s (%s)", (int)bd->width, (int)bd->height, why, vram);
 	Port_note(line);
 	/* what holds the video memory: every render target (texture size, and the bitmap of a surface) */
 	char list[512];
@@ -1821,8 +1826,33 @@ static inline const GpuCmd *piece_of(const GpuCmd *c, int k, float dx, bool shif
 	return buf;
 }
 
-/* one unturned, unmirrored quad as citro2d writes it (C2D_DrawImage with angle 0 and no centre); the first vertex of
-   `first` (a quad citro2d wrote) gives what all strips share: depth, tint */
+/* The common case after citro2d has written and verified the first strip. A plain
+   surface needs no place transform. Reuse its first vertex in cached memory, and
+   publish the new buffer positions once per run. Stop before any exceptional piece. */
+static int plain_strips(const GpuCmd *c, int k, u32 firstAt, float iw, float ih, bool shift)
+{
+	C2dBuffers *b = &__C2Di_Context;
+	u32 at = b->vtxPos, ix = b->idxPos;
+	float first[8];
+	memcpy(first, b->vtx + firstAt * 8, sizeof first);
+	int start = k;
+	for (const GpuSeg *g = &Gpu_list.segs[c->seg0 + k]; k < c->segN; k++, g++) {
+		if (g->b != 0 || !(g->a > 0) || !(g->sw > 0) || !(g->sh > 0) || at + 4 > b->vtxSize || ix + 6 > b->idxSize) {
+			break;
+		}
+		float x = g->a * g->sx + g->tx + (shift ? (float)g->dx : 0), y = c->d * g->sy + g->ty;
+		strip_quad(b->vtx + at * 8, first, x, y, x + g->sw * g->a, y + g->sh * c->d,
+			g->sx * iw, 1.0f - g->sy * ih, (g->sx + g->sw) * iw, 1.0f - (g->sy + g->sh) * ih);
+		u16 *index = b->idx + ix;
+		index[0] = (u16)at, index[1] = (u16)(at + 2), index[2] = (u16)(at + 1);
+		index[3] = (u16)(at + 1), index[4] = (u16)(at + 2), index[5] = (u16)(at + 3);
+		at += 4, ix += 6;
+	}
+	b->vtxPos = at;
+	b->idxPos = ix;
+	profQuads[profEye] += (uint32_t)(k - start);
+	return k;
+}
 
 /* the strips of command c (segN > 0) from target t whose pixel (0,0) is source pixel (ox,oy): what every
    strip shares (filter, tint, texture) is set up once, with the same arithmetic as quad() (the same picture, float
@@ -1901,6 +1931,10 @@ static void strips_target(Target *t, float ox, float oy, const GpuCmd *c, const 
 			direct = b->vtxPos == at + 4 && b->idxPos == ix + 6 && memcmp(want, b->vtx + at * 8, sizeof want) == 0 && i[0] == at &&
 				i[1] == at + 2 && i[2] == at + 1 && i[3] == at + 1 && i[4] == at + 2 && i[5] == at + 3;
 			firstAt = at;
+			if (direct && k + 1 < c->segN && ox == 0 && oy == 0 && pl->ox == 0 && pl->oy == 0 && pl->scale == 1 && c->d > 0) {
+				k = plain_strips(c, k + 1, firstAt, iw, ih, shifted && eye) - 1;
+				g = &Gpu_list.segs[c->seg0 + k];
+			}
 			static bool said;
 			if (!direct && !said) {
 				said = true;
@@ -2709,9 +2743,9 @@ void Gpu3ds_prepare(void)
 		static bool said;
 		if (!said) {
 			said = true;
-			char line[120];
-			snprintf(line, sizeof line, "GPU: the %dx%d scene texture could not be made (VRAM free %lu KB)", Port_sceneW, Port_sceneH,
-				(unsigned long)(vramSpaceFree() / 1024));
+			char vram[120], line[200];
+			vram_text(vram, sizeof vram);
+			snprintf(line, sizeof line, "GPU: the %dx%d scene texture could not be made (%s)", Port_sceneW, Port_sceneH, vram);
 			Port_note(line);
 		}
 	}
@@ -2901,10 +2935,7 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 	splits = 0; /* C3D_FrameBegin has just emptied the queue */
 	boundTex = NULL;
 	inRender = true;
-	profT = svcGetSystemTick();
-	profEye = 0, profSlot = PROF_OTHER;
-	profOn = Gpu3ds_profiling;
-	profFrames++;
+	prof_begin();
 	if (game && scene[0].target != NULL) {
 		linear_compact(); /* before the first command: C3D_FrameBegin has waited for the last frame */
 		play(list, 0);

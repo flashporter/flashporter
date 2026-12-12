@@ -19,7 +19,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avm1"))
 
-from swf import tag_stream  # noqa: E402
+from swf import skip_filters, tag_stream  # noqa: E402
 
 import output  # noqa: E402
 import shape  # noqa: E402
@@ -209,11 +209,11 @@ def _button_records(code, b):
         mat = read_matrix(c)
         # DefineButton2 records carry CXFORMWITHALPHA; DefineButton's have none
         cx = cxform(*read_cxform(c, True)) if code == 34 else IDENTITY_CX
+        if code == 34 and state & 0x10:
+            skip_filters(c)
         if code == 34 and state & 0x20:  # blend mode
             c.u8()
         out.append((state, ch, place_depth, mat, cx))
-        if code == 34 and state & 0x10:  # a filter list: the rest cannot be located
-            break
     return out
 
 
@@ -233,7 +233,14 @@ def _bitmap(code, b, jpeg_tables=b""):
         rgba = _lossless(fmt, w, h, raw, alpha=code == 36)
     elif code == 6:  # DefineBits: the image shares tag 8's JPEG tables (they end in EOI)
         image = c.take(c.left())
-        w, h, rgba = _image((jpeg_tables[:-2] if jpeg_tables else b"") + image)
+        # A shared table and its image can each be framed as a JPEG. Keep just
+        # one SOI at the beginning and one EOI at the end of the joined stream.
+        if jpeg_tables:
+            tables = jpeg_tables.removesuffix(b"\xff\xd9")
+            if tables.startswith(b"\xff\xd8"):
+                image = image.removeprefix(b"\xff\xd8")
+            image = tables + image
+        w, h, rgba = _image(image)
     elif code == 21:  # DefineBitsJPEG2: the image as it is (JPEG, PNG or GIF)
         w, h, rgba = _image(c.take(c.left()))
     else:  # DefineBitsJPEG3: the image, then zlib alpha

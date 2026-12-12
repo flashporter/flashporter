@@ -88,6 +88,12 @@ AVM2'de çalışır; iki dil, iki API, iki display modeli. Ayrıntılı karşıl
 - **Yol C:** FFDec ile AS2'yi AS3'e decompile etmek: mümkün değil (FFDec AS2'yi AS2 olarak decompile eder,
   AVM1 bytecode'u AVM2'ye çevirmez).
 
+**Düzeltme (12 Aralık 2026): Yol B'nin mimarisi ince adaptör.** Ayrı bir AS2 runtime'ı yerine mevcut
+runtime üzerinde çift API yüzeyi: property alias'ları, tek listener listesi, tek XML ağacı, tek Sound
+struct'ı ([AS2 vs AS3](../topics/AS2_VS_AS3.md) §6). Seçilme gerekçesi **bakımın daha kolay olmasıdır**:
+her özellik tek kez uygulanır, iki API yüzeyi aynı veriye erişir ve iki runtime'ı senkron tutma yükü
+doğmaz. Ayrıntı: [AS2_PLAN.md](AS2_PLAN.md) §2.
+
 ### Öneri ve karar denemesi
 
 Önce **Yol A vs Yol B karar denemesi** (zaman kutusu: birkaç gün). Denemede:
@@ -116,7 +122,8 @@ AVM2'de çalışır; iki dil, iki API, iki display modeli. Ayrıntılı karşıl
 
 ### Riskler
 
-- AVM1 runtime'ı AS3 hattından ayrı bir dünya; bakım yükü ikiye çıkar.
+- İnce adaptör bakım yükünü azaltır (gerekçe: bakım kolaylığı), ama AVM1 semantiği ve geniş AS2 API
+  yüzeyi ayrı bir uzmanlık ister; iki test dünyası ayrı kalır.
 - AS2 API'si geniş ve oyunlar eski; bir oyunun çalışması diğerini göstermez.
 - Yol A'nın otomatik çevirisi ne kadar iyi olursa olsun elle düzeltme ister.
 

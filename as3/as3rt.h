@@ -595,6 +595,7 @@ Any Dict_get(const As3Dict *d, Any key);
 Any Dict_gets(const As3Dict *d, const char *key);
 Any Dict_set(As3Dict *d, Any key, Any value);
 Any Dict_sets(As3Dict *d, const char *key, Any value);
+bool Dict_tryGet(const As3Dict *d, const char *key, Any *out, uint32_t *slot);
 bool Dict_has(const As3Dict *d, const char *key);
 bool Dict_delete(As3Dict *d, const char *key);
 

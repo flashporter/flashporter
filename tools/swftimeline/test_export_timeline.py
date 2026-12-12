@@ -66,6 +66,62 @@ def read_timeline(path):
 
 
 class ExportTest(unittest.TestCase):
+    def test_exported_sprite_outside_root(self):
+        # AS2 attachMovie can create a symbol that no display tag places.
+        data = fx.swf([fx.sprite(42, [fx.show_frame()]), fx.sprite(43, [fx.show_frame()]),
+                       fx.tag(56, struct.pack("<HH", 1, 42) + b"linked\0"), fx.show_frame()])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "link.swf"
+            path.write_bytes(data)
+            self.assertEqual(set(export_timeline.Swf(path).reach()), {0, 42})
+
+    def test_single_pass_preserves_previous_frames(self):
+        # 2026-12-12: long SWF timelines were replayed from the beginning for each frame.
+        from unittest.mock import patch
+        display = export_timeline.display
+        data = fx.swf([fx.place2(1, 1, fx.matrix()), fx.show_frame(),
+                       fx.place2(None, 1, fx.matrix(tx=40), move=True), fx.show_frame(),
+                       fx.show_frame(), fx.tag(28, struct.pack("<H", 1)), fx.show_frame()])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "move.swf"
+            path.write_bytes(data)
+            swf = export_timeline.Swf(path)
+            reference = [display.play(swf.m.root, n) for n in range(1, 5)]
+            with patch.object(display, "_tag", wraps=display._tag) as visit:
+                states = list(swf.states(0))
+            self.assertEqual(states, reference)
+            self.assertEqual(visit.call_count, 3)
+
+    def test_transparent_tile_edges(self):
+        # Sparse scenery exhausted the handheld texture budget during panning.
+        rgba = bytearray(8 * 6 * 4)
+        self.assertIsNone(export_timeline.tile_region(8, 6, rgba))
+        rgba[4 * (8 * 3 + 5) + 3] = 1
+        x, y, w, h, pixels = export_timeline.tile_region(8, 6, rgba)
+        self.assertEqual((x, y, w, h), (4, 2, 3, 3))
+        self.assertEqual(pixels[4 * 4 + 3], 1)
+        rgba[-1] = 255
+        self.assertEqual(export_timeline.tile_region(8, 6, rgba)[:4], (4, 2, 4, 4))
+
+    def test_compact_large_shape(self):
+        data = fx.swf([fx.shape_tag(32, 1, (0, 0, 20480, 5120)),
+                       fx.place2(1, 1, fx.matrix()), fx.show_frame()])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "large.swf"
+            path.write_bytes(data)
+            export_timeline.export(path, tmp, warn=self.fail, compact=True)
+            kind, record = read_timeline(Path(tmp) / "timeline.bin")[2][1]
+            self.assertEqual(kind, 5)
+            self.assertEqual(record.get("3fHH"), (0, 0, 1, 1024, 256))
+            for col in range(4):
+                self.assertEqual(record.get("BBHH"), (0, 0, 256, 256))
+                header = (Path(tmp) / ("1_%d.argb" % col)).read_bytes()
+                self.assertEqual(struct.unpack_from("<I", header)[0] & 0xffffff, 256)
+            export_timeline.export(path, tmp, warn=self.fail)
+            self.assertEqual(read_timeline(Path(tmp) / "timeline.bin")[2][1][0], 1)
+            header = (Path(tmp) / "1.argb").read_bytes()
+            self.assertEqual(struct.unpack_from("<I", header)[0] & 0xffffff, 1024)
+
     def test_sprite_frames_names_and_pictures(self):
         # a red square at (100, 40) px inside sprite 2, which moves it right on its second frame; the root
         # places the sprite twice, one with a name no AS3 identifier can have

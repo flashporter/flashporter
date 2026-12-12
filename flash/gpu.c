@@ -1268,10 +1268,39 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 		moveX[v] = ((Number)v - 128) * rp->scaleX / 256;
 		moveY[v] = as3_floor(((Number)v - 128) * rp->scaleY / 256);
 	}
-	for (int32_t y = y0; y < y1; y += rowStep) {
-		const uint32_t *mapRow = direct && y >= mapY && y - mapY < rp->map->height ? mapPx + (size_t)(y - mapY) * (size_t)mapW : NULL;
+	/* ADAPTATION: spend the coarse reflection's existing row budget closer to the top of the
+	   visible map. Each pair of bands still covers 2 * rowStep rows. Keep single-row water,
+	   rotated surfaces and fractional maps on the original sampling grid. */
+	int fineEnd = y0, movingEnd = y1;
+	bool graded = direct && rowStep >= 3 && rowStep <= H && m.b == 0 && m.c == 0 && m.d > 0 && tb != NULL && mapY <= y0;
+	if (graded) {
+		int top = (int)fmax(y0, fmin(y1, floor(-m.ty / m.d)));
+		movingEnd = (int)fmin(y1, (Number)mapY + rp->map->height);
+		int bottom = (int)fmin(movingEnd, ceil((tb->height - m.ty) / m.d));
+		int pairs = (bottom - top) / rowStep / 2;
+		if (pairs > 0) {
+			y0 = top;
+			fineEnd = top + pairs * (rowStep - 1);
+		} else {
+			graded = false;
+		}
+	}
+	int above[128] = {0};
+	bool stackRows = rowStep == 1 && m.b == 0 && m.c == 0 && m.d > 0 && m.a > 0;
+	int step;
+	for (int32_t y = y0; y < y1; y += step) {
+		step = rowStep;
+		if (graded && y < movingEnd) {
+			step = y < fineEnd ? rowStep - 1 : rowStep + 1;
+			if (step > movingEnd - y) {
+				step = movingEnd - y;
+			}
+		}
+		/* A wide band samples a central row. Do not read the still tail as map data. */
+		int sample = graded && y < movingEnd ? y + (step - 1) / 2 : y;
+		const uint32_t *mapRow = direct && sample >= mapY && sample - mapY < rp->map->height ? mapPx + (size_t)(sample - mapY) * (size_t)mapW : NULL;
 		Number rowY = m.b * x0 + m.d * y + m.ty;
-		if (tb != NULL && (rowY + fabs(m.d) * rowStep <= 0 || rowY >= tb->height)) {
+		if (tb != NULL && (rowY + fabs(m.d) * step <= 0 || rowY >= tb->height)) {
 			continue;
 		}
 		if (y - rp->mapPoint.y >= rp->map->height) {
@@ -1285,7 +1314,7 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 			Gpu_list.segCount++;
 			break;
 		}
-		for (int32_t x = x0; x < x1; x += seg) {
+		for (int32_t x = x0, column = 0; x < x1; x += seg, column++) {
 			Number colX = m.a * x + m.c * y + m.tx;
 			/* outside the picture for both eyes: the right one's is shifted (a strip just right of the picture, of a
 			   surface in front of the screen, is at its edge there) */
@@ -1299,7 +1328,7 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 			GpuSeg *g = &Gpu_list.segs[k];
 			Gpu_list.segCount++;
 			int32_t w0 = seg < x1 - x ? seg : x1 - x;
-			int rows = y1 - y < rowStep ? y1 - y : rowStep;
+			int rows = y1 - y < step ? y1 - y : step;
 			bool some;
 			if (mapRow != NULL) {
 				int32_t a = x - mapX, b = a + w0, mid = a + w0 / 2;
@@ -1325,6 +1354,20 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 					Gpu_list.segCount--;
 					continue;
 				}
+			}
+			/* Same displacement and extent directly above. Stack only adjacent rows in the same
+			   column of a positive axis-aligned draw. Indices survive seg_reserve reallocations. */
+			if (stackRows && column < 128) {
+				if (above[column] > 0) {
+					GpuSeg *p = &Gpu_list.segs[above[column] - 1];
+					if (p->sx == g->sx && p->sw == g->sw && p->sy + p->sh == g->sy &&
+						p->a == g->a && p->tx == g->tx && p->ty == g->ty && p->dx == g->dx) {
+						p->sh += g->sh;
+						Gpu_list.segCount--;
+						continue;
+					}
+				}
+				above[column] = k + 1;
 			}
 			Gpu_stripsMade++;
 		}
@@ -2092,6 +2135,53 @@ static bool covers_surface(const GpuList *list, const GpuCmd *c, const BitmapDat
 		return false;
 	}
 	return fmaxf(x, x + dx) <= 0 && y <= 0 && fminf(x, x + dx) + w >= surface->width && y + h >= surface->height;
+}
+
+/* A helper bitmap can be copied in full after every stamp on it. Each copy forces a GPU
+   target switch before the source can change again. If the destination is never read between
+   identical full replacements, only the last one is visible. Limit the search to nearby draws. */
+static bool full_copy(const GpuCmd *c)
+{
+	return c->op == GPUCMD_IMAGE && c->blend == GPUBLEND_REPLACE && c->target && c->src &&
+		c->src->gpuSurface && c->src != c->target && !c->target->gpuView && !c->right && !c->clipped &&
+		!c->segN && !c->dx && c->sx >= 0 && c->sy >= 0 && c->sx + c->sw <= c->src->width &&
+		c->sy + c->sh <= c->src->height && covers_surface(&Gpu_list, c, c->target);
+}
+
+void Gpu_pruneCopies(void)
+{
+	if (Gpu_list.filterAt >= 0) {
+		return; /* the filter refers to a command index */
+	}
+	int keep = 0;
+	GpuCmd *cmds = Gpu_list.cmds;
+	for (int i = 0; i < Gpu_list.count; i++) {
+		GpuCmd *c = &cmds[i];
+		bool skip = false;
+		if (full_copy(c)) {
+			for (int j = i + 1; j < Gpu_list.count && j - i <= 32; j++) {
+				const GpuCmd *next = &cmds[j];
+				if (next->src == c->target || next->right == c->target || next->view == c->target) {
+					break;
+				}
+				if (next->target == c->target) {
+					skip = next->src == c->src && full_copy(next);
+					break;
+				}
+			}
+		}
+		if (!skip) {
+			if (keep != i) {
+				cmds[keep] = *c;
+			}
+			keep++;
+		}
+	}
+	if (keep < Gpu_list.count) {
+		memset(cmds + keep, 0, sizeof *cmds * (size_t)(Gpu_list.count - keep));
+		Gpu_list.count = keep;
+		tail.at = -1;
+	}
 }
 
 /* does the right eye see another picture of this surface? Something in it is shifted, and it is painted anew in this

@@ -2741,6 +2741,7 @@
     "tilemapdemo"
    ],
    "members": {
+    "alphaMask": "method",
     "exists": "method",
     "gen": "method",
     "load": "method",

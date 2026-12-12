@@ -10,7 +10,11 @@ python tools/swftimeline/test_export_timeline.py
 ```
 
 `tools/port.py assets` runs it into `assets/_swf/` when `port.json` has `"timeline": "<the swf>"`; the program
-reads it with `flash.display.SwfTimeline` (`tools/as2c/lib`). Shapes, placed bitmaps and static texts become
+reads it with `flash.display.SwfTimeline` (`tools/as2c/lib`). Both SymbolClass and ExportAssets sprites are roots, including clips created only by name.
+The exporter visits each timeline once per pass and shares unchanged placements across frames.
+A move creates a new placement record so the previous frame keeps its transform.
+
+Shapes, placed bitmaps and static texts become
 pictures (`<character id>.argb`), drawn at the largest scale they are placed with (1 to 3).
 
 ## timeline.bin
@@ -53,4 +57,29 @@ in another frame is the same instance. Edit text flags: 1 multiline, 2 word wrap
 
 ## Not carried over
 
-Morph shapes and filters of a placement, a blend mode behind a filter list, sounds attached to frames, clip actions.
+Morph shapes, placement filters and clip actions. The reader skips filter data and retains the
+following blend mode. The AVM1 packer handles clip actions separately (see ../avm1/README.md).
+
+## Paged pictures
+
+Compact exports split pictures wider or taller than 512 pixels into 256-pixel cells.
+SWTL kind 5 starts with the same three floats as a picture, followed by the full
+raster width and height as two unsigned 16-bit values. Cells follow in row-major
+order. Each record stores the left and top offsets in bytes and the cropped width
+and height as two unsigned 16-bit values. All multi-byte values are big-endian.
+A zero extent means that the cell has no painted pixels. The renderer skips it.
+The early 16-byte variant has no cropping records. Its cells use the full area.
+
+The index in _swf/<id>_<index>.argb starts at zero and counts empty cells too.
+The exporter keeps a transparent texel around painted regions where available.
+The renderer applies the same offsets to drawing and hit testing. Bounds use
+the original raster dimensions even when no tiles have been requested.
+The shared cache evicts least recently used pages at 128 entries or 12 MiB of
+decoded pixels. Queued GPU draws may still reference an evicted image until
+the end of the frame. This limit excludes texture memory and decoder buffers.
+
+Point tests create one bit per texel from the decoded page on first use.
+Alpha values from 1 to 255 set the bit. Rows share a byte at non-aligned
+widths. A separate ring retains up to 64 masks (512 KiB of bit data).
+The first test may load a colour page. Later tests can use the mask even
+after the colour page has been evicted. Masks apply to immutable pages only.

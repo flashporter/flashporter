@@ -165,6 +165,17 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 		for (uint32_t o = 0; o < numOctaves; o++)
 			rows[o] = turb_axis(&T, (y + (o < offsetCount ? offsets[o].y : 0)) * fy * (double)(1ull << o), false);
 		const TurbAxis *col = cols;
+		/* A one-octave grey map without an alpha channel has one result per sample.
+		   Preserve the dense path's double arithmetic and truncation. */
+		if (numOctaves == 1 && grayScale && !fractalNoise && !channels[3] && step > 1) {
+			uint32_t *out = self->pixels + (size_t)y * self->width;
+			for (int32_t x = first; x < self->width; x += step, col++) {
+				double value = fabs(turb_noise2(&T, 0, col, rows)) * 255;
+				uint32_t grey = value > 255 ? 255 : (uint32_t)value;
+				out[x] = 0xFF000000u | (grey * 0x010101u);
+			}
+			continue;
+		}
 		for (int32_t x = first; x < self->width; x += step, col += numOctaves) {
 			uint32_t value[4] = {0, 0, 0, 255};
 			for (int c = 0; c < 4; c++) {
