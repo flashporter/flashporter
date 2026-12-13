@@ -16,6 +16,7 @@ ActionScript). Use this after every change here. The result table at the end say
 at which step.
 """
 import argparse
+import re
 import subprocess
 import sys
 import threading
@@ -41,12 +42,36 @@ def game_folders():
 GAMES = game_folders()
 
 
+def azahar_freeze(game: Path) -> int:
+    """Target freeze frame past the game's autotest script (tests/play_translated.txt or tests/play.txt)."""
+    script = next((game / n for n in ("tests/play_translated.txt", "tests/play.txt") if (game / n).exists()), None)
+    if script is None:
+        return 300
+    max_action, quit_at = 0, None
+    for line in script.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.split("#", 1)[0].strip()
+        m = re.match(r"^(\d+)\s+(.*)$", s)
+        if not m:
+            continue
+        frame, body = int(m.group(1)), m.group(2).strip()
+        if body.startswith("quit"):
+            if quit_at is None or frame < quit_at:
+                quit_at = frame
+        elif frame > max_action:
+            max_action = frame
+    freeze = max(300, max_action + 60)
+    if quit_at is not None and freeze >= quit_at:
+        freeze = max(1, quit_at - 10)
+    return freeze
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mode", choices=("translated",), default="translated", help="the only mode (kept for the commands' habit)")
     ap.add_argument("--only", help="comma-separated game folder names")
     ap.add_argument("--base", action="store_true", help="every game without its port/ overrides (port.py --base)")
     ap.add_argument("--jobs", type=int, default=4, help="games at a time")
+    ap.add_argument("--freeze", type=int, default=None, help="azahar freeze frame override; default plays past each game's tests/play*.txt")
     ap.add_argument("steps", nargs="+")
     a = ap.parse_args()
     if "sync-engine" in a.steps:
@@ -69,9 +94,13 @@ def main():
 
     def one(game):
         for step in a.steps:
-            # azahar: every game frozen at frame 300 (its screens saved next to the PC pictures), stopped
-            # early when it hangs or crashes
-            extra = ["--freeze", "300", "--wait", "180", "--stall", "45"] if step == "azahar" else []
+            # azahar: freeze past each game's play script (or --freeze), stopped early when it hangs or crashes
+            if step == "azahar":
+                freeze = a.freeze if a.freeze is not None else azahar_freeze(game)
+                wait = max(180, freeze // 3 + 60)
+                extra = ["--freeze", str(freeze), "--wait", str(wait), "--stall", "45"]
+            else:
+                extra = []
             cmd = [sys.executable, str(ENGINE / "tools/port.py"), "--game", str(game), "--mode", "translated"] + (["--base"] if a.base else []) + [step] + extra
             t0 = time.time()
             r = subprocess.run(cmd, cwd=ENGINE, capture_output=True, text=True, errors="replace")
