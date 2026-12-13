@@ -16,9 +16,13 @@ package flash.display
 		private var _fill:Array;      // ["solid", color, alpha] | ["linear"|"radial", colors, alphas, ratios, m(6)] | ["bitmap", bd, m(6), repeat]
 		private var _line:Array;      // [thickness, color, alpha]
 		private var _points:Array = [];
+		private var _freePaths:Array;
+		private var _freePoints:Array;
 		private var _x:Number = 0;
 		private var _y:Number = 0;
 		private var _version:int = 0; // counts every change (DisplayObject.drawContent's cache)
+		private static var _scratchPts:Array = [];
+		private static var _scratchRect:Rectangle = new Rectangle();
 
 		// the content as a number: changes when a path is added or changed, and when a bitmap fill's
 		// pixels change (DisplayObject.drawContent keeps the rasterized shape while this stays the same)
@@ -44,18 +48,41 @@ package flash.display
 		public function clear():void
 		{
 			_version++;
-			_paths = [];
+			if (_paths.length > 0) {
+				if (_freePaths == null)
+					_freePaths = [];
+				if (_freePoints == null)
+					_freePoints = [];
+				for (var i:int = 0; i < _paths.length; i++) {
+					var p:Array = _paths[i];
+					var pts:Array = p[2];
+					pts.length = 0;
+					_freePoints.push(pts);
+					p[0] = null;
+					p[1] = null;
+					p[2] = null;
+					_freePaths.push(p);
+				}
+				_paths.length = 0;
+			}
 			_fill = null;
 			_line = null;
-			_points = [];
+			_points.length = 0;
 			_x = _y = 0;
 		}
 
 		private function flush():void
 		{
-			if (_points.length > 2)
-				_paths.push([_fill, _line, _points]);
-			_points = [];
+			if (_points.length > 2) {
+				var entry:Array = _freePaths != null && _freePaths.length > 0 ? _freePaths.pop() : [null, null, null];
+				entry[0] = _fill;
+				entry[1] = _line;
+				entry[2] = _points;
+				_paths.push(entry);
+				_points = _freePoints != null && _freePoints.length > 0 ? _freePoints.pop() : [];
+			} else if (_points.length > 0) {
+				_points.length = 0;
+			}
 		}
 
 		private function start():void
@@ -278,7 +305,10 @@ package flash.display
 			_version++;
 			clear();
 			source.flush();
-			_paths = source._paths.slice();
+			for (var i:int = 0; i < source._paths.length; i++) {
+				var p:Array = source._paths[i];
+				_paths.push([p[0], p[1], p[2].slice()]);
+			}
 		}
 
 		// ---- for DisplayObject -----------------------------------------------------------------------
@@ -311,9 +341,13 @@ package flash.display
 				for (var i:int = 0; i + 1 < pts.length; i += 2) {
 					if (isNaN(pts[i]))
 						continue;
-					if (b == null)
-						b = [pts[i] - half, pts[i + 1] - half, pts[i] + half, pts[i + 1] + half];
-					else {
+					if (b == null) {
+						b = _boundsKept != null ? _boundsKept : [0, 0, 0, 0];
+						b[0] = pts[i] - half;
+						b[1] = pts[i + 1] - half;
+						b[2] = pts[i] + half;
+						b[3] = pts[i + 1] + half;
+					} else {
 						b[0] = Math.min(b[0], pts[i] - half);
 						b[1] = Math.min(b[1], pts[i + 1] - half);
 						b[2] = Math.max(b[2], pts[i] + half);
@@ -419,7 +453,8 @@ package flash.display
 				}
 				if (path[0] == null)
 					continue;
-				var pts:Array = [];
+				var pts:Array = _scratchPts;
+				pts.length = 0;
 				for (var i:int = 0; i + 1 < path[2].length; i += 2) {
 					var x:Number = path[2][i], y:Number = path[2][i + 1];
 					if (isNaN(x))
@@ -436,9 +471,10 @@ package flash.display
 		public function render(target:BitmapData, m:Array, ct:Array):void
 		{
 			flush();
+			var pts:Array = _scratchPts;
 			for (var p:int = 0; p < _paths.length; p++) {
 				var path:Array = _paths[p];
-				var pts:Array = [];
+				pts.length = 0;
 				for (var i:int = 0; i + 1 < path[2].length; i += 2) {
 					var x:Number = path[2][i], y:Number = path[2][i + 1];
 					if (isNaN(x))
@@ -509,8 +545,11 @@ package flash.display
 					if (e2 <= dx) { err += dx; y0 += sy; }
 				}
 				if (end || (flat ? y0 != lastY : x0 != lastX)) {
-					target.fillRect(new Rectangle(Math.min(fromX, lastX) - (w >> 1), Math.min(fromY, lastY) - (w >> 1),
-						Math.abs(lastX - fromX) + w, Math.abs(lastY - fromY) + w), c);
+					_scratchRect.x = Math.min(fromX, lastX) - (w >> 1);
+					_scratchRect.y = Math.min(fromY, lastY) - (w >> 1);
+					_scratchRect.width = Math.abs(lastX - fromX) + w;
+					_scratchRect.height = Math.abs(lastY - fromY) + w;
+					target.fillRect(_scratchRect, c);
 					if (end)
 						break;
 					fromX = x0;

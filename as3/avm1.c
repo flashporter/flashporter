@@ -1,5 +1,6 @@
 #include "avm1.h"
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -81,9 +82,70 @@ static int frame_of(Avm1Timeline *t, Any v);
 static void remove_child(Avm1 *vm, Any clip);
 static void run_block(Avm1 *vm, Any clip, const unsigned char *code, uint32_t length);
 static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t);
-#define PROTO "__proto__"
+static const char PROTO[] = "__proto__";
 #define WITH "@avm1with"
 #define DISPLAY "@display"
+
+static inline Any dict_proto(const As3Dict *d)
+{
+	if (d->length > 0 && d->keys[0] == PROTO) {
+		return d->values[0];
+	}
+	if (d->length > 1 && d->keys[1] == PROTO) {
+		return d->values[1];
+	}
+	return Dict_gets(d, PROTO);
+}
+
+static const char *fmt_prefix_int(char *out, size_t outCap, const char *prefix, int val)
+{
+	size_t plen = strlen(prefix);
+	char num[16];
+	int pos = 0;
+	unsigned u = val < 0 ? (unsigned)(-(long long)val) : (unsigned)val;
+	do {
+		num[pos++] = (char)('0' + (u % 10));
+		u /= 10;
+	} while (u != 0 && pos < 15);
+	if (val < 0 && pos < 15) {
+		num[pos++] = '-';
+	}
+	size_t i = 0;
+	if (plen >= outCap) {
+		plen = outCap - 1;
+	}
+	memcpy(out, prefix, plen);
+	i = plen;
+	while (pos > 0 && i + 1 < outCap) {
+		out[i++] = num[--pos];
+	}
+	out[i] = 0;
+	return out;
+}
+
+static const char *depth_key_str(int depth, char buf[16], bool *isStatic)
+{
+	if ((unsigned)depth < 512u) {
+		static char cache[512][6];
+		static bool ready = false;
+		if (!ready) {
+			for (int i = 0; i < 512; i++) {
+				int v = i;
+				int len = v >= 100 ? 3 : v >= 10 ? 2 : 1;
+				cache[i][len] = 0;
+				for (int p = len - 1; p >= 0; p--) {
+					cache[i][p] = (char)('0' + (v % 10));
+					v /= 10;
+				}
+			}
+			ready = true;
+		}
+		*isStatic = true;
+		return cache[depth];
+	}
+	*isStatic = false;
+	return fmt_prefix_int(buf, 16, "", depth);
+}
 
 static bool is_dict(Any a)
 {
@@ -117,6 +179,7 @@ typedef struct Avm1Prof {
 
 static Avm1Prof *activeProf;
 static bool avm1_everXml = false;
+static bool avm1_everText = false;
 
 static uint32_t prof_find_or_add(Avm1Prof *p, const unsigned char *code, uint32_t length, const char *name)
 {
@@ -407,6 +470,7 @@ static Any xml_dom_property(As3Xml *x, const char *name)
 static bool own_member(const As3Dict *d, const char *name, Any *out)
 {
 	static uint32_t hints[2048];
+	AS3_SKIP_ROOT_ONCE(hints);
 	uintptr_t id = (uintptr_t)name;
 	uint32_t *hint = &hints[(id ^ (id >> 11)) & 2047];
 	uint32_t i = *hint;
@@ -423,31 +487,39 @@ static Any obj_get(Any object, const char *name)
 	if (activeProf != NULL && activeProf->currentIdx != UINT32_MAX) {
 		activeProf->bodies[activeProf->currentIdx].memberGets++;
 	}
-	Any disp = name[0] == '_' ? display_of(object) : ANY_UNDEF;
-	if (disp.tag == ANY_T_OBJ && (!strcmp(name, "_xmouse") || !strcmp(name, "_ymouse"))) {
-		return dyn_get(disp, name[1] == 'x' ? "mouseX" : "mouseY");
-	}
-	ClipProperty *dp = display_property(name);
-	if (disp.tag == ANY_T_OBJ && dp != NULL) { /* _x is the display object's x... */
-		Any v = dyn_get_site(&dp->read, AS3_SCOPE_ALL, disp, dp->field);
-		return dp->percent ? any_num(any_to_num(v) * 100) : v;
-	}
-	Any tf = is_dict(object) && text_property_name(name) ? Dict_gets(object.u.p, "@text") : ANY_UNDEF;
-	if (tf.tag == ANY_T_OBJ) { /* an AS2 TextField property */
-		return dyn_get(tf, name);
-	}
-	if (strcmp(name, "position") == 0 && is_dict(object) && !Dict_has(object.u.p, "position")) {
-		Any v = Dict_gets(object.u.p, "@voice");
-		if (v.tag == ANY_T_NUM) {
-			int voice = (int)any_to_num(v);
-			if (voice >= 0 && activeVm != NULL && activeVm->sound != NULL && activeVm->sound->position != NULL) {
-				return any_num(activeVm->sound->position(voice));
+	if (name[0] == '_') {
+		Any disp = display_of(object);
+		if (disp.tag == ANY_T_OBJ) {
+			if (!strcmp(name, "_xmouse") || !strcmp(name, "_ymouse")) {
+				return dyn_get(disp, name[1] == 'x' ? "mouseX" : "mouseY");
 			}
-			return any_num(0);
+			ClipProperty *dp = display_property(name);
+			if (dp != NULL) { /* _x is the display object's x... */
+				Any v = dyn_get_site(&dp->read, AS3_SCOPE_ALL, disp, dp->field);
+				return dp->percent ? any_num(any_to_num(v) * 100) : v;
+			}
+		}
+		if (strcmp(name, "_target") == 0 && is_dict(object) && Dict_has(object.u.p, "_parent")) {
+			return any_str(target_path(object)); /* _level0.clip.child */
 		}
 	}
-	if (strcmp(name, "_target") == 0 && is_dict(object) && Dict_has(object.u.p, "_parent")) {
-		return any_str(target_path(object)); /* _level0.clip.child */
+	if (is_dict(object)) {
+		if (avm1_everText && text_property_name(name)) {
+			Any tf = Dict_gets(object.u.p, "@text");
+			if (tf.tag == ANY_T_OBJ) { /* an AS2 TextField property */
+				return dyn_get(tf, name);
+			}
+		}
+		if (name[0] == 'p' && strcmp(name, "position") == 0 && !Dict_has(object.u.p, "position")) {
+			Any v = Dict_gets(object.u.p, "@voice");
+			if (v.tag == ANY_T_NUM) {
+				int voice = (int)any_to_num(v);
+				if (voice >= 0 && activeVm != NULL && activeVm->sound != NULL && activeVm->sound->position != NULL) {
+					return any_num(activeVm->sound->position(voice));
+				}
+				return any_num(0);
+			}
+		}
 	}
 	if (object.tag == ANY_T_OBJ && ((const As3Object *)object.u.p)->klass == &As3Xml_class) {
 		Any v = xml_dom_property(object.u.p, name); /* a node reached from another one */
@@ -471,7 +543,7 @@ static Any obj_get(Any object, const char *name)
 		if (own_member(d, name, &own)) {
 			return own;
 		}
-		object = Dict_gets(d, PROTO);
+		object = dict_proto(d);
 	}
 	if (object.tag == ANY_T_OBJ) {
 		return dyn_get_in(AS3_SCOPE_ALL, object, name); /* an Array, a MovieClip... */
@@ -497,14 +569,16 @@ static void obj_set(Any object, const char *name, Any value)
 		dyn_set_site(&dp->write, AS3_SCOPE_ALL, disp, dp->field, dp->percent ? any_num(any_to_num(value) / 100) : value);
 		return;
 	}
-	Any tf = is_dict(object) && text_property_name(name) ? Dict_gets(object.u.p, "@text") : ANY_UNDEF;
+	Any tf = avm1_everText && is_dict(object) && text_property_name(name) ? Dict_gets(object.u.p, "@text") : ANY_UNDEF;
 	if (tf.tag == ANY_T_OBJ) { /* an AS2 TextField property */
 		dyn_set(tf, name, value);
 		return;
 	}
-	Any owner = is_dict(object) ? Dict_gets(object.u.p, "@xmlowner") : ANY_UNDEF;
-	if (owner.tag == ANY_T_OBJ && ((const As3Object *)owner.u.p)->klass == &As3Xml_class) {
-		Xml_setAttr(owner.u.p, name, any_String(value)); /* x.attributes.id = "7" is the node's */
+	if (avm1_everXml && is_dict(object)) {
+		Any owner = Dict_gets(object.u.p, "@xmlowner");
+		if (owner.tag == ANY_T_OBJ && ((const As3Object *)owner.u.p)->klass == &As3Xml_class) {
+			Xml_setAttr(owner.u.p, name, any_String(value)); /* x.attributes.id = "7" is the node's */
+		}
 	}
 	if (is_dict(object)) {
 		Dict_set(object.u.p, any_str(name), value);
@@ -527,7 +601,7 @@ static Any var_get1(Avm1 *vm, const char *name)
 		return var_get1(vm, "_root");
 	}
 	int guard = 0;
-	for (Any o = any_obj(vm->scope); is_dict(o) && guard++ < 1000; o = Dict_gets(o.u.p, PROTO)) {
+	for (Any o = any_obj(vm->scope); is_dict(o) && guard++ < 1000; o = dict_proto(o.u.p)) {
 		Any target = Dict_gets(o.u.p, WITH);
 		if (target.tag != ANY_T_UNDEF) {
 			Any v = obj_get(target, name);
@@ -599,7 +673,7 @@ static Any var_get(Avm1 *vm, const char *name)
 static void var_set1(Avm1 *vm, const char *name, Any value)
 {
 	int guard = 0;
-	for (Any o = any_obj(vm->scope); is_dict(o) && guard++ < 1000; o = Dict_gets(o.u.p, PROTO)) {
+	for (Any o = any_obj(vm->scope); is_dict(o) && guard++ < 1000; o = dict_proto(o.u.p)) {
 		Any target = Dict_gets(o.u.p, WITH);
 		if (target.tag != ANY_T_UNDEF && obj_get(target, name).tag != ANY_T_UNDEF) {
 			obj_set(target, name, value);
@@ -988,6 +1062,7 @@ Avm1 *Avm1_new(void)
 	vm->everWith = false;
 	vm->protoHasEnterFrame = false;
 	vm->advanceVisits = 0;
+	vm->mathClass = NULL;
 	vm->prof = NULL;
 	vm->library = NULL;
 	vm->librarySize = 0;
@@ -1079,6 +1154,7 @@ Avm1 *Avm1_new(void)
 	   and String.fromCharCode */
 	Any math = Dict_gets(vm->global, "Math");
 	if (math.tag == ANY_T_CLASS) {
+		vm->mathClass = math.u.p;
 		static const char *const funcs[] = {"abs", "max", "min", "floor", "ceil", "round", "random", "sqrt",
 			"pow", "sin", "cos", "tan", "atan2", "exp", "log"};
 		for (unsigned i = 0; i < sizeof funcs / sizeof funcs[0]; i++) {
@@ -1130,7 +1206,7 @@ void Avm1_storeProperty(Avm1 *vm, Any current, Any target, Any index, Any value)
 	}
 }
 
-Any Avm1_less(Any a, Any b)
+Any Avm1_less_slow(Any a, Any b)
 {
 	return any_bool(a.tag == ANY_T_STR && b.tag == ANY_T_STR
 		? as3_str_compare(a.u.s, b.u.s) < 0 : any_to_num(a) < any_to_num(b));
@@ -1303,12 +1379,9 @@ static bool is_function(Any v)
 	return func_of(v) != NULL;
 }
 
-/* runs the function in a child frame: false when its code could not run (an
-   opcode not translated yet); *out is its return value */
-static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args, Any *out)
+static bool call_func(Avm1 *vm, Avm1Func *f, Any thisArg, int argc, const Any *args, Any *out)
 {
 	*out = ANY_UNDEF;
-	Avm1Func *f = func_of(fn);
 	if (f == NULL) {
 		return true; /* not callable: Flash pushes undefined */
 	}
@@ -1369,10 +1442,17 @@ static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args,
 	   baseline registers for the packed function metadata. */
 	int newCount = regCount < 0 ? savedCount : regCount < 4 ? 4 : regCount + 1;
 	Any regBuf[32];
-	Any *regs = newCount <= 32 ? regBuf : as3_alloc(sizeof(Any) * (size_t)newCount);
+	bool regsOnHeap = newCount > 32;
+	Any *regs = regsOnHeap ? as3_alloc(sizeof(Any) * (size_t)newCount) : regBuf;
 	if (regCount < 0) {
-		for (int i = 0; i < newCount; i++) {
-			AS3_STORE_WB_ANY(regs[i], savedRegs[i]);
+		if (regsOnHeap) {
+			for (int i = 0; i < newCount; i++) {
+				AS3_STORE_WB_ANY(regs[i], savedRegs[i]);
+			}
+		} else {
+			for (int i = 0; i < newCount; i++) {
+				regs[i] = savedRegs[i];
+			}
 		}
 	} else {
 		for (int i = 0; i < newCount; i++) {
@@ -1380,31 +1460,69 @@ static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args,
 		}
 	}
 	vm->registerCount = newCount;
-	AS3_STORE_WB(Any *, vm->registers, regs);
+	if (regsOnHeap) {
+		AS3_STORE_WB(Any *, vm->registers, regs);
+	} else {
+		vm->registers = regs;
+	}
 	Any owner = (flags & (64 | 128)) ? f->scope : ANY_UNDEF;
 	for (int i = 0; i < 64 && is_dict(owner) && !Dict_has(owner.u.p, "_root"); i++) {
-		owner = Dict_gets(owner.u.p, PROTO);
+		owner = dict_proto(owner.u.p);
 	}
 	int r = 1;
 	if (flags & 1) {
-		AS3_STORE_WB_ANY(vm->registers[r++], thisArg);
+		if (regsOnHeap) {
+			AS3_STORE_WB_ANY(regs[r], thisArg);
+		} else {
+			regs[r] = thisArg;
+		}
+		r++;
 	}
 	if (flags & 4) {
-		AS3_STORE_WB_ANY(vm->registers[r++], any_obj(argument));
+		Any argObj = any_obj(argument);
+		if (regsOnHeap) {
+			AS3_STORE_WB_ANY(regs[r], argObj);
+		} else {
+			regs[r] = argObj;
+		}
+		r++;
 	}
 	if (flags & 16) {
 		r++; /* super is not implemented, but still has a slot */
 	}
 	if ((flags & 64) && r < vm->registerCount) {
-		Any rv = obj_get(owner, "_root");
-		AS3_STORE_WB_ANY(vm->registers[r++], rv);
+		static uint32_t rootHint = 0;
+		Any rv;
+		if (!is_dict(owner) || !Dict_tryGet(owner.u.p, "_root", &rv, &rootHint)) {
+			rv = obj_get(owner, "_root");
+		}
+		if (regsOnHeap) {
+			AS3_STORE_WB_ANY(regs[r], rv);
+		} else {
+			regs[r] = rv;
+		}
+		r++;
 	}
 	if ((flags & 128) && r < vm->registerCount) {
-		Any pv = obj_get(owner, "_parent");
-		AS3_STORE_WB_ANY(vm->registers[r++], pv);
+		static uint32_t parentHint = 0;
+		Any pv;
+		if (!is_dict(owner) || !Dict_tryGet(owner.u.p, "_parent", &pv, &parentHint)) {
+			pv = obj_get(owner, "_parent");
+		}
+		if (regsOnHeap) {
+			AS3_STORE_WB_ANY(regs[r], pv);
+		} else {
+			regs[r] = pv;
+		}
+		r++;
 	}
 	if ((flags & 256) && r < vm->registerCount) {
-		AS3_STORE_WB_ANY(vm->registers[r], any_obj(vm->global));
+		Any gObj = any_obj(vm->global);
+		if (regsOnHeap) {
+			AS3_STORE_WB_ANY(regs[r], gObj);
+		} else {
+			regs[r] = gObj;
+		}
 	}
 	/* Named parameters use register zero. */
 	if (f->staticParams != NULL) {
@@ -1412,7 +1530,11 @@ static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args,
 			int reg = f->staticParams[i].reg;
 			Any v = i < argc ? args[i] : ANY_UNDEF;
 			if (reg > 0 && reg < vm->registerCount) {
-				AS3_STORE_WB_ANY(vm->registers[reg], v);
+				if (regsOnHeap) {
+					AS3_STORE_WB_ANY(regs[reg], v);
+				} else {
+					regs[reg] = v;
+				}
 			} else if (local != NULL && f->staticParams[i].name != NULL) {
 				Dict_set(local, any_str(f->staticParams[i].name), v);
 			}
@@ -1424,7 +1546,11 @@ static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args,
 			int reg = (int)any_to_num(List_get(params, i * 2 + 1));
 			Any v = i < argc ? args[i] : ANY_UNDEF;
 			if (reg > 0 && reg < vm->registerCount) {
-				AS3_STORE_WB_ANY(vm->registers[reg], v);
+				if (regsOnHeap) {
+					AS3_STORE_WB_ANY(regs[reg], v);
+				} else {
+					regs[reg] = v;
+				}
 			} else if (local != NULL && pn.tag != ANY_T_UNDEF) {
 				Dict_set(local, any_str(name_of(pn)), v);
 			}
@@ -1501,7 +1627,11 @@ static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args,
 	vm->stackBase = savedBase;
 	AS3_STORE_WB(As3Dict *, vm->scope, savedScope);
 	AS3_STORE_WB_ANY(vm->thisArg, savedThis);
-	AS3_STORE_WB(Any *, vm->registers, savedRegs);
+	if (savedCount > 32) {
+		AS3_STORE_WB(Any *, vm->registers, savedRegs);
+	} else {
+		vm->registers = savedRegs;
+	}
 	vm->registerCount = savedCount;
 	AS3_STORE_WB(As3List *, vm->arguments, savedArgs);
 	AS3_STORE_WB(As3List *, vm->constantPool, savedPool);
@@ -1512,6 +1642,18 @@ static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args,
 	vm->returned = savedReturned;
 	vm->depth--;
 	return ok;
+}
+
+/* runs the function in a child frame: false when its code could not run (an
+   opcode not translated yet); *out is its return value */
+static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args, Any *out)
+{
+	Avm1Func *f = func_of(fn);
+	if (f == NULL) {
+		*out = ANY_UNDEF;
+		return true;
+	}
+	return call_func(vm, f, thisArg, argc, args, out);
 }
 
 /* ---- running --------------------------------------------------------------------------------- */
@@ -1558,23 +1700,123 @@ bool Avm1_callFunctionArgs(Avm1 *vm, const char *name, int argc, const Any *args
 	return call_value(vm, var_get(vm, name), receiver, argc, args, out);
 }
 
+static inline bool avm1_call_math(const char *name, int argc, const Any *args, Any *out)
+{
+	switch (name[0]) {
+	case 'a':
+		if (strcmp(name, "abs") == 0) {
+			*out = any_num(fabs(argc > 0 ? any_to_num(args[0]) : NAN));
+			return true;
+		}
+		if (strcmp(name, "atan2") == 0) {
+			*out = any_num(atan2(argc > 0 ? any_to_num(args[0]) : NAN, argc > 1 ? any_to_num(args[1]) : NAN));
+			return true;
+		}
+		break;
+	case 'c':
+		if (strcmp(name, "ceil") == 0) {
+			*out = any_num(ceil(argc > 0 ? any_to_num(args[0]) : NAN));
+			return true;
+		}
+		if (strcmp(name, "cos") == 0) {
+			*out = any_num(cos(argc > 0 ? any_to_num(args[0]) : NAN));
+			return true;
+		}
+		break;
+	case 'e':
+		if (strcmp(name, "exp") == 0) {
+			*out = any_num(exp(argc > 0 ? any_to_num(args[0]) : NAN));
+			return true;
+		}
+		break;
+	case 'f':
+		if (strcmp(name, "floor") == 0) {
+			*out = any_num(as3_floor(argc > 0 ? any_to_num(args[0]) : NAN));
+			return true;
+		}
+		break;
+	case 'l':
+		if (strcmp(name, "log") == 0) {
+			*out = any_num(log(argc > 0 ? any_to_num(args[0]) : NAN));
+			return true;
+		}
+		break;
+	case 'm':
+		if (strcmp(name, "min") == 0) {
+			*out = any_num(Math_min(argc > 0 ? any_to_num(args[0]) : NAN, argc > 1 ? any_to_num(args[1]) : NAN));
+			return true;
+		}
+		if (strcmp(name, "max") == 0) {
+			*out = any_num(Math_max(argc > 0 ? any_to_num(args[0]) : NAN, argc > 1 ? any_to_num(args[1]) : NAN));
+			return true;
+		}
+		break;
+	case 'p':
+		if (strcmp(name, "pow") == 0) {
+			*out = any_num(Math_pow(argc > 0 ? any_to_num(args[0]) : NAN, argc > 1 ? any_to_num(args[1]) : NAN));
+			return true;
+		}
+		break;
+	case 'r':
+		if (strcmp(name, "random") == 0) {
+			*out = any_num(Math_random());
+			return true;
+		}
+		if (strcmp(name, "round") == 0) {
+			*out = any_num(Math_round(argc > 0 ? any_to_num(args[0]) : NAN));
+			return true;
+		}
+		break;
+	case 's':
+		if (strcmp(name, "sqrt") == 0) {
+			*out = any_num(sqrt(argc > 0 ? any_to_num(args[0]) : NAN));
+			return true;
+		}
+		if (strcmp(name, "sin") == 0) {
+			*out = any_num(sin(argc > 0 ? any_to_num(args[0]) : NAN));
+			return true;
+		}
+		break;
+	case 't':
+		if (strcmp(name, "tan") == 0) {
+			*out = any_num(tan(argc > 0 ? any_to_num(args[0]) : NAN));
+			return true;
+		}
+		break;
+	}
+	return false;
+}
+
 bool Avm1_callMethodArgs(Avm1 *vm, Any object, const char *name, int argc, const Any *args, Any *out)
 {
-	Any fn = obj_get(object, name);
-	Any tf = is_dict(object) ? Dict_gets(object.u.p, "@text") : ANY_UNDEF;
-	if (tf.tag == ANY_T_OBJ && dyn_has(tf, any_str(name))) {
-		*out = dyn_callv(tf, name, argc, args); /* a TextField method (setTextFormat...): this is it */
-		return true;
-	}
 	if (object.tag == ANY_T_NULL || object.tag == ANY_T_UNDEF) {
 		*out = ANY_UNDEF; /* Flash: the call is skipped */
 		return true;
 	}
-	if (!is_function(fn)) {
+	if (object.tag == ANY_T_CLASS && object.u.p == vm->mathClass && avm1_call_math(name, argc, args, out)) {
+		return true;
+	}
+	Any fn = obj_get(object, name);
+	Avm1Func *f = func_of(fn);
+	if (f == NULL) {
+		if (avm1_everText && is_dict(object)) {
+			Any tf = Dict_gets(object.u.p, "@text");
+			if (tf.tag == ANY_T_OBJ && dyn_has(tf, any_str(name))) {
+				*out = dyn_callv(tf, name, argc, args); /* a TextField method (setTextFormat...): this is it */
+				return true;
+			}
+		}
 		*out = dyn_callv(object, name, argc, args); /* an engine method (Array.push...), else undefined */
 		return true;
 	}
-	if (!call_value(vm, fn, object, argc, args, out)) {
+	if (f->isNative) {
+		Avm1 *savedVm = activeVm;
+		activeVm = vm;
+		*out = f->nativeFn(vm, object, argc, args);
+		activeVm = savedVm;
+		return true;
+	}
+	if (!call_func(vm, f, object, argc, args, out)) {
 		fprintf(stderr, "avm1: CallMethod %s: the call failed\n", name);
 		return false;
 	}
@@ -1691,7 +1933,10 @@ Any Avm1_takeOperand(Avm1 *vm)
 
 Any Avm1_loadMember(Any object, Any key)
 {
-	if (object.tag == ANY_T_OBJ && as3_is_list_class(((As3Object *)object.u.p)->klass)) {
+	if (object.tag == ANY_T_OBJ && as3_is_list_class(((const As3Object *)object.u.p)->klass)) {
+		if (key.tag == ANY_T_NUM) {
+			return List_get(object.u.p, AS3_INT(key.u.n));
+		}
 		return dyn_index_in(AS3_SCOPE_ALL, object, key);
 	}
 	return obj_get(object, name_of(key));
@@ -1704,7 +1949,11 @@ Any Avm1_loadVariable(Avm1 *vm, Any key)
 
 void Avm1_storeMember(Any object, Any key, Any value)
 {
-	if (object.tag == ANY_T_OBJ && as3_is_list_class(((As3Object *)object.u.p)->klass)) {
+	if (object.tag == ANY_T_OBJ && as3_is_list_class(((const As3Object *)object.u.p)->klass)) {
+		if (key.tag == ANY_T_NUM) {
+			List_set(object.u.p, AS3_INT(key.u.n), value);
+			return;
+		}
 		dyn_index_set_in(AS3_SCOPE_ALL, object, key, value);
 		return;
 	}
@@ -1716,7 +1965,7 @@ void Avm1_storeVariable(Avm1 *vm, Any key, Any value)
 	var_set(vm, name_of(key), value);
 }
 
-static bool dict_hint_get(const As3Dict *d, const char *name, Any *out, uint32_t *hint)
+static inline bool dict_hint_get(const As3Dict *d, const char *name, Any *out, uint32_t *hint)
 {
 	uint32_t i = *hint;
 	if (!d->weakKeys && i < d->length && d->keys[i] != NULL &&
@@ -1725,6 +1974,28 @@ static bool dict_hint_get(const As3Dict *d, const char *name, Any *out, uint32_t
 		return true;
 	}
 	return Dict_tryGet(d, name, out, hint);
+}
+
+static inline bool dict_hint16_get(const As3Dict *d, const char *name, Any *out, uint32_t *hint, bool hi)
+{
+	uint32_t h = hi ? (*hint >> 16) : (*hint & 0xFFFFu);
+	if (!d->weakKeys && h < d->length && d->keys[h] != NULL &&
+		(d->keys[h] == name || strcmp(d->keys[h], name) == 0)) {
+		*out = d->values[h];
+		return true;
+	}
+	uint32_t slot = h;
+	if (Dict_tryGet(d, name, out, &slot)) {
+		if (slot <= 0xFFFFu) {
+			if (hi) {
+				*hint = (*hint & 0xFFFFu) | (slot << 16);
+			} else {
+				*hint = (*hint & 0xFFFF0000u) | slot;
+			}
+		}
+		return true;
+	}
+	return false;
 }
 
 /* Pre-classified plain literal lookup: skips name_of, path, _, text, and XML checks. */
@@ -1736,49 +2007,104 @@ Any Avm1_getMemberPlain(Any object, const char *name, uint32_t *hint)
 	if (is_dict(object)) {
 		As3Dict *d = object.u.p;
 		Any own;
-		if (dict_hint_get(d, name, &own, hint)) {
+		if (dict_hint16_get(d, name, &own, hint, false)) {
 			return own;
 		}
-		uint32_t scratch = *hint;
-		Any cur = Dict_gets(d, PROTO);
+		Any cur = dict_proto(d);
 		int guard = 0;
 		while (is_dict(cur) && guard++ < 1000) {
 			As3Dict *pd = cur.u.p;
-			if (dict_hint_get(pd, name, &own, &scratch)) {
+			if (dict_hint16_get(pd, name, &own, hint, true)) {
 				return own;
 			}
-			cur = Dict_gets(pd, PROTO);
+			cur = dict_proto(pd);
 		}
 		if (cur.tag == ANY_T_OBJ) {
 			return dyn_get_in(AS3_SCOPE_ALL, cur, name);
 		}
 		return ANY_UNDEF;
 	}
+	if (object.tag == ANY_T_OBJ && ((const As3Object *)object.u.p)->klass == &As3List_class &&
+		name[0] == 'l' && strcmp(name, "length") == 0) {
+		return any_num(((const As3List *)object.u.p)->length);
+	}
 	return Avm1_loadMember(object, any_str(name));
+}
+
+bool Avm1_callMethodPlain(Avm1 *vm, Any object, const char *name, int argc, const Any *args, Any *out, uint32_t *hint)
+{
+	if (activeProf != NULL && activeProf->currentIdx != UINT32_MAX) {
+		activeProf->bodies[activeProf->currentIdx].memberGets++;
+	}
+	if (object.tag == ANY_T_NULL || object.tag == ANY_T_UNDEF) {
+		*out = ANY_UNDEF;
+		return true;
+	}
+	if (object.tag == ANY_T_CLASS && object.u.p == vm->mathClass && avm1_call_math(name, argc, args, out)) {
+		return true;
+	}
+	if (is_dict(object)) {
+		As3Dict *d = object.u.p;
+		Any fn = ANY_UNDEF;
+		bool found = dict_hint16_get(d, name, &fn, hint, false);
+		Any cur = ANY_UNDEF;
+		if (!found) {
+			cur = dict_proto(d);
+			int guard = 0;
+			while (is_dict(cur) && guard++ < 1000) {
+				As3Dict *pd = cur.u.p;
+				if (dict_hint16_get(pd, name, &fn, hint, true)) {
+					found = true;
+					break;
+				}
+				cur = dict_proto(pd);
+			}
+		}
+		Avm1Func *f = found ? func_of(fn) : NULL;
+		if (f != NULL) {
+			if (f->isNative) {
+				Avm1 *savedVm = activeVm;
+				activeVm = vm;
+				*out = f->nativeFn(vm, object, argc, args);
+				activeVm = savedVm;
+				return true;
+			}
+			if (!call_func(vm, f, object, argc, args, out)) {
+				fprintf(stderr, "avm1: CallMethod %s: the call failed\n", name);
+				return false;
+			}
+			return true;
+		}
+		if (avm1_everText) {
+			Any tf = Dict_gets(d, "@text");
+			if (tf.tag == ANY_T_OBJ && dyn_has(tf, any_str(name))) {
+				*out = dyn_callv(tf, name, argc, args);
+				return true;
+			}
+		}
+		if (!found && cur.tag == ANY_T_OBJ) {
+			*out = dyn_callv(cur, name, argc, args);
+			return true;
+		}
+		*out = dyn_callv(object, name, argc, args);
+		return true;
+	}
+	*out = dyn_callv(object, name, argc, args);
+	return true;
 }
 
 void Avm1_setMemberPlain(Any object, const char *name, Any value, uint32_t *hint)
 {
 	if (is_dict(object)) {
 		As3Dict *d = object.u.p;
-		if (!avm1_everXml) {
-			uint32_t i = *hint;
-			if (!d->weakKeys && i < d->length && d->keys[i] != NULL &&
-				(d->keys[i] == name || strcmp(d->keys[i], name) == 0)) {
-				AS3_STORE_WB_ANY(d->values[i], value);
-				note_prop_write(d, name);
-				return;
-			}
-		} else {
+		if (avm1_everXml) {
 			Any owner = Dict_gets(d, "@xmlowner");
 			if (owner.tag == ANY_T_OBJ && ((const As3Object *)owner.u.p)->klass == &As3Xml_class) {
 				Xml_setAttr(owner.u.p, name, any_String(value));
 			}
 		}
-		Dict_sets(d, name, value);
+		Dict_setHint(d, name, value, hint);
 		note_prop_write(d, name);
-		Any unused;
-		Dict_tryGet(d, name, &unused, hint);
 	} else if (object.tag == ANY_T_OBJ && as3_is_list_class(((As3Object *)object.u.p)->klass)) {
 		dyn_index_set_in(AS3_SCOPE_ALL, object, any_str(name), value);
 	} else if (object.tag == ANY_T_OBJ) {
@@ -1812,12 +2138,18 @@ Any Avm1_getVarPlain(Avm1 *vm, const char *name, uint32_t *hint)
 		}
 	}
 	Any own;
-	if (!vm->everWith && dict_hint_get(vm->scope, name, &own, hint)) {
-		return own;
+	Any o;
+	if (!vm->everWith) {
+		if (dict_hint16_get(vm->scope, name, &own, hint, false)) {
+			return own;
+		}
+		o = dict_proto(vm->scope);
+	} else {
+		o = any_obj(vm->scope);
 	}
 	int guard = 0;
 	uint32_t scratch = *hint;
-	for (Any o = any_obj(vm->scope); is_dict(o) && guard++ < 1000; o = Dict_gets(o.u.p, PROTO)) {
+	for (; is_dict(o) && guard++ < 1000; o = dict_proto(o.u.p)) {
 		As3Dict *d = o.u.p;
 		if (vm->everWith) {
 			Any target = Dict_gets(d, WITH);
@@ -1828,11 +2160,19 @@ Any Avm1_getVarPlain(Avm1 *vm, const char *name, uint32_t *hint)
 				}
 			}
 		}
-		if (dict_hint_get(d, name, &own, o.u.p == vm->scope ? hint : &scratch)) {
+		if (dict_hint16_get(d, name, &own, o.u.p == vm->scope ? hint : &scratch, false)) {
 			return own;
 		}
 	}
-	return Avm1_getMemberPlain(any_obj(vm->global), name, &scratch);
+	if (dict_hint16_get(vm->global, name, &own, hint, true)) {
+		return own;
+	}
+	for (o = dict_proto(vm->global), guard = 0; is_dict(o) && guard++ < 1000; o = dict_proto(o.u.p)) {
+		if (dict_hint16_get(o.u.p, name, &own, &scratch, false)) {
+			return own;
+		}
+	}
+	return ANY_UNDEF;
 }
 
 void Avm1_setVarPlain(Avm1 *vm, const char *name, Any value, uint32_t *hint)
@@ -1848,7 +2188,7 @@ void Avm1_setVarPlain(Avm1 *vm, const char *name, Any value, uint32_t *hint)
 		}
 	}
 	int guard = 0;
-	for (Any o = any_obj(vm->scope); is_dict(o) && guard++ < 1000; o = Dict_gets(o.u.p, PROTO)) {
+	for (Any o = any_obj(vm->scope); is_dict(o) && guard++ < 1000; o = dict_proto(o.u.p)) {
 		As3Dict *d = o.u.p;
 		if (vm->everWith) {
 			Any target = Dict_gets(d, WITH);
@@ -1863,15 +2203,13 @@ void Avm1_setVarPlain(Avm1 *vm, const char *name, Any value, uint32_t *hint)
 		}
 		Any unused;
 		if (dict_hint_get(d, name, &unused, hint)) {
-			Dict_sets(d, name, value);
+			Dict_setHint(d, name, value, hint);
 			note_prop_write(d, name);
 			return;
 		}
 	}
-	Dict_sets(vm->scope, name, value);
+	Dict_setHint(vm->scope, name, value, hint);
 	note_prop_write(vm->scope, name);
-	Any unused;
-	Dict_tryGet(vm->scope, name, &unused, hint);
 }
 
 Any Avm1_getVarName(Avm1 *vm, const char *name)
@@ -3101,9 +3439,10 @@ static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const A
 	}
 	Dict_set(kid.u.p, any_str("@depth"), any_num(depth));
 	Dict_set(kid.u.p, any_str("@data"), data != NULL ? any_raw((void *)data) : ANY_NULL);
-	char depthKey[16];
-	snprintf(depthKey, sizeof depthKey, "%d", depth);
-	Dict_set(Dict_gets(parent.u.p, "@children").u.p, any_str(as3_strdup(depthKey)), kid);
+	char depthBuf[16];
+	bool depthStatic = false;
+	const char *depthKey = depth_key_str(depth, depthBuf, &depthStatic);
+	Dict_set(Dict_gets(parent.u.p, "@children").u.p, any_str(depthStatic ? depthKey : as3_strdup(depthKey)), kid);
 	Dict_set(parent.u.p, any_str(as3_strdup(name)), kid);
 	List_push(Dict_gets(parent.u.p, "@childlist").u.p, kid);
 	Any pd = display_of(parent), kd = display_of(kid);
@@ -3156,9 +3495,10 @@ static void remove_child(Avm1 *vm, Any clip)
 	if (parent.tag != ANY_T_OBJ) {
 		return;
 	}
-	char depthKey[16];
-	snprintf(depthKey, sizeof depthKey, "%d", (int)any_to_num(Dict_gets(clip.u.p, "@depth")));
-	Dict_set(Dict_gets(parent.u.p, "@children").u.p, any_str(as3_strdup(depthKey)), ANY_UNDEF);
+	char depthBuf[16];
+	bool depthStatic = false;
+	const char *depthKey = depth_key_str((int)any_to_num(Dict_gets(clip.u.p, "@depth")), depthBuf, &depthStatic);
+	Dict_set(Dict_gets(parent.u.p, "@children").u.p, any_str(depthStatic ? depthKey : as3_strdup(depthKey)), ANY_UNDEF);
 	const char *nm = any_to_str(Dict_gets(clip.u.p, "_name"));
 	if (nm != NULL) {
 		Dict_set(parent.u.p, any_str(nm), ANY_UNDEF);
@@ -3420,9 +3760,9 @@ static Any clip_swapDepths(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	As3Dict *kids = Dict_gets(parent.u.p, "@children").u.p;
 	Any other = args[0];
 	if (other.tag != ANY_T_OBJ) { /* a depth number */
-		char key[16];
-		snprintf(key, sizeof key, "%d", (int)any_to_num(other));
-		other = Dict_gets(kids, key);
+		char keyBuf[16];
+		bool keyStatic = false;
+		other = Dict_gets(kids, depth_key_str((int)any_to_num(other), keyBuf, &keyStatic));
 	}
 	if (other.tag != ANY_T_OBJ) {
 		return ANY_UNDEF;
@@ -3436,11 +3776,12 @@ static Any clip_swapDepths(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	if (d1 == d2) {
 		return ANY_UNDEF;
 	}
-	char k1[16], k2[16];
-	snprintf(k1, sizeof k1, "%d", d1);
-	snprintf(k2, sizeof k2, "%d", d2);
-	Dict_set(kids, any_str(k1), other);
-	Dict_set(kids, any_str(k2), thisArg);
+	char k1Buf[16], k2Buf[16];
+	bool k1Static = false, k2Static = false;
+	const char *k1 = depth_key_str(d1, k1Buf, &k1Static);
+	const char *k2 = depth_key_str(d2, k2Buf, &k2Static);
+	Dict_set(kids, any_str(k1Static ? k1 : as3_strdup(k1)), other);
+	Dict_set(kids, any_str(k2Static ? k2 : as3_strdup(k2)), thisArg);
 	Dict_set(thisArg.u.p, any_str("@depth"), any_num(d2));
 	Dict_set(other.u.p, any_str("@depth"), any_num(d1));
 	Any pd = display_of(parent), dd1 = display_of(thisArg), dd2 = display_of(other);
@@ -3487,6 +3828,7 @@ static Any clip_createTextField(Avm1 *vm, Any thisArg, int argc, const Any *args
 	if (kd.tag == ANY_T_OBJ) {
 		dyn_callv(kd, "addChild", 1, &tf);
 	}
+	avm1_everText = true;
 	Dict_set(kid.u.p, any_str("@text"), tf); /* the AS2 TextField properties go here */
 	return kid;
 }
@@ -3660,8 +4002,9 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 		if (pl->clipDepth > 0) {
 			t->hasClipMask = true;
 		}
-		char depthKey[16];
-		snprintf(depthKey, sizeof depthKey, "%d", pl->depth);
+		char depthBuf[16];
+		bool depthStatic = false;
+		const char *depthKey = depth_key_str(pl->depth, depthBuf, &depthStatic);
 		Any old = Dict_gets(kids, depthKey);
 		if (pl->id == -1) {
 			if (old.tag == ANY_T_OBJ) {
@@ -3727,9 +4070,15 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 			continue;
 		}
 		char name[64];
-		snprintf(name, sizeof name, "%s", pl->name != NULL ? pl->name : "");
-		if (name[0] == 0) {
-			snprintf(name, sizeof name, "depth%d", pl->depth);
+		if (pl->name != NULL && pl->name[0] != 0) {
+			size_t nlen = strlen(pl->name);
+			if (nlen >= sizeof name) {
+				nlen = sizeof name - 1;
+			}
+			memcpy(name, pl->name, nlen);
+			name[nlen] = 0;
+		} else {
+			fmt_prefix_int(name, sizeof name, "depth", pl->depth);
 		}
 		Any kid = make_child(vm, clip, name, pl->depth, data, pl, ANY_UNDEF);
 		if (inheritPos && kid.tag == ANY_T_OBJ) {
@@ -3749,6 +4098,7 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 			}
 			const Avm1TextVar *tv = find_text_var(vm, pl->id);
 			if (tv != NULL) {
+				avm1_everText = true;
 				Dict_set(kid.u.p, any_str("@text"), picture);
 				if (tv->varName != NULL && tv->varName[0] != 0) {
 					Dict_set(kid.u.p, any_str("@textVar"), any_str(tv->varName));
@@ -3771,7 +4121,7 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 		if (t->streamStartFrame > 0 && frame == t->streamStartFrame && t->streamVoice < 0 &&
 			vm->sound->load != NULL && vm->sound->play != NULL) {
 			char sname[32];
-			snprintf(sname, sizeof sname, "stream_%d", t->clipId);
+			fmt_prefix_int(sname, sizeof sname, "stream_", t->clipId);
 			int sid = vm->sound->load(sname);
 			if (sid >= 0) {
 				t->streamVoice = vm->sound->play(sid, 0, 1, 100, 0);
@@ -3808,7 +4158,7 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 			}
 			if (vm->sound->load != NULL && vm->sound->play != NULL) {
 				char sname[32];
-				snprintf(sname, sizeof sname, "sound%d", ev->id);
+				fmt_prefix_int(sname, sizeof sname, "sound", ev->id);
 				int sid = vm->sound->load(sname);
 				if (sid >= 0) {
 					int voice = vm->sound->play(sid, 0, ev->loops > 0 ? ev->loops : 1, 100, 0);
@@ -4405,6 +4755,13 @@ bool Avm1Clip_advance(Avm1 *vm, Any clip)
 
 Any Avm1Movie_new(Avm1 *vm, const Avm1ClipData *clips, int count)
 {
+	if (vm->program != NULL && vm->program->hints != NULL && vm->program->hintCount > 0) {
+		static const uint32_t *skippedHints = NULL;
+		if (skippedHints != vm->program->hints) {
+			skippedHints = vm->program->hints;
+			as3_gc_skip_root(vm->program->hints, (size_t)vm->program->hintCount * sizeof(uint32_t));
+		}
+	}
 	vm->movie = clips;
 	vm->movieCount = count;
 	vm->librarySize = 0;

@@ -1,5 +1,8 @@
 package flash.display
 {
+	import flash.geom.ColorTransform;
+	import flash.geom.Matrix;
+
 	public class Sprite extends DisplayObjectContainer
 	{
 		public var buttonMode:Boolean = false;
@@ -33,10 +36,17 @@ package flash.display
 			return _graphics == null ? null : _graphics.bounds();
 		}
 
-		override public function renderContent(target:BitmapData, m:Array, ct:Array):void
+		override public function drawContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
+		{
+			if (_graphics == null || !_graphics.hasPaths())
+				return;
+			super.drawContent(target, m, ct);
+		}
+
+		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			if (_graphics != null)
-				_graphics.render(target, m, ct);
+				_graphics.render(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));
 		}
 
 		override protected function contentHitTest(lx:Number, ly:Number):Boolean
@@ -49,9 +59,9 @@ package flash.display
 			return _graphics != null && _graphics.hasPaths();
 		}
 
-		override public function contentRecordable(target:BitmapData, m:Array, ct:Array):Boolean
+		override public function contentRecordable(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
 		{
-			return _graphics != null && _graphics.recordableOn(target, m, ct);
+			return _graphics != null && _graphics.recordableOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));
 		}
 
 		override public function contentCacheKey():int

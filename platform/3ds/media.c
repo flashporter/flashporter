@@ -721,6 +721,7 @@ int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Numbe
 		return -1;
 	}
 	LoadedSound *s = &sounds[soundId];
+	AS3_SKIP_ROOT_ONCE(voices);
 	int v = 0;
 	while (v < MAX_VOICES && voices[v].used)
 		v++;

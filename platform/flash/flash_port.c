@@ -1196,6 +1196,7 @@ bool PortHooks_touchArea(int x, int y, int w, int h, const char *label)
 	if (areaCount >= MAX_AREAS || label == NULL || strlen(label) >= sizeof areas[0].label) {
 		return false;
 	}
+	AS3_SKIP_ROOT_ONCE(areas);
 	areas[areaCount].x = x, areas[areaCount].y = y, areas[areaCount].w = w, areas[areaCount].h = h;
 	strcpy(areas[areaCount].label, label);
 	areas[areaCount].stage = false;
@@ -1208,6 +1209,7 @@ bool PortHooks_touchStage(int x, int y, int w, int h, Number stageX, Number stag
 	if (areaCount >= MAX_AREAS || w <= 0 || h <= 0) {
 		return false;
 	}
+	AS3_SKIP_ROOT_ONCE(areas);
 	areas[areaCount++] = (struct Area){x, y, w, h, "", true, stageX, stageY, stageW, stageH};
 	return stageTouch && stageArea.x == x && stageArea.y == y && stageArea.w == w && stageArea.h == h;
 }
@@ -1662,20 +1664,9 @@ void Flash_frame(void)
 
 static void render_into(BitmapData *target, Number s, Number ox, Number oy)
 {
-	/* the same two Arrays again while s, ox, oy stay (the renderer never writes into them): two new
-	   ones every frame were 33 000 in Snailiad's play (audit 2026-11-26) */
-	static As3List *m, *ct;
-	static Number ms = -1, mx, my;
-	if (m == NULL || ms != s || mx != ox || my != oy) {
-		if (m == NULL) {
-			as3_gc_add_root(&m, sizeof m);
-			as3_gc_add_root(&ct, sizeof ct);
-			ct = LIST(any_num(1), any_num(1), any_num(1), any_num(1), any_num(0), any_num(0), any_num(0), any_num(0));
-		}
-		m = LIST(any_num(s), any_num(0), any_num(0), any_num(s), any_num(ox), any_num(oy));
-		ms = s, mx = ox, my = oy;
-	}
-	dyn_callv(stage, "renderTree", 3, (Any[]){any_raw(target), any_obj(m), any_obj(ct)});
+	static As3DynSite renderSite;
+	dyn_callv_site(&renderSite, AS3_SCOPE_ALL, stage, "renderRoot", 4,
+		(Any[]){any_raw(target), any_num(s), any_num(ox), any_num(oy)});
 }
 
 /* StageScaleMode.SHOW_ALL: the whole stage, as large as fits a w x h screen, centred */

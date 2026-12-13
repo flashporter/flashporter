@@ -39,16 +39,11 @@ package flash.display
 			return true;
 		}
 
-		override public function renderContent(target:BitmapData, m:Array, ct:Array):void
+		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			if (bitmapData == null)
 				return;
-			var plain:Boolean = ct[0] == 1 && ct[1] == 1 && ct[2] == 1 && ct[3] == 1 && ct[4] == 0 && ct[5] == 0 && ct[6] == 0 && ct[7] == 0;
-			var mx:Matrix = new Matrix(m[0], m[1], m[2], m[3], m[4], m[5]);
-			if (plain)
-				target.draw(bitmapData, mx, null, drawBlend(), null, smoothing);
-			else
-				target.draw(bitmapData, mx, new ColorTransform(ct[0], ct[1], ct[2], ct[3], ct[4], ct[5], ct[6], ct[7]), drawBlend(), null, smoothing);
+			target.draw(bitmapData, m, ct, drawBlend(), null, smoothing);
 		}
 	}
 }

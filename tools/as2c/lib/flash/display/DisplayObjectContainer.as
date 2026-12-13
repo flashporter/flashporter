@@ -12,6 +12,9 @@ package flash.display
 {
 	import flash.display.BitmapData;
 	import flash.events.Event;
+	import flash.events.EventDispatcher;
+	import flash.geom.ColorTransform;
+	import flash.geom.Matrix;
 	import flash.geom.Point;
 	import flash.geom.Rectangle;
 
@@ -169,10 +172,11 @@ package flash.display
 				child._parent.removeChild(child);
 			_children.splice(index, 0, child);
 			child._parent = this;
-			child.dispatchEvent(new Event(Event.ADDED, true));
+			if (EventDispatcher.hasAnyListener(Event.ADDED))
+				child.dispatchEvent(new Event(Event.ADDED, true));
 			// an ADDED listener may have moved the child: off the stage it gets no ADDED_TO_STAGE, and
 			// moved to another container that one's addChild sent it already (audit EKT-08, 2026-11-25)
-			if (child._parent == this && stage != null)
+			if (child._parent == this && stage != null && EventDispatcher.hasAnyListener(Event.ADDED_TO_STAGE))
 				broadcastTree(child, Event.ADDED_TO_STAGE);
 			return child;
 		}
@@ -180,9 +184,10 @@ package flash.display
 		// the event to o, then to each descendant of o (depth first, in child order)
 		public static function broadcastTree(o:DisplayObject, type:String):void
 		{
-			o.dispatchEvent(new Event(type));
+			if (o.hasEventListener(type))
+				o.dispatchEvent(new Event(type));
 			var c:DisplayObjectContainer = o as DisplayObjectContainer;
-			if (c == null)
+			if (c == null || c._children.length == 0)
 				return;
 			var now:Array = c._children.slice();
 			for (var i:int = 0; i < now.length; i++)
@@ -202,8 +207,9 @@ package flash.display
 			if (index < 0 || index >= _children.length)
 				throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
 			var child:DisplayObject = _children[index];
-			child.dispatchEvent(new Event(Event.REMOVED, true));
-			if (stage != null)
+			if (EventDispatcher.hasAnyListener(Event.REMOVED))
+				child.dispatchEvent(new Event(Event.REMOVED, true));
+			if (stage != null && EventDispatcher.hasAnyListener(Event.REMOVED_FROM_STAGE))
 				broadcastTree(child, Event.REMOVED_FROM_STAGE);
 			index = _children.indexOf(child); // a listener may have moved it
 			if (index >= 0) {
@@ -330,7 +336,7 @@ package flash.display
 			return r;
 		}
 
-		override public function renderTree(target:BitmapData, m:Array, ct:Array):void
+		override public function renderTree(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			var above:String = blendFromAbove;
 			if (blendMode != "normal" && blendMode != "layer")
@@ -341,17 +347,26 @@ package flash.display
 		}
 
 		// the children from up to to, as renderTree draws them (the caller has set blendFromAbove)
-		public function renderRange(target:BitmapData, m:Array, ct:Array, from:int, to:int):void
+		public function renderRange(target:BitmapData, m:Matrix, ct:ColorTransform, from:int, to:int):void
 		{
+			if (from >= to || from >= _children.length)
+				return;
+			var depth:int = DisplayObject._rDepth;
+			var cm:Matrix = DisplayObject.renderScratchM(depth);
+			var cct:ColorTransform = DisplayObject.renderScratchCT(depth);
+			DisplayObject._rDepth = depth + 1;
 			for (var i:int = from; i < to && i < _children.length; i++) {
 				var c:DisplayObject = _children[i];
 				if (!c.visible || c.alpha <= 0 || c.isMaskObject())
 					continue; // an object that is another's mask is not drawn itself (Flash)
+				var nm:Matrix = c.matrixInTo(m, cm);
+				var nct:ColorTransform = c.childCTTo(ct, cct);
 				if (c.scrollRect != null || c.mask != null)
-					c.renderClipped(target, c.matrixIn(m), c.childCT(ct));
+					c.renderClipped(target, nm, nct);
 				else
-					c.renderTree(target, c.matrixIn(m), c.childCT(ct));
+					c.renderTree(target, nm, nct);
 			}
+			DisplayObject._rDepth = depth;
 		}
 
 		// the content and every child (DisplayObject: bounds without Arrays)

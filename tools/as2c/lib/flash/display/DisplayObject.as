@@ -345,6 +345,95 @@ package flash.display
 			return concatMatrix(localMatrix(), m);
 		}
 
+		// Scratch buffers for renderRange/renderContent (reused per tree depth: zero per-frame allocations)
+		private static var _rMPool:Array = [];
+		private static var _rCTPool:Array = [];
+		public static var _rDepth:int = 0;
+		public static var _scratchMx:Matrix = new Matrix();
+		private static var _rootMx:Matrix = new Matrix();
+		private static var _scratchLmMx:Matrix = new Matrix();
+		private static const IDENTITY_MX:Matrix = new Matrix(1, 0, 0, 1, 0, 0);
+		private static var _scratchRect:Rectangle = new Rectangle();
+		private static var _scratchPt:Point = new Point();
+		public static var _gM:Array = [1, 0, 0, 1, 0, 0];
+		public static var _gCT:Array = [1, 1, 1, 1, 0, 0, 0, 0];
+
+		public static function renderScratchM(d:int):Matrix
+		{
+			var a:Matrix = d < _rMPool.length ? _rMPool[d] : null;
+			if (a == null) {
+				a = new Matrix();
+				_rMPool[d] = a;
+			}
+			return a;
+		}
+
+		public static function renderScratchCT(d:int):ColorTransform
+		{
+			var a:ColorTransform = d < _rCTPool.length ? _rCTPool[d] : null;
+			if (a == null) {
+				a = new ColorTransform();
+				_rCTPool[d] = a;
+			}
+			return a;
+		}
+
+		public static function matrixToArr(m:Matrix, dst:Array):Array
+		{
+			dst[0] = m.a; dst[1] = m.b; dst[2] = m.c; dst[3] = m.d; dst[4] = m.tx; dst[5] = m.ty;
+			return dst;
+		}
+
+		public static function ctToArr(ct:ColorTransform, dst:Array):Array
+		{
+			if (ct == null)
+				return IDENTITY_CT;
+			dst[0] = ct.redMultiplier; dst[1] = ct.greenMultiplier; dst[2] = ct.blueMultiplier; dst[3] = ct.alphaMultiplier;
+			dst[4] = ct.redOffset; dst[5] = ct.greenOffset; dst[6] = ct.blueOffset; dst[7] = ct.alphaOffset;
+			return dst;
+		}
+
+		public function renderRoot(target:BitmapData, s:Number, ox:Number, oy:Number):void
+		{
+			_rootMx.a = s; _rootMx.b = 0; _rootMx.c = 0; _rootMx.d = s; _rootMx.tx = ox; _rootMx.ty = oy;
+			renderTree(target, _rootMx, null);
+		}
+
+		public function matrixInTo(m:Matrix, dst:Matrix):Matrix
+		{
+			if (!_skew && _rotation == 0) {
+				if (scaleX == 1 && scaleY == 1 && x == 0 && y == 0)
+					return m;
+				var sx:Number = scaleX, sy:Number = scaleY;
+				dst.a = sx * m.a;
+				dst.b = sx * m.b;
+				dst.c = sy * m.c;
+				dst.d = sy * m.d;
+				dst.tx = x * m.a + y * m.c + m.tx;
+				dst.ty = x * m.b + y * m.d + m.ty;
+				return dst;
+			}
+			var la:Number, lb:Number, lc:Number, ld:Number;
+			if (_skew) {
+				la = _ma;
+				lb = _mb;
+				lc = _mc;
+				ld = _md;
+			} else {
+				la = _rotCos * scaleX;
+				lb = _rotSin * scaleX;
+				lc = -_rotSin * scaleY;
+				ld = _rotCos * scaleY;
+			}
+			dst.a = la * m.a + lb * m.c;
+			dst.b = la * m.b + lb * m.d;
+			dst.c = lc * m.a + ld * m.c;
+			dst.d = lc * m.b + ld * m.d;
+			dst.tx = x * m.a + y * m.c + m.tx;
+			dst.ty = x * m.b + y * m.d + m.ty;
+			return dst;
+		}
+
 		// first m1, then m2
 		public static function concatMatrix(m1:Array, m2:Array):Array
 		{
@@ -757,11 +846,11 @@ package flash.display
 
 		// the object's own content (Bitmap: its picture, TextField: its text); children are drawn by
 		// DisplayObjectContainer.renderTree
-		public function renderContent(target:BitmapData, m:Array, ct:Array):void
+		public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 		}
 
-		public function renderTree(target:BitmapData, m:Array, ct:Array):void
+		public function renderTree(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			drawContent(target, m, ct);
 		}
@@ -771,20 +860,21 @@ package flash.display
 		// object shows where the mask has pixels). Drawn into layers, then copied onto the target as one
 		// picture. ADAPTATION: the clip of a rotated object is the bounding box of its rectangle; the mask's
 		// alpha is used as it is (Flash: a vector mask is all or nothing unless both are cacheAsBitmap).
-		public function renderClipped(target:BitmapData, m:Array, ct:Array):void
+		public function renderClipped(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
-			var cm:Array = m;
+			var ma:Array = [m.a, m.b, m.c, m.d, m.tx, m.ty];
+			var cm:Array = ma;
 			var b:Array;
 			if (scrollRect != null) {
-				cm = concatMatrix([1, 0, 0, 1, -scrollRect.x, -scrollRect.y], m);
-				b = rectThrough(0, 0, scrollRect.width, scrollRect.height, m);
+				cm = concatMatrix([1, 0, 0, 1, -scrollRect.x, -scrollRect.y], ma);
+				b = rectThrough(0, 0, scrollRect.width, scrollRect.height, ma);
 			} else {
-				b = boundsThrough(m);
+				b = boundsThrough(ma);
 			}
 			var maskM:Array = null;
 			if (_mask != null) {
 				// the stage -> target transform, then the mask where it is on the stage
-				var stageToTarget:Array = concatMatrix(invertMatrix(concatenatedMatrix()), m);
+				var stageToTarget:Array = concatMatrix(invertMatrix(concatenatedMatrix()), ma);
 				maskM = concatMatrix(_mask.concatenatedMatrix(), stageToTarget);
 				var mb:Array = _mask.boundsThrough(maskM);
 				b = (b == null || mb == null) ? null : [Math.max(b[0], mb[0]), Math.max(b[1], mb[1]), Math.min(b[2], mb[2]), Math.min(b[3], mb[3])];
@@ -800,12 +890,12 @@ package flash.display
 			var origin:Point = new Point(0, 0);
 			var content:BitmapData = layerOf(w, h);
 			content.fillRect(area, 0);
-			renderTree(content, [cm[0], cm[1], cm[2], cm[3], cm[4] - x0, cm[5] - y0], ct);
+			renderTree(content, new Matrix(cm[0], cm[1], cm[2], cm[3], cm[4] - x0, cm[5] - y0), ct);
 			var shown:BitmapData = content;
 			if (_mask != null) {
 				var maskLayer:BitmapData = layerOf(w, h);
 				maskLayer.fillRect(area, 0);
-				_mask.renderTree(maskLayer, [maskM[0], maskM[1], maskM[2], maskM[3], maskM[4] - x0, maskM[5] - y0], IDENTITY_CT);
+				_mask.renderTree(maskLayer, new Matrix(maskM[0], maskM[1], maskM[2], maskM[3], maskM[4] - x0, maskM[5] - y0), null);
 				shown = layerOf(w, h);
 				shown.fillRect(area, 0);
 				shown.copyPixels(content, area, origin, maskLayer, origin, false);
@@ -863,7 +953,13 @@ package flash.display
 		private static const CACHE_MAX_PIXELS:int = 65536;
 		private var _cacheBd:BitmapData;
 		private var _cacheKey:int;
-		private var _cacheM:Array;
+		private var _cacheMa:Number = 0;
+		private var _cacheMb:Number = 0;
+		private var _cacheMc:Number = 0;
+		private var _cacheMd:Number = 0;
+		private var _cacheMtx:Number = 0;
+		private var _cacheMty:Number = 0;
+		private var _cacheHasM:Boolean = false;
 		private var _cacheFrame:int = -1;
 
 		// does renderContent draw pixel by pixel (text, vector shapes)?
@@ -873,13 +969,13 @@ package flash.display
 		}
 
 		// does the GPU draw renderContent by itself into target (Shape, Sprite: their Graphics.recordableOn)?
-		public function contentRecordable(target:BitmapData, m:Array, ct:Array):Boolean
+		public function contentRecordable(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
 		{
 			return false;
 		}
 
 		// renderContent, through a layer when the target is the recorded stage picture
-		public function drawContent(target:BitmapData, m:Array, ct:Array):void
+		public function drawContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			// a layer for the stage picture, and for a bitmap whose drawing is recorded for the GPU (a
 			// camera buffer that became a GPU surface: Flixel's FlxPath.drawDebug draws FlxG.flashGfxSprite
@@ -895,45 +991,60 @@ package flash.display
 				renderContent(target, m, ct);
 				return;
 			}
-			var b:Array = contentBoundsThrough(m);
-			if (b == null)
+			if (!boundsMeasure(1, m.a, m.b, m.c, m.d, m.tx, m.ty))
 				return;
 			// a stroke reaches past the path: a margin
-			var x0:int = Math.max(0, Math.floor(b[0]) - 2), y0:int = Math.max(0, Math.floor(b[1]) - 2);
-			var x1:int = Math.min(target.width, Math.ceil(b[2]) + 2), y1:int = Math.min(target.height, Math.ceil(b[3]) + 2);
+			var x0:int = Math.max(0, Math.floor(measL) - 2), y0:int = Math.max(0, Math.floor(measT) - 2);
+			var x1:int = Math.min(target.width, Math.ceil(measR) + 2), y1:int = Math.min(target.height, Math.ceil(measB) + 2);
 			if (x1 <= x0 || y1 <= y0)
 				return;
 			var w:int = x1 - x0, h:int = y1 - y0;
-			var lm:Array = [m[0], m[1], m[2], m[3], m[4] - x0, m[5] - y0];
+			var tx:Number = m.tx - x0, ty:Number = m.ty - y0;
 			var key:int = contentCacheKey();
-			if (key != -1 && w * h <= CACHE_MAX_PIXELS && ct[4] == 0 && ct[5] == 0 && ct[6] == 0 && ct[7] == 0) {
+			var noOff:Boolean = ct == null || (ct.redOffset == 0 && ct.greenOffset == 0 && ct.blueOffset == 0 && ct.alphaOffset == 0);
+			if (key != -1 && w * h <= CACHE_MAX_PIXELS && noOff) {
 				var same:Boolean = _cacheBd != null && _cacheKey == key && _cacheBd.width == w && _cacheBd.height == h &&
-					_cacheM != null && _cacheM[0] == lm[0] && _cacheM[1] == lm[1] && _cacheM[2] == lm[2] &&
-					_cacheM[3] == lm[3] && _cacheM[4] == lm[4] && _cacheM[5] == lm[5];
+					_cacheHasM && _cacheMa == m.a && _cacheMb == m.b && _cacheMc == m.c &&
+					_cacheMd == m.d && _cacheMtx == tx && _cacheMty == ty;
 				// drawn again with other content in the same frame: a recorded command still reads the
 				// cache's pixels, so this one takes a layer
 				if (same || _cacheFrame != layerFrame) {
 					if (!same) {
-						if (_cacheBd == null || _cacheBd.width != w || _cacheBd.height != h)
+						if (_cacheBd == null || _cacheBd.width != w || _cacheBd.height != h) {
 							_cacheBd = new BitmapData(w, h, true, 0);
-						else
-							_cacheBd.fillRect(new Rectangle(0, 0, w, h), 0);
-						renderContent(_cacheBd, lm, IDENTITY_CT);
+						} else {
+							_scratchRect.x = 0; _scratchRect.y = 0; _scratchRect.width = w; _scratchRect.height = h;
+							_cacheBd.fillRect(_scratchRect, 0);
+						}
+						_scratchLmMx.a = m.a; _scratchLmMx.b = m.b; _scratchLmMx.c = m.c;
+						_scratchLmMx.d = m.d; _scratchLmMx.tx = tx; _scratchLmMx.ty = ty;
+						renderContent(_cacheBd, _scratchLmMx, null);
 						_cacheKey = key;
-						_cacheM = lm;
+						_cacheMa = m.a; _cacheMb = m.b; _cacheMc = m.c;
+						_cacheMd = m.d; _cacheMtx = tx; _cacheMty = ty;
+						_cacheHasM = true;
 						_cacheFrame = layerFrame;
 					}
-					if (ct[0] == 1 && ct[1] == 1 && ct[2] == 1 && ct[3] == 1)
-						target.copyPixels(_cacheBd, new Rectangle(0, 0, w, h), new Point(x0, y0), null, null, true);
-					else
-						target.draw(_cacheBd, new Matrix(1, 0, 0, 1, x0, y0), new ColorTransform(ct[0], ct[1], ct[2], ct[3]));
+					if (ct == null || (ct.redMultiplier == 1 && ct.greenMultiplier == 1 && ct.blueMultiplier == 1 && ct.alphaMultiplier == 1)) {
+						_scratchRect.x = 0; _scratchRect.y = 0; _scratchRect.width = w; _scratchRect.height = h;
+						_scratchPt.x = x0; _scratchPt.y = y0;
+						target.copyPixels(_cacheBd, _scratchRect, _scratchPt, null, null, true);
+					} else {
+						_scratchMx.a = 1; _scratchMx.b = 0; _scratchMx.c = 0; _scratchMx.d = 1; _scratchMx.tx = x0; _scratchMx.ty = y0;
+						target.draw(_cacheBd, _scratchMx, ct);
+					}
 					return;
 				}
 			}
+			_scratchLmMx.a = m.a; _scratchLmMx.b = m.b; _scratchLmMx.c = m.c;
+			_scratchLmMx.d = m.d; _scratchLmMx.tx = tx; _scratchLmMx.ty = ty;
 			var layer:BitmapData = layerOf(w, h);
-			layer.fillRect(new Rectangle(0, 0, w, h), 0);
-			renderContent(layer, lm, ct);
-			target.copyPixels(layer, new Rectangle(0, 0, w, h), new Point(x0, y0), null, null, true);
+			_scratchRect.x = 0; _scratchRect.y = 0; _scratchRect.width = w; _scratchRect.height = h;
+			layer.fillRect(_scratchRect, 0);
+			renderContent(layer, _scratchLmMx, ct);
+			_scratchRect.x = 0; _scratchRect.y = 0; _scratchRect.width = w; _scratchRect.height = h;
+			_scratchPt.x = x0; _scratchPt.y = y0;
+			target.copyPixels(layer, _scratchRect, _scratchPt, null, null, true);
 		}
 
 		// a transparent bitmap of at least w x h that is not used yet this frame (a recorded command
@@ -988,6 +1099,41 @@ package flash.display
 			return composeCT(ownColorTransform(), ct);
 		}
 
+		public function childCTTo(ct:ColorTransform, dst:ColorTransform):ColorTransform
+		{
+			if (_ct == null) {
+				if (alpha == 1)
+					return ct;
+				if (ct == null) {
+					dst.redMultiplier = 1; dst.greenMultiplier = 1; dst.blueMultiplier = 1; dst.alphaMultiplier = alpha;
+					dst.redOffset = 0; dst.greenOffset = 0; dst.blueOffset = 0; dst.alphaOffset = 0;
+					return dst;
+				}
+				dst.redMultiplier = ct.redMultiplier; dst.greenMultiplier = ct.greenMultiplier;
+				dst.blueMultiplier = ct.blueMultiplier; dst.alphaMultiplier = ct.alphaMultiplier * alpha;
+				dst.redOffset = ct.redOffset; dst.greenOffset = ct.greenOffset;
+				dst.blueOffset = ct.blueOffset; dst.alphaOffset = ct.alphaOffset;
+				return dst;
+			}
+			var inner:Array = _ct;
+			if (ct == null) {
+				dst.redMultiplier = inner[0]; dst.greenMultiplier = inner[1];
+				dst.blueMultiplier = inner[2]; dst.alphaMultiplier = alpha;
+				dst.redOffset = inner[4]; dst.greenOffset = inner[5];
+				dst.blueOffset = inner[6]; dst.alphaOffset = inner[7];
+				return dst;
+			}
+			dst.redMultiplier = inner[0] * ct.redMultiplier;
+			dst.greenMultiplier = inner[1] * ct.greenMultiplier;
+			dst.blueMultiplier = inner[2] * ct.blueMultiplier;
+			dst.alphaMultiplier = alpha * ct.alphaMultiplier;
+			dst.redOffset = inner[4] * ct.redMultiplier + ct.redOffset;
+			dst.greenOffset = inner[5] * ct.greenMultiplier + ct.greenOffset;
+			dst.blueOffset = inner[6] * ct.blueMultiplier + ct.blueOffset;
+			dst.alphaOffset = inner[7] * ct.alphaMultiplier + ct.alphaOffset;
+			return dst;
+		}
+
 		public function get transform():Transform
 		{
 			return new Transform(this);
@@ -1009,10 +1155,8 @@ package flash.display
 		public function drawOnto(target:BitmapData, hasMatrix:Boolean, matrix:Matrix, hasColorTransform:Boolean, colorTransform:ColorTransform,
 			blendMode:String = null, clipRect:Rectangle = null, smoothing:Boolean = false):void
 		{
-			var m:Array = (hasMatrix && matrix != null) ? [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty] : [1, 0, 0, 1, 0, 0];
-			var ct:Array = (hasColorTransform && colorTransform != null) ? [colorTransform.redMultiplier, colorTransform.greenMultiplier, colorTransform.blueMultiplier,
-				colorTransform.alphaMultiplier, colorTransform.redOffset, colorTransform.greenOffset, colorTransform.blueOffset,
-				colorTransform.alphaOffset] : IDENTITY_CT;
+			var m:Matrix = (hasMatrix && matrix != null) ? matrix : IDENTITY_MX;
+			var ct:ColorTransform = (hasColorTransform && colorTransform != null) ? colorTransform : null;
 			if ((blendMode == null || blendMode == "normal") && clipRect == null) {
 				renderTree(target, m, ct);
 				return;

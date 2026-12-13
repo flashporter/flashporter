@@ -71,6 +71,8 @@ typedef struct Avm1Program {
 	uint32_t length;
 	const Avm1Body *bodies;
 	uint32_t bodyCount;
+	uint32_t *hints;
+	uint32_t hintCount;
 } Avm1Program;
 
 typedef struct Avm1 {
@@ -122,6 +124,7 @@ typedef struct Avm1 {
 	bool everWith;
 	bool protoHasEnterFrame;
 	uint32_t advanceVisits;
+	void *mathClass; /* cached Math class pointer for fast Math.* dispatch */
 	void *prof; /* opt-in body profiler (Avm1_profEnable), NULL when disabled */
 } Avm1;
 
@@ -130,7 +133,14 @@ void Avm1_profReport(const Avm1 *vm, void *file);
 
 Any Avm1_loadProperty(Avm1 *vm, Any current, Any target, Any index);
 void Avm1_storeProperty(Avm1 *vm, Any current, Any target, Any index, Any value);
-Any Avm1_less(Any a, Any b);
+Any Avm1_less_slow(Any a, Any b);
+static inline Any Avm1_less(Any a, Any b)
+{
+	if (a.tag == ANY_T_NUM && b.tag == ANY_T_NUM) {
+		return any_bool(a.u.n < b.u.n);
+	}
+	return Avm1_less_slow(a, b);
+}
 Any Avm1_pushNumber(const unsigned char *p, bool wide);
 bool Avm1_callFunction(Avm1 *vm);
 bool Avm1_callMethod(Avm1 *vm);
@@ -150,6 +160,7 @@ void Avm1_setMemberPlain(Any object, const char *name, Any value, uint32_t *hint
 Any Avm1_getMemberName(Any object, const char *name);
 void Avm1_setMemberName(Any object, const char *name, Any value);
 bool Avm1_callMethodArgs(Avm1 *vm, Any object, const char *name, int argc, const Any *args, Any *out);
+bool Avm1_callMethodPlain(Avm1 *vm, Any object, const char *name, int argc, const Any *args, Any *out, uint32_t *hint);
 bool Avm1_callFunctionArgs(Avm1 *vm, const char *name, int argc, const Any *args, Any *out);
 bool Avm1_newObjectArgs(Avm1 *vm, const char *name, int argc, const Any *args, Any *out);
 bool Avm1_newMethodArgs(Avm1 *vm, Any receiver, Any method, int argc, const Any *args, Any *out);

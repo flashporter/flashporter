@@ -8,15 +8,16 @@
 const char *as3_list_file;
 int as3_list_line;
 /* an Array's blocks under the line that made it (as3rt.h AS3_LIST_SITE) */
-#define LIST_ALLOC(size) (as3_list_file ? as3_alloc_at((size), as3_list_file, as3_list_line) : as3_alloc(size))
+#define LIST_ALLOC(size) (as3_alloc_site_of(as3_list_file ? as3_list_file : __FILE__, as3_list_file ? as3_list_line : __LINE__), \
+	as3_alloc_obj(size))
 #define ITEMS_ALLOC(size) (as3_alloc_site_of(as3_list_file ? as3_list_file : __FILE__, as3_list_file ? as3_list_line : __LINE__), \
-	as3_gc_alloc((size), AS3_GC_ANYS))
+	as3_gc_alloc((size), AS3_GC_ANYS | ((size) <= 4096u ? AS3_GC_NEW : 0u)))
 #define SHORTS_ALLOC(size) (as3_alloc_site_of(as3_list_file ? as3_list_file : __FILE__, as3_list_file ? as3_list_line : __LINE__), \
-	as3_gc_alloc((size), AS3_GC_ATOMIC))
+	as3_gc_alloc((size), AS3_GC_ATOMIC | ((size) <= 4096u ? AS3_GC_NEW : 0u)))
 #else
-#define LIST_ALLOC(size) as3_alloc(size)
-#define ITEMS_ALLOC(size) as3_gc_alloc((size), AS3_GC_ANYS)
-#define SHORTS_ALLOC(size) as3_gc_alloc((size), AS3_GC_ATOMIC)
+#define LIST_ALLOC(size) as3_alloc_obj(size)
+#define ITEMS_ALLOC(size) as3_gc_alloc((size), AS3_GC_ANYS | ((size) <= 4096u ? AS3_GC_NEW : 0u))
+#define SHORTS_ALLOC(size) as3_gc_alloc((size), AS3_GC_ATOMIC | ((size) <= 4096u ? AS3_GC_NEW : 0u))
 #endif
 #include <stdarg.h>
 #include <ctype.h>
@@ -1522,7 +1523,7 @@ static int e4x_eq(Any a, Any b)
 	return sx != NULL && so != NULL && strcmp(sx, so) == 0;
 }
 
-bool any_eq(Any a, Any b)
+bool any_eq_slow(Any a, Any b)
 {
 	if (a.tag <= ANY_T_NULL || b.tag <= ANY_T_NULL) {
 		return a.tag <= ANY_T_NULL && b.tag <= ANY_T_NULL;
@@ -1591,7 +1592,7 @@ const char *any_String(Any a)
 	return s ? s : "null";
 }
 
-Any any_add(Any a, Any b)
+Any any_add_slow(Any a, Any b)
 {
 	if (a.tag == ANY_T_STR || b.tag == ANY_T_STR || a.tag == ANY_T_OBJ || b.tag == ANY_T_OBJ) {
 		const char *sa = any_to_str(a), *sb = any_to_str(b);
@@ -1717,7 +1718,7 @@ void list_reserve_to(As3List *l, uint32_t n, bool exact)
 			memcpy(items, l->items, l->length * each);
 		}
 	}
-	l->items = items;
+	AS3_STORE_WB(AnyBox *, l->items, items);
 	l->capacity = cap;
 }
 
@@ -1738,7 +1739,7 @@ void list_widen(As3List *l)
 		if (s[i] != LIST_SHORT_UNDEF) {
 			items[i] = any_box(any_num((Number)s[i]));
 		}
-	l->items = items;
+	AS3_STORE_WB(AnyBox *, l->items, items);
 	l->capacity = cap;
 	l->compact = 0;
 }
@@ -2699,7 +2700,8 @@ As3List *as3_str_split(const char *s, const char *sep, int32_t limit)
 		const char *small = split_small_number(p, n);
 		const char *piece = small != NULL ? small : bytes_dup(p, n);
 		if (out->length < out->capacity && !out->compact) {
-			out->items[out->length++] = any_box_wb(any_str(piece));
+			out->items[out->length] = any_box(as3_wb_any_at(&out->items[out->length], any_str(piece)));
+			out->length++;
 		} else {
 			List_push(out, any_str(piece));
 		}
@@ -2731,17 +2733,19 @@ static uint32_t str_hash(const char *s)
 
 static void dict_rehash(As3Dict *d, uint32_t buckets)
 {
-	d->buckets = as3_alloc_atomic(buckets * sizeof(int32_t));
+	size_t bbytes = buckets * sizeof(int32_t);
+	int32_t *nb = buckets <= 256u ? as3_alloc_atomic_young(bbytes) : as3_alloc_atomic(bbytes);
+	AS3_STORE_WB(int32_t *, d->buckets, nb);
 	d->bucketCount = buckets;
-	memset(d->buckets, 0xff, buckets * sizeof(int32_t));
+	memset(nb, 0xff, bbytes);
 	for (uint32_t i = 0; i < d->length; i++) {
 		if (d->keys[i] == NULL) {
 			continue;
 		}
 		uint32_t b = str_hash(d->keys[i]) & (buckets - 1);
-		while (d->buckets[b] >= 0)
+		while (nb[b] >= 0)
 			b = (b + 1) & (buckets - 1);
-		d->buckets[b] = (int32_t)i;
+		nb[b] = (int32_t)i;
 	}
 }
 
@@ -2786,7 +2790,7 @@ static int32_t dict_find(const As3Dict *d, const char *key)
 	uint32_t b = str_hash(key) & (d->bucketCount - 1);
 	while (d->buckets[b] >= 0) {
 		const char *k = d->keys[d->buckets[b]];
-		if (k != NULL && strcmp(k, key) == 0) {
+		if (k != NULL && (k == key || strcmp(k, key) == 0)) {
 			return d->buckets[b];
 		}
 		b = (b + 1) & (d->bucketCount - 1);
@@ -2796,7 +2800,7 @@ static int32_t dict_find(const As3Dict *d, const char *key)
 
 As3Dict *Dict_new(void)
 {
-	As3Dict *d = as3_alloc(sizeof *d);
+	As3Dict *d = as3_alloc_obj(sizeof *d);
 	d->klass = &As3Dict_class;
 	return d;
 }
@@ -2844,42 +2848,69 @@ Any Dict_get(const As3Dict *d, Any key)
 	return Dict_gets(d, key_str(key));
 }
 
-Any Dict_sets(As3Dict *d, const char *key, Any value)
+void Dict_setHint(As3Dict *d, const char *key, Any value, uint32_t *slot)
 {
+	if (d == NULL || key == NULL) {
+		return;
+	}
+	if (slot != NULL) {
+		uint32_t s = *slot;
+		if (!d->weakKeys && s < d->length && d->keys[s] != NULL && (d->keys[s] == key || strcmp(d->keys[s], key) == 0)) {
+			AS3_STORE_WB_ANY(d->values[s], value);
+			return;
+		}
+	}
 	int32_t i = dict_find(d, key);
 	if (i >= 0) {
 		AS3_STORE_WB_ANY(d->values[i], value);
-		return value;
+		if (slot != NULL) {
+			*slot = (uint32_t)i;
+		}
+		return;
 	}
 	if (d->length == d->capacity) {
 		uint32_t cap = d->capacity ? d->capacity * 2 : 4;
-		const char **keys = as3_alloc(cap * sizeof *keys);
-		Any *values = as3_alloc(cap * sizeof *values);
+		bool youngBuf = cap <= 64u;
+		const char **keys = youngBuf ? as3_alloc_obj(cap * sizeof *keys) : as3_alloc(cap * sizeof *keys);
+		Any *values = youngBuf ? as3_alloc_obj(cap * sizeof *values) : as3_alloc(cap * sizeof *values);
 		if (d->length) {
 			memcpy(keys, d->keys, d->length * sizeof *keys);
 			memcpy(values, d->values, d->length * sizeof *values);
 		}
 		if (d->keyObjects != NULL) {
-			Any *objs = as3_alloc(cap * sizeof *objs);
+			Any *objs = youngBuf ? as3_alloc_obj(cap * sizeof *objs) : as3_alloc(cap * sizeof *objs);
 			memcpy(objs, d->keyObjects, d->length * sizeof *objs);
-			d->keyObjects = objs;
+			AS3_STORE_WB(Any *, d->keyObjects, objs);
 		}
-		d->keys = keys, d->values = values, d->capacity = cap;
+		AS3_STORE_WB(const char **, d->keys, keys);
+		AS3_STORE_WB(Any *, d->values, values);
+		d->capacity = cap;
 	}
-	AS3_STORE_WB(const char *, d->keys[d->length], key);
-	AS3_STORE_WB_ANY(d->values[d->length], value);
-	d->length++;
+	uint32_t at = d->length;
+	AS3_STORE_WB(const char *, d->keys[at], key);
+	AS3_STORE_WB_ANY(d->values[at], value);
+	d->length = at + 1;
 	if (d->length > 8 && (d->buckets == NULL || d->length * 2 > d->bucketCount)) {
 		uint32_t buckets = 32;
-		while (buckets < d->length * 4)
+		while (buckets < d->length * 4) {
 			buckets *= 2;
+		}
 		dict_rehash(d, buckets);
 	} else if (d->buckets != NULL) {
 		uint32_t b = str_hash(key) & (d->bucketCount - 1);
-		while (d->buckets[b] >= 0)
+		while (d->buckets[b] >= 0) {
 			b = (b + 1) & (d->bucketCount - 1);
-		d->buckets[b] = (int32_t)d->length - 1;
+		}
+		d->buckets[b] = (int32_t)at;
 	}
+	if (slot != NULL) {
+		*slot = at;
+	}
+}
+
+Any Dict_sets(As3Dict *d, const char *key, Any value)
+{
+	Dict_setHint(d, key, value, NULL);
 	return value;
 }
 
@@ -2889,7 +2920,9 @@ Any Dict_set(As3Dict *d, Any key, Any value)
 	Dict_sets(d, k, value);
 	if (key.tag == ANY_T_OBJ || key.tag == ANY_T_CLASS) {
 		if (d->keyObjects == NULL) {
-			d->keyObjects = as3_alloc(d->capacity * sizeof *d->keyObjects); /* zeroed: ANY_UNDEF */
+			Any *objs = d->capacity <= 64u ? as3_alloc_obj(d->capacity * sizeof *d->keyObjects)
+			                               : as3_alloc(d->capacity * sizeof *d->keyObjects); /* zeroed: ANY_UNDEF */
+			AS3_STORE_WB(Any *, d->keyObjects, objs);
 		}
 		int32_t i = dict_find(d, k);
 		if (d->weakKeys && key.tag == ANY_T_OBJ) {
@@ -3723,7 +3756,7 @@ Any any_fn4(const void *self, void *fn, As3Thunk thunk, int32_t length)
 	if (fn == NULL) {
 		return ANY_NULL;
 	}
-	As3Closure *c = as3_alloc(sizeof *c);
+	As3Closure *c = as3_alloc_obj(sizeof *c);
 	c->klass = &As3Closure_class;
 	c->self = (void *)self;
 	c->fn = fn;

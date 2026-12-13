@@ -200,13 +200,30 @@ static inline const char *any_coerce_str(Any a) { return a.tag == ANY_T_STR ? a.
    (as2c emit.py cat_parts; as3rt.c) */
 const char *as3_str_add_any(const char *s, Any b);
 const char *as3_any_add_str(Any a, const char *s);
-bool any_eq(Any a, Any b);
+bool any_eq_slow(Any a, Any b);
+static inline bool any_eq(Any a, Any b)
+{
+	if (a.tag == ANY_T_NUM && b.tag == ANY_T_NUM) {
+		return a.u.n == b.u.n;
+	}
+	if (a.tag == ANY_T_BOOL && b.tag == ANY_T_BOOL) {
+		return a.u.b == b.u.b;
+	}
+	return any_eq_slow(a, b);
+}
 bool any_strict_eq(Any a, Any b); /* === : the same type and value (null !== undefined, "1" !== 1) */
 /* String(x) (the conversion function, not a store into a String): String(null) is "null", String(undefined)
    "undefined". A store keeps null (var s:String = null). ax3: ASCompat.toString; as3-js gives null here. */
 const char *any_String(Any a);
 static inline const char *as3_String(const char *s) { return s ? s : "null"; }
-Any any_add(Any a, Any b); /* a + b on two untyped values: Number addition or String concatenation */
+Any any_add_slow(Any a, Any b);
+static inline Any any_add(Any a, Any b)
+{
+	if (a.tag == ANY_T_NUM && b.tag == ANY_T_NUM) {
+		return any_num(a.u.n + b.u.n);
+	}
+	return any_add_slow(a, b);
+}
 const char *any_typeof(Any a);
 const char *any_className(Any a);
 const char *any_superclassName(Any a); /* getQualifiedSuperclassName: null for Object */
@@ -596,6 +613,7 @@ Any Dict_gets(const As3Dict *d, const char *key);
 Any Dict_set(As3Dict *d, Any key, Any value);
 Any Dict_sets(As3Dict *d, const char *key, Any value);
 bool Dict_tryGet(const As3Dict *d, const char *key, Any *out, uint32_t *slot);
+void Dict_setHint(As3Dict *d, const char *key, Any value, uint32_t *slot);
 bool Dict_has(const As3Dict *d, const char *key);
 bool Dict_delete(As3Dict *d, const char *key);
 

@@ -19,6 +19,8 @@ package flash.text
 	import flash.events.KeyboardEvent;
 	import flash.events.MouseEvent;
 	import flash.events.TextEvent;
+	import flash.geom.ColorTransform;
+	import flash.geom.Matrix;
 	import flash.geom.Point;
 	import flash.geom.Rectangle;
 
@@ -779,7 +781,7 @@ package flash.text
 			return true;
 		}
 
-		override public function renderContent(target:BitmapData, m:Array, ct:Array):void
+		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			if (background)
 				fillBox(target, m, ct, 0, 0, _width, _height, backgroundColor);
@@ -789,6 +791,14 @@ package flash.text
 				fillBox(target, m, ct, 0, 0, 1, _height, borderColor);
 				fillBox(target, m, ct, _width - 1, 0, 1, _height, borderColor);
 			}
+			var rm:Number = ct != null ? ct.redMultiplier : 1;
+			var gm:Number = ct != null ? ct.greenMultiplier : 1;
+			var bm:Number = ct != null ? ct.blueMultiplier : 1;
+			var am:Number = ct != null ? ct.alphaMultiplier : 1;
+			var ro:Number = ct != null ? ct.redOffset : 0;
+			var go:Number = ct != null ? ct.greenOffset : 0;
+			var bo:Number = ct != null ? ct.blueOffset : 0;
+			var ao:Number = ct != null ? ct.alphaOffset : 0;
 			var lines:Array = layout();
 			var lh:int = lineHeight();
 			var color:uint = textColor;
@@ -800,21 +810,29 @@ package flash.text
 				if (displayAsPassword)
 					s = new Array(s.length + 1).join("*");
 				TextRender.drawText(target, fontName(), fontSize(), s, lineX(lines[i][2]) - scrollH, y, color,
-					m[0], m[1], m[2], m[3], m[4], m[5], ct[0], ct[1], ct[2], ct[3], ct[4], ct[5], ct[6], ct[7]);
+					m.a, m.b, m.c, m.d, m.tx, m.ty, rm, gm, bm, am, ro, go, bo, ao);
 			}
 		}
 
 		// an axis-aligned box of the field (background, border) into the target
-		private static function fillBox(target:BitmapData, m:Array, ct:Array, x:Number, y:Number, w:Number, h:Number, color:uint):void
+		private static function fillBox(target:BitmapData, m:Matrix, ct:ColorTransform, x:Number, y:Number, w:Number, h:Number, color:uint):void
 		{
-			var x0:Number = m[0] * x + m[2] * y + m[4];
-			var y0:Number = m[1] * x + m[3] * y + m[5];
-			var x1:Number = m[0] * (x + w) + m[2] * (y + h) + m[4];
-			var y1:Number = m[1] * (x + w) + m[3] * (y + h) + m[5];
-			var r:int = Math.max(0, Math.min(255, ((color >> 16) & 255) * ct[0] + ct[4]));
-			var g:int = Math.max(0, Math.min(255, ((color >> 8) & 255) * ct[1] + ct[5]));
-			var b:int = Math.max(0, Math.min(255, (color & 255) * ct[2] + ct[6]));
-			var a:int = Math.max(0, Math.min(255, 255 * ct[3] + ct[7]));
+			var x0:Number = m.a * x + m.c * y + m.tx;
+			var y0:Number = m.b * x + m.d * y + m.ty;
+			var x1:Number = m.a * (x + w) + m.c * (y + h) + m.tx;
+			var y1:Number = m.b * (x + w) + m.d * (y + h) + m.ty;
+			var rm:Number = ct != null ? ct.redMultiplier : 1;
+			var gm:Number = ct != null ? ct.greenMultiplier : 1;
+			var bm:Number = ct != null ? ct.blueMultiplier : 1;
+			var am:Number = ct != null ? ct.alphaMultiplier : 1;
+			var ro:Number = ct != null ? ct.redOffset : 0;
+			var go:Number = ct != null ? ct.greenOffset : 0;
+			var bo:Number = ct != null ? ct.blueOffset : 0;
+			var ao:Number = ct != null ? ct.alphaOffset : 0;
+			var r:int = Math.max(0, Math.min(255, ((color >> 16) & 255) * rm + ro));
+			var g:int = Math.max(0, Math.min(255, ((color >> 8) & 255) * gm + go));
+			var b:int = Math.max(0, Math.min(255, (color & 255) * bm + bo));
+			var a:int = Math.max(0, Math.min(255, 255 * am + ao));
 			if (a == 0)
 				return;
 			var left:int = Math.round(Math.min(x0, x1));

@@ -39,20 +39,63 @@ package flash.display
 			return true;
 		}
 
-		override public function renderContent(target:BitmapData, m:Array, ct:Array):void
+		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			var s:Number = 1 / _c.scale;
-			var mx:Matrix = new Matrix(m[0] * s, m[1] * s, m[2] * s, m[3] * s,
-				m[0] * _c.x + m[2] * _c.y + m[4], m[1] * _c.x + m[3] * _c.y + m[5]);
-			var plain:Boolean = ct[0] == 1 && ct[1] == 1 && ct[2] == 1 && ct[3] == 1 && ct[4] == 0 && ct[5] == 0 && ct[6] == 0 && ct[7] == 0;
-			var color:ColorTransform = plain ? null : new ColorTransform(ct[0], ct[1], ct[2], ct[3], ct[4], ct[5], ct[6], ct[7]);
+			var mx:Matrix = DisplayObject._scratchMx;
+			mx.a = m.a * s;
+			mx.b = m.b * s;
+			mx.c = m.c * s;
+			mx.d = m.d * s;
+			mx.tx = m.a * _c.x + m.c * _c.y + m.tx;
+			mx.ty = m.b * _c.x + m.d * _c.y + m.ty;
 			if (_c.kind != SwfCharacter.TILED) {
-				target.draw(_c.picture(), mx, color, drawBlend(), null, true);
+				if (_c.width > 0 && _c.height > 0) {
+					var cx0:Number = mx.tx + (_c.width * mx.a + _c.height * mx.c) * 0.5;
+					var cy0:Number = mx.ty + (_c.width * mx.b + _c.height * mx.d) * 0.5;
+					var rx0:Number = (_c.width * Math.abs(mx.a) + _c.height * Math.abs(mx.c)) * 0.5;
+					var ry0:Number = (_c.width * Math.abs(mx.b) + _c.height * Math.abs(mx.d)) * 0.5;
+					if (cx0 + rx0 <= 0 || cy0 + ry0 <= 0 || cx0 - rx0 >= target.width || cy0 - ry0 >= target.height)
+						return;
+				}
+				target.draw(_c.picture(), mx, ct, drawBlend(), null, true);
 				return;
 			}
 			// Reject in destination space before loading. Project both axes so
 			// that rotations and negative scales keep all visible corners.
 			var ox:Number = mx.tx, oy:Number = mx.ty;
+			if (mx.b == 0 && mx.c == 0 && mx.a != 0 && mx.d != 0) {
+				var sx0:Number = -ox / mx.a, sx1:Number = (target.width - ox) / mx.a;
+				var sy0:Number = -oy / mx.d, sy1:Number = (target.height - oy) / mx.d;
+				var minX:int = Math.max(0, Math.floor(sx0 < sx1 ? sx0 : sx1));
+				var maxX:int = Math.min(_c.width, Math.ceil(sx0 > sx1 ? sx0 : sx1));
+				var minY:int = Math.max(0, Math.floor(sy0 < sy1 ? sy0 : sy1));
+				var maxY:int = Math.min(_c.height, Math.ceil(sy0 > sy1 ? sy0 : sy1));
+				if (maxX <= minX || maxY <= minY)
+					return;
+				var colStart:int = (minX >> 8) << 8, colEnd:int = ((maxX - 1) >> 8) << 8;
+				var rowStart:int = (minY >> 8) << 8, rowEnd:int = ((maxY - 1) >> 8) << 8;
+				var cols:int = (_c.width + 255) >> 8;
+				for (var rowA:int = rowStart; rowA <= rowEnd; rowA += 256) {
+					var rowOff:int = (rowA >> 8) * cols;
+					for (var colA:int = colStart; colA <= colEnd; colA += 256) {
+						var idxA:int = rowOff + (colA >> 8);
+						var leftA:int = colA, topA:int = rowA;
+						if (_c.regions != null) {
+							var extA:int = _c.regions[idxA * 2 + 1];
+							if (extA == 0)
+								continue;
+							var offA:int = _c.regions[idxA * 2];
+							leftA += offA >> 8;
+							topA += offA & 255;
+						}
+						mx.tx = ox + leftA * mx.a;
+						mx.ty = oy + topA * mx.d;
+						target.draw(_c.tile(idxA), mx, ct, drawBlend(), null, true);
+					}
+				}
+				return;
+			}
 			var index:int = 0;
 			for (var row:int = 0; row < _c.height; row += 256) {
 				var rowHeight:int = Math.min(256, _c.height - row);
@@ -81,7 +124,7 @@ package flash.display
 					if (cx + rx > 0 && cy + ry > 0 && cx - rx < target.width && cy - ry < target.height) {
 						mx.tx = tx;
 						mx.ty = ty;
-						target.draw(_c.tile(index), mx, color, drawBlend(), null, true);
+						target.draw(_c.tile(index), mx, ct, drawBlend(), null, true);
 					}
 					index++;
 				}

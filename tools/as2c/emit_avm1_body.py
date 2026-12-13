@@ -426,7 +426,7 @@ def _const_int(tok):
 
 class _Emitter:
     def __init__(self, body_idx, abs_off, body_len, actions, cfg, is_fast, max_depth, in_depths,
-                 child_map, func_defs, shard_decls, pool_counter):
+                 child_map, func_defs, shard_decls, pool_counter, hint_counter):
         self.body_idx = body_idx
         self.abs_off = abs_off
         self.body_len = body_len
@@ -439,20 +439,29 @@ class _Emitter:
         self.func_defs = func_defs
         self.shard_decls = shard_decls
         self.pool_counter = pool_counter
+        self.hint_counter = hint_counter
         self.lines = []
         self.decls = []
         self.tmp_id = 0
-        self.hint_id = 0
         self.pool_id = 0
         self.used_exit_ret = False
         self.used_exit_fall = False
+        self.used_regs = False
+        self.checked_reg = -1
         self.step_acc = 0
 
     def _hint(self):
-        name = "h_%d" % self.hint_id
-        self.hint_id += 1
-        self.decls.append("static uint32_t %s = 0;" % name)
-        return "&%s" % name
+        idx = self.hint_counter[0]
+        self.hint_counter[0] += 1
+        return "&avm1_hints[%d]" % idx
+
+    def _reg_check(self, reg):
+        self.used_regs = True
+        if reg > self.checked_reg:
+            self.lines.append("if ((unsigned)%d >= (unsigned)rc) {" % reg)
+            self.lines.append("\treturn false;")
+            self.lines.append("}")
+            self.checked_reg = reg
 
     def _flush_steps(self, guard=False):
         if self.step_acc > 0:
@@ -507,10 +516,8 @@ class _Emitter:
         if kind == "int":
             return ("any_num(%d)" % val, ("int", val), True)
         if kind == "register":
-            self.lines.append("if ((unsigned)%d >= (unsigned)vm->registerCount) {" % val)
-            self.lines.append("\treturn false;")
-            self.lines.append("}")
-            return ("vm->registers[%d]" % val, None, False)
+            self._reg_check(val)
+            return ("regs[%d]" % val, None, False)
         if kind == "constant":
             if pool is not _MIXED and pool is not None and 0 <= val < len(pool):
                 s = pool[val]
@@ -643,6 +650,7 @@ class _Emitter:
 
     def _emit_fast_block(self, blk):
         b_off = blk["offset"]
+        self.checked_reg = -1
         self.lines.append("L_%d:;" % b_off)
         if blk["is_back_target"]:
             self.lines.append("if (vm->steps > AVM1_MAX_STEPS) {")
@@ -727,10 +735,8 @@ class _Emitter:
             elif c == 0x87:
                 reg = a.parsed["register"]
                 top_v = sp_ref[2][-1] if sp_ref[2][-1] is not None else ("s%d" % (sp_ref[0] - 1))
-                self.lines.append("if ((unsigned)%d >= (unsigned)vm->registerCount) {" % reg)
-                self.lines.append("\treturn false;")
-                self.lines.append("}")
-                self.lines.append("vm->registers[%d] = %s;" % (reg, top_v))
+                self._reg_check(reg)
+                self.lines.append("regs[%d] = %s;" % (reg, top_v))
             elif c == 0x88:
                 self._emit_const_pool(a)
             elif c == 0x1C:
@@ -812,7 +818,11 @@ class _Emitter:
                 if c == 0x3D:
                     call = "Avm1_callFunctionArgs(vm, %s, %d, %s, &s%d)" % (n_arg, argc, aptr, res_slot)
                 elif c == 0x52:
-                    call = "Avm1_callMethodArgs(vm, %s, %s, %d, %s, &s%d)" % (obj_expr, n_arg, argc, aptr, res_slot)
+                    if ns is not None and _is_plain_name(ns):
+                        call = "Avm1_callMethodPlain(vm, %s, %s, %d, %s, &s%d, %s)" % (
+                            obj_expr, cstr(ns), argc, aptr, res_slot, self._hint())
+                    else:
+                        call = "Avm1_callMethodArgs(vm, %s, %s, %d, %s, &s%d)" % (obj_expr, n_arg, argc, aptr, res_slot)
                 elif c == 0x40:
                     call = "Avm1_newObjectArgs(vm, %s, %d, %s, &s%d)" % (n_arg, argc, aptr, res_slot)
                 else:
@@ -933,6 +943,7 @@ class _Emitter:
 
     def _emit_dyn_block(self, blk):
         b_off = blk["offset"]
+        self.checked_reg = -1
         self.lines.append("L_%d:;" % b_off)
         if blk["is_back_target"]:
             self.lines.append("if (vm->steps > AVM1_MAX_STEPS) {")
@@ -969,10 +980,8 @@ class _Emitter:
                 self.lines.append("{ Any _a = Avm1_takeOperand(vm), _b = Avm1_takeOperand(vm); Avm1_push(vm, _a); Avm1_push(vm, _b); }")
             elif c == 0x87:
                 reg = a.parsed["register"]
-                self.lines.append("if ((unsigned)%d >= (unsigned)vm->registerCount) {" % reg)
-                self.lines.append("\treturn false;")
-                self.lines.append("}")
-                self.lines.append("vm->registers[%d] = Avm1_top(vm);" % reg)
+                self._reg_check(reg)
+                self.lines.append("regs[%d] = Avm1_top(vm);" % reg)
             elif c == 0x88:
                 self._emit_const_pool(a)
             elif c == 0x1C:
@@ -1118,6 +1127,9 @@ class _Emitter:
             kept_lines.append(line)
         out = ["%s bool %s(Avm1 *vm, Any *targetClip, As3Dict *baseScope, bool *returned)" % (storage, fn_name), "{",
                "\t(void)vm; (void)targetClip; (void)baseScope;"]
+        if self.used_regs:
+            out.append("\tAny *const regs = vm->registers;")
+            out.append("\tconst int rc = vm->registerCount;")
         if self.is_fast and self.max_depth > 0:
             body_text = "\n".join(kept_lines)
             used_slots = {int(s) for s in re.findall(r'(?:^|[^\w"])s(\d+)\b', body_text)}
@@ -1224,11 +1236,12 @@ def compile_whole_bodies(unique, stream, array, seq_compiler, split=0):
     body_idx_map = {(b["offset"], b["length"]): i for i, b in enumerate(compiled)}
     body_funcs = []  # list of (idx, fn_name, shard_decls, func_defs, lines)
     pool_counter = [0]
+    hint_counter = [0]
     for i, b in enumerate(compiled):
         shard_decls = []
         func_defs = []
         em = _Emitter(i, b["offset"], b["length"], b["actions"], b["cfg"], b["mode"] == "fast",
-                      b["max_depth"], b["in_depths"], body_idx_map, func_defs, shard_decls, pool_counter)
+                      b["max_depth"], b["in_depths"], body_idx_map, func_defs, shard_decls, pool_counter, hint_counter)
         fn_name = "avm1_b_%d" % i
         fn_lines = em.emit(fn_name, "" if split > 0 else "static")
         body_funcs.append((i, fn_name, shard_decls, func_defs, fn_lines))
@@ -1244,12 +1257,17 @@ def compile_whole_bodies(unique, stream, array, seq_compiler, split=0):
     out += seq_lines
 
     shards = []
+    hint_count = hint_counter[0]
     if compiled:
         if split > 0:
+            if hint_count > 0:
+                out.append("uint32_t avm1_hints[%d];" % hint_count)
             out.append("extern const Avm1Body avm1_bodies[%d];" % len(compiled))
             for _i, fn_name, _sd, _fd, _fl in body_funcs:
                 out.append("bool %s(Avm1 *vm, Any *targetClip, As3Dict *baseScope, bool *returned);" % fn_name)
         else:
+            if hint_count > 0:
+                out.append("static uint32_t avm1_hints[%d];" % hint_count)
             out.append("static const Avm1Body avm1_bodies[%d];" % len(compiled))
 
     def format_func_defs(func_defs):
@@ -1270,6 +1288,8 @@ def compile_whole_bodies(unique, stream, array, seq_compiler, split=0):
                 "extern const unsigned char avm1_source[];",
                 "extern const Avm1Body avm1_bodies[];",
             ]
+            if hint_count > 0:
+                s_lines.append("extern uint32_t avm1_hints[];")
             for _i, _fn, sd, fd, fl in chunk:
                 s_lines += sd + format_func_defs(fd) + fl
             shards.append(("_b%d.c" % (start // split), s_lines))
@@ -1288,8 +1308,9 @@ def compile_whole_bodies(unique, stream, array, seq_compiler, split=0):
     sites_expr = "avm1_sites" if num_seqs > 0 else "NULL"
     seqs_expr = "avm1_sequences" if num_seqs > 0 else "NULL"
     bodies_expr = "avm1_bodies" if compiled else "NULL"
-    out.append("const Avm1Program avm1_program = {avm1_source, %s, %s, %d, %s, %d};" % (
-        sites_expr, seqs_expr, len(stream), bodies_expr, len(compiled)))
+    hints_expr = "avm1_hints" if hint_count > 0 else "NULL"
+    out.append("const Avm1Program avm1_program = {avm1_source, %s, %s, %d, %s, %d, %s, %d};" % (
+        sites_expr, seqs_expr, len(stream), bodies_expr, len(compiled), hints_expr, hint_count))
     print("AS2C: %d AOT bodies (%d fast, %d dynamic), %d fallback, %d sequences (%d covered)" % (
         len(compiled), fast_cnt, dyn_cnt, len(fallback), num_seqs, covered))
     return (out, shards)

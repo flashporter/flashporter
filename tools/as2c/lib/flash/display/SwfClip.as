@@ -66,13 +66,13 @@ package flash.display
 		}
 
 		// MovieClip.renderTree: true when the clip has drawn its children (some as pictures)
-		public function draw(target:BitmapData, m:Array, ct:Array):Boolean
+		public function draw(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
 		{
 			var n:int = _target.numChildren;
 			if (_baking || n < BAKE_MIN)
 				return false;
-			var sx:Number = Math.sqrt(m[0] * m[0] + m[1] * m[1]);
-			var sy:Number = Math.sqrt(m[2] * m[2] + m[3] * m[3]);
+			var sx:Number = Math.sqrt(m.a * m.a + m.b * m.b);
+			var sy:Number = Math.sqrt(m.c * m.c + m.d * m.d);
 			if (sx < 0.05 || sy < 0.05 || sx > 4 || sy > 4 || _target.pixelContent()) {
 				return false;
 			}
@@ -93,7 +93,7 @@ package flash.display
 			var above:String = DisplayObject.blendFromAbove;
 			if (_target.blendMode != "normal" && _target.blendMode != "layer")
 				DisplayObject.blendFromAbove = _target.blendMode;
-			var plain:Boolean = ct[0] == 1 && ct[1] == 1 && ct[2] == 1 && ct[3] == 1 && ct[4] == 0 && ct[5] == 0 && ct[6] == 0 && ct[7] == 0;
+			var mx:Matrix = DisplayObject._scratchMx;
 			for (k = 0; k < count; k++) {
 				var chunk:SwfChunk = _chunks[k];
 				var from:int = k * CHUNK, to:int = Math.min(n, from + CHUNK);
@@ -102,10 +102,10 @@ package flash.display
 					continue;
 				}
 				// the picture, at the clip's place: its pixels are sx, sy to a unit of the clip's space
-				var mx:Matrix = new Matrix(m[0] / sx, m[1] / sx, m[2] / sy, m[3] / sy,
-					m[0] * chunk.ox + m[2] * chunk.oy + m[4], m[1] * chunk.ox + m[3] * chunk.oy + m[5]);
-				target.draw(chunk.picture, mx, plain ? null : new ColorTransform(ct[0], ct[1], ct[2], ct[3], ct[4], ct[5], ct[6], ct[7]),
-					_target.drawBlend(), null, true);
+				mx.a = m.a / sx; mx.b = m.b / sx; mx.c = m.c / sy; mx.d = m.d / sy;
+				mx.tx = m.a * chunk.ox + m.c * chunk.oy + m.tx;
+				mx.ty = m.b * chunk.ox + m.d * chunk.oy + m.ty;
+				target.draw(chunk.picture, mx, ct, _target.drawBlend(), null, true);
 			}
 			DisplayObject.blendFromAbove = above;
 			return true;
@@ -176,7 +176,7 @@ package flash.display
 			_baking = true;
 			var above:String = DisplayObject.blendFromAbove;
 			DisplayObject.blendFromAbove = null;
-			_target.renderRange(made, [sx, 0, 0, sy, -chunk.ox * sx, -chunk.oy * sy], DisplayObject.IDENTITY_CT, from, to);
+			_target.renderRange(made, new Matrix(sx, 0, 0, sy, -chunk.ox * sx, -chunk.oy * sy), null, from, to);
 			DisplayObject.blendFromAbove = above;
 			_baking = false;
 			chunk.picture = made;

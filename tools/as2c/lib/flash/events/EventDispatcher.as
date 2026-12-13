@@ -11,8 +11,14 @@ package flash.events
 {
 	public class EventDispatcher implements IEventDispatcher
 	{
-		private var _listeners:Object = {};
+		private var _listeners:Object = null;
 		private var _dispatchTarget:Object;
+		private static var _typeCounts:Object = {};
+
+		public static function hasAnyListener(type:String):Boolean
+		{
+			return int(_typeCounts[type]) > 0;
+		}
 
 		public function EventDispatcher(target:IEventDispatcher = null)
 		{
@@ -24,6 +30,8 @@ package flash.events
 			// Flash Player: a null listener is an error, nothing is added (it was added and failed later)
 			if (listener == null)
 				throw new TypeError("Error #2007: Parameter listener must be non-null.", 2007);
+			if (_listeners == null)
+				_listeners = {};
 			var list:Array = _listeners[type];
 			if (list == null) {
 				list = [];
@@ -41,6 +49,7 @@ package flash.events
 			// a function expression stays strong, as nothing else may hold it)
 			var weak:* = useWeakReference || holdsMethodsWeakly() ? NativeWeak.hold(listener) : null;
 			list.splice(at, 0, new ListenerEntry(listener, useCapture, priority, weak));
+			_typeCounts[type] = int(_typeCounts[type]) + 1;
 		}
 
 		// ADAPTATION: the Stage keeps its METHOD listeners' objects weakly (Stage.as). Flixel 1's FlxButton
@@ -55,6 +64,8 @@ package flash.events
 
 		public function removeEventListener(type:String, listener:Function, useCapture:Boolean = false):void
 		{
+			if (_listeners == null)
+				return;
 			var list:Array = _listeners[type];
 			if (list == null)
 				return;
@@ -62,6 +73,8 @@ package flash.events
 				var e:ListenerEntry = list[i];
 				if (e.matches(listener) && e.useCapture == useCapture) {
 					list.splice(i, 1);
+					var cnt:int = int(_typeCounts[type]) - 1;
+					_typeCounts[type] = cnt > 0 ? cnt : 0;
 					return;
 				}
 			}
@@ -76,6 +89,8 @@ package flash.events
 		// calls this object's listeners of one phase (capture = the useCapture ones)
 		public function fireListeners(event:Event, capture:Boolean):void
 		{
+			if (_listeners == null)
+				return;
 			var list:Array = _listeners[event.type];
 			if (list == null || list.length == 0)
 				return;
@@ -160,6 +175,8 @@ package flash.events
 
 		public function hasEventListener(type:String):Boolean
 		{
+			if (_listeners == null)
+				return false;
 			var list:Array = _listeners[type];
 			return list != null && list.length > 0;
 		}

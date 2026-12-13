@@ -16,6 +16,8 @@ package flash.display
 {
 	import flash.events.Event;
 	import flash.events.MouseEvent;
+	import flash.geom.ColorTransform;
+	import flash.geom.Matrix;
 
 	public class SimpleButton extends InteractiveObject
 	{
@@ -115,14 +117,20 @@ package flash.display
 				s.addBoundsAsChild(a, b, c, d, tx, ty);
 		}
 
-		override public function renderContent(target:BitmapData, m:Array, ct:Array):void
+		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			var s:DisplayObject = currentState();
 			var above:String = blendFromAbove;
 			if (blendMode != "normal" && blendMode != "layer")
 				blendFromAbove = blendMode;
-			if (s != null && s.visible && s.alpha > 0)
-				s.renderTree(target, s.matrixIn(m), s.childCT(ct));
+			if (s != null && s.visible && s.alpha > 0) {
+				var depth:int = DisplayObject._rDepth;
+				var cm:Matrix = DisplayObject.renderScratchM(depth);
+				var cct:ColorTransform = DisplayObject.renderScratchCT(depth);
+				DisplayObject._rDepth = depth + 1;
+				s.renderTree(target, s.matrixInTo(m, cm), s.childCTTo(ct, cct));
+				DisplayObject._rDepth = depth;
+			}
 			blendFromAbove = above;
 		}
 

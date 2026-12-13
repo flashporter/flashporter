@@ -8,6 +8,8 @@
 // (2026-11-21, a long run on the 3DS).
 package flash.display
 {
+	import flash.geom.ColorTransform;
+	import flash.geom.Matrix;
 	import flash.utils.TimerQueue;
 
 	public dynamic class MovieClip extends Sprite
@@ -83,7 +85,7 @@ package flash.display
 			_swfDraw = draw;
 		}
 
-		override public function renderTree(target:BitmapData, m:Array, ct:Array):void
+		override public function renderTree(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			if (_swfDraw != null && _swfDraw(target, m, ct))
 				return;
