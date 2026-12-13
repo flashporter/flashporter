@@ -471,7 +471,7 @@ static int check_gc_exact(int argc, char **argv)
 	void *keptAny = as3_alloc_atomic(32);
 	AS3_STORE_FIELD(void *, obj, obj->ptr, keptPtr);
 	AS3_STORE_WB_ANY(obj->anyVal, any_raw(keptAny));
-	markingChain = obj;
+	markingChain = (void **)obj;
 	obj = NULL;
 	zero = NULL;
 	keptPtr = NULL;
