@@ -304,10 +304,13 @@ def run_pool_checks():
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@save_queue"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]), (exe, ["@array_grow"]), (exe, ["@missing_api"]), (exe, ["@bitmap_matrix"]),
             (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_tiles"]), (exe, ["@stereo_helper"]), (exe, ["@stereo_stand"]), (exe, ["@stereo_picture"]), (exe, ["@stereo_many"]), (exe, ["@relief"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@mem_largest"]),(exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_pieces"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@gfx_canvas_room_late"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
-            (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_huge"]), (exe, ["@gc_grow_twice"]), (exe, ["@gc_store_field"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@ripple_budget"]), (exe, ["@ripple_stack"]), (exe, ["@gpu_samples"]), (exe, ["@gpu_replace"]), (exe, ["@noise_sparse"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_glyph_tint"]), (exe, ["@gfx_stroke_tiles"]), (exe, ["@gfx_surface_alias"]), (exe, ["@gfx_turned_clip"]), (exe, ["@final_reenter"]), (exe, ["@avm1"]), (exe, ["@avm1_places"]), (exe, ["@avm1_control"]), (exe, ["@avm1_extra"]), (exe, ["@pica_branches"]), (exe, ["@class_extra"]), (exe, ["@xml_deep"]), (exe, ["@xml_null_list"]), (exe, ["@file_bytes", str(FILES)]), (exe, ["@statics_again"])]
+            (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_huge"]), (exe, ["@gc_grow_twice"]), (exe, ["@gc_store_field"]), (exe, ["@gc_exact"]), (exe, ["@gc_nursery_lazy_mark"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@ripple_budget"]), (exe, ["@ripple_stack"]), (exe, ["@gpu_samples"]), (exe, ["@gpu_replace"]), (exe, ["@noise_sparse"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_glyph_tint"]), (exe, ["@gfx_stroke_tiles"]), (exe, ["@gfx_surface_alias"]), (exe, ["@gfx_turned_clip"]), (exe, ["@final_reenter"]), (exe, ["@avm1"]), (exe, ["@avm1", "inc"]), (exe, ["@avm1", "nur"]), (exe, ["@avm1", "nurm"]), (exe, ["@avm1_places"]), (exe, ["@avm1_places", "inc"]), (exe, ["@avm1_places", "nur"]), (exe, ["@avm1_places", "nurm"]), (exe, ["@avm1_control"]), (exe, ["@avm1_control", "nurm"]), (exe, ["@avm1_extra"]), (exe, ["@avm1_extra", "nurm"]), (exe, ["@pica_branches"]), (exe, ["@class_extra"]), (exe, ["@xml_deep"]), (exe, ["@xml_null_list"]), (exe, ["@file_bytes", str(FILES)]), (exe, ["@statics_again"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
         runs.append((WORK / "as2c_tests.exe", ["@gc_young_marking"]))
+        runs.append((WORK / "as2c_tests.exe", ["@gc_exact"]))
+        runs.append((WORK / "as2c_tests.exe", ["@gc_nursery_lazy_mark"]))
+        runs.append((WORK / "as2c_tests.exe", ["@avm1_places", "nurm"]))
         runs.append((WORK / "as2c_tests.exe", ["@find_nopage"]))  # find() reading past the index (KS-01)
         runs.append((WORK / "as2c_tests.exe", ["@bytes_self"]))  # memcpy of overlapping ranges (KS-44)
         runs.append((WORK / "as2c_tests.exe", ["@weak_full"]))  # a weak cell's freed target (KS-48)
@@ -327,6 +330,11 @@ def run_pool_checks():
     out = (r.stdout + r.stderr).decode("utf-8", errors="replace")
     if r.returncode == 0 or "BITMAP_CHECK" not in out:
         problems.append("@bitmap_check: the impossible state was not caught (exit %d): %s" % (r.returncode, out.strip()[-300:]))
+    # verify_marks must report a missing write barrier cleanly even when word 0 is not an As3Class*
+    r = subprocess.run([str(exe), "@gc_verify_nonclass"], capture_output=True, timeout=120, env=env)
+    out = (r.stdout + r.stderr).decode("utf-8", errors="replace")
+    if r.returncode == 0 or "GC VERIFY" not in out:
+        problems.append("@gc_verify_nonclass: verify_marks did not report cleanly (exit %d): %s" % (r.returncode, out.strip()[-300:]))
     return problems
 
 

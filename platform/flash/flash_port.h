@@ -139,5 +139,7 @@ BitmapData *Flash_stagePicture(void);
 extern int Flash_stageW, Flash_stageH;
 /* the display list on stderr (class, x, y, scaleX, visible), for finding why a picture is empty */
 void Flash_dumpTree(void);
+void Flash_avm1Prof(bool on);
+void Flash_avm1ProfReport(void *file);
 
 #endif

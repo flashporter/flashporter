@@ -77,18 +77,11 @@ void (*Script_doHook)(const char *command);
 
 static uint32_t button_bit(const char *name)
 {
-	static const struct {
-		const char *name;
-		uint32_t bit;
-	} table[] = {
-		{"A", PORT_BTN_A}, {"B", PORT_BTN_B}, {"X", PORT_BTN_X}, {"Y", PORT_BTN_Y}, {"L", PORT_BTN_L}, {"R", PORT_BTN_R},
-		{"ZL", PORT_BTN_ZL}, {"ZR", PORT_BTN_ZR}, {"UP", PORT_BTN_UP}, {"DOWN", PORT_BTN_DOWN}, {"LEFT", PORT_BTN_LEFT},
-		{"RIGHT", PORT_BTN_RIGHT}, {"SELECT", PORT_BTN_SELECT}, {"START", PORT_BTN_START},
-	};
-	for (size_t i = 0; i < sizeof table / sizeof table[0]; i++)
-		if (strcmp(table[i].name, name) == 0) {
-			return table[i].bit;
+	for (size_t i = 0; i < PORT_BUTTON_NAME_COUNT; i++) {
+		if (strcmp(PORT_BUTTON_NAMES[i].name, name) == 0) {
+			return PORT_BUTTON_NAMES[i].bit;
 		}
+	}
 	fprintf(stderr, "script: unknown button %s\n", name);
 	return 0;
 }

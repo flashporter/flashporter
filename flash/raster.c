@@ -44,11 +44,6 @@ static void matrix_of(const As3List *l, Number m[6])
 		m[i] = num_at(l, i);
 }
 
-static Number clamp255(Number v)
-{
-	return v < 0 ? 0 : v > 255 ? 255 : v;
-}
-
 /* AS3 Math.round */
 static Number round_as3(Number v)
 {
@@ -59,10 +54,10 @@ static Number round_as3(Number v)
 /* Graphics.argb: the colour through the colour transform; int() of a Number cuts toward zero */
 static uint32_t argb(uint32_t rgb, Number alpha, const Number ct[8])
 {
-	int32_t r = (int32_t)clamp255(((rgb >> 16) & 255) * ct[0] + ct[4]);
-	int32_t g = (int32_t)clamp255(((rgb >> 8) & 255) * ct[1] + ct[5]);
-	int32_t b = (int32_t)clamp255((rgb & 255) * ct[2] + ct[6]);
-	int32_t a = (int32_t)clamp255(round_as3(alpha * 255) * ct[3] + ct[7]);
+	int32_t r = (int32_t)flash_clamp255(((rgb >> 16) & 255) * ct[0] + ct[4]);
+	int32_t g = (int32_t)flash_clamp255(((rgb >> 8) & 255) * ct[1] + ct[5]);
+	int32_t b = (int32_t)flash_clamp255((rgb & 255) * ct[2] + ct[6]);
+	int32_t a = (int32_t)flash_clamp255(round_as3(alpha * 255) * ct[3] + ct[7]);
 	return ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
 }
 

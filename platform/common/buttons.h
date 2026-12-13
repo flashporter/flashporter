@@ -1,6 +1,7 @@
 /* The console buttons: the same bits on the 3DS, in test scripts (script.c) and in platform/flash. */
 #ifndef FLASHPORTER_BUTTONS_H
 #define FLASHPORTER_BUTTONS_H
+#include <stdint.h>
 /* ---- console buttons (the same bits on the 3DS and in host test scripts) ---- */
 enum {
 	PORT_BTN_A = 1 << 0,
@@ -19,4 +20,16 @@ enum {
 	PORT_BTN_START = 1 << 13, /* reserved: opens the pause menu, cannot be mapped */
 	PORT_BTN_TOUCH = 1 << 14, /* the stylus touches the lower screen */
 };
+
+typedef struct PortButtonName {
+	const char *name;
+	uint32_t bit;
+} PortButtonName;
+
+static const PortButtonName PORT_BUTTON_NAMES[] = {
+	{"A", PORT_BTN_A}, {"B", PORT_BTN_B}, {"X", PORT_BTN_X}, {"Y", PORT_BTN_Y}, {"L", PORT_BTN_L}, {"R", PORT_BTN_R},
+	{"ZL", PORT_BTN_ZL}, {"ZR", PORT_BTN_ZR}, {"UP", PORT_BTN_UP}, {"DOWN", PORT_BTN_DOWN}, {"LEFT", PORT_BTN_LEFT},
+	{"RIGHT", PORT_BTN_RIGHT}, {"SELECT", PORT_BTN_SELECT}, {"START", PORT_BTN_START},
+};
+#define PORT_BUTTON_NAME_COUNT (sizeof PORT_BUTTON_NAMES / sizeof PORT_BUTTON_NAMES[0])
 #endif

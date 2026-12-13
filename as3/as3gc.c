@@ -37,6 +37,7 @@
 
 size_t as3_allocated; /* bytes taken with as3_alloc since the start */
 uint32_t as3_str_epoch;   /* as3.h: counts up when blocks are given back (cached string facts expire) */
+const As3GcRef as3_gc_no_refs[1] = {{0, 0}};
 
 #if defined(_MSC_VER)
 #define NO_ASAN __declspec(no_sanitize_address)
@@ -379,6 +380,7 @@ static GcHeader *nurseryFree[64];
 static bool poolGotYoung; /* pool_alloc: the block is in a nursery chunk */
 static uint32_t nurseryLazy; /* nursery chunks left to sweep by the last minor collection */
 static void nursery_sweep_chunk(struct Chunk *c);
+static void nursery_sweep_cls(int cls);
 static void nursery_finish(void);
 Chunk **chunks;
 uint32_t chunkCount;
@@ -853,10 +855,9 @@ static GcHeader *pool_alloc(size_t size, bool young)
 					i--;
 				}
 		}
-		for (uint32_t i = 0; nurseryFree[cls] == NULL && nurseryLazy > 0 && i < chunkCount; i++)
-			if (chunks[i]->minorLazy && chunks[i]->cls == (uint8_t)cls) {
-				nursery_sweep_chunk(chunks[i]);
-			}
+		if (nurseryFree[cls] == NULL && nurseryLazy > 0) {
+			nursery_sweep_cls(cls);
+		}
 		if (nurseryFree[cls] != NULL || pool_grow(cls, true)) {
 			GcHeader *h = nurseryFree[cls];
 			nurseryFree[cls] = *(GcHeader **)payload(h);
@@ -907,7 +908,7 @@ static void pool_free(GcHeader *h)
 	if (h->flags & GC_FINAL) {
 		final_take(payload(h)); /* given back by hand: its finalizer is not called (as before) */
 	}
-	h->flags &= ~(GC_SLOT_LIVE | GC_FINAL | GC_MARK | GC_YOUNG);
+	h->flags &= ~(GC_SLOT_LIVE | GC_FINAL | GC_MARK | GC_YOUNG | AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
 	int cls = (int)((h->flags & CLASS_MASK) >> CLASS_SHIFT);
 	if (c != NULL && c->nursery) {
 		*(GcHeader **)payload(h) = nurseryFree[cls];
@@ -980,7 +981,7 @@ static bool sweep_chunk(uint32_t ci)
 				}
 			}
 			sweepFreed += h->size;
-			h->flags &= ~(GC_SLOT_LIVE | GC_FINAL);
+			h->flags &= ~(GC_SLOT_LIVE | GC_FINAL | AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
 			poolLive--;
 		}
 		*(GcHeader **)payload(h) = NULL;
@@ -1504,7 +1505,7 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		s->site = as3_alloc_site;
 		as3_alloc_site = 0;
 #endif
-		s->flags |= flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK);
+		s->flags |= flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
 		if (flags & AS3_GC_WEAK) {
 			weak_add(s);
 		}
@@ -1613,7 +1614,7 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 	h->site = as3_alloc_site;
 	as3_alloc_site = 0;
 #endif
-	h->flags = flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK);
+	h->flags = flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
 	if (flags & AS3_GC_WEAK) {
 		weak_add(h);
 	}
@@ -1700,7 +1701,7 @@ void *as3_realloc(void *p, size_t size)
 	if (!is_live(h)) {
 		bad_pointer("as3_realloc", p, CALLER());
 	}
-	void *q = as3_gc_alloc(size, h->flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK));
+	void *q = as3_gc_alloc(size, h->flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ));
 	memcpy(q, p, h->size < size ? h->size : size);
 	as3_free(p);
 	return q;
@@ -1776,7 +1777,7 @@ void *as3_gc_grow(void *p, size_t size)
 		/* no room even after giving back the dead: the usual way (a collection may make some) */
 	}
 #endif
-	void *q = as3_gc_alloc(size, h->flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK));
+	void *q = as3_gc_alloc(size, h->flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ));
 	memcpy(q, p, old);
 	as3_gc_drop(p); /* (while a marking goes on: the collection) */
 	return q;
@@ -1964,11 +1965,7 @@ static void sort_by_address(GcHeader **a, uint32_t n)
 		low++;
 	uintptr_t range = (hi - lo) >> low;
 	static uint32_t count[4096];
-	static bool skipped;
-	if (!skipped) { /* numbers: never scanned (as3_gc_skip_root) */
-		skipped = true;
-		as3_gc_skip_root(count, sizeof count);
-	}
+	AS3_SKIP_ROOT_ONCE(count);
 	GcHeader **src = a, **dst = tmp;
 	for (unsigned shift = low; shift == low || (range >> (shift - low)) != 0; shift += 12) {
 		memset(count, 0, sizeof count);
@@ -2177,15 +2174,61 @@ static inline uint32_t now_ms(void)
 	return as3_gc_now_ms ? as3_gc_now_ms() : 0;
 }
 
+NO_ASAN static void scan_obj(GcHeader *h)
+{
+	if (!is_live(h)) {
+		return;
+	}
+	if (h->size < sizeof(void *)) {
+		scan(payload(h), payload(h) + h->size);
+		return;
+	}
+	const char *base = payload(h);
+	const As3Class *k = *(const As3Class *const *)base;
+	if (k == NULL) {
+		return;
+	}
+	if (k->gcRefs == NULL) {
+		scan(base, base + h->size);
+		return;
+	}
+	const As3GcRef *refs = k->gcRefs;
+	uint16_t n = k->gcRefCount;
+	for (uint16_t i = 0; i < n; i++) {
+		uintptr_t v;
+		if (refs[i].kind == 0) {
+			v = *(const uintptr_t *)(base + refs[i].offset);
+		} else {
+			const Any *a = (const Any *)(base + refs[i].offset);
+			if (a->tag < ANY_T_STR) {
+				continue;
+			}
+			v = (uintptr_t)a->u.p;
+		}
+		if (v < lowest || v >= highest) {
+			continue;
+		}
+		GcHeader *c = find(v);
+		if (c != NULL) {
+			mark(c);
+		}
+	}
+}
+
 static void scan_block(GcHeader *h)
 {
 	scanning = h;
 	if (h->flags & AS3_GC_ANYS) {
 		scan_anys(payload(h), h->size);
+		cycleWork += h->size / sizeof(uintptr_t) + 8;
+	} else if (h->flags & AS3_GC_OBJ) {
+		scan_obj(h);
+		const As3Class *k = h->size >= sizeof(void *) ? *(const As3Class *const *)payload(h) : NULL;
+		cycleWork += (k != NULL && k->gcRefs != NULL ? (size_t)k->gcRefCount : h->size / sizeof(uintptr_t)) + 4;
 	} else {
 		scan(payload(h), payload(h) + h->size);
+		cycleWork += h->size / sizeof(uintptr_t) + 8; /* + the cost of the block itself */
 	}
-	cycleWork += h->size / sizeof(uintptr_t) + 8; /* + the cost of the block itself */
 	scanning = NULL;
 }
 
@@ -2216,12 +2259,18 @@ static bool drain(size_t budget)
 			scanning = partBlock;
 			if (partBlock->flags & AS3_GC_ANYS) {
 				scan_anys(payload(partBlock) + partOff, n);
+				partOff += n;
+				cycleWork += n / sizeof(uintptr_t);
+			} else if (partBlock->flags & AS3_GC_OBJ) {
+				scan_obj(partBlock);
+				partOff = partBlock->size;
+				cycleWork += n / sizeof(uintptr_t);
 			} else {
 				scan(payload(partBlock) + partOff, payload(partBlock) + partOff + n);
+				partOff += n;
+				cycleWork += n / sizeof(uintptr_t);
 			}
 			scanning = NULL;
-			partOff += n;
-			cycleWork += n / sizeof(uintptr_t);
 			if (partOff >= partBlock->size) {
 				partBlock = NULL;
 			}
@@ -2985,21 +3034,33 @@ static void verify_marks(void)
 				}
 				size_t off = k * sizeof(uintptr_t);
 				const char *field = NULL;
-				const void *klass = missedParent->size >= sizeof(void *) ? *(const void *const *)payload(missedParent) : NULL;
-				for (const As3ClassInfo *ci = As3_reflectTable; ci != NULL && ci->klass != NULL && field == NULL; ci++)
-					for (const As3Class *k2 = klass; k2 != NULL && field == NULL; k2 = k2->super)
+				const As3Class *matched = NULL;
+				if (missedParent->size >= sizeof(void *)) {
+					const void *klass = *(const void *const *)payload(missedParent);
+					for (const As3ClassInfo *ci = As3_reflectTable; ci != NULL && ci->klass != NULL; ci++) {
+						if (ci->klass == klass) {
+							matched = ci->klass;
+							break;
+						}
+					}
+				}
+				for (const As3Class *k2 = matched; k2 != NULL && field == NULL; k2 = k2->super) {
+					for (const As3ClassInfo *ci = As3_reflectTable; ci != NULL && ci->klass != NULL && field == NULL; ci++) {
 						if (ci->klass == k2) {
-							for (uint32_t f = 0; f < ci->fieldCount; f++)
+							for (uint32_t f = 0; f < ci->fieldCount; f++) {
 								if (ci->fields[f].address == NULL && ci->fields[f].offset == off) {
 									field = ci->fields[f].name;
 								}
+							}
 						}
+					}
+				}
 				snprintf(where, sizeof where, ", at offset %u%s%s", (unsigned)off, field ? ": field " : "", field ? field : "");
 				break;
 			}
 		}
-		snprintf(line, sizeof line, "GC VERIFY: %u live blocks were not marked by the incremental marking (a store "
-			"without the write barrier, as3.h AS3_WB): the first, %s, is pointed to by %s%s", missedCount,
+		snprintf(line, sizeof line, "GC VERIFY: %lu live blocks were not marked by the incremental marking (a store "
+			"without the write barrier, as3.h AS3_WB): the first, %s, is pointed to by %s%s", (unsigned long)missedCount,
 			block_name(missedChild, a, sizeof a), missedParent ? block_name(missedParent, b, sizeof b) : "a global or the stack",
 			where);
 		report(line);
@@ -3266,6 +3327,9 @@ static void remember_card(GcHeader *h, uintptr_t place, uintptr_t *lo, uintptr_t
 	scanning = h;
 	if (h->flags & AS3_GC_ANYS) {
 		scan_anys(payload(h) + off, n);
+	} else if (h->flags & AS3_GC_OBJ) {
+		scan_obj(h);
+		*lo = (uintptr_t)payload(h), *hi = *lo + h->size;
 	} else {
 		scan(payload(h) + off, payload(h) + off + n);
 	}
@@ -3299,9 +3363,9 @@ static void verify_minor(void)
 #endif
 	if (missedCount > 0) {
 		char line[600], a[96], b[96];
-		snprintf(line, sizeof line, "GC VERIFY (minor): %u live young blocks were not kept by the minor collection (a store "
+		snprintf(line, sizeof line, "GC VERIFY (minor): %lu live young blocks were not kept by the minor collection (a store "
 			"not noted: C code without the barrier, as3.h as3_gc_remember_block): the first, %s, is pointed to by %s",
-			missedCount, block_name(missedChild, a, sizeof a), missedParent ? block_name(missedParent, b, sizeof b) : "a global");
+			(unsigned long)missedCount, block_name(missedChild, a, sizeof a), missedParent ? block_name(missedParent, b, sizeof b) : "a global");
 		report(line);
 		abort();
 	}
@@ -3354,7 +3418,7 @@ static void nursery_sweep_chunk(Chunk *c)
 				}
 			}
 			nsFreed += h->size;
-			h->flags &= ~(GC_SLOT_LIVE | GC_FINAL | GC_MARK | GC_YOUNG);
+			h->flags &= ~(GC_SLOT_LIVE | GC_FINAL | GC_MARK | GC_YOUNG | AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
 			poolLive--;
 			as3_gc_poolFreeBytes += c->slot;
 		}
@@ -3401,6 +3465,27 @@ static void nursery_sweep_step(uint32_t most)
 	if (nsMarkedDead) { /* young blocks a major marking had reached (before the minor collection) and that died */
 		todoCount = drop_dead(todo, todoCount);
 		freshCount = drop_dead(fresh, freshCount);
+		if (partBlock != NULL && !is_live_block(partBlock)) {
+			partBlock = NULL;
+		}
+	}
+}
+
+static void nursery_sweep_cls(int cls)
+{
+	nsMarking = false;
+	nsMarkedDead = false;
+	for (uint32_t i = 0; nurseryFree[cls] == NULL && nurseryLazy > 0 && i < chunkCount; i++) {
+		if (chunks[i]->minorLazy && chunks[i]->cls == (uint8_t)cls) {
+			nursery_sweep_chunk(chunks[i]);
+		}
+	}
+	if (nsMarkedDead) {
+		todoCount = drop_dead(todo, todoCount);
+		freshCount = drop_dead(fresh, freshCount);
+		if (partBlock != NULL && !is_live_block(partBlock)) {
+			partBlock = NULL;
+		}
 	}
 }
 
@@ -3817,7 +3902,7 @@ static void incremental_step(size_t budget, bool safePoint, uint32_t maxMs)
 static const char *block_name(GcHeader *h, char *buf, size_t n)
 {
 	const void *first = h->size >= sizeof(void *) ? *(const void *const *)payload(h) : NULL;
-	for (int i = 0; As3_classTable != NULL && As3_classTable[i] != NULL; i++)
+	for (int i = 0; As3_classTable[i] != NULL; i++)
 		if (As3_classTable[i] == first) {
 			snprintf(buf, n, "%s object", As3_classTable[i]->name);
 			return buf;
@@ -3953,9 +4038,9 @@ void as3_gc_referrers(const void *klass, void *out)
 			}
 		}
 	}
-	fprintf(f, "referrers of %u live %s objects:\n", nt, ((const As3Class *)klass)->name);
+	fprintf(f, "referrers of %lu live %s objects:\n", (unsigned long)nt, ((const As3Class *)klass)->name);
 	for (int j = 0; j < nk; j++)
-		fprintf(f, "  %6u  %s\n", kinds[j].n, kinds[j].name);
+		fprintf(f, "  %6lu  %s\n", (unsigned long)kinds[j].n, kinds[j].name);
 	free(targets);
 	free(all);
 }
@@ -4087,15 +4172,15 @@ void as3_gc_root_path(const void *klass, void *out)
 								}
 						}
 			}
-			fprintf(f, "  %s, reached at offset %u%s%s of the next line\n", block_name(all[i], name, sizeof name), off[i],
+			fprintf(f, "  %s, reached at offset %lu%s%s of the next line\n", block_name(all[i], name, sizeof name), (unsigned long)off[i],
 				field ? ", field " : "", field ? field : "");
 		}
 		if (parent[i] == -1 && rootOf[i] == -100) {
-			fprintf(f, "  ROOT: the stack (%u bytes below its base)\n", off[i]);
+			fprintf(f, "  ROOT: the stack (%lu bytes below its base)\n", (unsigned long)off[i]);
 			break;
 		}
 		if (parent[i] == -1 && rootOf[i] < 0) {
-			fprintf(f, "  ROOT: an engine array rescanned at the end (as3_gc_rescan_at_end slot %d)\n", -2 - rootOf[i]);
+			fprintf(f, "  ROOT: an engine array rescanned at the end (as3_gc_rescan_at_end slot %ld)\n", -2L - rootOf[i]);
 			break;
 		}
 		if (parent[i] == -1) {
@@ -4133,7 +4218,7 @@ void as3_gc_why_alive(const void *klass, void *out)
 				oldest = all[i]; /* lowest address: usually the first made */
 			}
 		}
-	fprintf(f, "why alive: %u live objects of class %s\n", count, ((const As3Class *)klass)->name);
+	fprintf(f, "why alive: %lu live objects of class %s\n", (unsigned long)count, ((const As3Class *)klass)->name);
 	GcHeader *target = oldest;
 	char name[96];
 	for (int depth = 0; target != NULL && depth < 24; depth++) {

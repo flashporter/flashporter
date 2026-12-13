@@ -19,6 +19,7 @@ package flash.text
 	import flash.events.KeyboardEvent;
 	import flash.events.MouseEvent;
 	import flash.events.TextEvent;
+	import flash.geom.Point;
 	import flash.geom.Rectangle;
 
 	public class TextField extends InteractiveObject
@@ -211,7 +212,8 @@ package flash.text
 					if (end < 0)
 						break;
 					var tag:String = value.substring(i + 1, end).toLowerCase();
-					if (tag == "br" || tag == "br/" || tag == "br /" || tag == "/p")
+					if (tag == "br" || tag == "br/" || tag == "br /" || tag == "/p" ||
+						tag == "sbr" || tag == "sbr/" || tag == "sbr /")
 						out += "\r";
 					i = end + 1;
 				} else if (ch == "&") {

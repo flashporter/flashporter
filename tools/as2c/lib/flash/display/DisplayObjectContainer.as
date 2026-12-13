@@ -33,18 +33,21 @@ package flash.display
 
 		// with shapeFlag the shapes of the content, not the box around all of it (a hole between two children is
 		// no hit): each child's own test, then the container's own drawing
+		override public function hitTestLocal(lx:Number, ly:Number):Boolean
+		{
+			for (var i:int = 0; i < _children.length; i++)
+				if ((_children[i] as DisplayObject).hitTestFromParent(lx, ly))
+					return true;
+			return contentHitTest(lx, ly);
+		}
+
 		override public function hitTestPoint(x:Number, y:Number, shapeFlag:Boolean = false):Boolean
 		{
 			if (!shapeFlag || _children.length == 0)
 				return super.hitTestPoint(x, y, shapeFlag);
-			for (var i:int = 0; i < _children.length; i++)
-				if ((_children[i] as DisplayObject).hitTestPoint(x, y, true))
-					return true;
-			var own:Array = contentRect();
-			if (own == null)
+			if (!stageToLocalXY(x, y))
 				return false;
-			var b:Array = rectThrough(own[0], own[1], own[2] - own[0], own[3] - own[1], concatenatedMatrix());
-			return b != null && x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
+			return hitTestLocal(hitLocalX, hitLocalY);
 		}
 
 		// The object a mouse event at stage point (x, y) goes to (the platform asks the Stage): the

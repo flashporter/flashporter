@@ -5,6 +5,8 @@
 **Kapsam:** `as3/`, `flash/`, `platform/` altındaki C kaynakları.
 **Durum:** Yalnız bu dosya yazıldı; hiçbir kaynak dosya değiştirilmedi.
 
+> **2026-12-13 Durum:** P1–P8 yamalarının tamamı mevcut çalışma ağacında uygulanmış olarak doğrulandı (tekrar uygulanmamalı). 16–19. satırlardaki derlemeyi bozan iki öneri notu (`platform/3ds/media.c:88` ve `as3/as3rt.h:450`) `QUALITY_C_2026-12-08.md` güncel durum tablosuna da işlendi.
+
 ## Doğrulama yöntemi
 
 - Her madde güncel kodda yeniden okundu ve `grep` ile çapraz kontrol edildi; satır numaraları bu raporun yazıldığı andaki hâle aittir.

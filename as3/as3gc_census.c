@@ -101,7 +101,7 @@ void as3_gc_census(void *out)
 		const char *name = NULL;
 		const void *first = h->size >= sizeof(void *) && !(h->flags & AS3_GC_ATOMIC) ? *(const void *const *)payload(h) : NULL;
 		if (first != NULL) {
-			for (int k = 0; As3_classTable != NULL && As3_classTable[k] != NULL && key == NULL; k++)
+			for (int k = 0; As3_classTable[k] != NULL && key == NULL; k++)
 				if (As3_classTable[k] == first) {
 					key = first, name = As3_classTable[k]->name;
 				}
@@ -177,10 +177,11 @@ void as3_gc_census(void *out)
 				cntKind[kind]++;
 			}
 		}
-		fprintf(f, "  %-28s %6lu objects of %4lu bytes: Any %u (%lu B), Number %u (%lu B), pointer %u (%lu B), int/bool %u (%lu B), struct %u (%lu B), other %u\n",
+		fprintf(f, "  %-28s %6lu objects of %4lu bytes: Any %lu (%lu B), Number %lu (%lu B), pointer %lu (%lu B), int/bool %lu (%lu B), struct %lu (%lu B), other %lu\n",
 			ci->klass->name, (unsigned long)rows[r].count, (unsigned long)(rows[r].asked / rows[r].count),
-			cntKind[0], (unsigned long)byKind[0], cntKind[1], (unsigned long)byKind[1], cntKind[2], (unsigned long)byKind[2],
-			cntKind[3], (unsigned long)byKind[3], cntKind[4], (unsigned long)byKind[4], cntKind[5]);
+			(unsigned long)cntKind[0], (unsigned long)byKind[0], (unsigned long)cntKind[1], (unsigned long)byKind[1],
+			(unsigned long)cntKind[2], (unsigned long)byKind[2], (unsigned long)cntKind[3], (unsigned long)byKind[3],
+			(unsigned long)cntKind[4], (unsigned long)byKind[4], (unsigned long)cntKind[5]);
 	}
 	free(rows);
 }

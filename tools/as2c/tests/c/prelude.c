@@ -77,12 +77,16 @@ static TEST_NOINLINE void make_final_block(void) { void *p = as3_alloc(64); as3_
 static bool test_key_down(uint32_t code) { return code == 38; } /* @avm1: Key.isDown */
 static char fsCommandName[64], fsCommandArg[64]; /* @avm1: FSCommand */
 static void test_fs(const char *c, const char *a) { snprintf(fsCommandName, sizeof fsCommandName, "%s", c); snprintf(fsCommandArg, sizeof fsCommandArg, "%s", a); }
-static int soundPlays, soundLastVolume; /* @avm1: Sound */
+static int soundPlays, soundLastVolume, soundLastLoops, soundStops; /* @avm1: Sound */
+static Number soundLastStartMs, soundPosValue = 432.5;
+static bool soundFinishedFlag;
 static int test_sound_load(const char *name) { return strcmp(name, "hit") == 0 ? 3 : -1; }
-static int test_sound_play(int sound, Number start, int loops, Number volume, Number pan) { (void)sound, (void)start, (void)loops, (void)pan; soundPlays++; soundLastVolume = (int)volume; return 7; }
-static void test_sound_stop(int voice) { (void)voice; }
+static int test_sound_play(int sound, Number start, int loops, Number volume, Number pan) { (void)sound, (void)pan; soundPlays++; soundLastStartMs = start; soundLastLoops = loops; soundLastVolume = (int)volume; return 7 + soundPlays; }
+static void test_sound_stop(int voice) { (void)voice; soundStops++; }
 static void test_sound_setVolume(int voice, Number v) { (void)voice; soundLastVolume = (int)v; }
 static void test_sound_setPan(int voice, Number p) { (void)voice, (void)p; }
+static bool test_sound_finished(int voice) { (void)voice; return soundFinishedFlag; }
+static Number test_sound_position(int voice) { (void)voice; return soundPosValue; }
 static unsigned char *regionBig; /* @heap_region: a large block in the region; the pointers to it stay in this call's frame */
 static TEST_NOINLINE int region_big(size_t freeBytes, char *regionTop)
 {
@@ -382,3 +386,66 @@ static bool test_read_surface(BitmapData *bd)
 
 /* main's first local: the collector's stack base for the checks (as3_gc_set_stack_base) */
 static volatile char *testStackBase;
+
+/* @gc_exact / @gc_nursery_lazy_mark / @gc_verify_nonclass helpers */
+static void *lazyYoungRoot;
+static void *lazyReuseRoots[512];
+static void *verifyParent;
+typedef struct TestExactObj {
+	AS3_OBJECT_FIELDS
+	double num0;
+	void *ptr;
+	double num1;
+	Any anyVal;
+} TestExactObj;
+typedef struct TestZeroObj {
+	AS3_OBJECT_FIELDS
+	double a;
+	double b;
+} TestZeroObj;
+typedef struct TestLazyObj {
+	AS3_OBJECT_FIELDS
+	double num;
+	void *next;
+	Any extra;
+} TestLazyObj;
+static TEST_NOINLINE uintptr_t exact_probe_hidden(TestExactObj *obj)
+{
+	void *probe = as3_alloc_atomic(32);
+	memset(probe, 0x7E, 32);
+	memcpy(&obj->num0, &probe, sizeof probe);
+	return (uintptr_t)probe ^ STALE_MASK;
+}
+static TEST_NOINLINE void lazy_drop_batch(const As3Class *cls, int count)
+{
+	for (int i = 0; i < count; i++) {
+		TestLazyObj *o = as3_alloc_class_obj(sizeof *o);
+		o->klass = cls;
+		o->num = (double)i;
+	}
+}
+static TEST_NOINLINE void lazy_attach_young_chain(const As3Class *cls, void **box, int count)
+{
+	void *head = NULL;
+	for (int i = 0; i < count; i++) {
+		TestLazyObj *o = as3_alloc_class_obj(sizeof *o);
+		o->klass = cls;
+		o->num = (double)i;
+		AS3_STORE_FIELD(void *, o, o->next, head);
+		head = o;
+	}
+	AS3_STORE_WB(void *, box[0], head);
+}
+static TEST_NOINLINE void lazy_alloc_atomic_poison(size_t sz, int count)
+{
+	for (int i = 0; i < count; i++) {
+		uintptr_t *p = as3_alloc_atomic_young(sz);
+		p[0] = (uintptr_t)0xDEADBEEFu;
+	}
+}
+static TEST_NOINLINE uintptr_t verify_hidden_child(void)
+{
+	void *c = as3_alloc_atomic(32);
+	memset(c, 0x3C, 32);
+	return (uintptr_t)c ^ STALE_MASK;
+}

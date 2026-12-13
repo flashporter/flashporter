@@ -19,6 +19,23 @@ yönü yeniden ele alındı ve yeni kalite bulguları numaralandırıldı.
 
 ---
 
+## 2026-12-13 Güncel Durum Özeti (Koda Karşı Doğrulandı)
+
+| Madde | Güncel Durum | Doğrulama Notu |
+|---|---|---|
+| `API5` — `IOErrorEvent` kalıtımı | **KAPANDI** | `tools/as2c/lib/flash/events/IOErrorEvent.as:4` zaten `extends ErrorEvent`. |
+| `AsyncErrorEvent.clone` alan kaybı | **KAPANDI** | `AsyncErrorEvent.as:15-17` `new AsyncErrorEvent(type, bubbles, cancelable, text, error)` döndürüyor. |
+| `SharedObject` `registerClassAlias` / alias | **KAPANDI** | `SharedObject.as` içinde `aliases` bağlı (`4` referans). |
+| `MAINTENANCE_AS3LIB_PATCHES_2026-12-08.md` P1–P8 | **KAPANDI** | Tümü canlı kodda doğrulandı (`SoundChannel.leftPeak/rightPeak` `ADAPTATION:`, `Timer.as` başlık/`ADAPTATION:`, `registerClassAlias.as`, `DisplayObjectContainer.getObjectsUnderPoint`, `Capabilities.as`, `DisplayObject._blendShader` silindi, `Video.as` `ADAPTATION:`, `Loader.as` çift `IOErrorEvent` birleştirildi). |
+| `SwfClip` koşum boyu (4 / 16 / wait 10) | **DENENDİ / GERİ ALINDI (DOKUNMA)** | `docs/PORTING_GUIDE.md:967-969`: alternatif koşum boyları daha kötü çıktı; 8'lik koşumlar korunmalı. |
+| `DisplayObject` matris matematiği tekrarı | **AÇIK** | `DisplayObject.as` içinde `Math.cos` tabanlı 4 ayrı kopya sürüyor. |
+| `EventDispatcher._listeners` prototip çakışması | **AÇIK** | `EventDispatcher.as:14` hâlâ `{}` (`Object`); `Dictionary` yerine konabilir. |
+| `TextField.as` eksik `Point` importu | **KAPANDI (2026-12-13)** | `TextField.as` içine `import flash.geom.Point;` eklendi. |
+| `JSONParser.as` `ST4` boş satır sekmeleri | **KAPANDI (2026-12-13)** | `JSONParser.as` içindeki boş satır sekmeleri temizlendi. |
+| `TextField` / `RegExp` / `Loader` bölme, `Color32.over`, `lib_native` otomatik imza denetimi | **AÇIK** | 26 oyunun `port/` override'ları ile uyumluluk korunarak ele alınmalı. |
+
+---
+
 ## 0. Genel değerlendirme
 
 Kütüphane olağandışı iyi yorumlanmış: hemen her sihirli sabitin yanında performans gerekçesi, her

@@ -195,6 +195,35 @@ class EmitClasses:
             return False
         return self.ctype(m.type) != "Any" and self.CONST_TEXT.match(ktext) is not None
 
+    def gc_exact_refs(self, ci):
+        """Exact (field_name, kind) list for pure translated AS3 classes (0=pointer, 1=Any), or None for conservative."""
+        chain = list(reversed(self.w.chain(ci.name)))
+        if any((a.engine or a.builtin) and a.name != "Object" for a in chain):
+            return None
+        refs = []
+        seen = set()
+        if any(self.has_dyn_slot(a) for a in chain):
+            refs.append(("_dyn", 0))
+            seen.add("_dyn")
+        for a in chain:
+            for m in a.members.values():
+                if m.kind != "field" or m.static or m.embed or getattr(m, "inherited_field", None):
+                    continue
+                ct = self.ctype(m.type)
+                if ct in ("Number", "int32_t", "uint32_t", "bool", "const As3Class *"):
+                    continue
+                fname = fcid(m)
+                if fname in seen:
+                    continue
+                if ct == "Any":
+                    refs.append((fname, 1))
+                elif ct.endswith("*"):
+                    refs.append((fname, 0))
+                else:
+                    return None
+                seen.add(fname)
+        return refs
+
     def needs_static_init(self, ci):
         memo = self.__dict__.setdefault("_needs_init", {})
         if ci.name in memo:
@@ -324,6 +353,12 @@ class EmitClasses:
             c.append("static const GameVT %s_gvt = {" % name)
             c += ["\t%s," % g for g in gvt]
             c.append("};")
+        gc_refs = self.gc_exact_refs(ci)
+        if gc_refs:
+            c.append("static const As3GcRef %s_gcRefs[] = {" % name)
+            for fname, kind in gc_refs:
+                c.append("\t{(uint16_t)offsetof(%s, %s), %d}," % (name, fname, kind))
+            c.append("};")
         c.append("const As3Class %s_class = {" % name)
         # the class's AS3 name (getDefinitionByName("main"), getQualifiedClassName), not the C key of a
         # renamed class (main_, flash_ui_Mouse)
@@ -331,6 +366,9 @@ class EmitClasses:
         c.append("\t%s, %s, %s," % (cstr(as3name), "&%s_class" % parent if parent and parent != "Object" else "NULL", construct))
         if gvt:
             c.append("\t.gvt = &%s_gvt," % name)
+        if gc_refs is not None:
+            c.append("\t.gcRefs = %s," % ("%s_gcRefs" % name if gc_refs else "as3_gc_no_refs"))
+            c.append("\t.gcRefCount = %d," % len(gc_refs))
         c.append("};")
         c.append("")
         # new
@@ -339,8 +377,9 @@ class EmitClasses:
         if self.needs_static_init(ci):
             c.append("\tif (!%s_inited)" % name)
             c.append("\t\t%s_static_init();" % name)
-        # as3_alloc_obj: may be young (as3gc.c the nursery); every store into it goes through AS3_STORE_WB*
-        c.append("\t%s *self = as3_alloc_obj(sizeof *self);" % name)
+        # as3_alloc_class_obj / as3_alloc_obj: may be young (as3gc.c the nursery); every store into it goes through AS3_STORE_WB*
+        alloc_fn = "as3_alloc_class_obj" if gc_refs is not None else "as3_alloc_obj"
+        c.append("\t%s *self = %s(sizeof *self);" % (name, alloc_fn))
         c.append("\tself->klass = &%s_class;" % name)
         for a in self.lib_ancestors(ci):  # the library's (native) part of the object first
             c.append("\t%s_fields((%s *)self);" % (a, a))

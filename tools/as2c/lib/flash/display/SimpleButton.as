@@ -75,9 +75,21 @@ package flash.display
 			return s == null ? null : s.boundsThrough(concatMatrix(s.localMatrix(), m));
 		}
 
-		// hitTestPoint is the geometric test of what is drawn now (DisplayObject.hitTestPoint)
+		// hitTestPoint is the geometric test of what is drawn now (DisplayObject.hitTestPoint);
+		// test the current state's bounds so invisible (alpha=0) button shapes hit without allocating.
+		override public function hitTestLocal(lx:Number, ly:Number):Boolean
+		{
+			var s:DisplayObject = currentState();
+			return s != null && s.hitTestBoundsFromParent(lx, ly);
+		}
+
 		override public function hitTestPoint(x:Number, y:Number, shapeFlag:Boolean = false):Boolean
 		{
+			if (shapeFlag) {
+				if (!stageToLocalXY(x, y))
+					return false;
+				return hitTestLocal(hitLocalX, hitLocalY);
+			}
 			var b:Array = stateThrough(currentState(), concatenatedMatrix());
 			return b != null && x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
 		}

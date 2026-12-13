@@ -255,7 +255,7 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 		if (p[1] == '!' && strncmp(p, "<![CDATA[", 9) == 0) {
 			const char *e = strstr(p, "]]>");
 			size_t n = e ? (size_t)(e - p - 9) : strlen(p + 9);
-			x->text = AS3_CAT(x->text, bytes_dup(p + 9, (size_t)n));
+			AS3_STORE_WB(const char *, x->text, AS3_CAT(x->text, bytes_dup(p + 9, (size_t)n)));
 			p = e ? e + 3 : p + strlen(p);
 			continue;
 		}
@@ -347,7 +347,7 @@ const char *Xml_setAttr(As3Xml *x, const char *name, const char *value)
 	}
 	for (uint32_t i = 0; i < x->attrCount; i++)
 		if (strcmp(x->attrNames[i], name) == 0) {
-			x->attrValues[i] = AS3_WB(const char *, value);
+			AS3_STORE_WB(const char *, x->attrValues[i], value);
 			return value;
 		}
 	xml_add_attr(x, name, value);
@@ -544,7 +544,7 @@ Any Xml_setChild(As3Xml *x, const char *name, Any value)
 			List_push(put, LIST_AT(l, i));
 	} else { /* text: an element of that name holding it */
 		As3Xml *e = xml_new(name);
-		e->text = xml_value_text(value);
+		AS3_STORE_WB(const char *, e->text, xml_value_text(value));
 		List_push(put, any_obj(e));
 	}
 	if (at < 0) {
@@ -563,8 +563,8 @@ Any Xml_setChild(As3Xml *x, const char *name, Any value)
 			List_push(out, LIST_AT(put, j));
 	}
 	for (uint32_t j = 0; j < out->length; j++)
-		((As3Xml *)LIST_AT(out, j).u.p)->parentNode = AS3_WB(As3Xml *, x);
-	x->childList = out;
+		AS3_STORE_WB(As3Xml *, ((As3Xml *)LIST_AT(out, j).u.p)->parentNode, x);
+	AS3_STORE_WB(As3List *, x->childList, out);
 	return value;
 }
 
@@ -575,14 +575,14 @@ As3Xml *Xml_appendChild(As3Xml *x, Any child)
 	}
 	if (child.tag == ANY_T_OBJ && ((As3Object *)child.u.p)->klass == &As3Xml_class) {
 		As3Xml *c = child.u.p;
-		c->parentNode = AS3_WB(As3Xml *, x);
+		AS3_STORE_WB(As3Xml *, c->parentNode, x);
 		xml_push(x, child);
 	} else if (child.tag == ANY_T_OBJ && as3_is_list_class(((As3Object *)child.u.p)->klass)) {
 		const As3List *l = child.u.p;
 		for (uint32_t i = 0; i < l->length; i++)
 			Xml_appendChild(x, LIST_AT(l, i));
 	} else if (child.tag != ANY_T_UNDEF) { /* a String, number, Boolean or null: a text node (T_AuditXml) */
-		x->text = AS3_CAT(x->text, xml_value_text(child));
+		AS3_STORE_WB(const char *, x->text, AS3_CAT(x->text, xml_value_text(child)));
 	}
 	return x;
 }

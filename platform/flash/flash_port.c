@@ -3,6 +3,7 @@
 #include "flash_port.h"
 #include "port_hooks.h"
 #include "../../flash/stage3d.h"
+#include "../../flash/sound_backend.h"
 
 void Game_static_init(void); /* game/gen/classes.c */
 
@@ -20,7 +21,8 @@ static Any stage;
 extern const Avm1ClipData avm1_clips[];
 extern const Avm1ButtonData avm1_buttons[];
 extern const Avm1Symbol avm1_symbols[];
-extern const int avm1_clipCount, avm1_buttonCount, avm1_symbolCount;
+extern const Avm1TextVar avm1_textVars[];
+extern const int avm1_clipCount, avm1_buttonCount, avm1_symbolCount, avm1_textVarCount;
 extern const uint32_t avm1_movieBytes;
 extern const Avm1Program avm1_program;
 extern const double avm1_movieRate;
@@ -34,7 +36,151 @@ static Any movie_picture(int id)
 	DisplayObject *picture = SwfTimeline_create(id);
 	return picture ? any_obj(picture) : ANY_UNDEF;
 }
+
+typedef struct MovieVoice {
+	bool active;
+	int voice;
+	Number volume;
+	Number pan;
+} MovieVoice;
+static MovieVoice movieVoices[32];
+
+static int find_movie_voice(int voice)
+{
+	for (int i = 0; i < (int)(sizeof movieVoices / sizeof movieVoices[0]); i++) {
+		if (movieVoices[i].active && movieVoices[i].voice == voice) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static Number clamp_range(Number v, Number lo, Number hi)
+{
+	if (isnan(v) || v < lo) {
+		return lo;
+	}
+	if (v > hi) {
+		return hi;
+	}
+	return v;
+}
+
+static int movie_sound_load(const char *name)
+{
+	if (name == NULL || !name[0]) {
+		return -1;
+	}
+	int symId = -1;
+	for (int i = 0; i < avm1_symbolCount; i++) {
+		if (avm1_symbols[i].name != NULL && strcmp(avm1_symbols[i].name, name) == 0) {
+			symId = avm1_symbols[i].id;
+			break;
+		}
+	}
+	if (symId >= 0) {
+		char path[48];
+		snprintf(path, sizeof path, "_swf/sound%d.mp3", symId);
+		if (SoundBackend_exists(path)) {
+			return SoundBackend_load(path);
+		}
+		snprintf(path, sizeof path, "_swf/sound%d.wav", symId);
+		if (SoundBackend_exists(path)) {
+			return SoundBackend_load(path);
+		}
+	}
+	if (SoundBackend_exists(name)) {
+		return SoundBackend_load(name);
+	}
+	return -1;
+}
+
+static int movie_sound_play(int sound, Number startMs, int loops, Number volume, Number pan)
+{
+	Number vol01 = clamp_range(volume, 0, 100) / 100.0;
+	Number pan11 = clamp_range(pan, -100, 100) / 100.0;
+	int backendLoops = loops > 1 ? loops - 1 : 0;
+	int v = SoundBackend_play(sound, startMs, backendLoops, vol01, pan11);
+	if (v >= 0) {
+		int idx = find_movie_voice(v);
+		if (idx < 0) {
+			for (int i = 0; i < (int)(sizeof movieVoices / sizeof movieVoices[0]); i++) {
+				if (!movieVoices[i].active) {
+					idx = i;
+					break;
+				}
+			}
+		}
+		if (idx >= 0) {
+			movieVoices[idx].active = true;
+			movieVoices[idx].voice = v;
+			movieVoices[idx].volume = vol01;
+			movieVoices[idx].pan = pan11;
+		}
+	}
+	return v;
+}
+
+static void movie_sound_stop(int voice)
+{
+	SoundBackend_stop(voice);
+	int idx = find_movie_voice(voice);
+	if (idx >= 0) {
+		movieVoices[idx].active = false;
+	}
+}
+
+static void movie_sound_setVolume(int voice, Number volume)
+{
+	Number vol01 = clamp_range(volume, 0, 100) / 100.0;
+	int idx = find_movie_voice(voice);
+	Number pan11 = 0;
+	if (idx >= 0) {
+		movieVoices[idx].volume = vol01;
+		pan11 = movieVoices[idx].pan;
+	}
+	SoundBackend_setTransform(voice, vol01, pan11);
+}
+
+static void movie_sound_setPan(int voice, Number pan)
+{
+	Number pan11 = clamp_range(pan, -100, 100) / 100.0;
+	int idx = find_movie_voice(voice);
+	Number vol01 = 1;
+	if (idx >= 0) {
+		movieVoices[idx].pan = pan11;
+		vol01 = movieVoices[idx].volume;
+	}
+	SoundBackend_setTransform(voice, vol01, pan11);
+}
+
+static bool movie_sound_finished(int voice)
+{
+	return SoundBackend_finished(voice);
+}
+
+static Number movie_sound_position(int voice)
+{
+	return SoundBackend_position(voice);
+}
+
+static void movie_sound_sweep(void)
+{
+	for (int i = 0; i < (int)(sizeof movieVoices / sizeof movieVoices[0]); i++) {
+		if (movieVoices[i].active && SoundBackend_finished(movieVoices[i].voice)) {
+			SoundBackend_stop(movieVoices[i].voice);
+			movieVoices[i].active = false;
+		}
+	}
+}
+
+static const Avm1Sound movieSound = {
+	movie_sound_load, movie_sound_play, movie_sound_stop,
+	movie_sound_setVolume, movie_sound_setPan,
+	movie_sound_finished, movie_sound_position
+};
 #endif
+static bool avm1ProfWanted;
 static uint32_t stageColor;
 static uint32_t lastButtons;
 static bool lastTouching;
@@ -297,12 +443,17 @@ static bool start_document(void)
 #ifdef FLASH_AVM1_PLAYER
 	if (doc.tag == ANY_T_OBJ) {
 		movieVM = Avm1_new();
-		movieVM->program = &avm1_program;
+		if (avm1ProfWanted) {
+			Avm1_profEnable(movieVM, true);
+		}
+		movieVM->program = getenv("FLASH_AVM1_INTERP") ? NULL : &avm1_program;
 		movieVM->movieBytes = avm1_movieBytes;
 		movieVM->picture = movie_picture;
 		movieVM->keyDown = movie_key;
+		movieVM->sound = &movieSound;
 		Avm1Movie_setButtons(movieVM, avm1_buttons, avm1_buttonCount);
 		Avm1Movie_setSymbols(movieVM, avm1_symbols, avm1_symbolCount);
+		Avm1Movie_setTextVars(movieVM, avm1_textVars, avm1_textVarCount);
 		movieRoot = Avm1Movie_new(movieVM, avm1_clips, avm1_clipCount);
 		if (movieRoot.tag != ANY_T_OBJ) {
 			return false;
@@ -315,6 +466,7 @@ static bool start_document(void)
 		movieTime = 0;
 		movieMouse = 0;
 	}
+	movie_sound_sweep();
 #endif
 	dyn_set(any_class(display), "adoptingStage", ANY_NULL);
 	dyn_set(any_class(display), "adoptingClass", ANY_NULL);
@@ -1484,6 +1636,7 @@ void Flash_frame(void)
 		}
 		movieMouse = 0;
 	}
+	movie_sound_sweep();
 #endif
 	dyn_callv(stage, "enterFrame", 0, NULL);
 	part_mark(FLASH_PART_ENTER);
@@ -1908,7 +2061,7 @@ static void dump(Any o, int depth)
 				if ((bd->pixels[i] & 0xFFFFFFu) != 0) {
 					lit++;
 				}
-			fprintf(stderr, "%*s  bitmapData %dx%d, %u non-black pixels\n", depth * 2, "", bd->width, bd->height, lit);
+			fprintf(stderr, "%*s  bitmapData %ldx%ld, %lu non-black pixels\n", depth * 2, "", (long)bd->width, (long)bd->height, (unsigned long)lit);
 		}
 	}
 	if (!dyn_has(o, any_str("numChildren"))) {
@@ -1922,4 +2075,25 @@ static void dump(Any o, int depth)
 void Flash_dumpTree(void)
 {
 	dump(stage, 0);
+}
+
+void Flash_avm1Prof(bool on)
+{
+	avm1ProfWanted = on;
+#ifdef FLASH_AVM1_PLAYER
+	if (movieVM != NULL) {
+		Avm1_profEnable(movieVM, on);
+	}
+#endif
+}
+
+void Flash_avm1ProfReport(void *file)
+{
+#ifdef FLASH_AVM1_PLAYER
+	if (movieVM != NULL) {
+		Avm1_profReport(movieVM, file);
+	}
+#else
+	(void)file;
+#endif
 }

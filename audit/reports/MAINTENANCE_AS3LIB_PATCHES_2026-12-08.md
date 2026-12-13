@@ -5,6 +5,8 @@
 **Kapsam:** `tools/as2c/lib/` altındaki AS3 Flash kütüphanesi
 **Durum:** Bu belge dışında hiçbir dosya oluşturulmadı veya değiştirilmedi; yamalar uygulanmadı.
 
+> **2026-12-13 Durum:** P1–P8 yamalarının tamamı mevcut çalışma ağacında uygulanmış olarak doğrulandı (tekrar uygulanmamalı); durum `QUALITY_AS3LIB_2026-12-08.md` güncel durum tablosuna da işlendi.
+
 **Yöntem:** Kalite raporundaki aday maddeler mevcut kaynakta yeniden okundu ve `grep` ile
 doğrulandı. Aşağıdaki sekiz yama yalnız şu dört türdendir: (a) eksik `ADAPTATION:` yorumu,
 (b) kesinlikle ölü özel alan, (c) kanıtlanabilir biçimde aynı küçük mantık, (d) kodla çelişen yorum

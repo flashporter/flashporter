@@ -57,6 +57,13 @@ package flash.display
 		}
 		internal var _parent:DisplayObjectContainer;
 		private var _rotation:Number = 0;
+		private var _rotCos:Number = 1;
+		private var _rotSin:Number = 0;
+		private var _skew:Boolean = false;
+		private var _ma:Number = 1;
+		private var _mb:Number = 0;
+		private var _mc:Number = 0;
+		private var _md:Number = 1;
 
 		// A number that stands for what the object and its children look like, for a clip that is drawn as one picture
 		// while nothing changes (SwfClip.draw): sigOf mixes the object's place, scale, rotation, alpha, colour and what it
@@ -86,6 +93,8 @@ package flash.display
 					return h;
 			}
 			h = h * 0.97 + x * 1.31 + y * 1.73 + scaleX * 37.1 + scaleY * 41.3 + _rotation * 0.57 + alpha * 53.9;
+			if (_skew)
+				h = h * 0.97 + _ma * 7.1 + _mb * 11.3 + _mc * 13.7 + _md * 17.9;
 			if (_ct != null) {
 				for (var i:int = 0; i < 8; i++)
 					h = h * 0.97 + _ct[i] * (3.1 + i);
@@ -271,23 +280,53 @@ package flash.display
 
 		public function set rotation(value:Number):void
 		{
+			_skew = false;
 			value = value % 360;
 			if (value > 180)
 				value -= 360;
 			else if (value < -180)
 				value += 360;
 			_rotation = value;
+			if (value == 0) {
+				_rotCos = 1;
+				_rotSin = 0;
+			} else {
+				var r:Number = value * Math.PI / 180;
+				_rotCos = Math.cos(r);
+				_rotSin = Math.sin(r);
+			}
+		}
+
+		public function clearSkew():void
+		{
+			_skew = false;
+		}
+
+		public function setMatrix2x2(a:Number, b:Number, c:Number, d:Number):void
+		{
+			var sy:Number = Math.sqrt(c * c + d * d);
+			if (a * d - b * c < 0)
+				sy = -sy;
+			scaleX = Math.sqrt(a * a + b * b);
+			scaleY = sy;
+			rotation = Math.atan2(b, a) * 180 / Math.PI;
+			if (Math.abs(a * c + b * d) > 1e-4) {
+				_skew = true;
+				_ma = a;
+				_mb = b;
+				_mc = c;
+				_md = d;
+			}
 		}
 
 		// the transform from this object's space to its parent's
 		public function localMatrix():Array
 		{
+			if (_skew)
+				return [_ma, _mb, _mc, _md, x, y];
 			if (_rotation == 0)
 				return [scaleX, 0, 0, scaleY, x, y];
-			var r:Number = _rotation * Math.PI / 180;
-			var cos:Number = Math.cos(r);
-			var sin:Number = Math.sin(r);
-			return [cos * scaleX, sin * scaleX, -sin * scaleY, cos * scaleY, x, y];
+			return [_rotCos * scaleX, _rotSin * scaleX, -_rotSin * scaleY, _rotCos * scaleY, x, y];
 		}
 
 		// concatMatrix(localMatrix(), m) in one Array, the same arithmetic; m itself when this object adds
@@ -296,7 +335,7 @@ package flash.display
 		// they are made, so one may be shared.
 		public function matrixIn(m:Array):Array
 		{
-			if (_rotation == 0) {
+			if (!_skew && _rotation == 0) {
 				if (scaleX == 1 && scaleY == 1 && x == 0 && y == 0)
 					return m;
 				var sx:Number = scaleX, sy:Number = scaleY;
@@ -341,14 +380,15 @@ package flash.display
 		private static var lA:Number, lB:Number, lC:Number, lD:Number;
 		private function localNow():void
 		{
+			if (_skew) {
+				lA = _ma, lB = _mb, lC = _mc, lD = _md;
+				return;
+			}
 			if (_rotation == 0) {
 				lA = scaleX, lB = 0, lC = 0, lD = scaleY;
 				return;
 			}
-			var r:Number = _rotation * Math.PI / 180;
-			var cos:Number = Math.cos(r);
-			var sin:Number = Math.sin(r);
-			lA = cos * scaleX, lB = sin * scaleX, lC = -sin * scaleY, lD = cos * scaleY;
+			lA = _rotCos * scaleX, lB = _rotSin * scaleX, lC = -_rotSin * scaleY, lD = _rotCos * scaleY;
 		}
 
 		private function concatenatedNow():void
@@ -456,14 +496,16 @@ package flash.display
 		public function addBoundsAsChild(a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
 		{
 			var la:Number = scaleX, lb:Number = 0, lc:Number = 0, ld:Number = scaleY;
-			if (_rotation != 0) {
-				var rad:Number = _rotation * Math.PI / 180;
-				var cos:Number = Math.cos(rad);
-				var sin:Number = Math.sin(rad);
-				la = cos * scaleX;
-				lb = sin * scaleX;
-				lc = -sin * scaleY;
-				ld = cos * scaleY;
+			if (_skew) {
+				la = _ma;
+				lb = _mb;
+				lc = _mc;
+				ld = _md;
+			} else if (_rotation != 0) {
+				la = _rotCos * scaleX;
+				lb = _rotSin * scaleX;
+				lc = -_rotSin * scaleY;
+				ld = _rotCos * scaleY;
 			}
 			addBounds(la * a + lb * c, la * b + lb * d, lc * a + ld * c, lc * b + ld * d, x * a + y * c + tx, x * b + y * d + ty);
 		}
@@ -471,14 +513,15 @@ package flash.display
 		// the bounds through this object's own matrix only (width, height)
 		private function addBoundsLocal():void
 		{
+			if (_skew) {
+				addBounds(_ma, _mb, _mc, _md, x, y);
+				return;
+			}
 			if (_rotation == 0) {
 				addBounds(scaleX, 0, 0, scaleY, x, y);
 				return;
 			}
-			var rad:Number = _rotation * Math.PI / 180;
-			var cos:Number = Math.cos(rad);
-			var sin:Number = Math.sin(rad);
-			addBounds(cos * scaleX, sin * scaleX, -sin * scaleY, cos * scaleY, x, y);
+			addBounds(_rotCos * scaleX, _rotSin * scaleX, -_rotSin * scaleY, _rotCos * scaleY, x, y);
 		}
 
 		// one measure: what was being added up around it is kept (a contentRect may measure another object)
@@ -528,15 +571,30 @@ package flash.display
 		{
 			// null is the object's own space, as itself (Ruffle: the object when the argument is not one). It was
 			// the stage's space (code scan KS-66)
-			var m:Array;
-			if (targetCoordinateSpace == null || targetCoordinateSpace == this)
-				m = [1, 0, 0, 1, 0, 0];
-			else
-				m = concatMatrix(concatenatedMatrix(), invertMatrix(targetCoordinateSpace.concatenatedMatrix()));
-			var b:Array = boundsThrough(m);
-			if (b == null)
+			var ok:Boolean;
+			if (targetCoordinateSpace == null || targetCoordinateSpace == this) {
+				ok = boundsMeasure(0, 1, 0, 0, 1, 0, 0);
+			} else {
+				concatenatedNow();
+				var a:Number = cA, b:Number = cB, c:Number = cC, d:Number = cD, tx:Number = cX, ty:Number = cY;
+				targetCoordinateSpace.concatenatedNow();
+				var det:Number = cA * cD - cB * cC;
+				var ia:Number = 0, ib:Number = 0, ic:Number = 0, id:Number = 0, itx:Number = -cX, ity:Number = -cY;
+				if (det != 0) {
+					ia = cD / det;
+					ib = -cB / det;
+					ic = -cC / det;
+					id = cA / det;
+					itx = -(ia * cX + ic * cY);
+					ity = -(ib * cX + id * cY);
+				}
+				ok = boundsMeasure(0, a * ia + b * ic, a * ib + b * id,
+					c * ia + d * ic, c * ib + d * id,
+					tx * ia + ty * ic + itx, tx * ib + ty * id + ity);
+			}
+			if (!ok)
 				return new Rectangle(0, 0, 0, 0);
-			return new Rectangle(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+			return new Rectangle(measL, measT, measR - measL, measB - measT);
 		}
 
 		public function getRect(targetCoordinateSpace:DisplayObject):Rectangle
@@ -568,11 +626,121 @@ package flash.display
 				scaleY = value / (h / scaleY);
 		}
 
+		protected static var hitLocalX:Number, hitLocalY:Number;
+
+		// Transform stage coordinates into this object's local space without heap allocation.
+		// Returns false when any ancestor is collapsed (zero scale or singular matrix).
+		protected function stageToLocalXY(sx:Number, sy:Number):Boolean
+		{
+			var ax:Number = 1, ay:Number = 1, tx:Number = 0, ty:Number = 0;
+			var ma:Number = 1, mb:Number = 0, mc:Number = 0, md:Number = 1, mtx:Number = 0, mty:Number = 0;
+			var rotated:Boolean = false;
+			for (var p:DisplayObject = this; p != null; p = p._parent) {
+				if (p._skew) {
+					if (p._ma * p._md - p._mb * p._mc == 0)
+						return false;
+					if (!rotated) {
+						ma = ax; mb = 0; mc = 0; md = ay; mtx = tx; mty = ty;
+						rotated = true;
+					}
+					var na:Number = ma * p._ma + mb * p._mc, nb:Number = ma * p._mb + mb * p._md;
+					var nc:Number = mc * p._ma + md * p._mc, nd:Number = mc * p._mb + md * p._md;
+					var nx:Number = mtx * p._ma + mty * p._mc + p.x, ny:Number = mtx * p._mb + mty * p._md + p.y;
+					ma = na; mb = nb; mc = nc; md = nd; mtx = nx; mty = ny;
+				} else {
+					if (p.scaleX == 0 || p.scaleY == 0)
+						return false;
+					if (!rotated && p._rotation == 0) {
+						ax *= p.scaleX;
+						ay *= p.scaleY;
+						tx = tx * p.scaleX + p.x;
+						ty = ty * p.scaleY + p.y;
+					} else {
+						if (!rotated) {
+							ma = ax; mb = 0; mc = 0; md = ay; mtx = tx; mty = ty;
+							rotated = true;
+						}
+						p.localNow();
+						var rna:Number = ma * lA + mb * lC, rnb:Number = ma * lB + mb * lD;
+						var rnc:Number = mc * lA + md * lC, rnd:Number = mc * lB + md * lD;
+						var rnx:Number = mtx * lA + mty * lC + p.x, rny:Number = mtx * lB + mty * lD + p.y;
+						ma = rna; mb = rnb; mc = rnc; md = rnd; mtx = rnx; mty = rny;
+					}
+				}
+			}
+			if (!rotated) {
+				hitLocalX = (sx - tx) / ax;
+				hitLocalY = (sy - ty) / ay;
+				return true;
+			}
+			var det:Number = ma * md - mb * mc;
+			if (det == 0)
+				return false;
+			var dx:Number = sx - mtx;
+			var dy:Number = sy - mty;
+			hitLocalX = (md * dx - mc * dy) / det;
+			hitLocalY = (-mb * dx + ma * dy) / det;
+			return true;
+		}
+
+		protected function contentHitTest(lx:Number, ly:Number):Boolean
+		{
+			if (!contentBox())
+				return false;
+			return lx >= boxL && lx < boxR && ly >= boxT && ly < boxB;
+		}
+
+		public function hitTestLocal(lx:Number, ly:Number):Boolean
+		{
+			return contentHitTest(lx, ly);
+		}
+
+		public function hitTestFromParent(px:Number, py:Number):Boolean
+		{
+			var lx:Number, ly:Number;
+			if (_skew) {
+				var det:Number = _ma * _md - _mb * _mc;
+				if (det == 0)
+					return false;
+				var sdx:Number = px - x;
+				var sdy:Number = py - y;
+				lx = (_md * sdx - _mc * sdy) / det;
+				ly = (-_mb * sdx + _ma * sdy) / det;
+			} else {
+				if (scaleX == 0 || scaleY == 0)
+					return false;
+				if (_rotation == 0) {
+					lx = (px - x) / scaleX;
+					ly = (py - y) / scaleY;
+				} else {
+					var dx:Number = px - x;
+					var dy:Number = py - y;
+					lx = (dx * _rotCos + dy * _rotSin) / scaleX;
+					ly = (-dx * _rotSin + dy * _rotCos) / scaleY;
+				}
+			}
+			return hitTestLocal(lx, ly);
+		}
+
+		// Does (px, py) in this object's parent space fall inside this object's bounds?
+		// Zero allocation; matches boundsThrough(localMatrix()).
+		internal function hitTestBoundsFromParent(px:Number, py:Number):Boolean
+		{
+			return boundsMeasure(2, 0, 0, 0, 0, 0, 0) &&
+				px >= measL && px < measR && py >= measT && py < measB;
+		}
+
 		// shapeFlag is taken as false: the bounding box decides
 		public function hitTestPoint(x:Number, y:Number, shapeFlag:Boolean = false):Boolean
 		{
-			var b:Array = boundsThrough(concatenatedMatrix());
-			return b != null && x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
+			if (shapeFlag) {
+				if (!stageToLocalXY(x, y))
+					return false;
+				return hitTestLocal(hitLocalX, hitLocalY);
+			}
+			concatenatedNow();
+			return boundsMeasure(0, cA, cB, cC, cD, cX, cY) &&
+				x >= measL && x < measR && y >= measT && y < measB;
 		}
 
 		// What the mouse goes to (DisplayObjectContainer.mouseTargetAt): the same as
@@ -859,9 +1027,16 @@ package flash.display
 
 		public function hitTestObject(obj:DisplayObject):Boolean
 		{
-			var a:Array = boundsThrough(concatenatedMatrix());
-			var b:Array = obj.boundsThrough(obj.concatenatedMatrix());
-			return a != null && b != null && a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+			if (obj == null)
+				return false;
+			concatenatedNow();
+			if (!boundsMeasure(0, cA, cB, cC, cD, cX, cY))
+				return false;
+			var al:Number = measL, at:Number = measT, ar:Number = measR, ab:Number = measB;
+			obj.concatenatedNow();
+			if (!obj.boundsMeasure(0, cA, cB, cC, cD, cX, cY))
+				return false;
+			return al < measR && measL < ar && at < measB && measT < ab;
 		}
 	}
 }

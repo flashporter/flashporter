@@ -5,19 +5,27 @@ static int check_avm1_places(int argc, char **argv)
 	(void)argc, (void)argv;
 	Avm1 *vm = Avm1_new();
 	vm->program = &avm1_program;
-	for (uint32_t pos = 0; pos < avm1_program.length; pos++) {
-		unsigned id = avm1_program.sites[pos];
-		if (id != 0) {
-			Avm1Sequence seq = avm1_program.sequences[id];
-			const unsigned char *code = avm1_program.source + pos;
-			if (seq(vm, code, 0, 100, &vm->thisArg) || seq(vm, code, avm1_program.length - pos, 0, &vm->thisArg) ||
-				vm->stack->length || vm->steps || vm->at) {
-				printf("sequence crossed a block or step limit\n");
-				return 1;
+	if (avm1_program.sites != NULL) {
+		for (uint32_t pos = 0; pos < avm1_program.length; pos++) {
+			unsigned id = avm1_program.sites[pos];
+			if (id != 0) {
+				Avm1Sequence seq = avm1_program.sequences[id];
+				const unsigned char *code = avm1_program.source + pos;
+				if (seq(vm, code, 0, 100, &vm->thisArg) || seq(vm, code, avm1_program.length - pos, 0, &vm->thisArg) ||
+					vm->stack->length || vm->steps || vm->at) {
+					printf("sequence crossed a block or step limit\n");
+					return 1;
+				}
 			}
 		}
 	}
+	uint32_t interpBefore = vm->interpSteps;
 	Any root = Avm1Movie_new(vm, avm1_clips, avm1_clipCount);
+	if (avm1_program.bodyCount == 0 || vm->compiledSteps == 0 || vm->interpSteps != interpBefore) {
+		printf("AOT fell back during movie init: bodies=%u compiled=%u interp=%u\n",
+			(unsigned)avm1_program.bodyCount, (unsigned)vm->compiledSteps, (unsigned)(vm->interpSteps - interpBefore));
+		return 1;
+	}
 	Any kid = Dict_get(root.u.p, any_str("child"));
 	if (kid.tag != ANY_T_OBJ || any_to_num(Dict_get(kid.u.p, any_str("start"))) != 10) {
 		printf("load did not see its placement\n");
@@ -76,7 +84,15 @@ static int check_avm1_places(int argc, char **argv)
 	Any child = Dict_gets(plain.u.p, "child");
 	if (!vm->compiledSteps || reference->compiledSteps || child.tag != ANY_T_OBJ ||
 		any_to_num(Dict_gets(child.u.p, "ok")) != any_to_num(Dict_gets(kid.u.p, "ok")) ||
-		any_to_num(Dict_gets(child.u.p, "start")) != any_to_num(Dict_gets(kid.u.p, "start"))) {
+		any_to_num(Dict_gets(child.u.p, "start")) != any_to_num(Dict_gets(kid.u.p, "start")) ||
+		any_to_num(Dict_gets(root.u.p, "aotSum")) != 15 ||
+		any_to_num(Dict_gets(root.u.p, "aotClosure")) != 77 ||
+		any_to_num(Dict_gets(root.u.p, "aotBits")) != 4 ||
+		!any_to_bool(Dict_gets(root.u.p, "aotInst")) ||
+		strcmp(any_to_str(Dict_gets(root.u.p, "aotType")), "object") != 0 ||
+		any_to_num(Dict_gets(root.u.p, "aotSum")) != any_to_num(Dict_gets(plain.u.p, "aotSum")) ||
+		any_to_num(Dict_gets(root.u.p, "aotClosure")) != any_to_num(Dict_gets(plain.u.p, "aotClosure")) ||
+		any_to_num(Dict_gets(root.u.p, "aotBits")) != any_to_num(Dict_gets(plain.u.p, "aotBits"))) {
 		printf("compiled clip disagrees with interpreter\n");
 		return 1;
 	}
@@ -99,7 +115,12 @@ static int check_avm1_places(int argc, char **argv)
 		printf("unqualified _x missed the clip display\n");
 		return 1;
 	}
+	uint32_t interpAdvance = vm->interpSteps;
 	Avm1Movie_advance(vm, root);
+	if (vm->interpSteps != interpAdvance) {
+		printf("AOT fell back during movie advance: interp=%u\n", (unsigned)(vm->interpSteps - interpAdvance));
+		return 1;
+	}
 	Any display = Dict_get(kid.u.p, any_str("@display"));
 	if (any_to_num(dyn_get(display, "x")) != 20 || any_to_num(dyn_get(display, "rotation")) != 90 ||
 		any_to_num(Dict_get(kid.u.p, any_str("ticks"))) != 1) {
@@ -202,6 +223,233 @@ static int check_avm1_places(int argc, char **argv)
 		printf("missing AS2 bounds\n");
 		return 1;
 	}
+	/* Stopped deep subtrees without EnterFrame handlers skip Avm1Clip_advance until reactivated. */
+	static const int32_t stopFirst[] = {0, 0, 0};
+	static const unsigned char *const stopCode[] = {NULL};
+	static const uint32_t stopLen[] = {0};
+	Any subRoot = Avm1Clip_new(vm, ANY_UNDEF, "_root");
+	Avm1Clip_setTimeline(subRoot, 2, stopFirst, stopCode, stopLen, NULL, NULL, 0);
+	Avm1Clip_gotoAndStop(vm, subRoot, 1);
+	vm->scope = subRoot.u.p;
+	vm->thisArg = subRoot;
+	static const unsigned char mkChild[] = {0x52, 0};
+	Any parentChain = subRoot;
+	const char *chainNames[] = {"branch", "mid", "leaf"};
+	for (int i = 0; i < 3; i++) {
+		List_push(vm->stack, any_num(1));
+		List_push(vm->stack, any_str(chainNames[i]));
+		List_push(vm->stack, any_num(2));
+		List_push(vm->stack, parentChain);
+		List_push(vm->stack, any_str("createEmptyMovieClip"));
+		if (!Avm1_run(vm, mkChild, sizeof mkChild)) {
+			return 1;
+		}
+		Any ch = List_pop(vm->stack);
+		Avm1Clip_setTimeline(ch, 2, stopFirst, stopCode, stopLen, NULL, NULL, 0);
+		Avm1Clip_gotoAndStop(vm, ch, 1);
+		parentChain = ch;
+	}
+	Any leaf = parentChain;
+	Avm1Clip_advance(vm, subRoot);
+	vm->advanceVisits = 0;
+	for (int i = 0; i < 5; i++) {
+		Avm1Clip_advance(vm, subRoot);
+	}
+	if (vm->advanceVisits != 0) {
+		printf("stopped subtree still visited %u times\n", (unsigned)vm->advanceVisits);
+		return 1;
+	}
+	/* Trigger 1: assign leaf.onEnterFrame via SetMember, then clear and verify deactivation. */
+	static const unsigned char setLeafEf[] = {
+		0x9b, 5, 0, 0, 0, 0, 25, 0,
+		0x96, 6, 0, 0, 't','h','i','s',0, 0x1c,
+		0x96, 11, 0, 0, 'h','i','t','s',0, 7, 1, 0, 0, 0,
+		0x4f,
+		0
+	};
+	List_push(vm->stack, leaf);
+	List_push(vm->stack, any_str("onEnterFrame"));
+	if (!Avm1_run(vm, setLeafEf, sizeof setLeafEf)) {
+		return 1;
+	}
+	static const unsigned char setMem[] = {0x4f, 0};
+	if (!Avm1_run(vm, setMem, sizeof setMem)) {
+		return 1;
+	}
+	vm->advanceVisits = 0;
+	Avm1Clip_advance(vm, subRoot);
+	if (vm->advanceVisits == 0) {
+		printf("active subtree did not count advanceVisits\n");
+		return 1;
+	}
+	if (any_to_num(Dict_gets(leaf.u.p, "hits")) != 1) {
+		printf("leaf.onEnterFrame did not reactivate stopped subtree\n");
+		return 1;
+	}
+	/* Clear leaf.onEnterFrame and confirm it deactivates again. */
+	List_push(vm->stack, leaf);
+	List_push(vm->stack, any_str("onEnterFrame"));
+	List_push(vm->stack, ANY_UNDEF);
+	if (!Avm1_run(vm, setMem, sizeof setMem)) {
+		return 1;
+	}
+	Avm1Clip_advance(vm, subRoot);
+	Avm1Clip_advance(vm, subRoot);
+	vm->advanceVisits = 0;
+	Avm1Clip_advance(vm, subRoot);
+	if (vm->advanceVisits != 0) {
+		printf("clearing onEnterFrame did not deactivate subtree (%u)\n", (unsigned)vm->advanceVisits);
+		return 1;
+	}
+	/* Trigger 2: leaf.play(), then leaf.stop(). */
+	List_push(vm->stack, any_num(0));
+	List_push(vm->stack, leaf);
+	List_push(vm->stack, any_str("play"));
+	if (!Avm1_run(vm, mkChild, sizeof mkChild)) {
+		return 1;
+	}
+	List_pop(vm->stack);
+	Avm1Clip_advance(vm, subRoot);
+	if (any_to_num(Dict_gets(leaf.u.p, "_currentframe")) != 2) {
+		printf("leaf.play did not reactivate subtree\n");
+		return 1;
+	}
+	List_push(vm->stack, any_num(0));
+	List_push(vm->stack, leaf);
+	List_push(vm->stack, any_str("stop"));
+	if (!Avm1_run(vm, mkChild, sizeof mkChild)) {
+		return 1;
+	}
+	List_pop(vm->stack);
+	Avm1Clip_advance(vm, subRoot);
+	Avm1Clip_advance(vm, subRoot);
+	vm->advanceVisits = 0;
+	Avm1Clip_advance(vm, subRoot);
+	if (vm->advanceVisits != 0) {
+		printf("leaf.stop did not deactivate subtree (%u)\n", (unsigned)vm->advanceVisits);
+		return 1;
+	}
+	/* Trigger 3: leaf.gotoAndPlay(1), then stop. */
+	List_push(vm->stack, any_num(1));
+	List_push(vm->stack, any_num(1));
+	List_push(vm->stack, leaf);
+	List_push(vm->stack, any_str("gotoAndPlay"));
+	if (!Avm1_run(vm, mkChild, sizeof mkChild)) {
+		return 1;
+	}
+	List_pop(vm->stack);
+	Avm1Clip_advance(vm, subRoot);
+	if (any_to_num(Dict_gets(leaf.u.p, "_currentframe")) != 2) {
+		printf("leaf.gotoAndPlay did not reactivate subtree\n");
+		return 1;
+	}
+	List_push(vm->stack, any_num(0));
+	List_push(vm->stack, leaf);
+	List_push(vm->stack, any_str("stop"));
+	if (!Avm1_run(vm, mkChild, sizeof mkChild)) {
+		return 1;
+	}
+	List_pop(vm->stack);
+	Avm1Clip_advance(vm, subRoot);
+	Avm1Clip_advance(vm, subRoot);
+	vm->advanceVisits = 0;
+	Avm1Clip_advance(vm, subRoot);
+	if (vm->advanceVisits != 0) {
+		printf("gotoAndPlay->stop did not deactivate subtree (%u)\n", (unsigned)vm->advanceVisits);
+		return 1;
+	}
+	/* Trigger 4: attach dynamic child with onEnterFrame under stopped leaf, then removeMovieClip(). */
+	List_push(vm->stack, any_num(5));
+	List_push(vm->stack, any_str("dyn"));
+	List_push(vm->stack, any_num(2));
+	List_push(vm->stack, leaf);
+	List_push(vm->stack, any_str("createEmptyMovieClip"));
+	if (!Avm1_run(vm, mkChild, sizeof mkChild)) {
+		return 1;
+	}
+	Any dyn = List_pop(vm->stack);
+	List_push(vm->stack, dyn);
+	List_push(vm->stack, any_str("onEnterFrame"));
+	if (!Avm1_run(vm, setLeafEf, sizeof setLeafEf) || !Avm1_run(vm, setMem, sizeof setMem)) {
+		return 1;
+	}
+	Avm1Clip_advance(vm, subRoot);
+	if (any_to_num(Dict_gets(dyn.u.p, "hits")) != 1) {
+		printf("attached child under stopped leaf did not run onEnterFrame\n");
+		return 1;
+	}
+	List_push(vm->stack, any_num(0));
+	List_push(vm->stack, dyn);
+	List_push(vm->stack, any_str("removeMovieClip"));
+	if (!Avm1_run(vm, mkChild, sizeof mkChild)) {
+		return 1;
+	}
+	List_pop(vm->stack);
+	Avm1Clip_advance(vm, subRoot);
+	Avm1Clip_advance(vm, subRoot);
+	As3List *leafKids = Dict_gets(leaf.u.p, "@childlist").u.p;
+	vm->advanceVisits = 0;
+	Avm1Clip_advance(vm, subRoot);
+	if (leafKids->length != 0 || vm->advanceVisits != 0) {
+		printf("removeMovieClip left %u kids or %u visits\n", (unsigned)leafKids->length, (unsigned)vm->advanceVisits);
+		return 1;
+	}
+	/* Trigger 5: MovieClip.prototype.onEnterFrame wakes even a stopped leaf. */
+	Dict_delete(leaf.u.p, "onEnterFrame");
+	List_push(vm->stack, any_obj(vm->clipProto));
+	List_push(vm->stack, any_str("onEnterFrame"));
+	if (!Avm1_run(vm, setLeafEf, sizeof setLeafEf) || !Avm1_run(vm, setMem, sizeof setMem)) {
+		return 1;
+	}
+	Dict_sets(leaf.u.p, "hits", any_num(0));
+	Avm1Clip_advance(vm, subRoot);
+	if (any_to_num(Dict_gets(leaf.u.p, "hits")) != 1) {
+		printf("MovieClip.prototype.onEnterFrame did not run on stopped leaf\n");
+		return 1;
+	}
+	/* PlaceObject3 blendMode, clipDepth masking (and removal), and 2x2 skew matrix. */
+	static const Avm1Place fidPlaces[] = {
+		{1, 1, 2, "masker", 0, 0, 1, 1, 0, true, NULL, 0, 0, 0, 3, false, 1, 0, 0, 1},
+		{1, 2, 2, "maskedA", 0, 0, 1, 1, 0, true, NULL, 0, 0, 8, 0, true, 1, 0, 0.5, 1},
+		{1, 4, 2, "aboveB", 0, 0, 1, 1, 0, true, NULL, 0, 0, 0, 0, false, 1, 0, 0, 1},
+		{2, 1, 0, NULL, 0, 0, 1, 1, 0, false, NULL, 0, 0, 0, 0, false, 1, 0, 0, 1}
+	};
+	static const int32_t fidRootFirst[] = {0, 0, 0};
+	static const int32_t fidKidFirst[] = {0, 0};
+	static const Avm1ClipData fidMovie[] = {
+		{0, 2, fidRootFirst, stopCode, stopLen, NULL, fidPlaces, 4, NULL, NULL, 0},
+		{2, 1, fidKidFirst, stopCode, stopLen, NULL, NULL, 0, NULL, NULL, 0}
+	};
+	Avm1 *fvm = Avm1_new();
+	Any froot = Avm1Movie_new(fvm, fidMovie, 2);
+	Any maskerDisp = dyn_get(Dict_gets(froot.u.p, "masker"), "@display");
+	Any aDisp = Dict_gets(Dict_gets(froot.u.p, "maskedA").u.p, "@display");
+	Any bDisp = Dict_gets(Dict_gets(froot.u.p, "aboveB").u.p, "@display");
+	if (strcmp(any_to_str(dyn_get(aDisp, "blendMode")), "add") != 0) {
+		printf("blendMode was %s, expected add\n", any_to_str(dyn_get(aDisp, "blendMode")));
+		return 1;
+	}
+	if (!any_to_bool(dyn_callv(maskerDisp, "isMaskObject", 0, NULL)) ||
+		dyn_get(aDisp, "mask").u.p != maskerDisp.u.p ||
+		dyn_get(bDisp, "mask").tag == ANY_T_OBJ) {
+		printf("clipDepth mask wiring failed on frame 1\n");
+		return 1;
+	}
+	const As3Class *ptClass = as3_class_named("Point");
+	if (ptClass != NULL) {
+		Any ptArgs[2] = {any_num(0), any_num(10)};
+		Any pt = as3_newv(ptClass, 2, ptArgs);
+		Any gp = dyn_callv(aDisp, "localToGlobal", 1, &pt);
+		if (any_to_num(dyn_get(gp, "x")) != 5.0) {
+			printf("skewed localToGlobal.x was %g, expected 5\n", any_to_num(dyn_get(gp, "x")));
+			return 1;
+		}
+	}
+	Avm1Clip_gotoAndStop(fvm, froot, 2);
+	if (dyn_get(aDisp, "mask").tag == ANY_T_OBJ) {
+		printf("mask was not cleared when clipDepth layer was removed on frame 2\n");
+		return 1;
+	}
 	printf("ok\n");
 	return 0;
 }
@@ -259,6 +507,11 @@ static void avm1_fs_test(const char *command, const char *arg)
 	gotCommand = strcmp(command, "x") == 0 && strcmp(arg, "y") == 0;
 }
 
+static int tl_sound_load(const char *name)
+{
+	return strcmp(name, "sound3") == 0 ? 3 : -1;
+}
+
 /* @avm1_extra: the target changes during a block. The clip running it must come back afterwards. */
 static int check_avm1_extra(int argc, char **argv)
 {
@@ -309,6 +562,41 @@ static int check_avm1_extra(int argc, char **argv)
 	static const unsigned char drop[] = {0x25, 0};
 	List_push(vm->stack, any_str("child"));
 	if (!Avm1_run(vm, drop, sizeof drop) || Dict_get(root.u.p, any_str("child")).tag != ANY_T_UNDEF) {
+		return 1;
+	}
+
+	/* Timeline StartSound (SyncNoMultiple + SyncStop) & PlaceObject3 filters */
+	static const Avm1Sound testSnd = {tl_sound_load, test_sound_play, test_sound_stop, test_sound_setVolume, test_sound_setPan, test_sound_finished, test_sound_position};
+	static const Avm1SoundEvent sndEvs[] = {{1, 3, 2, 1}, {2, 3, 2, 1}, {2, 3, 1, 1}};
+	static const float identityMat[20] = {1,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,1,0};
+	static const Avm1Filter flts[] = {
+		{1, 0, 0, {4.0f, 6.0f, 2.0f, 0, 0, 0, 0, 0}, NULL, 16},
+		{6, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}, identityMat, 0}
+	};
+	static const Avm1Place fltPlaces[] = {
+		{1, 1, 7, "glowy", 0, 0, 1, 1, 0, 1, NULL, 0, 0, 0, 0, 0, 1, 0, 0, 1, flts, 2}
+	};
+	static const int32_t ffirst[] = {0, 0, 0};
+	static const unsigned char *fcodes[] = {NULL};
+	static const uint32_t flens[] = {0};
+	static const Avm1ClipData sndClips[] = {
+		{0, 2, ffirst, fcodes, flens, NULL, fltPlaces, 1, NULL, NULL, 0, sndEvs, 3, 0},
+		{7, 1, ffirst, fcodes, flens, NULL, NULL, 0, NULL, NULL, 0, NULL, 0, 0}
+	};
+	soundPlays = 0; soundStops = 0; soundFinishedFlag = false;
+	Avm1 *sv = Avm1_new();
+	sv->sound = &testSnd;
+	Any sroot = Avm1Movie_new(sv, sndClips, 2);
+	Any glowy = Dict_get(sroot.u.p, any_str("glowy"));
+	Any gdisp = glowy.tag == ANY_T_OBJ ? Dict_gets(glowy.u.p, "@display") : ANY_UNDEF;
+	Any gflts = gdisp.tag == ANY_T_OBJ ? dyn_get(gdisp, "filters") : ANY_UNDEF;
+	if (gflts.tag != ANY_T_OBJ || ((As3List *)gflts.u.p)->length != 2) {
+		printf("PlaceObject3 filters not applied (%d)\n", gflts.tag == ANY_T_OBJ ? (int)((As3List *)gflts.u.p)->length : -1);
+		return 1;
+	}
+	Avm1Movie_advance(sv, sroot);
+	if (soundPlays != 1 || soundStops != 1) {
+		printf("timeline StartSound expected plays=1 stops=1, got plays=%d stops=%d\n", soundPlays, soundStops);
 		return 1;
 	}
 	printf("ok\n");

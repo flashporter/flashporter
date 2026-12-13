@@ -389,7 +389,7 @@ void BitmapData_applyColorMatrixFilter(BitmapData *self, const BitmapData *sourc
 void BitmapData_applyFilter(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint, Any filter)
 {
 	FLASH_PROF(FLASH_PROF_FILTER, self, source);
-	/* The filter applies itself: applyTo (tools/as2c/lib/flash/filters/*.as), the very call that
+	/* The filter applies itself: applyTo (tools/as2c/lib/flash/filters/), the very call that
 	   as2c writes when it knows the filter's type at once (emit.py applyFilter -> filter.applyTo).
 	   A filter without one changes nothing, as filters on display objects are not drawn (ADAPTATION). */
 	if (!dyn_has(filter, any_str("applyTo"))) {

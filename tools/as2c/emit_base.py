@@ -2,6 +2,7 @@
 E (C text, AS3 type, C type), the C control stack and a few helpers."""
 import re
 from dataclasses import dataclass
+from parse import Node
 
 
 @dataclass(frozen=True, slots=True, eq=False)  # eq=False: an E keeps identity semantics (as before)
@@ -58,6 +59,9 @@ def cstr(s):
             out.append("\\\\")
         elif ch == '"':
             out.append('\\"')
+        elif ch == "?" and out and out[-1] == "?":
+            # Break C trigraphs like ??! inside generated string literals.
+            out.append("\\?")
         elif ch == "\n":
             out.append("\\n")
         elif ch == "\t":
@@ -107,3 +111,17 @@ def any_binary(op, left, right):
         raise ValueError(op)
     kind = "Boolean" if op in ("==num", "<", ">") else "Number"
     return E("any_to_num(%s) %s any_to_num(%s)" % (left, "==" if op == "==num" else op, right), kind)
+
+
+def walk_nodes(root, skip=()):
+    """Depth-first pre-order yield of every AST Node under `root`, without recursing into `skip` kinds."""
+    stack = [root]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, Node):
+            if item.kind in skip:
+                continue
+            yield item
+            stack.extend(reversed(list(item.__dict__.values())))
+        elif isinstance(item, (list, tuple)):
+            stack.extend(reversed(item))

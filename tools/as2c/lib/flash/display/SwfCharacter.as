@@ -99,7 +99,7 @@ package flash.display
 		private static var nextMask:int = 0;
 		private var maskSlots:Array;
 
-		public function tileHit(index:int, px:int, py:int, stride:int):Boolean
+		public function tileHit(index:int, px:int, py:int, stride:int, rows:int = 0):Boolean
 		{
 			if (maskSlots == null)
 				maskSlots = [];
@@ -111,7 +111,17 @@ package flash.display
 					var old:SwfCharacter = maskOwners[slot];
 					old.maskSlots[maskIndices[slot]] = 0;
 				}
-				masks[slot] = NativePicture.alphaMask(tile(index));
+				var pageSlot:int = slots != null ? int(slots[index]) - 1 : -1;
+				if (pageSlot >= 0) {
+					masks[slot] = NativePicture.alphaMask(pages[pageSlot]);
+				} else {
+					var expect:int = rows > 0 ? ((stride * rows + 7) >> 3) : 0;
+					var pre:ByteArray = expect > 0 ? NativeFile.readBytes("_swf/" + id + "_" + index + ".mask") : null;
+					if (pre != null && pre.length >= expect)
+						masks[slot] = pre;
+					else
+						masks[slot] = NativePicture.alphaMask(tile(index));
+				}
 				maskOwners[slot] = this;
 				maskIndices[slot] = index;
 				maskSlots[index] = slot + 1;

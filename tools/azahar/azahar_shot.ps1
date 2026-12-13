@@ -20,7 +20,7 @@ param(
 	[string]$Product = "game",   # base name of the .3dsx installed in sdmc/3ds (port.json "name")
 	[string]$Program = "",                    # start this file (a .cxi: port.py azahar --cxi) and not the .3dsx
 	[string]$DataDir = "",                    # sdmc/3ds/<DataDir> holds saves/log/autotest.txt (default = Product)
-	[string]$Azahar = "",                     # path of azahar.exe (port.json "azahar_exe"); empty = search PATH and Downloads
+	[string]$Azahar = "",                     # path of azahar.exe (port.json "azahar_exe"); empty = search PATH, Downloads (2126.2), then Program Files/LOCALAPPDATA
 	[string]$DoneText = "",                   # stop early when runtime.log contains this text
 	[int]$StallSeconds = 0,                   # stop early when runtime.log has not grown for this many seconds (0 = off)
 	[switch]$GdbStub,                         # Azahar's GDB server on (port 24689): the emulator waits for a debugger to
@@ -35,8 +35,18 @@ if ($Azahar -eq "") {
 	$cmd = Get-Command azahar.exe -ErrorAction SilentlyContinue
 	if ($cmd) { $Azahar = $cmd.Source }
 	else {
-		$found = Get-ChildItem "$env:USERPROFILE\Downloads" -Recurse -Depth 2 -Filter azahar.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+		# Prefer Downloads (2126.2): Azahar 2127.1 has OpenGL stereo left-eye freeze and Vulkan ErrorDeviceLost regressions on several Flixel demos.
+		$found = Get-ChildItem "$env:USERPROFILE\Downloads" -Recurse -Depth 2 -Filter azahar.exe -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 		if ($found) { $Azahar = $found.FullName }
+		if (-not $Azahar) {
+			$candidates = @(
+				"$env:ProgramFiles\Azahar\azahar.exe",
+				"${env:ProgramFiles(x86)}\Azahar\azahar.exe",
+				"$env:LOCALAPPDATA\Programs\Azahar\azahar.exe",
+				"$env:LOCALAPPDATA\Azahar\azahar.exe"
+			)
+			$Azahar = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+		}
 	}
 }
 if (-not (Test-Path $Azahar)) { throw "azahar.exe not found: pass -Azahar <path> or set azahar_exe in port.json" }
@@ -75,6 +85,8 @@ try {
 	Set-Content $autotest $text -Encoding ascii
 	$mode3d = if ($Stereo) { 'render_3d=1' } else { 'render_3d=0' }
 	$lines = (Get-Content $bak) -replace '^render_3d=\d$', $mode3d -replace '^layout_option=4$', 'layout_option=0'
+	if ($Stereo) { $lines = $lines -replace '^render_3d\\default=true$', 'render_3d\default=false' }
+	if ((Get-Content $bak -Raw) -match '(?m)^layout_option=4$') { $lines = $lines -replace '^layout_option\\default=true$', 'layout_option\default=false' }
 	if ($Unthrottled) {
 		$lines = $lines -replace '^frame_limit\\default=true$', 'frame_limit\default=false' -replace '^frame_limit=\d+$', 'frame_limit=0' `
 			-replace '^use_vsync\\default=true$', 'use_vsync\default=false' -replace '^use_vsync=true$', 'use_vsync=false'

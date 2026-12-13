@@ -421,7 +421,7 @@ def _merge_one(gen_path, layers, problems):
             port_piece(*repl[it.name])
         else:
             base_piece(piece, it.start - len(it.gap))
-        if k == last_pp or (last_pp < 0 and k == -1):
+        if k == last_pp:
             for p, inc in includes:
                 port_piece(p, inc)
     if last_pp < 0 and includes:

@@ -39,6 +39,11 @@ package flash.display
 				_graphics.render(target, m, ct);
 		}
 
+		override protected function contentHitTest(lx:Number, ly:Number):Boolean
+		{
+			return _graphics != null && _graphics.hitTestLocal(lx, ly);
+		}
+
 		override public function pixelContent():Boolean
 		{
 			return _graphics != null && _graphics.hasPaths();

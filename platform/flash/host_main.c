@@ -28,6 +28,7 @@ void host_gc_roots(void); /* platform/host/gcroots.c */
 void host_profile_start(void); /* platform/host/sampler.c */
 void host_profile_report(FILE *out);
 void host_crash_handler(void);
+uint64_t host_now_us(void);
 
 /* trace.csv: the frame, getTimer() and, for a game with a state hook, the current state's class and
    its score hook, so two runs of a game can be compared frame by frame */
@@ -275,6 +276,7 @@ int main(int argc, char **argv)
 {
 	volatile char stackBase = 0;
 	as3_gc_set_stack_base((const char *)&stackBase + 256);
+	as3_gc_now_us = host_now_us;
 	/* flash.h: a translated game reaches pixels only through the engine. FLASH_NO_LAZY=1: every bitmap gets
 	   its pixels at once (to compare pictures) */
 	As3_traceOn = getenv("AS3_TRACE") != NULL; /* AS3_TRACE=1: the program's trace() lines */
@@ -371,6 +373,9 @@ int main(int argc, char **argv)
 	Math_random_seed(Script_random >= 0 ? (uint32_t)Script_random : 1u); /* a recorded play: its own seed (script.h) */
 	As3_dateStart = Script_date;
 	Script_stateFn = Flash_stateHash;
+	if (getenv("FLASH_AVM1_PROF")) {
+		Flash_avm1Prof(true);
+	}
 	if (!Flash_init(doc, w, h, color, fps)) {
 		fprintf(stderr, "could not start %s\n", doc);
 		return 1;
@@ -512,6 +517,9 @@ int main(int argc, char **argv)
 	}
 	if (profile) {
 		host_profile_report(stdout);
+	}
+	if (getenv("FLASH_AVM1_PROF")) {
+		Flash_avm1ProfReport(stderr);
 	}
 	if (getenv("FLASH_REFERRERS")) { /* diagnosis: FLASH_REFERRERS=FlxSprite -> what keeps them alive */
 		const As3Class *k = as3_class_named(getenv("FLASH_REFERRERS"));

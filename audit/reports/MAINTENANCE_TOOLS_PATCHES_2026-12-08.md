@@ -3,6 +3,8 @@
 **Kaynak:** `audit/reports/QUALITY_TOOLS_2026-12-08.md`.
 **Kapsam:** Aşağıdaki 8 madde güncel çalışma ağacında tek tek doğrulandı; hiçbiri bu arada düzeltilmemişti (hepsi hâlâ mevcut). Her yama şu iki kontrolle doğrulandı:
 
+> **2026-12-13 Durum:** P1–P8 yamalarının tamamı mevcut çalışma ağacında uygulanmış olarak doğrulandı (tekrar uygulanmamalı). Not: `emit.py:862` içindeki yerel `import copy`, üst-düzey `import copy` kaldırıldığı için geçerli; `port_override.py` `k == -1` ölü dalı ise hâlâ açık (`QUALITY_TOOLS_2026-12-08.md` güncel durum tablosuna işlendi).
+
 - `git apply --check -` (yama çalışma ağacına uygulanabilir)
 - yamanmış metnin bellek içinde `compile()` ile sözdizimi kontrolü
 

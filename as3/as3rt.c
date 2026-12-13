@@ -159,9 +159,7 @@ const As3Class *as3_class_named(const char *name)
 		built = true;
 		as3_gc_skip_root(table, sizeof table); /* class tables: no block (as3gc.c) */
 		for (int i = 0; As3_classTable[i] != NULL; i++) {
-			uint32_t h = 2166136261u;
-			for (const unsigned char *p = (const unsigned char *)As3_classTable[i]->name; *p; p++)
-				h = (h ^ *p) * 16777619u;
+			uint32_t h = as3_fnv1a_str(As3_classTable[i]->name);
 			for (uint32_t k = h & (BUCKETS - 1), n = 0; n < BUCKETS; k = (k + 1) & (BUCKETS - 1), n++)
 				if (table[k] == NULL) {
 					table[k] = As3_classTable[i];
@@ -172,9 +170,7 @@ const As3Class *as3_class_named(const char *name)
 		}
 	}
 	{
-		uint32_t h = 2166136261u;
-		for (const unsigned char *p = (const unsigned char *)name; *p; p++)
-			h = (h ^ *p) * 16777619u;
+		uint32_t h = as3_fnv1a_str(name);
 		for (uint32_t k = h & (BUCKETS - 1), n = 0; n < BUCKETS && table[k] != NULL; k = (k + 1) & (BUCKETS - 1), n++)
 			if (strcmp(table[k]->name, name) == 0) {
 				return table[k];
@@ -363,12 +359,8 @@ const char *small_num_str(int v)
 {
 	char *s = smallNum[v];
 	if (s[0] == 0) {
-		static bool skipped;
-		if (!skipped) { /* digits: no block (as3gc.c) */
-			skipped = true;
-			as3_gc_skip_root(smallNum, sizeof smallNum);
-		}
-		snprintf(s, SMALL_NUM_SIZE, "%d", v);
+		AS3_SKIP_ROOT_ONCE(smallNum);
+		snprintf(s, SMALL_NUM_SIZE, "%u", (unsigned)v & (SMALL_NUMS - 1u));
 	}
 	return s;
 }
@@ -614,7 +606,7 @@ const char *as3_num_toFixed(Number n, int32_t digits)
 		return as3_num_str(n);
 	}
 	char b[64];
-	snprintf(b, sizeof b, "%.*f", digits < 0 ? 0 : digits > 20 ? 20 : digits, n);
+	snprintf(b, sizeof b, "%.*f", (int)(digits < 0 ? 0 : digits > 20 ? 20 : digits), n);
 	return as3_strdup(b);
 }
 
@@ -771,7 +763,7 @@ static void put_surrogate(char *out, uint32_t unit)
 /* a copy of n bytes (positions found by the C code itself, not AS3 character positions) */
 const char *bytes_dup(const char *p, size_t n)
 {
-	char *out = as3_alloc_atomic(n + 1);
+	char *out = as3_alloc_atomic_young(n + 1);
 	memcpy(out, p, n);
 	return out;
 }
@@ -788,7 +780,7 @@ void sb_addn(StrBuf *b, const char *s, size_t k)
 		size_t cap = b->cap ? b->cap * 2 : 64;
 		while (cap < b->len + k + 2)
 			cap *= 2;
-		char *p = as3_alloc_atomic(cap);
+		char *p = as3_alloc_atomic_young(cap);
 		if (b->len) {
 			memcpy(p, b->p, b->len);
 		}
@@ -834,12 +826,12 @@ static const char *substr_bytes(const char *s, int32_t start, int32_t end)
 	bool h0, h1;
 	int32_t b0 = byte_of_half(s, start, &h0), b1 = byte_of_half(s, end, &h1);
 	if (!h0 && !h1) {
-		char *p = as3_alloc_atomic((size_t)(b1 - b0) + 1);
+		char *p = as3_alloc_atomic_young((size_t)(b1 - b0) + 1);
 		memcpy(p, s + b0, (size_t)(b1 - b0));
 		return p;
 	}
 	/* a cut through a surrogate pair: the low half at the start, the high half at the end */
-	char *p = as3_alloc_atomic((size_t)(b1 - b0) + 7), *q = p;
+	char *p = as3_alloc_atomic_young((size_t)(b1 - b0) + 7), *q = p;
 	if (h0) {
 		uint32_t c = wide_code((const unsigned char *)s + b0) - 0x10000u;
 		put_surrogate(q, 0xDC00u + (c & 0x3FF));
@@ -1712,7 +1704,7 @@ void list_reserve_to(As3List *l, uint32_t n, bool exact)
 	/* a list owns its items alone, and every function here reads l->items again after this: a large
 	   block grows in place (as3_gc_grow), without the holes that made Snailiad's map not fit (3DS) */
 	size_t each = l->compact ? sizeof(int16_t) : sizeof(AnyBox); /* As3List.compact: short items */
-	size_t bytes;
+	size_t bytes = 0;
 	if (!as3_size_mul(cap, each, &bytes)) {
 		as3_gc_no_room(cap); /* 32-bit: the size wraps (a huge index set at once): no small block and a big write */
 	}
@@ -1736,7 +1728,7 @@ void list_widen(As3List *l)
 		return;
 	}
 	uint32_t cap = l->capacity ? l->capacity : 1;
-	size_t bytes;
+	size_t bytes = 0;
 	if (!as3_size_mul(cap, sizeof(AnyBox), &bytes)) {
 		as3_gc_no_room(cap);
 	}
@@ -1987,7 +1979,7 @@ void List_setNewRect(As3List *l, int32_t i, Number x, Number y, Number w, Number
 			((uint64_t)(uint32_t)w << 10) | (uint64_t)(uint32_t)h;
 		return;
 	}
-	Number *r = as3_alloc_atomic(4 * sizeof(Number)); /* a Rectangle: {x, y, width, height} (as3rt.h ANY_T_RECT) */
+	Number *r = as3_alloc_atomic_young(4 * sizeof(Number)); /* a Rectangle: {x, y, width, height} (as3rt.h ANY_T_RECT) */
 	r[0] = x, r[1] = y, r[2] = w, r[3] = h;
 	List_set(l, i, any_rect(r));
 }
@@ -1998,7 +1990,7 @@ void List_pushNewRect(As3List *l, Number x, Number y, Number w, Number h)
 		List_setNewRect(l, (int32_t)l->length, x, y, w, h);
 		return;
 	}
-	Number *r = as3_alloc_atomic(4 * sizeof(Number));
+	Number *r = as3_alloc_atomic_young(4 * sizeof(Number));
 	r[0] = x, r[1] = y, r[2] = w, r[3] = h;
 	List_push(l, any_rect(r));
 }
@@ -2007,7 +1999,7 @@ Any list_item_rect(const As3List *cl, uint32_t i)
 {
 	As3List *l = (As3List *)cl; /* making the object changes nothing the program can see */
 	uint64_t v = l->items[i].v;
-	Number *r = as3_alloc_atomic(4 * sizeof(Number));
+	Number *r = as3_alloc_atomic_young(4 * sizeof(Number));
 	r[0] = (Number)((v >> 34) & 8191u), r[1] = (Number)((v >> 20) & 16383u);
 	r[2] = (Number)((v >> 10) & 1023u), r[3] = (Number)(v & 1023u);
 	Any a = any_rect(r);
@@ -2201,7 +2193,7 @@ const char *List_join(const As3List *l, const char *sep)
 		parts[i] = s ? s : "";
 		total += strlen(parts[i]) + seplen;
 	}
-	char *out = as3_alloc_atomic(total), *q = out;
+	char *out = as3_alloc_atomic_young(total), *q = out;
 	for (uint32_t i = 0; i < l->length; i++) {
 		if (i) {
 			memcpy(q, sep, seplen);
@@ -2734,10 +2726,7 @@ const int32_t *List_ints(const As3List *l)
 
 static uint32_t str_hash(const char *s)
 {
-	uint32_t h = 2166136261u;
-	for (; *s; s++)
-		h = (h ^ (unsigned char)*s) * 16777619u;
-	return h;
+	return as3_fnv1a_str(s);
 }
 
 static void dict_rehash(As3Dict *d, uint32_t buckets)
@@ -2877,7 +2866,7 @@ Any Dict_sets(As3Dict *d, const char *key, Any value)
 		}
 		d->keys = keys, d->values = values, d->capacity = cap;
 	}
-	d->keys[d->length] = AS3_WB(const char *, key);
+	AS3_STORE_WB(const char *, d->keys[d->length], key);
 	AS3_STORE_WB_ANY(d->values[d->length], value);
 	d->length++;
 	if (d->length > 8 && (d->buckets == NULL || d->length * 2 > d->bucketCount)) {
@@ -3092,13 +3081,21 @@ As3Bytes *NativeFile_readBytes(const char *path)
 	}
 	rewind(in);
 	As3Bytes_set_length(b, (uint32_t)size);
-	for (long i = 0; i < size; i++) {
-		int c = fgetc(in);
-		if (c == EOF) {
-			As3Bytes_set_length(b, (uint32_t)i);
+	uint32_t pos = 0;
+	uint8_t buf[4096];
+	for (;;) {
+		size_t got = fread(buf, 1, sizeof buf, in);
+		if (got == 0) {
 			break;
 		}
-		As3Bytes_set(b, (int32_t)i, c);
+		if (pos + (uint32_t)got > b->length) {
+			As3Bytes_set_length(b, pos + (uint32_t)got);
+		}
+		As3Bytes_copyIn(b, pos, buf, (uint32_t)got);
+		pos += (uint32_t)got;
+	}
+	if (pos < b->length) {
+		As3Bytes_set_length(b, pos);
 	}
 	fclose(in);
 	return b;
@@ -3555,7 +3552,7 @@ const char *NativeText_langParts(const char *id, Any parts, const char *mask)
 	/* the table's text, "{n}" the n-th part that is not a literal; "{{" a "{" */
 	size_t len = 0;
 	for (int pass = 0; pass < 2; pass++) {
-		char *out = pass == 1 ? as3_alloc_atomic(len + 1) : NULL;
+		char *out = pass == 1 ? as3_alloc_atomic_young(len + 1) : NULL;
 		size_t at = 0;
 		for (const char *p = found; *p;) {
 			const char *piece = p;
@@ -4140,9 +4137,7 @@ static FindCache findCache[FIND_SLOTS];
 
 static FindCache *find_slot(const As3Class *klass, const char *name, int kind, const As3Class *scope, bool *hit)
 {
-	uint32_t h = 2166136261u;
-	for (const char *c = name; *c; c++)
-		h = (h ^ (uint8_t)*c) * 16777619u;
+	uint32_t h = as3_fnv1a_str(name);
 	h ^= (uint32_t)((uintptr_t)klass >> 3) * 2654435761u ^ (uint32_t)((uintptr_t)scope >> 3) * 40503u ^ (uint32_t)kind;
 	FindCache *e = &findCache[h & (FIND_SLOTS - 1)];
 	*hit = e->kind == kind && e->klass == klass && e->scope == scope && strcmp(e->name, name) == 0;
@@ -4151,11 +4146,7 @@ static FindCache *find_slot(const As3Class *klass, const char *name, int kind, c
 
 static void find_remember(FindCache *e, const As3Class *klass, const char *name, int kind, const As3Class *scope, const void *result)
 {
-	static bool skipped;
-	if (!skipped) { /* class tables and names: no block (as3gc.c) */
-		skipped = true;
-		as3_gc_skip_root(findCache, sizeof findCache);
-	}
+	AS3_SKIP_ROOT_ONCE(findCache);
 	if (strlen(name) >= FIND_NAME) {
 		return; /* a long name: not remembered */
 	}
@@ -4718,7 +4709,7 @@ Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
 			return value;
 		}
 		if (strcmp(name, "endian") == 0) {
-			b->endian = AS3_WB(const char *, any_to_str(value));
+			AS3_STORE_WB(const char *, b->endian, any_to_str(value));
 			return value;
 		}
 		if (strcmp(name, "objectEncoding") == 0) {
@@ -4846,11 +4837,7 @@ static inline bool site_recall(As3DynSite *site, const As3Class *k)
 }
 static void site_learn(As3DynSite *site, const As3Class *k, const void *hit)
 {
-	static bool skipped;
-	if (!skipped) { /* class tables and places of the program: no block (as3gc.c) */
-		skipped = true;
-		as3_gc_skip_root(siteWays, sizeof siteWays);
-	}
+	AS3_SKIP_ROOT_ONCE(siteWays);
 	uint32_t w = site_way(site, k);
 	siteWays[w].site = site, siteWays[w].klass = k, siteWays[w].hit = hit;
 	site->klass = k, site->hit = hit;
@@ -5365,8 +5352,8 @@ static bool xml_delete(As3Xml *x, const char *name)
 		for (uint32_t i = 0; i < x->attrCount; i++)
 			if (strcmp(x->attrNames[i], name + 1) == 0) {
 				for (uint32_t j = i + 1; j < x->attrCount; j++) {
-					x->attrNames[j - 1] = AS3_WB(const char *, x->attrNames[j]);
-					x->attrValues[j - 1] = AS3_WB(const char *, x->attrValues[j]);
+					AS3_STORE_WB(const char *, x->attrNames[j - 1], x->attrNames[j]);
+					AS3_STORE_WB(const char *, x->attrValues[j - 1], x->attrValues[j]);
 				}
 				x->attrCount--;
 				return true;
@@ -5382,7 +5369,7 @@ static bool xml_delete(As3Xml *x, const char *name)
 			List_push(kept, LIST_AT(x->childList, i));
 		}
 	}
-	x->childList = AS3_WB(As3List *, kept);
+	AS3_STORE_WB(As3List *, x->childList, kept);
 	return true;
 }
 

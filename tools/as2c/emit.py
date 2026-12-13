@@ -15,7 +15,7 @@ from emit_classes import EmitClasses
 from emit_expressions import EmitExpressions
 from emit_calls import EmitCalls
 from emit_config import EmitConfig
-from emit_base import E, NUMERIC, NUM_CT, PRIM_CT, VALUE_STRUCTS, cid, cstr, fcid, scid
+from emit_base import E, NUMERIC, NUM_CT, PRIM_CT, VALUE_STRUCTS, cid, cstr, fcid, scid, walk_nodes
 
 # int64_t: the exact value of an int/uint + - (and * by a small constant). AS3 computes these as Number
 # (int.MAX + 1 is 2147483648) and cuts only when the result is stored into an int / uint; in the C
@@ -557,46 +557,14 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
     @staticmethod
     def has_writes(node):
         """does this expression write a variable (++, --, an assignment)? Calls are not counted."""
-        found = []
-
-        def walk(n):
-            if found:
-                return
-            if isinstance(n, Node):
-                if n.kind in ("Assign", "Postfix") or (n.kind == "Unary" and n.op in ("++", "--")):
-                    found.append(n)
-                    return
-                if n.kind == "FunctionExpr":
-                    return
-                for v in n.__dict__.values():
-                    walk(v)
-            elif isinstance(n, (list, tuple)):
-                for v in n:
-                    walk(v)
-        walk(node)
-        return bool(found)
+        return any(n.kind in ("Assign", "Postfix") or (n.kind == "Unary" and n.op in ("++", "--"))
+                   for n in walk_nodes(node, skip=("FunctionExpr",)))
 
     @staticmethod
     def has_effects(node):
         """can evaluating this expression change something (a call, ++, an assignment, new)?"""
-        found = []
-
-        def walk(n):
-            if found:
-                return
-            if isinstance(n, Node):
-                if n.kind in ("Call", "New", "Assign", "Postfix") or (n.kind == "Unary" and n.op in ("++", "--", "delete")):
-                    found.append(n)
-                    return
-                if n.kind in ("FunctionExpr",):
-                    return
-                for v in n.__dict__.values():
-                    walk(v)
-            elif isinstance(n, (list, tuple)):
-                for v in n:
-                    walk(v)
-        walk(node)
-        return bool(found)
+        return any(n.kind in ("Call", "New", "Assign", "Postfix") or (n.kind == "Unary" and n.op in ("++", "--", "delete"))
+                   for n in walk_nodes(node, skip=("FunctionExpr",)))
 
     def stable_target(self, target):
         """-> (target node whose object/index are temporaries, [C assignments to do first])"""
@@ -1372,22 +1340,13 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         self.type_null_locals(node)
         self.type_value_locals(node)
         self.split_numbers(node)
-        def walk(n):
-            if isinstance(n, Node):
-                if n.kind in ("FunctionExpr", "LocalFunction"):
-                    return  # their variables are their own
-                if n.kind == "VarDecl":
-                    for name, typ, init in n.decls:
-                        if name in getattr(n, "by_value", ()):
-                            continue  # s_VarDecl declares it with the type of its value
-                        if self.lookup_local(name) is None or (name in getattr(self, "outer_names", ()) and name not in self.fn_locals):
-                            self.declare(name, typ)
-                for v in n.__dict__.values():
-                    walk(v)
-            elif isinstance(n, (list, tuple)):
-                for v in n:
-                    walk(v)
-        walk(node)
+        for n in walk_nodes(node, skip=("FunctionExpr", "LocalFunction")):
+            if n.kind == "VarDecl":
+                for name, typ, init in n.decls:
+                    if name in getattr(n, "by_value", ()):
+                        continue  # s_VarDecl declares it with the type of its value
+                    if self.lookup_local(name) is None or (name in getattr(self, "outer_names", ()) and name not in self.fn_locals):
+                        self.declare(name, typ)
 
     def declare(self, name, typ):
         """a local variable: declared once at the top of the function (AS3 variables are function scoped)"""
@@ -1694,24 +1653,8 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
     def uses_own(body, kind, name=None):
         """does the function body itself (not a function nested in it) use a node of this kind
         (`This`), or the Name `name` (`arguments`)?"""
-        found = []
-
-        def walk(x):
-            if found:
-                return
-            if isinstance(x, Node):
-                if x.kind in ("FunctionExpr", "LocalFunction"):
-                    return
-                if x.kind == kind and (name is None or getattr(x, "name", None) == name):
-                    found.append(1)
-                    return
-                for v in x.__dict__.values():
-                    walk(v)
-            elif isinstance(x, (list, tuple)):
-                for v in x:
-                    walk(v)
-        walk(body)
-        return bool(found)
+        return any(x.kind == kind and (name is None or getattr(x, "name", None) == name)
+                   for x in walk_nodes(body, skip=("FunctionExpr", "LocalFunction")))
 
     def arguments_lines(self, body, params, name=None):
         """`arguments` used in the body: an Array of the arguments the caller passed (AVM2): the declared
@@ -1932,19 +1875,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         return rct, "%s(%s)" % (self.fn_cname(ci, m), ", ".join(params) if params else "void")
 
     def calls_super(self, block):
-        found = []
-
-        def walk(x):
-            if isinstance(x, Node):
-                if x.kind == "Call" and x.callee.kind == "Super":
-                    found.append(1)
-                for v in x.__dict__.values():
-                    walk(v)
-            elif isinstance(x, (list, tuple)):
-                for v in x:
-                    walk(v)
-        walk(block)
-        return bool(found)
+        return any(x.kind == "Call" and x.callee.kind == "Super" for x in walk_nodes(block))
 
     def lib_fields_function(self, ci):
         """X_fields(self) of a library class (flash.display.DisplayObjectContainer...): its field

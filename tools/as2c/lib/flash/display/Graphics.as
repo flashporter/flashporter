@@ -324,6 +324,71 @@ package flash.display
 			return b;
 		}
 
+		// Geometric hit test in this Graphics object's local coordinate space without allocating.
+		public function hitTestLocal(lx:Number, ly:Number):Boolean
+		{
+			flush();
+			var b:Array = boundsShared();
+			if (b == null || lx < b[0] || lx >= b[2] || ly < b[1] || ly >= b[3])
+				return false;
+			for (var p:int = 0; p < _paths.length; p++) {
+				var path:Array = _paths[p];
+				var pts:Array = path[2];
+				if (path[0] != null) {
+					var inside:Boolean = false;
+					var i:int = 0;
+					while (i + 1 < pts.length) {
+						if (isNaN(pts[i])) {
+							i += 2;
+							continue;
+						}
+						var start:int = i;
+						while (i + 1 < pts.length && !isNaN(pts[i]))
+							i += 2;
+						var end:int = i;
+						if (end - start >= 6) {
+							for (var j:int = start; j < end; j += 2) {
+								var ax:Number = pts[j];
+								var ay:Number = pts[j + 1];
+								var nj:int = j + 2 < end ? j + 2 : start;
+								var bx:Number = pts[nj];
+								var by:Number = pts[nj + 1];
+								if ((ay > ly) != (by > ly) && lx < ax + (ly - ay) * (bx - ax) / (by - ay))
+									inside = !inside;
+							}
+						}
+					}
+					if (inside)
+						return true;
+				}
+				if (path[1] != null) {
+					var half:Number = path[1][0] * 0.5;
+					var r2:Number = half * half;
+					for (var k:int = 0; k + 3 < pts.length; k += 2) {
+						if (isNaN(pts[k]) || isNaN(pts[k + 2]))
+							continue;
+						var sx:Number = pts[k];
+						var sy:Number = pts[k + 1];
+						var dx:Number = pts[k + 2] - sx;
+						var dy:Number = pts[k + 3] - sy;
+						var len2:Number = dx * dx + dy * dy;
+						var px:Number = lx - sx;
+						var py:Number = ly - sy;
+						var t:Number = len2 > 0 ? (px * dx + py * dy) / len2 : 0;
+						if (t < 0)
+							t = 0;
+						else if (t > 1)
+							t = 1;
+						var cx:Number = px - t * dx;
+						var cy:Number = py - t * dy;
+						if (cx * cx + cy * cy <= r2)
+							return true;
+					}
+				}
+			}
+			return false;
+		}
+
 		// the most rectangles the strokes of one drawing may be before a layer (one picture) is cheaper
 		private static const STROKE_RUNS:int = 512;
 

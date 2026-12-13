@@ -147,7 +147,7 @@ def body(ops):
         inputs = consumed + max(0, inputs - produced)
     guard = ["room < %d" % ops[-1][1], "budget < %d" % len(ops)]
     if inputs:
-        guard.append("vm->stack->length < %d" % inputs)
+        guard.append("(vm->stack->length - vm->stackBase) < %d" % inputs)
     guard.extend("p[%d] >= vm->registerCount" % i for i in regs)
     lines.extend(["if (%s) {" % " || ".join(guard), "\treturn false;", "}"])
 
@@ -207,25 +207,25 @@ def body(ops):
     return "\n".join("\t" + line for line in lines)
 
 
-def compile_movie(unique, array):
-    stream = b"".join(unique)
+def compile_sequences_for_spans(spans, stream_len, array):
+    """Build capped (<= 255) sequence lookup table for any blocks not whole-body compiled."""
+    if not spans:
+        return ([], 0, 0)
     sites = {}
     freq = Counter()
     individual = Counter()
-    base = 0
-    for code in unique:
+    for base, code in spans:
         individual.update(ops for _, ops in singles(code))
         for at, ops in runs(code):
             sites[base + at] = ops
             for n in range(2, len(ops) + 1):
                 freq[ops[:n]] += n - 1
-        base += len(code)
-    # Keep the small, common one-action shapes and use the remaining byte
-    # indices for the sequences that save the most dispatches.
+    if not individual and not freq:
+        return ([], 0, 0)
     ranked = [ops for ops, _ in individual.most_common(128)]
     ranked.extend(ops for ops, _ in freq.most_common(255 - len(ranked)))
     choices = {ops: i for i, ops in enumerate(ranked, 1)}
-    lookup = bytearray(len(stream))
+    lookup = bytearray(stream_len)
     covered = 0
     for pos, ops in sites.items():
         while len(ops) >= 2 and ops not in choices:
@@ -233,8 +233,7 @@ def compile_movie(unique, array):
         if len(ops) >= 2:
             lookup[pos] = choices[ops]
             covered += len(ops)
-    base = 0
-    for code in unique:
+    for base, code in spans:
         skip = 0
         for at, single in singles(code):
             pos = base + at
@@ -244,13 +243,21 @@ def compile_movie(unique, array):
                 lookup[pos] = choices[single]
                 if at >= skip:
                     covered += 1
-        base += len(code)
-    out = array("avm1_source", stream) + array("avm1_sites", lookup)
+    out = array("avm1_sites", bytes(lookup))
     for ops, idx in choices.items():
         out += ["static bool avm_seq_%d(Avm1 *vm, const unsigned char *p, uint32_t room, uint32_t budget, const Any *current)" % idx,
                 "{", body(ops), "}"]
     out += ["static const Avm1Sequence avm1_sequences[] = {NULL" +
-            "".join(", avm_seq_%d" % i for i in choices.values()) + "};",
-            "const Avm1Program avm1_program = {avm1_source, avm1_sites, avm1_sequences, %d};" % len(stream)]
-    print("AS2C: %d shared C sequences covering %d static actions" % (len(choices), covered))
+            "".join(", avm_seq_%d" % i for i in choices.values()) + "};"]
+    return (out, len(choices), covered)
+
+
+def compile_movie_split(unique, array, split=0):
+    from emit_avm1_body import compile_whole_bodies
+    stream = b"".join(unique)
+    return compile_whole_bodies(unique, stream, array, compile_sequences_for_spans, split=split)
+
+
+def compile_movie(unique, array):
+    out, _ = compile_movie_split(unique, array, split=0)
     return out

@@ -103,39 +103,16 @@ package flash.display
 			return -1;
 		}
 
-		// is the stage point on a painted pixel
-		private function painted(x:Number, y:Number):Boolean
+		override public function hitTestLocal(lx:Number, ly:Number):Boolean
 		{
-			// A collapsed ancestor has no painted area. Inverting it would send
-			// every point to one pixel, trapping collision resolution in a loop.
-			// Compose axis-aligned placements without allocating two Points per test.
-			var sx:Number = 1, sy:Number = 1, tx:Number = 0, ty:Number = 0;
-			var rotated:Boolean = false;
-			for (var p:DisplayObject = this; p != null; p = p._parent) {
-				if (p.scaleX == 0 || p.scaleY == 0)
-					return false;
-				if (p.rotation != 0)
-					rotated = true;
-				sx *= p.scaleX;
-				sy *= p.scaleY;
-				tx = tx * p.scaleX + p.x;
-				ty = ty * p.scaleY + p.y;
-			}
-			if (rotated) {
-				var at:Point = globalToLocal(new Point(x, y));
-				x = at.x;
-				y = at.y;
-			} else {
-				x = (x - tx) / sx;
-				y = (y - ty) / sy;
-			}
-			var px:int = Math.floor((x - _c.x) * _c.scale);
-			var py:int = Math.floor((y - _c.y) * _c.scale);
+			var px:int = Math.floor((lx - _c.x) * _c.scale);
+			var py:int = Math.floor((ly - _c.y) * _c.scale);
 			if (_c.kind == SwfCharacter.TILED) {
 				if (px < 0 || py < 0 || px >= _c.width || py >= _c.height)
 					return false;
 				var tileIndex:int = (py >> 8) * ((_c.width + 255) >> 8) + (px >> 8);
 				var stride:int = Math.min(256, _c.width - (px & ~255));
+				var rows:int = Math.min(256, _c.height - (py & ~255));
 				px &= 255;
 				py &= 255;
 				if (_c.regions != null) {
@@ -144,13 +121,22 @@ package flash.display
 					px -= offset >> 8;
 					py -= offset & 255;
 					stride = extent & 511;
-					if (px < 0 || py < 0 || px >= (extent & 511) || py >= (extent >> 9))
+					rows = extent >> 9;
+					if (px < 0 || py < 0 || px >= stride || py >= rows)
 						return false;
 				}
-				return _c.tileHit(tileIndex, px, py, stride);
+				return _c.tileHit(tileIndex, px, py, stride, rows);
 			}
 			var bd:BitmapData = _c.picture();
 			return px >= 0 && py >= 0 && px < bd.width && py < bd.height && (bd.getPixel32(px, py) >>> 24) != 0;
+		}
+
+		// is the stage point on a painted pixel
+		private function painted(x:Number, y:Number):Boolean
+		{
+			if (!stageToLocalXY(x, y))
+				return false;
+			return hitTestLocal(hitLocalX, hitLocalY);
 		}
 
 		override public function hitTestPoint(x:Number, y:Number, shapeFlag:Boolean = false):Boolean

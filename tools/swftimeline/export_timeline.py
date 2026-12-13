@@ -58,7 +58,8 @@ class Swf:
         self.texts = {}   # id -> (code, body) of DefineText / DefineText2
         self.edits = {}   # id -> body of DefineEditText
         self.classes = {}  # id -> SymbolClass name
-        self.sounds = {}  # id -> (format, the sound's data) of DefineSound
+        self.exports = {}  # id -> ExportAssets name
+        self.sounds = {}   # id -> (format, rate, is16, channels, sample_count, raw) of DefineSound
         data = Path(path).read_bytes()
         body = movie.decompress(data)
         c = Cursor(body)
@@ -74,8 +75,16 @@ class Swf:
             elif t.code == 37:
                 self.edits[struct.unpack_from("<H", t.body, 0)[0]] = t.body
             elif t.code == 14 and len(t.body) >= 7:  # DefineSound: id, format (4 bits) rate (2) 16 bit (1) stereo (1), samples
-                sid, how = struct.unpack_from("<HB", t.body, 0)
-                self.sounds[sid] = (how >> 4, t.body[7:])
+                sid, how, scount = struct.unpack_from("<HBI", t.body, 0)
+                rate = (5512, 11025, 22050, 44100)[(how >> 2) & 3]
+                is16 = bool((how >> 1) & 1)
+                channels = 2 if (how & 1) else 1
+                self.sounds[sid] = (how >> 4, rate, is16, channels, scount, t.body[7:])
+            elif t.code == 56:
+                cur = Cursor(t.body)
+                for _ in range(cur.u16()):
+                    cid = cur.u16()
+                    self.exports[cid] = cur.cstr()
             elif t.code == 76:
                 cur = Cursor(t.body)
                 for _ in range(cur.u16()):
@@ -331,22 +340,141 @@ def frames(states):
     return out
 
 
-MP3 = 2  # DefineSound's format number of MP3
+RAW_BE, ADPCM, MP3, RAW_LE = 0, 1, 2, 3  # DefineSound format numbers
+_ADPCM_STEPS = (
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+)
+_ADPCM_INDEX_TABLES = {
+    2: (-1, 2),
+    3: (-1, -1, 2, 4),
+    4: (-1, -1, -1, -1, 2, 4, 6, 8),
+    5: (-1, -1, -1, -1, -1, -1, -1, -1, 1, 2, 4, 6, 8, 10, 13, 16),
+}
+
+
+def wav_bytes(pcm, rate, channels, bits=16):
+    """Wrap raw PCM frames in a standard 44-byte RIFF/WAVE header."""
+    block_align = channels * (bits // 8)
+    byte_rate = rate * block_align
+    riff_size = 36 + len(pcm)
+    return (b"RIFF" + struct.pack("<I", riff_size) + b"WAVEfmt "
+            + struct.pack("<IHHIIHH", 16, 1, channels, rate, byte_rate, block_align, bits)
+            + b"data" + struct.pack("<I", len(pcm)) + pcm)
+
+
+def decode_swf_adpcm(data, channels, sample_count):
+    """Decode SWF SoundADPCMSoundData (2..5 bit IMA ADPCM, 4096-sample blocks) -> 16-bit LE PCM."""
+    if not data or channels not in (1, 2) or sample_count <= 0:
+        return b""
+    total_bits = len(data) * 8
+    bit_pos = 0
+
+    def read_bits(n):
+        nonlocal bit_pos
+        if bit_pos + n > total_bits:
+            return None
+        val = 0
+        rem = n
+        while rem > 0:
+            byte_off = bit_pos >> 3
+            shift = bit_pos & 7
+            take = min(rem, 8 - shift)
+            chunk = (data[byte_off] >> (8 - shift - take)) & ((1 << take) - 1)
+            val = (val << take) | chunk
+            bit_pos += take
+            rem -= take
+        return val
+
+    cs = read_bits(2)
+    if cs is None:
+        return b""
+    n_bits = cs + 2
+    idx_table = _ADPCM_INDEX_TABLES[n_bits]
+    sign_mask = 1 << (n_bits - 1)
+    mag_mask = sign_mask - 1
+    out = bytearray()
+    produced = 0
+    while produced < sample_count:
+        samples = [0] * channels
+        indices = [0] * channels
+        ok = True
+        for ch in range(channels):
+            s = read_bits(16)
+            idx = read_bits(6)
+            if s is None or idx is None:
+                ok = False
+                break
+            if s >= 32768:
+                s -= 65536
+            samples[ch] = s
+            indices[ch] = min(88, idx)
+        if not ok:
+            break
+        for ch in range(channels):
+            out.extend(struct.pack("<h", samples[ch]))
+        produced += 1
+        for _ in range(4095):
+            if produced >= sample_count:
+                break
+            done = False
+            for ch in range(channels):
+                code = read_bits(n_bits)
+                if code is None:
+                    done = True
+                    break
+                step = _ADPCM_STEPS[indices[ch]]
+                delta = code & mag_mask
+                diff = step >> (n_bits - 1)
+                for bit in range(n_bits - 1):
+                    if delta & (1 << bit):
+                        diff += step >> (n_bits - 2 - bit)
+                s = samples[ch] - diff if (code & sign_mask) else samples[ch] + diff
+                if s > 32767:
+                    s = 32767
+                elif s < -32768:
+                    s = -32768
+                samples[ch] = s
+                indices[ch] = max(0, min(88, indices[ch] + idx_table[delta]))
+            if done:
+                break
+            for ch in range(channels):
+                out.extend(struct.pack("<h", samples[ch]))
+            produced += 1
+    return bytes(out)
 
 
 def sound_events(swf, char, used, warn):
     """a sprite's StartSound events as the file has them: u16 count, then u16 frame, u16 sound, u8 flags, u16 loops.
-    Only MP3 sounds (the others are not carried over); the numbers of those used are added to `used`."""
+    Supports MP3, ADPCM, and PCM; the numbers of those used are added to `used`."""
     events = []
     for frame, sid, flags, loops in swf.sound_events(char):
         if sid not in swf.sounds:
             continue  # a sound the SWF does not define
-        if swf.sounds[sid][0] != MP3:
-            warn("  [warn] timeline: sound %d is not an MP3 (format %d): it is not carried over" % (sid, swf.sounds[sid][0]))
+        fmt = swf.sounds[sid][0]
+        if fmt not in (RAW_BE, ADPCM, MP3, RAW_LE):
+            warn("  [warn] timeline: sound %d codec (%d) is not carried over" % (sid, fmt))
             continue
         used.add(sid)
         events.append(struct.pack(">HHBH", frame, sid, flags, min(loops, 0xFFFF)))
     return struct.pack(">H", len(events)) + b"".join(events)
+
+
+def alpha_mask_bytes(rgba):
+    """Pack alpha != 0 as 1 bit per pixel, contiguous across rows, LSB first (matches NativePicture_alphaMask)."""
+    alpha = rgba[3::4]
+    n = len(alpha)
+    out = bytearray((n + 7) // 8)
+    for i in range(0, n, 8):
+        byte = 0
+        for j in range(min(8, n - i)):
+            if alpha[i + j]:
+                byte |= 1 << j
+        out[i >> 3] = byte
+    return bytes(out)
 
 
 def tile_region(w, h, rgba):
@@ -435,13 +563,17 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False):
                                 tile = b"".join(rgba[a:a + tw * 4] for a in
                                                 range((row * w + col) * 4, ((row + th) * w + col) * 4, w * 4))
                                 region = tile_region(tw, th, tile)
+                                mask_dst = out_dir / ("%d_%d.mask" % (char, index))
                                 if region is None:
                                     regions.extend(bytes(6))
+                                    if mask_dst.exists():
+                                        mask_dst.unlink()
                                 else:
                                     dx, dy, rw, rh, pixels = region
                                     regions.extend(struct.pack(">BBHH", dx, dy, rw, rh))
                                     dst = out_dir / ("%d_%d.argb" % (char, index))
                                     dst.write_bytes(output.argb_bytes(rw, rh, pixels))
+                                    mask_dst.write_bytes(alpha_mask_bytes(pixels))
                                 index += 1
                         data += regions
                     else:
@@ -455,15 +587,57 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False):
         records.append(struct.pack(">HBI", char, kind, len(data)) + data)
     head = MAGIC + struct.pack(">BHHH", VERSION, m.width, m.height, len(records))
     (out_dir / "timeline.bin").write_bytes(head + b"".join(records))
-    if sounds_dir is not None and used:
+    all_sounds = sorted(
+        used
+        | {cid for cid in swf.exports if cid in swf.sounds}
+        | {cid for cid in swf.classes if cid in swf.sounds}
+    )
+    if sounds_dir is not None and all_sounds:
         sounds_dir = Path(sounds_dir)
         sounds_dir.mkdir(parents=True, exist_ok=True)
-        for sid in sorted(used):
-            data = swf.sounds[sid][1][2:]  # after the 2 bytes of seek samples
-            target = sounds_dir / ("%d.mp3" % sid)
+        for sid in all_sounds:
+            fmt, rate, is16, channels, scount, raw = swf.sounds[sid]
+            if fmt == MP3:
+                ext = "mp3"
+                data = raw[2:]  # after the 2 bytes of seek samples
+            elif fmt == ADPCM:
+                ext = "wav"
+                pcm = decode_swf_adpcm(raw, channels, scount)
+                data = wav_bytes(pcm, rate, channels, 16)
+            elif fmt in (RAW_BE, RAW_LE):
+                ext = "wav"
+                bits = 16 if is16 else 8
+                pcm = raw
+                if fmt == RAW_BE and is16 and len(pcm) >= 2:
+                    # 16-bit uncompressed big-endian -> little-endian WAV.
+                    swapped = bytearray(len(pcm))
+                    swapped[0::2] = pcm[1::2]
+                    swapped[1::2] = pcm[0::2]
+                    pcm = bytes(swapped)
+                data = wav_bytes(pcm, rate, channels, bits)
+            else:
+                continue
+            target = sounds_dir / ("%d.%s" % (sid, ext))
             if not target.exists() or target.read_bytes() != data:  # a file that did not change keeps its time:
                 target.write_bytes(data)                           # port.py makes the .dsp only of a newer one
-    count["sounds"] = len(used)
+    if sounds_dir is not None:
+        sounds_dir = Path(sounds_dir)
+        sounds_dir.mkdir(parents=True, exist_ok=True)
+        for tid in [0] + sorted(m.sprites):
+            codec = None
+            chunks = []
+            for tags in swf.frames_of(tid):
+                for t in tags:
+                    if t.code in (18, 45) and len(t.body) >= 4:
+                        codec = (t.body[1] >> 4) & 0xF
+                    elif t.code == 19 and codec == 2 and len(t.body) > 4:
+                        chunks.append(t.body[4:])
+            if chunks:
+                stream_data = b"".join(chunks)
+                target = sounds_dir / ("stream_%d.mp3" % tid)
+                if not target.exists() or target.read_bytes() != stream_data:
+                    target.write_bytes(stream_data)
+    count["sounds"] = len(all_sounds)
     return count
 
 

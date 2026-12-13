@@ -11,6 +11,7 @@ Only what the AVM1 plan needs is parsed; the other tags are kept as (code, body)
 and skipped. Shapes, fonts, sounds and pictures are not decoded. A tag that
 cannot be read is recorded in movie.errors and the reading goes on.
 """
+import math
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +44,14 @@ class Timeline:
     labels: dict = field(default_factory=dict)  # frame number -> label
     places: list = field(default_factory=list)  # (frame, depth, character id: -1 move, 0 remove, name, matrix)
     opacity: dict = field(default_factory=dict)  # place index -> alpha multiplier in 8.8 format
+    blends: dict = field(default_factory=dict)   # place index -> SWF blend mode (2..14)
+    clips: dict = field(default_factory=dict)    # place index -> clip depth
     events: dict = field(default_factory=dict)  # place index -> [(flags, key or 0, action bytes)]
+    filters: dict = field(default_factory=dict)  # place index -> [(kind, color, color2, p8, matrix, flags)]
+    sounds: list = field(default_factory=list)  # [(frame, sound_id, flags, loops)]
+    stream_codec: object = None
+    stream_start: int = 0
+    stream_blocks: list = field(default_factory=list)
 
 
 @dataclass
@@ -62,6 +70,7 @@ class Movie:
     buttons: dict = field(default_factory=dict)   # button id -> [(conditions, action bytes)]
     errors: list = field(default_factory=list)    # (place, message)
     has_abc: bool = False                        # an AS3 DoABC tag (a mixed movie has both)
+    edit_vars: dict = field(default_factory=dict)  # cid -> (var_name, is_html)
 
     def decode(self):
         """-> (actions by place, errors): every action block decoded"""
@@ -103,7 +112,8 @@ class Bits:
     def read(self, n):
         v = 0
         for _ in range(n):
-            byte = self.data[self.pos >> 3]
+            idx = self.pos >> 3
+            byte = self.data[idx] if idx < len(self.data) else 0
             v = (v << 1) | ((byte >> (7 - (self.pos & 7))) & 1)
             self.pos += 1
         return v
@@ -187,19 +197,57 @@ def tag_stream(body, base=0):
             return
 
 
-def skip_filters(r):
-    """Skip a FILTERLIST, keeping the reader at the next placement or button field."""
-    fixed = {0: 23, 1: 9, 2: 15, 3: 27, 6: 80}  # shadow, blur, glow, bevel, color matrix
+def _read_rgba(r):
+    b = r.take(4)
+    return (b[0] << 16) | (b[1] << 8) | b[2], b[3] / 255.0
+
+
+def _read_fixed16(r):
+    return struct.unpack("<i", r.take(4))[0] / 65536.0
+
+
+def _read_fixed8(r):
+    return struct.unpack("<h", r.take(2))[0] / 256.0
+
+
+def read_filters(r):
+    """Read a FILTERLIST, returning parsed filter tuples for supported kinds."""
+    out = []
     for _ in range(r.u8()):
         kind = r.u8()
-        if kind in fixed:
-            r.take(fixed[kind])
+        if kind == 0:  # DropShadowFilter
+            color, alpha = _read_rgba(r)
+            bx, by = _read_fixed16(r), _read_fixed16(r)
+            ang = math.degrees(_read_fixed16(r))
+            dist, strg, fl = _read_fixed16(r), _read_fixed8(r), r.u8()
+            out.append((0, color, 0, [dist, ang, bx, by, strg, alpha, float(fl & 0x1F), 0.0], None, fl))
+        elif kind == 1:  # BlurFilter
+            bx, by, fl = _read_fixed16(r), _read_fixed16(r), r.u8()
+            out.append((1, 0, 0, [bx, by, float(fl >> 3), 0.0, 0.0, 0.0, 0.0, 0.0], None, fl))
+        elif kind == 2:  # GlowFilter
+            color, alpha = _read_rgba(r)
+            bx, by, strg, fl = _read_fixed16(r), _read_fixed16(r), _read_fixed8(r), r.u8()
+            out.append((2, color, 0, [alpha, bx, by, strg, float(fl & 0x1F), 0.0, 0.0, 0.0], None, fl))
+        elif kind == 3:  # BevelFilter
+            scol, salpha = _read_rgba(r)
+            hcol, halpha = _read_rgba(r)
+            bx, by = _read_fixed16(r), _read_fixed16(r)
+            ang = math.degrees(_read_fixed16(r))
+            dist, strg, fl = _read_fixed16(r), _read_fixed8(r), r.u8()
+            out.append((3, hcol, scol, [dist, ang, halpha, salpha, bx, by, strg, float(fl & 0x0F)], None, fl))
+        elif kind == 6:  # ColorMatrixFilter
+            mat = list(struct.unpack("<20f", r.take(80)))
+            out.append((6, 0, 0, [0.0] * 8, mat, 0))
         elif kind in (4, 7):  # gradient glow / bevel: RGBA and ratio per stop
             r.take(5 * r.u8() + 19)
         elif kind == 5:  # convolution: divisor, bias, kernel, default RGBA, flags
             r.take(13 + 4 * r.u8() * r.u8())
         else:
             raise DecodeError("unknown filter %d" % kind)
+    return out
+
+
+skip_filters = read_filters
 
 
 def _clip_actions(r, version):
@@ -229,29 +277,62 @@ def _placement(t, movie, tl, place, version):
     if f & 0x10:
         r.u16()  # ratio
     name = r.cstr() if f & 0x20 else None
-    if f & 0x40:
-        r.u16()  # clip depth
+    clip_depth = r.u16() if f & 0x40 else 0
+    blend = 0
+    has_actions = bool(f & 0x80)
+    filters = []
+    if t.code == 70:
+        if f & 0x0100:
+            filters = read_filters(r)
+        if f & 0x0200:
+            blend = r.u8()
+        for flag in (0x0400, 0x2000):  # cache, visible
+            if f & flag:
+                r.u8()
+        if f & 0x4000:
+            r.take(4)  # background
     frame = len(tl.frames) + 1
     index = len(tl.places)
     if cid >= 0 or f & 1:
         tl.places.append((frame, depth, cid, name, mat))
         if opacity is not None:
             tl.opacity[index] = opacity
-    if not f & 0x80:
+        if clip_depth > 0:
+            tl.clips[index] = clip_depth
+        if blend > 1:
+            tl.blends[index] = blend
+        if filters:
+            tl.filters[index] = filters
+    if not has_actions:
         return
-    if f & 0x0100:
-        skip_filters(r)
-    for flag in (0x0200, 0x0400, 0x2000):  # blend, cache, visible
-        if f & flag:
-            r.u8()
-    if f & 0x4000:
-        r.take(4)  # background
     records = _clip_actions(r, version)
     if index < len(tl.places):
         tl.events[index] = records
     where = "%s frame %d depth %d%s" % (place, frame, depth, "" if name is None else " " + name)
     for flags, key, block in records:
         movie.action_blocks.append(("%s clip event 0x%X" % (where, flags), block))
+
+
+def _read_edit_text(body):
+    """-> (cid, var_name, is_html) from a DefineEditText (tag 37) body"""
+    cid = struct.unpack_from("<H", body, 0)[0]
+    _w, _h, at = read_rect(body, 2)
+    r = Reader(body, at)
+    flags, more = r.u8(), r.u8()
+    if flags & 0x01:
+        r.u16()  # fontId
+    if more & 0x80:
+        r.cstr()  # fontClass
+    if flags & 0x01:
+        r.u16()  # fontHeight
+    if flags & 0x04:
+        r.take(4)  # textColor
+    if flags & 0x02:
+        r.u16()  # maxLength
+    if more & 0x20:
+        r.take(9)  # align, leftMargin, rightMargin, indent, leading
+    var_name = r.cstr()
+    return cid, var_name, bool(more & 0x02)
 
 
 def _timeline(body, movie, place, version):
@@ -295,6 +376,28 @@ def _timeline(body, movie, place, version):
             if r.left():
                 read_cxform(r, False)
             tl.places.append((len(tl.frames) + 1, depth, cid, None, mat))
+            frame.append(t)
+        elif code == 15 and len(b) >= 3:  # StartSound
+            sid, info = struct.unpack_from("<HB", b, 0)
+            at = 3 + (4 if info & 1 else 0) + (4 if info & 2 else 0)
+            loops = struct.unpack_from("<H", b, at)[0] if info & 4 and len(b) >= at + 2 else 1
+            flags = (1 if info & 0x20 else 0) | (2 if info & 0x10 else 0)
+            tl.sounds.append((len(tl.frames) + 1, sid, flags, max(1, loops)))
+            frame.append(t)
+        elif code in (18, 45) and len(b) >= 4:  # SoundStreamHead / SoundStreamHead2
+            stream_flags = b[1]
+            tl.stream_codec = (stream_flags >> 4) & 0xF
+            frame.append(t)
+        elif code == 19 and tl.stream_codec is not None:  # SoundStreamBlock
+            if tl.stream_start == 0 and len(b) > (4 if tl.stream_codec == 2 else 0):
+                tl.stream_start = len(tl.frames) + 1
+        elif code == 37 and len(b) >= 4:  # DefineEditText
+            try:
+                cid, var_name, is_html = _read_edit_text(b)
+                movie.edit_vars[cid] = (var_name, is_html)
+            except (DecodeError, IndexError):
+                pass
+            tl.stream_blocks.append(b)
             frame.append(t)
         elif code == 43 and len(b) >= 2:  # FrameLabel
             r = Reader(b)

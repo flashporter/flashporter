@@ -350,10 +350,10 @@ class FontGlyphs:
     game's own font, for texts of the port's languages): an accented letter from its letter and its accent (the font's
     own, else a few pixels), ı from i without its dot, İ from I and a dot, œ Œ from o e / O E, « » from < >"""
 
-    def __init__(self, font, size):
+    def __init__(self, font, size, smooth=False):
         from PIL import Image, ImageDraw
         self.Image, self.ImageDraw = Image, ImageDraw
-        self.font, self.size = font, size
+        self.font, self.size, self.smooth = font, size, smooth
         self.ascent, self.descent = font.getmetrics()
         self.pad = size  # room above the line for an accent over a capital
         self.unit = max(1, size // 8)
@@ -364,7 +364,7 @@ class FontGlyphs:
         advance = int(round(self.font.getlength(ch)))
         img = self.Image.new("L", (max(1, advance + 2 * self.size), self.ascent + self.descent + 2 * self.pad), 0)
         draw = self.ImageDraw.Draw(img)
-        draw.fontmode = "1"  # pixel fonts: no smoothing
+        draw.fontmode = "L" if self.smooth else "1"  # pixel fonts: no smoothing; SWF system fonts: antialiased
         draw.text((0, self.pad), ch, font=self.font, fill=255)
         return img, advance
 
@@ -436,14 +436,14 @@ class FontGlyphs:
         return img, advance
 
 
-def convert_font(ttf: Path, name: str, size: int, out_dir: Path, codepoints=None):
+def convert_font(ttf: Path, name: str, size: int, out_dir: Path, codepoints=None, smooth=False):
     """<name>_<size>.font, format 2: ascent, descent, line height, then for every code point (default:
     ASCII 32..126) its glyph as 8-bit alpha, sorted. flash/text.c reads it (and the older format 1)."""
     from PIL import ImageFont
     codepoints = sorted(set(DEFAULT_CODEPOINTS if codepoints is None else codepoints))
     font = ImageFont.truetype(str(ttf), size)
     ascent, descent = font.getmetrics()
-    glyphs = FontGlyphs(font, size)
+    glyphs = FontGlyphs(font, size, smooth=smooth)
     out = bytearray(struct.pack("<IIiiiI", FONT_MAGIC, FONT_VERSION, ascent, descent, ascent + descent, len(codepoints)))
     for code in codepoints:
         img, advance = glyphs.glyph(chr(code))
@@ -972,6 +972,8 @@ def as2c_command(src, libraries, out):
         if folder:
             cmd += ["--library", folder]
             roots.append("SwfSymbols")
+    if CFG.get("avm1"):
+        roots += ["BlurFilter", "GlowFilter", "DropShadowFilter", "BevelFilter", "ColorMatrixFilter"]
     if roots:
         # port.json "translated": {"keep": [class names]}: classes the original SWF had that the code
         # reaches only by a name made at run time (gen_report.txt lists such lookups)
@@ -1063,7 +1065,7 @@ def cmd_gen(_a):
         source = ROOT / CFG["avm1"]["source"]
         if timeline_swf() != source:
             fail("The AVM1 player requires the same SWF for its timeline and action tables")
-        run([sys.executable, ENG / "tools/avm1/avm1c.py", source, "--symbols", "--native", "--out", tmp / "movie_actions.c"])
+        run([sys.executable, ENG / "tools/avm1/avm1c.py", source, "--symbols", "--native", "--split", "200", "--out", tmp / "movie_actions.c"])
         header = "#define FLASH_AVM1_PLAYER 1\n" + header
     # only files whose text changed get a new time: the build compiles only those again
     new = {f.name for f in tmp.iterdir()}
@@ -1186,6 +1188,133 @@ def extract_swf_symbol(swf, symbol, dst):
         convert_png(pngs[0], dst, rle=True, palette=True, deflate=True)
 
 
+_SYS_FONTS = {
+    "arial": "arial.ttf",
+    "arial black": "ariblk.ttf",
+    "comic sans ms": "comic.ttf",
+    "verdana": "verdana.ttf",
+    "lucida console": "lucon.ttf",
+    "times new roman": "times.ttf",
+    "courier new": "cour.ttf",
+    "tahoma": "tahoma.ttf",
+    "georgia": "georgia.ttf",
+}
+
+
+def _find_system_ttf(font_name):
+    key = re.sub(r"_\d+pt_st$", "", font_name.strip(), flags=re.I).lower()
+    fname = _SYS_FONTS.get(key)
+    if not fname:
+        return None
+    dirs = []
+    if os.name == "nt":
+        dirs.append(Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts")
+    else:
+        dirs.extend([Path("/usr/share/fonts/truetype/msttcorefonts"), Path("/usr/share/fonts/truetype/liberation"),
+                     Path("/usr/share/fonts")])
+    for d in dirs:
+        p = d / fname
+        if p.is_file():
+            return p
+    return None
+
+
+def _swf_timeline_fonts(swf_path: Path, families: set, font_chars, font_salt: bytes, made, default_sizes):
+    """Export fonts referenced by DefineEditText in a timeline SWF (system TTF if subsetted, else swffont/ttf.py)."""
+    if not swf_path.is_file():
+        return
+    for folder in ("swfdraw", "swffont", "swftimeline", "avm1"):
+        p = str(ENG / "tools" / folder)
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import export_timeline as et
+    import ttf as swf_ttf
+    data = swf_path.read_bytes()
+    body = et.movie.decompress(data)
+    c = et.Cursor(body)
+    et.read_rect(c)
+    c.u16()
+    c.u16()
+    fonts = {}
+    edits = {}
+    by_name = {}  # font_name -> [(ascii_count, code, body)]
+    for tag in et.tag_stream(body[c.pos >> 3:]):
+        if tag.code in (10, 48, 75):
+            try:
+                f = et.parse_font_tag(tag.code, tag.body)
+            except Exception:
+                continue
+            fonts[f.id] = f
+            if tag.code in (48, 75):
+                fn = f.name.rstrip("\0").strip()
+                if fn:
+                    ascii_n = sum(1 for g in f.glyphs if g.code is not None and 32 <= g.code < 127)
+                    by_name.setdefault(fn, []).append((ascii_n, tag.code, tag.body))
+        elif tag.code == 37 and len(tag.body) >= 2:
+            edits[struct.unpack_from("<H", tag.body, 0)[0]] = tag.body
+    if not edits:
+        return
+    needed = {}  # font_name -> set(sizes)
+    for ebody in edits.values():
+        ec = et.Cursor(ebody)
+        ec.u16()
+        et.read_rect(ec)
+        ec.align()
+        flags, more = ec.u8(), ec.u8()
+        fid = ec.u16() if flags & 0x01 else None
+        if more & 0x80:
+            ec.cstr()
+        fh = ec.u16() / 20.0 if flags & 0x01 else 12.0
+        f = fonts.get(fid)
+        if f is None:
+            continue
+        fn = f.name.rstrip("\0").strip()
+        if not fn:
+            continue
+        sz = max(6, min(64, int(round(fh))))
+        needed.setdefault(fn, set()).add(sz)
+    smooth_salt = font_salt + b" smooth=1"
+    ttf_dir = BUILD / "swf_fonts"
+    for fn, sizes_set in sorted(needed.items()):
+        if fn in families:
+            continue
+        cands = sorted(by_name.get(fn, []), key=lambda x: x[0], reverse=True)
+        ttf_path = None
+        if cands and cands[0][0] >= 90:
+            try:
+                ttf_bytes = swf_ttf.from_define_font(cands[0][1], cands[0][2])
+                ttf_dir.mkdir(parents=True, exist_ok=True)
+                safe = re.sub(r"[^A-Za-z0-9._-]+", "_", fn)
+                ttf_path = ttf_dir / f"{safe}.ttf"
+                if not ttf_path.is_file() or ttf_path.read_bytes() != ttf_bytes:
+                    ttf_path.write_bytes(ttf_bytes)
+            except Exception:
+                ttf_path = None
+        if ttf_path is None:
+            ttf_path = _find_system_ttf(fn)
+        if ttf_path is None and cands:
+            try:
+                ttf_bytes = swf_ttf.from_define_font(cands[0][1], cands[0][2])
+                ttf_dir.mkdir(parents=True, exist_ok=True)
+                safe = re.sub(r"[^A-Za-z0-9._-]+", "_", fn)
+                ttf_path = ttf_dir / f"{safe}.ttf"
+                if not ttf_path.is_file() or ttf_path.read_bytes() != ttf_bytes:
+                    ttf_path.write_bytes(ttf_bytes)
+            except Exception:
+                ttf_path = None
+        if ttf_path is None:
+            continue
+        families.add(fn)
+        export_sizes = sorted(sizes_set | (set(default_sizes) if len(sizes_set) >= 5 else set()))
+        for size in export_sizes:
+            if made.stale(ROMFS / "fonts" / f"{fn}_{size}.font", ttf_path, salt=smooth_salt):
+                try:
+                    convert_font(ttf_path, fn, size, ROMFS / "fonts", font_chars, smooth=True)
+                except Exception as e:
+                    print("  swf font %s: %s" % (fn, e))
+                    break
+
+
 def assets_translated():
     """translated mode: every picture, sound and data file under the sources and the Flixel folder,
     at its path relative to the sources (as [Embed(source=...)] names it); fonts (Flixel's nokiafc22 as
@@ -1282,13 +1411,19 @@ def assets_translated():
         fail("port/assets/ has files that are not in the sources, so they replace nothing: %s" % ", ".join(sorted(unused)[:10]))
     # the timeline's sounds (StartSound of a sprite's frame): its MP3s join the sounds below as _swf/sound<id>.mp3
     timeline_count = None
-    if timeline_swf():
+    tl_swf = timeline_swf()
+    if tl_swf:
         import export_timeline
         tl_sounds = ROOT / "build" / "timeline_sounds"
-        timeline_count = export_timeline.export(timeline_swf(), ROMFS / "_swf", sounds_dir=tl_sounds,
-                                                compact=CFG.get("avm1", {}).get("compact", False))
-        for mp3 in sorted(tl_sounds.glob("*.mp3")) if tl_sounds.is_dir() else []:
-            sound_jobs.append((mp3, "_swf/sound" + mp3.name))
+        tl_bin = ROMFS / "_swf" / "timeline.bin"
+        tl_deps = ([tl_swf, ROOT / "port.json", ENG / "tools/avm1/swf.py"]
+                   + list((ENG / "tools/swftimeline").glob("*.py"))
+                   + list((ENG / "tools/swfdraw").glob("*.py")))
+        if not tl_bin.is_file() or any(p.is_file() and p.stat().st_mtime > tl_bin.stat().st_mtime for p in tl_deps):
+            timeline_count = export_timeline.export(tl_swf, ROMFS / "_swf", sounds_dir=tl_sounds,
+                                                    compact=CFG.get("avm1", {}).get("compact", False))
+        for snd in sorted(list(tl_sounds.glob("*.mp3")) + list(tl_sounds.glob("*.wav"))) if tl_sounds.is_dir() else []:
+            sound_jobs.append((snd, "_swf/sound" + snd.name))
             counts["sounds"] += 1
     # sounds: DSP-ADPCM .dsp files (convert_audio_dsp); the old PCM file of the same sound goes
     todo = []
@@ -1354,6 +1489,8 @@ def assets_translated():
                     except Exception as e:  # a font file PIL cannot read
                         print("  font %s: %s" % (ttf.name, e))
                         break
+    if CFG.get("timeline"):
+        _swf_timeline_fonts(ROOT / CFG["timeline"], families, font_chars, font_salt, made, sizes)
     make_songs(songs)
     made.save()
     for lic in ("LICENSE", "LICENSE.txt", "original/license.txt"):

@@ -1544,6 +1544,8 @@ static bool quadNarrow; /* quad_tex of a narrow texture (rows_uniform) */
    pieces a frame and eye were 130 changes of texture, 2.5 ms each eye, Azahar, 2026-12-04) */
 #define TURNED_INSET (1.0f / 16)
 static bool quadInset;
+static bool quadSmoothClamp;
+static float quadClampL, quadClampR, quadClampT, quadClampB;
 
 /* one unturned, unmirrored quad as citro2d writes it; `first`: the first vertex of the first quad of its kind */
 static inline void strip_quad(float *restrict v, const float *restrict first, float x0, float y0, float x1, float y1, float u0, float v0,
@@ -1575,6 +1577,20 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 		sub.left += TURNED_INSET / pw, sub.right -= TURNED_INSET / pw;
 		sub.top -= TURNED_INSET / ph, sub.bottom += TURNED_INSET / ph;
 	}
+	if (!quadNarrow && quadSmoothClamp) {
+		if (c->sw >= 1.0f && sub.left < quadClampL) {
+			sub.left = quadClampL;
+		}
+		if (c->sw >= 1.0f && sub.right > quadClampR) {
+			sub.right = quadClampR;
+		}
+		if (c->sh >= 1.0f && sub.top > quadClampT) {
+			sub.top = quadClampT;
+		}
+		if (c->sh >= 1.0f && sub.bottom < quadClampB) {
+			sub.bottom = quadClampB;
+		}
+	}
 	C2D_Image image = {tex, &sub};
 	float x = c->a * c->sx + c->c * c->sy + c->tx + dx, y = c->b * c->sx + c->d * c->sy + c->ty;
 	float ta = c->tint[3] * pl->tint[3];
@@ -1586,7 +1602,7 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 		return;
 	}
 	float scaleX, scaleY, angle;
-	if (c->b == 0 && c->c == 0) { /* axis-aligned: no trig */
+	if (fabsf(c->b) <= 1e-5f && fabsf(c->c) <= 1e-5f) { /* axis-aligned (including sin(pi) fp residue): no trig */
 		scaleX = c->a, scaleY = c->d, angle = 0;
 	} else {
 		scaleX = sqrtf(c->a * c->a + c->b * c->b);
@@ -1595,6 +1611,10 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 		}
 		angle = atan2f(c->b, c->a);
 		scaleY = (c->a * c->d - c->b * c->c) / scaleX;
+		if (scaleY < 0) {
+			quad_sheared(image, &tint, c, x, y, pl);
+			return;
+		}
 	}
 	/* Citro2D mirrors a negative-size quad in place (it spans pos .. pos+|size|);
 	   the matrix mirrors around pos: move the anchor. */
@@ -1799,8 +1819,20 @@ static void quad_tex(Tex *t, const GpuCmd *c, float dx, const Place *pl)
 			}
 			quadNarrow = t->narrow;
 			quadInset = t->shared != NULL && (c->b != 0 || c->c != 0);
+			quadSmoothClamp = false;
+			if (c->smooth && !t->narrow && (t->shared != NULL || t->w < pg->pw || t->h < pg->ph || t->cols > 1 || t->rows > 1)) {
+				float pageW = (k == t->cols - 1 ? (float)t->w : t->colX[k + 1]) - px0;
+				float pageH = (r == t->rows - 1 ? (float)t->h : t->rowY[r + 1]) - py0;
+				if (pageW >= 1.0f && pageH >= 1.0f) {
+					quadSmoothClamp = true;
+					quadClampL = ((float)pg->xo + 0.5f) / (float)pg->tw;
+					quadClampR = ((float)pg->xo + pageW - 0.5f) / (float)pg->tw;
+					quadClampT = 1.0f - ((float)pg->yo + 0.5f) / (float)pg->th;
+					quadClampB = 1.0f - ((float)pg->yo + pageH - 0.5f) / (float)pg->th;
+				}
+			}
 			quad(tex, pg->tw, pg->th, px0 - (float)pg->xo, py0 - (float)pg->yo, &piece, dx, pl);
-			quadNarrow = quadInset = false;
+			quadNarrow = quadInset = quadSmoothClamp = false;
 		}
 }
 

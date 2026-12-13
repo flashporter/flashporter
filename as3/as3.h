@@ -46,6 +46,15 @@ typedef double Number;
 #define AS3_NUMBER_MIN_VALUE 4.9406564584124654e-324
 #endif
 
+static inline uint32_t as3_fnv1a_str(const char *s)
+{
+	uint32_t h = 2166136261u;
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		h = (h ^ *p) * 16777619u;
+	}
+	return h;
+}
+
 static inline bool as3_streq(const char *a, const char *b)
 {
 	if (a == b) {
@@ -142,6 +151,12 @@ static inline Number as3_div(Number a, Number b) { return a / b; }
 
 /* ---- Class objects, `new`, `is` --------------------------------------- */
 
+typedef struct As3GcRef {
+	uint16_t offset;
+	uint8_t kind; /* 0 = pointer (void *), 1 = Any */
+} As3GcRef;
+extern const As3GcRef as3_gc_no_refs[1];
+
 typedef struct As3Class {
 	const char *name;
 	const struct As3Class *super;
@@ -149,6 +164,8 @@ typedef struct As3Class {
 	void *(*construct)(void);
 	/* the virtual methods of a translated class: a table made by tools/as2c (NULL = none) */
 	const void *gvt;
+	const As3GcRef *gcRefs; /* NULL: conservative scan; non-NULL: exact refs (may have gcRefCount == 0) */
+	uint16_t gcRefCount;
 } As3Class;
 
 /* First field of every translated object. */
@@ -183,9 +200,10 @@ enum {
 	                      block alive. */
 	AS3_GC_WEAK = 4,   /* a weak cell: its first word points to a block without keeping it alive; the
 	                      collection sets it to NULL when that block dies (as3rt.c NativeWeak) */
-	AS3_GC_NEW = 8     /* the nursery (as3gc.c): a block that may be YOUNG, freed by a minor collection: every
+	AS3_GC_NEW = 8,    /* the nursery (as3gc.c): a block that may be YOUNG, freed by a minor collection: every
 	                      pointer stored into an older block must go through the barrier that notes the place
 	                      (AS3_STORE_WB, AS3_STORE_WB_ANY, list_put). as3_alloc_obj: translated objects */
+	AS3_GC_OBJ = 16    /* translated As3Class instance: exact pointer/Any scanning via klass->gcRefs */
 };
 void *as3_gc_alloc(size_t size, unsigned flags);
 void as3_gc_no_room(size_t size); /* the heap cannot hold this at all (the arithmetic would overflow): the
@@ -202,6 +220,7 @@ void as3_gc_drop(void *p);
 void as3_gc_set_finalizer(void *p, void (*finalize)(void *)); /* called before the collector frees it */
 void as3_gc_add_root(const void *start, size_t bytes);         /* platform: global variables */
 void as3_gc_skip_root(const void *start, size_t bytes);        /* a global table with no pointer to a block: not scanned */
+#define AS3_SKIP_ROOT_ONCE(table) do { static bool _as3_sr_; if (!_as3_sr_) { _as3_sr_ = true; as3_gc_skip_root((table), sizeof(table)); } } while (0)
 void as3_gc_set_stack_base(const void *base);                   /* platform: a local of main() */
 void as3_gc_collect(void);
 void as3_gc_safe_point(void); /* Port_frame, between frames: collects when enough was allocated */
@@ -402,6 +421,7 @@ void as3_alloc_live_reset(void);
 void as3_alloc_live_add(uint32_t site, size_t bytes); /* as3gc.c: what a collection kept */
 #define as3_alloc(size) as3_alloc_at((size), __FILE__, __LINE__)
 #define as3_alloc_obj(size) (as3_alloc_site_of(__FILE__, __LINE__), as3_gc_alloc((size), AS3_GC_NEW))
+#define as3_alloc_class_obj(size) (as3_alloc_site_of(__FILE__, __LINE__), as3_gc_alloc((size), AS3_GC_NEW | AS3_GC_OBJ))
 #define as3_alloc_atomic_young(size) (as3_alloc_site_of(__FILE__, __LINE__), as3_gc_alloc((size), AS3_GC_ATOMIC | AS3_GC_NEW))
 #undef as3_alloc_atomic
 #define as3_alloc_atomic(size) (as3_alloc_site_of(__FILE__, __LINE__), as3_gc_alloc((size), AS3_GC_ATOMIC))
@@ -411,6 +431,8 @@ const char *as3_alloc_site_name(uint32_t site); /* "file:line" of a site (as3gc.
 #define as3_alloc(size) as3_alloc_plain(size)
 /* an object or closure scope of translated code: may be young (AS3_GC_NEW) */
 #define as3_alloc_obj(size) as3_gc_alloc((size), AS3_GC_NEW)
+/* translated As3Class instance with exact reference map (AS3_GC_OBJ) */
+#define as3_alloc_class_obj(size) as3_gc_alloc((size), AS3_GC_NEW | AS3_GC_OBJ)
 /* no pointers inside, may be young: every store of its address into a block goes through as3_store_ptr
    (flash.c: a bitmap's pixels) */
 #define as3_alloc_atomic_young(size) as3_gc_alloc((size), AS3_GC_ATOMIC | AS3_GC_NEW)
@@ -436,7 +458,7 @@ static inline void As3Array_set_length(As3Array *a, uint32_t length)
 			}
 			capacity *= 2;
 		}
-		size_t bytes;
+		size_t bytes = 0;
 		if (!as3_size_mul(capacity, sizeof(void *), &bytes)) {
 			as3_gc_no_room(capacity); /* the 32-bit size_t cannot hold it (a length over 2^29 items) */
 		}
@@ -448,8 +470,8 @@ static inline void As3Array_set_length(As3Array *a, uint32_t length)
 		a->items = items;
 		a->capacity = capacity;
 	}
-	if (length < a->length) {
-		memset(a->items + length, 0, (a->length - length) * sizeof(void *));
+	if (length < a->length && a->items != NULL && (size_t)(a->length - length) <= a->capacity) {
+		memset(a->items + length, 0, (size_t)(a->length - length) * sizeof(void *));
 	}
 	a->length = length;
 }
@@ -503,7 +525,7 @@ static inline void As3Array_push(As3Array *a, void *value)
 static inline char *as3_strdup(const char *s)
 {
 	size_t n = strlen(s) + 1;
-	char *p = as3_alloc_atomic(n);
+	char *p = as3_alloc_atomic_young(n);
 	memcpy(p, s, n);
 	return p;
 }
@@ -553,7 +575,7 @@ static inline char *as3_cat_n(int n, const char *const *parts)
 	size_t len = 1;
 	for (int i = 0; i < n; i++)
 		len += strlen(parts[i] ? parts[i] : "null");
-	char *p = as3_alloc_atomic(len), *q = p;
+	char *p = as3_alloc_atomic_young(len), *q = p;
 	for (int i = 0; i < n; i++) {
 		const char *part = parts[i] ? parts[i] : "null"; /* AS3: "a" + null is "anull" */
 		size_t k = strlen(part);
@@ -612,7 +634,7 @@ static inline char *as3_cat_own(As3StrOwn *o, int n, const char *const *parts)
 	const char *first = parts[0] ? parts[0] : "null";
 	size_t len0 = mine ? o->len : strlen(first);
 	size_t len = len0 + add, cap = len + 1 < 32 ? 32 : (len + 1) * 2;
-	char *p = as3_alloc_atomic(cap), *q = p;
+	char *p = as3_alloc_atomic_young(cap), *q = p;
 	memcpy(q, first, len0);
 	q += len0;
 	for (int i = 1; i < n; i++) {

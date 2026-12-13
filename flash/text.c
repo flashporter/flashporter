@@ -258,7 +258,7 @@ NativeTextFormat NativeTextFormat_new(const char *font, Number size, uint32_t co
 NativeTextField *NativeTextField_new(void)
 {
 	NativeTextField *t = as3_alloc(sizeof *t);
-	t->text = as3_strdup("");
+	AS3_STORE_WB(const char *, t->text, as3_strdup(""));
 	t->defaultTextFormat = NativeTextFormat_new("Times New Roman", 12, 0, "left");
 	t->format = t->defaultTextFormat;
 	return t;
@@ -326,14 +326,14 @@ void NativeTextField_set_text(NativeTextField *t, const char *text)
 	/* an as3 string: translated code may still hold the old text (AS3 strings are values) */
 	char *copy = as3_strdup(text ? text : "");
 	as3_free(t->text);
-	t->text = copy;
+	AS3_STORE_WB(const char *, t->text, copy);
 }
 
 void NativeTextField_setTextFormat(NativeTextField *t, NativeTextFormat format)
 {
-	format.font = AS3_WB(const char *, format.font); /* the game's strings, stored into t (as3.h) */
-	format.align = AS3_WB(const char *, format.align);
 	t->format = format;
+	AS3_STORE_WB(const char *, t->format.font, format.font); /* the game's strings, stored into t (as3.h) */
+	AS3_STORE_WB(const char *, t->format.align, format.align);
 }
 
 uint32_t NativeTextField_get_numLines(NativeTextField *t)
@@ -381,11 +381,6 @@ int32_t TextRender_lineHeight(const char *font, int32_t size)
 	return font_get(font, size)->lineHeight;
 }
 
-static int32_t clamp255(Number v)
-{
-	return v <= 0 ? 0 : v >= 255 ? 255 : (int32_t)v;
-}
-
 void TextRender_drawText(BitmapData *target, const char *font, int32_t size, const char *text, Number x, Number y, uint32_t color,
 	Number a, Number b, Number c, Number d, Number tx, Number ty,
 	Number redMul, Number greenMul, Number blueMul, Number alphaMul, Number redOff, Number greenOff, Number blueOff, Number alphaOff)
@@ -397,9 +392,9 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 	BITMAP_WRITTEN(target);
 	target->solid = false;
 	Font *f = font_get(font, size);
-	uint32_t r = (uint32_t)clamp255(((color >> 16) & 255) * redMul + redOff);
-	uint32_t g = (uint32_t)clamp255(((color >> 8) & 255) * greenMul + greenOff);
-	uint32_t bl = (uint32_t)clamp255((color & 255) * blueMul + blueOff);
+	uint32_t r = flash_clamp255(((color >> 16) & 255) * redMul + redOff);
+	uint32_t g = flash_clamp255(((color >> 8) & 255) * greenMul + greenOff);
+	uint32_t bl = flash_clamp255((color & 255) * blueMul + blueOff);
 	uint32_t rgb = r << 16 | g << 8 | bl;
 	/* the colour of each glyph alpha, made when first used (the same clamp255 as before, once per value) */
 	uint32_t srcOf[256];
@@ -434,7 +429,7 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 						continue;
 					}
 					uint32_t *dst = &target->pixels[dy * target->width + dx];
-					*dst = BitmapData_blendOver((uint32_t)clamp255(al * alphaMul + alphaOff) << 24 | rgb, *dst, target->transparent);
+					*dst = BitmapData_blendOver(flash_clamp255(al * alphaMul + alphaOff) << 24 | rgb, *dst, target->transparent);
 				}
 			x += gl->advance;
 			continue;
@@ -459,7 +454,7 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 					continue;
 				}
 				if (!have[al]) {
-					srcOf[al] = (uint32_t)clamp255(al * alphaMul + alphaOff) << 24 | rgb;
+					srcOf[al] = flash_clamp255(al * alphaMul + alphaOff) << 24 | rgb;
 					have[al] = 1;
 				}
 				uint32_t src = srcOf[al];

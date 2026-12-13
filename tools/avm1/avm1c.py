@@ -50,25 +50,54 @@ def cstr(s):
                           else "\\%03o" % b for b in s.encode("utf-8")) + '"'
 
 
-def place_text(pl, records, label, emit, out, opacity):
+def _cfloat(v):
+    if not math.isfinite(v) or v == 0.0:
+        return "0.0f"
+    s = "%.9g" % v
+    if "." not in s and "e" not in s and "E" not in s:
+        s += ".0"
+    return s + "f"
+
+
+def place_text(pl, records, label, emit, out, opacity, blend=0, clip_depth=0, filters=()):
     f, d, i, n, mat = pl
     x, y, sx, sy, angle = 0, 0, 1, 1, 0
+    has_skew = False
+    ma, mb, mc, md = 1, 0, 0, 1
     if mat is not None:
         a, b, c, e, x, y = mat
-        sx, sy = math.hypot(a, b), math.hypot(c, e)
-        if a * e - b * c < 0:
-            sy = -sy
-        # ADAPTATION: the AVM1 display bridge exposes rotation and scales, not skew.
-        angle = math.degrees(math.atan2(b, a) if sx else math.atan2(-c, e))
+        if abs(b) < 1e-6 and abs(c) < 1e-6:
+            sx, sy, angle = a, e, 0.0
+        else:
+            sx, sy = math.hypot(a, b), math.hypot(c, e)
+            if a * e - b * c < 0:
+                sy = -sy
+            angle = math.degrees(math.atan2(b, a) if sx else math.atan2(-c, e))
+            if abs(a * c + b * e) > 1e-4:
+                has_skew = True
+                ma, mb, mc, md = a, b, c, e
     if records:
         rows = []
         for j, (flags, key, block) in enumerate(records):
             code = emit("%s_%d" % (label, j), block)
             rows.append("{%d, %d, %s, %d}" % (flags, key, code, len(block)))
         out.append("static const Avm1Event %s[] = {%s};" % (label, ", ".join(rows)))
-    return "{%d, %d, %d, %s, %.12g, %.12g, %.12g, %.12g, %.12g, %d, %s, %d, %d}" % (
+    flt_label = "NULL"
+    if filters:
+        flt_label = "flt_" + label
+        frows = []
+        for fi, (kind, c1, c2, p8, mat20, fl) in enumerate(filters):
+            mname = "NULL"
+            if mat20 is not None:
+                mname = "fmat_%s_%d" % (label, fi)
+                out.append("static const float %s[20] = {%s};" % (mname, ", ".join(_cfloat(v) for v in mat20)))
+            pstr = ", ".join(_cfloat(v) for v in p8)
+            frows.append("{%d, 0x%Xu, 0x%Xu, {%s}, %s, %d}" % (kind, c1, c2, pstr, mname, fl))
+        out.append("static const Avm1Filter %s[] = {%s};" % (flt_label, ", ".join(frows)))
+    return "{%d, %d, %d, %s, %.12g, %.12g, %.12g, %.12g, %.12g, %d, %s, %d, %d, %d, %d, %d, %.12g, %.12g, %.12g, %.12g, %s, %d}" % (
         f, d, i, cstr(n), x, y, sx, sy, angle, mat is not None, label if records else "NULL", len(records),
-        0 if opacity is None else 1 + max(0, opacity))
+        0 if opacity is None else 1 + max(0, opacity), blend, clip_depth, int(has_skew), ma, mb, mc, md,
+        flt_label, len(filters))
 
 
 def bytes_array(name, data):
@@ -111,7 +140,8 @@ def main():
     output = ap.add_mutually_exclusive_group()
     output.add_argument("--out")
     output.add_argument("--verify", action="store_true", help="check that every action block is packed exactly once per use")
-    ap.add_argument("--native", action="store_true", help="compile shared C sequences with AS2C")
+    ap.add_argument("--native", action="store_true", help="compile whole bodies and fallback C sequences with AS2C")
+    ap.add_argument("--split", type=int, default=0, help="split AOT body C functions into shard files of N bodies")
     ap.add_argument("--symbols", action="store_true", help="also the exported names")
     ap.add_argument("--check", action="store_true", help="test itself on a small SWF it writes")
     a = ap.parse_args()
@@ -151,8 +181,10 @@ def main():
     for tid, timeline in timelines:
         blocks, lengths, first, labels = pack(timeline)
         places = timeline.places
+        sounds = timeline.sounds
+        stream_start = timeline.stream_start
         inits = movie.inits.get(tid, [])
-        if not blocks and len(first) <= 1 and not places and not inits:
+        if not blocks and len(first) <= 1 and not places and not inits and not sounds and stream_start <= 0:
             continue  # nothing to run
         codes = []
         for i, block in enumerate(blocks):
@@ -167,16 +199,50 @@ def main():
         out.append("static const int32_t first_%d[] = {%s};" % (tid, ", ".join(str(n) for n in first)))
         out.append("static const char *const labels_%d[] = {%s};" % (tid, ", ".join(cstr(l) for l in labels) or "NULL"))
         if places:
-            rows = [place_text(pl, timeline.events.get(j, ()), "events_%d_%d" % (tid, j), emit, out, timeline.opacity.get(j))
-                    for j, pl in enumerate(places)]
+            cur_mat, cur_op, cur_blend = {}, {}, {}
+            rows = []
+            for j, pl in enumerate(places):
+                pf, pd, pi, pn, pmat = pl
+                pop = timeline.opacity.get(j)
+                pbl = timeline.blends.get(j, 0)
+                if pi == 0:
+                    cur_mat.pop(pd, None)
+                    cur_op.pop(pd, None)
+                    cur_blend.pop(pd, None)
+                elif pi == -1:
+                    if pmat is not None:
+                        cur_mat[pd] = pmat
+                    if pop is not None:
+                        cur_op[pd] = pop
+                    if pbl != 0:
+                        cur_blend[pd] = pbl
+                else:
+                    if pd in cur_mat:
+                        if pmat is None:
+                            pmat = cur_mat[pd]
+                            pl = (pf, pd, pi, pn, pmat)
+                        if pop is None:
+                            pop = cur_op.get(pd)
+                        if pbl == 0:
+                            pbl = cur_blend.get(pd, 0)
+                    cur_mat[pd] = pmat
+                    cur_op[pd] = pop
+                    cur_blend[pd] = pbl
+                rows.append(place_text(pl, timeline.events.get(j, ()), "events_%d_%d" % (tid, j), emit, out,
+                                       pop, blend=pbl, clip_depth=timeline.clips.get(j, 0),
+                                       filters=timeline.filters.get(j, ())))
             out.append("static const Avm1Place places_%d[] = {\n\t%s\n};" % (tid, ",\n\t".join(rows)))
+        if sounds:
+            srows = ", ".join("{%d, %d, %d, %d}" % (fr, sid, fl, lp) for fr, sid, fl, lp in sounds)
+            out.append("static const Avm1SoundEvent sounds_%d[] = {%s};" % (tid, srows))
         if inits:
             out.append("static const unsigned char *const initcodes_%d[] = {%s};" % (tid, ", ".join(init_codes)))
             out.append("static const uint32_t initlengths_%d[] = {%s};" % (tid, ", ".join(str(len(b)) for b in inits)))
         out.append("")
-        entries.append("\t{%d, %d, first_%d, codes_%d, lengths_%d, labels_%d, %s, %d, %s, %s, %d}," % (
+        entries.append("\t{%d, %d, first_%d, codes_%d, lengths_%d, labels_%d, %s, %d, %s, %s, %d, %s, %d, %d}," % (
             tid, len(first) - 1, tid, tid, tid, tid, "places_%d" % tid if places else "NULL", len(places),
-            "initcodes_%d" % tid if inits else "NULL", "initlengths_%d" % tid if inits else "NULL", len(inits)))
+            "initcodes_%d" % tid if inits else "NULL", "initlengths_%d" % tid if inits else "NULL", len(inits),
+            "sounds_%d" % tid if sounds else "NULL", len(sounds), stream_start))
     out += ["const Avm1ClipData avm1_clips[] = {"] + entries + ["};", "const int avm1_clipCount = %d;" % len(entries), ""]
     if a.symbols:
         syms = sorted(movie.exports.items(), key=lambda kv: kv[1])
@@ -201,6 +267,14 @@ def main():
     else:
         out.append("const Avm1ButtonData avm1_buttons[] = {{0}};")
         out.append("const int avm1_buttonCount = 0;")
+    tvars = sorted(movie.edit_vars.items())
+    if tvars:
+        trows = ", ".join("{%d, %s, %s}" % (cid, cstr(vn), "true" if ih else "false") for cid, (vn, ih) in tvars)
+        out.append("const Avm1TextVar avm1_textVars[] = {%s};" % trows)
+        out.append("const int avm1_textVarCount = %d;" % len(tvars))
+    else:
+        out.append("const Avm1TextVar avm1_textVars[] = {{0, NULL, false}};")
+        out.append("const int avm1_textVarCount = 0;")
     out.append("const uint32_t avm1_movieBytes = %d;" % Path(a.movie).stat().st_size)
     out.append("const double avm1_movieRate = %r;" % movie.frame_rate)
     expected = Counter(block for _, block in movie.action_blocks)
@@ -208,13 +282,21 @@ def main():
         print("action block mismatch: %d missing, %d extra" % (
             sum((expected - packed).values()), sum((packed - expected).values())), file=sys.stderr)
         return 1
+    shards = []
     if a.native:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "as2c"))
-        from emit_avm1 import compile_movie
-        out[3:3] = compile_movie(unique, bytes_array)
+        from emit_avm1 import compile_movie_split
+        body_lines, shards = compile_movie_split(unique, bytes_array, split=a.split if a.out else 0)
+        out[3:3] = body_lines
     if a.out:
-        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(a.out).write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
+        out_path = Path(a.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        for stale in out_path.parent.glob(out_path.stem + "_b*.c"):
+            stale.unlink()
+        out_path.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
+        for suffix, s_lines in shards:
+            shard_path = out_path.with_name(out_path.stem + suffix)
+            shard_path.write_text("\n".join(s_lines) + "\n", encoding="utf-8", newline="\n")
     print("%s: %d timeline(s), %d action block(s) including %d clip event(s), %d move(s)%s" % (
         Path(a.movie).name, len(entries), sum(packed.values()), sum(len(e) for _, t in timelines for e in t.events.values()),
         sum(p[2] == -1 for _, t in timelines for p in t.places), " -> " + a.out if a.out else " (verified in memory)"))

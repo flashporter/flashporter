@@ -7,6 +7,22 @@
 
 ---
 
+## 2026-12-13 Güncel Durum Özeti (Koda Karşı Doğrulandı)
+
+| Madde | Güncel Durum | Doğrulama Notu |
+|---|---|---|
+| `emit_config.py` BOM / `emit_classes.py` çift `import copy` / `emit_calls.py` `import re` / `all_games.py` `.mode` | **KAPANDI** | Doğrulandı: BOM `False`, tek `import copy` (`emit_classes.py:3`), `emit_calls.py` `re` yok, `all_games.py` `.mode` yok. |
+| `MAINTENANCE_TOOLS_PATCHES_2026-12-08.md` P1–P8 & `port_override.py` `k == -1` | **KAPANDI (2026-12-13)** | P1–P8 canlı kodda doğrulandı; `tools/as2c/port_override.py` içindeki ölü `k == -1` dalı kaldırıldı. |
+| `push_rect` / `bool_sites` yapısal dönüşüm ve `conv` kaynak koruma | **DENENDİ / GERİ ALINDI (DOKUNMA)** | `docs/MIMARI_HEDEFLER.md:505-519`: yapısal rewrite `Level Up!` / `T_NullAsLocal` regresyonuna yol açtı; mevcut metin geçişleri kalıcı. |
+| `emit_expressions.py` `x_Binary` geçici değişkeni (string / untyped) | **DENENDİ / KAPATILDI (DOKUNMA)** | `docs/AS2C_GENERAL_PLAN.md:514-516`, `emit_expressions.py:270-272`: string zincirlerini ve `T_Date`/`T_DictKeys`/`T_Globals`'ı kırdı; yalnız sayısal sol operand (`NUM_CT`) için açık. |
+| `xml_lists` `xml_first()` yapısal dönüşümü + `name_search` | **DENENDİ / KAZANÇ YOK (METİN GEÇİŞİ KALICI)** | `docs/MIMARI_HEDEFLER.md:515-519`: üretilen C'de hiç eşleşmedi, `Xml_childAt` 24 kaldı; üç geçiş de metin geçişi olarak kalıyor. |
+| `tools/pictures/` yan-görünüm derinlik haritaları | **DENENDİ / İŞE YARAMADI** | `docs/PORTING_GUIDE.md:590`: 12 oyunda (2026-12-04) denendi, yan görünümde işe yaramadı. |
+| `F03` — `def walk(` döngüleri | **KAPANDI (2026-12-13)** | `tools/as2c/emit_base.py` içinde `walk_nodes` çıkarıldı ve `emit.py` / ilgili yerlerde kullanıldı. |
+| `swf.py:96` `Bits.read` sınır kontrolü | **KAPANDI (2026-12-13)** | `tools/avm1/swf.py` `Bits.read` EOF sınır koruması eklendi ve `test_avm1_native.py` (`test_bits_read_eof`) ile doğrulandı. |
+| `F01`, `F02`, `F04`, `F09`, `F10`, `F11`–`F13`, `F18`, `F63` | **AÇIK** | `emit.py:1640` `CTX`, `assemble.py:23` `OPS`, `port.py` global durumu ve uzun fonksiyonlar açık. |
+
+---
+
 ## 1. Yapı ve mimari
 
 **F01 · Yüksek · `tools/as2c/emit.py:32` (dosya: 1.933 satır)**

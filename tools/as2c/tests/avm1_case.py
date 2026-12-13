@@ -23,8 +23,40 @@ def write(folder):
     place = fx.tag(26, struct.pack("<BHH", 0xAE, 1, 7) + fx.matrix(tx=200) + fx.cxform((256, 256, 256, 0)) + b"child\0" + events + bytes(4))
     move = fx.place2(None, 1, fx.matrix(0, 1, -1, 0, tx=400), move=True)
     stop = fx.tag(12, a.op("stop") + a.op("end"))
+    # Whole-body AOT fixture: DefineFunction2 loop, ConstantPool closure, Bit/Modulo, InitObject/NewObject, SetTarget
+    loop_step = (
+        a.push_register(1) + a.push_register(2) + a.op("add2") + a.store_register(1) + a.op("pop")
+        + a.push_register(2) + a.op("decrement") + a.store_register(2) + a.op("pop")
+    )
+    cond = a.push_register(2) + a.push(0) + a.op("greater") + a.op("not")
+    jmp_back = a.jump(-(len(cond) + 5 + len(loop_step) + 5))
+    sum_body = (
+        a.push(0) + a.store_register(1) + a.op("pop")
+        + cond + a.if_(len(loop_step) + len(jmp_back))
+        + loop_step + jmp_back
+        + a.push_register(1) + a.op("return")
+    )
+    closure_inner = a.push(("const", 0)) + a.op("getVariable") + a.push(("const", 1)) + a.op("getMember") + a.op("return")
+    ctor_body = a.push("this") + a.op("getVariable") + a.push("v") + a.push(42) + a.op("setMember")
+    aot_code = (
+        a.constant_pool("aotObj", "k")
+        + a.define_function2("sumTo", [("n", 2)], sum_body, registers=3, flags=0x08)
+        + a.push("aotSum", 5, 1, "sumTo") + a.op("callFunction") + a.op("setVariable")
+        + a.push("aotObj", "k", 77, 1) + a.op("initObject") + a.op("setVariable")
+        + a.define_function("getK", [], closure_inner)
+        + a.push("aotClosure", 0, "getK") + a.op("callFunction") + a.op("setVariable")
+        + a.push("aotBits", 5, 3) + a.op("bitOr") + a.push(1) + a.op("bitLShift") + a.push(5) + a.op("modulo") + a.op("setVariable")
+        + a.define_function("Box", [], ctor_body)
+        + a.push("aotBox", 0, "Box") + a.op("newObject") + a.op("setVariable")
+        + a.push("aotInst", "aotBox") + a.op("getVariable") + a.push("Box") + a.op("getVariable") + a.op("op" if False else "strictEquals")
+        + a.op("pop")
+        + a.push("aotInst", "aotBox") + a.op("getVariable") + a.push("Box") + a.op("getVariable") + bytes([0x54]) + a.op("setVariable")
+        + a.push("aotType", "aotBox") + a.op("getVariable") + a.op("typeof") + a.op("setVariable")
+        + a.op("end")
+    )
+    aot_tag = fx.tag(12, aot_code)
     mark = fx.tag(12, a.push("ok", 4) + a.op("pushDuplicate") + a.op("add") + a.op("setVariable") + a.op("end"))
-    data = fx.swf([fx.sprite(7, [stop, mark, fx.show_frame()]), place, fx.show_frame(),
+    data = fx.swf([fx.sprite(7, [stop, mark, fx.show_frame()]), place, aot_tag, fx.show_frame(),
                    move, stop, fx.show_frame(), fx.tag(28, struct.pack("<H", 1)), fx.show_frame(),
                    place, fx.show_frame(), move, fx.show_frame(), fx.show_frame()])
     path = folder / "actions.swf"

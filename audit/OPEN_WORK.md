@@ -8,6 +8,16 @@ listeden çıkarıldı. Kapananların ayrıntılı geçmişi
 Kural: oyunların kendi kodu (çevrilen Flixel dahil) değiştirilmez. Oyun koduna ait bir maliyet ancak
 çevirici, runtime veya platformdaki genel bir değişiklikle azaltılabilir.
 
+## 13 Aralık 2026 güncellemesi
+
+- **AVM1 B2 bütün-gövde AOT tamamlandı (Faz 1):** `tools/as2c/emit_avm1_body.py` + `emit_avm1.py`, `as3/avm1.c` hızlı yardımcıları ve `FLASH_AVM1_PROF=1` / `FLASH_AVM1_INTERP=1` doğrulandı (`1238/1238` motor testi, `26 games, 0 failures` `all_games.py check build`, SM63 PC `2520.72 ms -> 509.32 ms`, Azahar 1. oda `9.15 -> 17.03 FPS`). Ayrıntılar [AVM1 AOT karar kaydında](plans/AVM1_AOT_2026-12-13.md).
+- **Kapanan / eski referans temizliği:** `flixel/*.c` el portu dosyaları artık depoda yok; `PF-09` büyük ölçüde kapandı (`SPLIT_BUDGET`). `gpu.c blend(100)`, `flash.h getTimer`, `IOErrorEvent`, `AsyncErrorEvent.clone`, `SharedObject` alias ve küçük Python temizlikleri zaten kapatılmış durumda.
+- **Doğrulanan tamamlanan hedefler (13 Aralık 2026 — Faz 2 & Faz 3):**
+  - AVM1 Faz 2: etkin olmayan alt ağaçları `Avm1Clip_advance`'ta atlama, çarpışma matris önbelleği + `.mask` ön-üretimi, dinamik `Graphics` poligon `hitTestPoint`, AVM1 ses backend bağlama + SWF ADPCM/PCM `.wav`, eğme/karıştırma/`clipDepth` ve eksik AVM1 GC yazma bariyerleri tamamlandı (`10/10` `@avm1`/`@avm1_places` 5 GC modu, SM63 PC `1154/1154` 0-diff PNG, SM63 Azahar ses/görsel temiz).
+  - Tüm oyunlar Faz 3: `AS3_GC_OBJ` kesin alan taraması (`As3GcRef` / `scan_obj`), `PF-14` (`3600` normal / `600` autotest+prof), `PF-12` (`emptyRun` geri çekilmesi) ve kısa ömürlü dizgi/`Point`/`Rectangle` nursery tahsisi (`as3_alloc_atomic_young`) uygulandı (`1258/1258` motor testi, SM63 PC `677.15 -> 534.92 ms`, `kingdom` Azahar `60.1 FPS`, `snailiad` `check`+`build` temiz).
+- **Denendi / işe yaramadı / geri alındı (tekrarlama):**
+  - `SwfClip` 4/16 koşum boyu ve 10+ kare bekleme (`docs/PORTING_GUIDE.md:967-969`), SM63 koşum 19–20 sabit/aşırı büyük sayfa bütçesi (`Codex/outputs/SM63.md:34-35`), Kingdom ilk-satır su örneklemesi ve GPU surface'i CPU'ya düşüren VRAM tahsis deneyi (`Codex/outputs/FlashPorter.md:57,61`), `C3D_FrameBegin`'i güncelleme öncesine alma (`docs/AS2C_GENERAL_PLAN.md:1229-1230`), linear heap'i 16 MB altına düşürme (`docs/AS2C_GENERAL_PLAN.md:870`), nursery ile heap parçalanmasını çözme (`docs/PORTING_GUIDE.md:760-761`), yan görünüm tek-görüntü derinlik haritaları (`docs/PORTING_GUIDE.md:590`), AS2C `push_rect`/`bool_sites`/`conv` kaynak koruma/`xml_first()`/`x_Binary` string-untyped geçici değişkeni (`docs/MIMARI_HEDEFLER.md:505-519`, `docs/AS2C_GENERAL_PLAN.md:514-516`) ve derlemeyi bozan `QUALITY_C` önerileri (`media.c:88`, `as3rt.h:450`). Ayrıntılar [PERFORMANS_BULGULARI](PERFORMANCE_FINDINGS.md) ve güncellenmiş `QUALITY_*` raporlarında.
+
 ## FlashGamesHub fikirlerinden aktarılanlar (9 Aralık 2026)
 
 [Flash3DS](https://github.com/dodosiiii/FlashGamesHub-Data) (AVM1/AS2 yorumlayıcısı) incelendi; FlashPorter'a

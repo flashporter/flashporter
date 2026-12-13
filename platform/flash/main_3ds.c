@@ -675,7 +675,7 @@ int main(void)
 	NativeKeyboard_openHook = show_keyboard;
 	u64 startTick = svcGetSystemTick();
 	volatile char stackBase = 0;
-	as3_gc_set_stack_base((const char *)&stackBase + 256);
+	as3_gc_set_stack_base((const void *)((uintptr_t)&stackBase + 256u));
 	BitmapData_lazyPixels = true; /* flash.h: a translated game reaches pixels only through the engine */
 	BitmapData_packing = true;    /* flash.h: idle pixel art kept with a palette */
 	as3_gc_incremental = true;    /* as3.h: the collection spread over the frames (translated code has the barrier) */
@@ -1025,15 +1025,21 @@ int main(void)
 				   freed no surface: Level Up! spent 210 ms every 2 s on them, 2026-11-21) */
 				static u64 lastForced;
 				static u32 forcedGap = 2000;
+				static uint32_t lastForcedRun;
 				u64 now = osGetTime();
 				if (Gpu_wantCollect && now - lastForced > forcedGap) {
-					if (lastForced != 0 && now - lastForced < 2 * (u64)forcedGap) {
+					bool emptyRun = lastForcedRun != 0 && as3_gc_runs > lastForcedRun &&
+						as3_gc_lastFreedKB < 64 && as3_gc_sinceLast < (256u << 10);
+					if (lastForced != 0 && (emptyRun || now - lastForced < 2 * (u64)forcedGap)) {
 						forcedGap = forcedGap * 2 < 60000 ? forcedGap * 2 : 60000;
 					} else {
 						forcedGap = 2000;
 					}
 					lastForced = now;
-					as3_gc_request(); /* as3.h: in pieces when incremental (the whole at once: 132 ms pauses) */
+					if (!emptyRun) {
+						as3_gc_request(); /* as3.h: in pieces when incremental (the whole at once: 132 ms pauses) */
+						lastForcedRun = as3_gc_runs;
+					}
 				}
 				Gpu_wantCollect = false;
 				as3_gc_safe_point();
@@ -1237,7 +1243,8 @@ int main(void)
 					Flash_prof[0] / 1000.0 / PROF_FRAMES, Flash_prof[1] / 1000.0 / PROF_FRAMES, Flash_prof[2] / 1000.0 / PROF_FRAMES,
 					Flash_prof[3] / 1000.0 / PROF_FRAMES, Flash_prof[4] / 1000.0 / PROF_FRAMES, Flash_prof[5] / 1000.0 / PROF_FRAMES,
 					Flash_prof[6] / 1000.0 / PROF_FRAMES);
-				if (frames % 600 == 0) { /* where the memory is (as3.h as3_gc_memory_text), every ~10 s */
+				uint32_t reportEvery = (autotest || Gpu3ds_profiling) ? 600u : 3600u;
+				if (frames % reportEvery == 0) { /* where the memory is (as3.h as3_gc_memory_text), every ~10 s in autotest/prof, ~60 s in normal play */
 					char mem[400];
 					as3_gc_memory_text(mem, sizeof mem);
 					fprintf(rlog, "   %s\n", mem);

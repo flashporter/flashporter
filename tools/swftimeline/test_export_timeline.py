@@ -3,10 +3,12 @@
 
     python tools/swftimeline/test_export_timeline.py
 """
+import io
 import struct
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -208,6 +210,69 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(export_timeline.field_name("lev02"), "lev02")
         self.assertEqual(export_timeline.field_name("_-2a"), "__2a")
         self.assertEqual(export_timeline.field_name("true "), "true_")
+
+    def test_compact_writes_alpha_mask(self):
+        # Alpha bits: 7x3 tile -> 21 pixels -> 3 bytes, LSB first across rows.
+        rgba = bytearray(7 * 3 * 4)
+        for px, py in ((2, 0), (1, 1), (6, 2)):
+            rgba[(py * 7 + px) * 4 + 3] = 255
+        bits = export_timeline.alpha_mask_bytes(rgba)
+        # Pixel bits: (2,0)->bit 2 (byte0=4); (1,1)->bit 8 (byte1=1); (6,2)->bit 20 (byte2=16).
+        self.assertEqual(bits, bytes([4, 1, 16]))
+
+        data = fx.swf([fx.shape_tag(32, 1, (0, 0, 20480, 5120)),
+                       fx.place2(1, 1, fx.matrix()), fx.show_frame()])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "large.swf"
+            path.write_bytes(data)
+            export_timeline.export(path, tmp, warn=self.fail, compact=True)
+            _, _, chars = read_timeline(Path(tmp) / "timeline.bin")
+            kind, record = chars[1]
+            self.assertEqual(kind, 5)
+            self.assertEqual(record.get("3fHH"), (0, 0, 1, 1024, 256))
+            for col in range(4):
+                dx, dy, rw, rh = record.get("BBHH")
+                mask = (Path(tmp) / ("1_%d.mask" % col)).read_bytes()
+                self.assertEqual(len(mask), (rw * rh + 7) // 8)
+                self.assertTrue(any(mask))
+
+    def test_decode_swf_adpcm_and_wav(self):
+        # 4-bit mono ADPCM: code_size=2 (4 bits/sample), init sample=100, init index=2 (step=9).
+        # First nibble 0b0010 (sign=0, delta=2): diff = floor((2 + 0.5) * 9 / 4) = 5 -> 105; idx = 2 + (-1) = 1 (step=8).
+        # Bitstream (MSB first): code_size(2)=2 (10), sample(16)=100 (0x0064), idx(6)=2 (000010), nib(4)=2 (0010).
+        bits = (2 << 26) | (100 << 10) | (2 << 4) | 2  # 28 bits total -> pack into 4 bytes << 4
+        data = struct.pack(">I", bits << 4)
+        pcm = export_timeline.decode_swf_adpcm(data, channels=1, sample_count=2)
+        self.assertEqual(struct.unpack("<2h", pcm), (100, 105))
+        wav = export_timeline.wav_bytes(pcm, rate=11025, channels=1, bits=16)
+        with wave.open(io.BytesIO(wav), "rb") as w:
+            self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()), (1, 2, 11025, 2))
+            self.assertEqual(w.readframes(2), pcm)
+
+    def test_export_assets_and_non_mp3_sounds(self):
+        bits = (2 << 26) | (100 << 10) | (2 << 4) | 2
+        adpcm_body = struct.pack(">I", bits << 4)
+        # DefineSound: fmt=1 (ADPCM), rate=1 (11025), 16-bit, mono -> how = (1<<4)|(1<<2)|(1<<1)|0 = 0x16
+        def_adpcm = fx.tag(14, struct.pack("<HBI", 7, 0x16, 2) + adpcm_body)
+        # DefineSound: fmt=3 (LE uncompressed PCM), rate=2 (22050), 16-bit, stereo -> how = (3<<4)|(2<<2)|(1<<1)|1 = 0x3B
+        pcm_raw = struct.pack("<4h", 10, -10, 200, -200)
+        def_pcm = fx.tag(14, struct.pack("<HBI", 8, 0x3B, 2) + pcm_raw)
+        mp3_raw = b"\xff\xfb\x90\x00MP3"
+        def_mp3 = fx.tag(14, struct.pack("<HBIh", 9, 0x28, 100, 0) + mp3_raw)
+        # ExportAssets (tag 56) exports all three sounds for AS2 Sound.attachSound without any StartSound tag.
+        exp_payload = struct.pack("<H", 3) + struct.pack("<H", 7) + b"boom\0" + struct.pack("<H", 8) + b"tone\0" + struct.pack("<H", 9) + b"song\0"
+        data = fx.swf([def_adpcm, def_pcm, def_mp3, fx.tag(56, exp_payload), fx.show_frame()])
+        with tempfile.TemporaryDirectory() as tmp:
+            swf = Path(tmp) / "snd.swf"
+            swf.write_bytes(data)
+            sounds = Path(tmp) / "sounds"
+            count = export_timeline.export(swf, Path(tmp) / "out", warn=self.fail, sounds_dir=sounds)
+            self.assertEqual(count["sounds"], 3)
+            self.assertEqual((sounds / "9.mp3").read_bytes(), mp3_raw)
+            with wave.open(str(sounds / "7.wav"), "rb") as w7:
+                self.assertEqual((w7.getnchannels(), w7.getframerate(), w7.getnframes()), (1, 11025, 2))
+            with wave.open(str(sounds / "8.wav"), "rb") as w8:
+                self.assertEqual((w8.getnchannels(), w8.getframerate(), w8.readframes(2)), (2, 22050, pcm_raw))
 
 
 if __name__ == "__main__":

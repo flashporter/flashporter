@@ -5,6 +5,7 @@ package flash.display
 {
 	import flash.geom.ColorTransform;
 	import flash.media.Sound;
+	import flash.media.SoundBackend;
 	import flash.media.SoundChannel;
 	import flash.text.TextField;
 	import flash.utils.getTimer;
@@ -33,7 +34,10 @@ package flash.display
 			if ((flags & 2) != 0 && voice != null && getTimer() < voice[1] + voice[2])
 				return;
 			var s:Sound = new Sound();
-			s.loadEmbedded("_swf/sound" + id + ".mp3");
+			var path:String = "_swf/sound" + id + ".mp3";
+			if (!SoundBackend.exists(path))
+				path = "_swf/sound" + id + ".wav";
+			s.loadEmbedded(path);
 			var channel:SoundChannel = s.play(0, loops - 1);
 			soundsStarted++;
 			_voices[id] = [channel, getTimer(), s.length * loops];
@@ -127,6 +131,8 @@ package flash.display
 				t.htmlText = c.text;
 			else
 				t.text = c.text;
+			t.x = c.x;
+			t.y = c.y;
 			return t;
 		}
 
@@ -163,12 +169,7 @@ package flash.display
 			}
 			o.x = x;
 			o.y = y;
-			var sy:Number = Math.sqrt(e.c * e.c + e.d * e.d);
-			if (e.a * e.d - e.b * e.c < 0)
-				sy = -sy;
-			o.scaleX = Math.sqrt(e.a * e.a + e.b * e.b);
-			o.scaleY = sy;
-			o.rotation = Math.atan2(e.b, e.a) * 180 / Math.PI;
+			o.setMatrix2x2(e.a, e.b, e.c, e.d);
 		}
 
 		private static function load():void

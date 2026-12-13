@@ -75,3 +75,7 @@ def write(folder):
         width = 3 if index == 128 else 256
         pixels = bytes([index + 1, 0, 0, 255]) * (width * 4)
         (Path(folder) / ("90_%d.argb" % index)).write_bytes(export_timeline.output.argb_bytes(width, 4, pixels))
+
+    # Pre-exported 1-bit mask with NO .argb file (proves tileHit reads .mask without decoding pixels).
+    # 10x3 pixels: bit 17 = (7, 1), bit 22 = (2, 2) -> byte 2 = (1 << 1) | (1 << 6) = 66.
+    (Path(folder) / "91_0.mask").write_bytes(bytes([0, 0, 66, 0]))

@@ -749,6 +749,7 @@ void As3Bytes_set_length(As3Bytes *b, uint32_t length);
 int32_t As3Bytes_get(As3Bytes *b, int32_t index); /* b[i]: 0..255, undefined outside -> 0 */
 void As3Bytes_set(As3Bytes *b, int32_t index, int32_t value);
 void As3Bytes_copyOut(As3Bytes *b, uint32_t at, void *to, uint32_t n); /* n bytes from `at` (they must be there) */
+void As3Bytes_copyIn(As3Bytes *b, uint32_t at, const void *from, uint32_t n);
 const char *As3Bytes_text(As3Bytes *b); /* all of it as a C string, not a copy when it can */
 bool As3Bytes_readBoolean(As3Bytes *b);
 int32_t As3Bytes_readByte(As3Bytes *b);

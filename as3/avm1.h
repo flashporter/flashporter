@@ -13,6 +13,8 @@
 #include "as3.h"
 #include "as3rt.h"
 
+#define AVM1_MAX_STEPS 1000000
+
 /* a button's action records (DefineButton2): the conditions are the SWF's ButtonActionCondition bits */
 typedef struct Avm1ButtonData {
 	int id;
@@ -36,14 +38,39 @@ typedef struct Avm1Sound {
 	void (*stop)(int voice);
 	void (*setVolume)(int voice, Number volume); /* 0..100 */
 	void (*setPan)(int voice, Number pan);       /* -100..100 */
+	bool (*finished)(int voice);
+	Number (*position)(int voice);
 } Avm1Sound;
 
 struct Avm1;
 typedef bool (*Avm1Sequence)(struct Avm1 *, const unsigned char *, uint32_t, uint32_t, const Any *);
+typedef bool (*Avm1BodyFn)(struct Avm1 *vm, Any *targetClip, As3Dict *baseScope, bool *returned);
+typedef struct Avm1Body {
+	uint32_t offset;
+	uint32_t length;
+	Avm1BodyFn fn;
+	uint8_t flags; /* bit 0: noLocalScope, bit 1: noArguments */
+} Avm1Body;
+typedef struct Avm1Param {
+	const char *name;
+	uint8_t reg;
+} Avm1Param;
+typedef struct Avm1FuncDef {
+	uint32_t offset;
+	uint32_t length;
+	const char *name;
+	const Avm1Param *params;
+	uint16_t paramCount;
+	int16_t regCount;
+	uint16_t flags;
+	const Avm1Body *body;
+} Avm1FuncDef;
 typedef struct Avm1Program {
 	const unsigned char *source, *sites;
 	const Avm1Sequence *sequences;
 	uint32_t length;
+	const Avm1Body *bodies;
+	uint32_t bodyCount;
 } Avm1Program;
 
 typedef struct Avm1 {
@@ -68,6 +95,9 @@ typedef struct Avm1 {
 	int symbolCount;
 	const struct Avm1ButtonData *buttons; /* its buttons (Avm1Movie_setButtons) */
 	int buttonCount;
+	const struct Avm1TextVar *textVars; /* DefineEditText variable bindings */
+	int textVarCount;
+	As3List *boundTexts;
 	As3Dict *global;  /* _global: one object for every clip and function */
 	As3Dict *clipProto; /* MovieClip.prototype, shared within this VM */
 	As3Dict *objectProto; /* Object.prototype: the root of every AS2 object */
@@ -79,13 +109,24 @@ typedef struct Avm1 {
 	void (*fsCommand)(const char *command, const char *arg);
 	/* the sound backend, set by the platform (AS2 Sound) */
 	const Avm1Sound *sound;
+	As3List *activeSounds;
 	As3Dict *soundProto; /* Sound.prototype */
 	As3Dict *xmlProto;   /* XML.prototype (AS2 XML) */
 	const struct Avm1ClipData **library;
 	int librarySize;
 	const Avm1Program *program;
 	uint32_t compiledSteps;
+	uint32_t interpSteps;
+	uint32_t stackBase;
+	As3List *poolCache;
+	bool everWith;
+	bool protoHasEnterFrame;
+	uint32_t advanceVisits;
+	void *prof; /* opt-in body profiler (Avm1_profEnable), NULL when disabled */
 } Avm1;
+
+void Avm1_profEnable(Avm1 *vm, bool on);
+void Avm1_profReport(const Avm1 *vm, void *file);
 
 Any Avm1_loadProperty(Avm1 *vm, Any current, Any target, Any index);
 void Avm1_storeProperty(Avm1 *vm, Any current, Any target, Any index, Any value);
@@ -98,6 +139,42 @@ Any Avm1_loadMember(Any object, Any key);
 Any Avm1_loadVariable(Avm1 *vm, Any key);
 void Avm1_storeMember(Any object, Any key, Any value);
 void Avm1_storeVariable(Avm1 *vm, Any key, Any value);
+
+/* Whole-body AOT runtime helpers */
+Any Avm1_getVarPlain(Avm1 *vm, const char *name, uint32_t *hint);
+void Avm1_setVarPlain(Avm1 *vm, const char *name, Any value, uint32_t *hint);
+Any Avm1_getVarName(Avm1 *vm, const char *name);
+void Avm1_setVarName(Avm1 *vm, const char *name, Any value);
+Any Avm1_getMemberPlain(Any object, const char *name, uint32_t *hint);
+void Avm1_setMemberPlain(Any object, const char *name, Any value, uint32_t *hint);
+Any Avm1_getMemberName(Any object, const char *name);
+void Avm1_setMemberName(Any object, const char *name, Any value);
+bool Avm1_callMethodArgs(Avm1 *vm, Any object, const char *name, int argc, const Any *args, Any *out);
+bool Avm1_callFunctionArgs(Avm1 *vm, const char *name, int argc, const Any *args, Any *out);
+bool Avm1_newObjectArgs(Avm1 *vm, const char *name, int argc, const Any *args, Any *out);
+bool Avm1_newMethodArgs(Avm1 *vm, Any receiver, Any method, int argc, const Any *args, Any *out);
+Any Avm1_defineFunc(Avm1 *vm, const Avm1FuncDef *def);
+void Avm1_setConstPool(Avm1 *vm, uint32_t poolId, const char *const *strings, int count);
+void Avm1_push(Avm1 *vm, Any v);
+void Avm1_setTarget(Avm1 *vm, Any *targetClip, As3Dict *baseScope, Any target);
+void Avm1_gotoFrame(Avm1 *vm, Any targetClip, int frame, bool play);
+void Avm1_gotoLabel(Avm1 *vm, Any targetClip, const char *label);
+void Avm1_gotoFrame2(Avm1 *vm, Any targetClip, Any arg, bool play, int bias);
+void Avm1_stepFrame(Avm1 *vm, Any targetClip, int delta);
+void Avm1_setPlaying(Any targetClip, bool play);
+Any Avm1_initObject(Avm1 *vm, int count, const Any *pairs);
+Any Avm1_initArray(int count, const Any *items);
+Any Avm1_delete2(Avm1 *vm, const char *name);
+void Avm1_defineLocal(Avm1 *vm, const char *name, Any value);
+void Avm1_defineLocal2(Avm1 *vm, const char *name);
+Any Avm1_instanceOf(Any object, Any ctor);
+Any Avm1_typeOf(Any v);
+void Avm1_enumerate2(Avm1 *vm, Any object);
+void Avm1_removeSprite(Avm1 *vm, Any targetClip, Any target);
+void Avm1_getURL(Avm1 *vm, const char *url, const char *target);
+Any Avm1_random(Any maxVal);
+Any Avm1_bitOp(int op, Any a, Any b);
+const char *Avm1_nameOf(Any v);
 
 static inline uint32_t Avm1_u32(const unsigned char *p)
 {
@@ -116,6 +193,12 @@ bool Avm1_run(Avm1 *vm, const unsigned char *code, uint32_t length);
 /* the top of the stack, ANY_UNDEF when empty (tests) */
 Any Avm1_top(Avm1 *vm);
 
+typedef struct Avm1TextVar {
+	int id;
+	const char *varName;
+	bool isHtml;
+} Avm1TextVar;
+
 /* one timeline of a movie, as tools/avm1/avm1c.py writes it from a SWF */
 typedef struct Avm1Event {
 	uint32_t flags; /* SWF ClipEventFlags */
@@ -123,6 +206,15 @@ typedef struct Avm1Event {
 	const unsigned char *code;
 	uint32_t length;
 } Avm1Event;
+
+typedef struct Avm1Filter {
+	uint8_t kind; /* 0: DropShadow, 1: Blur, 2: Glow, 3: Bevel, 6: ColorMatrix */
+	uint32_t color;
+	uint32_t color2;
+	float p[8];
+	const float *matrix;
+	uint8_t flags;
+} Avm1Filter;
 
 typedef struct Avm1Place {
 	int frame;  /* 1 based: the frame it happens on */
@@ -136,7 +228,20 @@ typedef struct Avm1Place {
 	const Avm1Event *events;
 	int eventCount;
 	int alphaPlusOne; /* zero keeps the old alpha, 1 is transparent and 257 opaque */
+	uint8_t blend;
+	uint16_t clipDepth;
+	bool hasSkew;
+	Number ma, mb, mc, md;
+	const Avm1Filter *filters;
+	int filterCount;
 } Avm1Place;
+typedef struct Avm1SoundEvent {
+	int frame;
+	int id;
+	uint8_t flags; /* bit 0: SyncStop, bit 1: SyncNoMultiple */
+	uint16_t loops;
+} Avm1SoundEvent;
+
 typedef struct Avm1ClipData {
 	int id;          /* the sprite id, 0 for the root */
 	int frameCount;
@@ -150,6 +255,9 @@ typedef struct Avm1ClipData {
 	const unsigned char *const *init;
 	const uint32_t *initLength;
 	int initCount;
+	const Avm1SoundEvent *sounds;
+	int soundCount;
+	int streamStartFrame;
 } Avm1ClipData;
 
 /* A movie clip for AVM1: a scope object with a timeline of its own. Its frame
@@ -175,6 +283,8 @@ Any Avm1Movie_new(Avm1 *vm, const Avm1ClipData *clips, int count);
 void Avm1Movie_setSymbols(Avm1 *vm, const Avm1Symbol *symbols, int count);
 /* its buttons (DefineButton2 records), for the clips a timeline places */
 void Avm1Movie_setButtons(Avm1 *vm, const Avm1ButtonData *buttons, int count);
+/* DefineEditText variable bindings */
+void Avm1Movie_setTextVars(Avm1 *vm, const Avm1TextVar *vars, int count);
 /* one frame of the root clip (and its children) */
 void Avm1Movie_mouse(Avm1 *vm, Any clip, bool down);
 bool Avm1Movie_advance(Avm1 *vm, Any movie);

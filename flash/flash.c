@@ -365,8 +365,8 @@ void BitmapData_packIdle(void)
 			continue; /* dead, its finalizer (pack_forget) not run yet: its pixels may be freed already */
 		}
 		if (check && (!as3_gc_is_live(bd) || (bd->pixels != NULL && !as3_gc_is_live(bd->pixels)))) {
-			fprintf(stderr, "PACK_CHECK: listed bitmap %p (slot %u of %u) %s; serial %u %dx%d\n", (void *)bd, k, packCount,
-				!as3_gc_is_live(bd) ? "is not alive" : "has dead pixels", bd->serial, (int)bd->width, (int)bd->height);
+			fprintf(stderr, "PACK_CHECK: listed bitmap %p (slot %lu of %lu) %s; serial %lu %dx%d\n", (void *)bd, (unsigned long)k, (unsigned long)packCount,
+				!as3_gc_is_live(bd) ? "is not alive" : "has dead pixels", (unsigned long)bd->serial, (int)bd->width, (int)bd->height);
 			abort();
 		}
 		uint32_t since = packFrame - bd->packSeen;
@@ -906,22 +906,11 @@ static void BitmapData_copyPixels_impl(BitmapData *self, const BitmapData *sourc
 	}
 }
 
-static inline uint32_t clamp255(Number v)
-{
-	if (v <= 0) {
-		return 0;
-	}
-	if (v >= 255) {
-		return 255;
-	}
-	return (uint32_t)v;
-}
-
 static inline uint32_t apply_ct(uint32_t c, const ColorTransform *t)
 {
 	uint32_t a = c >> 24, r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
-	return argb(clamp255(a * t->alphaMultiplier + t->alphaOffset), clamp255(r * t->redMultiplier + t->redOffset),
-		clamp255(g * t->greenMultiplier + t->greenOffset), clamp255(b * t->blueMultiplier + t->blueOffset));
+	return argb(flash_clamp255(a * t->alphaMultiplier + t->alphaOffset), flash_clamp255(r * t->redMultiplier + t->redOffset),
+		flash_clamp255(g * t->greenMultiplier + t->greenOffset), flash_clamp255(b * t->blueMultiplier + t->blueOffset));
 }
 
 static void BitmapData_colorTransform_impl(BitmapData *self, Rectangle rect, const ColorTransform *colorTransform)
@@ -945,7 +934,7 @@ static void BitmapData_colorTransform_impl(BitmapData *self, Rectangle rect, con
 				uint32_t p = row[x], q = 0;
 				for (int k = 0; k < 4; k++) {
 					int sh = 24 - 8 * k;
-					q |= (uint32_t)(uint8_t)clamp255(((p >> sh) & 255) * mul[k] + off[k]) << sh;
+					q |= (uint32_t)(uint8_t)flash_clamp255(((p >> sh) & 255) * mul[k] + off[k]) << sh;
 				}
 				row[x] = self->transparent ? q : (q | 0xFF000000u);
 			}
@@ -954,7 +943,7 @@ static void BitmapData_colorTransform_impl(BitmapData *self, Rectangle rect, con
 	}
 	for (int k = 0; k < 4; k++)
 		for (int v = 0; v < 256; v++)
-			lut[k][v] = (uint8_t)clamp255(v * mul[k] + off[k]);
+			lut[k][v] = (uint8_t)flash_clamp255(v * mul[k] + off[k]);
 	for (int32_t y = c.y0; y < c.y1; y++) {
 		uint32_t *row = &self->pixels[y * self->width];
 		for (int32_t x = c.x0; x < c.x1; x++) {
@@ -3091,7 +3080,7 @@ bool BitmapData_hitTest(const BitmapData *self, Point firstPoint, uint32_t first
 
 Point *Point_alloc(Number x, Number y)
 {
-	Point *p = as3_alloc_atomic(sizeof *p); /* numbers only: the collector does not scan it */
+	Point *p = as3_alloc_atomic_young(sizeof *p); /* numbers only: the collector does not scan it */
 	p->x = x;
 	p->y = y;
 	return p;
@@ -3100,7 +3089,7 @@ Point *Point_alloc(Number x, Number y)
 Rectangle *Rectangle_alloc(Number x, Number y, Number w, Number h)
 {
 	/* numbers only: not scanned (Snailiad keeps 248 000 tile rectangles, a large part of each collection) */
-	Rectangle *r = as3_alloc_atomic(sizeof *r);
+	Rectangle *r = as3_alloc_atomic_young(sizeof *r);
 	*r = Rectangle_new(x, y, w, h);
 	return r;
 }

@@ -17,6 +17,7 @@
 
 void host_profile_start(void);
 void host_profile_report(FILE *out);
+uint64_t host_now_us(void);
 /* a crash (bad memory access, stack overflow) prints the functions on the stack, with their
    names, to stderr before the program ends: the first lines name the function that crashed and
    a recursion shows as the same names again and again */
@@ -323,9 +324,21 @@ void host_crash_handler(void)
 	SetThreadStackGuarantee(&reserve);
 	AddVectoredExceptionHandler(1, on_crash);
 }
+
+uint64_t host_now_us(void)
+{
+	static LARGE_INTEGER freq;
+	LARGE_INTEGER now;
+	if (freq.QuadPart == 0) {
+		QueryPerformanceFrequency(&freq);
+	}
+	QueryPerformanceCounter(&now);
+	return freq.QuadPart > 0 ? (uint64_t)((now.QuadPart * 1000000ULL) / (uint64_t)freq.QuadPart) : 0;
+}
 #else
 void host_profile_start(void) {}
 void host_profile_report(FILE *out) { (void)out; }
 void host_crash_handler(void) {}
 void host_print_stack(FILE *out, int depth) { (void)out, (void)depth; }
+uint64_t host_now_us(void) { return 0; }
 #endif

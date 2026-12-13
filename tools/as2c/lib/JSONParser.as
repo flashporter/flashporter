@@ -5,17 +5,17 @@ package
 	{
 		public var text:String;
 		public var at:int = 0;
-	
+
 		public function JSONParser(text:String)
 		{
 			this.text = text == null ? "null" : text;
 		}
-	
+
 		public function fail():void
 		{
 			throw new SyntaxError("Error #1132: Invalid JSON parse input.", 1132);
 		}
-	
+
 		public function space():void
 		{
 			while (at < text.length) {
@@ -25,7 +25,7 @@ package
 				at++;
 			}
 		}
-	
+
 		public function value():*
 		{
 			space();
@@ -53,7 +53,7 @@ package
 			fail();
 			return null;
 		}
-	
+
 		private function object():Object
 		{
 			var o:Object = {};
@@ -82,7 +82,7 @@ package
 			}
 			return o;
 		}
-	
+
 		private function array():Array
 		{
 			var a:Array = [];
@@ -103,7 +103,7 @@ package
 			}
 			return a;
 		}
-	
+
 		private function string():String
 		{
 			var out:String = "";
@@ -144,7 +144,7 @@ package
 			fail();
 			return out;
 		}
-	
+
 		private function digits():int
 		{
 			var from:int = at;

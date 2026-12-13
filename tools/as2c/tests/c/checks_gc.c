@@ -445,3 +445,223 @@ static int check_gc_store_field(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @gc_exact: AS3_GC_OBJ scans only declared pointer/Any offsets via As3Class.gcRefs, skipping numeric words. */
+static int check_gc_exact(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const As3GcRef refs[] = {
+		{(uint16_t)offsetof(TestExactObj, ptr), 0},
+		{(uint16_t)offsetof(TestExactObj, anyVal), 1}
+	};
+	static const As3Class exactClass = {"TestExactObj", NULL, NULL, NULL, refs, 2};
+	static const As3Class zeroClass = {"TestZeroObj", NULL, NULL, NULL, as3_gc_no_refs, 0};
+
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	as3_gc_nursery = as3_gc_remembering = true;
+
+	TestExactObj *obj = as3_alloc_class_obj(sizeof *obj);
+	obj->klass = &exactClass;
+	TestZeroObj *zero = as3_alloc_class_obj(sizeof *zero);
+	zero->klass = &zeroClass;
+	void *keptPtr = as3_alloc_atomic(32);
+	void *keptAny = as3_alloc_atomic(32);
+	AS3_STORE_FIELD(void *, obj, obj->ptr, keptPtr);
+	AS3_STORE_WB_ANY(obj->anyVal, any_raw(keptAny));
+	markingChain = obj;
+	obj = NULL;
+	zero = NULL;
+	keptPtr = NULL;
+	keptAny = NULL;
+
+	as3_gc_collect();
+	TestExactObj *liveObj = (TestExactObj *)markingChain;
+	if (!as3_gc_is_live(liveObj) || !as3_gc_is_live(liveObj->ptr) || !as3_gc_is_live(liveObj->anyVal.u.p)) {
+		printf("exact object or its referenced fields were collected\n");
+		return 1;
+	}
+
+	/* Sub-check 1: minor GC remember_card for old AS3_GC_OBJ storing young pointers */
+	as3_gc_minor_at_safe_point();
+	void *yPtr = as3_alloc_atomic_young(32);
+	void *yAny = as3_alloc_atomic_young(32);
+	AS3_STORE_FIELD(void *, liveObj, liveObj->ptr, yPtr);
+	AS3_STORE_WB_ANY(liveObj->anyVal, any_raw(yAny));
+	yPtr = NULL;
+	yAny = NULL;
+	scrub_stack();
+	as3_gc_minor_at_safe_point();
+	if (!as3_gc_is_live(liveObj->ptr) || !as3_gc_is_live(liveObj->anyVal.u.p)) {
+		printf("minor GC remember_card dropped young field of AS3_GC_OBJ\n");
+		return 1;
+	}
+
+	/* Sub-check 2: numeric field holding pointer bit-pattern must NOT retain the target block */
+	uintptr_t hidden = exact_probe_hidden(liveObj);
+	scrub_stack();
+	as3_gc_collect();
+	as3_gc_collect();
+	if (as3_gc_is_live((void *)(hidden ^ STALE_MASK))) {
+		printf("numeric field num0 retained probe block (exact scan did not skip it)\n");
+		return 1;
+	}
+
+	/* Sub-check 3: AS3_GC_OBJ with NULL klass must be safe */
+	TestExactObj *nullK = as3_alloc_class_obj(sizeof *nullK);
+	nullK->klass = NULL;
+	AS3_STORE_FIELD(void *, liveObj, liveObj->ptr, nullK);
+	nullK = NULL;
+	scrub_stack();
+	as3_gc_collect();
+	if (!as3_gc_is_live(liveObj->ptr)) {
+		printf("NULL klass exact object was collected\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gc_nursery_lazy_mark: AS3_GC_OBJ pool slot reuse + nursery_sweep_cls mid-incremental marking (collisionsdemo, 2026-12-13) */
+static int check_gc_nursery_lazy_mark(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const As3GcRef lazyRefs[] = {
+		{(uint16_t)offsetof(TestLazyObj, next), 0},
+		{(uint16_t)offsetof(TestLazyObj, extra), 1}
+	};
+	static const As3Class lazyClass = {"TestLazyObj", NULL, NULL, NULL, lazyRefs, 2};
+
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_add_root(&lazyYoungRoot, sizeof lazyYoungRoot);
+	as3_gc_add_root(lazyReuseRoots, sizeof lazyReuseRoots);
+	as3_gc_enabled = true;
+	as3_gc_incremental = true;
+	as3_gc_verify = true;
+	as3_gc_nursery = as3_gc_remembering = true;
+
+	/* Part A: freed AS3_GC_OBJ pool slots reused for AS3_GC_ATOMIC and plain blocks with invalid word 0 */
+	lazy_drop_batch(&lazyClass, 256);
+	scrub_stack();
+	as3_gc_minor_at_safe_point();
+	as3_gc_collect();
+	as3_gc_collect();
+
+	for (int i = 0; i < 256; i++) {
+		uintptr_t *a = as3_alloc_atomic_young(sizeof(TestLazyObj));
+		a[0] = (uintptr_t)0xDEADBEEFu;
+		lazyReuseRoots[i] = a;
+	}
+	for (int i = 256; i < 512; i++) {
+		uintptr_t *p = as3_gc_alloc(sizeof(TestLazyObj), AS3_GC_NEW);
+		p[0] = (uintptr_t)0xDEADBEEFu;
+		lazyReuseRoots[i] = p;
+	}
+	as3_gc_minor_at_safe_point();
+	for (int i = 256; i < 512; i++) {
+		void **p = (void **)lazyReuseRoots[i];
+		void *c = as3_alloc_atomic_young(16);
+		AS3_STORE_WB(void *, p[1], c);
+	}
+	scrub_stack();
+	as3_gc_minor_at_safe_point();
+	as3_gc_collect();
+	for (int i = 0; i < 512; i++) {
+		if (!as3_gc_is_live(lazyReuseRoots[i])) {
+			printf("reused slot %d died\n", i);
+			return 1;
+		}
+		if (i >= 256 && !as3_gc_is_live(((void **)lazyReuseRoots[i])[1])) {
+			printf("child of reused plain slot %d died\n", i);
+			return 1;
+		}
+	}
+	memset(lazyReuseRoots, 0, sizeof lazyReuseRoots);
+
+	/* Part B: dead young AS3_GC_OBJ in todo/fresh + pool_alloc -> nursery_sweep_cls mid-incremental marking */
+	chain_blocks(30000);
+	void **oldBox = as3_gc_alloc(64, 0);
+	lazyYoungRoot = oldBox;
+	as3_gc_minor_at_safe_point();
+	lazy_attach_young_chain(&lazyClass, oldBox, 512);
+
+	as3_gc_request();
+	if (!as3_gc_marking) {
+		printf("incremental marking did not start\n");
+		return 1;
+	}
+	as3_gc_safe_point();
+	if (!as3_gc_marking) {
+		printf("incremental marking finished before minor collection\n");
+		return 1;
+	}
+	oldBox[0] = NULL;
+	oldBox = NULL;
+	lazyYoungRoot = NULL;
+	scrub_stack();
+	as3_gc_minor_at_safe_point();
+	if (!as3_gc_marking) {
+		printf("incremental marking finished during minor collection\n");
+		return 1;
+	}
+	lazy_alloc_atomic_poison(sizeof(TestLazyObj), 1024);
+	while (as3_gc_marking) {
+		as3_gc_safe_point();
+	}
+	as3_gc_collect();
+	int kept = 0;
+	for (void **b = markingChain; b != NULL; b = b[0]) {
+		if (!as3_gc_is_live(b)) {
+			printf("markingChain node %d died\n", kept);
+			return 1;
+		}
+		kept++;
+	}
+	if (kept != 30000) {
+		printf("markingChain length %d, expected 30000\n", kept);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gc_verify_nonclass: verify_marks must not dereference non-As3Class* word 0 (avm1/verify_marks fix, 2026-12-13) */
+static int check_gc_verify_nonclass(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_add_root(&verifyParent, sizeof verifyParent);
+	as3_gc_enabled = true;
+	as3_gc_incremental = true;
+	as3_gc_verify = true;
+
+	chain_blocks(30000);
+	void **parent = as3_gc_alloc(64, 0);
+	parent[0] = (void *)(uintptr_t)0x12345678u;
+	verifyParent = parent;
+	uintptr_t hidden = verify_hidden_child();
+	scrub_stack();
+
+	as3_gc_request();
+	if (!as3_gc_marking) {
+		printf("incremental marking did not start\n");
+		return 0;
+	}
+	as3_gc_safe_point();
+	if (!as3_gc_marking) {
+		printf("incremental marking finished too early\n");
+		return 0;
+	}
+	parent[2] = (void *)(hidden ^ STALE_MASK); /* deliberate missing write barrier */
+	while (as3_gc_marking) {
+		as3_gc_safe_point();
+	}
+	printf("missed verify\n");
+	return 0;
+}

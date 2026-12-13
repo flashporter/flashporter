@@ -105,6 +105,11 @@ static void copy_in(As3Bytes *b, uint32_t at, const void *from, uint32_t n)
 	}
 }
 
+void As3Bytes_copyIn(As3Bytes *b, uint32_t at, const void *from, uint32_t n)
+{
+	copy_in(b, at, from, n);
+}
+
 /* n bytes of one array into another; or within one: as memmove */
 static void copy_between(As3Bytes *to, uint32_t toAt, As3Bytes *from, uint32_t at, uint32_t n)
 {

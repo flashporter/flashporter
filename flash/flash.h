@@ -44,6 +44,17 @@ const char *Rectangle_toString(const Rectangle *r);
 const char *Matrix_toString(const Matrix *m);
 const char *ColorTransform_toString(const ColorTransform *c);
 
+static inline uint32_t flash_clamp255(Number v)
+{
+	if (!(v > 0)) {
+		return 0;
+	}
+	if (v >= 255) {
+		return 255;
+	}
+	return (uint32_t)v;
+}
+
 static inline Point Point_new(Number x, Number y) { return (Point){x, y}; }
 static inline Rectangle Rectangle_new(Number x, Number y, Number w, Number h) { return (Rectangle){x, y, w, h}; }
 /* the constructors a class extending Point / Rectangle calls (super(x, y, ...)): self is that object

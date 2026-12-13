@@ -6,6 +6,31 @@
 > Satır numaraları ilk taramanın tarihine aittir. [Açık işler listesi](OPEN_WORK.md).
 > 8 Aralık 2026: PF-19 (kayıt yazımı) kapandı ve buradan çıkarıldı; ayrıntısı git geçmişinde ve OPEN_WORK.md'de.
 
+## 13 Aralık 2026 güncel durum özeti
+
+- **Eski `flixel/*.c` referansları kalktı:** `flixel/` dizini artık depoda yok; Flixel sınıfları `as2c` çıktısı olarak derleniyor.
+- **Güncel doğrulanan açık maddeler:**
+  - `PF-12`: **KAPANDI / İYİLEŞTİRİLDİ** (`platform/flash/main_3ds.c:1029` `Gpu_wantCollect` kontrolüne `emptyRun` kontrolü eklendi: önceki zorlamalı GC `< 64 KB` boşaltıp `< 256 KB` tahsis edilmişse yedekleme aralığı uzatılıp gereksiz artımlı GC tetiklemesi atlanıyor).
+  - `PF-14`: **KAPANDI / İYİLEŞTİRİLDİ** (`platform/flash/main_3ds.c:1240` `as3_gc_memory_text` ve doku/ses tanı dökümü normal oyunda 3600 kareye (~60 s) seyreltildi; `autotest || Gpu3ds_profiling` koşumlarında 600 kare korundu).
+  - `PF-05` / `PF-21`: **AÇIK** (iş yükü ve profil tabanlı genel motor/çevirici fırsatları).
+  - `PF-09`: **BÜYÜK ÖLÇÜDE KAPANDI** (`SPLIT_BUDGET` hedef gruplama mevcut; yalnızca profilde görünürse ek target gruplama).
+  - GC & bellek (**FAZ 3 DOĞRULANDI 2026-12-13**): `AS3_GC_OBJ` + `As3GcRef` kesin referans taraması (`as3/as3.h`, `as3/as3gc.c:scan_obj`, `tools/as2c/emit_classes.py`) ve kısa ömürlü dizgi/`Point`/`Rectangle` bloklarının nursery tahsisi (`as3_alloc_atomic_young`) uygulandı. Doğrulama: `1258/1258` motor testi, `SM63` PC `677.15 -> 534.92 ms` (`59722 -> 50008 KB live`), SM63 Azahar `old atomic` `7.0 -> 4.6 KB/frame` (`-34%`), `kingdom` Azahar `60.1 FPS` (`game avg 8.9 ms`, `old atomic 0.2 KB/frame`), `snailiad` `check` + `build` temiz.
+  - AVM1: B2 bütün-gövde AOT + Faz 2 (alt ağaç atlama, `.mask` önbelleği, dinamik `Graphics` poligon `hitTestPoint`, ses/ADPCM `.dsp`, skew/blend/`clipDepth`) tamamlandı.
+
+### Denendi / işe yaramadı / geri alındı / elendi (tekrarlama)
+
+- **`SwfClip` koşum boyu ve bekleme süresi (`docs/PORTING_GUIDE.md:967-969`):** 4'lük koşumlar (daha çok GPU komutu), 16'lık koşumlar (tek tuğla için tüm koşumun yeniden pişirilmesi) ve daha uzun/katlanan bekleme (10+ kare; tarama maliyeti pişirmeden fazla) **denendi ve daha kötü çıktı** — 8'lik koşum + 4 kare bekleme korunmalı.
+- **SM63 sabit yüksek-ayrıntı / aşırı büyük sayfa bütçesi (`Codex/outputs/SM63.md:34-35`, koşum 19–20):** Sabit sayfa sayısı ve aşırı büyük çözülmüş alan bütçesi FPS'i `2.89–2.90`'a düşürdü, kırpılmış okuma ve zemin kaybına yol açtı — kırpılmış sayfalar + 12 MiB bütçe + bağımsız maskeler seçildi.
+- **Kingdom su yansıması ilk-satır örneklemesi (`Codex/outputs/FlashPorter.md:57`):** Denendi ve **reddedildi** (RGB MAE `0.2581`'e yükseldi); yerine orta satır örneklemesi seçildi.
+- **Kingdom GPU VRAM tahsis deneyi (`Codex/outputs/FlashPorter.md:61`):** Bir GPU surface'ini tekrar tekrar CPU çizimine düşüren VRAM tahsis deneyi **reddedildi**; yerine VRAM bank sınırını aşmayan tahsis kullanıldı.
+- **Kingdom `-O3 -flto=4 -fno-math-errno` (`Codex/outputs/FlashPorter.md:115`):** Yalnızca yerel Kingdom denemesi olarak kaldı; diğer oyunlarda doğrulanmadan varsayılan bayraklara alınmadı.
+- **Nursery ile heap parçalanmasını çözme (`docs/PORTING_GUIDE.md:760-761`):** Nursery blok taşımadığı için parçalanmayı **çözmüyor**; parçalanma iki uçlu heap (`as3_gc_heap_region`) ve sayfalı büyük `ByteArray` (`reserve_pages`) ile çözüldü.
+- **Linear heap'i 16 MB altına düşürme (`docs/AS2C_GENERAL_PLAN.md:870`):** Snailiad menüsünde yetersiz kaldı, geri alındı (sonrasında 24 MB: `docs/PORTING_GUIDE.md:841`).
+- **`C3D_FrameBegin`'i güncelleme öncesine alma (`docs/AS2C_GENERAL_PLAN.md:1229-1230`):** Yapılamadı — güncelleme sırasında GC finalizer'ları GPU render target'larını serbest bırakıyor, `citro3d` buna kare içinde izin vermiyor.
+- **Yan görünüm tek-görüntü derinlik haritaları (`docs/PORTING_GUIDE.md:590`):** 12 oyunda (2026-12-04) denendi, yan görünümde işe yaramadı.
+- **`citro3d` hedef değişimi veri önbelleği bayrakları (`audit/OPEN_WORK.md`, `docs/PORTING_GUIDE.md:800-801`):** `citro3d` kaynağı olmadan doğrulanamadığı için dokunulmadı; konsolda hedef değişimi sorunu çıkarsa `PORT_CFLAGS=-DPORT_SPLIT_TARGETS`.
+- **Daha önce elenen eski bulgular (`PERFORMANCE_FINDINGS.md:3-5`):** `PF-04` (`end_frame` wait=0), `PF-17` (native `SYNCDRAW` ~1 ms), `PF-18` (texture upload tek başına darboğaz değil), `PF-20` (ses/NDSP & `Gpu3ds_prepare` darboğaz değil).
+
 ## 1. Log alanlarını doğru okumak
 
 `platform/flash/main_3ds.c` istatistikleri 60 **oyun** frame'inde bir yazar (`STAT_FRAMES`, satır 35; blok 567–607). Pencere 1 saniye değildir; 27 fps'te ~2.2 s'dir.

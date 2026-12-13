@@ -58,11 +58,7 @@ void PlayLog_begin(FILE *f, uint32_t seed, int64_t dateMs, float slider)
 
 void PlayLog_frame(uint32_t frame, uint32_t buttons, bool touching, int x, int y, int32_t clockMs)
 {
-	static const struct { const char *name; uint32_t bit; } names[] = {
-		{"A", PORT_BTN_A}, {"B", PORT_BTN_B}, {"X", PORT_BTN_X}, {"Y", PORT_BTN_Y}, {"L", PORT_BTN_L}, {"R", PORT_BTN_R},
-		{"ZL", PORT_BTN_ZL}, {"ZR", PORT_BTN_ZR}, {"UP", PORT_BTN_UP}, {"DOWN", PORT_BTN_DOWN}, {"LEFT", PORT_BTN_LEFT},
-		{"RIGHT", PORT_BTN_RIGHT}, {"SELECT", PORT_BTN_SELECT}, {"START", PORT_BTN_START},
-	};
+	const PortButtonName *names = PORT_BUTTON_NAMES;
 	if (file == NULL) {
 		return;
 	}
@@ -84,7 +80,7 @@ void PlayLog_frame(uint32_t frame, uint32_t buttons, bool touching, int x, int y
 	lastClock = clockMs;
 	clockKnown = true;
 	if (buttons != lastButtons) {
-		for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+		for (size_t i = 0; i < PORT_BUTTON_NAME_COUNT; i++)
 			if ((buttons ^ lastButtons) & names[i].bit) {
 				fprintf(file, "%lu btn %s %s\n", (unsigned long)frame, names[i].name, (buttons & names[i].bit) ? "down" : "up");
 			}
