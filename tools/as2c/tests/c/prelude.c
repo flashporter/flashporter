@@ -286,6 +286,23 @@ static TEST_NOINLINE uintptr_t big_young_hidden(void)
 	b[0] = 7;
 	return (uintptr_t)b ^ STALE_MASK;
 }
+static void *deadIdxParentRoot;
+static As3List *deadIdxListRoot;
+static TEST_NOINLINE uintptr_t make_dead_indexed_pair(void)
+{
+	void **p = as3_gc_alloc(8192, AS3_GC_NEW);
+	void *c = as3_gc_alloc(8192, AS3_GC_ATOMIC | AS3_GC_NEW);
+	AS3_STORE_WB(void *, p[0], c);
+	deadIdxParentRoot = p;
+	return (uintptr_t)p ^ STALE_MASK;
+}
+static TEST_NOINLINE uintptr_t make_dead_indexed_list(void)
+{
+	As3List *l = List_new();
+	List_push(l, any_num(7));
+	deadIdxListRoot = l;
+	return (uintptr_t)l ^ STALE_MASK;
+}
 
 /* @gc_young_final (as3gc.c youngFinal, 2026-11-27): a young pool block with a finalizer (a BitmapData) that
    points to a big young block (its pixels) dies in a minor collection. Its finalizer must run in that minor,

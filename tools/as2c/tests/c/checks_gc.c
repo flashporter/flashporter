@@ -665,3 +665,55 @@ static int check_gc_verify_nonclass(int argc, char **argv)
 	printf("missed verify\n");
 	return 0;
 }
+
+/* @gc_dead_indexed_verify: dead young big blocks (deadIndexed) must not trigger false GC VERIFY from stale pointers */
+static int check_gc_dead_indexed_verify(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_add_root(staleRoot, sizeof staleRoot);
+	as3_gc_add_root(&deadIdxParentRoot, sizeof deadIdxParentRoot);
+	as3_gc_add_root(&deadIdxListRoot, sizeof deadIdxListRoot);
+	as3_gc_enabled = true;
+	as3_gc_incremental = true;
+	as3_gc_verify = true;
+	as3_gc_nursery = as3_gc_remembering = true;
+
+	chain_blocks(30000);
+	as3_gc_minor_at_safe_point();
+
+	uintptr_t hp = make_dead_indexed_pair();
+	uintptr_t hl = make_dead_indexed_list();
+
+	as3_gc_request();
+	if (!as3_gc_marking) {
+		printf("incremental marking did not start\n");
+		return 1;
+	}
+	as3_gc_safe_point();
+	if (!as3_gc_marking) {
+		printf("incremental marking finished too early\n");
+		return 1;
+	}
+
+	deadIdxParentRoot = NULL;
+	deadIdxListRoot = NULL;
+	scrub_stack();
+	as3_gc_minor_at_safe_point();
+	if (as3_gc_is_live((void *)(hp ^ STALE_MASK))) {
+		printf("deadIndexed pair stayed live after minor collection\n");
+		return 1;
+	}
+
+	staleRoot[0] = hp ^ STALE_MASK;
+	staleRoot[1] = hl ^ STALE_MASK;
+	while (as3_gc_marking) {
+		as3_gc_safe_point();
+	}
+	staleRoot[0] = 0;
+	staleRoot[1] = 0;
+	printf("ok\n");
+	return 0;
+}

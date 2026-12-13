@@ -2004,7 +2004,7 @@ static inline GcHeader *find_among(uintptr_t v, uint32_t lo, uint32_t hi)
 	}
 	GcHeader *h = sorted[lo - 1];
 	uintptr_t start = (uintptr_t)payload(h);
-	return v >= start && v < start + h->size + (h->size == 0) ? h : NULL;
+	return v >= start && v < start + h->size + (h->size == 0) && big_of(h)->magic == GC_LIVE ? h : NULL;
 }
 
 /* the block that contains address v (its payload, from the first byte to one past the end), or NULL */
@@ -2056,7 +2056,7 @@ static void mark(GcHeader *h)
 	   (from the roots, the noted stores, the fresh runtime blocks) and give them to it (born), one runs before
 	   it ends (mark_end). Traced, the ~90 KB a frame Snailiad makes and drops were marked and scanned too: a
 	   marking spread over 1384 frames scanned 64 M words instead of 13 M (Azahar, 2026-11-27) */
-	if (markBit == GC_MARK && as3_gc_marking && (h->flags & GC_YOUNG)) {
+	if (markBit == GC_MARK && as3_gc_marking && as3_gc_remembering && (h->flags & GC_YOUNG)) {
 		return;
 	}
 	if (h->flags & markBit) {
@@ -2735,7 +2735,7 @@ static void probe_count(void)
 #endif
 
 static bool build_index(void);
-static bool mark_begin(void)
+static bool mark_begin(bool incremental)
 {
 	cycleT0 = now_ms();
 #ifdef GC_POOL
@@ -2749,6 +2749,9 @@ static bool mark_begin(void)
 #endif
 	if (!build_index()) {
 		return false; /* no room to collect: try again later */
+	}
+	if (incremental) {
+		as3_gc_marking = true;
 	}
 	todoCount = 0;
 	partBlock = NULL;
@@ -3637,6 +3640,7 @@ static void minor_collect(bool safePoint)
 		if (h->flags & GC_MARK) {
 			markedDead = true;
 			markedBytes -= markedBytes > h->size ? h->size : markedBytes;
+			h->flags &= ~GC_MARK;
 		}
 		freed += h->size;
 #ifdef GC_POOL
@@ -3774,7 +3778,7 @@ void as3_gc_collect(void)
 		return;
 	}
 #endif
-	if (!mark_begin()) {
+	if (!mark_begin(false)) {
 		return;
 	}
 	drain(SIZE_MAX);
@@ -3796,10 +3800,9 @@ void as3_gc_request(void)
 /* an incremental collection begins: the index and the roots now, the blocks over the next frames */
 static void incremental_begin(void)
 {
-	if (!mark_begin()) {
+	if (!mark_begin(true)) {
 		return;
 	}
-	as3_gc_marking = true;
 	as3_gc_cause = ""; /* paced, unless something ends it at once */
 	paceLastSince = as3_gc_sinceLast; /* as3_gc_safe_point counts what each frame allocates from here */
 	paceLastOld = oldMade;
