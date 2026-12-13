@@ -288,6 +288,7 @@ static TEST_NOINLINE uintptr_t big_young_hidden(void)
 }
 static void *deadIdxParentRoot;
 static As3List *deadIdxListRoot;
+static void *dynPropsOwner;
 static TEST_NOINLINE uintptr_t make_dead_indexed_pair(void)
 {
 	void **p = as3_gc_alloc(8192, AS3_GC_NEW);

@@ -717,3 +717,37 @@ static int check_gc_dead_indexed_verify(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @gc_dyn_props_young: storing young Dict_new() into an old dynamic object's _dyn or old classExtra must note the store */
+static int check_gc_dyn_props_young(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&dynPropsOwner, sizeof dynPropsOwner);
+	as3_gc_enabled = true;
+	as3_gc_incremental = true;
+	as3_gc_verify = true;
+	as3_gc_nursery = as3_gc_remembering = true;
+
+	DynBag *bag = DynBag_new();
+	dynPropsOwner = bag;
+	bag = NULL;
+	scrub_stack();
+	as3_gc_minor_at_safe_point(); /* dynPropsOwner is now OLD */
+
+	dyn_set(any_obj(dynPropsOwner), "k", any_num(42));
+	dyn_set(any_class(&As3List_class), "__test_young_prop", any_num(99));
+	scrub_stack();
+	as3_gc_minor_at_safe_point();
+
+	if (any_to_num(dyn_get(any_obj(dynPropsOwner), "k")) != 42 ||
+		any_to_num(dyn_get(any_class(&As3List_class), "__test_young_prop")) != 99) {
+		printf("young Dict in dyn_props or class_extra lost across minor GC\n");
+		return 1;
+	}
+	dynPropsOwner = NULL;
+	dyn_delete(any_class(&As3List_class), any_str("__test_young_prop"));
+	printf("ok\n");
+	return 0;
+}

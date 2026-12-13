@@ -2872,14 +2872,18 @@ void Dict_setHint(As3Dict *d, const char *key, Any value, uint32_t *slot)
 		uint32_t cap = d->capacity ? d->capacity * 2 : 4;
 		bool youngBuf = cap <= 64u;
 		const char **keys = youngBuf ? as3_alloc_obj(cap * sizeof *keys) : as3_alloc(cap * sizeof *keys);
-		Any *values = youngBuf ? as3_alloc_obj(cap * sizeof *values) : as3_alloc(cap * sizeof *values);
 		if (d->length) {
 			memcpy(keys, d->keys, d->length * sizeof *keys);
+		}
+		Any *values = youngBuf ? as3_alloc_obj(cap * sizeof *values) : as3_alloc(cap * sizeof *values);
+		if (d->length) {
 			memcpy(values, d->values, d->length * sizeof *values);
 		}
 		if (d->keyObjects != NULL) {
 			Any *objs = youngBuf ? as3_alloc_obj(cap * sizeof *objs) : as3_alloc(cap * sizeof *objs);
-			memcpy(objs, d->keyObjects, d->length * sizeof *objs);
+			if (d->length) {
+				memcpy(objs, d->keyObjects, d->length * sizeof *objs);
+			}
 			AS3_STORE_WB(Any *, d->keyObjects, objs);
 		}
 		AS3_STORE_WB(const char **, d->keys, keys);
@@ -4132,7 +4136,7 @@ static As3Dict *dyn_props(void *object, const As3Class *klass, bool create)
 		return NULL;
 	}
 	if (*slot == NULL && create) {
-		*slot = Dict_new();
+		AS3_STORE_WB(As3Dict *, *slot, Dict_new());
 	}
 	return *slot;
 }
@@ -4441,8 +4445,8 @@ static ClassExtra *class_extra(const As3Class *k, bool create)
 	}
 	ClassExtra *e = &classExtra[classExtraCount++];
 	e->klass = k;
-	e->props = Dict_new();
-	e->proto = Dict_new();
+	AS3_STORE_WB(As3Dict *, e->props, Dict_new());
+	AS3_STORE_WB(As3Dict *, e->proto, Dict_new());
 	builtin_proto_fill(k, e->proto);
 	return e;
 }
