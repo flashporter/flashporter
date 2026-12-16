@@ -131,3 +131,17 @@ class As2cRegressions(unittest.TestCase):
             self.assertIsNotNone(merged)
             self.assertIn("extra.h", merged)
             self.assertLess(merged.index("extra.h"), merged.index("Sample_run"))
+
+    def test_c_float_to_boolean_is_false_for_nan(self):
+        # an engine field of C type double or float read as a Boolean: NaN is false in AS3, and `(x != 0)`
+        # is true for NaN, so it goes through as3_truthy as a Number does (audit CODE_REVIEW_TOOLS_C 2026-12-08)
+        sys.path.insert(0, str(AS2C))
+        try:
+            import emit
+            from emit_base import E
+        finally:
+            sys.path.remove(str(AS2C))
+        em = object.__new__(emit.Emitter)
+        for ct in ("Number", "double", "float"):
+            self.assertEqual(em.conv(E("x", "Number", ct), "Boolean", "bool"), "as3_truthy(x)")
+        self.assertEqual(em.conv(E("x", "int", "int32_t"), "Boolean", "bool"), "(x != 0)")

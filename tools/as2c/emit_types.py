@@ -167,7 +167,9 @@ class EmitTypes:
             return "((%s)any_to_obj(%s))" % (ct, c)
         if ct == "bool":
             if sct in NUM_CT:
-                return "as3_truthy(%s)" % c if sct == "Number" else "(%s != 0)" % c
+                # a C double or float (an engine field) can be NaN too, which is false in AS3 (audit
+                # CODE_REVIEW_TOOLS_C 2026-12-08: `(x != 0)` is true for NaN)
+                return "as3_truthy(%s)" % c if sct in ("Number", "double", "float") else "(%s != 0)" % c
             if sct == "const char *":
                 return "as3_str_truthy(%s)" % c
             return "(%s != NULL)" % c
