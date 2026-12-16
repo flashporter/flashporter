@@ -345,3 +345,155 @@ class As2cRegressions(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr + "\n" + res.stdout)
             self.assertNotIn("letter case", (out / "gen_report.txt").read_text(encoding="utf-8"))
             self.assertIn('As3Bytes_loadEmbedded((As3Bytes *)self, "img/A.png");', (out / "X.c").read_text(encoding="utf-8"))
+
+
+    def test_computed_lookup_reports_its_own_line(self):
+        # the report's line of a getDefinitionByName(name) call: a block comment above it was counted as one
+        # line (audit CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:128-132)
+        sys.path.insert(0, str(AS2C))
+        try:
+            import as2c
+        finally:
+            sys.path.remove(str(AS2C))
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "Finder.as"
+            path.write_text(
+                "package {\n"
+                "  /* one\n"
+                "     two\n"
+                "     three */\n"
+                "  public class Finder {\n"
+                "    public function find(name:String):Object { return getDefinitionByName(name); }\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(as2c.computed_class_lookups([SimpleNamespace(path=path)]),
+                             ["Finder.as:6: public function find(name:String):Object { return getDefinitionByName(name); }"])
+
+
+    def test_stray_closing_brace_is_a_parse_error(self):
+        # a `}` with no block open at the top of a file: parse_file called block_items again and again,
+        # which stopped at it each time, and as2c never ended (audit CODE_REVIEW_TOOLS_B 2026-12-08)
+        code = ("import sys; sys.path.insert(0, %r); import parse\n"
+                "try:\n"
+                "    parse.Parser('package { }\\n}\\n', 'Stray.as').parse_file()\n"
+                "except parse.ParseError as e:\n"
+                "    print(e)\n") % str(AS2C)
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.stdout.strip(), "Stray.as:2: unexpected '}'", res.stderr)
+
+
+    def test_callback_object_holding_a_function_pointer(self):
+        # a method value given where C takes a callback: e.c is "obj, (void *)Class_m", and obj may itself
+        # hold ", (void *)" (a callback in a `new`, as method_call says); split() gave three parts and as2c
+        # stopped with a ValueError (audit CODE_REVIEW_TOOLS_C 2026-12-08, emit_calls.py:180)
+        sys.path.insert(0, str(AS2C))
+        try:
+            import emit
+            from emit_base import E
+        finally:
+            sys.path.remove(str(AS2C))
+        em = object.__new__(emit.Emitter)
+        e = E("A_new(AS3_FN(b, (void *)B_f)), (void *)A_go", "Function", kind="method")
+        self.assertEqual(em.callback(e, "fnptr", None), "(void *)A_go")
+
+
+    def test_only_leaves_out_what_it_does_not_reach(self):
+        # --only X as --roots: a file X does not reach that did not parse is listed, not an error for --strict;
+        # an engine class (C declarations, NativeText) is no class to translate (audit CODE_REVIEW_TOOLS_B
+        # 2026-12-08, as2c.py:251-261)
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / "src"
+            out = Path(folder) / "gen"
+            src.mkdir()
+            (src / "Main.as").write_text(
+                "package {\n  public class Main { public static function run():void { trace(1); } }\n}\n",
+                encoding="utf-8",
+            )
+            (src / "Broken.as").write_text("package {\n  public class Broken { function ( }\n}\n", encoding="utf-8")
+            base = [sys.executable, str(AS2C / "as2c.py"), "--src", str(src), "--out", str(out), "--engine", str(ROOT)]
+            res = subprocess.run(base + ["--only", "Main", "--strict"], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr + "\n" + res.stdout)
+            report = (out / "gen_report.txt").read_text(encoding="utf-8")
+            self.assertIn("parse errors: 0", report)
+            self.assertIn("Broken.as", report.split("classes not linked")[1])
+            res = subprocess.run(base + ["--only", "NativeText"], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1, res.stdout)
+            self.assertIn("--only: no such class: NativeText", res.stderr)
+
+
+    def test_missing_src_and_bad_skip_stop_with_a_message(self):
+        # a --src that is not there gave an empty port with exit 0; a --skip that is no regular expression
+        # stopped with a traceback (audit CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:201-217)
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "gen"
+            res = subprocess.run(
+                [sys.executable, str(AS2C / "as2c.py"), "--src", str(Path(folder) / "nothing"), "--out", str(out),
+                 "--engine", str(ROOT)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 1, res.stdout)
+            self.assertIn("is not a folder", res.stderr)
+            src = Path(folder) / "src"
+            src.mkdir()
+            res = subprocess.run(
+                [sys.executable, str(AS2C / "as2c.py"), "--src", str(src), "--out", str(out), "--engine", str(ROOT),
+                 "--skip", "("],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 1, res.stdout)
+            self.assertIn("--skip '(' is not a regular expression", res.stderr)
+            self.assertNotIn("Traceback", res.stderr)
+            res = subprocess.run(
+                [sys.executable, str(AS2C / "as2c.py"), "--src", str(src), "--out", str(out), "--engine", str(ROOT),
+                 "--lang", str(Path(folder) / "no_lang")],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 1, res.stdout)
+            self.assertIn("--lang", res.stderr)
+
+
+    def test_flash_api_registry_of_another_shape_is_none(self):
+        # flash_api.json that is not {"classes": {...}}: registry() raised TypeError or gave a list, which
+        # emit.missing_api's reg.get() could not use (audit CODE_REVIEW_TOOLS_B 2026-12-08, flash_api.py:20-22)
+        sys.path.insert(0, str(AS2C))
+        try:
+            import flash_api
+        finally:
+            sys.path.remove(str(AS2C))
+        saved = flash_api._PATH, flash_api._registry, flash_api._loaded
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "flash_api.json"
+                flash_api._PATH = path
+                for text in ("[]", '"x"', '{"classes": []}', "{not json"):
+                    path.write_text(text, encoding="utf-8")
+                    flash_api._loaded = False
+                    self.assertIsNone(flash_api.registry(), text)
+                path.write_text('{"classes": {"Sprite": {"status": "done"}}}', encoding="utf-8")
+                flash_api._loaded = False
+                self.assertEqual(flash_api.registry(), {"Sprite": {"status": "done"}})
+        finally:
+            flash_api._PATH, flash_api._registry, flash_api._loaded = saved
+
+
+    def test_included_text_counts_as_the_include_line(self):
+        # the tokens of an `include`d file kept its own lines (from 1) under the including file's name: an
+        # error in it named a line of the including file it is not on (audit CODE_REVIEW_TOOLS_B 2026-12-08,
+        # parse.py:218-229)
+        sys.path.insert(0, str(AS2C))
+        try:
+            import parse
+        finally:
+            sys.path.remove(str(AS2C))
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "Part.as").write_text("public var a:int = 1;\npublic var b:int = ;\n", encoding="utf-8")
+            outer = Path(folder) / "Outer.as"
+            source = "package {\n  public class Outer {\n\n\n    include \"Part.as\"\n  }\n}\n"
+            with self.assertRaises(parse.ParseError) as caught:
+                parse.Parser(source, str(outer)).parse_file()
+            message = str(caught.exception)
+            self.assertTrue(message.startswith(str(outer) + ":5: "), message)
+            self.assertTrue(message.endswith("(%s:2)" % (Path(folder) / "Part.as")), message)

@@ -54,11 +54,13 @@ TOKEN_RE = re.compile(r"""
 
 class Tok:
     # t: id kw num str punct regex eof; nl: a newline came before it; ws: a space, newline or comment came
-    # before it (the text of an XML literal keeps its spaces)
-    __slots__ = ("t", "v", "line", "nl", "ws")
+    # before it (the text of an XML literal keeps its spaces); src: (file, line) in an `include`d file, whose
+    # tokens take the line of the include itself (Parser.with_includes)
+    __slots__ = ("t", "v", "line", "nl", "ws", "src")
 
     def __init__(self, t, v, line, nl, ws=False):
         self.t, self.v, self.line, self.nl, self.ws = t, v, line, nl, ws
+        self.src = None
 
     def __repr__(self):
         return "%s:%r@%d" % (self.t, self.v, self.line)
@@ -230,6 +232,13 @@ class Parser:
                 inner = self.with_includes(inner, path, outer + (path,))
                 if inner and inner[-1].t == "eof":
                     inner = inner[:-1]
+                # the included text counts as the include's line of this file: its own lines (from 1) put the
+                # program's places (the report, errors, where this file's comments go in the C) at lines of
+                # this file they are not on (audit CODE_REVIEW_TOOLS_B 2026-12-08, parse.py:218-229)
+                for it in inner:
+                    if it.src is None:
+                        it.src = (path, it.line)
+                    it.line = t.line
                 if inner:
                     inner[0].nl = True
                 out += inner
@@ -270,6 +279,7 @@ class Parser:
         t = self.tok
         if t.t == "punct" and t.v in (">>", ">>>", ">=", ">>=") :
             self.toks[self.p] = Tok("punct", t.v[1:], t.line, False)
+            self.toks[self.p].src = t.src
             return
         self.expect(">")
 
@@ -283,7 +293,10 @@ class Parser:
         c.members.append(Node("Function", body.line, name="$static", params=[], rtype="void", body=body, mods={"static"}, meta=[], accessor=None))
 
     def fail(self, msg):
-        raise ParseError("%s:%d: %s" % (self.filename, self.tok.line, msg))
+        # in included text: the including file and the include's line first (--roots links that file's class
+        # by the name at the start: error_stem), then where in the included file
+        where = " (%s:%d)" % self.tok.src if self.tok.src else ""
+        raise ParseError("%s:%d: %s%s" % (self.filename, self.tok.line, msg, where))
 
     def ident(self):
         t = self.tok
@@ -309,7 +322,8 @@ class Parser:
 
     # -- file level
     def parse_file(self):
-        """File(package, imports[], classes[Class], functions[Function])"""
+        """File(package, imports[], classes[Class], functions[Function], vars[], script[], filename,
+        comments, included)"""
         f = Node("File", 1, package="", imports=[], classes=[], functions=[], vars=[], script=[], filename=self.filename)
         while self.tok.t != "eof":
             if self.accept("package"):
@@ -323,7 +337,12 @@ class Parser:
                 self.block_items(f)
                 self.expect("}")
             else:
+                before = self.p
                 self.block_items(f, top=True)
+                if self.p == before:
+                    # a `}` with no block open: block_items stops at it, and this loop called it again
+                    # forever (as2c hung on the file; audit CODE_REVIEW_TOOLS_B 2026-12-08, parse.py:332-336)
+                    self.fail("unexpected %r" % self.tok.v)
         f.comments = self.comments
         f.included = self.included
         return f
@@ -339,10 +358,8 @@ class Parser:
                 f.imports.append(".".join(name))
                 self.end_statement()
                 continue
-            if self.accept("use"):
-                while not self.at(";"):
-                    self.p += 1
-                self.expect(";")
+            if self.at("use"):
+                self.skip_use()
                 continue
             if self.accept(";"):
                 continue
@@ -353,7 +370,7 @@ class Parser:
                 continue
             meta = self.metadata()
             if self.at("use"):  # use namespace ns; after a [Meta] (Away3D's Clipping.as:43)
-                self.skip_namespace_decl()
+                self.skip_use()
                 continue
             mods = self.modifiers()
             if self.tok.v == "namespace":
@@ -441,6 +458,16 @@ class Parser:
             else:
                 return mods
 
+    def skip_use(self):
+        """`use namespace ns;` (file, package or class level): nothing to keep, `ns::name` drops the namespace.
+        It ends at its `;` or, with no `;` (ASI), at the end of its line. Skipping to the next `;` took the
+        class header and the code up to the first `;` with it; skip_namespace_decl stored "namespace" as a
+        namespace name (audit CODE_REVIEW_TOOLS_B 2026-12-08, parse.py:332-336 and 434-445)"""
+        self.p += 1
+        while self.tok.t != "eof" and not self.at(";") and not self.at("}") and not self.tok.nl:
+            self.p += 1
+        self.end_statement()
+
     def skip_namespace_decl(self):
         """`namespace ns = "uri";` (file or class level): the name stands for its URI in expressions
         (new QName(mx_internal, "x")): NAMESPACES; `ns::name` and `use namespace` drop it"""
@@ -477,7 +504,7 @@ class Parser:
                 continue
             meta = self.metadata()
             if self.at("use"):  # use namespace ns;
-                self.skip_namespace_decl()
+                self.skip_use()
                 continue
             mods = self.modifiers()
             if self.tok.v == "namespace":
@@ -922,6 +949,11 @@ class Parser:
                 return Node("Name", line, name=self.name_any())
             return Node("Name", line, name=t.v)
         if t.t == "kw":
+            if t.v in ("public", "private", "protected", "internal") and self.peek().v == "::":
+                # public::setStyle(...) (LevelUp's mx/styles/CSSStyleDeclaration.as:169): a name in an access
+                # namespace, the namespace dropped as for ns::name (audit CODE_REVIEW_TOOLS 2026-12-08, O2)
+                self.p += 2
+                return Node("Name", line, name=self.name_any())
             if t.v in ("this", "super", "null", "true", "false"):
                 self.p += 1
                 return Node(t.v.capitalize(), line)

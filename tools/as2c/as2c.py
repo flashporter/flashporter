@@ -162,7 +162,11 @@ def computed_class_lookups(files):
         path = getattr(f, "path", None)
         if not path:
             continue
-        text = _CODE_ONLY.sub(lambda m: m.group(1) or " ", path.read_text(encoding="utf-8", errors="replace"))
+        # a comment becomes spaces but keeps its line breaks: one space for a block comment moved every later
+        # call up by the lines of the comment (FlxPreloader.as:154 was reported as :126; audit
+        # CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:128-132)
+        text = _CODE_ONLY.sub(lambda m: m.group(1) or re.sub(r"[^\n]", " ", m.group(0)),
+                              path.read_text(encoding="utf-8", errors="replace"))
         for m in _COMPUTED_LOOKUP.finditer(text):
             line = text.count("\n", 0, m.start()) + 1
             src = text.splitlines()[line - 1].strip()
@@ -250,12 +254,24 @@ def main():
             # without the library sources its names are all unknown: hundreds of AS2C_TODOs, no clear error
             sys.exit("as2c: no ActionScript sources (.as files) under --library %s (port.json \"translated\": {\"libraries\"})" % library)
     src = pathlib.Path(a.src).resolve()
+    # a --src that is not there gave an empty port and exit 0, a --lang that is not there no texts at all; a
+    # --skip that is no regular expression stopped with a traceback (audit CODE_REVIEW_TOOLS_B 2026-12-08,
+    # as2c.py:201-217)
+    if not src.is_dir():
+        sys.exit("as2c: --src %s is not a folder" % a.src)
+    if a.lang and not pathlib.Path(a.lang).is_dir():
+        sys.exit("as2c: --lang %s is not a folder" % a.lang)  # lang.load reads no folder as no languages
+    for pattern in a.skip:
+        try:
+            re.compile(pattern)
+        except re.error as e:
+            sys.exit("as2c: --skip %r is not a regular expression: %s" % (pattern, e))
     first_library = len(w.files)
     for library in libraries:
         w.add_source_tree(library, engine=False, rel_root=src if src in library.parents else package_base(library))
     library_files = w.files[first_library:]
     rel_libraries = [library.relative_to(src).as_posix() for library in libraries if src in library.parents]
-    skip = list(a.skip) + ["^" + r + "/" for r in rel_libraries]
+    skip = list(a.skip) + ["^" + re.escape(r) + "/" for r in rel_libraries]
     # tools/as2c/lib: the parts of the AS3 language and of flash.* that are written in AS3 (Error and its
     # subclasses...), translated like the game's classes. First, so a game's own class of the same name wins.
     lib = pathlib.Path(__file__).resolve().parent / "lib"
@@ -317,12 +333,18 @@ def main():
         # --only X: X and everything it reaches, so the output is a whole program (as --roots for a
         # document class). Filtering only the written files left gen.h, reflect.c and the GVT
         # dispatch naming classes that were not there: the output did not link (2026-12-08).
-        known = {ci.name for ci in w.classes.values()}
+        # as --roots: X is a class to translate (an engine class, --only NativeText, translated none of the
+        # game with exit 0), a file that did not parse is an error only when X reaches it, and the report lists
+        # what is left out (audit CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:251-261)
+        known = {ci.name for ci in w.classes.values() if not ci.engine and not ci.builtin}
         roots = [n for n in a.only if n in known]
         if not roots:
             sys.exit("as2c: --only: no such class: %s" % ", ".join(a.only))
-        keep_linked(w, list(w.files), roots, always=("Stage", "KeyboardEvent", "MouseEvent", "Bitmap", "DisplayObject", "RegExp"),
-                    unparsed={error_stem(e) for e in w.errors})
+        not_linked, linked = keep_linked(w, list(w.files), roots, always=("Stage", "KeyboardEvent", "MouseEvent", "Bitmap", "DisplayObject", "RegExp"),
+                                         unparsed={error_stem(e) for e in w.errors})
+        kept = [e for e in w.errors if error_stem(e) in linked]
+        not_linked += ["%s (did not parse)" % e for e in w.errors if e not in kept]
+        w.errors = kept
     # an engine class (tools/as2c/lib_native: declarations of C) is not built on the library's AS3
     # classes: a C struct has no fields of an AS3 parent, and a member typed with a library class holds
     # no such object in C: it is used as an untyped value.

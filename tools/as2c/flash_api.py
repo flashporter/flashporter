@@ -16,8 +16,13 @@ def registry():
     global _registry, _loaded
     if not _loaded:
         _loaded = True
+        # a file of another shape (a list, "classes" not an object) is no registry: it raised TypeError or
+        # gave a list, and emit.missing_api's reg.get() crashed (audit CODE_REVIEW_TOOLS_B 2026-12-08,
+        # flash_api.py:20-22)
         try:
-            _registry = json.loads(_PATH.read_text(encoding="utf-8"))["classes"]
-        except (OSError, ValueError, KeyError):
-            _registry = None
+            data = json.loads(_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        classes = data.get("classes") if isinstance(data, dict) else None
+        _registry = classes if isinstance(classes, dict) else None
     return _registry

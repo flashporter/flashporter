@@ -122,7 +122,7 @@ class EmitTypes:
             return self.attr_list(e)
         if sct == ct:
             return c
-        if sct.endswith(" *") and sct[:-2] in VALUE_STRUCTS and sct[:-2] in ("Point", "Rectangle", "Matrix", "ColorTransform"):
+        if sct.endswith(" *") and sct[:-2] in VALUE_STRUCTS:
             # a value struct (no class header) as a String or a Number: Flash's toString, NaN (code scan
             # KS-03: as3_obj_str / as3_obj_num read its first number as a class pointer)
             if ct == "const char *":
@@ -301,11 +301,12 @@ class EmitTypes:
     def box_fn(self, base):
         """which any_* function boxes a pointer to C struct `base`"""
         # the engine's value structs only: a translated Flixel's FlxPoint / FlxRect are objects with a class
-        # header (as2c.py takes them out of VALUE_STRUCTS); boxed as a Point, a write to .x went over the
-        # class pointer (Anodyne's Frog: EventScripts.scale_vector(this, player, b.velocity, ...), a crash later)
-        if base == "Point" or (base == "FlxPoint" and base in VALUE_STRUCTS):
+        # header (not in VALUE_STRUCTS, so they fall through to any_obj); boxed as a Point, a write to .x went
+        # over the class pointer (Anodyne's Frog: EventScripts.scale_vector(this, player, b.velocity, ...), a
+        # crash later)
+        if base == "Point":
             return "any_point"   # {Number x, y}: no class header in C
-        if base == "Rectangle" or (base == "FlxRect" and base in VALUE_STRUCTS):
+        if base == "Rectangle":
             return "any_rect"    # {Number x, y, width, height}
         if base in self.HAS_KLASS or self.game_class(base) or (base + "_class") in self.w.cnames:
             return "any_obj"

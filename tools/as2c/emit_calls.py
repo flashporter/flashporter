@@ -190,7 +190,9 @@ class EmitCalls:
             # a static function or other parameter types: through a closure and a trampoline (as3rt.h)
             return "any_to_%s(%s)" % (cct[3:].lower(), self.conv(e, "*", "Any"))
         if e.kind == "method":
-            obj, fn = e.c.split(", (void *)")
+            # the object may hold ", (void *)" itself (as in method_call): the function is after the last one
+            # (audit CODE_REVIEW_TOOLS_C 2026-12-08, emit_calls.py:180)
+            obj, fn = e.c.rsplit(", (void *)", 1)
             if cct == "fnptr":
                 return "(void *)%s" % fn
             sig = {"As3Callback0": "void (*)(void *)", "As3Callback2": "bool (*)(void *, FlxObject *, FlxObject *)",
