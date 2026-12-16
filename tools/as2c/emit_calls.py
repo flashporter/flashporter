@@ -273,8 +273,17 @@ class EmitCalls:
             return w.find(t, callee.name)
         return None
 
+    NO_ARG_CALLS = {"int": ("0", "int"), "uint": ("0", "uint"), "Number": ("0.0", "Number"), "String": ('""', "String"),
+                    "Boolean": ("false", "Boolean"), "isNaN": ("true", "Boolean"), "isFinite": ("false", "Boolean"),
+                    "parseInt": ("NAN", "Number"), "parseFloat": ("NAN", "Number")}
+
     def global_call(self, name, n):
         args = [self.expr(a) for a in n.args]
+        if not args and name in self.NO_ARG_CALLS:
+            # int(), String(), isNaN()... called with nothing: the type's empty value, or the value of the
+            # parameter's default (AVM2: isNaN(n:Number = undefined), parseInt(s:String = "NaN")). args[0]
+            # crashed the translator (CODE_REVIEW_TOOLS_C, emit_calls.py:288)
+            return E(*self.NO_ARG_CALLS[name])
         if name == "getDefinitionByName" and args:
             # a class of the game or the engine by its name; ReferenceError when there is none
             return E("as3_getDefinitionByName(%s)" % self.text(args[0]), "Class", "const As3Class *")
