@@ -662,6 +662,19 @@ class ShapeTest(unittest.TestCase):
         w, h, rgba = draw.render(m, 1)
         self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
 
+    def test_linestyle2_miter_limit_comes_before_the_colour(self):
+        # LINESTYLE2: width, flags, the miter limit when the join is a miter, then the colour or the fill
+        # (SWF spec; Ruffle and morph.py read it so): read after it, the colour took the limit's bytes
+        colour = (10, 20, 30, 255)
+        for has_fill in (False, True):
+            with self.subTest(has_fill=has_fill):
+                body = bytes([1]) + struct.pack("<HHH", 40, 0x0020 | (0x0008 if has_fill else 0), 3 << 8)
+                body += (bytes([0x00]) if has_fill else b"") + bytes(colour) + b"\xab"
+                c = shape.Cursor(body)
+                (paint, width), = shape._line_styles(c, 83)
+                self.assertEqual((paint.kind, paint.color, width), (shape.SOLID, colour, 40))
+                self.assertEqual(c.bits(8), 0xAB)  # the next byte is the one after the colour
+
     def test_linear_gradient(self):
         # the gradient square (-16384..16384 twips) stretched over the 2000 twips of the shape
         scale = 2000 / 32768.0

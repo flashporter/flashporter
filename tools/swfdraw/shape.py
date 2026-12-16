@@ -287,12 +287,12 @@ def _line_styles(c, code):
             flags = _u16(c)
             join = (flags >> 4) & 3  # (the UI16 as read: the first byte holds start cap, join, has fill)
             has_fill = (flags >> 3) & 1
+            if join == 2:  # miter join: the miter limit, before the colour or the fill (SWF spec, LINESTYLE2)
+                _u16(c)
             if has_fill:
                 paint = _fill(c, code)
             else:
                 paint = Paint(SOLID, color=tuple(c.bits(8) for _ in range(4)))
-            if join == 2:  # miter join: the miter limit
-                _u16(c)
         else:
             col = tuple(c.bits(8) for _ in range(4 if code == 32 else 3)) + (() if code == 32 else (255,))
             paint = Paint(SOLID, color=col)
