@@ -470,6 +470,12 @@ class EmitClasses:
             if not w.is_subclass(ci.name, root):
                 continue
             m = w.find_instance(ci.name, mname)
+            if m is not None and m.access == "'p'" and m.owner.name != root:
+                # a subclass's private member of this name is another member, not the override (audit
+                # CODE_REVIEW_TOOLS_B 2026-12-08, T_PrivateNotOverride): the slot keeps the inherited one
+                m = next((c.members[mname] for c in w.chain(ci.name)
+                          if mname in c.members and not c.members[mname].static
+                          and (c.members[mname].access != "'p'" or c.name == root)), None)
             if m is None and mname.endswith("="):
                 m = w.find_instance(ci.name, mname[:-1])
                 if m is not None and m.kind != "field":

@@ -333,7 +333,9 @@ class World:
         own = self.classes[cls].members.get(name) if cls in self.classes else None
         if own is not None and (own.access == "'p'" or own.static):
             return False  # a static is not inherited: a subclass member of its name is another member (KS-23)
-        return any(name in c.members and not c.members[name].static for c in self.all_subclasses(cls))
+        # nor is a subclass's private member of that name (T_PrivateNotOverride)
+        return any(name in c.members and not c.members[name].static and c.members[name].access != "'p'"
+                   for c in self.all_subclasses(cls))
 
     def root_owner(self, cls, name):
         """the top-most class in the chain of cls that declares method `name`. A PRIVATE member of an
