@@ -103,7 +103,12 @@ class EmitExpressions:
         # A method reference (`obj, (void *)C_m`, two C values) becomes its Function value first.
         if last.kind in ("method", "super_method"):
             last = self.closure(last)
-        return E("(%s)" % ", ".join([e.c for e in es[:-1]] + [last.c]), last.t, last.ct)
+        c = "(%s)" % ", ".join([e.c for e in es[:-1]] + [last.c])
+        if last.kind == "setter":
+            # (a, o.v = 5): the C setter returns nothing, the value is its val (conv writes "(c, val)"):
+            # without it the comma's value was the setter's void and r = (0, o.v = 5) stored 0 (T_CommaSetter)
+            return E(c, last.t, last.ct, "setter", last.val)
+        return E(c, last.t, last.ct)
 
     def x_Array(self, n):
         return self.with_seq(self.x_Array_inner, n)
