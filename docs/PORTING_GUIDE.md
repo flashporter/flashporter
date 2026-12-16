@@ -1,9 +1,11 @@
-# Porting a Flixel (Flash / ActionScript 3) game to the Nintendo 3DS with FlashPorter
+# Porting a Flash (ActionScript 3) game to the Nintendo 3DS with FlashPorter
 
 Read this file from top to bottom before you touch anything. Follow the steps in order.
 
 The method is **translation, not rewriting**: the game's untouched ActionScript is translated line by
-line TOGETHER WITH ITS OWN FLIXEL (1.x, 2.35, 2.55 or a changed copy) into C by `tools/as2c`.
+line TOGETHER WITH ITS OWN FRAMEWORK into C by `tools/as2c`: its own Flixel (1.x, 2.35, 2.55 or a changed
+copy) or none. Most steps below name Flixel because most games use it; section 2 says what differs for a game
+without Flixel and for one built on the SWF's timeline.
 `flash.*` (the Flash Player API) comes from `tools/as2c/lib` (AS3) and `flash/` (C). No game code is
 written by hand: a wrong result is fixed in the translator, the runtime or the Flash layer, for every
 game at once.

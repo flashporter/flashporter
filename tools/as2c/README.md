@@ -3,8 +3,9 @@
 It writes C (`As3Class`, `SUPER()`, `Class_method(self, ...)`, virtual calls through `GameVT`)
 plus the dynamic parts of AS3 through the runtime `as3/as3rt.h` (`Any`, `As3List`, `As3Dict`,
 `As3Xml`, `dyn_get`...). Every class the document class reaches is translated, the game's own
-Flixel included (any version); `flash.*` is the AS3 library in `lib/` plus the C in `flash/`. Used
-by all 23 Flixel games (docs/PORTING_GUIDE.md, docs/AS2C_GENERAL_PLAN.md).
+Flixel included (any version) when the game has one; `flash.*` is the AS3 library in `lib/` plus the C
+in `flash/`. Used by every game of `games.txt`, with Flixel or without it (docs/PORTING_GUIDE.md,
+docs/AS2C_GENERAL_PLAN.md).
 
 ## The one rule
 

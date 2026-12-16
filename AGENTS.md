@@ -6,7 +6,7 @@ disagree, the rule wins. When you are not sure, STOP and ask the user; do not gu
 ## 1. What this is
 
 **FlashPorter** (folder `flashporter`) puts Flash (ActionScript 3) games on the Nintendo 3DS. It does not rewrite a
-game by hand: the translator `as2c` (`tools/as2c`) turns the game's own ActionScript, with its own Flixel, into C, line
+game by hand: the translator `as2c` (`tools/as2c`) turns the game's own ActionScript, with its own Flixel when it has one, into C, line
 by line. That C runs on a runtime: `as3/` (the language), `flash/` + `tools/as2c/lib` + `tools/as2c/lib_native` (the
 Flash API), `platform/` (the PC runner and the 3DS).
 
