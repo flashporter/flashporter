@@ -600,14 +600,27 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         if self.simple_lvalue(target, t):
             if (t.ct or self.ctype(t.t)) in NUM_CT:
                 return E(("%s%s" if prefix else "%s%s") % ((op, t.c) if prefix else (t.c, op)), t.t, t.ct)
-        # setter / dynamic target: x = x + 1
+        # setter / dynamic target: x = x + 1. Its value is not used when the ++ is a statement, nor in a postfix
+        # expression (the old value is)
         one = Node("Num", node.line, text="1")
-        assign = self.x_Assign(Node("Assign", node.line, op="+=" if op == "++" else "-=", target=target, value=one))
+        assign = self.x_Assign(Node("Assign", node.line, op="+=" if op == "++" else "-=", target=target, value=one,
+                                    unused=not prefix or self.value_unused(node)))
         if prefix:
             return assign
         # a postfix expression is the OLD value, as a number (SharedObject.decode: s.charAt(at[0]++))
         old = self.new_tmp("Number")
         return E("(%s = %s, %s, %s)" % (old, self.conv(t, "Number", "Number"), assign.c, old), "Number", "Number")
+
+    def value_unused(self, node):
+        """is the value of this expression not used: a statement (s_Expr), or an assignment made of one (x_Assign's
+        a op= b, incdec)"""
+        return node is getattr(self, "stmt_expr", None) or getattr(node, "unused", False)
+
+    @staticmethod
+    def constant_text(c):
+        """a C constant: evaluating it twice costs nothing and gives the same value"""
+        return re.fullmatch(r'\(?-?(\d+(\.\d*)?([eE][-+]?\d+)?|\.\d+([eE][-+]?\d+)?|0[xX][0-9a-fA-F]+)[uU]?\)?|"(?:[^"\\]|\\.)*"|NULL|true|false|ANY_UNDEF|ANY_NULL',
+                            c.strip()) is not None
 
     def simple_lvalue(self, node, e):
         """is e.c something C can assign to?"""
