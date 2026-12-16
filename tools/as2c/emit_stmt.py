@@ -262,6 +262,13 @@ class EmitStatements:
             out.append("%s} while (%s);" % (ind, c))
         return out
 
+    @staticmethod
+    def plain_statement(line):
+        """one C expression statement (`x = f();`): it can be a clause of a for's head"""
+        t = line.strip()
+        return t.endswith(";") and not re.match(r"(for|if|else|while|do|switch|return|break|continue|goto)\b|[{}]", t) \
+            and not re.match(r"\w+\s*:\s*;$", t)  # a label (`_lbl3_cont: ;`)
+
     def s_For(self, n, ind):
         info = self.begin_label(n)
         out = []
@@ -269,7 +276,13 @@ class EmitStatements:
         if n.init is not None:
             if n.init.kind == "VarDecl":
                 lines = self.s_VarDecl(n.init, "")
-                init = ", ".join(l.strip().rstrip(";") for l in lines)
+                if all(self.plain_statement(l) for l in lines):
+                    init = ", ".join(l.strip().rstrip(";") for l in lines)
+                else:
+                    # statements made before the value (an E4X filter's loop: x_Filter) cannot go into the
+                    # for's first clause, joined by commas they did not compile (T_ForVarFilter). The variable
+                    # is the function's in AS3 (hoisted), so its first value can as well be set before the loop.
+                    out += [ind + l for l in lines]
             else:
                 init = self.strip_paren(self.expr(n.init).c)
         out += [ind + p for p in self.pre]
