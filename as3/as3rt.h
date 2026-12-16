@@ -802,7 +802,7 @@ void As3Bytes_writeObject(As3Bytes *b, Any object);
 Any As3Bytes_readObject(As3Bytes *b);
 void As3Bytes_clear(As3Bytes *b);
 Any any_deep_copy(Any value); /* copies Object / Array / XML trees; other values are shared */
-As3Xml *as3_describeType(Any klass); /* <type><variable name=".."/>...</type> of a class's static variables */
+As3Xml *as3_describeType(Any klass); /* <type><variable name=".."/>...</type> of a class's static variables; of an object: its public variables and getters */
 As3Bytes *Embed_bytes(const char *embedName);
 As3Bytes *As3Bytes_new(void);
 As3Bytes *NativeFile_readBytes(const char *path); /* a file of the game's own data, whole and binary (URLStream) */

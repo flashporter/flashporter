@@ -1,0 +1,14 @@
+{"s1":1,"s2":"x","m1":3,"d1":7}
+{"player":{"hp":10,"name":"p","items":[1,2],"nothing":null,"level":2}}
+[{"hp":10,"name":"p","items":[1,2],"nothing":null,"level":2}]
+{"a":1,"b":[true]}
+{
+ "hp": 10,
+ "name": "p",
+ "items": [
+  1,
+  2
+ ],
+ "nothing": null,
+ "level": 2
+}

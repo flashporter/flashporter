@@ -5678,9 +5678,75 @@ Any any_deep_copy(Any value)
 	return value;
 }
 
+/* a public getter or setter of an object of this class (label "get_" or "set_" and the name), in it or a class it extends */
+static bool has_accessor(const As3Class *klass, const char *label)
+{
+	for (const As3Class *k = klass; k != NULL; k = k->super) {
+		const As3ClassInfo *ci = info_of(k);
+		for (uint32_t i = 0; ci != NULL && i < ci->methodCount; i++)
+			if (!ci->methods[i].isStatic && ci->methods[i].access == 0 && strcmp(ci->methods[i].name, label) == 0) {
+				return true;
+			}
+	}
+	return false;
+}
+
+/* describeType(object), steps: the public variables of its class and of the classes it extends (base class first) */
+static void describe_variables(As3Xml *type, const As3Class *klass)
+{
+	if (klass == NULL) {
+		return;
+	}
+	describe_variables(type, klass->super);
+	const As3ClassInfo *ci = info_of(klass);
+	for (uint32_t i = 0; ci != NULL && i < ci->fieldCount; i++)
+		if (ci->fields[i].address == NULL && ci->fields[i].access == 0) {
+			As3Xml *v = xml_new("variable");
+			xml_add_attr(v, "name", ci->fields[i].name);
+			Xml_appendChild(type, any_obj(v));
+		}
+}
+
+/* ... then its public getters, once each (an override is listed where the getter was first declared); "readwrite"
+   when the object also has its setter */
+static void describe_getters(As3Xml *type, const As3Class *klass, const As3Class *own)
+{
+	if (klass == NULL) {
+		return;
+	}
+	describe_getters(type, klass->super, own);
+	const As3ClassInfo *ci = info_of(klass);
+	for (uint32_t i = 0; ci != NULL && i < ci->methodCount; i++) {
+		const As3MethodInfo *m = &ci->methods[i];
+		if (m->isStatic || m->access != 0 || strncmp(m->name, "get_", 4) != 0 || has_accessor(klass->super, m->name)) {
+			continue;
+		}
+		char setter[256];
+		snprintf(setter, sizeof setter, "set_%s", m->name + 4);
+		As3Xml *a = xml_new("accessor");
+		xml_add_attr(a, "name", m->name + 4);
+		xml_add_attr(a, "access", has_accessor(own, setter) ? "readwrite" : "readonly");
+		Xml_appendChild(type, any_obj(a));
+	}
+}
+
+/* describeType(object): its public variables, then its public getters (accessor, access readonly or readwrite), from
+   the reflection table. JSON.stringify writes these before the dynamic properties, as Flash does (Ruffle's
+   json_stringify_order test: variables, then getters, then dynamic properties; T_JsonClass). A const is listed as a
+   variable: the table does not tell them apart. */
+static void describe_instance(As3Xml *type, const As3Class *klass)
+{
+	describe_variables(type, klass);
+	describe_getters(type, klass, klass);
+}
+
 As3Xml *as3_describeType(Any klass)
 {
 	As3Xml *type = xml_new("type");
+	if (klass.tag == ANY_T_OBJ && ((As3Object *)klass.u.p)->klass != NULL) {
+		describe_instance(type, ((As3Object *)klass.u.p)->klass);
+		return type;
+	}
 	if (klass.tag != ANY_T_CLASS) {
 		return type;
 	}

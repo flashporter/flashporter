@@ -2,6 +2,9 @@
 // A syntax error: SyntaxError #1132 "Invalid JSON parse input."
 package
 {
+	import flash.utils.describeType;
+	import flash.utils.getQualifiedClassName;
+
 	public final class JSON
 	{
 		public static function parse(text:String, reviver:Function = null):Object
@@ -122,6 +125,16 @@ package
 			var names:Array = keys;
 			if (names == null) {
 				names = [];
+				// an object of a class: its public variables (the base class's first) and getters, then its dynamic
+				// properties, as Flash writes them (Ruffle's json_stringify_order test; T_JsonClass). for-in alone
+				// gives only the dynamic properties: a game's save object came out as {}
+				if (getQualifiedClassName(value) != "Object") {
+					var type:XML = describeType(value);
+					for each (var f:XML in type.variable)
+						names.push(String(f.@name));
+					for each (var g:XML in type.accessor)
+						names.push(String(g.@name));
+				}
 				for (var k:String in value)
 					names.push(k);
 			}
