@@ -579,7 +579,7 @@ class EmitCalls:
                 if len(items) == 1:
                     return E("List_%s(%s, %s)" % (name, obj.c, items[0]), "uint")
                 if not items:
-                    return E("%s->length" % obj.c, "uint")
+                    return E(("%s->length" if et else "List_length(%s)") % obj.c, "uint")
 
                 def several(_):
                     # one call for all the items: the receiver once, the items left to right, and inside a

@@ -7,6 +7,10 @@ from emit_base import E, any_binary, NUM_CT, PRIM_CT, VALUE_STRUCTS, cstr
 from parse import Node
 
 
+
+# C types of a key that is always a place a[i] can be: List_get (emit_expressions.py list_index_get)
+INT_KEY_CT = ("int32_t", "int", "int16_t", "uint16_t", "uint8_t")
+
 class EmitExpressions:
     def dyn_site(self):
         """a new As3DynSite for a dynamic access: declared once for the class (emit_class), named _dxN"""
@@ -579,8 +583,11 @@ class EmitExpressions:
                 # PlayState.saveData.xml.vars.savex; it was looked up as a member of an Array)
                 return E("XmlList_child(%s, %s)" % (obj.c, cstr(name)), "XMLList", "As3List *")
             if name == "length":
-                # a null Array: TypeError #1009 (code scan KS-02/KS-14: l->length read through NULL)
-                return E("%s->length" % self.null_checked(obj, "->"), "uint")
+                # a null Array: TypeError #1009 (code scan KS-02/KS-14: l->length read through NULL). An Array's
+                # length counts an item far past the others too (as3rt.h As3List.farLength); a Vector has none
+                if self.vector_elem(obj.t) or obj.t == "XMLList":
+                    return E("%s->length" % self.null_checked(obj, "->"), "uint")
+                return E("List_length(%s)" % self.null_checked(obj, "->"), "uint")
             if name == "fixed" and self.vector_elem(obj.t):
                 return E("Vector_get_fixed(%s)" % obj.c, "Boolean", "bool")
         if oct_ in ("As3Array", "As3Array *") and name == "length":
@@ -646,6 +653,15 @@ class EmitExpressions:
         self.pre += ["\tif (%s != NULL && %s)" % (item, cond), "\t\tList_push(%s, any_obj(%s));" % (out, item), "}"]
         return E(out, "XMLList", "As3List *")
 
+    def list_index_get(self, obj, idx, ict):
+        """a[i] on a typed Array or Vector. An int key is List_get's place. A Number or uint key on an Array goes
+        through List_getN: a whole number 0 .. 2^31-2 is the same place, any other number is a name (a[1.5] is
+        a["1.5"], a[-1] a["-1"]) or an item far past the others (as3rt.h As3List.farLength), as the text key is.
+        The key was cut to an int: a[3000000000] read a[-1294967296] and a[1.5] read a[1]"""
+        if ict not in INT_KEY_CT and not self.vector_elem(obj.t):
+            return "List_getN(%s, %s)" % (obj.c, self.conv(idx, "Number", "Number"))
+        return "List_get(%s, %s)" % (obj.c, self.conv(idx, "int", "int32_t"))
+
     def x_Index(self, n):
         e = self.ordered(n, ("object", "index"), self.x_Index)
         if e is not None:
@@ -665,7 +681,7 @@ class EmitExpressions:
                 # an item of an XMLList is an XML node: typed, so its methods are called directly
                 return E("((As3Xml *)any_to_obj(List_get(%s, %s)))" % (obj.c, self.conv(idx, "int", "int32_t")), "XML", "As3Xml *")
             if ict in NUM_CT:
-                got = E("List_get(%s, %s)" % (obj.c, self.conv(idx, "int", "int32_t")), "*", "Any")
+                got = E(self.list_index_get(obj, idx, ict), "*", "Any")
                 et = self.vector_elem(obj.t)
                 if et and (et in PRIM_CT or et in self.w.classes):
                     return E(self.conv(got, et), et)
@@ -770,6 +786,9 @@ class EmitExpressions:
                     args = self.split_args(m.group(1))
                     if len(args) == 4:
                         return E("List_setNewRect(%s, %s, %s)" % (obj.c, self.conv(idx, "int", "int32_t"), ", ".join(args)), "void", "void")
+                if ict not in INT_KEY_CT and not et:
+                    # a Number or uint key on an Array: List_setN (list_index_get)
+                    return E("List_setN(%s, %s, %s)" % (obj.c, self.conv(idx, "Number", "Number"), val), "*", "Any")
                 return E("List_set(%s, %s, %s)" % (obj.c, self.conv(idx, "int", "int32_t"), val), "*", "Any")
             if oct_ in ("As3Array", "As3Array *"):
                 return E("As3Array_set(%s%s, %s, %s)" % ("&" if oct_ == "As3Array" else "", obj.c, self.conv(idx, "uint", "uint32_t"), self.conv(v, "*ptr", "void *")), "*ptr", "void *")

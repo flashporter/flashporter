@@ -2178,12 +2178,55 @@ static void vector_fixed_error(const As3List *l)
 	}
 }
 
+static As3Dict *dyn_props(void *object, const As3Class *klass, bool create);
+
+/* an Array index too far to be a place in items: LIST_LENGTH_MAX .. 2^32-2 (As3List.farLength) */
+static bool list_far_index(Number n)
+{
+	return n >= (Number)LIST_LENGTH_MAX && n <= 4294967294.0 && n == as3_floor(n);
+}
+
+/* an Array's item kept by name: a far place, or a number that is no index (a[-1], a[1.5]): Flash's names */
+static Any list_named_get(const As3List *l, Number n)
+{
+	As3Dict *props = dyn_props((void *)l, l->klass, false);
+	return props != NULL ? Dict_gets(props, any_to_str(any_num(n))) : ANY_UNDEF;
+}
+
+static Any list_named_set(As3List *l, Number n, Any v)
+{
+	Dict_sets(dyn_props(l, l->klass, true), any_to_str(any_num(n)), v);
+	if (list_far_index(n) && n + 1 > (Number)l->farLength) {
+		l->farLength = (uint32_t)(n + 1);
+	}
+	return v;
+}
+
 Any List_getMiss(const As3List *l, int32_t i)
 {
 	if (l != NULL && l->vector) {
 		vector_index_error(i, l->length);
 	}
+	if (l != NULL && (i < 0 || (uint32_t)i >= LIST_LENGTH_MAX)) {
+		return list_named_get(l, i);
+	}
 	return ANY_UNDEF;
+}
+
+Any List_getNMiss(As3List *l, Number n)
+{
+	if (l == NULL || l->vector) {
+		return List_get(l, AS3_INT(n));
+	}
+	return list_named_get(l, n);
+}
+
+Any List_setNMiss(As3List *l, Number n, Any v)
+{
+	if (l == NULL || l->vector) {
+		return List_set(l, AS3_INT(n), v);
+	}
+	return list_named_set(l, n, v);
 }
 
 As3List *Vector_make(As3List *l, bool fixed)
@@ -2236,6 +2279,20 @@ static void list_clear_tail(As3List *l, uint32_t from, uint32_t to)
 
 static void list_sync(As3List *l);
 
+/* the far places (As3List.farLength) at n or past it go: their names are taken out of the Array's properties */
+static void list_drop_far(As3List *l, uint32_t n)
+{
+	As3Dict *props = dyn_props(l, l->klass, false);
+	for (uint32_t i = 0; props != NULL && i < props->length; i++) {
+		const char *key = props->keys[i]; /* NULL: a deleted key's hole (Dict_delete keeps the others in place) */
+		Number at = key != NULL ? as3_str_num(key) : NAN;
+		if (list_far_index(at) && at >= (Number)n && as3_streq(any_to_str(any_num(at)), key)) {
+			Dict_delete(props, key);
+		}
+	}
+	l->farLength = 0;
+}
+
 uint32_t List_setLength(As3List *l, uint32_t n, Any fill)
 {
 	if (l == NULL) { /* `a.length = n` on a null Array: TypeError #1009, as in Flash (it crashed; audit M3) */
@@ -2244,6 +2301,15 @@ uint32_t List_setLength(As3List *l, uint32_t n, Any fill)
 	}
 	if (n != l->length) {
 		vector_fixed_error(l);
+	}
+	if (l->farLength > n || (n > LIST_LENGTH_MAX && !l->vector)) {
+		/* an Array's far places (As3List.farLength): a shorter length drops those at or past it; a length past
+		   the largest list leaves the items as they are, as Flash's sparse Array */
+		list_drop_far(l, n);
+		if (n > LIST_LENGTH_MAX) {
+			l->farLength = n;
+			return n;
+		}
 	}
 	if (n > LIST_LENGTH_MAX) {
 		/* ADAPTATION: Flash Player keeps a sparse Array of any uint length; ours are dense, so a length
@@ -2364,7 +2430,12 @@ Any List_set(As3List *l, int32_t i, Any v)
 	if (l != NULL && l->vector && (i < 0 || (uint32_t)i > l->length || (l->vector == 2 && (uint32_t)i == l->length))) {
 		vector_index_error(i, l->length);
 	}
-	if (l == NULL || i < 0) {
+	if (l != NULL && (i < 0 || (uint32_t)i >= LIST_LENGTH_MAX)) {
+		/* a[-1] = v: the name "-1", as in Flash (it was dropped); a far place by its name, not as billions of
+		   empty places (As3List.farLength) */
+		return list_named_set(l, i, v);
+	}
+	if (l == NULL) {
 		return v;
 	}
 	int16_t s;
@@ -5100,7 +5171,7 @@ Any dyn_get_in(const As3Class *scope, Any object, const char *name)
 		if (as3_is_list_class(k)) {
 			As3List *l = object.u.p;
 			if (strcmp(name, "length") == 0) {
-				return any_num(l->length);
+				return any_num(List_length(l));
 			}
 			if (strcmp(name, "fixed") == 0 && l->vector) {
 				return any_bool(Vector_get_fixed(l));
@@ -5250,7 +5321,7 @@ Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
 			/* `a.length = n` on an Array or Vector in an untyped variable: the list grows or shrinks, as a typed one
 			   (emit_expressions.py). It was a dynamic property that a read of length never saw (audit M4) */
 			Number n = any_to_num(value);
-			if (!(n >= 0 && n <= (Number)LIST_LENGTH_MAX && n == as3_floor(n))) {
+			if (!(n >= 0 && n <= (l->vector ? (Number)LIST_LENGTH_MAX : 4294967295.0) && n == as3_floor(n))) {
 				as3_throw(as3_make_error("RangeError", "Error #1005: Array length is not a valid integer.", 1005));
 				return value;
 			}
@@ -5923,7 +5994,16 @@ static bool byte_index(const As3Class *k, Any key, int32_t *index)
 	return *index == key.u.n;
 }
 
-/* a canonical Array/Vector index key: a whole number 0 .. 2^31-1, or its decimal text ("1", not "01"/"1.5") */
+/* an Array index: a whole number 0 .. 2^32-2, as in Flash. The number key (list_index_key: a[k], a[k] = v) and
+   the text key (list_index_text: "k" in a, delete a["k"]) both go by this one rule; a place from LIST_LENGTH_MAX on is
+   kept by its name (As3List.farLength). They had different limits (2^31-1 and 2^32-1): after a[2147483647] = v,
+   "2147483647" in a was false */
+static bool list_index_number(Number n)
+{
+	return n >= 0 && n <= 4294967294.0 && n == as3_floor(n);
+}
+
+/* a canonical Array/Vector index key: a list_index_number, or its decimal text ("1", not "01"/"1.5") */
 static bool list_index_key(Any key, uint32_t *out)
 {
 	Number n;
@@ -5937,18 +6017,18 @@ static bool list_index_key(Any key, uint32_t *out)
 	} else {
 		return false;
 	}
-	if (!(n >= 0 && n < 2147483647.0 && n == as3_floor(n))) {
+	if (!list_index_number(n)) {
 		return false;
 	}
 	*out = (uint32_t)n;
 	return true;
 }
 
-/* text that names an Array's item: a whole number 0..2^32-2 written as such ("1", not "1.5", "01" nor "1e0");
+/* text that names an Array's item: a list_index_number written as such ("1", not "1.5", "01" nor "1e0");
    n is the text's number. Any other text is a dynamic property's name, as in Flash (audit LSCAN-04, L2) */
 static bool list_index_text(const char *s, Number n)
 {
-	return !isnan(n) && n >= 0 && n == as3_floor(n) && n < 4294967295.0 && as3_streq(any_to_str(any_num(n)), s);
+	return !isnan(n) && list_index_number(n) && as3_streq(any_to_str(any_num(n)), s);
 }
 
 Any dyn_index_in(const As3Class *scope, Any object, Any key)
@@ -5958,7 +6038,7 @@ Any dyn_index_in(const As3Class *scope, Any object, Any key)
 		int32_t at;
 		uint32_t listAt;
 		if (as3_is_list_class(k) && list_index_key(key, &listAt)) {
-			return List_get(object.u.p, (int32_t)listAt);
+			return List_getN(object.u.p, listAt);
 		}
 		if (k == &As3Dict_class) {
 			return Dict_get(object.u.p, key);
@@ -5997,7 +6077,7 @@ Any dyn_index_set_in(const As3Class *scope, Any object, Any key, Any value)
 		int32_t at;
 		uint32_t listAt;
 		if (as3_is_list_class(k) && list_index_key(key, &listAt)) {
-			return List_set(object.u.p, (int32_t)listAt, value);
+			return List_setN(object.u.p, listAt, value);
 		}
 		if (k == &As3Dict_class) {
 			return Dict_set(object.u.p, key, value);
@@ -6039,7 +6119,7 @@ bool dyn_has_in(const As3Class *scope, Any object, Any name)
 			/* an index is a whole number written as such ("1", not "0.5" nor "01"); "length" is there;
 			   any other name is a dynamic property (audit LSCAN-04) */
 			Number i = as3_str_num(n);
-			if (list_index_text(n, i)) {
+			if (list_index_text(n, i) && (i < LIST_LENGTH_MAX || ((As3List *)object.u.p)->vector)) {
 				return i < ((As3List *)object.u.p)->length && list_has_item((As3List *)object.u.p, (uint32_t)i);
 			}
 			if (strcmp(n, "length") == 0) {
@@ -6117,7 +6197,7 @@ bool dyn_delete(Any object, Any key)
 		if (!list_index_key(key, &listAt)) {
 			listAt = 0xffffffffu;
 		}
-		Any item = listAt != 0xffffffffu ? List_get(list, (int32_t)listAt) : ANY_UNDEF;
+		Any item = listAt != 0xffffffffu ? List_getN(list, listAt) : ANY_UNDEF;
 		As3Xml *x = item.tag == ANY_T_OBJ && item.u.p != NULL && ((As3Object *)item.u.p)->klass == &As3Xml_class ? item.u.p : NULL;
 		if (x != NULL) {
 			if (listAt != 0xffffffffu && listAt < list->length) {
@@ -6140,7 +6220,8 @@ bool dyn_delete(Any object, Any key)
 		/* delete a[i] on an Array: the item becomes a hole, the length stays (audit LSCAN-10) */
 		As3List *l = object.u.p;
 		Number i = key.tag == ANY_T_NUM ? key.u.n : as3_str_num(key.u.s);
-		if (l->vector == 0 && !isnan(i) && i >= 0 && i == as3_floor(i) && i < 4294967295.0 &&
+		/* a far place (As3List.farLength) is a named property: deleted below, the length stays */
+		if (l->vector == 0 && !isnan(i) && i >= 0 && i == as3_floor(i) && i < (Number)LIST_LENGTH_MAX &&
 		    (key.tag == ANY_T_NUM || as3_streq(any_to_str(any_num(i)), key.u.s))) {
 			if (i < l->length) {
 				list_put_hole(l, (uint32_t)i);

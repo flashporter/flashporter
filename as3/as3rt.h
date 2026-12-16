@@ -384,12 +384,16 @@ typedef struct As3List {
 	   Flixel's FlxTilemap._data (a tile number per tile, `_data.push(uint(...))`): Snailiad's 4 maps of
 	   262 144 tiles took 8 MB as AnyBox items, 2 MB as these (3DS census, 2026-11-23). */
 	uint8_t compact;
+	/* an Array's length past its items: an item at LIST_LENGTH_MAX (2^27) .. 2^32-2 is kept by its name ("3000000000")
+	   among the Array's dynamic properties, not as a place in items (no billions of empty places), and the length
+	   is then that place + 1, as in Flash. 0: no such item. List_length gives the Array's length */
+	uint32_t farLength;
 } As3List;
 
 /* the fields of a class that extends Array (Flixel 1.x FlxArray): the same layout as As3List, so its
    objects are lists for every Array function; its class object has As3List_class as parent */
 #define ARRAY_FIELDS AS3_OBJECT_FIELDS AnyBox *items; uint32_t length; uint32_t capacity; struct As3Array *source; \
-	uint8_t vector; uint8_t compact;
+	uint8_t vector; uint8_t compact; uint32_t farLength;
 #define Array_class As3List_class
 /* the class is Array or a class that extends it */
 static inline bool as3_is_list_class(const As3Class *k)
@@ -492,6 +496,12 @@ static inline Any list_item(const As3List *l, uint32_t i)
    animation names and a tile map's CSV are millions of such reads (Snailiad's 11 s world setup on the 3DS: list_item
    was 8 % of it, 2026-12-03) */
 void as3_null_error(void); /* a member of null: TypeError #1009 */
+/* an Array's length (As3List.farLength: an item far past the others) */
+static inline uint32_t List_length(const As3List *l)
+{
+	return l->farLength > l->length ? l->farLength : l->length;
+}
+
 static inline Any List_get(const As3List *l, int32_t i)
 {
 	if (l == NULL) {
@@ -512,6 +522,18 @@ static inline Any List_get(const As3List *l, int32_t i)
 		}
 	}
 	return list_item(l, (uint32_t)i);
+}
+
+/* a[n] with a Number (or uint) n: an index 0 .. 2^31-2 as List_get; on an Array any other number is a name, as
+   its text (a[1.5] is a["1.5"], a[-1] a["-1"]) or a far place (As3List.farLength). A Vector as before */
+Any List_getNMiss(As3List *l, Number n);
+Any List_setNMiss(As3List *l, Number n, Any v);
+static inline Any List_getN(As3List *l, Number n)
+{
+	if (n >= 0 && n < 2147483647.0 && n == (Number)(int32_t)n) {
+		return List_get(l, (int32_t)n);
+	}
+	return List_getNMiss(l, n);
 }
 /* an item read as an object (as2c: `members[i] as FlxObject`, a typed local from an Array): the pointer
    straight from its box when the item is an object, else as any_to_obj(List_get) (the same value).
@@ -535,6 +557,13 @@ As3List *Vector_make(As3List *l, bool fixed);
 bool Vector_get_fixed(const As3List *l);
 void Vector_set_fixed(As3List *l, bool fixed);
 Any List_set(As3List *l, int32_t i, Any v);
+static inline Any List_setN(As3List *l, Number n, Any v) /* a[n] = v with a Number n: List_getN */
+{
+	if (n >= 0 && n < 2147483647.0 && n == (Number)(int32_t)n) {
+		return List_set(l, (int32_t)n, v);
+	}
+	return List_setNMiss(l, n, v);
+}
 uint32_t List_push_slow(As3List *l, Any v);
 /* a short whole number pushed on a list of them (As3List.compact) with room: no call (a tile map pushes a
    million, 2026-12-03) */
