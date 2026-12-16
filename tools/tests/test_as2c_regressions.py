@@ -1,4 +1,5 @@
 """Regression tests for as2c exact GC codegen, AST walking, and port_override merging."""
+import re
 import subprocess
 import sys
 import tempfile
@@ -94,6 +95,43 @@ class As2cRegressions(unittest.TestCase):
             nat_c = c_files.get("NativeChild.c", joined)
             self.assertIn("as3_alloc_obj(sizeof *self)", nat_c)
             self.assertNotIn("as3_alloc_class_obj(sizeof *self)", nat_c)
+
+    def test_config_number_values_are_c_numbers(self):
+        # 2026-12-16, found by reading the translator (audit CODE_REVIEW_TOOLS_C 2026-12-08): a CONFIG::
+        # value of NaN or Infinity was written into the C as it was (`return Infinity;`), which is no C
+        # name, and 010 became an octal 8 in C. run_tests.py passes no --config, so the check is here.
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / "src"
+            out = Path(folder) / "gen"
+            src.mkdir()
+            (src / "Cfg.as").write_text(
+                "package {\n"
+                "  public class Cfg {\n"
+                "    public static function a():Number { return CONFIG::a; }\n"
+                "    public static function b():Number { return CONFIG::b; }\n"
+                "    public static function c():Number { return CONFIG::c; }\n"
+                "    public static function d():Number { return CONFIG::d; }\n"
+                "    public static function e():Number { return -CONFIG::e; }\n"
+                "    public static function f():Number { return CONFIG::f; }\n"
+                "    public static function g():Number { CONFIG::g { return 1; } return 2; }\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [sys.executable, str(AS2C / "as2c.py"),
+                 "--src", str(src), "--out", str(out), "--engine", str(ROOT),
+                 "--config", "a=NaN", "--config", "b=Infinity", "--config", "c=-Infinity", "--config", "d=010",
+                 "--config", "e=-5", "--config", "f=0x10", "--config", "g=0.0"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + "\n" + res.stdout)
+            c = (out / "Cfg.c").read_text(encoding="utf-8")
+            # the first return of each function (the tool adds a `return NAN;` after the body)
+            first = {name: re.search(r"return [^;]*;", c[c.index("Number Cfg_%s(void)" % name):]).group(0) for name in "abcdefg"}
+            self.assertEqual(first, {"a": "return NAN;", "b": "return INFINITY;", "c": "return (-INFINITY);",
+                                     "d": "return 10.0;", "e": "return (-(-5.0));", "f": "return 16.0;",
+                                     "g": "return 2;"})  # g: a CONFIG:: block of 0.0 is left out
 
     def test_walk_nodes_preorder_and_skip(self):
         sys.path.insert(0, str(AS2C))
