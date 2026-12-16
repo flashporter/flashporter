@@ -1771,10 +1771,9 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             rct = self.fn_rct
             head = "static %s%s%s(%s)" % (rct, "" if rct.endswith("*") else " ", cname, ", ".join(plist))
             self.nested_decls.append(head + ";")
-            fn_lines = [head, "{", "\t(void)_penv;"] + decls + body
-            if rct != "void":
-                fn_lines.append("\treturn %s;" % self.default_value(self.fn_rtype))
-            fn_lines += ["}", ""]
+            # body ends with end_return(): a second `return` after it was never reached (audit
+            # CODE_REVIEW_TOOLS_C 2026-12-08, emit.py:1746 and 1768)
+            fn_lines = [head, "{", "\t(void)_penv;"] + decls + body + ["}", ""]
             # the thunk: any_callv(f, argc, argv) -> the typed function
             thunk = cname + "_thunk"
             self.pre, self.scopes = [], [{}]
