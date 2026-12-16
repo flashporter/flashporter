@@ -5265,6 +5265,13 @@ static bool byte_index(const As3Class *k, Any key, int32_t *index)
 	return *index == key.u.n;
 }
 
+/* text that names an Array's item: a whole number 0..2^32-2 written as such ("1", not "1.5", "01" nor "1e0");
+   n is the text's number. Any other text is a dynamic property's name, as in Flash (audit LSCAN-04, L2) */
+static bool list_index_text(const char *s, Number n)
+{
+	return !isnan(n) && n >= 0 && n == as3_floor(n) && n < 4294967295.0 && as3_streq(any_to_str(any_num(n)), s);
+}
+
 Any dyn_index_in(const As3Class *scope, Any object, Any key)
 {
 	if (object.tag == ANY_T_OBJ) {
@@ -5274,8 +5281,10 @@ Any dyn_index_in(const As3Class *scope, Any object, Any key)
 			return List_get(object.u.p, AS3_INT(key.u.n));
 		}
 		if (as3_is_list_class(k) && key.tag == ANY_T_STR) {
+			/* a["1.5"] and a["01"] are an Array's dynamic properties (they read item 1). A Vector has none: any
+			   number text stays an index there, as before */
 			Number n = as3_str_num(key.u.s);
-			if (!isnan(n)) {
+			if (!isnan(n) && (((As3List *)object.u.p)->vector != 0 || list_index_text(key.u.s, n))) {
 				return List_get(object.u.p, AS3_INT(n));
 			}
 		}
@@ -5315,9 +5324,20 @@ Any dyn_index_set_in(const As3Class *scope, Any object, Any key, Any value)
 		const As3Class *k = ((As3Object *)object.u.p)->klass;
 		int32_t at;
 		if (as3_is_list_class(k)) {
-			Number n = any_to_num(key);
+			/* the same rule: a["1.5"] = v, a["01"] = v, a[true] = v and a[null] = v set an Array's dynamic property
+			   (they overwrote item 1 or 0: audit L2). A number key, and any key of a Vector, is an index as before */
+			As3List *l = object.u.p;
+			Number n = NAN;
+			if (l->vector != 0 || key.tag == ANY_T_NUM) {
+				n = any_to_num(key);
+			} else if (key.tag == ANY_T_STR) {
+				Number t = as3_str_num(key.u.s);
+				if (list_index_text(key.u.s, t)) {
+					n = t;
+				}
+			}
 			if (!isnan(n)) {
-				return List_set(object.u.p, AS3_INT(n), value);
+				return List_set(l, AS3_INT(n), value);
 			}
 		}
 		if (k == &As3Dict_class) {
@@ -5360,7 +5380,7 @@ bool dyn_has_in(const As3Class *scope, Any object, Any name)
 			/* an index is a whole number written as such ("1", not "0.5" nor "01"); "length" is there;
 			   any other name is a dynamic property (audit LSCAN-04) */
 			Number i = as3_str_num(n);
-			if (!isnan(i) && i >= 0 && i == as3_floor(i) && i < 4294967295.0 && as3_streq(any_to_str(any_num(i)), n)) {
+			if (list_index_text(n, i)) {
 				return i < ((As3List *)object.u.p)->length && list_has_item((As3List *)object.u.p, (uint32_t)i);
 			}
 			if (strcmp(n, "length") == 0) {
