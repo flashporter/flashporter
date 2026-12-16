@@ -949,9 +949,10 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 	}
 	bool began = pen.phase == PEN_UP && touching, wasPen = pen.phase != PEN_UP;
 	bool over = false;
-	if (hostMouse) {
+	if (hostMouse && !ownTouch) {
 		/* the host's mouse, in stage pixels: over the stage with its button up is a hover (Pen_step's PEN_OVER), and the
-		   pointer stays where it left the stage. (A console button that is the mouse button is not looked at.) */
+		   pointer stays where it left the stage. (A console button that is the mouse button is not looked at.) While the
+		   host touches the game's own lower screen (touching, touchX / touchY), that touch is read as the stylus's below. */
 		touching = hostDown;
 		over = hostInside && !hostDown;
 		if (touching || over) {

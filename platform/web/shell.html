@@ -8,19 +8,23 @@
 <title>FlashPorter</title>
 <style>
 	html, body { margin: 0; height: 100%; background: #000; color: #ccc; font: 14px sans-serif; }
-	body { display: flex; align-items: center; justify-content: center; }
-	/* the stage at its own size in the program, scaled to fit the window (sharp pixels, as the game's art is drawn) */
+	body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+	/* the stage at its own size in the program, scaled to fit the window (sharp pixels, as the game's art is drawn), and
+	   under it the game's own lower screen while it has one (fitCanvas) */
 	canvas { display: block; max-width: 100vw; max-height: 100vh; width: auto; height: auto; image-rendering: pixelated;
 	         outline: none; }
+	#bottom { display: none; touch-action: none; }
 	#status { position: absolute; top: 50%; left: 0; right: 0; text-align: center; }
 </style>
 </head>
 <body>
 <canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+<canvas id="bottom" oncontextmenu="event.preventDefault()"></canvas>
 <div id="status">Loading...</div>
 <script>
 	var Module = {
 		canvas: document.getElementById('canvas'),
+		bottomCanvas: document.getElementById('bottom'),
 		setStatus: function (text) {
 			var status = document.getElementById('status');
 			status.textContent = text;
@@ -31,15 +35,22 @@
 		onAbort: function (what) { Module.setStatus('The game stopped: ' + what); }
 	};
 	window.onerror = function (message) { Module.setStatus('The game stopped: ' + message); };
-	/* the canvas grows to the window, keeping the stage's shape */
+	/* the canvas grows to the window, keeping the stage's shape. A lower screen is as high as the stage is shown (as on
+	   the 3DS, where both screens are 240 rows), but never wider than it, and the two fit the window together. */
 	function fitCanvas() {
-		var c = Module.canvas;
+		var c = Module.canvas, b = Module.bottomCanvas;
 		if (!c.width || !c.height) {
 			return;
 		}
-		var s = Math.min(window.innerWidth / c.width, window.innerHeight / c.height);
+		var lower = b.style.display != 'none' && b.width && b.height;
+		var below = lower ? Math.min(c.height, c.width * b.height / b.width) : 0; /* its height for each row of the stage */
+		var s = Math.min(window.innerWidth / c.width, window.innerHeight / (c.height + below));
 		c.style.width = Math.floor(c.width * s) + 'px';
 		c.style.height = Math.floor(c.height * s) + 'px';
+		if (lower) {
+			b.style.height = Math.floor(below * s) + 'px';
+			b.style.width = Math.floor(below * s * b.width / b.height) + 'px';
+		}
 	}
 	Module.onCanvasSize = fitCanvas; /* web_main.c: the stage picture's size is known or changed */
 	window.addEventListener('resize', fitCanvas);

@@ -6,7 +6,9 @@
  *                                    assets/ packed next to it (.data, read as the folder /assets)
  *
  * The picture is the stage at its own size (what the Flash Player shows), drawn as on the PC: the GPU path with its
- * commands played on the CPU (Flash_gpuReference), copied to the canvas each frame that ran.
+ * commands played on the CPU (Flash_gpuReference), copied to the canvas each frame that ran. A game that draws its own
+ * lower screen (port_hooks.h PortHooks_drawBottom: what the 3DS shows on its second screen, such as the buttons it took
+ * off the stage) has that picture on a second canvas under the stage, and a click or a touch there is the stylus's.
  *
  * The saves are kept in the browser's storage (platform/web/web_saves.c).
  *
@@ -37,10 +39,21 @@ static uint64_t web_now_us(void)
 	return (uint64_t)(emscripten_get_now() * 1000.0);
 }
 
-/* the canvas: the stage picture as RGBA bytes (a canvas's ImageData), put on the page by script */
-EM_JS(void, web_present, (const uint8_t *rgba, int w, int h), {
-	var canvas = Module['canvas'];
+/* A canvas: the stage picture (which 0: Module.canvas) or the game's own lower screen (which 1: Module.bottomCanvas, shown
+   only while there is one; w = 0 hides it), as RGBA bytes (a canvas's ImageData), put on the page by script */
+EM_JS(void, web_present, (int which, const uint8_t *rgba, int w, int h), {
+	var canvas = Module[which ? 'bottomCanvas' : 'canvas'];
 	if (!canvas) {
+		return;
+	}
+	var shown = w > 0;
+	if (which && (canvas.style.display != 'none') != shown) {
+		canvas.style.display = shown ? 'block' : 'none';
+		if (Module['onCanvasSize']) {
+			Module['onCanvasSize']();
+		}
+	}
+	if (!shown) {
 		return;
 	}
 	if (canvas.width != w || canvas.height != h) {
@@ -50,30 +63,38 @@ EM_JS(void, web_present, (const uint8_t *rgba, int w, int h), {
 			Module['onCanvasSize']();
 		}
 	}
-	if (!Module['webContext']) {
-		Module['webContext'] = canvas.getContext('2d');
+	var key = which ? 'webBottomContext' : 'webContext';
+	if (!Module[key]) {
+		Module[key] = canvas.getContext('2d');
 	}
-	Module['webContext'].putImageData(new ImageData(new Uint8ClampedArray(HEAPU8.buffer, rgba, w * h * 4), w, h), 0, 0);
+	Module[key].putImageData(new ImageData(new Uint8ClampedArray(HEAPU8.buffer, rgba, w * h * 4), w, h), 0, 0);
 });
 
-static uint8_t *rgba; /* plain malloc memory: bytes only, nothing the collector must see */
-static size_t rgbaBytes;
+/* plain malloc memory: bytes only, nothing the collector must see */
+static struct Rgba {
+	uint8_t *bytes;
+	size_t size;
+} stageRgba, bottomRgba;
 
-static void present(BitmapData *picture)
+static void present(int which, struct Rgba *to, BitmapData *picture)
 {
 	if (picture == NULL) {
+		if (which) {
+			web_present(which, NULL, 0, 0);
+		}
 		return;
 	}
 	BITMAP_PIXELS(picture);
 	const size_t n = (size_t)picture->width * (size_t)picture->height;
-	if (n * 4 > rgbaBytes) {
-		uint8_t *bigger = realloc(rgba, n * 4);
+	if (n * 4 > to->size) {
+		uint8_t *bigger = realloc(to->bytes, n * 4);
 		if (bigger == NULL) {
 			return;
 		}
-		rgba = bigger, rgbaBytes = n * 4;
+		to->bytes = bigger, to->size = n * 4;
 	}
-	/* 0xAARRGGBB (the stage picture is opaque) -> R, G, B, 255 */
+	/* 0xAARRGGBB (the pictures are opaque) -> R, G, B, 255 */
+	uint8_t *rgba = to->bytes;
 	for (size_t i = 0; i < n; i++) {
 		const uint32_t p = picture->pixels[i];
 		rgba[i * 4] = (uint8_t)(p >> 16);
@@ -81,7 +102,14 @@ static void present(BitmapData *picture)
 		rgba[i * 4 + 2] = (uint8_t)p;
 		rgba[i * 4 + 3] = 255;
 	}
-	web_present(rgba, picture->width, picture->height);
+	web_present(which, rgba, picture->width, picture->height);
+}
+
+/* the stage, and the game's own lower screen while it draws one (a tall stage holds its lower screen: none) */
+static void present_all(void)
+{
+	present(0, &stageRgba, Flash_stagePicture());
+	present(1, &bottomRgba, Flash_game.tall ? NULL : Flash_bottom());
 }
 
 /* ---- the keyboard and the mouse: the page's events (web_listen) set these; each game frame passes them on. A key
@@ -89,6 +117,9 @@ static void present(BitmapData *picture)
 static uint8_t keyDown[256], keyPulse[256];
 static bool mouseInside, mouseDown, mousePulse;
 static double mouseX, mouseY;
+/* the lower screen's canvas: the stylus, in its pixels (320 x 240) */
+static bool touchDown, touchPulse;
+static int touchX, touchY, pulseX, pulseY;
 
 EMSCRIPTEN_KEEPALIVE void web_key(int code, int down)
 {
@@ -98,6 +129,14 @@ EMSCRIPTEN_KEEPALIVE void web_key(int code, int down)
 	keyDown[code] = down != 0;
 	if (down) {
 		keyPulse[code] = 1;
+	}
+}
+
+EMSCRIPTEN_KEEPALIVE void web_touch(int down, int x, int y)
+{
+	touchDown = down != 0, touchX = x, touchY = y;
+	if (down && !touchPulse) {
+		touchPulse = true, pulseX = x, pulseY = y;
 	}
 }
 
@@ -138,6 +177,16 @@ static void host_input(void)
 	Flash_hostKeys(codes, n);
 	Flash_hostPointer(mouseInside, mouseDown || mousePulse, mouseX, mouseY);
 	mousePulse = false;
+}
+
+/* the stylus on the lower screen: a tap that went down and up between two game frames is down for one frame, where it
+   went down */
+static void stylus(bool *down, int *x, int *y)
+{
+	*down = touchDown || touchPulse;
+	*x = touchDown ? touchX : pulseX;
+	*y = touchDown ? touchY : pulseY;
+	touchPulse = false;
 }
 
 /* The page's events. The keys a game plays with (arrows, space, tab, backspace, page up and down, home, end) do not
@@ -224,6 +273,53 @@ EM_JS(void, web_listen, (void), {
 	canvas.addEventListener('touchmove', function(e) { touch(e, true); }, {passive: false});
 	canvas.addEventListener('touchend', function(e) { touch(e, false); }, {passive: false});
 	canvas.addEventListener('touchcancel', function(e) { touch(e, false); }, {passive: false});
+	/* the game's own lower screen: the mouse button or a finger there is the stylus, in the canvas's pixels */
+	var bottom = Module['bottomCanvas'];
+	if (!bottom) {
+		return;
+	}
+	var stylus = false;
+	var on = function(x, y) {
+		var r = bottom.getBoundingClientRect();
+		var bx = r.width > 0 ? Math.floor((x - r.left) * bottom.width / r.width) : 0;
+		var by = r.height > 0 ? Math.floor((y - r.top) * bottom.height / r.height) : 0;
+		bx = Math.max(0, Math.min(bottom.width - 1, bx));
+		by = Math.max(0, Math.min(bottom.height - 1, by));
+		_web_touch(stylus ? 1 : 0, bx, by);
+	};
+	bottom.addEventListener('mousedown', function(e) {
+		if (e.button != 0) {
+			return;
+		}
+		stylus = true;
+		on(e.clientX, e.clientY);
+		e.preventDefault();
+	});
+	window.addEventListener('mousemove', function(e) {
+		if (stylus) {
+			on(e.clientX, e.clientY);
+		}
+	});
+	window.addEventListener('mouseup', function(e) {
+		if (e.button != 0 || !stylus) {
+			return;
+		}
+		stylus = false;
+		on(e.clientX, e.clientY);
+	});
+	var finger = function(e, now) {
+		var t = e.changedTouches[0];
+		if (!t) {
+			return;
+		}
+		stylus = now;
+		on(t.clientX, t.clientY);
+		e.preventDefault();
+	};
+	bottom.addEventListener('touchstart', function(e) { finger(e, true); }, {passive: false});
+	bottom.addEventListener('touchmove', function(e) { finger(e, true); }, {passive: false});
+	bottom.addEventListener('touchend', function(e) { finger(e, false); }, {passive: false});
+	bottom.addEventListener('touchcancel', function(e) { finger(e, false); }, {passive: false});
 });
 
 /* the clock: getTimer() is the time since the start, read once a game frame (as on the 3DS) */
@@ -248,7 +344,10 @@ static void frame(void)
 		dueMs += period;
 		As3_fixedClockMs = (int32_t)now;
 		host_input();
-		Flash_input(0, false, 0, 0);
+		bool down;
+		int x, y;
+		stylus(&down, &x, &y);
+		Flash_input(0, down, x, y);
 		Flash_frame();
 		as3_gc_safe_point(); /* the last list was played: nothing refers to its bitmaps any more */
 		BitmapData_packIdle();
@@ -256,7 +355,7 @@ static void frame(void)
 		ran = true;
 	}
 	if (ran) {
-		present(Flash_stagePicture());
+		present_all();
 		WebSaves_frame();
 	}
 }
@@ -273,7 +372,7 @@ static void start(void)
 	}
 	startMs = emscripten_get_now();
 	dueMs = 0;
-	present(Flash_stagePicture());
+	present_all();
 	web_listen();
 	emscripten_set_main_loop(frame, 0, false); /* at each screen refresh */
 }
