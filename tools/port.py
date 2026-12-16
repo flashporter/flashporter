@@ -324,11 +324,26 @@ DEFAULT_CODEPOINTS = list(range(32, 127))  # ASCII, what a font needed before fo
 TYPOGRAPHIC_CODEPOINTS = (0x0152, 0x0153, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0x20AC, 0x2122)
 
 
-def font_codepoints(texts):
+def typed_codepoints():
+    """the Latin Extended-A letters FontGlyphs can make from a letter and an accent it knows (ş ğ İ ő; not ł or ā),
+    ı and œ Œ: what a player may type into an input TextField beyond Latin-1, which no text of the game names"""
+    import unicodedata
+    codes = {ord("ı"), ord("œ"), ord("Œ")}
+    for code in range(0x100, 0x180):
+        parts = unicodedata.normalize("NFD", chr(code))
+        if len(parts) >= 2 and ord(parts[0]) < 0x80 and parts[0].isalpha() and all(ord(m) in PIXEL_MARKS for m in parts[1:]):
+            codes.add(code)
+    return codes
+
+
+def font_codepoints(texts, typed=False):
     """the code points the fonts need: ASCII, Latin-1, the common typographic marks, and every printable
-    character of the given texts (the game's strings and data files; Flash3DS's font whitelist idea)"""
+    character of the given texts (the game's strings and data files; Flash3DS's font whitelist idea); with typed
+    (the game has an input TextField), the letters typed_codepoints() names too"""
     import unicodedata
     codes = set(DEFAULT_CODEPOINTS) | set(range(160, 256)) | set(TYPOGRAPHIC_CODEPOINTS)
+    if typed:
+        codes |= typed_codepoints()
     for text in texts:
         for ch in text:
             code = ord(ch)
@@ -1472,7 +1487,19 @@ def assets_translated():
     families = set()
     # the code points the fonts must hold: the game's own text, not a fixed range (Flash3DS's whitelist)
     lang_assets(font_text)  # port/lang: the texts' tables and data files (their letters too)
-    font_chars = font_codepoints(font_text)
+    # an input TextField (TextFieldType.INPUT or "input", set in the game's own code: not its library's, where
+    # Flixel 2.5's debugger has one) takes letters no text of the game has: a player's name with ş in it was drawn
+    # without the ş (the web's text input, 2026-12-16). port.json "typed_letters": false leaves them out (about 100
+    # letters more in every font size)
+    library_classes = {f.stem for lib in libraries for f in lib.rglob("*.as")}
+    typed = CFG.get("typed_letters", True) is not False and re.search(
+        r"\bTextFieldType_INPUT\b|->type, \"input\"\)", "\n".join(
+            c.read_text(encoding="utf-8", errors="replace") for c in sorted((TR / "game/gen").glob("*.c"))
+            if c.stem not in library_classes and c.name not in ("TextFieldType.c", "TextField.c", "classes.c", "reflect.c")
+        )) is not None
+    if typed:
+        print("fonts: with the accented letters a player may type (an input TextField; port.json typed_letters)")
+    font_chars = font_codepoints(font_text, typed)
     font_salt = ("font %d %d %s" % (FONT_VERSION, FONT_SYNTH, " ".join(map(str, font_chars)))).encode()
     # Flixel's font: the copy in tools/flixel_src
     for ttf in [ENG / "tools/flixel_src/2.55/org/flixel/data/nokiafc22.ttf"] + sorted(src.rglob("*.ttf")):

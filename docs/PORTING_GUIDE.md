@@ -108,6 +108,7 @@ error, so an old game's file stays valid):
 | `asset_root` | the folder the `[Embed(source="...")]` paths start from |
 | `data_root` | the game's folder on the SD card (default `sdmc:/3ds/<name>`) |
 | `font_sizes` | extra font sizes to embed (the defaults are 8, 10, 12, 16, 20, 24, 32, 40, 48, 50, 64) |
+| `typed_letters` | `false` leaves out the accented Latin letters (ş ğ İ ő č ...) the fonts get when the game's code has an input `TextField` (`TextFieldType.INPUT`), for a player to type; they are about 100 more glyphs in every font size |
 | `hooks` | the framework members the platform asks for: `state` (`PortHooks_state`, the current screen object; `"game"` is the member that holds it in older Flixel), `camera`, `mouse`, `stageWidth`, `score` (section 7.2) |
 | `layers` | the generated draw functions to wrap for `PortHooks_layer` (section 7.2) |
 | `translated` | how the game is translated (below) |

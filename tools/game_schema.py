@@ -5,7 +5,7 @@ A field this module does not know is a WARNING, not an error: an old game's port
 them and fails on the errors.
 """
 _TOP = {"name", "title", "description", "author", "original_repo", "original_commit", "asset_root", "data_root",
-        "timeline", "font_sizes", "hooks", "layers", "config", "translated", "3ds", "azahar_sdmc", "devkitpro", "azahar_exe"}
+        "timeline", "font_sizes", "typed_letters", "hooks", "layers", "config", "translated", "3ds", "azahar_sdmc", "devkitpro", "azahar_exe"}
 
 
 def _is_str(v):
@@ -35,6 +35,8 @@ def validate(cfg):
             errors.append("%s: a string" % k)
     if "font_sizes" in cfg and not (isinstance(cfg["font_sizes"], list) and all(_is_num(v) for v in cfg["font_sizes"])):
         errors.append("font_sizes: a list of numbers (port.py: the sizes of the fonts it embeds)")
+    if "typed_letters" in cfg and not isinstance(cfg["typed_letters"], bool):
+        errors.append("typed_letters: true or false (port.py: the accented letters an input TextField may be typed)")
     if "config" in cfg and not isinstance(cfg["config"], dict):
         errors.append("config: an object of CONFIG::name constants (port.py)")
     hooks = cfg.get("hooks")
