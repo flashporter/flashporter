@@ -14,6 +14,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 from pathlib import Path
 
@@ -305,6 +306,45 @@ class ExportTest(unittest.TestCase):
         w, h, rgba = ea.decode_png((out / "image" / "21_alpha.png").read_bytes())
         self.assertEqual((w, h), (8, 4))
         self.assertEqual(rgba[0::4], alpha)
+
+    def jpeg3_with_pillow(self, cid, alpha_of):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow is not installed")
+        im = Image.new("RGB", (4, 2))
+        im.putdata([(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)] * 2)
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=95)
+        jpeg = buf.getvalue()
+        with Image.open(io.BytesIO(jpeg)) as img:
+            pixels = img.convert("RGBA").tobytes()
+        alpha = alpha_of(8)
+        body = struct.pack("<HI", cid, len(jpeg)) + jpeg + zlib.compress(alpha)
+        return jpeg, alpha, pixels, swf(tag(35, body))
+
+    def test_jpeg3_jpeg_alpha_merged_with_pillow(self):
+        jpeg, alpha, pixels, data = self.jpeg3_with_pillow(24, lambda n: bytes(range(0, 8 * n, 8)))
+        rc, out, man = self.export(data, "image")
+        self.assertEqual([a["output"] for a in man["assets"]], ["image/24.png"])
+        w, h, rgba = ea.decode_png((out / "image" / "24.png").read_bytes())
+        self.assertEqual((w, h), (4, 2))
+        self.assertEqual(rgba[3::4], alpha)
+        self.assertEqual(rgba[0::4], pixels[0::4])   # the colours as Pillow decodes them
+        self.assertEqual(man["errors"], [])
+
+    def test_jpeg3_jpeg_alpha_parts_without_pillow(self):
+        jpeg, alpha, _pixels, data = self.jpeg3_with_pillow(25, lambda n: b"\x80" * n)
+        with mock.patch.object(ea, "_pillow", return_value=None):
+            rc, out, man = self.export(data, "image")
+        self.assertEqual([a["output"] for a in man["assets"]], ["image/25.jpg", "image/25_alpha.png"])
+        self.assertEqual((out / "image" / "25.jpg").read_bytes(), jpeg)
+        self.assertIn("no Pillow", man["assets"][1]["notes"][0])
+
+    def test_jpeg3_jpeg_alpha_of_another_size_keeps_the_parts(self):
+        jpeg, alpha, _pixels, data = self.jpeg3_with_pillow(26, lambda n: b"\x80" * (n + 1))
+        rc, out, man = self.export(data, "image")
+        self.assertEqual([a["output"] for a in man["assets"]], ["image/26.jpg", "image/26_alpha.bin"])
 
     def test_jpeg3_png_alpha_merged(self):
         rgba = bytes([1, 2, 3, 255, 4, 5, 6, 255])

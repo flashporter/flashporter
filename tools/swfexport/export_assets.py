@@ -315,6 +315,39 @@ def merge_alpha(png, alpha):
     return w, h, bytes(out)
 
 
+def _pillow():
+    """Pillow's Image module, or None: it is optional (only a JPEG with alpha needs it)."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    return Image
+
+
+def merge_jpeg_alpha(jpeg, alpha):
+    """A JPEG's pixels with alpha (one byte a pixel) as (w, h, RGBA), or None.
+
+    None when Pillow is not installed, when Pillow cannot read the JPEG or when the
+    alpha is not one byte a pixel: the caller then keeps the two parts apart."""
+    image = _pillow()
+    if image is None:
+        return None
+    if jpeg[:2] == b"\xff\xd9" and jpeg[-2:] == b"\xff\xd8":  # the known SOI/EOI swap
+        jpeg = b"\xff\xd8" + jpeg[2:-2] + b"\xff\xd9"
+    import io
+    try:
+        with image.open(io.BytesIO(jpeg)) as img:
+            w, h = img.size
+            rgba = img.convert("RGBA").tobytes()
+    except Exception:  # noqa: BLE001 - a JPEG Pillow cannot read: keep the parts
+        return None
+    if len(alpha) != w * h:
+        return None
+    out = bytearray(rgba)
+    out[3::4] = alpha
+    return w, h, bytes(out)
+
+
 # --- fonts (glyph index -> character) ------------------------------------------
 
 def _codes(r, wide):
@@ -499,11 +532,20 @@ class Exporter:
                     self.write("image", cid, ".png", png_bytes(w, h, rgba), t.code,
                                ["DefineBitsJPEG3: the alpha merged into the PNG"])
                     return
+            if ext == ".jpg":
+                merged = merge_jpeg_alpha(image, alpha)
+                if merged:
+                    w, h, rgba = merged
+                    self.write("image", cid, ".png", png_bytes(w, h, rgba), t.code,
+                               ["DefineBitsJPEG3: the alpha merged into the JPEG's pixels (Pillow)"])
+                    return
             self.write("image", cid, ext, image, t.code, ["the image part of DefineBitsJPEG3"])
             size = jpeg_size(image) if ext == ".jpg" else None
             if size and len(alpha) == size[0] * size[1]:
                 self.write("image", cid, ".png", png_bytes(size[0], size[1], alpha, color_type=0), t.code,
-                           ["the alpha of DefineBitsJPEG3 as a gray PNG: no JPEG decoder in the stdlib to combine"],
+                           ["the alpha of DefineBitsJPEG3 as a gray PNG: %s" % (
+                               "no Pillow to combine them" if _pillow() is None
+                               else "Pillow could not combine them")],
                            part="_alpha")
             else:
                 self.write("image", cid, ".bin", alpha, t.code,

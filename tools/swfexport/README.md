@@ -6,7 +6,8 @@ python tools/swfexport/export_assets.py INPUT.swf OUTDIR [--types image,sound,bi
 
 It reads the movie with the in-house reader `tools/avm1/swf.py` (the AS2 line's tag
 reader) and decodes the asset tags itself, so the easy half of what JPEXS Free Flash
-Decompiler did no longer needs Java or a pip package. Python 3 standard library only.
+Decompiler did no longer needs Java or a pip package. Python 3 standard library only; Pillow, when it is installed, is used for one thing (a
+DefineBitsJPEG3 JPEG with alpha).
 
 The output goes to one folder a type (`image/`, `sound/`, `binary/`, `text/`), a file
 named `<id>_<symbol name>.<ext>` when ExportAssets / SymbolClass names the character,
@@ -17,7 +18,7 @@ named `<id>_<symbol name>.<ext>` when ExportAssets / SymbolClass names the chara
 | type | tags | output |
 | --- | --- | --- |
 | image | DefineBitsJPEG2 (21) | the embedded JPEG / PNG / GIF as it is |
-| | DefineBitsJPEG3 (35) | the image part; the zlib alpha as a gray PNG (or raw) |
+| | DefineBitsJPEG3 (35) | PNG with the alpha merged; without Pillow, the image part and the zlib alpha as a gray PNG (or raw) |
 | | DefineBitsLossless (20) | PNG (palette 8-bit, 15-bit RGB, 32-bit) |
 | | DefineBitsLossless2 (36) | PNG (palette 8-bit with alpha, 32-bit ARGB) |
 | sound | DefineSound (14) | MP3 as it is; PCM (formats 0 and 3) as WAV; ADPCM as raw |
@@ -37,10 +38,11 @@ FWS and CWS are read by `swf.py`; ZWS (LZMA) is decompressed here with `lzma`.
 
 - Shapes, fonts, buttons, morph shapes, videos and scripts (scripts are `as2c`'s part).
   A font is only read for its glyph -> character code table, to make text readable.
-- DefineBitsJPEG3 alpha is not merged into the JPEG: the standard library has no JPEG
-  decoder. The image and its alpha are written as two files (the alpha as a gray PNG
-  when the JPEG's size can be read from its SOF marker). For a PNG image part the
-  alpha is merged.
+- DefineBitsJPEG3 alpha is merged into a JPEG only through Pillow: the standard library
+  has no JPEG decoder. Without Pillow, or when Pillow cannot read the JPEG or the alpha
+  is not one byte a pixel, the image and its alpha are written as two files (the alpha
+  as a gray PNG when the JPEG's size can be read from its SOF marker). For a PNG image
+  part the alpha is merged without Pillow.
 - Sound is not decoded or re-encoded: MP3, PCM and ADPCM bytes are wrapped or written
   as they are (format 0 is host endian and kept as it is).
 - The text of a DefineText is only as good as the font code table in the movie

@@ -97,6 +97,59 @@ class EmbedsTest(unittest.TestCase):
         self.assertEqual((out / "7_game.Level1.bin").read_bytes(), b"level data")
 
 
+class Jpeg3Test(unittest.TestCase):
+    """DefineBitsJPEG3 with a JPEG: the alpha merged into a PNG when Pillow can (the port turns the
+    embedded file into the 3DS picture, so a .jpg there would lose the transparency)"""
+
+    def setUp(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow is not installed")
+        import io
+        import tempfile
+        im = Image.new("RGB", (2, 2), (200, 100, 50))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=95)
+        self.jpeg = buf.getvalue()
+        self.alpha = bytes([0, 85, 170, 255])
+        body = struct.pack("<HI", 8, len(self.jpeg)) + self.jpeg + zlib.compress(self.alpha)
+        bad = struct.pack("<HI", 9, len(self.jpeg)) + self.jpeg + zlib.compress(self.alpha + b"\0")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "t.swf"
+        self.path.write_bytes(swf([tag(35, body), tag(35, bad),
+                                   symbol_class([(8, "game.Glass"), (9, "game.Odd")])]))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_merged_png(self):
+        e = embeds.Embeds(self.path)
+        self.assertEqual(e.file_name(8), "8_game.Glass.png")
+        self.assertEqual(e.metadata("game.Glass"), ['[Embed(source="/_assets/8_game.Glass.png")]'])
+        out = Path(self.tmp.name) / "_assets"
+        self.assertIn("8_game.Glass.png", e.write(out))
+        w, h, rgba = embeds.ea.decode_png((out / "8_game.Glass.png").read_bytes())
+        self.assertEqual((w, h), (2, 2))
+        self.assertEqual(rgba[3::4], self.alpha)
+
+    def test_alpha_of_another_size_keeps_the_jpeg(self):
+        e = embeds.Embeds(self.path)
+        self.assertEqual(e.file_name(9), "9_game.Odd.jpg")
+        out = Path(self.tmp.name) / "_assets"
+        self.assertIn("9_game.Odd.jpg", e.write(out))
+        self.assertEqual((out / "9_game.Odd.jpg").read_bytes(), self.jpeg)
+
+    def test_without_pillow_the_jpeg_as_before(self):
+        from unittest import mock
+        with mock.patch.object(embeds.ea, "_pillow", return_value=None):
+            e = embeds.Embeds(self.path)
+            self.assertEqual(e.file_name(8), "8_game.Glass.jpg")
+            out = Path(self.tmp.name) / "_assets"
+            self.assertIn("8_game.Glass.jpg", e.write(out))
+        self.assertEqual((out / "8_game.Glass.jpg").read_bytes(), self.jpeg)
+
+
 class LayoutTest(unittest.TestCase):
     def test_private_class_after_the_package(self):
         text = ("// x\n\npackage a.b\n{\n    import flash.utils.Proxy;\n\n    public dynamic class P extends Proxy\n"

@@ -141,7 +141,9 @@ class Embeds:
                 return self.stem(cid) + ".png"
             data = t.body[2:] if t.code == 21 else t.body[6:]
             ext = ea.image_ext(data)
-            return self.stem(cid) + (".png" if t.code == 35 and ext == ".png" else ext)
+            if t.code == 35 and (ext == ".png" or (ext == ".jpg" and jpeg3_merged(t) is not None)):
+                return self.stem(cid) + ".png"
+            return self.stem(cid) + ext
         if kind == "sound":
             fmt = t.body[2] >> 4
             return self.stem(cid) + (".mp3" if fmt == 2 else ".wav")
@@ -267,11 +269,31 @@ def image_png(t):
     size = r.u32()
     image = r.take(size)
     alpha = zlib.decompress(r.take(r.left()))
-    merged = ea.merge_alpha(image, alpha) if ea.image_ext(image) == ".png" else None
+    ext = ea.image_ext(image)
+    if ext == ".png":
+        merged = ea.merge_alpha(image, alpha)
+    elif ext == ".jpg":
+        merged = ea.merge_jpeg_alpha(image, alpha)
+    else:
+        merged = None
     if merged:
         w, h, rgba = merged
         return ea.png_bytes(w, h, rgba)
     return image
+
+
+def jpeg3_merged(t):
+    """(w, h, RGBA) of a DefineBitsJPEG3 whose JPEG and alpha can be merged, or None
+    (no Pillow, a JPEG it cannot read, an alpha of the wrong size or broken data):
+    file_name names the file .png exactly when this is not None"""
+    try:
+        r = Reader(t.body)
+        r.u16()
+        image = r.take(r.u32())
+        alpha = zlib.decompress(r.take(r.left()))
+    except Exception:  # noqa: BLE001 - broken data: image_png reports it when it is written
+        return None
+    return ea.merge_jpeg_alpha(image, alpha)
 
 
 def f32(x):
