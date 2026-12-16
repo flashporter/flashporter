@@ -8,6 +8,8 @@
  * The picture is the stage at its own size (what the Flash Player shows), drawn as on the PC: the GPU path with its
  * commands played on the CPU (Flash_gpuReference), copied to the canvas each frame that ran.
  *
+ * The sound is the page's Web Audio (platform/web/web_audio.c), told by platform/host/media.c what to play.
+ *
  * The keyboard and the mouse are the page's (Flash_hostKeys, Flash_hostPointer): the keys by their key codes, which
  * are Flash's (flash.ui.Keyboard), and the mouse, or a finger on a touch screen, over the canvas in stage pixels.
  *
@@ -25,6 +27,7 @@
 #include <sys/stat.h>
 
 void host_gc_roots(void); /* platform/host/gcroots.c: the global variables */
+void WebAudio_init(void); /* platform/web/web_audio.c: the sounds aloud */
 
 static uint64_t web_now_us(void)
 {
@@ -271,6 +274,7 @@ int main(void)
 	As3_dataRoot = "/save"; /* SharedObject files: the page's memory (they are gone when the page is left) */
 	mkdir(As3_dataRoot, 0755);
 	Flash_gpu = Flash_gpuReference = true;
+	WebAudio_init();
 	Math_random_seed((uint32_t)emscripten_get_now() ^ (uint32_t)emscripten_date_now());
 	As3_dateStart = (int64_t)emscripten_date_now();
 	As3_fixedClockMs = 0;

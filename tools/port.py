@@ -145,7 +145,8 @@ def sources(platform, overrides=False):
         files += [ENG / "platform/flash/host_main.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c",
                   ENG / "platform/host/sampler.c"]
     elif platform == "web":
-        files += [ENG / "platform/web/web_main.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c"]
+        files += [ENG / "platform/web/web_main.c", ENG / "platform/web/web_audio.c", ENG / "platform/host/media.c",
+                  ENG / "platform/host/gcroots.c"]
     else:
         files += [ENG / "platform/flash/main_3ds.c", ENG / "platform/3ds/media.c", ENG / "platform/3ds/gpu.c",
                   ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
