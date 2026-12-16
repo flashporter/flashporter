@@ -131,3 +131,34 @@ class As2cRegressions(unittest.TestCase):
             self.assertIsNotNone(merged)
             self.assertIn("extra.h", merged)
             self.assertLess(merged.index("extra.h"), merged.index("Sample_run"))
+
+    def test_missing_src_and_bad_skip_stop_with_a_message(self):
+        # a --src that is not there gave an empty port with exit 0; a --skip that is no regular expression
+        # stopped with a traceback (audit CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:201-217)
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "gen"
+            res = subprocess.run(
+                [sys.executable, str(AS2C / "as2c.py"), "--src", str(Path(folder) / "nothing"), "--out", str(out),
+                 "--engine", str(ROOT)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 1, res.stdout)
+            self.assertIn("is not a folder", res.stderr)
+            src = Path(folder) / "src"
+            src.mkdir()
+            res = subprocess.run(
+                [sys.executable, str(AS2C / "as2c.py"), "--src", str(src), "--out", str(out), "--engine", str(ROOT),
+                 "--skip", "("],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 1, res.stdout)
+            self.assertIn("--skip '(' is not a regular expression", res.stderr)
+            self.assertNotIn("Traceback", res.stderr)
+            res = subprocess.run(
+                [sys.executable, str(AS2C / "as2c.py"), "--src", str(src), "--out", str(out), "--engine", str(ROOT),
+                 "--lang", str(Path(folder) / "no_lang")],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 1, res.stdout)
+            self.assertIn("--lang", res.stderr)
+

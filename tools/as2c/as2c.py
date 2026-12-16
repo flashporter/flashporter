@@ -211,12 +211,24 @@ def main():
             # without the library sources its names are all unknown: hundreds of AS2C_TODOs, no clear error
             sys.exit("as2c: no ActionScript sources (.as files) under --library %s (port.json \"translated\": {\"libraries\"})" % library)
     src = pathlib.Path(a.src).resolve()
+    # a --src that is not there gave an empty port and exit 0, a --lang that is not there no texts at all; a
+    # --skip that is no regular expression stopped with a traceback (audit CODE_REVIEW_TOOLS_B 2026-12-08,
+    # as2c.py:201-217)
+    if not src.is_dir():
+        sys.exit("as2c: --src %s is not a folder" % a.src)
+    if a.lang and not pathlib.Path(a.lang).is_dir():
+        sys.exit("as2c: --lang %s is not a folder" % a.lang)  # lang.load reads no folder as no languages
+    for pattern in a.skip:
+        try:
+            re.compile(pattern)
+        except re.error as e:
+            sys.exit("as2c: --skip %r is not a regular expression: %s" % (pattern, e))
     first_library = len(w.files)
     for library in libraries:
         w.add_source_tree(library, engine=False, rel_root=src if src in library.parents else package_base(library))
     library_files = w.files[first_library:]
     rel_libraries = [library.relative_to(src).as_posix() for library in libraries if src in library.parents]
-    skip = list(a.skip) + ["^" + r + "/" for r in rel_libraries]
+    skip = list(a.skip) + ["^" + re.escape(r) + "/" for r in rel_libraries]
     # tools/as2c/lib: the parts of the AS3 language and of flash.* that are written in AS3 (Error and its
     # subclasses...), translated like the game's classes. First, so a game's own class of the same name wins.
     lib = pathlib.Path(__file__).resolve().parent / "lib"
