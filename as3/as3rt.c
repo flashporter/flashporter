@@ -1824,6 +1824,10 @@ static void list_sync(As3List *l);
 
 uint32_t List_setLength(As3List *l, uint32_t n, Any fill)
 {
+	if (l == NULL) { /* `a.length = n` on a null Array: TypeError #1009, as in Flash (it crashed; audit M3) */
+		as3_null_error();
+		return 0;
+	}
 	if (n != l->length) {
 		vector_fixed_error(l);
 	}
@@ -2039,6 +2043,10 @@ uint32_t List_unshiftAll(As3List *l, uint32_t n, const Any *items)
 
 uint32_t List_unshift(As3List *l, Any v)
 {
+	if (l == NULL) { /* on a null Array: TypeError #1009, as in Flash */
+		as3_null_error();
+		return 0;
+	}
 	vector_fixed_error(l);
 	list_widen(l); /* items moved: AnyBox items (as3rt.h As3List.compact) */
 	list_reserve(l, l->length + 1);
@@ -2240,6 +2248,10 @@ void List_spliceDrop(As3List *l, int32_t start, int32_t deleteCount, const As3Li
 
 As3List *List_spliceTo(As3List *l, int32_t start, int32_t deleteCount, const As3List *insert, bool keep)
 {
+	if (l == NULL) { /* on a null Array: TypeError #1009, as in Flash */
+		as3_null_error();
+		return NULL;
+	}
 	As3List *removed = keep ? List_new() : NULL;
 	int32_t n = (int32_t)l->length;
 	if (l->vector == 2 && (deleteCount != 0 || (insert != NULL && insert->length != 0))) {
