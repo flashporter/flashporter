@@ -277,3 +277,31 @@ static int check_statics_again(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @font_long_name: text.c: a font whose name is 32 characters or more is found again (Font.name was a [32] copy,
+   compared with the whole name: never found, its file read again at every use) */
+static int check_font_long_name(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	extern const char *TextField_fontRoot;
+	const char *before = TextField_fontRoot;
+	static const char name[] = "a_font_with_a_name_longer_than_thirty_two";
+	char path[256];
+	snprintf(path, sizeof path, "./%s_8.font", name);
+	FILE *f = fopen(path, "wb");
+	if (f == NULL) { printf("cannot write %s\n", path); return 1; }
+	int32_t header[3] = {5, 2, 9}; /* format 1: ascent, descent, line height, then 95 empty glyphs */
+	fwrite(header, sizeof header, 1, f);
+	static const unsigned char glyph[5] = {4, 0, 0, 0, 0};
+	for (int i = 0; i < 95; i++) fwrite(glyph, sizeof glyph, 1, f);
+	fclose(f);
+	TextField_fontRoot = ".";
+	int32_t first = TextRender_ascent(name, 8);
+	remove(path); /* read once: from now on only the loaded font can answer */
+	(void)TextRender_ascent("system", 8); /* another font asked in between */
+	int32_t again = TextRender_ascent(name, 8);
+	TextField_fontRoot = before;
+	if (first != 5 || again != 5) { printf("ascent %d, then %d (not 5: the font was not found again)\n", first, again); return 1; }
+	printf("ok\n");
+	return 0;
+}

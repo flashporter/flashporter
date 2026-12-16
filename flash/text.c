@@ -16,7 +16,7 @@ typedef struct Glyph {
 } Glyph;
 
 typedef struct Font {
-	char name[32];
+	const char *name; /* the whole name: a [32] copy cut a longer one, never found again (read again at every use) */
 	int size;
 	int ascent, descent, lineHeight;
 	Glyph *glyphs; /* from the .font file: format 1 is the 95 ASCII glyphs, format 2 the ones the text needs */
@@ -231,7 +231,7 @@ static Font *font_get(const char *name, int size)
 static Font *font_load(const char *name, int size)
 {
 	Font *f = as3_alloc(sizeof *f);
-	snprintf(f->name, sizeof f->name, "%s", name);
+	AS3_STORE_WB(const char *, f->name, as3_strdup(name));
 	f->size = size;
 	f->glyphs = NULL;
 	f->glyphCount = 0;
