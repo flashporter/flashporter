@@ -257,6 +257,25 @@ class As2cRegressions(unittest.TestCase):
             self.assertEqual(res.returncode, 1, res.stderr + "\n" + res.stdout)
             report = (out / "gen_report.txt").read_text(encoding="utf-8")
             self.assertIn("Bad.as:3: unexpected character '`'", report)
+            # in an included file: the error names the including file first, whose class --roots links
+            (src / "Bad.as").write_text(
+                "package {\n"
+                "  public class Bad {\n"
+                "    include \"BadPart.as\"\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (src / "BadPart.as").write_text("public static function x():int { return 1 ` 2; }\n", encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(AS2C / "as2c.py"), "--src", str(src), "--out", str(out),
+                 "--engine", str(ROOT), "--roots", "Main", "--strict"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 1, res.stderr + "\n" + res.stdout)
+            report = (out / "gen_report.txt").read_text(encoding="utf-8")
+            self.assertIn("Bad.as:3: include: ", report)
+            self.assertIn("BadPart.as:1: unexpected character '`'", report)
 
     def test_config_empty_value_is_not_true(self):
         # --config NAME= (port.py's form of a port.json value of "") is the empty text, false in a CONFIG::

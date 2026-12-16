@@ -228,7 +228,12 @@ class Parser:
                 except OSError as e:
                     raise ParseError("%s:%d: include: %s" % (filename, t.line, e))
                 self.included.append(path)
-                inner, comments = tokenize(src, path)
+                try:
+                    inner, comments = tokenize(src, path)
+                except ParseError as e:
+                    # the error goes under the including file, whose class --roots links (error_stem), as
+                    # the include's own error above
+                    raise ParseError("%s:%d: include: %s" % (filename, t.line, e))
                 inner = self.with_includes(inner, path, outer + (path,))
                 if inner and inner[-1].t == "eof":
                     inner = inner[:-1]
