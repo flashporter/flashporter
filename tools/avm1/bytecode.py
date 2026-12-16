@@ -190,8 +190,14 @@ def _parse(a, h, r, depth, errors):
                 a.parsed["pushIncomplete"] = True  # the values before it are kept
             a.parsed["values"] = vals
         elif a.code == 0x88:  # ConstantPool
+            strings = a.parsed["strings"] = []   # a cut pool keeps the strings before the cut
             n = h.u16()
-            a.parsed["strings"] = [h.cstr() for _ in range(n)]
+            try:
+                for _ in range(n):
+                    strings.append(h.cstr())
+            except DecodeError as e:
+                a.parsed["poolMissing"] = n - len(strings)
+                raise DecodeError("%d of %d strings, then %s" % (len(strings), n, e)) from None
             a.parsed["trailing"] = h.left()
         elif a.code == 0x8E:  # DefineFunction2
             a.parsed["name"] = h.cstr()

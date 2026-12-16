@@ -4,6 +4,7 @@
     python tools/as2export/test_export_as2.py
     python -m unittest discover tools/as2export
 """
+import struct
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,7 @@ sys.path.insert(0, str(HERE.parent / "avm1"))
 
 import assemble  # noqa: E402
 import export_as2  # noqa: E402
+from bytecode import decode_block  # noqa: E402
 from swf import read  # noqa: E402
 
 
@@ -47,6 +49,20 @@ class ExportAs2Test(unittest.TestCase):
                 assemble.push("x", ("const", 0)) + assemble.op("setVariable"))
         text, errors = export(code)
         self.assertEqual(errors, [])
+        self.assertIn('x = "hi";', text)
+
+    def test_cut_constant_pool_keeps_its_first_strings(self):
+        body = struct.pack("<H", 3) + b"hi\0" + b"cut"      # 3 strings said, the 2nd has no end
+        pool = bytes([0x88]) + struct.pack("<H", len(body)) + body
+        code = pool + assemble.push("x", ("const", 0)) + assemble.op("setVariable")
+        actions, errors = decode_block(code)
+        self.assertEqual(actions[0].parsed["strings"], ["hi"])
+        self.assertEqual(actions[0].parsed["poolMissing"], 2)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("ConstantPool: 1 of 3 strings", errors[0][1])
+        self.assertEqual([a.name for a in actions[1:]], ["Push", "SetVariable"])
+        text, errors = export(code)
+        self.assertEqual(len(errors), 1)
         self.assertIn('x = "hi";', text)
 
     def test_member_assignment(self):
