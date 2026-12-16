@@ -124,6 +124,7 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(c["totals"]["free_kb_min"]["delta"], -1000)
         self.assertEqual((c["slow_before"]["slow"], c["slow_after"]["slow"]), (9, 2))
         self.assertEqual(c["notes"], [])
+        self.assertEqual(a["built"], "Dec 16 2026 10:00:00")
 
     def test_another_state_at_the_same_frame_is_left_out(self):
         a = runtime_log.parse(make_log(windows=[window(60, "MenuState", 60.0, 2.0, 15.0), window(120, "MenuState", 60.0, 2.0, 15.0)]))

@@ -24,6 +24,8 @@ What it does NOT tell you:
 - main_3ds.c writes at most 20 slow frame lines; the last line ("the game was left at frame ...") has the full count.
 - The part named for a slow frame is the largest of the three the line gives, not a proven cause.
 - Azahar is not the console (AGENTS.md 6.2.7): say "Azahar" for an emulator's log.
+- "built" is when main_3ds.c was last compiled; port.py compiles only changed files, so the same stamp in two logs
+  does not mean the same program, nor a new one.
 
 Adapted from the read-only telemetry triage of PocketPort Anything (pocketport/performance.py, diagnose and compare:
 matched phases only, heuristic culprits, sample-count guards), https://github.com/Alexispher/pocketport-anything,
@@ -38,7 +40,7 @@ from pathlib import Path
 MAX_BYTES = 64 * 1024 * 1024  # a log of hours of play is a few MB
 SLOW_LINES_MAX = 20  # main_3ds.c: slowLines < 20
 
-HEADER = re.compile(r"^(?P<title>.*) \(translated Flixel\); built .*?; new3ds=(?P<new3ds>\d+);.*autotest=(?P<autotest>\d+)")
+HEADER = re.compile(r"^(?P<title>.*) \(translated Flixel\); built (?P<built>.*?); new3ds=(?P<new3ds>\d+);.*autotest=(?P<autotest>\d+)")
 DOCUMENT = re.compile(r"^document (?P<doc>\S+), stage (?P<w>\d+)x(?P<h>\d+), (?P<fps>[\d.]+) fps, drawing on the (?P<on>\w+)")
 STARTUP = re.compile(r"^startup (?P<ms>\d+) ms")
 STATE = re.compile(r"^in (?:new )?(?P<state>.+?)\s*$")
@@ -65,13 +67,14 @@ def read(path):
 
 def parse(text):
     """-> dict: header (title, autotest, target fps, startup ms), windows, slow frames, problems, end line"""
-    log = {"title": None, "new3ds": None, "autotest": None, "target_fps": None, "drawing_on": None,
+    log = {"title": None, "built": None, "new3ds": None, "autotest": None, "target_fps": None, "drawing_on": None,
            "startup_ms": None, "windows": [], "slow": [], "problems": [], "end": None}
     state = "no state"
     for line in text.splitlines():
         m = HEADER.match(line)
         if m:  # a second start in the same file (the game was run again): the newest header wins
-            log["title"], log["new3ds"], log["autotest"] = m["title"], int(m["new3ds"]), int(m["autotest"])
+            log["title"], log["built"] = m["title"], m["built"]
+            log["new3ds"], log["autotest"] = int(m["new3ds"]), int(m["autotest"])
             continue
         m = DOCUMENT.match(line)
         if m:
@@ -153,7 +156,7 @@ def summary(log):
         notes.append("only the first %d slow frames have a line; the end line has the full count" % SLOW_LINES_MAX)
     if log["end"] is None:
         notes.append("no end line: the game did not close normally (still running, crashed, or the log was copied early)")
-    return {"title": log["title"], "autotest": log["autotest"], "new3ds": log["new3ds"], "target_fps": log["target_fps"],
+    return {"title": log["title"], "built": log["built"], "autotest": log["autotest"], "new3ds": log["new3ds"], "target_fps": log["target_fps"],
             "drawing_on": log["drawing_on"], "startup_ms": log["startup_ms"], "window_frames": window_size(log),
             "states": by_state(log["windows"]), "slow_lines": len(slow),
             "slow_largest_part": {PART_NAMES[p]: n for p, n in tally.items()}, "slow_mixed": mixed,
@@ -213,8 +216,8 @@ def _num(v):
 
 def print_summary(s, out=sys.stdout):
     w = out.write
-    w("%s  (autotest=%s, new3ds=%s, %s fps, drawing on the %s, startup %s ms, a speed line every %s frames)\n" % (
-        s["title"] or "(no title line)", _num(s["autotest"]), _num(s["new3ds"]), _num(s["target_fps"]), s["drawing_on"] or "?",
+    w("%s, built %s  (autotest=%s, new3ds=%s, %s fps, drawing on the %s, startup %s ms, a speed line every %s frames)\n" % (
+        s["title"] or "(no title line)", s["built"] or "?", _num(s["autotest"]), _num(s["new3ds"]), _num(s["target_fps"]), s["drawing_on"] or "?",
         _num(s["startup_ms"]), _num(s["window_frames"])))
     if s["states"]:
         w("\nstate                         windows  frames        flash fps (min)   game avg  max   gpu play  free KB min  linear lowest KB\n")
