@@ -20,7 +20,7 @@ named `<id>_<symbol name>.<ext>` when ExportAssets / SymbolClass names the chara
 | | DefineBitsJPEG3 (35) | the image part; the zlib alpha as a gray PNG (or raw) |
 | | DefineBitsLossless (20) | PNG (palette 8-bit, 15-bit RGB, 32-bit) |
 | | DefineBitsLossless2 (36) | PNG (palette 8-bit with alpha, 32-bit ARGB) |
-| sound | DefineSound (14) | MP3 as it is; PCM (formats 0 and 3) as WAV; ADPCM as raw |
+| sound | DefineSound (14) | MP3 without its 2-byte SeekSamples (the value is in the notes); PCM (formats 0 and 3) as WAV; ADPCM as raw |
 | binary | DefineBinaryData (87) | `.bin` |
 | text | DefineText (11), DefineText2 (33) | a summary: id, bounds, each record's font, color, position, glyphs and the text when a font code table maps them |
 | | DefineEditText (37) | id, bounds, variable name, initial text, font, color, layout |
