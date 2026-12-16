@@ -10,7 +10,8 @@ Flash (ActionScript 3) games on the Nintendo 3DS, **translated line by line** to
 * `as3/`: the language runtime, with an incremental memory collector.
 * `platform/`: `platform/flash` plays the Flash Player's part (stage, input, frames) on the PC (for
   scripted runs and pictures) and on the 3DS; `platform/3ds` and `platform/host` hold the GPU and
-  sound players.
+  sound players. `platform/web` is the same game for a web browser (WebAssembly, built with Emscripten:
+  `port.py web`, [docs/PORTING_GUIDE.md 5.3](docs/PORTING_GUIDE.md#53-for-a-web-browser-webassembly)).
 * `tools/`: the commands (`port.py`, `all_games.py`, `plays.py`) and their helpers (`port_override.py`,
   `port_hooks_gen.py`, `port_layers.py`, `game_schema.py`, `game_sync.py`, `braces.py`, `api_report.py`,
   `controls_report.py`);

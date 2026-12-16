@@ -14,7 +14,8 @@ game at once.
 [5. Build for the 3DS](#5-build-for-the-3ds-and-test-in-the-emulator)
 ([5.0 icon, banner, .cia](#50-the-icon-the-banner-and-the-cia) ·
 [5.1 recordings](#51-what-a-person-played-recordings-problems-tests) ·
-[5.2 the game's repository](#52-the-games-own-repository)) ·
+[5.2 the game's repository](#52-the-games-own-repository) ·
+[5.3 for a web browser](#53-for-a-web-browser-webassembly)) ·
 [6. Record how far you got](#6-record-how-far-you-got) ·
 [7. When the output is wrong](#7-when-the-output-is-wrong)
 ([7.1 port/ overrides](#71-replacing-a-generated-function-for-one-game-port-overrides) ·
@@ -383,6 +384,34 @@ In the game's own folder: `python engine/tools/port.py build` (or `cia`, `icon`,
 * `assets` converts a file again when the CONTENT of its source changed (`assets/.sources_manifest`), so a fresh checkout converts
   nothing. A data file next to the sources goes in only when the game's code names it.
 * `original/` must not hold a `.git` (git takes it for a submodule) nor a `.gitignore` that hides source files.
+
+### 5.3 For a web browser (WebAssembly)
+
+The same translated game also builds for a web browser, with [Emscripten](https://emscripten.org) (`emcc` on the PATH, or
+`EMSDK` set by its `emsdk_env` script):
+
+```
+python tools/port.py --game ../mygame web          build/translated/web/index.html (+ index.js, index.wasm, index.data)
+python -m http.server -d ../mygame/build/translated/web     then open http://localhost:8000
+python tools/as2c/tests/run_tests.py --web          the tests as WebAssembly, run by Node.js
+```
+
+The folder is the whole game: a web server serves it as it is (a page opened as a file cannot read `index.data`).
+`platform/web/web_main.c` plays the Flash Player's part as `host_main.c` does on the PC: the GPU path played on the CPU,
+the stage picture on the page's canvas at each screen refresh, the frames due on the real clock.
+
+* **Keys and mouse:** the page's own (`Flash_hostKeys`, `Flash_hostPointer`): the browser's key codes are Flash's, the mouse
+  (or one finger) is the mouse in stage pixels. The 3DS key map (`port.json` `"keys"`) does not count here; a game whose texts
+  name 3DS buttons still shows them.
+* **Sound:** `platform/web/web_audio.c` plays the game's `.dsp` and `.pcm` with Web Audio; `platform/host/media.c` stays its
+  clock and has the 3DS's 24 voices. A browser lets a page make sound only after its first key, click or touch.
+* **Saves:** the browser's storage for the page's site (IndexedDB, `platform/web/web_saves.c`), read before the game starts.
+  A private window may keep them in memory only.
+* **Only the stage** is shown: a lower screen of the game's own (`PortHooks_drawBottom`, 7.2) and 3D are not. The C uses
+  the PC's `port/` overrides (`port/pc`).
+* The memory collector reads the C stack; WebAssembly's locals are spilled there before every call (Binaryen's
+  `--spill-pointers`, in the link line of `port.py web`). Do not take it out: a collection inside a frame would free what a
+  function still holds.
 
 ## 6. Record how far you got
 

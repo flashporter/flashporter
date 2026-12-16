@@ -229,6 +229,8 @@ python tools/all_games.py --jobs 1 check build        every game next to flashpo
 python tools/all_games.py --only kingdom check        some games only
 python tools/all_games.py publish                     commit + push of every game: the USER runs it, never you
 python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
+python tools/as2c/tests/run_tests.py --web            the same tests as WebAssembly in Node.js (Emscripten)
+python tools/port.py --game ../<name> web             the game for a web browser (guide 5.3)
 python tools/braces.py [--fix]                        braces in C
 python tools/pictures/picture_sheets.py ../<name>     a game's pictures on sheets, to look for words in them
 ```
