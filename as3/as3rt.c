@@ -606,6 +606,9 @@ const char *as3_num_toFixed(Number n, int32_t digits)
 	if (isnan(n) || fabs(n) >= 1e21) { /* ECMA-262 15.7.4.5: "1e+21", not 22 digits (code scan KS-40) */
 		return as3_num_str(n);
 	}
+	if (n == 0) {
+		n = 0; /* -0: "0.00", as Flash (ECMA-262 15.7.4.5: the sign only for x < 0); printf wrote "-0.00" */
+	}
 	char b[64];
 	snprintf(b, sizeof b, "%.*f", (int)(digits < 0 ? 0 : digits > 20 ? 20 : digits), n);
 	return as3_strdup(b);

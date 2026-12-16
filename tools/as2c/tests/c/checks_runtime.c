@@ -277,3 +277,13 @@ static int check_statics_again(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @tofixed_zero: as3rt.c as3_num_toFixed: (-0).toFixed(2) is "0.00", as Flash; printf wrote "-0.00" */
+static int check_tofixed_zero(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	if (strcmp(as3_num_toFixed(-0.0, 2), "0.00") != 0) { printf("(-0).toFixed(2): %s\n", as3_num_toFixed(-0.0, 2)); return 1; }
+	if (strcmp(as3_num_toFixed(-0.001, 2), "-0.00") != 0) { printf("(-0.001).toFixed(2): %s\n", as3_num_toFixed(-0.001, 2)); return 1; }
+	printf("ok\n");
+	return 0;
+}
