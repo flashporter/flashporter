@@ -1,5 +1,5 @@
 // flash.events.TransformGestureEvent (multitouch gestures): the console's touch screen sends mouse
-// events (Multitouch.inputMode "none"), never gestures.
+// events, never gestures, whatever Multitouch.inputMode says.
 package flash.events
 {
 	public class TransformGestureEvent extends Event

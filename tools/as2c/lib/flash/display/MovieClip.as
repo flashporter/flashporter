@@ -166,8 +166,10 @@ package flash.display
 			}
 		}
 
-		// a frame script (the timeline code of a compiled SWF): the one frame there is runs it once,
-		// when the clip enters it (the next frame)
+		// a frame script (the timeline code of a compiled SWF). A clip of a SWF symbol keeps one per frame and runs it when
+		// the playhead enters that frame; one for the frame it is on runs with the next frame scripts (runFrameScripts).
+		// A code-made clip has one frame: only a frame 0 script counts, and it runs once after the current frame,
+		// whether the clip plays or not; each call adds it again (audit YM4)
 		public function addFrameScript(...args):void
 		{
 			for (var i:int = 0; i + 1 < args.length; i += 2) {

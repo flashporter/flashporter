@@ -1,5 +1,5 @@
-// The top-level QName class (E4X): a name with its namespace URI. toString: "uri::localName", or
-// localName alone when the URI is empty.
+// The top-level QName class (E4X): a name with its namespace URI. toString: "uri::localName", localName
+// alone when the URI is empty, and "*::localName" when it is null (new QName(null, name), any namespace) (audit YM9).
 package
 {
 	public final class QName
