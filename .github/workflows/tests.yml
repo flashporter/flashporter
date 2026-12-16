@@ -37,6 +37,15 @@ jobs:
         # the unittest files of the Python tools (port.py, plays, controls, pictures, AVM1...), AGENTS.md 7.1.5;
         # they read and write only temporary folders and need no compiler
         run: python -u -m unittest discover -s tools/tests -t tools/tests
+      - name: Tests next to the tools
+        # each SWF tool's own test_*.py (tools/<tool>/; AGENTS.md 8.1: every tool has one). tools/dspadpcm's test is a
+        # script that run_tests.py already runs
+        run: |
+          set -e
+          for d in tools/abcdump tools/as2export tools/as3export tools/swfdraw tools/swfedit tools/swfexport tools/swffont tools/swftimeline; do
+            echo "== $d"
+            python -u -m unittest discover -s "$d" -p "test_*.py" -t "$d"
+          done
 
   three-ds-compile:
     runs-on: ubuntu-latest
