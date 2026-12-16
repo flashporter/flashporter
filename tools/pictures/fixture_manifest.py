@@ -58,13 +58,23 @@ def make_id(criterion: str, category: str, name: str) -> str:
     return ".".join(parts)
 
 
+def _is_finite(number):
+    try:
+        return math.isfinite(number)
+    except OverflowError:  # (an int too large for a float, as json.loads gives for "1" and 400 zeros)
+        return False
+
+
 def _validate_id(value):
     if not isinstance(value, str):
         return ["id must be a string"]
     if not value:
         return ["id is empty"]
     errors = []
-    for segment in value.split("."):
+    segments = value.split(".")
+    if len(segments) != 3:
+        errors.append("id must have three segments: criterion.category.name")
+    for segment in segments:
         if not segment:
             errors.append("id has an empty segment")
         elif _ID_SEGMENT.fullmatch(segment) is None:
@@ -106,7 +116,7 @@ def validate_entry(entry: object) -> list[str]:
                 # (an int is a number too: JSON writes 1.0 as 1 in some tools; a bool is not)
                 if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)):
                     errors.append(f"tolerances[{key!r}] must be a number")
-                elif not math.isfinite(tolerance):
+                elif not _is_finite(tolerance):
                     errors.append(f"tolerances[{key!r}] must be finite")
     if "command" in entry:
         value = entry["command"]

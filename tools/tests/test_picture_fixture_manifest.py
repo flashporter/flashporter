@@ -2,6 +2,7 @@
 
     python -m unittest discover tools/tests
 """
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -79,6 +80,8 @@ class FixtureManifestTests(unittest.TestCase):
             "flashplayer.renderer.retry2": ["id segment 'retry2' contains a volatile retry token"],
             "flashplayer.renderer.2024-01-01": ["id segment '2024-01-01' contains a volatile date token"],
             "flashplayer.renderer.deadbeef": ["id segment 'deadbeef' contains a volatile hash token"],
+            "flashplayer": ["id must have three segments: criterion.category.name"],
+            "flashplayer.renderer.arrays.extra": ["id must have three segments: criterion.category.name"],
         }
         for bad_id, expected in cases.items():
             with self.subTest(id=bad_id):
@@ -108,6 +111,10 @@ class FixtureManifestTests(unittest.TestCase):
         # json.loads("1") is an int; a manifest that writes 1 for one pixel is valid
         entry = dict(FLASHPLAYER, tolerances={"pixel": 1, "bounds": 0})
         self.assertEqual([], validate_entry(entry))
+
+    def test_a_whole_number_too_large_for_a_float_is_not_finite(self):
+        entry = dict(FLASHPLAYER, tolerances=json.loads('{"pixel": 1%s}' % ("0" * 400)))
+        self.assertEqual(["tolerances['pixel'] must be finite"], validate_entry(entry))
 
     def test_validate_entry_rejects_empty_strings(self):
         entry = dict(FLASHPLAYER, criterion="", command="")
