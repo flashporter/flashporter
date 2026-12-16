@@ -4754,6 +4754,13 @@ Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
 			return value;
 		}
 	}
+	if (!isClass && as3_is_list_class(k) && strcmp(name, "length") == 0) {
+		/* `a.length = n` on an Array or Vector in an untyped variable: the list grows or shrinks, as a typed one
+		   (emit_expressions.py). It was a dynamic property that a read of length never saw (audit M4). The list
+		   does not know a Vector's element type: a Vector grown here gets holes, not its default */
+		List_setLength(object.u.p, AS3_UINT(any_to_num(value)), ANY_UNDEF);
+		return value;
+	}
 	const As3FieldInfo *f = find_field(k, name, isClass, scope);
 	if (f != NULL) {
 		field_write(f, object.u.p, value);
