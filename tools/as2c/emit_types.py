@@ -100,6 +100,10 @@ class EmitTypes:
                 return "%s_toString(%s)" % (sct[:-2], c)
             if ct in NUM_CT:
                 return "as3_struct_num(%s)" % c if ct == "Number" else "((void)(%s), 0)" % c
+        if sct in ("Point", "Rectangle", "Matrix", "ColorTransform") and (ct == "const char *" or ct in NUM_CT):
+            # the value itself (a getter's result: rect.size, rect.topLeft): its address, then as above
+            ptr = "&%s" % c if self.is_lvalue(c) else "(%s[]){%s}" % (sct, c)
+            return self.conv(E(ptr, e.t, sct + " *"), t, ct)
         if ct == "As3List *" and sct.replace("const ", "") in ("int32_t *", "uint32_t *", "Number *"):
             # a C array has no length: casting it to an Array would read garbage
             raise ValueError("C array %s used as an AS3 Array: an engine function must return an As3List" % c)

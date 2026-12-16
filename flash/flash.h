@@ -127,6 +127,28 @@ static inline void Rectangle_set_left(Rectangle *r, Number v) { r->width += r->x
 static inline void Rectangle_set_top(Rectangle *r, Number v) { r->height += r->y - v; r->y = v; }
 static inline void Rectangle_set_right(Rectangle *r, Number v) { r->width = v - r->x; }
 static inline void Rectangle_set_bottom(Rectangle *r, Number v) { r->height = v - r->y; }
+/* Flash: topLeft moves that corner and keeps bottomRight; bottomRight and size change the size.
+   A null Point is TypeError #1009, as Flash reads its x. */
+static inline void Rectangle_set_topLeft(Rectangle *r, const Point *p)
+{
+	p = AS3_NN(const Point *, p);
+	r->width += r->x - p->x;
+	r->height += r->y - p->y;
+	r->x = p->x;
+	r->y = p->y;
+}
+static inline void Rectangle_set_bottomRight(Rectangle *r, const Point *p)
+{
+	p = AS3_NN(const Point *, p);
+	r->width = p->x - r->x;
+	r->height = p->y - r->y;
+}
+static inline void Rectangle_set_size(Rectangle *r, const Point *p)
+{
+	p = AS3_NN(const Point *, p);
+	r->width = p->x;
+	r->height = p->y;
+}
 static inline bool Rectangle_contains(const Rectangle *r, Number x, Number y)
 {
 	return x >= r->x && x < r->x + r->width && y >= r->y && y < r->y + r->height;
