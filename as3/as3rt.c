@@ -1331,6 +1331,24 @@ const char *as3_str_replace(const char *s, Any pattern, Any with)
 	return sb_done(&out);
 }
 
+/* s.split(separator, limit) with an untyped separator: a RegExp is the engine's split (a RegExp variable that
+   is not typed RegExp was read as its "/source/flags" text: "abbabc".split(re) was ["abbabc"]), anything else
+   the String it coerces to (T_SplitRegExp) */
+As3List *as3_str_split_any(const char *s, Any sep, int32_t limit)
+{
+	if (sep.tag == ANY_T_UNDEF) {
+		return as3_str_split1(s); /* no separator: the whole String, as in the dynamic call */
+	}
+	if (s != NULL && is_regexp(sep)) {
+		Any args[3] = { any_str(s), sep, any_num(limit < 0 ? 4294967295.0 : (Number)limit) };
+		Any r = regexp_static("stringSplit", 3, args);
+		if (r.tag == ANY_T_OBJ) {
+			return (As3List *)r.u.p;
+		}
+	}
+	return as3_str_split(s, any_to_str(sep), limit); /* null is "null", as in Flash */
+}
+
 As3List *as3_str_match(const char *s, Any pattern)
 {
 	Any args[2] = { any_str(s), pattern };
@@ -5030,7 +5048,7 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 		if (strcmp(name, "indexOf") == 0) { return any_num(as3_str_indexOf(s, any_to_str(a0), argc > 1 ? i1 : 0)); }
 		if (strcmp(name, "lastIndexOf") == 0) { return any_num(as3_str_lastIndexOf(s, any_to_str(a0), i1)); }
 		if (strcmp(name, "split") == 0) { /* no separator (undefined): the whole String */
-			return any_obj(argc == 0 || a0.tag == ANY_T_UNDEF ? as3_str_split1(s) : as3_str_split(s, any_to_str(a0), i1));
+			return any_obj(argc == 0 || a0.tag == ANY_T_UNDEF ? as3_str_split1(s) : as3_str_split_any(s, a0, i1));
 		}
 		if (strcmp(name, "charAt") == 0) { return any_str(as3_str_charAt(s, i0)); }
 		if (strcmp(name, "charCodeAt") == 0) { return any_num(as3_str_charCodeAt(s, i0)); }

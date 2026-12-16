@@ -565,6 +565,7 @@ As3List *as3_str_split(const char *s, const char *sep, int32_t limit);
 /* as2c split_numbers: the numbers of the pieces of s.split(sep); sep: one character, no digit, sign or space */
 As3List *as3_split_nums(Any s, const char *sep, const As3Class *scope);
 As3List *as3_str_split1(const char *s);
+As3List *as3_str_split_any(const char *s, Any sep, int32_t limit); /* split with an untyped separator: a RegExp too */
 
 /* LIST_INTS(list): `const int32_t *, uint32_t` for engine functions that take an int array */
 const int32_t *List_ints(const As3List *l);

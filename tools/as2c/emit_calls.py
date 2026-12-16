@@ -432,6 +432,13 @@ class EmitCalls:
             return obj  # xml.@name.toXMLString(): an attribute is already a String here
         if oct_ == "const char *" and name == "split" and not n.args:
             return E("as3_str_split1(%s)" % obj.c, "Array")  # the whole String (code scan KS-13)
+        if oct_ == "const char *" and name == "split" and self.lib_regexp():
+            sep = self.expr(n.args[0])
+            if sep.t in ("*", "Object"):
+                # an untyped separator may be a RegExp: decided at run time (T_SplitRegExp; a RegExp typed as
+                # RegExp went to RegExp.stringSplit already, emit.py regexp_string_call)
+                limit = self.conv(self.expr(n.args[1]), "int", "int32_t") if len(n.args) > 1 else "INT32_MAX"
+                return E("as3_str_split_any(%s, %s)" % (", ".join([obj.c, self.conv(sep, "*", "Any")]), limit), "Array")
         if oct_ == "const char *" and name in self.STRING_M:
             m = self.w.find("String", name)
             args = self.simple_args(n.args, m)

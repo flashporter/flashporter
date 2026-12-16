@@ -687,25 +687,40 @@ package
 		}
 
 		// String.split(re, limit)
+		// Flash's split with a RegExp (Ruffle's regexp.rs split, which SWFRecomp-CC's avm2_regexp.c ports; checked
+		// there against Flash Player 32): the scan stops at the first match that ends where the last piece ends,
+		// so a match of nothing never splits ("abc".split(/x*/) is ["abc"]); an empty source splits every
+		// character; and the limit stops the captures of one match but not the scan, so "aXXbXXc".split(/(X)X/, 2)
+		// has 3 pieces, as in Flash (T_SplitRegExp)
 		public static function stringSplit(s:String, re:RegExp, limit:uint = 0x7FFFFFFF):Array
 		{
 			var out:Array = [];
+			if (limit == 0)
+				return out;
 			if (s.length == 0)
 				return re.run(s, 0) != null ? [] : [""];
-			var last:int = 0;
-			var from:int = 0;
-			while (from < s.length && out.length < limit) {
-				var m:Array = re.run(s, from);
-				if (m == null || m[0] >= s.length) break;
-				if (m[1] == m[0] && m[0] == last) { from = m[0] + 1; continue; }
-				out.push(s.substring(last, m[0]));
-				for (var g:int = 1; g < m[2].length && out.length < limit; g++)
+			if (re.source.length == 0) {
+				for (var i:int = 0; i < s.length && out.length < limit; i++)
+					out.push(s.charAt(i));
+				return out;
+			}
+			var start:int = 0;
+			while (true) {
+				var m:Array = re.run(s, start);
+				if (m == null || m[1] == start)
+					break;
+				out.push(s.substring(start, m[0]));
+				if (out.length >= limit)
+					break;
+				for (var g:int = 1; g < m[2].length; g++) {
 					out.push(m[2][g] == null ? undefined : s.substring(m[2][g][0], m[2][g][1]));
-				last = m[1];
-				from = m[1] > m[0] ? m[1] : m[1] + 1;
+					if (out.length >= limit)
+						break;
+				}
+				start = m[1];
 			}
 			if (out.length < limit)
-				out.push(s.substring(last));
+				out.push(s.substring(start));
 			return out;
 		}
 	}
