@@ -1,6 +1,7 @@
 """The statements of the Emitter (s_* and their helpers): a responsibility group of emit.py,
 mixed into Emitter. The translation of an expression stays in emit.py; this file is the C text
 of the AS3 statements around it."""
+import math
 import re
 
 from emit_base import E, CtlTry, PRIM_CT, cid
@@ -357,13 +358,16 @@ class EmitStatements:
                 return None
         lo, hi = (-2 ** 31, 2 ** 31 - 1) if vct == "int32_t" else (0, 2 ** 32 - 1)
         nums = [case_num(c) for c, _ in n.cases if c is not None and c.kind == "Num"]
+        # math.isfinite first: 1e999 is inf and int(inf) stopped the tool (audit CODE_REVIEW_TOOLS_C 2026-12-08)
         simple = vct in ("int32_t", "uint32_t") and all(c is None or c.kind == "Num" for c, _ in n.cases) and \
-            all(x is not None and x == int(x) and lo <= x <= hi for x in nums) and len(set(nums)) == len(nums)
+            all(x is not None and math.isfinite(x) and x == int(x) and lo <= x <= hi for x in nums) and len(set(nums)) == len(nums)
         out = []
         if simple:
             out += self.with_pre(ind, "%sswitch (%s) {" % (ind, v.c))
             for c, body in n.cases:
-                out.append("%scase %s:" % (ind, self.expr(c).c) if c is not None else ind + "default:")
+                # the whole number, not the literal's text: `case 1.0:` or `case 1e3:` is not a C integer
+                # constant (T_SwitchWholeFloat)
+                out.append("%scase %d:" % (ind, int(case_num(c))) if c is not None else ind + "default:")
                 self.scopes.append({})
                 for s in body:
                     out += self.stmt(s, ind + "\t")

@@ -1,5 +1,6 @@
 """The expressions of the Emitter (x_*): one AS3 expression node to its E (C text, AS3 type, C type).
 A responsibility group of emit.py, mixed into Emitter."""
+import math
 import re
 
 from emit_base import E, any_binary, NUM_CT, PRIM_CT, VALUE_STRUCTS, cstr
@@ -32,6 +33,9 @@ class EmitExpressions:
             if v > 0xffffffff:
                 return E(t + ".0", "Number")
             return E(t + "u" if v > 0x7fffffff else t, "uint" if v > 0x7fffffff else "int")
+        if math.isinf(float(t)):
+            # 1e999 is Infinity in AS3; as C text it is past a double, which MSVC refuses (gcc warns)
+            return E("INFINITY", "Number")
         return E(t if not t.endswith(".") else t + "0", "Number")
 
     def x_Str(self, n):
