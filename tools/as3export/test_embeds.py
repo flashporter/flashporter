@@ -97,6 +97,39 @@ class EmbedsTest(unittest.TestCase):
         self.assertEqual((out / "7_game.Level1.bin").read_bytes(), b"level data")
 
 
+class ErroneousJpegHeaderTest(unittest.TestCase):
+    """Before SWF 8 a JPEG could start with FF D9 FF D8 before its SOI (SWF 19 spec, DefineBits). FFDec names such
+    an image .jpg (ImageTag.getImageFormat: hasErrorHeader) and writes it through its JpegFixer, without the header."""
+    JPEG = b"\xff\xd8\xff\xc0" + struct.pack(">H", 11) + b"\x08" + struct.pack(">HH", 1, 1) + b"\x03" + b"\0" * 6 \
+        + b"\xff\xd9"
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        bad = b"\xff\xd9\xff\xd8" + self.JPEG
+        data = swf([
+            tag(21, struct.pack("<H", 5) + bad),                                          # DefineBitsJPEG2
+            tag(35, struct.pack("<HI", 6, len(bad)) + bad + zlib.compress(b"\xff")),     # DefineBitsJPEG3
+            symbol_class([(5, "game.Pic"), (6, "game.Pic3")]),
+        ])
+        self.path = Path(self.tmp.name) / "t.swf"
+        self.path.write_bytes(data)
+        self.e = embeds.Embeds(self.path)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_jpeg2_is_a_jpg_without_the_header(self):
+        self.assertEqual(self.e.file_name(5), "5_game.Pic.jpg")
+        self.assertEqual(self.e.metadata("game.Pic"), ['[Embed(source="/_assets/5_game.Pic.jpg")]'])
+        self.assertEqual(self.e.file_data(5), self.JPEG)
+
+    def test_jpeg3_image_part_without_the_header(self):
+        # the JPEG alone, as before this fix (the alpha is not merged here)
+        self.assertEqual(self.e.file_name(6), "6_game.Pic3.jpg")
+        self.assertEqual(self.e.file_data(6), self.JPEG)
+
+
 class LayoutTest(unittest.TestCase):
     def test_private_class_after_the_package(self):
         text = ("// x\n\npackage a.b\n{\n    import flash.utils.Proxy;\n\n    public dynamic class P extends Proxy\n"

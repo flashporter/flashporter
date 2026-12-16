@@ -139,7 +139,10 @@ class Embeds:
         if kind == "image":
             if t.code in (20, 36):
                 return self.stem(cid) + ".png"
-            data = t.body[2:] if t.code == 21 else t.body[6:]
+            data = t.body[2:] if t.code == 21 else image_part(t)
+            # FFDec names a JPEG after the erroneous FF D9 FF D8 header .jpg too (ImageTag.getImageFormat)
+            if data[:4] == b"\xff\xd9\xff\xd8":
+                data = data[4:]
             ext = ea.image_ext(data)
             return self.stem(cid) + (".png" if t.code == 35 and ext == ".png" else ext)
         if kind == "sound":
@@ -260,18 +263,23 @@ def image_png(t):
             rgba = unpremultiply(rgba)
         return ea.png_bytes(w, h, rgba)
     if t.code == 21:
-        data = r.take(r.left())
-        if data[:2] == b"\xff\xd9" and data[-2:] == b"\xff\xd8":
-            data = b"\xff\xd8" + data[2:-2] + b"\xff\xd9"
-        return data
+        # FFDec writes the JPEG through its JpegFixer: no erroneous header, SOI and EOI in place
+        return ea.fix_jpeg(r.take(r.left()))[0]
     size = r.u32()
-    image = r.take(size)
+    image = ea.fix_jpeg(r.take(size))[0]
     alpha = zlib.decompress(r.take(r.left()))
     merged = ea.merge_alpha(image, alpha) if ea.image_ext(image) == ".png" else None
     if merged:
         w, h, rgba = merged
         return ea.png_bytes(w, h, rgba)
     return image
+
+
+def image_part(t):
+    """the image part of a DefineBitsJPEG3 (JPEG, PNG or GIF), without the alpha after it"""
+    r = Reader(t.body)
+    r.u16()
+    return r.take(r.u32())
 
 
 def f32(x):
