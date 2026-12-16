@@ -358,7 +358,8 @@ _ADPCM_INDEX_TABLES = {
 
 def wav_bytes(pcm, rate, channels, bits=16):
     """Wrap raw PCM frames in a standard 44-byte RIFF/WAVE header."""
-    if channels not in (1, 2) or bits not in (8, 16) or not 0 < rate <= 0xFFFFFFFF:
+    # the header holds the rate and the byte rate (rate * bytes per frame) as 32-bit fields
+    if channels not in (1, 2) or bits not in (8, 16) or not 0 < rate * channels * (bits // 8) <= 0xFFFFFFFF:
         raise ValueError("a WAV of %r channels, %r bits, %r Hz is not written" % (channels, bits, rate))
     block_align = channels * (bits // 8)
     byte_rate = rate * block_align

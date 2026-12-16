@@ -237,7 +237,8 @@ class ExportTest(unittest.TestCase):
                 self.assertTrue(any(mask))
 
     def test_wav_bytes_refuses_a_header_it_cannot_write(self):
-        for kw in ({"channels": 0}, {"channels": 3}, {"bits": 12}, {"bits": 0}, {"rate": 0}, {"rate": -8000}):
+        for kw in ({"channels": 0}, {"channels": 3}, {"bits": 12}, {"bits": 0}, {"rate": 0}, {"rate": -8000},
+                   {"rate": 0x80000000}):  # 2 bytes a frame: the byte rate is over 32 bits
             args = dict(rate=11025, channels=1, bits=16)
             args.update(kw)
             with self.subTest(kw), self.assertRaises(ValueError):
