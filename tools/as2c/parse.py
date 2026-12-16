@@ -313,7 +313,12 @@ class Parser:
                 self.block_items(f)
                 self.expect("}")
             else:
+                before = self.p
                 self.block_items(f, top=True)
+                if self.p == before:
+                    # a `}` with no block open: block_items stops at it, and this loop called it again
+                    # forever (as2c hung on the file; audit CODE_REVIEW_TOOLS_B 2026-12-08, parse.py:332-336)
+                    self.fail("unexpected %r" % self.tok.v)
         f.comments = self.comments
         f.included = self.included
         return f
@@ -329,10 +334,8 @@ class Parser:
                 f.imports.append(".".join(name))
                 self.end_statement()
                 continue
-            if self.accept("use"):
-                while not self.at(";"):
-                    self.p += 1
-                self.expect(";")
+            if self.at("use"):
+                self.skip_use()
                 continue
             if self.accept(";"):
                 continue
@@ -343,7 +346,7 @@ class Parser:
                 continue
             meta = self.metadata()
             if self.at("use"):  # use namespace ns; after a [Meta] (Away3D's Clipping.as:43)
-                self.skip_namespace_decl()
+                self.skip_use()
                 continue
             mods = self.modifiers()
             if self.tok.v == "namespace":
@@ -431,6 +434,16 @@ class Parser:
             else:
                 return mods
 
+    def skip_use(self):
+        """`use namespace ns;` (file, package or class level): nothing to keep, `ns::name` drops the namespace.
+        It ends at its `;` or, with no `;` (ASI), at the end of its line. Skipping to the next `;` took the
+        class header and the code up to the first `;` with it; skip_namespace_decl stored "namespace" as a
+        namespace name (audit CODE_REVIEW_TOOLS_B 2026-12-08, parse.py:332-336 and 434-445)"""
+        self.p += 1
+        while self.tok.t != "eof" and not self.at(";") and not self.at("}") and not self.tok.nl:
+            self.p += 1
+        self.end_statement()
+
     def skip_namespace_decl(self):
         """`namespace ns = "uri";` (file or class level): the name stands for its URI in expressions
         (new QName(mx_internal, "x")): NAMESPACES; `ns::name` and `use namespace` drop it"""
@@ -467,7 +480,7 @@ class Parser:
                 continue
             meta = self.metadata()
             if self.at("use"):  # use namespace ns;
-                self.skip_namespace_decl()
+                self.skip_use()
                 continue
             mods = self.modifiers()
             if self.tok.v == "namespace":

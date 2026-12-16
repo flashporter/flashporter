@@ -131,3 +131,15 @@ class As2cRegressions(unittest.TestCase):
             self.assertIsNotNone(merged)
             self.assertIn("extra.h", merged)
             self.assertLess(merged.index("extra.h"), merged.index("Sample_run"))
+
+    def test_stray_closing_brace_is_a_parse_error(self):
+        # a `}` with no block open at the top of a file: parse_file called block_items again and again,
+        # which stopped at it each time, and as2c never ended (audit CODE_REVIEW_TOOLS_B 2026-12-08)
+        code = ("import sys; sys.path.insert(0, %r); import parse\n"
+                "try:\n"
+                "    parse.Parser('package { }\\n}\\n', 'Stray.as').parse_file()\n"
+                "except parse.ParseError as e:\n"
+                "    print(e)\n") % str(AS2C)
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.stdout.strip(), "Stray.as:2: unexpected '}'", res.stderr)
+
