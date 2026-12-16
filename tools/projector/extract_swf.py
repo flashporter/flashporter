@@ -4,9 +4,10 @@
     python tools/projector/extract_swf.py GAME.exe OUT.swf [--fws]
     python tools/projector/extract_swf.py GAME.exe --list
 
-A projector is the Flash Player with the game's SWF after it. Adobe's projectors end with
-eight bytes: 0xFA123456 and the SWF's length (both little endian); the SWF is the bytes
-just before them. That is read first. A wrapper that is not Adobe's (or a file cut short)
+A projector is the Flash Player with the game's SWF after it. Adobe's Windows projectors end
+with eight bytes: 0xFA123456 and the SWF's length (both little endian); the classic Mac ones
+(a PEF file that starts with "Joy!") end with the length and then 0xFA123456 (both big
+endian). The SWF is the bytes just before them. That is read first. A wrapper that is not Adobe's (or a file cut short)
 has no such end: then the file is searched for every FWS or CWS header whose movie reads
 whole (a CWS inflates to exactly the length its header says, the tags run to an End tag at
 the end of the body), and the largest is taken: the player itself holds small SWFs of its
@@ -148,14 +149,19 @@ def read_at(data, pos, length=None):
 
 
 def from_trailer(data):
-    """The SWF an Adobe projector's last eight bytes point to, or None."""
+    """The SWF an Adobe projector's last eight bytes point to, or None: magic, length little endian
+    (Windows) or length, magic big endian (classic Mac)."""
     if len(data) < 16:
         return None
-    magic, length = struct.unpack_from("<II", data, len(data) - 8)
-    start = len(data) - 8 - length
-    if magic != MAGIC or start < 0:
-        return None
-    return read_at(data[:len(data) - 8], start, length)
+    body = data[:len(data) - 8]
+    for magic, length in (struct.unpack_from("<II", data, len(data) - 8),
+                          struct.unpack_from(">II", data, len(data) - 8)[::-1]):
+        start = len(body) - length
+        if magic == MAGIC and start >= 0:
+            found = read_at(body, start, length)
+            if found is not None:
+                return found
+    return None
 
 
 def search(data):

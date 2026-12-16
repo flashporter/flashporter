@@ -80,6 +80,13 @@ class Trailer(unittest.TestCase):
     def test_zws(self):
         self.check(zws(fws(payload=b"game" * 50)))
 
+    def test_classic_mac_trailer(self):
+        # length, then the magic, both big endian (a PEF projector that starts with "Joy!")
+        game = zws(fws(payload=b"game" * 50))  # ZWS: found only through a trailer
+        best, _ = ex.find(b"Joy!peffpwpc" + player() + game + struct.pack(">II", len(game), ex.MAGIC))
+        self.assertIsNotNone(best)
+        self.assertEqual((best.how, best.data), ("trailer", game))
+
     def test_a_wrong_trailer_falls_back_to_the_search(self):
         game = cws(fws(payload=b"game" * 50))
         data = player() + game + struct.pack("<II", ex.MAGIC, len(game) + 3)
