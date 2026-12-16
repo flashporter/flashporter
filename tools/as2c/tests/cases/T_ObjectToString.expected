@@ -1,0 +1,8 @@
+[object T_ObjectToString]
+[object OtsPlain] true [object OtsPlain] true
+named named true
+N:[object OtsNamed] [object OtsPlain]!
+[object OtsStatic]
+stored
+TypeError 1009
+TypeError 1009

@@ -369,10 +369,35 @@ class EmitCalls:
     XML_M = {"name", "attribute", "child", "children", "elements", "appendChild", "toXMLString", "toString", "parent", "length", "attributes",
              "copy", "localName", "text", "hasOwnProperty", "childIndex", "setName"}
 
+    def object_method_inherited(self, cname, name):
+        """an instance of cname (a class of the program, or Object when None) takes Object.prototype's method
+        `name`: no class of its chain declares an instance member of that name"""
+        if cname is None or cname == "Object":
+            return True
+        chain = self.w.chain(cname)
+        if not chain or any(ci.builtin or ci.engine or ci.interface for ci in chain) or \
+                (chain[-1].extends not in (None, "Object")):
+            return False  # a built-in or engine class (or one unknown) up the chain may have its own
+        m = self.w.find(cname, name)
+        return m is None or getattr(m, "static", False)
+
+    def declared_below(self, cname, name):
+        """a subclass of cname declares an instance member `name` (the object may be one of those)"""
+        for ci in self.w.classes.values():
+            m = ci.members.get(name) if ci.name != cname else None
+            if m is not None and not getattr(m, "static", False) and any(c.name == cname for c in self.w.chain(ci.name)):
+                return True
+        return False
+
     def builtin_method_call(self, callee, n):
         """String / Array / XML / Math / Object methods; None = not one of them"""
         name = callee.name
         if callee.object.kind == "Super":
+            if name in ("toString", "toLocaleString") and not n.args and self.cls is not None and not self.fn_static \
+                    and self.object_method_inherited(self.cls.extends, name):
+                # super.toString() where no parent declares one: Object's, with the class the object really is
+                # ("C:" + super.toString() is "C:[object C]"). as3_obj_str would call this class's own toString again
+                return E('AS3_CAT("[object ", ((As3Object *)self)->klass->name, "]")', "String")
             return None
         if callee.object.kind == "Name" and callee.object.name == "Math" and self.lookup_local("Math") is None:
             args = [self.conv(self.expr(a), "Number", "Number") for a in n.args]
@@ -401,6 +426,21 @@ class EmitCalls:
         if name == "hasOwnProperty" and n.args:
             self.note_computed_member(obj, self.expr(n.args[0]))
             return E("dyn_has_in(AS3_SCOPE_PUBLIC, %s, %s)" % (self.conv(obj, "*", "Any"), self.conv(self.expr(n.args[0]), "*", "Any")), "Boolean")
+        if name in ("toString", "toLocaleString", "valueOf") and not n.args and oct_ == obj.t + " *" \
+                and self.object_method_inherited(obj.t, name) and not self.has_dyn_slot(self.w.classes[obj.t]):
+            # Object.prototype's method, inherited by a class of the program that declares none. As a dynamic call
+            # it was "no such method" and undefined (T_ObjectToString). Not for a dynamic class: a toString stored
+            # in an instance at run time is found by the dynamic call.
+            if name == "toString" or (name == "toLocaleString" and not self.declared_below(obj.t, name)):
+                if not self.declared_below(obj.t, "toString"):
+                    # "[object Name]", Name the class the object really is (as3_obj_str would also take a static
+                    # toString of the class for the instance's)
+                    return E('AS3_CAT("[object ", ((As3Object *)%s)->klass->name, "]")' % self.null_checked(obj, "->"), "String")
+                # the toString of the subclass the object may be (as3_obj_str; ADAPTATION: one that returns null
+                # gives "null" here, not null)
+                return E("as3_obj_str(%s)" % self.null_checked(obj, "->"), "String")
+            if name == "valueOf" and not self.declared_below(obj.t, name):
+                return E(self.null_checked(obj, "->"), obj.t, oct_)  # the object itself
         if oct_ in ("As3Array", "As3Array *") and name in ("indexOf", "push"):
             arr = "&" + self.paren(obj.c) if oct_ == "As3Array" else obj.c
             arg = self.conv(self.expr(n.args[0]), "*ptr", "void *")

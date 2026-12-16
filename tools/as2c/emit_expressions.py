@@ -848,8 +848,10 @@ class EmitExpressions:
             if self.lookup_local(name) is None and w.find(self.cls.name, name) is None:
                 if name in self.GLOBAL_FUNCS or name in w.classes or name.startswith("Vector.<"):
                     return self.global_call(name, n)
-                if name in ("hasOwnProperty", "propertyIsEnumerable") and self.cls is not None and not self.fn_static:
-                    # Object's own methods called without `this.` (Anodyne's FlxSprite: hasOwnProperty("player"))
+                if name in ("hasOwnProperty", "propertyIsEnumerable", "toString", "toLocaleString", "valueOf") \
+                        and self.cls is not None and not self.fn_static:
+                    # Object's own methods called without `this.` (Anodyne's FlxSprite: hasOwnProperty("player"),
+                    # T_ObjectToString: toString())
                     return self.x_Call(Node("Call", n.line, callee=Node("Member", n.line, object=Node("This", n.line), name=name),
                                             args=n.args))
                 if not name[0].isupper() and self.undefined_function(name):
