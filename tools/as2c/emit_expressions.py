@@ -593,9 +593,11 @@ class EmitExpressions:
         if op != "=":
             # a op= b  ->  a = a op b. The target is read and written: its object and index must be
             # computed once (arr[i++] += 5, next().x += 1), so those go into temporaries first.
+            # a statement's assignment: the a = a op b it becomes is one too (its value is not used: x_Assign's setter)
+            unused = self.value_unused(n)
             target, setup = self.stable_target(target)
             if setup:
-                inner = self.x_Assign(Node("Assign", n.line, op=op, target=target, value=n.value))
+                inner = self.x_Assign(Node("Assign", n.line, op=op, target=target, value=n.value, unused=unused))
                 return E("(%s, %s)" % (", ".join(setup), inner.c), inner.t, inner.ct)
             binop = op[:-1]
             value = Node("Binary", n.line, op=binop, a=target, b=n.value)
@@ -614,7 +616,7 @@ class EmitExpressions:
                 # Number += String concatenates first ("1" + "2", then 12): not in place (code scan KS-12)
                 if (tct == "Number" and (binop != "+" or vct in NUM_CT or vct == "bool")) or                         (tct == vct and binop in ("+", "-") and tct == "int32_t"):
                     return E("%s %s %s" % (te.c, op, self.num(v)), te.t, te.ct, kind="assign")
-            return self.x_Assign(Node("Assign", n.line, op="=", target=target, value=value))
+            return self.x_Assign(Node("Assign", n.line, op="=", target=target, value=value, unused=unused))
         newRect = target.kind == "Index" and n.value is not None and n.value.kind == "New" and \
             getattr(n.value, "type", None) is not None and n.value.type.kind == "Name" and \
             n.value.type.name == "Rectangle" and len(n.value.args) == 4 and n is getattr(self, "stmt_expr", None)
@@ -717,6 +719,30 @@ class EmitExpressions:
                 field = "%s->%s" % (self.paren(obj_c), name)
                 return E(self.wb_assign(field, fct, self.conv(v, m.type, fct), True), m.type, fct, kind="assign")
             vv = E(arg, m.type, pct)
+            base = v.val if v.kind == "setter" else v  # a = b.p = c: the value of b.p = c is c's
+            bct = base.ct or self.ctype(base.t)
+            # The value of `r = o.p = x` is x as it was before the setter's coercion (ASC: dup, setproperty), read
+            # after the call (conv of a "setter"). Written again there, x was evaluated twice: next() ran twice, and
+            # `o.p += 5` or `++o.p` read the getter again after the setter had changed it (T_SetterOnce). So x goes
+            # into a temporary first, unless it is a constant. Only a scalar or a pointer: a C struct read by value
+            # (As3Array) is converted through its address, which a temporary's assignment does not have.
+            if self.value_unused(n):
+                pass
+            elif base.kind in ("method", "super_method"):
+                # a method reference becomes its Function value once (`f = o.onDone = this.handler`: one closure,
+                # and f == o.onDone)
+                if pct == "Any" or pct.endswith("*"):
+                    tmp = self.new_tmp(pct)
+                    arg = "(%s = %s)" % (tmp, arg)
+                    vv = E(tmp, m.type, pct)
+            elif bct in NUM_CT or bct in ("bool", "Any") or (bct.endswith("*") and base.kind != "class"):
+                text = self.conv(v, base.t, bct)
+                if self.constant_text(text):
+                    vv = E(text, base.t, bct)
+                else:
+                    tmp = self.new_tmp(bct)
+                    arg = self.conv(E("(%s = %s)" % (tmp, text), base.t, bct), m.type, pct)
+                    vv = E(tmp, base.t, bct)
             if not m.static and self.is_virtual(m.owner.name, m.name) and (getattr(target, "object", None) is None or target.object.kind != "Super"):
                 root = self.w.root_owner(m.owner.name, m.name)
                 return E("V_%s(%s, %s)" % (self.gslots[(root.name, m.name)], obj_c, arg), "void", "void", kind="setter", val=vv)
@@ -733,7 +759,7 @@ class EmitExpressions:
             return E(te.c, "*", "Any")
         tct = te.ct or self.ctype(te.t)
         vct = v.ct or self.ctype(v.t)
-        if tct in ("int32_t", "uint32_t") and (vct in ("Number", "int64_t") or (vct in ("int32_t", "uint32_t") and vct != tct))                 and n is not getattr(self, "stmt_expr", None):
+        if tct in ("int32_t", "uint32_t") and (vct in ("Number", "int64_t") or (vct in ("int32_t", "uint32_t") and vct != tct))                 and not self.value_unused(n):
             # An assignment used as a value: AS3 gives the value BEFORE the int/uint coercion of the target
             # (ASC: subtract, dup, convert_u, setlocal; the dup is tested). Fear Less!'s Gen.Determine picks
             # an obstacle with `if (0 >= (_loc7_ = _loc7_ - p))` on a uint: the coerced value wrapped to
