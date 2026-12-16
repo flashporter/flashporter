@@ -210,6 +210,9 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             self.as_text = saved
 
     def as_bool(self, e):
+        if e.kind == "setter":
+            # if (o.v = 5): the setter call, then the assigned value (void only as C text; T_SetterCondition)
+            return self.conv(e, "Boolean", "bool")
         if e.t == "void" or e.ct == "void":
             return "((void)(%s), false)" % e.c  # a void call in a condition: undefined, false
         return self.conv(e, "Boolean", "bool")
