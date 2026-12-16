@@ -277,3 +277,32 @@ static int check_statics_again(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @bytes_string: String(byteArray) is ba.toString() (no UTF-8 byte order mark) and stays as it was: bytes.c
+   As3Bytes_text gave the array's own block, and a later writeByte / ba[i] = / length = changed the String */
+static int check_bytes_string(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	As3Bytes *b = As3Bytes_new();
+	As3Bytes_writeUTFBytes(b, "hello");
+	const char *s = as3_obj_str(b);
+	b->position = 0;
+	As3Bytes_writeUTFBytes(b, "J");
+	if (strcmp(s, "hello") != 0) { printf("a write changed the String: %s\n", s); return 1; }
+	As3Bytes_set(b, 1, 'u');
+	if (strcmp(s, "hello") != 0) { printf("ba[1] = changed the String: %s\n", s); return 1; }
+	As3Bytes_set_length(b, 2);
+	if (strcmp(s, "hello") != 0) { printf("length = 2 changed the String: %s\n", s); return 1; }
+	As3Bytes_clear(b);
+	if (strcmp(s, "hello") != 0) { printf("clear() changed the String: %s\n", s); return 1; }
+	if (strcmp(as3_obj_str(b), "") != 0) { printf("the cleared array is not empty\n"); return 1; }
+	As3Bytes *c = As3Bytes_new();
+	static const unsigned char bom[] = {0xEF, 0xBB, 0xBF, 'a', 'b'};
+	for (unsigned i = 0; i < sizeof bom; i++) As3Bytes_writeByte(c, bom[i]);
+	const char *t = as3_obj_str(c);
+	if (strcmp(t, "ab") != 0 || strcmp(t, As3Bytes_toString(c)) != 0) { printf("String(ba) is not ba.toString(): %s\n", t); return 1; }
+	As3Bytes_writeByte(c, 'c');
+	if (strcmp(t, "ab") != 0 || strcmp(as3_obj_str(c), "abc") != 0) { printf("after a write: %s, %s\n", t, as3_obj_str(c)); return 1; }
+	printf("ok\n");
+	return 0;
+}

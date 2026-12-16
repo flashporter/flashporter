@@ -72,8 +72,11 @@ static const char *piece(const As3Bytes *b, uint32_t i, uint32_t *n)
 	return b->pages[page] != NULL ? b->pages[page] + off : NULL;
 }
 
+static void own_data(As3Bytes *b);
+
 static char *piece_to_write(As3Bytes *b, uint32_t i, uint32_t *n)
 {
+	own_data(b);
 	if (b->pages != NULL && b->pages[i / PAGE_BYTES] == NULL) {
 		char *page = as3_alloc_atomic(PAGE_BYTES);
 		b->pages[i / PAGE_BYTES] = page;
@@ -114,6 +117,7 @@ void As3Bytes_copyIn(As3Bytes *b, uint32_t at, const void *from, uint32_t n)
 static void copy_between(As3Bytes *to, uint32_t toAt, As3Bytes *from, uint32_t at, uint32_t n)
 {
 	if (to == from && to->pages == NULL) {
+		own_data(to);
 		memmove(to->data + toAt, to->data + at, n);
 		return;
 	}
@@ -157,13 +161,34 @@ static char *flat(As3Bytes *b)
 	return all;
 }
 
+/* String(bytes): the same text as bytes.toString() (no UTF-8 byte order mark, up to the first NUL). One block is
+   given out itself, not a copy; textGiven then makes every later write copy the bytes first (own_data), so the String
+   never changes: it did before, `s = String(ba); ba.writeByte(..)` changed s (and ba.length = 0 emptied it) */
 const char *As3Bytes_text(As3Bytes *b)
 {
+	As3Bytes_init(b);
 	if (b->pages == NULL) {
-		b->textGiven = true; /* not a copy: this memory is not given back by hand */
-		return b->data;
+		b->textGiven = true; /* not a copy: this memory is not given back by hand, and not written again */
+		const char *s = b->data;
+		if (b->length >= 3 && (uint8_t)s[0] == 0xEF && (uint8_t)s[1] == 0xBB && (uint8_t)s[2] == 0xBF) {
+			s += 3;
+		}
+		return s;
 	}
-	return flat(b);
+	return As3Bytes_toString(b);
+}
+
+/* before a write into the one block: a String has it (As3Bytes_text), so the array takes a copy of its own */
+static void own_data(As3Bytes *b)
+{
+	if (b->textGiven && b->pages == NULL && b->data != NULL) {
+		uint32_t cap = b->capacity > b->length ? b->capacity : b->length + 1;
+		char *data = as3_alloc_atomic(cap);
+		memcpy(data, b->data, (size_t)b->length + 1);
+		b->data = data;
+		b->capacity = cap;
+		b->textGiven = false;
+	}
 }
 
 /* the memory of the one block goes back */
@@ -245,6 +270,7 @@ void As3Bytes_set_length(As3Bytes *b, uint32_t length)
 		return;
 	}
 	reserve(b, length);
+	own_data(b);
 	if (b->pages != NULL) {
 		for (uint32_t i = b->length, some; i < length; i += some) { /* what an earlier, longer array left there */
 			some = length - i;
@@ -298,6 +324,7 @@ void As3Bytes_loadEmbedded(As3Bytes *b, const char *embedName)
 		if (seen[k].bytes + 1 > b->capacity) {
 			reserve_flat(b, seen[k].bytes);
 		}
+		own_data(b);
 		memcpy(b->data, a->text, (size_t)seen[k].bytes + 1);
 		b->length = seen[k].bytes;
 		return;
@@ -315,6 +342,7 @@ void As3Bytes_loadEmbedded(As3Bytes *b, const char *embedName)
 			if ((uint32_t)n + 1 > b->capacity) {
 				reserve_flat(b, (uint32_t)n); /* one block, as large as the file is: often it is a text (As3Bytes_text) */
 			}
+			own_data(b);
 			b->length = (uint32_t)fread(b->data, 1, (size_t)n, f);
 			b->data[b->length] = 0;
 		}
@@ -365,6 +393,7 @@ void As3Bytes_set(As3Bytes *b, int32_t index, int32_t value)
 		As3Bytes_set_length(b, (uint32_t)index + 1);
 	}
 	if (b->pages == NULL) {
+		own_data(b);
 		b->data[index] = (char)(value & 255);
 		return;
 	}
@@ -585,6 +614,7 @@ void As3Bytes_clear(As3Bytes *b)
 		b->capacity = 0;
 		As3Bytes_init(b);
 	}
+	own_data(b);
 	b->data[0] = 0;
 	b->refs = NULL;
 }
