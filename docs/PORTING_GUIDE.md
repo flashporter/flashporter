@@ -723,6 +723,8 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     and 6 MB of VRAM for render targets. Snailiad had 100 KB of it left although the heap was fine: a
     hidden 800x480 picture kept in a static held a 2 MB texture. Textures not drawn for 300 frames are
     freed (platform/3ds/gpu.c sweep_idle), and a large picture is cut into power-of-two pages.
+    `python tools/texture_budget.py ../<name>` lists the game's pictures by the texture memory gpu.c would
+    give each (an upper bound: idle textures are freed, bitmaps made at run time are not in it).
 17. **Colour matrices on the 3DS GPU: DOT3 adds up r, g, b only.** Kingdom's night colour (a colour
     matrix on the camera picture) is a command, `GPUCMD_MATRIX`, at its place in the list; the PC plays
     it with the CPU filter, the 3DS with one DOT3 pass per colour channel (platform/3ds/gpu.c
