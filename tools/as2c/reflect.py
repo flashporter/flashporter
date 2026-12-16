@@ -100,8 +100,10 @@ def emit_reflect(em):
             if m.kind == "field" and m.embed and not ci.engine:
                 # an [Embed] field (a file path in C): every one, because games build the name at run time
                 # (Kingdom's PlayState: this[objType + "Img"]); read as a String, like any_classref
-                ref = "embedref_%s_%s" % (ci.name, m.name)
-                out.append("static const char *%s = %s_%s;" % (ref, ci.name, m.name))
+                # the C name is Class_scid(m), as emit_class writes it: a static and an instance member of one
+                # name (Img_static) did not link (audit CODE_REVIEW_TOOLS_C 2026-12-08, reflect.py:104)
+                ref = "embedref_%s_%s" % (ci.name, scid(m))
+                out.append("static const char *%s = %s_%s;" % (ref, ci.name, scid(m)))
                 fields.append("{%s, 's', 0, 0, (void *)&%s, %s}" % (cstr(m.name), ref, m.access))
                 continue
             # translated Flixel: every member (AS3 reaches any of them by name: obj["onComplete"] = f)
