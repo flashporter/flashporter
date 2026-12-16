@@ -662,16 +662,31 @@ package flash.text
 			_dragging = false;
 		}
 
-		// the console's on-screen keyboard (SoftKeyboard, the platform): what it gives is typed in,
-		// so maxChars and restrict are applied as for a key
+		// the console's on-screen keyboard (SoftKeyboard, the platform). It starts with the field's text
+		// and gives the whole text back, edited (the 3DS swkbd): the part it changed replaces that part
+		// of the field, and what is new is typed in, so maxChars and restrict apply as for a key.
+		// (Each of its characters was typed in after the caret before: "abc" edited to "abcd" was
+		// "abcabcd", audit Y4.)
 		public function requestKeyboard():void
 		{
 			if (type != TextFieldType.INPUT)
 				return;
 			var got:String = SoftKeyboard.ask(_text, maxChars, restrict);
-			if (got == null)
+			if (got == null || got == _text)
 				return;
-			for (var i:int = 0; i < got.length; i++)
+			var same:int = 0; // the start both have
+			while (same < got.length && same < _text.length && got.charAt(same) == _text.charAt(same))
+				same++;
+			var end:int = 0; // the end both have, after that start
+			while (end < got.length - same && end < _text.length - same &&
+			       got.charAt(got.length - 1 - end) == _text.charAt(_text.length - 1 - end))
+				end++;
+			_selBegin = same;
+			_selEnd = _text.length - end;
+			if (_selEnd > _selBegin)
+				edited(false); // the part it took away
+			_selEnd = _selBegin;
+			for (var i:int = same; i < got.length - end; i++)
 				insert(got.charAt(i));
 		}
 
