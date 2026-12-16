@@ -17,7 +17,7 @@ from emit_calls import EmitCalls
 from emit_config import EmitConfig
 from emit_base import E, NUMERIC, NUM_CT, PRIM_CT, VALUE_STRUCTS, cid, cstr, fcid, scid, walk_nodes
 
-# int64_t: the exact value of an int/uint + - (and * by a small constant). AS3 computes these as Number
+# int64_t: the exact value of an int/uint + or -. AS3 computes these as Number
 # (int.MAX + 1 is 2147483648) and cuts only when the result is stored into an int / uint; in the C
 # int32_t the sum overflowed (undefined behaviour, and the wrong Number). The AS3 type of such an
 # expression is "Number", its C type int64_t (cheap on ARM, exact; ax3 got this wrong: int + int is
@@ -555,12 +555,6 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         return "*", "Any"
 
     @staticmethod
-    def has_writes(node):
-        """does this expression write a variable (++, --, an assignment)? Calls are not counted."""
-        return any(n.kind in ("Assign", "Postfix") or (n.kind == "Unary" and n.op in ("++", "--"))
-                   for n in walk_nodes(node, skip=("FunctionExpr",)))
-
-    @staticmethod
     def has_effects(node):
         """can evaluating this expression change something (a call, ++, an assignment, new)?"""
         return any(n.kind in ("Call", "New", "Assign", "Postfix") or (n.kind == "Unary" and n.op in ("++", "--", "delete"))
@@ -627,13 +621,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         signed = ("int32_t", "int", "int16_t", "int64_t")
         return (act == "uint32_t" and bct in signed) or (bct == "uint32_t" and act in signed)
 
-    @staticmethod
-    def small_const(c):
-        """a C integer constant of at most 2^22 (an int / uint * it is exact in int64_t and in a double)"""
-        m = re.match(r"^\(?(-?)(\d+)u?\)?$", c.strip())
-        return m is not None and int(m.group(2)) <= (1 << 22)
-
-    def num(self, e, other=None):
+    def num(self, e):
         ct = e.ct or self.ctype(e.t)
         if ct in NUM_CT:
             return e.c

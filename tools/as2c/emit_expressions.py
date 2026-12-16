@@ -395,7 +395,7 @@ class EmitExpressions:
                 # as3_str_compare: by characters when both are strings, else as numbers (null -> 0; a NaN
                 # makes every comparison false). strcmp crashed on a null String.
                 return E("(as3_str_compare(%s, %s) %s 0)" % (a.c, b.c, op), "Boolean")
-            na, nb = self.num(a, b), self.num(b, a)
+            na, nb = self.num(a), self.num(b)
             if self.mixed_sign(act, bct):
                 na, nb = "(int64_t)%s" % self.paren(na), "(int64_t)%s" % self.paren(nb)
             return E("(%s %s %s)" % (na, op, nb), "Boolean")
@@ -411,7 +411,7 @@ class EmitExpressions:
             # int, -1 & a uint is negative. A uint result made 13 > (-7 | x) false (gen_fuzz.py, 2026-11-21).
             return E("(%s %s %s)" % (ia, op, ib), "int")
         # arithmetic
-        na, nb = self.num(a, b), self.num(b, a)
+        na, nb = self.num(a), self.num(b)
         if op == "%":
             # always a Number: x % 0 is NaN, also for ints (as3_imod gave 0: gen_fuzz.py, 2026-11-21)
             return E("as3_mod(%s, %s)" % (na, nb), "Number")
@@ -423,8 +423,7 @@ class EmitExpressions:
             return E("((Number)%s / %s)" % (self.paren(na), self.paren(nb)), "Number")
         # AS3 computes int / uint arithmetic as Number and cuts only on a store into int / uint
         # (int.MAX + 1 == 2147483648, uint(0) - 1 == -1). + and -: exact in int64_t, the same value as
-        # the double. *: the double product is rounded above 2^53, so int64_t only when one side is a
-        # constant of at most 2^22 (|product| <= 2^53); otherwise a double, as AS3.
+        # the double. *: always a double, as AS3 (see below).
         act, bct = a.ct or self.ctype(a.t), b.ct or self.ctype(b.t)
         exact = ("int32_t", "uint32_t", "int64_t")
         if act in exact and bct in exact and op in ("+", "-", "*"):
