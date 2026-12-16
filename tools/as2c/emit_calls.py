@@ -312,9 +312,11 @@ class EmitCalls:
         if name == "parseFloat":
             return E("as3_str_num(%s)" % self.text(args[0]), "Number")
         if name == "isNaN":
-            return E("isnan(%s)" % self.conv(args[0], "Number", "Number"), "Boolean")
+            # (Number): C's isnan / isfinite take only a floating-point value, and an int or null stays an integer
+            # in C after conv (gcc refused isnan(0), T_IsNaNTyped)
+            return E("isnan((Number)%s)" % self.paren(self.conv(args[0], "Number", "Number")), "Boolean")
         if name == "isFinite":
-            return E("isfinite(%s)" % self.conv(args[0], "Number", "Number"), "Boolean")
+            return E("isfinite((Number)%s)" % self.paren(self.conv(args[0], "Number", "Number")), "Boolean")
         if name == "getTimer":
             return E("as3_getTimer()", "int")
         if name == "Array":
