@@ -345,6 +345,12 @@ class EmitCalls:
             if n.args[0].kind == "Array":
                 return self.x_VectorLit(Node("VectorLit", n.line, type=elem, items=n.args[0].items))
             return E("List_toVector(%s, %s)" % (self.conv(args[0], "Array", "As3List *"), cstr(elem)), name, "As3List *")
+        if name == "RegExp" and args and self.lib_regexp() and args[0].t not in ("RegExp", "*", "Object"):
+            # RegExp("a+", "g") called as a function is new RegExp("a+", "g") (ECMA-262 15.10.3.1); as a cast it
+            # read the String's characters as a RegExp object and crashed (T_RegExpCall)
+            return self.new_class("RegExp", n)
+        if name == "RegExp" and len(args) == 1 and args[0].t == "RegExp":
+            return args[0]  # RegExp(re) with no flags: re itself
         if name in self.w.classes:  # a cast: Player(x)
             ci = self.w.classes[name]
             if ci.builtin and name not in VALUE_STRUCTS:
