@@ -5,6 +5,9 @@ package
 	// makes a new RegExp from the text, like new RegExp(text, flags); RegExp(re) of a RegExp with no flags is
 	// re itself (ECMA-262 15.10.3.1). Found with Ruffle's avm2/string_replace test, run the way SWFRecomp-CC
 	// (github.com/PeerInfinity/SWFRecomp-CC) runs Ruffle's test corpus; no game showed it yet.
+	// An untyped argument (a String in a `*` or Object variable) kept a checked cast and threw TypeError #1034;
+	// Flash makes a RegExp of it too, and gives back a RegExp in such a variable as it is (avmplus
+	// RegExpClass::call: "If pattern is RegExp and flags is undefined, return pattern unchanged").
 	public class T_RegExpCall
 	{
 		public static function run():void
@@ -18,6 +21,11 @@ package
 			trace(RegExp(same) == same);
 			var u:* = RegExp("n");
 			trace(u is RegExp, "banana".replace(u, "N"));
+			var text:* = "a+";
+			var fromAny:RegExp = RegExp(text);
+			var obj:Object = "b";
+			var anyRe:* = same;
+			trace(fromAny.source, "caab".replace(fromAny, "-"), RegExp(obj).source, RegExp(anyRe) == same);
 		}
 	}
 }

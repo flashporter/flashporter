@@ -345,12 +345,20 @@ class EmitCalls:
             if n.args[0].kind == "Array":
                 return self.x_VectorLit(Node("VectorLit", n.line, type=elem, items=n.args[0].items))
             return E("List_toVector(%s, %s)" % (self.conv(args[0], "Array", "As3List *"), cstr(elem)), name, "As3List *")
-        if name == "RegExp" and args and self.lib_regexp() and args[0].t not in ("RegExp", "*", "Object"):
-            # RegExp("a+", "g") called as a function is new RegExp("a+", "g") (ECMA-262 15.10.3.1); as a cast it
-            # read the String's characters as a RegExp object and crashed (T_RegExpCall)
+        if name == "RegExp" and self.lib_regexp():
+            # RegExp("a+", "g") called as a function is new RegExp("a+", "g"), and RegExp(re) of a RegExp with no
+            # flags is re itself (ECMA-262 15.10.3.1, avmplus RegExpClass::call). As a cast it read the String's
+            # characters as a RegExp object and crashed (T_RegExpCall)
+            if len(args) == 1 and args[0].t == "RegExp":
+                return args[0]
+            if len(args) == 1 and (args[0].ct or self.ctype(args[0].t)) == "Any":
+                # an untyped argument is decided at run time: a String in a `*` variable is a new RegExp (the
+                # checked cast it had threw TypeError #1034), a RegExp is itself
+                tmp = self.new_tmp("Any")
+                made = self.new_class("RegExp", Node("Call", n.line, args=[Node("CText", n.line, c=tmp, t="*", ct="Any")]))
+                return E("(%s = %s, as3_is(any_to_inst(%s), &RegExp_class) ? (RegExp *)any_to_inst(%s) : %s)" %
+                         (tmp, args[0].c, tmp, tmp, made.c), "RegExp", made.ct)
             return self.new_class("RegExp", n)
-        if name == "RegExp" and len(args) == 1 and args[0].t == "RegExp":
-            return args[0]  # RegExp(re) with no flags: re itself
         if name in self.w.classes:  # a cast: Player(x)
             ci = self.w.classes[name]
             if ci.builtin and name not in VALUE_STRUCTS:
