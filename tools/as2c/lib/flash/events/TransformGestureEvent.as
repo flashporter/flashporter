@@ -36,7 +36,10 @@ package flash.events
 
 		override public function clone():Event
 		{
-			return new TransformGestureEvent(type, bubbles, cancelable, phase, localX, localY, scaleX, scaleY, rotation, offsetX, offsetY);
+			// the fields the constructor does not take, or they are lost when an event is dispatched again (audit DR4)
+			var e:TransformGestureEvent = new TransformGestureEvent(type, bubbles, cancelable, phase, localX, localY, scaleX, scaleY, rotation, offsetX, offsetY);
+			e.velocity = velocity;
+			return e;
 		}
 	}
 }
