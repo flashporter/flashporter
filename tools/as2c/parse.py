@@ -121,6 +121,10 @@ def tokenize(src):
                 nl = True
             elif k in ("lc", "bc"):
                 comments.append((line, text, nl))
+                if "\n" in text:
+                    # a comment over two lines is a line break for the rule that ends a statement there
+                    # (ECMA-262 7.4): `return /* ... \n ... */ 1;` returns nothing (T_BlockCommentLine)
+                    nl = True
                 line += text.count("\n")
             elif k == "num":
                 toks.append(Tok("num", text, line, nl)); nl = False
