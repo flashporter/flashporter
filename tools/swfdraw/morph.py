@@ -180,7 +180,8 @@ def _flush(chains, done):
     chains.clear()
 
 
-def _paths_from_chains(done, fill_styles, line_styles):
+def _paths_from_chains(done, fill_styles, line_styles, side):
+    """The paths of one side (0 start, 1 end) of the paired chains: pieces join where both sides meet."""
     paths = []
     warnings = []
     fill_indices = sorted({key[2] for key in done if key[0] in ("f0", "f1")})
@@ -197,7 +198,7 @@ def _paths_from_chains(done, fill_styles, line_styles):
                 contours.extend(chain[::-1] for chain in chains)
         contours = shape.join_pieces(contours)
         if contours:
-            paths.append(shape.Path(fill=fill_styles[idx - 1], contours=contours))
+            paths.append(shape.Path(fill=fill_styles[idx - 1], contours=_side(contours, side)))
 
     line_indices = sorted({key[2] for key in done if key[0] == "l"})
     for idx in line_indices:
@@ -209,8 +210,12 @@ def _paths_from_chains(done, fill_styles, line_styles):
         for key, chains in done.items():
             if key[0] == "l" and key[2] == idx:
                 contours.extend(chains)
-        paths.append(shape.Path(line=paint, width=width, contours=contours))
+        paths.append(shape.Path(line=paint, width=width, contours=_side(contours, side)))
     return paths, warnings
+
+
+def _side(contours, side):
+    return [[p[side] for p in c] for c in contours]
 
 
 def _sample_edge(start, ctrl, end, count):
@@ -241,8 +246,9 @@ def _morph_datasets(c1, c2, fs1, fs2, ls1, ls2):
     x1 = y1 = x2 = y2 = 0
     fill0 = fill1 = line = 0
     piece = 0
-    start_chains, start_done = {}, {}
-    end_chains, end_done = {}, {}
+    # one set of chains for both shapes: a point is (start point, end point), so an edge that has no length on
+    # one side only, or a contour that closes on one side only, cannot give the two shapes another structure
+    chains, done = {}, {}
     while r1[0] != "end" and r2[0] != "end":
         if r1[0] == "style" or r2[0] == "style":
             moved = False
@@ -262,8 +268,7 @@ def _morph_datasets(c1, c2, fs1, fs2, ls1, ls2):
                     moved = True
             if moved:
                 piece += 1
-                _flush(start_chains, start_done)
-                _flush(end_chains, end_done)
+                _flush(chains, done)
             if r1[0] == "style":
                 r1 = _read_record(c1, nf1, nl1)
             if r2[0] == "style":
@@ -292,22 +297,18 @@ def _morph_datasets(c1, c2, fs1, fs2, ls1, ls2):
             count = max(len(pts1), len(pts2)) - 1
             pts1 = _sample_edge((x1, y1), ctrl1, anchor1, count)
             pts2 = _sample_edge((x2, y2), ctrl2, anchor2, count)
-        for i in range(len(pts1) - 1):
-            _add_edge(start_chains, start_done, pts1[i], pts1[i + 1],
-                      fill0, fill1, line, piece)
-        for i in range(len(pts2) - 1):
-            _add_edge(end_chains, end_done, pts2[i], pts2[i + 1],
-                      fill0, fill1, line, piece)
+        pairs = list(zip(pts1, pts2))  # as many points on both sides (two each for two straight edges)
+        for i in range(len(pairs) - 1):
+            _add_edge(chains, done, pairs[i], pairs[i + 1], fill0, fill1, line, piece)
 
         x1, y1 = anchor1
         x2, y2 = anchor2
         r1 = _read_record(c1, nf1, nl1)
         r2 = _read_record(c2, nf2, nl2)
 
-    _flush(start_chains, start_done)
-    _flush(end_chains, end_done)
-    paths1, w1 = _paths_from_chains(start_done, fs1, ls1)
-    paths2, w2 = _paths_from_chains(end_done, fs2, ls2)
+    _flush(chains, done)
+    paths1, w1 = _paths_from_chains(done, fs1, ls1, 0)
+    paths2, w2 = _paths_from_chains(done, fs2, ls2, 1)
     return paths1, w1, paths2, w2
 
 

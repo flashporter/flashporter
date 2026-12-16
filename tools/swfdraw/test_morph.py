@@ -209,6 +209,32 @@ class MorphTest(unittest.TestCase):
                     # the last frame puts morph 8 at the depth: a move without a ratio keeps 65535
                     self.assertEqual(heights, [x, round((x + y) / 2), y, y, y])
 
+    def test_edge_of_no_length_on_one_side(self):
+        # a triangle to a square: the start's 4th edge has no length. Flash moves the records in pairs, so the
+        # half-way shape has four corners; a start chained apart from its end had one point less and was never moved
+        def polygon(points, start):
+            b = fx.Bits()
+            b.write(int(start), 4)
+            b.write(0, 4)
+            if start:  # fill style 1 on the left
+                b.write(0, 1)
+                b.write(2, 5)
+                b.write(1, 1)
+            for p, q in zip(points, points[1:]):
+                fx._line_edge(b, p, q)
+            b.write(0, 6)
+            return b.bytes()
+
+        triangle = [(0, 0), (200, 0), (200, 0), (0, -200), (0, 0)]
+        square = [(0, 0), (200, 0), (200, -200), (0, -200), (0, 0)]
+        first = bytes([1, 0]) + bytes((255, 0, 0, 255)) * 2 + bytes(1) + polygon(triangle, True)
+        body = (struct.pack("<H", 7) + fx.rect(0, 200, -200, 0) * 2 + struct.pack("<I", len(first)) + first
+                + polygon(square, False))
+        _cid, start, end = morph.read_morph_shape(46, body)
+        half = morph.interpolate(start, end, 32768).paths[0].contours
+        self.assertEqual(half, [[(0, 0), (200, 0), (200, -100), (0, -200), (0, 0)]])
+        self.assertEqual(end.paths[0].contours, [square])
+
 
 if __name__ == "__main__":
     unittest.main()
