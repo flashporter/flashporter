@@ -1,6 +1,6 @@
 """The tests of compare_pictures.py's picture_metrics and its report command (needs Pillow):
 
-    python tools/pictures/test_compare_pictures.py
+    python -m unittest tools/tests/test_compare_pictures.py
 """
 import contextlib
 import io
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pictures"))
 
 import compare_pictures as cp  # noqa: E402
 
