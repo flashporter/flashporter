@@ -512,6 +512,17 @@ Number as3_obj_num(const void *object)
 			return any_to_num(v);
 		}
 	}
+	if (o->klass == &As3Dict_class && Dict_has((const As3Dict *)object, "valueOf")) {
+		/* {valueOf: function ...}, as {toString: ...} in as3_obj_str: Number(o), o * 2 and new Date(o) use what it
+		   gives (Ruffle's date test: new Date({valueOf: ...}) was NaN; T_ObjectValueOf) */
+		Any f = Dict_gets((As3Dict *)object, "valueOf");
+		if (f.tag == ANY_T_OBJ && f.u.p != NULL && ((const As3Object *)f.u.p)->klass == &As3Closure_class) {
+			Any v = callv_this(f, any_obj(object), 0, NULL);
+			if (v.tag <= ANY_T_STR) { /* a primitive */
+				return any_to_num(v);
+			}
+		}
+	}
 	return as3_str_num(as3_obj_str(object));
 }
 
@@ -1413,14 +1424,13 @@ Number any_to_num_slow(Any a)
 	case ANY_T_STR: return as3_str_num(a.u.s);
 	case ANY_T_NULL: return 0;
 	case ANY_T_UNDEF: return NAN;
-	case ANY_T_OBJ: /* ToNumber(ToString(object)): the text of an XML node or of an Array is often a number (T_XmlIndex) */
+	case ANY_T_OBJ: /* ToNumber(ToPrimitive(object)): its valueOf (a Date: its time; {valueOf: f}), else its text read as a
+		number: the text of an XML node or of an Array is often a number (T_XmlIndex). Any other object was NaN
+		here, its valueOf not asked (T_ObjectValueOf) */
 		if (a.u.p == NULL) {
 			return 0;
 		}
-		if (((const As3Object *)a.u.p)->klass == &As3Xml_class || as3_is_list_class(((const As3Object *)a.u.p)->klass)) {
-			return as3_str_num(as3_obj_str(a.u.p));
-		}
-		return NAN;
+		return as3_obj_num(a.u.p);
 	default: return NAN;
 	}
 }
