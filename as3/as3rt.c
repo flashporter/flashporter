@@ -586,41 +586,25 @@ const char *as3_num_toString(Number n, int32_t radix)
 	if (radix == 10 || radix < 2 || radix > 36 || isnan(n) || isinf(n)) {
 		return as3_num_str(n);
 	}
-	static const char digit[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+	/* Flash writes only the whole part in a radix other than 10 and drops the fraction: (3.75).toString(2) is
+	   "11", and a Number between -1 and 1 is "0" without a sign (avmplus MathUtils::convertDoubleToStringRadix,
+	   "It will not handle the fractional part"; Ruffle's avm2/number_tostring output recorded in Flash Player:
+	   (123.15).toString(2) is "1111011"). It gave the base 10 text, "3.75" (T_RadixFraction). */
+	Number v = as3_floor(fabs(n));
+	if (v == 0) {
+		return "0";
+	}
 	char b[1100];
 	int i = sizeof b - 1;
-	bool neg = n < 0;
-	Number whole = as3_floor(fabs(n)), v = whole;
 	b[i] = 0;
 	do {
-		b[--i] = digit[(int)fmod(v, (Number)radix)];
+		b[--i] = "0123456789abcdefghijklmnopqrstuvwxyz"[(int)fmod(v, (Number)radix)];
 		v = as3_floor(v / radix);
 	} while (v > 0 && i > 1);
-	if (neg) {
+	if (n < 0) {
 		b[--i] = '-';
 	}
-	Number frac = fabs(n) - whole; /* exact: a Number with a fraction is below 2^53 */
-	if (frac == 0) {
-		return as3_strdup(b + i);
-	}
-	/* the fraction digit by digit, (3.75).toString(2) is "11.11" (it gave "3.75" in base 10). In a power of two
-	   radix every step is exact and ends; in any other, the digits stop once they are finer than half a unit
-	   in the last place of n, the precision n has. */
-	int e;
-	frexp(fabs(n), &e);
-	Number eps = ldexp(1.0, e - 54);
-	char f[1100];
-	int k = 0;
-	f[k++] = '.';
-	while (frac > 0 && frac >= eps && k < (int)sizeof f - 1) {
-		frac *= radix;
-		eps *= radix;
-		int d = (int)frac;
-		f[k++] = digit[d];
-		frac -= d;
-	}
-	f[k] = 0;
-	return AS3_CAT(b + i, f);
+	return as3_strdup(b + i);
 }
 
 const char *as3_num_toFixed(Number n, int32_t digits)
