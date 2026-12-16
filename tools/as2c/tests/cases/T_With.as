@@ -51,6 +51,11 @@ package
 			} catch (e:TypeError) {
 				trace(e.errorID);
 			}
+			// a protected member of the object's class is not seen from another class: the name is the local
+			var tag:String = "local";
+			with (c) {
+				trace(tag, count);
+			}
 		}
 
 		private static function next():WithBox

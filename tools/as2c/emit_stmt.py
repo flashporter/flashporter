@@ -282,9 +282,18 @@ class EmitStatements:
         def holder(name):
             for tmp, t in objects:
                 m = w.find(t, name) or w.find(t, name + "=")
-                if m is not None and not m.static and (m.access != "'p'" or m.owner is self.cls):
+                if m is not None and not m.static and visible(m):
                     return tmp
             return None
+
+        def visible(m):
+            # a name is looked up on the with object with the namespaces open where the code is: a private
+            # member of the code's own class only, a protected one of that class or an ancestor of it
+            if m.access == "'p'":
+                return m.owner is self.cls
+            if "protected" in (getattr(m.node, "mods", None) or ()):
+                return self.cls is not None and w.is_subclass(self.cls.name, m.owner.name)
+            return True
 
         def names_member(x):
             if isinstance(x, Node):

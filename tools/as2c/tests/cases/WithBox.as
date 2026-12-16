@@ -5,6 +5,7 @@ package
 	{
 		public var count:int = 1;
 		private var _label:String = "none";
+		protected var tag:String = "box";
 
 		public function get label():String
 		{
