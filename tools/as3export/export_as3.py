@@ -480,7 +480,7 @@ def trivial_body(body):
 def import_lines(names, own_package):
     groups = {}
     for ref in names.references:
-        if "." not in ref:
+        if "." not in ref or "<" in ref:  # a type name (Vector.<T>): its dotted parts are imported instead
             continue
         package, short = ref.rsplit(".", 1)
         if package == own_package:

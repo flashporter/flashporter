@@ -292,6 +292,27 @@ class TestClassFile(unittest.TestCase):
 
 
 class TestPackageAndImports(unittest.TestCase):
+    def test_no_import_of_a_type_name(self):
+        # a QName whose name holds a type parameter ("Vector.<flash.geom.Point>", in package
+        # __AS3__.vec) is no class to import: "import __AS3__.vec.Vector.<flash.geom.Point>;" did not parse
+        b = AbcBuilder()
+        pkg = b.namespace(0x16, b.string("com.example"))
+        sprite_pkg = b.namespace(0x16, b.string("flash.display"))
+        vec_pkg = b.namespace(0x16, b.string("__AS3__.vec"))
+        name = b.qname(pkg, b.string("Thing"))
+        sup = b.qname(sprite_pkg, b.string("Sprite"))
+        points = b.qname(vec_pkg, b.string("Vector.<flash.geom.Point>"))
+        m = b.method()
+        b.body(m, [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        b.instance(name, super_name=sup, init=m,
+                   traits=[("slot", b.qname(0, b.string("items")), 1, points, None)])
+        b.klass(init=m)
+        b.script(init=m)
+        text, _stats = export_as3.class_file(parse(b.build()), 0, "com/example/Thing", None)
+        imports = [line for line in text.splitlines() if line.strip().startswith("import ")]
+        self.assertFalse([line for line in imports if "<" in line], imports)
+        self.assertIn("import flash.display.Sprite;", text)
+
     def test_package_path_and_import(self):
         b = AbcBuilder()
         pkg = b.namespace(0x16, b.string("com.example"))
