@@ -186,7 +186,7 @@ def compress(body, kind, version):
                                       "lc": 3, "lp": 0, "pb": 2}])
         props = bytes([ZWS_PROPS]) + struct.pack("<I", ZWS_DICT)
         return (b"ZWS" + bytes([version]) + struct.pack("<I", length)
-                + struct.pack("<I", len(props) + len(raw)) + props + raw)
+                + struct.pack("<I", len(raw)) + props + raw)  # the length leaves out the properties
     raise ValueError("unknown compression %r" % kind)
 
 

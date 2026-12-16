@@ -74,7 +74,7 @@ def zws_alone(data):
     alone = lzma.compress(data[8:], format=lzma.FORMAT_ALONE)
     raw = alone[13:]
     return (b"ZWS" + data[3:4] + struct.pack("<I", len(data))
-            + struct.pack("<I", 5 + len(raw)) + alone[:5] + raw)
+            + struct.pack("<I", len(raw)) + alone[:5] + raw)
 
 
 def tags_of(data):
@@ -159,6 +159,8 @@ class SwfEditTest(unittest.TestCase):
         out, _stdout, _stderr = self.edit_ok(plain, "--compress", "zws")
         self.assertEqual(out[:3], b"ZWS")
         self.assertEqual(swfedit.decompress(out), plain[8:])
+        # the compressed length counts the LZMA data alone, not the 5 properties bytes before it
+        self.assertEqual(struct.unpack_from("<I", out, 8)[0], len(out) - 17)
         # a ZWS in, a FWS out: the same body
         out, _stdout, _stderr = self.edit_ok(out, "--compress", "none")
         self.assertEqual(out[:3], b"FWS")

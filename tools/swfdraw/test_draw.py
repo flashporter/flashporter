@@ -1044,7 +1044,7 @@ class MovieTest(unittest.TestCase):
         comp = lzma.LZMACompressor(format=lzma.FORMAT_RAW, filters=filters)
         stream = comp.compress(body) + comp.flush()
         props = bytes([(2 * 5 + 0) * 9 + 3]) + struct.pack("<I", 1 << 16)
-        zws = b"ZWS" + fws[3:8] + struct.pack("<I", len(props) + len(stream)) + props + stream
+        zws = b"ZWS" + fws[3:8] + struct.pack("<I", len(stream)) + props + stream
         for data in (fws, cws, zws):
             m = load(data)
             w, h, rgba = draw.render(m, 1)

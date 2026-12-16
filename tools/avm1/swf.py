@@ -444,7 +444,9 @@ def _timeline(body, movie, place, version):
 def decompress(data, path=None):
     """The body after the 8-byte header of a FWS, CWS or ZWS movie: the one copy every tool reads a SWF with.
     A ValueError names `path` when it is given. ZWS: the 8-byte header, the compressed length (u32), the 5 LZMA
-    properties bytes, then a raw LZMA1 stream."""
+    properties bytes, then a raw LZMA1 stream. The compressed length counts the LZMA data only, not the 5 properties
+    bytes (the SWF spec; Flash, FFDec and swfzip write it so). Some writers count the properties too; that length
+    only runs past the end of the file, so both are read."""
     where = "" if path is None else "%s: " % path
     sig = data[:3]
     if sig == b"FWS":
@@ -457,13 +459,12 @@ def decompress(data, path=None):
         if len(data) < 17:
             raise ValueError("%sZWS shorter than its header" % where)
         size = struct.unpack_from("<I", data, 8)[0]
-        stream = data[12:12 + size]
-        if len(stream) < 5:
-            raise ValueError("%sZWS with a compressed length of %d" % (where, size))
-        props, dict_size = stream[0], struct.unpack_from("<I", stream, 1)[0]
+        if size == 0:
+            raise ValueError("%sZWS with a compressed length of 0" % where)
+        props, dict_size = data[12], struct.unpack_from("<I", data, 13)[0]
         filters = [{"id": lzma.FILTER_LZMA1, "dict_size": max(dict_size, 4096),
                     "lc": props % 9, "lp": (props // 9) % 5, "pb": props // 45}]
-        body = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters).decompress(stream[5:])
+        body = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters).decompress(data[17:17 + size])
         expected = struct.unpack_from("<I", data, 4)[0]
         if expected and len(body) + 8 != expected:
             raise ValueError("%sZWS says %d bytes, %d decompressed" % (where, expected, len(body) + 8))
