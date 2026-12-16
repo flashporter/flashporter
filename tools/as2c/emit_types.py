@@ -65,6 +65,28 @@ class EmitTypes:
             return "ANY_UNDEF"
         return "NULL"
 
+    def attr_list(self, e):
+        """x.@name as the XMLList it is in AS3: the attribute nodes of that name (Xml_attributes' items: copies, with
+        no parent: ADAPTATION, the run time keeps an element's attributes as names and texts). It was its text cast
+        to a list (`(As3List *)Xml_attr(...)`: a string read as a list, which crashed: T_XmlAttrList).
+        A loop before the statement, like a filter (x_Filter), so only for an element held in a variable and a name
+        that is a constant or a variable: reading them earlier changes nothing. Else an untranslated place"""
+        el, key = e.val
+        if key == '"*"':
+            return "Xml_attributes(%s)" % el
+        if not re.fullmatch(r"\w+", el) or not (re.fullmatch(r'"[\w.\-]*"', key) or re.fullmatch(r"\w+", key)):
+            return self.todo(None, "an XML attribute of an expression as an XMLList (hold the XML in a variable first)")
+        k, all_, out, i, a = (self.new_tmp(t) for t in ("const char *", "As3List *", "As3List *", "uint32_t", "As3Xml *"))
+        self.pre += ["%s = %s;" % (k, key), "if (%s == NULL) {" % k, '\t%s = "null";' % k, "}",
+                     "%s = Xml_attributes(%s);" % (all_, el), "%s = List_new();" % out,
+                     "for (%s = 0; %s < %s->length; %s++) {" % (i, i, all_, i),
+                     "\t%s = (As3Xml *)any_to_obj(List_get(%s, (int32_t)%s));" % (a, all_, i),
+                     '\tif (%s != NULL && (strcmp(%s, "*") == 0 || strcmp(%s->name, %s) == 0)) {' % (a, k, a, k),
+                     "\t\tList_push(%s, any_obj(%s));" % (out, a),
+                     "\t}",
+                     "}"]
+        return out
+
     def conv(self, e, t, ct=None, node=None):
         """E -> C text of type (t, ct)"""
         if ct is None:
@@ -91,6 +113,8 @@ class EmitTypes:
         if e.kind == "assign":
             e = E("(%s)" % c, e.t, e.ct)
             c = e.c
+        if e.kind == "attr" and e.val is not None and ct == "As3List *":
+            return self.attr_list(e)
         if sct == ct:
             return c
         if sct.endswith(" *") and sct[:-2] in VALUE_STRUCTS and sct[:-2] in ("Point", "Rectangle", "Matrix", "ColorTransform"):

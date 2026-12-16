@@ -515,12 +515,18 @@ class EmitExpressions:
         if n.object is None:
             if getattr(self, "e4x_item", None):
                 key = cstr(n.name) if isinstance(n.name, str) else self.text(self.expr(n.name))
-                return E("Xml_attr(%s, %s)" % (self.e4x_item, key), "String", kind="attr")
+                return self.xml_attr(self.e4x_item, key)
             return E(self.todo(n, "@attribute outside an E4X filter"), "String")
         obj = self.expr(n.object)
         key = cstr(n.name) if isinstance(n.name, str) else self.text(self.expr(n.name))
-        # kind "attr": an E4X attribute (an XMLList in AS3) held as its text; == compares it as text (x_Binary_inner)
-        return E("Xml_attr(%s, %s)" % (self.conv(obj, "XML"), key), "String", kind="attr")
+        return self.xml_attr(self.conv(obj, "XML"), key, obj.t == "XML")
+
+    def xml_attr(self, obj_c, key, one=True):
+        """x.@name: an E4X attribute (an XMLList in AS3) held as its text; == compares it as text (x_Binary_inner).
+        Kind "attr", with the element and the name (E.val) when x is one XML: its length() and its XMLList are
+        made from them (builtin_method_call, attr_list). Not for an XMLList's (`x.item.@id`): the text is its
+        first element's, and so would be the count"""
+        return E("Xml_attr(%s, %s)" % (obj_c, key), "String", kind="attr", val=(obj_c, key) if one else None)
 
     def x_Descend(self, n):
         obj = self.expr(n.object)

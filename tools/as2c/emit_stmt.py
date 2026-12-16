@@ -296,6 +296,9 @@ class EmitStatements:
     def s_ForIn(self, n, ind):
         info = self.begin_label(n)
         obj = self.expr(n.object)
+        if obj.kind == "attr" and obj.val is not None:
+            # for each (a in x.@*): the attribute nodes, not the letters of their text (T_XmlAttrList)
+            obj = E(self.attr_list(obj), "XMLList", "As3List *")
         oct_ = obj.ct or self.ctype(obj.t)
         self.tmp += 1
         i, lst = "_i%d" % self.tmp, "_l%d" % self.tmp

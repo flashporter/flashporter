@@ -1,6 +1,8 @@
 """The calls of the Emitter: a call node to its C - argument order and conversions, method
 resolution, callbacks, default arguments. A responsibility group of emit.py, mixed into Emitter."""
 
+import re
+
 from emit_base import E, NUMERIC, NUM_CT, VALUE_STRUCTS, cstr
 from parse import Node
 
@@ -398,6 +400,22 @@ class EmitCalls:
         if obj.kind == "class":
             return None
         oct_ = obj.ct or self.ctype(obj.t)
+        if obj.kind == "attr" and obj.val is not None and name == "length" and not n.args:
+            # x.@name.length(): an XMLList of the attribute in AS3, 1 when the element has it (even empty), else 0;
+            # x.@*.length() is the number of attributes. Held as its text, the call was the String's length
+            # called as a function ("call of a value that is not a function", undefined: T_XmlAttrList)
+            el, key = obj.val
+            if key == '"*"':
+                return E("(int32_t)Xml_attributes(%s)->length" % el, "int")
+            if re.fullmatch(r'"[\w.\-]*"', key):
+                return E("(int32_t)Xml_hasOwnProperty(%s, %s)" % (el, cstr("@" + key[1:-1])), "int")
+            # a name known at run time: "*" is every attribute, null the one named "null" (as Xml_attr)
+            k = self.new_tmp("const char *")
+            return E('(%s = %s, %s = %s != NULL ? %s : "null", strcmp(%s, "*") == 0 ? (int32_t)Xml_attributes(%s)->length : '
+                     '(int32_t)Xml_hasOwnProperty(%s, AS3_CAT("@", %s)))' % (k, key, k, k, k, k, el, el, k), "int")
+        if oct_ == "As3Xml *" and name == "attribute" and len(n.args) == 1:
+            # x.attribute("name") is x.@name
+            return self.xml_attr(obj.c, self.text(self.expr(n.args[0])))
         if name == "hasOwnProperty" and n.args:
             self.note_computed_member(obj, self.expr(n.args[0]))
             return E("dyn_has_in(AS3_SCOPE_PUBLIC, %s, %s)" % (self.conv(obj, "*", "Any"), self.conv(self.expr(n.args[0]), "*", "Any")), "Boolean")
