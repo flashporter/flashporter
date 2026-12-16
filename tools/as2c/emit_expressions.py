@@ -81,14 +81,23 @@ class EmitExpressions:
         return self.name(n)
 
     def x_Paren(self, n):
-        e = self.expr(n.value)
-        return E("(%s)" % e.c, e.t, e.ct, e.kind)
+        return self.paren_value(self.expr(n.value))
+
+    def paren_value(self, e):
+        """(x): the same value, with its origin (E.val): a setter's value, read after the call (`r = (o.p = 5)`), a
+        dynamic member's site (`(d.f)()`), an XML child list's element and name (`(x.item)[1]`). Without the origin
+        the translator crashed (T_ParenValue)"""
+        if e.kind in ("method", "super_method"):
+            # a method reference is two C values (`obj, (void *)C_m`): in parentheses it became one, and
+            # `f = (o.m)` gave any_fn((o, (void *)C_m)), which did not compile
+            return e
+        return E("(%s)" % e.c, e.t, e.ct, e.kind, e.val)
 
     def x_Comma(self, n):
         es = [self.expr(i) for i in n.items]
         last = es[-1]
         if len(es) == 1:  # (x): the same value, with its origin
-            return E("(%s)" % last.c, last.t, last.ct, last.kind, last.val)
+            return self.paren_value(last)
         # (a, o.f): the kind is not passed on. A call or store that takes the origin (a dynamic site, a
         # method) rebuilds the C from it alone and would drop `a` (T_CommaCall: the translator crashed).
         # A method reference (`obj, (void *)C_m`, two C values) becomes its Function value first.
@@ -783,6 +792,10 @@ class EmitExpressions:
         return self.with_seq(self.x_Call_inner, n)
 
     def x_Call_inner(self, n):
+        while n.callee.kind == "Paren":
+            # (o.m)(), (d.f)(): the same call as without the parentheses (the reference keeps its object, `this`
+            # is o). The call of a parenthesized method was left untranslated (T_ParenValue)
+            n.callee = n.callee.value
         callee = n.callee
         w = self.w
         if getattr(n, "numbers", False):  # split_numbers
