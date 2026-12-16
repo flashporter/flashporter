@@ -404,8 +404,11 @@ the stage picture on the page's canvas at each screen refresh, the frames due on
   (or one finger) is the mouse in stage pixels. A key press also brings the character it types (`Flash_hostChar`: Shift,
   the keyboard's layout, the repeats of a held key), so an input `TextField` takes text; after a touch, a tap on one asks for
   its text in the browser's text box (`NativeKeyboard_openHook`, as the 3DS keyboard). A character the field's font lacks is
-  kept but not drawn. The 3DS key map (`port.json` `"keys"`) does not count here; a game whose texts
-  name 3DS buttons still shows them.
+  kept but not drawn. The 3DS key map (`port.json` `"keys"`) does not count here.
+* **Texts:** the game's own English (`Flash_consoleWording` false): `port/lang/en.json` and its pictures (7.4) are the
+  console's wording ("Press A" where the game says "Press X") and are left out, since the page has the keys and the mouse
+  the game names. Another language is its table's (its key names are the console's), and the port's own lower screen
+  keeps its words ("the stylus").
 * **Sound:** `platform/web/web_audio.c` plays the game's `.dsp` and `.pcm` with Web Audio; `platform/host/media.c` stays its
   clock and has the 3DS's 24 voices. A browser lets a page make sound only after its first key, click or touch.
 * **Saves:** the browser's storage for the page's site (IndexedDB, `platform/web/web_saves.c`), read before the game starts.

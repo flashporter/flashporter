@@ -90,6 +90,12 @@ void Flash_hostPointer(bool inside, bool down, Number x, Number y);
    Flash_input. The key's KEY_DOWN carries that charCode (an input TextField types it), and a press of a key that is down
    already is one more KEY_DOWN, as the Flash Player sends while a key is held. A console calls it never. */
 void Flash_hostChar(uint32_t keyCode, uint32_t charCode);
+/* The console's wording of the game's English (port/lang/en.json, and its copies of the game's files and pictures in
+   lang/en/; docs/PORTING_GUIDE.md 7.4): "Press A" where the game says "Press X", "the stylus" where it says "the mouse".
+   true (the default): used, as on the 3DS. A host with the keyboard and the mouse the game was written for (the web build)
+   sets it false before Flash_init: the game's own English texts and pictures are shown. Another language is its table's,
+   and a text that table does not name is the game's own. */
+extern bool Flash_consoleWording;
 /* the stage's place on the top screen (StageScaleMode.SHOW_ALL): scale and top-left corner */
 void Flash_fit(Number *scale, Number *ox, Number *oy);
 /* the stage's place on the lower screen (320 x 240), the same way */

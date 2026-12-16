@@ -259,6 +259,16 @@ static void load_language_table(int slot, const char *code)
 	NativeText_setTable(slot, NativeFile_read(path)); /* no file: an empty slot */
 }
 
+bool Flash_consoleWording = true;
+
+/* the running language's folder for the game's files (as3_embed_path): none for English without the console's wording,
+   whose copies there (lang/en/: a picture with "Press A" on it) are the console's wording too */
+static void use_language(void)
+{
+	const char *code = PortHooks_languageCode(languageNow);
+	NativeText_useLanguage(!Flash_consoleWording && strcmp(code, "en") == 0 ? "" : code);
+}
+
 void PortHooks_startLanguage(void)
 {
 	int count = PortHooks_languageCount();
@@ -274,8 +284,12 @@ void PortHooks_startLanguage(void)
 		}
 	}
 	languageChosen = languageNow;
-	NativeText_useLanguage(PortHooks_languageCode(languageNow));
-	load_language_table(0, "en"); /* the console's wording of the game's own texts */
+	use_language();
+	if (Flash_consoleWording) {
+		load_language_table(0, "en"); /* the console's wording of the game's own texts */
+	} else {
+		NativeText_setTable(0, NULL); /* the game's own texts, under another language's table */
+	}
 	if (languageNow != 0) {
 		load_language_table(1, PortHooks_languageCode(languageNow));
 	}
@@ -1671,7 +1685,7 @@ static void restart_game(void)
 		dyn_callv(any_class(mixer), "stopAll", 0, NULL); /* the old start's sounds: no object will stop them later */
 	}
 	languageNow = languageChosen;
-	NativeText_useLanguage(PortHooks_languageCode(languageNow));
+	use_language();
 	if (languageNow != 0) {
 		load_language_table(1, PortHooks_languageCode(languageNow));
 	} else {

@@ -19,6 +19,7 @@
  * press also brings the character it types (Flash_hostChar: Shift and the keyboard's layout, the key's repeats while it
  * is held), so an input TextField takes text as in the Flash Player. A touch screen has no keys: a tap on an input
  * TextField asks for its text in the browser's own text box (NativeKeyboard_openHook, as the 3DS shows its keyboard).
+ * The game's English is its own (Flash_consoleWording false): "Press X or C" where the 3DS shows "Press A or B".
  *
  * The memory collector (as3/as3gc.c) finds what a function holds by reading the C stack. WebAssembly keeps a function's
  * locals outside the memory the collector reads; the build spills them to the C stack before every call
@@ -450,6 +451,7 @@ int main(void)
 	As3_dataRoot = "/save"; /* SharedObject files: kept in the browser's storage (web_saves.c) */
 	Flash_gpu = Flash_gpuReference = true;
 	NativeKeyboard_openHook = web_keyboard;
+	Flash_consoleWording = false; /* the game's own texts: they name the keys and the mouse the page has */
 	WebAudio_init();
 	WebSaves_load(start); /* the game starts once its saves have been read; main returns and the page goes on */
 	return 0;
