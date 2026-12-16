@@ -28,6 +28,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_FINDINGS = 40
 
 # (kind, pattern, hint); the first rule that matches a line names it. {0} is the pattern's first group.
+# gcc quotes a name as \u2018name\u2019 in a UTF-8 locale and as 'name' in the C locale (ld always as `name').
 RULES = (
     ("braces", re.compile(r"misleading-indentation|this '(?:if|else)' clause does not guard"),
      "an `if`/`else` without braces (AGENTS.md rule 5): python tools/braces.py --fix"),
@@ -41,7 +42,7 @@ RULES = (
     ("defined-twice", re.compile(r"multiple definition of [`']([^'`]+)'|LNK2005: \"?([^\s\"(]+)"),
      "{0} is defined twice: a non-static function or variable in a header, or a port/ file that defines a name "
      "the generated program already has (tools/port_override.py says what an override may add)"),
-    ("implicit-declaration", re.compile(r"implicit declaration of function [`']([^'`]+)'|C4013: '([^']+)' undefined"),
+    ("implicit-declaration", re.compile(r"implicit declaration of function [`'\u2018]([^'`\u2019]+)['\u2019]|C4013: '([^']+)' undefined"),
      "{0} is called without a prototype: include its header (a pointer returned through an implied int is cut on a 64-bit PC)"),
     ("missing-library", re.compile(r"cannot find -l([^\s:]+)|LNK1104: cannot open file '([^']+)'"),
      "library {0} not found: for citro2d, citro3d and ctru install the devkitPro 3DS packages (dkp-pacman -S 3ds-dev); "

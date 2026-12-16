@@ -57,6 +57,14 @@ class HintsTest(unittest.TestCase):
         self.assertIn("KG_deep", by["defined-twice"]["hint"])
         self.assertIn("library citro2d not found", by["missing-library"]["hint"])
 
+    def test_gcc_in_a_utf8_locale(self):
+        """gcc quotes names with \u2018 \u2019 when the locale is UTF-8 (LANG=C.UTF-8 gcc 13)"""
+        text = ("a.c:1:24: error: implicit declaration of function \u2018foo\u2019 [-Wimplicit-function-declaration]\n"
+                "d.c:1:15: error: this \u2018if\u2019 clause does not guard... [-Werror=misleading-indentation]\n")
+        found = build_log.hints(text)
+        self.assertEqual([f["kind"] for f in found], ["implicit-declaration", "braces"])
+        self.assertIn("foo is called without a prototype", found[0]["hint"])
+
     def test_msvc(self):
         self.assertEqual(self.kinds(MSVC), [("missing-header", 2), ("implicit-declaration", 3), ("undefined-symbol", 4),
                                             ("defined-twice", 5), ("missing-library", 6)])
