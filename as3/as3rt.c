@@ -2996,7 +2996,8 @@ Any any_as_prim(Any v, char kind)
 {
 	switch (kind) {
 	case 'i':
-		return v.tag == ANY_T_NUM && v.u.n == (Number)(int32_t)v.u.n && !(v.u.n == 0 && signbit(v.u.n)) ? v : ANY_NULL;
+		/* any_is_int checks the range before the cast: a NaN, an Infinity or 3e9 cast to int32_t is undefined in C (audit L3) */
+		return any_is_int(v) && !(v.u.n == 0 && signbit(v.u.n)) ? v : ANY_NULL;
 	case 'u':
 		return v.tag == ANY_T_NUM && v.u.n >= 0 && v.u.n <= 4294967295.0 && v.u.n == as3_floor(v.u.n) && !(v.u.n == 0 && signbit(v.u.n)) ? v : ANY_NULL;
 	case 'n':
@@ -3731,7 +3732,7 @@ bool as3_is_value(Any value, Any classValue)
 	}
 	if (n != NULL) {
 		if (!strcmp(n, "Number")) { return value.tag == ANY_T_NUM; }
-		if (!strcmp(n, "int")) { return value.tag == ANY_T_NUM && value.u.n == (Number)(int32_t)value.u.n; }
+		if (!strcmp(n, "int")) { return any_is_int(value); }
 		if (!strcmp(n, "uint")) { return value.tag == ANY_T_NUM && value.u.n >= 0 && value.u.n <= 4294967295.0 && value.u.n == as3_floor(value.u.n); }
 		if (!strcmp(n, "String")) { return value.tag == ANY_T_STR; }
 		if (!strcmp(n, "Boolean")) { return value.tag == ANY_T_BOOL; }
