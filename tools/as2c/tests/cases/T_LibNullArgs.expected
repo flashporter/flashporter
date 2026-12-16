@@ -4,5 +4,8 @@ u true u::
 true x x
 true *::y
 true z
+null true
+true *::*
+ns ns::w
 flushed
 undefined

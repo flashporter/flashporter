@@ -13,17 +13,17 @@ package
 		{
 			var a:* = args.length > 0 ? args[0] : undefined;
 			var b:* = args.length > 1 ? args[1] : undefined;
-			if (args.length < 2) {
-				var q:QName = a as QName;
-				uri = q != null ? q.uri : "";
-				localName = q != null ? q.localName : (a == null ? "" : String(a));
+			if (args.length < 2 || a === undefined) {
+				// the name alone, or with an undefined URI (avmplus QNameClass::construct: "ns undefined same as
+				// unspecified"): a QName is copied, undefined is "", null is "null", "*" is any name in any namespace
+				var n:* = args.length < 2 ? a : b;
+				var q:QName = n as QName;
+				localName = q != null ? q.localName : n === undefined ? "" : String(n);
+				uri = q != null ? q.uri : localName == "*" ? null : "";
 			} else {
 				localName = b is QName ? QName(b).localName : b === undefined ? "" : String(b);
-				// an undefined URI is the default namespace (""; "*" any), null is any namespace
-				if (a === undefined)
-					uri = localName == "*" ? null : "";
-				else
-					uri = a === null ? null : String(a is QName ? QName(a).uri : a);
+				// null is any namespace
+				uri = a === null ? null : String(a is QName ? QName(a).uri : a);
 			}
 		}
 

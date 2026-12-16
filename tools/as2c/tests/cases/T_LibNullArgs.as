@@ -33,6 +33,14 @@ package
 			trace(q.uri == null, q.toString());
 			q = new QName("z");
 			trace(q.uri == "", q.localName);
+			// avmplus QNameObject(factory, nameatom): a null name is the String "null", "*" is any name in any
+			// namespace, and an undefined URI with a QName name keeps that QName's URI
+			q = new QName(null);
+			trace(q.localName, q.uri == "");
+			q = new QName("*");
+			trace(q.uri == null, q.toString());
+			q = new QName(undefined, new QName("ns", "w"));
+			trace(q.uri, q.toString());
 
 			var so:SharedObject = new SharedObject();
 			so.data.n = 1;
