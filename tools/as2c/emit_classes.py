@@ -19,9 +19,10 @@ class EmitClasses:
         source = meta[0].args.get("source") or meta[0].args.get("")
         if not source:
             return []
-        path = self.embed_path(ci, source.lstrip("/")) if source.startswith("/") else self.embed_path(ci, source)
-        if source.startswith("/"):
-            path = self.real_case(source.lstrip("/"))
+        # "/x" is from the source root, anything else from the class's folder. The root case was first looked up
+        # in the class's folder too, and a file there with the name in another case went into the report as
+        # a letter-case fix that was not made (audit CODE_REVIEW_TOOLS_C 2026-12-08, emit_classes.py:22-24)
+        path = self.real_case(source.lstrip("/")) if source.startswith("/") else self.embed_path(ci, source)
         ext = path.rsplit(".", 1)[-1].lower()
         if ext in ("png", "jpg", "jpeg", "gif") and self.w.find(ci.name, "bitmapData") is not None:
             owner = self.w.find(ci.name, "bitmapData").owner.name
