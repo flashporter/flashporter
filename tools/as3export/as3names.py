@@ -34,6 +34,8 @@ def quote(s):
             out.append("\\t")
         elif ord(ch) < 32:
             out.append("\\x%02x" % ord(ch))
+        elif ch in "\u2028\u2029":  # line terminators in ECMAScript: a raw one ends the literal
+            out.append("\\u%04x" % ord(ch))
         else:
             out.append(ch)
     out.append('"')

@@ -23,6 +23,11 @@ def export(code):
 
 
 class ExportAs2Test(unittest.TestCase):
+    def test_line_separator_escaping(self):
+        self.assertEqual(export_as2.quote("a\u2028b\u2029c"), '"a\\u2028b\\u2029c"')
+        self.assertEqual(export_as2.quote("\u0131\u011f\u00fc\x01"), '"\u0131\u011f\u00fc\\x01"')
+        self.assertEqual(export_as2.quote("\\u2028"), '"\\\\u2028"')
+
     def test_literal_escaping(self):
         text, errors = export(assemble.push("x", 'he said "hi"\\\n') + assemble.op("setVariable"))
         self.assertEqual(errors, [])

@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE.parent / "avm1"))
 import abcdump  # noqa: E402
 import export_as3  # noqa: E402
 from abcfile import parse  # noqa: E402
-from as3names import Names  # noqa: E402
+from as3names import Names, quote  # noqa: E402
 from decompile import MethodEmitter  # noqa: E402
 
 # opcodes used below
@@ -289,6 +289,13 @@ class TestClassFile(unittest.TestCase):
         abc = parse(b.build())
         text, _stats = export_as3.class_file(abc, 0, "Test", None)
         self.assertIn("Vector.<int>", text)
+
+
+class TestQuote(unittest.TestCase):
+    def test_line_separator_escaping(self):
+        self.assertEqual(quote("a\u2028b\u2029c"), '"a\\u2028b\\u2029c"')
+        self.assertEqual(quote("\u0131\u011f\u00fc\x01"), '"\u0131\u011f\u00fc\\x01"')
+        self.assertEqual(quote("\\u2028"), '"\\\\u2028"')
 
 
 class TestPackageAndImports(unittest.TestCase):
