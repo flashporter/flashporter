@@ -18,6 +18,12 @@ package
 			trace(named.toString(), named.toLocaleString(), named.valueOf() == named);
 			trace(new OtsNamed().describe(), new OtsPlain().bare());
 			trace(new OtsStatic().toString());
+			// Object.prototype.toLocaleString is the same function as Object.prototype.toString (avmplus
+			// core/Object.as: prototype.toString = prototype.toLocaleString = function() { return _toString(this) };
+			// Ruffle's Object.as: prototype.toLocaleString = prototype.toString): "[object Name]", not the class's
+			// own toString
+			var own:OtsOwn = new OtsOwn();
+			trace(own.toLocaleString(), own.superLocale(), new OtsOwnSub().toLocaleString());
 			var d:OtsDynamic = new OtsDynamic();
 			// a dynamic class keeps the call by name, which finds a toString stored at run time (without one it is
 			// still "no such method": the run time has no fallback for Object's methods yet)
@@ -61,6 +67,27 @@ class OtsNamed extends OtsPlain
 	public function describe():String
 	{
 		return "N:" + super.toString();
+	}
+}
+
+class OtsOwn
+{
+	public function toString():String
+	{
+		return "own";
+	}
+
+	public function superLocale():String
+	{
+		return super.toLocaleString();
+	}
+}
+
+class OtsOwnSub extends OtsOwn
+{
+	override public function toString():String
+	{
+		return "sub";
 	}
 }
 

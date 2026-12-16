@@ -432,7 +432,10 @@ class EmitCalls:
             # it was "no such method" and undefined (T_ObjectToString). Not for a dynamic class: a toString stored
             # in an instance at run time is found by the dynamic call.
             if name == "toString" or (name == "toLocaleString" and not self.declared_below(obj.t, name)):
-                if not self.declared_below(obj.t, "toString"):
+                # Object.prototype.toLocaleString is the same function as its toString (avmplus core/Object.as:
+                # prototype.toString = prototype.toLocaleString = function() { return _toString(this) }; Ruffle
+                # alike): "[object Name]" even when the class declares a toString of its own
+                if name == "toLocaleString" or not self.declared_below(obj.t, "toString"):
                     # "[object Name]", Name the class the object really is (as3_obj_str would also take a static
                     # toString of the class for the instance's)
                     return E('AS3_CAT("[object ", ((As3Object *)%s)->klass->name, "]")' % self.null_checked(obj, "->"), "String")
