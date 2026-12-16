@@ -14,7 +14,9 @@ package
 			var name:String = "b";
 			trace(x.@[name].length(), x.attribute(name) == "two");
 			var star:String = "*";
-			var nk:String = null; // attribute(null) is the attribute named "null"
+			// a name known at run time; not null: Flash throws TypeError #1010 for attribute(null)
+			// (avmplus Toplevel::ToAttributeName), it is not the attribute named "null"
+			var nk:String = "null";
 			var nl:XMLList = x.attribute(nk);
 			var sl:XMLList = x.@[star];
 			trace(x.@[star].length(), x.attribute(nk).length(), x.attribute(nk), nl.length(), sl.length());
