@@ -34,6 +34,7 @@ an empty picture prints `FAILED:` and exits 1.
 | `output.py` | a small PNG writer/reader and the runtime `.argb` writer |
 | `draw.py` | the command: bounds, device matrix, render, write |
 | `test_draw.py` | unittest fixtures built in memory |
+| `test_gradient_math.py` | the gradient math of `display.py`: spread modes, color ramp, focal radial, color transform |
 
 ## Supported tags
 
@@ -120,6 +121,7 @@ deflate=True)` does.
 
 ```
 python tools/swfdraw/test_draw.py
+python tools/swfdraw/test_gradient_math.py
 ```
 
 The fixtures are SWFs built in memory: a 100x100 red rectangle, a scaled and a
