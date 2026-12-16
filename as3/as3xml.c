@@ -1119,6 +1119,16 @@ const char *XmlList_toXMLString(const As3List *l)
 	return sb_done(&out);
 }
 
+bool XmlList_isAttrs(const As3List *l)
+{
+	bool attrs = l != NULL && l->length > 0;
+	for (uint32_t i = 0; attrs && i < l->length; i++) {
+		const As3Xml *x = xml_item(l, i);
+		attrs = x != NULL && x->attribute;
+	}
+	return attrs;
+}
+
 const char *XmlList_toString(const As3List *l)
 {
 	if (l != NULL && l->length == 1 && LIST_AT(l, 0).tag == ANY_T_STR) {
@@ -1127,7 +1137,31 @@ const char *XmlList_toString(const As3List *l)
 	if (l != NULL && l->length == 1 && xml_item(l, 0) != NULL) {
 		return Xml_toString(xml_item(l, 0));
 	}
+	if (XmlList_isAttrs(l)) { /* E4X 10.1.2: a list of attributes (x.item.@id) is their values one after the other, "12" */
+		StrBuf out = {0};
+		for (uint32_t i = 0; i < l->length; i++)
+			sb_add(&out, xml_item(l, i)->text);
+		return sb_done(&out);
+	}
 	return XmlList_toXMLString(l);
+}
+
+/* list.@name, list["@name"]: the attributes called name ("*": all) of every element of an XMLList, in order (ECMA-357 9.2.1.1).
+   The translator took the first element's only (x.item.@id gave "1" for two items, length() undefined), and a dynamic
+   list["@id"] looked for children called "@id" ("") */
+As3List *XmlList_attrList(const As3List *l, const char *name)
+{
+	As3List *out = List_new();
+	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
+		const As3Xml *x = xml_item(l, i);
+		if (x == NULL) {
+			continue;
+		}
+		As3List *a = Xml_attrList(x, name);
+		for (uint32_t j = 0; j < a->length; j++)
+			List_push(out, LIST_AT(a, j));
+	}
+	return out;
 }
 
 const char *XmlList_attribute(const As3List *l, const char *name)

@@ -2644,6 +2644,11 @@ const char *List_toString(const As3List *l)
 {
 	/* a null Array traced: Flash prints "null" (trace(null)); Array.toString itself never gets NULL
 	   (the call is made on the object) */
+	if (XmlList_isAttrs(l)) {
+		/* a list of attribute nodes is an XMLList here (an Array and an XMLList are one type): its text, the values one after
+		   the other. list["@id"] of an untyped list gave "1,2" for "12" */
+		return XmlList_toString(l);
+	}
 	return l == NULL ? "null" : List_join(l, ",");
 }
 
@@ -5109,6 +5114,9 @@ Any dyn_get_in(const As3Class *scope, Any object, const char *name)
 			bool xml = l->length > 0;
 			for (uint32_t i = 0; xml && i < l->length; i++)
 				xml = LIST_AT(l, i).tag == ANY_T_OBJ && LIST_AT(l, i).u.p != NULL && ((const As3Object *)LIST_AT(l, i).u.p)->klass == &As3Xml_class;
+			if (xml && name[0] == '@') { /* list["@id"]: the attributes of every element (XmlList_attrList) */
+				return any_obj(XmlList_attrList(l, name + 1));
+			}
 			if (xml) {
 				As3List *out = List_new();
 				for (uint32_t i = 0; i < l->length; i++) {

@@ -610,6 +610,11 @@ class EmitExpressions:
             return E(self.todo(n, "@attribute outside an E4X filter"), "String")
         obj = self.expr(n.object)
         key = cstr(n.name) if isinstance(n.name, str) else self.text(self.expr(n.name))
+        if obj.t == "XMLList" and (obj.ct or self.ctype(obj.t)) == "As3List *":
+            # x.item.@id: the attributes of every element (as3xml.c XmlList_attrList), "12" for two items as text. It was
+            # the first element's ("1"), and its length() undefined. E.val's third item marks the list
+            # (one of the three forms is written, so the list is read once)
+            return E("XmlList_toString(XmlList_attrList(%s, %s))" % (obj.c, key), "String", kind="attr", val=(obj.c, key, True))
         return self.xml_attr(self.conv(obj, "XML"), key, obj.t == "XML")
 
     def xml_attr(self, obj_c, key, one=True):

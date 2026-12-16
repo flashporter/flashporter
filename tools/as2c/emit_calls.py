@@ -487,7 +487,9 @@ class EmitCalls:
             # x.@name.length(): an XMLList of the attribute in AS3, 1 when the element has it (even empty), else 0;
             # x.@*.length() is the number of attributes. Held as its text, the call was the String's length
             # called as a function ("call of a value that is not a function", undefined: T_XmlAttrList)
-            el, key = obj.val
+            el, key = obj.val[:2]
+            if len(obj.val) > 2:  # of an XMLList: every element's (x.item.@id.length() was undefined)
+                return E("(int32_t)XmlList_attrList(%s, %s)->length" % (el, key), "int")
             if key == '"*"':
                 return E("(int32_t)Xml_attributes(%s)->length" % el, "int")
             if re.fullmatch(r'"[\w.\-]*"', key):

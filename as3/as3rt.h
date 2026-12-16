@@ -745,6 +745,8 @@ const char *XmlList_toXMLString(const As3List *l);
 Any as3_math_fn(const char *name);
 const char *XmlList_toString(const As3List *l);
 const char *XmlList_attribute(const As3List *l, const char *name);
+As3List *XmlList_attrList(const As3List *l, const char *name); /* list.@name of every element; "*": all */
+bool XmlList_isAttrs(const As3List *l); /* not empty, and every item an attribute node */
 As3List *XmlList_children(const As3List *l);
 /* E4X list.name: the children of that name of every element of the list */
 As3List *XmlList_child(const As3List *l, const char *name);
