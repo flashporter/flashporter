@@ -1,13 +1,34 @@
 """as2c: translate ActionScript 3 sources to C (the engine's conventions).
 
     python tools/as2c/as2c.py --src original/src --library original/src/org/flixel --out game/gen
-                              [--skip REGEX ...] [--only Class ...] [--engine DIR]
+                              [--skip REGEX ...] [--roots Class ...] [--only Class ...] [--engine DIR]
+                              [--lang DIR] [--config NAME=VALUE ...] [--strict [--allow-todo] [--allow-undefined NAME ...]]
 
---src      root of the game's .as files (the folder the packages start in)
---library  an AS3 library the game uses, translated like the game (its own Flixel or any
-           framework; repeatable; the old name --flixel is still accepted)
---skip     regular expressions of source paths to leave out
---out      folder for the generated files: one .c per class, gen.h, gen_report.txt
+port.py gen runs it with the game's port.json; run it by hand only to try one option.
+
+--src              root of the game's .as files (the folder the packages start in)
+--library          an AS3 library the game uses, translated like the game (its own Flixel or any
+                   framework; repeatable; the old name --flixel is still accepted)
+--out              folder for the generated files (see below)
+--skip             regular expressions of source paths to leave out
+--roots            the document classes (the SWF's class and its [Frame] factoryClass): only the classes
+                   they reach are translated, as the Flash compiler links only those
+--only             translate only these classes and what they reach (a linkable subset)
+--trace            C names of functions that get a log line before each top-level statement, to find a
+                   slow or hanging line; remove again when found
+--lang             the game's port/lang folder: texts its language tables name become the chosen
+                   language's text at run time (lang.py)
+--lang-scan FILE   write every string literal of the code with its id (JSON; port.py lang-scan)
+--config N=V       a CONFIG::name compile constant (port.json config); repeatable
+--engine           the FlashPorter folder whose headers (as3/, flash/) the tool reads (default: this one)
+--strict           exit 1 when a source did not parse, a class crashed the tool or a place stayed
+                   untranslated; port.py gen then keeps the last good translation
+--allow-todo       with --strict: untranslated places are reported but do not fail (a partial port)
+--allow-undefined  with --strict: calls of these names, which no source defines, do not fail
+
+What --out gets: one .c per class, classes.c (the table of all classes), reflect.c (the tables behind
+dyn_get / dyn_set / dyn_call, reflect.py), gen.h, players.txt (the sound-module players port.py makes
+songs ready for, players.py; only when there are any) and gen_report.txt.
 
 Read gen_report.txt after every run: it lists what the tool could not translate.
 """

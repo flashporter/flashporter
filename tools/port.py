@@ -176,6 +176,15 @@ def cmd_doctor(_a):
         line("Python Pillow", True)
     except ImportError:
         line("Python Pillow", False, "pip install pillow")
+    try:
+        import numpy  # noqa: F401
+        has_numpy = True
+    except ImportError:
+        has_numpy = False
+    if list((ROOT / "port/depth").glob("*.png")):  # only port/depth pictures need it (depth_file)
+        line("Python NumPy (for port/depth pictures)", has_numpy, "pip install numpy")
+    else:
+        print("  [%s] Python NumPy (for port/depth pictures)" % ("ok" if has_numpy else "not there"))
     line("ffmpeg (sound conversion)", shutil.which("ffmpeg") is not None, "install ffmpeg and put it on PATH")
     line("devkitARM compiler", exe(sdk() / "devkitARM/bin/arm-none-eabi-gcc").exists(), "install devkitPro (3ds-dev)")
     line("citro2d", (sdk() / "libctru/include/citro2d.h").exists(), "dkp-pacman -S 3ds-dev")
@@ -276,7 +285,10 @@ def depth_file(src: Path, dst: Path):
     """port/depth/<name>.png, grey, 0 far .. 255 near (tools/pictures/relief.py) -> assets/_depth/<name>.depth, which
     platform/common/relief.c reads frame by frame. <name>@<height>.png: its frames lie below each other, each as high as
     that; a black frame is none."""
-    import numpy as np
+    try:
+        import numpy as np
+    except ImportError:
+        fail("port/depth/%s needs NumPy: pip install numpy" % src.name)
     from PIL import Image
     a = np.asarray(Image.open(src).convert("L")).astype(np.int16)
     high = int(src.stem.partition("@")[2] or a.shape[0])

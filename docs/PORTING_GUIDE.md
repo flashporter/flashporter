@@ -571,7 +571,7 @@ frames of an animation, has a depth 0 (far) .. 255 (near) for every pixel. Examp
 1. `port/make_depth.py` gives iw3 the picture as the game shows it, with what lies behind it, and writes the depth map as a grey PNG:
    `port/depth/<name>@<height of a frame>.png`, the frames below each other. THE DEPTH MAP IS USED AS IT IS: no steps, no smaller
    size (until 2026-12-05 there were 8 steps, and one saw their edges). `port.py assets` packs it into `assets/_depth/`, the game reads it frame by
-   frame. You may paint in the PNG. Look at `relief.show(...)` before you go on. For pictures that need nothing special
+   frame (packing needs NumPy, `pip install numpy`; `port.py doctor` checks it when `port/depth/` has pictures). You may paint in the PNG. Look at `relief.show(...)` before you go on. For pictures that need nothing special
    `relief.picture_depths(...)` does all of it. Its `flat` is for signs and letters: one depth, or the letters bend. A drawing
    with smooth edges (not pixel art) needs `rim=2`, or its outlines stay behind.
 2. In `port/common`, around the sprite's own draw: `Relief_picture(name, frame, w, h, farthest, nearest)`, the draw, `Stereo_lie()`.
