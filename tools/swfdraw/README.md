@@ -28,20 +28,23 @@ an empty picture prints `FAILED:` and exits 1.
 |---|---|
 | `swfread.py` | SWF bit records with their values: RECT, MATRIX (2x3, twips), CXFORM, and the matrix maths |
 | `shape.py` | DefineShape 1-4: fill/line styles, straight and quadratic edges, contours per style |
+| `morph.py` | DefineMorphShape 1-2: the start and end shapes, paired edge by edge, and the shape at a ratio |
 | `raster.py` | scanline rasterizer with ss x ss supersampling and alpha masks |
 | `display.py` | the display list of a sprite played to a frame, nested sprites, gradients and bitmap paints |
 | `movie.py` | the SWF container: tag stream (FWS/CWS/ZWS), definitions, export names, embedded bitmaps |
 | `output.py` | a small PNG writer/reader and the runtime `.argb` writer |
 | `draw.py` | the command: bounds, device matrix, render, write |
 | `test_draw.py` | unittest fixtures built in memory |
+| `test_morph.py` | morph shapes: colours, paints and edges at a ratio, on the timeline |
 
 ## Supported tags
 
 | tag | what is drawn |
 |---|---|
 | DefineShape (2), DefineShape2 (22), DefineShape3 (32), DefineShape4 (83) | solid fills, linear/radial/focal radial gradients, bitmap fills, line styles and LINESTYLE2 |
+| DefineMorphShape (46), DefineMorphShape2 (84) | the shape at the placement's ratio (the same fills and line styles, paired edges) |
 | DefineSprite (39) | its timeline, nested up to 64 deep, one frame a parent frame, looping |
-| PlaceObject (4), PlaceObject2 (26), PlaceObject3 (70) | depth order, matrices, CXFORMWITHALPHA, clip depth, visible |
+| PlaceObject (4), PlaceObject2 (26), PlaceObject3 (70) | depth order, matrices, CXFORMWITHALPHA, clip depth, ratio, visible |
 | RemoveObject (5), RemoveObject2 (28), ShowFrame (1) | the timeline |
 | SetBackgroundColor (9) | the root frame's background (white when absent) |
 | ExportAssets (56), SymbolClass (76) | `--symbol` |
@@ -54,8 +57,10 @@ an empty picture prints `FAILED:` and exits 1.
 A DefineBitsJPEG2/3 holding a JPEG or GIF is decoded with Pillow when it is
 installed (JPEG has no decoder in the stdlib); without Pillow it is reported,
 not drawn as a wrong colour. An animated GIF is its first frame.
-DefineMorphShape, text, fonts, sounds and binary data are reported as
-unsupported. A button is drawn in its up state (a picture has no mouse): the
+Text, fonts, sounds and binary data are reported as unsupported. A morph shape
+(DefineMorphShape / DefineMorphShape2, `morph.py`) is drawn at the ratio its
+PlaceObject2/3 gives (a move without a ratio keeps the last one); drawn alone
+with `--id` it is its start shape. Its canvas is the tag's start RECT. A button is drawn in its up state (a picture has no mouse): the
 records of the other states are kept for the canvas only, and a button with no
 up record (an invisible click area) draws nothing.
 
@@ -97,7 +102,12 @@ deflate=True)` does.
 
 * JPEG and GIF bitmaps need Pillow (optional, as `tools/port.py`'s
   `convert_png` does): without it they are reported with the reason.
-* Morph shapes (ratio), filters, blend modes: not applied.
+* Filters, blend modes: not applied.
+* Morph shapes: a start and end that do not pair up (another number of paths,
+  or of points in a contour) keep the start geometry and move only the paints.
+  Colours use Flash's integer weights; `morph.interpolate(..., ffdec_compat=True)`
+  rounds as FFDec does (one level apart at some ratios). The timeline export
+  (tools/swftimeline) still reports a morph shape as unsupported.
 * Gradient interpolation mode (linear RGB) is ignored: the stops interpolate in
   sRGB; the spread modes (pad, reflect, repeat) are applied.
 * Clip depth masks: a clipper masks the depths above it up to its clip depth;
@@ -120,6 +130,7 @@ deflate=True)` does.
 
 ```
 python tools/swfdraw/test_draw.py
+python tools/swfdraw/test_morph.py
 ```
 
 The fixtures are SWFs built in memory: a 100x100 red rectangle, a scaled and a

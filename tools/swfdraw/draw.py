@@ -51,6 +51,9 @@ def render(m, char_id=None, frame=0, scale=1.0, ss=4, winding="auto"):
         if char_id in m.shapes:
             top = [display.Layer("shape", m.shapes[char_id], IDENTITY, IDENTITY_CX)]
             xmin, ymin, xmax, ymax = _bounds(top)
+        elif char_id in m.morphshapes:  # the start shape (ratio 0), as a fresh placement shows it
+            top = [display.Layer("shape", m.morphshapes[char_id][0], IDENTITY, IDENTITY_CX)]
+            xmin, ymin, xmax, ymax = _bounds(top)
         elif char_id in m.bitmaps:
             top = [display.Layer("bitmap", m.bitmaps[char_id], IDENTITY, IDENTITY_CX)]
             xmin, ymin, xmax, ymax = _bounds(top)

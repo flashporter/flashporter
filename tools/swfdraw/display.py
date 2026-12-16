@@ -12,6 +12,7 @@ limited by MAX_DEPTH. A placement's clip depth masks the objects under it.
 import math
 from dataclasses import dataclass, replace
 
+import morph
 import raster
 import shape
 from swfread import (IDENTITY, IDENTITY_CX, Cursor, apply, apply_cx, combine_cx, compose,
@@ -33,6 +34,7 @@ class Placed:
     name: str = ""
     visible: bool = True
     blend: int = 0           # PlaceObject3's blend mode (0 and 1: normal)
+    ratio: int = 0           # a morph shape's place between its start (0) and end (65535)
 
 
 @dataclass
@@ -91,8 +93,7 @@ def _tag(tag, dl, n, errors):
         rec.char = c.u16() if f & 0x02 else None
         rec.matrix = read_matrix(c) if f & 0x04 else None
         rec.cxform = cxform(*read_cxform(c, True)) if f & 0x08 else None
-        if f & 0x10:
-            c.u16()  # ratio (a morph shape's)
+        rec.ratio = c.u16() if f & 0x10 else None
         if f & 0x20:
             rec.name = c.cstr()
         rec.clip_depth = c.u16() if f & 0x40 else None
@@ -106,8 +107,7 @@ def _tag(tag, dl, n, errors):
         rec.char = c.u16() if f & 0x0002 else None
         rec.matrix = read_matrix(c) if f & 0x0004 else None
         rec.cxform = cxform(*read_cxform(c, True)) if f & 0x0008 else None
-        if f & 0x0010:
-            c.u16()  # ratio
+        rec.ratio = c.u16() if f & 0x0010 else None
         if f & 0x0020:
             rec.name = c.cstr()
         rec.clip_depth = c.u16() if f & 0x0040 else None
@@ -145,6 +145,7 @@ def _place(dl, rec):
     rec.matrix = IDENTITY if rec.matrix is None else rec.matrix
     rec.cxform = IDENTITY_CX if rec.cxform is None else rec.cxform
     rec.clip_depth = 0 if rec.clip_depth is None else rec.clip_depth
+    rec.ratio = 0 if rec.ratio is None else rec.ratio
     if rec.visible:
         dl[rec.depth] = rec
     else:
@@ -164,6 +165,8 @@ def _move(dl, rec, move, errors):
             old.cxform = rec.cxform
         if rec.clip_depth is not None:
             old.clip_depth = rec.clip_depth
+        if rec.ratio is not None:  # a move without one keeps it, as the matrix is kept
+            old.ratio = rec.ratio
         if rec.blend:
             old.blend = rec.blend
         if rec.name:
@@ -219,6 +222,9 @@ def expand(m, items, frame, matrix=IDENTITY, cx=IDENTITY_CX, depth=0, stack=(), 
             layers = _button_layers(m, it.char, mtx, cxx, depth, stack, errors)
         elif it.char in m.shapes:
             layers = [Layer("shape", m.shapes[it.char], mtx, cxx)]
+        elif it.char in m.morphshapes:
+            start, end = m.morphshapes[it.char]
+            layers = [Layer("shape", morph.interpolate(start, end, it.ratio), mtx, cxx)]
         elif it.char in m.bitmaps:
             layers = [Layer("bitmap", m.bitmaps[it.char], mtx, cxx)]
         else:

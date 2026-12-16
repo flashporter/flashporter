@@ -3,6 +3,7 @@ definitions and the export names.
 
     m = read_movie("game.swf")
     m.shapes, m.sprites, m.bitmaps   # id -> definition
+    m.morphshapes                   # id -> (start Shape, end Shape), see morph.py
     m.exports                       # id -> name (ExportAssets, SymbolClass)
     m.unsupported                   # id -> why it cannot be drawn
     m.root                          # [[Tag]], one list a frame
@@ -21,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avm1"))
 
 from swf import skip_filters, tag_stream  # noqa: E402
 
+import morph  # noqa: E402
 import output  # noqa: E402
 import shape  # noqa: E402
 from swfread import Cursor, IDENTITY_CX, cxform, read_cxform, read_matrix, read_rect  # noqa: E402
@@ -46,6 +48,7 @@ class Movie:
     root: list = field(default_factory=list)        # [[Tag]]
     sprites: dict = field(default_factory=dict)     # id -> [[Tag]]
     shapes: dict = field(default_factory=dict)      # id -> shape.Shape
+    morphshapes: dict = field(default_factory=dict)  # id -> (start shape.Shape, end shape.Shape)
     bitmaps: dict = field(default_factory=dict)     # id -> Bitmap
     jpeg_tables: bytes = b""                        # tag 8: the shared JPEG tables of DefineBits
     exports: dict = field(default_factory=dict)     # id -> name
@@ -56,7 +59,9 @@ class Movie:
     errors: list = field(default_factory=list)      # (place, message)
 
 
-# tags that name a character this tool cannot draw (id first)
+# tags that name a character this tool cannot draw (id first). A morph shape is
+# drawn here (m.morphshapes) but stays named: a still picture of the character
+# alone, as tools/swftimeline exports, has no ratio to draw it at.
 UNSUPPORTED_TAGS = {
     7: "DefineButton", 10: "DefineFont", 11: "DefineText",
     14: "DefineSound", 33: "DefineText2", 34: "DefineButton2", 37: "DefineEditText",
@@ -139,6 +144,18 @@ def _define(m, t, place, depth):
         except shape.ShapeError as e:
             m.unsupported[sid] = "DefineShape: %s" % e
             raise
+    elif code in morph.MORPH_TAGS and len(b) >= 2:
+        cid = struct.unpack_from("<H", b, 0)[0]
+        m.unsupported.setdefault(cid, UNSUPPORTED_TAGS[code])
+        cc = Cursor(b)
+        cc.u16()
+        m.tag_bounds[cid] = read_rect(cc)  # the canvas of a placed morph, as FFDec's
+        try:
+            _cid, start, end = morph.read_morph_shape(code, b)
+        except shape.ShapeError as e:
+            m.unsupported[cid] = "%s: %s" % (UNSUPPORTED_TAGS[code], e)
+            raise
+        m.morphshapes[cid] = (start, end)
     elif code == 39 and len(b) >= 4:  # DefineSprite: id, frame count, tags
         sid = struct.unpack_from("<H", b, 0)[0]
         if sid in m.sprites:
