@@ -151,6 +151,37 @@ class EmitExpressions:
         """the function expression the code is in (parse.py: its own name inside it)"""
         return E("any_fn4(_penv, (void *)%s, %s_thunk, %d)" % (self.self_fn[0], self.self_fn[0], self.self_fn[1]), "Function", "Any")
 
+    def array_super(self, n):
+        """class L extends Array: super(5) makes 5 empty places (holes), super(a, b) the items a and b, as
+        new Array(...) does: one number is a length, RangeError #1005 unless a whole number >= 0. The object
+        is already an empty list (ARRAY_FIELDS). The call was dropped, arguments and all, and the length
+        stayed 0 (audit CODE_REVIEW_TOOLS_C 2026-12-08, T_ArraySuperArgs). Statements before the call."""
+        lst = "((As3List *)self)"
+
+        def length_lines(num):
+            # the check of List_newLength without its list: List_newLength itself only to throw
+            return ["if (%s >= 0 && %s <= 4294967295.0 && %s == floor(%s)) {" % (num, num, num, num),
+                    "\tList_setLength(%s, (uint32_t)%s, ANY_UNDEF);" % (lst, num), "} else {",
+                    "\t(void)List_newLength(%s); /* RangeError #1005 */" % num, "}"]
+
+        def items_line(items):
+            return "List_spliceDrop(%s, 0, (int32_t)%s->length, %s);" % (lst, lst, items)
+        if len(n.args) == 1:
+            a = self.expr(n.args[0])
+            act = a.ct or self.ctype(a.t)
+            if act in NUM_CT:
+                num = self.new_tmp("Number")
+                self.pre += ["%s = %s;" % (num, self.conv(a, "Number", "Number"))] + length_lines(num)
+                return E("(void)0", "void")
+            if act == "Any":
+                v = self.new_tmp("Any")
+                self.pre += ["%s = %s;" % (v, a.c), "if (%s.tag == ANY_T_NUM) {" % v] + \
+                    ["\t" + x for x in length_lines("%s.u.n" % v)] + ["} else {", "\t" + items_line("LIST(%s)" % v), "}"]
+                return E("(void)0", "void")
+        items = self.x_Array(Node("Array", n.line, items=n.args))
+        self.pre.append(items_line(items.c))
+        return E("(void)0", "void")
+
     def x_Cond(self, n):
         a, b = self.expr(n.a), self.expr(n.b)
         t, ct = self.common(a, b)
@@ -826,6 +857,8 @@ class EmitExpressions:
             parent = self.cls.extends
             if parent == "ByteArray" and w.classes[parent].builtin:
                 return E("As3Bytes_init((As3Bytes *)self)", "void")
+            if parent == "Array" and w.classes[parent].builtin and n.args:
+                return self.array_super(n)
             if parent is None or parent not in w.classes or parent == "Object" or (w.classes[parent].builtin and parent == "Array"):
                 return E("/* super() */ (void)0", "void")
             ctor = w.find(parent, "$ctor") if "$ctor" in w.classes[parent].members else None
