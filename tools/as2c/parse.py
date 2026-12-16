@@ -49,11 +49,13 @@ TOKEN_RE = re.compile(r"""
 
 class Tok:
     # t: id kw num str punct regex eof; nl: a newline came before it; ws: a space, newline or comment came
-    # before it (the text of an XML literal keeps its spaces)
-    __slots__ = ("t", "v", "line", "nl", "ws")
+    # before it (the text of an XML literal keeps its spaces); src: (file, line) in an `include`d file, whose
+    # tokens take the line of the include itself (Parser.with_includes)
+    __slots__ = ("t", "v", "line", "nl", "ws", "src")
 
     def __init__(self, t, v, line, nl, ws=False):
         self.t, self.v, self.line, self.nl, self.ws = t, v, line, nl, ws
+        self.src = None
 
     def __repr__(self):
         return "%s:%r@%d" % (self.t, self.v, self.line)
@@ -220,6 +222,13 @@ class Parser:
                 inner = self.with_includes(inner, path, outer + (path,))
                 if inner and inner[-1].t == "eof":
                     inner = inner[:-1]
+                # the included text counts as the include's line of this file: its own lines (from 1) put the
+                # program's places (the report, errors, where this file's comments go in the C) at lines of
+                # this file they are not on (audit CODE_REVIEW_TOOLS_B 2026-12-08, parse.py:218-229)
+                for it in inner:
+                    if it.src is None:
+                        it.src = (path, it.line)
+                    it.line = t.line
                 if inner:
                     inner[0].nl = True
                 out += inner
@@ -260,6 +269,7 @@ class Parser:
         t = self.tok
         if t.t == "punct" and t.v in (">>", ">>>", ">=", ">>=") :
             self.toks[self.p] = Tok("punct", t.v[1:], t.line, False)
+            self.toks[self.p].src = t.src
             return
         self.expect(">")
 
@@ -273,7 +283,10 @@ class Parser:
         c.members.append(Node("Function", body.line, name="$static", params=[], rtype="void", body=body, mods={"static"}, meta=[], accessor=None))
 
     def fail(self, msg):
-        raise ParseError("%s:%d: %s" % (self.filename, self.tok.line, msg))
+        # in included text: the including file and the include's line first (--roots links that file's class
+        # by the name at the start: error_stem), then where in the included file
+        where = " (%s:%d)" % self.tok.src if self.tok.src else ""
+        raise ParseError("%s:%d: %s%s" % (self.filename, self.tok.line, msg, where))
 
     def ident(self):
         t = self.tok

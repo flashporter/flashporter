@@ -131,3 +131,23 @@ class As2cRegressions(unittest.TestCase):
             self.assertIsNotNone(merged)
             self.assertIn("extra.h", merged)
             self.assertLess(merged.index("extra.h"), merged.index("Sample_run"))
+
+    def test_included_text_counts_as_the_include_line(self):
+        # the tokens of an `include`d file kept its own lines (from 1) under the including file's name: an
+        # error in it named a line of the including file it is not on (audit CODE_REVIEW_TOOLS_B 2026-12-08,
+        # parse.py:218-229)
+        sys.path.insert(0, str(AS2C))
+        try:
+            import parse
+        finally:
+            sys.path.remove(str(AS2C))
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "Part.as").write_text("public var a:int = 1;\npublic var b:int = ;\n", encoding="utf-8")
+            outer = Path(folder) / "Outer.as"
+            source = "package {\n  public class Outer {\n\n\n    include \"Part.as\"\n  }\n}\n"
+            with self.assertRaises(parse.ParseError) as caught:
+                parse.Parser(source, str(outer)).parse_file()
+            message = str(caught.exception)
+            self.assertTrue(message.startswith(str(outer) + ":5: "), message)
+            self.assertTrue(message.endswith("(%s:2)" % (Path(folder) / "Part.as")), message)
+
