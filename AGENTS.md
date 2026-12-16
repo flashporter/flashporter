@@ -126,6 +126,8 @@ A check you did not do is a check you must not claim. Go from cheap to expensive
 
 **6.3 The real 3DS**: only a person can do it. Ask the user; give them the `.3dsx`/`.cia` from `release/` and tell
 them what to look at. Their logs come back as `runtime.log` and `plays/` from the card (`plays.py --sd E:\`).
+What they report can be kept with the exact file it was about: `python tools/build_evidence.py --game ../<name>
+record --where 3ds --result pass|fail --by <who> --note "..."` (`show` lists what the current build was tried on).
 
 ## 7. How to write tests
 
