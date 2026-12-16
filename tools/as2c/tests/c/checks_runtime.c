@@ -179,7 +179,7 @@ static int check_xml_same(int argc, char **argv)
 	Xml_setAttr(x, "w", "99"); Xml_setAttr(x, "new", "1"); /* the tables grow afterwards as before */
 	sum = xml_sum(x, sum);
 	printf("sum of the tree %08x, cut off texts %d\n", (unsigned)sum, tail);
-	if (sum != 0x0353948fu || !tail) { return 1; }
+	if (sum != 0xce13f0afu || !tail) { return 1; } /* 2026-12-16: text nodes trimmed (XML.ignoreWhitespace) */
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */

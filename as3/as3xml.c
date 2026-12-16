@@ -233,12 +233,18 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 		p++;
 	}
 	for (;;) {
-		const char *t0 = p;
 		xml_skip_ws(&p); /* the spaces between two elements are no text: not copied */
 		if (*p && *p != '<') {
+			const char *t0 = p;
 			const char *e = strchr(p, '<');
 			p = e ? e : p + strlen(p);
-			const char *t = xml_unescape(t0, (size_t)(p - t0));
+			/* XML.ignoreWhitespace (true by default): a text node loses its leading and trailing white space,
+			   so <a>  hi  </a> reads as "hi" (ECMA-357 10.3.1; audit/reports/XML_AUDIT_2026-12-08.md X-08). CDATA keeps its spaces. */
+			const char *t1 = p;
+			while (t1 > t0 && (t1[-1] == ' ' || t1[-1] == '\t' || t1[-1] == '\n' || t1[-1] == '\r')) {
+				t1--;
+			}
+			const char *t = xml_unescape(t0, (size_t)(t1 - t0));
 			if (x->text[0]) {
 				t = AS3_CAT(x->text, t);
 			}
