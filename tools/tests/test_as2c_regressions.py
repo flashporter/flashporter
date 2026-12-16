@@ -131,3 +131,27 @@ class As2cRegressions(unittest.TestCase):
             self.assertIsNotNone(merged)
             self.assertIn("extra.h", merged)
             self.assertLess(merged.index("extra.h"), merged.index("Sample_run"))
+
+    def test_flash_api_registry_of_another_shape_is_none(self):
+        # flash_api.json that is not {"classes": {...}}: registry() raised TypeError or gave a list, which
+        # emit.missing_api's reg.get() could not use (audit CODE_REVIEW_TOOLS_B 2026-12-08, flash_api.py:20-22)
+        sys.path.insert(0, str(AS2C))
+        try:
+            import flash_api
+        finally:
+            sys.path.remove(str(AS2C))
+        saved = flash_api._PATH, flash_api._registry, flash_api._loaded
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "flash_api.json"
+                flash_api._PATH = path
+                for text in ("[]", '"x"', '{"classes": []}', "{not json"):
+                    path.write_text(text, encoding="utf-8")
+                    flash_api._loaded = False
+                    self.assertIsNone(flash_api.registry(), text)
+                path.write_text('{"classes": {"Sprite": {"status": "done"}}}', encoding="utf-8")
+                flash_api._loaded = False
+                self.assertEqual(flash_api.registry(), {"Sprite": {"status": "done"}})
+        finally:
+            flash_api._PATH, flash_api._registry, flash_api._loaded = saved
+
