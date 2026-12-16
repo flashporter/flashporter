@@ -1317,7 +1317,9 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 		return;
 	}
 	IRect c = clip(bounds, self->width, self->height);
-	Number ia = m.d / det, ib = -m.b / det, ic = -m.c / det, id = m.a / det;
+	Matrix inv = m;
+	Matrix_invert(&inv); /* geom.c (det is not 0 here); only its 2x2 part is used, with the move taken off first */
+	Number ia = inv.a, ib = inv.b, ic = inv.c, id = inv.d;
 	NativeBlendMode mode = BlendMode_fromString(blendMode);
 	for (int32_t y = c.y0; y < c.y1; y++)
 		for (int32_t x = c.x0; x < c.x1; x++) {

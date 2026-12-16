@@ -23,19 +23,13 @@ static Number num_at(const As3List *l, int32_t i)
 	return any_to_num(List_get(l, i));
 }
 
+/* m (a, b, c, d, tx, ty) inverted by geom.c Matrix_invert: one formula for the CPU drawing and Matrix.invert()
+   (a determinant of 0 gives 0, 0, 0, 0, -tx, -ty there too) */
 static void invert(const Number m[6], Number out[6])
 {
-	Number det = m[0] * m[3] - m[1] * m[2];
-	if (det == 0) {
-		out[0] = out[1] = out[2] = out[3] = 0;
-		out[4] = -m[4];
-		out[5] = -m[5];
-		return;
-	}
-	Number a = m[3] / det, b = -m[1] / det, c = -m[2] / det, d = m[0] / det;
-	out[0] = a, out[1] = b, out[2] = c, out[3] = d;
-	out[4] = -(a * m[4] + c * m[5]);
-	out[5] = -(b * m[4] + d * m[5]);
+	Matrix r = {m[0], m[1], m[2], m[3], m[4], m[5]};
+	Matrix_invert(&r);
+	out[0] = r.a, out[1] = r.b, out[2] = r.c, out[3] = r.d, out[4] = r.tx, out[5] = r.ty;
 }
 
 static void matrix_of(const As3List *l, Number m[6])
