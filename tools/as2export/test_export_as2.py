@@ -56,6 +56,38 @@ class ExportAs2Test(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertIn('obj.x = "hi";', text)
 
+    def test_get_property_pop_order(self):
+        # Flash pushes the target, then the property index (as3/avm1.c 0x22).
+        code = (assemble.push("mc") + assemble.op("getVariable") + assemble.push(0) +
+                assemble.op("getProperty") + assemble.op("trace"))
+        text, errors = export(code)
+        self.assertEqual(errors, [])
+        self.assertIn("trace(mc._x);", text)
+
+    def test_get_property_unknown_index(self):
+        index = len(export_as2.PROPERTIES)
+        code = (assemble.push("mc") + assemble.op("getVariable") + assemble.push(index) +
+                assemble.op("getProperty") + assemble.op("trace"))
+        text, errors = export(code)
+        self.assertEqual(errors, [])
+        self.assertIn("trace(getProperty(mc, %d));" % index, text)
+
+    def test_set_property_pop_order(self):
+        # target, index, value (as3/avm1.c 0x23).
+        code = (assemble.push("mc") + assemble.op("getVariable") + assemble.push(0, 42) +
+                assemble.op("setProperty"))
+        text, errors = export(code)
+        self.assertEqual(errors, [])
+        self.assertIn("mc._x = 42;", text)
+
+    def test_set_property_unknown_index(self):
+        index = len(export_as2.PROPERTIES)
+        code = (assemble.push("mc") + assemble.op("getVariable") + assemble.push(index, 42) +
+                assemble.op("setProperty"))
+        text, errors = export(code)
+        self.assertEqual(errors, [])
+        self.assertIn("setProperty(mc, %d, 42);" % index, text)
+
     def test_call_function(self):
         code = assemble.push("a", 1, "foo") + assemble.op("callFunction") + assemble.op("pop")
         text, errors = export(code)

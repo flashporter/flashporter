@@ -498,11 +498,11 @@ class Emitter:
             pairs.reverse()
             pairs = [("%s: %s" % (self.literal_name(k), v.text)) for k, v in pairs]
             self.stack.append(Value("{%s}" % ", ".join(pairs), P_ATOM))
-        elif code == 0x22:  # GetProperty
-            target, prop = self.pop(), self.pop()
+        elif code == 0x22:  # GetProperty: target, index (index on top)
+            prop, target = self.pop(), self.pop()
             self.stack.append(self.property_value(target, prop))
-        elif code == 0x23:  # SetProperty
-            value, target, prop = self.pop(), self.pop(), self.pop()
+        elif code == 0x23:  # SetProperty: target, index, value
+            value, prop, target = self.pop(), self.pop(), self.pop()
             if isinstance(prop.raw, int) and 0 <= prop.raw < len(PROPERTIES):
                 out.append(ind(indent) + "%s.%s = %s;" % (target.text, PROPERTIES[prop.raw], value.text))
             else:
