@@ -1342,20 +1342,24 @@ static void room(u32 n)
 }
 
 /* clip to a rectangle of a texture target (picture coordinates, y down). The GPU's
-   scissor box counts rows from the bottom of the frame buffer. */
-static void scissor(const Target *t, float x, float y, float w, float h)
+   scissor box counts rows from the bottom of the frame buffer. false: the rectangle holds no
+   pixel. The box can not be empty (it is one pixel then), so the caller draws nothing, as the
+   PC's player does with an empty clip (flash/gpu.c play_one). */
+static bool scissor(const Target *t, float x, float y, float w, float h)
 {
 	int x0 = (int)x, y0 = (int)y, x1 = (int)(x + w), y1 = (int)(y + h);
 	x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0;
 	x1 = x1 > t->tw ? t->tw : x1, y1 = y1 > t->rows ? t->rows : y1;
 	C2D_Flush();
 	clipNow.on = true;
-	if (x1 <= x0 || y1 <= y0) {
+	bool any = x1 > x0 && y1 > y0;
+	if (!any) {
 		clipNow.left = clipNow.top = 0, clipNow.right = clipNow.bottom = 1;
 	} else {
 		clipNow.left = (u32)x0, clipNow.top = (u32)(t->rows - y1), clipNow.right = (u32)x1, clipNow.bottom = (u32)(t->rows - y0);
 	}
 	C3D_SetScissor(GPU_SCISSOR_NORMAL, clipNow.left, clipNow.top, clipNow.right, clipNow.bottom);
+	return any;
 }
 
 /* the first time a surface cannot be made, runtime.log says why (once: it is tried every frame) */
@@ -2187,15 +2191,15 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 		}
 		C2D_DrawRectSolid(c->fx + dx, c->fy, 0.5f, c->fw, c->fh, premul(c->color, &plain));
 	} else if (c->op == GPUCMD_IMAGE) {
-		bool cut = c->clipped != 0;
+		bool cut = c->clipped != 0, shown = true;
 		if (cut) { /* the draw's clip, inside the surface's own */
 			float x0 = c->clipX, y0 = c->clipY, x1 = x0 + c->clipW, y1 = y0 + c->clipH;
 			x0 = x0 > 0 ? x0 : 0, y0 = y0 > 0 ? y0 : 0;
 			x1 = x1 < (float)c->target->width ? x1 : (float)c->target->width;
 			y1 = y1 < (float)c->target->height ? y1 : (float)c->target->height;
-			scissor(s, x0, y0, x1 - x0, y1 - y0);
+			shown = scissor(s, x0, y0, x1 - x0, y1 - y0); /* an empty clip: nothing (the box would let one pixel through) */
 		}
-		if (!quad_again(c, dx)) {
+		if (shown && !quad_again(c, dx)) {
 			image(c, dx, &plain, eye, true);
 		} /* (strips have shifts of their own: without them KingdomGen's water, which a
 			                                    translated game draws into its canvas, had no depth, 2026-12-03) */
@@ -2617,15 +2621,17 @@ static void play(const GpuList *list, int eye)
 			} else {
 				/* a command with a clip of its own (a turned matrix): the scissor cuts it, the view's
 				   rectangle stays around it */
-				bool cut = c->clipped != 0;
+				bool cut = c->clipped != 0, shown = true;
 				if (cut) {
 					float x0 = pl.ox + c->clipX * pl.scale, y0 = pl.oy + c->clipY * pl.scale;
 					float x1 = x0 + c->clipW * pl.scale, y1 = y0 + c->clipH * pl.scale;
 					float vx0 = x0 > v->x ? x0 : v->x, vy0 = y0 > v->y ? y0 : v->y;
 					float vx1 = x1 < v->x + v->w ? x1 : v->x + v->w, vy1 = y1 < v->y + v->h ? y1 : v->y + v->h;
-					scissor(&scene[eye], vx0, vy0, vx1 - vx0, vy1 - vy0);
+					shown = scissor(&scene[eye], vx0, vy0, vx1 - vx0, vy1 - vy0); /* empty (off the view): nothing */
 				}
-				draw_cmd(c, eye ? c->dx : 0, &pl, eye);
+				if (shown) {
+					draw_cmd(c, eye ? c->dx : 0, &pl, eye);
+				}
 				if (cut) {
 					scissor(&scene[eye], v->x, v->y, v->w, v->h);
 				}
