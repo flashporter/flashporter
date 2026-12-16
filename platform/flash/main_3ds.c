@@ -670,6 +670,31 @@ static const char *show_keyboard(const char *initial, int32_t maxChars, const ch
 	return as3_strdup(text);
 }
 
+/* No sound because the DSP firmware dump is not on the card: the player is told once, in the system's own message box
+   (an applet, like the keyboard), and the game goes on without sound. Before, only runtime.log said so, which a player
+   does not read. Super Mario 63 3DS (Rena-Studios/sm63_3ds) says it on its lower screen at every start. Once per card:
+   a file in the game's folder remembers it (delete it to be told again). Not in a test run: nobody is there to press OK. */
+#define DSP_FIRMWARE "sdmc:/3ds/dspfirm.cdc"
+#define NO_SOUND_TOLD PORT_DATA_ROOT "/no_sound_told.txt"
+static void tell_no_sound(Result ndspRes, bool autotest)
+{
+	struct stat st;
+	if (R_SUCCEEDED(ndspRes) || autotest || stat(DSP_FIRMWARE, &st) == 0 || stat(NO_SOUND_TOLD, &st) == 0) {
+		return;
+	}
+	errorConf err;
+	errorInit(&err, ERROR_TEXT_WORD_WRAP, CFG_LANGUAGE_EN);
+	errorText(&err, "No sound: SD:/3ds/dspfirm.cdc is not on the SD card.\n\n"
+		"Dump it from this console once with the DSP1 homebrew, then start the game again. "
+		"Until then the game plays without sound.");
+	errorDisp(&err);
+	FILE *f = fopen(NO_SOUND_TOLD, "w");
+	if (f != NULL) {
+		fputs("The player was told that SD:/3ds/dspfirm.cdc is missing (no sound). Delete this file to be told again.\n", f);
+		fclose(f);
+	}
+}
+
 int main(void)
 {
 	NativeKeyboard_openHook = show_keyboard;
@@ -741,6 +766,7 @@ int main(void)
 	if (autotest) {
 		read_dump_settings();
 	}
+	tell_no_sound(ndspRes, autotest);
 	uint32_t seed = autotest ? (Script_random >= 0 ? (uint32_t)Script_random : 1u) : (uint32_t)osGetTime();
 	Math_random_seed(seed);
 	statFrames = autotest ? 60 : 600;
