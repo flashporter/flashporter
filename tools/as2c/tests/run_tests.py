@@ -501,11 +501,14 @@ def run_host_test(exe, t, mode, extra, number):
     home = WORK / "runs" / ("%s_%d" % (t, number))
     shutil.rmtree(home, ignore_errors=True)
     home.mkdir(parents=True)
+    # its own data folder too (c/main.c AS3_TEST_DATA): TEST_DATA is one folder for all runs, and the five modes
+    # of T_ScanFile, run at once, deleted each other's files (Error #3003 now and then, 2026-12-16)
+    env = dict(os.environ, AS3_TEST_DATA=data_dir(home).as_posix())
     try:
         # the stress runs collect very often: T_BlockSizes [collector stress] with the sanitizer took 59 s
         # alone, and over 120 s while other builds ran: 300 s, or PORT_TEST_TIMEOUT
         limit = int(os.environ.get("PORT_TEST_TIMEOUT") or 0) or (300 if extra else 60)
-        r = subprocess.run([str(exe), t] + extra, capture_output=True, timeout=limit, cwd=home)
+        r = subprocess.run([str(exe), t] + extra, capture_output=True, timeout=limit, cwd=home, env=env)
         out = r.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n").splitlines()
         err = r.stderr.decode("utf-8", errors="replace").strip()
         code = r.returncode
