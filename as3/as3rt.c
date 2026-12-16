@@ -5043,6 +5043,13 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 		   (Level Up!'s HUD calls toLocaleUpperCase on an untyped value) */
 		if (strcmp(name, "toLocaleLowerCase") == 0) { return any_str(as3_str_toLowerCase(s)); }
 		if (strcmp(name, "toLocaleUpperCase") == 0) { return any_str(as3_str_toUpperCase(s)); }
+		/* localeCompare: < 0, 0 or > 0 by characters (the console has no locale; Flash documents only the
+		   sign). No argument compares with "undefined". It was missing: undefined, and the sort it served
+		   kept its order. */
+		if (strcmp(name, "localeCompare") == 0) {
+			int c = strcmp(s, any_to_str(a0));
+			return any_num(c < 0 ? -1 : c > 0 ? 1 : 0);
+		}
 		if (strcmp(name, "replace") == 0 && argc > 1) { return any_str(as3_str_replace(s, argv[0], argv[1])); }
 		if (strcmp(name, "search") == 0) { return any_num(as3_str_search(s, a0)); }
 		if (strcmp(name, "match") == 0) { return any_obj(as3_str_match(s, a0)); }
