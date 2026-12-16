@@ -47,7 +47,9 @@ def field_name(name):
 
 def utf(text):
     """as ByteArray.readUTF takes it"""
-    data = text.encode("utf-8")[:0xFFFF]
+    data = text.encode("utf-8")
+    if len(data) > 0xFFFF:  # cut at a character's start: half a character is not UTF-8
+        data = data[:0xFFFF].decode("utf-8", "ignore").encode("utf-8")
     return struct.pack(">H", len(data)) + data
 
 

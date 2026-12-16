@@ -67,6 +67,19 @@ def read_timeline(path):
     return width, height, chars
 
 
+class UtfTest(unittest.TestCase):
+    def test_long_text_is_cut_at_a_character(self):
+        # 0x8000 two-byte characters are 0x10000 bytes: one more than the length field holds
+        out = export_timeline.utf("\u011f" * 0x8000)
+        n = struct.unpack_from(">H", out, 0)[0]
+        self.assertEqual(n, len(out) - 2)
+        self.assertEqual(out[2:].decode("utf-8"), "\u011f" * 0x7FFF)
+
+    def test_short_text_unchanged(self):
+        self.assertEqual(export_timeline.utf("abc"), b"\x00\x03abc")
+        self.assertEqual(export_timeline.utf("a" * 0x10000), b"\xff\xff" + b"a" * 0xFFFF)
+
+
 class ExportTest(unittest.TestCase):
     def test_exported_sprite_outside_root(self):
         # AS2 attachMovie can create a symbol that no display tag places.
