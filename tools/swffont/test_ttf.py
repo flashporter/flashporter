@@ -87,6 +87,18 @@ class FromDefineFontTest(unittest.TestCase):
         self.assertEqual(list(rec[2:2 + 5]), [6, 0, 6, 4, 6])
 
 
+class NegativeAdvanceTest(unittest.TestCase):
+    def test_negative_advance_is_zero_in_hmtx_and_hdmx(self):
+        # the layout's advances are SI16: -40 must not stop the export (hdmx widths are bytes)
+        layout = (800, 200, 0, [-40, 600], [rect(0, 500, -700, 0), rect(0, 500, -600, 0)], [])
+        t = tables(ttf.from_define_font(48, define_font2([shape(GLYPH_A), shape(GLYPH_B)], layout=layout)))
+        advances = [struct.unpack_from(">H", t["hmtx"], 4 * i)[0] for i in range(5)]
+        self.assertEqual(advances[3:], [0, 600])
+        size = struct.unpack_from(">I", t["hdmx"], 4)[0]
+        rec = t["hdmx"][8:8 + size]
+        self.assertEqual(list(rec[2 + 3:2 + 5]), [0, 6])
+
+
 class NoLayoutTest(unittest.TestCase):
     def test_advance_is_width_plus_100(self):
         data = ttf.from_define_font(48, define_font2([shape(GLYPH_A), shape(GLYPH_B)]))

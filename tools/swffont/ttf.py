@@ -191,7 +191,8 @@ def hdmx(advances):
     size += -size % 4
     out = struct.pack(">HhI", 0, len(HDMX_SIZES), size)
     for ppem in HDMX_SIZES:
-        widths = [min(255, math.floor(a * ppem / float(UNITS) + 0.5)) for a in advances]
+        # a negative advance (the SWF stores SI16) is 0 here, as in hmtx
+        widths = [min(255, max(0, math.floor(a * ppem / float(UNITS) + 0.5))) for a in advances]
         rec = struct.pack(">BB", ppem, max(widths or [0])) + bytes(widths)
         out += rec + b"\0" * (size - len(rec))
     return out
