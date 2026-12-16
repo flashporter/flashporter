@@ -12,6 +12,9 @@ package flash.utils
 		public static function add(fn:Function, delay:Number, args:Array, repeats:Boolean):uint
 		{
 			var id:uint = _nextId++;
+			// NaN or Infinity as 0: getTimer() + NaN never came, and the entry stayed for ever (audit NK9)
+			if (!isFinite(delay))
+				delay = 0;
 			_entries.push([id, fn, args, delay, getTimer() + Math.max(delay, 1), repeats]);
 			return id;
 		}
