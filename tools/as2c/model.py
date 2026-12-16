@@ -11,6 +11,10 @@ import re
 
 from parse import parse_file, ParseError
 
+# FFDec's local names (_loc3_, param1) and its operand stack (§§push): a source it wrote
+_FFDEC_NAME = re.compile(r"(?<![\w$])(?:_loc\d+_|param\d+)(?![\w$])|§§")
+_COMMENT_OR_TEXT = re.compile(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|//[^\n]*|/\*.*?\*/""", re.S)
+
 
 class Member:
     """a field, a method or an accessor of a class"""
@@ -176,7 +180,10 @@ class World:
             f.path = path
             # FFDec's output (its local names, its operand stack): emit.py reads some of its shapes as the
             # bytecode means them, never a hand-written source's (audit LSCAN-01, 2026-11-25)
-            f.decompiled = re.search(r"\b_loc\d+_\b|\bparam\d+\b|§§", path.read_text(encoding="utf-8", errors="replace")) is not None
+            # in the code only: a comment or a text naming `param1` made a hand-written file "decompiled" (audit
+            # CODE_REVIEW_TOOLS_B 2026-12-08, model.py:176)
+            code = _COMMENT_OR_TEXT.sub(" ", path.read_text(encoding="utf-8", errors="replace"))
+            f.decompiled = _FFDEC_NAME.search(code) is not None
             as_game = not engine
             if as_game:
                 self.files.append(f)
