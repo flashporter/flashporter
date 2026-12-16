@@ -751,7 +751,8 @@ Any PortHooks_state(void)
 }
 """ % (decl, klass, member, game_look, guard, member)
 
-BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", "RIGHT", "SELECT", "START", "TOUCH"]
+BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", "RIGHT", "SELECT", "START", "TOUCH",
+                "CSTICK_UP", "CSTICK_DOWN", "CSTICK_LEFT", "CSTICK_RIGHT"]  # the C-stick: New 3DS only
 
 
 def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, languages=()):

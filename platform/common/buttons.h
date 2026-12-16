@@ -19,6 +19,10 @@ enum {
 	PORT_BTN_SELECT = 1 << 12,
 	PORT_BTN_START = 1 << 13, /* reserved: opens the pause menu, cannot be mapped */
 	PORT_BTN_TOUCH = 1 << 14, /* the stylus touches the lower screen */
+	PORT_BTN_CSTICK_UP = 1 << 15, /* the C-stick: New 3DS only (audit KS-63) */
+	PORT_BTN_CSTICK_DOWN = 1 << 16,
+	PORT_BTN_CSTICK_LEFT = 1 << 17,
+	PORT_BTN_CSTICK_RIGHT = 1 << 18,
 };
 
 typedef struct PortButtonName {
@@ -30,6 +34,8 @@ static const PortButtonName PORT_BUTTON_NAMES[] = {
 	{"A", PORT_BTN_A}, {"B", PORT_BTN_B}, {"X", PORT_BTN_X}, {"Y", PORT_BTN_Y}, {"L", PORT_BTN_L}, {"R", PORT_BTN_R},
 	{"ZL", PORT_BTN_ZL}, {"ZR", PORT_BTN_ZR}, {"UP", PORT_BTN_UP}, {"DOWN", PORT_BTN_DOWN}, {"LEFT", PORT_BTN_LEFT},
 	{"RIGHT", PORT_BTN_RIGHT}, {"SELECT", PORT_BTN_SELECT}, {"START", PORT_BTN_START},
+	{"CSTICK_UP", PORT_BTN_CSTICK_UP}, {"CSTICK_DOWN", PORT_BTN_CSTICK_DOWN}, {"CSTICK_LEFT", PORT_BTN_CSTICK_LEFT},
+	{"CSTICK_RIGHT", PORT_BTN_CSTICK_RIGHT},
 };
 #define PORT_BUTTON_NAME_COUNT (sizeof PORT_BUTTON_NAMES / sizeof PORT_BUTTON_NAMES[0])
 #endif

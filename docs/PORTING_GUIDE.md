@@ -187,7 +187,8 @@ screens at depth 0.
 * The mouse arrow is never drawn (the game goes on believing that it is: FlxButton needs `FlxG.mouse.visible`). A cursor
   picture of the game's own is shown while something touches the screen; `"touch": {"cursor": false}` hides it too.
 * `"keys"` in port.json's `3ds`: a list of `[button, key code, state, label]`. Buttons: A B X Y L R UP DOWN LEFT
-  RIGHT START SELECT, TOUCH (a touch of a lower screen the game draws itself) (the D-pad and the Circle Pad are the same). The key code is a Flash key code
+  RIGHT START SELECT, TOUCH (a touch of a lower screen the game draws itself) (the D-pad and the Circle Pad are the same),
+  and on a New 3DS only ZL ZR and the C-stick CSTICK_UP CSTICK_DOWN CSTICK_LEFT CSTICK_RIGHT. The key code is a Flash key code
   (`flash.ui.Keyboard`), or 65536 for the mouse button at the pointer. `state` (or null): the line only
   counts while `FlxG.state` is of that class. `label` with 65536: the mouse is put on the middle of the
   Flixel button with that text while the console button is down ("click to start", menu buttons).
