@@ -285,9 +285,10 @@ static int check_font_long_name(int argc, char **argv)
 	(void)argc, (void)argv;
 	extern const char *TextField_fontRoot;
 	const char *before = TextField_fontRoot;
+	const char *dir = argc > 2 ? argv[2] : "."; /* the test build's folder (run_tests.py FILES), as @file_bytes */
 	static const char name[] = "a_font_with_a_name_longer_than_thirty_two";
-	char path[256];
-	snprintf(path, sizeof path, "./%s_8.font", name);
+	char path[600];
+	snprintf(path, sizeof path, "%s/%s_8.font", dir, name);
 	FILE *f = fopen(path, "wb");
 	if (f == NULL) { printf("cannot write %s\n", path); return 1; }
 	int32_t header[3] = {5, 2, 9}; /* format 1: ascent, descent, line height, then 95 empty glyphs */
@@ -295,7 +296,7 @@ static int check_font_long_name(int argc, char **argv)
 	static const unsigned char glyph[5] = {4, 0, 0, 0, 0};
 	for (int i = 0; i < 95; i++) fwrite(glyph, sizeof glyph, 1, f);
 	fclose(f);
-	TextField_fontRoot = ".";
+	TextField_fontRoot = dir;
 	int32_t first = TextRender_ascent(name, 8);
 	remove(path); /* read once: from now on only the loaded font can answer */
 	(void)TextRender_ascent("system", 8); /* another font asked in between */
