@@ -196,8 +196,10 @@ def main():
     engine = pathlib.Path(a.engine)
     w = World()
     for kv in a.config:
-        k, _, val = kv.partition("=")
-        w.config[k] = val if val != "" else "true"
+        # NAME alone is true; NAME= is the empty text, which is false (port.py writes "name=" for a port.json
+        # value of "": it was taken for true; audit CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:186-188)
+        k, eq, val = kv.partition("=")
+        w.config[k] = val if eq else "true"
     add_language_builtins(w)
     headers = [engine / "as3" / "as3.h"] + sorted((engine / "flash").glob("*.h"))
     rt = engine / "as3" / "as3rt.h"

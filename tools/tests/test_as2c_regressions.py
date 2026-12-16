@@ -1,4 +1,5 @@
 """Regression tests for as2c exact GC codegen, AST walking, and port_override merging."""
+import re
 import subprocess
 import sys
 import tempfile
@@ -131,3 +132,29 @@ class As2cRegressions(unittest.TestCase):
             self.assertIsNotNone(merged)
             self.assertIn("extra.h", merged)
             self.assertLess(merged.index("extra.h"), merged.index("Sample_run"))
+
+    def test_config_empty_value_is_not_true(self):
+        # --config NAME= (port.py's form of a port.json value of "") is the empty text, false in a CONFIG::
+        # block; NAME alone stays true (audit CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:186-188)
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / "src"
+            out = Path(folder) / "gen"
+            src.mkdir()
+            (src / "Cfg.as").write_text(
+                "package {\n"
+                "  public class Cfg {\n"
+                "    public static function e():int { CONFIG::e { return 1; } return 2; }\n"
+                "    public static function t():int { CONFIG::t { return 1; } return 2; }\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [sys.executable, str(AS2C / "as2c.py"), "--src", str(src), "--out", str(out),
+                 "--engine", str(ROOT), "--config", "e=", "--config", "t"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + "\n" + res.stdout)
+            c = (out / "Cfg.c").read_text(encoding="utf-8")
+            first = {name: re.search(r"return [^;]*;", c[c.index("Cfg_%s(void)" % name):]).group(0) for name in "et"}
+            self.assertEqual(first, {"e": "return 2;", "t": "return 1;"})
