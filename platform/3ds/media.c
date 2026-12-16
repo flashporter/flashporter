@@ -68,6 +68,7 @@ typedef struct Voice {
 	ndspWaveBuf wbuf[2][2];
 	ndspAdpcmData adp[2][2];
 	uint32_t next;     /* the next sample of the sound to queue */
+	uint32_t loopFrom; /* where each loop starts again: play()'s start, as Flash's Sound.play(startTime, loops) */
 	uint32_t consumed; /* samples played to the end of their buffer (from the start position on) */
 	bool queued[2];
 	/* a streamed slot read by the reader thread (READ_*): what to read, and how far it is */
@@ -605,7 +606,7 @@ static bool fill(int v, int i, bool later)
 			if (vo->loopsLeft < LOOP_FOREVER) {
 				vo->loopsLeft--;
 			}
-			vo->next = 0;
+			vo->next = vo->loopFrom; /* (0 before: a loop of play(startTime, n) began at the sound's start) */
 		} else {
 			vo->eof = true;
 			return false;
@@ -788,6 +789,7 @@ int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Numbe
 	vo->pan = pan;
 	vo->loopsLeft = loops;
 	vo->next = start;
+	vo->loopFrom = start;
 	vo->consumed = start;
 	vo->eof = false;
 	vo->queued[0] = vo->queued[1] = false;
@@ -842,6 +844,9 @@ Number FlashMediaBackend_position(int voice)
 	}
 	LoadedSound *s = &sounds[vo->sound];
 	uint32_t pos = vo->consumed + ndspChnGetSamplePos(vo->chn[0]);
+	if (pos >= s->samples && s->samples > vo->loopFrom) { /* a later loop: from loopFrom to the end again */
+		pos = vo->loopFrom + (pos - s->samples) % (s->samples - vo->loopFrom);
+	}
 	return s->samples && s->rate ? (pos % s->samples) * 1000.0 / s->rate : 0;
 }
 
