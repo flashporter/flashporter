@@ -21,6 +21,8 @@
  * TextField asks for its text in the browser's own text box (NativeKeyboard_openHook, as the 3DS shows its keyboard).
  * The game's English is its own (Flash_consoleWording false): "Press X or C" where the 3DS shows "Press A or B".
  *
+ * With ?stats in the page's address (Module.webStats), the page shows how long the game frames take (stats_add).
+ *
  * The memory collector (as3/as3gc.c) finds what a function holds by reading the C stack. WebAssembly keeps a function's
  * locals outside the memory the collector reads; the build spills them to the C stack before every call
  * (tools/port.py web: Binaryen's spill-pointers pass), so a collection inside a frame sees them as on the PC. */
@@ -28,6 +30,7 @@
 #include "../../as3/as3rt.h"
 #include <emscripten.h>
 #include <emscripten/html5.h> /* emscripten_date_now */
+#include <emscripten/heap.h> /* emscripten_get_heap_size */
 #include <emscripten/stack.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -382,6 +385,54 @@ static const char *web_keyboard(const char *initial, int32_t maxChars, const cha
 /* the clock: getTimer() is the time since the start, read once a game frame (as on the 3DS) */
 static double startMs, dueMs;
 
+/* ?stats (shell.html Module.webStats): what the frames cost, shown on the page and in its console every 2 seconds */
+EM_JS(int, web_stats_on, (void), {
+	return Module['webStats'] ? 1 : 0;
+});
+
+EM_JS_DEPS(web_stats_deps, "$UTF8ToString");
+EM_JS(void, web_stats_show, (const char *text), {
+	var line = UTF8ToString(text);
+	if (Module['showStats']) {
+		Module['showStats'](line);
+	} else {
+		console.log(line);
+	}
+});
+
+#define STATS_MS 2000.0
+
+static struct {
+	bool on;
+	double since; /* the window's start (ms since the start) */
+	int frames, refreshes, draws, behind;
+	double frameMs, mostMs, drawMs; /* drawMs: putting the pictures on the page, once a refresh that ran a frame */
+} stats;
+
+static void stats_add(double frameMs, double drawMs, int frames, bool behind, double now)
+{
+	stats.draws += frames > 0 ? 1 : 0;
+	stats.frames += frames;
+	stats.frameMs += frameMs;
+	stats.drawMs += drawMs;
+	stats.refreshes++;
+	stats.behind += behind ? 1 : 0;
+	if (now - stats.since < STATS_MS) {
+		return;
+	}
+	const double seconds = (now - stats.since) / 1000.0;
+	char line[200];
+	snprintf(line, sizeof line, "%.1f game frames/s (%.0f asked), a frame %.2f ms (most %.2f), drawing %.2f ms, "
+	         "%d times behind, %d refreshes/s, memory %.1f MB",
+	         stats.frames / seconds, (double)Flash_frameRate(), stats.frames ? stats.frameMs / stats.frames : 0.0, stats.mostMs,
+	         stats.draws ? stats.drawMs / stats.draws : 0.0, stats.behind, (int)(stats.refreshes / seconds + 0.5),
+	         emscripten_get_heap_size() / 1048576.0);
+	web_stats_show(line);
+	stats.since = now;
+	stats.frames = stats.refreshes = stats.draws = stats.behind = 0;
+	stats.frameMs = stats.mostMs = stats.drawMs = 0;
+}
+
 /* the most game frames one screen refresh runs: a page that was hidden (no refreshes) does not run the time it missed */
 #define MOST_FRAMES 4
 
@@ -393,11 +444,15 @@ static void frame(void)
 		rate = 30;
 	}
 	const double period = 1000.0 / rate;
-	if (now - dueMs > MOST_FRAMES * period) {
+	const bool behind = now - dueMs > MOST_FRAMES * period;
+	if (behind) {
 		dueMs = now - period; /* behind: start again from now */
 	}
 	bool ran = false;
+	int frames = 0;
+	double frameMs = 0;
 	for (int i = 0; i < MOST_FRAMES && now >= dueMs; i++) {
+		const double t0 = stats.on ? emscripten_get_now() : 0;
 		dueMs += period;
 		As3_fixedClockMs = (int32_t)now;
 		host_input();
@@ -410,10 +465,20 @@ static void frame(void)
 		BitmapData_packIdle();
 		Flash_commandFrame++;
 		ran = true;
+		if (stats.on) {
+			const double ms = emscripten_get_now() - t0;
+			frameMs += ms;
+			stats.mostMs = ms > stats.mostMs ? ms : stats.mostMs;
+			frames++;
+		}
 	}
+	const double t1 = stats.on ? emscripten_get_now() : 0;
 	if (ran) {
 		present_all();
 		WebSaves_frame();
+	}
+	if (stats.on) {
+		stats_add(frameMs, emscripten_get_now() - t1, frames, behind, now);
 	}
 }
 
@@ -429,6 +494,8 @@ static void start(void)
 	}
 	startMs = emscripten_get_now();
 	dueMs = 0;
+	stats.on = web_stats_on();
+	stats.since = 0;
 	present_all();
 	web_listen();
 	emscripten_set_main_loop(frame, 0, false); /* at each screen refresh */

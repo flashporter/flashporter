@@ -417,6 +417,11 @@ the stage picture on the page's canvas at each screen refresh, the frames due on
 * **The lower screen:** a game that draws its own (`PortHooks_drawBottom`, 7.2) has it on a second canvas under the stage,
   as high as the stage is shown; a click or a touch there is the stylus's (its touch areas and buttons). A game without one
   shows only the stage, and 3D is not shown. The C uses the PC's `port/` overrides (`port/pc`).
+* **Speed:** `index.html?stats` shows at the top left, and writes to the browser's console, every 2 seconds: the game
+  frames run a second against the frame rate asked, the time of a game frame (its average and its longest), the time to
+  put the pictures on the page, how often the page fell behind (more than 4 frames late: the time is skipped, the game
+  slows down), and the program's memory. `port.py web` prints the sizes of the program and the assets, and what a web
+  server that compresses sends.
 * The memory collector reads the C stack; WebAssembly's locals are spilled there before every call (Binaryen's
   `--spill-pointers`, in the link line of `port.py web`). Do not take it out: a collection inside a frame would free what a
   function still holds.

@@ -15,12 +15,15 @@
 	         outline: none; }
 	#bottom { display: none; touch-action: none; }
 	#status { position: absolute; top: 50%; left: 0; right: 0; text-align: center; }
+	#stats { display: none; position: fixed; top: 0; left: 0; padding: 2px 6px; background: rgba(0, 0, 0, 0.7);
+	         color: #8f8; font: 12px monospace; pointer-events: none; }
 </style>
 </head>
 <body>
 <canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
 <canvas id="bottom" oncontextmenu="event.preventDefault()"></canvas>
 <div id="status">Loading...</div>
+<div id="stats"></div>
 <script>
 	var Module = {
 		canvas: document.getElementById('canvas'),
@@ -32,7 +35,15 @@
 		},
 		print: function (text) { console.log(text); },
 		printErr: function (text) { console.error(text); },
-		onAbort: function (what) { Module.setStatus('The game stopped: ' + what); }
+		onAbort: function (what) { Module.setStatus('The game stopped: ' + what); },
+		/* index.html?stats: what the frames cost (web_main.c stats_add), at the top left and in the console */
+		webStats: /[?&]stats(=|&|$)/.test(location.search),
+		showStats: function (line) {
+			var stats = document.getElementById('stats');
+			stats.textContent = line;
+			stats.style.display = 'block';
+			console.log(line);
+		}
 	};
 	window.onerror = function (message) { Module.setStatus('The game stopped: ' + message); };
 	/* the canvas grows to the window, keeping the stage's shape. A lower screen is as high as the stage is shown (as on

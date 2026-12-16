@@ -2143,7 +2143,15 @@ def cmd_web(_a):
         if not (work / f).exists():
             fail("%s was not made" % (work / f))
     size = sum((work / f).stat().st_size for f in ("index.html", "index.js", "index.wasm", "index.data"))
-    print("BUILT %s (%.1f MB with its assets). Serve the folder: python -m http.server -d \"%s\"" % (out, size / 1048576, work))
+    # what a browser loads: a web server that compresses (gzip) sends the program in about a third of its size
+    import gzip
+    parts = []
+    for f, what in (("index.wasm", "the program"), ("index.js", "its script"), ("index.data", "the assets")):
+        data = (work / f).read_bytes()
+        parts.append("%s %.2f MB (%.2f MB gzipped, %s)" % (f, len(data) / 1048576, len(gzip.compress(data, 6)) / 1048576, what))
+    print("  " + ", ".join(parts))
+    print("BUILT %s (%.1f MB with its assets). Serve the folder: python -m http.server -d \"%s\"; add ?stats to the address to"
+          " see what the frames cost" % (out, size / 1048576, work))
 
 
 # ---------------------------------------------------------------------------- CIA
