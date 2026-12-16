@@ -13,7 +13,13 @@ port/lang/<language>.json lists texts by id:
 
 A plain entry replaces the literal. {"whole": ...} replaces the whole text the literal starts: the "+" chain it
 is in (" Jump: " + the key's name): a text made at run time, for which the console has one wording. "data"
-(texts in a game's data files) is port.py's (tools/port.py lang_data); as2c only reads "code".
+(texts in a game's data files) is port.py's (tools/port.py lang_data); as2c only reads "code" and "keyboard".
+
+"keyboard" lists texts by id the same way: the language's wording on a machine with the keyboard and the mouse the
+game was written for (the web build, platform/flash/flash_port.h Flash_consoleWording false), where "code" names the
+console's buttons ("Appuie sur X" where fr's "code" says "Appuie sur A"). It comes first there and is not used on
+the console. In en.json it is mostly for the port's own texts (port.<name>), since the game's own English already
+names its keys.
 
 as2c turns each literal an id of any language names into NativeText.lang(id, <the code's text>) (as3/as3rt.c): the
 text of the language the player chose, else of port/lang/en.json (the console's English: "Press A" where the game
@@ -124,9 +130,9 @@ def load(folder):
             data = json.loads(path.read_text(encoding="utf-8"))
         except ValueError as e:
             raise LangError("%s: %s" % (path, e))
-        if not isinstance(data, dict) or set(data) - {"code", "data", "why", "name"}:
-            raise LangError('%s: an object with "code" and/or "data" (and "why")' % path)
-        for lid, v in data.get("code", {}).items():
+        if not isinstance(data, dict) or set(data) - {"code", "keyboard", "data", "why", "name"}:
+            raise LangError('%s: an object with "code", "keyboard" and/or "data" (and "why")' % path)
+        for lid, v in list(data.get("code", {}).items()) + list(data.get("keyboard", {}).items()):
             if PORT_ID.match(lid):
                 if not isinstance(v, str):
                     raise LangError("%s: %s: a text" % (path, lid))

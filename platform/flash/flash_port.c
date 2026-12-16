@@ -261,6 +261,34 @@ static void load_language_table(int slot, const char *code)
 
 bool Flash_consoleWording = true;
 
+/* the tables of the running language (as3rt.h NativeText_lang looks in slot 1, then 0, then takes the code's text). On a
+   console: slot 0 the console's English (en.json, read once at the start), slot 1 the chosen language. Without the
+   console's wording (Flash_consoleWording false): slot 0 the chosen language (none for English: the game's own) and
+   slot 1 its "keyboard" wording (lang/<code>.keyboard.txt, port.py lang_assets), which comes first */
+static void load_tables(bool start)
+{
+	const char *code = PortHooks_languageCode(languageNow);
+	if (Flash_consoleWording) {
+		if (start) {
+			load_language_table(0, "en"); /* the console's wording of the game's own texts */
+		}
+		if (languageNow != 0) {
+			load_language_table(1, code);
+		} else {
+			NativeText_setTable(1, NULL);
+		}
+		return;
+	}
+	if (strcmp(code, "en") != 0) {
+		load_language_table(0, code);
+	} else {
+		NativeText_setTable(0, NULL); /* the game's own English */
+	}
+	char keyboard[32];
+	snprintf(keyboard, sizeof keyboard, "%s.keyboard", code);
+	load_language_table(1, keyboard);
+}
+
 /* the running language's folder for the game's files (as3_embed_path): none for English without the console's wording,
    whose copies there (lang/en/: a picture with "Press A" on it) are the console's wording too */
 static void use_language(void)
@@ -285,14 +313,7 @@ void PortHooks_startLanguage(void)
 	}
 	languageChosen = languageNow;
 	use_language();
-	if (Flash_consoleWording) {
-		load_language_table(0, "en"); /* the console's wording of the game's own texts */
-	} else {
-		NativeText_setTable(0, NULL); /* the game's own texts, under another language's table */
-	}
-	if (languageNow != 0) {
-		load_language_table(1, PortHooks_languageCode(languageNow));
-	}
+	load_tables(true);
 }
 
 bool PortHooks_chooseLanguage(int i)
@@ -1686,11 +1707,7 @@ static void restart_game(void)
 	}
 	languageNow = languageChosen;
 	use_language();
-	if (languageNow != 0) {
-		load_language_table(1, PortHooks_languageCode(languageNow));
-	} else {
-		NativeText_setTable(1, NULL);
-	}
+	load_tables(false);
 	Embed_forget();
 	forget_kept_pictures();
 	if (!as3_statics_restore()) {

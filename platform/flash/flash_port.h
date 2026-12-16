@@ -94,7 +94,8 @@ void Flash_hostChar(uint32_t keyCode, uint32_t charCode);
    lang/en/; docs/PORTING_GUIDE.md 7.4): "Press A" where the game says "Press X", "the stylus" where it says "the mouse".
    true (the default): used, as on the 3DS. A host with the keyboard and the mouse the game was written for (the web build)
    sets it false before Flash_init: the game's own English texts and pictures are shown. Another language is its table's,
-   and a text that table does not name is the game's own. */
+   and a text that table does not name is the game's own. A table's "keyboard" texts (port/lang/<code>.json: the wording
+   for a keyboard and a mouse, also of the port's own texts, PORT_TEXT) come first there, and only there. */
 extern bool Flash_consoleWording;
 /* the stage's place on the top screen (StageScaleMode.SHOW_ALL): scale and top-left corner */
 void Flash_fit(Number *scale, Number *ox, Number *oy);

@@ -407,8 +407,8 @@ the stage picture on the page's canvas at each screen refresh, the frames due on
   kept but not drawn. The 3DS key map (`port.json` `"keys"`) does not count here.
 * **Texts:** the game's own English (`Flash_consoleWording` false): `port/lang/en.json` and its pictures (7.4) are the
   console's wording ("Press A" where the game says "Press X") and are left out, since the page has the keys and the mouse
-  the game names. Another language is its table's (its key names are the console's), and the port's own lower screen
-  keeps its words ("the stylus").
+  the game names. Another language is its table's, with its `"keyboard"` texts first (7.4), and so are the port's own
+  texts (`PORT_TEXT`): a game names its keys and the mouse there for the web.
 * **Sound:** `platform/web/web_audio.c` plays the game's `.dsp` and `.pcm` with Web Audio; `platform/host/media.c` stays its
   clock and has the 3DS's 24 voices. A browser lets a page make sound only after its first key, click or touch.
 * **Saves:** the browser's storage for the page's site (IndexedDB, `platform/web/web_saves.c`), read before the game starts.
@@ -649,6 +649,11 @@ system of their own; one that has one (Anodyne) keeps it for its languages and u
   the key name, which the game makes at run time, written out; a language puts `{1}` where its word order wants it.
   `{{` is a `{`. `port.<name>`: a text of the
   port's own lower screen, `PORT_TEXT("name", "text")` in port/common/*.c (platform/flash/port_hooks.h).
+- `"keyboard"`: the same as `"code"`, for a machine with the keyboard and the mouse the game was written for (the web
+  build, 5.3): it comes first there and is not used on the console. A language names its keys there as the game does
+  (`"Appuie sur X"` where its `"code"` says `"Appuie sur A"`); en.json mostly names the port's own texts there
+  (`port.<name>`: Canabalt's "A or a touch" on the console, "X, C or a click here" on the web), since the game's own
+  English already names its keys.
 - `"data"`: `{"<file under assets/>": {"<XML path>": "text"}}`: an element's text in a data file the game reads (LevelUp's
   dialogue), the path as `data/scenes[1]/scene[2]/event[1]/speak[3]` (the n-th child of that name, from 1).
 - `source.json`: the code's text of every id the tables name. `port.py lang-scan` writes it, and

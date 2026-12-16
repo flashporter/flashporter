@@ -836,7 +836,8 @@ LANGUAGE_NOTES = ("Restart the game to change the language", "Relancez le jeu po
 
 def lang_tables():
     """port/lang -> [(code, name, table)]: "en" first (the console's wording of the game's own texts: an empty table
-    without en.json), then the other languages by code. table: {"code": {id: text or {"whole": text}}, "data": {...}}"""
+    without en.json), then the other languages by code. table: {"code": {id: text or {"whole": text}}, "keyboard":
+    {the same, for a keyboard and a mouse: the web build}, "data": {...}}"""
     if not LANG.is_dir():
         return []
     out = []
@@ -887,7 +888,8 @@ def lang_pictures(code):
 
 
 def lang_assets(font_text):
-    """port/lang -> assets/lang/<code>.txt (the code's texts: as3rt.c NativeText_setTable) and assets/lang/<code>/<file>
+    """port/lang -> assets/lang/<code>.txt (the code's texts: as3rt.c NativeText_setTable), assets/lang/<code>.keyboard.txt
+    (its "keyboard" texts: platform/flash/flash_port.c reads them where Flash_consoleWording is false) and assets/lang/<code>/<file>
     (a data file with its texts replaced: as3rt.c as3_embed_path reads it in place of the game's). A language's file is
     the game's with en's texts and then its own (its own win). The texts go into font_text (the fonts' letters)."""
     sys.path.insert(0, str(ENG / "tools/as2c"))
@@ -900,15 +902,16 @@ def lang_assets(font_text):
         font_text.extend(LANGUAGE_NOTES)
     for code, name, table in tables:
         font_text.append(name)
-        lines = []
-        for lid, v in table.get("code", {}).items():
-            text = v["whole"] if isinstance(v, dict) else v
-            font_text.append(text)
-            lines.append((lid.encode("utf-8"), lang_text_line(lid, text)))
-        if lines:
-            dst = out_dir / (code + ".txt")
-            wanted.add(dst)
-            write_if_changed(dst, "\n".join(line for _k, line in sorted(lines)) + "\n")
+        for key, suffix in (("code", ".txt"), ("keyboard", ".keyboard.txt")):
+            lines = []
+            for lid, v in table.get(key, {}).items():
+                text = v["whole"] if isinstance(v, dict) else v
+                font_text.append(text)
+                lines.append((lid.encode("utf-8"), lang_text_line(lid, text)))
+            if lines:
+                dst = out_dir / (code + suffix)
+                wanted.add(dst)
+                write_if_changed(dst, "\n".join(line for _k, line in sorted(lines)) + "\n")
         data = {}
         for rel, texts in english.items():
             data.setdefault(rel, {}).update(texts)
@@ -1021,6 +1024,7 @@ def cmd_lang_scan(_a):
     named = set()
     for _code, _name, table in lang_tables():
         named.update(table.get("code", {}))
+        named.update(table.get("keyboard", {}))
     if named:
         unknown = sorted(n for n in named if n not in code)
         if unknown:

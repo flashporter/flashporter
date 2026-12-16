@@ -770,7 +770,9 @@ def lang_check():
              ({"code": {"Main.Main#1": {"whole": "x"}}}, {}, "the literal starts no \"+\" chain"),
              ({"code": {"Main": "x"}}, {}, "is not an id"),
              ({"code": {"Main.Main#1": 3}}, {}, "Main.Main#1: a text"),
-             ({"words": {}}, {}, 'an object with "code" and/or "data"'))
+             ({"keyboard": {"Main": "x"}}, {}, "is not an id"),
+             ({"keyboard": {"Main.nothing#1": "x"}}, {}, "Main.nothing#1: no such literal in the code"),
+             ({"words": {}}, {}, 'an object with "code", "keyboard" and/or "data"'))
     import json
     for table, source, want in cases:
         shutil.rmtree(folder, ignore_errors=True)
