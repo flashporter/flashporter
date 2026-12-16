@@ -4343,6 +4343,73 @@ static Any clip_bounds(Avm1 *vm, Any clip, int argc, const Any *args)
 		"yMax", any_num(any_to_num(y) + any_to_num(dyn_get(rect, "height")))));
 }
 
+/* one point through a display object's localToGlobal or globalToLocal (a Point value in, a Point out) */
+static bool display_point(Any disp, const char *method, Number *x, Number *y)
+{
+	struct { Number x, y; } in = {*x, *y}; /* flash.h Point: two Numbers */
+	Any pt = any_point(&in);
+	Any out = dyn_callv(disp, method, 1, &pt);
+	if (out.tag != ANY_T_POINT) {
+		return false;
+	}
+	*x = ((const Number *)out.u.p)[0];
+	*y = ((const Number *)out.u.p)[1];
+	return true;
+}
+
+/* MovieClip.localToGlobal(pt) / globalToLocal(pt) (Flash 5): the point object's own x and y go into the
+   other space, in place; the call returns undefined. Like Flash (Ruffle movie_clip.rs local_to_global),
+   x and y are read without conversion: a point whose own x or y is not a Number stays as it is.
+   "Global" is the Stage's space in Flash: the space _level0, the top clip, is placed in (its _x and _y
+   count). Here the top clip's display object can sit in a translated document, so the point goes through
+   that display object's parent and not through the AS3 stage.
+   ADAPTATION: Flash keeps the point in twips (1/20 pixel); here it stays a Number, so a result can differ
+   from Flash's below 1/20 pixel. */
+static Any clip_point_space(Any clip, int argc, const Any *args, bool toGlobal)
+{
+	Any d = display_of(clip);
+	if (d.tag != ANY_T_OBJ || argc < 1 || !is_dict(args[0])) {
+		return ANY_UNDEF;
+	}
+	Any px = Dict_gets(args[0].u.p, "x"), py = Dict_gets(args[0].u.p, "y");
+	if (px.tag != ANY_T_NUM || py.tag != ANY_T_NUM) {
+		return ANY_UNDEF;
+	}
+	Any top = clip;
+	int guard = 0;
+	for (Any up = Dict_gets(clip.u.p, "_parent"); is_dict(up) && guard++ < 1000; up = Dict_gets(up.u.p, "_parent")) {
+		top = up;
+	}
+	Any root = display_of(top);
+	Any space = root.tag == ANY_T_OBJ ? dyn_get(root, "parent") : ANY_UNDEF; /* null: on no stage */
+	Number x = px.u.n, y = py.u.n;
+	bool ok;
+	if (toGlobal) {
+		ok = display_point(d, "localToGlobal", &x, &y) &&
+			(space.tag != ANY_T_OBJ || display_point(space, "globalToLocal", &x, &y));
+	} else {
+		ok = (space.tag != ANY_T_OBJ || display_point(space, "localToGlobal", &x, &y)) &&
+			display_point(d, "globalToLocal", &x, &y);
+	}
+	if (ok) {
+		obj_set(args[0], "x", any_num(x));
+		obj_set(args[0], "y", any_num(y));
+	}
+	return ANY_UNDEF;
+}
+
+static Any clip_localToGlobal(Avm1 *vm, Any clip, int argc, const Any *args)
+{
+	(void)vm;
+	return clip_point_space(clip, argc, args, true);
+}
+
+static Any clip_globalToLocal(Avm1 *vm, Any clip, int argc, const Any *args)
+{
+	(void)vm;
+	return clip_point_space(clip, argc, args, false);
+}
+
 static Any clip_hit(Avm1 *vm, Any clip, int argc, const Any *args)
 {
 	(void)vm;
@@ -4513,6 +4580,10 @@ Any Avm1Clip_new(Avm1 *vm, Any parent, const char *name)
 		Dict_set(proto, any_str("getBytesLoaded"), make_native("getBytesLoaded", clip_bytes));
 		Dict_set(proto, any_str("getBytesTotal"), make_native("getBytesTotal", clip_bytes));
 		Dict_set(proto, any_str("getBounds"), make_native("getBounds", clip_bounds));
+		/* ADAPTATION: Flash's getRect leaves out the strokes; the AS3 layer's getRect is its getBounds too */
+		Dict_set(proto, any_str("getRect"), make_native("getRect", clip_bounds));
+		Dict_set(proto, any_str("localToGlobal"), make_native("localToGlobal", clip_localToGlobal));
+		Dict_set(proto, any_str("globalToLocal"), make_native("globalToLocal", clip_globalToLocal));
 		Dict_set(proto, any_str("hitTest"), make_native("hitTest", clip_hit));
 		Dict_set(proto, any_str("getNextHighestDepth"), make_native("getNextHighestDepth", clip_next_depth));
 		Dict_set(proto, any_str("nextFrame"), make_native("nextFrame", clip_next));

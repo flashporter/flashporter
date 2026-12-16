@@ -435,15 +435,63 @@ static int check_avm1_places(int argc, char **argv)
 		printf("clipDepth mask wiring failed on frame 1\n");
 		return 1;
 	}
-	const As3Class *ptClass = as3_class_named("Point");
-	if (ptClass != NULL) {
-		Any ptArgs[2] = {any_num(0), any_num(10)};
-		Any pt = as3_newv(ptClass, 2, ptArgs);
+	/* Point is a value (ANY_T_POINT), not a class in As3_classTable: as3_class_named("Point") was NULL here and
+	   this check never ran (until 2026-12-16) */
+	{
+		struct { Number x, y; } local = {0, 10};
+		Any pt = any_point(&local);
 		Any gp = dyn_callv(aDisp, "localToGlobal", 1, &pt);
-		if (any_to_num(dyn_get(gp, "x")) != 5.0) {
-			printf("skewed localToGlobal.x was %g, expected 5\n", any_to_num(dyn_get(gp, "x")));
+		if (gp.tag != ANY_T_POINT || ((const Number *)gp.u.p)[0] != 5.0) {
+			printf("skewed localToGlobal.x was %g, expected 5\n", gp.tag == ANY_T_POINT ? ((const Number *)gp.u.p)[0] : NAN);
 			return 1;
 		}
+	}
+	/* AS2 MovieClip.localToGlobal / globalToLocal change the point object's own x and y in place and return
+	   undefined; a point whose x is not a number stays as it is. getRect answers like getBounds. */
+	{
+		static const unsigned char call[] = {0x52, 0};
+		Any maskedA = Dict_gets(froot.u.p, "maskedA");
+		As3Dict *pt = Dict_of(2, "x", any_num(0), "y", any_num(10));
+		List_push(fvm->stack, any_obj(pt));
+		List_push(fvm->stack, any_num(1));
+		List_push(fvm->stack, maskedA);
+		List_push(fvm->stack, any_str("localToGlobal"));
+		if (!Avm1_run(fvm, call, sizeof call) || List_pop(fvm->stack).tag != ANY_T_UNDEF ||
+			any_to_num(Dict_gets(pt, "x")) != 5.0 || any_to_num(Dict_gets(pt, "y")) != 10.0) {
+			printf("AS2 localToGlobal gave (%g, %g), expected (5, 10)\n", any_to_num(Dict_gets(pt, "x")),
+				any_to_num(Dict_gets(pt, "y")));
+			return 1;
+		}
+		List_push(fvm->stack, any_obj(pt));
+		List_push(fvm->stack, any_num(1));
+		List_push(fvm->stack, maskedA);
+		List_push(fvm->stack, any_str("globalToLocal"));
+		if (!Avm1_run(fvm, call, sizeof call) || List_pop(fvm->stack).tag != ANY_T_UNDEF ||
+			any_to_num(Dict_gets(pt, "x")) != 0.0 || any_to_num(Dict_gets(pt, "y")) != 10.0) {
+			printf("AS2 globalToLocal gave (%g, %g), expected (0, 10)\n", any_to_num(Dict_gets(pt, "x")),
+				any_to_num(Dict_gets(pt, "y")));
+			return 1;
+		}
+		As3Dict *text = Dict_of(2, "x", any_str("0"), "y", any_num(10));
+		List_push(fvm->stack, any_obj(text));
+		List_push(fvm->stack, any_num(1));
+		List_push(fvm->stack, maskedA);
+		List_push(fvm->stack, any_str("localToGlobal"));
+		if (!Avm1_run(fvm, call, sizeof call) || Dict_gets(text, "x").tag != ANY_T_STR) {
+			printf("AS2 localToGlobal changed a point whose x is a string\n");
+			return 1;
+		}
+		List_pop(fvm->stack);
+		List_push(fvm->stack, froot);
+		List_push(fvm->stack, any_num(1));
+		List_push(fvm->stack, maskedA);
+		List_push(fvm->stack, any_str("getRect"));
+		Any rect = Avm1_run(fvm, call, sizeof call) ? Avm1_top(fvm) : ANY_UNDEF;
+		if (rect.tag != ANY_T_OBJ || !Dict_has(rect.u.p, "xMax")) {
+			printf("AS2 getRect did not answer an xMin/yMin/xMax/yMax object\n");
+			return 1;
+		}
+		List_pop(fvm->stack);
 	}
 	Avm1Clip_gotoAndStop(fvm, froot, 2);
 	if (dyn_get(aDisp, "mask").tag == ANY_T_OBJ) {
