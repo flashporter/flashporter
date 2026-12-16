@@ -358,6 +358,8 @@ _ADPCM_INDEX_TABLES = {
 
 def wav_bytes(pcm, rate, channels, bits=16):
     """Wrap raw PCM frames in a standard 44-byte RIFF/WAVE header."""
+    if channels not in (1, 2) or bits not in (8, 16) or not 0 < rate <= 0xFFFFFFFF:
+        raise ValueError("a WAV of %r channels, %r bits, %r Hz is not written" % (channels, bits, rate))
     block_align = channels * (bits // 8)
     byte_rate = rate * block_align
     riff_size = 36 + len(pcm)
@@ -479,6 +481,8 @@ def alpha_mask_bytes(rgba):
 
 def tile_region(w, h, rgba):
     """Keep only the painted part of a page. None represents a transparent page."""
+    if w <= 0 or h <= 0 or len(rgba) != w * h * 4:
+        raise ValueError("tile_region: %r x %r with %d bytes" % (w, h, len(rgba)))
     alpha = rgba[3::4]
     used = alpha.strip(b"\0")
     if not used:

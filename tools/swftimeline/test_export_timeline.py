@@ -236,6 +236,22 @@ class ExportTest(unittest.TestCase):
                 self.assertEqual(len(mask), (rw * rh + 7) // 8)
                 self.assertTrue(any(mask))
 
+    def test_wav_bytes_refuses_a_header_it_cannot_write(self):
+        for kw in ({"channels": 0}, {"channels": 3}, {"bits": 12}, {"bits": 0}, {"rate": 0}, {"rate": -8000}):
+            args = dict(rate=11025, channels=1, bits=16)
+            args.update(kw)
+            with self.subTest(kw), self.assertRaises(ValueError):
+                export_timeline.wav_bytes(b"\0\0", **args)
+        for channels, bits in ((1, 8), (2, 8), (1, 16), (2, 16)):
+            with wave.open(io.BytesIO(export_timeline.wav_bytes(b"\0" * 8, 22050, channels, bits))) as w:
+                self.assertEqual((w.getnchannels(), w.getsampwidth() * 8, w.getframerate()),
+                                 (channels, bits, 22050))
+
+    def test_tile_region_refuses_a_size_that_is_not_its_bytes(self):
+        for w, h, n in ((0, 4, 0), (4, 0, 0), (-1, 4, 16), (4, 4, 60), (4, 4, 68)):
+            with self.subTest((w, h, n)), self.assertRaises(ValueError):
+                export_timeline.tile_region(w, h, bytes(n))
+
     def test_decode_swf_adpcm_and_wav(self):
         # 4-bit mono ADPCM: code_size=2 (4 bits/sample), init sample=100, init index=2 (step=9).
         # First nibble 0b0010 (sign=0, delta=2): diff = floor((2 + 0.5) * 9 / 4) = 5 -> 105; idx = 2 + (-1) = 1 (step=8).
