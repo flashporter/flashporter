@@ -5118,9 +5118,10 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 					if (v.tag == ANY_T_STR) {
 						sb_addn(&out, "[object String]", 15);
 					} else if (v.tag != ANY_T_UNDEF && v.tag != ANY_T_NULL) {
-						/* an object's own toLocaleString (or Object's); a Number's is its toString */
-						const char *t = any_to_str(v.tag == ANY_T_OBJ || v.tag == ANY_T_CLASS ? dyn_callv(v, "toLocaleString", 0, NULL) : v);
-						sb_addn(&out, t, strlen(t));
+						/* an object's own toLocaleString (or Object's); a Number's is its toString. One that gives
+						   null adds "null", as Flash's `out += x.toLocaleString()` (avmplus Array.as); strlen(NULL)
+						   crashed (T_ObjectProtoMethods) */
+						sb_add(&out, any_to_str(v.tag == ANY_T_OBJ || v.tag == ANY_T_CLASS ? dyn_callv(v, "toLocaleString", 0, NULL) : v));
 					}
 				}
 				return any_str(sb_done(&out));
@@ -5264,17 +5265,32 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 	if (argc == 0 && strcmp(name, "valueOf") == 0) {
 		return object;
 	}
-	if (argc == 0 && (strcmp(name, "toString") == 0 || strcmp(name, "toLocaleString") == 0)) {
+	if (argc == 0 && strcmp(name, "toString") == 0) {
 		return any_str(any_to_str(object));
+	}
+	if (argc == 0 && strcmp(name, "toLocaleString") == 0) {
+		/* Object.prototype.toLocaleString is Object's toString, not the class's own: "[object X]" even when X
+		   declares a toString (avmplus Object.as: prototype.toString = prototype.toLocaleString = _toString(this),
+		   ScriptObject::implToString); it gave the class's toString (T_ObjectProtoMethods) */
+		return any_str(isClass ? AS3_CAT("[class ", k->name, "]") : AS3_CAT("[object ", k->name, "]"));
 	}
 	if (strcmp(name, "isPrototypeOf") == 0) {
 		return any_bool(false);
 	}
 	if (!isClass && strcmp(name, "propertyIsEnumerable") == 0 && argc > 0) {
-		/* the properties a dynamic object was given at run time; a declared member is not enumerable */
-		As3Dict *props = dyn_slot(object.u.p, k) != NULL ? dyn_props(object.u.p, k, false) : NULL;
+		/* the properties a dynamic object was given at run time; a declared member is not enumerable. An Array's
+		   items are, its length is not (avmplus ArrayObject::getAtomPropertyIsEnumerable); [1, 2].propertyIsEnumerable(0)
+		   was false (T_ObjectProtoMethods) */
 		const char *key = any_to_str(argv[0]);
-		return any_bool(props != NULL && key != NULL && Dict_has(props, key));
+		if (key == NULL) {
+			key = "null";
+		}
+		Number i = as3_str_num(key);
+		if (as3_is_list_class(k) && !isnan(i) && i >= 0 && i == as3_floor(i) && i < 4294967295.0 && as3_streq(any_to_str(any_num(i)), key)) {
+			return any_bool(dyn_has_in(scope, object, any_str(key)));
+		}
+		As3Dict *props = dyn_props(object.u.p, k, false);
+		return any_bool(props != NULL && Dict_has(props, key));
 	}
 	/* Object.prototype.hasOwnProperty, inherited by every object: reached only when the class
 	   declares no own one (a native method such as Graphics.lineStyle counts as a member, as in

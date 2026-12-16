@@ -19,6 +19,15 @@ package
 			trace(withOwn.toString(), String(withOwn.valueOf()));
 			var mixed:* = ["s", 2, null, p];
 			trace(mixed.toLocaleString());
+			// Object's toLocaleString is Object's toString, not the class's own (avmplus Object.as); an item whose
+			// toLocaleString gives null adds "null" (avmplus Array.as: out += x.toLocaleString()), it crashed
+			var withNull:* = [new ProtoNullLocale(), 1];
+			trace(withOwn.toLocaleString(), withNull.toLocaleString());
+			// an Array's items are enumerable, its length is not (avmplus ArrayObject::getAtomPropertyIsEnumerable)
+			var arr:* = [1, 2];
+			arr.foo = 3;
+			trace(arr.propertyIsEnumerable(0), arr.propertyIsEnumerable("1"), arr.propertyIsEnumerable(2),
+				arr.propertyIsEnumerable("length"), arr.propertyIsEnumerable("foo"));
 		}
 	}
 }
@@ -33,5 +42,13 @@ class ProtoNamed
 	public function toString():String
 	{
 		return "named";
+	}
+}
+
+class ProtoNullLocale
+{
+	public function toLocaleString():String
+	{
+		return null;
 	}
 }

@@ -4,3 +4,5 @@ a,b true [object String],[object String] true
 true false false
 named named
 [object String],2,,[object ProtoPlain]
+[object ProtoNamed] null,1
+true true false false true
