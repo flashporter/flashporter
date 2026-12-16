@@ -1,0 +1,6 @@
+// true 0 true -abc
+// /null/ false
+TypeError 1100
+true Error #1100: Cannot supply flags when constructing one RegExp from another.
+/a+/gi true /b/
+/x+/g true

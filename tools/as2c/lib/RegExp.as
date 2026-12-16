@@ -25,16 +25,17 @@ package
 		private var _s:String;          // the subject while matching
 		private var _caps:Array;        // [start, end] per group while matching
 
-		public function RegExp(re:* = undefined, flags:String = "")
+		// Flash (Ruffle's regexp_constr test): new RegExp() has the source "" (toString "//"); flags given when one
+		// RegExp is made from another, even "", are a TypeError #1100 (T_RegExpCtor)
+		public function RegExp(re:* = undefined, flags:* = undefined)
 		{
 			if (re is RegExp) {
 				var r:RegExp = re as RegExp;
-				// Flash: no flags when one RegExp is made from another (Error #1100)
-				if (flags != null && flags != "")
-					throw new Error("Error #1100: Cannot supply flags when constructing one RegExp from another.", 1100);
+				if (flags !== undefined)
+					throw new TypeError("Error #1100: Cannot supply flags when constructing one RegExp from another.", 1100);
 				init(r.source, r.flagText());
 			} else
-				init(re === undefined ? "(?:)" : String(re), flags == null ? "" : flags);
+				init(re === undefined ? "" : String(re), flags === undefined || flags === null ? "" : String(flags));
 		}
 
 		private function flagText():String
