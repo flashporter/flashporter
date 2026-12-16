@@ -893,6 +893,11 @@ class Parser:
                 return Node("Name", line, name=self.name_any())
             return Node("Name", line, name=t.v)
         if t.t == "kw":
+            if t.v in ("public", "private", "protected", "internal") and self.peek().v == "::":
+                # public::setStyle(...) (LevelUp's mx/styles/CSSStyleDeclaration.as:169): a name in an access
+                # namespace, the namespace dropped as for ns::name (audit CODE_REVIEW_TOOLS 2026-12-08, O2)
+                self.p += 2
+                return Node("Name", line, name=self.name_any())
             if t.v in ("this", "super", "null", "true", "false"):
                 self.p += 1
                 return Node(t.v.capitalize(), line)
