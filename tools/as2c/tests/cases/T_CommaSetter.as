@@ -22,6 +22,12 @@ package
 			trace(s, o.v, n);
 			(step(), o.v = 11);
 			trace(o.v, n);
+			// a value with an effect, or one that reads the property: evaluated once, before the setter
+			n = 0;
+			var q:int = (0, o.v = step());
+			trace(q, o.v, n);
+			var w:int = (0, o.v = o.v + 1);
+			trace(w, o.v);
 		}
 	}
 }
