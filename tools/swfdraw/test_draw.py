@@ -21,6 +21,7 @@ import draw  # noqa: E402
 import movie  # noqa: E402
 import output  # noqa: E402
 import shape  # noqa: E402
+import swfread  # noqa: E402
 
 try:  # the optional decoder of movie.py
     from PIL import Image
@@ -753,6 +754,30 @@ class MatrixTest(unittest.TestCase):
         m = load(swf([shape_tag(2, 1, (0, 0, 2000, 1000)), sprite(10, inner)]))
         w, h, rgba = draw.render(m, 10, ss=1)
         self.assertEqual(pixel(rgba, w, 50, 25), (255, 0, 0, 128))
+
+
+class CxformTest(unittest.TestCase):
+    def test_same_numbers_as_the_plain_loop(self):
+        # apply_cx / combine_cx are written out for speed (every pixel of a bitmap or gradient fill): the same
+        # numbers as the loop they replace, the identity included
+        def apply_loop(cx, rgba):
+            out = []
+            for i in range(4):
+                v = rgba[i] * cx[i] + cx[4 + i]
+                out.append(0 if v <= 0 else 255 if v >= 255 else int(v + 0.5))
+            return tuple(out)
+
+        def combine_loop(o, i):
+            return tuple(a * b for a, b in zip(o[:4], i[:4])) + tuple(a * b + c for a, b, c in zip(o[:4], i[4:], o[4:]))
+
+        cxs = [swfread.IDENTITY_CX, swfread.cxform((128, 256, 512, 256), (10, -5, 0, 0)),
+               (1.0, 1.0, 1.0, 1.0, 0.4, -0.4, 254.6, 0.0), (0.5, 0.25, 1.0, 0.0, -255.0, 300.0, 0.0, 128.0)]
+        colors = [(0, 0, 0, 0), (255, 255, 255, 255), (1, 17, 128, 254), (200, 100, 50, 128)]
+        for cx in cxs:
+            for c in colors:
+                self.assertEqual(swfread.apply_cx(cx, c), apply_loop(cx, c), (cx, c))
+            for inner in cxs:
+                self.assertEqual(swfread.combine_cx(cx, inner), combine_loop(cx, inner), (cx, inner))
 
 
 class SpriteTest(unittest.TestCase):

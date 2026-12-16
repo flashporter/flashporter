@@ -173,18 +173,31 @@ def cxform(mult, add):
 
 def combine_cx(outer, inner):
     """outer after inner"""
-    om, oa = outer[:4], outer[4:]
-    im, ia = inner[:4], inner[4:]
-    return (tuple(o * i for o, i in zip(om, im)) +
-            tuple(o * a + oa_ for o, a, oa_ in zip(om, ia, oa)))
+    if outer == IDENTITY_CX:
+        return inner
+    if inner == IDENTITY_CX:
+        return outer
+    om0, om1, om2, om3, oa0, oa1, oa2, oa3 = outer
+    im0, im1, im2, im3, ia0, ia1, ia2, ia3 = inner
+    return (om0 * im0, om1 * im1, om2 * im2, om3 * im3,
+            om0 * ia0 + oa0, om1 * ia1 + oa1, om2 * ia2 + oa2, om3 * ia3 + oa3)
 
 
 def apply_cx(cx, rgba):
-    out = []
-    for i in range(4):
-        v = rgba[i] * cx[i] + cx[4 + i]
-        out.append(0 if v <= 0 else 255 if v >= 255 else int(v + 0.5))
-    return tuple(out)
+    """a colour (0..255 integers) through a colour transform. Called for every pixel of a bitmap or gradient fill,
+    so the loop is written out and the identity (most fills) returns the colour as it is."""
+    if cx == IDENTITY_CX:
+        return tuple(rgba)
+    rm, gm, bm, am, ra, ga, ba, aa = cx
+    r, g, b, a = rgba
+    r = r * rm + ra
+    g = g * gm + ga
+    b = b * bm + ba
+    a = a * am + aa
+    return (0 if r <= 0 else 255 if r >= 255 else int(r + 0.5),
+            0 if g <= 0 else 255 if g >= 255 else int(g + 0.5),
+            0 if b <= 0 else 255 if b >= 255 else int(b + 0.5),
+            0 if a <= 0 else 255 if a >= 255 else int(a + 0.5))
 
 
 def is_identity_cx(cx):
