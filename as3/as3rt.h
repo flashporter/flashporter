@@ -274,7 +274,7 @@ static inline bool as3_str_eq_num(const char *s, Number n)
 }
 const char *as3_num_toString(Number n, int32_t radix);
 const char *as3_num_toFixed(Number n, int32_t digits);
-const char *as3_num_toExponential(Number n, int32_t digits);   /* digits < 0: no argument */
+const char *as3_num_toExponential(Number n, int32_t digits);   /* digits < 0: 0, Flash's default */
 const char *as3_num_toPrecision(Number n, int32_t precision);  /* precision < 0: no argument */
 const char *as3_fromCharCode(int32_t code);
 /* String.fromCharCode as a function value (String.fromCharCode.apply(null, codes)) */

@@ -648,8 +648,8 @@ static const char *num_exp_text(const char *b)
 }
 
 /* (n).toExponential(digits): one digit before the point, digits after it (0..20, as toFixed clamps);
-   digits < 0 (no argument): as many as n needs to read back the same (ECMA-262 15.7.4.6).
-   It was not translated: the call failed as a method of null. */
+   digits < 0 (no argument): 0, as Flash Player, whose Number.as has 0 as the default, not ECMA-262 15.7.4.6's
+   "as many as needed" (Tamarin bug 478804). It was not translated: the call failed as a method of null. */
 const char *as3_num_toExponential(Number n, int32_t digits)
 {
 	if (!isfinite(n)) {
@@ -659,15 +659,7 @@ const char *as3_num_toExponential(Number n, int32_t digits)
 		n = 0; /* -0: "0e+0", no sign */
 	}
 	char b[64];
-	if (digits < 0) {
-		for (digits = 0; digits < 16; digits++) {
-			snprintf(b, sizeof b, "%.*e", (int)digits, n);
-			if (strtod(b, NULL) == n) {
-				break;
-			}
-		}
-	}
-	snprintf(b, sizeof b, "%.*e", (int)(digits > 20 ? 20 : digits), n);
+	snprintf(b, sizeof b, "%.*e", (int)(digits < 0 ? 0 : digits > 20 ? 20 : digits), n);
 	return num_exp_text(b);
 }
 

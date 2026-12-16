@@ -3,7 +3,8 @@ package
 	// Number.toPrecision and Number.toExponential were not translated (2026-12-16): a typed call failed as
 	// "method call on null" and stopped the program, an untyped one gave undefined. Expected: ECMA-262
 	// 15.7.4.6 / 15.7.4.7, as Flash Player. No value here is an exact tie (printf and Flash round those
-	// differently).
+	// differently). toExponential() with no argument is toExponential(0) in Flash Player: its Number.as has
+	// 0 as the default, not ECMA's undefined (Tamarin bug 478804: (77.1234).toExponential() is not 7.71234e+1).
 	public class T_NumberPrecision
 	{
 		public static function run():void
@@ -17,6 +18,7 @@ package
 			trace(i.toPrecision(2), n.toPrecision(4), n.toExponential(0));
 			var u:* = 3.14159;
 			trace(u.toPrecision(3), u.toExponential(1), u.toPrecision());
+			trace(u.toExponential(), (123456).toExponential());
 		}
 	}
 }
