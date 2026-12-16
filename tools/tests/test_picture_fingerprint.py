@@ -1,6 +1,6 @@
 """The tests of fingerprint.py (needs Pillow):
 
-    python tools/pictures/test_fingerprint.py
+    python -m unittest tools/tests/test_picture_fingerprint.py
 """
 import contextlib
 import hashlib
@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pictures"))
 
 import fingerprint as fp  # noqa: E402
 
