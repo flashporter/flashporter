@@ -33,6 +33,10 @@ jobs:
         # -u: unbuffered, so an error (stderr) stands in the log after the line of the check that raised it, not
         # above the whole buffered list (a failure here showed only "exit code 1" after its last ok line)
         run: python -u tools/as2c/tests/run_tests.py
+      - name: Python tool tests
+        # the unittest files of the Python tools (port.py, plays, controls, pictures, AVM1...), AGENTS.md 7.1.5;
+        # they read and write only temporary folders and need no compiler
+        run: python -u -m unittest discover -s tools/tests -t tools/tests
 
   three-ds-compile:
     runs-on: ubuntu-latest
