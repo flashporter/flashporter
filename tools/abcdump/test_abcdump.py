@@ -304,6 +304,31 @@ class TestMalformed(unittest.TestCase):
         self.assertTrue(any("multinames[1]" in where for where, _why in abc.errors),
                         abc.errors)
 
+    def exceptions_of(self, *entries):
+        data = bytearray(minimal_abc())   # its code is 3 bytes
+        table = u30(len(entries))
+        for start, end, target in entries:
+            table += u30(start) + u30(end) + u30(target) + u30(0) + u30(0)
+        data[31:32] = table               # the exception count
+        return parse(bytes(data))
+
+    def test_exception_ranges_inside_the_code_are_quiet(self):
+        abc = self.exceptions_of((0, 3, 2), (1, 1, 0))
+        self.assertEqual(abc.errors, [])
+        self.assertEqual(len(abc.bodies[0].exceptions), 2)
+
+    def test_exception_ranges_outside_the_code_are_noted_and_kept(self):
+        abc = self.exceptions_of((2, 1, 0), (0, 4, 0), (0, 3, 3), (0, 3, 2))
+        self.assertEqual(abc.errors, [
+            ("method bodies[0]", "exception[0]: end 1 before start 2"),
+            ("method bodies[0]", "exception[1]: end 4 past the code (3 bytes)"),
+            ("method bodies[0]", "exception[2]: target 3 past the code (3 bytes)"),
+        ])
+        body = abc.bodies[0]
+        self.assertEqual(len(body.exceptions), 4)
+        self.assertEqual(body.traits, [])
+        self.assertEqual(body.exceptions[3].target_offset, 2)
+
     def test_bad_header(self):
         abc = parse(b"\x10")
         self.assertTrue(abc.errors)
