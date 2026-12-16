@@ -131,3 +131,18 @@ class As2cRegressions(unittest.TestCase):
             self.assertIsNotNone(merged)
             self.assertIn("extra.h", merged)
             self.assertLess(merged.index("extra.h"), merged.index("Sample_run"))
+
+    def test_callback_object_holding_a_function_pointer(self):
+        # a method value given where C takes a callback: e.c is "obj, (void *)Class_m", and obj may itself
+        # hold ", (void *)" (a callback in a `new`, as method_call says); split() gave three parts and as2c
+        # stopped with a ValueError (audit CODE_REVIEW_TOOLS_C 2026-12-08, emit_calls.py:180)
+        sys.path.insert(0, str(AS2C))
+        try:
+            import emit
+            from emit_base import E
+        finally:
+            sys.path.remove(str(AS2C))
+        em = object.__new__(emit.Emitter)
+        e = E("A_new(AS3_FN(b, (void *)B_f)), (void *)A_go", "Function", kind="method")
+        self.assertEqual(em.callback(e, "fnptr", None), "(void *)A_go")
+
