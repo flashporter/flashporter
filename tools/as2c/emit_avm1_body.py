@@ -893,8 +893,10 @@ class _Emitter:
                 t_expr, _ = self._pop_fast_expr(sp_ref)
                 self.lines.append("Avm1_removeSprite(vm, *targetClip, %s);" % t_expr)
             elif c == 0x26:
+                # (any_String): the function, not avm1c.py's SWF 6 macro. Flash traces undefined as "undefined"
+                # in every version (Ruffle activation.rs action_trace).
                 v_expr, _ = self._pop_fast_expr(sp_ref)
-                self.lines.append("as3_trace(any_String(%s));" % v_expr)
+                self.lines.append("as3_trace((any_String)(%s));" % v_expr)
             elif c == 0x83:
                 self.lines.append("Avm1_getURL(vm, %s, %s);" % (cstr(a.parsed["url"]), cstr(a.parsed["target"])))
             elif c == 0x9A:
@@ -1072,7 +1074,8 @@ class _Emitter:
             elif c == 0x25:
                 self.lines.append("Avm1_removeSprite(vm, *targetClip, Avm1_takeOperand(vm));")
             elif c == 0x26:
-                self.lines.append("as3_trace(any_String(Avm1_takeOperand(vm)));")
+                # (any_String): not the SWF 6 macro, as above
+                self.lines.append("as3_trace((any_String)(Avm1_takeOperand(vm)));")
             elif c == 0x83:
                 self.lines.append("Avm1_getURL(vm, %s, %s);" % (cstr(a.parsed["url"]), cstr(a.parsed["target"])))
             elif c == 0x9A:

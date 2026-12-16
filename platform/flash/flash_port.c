@@ -24,6 +24,7 @@ extern const Avm1Symbol avm1_symbols[];
 extern const Avm1TextVar avm1_textVars[];
 extern const int avm1_clipCount, avm1_buttonCount, avm1_symbolCount, avm1_textVarCount;
 extern const uint32_t avm1_movieBytes;
+extern const int avm1_swfVersion;
 extern const Avm1Program avm1_program;
 extern const double avm1_movieRate;
 static Avm1 *movieVM;
@@ -448,6 +449,7 @@ static bool start_document(void)
 		}
 		movieVM->program = getenv("FLASH_AVM1_INTERP") ? NULL : &avm1_program;
 		movieVM->movieBytes = avm1_movieBytes;
+		Avm1_swfVersion = avm1_swfVersion;
 		movieVM->picture = movie_picture;
 		movieVM->keyDown = movie_key;
 		movieVM->sound = &movieSound;

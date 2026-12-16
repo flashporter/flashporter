@@ -58,6 +58,7 @@ typedef struct Avm1Timeline {
 } Avm1Timeline;
 
 static Avm1 *activeVm = NULL;
+int Avm1_swfVersion = 0;
 static void activate_up(Avm1Timeline *t);
 static void timeline_set_playing(Avm1Timeline *t, bool play);
 static bool place_has_enter_frame(const Avm1Place *place);
@@ -1209,7 +1210,7 @@ void Avm1_storeProperty(Avm1 *vm, Any current, Any target, Any index, Any value)
 Any Avm1_less_slow(Any a, Any b)
 {
 	return any_bool(a.tag == ANY_T_STR && b.tag == ANY_T_STR
-		? as3_str_compare(a.u.s, b.u.s) < 0 : any_to_num(a) < any_to_num(b));
+		? as3_str_compare(a.u.s, b.u.s) < 0 : Avm1_as1Num(a) < Avm1_as1Num(b));
 }
 
 static bool do_push(Avm1 *vm, uint32_t end)
@@ -2459,9 +2460,40 @@ Any Avm1_random(Any maxVal)
 	return any_num(limit > 0 ? as3_floor(Math_random() * limit) : 0);
 }
 
+bool Avm1_as1Bool_slow(Any a)
+{
+	if (a.tag == ANY_T_STR && Avm1_as1()) {
+		Number n = as3_str_num(a.u.s);
+		return n != 0 && !isnan(n);
+	}
+	return any_to_bool_slow(a);
+}
+
+/* one side of an SWF 6 Add2: undefined or null is 0 beside a number, and undefined is "" beside a text */
+static Any as1_add_side(Any v, Any other)
+{
+	if (v.tag > ANY_T_NULL) {
+		return v;
+	}
+	if (other.tag == ANY_T_STR || other.tag == ANY_T_OBJ) {
+		return v.tag == ANY_T_UNDEF ? any_str("") : v;
+	}
+	return any_num(0);
+}
+
+Any Avm1_as1Add_slow(Any a, Any b)
+{
+	if (Avm1_as1()) {
+		Any sideA = as1_add_side(a, b), sideB = as1_add_side(b, a);
+		a = sideA;
+		b = sideB;
+	}
+	return any_add(a, b);
+}
+
 Any Avm1_bitOp(int op, Any aVal, Any bVal)
 {
-	int32_t a = AS3_INT(any_to_num(aVal)), b = AS3_INT(any_to_num(bVal));
+	int32_t a = AS3_INT(Avm1_as1Num(aVal)), b = AS3_INT(Avm1_as1Num(bVal));
 	int32_t r;
 	if (op == 0x60) {
 		r = a & b;
@@ -2563,7 +2595,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			Avm1_removeSprite(vm, targetClip, pop(vm));
 			break;
 		case 0x33: /* AsciiToChar */
-			push(vm, any_str(as3_fromCharCode(AS3_INT(any_to_num(pop(vm))) & 65535)));
+			push(vm, any_str(as3_fromCharCode(AS3_INT(Avm1_as1Num(pop(vm))) & 65535)));
 			break;
 		case 0x41: /* DefineLocal2: leave an existing binding unchanged. */
 			Avm1_defineLocal2(vm, name_of(pop(vm)));
@@ -2628,7 +2660,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			break;
 		}
 		case 0x30: { /* RandomNumber */
-			Number max = any_to_num(pop(vm));
+			Number max = Avm1_as1Num(pop(vm));
 			int limit = max >= 2147483647 ? 2147483647 : max > 0 ? (int)max : 0;
 			push(vm, any_num(limit > 0 ? as3_floor(Math_random() * limit) : 0));
 			break;
@@ -2675,31 +2707,31 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			break;
 		case 0x0A: case 0x47: { /* Add / Add2 */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_add(a, b));
+			push(vm, Avm1_as1Add(a, b));
 			break;
 		}
 		case 0x0B: { /* Subtract */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_num(any_to_num(a) - any_to_num(b)));
+			push(vm, any_num(Avm1_as1Num(a) - Avm1_as1Num(b)));
 			break;
 		}
 		case 0x0C: { /* Multiply */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_num(any_to_num(a) * any_to_num(b)));
+			push(vm, any_num(Avm1_as1Num(a) * Avm1_as1Num(b)));
 			break;
 		}
 		case 0x0D: { /* Divide */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_num(any_to_num(a) / any_to_num(b)));
+			push(vm, any_num(Avm1_as1Num(a) / Avm1_as1Num(b)));
 			break;
 		}
 		case 0x3F: { /* Modulo */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_num(fmod(any_to_num(a), any_to_num(b))));
+			push(vm, any_num(fmod(Avm1_as1Num(a), Avm1_as1Num(b))));
 			break;
 		}
 		case 0x12: /* Not */
-			push(vm, any_bool(!any_to_bool(pop(vm))));
+			push(vm, any_bool(!Avm1_as1Bool(pop(vm))));
 			break;
 		case 0x49: { /* Equals2 */
 			Any b = pop(vm), a = pop(vm);
@@ -2712,16 +2744,16 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			break;
 		}
 		case 0x4A: /* ToNumber */
-			push(vm, any_num(any_to_num(pop(vm))));
+			push(vm, any_num(Avm1_as1Num(pop(vm))));
 			break;
 		case 0x4B: /* ToString */
-			push(vm, any_str(any_String(pop(vm))));
+			push(vm, any_str(Avm1_as1Str(pop(vm))));
 			break;
 		case 0x50: /* Increment */
-			push(vm, any_num(any_to_num(pop(vm)) + 1));
+			push(vm, any_num(Avm1_as1Num(pop(vm)) + 1));
 			break;
 		case 0x51: /* Decrement */
-			push(vm, any_num(any_to_num(pop(vm)) - 1));
+			push(vm, any_num(Avm1_as1Num(pop(vm)) - 1));
 			break;
 		case 0x1C: { /* GetVariable */
 			const char *n = name_of(pop(vm));
@@ -2742,45 +2774,45 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 		}
 		case 0x0E: { /* Equals (AS1: as numbers) */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_bool(any_to_num(a) == any_to_num(b)));
+			push(vm, any_bool(Avm1_as1Num(a) == Avm1_as1Num(b)));
 			break;
 		}
 		case 0x0F: { /* Less */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_bool(any_to_num(a) < any_to_num(b)));
+			push(vm, any_bool(Avm1_as1Num(a) < Avm1_as1Num(b)));
 			break;
 		}
 		case 0x10: { /* And */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_bool(any_to_bool(a) && any_to_bool(b)));
+			push(vm, any_bool(Avm1_as1Bool(a) && Avm1_as1Bool(b)));
 			break;
 		}
 		case 0x11: { /* Or */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_bool(any_to_bool(a) || any_to_bool(b)));
+			push(vm, any_bool(Avm1_as1Bool(a) || Avm1_as1Bool(b)));
 			break;
 		}
 		case 0x13: { /* StringEquals */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_bool(strcmp(any_String(a), any_String(b)) == 0));
+			push(vm, any_bool(strcmp(Avm1_as1Str(a), Avm1_as1Str(b)) == 0));
 			break;
 		}
 		case 0x14: /* StringLength */
-			push(vm, any_num(as3_strlen(any_String(pop(vm)))));
+			push(vm, any_num(as3_strlen(Avm1_as1Str(pop(vm)))));
 			break;
 		case 0x15: { /* StringExtract: string, index, count */
 			Any count = pop(vm), index = pop(vm), s = pop(vm);
-			push(vm, any_str(as3_str_substr(any_String(s), AS3_INT(any_to_num(index)), AS3_INT(any_to_num(count)))));
+			push(vm, any_str(as3_str_substr(Avm1_as1Str(s), AS3_INT(Avm1_as1Num(index)), AS3_INT(Avm1_as1Num(count)))));
 			break;
 		}
 		case 0x21: { /* StringAdd */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_str(AS3_CAT(any_String(a), any_String(b))));
+			push(vm, any_str(AS3_CAT(Avm1_as1Str(a), Avm1_as1Str(b))));
 			break;
 		}
 		case 0x29: { /* StringLess */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_bool(as3_str_compare(any_String(a), any_String(b)) < 0));
+			push(vm, any_bool(as3_str_compare(Avm1_as1Str(a), Avm1_as1Str(b)) < 0));
 			break;
 		}
 		case 0x48: { /* Less2: ECMA relational (string compare for two strings, numbers otherwise) */
@@ -2790,16 +2822,16 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 		}
 		case 0x67: { /* Greater */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_bool(any_to_num(a) > any_to_num(b)));
+			push(vm, any_bool(Avm1_as1Num(a) > Avm1_as1Num(b)));
 			break;
 		}
 		case 0x68: { /* StringGreater */
 			Any b = pop(vm), a = pop(vm);
-			push(vm, any_bool(as3_str_compare(any_String(a), any_String(b)) > 0));
+			push(vm, any_bool(as3_str_compare(Avm1_as1Str(a), Avm1_as1Str(b)) > 0));
 			break;
 		}
 		case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: { /* the bit operators */
-			int32_t b = AS3_INT(any_to_num(pop(vm))), a = AS3_INT(any_to_num(pop(vm)));
+			int32_t b = AS3_INT(Avm1_as1Num(pop(vm))), a = AS3_INT(Avm1_as1Num(pop(vm)));
 			int32_t r;
 			if (op == 0x60) {
 				r = a & b;
@@ -2861,7 +2893,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			break;
 		}
 		case 0x43: { /* InitObject: name, value pairs, then the count */
-			int n = (int)any_to_num(pop(vm));
+			int n = (int)Avm1_as1Num(pop(vm));
 			As3Dict *d = Dict_new();
 			Dict_set(d, any_str(PROTO), any_obj(vm->objectProto)); /* every object's root */
 			for (int i = 0; i < n; i++) {
@@ -2873,7 +2905,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			break;
 		}
 		case 0x42: { /* InitArray: values, then the count (first pop = element 0) */
-			int n = (int)any_to_num(pop(vm));
+			int n = (int)Avm1_as1Num(pop(vm));
 			As3List *l = List_new();
 			for (int i = 0; i < n; i++) {
 				List_push(l, pop(vm));
@@ -2973,7 +3005,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			Any method = pop(vm);
 			const char *n = name_of(method);
 			Any receiver = op == 0x53 ? pop(vm) : ANY_UNDEF;
-			int argc = (int)any_to_num(pop(vm));
+			int argc = (int)Avm1_as1Num(pop(vm));
 			Any small[8], *args = NULL, out;
 			if (!pop_args(vm, argc, small, &args)) {
 				return false;
@@ -3095,7 +3127,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 				}
 				Any e = t.error;
 				if (catchVar.tag == ANY_T_NUM) {
-					int reg = (int)any_to_num(catchVar);
+					int reg = (int)Avm1_as1Num(catchVar);
 					if (reg >= 0 && reg < vm->registerCount) {
 						AS3_STORE_WB_ANY(vm->registers[reg], e);
 					}
@@ -3139,7 +3171,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 				return false;
 			}
 			int32_t target = (int32_t)end + (int16_t)rd16(vm->code + vm->at);
-			if (op == 0x9D && !any_to_bool(pop(vm))) {
+			if (op == 0x9D && !Avm1_as1Bool(pop(vm))) {
 				break; /* false: the next action */
 			}
 			if (target < 0 || (uint32_t)target > vm->length) {
