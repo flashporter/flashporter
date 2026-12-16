@@ -10,6 +10,10 @@ package
 	//    the scan (Flash returns 6 pieces for a limit of 5 below). The expected lines are Ruffle's golden
 	//    output of the same calls; SWFRecomp-CC's avm2_regexp.c (MIT) follows the same rule and checks it
 	//    against Flash Player 32.
+	// 3. (review, 2026-12-16) avmplus RegExpObject::split, the split of Flash Player's AVM2, stops at ANY match of
+	//    nothing when the source is not empty, also one past the start: "abc".split(/(?=b)/) and "abc".split(/$/)
+	//    are ["abc"] (the scan above gave ["a", "bc"] and ["abc", ""]). And StringClass::_split returns [""] for
+	//    an empty String before it looks at the RegExp: "".split(/.*/) has one piece (it gave []).
 	public class T_SplitRegExp
 	{
 		public static function run():void
@@ -32,6 +36,7 @@ package
 			var u:* = undefined;
 			var nl:* = null;
 			trace("a,b".split(u).length, "anullb".split(nl));
+			trace("abc".split(/(?=b)/), "abc".split(/$/).length, "".split(/.*/).length, "".split(/a/).length, "a b".split(/\b/).length);
 		}
 	}
 }
