@@ -268,12 +268,18 @@ def main():
         # --only X: X and everything it reaches, so the output is a whole program (as --roots for a
         # document class). Filtering only the written files left gen.h, reflect.c and the GVT
         # dispatch naming classes that were not there: the output did not link (2026-12-08).
-        known = {ci.name for ci in w.classes.values()}
+        # as --roots: X is a class to translate (an engine class, --only NativeText, translated none of the
+        # game with exit 0), a file that did not parse is an error only when X reaches it, and the report lists
+        # what is left out (audit CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:251-261)
+        known = {ci.name for ci in w.classes.values() if not ci.engine and not ci.builtin}
         roots = [n for n in a.only if n in known]
         if not roots:
             sys.exit("as2c: --only: no such class: %s" % ", ".join(a.only))
-        keep_linked(w, list(w.files), roots, always=("Stage", "KeyboardEvent", "MouseEvent", "Bitmap", "DisplayObject", "RegExp"),
-                    unparsed={error_stem(e) for e in w.errors})
+        not_linked, linked = keep_linked(w, list(w.files), roots, always=("Stage", "KeyboardEvent", "MouseEvent", "Bitmap", "DisplayObject", "RegExp"),
+                                         unparsed={error_stem(e) for e in w.errors})
+        kept = [e for e in w.errors if error_stem(e) in linked]
+        not_linked += ["%s (did not parse)" % e for e in w.errors if e not in kept]
+        w.errors = kept
     # an engine class (tools/as2c/lib_native: declarations of C) is not built on the library's AS3
     # classes: a C struct has no fields of an AS3 parent, and a member typed with a library class holds
     # no such object in C: it is used as an untyped value.

@@ -131,3 +131,27 @@ class As2cRegressions(unittest.TestCase):
             self.assertIsNotNone(merged)
             self.assertIn("extra.h", merged)
             self.assertLess(merged.index("extra.h"), merged.index("Sample_run"))
+
+    def test_only_leaves_out_what_it_does_not_reach(self):
+        # --only X as --roots: a file X does not reach that did not parse is listed, not an error for --strict;
+        # an engine class (C declarations, NativeText) is no class to translate (audit CODE_REVIEW_TOOLS_B
+        # 2026-12-08, as2c.py:251-261)
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / "src"
+            out = Path(folder) / "gen"
+            src.mkdir()
+            (src / "Main.as").write_text(
+                "package {\n  public class Main { public static function run():void { trace(1); } }\n}\n",
+                encoding="utf-8",
+            )
+            (src / "Broken.as").write_text("package {\n  public class Broken { function ( }\n}\n", encoding="utf-8")
+            base = [sys.executable, str(AS2C / "as2c.py"), "--src", str(src), "--out", str(out), "--engine", str(ROOT)]
+            res = subprocess.run(base + ["--only", "Main", "--strict"], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr + "\n" + res.stdout)
+            report = (out / "gen_report.txt").read_text(encoding="utf-8")
+            self.assertIn("parse errors: 0", report)
+            self.assertIn("Broken.as", report.split("classes not linked")[1])
+            res = subprocess.run(base + ["--only", "NativeText"], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1, res.stdout)
+            self.assertIn("--only: no such class: NativeText", res.stderr)
+
