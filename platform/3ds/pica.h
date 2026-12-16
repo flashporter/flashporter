@@ -265,7 +265,7 @@ static inline uint32_t pica_write(const PicaProgram *p, const PicaUniform *unifo
 	w[2] = dvleAt * 4; /* the DVLE's offset, bytes from the start */
 	uint32_t *d = &w[dvlp];
 	d[2] = (codeAt - dvlp) * 4; /* code offset, bytes from DVLP */
-	d[3] = (uint32_t)p->codeCount * 4;
+	d[3] = (uint32_t)p->codeCount; /* code size in words: libctru's shaderProgramUse uploads this many words */
 	d[4] = (descAt - dvlp) * 4; /* operand descriptor offset */
 	d[5] = (uint32_t)p->descCount;
 	for (int i = 0; i < p->codeCount; i++) {
@@ -381,7 +381,7 @@ static inline int Pica_selfCheck(void)
 	const uint32_t *code = &dvlp[dvlp[2] / 4];
 	const uint32_t *descs = &dvlp[dvlp[4] / 4];
 	const uint32_t *dvle = (const uint32_t *)((const char *)shbin + shbin[2]);
-	if (bytes == 0 || dvlp[3] != (uint32_t)prog.codeCount * 4 || dvlp[5] != (uint32_t)prog.descCount ||
+	if (bytes == 0 || dvlp[3] != (uint32_t)prog.codeCount || /* words, as libctru reads it */ dvlp[5] != (uint32_t)prog.descCount ||
 	    code[0] != prog.code[0] || code[1] != prog.code[1] || code[2] != prog.code[2] ||
 	    descs[0] != prog.desc[0] || descs[2] != prog.desc[1] ||
 	    dvle[2] != 0 || dvle[3] != (uint32_t)prog.codeCount ||

@@ -3310,8 +3310,8 @@ void GpuPica_reportDvlb(const void *data, uint32_t size)
 		Port_note("PICA DVLB: not a shader binary");
 		return;
 	}
-	pica_note("PICA DVLB: %lu code words, %lu operand descriptor words, %lu entries",
-	          (unsigned long)(dvlb->DVLP.codeSize / 4), (unsigned long)(dvlb->DVLP.opdescSize / 4),
+	pica_note("PICA DVLB: %lu code words, %lu operand descriptors, %lu entries",
+	          (unsigned long)dvlb->DVLP.codeSize, (unsigned long)dvlb->DVLP.opdescSize, /* both counts, not bytes */
 	          (unsigned long)dvlb->numDVLE);
 	for (u32 i = 0; i < dvlb->numDVLE; i++) {
 		DVLE_s *entry = &dvlb->DVLE[i];
