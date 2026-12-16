@@ -152,9 +152,35 @@ class EmitExpressions:
         return E("any_fn4(_penv, (void *)%s, %s_thunk, %d)" % (self.self_fn[0], self.self_fn[0], self.self_fn[1]), "Function", "Any")
 
     def x_Cond(self, n):
-        a, b = self.expr(n.a), self.expr(n.b)
+        # each part with the statements it needs first (self.pre: an E4X filter's loop). Those of a branch
+        # ran before the statement whatever the condition, and before the condition's own (audit
+        # CODE_REVIEW_TOOLS_C 2026-12-08, T_CondBranchPre). When the condition has no effect, it is kept in a
+        # temporary before the statement and each branch's statements run under it; the values stay in place,
+        # so an enclosing && or a call's earlier arguments keep their order. A condition with an effect is not
+        # moved (an enclosing && may skip it): its statements only come first.
+        saved, self.pre = self.pre, []
+        cond = self.as_bool(self.expr(n.cond))
+        cpre, self.pre = self.pre, []
+        a = self.expr(n.a)
+        apre, self.pre = self.pre, []
+        b = self.expr(n.b)
+        bpre, self.pre = self.pre, []
         t, ct = self.common(a, b)
-        return E("(%s ? %s : %s)" % (self.as_bool(self.expr(n.cond)), self.conv(a, t, ct), self.conv(b, t, ct)), t, ct)
+        ac = self.conv(a, t, ct)
+        apre, self.pre = apre + self.pre, []
+        bc = self.conv(b, t, ct)
+        bpre, self.pre = bpre + self.pre, saved + cpre
+        if (apre or bpre) and not self.has_effects(n.cond):
+            tc = self.new_tmp("bool")
+            self.pre.append("%s = %s;" % (tc, cond))
+            if apre:
+                self.pre += ["if (%s) {" % tc] + ["\t" + p for p in apre] + (["} else {"] + ["\t" + p for p in bpre] if bpre else []) + ["}"]
+            else:
+                self.pre += ["if (!%s) {" % tc] + ["\t" + p for p in bpre] + ["}"]
+            cond = tc
+        else:
+            self.pre += apre + bpre
+        return E("(%s ? %s : %s)" % (cond, ac, bc), t, ct)
 
     def x_Unary(self, n):
         op = n.op
