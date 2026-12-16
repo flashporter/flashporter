@@ -34,6 +34,8 @@ an empty picture prints `FAILED:` and exits 1.
 | `output.py` | a small PNG writer/reader and the runtime `.argb` writer |
 | `draw.py` | the command: bounds, device matrix, render, write |
 | `test_draw.py` | unittest fixtures built in memory |
+| `test_contour_fill.py`, `test_raster_compositing.py` | `raster.py` on its own: fill rules, masks, compositing |
+| `test_matrix_cxform.py` | `swfread.py`'s matrix and CXFORM arithmetic |
 
 ## Supported tags
 
@@ -120,6 +122,9 @@ deflate=True)` does.
 
 ```
 python tools/swfdraw/test_draw.py
+python tools/swfdraw/test_contour_fill.py
+python tools/swfdraw/test_matrix_cxform.py
+python tools/swfdraw/test_raster_compositing.py
 ```
 
 The fixtures are SWFs built in memory: a 100x100 red rectangle, a scaled and a
@@ -130,3 +135,8 @@ set, an absolute `MoveTo`, the malformed-shape case, the root frame's
 background, FWS/CWS/ZWS, and the PNG / `.argb` round trips. A test of shapes 6,
 10 and 12 of `_platformgame/assets_r2/sprites_0005.swf` runs only when that file
 is there.
+
+The other three test the parts on their own: `raster.py`'s fill rules
+(holes, overlaps, concave shapes, masks), its compositing (layer order,
+partial alpha, spans, the supersample downsample), and `swfread.py`'s matrix
+and colour-transform arithmetic.
