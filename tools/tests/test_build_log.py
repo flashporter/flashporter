@@ -97,6 +97,12 @@ class HintsTest(unittest.TestCase):
         self.assertIn("from build_log import show", text)
         self.assertEqual(text.count("build_hints("), 4)  # the definition and the three failures
 
+    def test_a_game_copy_has_it(self):
+        """port.py goes into each game's engine/tools: so does the module it imports (game_sync.py ENGINE_TOOLS)"""
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import game_sync
+        self.assertIn("build_log.py", game_sync.ENGINE_TOOLS)
+
 
 if __name__ == "__main__":
     unittest.main()
