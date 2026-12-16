@@ -5608,12 +5608,67 @@ const void *any_to_classref(Any a)
 	return path != NULL ? path : k;
 }
 
+/* `new c(...)` on a Class value that holds a built-in class (as3_builtin_class: `var c:Class = Array`,
+   getDefinitionByName("String")): what `new Array(...)`, `new String(...)` give when written out (emit.py new_class).
+   These classes are in no class table, so as3_newv read them as an [Embed] file's path (audit M1).
+   Found is false for a built-in class without a constructor here (Function) */
+static Any builtin_new(const As3Class *k, int argc, const Any *argv, bool *found)
+{
+	*found = true;
+	if (k == &As3List_class) {
+		if (argc == 1) {
+			return any_obj(List_new1(argv[0]));
+		}
+		As3List *l = List_new();
+		for (int i = 0; i < argc; i++) {
+			List_push(l, argv[i]);
+		}
+		return any_obj(l);
+	}
+	if (k == &As3Dict_class) {
+		/* new Object(v) gives v itself when it is a value */
+		return argc > 0 && !any_is_null(argv[0]) ? argv[0] : any_obj(Dict_new());
+	}
+	if (k == &As3Xml_class) {
+		return any_obj(argc > 0 ? Xml_new(argv[0]) : Xml_parse(""));
+	}
+	if (k == &As3Bytes_class) {
+		return any_obj(As3Bytes_new());
+	}
+	const char *name = k->name != NULL ? k->name : "";
+	if (strcmp(name, "String") == 0) {
+		return any_str(argc > 0 ? any_to_str(argv[0]) : "");
+	}
+	if (strcmp(name, "Number") == 0) {
+		return any_num(argc > 0 ? any_to_num(argv[0]) : 0);
+	}
+	if (strcmp(name, "int") == 0) {
+		return any_num(argc > 0 ? AS3_INT(any_to_num(argv[0])) : 0);
+	}
+	if (strcmp(name, "uint") == 0) {
+		return any_num(argc > 0 ? AS3_UINT(any_to_num(argv[0])) : 0);
+	}
+	if (strcmp(name, "Boolean") == 0) {
+		return any_bool(argc > 0 && any_to_bool(argv[0]));
+	}
+	*found = false;
+	return ANY_NULL;
+}
+
 Any as3_newv(const void *klass, int argc, const Any *argv)
 {
 	const As3Class *k = klass;
 	if (k == NULL) {
 		as3_warn("new on a null class", "as3_new");
 		return ANY_NULL;
+	}
+	if (is_builtin_class(k)) {
+		bool found;
+		Any made = builtin_new(k, argc, argv, &found);
+		if (!found) {
+			as3_warn("new on a built-in class value: not supported", k->name);
+		}
+		return made;
 	}
 	{
 		/* An AS3 `Class` value is either a real class or an [Embed] (in C: the path of the file).
