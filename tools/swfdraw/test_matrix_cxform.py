@@ -47,6 +47,7 @@ class MatrixTest(unittest.TestCase):
         self.check((x, y), (10.0, 1.0))
         self.check(s.apply(inv, x, y), (7.0, -3.0))
 
+
 class CxFormTest(unittest.TestCase):
     def test_cxform(self):
         self.assertTupleEqual(s.cxform((256, 128, 0), (10, -20)), (1.0, 0.5, 0.0, 1.0, 10.0, -20.0, 0.0, 0.0))
@@ -82,5 +83,6 @@ class CxFormTest(unittest.TestCase):
         self.assertTupleEqual(c, (1.0, 1.0, 1.0, 0.25, 0.0, 0.0, 0.0, 125.0))
         self.assertTupleEqual(s.apply_cx(c, (0, 0, 0, 100)), s.apply_cx(o, s.apply_cx(i, (0, 0, 0, 100))))
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     unittest.main()
