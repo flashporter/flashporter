@@ -1861,15 +1861,20 @@ static bool is_xml_list(Any v)
 
 /* E4X [[Equals]] of two nodes (ECMA-357 9.1.1.9, Ruffle avm2/e4x.rs E4XNode::equals): the same name, the same
    attributes in any order, the same text and the same children in order. ADAPTATION: no namespaces (XML_AUDIT
-   X-02), and the text of an element is one string here, not text nodes among its children (X-03). */
+   X-02). An element with text alone and one holding it as its one text node (X-03) are the same: their text is. */
 static bool xml_node_eq(const As3Xml *x, const As3Xml *y)
 {
 	if (x == y) {
 		return true;
 	}
-	if (strcmp(x->name ? x->name : "", y->name ? y->name : "") != 0 || x->attrCount != y->attrCount ||
-		strcmp(x->text ? x->text : "", y->text ? y->text : "") != 0 || x->childList->length != y->childList->length) {
+	if (x->kind != y->kind || strcmp(x->name ? x->name : "", y->name ? y->name : "") != 0 || x->attrCount != y->attrCount ||
+		strcmp(x->text ? x->text : "", y->text ? y->text : "") != 0) {
 		return false;
+	}
+	if (x->childList->length != y->childList->length) {
+		const As3List *one = x->childList->length == 1 ? x->childList : y->childList;
+		uint32_t other = x->childList->length == 1 ? y->childList->length : x->childList->length;
+		return other == 0 && one->length == 1 && is_xml(LIST_AT(one, 0)) && ((const As3Xml *)LIST_AT(one, 0).u.p)->kind == XML_TEXT;
 	}
 	for (uint32_t i = 0; i < x->attrCount; i++) {
 		bool found = false;
@@ -5798,7 +5803,7 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 		if (k == &As3Xml_class) {
 			As3Xml *x = object.u.p;
 			if (strcmp(name, "appendChild") == 0 && argc > 0) { return any_obj(Xml_appendChild(x, argv[0])); }
-			if (strcmp(name, "name") == 0) { return any_str(x->name); }
+			if (strcmp(name, "name") == 0) { return Xml_name(x) ? any_str(Xml_name(x)) : ANY_NULL; }
 			if (strcmp(name, "children") == 0) { return any_obj(Xml_children(x)); }
 			if (strcmp(name, "toString") == 0) { return any_str(Xml_toString(x)); }
 			if (strcmp(name, "toXMLString") == 0) { return any_str(Xml_toXMLString(x)); }
@@ -5808,7 +5813,10 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 			if (strcmp(name, "attributes") == 0) { return any_obj(Xml_attributes(x)); }
 			if (strcmp(name, "copy") == 0) { return any_obj(Xml_copy(x)); }
 			if (strcmp(name, "length") == 0) { return any_num(1); }
-			if (strcmp(name, "localName") == 0) { return any_str(x->name); }
+			if (strcmp(name, "localName") == 0) { return Xml_localName(x) ? any_str(Xml_localName(x)) : ANY_NULL; }
+			if (strcmp(name, "nodeKind") == 0) { return any_str(Xml_nodeKind(x)); }
+			if (strcmp(name, "hasSimpleContent") == 0) { return any_bool(Xml_hasSimpleContent(x)); }
+			if (strcmp(name, "hasComplexContent") == 0) { return any_bool(Xml_hasComplexContent(x)); }
 			if (strcmp(name, "parent") == 0) { return any_obj(x->parentNode); }
 			if (strcmp(name, "childIndex") == 0) { return any_num(Xml_childIndex(x)); }
 			if (strcmp(name, "hasOwnProperty") == 0 && argc > 0) { return any_bool(Xml_hasOwnProperty(x, any_to_str(argv[0]))); }
@@ -6081,16 +6089,22 @@ static bool xml_delete(As3Xml *x, const char *name)
 			}
 		return true;
 	}
+	bool all = strcmp(name, "*") == 0, nodes = x->childList->length > 0;
 	As3List *kept = List_new();
 	for (uint32_t i = 0; i < x->childList->length; i++) {
 		As3Xml *c = LIST_AT(x->childList, i).u.p;
-		if (strcmp(name, "*") == 0 || strcmp(c->name, name) == 0) {
+		if (all || (c->kind == XML_ELEMENT && strcmp(c->name, name) == 0)) { /* a text node has no name; x.* takes it too */
 			c->parentNode = NULL;
 		} else {
 			List_push(kept, LIST_AT(x->childList, i));
 		}
 	}
 	AS3_STORE_WB(As3List *, x->childList, kept);
+	if (all) {
+		x->text = ""; /* <s>hi</s>: its text was its one child (X-03) */
+	} else if (nodes) {
+		Xml_retext(x); /* text is its text nodes together */
+	}
 	return true;
 }
 
@@ -6124,12 +6138,20 @@ bool dyn_delete(Any object, Any key)
 				List_splice(list, (int32_t)listAt, 1, NULL);
 			}
 			if (x->parentNode != NULL) {
-				As3List *siblings = x->parentNode->childList;
-				if (siblings != list) {
+				As3Xml *parent = x->parentNode;
+				As3List *siblings = parent->childList;
+				bool gone = siblings == list;
+				if (!gone) {
 					int32_t at = List_indexOf(siblings, item);
 					if (at >= 0) {
 						List_splice(siblings, at, 1, NULL);
+						gone = true;
 					}
+				}
+				if (gone && x->kind == XML_TEXT) {
+					Xml_retext(parent); /* text is its text nodes together (X-03) */
+				} else if (!gone && x->kind == XML_TEXT && siblings->length == 0) { /* the one text of <s>hi</s> */
+					parent->text = "";
 				}
 				x->parentNode = NULL;
 			}

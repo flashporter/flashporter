@@ -437,6 +437,9 @@ static bool text_property_name(const char *name);
 static Any xml_dom_property(As3Xml *x, const char *name)
 {
 	if (strcmp(name, "nodeName") == 0) {
+		if (x->kind == XML_TEXT) { /* a text node (X-03): AS2 gives it no name either */
+			return ANY_NULL;
+		}
 		return any_str(x->name != NULL ? x->name : "");
 	}
 	if (strcmp(name, "nodeValue") == 0) {
@@ -970,13 +973,26 @@ static Any sound_getPan(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	return thisArg.tag == ANY_T_OBJ ? Dict_gets(thisArg.u.p, "@pan") : any_num(0);
 }
 
+/* the node an AS2 XML wraps. A text without markup (new XML(), new XML("")) is a text node in E4X (XML_AUDIT X-03); AS2's XML
+   is a document that createElement / appendChild build on, so it stays an element without a name holding that text */
+static As3Xml *xml_document(const char *s)
+{
+	As3Xml *x = Xml_parse(s != NULL ? s : "");
+	if (x != NULL && x->kind == XML_TEXT) {
+		As3Xml *d = Xml_parse(NULL); /* an empty element without a name */
+		d->text = x->text;
+		return d;
+	}
+	return x;
+}
+
 /* AS2 XML: a wrapper of an E4X node (flash E4X in C), with the old DOM properties */
 static Any xml_ctor(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
 	(void)vm;
 	const char *s = argc > 0 ? any_to_str(args[0]) : NULL;
 	if (thisArg.tag == ANY_T_OBJ) {
-		Dict_set(thisArg.u.p, any_str("@xml"), any_obj(Xml_parse(s != NULL ? s : "")));
+		Dict_set(thisArg.u.p, any_str("@xml"), any_obj(xml_document(s)));
 	}
 	return ANY_UNDEF;
 }
@@ -986,7 +1002,7 @@ static Any xml_parseXML(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	(void)vm;
 	if (thisArg.tag == ANY_T_OBJ && argc > 0) {
 		const char *s = any_to_str(args[0]);
-		Dict_set(thisArg.u.p, any_str("@xml"), any_obj(Xml_parse(s != NULL ? s : "")));
+		Dict_set(thisArg.u.p, any_str("@xml"), any_obj(xml_document(s)));
 	}
 	return ANY_UNDEF;
 }

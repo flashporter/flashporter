@@ -686,7 +686,12 @@ typedef struct As3Xml {
 	As3List *childList; /* of As3Xml */
 	struct As3Xml *parentNode;
 	bool attribute; /* an item of attributes(): a name and its text, no element */
+	/* XML_TEXT: a text node (text or CDATA), its text in text, no name (XML_AUDIT X-03). An element whose childList is empty
+	   keeps its text in text alone: that is its one text child, made when asked for (children(), text()). Once it has a
+	   child node, each text is a node there, in its place, and text is still all of them one after the other. */
+	uint8_t kind;
 } As3Xml;
+enum { XML_ELEMENT = 0, XML_TEXT = 1 };
 
 /* THE SAME AGAIN. A getter that reads an embedded file and makes XML of it is called for every look at it: Level Up!'s start
    reads its 885 KB level eleven times (2026-12-04). From the second time on the bytes of the file (As3Bytes_loadEmbedded)
@@ -725,8 +730,11 @@ As3Xml *Xml_appendChild(As3Xml *x, Any child);
 As3Xml *Xml_first(const As3List *list); /* an XMLList used as one XML */
 As3Xml *Xml_copy(const As3Xml *x);
 As3Xml *Xml_new(Any v); /* new XML(v): a copy of an XML (or of a one-item XMLList), else v read as text */
-static inline const char *Xml_name(const As3Xml *x) { return x ? x->name : ""; }
-static inline const char *Xml_localName(const As3Xml *x) { return x ? x->name : ""; }
+static inline const char *Xml_name(const As3Xml *x) { return x ? (x->kind == XML_TEXT ? NULL : x->name) : ""; } /* a text: null */
+static inline const char *Xml_localName(const As3Xml *x) { return x ? (x->kind == XML_TEXT ? NULL : x->name) : ""; }
+const char *Xml_nodeKind(const As3Xml *x);        /* "element", "text" or "attribute" */
+bool Xml_hasSimpleContent(const As3Xml *x);       /* no element child */
+static inline bool Xml_hasComplexContent(const As3Xml *x) { return x != NULL && !Xml_hasSimpleContent(x); }
 static inline As3Xml *Xml_parent(const As3Xml *x) { return x ? x->parentNode : NULL; }
 static inline const char *Xml_attribute(const As3Xml *x, const char *name) { return Xml_attr(x, name); }
 int32_t Xml_length(const As3Xml *x);

@@ -440,6 +440,12 @@ class EmitExpressions:
                     s, other = (a, b) if act == "const char *" else (b, a)
                     return E("%sas3_str_eq_num(%s, %s)" % (neg, s.c, self.conv(other, "Number", "Number")), "Boolean")
                 return E("(%s %s %s)" % (self.conv(a, "Number", "Number"), op[:2], self.conv(b, "Number", "Number")), "Boolean")
+            if not strict and a.c != "NULL" and b.c != "NULL" and \
+                    ((a.t == "XMLList" and a.kind != "attr" and bct == "const char *") or
+                     (b.t == "XMLList" and b.kind != "attr" and act == "const char *")):
+                # E4X 11.5.1: an XMLList equals a String only through its one item; <a>one<b/>two</a>.text() has two
+                # text nodes and is not == "onetwo" (XML_AUDIT X-03). As text it was "onetwo" == "onetwo"
+                return E("%sany_eq(%s, %s)" % (neg, self.conv(a, "*", "Any"), self.conv(b, "*", "Any")), "Boolean")
             if act == "const char *" or bct == "const char *":
                 if a.c == "NULL" or b.c == "NULL":
                     return E("(%s %s %s)" % (a.c, op[:2], b.c), "Boolean")
