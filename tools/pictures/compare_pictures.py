@@ -87,7 +87,8 @@ TRACE_LIMIT = 8  # the first differing pixels listed, (x, y, dr, dg, db)
 def picture_metrics(a, b, tolerances=None, trace_limit=TRACE_LIMIT):
     """-> a dict: size, other_size, pixels, differing, ratio, outliers (per channel), outlier_pixels,
     outlier_ratio, max_channel, trace, verdict ("PASS" or "FAIL") and reason ("ok", "size", or
-    "pixels" and/or "outliers"). Pictures of different sizes are not compared (reason "size")."""
+    "pixels" and/or "outliers"). Pictures of different sizes are not compared (reason "size").
+    Only red, green and blue are compared: alpha is dropped as by the other modes."""
     from PIL import ImageChops
     t = dict(TOLERANCES)
     if tolerances:
@@ -113,10 +114,12 @@ def picture_metrics(a, b, tolerances=None, trace_limit=TRACE_LIMIT):
     m["outlier_pixels"] = ImageChops.lighter(ImageChops.lighter(heavy[0], heavy[1]), heavy[2]).histogram()[255]
     m["outlier_ratio"] = m["outlier_pixels"] / float(pixels) if pixels else 0.0
     m["max_channel"] = tuple(c.getextrema()[1] for c in chans)
-    if trace_limit:
-        for i, v in enumerate(mask.getdata()):
+    if trace_limit and m["differing"]:
+        top = mask.getbbox()[1]  # (the rows above have no differing pixel)
+        rows = mask.crop((0, top, a.width, a.height))
+        for i, v in enumerate(rows.getdata()):
             if v:
-                xy = i % a.width, i // a.width
+                xy = i % a.width, top + i // a.width
                 m["trace"].append(xy + diff.getpixel(xy))
                 if len(m["trace"]) >= trace_limit:
                     break
