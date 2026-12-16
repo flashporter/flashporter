@@ -1316,8 +1316,9 @@ const char *as3_str_replace(const char *s, Any pattern, Any with)
 		}
 		sb_addn(&out, p, (size_t)(hit - p));
 		if (fn) {
-			/* Flash calls the function with (match, index, whole String); its result is the text */
-			Any args[3] = { any_str(pat), any_num((Number)(hit - s)), any_str(s) };
+			/* Flash calls the function with (match, index, whole String); its result is the text. The index counts
+			   UTF-16 units, as String.indexOf, not bytes (audit CODE_REVIEW_AS3_2026-12-08 L1) */
+			Any args[3] = { any_str(pat), any_num((Number)char_of(s, (int32_t)(hit - s))), any_str(s) };
 			Any r = any_callv(with, 3, args);
 			const char *t = r.tag == ANY_T_NULL ? "null" : any_to_str(r);
 			sb_add(&out, t != NULL ? t : "");
