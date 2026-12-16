@@ -401,7 +401,10 @@ The folder is the whole game: a web server serves it as it is (a page opened as 
 the stage picture on the page's canvas at each screen refresh, the frames due on the real clock.
 
 * **Keys and mouse:** the page's own (`Flash_hostKeys`, `Flash_hostPointer`): the browser's key codes are Flash's, the mouse
-  (or one finger) is the mouse in stage pixels. The 3DS key map (`port.json` `"keys"`) does not count here; a game whose texts
+  (or one finger) is the mouse in stage pixels. A key press also brings the character it types (`Flash_hostChar`: Shift,
+  the keyboard's layout, the repeats of a held key), so an input `TextField` takes text; after a touch, a tap on one asks for
+  its text in the browser's text box (`NativeKeyboard_openHook`, as the 3DS keyboard). A character the field's font lacks is
+  kept but not drawn. The 3DS key map (`port.json` `"keys"`) does not count here; a game whose texts
   name 3DS buttons still shows them.
 * **Sound:** `platform/web/web_audio.c` plays the game's `.dsp` and `.pcm` with Web Audio; `platform/host/media.c` stays its
   clock and has the 3DS's 24 voices. A browser lets a page make sound only after its first key, click or touch.

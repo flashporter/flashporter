@@ -485,9 +485,9 @@ static uint32_t char_code(uint32_t keyCode)
 	return 0;
 }
 
-static void key_event(const char *type, uint32_t keyCode)
+static void key_event(const char *type, uint32_t keyCode, uint32_t charCode)
 {
-	Any ev = make("KeyboardEvent", 5, (Any[]){any_str(type), any_bool(true), any_bool(false), any_num(char_code(keyCode)), any_num(keyCode)});
+	Any ev = make("KeyboardEvent", 5, (Any[]){any_str(type), any_bool(true), any_bool(false), any_num(charCode), any_num(keyCode)});
 	Any focus = dyn_get(stage, "focus");
 	Any target = focus.tag == ANY_T_OBJ ? focus : stage;
 	dyn_callv(target, "dispatchEvent", 1, &ev);
@@ -745,6 +745,35 @@ void Flash_hostPointer(bool inside, bool down, Number x, Number y)
 	hostInside = inside, hostDown = down, hostX = x, hostY = y;
 }
 
+/* Flash_hostChar: the host's key presses since the last Flash_input; sent: its KEY_DOWN went out (key_set) */
+#define MAX_HOST_CHARS 32
+static struct {
+	uint32_t keyCode, charCode;
+	bool sent;
+} hostChars[MAX_HOST_CHARS];
+static int hostCharCount;
+
+void Flash_hostChar(uint32_t keyCode, uint32_t charCode)
+{
+	if (keyCode == 0 || keyCode == FLASH_KEY_MOUSE || hostCharCount >= MAX_HOST_CHARS) {
+		return;
+	}
+	hostChars[hostCharCount].keyCode = keyCode;
+	hostChars[hostCharCount].charCode = charCode != 0 ? charCode : char_code(keyCode);
+	hostChars[hostCharCount++].sent = false;
+}
+
+/* the charCode of a KEY_DOWN of this key: the host's first press of it not sent yet, else the key's own */
+static uint32_t down_char(uint32_t code)
+{
+	for (int i = 0; i < hostCharCount; i++)
+		if (hostChars[i].keyCode == code && !hostChars[i].sent) {
+			hostChars[i].sent = true;
+			return hostChars[i].charCode;
+		}
+	return char_code(code);
+}
+
 static bool host_key(uint32_t code)
 {
 	for (int i = 0; i < hostKeyCount; i++)
@@ -762,10 +791,10 @@ static void key_set(uint32_t code, bool now)
 		at++;
 	bool before = keysDown[at] == code;
 	if (now && !before) {
-		key_event("keyDown", code);
+		key_event("keyDown", code, down_char(code));
 		keysDown[at] = code;
 	} else if (!now && before) {
-		key_event("keyUp", code);
+		key_event("keyUp", code, char_code(code));
 		for (; at < FLASH_MAX_KEYS - 1 && keysDown[at]; at++)
 			keysDown[at] = keysDown[at + 1];
 	}
@@ -917,6 +946,17 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 			key_set(code, true);
 		}
 	}
+	/* the host's presses that were no new key: a repeat, or a second press in one frame (the key is down already) */
+	for (int i = 0; i < hostCharCount; i++)
+		if (!hostChars[i].sent) {
+			int at = 0;
+			while (at < FLASH_MAX_KEYS && keysDown[at] && keysDown[at] != hostChars[i].keyCode)
+				at++;
+			if (at < FLASH_MAX_KEYS && keysDown[at] == hostChars[i].keyCode) {
+				key_event("keyDown", hostChars[i].keyCode, hostChars[i].charCode);
+			}
+		}
+	hostCharCount = 0;
 	/* the mouse button (a FLASH_KEY_MOUSE line): at the pointer, or on the Flixel button of its label */
 	const char *label = NULL;
 	bool mouseButton = key_down(buttons, FLASH_KEY_MOUSE, &label);

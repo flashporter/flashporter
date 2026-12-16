@@ -15,7 +15,10 @@
  * The sound is the page's Web Audio (platform/web/web_audio.c), told by platform/host/media.c what to play.
  *
  * The keyboard and the mouse are the page's (Flash_hostKeys, Flash_hostPointer): the keys by their key codes, which
- * are Flash's (flash.ui.Keyboard), and the mouse, or a finger on a touch screen, over the canvas in stage pixels.
+ * are Flash's (flash.ui.Keyboard), and the mouse, or a finger on a touch screen, over the canvas in stage pixels. Each
+ * press also brings the character it types (Flash_hostChar: Shift and the keyboard's layout, the key's repeats while it
+ * is held), so an input TextField takes text as in the Flash Player. A touch screen has no keys: a tap on an input
+ * TextField asks for its text in the browser's own text box (NativeKeyboard_openHook, as the 3DS shows its keyboard).
  *
  * The memory collector (as3/as3gc.c) finds what a function holds by reading the C stack. WebAssembly keeps a function's
  * locals outside the memory the collector reads; the build spills them to the C stack before every call
@@ -140,6 +143,14 @@ EMSCRIPTEN_KEEPALIVE void web_touch(int down, int x, int y)
 	}
 }
 
+/* a press of a key (or its repeat) and the character it types, 0 = none of its own (Flash_hostChar) */
+EMSCRIPTEN_KEEPALIVE void web_char(int code, int ch)
+{
+	if (code > 0 && code < 256) {
+		Flash_hostChar((uint32_t)code, ch > 0 ? (uint32_t)ch : 0);
+	}
+}
+
 /* the page lost the keyboard (another window): no key stays down */
 EMSCRIPTEN_KEEPALIVE void web_keys_up(void)
 {
@@ -209,16 +220,31 @@ EM_JS(void, web_listen, (void), {
 	var gameKey = function(c) {
 		return c == 8 || c == 9 || (c >= 32 && c <= 40);
 	};
+	/* the character a press types: one code point (e.key), else none ("Enter", "Shift", ...) */
+	var typed = function(e) {
+		var k = e.key;
+		if (typeof k != 'string' || k.length == 0) {
+			return 0;
+		}
+		var cp = k.codePointAt(0);
+		return String.fromCodePoint(cp) == k ? cp : 0;
+	};
 	var key = function(e, down) {
 		var c = flashCode(e);
-		if (e.ctrlKey || e.metaKey || e.altKey) {
+		/* AltGr (Ctrl + Alt on Windows) types characters: not a shortcut */
+		var altGr = e.getModifierState && e.getModifierState('AltGraph');
+		var ch = typed(e);
+		if ((e.ctrlKey || e.metaKey || e.altKey) && !altGr) {
 			if (down) {
 				return;
 			}
-		} else if (gameKey(c)) {
-			e.preventDefault();
+		} else if (gameKey(c) || (down && ch != 0)) {
+			e.preventDefault(); /* (a typed / or ' would start Firefox's find bar) */
 		}
 		_web_key(c, down ? 1 : 0);
+		if (down) {
+			_web_char(c, ch);
+		}
 	};
 	window.addEventListener('keydown', function(e) { key(e, true); });
 	window.addEventListener('keyup', function(e) { key(e, false); });
@@ -242,6 +268,7 @@ EM_JS(void, web_listen, (void), {
 		if (e.button != 0) {
 			return;
 		}
+		Module['webTouched'] = false;
 		canvas.focus();
 		down = true;
 		at(e.clientX, e.clientY);
@@ -265,6 +292,7 @@ EM_JS(void, web_listen, (void), {
 		if (!t) {
 			return;
 		}
+		Module['webTouched'] = true; /* (web_prompt) */
 		down = now;
 		at(t.clientX, t.clientY);
 		e.preventDefault();
@@ -291,6 +319,7 @@ EM_JS(void, web_listen, (void), {
 		if (e.button != 0) {
 			return;
 		}
+		Module['webTouched'] = false;
 		stylus = true;
 		on(e.clientX, e.clientY);
 		e.preventDefault();
@@ -312,6 +341,7 @@ EM_JS(void, web_listen, (void), {
 		if (!t) {
 			return;
 		}
+		Module['webTouched'] = true;
 		stylus = now;
 		on(t.clientX, t.clientY);
 		e.preventDefault();
@@ -321,6 +351,32 @@ EM_JS(void, web_listen, (void), {
 	bottom.addEventListener('touchend', function(e) { finger(e, false); }, {passive: false});
 	bottom.addEventListener('touchcancel', function(e) { finger(e, false); }, {passive: false});
 });
+
+/* An input TextField was tapped (NativeKeyboard_openHook): after a touch, the browser's text box with the field's text, as
+   the 3DS shows its keyboard; the whole text comes back, or NULL (cancelled). After a click with the mouse: NULL, the
+   keyboard types into the field. */
+EM_JS_DEPS(web_prompt_deps, "$stringToUTF8");
+EM_JS(int, web_prompt, (const char *title, const char *initial, char *out, int size), {
+	if (!Module['webTouched'] || typeof window.prompt != 'function') {
+		return 0;
+	}
+	var text = window.prompt(UTF8ToString(title), UTF8ToString(initial));
+	if (text === null) {
+		return 0;
+	}
+	stringToUTF8(text, out, size);
+	return 1;
+});
+
+static const char *web_keyboard(const char *initial, int32_t maxChars, const char *restrictChars)
+{
+	(void)maxChars, (void)restrictChars; /* TextField applies them as it takes each character */
+	static char text[4096]; /* (a longer text is cut, between characters) */
+	if (!web_prompt(Flash_game.title != NULL ? Flash_game.title : "", initial != NULL ? initial : "", text, (int)sizeof text)) {
+		return NULL;
+	}
+	return as3_strdup(text);
+}
 
 /* the clock: getTimer() is the time since the start, read once a game frame (as on the 3DS) */
 static double startMs, dueMs;
@@ -393,6 +449,7 @@ int main(void)
 	TextField_fontRoot = fontRoot;
 	As3_dataRoot = "/save"; /* SharedObject files: kept in the browser's storage (web_saves.c) */
 	Flash_gpu = Flash_gpuReference = true;
+	NativeKeyboard_openHook = web_keyboard;
 	WebAudio_init();
 	WebSaves_load(start); /* the game starts once its saves have been read; main returns and the page goes on */
 	return 0;

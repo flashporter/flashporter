@@ -85,6 +85,11 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY);
    lower screen (Flash_bottom), which such a host may show beside the stage. A console calls neither. */
 void Flash_hostKeys(const uint32_t *codes, int count);
 void Flash_hostPointer(bool inside, bool down, Number x, Number y);
+/* Flash_hostChar: a press of a key of the host's keyboard, or its repeat while it is held, with the character it types
+   (Shift and the keyboard's layout applied; 0: the key's own, as for a console button), in the order they came, before
+   Flash_input. The key's KEY_DOWN carries that charCode (an input TextField types it), and a press of a key that is down
+   already is one more KEY_DOWN, as the Flash Player sends while a key is held. A console calls it never. */
+void Flash_hostChar(uint32_t keyCode, uint32_t charCode);
 /* the stage's place on the top screen (StageScaleMode.SHOW_ALL): scale and top-left corner */
 void Flash_fit(Number *scale, Number *ox, Number *oy);
 /* the stage's place on the lower screen (320 x 240), the same way */
