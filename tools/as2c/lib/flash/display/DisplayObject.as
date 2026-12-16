@@ -699,8 +699,12 @@ package flash.display
 		public function set width(value:Number):void
 		{
 			var w:Number = width;
-			if (w != 0 && scaleX != 0)
+			if (w != 0 && scaleX != 0) {
 				scaleX = value / (w / scaleX);
+			} else if (scaleX == 0 && !_skew && boundsMeasure(0, 1, 0, 0, 1, 0, 0) && measR != measL) {
+				// scaleX 0: the width comes from the unscaled bounds, as in Flash (Ruffle comparison RF-24); it did nothing
+				scaleX = value / (measR - measL);
+			}
 		}
 
 		public function get height():Number
@@ -711,8 +715,12 @@ package flash.display
 		public function set height(value:Number):void
 		{
 			var h:Number = height;
-			if (h != 0 && scaleY != 0)
+			if (h != 0 && scaleY != 0) {
 				scaleY = value / (h / scaleY);
+			} else if (scaleY == 0 && !_skew && boundsMeasure(0, 1, 0, 0, 1, 0, 0) && measB != measT) {
+				// scaleY 0: the height comes from the unscaled bounds, as in Flash (Ruffle comparison RF-24); it did nothing
+				scaleY = value / (measB - measT);
+			}
 		}
 
 		protected static var hitLocalX:Number, hitLocalY:Number;
