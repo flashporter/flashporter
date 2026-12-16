@@ -117,6 +117,8 @@ package flash.net
 		{
 			// a write that failed (SD card full or read-only, no data folder) is Flash's Error #2130,
 			// not "flushed" (2026-11-22: the result of the write was not looked at)
+			if (_name == null) // `new SharedObject()`, not getLocal: it has no file (audit NK8)
+				return SharedObjectFlushStatus.FLUSHED;
 			if (!NativeFile.writeData(_name, encode(data)))
 				throw new Error("Error #2130: Unable to flush SharedObject.", 2130);
 			return SharedObjectFlushStatus.FLUSHED;
@@ -125,7 +127,8 @@ package flash.net
 		public function clear():void
 		{
 			data = {};
-			NativeFile.writeData(_name, encode(data));
+			if (_name != null)
+				NativeFile.writeData(_name, encode(data));
 		}
 
 		// a local save is written when it is closed, as in Flash (flush's documentation: "when you call
@@ -133,7 +136,8 @@ package flash.net
 		// (T_SaveClose, 2026-12-11). A failed write throws nothing here: Flash's close() reports nothing.
 		public function close():void
 		{
-			NativeFile.writeData(_name, encode(data));
+			if (_name != null)
+				NativeFile.writeData(_name, encode(data));
 		}
 		public function connect(myConnection:Object, params:String = null):void {}
 		public function send(...args):void {}

@@ -7,15 +7,23 @@ package
 		public var uri:String;
 		public var localName:String;
 
-		public function QName(a:* = null, b:* = undefined)
+		// new QName(name) and new QName(uri, name) are told apart by the count, not by an undefined name: new
+		// QName("u", undefined) is the URI "u" and the name "" (E4X 13.3.2), not the name "u" (audit NK7)
+		public function QName(...args)
 		{
-			if (b === undefined) {
+			var a:* = args.length > 0 ? args[0] : undefined;
+			var b:* = args.length > 1 ? args[1] : undefined;
+			if (args.length < 2) {
 				var q:QName = a as QName;
 				uri = q != null ? q.uri : "";
 				localName = q != null ? q.localName : (a == null ? "" : String(a));
 			} else {
-				uri = a == null ? null : String(a is QName ? QName(a).uri : a);
-				localName = b is QName ? QName(b).localName : String(b);
+				localName = b is QName ? QName(b).localName : b === undefined ? "" : String(b);
+				// an undefined URI is the default namespace (""; "*" any), null is any namespace
+				if (a === undefined)
+					uri = localName == "*" ? null : "";
+				else
+					uri = a === null ? null : String(a is QName ? QName(a).uri : a);
 			}
 		}
 

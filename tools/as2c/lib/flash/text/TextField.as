@@ -86,6 +86,8 @@ package flash.text
 
 		public function set defaultTextFormat(f:TextFormat):void
 		{
+			if (f == null) // Flash's #2007, not a #1009 from mergeFrom (audit NK3)
+				throw new TypeError("Error #2007: Parameter format must be non-null.", 2007);
 			_default = _default.copy();
 			_default.mergeFrom(f);
 			if (_text.length == 0) {
@@ -97,6 +99,8 @@ package flash.text
 
 		public function setTextFormat(format:TextFormat, beginIndex:int = -1, endIndex:int = -1):void
 		{
+			if (format == null)
+				throw new TypeError("Error #2007: Parameter format must be non-null.", 2007);
 			var font:String = fontName(), size:int = fontSize();
 			var spacing:Object = _format.letterSpacing;
 			_format.mergeFrom(format);
