@@ -603,6 +603,10 @@ const char *as3_num_toString(Number n, int32_t radix)
 
 const char *as3_num_toFixed(Number n, int32_t digits)
 {
+	if (digits < 0 || digits > 20) { /* ECMA-262 15.7.4.5: checked first, also for NaN; it was clamped to 0 .. 20 */
+		as3_throw(as3_make_error("RangeError", "Error #1002: Number.toPrecision has a range of 1 to 21. Number.toFixed and "
+			"Number.toExponential have a range of 0 to 20. Specified value is not within expected range.", 1002));
+	}
 	if (isnan(n) || fabs(n) >= 1e21) { /* ECMA-262 15.7.4.5: "1e+21", not 22 digits (code scan KS-40) */
 		return as3_num_str(n);
 	}
