@@ -264,7 +264,7 @@ def build(asan=None, name="as2c_tests", game_gen=None, main=None, include=()):
     else:
         cc = shutil.which("gcc") or shutil.which("clang")
         san = ["-fsanitize=address", "-fno-omit-frame-pointer"] if asan else []
-        r = subprocess.run([cc, "-std=gnu11", "-fwrapv", "-g", "-w", "-DFLASH_BITMAP_CHECK", *san, *[x for d in incs for x in ("-I", str(d))], "-o", str(exe)]
+        r = subprocess.run([cc, "-std=gnu11", "-fwrapv", "-ffp-contract=off", "-g", "-w", "-DFLASH_BITMAP_CHECK", *san, *[x for d in incs for x in ("-I", str(d))], "-o", str(exe)]
                            + [str(f) for f in files] + ["-lm"], cwd=WORK)
     if r.returncode != 0:
         log = (WORK / "build.log").read_text(errors="replace") if (WORK / "build.log").exists() else ""
@@ -529,7 +529,7 @@ def build_web():
     incs = [WORK / "vendor", WORK, WORK / "as3"]
     objs = WORK / "obj_web"
     objs.mkdir(exist_ok=True)
-    flags = ["-std=gnu11", "-fwrapv", "-O2", "-w", "-DFLASH_BITMAP_CHECK", *["-I%s" % d for d in incs]]
+    flags = ["-std=gnu11", "-fwrapv", "-ffp-contract=off", "-O2", "-w", "-DFLASH_BITMAP_CHECK", *["-I%s" % d for d in incs]]
 
     def one(job):
         f, o = job

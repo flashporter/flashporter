@@ -1821,7 +1821,7 @@ def cmd_host(_a, overrides=True):
             build_hints((r.stdout or "") + (r.stderr or ""))
             fail("PC build failed (see the errors above)")
     else:
-        flags = ["-std=gnu11", "-fwrapv", "-D_DEFAULT_SOURCE", "-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation",
+        flags = ["-std=gnu11", "-fwrapv", "-ffp-contract=off", "-D_DEFAULT_SOURCE", "-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation",
                  "-Wno-override-init", f"-I{vendor}"] + ["-I%s" % d for d in include_roots()]
         run([cc, *flags, "-o", out, *files, "-lm"])
     print("BUILT", out)
@@ -1857,7 +1857,7 @@ def cmd_debug(a):
         r = subprocess.run([str(bat)], cwd=ROOT, capture_output=True, text=True, errors="replace")
     else:
         cc = host_compiler()
-        run([cc, "-std=gnu11", "-fwrapv", "-D_DEFAULT_SOURCE", "-O2" if getattr(a, "opt", False) else "-O0", "-g", "-fsanitize=address", f"-I{vendor}", *["-I%s" % d for d in include_roots()], "-o", out,
+        run([cc, "-std=gnu11", "-fwrapv", "-ffp-contract=off", "-D_DEFAULT_SOURCE", "-O2" if getattr(a, "opt", False) else "-O0", "-g", "-fsanitize=address", f"-I{vendor}", *["-I%s" % d for d in include_roots()], "-o", out,
              *files, "-lm"])
         r = subprocess.run([str(out), *args], cwd=ROOT, capture_output=True, text=True, errors="replace")
     text = (r.stdout or "") + (r.stderr or "")
@@ -2174,7 +2174,9 @@ def cmd_web(_a):
     work = BUILD / "web"
     obj_dir = work / "obj"
     obj_dir.mkdir(parents=True, exist_ok=True)
-    flags = ["-std=gnu11", "-fwrapv", "-D_DEFAULT_SOURCE", "-O2", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation",
+    # -ffp-contract=off: a * b - c is rounded after the product too, as in Flash. clang made one step of it, and
+    # int(3000000000 * n - m) came out 1024 off (test T_Fuzz16 --web, 2026-12-17)
+    flags = ["-std=gnu11", "-fwrapv", "-ffp-contract=off", "-D_DEFAULT_SOURCE", "-O2", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation",
              "-Wno-override-init", "-Wno-unknown-warning-option", f"-I{ENG / 'vendor'}", *["-I%s" % d for d in include_roots()]]
     flags += os.environ.get("PORT_CFLAGS", "").split()
     pairs = [(src, obj_dir / (obj_name(src) + ".o")) for src in sources("web", True)]
