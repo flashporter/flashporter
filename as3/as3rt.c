@@ -627,6 +627,72 @@ const char *as3_fromCharCode(int32_t code)
 	return as3_strdup(b);
 }
 
+/* printf's "1.5e+05" / "1.5e-07" as AS3 writes them: "1.5e+5" / "1.5e-7" (no padded exponent) */
+static const char *num_exp_text(const char *b)
+{
+	char out[64];
+	const char *e = strchr(b, 'e');
+	if (e == NULL) {
+		return as3_strdup(b);
+	}
+	size_t n = (size_t)(e - b);
+	memcpy(out, b, n);
+	out[n++] = 'e';
+	out[n++] = e[1];
+	const char *d = e + 2;
+	while (*d == '0' && d[1] != 0) {
+		d++;
+	}
+	snprintf(out + n, sizeof out - n, "%s", d);
+	return as3_strdup(out);
+}
+
+/* (n).toExponential(digits): one digit before the point, digits after it (0..20, as toFixed clamps);
+   digits < 0 (no argument): as many as n needs to read back the same (ECMA-262 15.7.4.6).
+   It was not translated: the call failed as a method of null. */
+const char *as3_num_toExponential(Number n, int32_t digits)
+{
+	if (!isfinite(n)) {
+		return as3_num_str(n);
+	}
+	if (n == 0) {
+		n = 0; /* -0: "0e+0", no sign */
+	}
+	char b[64];
+	if (digits < 0) {
+		for (digits = 0; digits < 16; digits++) {
+			snprintf(b, sizeof b, "%.*e", (int)digits, n);
+			if (strtod(b, NULL) == n) {
+				break;
+			}
+		}
+	}
+	snprintf(b, sizeof b, "%.*e", (int)(digits > 20 ? 20 : digits), n);
+	return num_exp_text(b);
+}
+
+/* (n).toPrecision(precision): precision significant digits (1..21, clamped as toFixed clamps), written
+   with an exponent when it is below -6 or not below the precision (ECMA-262 15.7.4.7); precision < 0 (no
+   argument): String(n). It was not translated: the call failed as a method of null. */
+const char *as3_num_toPrecision(Number n, int32_t precision)
+{
+	if (precision < 0 || !isfinite(n)) {
+		return as3_num_str(n);
+	}
+	if (n == 0) {
+		n = 0;
+	}
+	int p = precision < 1 ? 1 : precision > 21 ? 21 : (int)precision;
+	char b[64];
+	snprintf(b, sizeof b, "%.*e", p - 1, n);
+	int e = atoi(strchr(b, 'e') + 1);
+	if (e < -6 || e >= p) {
+		return num_exp_text(b);
+	}
+	snprintf(b, sizeof b, "%.*f", p - 1 - e, n);
+	return as3_strdup(b);
+}
+
 /* Strings are UTF-8 here, AS3 counts UTF-16 units: positions and lengths are UTF-16 units. A character
    of 1-3 bytes is one unit; a 4-byte one (outside the BMP: an emoji) is two, a surrogate pair. A position
    in the middle of such a pair cuts it: charAt / substring give the lone surrogate there (3-byte form,
@@ -5051,6 +5117,10 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 	}
 	if (object.tag == ANY_T_NUM && strcmp(name, "toString") == 0) {
 		return any_str(as3_num_toString(object.u.n, argc > 0 ? AS3_INT(any_to_num(argv[0])) : 10));
+	}
+	if (object.tag == ANY_T_NUM && (strcmp(name, "toExponential") == 0 || strcmp(name, "toPrecision") == 0)) {
+		int32_t d = argc > 0 && argv[0].tag != ANY_T_UNDEF ? AS3_INT(any_to_num(argv[0])) : -1;
+		return any_str(name[2] == 'E' ? as3_num_toExponential(object.u.n, d) : as3_num_toPrecision(object.u.n, d));
 	}
 	const As3Class *k = class_of(object, &isClass);
 	if (k == NULL) {

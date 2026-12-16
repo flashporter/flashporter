@@ -515,8 +515,8 @@ class EmitCalls:
             return E("XmlList_%s(%s)" % (name, ", ".join([obj.c] + args)), m.type)
         if oct_.endswith(" *") and oct_[:-2] in ("Point", "Rectangle", "Matrix", "ColorTransform") and name == "toString" and not n.args:
             return E("%s_toString(%s)" % (oct_[:-2], self.null_checked(obj, "->")), "String")
-        if oct_ in NUM_CT and name in ("toString", "toFixed"):
-            a = self.conv(self.expr(n.args[0]), "int", "int32_t") if n.args else ("10" if name == "toString" else "0")
+        if oct_ in NUM_CT and name in ("toString", "toFixed", "toExponential", "toPrecision"):
+            a = self.conv(self.expr(n.args[0]), "int", "int32_t") if n.args else {"toString": "10", "toFixed": "0"}.get(name, "-1")
             return E("as3_num_%s(%s, %s)" % (name, obj.c, a), "String")
         if oct_ == "Any" and name == "toString" and not n.args:
             # with an argument (a Number's radix) the call is made at run time (T_UntypedRadix)
