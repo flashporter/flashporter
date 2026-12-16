@@ -31,7 +31,7 @@ name, tag, source SWF, output file, byte size, notes) and every error. A malform
 is recorded there and the export goes on; a movie the reader stops on is walked tag by
 tag from the raw stream instead.
 
-FWS and CWS are read by `swf.py`; ZWS (LZMA) is decompressed here with `lzma`.
+FWS, CWS and ZWS (LZMA) are read by `swf.py` (`swf.decompress`, the one copy every tool uses).
 
 ## What is not
 

@@ -4,7 +4,7 @@ DefineFont3 as SVG paths and JSON, and the raw CFF data of DefineFont4.
 
     python tools/swffont/export_fonts.py INPUT.swf OUTDIR [--id N] [--format svg|json|both]
 
-The SWF is read with tools/avm1/swf.py (FWS/CWS). A glyph is a SHAPE record:
+The SWF is read with tools/avm1/swf.py (FWS, CWS or ZWS). A glyph is a SHAPE record:
 fill style 1 is implied and there are no style arrays, so only the move-to and
 the edge records matter. Coordinates stay in the font's own EM square: 1024 for
 DefineFont and DefineFont2, 20480 for DefineFont3 (its SHAPE coordinates are 20

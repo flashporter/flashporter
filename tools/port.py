@@ -1104,14 +1104,14 @@ def own_asset(rel, f):
 
 def swf_symbol_id(path, symbol):
     """the character id the SWF's export table gives `symbol` (ExportAssets tag 56 or SymbolClass 76)"""
-    import zlib
     data = path.read_bytes()
-    if data[:3] == b"CWS":
-        body = zlib.decompress(data[8:])
-    elif data[:3] == b"FWS":
-        body = data[8:]
-    else:
+    if data[:3] not in (b"FWS", b"CWS", b"ZWS"):
         return None
+    avm1 = str(ENG / "tools" / "avm1")
+    if avm1 not in sys.path:
+        sys.path.insert(0, avm1)
+    import swf
+    body = swf.decompress(data, path)
     nbits = body[0] >> 3
     p = (5 + nbits * 4 + 7) // 8 + 4  # the rect, the frame rate, the frame count
     while p + 2 <= len(body):

@@ -19,7 +19,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avm1"))
 
-from swf import skip_filters, tag_stream  # noqa: E402
+from swf import decompress, skip_filters, tag_stream  # noqa: E402
 
 import output  # noqa: E402
 import shape  # noqa: E402
@@ -66,32 +66,6 @@ UNSUPPORTED_TAGS = {
 # of those, the ones whose body starts id then a RECT: their room is still known
 BOUNDS_TAGS = (11, 33, 37, 46, 84)
 MAX_SPRITE_DEPTH = 64
-
-
-def decompress(data):
-    """The body after the 8-byte header of a FWS, CWS or ZWS movie."""
-    sig = data[:3]
-    if sig == b"FWS":
-        return data[8:]
-    if sig == b"CWS":
-        return zlib.decompress(data[8:])
-    if sig == b"ZWS":
-        import lzma
-        if len(data) < 17:
-            raise ValueError("ZWS shorter than its header")
-        size = struct.unpack_from("<I", data, 8)[0]
-        stream = data[12:12 + size]
-        if len(stream) < 5:
-            raise ValueError("ZWS with a compressed length of %d" % size)
-        props, dict_size = stream[0], struct.unpack_from("<I", stream, 1)[0]
-        filters = [{"id": lzma.FILTER_LZMA1, "dict_size": max(dict_size, 4096),
-                    "lc": props % 9, "lp": (props // 9) % 5, "pb": props // 45}]
-        body = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters).decompress(stream[5:])
-        expected = struct.unpack_from("<I", data, 4)[0]
-        if expected and len(body) + 8 != expected:
-            raise ValueError("ZWS says %d bytes, %d decompressed" % (expected, len(body) + 8))
-        return body
-    raise ValueError("%r is not a SWF (FWS, CWS or ZWS)" % sig)
 
 
 def read_movie(path):

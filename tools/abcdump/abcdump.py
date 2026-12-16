@@ -15,7 +15,7 @@ each block as JSON (with --pcode also the code and its instructions).
     python tools/abcdump/abcdump.py game.swf --extract build/abc
 
 A raw .abc file (the output of --extract) is read too: it is one block.
-The SWF's tag stream comes from tools/avm1/swf.py (FWS/CWS only, as there);
+The SWF's tag stream comes from tools/avm1/swf.py (FWS, CWS or ZWS);
 DoABC (82: u32 flags, name, ABC) and the older DoAbc (72: ABC only) are read
 here. Everything else in the SWF is skipped.
 """
@@ -36,7 +36,7 @@ from abcfile import (  # noqa: E402
     METHOD_FLAGS, MN_KINDS, NS_KINDS, escape_string, parse,
 )
 from avm2_ops import disassemble  # noqa: E402
-from swf import read_rect, tag_stream  # noqa: E402
+from swf import decompress, read_rect, tag_stream  # noqa: E402
 
 CLASS_FLAGS = [(0x01, "sealed"), (0x02, "final"), (0x04, "interface"), (0x08, "protected-ns")]
 
@@ -59,30 +59,10 @@ def swf_tag_stream(path):
     data = Path(path).read_bytes()
     if len(data) < 8:
         raise ValueError("shorter than a SWF header")
-    sig = data[:3]
-    if sig == b"CWS":
-        try:
-            body = zlib.decompress(data[8:])
-        except zlib.error as e:
-            raise ValueError("CWS body does not inflate: %s" % e)
-    elif sig == b"FWS":
-        body = data[8:]
-    elif sig == b"ZWS":
-        # the 8-byte header, the compressed length (u32), the 5 LZMA properties
-        # bytes, then a raw LZMA1 stream (as swfexport.decompress)
-        import lzma
-        if len(data) < 17:
-            raise ValueError("ZWS shorter than its header")
-        size = struct.unpack_from("<I", data, 8)[0]
-        stream = data[12:12 + size]
-        if len(stream) < 5:
-            raise ValueError("ZWS with a compressed length of %d" % size)
-        props, dict_size = stream[0], struct.unpack_from("<I", stream, 1)[0]
-        filters = [{"id": lzma.FILTER_LZMA1, "dict_size": max(dict_size, 4096),
-                    "lc": props % 9, "lp": (props // 9) % 5, "pb": props // 45}]
-        body = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters).decompress(stream[5:])
-    else:
-        raise ValueError("%r is not read (FWS, CWS or ZWS)" % sig)
+    try:
+        body = decompress(data)
+    except zlib.error as e:
+        raise ValueError("CWS body does not inflate: %s" % e)
     if len(body) < 5:
         raise ValueError("SWF body shorter than its frame header")
     _w, _h, at = read_rect(body, 0)

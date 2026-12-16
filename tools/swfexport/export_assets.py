@@ -10,16 +10,14 @@ binary data (DefineBinaryData), text (DefineText/2, DefineEditText) and the
 symbol table (ExportAssets, SymbolClass) as symbols.csv. --manifest writes
 manifest.json with every asset and every error.
 
-A malformed tag is recorded in the manifest and the export goes on. FWS and CWS
-come from swf.py; ZWS (LZMA) is decompressed here. Shapes, fonts, buttons and
+A malformed tag is recorded in the manifest and the export goes on. FWS, CWS
+and ZWS (LZMA) come from swf.py. Shapes, fonts, buttons and
 scripts are not exported (scripts are as2c's part).
 """
 import argparse
 import json
-import lzma
 import struct
 import sys
-import tempfile
 import zlib
 from pathlib import Path
 
@@ -27,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avm1"))
 
 import swf  # noqa: E402
 from bytecode import Reader  # noqa: E402
-from swf import Bits, read_matrix, read_rect, tag_stream  # noqa: E402
+from swf import Bits, decompress, read_matrix, read_rect, tag_stream  # noqa: E402
 
 ALL_TYPES = ("image", "sound", "binary", "text", "symbolclass")
 
@@ -46,45 +44,10 @@ def tag_name(code):
 
 # --- the SWF ------------------------------------------------------------------
 
-def decompress(data):
-    """The body after the 8-byte header of a FWS, CWS or ZWS movie."""
-    sig = data[:3]
-    if sig == b"FWS":
-        return data[8:]
-    if sig == b"CWS":
-        return zlib.decompress(data[8:])
-    if sig == b"ZWS":
-        # ZWS: the 8-byte header, the compressed length (u32), the 5 LZMA
-        # properties bytes, then a raw LZMA1 stream (swf.py does not know it).
-        if len(data) < 17:
-            raise ValueError("ZWS shorter than its header")
-        size = struct.unpack_from("<I", data, 8)[0]
-        stream = data[12:12 + size]
-        if len(stream) < 5:
-            raise ValueError("ZWS with a compressed length of %d" % size)
-        props, dict_size = stream[0], struct.unpack_from("<I", stream, 1)[0]
-        filters = [{"id": lzma.FILTER_LZMA1, "dict_size": max(dict_size, 4096),
-                    "lc": props % 9, "lp": (props // 9) % 5, "pb": props // 45}]
-        body = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters).decompress(stream[5:])
-        expected = struct.unpack_from("<I", data, 4)[0]
-        if expected and len(body) + 8 != expected:
-            raise ValueError("ZWS says %d bytes, %d decompressed" % (expected, len(body) + 8))
-        return body
-    raise ValueError("%r is not a SWF (FWS, CWS or ZWS)" % sig)
-
 
 def read_movie(path):
-    """swf.py's Movie; ZWS goes through a temporary FWS (it takes FWS and CWS)."""
-    data = Path(path).read_bytes()
-    if data[:3] != b"ZWS":
-        return swf.read(path)
-    body = decompress(data)
-    with tempfile.TemporaryDirectory() as tmp:
-        fws = Path(tmp) / "movie.swf"
-        fws.write_bytes(b"FWS" + data[3:4] + struct.pack("<I", len(body) + 8) + body)
-        movie = swf.read(fws)
-    movie.path = str(path)
-    return movie
+    """swf.py's Movie (FWS, CWS or ZWS)."""
+    return swf.read(path)
 
 
 def sprite_tags(body, place, depth=0):
