@@ -1,0 +1,13 @@
+s 6 number
+post 5 6
+pre 6 number
+dec 4
+prop 11 number
+missing NaN
+index 2 number
+string 8 string
+string post 3 4
+bool 2
+null 1
+undef NaN
+word NaN

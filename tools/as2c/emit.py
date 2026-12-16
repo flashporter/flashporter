@@ -600,9 +600,12 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         if self.simple_lvalue(target, t):
             if (t.ct or self.ctype(t.t)) in NUM_CT:
                 return E(("%s%s" if prefix else "%s%s") % ((op, t.c) if prefix else (t.c, op)), t.t, t.ct)
-        # setter / dynamic target: x = x + 1
+        # setter / dynamic target: x = Number(x) + 1. ++ and -- turn the old value into a Number first,
+        # so a String "5" gives 6, not the "51" of x += 1 (SWFRecomp-CC avm2_typed_value_ops)
         one = Node("Num", node.line, text="1")
-        assign = self.x_Assign(Node("Assign", node.line, op="+=" if op == "++" else "-=", target=target, value=one))
+        value = Node("Binary", node.line, op="+" if op == "++" else "-",
+                     a=Node("Unary", node.line, op="+", value=target), b=one)
+        assign = self.x_Assign(Node("Assign", node.line, op="=", target=target, value=value))
         if prefix:
             return assign
         # a postfix expression is the OLD value, as a number (SharedObject.decode: s.charAt(at[0]++))
