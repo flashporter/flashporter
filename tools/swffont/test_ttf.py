@@ -98,6 +98,12 @@ class NegativeAdvanceTest(unittest.TestCase):
         rec = t["hdmx"][8:8 + size]
         self.assertEqual(list(rec[2 + 3:2 + 5]), [0, 6])
 
+    def test_negative_advance_is_zero_in_the_average_width(self):
+        # OS/2 xAvgCharWidth averages the same advances as hmtx: (512 + 0 + 512 + 0 + 600) / 5, not -40 in the sum
+        layout = (800, 200, 0, [-40, 600], [rect(0, 500, -700, 0), rect(0, 500, -600, 0)], [])
+        t = tables(ttf.from_define_font(48, define_font2([shape(GLYPH_A), shape(GLYPH_B)], layout=layout)))
+        self.assertEqual(struct.unpack_from(">h", t["OS/2"], 2)[0], 324)
+
 
 class NoLayoutTest(unittest.TestCase):
     def test_advance_is_width_plus_100(self):

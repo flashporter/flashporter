@@ -150,7 +150,8 @@ def build(name, glyphs, codes, ascent, descent, bold=False, italic=False):
                                  min((b[0] for b in real), default=0), 0, max((b[2] for b in real), default=0),
                                  1, 0, 0, 0, 0, 0, 0, 0, n)
     tables["maxp"] = struct.pack(">IHHHHHHHHHHHHHH", 0x00010000, n, max_pts, max_cont, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0)
-    avg = int(sum(advances) / max(1, len(advances)))
+    # a negative advance (SI16 in the SWF) counts as 0, as in hmtx and hdmx
+    avg = int(sum(max(0, a) for a in advances) / max(1, len(advances)))
     first = min(codes) if codes else 0x20
     last = max(codes) if codes else 0x20
     # OS/2 version 1: widths, weight, sub/superscript and strikeout, panose, ranges, vendor, selection, the
