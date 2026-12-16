@@ -1652,7 +1652,9 @@ const char *any_superclassName(Any a)
 const char *any_className(Any a)
 {
 	switch (a.tag) {
-	case ANY_T_NUM: return a.u.n == as3_floor(a.u.n) ? "int" : "Number";
+	/* Flash keeps a whole number in an int only in its 29 bits (-2^28 .. 2^28 - 1, Ruffle's int_edge_cases test);
+	   any other Number, -0, NaN and the infinities are "Number" (Infinity was "int": T_ClassNameNumber) */
+	case ANY_T_NUM: return a.u.n == as3_floor(a.u.n) && a.u.n >= -268435456.0 && a.u.n <= 268435455.0 && !(a.u.n == 0 && signbit(a.u.n)) ? "int" : "Number";
 	case ANY_T_BOOL: return "Boolean";
 	case ANY_T_STR: return "String";
 	case ANY_T_OBJ: return ((As3Object *)a.u.p)->klass ? ((As3Object *)a.u.p)->klass->name : "Object";
