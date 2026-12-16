@@ -17,7 +17,7 @@ new 3 4
 0 0 1 1
 0 <p/>
 again 0
-[first <second<&>] 1 a & b 2 "
+[first <second<&>] 1 a & b 4 "
 0
 TypeError 1090
 TypeError 1085

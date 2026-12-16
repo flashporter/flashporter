@@ -24,4 +24,7 @@ text,element,text,
 </e> firstlast
 text hello hello
 one 3 0
+0 1 <o>alpha</o> alpha
+<s2/> 2 alphasolo
+2 2 two true
 attribute

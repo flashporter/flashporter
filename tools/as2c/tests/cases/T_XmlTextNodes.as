@@ -40,6 +40,19 @@ package {
 			tn.z = "1";
 			tn.@w = "2";
 			trace(tn.toXMLString(), x.children().length(), tn.children().length());
+			// appendChild moves a text node out of its parent, whose text goes with it
+			var m:XML = <m>alpha<n/></m>;
+			var o:XML = <o/>;
+			o.appendChild(m.children()[0]);
+			trace(m.text().length(), m.children().length(), o.toXMLString(), o.toString());
+			var s2:XML = <s2>solo</s2>;
+			o.appendChild(s2.children()[0]);
+			trace(s2.toXMLString(), o.children().length(), o.toString());
+			// delete on an XMLList item that is text
+			var d:XML = <d>one<b/>two</d>;
+			var kids:XMLList = d.children();
+			delete kids[0];
+			trace(kids.length(), d.children().length(), d.text(), d.toString() == d.toXMLString());
 			// an attribute
 			trace(<g h="1"/>.attributes()[0].nodeKind());
 		}
