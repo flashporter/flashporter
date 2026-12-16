@@ -724,6 +724,36 @@ static bool own_key(uint32_t code)
 	return false;
 }
 
+/* Flash_hostKeys / Flash_hostPointer (a host's own keyboard and mouse: the web build) */
+static uint32_t hostKeys[FLASH_MAX_KEYS];
+static int hostKeyCount;
+static bool hostMouse, hostInside, hostDown;
+static Number hostX, hostY;
+
+void Flash_hostKeys(const uint32_t *codes, int count)
+{
+	hostKeyCount = 0;
+	for (int i = 0; i < count && hostKeyCount < FLASH_MAX_KEYS; i++)
+		if (codes[i] != 0 && codes[i] != FLASH_KEY_MOUSE) {
+			hostKeys[hostKeyCount++] = codes[i];
+		}
+}
+
+void Flash_hostPointer(bool inside, bool down, Number x, Number y)
+{
+	hostMouse = true;
+	hostInside = inside, hostDown = down, hostX = x, hostY = y;
+}
+
+static bool host_key(uint32_t code)
+{
+	for (int i = 0; i < hostKeyCount; i++)
+		if (hostKeys[i] == code) {
+			return true;
+		}
+	return false;
+}
+
 /* this key is down now, or not: the events when that is new */
 static void key_set(uint32_t code, bool now)
 {
@@ -864,23 +894,27 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		if (code == FLASH_KEY_MOUSE) {
 			continue;
 		}
-		key_set(code, ((buttons & codeButtons[c]) != 0 && key_down(buttons, code, NULL)) || own_key(code));
+		key_set(code, ((buttons & codeButtons[c]) != 0 && key_down(buttons, code, NULL)) || own_key(code) || host_key(code));
 	}
-	/* the keys of the game's own lower screen that no console button is (PortHooks_key) */
-	static uint32_t extra[MAX_OWN_KEYS];
+	/* the keys of the game's own lower screen (PortHooks_key) and of the host's keyboard that no console button is */
+	static uint32_t extra[MAX_OWN_KEYS + FLASH_MAX_KEYS];
 	static int extraCount;
 	for (int i = 0; i < extraCount; i++)
-		if (!own_key(extra[i])) {
+		if (!own_key(extra[i]) && !host_key(extra[i])) {
 			key_set(extra[i], false);
 		}
 	extraCount = 0;
-	for (int i = 0; i < ownKeyCount; i++) {
+	for (int i = 0; i < ownKeyCount + hostKeyCount; i++) {
+		uint32_t code = i < ownKeyCount ? ownKeys[i] : hostKeys[i - ownKeyCount];
 		int c = 0;
-		while (c < codeCount && codes[c] != ownKeys[i])
+		while (c < codeCount && codes[c] != code)
 			c++;
-		if (c == codeCount) {
-			extra[extraCount++] = ownKeys[i];
-			key_set(ownKeys[i], true);
+		int e = 0;
+		while (e < extraCount && extra[e] != code)
+			e++;
+		if (c == codeCount && e == extraCount) {
+			extra[extraCount++] = code;
+			key_set(code, true);
 		}
 	}
 	/* the mouse button (a FLASH_KEY_MOUSE line): at the pointer, or on the Flixel button of its label */
@@ -904,7 +938,7 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		fy = fy < 0 ? 0 : fy > 0.9999 ? 0.9999 : fy;
 		sx = stageArea.sx + fx * stageArea.sw, sy = stageArea.sy + fy * stageArea.sh;
 	}
-	if (bottomOwn && !stageKept) {
+	if (bottomOwn && !stageKept && !hostMouse) {
 		pointerSet = false;
 	}
 	if (!pointerSet && !touching) {
@@ -914,23 +948,35 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		pointerSet = true;
 	}
 	bool began = pen.phase == PEN_UP && touching, wasPen = pen.phase != PEN_UP;
-	touching = Pen_step(&pen, touching, sx, sy, began && click_on_release());
-	if (pen.phase != PEN_UP || wasPen) {
-		sx = pen.x, sy = pen.y;
-	} else if (mouseButton) {
-		/* a button that is the mouse button: a click where the pointer is, or (from the frame it goes
-		   down) on the Flixel button of its label; it comes up where it went down */
-		Number bx = pen.x, by = pen.y;
-		if (lastTouching) {
-			bx = lastX, by = lastY;
-		} else if (label != NULL && !button_point(label, &bx, &by)) {
-			mouseButton = false; /* no such button now */
+	bool over = false;
+	if (hostMouse) {
+		/* the host's mouse, in stage pixels: over the stage with its button up is a hover (Pen_step's PEN_OVER), and the
+		   pointer stays where it left the stage. (A console button that is the mouse button is not looked at.) */
+		touching = hostDown;
+		over = hostInside && !hostDown;
+		if (touching || over) {
+			pen.x = hostX, pen.y = hostY, pointerSet = true;
 		}
-		touching = mouseButton;
-		sx = bx, sy = by;
+		sx = pen.x, sy = pen.y;
+	} else {
+		touching = Pen_step(&pen, touching, sx, sy, began && click_on_release());
+		over = pen.phase == PEN_OVER;
+		if (pen.phase != PEN_UP || wasPen) {
+			sx = pen.x, sy = pen.y;
+		} else if (mouseButton) {
+			/* a button that is the mouse button: a click where the pointer is, or (from the frame it goes
+			   down) on the Flixel button of its label; it comes up where it went down */
+			Number bx = pen.x, by = pen.y;
+			if (lastTouching) {
+				bx = lastX, by = lastY;
+			} else if (label != NULL && !button_point(label, &bx, &by)) {
+				mouseButton = false; /* no such button now */
+			}
+			touching = mouseButton;
+			sx = bx, sy = by;
+		}
 	}
 	const As3Class *display = as3_class_named("DisplayObject");
-	bool over = pen.phase == PEN_OVER;
 	if ((touching || over) && display != NULL) {
 		dyn_set(any_class(display), "pointerX", any_num(sx));
 		dyn_set(any_class(display), "pointerY", any_num(sy));
@@ -967,7 +1013,7 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		/* between touches the mouse stays where the stylus was, so what the game shows for the thing under it (a
 		   tool tip, a price) can still be read; it went off the stage until 2026-12-03, only to hide the arrow
 		   (cursor_hide does that now). No touch yet, or only a console button that is the mouse button: off it. */
-		bool stay = pointerSet && (!bottomOwn || stageKept);
+		bool stay = pointerSet && (hostMouse || !bottomOwn || stageKept);
 		dyn_set(any_class(display), "pointerX", any_num(stay ? pen.x : FLASH_POINTER_AWAY));
 		dyn_set(any_class(display), "pointerY", any_num(stay ? pen.y : FLASH_POINTER_AWAY));
 		if (!stay) {

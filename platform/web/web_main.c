@@ -8,6 +8,9 @@
  * The picture is the stage at its own size (what the Flash Player shows), drawn as on the PC: the GPU path with its
  * commands played on the CPU (Flash_gpuReference), copied to the canvas each frame that ran.
  *
+ * The keyboard and the mouse are the page's (Flash_hostKeys, Flash_hostPointer): the keys by their key codes, which
+ * are Flash's (flash.ui.Keyboard), and the mouse, or a finger on a touch screen, over the canvas in stage pixels.
+ *
  * The memory collector (as3/as3gc.c) finds what a function holds by reading the C stack. WebAssembly keeps a function's
  * locals outside the memory the collector reads; the build spills them to the C stack before every call
  * (tools/port.py web: Binaryen's spill-pointers pass), so a collection inside a frame sees them as on the PC. */
@@ -18,6 +21,7 @@
 #include <emscripten/stack.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 
 void host_gc_roots(void); /* platform/host/gcroots.c: the global variables */
@@ -74,6 +78,148 @@ static void present(BitmapData *picture)
 	web_present(rgba, picture->width, picture->height);
 }
 
+/* ---- the keyboard and the mouse: the page's events (web_listen) set these; each game frame passes them on. A key
+   or a click that went down and up between two game frames still counts as down for one frame. */
+static uint8_t keyDown[256], keyPulse[256];
+static bool mouseInside, mouseDown, mousePulse;
+static double mouseX, mouseY;
+
+EMSCRIPTEN_KEEPALIVE void web_key(int code, int down)
+{
+	if (code <= 0 || code >= 256) {
+		return;
+	}
+	keyDown[code] = down != 0;
+	if (down) {
+		keyPulse[code] = 1;
+	}
+}
+
+/* the page lost the keyboard (another window): no key stays down */
+EMSCRIPTEN_KEEPALIVE void web_keys_up(void)
+{
+	memset(keyDown, 0, sizeof keyDown);
+}
+
+EMSCRIPTEN_KEEPALIVE void web_mouse(int inside, int down, double x, double y)
+{
+	mouseInside = inside != 0, mouseDown = down != 0, mouseX = x, mouseY = y;
+	if (down) {
+		mousePulse = true;
+	}
+}
+
+/* the page lost the keyboard or got it back: Event.DEACTIVATE / ACTIVATE, as the Flash Player sends them */
+EMSCRIPTEN_KEEPALIVE void web_active(int on)
+{
+	static bool active = true;
+	if ((on != 0) != active) {
+		active = on != 0;
+		Flash_active(active);
+	}
+}
+
+static void host_input(void)
+{
+	uint32_t codes[FLASH_MAX_KEYS];
+	int n = 0;
+	for (int c = 1; c < 256; c++) {
+		if ((keyDown[c] || keyPulse[c]) && n < FLASH_MAX_KEYS) {
+			codes[n++] = (uint32_t)c;
+		}
+		keyPulse[c] = 0;
+	}
+	Flash_hostKeys(codes, n);
+	Flash_hostPointer(mouseInside, mouseDown || mousePulse, mouseX, mouseY);
+	mousePulse = false;
+}
+
+/* The page's events. The keys a game plays with (arrows, space, tab, backspace, page up and down, home, end) do not
+   scroll or leave the page. A browser gives a few keys other codes than Flash: Firefox's ; = - */
+EM_JS(void, web_listen, (void), {
+	var canvas = Module['canvas'];
+	var flashCode = function(e) {
+		var c = e.keyCode;
+		if (c == 59) {
+			return 186;
+		}
+		if (c == 61) {
+			return 187;
+		}
+		if (c == 173) {
+			return 189;
+		}
+		return c;
+	};
+	var gameKey = function(c) {
+		return c == 8 || c == 9 || (c >= 32 && c <= 40);
+	};
+	var key = function(e, down) {
+		var c = flashCode(e);
+		if (e.ctrlKey || e.metaKey || e.altKey) {
+			if (down) {
+				return;
+			}
+		} else if (gameKey(c)) {
+			e.preventDefault();
+		}
+		_web_key(c, down ? 1 : 0);
+	};
+	window.addEventListener('keydown', function(e) { key(e, true); });
+	window.addEventListener('keyup', function(e) { key(e, false); });
+	window.addEventListener('blur', function() {
+		_web_keys_up();
+		_web_active(0);
+	});
+	window.addEventListener('focus', function() { _web_active(1); });
+	if (!canvas) {
+		return;
+	}
+	var down = false;
+	var at = function(x, y) {
+		var r = canvas.getBoundingClientRect();
+		var inside = x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+		var sx = r.width > 0 ? (x - r.left) * canvas.width / r.width : 0;
+		var sy = r.height > 0 ? (y - r.top) * canvas.height / r.height : 0;
+		_web_mouse(inside ? 1 : 0, down ? 1 : 0, sx, sy);
+	};
+	canvas.addEventListener('mousedown', function(e) {
+		if (e.button != 0) {
+			return;
+		}
+		canvas.focus();
+		down = true;
+		at(e.clientX, e.clientY);
+		e.preventDefault();
+	});
+	window.addEventListener('mouseup', function(e) {
+		if (e.button != 0) {
+			return;
+		}
+		down = false;
+		at(e.clientX, e.clientY);
+	});
+	window.addEventListener('mousemove', function(e) { at(e.clientX, e.clientY); });
+	document.addEventListener('mouseleave', function() {
+		var r = canvas.getBoundingClientRect();
+		at(r.left - 1, r.top - 1);
+	});
+	/* a touch screen: one finger is the mouse, its button down while it touches */
+	var touch = function(e, now) {
+		var t = e.changedTouches[0];
+		if (!t) {
+			return;
+		}
+		down = now;
+		at(t.clientX, t.clientY);
+		e.preventDefault();
+	};
+	canvas.addEventListener('touchstart', function(e) { touch(e, true); }, {passive: false});
+	canvas.addEventListener('touchmove', function(e) { touch(e, true); }, {passive: false});
+	canvas.addEventListener('touchend', function(e) { touch(e, false); }, {passive: false});
+	canvas.addEventListener('touchcancel', function(e) { touch(e, false); }, {passive: false});
+});
+
 /* the clock: getTimer() is the time since the start, read once a game frame (as on the 3DS) */
 static double startMs, dueMs;
 
@@ -95,6 +241,7 @@ static void frame(void)
 	for (int i = 0; i < MOST_FRAMES && now >= dueMs; i++) {
 		dueMs += period;
 		As3_fixedClockMs = (int32_t)now;
+		host_input();
 		Flash_input(0, false, 0, 0);
 		Flash_frame();
 		as3_gc_safe_point(); /* the last list was played: nothing refers to its bitmaps any more */
@@ -134,6 +281,7 @@ int main(void)
 	startMs = emscripten_get_now();
 	dueMs = 0;
 	present(Flash_stagePicture());
+	web_listen();
 	emscripten_set_main_loop(frame, 0, false); /* at each screen refresh; main returns and the page goes on */
 	return 0;
 }

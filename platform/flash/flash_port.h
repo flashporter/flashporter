@@ -78,6 +78,13 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 /* touchX / touchY: lower-screen pixels (see Flash_fitBottom). A key code may come from several
    buttons: it is down while any of them is. */
 void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY);
+/* A host with a keyboard and a mouse of its own (the web build), before Flash_input. Flash_hostKeys: the Flash key
+   codes (flash.ui.Keyboard) that are down now; each is down while it is in the list, besides the keys of the console
+   buttons. Flash_hostPointer: the mouse, in stage pixels, instead of the stylus: inside = over the stage, down = its
+   button; once called, Flash_input takes the mouse from it and touchX / touchY count no more. A console calls
+   neither. */
+void Flash_hostKeys(const uint32_t *codes, int count);
+void Flash_hostPointer(bool inside, bool down, Number x, Number y);
 /* the stage's place on the top screen (StageScaleMode.SHOW_ALL): scale and top-left corner */
 void Flash_fit(Number *scale, Number *ox, Number *oy);
 /* the stage's place on the lower screen (320 x 240), the same way */
