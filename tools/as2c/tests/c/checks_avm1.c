@@ -243,3 +243,30 @@ static int check_avm1(int argc, char **argv)
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
+
+/* @avm1_catch_finally: avm1.c Try: an error thrown in the catch block runs the finally block, then goes on (the
+   catch block ran outside any try: the finally block was skipped) */
+static int check_avm1_catch_finally(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	/* try { throw "a" } catch (e) { throw "b" } finally { f = 1 } */
+	static const unsigned char code[] = {
+		0x8F, 0x09, 0x00, 0x03, 0x07, 0x00, 0x07, 0x00, 0x0F, 0x00, 'e', 0x00,
+		0x96, 0x03, 0x00, 0x00, 'a', 0x00, 0x2A,
+		0x96, 0x03, 0x00, 0x00, 'b', 0x00, 0x2A,
+		0x96, 0x03, 0x00, 0x00, 'f', 0x00, 0x96, 0x05, 0x00, 0x07, 0x01, 0x00, 0x00, 0x00, 0x1D};
+	Avm1 *vm = Avm1_new();
+	As3Try t;
+	as3_try_enter(&t);
+	if (setjmp(t.jb) == 0) {
+		Avm1_run(vm, code, sizeof code);
+		as3_try_leave();
+		printf("the error of the catch block did not go on\n");
+		return 1;
+	}
+	const char *e = any_to_str(t.error);
+	if (e == NULL || strcmp(e, "b") != 0) { printf("the error that went on is %s, not b\n", e ? e : "null"); return 1; }
+	if (any_to_num(Avm1_getVarName(vm, "f")) != 1) { printf("the finally block did not run\n"); return 1; }
+	printf("ok\n");
+	return 0;
+}

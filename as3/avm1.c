@@ -3063,24 +3063,28 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			const unsigned char *tryCode = vm->code;
 			uint32_t tryLength = vm->length;
 			int tryDepth = vm->depth;
+			/* the interpreter's state as it was at the Try, after a throw from deeper calls */
+#define AVM1_TRY_RESTORE() do { \
+				vm->stackBase = tryBase; \
+				if (vm->stack->length > tryStackLen) { \
+					List_setLength(vm->stack, tryStackLen, ANY_UNDEF); \
+				} \
+				AS3_STORE_WB(Any *, vm->registers, tryRegs); \
+				vm->registerCount = tryRegCount; \
+				AS3_STORE_WB(As3Dict *, vm->scope, tryScope); \
+				AS3_STORE_WB_ANY(vm->thisArg, tryThis); \
+				AS3_STORE_WB(As3List *, vm->constantPool, tryPool); \
+				vm->code = tryCode; \
+				vm->length = tryLength; \
+				vm->depth = tryDepth; \
+			} while (0)
 			as3_try_enter(&t);
 			if (setjmp(t.jb) == 0) {
 				vm->at = tryStart;
 				ok = run_to(vm, catchStart, &returned);
 				as3_try_leave();
 			} else {
-				vm->stackBase = tryBase;
-				if (vm->stack->length > tryStackLen) {
-					List_setLength(vm->stack, tryStackLen, ANY_UNDEF);
-				}
-				AS3_STORE_WB(Any *, vm->registers, tryRegs);
-				vm->registerCount = tryRegCount;
-				AS3_STORE_WB(As3Dict *, vm->scope, tryScope);
-				AS3_STORE_WB_ANY(vm->thisArg, tryThis);
-				AS3_STORE_WB(As3List *, vm->constantPool, tryPool);
-				vm->code = tryCode;
-				vm->length = tryLength;
-				vm->depth = tryDepth;
+				AVM1_TRY_RESTORE();
 				/* the thrown value is t.error; the try has been taken off the stack */
 				if ((flags & 1) == 0) { /* no catch block: finally, then the error goes on */
 					if (finallySize > 0) {
@@ -3104,8 +3108,29 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 				}
 				returned = false;
 				vm->at = catchStart;
-				ok = run_to(vm, finallyStart, &returned);
+				if (finallySize == 0) {
+					ok = run_to(vm, finallyStart, &returned);
+				} else {
+					/* an error thrown in the catch block: the finally block runs, then the error goes on
+					   (the catch block ran outside any try, and the finally block was skipped) */
+					As3Try c;
+					as3_try_enter(&c);
+					if (setjmp(c.jb) == 0) {
+						ok = run_to(vm, finallyStart, &returned);
+						as3_try_leave();
+					} else {
+						AVM1_TRY_RESTORE();
+						bool fret = false;
+						vm->at = finallyStart;
+						if (!run_to(vm, after, &fret)) {
+							return false;
+						}
+						as3_throw(c.error);
+						return true; /* not reached */
+					}
+				}
 			}
+#undef AVM1_TRY_RESTORE
 			if (!ok) {
 				return false;
 			}
