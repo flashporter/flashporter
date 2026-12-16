@@ -131,3 +131,31 @@ class As2cRegressions(unittest.TestCase):
             self.assertIsNotNone(merged)
             self.assertIn("extra.h", merged)
             self.assertLess(merged.index("extra.h"), merged.index("Sample_run"))
+
+    def test_roots_with_no_known_class_fail(self):
+        # a misspelt --roots name linked nothing: the output came out nearly empty and as2c exited 0
+        # (audit CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:235-241). An unknown name beside a known one is
+        # reported and left out.
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / "src"
+            src.mkdir()
+            (src / "Main.as").write_text(
+                "package {\n"
+                "  public class Main { public static function run():void { trace(1); } }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            def run(*roots):
+                return subprocess.run(
+                    [sys.executable, str(AS2C / "as2c.py"), "--src", str(src), "--out", str(Path(folder) / "gen"),
+                     "--engine", str(ROOT), "--roots", *roots],
+                    capture_output=True, text=True,
+                )
+            res = run("Mian")
+            self.assertNotEqual(res.returncode, 0, res.stdout)
+            self.assertIn("--roots: no such class: Mian", res.stderr)
+            res = run("Main", "Nope")
+            self.assertEqual(res.returncode, 0, res.stderr + "\n" + res.stdout)
+            self.assertIn("--roots: no such class, left out: Nope", res.stdout)
+            self.assertTrue((Path(folder) / "gen" / "Main.c").exists())

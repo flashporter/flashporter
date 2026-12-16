@@ -252,6 +252,16 @@ def main():
     if a.roots:
         # the game, its Flixel and the library: what the compiler links from the document class; the
         # Flash Player part (platform/flash) makes Stage, KeyboardEvent... by name
+        # a root that names no class (a typing error in port.json "keep" or the document class) linked
+        # nothing and the output came out nearly empty with exit 0; --only already refuses an unknown name
+        # (audit CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:235-241)
+        known = {getattr(c, "fn_name", None) or getattr(c, "simple", None) or c.name for f in w.files for c in f.classes}
+        known |= {error_stem(e) for e in w.errors}
+        unknown = [n for n in a.roots if n not in known]
+        if len(unknown) == len(a.roots):
+            sys.exit("as2c: --roots: no such class: %s" % ", ".join(unknown))
+        if unknown:
+            print("as2c: --roots: no such class, left out: %s" % ", ".join(unknown))
         # a file that did not parse still counts as a name (a linked class naming it keeps its error)
         not_linked, linked = keep_linked(w, list(w.files), a.roots, always=("Stage", "KeyboardEvent", "MouseEvent", "Bitmap", "DisplayObject", "RegExp"),
                                          unparsed={error_stem(e) for e in w.errors})
