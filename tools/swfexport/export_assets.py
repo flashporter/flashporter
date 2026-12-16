@@ -324,8 +324,25 @@ def _pillow():
     return Image
 
 
+def jpeg3_straight(rgba):
+    """DefineBitsJPEG3's colours are premultiplied by its alpha; a PNG keeps them straight.
+
+    Each colour is first clamped to its alpha, as Flash Player does for JPEG3 files whose colours
+    are not premultiplied (Ruffle, render/src/utils.rs decode_jpeg), then divided by the alpha with
+    FFDec's arithmetic for JPEG3, floor(c * 255.0 / a) (DefineBitsJPEG3Tag.getImage): c * 255 // a
+    is the same number. An alpha of 0 gives colour 0, as the clamp does in Flash (FFDec writes 255
+    there for a colour above 0; the pixel is invisible either way)."""
+    out = bytearray(rgba)
+    for i in range(0, len(out), 4):
+        a = out[i + 3]
+        if a < 255:
+            for k in range(3):
+                out[i + k] = min(out[i + k], a) * 255 // a if a else 0
+    return bytes(out)
+
+
 def merge_jpeg_alpha(jpeg, alpha):
-    """A JPEG's pixels with alpha (one byte a pixel) as (w, h, RGBA), or None.
+    """A JPEG's pixels with alpha (one byte a pixel) as straight (w, h, RGBA), or None.
 
     None when Pillow is not installed, when Pillow cannot read the JPEG or when the
     alpha is not one byte a pixel: the caller then keeps the two parts apart."""
@@ -345,7 +362,7 @@ def merge_jpeg_alpha(jpeg, alpha):
         return None
     out = bytearray(rgba)
     out[3::4] = alpha
-    return w, h, bytes(out)
+    return w, h, jpeg3_straight(out)
 
 
 # --- fonts (glyph index -> character) ------------------------------------------

@@ -133,6 +133,13 @@ class Jpeg3Test(unittest.TestCase):
         self.assertEqual((w, h), (2, 2))
         self.assertEqual(rgba[3::4], self.alpha)
 
+    def test_merged_colours_are_straight(self):
+        # JPEG3 colours are premultiplied: (200, 100, 50) is clamped to the alpha, then divided by it
+        # (Flash clamps, Ruffle render/src/utils.rs; FFDec DefineBitsJPEG3Tag: floor(c * 255.0 / a))
+        rgba = embeds.ea.decode_png(embeds.image_png(embeds.Embeds(self.path).tags[8]))[2]
+        self.assertEqual([tuple(rgba[i:i + 4]) for i in range(0, 16, 4)],
+                         [(0, 0, 0, 0), (255, 255, 150, 85), (255, 150, 75, 170), (200, 100, 50, 255)])
+
     def test_alpha_of_another_size_keeps_the_jpeg(self):
         e = embeds.Embeds(self.path)
         self.assertEqual(e.file_name(9), "9_game.Odd.jpg")

@@ -18,7 +18,7 @@ named `<id>_<symbol name>.<ext>` when ExportAssets / SymbolClass names the chara
 | type | tags | output |
 | --- | --- | --- |
 | image | DefineBitsJPEG2 (21) | the embedded JPEG / PNG / GIF as it is |
-| | DefineBitsJPEG3 (35) | PNG with the alpha merged; without Pillow, the image part and the zlib alpha as a gray PNG (or raw) |
+| | DefineBitsJPEG3 (35) | PNG with the alpha merged (a JPEG's colours are premultiplied: clamped to the alpha, then made straight); without Pillow, the image part and the zlib alpha as a gray PNG (or raw) |
 | | DefineBitsLossless (20) | PNG (palette 8-bit, 15-bit RGB, 32-bit) |
 | | DefineBitsLossless2 (36) | PNG (palette 8-bit with alpha, 32-bit ARGB) |
 | sound | DefineSound (14) | MP3 as it is; PCM (formats 0 and 3) as WAV; ADPCM as raw |

@@ -12,7 +12,8 @@ ids), so the names must be FFDec's:
 - a sprite or shape: `source="/_assets/assets.swf", symbol="symbol<id>"`, a file FFDec does not write (port.py
   leaves such an Embed out, as with FFDec's export).
 
-Pictures: DefineBitsLossless/2 as PNG (the colours as FFDec writes them: see unpremultiply), sounds: MP3 as it is in
+Pictures: DefineBitsLossless/2 as PNG (the colours as FFDec writes them: see unpremultiply), DefineBitsJPEG3 with a
+JPEG as PNG with straight colours when Pillow can merge the alpha (export_assets.jpeg3_straight), sounds: MP3 as it is in
 the SWF, data: DefineBinaryData as it is.
 """
 import struct

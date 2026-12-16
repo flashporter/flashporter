@@ -330,8 +330,18 @@ class ExportTest(unittest.TestCase):
         w, h, rgba = ea.decode_png((out / "image" / "24.png").read_bytes())
         self.assertEqual((w, h), (4, 2))
         self.assertEqual(rgba[3::4], alpha)
-        self.assertEqual(rgba[0::4], pixels[0::4])   # the colours as Pillow decodes them
+        # the colours as Pillow decodes them, made straight (jpeg3_straight)
+        merged = bytearray(pixels)
+        merged[3::4] = alpha
+        self.assertEqual(rgba, ea.jpeg3_straight(bytes(merged)))
+        self.assertEqual(rgba[0:4], bytes([0, 0, 0, 0]))      # alpha 0: no colour left
+        self.assertEqual(rgba[12:16], bytes([255, 255, 255, 24]))   # white at alpha 24: still white
         self.assertEqual(man["errors"], [])
+
+    def test_jpeg3_straight(self):
+        # premultiplied colours clamped to alpha, then c * 255 // a (FFDec's floor(c * 255.0 / a))
+        self.assertEqual(ea.jpeg3_straight(bytes([200, 100, 50, 128, 64, 64, 64, 64, 9, 8, 7, 0, 1, 2, 3, 255])),
+                         bytes([255, 199, 99, 128, 255, 255, 255, 64, 0, 0, 0, 0, 1, 2, 3, 255]))
 
     def test_jpeg3_jpeg_alpha_parts_without_pillow(self):
         jpeg, alpha, _pixels, data = self.jpeg3_with_pillow(25, lambda n: b"\x80" * n)
