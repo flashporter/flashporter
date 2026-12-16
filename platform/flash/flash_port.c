@@ -384,6 +384,7 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 	/* a Flash program never frees memory itself: the collector is always on (as3/as3gc.c) */
 	as3_gc_enabled = true;
 	As3_stepHook = Port_note; /* as2c --trace: a line before each statement of the traced functions */
+	As3_noteHook = Flash_noteHook; /* as3_report: also in runtime.log on the 3DS (NULL on the PC: stderr only) */
 	PortHooks_startLanguage();
 	Game_static_init();
 	if (Flash_game.keys != NULL) {

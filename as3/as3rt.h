@@ -1065,6 +1065,15 @@ Any as3_make_error(const char *type, const char *message, int32_t id);
 /* getDefinitionByName(name): the class, or a ReferenceError (as3_throw) */
 const As3Class *as3_getDefinitionByName(const char *name);
 void as3_warn(const char *what, const char *detail); /* a problem that AS3 would ignore silently: logged once per text */
+/* a line about a problem the program goes on after (a missing asset, an unsupported feature): on stderr and,
+   when the platform sets As3_noteHook (the 3DS: runtime.log), there too, so that one file holds them with
+   the frame times around them (audit T10). No newline at the end of fmt */
+extern void (*As3_noteHook)(const char *line);
+void as3_report(const char *fmt, ...)
+#if defined(__GNUC__)
+	__attribute__((format(printf, 1, 2)))
+#endif
+	;
 void as3_warn_report(FILE *out); /* the warnings so far, most seen first (nothing when there is none) */
 
 /* what as2c could not translate: evaluates to undefined and logs the place once */

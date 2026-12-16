@@ -211,7 +211,7 @@ static AgalProgram agal_decode(As3Bytes *bytes)
 		in.opcode = agal_int(bytes, at);
 		if ((in.opcode > AGAL_EIF && in.opcode < AGAL_KIL) || in.opcode > AGAL_SNE) {
 			/* not an opcode of this AGAL: the stream cannot be followed any further */
-			fprintf(stderr, "Stage3D: unknown AGAL opcode %u, the rest of the program is skipped\n", (unsigned)in.opcode);
+			as3_report("Stage3D: unknown AGAL opcode %u, the rest of the program is skipped", (unsigned)in.opcode);
 			break;
 		}
 		at += 4;
@@ -238,7 +238,7 @@ static AgalProgram agal_decode(As3Bytes *bytes)
 			at += 20 - registerBytes;
 		}
 		if (!agal_known(in.opcode)) {
-			fprintf(stderr, "Stage3D: unknown AGAL opcode %u skipped\n", (unsigned)in.opcode);
+			as3_report("Stage3D: unknown AGAL opcode %u skipped", (unsigned)in.opcode);
 		}
 		if (p.count == capacity) {
 			agal_grow(&p, &capacity);

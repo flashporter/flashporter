@@ -241,7 +241,7 @@ static Font *font_load(const char *name, int size)
 	   2026-11-21). */
 	if (!font_read(f, name, size) && !font_read_near(f, name, size) && !font_read(f, "system", size) &&
 		!font_read_near(f, "system", size)) {
-		fprintf(stderr, "missing font %s_%d\n", name, size);
+		as3_report("missing font %s_%d", name, size);
 		f->ascent = size;
 		f->lineHeight = size + 2;
 	}

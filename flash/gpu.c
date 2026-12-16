@@ -1868,7 +1868,7 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 	if (offsets && (source->gpuSurface || source->gpuView || source->pixels == NULL)) {
 		static bool told; /* ADAPTATION: the GPU draws a picture with multipliers only */
 		if (!told) {
-			fprintf(stderr, "gpu: BitmapData.draw: colour offsets on a GPU picture are drawn as multipliers only\n");
+			as3_report("gpu: BitmapData.draw: colour offsets on a GPU picture are drawn as multipliers only");
 		}
 		told = true;
 	}

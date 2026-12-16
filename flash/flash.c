@@ -1531,7 +1531,7 @@ static bool embed_read(const char *embedName, EmbedImage *e, uint32_t *(*pixelsF
 	uint32_t header[2] = {0, 0};
 	if (f == NULL || fread(header, sizeof header, 1, f) != 1) {
 		if (f == NULL) {
-			fprintf(stderr, "missing embedded image %s\n", path);
+			as3_report("missing embedded image %s", path);
 		} else {
 			fclose(f);
 		}
@@ -1541,7 +1541,7 @@ static bool embed_read(const char *embedName, EmbedImage *e, uint32_t *(*pixelsF
 	bool rle = (header[0] & EMBED_RLE) != 0, palette = (header[0] & EMBED_PALETTE) != 0;
 	bool deflated = (header[0] & EMBED_DEFLATE) != 0;
 	if (!embed_size_ok(header[0] & EMBED_WIDTH, header[1])) {
-		fprintf(stderr, "damaged embedded image %s (%ux%u)\n", path, (unsigned)(header[0] & EMBED_WIDTH), (unsigned)header[1]);
+		as3_report("damaged embedded image %s (%ux%u)", path, (unsigned)(header[0] & EMBED_WIDTH), (unsigned)header[1]);
 		fclose(f);
 		e->missing = true;
 		return false;
@@ -1599,7 +1599,7 @@ static bool embed_read(const char *embedName, EmbedImage *e, uint32_t *(*pixelsF
 		free(code);
 	}
 	if (o < n) {
-		fprintf(stderr, "truncated embedded image %s\n", path);
+		as3_report("truncated embedded image %s", path);
 		memset(px + o, 0, (n - o) * sizeof *px);
 	}
 	fclose(f);
@@ -3024,7 +3024,7 @@ const char *Embed_string(const char *embedName) /* as3/bytes.c reads an embedded
 	e->name = as3_strdup(embedName);
 	FILE *f = fopen(path, "rb");
 	if (f == NULL) {
-		fprintf(stderr, "Embed_string: missing %s\n", path);
+		as3_report("Embed_string: missing %s", path);
 		e->text = as3_strdup("");
 	} else {
 		fseek(f, 0, SEEK_END);

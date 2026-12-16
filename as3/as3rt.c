@@ -113,7 +113,22 @@ void as3_warn(const char *what, const char *detail)
 		warnRows[warnCount].count = 1;
 		warnCount++;
 	}
-	fprintf(stderr, "as3: %s: %s\n", what, detail);
+	as3_report("as3: %s: %s", what, detail);
+}
+
+void (*As3_noteHook)(const char *line);
+
+void as3_report(const char *fmt, ...)
+{
+	char line[512];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(line, sizeof line, fmt, ap);
+	va_end(ap);
+	fprintf(stderr, "%s\n", line);
+	if (As3_noteHook != NULL) {
+		As3_noteHook(line);
+	}
 }
 
 void as3_warn_report(FILE *out)
