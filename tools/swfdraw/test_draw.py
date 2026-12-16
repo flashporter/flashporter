@@ -1071,6 +1071,48 @@ class OutputTest(unittest.TestCase):
         self.assertTrue(struct.unpack_from("<I", data)[0] & output.ARGB_RLE)
         self.assertEqual(decode_argb(data)[2], [0xFF0A141E] * 10)
 
+    @staticmethod
+    def _png_raw(w, h, ctype, raw):
+        def chunk(kind, data):
+            return (struct.pack(">I", len(data)) + kind + data
+                    + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+        return (b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, ctype, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(raw))
+                + chunk(b"IEND", b""))
+
+    def test_png_gray_rgb_gray_alpha(self):
+        self.assertEqual(output.decode_png(self._png_raw(2, 1, 0, bytes([0, 16, 32]))),
+                         (2, 1, bytes([16, 16, 16, 255, 32, 32, 32, 255])))
+        self.assertEqual(output.decode_png(self._png_raw(1, 1, 2, bytes([0, 1, 2, 3]))),
+                         (1, 1, bytes([1, 2, 3, 255])))
+        self.assertEqual(output.decode_png(self._png_raw(1, 1, 4, bytes([0, 5, 6]))),
+                         (1, 1, bytes([5, 5, 5, 6])))
+
+    def test_png_zero_size(self):
+        # both came back as an empty picture
+        for w, h in ((0, 1), (1, 0)):
+            with self.assertRaisesRegex(ValueError, "no pixels"):
+                output.decode_png(self._png_raw(w, h, 6, b"\0"))
+
+    def test_argb_pixels_must_match_the_size(self):
+        # 2x1 from 4 bytes was written with a header the payload does not fill
+        for w, h, rgba in ((1, 1, b""), (1, 1, b"\0" * 3), (1, 1, b"\0" * 5),
+                           (2, 1, b"\0" * 4), (1, 2, b"\0" * 7)):
+            with self.assertRaisesRegex(ValueError, "RGBA bytes"):
+                output.argb_bytes(w, h, rgba)
+        for w, h in ((0, 1), (1, 0), (output.ARGB_WIDTH + 1, 1), (1, 0x100000000)):
+            with self.assertRaises(ValueError):
+                output.argb_bytes(w, h, b"\0" * 4)
+
+    def test_argb_one_pixel_every_encoding(self):
+        rgba = bytes([1, 2, 3, 4])
+        for kwargs in ({}, {"deflate": False}, {"palette": False}):
+            w, h, px = decode_argb(output.argb_bytes(1, 1, rgba, **kwargs))
+            self.assertEqual((w, h, px), (1, 1, [0x04010203]))
+        raw = output.argb_bytes(1, 1, rgba, palette=False, rle=False, deflate=False)
+        self.assertEqual(struct.unpack("<III", raw), (1, 1, 0x04010203))
+
     def test_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "in.swf"

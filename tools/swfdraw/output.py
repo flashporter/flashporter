@@ -66,6 +66,8 @@ def decode_png(data):
     channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(ctype)
     if not channels:
         raise ValueError("PNG color type %d is not read" % ctype)
+    if not (w and h):  # the PNG standard has no empty picture
+        raise ValueError("a %dx%d PNG has no pixels" % (w, h))
     raw = zlib.decompress(idat)
     stride = w * channels
     out = bytearray()
@@ -159,6 +161,8 @@ def argb_bytes(w, h, rgba, rle=True, palette=True, deflate=True):
     run-length codes, else the plain pixels; deflated when asked."""
     if not (1 <= w <= ARGB_WIDTH and 1 <= h <= 0xFFFFFFFF):
         raise ValueError("a %dx%d .argb picture does not fit its header" % (w, h))
+    if len(rgba) != w * h * 4:  # the header's size is what the runtime reads
+        raise ValueError("a %dx%d .argb picture needs %d RGBA bytes, not %d" % (w, h, w * h * 4, len(rgba)))
     px = argb_pixels(rgba)
     colours = {}
     if palette:
