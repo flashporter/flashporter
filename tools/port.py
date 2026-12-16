@@ -1630,6 +1630,12 @@ def host_exe(overrides=False):
     return BUILD / (NAME + tag + (".exe" if os.name == "nt" else ""))
 
 
+def build_hints(text):
+    """a failed build: where to look first, by the kind of its error lines (tools/build_log.py)"""
+    from build_log import show
+    show(text)
+
+
 def show_msvc(text):
     """cl prints every file name: only warnings and errors"""
     shown = [l for l in text.splitlines() if (" error " in l or " warning " in l or "LNK" in l or "fatal" in l or ": error" in l)]
@@ -1713,6 +1719,7 @@ def cmd_host(_a, overrides=True):
                                     obj_dir / "objects.json", env)
         show_msvc(text)
         if bad:
+            build_hints(text)
             fail("PC build failed (see the errors above): %s" % bad[0])
         rsp = obj_dir / ("link_port.rsp" if out != host_exe() else "link.rsp")
         rsp.write_text("\n".join('"%s"' % o for o in objs) + "\n")
@@ -1724,6 +1731,7 @@ def cmd_host(_a, overrides=True):
                            errors="replace")  # symbols: --profile (platform/host/sampler.c)
         show_msvc((r.stdout or "") + (r.stderr or ""))
         if r.returncode != 0:
+            build_hints((r.stdout or "") + (r.stderr or ""))
             fail("PC build failed (see the errors above)")
     else:
         flags = ["-std=gnu11", "-fwrapv", "-D_DEFAULT_SOURCE", "-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation",
@@ -2026,6 +2034,7 @@ def cmd_build(_a):
     if text:
         print(text)
     if bad:
+        build_hints(text)
         fail("3DS compile failed: %s" % bad[0])
     elf = work / f"{NAME}.elf"
     # a 500-object command line exceeds the Windows limit (WinError 206); use a response file
