@@ -167,6 +167,29 @@ def read_cxform(r, alpha):
     return opacity
 
 
+def _f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def unpremultiply(rgba):
+    """DefineBitsLossless2 keeps its colours multiplied by alpha; a PNG (and a straight-alpha drawing) keeps them
+    straight. FFDec's arithmetic in Java floats, `(int) (c * (255f / a))`, as tools/as3export/embeds.py, so an
+    exported picture has FFDec's bytes."""
+    out = bytearray(rgba)
+    table = {}
+    for i in range(0, len(out), 4):
+        a = out[i + 3]
+        if a == 0:
+            out[i] = out[i + 1] = out[i + 2] = 0
+        elif a < 255:
+            mul = table.get(a)
+            if mul is None:
+                mul = table[a] = _f32(255.0 / a)
+            for k in range(3):
+                out[i + k] = min(255, int(_f32(out[i + k] * mul)))
+    return bytes(out)
+
+
 def read_rect(data, at):
     """(width, height) of a RECT header, and the byte after it"""
     b = Bits(data, at)

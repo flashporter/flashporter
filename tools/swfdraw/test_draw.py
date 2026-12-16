@@ -715,6 +715,14 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(pixel(rgba, w, 0, 0), (255, 0, 0, 255))
         self.assertEqual(pixel(rgba, w, 1, 1), (255, 255, 0, 255))
 
+    def test_lossless2_colors_unpremultiplied(self):
+        # DefineBitsLossless2 keeps its colors multiplied by alpha; the drawing keeps them straight
+        bmp = lossless2(5, 2, 1, [(128, 64, 0, 128), (51, 0, 51, 51)])
+        m = load(swf([bmp]))
+        w, h, rgba = draw.render(m, 5, ss=1)
+        self.assertEqual(pixel(rgba, w, 0, 0), (255, 127, 0, 128))
+        self.assertEqual(pixel(rgba, w, 1, 0), (255, 0, 255, 51))
+
     def test_winding(self):
         # two overlapping squares of one fill: even-odd (SWF's rule) makes a
         # hole, --winding nonzero their union

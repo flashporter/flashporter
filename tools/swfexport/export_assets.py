@@ -515,6 +515,8 @@ class Exporter:
                 r.u8()  # the color table size, one more than it is: the data length says it
             raw = zlib.decompress(r.take(r.left()))
             rgba = lossless_rgba(fmt, w, h, raw, t.code == 36)
+            if t.code == 36:
+                rgba = swf.unpremultiply(rgba)  # PNG colours are straight
             self.write("image", cid, ".png", png_bytes(w, h, rgba), t.code,
                        ["%dx%d, format %d%s" % (w, h, fmt, " with alpha" if t.code == 36 else "")])
 

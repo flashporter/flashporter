@@ -19,7 +19,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avm1"))
 
-from swf import skip_filters, tag_stream  # noqa: E402
+from swf import skip_filters, tag_stream, unpremultiply  # noqa: E402
 
 import output  # noqa: E402
 import shape  # noqa: E402
@@ -231,6 +231,8 @@ def _bitmap(code, b, jpeg_tables=b""):
             c.u8()  # the colour table count, one more than it is (the data length says)
         raw = zlib.decompress(c.take(c.left()))
         rgba = _lossless(fmt, w, h, raw, alpha=code == 36)
+        if code == 36:
+            rgba = unpremultiply(rgba)  # raster.py blends straight colours
     elif code == 6:  # DefineBits: the image shares tag 8's JPEG tables (they end in EOI)
         image = c.take(c.left())
         # A shared table and its image can each be framed as a JPEG. Keep just

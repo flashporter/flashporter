@@ -287,12 +287,21 @@ class ExportTest(unittest.TestCase):
 
     # --- images end to end ---
     def test_image_named_by_symbol(self):
-        rgba = bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+        # opaque: a DefineBitsLossless2 color with alpha below 255 is unpremultiplied (the test below)
+        rgba = bytes([1, 2, 3, 255, 5, 6, 7, 255, 9, 10, 11, 255, 13, 14, 15, 255])
         rc, out, man = self.export(swf(lossless2(20, 2, 2, rgba), exports((20, "pic"))), "image")
         png = (out / "image" / "20_pic.png").read_bytes()
         self.assertEqual(ea.decode_png(png), (2, 2, rgba))
         self.assertEqual(man["assets"][0]["name"], "pic")
         self.assertEqual(man["assets"][0]["bytes"], len(png))
+
+    def test_lossless2_colors_unpremultiplied(self):
+        # DefineBitsLossless2 keeps its colors multiplied by alpha; a PNG keeps them straight
+        # (FFDec's arithmetic, as as3export/embeds.py: 128 at alpha 128 is 255, 64 at 128 is 127)
+        rgba = bytes([128, 64, 0, 128, 0, 0, 0, 0, 10, 20, 30, 255, 51, 0, 51, 51])
+        rc, out, man = self.export(swf(lossless2(22, 2, 2, rgba)), "image")
+        w, h, got = ea.decode_png((out / "image" / "22.png").read_bytes())
+        self.assertEqual(got, bytes([255, 127, 0, 128, 0, 0, 0, 0, 10, 20, 30, 255, 255, 0, 255, 51]))
 
     def test_jpeg3_alpha_parts(self):
         # a tiny JPEG header (SOI, SOF0 8x4, EOI) and its alpha
