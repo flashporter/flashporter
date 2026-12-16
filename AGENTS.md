@@ -230,6 +230,7 @@ python tools/all_games.py --only kingdom check        some games only
 python tools/all_games.py publish                     commit + push of every game: the USER runs it, never you
 python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
 python tools/braces.py [--fix]                        braces in C
+python tools/runtime_log.py summary|compare LOG [LOG2]  a 3DS runtime.log by state; two runs by the same frames
 python tools/pictures/picture_sheets.py ../<name>     a game's pictures on sheets, to look for words in them
 ```
 

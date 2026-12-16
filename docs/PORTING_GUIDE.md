@@ -257,6 +257,8 @@ For gameplay speed, measure normal play or set `realtime 1` in a test script: a 
 one Flash frame per screen frame with a fixed game clock (reproducible pictures, not speed). Compare
 `flash fps` with the stage's frame rate, read `screen fps` separately, and look at the frame peaks even
 when the average is near the target. Record start-up and in-game windows separately.
+`python tools/runtime_log.py summary <runtime.log>` lists the speed lines by game state, the slow frames
+with their largest part and the problem lines; `compare <before> <after>` puts two runs side by side by the same frames.
 A large `gpu play` / `render`: the line `gpu play ms/screen frame` shows how much of `render` is the CPU
 waiting for the GPU (queue restarts: only a frame that nearly fills the vertex or command buffer, normally 0); the rest is the CPU writing the draws. `gpu_prof 1` in the test script
 adds a line `gpu play CPU` with that CPU time by eye (left, right with 3D) and kind (`strips`: images with
@@ -928,7 +930,7 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     Call `BITMAP_PIXELS` before using the block. The letters of a title vanished only after a while, and under collector stress.
 66. **A scripted run does not reach the slow rooms.** The test script ran at 60 fps; the user's own play fell to 37 in later
     rooms. Copy their recording (`sdmc:/3ds/<name>/plays/N/play.txt`), put `realtime 1` first, run it with `azahar --script`
-    and compare the two runtime.logs by the same frames. When an Azahar window is already open the script refuses and the log
+    and compare the two runtime.logs by the same frames (`python tools/runtime_log.py compare`). When an Azahar window is already open the script refuses and the log
     you read afterwards is the player's, not yours.
 67. **A SWF's timeline shows Flash rules the code never exercised** (Microputt): a faded splash with
     `mouseEnabled = false` must let the tap through; a placement's blend mode ("screen" over a white panel) must be
