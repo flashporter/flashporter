@@ -75,6 +75,14 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(be.status(self.game)["places"]["3ds"]["result"], "fail")
         self.assertEqual(self.run_main("check", "--need", "3ds")[0], 1)
 
+    def test_newest_of_the_same_second_counts(self):
+        """dates have whole seconds: of two records in one second the later one is the newest"""
+        be.record(self.game, "azahar", "fail", note="crash", now=DAY)
+        be.record(self.game, "azahar", "pass", note="ran again", now=DAY)
+        self.assertEqual(be.status(self.game)["places"]["azahar"]["result"], "pass")
+        be.record(self.game, "azahar", "fail", note="crash again", now=DAY)
+        self.assertEqual(be.status(self.game)["places"]["azahar"]["result"], "fail")
+
     def test_3ds_needs_a_person(self):
         code, out = self.run_main("record", "--where", "3ds", "--result", "pass")
         self.assertEqual(code, 1)

@@ -135,8 +135,9 @@ def status(game, given=None):
     mine = [r for r in records if r.get("sha256") == digest]
     places = {}
     for where in PLACES:
-        here = [r for r in mine if r.get("where") == where]
-        places[where] = max(here, key=lambda r: str(r.get("date", ""))) if here else None
+        # the newest: by date, and of two in the same second the one written later
+        here = [(str(r.get("date", "")), i, r) for i, r in enumerate(mine) if r.get("where") == where]
+        places[where] = max(here, key=lambda x: x[:2])[2] if here else None
     return {"file": shown, "sha256": digest, "places": places, "records": len(mine),
             "older_builds": len({r.get("sha256") for r in records} - {digest})}
 
