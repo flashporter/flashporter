@@ -111,12 +111,7 @@ bool SoundBackend_exists(const char *embedName)
 	if (embedName == NULL) {
 		return false;
 	}
-	const char *rel = embedName;
-	while (rel[0] == '.' && rel[1] == '/')
-		rel += 2;
-	if (rel[0] == '/') {
-		rel++;
-	}
+	const char *rel = as3_embed_rel(embedName);
 	for (int i = 0; i < 3; i++) {
 		char path[600];
 		snprintf(path, sizeof path, "%s/%s%s", Embed_root, rel, ext[i]);

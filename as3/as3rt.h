@@ -310,6 +310,9 @@ void NativeText_useLanguage(const char *code);
 /* the path of an embedded file (name: as the game names it, "/" first or not), the language's copy first; suffix: "" or
    ".argb"... -> out */
 void as3_embed_path(char *out, size_t room, const char *name, const char *suffix);
+/* a game's file name as it is under Embed_root: every "./" and "/" in front taken off ("/assets/a.png" and
+   "./assets/a.png" -> "assets/a.png"). The one rule of as3_embed_path and the sound backends (audit T5). */
+const char *as3_embed_rel(const char *name);
 /* tests (tools/as2c/lib_native/NativeGc.as): the nursery's work of the safe point between frames */
 void NativeGc_frameEnd(void);
 /* files for the AS3 library (tools/as2c/lib_native/NativeFile.as): the game's own files (Embed_root) and

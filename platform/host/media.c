@@ -41,7 +41,7 @@ int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 	}
 	snprintf(names[count], sizeof names[count], "%s", embedName);
 	char path[512];
-	const char *rel = embedName[0] == '/' ? embedName + 1 : embedName;
+	const char *rel = as3_embed_rel(embedName); /* as3rt.h */
 	Number ms = 0;
 	/* a .dsp (translated games, tools/dspadpcm/dspenc.c): its header gives rate and samples */
 	snprintf(path, sizeof path, "%s/%s.dsp", Embed_root, rel);

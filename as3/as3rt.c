@@ -3654,9 +3654,16 @@ static const char *ansi_name(const char *name, char *out, int room)
 }
 #endif
 
+const char *as3_embed_rel(const char *name)
+{
+	while (name[0] == '/' || (name[0] == '.' && name[1] == '/'))
+		name += name[0] == '/' ? 1 : 2;
+	return name;
+}
+
 void as3_embed_path(char *out, size_t room, const char *name, const char *suffix)
 {
-	const char *rel = name[0] == '/' ? name + 1 : name;
+	const char *rel = as3_embed_rel(name);
 #ifdef _WIN32
 	char ansi[512];
 	rel = ansi_name(rel, ansi, sizeof ansi);

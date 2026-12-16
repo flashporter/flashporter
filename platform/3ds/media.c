@@ -368,7 +368,7 @@ int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 	memset(s, 0, sizeof *s);
 	snprintf(s->name, sizeof s->name, "%s", embedName);
 	s->music = strstr(embedName, "/music/") != NULL;
-	const char *rel = embedName[0] == '/' ? embedName + 1 : embedName;
+	const char *rel = as3_embed_rel(embedName); /* as3rt.h: as sound_backend.c SoundBackend_exists finds it */
 	/* "/assets/sound/hit.mp3" -> <root>/assets/sound/hit.mp3.dsp, else .pcm */
 	snprintf(s->path, sizeof s->path, "%s/%s.dsp", Embed_root, rel);
 	const uint8_t *head = index_find(rel);
