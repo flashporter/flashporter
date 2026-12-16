@@ -16,6 +16,7 @@
 static void (*whenLoaded)(void);
 static uint64_t written; /* the folder's signature as last written to the storage */
 static bool stored;      /* the folder is in the storage (mounted, and read) */
+static bool failed;      /* the last write to the storage failed (web_saves_failed) */
 
 /* folder: As3_dataRoot. ready: called when it has been read (at once without a storage) */
 EM_JS(void, web_saves_mount, (const char *folder), {
@@ -48,24 +49,31 @@ EM_JS(void, web_saves_mount, (const char *folder), {
 	window.addEventListener('pagehide', leave);
 });
 
-/* memory -> storage; another write that is asked for while one runs follows it */
+/* memory -> storage; another write that is asked for while one runs follows it. That one is a write, not another
+   check: web_saves_check took the folder's new signature when it asked, and the running write may have read the files
+   before they changed (IDBFS reads them only once IndexedDB has answered). A write that failed is tried again by the
+   next check (web_saves_failed). */
 EM_JS(void, web_saves_write, (void), {
 	var s = Module['webSaves'] || (Module['webSaves'] = {busy: false, again: false});
 	if (s.busy) {
 		s.again = true;
 		return;
 	}
-	s.busy = true;
-	FS.syncfs(false, function(err) {
-		s.busy = false;
-		if (err) {
-			console.warn('saves: ' + err);
-		}
-		if (s.again) {
-			s.again = false;
-			_web_saves_check();
-		}
-	});
+	var run = function() {
+		s.busy = true;
+		FS.syncfs(false, function(err) {
+			s.busy = false;
+			if (err) {
+				console.warn('saves: ' + err);
+				_web_saves_failed();
+			}
+			if (s.again) {
+				s.again = false;
+				run();
+			}
+		});
+	};
+	run();
 });
 
 static uint64_t mix(uint64_t h, uint64_t v)
@@ -115,10 +123,16 @@ EMSCRIPTEN_KEEPALIVE void web_saves_check(void)
 		return;
 	}
 	uint64_t now = signature();
-	if (now != written) {
-		written = now;
+	if (now != written || failed) {
+		written = now, failed = false;
 		web_saves_write();
 	}
+}
+
+/* a write to the storage failed: the next check writes again, changed or not */
+EMSCRIPTEN_KEEPALIVE void web_saves_failed(void)
+{
+	failed = true;
 }
 
 EMSCRIPTEN_KEEPALIVE void web_saves_ready(int ok)
