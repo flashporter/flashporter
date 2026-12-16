@@ -97,6 +97,38 @@ static void xml_skip_ws(const char **p)
 		(*p)++;
 }
 
+/* Skips a "<!" declaration of the prolog, such as a DOCTYPE, and returns what follows it. Its internal subset ([...]) is skipped
+   whole: the first '>' of an <!ENTITY ...> in it ended the DOCTYPE, the rest ("]>") was taken for the root and the document
+   came out empty (XML_AUDIT X-09). A '>' or ']' inside a quoted value or a comment of the subset ends nothing. Flash ignores
+   the DOCTYPE (Ruffle e4x.rs: Event::DocType(_) => {}), so nothing of it is kept here either. */
+static const char *xml_skip_decl(const char *p)
+{
+	int subset = 0;
+	char quote = 0;
+	for (p += 2; *p != '\0'; p++) {
+		if (quote != 0) {
+			if (*p == quote) {
+				quote = 0;
+			}
+		} else if (*p == '"' || *p == '\'') {
+			quote = *p;
+		} else if (subset > 0 && strncmp(p, "<!--", 4) == 0) {
+			const char *e = strstr(p + 4, "-->");
+			if (e == NULL) {
+				break;
+			}
+			p = e + 2;
+		} else if (*p == '[') {
+			subset++;
+		} else if (*p == ']' && subset > 0) {
+			subset--;
+		} else if (*p == '>' && subset == 0) {
+			return p + 1;
+		}
+	}
+	return p + strlen(p);
+}
+
 As3Again *as3_again(void **cell)
 {
 	return cell != NULL ? AS3_WB(As3Again *, *cell) : NULL;
@@ -169,8 +201,7 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 			const char *e = strstr(p, "-->");
 			p = e ? e + 3 : p + strlen(p);
 		} else {
-			const char *e = strchr(p, '>');
-			p = e ? e + 1 : p + strlen(p);
+			p = xml_skip_decl(p);
 		}
 	}
 	if (*p != '<') {
