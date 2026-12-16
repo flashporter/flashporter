@@ -36,6 +36,11 @@ PUNCT = sorted([
     "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "::", "..", ".<",
     "{", "}", "(", ")", "[", "]", ";", ",", ".", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "~", "?", ":", "=", "@",
 ], key=len, reverse=True)
+# one match for the punctuation, longest first as PUNCT is: a loop over PUNCT's 55 strings, each tried with
+# startswith, took about 40% of tokenize (the 634 .as files of tools/: 0.51 s, 0.30 s with this pattern)
+PUNCT_RE = re.compile("|".join(re.escape(p) for p in PUNCT))
+# FFDec's §§name, matched in place (re.match on src[i:] copied the rest of the file each time)
+FFDEC_RE = re.compile(r"§§([A-Za-z_]\w*)")
 TOKEN_RE = re.compile(r"""
     (?P<ws>[ \t\r\f\v﻿　\x00-\x08]+)
   | (?P<nl>\n)
@@ -89,11 +94,11 @@ def tokenize(src):
         if src.startswith("§§", i):
             # FFDec's own operations where it could not write AS3: §§push(x) / §§pop() (the AVM2 operand
             # stack across statements), §§newclass(C, Base) (a script's class definition): one name
-            m = re.match(r"§§([A-Za-z_]\w*)", src[i:])
+            m = FFDEC_RE.match(src, i)
             if m:
                 toks.append(Tok("id", "§§" + m.group(1), line, nl))
                 nl = False
-                i += m.end()
+                i = m.end()
                 continue
         if src[i] == "§":
             # FFDec writes a name that is not an AS3 identifier between section signs: one identifier
@@ -159,13 +164,11 @@ def tokenize(src):
                     toks.append(Tok("regex", src[i:j], line, nl)); nl = False
                     i = j
                     continue
-        for p in PUNCT:
-            if src.startswith(p, i):
-                toks.append(Tok("punct", p, line, nl)); nl = False
-                i += len(p)
-                break
-        else:
+        m = PUNCT_RE.match(src, i)
+        if m is None:
             raise ParseError("line %d: unexpected character %r" % (line, src[i]))
+        toks.append(Tok("punct", m.group(), line, nl)); nl = False
+        i = m.end()
     toks.append(Tok("eof", "", line, True))
     return toks, comments
 
