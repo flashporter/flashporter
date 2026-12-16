@@ -70,7 +70,7 @@ class ParseTest(unittest.TestCase):
                      'free %lu KB (linear %lu KB, lowest %lu KB)', '"   slow frame %lu: %llu ms; safe point %llu, game %llu, gpu play %llu ms;',
                      '"the game was left at frame %lu: %lu frames of 34 ms or more, the longest %lu ms\\n"',
                      '"document %s, stage %dx%d, %.0f fps, drawing on the %s\\n"', 'new3ds=%d; ndspInit 0x%08lX (0 = sound ok); autotest=%d\\n"',
-                     'slowLines < 20'):
+                     'slowLines < 20', 'slowLines = 0;'):
             self.assertIn(part, c, part)
 
 
@@ -97,7 +97,19 @@ class SummaryTest(unittest.TestCase):
 
     def test_twenty_slow_lines_is_the_cap(self):
         s = runtime_log.summary(runtime_log.parse(make_log(slows=[slow(i, 40, 0, 30, 5) for i in range(20)], tail=end(100, 57, 90))))
-        self.assertTrue(any("only the first 20" in n for n in s["notes"]))
+        self.assertTrue(any("1 window(s) got the 20 slow frame lines" in n for n in s["notes"]))
+
+    def test_the_cap_is_twenty_lines_a_window(self):
+        """main_3ds.c counts the slow frame lines again in every speed window: 30 lines in 3 windows are all there"""
+        windows = [window(600 * (k + 1), "PlayState", 30.0, 10.0, 20.0) for k in range(3)]
+        slows = [slow(f, 40, 0, 30, 5) for k in range(3) for f in range(600 * k + 100, 600 * k + 110)]
+        s = runtime_log.summary(runtime_log.parse(make_log(autotest=0, windows=windows, slows=slows, tail=end(1800, 30, 40))))
+        self.assertEqual(s["slow_lines"], 30)
+        self.assertEqual(s["notes"], [])  # no note of a cap
+        # 20 in the second window (frames 599..1198) reach its cap
+        slows = [slow(f, 40, 0, 30, 5) for f in range(599, 619)] + [slow(100, 40, 0, 30, 5)]
+        log = runtime_log.parse(make_log(autotest=0, windows=windows, slows=slows, tail=end(1800, 70, 40)))
+        self.assertEqual(runtime_log.capped_windows(log), [1])
 
     def test_printing(self):
         out = io.StringIO()
