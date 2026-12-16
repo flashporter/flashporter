@@ -619,6 +619,12 @@ class Parser:
             cond = self.expression()
             self.expect(")")
             return Node("While", line, cond=cond, body=self.statement())
+        if v == "with":
+            self.p += 1
+            self.expect("(")
+            obj = self.expression()
+            self.expect(")")
+            return Node("With", line, object=obj, body=self.statement())
         if v == "do":
             self.p += 1
             body = self.statement()

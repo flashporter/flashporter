@@ -239,6 +239,89 @@ class EmitStatements:
             body = self.name_search(c, body, ind + "\t") + self.push_numbers(c, body, ind + "\t") + body
         return self.end_label(out + body, ind, info)
 
+    def s_With(self, n, ind):
+        """with (o) body: a name in the body that is an instance member of o's class is o's member (the with
+        object comes first in the scope chain, before the function's own variables, as in Flash; an inner
+        with's object before an outer one's). o is kept in a variable of its own, evaluated once. Only an
+        object of a known class without `dynamic`: on an untyped, Object or dynamic object a name is found at
+        run time, which this translation cannot know"""
+        obj = self.expr(n.object)
+        t = obj.t
+        ci = self.w.classes.get(t) if t else None
+        dynamic = ci is not None and ci.node is not None and "dynamic" in (getattr(ci.node, "mods", None) or ())
+        if ci is None or ci.interface or dynamic or t in ("Object", "*", "Class", "Function"):
+            pre = self.pre
+            self.pre = []
+            todo = self.todo(n, "with on an object of no known class (%s): its names are found at run time" % (t or "*"))
+            return [ind + p for p in pre] + [ind + "(void)%s;" % todo]
+        self.with_count = getattr(self, "with_count", 0) + 1
+        tmp = "with_%d" % self.with_count
+        cname = self.declare(tmp, t)
+        ct = self.ctype(t)
+        out = self.with_pre(ind, "%s%s;" % (ind, self.wb_assign(cname, ct, self.conv(obj, t), cname in self.env_cnames)))
+        if ct.endswith("*"):
+            out.append("%s(void)AS3_NN(const void *, %s); /* with (null): TypeError #1009 */" % (ind, cname))
+        body = self.with_names(n.body, [(tmp, t)] + getattr(n, "with_outer", []))
+        if body is None:
+            # a function in the body that names a member of o: its own scope chain holds o, which the
+            # closure's environment here does not keep
+            return out + [ind + "(void)%s;" % self.todo(n, "with: a function inside names a member of the with object")]
+        self.scopes.append({})
+        out += [ind + "{"] + self.block_lines(body, ind + "\t") + [ind + "}"]
+        self.scopes.pop()
+        return out
+
+    def with_names(self, node, objects):
+        """a copy of node where a Name that is an instance member of a with object's class is that object's
+        member: objects = [(variable, class)], the innermost first. An inner with statement gets the list
+        for its own body (its object comes first there). None when a nested function names such a member
+        (the closure would have to keep the with object)"""
+        w = self.w
+        nested = []
+
+        def holder(name):
+            for tmp, t in objects:
+                m = w.find(t, name) or w.find(t, name + "=")
+                if m is not None and not m.static and (m.access != "'p'" or m.owner is self.cls):
+                    return tmp
+            return None
+
+        def names_member(x):
+            if isinstance(x, Node):
+                if x.kind == "Name" and holder(x.name) is not None:
+                    return True
+                return any(names_member(v) for k, v in x.__dict__.items() if k not in ("kind", "line"))
+            if isinstance(x, (list, tuple)):
+                return any(names_member(v) for v in x)
+            return False
+
+        def copy(x):
+            if isinstance(x, Node):
+                if x.kind == "Name":
+                    tmp = holder(x.name)
+                    return x if tmp is None else Node("Member", x.line, object=Node("Name", x.line, name=tmp), name=x.name)
+                if x.kind in ("FunctionExpr", "Function"):
+                    if names_member(x):
+                        nested.append(x)
+                    return x
+                y = Node(x.kind, x.line)
+                if x.kind == "With":
+                    # its object here, its body when it is translated (after its own object's members)
+                    y.__dict__.update({k: v for k, v in x.__dict__.items() if k not in ("kind", "line")})
+                    y.object = copy(x.object)
+                    y.with_outer = objects
+                    return y
+                y.__dict__.update({k: copy(v) for k, v in x.__dict__.items() if k not in ("kind", "line")})
+                return y
+            if isinstance(x, list):
+                return [copy(v) for v in x]
+            if isinstance(x, tuple):
+                return tuple(copy(v) for v in x)
+            return x
+
+        body = copy(node)
+        return None if nested else body
+
     def s_DoWhile(self, n, ind):
         info = self.begin_label(n)
         self.scopes.append({})
