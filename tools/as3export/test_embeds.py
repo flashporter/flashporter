@@ -97,6 +97,39 @@ class EmbedsTest(unittest.TestCase):
         self.assertEqual((out / "7_game.Level1.bin").read_bytes(), b"level data")
 
 
+
+class MalformedTest(unittest.TestCase):
+    """one broken tag must cost only its own character, never the whole export"""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "t.swf"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_font_tag_with_only_an_id(self):
+        self.path.write_bytes(swf([
+            tag(48, struct.pack("<H", 9)),                       # DefineFont2: the id and nothing more
+            lossless2(5, 1, 1, [(10, 20, 30, 255)]),
+            symbol_class([(9, "Bad"), (5, "Hero")]),
+        ]))
+        e = embeds.Embeds(self.path)
+        self.assertEqual(e.metadata("Bad"), [])
+        self.assertEqual(e.metadata("Hero"), ['[Embed(source="/_assets/5_Hero.png")]'])
+        self.assertEqual(e.write(Path(self.tmp.name) / "out"), ["5_Hero.png"])
+        self.assertTrue(any("character 9" in where for where, _why in e.errors), e.errors)
+
+    def test_cut_symbol_class_keeps_the_names_before_the_cut(self):
+        cut = tag(76, struct.pack("<H", 3) + struct.pack("<H", 5) + b"Hero\0" + struct.pack("<H", 0) + b"Main")
+        self.path.write_bytes(swf([lossless2(5, 1, 1, [(10, 20, 30, 255)]), cut]))
+        e = embeds.Embeds(self.path)
+        self.assertEqual(e.metadata("Hero"), ['[Embed(source="/_assets/5_Hero.png")]'])
+        self.assertIsNone(e.document)
+        self.assertTrue(e.errors)
+
+
 class LayoutTest(unittest.TestCase):
     def test_private_class_after_the_package(self):
         text = ("// x\n\npackage a.b\n{\n    import flash.utils.Proxy;\n\n    public dynamic class P extends Proxy\n"

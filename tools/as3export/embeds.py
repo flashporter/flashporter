@@ -27,7 +27,7 @@ for sub in ("../swfexport", "../avm1", "../swffont"):
         sys.path.insert(0, p)
 
 import export_assets as ea  # noqa: E402
-from bytecode import Reader  # noqa: E402
+from bytecode import DecodeError, Reader  # noqa: E402
 
 IMAGE_TAGS = (20, 21, 35, 36)
 SOUND_TAG = 14
@@ -57,9 +57,7 @@ class Embeds:
             if t.code == 9 and len(t.body) >= 3:
                 self.background = t.body[0] << 16 | t.body[1] << 8 | t.body[2]
             elif t.code == 76 and self.document is None:
-                r = Reader(t.body)
-                for _ in range(r.u16()):
-                    cid, name = r.u16(), r.cstr()
+                for cid, name in self.symbol_entries(t):
                     if cid == 0:
                         self.document = name
         for t, _place in tags:
@@ -69,10 +67,7 @@ class Embeds:
             elif t.code == 73 and len(t.body) >= 2:
                 self.align_zones.add(struct.unpack_from("<H", t.body, 0)[0])
             elif t.code in (56, 76):
-                r = Reader(t.body)
-                for _ in range(r.u16()):
-                    cid = r.u16()
-                    name = r.cstr()
+                for cid, name in self.symbol_entries(t, report=True):
                     if cid:
                         self.names.setdefault(cid, []).append(name)
                         if t.code == 76:
@@ -83,6 +78,20 @@ class Embeds:
         for cid, names in self.class_names.items():
             for name in dict.fromkeys(names):
                 self.by_class[name] = cid
+
+    def symbol_entries(self, t, report=False):
+        """the (id, name) entries of an ExportAssets / SymbolClass tag; a cut tag gives the entries before the
+        cut (with report, the cut is recorded in errors)"""
+        out = []
+        r = Reader(t.body)
+        try:
+            for _ in range(r.u16()):
+                out.append((r.u16(), r.cstr()))
+        except DecodeError as e:
+            if report:
+                self.errors.append(("%s tag" % ("SymbolClass" if t.code == 76 else "ExportAssets"),
+                                    "cut short after %d entries: %s" % (len(out), e)))
+        return out
 
     def stem(self, cid):
         """<id>_<every ExportAssets / SymbolClass name, in tag order>, or <id> when classes share the character
@@ -148,9 +157,18 @@ class Embeds:
         if kind == "binary":
             return self.stem(cid) + ".bin"
         if kind == "font":
-            info = self.font_info(cid)
+            try:
+                info = self.font_info(cid)
+            except DecodeError as e:  # a font tag cut before its name: no file, no [Embed] line
+                self.report(cid, e)
+                return None
             return "%s_%s.ttf" % (self.stem(cid), ea.safe_name(info["name"]))
         return None
+
+    def report(self, cid, e):
+        error = ("character %d" % cid, "%s: %s" % (type(e).__name__, e))
+        if error not in self.errors:  # the same character is asked for more than once
+            self.errors.append(error)
 
     # ---- files
     def write(self, outdir, only=None):
@@ -159,10 +177,12 @@ class Embeds:
         written = []
         ids = {cid for name, cid in self.by_class.items() if only is None or name in only}
         # every outline font, also the ones no class embeds (the text fields' fonts: Fear Less! 41_Arial.ttf)
-        ids |= {cid for cid, t in self.tags.items() if t.code in FONT_TAGS and font_glyph_count(t) > 0}
+        ids |= {cid for cid, t in self.tags.items() if t.code in FONT_TAGS and self.glyph_count(cid) > 0}
         for cid in sorted(ids):
             kind = self.kind(cid)
             if kind == "symbol":
+                continue
+            if self.file_name(cid) is None:
                 continue
             data = self.file_data(cid)
             if data is None:
@@ -190,6 +210,13 @@ class Embeds:
         return None
 
     # ---- fonts
+    def glyph_count(self, cid):
+        try:
+            return font_glyph_count(self.tags[cid])
+        except DecodeError as e:
+            self.report(cid, e)
+            return 0
+
     def font_info(self, cid):
         t = self.tags[cid]
         r = Reader(t.body)
