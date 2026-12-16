@@ -627,62 +627,238 @@ const char *as3_fromCharCode(int32_t code)
 	return as3_strdup(b);
 }
 
-/* printf's "1.5e+05" / "1.5e-07" as AS3 writes them: "1.5e+5" / "1.5e-7" (no padded exponent) */
-static const char *num_exp_text(const char *b)
+/* toPrecision / toExponential as Flash Player writes them: a port of avmplus MathUtils::convertDoubleToString
+   (core/MathUtils.cpp, modes DTOSTR_PRECISION and DTOSTR_EXPONENTIAL), which is not ECMA-262 15.7.4.6/7.
+   Checked against Flash-recorded outputs (Ruffle tests/swfs/avm2/number_toprecision, number_toexponential,
+   int_toexponential, number_convert_edge_cases; 658 values): toExponential CUTS the digits ((77.1234)
+   .toExponential() is "7e+1", (123.15).toExponential(3) "1.231e+2"), toPrecision rounds half up on the exact
+   value; below 1 toPrecision never writes an exponent ((1.2315e-8).toPrecision(2) is "0.000000012"); an
+   exponent of 0 is not written ((1).toExponential(1) is "1.0"); 0 gives "1e-15", "0.0e-16" and "0.000"; a
+   carry out of the first digit is lost ((999995).toPrecision(5) is "0.e+9", Tamarin bug 442974). avmplus's
+   digit generator D2A is replaced by the exact decimal digits of the double, which it gives in these modes. */
+typedef struct NumDigits {
+	char d[800];   /* exact significant digits, trailing zeros removed (a double has at most 767) */
+	int len, pos;
+	int exp10;     /* exponent of the first digit (avmplus: d2a->expBase10() - 1) */
+} NumDigits;
+
+static void num_digits_init(NumDigits *g, double v)
 {
-	char out[64];
-	const char *e = strchr(b, 'e');
-	if (e == NULL) {
-		return as3_strdup(b);
+	g->len = 0;
+	g->pos = 0;
+	if (v == 0) {
+		g->exp10 = -16; /* D2A's exponent of 0: Flash's "1e-15" / "0.0e-16" */
+		return;
 	}
-	size_t n = (size_t)(e - b);
-	memcpy(out, b, n);
-	out[n++] = 'e';
-	out[n++] = e[1];
-	const char *d = e + 2;
-	while (*d == '0' && d[1] != 0) {
-		d++;
+	int e2;
+	double f = frexp(v, &e2);
+	uint64_t m = (uint64_t)ldexp(f, 53);
+	e2 -= 53;
+	while ((m & 1) == 0) {
+		m >>= 1;
+		e2++;
 	}
-	snprintf(out + n, sizeof out - n, "%s", d);
-	return as3_strdup(out);
+	/* m * 2^e2 as a big integer in base 1e9: m * 2^e2, or m * 5^-e2 (the value times 10^-e2) */
+	uint32_t limb[100];
+	int n = 0;
+	while (m > 0) {
+		limb[n++] = (uint32_t)(m % 1000000000u);
+		m /= 1000000000u;
+	}
+	int k = e2 < 0 ? -e2 : e2;
+	while (k > 0) {
+		int step = e2 < 0 ? (k < 13 ? k : 13) : (k < 29 ? k : 29);
+		uint64_t mul = 1;
+		for (int i = 0; i < step; i++) {
+			mul *= e2 < 0 ? 5u : 2u;
+		}
+		uint64_t carry = 0;
+		for (int i = 0; i < n; i++) {
+			uint64_t t = (uint64_t)limb[i] * mul + carry;
+			limb[i] = (uint32_t)(t % 1000000000u);
+			carry = t / 1000000000u;
+		}
+		while (carry > 0) {
+			limb[n++] = (uint32_t)(carry % 1000000000u);
+			carry /= 1000000000u;
+		}
+		k -= step;
+	}
+	char tmp[16];
+	int t = snprintf(tmp, sizeof tmp, "%u", (unsigned)limb[n - 1]);
+	memcpy(g->d, tmp, (size_t)t);
+	g->len = t;
+	for (int i = n - 2; i >= 0; i--) {
+		snprintf(g->d + g->len, 10, "%09u", (unsigned)limb[i]);
+		g->len += 9;
+	}
+	g->exp10 = g->len - 1 + (e2 < 0 ? e2 : 0);
+	while (g->len > 0 && g->d[g->len - 1] == '0') {
+		g->len--;
+	}
 }
 
-/* (n).toExponential(digits): one digit before the point, digits after it (0..20, as toFixed clamps);
-   digits < 0 (no argument): 0, as Flash Player, whose Number.as has 0 as the default, not ECMA-262 15.7.4.6's
-   "as many as needed" (Tamarin bug 478804). It was not translated: the call failed as a method of null. */
+static int num_digits_next(NumDigits *g)
+{
+	return g->pos < g->len ? g->d[g->pos++] - '0' : 0;
+}
+
+#define NUM_DIGITS_DONE(g) ((g)->pos >= (g)->len)
+
+/* mode 'p': toPrecision(precision), 1..21; mode 'e': toExponential(precision), 0..20; value finite */
+static const char *num_convert(double value, int mode, int precision)
+{
+	char buffer[512];
+	char *s = buffer;
+	bool negative = value < 0.0;
+	bool zero = value == 0.0;
+	if (negative) {
+		value = -value;
+		s++;
+	}
+	NumDigits g;
+	num_digits_init(&g, value);
+	int exp10 = g.exp10;
+	char *const sentinel = s;
+	char format; /* 'n' normal, 'e' exponential, 'f' fraction */
+	if (mode == 'p') {
+		format = exp10 < 0 ? 'f' : exp10 >= precision ? 'e' : 'n';
+	} else {
+		format = 'e';
+		precision++;
+	}
+	if (format == 'n') {
+		int digits = 0;
+		*s++ = '0';
+		int digit = num_digits_next(&g);
+		if (digit > 0) {
+			*s++ = (char)(digit + '0');
+		}
+		while (exp10 > 0) {
+			*s++ = (char)(num_digits_next(&g) + '0');
+			exp10--;
+			digits++;
+		}
+		if (digits < precision - 1) {
+			*s++ = '.';
+			for (; digits < precision - 1; digits++) {
+				*s++ = (char)(num_digits_next(&g) + '0');
+			}
+		}
+	} else if (format == 'f') {
+		*s++ = '0'; /* sentinel */
+		*s++ = '0';
+		*s++ = '.';
+		if (!zero) {
+			for (int i = exp10; i < -1; i++) {
+				*s++ = '0';
+			}
+		}
+		int i = 0;
+		while (!NUM_DIGITS_DONE(&g)) {
+			*s++ = (char)(num_digits_next(&g) + '0');
+			if (++i >= precision) {
+				break;
+			}
+		}
+		while (i++ < precision) {
+			*s++ = (char)(num_digits_next(&g) + '0');
+		}
+		exp10 = 0;
+	} else {
+		*s++ = (char)(num_digits_next(&g) + '0');
+		if (precision > 1) {
+			*s++ = '.';
+			for (int i = 0; i < precision - 1; i++) {
+				*s++ = (char)(num_digits_next(&g) + '0');
+			}
+		}
+	}
+	/* avmplus rounds toExponential only when D2A's fast estimate was usable; the recorded outputs never do */
+	if (mode == 'p' && num_digits_next(&g) > 4) {
+		for (char *p = s - 1; p >= sentinel; p--) {
+			if (*p == '.') {
+				continue;
+			}
+			*p = (char)(*p + 1);
+			if (*p != '9' + 1) {
+				break;
+			}
+			*p = '0';
+		}
+	}
+	if (exp10 != 0) {
+		char *firstNonZero = sentinel;
+		while (firstNonZero < s && *firstNonZero == '0') {
+			firstNonZero++;
+		}
+		if (s == firstNonZero) {
+			*s++ = '1';
+			exp10++;
+		} else if (!zero) {
+			char *lastNonZero = s;
+			while (lastNonZero > firstNonZero && *--lastNonZero == '0') {
+			}
+			if (firstNonZero == lastNonZero) {
+				exp10 += (int)(s - firstNonZero - 1);
+				s = lastNonZero + 1;
+			}
+		}
+		s += snprintf(s, 16, exp10 > 0 ? "e+%d" : "e%d", exp10);
+	}
+	*s = 0;
+	s = sentinel;
+	if (sentinel[0] == '0' && sentinel[1] != '.' && sentinel[1] != 0) {
+		s = sentinel + 1;
+	}
+	if (negative) {
+		*--s = '-';
+	}
+	return as3_strdup(s);
+}
+
+/* Flash's RangeError #1002, as as3_num_toFixed throws it (PR #68): avmplus NumberClass::_convert checks the
+   count first, also for NaN and Infinity */
+static void num_digits_range_error(void)
+{
+	as3_throw(as3_make_error("RangeError", "Error #1002: Number.toPrecision has a range of 1 to 21. Number.toFixed and "
+		"Number.toExponential have a range of 0 to 20. Specified value is not within expected range.", 1002));
+}
+
+/* (n).toExponential(digits), digits 0..20 (else RangeError #1002). No argument is 0 in Flash Player, whose
+   Number.as has 0 as the default, not ECMA-262 15.7.4.6's "as many as needed" (Tamarin bug 478804). */
 const char *as3_num_toExponential(Number n, int32_t digits)
 {
+	if (digits < 0 || digits > 20) {
+		num_digits_range_error();
+	}
 	if (!isfinite(n)) {
 		return as3_num_str(n);
 	}
-	if (n == 0) {
-		n = 0; /* -0: "0e+0", no sign */
-	}
-	char b[64];
-	snprintf(b, sizeof b, "%.*e", (int)(digits < 0 ? 0 : digits > 20 ? 20 : digits), n);
-	return num_exp_text(b);
+	return num_convert(n, 'e', (int)digits);
 }
 
-/* (n).toPrecision(precision): precision significant digits (1..21, clamped as toFixed clamps), written
-   with an exponent when it is below -6 or not below the precision (ECMA-262 15.7.4.7); precision < 0 (no
-   argument): String(n). It was not translated: the call failed as a method of null. */
+/* (n).toPrecision(precision), precision 1..21 (else RangeError #1002). No argument is 0 in Flash Player's
+   Number.as, so (42).toPrecision() throws; only an explicit undefined or null gives String(n) (dyn_callv_in). */
 const char *as3_num_toPrecision(Number n, int32_t precision)
 {
-	if (precision < 0 || !isfinite(n)) {
+	if (precision < 1 || precision > 21) {
+		num_digits_range_error();
+	}
+	if (!isfinite(n)) {
 		return as3_num_str(n);
 	}
-	if (n == 0) {
-		n = 0;
+	return num_convert(n, 'p', (int)precision);
+}
+
+/* (n).toPrecision(p) with an untyped p: Flash's Number.as returns String(n) when p == undefined (undefined or
+   null), else converts p with int() */
+const char *as3_num_toPrecision_any(Number n, Any p)
+{
+	if (p.tag == ANY_T_UNDEF || p.tag == ANY_T_NULL) {
+		return as3_num_str(n);
 	}
-	int p = precision < 1 ? 1 : precision > 21 ? 21 : (int)precision;
-	char b[64];
-	snprintf(b, sizeof b, "%.*e", p - 1, n);
-	int e = atoi(strchr(b, 'e') + 1);
-	if (e < -6 || e >= p) {
-		return num_exp_text(b);
-	}
-	snprintf(b, sizeof b, "%.*f", p - 1 - e, n);
-	return as3_strdup(b);
+	return as3_num_toPrecision(n, AS3_INT(any_to_num(p)));
 }
 
 /* Strings are UTF-8 here, AS3 counts UTF-16 units: positions and lengths are UTF-16 units. A character
@@ -5111,7 +5287,12 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 		return any_str(as3_num_toString(object.u.n, argc > 0 ? AS3_INT(any_to_num(argv[0])) : 10));
 	}
 	if (object.tag == ANY_T_NUM && (strcmp(name, "toExponential") == 0 || strcmp(name, "toPrecision") == 0)) {
-		int32_t d = argc > 0 && argv[0].tag != ANY_T_UNDEF ? AS3_INT(any_to_num(argv[0])) : -1;
+		/* no argument is Flash's default 0: a RangeError for toPrecision; an explicit undefined or null gives
+		   String(n) there (as3_num_toPrecision_any), 0 for toExponential */
+		if (name[2] == 'P' && argc > 0) {
+			return any_str(as3_num_toPrecision_any(object.u.n, argv[0]));
+		}
+		int32_t d = argc > 0 ? AS3_INT(any_to_num(argv[0])) : 0;
 		return any_str(name[2] == 'E' ? as3_num_toExponential(object.u.n, d) : as3_num_toPrecision(object.u.n, d));
 	}
 	const As3Class *k = class_of(object, &isClass);

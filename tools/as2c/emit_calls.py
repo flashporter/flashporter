@@ -516,7 +516,12 @@ class EmitCalls:
         if oct_.endswith(" *") and oct_[:-2] in ("Point", "Rectangle", "Matrix", "ColorTransform") and name == "toString" and not n.args:
             return E("%s_toString(%s)" % (oct_[:-2], self.null_checked(obj, "->")), "String")
         if oct_ in NUM_CT and name in ("toString", "toFixed", "toExponential", "toPrecision"):
-            a = self.conv(self.expr(n.args[0]), "int", "int32_t") if n.args else {"toString": "10", "toFixed": "0", "toExponential": "0"}.get(name, "-1")
+            if name == "toPrecision" and n.args:
+                a0 = self.expr(n.args[0])
+                if (a0.ct or self.ctype(a0.t)) not in NUM_CT + ("bool",):
+                    # an argument that may be undefined or null: Flash gives String(n) for those (as3_num_toPrecision_any)
+                    return E("as3_num_toPrecision_any(%s, %s)" % (obj.c, self.conv(a0, "*", "Any")), "String")
+            a = self.conv(self.expr(n.args[0]), "int", "int32_t") if n.args else {"toString": "10"}.get(name, "0")
             return E("as3_num_%s(%s, %s)" % (name, obj.c, a), "String")
         if oct_ == "Any" and name == "toString" and not n.args:
             # with an argument (a Number's radix) the call is made at run time (T_UntypedRadix)

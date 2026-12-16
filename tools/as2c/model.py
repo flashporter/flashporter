@@ -529,7 +529,7 @@ def add_language_builtins(w):
               "uncompress(String=null):void deflate():void inflate():void toString():String")
     b("Function", methods="call(...*):* apply(*,Array=null):*")
     b("Class")
-    b("Number", fields="+MAX_VALUE:Number +MIN_VALUE:Number +NaN:Number +POSITIVE_INFINITY:Number +NEGATIVE_INFINITY:Number", methods="toFixed(uint=0):String toString(int=10):String toExponential(int=0):String toPrecision(int=-1):String")
+    b("Number", fields="+MAX_VALUE:Number +MIN_VALUE:Number +NaN:Number +POSITIVE_INFINITY:Number +NEGATIVE_INFINITY:Number", methods="toFixed(uint=0):String toString(int=10):String toExponential(int=0):String toPrecision(int=0):String")
     b("int", fields="+MAX_VALUE:int +MIN_VALUE:int", methods="toString(int=10):String")
     b("uint", fields="+MAX_VALUE:uint +MIN_VALUE:uint", methods="toString(int=10):String")
     b("Boolean")
