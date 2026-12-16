@@ -25,6 +25,48 @@ static void xml_push(As3Xml *x, Any child)
 	List_push(x->childList, child);
 }
 
+/* a character reference "&#65;" or "&#x41;" at s (n bytes left): its code point, *len its length with the ';'.
+   0: not one (left as it is, as an unknown entity). Flash's XML reads them; they stayed as text here before. */
+static uint32_t xml_char_ref(const char *s, size_t n, size_t *len)
+{
+	if (n < 4 || s[0] != '&' || s[1] != '#') {
+		return 0;
+	}
+	bool hex = s[2] == 'x' || s[2] == 'X';
+	size_t i = hex ? 3 : 2, digits = 0;
+	uint32_t c = 0;
+	for (; i < n && s[i] != ';'; i++, digits++) {
+		int d = s[i] >= '0' && s[i] <= '9' ? s[i] - '0'
+			: hex && s[i] >= 'a' && s[i] <= 'f' ? s[i] - 'a' + 10
+			: hex && s[i] >= 'A' && s[i] <= 'F' ? s[i] - 'A' + 10 : -1;
+		if (d < 0 || digits >= 8) {
+			return 0;
+		}
+		c = c * (hex ? 16u : 10u) + (uint32_t)d;
+	}
+	if (i >= n || digits == 0 || c == 0 || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) {
+		return 0;
+	}
+	*len = i + 1;
+	return c;
+}
+
+/* code point c as UTF-8 at q (at most 4 bytes, never more than its reference took: "&#1;" is 4 bytes); the end */
+static char *xml_put_utf8(char *q, uint32_t c)
+{
+	if (c < 0x80) {
+		*q++ = (char)c;
+	} else if (c < 0x800) {
+		*q++ = (char)(0xC0 | (c >> 6)), *q++ = (char)(0x80 | (c & 63));
+	} else if (c < 0x10000) {
+		*q++ = (char)(0xE0 | (c >> 12)), *q++ = (char)(0x80 | ((c >> 6) & 63)), *q++ = (char)(0x80 | (c & 63));
+	} else {
+		*q++ = (char)(0xF0 | (c >> 18)), *q++ = (char)(0x80 | ((c >> 12) & 63));
+		*q++ = (char)(0x80 | ((c >> 6) & 63)), *q++ = (char)(0x80 | (c & 63));
+	}
+	return q;
+}
+
 static const char *xml_unescape(const char *s, size_t n)
 {
 	if (memchr(s, '&', n) == NULL) {
@@ -33,6 +75,13 @@ static const char *xml_unescape(const char *s, size_t n)
 	char *out = as3_alloc_atomic(n + 1), *q = out;
 	for (size_t i = 0; i < n; i++) {
 		if (s[i] == '&') {
+			size_t len = 0;
+			uint32_t c = xml_char_ref(s + i, n - i, &len);
+			if (c != 0) {
+				q = xml_put_utf8(q, c);
+				i += len - 1;
+				continue;
+			}
 			static const struct { const char *ent; char ch; } ents[] = {{"&lt;", '<'}, {"&gt;", '>'}, {"&amp;", '&'}, {"&quot;", '"'}, {"&apos;", '\''}};
 			bool done = false;
 			for (unsigned k = 0; k < 5 && !done; k++) {

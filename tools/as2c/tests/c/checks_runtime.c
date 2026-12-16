@@ -277,3 +277,14 @@ static int check_statics_again(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @xml_text: as3xml.c: character references (&#65; &#x41;) are read as the character; they stayed in the text */
+static int check_xml_text(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	As3Xml *x = Xml_parse("<a v=\"&#65;&#x42;&amp;&#0;&#xZ;\">hi &#169; &#x1F600;</a>");
+	if (strcmp(Xml_attr(x, "v"), "AB&&#0;&#xZ;") != 0) { printf("attribute: %s\n", Xml_attr(x, "v")); return 1; }
+	if (strcmp(Xml_toString(x), "hi \xC2\xA9 \xF0\x9F\x98\x80") != 0) { printf("text: [%s]\n", Xml_toString(x)); return 1; }
+	printf("ok\n");
+	return 0;
+}
