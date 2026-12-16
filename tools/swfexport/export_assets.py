@@ -33,7 +33,7 @@ ALL_TYPES = ("image", "sound", "binary", "text", "symbolclass")
 
 # The tags this tool exports, with the name the manifest shows.
 ASSET_TAGS = {
-    11: "DefineText", 13: "DefineFontInfo", 14: "DefineSound", 20: "DefineBitsLossless",
+    6: "DefineBits", 11: "DefineText", 13: "DefineFontInfo", 14: "DefineSound", 20: "DefineBitsLossless",
     21: "DefineBitsJPEG2", 33: "DefineText2", 35: "DefineBitsJPEG3", 36: "DefineBitsLossless2",
     37: "DefineEditText", 48: "DefineFont2", 62: "DefineFontInfo2", 75: "DefineFont3",
     87: "DefineBinaryData",
@@ -282,6 +282,35 @@ def image_ext(data):
     return ".bin"
 
 
+SOI, EOI = b"\xff\xd8", b"\xff\xd9"
+
+
+def fix_jpeg(data):
+    """The JPEG of a DefineBits / JPEG2 / JPEG3 tag with its known damage put right; -> (data, notes).
+
+    Before SWF 8 a JPEG could start with an erroneous EOI + SOI (FF D9 FF D8) before its real
+    SOI (SWF spec, DefineBits); some movies have SOI and EOI swapped. A PNG or GIF is untouched."""
+    notes = []
+    if data[:4] == EOI + SOI and data[4:6] == SOI:
+        data = data[4:]
+        notes.append("the erroneous FF D9 FF D8 header before the SOI was removed")
+    if data[:2] == EOI and data[-2:] == SOI:  # the known SOI/EOI swap
+        data = SOI + data[2:-2] + EOI
+        notes.append("SOI and EOI were swapped: put back")
+    return data, notes
+
+
+def join_jpeg_tables(tables, image):
+    """DefineBits' image after JPEGTables' shared tables, as one JPEG stream: one SOI at the
+    start, one EOI at the end (tools/swfdraw/movie.py joins them the same way)."""
+    if not tables:
+        return image
+    tables = tables.removesuffix(EOI)
+    if tables.startswith(SOI):
+        image = image.removeprefix(SOI)
+    return tables + image
+
+
 def jpeg_size(data):
     """(width, height) from a JPEG's SOF marker, or None (for the alpha part)."""
     if data[:2] != b"\xff\xd8":
@@ -427,6 +456,7 @@ class Exporter:
         self.types = types
         self.symbols = symbols
         self.fonts = fonts
+        self.jpeg_tables = b""  # the movie's JPEGTables (tag 8), which DefineBits images share
         self.assets = []
         self.errors = []
         self.written = set()
@@ -461,7 +491,7 @@ class Exporter:
             pass
         self.errors.append(("%s %s%s" % (place, tag_name(t.code), cid), str(e)))
 
-    HANDLERS = ((14, "sound"), (20, "image"), (21, "image"), (35, "image"), (36, "image"),
+    HANDLERS = ((14, "sound"), (6, "image"), (20, "image"), (21, "image"), (35, "image"), (36, "image"),
                 (87, "binary"), (11, "text"), (33, "text"), (37, "text"))
 
     def handle(self, t, place):
@@ -478,15 +508,20 @@ class Exporter:
         r = Reader(t.body)
         cid = r.u16()
         if t.code == 21:  # DefineBitsJPEG2: the image as it is (JPEG, PNG or GIF)
-            data = r.take(r.left())
-            notes = ["the image as it is"]
-            if data[:2] == b"\xff\xd9" and data[-2:] == b"\xff\xd8":  # the known SOI/EOI swap
-                data = b"\xff\xd8" + data[2:-2] + b"\xff\xd9"
-                notes.append("SOI and EOI were swapped: put back")
+            data, fixes = fix_jpeg(r.take(r.left()))
+            self.write("image", cid, image_ext(data), data, t.code, ["the image as it is"] + fixes)
+        elif t.code == 6:  # DefineBits: a JPEG whose tables are in the movie's one JPEGTables tag
+            data, fixes = fix_jpeg(r.take(r.left()))
+            if self.jpeg_tables:
+                tables, table_fixes = fix_jpeg(self.jpeg_tables)
+                data = join_jpeg_tables(tables, data)
+                notes = ["DefineBits: the JPEGTables put in front"] + fixes + ["JPEGTables: " + n for n in table_fixes]
+            else:
+                notes = ["DefineBits: no JPEGTables in the movie, the image as it is"] + fixes
             self.write("image", cid, image_ext(data), data, t.code, notes)
         elif t.code == 35:  # DefineBitsJPEG3: the image, then zlib alpha
             size = r.u32()
-            image = r.take(size)
+            image, fixes = fix_jpeg(r.take(size))
             alpha = zlib.decompress(r.take(r.left()))
             ext = image_ext(image)
             if ext == ".png":
@@ -499,7 +534,7 @@ class Exporter:
                     self.write("image", cid, ".png", png_bytes(w, h, rgba), t.code,
                                ["DefineBitsJPEG3: the alpha merged into the PNG"])
                     return
-            self.write("image", cid, ext, image, t.code, ["the image part of DefineBitsJPEG3"])
+            self.write("image", cid, ext, image, t.code, ["the image part of DefineBitsJPEG3"] + fixes)
             size = jpeg_size(image) if ext == ".jpg" else None
             if size and len(alpha) == size[0] * size[1]:
                 self.write("image", cid, ".png", png_bytes(size[0], size[1], alpha, color_type=0), t.code,
@@ -664,6 +699,7 @@ def export(path, outdir, types, manifest=False):
     fonts = collect_fonts(tags, errors) if "text" in types else {}
     symbols = collect_symbols(tags, movie, errors)
     ex = Exporter(path, outdir, set(types), symbols, fonts)
+    ex.jpeg_tables = next((t.body for t, _place in tags if t.code == 8), b"")  # one a movie
     ex.errors = errors  # one list: the reader's, the fonts', the symbols' and the tags'
     for t, place in tags:
         ex.handle(t, place)

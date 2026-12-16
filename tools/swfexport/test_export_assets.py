@@ -320,6 +320,46 @@ class ExportTest(unittest.TestCase):
         rc, out, man = self.export(swf(tag(21, struct.pack("<H", 22) + jpeg)), "image")
         self.assertEqual((out / "image" / "22.jpg").read_bytes(), jpeg)
 
+    def test_jpeg2_erroneous_header_removed(self):
+        # before SWF 8: FF D9 FF D8 in front of the real SOI
+        jpeg = b"\xff\xd8fake\xff\xd9"
+        rc, out, man = self.export(swf(tag(21, struct.pack("<H", 24) + b"\xff\xd9\xff\xd8" + jpeg)), "image")
+        self.assertEqual((out / "image" / "24.jpg").read_bytes(), jpeg)
+        self.assertIn("erroneous FF D9 FF D8 header", str(man["assets"][0]["notes"]))
+
+    def test_jpeg3_erroneous_header_removed(self):
+        # the header must go before the SOF is looked for, or the alpha's size is not known
+        jpeg = (b"\xff\xd8" + b"\xff\xc0" + struct.pack(">H", 11) + b"\x08"
+                + struct.pack(">HH", 4, 8) + b"\x03" + b"\0" * 6 + b"\xff\xd9")
+        bad = b"\xff\xd9\xff\xd8" + jpeg
+        body = struct.pack("<HI", 25, len(bad)) + bad + zlib.compress(bytes(32))
+        rc, out, man = self.export(swf(tag(35, body)), "image")
+        self.assertEqual((out / "image" / "25.jpg").read_bytes(), jpeg)
+        self.assertTrue((out / "image" / "25_alpha.png").exists())
+
+    def test_definebits_joins_jpeg_tables(self):
+        tables = b"\xff\xd8\xff\xdbTABLES\xff\xd9"
+        image = b"\xff\xd8\xff\xc0FRAME\xff\xd9"
+        joined = b"\xff\xd8\xff\xdbTABLES\xff\xc0FRAME\xff\xd9"
+        for body in (image, b"\xff\xd9\xff\xd8" + image):
+            rc, out, man = self.export(swf(tag(8, tables), tag(6, struct.pack("<H", 26) + body)), "image")
+            self.assertEqual(rc, 0)
+            self.assertEqual((out / "image" / "26.jpg").read_bytes(), joined)
+            self.assertEqual(man["assets"][0]["tag"], "DefineBits")
+            self.assertIn("JPEGTables put in front", man["assets"][0]["notes"][0])
+
+    def test_definebits_without_jpeg_tables(self):
+        image = b"\xff\xd8\xff\xc0FRAME\xff\xd9"
+        rc, out, man = self.export(swf(tag(6, struct.pack("<H", 27) + image)), "image")
+        self.assertEqual((out / "image" / "27.jpg").read_bytes(), image)
+        self.assertIn("no JPEGTables", man["assets"][0]["notes"][0])
+
+    def test_join_jpeg_tables(self):
+        S, E = b"\xff\xd8", b"\xff\xd9"
+        self.assertEqual(ea.join_jpeg_tables(S + b"T" + E, S + b"I" + E), S + b"TI" + E)
+        self.assertEqual(ea.join_jpeg_tables(b"", S + b"I" + E), S + b"I" + E)
+        self.assertEqual(ea.join_jpeg_tables(b"T", S + b"I" + E), b"T" + S + b"I" + E)
+
     def test_types_filter(self):
         rc, out, man = self.export(swf(binary_data(1, b"x"), define_sound(2)), "binary")
         self.assertTrue((out / "binary" / "1.bin").exists())

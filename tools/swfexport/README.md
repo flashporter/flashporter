@@ -16,7 +16,8 @@ named `<id>_<symbol name>.<ext>` when ExportAssets / SymbolClass names the chara
 
 | type | tags | output |
 | --- | --- | --- |
-| image | DefineBitsJPEG2 (21) | the embedded JPEG / PNG / GIF as it is |
+| image | DefineBits (6) | JPEG: the movie's JPEGTables (8) put in front of the image, as one `.jpg` |
+| | DefineBitsJPEG2 (21) | the embedded JPEG / PNG / GIF as it is |
 | | DefineBitsJPEG3 (35) | the image part; the zlib alpha as a gray PNG (or raw) |
 | | DefineBitsLossless (20) | PNG (palette 8-bit, 15-bit RGB, 32-bit) |
 | | DefineBitsLossless2 (36) | PNG (palette 8-bit with alpha, 32-bit ARGB) |
@@ -30,6 +31,11 @@ named `<id>_<symbol name>.<ext>` when ExportAssets / SymbolClass names the chara
 name, tag, source SWF, output file, byte size, notes) and every error. A malformed tag
 is recorded there and the export goes on; a movie the reader stops on is walked tag by
 tag from the raw stream instead.
+
+A JPEG (DefineBits, DefineBitsJPEG2, DefineBitsJPEG3, JPEGTables) is repaired where a known
+fault is seen, and the repair is written in the asset's notes: the erroneous `FF D9 FF D8` that
+SWF files before version 8 could put in front of the SOI is removed, and swapped SOI / EOI
+markers are put back.
 
 FWS and CWS are read by `swf.py`; ZWS (LZMA) is decompressed here with `lzma`.
 
