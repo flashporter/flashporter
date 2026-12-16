@@ -493,7 +493,13 @@ As3List *Xml_text(const As3Xml *x)
 
 As3Xml *Xml_first(const As3List *list)
 {
-	if (list == NULL || list->length == 0 || LIST_AT(list, 0).tag != ANY_T_OBJ) {
+	if (list == NULL || list->length == 0 || LIST_AT(list, 0).tag != ANY_T_OBJ || LIST_AT(list, 0).u.p == NULL) {
+		return NULL;
+	}
+	/* only an XML item: an Array whose first item is an Object, a Point or a BitmapData was given back as
+	   XML, and its fields were read as an XML's (audit M2). Like any_to_xml, anything else is not XML here */
+	if (((const As3Object *)LIST_AT(list, 0).u.p)->klass != &As3Xml_class) {
+		as3_warn("not XML where XML is wanted", any_className(LIST_AT(list, 0)));
 		return NULL;
 	}
 	return LIST_AT(list, 0).u.p;
