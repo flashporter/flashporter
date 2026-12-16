@@ -5106,6 +5106,25 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 				return any_obj(List_splice(l, AS3_INT(any_to_num(argv[0])), AS3_INT(any_to_num(argv[1])), argc > 2 ? List_of((uint32_t)argc - 2, argv + 2) : NULL));
 			}
 			if (strcmp(name, "toString") == 0) { return any_str(List_toString(l)); }
+			if (strcmp(name, "toLocaleString") == 0) {
+				/* each item's toLocaleString, joined with ","; a String has none of its own and gives Object's,
+				   "[object String]", as in Flash (Ruffle's array_tolocalestring test; T_ObjectProtoMethods) */
+				StrBuf out = {0};
+				for (uint32_t i = 0; i < l->length; i++) {
+					Any v = LIST_AT(l, i);
+					if (i > 0) {
+						sb_addn(&out, ",", 1);
+					}
+					if (v.tag == ANY_T_STR) {
+						sb_addn(&out, "[object String]", 15);
+					} else if (v.tag != ANY_T_UNDEF && v.tag != ANY_T_NULL) {
+						/* an object's own toLocaleString (or Object's); a Number's is its toString */
+						const char *t = any_to_str(v.tag == ANY_T_OBJ || v.tag == ANY_T_CLASS ? dyn_callv(v, "toLocaleString", 0, NULL) : v);
+						sb_addn(&out, t, strlen(t));
+					}
+				}
+				return any_str(sb_done(&out));
+			}
 			/* Kingdom's Castle.morph: ARCHER_POSITIONS[i].slice() on an untyped element */
 			if (strcmp(name, "slice") == 0) {
 				return any_obj(List_slice(l, argc > 0 ? AS3_INT(any_to_num(argv[0])) : 0, argc > 1 ? AS3_INT(any_to_num(argv[1])) : 16777215));
@@ -5238,6 +5257,24 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 				return callv_this(Dict_gets(props, name), object, argc, argv);
 			}
 		}
+	}
+	/* Object.prototype's other methods, inherited by every object and class: reached only when the class declares no
+	   own one. ES4Class.toString() is "[class ES4Class]", [1, 2].valueOf() the Array itself (Ruffle's class_to_string,
+	   class_value_of and array_valueof tests); they were "no such method" and undefined (T_ObjectProtoMethods) */
+	if (argc == 0 && strcmp(name, "valueOf") == 0) {
+		return object;
+	}
+	if (argc == 0 && (strcmp(name, "toString") == 0 || strcmp(name, "toLocaleString") == 0)) {
+		return any_str(any_to_str(object));
+	}
+	if (strcmp(name, "isPrototypeOf") == 0) {
+		return any_bool(false);
+	}
+	if (!isClass && strcmp(name, "propertyIsEnumerable") == 0 && argc > 0) {
+		/* the properties a dynamic object was given at run time; a declared member is not enumerable */
+		As3Dict *props = dyn_slot(object.u.p, k) != NULL ? dyn_props(object.u.p, k, false) : NULL;
+		const char *key = any_to_str(argv[0]);
+		return any_bool(props != NULL && key != NULL && Dict_has(props, key));
 	}
 	/* Object.prototype.hasOwnProperty, inherited by every object: reached only when the class
 	   declares no own one (a native method such as Graphics.lineStyle counts as a member, as in
