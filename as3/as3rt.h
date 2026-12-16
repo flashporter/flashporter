@@ -337,6 +337,7 @@ Any NativeFile_bytesOfHex(const char *s, int32_t at, int32_t count);
 
 const char *as3_str_charAt(const char *s, int32_t i);
 Number as3_str_charCodeAt(const char *s, int32_t i);
+int32_t as3_str_localeCompare(const char *s, const char *other); /* Flash: UTF-16 unit difference */
 int32_t as3_str_indexOf(const char *s, const char *what, int32_t from);
 int32_t as3_str_lastIndexOf(const char *s, const char *what, int32_t from);
 const char *as3_str_substr(const char *s, int32_t start, int32_t len);

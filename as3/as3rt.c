@@ -872,6 +872,64 @@ Number as3_str_charCodeAt(const char *s, int32_t i)
 	return half ? 0xDC00u + (c & 0x3FF) : 0xD800u + (c >> 10);
 }
 
+/* the next UTF-16 unit of a UTF-8 text (the low half of a pair is kept in *low), -1 at its end */
+static int32_t utf16_next(const unsigned char **p, uint32_t *low)
+{
+	if (*low != 0) {
+		uint32_t u = *low;
+		*low = 0;
+		return (int32_t)u;
+	}
+	const unsigned char *c = *p;
+	if (c[0] == 0) {
+		return -1;
+	}
+	if (c[0] < 0x80) {
+		*p = c + 1;
+		return c[0];
+	}
+	if (c[0] < 0xE0) {
+		*p = c + 2;
+		return ((c[0] & 0x1F) << 6) | (c[1] & 0x3F);
+	}
+	if (c[0] < 0xF0) {
+		*p = c + 3;
+		return ((c[0] & 0x0F) << 12) | ((c[1] & 0x3F) << 6) | (c[2] & 0x3F);
+	}
+	uint32_t w = wide_code(c) - 0x10000u;
+	*p = c + 4;
+	*low = 0xDC00u + (w & 0x3FF);
+	return (int32_t)(0xD800u + (w >> 10));
+}
+
+/* s.localeCompare(other) as Flash Player: no locale rules, the difference of the first two UTF-16 units that
+   differ (s's minus other's: "h" against "H" is 32, "a" against "z" -25), else -1, 0 or 1 by length ("h"
+   against "hello" is -1). avmplus String::Compare (core/StringObject.cpp) and Flash-recorded values in Ruffle's
+   tests/swfs/avm2/string_locale_compare and from_avmplus/ecma3/String/localeCompare_rt. */
+int32_t as3_str_localeCompare(const char *s, const char *other)
+{
+	const unsigned char *a = (const unsigned char *)(s ? s : "");
+	const unsigned char *b = (const unsigned char *)(other ? other : "");
+	size_t same = 0;
+	while (a[same] != 0 && a[same] == b[same]) {
+		same++;
+	}
+	while (same > 0 && (a[same] & 0xC0) == 0x80) {
+		same--; /* back to the start of the character that differs: the same place in both texts */
+	}
+	a += same, b += same;
+	uint32_t lowA = 0, lowB = 0;
+	for (;;) {
+		int32_t x = utf16_next(&a, &lowA), y = utf16_next(&b, &lowB);
+		if (x < 0 || y < 0) {
+			return x < 0 && y < 0 ? 0 : x < 0 ? -1 : 1;
+		}
+		if (x != y) {
+			return x - y;
+		}
+	}
+}
+
 int32_t as3_str_indexOf(const char *s, const char *what, int32_t from)
 {
 	if (s == NULL || what == NULL) {
@@ -5043,12 +5101,13 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 		   (Level Up!'s HUD calls toLocaleUpperCase on an untyped value) */
 		if (strcmp(name, "toLocaleLowerCase") == 0) { return any_str(as3_str_toLowerCase(s)); }
 		if (strcmp(name, "toLocaleUpperCase") == 0) { return any_str(as3_str_toUpperCase(s)); }
-		/* localeCompare: < 0, 0 or > 0 by characters (the console has no locale; Flash documents only the
-		   sign). No argument compares with "undefined". It was missing: undefined, and the sort it served
-		   kept its order. */
+		/* localeCompare: Flash's difference of UTF-16 units (as3_str_localeCompare). No argument, undefined
+		   and null compare with "undefined" and "null", as in a SWF of version 11 or later. ADAPTATION: an
+		   older SWF's Flash Player answers 1 for "" and 0 for any other text there (avmplus bug 585791
+		   compatibility); the runtime does not know the SWF version. It was missing: undefined, and the sort
+		   it served kept its order. */
 		if (strcmp(name, "localeCompare") == 0) {
-			int c = strcmp(s, any_to_str(a0));
-			return any_num(c < 0 ? -1 : c > 0 ? 1 : 0);
+			return any_num(as3_str_localeCompare(s, a0.tag == ANY_T_NULL ? "null" : any_to_str(a0)));
 		}
 		if (strcmp(name, "replace") == 0 && argc > 1) { return any_str(as3_str_replace(s, argv[0], argv[1])); }
 		if (strcmp(name, "search") == 0) { return any_num(as3_str_search(s, a0)); }
