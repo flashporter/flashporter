@@ -435,15 +435,63 @@ static int check_avm1_places(int argc, char **argv)
 		printf("clipDepth mask wiring failed on frame 1\n");
 		return 1;
 	}
-	const As3Class *ptClass = as3_class_named("Point");
-	if (ptClass != NULL) {
-		Any ptArgs[2] = {any_num(0), any_num(10)};
-		Any pt = as3_newv(ptClass, 2, ptArgs);
+	/* Point is a value (ANY_T_POINT), not a class in As3_classTable: as3_class_named("Point") was NULL here and
+	   this check never ran (until 2026-12-16) */
+	{
+		struct { Number x, y; } local = {0, 10};
+		Any pt = any_point(&local);
 		Any gp = dyn_callv(aDisp, "localToGlobal", 1, &pt);
-		if (any_to_num(dyn_get(gp, "x")) != 5.0) {
-			printf("skewed localToGlobal.x was %g, expected 5\n", any_to_num(dyn_get(gp, "x")));
+		if (gp.tag != ANY_T_POINT || ((const Number *)gp.u.p)[0] != 5.0) {
+			printf("skewed localToGlobal.x was %g, expected 5\n", gp.tag == ANY_T_POINT ? ((const Number *)gp.u.p)[0] : NAN);
 			return 1;
 		}
+	}
+	/* AS2 MovieClip.localToGlobal / globalToLocal change the point object's own x and y in place and return
+	   undefined; a point whose x is not a number stays as it is. getRect answers like getBounds. */
+	{
+		static const unsigned char call[] = {0x52, 0};
+		Any maskedA = Dict_gets(froot.u.p, "maskedA");
+		As3Dict *pt = Dict_of(2, "x", any_num(0), "y", any_num(10));
+		List_push(fvm->stack, any_obj(pt));
+		List_push(fvm->stack, any_num(1));
+		List_push(fvm->stack, maskedA);
+		List_push(fvm->stack, any_str("localToGlobal"));
+		if (!Avm1_run(fvm, call, sizeof call) || List_pop(fvm->stack).tag != ANY_T_UNDEF ||
+			any_to_num(Dict_gets(pt, "x")) != 5.0 || any_to_num(Dict_gets(pt, "y")) != 10.0) {
+			printf("AS2 localToGlobal gave (%g, %g), expected (5, 10)\n", any_to_num(Dict_gets(pt, "x")),
+				any_to_num(Dict_gets(pt, "y")));
+			return 1;
+		}
+		List_push(fvm->stack, any_obj(pt));
+		List_push(fvm->stack, any_num(1));
+		List_push(fvm->stack, maskedA);
+		List_push(fvm->stack, any_str("globalToLocal"));
+		if (!Avm1_run(fvm, call, sizeof call) || List_pop(fvm->stack).tag != ANY_T_UNDEF ||
+			any_to_num(Dict_gets(pt, "x")) != 0.0 || any_to_num(Dict_gets(pt, "y")) != 10.0) {
+			printf("AS2 globalToLocal gave (%g, %g), expected (0, 10)\n", any_to_num(Dict_gets(pt, "x")),
+				any_to_num(Dict_gets(pt, "y")));
+			return 1;
+		}
+		As3Dict *text = Dict_of(2, "x", any_str("0"), "y", any_num(10));
+		List_push(fvm->stack, any_obj(text));
+		List_push(fvm->stack, any_num(1));
+		List_push(fvm->stack, maskedA);
+		List_push(fvm->stack, any_str("localToGlobal"));
+		if (!Avm1_run(fvm, call, sizeof call) || Dict_gets(text, "x").tag != ANY_T_STR) {
+			printf("AS2 localToGlobal changed a point whose x is a string\n");
+			return 1;
+		}
+		List_pop(fvm->stack);
+		List_push(fvm->stack, froot);
+		List_push(fvm->stack, any_num(1));
+		List_push(fvm->stack, maskedA);
+		List_push(fvm->stack, any_str("getRect"));
+		Any rect = Avm1_run(fvm, call, sizeof call) ? Avm1_top(fvm) : ANY_UNDEF;
+		if (rect.tag != ANY_T_OBJ || !Dict_has(rect.u.p, "xMax")) {
+			printf("AS2 getRect did not answer an xMin/yMin/xMax/yMax object\n");
+			return 1;
+		}
+		List_pop(fvm->stack);
 	}
 	Avm1Clip_gotoAndStop(fvm, froot, 2);
 	if (dyn_get(aDisp, "mask").tag == ANY_T_OBJ) {
@@ -510,6 +558,82 @@ static void avm1_fs_test(const char *command, const char *arg)
 static int tl_sound_load(const char *name)
 {
 	return strcmp(name, "sound3") == 0 ? 3 : -1;
+}
+
+/* one action block on a fresh stack, its result */
+static Any as1_run(Avm1 *vm, const unsigned char *code, uint32_t length)
+{
+	List_setLength(vm->stack, 0, ANY_UNDEF);
+	return Avm1_run(vm, code, length) ? Avm1_top(vm) : any_str("(failed)");
+}
+
+/* SWF 6 and older convert as Flash Player 6 did (Ruffle core/src/avm1/value.rs): undefined is 0 as a number and
+   "" as a text, and a text is true when its number is neither 0 nor NaN. SWF 7 keeps the ECMA rules. */
+static bool check_as1_conversions(Avm1 *vm)
+{
+	static const unsigned char incUndef[] = {0x96, 1, 0, 3, 0x50, 0};
+	static const unsigned char notZero[] = {0x96, 3, 0, 0, '0', 0, 0x12, 0};
+	static const unsigned char notWord[] = {0x96, 5, 0, 0, 'a', 'b', 'c', 0, 0x12, 0};
+	static const unsigned char addText[] = {0x96, 1, 0, 3, 0x96, 3, 0, 0, 'x', 0, 0x47, 0};
+	static const unsigned char addNum[] = {0x96, 1, 0, 3, 0x96, 5, 0, 7, 2, 0, 0, 0, 0x47, 0};
+	static const unsigned char textUndef[] = {0x96, 1, 0, 3, 0x4b, 0};
+	static const unsigned char lessUndef[] = {0x96, 1, 0, 3, 0x96, 5, 0, 7, 1, 0, 0, 0, 0x48, 0};
+	bool ok = true;
+	Avm1_swfVersion = 6;
+	Any r = as1_run(vm, incUndef, sizeof incUndef);
+	if (r.tag != ANY_T_NUM || r.u.n != 1) {
+		printf("SWF 6: undefined + 1 gave %s, expected 1\n", any_String(r));
+		ok = false;
+	}
+	r = as1_run(vm, notZero, sizeof notZero);
+	if (r.tag != ANY_T_BOOL || !r.u.b) {
+		printf("SWF 6: !\"0\" gave %s, expected true\n", any_String(r));
+		ok = false;
+	}
+	r = as1_run(vm, notWord, sizeof notWord);
+	if (r.tag != ANY_T_BOOL || !r.u.b) {
+		printf("SWF 6: !\"abc\" gave %s, expected true\n", any_String(r));
+		ok = false;
+	}
+	r = as1_run(vm, addText, sizeof addText);
+	if (r.tag != ANY_T_STR || strcmp(r.u.s, "x") != 0) {
+		printf("SWF 6: undefined add2 \"x\" gave %s, expected x\n", any_String(r));
+		ok = false;
+	}
+	r = as1_run(vm, addNum, sizeof addNum);
+	if (r.tag != ANY_T_NUM || r.u.n != 2) {
+		printf("SWF 6: undefined add2 2 gave %s, expected 2\n", any_String(r));
+		ok = false;
+	}
+	r = as1_run(vm, textUndef, sizeof textUndef);
+	if (r.tag != ANY_T_STR || r.u.s[0] != 0) {
+		printf("SWF 6: String(undefined) gave %s, expected an empty text\n", any_String(r));
+		ok = false;
+	}
+	r = as1_run(vm, lessUndef, sizeof lessUndef);
+	if (r.tag != ANY_T_BOOL || !r.u.b) {
+		printf("SWF 6: undefined < 1 gave %s, expected true\n", any_String(r));
+		ok = false;
+	}
+	Avm1_swfVersion = 7;
+	r = as1_run(vm, incUndef, sizeof incUndef);
+	if (r.tag != ANY_T_NUM || r.u.n == r.u.n) {
+		printf("SWF 7: undefined + 1 gave %s, expected NaN\n", any_String(r));
+		ok = false;
+	}
+	r = as1_run(vm, notZero, sizeof notZero);
+	if (r.tag != ANY_T_BOOL || r.u.b) {
+		printf("SWF 7: !\"0\" gave %s, expected false\n", any_String(r));
+		ok = false;
+	}
+	r = as1_run(vm, textUndef, sizeof textUndef);
+	if (r.tag != ANY_T_STR || strcmp(r.u.s, "undefined") != 0) {
+		printf("SWF 7: String(undefined) gave %s, expected undefined\n", any_String(r));
+		ok = false;
+	}
+	Avm1_swfVersion = 0;
+	List_setLength(vm->stack, 0, ANY_UNDEF);
+	return ok;
 }
 
 /* @avm1_extra: the target changes during a block. The clip running it must come back afterwards. */
@@ -597,6 +721,9 @@ static int check_avm1_extra(int argc, char **argv)
 	Avm1Movie_advance(sv, sroot);
 	if (soundPlays != 1 || soundStops != 1) {
 		printf("timeline StartSound expected plays=1 stops=1, got plays=%d stops=%d\n", soundPlays, soundStops);
+		return 1;
+	}
+	if (!check_as1_conversions(vm)) {
 		return 1;
 	}
 	printf("ok\n");

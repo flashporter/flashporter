@@ -118,10 +118,10 @@ static inline bool Pica_programAdd(PicaProgram *p, const PicaOp *op)
 	if (p->codeCount >= PICA_MAX_CODE || !Pica_encode(op, 0, &word, &desc)) {
 		return false;
 	}
-	int id = -1;
+	int id = -1; /* the DESC field is the descriptor's word offset in the table (two words per entry) */
 	for (int i = 0; i < p->descCount; i++) {
 		if (p->desc[i] == desc) {
-			id = i;
+			id = i * 2;
 			break;
 		}
 	}
@@ -129,7 +129,7 @@ static inline bool Pica_programAdd(PicaProgram *p, const PicaOp *op)
 		if (p->descCount >= PICA_MAX_DESC) {
 			return false;
 		}
-		id = p->descCount;
+		id = p->descCount * 2;
 		p->desc[p->descCount++] = desc;
 	}
 	Pica_encode(op, (uint32_t)id, &word, &desc);
@@ -165,15 +165,30 @@ static inline void pica_patch(PicaProgram *p, int at, int target)
 static inline bool Pica_programIf(PicaProgram *p, int op, uint8_t src1, uint8_t src2,
 	uint8_t swz1, uint8_t swz2)
 {
-	if (p->codeCount + 2 > PICA_MAX_CODE) {
+	if (p->codeCount + 2 > PICA_MAX_CODE || p->branchCount >= 16 || op < 0 || op > 5 || src2 >= 0x20) {
 		return false;
 	}
 	uint32_t desc = 0xFu | ((uint32_t)swz1 << 5) | ((uint32_t)swz2 << 14);
-	/* format 1c: DESC, SRC2, SRC1, IDX, 3 CMPY, 3 CMPX, 5 opcode (CMP = 0x2E) */
-	p->code[p->codeCount++] = desc | ((uint32_t)(src2 & 0x1F) << 7) | ((uint32_t)(src1 & 0x7F) << 12) |
+	int id = -1;
+	for (int i = 0; i < p->descCount; i++) {
+		if (p->desc[i] == desc) {
+			id = i * 2;
+			break;
+		}
+	}
+	if (id < 0) {
+		if (p->descCount >= PICA_MAX_DESC) {
+			return false;
+		}
+		id = p->descCount * 2;
+		p->desc[p->descCount++] = desc;
+	}
+	/* format 1c: DESC (word offset in the operand descriptor table),
+	   SRC2, SRC1, IDX, 3 CMPY, 3 CMPX, 5 opcode (CMP = 0x2E) */
+	p->code[p->codeCount++] = (uint32_t)id | ((uint32_t)(src2 & 0x1F) << 7) | ((uint32_t)(src1 & 0x7F) << 12) |
 		((uint32_t)op << 21) | ((uint32_t)op << 24) | (0x0Eu << 27);
-	int jump = pica_jmpc(p, true);
-	if (jump < 0 || p->branchCount >= 16) {
+	int jump = pica_jmpc(p, false); /* REFX 0: jump to the else part when the comparison is false */
+	if (jump < 0) {
 		return false;
 	}
 	p->branch[p->branchCount].at = jump;
@@ -264,8 +279,9 @@ static inline uint32_t pica_write(const PicaProgram *p, const PicaUniform *unifo
 	uint32_t dvleAt = descAt + (uint32_t)p->descCount * 2;
 	w[2] = dvleAt * 4; /* the DVLE's offset, bytes from the start */
 	uint32_t *d = &w[dvlp];
+	d[0] = 0x504C5644u; /* "DVLP" */
 	d[2] = (codeAt - dvlp) * 4; /* code offset, bytes from DVLP */
-	d[3] = (uint32_t)p->codeCount * 4;
+	d[3] = (uint32_t)p->codeCount; /* code size in words: libctru's shaderProgramUse uploads this many words */
 	d[4] = (descAt - dvlp) * 4; /* operand descriptor offset */
 	d[5] = (uint32_t)p->descCount;
 	for (int i = 0; i < p->codeCount; i++) {
@@ -367,7 +383,7 @@ static inline int Pica_selfCheck(void)
 	if (!Pica_programAdd(&prog, &mov) || !Pica_programAdd(&prog, &mov2) || !Pica_programAdd(&prog, &addop)) {
 		failures++;
 	} else if (prog.codeCount != 3 || prog.descCount != 2 ||
-	           (prog.code[0] & 0x7F) != 0 || (prog.code[1] & 0x7F) != 0 || (prog.code[2] & 0x7F) != 1 ||
+	           (prog.code[0] & 0x7F) != 0 || (prog.code[1] & 0x7F) != 0 || (prog.code[2] & 0x7F) != 2 ||
 	           prog.desc[0] != 0x0000036Fu || prog.desc[1] != 0x0006C36Fu) {
 		failures++;
 	}
@@ -381,7 +397,7 @@ static inline int Pica_selfCheck(void)
 	const uint32_t *code = &dvlp[dvlp[2] / 4];
 	const uint32_t *descs = &dvlp[dvlp[4] / 4];
 	const uint32_t *dvle = (const uint32_t *)((const char *)shbin + shbin[2]);
-	if (bytes == 0 || dvlp[3] != (uint32_t)prog.codeCount * 4 || dvlp[5] != (uint32_t)prog.descCount ||
+	if (bytes == 0 || dvlp[3] != (uint32_t)prog.codeCount || /* words, as libctru reads it */ dvlp[5] != (uint32_t)prog.descCount ||
 	    code[0] != prog.code[0] || code[1] != prog.code[1] || code[2] != prog.code[2] ||
 	    descs[0] != prog.desc[0] || descs[2] != prog.desc[1] ||
 	    dvle[2] != 0 || dvle[3] != (uint32_t)prog.codeCount ||

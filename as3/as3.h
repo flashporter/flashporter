@@ -427,6 +427,7 @@ void as3_alloc_live_add(uint32_t site, size_t bytes); /* as3gc.c: what a collect
 #undef as3_alloc_atomic
 #define as3_alloc_atomic(size) (as3_alloc_site_of(__FILE__, __LINE__), as3_gc_alloc((size), AS3_GC_ATOMIC))
 void as3_alloc_site_of(const char *file, int line);
+void as3_alloc_site_added(uint32_t site, size_t size); /* the bytes of the block just allocated */
 const char *as3_alloc_site_name(uint32_t site); /* "file:line" of a site (as3gc.c block_name) */
 #else
 #define as3_alloc(size) as3_alloc_plain(size)
@@ -486,6 +487,9 @@ static inline void *As3Array_get(const As3Array *a, uint32_t index)
 /* Writing past the end extends length to index+1, as in AS3. */
 static inline void As3Array_set(As3Array *a, uint32_t index, void *value)
 {
+	if (index == UINT32_MAX) {
+		return; /* index + 1 would wrap to 0 and write out of bounds */
+	}
 	if (index >= a->length) {
 		As3Array_set_length(a, index + 1);
 	}

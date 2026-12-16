@@ -57,7 +57,7 @@ def write(folder, name, frames):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     shape = next(f.shape for f in frames if f is not None)
-    a = np.concatenate([np.zeros(shape, np.uint8) if f is None else np.clip(np.round(f), 1, 255).astype(np.uint8) for f in frames])
+    a = np.concatenate([np.zeros(shape, np.uint8) if f is None else np.clip(np.round(f), 0, 255).astype(np.uint8) for f in frames])
     for old in folder.glob(name + "@*.png"):
         old.unlink()
     path = folder / ("%s@%d.png" % (name, shape[0]))

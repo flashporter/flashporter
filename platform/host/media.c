@@ -5,8 +5,10 @@
    sounds never ended here and voices were unlimited: the 3DS bug "every sound that ended kept its
    voice, after 24 no sound played" (2026-11-21) could not show on the PC. Running out of voices is
    written once to stderr. Plays are counted per embed name so scenario tests can observe FlxG.play /
-   Sound.play calls. */
-#include "../../flash/media.h"
+   Sound.play calls.
+   A host that plays the sounds aloud (the web build: platform/web/web_audio.c) sets the HostMedia_out functions: it is
+   told of every sound and of what its voices do, and this file stays the clock (when a sound ends, its position). */
+#include "media.h"
 #include "../../as3/as3rt.h"
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +23,15 @@ static Number lengths[MAX_HOST_SOUNDS]; /* ms */
 static int channelsOf[MAX_HOST_SOUNDS]; /* 2: a stereo .dsp takes two of the 3DS's 24 NDSP channels */
 static int plays[MAX_HOST_SOUNDS];
 static int count;
+
+/* the host that plays the sounds aloud (see above); NULL: silent. A sound: an embed name (read NULL; the host opens
+   its .dsp or .pcm itself) or one the program made (read gives its samples, now). */
+void (*HostMediaOut_sound)(int sound, const char *embedName, FlashPcmRead read, void *from, uint32_t samples, int channels,
+	uint32_t rate);
+void (*HostMediaOut_play)(int voice, int sound, Number startMs, int32_t loops, Number volume, Number pan);
+void (*HostMediaOut_stop)(int voice);
+void (*HostMediaOut_transform)(int voice, Number volume, Number pan);
+void (*HostMediaOut_mix)(void); /* FlashMediaBackend_musicEnabled or masterVolume changed */
 static struct {
 	bool used;
 	int sound;
@@ -41,7 +52,7 @@ int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 	}
 	snprintf(names[count], sizeof names[count], "%s", embedName);
 	char path[512];
-	const char *rel = embedName[0] == '/' ? embedName + 1 : embedName;
+	const char *rel = as3_embed_rel(embedName); /* as3rt.h */
 	Number ms = 0;
 	/* a .dsp (translated games, tools/dspadpcm/dspenc.c): its header gives rate and samples */
 	snprintf(path, sizeof path, "%s/%s.dsp", Embed_root, rel);
@@ -70,10 +81,13 @@ int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 	/* a sound without its file still takes a moment (tests without converted audio) */
 	lengths[count] = ms > 0 ? ms : 100;
 	*lengthMs = lengths[count];
+	if (HostMediaOut_sound != NULL) {
+		HostMediaOut_sound(count, embedName, NULL, NULL, 0, 0, 0);
+	}
 	return count++;
 }
 
-/* every sound the program makes goes here too (platform/flash/host_main.c --songs) */
+/* media.h */
 void (*HostMedia_made)(FlashPcmRead read, void *from, uint32_t samples, int channels, uint32_t rate);
 
 int FlashMediaBackend_fromPcm(FlashPcmRead read, void *from, uint32_t samples, int channels, uint32_t rate, Number *lengthMs)
@@ -100,16 +114,17 @@ int FlashMediaBackend_fromPcm(FlashPcmRead read, void *from, uint32_t samples, i
 	snprintf(names[id], sizeof names[id], "(made)");
 	lengths[id] = *lengthMs;
 	channelsOf[id] = channels;
+	if (HostMediaOut_sound != NULL) {
+		HostMediaOut_sound(id, names[id], read, from, samples, channels, rate);
+	}
 	return id;
 }
 
 int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Number volume, Number pan)
 {
-	(void)volume; (void)pan;
 	if (soundId < 0 || soundId >= count) {
 		return -1;
 	}
-	plays[soundId]++;
 	int busy = 0; /* NDSP channels in use (platform/3ds/media.c CHANNELS = MAX_VOICES) */
 	for (int v = 0; v < MAX_VOICES; v++)
 		if (voices[v].used) {
@@ -121,14 +136,22 @@ int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Numbe
 			voices[v].sound = soundId;
 			/* play(startTime): the sound starts that far in, as on the 3DS (it was ignored: the position
 			   began at 0 and the end came late, audit OT-07); past the end: from the start, as there */
-			voices[v].startMs = as3_getTimer() - (startTimeMs > 0 && startTimeMs < lengths[soundId] ? startTimeMs : 0);
+			Number from = startTimeMs > 0 && startTimeMs < lengths[soundId] ? startTimeMs : 0;
+			voices[v].startMs = as3_getTimer() - from;
 			voices[v].loops = loops;
+			plays[soundId]++;
+			if (HostMediaOut_play != NULL) {
+				HostMediaOut_play(v, soundId, from, loops, volume, pan);
+			}
 			return v;
 		}
 	/* all busy. Kept although their sound ended more than a second ago: a leak (the voice is never given
 	   back); otherwise many sounds really play at once (Flash: null past 32 channels) */
 	int stale = 0;
 	for (int v = 0; v < MAX_VOICES; v++) {
+		if (!voices[v].used) {
+			continue;
+		}
 		Number len = lengths[voices[v].sound] * (voices[v].loops + 1);
 		if (voices[v].loops < LOOP_FOREVER && as3_getTimer() - voices[v].startMs >= len + 1000) {
 			stale++;
@@ -147,9 +170,17 @@ void FlashMediaBackend_stop(int voice)
 	stops++;
 	if (voice >= 0 && voice < MAX_VOICES) {
 		voices[voice].used = false;
+		if (HostMediaOut_stop != NULL) {
+			HostMediaOut_stop(voice);
+		}
 	}
 }
-void FlashMediaBackend_setTransform(int voice, Number volume, Number pan) { (void)voice; (void)volume; (void)pan; }
+void FlashMediaBackend_setTransform(int voice, Number volume, Number pan)
+{
+	if (HostMediaOut_transform != NULL && voice >= 0 && voice < MAX_VOICES && voices[voice].used) {
+		HostMediaOut_transform(voice, volume, pan);
+	}
+}
 Number FlashMediaBackend_position(int voice)
 {
 	if (voice < 0 || voice >= MAX_VOICES || !voices[voice].used) {
@@ -169,7 +200,12 @@ bool FlashMediaBackend_finished(int voice)
 	Number len = lengths[voices[voice].sound] * (voices[voice].loops + 1);
 	return as3_getTimer() - voices[voice].startMs >= len;
 }
-void FlashMediaBackend_refreshMix(void) {}
+void FlashMediaBackend_refreshMix(void)
+{
+	if (HostMediaOut_mix != NULL) {
+		HostMediaOut_mix();
+	}
+}
 
 /* test hooks: plays of sounds whose embed name contains `part` */
 int HostMedia_plays(const char *part)

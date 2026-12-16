@@ -263,7 +263,8 @@ const char *as3_num_str(Number n);            /* String(n) */
 const char *as3_bool_str(bool b);
 const char *as3_obj_str(const void *object);  /* "[object Name]" */
 Number as3_obj_num(const void *object);       /* Number(object): its valueOf(), else its string as a number */
-Number as3_str_num(const char *s);            /* Number(s) / parseFloat(s) */
+Number as3_str_num(const char *s);            /* Number(s) */
+Number as3_parseFloat(const char *s);         /* parseFloat(s): the number at the start of s, NaN when none */
 /* AVM2 relational operators on two Strings: < 0, 0, > 0 by characters when both are strings, else
    the difference of their numbers (null -> 0; NaN when one is not a number: every comparison false) */
 Number as3_str_compare(const char *a, const char *b);
@@ -274,6 +275,9 @@ static inline bool as3_str_eq_num(const char *s, Number n)
 }
 const char *as3_num_toString(Number n, int32_t radix);
 const char *as3_num_toFixed(Number n, int32_t digits);
+const char *as3_num_toExponential(Number n, int32_t digits);   /* digits 0..20, else RangeError #1002 */
+const char *as3_num_toPrecision(Number n, int32_t precision);  /* precision 1..21, else RangeError #1002 */
+const char *as3_num_toPrecision_any(Number n, Any p);         /* p undefined or null: String(n) */
 const char *as3_fromCharCode(int32_t code);
 /* String.fromCharCode as a function value (String.fromCharCode.apply(null, codes)) */
 Any as3_fromCharCode_value(void);
@@ -310,6 +314,9 @@ void NativeText_useLanguage(const char *code);
 /* the path of an embedded file (name: as the game names it, "/" first or not), the language's copy first; suffix: "" or
    ".argb"... -> out */
 void as3_embed_path(char *out, size_t room, const char *name, const char *suffix);
+/* a game's file name as it is under Embed_root: every "./" and "/" in front taken off ("/assets/a.png" and
+   "./assets/a.png" -> "assets/a.png"). The one rule of as3_embed_path and the sound backends (audit T5). */
+const char *as3_embed_rel(const char *name);
 /* tests (tools/as2c/lib_native/NativeGc.as): the nursery's work of the safe point between frames */
 void NativeGc_frameEnd(void);
 /* files for the AS3 library (tools/as2c/lib_native/NativeFile.as): the game's own files (Embed_root) and
@@ -337,6 +344,7 @@ Any NativeFile_bytesOfHex(const char *s, int32_t at, int32_t count);
 
 const char *as3_str_charAt(const char *s, int32_t i);
 Number as3_str_charCodeAt(const char *s, int32_t i);
+int32_t as3_str_localeCompare(const char *s, const char *other); /* Flash: UTF-16 unit difference */
 int32_t as3_str_indexOf(const char *s, const char *what, int32_t from);
 int32_t as3_str_lastIndexOf(const char *s, const char *what, int32_t from);
 const char *as3_str_substr(const char *s, int32_t start, int32_t len);
@@ -565,6 +573,7 @@ As3List *as3_str_split(const char *s, const char *sep, int32_t limit);
 /* as2c split_numbers: the numbers of the pieces of s.split(sep); sep: one character, no digit, sign or space */
 As3List *as3_split_nums(Any s, const char *sep, const As3Class *scope);
 As3List *as3_str_split1(const char *s);
+As3List *as3_str_split_any(const char *s, Any sep, int32_t limit); /* split with an untyped separator: a RegExp too */
 
 /* LIST_INTS(list): `const int32_t *, uint32_t` for engine functions that take an int array */
 const int32_t *List_ints(const As3List *l);
@@ -616,6 +625,7 @@ bool Dict_tryGet(const As3Dict *d, const char *key, Any *out, uint32_t *slot);
 void Dict_setHint(As3Dict *d, const char *key, Any value, uint32_t *slot);
 bool Dict_has(const As3Dict *d, const char *key);
 bool Dict_delete(As3Dict *d, const char *key);
+void as3_dict_purge_weak(As3Dict *d); /* remove entries whose weak keys the collector cleared */
 
 /* ---- Function values ------------------------------------------------------------------------ */
 extern const As3Class As3Closure_class;
@@ -691,6 +701,8 @@ As3Again *as3_again(void **cell);                      /* what the cell holds; N
 void **as3_again_hold(const char *text, uint32_t bytes, void *made); /* a new cell with a copy of the text */
 
 As3Xml *Xml_parse(const char *text);
+/* the same, with a text Flash does not take thrown as its TypeError (#1085, #1088, #1090...): new XML(text), XML(text) */
+As3Xml *Xml_parseStrict(const char *text);
 /* a value coerced to XML: an XML object as it is, a String parsed, null / undefined null, anything else
    null with a warning (it is not XML: reading it as XML would crash) */
 As3Xml *any_to_xml(Any v);
@@ -707,6 +719,7 @@ As3List *Xml_children(const As3Xml *x);
 As3List *Xml_elements(const As3Xml *x, const char *name);
 As3List *Xml_descendants(const As3Xml *x, const char *name);
 As3List *Xml_attributes(const As3Xml *x);
+As3List *Xml_attrList(const As3Xml *x, const char *name); /* x.@name, x.@* as attribute nodes */
 As3List *Xml_text(const As3Xml *x);
 As3Xml *Xml_appendChild(As3Xml *x, Any child);
 As3Xml *Xml_first(const As3List *list); /* an XMLList used as one XML */
@@ -742,7 +755,8 @@ static inline void Xml_setName(As3Xml *x, const char *name) { if (x) { x->name =
 extern const As3Class As3Bytes_class;
 /* flash.utils.ByteArray (as3/bytes.c): bytes, a read / write position, the byte order. A class that
    extends ByteArray (an [Embed] of binary data in a SWF: ByteArrayAsset) has the same fields first.
-   textGiven: String(bytes) gave out `data` itself (as3rt.c as3_obj_str), so it has more than one owner.
+   textGiven: String(bytes) gave out `data` itself (as3rt.c as3_obj_str), so it has more than one owner: the next write
+   copies it first (bytes.c own_data).
    pages: a large array (bytes.c PAGED_MIN) is in pieces and `data` is NULL: other files read and write it with
    As3Bytes_get / _set / _copyOut / _text. */
 #define BYTEARRAY_FIELDS AS3_OBJECT_FIELDS char *data; uint32_t length; uint32_t position; uint32_t capacity; \
@@ -802,7 +816,7 @@ void As3Bytes_writeObject(As3Bytes *b, Any object);
 Any As3Bytes_readObject(As3Bytes *b);
 void As3Bytes_clear(As3Bytes *b);
 Any any_deep_copy(Any value); /* copies Object / Array / XML trees; other values are shared */
-As3Xml *as3_describeType(Any klass); /* <type><variable name=".."/>...</type> of a class's static variables */
+As3Xml *as3_describeType(Any klass); /* <type><variable name=".."/>...</type> of a class's static variables; of an object: its public variables and getters */
 As3Bytes *Embed_bytes(const char *embedName);
 As3Bytes *As3Bytes_new(void);
 As3Bytes *NativeFile_readBytes(const char *path); /* a file of the game's own data, whole and binary (URLStream) */
@@ -839,7 +853,7 @@ const char *As3Bytes_toString(As3Bytes *b);
 /* ---- reflection: member access by name -------------------------------------------------------------- */
 typedef struct As3FieldInfo {
 	const char *name;
-	char type;     /* i int32 u uint32 n Number b bool s String a Any; pointers: o object (has a class) p point q rect r opaque; in place: P point R rect v other struct; engine arrays: A in place B pointer (read as a List view), C `T **` whose count is at offset `size`; F As3Callback {self, fn}; I / U int32_t / uint32_t array whose count is at offset `size` */
+	char type;     /* i int32 u uint32 n Number b bool s String a Any K Class (a class or an [Embed]'s path: any_classref); pointers: o object (has a class) p point q rect r opaque; in place: P point R rect v other struct; engine arrays: A in place B pointer (read as a List view), C `T **` whose count is at offset `size`; F As3Callback {self, fn}; I / U int32_t / uint32_t array whose count is at offset `size` */
 	uint16_t size; /* 'v': sizeof the struct */
 	uint32_t offset; /* instance field: offset in the object */
 	void *address;   /* static field: its address (offset unused) */
@@ -870,6 +884,8 @@ typedef struct As3ClassInfo {
 /* The table that as2c generates (game/gen/reflect.c: `As3_reflect`). The generated
    Game_static_init() stores it here; a program without translated classes has none (NULL: no member is found). */
 extern const As3ClassInfo *As3_reflectTable;
+/* the engine's own classes with reflected members (flash/flash.c engineReflect: BitmapData); ends like it */
+extern const As3ClassInfo *const As3_engineReflectTable;
 /* the interfaces (classes.c): `x is t` where the Class t is one (emit.py emit_interface_checks); ends with a NULL */
 typedef struct As3InterfaceInfo {
 	const As3Class *klass;
@@ -1065,6 +1081,15 @@ Any as3_make_error(const char *type, const char *message, int32_t id);
 /* getDefinitionByName(name): the class, or a ReferenceError (as3_throw) */
 const As3Class *as3_getDefinitionByName(const char *name);
 void as3_warn(const char *what, const char *detail); /* a problem that AS3 would ignore silently: logged once per text */
+/* a line about a problem the program goes on after (a missing asset, an unsupported feature): on stderr and,
+   when the platform sets As3_noteHook (the 3DS: runtime.log), there too, so that one file holds them with
+   the frame times around them (audit T10). No newline at the end of fmt */
+extern void (*As3_noteHook)(const char *line);
+void as3_report(const char *fmt, ...)
+#if defined(__GNUC__)
+	__attribute__((format(printf, 1, 2)))
+#endif
+	;
 void as3_warn_report(FILE *out); /* the warnings so far, most seen first (nothing when there is none) */
 
 /* what as2c could not translate: evaluates to undefined and logs the place once */

@@ -45,7 +45,11 @@ package flash.events
 
 		override public function clone():Event
 		{
-			return new TouchEvent(type, bubbles, cancelable, touchPointID, isPrimaryTouchPoint, localX, localY, sizeX, sizeY, pressure, relatedObject, ctrlKey, altKey, shiftKey);
+			// the fields the constructor does not take, or they are lost when an event is dispatched again (audit DR4)
+			var e:TouchEvent = new TouchEvent(type, bubbles, cancelable, touchPointID, isPrimaryTouchPoint, localX, localY, sizeX, sizeY, pressure, relatedObject, ctrlKey, altKey, shiftKey);
+			e.stageX = stageX;
+			e.stageY = stageY;
+			return e;
 		}
 	}
 }

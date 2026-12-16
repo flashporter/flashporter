@@ -187,6 +187,45 @@ Any Avm1_random(Any maxVal);
 Any Avm1_bitOp(int op, Any a, Any b);
 const char *Avm1_nameOf(Any v);
 
+/* the SWF version of the movie: tools/avm1/avm1c.py writes it (avm1_swfVersion), platform/flash/flash_port.c sets
+   it. 0 is not known, which converts as SWF 7 and later do */
+extern int Avm1_swfVersion;
+/* SWF 6 and older convert as Flash Player does for them (Ruffle core/src/avm1/value.rs: primitive_as_number,
+   as_bool, coerce_to_string): undefined and null are 0 as a number, undefined is "" as a text, and a text is true
+   when its number is neither 0 nor NaN. The interpreter (avm1.c run_to) calls these in place of the AS3
+   conversions, and avm1c.py maps the AS3 names to them in the compiled C of a SWF 6 movie. */
+static inline bool Avm1_as1(void)
+{
+	return Avm1_swfVersion > 0 && Avm1_swfVersion < 7;
+}
+static inline Number Avm1_as1Num(Any a)
+{
+	if (a.tag == ANY_T_NUM) {
+		return a.u.n;
+	}
+	if (a.tag <= ANY_T_NULL && Avm1_as1()) {
+		return 0;
+	}
+	return any_to_num_slow(a);
+}
+bool Avm1_as1Bool_slow(Any a);
+static inline bool Avm1_as1Bool(Any a)
+{
+	return a.tag == ANY_T_BOOL ? a.u.b : Avm1_as1Bool_slow(a);
+}
+static inline const char *Avm1_as1Str(Any a)
+{
+	return a.tag == ANY_T_UNDEF && Avm1_as1() ? "" : any_String(a);
+}
+Any Avm1_as1Add_slow(Any a, Any b);
+static inline Any Avm1_as1Add(Any a, Any b)
+{
+	if (a.tag == ANY_T_NUM && b.tag == ANY_T_NUM) {
+		return any_num(a.u.n + b.u.n);
+	}
+	return Avm1_as1Add_slow(a, b);
+}
+
 static inline uint32_t Avm1_u32(const unsigned char *p)
 {
 	return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -299,5 +338,17 @@ void Avm1Movie_setTextVars(Avm1 *vm, const Avm1TextVar *vars, int count);
 /* one frame of the root clip (and its children) */
 void Avm1Movie_mouse(Avm1 *vm, Any clip, bool down);
 bool Avm1Movie_advance(Avm1 *vm, Any movie);
+
+/* the movie, generated (tools/avm1/avm1c.py; avm1_program: tools/as2c/emit_avm1_body.py). Declared here so that the
+   generated definitions, which include this header, are checked against what the player reads (flash_port.c). */
+extern const Avm1ClipData avm1_clips[];
+extern const Avm1ButtonData avm1_buttons[];
+extern const Avm1Symbol avm1_symbols[];
+extern const Avm1TextVar avm1_textVars[];
+extern const int avm1_clipCount, avm1_buttonCount, avm1_symbolCount, avm1_textVarCount;
+extern const uint32_t avm1_movieBytes;
+extern const Avm1Program avm1_program;
+extern const double avm1_movieRate;
+extern const int avm1_swfVersion;
 
 #endif

@@ -16,6 +16,7 @@ counts for the character it initializes). --frame N keeps only blocks of that
 frame. Both are applied before the blocks are decoded.
 """
 import argparse
+import math
 import re
 import sys
 from bisect import bisect_left
@@ -89,6 +90,8 @@ def quote(s):
             out.append("\\t")
         elif ord(ch) < 32:
             out.append("\\x%02x" % ord(ch))
+        elif ch in "\u2028\u2029":  # line terminators in ECMAScript: a raw one ends the literal
+            out.append("\\u%04x" % ord(ch))
         else:
             out.append(ch)
     out.append('"')
@@ -103,6 +106,8 @@ def num(v):
             return "Infinity"
         if v == float("-inf"):
             return "-Infinity"
+        if v == 0 and math.copysign(1.0, v) < 0:
+            return "-0.0"  # str(int(-0.0)) would lose the sign: 1 / -0 is -Infinity
         if v.is_integer() and abs(v) < 1e16:
             return str(int(v))
     return repr(v)
@@ -498,11 +503,11 @@ class Emitter:
             pairs.reverse()
             pairs = [("%s: %s" % (self.literal_name(k), v.text)) for k, v in pairs]
             self.stack.append(Value("{%s}" % ", ".join(pairs), P_ATOM))
-        elif code == 0x22:  # GetProperty
-            target, prop = self.pop(), self.pop()
+        elif code == 0x22:  # GetProperty: target, index (index on top)
+            prop, target = self.pop(), self.pop()
             self.stack.append(self.property_value(target, prop))
-        elif code == 0x23:  # SetProperty
-            value, target, prop = self.pop(), self.pop(), self.pop()
+        elif code == 0x23:  # SetProperty: target, index, value
+            value, prop, target = self.pop(), self.pop(), self.pop()
             if isinstance(prop.raw, int) and 0 <= prop.raw < len(PROPERTIES):
                 out.append(ind(indent) + "%s.%s = %s;" % (target.text, PROPERTIES[prop.raw], value.text))
             else:

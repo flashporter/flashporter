@@ -480,7 +480,7 @@ def trivial_body(body):
 def import_lines(names, own_package):
     groups = {}
     for ref in names.references:
-        if "." not in ref:
+        if "." not in ref or "<" in ref:  # a type name (Vector.<T>): its dotted parts are imported instead
             continue
         package, short = ref.rsplit(".", 1)
         if package == own_package:
@@ -727,7 +727,8 @@ def safe_name(name):
 
 
 def write_file(outdir, package, name, text, used):
-    base = Path(*package.split(".")) if package else Path()
+    parts = [safe_name(part) for part in package.split(".") if part] if package else []
+    base = Path(*parts) if parts else Path()
     path = outdir / base / (safe_name(name) + ".as")
     n = 2
     while path in used:
@@ -783,6 +784,7 @@ def trait_file(abc, script, trait, slots, max_lines, inits=None, private=()):
     (`decodeJson:Function = initDecodeJson()`); private: the script's private functions, written after the
     package block without an access modifier (FFDec's decodeJson.as)"""
     names = Names(abc)
+    CONTEXT["ns_used"] = set()
     package = names.package(trait.name)
     short = names.short(trait.name)
     stats = FileStats(short, "script")
@@ -805,10 +807,17 @@ def trait_file(abc, script, trait, slots, max_lines, inits=None, private=()):
             if line.startswith(("private function ", "private var ", "private const ")):
                 line = line[len("private "):]
             after.append(line)
+    used_ns = sorted(CONTEXT["ns_names"][u] for u in CONTEXT["ns_used"] if u in CONTEXT["ns_names"])
+    for ns_package, ns_name in used_ns:
+        if ns_package and ns_package != package:
+            names.references.add("%s.%s" % (ns_package, ns_name))
     lines = ["package %s" % package if package else "package", "{"]
     imports = import_lines(names, package)
     if imports:
         lines.extend("    " + line for line in imports)
+        lines.append("")
+    if used_ns:
+        lines.extend("    use namespace %s;" % n for _p, n in used_ns)
         lines.append("")
     lines.extend(out)
     lines.append("}")

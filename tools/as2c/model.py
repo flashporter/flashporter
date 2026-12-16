@@ -333,7 +333,9 @@ class World:
         own = self.classes[cls].members.get(name) if cls in self.classes else None
         if own is not None and (own.access == "'p'" or own.static):
             return False  # a static is not inherited: a subclass member of its name is another member (KS-23)
-        return any(name in c.members and not c.members[name].static for c in self.all_subclasses(cls))
+        # nor is a subclass's private member of that name (T_PrivateNotOverride)
+        return any(name in c.members and not c.members[name].static and c.members[name].access != "'p'"
+                   for c in self.all_subclasses(cls))
 
     def root_owner(self, cls, name):
         """the top-most class in the chain of cls that declares method `name`. A PRIVATE member of an
@@ -529,7 +531,7 @@ def add_language_builtins(w):
               "uncompress(String=null):void deflate():void inflate():void toString():String")
     b("Function", methods="call(...*):* apply(*,Array=null):*")
     b("Class")
-    b("Number", fields="+MAX_VALUE:Number +MIN_VALUE:Number +NaN:Number +POSITIVE_INFINITY:Number +NEGATIVE_INFINITY:Number", methods="toFixed(uint=0):String toString(int=10):String")
+    b("Number", fields="+MAX_VALUE:Number +MIN_VALUE:Number +NaN:Number +POSITIVE_INFINITY:Number +NEGATIVE_INFINITY:Number", methods="toFixed(uint=0):String toString(int=10):String toExponential(int=0):String toPrecision(int=0):String")
     b("int", fields="+MAX_VALUE:int +MIN_VALUE:int", methods="toString(int=10):String")
     b("uint", fields="+MAX_VALUE:uint +MIN_VALUE:uint", methods="toString(int=10):String")
     b("Boolean")

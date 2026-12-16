@@ -117,6 +117,8 @@ package flash.net
 		{
 			// a write that failed (SD card full or read-only, no data folder) is Flash's Error #2130,
 			// not "flushed" (2026-11-22: the result of the write was not looked at)
+			if (_name == null) // `new SharedObject()`, not getLocal: it has no file (audit NK8)
+				return SharedObjectFlushStatus.FLUSHED;
 			if (!NativeFile.writeData(_name, encode(data)))
 				throw new Error("Error #2130: Unable to flush SharedObject.", 2130);
 			return SharedObjectFlushStatus.FLUSHED;
@@ -125,7 +127,8 @@ package flash.net
 		public function clear():void
 		{
 			data = {};
-			NativeFile.writeData(_name, encode(data));
+			if (_name != null)
+				NativeFile.writeData(_name, encode(data));
 		}
 
 		// a local save is written when it is closed, as in Flash (flush's documentation: "when you call
@@ -133,7 +136,8 @@ package flash.net
 		// (T_SaveClose, 2026-12-11). A failed write throws nothing here: Flash's close() reports nothing.
 		public function close():void
 		{
-			NativeFile.writeData(_name, encode(data));
+			if (_name != null)
+				NativeFile.writeData(_name, encode(data));
 		}
 		public function connect(myConnection:Object, params:String = null):void {}
 		public function send(...args):void {}
@@ -153,6 +157,11 @@ package flash.net
 		// ---- a text form of the values -----------------------------------------------------------
 		public static function encode(v:*):String
 		{
+			return encodeValue(v, []);
+		}
+
+		private static function encodeValue(v:*, stack:Array):String
+		{
 			if (v === undefined) return "u";
 			if (v === null) return "n";
 			if (v is Boolean) return v ? "t" : "f";
@@ -171,40 +180,49 @@ package flash.net
 				var ba:ByteArray = v as ByteArray;
 				return "b" + ba.length + ":" + NativeFile.hexOf(ba);
 			}
-			if (v is Array) {
-				var a:Array = v as Array;
-				out = "a" + a.length + ":";
-				for (var i:int = 0; i < a.length; i++)
-					out += encode(a[i]);
-				return out;
-			}
-			// the public variables of the object's class first (AMF writes them; for...in does not list
-			// them: audit AUD-041), then its dynamic properties. They come back as an Object's properties.
-			var keys:Array = NativeReflect.publicVars(v) as Array;
-			for (var k:String in v)
-				if (keys.indexOf(k) < 0)
-					keys.push(k);
-			// an object of a class with an alias (registerClassAlias): "c", the alias, then the object, so it
-			// comes back as that class (AMF writes the alias too; T_SaveAlias)
-			out = "";
-			var own:String = null;
-			for (var alias:String in aliases) {
-				if (own == null)
-					own = getQualifiedClassName(v);
-				if (getQualifiedClassName(aliases[alias]) == own) {
-					out = "c" + encode(alias);
-					break;
+			if ((v is Array || typeof v == "object") && stack.indexOf(v) >= 0)
+				throw new Error("Error #2130: SharedObject cannot encode a cyclic structure.", 2130);
+			stack.push(v);
+			try {
+				if (v is Array) {
+					var a:Array = v as Array;
+					out = "a" + a.length + ":";
+					for (var i:int = 0; i < a.length; i++)
+						out += encodeValue(a[i], stack);
+					return out;
 				}
+				// the public variables of the object's class first (AMF writes them; for...in does not list
+				// them: audit AUD-041), then its dynamic properties. They come back as an Object's properties.
+				var keys:Array = NativeReflect.publicVars(v) as Array;
+				for (var k:String in v)
+					if (keys.indexOf(k) < 0)
+						keys.push(k);
+				// an object of a class with an alias (registerClassAlias): "c", the alias, then the object, so it
+				// comes back as that class (AMF writes the alias too; T_SaveAlias)
+				out = "";
+				var own:String = null;
+				for (var alias:String in aliases) {
+					if (own == null)
+						own = getQualifiedClassName(v);
+					if (getQualifiedClassName(aliases[alias]) == own) {
+						out = "c" + encodeValue(alias, stack);
+						break;
+					}
+				}
+				out += "o" + keys.length + ":";
+				for (i = 0; i < keys.length; i++)
+					out += encodeValue(keys[i], stack) + encodeValue(v[keys[i]], stack);
+				return out;
+			} finally {
+				stack.pop();
 			}
-			out += "o" + keys.length + ":";
-			for (i = 0; i < keys.length; i++)
-				out += encode(keys[i]) + encode(v[keys[i]]);
-			return out;
 		}
 
 		// at[0]: the read position
 		public static function decode(s:String, at:Array):*
 		{
+			if (s == null || at[0] < 0 || at[0] >= s.length)
+				return undefined;
 			var c:String = s.charAt(at[0]++);
 			if (c == "c") {
 				// an object of a class with an alias: a new object of the class the program gave that alias,
@@ -227,14 +245,22 @@ package flash.net
 			var end:int;
 			if (c == "d" || c == "D") {
 				end = s.indexOf(";", at[0]);
+				if (end < 0)
+					return undefined;
 				var num:Number = Number(s.substring(at[0], end));
 				at[0] = end + 1;
 				return c == "d" ? num : new Date(num);
 			}
 			end = s.indexOf(":", at[0]);
+			if (end < 0)
+				return undefined;
 			var n:int = int(s.substring(at[0], end));
 			at[0] = end + 1;
+			if (n < 0 || n > s.length - at[0])
+				return undefined;
 			if (c == "b") {
+				if (n * 2 > s.length - at[0])
+					return undefined;
 				var whole:* = NativeFile.bytesOfHex(s, at[0], n); // all hex digits: at once in C
 				if (whole != null) {
 					at[0] += n * 2;

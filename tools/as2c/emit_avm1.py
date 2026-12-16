@@ -161,7 +161,7 @@ def body(ops):
     stack.reverse()
     for op, end, fields in ops:
         if op == 0x87:
-            lines.append("vm->registers[p[%d]] = %s;" % (end - 1, stack[-1]))
+            lines.append("AS3_STORE_WB_ANY(vm->registers[p[%d]], %s);" % (end - 1, stack[-1]))
         elif op == 0x4b:
             bind("any_str(any_String(%s))" % stack.pop())
         elif fields:

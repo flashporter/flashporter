@@ -10,11 +10,11 @@ uint32_t as3_alloc_site;
 
 static uint32_t site_of(size_t size, const char *file, int line)
 {
+	(void)size;
 	uint32_t h = ((uint32_t)(uintptr_t)file * 31u + (uint32_t)line) & 4095u;
 	for (int n = 0; n < 4096; n++, h = (h + 1) & 4095u) {
 		if (allocSites[h].file == NULL || (allocSites[h].file == file && allocSites[h].line == line)) {
 			allocSites[h].file = file, allocSites[h].line = line;
-			allocSites[h].bytes += size, allocSites[h].count++;
 			return h;
 		}
 	}
@@ -26,9 +26,18 @@ void as3_alloc_site_of(const char *file, int line)
 	as3_alloc_site = site_of(0, file, line);
 }
 
+void as3_alloc_site_added(uint32_t site, size_t size)
+{
+	site &= 4095u;
+	if (allocSites[site].file != NULL) {
+		allocSites[site].bytes += size;
+		allocSites[site].count++;
+	}
+}
+
 void *as3_alloc_at(size_t size, const char *file, int line)
 {
-	as3_alloc_site = site_of(size, file, line);
+	as3_alloc_site = site_of(0, file, line);
 	return as3_gc_alloc(size, 0);
 }
 
@@ -58,22 +67,24 @@ void as3_alloc_live_add(uint32_t site, size_t bytes)
 void as3_alloc_report(void *out)
 {
 	FILE *f = out ? (FILE *)out : stderr;
+	bool printed[4096] = {false};
 	fprintf(f, "as3_alloc by source line (bytes, number of blocks), total %zu KB:\n", as3_allocated / 1024);
 	for (int k = 0; k < 40; k++) {
 		int best = -1;
 		for (int i = 0; i < 4096; i++)
-			if (allocSites[i].file && allocSites[i].bytes > 0 && (best < 0 || allocSites[i].bytes > allocSites[best].bytes)) {
+			if (!printed[i] && allocSites[i].file && allocSites[i].bytes > 0 &&
+				(best < 0 || allocSites[i].bytes > allocSites[best].bytes)) {
 				best = i;
 			}
 		if (best < 0) {
 			break;
 		}
 		fprintf(f, "  %9zu KB %8zu  %s:%d\n", allocSites[best].bytes / 1024, allocSites[best].count, allocSites[best].file, allocSites[best].line);
-		allocSites[best].bytes = 0; /* printed */
+		printed[best] = true;
 	}
 	/* the blocks a collection marks one by one (its time goes with their number more than their bytes) */
 	fprintf(f, "kept by the last collection, the most blocks:\n");
-	static bool shown[4096];
+	bool shown[4096] = {false};
 	for (int k = 0; k < 20; k++) {
 		int best = -1;
 		for (int i = 0; i < 4096; i++)
@@ -88,17 +99,19 @@ void as3_alloc_report(void *out)
 		shown[best] = true;
 	}
 	fprintf(f, "kept by the last collection, by source line:\n");
+	bool liveShown[4096] = {false};
 	for (int k = 0; k < 30; k++) {
 		int best = -1;
 		for (int i = 0; i < 4096; i++)
-			if (allocSites[i].file && allocSites[i].live > 0 && (best < 0 || allocSites[i].live > allocSites[best].live)) {
+			if (!liveShown[i] && allocSites[i].file && allocSites[i].live > 0 &&
+				(best < 0 || allocSites[i].live > allocSites[best].live)) {
 				best = i;
 			}
 		if (best < 0) {
 			break;
 		}
 		fprintf(f, "  %9zu KB  %s:%d\n", allocSites[best].live / 1024, allocSites[best].file, allocSites[best].line);
-		allocSites[best].live = 0;
+		liveShown[best] = true;
 	}
 }
 #else

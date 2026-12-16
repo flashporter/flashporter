@@ -1,0 +1,126 @@
+"""The tests of compare_pictures.py's picture_metrics and its report command (needs Pillow):
+
+    python -m unittest tools/tests/test_compare_pictures.py
+"""
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pictures"))
+
+import compare_pictures as cp  # noqa: E402
+
+
+def pic(size, colour=(0, 0, 0), pixels=()):
+    image = Image.new("RGB", size, colour)
+    for xy, c in pixels:
+        image.putpixel(xy, c)
+    return image
+
+
+class PictureMetricsTest(unittest.TestCase):
+    def check(self, got, want):
+        for key, value in want.items():
+            if isinstance(value, float):
+                self.assertAlmostEqual(got[key], value, places=12, msg=key)
+            else:
+                self.assertEqual(got[key], value, key)
+
+    def test_one_pixel_in_ten_thousand_passes(self):
+        got = cp.picture_metrics(pic((100, 100)), pic((100, 100), pixels=[((0, 0), (20, 0, 0))]))
+        self.check(got, {"pixels": 10000, "differing": 1, "ratio": 0.0001, "outliers": (0, 0, 0),
+                         "outlier_pixels": 0, "outlier_ratio": 0.0, "max_channel": (20, 0, 0),
+                         "trace": [(0, 0, 20, 0, 0)], "verdict": "PASS", "reason": "ok"})
+
+    def test_differences_at_the_pixel_delta_do_not_count(self):
+        a = pic((4, 4), (100, 100, 100))
+        b = pic((4, 4), (100, 100, 100), [((0, 0), (108, 100, 100)), ((1, 1), (105, 100, 100))])
+        got = cp.picture_metrics(a, b)
+        self.check(got, {"differing": 0, "ratio": 0.0, "max_channel": (8, 0, 0), "trace": [],
+                         "verdict": "PASS", "reason": "ok"})
+
+    def test_too_many_differing_pixels(self):
+        got = cp.picture_metrics(pic((10, 10)), pic((10, 10), pixels=[((0, 0), (20, 0, 0)), ((1, 0), (0, 20, 0))]))
+        self.check(got, {"pixels": 100, "differing": 2, "ratio": 0.02, "outliers": (0, 0, 0),
+                         "max_channel": (20, 20, 0), "trace": [(0, 0, 20, 0, 0), (1, 0, 0, 20, 0)],
+                         "verdict": "FAIL", "reason": "pixels"})
+
+    def test_an_outlier_channel(self):
+        got = cp.picture_metrics(pic((10, 10)), pic((10, 10), pixels=[((5, 5), (0, 0, 200))]))
+        self.check(got, {"differing": 1, "ratio": 0.01, "outliers": (0, 0, 1), "outlier_pixels": 1,
+                         "outlier_ratio": 0.01, "max_channel": (0, 0, 200), "trace": [(5, 5, 0, 0, 200)],
+                         "verdict": "FAIL", "reason": "outliers"})
+
+    def test_sizes_that_differ_are_not_compared(self):
+        got = cp.picture_metrics(pic((4, 4)), pic((2, 2)))
+        self.check(got, {"size": (4, 4), "other_size": (2, 2), "pixels": 0, "differing": 0, "ratio": 0.0,
+                         "outliers": (0, 0, 0), "outlier_pixels": 0, "outlier_ratio": 0.0,
+                         "max_channel": (0, 0, 0), "trace": [], "verdict": "FAIL", "reason": "size"})
+
+    def test_trace_limit(self):
+        b = pic((4, 1), pixels=[((x, 0), (v, 0, 0)) for x, v in enumerate((10, 20, 30, 40))])
+        want = [(0, 0, 10, 0, 0), (1, 0, 20, 0, 0), (2, 0, 30, 0, 0), (3, 0, 40, 0, 0)]
+        self.assertEqual(cp.picture_metrics(pic((4, 1)), b)["trace"], want)
+        self.assertEqual(cp.picture_metrics(pic((4, 1)), b, trace_limit=2)["trace"], want[:2])
+        self.assertEqual(cp.picture_metrics(pic((4, 1)), b, trace_limit=0)["trace"], [])
+
+    def test_tolerances(self):
+        b = pic((10, 10), pixels=[((0, 0), (20, 0, 0)), ((1, 0), (0, 20, 0))])
+        self.assertEqual(cp.picture_metrics(pic((10, 10)), b, {"pixel_ratio": 0.02})["verdict"], "PASS")
+        with self.assertRaisesRegex(ValueError, "unknown tolerance: nope"):
+            cp.picture_metrics(pic((1, 1)), pic((1, 1)), {"nope": 1})
+
+
+class ReportTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.out = self.root / "out"
+        self.a = self.png("a.png")
+
+    def png(self, name, size=(8, 8), pixels=()):
+        pic(size, pixels=pixels).save(self.root / name)
+        return self.root / name
+
+    def test_cases(self):
+        for name, b, code, written, reason in (
+                ("pass", self.png("pass.png", pixels=[((0, 0), (8, 0, 0))]), 0, [False, False], "ok"),
+                ("pixel", self.png("pixel.png", pixels=[((0, 0), (9, 0, 0))]), 1, [True, True], "pixels"),
+                ("outlier", self.png("outlier.png", pixels=[((0, 0), (33, 0, 0))]), 1, [True, True], "pixels,outliers"),
+                ("size", self.png("size.png", size=(4, 4)), 2, [True, False], "size")):
+            with self.subTest(name):
+                rec, result = cp.report_case(name, self.a, b, None, self.out)
+                self.assertEqual((result, rec["reason"]), (code, reason))
+                self.assertEqual([(self.out / (name + e)).exists() for e in (".json", ".png")], written)
+
+    def test_a_pass_removes_an_old_failure(self):
+        b = self.png("b.png", pixels=[((0, 0), (9, 0, 0))])
+        self.assertEqual(cp.report_case("x", self.a, b, None, self.out)[1], 1)
+        self.assertEqual(cp.report_case("x", self.a, b, {"pixel_ratio": 1.0}, self.out)[1], 0)
+        self.assertFalse((self.out / "x.json").exists())
+        self.assertFalse((self.out / "x.png").exists())
+
+    def test_the_report_does_not_overwrite_an_input(self):
+        with self.assertRaisesRegex(ValueError, "overwrite an input"):
+            cp.report_case("a", self.a, self.png("b.png"), None, self.root)
+
+    def test_cli(self):
+        b = self.png("cli.png", pixels=[((0, 0), (8, 0, 0))])
+        args = ["--name", "cli", "--a", str(self.a), "--b", str(b), "--out", str(self.out)]
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(cp.report_main(args), 0)
+        self.assertIn('"verdict": "PASS"', printed.getvalue())
+        for bad in ("pixel_delta=nan", "pixel_delta=x", "nope=1"):
+            with self.subTest(bad), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    cp.report_main(args + ["--tolerance", bad])
+
+
+if __name__ == "__main__":
+    unittest.main()

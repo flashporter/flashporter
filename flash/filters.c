@@ -22,6 +22,8 @@ void Matrix_createGradientBox(Matrix *m, Number width, Number height, Number rot
 /* ---- perlinNoise -----------------------------------------------------------
    Flash's perlinNoise follows the SVG 1.1 feTurbulence reference algorithm
    (same seed generator, lattice and gradients); this is that reference code.
+   stitch=true adjusts the base frequencies to whole tile periods and wraps the
+   lattice at each octave's period, as the SVG reference's stitchTiles does.
    ADAPTATION: offsets are applied before the base frequency, one offset per
    octave, matching documented behaviour; no Flash reference image has been
    compared yet. */
@@ -103,9 +105,45 @@ static TurbAxis turb_axis(const Turbulence *T, double v, bool column)
 {
 	TurbAxis a;
 	double t = v + PerlinN;
-	a.b0 = ((int)t) & BM, a.b1 = (a.b0 + 1) & BM;
-	a.r0 = t - (int)t, a.r1 = a.r0 - 1.0;
+	if (!isfinite(t)) {
+		t = 0;
+	}
+	t = fmod(t, (double)(BM + 1)); /* keep huge/NaN inputs inside int range; 256 is the lattice period */
+	if (t < 0) {
+		t += (double)(BM + 1);
+	}
+	int ti = (int)t;
+	a.b0 = ti & BM, a.b1 = (a.b0 + 1) & BM;
+	a.r0 = t - ti, a.r1 = a.r0 - 1.0;
 	a.s = s_curve(a.r0);
+	if (column) {
+		a.b0 = T->latticeSelector[a.b0], a.b1 = T->latticeSelector[a.b1];
+	}
+	return a;
+}
+
+/* turb_axis for a stitched tile: the raw lattice indices are wrapped at this octave's tile period (span lattice
+   cells, wrap = PerlinN + span) before the same face lattice lookup, making the tile's opposite edges continuous */
+static TurbAxis turb_axis_stitch(const Turbulence *T, double v, bool column, int64_t wrap, int64_t span)
+{
+	TurbAxis a;
+	double t = v + PerlinN;
+	if (!isfinite(t) || t > 4e18 || t < -4e18) {
+		t = 0;
+	}
+	int64_t ti = (int64_t)t;
+	double r0 = t - (double)ti;
+	int64_t b0 = ti, b1 = ti + 1;
+	if (b0 >= wrap) {
+		b0 -= span;
+	}
+	if (b1 >= wrap) {
+		b1 -= span;
+	}
+	int i0 = (int)((uint64_t)b0 & 0xffu), i1 = (int)((uint64_t)b1 & 0xffu);
+	a.b0 = i0, a.b1 = i1;
+	a.r0 = r0, a.r1 = r0 - 1.0;
+	a.s = s_curve(r0);
 	if (column) {
 		a.b0 = T->latticeSelector[a.b0], a.b1 = T->latticeSelector[a.b1];
 	}
@@ -134,7 +172,6 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 	BITMAP_SETTLE(self);
 	BITMAP_WRITTEN(self);
 	self->solid = false;
-	(void)stitch; /* Kingdom passes false */
 	static Turbulence T;
 	static int32_t T_seed;
 	static bool T_ready;
@@ -144,6 +181,31 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 		T_ready = true;
 	}
 	double fx = baseX != 0 ? 1.0 / baseX : 0, fy = baseY != 0 ? 1.0 / baseY : 0;
+	if (stitch) {
+		/* SVG feTurbulence tile stitching: tie the tile's width and height to whole lattice periods at the nearer
+		   of the floor and ceil frequencies, then wrap each octave's lattice indices at its doubled period */
+		if (fx != 0 && self->width > 0) {
+			double lo = floor(self->width * fx) / self->width, hi = ceil(self->width * fx) / self->width;
+			fx = fx / lo < hi / fx ? lo : hi;
+		}
+		if (fy != 0 && self->height > 0) {
+			double lo = floor(self->height * fy) / self->height, hi = ceil(self->height * fy) / self->height;
+			fy = fy / lo < hi / fy ? lo : hi;
+		}
+	}
+	int64_t tileW = 0, tileH = 0;
+	if (stitch && fx > 0 && self->width > 0 && isfinite(self->width * fx) && self->width * fx < 1e12) {
+		tileW = (int64_t)(self->width * fx + 0.5);
+		if (tileW > (1LL << 30)) {
+			tileW = 0;
+		}
+	}
+	if (stitch && fy > 0 && self->height > 0 && isfinite(self->height * fy) && self->height * fy < 1e12) {
+		tileH = (int64_t)(self->height * fy + 0.5);
+		if (tileH > (1LL << 30)) {
+			tileH = 0;
+		}
+	}
 	int channels[4] = {(channelOptions & 1) != 0, (channelOptions & 2) != 0, (channelOptions & 4) != 0, (channelOptions & 8) != 0};
 	/* GPU adapter: a ripple map read by the GPU strips needs every (Gpu_waterSeg / 2)-th column */
 	int32_t step = Gpu_recording && self->gpuSparse >= 0 ? Gpu_waterSeg / 2 : 1, first = 0;
@@ -157,13 +219,20 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 	}
 	for (uint32_t o = 0; o < numOctaves; o++) {
 		Number ox = o < offsetCount ? offsets[o].x : 0;
+		int64_t span = tileW * ((int64_t)1 << o);
 		size_t k = 0;
-		for (int32_t x = first; x < self->width; x += step)
-			cols[k++ * numOctaves + o] = turb_axis(&T, (x + ox) * fx * (double)(1ull << o), true);
+		for (int32_t x = first; x < self->width; x += step) {
+			double v = (x + ox) * fx * (double)(1ull << o);
+			cols[k++ * numOctaves + o] = stitch && tileW > 0 ? turb_axis_stitch(&T, v, true, PerlinN + span, span)
+				: turb_axis(&T, v, true);
+		}
 	}
 	for (int32_t y = 0; y < self->height; y++) {
-		for (uint32_t o = 0; o < numOctaves; o++)
-			rows[o] = turb_axis(&T, (y + (o < offsetCount ? offsets[o].y : 0)) * fy * (double)(1ull << o), false);
+		for (uint32_t o = 0; o < numOctaves; o++) {
+			double v = (y + (o < offsetCount ? offsets[o].y : 0)) * fy * (double)(1ull << o);
+			int64_t span = tileH * ((int64_t)1 << o);
+			rows[o] = stitch && tileH > 0 ? turb_axis_stitch(&T, v, false, PerlinN + span, span) : turb_axis(&T, v, false);
+		}
 		const TurbAxis *col = cols;
 		/* A one-octave grey map without an alpha channel has one result per sample.
 		   Preserve the dense path's double arithmetic and truncation. */
@@ -171,31 +240,51 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 			uint32_t *out = self->pixels + (size_t)y * self->width;
 			for (int32_t x = first; x < self->width; x += step, col++) {
 				double value = fabs(turb_noise2(&T, 0, col, rows)) * 255;
-				uint32_t grey = value > 255 ? 255 : (uint32_t)value;
+				uint32_t grey = value > 255 ? 255 : (uint32_t)(value + 0.5);
 				out[x] = 0xFF000000u | (grey * 0x010101u);
 			}
 			continue;
 		}
 		for (int32_t x = first; x < self->width; x += step, col += numOctaves) {
 			uint32_t value[4] = {0, 0, 0, 255};
-			for (int c = 0; c < 4; c++) {
-				if (!channels[c] && !(grayScale && c < 3)) {
-					continue;
-				}
-				if (grayScale && c > 0 && c < 3) {
-					value[c] = value[0];
-					continue;
-				}
-				double sum = 0, part = 1; /* 1 / 2^octave: exact */
+			if (grayScale) {
+				double sum = 0, part = 1;
 				for (uint32_t o = 0; o < numOctaves; o++) {
-					double n = turb_noise2(&T, c, &col[o], &rows[o]);
+					double n = turb_noise2(&T, 0, &col[o], &rows[o]);
 					sum += (fractalNoise ? n : fabs(n)) * part;
 					part *= 0.5;
 				}
-				double col = fractalNoise ? (sum * 255 + 255) / 2 : sum * 255;
-				if (col < 0) { col = 0; }
-				if (col > 255) { col = 255; }
-				value[c] = (uint32_t)col;
+				double v = fractalNoise ? (sum * 255 + 255) / 2 : sum * 255;
+				uint32_t grey = v < 0 ? 0 : v > 255 ? 255 : (uint32_t)(v + 0.5);
+				value[0] = value[1] = value[2] = grey;
+				if (channels[3]) {
+					sum = 0, part = 1;
+					for (uint32_t o = 0; o < numOctaves; o++) {
+						double n = turb_noise2(&T, 1, &col[o], &rows[o]);
+						sum += (fractalNoise ? n : fabs(n)) * part;
+						part *= 0.5;
+					}
+					v = fractalNoise ? (sum * 255 + 255) / 2 : sum * 255;
+					value[3] = v < 0 ? 0 : v > 255 ? 255 : (uint32_t)(v + 0.5);
+				}
+			} else {
+				/* Flash numbers the noise channels in the order the selected channels are visited: a bitmap with
+				   only green selected uses channel 0's gradients, not channel 1's */
+				int chan = 0;
+				for (int c = 0; c < 4; c++) {
+					if (!channels[c]) {
+						continue;
+					}
+					double sum = 0, part = 1;
+					for (uint32_t o = 0; o < numOctaves; o++) {
+						double n = turb_noise2(&T, chan, &col[o], &rows[o]);
+						sum += (fractalNoise ? n : fabs(n)) * part;
+						part *= 0.5;
+					}
+					double v = fractalNoise ? (sum * 255 + 255) / 2 : sum * 255;
+					value[c] = v < 0 ? 0 : v > 255 ? 255 : (uint32_t)(v + 0.5);
+					chan++;
+				}
 			}
 			if (!self->transparent || !channels[3]) {
 				value[3] = 255;
@@ -332,8 +421,10 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 	int32_t w = (int32_t)sourceRect.width, h = (int32_t)sourceRect.height;
 	/* the filter applied from a bitmap onto itself at another place: the rows (split between threads too)
 	   read pixels already written; from a copy (audit GFX-01, 2026-11-25) */
+	bool cloned = false;
 	if (source == self && ((int32_t)as3_floor(destPoint.x) != x0 || (int32_t)as3_floor(destPoint.y) != y0)) {
 		source = BitmapData_clone(source);
+		cloned = true;
 	}
 	/* ADAPTATION: single precision is enough for 8-bit channels */
 	float fm[20];
@@ -361,6 +452,9 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 	} else {
 		color_matrix_rows(&job, 0, h);
 	}
+	if (cloned) {
+		BitmapData_dispose((BitmapData *)source);
+	}
 }
 
 void BitmapData_applyColorMatrixFilter(BitmapData *self, const BitmapData *source, Rectangle sourceRect,
@@ -373,7 +467,7 @@ void BitmapData_applyColorMatrixFilter(BitmapData *self, const BitmapData *sourc
 	if (source == self && sourceRect.x == destPoint.x && sourceRect.y == destPoint.y && Gpu_colorMatrix(self, sourceRect, matrix)) {
 		return;
 	}
-	if (Gpu_screenFilter(self)) {
+	if (self == Gpu_screen && Gpu_screenFilter(self)) {
 		return;
 	}
 	BitmapData_applyColorMatrixFilter_impl(self, source, sourceRect, destPoint, matrix);

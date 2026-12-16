@@ -127,6 +127,28 @@ static inline void Rectangle_set_left(Rectangle *r, Number v) { r->width += r->x
 static inline void Rectangle_set_top(Rectangle *r, Number v) { r->height += r->y - v; r->y = v; }
 static inline void Rectangle_set_right(Rectangle *r, Number v) { r->width = v - r->x; }
 static inline void Rectangle_set_bottom(Rectangle *r, Number v) { r->height = v - r->y; }
+/* Flash: topLeft moves that corner and keeps bottomRight; bottomRight and size change the size.
+   A null Point is TypeError #1009, as Flash reads its x. */
+static inline void Rectangle_set_topLeft(Rectangle *r, const Point *p)
+{
+	p = AS3_NN(const Point *, p);
+	r->width += r->x - p->x;
+	r->height += r->y - p->y;
+	r->x = p->x;
+	r->y = p->y;
+}
+static inline void Rectangle_set_bottomRight(Rectangle *r, const Point *p)
+{
+	p = AS3_NN(const Point *, p);
+	r->width = p->x - r->x;
+	r->height = p->y - r->y;
+}
+static inline void Rectangle_set_size(Rectangle *r, const Point *p)
+{
+	p = AS3_NN(const Point *, p);
+	r->width = p->x;
+	r->height = p->y;
+}
 static inline bool Rectangle_contains(const Rectangle *r, Number x, Number y)
 {
 	return x >= r->x && x < r->x + r->width && y >= r->y && y < r->y + r->height;
@@ -205,15 +227,17 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	bool pixelsShared; /* views look at these pixels: a write makes them this bitmap's own first */ \
 	uint8_t viewUnshares; /* how often a write had to copy them: written often, it gets no more views */ \
 	uint32_t *packed; /* while pixels == NULL: PACKED (flash.h): [colours][palette][an index byte a pixel] */ \
-	uint32_t packSlot; /* its place + 1 in the list of bitmaps that may be packed (flash.c), 0 = none */ \
-	uint32_t packGen; /* gen when last seen by BitmapData_packIdle */ \
-	uint16_t packIdle; /* frames since its pixels last changed or were made */ \
-	uint32_t packSeen; /* BitmapData_packIdle's frame when packIdle was last brought up to date */ \
-	uint8_t packAgain; /* how often it was unpacked soon after: it waits longer each time */ \
-	bool packNever; /* more than 256 colours: not packed (until it changes) */ \
+	struct { /* PACKED (flash.c): the list of bitmaps that may be packed, and when (audit T1: grouped) */ \
+		uint32_t slot; /* its place + 1 in that list, 0 = none */ \
+		uint32_t gen; /* gen when last seen by BitmapData_packIdle */ \
+		uint16_t idle; /* frames since its pixels last changed or were made */ \
+		uint32_t seen; /* BitmapData_packIdle's frame when idle was last brought up to date */ \
+		uint8_t again; /* how often it was unpacked soon after: it waits longer each time */ \
+		bool never; /* more than 256 colours: not packed (until it changes) */ \
+		uint32_t *old; /* the packed block it had before its pixels were made again: packed again at once if */ \
+		uint32_t oldGen; /* ... gen is still this (views may still look at that block) */ \
+	} pack; \
 	bool viewPacked; /* a view whose block is a PACKED one (viewStride: its row length) */ \
-	uint32_t *packedOld; /* the packed block it had before its pixels were made again: packed again at once if */ \
-	uint32_t packedOldGen; /* ... gen is still this (views may still look at that block) */ \
 	uint32_t viewSlot; /* its place + 1 in the list of views (flash.c), 0 = none */ \
 	const void *viewOf; /* a view: the BitmapData whose block it looks at (the GPU draws the view from its texture) */ \
 	const void *gpuAlias; /* a whole copy of this GPU surface, made this frame (gpu.c alias_of): drawn from it */ \
@@ -418,7 +442,8 @@ void BitmapData_applyFilter(BitmapData *self, const BitmapData *source, Rectangl
 
 void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTransform *colorTransform);
 
-/* Blend modes accepted by draw(). NULL / "normal" is BLEND_NORMAL. */
+/* Blend modes accepted by draw(). NULL / "normal" is BLEND_NORMAL. BLEND_REPLACE is not a draw() name: it is the
+   CPU player's GPUBLEND_REPLACE (the source's pixels, alpha included, overwrite the target). */
 typedef enum NativeBlendMode {
 	BLEND_NORMAL = 0,
 	BLEND_MULTIPLY,
@@ -433,6 +458,7 @@ typedef enum NativeBlendMode {
 	BLEND_INVERT,     /* 255 - d where the source covers */
 	BLEND_ALPHA,      /* the destination's alpha times the source's (colour kept) */
 	BLEND_ERASE,      /* the destination's alpha times (1 - the source's) */
+	BLEND_REPLACE,    /* copy: the source pixel replaces the destination (internal, not draw()) */
 } NativeBlendMode;
 /* BitmapData.draw on the CPU even while GPU commands are recorded (flash/gpu.c bakes a clipped or
    colour-offset draw into a layer bitmap with it) */
@@ -447,6 +473,10 @@ NativeBlendMode BlendMode_fromString(const char *blend);
    (ADAPTATION: the GPU sampler itself is nearest-neighbour). */
 void BitmapData_draw(BitmapData *self, const BitmapData *source, const Matrix *matrix,
 	const ColorTransform *colorTransform, const char *blendMode, const Rectangle *clipRect, bool smoothing);
+/* BitmapData_draw with the source's pixels replacing the target's (alpha included) instead of blending: the CPU
+   player's GPUBLEND_REPLACE, honouring matrix, colour transform, clip rectangle and smoothing. */
+void BitmapData_drawReplacePixels(BitmapData *self, const BitmapData *source, const Matrix *matrix,
+	const ColorTransform *colorTransform, const Rectangle *clipRect, bool smoothing);
 
 /* noise(randomSeed, low=0, high=255, channelOptions=7, grayScale=false).
    ADAPTATION: Flash's internal generator is undocumented; this uses the

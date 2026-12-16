@@ -242,7 +242,7 @@ def _s16(c):
 
 def _fill_styles(c, code):
     n = c.bits(8)
-    if n == 0xFF:
+    if n == 0xFF and code != 2:
         n = _u16(c)
     if n > 4096:
         raise ShapeError("%d fill styles" % n)
@@ -276,23 +276,23 @@ def _fill(c, code):
 
 def _line_styles(c, code):
     n = c.bits(8)
-    if n == 0xFF:
+    if n == 0xFF and code != 2:
         n = _u16(c)
     if n > 4096:
         raise ShapeError("%d line styles" % n)
     out = []
     for _ in range(n):
         width = _u16(c)
-        if code == 83:  # LINESTYLE2: caps/join flags, then a colour or a fill style
+        if code == 83:  # LINESTYLE2: caps/join flags, optional miter limit, then a colour or a fill style
             flags = _u16(c)
             join = (flags >> 4) & 3  # (the UI16 as read: the first byte holds start cap, join, has fill)
             has_fill = (flags >> 3) & 1
+            if join == 2:  # miter join: the miter limit comes before the colour or fill style
+                _u16(c)
             if has_fill:
                 paint = _fill(c, code)
             else:
                 paint = Paint(SOLID, color=tuple(c.bits(8) for _ in range(4)))
-            if join == 2:  # miter join: the miter limit
-                _u16(c)
         else:
             col = tuple(c.bits(8) for _ in range(4 if code == 32 else 3)) + (() if code == 32 else (255,))
             paint = Paint(SOLID, color=col)

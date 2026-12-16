@@ -5,7 +5,8 @@
     python tools/swfdraw/draw.py INPUT.swf --symbol Name --out out.png --argb out.argb
 
 --id is a character id, --symbol a name of the SWF's export table (ExportAssets
-or SymbolClass); with neither, the root timeline's frame is drawn. --frame is
+or SymbolClass); with neither, the root timeline's frame is drawn. A morph
+character drawn on its own uses its start shape (ratio 0). --frame is
 0-based (0 is the first frame). The picture is the character's own bounds at
 --scale (1 = one SWF pixel a pixel), anti-aliased with --ss supersampling.
 
@@ -50,6 +51,10 @@ def render(m, char_id=None, frame=0, scale=1.0, ss=4, winding="auto"):
     else:
         if char_id in m.shapes:
             top = [display.Layer("shape", m.shapes[char_id], IDENTITY, IDENTITY_CX)]
+            xmin, ymin, xmax, ymax = _bounds(top)
+        elif char_id in m.morphshapes:
+            # A character drawn on its own has no placement ratio: show its start shape.
+            top = [display.Layer("shape", m.morphshapes[char_id][0], IDENTITY, IDENTITY_CX)]
             xmin, ymin, xmax, ymax = _bounds(top)
         elif char_id in m.bitmaps:
             top = [display.Layer("bitmap", m.bitmaps[char_id], IDENTITY, IDENTITY_CX)]

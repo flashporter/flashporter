@@ -10,7 +10,8 @@ These belong to FlashPorter and are written again by the next sync, so nothing i
   generated/         the game's C (port.py gen)
   assets/            the converted pictures, sounds and data (port.py assets)
   flashporter.lock   the FlashPorter version and the SHA-256 of these three folders
-  .github/workflows/build-3dsx.yml, .gitignore, .gitattributes, AGENTS.md, CLAUDE.md   (tools/game_repo/)
+  .github/workflows/build-3dsx.yml, .github/ISSUE_TEMPLATE/bug_report.yml, .gitignore, .gitattributes, AGENTS.md,
+  CLAUDE.md   (tools/game_repo/)
 README.md and BUILD.cmd are written once, when there is none. Everything else (original/, port/, home/, tests/, port.json) is the game's.
 """
 import hashlib
@@ -22,13 +23,16 @@ from pathlib import Path
 LOCK = "flashporter.lock"
 OWNED = ("engine", "generated", "assets")
 ENGINE_DIRS = ("as3", "flash", "platform", "vendor")
-ENGINE_TOOLS = ("port.py", "port_hooks_gen.py", "port_layers.py", "port_override.py", "braces.py", "plays.py", "game_sync.py", "game_schema.py", "controls_report.py", "api_registry/flash_api.json", "home/cia.py", "home/cia.rsf", "home/home_art.py",
+ENGINE_TOOLS = ("port.py", "port_hooks_gen.py", "port_layers.py", "port_override.py", "braces.py", "plays.py", "game_sync.py", "game_schema.py", "controls_report.py", "build_log.py", "api_registry/flash_api.json", "home/cia.py", "home/cia.rsf", "home/home_art.py",
                 "home/icon.png", "azahar/azahar_shot.ps1",
                 "flixel_src/2.55/org/flixel/data/nokiafc22.ttf")
-TEXT = (".c", ".h", ".inc", ".py", ".rsf", ".ps1", ".md")
+TEXT = (".c", ".h", ".inc", ".py", ".rsf", ".ps1", ".md", ".html")
 # in tools/game_repo/ -> in the game
 REPO_FILES = {"gitignore": ".gitignore", "gitattributes": ".gitattributes", "BUILD.cmd": "BUILD.cmd",
               "workflows/build-3dsx.yml": ".github/workflows/build-3dsx.yml",
+              # 2026-12-16: the players' bug form asks for the recorded play (platform/3ds/plays.h), as Super Mario 63 3DS's asks
+              # for the build and the console
+              "ISSUE_TEMPLATE/bug_report.yml": ".github/ISSUE_TEMPLATE/bug_report.yml",
               "AGENTS.md": "AGENTS.md", "CLAUDE.md": "CLAUDE.md"}  # 2026-12-10: the rules for AI agents in the game
 # files an older FlashPorter wrote: sync removes them while they still start with its line
 OLD_REPO_FILES = (".github/workflows/build-cia.yml",)  # 2026-12-05: build-3dsx.yml makes the .cia too
@@ -82,6 +86,12 @@ def version(eng):
         return "", True
 
 
+def data_folder(cfg, name):
+    """the game's folder on the SD card as a player sees it (port.py DATA_ROOT: port.json "data_root")"""
+    root = cfg.get("data_root", "sdmc:/3ds/" + name)
+    return "SD:" + root[len("sdmc:"):] if root.startswith("sdmc:") else root
+
+
 def readme(cfg, name, title, programs):
     by = cfg.get("author", "").split(" / ")[0]
     text = ["# %s" % title, "", "**%s**%s on the Nintendo 3DS. The game's own ActionScript, translated to C with "
@@ -118,6 +128,7 @@ def sync(game, eng, name, title, cfg):
         f.unlink()
     for src, dst in REPO_FILES.items():
         data = (eng / "tools/game_repo" / src).read_bytes().replace(b"\r\n", b"\n").replace(b"@NAME@", name.encode()).replace(b"@TITLE@", title.encode("utf-8"))
+        data = data.replace(b"@DATA@", data_folder(cfg, name).encode("utf-8"))
         if dst != "BUILD.cmd":
             put(game / dst, data)
         elif not (game / dst).exists():  # (a game's own BUILD.cmd is kept)

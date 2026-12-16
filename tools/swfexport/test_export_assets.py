@@ -14,6 +14,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 from pathlib import Path
 
@@ -216,12 +217,21 @@ class ExportTest(unittest.TestCase):
         self.assertTrue(any("DefineBitsLossless2" in e["where"] for e in man["errors"]), man["errors"])
 
     def test_reader_crash_falls_back_to_raw_tags(self):
-        # a PlaceObject2 whose matrix bit is set but has no bytes makes swf.read raise;
-        # the raw tag walk must still export
+        # make the avm1 reader raise, whatever SWF stops it today: the raw tag walk
+        # must still export, and the error must say what stopped the reader
+        from unittest import mock
+        with mock.patch.object(ea.swf, "read", side_effect=RuntimeError("forced reader failure")):
+            rc, out, man = self.export(swf(binary_data(7, b"still here")), "binary")
+        self.assertEqual(rc, 0)
+        self.assertTrue(any(e["error"] == "the avm1 reader stopped: RuntimeError: forced reader failure"
+                            for e in man["errors"]), man["errors"])
+        self.assertEqual((out / "binary" / "7.bin").read_bytes(), b"still here")
+
+    def test_truncated_placement_still_exports(self):
+        # a PlaceObject2 whose matrix bit is set but has no bytes: the avm1 reader
+        # used to raise on it and now reads past it; either way the binary survives
         broken = tag(26, struct.pack("<BH", 0x04, 0))
         rc, out, man = self.export(swf(broken, binary_data(7, b"still here")), "binary")
-        self.assertTrue(man["errors"])
-        self.assertTrue(any("avm1 reader stopped" in e["error"] for e in man["errors"]), man["errors"])
         self.assertEqual((out / "binary" / "7.bin").read_bytes(), b"still here")
 
     def test_zws(self):
@@ -251,9 +261,23 @@ class ExportTest(unittest.TestCase):
     # --- sound ---
     def test_sound_mp3_passthrough(self):
         mp3 = b"\xff\xfb\x90\x00fake mp3"
-        rc, out, man = self.export(swf(define_sound(4, mp3, fmt=2, rate=3)), "sound")
+        # DefineSound MP3 data starts with the two-byte SeekSamples field: it is not part of the MP3
+        rc, out, man = self.export(swf(define_sound(4, b"\x00\x00" + mp3, fmt=2, rate=3)), "sound")
         self.assertEqual((out / "sound" / "4.mp3").read_bytes(), mp3)
         self.assertEqual(man["assets"][0]["type"], "sound")
+        self.assertIn("seek 0", str(man["assets"][0]["notes"]))
+
+    def test_sound_mp3_negative_seek(self):
+        frames = b"\xff\xfb\x90\x00negative seek"
+        rc, out, man = self.export(swf(define_sound(7, struct.pack("<h", -5) + frames, fmt=2)), "sound")
+        self.assertEqual((out / "sound" / "7.mp3").read_bytes(), frames)
+        self.assertIn("seek -5", str(man["assets"][0]["notes"]))
+
+    def test_sound_mp3_short_data(self):
+        for cid, payload in ((8, b""), (9, b"\xff")):
+            rc, out, man = self.export(swf(define_sound(cid, payload, fmt=2)), "sound")
+            self.assertEqual((out / "sound" / ("%d.mp3" % cid)).read_bytes(), payload)
+            self.assertIn("short data", str(man["assets"][0]["notes"]))
 
     def test_sound_pcm_wav(self):
         pcm = struct.pack("<4h", 1, -2, 3, -4)
@@ -287,12 +311,21 @@ class ExportTest(unittest.TestCase):
 
     # --- images end to end ---
     def test_image_named_by_symbol(self):
-        rgba = bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+        # opaque: a DefineBitsLossless2 color with alpha below 255 is unpremultiplied (the test below)
+        rgba = bytes([1, 2, 3, 255, 5, 6, 7, 255, 9, 10, 11, 255, 13, 14, 15, 255])
         rc, out, man = self.export(swf(lossless2(20, 2, 2, rgba), exports((20, "pic"))), "image")
         png = (out / "image" / "20_pic.png").read_bytes()
-        self.assertEqual(ea.decode_png(png), (2, 2, rgba))
+        self.assertEqual(ea.decode_png(png), (2, 2, ea.unpremultiply(rgba)))
         self.assertEqual(man["assets"][0]["name"], "pic")
         self.assertEqual(man["assets"][0]["bytes"], len(png))
+
+    def test_lossless2_colors_unpremultiplied(self):
+        # DefineBitsLossless2 keeps its colors multiplied by alpha; a PNG keeps them straight
+        # (FFDec's arithmetic, as as3export/embeds.py: 128 at alpha 128 is 255, 64 at 128 is 127)
+        rgba = bytes([128, 64, 0, 128, 0, 0, 0, 0, 10, 20, 30, 255, 51, 0, 51, 51])
+        rc, out, man = self.export(swf(lossless2(22, 2, 2, rgba)), "image")
+        w, h, got = ea.decode_png((out / "image" / "22.png").read_bytes())
+        self.assertEqual(got, bytes([255, 127, 0, 128, 0, 0, 0, 0, 10, 20, 30, 255, 255, 0, 255, 51]))
 
     def test_jpeg3_alpha_parts(self):
         # a tiny JPEG header (SOI, SOF0 8x4, EOI) and its alpha
@@ -305,6 +338,55 @@ class ExportTest(unittest.TestCase):
         w, h, rgba = ea.decode_png((out / "image" / "21_alpha.png").read_bytes())
         self.assertEqual((w, h), (8, 4))
         self.assertEqual(rgba[0::4], alpha)
+
+    def jpeg3_with_pillow(self, cid, alpha_of):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow is not installed")
+        im = Image.new("RGB", (4, 2))
+        im.putdata([(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)] * 2)
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=95)
+        jpeg = buf.getvalue()
+        with Image.open(io.BytesIO(jpeg)) as img:
+            pixels = img.convert("RGBA").tobytes()
+        alpha = alpha_of(8)
+        body = struct.pack("<HI", cid, len(jpeg)) + jpeg + zlib.compress(alpha)
+        return jpeg, alpha, pixels, swf(tag(35, body))
+
+    def test_jpeg3_jpeg_alpha_merged_with_pillow(self):
+        jpeg, alpha, pixels, data = self.jpeg3_with_pillow(24, lambda n: bytes(range(0, 8 * n, 8)))
+        rc, out, man = self.export(data, "image")
+        self.assertEqual([a["output"] for a in man["assets"]], ["image/24.png"])
+        w, h, rgba = ea.decode_png((out / "image" / "24.png").read_bytes())
+        self.assertEqual((w, h), (4, 2))
+        self.assertEqual(rgba[3::4], alpha)
+        # the colours as Pillow decodes them, made straight (jpeg3_straight)
+        merged = bytearray(pixels)
+        merged[3::4] = alpha
+        self.assertEqual(rgba, ea.jpeg3_straight(bytes(merged)))
+        self.assertEqual(rgba[0:4], bytes([0, 0, 0, 0]))      # alpha 0: no colour left
+        self.assertEqual(rgba[12:16], bytes([255, 255, 255, 24]))   # white at alpha 24: still white
+        self.assertEqual(man["errors"], [])
+
+    def test_jpeg3_straight(self):
+        # premultiplied colours clamped to alpha, then c * 255 // a (FFDec's floor(c * 255.0 / a))
+        self.assertEqual(ea.jpeg3_straight(bytes([200, 100, 50, 128, 64, 64, 64, 64, 9, 8, 7, 0, 1, 2, 3, 255])),
+                         bytes([255, 199, 99, 128, 255, 255, 255, 64, 0, 0, 0, 0, 1, 2, 3, 255]))
+
+    def test_jpeg3_jpeg_alpha_parts_without_pillow(self):
+        jpeg, alpha, _pixels, data = self.jpeg3_with_pillow(25, lambda n: b"\x80" * n)
+        with mock.patch.object(ea, "_pillow", return_value=None):
+            rc, out, man = self.export(data, "image")
+        self.assertEqual([a["output"] for a in man["assets"]], ["image/25.jpg", "image/25_alpha.png"])
+        self.assertEqual((out / "image" / "25.jpg").read_bytes(), jpeg)
+        self.assertIn("no Pillow", man["assets"][1]["notes"][0])
+
+    def test_jpeg3_jpeg_alpha_of_another_size_keeps_the_parts(self):
+        jpeg, alpha, _pixels, data = self.jpeg3_with_pillow(26, lambda n: b"\x80" * (n + 1))
+        rc, out, man = self.export(data, "image")
+        self.assertEqual([a["output"] for a in man["assets"]], ["image/26.jpg", "image/26_alpha.bin"])
 
     def test_jpeg3_png_alpha_merged(self):
         rgba = bytes([1, 2, 3, 255, 4, 5, 6, 255])
@@ -319,6 +401,46 @@ class ExportTest(unittest.TestCase):
         jpeg = b"\xff\xd8fake\xff\xd9"
         rc, out, man = self.export(swf(tag(21, struct.pack("<H", 22) + jpeg)), "image")
         self.assertEqual((out / "image" / "22.jpg").read_bytes(), jpeg)
+
+    def test_jpeg2_erroneous_header_removed(self):
+        # before SWF 8: FF D9 FF D8 in front of the real SOI
+        jpeg = b"\xff\xd8fake\xff\xd9"
+        rc, out, man = self.export(swf(tag(21, struct.pack("<H", 24) + b"\xff\xd9\xff\xd8" + jpeg)), "image")
+        self.assertEqual((out / "image" / "24.jpg").read_bytes(), jpeg)
+        self.assertIn("erroneous FF D9 FF D8 header", str(man["assets"][0]["notes"]))
+
+    def test_jpeg3_erroneous_header_removed(self):
+        # the header must go before the SOF is looked for, or the alpha's size is not known
+        jpeg = (b"\xff\xd8" + b"\xff\xc0" + struct.pack(">H", 11) + b"\x08"
+                + struct.pack(">HH", 4, 8) + b"\x03" + b"\0" * 6 + b"\xff\xd9")
+        bad = b"\xff\xd9\xff\xd8" + jpeg
+        body = struct.pack("<HI", 25, len(bad)) + bad + zlib.compress(bytes(32))
+        rc, out, man = self.export(swf(tag(35, body)), "image")
+        self.assertEqual((out / "image" / "25.jpg").read_bytes(), jpeg)
+        self.assertTrue((out / "image" / "25_alpha.png").exists())
+
+    def test_definebits_joins_jpeg_tables(self):
+        tables = b"\xff\xd8\xff\xdbTABLES\xff\xd9"
+        image = b"\xff\xd8\xff\xc0FRAME\xff\xd9"
+        joined = b"\xff\xd8\xff\xdbTABLES\xff\xc0FRAME\xff\xd9"
+        for body in (image, b"\xff\xd9\xff\xd8" + image):
+            rc, out, man = self.export(swf(tag(8, tables), tag(6, struct.pack("<H", 26) + body)), "image")
+            self.assertEqual(rc, 0)
+            self.assertEqual((out / "image" / "26.jpg").read_bytes(), joined)
+            self.assertEqual(man["assets"][0]["tag"], "DefineBits")
+            self.assertIn("JPEGTables put in front", man["assets"][0]["notes"][0])
+
+    def test_definebits_without_jpeg_tables(self):
+        image = b"\xff\xd8\xff\xc0FRAME\xff\xd9"
+        rc, out, man = self.export(swf(tag(6, struct.pack("<H", 27) + image)), "image")
+        self.assertEqual((out / "image" / "27.jpg").read_bytes(), image)
+        self.assertIn("no JPEGTables", man["assets"][0]["notes"][0])
+
+    def test_join_jpeg_tables(self):
+        S, E = b"\xff\xd8", b"\xff\xd9"
+        self.assertEqual(ea.join_jpeg_tables(S + b"T" + E, S + b"I" + E), S + b"TI" + E)
+        self.assertEqual(ea.join_jpeg_tables(b"", S + b"I" + E), S + b"I" + E)
+        self.assertEqual(ea.join_jpeg_tables(b"T", S + b"I" + E), b"T" + S + b"I" + E)
 
     def test_types_filter(self):
         rc, out, man = self.export(swf(binary_data(1, b"x"), define_sound(2)), "binary")

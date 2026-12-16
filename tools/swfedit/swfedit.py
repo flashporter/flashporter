@@ -109,28 +109,7 @@ def character_id(code, body):
 
 def decompress(data, path="input"):
     """The body after the 8-byte header of a FWS, CWS or ZWS movie."""
-    sig = data[:3]
-    if sig == b"FWS":
-        return data[8:]
-    if sig == b"CWS":
-        return zlib.decompress(data[8:])
-    if sig == b"ZWS":
-        # ZWS: header, compressed length (u32), 5 LZMA properties, raw LZMA1.
-        if len(data) < 17:
-            raise ValueError("%s: ZWS shorter than its header" % path)
-        size = struct.unpack_from("<I", data, 8)[0]
-        stream = data[12:12 + size]
-        if len(stream) < 5:
-            raise ValueError("%s: ZWS with a compressed length of %d" % (path, size))
-        props, dict_size = stream[0], struct.unpack_from("<I", stream, 1)[0]
-        filters = [{"id": lzma.FILTER_LZMA1, "dict_size": max(dict_size, 4096),
-                    "lc": props % 9, "lp": (props // 9) % 5, "pb": props // 45}]
-        body = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters).decompress(stream[5:])
-        expected = struct.unpack_from("<I", data, 4)[0]
-        if expected and len(body) + 8 != expected:
-            raise ValueError("%s: ZWS says %d bytes, %d decompressed" % (path, expected, len(body) + 8))
-        return body
-    raise ValueError("%s: %r is not a SWF (FWS, CWS or ZWS)" % (path, sig))
+    return swf.decompress(data, path)
 
 
 def read_tags(stream, where="tag stream"):

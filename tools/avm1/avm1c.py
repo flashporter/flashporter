@@ -130,8 +130,37 @@ def check():
     assert r.returncode == 0, r.stderr
     text = (d / "m.c").read_text(encoding="utf-8")
     assert "avm1_clipCount = 1;" in text and "code_0_0[]" in text, text[:300]
+    assert "avm1_swfVersion = 8;" in text and "Avm1_as1Num" not in text, "a SWF 8 movie keeps the AS3 conversions"
+    old = (d / "m.swf").read_bytes()
+    (d / "m6.swf").write_bytes(old[:3] + bytes([6]) + old[4:])
+    r = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(d / "m6.swf"), "--native", "--out", str(d / "m6.c")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    six = (d / "m6.c").read_text(encoding="utf-8").splitlines()
+    at = six.index('#include "avm1.h"')
+    assert six[at + 2] == "#define any_to_num(a) Avm1_as1Num(a)" and "const int avm1_swfVersion = 6;" in six, six[:12]
     print("avm1c: ok (%d bytes of C)" % len(text))
     return 0
+
+
+# SWF 6 and older convert undefined, null and texts as Flash Player 6 did (as3/avm1.h Avm1_as1Num). The compiled
+# bodies and sequences call the AS3 conversions, so a SWF 6 movie's C maps those names to the AVM1 ones, which
+# check Avm1_swfVersion at run time.
+AS1_CONVERSIONS = [
+    "/* SWF %d: the AVM1 conversions of SWF 6 and older (as3/avm1.h) */",
+    "#define any_to_num(a) Avm1_as1Num(a)",
+    "#define any_to_bool(a) Avm1_as1Bool(a)",
+    "#define any_String(a) Avm1_as1Str(a)",
+    "#define any_add(a, b) Avm1_as1Add(a, b)",
+]
+
+
+def as1_conversions(lines, version):
+    """the lines of one C file, with AS1_CONVERSIONS after its avm1.h include when the movie is SWF 6 or older"""
+    if not 0 < version < 7:
+        return lines
+    at = lines.index('#include "avm1.h"') + 1
+    return lines[:at] + [AS1_CONVERSIONS[0] % version] + AS1_CONVERSIONS[1:] + lines[at:]
 
 
 def main():
@@ -276,6 +305,7 @@ def main():
         out.append("const Avm1TextVar avm1_textVars[] = {{0, NULL, false}};")
         out.append("const int avm1_textVarCount = 0;")
     out.append("const uint32_t avm1_movieBytes = %d;" % Path(a.movie).stat().st_size)
+    out.append("const int avm1_swfVersion = %d;" % movie.version)
     out.append("const double avm1_movieRate = %r;" % movie.frame_rate)
     expected = Counter(block for _, block in movie.action_blocks)
     if packed != expected:
@@ -293,10 +323,11 @@ def main():
         out_path.parent.mkdir(parents=True, exist_ok=True)
         for stale in out_path.parent.glob(out_path.stem + "_b*.c"):
             stale.unlink()
-        out_path.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
+        out_path.write_text("\n".join(as1_conversions(out, movie.version)) + "\n", encoding="utf-8", newline="\n")
         for suffix, s_lines in shards:
             shard_path = out_path.with_name(out_path.stem + suffix)
-            shard_path.write_text("\n".join(s_lines) + "\n", encoding="utf-8", newline="\n")
+            shard_path.write_text("\n".join(as1_conversions(s_lines, movie.version)) + "\n", encoding="utf-8",
+                                  newline="\n")
     print("%s: %d timeline(s), %d action block(s) including %d clip event(s), %d move(s)%s" % (
         Path(a.movie).name, len(entries), sum(packed.values()), sum(len(e) for _, t in timelines for e in t.events.values()),
         sum(p[2] == -1 for _, t in timelines for p in t.places), " -> " + a.out if a.out else " (verified in memory)"))

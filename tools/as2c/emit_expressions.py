@@ -1,5 +1,6 @@
 """The expressions of the Emitter (x_*): one AS3 expression node to its E (C text, AS3 type, C type).
 A responsibility group of emit.py, mixed into Emitter."""
+import math
 import re
 
 from emit_base import E, any_binary, NUM_CT, PRIM_CT, VALUE_STRUCTS, cstr
@@ -32,6 +33,9 @@ class EmitExpressions:
             if v > 0xffffffff:
                 return E(t + ".0", "Number")
             return E(t + "u" if v > 0x7fffffff else t, "uint" if v > 0x7fffffff else "int")
+        if math.isinf(float(t)):
+            # 1e999 is Infinity in AS3; as C text it is past a double, which MSVC refuses (gcc warns)
+            return E("INFINITY", "Number")
         return E(t if not t.endswith(".") else t + "0", "Number")
 
     def x_Str(self, n):
@@ -81,19 +85,30 @@ class EmitExpressions:
         return self.name(n)
 
     def x_Paren(self, n):
-        e = self.expr(n.value)
-        return E("(%s)" % e.c, e.t, e.ct, e.kind)
+        return self.paren_value(self.expr(n.value))
+
+    def paren_value(self, e):
+        """(x): the same value, with its origin (E.val): a setter's value, read after the call (`r = (o.p = 5)`), a
+        dynamic member's site (`(d.f)()`), an XML child list's element and name (`(x.item)[1]`). Without the origin
+        the translator crashed (T_ParenValue)"""
+        if e.kind in ("method", "super_method"):
+            # a method reference is two C values (`obj, (void *)C_m`): in parentheses it became one, and
+            # `f = (o.m)` gave any_fn((o, (void *)C_m)), which did not compile
+            return e
+        return E("(%s)" % e.c, e.t, e.ct, e.kind, e.val)
 
     def x_Comma(self, n):
         es = [self.expr(i) for i in n.items]
         last = es[-1]
         if len(es) == 1:  # (x): the same value, with its origin
-            return E("(%s)" % last.c, last.t, last.ct, last.kind, last.val)
+            return self.paren_value(last)
         # (a, o.f): the kind is not passed on. A call or store that takes the origin (a dynamic site, a
         # method) rebuilds the C from it alone and would drop `a` (T_CommaCall: the translator crashed).
         # A method reference (`obj, (void *)C_m`, two C values) becomes its Function value first.
         if last.kind in ("method", "super_method"):
             last = self.closure(last)
+        elif last.kind == "setter":
+            return E("(%s)" % ", ".join([e.c for e in es[:-1]] + [last.c]), last.t, last.ct, kind="setter", val=last.val)
         return E("(%s)" % ", ".join([e.c for e in es[:-1]] + [last.c]), last.t, last.ct)
 
     def x_Array(self, n):
@@ -139,7 +154,7 @@ class EmitExpressions:
                 parts.append("Xml_value(%s, %s)" % (self.conv(self.expr(expr), "*", "Any"), "true" if attr else "false"))
             if n.tail:
                 parts.append(cstr(n.tail))
-            return E("Xml_parse(AS3_CAT(%s))" % ", ".join(parts), "XML")
+            return E("Xml_parseStrict(AS3_CAT(%s))" % ", ".join(parts), "XML")
         return E("Xml_parse(%s)" % cstr(n.text), "XML")
 
     def x_FunctionExpr(self, n):
@@ -151,10 +166,73 @@ class EmitExpressions:
         """the function expression the code is in (parse.py: its own name inside it)"""
         return E("any_fn4(_penv, (void *)%s, %s_thunk, %d)" % (self.self_fn[0], self.self_fn[0], self.self_fn[1]), "Function", "Any")
 
+    def array_super(self, n):
+        """class L extends Array: super(5) makes 5 empty places (holes), super(a, b) the items a and b, as
+        new Array(...) does: one number is a length, RangeError #1005 unless a whole number >= 0. The object
+        is already an empty list (ARRAY_FIELDS). The call was dropped, arguments and all, and the length
+        stayed 0 (audit CODE_REVIEW_TOOLS_C 2026-12-08, T_ArraySuperArgs). Statements before the call."""
+        lst = "((As3List *)self)"
+
+        def length_lines(num):
+            # the check of List_newLength without its list: List_newLength itself only to throw
+            return ["if (%s >= 0 && %s <= 4294967295.0 && %s == floor(%s)) {" % (num, num, num, num),
+                    "\tList_setLength(%s, (uint32_t)%s, ANY_UNDEF);" % (lst, num), "} else {",
+                    "\t(void)List_newLength(%s); /* RangeError #1005 */" % num, "}"]
+
+        def items_line(items):
+            return "List_spliceDrop(%s, 0, (int32_t)%s->length, %s);" % (lst, lst, items)
+        if len(n.args) == 1:
+            a = self.expr(n.args[0])
+            act = a.ct or self.ctype(a.t)
+            if act in NUM_CT:
+                num = self.new_tmp("Number")
+                self.pre += ["%s = %s;" % (num, self.conv(a, "Number", "Number"))] + length_lines(num)
+                return E("(void)0", "void")
+            if act == "Any":
+                v = self.new_tmp("Any")
+                self.pre += ["%s = %s;" % (v, a.c), "if (%s.tag == ANY_T_NUM) {" % v] + \
+                    ["\t" + x for x in length_lines("%s.u.n" % v)] + ["} else {", "\t" + items_line("LIST(%s)" % v), "}"]
+                return E("(void)0", "void")
+        items = self.x_Array(Node("Array", n.line, items=n.args))
+        self.pre.append(items_line(items.c))
+        return E("(void)0", "void")
+
     def x_Cond(self, n):
-        a, b = self.expr(n.a), self.expr(n.b)
+        saved_pre = self.pre
+        self.pre = []
+        cond = self.expr(n.cond)
+        cond_pre = self.pre
+        self.pre = []
+        a = self.expr(n.a)
+        a_pre = self.pre
+        self.pre = []
+        b = self.expr(n.b)
+        b_pre = self.pre
+        self.pre = saved_pre
         t, ct = self.common(a, b)
-        return E("(%s ? %s : %s)" % (self.as_bool(self.expr(n.cond)), self.conv(a, t, ct), self.conv(b, t, ct)), t, ct)
+        self.pre = []
+        ac = self.conv(a, t, ct)
+        a_post = self.pre
+        self.pre = []
+        bc = self.conv(b, t, ct)
+        b_post = self.pre
+        self.pre = []
+        cond_c = self.as_bool(cond)
+        cond_post = self.pre
+        self.pre = saved_pre
+        cond_all = cond_pre + cond_post
+        self.pre += cond_all
+        # Guard branch setup (e.g. an E4X filter loop), but leave the branch value
+        # in the expression: an enclosing short circuit may skip it altogether.
+        if a_pre or a_post or b_pre or b_post:
+            tc = self.new_tmp("bool")
+            self.pre.append("%s = %s;" % (tc, cond_c))
+            if a_pre or a_post:
+                self.pre += ["if (%s) {" % tc] + ["\t" + p for p in a_pre + a_post] + ["}"]
+            if b_pre or b_post:
+                self.pre += ["if (!%s) {" % tc] + ["\t" + p for p in b_pre + b_post] + ["}"]
+            cond_c = tc
+        return E("(%s ? %s : %s)" % (cond_c, ac, bc), t, ct)
 
     def x_Unary(self, n):
         op = n.op
@@ -255,6 +333,20 @@ class EmitExpressions:
             if v.t == tn:
                 return v
             return E("any_as_prim(%s, '%s')" % (self.conv(v, "*", "Any"), {"int": "i", "uint": "u", "Number": "n", "String": "s", "Boolean": "b"}[tn]), "*", "Any")
+        if tn == "Object":
+            tmp = self.new_tmp("Any")
+            any_v = self.conv(v, "*", "Any")
+            return E("((%s = %s), any_is_null(%s) ? ANY_NULL : %s)" % (tmp, any_v, tmp, tmp), tn, "Any")
+        if tn in ("Array", "XMLList", "XML", "Dictionary", "ByteArray"):
+            klass = {"Array": "As3List", "XMLList": "As3List", "XML": "As3Xml", "Dictionary": "As3Dict", "ByteArray": "As3Bytes"}[tn]
+            ct = PRIM_CT[tn]
+            return E("(%s *)as3_as(%s, &%s_class)" % (klass, self.inst(v), klass), tn, ct)
+        if tn == "Function":
+            return E("as3_as_value(%s, any_class(&As3Closure_class))" % self.conv(v, "*", "Any"), tn, "Any")
+        if tn == "Class":
+            tmp = self.new_tmp("Any")
+            any_v = self.conv(v, "*", "Any")
+            return E("((%s = %s), %s.tag == ANY_T_CLASS ? any_to_classref(%s) : NULL)" % (tmp, any_v, tmp, tmp), tn, "const void *")
         if tn in PRIM_CT or tn in self.w.classes:
             return E(self.conv(v, tn), tn)
         if n.type.kind != "Name" or self.lookup_local(tn) is not None or self.w.find(self.cls.name, tn) is not None:
@@ -395,7 +487,7 @@ class EmitExpressions:
                 # as3_str_compare: by characters when both are strings, else as numbers (null -> 0; a NaN
                 # makes every comparison false). strcmp crashed on a null String.
                 return E("(as3_str_compare(%s, %s) %s 0)" % (a.c, b.c, op), "Boolean")
-            na, nb = self.num(a, b), self.num(b, a)
+            na, nb = self.num(a), self.num(b)
             if self.mixed_sign(act, bct):
                 na, nb = "(int64_t)%s" % self.paren(na), "(int64_t)%s" % self.paren(nb)
             return E("(%s %s %s)" % (na, op, nb), "Boolean")
@@ -411,7 +503,7 @@ class EmitExpressions:
             # int, -1 & a uint is negative. A uint result made 13 > (-7 | x) false (gen_fuzz.py, 2026-11-21).
             return E("(%s %s %s)" % (ia, op, ib), "int")
         # arithmetic
-        na, nb = self.num(a, b), self.num(b, a)
+        na, nb = self.num(a), self.num(b)
         if op == "%":
             # always a Number: x % 0 is NaN, also for ints (as3_imod gave 0: gen_fuzz.py, 2026-11-21)
             return E("as3_mod(%s, %s)" % (na, nb), "Number")
@@ -423,8 +515,7 @@ class EmitExpressions:
             return E("((Number)%s / %s)" % (self.paren(na), self.paren(nb)), "Number")
         # AS3 computes int / uint arithmetic as Number and cuts only on a store into int / uint
         # (int.MAX + 1 == 2147483648, uint(0) - 1 == -1). + and -: exact in int64_t, the same value as
-        # the double. *: the double product is rounded above 2^53, so int64_t only when one side is a
-        # constant of at most 2^22 (|product| <= 2^53); otherwise a double, as AS3.
+        # the double. *: always a double, as AS3 (see below).
         act, bct = a.ct or self.ctype(a.t), b.ct or self.ctype(b.t)
         exact = ("int32_t", "uint32_t", "int64_t")
         if act in exact and bct in exact and op in ("+", "-", "*"):
@@ -515,12 +606,18 @@ class EmitExpressions:
         if n.object is None:
             if getattr(self, "e4x_item", None):
                 key = cstr(n.name) if isinstance(n.name, str) else self.text(self.expr(n.name))
-                return E("Xml_attr(%s, %s)" % (self.e4x_item, key), "String", kind="attr")
+                return self.xml_attr(self.e4x_item, key)
             return E(self.todo(n, "@attribute outside an E4X filter"), "String")
         obj = self.expr(n.object)
         key = cstr(n.name) if isinstance(n.name, str) else self.text(self.expr(n.name))
-        # kind "attr": an E4X attribute (an XMLList in AS3) held as its text; == compares it as text (x_Binary_inner)
-        return E("Xml_attr(%s, %s)" % (self.conv(obj, "XML"), key), "String", kind="attr")
+        return self.xml_attr(self.conv(obj, "XML"), key, obj.t == "XML")
+
+    def xml_attr(self, obj_c, key, one=True):
+        """x.@name: an E4X attribute (an XMLList in AS3) held as its text; == compares it as text (x_Binary_inner).
+        Kind "attr", with the element and the name (E.val) when x is one XML: its length() and its XMLList are
+        made from them (builtin_method_call, attr_list). Not for an XMLList's (`x.item.@id`): the text is its
+        first element's, and so would be the count"""
+        return E("Xml_attr(%s, %s)" % (obj_c, key), "String", kind="attr", val=(obj_c, key) if one else None)
 
     def x_Descend(self, n):
         obj = self.expr(n.object)
@@ -593,9 +690,11 @@ class EmitExpressions:
         if op != "=":
             # a op= b  ->  a = a op b. The target is read and written: its object and index must be
             # computed once (arr[i++] += 5, next().x += 1), so those go into temporaries first.
+            # a statement's assignment: the a = a op b it becomes is one too (its value is not used: x_Assign's setter)
+            unused = self.value_unused(n)
             target, setup = self.stable_target(target)
             if setup:
-                inner = self.x_Assign(Node("Assign", n.line, op=op, target=target, value=n.value))
+                inner = self.x_Assign(Node("Assign", n.line, op=op, target=target, value=n.value, unused=unused))
                 return E("(%s, %s)" % (", ".join(setup), inner.c), inner.t, inner.ct)
             binop = op[:-1]
             value = Node("Binary", n.line, op=binop, a=target, b=n.value)
@@ -614,7 +713,7 @@ class EmitExpressions:
                 # Number += String concatenates first ("1" + "2", then 12): not in place (code scan KS-12)
                 if (tct == "Number" and (binop != "+" or vct in NUM_CT or vct == "bool")) or                         (tct == vct and binop in ("+", "-") and tct == "int32_t"):
                     return E("%s %s %s" % (te.c, op, self.num(v)), te.t, te.ct, kind="assign")
-            return self.x_Assign(Node("Assign", n.line, op="=", target=target, value=value))
+            return self.x_Assign(Node("Assign", n.line, op="=", target=target, value=value, unused=unused))
         newRect = target.kind == "Index" and n.value is not None and n.value.kind == "New" and \
             getattr(n.value, "type", None) is not None and n.value.type.kind == "Name" and \
             n.value.type.name == "Rectangle" and len(n.value.args) == 4 and n is getattr(self, "stmt_expr", None)
@@ -641,6 +740,17 @@ class EmitExpressions:
                 n, target=self.with_fields(target, object=p.object, index=p.index), value=p.value)))
             if e is not None:
                 return e
+        elif target.kind == "Member" and target.object.kind != "Super" and self.has_effects(n.value) \
+                and target.object.kind not in ("CText",) + self.LITERALS:
+            # obj().x = f(): AS3 evaluates the object once before the RHS; keep the RHS as a value
+            # expression (an assignment or setter keeps its kind and value instead of becoming a C temp)
+            obj_e = self.expr(target.object)
+            obj_ct = obj_e.ct or self.ctype(obj_e.t)
+            if obj_ct not in VALUE_STRUCTS:
+                tmp = self.new_tmp(obj_ct)
+                obj_node = Node("CText", target.object.line, c=tmp, t=obj_e.t, ct=obj_ct)
+                inner = self.x_Assign(self.with_fields(n, target=self.with_fields(target, object=obj_node)))
+                return E("(%s = %s, %s)" % (tmp, obj_e.c, inner.c), inner.t, inner.ct, inner.kind, inner.val)
         v = self.expr(n.value)
         if target.kind == "Index":
             obj = self.listify(self.expr(target.object))
@@ -717,13 +827,37 @@ class EmitExpressions:
                 field = "%s->%s" % (self.paren(obj_c), name)
                 return E(self.wb_assign(field, fct, self.conv(v, m.type, fct), True), m.type, fct, kind="assign")
             vv = E(arg, m.type, pct)
+            base = v.val if v.kind == "setter" else v  # a = b.p = c: the value of b.p = c is c's
+            bct = base.ct or self.ctype(base.t)
+            # The value of `r = o.p = x` is x as it was before the setter's coercion (ASC: dup, setproperty), read
+            # after the call (conv of a "setter"). Written again there, x was evaluated twice: next() ran twice, and
+            # `o.p += 5` or `++o.p` read the getter again after the setter had changed it (T_SetterOnce). So x goes
+            # into a temporary first, unless it is a constant. Only a scalar or a pointer: a C struct read by value
+            # (As3Array) is converted through its address, which a temporary's assignment does not have.
+            if self.value_unused(n):
+                pass
+            elif base.kind in ("method", "super_method"):
+                # a method reference becomes its Function value once (`f = o.onDone = this.handler`: one closure,
+                # and f == o.onDone)
+                if pct == "Any" or pct.endswith("*"):
+                    tmp = self.new_tmp(pct)
+                    arg = "(%s = %s)" % (tmp, arg)
+                    vv = E(tmp, m.type, pct)
+            elif bct in NUM_CT or bct in ("bool", "Any") or (bct.endswith("*") and base.kind != "class"):
+                text = self.conv(v, base.t, bct)
+                if self.constant_text(text):
+                    vv = E(text, base.t, bct)
+                else:
+                    tmp = self.new_tmp(bct)
+                    arg = self.conv(E("(%s = %s)" % (tmp, text), base.t, bct), m.type, pct)
+                    vv = E(tmp, base.t, bct)
             if not m.static and self.is_virtual(m.owner.name, m.name) and (getattr(target, "object", None) is None or target.object.kind != "Super"):
                 root = self.w.root_owner(m.owner.name, m.name)
                 return E("V_%s(%s, %s)" % (self.gslots[(root.name, m.name)], obj_c, arg), "void", "void", kind="setter", val=vv)
             if m.static:
                 guard = None if m.owner.engine else self.init_guard(m.owner)
-                return E("%s%s_set_%s(%s)%s" % ("(%s, " % guard if guard else "", owner, name, arg, ")" if guard else ""),
-                         "void", "void", kind="setter", val=vv)
+                call = "%s%s_set_%s(%s)%s" % ("(%s, " % guard if guard else "", owner, name, arg, ")" if guard else "")
+                return E(call, "void", "void", kind="setter", val=vv)
             return E("%s_set_%s(%s, %s)" % (owner, name, obj_c, arg), "void", "void", kind="setter", val=vv)
         te = self.expr(target)
         if te.kind == "dyn_get":  # its origin, not the C text (Typed IR)
@@ -733,7 +867,7 @@ class EmitExpressions:
             return E(te.c, "*", "Any")
         tct = te.ct or self.ctype(te.t)
         vct = v.ct or self.ctype(v.t)
-        if tct in ("int32_t", "uint32_t") and (vct in ("Number", "int64_t") or (vct in ("int32_t", "uint32_t") and vct != tct))                 and n is not getattr(self, "stmt_expr", None):
+        if tct in ("int32_t", "uint32_t") and (vct in ("Number", "int64_t") or (vct in ("int32_t", "uint32_t") and vct != tct))                 and not self.value_unused(n):
             # An assignment used as a value: AS3 gives the value BEFORE the int/uint coercion of the target
             # (ASC: subtract, dup, convert_u, setlocal; the dup is tested). Fear Less!'s Gen.Determine picks
             # an obstacle with `if (0 >= (_loc7_ = _loc7_ - p))` on a uint: the coerced value wrapped to
@@ -783,6 +917,10 @@ class EmitExpressions:
         return self.with_seq(self.x_Call_inner, n)
 
     def x_Call_inner(self, n):
+        while n.callee.kind == "Paren":
+            # (o.m)(), (d.f)(): the same call as without the parentheses (the reference keeps its object, `this`
+            # is o). The call of a parenthesized method was left untranslated (T_ParenValue)
+            n.callee = n.callee.value
         callee = n.callee
         w = self.w
         if getattr(n, "numbers", False):  # split_numbers
@@ -826,6 +964,8 @@ class EmitExpressions:
             parent = self.cls.extends
             if parent == "ByteArray" and w.classes[parent].builtin:
                 return E("As3Bytes_init((As3Bytes *)self)", "void")
+            if parent == "Array" and w.classes[parent].builtin and n.args:
+                return self.array_super(n)
             if parent is None or parent not in w.classes or parent == "Object" or (w.classes[parent].builtin and parent == "Array"):
                 return E("/* super() */ (void)0", "void")
             ctor = w.find(parent, "$ctor") if "$ctor" in w.classes[parent].members else None
@@ -848,8 +988,10 @@ class EmitExpressions:
             if self.lookup_local(name) is None and w.find(self.cls.name, name) is None:
                 if name in self.GLOBAL_FUNCS or name in w.classes or name.startswith("Vector.<"):
                     return self.global_call(name, n)
-                if name in ("hasOwnProperty", "propertyIsEnumerable") and self.cls is not None and not self.fn_static:
-                    # Object's own methods called without `this.` (Anodyne's FlxSprite: hasOwnProperty("player"))
+                if name in ("hasOwnProperty", "propertyIsEnumerable", "toString", "toLocaleString", "valueOf") \
+                        and self.cls is not None and not self.fn_static:
+                    # Object's own methods called without `this.` (Anodyne's FlxSprite: hasOwnProperty("player"),
+                    # T_ObjectToString: toString())
                     return self.x_Call(Node("Call", n.line, callee=Node("Member", n.line, object=Node("This", n.line), name=name),
                                             args=n.args))
                 if not name[0].isupper() and self.undefined_function(name):

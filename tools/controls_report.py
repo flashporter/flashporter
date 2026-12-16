@@ -56,7 +56,7 @@ SPECIAL_CODES = {
     "DOWN": 40, "INSERT": 45, "DELETE": 46,
 }
 CODE_NAMES = {code: name for name, code in SPECIAL_CODES.items()}
-CODE_NAMES.update({49 + i: name for i, name in enumerate(DIGIT_NAMES)})
+CODE_NAMES.update({48 + i: name for i, name in enumerate(DIGIT_NAMES)})
 CODE_NAMES.update({65 + i: chr(65 + i) for i in range(26)})
 
 
@@ -224,10 +224,12 @@ def keys_from_labels(labels):
         lower = label.lower()
         if re.search(r"\bwasd\b", lower):
             keys.update(("W", "A", "S", "D"))
-        if re.search(r"\barrows?\s+keys?\b|\b(?:up|down|left|right)\s+arrow\b", lower):
-            for key in ("UP", "DOWN", "LEFT", "RIGHT"):
-                if re.search(r"\b%s\b" % key.lower(), lower):
-                    keys.add(key)
+        directions = [key for key in ("UP", "DOWN", "LEFT", "RIGHT")
+                      if re.search(r"\b%s\s+arrows?\b" % key.lower(), lower)]
+        if directions:
+            keys.update(directions)
+        elif re.search(r"\barrows?\b", lower):
+            keys.update(("UP", "DOWN", "LEFT", "RIGHT"))
         if re.search(r"\b(?:press|hold|use|hit)\s+(?:(?:the|your)\s+)?space(?:bar)?\b|\bspace(?:bar)?\s+key\b", lower):
             keys.add("SPACE")
         for key in ("enter", "escape", "esc", "shift", "control", "ctrl"):

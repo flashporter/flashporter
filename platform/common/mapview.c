@@ -46,12 +46,25 @@ void MapView_step(MapView *v, int w, int h, double mapW, double mapH, double her
 
 bool MapView_zoom(MapView *v, const double *zooms, int count, int step)
 {
-	int i = 0;
-	while (i < count - 1 && zooms[i] < v->zoom) {
-		i++;
+	if (count <= 0 || step == 0) {
+		return false;
 	}
-	i += step;
-	if (i < 0 || i >= count) {
+	if (step > 0) {
+		int i = 0;
+		while (i < count && zooms[i] <= v->zoom) {
+			i++;
+		}
+		if (i >= count) {
+			return false;
+		}
+		v->zoom = zooms[i];
+		return true;
+	}
+	int i = count - 1;
+	while (i >= 0 && zooms[i] >= v->zoom) {
+		i--;
+	}
+	if (i < 0) {
 		return false;
 	}
 	v->zoom = zooms[i];

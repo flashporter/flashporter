@@ -272,6 +272,7 @@ package flash.display
 			var live:SwfLive = _at[depth];
 			if (live == null)
 				return;
+			live.object.mask = null;
 			remove(live);
 			_shown.splice(_shown.indexOf(live), 1);
 			_at[depth] = null;
@@ -288,8 +289,7 @@ package flash.display
 					continue;
 				if (d > clipTo)
 					clip = null;
-				if (clip != null)
-					live.object.mask = clip;
+				live.object.mask = clip;
 				if (live.place.clipDepth > 0) {
 					clip = live.object;
 					clipTo = live.place.clipDepth;

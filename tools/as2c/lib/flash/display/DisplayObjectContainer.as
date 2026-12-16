@@ -221,14 +221,25 @@ package flash.display
 
 		public function removeChildren(beginIndex:int = 0, endIndex:int = 2147483647):void
 		{
-			if (endIndex == 2147483647)
+			// with the default endIndex a beginIndex that names no child (past the last, or negative) removes nothing:
+			// Ruffle does not throw there (audit RF-09)
+			if (endIndex == 2147483647) {
+				if (beginIndex < 0 || beginIndex >= _children.length)
+					return;
 				endIndex = _children.length - 1;
+			}
 			if (_children.length == 0 && beginIndex == 0)
 				return;
 			if (beginIndex < 0 || endIndex < beginIndex || endIndex >= _children.length)
 				throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
-			for (var i:int = endIndex; i >= beginIndex; i--)
-				removeChildAt(i);
+			// the children to remove are taken first: a REMOVED listener that adds, moves or removes children
+			// does not change which ones go
+			var gone:Array = _children.slice(beginIndex, endIndex + 1);
+			for (var i:int = gone.length - 1; i >= 0; i--) {
+				var child:DisplayObject = gone[i];
+				if (child._parent == this)
+					removeChild(child);
+			}
 		}
 
 		public function getChildAt(index:int):DisplayObject

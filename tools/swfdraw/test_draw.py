@@ -21,6 +21,7 @@ import draw  # noqa: E402
 import movie  # noqa: E402
 import output  # noqa: E402
 import shape  # noqa: E402
+import swfread  # noqa: E402
 
 try:  # the optional decoder of movie.py
     from PIL import Image
@@ -662,6 +663,43 @@ class ShapeTest(unittest.TestCase):
         w, h, rgba = draw.render(m, 1)
         self.assertEqual(pixel(rgba, w, 50, 50), (255, 0, 0, 255))
 
+    def test_line_style2_miter_limit_comes_before_colour_or_fill(self):
+        from swfread import Cursor
+
+        def stream(has_fill):
+            b = Bits()
+            b.write(1, 8)  # one line style
+            le16(b, 120)   # width
+            le16(b, 0x0020 | (0x0008 if has_fill else 0))  # miter join, maybe filled
+            le16(b, 3 << 8)  # miter limit factor 3.0
+            if has_fill:
+                b.write(0, 8)  # solid fill type
+                for v in (9, 8, 7, 255):
+                    b.write(v, 8)
+            else:
+                for v in (10, 20, 30, 255):
+                    b.write(v, 8)
+            return b.bytes()
+
+        for has_fill in (False, True):
+            with self.subTest(has_fill=has_fill):
+                [(paint, width)] = shape._line_styles(Cursor(stream(has_fill)), 83)
+                self.assertEqual(width, 120)
+                self.assertEqual(paint.color, (9, 8, 7, 255) if has_fill else (10, 20, 30, 255))
+
+    def test_linestyle2_miter_limit_comes_before_the_colour(self):
+        # LINESTYLE2: width, flags, the miter limit when the join is a miter, then the colour or the fill
+        # (SWF spec; Ruffle and morph.py read it so): read after it, the colour took the limit's bytes
+        colour = (10, 20, 30, 255)
+        for has_fill in (False, True):
+            with self.subTest(has_fill=has_fill):
+                body = bytes([1]) + struct.pack("<HHH", 40, 0x0020 | (0x0008 if has_fill else 0), 3 << 8)
+                body += (bytes([0x00]) if has_fill else b"") + bytes(colour) + b"\xab"
+                c = shape.Cursor(body)
+                (paint, width), = shape._line_styles(c, 83)
+                self.assertEqual((paint.kind, paint.color, width), (shape.SOLID, colour, 40))
+                self.assertEqual(c.bits(8), 0xAB)  # the next byte is the one after the colour
+
     def test_linear_gradient(self):
         # the gradient square (-16384..16384 twips) stretched over the 2000 twips of the shape
         scale = 2000 / 32768.0
@@ -715,6 +753,14 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(pixel(rgba, w, 0, 0), (255, 0, 0, 255))
         self.assertEqual(pixel(rgba, w, 1, 1), (255, 255, 0, 255))
 
+    def test_lossless2_colors_unpremultiplied(self):
+        # DefineBitsLossless2 keeps its colors multiplied by alpha; the drawing keeps them straight
+        bmp = lossless2(5, 2, 1, [(128, 64, 0, 128), (51, 0, 51, 51)])
+        m = load(swf([bmp]))
+        w, h, rgba = draw.render(m, 5, ss=1)
+        self.assertEqual(pixel(rgba, w, 0, 0), (255, 127, 0, 128))
+        self.assertEqual(pixel(rgba, w, 1, 0), (255, 0, 255, 51))
+
     def test_winding(self):
         # two overlapping squares of one fill: even-odd (SWF's rule) makes a
         # hole, --winding nonzero their union
@@ -724,6 +770,20 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(pixel(rgba, w, 75, 75), (0, 0, 0, 0))
         w, h, rgba = draw.render(m, 1, ss=1, winding="nonzero")
         self.assertEqual(pixel(rgba, w, 75, 75), (255, 0, 0, 255))
+
+
+class CursorTest(unittest.TestCase):
+    def test_bits_past_the_end_is_an_eof_error(self):
+        from swfread import Cursor, read_rect
+        c = Cursor(b"\xa5")
+        self.assertEqual(c.bits(3), 0b101)
+        with self.assertRaisesRegex(EOFError, "wanted 6 bits at bit 3, 5 left"):
+            c.bits(6)
+        self.assertEqual(c.bits(5), 0b00101)      # nothing was taken by the failed read
+        with self.assertRaises(EOFError):
+            c.signed(1)
+        with self.assertRaises(EOFError):         # a RECT of 31-bit fields in two bytes
+            read_rect(Cursor(b"\xf8\x00"))
 
 
 class MatrixTest(unittest.TestCase):
@@ -753,6 +813,30 @@ class MatrixTest(unittest.TestCase):
         m = load(swf([shape_tag(2, 1, (0, 0, 2000, 1000)), sprite(10, inner)]))
         w, h, rgba = draw.render(m, 10, ss=1)
         self.assertEqual(pixel(rgba, w, 50, 25), (255, 0, 0, 128))
+
+
+class CxformTest(unittest.TestCase):
+    def test_same_numbers_as_the_plain_loop(self):
+        # apply_cx / combine_cx are written out for speed (every pixel of a bitmap or gradient fill): the same
+        # numbers as the loop they replace, the identity included
+        def apply_loop(cx, rgba):
+            out = []
+            for i in range(4):
+                v = rgba[i] * cx[i] + cx[4 + i]
+                out.append(0 if v <= 0 else 255 if v >= 255 else int(v + 0.5))
+            return tuple(out)
+
+        def combine_loop(o, i):
+            return tuple(a * b for a, b in zip(o[:4], i[:4])) + tuple(a * b + c for a, b, c in zip(o[:4], i[4:], o[4:]))
+
+        cxs = [swfread.IDENTITY_CX, swfread.cxform((128, 256, 512, 256), (10, -5, 0, 0)),
+               (1.0, 1.0, 1.0, 1.0, 0.4, -0.4, 254.6, 0.0), (0.5, 0.25, 1.0, 0.0, -255.0, 300.0, 0.0, 128.0)]
+        colors = [(0, 0, 0, 0), (255, 255, 255, 255), (1, 17, 128, 254), (200, 100, 50, 128)]
+        for cx in cxs:
+            for c in colors:
+                self.assertEqual(swfread.apply_cx(cx, c), apply_loop(cx, c), (cx, c))
+            for inner in cxs:
+                self.assertEqual(swfread.combine_cx(cx, inner), combine_loop(cx, inner), (cx, inner))
 
 
 class SpriteTest(unittest.TestCase):
@@ -1035,6 +1119,58 @@ class JpegTest(unittest.TestCase):
         self.assertIn("only PNG is decoded", str(cm.exception))
 
 
+def png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def raw_png(w, h, rows, ihdr_tail=b"\x08\x06\x00\x00\x00", ihdr=None):
+    """a PNG of 8-bit RGBA rows (filter byte 0) with the IHDR as given"""
+    head = ihdr if ihdr is not None else struct.pack(">II", w, h) + ihdr_tail
+    raw = b"".join(b"\0" + r for r in rows)
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", head) + png_chunk(b"IDAT", zlib.compress(raw))
+            + png_chunk(b"IEND", b""))
+
+
+class PngCheckTest(unittest.TestCase):
+    """decode_png refuses what it would read wrong (both copies: swfdraw/output and swfexport)"""
+
+    def decoders(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "swfexport"))
+        import export_assets
+        return (output.decode_png, export_assets.decode_png)
+
+    def test_good_png(self):
+        png = raw_png(2, 1, [bytes([1, 2, 3, 4, 5, 6, 7, 8])])
+        for decode in self.decoders():
+            self.assertEqual(decode(png), (2, 1, bytes([1, 2, 3, 4, 5, 6, 7, 8])))
+
+    def test_short_data(self):
+        png = raw_png(2, 2, [bytes(8)])             # 2 rows said, 1 row of data
+        for decode in self.decoders():
+            with self.assertRaisesRegex(ValueError, "short"):
+                decode(png)
+
+    def test_methods_other_than_0(self):
+        for tail in (b"\x08\x06\x01\x00\x00", b"\x08\x06\x00\x01\x00"):
+            png = raw_png(1, 1, [bytes(4)], ihdr_tail=tail)
+            for decode in self.decoders():
+                with self.assertRaisesRegex(ValueError, "compression method"):
+                    decode(png)
+
+    def test_ihdr_of_another_size(self):
+        png = raw_png(1, 1, [bytes(4)], ihdr=struct.pack(">II", 1, 1) + b"\x08\x06\x00\x00\x00\x00")
+        for decode in self.decoders():
+            with self.assertRaisesRegex(ValueError, "IHDR of 14 bytes"):
+                decode(png)
+
+    def test_cut_idat(self):
+        png = raw_png(2, 2, [bytes(8), bytes(8)])
+        cut = png[:png.index(b"IEND") - 4 - 4 - 6]   # the IDAT loses its last bytes and its CRC
+        for decode in self.decoders():
+            with self.assertRaisesRegex(ValueError, "IDAT chunk is cut"):
+                decode(cut)
+
+
 class OutputTest(unittest.TestCase):
     def test_png_round_trip(self):
         rgba = bytes([255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 1, 2, 3, 4])
@@ -1070,6 +1206,48 @@ class OutputTest(unittest.TestCase):
         data = output.argb_bytes(5, 2, rgba, palette=False)
         self.assertTrue(struct.unpack_from("<I", data)[0] & output.ARGB_RLE)
         self.assertEqual(decode_argb(data)[2], [0xFF0A141E] * 10)
+
+    @staticmethod
+    def _png_raw(w, h, ctype, raw):
+        def chunk(kind, data):
+            return (struct.pack(">I", len(data)) + kind + data
+                    + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+        return (b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, ctype, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(raw))
+                + chunk(b"IEND", b""))
+
+    def test_png_gray_rgb_gray_alpha(self):
+        self.assertEqual(output.decode_png(self._png_raw(2, 1, 0, bytes([0, 16, 32]))),
+                         (2, 1, bytes([16, 16, 16, 255, 32, 32, 32, 255])))
+        self.assertEqual(output.decode_png(self._png_raw(1, 1, 2, bytes([0, 1, 2, 3]))),
+                         (1, 1, bytes([1, 2, 3, 255])))
+        self.assertEqual(output.decode_png(self._png_raw(1, 1, 4, bytes([0, 5, 6]))),
+                         (1, 1, bytes([5, 5, 5, 6])))
+
+    def test_png_zero_size(self):
+        # both came back as an empty picture
+        for w, h in ((0, 1), (1, 0)):
+            with self.assertRaisesRegex(ValueError, "no pixels"):
+                output.decode_png(self._png_raw(w, h, 6, b"\0"))
+
+    def test_argb_pixels_must_match_the_size(self):
+        # 2x1 from 4 bytes was written with a header the payload does not fill
+        for w, h, rgba in ((1, 1, b""), (1, 1, b"\0" * 3), (1, 1, b"\0" * 5),
+                           (2, 1, b"\0" * 4), (1, 2, b"\0" * 7)):
+            with self.assertRaisesRegex(ValueError, "RGBA bytes"):
+                output.argb_bytes(w, h, rgba)
+        for w, h in ((0, 1), (1, 0), (output.ARGB_WIDTH + 1, 1), (1, 0x100000000)):
+            with self.assertRaises(ValueError):
+                output.argb_bytes(w, h, b"\0" * 4)
+
+    def test_argb_one_pixel_every_encoding(self):
+        rgba = bytes([1, 2, 3, 4])
+        for kwargs in ({}, {"deflate": False}, {"palette": False}):
+            w, h, px = decode_argb(output.argb_bytes(1, 1, rgba, **kwargs))
+            self.assertEqual((w, h, px), (1, 1, [0x04010203]))
+        raw = output.argb_bytes(1, 1, rgba, palette=False, rle=False, deflate=False)
+        self.assertEqual(struct.unpack("<III", raw), (1, 1, 0x04010203))
 
     def test_cli(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -44,6 +44,9 @@ def from_define_font(code, body):
     for k, g in enumerate(font.glyphs, first):
         if g.code is not None and 0 <= g.code < 0xFFFF and g.code not in codes:
             codes[g.code] = k
+    # A font without a space glyph: FFDec's file maps no U+0020, so FreeType (PIL) draws a text field's spaces as
+    # .notdef, the hollow box. The space goes to glyph 2, FFDec's own empty glyph 512 wide; no glyph is added.
+    codes.setdefault(0x20, 2)
     if font.layout:
         ascent = int(font.layout["ascent"] * scale)
         descent = int(font.layout["descent"] * scale)
@@ -150,7 +153,8 @@ def build(name, glyphs, codes, ascent, descent, bold=False, italic=False):
                                  min((b[0] for b in real), default=0), 0, max((b[2] for b in real), default=0),
                                  1, 0, 0, 0, 0, 0, 0, 0, n)
     tables["maxp"] = struct.pack(">IHHHHHHHHHHHHHH", 0x00010000, n, max_pts, max_cont, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0)
-    avg = int(sum(advances) / max(1, len(advances)))
+    # a negative advance (SI16 in the SWF) counts as 0, as in hmtx and hdmx
+    avg = int(sum(max(0, a) for a in advances) / max(1, len(advances)))
     first = min(codes) if codes else 0x20
     last = max(codes) if codes else 0x20
     # OS/2 version 1: widths, weight, sub/superscript and strikeout, panose, ranges, vendor, selection, the
@@ -191,7 +195,8 @@ def hdmx(advances):
     size += -size % 4
     out = struct.pack(">HhI", 0, len(HDMX_SIZES), size)
     for ppem in HDMX_SIZES:
-        widths = [min(255, math.floor(a * ppem / float(UNITS) + 0.5)) for a in advances]
+        # a negative advance (the SWF stores SI16) is 0 here, as in hmtx
+        widths = [min(255, max(0, math.floor(a * ppem / float(UNITS) + 0.5))) for a in advances]
         rec = struct.pack(">BB", ppem, max(widths or [0])) + bytes(widths)
         out += rec + b"\0" * (size - len(rec))
     return out

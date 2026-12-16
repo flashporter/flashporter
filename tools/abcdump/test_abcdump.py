@@ -277,6 +277,24 @@ class TestPcode(unittest.TestCase):
         self.assertEqual(ins[1].raw, b"\x24")
         self.assertEqual(errs[0][0], 1)
 
+    def test_u30_operand_over_30_bits_is_noted(self):
+        # getlocal with a 5-byte operand, then returnvoid
+        top = bytes([0xD0, 0x62, 0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x47])
+        ins, errs = disassemble(top)
+        self.assertEqual(errs, [])
+        self.assertEqual(ins[1].operands[0][1], 0x3FFFFFFF)
+        for last in (0x04, 0x0F, 0x80):
+            code = top[:6] + bytes([last]) + top[7:]
+            ins, errs = disassemble(code)
+            self.assertEqual(errs, [(1, "getlocal: u30 operand at 2 is over 30 bits")], hex(last))
+            self.assertEqual([i.name for i in ins], ["getlocal_0", "getlocal", "returnvoid"])
+
+    def test_negative_pushshort_is_not_noted(self):
+        # pushshort -200 as a 32-bit value; as3export fails a body on any disassembly error
+        ins, errs = disassemble(bytes([0x25, 0xB8, 0xFE, 0xFF, 0xFF, 0x0F, 0x47]))
+        self.assertEqual(errs, [])
+        self.assertEqual(ins[0].operands[0][1], 0xFFFFFF38)
+
 
 class TestMalformed(unittest.TestCase):
     def test_every_truncation_is_reported(self):
@@ -303,6 +321,48 @@ class TestMalformed(unittest.TestCase):
         abc = parse(bytes(data))
         self.assertTrue(any("multinames[1]" in where for where, _why in abc.errors),
                         abc.errors)
+
+    def test_pool_count_past_the_data_is_reported_at_the_count(self):
+        data = bytearray(minimal_abc())
+        data[4:5] = u30(1000)             # int pool count; far fewer bytes follow
+        abc = parse(bytes(data))
+        self.assertEqual(len(abc.errors), 1, abc.errors)
+        where, why = abc.errors[0]
+        self.assertEqual(where, "cpool ints")
+        self.assertTrue(why.startswith("count 1000, "), why)
+
+    def test_exception_count_needs_five_bytes_each(self):
+        data = bytearray(minimal_abc())
+        self.assertEqual(data[31:33], u30(0) + u30(0))   # exception count, trait count
+        data[31:32] = u30(1)              # one exception: five u30, one byte left
+        abc = parse(bytes(data))
+        self.assertEqual(abc.errors, [("method bodies[0]",
+                                       "exception count 1 needs 5 bytes, 1 left")])
+
+    def exceptions_of(self, *entries):
+        data = bytearray(minimal_abc())   # its code is 3 bytes
+        table = u30(len(entries))
+        for start, end, target in entries:
+            table += u30(start) + u30(end) + u30(target) + u30(0) + u30(0)
+        data[31:32] = table               # the exception count
+        return parse(bytes(data))
+
+    def test_exception_ranges_inside_the_code_are_quiet(self):
+        abc = self.exceptions_of((0, 3, 2), (1, 1, 0))
+        self.assertEqual(abc.errors, [])
+        self.assertEqual(len(abc.bodies[0].exceptions), 2)
+
+    def test_exception_ranges_outside_the_code_are_noted_and_kept(self):
+        abc = self.exceptions_of((2, 1, 0), (0, 4, 0), (0, 3, 3), (0, 3, 2))
+        self.assertEqual(abc.errors, [
+            ("method bodies[0]", "exception[0]: end 1 before start 2"),
+            ("method bodies[0]", "exception[1]: end 4 past the code (3 bytes)"),
+            ("method bodies[0]", "exception[2]: target 3 past the code (3 bytes)"),
+        ])
+        body = abc.bodies[0]
+        self.assertEqual(len(body.exceptions), 4)
+        self.assertEqual(body.traits, [])
+        self.assertEqual(body.exceptions[3].target_offset, 2)
 
     def test_bad_header(self):
         abc = parse(b"\x10")

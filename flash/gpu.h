@@ -128,6 +128,19 @@ extern GpuList Gpu_list;
 
 void Gpu_beginFrame(BitmapData *screen);
 void Gpu_pruneCopies(void); /* after recording both screens, before GPU submission */
+void Gpu_pruneFills(void);  /* after it: fills that the next picture covers whole */
+/* does the first command on this picture (NULL: the stage) paint all of it, opaque? Its black ground is not needed then */
+bool Gpu_coversAll(const GpuList *list, const BitmapData *view);
+
+/* A colour matrix that is out[r] = own[r] * in[r] + grey[r] * (weight . in) + bias[r], over 0..1 (an opaque picture):
+   brightness, contrast, tint, saturation, colorize and any of them one after the other. The console's combiner does one
+   in a single pass (platform/3ds/gpu.c), any other matrix in three. scale: 1, 2 or 4, what the sums are divided by */
+typedef struct {
+	float own[3], grey[3], weight[3], bias[3];
+	bool greyMinus; /* no grey[r] is above 0 (else none is below) */
+	int scale;
+} GpuMatrixPlan;
+bool Gpu_matrixPlan(const Number *m, GpuMatrixPlan *p);
 /* platform: frees the texture of a bitmap being disposed */
 extern void (*Gpu_releaseTexture)(BitmapData *self);
 /* the platform writes a GPU surface's picture (as the last played frame left it) into its CPU pixels; false: it cannot.

@@ -2,6 +2,8 @@ package flash.display
 {
 	import flash.geom.ColorTransform;
 	import flash.geom.Matrix;
+	import flash.geom.Point;
+	import flash.geom.Rectangle;
 
 	public class Sprite extends DisplayObjectContainer
 	{
@@ -69,8 +71,74 @@ package flash.display
 			return _graphics != null ? _graphics.contentKey() : -1;
 		}
 
-		public function startDrag(lockCenter:Boolean = false, bounds:Object = null):void {}
-		public function stopDrag():void {}
+		// the Sprite that startDrag moves with the pointer (one at a time, as in Flash), where the pointer is from its
+		// x/y in its parent, and the rectangle (in its parent) its x/y is kept in
+		private static var _drag:Sprite;
+		private static var _dragDX:Number = 0;
+		private static var _dragDY:Number = 0;
+		private static var _dragBounds:Rectangle;
+		// where the drag put the sprite last: another x / y now is the game's own change, and the drag goes on from there
+		// (Ruffle moves the sprite by the pointer's change, so it keeps such a change too; T_DragMoved)
+		private static var _dragX:Number = 0;
+		private static var _dragY:Number = 0;
+
+		// ADAPTATION: Flash moves the dragged sprite as the pointer moves. Here it moves at startDrag and once a frame
+		// (Stage.enterFrame, before the frame's scripts and events), where the pointer is then.
+		public function startDrag(lockCenter:Boolean = false, bounds:Object = null):void
+		{
+			_drag = this;
+			_dragBounds = bounds as Rectangle;
+			_dragDX = 0;
+			_dragDY = 0;
+			var p:Point = _dragPointer();
+			if (!lockCenter && p != null) {
+				_dragDX = p.x - x;
+				_dragDY = p.y - y;
+			}
+			_dragX = x;
+			_dragY = y;
+			followDrag();
+		}
+
+		// (Flash ends the drag whichever sprite it is called on)
+		public function stopDrag():void
+		{
+			_drag = null;
+			_dragBounds = null;
+		}
+
+		// the pointer in the dragged sprite's parent, null when it is off the stage (a touch screen before its first touch)
+		private function _dragPointer():Point
+		{
+			if (DisplayObject.pointerX <= -10000 || DisplayObject.pointerY <= -10000)
+				return null;
+			var p:Point = new Point(DisplayObject.pointerX, DisplayObject.pointerY);
+			return parent != null ? parent.globalToLocal(p) : p;
+		}
+
+		public static function followDrag():void
+		{
+			var s:Sprite = _drag;
+			if (s == null)
+				return;
+			var p:Point = s._dragPointer();
+			if (p == null)
+				return;
+			_dragDX -= s.x - _dragX;
+			_dragDY -= s.y - _dragY;
+			var nx:Number = p.x - _dragDX, ny:Number = p.y - _dragDY;
+			var r:Rectangle = _dragBounds;
+			if (r != null) {
+				nx = Math.max(Math.min(r.left, r.right), Math.min(nx, Math.max(r.left, r.right)));
+				ny = Math.max(Math.min(r.top, r.bottom), Math.min(ny, Math.max(r.top, r.bottom)));
+			}
+			if (s.x != nx)
+				s.x = nx;
+			if (s.y != ny)
+				s.y = ny;
+			_dragX = s.x;
+			_dragY = s.y;
+		}
 
 		public function Sprite()
 		{

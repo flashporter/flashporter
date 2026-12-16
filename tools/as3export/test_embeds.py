@@ -97,6 +97,132 @@ class EmbedsTest(unittest.TestCase):
         self.assertEqual((out / "7_game.Level1.bin").read_bytes(), b"level data")
 
 
+class ErroneousJpegHeaderTest(unittest.TestCase):
+    """Before SWF 8 a JPEG could start with FF D9 FF D8 before its SOI (SWF 19 spec, DefineBits). FFDec names such
+    an image .jpg (ImageTag.getImageFormat: hasErrorHeader) and writes it through its JpegFixer, without the header."""
+    JPEG = b"\xff\xd8\xff\xc0" + struct.pack(">H", 11) + b"\x08" + struct.pack(">HH", 1, 1) + b"\x03" + b"\0" * 6 \
+        + b"\xff\xd9"
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        bad = b"\xff\xd9\xff\xd8" + self.JPEG
+        data = swf([
+            tag(21, struct.pack("<H", 5) + bad),                                          # DefineBitsJPEG2
+            tag(35, struct.pack("<HI", 6, len(bad)) + bad + zlib.compress(b"\xff")),     # DefineBitsJPEG3
+            symbol_class([(5, "game.Pic"), (6, "game.Pic3")]),
+        ])
+        self.path = Path(self.tmp.name) / "t.swf"
+        self.path.write_bytes(data)
+        self.e = embeds.Embeds(self.path)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_jpeg2_is_a_jpg_without_the_header(self):
+        self.assertEqual(self.e.file_name(5), "5_game.Pic.jpg")
+        self.assertEqual(self.e.metadata("game.Pic"), ['[Embed(source="/_assets/5_game.Pic.jpg")]'])
+        self.assertEqual(self.e.file_data(5), self.JPEG)
+
+    def test_jpeg3_image_part_without_the_header(self):
+        # the JPEG alone, as before this fix (the alpha is not merged here)
+        self.assertEqual(self.e.file_name(6), "6_game.Pic3.jpg")
+        self.assertEqual(self.e.file_data(6), self.JPEG)
+
+
+
+class MalformedTest(unittest.TestCase):
+    """one broken tag must cost only its own character, never the whole export"""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "t.swf"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_font_tag_with_only_an_id(self):
+        self.path.write_bytes(swf([
+            tag(48, struct.pack("<H", 9)),                       # DefineFont2: the id and nothing more
+            lossless2(5, 1, 1, [(10, 20, 30, 255)]),
+            symbol_class([(9, "Bad"), (5, "Hero")]),
+        ]))
+        e = embeds.Embeds(self.path)
+        self.assertEqual(e.metadata("Bad"), [])
+        self.assertEqual(e.metadata("Hero"), ['[Embed(source="/_assets/5_Hero.png")]'])
+        self.assertEqual(e.write(Path(self.tmp.name) / "out"), ["5_Hero.png"])
+        self.assertTrue(any("character 9" in where for where, _why in e.errors), e.errors)
+
+    def test_cut_symbol_class_keeps_the_names_before_the_cut(self):
+        cut = tag(76, struct.pack("<H", 3) + struct.pack("<H", 5) + b"Hero\0" + struct.pack("<H", 0) + b"Main")
+        self.path.write_bytes(swf([lossless2(5, 1, 1, [(10, 20, 30, 255)]), cut]))
+        e = embeds.Embeds(self.path)
+        self.assertEqual(e.metadata("Hero"), ['[Embed(source="/_assets/5_Hero.png")]'])
+        self.assertIsNone(e.document)
+        self.assertTrue(e.errors)
+
+
+class Jpeg3Test(unittest.TestCase):
+    """DefineBitsJPEG3 with a JPEG: the alpha merged into a PNG when Pillow can (the port turns the
+    embedded file into the 3DS picture, so a .jpg there would lose the transparency)"""
+
+    def setUp(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow is not installed")
+        import io
+        import tempfile
+        im = Image.new("RGB", (2, 2), (200, 100, 50))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=95)
+        self.jpeg = buf.getvalue()
+        self.alpha = bytes([0, 85, 170, 255])
+        body = struct.pack("<HI", 8, len(self.jpeg)) + self.jpeg + zlib.compress(self.alpha)
+        bad = struct.pack("<HI", 9, len(self.jpeg)) + self.jpeg + zlib.compress(self.alpha + b"\0")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "t.swf"
+        self.path.write_bytes(swf([tag(35, body), tag(35, bad),
+                                   symbol_class([(8, "game.Glass"), (9, "game.Odd")])]))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_merged_png(self):
+        e = embeds.Embeds(self.path)
+        self.assertEqual(e.file_name(8), "8_game.Glass.png")
+        self.assertEqual(e.metadata("game.Glass"), ['[Embed(source="/_assets/8_game.Glass.png")]'])
+        out = Path(self.tmp.name) / "_assets"
+        self.assertIn("8_game.Glass.png", e.write(out))
+        w, h, rgba = embeds.ea.decode_png((out / "8_game.Glass.png").read_bytes())
+        self.assertEqual((w, h), (2, 2))
+        self.assertEqual(rgba[3::4], self.alpha)
+
+    def test_merged_colours_are_straight(self):
+        # JPEG3 colours are premultiplied: (200, 100, 50) is clamped to the alpha, then divided by it
+        # (Flash clamps, Ruffle render/src/utils.rs; FFDec DefineBitsJPEG3Tag: floor(c * 255.0 / a))
+        rgba = embeds.ea.decode_png(embeds.image_png(embeds.Embeds(self.path).tags[8]))[2]
+        self.assertEqual([tuple(rgba[i:i + 4]) for i in range(0, 16, 4)],
+                         [(0, 0, 0, 0), (255, 255, 150, 85), (255, 150, 75, 170), (200, 100, 50, 255)])
+
+    def test_alpha_of_another_size_keeps_the_jpeg(self):
+        e = embeds.Embeds(self.path)
+        self.assertEqual(e.file_name(9), "9_game.Odd.jpg")
+        out = Path(self.tmp.name) / "_assets"
+        self.assertIn("9_game.Odd.jpg", e.write(out))
+        self.assertEqual((out / "9_game.Odd.jpg").read_bytes(), self.jpeg)
+
+    def test_without_pillow_the_jpeg_as_before(self):
+        from unittest import mock
+        with mock.patch.object(embeds.ea, "_pillow", return_value=None):
+            e = embeds.Embeds(self.path)
+            self.assertEqual(e.file_name(8), "8_game.Glass.jpg")
+            out = Path(self.tmp.name) / "_assets"
+            self.assertIn("8_game.Glass.jpg", e.write(out))
+        self.assertEqual((out / "8_game.Glass.jpg").read_bytes(), self.jpeg)
+
+
 class LayoutTest(unittest.TestCase):
     def test_private_class_after_the_package(self):
         text = ("// x\n\npackage a.b\n{\n    import flash.utils.Proxy;\n\n    public dynamic class P extends Proxy\n"

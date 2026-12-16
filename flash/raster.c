@@ -23,19 +23,13 @@ static Number num_at(const As3List *l, int32_t i)
 	return any_to_num(List_get(l, i));
 }
 
+/* m (a, b, c, d, tx, ty) inverted by geom.c Matrix_invert: one formula for the CPU drawing and Matrix.invert()
+   (a determinant of 0 gives 0, 0, 0, 0, -tx, -ty there too) */
 static void invert(const Number m[6], Number out[6])
 {
-	Number det = m[0] * m[3] - m[1] * m[2];
-	if (det == 0) {
-		out[0] = out[1] = out[2] = out[3] = 0;
-		out[4] = -m[4];
-		out[5] = -m[5];
-		return;
-	}
-	Number a = m[3] / det, b = -m[1] / det, c = -m[2] / det, d = m[0] / det;
-	out[0] = a, out[1] = b, out[2] = c, out[3] = d;
-	out[4] = -(a * m[4] + c * m[5]);
-	out[5] = -(b * m[4] + d * m[5]);
+	Matrix r = {m[0], m[1], m[2], m[3], m[4], m[5]};
+	Matrix_invert(&r);
+	out[0] = r.a, out[1] = r.b, out[2] = r.c, out[3] = r.d, out[4] = r.tx, out[5] = r.ty;
 }
 
 static void matrix_of(const As3List *l, Number m[6])
@@ -274,7 +268,8 @@ static void gradient_span(BitmapData *target, int32_t y, int32_t xa, int32_t xb,
 }
 
 /* The path is one axis-aligned rectangle (drawRect: 4 corners, maybe the first again): the scan lines
-   below give exactly rows yT <= y + 0.5 < yB, columns ceil(xL - 0.5) .. as3_floor(xR - 0.5). Filled here
+   below give exactly rows yT <= y + 0.5 < yB, columns ceil(xL - 0.5) .. ceil(xR - 0.5) - 1 (left/top
+   edges inclusive, right/bottom exclusive: two shapes sharing an edge paint its pixels once). Filled here
    without them, the same pixels: an opaque colour as ONE fillRect (one GPU command when the target is
    recorded) instead of one per row, a bitmap fill that is only moved (no scale, no rotation, no colour
    transform) read straight from the bitmap instead of through fill_color's two matrices per pixel.
@@ -317,7 +312,7 @@ static bool rect_fill(BitmapData *target, const Number *pts, uint32_t count, con
 		return false;
 	}
 	int32_t y0 = (int32_t)ceil(yT - 0.5), y1 = (int32_t)ceil(yB - 0.5) - 1;
-	int32_t xa = (int32_t)ceil(xL - 0.5), xb = (int32_t)as3_floor(xR - 0.5);
+	int32_t xa = (int32_t)ceil(xL - 0.5), xb = (int32_t)ceil(xR - 0.5) - 1;
 	if (y0 < 0) { y0 = 0; }
 	if (y1 > target->height - 1) { y1 = target->height - 1; }
 	if (xa < 0) { xa = 0; }
@@ -418,7 +413,7 @@ static bool is_rect(const Number *pts, uint32_t count);
 
 /* A linear gradient over one axis-aligned rectangle whose colour changes along one axis of the target only
    (the gradient box not turned against it: Utils.gradientOverlay's vertical one). The same pixels as the scan
-   lines: rows yT <= y + 0.5 < yB, columns ceil(xL - 0.5) .. as3_floor(xR - 0.5), the colour of each row (or
+   lines: rows yT <= y + 0.5 < yB, columns ceil(xL - 0.5) .. ceil(xR - 0.5) - 1, the colour of each row (or
    column) from the ramp at its first pixel's centre, as gradient_span takes it. Returns false when it is not
    such a fill; else the clipped rectangle (*rx..) and the colour along the axis in colors (malloc'd). */
 static bool gradient_rect(const BitmapData *target, const Number *pts, uint32_t count, const Fill *f, const Number inv[6],
@@ -447,7 +442,7 @@ static bool gradient_rect(const BitmapData *target, const Number *pts, uint32_t 
 		return false;
 	}
 	int32_t y0 = (int32_t)ceil(yT - 0.5), y1 = (int32_t)ceil(yB - 0.5) - 1;
-	int32_t xa = (int32_t)ceil(xL - 0.5), xb = (int32_t)as3_floor(xR - 0.5);
+	int32_t xa = (int32_t)ceil(xL - 0.5), xb = (int32_t)ceil(xR - 0.5) - 1;
 	if (y0 < 0) { y0 = 0; }
 	if (y1 > target->height - 1) { y1 = target->height - 1; }
 	if (xa < 0) { xa = 0; }
@@ -684,7 +679,7 @@ static bool blended_runs(BitmapData *target, const Path *path, bool draw)
 	for (int y = y0; y <= y1; y++) {
 		uint32_t nx = crossings(path->pts, path->count, y + 0.5, xs);
 		for (uint32_t i = 0; i + 1 < nx; i += 2) {
-			int a = (int)ceil(xs[i] - 0.5), b = (int)as3_floor(xs[i + 1] - 0.5);
+			int a = (int)ceil(xs[i] - 0.5), b = (int)ceil(xs[i + 1] - 0.5) - 1;
 			if (a < 0) { a = 0; }
 			if (b >= target->width) { b = target->width - 1; }
 			if (a > b) { continue; }
@@ -874,7 +869,7 @@ void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *f
 			Number cy = y + 0.5;
 			uint32_t nx = crossings(pts, count, cy, xs);
 			for (uint32_t q = 0; q + 1 < nx; q += 2) {
-				int32_t xa = (int32_t)ceil(xs[q] - 0.5), xb = (int32_t)as3_floor(xs[q + 1] - 0.5);
+				int32_t xa = (int32_t)ceil(xs[q] - 0.5), xb = (int32_t)ceil(xs[q + 1] - 0.5) - 1;
 				if (xa < 0) { xa = 0; }
 				if (xb > target->width - 1) { xb = target->width - 1; }
 				if (f.kind == FILL_SOLID) {

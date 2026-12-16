@@ -6,6 +6,7 @@ for a game folder next to it (its ActionScript, assets and port.json):
   python tools/port.py --game ../<name> gen      as2c -> generated/game/gen
   python tools/port.py --game ../<name> check    gen + rules + assets + PC build + run -> build/translated/out/*.png
   python tools/port.py --game ../<name> build    3DS build -> release/<name>.3dsx
+  python tools/port.py --game ../<name> web      browser build (Emscripten) -> build/translated/web/index.html
   python tools/port.py --game ../<name> cia      the last build as release/<name>.cia (HOME menu; tools/home/cia.py)
   python tools/port.py --game ../<name> sync     this engine, the workflows and flashporter.lock into the game (tools/game_sync.py)
   python tools/port.py --game ../<name> verify   engine/, generated/ and assets/ are what FlashPorter wrote
@@ -131,7 +132,7 @@ def apply_overrides(platform):
 
 def sources(platform, overrides=False):
     """the C files of one build, in a fixed order. overrides: the generated files with the game's port/
-    function overrides of that platform (3DS: common + 3ds; PC: common + pc). The translator tests and
+    function overrides of that platform (3DS: common + 3ds; PC and web: common + pc). The translator tests and
     `check` build the plain generated C."""
     files = sorted((ENG / "as3").glob("*.c")) + sorted((ENG / "flash").glob("*.c"))
     gen = sorted((TR / "game/gen").glob("*.c"))
@@ -143,6 +144,9 @@ def sources(platform, overrides=False):
     if platform == "host":
         files += [ENG / "platform/flash/host_main.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c",
                   ENG / "platform/host/sampler.c"]
+    elif platform == "web":
+        files += [ENG / "platform/web/web_main.c", ENG / "platform/web/web_audio.c",
+                  ENG / "platform/web/web_saves.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c"]
     else:
         files += [ENG / "platform/flash/main_3ds.c", ENG / "platform/3ds/media.c", ENG / "platform/3ds/gpu.c",
                   ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
@@ -176,6 +180,15 @@ def cmd_doctor(_a):
         line("Python Pillow", True)
     except ImportError:
         line("Python Pillow", False, "pip install pillow")
+    try:
+        import numpy  # noqa: F401
+        has_numpy = True
+    except ImportError:
+        has_numpy = False
+    if list((ROOT / "port/depth").glob("*.png")):  # only port/depth pictures need it (depth_file)
+        line("Python NumPy (for port/depth pictures)", has_numpy, "pip install numpy")
+    else:
+        print("  [%s] Python NumPy (for port/depth pictures)" % ("ok" if has_numpy else "not there"))
     line("ffmpeg (sound conversion)", shutil.which("ffmpeg") is not None, "install ffmpeg and put it on PATH")
     line("devkitARM compiler", exe(sdk() / "devkitARM/bin/arm-none-eabi-gcc").exists(), "install devkitPro (3ds-dev)")
     line("citro2d", (sdk() / "libctru/include/citro2d.h").exists(), "dkp-pacman -S 3ds-dev")
@@ -276,7 +289,10 @@ def depth_file(src: Path, dst: Path):
     """port/depth/<name>.png, grey, 0 far .. 255 near (tools/pictures/relief.py) -> assets/_depth/<name>.depth, which
     platform/common/relief.c reads frame by frame. <name>@<height>.png: its frames lie below each other, each as high as
     that; a black frame is none."""
-    import numpy as np
+    try:
+        import numpy as np
+    except ImportError:
+        fail("port/depth/%s needs NumPy: pip install numpy" % src.name)
     from PIL import Image
     a = np.asarray(Image.open(src).convert("L")).astype(np.int16)
     high = int(src.stem.partition("@")[2] or a.shape[0])
@@ -320,11 +336,26 @@ DEFAULT_CODEPOINTS = list(range(32, 127))  # ASCII, what a font needed before fo
 TYPOGRAPHIC_CODEPOINTS = (0x0152, 0x0153, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0x20AC, 0x2122)
 
 
-def font_codepoints(texts):
+def typed_codepoints():
+    """the Latin Extended-A letters FontGlyphs can make from a letter and an accent it knows (ş ğ İ ő; not ł or ā),
+    ı and œ Œ: what a player may type into an input TextField beyond Latin-1, which no text of the game names"""
+    import unicodedata
+    codes = {ord("ı"), ord("œ"), ord("Œ")}
+    for code in range(0x100, 0x180):
+        parts = unicodedata.normalize("NFD", chr(code))
+        if len(parts) >= 2 and ord(parts[0]) < 0x80 and parts[0].isalpha() and all(ord(m) in PIXEL_MARKS for m in parts[1:]):
+            codes.add(code)
+    return codes
+
+
+def font_codepoints(texts, typed=False):
     """the code points the fonts need: ASCII, Latin-1, the common typographic marks, and every printable
-    character of the given texts (the game's strings and data files; Flash3DS's font whitelist idea)"""
+    character of the given texts (the game's strings and data files; Flash3DS's font whitelist idea); with typed
+    (the game has an input TextField), the letters typed_codepoints() names too"""
     import unicodedata
     codes = set(DEFAULT_CODEPOINTS) | set(range(160, 256)) | set(TYPOGRAPHIC_CODEPOINTS)
+    if typed:
+        codes |= typed_codepoints()
     for text in texts:
         for ch in text:
             code = ord(ch)
@@ -751,7 +782,8 @@ Any PortHooks_state(void)
 }
 """ % (decl, klass, member, game_look, guard, member)
 
-BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", "RIGHT", "SELECT", "START", "TOUCH"]
+BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", "RIGHT", "SELECT", "START", "TOUCH",
+                "CSTICK_UP", "CSTICK_DOWN", "CSTICK_LEFT", "CSTICK_RIGHT"]  # the C-stick: New 3DS only
 
 
 def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, languages=()):
@@ -832,7 +864,8 @@ LANGUAGE_NOTES = ("Restart the game to change the language", "Relancez le jeu po
 
 def lang_tables():
     """port/lang -> [(code, name, table)]: "en" first (the console's wording of the game's own texts: an empty table
-    without en.json), then the other languages by code. table: {"code": {id: text or {"whole": text}}, "data": {...}}"""
+    without en.json), then the other languages by code. table: {"code": {id: text or {"whole": text}}, "keyboard":
+    {the same, for a keyboard and a mouse: the web build}, "data": {...}}"""
     if not LANG.is_dir():
         return []
     out = []
@@ -882,8 +915,9 @@ def lang_pictures(code):
     return out
 
 
-def lang_assets(font_text):
-    """port/lang -> assets/lang/<code>.txt (the code's texts: as3rt.c NativeText_setTable) and assets/lang/<code>/<file>
+def lang_assets(font_text, made=None):
+    """port/lang -> assets/lang/<code>.txt (the code's texts: as3rt.c NativeText_setTable), assets/lang/<code>.keyboard.txt
+    (its "keyboard" texts: platform/flash/flash_port.c reads them where Flash_consoleWording is false) and assets/lang/<code>/<file>
     (a data file with its texts replaced: as3rt.c as3_embed_path reads it in place of the game's). A language's file is
     the game's with en's texts and then its own (its own win). The texts go into font_text (the fonts' letters)."""
     sys.path.insert(0, str(ENG / "tools/as2c"))
@@ -896,15 +930,16 @@ def lang_assets(font_text):
         font_text.extend(LANGUAGE_NOTES)
     for code, name, table in tables:
         font_text.append(name)
-        lines = []
-        for lid, v in table.get("code", {}).items():
-            text = v["whole"] if isinstance(v, dict) else v
-            font_text.append(text)
-            lines.append((lid.encode("utf-8"), lang_text_line(lid, text)))
-        if lines:
-            dst = out_dir / (code + ".txt")
-            wanted.add(dst)
-            write_if_changed(dst, "\n".join(line for _k, line in sorted(lines)) + "\n")
+        for key, suffix in (("code", ".txt"), ("keyboard", ".keyboard.txt")):
+            lines = []
+            for lid, v in table.get(key, {}).items():
+                text = v["whole"] if isinstance(v, dict) else v
+                font_text.append(text)
+                lines.append((lid.encode("utf-8"), lang_text_line(lid, text)))
+            if lines:
+                dst = out_dir / (code + suffix)
+                wanted.add(dst)
+                write_if_changed(dst, "\n".join(line for _k, line in sorted(lines)) + "\n")
         data = {}
         for rel, texts in english.items():
             data.setdefault(rel, {}).update(texts)
@@ -929,7 +964,9 @@ def lang_assets(font_text):
         for rel, f in sorted(lang_pictures(code).items()):
             dst = out_dir / code / (rel + ".argb")
             wanted.add(dst)
-            if not dst.exists() or dst.stat().st_mtime < f.stat().st_mtime or not is_current_argb(dst):
+            stale = made.stale(dst, f, salt=b"lang-picture") if made is not None else \
+                (not dst.exists() or dst.stat().st_mtime < f.stat().st_mtime)
+            if stale or not is_current_argb(dst):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 convert_png(f, dst, rle=True, palette=True, deflate=True)
     if out_dir.is_dir():
@@ -1017,6 +1054,7 @@ def cmd_lang_scan(_a):
     named = set()
     for _code, _name, table in lang_tables():
         named.update(table.get("code", {}))
+        named.update(table.get("keyboard", {}))
     if named:
         unknown = sorted(n for n in named if n not in code)
         if unknown:
@@ -1050,7 +1088,20 @@ def cmd_gen(_a):
     doc = swf_document(src)
     if TCFG.get("document"):
         d = TCFG["document"]
-        doc = (d["class"], int(d["width"]), int(d["height"]), int(str(d.get("color", "000000")), 16), float(d.get("frameRate", 30)))
+        raw_color = d.get("color", "000000")
+        if isinstance(raw_color, int) and not isinstance(raw_color, bool):
+            color = raw_color & 0xFFFFFF
+        else:
+            text_color = str(raw_color).strip()
+            if text_color.startswith("#"):
+                text_color = text_color[1:]
+            if text_color.lower().startswith("0x"):
+                text_color = text_color[2:]
+            try:
+                color = int(text_color, 16) & 0xFFFFFF
+            except ValueError:
+                fail("port.json translated.document.color: not a colour (%r)" % (raw_color,))
+        doc = (d["class"], int(d["width"]), int(d["height"]), color, float(d.get("frameRate", 30)))
     if doc is None:
         shutil.rmtree(tmp, ignore_errors=True)
         fail("no [SWF] metadata in %s: set port.json \"translated\": {\"document\": {\"class\", \"width\", \"height\", \"color\", \"frameRate\"}}" % src)
@@ -1104,14 +1155,19 @@ def own_asset(rel, f):
 
 def swf_symbol_id(path, symbol):
     """the character id the SWF's export table gives `symbol` (ExportAssets tag 56 or SymbolClass 76)"""
-    import zlib
     data = path.read_bytes()
-    if data[:3] == b"CWS":
-        body = zlib.decompress(data[8:])
-    elif data[:3] == b"FWS":
-        body = data[8:]
-    else:
+    if data[:3] not in (b"FWS", b"CWS", b"ZWS"):
         return None
+    avm1 = str(ENG / "tools" / "avm1")
+    if avm1 not in sys.path:
+        sys.path.insert(0, avm1)
+    import lzma
+    import zlib
+    import swf
+    try:
+        body = swf.decompress(data, path)
+    except (ValueError, EOFError, zlib.error, lzma.LZMAError) as e:
+        fail("%s: the SWF cannot be unpacked: %s" % (path, e))
     nbits = body[0] >> 3
     p = (5 + nbits * 4 + 7) // 8 + 4  # the rect, the frame rate, the frame count
     while p + 2 <= len(body):
@@ -1328,13 +1384,25 @@ def assets_translated():
     made = Sources(ROMFS / ".sources_manifest")
     font_text = []  # the text the fonts must have glyphs for (font_codepoints)
     encoder = ENG / "tools/dspadpcm/dspenc.c"
+    src_resolved = src.resolve()
+    roots, seen_roots = [src], {src_resolved}
+    for lib in sorted(libraries, key=lambda p: len(p.resolve().parts)):
+        lr = lib.resolve()
+        if any(lr == r or r in lr.parents for r in seen_roots):
+            continue
+        seen_roots.add(lr)
+        roots.append(lib)
+
+    def rel_of(f, root):
+        return f.relative_to(src) if src in f.parents else f.relative_to(package_base(root))
+
     # a data file goes in when the game's code names it: next to the sources lie the authors' own working files too
     # (Anodyne: an 8.8 MB .aiff, .xcf, .zip, .bak)
     code = "\n".join(c.read_text(encoding="utf-8", errors="replace") for c in sorted((TR / "game/gen").glob("*.c")))
     # [Embed(source="x.swf", symbol="Name")]: the symbol is packed as a picture too, next to the raw
     # SWF (the runtime's Embed thunk makes the Sprite from it: flash.c Flash_embed_object)
     symbol_embeds = {}
-    for root in [src] + libraries:
+    for root in roots:
         for c in sorted(root.rglob("*.as")):
             text = c.read_text(encoding="utf-8", errors="replace")
             font_text.append(text)
@@ -1343,13 +1411,17 @@ def assets_translated():
                 source = re.search(r'source\s*=\s*"([^"]+)"', args)
                 symbol = re.search(r'symbol\s*=\s*"([^"]+)"', args)
                 if source and symbol:
-                    base = c.relative_to(src).parent if src in c.parents else Path(".")
-                    symbol_embeds[(base / source.group(1)).as_posix()] = symbol.group(1)
-    for root in [src] + libraries:
+                    raw_source = source.group(1).replace("\\", "/")
+                    if raw_source.startswith("/"):
+                        rel_embed = os.path.normpath(raw_source.lstrip("/"))
+                    else:
+                        rel_embed = os.path.normpath((rel_of(c, root).parent / raw_source).as_posix())
+                    symbol_embeds[Path(rel_embed).as_posix()] = symbol.group(1)
+    for root in roots:
         for f in sorted(root.rglob("*")):
             if not f.is_file() or f.suffix.lower() == ".as" or ".git" in f.parts:
                 continue
-            rel = f.relative_to(src) if src in f.parents else f.relative_to(package_base(root))
+            rel = rel_of(f, root)
             unused.discard(rel.as_posix())
             f = own_asset(rel, f)
             suffix = f.suffix.lower()
@@ -1426,9 +1498,12 @@ def assets_translated():
             sound_jobs.append((snd, "_swf/sound" + snd.name))
             counts["sounds"] += 1
     # sounds: DSP-ADPCM .dsp files (convert_audio_dsp); the old PCM file of the same sound goes
-    todo = []
+    todo, seen_todo = [], set()
     for f, name in sound_jobs:
         dst = ROMFS / (name + ".dsp")
+        if dst in seen_todo:
+            continue
+        seen_todo.add(dst)
         if made.stale(dst, f, encoder):
             todo.append((f, dst))
     if todo:
@@ -1463,8 +1538,20 @@ def assets_translated():
     sizes = sorted(set(DEFAULT_FONT_SIZES + list(CFG.get("font_sizes", []))))
     families = set()
     # the code points the fonts must hold: the game's own text, not a fixed range (Flash3DS's whitelist)
-    lang_assets(font_text)  # port/lang: the texts' tables and data files (their letters too)
-    font_chars = font_codepoints(font_text)
+    lang_assets(font_text, made)  # port/lang: the texts' tables and data files (their letters too)
+    # an input TextField (TextFieldType.INPUT or "input", set in the game's own code: not its library's, where
+    # Flixel 2.5's debugger has one) takes letters no text of the game has: a player's name with ş in it was drawn
+    # without the ş (the web's text input, 2026-12-16). port.json "typed_letters": false leaves them out (about 100
+    # letters more in every font size)
+    library_classes = {f.stem for lib in libraries for f in lib.rglob("*.as")}
+    typed = CFG.get("typed_letters", True) is not False and re.search(
+        r"\bTextFieldType_INPUT\b|->type, \"input\"\)", "\n".join(
+            c.read_text(encoding="utf-8", errors="replace") for c in sorted((TR / "game/gen").glob("*.c"))
+            if c.stem not in library_classes and c.name not in ("TextFieldType.c", "TextField.c", "classes.c", "reflect.c")
+        )) is not None
+    if typed:
+        print("fonts: with the accented letters a player may type (an input TextField; port.json typed_letters)")
+    font_chars = font_codepoints(font_text, typed)
     font_salt = ("font %d %d %s" % (FONT_VERSION, FONT_SYNTH, " ".join(map(str, font_chars)))).encode()
     # Flixel's font: the copy in tools/flixel_src
     for ttf in [ENG / "tools/flixel_src/2.55/org/flixel/data/nokiafc22.ttf"] + sorted(src.rglob("*.ttf")):
@@ -1630,6 +1717,12 @@ def host_exe(overrides=False):
     return BUILD / (NAME + tag + (".exe" if os.name == "nt" else ""))
 
 
+def build_hints(text):
+    """a failed build: where to look first, by the kind of its error lines (tools/build_log.py)"""
+    from build_log import show
+    show(text)
+
+
 def show_msvc(text):
     """cl prints every file name: only warnings and errors"""
     shown = [l for l in text.splitlines() if (" error " in l or " warning " in l or "LNK" in l or "fatal" in l or ": error" in l)]
@@ -1713,6 +1806,7 @@ def cmd_host(_a, overrides=True):
                                     obj_dir / "objects.json", env)
         show_msvc(text)
         if bad:
+            build_hints(text)
             fail("PC build failed (see the errors above): %s" % bad[0])
         rsp = obj_dir / ("link_port.rsp" if out != host_exe() else "link.rsp")
         rsp.write_text("\n".join('"%s"' % o for o in objs) + "\n")
@@ -1724,6 +1818,7 @@ def cmd_host(_a, overrides=True):
                            errors="replace")  # symbols: --profile (platform/host/sampler.c)
         show_msvc((r.stdout or "") + (r.stderr or ""))
         if r.returncode != 0:
+            build_hints((r.stdout or "") + (r.stderr or ""))
             fail("PC build failed (see the errors above)")
     else:
         flags = ["-std=gnu11", "-fwrapv", "-D_DEFAULT_SOURCE", "-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation",
@@ -2026,6 +2121,7 @@ def cmd_build(_a):
     if text:
         print(text)
     if bad:
+        build_hints(text)
         fail("3DS compile failed: %s" % bad[0])
     elf = work / f"{NAME}.elf"
     # a 500-object command line exceeds the Windows limit (WinError 206); use a response file
@@ -2052,6 +2148,73 @@ def cmd_build(_a):
     print("BUILT %s (%.1f KB)" % (out, out.stat().st_size / 1024))
 
 
+# ---------------------------------------------------------------------------- web
+
+def emcc_tool():
+    """Emscripten's compiler (emsdk: https://emscripten.org/docs/getting_started/downloads.html), on PATH or in $EMSDK"""
+    found = shutil.which("emcc")
+    if found is None and os.environ.get("EMSDK"):
+        for name in ("emcc.bat", "emcc") if os.name == "nt" else ("emcc",):
+            p = Path(os.environ["EMSDK"]) / "upstream/emscripten" / name
+            if p.exists():
+                return str(p)
+    return found
+
+
+def cmd_web(_a):
+    """the game for a browser: WebAssembly built with Emscripten (platform/web/web_main.c) -> build/translated/web/index.html
+    with index.js, index.wasm and index.data (the assets). A browser opens it from a web server, not as a file:
+    `python -m http.server -d build/translated/web`, then http://localhost:8000/. The game's port/ overrides are those of
+    the PC build (port/common + port/pc)."""
+    emcc = emcc_tool()
+    if emcc is None:
+        fail("emcc not found: install Emscripten (emsdk) and run its emsdk_env script, or set EMSDK")
+    if not ROMFS.exists():
+        fail("assets/ is missing: run  python tools/port.py assets")
+    work = BUILD / "web"
+    obj_dir = work / "obj"
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    flags = ["-std=gnu11", "-fwrapv", "-D_DEFAULT_SOURCE", "-O2", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation",
+             "-Wno-override-init", "-Wno-unknown-warning-option", f"-I{ENG / 'vendor'}", *["-I%s" % d for d in include_roots()]]
+    flags += os.environ.get("PORT_CFLAGS", "").split()
+    pairs = [(src, obj_dir / (obj_name(src) + ".o")) for src in sources("web", True)]
+    text, bad = compile_changed(pairs, lambda f, o: [emcc, *flags, "-c", str(f), "-o", str(o)], " ".join([emcc] + flags), obj_dir / "objects.json")
+    if text:
+        print(text)
+    if bad:
+        fail("web compile failed: %s" % bad[0])
+    import html
+    shell = work / "shell.html"
+    page = (ENG / "platform/web/shell.html").read_text(encoding="utf-8")
+    shell.write_text(page.replace("<title>FlashPorter</title>", "<title>%s</title>" % html.escape(TITLE)), encoding="utf-8")
+    rsp = work / "objects.rsp"
+    rsp.write_text("\n".join('"%s"' % Path(o).as_posix() for _f, o in pairs) + "\n")
+    out = work / "index.html"
+    run([emcc, f"@{rsp}", "-O2", "-o", out, "--shell-file", shell, "-lm",
+         "--preload-file", "%s@/assets" % ROMFS.as_posix(),
+         # the collector reads the C stack for what a function holds: WebAssembly's locals are spilled there before
+         # every call (Binaryen's pass for collectors like ours), else a collection inside a frame frees what they hold
+         "-sBINARYEN_EXTRA_PASSES=--spill-pointers",
+         "--profiling-funcs",  # the pass finds the stack pointer by its name: keep the names (also in stack traces)
+         "-sALLOW_MEMORY_GROWTH=1", "-sINITIAL_MEMORY=64MB", "-sMAXIMUM_MEMORY=2GB",
+         "-sSTACK_SIZE=8MB",  # the translated code recurses as deep as on the PC (its default stack is 8 MB on Linux)
+         "-sENVIRONMENT=web", "-sEXIT_RUNTIME=0",
+         "-lidbfs.js"])  # the saves in the browser's storage (platform/web/web_saves.c)
+    for f in ("index.js", "index.wasm", "index.data"):
+        if not (work / f).exists():
+            fail("%s was not made" % (work / f))
+    size = sum((work / f).stat().st_size for f in ("index.html", "index.js", "index.wasm", "index.data"))
+    # what a browser loads: a web server that compresses (gzip) sends the program in about a third of its size
+    import gzip
+    parts = []
+    for f, what in (("index.wasm", "the program"), ("index.js", "its script"), ("index.data", "the assets")):
+        data = (work / f).read_bytes()
+        parts.append("%s %.2f MB (%.2f MB gzipped, %s)" % (f, len(data) / 1048576, len(gzip.compress(data, 6)) / 1048576, what))
+    print("  " + ", ".join(parts))
+    print("BUILT %s (%.1f MB with its assets). Serve the folder: python -m http.server -d \"%s\"; add ?stats to the address to"
+          " see what the frames cost" % (out, size / 1048576, work))
+
+
 # ---------------------------------------------------------------------------- CIA
 
 def cmd_cia(a):
@@ -2067,7 +2230,7 @@ def cmd_cia(a):
         info = cia.make(out, elf, smdh, ROMFS, ROOT / "home/3ds/banner.png", work, NAME, TITLE, CFG.get("author", "as2c"), PCFG.get("cia", {}))
     except cia.CiaError as e:
         fail(str(e))
-    print("BUILT %s (%.1f KB), title ID 00040000%05X00, %s" % (out, out.stat().st_size / 1024, info["id"], info["code"]))
+    print("BUILT %s (%.1f KB), title ID 00040000%08X, %s" % (out, out.stat().st_size / 1024, info["id"] << 8, info["code"]))
 
 
 # ---------------------------------------------------------------------------- the game's own repository
@@ -2147,8 +2310,9 @@ def cmd_azahar(a):
         cmd += ["-ScriptFile", ROOT / script]
     else:
         cmd += ["-Script", "seed 0.5"]
-    if a.freeze:
-        cmd += ["-Freeze", a.freeze, "-DoneText", "FROZEN at frame"]  # stop as soon as the screens are written
+    freeze = int(getattr(a, "freeze", 0) or 0)
+    if freeze > 0:
+        cmd += ["-Freeze", str(freeze), "-DoneText", "FROZEN at frame"]  # stop as soon as the screens are written
     if a.stall:
         cmd += ["-StallSeconds", a.stall]
     if a.stereo:
@@ -2178,7 +2342,10 @@ def cmd_azahar(a):
                 shutil.move(str(f), str(kept / f.name))
                 moved.append(f.name)
         ran = True
-        run(cmd)
+        print("+", " ".join(str(c) for c in cmd))
+        r = subprocess.run([str(c) for c in cmd], cwd=ROOT)
+        if r.returncode not in (0, 3):
+            fail("azahar_shot.ps1 returned %d" % r.returncode)
     finally:
         if not getattr(a, "keep_saves", False) and sd.exists():
             for f in sd.glob("*.sol*"):
@@ -2265,7 +2432,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("inspect-swf", help="inspect an AVM1 source and verify its action tables in memory")
     p.add_argument("--swf", help="SWF path relative to the current directory, overriding avm1.source")
-    for name in ("doctor", "assets", "host", "rules", "build", "icon", "gen", "sync", "verify", "override-accept", "lang-scan"):
+    for name in ("doctor", "assets", "host", "rules", "build", "icon", "gen", "sync", "verify", "override-accept", "lang-scan", "web"):
         sub.add_parser(name)
     for name in ("run", "check", "all", "debug"):
         p = sub.add_parser(name)
@@ -2309,11 +2476,11 @@ def main():
     set_game(a.game)
     set_translated()
     if not (ENG / "tools/as2c").is_dir() and a.cmd in ("gen", "assets", "check", "all", "sync", "publish", "override-accept"):
-        fail("%s: only FlashPorter translates a game (https://github.com/flashporter/flashporter); here: build, cia, icon, deploy, host, run, verify" % a.cmd)
+        fail("%s: only FlashPorter translates a game (https://github.com/flashporter/flashporter); here: build, cia, icon, deploy, host, run, verify, web" % a.cmd)
     {"inspect-swf": cmd_inspect_swf, "gen": cmd_gen, "doctor": cmd_doctor, "assets": cmd_assets, "host": cmd_host, "run": cmd_run, "rules": cmd_rules, "check": cmd_check,
      "build": cmd_build, "cia": cmd_cia, "debug": cmd_debug, "deploy": cmd_deploy, "all": cmd_all, "azahar": cmd_azahar,
      "icon": cmd_icon, "sync": cmd_sync, "publish": cmd_publish, "verify": cmd_verify, "override-accept": cmd_override_accept,
-     "controls": cmd_controls, "lang-scan": cmd_lang_scan}[a.cmd](a)
+     "controls": cmd_controls, "lang-scan": cmd_lang_scan, "web": cmd_web}[a.cmd](a)
 
 
 if __name__ == "__main__":

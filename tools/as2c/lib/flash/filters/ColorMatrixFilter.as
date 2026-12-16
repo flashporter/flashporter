@@ -23,9 +23,13 @@ package flash.filters
 
 		public function set matrix(value:Array):void
 		{
+			if (value == null) {
+				_matrix = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0];
+				return;
+			}
 			_matrix = [];
 			for (var i:int = 0; i < 20; i++)
-				_matrix.push(value != null && i < value.length ? Number(value[i]) : 0);
+				_matrix.push(i < value.length ? Number(value[i]) : 0);
 		}
 
 		override public function clone():BitmapFilter

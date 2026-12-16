@@ -104,10 +104,13 @@ try {
 	} else {
 		# poll runtime.log (opened shared: the game is writing it)
 		$log = "$data\runtime.log"
-		$start = Get-Date; $lastSize = -1; $lastGrow = Get-Date
+		$start = Get-Date; $lastSize = -1; $lastGrow = $start
 		while (((Get-Date) - $start).TotalSeconds -lt $Wait -and -not $proc.HasExited) {
 			Start-Sleep -Milliseconds 500
-			if (-not (Test-Path $log)) { $lastGrow = Get-Date; continue }
+			if (-not (Test-Path $log)) {
+				if ($StallSeconds -gt 0 -and ((Get-Date) - $lastGrow).TotalSeconds -ge $StallSeconds) { break }
+				continue
+			}
 			try {
 				$fs = [System.IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
 				$size = $fs.Length
@@ -128,13 +131,17 @@ public class AzWin {
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
   public struct RECT { public int L, T, R, B; } }
 '@
-	$p = Get-Process -Id $proc.Id
-	$r = New-Object AzWin+RECT
-	[AzWin]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null
-	$bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
-	$g = [System.Drawing.Graphics]::FromImage($bmp)
-	$hdc = $g.GetHdc(); [AzWin]::PrintWindow($p.MainWindowHandle, $hdc, 2) | Out-Null; $g.ReleaseHdc($hdc)
-	$bmp.Save($Out)
+	if (-not $proc.HasExited) {
+		$p = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+		if ($p -and $p.MainWindowHandle -ne 0) {
+			$r = New-Object AzWin+RECT
+			[AzWin]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null
+			$bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
+			$g = [System.Drawing.Graphics]::FromImage($bmp)
+			$hdc = $g.GetHdc(); [AzWin]::PrintWindow($p.MainWindowHandle, $hdc, 2) | Out-Null; $g.ReleaseHdc($hdc)
+			$bmp.Save($Out)
+		}
+	}
 } finally {
 	if ($proc) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
 	Start-Sleep 1

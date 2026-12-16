@@ -61,11 +61,11 @@ package flash.display
 		// when invalidate() was called since the last frame (audit AUD-040: the last two were never sent)
 		public function enterFrame():void
 		{
-			MovieClip.runFrameScripts(); // of the clips made since the last frame
 			MovieClip.advanceAll();
-			MovieClip.runFrameScripts();
+			Sprite.followDrag();
 			DisplayObject.broadcast(Event.ENTER_FRAME);
 			DisplayObject.broadcast(Event.FRAME_CONSTRUCTED);
+			MovieClip.runFrameScripts(); // of the clips made since the last frame
 			TimerQueue.tick();
 			DisplayObject.broadcast(Event.EXIT_FRAME);
 			if (invalidated) {

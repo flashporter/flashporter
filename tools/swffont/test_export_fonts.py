@@ -287,6 +287,25 @@ class BrokenTest(unittest.TestCase):
         self.assertEqual(font.glyphs[1].commands, [])
         self.assertIsNone(font.glyphs[1].error)
 
+    def test_glyph_offset_past_the_code_table_is_reported(self):
+        # the last glyph's offset points into the code table: its "shape" was read from the codes
+        body = bytearray(define_font2([shape(GLYPH_A), b""], codes=(65, 66)))
+        offsets_at = 4 + 1 + len("TestFont") + 2
+        code_offset = struct.unpack_from("<H", body, offsets_at + 4)[0]  # after two u16 glyph offsets
+        struct.pack_into("<H", body, offsets_at + 2, code_offset + 1)
+        font = ef.parse_font_tag(48, bytes(body))
+        self.assertIsNone(font.glyphs[0].error)
+        self.assertEqual(ef.svg_path(font.glyphs[0].commands),
+                         "M 100 0 L 100 -700 L 400 -700 L 400 0 Z")
+        self.assertIn("past the code table", font.glyphs[1].error or "")
+        self.assertEqual(font.glyphs[1].commands, [])
+        self.assertEqual([g.code for g in font.glyphs], [65, 66])
+
+    def test_glyph_end_past_the_code_table_is_cut(self):
+        # a middle glyph whose next offset lies past the code table ends at the code table
+        self.assertEqual(ef._glyph_region([4, 30], 0, 10, 20), (14, 20))
+        self.assertEqual(ef._glyph_region([4, 8], 0, 10, 20), (14, 18))
+
 
 class OtherTagsTest(unittest.TestCase):
     def test_define_font_offset_table(self):

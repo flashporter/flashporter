@@ -11,6 +11,54 @@ static int check_inflate(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @weak_enum: List_push may collect another weak key after the initial purge (Growcube, #117).
+   A cleared cell must disappear, not turn into the dictionary's internal address string. */
+static int check_weak_enum(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	As3Dict *dict = Dict_newWeak(true);
+	As3Dict *key = Dict_new();
+	Dict_set(dict, any_obj(key), any_bool(true));
+	/* Model a cell cleared after the purge, without depending on a particular collection schedule. */
+	*(void **)dict->keyObjects[0].u.p = NULL;
+	As3List *keys = any_keys(any_obj(dict));
+	if (keys->length != 0) {
+		printf("a cleared weak key was enumerated\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @embed_many: every [Embed] path is a Class value however many there are (the table held 256, the next path came
+   back as a String), and the same path the same class, after a collection too */
+static int check_embed_many(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static char paths[600][24];
+	static const void *first[600];
+	for (int i = 0; i < 600; i++) {
+		snprintf(paths[i], sizeof paths[i], "/assets/many/%d.png", i);
+		Any c = any_embed_class(paths[i]);
+		if (c.tag != ANY_T_CLASS || any_to_classref(c) != (const void *)paths[i]) {
+			printf("path %d is not a class value\n", i);
+			return 1;
+		}
+		first[i] = any_to_obj(c);
+	}
+	as3_gc_collect();
+	for (int i = 0; i < 600; i++) {
+		char again[24];
+		snprintf(again, sizeof again, "/assets/many/%d.png", i);
+		if (any_to_obj(any_embed_class(again)) != first[i]) {
+			printf("path %d is another class the second time\n", i);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @list_tail: pop / shift / splice / length = 0 empty the slots */
 static int check_list_tail(int argc, char **argv)
 {
@@ -179,7 +227,7 @@ static int check_xml_same(int argc, char **argv)
 	Xml_setAttr(x, "w", "99"); Xml_setAttr(x, "new", "1"); /* the tables grow afterwards as before */
 	sum = xml_sum(x, sum);
 	printf("sum of the tree %08x, cut off texts %d\n", (unsigned)sum, tail);
-	if (sum != 0x0353948fu || !tail) { return 1; }
+	if (sum != 0xce13f0afu || !tail) { return 1; } /* 2026-12-16: text nodes trimmed (XML.ignoreWhitespace) */
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
@@ -274,6 +322,85 @@ static int check_statics_again(int argc, char **argv)
 	if (StaticsB_inited || StaticsB_runs != 0) { printf("not as before the first line: inited %d, runs %d\n", (int)StaticsB_inited, (int)StaticsB_runs); return 1; }
 	T_Statics_run();
 	if (StaticsB_runs != first || StaticsB_b != 40) { printf("the second start differs: runs %d (first %d), b %d\n", (int)StaticsB_runs, (int)first, (int)StaticsB_b); return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @bytes_string: String(byteArray) is ba.toString() (no UTF-8 byte order mark) and stays as it was: bytes.c
+   As3Bytes_text gave the array's own block, and a later writeByte / ba[i] = / length = changed the String */
+static int check_bytes_string(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	As3Bytes *b = As3Bytes_new();
+	As3Bytes_writeUTFBytes(b, "hello");
+	const char *s = as3_obj_str(b);
+	b->position = 0;
+	As3Bytes_writeUTFBytes(b, "J");
+	if (strcmp(s, "hello") != 0) { printf("a write changed the String: %s\n", s); return 1; }
+	As3Bytes_set(b, 1, 'u');
+	if (strcmp(s, "hello") != 0) { printf("ba[1] = changed the String: %s\n", s); return 1; }
+	As3Bytes_set_length(b, 2);
+	if (strcmp(s, "hello") != 0) { printf("length = 2 changed the String: %s\n", s); return 1; }
+	As3Bytes_clear(b);
+	if (strcmp(s, "hello") != 0) { printf("clear() changed the String: %s\n", s); return 1; }
+	if (strcmp(as3_obj_str(b), "") != 0) { printf("the cleared array is not empty\n"); return 1; }
+	As3Bytes *c = As3Bytes_new();
+	static const unsigned char bom[] = {0xEF, 0xBB, 0xBF, 'a', 'b'};
+	for (unsigned i = 0; i < sizeof bom; i++) As3Bytes_writeByte(c, bom[i]);
+	const char *t = as3_obj_str(c);
+	if (strcmp(t, "ab") != 0 || strcmp(t, As3Bytes_toString(c)) != 0) { printf("String(ba) is not ba.toString(): %s\n", t); return 1; }
+	As3Bytes_writeByte(c, 'c');
+	if (strcmp(t, "ab") != 0 || strcmp(as3_obj_str(c), "abc") != 0) { printf("after a write: %s, %s\n", t, as3_obj_str(c)); return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @xml_text: as3xml.c: character references (&#65; &#x41;) are read as the character; they stayed in the text */
+static int check_xml_text(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	As3Xml *x = Xml_parse("<a v=\"&#65;&#x42;&amp;&#0;&#xZ;\">hi &#169; &#x1F600;</a>");
+	if (strcmp(Xml_attr(x, "v"), "AB&&#0;&#xZ;") != 0) { printf("attribute: %s\n", Xml_attr(x, "v")); return 1; }
+	if (strcmp(Xml_toString(x), "hi \xC2\xA9 \xF0\x9F\x98\x80") != 0) { printf("text: [%s]\n", Xml_toString(x)); return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @tofixed_zero: as3rt.c as3_num_toFixed: (-0).toFixed(2) is "0.00", as Flash; printf wrote "-0.00" */
+static int check_tofixed_zero(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	if (strcmp(as3_num_toFixed(-0.0, 2), "0.00") != 0) { printf("(-0).toFixed(2): %s\n", as3_num_toFixed(-0.0, 2)); return 1; }
+	if (strcmp(as3_num_toFixed(-0.001, 2), "-0.00") != 0) { printf("(-0.001).toFixed(2): %s\n", as3_num_toFixed(-0.001, 2)); return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @font_long_name: text.c: a font whose name is 32 characters or more is found again (Font.name was a [32] copy,
+   compared with the whole name: never found, its file read again at every use) */
+static int check_font_long_name(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	extern const char *TextField_fontRoot;
+	const char *before = TextField_fontRoot;
+	const char *dir = argc > 2 ? argv[2] : "."; /* the test build's folder (run_tests.py FILES), as @file_bytes */
+	static const char name[] = "a_font_with_a_name_longer_than_thirty_two";
+	char path[600];
+	snprintf(path, sizeof path, "%s/%s_8.font", dir, name);
+	FILE *f = fopen(path, "wb");
+	if (f == NULL) { printf("cannot write %s\n", path); return 1; }
+	int32_t header[3] = {5, 2, 9}; /* format 1: ascent, descent, line height, then 95 empty glyphs */
+	fwrite(header, sizeof header, 1, f);
+	static const unsigned char glyph[5] = {4, 0, 0, 0, 0};
+	for (int i = 0; i < 95; i++) fwrite(glyph, sizeof glyph, 1, f);
+	fclose(f);
+	TextField_fontRoot = dir;
+	int32_t first = TextRender_ascent(name, 8);
+	remove(path); /* read once: from now on only the loaded font can answer */
+	(void)TextRender_ascent("system", 8); /* another font asked in between */
+	int32_t again = TextRender_ascent(name, 8);
+	TextField_fontRoot = before;
+	if (first != 5 || again != 5) { printf("ascent %d, then %d (not 5: the font was not found again)\n", first, again); return 1; }
 	printf("ok\n");
 	return 0;
 }

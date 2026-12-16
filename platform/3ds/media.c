@@ -68,6 +68,7 @@ typedef struct Voice {
 	ndspWaveBuf wbuf[2][2];
 	ndspAdpcmData adp[2][2];
 	uint32_t next;     /* the next sample of the sound to queue */
+	uint32_t loopFrom; /* where each loop starts again: play()'s start, as Flash's Sound.play(startTime, loops) */
 	uint32_t consumed; /* samples played to the end of their buffer (from the start position on) */
 	bool queued[2];
 	/* a streamed slot read by the reader thread (READ_*): what to read, and how far it is */
@@ -89,6 +90,25 @@ static LightEvent readerWake;
 static LightLock readerLock;
 static volatile bool readerStop;
 static void read_slot(Voice *vo, int i);
+static bool poll_voice(int voice, bool later);
+
+/* The guard: the sounds go on through a long frame. Every part after a sound's first two is queued by the game's thread,
+   when it polls (FlashMediaBackend_finished, every frame). A frame that takes longer than the two queued parts last
+   (a streamed sound's: ~0.74 s of PCM, ~1 s of ADPCM; a short looped sound's: its length) left the DSP with nothing to
+   play: the music stopped until the frame was over (Snailiad's world set-up frame takes 10 s in Azahar, OPEN_WORK).
+   Super Mario 63 3DS (Rena-Studios/sm63_3ds, music.c) refills its music from a thread that the DSP wakes, above the
+   game's thread and on a core of its own: the same here, only while the game's thread has not polled for GUARD_AFTER_MS.
+   The DSP's callback (every DSP frame, ~5 ms) only looks at the clock; the thread does a poll_voice of every voice,
+   reading what it needs itself. Every public function below takes mediaLock, so the guard and the game's thread are
+   never in this file at once. */
+#define GUARD_AFTER_MS 250 /* well inside the shortest queued part (0.74 s) */
+#define GUARD_EVERY_MS 100
+static RecursiveLock mediaLock;
+static Thread guard;
+static LightEvent guardWake;
+static volatile bool guardStop;
+static volatile u64 lastPollMs, lastGuardMs;
+uint32_t Media_guardTurns; /* diagnostics for runtime.log: the guard's polls */
 
 /* the one sound the reader thread reads ahead (Media3ds_frame): all its memory and its file are the game thread's */
 static struct {
@@ -235,9 +255,16 @@ static bool load_dsp(LoadedSound *s, const uint8_t *h, size_t size)
 	if (size < 32 + 32 * (size_t)s->channels) {
 		return false;
 	}
+	uint64_t frames = ((uint64_t)s->samples + 13) / 14;
+	uint64_t needCtx = frames == 0 ? 0 : (frames + s->ctxStep - 1) / s->ctxStep;
+	uint64_t dataOffset = 32 + 32 * (uint64_t)s->channels + 8 * (uint64_t)s->ctxCount * s->channels;
+	if (s->ctxCount < needCtx || dataOffset > 0x7FFFFFFFu ||
+		(uint64_t)s->dataBytes < frames * 8 || s->dataBytes > 0x7FFFFFFFu) {
+		return false;
+	}
 	for (uint32_t c = 0; c < s->channels; c++)
 		memcpy(s->coefs[c], h + 32 + 32 * c, 32);
-	s->dataOffset = 32 + 32 * s->channels + 8 * s->ctxCount * s->channels;
+	s->dataOffset = (uint32_t)dataOffset;
 	size_t total = (size_t)s->dataBytes * s->channels;
 	if (total > 0 && total <= ADPCM_IN_MEMORY) {
 		s->dataSize = total;
@@ -281,13 +308,15 @@ static void ahead_take(bool wait)
 	ahead.io = READ_NONE;
 }
 
+static void guard_stop(void);
 void Media3ds_settle(void)
 {
+	guard_stop();
 	ahead_take(true);
 }
 
 static int aheadNext; /* every sound before it had its turn */
-void Media3ds_frame(void)
+static void frame_now(void)
 {
 	ahead_take(false);
 	if (ahead.io != READ_NONE) {
@@ -351,7 +380,7 @@ static bool dsp_ready(LoadedSound *s)
 	return true;
 }
 
-int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
+static int load_now(const char *embedName, Number *lengthMs)
 {
 	for (int i = 0; i < soundCount; i++)
 		if (strcmp(sounds[i].name, embedName) == 0) {
@@ -368,7 +397,7 @@ int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 	memset(s, 0, sizeof *s);
 	snprintf(s->name, sizeof s->name, "%s", embedName);
 	s->music = strstr(embedName, "/music/") != NULL;
-	const char *rel = embedName[0] == '/' ? embedName + 1 : embedName;
+	const char *rel = as3_embed_rel(embedName); /* as3rt.h: as sound_backend.c SoundBackend_exists finds it */
 	/* "/assets/sound/hit.mp3" -> <root>/assets/sound/hit.mp3.dsp, else .pcm */
 	snprintf(s->path, sizeof s->path, "%s/%s.dsp", Embed_root, rel);
 	const uint8_t *head = index_find(rel);
@@ -431,9 +460,12 @@ static bool sound_playing(int sound)
 
 #define GIVE_AFTER_MS 500 /* after a sound's end the DSP has read its last sample for sure */
 #define MADE_IS_MUSIC_MS 10000
-int FlashMediaBackend_fromPcm(FlashPcmRead read, void *from, uint32_t samples, int channels, uint32_t rate, Number *lengthMs)
+static int fromPcm_now(FlashPcmRead read, void *from, uint32_t samples, int channels, uint32_t rate, Number *lengthMs)
 {
 	*lengthMs = 0;
+	if (channels < 1 || channels > 2 || rate == 0 || samples == 0) {
+		return -1;
+	}
 	if (soundCount == 0) {
 		as3_gc_skip_root(sounds, sizeof sounds);
 	}
@@ -464,6 +496,9 @@ int FlashMediaBackend_fromPcm(FlashPcmRead read, void *from, uint32_t samples, i
 	/* all of it in linear memory, a channel after the other; with no room for it half the rate, or a quarter */
 	uint32_t step = 1;
 	for (; step <= 4; step *= 2) {
+		if (rate / step == 0) {
+			break;
+		}
 		s->samples = samples / step;
 		s->dataBytes = s->samples * 2;
 		s->dataSize = (size_t)s->dataBytes * (size_t)channels;
@@ -471,7 +506,11 @@ int FlashMediaBackend_fromPcm(FlashPcmRead read, void *from, uint32_t samples, i
 			break;
 		}
 	}
-	if (s->data == NULL) {
+	if (s->data == NULL || rate / step == 0) {
+		if (s->data != NULL) {
+			linearFree(s->data);
+			s->data = NULL;
+		}
 		Media_loadFailed++;
 		s->samples = 0, s->dataSize = 0;
 		return -1;
@@ -526,7 +565,7 @@ static void apply_mix(int voice)
 	}
 }
 
-void FlashMediaBackend_refreshMix(void)
+static void refreshMix_now(void)
 {
 	for (int v = 0; v < MAX_VOICES; v++)
 		if (voices[v].used) {
@@ -605,7 +644,7 @@ static bool fill(int v, int i, bool later)
 			if (vo->loopsLeft < LOOP_FOREVER) {
 				vo->loopsLeft--;
 			}
-			vo->next = 0;
+			vo->next = vo->loopFrom; /* (0 before: a loop of play(startTime, n) began at the sound's start) */
 		} else {
 			vo->eof = true;
 			return false;
@@ -653,7 +692,7 @@ static void release_channels(Voice *vo)
 
 /* linear memory is short (gpu.c linear_give): the memory of the sound played longest ago, or the stream buffers of a
    voice that plays nothing (GIVE_AFTER_MS after its end) */
-bool Media3ds_giveOne(void)
+static bool giveOne_now(void)
 {
 	u64 now = osGetTime();
 	LoadedSound *oldest = NULL;
@@ -712,7 +751,7 @@ static void sound_back(LoadedSound *s)
 	fclose(f);
 }
 
-int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Number volume, Number pan)
+static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volume, Number pan)
 {
 	Media_playCalls++;
 	if (soundId < 0 || soundId >= soundCount || sounds[soundId].samples == 0) {
@@ -763,9 +802,12 @@ int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Numbe
 			return -1;
 		}
 	}
-	uint32_t start = (uint32_t)(startTimeMs * s->rate / 1000.0);
-	if (start >= s->samples) {
-		start = 0;
+	uint32_t start = 0;
+	if (startTimeMs > 0) {
+		double count = (double)startTimeMs * (double)s->rate / 1000.0;
+		if (count > 0 && count < (double)s->samples) {
+			start = (uint32_t)count;
+		}
 	}
 	if (s->adpcm) { /* ADAPTATION: a .dsp starts at a saved decoder state: up to 896 samples (27 ms) early */
 		start -= start % (s->ctxStep * 14);
@@ -788,6 +830,7 @@ int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Numbe
 	vo->pan = pan;
 	vo->loopsLeft = loops;
 	vo->next = start;
+	vo->loopFrom = start;
 	vo->consumed = start;
 	vo->eof = false;
 	vo->queued[0] = vo->queued[1] = false;
@@ -801,7 +844,7 @@ int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Numbe
 	return v;
 }
 
-void FlashMediaBackend_stop(int voice)
+static void stop_now(int voice)
 {
 	if (voice < 0 || voice >= MAX_VOICES) {
 		return;
@@ -819,7 +862,7 @@ void FlashMediaBackend_stop(int voice)
 	vo->used = false;
 }
 
-void FlashMediaBackend_setTransform(int voice, Number volume, Number pan)
+static void setTransform_now(int voice, Number volume, Number pan)
 {
 	if (voice >= 0 && voice < MAX_VOICES && voices[voice].used) {
 		voices[voice].volume = volume;
@@ -828,31 +871,63 @@ void FlashMediaBackend_setTransform(int voice, Number volume, Number pan)
 	}
 }
 
-Number FlashMediaBackend_position(int voice)
+static Number position_now(int voice)
 {
 	if (voice < 0 || voice >= MAX_VOICES || !voices[voice].used || voices[voice].nch == 0) {
 		return 0;
 	}
 	/* the buffers the DSP finished are counted first: right after a buffer change the position read
 	   before the frame's poll was one buffer behind (743 ms in a streamed sound: audit OT-06) */
-	FlashMediaBackend_finished(voice);
+	poll_voice(voice, true);
 	Voice *vo = &voices[voice];
 	if (!vo->used || vo->nch == 0) {
 		return 0;
 	}
 	LoadedSound *s = &sounds[vo->sound];
 	uint32_t pos = vo->consumed + ndspChnGetSamplePos(vo->chn[0]);
+	if (pos >= s->samples && s->samples > vo->loopFrom) { /* a later loop: from loopFrom to the end again */
+		pos = vo->loopFrom + (pos - s->samples) % (s->samples - vo->loopFrom);
+	}
 	return s->samples && s->rate ? (pos % s->samples) * 1000.0 / s->rate : 0;
 }
 
-bool FlashMediaBackend_finished(int voice)
+/* the guard (below) reads a slot that was asked of the reader thread itself: the reader runs only while the game's thread
+   waits, so during a long frame it never would. -> false when the reader is reading one of this voice's slots now
+   (its file is the reader's until then) */
+static bool take_asked(Voice *vo)
+{
+	bool mine[2] = {false, false};
+	LightLock_Lock(&readerLock);
+	bool busy = vo->io[0] == READ_BUSY || vo->io[1] == READ_BUSY;
+	for (int i = 0; i < 2 && !busy; i++)
+		if (vo->io[i] == READ_ASKED) {
+			vo->io[i] = READ_BUSY;
+			mine[i] = true;
+		}
+	LightLock_Unlock(&readerLock);
+	if (busy) {
+		return false;
+	}
+	for (int i = 0; i < 2; i++)
+		if (mine[i]) {
+			read_slot(vo, i);
+			vo->io[i] = READ_DONE; /* queued below, as the reader's would be */
+		}
+	return true;
+}
+
+/* the slots the DSP is done with get the next part (both channels of a stereo sound end together); a part the reader
+   thread has read goes to the DSP (in slot order: the earlier part first). later: the next part's SD read is left to
+   the reader thread (the game's thread); else read here (the guard). -> the voice has nothing left to play */
+static bool poll_voice(int voice, bool later)
 {
 	if (voice < 0 || voice >= MAX_VOICES || !voices[voice].used) {
 		return true;
 	}
 	Voice *vo = &voices[voice];
-	/* the slots the DSP is done with get the next part (both channels of a stereo sound end together);
-	   a part the reader thread has read goes to the DSP (in slot order: the earlier part first) */
+	if (!later && vo->streamed && !take_asked(vo)) {
+		return false; /* the reader has its file: the guard's next turn */
+	}
 	for (int i = 0; i < 2; i++) {
 		if (vo->io[i] == READ_DONE) {
 			vo->io[i] = READ_NONE;
@@ -864,7 +939,7 @@ bool FlashMediaBackend_finished(int voice)
 		if (done) {
 			vo->consumed += vo->wbuf[i][0].nsamples;
 			vo->queued[i] = false;
-			fill(voice, i, true);
+			fill(voice, i, later);
 		}
 	}
 	return !vo->queued[0] && !vo->queued[1] && vo->io[0] == READ_NONE && vo->io[1] == READ_NONE;
@@ -873,10 +948,11 @@ bool FlashMediaBackend_finished(int voice)
 /* runtime.log (platform/flash/main_3ds.c, every ~10 s): plays, failures, and every playing voice: its
    file's kind (ADPCM / PCM), channels, whether the DSP is playing it and where (a position that moves
    between two reports: the DSP decodes it) */
-void Media3ds_report(char *out, size_t size)
+static void report_now(char *out, size_t size)
 {
-	int n = snprintf(out, size, "sound: %lu plays, %lu failed, %lu files missing, %lu of %d read ahead; playing:", (unsigned long)Media_playCalls,
-		(unsigned long)Media_playFailed, (unsigned long)Media_loadFailed, (unsigned long)Media_readAhead, soundCount);
+	int n = snprintf(out, size, "sound: %lu plays, %lu failed, %lu files missing, %lu of %d read ahead, %lu guard polls; playing:",
+		(unsigned long)Media_playCalls, (unsigned long)Media_playFailed, (unsigned long)Media_loadFailed, (unsigned long)Media_readAhead,
+		soundCount, (unsigned long)Media_guardTurns);
 	for (int v = 0; v < MAX_VOICES && n > 0 && (size_t)n < size; v++) {
 		Voice *vo = &voices[v];
 		if (!vo->used || vo->nch == 0) {
@@ -888,4 +964,193 @@ void Media3ds_report(char *out, size_t size)
 			vo->nch == 2 ? " stereo" : "", (unsigned)s->rate, ndspChnIsPlaying(vo->chn[0]) ? "on" : "off",
 			(unsigned long)(vo->consumed + ndspChnGetSamplePos(vo->chn[0])));
 	}
+}
+
+/* ---- the guard (see mediaLock) and the public functions, each under mediaLock ---- */
+
+static bool mediaLockReady;
+static void media_lock(void)
+{
+	if (!mediaLockReady) { /* (the game's thread is the first: the guard starts from play) */
+		RecursiveLock_Init(&mediaLock);
+		mediaLockReady = true;
+	}
+	RecursiveLock_Lock(&mediaLock);
+}
+
+static void media_unlock(void)
+{
+	RecursiveLock_Unlock(&mediaLock);
+}
+
+/* the game's thread polled the sounds */
+static void polled(void)
+{
+	lastPollMs = osGetTime();
+}
+
+/* NDSP's thread, every DSP frame: only a look at the clock */
+static void guard_callback(void *data)
+{
+	(void)data;
+	u64 now = osGetTime();
+	if (now - lastPollMs >= GUARD_AFTER_MS && now - lastGuardMs >= GUARD_EVERY_MS) {
+		lastGuardMs = now;
+		LightEvent_Signal(&guardWake);
+	}
+}
+
+static void guard_main(void *arg)
+{
+	(void)arg;
+	while (!guardStop) {
+		LightEvent_Wait(&guardWake);
+		if (guardStop) {
+			break;
+		}
+		media_lock();
+		if (osGetTime() - lastPollMs >= GUARD_AFTER_MS) { /* (the game's thread may have polled since the signal) */
+			bool any = false;
+			for (int v = 0; v < MAX_VOICES; v++)
+				if (voices[v].used && voices[v].nch > 0) {
+					poll_voice(v, false);
+					any = true;
+				}
+			if (any) {
+				Media_guardTurns++;
+			}
+		}
+		media_unlock();
+	}
+}
+
+/* at the first play. Above the game's thread, so that it runs while that thread is busy; on the New 3DS on the fourth
+   core (cia.rsf CanAccessCore2), where it takes nothing from the game; else on the game's core (it only reads and queues:
+   a few ms in a long frame). Without it the sounds behave as before. */
+static void guard_start(void)
+{
+	static bool tried;
+	if (tried) {
+		return;
+	}
+	tried = true;
+	LightEvent_Init(&guardWake, RESET_ONESHOT);
+	s32 prio = 0x30;
+	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+	prio = prio - 1 >= 0x18 ? prio - 1 : 0x18;
+	bool isNew = false;
+	APT_CheckNew3DS(&isNew);
+	if (isNew) {
+		guard = threadCreate(guard_main, NULL, 16 * 1024, prio, 2, false);
+	}
+	if (guard == NULL) {
+		guard = threadCreate(guard_main, NULL, 16 * 1024, prio, -2, false);
+	}
+	if (guard != NULL) {
+		polled();
+		ndspSetCallback(guard_callback, NULL);
+	}
+}
+
+static void guard_stop(void)
+{
+	if (guard == NULL) {
+		return;
+	}
+	ndspSetCallback(NULL, NULL);
+	guardStop = true;
+	LightEvent_Signal(&guardWake);
+	threadJoin(guard, U64_MAX);
+	threadFree(guard);
+	guard = NULL;
+}
+
+void Media3ds_frame(void)
+{
+	media_lock();
+	polled();
+	frame_now();
+	media_unlock();
+}
+
+int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
+{
+	media_lock();
+	int id = load_now(embedName, lengthMs);
+	media_unlock();
+	return id;
+}
+
+int FlashMediaBackend_fromPcm(FlashPcmRead read, void *from, uint32_t samples, int channels, uint32_t rate, Number *lengthMs)
+{
+	media_lock();
+	int id = fromPcm_now(read, from, samples, channels, rate, lengthMs);
+	media_unlock();
+	return id;
+}
+
+void FlashMediaBackend_refreshMix(void)
+{
+	media_lock();
+	refreshMix_now();
+	media_unlock();
+}
+
+bool Media3ds_giveOne(void)
+{
+	media_lock();
+	bool gave = giveOne_now();
+	media_unlock();
+	return gave;
+}
+
+int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Number volume, Number pan)
+{
+	media_lock();
+	polled();
+	int v = play_now(soundId, startTimeMs, loops, volume, pan);
+	if (v >= 0) {
+		guard_start();
+	}
+	media_unlock();
+	return v;
+}
+
+void FlashMediaBackend_stop(int voice)
+{
+	media_lock();
+	stop_now(voice);
+	media_unlock();
+}
+
+void FlashMediaBackend_setTransform(int voice, Number volume, Number pan)
+{
+	media_lock();
+	setTransform_now(voice, volume, pan);
+	media_unlock();
+}
+
+Number FlashMediaBackend_position(int voice)
+{
+	media_lock();
+	polled();
+	Number ms = position_now(voice);
+	media_unlock();
+	return ms;
+}
+
+bool FlashMediaBackend_finished(int voice)
+{
+	media_lock();
+	polled();
+	bool over = poll_voice(voice, true);
+	media_unlock();
+	return over;
+}
+
+void Media3ds_report(char *out, size_t size)
+{
+	media_lock();
+	report_now(out, size);
+	media_unlock();
 }

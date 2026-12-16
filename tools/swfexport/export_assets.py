@@ -1,42 +1,43 @@
 #!/usr/bin/env python3
 """The assets of a SWF, exported without the Free Flash Decompiler (FFDec):
 
-    python tools/swfexport/export_assets.py INPUT.swf OUTDIR [--types image,sound,binary,text,symbolclass] [--manifest]
+    python tools/swfexport/export_assets.py INPUT.swf OUTDIR [--types image,sound,binary,text,symbolclass,video] [--manifest]
 
 tools/avm1/swf.py reads the movie (the same tag reader the AS2 line uses) and
 every asset tag is decoded here: images (DefineBitsJPEG2/3, DefineBitsLossless/2)
 to PNG (a small writer over zlib and struct), sounds (DefineSound) to MP3 / WAV,
 binary data (DefineBinaryData), text (DefineText/2, DefineEditText) and the
-symbol table (ExportAssets, SymbolClass) as symbols.csv. --manifest writes
+symbol table (ExportAssets, SymbolClass) as symbols.csv, embedded video
+(DefineVideoStream, VideoFrame) as FLV (swfvideo.py). --manifest writes
 manifest.json with every asset and every error.
 
-A malformed tag is recorded in the manifest and the export goes on. FWS and CWS
-come from swf.py; ZWS (LZMA) is decompressed here. Shapes, fonts, buttons and
+A malformed tag is recorded in the manifest and the export goes on. FWS, CWS
+and ZWS (LZMA) come from swf.py. Shapes, fonts, buttons and
 scripts are not exported (scripts are as2c's part).
 """
 import argparse
 import json
-import lzma
 import struct
 import sys
-import tempfile
 import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avm1"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import swf  # noqa: E402
+import swfvideo  # noqa: E402  (tools/swfexport/swfvideo.py)
 from bytecode import Reader  # noqa: E402
-from swf import Bits, read_matrix, read_rect, tag_stream  # noqa: E402
+from swf import Bits, decompress, read_matrix, read_rect, tag_stream  # noqa: E402
 
-ALL_TYPES = ("image", "sound", "binary", "text", "symbolclass")
+ALL_TYPES = ("image", "sound", "binary", "text", "symbolclass", "video")
 
 # The tags this tool exports, with the name the manifest shows.
 ASSET_TAGS = {
-    11: "DefineText", 13: "DefineFontInfo", 14: "DefineSound", 20: "DefineBitsLossless",
+    6: "DefineBits", 11: "DefineText", 13: "DefineFontInfo", 14: "DefineSound", 20: "DefineBitsLossless",
     21: "DefineBitsJPEG2", 33: "DefineText2", 35: "DefineBitsJPEG3", 36: "DefineBitsLossless2",
     37: "DefineEditText", 48: "DefineFont2", 62: "DefineFontInfo2", 75: "DefineFont3",
-    87: "DefineBinaryData",
+    87: "DefineBinaryData", 60: "DefineVideoStream", 61: "VideoFrame",
 }
 
 
@@ -46,45 +47,10 @@ def tag_name(code):
 
 # --- the SWF ------------------------------------------------------------------
 
-def decompress(data):
-    """The body after the 8-byte header of a FWS, CWS or ZWS movie."""
-    sig = data[:3]
-    if sig == b"FWS":
-        return data[8:]
-    if sig == b"CWS":
-        return zlib.decompress(data[8:])
-    if sig == b"ZWS":
-        # ZWS: the 8-byte header, the compressed length (u32), the 5 LZMA
-        # properties bytes, then a raw LZMA1 stream (swf.py does not know it).
-        if len(data) < 17:
-            raise ValueError("ZWS shorter than its header")
-        size = struct.unpack_from("<I", data, 8)[0]
-        stream = data[12:12 + size]
-        if len(stream) < 5:
-            raise ValueError("ZWS with a compressed length of %d" % size)
-        props, dict_size = stream[0], struct.unpack_from("<I", stream, 1)[0]
-        filters = [{"id": lzma.FILTER_LZMA1, "dict_size": max(dict_size, 4096),
-                    "lc": props % 9, "lp": (props // 9) % 5, "pb": props // 45}]
-        body = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters).decompress(stream[5:])
-        expected = struct.unpack_from("<I", data, 4)[0]
-        if expected and len(body) + 8 != expected:
-            raise ValueError("ZWS says %d bytes, %d decompressed" % (expected, len(body) + 8))
-        return body
-    raise ValueError("%r is not a SWF (FWS, CWS or ZWS)" % sig)
-
 
 def read_movie(path):
-    """swf.py's Movie; ZWS goes through a temporary FWS (it takes FWS and CWS)."""
-    data = Path(path).read_bytes()
-    if data[:3] != b"ZWS":
-        return swf.read(path)
-    body = decompress(data)
-    with tempfile.TemporaryDirectory() as tmp:
-        fws = Path(tmp) / "movie.swf"
-        fws.write_bytes(b"FWS" + data[3:4] + struct.pack("<I", len(body) + 8) + body)
-        movie = swf.read(fws)
-    movie.path = str(path)
-    return movie
+    """swf.py's Movie (FWS, CWS or ZWS)."""
+    return swf.read(path)
 
 
 def sprite_tags(body, place, depth=0):
@@ -114,6 +80,16 @@ def movie_tags(movie):
                 yield t, "sprite %d frame %d" % (sid, n)
 
 
+def raw_frame_rate(path):
+    """The frame rate in the header of a movie the avm1 reader stopped on (None when unreadable)."""
+    try:
+        body = decompress(Path(path).read_bytes())
+        _w, _h, at = read_rect(body, 0)
+        return struct.unpack_from("<H", body, at)[0] / 256.0
+    except Exception:
+        return None
+
+
 def load(path):
     """-> (movie or None, [(Tag, place)], errors). A malformed tag never stops the
     reading: when the avm1 reader raises, the raw tag stream is walked instead."""
@@ -122,7 +98,7 @@ def load(path):
         movie = read_movie(path)
     except Exception as e:
         movie = None
-        errors.append((str(path), "the avm1 reader stopped: %s" % e))
+        errors.append((str(path), "the avm1 reader stopped: %s: %s" % (type(e).__name__, e)))
     if movie is not None:
         errors.extend(movie.errors)
         return movie, list(movie_tags(movie)), errors
@@ -188,10 +164,16 @@ def decode_png(data):
     while p + 8 <= len(data):
         n = struct.unpack_from(">I", data, p)[0]
         kind, chunk = data[p + 4:p + 8], data[p + 8:p + 8 + n]
+        if len(chunk) != n and kind in (b"IHDR", b"IDAT"):
+            raise ValueError("the PNG %s chunk is cut: %d of %d bytes" % (kind.decode("latin-1"), len(chunk), n))
         if kind == b"IHDR":
-            w, h, depth, ctype, _comp, _filt, interlace = struct.unpack(">IIBBBBB", chunk)
+            if n != 13:
+                raise ValueError("a PNG IHDR of %d bytes" % n)
+            w, h, depth, ctype, comp, filt, interlace = struct.unpack(">IIBBBBB", chunk)
             if depth != 8 or interlace:
                 raise ValueError("a PNG of depth %d, interlace %d is not read" % (depth, interlace))
+            if comp or filt:  # 0 is the only method the PNG standard has for either
+                raise ValueError("a PNG of compression method %d, filter method %d" % (comp, filt))
         elif kind == b"IDAT":
             idat += chunk
         elif kind == b"IEND":
@@ -206,10 +188,10 @@ def decode_png(data):
     prev = bytearray(stride)
     q = 0
     for _ in range(h):
+        if q + 1 + stride > len(raw):  # the filter byte and the row
+            raise ValueError("the PNG data is short: %d bytes for %dx%d" % (len(raw), w, h))
         f = raw[q]
         q += 1
-        if q + stride > len(raw):
-            raise ValueError("the PNG data is short: %d bytes for %dx%d" % (len(raw), w, h))
         row = bytearray(raw[q:q + stride])
         q += stride
         unfilter(f, row, prev, channels)
@@ -228,6 +210,13 @@ def decode_png(data):
 
 
 # --- lossless bitmaps ---------------------------------------------------------
+
+def _f32(v):
+    return struct.unpack("<f", struct.pack("<f", v))[0]
+
+
+unpremultiply = swf.unpremultiply
+
 
 def lossless_rgba(fmt, w, h, raw, alpha):
     """The RGBA pixels (4 bytes a pixel) of a DefineBitsLossless(2) zlib payload.
@@ -282,6 +271,35 @@ def image_ext(data):
     return ".bin"
 
 
+SOI, EOI = b"\xff\xd8", b"\xff\xd9"
+
+
+def fix_jpeg(data):
+    """The JPEG of a DefineBits / JPEG2 / JPEG3 tag with its known damage put right; -> (data, notes).
+
+    Before SWF 8 a JPEG could start with an erroneous EOI + SOI (FF D9 FF D8) before its real
+    SOI (SWF spec, DefineBits); some movies have SOI and EOI swapped. A PNG or GIF is untouched."""
+    notes = []
+    if data[:4] == EOI + SOI and data[4:6] == SOI:
+        data = data[4:]
+        notes.append("the erroneous FF D9 FF D8 header before the SOI was removed")
+    if data[:2] == EOI and data[-2:] == SOI:  # the known SOI/EOI swap
+        data = SOI + data[2:-2] + EOI
+        notes.append("SOI and EOI were swapped: put back")
+    return data, notes
+
+
+def join_jpeg_tables(tables, image):
+    """DefineBits' image after JPEGTables' shared tables, as one JPEG stream: one SOI at the
+    start, one EOI at the end (tools/swfdraw/movie.py joins them the same way)."""
+    if not tables:
+        return image
+    tables = tables.removesuffix(EOI)
+    if tables.startswith(SOI):
+        image = image.removeprefix(SOI)
+    return tables + image
+
+
 def jpeg_size(data):
     """(width, height) from a JPEG's SOF marker, or None (for the alpha part)."""
     if data[:2] != b"\xff\xd8":
@@ -315,6 +333,56 @@ def merge_alpha(png, alpha):
     return w, h, bytes(out)
 
 
+def _pillow():
+    """Pillow's Image module, or None: it is optional (only a JPEG with alpha needs it)."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    return Image
+
+
+def jpeg3_straight(rgba):
+    """DefineBitsJPEG3's colours are premultiplied by its alpha; a PNG keeps them straight.
+
+    Each colour is first clamped to its alpha, as Flash Player does for JPEG3 files whose colours
+    are not premultiplied (Ruffle, render/src/utils.rs decode_jpeg), then divided by the alpha with
+    FFDec's arithmetic for JPEG3, floor(c * 255.0 / a) (DefineBitsJPEG3Tag.getImage): c * 255 // a
+    is the same number. An alpha of 0 gives colour 0, as the clamp does in Flash (FFDec writes 255
+    there for a colour above 0; the pixel is invisible either way)."""
+    out = bytearray(rgba)
+    for i in range(0, len(out), 4):
+        a = out[i + 3]
+        if a < 255:
+            for k in range(3):
+                out[i + k] = min(out[i + k], a) * 255 // a if a else 0
+    return bytes(out)
+
+
+def merge_jpeg_alpha(jpeg, alpha):
+    """A JPEG's pixels with alpha (one byte a pixel) as straight (w, h, RGBA), or None.
+
+    None when Pillow is not installed, when Pillow cannot read the JPEG or when the
+    alpha is not one byte a pixel: the caller then keeps the two parts apart."""
+    image = _pillow()
+    if image is None:
+        return None
+    if jpeg[:2] == b"\xff\xd9" and jpeg[-2:] == b"\xff\xd8":  # the known SOI/EOI swap
+        jpeg = b"\xff\xd8" + jpeg[2:-2] + b"\xff\xd9"
+    import io
+    try:
+        with image.open(io.BytesIO(jpeg)) as img:
+            w, h = img.size
+            rgba = img.convert("RGBA").tobytes()
+    except Exception:  # noqa: BLE001 - a JPEG Pillow cannot read: keep the parts
+        return None
+    if len(alpha) != w * h:
+        return None
+    out = bytearray(rgba)
+    out[3::4] = alpha
+    return w, h, jpeg3_straight(out)
+
+
 # --- fonts (glyph index -> character) ------------------------------------------
 
 def _codes(r, wide):
@@ -322,27 +390,25 @@ def _codes(r, wide):
     return [r.u16() if wide else r.u8() for _ in range(r.left() // n)]
 
 
-def font2_codes(body):
-    """(font id, code by glyph index) of a DefineFont2/3: the layout tables are
-    walked to reach CodeTableOffset, then the code table is read."""
+def font2_codes(body, tag=48):
+    """(font id, code by glyph index) of a DefineFont2/3: skip the glyph offset
+    table to CodeTableOffset, then read one code per glyph."""
     r = Reader(body)
     fid = r.u16()
     flags = r.u8()
     r.u8()  # language
     r.take(r.u8())  # name
     count = r.u16()
-    if flags & 0x80:  # HasLayout: ascent, descent, leading, advances, bounds, kernings
-        r.take(6)
-        r.take(2 * count)
-        for _ in range(count):
-            _w, _h, at = read_rect(r.data, r.at)
-            r.at = at
-        r.take(6 * r.u16())
-    offset = r.u16()  # CodeTableOffset: from the tag body start
-    if offset > len(body):
-        raise ValueError("CodeTableOffset %d past the %d bytes" % (offset, len(body)))
-    r.at = offset
-    return fid, _codes(r, flags & 0x04)  # WideCodes
+    table = r.at
+    wide_offsets = bool(flags & 0x08)
+    r.take(count * (4 if wide_offsets else 2))  # OffsetTable
+    code_offset = r.u32() if wide_offsets else r.u16()
+    at = table + code_offset
+    if at > len(body):
+        raise ValueError("CodeTableOffset %d past the %d bytes" % (at, len(body)))
+    cr = Reader(body, at)
+    wide_codes = bool(flags & 0x04) or tag == 75
+    return fid, [cr.u16() if wide_codes else cr.u8() for _ in range(count)]
 
 
 def collect_fonts(tags, errors):
@@ -363,7 +429,7 @@ def collect_fonts(tags, errors):
                 r.u8()  # language
                 fonts[fid] = _codes(r, True)
             elif t.code in (48, 75):  # DefineFont2 / DefineFont3
-                fid, codes = font2_codes(t.body)
+                fid, codes = font2_codes(t.body, t.code)
                 fonts[fid] = codes
         except Exception as e:
             errors.append(("%s %s" % (place, tag_name(t.code)), str(e)))
@@ -427,9 +493,11 @@ class Exporter:
         self.types = types
         self.symbols = symbols
         self.fonts = fonts
+        self.jpeg_tables = b""  # the movie's JPEGTables (tag 8), which DefineBits images share
         self.assets = []
         self.errors = []
         self.written = set()
+        self.videos = {}  # stream id -> swfvideo.Stream
 
     def name(self, cid):
         entry = self.symbols.get(cid)
@@ -461,8 +529,9 @@ class Exporter:
             pass
         self.errors.append(("%s %s%s" % (place, tag_name(t.code), cid), str(e)))
 
-    HANDLERS = ((14, "sound"), (20, "image"), (21, "image"), (35, "image"), (36, "image"),
+    HANDLERS = ((14, "sound"), (6, "image"), (20, "image"), (21, "image"), (35, "image"), (36, "image"),
                 (87, "binary"), (11, "text"), (33, "text"), (37, "text"))
+    HANDLERS += ((60, "video"), (61, "video"))
 
     def handle(self, t, place):
         for code, kind in self.HANDLERS:
@@ -478,15 +547,20 @@ class Exporter:
         r = Reader(t.body)
         cid = r.u16()
         if t.code == 21:  # DefineBitsJPEG2: the image as it is (JPEG, PNG or GIF)
-            data = r.take(r.left())
-            notes = ["the image as it is"]
-            if data[:2] == b"\xff\xd9" and data[-2:] == b"\xff\xd8":  # the known SOI/EOI swap
-                data = b"\xff\xd8" + data[2:-2] + b"\xff\xd9"
-                notes.append("SOI and EOI were swapped: put back")
+            data, fixes = fix_jpeg(r.take(r.left()))
+            self.write("image", cid, image_ext(data), data, t.code, ["the image as it is"] + fixes)
+        elif t.code == 6:  # DefineBits: a JPEG whose tables are in the movie's one JPEGTables tag
+            data, fixes = fix_jpeg(r.take(r.left()))
+            if self.jpeg_tables:
+                tables, table_fixes = fix_jpeg(self.jpeg_tables)
+                data = join_jpeg_tables(tables, data)
+                notes = ["DefineBits: the JPEGTables put in front"] + fixes + ["JPEGTables: " + n for n in table_fixes]
+            else:
+                notes = ["DefineBits: no JPEGTables in the movie, the image as it is"] + fixes
             self.write("image", cid, image_ext(data), data, t.code, notes)
         elif t.code == 35:  # DefineBitsJPEG3: the image, then zlib alpha
             size = r.u32()
-            image = r.take(size)
+            image, fixes = fix_jpeg(r.take(size))
             alpha = zlib.decompress(r.take(r.left()))
             ext = image_ext(image)
             if ext == ".png":
@@ -499,11 +573,20 @@ class Exporter:
                     self.write("image", cid, ".png", png_bytes(w, h, rgba), t.code,
                                ["DefineBitsJPEG3: the alpha merged into the PNG"])
                     return
-            self.write("image", cid, ext, image, t.code, ["the image part of DefineBitsJPEG3"])
+            if ext == ".jpg":
+                merged = merge_jpeg_alpha(image, alpha)
+                if merged:
+                    w, h, rgba = merged
+                    self.write("image", cid, ".png", png_bytes(w, h, rgba), t.code,
+                               ["DefineBitsJPEG3: the alpha merged into the JPEG's pixels (Pillow)"])
+                    return
+            self.write("image", cid, ext, image, t.code, ["the image part of DefineBitsJPEG3"] + fixes)
             size = jpeg_size(image) if ext == ".jpg" else None
             if size and len(alpha) == size[0] * size[1]:
                 self.write("image", cid, ".png", png_bytes(size[0], size[1], alpha, color_type=0), t.code,
-                           ["the alpha of DefineBitsJPEG3 as a gray PNG: no JPEG decoder in the stdlib to combine"],
+                           ["the alpha of DefineBitsJPEG3 as a gray PNG: %s" % (
+                               "no Pillow to combine them" if _pillow() is None
+                               else "Pillow could not combine them")],
                            part="_alpha")
             else:
                 self.write("image", cid, ".bin", alpha, t.code,
@@ -515,6 +598,8 @@ class Exporter:
                 r.u8()  # the color table size, one more than it is: the data length says it
             raw = zlib.decompress(r.take(r.left()))
             rgba = lossless_rgba(fmt, w, h, raw, t.code == 36)
+            if t.code == 36:
+                rgba = swf.unpremultiply(rgba)  # PNG colours are straight
             self.write("image", cid, ".png", png_bytes(w, h, rgba), t.code,
                        ["%dx%d, format %d%s" % (w, h, fmt, " with alpha" if t.code == 36 else "")])
 
@@ -526,8 +611,15 @@ class Exporter:
         fmt, rate, size, stereo = flags >> 4, (flags >> 2) & 3, (flags >> 1) & 1, flags & 1
         samples = r.u32()
         data = r.take(r.left())
-        if fmt == 2:  # MP3
-            self.write("sound", cid, ".mp3", data, t.code, ["MP3, %d samples" % samples])
+        if fmt == 2:  # MP3: a signed 16-bit SeekSamples, then the MP3 frames
+            # (tools/as3export/embeds.py and tools/swftimeline drop the same two bytes, as FFDec does)
+            if len(data) >= 2:
+                seek = struct.unpack_from("<h", data, 0)[0]
+                self.write("sound", cid, ".mp3", data[2:], t.code,
+                           ["MP3, %d samples, seek %d" % (samples, seek)])
+            else:
+                self.write("sound", cid, ".mp3", data, t.code,
+                           ["MP3, %d samples, short data: no SeekSamples" % samples])
         elif fmt in (0, 3):  # uncompressed PCM
             hz = int(5512.5 * (1 << rate))
             bits = 16 if size else 8
@@ -539,6 +631,26 @@ class Exporter:
         else:
             self.write("sound", cid, ".adpcm" if fmt == 1 else ".bin", data, t.code,
                        ["sound format %d is not converted: the bytes as they are" % fmt])
+
+    # video: DefineVideoStream and its VideoFrames, written as FLV by write_videos() once every tag is read
+    def video(self, t):
+        if t.code == 60:
+            stream = swfvideo.read_stream(t.body)
+            self.videos[stream.cid] = stream
+            return
+        sid, num, packet = swfvideo.read_frame(t.body)
+        if sid not in self.videos:
+            raise ValueError("a frame of video stream %d, which is not defined" % sid)
+        swfvideo.add_frame(self.videos[sid], num, packet)
+
+    def write_videos(self, frame_rate):
+        for cid in sorted(self.videos):
+            stream = self.videos[cid]
+            data, notes = swfvideo.flv_bytes(stream, frame_rate)
+            self.write("video", cid, ".flv", data, 60, notes)
+            for num in stream.conflicts:
+                self.errors.append(("video %d frame %d" % (cid, num),
+                                    "two different packets for one frame: the first is kept"))
 
     # binary: DefineBinaryData
     def binary(self, t):
@@ -664,9 +776,12 @@ def export(path, outdir, types, manifest=False):
     fonts = collect_fonts(tags, errors) if "text" in types else {}
     symbols = collect_symbols(tags, movie, errors)
     ex = Exporter(path, outdir, set(types), symbols, fonts)
+    ex.jpeg_tables = next((t.body for t, _place in tags if t.code == 8), b"")  # one a movie
     ex.errors = errors  # one list: the reader's, the fonts', the symbols' and the tags'
     for t, place in tags:
         ex.handle(t, place)
+    if "video" in types and ex.videos:
+        ex.write_videos(movie.frame_rate if movie else raw_frame_rate(path))
     if "symbolclass" in types:
         ex.symbols_csv()
     if manifest:

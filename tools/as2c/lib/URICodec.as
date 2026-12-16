@@ -1,5 +1,6 @@
 // The work of the top-level escape / unescape / encodeURI(Component) / decodeURI(Component)
-// (ECMA-262 15.1.3 and the AS3 escape rules); not an AS3 class. Strings are code points (BMP).
+// (ECMA-262 15.1.3 and the AS3 escape rules); not an AS3 class. Strings are UTF-16 units: encodeURI turns a
+// surrogate pair into one 4-byte UTF-8 character, and decodeURI makes one again for a character above U+FFFF (audit YM7).
 package
 {
 	public class URICodec

@@ -19,9 +19,10 @@ class EmitClasses:
         source = meta[0].args.get("source") or meta[0].args.get("")
         if not source:
             return []
-        path = self.embed_path(ci, source.lstrip("/")) if source.startswith("/") else self.embed_path(ci, source)
-        if source.startswith("/"):
-            path = self.real_case(source.lstrip("/"))
+        # "/x" is from the source root, anything else from the class's folder. The root case was first looked up
+        # in the class's folder too, and a file there with the name in another case went into the report as
+        # a letter-case fix that was not made (audit CODE_REVIEW_TOOLS_C 2026-12-08, emit_classes.py:22-24)
+        path = self.real_case(source.lstrip("/")) if source.startswith("/") else self.embed_path(ci, source)
         ext = path.rsplit(".", 1)[-1].lower()
         if ext in ("png", "jpg", "jpeg", "gif") and self.w.find(ci.name, "bitmapData") is not None:
             owner = self.w.find(ci.name, "bitmapData").owner.name
@@ -470,6 +471,12 @@ class EmitClasses:
             if not w.is_subclass(ci.name, root):
                 continue
             m = w.find_instance(ci.name, mname)
+            if m is not None and m.access == "'p'" and m.owner.name != root:
+                # a subclass's private member of this name is another member, not the override (audit
+                # CODE_REVIEW_TOOLS_B 2026-12-08, T_PrivateNotOverride): the slot keeps the inherited one
+                m = next((c.members[mname] for c in w.chain(ci.name)
+                          if mname in c.members and not c.members[mname].static
+                          and (c.members[mname].access != "'p'" or c.name == root)), None)
             if m is None and mname.endswith("="):
                 m = w.find_instance(ci.name, mname[:-1])
                 if m is not None and m.kind != "field":

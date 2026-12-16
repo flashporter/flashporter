@@ -19,6 +19,7 @@ from pathlib import Path
 from bytecode import DecodeError, Reader, decode_block, walk
 
 TAG_NAMES = {
+    46: "DefineMorphShape", 84: "DefineMorphShape2",
     0: "End", 1: "ShowFrame", 4: "PlaceObject", 5: "RemoveObject", 7: "DefineButton",
     12: "DoAction", 26: "PlaceObject2", 28: "RemoveObject2", 34: "DefineButton2",
     39: "DefineSprite", 43: "FrameLabel", 56: "ExportAssets", 59: "DoInitAction",
@@ -144,6 +145,8 @@ def read_matrix(r):
     n = b.read(5)
     tx, ty = b.signed(n) / 20.0, b.signed(n) / 20.0
     b.align()
+    if b.byte() > len(r.data):
+        raise ValueError("truncated MATRIX")
     r.at = b.byte()
     return (a, bb, cc, d, tx, ty)
 
@@ -163,8 +166,33 @@ def read_cxform(r, alpha):
         for _ in range(4 if alpha else 3):
             b.signed(n)
     b.align()
+    if b.byte() > len(r.data):
+        raise ValueError("truncated CXFORM")
     r.at = b.byte()
     return opacity
+
+
+def _f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def unpremultiply(rgba):
+    """DefineBitsLossless2 keeps its colours multiplied by alpha; a PNG (and a straight-alpha drawing) keeps them
+    straight. FFDec's arithmetic in Java floats, `(int) (c * (255f / a))`, as tools/as3export/embeds.py, so an
+    exported picture has FFDec's bytes."""
+    out = bytearray(rgba)
+    table = {}
+    for i in range(0, len(out), 4):
+        a = out[i + 3]
+        if a == 0:
+            out[i] = out[i + 1] = out[i + 2] = 0
+        elif a < 255:
+            mul = table.get(a)
+            if mul is None:
+                mul = table[a] = _f32(255.0 / a)
+            for k in range(3):
+                out[i + k] = min(255, int(_f32(out[i + k] * mul)))
+    return bytes(out)
 
 
 def read_rect(data, at):
@@ -174,6 +202,8 @@ def read_rect(data, at):
     x0, x1 = b.signed(n), b.signed(n)
     y0, y1 = b.signed(n), b.signed(n)
     b.align()
+    if b.byte() > len(data):
+        raise ValueError("truncated RECT")
     return (x1 - x0) / 20.0, (y1 - y0) / 20.0, b.byte()
 
 
@@ -323,7 +353,7 @@ def _read_edit_text(body):
         r.u16()  # fontId
     if more & 0x80:
         r.cstr()  # fontClass
-    if flags & 0x01:
+    if flags & 0x01 or more & 0x80:
         r.u16()  # fontHeight
     if flags & 0x04:
         r.take(4)  # textColor
@@ -338,11 +368,13 @@ def _read_edit_text(body):
 def _timeline(body, movie, place, version):
     tl = Timeline()
     frame = []
+    saw_show = False
     for t in tag_stream(body):
         code, b = t.code, t.body
         if code == 1:  # ShowFrame
             tl.frames.append(frame)
             frame = []
+            saw_show = True
         elif code == 82:  # DoABC
             movie.has_abc = True
             frame.append(t)
@@ -397,7 +429,6 @@ def _timeline(body, movie, place, version):
                 movie.edit_vars[cid] = (var_name, is_html)
             except (DecodeError, IndexError):
                 pass
-            tl.stream_blocks.append(b)
             frame.append(t)
         elif code == 43 and len(b) >= 2:  # FrameLabel
             r = Reader(b)
@@ -405,9 +436,39 @@ def _timeline(body, movie, place, version):
             frame.append(t)
         else:
             frame.append(t)
-    if frame:
-        tl.frames.append(frame)
+    if frame and not saw_show:
+        tl.frames.append(frame)  # trailing tags after the last ShowFrame are not another frame
     return tl
+
+
+def decompress(data, path=None):
+    """The body after the 8-byte header of a FWS, CWS or ZWS movie: the one copy every tool reads a SWF with.
+    A ValueError names `path` when it is given. ZWS: the 8-byte header, the compressed length (u32), the 5 LZMA
+    properties bytes, then a raw LZMA1 stream."""
+    where = "" if path is None else "%s: " % path
+    sig = data[:3]
+    if sig == b"FWS":
+        return data[8:]
+    if sig == b"CWS":
+        import zlib
+        return zlib.decompress(data[8:])
+    if sig == b"ZWS":
+        import lzma
+        if len(data) < 17:
+            raise ValueError("%sZWS shorter than its header" % where)
+        size = struct.unpack_from("<I", data, 8)[0]
+        stream = data[12:12 + size]
+        if len(stream) < 5:
+            raise ValueError("%sZWS with a compressed length of %d" % (where, size))
+        props, dict_size = stream[0], struct.unpack_from("<I", stream, 1)[0]
+        filters = [{"id": lzma.FILTER_LZMA1, "dict_size": max(dict_size, 4096),
+                    "lc": props % 9, "lp": (props // 9) % 5, "pb": props // 45}]
+        body = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters).decompress(stream[5:])
+        expected = struct.unpack_from("<I", data, 4)[0]
+        if expected and len(body) + 8 != expected:
+            raise ValueError("%sZWS says %d bytes, %d decompressed" % (where, expected, len(body) + 8))
+        return body
+    raise ValueError("%s%r is not a SWF (FWS, CWS or ZWS)" % (where, sig))
 
 
 def read(path):
@@ -415,31 +476,8 @@ def read(path):
     data = path.read_bytes()
     if len(data) < 8:
         raise ValueError("%s: shorter than a SWF header" % path)
-    sig, version = data[:3], data[3]
-    if sig == b"CWS":
-        import zlib
-        body = zlib.decompress(data[8:])
-    elif sig == b"FWS":
-        body = data[8:]
-    elif sig == b"ZWS":
-        # the 8-byte header, the compressed length (u32), the 5 LZMA properties
-        # bytes, then a raw LZMA1 stream (as swfexport.decompress)
-        import lzma
-        if len(data) < 17:
-            raise ValueError("%s: ZWS shorter than its header" % path)
-        size = struct.unpack_from("<I", data, 8)[0]
-        stream = data[12:12 + size]
-        if len(stream) < 5:
-            raise ValueError("%s: ZWS with a compressed length of %d" % (path, size))
-        props, dict_size = stream[0], struct.unpack_from("<I", stream, 1)[0]
-        filters = [{"id": lzma.FILTER_LZMA1, "dict_size": max(dict_size, 4096),
-                    "lc": props % 9, "lp": (props // 9) % 5, "pb": props // 45}]
-        body = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters).decompress(stream[5:])
-        expected = struct.unpack_from("<I", data, 4)[0]
-        if expected and len(body) + 8 != expected:
-            raise ValueError("%s: ZWS says %d bytes, %d decompressed" % (path, expected, len(body) + 8))
-    else:
-        raise ValueError("%s: %r is not read (compressed SWF: FWS, CWS or ZWS)" % (path, sig))
+    version = data[3]
+    body = decompress(data, path)
     w, h, at = read_rect(body, 0)
     rate = struct.unpack_from("<H", body, at)[0] / 256.0
     count = struct.unpack_from("<H", body, at + 2)[0]

@@ -47,9 +47,10 @@ without the taken depths, with its entries on top. (Version 1 wrote every placem
 cube was 835 000 of them, 38 MB in the program; as changes it is 2 700.) A button's four states are whole.
 
 Sounds: the StartSound tags of a sprite's frames (GROW CUBE's effects and music are clips that start them). With
-`sounds_dir` the exporter writes the MP3 of every sound used as `<sound id>.mp3`; `tools/port.py assets` makes them
-`_swf/sound<id>.mp3.dsp`, and the program starts one when its frame is entered (a jump included). MP3 sounds only;
-an envelope, an in point and an out point are left out.
+`sounds_dir` the exporter writes every sound used (MP3 as `<sound id>.mp3`, PCM and ADPCM decoded to
+`<sound id>.wav`; format 0 is native little-endian like format 3); `tools/port.py assets` makes them
+`_swf/sound<id>.dsp`/sources, and the program starts one when its frame is entered (a jump included). MP3, PCM
+and ADPCM are supported; an envelope, an in point and an out point are left out.
 
 Character 0 is the root timeline. `key` is the frame that placed the instance: the same depth, character and key
 in another frame is the same instance. Edit text flags: 1 multiline, 2 word wrap, 4 password, 8 selectable,

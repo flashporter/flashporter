@@ -47,7 +47,9 @@ def field_name(name):
 
 def utf(text):
     """as ByteArray.readUTF takes it"""
-    data = text.encode("utf-8")[:0xFFFF]
+    data = text.encode("utf-8")
+    if len(data) > 0xFFFF:  # cut at a character's start: half a character is not UTF-8
+        data = data[:0xFFFF].decode("utf-8", "ignore").encode("utf-8")
     return struct.pack(">H", len(data)) + data
 
 
@@ -60,6 +62,7 @@ class Swf:
         self.classes = {}  # id -> SymbolClass name
         self.exports = {}  # id -> ExportAssets name
         self.sounds = {}   # id -> (format, rate, is16, channels, sample_count, raw) of DefineSound
+        self.errors = []   # malformed tags read past: export() warns about each
         data = Path(path).read_bytes()
         body = movie.decompress(data)
         c = Cursor(body)
@@ -70,6 +73,8 @@ class Swf:
             if t.code in FONT_TAGS:
                 font = parse_font_tag(t.code, t.body)
                 self.fonts[font.id] = font
+            elif t.code in (11, 33, 37) and len(t.body) < 2:
+                self.errors.append("tag %d of %d bytes has no character id: left out" % (t.code, len(t.body)))
             elif t.code in (11, 33):
                 self.texts[struct.unpack_from("<H", t.body, 0)[0]] = (t.code, t.body)
             elif t.code == 37:
@@ -80,16 +85,15 @@ class Swf:
                 is16 = bool((how >> 1) & 1)
                 channels = 2 if (how & 1) else 1
                 self.sounds[sid] = (how >> 4, rate, is16, channels, scount, t.body[7:])
-            elif t.code == 56:
+            elif t.code in (56, 76):  # ExportAssets / SymbolClass: a cut tag keeps the names read before the cut
+                names = self.exports if t.code == 56 else self.classes
                 cur = Cursor(t.body)
-                for _ in range(cur.u16()):
-                    cid = cur.u16()
-                    self.exports[cid] = cur.cstr()
-            elif t.code == 76:
-                cur = Cursor(t.body)
-                for _ in range(cur.u16()):
-                    cid = cur.u16()
-                    self.classes[cid] = cur.cstr()
+                try:
+                    for _ in range(cur.u16()):
+                        cid = cur.u16()
+                        names[cid] = cur.cstr()
+                except EOFError as e:
+                    self.errors.append("tag %d is cut short (%s): the names after it are left out" % (t.code, e))
 
     # ---- timelines
 
@@ -270,7 +274,7 @@ def edit_record(swf, char):
     font_id = c.u16() if flags & 0x01 else None
     if more & 0x80:
         c.cstr()  # a font class
-    height = c.u16() if flags & 0x01 else 240
+    height = c.u16() if (flags & 0x01 or more & 0x80) else 240
     colour = (0, 0, 0, 255)
     if flags & 0x04:
         colour = tuple(c.take(4))
@@ -340,7 +344,7 @@ def frames(states):
     return out
 
 
-RAW_BE, ADPCM, MP3, RAW_LE = 0, 1, 2, 3  # DefineSound format numbers
+RAW_NATIVE, ADPCM, MP3, RAW_LE = 0, 1, 2, 3  # DefineSound format numbers (format 0 and 3 are little-endian here)
 _ADPCM_STEPS = (
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
     73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
@@ -358,6 +362,9 @@ _ADPCM_INDEX_TABLES = {
 
 def wav_bytes(pcm, rate, channels, bits=16):
     """Wrap raw PCM frames in a standard 44-byte RIFF/WAVE header."""
+    # the header holds the rate and the byte rate (rate * bytes per frame) as 32-bit fields
+    if channels not in (1, 2) or bits not in (8, 16) or not 0 < rate * channels * (bits // 8) <= 0xFFFFFFFF:
+        raise ValueError("a WAV of %r channels, %r bits, %r Hz is not written" % (channels, bits, rate))
     block_align = channels * (bits // 8)
     byte_rate = rate * block_align
     riff_size = 36 + len(pcm)
@@ -455,7 +462,7 @@ def sound_events(swf, char, used, warn):
         if sid not in swf.sounds:
             continue  # a sound the SWF does not define
         fmt = swf.sounds[sid][0]
-        if fmt not in (RAW_BE, ADPCM, MP3, RAW_LE):
+        if fmt not in (RAW_NATIVE, ADPCM, MP3, RAW_LE):
             warn("  [warn] timeline: sound %d codec (%d) is not carried over" % (sid, fmt))
             continue
         used.add(sid)
@@ -479,6 +486,8 @@ def alpha_mask_bytes(rgba):
 
 def tile_region(w, h, rgba):
     """Keep only the painted part of a page. None represents a transparent page."""
+    if w <= 0 or h <= 0 or len(rgba) != w * h * 4:
+        raise ValueError("tile_region: %r x %r with %d bytes" % (w, h, len(rgba)))
     alpha = rgba[3::4]
     used = alpha.strip(b"\0")
     if not used:
@@ -501,6 +510,8 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False):
     """writes out_dir/timeline.bin and its pictures; -> {"sprites": n, "pictures": n, ...}. With sounds_dir the
     MP3 of every sound a frame starts is written there as <sound id>.mp3 (tools/port.py makes them .dsp)."""
     swf = Swf(swf_path)
+    for error in swf.errors:
+        warn("  [warn] timeline: %s" % error)
     m = swf.m
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -604,17 +615,11 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False):
                 ext = "wav"
                 pcm = decode_swf_adpcm(raw, channels, scount)
                 data = wav_bytes(pcm, rate, channels, 16)
-            elif fmt in (RAW_BE, RAW_LE):
+            elif fmt in (RAW_NATIVE, RAW_LE):
                 ext = "wav"
                 bits = 16 if is16 else 8
-                pcm = raw
-                if fmt == RAW_BE and is16 and len(pcm) >= 2:
-                    # 16-bit uncompressed big-endian -> little-endian WAV.
-                    swapped = bytearray(len(pcm))
-                    swapped[0::2] = pcm[1::2]
-                    swapped[1::2] = pcm[0::2]
-                    pcm = bytes(swapped)
-                data = wav_bytes(pcm, rate, channels, bits)
+                # Format 0 is host-endian (little-endian on the PC/3DS) and format 3 is little-endian.
+                data = wav_bytes(raw, rate, channels, bits)
             else:
                 continue
             target = sounds_dir / ("%d.%s" % (sid, ext))

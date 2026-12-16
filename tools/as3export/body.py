@@ -28,7 +28,7 @@ import re
 from dataclasses import dataclass, field
 
 from decompile import (COND, COND2_OPS, P_ADD, P_AND, P_ATOM, P_EQ, P_MEMBER, P_OR, P_REL, P_UNARY, SKIP,
-                       MethodEmitter, Value, binary, paren, stack_shape)
+                       MethodEmitter, Value, binary, has_effect, paren, stack_shape)
 
 P_COND = 15
 P_ASSIGN = 10
@@ -934,9 +934,16 @@ class Body:
         if name is None:
             self.emit(blk, ex.fallback(ins, 0))
             return
+        stack = ex.stack
+        if name == "dxnslate":
+            ex.pop(ins)
+            return
+        if name == "popscope":
+            if self.scopes:
+                self.scopes.pop()
+            return
         if name in SKIP or name in NOISE:
             return
-        stack = ex.stack
         if name == "pushscope" or name == "pushwith":
             v = ex.pop(ins)
             if v.kind in ("assign", "call", "new"):
@@ -946,10 +953,6 @@ class Body:
                 if v.kind == "assign":
                     v = Value(v.text.split(" = ", 1)[0], P_ATOM, "local")
             self.scopes.append(v)
-            return
-        if name == "popscope":
-            if self.scopes:
-                self.scopes.pop()
             return
         if name == "getscopeobject":
             i = ins.operands[0][1]
@@ -1026,12 +1029,21 @@ class Body:
         if name in CONVERT_TYPES:
             v = ex.pop(ins)
             t = CONVERT_TYPES[name]
-            if vtype(v) == t or (t == "String" and v.kind == "str") or v.kind == "null" and t == "String":
+            if name == "converts":
+                if vtype(v) == t or v.kind == "str":
+                    r = Value(v.text, v.prec, v.kind, v.raw)
+                else:
+                    r = Value("String(%s)" % v.text, P_MEMBER, "value", v.raw)
+            elif name == "coerce_s" and v.kind in ("null", "undefined"):
+                r = Value("null", P_ATOM, "null")
+            elif vtype(v) == t or (t == "String" and v.kind == "str") or v.kind == "null" and t == "String":
                 r = Value(v.text, v.prec, v.kind, v.raw)
             else:
                 r = Value("%s(%s)" % (t, v.text), P_MEMBER, v.kind if v.kind == "inc" else "value", v.raw)
             if hasattr(v, "base"):
                 r.base = v.base
+            if has_effect(v):
+                r.effect = True
             r.conv_of = v      # `dup; convertb; iftrue` is a || b: make_ternary compares the kept value with this
             stack.append(typed(r, t))
             r.strong = True
@@ -1078,7 +1090,7 @@ class Body:
             return
         if name == "pop":
             v = ex.pop(ins)
-            if v.kind in ("call", "new", "delete", "assign", "member", "function"):
+            if v.kind in ("call", "new", "delete", "assign", "member", "function") or getattr(v, "effect", False):
                 self.emit(blk, v.text + ";")
             return
         if self.xml_step(ins, stack):

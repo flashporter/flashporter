@@ -30,6 +30,11 @@ class EmitTypes:
     def is_ptr(self, ct):
         return ct is not None and ct.endswith("*") and ct != "const char *"
 
+    def is_interface(self, t):
+        """an interface-typed value is a void * to an object with a class header (as3rt.h any_obj)"""
+        ci = self.w.classes.get(t)
+        return ci is not None and ci.interface
+
     @staticmethod
     def vector_elem(t):
         """Vector.<T> -> T (None for anything else). A Vector is an As3List of Any in C; its element type
@@ -65,6 +70,28 @@ class EmitTypes:
             return "ANY_UNDEF"
         return "NULL"
 
+    def attr_list(self, e):
+        """x.@name as the XMLList it is in AS3: the attribute nodes of that name (Xml_attributes' items: copies, with
+        no parent: ADAPTATION, the run time keeps an element's attributes as names and texts). It was its text cast
+        to a list (`(As3List *)Xml_attr(...)`: a string read as a list, which crashed: T_XmlAttrList).
+        A loop before the statement, like a filter (x_Filter), so only for an element held in a variable and a name
+        that is a constant or a variable: reading them earlier changes nothing. Else an untranslated place"""
+        el, key = e.val
+        if key == '"*"':
+            return "Xml_attributes(%s)" % el
+        if not re.fullmatch(r"\w+", el) or not (re.fullmatch(r'"[\w.\-]*"', key) or re.fullmatch(r"\w+", key)):
+            return self.todo(None, "an XML attribute of an expression as an XMLList (hold the XML in a variable first)")
+        k, all_, out, i, a = (self.new_tmp(t) for t in ("const char *", "As3List *", "As3List *", "uint32_t", "As3Xml *"))
+        self.pre += ["%s = %s;" % (k, key), "if (%s == NULL) {" % k, '\t%s = "null";' % k, "}",
+                     "%s = Xml_attributes(%s);" % (all_, el), "%s = List_new();" % out,
+                     "for (%s = 0; %s < %s->length; %s++) {" % (i, i, all_, i),
+                     "\t%s = (As3Xml *)any_to_obj(List_get(%s, (int32_t)%s));" % (a, all_, i),
+                     '\tif (%s != NULL && (strcmp(%s, "*") == 0 || strcmp(%s->name, %s) == 0)) {' % (a, k, a, k),
+                     "\t\tList_push(%s, any_obj(%s));" % (out, a),
+                     "\t}",
+                     "}"]
+        return out
+
     def conv(self, e, t, ct=None, node=None):
         """E -> C text of type (t, ct)"""
         if ct is None:
@@ -91,6 +118,8 @@ class EmitTypes:
         if e.kind == "assign":
             e = E("(%s)" % c, e.t, e.ct)
             c = e.c
+        if e.kind == "attr" and e.val is not None and ct == "As3List *":
+            return self.attr_list(e)
         if sct == ct:
             return c
         if sct.endswith(" *") and sct[:-2] in VALUE_STRUCTS and sct[:-2] in ("Point", "Rectangle", "Matrix", "ColorTransform"):
@@ -100,6 +129,10 @@ class EmitTypes:
                 return "%s_toString(%s)" % (sct[:-2], c)
             if ct in NUM_CT:
                 return "as3_struct_num(%s)" % c if ct == "Number" else "((void)(%s), 0)" % c
+        if sct in ("Point", "Rectangle", "Matrix", "ColorTransform") and (ct == "const char *" or ct in NUM_CT):
+            # the value itself (a getter's result: rect.size, rect.topLeft): its address, then as above
+            ptr = "&%s" % c if self.is_lvalue(c) else "(%s[]){%s}" % (sct, c)
+            return self.conv(E(ptr, e.t, sct + " *"), t, ct)
         if ct == "As3List *" and sct.replace("const ", "") in ("int32_t *", "uint32_t *", "Number *"):
             # a C array has no length: casting it to an Array would read garbage
             raise ValueError("C array %s used as an AS3 Array: an engine function must return an As3List" % c)
@@ -119,7 +152,7 @@ class EmitTypes:
             undef = {"Any": "ANY_UNDEF", "Number": "NAN", "bool": "false"}.get(ct, "0" if ct in NUM_CT else "NULL")
             return "((void)(%s), %s)" % (c, undef)
         if ct == "Any":
-            if e.t == "Class" and sct == "const void *":
+            if e.t == "Class" and sct in ("const void *", "const As3Class *"):
                 return "any_classref(%s)" % c  # a class or an embedded file: decided at run time
             if sct in NUM_CT:
                 return "any_num(%s)" % c
@@ -167,7 +200,9 @@ class EmitTypes:
             return "((%s)any_to_obj(%s))" % (ct, c)
         if ct == "bool":
             if sct in NUM_CT:
-                return "as3_truthy(%s)" % c if sct == "Number" else "(%s != 0)" % c
+                # a C double or float (an engine field) can be NaN too, which is false in AS3 (audit
+                # CODE_REVIEW_TOOLS_C 2026-12-08: `(x != 0)` is true for NaN)
+                return "as3_truthy(%s)" % c if sct in ("Number", "double", "float") else "(%s != 0)" % c
             if sct == "const char *":
                 return "as3_str_truthy(%s)" % c
             return "(%s != NULL)" % c
@@ -195,7 +230,7 @@ class EmitTypes:
                 # pointer was taken for the number
                 inner = "as3_str_num(%s(%s))" % ("Xml_toString" if sct == "As3Xml *" else "XmlList_toString", c)
                 return inner if ct == "Number" else ("AS3_INT(%s)" if ct == "int32_t" else "AS3_UINT(%s)") % inner
-            if e.t not in ("Class", "Function") and sct.endswith("*") and sct not in ("void *", "const void *"):
+            if e.t not in ("Class", "Function") and sct.endswith("*") and (sct not in ("void *", "const void *") or self.is_interface(e.t)):
                 # an object as a number: its valueOf() (as3rt.c as3_obj_num); the address was compared before
                 # (`new Date(5) < new Date(6)`, T_Date)
                 inner = "as3_obj_num(%s)" % c
@@ -206,6 +241,8 @@ class EmitTypes:
                 if e.t == "Class" and c != "NULL" and not c.startswith('"'):
                     # a class ("[class Name]") or an embedded file (its path): decided at run time
                     return "any_to_str(any_classref(%s))" % c
+                if self.is_interface(e.t):
+                    return c if c == "NULL" else "as3_obj_str(%s)" % c
                 return c if c == "NULL" or c.startswith('"') or e.t == "Class" else "(const char *)%s" % c
             if sct in NUM_CT:
                 return "as3_num_str(%s)" % c
@@ -224,6 +261,10 @@ class EmitTypes:
             return "as3_obj_str(%s)" % c
         if ct == "As3Xml *" and sct == "As3List *":
             return self.xml_first(e)
+        if ct == "As3Xml *" and sct == "const char *":
+            # AVM2's coerce XML parses a String, and a null one stays null (XML_AUDIT X-19): the pointer cast
+            # below read the text's memory as an As3Xml
+            return "any_to_xml(any_str(%s))" % c
         if ct in VALUE_STRUCTS:
             if sct == ct + " *" or sct == "const " + ct + " *":
                 return "(*%s)" % c

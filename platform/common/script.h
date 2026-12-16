@@ -6,7 +6,7 @@
  *   <frame> btn A up
  *   <frame> touch 160 120      stylus down at lower-screen pixel x y
  *   <frame> touch up
- *   <frame> circle 0.5 -1.0    Circle Pad position (x y, each -1..1)
+ *   <frame> circle 0.5 -1.0    Circle Pad position (x y, each -1..1; mapped to the direction buttons at 0.5)
  *   seed 0.25                  FlxG.globalSeed start value (0..1)
  *   slider 0.8                 3D slider (0..1)
  *   freeze 600                 3DS only: stop advancing after this frame (the picture stays)
@@ -71,5 +71,7 @@ int Script_load(const char *path);
 void Script_apply(uint32_t frame, ScriptState *state);
 /* receives the text after "do" of each `do` line when its frame comes; NULL = such lines are ignored */
 extern void (*Script_doHook)(const char *command);
+/* called with the frame's clock value when a clock/steps event is applied, before its `do` commands run */
+extern void (*Script_clockHook)(int32_t clockMs);
 
 #endif

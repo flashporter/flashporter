@@ -8,10 +8,12 @@ A frame is 1-based here (the CLI's --frame is 0-based). PlaceObject / 2 / 3,
 RemoveObject / 2 and ShowFrame are played; a nested sprite plays its own
 timeline, one frame a parent frame, looping (its scripts are not run) and
 limited by MAX_DEPTH. A placement's clip depth masks the objects under it.
+A morph shape placement is drawn at its PlaceObject2/3 ratio (0 without one).
 """
 import math
 from dataclasses import dataclass, replace
 
+import morph
 import raster
 import shape
 from swfread import (IDENTITY, IDENTITY_CX, Cursor, apply, apply_cx, combine_cx, compose,
@@ -32,7 +34,10 @@ class Placed:
     placed_frame: int = 1
     name: str = ""
     visible: bool = True
+    visible_set: bool = False
     blend: int = 0           # PlaceObject3's blend mode (0 and 1: normal)
+    blend_set: bool = False
+    ratio: int | None = None
 
 
 @dataclass
@@ -82,8 +87,8 @@ def _tag(tag, dl, n, errors):
         c = _cur(tag)
         char, depth = c.u16(), c.u16()
         matrix = read_matrix(c)
-        mult, add = read_cxform(c, False)
-        _place(dl, Placed(char, depth, matrix, cxform(mult, add), placed_frame=n))
+        cx = cxform(*read_cxform(c, False)) if c.left() > 0 else IDENTITY_CX
+        _place(dl, Placed(char, depth, matrix, cx, placed_frame=n))
     elif code == 26:  # PlaceObject2
         c = _cur(tag)
         f = c.u8()
@@ -92,7 +97,7 @@ def _tag(tag, dl, n, errors):
         rec.matrix = read_matrix(c) if f & 0x04 else None
         rec.cxform = cxform(*read_cxform(c, True)) if f & 0x08 else None
         if f & 0x10:
-            c.u16()  # ratio (a morph shape's)
+            rec.ratio = c.u16()
         if f & 0x20:
             rec.name = c.cstr()
         rec.clip_depth = c.u16() if f & 0x40 else None
@@ -107,7 +112,7 @@ def _tag(tag, dl, n, errors):
         rec.matrix = read_matrix(c) if f & 0x0004 else None
         rec.cxform = cxform(*read_cxform(c, True)) if f & 0x0008 else None
         if f & 0x0010:
-            c.u16()  # ratio
+            rec.ratio = c.u16()
         if f & 0x0020:
             rec.name = c.cstr()
         rec.clip_depth = c.u16() if f & 0x0040 else None
@@ -116,10 +121,12 @@ def _tag(tag, dl, n, errors):
             skip_filters(c)
         if f & 0x0200:  # blend mode
             rec.blend = c.u8()
+            rec.blend_set = True
         if f & 0x0400:  # bitmap cache
             c.u8()
         if f & 0x2000:  # visible
             rec.visible = c.u8() != 0
+            rec.visible_set = True
         if f & 0x4000:  # background colour
             c.take(4)
         if f & 0x0080:  # clip actions: scripts, not run
@@ -145,16 +152,15 @@ def _place(dl, rec):
     rec.matrix = IDENTITY if rec.matrix is None else rec.matrix
     rec.cxform = IDENTITY_CX if rec.cxform is None else rec.cxform
     rec.clip_depth = 0 if rec.clip_depth is None else rec.clip_depth
-    if rec.visible:
-        dl[rec.depth] = rec
-    else:
-        dl.pop(rec.depth, None)
+    dl[rec.depth] = rec  # hidden placements stay so a later HasVisible=1 Move can show them
 
 
 def _move(dl, rec, move, errors):
     old = dl.get(rec.depth)
     if move and old is not None:
         old = dl[rec.depth] = replace(old)
+        if rec.ratio is not None:
+            old.ratio = rec.ratio
         if rec.char is not None:
             old.char = rec.char
             old.placed_frame = rec.placed_frame
@@ -164,12 +170,12 @@ def _move(dl, rec, move, errors):
             old.cxform = rec.cxform
         if rec.clip_depth is not None:
             old.clip_depth = rec.clip_depth
-        if rec.blend:
+        if rec.blend_set:
             old.blend = rec.blend
         if rec.name:
             old.name = rec.name
-        if not rec.visible:
-            del dl[rec.depth]
+        if rec.visible_set:
+            old.visible = rec.visible
         return
     if rec.char is None:
         _error(errors, "a placement at depth %d with no character" % rec.depth)
@@ -203,6 +209,8 @@ def expand(m, items, frame, matrix=IDENTITY, cx=IDENTITY_CX, depth=0, stack=(), 
     for it in sorted(items, key=lambda i: i.depth):
         while masks and it.depth > masks[-1][0]:
             masks.pop()
+        if not it.visible:
+            continue
         mtx = compose(matrix, it.matrix)
         cxx = combine_cx(cx, it.cxform)
         if it.char in m.sprites:
@@ -217,6 +225,8 @@ def expand(m, items, frame, matrix=IDENTITY, cx=IDENTITY_CX, depth=0, stack=(), 
             layers = expand(m, inner, child, mtx, cxx, depth + 1, stack + (it.char,), errors)
         elif it.char in m.buttons:
             layers = _button_layers(m, it.char, mtx, cxx, depth, stack, errors)
+        elif it.char in m.morphshapes:
+            layers = [Layer("shape", morph.interpolate(*m.morphshapes[it.char], it.ratio or 0), mtx, cxx)]
         elif it.char in m.shapes:
             layers = [Layer("shape", m.shapes[it.char], mtx, cxx)]
         elif it.char in m.bitmaps:
@@ -256,10 +266,12 @@ def _button_layers(m, bid, matrix, cx, depth, stack, errors):
 def scene_points(m, items, frame, matrix=IDENTITY, depth=0, stack=()):
     """Every placed character's bounds corners through the placement matrices,
     in the parent space (twips): the canvas is their union. A character that is
-    not drawn (a button, text, a morph shape) still gives its room, as FFDec's
+    not drawn (text, an unsupported tag) still gives its room, as FFDec's
     export does, and a button the characters of its states."""
     pts = []
     for it in items:
+        if not it.visible:
+            continue
         pts += _char_points(m, it.char, compose(matrix, it.matrix), frame, it.placed_frame, depth, stack)
     return pts
 
@@ -275,6 +287,10 @@ def _char_points(m, char, mtx, frame, placed_frame, depth, stack):
         return scene_points(m, play(frames, child), child, mtx, depth + 1, stack + (char,))
     if char in m.shapes:
         x0, x1, y0, y1 = m.shapes[char].bounds
+    elif char in m.morphshapes:
+        a, b = m.morphshapes[char]
+        x0, x1, y0, y1 = (op(x, y) for op, x, y in
+                          zip((min, max, min, max), a.bounds, b.bounds))
     elif char in m.bitmaps:
         bm = m.bitmaps[char]
         x0, y0, x1, y1 = 0, 0, bm.width * 20, bm.height * 20

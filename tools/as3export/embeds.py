@@ -13,7 +13,7 @@ ids), so the names must be FFDec's:
   leaves such an Embed out, as with FFDec's export).
 
 Pictures: DefineBitsLossless/2 as PNG (the colours as FFDec writes them: see unpremultiply), sounds: MP3 as it is in
-the SWF, data: DefineBinaryData as it is.
+the SWF (without the 2-byte SeekSamples), PCM/ADPCM as WAV, data: DefineBinaryData as it is.
 """
 import struct
 import sys
@@ -21,13 +21,13 @@ import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-for sub in ("../swfexport", "../avm1", "../swffont"):
+for sub in ("../swfexport", "../avm1", "../swffont", "../swftimeline"):
     p = str((HERE / sub).resolve())
     if p not in sys.path:
         sys.path.insert(0, p)
 
 import export_assets as ea  # noqa: E402
-from bytecode import Reader  # noqa: E402
+from bytecode import DecodeError, Reader  # noqa: E402
 
 IMAGE_TAGS = (20, 21, 35, 36)
 SOUND_TAG = 14
@@ -57,9 +57,7 @@ class Embeds:
             if t.code == 9 and len(t.body) >= 3:
                 self.background = t.body[0] << 16 | t.body[1] << 8 | t.body[2]
             elif t.code == 76 and self.document is None:
-                r = Reader(t.body)
-                for _ in range(r.u16()):
-                    cid, name = r.u16(), r.cstr()
+                for cid, name in self.symbol_entries(t):
                     if cid == 0:
                         self.document = name
         for t, _place in tags:
@@ -69,10 +67,7 @@ class Embeds:
             elif t.code == 73 and len(t.body) >= 2:
                 self.align_zones.add(struct.unpack_from("<H", t.body, 0)[0])
             elif t.code in (56, 76):
-                r = Reader(t.body)
-                for _ in range(r.u16()):
-                    cid = r.u16()
-                    name = r.cstr()
+                for cid, name in self.symbol_entries(t, report=True):
                     if cid:
                         self.names.setdefault(cid, []).append(name)
                         if t.code == 76:
@@ -83,6 +78,20 @@ class Embeds:
         for cid, names in self.class_names.items():
             for name in dict.fromkeys(names):
                 self.by_class[name] = cid
+
+    def symbol_entries(self, t, report=False):
+        """the (id, name) entries of an ExportAssets / SymbolClass tag; a cut tag gives the entries before the
+        cut (with report, the cut is recorded in errors)"""
+        out = []
+        r = Reader(t.body)
+        try:
+            for _ in range(r.u16()):
+                out.append((r.u16(), r.cstr()))
+        except DecodeError as e:
+            if report:
+                self.errors.append(("%s tag" % ("SymbolClass" if t.code == 76 else "ExportAssets"),
+                                    "cut short after %d entries: %s" % (len(out), e)))
+        return out
 
     def stem(self, cid):
         """<id>_<every ExportAssets / SymbolClass name, in tag order>, or <id> when classes share the character
@@ -139,18 +148,34 @@ class Embeds:
         if kind == "image":
             if t.code in (20, 36):
                 return self.stem(cid) + ".png"
-            data = t.body[2:] if t.code == 21 else t.body[6:]
+            if t.code == 21:
+                data = t.body[2:]
+            else:
+                size = struct.unpack_from("<I", t.body, 2)[0]
+                data = t.body[6:6 + size]
+            data = ea.fix_jpeg(data)[0]
             ext = ea.image_ext(data)
-            return self.stem(cid) + (".png" if t.code == 35 and ext == ".png" else ext)
+            if t.code == 35 and (ext == ".png" or (ext == ".jpg" and jpeg3_merged(t) is not None)):
+                return self.stem(cid) + ".png"
+            return self.stem(cid) + ext
         if kind == "sound":
             fmt = t.body[2] >> 4
             return self.stem(cid) + (".mp3" if fmt == 2 else ".wav")
         if kind == "binary":
             return self.stem(cid) + ".bin"
         if kind == "font":
-            info = self.font_info(cid)
+            try:
+                info = self.font_info(cid)
+            except DecodeError as e:  # a font tag cut before its name: no file, no [Embed] line
+                self.report(cid, e)
+                return None
             return "%s_%s.ttf" % (self.stem(cid), ea.safe_name(info["name"]))
         return None
+
+    def report(self, cid, e):
+        error = ("character %d" % cid, "%s: %s" % (type(e).__name__, e))
+        if error not in self.errors:  # the same character is asked for more than once
+            self.errors.append(error)
 
     # ---- files
     def write(self, outdir, only=None):
@@ -159,10 +184,12 @@ class Embeds:
         written = []
         ids = {cid for name, cid in self.by_class.items() if only is None or name in only}
         # every outline font, also the ones no class embeds (the text fields' fonts: Fear Less! 41_Arial.ttf)
-        ids |= {cid for cid, t in self.tags.items() if t.code in FONT_TAGS and font_glyph_count(t) > 0}
+        ids |= {cid for cid, t in self.tags.items() if t.code in FONT_TAGS and self.glyph_count(cid) > 0}
         for cid in sorted(ids):
             kind = self.kind(cid)
             if kind == "symbol":
+                continue
+            if self.file_name(cid) is None:
                 continue
             data = self.file_data(cid)
             if data is None:
@@ -190,6 +217,13 @@ class Embeds:
         return None
 
     # ---- fonts
+    def glyph_count(self, cid):
+        try:
+            return font_glyph_count(self.tags[cid])
+        except DecodeError as e:
+            self.report(cid, e)
+            return 0
+
     def font_info(self, cid):
         t = self.tags[cid]
         r = Reader(t.body)
@@ -260,47 +294,56 @@ def image_png(t):
             rgba = unpremultiply(rgba)
         return ea.png_bytes(w, h, rgba)
     if t.code == 21:
-        data = r.take(r.left())
-        if data[:2] == b"\xff\xd9" and data[-2:] == b"\xff\xd8":
-            data = b"\xff\xd8" + data[2:-2] + b"\xff\xd9"
-        return data
+        # FFDec writes the JPEG through its JpegFixer: no erroneous header, SOI and EOI in place
+        return ea.fix_jpeg(r.take(r.left()))[0]
     size = r.u32()
-    image = r.take(size)
+    image = ea.fix_jpeg(r.take(size))[0]
     alpha = zlib.decompress(r.take(r.left()))
-    merged = ea.merge_alpha(image, alpha) if ea.image_ext(image) == ".png" else None
+    ext = ea.image_ext(image)
+    if ext == ".png":
+        merged = ea.merge_alpha(image, alpha)
+    elif ext == ".jpg":
+        merged = ea.merge_jpeg_alpha(image, alpha)
+    else:
+        merged = None
     if merged:
         w, h, rgba = merged
         return ea.png_bytes(w, h, rgba)
     return image
 
 
-def f32(x):
-    return struct.unpack("<f", struct.pack("<f", x))[0]
+def jpeg3_merged(t):
+    """(w, h, RGBA) of a DefineBitsJPEG3 whose JPEG and alpha can be merged, or None
+    (no Pillow, a JPEG it cannot read, an alpha of the wrong size or broken data):
+    file_name names the file .png exactly when this is not None"""
+    try:
+        r = Reader(t.body)
+        r.u16()
+        image = r.take(r.u32())
+        alpha = zlib.decompress(r.take(r.left()))
+    except Exception:  # noqa: BLE001 - broken data: image_png reports it when it is written
+        return None
+    return ea.merge_jpeg_alpha(image, alpha)
 
 
-def unpremultiply(rgba):
-    """DefineBitsLossless2 keeps the colours multiplied by alpha; a PNG keeps them straight. FFDec multiplies in
-    Java floats, `(int) (c * (255f / a))` (c == a gives 254 for some a): the same arithmetic here, for the same
-    files (it matched all 5557 (c, a) pairs of five games' pictures, 2026-12-10)"""
-    out = bytearray(rgba)
-    table = {}
-    for i in range(0, len(out), 4):
-        a = out[i + 3]
-        if a == 0:
-            out[i] = out[i + 1] = out[i + 2] = 0
-        elif a < 255:
-            mul = table.get(a)
-            if mul is None:
-                mul = table[a] = f32(255.0 / a)
-            for k in range(3):
-                out[i + k] = min(255, int(f32(out[i + k] * mul)))
-    return bytes(out)
+unpremultiply = ea.unpremultiply  # one implementation, shared with swfexport
 
 
 def sound_data(t):
-    """the sound as FFDec writes it: MP3 frames without the 2-byte SeekSamples in front of them"""
+    """MP3 without the 2-byte SeekSamples; PCM/ADPCM wrapped as a proper RIFF/WAVE file."""
     fmt = t.body[2] >> 4
     data = t.body[7:]
     if fmt == 2:
         return data[2:]
+    if fmt in (0, 1, 3):
+        flags = t.body[2]
+        rate = (5512, 11025, 22050, 44100)[(flags >> 2) & 3]
+        channels = 2 if (flags & 1) else 1
+        is16 = (flags >> 1) & 1
+        samples = struct.unpack_from("<I", t.body, 3)[0]
+        if fmt == 1:
+            import export_timeline as et
+            return et.wav_bytes(et.decode_swf_adpcm(data, channels, samples), rate, channels, 16)
+        import export_timeline as et
+        return et.wav_bytes(data, rate, channels, 16 if is16 else 8)
     return data

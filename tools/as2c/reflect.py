@@ -99,10 +99,12 @@ def emit_reflect(em):
             base = m.name.rstrip("=")
             if m.kind == "field" and m.embed and not ci.engine:
                 # an [Embed] field (a file path in C): every one, because games build the name at run time
-                # (Kingdom's PlayState: this[objType + "Img"]); read as a String, like any_classref
-                ref = "embedref_%s_%s" % (ci.name, m.name)
-                out.append("static const char *%s = %s_%s;" % (ref, ci.name, m.name))
-                fields.append("{%s, 's', 0, 0, (void *)&%s, %s}" % (cstr(m.name), ref, m.access))
+                # (Kingdom's PlayState: this[objType + "Img"]); read as a Class value (K: any_classref)
+                # the C name is Class_scid(m), as emit_class writes it: a static and an instance member of one
+                # name (Img_static) did not link (audit CODE_REVIEW_TOOLS_C 2026-12-08, reflect.py:104)
+                ref = "embedref_%s_%s" % (ci.name, scid(m))
+                out.append("static const char *%s = %s_%s;" % (ref, ci.name, scid(m)))
+                fields.append("{%s, 'K', 0, 0, (void *)&%s, %s, NULL}" % (cstr(m.name), ref, m.access))
                 continue
             # translated Flixel: every member (AS3 reaches any of them by name: obj["onComplete"] = f)
             every = not ci.engine
@@ -115,7 +117,8 @@ def emit_reflect(em):
                         continue
                 else:
                     ct = em.ctype(m.type)
-                code = FIELD_CODES.get(ct)
+                # a Class variable holds a class or an embed's path: K reads and writes it as a Class value (T_EmbedByName)
+                code = "K" if m.type == "Class" and ct == "const void *" else FIELD_CODES.get(ct)
                 size = "0"
                 if code is None:
                     # how the value is boxed decides what the run time may do with it: only

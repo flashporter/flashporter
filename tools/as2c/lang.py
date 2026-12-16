@@ -13,7 +13,13 @@ port/lang/<language>.json lists texts by id:
 
 A plain entry replaces the literal. {"whole": ...} replaces the whole text the literal starts: the "+" chain it
 is in (" Jump: " + the key's name): a text made at run time, for which the console has one wording. "data"
-(texts in a game's data files) is port.py's (tools/port.py lang_data); as2c only reads "code".
+(texts in a game's data files) is port.py's (tools/port.py lang_data); as2c only reads "code" and "keyboard".
+
+"keyboard" lists texts by id the same way: the language's wording on a machine with the keyboard and the mouse the
+game was written for (the web build, platform/flash/flash_port.h Flash_consoleWording false), where "code" names the
+console's buttons ("Appuie sur X" where fr's "code" says "Appuie sur A"). It comes first there and is not used on
+the console. In en.json it is mostly for the port's own texts (port.<name>), since the game's own English already
+names its keys.
 
 as2c turns each literal an id of any language names into NativeText.lang(id, <the code's text>) (as3/as3rt.c): the
 text of the language the player chose, else of port/lang/en.json (the console's English: "Press A" where the game
@@ -124,9 +130,9 @@ def load(folder):
             data = json.loads(path.read_text(encoding="utf-8"))
         except ValueError as e:
             raise LangError("%s: %s" % (path, e))
-        if not isinstance(data, dict) or set(data) - {"code", "data", "why", "name"}:
-            raise LangError('%s: an object with "code" and/or "data" (and "why")' % path)
-        for lid, v in data.get("code", {}).items():
+        if not isinstance(data, dict) or set(data) - {"code", "keyboard", "data", "why", "name"}:
+            raise LangError('%s: an object with "code", "keyboard" and/or "data" (and "why")' % path)
+        for lid, v in list(data.get("code", {}).items()) + list(data.get("keyboard", {}).items()):
             if PORT_ID.match(lid):
                 if not isinstance(v, str):
                     raise LangError("%s: %s: a text" % (path, lid))
@@ -152,7 +158,6 @@ def apply(ids, source, files):
     for f in files:
         for c in f.classes:
             lits = literals(c)
-            parents = parent_map(c)
             for lid, node, parent, key, text in lits:
                 if lid not in ids:
                     continue
@@ -160,20 +165,24 @@ def apply(ids, source, files):
                     problems.append("%s (%s:%d): the code's text is now %r, port/lang/source.json has %r: look at the "
                                     "translations again, then port.py lang-scan" % (lid, f.rel, node.line, text, source[lid]))
                     continue
-                target, tparent, tkey = node, parent, key
+                parents = parent_map(c)
+                target = node
                 if ids[lid]:  # whole: the "+" chain the literal starts, up to its top
                     while True:
                         up = parents.get(id(target))
-                        if up is None or up[0].kind != "Binary" or up[0].op != "+" or up[0].a is not target:
+                        parent_node = up[0] if up is not None else None
+                        if not isinstance(parent_node, Node) or parent_node.kind != "Binary" or parent_node.op != "+" \
+                                or parent_node.a is not target:
                             break
-                        target = up[0]
-                    tparent, tkey = locate(parents, target)
+                        target = parent_node
                     if target is node:
                         problems.append("%s (%s:%d): \"whole\", but the literal starts no \"+\" chain" % (lid, f.rel, node.line))
                         continue
-                if tparent is None:
+                up = parents.get(id(target))
+                if up is None or up[1][0] is None:
                     problems.append("%s (%s:%d): no place to change (a literal outside an expression)" % (lid, f.rel, node.line))
                     continue
+                tparent, tkey = up[1]
                 inner = target  # the same node (a literal inside it named too is changed in it later)
                 parts = chain_parts(target) if ids[lid] else []
                 if any(p.kind != "Str" for p in parts):
@@ -187,13 +196,23 @@ def apply(ids, source, files):
                     call = Node("Call", target.line, callee=Node("Member", target.line,
                                                                  object=Node("Name", target.line, name="NativeText"), name="lang"),
                                 args=[Node("Str", target.line, value=lid, raw=None), inner])
-                if isinstance(tparent, Node):
-                    setattr(tparent, tkey, call)
-                elif isinstance(tparent, list):
-                    tparent[tkey] = call
-                elif isinstance(tparent, dict):
-                    tparent[tkey] = call
-                else:  # a tuple: rebuilt in its own parent
+
+                def place(container, slot, value):
+                    if isinstance(container, Node):
+                        setattr(container, slot, value)
+                        return True
+                    if isinstance(container, (list, dict)):
+                        container[slot] = value
+                        return True
+                    if isinstance(container, tuple):
+                        tu, (outer, okey) = parents.get(id(container), (None, (None, None)))
+                        if outer is None:
+                            return False
+                        new_tuple = container[:slot] + (value,) + container[slot + 1:]
+                        return place(outer, okey, new_tuple)
+                    return False
+
+                if not place(tparent, tkey, call):
                     problems.append("%s (%s:%d): the literal is in a place lang.py cannot change (%s)" % (lid, f.rel, node.line, type(tparent).__name__))
                     continue
                 found.append(lid)
@@ -226,6 +245,8 @@ def parent_map(cls):
                 if k not in ("kind", "line"):
                     walk(v, x, x, k)
         elif isinstance(x, (list, tuple)):
+            if owner is not None:
+                out[id(x)] = (owner, (container, key))
             for i, v in enumerate(x):
                 if isinstance(v, Node):
                     out[id(v)] = (owner, (x, i))

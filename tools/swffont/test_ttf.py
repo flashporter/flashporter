@@ -27,6 +27,16 @@ def tables(data):
     return out
 
 
+def cmap(t):
+    """{code: glyph} of a format 4 cmap"""
+    sub = t["cmap"][12:]
+    segs = struct.unpack_from(">H", sub, 6)[0] // 2
+    ends = struct.unpack_from(">%dH" % segs, sub, 14)
+    starts = struct.unpack_from(">%dH" % segs, sub, 16 + 2 * segs)
+    deltas = struct.unpack_from(">%dh" % segs, sub, 16 + 4 * segs)
+    return {c: (c + d) & 0xFFFF for s, e, d in zip(starts, ends, deltas) if e != 0xFFFF for c in range(s, e + 1)}
+
+
 class FromDefineFontTest(unittest.TestCase):
     def setUp(self):
         layout = (800, 200, 0, [350, 600], [rect(0, 500, -700, 0), rect(0, 500, -600, 0)], [])
@@ -49,14 +59,8 @@ class FromDefineFontTest(unittest.TestCase):
         self.assertEqual(advances, [512, 0, 512, 350, 600])
 
     def test_cmap_maps_the_codes_to_glyphs_3_and_4(self):
-        sub = self.t["cmap"][12:]
-        segs = struct.unpack_from(">H", sub, 6)[0] // 2
-        ends = struct.unpack_from(">%dH" % segs, sub, 14)
-        starts = struct.unpack_from(">%dH" % segs, sub, 16 + 2 * segs)
-        deltas = struct.unpack_from(">%dh" % segs, sub, 16 + 4 * segs)
-        self.assertEqual(ends[:2], (65, 66))
-        self.assertEqual((starts[0] + deltas[0]) & 0xFFFF, 3)
-        self.assertEqual((starts[1] + deltas[1]) & 0xFFFF, 4)
+        # FFDec's file maps only the SWF's own codes; ours also maps a space to glyph 2 (the test below)
+        self.assertEqual(cmap(self.t), {32: 2, 65: 3, 66: 4})
 
     def test_path_backwards_with_y_up(self):
         # FFDec: contours reversed, each one's points reversed, the closing point kept
@@ -87,6 +91,24 @@ class FromDefineFontTest(unittest.TestCase):
         self.assertEqual(list(rec[2:2 + 5]), [6, 0, 6, 4, 6])
 
 
+class NegativeAdvanceTest(unittest.TestCase):
+    def test_negative_advance_is_zero_in_hmtx_and_hdmx(self):
+        # the layout's advances are SI16: -40 must not stop the export (hdmx widths are bytes)
+        layout = (800, 200, 0, [-40, 600], [rect(0, 500, -700, 0), rect(0, 500, -600, 0)], [])
+        t = tables(ttf.from_define_font(48, define_font2([shape(GLYPH_A), shape(GLYPH_B)], layout=layout)))
+        advances = [struct.unpack_from(">H", t["hmtx"], 4 * i)[0] for i in range(5)]
+        self.assertEqual(advances[3:], [0, 600])
+        size = struct.unpack_from(">I", t["hdmx"], 4)[0]
+        rec = t["hdmx"][8:8 + size]
+        self.assertEqual(list(rec[2 + 3:2 + 5]), [0, 6])
+
+    def test_negative_advance_is_zero_in_the_average_width(self):
+        # OS/2 xAvgCharWidth averages the same advances as hmtx: (512 + 0 + 512 + 0 + 600) / 5, not -40 in the sum
+        layout = (800, 200, 0, [-40, 600], [rect(0, 500, -700, 0), rect(0, 500, -600, 0)], [])
+        t = tables(ttf.from_define_font(48, define_font2([shape(GLYPH_A), shape(GLYPH_B)], layout=layout)))
+        self.assertEqual(struct.unpack_from(">h", t["OS/2"], 2)[0], 324)
+
+
 class NoLayoutTest(unittest.TestCase):
     def test_advance_is_width_plus_100(self):
         data = ttf.from_define_font(48, define_font2([shape(GLYPH_A), shape(GLYPH_B)]))
@@ -98,6 +120,30 @@ class NoLayoutTest(unittest.TestCase):
         data = ttf.from_define_font(48, define_font2([shape(GLYPH_A)], codes=(65,)))
         os2 = tables(data)["OS/2"]
         self.assertEqual(struct.unpack_from(">hh", os2, 68), (683, -171))
+
+
+class SpaceTest(unittest.TestCase):
+    """A SWF font may have no space glyph. FFDec's file then maps no U+0020, and FreeType draws a text field's
+    spaces as .notdef, the hollow box."""
+
+    def test_a_font_without_space_maps_it_to_the_empty_glyph(self):
+        t = tables(ttf.from_define_font(48, define_font2([shape(GLYPH_A)], codes=(65,))))
+        self.assertEqual(cmap(t), {32: 2, 65: 3})
+        self.assertEqual(struct.unpack_from(">H", t["maxp"], 4)[0], 3 + 1)  # no glyph is added
+
+    def test_a_font_with_space_keeps_its_own(self):
+        t = tables(ttf.from_define_font(48, define_font2([shape([]), shape(GLYPH_A)], codes=(32, 65))))
+        self.assertEqual(cmap(t), {32: 3, 65: 4})
+
+    def test_pil_draws_no_box_for_a_space(self):
+        try:
+            from PIL import ImageFont
+        except ImportError:
+            self.skipTest("Pillow is not installed")
+        data = ttf.from_define_font(48, define_font2([shape(GLYPH_A)], codes=(65,)))
+        font = ImageFont.truetype(io.BytesIO(data), 64)
+        self.assertIsNone(font.getmask(" ").getbbox())
+        self.assertIsNotNone(font.getmask("A").getbbox())
 
 
 if __name__ == "__main__":

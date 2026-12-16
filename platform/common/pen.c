@@ -23,7 +23,18 @@ bool Pen_step(Pen *pen, bool touching, double x, double y, bool onRelease)
 		pen->phase = PEN_DOWN; /* (also when the touch was one frame long: no tap is lost) */
 		return true;
 	}
-	if (touching && !pen->ended) {
+	if (pen->ended) {
+		if (!touching) {
+			pen->phase = PEN_UP;
+			return false;
+		}
+		/* a new touch right after one that ended on release starts as a new touch: its first frame only
+		   moves the mouse there (the next frame goes OVER, then DOWN), and the old position stays until then */
+		pen->ended = false;
+		pen->phase = PEN_UP;
+		return false;
+	}
+	if (touching) {
 		pen->x = x, pen->y = y;
 		return true;
 	}

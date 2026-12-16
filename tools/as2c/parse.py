@@ -36,6 +36,11 @@ PUNCT = sorted([
     "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "::", "..", ".<",
     "{", "}", "(", ")", "[", "]", ";", ",", ".", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "~", "?", ":", "=", "@",
 ], key=len, reverse=True)
+# one match for the punctuation, longest first as PUNCT is: a loop over PUNCT's 55 strings, each tried with
+# startswith, took about 40% of tokenize (the 634 .as files of tools/: 0.51 s, 0.30 s with this pattern)
+PUNCT_RE = re.compile("|".join(re.escape(p) for p in PUNCT))
+# FFDec's §§name, matched in place (re.match on src[i:] copied the rest of the file each time)
+FFDEC_RE = re.compile(r"§§([A-Za-z_]\w*)")
 TOKEN_RE = re.compile(r"""
     (?P<ws>[ \t\r\f\v﻿　\x00-\x08]+)
   | (?P<nl>\n)
@@ -72,7 +77,7 @@ def section_name(inner):
     return "_" + name if name[0].isdigit() else name
 
 
-def tokenize(src):
+def tokenize(src, filename="?"):
     """-> (tokens, comments). comments: list of (line, text, own_line)"""
     # a non-breaking space in a decompiled source is a space (Away3D's Sound3D.as:52, AwayStats.as:639)
     src = src.replace("\xa0", " ")
@@ -89,11 +94,11 @@ def tokenize(src):
         if src.startswith("§§", i):
             # FFDec's own operations where it could not write AS3: §§push(x) / §§pop() (the AVM2 operand
             # stack across statements), §§newclass(C, Base) (a script's class definition): one name
-            m = re.match(r"§§([A-Za-z_]\w*)", src[i:])
+            m = FFDEC_RE.match(src, i)
             if m:
                 toks.append(Tok("id", "§§" + m.group(1), line, nl))
                 nl = False
-                i += m.end()
+                i = m.end()
                 continue
         if src[i] == "§":
             # FFDec writes a name that is not an AS3 identifier between section signs: one identifier
@@ -121,6 +126,10 @@ def tokenize(src):
                 nl = True
             elif k in ("lc", "bc"):
                 comments.append((line, text, nl))
+                if "\n" in text:
+                    # a comment over two lines is a line break for the rule that ends a statement there
+                    # (ECMA-262 7.4): `return /* ... \n ... */ 1;` returns nothing (T_BlockCommentLine)
+                    nl = True
                 line += text.count("\n")
             elif k == "num":
                 toks.append(Tok("num", text, line, nl)); nl = False
@@ -159,13 +168,14 @@ def tokenize(src):
                     toks.append(Tok("regex", src[i:j], line, nl)); nl = False
                     i = j
                     continue
-        for p in PUNCT:
-            if src.startswith(p, i):
-                toks.append(Tok("punct", p, line, nl)); nl = False
-                i += len(p)
-                break
-        else:
-            raise ParseError("line %d: unexpected character %r" % (line, src[i]))
+        m = PUNCT_RE.match(src, i)
+        if m is None:
+            # with the file's name, as Parser.fail: as2c finds the file of an error by it (error_stem), and
+            # without it a file that did not tokenize was dropped as "not linked", even with --strict (audit
+            # CODE_REVIEW_TOOLS_B 2026-12-08, parse.py:168)
+            raise ParseError("%s:%d: unexpected character %r" % (filename, line, src[i]))
+        toks.append(Tok("punct", m.group(), line, nl)); nl = False
+        i = m.end()
     toks.append(Tok("eof", "", line, True))
     return toks, comments
 
@@ -190,7 +200,7 @@ def uses_name(x, name):
 class Parser:
     def __init__(self, src, filename="?"):
         self.filename = filename
-        self.toks, self.comments = tokenize(src)
+        self.toks, self.comments = tokenize(src, filename)
         self.included = []  # files whose text an `include "file"` put here: no sources of their own (model.py)
         self.toks = self.with_includes(self.toks, filename, ())
         self.p = 0
@@ -216,7 +226,7 @@ class Parser:
                 except OSError as e:
                     raise ParseError("%s:%d: include: %s" % (filename, t.line, e))
                 self.included.append(path)
-                inner, comments = tokenize(src)
+                inner, comments = tokenize(src, path)
                 inner = self.with_includes(inner, path, outer + (path,))
                 if inner and inner[-1].t == "eof":
                     inner = inner[:-1]
@@ -528,23 +538,28 @@ class Parser:
     def function(self, mods, meta, expression=False):
         """Function(name, params[Param(name,type,default,rest)], rtype, body|None, mods, meta, accessor 'get'|'set'|None)"""
         line = self.tok.line
-        self.expect("function")
-        accessor = None
-        if self.tok.v in ("get", "set") and self.tok.t == "id" and self.peek().t in ("id", "kw"):
-            accessor = self.tok.v
-            self.p += 1
-        name = None
-        if not self.at("("):
-            name = self.name_any()
-        params = self.params()
-        rtype = self.type_name() if self.accept(":") else "*"
-        body = None
-        if self.at("{"):
-            body = self.block()
-        else:
-            self.end_statement()  # interface method or native
-        return Node("Function", line, name=name, params=params, rtype=rtype, body=body, mods=mods, meta=meta, accessor=accessor,
-                    end_line=self.toks[self.p - 1].line)
+        saved_no_in = self.no_in
+        self.no_in = False
+        try:
+            self.expect("function")
+            accessor = None
+            if self.tok.v in ("get", "set") and self.tok.t == "id" and self.peek().t in ("id", "kw"):
+                accessor = self.tok.v
+                self.p += 1
+            name = None
+            if not self.at("("):
+                name = self.name_any()
+            params = self.params()
+            rtype = self.type_name() if self.accept(":") else "*"
+            body = None
+            if self.at("{"):
+                body = self.block()
+            else:
+                self.end_statement()  # interface method or native
+            return Node("Function", line, name=name, params=params, rtype=rtype, body=body, mods=mods, meta=meta, accessor=accessor,
+                        end_line=self.toks[self.p - 1].line)
+        finally:
+            self.no_in = saved_no_in
 
     def params(self):
         self.expect("(")
@@ -619,6 +634,12 @@ class Parser:
             cond = self.expression()
             self.expect(")")
             return Node("While", line, cond=cond, body=self.statement())
+        if v == "with":
+            self.p += 1
+            self.expect("(")
+            obj = self.expression()
+            self.expect(")")
+            return Node("With", line, object=obj, body=self.statement())
         if v == "do":
             self.p += 1
             body = self.statement()
@@ -704,12 +725,15 @@ class Parser:
         self.expect("(")
         init = None
         if not self.at(";"):
+            saved_no_in = self.no_in
             self.no_in = True
-            if self.at("var") or self.at("const"):
-                init = self.var_statement()
-            else:
-                init = self.expression()
-            self.no_in = False
+            try:
+                if self.at("var") or self.at("const"):
+                    init = self.var_statement()
+                else:
+                    init = self.expression()
+            finally:
+                self.no_in = saved_no_in
             if self.accept("in"):
                 obj = self.expression()
                 self.expect(")")
@@ -808,12 +832,17 @@ class Parser:
 
     def args(self):
         self.expect("(")
+        saved_no_in = self.no_in
+        self.no_in = False
         out = []
-        while not self.at(")"):
-            out.append(self.assign())
-            if not self.accept(","):
-                break
-        self.expect(")")
+        try:
+            while not self.at(")"):
+                out.append(self.assign())
+                if not self.accept(","):
+                    break
+            self.expect(")")
+        finally:
+            self.no_in = saved_no_in
         return out
 
     def call_member(self, e):
@@ -944,22 +973,27 @@ class Parser:
             if t.v == "{":
                 self.p += 1
                 items = []
-                while not self.at("}"):
-                    kt = self.tok
-                    self.p += 1
-                    if kt.t != "str" and kt.v == "(":
-                        # a key made at run time, as FFDec writes the bytecode's newobject (T_ComputedKey)
-                        saved, self.no_in = self.no_in, False
-                        key = self.expression()
-                        self.no_in = saved
-                        self.expect(")")
-                    else:
-                        key = self.string_value(kt.v) if kt.t == "str" else kt.v
-                    self.expect(":")
-                    items.append((key, self.assign()))
-                    if not self.accept(","):
-                        break
-                self.expect("}")
+                saved_no_in = self.no_in
+                self.no_in = False
+                try:
+                    while not self.at("}"):
+                        kt = self.tok
+                        self.p += 1
+                        if kt.t != "str" and kt.v == "(":
+                            # a key made at run time, as FFDec writes the bytecode's newobject (T_ComputedKey)
+                            saved, self.no_in = self.no_in, False
+                            key = self.expression()
+                            self.no_in = saved
+                            self.expect(")")
+                        else:
+                            key = self.string_value(kt.v) if kt.t == "str" else kt.v
+                        self.expect(":")
+                        items.append((key, self.assign()))
+                        if not self.accept(","):
+                            break
+                    self.expect("}")
+                finally:
+                    self.no_in = saved_no_in
                 return Node("Object", line, items=items)
             if t.v == "<":
                 return self.xml_literal()

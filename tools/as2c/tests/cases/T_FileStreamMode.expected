@@ -1,0 +1,6 @@
+read: IOError
+read: IOError
+write: IOError
+truncate: IllegalOperationError
+read: fine
+read: fine

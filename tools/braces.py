@@ -44,7 +44,7 @@ def tokens(text):
         elif kind != "skip":
             out.append((s, i, end))
             bol = False
-        if kind == "pp" or (kind == "skip" and "\n" in s and not s.startswith("/*")):
+        if kind == "pp" or (kind == "skip" and "\n" in s):
             bol = True
         i = end
     return out, pps
@@ -67,6 +67,8 @@ def _match(t, i):
 
 def _end(t, i):
     """the index of the last token of the statement that starts at t[i]"""
+    if i >= len(t):
+        raise BraceError("statement past the end")
     s = t[i][0]
     if s == "{":
         return _match(t, i)
@@ -82,8 +84,10 @@ def _end(t, i):
         while t[i][0] != ":":
             i = _match(t, i) + 1 if t[i][0] in OPEN else i + 1
         return _end(t, i + 1)
-    while t[i][0] != ";":
+    while i < len(t) and t[i][0] != ";":
         i = _match(t, i) + 1 if t[i][0] in OPEN else i + 1
+    if i >= len(t):
+        raise BraceError("statement without ';'")
     return i
 
 

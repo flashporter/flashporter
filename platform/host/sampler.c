@@ -107,8 +107,13 @@ static Fn *fn_of(DWORD64 pc)
 			return &fns[i];
 		}
 	if (fnCount == fnCap) {
-		fnCap = fnCap ? fnCap * 2 : 1024;
-		fns = realloc(fns, (size_t)fnCap * sizeof *fns);
+		int grown = fnCap ? fnCap * 2 : 1024;
+		Fn *p = realloc(fns, (size_t)grown * sizeof *p);
+		if (p == NULL) {
+			return NULL;
+		}
+		fns = p;
+		fnCap = grown;
 	}
 	Fn *f = &fns[fnCount++];
 	memset(f, 0, sizeof *f);
@@ -160,10 +165,17 @@ void host_profile_report(FILE *out)
 			uint32_t h = (uint32_t)((pc >> 2) * 2654435761u) & (CACHE - 1);
 			if (cacheKey[h] != pc) {
 				Fn *f = fn_of(pc);
+				if (f == NULL) {
+					fnOf[d] = -1;
+					break;
+				}
 				cacheKey[h] = pc;
 				cacheFn[h] = (int)(f - fns);
 			}
 			fnOf[d] = cacheFn[h];
+			if (fnOf[d] < 0) {
+				break;
+			}
 			if (!keep) {
 				if (underFn < 0 && strcmp(fns[fnOf[d]].name, under) == 0) {
 					underFn = fnOf[d];
@@ -171,7 +183,7 @@ void host_profile_report(FILE *out)
 				keep = fnOf[d] == underFn;
 			}
 		}
-		if (!keep) {
+		if (!keep || depth == 0 || fnOf[0] < 0) {
 			continue;
 		}
 		n++;
@@ -307,7 +319,9 @@ void host_print_stack(FILE *out, int depth)
 		DWORD64 base = 0;
 		PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &base, NULL);
 		if (fn == NULL) {
-			break;
+			c.Rip = *(DWORD64 *)c.Rsp;
+			c.Rsp += 8;
+			continue;
 		}
 		void *handler;
 		DWORD64 frame;
@@ -333,7 +347,11 @@ uint64_t host_now_us(void)
 		QueryPerformanceFrequency(&freq);
 	}
 	QueryPerformanceCounter(&now);
-	return freq.QuadPart > 0 ? (uint64_t)((now.QuadPart * 1000000ULL) / (uint64_t)freq.QuadPart) : 0;
+	if (freq.QuadPart <= 0) {
+		return 0;
+	}
+	uint64_t ticks = (uint64_t)now.QuadPart, f = (uint64_t)freq.QuadPart;
+	return (ticks / f) * 1000000ULL + ((ticks % f) * 1000000ULL) / f;
 }
 #else
 void host_profile_start(void) {}

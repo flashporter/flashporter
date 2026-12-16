@@ -1,6 +1,7 @@
 """The statements of the Emitter (s_* and their helpers): a responsibility group of emit.py,
 mixed into Emitter. The translation of an expression stays in emit.py; this file is the C text
 of the AS3 statements around it."""
+import math
 import re
 
 from emit_base import E, CtlTry, PRIM_CT, cid
@@ -239,6 +240,118 @@ class EmitStatements:
             body = self.name_search(c, body, ind + "\t") + self.push_numbers(c, body, ind + "\t") + body
         return self.end_label(out + body, ind, info)
 
+    def s_With(self, n, ind):
+        """with (o) body: a name in the body that is an instance member of o's class is o's member (the with
+        object comes first in the scope chain, before the function's own variables, as in Flash; an inner
+        with's object before an outer one's). o is kept in a variable of its own, evaluated once. Only an
+        object of a known class without `dynamic`: on an untyped, Object or dynamic object a name is found at
+        run time, which this translation cannot know"""
+        obj = self.expr(n.object)
+        t = obj.t
+        ci = self.w.classes.get(t) if t else None
+        dynamic = ci is not None and ci.node is not None and "dynamic" in (getattr(ci.node, "mods", None) or ())
+        if ci is None or ci.interface or dynamic or t in ("Object", "*", "Class", "Function"):
+            pre = self.pre
+            self.pre = []
+            todo = self.todo(n, "with on an object of no known class (%s): its names are found at run time" % (t or "*"))
+            return [ind + p for p in pre] + [ind + "(void)%s;" % todo]
+        self.with_count = getattr(self, "with_count", 0) + 1
+        tmp = "with_%d" % self.with_count
+        cname = self.declare(tmp, t)
+        ct = self.ctype(t)
+        out = self.with_pre(ind, "%s%s;" % (ind, self.wb_assign(cname, ct, self.conv(obj, t), cname in self.env_cnames)))
+        if ct.endswith("*"):
+            out.append("%s(void)AS3_NN(const void *, %s); /* with (null): TypeError #1009 */" % (ind, cname))
+        body = self.with_names(n.body, [(tmp, t)] + getattr(n, "with_outer", []))
+        if body is None:
+            # a function in the body that names a member of o: its own scope chain holds o, which the
+            # closure's environment here does not keep
+            return out + [ind + "(void)%s;" % self.todo(n, "with: a function inside names a member of the with object")]
+        self.scopes.append({})
+        out += [ind + "{"] + self.block_lines(body, ind + "\t") + [ind + "}"]
+        self.scopes.pop()
+        return out
+
+    def with_names(self, node, objects):
+        """a copy of node where a Name that is an instance member of a with object's class is that object's
+        member: objects = [(variable, class)], the innermost first. An inner with statement gets the list
+        for its own body (its object comes first there). None when a nested function names such a member
+        (the closure would have to keep the with object)"""
+        w = self.w
+        nested = []
+
+        def holder(name):
+            for tmp, t in objects:
+                m = w.find(t, name) or w.find(t, name + "=")
+                if m is not None and not m.static and visible(m):
+                    return tmp
+            return None
+
+        def visible(m):
+            # a name is looked up on the with object with the namespaces open where the code is: a private
+            # member of the code's own class only, a protected one of that class or an ancestor of it
+            if m.access == "'p'":
+                return m.owner is self.cls
+            if "protected" in (getattr(m.node, "mods", None) or ()):
+                return self.cls is not None and w.is_subclass(self.cls.name, m.owner.name)
+            return True
+
+        def names_member(x):
+            if isinstance(x, Node):
+                if x.kind == "Name" and holder(x.name) is not None:
+                    return True
+                return any(names_member(v) for k, v in x.__dict__.items() if k not in ("kind", "line"))
+            if isinstance(x, (list, tuple)):
+                return any(names_member(v) for v in x)
+            return False
+
+        def copy(x):
+            if isinstance(x, Node):
+                if x.kind == "Name":
+                    tmp = holder(x.name)
+                    return x if tmp is None else Node("Member", x.line, object=Node("Name", x.line, name=tmp), name=x.name)
+                if x.kind in ("FunctionExpr", "Function"):
+                    if names_member(x):
+                        nested.append(x)
+                    return x
+                y = Node(x.kind, x.line)
+                if x.kind == "With":
+                    # its object here, its body when it is translated (after its own object's members)
+                    y.__dict__.update({k: v for k, v in x.__dict__.items() if k not in ("kind", "line")})
+                    y.object = copy(x.object)
+                    y.with_outer = objects
+                    return y
+                y.__dict__.update({k: copy(v) for k, v in x.__dict__.items() if k not in ("kind", "line")})
+                return y
+            if isinstance(x, list):
+                out = []
+                for v in x:
+                    out += var_parts(v) if isinstance(v, Node) and v.kind == "VarDecl" else [copy(v)]
+                return out
+            if isinstance(x, tuple):
+                return tuple(copy(v) for v in x)
+            return x
+
+        def var_parts(x):
+            # var x = v where x is a member of the object: the variable is the function's, but the value is written
+            # to the name as it is found here, the object's member (T_WithVar)
+            if all(d[2] is None or holder(d[0]) is None for d in x.decls):
+                return [copy(x)]
+            parts = []
+            for name, typ, init in x.decls:
+                tmp = None if init is None else holder(name)
+                d = Node("VarDecl", x.line)
+                d.__dict__.update({k: v for k, v in x.__dict__.items() if k not in ("kind", "line")})
+                d.decls = [(name, typ, None if tmp is not None else copy(init))]
+                parts.append(d)
+                if tmp is not None:
+                    target = Node("Member", x.line, object=Node("Name", x.line, name=tmp), name=name)
+                    parts.append(Node("Expr", x.line, expr=Node("Assign", x.line, op="=", target=target, value=copy(init))))
+            return parts
+
+        body = copy(node)
+        return None if nested else body
+
     def s_DoWhile(self, n, ind):
         info = self.begin_label(n)
         self.scopes.append({})
@@ -262,6 +375,13 @@ class EmitStatements:
             out.append("%s} while (%s);" % (ind, c))
         return out
 
+    @staticmethod
+    def plain_statement(line):
+        """one C expression statement (`x = f();`): it can be a clause of a for's head"""
+        t = line.strip()
+        return t.endswith(";") and not re.match(r"(for|if|else|while|do|switch|return|break|continue|goto)\b|[{}]", t) \
+            and not re.match(r"\w+\s*:\s*;$", t)  # a label (`_lbl3_cont: ;`)
+
     def s_For(self, n, ind):
         info = self.begin_label(n)
         out = []
@@ -269,7 +389,13 @@ class EmitStatements:
         if n.init is not None:
             if n.init.kind == "VarDecl":
                 lines = self.s_VarDecl(n.init, "")
-                init = ", ".join(l.strip().rstrip(";") for l in lines)
+                if all(self.plain_statement(l) for l in lines):
+                    init = ", ".join(l.strip().rstrip(";") for l in lines)
+                else:
+                    # statements made before the value (an E4X filter's loop: x_Filter) cannot go into the
+                    # for's first clause, joined by commas they did not compile (T_ForVarFilter). The variable
+                    # is the function's in AS3 (hoisted), so its first value can as well be set before the loop.
+                    out += [ind + l for l in lines]
             else:
                 init = self.strip_paren(self.expr(n.init).c)
         out += [ind + p for p in self.pre]
@@ -296,6 +422,9 @@ class EmitStatements:
     def s_ForIn(self, n, ind):
         info = self.begin_label(n)
         obj = self.expr(n.object)
+        if obj.kind == "attr" and obj.val is not None:
+            # for each (a in x.@*): the attribute nodes, not the letters of their text (T_XmlAttrList)
+            obj = E(self.attr_list(obj), "XMLList", "As3List *")
         oct_ = obj.ct or self.ctype(obj.t)
         self.tmp += 1
         i, lst = "_i%d" % self.tmp, "_l%d" % self.tmp
@@ -357,13 +486,19 @@ class EmitStatements:
                 return None
         lo, hi = (-2 ** 31, 2 ** 31 - 1) if vct == "int32_t" else (0, 2 ** 32 - 1)
         nums = [case_num(c) for c, _ in n.cases if c is not None and c.kind == "Num"]
+        # math.isfinite first: 1e999 is inf and int(inf) stopped the tool (audit CODE_REVIEW_TOOLS_C 2026-12-08)
         simple = vct in ("int32_t", "uint32_t") and all(c is None or c.kind == "Num" for c, _ in n.cases) and \
-            all(x is not None and x == int(x) and lo <= x <= hi for x in nums) and len(set(nums)) == len(nums)
+            all(x is not None and math.isfinite(x) and x == int(x) and lo <= x <= hi for x in nums) and len(set(nums)) == len(nums)
         out = []
         if simple:
             out += self.with_pre(ind, "%sswitch (%s) {" % (ind, v.c))
             for c, body in n.cases:
-                out.append("%scase %s:" % (ind, self.expr(c).c) if c is not None else ind + "default:")
+                if c is None:
+                    label = "default"
+                else:
+                    x = int(case_num(c))
+                    label = "%du" % x if x > 0x7fffffff else str(x)
+                out.append("%scase %s:" % (ind, label) if c is not None else ind + "default:")
                 self.scopes.append({})
                 for s in body:
                     out += self.stmt(s, ind + "\t")
@@ -471,7 +606,21 @@ class EmitStatements:
             if typ in ("*", "Object", None):
                 test, vt = "true", "*"
             elif typ in PRIM_CT:
-                test = {"String": "any_is_str(%s)", "Boolean": "any_is_bool(%s)", "int": "any_is_int(%s)", "uint": "any_is_uint(%s)"}.get(typ, "any_is_num(%s)") % err
+                tests = {
+                    "String": "any_is_str(%s)",
+                    "Boolean": "any_is_bool(%s)",
+                    "int": "any_is_int(%s)",
+                    "uint": "any_is_uint(%s)",
+                    "Number": "any_is_num(%s)",
+                    "Array": "as3_is(any_to_inst(%s), &As3List_class)",
+                    "XMLList": "as3_is(any_to_inst(%s), &As3List_class)",
+                    "XML": "as3_is(any_to_inst(%s), &As3Xml_class)",
+                    "Dictionary": "as3_is(any_to_inst(%s), &As3Dict_class)",
+                    "ByteArray": "as3_is(any_to_inst(%s), &As3Bytes_class)",
+                    "Function": "as3_is(any_to_inst(%s), &As3Closure_class)",
+                    "Class": "(%s.tag == ANY_T_CLASS)",
+                }
+                test = tests.get(typ, "any_is_num(%s)") % err
                 vt = typ
             elif typ in self.w.classes and not self.w.classes[typ].builtin:
                 ci = self.w.classes[typ]

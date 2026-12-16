@@ -67,6 +67,19 @@ def read_timeline(path):
     return width, height, chars
 
 
+class UtfTest(unittest.TestCase):
+    def test_long_text_is_cut_at_a_character(self):
+        # 0x8000 two-byte characters are 0x10000 bytes: one more than the length field holds
+        out = export_timeline.utf("\u011f" * 0x8000)
+        n = struct.unpack_from(">H", out, 0)[0]
+        self.assertEqual(n, len(out) - 2)
+        self.assertEqual(out[2:].decode("utf-8"), "\u011f" * 0x7FFF)
+
+    def test_short_text_unchanged(self):
+        self.assertEqual(export_timeline.utf("abc"), b"\x00\x03abc")
+        self.assertEqual(export_timeline.utf("a" * 0x10000), b"\xff\xff" + b"a" * 0xFFFF)
+
+
 class ExportTest(unittest.TestCase):
     def test_exported_sprite_outside_root(self):
         # AS2 attachMovie can create a symbol that no display tag places.
@@ -76,6 +89,25 @@ class ExportTest(unittest.TestCase):
             path = Path(tmp) / "link.swf"
             path.write_bytes(data)
             self.assertEqual(set(export_timeline.Swf(path).reach()), {0, 42})
+
+    def test_malformed_metadata_tags_are_read_past(self):
+        # a cut SymbolClass / ExportAssets or a DefineText / DefineEditText too short for its id
+        # stopped the whole export with EOFError or struct.error
+        tags = [fx.sprite(42, [fx.show_frame()]), fx.sprite(43, [fx.show_frame()]),
+                fx.tag(76, struct.pack("<HH", 2, 42) + b"Linked\0"),
+                fx.tag(56, struct.pack("<HH", 1, 43) + b"no end"),
+                fx.tag(11, b"\x01"), fx.tag(37, b"\x01"), fx.show_frame()]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.swf"
+            path.write_bytes(fx.swf(tags))
+            swf = export_timeline.Swf(path)
+            self.assertEqual(swf.classes, {42: "Linked"})  # the name before the cut is kept
+            self.assertEqual(swf.exports, {})
+            self.assertEqual(len(swf.errors), 4)
+            warnings = []
+            export_timeline.export(path, Path(tmp) / "out", warn=warnings.append)
+            self.assertTrue((Path(tmp) / "out" / "timeline.bin").exists())
+            self.assertEqual(sum("timeline: tag" in w for w in warnings), 4)
 
     def test_single_pass_preserves_previous_frames(self):
         # 2026-12-12: long SWF timelines were replayed from the beginning for each frame.
@@ -235,6 +267,23 @@ class ExportTest(unittest.TestCase):
                 mask = (Path(tmp) / ("1_%d.mask" % col)).read_bytes()
                 self.assertEqual(len(mask), (rw * rh + 7) // 8)
                 self.assertTrue(any(mask))
+
+    def test_wav_bytes_refuses_a_header_it_cannot_write(self):
+        for kw in ({"channels": 0}, {"channels": 3}, {"bits": 12}, {"bits": 0}, {"rate": 0}, {"rate": -8000},
+                   {"rate": 0x80000000}):  # 2 bytes a frame: the byte rate is over 32 bits
+            args = dict(rate=11025, channels=1, bits=16)
+            args.update(kw)
+            with self.subTest(kw), self.assertRaises(ValueError):
+                export_timeline.wav_bytes(b"\0\0", **args)
+        for channels, bits in ((1, 8), (2, 8), (1, 16), (2, 16)):
+            with wave.open(io.BytesIO(export_timeline.wav_bytes(b"\0" * 8, 22050, channels, bits))) as w:
+                self.assertEqual((w.getnchannels(), w.getsampwidth() * 8, w.getframerate()),
+                                 (channels, bits, 22050))
+
+    def test_tile_region_refuses_a_size_that_is_not_its_bytes(self):
+        for w, h, n in ((0, 4, 0), (4, 0, 0), (-1, 4, 16), (4, 4, 60), (4, 4, 68)):
+            with self.subTest((w, h, n)), self.assertRaises(ValueError):
+                export_timeline.tile_region(w, h, bytes(n))
 
     def test_decode_swf_adpcm_and_wav(self):
         # 4-bit mono ADPCM: code_size=2 (4 bits/sample), init sample=100, init index=2 (step=9).

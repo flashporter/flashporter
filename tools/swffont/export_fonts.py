@@ -4,7 +4,7 @@ DefineFont3 as SVG paths and JSON, and the raw CFF data of DefineFont4.
 
     python tools/swffont/export_fonts.py INPUT.swf OUTDIR [--id N] [--format svg|json|both]
 
-The SWF is read with tools/avm1/swf.py (FWS/CWS). A glyph is a SHAPE record:
+The SWF is read with tools/avm1/swf.py (FWS, CWS or ZWS). A glyph is a SHAPE record:
 fill style 1 is implied and there are no style arrays, so only the move-to and
 the edge records matter. Coordinates stay in the font's own EM square: 1024 for
 DefineFont and DefineFont2, 20480 for DefineFont3 (its SHAPE coordinates are 20
@@ -227,11 +227,14 @@ def path_bounds(commands):
 def _glyph_region(offsets, i, table, shape_end):
     """the absolute (start, end) of glyph i; offsets are from `table`"""
     start = table + offsets[i]
+    if shape_end is not None and start > shape_end:  # the shapes end where the code table starts
+        raise FontError("offset %d starts past the code table" % offsets[i])
     if i + 1 < len(offsets):
         if offsets[i + 1] < offsets[i]:
             raise FontError("offset %d is before %d" % (offsets[i + 1], offsets[i]))
-        return start, table + offsets[i + 1]
-    if shape_end is not None and shape_end >= start:
+        end = table + offsets[i + 1]
+        return start, end if shape_end is None else min(end, shape_end)
+    if shape_end is not None:
         return start, shape_end
     return start, None  # bounded by the tag body
 
@@ -365,9 +368,10 @@ def parse_define_font4(body):
         font.name = rest.decode("utf-8", "replace")
         return font
     font.name = rest[:nul].decode("utf-8", "replace")
-    font.cff = rest[nul + 1:]
-    if not font.cff:
-        font.cff = None
+    if font.flags["hasFontData"]:
+        font.cff = rest[nul + 1:]
+        if not font.cff:
+            font.cff = None
     return font
 
 

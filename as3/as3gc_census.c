@@ -134,6 +134,8 @@ void as3_gc_census(void *out)
 			r++;
 		if (r == rowCount) {
 			if (rowCount == MAXROWS) {
+				totalAsked += h->size;
+				totalTaken += taken;
 				continue;
 			}
 			rows[rowCount].key = key, rows[rowCount].name = name;
@@ -171,7 +173,7 @@ void as3_gc_census(void *out)
 					continue; /* static */
 				}
 				int kind = fd->type == 'a' ? 0 : fd->type == 'n' ? 1 :
-					(fd->type == 's' || fd->type == 'o' || fd->type == 'p' || fd->type == 'q' || fd->type == 'r') ? 2 :
+					(fd->type == 's' || fd->type == 'o' || fd->type == 'p' || fd->type == 'q' || fd->type == 'r' || fd->type == 'K') ? 2 :
 					(fd->type == 'i' || fd->type == 'u' || fd->type == 'b') ? 3 : (fd->type == 'P' || fd->type == 'R' || fd->type == 'v') ? 4 : 5;
 				byKind[kind] += field_bytes(fd->type, fd->size);
 				cntKind[kind]++;

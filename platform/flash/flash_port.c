@@ -17,15 +17,7 @@ int Flash_stageW, Flash_stageH;
 /* FlashMediaBackend_musicEnabled / masterVolume: flash/sound_backend.c */
 static Any stage;
 #ifdef FLASH_AVM1_PLAYER
-#include "../../as3/avm1.h"
-extern const Avm1ClipData avm1_clips[];
-extern const Avm1ButtonData avm1_buttons[];
-extern const Avm1Symbol avm1_symbols[];
-extern const Avm1TextVar avm1_textVars[];
-extern const int avm1_clipCount, avm1_buttonCount, avm1_symbolCount, avm1_textVarCount;
-extern const uint32_t avm1_movieBytes;
-extern const Avm1Program avm1_program;
-extern const double avm1_movieRate;
+#include "../../as3/avm1.h" /* avm1_clips, avm1_program ...: the movie's generated data */
 static Avm1 *movieVM;
 static Any movieRoot;
 static double movieTime;
@@ -259,6 +251,44 @@ static void load_language_table(int slot, const char *code)
 	NativeText_setTable(slot, NativeFile_read(path)); /* no file: an empty slot */
 }
 
+bool Flash_consoleWording = true;
+
+/* the tables of the running language (as3rt.h NativeText_lang looks in slot 1, then 0, then takes the code's text). On a
+   console: slot 0 the console's English (en.json, read once at the start), slot 1 the chosen language. Without the
+   console's wording (Flash_consoleWording false): slot 0 the chosen language (none for English: the game's own) and
+   slot 1 its "keyboard" wording (lang/<code>.keyboard.txt, port.py lang_assets), which comes first */
+static void load_tables(bool start)
+{
+	const char *code = PortHooks_languageCode(languageNow);
+	if (Flash_consoleWording) {
+		if (start) {
+			load_language_table(0, "en"); /* the console's wording of the game's own texts */
+		}
+		if (languageNow != 0) {
+			load_language_table(1, code);
+		} else {
+			NativeText_setTable(1, NULL);
+		}
+		return;
+	}
+	if (strcmp(code, "en") != 0) {
+		load_language_table(0, code);
+	} else {
+		NativeText_setTable(0, NULL); /* the game's own English */
+	}
+	char keyboard[32];
+	snprintf(keyboard, sizeof keyboard, "%s.keyboard", code);
+	load_language_table(1, keyboard);
+}
+
+/* the running language's folder for the game's files (as3_embed_path): none for English without the console's wording,
+   whose copies there (lang/en/: a picture with "Press A" on it) are the console's wording too */
+static void use_language(void)
+{
+	const char *code = PortHooks_languageCode(languageNow);
+	NativeText_useLanguage(!Flash_consoleWording && strcmp(code, "en") == 0 ? "" : code);
+}
+
 void PortHooks_startLanguage(void)
 {
 	int count = PortHooks_languageCount();
@@ -274,11 +304,8 @@ void PortHooks_startLanguage(void)
 		}
 	}
 	languageChosen = languageNow;
-	NativeText_useLanguage(PortHooks_languageCode(languageNow));
-	load_language_table(0, "en"); /* the console's wording of the game's own texts */
-	if (languageNow != 0) {
-		load_language_table(1, PortHooks_languageCode(languageNow));
-	}
+	use_language();
+	load_tables(true);
 }
 
 bool PortHooks_chooseLanguage(int i)
@@ -384,6 +411,7 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 	/* a Flash program never frees memory itself: the collector is always on (as3/as3gc.c) */
 	as3_gc_enabled = true;
 	As3_stepHook = Port_note; /* as2c --trace: a line before each statement of the traced functions */
+	As3_noteHook = Flash_noteHook; /* as3_report: also in runtime.log on the 3DS (NULL on the PC: stderr only) */
 	PortHooks_startLanguage();
 	Game_static_init();
 	if (Flash_game.keys != NULL) {
@@ -448,6 +476,7 @@ static bool start_document(void)
 		}
 		movieVM->program = getenv("FLASH_AVM1_INTERP") ? NULL : &avm1_program;
 		movieVM->movieBytes = avm1_movieBytes;
+		Avm1_swfVersion = avm1_swfVersion;
 		movieVM->picture = movie_picture;
 		movieVM->keyDown = movie_key;
 		movieVM->sound = &movieSound;
@@ -485,9 +514,9 @@ static uint32_t char_code(uint32_t keyCode)
 	return 0;
 }
 
-static void key_event(const char *type, uint32_t keyCode)
+static void key_event(const char *type, uint32_t keyCode, uint32_t charCode)
 {
-	Any ev = make("KeyboardEvent", 5, (Any[]){any_str(type), any_bool(true), any_bool(false), any_num(char_code(keyCode)), any_num(keyCode)});
+	Any ev = make("KeyboardEvent", 5, (Any[]){any_str(type), any_bool(true), any_bool(false), any_num(charCode), any_num(keyCode)});
 	Any focus = dyn_get(stage, "focus");
 	Any target = focus.tag == ANY_T_OBJ ? focus : stage;
 	dyn_callv(target, "dispatchEvent", 1, &ev);
@@ -724,6 +753,65 @@ static bool own_key(uint32_t code)
 	return false;
 }
 
+/* Flash_hostKeys / Flash_hostPointer (a host's own keyboard and mouse: the web build) */
+static uint32_t hostKeys[FLASH_MAX_KEYS];
+static int hostKeyCount;
+static bool hostMouse, hostInside, hostDown;
+static Number hostX, hostY;
+
+void Flash_hostKeys(const uint32_t *codes, int count)
+{
+	hostKeyCount = 0;
+	for (int i = 0; i < count && hostKeyCount < FLASH_MAX_KEYS; i++)
+		if (codes[i] != 0 && codes[i] != FLASH_KEY_MOUSE) {
+			hostKeys[hostKeyCount++] = codes[i];
+		}
+}
+
+void Flash_hostPointer(bool inside, bool down, Number x, Number y)
+{
+	hostMouse = true;
+	hostInside = inside, hostDown = down, hostX = x, hostY = y;
+}
+
+/* Flash_hostChar: the host's key presses since the last Flash_input; sent: its KEY_DOWN went out (key_set) */
+#define MAX_HOST_CHARS 32
+static struct {
+	uint32_t keyCode, charCode;
+	bool sent;
+} hostChars[MAX_HOST_CHARS];
+static int hostCharCount;
+
+void Flash_hostChar(uint32_t keyCode, uint32_t charCode)
+{
+	if (keyCode == 0 || keyCode == FLASH_KEY_MOUSE || hostCharCount >= MAX_HOST_CHARS) {
+		return;
+	}
+	hostChars[hostCharCount].keyCode = keyCode;
+	hostChars[hostCharCount].charCode = charCode != 0 ? charCode : char_code(keyCode);
+	hostChars[hostCharCount++].sent = false;
+}
+
+/* the charCode of a KEY_DOWN of this key: the host's first press of it not sent yet, else the key's own */
+static uint32_t down_char(uint32_t code)
+{
+	for (int i = 0; i < hostCharCount; i++)
+		if (hostChars[i].keyCode == code && !hostChars[i].sent) {
+			hostChars[i].sent = true;
+			return hostChars[i].charCode;
+		}
+	return char_code(code);
+}
+
+static bool host_key(uint32_t code)
+{
+	for (int i = 0; i < hostKeyCount; i++)
+		if (hostKeys[i] == code) {
+			return true;
+		}
+	return false;
+}
+
 /* this key is down now, or not: the events when that is new */
 static void key_set(uint32_t code, bool now)
 {
@@ -732,10 +820,10 @@ static void key_set(uint32_t code, bool now)
 		at++;
 	bool before = keysDown[at] == code;
 	if (now && !before) {
-		key_event("keyDown", code);
+		key_event("keyDown", code, down_char(code));
 		keysDown[at] = code;
 	} else if (!now && before) {
-		key_event("keyUp", code);
+		key_event("keyUp", code, char_code(code));
 		for (; at < FLASH_MAX_KEYS - 1 && keysDown[at]; at++)
 			keysDown[at] = keysDown[at + 1];
 	}
@@ -864,25 +952,40 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		if (code == FLASH_KEY_MOUSE) {
 			continue;
 		}
-		key_set(code, ((buttons & codeButtons[c]) != 0 && key_down(buttons, code, NULL)) || own_key(code));
+		key_set(code, ((buttons & codeButtons[c]) != 0 && key_down(buttons, code, NULL)) || own_key(code) || host_key(code));
 	}
-	/* the keys of the game's own lower screen that no console button is (PortHooks_key) */
-	static uint32_t extra[MAX_OWN_KEYS];
+	/* the keys of the game's own lower screen (PortHooks_key) and of the host's keyboard that no console button is */
+	static uint32_t extra[MAX_OWN_KEYS + FLASH_MAX_KEYS];
 	static int extraCount;
 	for (int i = 0; i < extraCount; i++)
-		if (!own_key(extra[i])) {
+		if (!own_key(extra[i]) && !host_key(extra[i])) {
 			key_set(extra[i], false);
 		}
 	extraCount = 0;
-	for (int i = 0; i < ownKeyCount; i++) {
+	for (int i = 0; i < ownKeyCount + hostKeyCount; i++) {
+		uint32_t code = i < ownKeyCount ? ownKeys[i] : hostKeys[i - ownKeyCount];
 		int c = 0;
-		while (c < codeCount && codes[c] != ownKeys[i])
+		while (c < codeCount && codes[c] != code)
 			c++;
-		if (c == codeCount) {
-			extra[extraCount++] = ownKeys[i];
-			key_set(ownKeys[i], true);
+		int e = 0;
+		while (e < extraCount && extra[e] != code)
+			e++;
+		if (c == codeCount && e == extraCount) {
+			extra[extraCount++] = code;
+			key_set(code, true);
 		}
 	}
+	/* the host's presses that were no new key: a repeat, or a second press in one frame (the key is down already) */
+	for (int i = 0; i < hostCharCount; i++)
+		if (!hostChars[i].sent) {
+			int at = 0;
+			while (at < FLASH_MAX_KEYS && keysDown[at] && keysDown[at] != hostChars[i].keyCode)
+				at++;
+			if (at < FLASH_MAX_KEYS && keysDown[at] == hostChars[i].keyCode) {
+				key_event("keyDown", hostChars[i].keyCode, hostChars[i].charCode);
+			}
+		}
+	hostCharCount = 0;
 	/* the mouse button (a FLASH_KEY_MOUSE line): at the pointer, or on the Flixel button of its label */
 	const char *label = NULL;
 	bool mouseButton = key_down(buttons, FLASH_KEY_MOUSE, &label);
@@ -904,7 +1007,7 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		fy = fy < 0 ? 0 : fy > 0.9999 ? 0.9999 : fy;
 		sx = stageArea.sx + fx * stageArea.sw, sy = stageArea.sy + fy * stageArea.sh;
 	}
-	if (bottomOwn && !stageKept) {
+	if (bottomOwn && !stageKept && !hostMouse) {
 		pointerSet = false;
 	}
 	if (!pointerSet && !touching) {
@@ -914,23 +1017,36 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		pointerSet = true;
 	}
 	bool began = pen.phase == PEN_UP && touching, wasPen = pen.phase != PEN_UP;
-	touching = Pen_step(&pen, touching, sx, sy, began && click_on_release());
-	if (pen.phase != PEN_UP || wasPen) {
-		sx = pen.x, sy = pen.y;
-	} else if (mouseButton) {
-		/* a button that is the mouse button: a click where the pointer is, or (from the frame it goes
-		   down) on the Flixel button of its label; it comes up where it went down */
-		Number bx = pen.x, by = pen.y;
-		if (lastTouching) {
-			bx = lastX, by = lastY;
-		} else if (label != NULL && !button_point(label, &bx, &by)) {
-			mouseButton = false; /* no such button now */
+	bool over = false;
+	if (hostMouse && !ownTouch) {
+		/* the host's mouse, in stage pixels: over the stage with its button up is a hover (Pen_step's PEN_OVER), and the
+		   pointer stays where it left the stage. (A console button that is the mouse button is not looked at.) While the
+		   host touches the game's own lower screen (touching, touchX / touchY), that touch is read as the stylus's below. */
+		touching = hostDown;
+		over = hostInside && !hostDown;
+		if (touching || over) {
+			pen.x = hostX, pen.y = hostY, pointerSet = true;
 		}
-		touching = mouseButton;
-		sx = bx, sy = by;
+		sx = pen.x, sy = pen.y;
+	} else {
+		touching = Pen_step(&pen, touching, sx, sy, began && click_on_release());
+		over = pen.phase == PEN_OVER;
+		if (pen.phase != PEN_UP || wasPen) {
+			sx = pen.x, sy = pen.y;
+		} else if (mouseButton) {
+			/* a button that is the mouse button: a click where the pointer is, or (from the frame it goes
+			   down) on the Flixel button of its label; it comes up where it went down */
+			Number bx = pen.x, by = pen.y;
+			if (lastTouching) {
+				bx = lastX, by = lastY;
+			} else if (label != NULL && !button_point(label, &bx, &by)) {
+				mouseButton = false; /* no such button now */
+			}
+			touching = mouseButton;
+			sx = bx, sy = by;
+		}
 	}
 	const As3Class *display = as3_class_named("DisplayObject");
-	bool over = pen.phase == PEN_OVER;
 	if ((touching || over) && display != NULL) {
 		dyn_set(any_class(display), "pointerX", any_num(sx));
 		dyn_set(any_class(display), "pointerY", any_num(sy));
@@ -967,7 +1083,7 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		/* between touches the mouse stays where the stylus was, so what the game shows for the thing under it (a
 		   tool tip, a price) can still be read; it went off the stage until 2026-12-03, only to hide the arrow
 		   (cursor_hide does that now). No touch yet, or only a console button that is the mouse button: off it. */
-		bool stay = pointerSet && (!bottomOwn || stageKept);
+		bool stay = pointerSet && (hostMouse || !bottomOwn || stageKept);
 		dyn_set(any_class(display), "pointerX", any_num(stay ? pen.x : FLASH_POINTER_AWAY));
 		dyn_set(any_class(display), "pointerY", any_num(stay ? pen.y : FLASH_POINTER_AWAY));
 		if (!stay) {
@@ -1335,6 +1451,10 @@ int PortHooks_textBox(BitmapData *dst, int x, int y, int w, const char *text, in
 		/* the words that fit into one line */
 		char line[256];
 		size_t n = 0, fits = 0;
+		size_t firstCp = 1;
+		while (firstCp < 4 && ((unsigned char)text[firstCp] & 0xC0) == 0x80) {
+			firstCp++;
+		}
 		int wide = 0;
 		while (text[n] && text[n] != '\n' && text[n] != '\r' && n < sizeof line - 1) {
 			/* one code point (its UTF-8 bytes) at a time, never cut inside one */
@@ -1357,7 +1477,10 @@ int PortHooks_textBox(BitmapData *dst, int x, int y, int w, const char *text, in
 			}
 		}
 		if (fits == 0) {
-			fits = n > 0 ? n : text[0] != '\n' && text[0] != '\r'; /* a word wider than the box is cut */
+			fits = n > 0 ? n : (text[0] != '\n' && text[0] != '\r' ? firstCp : 0); /* a word wider than the box is cut */
+			if (fits == 0 && text[0] == 0) {
+				break;
+			}
 		}
 		memcpy(line, text, fits);
 		line[fits] = 0;
@@ -1435,23 +1558,33 @@ static void collect_buttons(Any o, Any *out, int *count, int max, int depth)
 	}
 }
 
+/* looked for now and then, not in every frame: a state can have hundreds of objects */
+static Any buttonsFound[12], buttonsState;
+static int buttonsCount;
+static uint32_t buttonsAt;
+
+static void forget_buttons_cache(void)
+{
+	memset(buttonsFound, 0, sizeof buttonsFound);
+	buttonsState = ANY_NULL;
+	buttonsCount = 0;
+	buttonsAt = 0;
+}
+
 int PortHooks_buttons(BitmapData *dst, int x, int y, int w, int h)
 {
-	/* looked for now and then, not in every frame: a state can have hundreds of objects */
-	static Any found[12], state;
-	static int count;
-	static uint32_t at;
 	Any now = PortHooks_state();
-	if (now.u.p != state.u.p || now.tag != state.tag || PortHooks_frame - at >= 20) {
-		state = now, at = PortHooks_frame;
-		count = 0;
-		collect_buttons(now, found, &count, 12, 0);
+	if (now.u.p != buttonsState.u.p || now.tag != buttonsState.tag || PortHooks_frame - buttonsAt >= 20) {
+		buttonsState = now, buttonsAt = PortHooks_frame;
+		buttonsCount = 0;
+		memset(buttonsFound, 0, sizeof buttonsFound);
+		collect_buttons(now, buttonsFound, &buttonsCount, 12, 0);
 	}
 	int n = 0;
 	Any shown[12];
-	for (int i = 0; i < count; i++)
-		if (any_to_bool(dyn_get(found[i], "exists")) && any_to_bool(dyn_get(found[i], "visible"))) {
-			shown[n++] = found[i];
+	for (int i = 0; i < buttonsCount; i++)
+		if (any_to_bool(dyn_get(buttonsFound[i], "exists")) && any_to_bool(dyn_get(buttonsFound[i], "visible"))) {
+			shown[n++] = buttonsFound[i];
 		}
 	if (n == 0) {
 		return 0;
@@ -1480,6 +1613,11 @@ static struct {
 	uint32_t color, used;
 	BitmapData *pic;
 } textCache[TEXT_CACHE];
+
+static void forget_text_cache(void)
+{
+	memset(textCache, 0, sizeof textCache);
+}
 
 static BitmapData *text_picture(const char *font, int size, const char *line, int width, int lineH, uint32_t color)
 {
@@ -1584,14 +1722,12 @@ static void restart_game(void)
 		dyn_callv(any_class(mixer), "stopAll", 0, NULL); /* the old start's sounds: no object will stop them later */
 	}
 	languageNow = languageChosen;
-	NativeText_useLanguage(PortHooks_languageCode(languageNow));
-	if (languageNow != 0) {
-		load_language_table(1, PortHooks_languageCode(languageNow));
-	} else {
-		NativeText_setTable(1, NULL);
-	}
+	use_language();
+	load_tables(false);
 	Embed_forget();
 	forget_kept_pictures();
+	forget_text_cache();
+	forget_buttons_cache();
 	if (!as3_statics_restore()) {
 		Port_note("language: the statics were not kept, the game goes on as it is");
 		return;
@@ -1650,14 +1786,16 @@ void Flash_frame(void)
 	}
 	part_mark(FLASH_PART_STAGE);
 	bottom_frame();
-	if (Flash_gpu) {
-		/* The bottom hook may still read a surface alias by its original command index. */
-		Gpu_pruneCopies();
-	}
 	/* between frames: SOUND_COMPLETE of the sounds that ended (flash.media.SoundChannel, when the program has it) */
 	const As3Class *channel = as3_class_named("SoundChannel");
 	if (channel != NULL) {
 		dyn_callv(any_class(channel), "poll", 0, NULL);
+	}
+	if (Flash_gpu) {
+		/* after the last of the frame's game code: the bottom hook and a SOUND_COMPLETE listener may still read a
+		   surface alias by its original command index */
+		Gpu_pruneCopies();
+		Gpu_pruneFills();
 	}
 	part_mark(FLASH_PART_AFTER);
 }
@@ -1763,6 +1901,25 @@ BitmapData *Flash_render(void)
 	render_into(screen, s, ox, oy);
 	view_edges(screen);
 	return screen;
+}
+
+BitmapData *Flash_renderBottom(void)
+{
+	BitmapData *own = Flash_bottom();
+	if (own != NULL) {
+		return own;
+	}
+	static BitmapData *bottomScreen;
+	if (bottomScreen == NULL) {
+		bottomScreen = BitmapData_new(FLASH_BOTTOM_W, FLASH_BOTTOM_H, false, 0xFF000000u);
+	}
+	Number s, ox, oy;
+	Flash_fitBottom(&s, &ox, &oy);
+	Number w = Flash_stageW * s, h = Flash_stageH * s;
+	BitmapData_fillRect(bottomScreen, Rectangle_new(0, 0, FLASH_BOTTOM_W, FLASH_BOTTOM_H), 0xFF000000u);
+	BitmapData_fillRect(bottomScreen, Rectangle_new(ox, oy, ceil(w), ceil(h)), 0xFF000000u | stageColor);
+	render_into(bottomScreen, s, ox, oy);
+	return bottomScreen;
 }
 
 BitmapData *Flash_renderRight(void)
@@ -2039,7 +2196,7 @@ static void dump(Any o, int depth)
 	const As3Class *k = ((As3Object *)o.u.p)->klass;
 	fprintf(stderr, "%*s%s x=%g y=%g sx=%g visible=%d\n", depth * 2, "", k ? k->name : "?", any_to_num(dyn_get(o, "x")),
 		any_to_num(dyn_get(o, "y")), any_to_num(dyn_get(o, "scaleX")), any_to_bool(dyn_get(o, "visible")));
-	if (strcmp(k->name, "Bitmap") == 0) {
+	if (k != NULL && strcmp(k->name, "Bitmap") == 0) {
 		Any b = dyn_get(o, "bitmapData");
 		const BitmapData *bd = (b.tag == ANY_T_RAW || b.tag == ANY_T_OBJ) ? (const BitmapData *)b.u.p : NULL;
 		if (bd == NULL) {

@@ -1,6 +1,8 @@
 """The calls of the Emitter: a call node to its C - argument order and conversions, method
 resolution, callbacks, default arguments. A responsibility group of emit.py, mixed into Emitter."""
 
+import re
+
 from emit_base import E, NUMERIC, NUM_CT, VALUE_STRUCTS, cstr
 from parse import Node
 
@@ -78,9 +80,17 @@ class EmitCalls:
                 # Array -> pointer + length
                 if cct in ("const int32_t *", "int32_t *") and ci + 1 < len(cparams) and cparams[ci + 1][0] == "uint32_t" and (e.ct or self.ctype(e.t)) in ("As3List *", "Any", "void *"):
                     if anode is not None and anode.kind == "Array" and all(x.kind in ("Num", "Unary") for x in anode.items) and anode.items:
-                        out.append("ARR(%s)" % ", ".join(self.expr(x).c for x in anode.items))
+                        out.append("ARR(%s)" % ", ".join(self.conv(self.expr(x), "int", "int32_t") for x in anode.items))
                     else:
-                        out.append("LIST_INTS(%s)" % self.conv(e, "Array", "As3List *"))
+                        lc = self.conv(e, "Array", "As3List *")
+                        if anode is not None and self.has_effects(anode):
+                            tmp = self.new_tmp("As3List *")
+                            if self.seq_stack:
+                                self.seq_stack[-1].append("%s = %s" % (tmp, lc))
+                            else:
+                                self.pre.append("%s = %s;" % (tmp, lc))
+                            lc = tmp
+                        out.append("LIST_INTS(%s)" % lc)
                     ci += 2
                     i += 1
                     continue
@@ -101,7 +111,10 @@ class EmitCalls:
                         lc = self.conv(e, "Array", "As3List *")
                         if anode is not None and self.has_effects(anode):
                             tmp = self.new_tmp("As3List *")
-                            self.pre.append("%s = %s;" % (tmp, lc))
+                            if self.seq_stack:
+                                self.seq_stack[-1].append("%s = %s" % (tmp, lc))
+                            else:
+                                self.pre.append("%s = %s;" % (tmp, lc))
                             lc = tmp
                         out.append("List_c_%s(%s)" % ({"int32_t": "ints", "uint32_t": "uints", "Number": "nums", "Point": "points"}[elem], lc))
                         count = "((%s) ? (%s)->length : 0)" % (lc, lc)
@@ -121,10 +134,10 @@ class EmitCalls:
                     break  # the C function has fewer parameters than AS3 declares defaults for
                 out.append(self.conv(e, pt) if i >= len(arg_nodes) else ordered(self.conv(e, pt), self.ctype(pt), i))
             i += 1
-        if cparams is not None and ci < len(cparams) and len(out) < len(cparams):
+        if cparams is not None and ci < len(cparams):
             # the C function takes more than the AS3 declaration: neutral values, and a note in the report
             self.missing_c[cname + " (C has extra parameters)"] = self.missing_c.get(cname + " (C has extra parameters)", 0) + 1
-            for cct, _ in cparams[len(out):]:
+            for cct, _ in cparams[ci:]:
                 out.append("false" if cct == "bool" else "0" if cct in NUM_CT else "(%s)AS3_NULL_FN" % cct if cct.startswith("As3") and "Callback" in cct else "NULL")
         return out
 
@@ -273,18 +286,49 @@ class EmitCalls:
             return w.find(t, callee.name)
         return None
 
+    NO_ARG_CALLS = {"int": ("0", "int"), "uint": ("0", "uint"), "Number": ("0.0", "Number"), "String": ('""', "String"),
+                    "Boolean": ("false", "Boolean"), "isNaN": ("true", "Boolean"), "isFinite": ("false", "Boolean"),
+                    "parseInt": ("NAN", "Number"), "parseFloat": ("NAN", "Number")}
+
     def global_call(self, name, n):
         args = [self.expr(a) for a in n.args]
+        if not args and name == "XML":
+            return E('Xml_parse("")', "XML")
+        if not args and name in ("describeType", "getQualifiedClassName", "getQualifiedSuperclassName"):
+            args = [E("ANY_UNDEF", "*", "Any")]
+        if not args and name in self.NO_ARG_CALLS:
+            # int(), String(), isNaN()... called with nothing: the type's empty value, or the value of the
+            # parameter's default (AVM2: isNaN(n:Number = undefined), parseInt(s:String = "NaN")). args[0]
+            # crashed the translator (CODE_REVIEW_TOOLS_C, emit_calls.py:288)
+            return E(*self.NO_ARG_CALLS[name])
         if name == "getDefinitionByName" and args:
             # a class of the game or the engine by its name; ReferenceError when there is none
             return E("as3_getDefinitionByName(%s)" % self.text(args[0]), "Class", "const As3Class *")
         if name == "trace":
             if not args:
                 return E("(void)0", "void")
-            strs = self.in_order_texts(n.args, [self.text(x) for x in args], "const char *")
-            text = strs[0] if len(args) == 1 else "AS3_CAT(%s)" % ", ".join(
-                p for i, s in enumerate(strs) for p in ([s] if i == 0 else ['" "', s]))
-            return E("(As3_traceOn ? as3_trace(%s) : (void)0)" % text, "void")
+            texts = [self.text(x) for x in args]
+            # every argument is evaluated even when trace output is off (trace(f()) still calls f()), but only for
+            # what it does: the text of one without a call, a getter or an assignment is made only when it is shown.
+            # Games leave trace("x " + this.x) in code that runs every frame, and that was a new String each time
+            parts = []
+            vals = []
+            acts = [self.has_effects(a) or re.search(r"_get_|\bV_|\bdyn_|=", re.sub(r'"(?:[^"\\]|\\.)*"', "", t)) is not None
+                    for a, t in zip(n.args, texts)]
+            for i, (a, t) in enumerate(zip(n.args, texts)):
+                # (one that stands before an argument that acts is read first: trace(x, x++))
+                if a.kind in ("Num", "Str", "Undefined", "Null", "True", "False") or not any(acts[i:]):
+                    vals.append(t)
+                else:
+                    tmp = self.new_tmp("const char *")
+                    parts.append("%s = %s" % (tmp, t))
+                    vals.append(tmp)
+            text = vals[0] if len(vals) == 1 else "AS3_CAT(%s)" % ", ".join(
+                p for i, s in enumerate(vals) for p in ([s] if i == 0 else ['" "', s]))
+            call = "(As3_traceOn ? as3_trace(%s) : (void)0)" % text
+            if parts:
+                call = "(%s, %s)" % (", ".join(parts), call)
+            return E(call, "void")
         if name == "int":
             return E(self.conv(args[0], "int", "int32_t"), "int")
         if name == "uint":
@@ -310,11 +354,13 @@ class EmitCalls:
                 return E("parseIntRadix(%s, %s)" % (self.text(args[0]), self.conv(args[1], "int", "int32_t")), "Number")
             return E("parseInt(%s)" % self.text(args[0]), "Number")
         if name == "parseFloat":
-            return E("as3_str_num(%s)" % self.text(args[0]), "Number")
+            return E("as3_parseFloat(%s)" % self.text(args[0]), "Number")
         if name == "isNaN":
-            return E("isnan(%s)" % self.conv(args[0], "Number", "Number"), "Boolean")
+            # (Number): C's isnan / isfinite take only a floating-point value, and an int or null stays an integer
+            # in C after conv (gcc refused isnan(0), T_IsNaNTyped)
+            return E("isnan((Number)%s)" % self.paren(self.conv(args[0], "Number", "Number")), "Boolean")
         if name == "isFinite":
-            return E("isfinite(%s)" % self.conv(args[0], "Number", "Number"), "Boolean")
+            return E("isfinite((Number)%s)" % self.paren(self.conv(args[0], "Number", "Number")), "Boolean")
         if name == "getTimer":
             return E("as3_getTimer()", "int")
         if name == "Array":
@@ -322,7 +368,7 @@ class EmitCalls:
         if name == "XML":
             e = args[0]
             if e.t == "String":  # XML("<break />") reads the text; it was a cast of the characters' address (T_XmlIndex)
-                return E("Xml_parse(%s)" % self.text(e), "XML")
+                return E("Xml_parseStrict(%s)" % self.text(e), "XML")
             return E(self.conv(e, "XML"), "XML")
         if name == "describeType":
             # flash.utils.describeType(SomeClass): the list of its variables, from the reflection table
@@ -345,6 +391,20 @@ class EmitCalls:
             if n.args[0].kind == "Array":
                 return self.x_VectorLit(Node("VectorLit", n.line, type=elem, items=n.args[0].items))
             return E("List_toVector(%s, %s)" % (self.conv(args[0], "Array", "As3List *"), cstr(elem)), name, "As3List *")
+        if name == "RegExp" and self.lib_regexp():
+            # RegExp("a+", "g") called as a function is new RegExp("a+", "g"), and RegExp(re) of a RegExp with no
+            # flags is re itself (ECMA-262 15.10.3.1, avmplus RegExpClass::call). As a cast it read the String's
+            # characters as a RegExp object and crashed (T_RegExpCall)
+            if len(args) == 1 and args[0].t == "RegExp":
+                return args[0]
+            if len(args) == 1 and (args[0].ct or self.ctype(args[0].t)) == "Any":
+                # an untyped argument is decided at run time: a String in a `*` variable is a new RegExp (the
+                # checked cast it had threw TypeError #1034), a RegExp is itself
+                tmp = self.new_tmp("Any")
+                made = self.new_class("RegExp", Node("Call", n.line, args=[Node("CText", n.line, c=tmp, t="*", ct="Any")]))
+                return E("(%s = %s, as3_is(any_to_inst(%s), &RegExp_class) ? (RegExp *)any_to_inst(%s) : %s)" %
+                         (tmp, args[0].c, tmp, tmp, made.c), "RegExp", made.ct)
+            return self.new_class("RegExp", n)
         if name in self.w.classes:  # a cast: Player(x)
             ci = self.w.classes[name]
             if ci.builtin and name not in VALUE_STRUCTS:
@@ -369,10 +429,35 @@ class EmitCalls:
     XML_M = {"name", "attribute", "child", "children", "elements", "appendChild", "toXMLString", "toString", "parent", "length", "attributes",
              "copy", "localName", "text", "hasOwnProperty", "childIndex", "setName"}
 
+    def object_method_inherited(self, cname, name):
+        """an instance of cname (a class of the program, or Object when None) takes Object.prototype's method
+        `name`: no class of its chain declares an instance member of that name"""
+        if cname is None or cname == "Object":
+            return True
+        chain = self.w.chain(cname)
+        if not chain or any(ci.builtin or ci.engine or ci.interface for ci in chain) or \
+                (chain[-1].extends not in (None, "Object")):
+            return False  # a built-in or engine class (or one unknown) up the chain may have its own
+        m = self.w.find(cname, name)
+        return m is None or getattr(m, "static", False)
+
+    def declared_below(self, cname, name):
+        """a subclass of cname declares an instance member `name` (the object may be one of those)"""
+        for ci in self.w.classes.values():
+            m = ci.members.get(name) if ci.name != cname else None
+            if m is not None and not getattr(m, "static", False) and any(c.name == cname for c in self.w.chain(ci.name)):
+                return True
+        return False
+
     def builtin_method_call(self, callee, n):
         """String / Array / XML / Math / Object methods; None = not one of them"""
         name = callee.name
         if callee.object.kind == "Super":
+            if name in ("toString", "toLocaleString") and not n.args and self.cls is not None and not self.fn_static \
+                    and self.object_method_inherited(self.cls.extends, name):
+                # super.toString() where no parent declares one: Object's, with the class the object really is
+                # ("C:" + super.toString() is "C:[object C]"). as3_obj_str would call this class's own toString again
+                return E('AS3_CAT("[object ", ((As3Object *)self)->klass->name, "]")', "String")
             return None
         if callee.object.kind == "Name" and callee.object.name == "Math" and self.lookup_local("Math") is None:
             args = [self.conv(self.expr(a), "Number", "Number") for a in n.args]
@@ -398,9 +483,43 @@ class EmitCalls:
         if obj.kind == "class":
             return None
         oct_ = obj.ct or self.ctype(obj.t)
+        if obj.kind == "attr" and obj.val is not None and name == "length" and not n.args:
+            # x.@name.length(): an XMLList of the attribute in AS3, 1 when the element has it (even empty), else 0;
+            # x.@*.length() is the number of attributes. Held as its text, the call was the String's length
+            # called as a function ("call of a value that is not a function", undefined: T_XmlAttrList)
+            el, key = obj.val
+            if key == '"*"':
+                return E("(int32_t)Xml_attributes(%s)->length" % el, "int")
+            if re.fullmatch(r'"[\w.\-]*"', key):
+                return E("(int32_t)Xml_hasOwnProperty(%s, %s)" % (el, cstr("@" + key[1:-1])), "int")
+            # a name known at run time: "*" is every attribute, null the one named "null" (as Xml_attr)
+            k = self.new_tmp("const char *")
+            return E('(%s = %s, %s = %s != NULL ? %s : "null", strcmp(%s, "*") == 0 ? (int32_t)Xml_attributes(%s)->length : '
+                     '(int32_t)Xml_hasOwnProperty(%s, AS3_CAT("@", %s)))' % (k, key, k, k, k, k, el, el, k), "int")
+        if oct_ == "As3Xml *" and name == "attribute" and len(n.args) == 1:
+            # x.attribute("name") is x.@name
+            return self.xml_attr(obj.c, self.text(self.expr(n.args[0])))
         if name == "hasOwnProperty" and n.args:
             self.note_computed_member(obj, self.expr(n.args[0]))
             return E("dyn_has_in(AS3_SCOPE_PUBLIC, %s, %s)" % (self.conv(obj, "*", "Any"), self.conv(self.expr(n.args[0]), "*", "Any")), "Boolean")
+        if name in ("toString", "toLocaleString", "valueOf") and not n.args and oct_ == obj.t + " *" \
+                and self.object_method_inherited(obj.t, name) and not self.has_dyn_slot(self.w.classes[obj.t]):
+            # Object.prototype's method, inherited by a class of the program that declares none. As a dynamic call
+            # it was "no such method" and undefined (T_ObjectToString). Not for a dynamic class: a toString stored
+            # in an instance at run time is found by the dynamic call.
+            if name == "toString" or (name == "toLocaleString" and not self.declared_below(obj.t, name)):
+                # Object.prototype.toLocaleString is the same function as its toString (avmplus core/Object.as:
+                # prototype.toString = prototype.toLocaleString = function() { return _toString(this) }; Ruffle
+                # alike): "[object Name]" even when the class declares a toString of its own
+                if name == "toLocaleString" or not self.declared_below(obj.t, "toString"):
+                    # "[object Name]", Name the class the object really is (as3_obj_str would also take a static
+                    # toString of the class for the instance's)
+                    return E('AS3_CAT("[object ", ((As3Object *)%s)->klass->name, "]")' % self.null_checked(obj, "->"), "String")
+                # the toString of the subclass the object may be (as3_obj_str; ADAPTATION: one that returns null
+                # gives "null" here, not null)
+                return E("as3_obj_str(%s)" % self.null_checked(obj, "->"), "String")
+            if name == "valueOf" and not self.declared_below(obj.t, name):
+                return E(self.null_checked(obj, "->"), obj.t, oct_)  # the object itself
         if oct_ in ("As3Array", "As3Array *") and name in ("indexOf", "push"):
             arr = "&" + self.paren(obj.c) if oct_ == "As3Array" else obj.c
             arg = self.conv(self.expr(n.args[0]), "*ptr", "void *")
@@ -432,10 +551,23 @@ class EmitCalls:
             return obj  # xml.@name.toXMLString(): an attribute is already a String here
         if oct_ == "const char *" and name == "split" and not n.args:
             return E("as3_str_split1(%s)" % obj.c, "Array")  # the whole String (code scan KS-13)
+        if oct_ == "const char *" and name == "split" and self.lib_regexp():
+            sep = self.expr(n.args[0])
+            if sep.t in ("*", "Object"):
+                # an untyped separator may be a RegExp: decided at run time (T_SplitRegExp; a RegExp typed as
+                # RegExp went to RegExp.stringSplit already, emit.py regexp_string_call)
+                limit = self.conv(self.expr(n.args[1]), "int", "int32_t") if len(n.args) > 1 else "INT32_MAX"
+                return E("as3_str_split_any(%s, %s)" % (", ".join([obj.c, self.conv(sep, "*", "Any")]), limit), "Array")
         if oct_ == "const char *" and name in self.STRING_M:
             m = self.w.find("String", name)
             args = self.simple_args(n.args, m)
             return E("as3_str_%s(%s)" % (name, ", ".join([obj.c] + args)), m.type)
+        if oct_ == "As3List *" and obj.t == "XMLList" and name in ("toXMLString", "toString", "attribute", "children"):
+            # E4X methods of XMLList: before the generic Array branch (XMLList.toString is the XML text,
+            # not the comma-joined List_toString; T_XmlListToString)
+            m = self.w.find("XMLList", name)
+            args = self.simple_args(n.args, m)
+            return E("XmlList_%s(%s)" % (name, ", ".join([self.null_checked(obj, "->")] + args)), m.type)
         if oct_ == "As3List *" and name in self.LIST_M:
             # a method of a null Array: TypeError #1009 in Flash (code scan KS-02: List_push read through NULL)
             obj = E(self.null_checked(obj, "->"), obj.t, obj.ct)
@@ -509,14 +641,15 @@ class EmitCalls:
             m = self.w.find("XML", name)
             args = self.simple_args(n.args, m)
             return E("Xml_%s(%s)" % (name, ", ".join([self.xml_first(obj)] + args)), m.type)
-        if oct_ == "As3List *" and obj.t == "XMLList" and name in ("toXMLString", "toString", "attribute", "children"):
-            m = self.w.find("XMLList", name)
-            args = self.simple_args(n.args, m)
-            return E("XmlList_%s(%s)" % (name, ", ".join([obj.c] + args)), m.type)
         if oct_.endswith(" *") and oct_[:-2] in ("Point", "Rectangle", "Matrix", "ColorTransform") and name == "toString" and not n.args:
             return E("%s_toString(%s)" % (oct_[:-2], self.null_checked(obj, "->")), "String")
-        if oct_ in NUM_CT and name in ("toString", "toFixed"):
-            a = self.conv(self.expr(n.args[0]), "int", "int32_t") if n.args else ("10" if name == "toString" else "0")
+        if oct_ in NUM_CT and name in ("toString", "toFixed", "toExponential", "toPrecision"):
+            if name == "toPrecision" and n.args:
+                a0 = self.expr(n.args[0])
+                if (a0.ct or self.ctype(a0.t)) not in NUM_CT + ("bool",):
+                    # an argument that may be undefined or null: Flash gives String(n) for those (as3_num_toPrecision_any)
+                    return E("as3_num_toPrecision_any(%s, %s)" % (obj.c, self.conv(a0, "*", "Any")), "String")
+            a = self.conv(self.expr(n.args[0]), "int", "int32_t") if n.args else {"toString": "10"}.get(name, "0")
             return E("as3_num_%s(%s, %s)" % (name, obj.c, a), "String")
         if oct_ == "Any" and name == "toString" and not n.args:
             # with an argument (a Number's radix) the call is made at run time (T_UntypedRadix)

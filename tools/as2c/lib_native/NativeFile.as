@@ -1,6 +1,7 @@
 // Declarations only (tools/as2c/lib_native): files for the AS3 library (as3/as3rt.c NativeFile_*).
 // read: a file of the game's own data (romfs, relative to Embed_root), null when missing;
-// readData / writeData: the game's saved data (SharedObject) in the data folder of the console.
+// readData / writeData: files in the game's data folder on the console, for SharedObject, File and FileStream
+// (audit YM8).
 package
 {
 	import flash.utils.ByteArray;

@@ -5,6 +5,7 @@
     python tools/as2c/tests/run_tests.py T_Arrays   only these
     python tools/as2c/tests/run_tests.py --3ds      the same tests on the 3DS, in the Azahar emulator
     python tools/as2c/tests/run_tests.py --no-asan  PC: without the address sanitizer (faster build)
+    python tools/as2c/tests/run_tests.py --web      the same tests as WebAssembly (Emscripten), run by Node.js
 
 Every test is checked four ways, a test passes only if all of them are clean:
   PC, address sanitizer   any read/write outside a block or into freed memory stops the test
@@ -31,6 +32,10 @@ the expected file, unless you are sure Flash prints something else (write down w
 
 To add a test: cases/T_Something.as (package-less class with `public static function run():void`)
 and cases/T_Something.expected. Helper classes without T_ in front are allowed.
+--web: compiles the PC's test program with Emscripten, as tools/port.py web builds a game (the locals spilled to the C
+stack for the collector), and runs it with Node.js in the PC's five ways (no address sanitizer there): WebAssembly keeps
+a function's locals outside the memory the collector reads, so the stress runs show a block freed while a local still
+held it. Needs emcc (emsdk) and node on PATH; node comes with emsdk.
 --3ds: compiles with devkitARM (main_3ds.c), copies as2c_tests.3dsx to Azahar's SD card, runs it with
 tools/azahar/azahar_shot.ps1 (it never touches an Azahar it did not start) and reads the output files
 from sdmc/3ds/as2c_tests/. The 3DS is a 32-bit ARM: struct layouts, pointer sizes and the C
@@ -303,8 +308,11 @@ def run_pool_checks():
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@save_queue"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]), (exe, ["@array_grow"]), (exe, ["@missing_api"]), (exe, ["@bitmap_matrix"]),
-            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_tiles"]), (exe, ["@stereo_helper"]), (exe, ["@stereo_stand"]), (exe, ["@stereo_picture"]), (exe, ["@stereo_many"]), (exe, ["@relief"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@mem_largest"]),(exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_pieces"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@gfx_canvas_room_late"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
-            (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_huge"]), (exe, ["@gc_grow_twice"]), (exe, ["@gc_store_field"]), (exe, ["@gc_exact"]), (exe, ["@gc_nursery_lazy_mark"]), (exe, ["@gc_dead_indexed_verify"]), (exe, ["@gc_dyn_props_young"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@ripple_budget"]), (exe, ["@ripple_stack"]), (exe, ["@gpu_samples"]), (exe, ["@gpu_replace"]), (exe, ["@noise_sparse"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_glyph_tint"]), (exe, ["@gfx_stroke_tiles"]), (exe, ["@gfx_surface_alias"]), (exe, ["@gfx_turned_clip"]), (exe, ["@final_reenter"]), (exe, ["@avm1"]), (exe, ["@avm1", "inc"]), (exe, ["@avm1", "nur"]), (exe, ["@avm1", "nurm"]), (exe, ["@avm1_places"]), (exe, ["@avm1_places", "inc"]), (exe, ["@avm1_places", "nur"]), (exe, ["@avm1_places", "nurm"]), (exe, ["@avm1_control"]), (exe, ["@avm1_control", "nurm"]), (exe, ["@avm1_extra"]), (exe, ["@avm1_extra", "nurm"]), (exe, ["@pica_branches"]), (exe, ["@class_extra"]), (exe, ["@xml_deep"]), (exe, ["@xml_null_list"]), (exe, ["@file_bytes", str(FILES)]), (exe, ["@statics_again"])]
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_tiles"]), (exe, ["@stereo_helper"]), (exe, ["@stereo_stand"]), (exe, ["@stereo_picture"]), (exe, ["@stereo_many"]), (exe, ["@relief"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@mem_largest"]), (exe, ["@embed_many"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_pieces"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@gfx_canvas_room_late"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_huge"]), (exe, ["@gc_grow_twice"]), (exe, ["@gc_store_field"]), (exe, ["@gc_exact"]), (exe, ["@gc_nursery_lazy_mark"]), (exe, ["@gc_dead_indexed_verify"]), (exe, ["@gc_dyn_props_young"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@ripple_budget"]), (exe, ["@ripple_stack"]), (exe, ["@gpu_samples"]), (exe, ["@gpu_replace"]), (exe, ["@gpu_fills"]), (exe, ["@matrix_plan"]), (exe, ["@noise_sparse"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_glyph_tint"]), (exe, ["@gfx_stroke_tiles"]), (exe, ["@gfx_surface_alias"]), (exe, ["@gfx_turned_clip"]), (exe, ["@final_reenter"]), (exe, ["@avm1"]), (exe, ["@avm1", "inc"]), (exe, ["@avm1", "nur"]), (exe, ["@avm1", "nurm"]), (exe, ["@avm1_places"]), (exe, ["@avm1_places", "inc"]), (exe, ["@avm1_places", "nur"]), (exe, ["@avm1_places", "nurm"]), (exe, ["@avm1_control"]), (exe, ["@avm1_control", "nurm"]), (exe, ["@avm1_extra"]), (exe, ["@avm1_extra", "nurm"]), (exe, ["@pica_branches"]), (exe, ["@class_extra"]), (exe, ["@xml_deep"]), (exe, ["@xml_null_list"]), (exe, ["@file_bytes", str(FILES)]), (exe, ["@statics_again"])]
+    for name in ("@weak_enum", "@bytes_string", "@xml_text", "@tofixed_zero", "@font_long_name", "@avm1_catch_finally"):
+        runs.append((exe, [name]))
+    runs.append((exe, ["@graphics_copy_pool"]))
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
         runs.append((WORK / "as2c_tests.exe", ["@gc_young_marking"]))
@@ -495,17 +503,87 @@ def data_dir(base=None):
 HOST_MODES = (("", []), (" [collector stress]", ["gc"]), (" [incremental]", ["inc"]), (" [nursery]", ["nur"]), (" [nursery+marking]", ["nurm"]))
 
 
+def emcc_tool():
+    """Emscripten's compiler, as tools/port.py web finds it"""
+    sys.path.insert(0, str(ENGINE / "tools"))
+    from port import emcc_tool as find
+    return find()
+
+
+def build_web():
+    """the test program as WebAssembly for Node.js: build()'s files compiled with emcc (several at a time), linked
+    with tools/port.py web's settings for the collector (spill-pointers) and the real file system (NODERAWFS: the
+    tests read build/files and write their saves where they run) -> the program's .js"""
+    emcc = emcc_tool()
+    if emcc is None or shutil.which("node") is None:
+        sys.exit("--web needs emcc and node on PATH (emsdk: run its emsdk_env script)")
+    files = []
+    for d in ("as3", "flash"):
+        files += sorted((WORK / d).glob("*.c"))
+    files += sorted((WORK / "game" / "gen").glob("*.c"))
+    files.append(WORK / "platform" / "host" / "media.c")
+    files += [WORK / "platform" / "common" / "script.c", WORK / "platform" / "common" / "playlog.c",
+              WORK / "platform" / "common" / "pen.c", WORK / "platform" / "common" / "mapview.c", WORK / "platform" / "common" / "relief.c"]
+    files.append(WORK / "platform" / "host" / "gcroots.c")
+    files.append(WORK / "test_main.c")
+    incs = [WORK / "vendor", WORK, WORK / "as3"]
+    objs = WORK / "obj_web"
+    objs.mkdir(exist_ok=True)
+    flags = ["-std=gnu11", "-fwrapv", "-O2", "-w", "-DFLASH_BITMAP_CHECK", *["-I%s" % d for d in incs]]
+
+    def one(job):
+        f, o = job
+        r = subprocess.run([emcc, *flags, "-c", str(f), "-o", str(o)], capture_output=True, text=True, errors="replace")
+        return f, r
+
+    jobs = [(f, objs / ("%04d_%s.o" % (i, f.stem))) for i, f in enumerate(files)]
+    with ThreadPoolExecutor(max_workers=int(os.environ.get("PORT_JOBS") or os.cpu_count() or 4)) as pool:
+        bad = [(f, r) for f, r in pool.map(one, jobs) if r.returncode != 0]
+    for f, r in bad[:5]:
+        print("\n".join(l for l in (r.stdout + r.stderr).splitlines() if "error" in l)[:2000])
+    if bad:
+        sys.exit("WEB BUILD FAILED: %s does not compile with emcc" % bad[0][0])
+    rsp = WORK / "web_objects.rsp"
+    rsp.write_text("\n".join('"%s"' % o.as_posix() for _f, o in jobs) + "\n", encoding="utf-8")
+    out = WORK / "as2c_tests_web.js"
+    r = subprocess.run([emcc, "@%s" % rsp, "-O2", "-o", str(out), "-lm", "-sBINARYEN_EXTRA_PASSES=--spill-pointers", "--profiling-funcs",
+                        "-sALLOW_MEMORY_GROWTH=1", "-sINITIAL_MEMORY=64MB", "-sMAXIMUM_MEMORY=2GB", "-sSTACK_SIZE=8MB",
+                        "-sENVIRONMENT=node", "-sNODERAWFS=1", "-sEXIT_RUNTIME=1"], capture_output=True, text=True, errors="replace")
+    if r.returncode != 0:
+        print("\n".join(l for l in (r.stdout + r.stderr).splitlines() if "error" in l.lower())[:3000])
+        sys.exit("WEB BUILD FAILED: the link")
+    return out
+
+
+def run_web(tests):
+    """run_host with the WebAssembly program (build_web), run by node"""
+    write_main(tests)
+    program = ["node", "--stack-size=4000", str(build_web())]
+    jobs = int(os.environ.get("PORT_JOBS") or 0) or max(1, (os.cpu_count() or 2) // 2)
+    order = [1, 3, 2, 4, 0]
+    work = [(t, *HOST_MODES[m], n) for n, m in enumerate(order) for t in tests]
+    results = {}
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for key, result in pool.map(lambda w: run_host_test(program, w[0], w[1], w[2], w[3]), work):
+            results[key] = result
+    return results
+
+
 def run_host_test(exe, t, mode, extra, number):
     """one test in one mode, in a folder of its own: the tests that write files (File, SharedObject) wrote
     them next to each other, and several runs go at the same time (run_host) -> (key, (out, err, code))"""
     home = WORK / "runs" / ("%s_%d" % (t, number))
     shutil.rmtree(home, ignore_errors=True)
     home.mkdir(parents=True)
+    # its own data folder too (c/main.c AS3_TEST_DATA): TEST_DATA is one folder for all runs, and the five modes
+    # of T_ScanFile, run at once, deleted each other's files (Error #3003 now and then, 2026-12-16)
+    env = dict(os.environ, AS3_TEST_DATA=data_dir(home).as_posix())
     try:
         # the stress runs collect very often: T_BlockSizes [collector stress] with the sanitizer took 59 s
         # alone, and over 120 s while other builds ran: 300 s, or PORT_TEST_TIMEOUT
         limit = int(os.environ.get("PORT_TEST_TIMEOUT") or 0) or (300 if extra else 60)
-        r = subprocess.run([str(exe), t] + extra, capture_output=True, timeout=limit, cwd=home)
+        command = list(exe) if isinstance(exe, list) else [str(exe)]  # (--web: node and the program)
+        r = subprocess.run(command + [t] + extra, capture_output=True, timeout=limit, cwd=home, env=env)
         out = r.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n").splitlines()
         err = r.stderr.decode("utf-8", errors="replace").strip()
         code = r.returncode
@@ -770,7 +848,9 @@ def lang_check():
              ({"code": {"Main.Main#1": {"whole": "x"}}}, {}, "the literal starts no \"+\" chain"),
              ({"code": {"Main": "x"}}, {}, "is not an id"),
              ({"code": {"Main.Main#1": 3}}, {}, "Main.Main#1: a text"),
-             ({"words": {}}, {}, 'an object with "code" and/or "data"'))
+             ({"keyboard": {"Main": "x"}}, {}, "is not an id"),
+             ({"keyboard": {"Main.nothing#1": "x"}}, {}, "Main.nothing#1: no such literal in the code"),
+             ({"words": {}}, {}, 'an object with "code", "keyboard" and/or "data"'))
     import json
     for table, source, want in cases:
         shutil.rmtree(folder, ignore_errors=True)
@@ -1597,6 +1677,7 @@ def only_check():
 def main():
     args = sys.argv[1:]
     on_3ds = "--3ds" in args
+    on_web = "--web" in args
     global ASAN
     ASAN = "--no-asan" not in args
     wanted = [a for a in args if not a.startswith("--")]
@@ -1619,7 +1700,7 @@ def main():
         print("FAIL  3ds compile (devkitARM GCC refuses what MSVC took)" if problems
               else "ok    3ds compile (the engine and the generated code through devkitARM GCC)")
         sys.exit(1 if problems else 0)
-    results = run_3ds(tests) if on_3ds else run_host(tests)
+    results = run_3ds(tests) if on_3ds else run_web(tests) if on_web else run_host(tests)
     failed = 0
     keys = [k for t in tests for k in ([t] if on_3ds else [t, t + " [collector stress]", t + " [incremental]", t + " [nursery]", t + " [nursery+marking]"])]
     for t in keys:
@@ -1637,6 +1718,10 @@ def main():
                                                           out[i] if i < len(out) else "(nothing)"))
         if err:
             print("      stderr: " + err.replace("\n", "\n              ")[:600])
+    if on_web:  # the PC's other checks are not about the program: they run without --web
+        print("%d of %d test runs passed (WebAssembly, run by Node.js: collector stress + incremental + nursery (+ marking))"
+              % (len(keys) - failed, len(keys)))
+        sys.exit(1 if failed else 0)
     keys.append("keeps translated")
     if kept:
         print("ok    keeps translated (the test build leaves build/translated alone)")

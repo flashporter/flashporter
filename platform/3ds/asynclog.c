@@ -157,6 +157,9 @@ static int stream_close(void *cookie)
 
 FILE *AsyncLog_open(const char *path, uint32_t bytes)
 {
+	if (bytes == 0 || (bytes & (bytes - 1)) != 0) {
+		return fopen(path, "w");
+	}
 	int slot = 0;
 	while (slot < STREAMS && streams[slot] != NULL)
 		slot++;
@@ -200,11 +203,12 @@ void AsyncLog_crash(void)
 		for (int k = 0; k < STREAMS; k++)
 			left = left || (streams[k] != NULL && streams[k]->tail != streams[k]->head);
 	}
-	if (left) {
+	if (left && LightLock_TryLock(&ioLock) == 0) {
 		for (int k = 0; k < STREAMS; k++)
 			if (streams[k] != NULL) {
 				drain(streams[k]);
 			}
+		LightLock_Unlock(&ioLock);
 	}
 }
 

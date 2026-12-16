@@ -80,7 +80,7 @@ SPECIAL_NAMES = frozenset({
     "this", "_global", "_level0", "_target", "_xmouse", "_ymouse",
     "_x", "_y", "_xscale", "_yscale", "_alpha", "_visible", "_rotation", "_width", "_height",
     "text", "htmlText", "border", "background", "wordWrap", "multiline", "autoSize",
-    "selectable", "maxChars", "restrict", "type", "textColor", "embedFonts",
+    "selectable", "maxChars", "restrict", "type", "textColor", "embedFonts", "position",
     "nodeName", "nodeValue", "firstChild", "lastChild", "parentNode", "childNodes", "attributes",
 })
 
@@ -215,7 +215,10 @@ def _analyze_cfg(actions, body_len, init_pool):
             if last.end not in starts:
                 return None
             succs.append(last.end)
-        blk = {"offset": b_off, "actions": b_acts, "succs": succs, "is_back_target": False}
+        # A final If can jump back and still exit on its false edge.
+        falls_out = last.end == body_len and last.code not in (0x00, 0x3E, 0x2A, 0x99)
+        blk = {"offset": b_off, "actions": b_acts, "succs": succs, "is_back_target": False,
+               "falls_out": falls_out}
         block_by_off[b_off] = blk
         blocks.append(blk)
     # Check all succs exist and mark back-edge targets
@@ -314,10 +317,14 @@ def _simulate_fast_mode(cfg, body_len):
                 assert info not in (None, "DYNAMIC"), f"unhandled op 0x{c:02X}"
                 pops, pushes, _ = info
                 if c == 0x4C:
+                    if sp < 1:
+                        return None
                     top_c = consts[-1] if consts else None
                     sp += 1
                     consts.append(top_c)
                 elif c == 0x4D:
+                    if sp < 2:
+                        return None
                     c1 = consts.pop()
                     c0 = consts.pop()
                     sp -= 2
@@ -700,7 +707,7 @@ class _Emitter:
             elif c == 0x3E:
                 val_expr = self._pop_fast_expr(sp_ref)[0] if sp_ref[0] > 0 else "ANY_UNDEF"
                 self._flush_steps()
-                self.lines.append("vm->returnValue = %s;" % val_expr)
+                self.lines.append("AS3_STORE_WB_ANY(vm->returnValue, %s);" % val_expr)
                 self.lines.append("*returned = true;")
                 self.lines.append("return true;")
             elif c == 0x2A:
@@ -736,7 +743,7 @@ class _Emitter:
                 reg = a.parsed["register"]
                 top_v = sp_ref[2][-1] if sp_ref[2][-1] is not None else ("s%d" % (sp_ref[0] - 1))
                 self._reg_check(reg)
-                self.lines.append("regs[%d] = %s;" % (reg, top_v))
+                self.lines.append("AS3_STORE_WB_ANY(regs[%d], %s);" % (reg, top_v))
             elif c == 0x88:
                 self._emit_const_pool(a)
             elif c == 0x1C:
@@ -893,8 +900,10 @@ class _Emitter:
                 t_expr, _ = self._pop_fast_expr(sp_ref)
                 self.lines.append("Avm1_removeSprite(vm, *targetClip, %s);" % t_expr)
             elif c == 0x26:
+                # (any_String): the function, not avm1c.py's SWF 6 macro. Flash traces undefined as "undefined"
+                # in every version (Ruffle activation.rs action_trace).
                 v_expr, _ = self._pop_fast_expr(sp_ref)
-                self.lines.append("as3_trace(any_String(%s));" % v_expr)
+                self.lines.append("as3_trace((any_String)(%s));" % v_expr)
             elif c == 0x83:
                 self.lines.append("Avm1_getURL(vm, %s, %s);" % (cstr(a.parsed["url"]), cstr(a.parsed["target"])))
             elif c == 0x9A:
@@ -930,7 +939,7 @@ class _Emitter:
                 raise ValueError("Unsupported opcode 0x%02X" % c)
         # Normal block fallthrough: materialize any deferred slots before next label or exit
         last = actions[-1]
-        if last.code not in (0x00, 0x3E, 0x2A, 0x99) and not blk["succs"]:
+        if blk["falls_out"]:
             self._flush_steps()
             self._flush_deferred(sp_ref)
             for k in range(sp_ref[0]):
@@ -965,7 +974,7 @@ class _Emitter:
                 self.lines.append("return true;")
             elif c == 0x3E:
                 self._flush_steps()
-                self.lines.append("vm->returnValue = Avm1_takeOperand(vm);")
+                self.lines.append("AS3_STORE_WB_ANY(vm->returnValue, Avm1_takeOperand(vm));")
                 self.lines.append("*returned = true;")
                 self.lines.append("return true;")
             elif c == 0x2A:
@@ -981,7 +990,7 @@ class _Emitter:
             elif c == 0x87:
                 reg = a.parsed["register"]
                 self._reg_check(reg)
-                self.lines.append("regs[%d] = Avm1_top(vm);" % reg)
+                self.lines.append("AS3_STORE_WB_ANY(regs[%d], Avm1_top(vm));" % reg)
             elif c == 0x88:
                 self._emit_const_pool(a)
             elif c == 0x1C:
@@ -1072,7 +1081,8 @@ class _Emitter:
             elif c == 0x25:
                 self.lines.append("Avm1_removeSprite(vm, *targetClip, Avm1_takeOperand(vm));")
             elif c == 0x26:
-                self.lines.append("as3_trace(any_String(Avm1_takeOperand(vm)));")
+                # (any_String): not the SWF 6 macro, as above
+                self.lines.append("as3_trace((any_String)(Avm1_takeOperand(vm)));")
             elif c == 0x83:
                 self.lines.append("Avm1_getURL(vm, %s, %s);" % (cstr(a.parsed["url"]), cstr(a.parsed["target"])))
             elif c == 0x9A:
@@ -1098,7 +1108,7 @@ class _Emitter:
             else:
                 raise ValueError("Unsupported opcode 0x%02X" % c)
         last = actions[-1]
-        if last.code not in (0x00, 0x3E, 0x2A, 0x99) and not blk["succs"]:
+        if blk["falls_out"]:
             self._flush_steps()
             self.lines.append("*returned = false;")
             self.lines.append("return true;")

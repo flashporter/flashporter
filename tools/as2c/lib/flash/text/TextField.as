@@ -22,7 +22,6 @@ package flash.text
 	import flash.geom.ColorTransform;
 	import flash.geom.Matrix;
 	import flash.geom.Point;
-	import flash.geom.Rectangle;
 
 	public class TextField extends InteractiveObject
 	{
@@ -86,6 +85,8 @@ package flash.text
 
 		public function set defaultTextFormat(f:TextFormat):void
 		{
+			if (f == null) // Flash's #2007, not a #1009 from mergeFrom (audit NK3)
+				throw new TypeError("Error #2007: Parameter format must be non-null.", 2007);
 			_default = _default.copy();
 			_default.mergeFrom(f);
 			if (_text.length == 0) {
@@ -97,6 +98,8 @@ package flash.text
 
 		public function setTextFormat(format:TextFormat, beginIndex:int = -1, endIndex:int = -1):void
 		{
+			if (format == null)
+				throw new TypeError("Error #2007: Parameter format must be non-null.", 2007);
 			var font:String = fontName(), size:int = fontSize();
 			var spacing:Object = _format.letterSpacing;
 			_format.mergeFrom(format);
@@ -192,31 +195,38 @@ package flash.text
 		{
 			if (!multiline || _text.length == 0)
 				return _text;
-			var align:String = _format.align == null ? "LEFT" : String(_format.align).toUpperCase();
-			var lines:Array = _text.split("\r");
-			var out:String = "";
-			for (var i:int = 0; i < lines.length; i++) {
-				var line:String = String(lines[i]).split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;");
-				out += "<P ALIGN=\"" + align + "\">" + line + "</P>";
-			}
-			return out;
+			return TextHtml.toHtml(_text, _format.align);
 		}
 
-		// the text of the HTML without its tags; <br> and </p> end a line; the usual entities
+		// the text of the HTML without its tags; <br> and </p> end a line; the usual entities. The tags open at the
+		// first character (<font color size face letterspacing>, <b>, <i>, <u>, <p align>, <a href target>,
+		// <textformat leading leftmargin rightmargin indent blockindent>) set the field's format over the default
+		// (TEXTFIELD_AUDIT Y3). ADAPTATION: one format for the whole text, so it is the first character's, as
+		// getTextFormat(0, 1) gives in Flash; a later tag changes nothing.
 		public function set htmlText(value:String):void
 		{
 			var out:String = "";
 			var i:int = 0;
+			var cur:TextFormat = new TextFormat();
+			var open:Array = [];
+			var first:TextFormat = null;
 			while (i < value.length) {
 				var ch:String = value.charAt(i);
+				if (first == null && ch != "<")
+					first = cur.copy(); /* the first character (an entity too) */
 				if (ch == "<") {
 					var end:int = value.indexOf(">", i);
 					if (end < 0)
 						break;
-					var tag:String = value.substring(i + 1, end).toLowerCase();
+					var raw:String = value.substring(i + 1, end);
+					var tag:String = raw.toLowerCase();
 					if (tag == "br" || tag == "br/" || tag == "br /" || tag == "/p" ||
-						tag == "sbr" || tag == "sbr/" || tag == "sbr /")
+						tag == "sbr" || tag == "sbr/" || tag == "sbr /") {
+						if (first == null)
+							first = cur.copy();
 						out += "\r";
+					} else if (first == null)
+						cur = htmlTag(raw, tag, cur, open);
 					i = end + 1;
 				} else if (ch == "&") {
 					var semi:int = value.indexOf(";", i);
@@ -236,7 +246,114 @@ package flash.text
 			}
 			if (out.length > 0 && out.charAt(out.length - 1) == "\r")
 				out = out.substring(0, out.length - 1);
+			var tags:TextFormat = first != null ? first : cur;
+			// the same text in the same format: nothing changes (a game sets htmlText every frame, as text)
+			var target:TextFormat = _default.copy();
+			target.mergeFrom(tags);
+			if (toCR(out) == _text && _lines != null && sameFormat(target, _format))
+				return;
 			text = out;
+			// only when it changes the format: a field that keeps its default format keeps text's shortcut for a
+			// text set again (the getter's <P ALIGN="LEFT"> comes back)
+			var merged:TextFormat = _format.copy();
+			merged.mergeFrom(tags);
+			if (!sameFormat(merged, _format))
+				setTextFormat(tags);
+		}
+
+		private static function sameFormat(a:TextFormat, b:TextFormat):Boolean
+		{
+			return a.font == b.font && a.size == b.size && a.color == b.color && a.bold == b.bold &&
+				a.italic == b.italic && a.underline == b.underline && a.url == b.url && a.target == b.target &&
+				a.align == b.align && a.leftMargin == b.leftMargin && a.rightMargin == b.rightMargin &&
+				a.indent == b.indent && a.leading == b.leading && a.letterSpacing == b.letterSpacing &&
+				a.blockIndent == b.blockIndent;
+		}
+
+		// one tag of htmlText before the first character: an opening tag sets its attributes on a copy of the
+		// format (the old one kept on open), its closing tag takes the old one back
+		private function htmlTag(raw:String, tag:String, cur:TextFormat, open:Array):TextFormat
+		{
+			var closing:Boolean = tag.charAt(0) == "/";
+			var name:String = (closing ? tag.substring(1) : tag).split(" ")[0].split("/")[0];
+			var known:Boolean = name == "font" || name == "b" || name == "i" || name == "u" || name == "p" ||
+				name == "a" || name == "textformat";
+			if (!known)
+				return cur;
+			if (closing)
+				return open.length > 0 ? TextFormat(open.pop()) : cur;
+			if (tag.charAt(tag.length - 1) == "/")
+				return cur; /* <b/>: opens and closes at once */
+			open.push(cur);
+			var f:TextFormat = cur.copy();
+			if (name == "b")
+				f.bold = true;
+			else if (name == "i")
+				f.italic = true;
+			else if (name == "u")
+				f.underline = true;
+			var v:String;
+			if (name == "font") {
+				v = htmlAttr(raw, tag, "color");
+				if (v != null && v.charAt(0) == "#")
+					f.color = uint(parseInt(v.substring(1), 16));
+				v = htmlAttr(raw, tag, "size");
+				if (v != null) {
+					var base:int = f.size != null ? int(f.size) : _default.size != null ? int(_default.size) : 12;
+					var n:int = parseInt(v.charAt(0) == "+" ? v.substring(1) : v);
+					f.size = v.charAt(0) == "+" || v.charAt(0) == "-" ? base + n : n;
+				}
+				v = htmlAttr(raw, tag, "face");
+				if (v != null)
+					f.font = v;
+				v = htmlAttr(raw, tag, "letterspacing");
+				if (v != null)
+					f.letterSpacing = Number(v);
+			} else if (name == "p") {
+				v = htmlAttr(raw, tag, "align");
+				if (v != null)
+					f.align = v.toLowerCase();
+			} else if (name == "a") {
+				v = htmlAttr(raw, tag, "href");
+				if (v != null)
+					f.url = v;
+				v = htmlAttr(raw, tag, "target");
+				if (v != null)
+					f.target = v;
+			} else if (name == "textformat") {
+				v = htmlAttr(raw, tag, "leading");
+				if (v != null && v != "")
+					f.leading = int(v);
+				v = htmlAttr(raw, tag, "leftmargin");
+				if (v != null && v != "")
+					f.leftMargin = int(v);
+				v = htmlAttr(raw, tag, "rightmargin");
+				if (v != null && v != "")
+					f.rightMargin = int(v);
+				v = htmlAttr(raw, tag, "indent");
+				if (v != null && v != "")
+					f.indent = int(v);
+				v = htmlAttr(raw, tag, "blockindent");
+				if (v != null && v != "")
+					f.blockIndent = int(v);
+			}
+			return f;
+		}
+
+		// the value of an attribute of a tag (name="v", name='v' or name=v), its case kept; null when there is none
+		private static function htmlAttr(raw:String, tag:String, name:String):String
+		{
+			var at:int = tag.indexOf(" " + name + "=");
+			if (at < 0)
+				return null;
+			var p:int = at + name.length + 2;
+			var q:String = raw.charAt(p);
+			if (q == "\"" || q == "'") {
+				var close:int = raw.indexOf(q, p + 1);
+				return close < 0 ? raw.substring(p + 1) : raw.substring(p + 1, close);
+			}
+			var stop:int = raw.indexOf(" ", p);
+			return stop < 0 ? raw.substring(p) : raw.substring(p, stop);
 		}
 
 		public function get length():int
@@ -662,16 +779,31 @@ package flash.text
 			_dragging = false;
 		}
 
-		// the console's on-screen keyboard (SoftKeyboard, the platform): what it gives is typed in,
-		// so maxChars and restrict are applied as for a key
+		// the console's on-screen keyboard (SoftKeyboard, the platform). It starts with the field's text
+		// and gives the whole text back, edited (the 3DS swkbd): the part it changed replaces that part
+		// of the field, and what is new is typed in, so maxChars and restrict apply as for a key.
+		// (Each of its characters was typed in after the caret before: "abc" edited to "abcd" was
+		// "abcabcd", audit Y4.)
 		public function requestKeyboard():void
 		{
 			if (type != TextFieldType.INPUT)
 				return;
 			var got:String = SoftKeyboard.ask(_text, maxChars, restrict);
-			if (got == null)
+			if (got == null || got == _text)
 				return;
-			for (var i:int = 0; i < got.length; i++)
+			var same:int = 0; // the start both have
+			while (same < got.length && same < _text.length && got.charAt(same) == _text.charAt(same))
+				same++;
+			var end:int = 0; // the end both have, after that start
+			while (end < got.length - same && end < _text.length - same &&
+			       got.charAt(got.length - 1 - end) == _text.charAt(_text.length - 1 - end))
+				end++;
+			_selBegin = same;
+			_selEnd = _text.length - end;
+			if (_selEnd > _selBegin)
+				edited(false); // the part it took away
+			_selEnd = _selBegin;
+			for (var i:int = same; i < got.length - end; i++)
 				insert(got.charAt(i));
 		}
 
@@ -730,39 +862,10 @@ package flash.text
 			dispatchEvent(new Event(Event.CHANGE));
 		}
 
-		// restrict: the characters allowed, ranges "a-z"; ^ first: all but them; \ escapes
+		// restrict: the characters allowed (TextRestrict.as)
 		private function allowed(s:String):Boolean
 		{
-			if (restrict == null || restrict.length == 0)
-				return true;
-			var pat:String = restrict;
-			var negate:Boolean = pat.charAt(0) == "^";
-			if (negate)
-				pat = pat.substring(1);
-			for (var i:int = 0; i < s.length; i++) {
-				if (allowedOne(s.charAt(i), pat) == negate)
-					return false;
-			}
-			return true;
-		}
-
-		private static function allowedOne(ch:String, pat:String):Boolean
-		{
-			for (var k:int = 0; k < pat.length; k++) {
-				var c:String = pat.charAt(k);
-				if (c == "\\" && k + 1 < pat.length) {
-					k++;
-					if (pat.charAt(k) == ch)
-						return true;
-				} else if (k + 2 < pat.length && pat.charAt(k + 1) == "-") {
-					if (ch >= c && ch <= pat.charAt(k + 2))
-						return true;
-					k += 2;
-				} else if (c == ch) {
-					return true;
-				}
-			}
-			return false;
+			return TextRestrict.allows(restrict, s);
 		}
 
 		private function lineX(lineWidth:Number):Number
@@ -784,12 +887,12 @@ package flash.text
 		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			if (background)
-				fillBox(target, m, ct, 0, 0, _width, _height, backgroundColor);
+				TextFieldBox.fill(target, m, ct, 0, 0, _width, _height, backgroundColor);
 			if (border) {
-				fillBox(target, m, ct, 0, 0, _width, 1, borderColor);
-				fillBox(target, m, ct, 0, _height - 1, _width, 1, borderColor);
-				fillBox(target, m, ct, 0, 0, 1, _height, borderColor);
-				fillBox(target, m, ct, _width - 1, 0, 1, _height, borderColor);
+				TextFieldBox.fill(target, m, ct, 0, 0, _width, 1, borderColor);
+				TextFieldBox.fill(target, m, ct, 0, _height - 1, _width, 1, borderColor);
+				TextFieldBox.fill(target, m, ct, 0, 0, 1, _height, borderColor);
+				TextFieldBox.fill(target, m, ct, _width - 1, 0, 1, _height, borderColor);
 			}
 			var rm:Number = ct != null ? ct.redMultiplier : 1;
 			var gm:Number = ct != null ? ct.greenMultiplier : 1;
@@ -812,54 +915,6 @@ package flash.text
 				TextRender.drawText(target, fontName(), fontSize(), s, lineX(lines[i][2]) - scrollH, y, color,
 					m.a, m.b, m.c, m.d, m.tx, m.ty, rm, gm, bm, am, ro, go, bo, ao);
 			}
-		}
-
-		// an axis-aligned box of the field (background, border) into the target
-		private static function fillBox(target:BitmapData, m:Matrix, ct:ColorTransform, x:Number, y:Number, w:Number, h:Number, color:uint):void
-		{
-			var x0:Number = m.a * x + m.c * y + m.tx;
-			var y0:Number = m.b * x + m.d * y + m.ty;
-			var x1:Number = m.a * (x + w) + m.c * (y + h) + m.tx;
-			var y1:Number = m.b * (x + w) + m.d * (y + h) + m.ty;
-			var rm:Number = ct != null ? ct.redMultiplier : 1;
-			var gm:Number = ct != null ? ct.greenMultiplier : 1;
-			var bm:Number = ct != null ? ct.blueMultiplier : 1;
-			var am:Number = ct != null ? ct.alphaMultiplier : 1;
-			var ro:Number = ct != null ? ct.redOffset : 0;
-			var go:Number = ct != null ? ct.greenOffset : 0;
-			var bo:Number = ct != null ? ct.blueOffset : 0;
-			var ao:Number = ct != null ? ct.alphaOffset : 0;
-			var r:int = Math.max(0, Math.min(255, ((color >> 16) & 255) * rm + ro));
-			var g:int = Math.max(0, Math.min(255, ((color >> 8) & 255) * gm + go));
-			var b:int = Math.max(0, Math.min(255, (color & 255) * bm + bo));
-			var a:int = Math.max(0, Math.min(255, 255 * am + ao));
-			if (a == 0)
-				return;
-			var left:int = Math.round(Math.min(x0, x1));
-			var top:int = Math.round(Math.min(y0, y1));
-			var right:int = Math.round(Math.max(x0, x1));
-			var bottom:int = Math.round(Math.max(y0, y1));
-			var argb:uint = (uint(a) << 24) | (r << 16) | (g << 8) | b;
-			if (a == 255) {
-				target.fillRect(new Rectangle(left, top, right - left, bottom - top), argb);
-				return;
-			}
-			for (var py:int = top; py < bottom; py++)
-				for (var px:int = left; px < right; px++)
-					target.setPixel32(px, py, blend(argb, target.getPixel32(px, py)));
-		}
-
-		private static function blend(src:uint, dst:uint):uint
-		{
-			var sa:Number = (src >>> 24) / 255;
-			var da:Number = (dst >>> 24) / 255;
-			var oa:Number = sa + da * (1 - sa);
-			if (oa <= 0)
-				return 0;
-			var r:int = Math.round((((src >> 16) & 255) * sa + ((dst >> 16) & 255) * da * (1 - sa)) / oa);
-			var g:int = Math.round((((src >> 8) & 255) * sa + ((dst >> 8) & 255) * da * (1 - sa)) / oa);
-			var b:int = Math.round(((src & 255) * sa + (dst & 255) * da * (1 - sa)) / oa);
-			return (uint(Math.round(oa * 255)) << 24) | (r << 16) | (g << 8) | b;
 		}
 	}
 }

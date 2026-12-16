@@ -48,7 +48,11 @@ int main(int argc, char **argv)
 	BitmapData_lazyPixels = true; /* as in a translated game (platform/flash): pixels made when first used */
 	BitmapData_packing = true; /* as in a translated game: palette images loaded packed (port.py) */
 	Embed_root = TEST_FILES; /* embedded files: build/files (embed_files) */
-	{ extern const char *As3_dataRoot; As3_dataRoot = TEST_DATA; } /* SharedObject files (data_dir) */
+	{ /* SharedObject and File files (data_dir): the run's own folder (run_host_test), else the shared one */
+		extern const char *As3_dataRoot;
+		const char *data = getenv("AS3_TEST_DATA");
+		As3_dataRoot = data != NULL && data[0] != 0 ? data : TEST_DATA;
+	}
 	{ extern const char *TextField_fontRoot; TextField_fontRoot = TEST_FILES "/fonts"; }
 	/* cases/T_Lang: the tests' port/lang in French (run_tests.py embed_files), as flash_port.c PortHooks_startLanguage */
 	NativeText_useLanguage("fr");

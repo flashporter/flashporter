@@ -21,7 +21,10 @@ package flash.events
 
 		override public function clone():Event
 		{
-			return new ContextMenuEvent(type, bubbles, cancelable, mouseTarget, contextMenuOwner);
+			// the fields the constructor does not take, or they are lost when an event is dispatched again (audit DR4)
+			var e:ContextMenuEvent = new ContextMenuEvent(type, bubbles, cancelable, mouseTarget, contextMenuOwner);
+			e.isMouseTargetInaccessible = isMouseTargetInaccessible;
+			return e;
 		}
 	}
 }

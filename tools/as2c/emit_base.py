@@ -53,15 +53,19 @@ VALUE_STRUCTS = {"Point", "Rectangle", "Matrix", "ColorTransform"}
 
 def cstr(s):
     out = []
+    prev_q = False
     for ch in s:
         o = ord(ch)
         if ch == "\\":
             out.append("\\\\")
+            prev_q = False
         elif ch == '"':
             out.append('\\"')
-        elif ch == "?" and out and out[-1] == "?":
+            prev_q = False
+        elif ch == "?" and prev_q:
             # Break C trigraphs like ??! inside generated string literals.
             out.append("\\?")
+            prev_q = True
         elif ch == "\n":
             out.append("\\n")
         elif ch == "\t":
@@ -72,13 +76,17 @@ def cstr(s):
             # U+0000 inside a C string would end it: kept as C0 80 (as Java's modified UTF-8);
             # as3rt counts it as one character of code 0 (2026-11-22: it was lost)
             out.append("\\300\\200")
+            prev_q = False
         elif 0xD800 <= o <= 0xDFFF:
             # a lone UTF-16 surrogate ("\uD83D"): its 3-byte form (WTF-8), see as3.h as3_surrogate_join
             out.append("\\%03o\\%03o\\%03o" % (0xE0 | (o >> 12), 0x80 | ((o >> 6) & 63), 0x80 | (o & 63)))
+            prev_q = False
         elif o < 32:
             out.append("\\%03o" % o)
+            prev_q = False
         else:
             out.append(ch)
+            prev_q = ch == "?"
     if len(out) > 1500:
         # MSVC refuses one string literal longer than about 16000 bytes: adjacent pieces
         pieces = ["".join(out[i:i + 1500]) for i in range(0, len(out), 1500)]

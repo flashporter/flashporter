@@ -69,10 +69,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - name: Install Pillow and ffmpeg
+      - name: Install Pillow, NumPy and ffmpeg
         shell: pwsh
         run: |
-          python -m pip install pillow
+          python -m pip install pillow numpy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress }
       - name: Translate, convert, test on the PC, write engine/ and the lock

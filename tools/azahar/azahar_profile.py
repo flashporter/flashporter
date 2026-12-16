@@ -24,7 +24,15 @@ import time
 from pathlib import Path
 
 ENG = Path(__file__).resolve().parents[2]
-NM = Path(os.environ.get("DEVKITARM", r"C:\devkitPro\devkitARM")) / "bin" / "arm-none-eabi-nm.exe"
+
+
+def nm_path(cfg):
+    root = os.environ.get("DEVKITPRO") or (cfg or {}).get("devkitpro")
+    if root:
+        arm = Path(root) / "devkitARM"
+    else:
+        arm = Path(os.environ.get("DEVKITARM", r"C:\devkitPro\devkitARM"))
+    return arm / "bin" / ("arm-none-eabi-nm.exe" if os.name == "nt" else "arm-none-eabi-nm")
 
 
 def starter_text(log):
@@ -82,8 +90,8 @@ class Gdb:
         return self._read()
 
 
-def symbols(elf):
-    out = subprocess.run([str(NM), "-n", "--defined-only", "-C", str(elf)], capture_output=True, text=True).stdout
+def symbols(elf, cfg=None):
+    out = subprocess.run([str(nm_path(cfg)), "-n", "--defined-only", "-C", str(elf)], capture_output=True, text=True).stdout
     addrs, names = [], []
     for line in out.splitlines():
         parts = line.split(None, 2)
@@ -123,7 +131,7 @@ def main():
         game, cfg, name, elf = None, {}, a.product, Path(a.elf)
     if not elf.exists():
         raise SystemExit("no %s: build first" % elf)
-    table = symbols(elf)
+    table = symbols(elf, cfg)
     script = Path(a.script) if a.script else None
     if script is not None and not script.is_absolute() and not script.exists() and game is not None and (game / script).exists():
         script = game / script  # as port.py azahar --script: a path in the game's folder
@@ -134,9 +142,12 @@ def main():
             if (game / n).exists():
                 script = game / n
                 break
+    data_root = cfg.get("data_root", "sdmc:/3ds/" + name)
+    data_dir = a.data_dir or data_root.rstrip("/").split("/")[-1]
+    sd_root = os.path.expandvars(cfg.get("azahar_sdmc", "%APPDATA%/Azahar/sdmc"))
     cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ENG / "tools" / "azahar" / "azahar_shot.ps1"),
-           "-Product", name, "-DataDir", a.data_dir or name, "-Wait", str(int(a.skip + a.seconds + 30)), "-GdbStub",
-           "-Out", str(ENG / "out" / "azahar_profile.png")]
+           "-Product", name, "-DataDir", data_dir, "-Wait", str(int(a.skip + a.seconds + 30)), "-GdbStub",
+           "-SdRoot", sd_root, "-Out", str(ENG / "out" / "azahar_profile.png")]
     if cfg.get("azahar_exe"):
         cmd += ["-Azahar", os.path.expandvars(cfg["azahar_exe"])]
     if script is not None:

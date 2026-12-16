@@ -77,7 +77,9 @@ def draw_pic(canvas, la, root):
     im = Image.open(root / la["pic"]).convert("RGBA")
     if la.get("key"):
         r, g, b, _a = rgba(la["key"])
-        same = ImageChops.difference(im.convert("RGB"), Image.new("RGB", im.size, (r, g, b))).convert("L")
+        diff = ImageChops.difference(im.convert("RGB"), Image.new("RGB", im.size, (r, g, b)))
+        dr, dg, db = diff.split()
+        same = ImageChops.lighter(ImageChops.lighter(dr, dg), db)
         im.putalpha(ImageChops.darker(im.getchannel("A"), same.point(lambda v: 255 if v else 0)))
     if la.get("crop"):
         x, y, w, h = la["crop"]

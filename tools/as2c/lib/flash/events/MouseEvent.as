@@ -45,7 +45,10 @@ package flash.events
 
 		override public function clone():Event
 		{
-			return new MouseEvent(type, bubbles, cancelable, localX, localY, relatedObject, ctrlKey, altKey, shiftKey, buttonDown, delta);
+			var e:MouseEvent = new MouseEvent(type, bubbles, cancelable, localX, localY, relatedObject, ctrlKey, altKey, shiftKey, buttonDown, delta);
+			e.stageX = stageX;
+			e.stageY = stageY;
+			return e;
 		}
 	}
 }

@@ -1,13 +1,34 @@
 """as2c: translate ActionScript 3 sources to C (the engine's conventions).
 
     python tools/as2c/as2c.py --src original/src --library original/src/org/flixel --out game/gen
-                              [--skip REGEX ...] [--only Class ...] [--engine DIR]
+                              [--skip REGEX ...] [--roots Class ...] [--only Class ...] [--engine DIR]
+                              [--lang DIR] [--config NAME=VALUE ...] [--strict [--allow-todo] [--allow-undefined NAME ...]]
 
---src      root of the game's .as files (the folder the packages start in)
---library  an AS3 library the game uses, translated like the game (its own Flixel or any
-           framework; repeatable; the old name --flixel is still accepted)
---skip     regular expressions of source paths to leave out
---out      folder for the generated files: one .c per class, gen.h, gen_report.txt
+port.py gen runs it with the game's port.json; run it by hand only to try one option.
+
+--src              root of the game's .as files (the folder the packages start in)
+--library          an AS3 library the game uses, translated like the game (its own Flixel or any
+                   framework; repeatable; the old name --flixel is still accepted)
+--out              folder for the generated files (see below)
+--skip             regular expressions of source paths to leave out
+--roots            the document classes (the SWF's class and its [Frame] factoryClass): only the classes
+                   they reach are translated, as the Flash compiler links only those
+--only             translate only these classes and what they reach (a linkable subset)
+--trace            C names of functions that get a log line before each top-level statement, to find a
+                   slow or hanging line; remove again when found
+--lang             the game's port/lang folder: texts its language tables name become the chosen
+                   language's text at run time (lang.py)
+--lang-scan FILE   write every string literal of the code with its id (JSON; port.py lang-scan)
+--config N=V       a CONFIG::name compile constant (port.json config); repeatable
+--engine           the FlashPorter folder whose headers (as3/, flash/) the tool reads (default: this one)
+--strict           exit 1 when a source did not parse, a class crashed the tool or a place stayed
+                   untranslated; port.py gen then keeps the last good translation
+--allow-todo       with --strict: untranslated places are reported but do not fail (a partial port)
+--allow-undefined  with --strict: calls of these names, which no source defines, do not fail
+
+What --out gets: one .c per class, classes.c (the table of all classes), reflect.c (the tables behind
+dyn_get / dyn_set / dyn_call, reflect.py), gen.h, players.txt (the sound-module players port.py makes
+songs ready for, players.py; only when there are any) and gen_report.txt.
 
 Read gen_report.txt after every run: it lists what the tool could not translate.
 """
@@ -24,6 +45,13 @@ from emit import Emitter  # noqa: E402
 from reflect import emit_reflect, emit_class_table  # noqa: E402
 import lang  # noqa: E402
 
+# error classes the C runtime makes with as3_make_error (as3rt.c, bytes.c, flash.c): their classes must be
+# linked even when the program never names them, or a throw becomes a plain String and catch (e:Error) misses it
+RUNTIME_ERRORS = {"Error", "ReferenceError", "TypeError", "RangeError", "ArgumentError", "IOError", "EOFError"}
+
+
+_WORD = re.compile(r"\w+")
+
 
 def keep_used_library(w, lib, lib_files, src, game_files, more_files=(), exclude=(), always=()):
     """only the library classes the program names (and those they name, and what the runtime makes:
@@ -34,20 +62,29 @@ def keep_used_library(w, lib, lib_files, src, game_files, more_files=(), exclude
     game_text = "\n".join((src / f.rel).read_text(encoding="utf-8", errors="replace") for f in game_files
                           if (src / f.rel).exists())
     game_text += "\n".join(f.path.read_text(encoding="utf-8", errors="replace") for f in more_files if getattr(f, "path", None))
-    needed = {"Error", "ReferenceError"} | set(always)
+    needed = RUNTIME_ERRORS | set(always)
     names = {getattr(c, "fn_name", None) or getattr(c, "simple", None) or c.name: f for f in lib_files for c in f.classes}
-    needed |= {n for n in names if re.search(r"\b%s\b" % re.escape(n), game_text)}
-    grow = True
-    while grow:
-        grow = False
-        for n in list(needed):
-            f = names.get(n)
-            if f is None:
-                continue
-            for m in names:
-                if m not in needed and re.search(r"\b%s\b" % re.escape(m), text[f]):
-                    needed.add(m)
-                    grow = True
+
+    def named_in(t):
+        """the names that stand in the text t as a whole word (as re.search(r"\bname\b") finds them): the words of
+        the text read once, not one regular expression search per name and text (under cProfile, 4.9 s of the 30 s
+        that translating the tests took)"""
+        words = set(_WORD.findall(t))
+        found = {n for n in names if n in words}
+        # a name with a character that is no word character (none so far) keeps the search
+        return found | {n for n in names if not _WORD.fullmatch(n) and re.search(r"\b%s\b" % re.escape(n), t)}
+
+    needed |= named_in(game_text)
+    # every file of a needed name: the names its text has are needed too, until nothing new comes
+    todo, done = list(needed), set()
+    while todo:
+        f = names.get(todo.pop())
+        if f is None or f in done:
+            continue
+        done.add(f)
+        for m in named_in(text[f]) - needed:
+            needed.add(m)
+            todo.append(m)
     needed -= set(exclude)
     for f in lib_files:
         if all((getattr(c, "fn_name", None) or getattr(c, "simple", None) or c.name) not in needed for c in f.classes):
@@ -85,7 +122,7 @@ def keep_linked(w, files, roots, always=(), unparsed=()):
         # parse.py's tokenizer, or the '-' hides the class from the search
         for inner in re.findall(r"§([^§\n]*)§", code):
             words[f].add(section_name(inner))
-    needed = {"Error", "ReferenceError", "TypeError"} | set(always) | set(roots)
+    needed = RUNTIME_ERRORS | set(always) | set(roots)
     todo = list(needed)
     seen_files = set()
     while todo:
@@ -196,8 +233,10 @@ def main():
     engine = pathlib.Path(a.engine)
     w = World()
     for kv in a.config:
-        k, _, val = kv.partition("=")
-        w.config[k] = val if val != "" else "true"
+        # NAME alone is true; NAME= is the empty text, which is false (port.py writes "name=" for a port.json
+        # value of "": it was taken for true; audit CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:186-188)
+        k, eq, val = kv.partition("=")
+        w.config[k] = val if eq else "true"
     add_language_builtins(w)
     headers = [engine / "as3" / "as3.h"] + sorted((engine / "flash").glob("*.h"))
     rt = engine / "as3" / "as3rt.h"
@@ -252,6 +291,16 @@ def main():
     if a.roots:
         # the game, its Flixel and the library: what the compiler links from the document class; the
         # Flash Player part (platform/flash) makes Stage, KeyboardEvent... by name
+        # a root that names no class (a typing error in port.json "keep" or the document class) linked
+        # nothing and the output came out nearly empty with exit 0; --only already refuses an unknown name
+        # (audit CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:235-241)
+        known = {getattr(c, "fn_name", None) or getattr(c, "simple", None) or c.name for f in w.files for c in f.classes}
+        known |= {error_stem(e) for e in w.errors}
+        unknown = [n for n in a.roots if n not in known]
+        if len(unknown) == len(a.roots):
+            sys.exit("as2c: --roots: no such class: %s" % ", ".join(unknown))
+        if unknown:
+            print("as2c: --roots: no such class, left out: %s" % ", ".join(unknown))
         # a file that did not parse still counts as a name (a linked class naming it keeps its error)
         not_linked, linked = keep_linked(w, list(w.files), a.roots, always=("Stage", "KeyboardEvent", "MouseEvent", "Bitmap", "DisplayObject", "RegExp"),
                                          unparsed={error_stem(e) for e in w.errors})

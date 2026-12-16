@@ -1,4 +1,4 @@
-xml==xml simple true true true false
+xml==xml simple false false true false
 xml==xml complex true false
 attr==bool true false true true true false
 attr strict false

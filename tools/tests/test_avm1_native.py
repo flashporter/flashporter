@@ -11,6 +11,19 @@ import assemble as asm
 
 
 class Native(unittest.TestCase):
+    def test_last_if_can_fall_out_of_body(self):
+        sys.path.insert(0, str(TOOLS / "as2c"))
+        from emit_avm1 import compile_movie
+        for prefix in (b"", asm.push("obj") + asm.op("enumerate2")):
+            for cond in (asm.push(False), asm.push(True) + asm.op("not")):
+                with self.subTest(dynamic=bool(prefix), fused=len(cond) > 5):
+                    loop = prefix + cond
+                    code = loop + asm.if_(-len(loop) - 5)
+                    source = "\n".join(compile_movie([code], lambda name, data: []))
+                    self.assertIn("goto L_0;", source)
+                    self.assertEqual("Avm1_enumerate2" in source, bool(prefix))
+                    self.assertRegex(source, r"goto L_0;\s*\}\s*\*returned = false;\s*return true;")
+
     def test_emit(self):
         with tempfile.TemporaryDirectory() as folder:
             movie = Path(folder) / "native.swf"

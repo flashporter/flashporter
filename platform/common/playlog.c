@@ -51,7 +51,7 @@ void PlayLog_begin(FILE *f, uint32_t seed, int64_t dateMs, float slider)
 	stepsN = 0, stepsLen = 0;
 	clockKnown = false;
 	if (f != NULL) {
-		fprintf(f, "# a recorded play (platform/common/script.h): tools/plays.py plays it again\nrandom %lu\ndate %lld\nslider %.2f\n",
+		fprintf(f, "# a recorded play (platform/common/script.h): tools/plays.py plays it again\nrandom %lu\ndate %lld\nslider %.9g\n",
 			(unsigned long)seed, (long long)dateMs, (double)slider);
 	}
 }

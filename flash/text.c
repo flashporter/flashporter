@@ -16,7 +16,7 @@ typedef struct Glyph {
 } Glyph;
 
 typedef struct Font {
-	char name[32];
+	const char *name; /* the whole name: a [32] copy cut a longer one, never found again (read again at every use) */
 	int size;
 	int ascent, descent, lineHeight;
 	Glyph *glyphs; /* from the .font file: format 1 is the 95 ASCII glyphs, format 2 the ones the text needs */
@@ -231,7 +231,7 @@ static Font *font_get(const char *name, int size)
 static Font *font_load(const char *name, int size)
 {
 	Font *f = as3_alloc(sizeof *f);
-	snprintf(f->name, sizeof f->name, "%s", name);
+	AS3_STORE_WB(const char *, f->name, as3_strdup(name));
 	f->size = size;
 	f->glyphs = NULL;
 	f->glyphCount = 0;
@@ -241,7 +241,7 @@ static Font *font_load(const char *name, int size)
 	   2026-11-21). */
 	if (!font_read(f, name, size) && !font_read_near(f, name, size) && !font_read(f, "system", size) &&
 		!font_read_near(f, "system", size)) {
-		fprintf(stderr, "missing font %s_%d\n", name, size);
+		as3_report("missing font %s_%d", name, size);
 		f->ascent = size;
 		f->lineHeight = size + 2;
 	}
@@ -313,10 +313,14 @@ static void layout(NativeTextField *t)
 			while (start < len && s[start] == ' ')
 				start++;
 		} while (start < len && t->lineCount < TEXTFIELD_MAX_LINES);
-		if (s[len] == 0) {
+		char nl = s[len];
+		if (nl == 0) {
 			break;
 		}
 		s += len + 1;
+		if (nl == '\r' && *s == '\n') {
+			s++;
+		}
 	}
 	t->lineHeight = f->lineHeight;
 }
@@ -400,10 +404,11 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 	uint32_t srcOf[256];
 	uint8_t have[256];
 	memset(have, 0, sizeof have);
-	/* an enlarged text: each pixel of the target asks for its pixel of the glyph. The other way round, as below, leaves holes
-	   between them (Fear Less!'s preloader, a TextField in a sprite of scale 2, was a grid of dots; 2026-12-04) */
+	/* Any matrix other than pure translation asks each target pixel for its glyph pixel:
+	   forward mapping leaves holes when rotated or enlarged, and blends repeated hits when shrunk. */
 	Number det = a * d - b * c;
-	bool grown = (a * a + b * b > 1.0001 || c * c + d * d > 1.0001) && det != 0;
+	bool moved = a == 1 && b == 0 && c == 0 && d == 1;
+	bool inverse = !moved && det != 0;
 	for (const unsigned char *p = (const unsigned char *)text; *p;) {
 		int bytes;
 		uint32_t code = utf8_next(p, &bytes);
@@ -412,7 +417,7 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 		if (gl == NULL) {
 			continue;
 		}
-		if (grown) {
+		if (inverse) {
 			Number left = x + gl->xoff, top = y + f->ascent + gl->yoff, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
 			for (int k = 0; k < 4 && gl->w > 0 && gl->h > 0; k++) { /* its four corners in the target */
 				Number px = left + (k & 1 ? gl->w : 0), py = top + (k & 2 ? gl->h : 0), cx = a * px + c * py + tx, cy = b * px + d * py + ty;
@@ -435,7 +440,6 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 			continue;
 		}
 		/* moved only (no scale, no turn: most texts): the glyph's corner once, its pixels whole steps from it */
-		bool moved = a == 1 && b == 0 && c == 0 && d == 1;
 		int32_t cornerX = moved ? Flash_ifloor(x + gl->xoff + tx) : 0, cornerY = moved ? Flash_ifloor(y + f->ascent + gl->yoff + ty) : 0;
 		for (int gy = 0; gy < gl->h; gy++)
 			for (int gx = 0; gx < gl->w; gx++) {

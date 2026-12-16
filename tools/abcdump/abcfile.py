@@ -372,6 +372,20 @@ def _read_u30_list(r, count):
     return [r.u30() for _ in range(count)]
 
 
+def exception_range_problem(e, code_len):
+    """why an exception entry does not fit its method's code, or None
+
+    The try range is from_offset..to_offset (to_offset may equal the code
+    length) and the catch target must be inside the code."""
+    if e.to_offset < e.from_offset:
+        return "end %d before start %d" % (e.to_offset, e.from_offset)
+    if e.to_offset > code_len:
+        return "end %d past the code (%d bytes)" % (e.to_offset, code_len)
+    if e.target_offset >= code_len:
+        return "target %d past the code (%d bytes)" % (e.target_offset, code_len)
+    return None
+
+
 class _Parser:
     def __init__(self, data):
         self.r = Reader(data)
@@ -422,6 +436,9 @@ class _Parser:
             count = self.r.u30()
         except DecodeError as e:
             self.fail(label, "count: %s" % e)
+            return [default()]
+        if count - 1 > self.r.left():   # every entry is at least one byte
+            self.fail(label, "count %d, %d bytes left" % (count, self.r.left()))
             return [default()]
         out = [default()]
         for i in range(1, count):
@@ -541,11 +558,14 @@ class _Parser:
         code_len = self.r.u30()
         b.code = self.r.take(code_len)
         n = self.r.u30()
-        if n > self.r.left():
-            raise DecodeError("exception count %d, %d bytes left" % (n, self.r.left()))
-        for _ in range(n):
-            b.exceptions.append(Exception(
-                self.r.u30(), self.r.u30(), self.r.u30(), self.r.u30(), self.r.u30()))
+        if n * 5 > self.r.left():   # five u30 each, at least one byte a u30
+            raise DecodeError("exception count %d needs %d bytes, %d left" % (n, n * 5, self.r.left()))
+        for k in range(n):
+            e = Exception(self.r.u30(), self.r.u30(), self.r.u30(), self.r.u30(), self.r.u30())
+            b.exceptions.append(e)
+            why = exception_range_problem(e, code_len)
+            if why:   # reported, and the entry is kept as read
+                self.note("method bodies[%d]" % i, "exception[%d]: %s" % (k, why))
         b.traits = self.read_traits()
         return b
 

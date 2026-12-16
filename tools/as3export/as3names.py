@@ -12,6 +12,7 @@ package URI ("starling.display"). The builtin namespace
 (http://adobe.com/AS3/2006/builtin), private and protected namespaces are not
 packages, so those names stay short. Index 0 (the "*" type) stays "*".
 """
+import math
 import re
 
 IDENT = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
@@ -34,6 +35,8 @@ def quote(s):
             out.append("\\t")
         elif ord(ch) < 32:
             out.append("\\x%02x" % ord(ch))
+        elif ch in "\u2028\u2029":  # line terminators in ECMAScript: a raw one ends the literal
+            out.append("\\u%04x" % ord(ch))
         else:
             out.append(ch)
     out.append('"')
@@ -48,6 +51,8 @@ def number_text(v):
         return "Infinity"
     if v == float("-inf"):
         return "-Infinity"
+    if isinstance(v, float) and v == 0 and math.copysign(1.0, v) < 0:
+        return "-0.0"  # str(int(-0.0)) would lose the sign: 1 / -0 is -Infinity
     if isinstance(v, float) and v.is_integer() and abs(v) < 1e16:
         return str(int(v))
     return repr(v)

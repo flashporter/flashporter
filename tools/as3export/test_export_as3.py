@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -24,7 +25,7 @@ sys.path.insert(0, str(HERE.parent / "avm1"))
 import abcdump  # noqa: E402
 import export_as3  # noqa: E402
 from abcfile import parse  # noqa: E402
-from as3names import Names  # noqa: E402
+from as3names import Names, number_text, quote  # noqa: E402
 from decompile import MethodEmitter  # noqa: E402
 
 # opcodes used below
@@ -53,6 +54,56 @@ def utf8(s):
     data = s.encode("utf-8")
     return u30(len(data)) + data
 
+
+def ins(name, offset):
+    return SimpleNamespace(name=name, offset=offset)
+
+
+class ComputeDepthsTest(unittest.TestCase):
+    def make(self, instructions, targets, shapes, exception_targets=()):
+        emitter = object.__new__(MethodEmitter)
+        emitter.ins = instructions
+        emitter.targets = targets
+        emitter.exception_targets = set(exception_targets)
+        emitter.shape = lambda item: shapes[item.name]
+        return emitter
+
+    def test_two_underflows_sorted_by_offset(self):
+        # Worklist reaches +3 before +2.
+        emitter = self.make(
+            [ins("jump", 0), ins("nop", 1), ins("pop", 2),
+             ins("pop", 3), ins("jump", 4)],
+            {0: [3], 4: [2]},
+            {"jump": (0, 0), "nop": (0, 0), "pop": (1, 0)},
+        )
+        depths, notes = emitter._compute_depths()
+        self.assertEqual(depths, {0: 0, 3: 0, 4: 0, 2: 0})
+        self.assertEqual(notes, ["negative stack depth at +2",
+                                 "negative stack depth at +3"])
+
+    def test_mismatched_branch_depths_keep_first_arrival(self):
+        # +2 is reached at depth 0 first, then at depth 1 through push1.
+        emitter = self.make(
+            [ins("lookupswitch", 0), ins("push1", 1),
+             ins("nop", 2), ins("nop", 3)],
+            {0: [2, 1]},
+            {"lookupswitch": (0, 0), "push1": (0, 1), "nop": (0, 0)},
+        )
+        depths, notes = emitter._compute_depths()
+        self.assertEqual(depths, {0: 0, 2: 0, 1: 0, 3: 0})
+        self.assertEqual(notes, ["stack depth 0 vs 1 at +2"])
+
+    def test_exception_target_zero_is_not_a_join(self):
+        # setdefault(0, 1) keeps depth 0; it must not report 0 vs 1.
+        emitter = self.make(
+            [ins("nop", 0), ins("nop", 1)],
+            {},
+            {"nop": (0, 0)},
+            exception_targets={0},
+        )
+        depths, notes = emitter._compute_depths()
+        self.assertEqual(depths, {0: 0, 1: 0})
+        self.assertEqual(notes, [])
 
 class AbcBuilder:
     """the smallest ABC writer: pools, methods, one class, scripts, bodies"""
@@ -291,7 +342,43 @@ class TestClassFile(unittest.TestCase):
         self.assertIn("Vector.<int>", text)
 
 
+class TestNumberText(unittest.TestCase):
+    def test_negative_zero(self):
+        self.assertEqual(number_text(-0.0), "-0.0")
+        self.assertEqual(number_text(0.0), "0")
+        self.assertEqual(number_text(-2.0), "-2")
+        self.assertEqual(number_text(float("inf")), "Infinity")
+
+
+class TestQuote(unittest.TestCase):
+    def test_line_separator_escaping(self):
+        self.assertEqual(quote("a\u2028b\u2029c"), '"a\\u2028b\\u2029c"')
+        self.assertEqual(quote("\u0131\u011f\u00fc\x01"), '"\u0131\u011f\u00fc\\x01"')
+        self.assertEqual(quote("\\u2028"), '"\\\\u2028"')
+
+
 class TestPackageAndImports(unittest.TestCase):
+    def test_no_import_of_a_type_name(self):
+        # a QName whose name holds a type parameter ("Vector.<flash.geom.Point>", in package
+        # __AS3__.vec) is no class to import: "import __AS3__.vec.Vector.<flash.geom.Point>;" did not parse
+        b = AbcBuilder()
+        pkg = b.namespace(0x16, b.string("com.example"))
+        sprite_pkg = b.namespace(0x16, b.string("flash.display"))
+        vec_pkg = b.namespace(0x16, b.string("__AS3__.vec"))
+        name = b.qname(pkg, b.string("Thing"))
+        sup = b.qname(sprite_pkg, b.string("Sprite"))
+        points = b.qname(vec_pkg, b.string("Vector.<flash.geom.Point>"))
+        m = b.method()
+        b.body(m, [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        b.instance(name, super_name=sup, init=m,
+                   traits=[("slot", b.qname(0, b.string("items")), 1, points, None)])
+        b.klass(init=m)
+        b.script(init=m)
+        text, _stats = export_as3.class_file(parse(b.build()), 0, "com/example/Thing", None)
+        imports = [line for line in text.splitlines() if line.strip().startswith("import ")]
+        self.assertFalse([line for line in imports if "<" in line], imports)
+        self.assertIn("import flash.display.Sprite;", text)
+
     def test_package_path_and_import(self):
         b = AbcBuilder()
         pkg = b.namespace(0x16, b.string("com.example"))

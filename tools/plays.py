@@ -125,6 +125,8 @@ def run_azahar(folder, sd, frame_limit, wait):
     """plays it again in the emulator with the play's own save files; the card's are put back afterwards"""
     text = (folder / "play.txt").read_text(errors="replace")
     frames = frames_of(text) if frame_limit is None else min(frame_limit + 1, frames_of(text))
+    if frames <= 0:
+        port.fail("%s has no frame" % (folder / "play.txt"))
     text = until(text, frames - 1)
     work = port.BUILD / "plays" / "azahar"
     shutil.rmtree(work, ignore_errors=True)
@@ -156,7 +158,8 @@ def run_azahar(folder, sd, frame_limit, wait):
     checks = re.search(r"^replay: (\d+) of (\d+) checks", log, re.M)
     same = differs.group(1) if differs else "the same (%s checks)" % checks.group(2) if checks else ""
     crashed = "\nCRASH" in log or "the program ended itself" in log
-    return {"crashed": crashed, "code": 0, "errors": errors_of(err), "same": same, "picture": port.OUT / "azahar_screen_top.png", "err": err,
+    pic = port.OUT / "azahar_screen_top.png"
+    return {"crashed": crashed, "code": 0, "errors": errors_of(err), "same": same, "picture": pic if pic.exists() else None, "err": err,
             "frames": frames, "reached": "FROZEN at frame" in log}
 
 
@@ -212,12 +215,14 @@ def cmd_keep(a, sd):
         port.fail("%s is there already" % to)
     to.mkdir(parents=True)
     text = (folder / "play.txt").read_text(errors="replace")
-    text = until(text, last_frame(text) if a.until is None else a.until)
-    had = ["# then: frame %d: %s: %s" % p for p in problems(folder)]
+    limit = a.until if a.until is not None else max(last_frame(text), frames_of(text) - 1)
+    text = until(text, limit)
+    had = ["# then: frame %d: %s: %s" % p for p in problems(folder) if p[0] <= limit]
     (to / "play.txt").write_text("\n".join(had + [text]) if had else text)
     for f in folder.glob("*.sol"):
         shutil.copy2(f, to / f.name)
-    print("%s: %d frames, %d save files. port.py check plays it from now on" % (to, last_frame(text) + 1, len(list(to.glob("*.sol")))))
+    print("%s: %d frames, %d save files. port.py check plays it from now on" % (to, min(frames_of((folder / "play.txt").read_text(errors="replace")), limit + 1),
+                                                                                  len(list(to.glob("*.sol")))))
 
 
 def check_tests():

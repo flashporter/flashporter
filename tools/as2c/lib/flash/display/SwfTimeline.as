@@ -118,6 +118,8 @@ package flash.display
 			var format:TextFormat = new TextFormat(c.font, c.size, c.color);
 			format.align = align;
 			format.leading = c.leading;
+			format.bold = (c.flags & 128) != 0;
+			format.italic = (c.flags & 256) != 0;
 			t.defaultTextFormat = format;
 			t.width = c.width;
 			t.height = c.height;

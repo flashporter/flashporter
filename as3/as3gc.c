@@ -179,7 +179,7 @@ void (*as3_gc_squeeze_hook)(void);
    in one piece every other time in Snailiad's play, 100-180 ms frames. A failed allocation still collects
    and tries again, so this is not what keeps the program from running out.) */
 #define FREE_CHECK_EVERY 4096u
-extern size_t as3_gc_poolFreeBytes;
+static size_t as3_gc_poolFreeBytes; /* bytes in free slots of the pool (counted as free memory) */
 static uint32_t free_kb(void)
 {
 	return as3_gc_free_kb() + (uint32_t)(as3_gc_poolFreeBytes / 1024u);
@@ -259,7 +259,6 @@ static void broken_block(const char *when, GcHeader *h, const char *what)
 	report(line);
 #ifdef AS3_ALLOC_STATS
 	{
-		extern const char *as3_alloc_site_name(uint32_t site);
 		snprintf(line, sizeof line, "  made at %s", as3_alloc_site_name(h->site));
 		report(line);
 	}
@@ -355,7 +354,6 @@ static void give_back_dead(uint32_t most)
 		GIVE_BACK(dead[--deadCount]);
 }
 
-size_t as3_gc_poolFreeBytes; /* bytes in free slots of the pool (counted as free memory) */
 void (*as3_gc_stackHook)(void); /* as3.h */
 const char *as3_gc_cause = ""; /* as3.h: why the last collection ended at once ("" = paced, in pieces) */
 
@@ -908,7 +906,7 @@ static void pool_free(GcHeader *h)
 	if (h->flags & GC_FINAL) {
 		final_take(payload(h)); /* given back by hand: its finalizer is not called (as before) */
 	}
-	h->flags &= ~(GC_SLOT_LIVE | GC_FINAL | GC_MARK | GC_YOUNG | AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
+	h->flags &= ~(GC_SLOT_LIVE | GC_FINAL | GC_MARK | GC_YOUNG | (uint32_t)AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
 	int cls = (int)((h->flags & CLASS_MASK) >> CLASS_SHIFT);
 	if (c != NULL && c->nursery) {
 		*(GcHeader **)payload(h) = nurseryFree[cls];
@@ -981,7 +979,7 @@ static bool sweep_chunk(uint32_t ci)
 				}
 			}
 			sweepFreed += h->size;
-			h->flags &= ~(GC_SLOT_LIVE | GC_FINAL | AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
+			h->flags &= ~(GC_SLOT_LIVE | GC_FINAL | (uint32_t)AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
 			poolLive--;
 		}
 		*(GcHeader **)payload(h) = NULL;
@@ -1242,7 +1240,6 @@ static void reserve_take(void)
 	}
 }
 
-extern bool as3_gc_tablesNeedReserve;
 /* a collector table (its own lists: the block index, the marking list, the survivors ...) grown to `bytes`.
    Memory short: the reserve goes back to malloc and the growth is tried again, then the table reserve
    (both are taken again at safe points once no marking goes on). Each of these was realloc then abort()
@@ -1478,7 +1475,7 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		alloc_checks();
 	}
 #ifdef GC_POOL
-	if (HDR + size <= POOL_MAX) {
+	if (size <= (size_t)POOL_MAX - HDR) {
 		bool young = as3_gc_remembering && (flags & AS3_GC_NEW);
 		GcHeader *s = pool_alloc(size, young);
 		if (s == NULL) {
@@ -1503,6 +1500,9 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		s->size = size;
 #ifdef AS3_ALLOC_STATS
 		s->site = as3_alloc_site;
+		if (s->site != 0) {
+			as3_alloc_site_added(s->site, size);
+		}
 		as3_alloc_site = 0;
 #endif
 		s->flags |= flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
@@ -1558,6 +1558,9 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		}
 	}
 #endif
+	if (size > (size_t)UINT32_MAX - BIGX - HDR - TAIL || size > SIZE_MAX - BIGX - HDR - TAIL) {
+		out_of_memory(size);
+	}
 	size_t bytes = BIGX + HDR + size + TAIL;
 	char *base = spare_take(bytes, 0, false, AS3_GC_HUGE);
 	if (base != NULL) {
@@ -1612,6 +1615,9 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 	h->size = (uint32_t)size;
 #ifdef AS3_ALLOC_STATS
 	h->site = as3_alloc_site;
+	if (h->site != 0) {
+		as3_alloc_site_added(h->site, size);
+	}
 	as3_alloc_site = 0;
 #endif
 	h->flags = flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
@@ -1701,8 +1707,24 @@ void *as3_realloc(void *p, size_t size)
 	if (!is_live(h)) {
 		bad_pointer("as3_realloc", p, CALLER());
 	}
+	void (*fin)(void *) = NULL;
+#ifdef GC_POOL
+	if (h->flags & GC_SMALL) {
+		if (h->flags & GC_FINAL) {
+			fin = final_take(p);
+			h->flags &= ~GC_FINAL;
+		}
+	} else
+#endif
+	{
+		fin = big_of(h)->finalize;
+		big_of(h)->finalize = NULL;
+	}
 	void *q = as3_gc_alloc(size, h->flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ));
 	memcpy(q, p, h->size < size ? h->size : size);
+	if (fin != NULL) {
+		as3_gc_set_finalizer(q, fin);
+	}
 	as3_free(p);
 	return q;
 }
@@ -1777,8 +1799,24 @@ void *as3_gc_grow(void *p, size_t size)
 		/* no room even after giving back the dead: the usual way (a collection may make some) */
 	}
 #endif
+	void (*fin)(void *) = NULL;
+#ifdef GC_POOL
+	if (h->flags & GC_SMALL) {
+		if (h->flags & GC_FINAL) {
+			fin = final_take(p);
+			h->flags &= ~GC_FINAL;
+		}
+	} else
+#endif
+	{
+		fin = big_of(h)->finalize;
+		big_of(h)->finalize = NULL;
+	}
 	void *q = as3_gc_alloc(size, h->flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ));
 	memcpy(q, p, old);
+	if (fin != NULL) {
+		as3_gc_set_finalizer(q, fin);
+	}
 	as3_gc_drop(p); /* (while a marking goes on: the collection) */
 	return q;
 }
@@ -1793,7 +1831,7 @@ void as3_gc_drop(void *p)
 	if (!is_live(h)) {
 		bad_pointer("as3_gc_drop", p, CALLER());
 	}
-	if ((h->flags & (GC_SMALL_FLAG | AS3_GC_WEAK)) != 0 || as3_gc_marking || big_of(h)->finalize != NULL) {
+	if ((h->flags & (GC_SMALL_FLAG | (uint32_t)AS3_GC_WEAK)) != 0 || as3_gc_marking || big_of(h)->finalize != NULL) {
 		return;
 	}
 	nursery_forget(h);
@@ -1829,9 +1867,17 @@ bool as3_gc_doomed(const void *p)
 		return true;
 	}
 #ifdef GC_POOL
-	if ((h->flags & GC_SMALL) && !as3_gc_marking) {
+	if (h->flags & GC_SMALL) {
 		Chunk *c = chunk_at((uintptr_t)h);
-		return c != NULL && c->unswept && !(h->flags & GC_MARK);
+		if (c == NULL) {
+			return false;
+		}
+		if ((h->flags & GC_YOUNG) && c->minorLazy) {
+			return true; /* hidden as dead by pool_find until the lazy minor sweep */
+		}
+		if (!as3_gc_marking) {
+			return c->unswept && !(h->flags & GC_MARK);
+		}
 	}
 #endif
 	return false;
@@ -1967,7 +2013,8 @@ static void sort_by_address(GcHeader **a, uint32_t n)
 	static uint32_t count[4096];
 	AS3_SKIP_ROOT_ONCE(count);
 	GcHeader **src = a, **dst = tmp;
-	for (unsigned shift = low; shift == low || (range >> (shift - low)) != 0; shift += 12) {
+	unsigned width = (unsigned)(sizeof(uintptr_t) * 8);
+	for (unsigned shift = low; shift < width && (shift == low || (range >> (shift - low)) != 0); shift += 12) {
 		memset(count, 0, sizeof count);
 		for (uint32_t i = 0; i < n; i++)
 			count[(((uintptr_t)src[i] - lo) >> shift) & 4095]++;
@@ -3172,7 +3219,7 @@ static inline void nursery_note(GcHeader *h, unsigned flags)
 		} else {
 			list_push(&young, &youngCount, &youngCap, h);
 		}
-	} else if (!(flags & AS3_GC_ATOMIC)) {
+	} else if (!(flags & (AS3_GC_ATOMIC | AS3_GC_WEAK))) {
 		list_push(&freshOld, &freshOldCount, &freshOldCap, h);
 	}
 }
@@ -3299,7 +3346,7 @@ static bool is_live_block(GcHeader *h)
 /* an old block that may point to young ones: scanned (once a minor collection) */
 static void remember_scan(GcHeader *h)
 {
-	if (h->flags & (GC_YOUNG | GC_REMEMBERED | AS3_GC_ATOMIC)) {
+	if (h->flags & (GC_YOUNG | GC_REMEMBERED | (uint32_t)AS3_GC_ATOMIC | AS3_GC_WEAK)) {
 		return;
 	}
 	h->flags |= GC_REMEMBERED;
@@ -3321,7 +3368,7 @@ static void remember_scan(GcHeader *h)
 static uint64_t cardBytes; /* scanned in cards (runtime.log) */
 static void remember_card(GcHeader *h, uintptr_t place, uintptr_t *lo, uintptr_t *hi)
 {
-	if (h->flags & (GC_YOUNG | GC_REMEMBERED | AS3_GC_ATOMIC)) {
+	if (h->flags & (GC_YOUNG | GC_REMEMBERED | (uint32_t)AS3_GC_ATOMIC | AS3_GC_WEAK)) {
 		return; /* young (the minor collection scans it if it lives), scanned whole already, no pointers */
 	}
 	size_t off = (size_t)(place - (uintptr_t)payload(h)) & ~(size_t)(CARD - 1);
@@ -3421,7 +3468,7 @@ static void nursery_sweep_chunk(Chunk *c)
 				}
 			}
 			nsFreed += h->size;
-			h->flags &= ~(GC_SLOT_LIVE | GC_FINAL | GC_MARK | GC_YOUNG | AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
+			h->flags &= ~(GC_SLOT_LIVE | GC_FINAL | GC_MARK | GC_YOUNG | (uint32_t)AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
 			poolLive--;
 			as3_gc_poolFreeBytes += c->slot;
 		}

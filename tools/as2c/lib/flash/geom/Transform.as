@@ -63,7 +63,7 @@ package flash.geom
 		{
 			var ct:Array = [1, 1, 1, 1, 0, 0, 0, 0];
 			for (var d:DisplayObject = _o; d != null; d = d.parent)
-				ct = DisplayObject.composeCT(d.ownColorTransform(), ct);
+				ct = DisplayObject.composeCT(ct, d.ownColorTransform());
 			return new ColorTransform(ct[0], ct[1], ct[2], ct[3], ct[4], ct[5], ct[6], ct[7]);
 		}
 

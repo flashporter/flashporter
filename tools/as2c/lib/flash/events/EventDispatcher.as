@@ -181,6 +181,19 @@ package flash.events
 			return list != null && list.length > 0;
 		}
 
+		public function hasStrongListener(type:String):Boolean
+		{
+			if (_listeners == null)
+				return false;
+			var list:Array = _listeners[type];
+			if (list == null)
+				return false;
+			for (var i:int = 0; i < list.length; i++)
+				if ((list[i] as ListenerEntry).weak == null)
+					return true;
+			return false;
+		}
+
 		public function willTrigger(type:String):Boolean
 		{
 			for (var d:EventDispatcher = this; d != null; d = d.eventParent())

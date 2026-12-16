@@ -17,7 +17,7 @@ from emit_calls import EmitCalls
 from emit_config import EmitConfig
 from emit_base import E, NUMERIC, NUM_CT, PRIM_CT, VALUE_STRUCTS, cid, cstr, fcid, scid, walk_nodes
 
-# int64_t: the exact value of an int/uint + - (and * by a small constant). AS3 computes these as Number
+# int64_t: the exact value of an int/uint + or -. AS3 computes these as Number
 # (int.MAX + 1 is 2147483648) and cuts only when the result is stored into an int / uint; in the C
 # int32_t the sum overflowed (undefined behaviour, and the wrong Number). The AS3 type of such an
 # expression is "Number", its C type int64_t (cheap on ARM, exact; ax3 got this wrong: int + int is
@@ -210,6 +210,9 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             self.as_text = saved
 
     def as_bool(self, e):
+        if e.kind == "setter":
+            # The C setter is void, but its AS3 assignment has the assigned value.
+            return self.conv(e, "Boolean", "bool")
         if e.t == "void" or e.ct == "void":
             return "((void)(%s), false)" % e.c  # a void call in a condition: undefined, false
         return self.conv(e, "Boolean", "bool")
@@ -380,7 +383,16 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
                 cnt = self.w.count_field(cstruct, m.name) if ct is not None else None
                 if cnt is not None:
                     # a C array of objects with its count beside it: read as an Array (a copy)
-                    o = self.paren(obj.c)
+                    raw = obj.c
+                    if not self.is_lvalue(raw):
+                        tmp = self.new_tmp(obj.ct or self.ctype(obj.t))
+                        assign = "%s = %s" % (tmp, raw)
+                        if self.seq_stack:
+                            self.seq_stack[-1].append(assign)
+                        else:
+                            self.pre.append(assign + ";")
+                        raw = tmp
+                    o = self.paren(raw)
                     if ct.replace(" ", "").endswith("**"):
                         return E("List_ofPointers((void *const *)%s%s%s, %s%s%s)" % (o, deref, m.name, o, deref, cnt), "Array", "As3List *")
                     return E("List_ofInts((const int32_t *)%s%s%s, %s%s%s, %s)" % (o, deref, m.name, o, deref, cnt,
@@ -555,12 +567,6 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         return "*", "Any"
 
     @staticmethod
-    def has_writes(node):
-        """does this expression write a variable (++, --, an assignment)? Calls are not counted."""
-        return any(n.kind in ("Assign", "Postfix") or (n.kind == "Unary" and n.op in ("++", "--"))
-                   for n in walk_nodes(node, skip=("FunctionExpr",)))
-
-    @staticmethod
     def has_effects(node):
         """can evaluating this expression change something (a call, ++, an assignment, new)?"""
         return any(n.kind in ("Call", "New", "Assign", "Postfix") or (n.kind == "Unary" and n.op in ("++", "--", "delete"))
@@ -600,14 +606,29 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         if self.simple_lvalue(target, t):
             if (t.ct or self.ctype(t.t)) in NUM_CT:
                 return E(("%s%s" if prefix else "%s%s") % ((op, t.c) if prefix else (t.c, op)), t.t, t.ct)
-        # setter / dynamic target: x = x + 1
+        # setter / dynamic target: x = Number(x) + 1. ++ and -- turn the old value into a Number first,
+        # so a String "5" gives 6, not the "51" of x += 1 (SWFRecomp-CC avm2_typed_value_ops)
         one = Node("Num", node.line, text="1")
-        assign = self.x_Assign(Node("Assign", node.line, op="+=" if op == "++" else "-=", target=target, value=one))
+        value = Node("Binary", node.line, op="+" if op == "++" else "-",
+                     a=Node("Unary", node.line, op="+", value=target), b=one)
+        assign = self.x_Assign(Node("Assign", node.line, op="=", target=target, value=value,
+                                    unused=not prefix or self.value_unused(node)))
         if prefix:
             return assign
         # a postfix expression is the OLD value, as a number (SharedObject.decode: s.charAt(at[0]++))
         old = self.new_tmp("Number")
         return E("(%s = %s, %s, %s)" % (old, self.conv(t, "Number", "Number"), assign.c, old), "Number", "Number")
+
+    def value_unused(self, node):
+        """is the value of this expression not used: a statement (s_Expr), or an assignment made of one (x_Assign's
+        a op= b, incdec)"""
+        return node is getattr(self, "stmt_expr", None) or getattr(node, "unused", False)
+
+    @staticmethod
+    def constant_text(c):
+        """a C constant: evaluating it twice costs nothing and gives the same value"""
+        return re.fullmatch(r'\(?-?(\d+(\.\d*)?([eE][-+]?\d+)?|\.\d+([eE][-+]?\d+)?|0[xX][0-9a-fA-F]+)[uU]?\)?|"(?:[^"\\]|\\.)*"|NULL|true|false|ANY_UNDEF|ANY_NULL',
+                            c.strip()) is not None
 
     def simple_lvalue(self, node, e):
         """is e.c something C can assign to?"""
@@ -627,13 +648,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         signed = ("int32_t", "int", "int16_t", "int64_t")
         return (act == "uint32_t" and bct in signed) or (bct == "uint32_t" and act in signed)
 
-    @staticmethod
-    def small_const(c):
-        """a C integer constant of at most 2^22 (an int / uint * it is exact in int64_t and in a double)"""
-        m = re.match(r"^\(?(-?)(\d+)u?\)?$", c.strip())
-        return m is not None and int(m.group(2)) <= (1 << 22)
-
-    def num(self, e, other=None):
+    def num(self, e):
         ct = e.ct or self.ctype(e.t)
         if ct in NUM_CT:
             return e.c
@@ -908,7 +923,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
                 return E('Xml_parse("")', "XML")
             e = self.expr(n.args[0])
             if e.t == "String":
-                return E("Xml_parse(%s)" % self.text(e), "XML")
+                return E("Xml_parseStrict(%s)" % self.text(e), "XML")
             # an XML / XMLList argument is copied, not turned into its text (as3rt.c Xml_new, T_XmlNew)
             return E("Xml_new(%s)" % self.conv(e, "*", "Any"), "XML")
         if name == "String":
@@ -1771,10 +1786,9 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             rct = self.fn_rct
             head = "static %s%s%s(%s)" % (rct, "" if rct.endswith("*") else " ", cname, ", ".join(plist))
             self.nested_decls.append(head + ";")
-            fn_lines = [head, "{", "\t(void)_penv;"] + decls + body
-            if rct != "void":
-                fn_lines.append("\treturn %s;" % self.default_value(self.fn_rtype))
-            fn_lines += ["}", ""]
+            # body ends with end_return(): a second `return` after it was never reached (audit
+            # CODE_REVIEW_TOOLS_C 2026-12-08, emit.py:1746 and 1768)
+            fn_lines = [head, "{", "\t(void)_penv;"] + decls + body + ["}", ""]
             # the thunk: any_callv(f, argc, argv) -> the typed function
             thunk = cname + "_thunk"
             self.pre, self.scopes = [], [{}]

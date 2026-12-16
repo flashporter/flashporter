@@ -5,7 +5,7 @@ A field this module does not know is a WARNING, not an error: an old game's port
 them and fails on the errors.
 """
 _TOP = {"name", "title", "description", "author", "original_repo", "original_commit", "asset_root", "data_root",
-        "timeline", "font_sizes", "hooks", "layers", "config", "translated", "3ds", "azahar_sdmc", "devkitpro", "azahar_exe"}
+        "timeline", "font_sizes", "typed_letters", "hooks", "layers", "config", "translated", "avm1", "3ds", "azahar_sdmc", "devkitpro", "azahar_exe"}
 
 
 def _is_str(v):
@@ -35,6 +35,8 @@ def validate(cfg):
             errors.append("%s: a string" % k)
     if "font_sizes" in cfg and not (isinstance(cfg["font_sizes"], list) and all(_is_num(v) for v in cfg["font_sizes"])):
         errors.append("font_sizes: a list of numbers (port.py: the sizes of the fonts it embeds)")
+    if "typed_letters" in cfg and not isinstance(cfg["typed_letters"], bool):
+        errors.append("typed_letters: true or false (port.py: the accented letters an input TextField may be typed)")
     if "config" in cfg and not isinstance(cfg["config"], dict):
         errors.append("config: an object of CONFIG::name constants (port.py)")
     hooks = cfg.get("hooks")
@@ -85,6 +87,16 @@ def validate(cfg):
                     for k in ("color", "frameRate"):
                         if k in d and not (_is_num(d[k]) or _is_str(d[k])):
                             errors.append("translated.document.%s: a number or a string" % k)
+    a = cfg.get("avm1")
+    if a is not None:
+        if not isinstance(a, dict):
+            errors.append("avm1: an object ({source, player?, compact?})")
+        else:
+            if "source" in a and not _is_str(a["source"]):
+                errors.append("avm1.source: a path string")
+            for k in ("player", "compact"):
+                if k in a and not isinstance(a[k], bool):
+                    errors.append("avm1.%s: true or false" % k)
     p = cfg.get("3ds")
     if p is not None:
         if not isinstance(p, dict):
@@ -103,8 +115,14 @@ def validate(cfg):
                         elif len(row) > 3 and not (row[3] is None or _is_str(row[3])):
                             errors.append("3ds.keys[%d][3]: a label string or null" % i)
             cia = p.get("cia")
-            if cia is not None and not isinstance(cia, dict):
-                errors.append("3ds.cia: an object ({unique_id, product_code})")
+            if cia is not None:
+                if not isinstance(cia, dict):
+                    errors.append("3ds.cia: an object ({unique_id, product_code})")
+                else:
+                    if "unique_id" in cia and not (isinstance(cia["unique_id"], int) and not isinstance(cia["unique_id"], bool) or _is_str(cia["unique_id"])):
+                        errors.append("3ds.cia.unique_id: a number or a hex string")
+                    if "product_code" in cia and not _is_str(cia["product_code"]):
+                        errors.append("3ds.cia.product_code: a string")
             touch = p.get("touch")
             if touch is not None:
                 if not isinstance(touch, dict):
@@ -121,8 +139,11 @@ def validate(cfg):
             if p.get("screens") not in (None, "tall"):
                 errors.append('3ds.screens: "tall" or nothing')
             f = p.get("focus")
-            if f is not None and not (isinstance(f, dict) and _is_str(f.get("state")) and _is_str(f.get("object"))):
-                errors.append("3ds.focus: {state, object, dy?}")
+            if f is not None:
+                if not (isinstance(f, dict) and _is_str(f.get("state")) and _is_str(f.get("object"))):
+                    errors.append("3ds.focus: {state, object, dy?}")
+                elif "dy" in f and not _is_num(f["dy"]):
+                    errors.append("3ds.focus.dy: a number")
     return errors, warnings
 
 

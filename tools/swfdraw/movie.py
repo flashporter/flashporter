@@ -2,10 +2,10 @@
 definitions and the export names.
 
     m = read_movie("game.swf")
-    m.shapes, m.sprites, m.bitmaps   # id -> definition
-    m.exports                       # id -> name (ExportAssets, SymbolClass)
-    m.unsupported                   # id -> why it cannot be drawn
-    m.root                          # [[Tag]], one list a frame
+    m.shapes, m.morphshapes, m.sprites, m.bitmaps  # id -> definition
+    m.exports                                     # id -> name (ExportAssets, SymbolClass)
+    m.unsupported                                 # id -> why it cannot be drawn
+    m.root                                        # [[Tag]], one list a frame
 
 The container is read by the in-house reader's tag_stream (tools/avm1/swf.py);
 FWS, CWS and ZWS are decompressed here. A tag that cannot be read is recorded
@@ -19,10 +19,11 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avm1"))
 
-from swf import skip_filters, tag_stream  # noqa: E402
+from swf import decompress, skip_filters, tag_stream, unpremultiply  # noqa: E402
 
 import output  # noqa: E402
 import shape  # noqa: E402
+import morph  # noqa: E402
 from swfread import Cursor, IDENTITY_CX, cxform, read_cxform, read_matrix, read_rect  # noqa: E402
 
 
@@ -46,6 +47,7 @@ class Movie:
     root: list = field(default_factory=list)        # [[Tag]]
     sprites: dict = field(default_factory=dict)     # id -> [[Tag]]
     shapes: dict = field(default_factory=dict)      # id -> shape.Shape
+    morphshapes: dict = field(default_factory=dict)  # id -> (start shape.Shape, end shape.Shape)
     bitmaps: dict = field(default_factory=dict)     # id -> Bitmap
     jpeg_tables: bytes = b""                        # tag 8: the shared JPEG tables of DefineBits
     exports: dict = field(default_factory=dict)     # id -> name
@@ -56,42 +58,18 @@ class Movie:
     errors: list = field(default_factory=list)      # (place, message)
 
 
-# tags that name a character this tool cannot draw (id first)
+# tags that name a character this tool cannot draw (id first). A morph shape is
+# drawn here (m.morphshapes) but stays named: a still picture of the character
+# alone, as tools/swftimeline exports, has no ratio to draw it at.
 UNSUPPORTED_TAGS = {
     7: "DefineButton", 10: "DefineFont", 11: "DefineText",
     14: "DefineSound", 33: "DefineText2", 34: "DefineButton2", 37: "DefineEditText",
-    46: "DefineMorphShape", 48: "DefineFont2", 75: "DefineFont3", 84: "DefineMorphShape2",
+    48: "DefineFont2", 75: "DefineFont3",
     87: "DefineBinaryData",
 }
 # of those, the ones whose body starts id then a RECT: their room is still known
-BOUNDS_TAGS = (11, 33, 37, 46, 84)
+BOUNDS_TAGS = (11, 33, 37)
 MAX_SPRITE_DEPTH = 64
-
-
-def decompress(data):
-    """The body after the 8-byte header of a FWS, CWS or ZWS movie."""
-    sig = data[:3]
-    if sig == b"FWS":
-        return data[8:]
-    if sig == b"CWS":
-        return zlib.decompress(data[8:])
-    if sig == b"ZWS":
-        import lzma
-        if len(data) < 17:
-            raise ValueError("ZWS shorter than its header")
-        size = struct.unpack_from("<I", data, 8)[0]
-        stream = data[12:12 + size]
-        if len(stream) < 5:
-            raise ValueError("ZWS with a compressed length of %d" % size)
-        props, dict_size = stream[0], struct.unpack_from("<I", stream, 1)[0]
-        filters = [{"id": lzma.FILTER_LZMA1, "dict_size": max(dict_size, 4096),
-                    "lc": props % 9, "lp": (props // 9) % 5, "pb": props // 45}]
-        body = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters).decompress(stream[5:])
-        expected = struct.unpack_from("<I", data, 4)[0]
-        if expected and len(body) + 8 != expected:
-            raise ValueError("ZWS says %d bytes, %d decompressed" % (expected, len(body) + 8))
-        return body
-    raise ValueError("%r is not a SWF (FWS, CWS or ZWS)" % sig)
 
 
 def read_movie(path):
@@ -114,19 +92,21 @@ def _collect(m, tags, place, depth):
     """One tag stream -> its frames; definitions (shapes, sprites, bitmaps,
     symbols) are collected into m as they are met, sprites recursively."""
     frames = [[]]
+    saw_show = False
     for t in tags:
         if t.code == 0:  # End: no part of a frame (it made one more frame after the last ShowFrame)
             break
         if t.code == 1:  # ShowFrame
             frames.append([])
+            saw_show = True
             continue
         frames[-1].append(t)
         try:
             _define(m, t, place, depth)
         except Exception as e:  # a malformed tag never stops the reading
             m.errors.append(("%s %s" % (place, _tag_name(t.code)), str(e)))
-    if frames and not frames[-1]:
-        frames.pop()
+    if frames and (not frames[-1] or saw_show):
+        frames.pop()  # trailing tags after the last ShowFrame are not another frame
     return frames
 
 
@@ -138,6 +118,19 @@ def _define(m, t, place, depth):
             m.shapes[sid] = shape.read_shape(code, b)
         except shape.ShapeError as e:
             m.unsupported[sid] = "DefineShape: %s" % e
+            raise
+    elif code in morph.MORPH_TAGS:
+        if len(b) < 2:
+            raise ValueError("truncated %s" % _tag_name(code))
+        sid = struct.unpack_from("<H", b, 0)[0]
+        cc = Cursor(b)
+        cc.u16()
+        m.tag_bounds[sid] = read_rect(cc)
+        try:
+            sid, start, end = morph.read_morph_shape(code, b)
+            m.morphshapes[sid] = (start, end)
+        except shape.ShapeError as e:
+            m.unsupported[sid] = "%s: %s" % (_tag_name(code), e)
             raise
     elif code == 39 and len(b) >= 4:  # DefineSprite: id, frame count, tags
         sid = struct.unpack_from("<H", b, 0)[0]
@@ -231,6 +224,8 @@ def _bitmap(code, b, jpeg_tables=b""):
             c.u8()  # the colour table count, one more than it is (the data length says)
         raw = zlib.decompress(c.take(c.left()))
         rgba = _lossless(fmt, w, h, raw, alpha=code == 36)
+        if code == 36:
+            rgba = unpremultiply(rgba)  # raster.py blends straight colours
     elif code == 6:  # DefineBits: the image shares tag 8's JPEG tables (they end in EOI)
         image = c.take(c.left())
         # A shared table and its image can each be framed as a JPEG. Keep just

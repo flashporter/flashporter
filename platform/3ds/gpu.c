@@ -705,8 +705,8 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 		BITMAP_PIXELS(bd); /* flash.h: made when first used */
 	}
 	bool narrow = (t == NULL || bd->gpuGen != bd->gen) ? (fromPacked ? rows_uniform_packed(bd) : rows_uniform(bd)) : t->narrow;
-	if (t != NULL && (t->w != bd->width || t->h != bd->height || t->narrow != narrow || (t->split && bd->gpuWhole))) {
-		retire_tex(t); /* this frame's commands may still read it */
+	if (t != NULL && (t->w != bd->width || t->h != bd->height || t->narrow != narrow || t->form != form || (t->split && bd->gpuWhole))) {
+		retire_tex(t); /* this frame's commands may still read it (and its texel form) */
 		t = bd->gpu = NULL;
 	}
 	if (t == NULL) {
@@ -1342,20 +1342,24 @@ static void room(u32 n)
 }
 
 /* clip to a rectangle of a texture target (picture coordinates, y down). The GPU's
-   scissor box counts rows from the bottom of the frame buffer. */
-static void scissor(const Target *t, float x, float y, float w, float h)
+   scissor box counts rows from the bottom of the frame buffer. false: the rectangle holds no
+   pixel. The box can not be empty (it is one pixel then), so the caller draws nothing, as the
+   PC's player does with an empty clip (flash/gpu.c play_one). */
+static bool scissor(const Target *t, float x, float y, float w, float h)
 {
 	int x0 = (int)x, y0 = (int)y, x1 = (int)(x + w), y1 = (int)(y + h);
 	x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0;
 	x1 = x1 > t->tw ? t->tw : x1, y1 = y1 > t->rows ? t->rows : y1;
 	C2D_Flush();
 	clipNow.on = true;
-	if (x1 <= x0 || y1 <= y0) {
+	bool any = x1 > x0 && y1 > y0;
+	if (!any) {
 		clipNow.left = clipNow.top = 0, clipNow.right = clipNow.bottom = 1;
 	} else {
 		clipNow.left = (u32)x0, clipNow.top = (u32)(t->rows - y1), clipNow.right = (u32)x1, clipNow.bottom = (u32)(t->rows - y0);
 	}
 	C3D_SetScissor(GPU_SCISSOR_NORMAL, clipNow.left, clipNow.top, clipNow.right, clipNow.bottom);
+	return any;
 }
 
 /* the first time a surface cannot be made, runtime.log says why (once: it is tried every frame) */
@@ -1417,6 +1421,20 @@ static Target *surface_of(const BitmapData *bd, bool create)
 	return NULL;
 }
 
+/* x * 255 / a rounded, for a premultiplied channel x (0..255) of alpha a (1..254): a multiply by the table's 2^32 / a
+   in place of a division (the ARM11 has no divide instruction: a library call each, three a pixel). The same as
+   (x * 255 + a / 2) / a for every x and a: all 256 x 254 compared on the PC (2026-12-16). a = 1 is not in the table
+   (2^32 does not fit 32 bits): x * 255 is 0 or past 255 there. */
+static uint32_t unpremulBy[255];
+static inline uint32_t unpremul(uint32_t x, uint32_t a)
+{
+	if (a == 1) {
+		return x != 0 ? 255 : 0;
+	}
+	uint32_t q = (uint32_t)(((uint64_t)(x * 255 + a / 2) * unpremulBy[a]) >> 32);
+	return q > 255 ? 255 : q;
+}
+
 /* Gpu_readSurface: called while the game runs, between two frames of the GPU (C3D_SyncTextureCopy waits for the last
    one to end). ~1 ms for 160x180 */
 static bool play_early(void);
@@ -1449,8 +1467,7 @@ static bool read_surface(BitmapData *bd)
 			} else if (a == 0) {
 				out[x] = 0;
 			} else {
-				uint32_t r = ((v >> 24) * 255 + a / 2) / a, g = ((v >> 16 & 255) * 255 + a / 2) / a, b = ((v >> 8 & 255) * 255 + a / 2) / a;
-				out[x] = a << 24 | (r > 255 ? 255 : r) << 16 | (g > 255 ? 255 : g) << 8 | (b > 255 ? 255 : b);
+				out[x] = a << 24 | unpremul(v >> 24, a) << 16 | unpremul(v >> 16 & 255, a) << 8 | unpremul(v >> 8 & 255, a);
 			}
 		}
 	}
@@ -1477,6 +1494,8 @@ static void pica_init(void); /* the Stage3D -> PICA hooks, defined at the end */
 
 bool Gpu3ds_init(void)
 {
+	for (uint32_t a = 2; a < 255; a++)
+		unpremulBy[a] = 0xFFFFFFFFu / a + 1; /* read_surface's unpremul */
 	Gpu_releaseTexture = release_texture;
 	Gpu_surfaceRoom = surface_room;
 	Gpu_readSurface = read_surface;
@@ -2187,15 +2206,15 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 		}
 		C2D_DrawRectSolid(c->fx + dx, c->fy, 0.5f, c->fw, c->fh, premul(c->color, &plain));
 	} else if (c->op == GPUCMD_IMAGE) {
-		bool cut = c->clipped != 0;
+		bool cut = c->clipped != 0, shown = true;
 		if (cut) { /* the draw's clip, inside the surface's own */
 			float x0 = c->clipX, y0 = c->clipY, x1 = x0 + c->clipW, y1 = y0 + c->clipH;
 			x0 = x0 > 0 ? x0 : 0, y0 = y0 > 0 ? y0 : 0;
 			x1 = x1 < (float)c->target->width ? x1 : (float)c->target->width;
 			y1 = y1 < (float)c->target->height ? y1 : (float)c->target->height;
-			scissor(s, x0, y0, x1 - x0, y1 - y0);
+			shown = scissor(s, x0, y0, x1 - x0, y1 - y0); /* an empty clip: nothing (the box would let one pixel through) */
 		}
-		if (!quad_again(c, dx)) {
+		if (shown && !quad_again(c, dx)) {
 			image(c, dx, &plain, eye, true);
 		} /* (strips have shifts of their own: without them KingdomGen's water, which a
 			                                    translated game draws into its canvas, had no depth, 2026-12-03) */
@@ -2287,6 +2306,54 @@ static bool reads_view(const GpuList *list, const BitmapData *surface)
 	return answer;
 }
 
+static C3D_TexEnv *env_next(int stage, GPU_COMBINEFUNC f, GPU_TEVSRC a, GPU_TEVSRC b, GPU_TEVSRC c, const float *color)
+{
+	C3D_TexEnv *env = C3D_GetTexEnv(stage);
+	C3D_TexEnvInit(env);
+	C3D_TexEnvSrc(env, C3D_RGB, a, b, c);
+	C3D_TexEnvFunc(env, C3D_RGB, f);
+	C3D_TexEnvColor(env, C2D_Color32f(fminf(color[0], 1), fminf(color[1], 1), fminf(color[2], 1), 1));
+	return env;
+}
+
+/* Gpu_matrixPlan's matrix in one pass, all three channels (the picture is in texture 0, its quad is queued):
+     stage 0: rgb / 2 + 1/2     stage 1: DOT3 with 1/2 + weight / 2 -> the grey value
+     stage 2: grey * |g| / S    stage 3: rgb * own / S, plus stage 2 (below 0: stage 2 waits in the combiner's buffer)
+     stage 4: minus stage 2 (then stage 5 has the offset), else minus the offsets below 0
+     stage 5: plus the offsets above 0, times S
+   false: offsets of both signs and a grey below 0, one stage too few */
+static bool matrix_stages(const GpuMatrixPlan *p)
+{
+	float half[3] = {0.5f, 0.5f, 0.5f}, dot[3], grey[3], own[3], up[3], down[3], S = (float)p->scale;
+	bool anyUp = false, anyDown = false;
+	for (int r = 0; r < 3; r++) {
+		dot[r] = 0.5f + p->weight[r] / 2;
+		grey[r] = fabsf(p->grey[r]) / S, own[r] = p->own[r] / S;
+		up[r] = p->bias[r] > 0 ? p->bias[r] / S : 0, down[r] = p->bias[r] < 0 ? -p->bias[r] / S : 0;
+		anyUp = anyUp || up[r] > 0, anyDown = anyDown || down[r] > 0;
+	}
+	if (p->greyMinus && anyUp && anyDown) {
+		return false;
+	}
+	env_next(0, GPU_MULTIPLY_ADD, GPU_TEXTURE0, GPU_CONSTANT, GPU_CONSTANT, half);
+	env_next(1, GPU_DOT3_RGB, GPU_PREVIOUS, GPU_CONSTANT, GPU_PREVIOUS, dot);
+	env_next(2, GPU_MODULATE, GPU_PREVIOUS, GPU_CONSTANT, GPU_PREVIOUS, grey);
+	C3D_TexEnv *last;
+	if (p->greyMinus) {
+		/* the buffer is taken after stage 2 and read in stage 4 */
+		C3D_TexEnvBufUpdate(C3D_RGB, GPU_TEV_BUFFER_WRITE_CONFIG(false, false, true, false));
+		env_next(3, GPU_MODULATE, GPU_TEXTURE0, GPU_CONSTANT, GPU_PREVIOUS, own);
+		env_next(4, GPU_SUBTRACT, GPU_PREVIOUS, GPU_PREVIOUS_BUFFER, GPU_PREVIOUS, half);
+		last = env_next(5, anyDown ? GPU_SUBTRACT : GPU_ADD, GPU_PREVIOUS, GPU_CONSTANT, GPU_PREVIOUS, anyDown ? down : up);
+	} else {
+		env_next(3, GPU_MULTIPLY_ADD, GPU_TEXTURE0, GPU_CONSTANT, GPU_PREVIOUS, own);
+		env_next(4, GPU_SUBTRACT, GPU_PREVIOUS, GPU_CONSTANT, GPU_PREVIOUS, down);
+		last = env_next(5, GPU_ADD, GPU_PREVIOUS, GPU_CONSTANT, GPU_PREVIOUS, up);
+	}
+	C3D_TexEnvScale(last, C3D_RGB, p->scale == 1 ? GPU_TEVSCALE_1 : p->scale == 2 ? GPU_TEVSCALE_2 : GPU_TEVSCALE_4);
+	return true;
+}
+
 /* GPUCMD_MATRIX: out = M * (r, g, b, a) + offset over the view's rectangle of the scene.
    The texture combiner has no matrix, but DOT3 is one row of it: 4 * sum over r,g,b of (a_k - 1/2) * (b_k - 1/2)
    (only r, g, b: DOT3_RGBA just writes the result to alpha too, so an offset cannot ride in alpha; the
@@ -2299,7 +2366,8 @@ static bool reads_view(const GpuList *list, const BitmapData *surface)
    strong saturation matrices only). One pass per colour channel writes only that channel (the write
    mask), all reading a copy of the scene taken first. Opaque scenes only (alpha = 1). The weights have
    8 bits: a matrix entry is exact to 2S/255. Kingdom's night colour (its hand port has a shader for its
-   own three-step matrix; this is any matrix). */
+   own three-step matrix; this is any matrix).
+   A matrix that Gpu_matrixPlan knows takes one pass: matrix_stages above. */
 /* the matrix over rectangle x, y, w, h of target `dst` (the scene, or a GPU surface) */
 static void color_matrix_into(const GpuList *list, const GpuCmd *c, Target *dst, float x, float y, float w, float h)
 {
@@ -2324,7 +2392,20 @@ static void color_matrix_into(const GpuList *list, const GpuCmd *c, Target *dst,
 	scissor(dst, x, y, w, h);
 	blend(GPUBLEND_REPLACE);
 	static const GPU_WRITEMASK masks[3] = {GPU_WRITE_RED, GPU_WRITE_GREEN, GPU_WRITE_BLUE};
-	for (int r = 0; r < 3; r++) {
+	GpuMatrixPlan plan;
+	bool one = false;
+#ifndef PORT_MATRIX_PASSES /* -DPORT_MATRIX_PASSES: always three passes, to compare */
+	if (Gpu_matrixPlan(m, &plan)) {
+		quad_target(&copyT, 0, 0, &q, 0, &plain);
+		one = matrix_stages(&plan);
+		if (one) {
+			C3D_DepthTest(false, GPU_ALWAYS, (GPU_WRITEMASK)(GPU_WRITE_RED | GPU_WRITE_GREEN | GPU_WRITE_BLUE));
+			C2D_Flush();
+			C3D_TexEnvBufUpdate(C3D_RGB, 0);
+		}
+	}
+#endif
+	for (int r = 0; r < 3 && !one; r++) {
 		const Number *row = m + r * 5;
 		float bias = (float)(row[3] + row[4] / 255.0);
 		float pos = 0, big = fabsf(bias);
@@ -2454,11 +2535,12 @@ static int lazy_index(const BitmapData *bd, bool create)
 		lazyCount++;
 	}
 	if (lazy[k].t == NULL) {
-		lazy[k].t = surface_of(bd, create);
-		if (lazy[k].t != NULL && create && lazy[k].t->target == NULL) {
-			lazy[k].t = NULL; /* parked, and surfaces_prepare found no video memory for it */
+		Target *st = surface_of(bd, create);
+		if (st != NULL && st->target == NULL) {
+			st = NULL; /* parked, with no render target: commands cannot be played into it */
 		}
-		if (lazy[k].t == NULL && create) {
+		lazy[k].t = st;
+		if (st == NULL && create) {
 			((BitmapData *)bd)->gpuLost = true; /* the owner draws it again next frame */
 			Gpu_wantCollect = true; /* dead bitmaps may hold surface slots */
 		}
@@ -2617,15 +2699,17 @@ static void play(const GpuList *list, int eye)
 			} else {
 				/* a command with a clip of its own (a turned matrix): the scissor cuts it, the view's
 				   rectangle stays around it */
-				bool cut = c->clipped != 0;
+				bool cut = c->clipped != 0, shown = true;
 				if (cut) {
 					float x0 = pl.ox + c->clipX * pl.scale, y0 = pl.oy + c->clipY * pl.scale;
 					float x1 = x0 + c->clipW * pl.scale, y1 = y0 + c->clipH * pl.scale;
 					float vx0 = x0 > v->x ? x0 : v->x, vy0 = y0 > v->y ? y0 : v->y;
 					float vx1 = x1 < v->x + v->w ? x1 : v->x + v->w, vy1 = y1 < v->y + v->h ? y1 : v->y + v->h;
-					scissor(&scene[eye], vx0, vy0, vx1 - vx0, vy1 - vy0);
+					shown = scissor(&scene[eye], vx0, vy0, vx1 - vx0, vy1 - vy0); /* empty (off the view): nothing */
 				}
-				draw_cmd(c, eye ? c->dx : 0, &pl, eye);
+				if (shown) {
+					draw_cmd(c, eye ? c->dx : 0, &pl, eye);
+				}
 				if (cut) {
 					scissor(&scene[eye], v->x, v->y, v->w, v->h);
 				}
@@ -2708,8 +2792,11 @@ static void surfaces_prepare(void)
 		}
 		vramWanted = 0;
 	}
-	/* the parked ones this frame draws into */
-	for (int i = 0; i < Gpu_list.count; i++) {
+	/* the parked ones this frame draws into. None parked (most frames): no look at the frame's commands */
+	bool anyParked = false;
+	for (int k = 0; k < MAX_SURFACES && !anyParked; k++)
+		anyParked = surfaces[k].parked;
+	for (int i = 0; anyParked && i < Gpu_list.count; i++) {
 		const BitmapData *bd = Gpu_list.cmds[i].target;
 		if (bd == NULL || (i > 0 && Gpu_list.cmds[i - 1].target == bd)) {
 			continue;
@@ -2989,9 +3076,11 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 		/* clear it first: video memory is NOT empty on a real console. Where the panel does not
 		   paint, the Homebrew Launcher's last picture showed through (Azahar starts with zeros,
 		   so only the real 3DS showed it) */
-		blend(GPUBLEND_REPLACE);
-		C2D_DrawRectSolid(0, 0, 0.5f, (float)lower.tw, (float)lower.rows, C2D_Color32(0, 0, 0, 255));
-		blend(GPUBLEND_NORMAL);
+		if (lower.fresh || !Gpu_coversAll(list, bottomView)) {
+			blend(GPUBLEND_REPLACE);
+			C2D_DrawRectSolid(0, 0, 0.5f, (float)lower.tw, (float)lower.rows, C2D_Color32(0, 0, 0, 255));
+			blend(GPUBLEND_NORMAL);
+		}
 		lower.fresh = false;
 		for (int i = 0; i < list->count; i++)
 			if (list->cmds[i].target == NULL && list->cmds[i].view == bottomView &&
@@ -3022,9 +3111,33 @@ static float middle(float room, float size)
 	return floorf((room - size) / 2);
 }
 
-/* the whole scene (or a part of it) as one quad on a screen */
-static void show(int eye, float sx, float sy, float sw, float sh, float x, float y, float scale)
+/* black on what a picture at x, y, w x h leaves free of a screen of screenW x 240: not under the picture, which hides it
+   (the whole screen was filled first, 3 fills of a screen for each frame with 3D). A column or row that the picture covers
+   only in part is black first. The picture replaces it: its colours are multiplied by its alpha, so that is the same as
+   drawing it over black */
+static void black_around(float x, float y, float w, float h, float screenW)
 {
+	float x0 = fminf(fmaxf(ceilf(x), 0), screenW), y0 = fminf(fmaxf(ceilf(y), 0), 240);
+	float x1 = fminf(fmaxf(floorf(x + w), x0), screenW), y1 = fminf(fmaxf(floorf(y + h), y0), 240);
+	const u32 black = C2D_Color32(0, 0, 0, 255);
+	if (y0 > 0) {
+		C2D_DrawRectSolid(0, 0, 0.5f, screenW, y0, black);
+	}
+	if (y1 < 240) {
+		C2D_DrawRectSolid(0, y1, 0.5f, screenW, 240 - y1, black);
+	}
+	if (x0 > 0) {
+		C2D_DrawRectSolid(0, y0, 0.5f, x0, y1 - y0, black);
+	}
+	if (x1 < screenW) {
+		C2D_DrawRectSolid(x1, y0, 0.5f, screenW - x1, y1 - y0, black);
+	}
+}
+
+/* the whole scene (or a part of it) as one quad on a screen, black around it */
+static void show(int eye, float sx, float sy, float sw, float sh, float x, float y, float scale, float screenW)
+{
+	black_around(x, y, sw * scale, sh * scale, screenW);
 	static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
 	GpuCmd c;
 	memset(&c, 0, sizeof c);
@@ -3033,7 +3146,7 @@ static void show(int eye, float sx, float sy, float sw, float sh, float x, float
 	c.tx = x - scale * sx, c.ty = y - scale * sy;
 	c.tint[0] = c.tint[1] = c.tint[2] = c.tint[3] = 1;
 	c.smooth = scale != (float)(int)scale;
-	blend(GPUBLEND_NORMAL);
+	blend(GPUBLEND_REPLACE);
 	quad_target(&scene[eye], 0, 0, &c, 0, &plain);
 }
 
@@ -3050,18 +3163,18 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 	int eyes = topRight != NULL && topRight != top ? 2 : 1;
 	for (int i = 0; i < eyes; i++) {
 		begin(i == 0 ? top : topRight);
-		C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, C2D_Color32(0, 0, 0, 255));
 		int eye = (i == 1 && Port_stereo && scene[1].target != NULL) ? 1 : 0;
 		if (scene[eye].fresh) {
+			C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, C2D_Color32(0, 0, 0, 255));
 			continue; /* not drawn yet (play() clears it): the black screen, not what video memory held (code scan KS-64) */
 		}
 		if (Port_tall) { /* the part above the lower screen's (which shows the same picture, 240 rows further up) */
-			show(eye, 0, 0, w, h, middle(400, w), 480 - h, 1);
+			show(eye, 0, 0, w, h, middle(400, w), 480 - h, 1, 400);
 		} else if (Port_windowed) {
 			/* a sharp 1:1 window of a picture that is larger than the screen (Flash_game.focus), or the part a game
 			   wants to be seen (PortHooks_view), drawn at the size it has on the screen */
 			float ww = (float)Port_windowW, wh = (float)Port_windowH;
-			show(eye, (float)Port_windowX, (float)Port_windowY, ww, wh, middle(400, ww), middle(240, wh), 1);
+			show(eye, (float)Port_windowX, (float)Port_windowY, ww, wh, middle(400, ww), middle(240, wh), 1, 400);
 		} else {
 			float sx = 400.0f / w, sy = 240.0f / h;
 			if (!stretch) {
@@ -3070,7 +3183,7 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 				if (sx > 1.0f && sx < 2.0f) {
 					sx = 1.0f;
 				}
-				show(eye, 0, 0, w, h, middle(400, w * sx), middle(240, h * sx), sx);
+				show(eye, 0, 0, w, h, middle(400, w * sx), middle(240, h * sx), sx, 400);
 			} else {
 				/* fill the screen: the two axes may be scaled differently */
 				static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
@@ -3079,16 +3192,17 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 				c.sw = w, c.sh = h, c.a = sx, c.d = sy;
 				c.tint[0] = c.tint[1] = c.tint[2] = c.tint[3] = 1;
 				c.smooth = true;
-				blend(GPUBLEND_NORMAL);
+				blend(GPUBLEND_REPLACE);
 				quad_target(&scene[eye], 0, 0, &c, 0, &plain);
 			}
 		}
 	}
 	begin(bottom);
-	C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, C2D_Color32(0, 0, 0, 255));
 	if (mirror) { /* PORT_BOTTOM_MIRROR: the game picture again (once drawn: KS-64) */
 		if (!scene[0].fresh) {
-			show(0, 0, 0, w, h, Port_mirrorX, Port_mirrorY, Port_mirrorScale);
+			show(0, 0, 0, w, h, Port_mirrorX, Port_mirrorY, Port_mirrorScale, 320);
+		} else {
+			C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, C2D_Color32(0, 0, 0, 255));
 		}
 	}
 	else if (lower.target != NULL && !lower.fresh) {
@@ -3097,8 +3211,10 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 		memset(&c, 0, sizeof c);
 		c.sw = 320, c.sh = 240, c.a = c.d = 1;
 		c.tint[0] = c.tint[1] = c.tint[2] = c.tint[3] = 1;
-		blend(GPUBLEND_NORMAL);
+		blend(GPUBLEND_REPLACE); /* it covers the whole screen */
 		quad_target(&lower, 0, 0, &c, 0, &plain);
+	} else {
+		C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, C2D_Color32(0, 0, 0, 255));
 	}
 	C2D_Flush();
 	currentBlend = -1;
@@ -3269,8 +3385,10 @@ static void stage3d_pica_instr(const Stage3DAgalInstr *in)
 	op.dstMask = picaMask(in->dstMask);
 	op.src1 = picaRegister(in->srcType[0], in->srcIndex[0], false);
 	op.src1Swz = picaSwizzle(in->srcSwizzle[0]);
+	op.src1Neg = in->srcNegate[0];
 	op.src2 = picaRegister(in->srcType[1], in->srcIndex[1], false);
 	op.src2Swz = picaSwizzle(in->srcSwizzle[1]);
+	op.src2Neg = in->srcNegate[1];
 	Pica_programAdd(&picaProgram, &op);
 }
 
@@ -3310,8 +3428,8 @@ void GpuPica_reportDvlb(const void *data, uint32_t size)
 		Port_note("PICA DVLB: not a shader binary");
 		return;
 	}
-	pica_note("PICA DVLB: %lu code words, %lu operand descriptor words, %lu entries",
-	          (unsigned long)(dvlb->DVLP.codeSize / 4), (unsigned long)(dvlb->DVLP.opdescSize / 4),
+	pica_note("PICA DVLB: %lu code words, %lu operand descriptors, %lu entries",
+	          (unsigned long)dvlb->DVLP.codeSize, (unsigned long)dvlb->DVLP.opdescSize, /* both counts, not bytes */
 	          (unsigned long)dvlb->numDVLE);
 	for (u32 i = 0; i < dvlb->numDVLE; i++) {
 		DVLE_s *entry = &dvlb->DVLE[i];

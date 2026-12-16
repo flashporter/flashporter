@@ -1,5 +1,6 @@
 /* Pictures and tile maps in relief (relief.h). */
 #include "relief.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -133,9 +134,12 @@ static bool room_of(const Relief *r, int bx, int by, uint32_t *key, int *w, int 
 
 static void compose(const Relief *r, Block *b, int across, int down)
 {
+	b->empty = true;
+	if (r->sheet == NULL || r->tileW <= 0 || r->tileH <= 0 || across <= 0 || down <= 0) {
+		return;
+	}
 	const int w = across * r->tileW, h = down * r->tileH, sheetAcross = r->sheet->width / r->tileW, count = sheetAcross * (r->sheet->height / r->tileH);
 	const uint32_t *px = BitmapData_pixelsNow(r->sheet);
-	b->empty = true;
 	for (int i = 0; i < across * down; i++)
 		b->empty = b->empty && (b->tiles[i] <= 0 || b->tiles[i] >= count);
 	if (b->empty) {
@@ -278,8 +282,14 @@ static const uint8_t *column(uint32_t key)
 
 void Relief_stand(int w, int h, int foot, float feet, float rise, float nearest)
 {
+	if (!(rise > 0) || !isfinite(feet) || !isfinite(rise) || !isfinite(nearest)) {
+		return;
+	}
 	float top = (feet - nearest) / rise;
-	if (Stereo_maxShift > 0 && top >= 1) {
-		Stereo_picture(&(StereoDepth){.key = (uint32_t)(top * 16.0f), .values = column, .w = w, .h = h, .farthest = feet, .nearest = nearest, .level = feet, .across = 1, .down = COLUMN, .y = COLUMN - 1 - foot});
+	if (Stereo_maxShift > 0 && isfinite(top) && top >= 1 && top <= 1.0e8f) {
+		uint32_t key = (uint32_t)(top * 16.0f);
+		if (key > 0) {
+			Stereo_picture(&(StereoDepth){.key = key, .values = column, .w = w, .h = h, .farthest = feet, .nearest = nearest, .level = feet, .across = 1, .down = COLUMN, .y = COLUMN - 1 - foot});
+		}
 	}
 }

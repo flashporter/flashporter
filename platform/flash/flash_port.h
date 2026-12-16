@@ -78,6 +78,25 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 /* touchX / touchY: lower-screen pixels (see Flash_fitBottom). A key code may come from several
    buttons: it is down while any of them is. */
 void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY);
+/* A host with a keyboard and a mouse of its own (the web build), before Flash_input. Flash_hostKeys: the Flash key
+   codes (flash.ui.Keyboard) that are down now; each is down while it is in the list, besides the keys of the console
+   buttons. Flash_hostPointer: the mouse, in stage pixels, instead of the stylus: inside = over the stage, down = its
+   button; once called, Flash_input takes the mouse from it, and touching / touchX / touchY count only on the game's own
+   lower screen (Flash_bottom), which such a host may show beside the stage. A console calls neither. */
+void Flash_hostKeys(const uint32_t *codes, int count);
+void Flash_hostPointer(bool inside, bool down, Number x, Number y);
+/* Flash_hostChar: a press of a key of the host's keyboard, or its repeat while it is held, with the character it types
+   (Shift and the keyboard's layout applied; 0: the key's own, as for a console button), in the order they came, before
+   Flash_input. The key's KEY_DOWN carries that charCode (an input TextField types it), and a press of a key that is down
+   already is one more KEY_DOWN, as the Flash Player sends while a key is held. A console calls it never. */
+void Flash_hostChar(uint32_t keyCode, uint32_t charCode);
+/* The console's wording of the game's English (port/lang/en.json, and its copies of the game's files and pictures in
+   lang/en/; docs/PORTING_GUIDE.md 7.4): "Press A" where the game says "Press X", "the stylus" where it says "the mouse".
+   true (the default): used, as on the 3DS. A host with the keyboard and the mouse the game was written for (the web build)
+   sets it false before Flash_init: the game's own English texts and pictures are shown. Another language is its table's,
+   and a text that table does not name is the game's own. A table's "keyboard" texts (port/lang/<code>.json: the wording
+   for a keyboard and a mouse, also of the port's own texts, PORT_TEXT) come first there, and only there. */
+extern bool Flash_consoleWording;
 /* the stage's place on the top screen (StageScaleMode.SHOW_ALL): scale and top-left corner */
 void Flash_fit(Number *scale, Number *ox, Number *oy);
 /* the stage's place on the lower screen (320 x 240), the same way */
@@ -131,6 +150,8 @@ extern uint64_t Flash_parts[FLASH_PARTS];
 BitmapData *Flash_bottomView(void);
 /* the screen picture (FLASH_SCREEN_W x FLASH_SCREEN_H), drawn again */
 BitmapData *Flash_render(void);
+/* the CPU lower-screen picture: the game's own bottom screen, or the stage fitted to 320 x 240 */
+BitmapData *Flash_renderBottom(void);
 /* PC (the GPU reference): the right eye's screen picture of the last frame (every draw shifted by its
    Stereo_dx), NULL without the GPU path */
 BitmapData *Flash_renderRight(void);

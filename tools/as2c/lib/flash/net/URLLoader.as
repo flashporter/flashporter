@@ -48,13 +48,19 @@ package flash.net
 					return;
 				}
 				self.dispatchEvent(new Event(Event.OPEN));
+				if (id != self._loading)
+					return;
 				self.bytesLoaded = self.bytesTotal = text.length;
 				self.dispatchEvent(new ProgressEvent(ProgressEvent.PROGRESS, false, false, text.length, text.length));
+				if (id != self._loading)
+					return;
 				if (self.dataFormat == URLLoaderDataFormat.VARIABLES)
 					self.data = new URLVariables(text);
 				else
 					self.data = text;
 				self.dispatchEvent(new HTTPStatusEvent(HTTPStatusEvent.HTTP_STATUS, false, false, 200));
+				if (id != self._loading)
+					return;
 				self.dispatchEvent(new Event(Event.COMPLETE));
 			}, 0, [], false);
 		}

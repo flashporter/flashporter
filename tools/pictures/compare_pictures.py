@@ -10,6 +10,10 @@ a run without crashes does not show (run in the engine folder):
                                                              for pixel (PC). The sheet is to be looked at: left eye | right eye |
                                                              both in red/cyan. It runs tests/play_3d.txt if the game has one: the way to the
                                                              scenes with a depth map. --script, --frames, --every: another place
+    python tools/pictures/compare_pictures.py report --name N --a A.png --b B.png [--out DIR] [--tolerance pixel_delta=8 ...]
+                                                             two pictures against explicit tolerances: one JSON
+                                                             line on stdout, exit 0 pass, 1 differ, 2 size differs;
+                                                             on a failure DIR/N.json (and DIR/N.png, the pair)
 
 Each game runs its own test script (tests/play_translated.txt, else tests/play.txt). Output:
 out/compare/<mode>/<game>.png (pictures: left | right | difference in red) and
@@ -21,6 +25,7 @@ null + 41 (the first tile of every room); the 3DS overlay blend ignored alpha (b
 path and the PC each show what the other side should look like.
 """
 import argparse
+import os
 import pathlib
 import shutil
 import subprocess
@@ -30,9 +35,10 @@ ENG = pathlib.Path(__file__).resolve().parents[2]
 GAMES = ENG.parent
 OUT = ENG / "out" / "compare"
 THRESHOLD = 16  # a channel difference above this counts (of 255)
+HOST_EXE = ".exe" if os.name == "nt" else ""
 
 
-def games(only, ends=("_host.exe",)):
+def games(only, ends=("_host" + HOST_EXE,)):
     found = []
     for d in sorted(p.parent for p in GAMES.glob("*/port.json")):
         exe = [p for e in ends for p in (d / "build" / "translated").glob("*" + e)]
@@ -69,6 +75,60 @@ def score(a, b):
     d = ImageChops.lighter(ImageChops.lighter(r, g), bl)
     mask = d.point(lambda v: 255 if v > THRESHOLD else 0)
     return mask.histogram()[255] / float(a.width * a.height), mask
+
+
+TOLERANCES = {
+    "pixel_delta": 8,      # a pixel differs when its largest channel difference is above this
+    "channel_delta": 32,   # a channel is an outlier when its difference is above this
+    "pixel_ratio": 0.01,   # the largest share of differing pixels that passes
+    "outlier_ratio": 0.001,  # the largest share of pixels with an outlier channel that passes
+}
+TRACE_LIMIT = 8  # the first differing pixels listed, (x, y, dr, dg, db)
+
+
+def picture_metrics(a, b, tolerances=None, trace_limit=TRACE_LIMIT):
+    """-> a dict: size, other_size, pixels, differing, ratio, outliers (per channel), outlier_pixels,
+    outlier_ratio, max_channel, trace, verdict ("PASS" or "FAIL") and reason ("ok", "size", or
+    "pixels" and/or "outliers"). Pictures of different sizes are not compared (reason "size").
+    Only red, green and blue are compared: alpha is dropped as by the other modes."""
+    from PIL import ImageChops
+    t = dict(TOLERANCES)
+    if tolerances:
+        unknown = set(tolerances) - set(t)
+        if unknown:
+            raise ValueError("unknown tolerance: %s" % ", ".join(sorted(unknown)))
+        t.update(tolerances)
+    m = {"size": a.size, "other_size": b.size, "pixels": 0, "differing": 0, "ratio": 0.0,
+         "outliers": (0, 0, 0), "outlier_pixels": 0, "outlier_ratio": 0.0, "max_channel": (0, 0, 0),
+         "trace": [], "verdict": "FAIL", "reason": "size"}
+    if a.size != b.size:
+        return m
+    diff = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
+    chans = diff.split()
+    worst = ImageChops.lighter(ImageChops.lighter(chans[0], chans[1]), chans[2])
+    mask = worst.point(lambda v: 255 if v > t["pixel_delta"] else 0)
+    heavy = [c.point(lambda v: 255 if v > t["channel_delta"] else 0) for c in chans]
+    pixels = a.width * a.height
+    m["pixels"] = pixels
+    m["differing"] = mask.histogram()[255]
+    m["ratio"] = m["differing"] / float(pixels) if pixels else 0.0
+    m["outliers"] = tuple(h.histogram()[255] for h in heavy)
+    m["outlier_pixels"] = ImageChops.lighter(ImageChops.lighter(heavy[0], heavy[1]), heavy[2]).histogram()[255]
+    m["outlier_ratio"] = m["outlier_pixels"] / float(pixels) if pixels else 0.0
+    m["max_channel"] = tuple(c.getextrema()[1] for c in chans)
+    if trace_limit and m["differing"]:
+        top = mask.getbbox()[1]  # (the rows above have no differing pixel)
+        rows = mask.crop((0, top, a.width, a.height))
+        for i, v in enumerate(rows.getdata()):
+            if v:
+                xy = i % a.width, top + i // a.width
+                m["trace"].append(xy + diff.getpixel(xy))
+                if len(m["trace"]) >= trace_limit:
+                    break
+    bad = [name for name, value, limit in (("pixels", m["ratio"], t["pixel_ratio"]),
+                                           ("outliers", m["outlier_ratio"], t["outlier_ratio"])) if value > limit]
+    m["verdict"], m["reason"] = ("FAIL", ",".join(bad)) if bad else ("PASS", "ok")
+    return m
 
 
 def pair(a, b, mask, label):
@@ -211,7 +271,69 @@ def cmd_azahar(found, md, frame):
         print("%-22s pc/azahar %.1f%%" % (d.name, 100 * s), flush=True)
 
 
+def report_case(name, a, b, tolerances=None, out=None):
+    """Two picture files against the tolerances -> (the record, exit code 0 pass / 1 differ / 2 size).
+    A failure leaves out/<name>.json, and out/<name>.png (the pair) when the sizes match; a pass
+    leaves neither, and an old one of the same name is removed first."""
+    import json
+    import math
+    from PIL import Image, ImageChops
+    a, b, root = pathlib.Path(a), pathlib.Path(b), pathlib.Path(out or OUT / "report")
+    files = [root / (name + e) for e in (".json", ".png")]
+    if any(p.resolve() in (a.resolve(), b.resolve()) for p in files):
+        raise ValueError("the report would overwrite an input: %s" % name)
+    t = dict(TOLERANCES, **(tolerances or {}))
+    if not all(math.isfinite(v) for v in t.values()):
+        raise ValueError("a tolerance is not a finite number")
+    with Image.open(a) as x, Image.open(b) as y:
+        left, right = x.convert("RGB"), y.convert("RGB")
+    for p in files:
+        p.unlink(missing_ok=True)
+    m = picture_metrics(left, right, tolerances)
+    code = 2 if m["reason"] == "size" else 0 if m["verdict"] == "PASS" else 1
+    written = []
+    if code:
+        root.mkdir(parents=True, exist_ok=True)
+        written.append(str(files[0]))
+        if m["reason"] != "size":
+            r, g, bl = ImageChops.difference(left, right).split()
+            mask = ImageChops.lighter(ImageChops.lighter(r, g), bl).point(lambda v: 255 if v > t["pixel_delta"] else 0)
+            pair(left, right, mask, "%s %s" % (name, m["reason"])).save(files[1])
+            written.append(str(files[1]))
+    rec = dict(m, case=name, a=str(a), b=str(b), tolerances=t, artifacts=written)
+    if code:
+        files[0].write_text(json.dumps(rec, sort_keys=True), encoding="utf-8")
+    return rec, code
+
+
+def report_main(argv=None):
+    import json
+    ap = argparse.ArgumentParser(prog="compare_pictures.py report")
+    for k in ("--name", "--a", "--b"):
+        ap.add_argument(k, required=True)
+    ap.add_argument("--out", help="where a failure's .json and .png go (out/compare/report)")
+    ap.add_argument("--tolerance", action="append", default=[], help="name=value, of: " + ", ".join(TOLERANCES))
+    args = ap.parse_args(argv)
+    tolerances = {}
+    for item in args.tolerance:
+        key, sep, value = item.partition("=")
+        if not sep or key not in TOLERANCES:
+            ap.error("unknown tolerance: %s" % item)
+        try:
+            tolerances[key] = float(value)
+        except ValueError:
+            ap.error("not a number: %s" % item)
+    try:
+        rec, code = report_case(args.name, args.a, args.b, tolerances, args.out)
+    except ValueError as error:
+        ap.error(str(error))
+    print(json.dumps(rec, sort_keys=True))
+    return code
+
+
 def main():
+    if sys.argv[1:2] == ["report"]:
+        sys.exit(report_main(sys.argv[2:]))
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=["gpu", "azahar", "eyes"])
     ap.add_argument("--only", default="")
@@ -223,7 +345,8 @@ def main():
     only = [x for x in a.only.split(",") if x]
     if a.mode == "eyes":  # (the depth is in the game's port/ files, so it is the build with them)
         md = ["# Both eyes of the 3D slider", ""]
-        bad = cmd_eyes(games(only, ("_host_port.exe", "_host.exe")), md, a.frames, a.every, pathlib.Path(a.script).resolve() if a.script else None)
+        bad = cmd_eyes(games(only, ("_host_port" + HOST_EXE, "_host" + HOST_EXE)), md, a.frames, a.every,
+                       pathlib.Path(a.script).resolve() if a.script else None)
         OUT.mkdir(parents=True, exist_ok=True)
         (OUT / "eyes.md").write_text("\n".join(md) + "\n", encoding="utf-8")
         print("report:", OUT / "eyes.md")

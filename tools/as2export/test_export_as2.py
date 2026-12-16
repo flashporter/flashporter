@@ -4,6 +4,7 @@
     python tools/as2export/test_export_as2.py
     python -m unittest discover tools/as2export
 """
+import struct
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,7 @@ sys.path.insert(0, str(HERE.parent / "avm1"))
 
 import assemble  # noqa: E402
 import export_as2  # noqa: E402
+from bytecode import decode_block  # noqa: E402
 from swf import read  # noqa: E402
 
 
@@ -23,6 +25,17 @@ def export(code):
 
 
 class ExportAs2Test(unittest.TestCase):
+    def test_negative_zero(self):
+        self.assertEqual(export_as2.num(-0.0), "-0.0")
+        self.assertEqual(export_as2.num(0.0), "0")
+        self.assertEqual(export_as2.num(-2.0), "-2")
+        self.assertEqual(export_as2.num(float("-inf")), "-Infinity")
+
+    def test_line_separator_escaping(self):
+        self.assertEqual(export_as2.quote("a\u2028b\u2029c"), '"a\\u2028b\\u2029c"')
+        self.assertEqual(export_as2.quote("\u0131\u011f\u00fc\x01"), '"\u0131\u011f\u00fc\\x01"')
+        self.assertEqual(export_as2.quote("\\u2028"), '"\\\\u2028"')
+
     def test_literal_escaping(self):
         text, errors = export(assemble.push("x", 'he said "hi"\\\n') + assemble.op("setVariable"))
         self.assertEqual(errors, [])
@@ -49,12 +62,58 @@ class ExportAs2Test(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertIn('x = "hi";', text)
 
+    def test_cut_constant_pool_keeps_its_first_strings(self):
+        body = struct.pack("<H", 3) + b"hi\0" + b"cut"      # 3 strings said, the 2nd has no end
+        pool = bytes([0x88]) + struct.pack("<H", len(body)) + body
+        code = pool + assemble.push("x", ("const", 0)) + assemble.op("setVariable")
+        actions, errors = decode_block(code)
+        self.assertEqual(actions[0].parsed["strings"], ["hi"])
+        self.assertEqual(actions[0].parsed["poolMissing"], 2)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("ConstantPool: 1 of 3 strings", errors[0][1])
+        self.assertEqual([a.name for a in actions[1:]], ["Push", "SetVariable"])
+        text, errors = export(code)
+        self.assertEqual(len(errors), 1)
+        self.assertIn('x = "hi";', text)
+
     def test_member_assignment(self):
         code = (assemble.push("obj") + assemble.op("getVariable") +
                 assemble.push("x", "hi") + assemble.op("setMember"))
         text, errors = export(code)
         self.assertEqual(errors, [])
         self.assertIn('obj.x = "hi";', text)
+
+    def test_get_property_pop_order(self):
+        # Flash pushes the target, then the property index (as3/avm1.c 0x22).
+        code = (assemble.push("mc") + assemble.op("getVariable") + assemble.push(0) +
+                assemble.op("getProperty") + assemble.op("trace"))
+        text, errors = export(code)
+        self.assertEqual(errors, [])
+        self.assertIn("trace(mc._x);", text)
+
+    def test_get_property_unknown_index(self):
+        index = len(export_as2.PROPERTIES)
+        code = (assemble.push("mc") + assemble.op("getVariable") + assemble.push(index) +
+                assemble.op("getProperty") + assemble.op("trace"))
+        text, errors = export(code)
+        self.assertEqual(errors, [])
+        self.assertIn("trace(getProperty(mc, %d));" % index, text)
+
+    def test_set_property_pop_order(self):
+        # target, index, value (as3/avm1.c 0x23).
+        code = (assemble.push("mc") + assemble.op("getVariable") + assemble.push(0, 42) +
+                assemble.op("setProperty"))
+        text, errors = export(code)
+        self.assertEqual(errors, [])
+        self.assertIn("mc._x = 42;", text)
+
+    def test_set_property_unknown_index(self):
+        index = len(export_as2.PROPERTIES)
+        code = (assemble.push("mc") + assemble.op("getVariable") + assemble.push(index, 42) +
+                assemble.op("setProperty"))
+        text, errors = export(code)
+        self.assertEqual(errors, [])
+        self.assertIn("setProperty(mc, %d, 42);" % index, text)
 
     def test_call_function(self):
         code = assemble.push("a", 1, "foo") + assemble.op("callFunction") + assemble.op("pop")

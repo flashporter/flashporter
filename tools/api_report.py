@@ -64,6 +64,7 @@ def parse_report(text):
             continue
         m = re.match(r"untranslated places \(AS2C_TODO\): (\d+)", line)
         if m:
+            d["todo_count"] = int(m.group(1))
             i += 1
             while i < len(lines) and lines[i].startswith("  "):
                 d["todos"].append(lines[i].strip())
@@ -79,7 +80,7 @@ def parse_report(text):
                 d["dyn_names"] = lines[i].split()
             continue
         i += 1
-    d["todo_count"] = sum(1 for l in d["todos"] if l.startswith("["))
+    d.setdefault("todo_count", 0)
     return d
 
 

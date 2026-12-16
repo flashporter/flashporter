@@ -1,4 +1,4 @@
-/* The program's global variables for the memory collector (as3/as3gc.c) on the PC. In a file of
+/* The program's global variables for the memory collector (as3/as3gc.c) on the PC and in the web build. In a file of
  * its own: windows.h defines names (Rectangle...) that clash with the engine's. */
 #include <stddef.h>
 #include <stdint.h>
@@ -39,6 +39,15 @@ void host_gc_roots(void)
 		if ((s[i].Characteristics & IMAGE_SCN_MEM_WRITE) && !(s[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) {
 			as3_gc_add_root((char *)m + s[i].VirtualAddress, s[i].Misc.VirtualSize);
 		}
+}
+#elif defined(__EMSCRIPTEN__)
+/* WebAssembly (platform/web): wasm-ld's bounds of the global variables, initialised and zeroed. The C stack is not
+   between them (Emscripten puts it before or after them): it is read as the stack. */
+extern char __global_base[], __data_end[];
+
+void host_gc_roots(void)
+{
+	as3_gc_add_root(__global_base, (size_t)(__data_end - __global_base));
 }
 #else
 extern char __data_start[], _end[];

@@ -203,7 +203,7 @@ static int check_noise_same(int argc, char **argv)
 		for (int i = 0; i < bd->width * bd->height; i++) sum = (sum ^ p[i]) * 16777619u;
 	}
 	printf("sum of the pixels %08x\n", (unsigned)sum);
-	if (sum != 0x62e555fdu) { return 1; }
+	if (sum != 0x39066dbcu) { return 1; }
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
@@ -347,4 +347,26 @@ static int check_blend_div(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @graphics_copy_pool: repeated copies should reuse every retired path and point list. */
+static int check_graphics_copy_pool(int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	Graphics *src = Graphics_new();
+	Graphics *dst = Graphics_new();
+	Graphics_beginFill(src, 0xff0000, 1);
+	Graphics_drawRect(src, 0, 0, 20, 20);
+	Graphics_endFill(src);
+	for (int i = 0; i < 64; i++) {
+		Graphics_copyFrom(dst, src);
+	}
+	if (dst->_paths->length != 1 || (dst->_freePaths && dst->_freePaths->length) ||
+		(dst->_freePoints && dst->_freePoints->length)) {
+		printf("Graphics.copyFrom retained too many free paths or points\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
 }

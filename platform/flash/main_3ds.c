@@ -453,6 +453,11 @@ static uint32_t gc_clock_ms(void)
 	return (uint32_t)(uint64_t)((double)svcGetSystemTick() * (1000.0 / SYSCLOCK_ARM11)); /* (through 64 bits: it wraps, no overflow) */
 }
 
+static void script_clock(int32_t ms)
+{
+	As3_fixedClockMs = ms;
+}
+
 static uint32_t read_buttons(void)
 {
 	u32 held = hidKeysHeld();
@@ -461,6 +466,8 @@ static uint32_t read_buttons(void)
 		{KEY_L, PORT_BTN_L}, {KEY_R, PORT_BTN_R}, {KEY_ZL, PORT_BTN_ZL}, {KEY_ZR, PORT_BTN_ZR},
 		{KEY_SELECT, PORT_BTN_SELECT}, {KEY_START, PORT_BTN_START}, {KEY_TOUCH, PORT_BTN_TOUCH},
 		{KEY_UP, PORT_BTN_UP}, {KEY_DOWN, PORT_BTN_DOWN}, {KEY_LEFT, PORT_BTN_LEFT}, {KEY_RIGHT, PORT_BTN_RIGHT},
+		{KEY_CSTICK_UP, PORT_BTN_CSTICK_UP}, {KEY_CSTICK_DOWN, PORT_BTN_CSTICK_DOWN},
+		{KEY_CSTICK_LEFT, PORT_BTN_CSTICK_LEFT}, {KEY_CSTICK_RIGHT, PORT_BTN_CSTICK_RIGHT}, /* (New 3DS: never held on an old one) */
 	};
 	uint32_t b = 0;
 	for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
@@ -652,6 +659,28 @@ static void gpu_dump(FILE *log, const GpuList *list, uint32_t frame)
 	fflush(log);
 }
 
+/* The DSP. libctru's ndspInit loads the DSP firmware from sdmc:/3ds/dspfirm.cdc (dumped from a console) and fails without
+   it. Azahar runs the DSP in HLE and does not need the firmware, but an Azahar SD card without the file gave a silent game
+   (runtime.log: ndspInit not 0). In Azahar only, a stand-in component is handed to libctru and ndspInit is tried once more.
+   The emulator is asked with svcGetSystemInfo(0x20000, 0) (Citra's "is this Citra", 1 or 2 in Citra and Azahar); a console
+   refuses that call, so a console without the firmware stays silent as before. From the hand-made Lume and Samorost 1
+   ports (audio_device.h), where a user log showed the silent start. *retried: the second try was made. */
+static Result sound_start(bool *retried)
+{
+	Result r = ndspInit();
+	*retried = false;
+	if (R_FAILED(r)) {
+		s64 emulator = 0;
+		if (R_SUCCEEDED(svcGetSystemInfo(&emulator, 0x20000, 0)) && (emulator == 1 || emulator == 2)) {
+			static const u8 standIn[] = "FlashPorter: stand-in DSP component for Azahar HLE audio";
+			ndspUseComponent(standIn, sizeof standIn, 0xFF, 0xFF);
+			*retried = true;
+			r = ndspInit();
+		}
+	}
+	return r;
+}
+
 /* the 3DS software keyboard (NativeKeyboard.open in lib_native, for an editable TextField):
    the text typed, or NULL when it was cancelled. TextField applies maxChars/restrict as it
    takes each character, so the keyboard only gives the text. */
@@ -668,6 +697,31 @@ static const char *show_keyboard(const char *initial, int32_t maxChars, const ch
 		return NULL;
 	}
 	return as3_strdup(text);
+}
+
+/* No sound because the DSP firmware dump is not on the card: the player is told once, in the system's own message box
+   (an applet, like the keyboard), and the game goes on without sound. Before, only runtime.log said so, which a player
+   does not read. Super Mario 63 3DS (Rena-Studios/sm63_3ds) says it on its lower screen at every start. Once per card:
+   a file in the game's folder remembers it (delete it to be told again). Not in a test run: nobody is there to press OK. */
+#define DSP_FIRMWARE "sdmc:/3ds/dspfirm.cdc"
+#define NO_SOUND_TOLD PORT_DATA_ROOT "/no_sound_told.txt"
+static void tell_no_sound(Result ndspRes, bool autotest)
+{
+	struct stat st;
+	if (R_SUCCEEDED(ndspRes) || autotest || stat(DSP_FIRMWARE, &st) == 0 || stat(NO_SOUND_TOLD, &st) == 0) {
+		return;
+	}
+	errorConf err;
+	errorInit(&err, ERROR_TEXT_WORD_WRAP, CFG_LANGUAGE_EN);
+	errorText(&err, "No sound: SD:/3ds/dspfirm.cdc is not on the SD card.\n\n"
+		"Dump it from this console once with the DSP1 homebrew, then start the game again. "
+		"Until then the game plays without sound.");
+	errorDisp(&err);
+	FILE *f = fopen(NO_SOUND_TOLD, "w");
+	if (f != NULL) {
+		fputs("The player was told that SD:/3ds/dspfirm.cdc is missing (no sound). Delete this file to be told again.\n", f);
+		fclose(f);
+	}
 }
 
 int main(void)
@@ -728,7 +782,8 @@ int main(void)
 	/* the GPU path (flash_port.h): the frame is recorded and played by the GPU (platform/3ds/gpu.c);
 	   without video memory the stage is drawn on the CPU as before */
 	Flash_gpu = Gpu3ds_init();
-	Result ndspRes = ndspInit();
+	bool ndspStandIn = false;
+	Result ndspRes = sound_start(&ndspStandIn);
 	if (R_SUCCEEDED(ndspRes)) {
 		ndspSetOutputMode(NDSP_OUTPUT_STEREO);
 	}
@@ -741,6 +796,7 @@ int main(void)
 	if (autotest) {
 		read_dump_settings();
 	}
+	tell_no_sound(ndspRes, autotest);
 	uint32_t seed = autotest ? (Script_random >= 0 ? (uint32_t)Script_random : 1u) : (uint32_t)osGetTime();
 	Math_random_seed(seed);
 	statFrames = autotest ? 60 : 600;
@@ -786,8 +842,8 @@ int main(void)
 	bool isNew3ds = false;
 	APT_CheckNew3DS(&isNew3ds);
 	if (rlog) {
-		fprintf(rlog, "%s (translated Flixel); built " __DATE__ " " __TIME__ "; new3ds=%d; ndspInit 0x%08lX (0 = sound ok); autotest=%d\n",
-			Flash_game.title, isNew3ds, (unsigned long)ndspRes, autotest);
+		fprintf(rlog, "%s (translated Flixel); built " __DATE__ " " __TIME__ "; new3ds=%d; ndspInit 0x%08lX (0 = sound ok)%s; autotest=%d\n",
+			Flash_game.title, isNew3ds, (unsigned long)ndspRes, ndspStandIn ? " (no dspfirm.cdc: Azahar stand-in)" : "", autotest);
 		fprintf(rlog, "document %s, stage %dx%d, %.0f fps, drawing on the %s\n", Flash_game.document, Flash_game.width,
 			Flash_game.height, (double)Flash_game.frameRate, Flash_gpu ? "GPU" : "CPU");
 		/* How the console started us and which memory layout it chose: the same .cia was given the 64 MB region at
@@ -802,6 +858,7 @@ int main(void)
 	}
 
 	Script_doHook = Flash_command; /* autotest `do` lines (platform/common/script.h) */
+	Script_clockHook = script_clock;
 	As3_fixedClockMs = 0;
 	if (!Flash_init(Flash_game.document, Flash_game.width, Flash_game.height, Flash_game.color, Flash_game.frameRate)) {
 		note("could not start the document class");
@@ -820,14 +877,16 @@ int main(void)
 		fflush(rlog);
 	}
 
-	static Screen3ds topScreen;
+	static Screen3ds topScreen, bottomScreen;
 	ScriptState scripted = {0};
+	bool awayLogPending = false;
 	u32 begunAt = 0; /* the screen's picture count when the GPU frame began (end_frame) */
 	double period = 1000.0 / Flash_frameRate(); /* stage.frameRate, read again every frame */
 	double due = 0, clockMs = 0;
 	u64 last = osGetTime(), statStart = last;
 	u64 gameSum = 0, renderSum = 0, gameMax = 0;
 	uint32_t frames = 0, loops = 0, dumpPending = 0, frozenFrames = 0;
+	bool dumpPendingSet = false;
 	bool recorded = false; /* GPU path: a frame was recorded and not played yet */
 	u64 playSum = 0;
 	u64 lastPlayMs = 0; /* the GPU play of the last loop (slow frame lines) */
@@ -840,6 +899,8 @@ int main(void)
 	while (aptMainLoop()) {
 		if (appWasAway && !autotest) {
 			appWasAway = false;
+			u64 wake = osGetTime();
+			As3_dateStart = (int64_t)(wake - 2208988800000ULL) - As3_fixedClockMs; /* the time of day went on */
 			u64 activate = svcGetSystemTick();
 			Flash_active(false);
 			Flash_active(true);
@@ -850,19 +911,18 @@ int main(void)
 					awayTicks.sleep ? "sleep" : "suspend", (unsigned long)frames, awayTicks.flush * ms,
 					awayTicks.logs * ms, awayTicks.saves * ms, activate * ms);
 			}
-			last = osGetTime(); /* the time away is not a game step */
-			As3_dateStart = (int64_t)(last - 2208988800000ULL) - As3_fixedClockMs; /* but the time of day went on */
-			PlayLog_away(frames, As3_dateStart + As3_fixedClockMs);
+			last = wake; /* the time away is not a game step */
+			awayLogPending = true; /* logged with the next frame's clock */
 		}
 		AsyncLog_alive(frames);
-		if (dumpPending != 0) {
+		if (dumpPendingSet) {
 			gspWaitForVBlank();
 			char path[96];
 			snprintf(path, sizeof path, PORT_DATA_ROOT "/seq_top_%05lu.bmp", (unsigned long)dumpPending);
 			Screen3ds_dump(GFX_TOP, GFX_LEFT, path);
 			snprintf(path, sizeof path, PORT_DATA_ROOT "/seq_bottom_%05lu.bmp", (unsigned long)dumpPending);
 			Screen3ds_dump(GFX_BOTTOM, GFX_LEFT, path);
-			dumpPending = 0;
+			dumpPendingSet = false;
 		}
 		hidScanInput();
 		{
@@ -916,6 +976,9 @@ int main(void)
 		bool run;
 		if (autotest && !Script_realtime) {
 			run = !frozen; /* one Flash frame per screen frame: the same frames as the PC runner */
+		} else if (frozen) {
+			run = false;
+			due = 0;
 		} else {
 			clockMs += elapsed;
 			due += elapsed;
@@ -988,6 +1051,10 @@ int main(void)
 			} else {
 				As3_fixedClockMs = (int32_t)clockMs;
 			}
+			if (awayLogPending) {
+				awayLogPending = false;
+				PlayLog_away(frames, As3_dateStart + As3_fixedClockMs);
+			}
 			if (recFile != NULL) {
 				if (frames % 60 == 0) {
 					PlayLog_check(frames, Flash_stateHash());
@@ -1040,8 +1107,8 @@ int main(void)
 						as3_gc_request(); /* as3.h: in pieces when incremental (the whole at once: 132 ms pauses) */
 						lastForcedRun = as3_gc_runs;
 					}
+					Gpu_wantCollect = false;
 				}
-				Gpu_wantCollect = false;
 				as3_gc_safe_point();
 				BitmapData_packIdle(); /* flash.h: the last list was played, its pixels are not needed now */
 			}
@@ -1109,6 +1176,10 @@ int main(void)
 			} else {
 				BitmapData *picture = Flash_render();
 				Screen3ds_upload(&topScreen, picture);
+				BitmapData *lower = Flash_renderBottom();
+				if (lower != NULL) {
+					Screen3ds_upload(&bottomScreen, lower);
+				}
 			}
 			if (early) {
 				note("frame: done");
@@ -1329,8 +1400,10 @@ int main(void)
 		}
 		C2D_TargetClear(bottom, C2D_Color32(0, 0, 0, 255));
 		C2D_SceneBegin(bottom);
-		if (topScreen.ready) {
-			/* the top picture again, its stage part moved and scaled onto Flash_fitBottom's place */
+		if (bottomScreen.ready) {
+			Screen3ds_draw(&bottomScreen, 0, 0, 1.0f, false);
+		} else if (topScreen.ready) {
+			/* fallback: the top picture again, its stage part moved and scaled onto Flash_fitBottom's place */
 			Number s1, x1, y1, s2, x2, y2;
 			Flash_fit(&s1, &x1, &y1);
 			Flash_fitBottom(&s2, &x2, &y2);
@@ -1340,8 +1413,10 @@ int main(void)
 		end_frame(begunAt);
 		}
 
-		if (run && dumpEvery && frames >= dumpFrom && frames <= dumpTo && (frames - dumpFrom) % dumpEvery == 0) {
-			dumpPending = frames;
+		if (run && dumpEvery && frames >= 1 && frames - 1 >= dumpFrom && frames - 1 <= dumpTo &&
+			(frames - 1 - dumpFrom) % dumpEvery == 0) {
+			dumpPending = frames - 1;
+			dumpPendingSet = true;
 		}
 		if (dumpEvery && frames > dumpTo) {
 			note("DUMPS DONE");

@@ -11,8 +11,10 @@ that describes the shared folder, where the same tool also had a "native" mode o
 Flixel (flixel/, game/port.c, sync-engine, FlixelExt...): none of that is in FlashPorter.
 
 **Current priority (2026-11-25):** make the existing translated AS3 ports work correctly and
-run smoothly on 3DS. AS2/AVM1, Wii and general converter extensions are deferred.
-(AS2/AVM1 kapsam notu kaldırıldı)
+run smoothly on 3DS. Wii and general converter extensions are deferred. AS2/AVM1 was deferred then;
+since then an AS2-only SWF runs on the interpreter in `as3/avm1.c` (port.json `"avm1"`, `tools/avm1`), and
+what it does not cover yet is in tools/avm1/README.md. Games without Flixel (plain `flash.*`) and games
+built on the SWF's timeline are ported as well (PORTING_GUIDE.md section 2).
 
 ## State (2026-11-23)
 

@@ -79,6 +79,9 @@ Karşılaştırma: [FFDec tekrar denetimi](games/FFDEC_REAUDIT_2026-12-06.md).
 | [Büyük projeler planı](plans/BIG_PROJECTS_PLAN.md) | Eksik Flash API'leri, AS2/AVM1 desteği ve online özellikler: bugünkü durum, aşamalar, kabul ölçütleri, riskler ve sıra |
 | [AS2 / AVM1 planı](plans/AS2_PLAN.md) | Yol B'nin ayrıntılı planı: mimari (yorumlayıcı vs çeviri), bileşenler, aşamalar, test stratejisi ve tarama verisi |
 | [Çoklu platform liman denetimi, 9 Aralık 2026](plans/MULTI_PLATFORM_PORT_AUDIT_2026-12-09.md) | Wii, PSP, DS/DSi ve GBA hedeflerinin teknik fizibilitesi: platform dikişi, endianness, FPU, bellek, GPU/ses, UX, varlık biçimleri, yol haritası ve efor |
+| [Telemetri planı denetimi, 15 Aralık 2026](plans/TELEMETRY_PLAN_AUDIT_2026-12-15.md) | Oyun klasöründeki `telemetry/`, `achievements.json`, `runtime.log`, `plays/` verisinin store ile toplanıp tek anahtarla PHP+SQL ucuna gönderilmesi; log/play/save blob'ları, TEL-01…21 bulguları, aşamalar |
+| [Başarım planı denetimi, 15 Aralık 2026](plans/ACHIEVEMENTS_PLAN_AUDIT_2026-12-15.md) | `port/achievements.json`, motorun genel kural değerlendiricisi, **üst ekran** toast'ı, oyun klasöründe `achievements.json`, store kataloğu/UI ve topluluk yüzdeleri; ACH-01…15 |
+| [Vanilla PHP + SQL arka uç denetimi, 15 Aralık 2026](plans/TELEMETRY_PHP_BACKEND_AUDIT_2026-12-15.md) | Çerçevesiz PHP + PDO (SQLite veya MySQL) + diskte blob'lar; tek anahtar, uçlar, SQL şeması, güvenlik, vanilla JS panel, kurulum, ölçek ve test planı |
 
 ## Çevirici kayıtları (`converters/`)
 

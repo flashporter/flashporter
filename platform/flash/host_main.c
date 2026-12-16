@@ -23,6 +23,8 @@
 
 #include "../host/png.inc"
 #include "../../flash/gpu.h" /* Gpu_list: the commands of a frame (last line) */
+#include "../../flash/sound_backend.h" /* SoundBackend_skipSong */
+#include "../host/media.h" /* HostMedia_made, HostMedia_plays */
 
 void host_gc_roots(void); /* platform/host/gcroots.c */
 void host_profile_start(void); /* platform/host/sampler.c */
@@ -45,6 +47,11 @@ static int pickW, pickH;
 static size_t pixelBytes, packedBytes, packedAsPixels, viewBytes;
 static uint32_t packedCount, viewCount, unpackedShown;
 void host_print_stack(FILE *out, int depth);
+static void host_script_clock(int32_t ms)
+{
+	As3_fixedClockMs = ms;
+}
+
 static void print_stack(void)
 {
 	host_print_stack(stderr, 16);
@@ -152,9 +159,9 @@ static void note_bitmap(void *object, void *arg)
 		if (px >= 16384 && unpackedShown < 25) { /* the large ones with pixels: why they are not packed */
 			unpackedShown++;
 			fprintf(stderr, "  with pixels: %4d x %4d  %s%s%s%s%s%s idle %u gen %u\n", bd->width, bd->height,
-				bd->pixelsShared ? "views-of-it " : "", bd->packNever ? "over-256-colours " : "", bd->gpuSurface ? "gpu-surface " : "",
-				bd->gpuView ? "camera " : "", bd->packSlot == 0 ? "not-listed " : "", bd->packAgain ? "unpacked-again " : "",
-				(unsigned)bd->packIdle, (unsigned)bd->gen);
+				bd->pixelsShared ? "views-of-it " : "", bd->pack.never ? "over-256-colours " : "", bd->gpuSurface ? "gpu-surface " : "",
+				bd->gpuView ? "camera " : "", bd->pack.slot == 0 ? "not-listed " : "", bd->pack.again ? "unpacked-again " : "",
+				(unsigned)bd->pack.idle, (unsigned)bd->gen);
 		}
 	} else if (bd->packed != NULL) {
 		packedCount++, packedAsPixels += px * 4, packedBytes += px + 4u * (1u + bd->packed[0]);
@@ -175,9 +182,6 @@ static void save_wake(void)
 /* --songs <list>: each line "class method module output.wav". The game's own player computes the module and what it
    then plays is written as a WAV. The game runs meanwhile (its timers drive the player), but another module than the
    one of the line counts as ready: the first sound made is this one's */
-extern bool (*SoundBackend_skipSong)(uint32_t crc);
-extern void (*HostMedia_made)(void (*read)(void *from, uint32_t first, int16_t *out, uint32_t samples), void *from, uint32_t samples,
-	int channels, uint32_t rate);
 static Any songPlayer;
 static bool songWanted, songMade;
 static const char *songOut;
@@ -354,6 +358,7 @@ int main(int argc, char **argv)
 	snprintf(fontRoot, sizeof fontRoot, "%s/fonts", Embed_root);
 	TextField_fontRoot = fontRoot;
 	Script_doHook = Flash_command; /* the script's `do` lines (tests that drive the game by AS3 names) */
+	Script_clockHook = host_script_clock;
 	As3_fixedClockMs = 0;
 	/* the GPU path, as on the 3DS, with the recorded commands played on the CPU: the pictures show
 	   what the console draws (--cpu 1: the stage drawn pixel by pixel, the path before the GPU one) */
@@ -452,8 +457,8 @@ int main(int argc, char **argv)
 				}
 				lastForced = frame;
 				as3_gc_request();
+				Gpu_wantCollect = false;
 			}
-			Gpu_wantCollect = false;
 			if (frame % 60 == 59) {
 				vram_count();
 				fprintf(stderr, "vram frame %u: surfaces %u KB of %u, refused %u times, collections %u\n", (unsigned)frame,
@@ -600,7 +605,6 @@ int main(int argc, char **argv)
 	}
 	{
 		/* platform/host/media.c: how many sounds were started (none: are its sounds packed?) */
-		extern int HostMedia_plays(const char *part);
 		printf("sounds played: %d\n", HostMedia_plays(""));
 	}
 	as3_warn_report(stderr); /* the missing APIs and untranslated places met, most seen first */

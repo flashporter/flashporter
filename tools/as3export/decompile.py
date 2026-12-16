@@ -15,6 +15,7 @@ status: "full" (every instruction reconstructed), "partial" (some fell back or
 the stack had to be repaired) or "failed" (nothing could be emitted).
 """
 from dataclasses import dataclass
+import re
 
 import abcdump
 from as3names import IDENT, number_text, quote
@@ -45,6 +46,13 @@ class Value:
     raw: object = None
 
 
+EFFECT_KINDS = ("call", "new", "delete", "assign", "member", "function")
+
+
+def has_effect(v):
+    return getattr(v, "effect", False) or getattr(v, "kind", None) in EFFECT_KINDS
+
+
 def paren(v, prec):
     return "(%s)" % v.text if v.prec < prec else v.text
 
@@ -52,6 +60,8 @@ def paren(v, prec):
 def binary(a, op, b, prec):
     r = Value("%s %s %s" % (paren(a, prec), op, paren(b, prec + 1)), prec)
     r.bin = (a, op, b)       # for `x op= y` (body.py emit)
+    if has_effect(a) or has_effect(b):
+        r.effect = True
     return r
 
 
@@ -97,7 +107,7 @@ UNKNOWN = Value("/*?*/", kind="unknown")
 SIMPLE_SHAPES = {
     "nop": (0, 0), "bkpt": (0, 0), "label": (0, 0), "timestamp": (0, 0),
     "debug": (0, 0), "debugline": (0, 0), "debugfile": (0, 0), "bkptline": (0, 0),
-    "dxns": (0, 0), "dxnslate": (0, 0), "kill": (0, 0),
+    "dxns": (0, 0), "dxnslate": (1, 0), "kill": (0, 0),
     "throw": (1, 0), "returnvalue": (1, 0), "returnvoid": (0, 0),
     "pop": (1, 0), "dup": (0, 1), "swap": (0, 0),
     "pushnull": (0, 1), "pushundefined": (0, 1), "pushtrue": (0, 1),
@@ -118,10 +128,10 @@ SIMPLE_SHAPES = {
     "convertb": (1, 1), "converti": (1, 1), "convertu": (1, 1), "convertd": (1, 1),
     "converts": (1, 1), "converto": (1, 1),
     "astype": (1, 1), "astypelate": (2, 1), "istype": (1, 1), "istypelate": (2, 1),
-    "checkfilter": (1, 1), "escxattr": (0, 0), "escxelem": (0, 0),
+    "checkfilter": (1, 1), "escxattr": (1, 1), "escxelem": (1, 1),
     "negate": (1, 1), "negate_i": (1, 1), "increment": (1, 1), "decrement": (1, 1),
     "increment_i": (1, 1), "decrement_i": (1, 1),
-    "inclocal": (0, 1), "declocal": (0, 1), "inclocal_i": (0, 1), "declocal_i": (0, 1),
+    "inclocal": (0, 0), "declocal": (0, 0), "inclocal_i": (0, 0), "declocal_i": (0, 0),
     "typeof": (1, 1), "not": (1, 1), "bitnot": (1, 1),
     "sxi1": (1, 1), "sxi8": (1, 1), "sxi16": (1, 1),
     "add": (2, 1), "subtract": (2, 1), "multiply": (2, 1), "divide": (2, 1),
@@ -131,10 +141,10 @@ SIMPLE_SHAPES = {
     "greaterthan": (2, 1), "greaterequals": (2, 1), "instanceof": (2, 1), "in": (2, 1),
     "add_i": (2, 1), "subtract_i": (2, 1), "multiply_i": (2, 1),
     "li8": (1, 1), "li16": (1, 1), "li32": (1, 1), "lf32": (1, 1), "lf64": (1, 1),
-    "si8": (1, 0), "si16": (1, 0), "si32": (1, 0), "sf32": (1, 0), "sf64": (1, 0),
-    "newfunction": (0, 1), "newclass": (0, 1), "newactivation": (0, 1),
+    "si8": (2, 0), "si16": (2, 0), "si32": (2, 0), "sf32": (2, 0), "sf64": (2, 0),
+    "newfunction": (0, 1), "newclass": (1, 1), "newactivation": (0, 1),
     "findpropstrict": (0, 1), "findproperty": (0, 1), "finddef": (0, 1), "getlex": (0, 1),
-    "hasnext": (1, 1), "hasnext2": (0, 1), "nextname": (2, 1), "nextvalue": (2, 1),
+    "hasnext": (2, 1), "hasnext2": (0, 1), "nextname": (2, 1), "nextvalue": (2, 1),
     "jump": (0, 0), "lookupswitch": (1, 0),
     "iftrue": (1, 0), "iffalse": (1, 0), "ifnlt": (2, 0), "ifnle": (2, 0),
     "ifngt": (2, 0), "ifnge": (2, 0), "ifeq": (2, 0), "ifne": (2, 0), "iflt": (2, 0),
@@ -208,7 +218,7 @@ BINARY_OPS = {
 }
 
 SKIP = {"nop", "label", "bkpt", "debug", "debugline", "debugfile", "bkptline",
-        "timestamp", "dxns", "dxnslate", "kill", "popscope"}
+        "timestamp", "dxns", "kill", "popscope"}
 
 RUNTIME_NAME_KINDS = (0x0F, 0x10, 0x11, 0x12, 0x1B, 0x1C)
 ATTRIBUTE_KINDS = (0x0D, 0x0E, 0x10, 0x12, 0x1C)
@@ -319,7 +329,8 @@ class MethodEmitter:
             pops, pushes = shape
             nd = d - pops + pushes
             if nd < 0:
-                notes.append("negative stack depth at +%d" % self.ins[k].offset)
+                notes.append((self.ins[k].offset,
+                              "negative stack depth at +%d" % self.ins[k].offset))
                 nd = 0
             name = self.ins[k].name
             if name in COND or name in ("jump", "lookupswitch"):
@@ -337,9 +348,11 @@ class MethodEmitter:
                     depths[s] = nd
                     work.append(s)
                 elif depths[s] != nd:
-                    notes.append("stack depth %d vs %d at +%d" %
-                                 (depths[s], nd, self.ins[s].offset))
-        return depths, notes
+                    notes.append((self.ins[s].offset,
+                                  "stack depth %d vs %d at +%d" %
+                                  (depths[s], nd, self.ins[s].offset)))
+        notes.sort()
+        return depths, [message for _offset, message in notes]
 
     def range_ok(self, a, b):
         """no branch of [a, b) leaves it, no branch from outside enters it"""
@@ -1135,18 +1148,13 @@ class MethodEmitter:
         default, targets = ins.operands[0][1]
         index = self.pop(ins)
         out = [self.ind(indent) + "switch (%s) {" % index.text]
-        for case, delta in enumerate(targets[:-1]):
+        for case, delta in enumerate(targets):
             target = ins.offset + delta
             out.append(self.ind(indent + 1) + "case %d: goto L%d;" % (case, target))
             self.use_label(target)
         target = ins.offset + default
         out.append(self.ind(indent + 1) + "default: goto L%d;" % target)
         self.use_label(target)
-        if targets and targets[-1] != default:
-            target = ins.offset + targets[-1]
-            out.append(self.ind(indent + 1) +
-                       "// index >= %d: goto L%d" % (len(targets) - 1, target))
-            self.use_label(target)
         out.append(self.ind(indent) + "}")
         self.handled += 1
         self.dead = True
@@ -1176,9 +1184,18 @@ class MethodEmitter:
         name = ins.name
         if name is None or ins.offset in self.bad_offsets:
             return self.fallback(ins, indent)
+        if name == "dxnslate":
+            self.pop(ins)
+            self.handled += 1
+            return []
         if name in SKIP:
             self.handled += 1
             return []
+        if name in ("inclocal", "inclocal_i", "declocal", "declocal_i"):
+            k = ins.operands[0][1]
+            op = "++" if name.startswith("inc") else "--"
+            self.handled += 1
+            return [self.ind(indent) + "%s%s;" % (self.local(k), op)]
         if name == "pushscope":
             self.pop(ins)
             self.handled += 1
@@ -1293,6 +1310,7 @@ class MethodEmitter:
             return []
         if name == "newclass":
             cls = ins.operands[0][1]
+            self.pop(ins)  # base class
             short = self.abc.class_name(cls).split("::")[-1] or "Class%d" % cls
             self.stack.append(Value(short, P_ATOM, "global"))
             self.handled += 1
@@ -1372,7 +1390,7 @@ class MethodEmitter:
         if name == "pop":
             v = self.pop(ins)
             self.handled += 1
-            if v.kind in ("call", "new", "delete"):
+            if v.kind in ("call", "new", "delete") or has_effect(v):
                 return [self.ind(indent) + v.text + ";"]
             return []
         if name == "returnvalue":
@@ -1398,19 +1416,30 @@ class MethodEmitter:
             return []
         if name in ("negate", "negate_i"):
             v = self.pop(ins)
-            self.stack.append(Value("-" + paren(v, P_UNARY), P_UNARY))
+            r = Value("-" + paren(v, P_UNARY), P_UNARY)
+            r.effect = has_effect(v)
+            self.stack.append(r)
             self.handled += 1
             return []
         if name == "not":
-            self.stack.append(not_value(self.pop(ins)))
+            v = self.pop(ins)
+            r = not_value(v)
+            r.effect = has_effect(v)
+            self.stack.append(r)
             self.handled += 1
             return []
         if name == "bitnot":
-            self.stack.append(Value("~" + paren(self.pop(ins), P_UNARY), P_UNARY))
+            v = self.pop(ins)
+            r = Value("~" + paren(v, P_UNARY), P_UNARY)
+            r.effect = has_effect(v)
+            self.stack.append(r)
             self.handled += 1
             return []
         if name == "typeof":
-            self.stack.append(Value("typeof " + paren(self.pop(ins), P_UNARY), P_UNARY))
+            v = self.pop(ins)
+            r = Value("typeof " + paren(v, P_UNARY), P_UNARY)
+            r.effect = has_effect(v)
+            self.stack.append(r)
             self.handled += 1
             return []
         if name in ("increment", "increment_i"):
@@ -1439,6 +1468,8 @@ class MethodEmitter:
             v = self.pop(ins)
             if name == "coerce_s" and v.kind == "str":
                 self.stack.append(v)
+            elif name == "coerce_s" and v.kind in ("null", "undefined"):
+                self.stack.append(Value("null", P_ATOM, "null"))
             else:
                 self.stack.append(Value("%s(%s)" % (fn, v.text), P_MEMBER))
             self.handled += 1
@@ -1654,6 +1685,11 @@ class MethodEmitter:
             return Value("false", P_ATOM, "bool", raw=False)
         if name == "pushnan":
             return Value("NaN", P_ATOM, "num")
+        if name == "pushnamespace":
+            uri = self.abc.pool.namespace_text(ins.operands[0][1])
+            text = uri if IDENT.match(uri) or re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*", uri) else (
+                uri.rstrip("/").rsplit("/", 1)[-1] if "/" in uri else uri)
+            return Value(text or "ns", P_ATOM, "namespace")
         return None
 
     def fallback(self, ins, indent):

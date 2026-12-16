@@ -74,6 +74,7 @@ uint32_t Script_checks, Script_differs, Script_differsAt;
 bool Script_realtime;
 bool Script_gpuProf, Script_record;
 void (*Script_doHook)(const char *command);
+void (*Script_clockHook)(int32_t clockMs);
 
 static uint32_t button_bit(const char *name)
 {
@@ -86,20 +87,60 @@ static uint32_t button_bit(const char *name)
 	return 0;
 }
 
+static bool read_line(FILE *f, char **line, size_t *cap)
+{
+	size_t n = 0;
+	int ch;
+	for (;;) {
+		ch = fgetc(f);
+		if (ch == EOF) {
+			if (n == 0) {
+				return false;
+			}
+			break;
+		}
+		if (n + 2 > *cap) {
+			size_t grown = *cap ? *cap * 2 : 1024;
+			char *p = realloc(*line, grown);
+			if (p == NULL) {
+				return false;
+			}
+			*line = p;
+			*cap = grown;
+		}
+		(*line)[n++] = (char)ch;
+		if (ch == '\n') {
+			break;
+		}
+	}
+	(*line)[n] = 0;
+	return true;
+}
+
 int Script_load(const char *path)
 {
 	FILE *f = fopen(path, "r");
 	if (!f) {
 		return -1;
 	}
-	char line[1000]; /* (a steps line of 60 frames is at most 440) */
+	char *lineBuf = NULL;
+	size_t lineCap = 0;
 	int32_t clock = 0; /* of the frame before: steps go on from it */
 	for (int i = 0; i < eventCount; i++)
 		free(events[i].text);
 	eventCount = eventNext = 0;
 	Script_checks = Script_differs = Script_differsAt = 0;
+	Script_seed = -1;
+	Script_slider = -1;
+	Script_freeze = 0;
+	Script_random = -1;
+	Script_date = -1;
+	Script_realtime = false;
+	Script_gpuProf = false;
+	Script_record = false;
 	bool sorted = true;
-	while (fgets(line, sizeof line, f)) {
+	while (read_line(f, &lineBuf, &lineCap)) {
+		char *line = lineBuf;
 		Event e = {0};
 		char kind[16] = "", a[24] = "", b[24] = "";
 		double v;
@@ -197,6 +238,7 @@ int Script_load(const char *path)
 		}
 		add_event(&e);
 	}
+	free(lineBuf);
 	fclose(f);
 	if (!sorted && eventCount > 1) {
 		qsort(events, (size_t)eventCount, sizeof *events, by_frame);
@@ -206,6 +248,16 @@ int Script_load(const char *path)
 
 void Script_apply(uint32_t frame, ScriptState *state)
 {
+	/* the frame's clock events are applied before its `do` commands, whichever order the lines came in */
+	for (int i = eventNext; i < eventCount && events[i].frame <= frame; i++) {
+		if (events[i].kind == 4) {
+			state->clockSet = true;
+			state->clockMs = events[i].x;
+			if (Script_clockHook != NULL) {
+				Script_clockHook(events[i].x);
+			}
+		}
+	}
 	while (eventNext < eventCount && events[eventNext].frame <= frame) {
 		Event *e = &events[eventNext++];
 		if (e->kind == 0) {
@@ -219,6 +271,20 @@ void Script_apply(uint32_t frame, ScriptState *state)
 		} else if (e->kind == 2) {
 			state->circleX = e->cx;
 			state->circleY = e->cy;
+			uint32_t dirs = state->buttons & ~(uint32_t)(PORT_BTN_UP | PORT_BTN_DOWN | PORT_BTN_LEFT | PORT_BTN_RIGHT);
+			if (e->cy > 0.5f) {
+				dirs |= PORT_BTN_UP;
+			}
+			if (e->cy < -0.5f) {
+				dirs |= PORT_BTN_DOWN;
+			}
+			if (e->cx < -0.5f) {
+				dirs |= PORT_BTN_LEFT;
+			}
+			if (e->cx > 0.5f) {
+				dirs |= PORT_BTN_RIGHT;
+			}
+			state->buttons = dirs;
 		} else if (e->kind == 4) {
 			state->clockSet = true;
 			state->clockMs = e->x;

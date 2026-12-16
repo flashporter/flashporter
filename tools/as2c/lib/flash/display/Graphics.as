@@ -71,15 +71,29 @@ package flash.display
 			_x = _y = 0;
 		}
 
+		private function takePath():Array
+		{
+			return _freePaths != null && _freePaths.length > 0
+				? _freePaths.pop() : [null, null, null];
+		}
+
+		private function takePoints():Array
+		{
+			var pts:Array = _freePoints != null && _freePoints.length > 0
+				? _freePoints.pop() : [];
+			pts.length = 0;
+			return pts;
+		}
+
 		private function flush():void
 		{
 			if (_points.length > 2) {
-				var entry:Array = _freePaths != null && _freePaths.length > 0 ? _freePaths.pop() : [null, null, null];
+				var entry:Array = takePath();
 				entry[0] = _fill;
 				entry[1] = _line;
 				entry[2] = _points;
 				_paths.push(entry);
-				_points = _freePoints != null && _freePoints.length > 0 ? _freePoints.pop() : [];
+				_points = takePoints();
 			} else if (_points.length > 0) {
 				_points.length = 0;
 			}
@@ -129,8 +143,6 @@ package flash.display
 			_version++;
 			flush();
 			_line = isNaN(thickness) ? null : [Math.max(1, thickness), color & 0xFFFFFF, alpha];
-			if (_fill == null)
-				start();
 		}
 
 		public function lineGradientStyle(type:String, colors:Array, alphas:Array, ratios:Array, matrix:Matrix = null,
@@ -302,12 +314,24 @@ package flash.display
 
 		public function copyFrom(source:Graphics):void
 		{
-			_version++;
-			clear();
+			if (source == this)
+				return;
+
+			clear();                 // recycles target arrays and bumps _version
 			source.flush();
+
 			for (var i:int = 0; i < source._paths.length; i++) {
 				var p:Array = source._paths[i];
-				_paths.push([p[0], p[1], p[2].slice()]);
+				var srcPts:Array = p[2];
+				var pts:Array = takePoints();
+				for (var j:int = 0; j < srcPts.length; j++)
+					pts.push(srcPts[j]);
+
+				var entry:Array = takePath();
+				entry[0] = p[0];
+				entry[1] = p[1];
+				entry[2] = pts;
+				_paths.push(entry);
 			}
 		}
 

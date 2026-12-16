@@ -13,12 +13,40 @@ class EmitOptimize:
         dyn_callv_site with a `static As3DynSite` of its own (as3/as3rt.h). start: the sites already named
         before it in this class (the expression's, _dxN). Returns (declarations, lines)."""
         decls = []
+        pattern = re.compile(r"(?<![A-Za-z0-9_$])(dyn_get_in|dyn_set_in|dyn_callv_in|List_seek_in)\(")
 
-        def sub(m):
-            name = "_ds%d" % (start + len(decls) + 1)
-            decls.append("\tstatic As3DynSite %s;" % name)
-            return "%s(&%s, " % (m.group(1).replace("_in", "_site"), name)
-        out = [re.sub(r"\b(dyn_get_in|dyn_set_in|dyn_callv_in|List_seek_in)\(", sub, line) for line in lines]
+        def rewrite(line):
+            out = []
+            i = 0
+            quote = None
+            while i < len(line):
+                ch = line[i]
+                if quote:
+                    out.append(ch)
+                    if ch == "\\" and i + 1 < len(line):
+                        out.append(line[i + 1])
+                        i += 2
+                        continue
+                    if ch == quote:
+                        quote = None
+                    i += 1
+                    continue
+                if ch in "\"'":
+                    quote = ch
+                    out.append(ch)
+                    i += 1
+                    continue
+                m = pattern.match(line, i)
+                if m is not None:
+                    name = "_ds%d" % (start + len(decls) + 1)
+                    decls.append("\tstatic As3DynSite %s;" % name)
+                    out.append("%s(&%s, " % (m.group(1).replace("_in", "_site"), name))
+                    i = m.end()
+                    continue
+                out.append(ch)
+                i += 1
+            return "".join(out)
+        out = [rewrite(line) for line in lines]
         return decls, [self.bool_sites(line) for line in out]
 
     @staticmethod
@@ -88,10 +116,34 @@ class EmitOptimize:
                 k = len(new[0]) + len("Xml_child")
 
     @staticmethod
+    def find_outside_quotes(line, needle, start=0):
+        """index of needle in line after start, skipping C string/char literals; -1 when none"""
+        quote = None
+        i = start
+        while i < len(line):
+            ch = line[i]
+            if quote:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in "\"'":
+                quote = ch
+                i += 1
+                continue
+            if line.startswith(needle, i):
+                return i
+            i += 1
+        return -1
+
+    @staticmethod
     def bool_sites(line):
         """any_to_bool(dyn_get_site(...)) -> dyn_bool_site(...) (as3/as3rt.h), when the read is the whole argument"""
         head = "any_to_bool(dyn_get_site("
-        k = line.find(head)
+        k = EmitOptimize.find_outside_quotes(line, head)
         while k >= 0:
             j, depth, quote = k + len(head), 1, None
             while j < len(line) and depth:
@@ -108,5 +160,7 @@ class EmitOptimize:
                 j += 1
             if depth == 0 and line[j:j + 1] == ")":
                 line = line[:k] + "dyn_bool_site(" + line[k + len(head):j] + line[j + 1:]
-            k = line.find(head, k + 1)
+                k = EmitOptimize.find_outside_quotes(line, head, k + 1)
+            else:
+                k = EmitOptimize.find_outside_quotes(line, head, k + 1)
         return line

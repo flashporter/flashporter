@@ -44,7 +44,15 @@ package
 			// the text of an element, with spaces, entities, comments, CDATA and several parts
 			var t:XML = new XML("<?xml version='1.0'?><!DOCTYPE t><!-- c --><t  one = '1'\ttwo=\"a &amp; b\">  first &lt; <i/>\n <!-- no --> second<![CDATA[<&>]]><?p i?><j\tx='&quot;'/></t>");
 			trace("[" + t.text() + "]", t.@one, t.@two, t.children().length(), t.j.@x);
-			trace(new XML("<e>\n\t </e>").toString().length, new XML("<e a='1'").@a, new XML("<e>open").toString(), new XML("<e><f>1</f").f);
+			trace(new XML("<e>\n\t </e>").toString().length);
+			// markup that never ends is a TypeError in Flash; a half-read tree came back here before (XML_AUDIT X-06, T_XmlParseErrors)
+			for each (var badText:String in ["<e a='1'", "<e>open", "<e><f>1</f"]) {
+				try {
+					trace("read", new XML(badText).toXMLString());
+				} catch (xmlErr:TypeError) {
+					trace("TypeError", xmlErr.errorID);
+				}
+			}
 		}
 	}
 }

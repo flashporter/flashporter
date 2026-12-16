@@ -1,9 +1,11 @@
-# Porting a Flixel (Flash / ActionScript 3) game to the Nintendo 3DS with FlashPorter
+# Porting a Flash (ActionScript 3) game to the Nintendo 3DS with FlashPorter
 
 Read this file from top to bottom before you touch anything. Follow the steps in order.
 
 The method is **translation, not rewriting**: the game's untouched ActionScript is translated line by
-line TOGETHER WITH ITS OWN FLIXEL (1.x, 2.35, 2.55 or a changed copy) into C by `tools/as2c`.
+line TOGETHER WITH ITS OWN FRAMEWORK into C by `tools/as2c`: its own Flixel (1.x, 2.35, 2.55 or a changed
+copy) or none. Most steps below name Flixel because most games use it; section 2 says what differs for a game
+without Flixel and for one built on the SWF's timeline.
 `flash.*` (the Flash Player API) comes from `tools/as2c/lib` (AS3) and `flash/` (C). No game code is
 written by hand: a wrong result is fixed in the translator, the runtime or the Flash layer, for every
 game at once.
@@ -14,7 +16,8 @@ game at once.
 [5. Build for the 3DS](#5-build-for-the-3ds-and-test-in-the-emulator)
 ([5.0 icon, banner, .cia](#50-the-icon-the-banner-and-the-cia) ·
 [5.1 recordings](#51-what-a-person-played-recordings-problems-tests) ·
-[5.2 the game's repository](#52-the-games-own-repository)) ·
+[5.2 the game's repository](#52-the-games-own-repository) ·
+[5.3 for a web browser](#53-for-a-web-browser-webassembly)) ·
 [6. Record how far you got](#6-record-how-far-you-got) ·
 [7. When the output is wrong](#7-when-the-output-is-wrong)
 ([7.1 port/ overrides](#71-replacing-a-generated-function-for-one-game-port-overrides) ·
@@ -107,6 +110,7 @@ error, so an old game's file stays valid):
 | `asset_root` | the folder the `[Embed(source="...")]` paths start from |
 | `data_root` | the game's folder on the SD card (default `sdmc:/3ds/<name>`) |
 | `font_sizes` | extra font sizes to embed (the defaults are 8, 10, 12, 16, 20, 24, 32, 40, 48, 50, 64) |
+| `typed_letters` | `false` leaves out the accented Latin letters (ş ğ İ ő č ...) the fonts get when the game's code has an input `TextField` (`TextFieldType.INPUT`), for a player to type; they are about 100 more glyphs in every font size |
 | `hooks` | the framework members the platform asks for: `state` (`PortHooks_state`, the current screen object; `"game"` is the member that holds it in older Flixel), `camera`, `mouse`, `stageWidth`, `score` (section 7.2) |
 | `layers` | the generated draw functions to wrap for `PortHooks_layer` (section 7.2) |
 | `translated` | how the game is translated (below) |
@@ -187,7 +191,8 @@ screens at depth 0.
 * The mouse arrow is never drawn (the game goes on believing that it is: FlxButton needs `FlxG.mouse.visible`). A cursor
   picture of the game's own is shown while something touches the screen; `"touch": {"cursor": false}` hides it too.
 * `"keys"` in port.json's `3ds`: a list of `[button, key code, state, label]`. Buttons: A B X Y L R UP DOWN LEFT
-  RIGHT START SELECT, TOUCH (a touch of a lower screen the game draws itself) (the D-pad and the Circle Pad are the same). The key code is a Flash key code
+  RIGHT START SELECT, TOUCH (a touch of a lower screen the game draws itself) (the D-pad and the Circle Pad are the same),
+  and on a New 3DS only ZL ZR and the C-stick CSTICK_UP CSTICK_DOWN CSTICK_LEFT CSTICK_RIGHT. The key code is a Flash key code
   (`flash.ui.Keyboard`), or 65536 for the mouse button at the pointer. `state` (or null): the line only
   counts while `FlxG.state` is of that class. `label` with 65536: the mouse is put on the middle of the
   Flixel button with that text while the console button is down ("click to start", menu buttons).
@@ -257,6 +262,8 @@ For gameplay speed, measure normal play or set `realtime 1` in a test script: a 
 one Flash frame per screen frame with a fixed game clock (reproducible pictures, not speed). Compare
 `flash fps` with the stage's frame rate, read `screen fps` separately, and look at the frame peaks even
 when the average is near the target. Record start-up and in-game windows separately.
+`python tools/runtime_log.py summary <runtime.log>` lists the speed lines by game state, the slow frames
+with their largest part and the problem lines; `compare <before> <after>` puts two runs side by side by the same frames.
 A large `gpu play` / `render`: the line `gpu play ms/screen frame` shows how much of `render` is the CPU
 waiting for the GPU (queue restarts: only a frame that nearly fills the vertex or command buffer, normally 0); the rest is the CPU writing the draws. `gpu_prof 1` in the test script
 adds a line `gpu play CPU` with that CPU time by eye (left, right with 3D) and kind (`strips`: images with
@@ -295,6 +302,7 @@ python tools/home/home_art.py --sheet sheet.png ../anodyne ../mode  the icons an
 A .cia is installed on the console (FBI) and starts from the HOME menu. It holds the same program and data as the
 .3dsx and uses the same SD folder: saves go from one to the other. On a New 3DS it asks for 124 MB, 804 MHz and the L2
 cache, on an Old 3DS for 64 MB ([tools/home/cia.rsf](../tools/home/cia.rsf)). The sound still needs `dspfirm.cdc` on the card.
+Azahar supports the fallback component only with HLE audio. For LLE audio install the DSP firmware from your console first or the emulator may hang or crash.
 Its title number is made from `name` in port.json: do not change that name after a release (`"3ds": {"cia": {"unique_id",
 "product_code"}` set them by hand; the tests look for two games with one number).
 
@@ -364,12 +372,15 @@ In the game's own folder: `python engine/tools/port.py build` (or `cia`, `icon`,
   that FlashPorter had changes outside of its commit: commit FlashPorter, then sync again, before a release.
 * To send a new FlashPorter to every game from this computer: commit FlashPorter, then
   `python tools/all_games.py --jobs 1 sync verify`, then `python tools/all_games.py publish`. publish commits in each game only
-  what sync writes (`engine/`, `generated/`, `assets/`, `flashporter.lock`, the workflows, `.gitignore`, `.gitattributes`) as
+  what sync writes (`engine/`, `generated/`, `assets/`, `flashporter.lock`, the workflows, the bug form, `.gitignore`, `.gitattributes`) as
   "FlashPorter <commit>" and pushes it; a changed file of the game's own (`port/`, `home/`, `README.md`, ...) stays out and is
   named. It refuses while FlashPorter has uncommitted changes or the lock names another commit (sync again). `--no-push` (port.py)
   commits only. The workflow **Sync games** below does the same on GitHub.
 * `README.md` and `BUILD.cmd` are written once, when the game has none. The workflows and the rules for AI agents
   (`AGENTS.md`, `CLAUDE.md`, written at every sync) come from `tools/game_repo/`: change them there, not in a game.
+* The players' bug form (`.github/ISSUE_TEMPLATE/bug_report.yml`, from `tools/game_repo/ISSUE_TEMPLATE/`) asks for the release,
+  the console, what happened and the zipped folder of that play from the SD card (`plays/<number>/`, see 5.1) with its logs, so the
+  play can be replayed (`plays.py replay`) instead of guessed at.
 * A game's workflow: **Build 3DSX and CIA** (`build-3dsx.yml`, every push). The `.3dsx` is built in devkitPro's container; the
   `.cia` is made from the same program on Ubuntu 24.04, because the Linux makerom and bannertool need a newer glibc than the
   container has. The release (`latest`, or one of its own for a tag) gets the `.3dsx`, the `.cia` and a QR code of the `.cia`'s
@@ -383,6 +394,47 @@ In the game's own folder: `python engine/tools/port.py build` (or `cia`, `icon`,
 * `assets` converts a file again when the CONTENT of its source changed (`assets/.sources_manifest`), so a fresh checkout converts
   nothing. A data file next to the sources goes in only when the game's code names it.
 * `original/` must not hold a `.git` (git takes it for a submodule) nor a `.gitignore` that hides source files.
+
+### 5.3 For a web browser (WebAssembly)
+
+The same translated game also builds for a web browser, with [Emscripten](https://emscripten.org) (`emcc` on the PATH, or
+`EMSDK` set by its `emsdk_env` script):
+
+```
+python tools/port.py --game ../mygame check        generate the C files and convert the assets first
+python tools/port.py --game ../mygame web          build/translated/web/index.html (+ index.js, index.wasm, index.data)
+python -m http.server -d ../mygame/build/translated/web     then open http://localhost:8000
+python tools/as2c/tests/run_tests.py --web          the tests as WebAssembly, run by Node.js
+```
+
+The folder is the whole game: a web server serves it as it is (a page opened as a file cannot read `index.data`).
+`platform/web/web_main.c` plays the Flash Player's part as `host_main.c` does on the PC: the GPU path played on the CPU,
+the stage picture on the page's canvas at each screen refresh, the frames due on the real clock.
+
+* **Keys and mouse:** the page's own (`Flash_hostKeys`, `Flash_hostPointer`): the browser's key codes are Flash's, the mouse
+  (or one finger) is the mouse in stage pixels. A key press also brings the character it types (`Flash_hostChar`: Shift,
+  the keyboard's layout, the repeats of a held key), so an input `TextField` takes text; after a touch, a tap on one asks for
+  its text in the browser's text box (`NativeKeyboard_openHook`, as the 3DS keyboard). A character the field's font lacks is
+  kept but not drawn. The 3DS key map (`port.json` `"keys"`) does not count here.
+* **Texts:** the game's own English (`Flash_consoleWording` false): `port/lang/en.json` and its pictures (7.4) are the
+  console's wording ("Press A" where the game says "Press X") and are left out, since the page has the keys and the mouse
+  the game names. Another language is its table's, with its `"keyboard"` texts first (7.4), and so are the port's own
+  texts (`PORT_TEXT`): a game names its keys and the mouse there for the web.
+* **Sound:** `platform/web/web_audio.c` plays the game's `.dsp` and `.pcm` with Web Audio; `platform/host/media.c` stays its
+  clock and has the 3DS's 24 voices. A browser lets a page make sound only after its first key, click or touch.
+* **Saves:** the browser's storage for the page's site (IndexedDB, `platform/web/web_saves.c`), read before the game starts.
+  A private window may keep them in memory only.
+* **The lower screen:** a game that draws its own (`PortHooks_drawBottom`, 7.2) has it on a second canvas under the stage,
+  as high as the stage is shown; a click or a touch there is the stylus's (its touch areas and buttons). A game without one
+  shows only the stage, and 3D is not shown. The C uses the PC's `port/` overrides (`port/pc`).
+* **Speed:** `index.html?stats` shows at the top left, and writes to the browser's console, every 2 seconds: the game
+  frames run a second against the frame rate asked, the time of a game frame (its average and its longest), the time to
+  put the pictures on the page, how often the page fell behind (more than 4 frames late: the time is skipped, the game
+  slows down), and the program's memory. `port.py web` prints the sizes of the program and the assets, and what a web
+  server that compresses sends.
+* The memory collector reads the C stack; only pointer-sized locals (i32 on wasm32) are spilled there before calls (Binaryen's
+  `--spill-pointers`, in the link line of `port.py web`). Do not take it out: a collection inside a frame would free what a
+  function still holds. Never keep the only reference in an i64 (boxed AnyBox) local across an allocation.
 
 ## 6. Record how far you got
 
@@ -571,7 +623,7 @@ frames of an animation, has a depth 0 (far) .. 255 (near) for every pixel. Examp
 1. `port/make_depth.py` gives iw3 the picture as the game shows it, with what lies behind it, and writes the depth map as a grey PNG:
    `port/depth/<name>@<height of a frame>.png`, the frames below each other. THE DEPTH MAP IS USED AS IT IS: no steps, no smaller
    size (until 2026-12-05 there were 8 steps, and one saw their edges). `port.py assets` packs it into `assets/_depth/`, the game reads it frame by
-   frame. You may paint in the PNG. Look at `relief.show(...)` before you go on. For pictures that need nothing special
+   frame (packing needs NumPy, `pip install numpy`; `port.py doctor` checks it when `port/depth/` has pictures). You may paint in the PNG. Look at `relief.show(...)` before you go on. For pictures that need nothing special
    `relief.picture_depths(...)` does all of it. Its `flat` is for signs and letters: one depth, or the letters bend. A drawing
    with smooth edges (not pixel art) needs `rim=2`, or its outlines stay behind.
 2. In `port/common`, around the sprite's own draw: `Relief_picture(name, frame, w, h, farthest, nearest)`, the draw, `Stereo_lie()`.
@@ -613,6 +665,11 @@ system of their own; one that has one (Anodyne) keeps it for its languages and u
   the key name, which the game makes at run time, written out; a language puts `{1}` where its word order wants it.
   `{{` is a `{`. `port.<name>`: a text of the
   port's own lower screen, `PORT_TEXT("name", "text")` in port/common/*.c (platform/flash/port_hooks.h).
+- `"keyboard"`: the same as `"code"`, for a machine with the keyboard and the mouse the game was written for (the web
+  build, 5.3): it comes first there and is not used on the console. A language names its keys there as the game does
+  (`"Appuie sur X"` where its `"code"` says `"Appuie sur A"`); en.json mostly names the port's own texts there
+  (`port.<name>`: Canabalt's "A or a touch" on the console, "X, C or a click here" on the web), since the game's own
+  English already names its keys.
 - `"data"`: `{"<file under assets/>": {"<XML path>": "text"}}`: an element's text in a data file the game reads (LevelUp's
   dialogue), the path as `data/scenes[1]/scene[2]/event[1]/speak[3]` (the n-th child of that name, from 1).
 - `source.json`: the code's text of every id the tables name. `port.py lang-scan` writes it, and
@@ -723,6 +780,8 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     and 6 MB of VRAM for render targets. Snailiad had 100 KB of it left although the heap was fine: a
     hidden 800x480 picture kept in a static held a 2 MB texture. Textures not drawn for 300 frames are
     freed (platform/3ds/gpu.c sweep_idle), and a large picture is cut into power-of-two pages.
+    `python tools/texture_budget.py ../<name>` lists the game's pictures by the texture memory gpu.c would
+    give each (an upper bound: idle textures are freed, bitmaps made at run time are not in it).
 17. **Colour matrices on the 3DS GPU: DOT3 adds up r, g, b only.** Kingdom's night colour (a colour
     matrix on the camera picture) is a command, `GPUCMD_MATRIX`, at its place in the list; the PC plays
     it with the CPU filter, the 3DS with one DOT3 pass per colour channel (platform/3ds/gpu.c
@@ -928,7 +987,7 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     Call `BITMAP_PIXELS` before using the block. The letters of a title vanished only after a while, and under collector stress.
 66. **A scripted run does not reach the slow rooms.** The test script ran at 60 fps; the user's own play fell to 37 in later
     rooms. Copy their recording (`sdmc:/3ds/<name>/plays/N/play.txt`), put `realtime 1` first, run it with `azahar --script`
-    and compare the two runtime.logs by the same frames. When an Azahar window is already open the script refuses and the log
+    and compare the two runtime.logs by the same frames (`python tools/runtime_log.py compare`). When an Azahar window is already open the script refuses and the log
     you read afterwards is the player's, not yours.
 67. **A SWF's timeline shows Flash rules the code never exercised** (Microputt): a faded splash with
     `mouseEnabled = false` must let the tap through; a placement's blend mode ("screen" over a white panel) must be

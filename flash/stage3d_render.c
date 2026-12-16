@@ -39,7 +39,7 @@ typedef struct AgalOperand {
 	uint8_t regType;
 	uint8_t relRegType;
 	uint8_t relComponent;
-	int8_t relOffset;
+	int32_t relOffset;
 	bool relative;
 	bool sampler;
 	uint32_t samplerFlags;
@@ -163,7 +163,7 @@ static void agal_operand(As3Bytes *b, int *at, AgalOperand *op, bool dest, bool 
 		*at += 6;
 		return;
 	}
-	op->relOffset = (int8_t)agal_byte(b, *at);
+	op->relOffset = agal_byte(b, *at);
 	*at += 1;
 	op->swizzleMask = (uint8_t)agal_byte(b, *at);
 	*at += 1;
@@ -211,7 +211,7 @@ static AgalProgram agal_decode(As3Bytes *bytes)
 		in.opcode = agal_int(bytes, at);
 		if ((in.opcode > AGAL_EIF && in.opcode < AGAL_KIL) || in.opcode > AGAL_SNE) {
 			/* not an opcode of this AGAL: the stream cannot be followed any further */
-			fprintf(stderr, "Stage3D: unknown AGAL opcode %u, the rest of the program is skipped\n", (unsigned)in.opcode);
+			as3_report("Stage3D: unknown AGAL opcode %u, the rest of the program is skipped", (unsigned)in.opcode);
 			break;
 		}
 		at += 4;
@@ -238,7 +238,7 @@ static AgalProgram agal_decode(As3Bytes *bytes)
 			at += 20 - registerBytes;
 		}
 		if (!agal_known(in.opcode)) {
-			fprintf(stderr, "Stage3D: unknown AGAL opcode %u skipped\n", (unsigned)in.opcode);
+			as3_report("Stage3D: unknown AGAL opcode %u skipped", (unsigned)in.opcode);
 		}
 		if (p.count == capacity) {
 			agal_grow(&p, &capacity);
@@ -276,12 +276,8 @@ static AgalValue *agal_reg(AgalRegisters *r, uint8_t type, int32_t index)
 	}
 }
 
-static void agal_read(AgalRegisters *r, const AgalOperand *op, float out[4])
+static int32_t agal_index(AgalRegisters *r, const AgalOperand *op)
 {
-	out[0] = out[1] = out[2] = out[3] = 0;
-	if (op->regType == AGAL_REG_SAMPLER) {
-		return;
-	}
 	int32_t index = op->index;
 	if (op->relative) {
 		AgalValue *rel = agal_reg(r, op->relRegType, 0);
@@ -289,7 +285,16 @@ static void agal_read(AgalRegisters *r, const AgalOperand *op, float out[4])
 			index += (int32_t)rel->v[op->relComponent & 3] + op->relOffset;
 		}
 	}
-	AgalValue *reg = agal_reg(r, op->regType, index);
+	return index;
+}
+
+static void agal_read(AgalRegisters *r, const AgalOperand *op, float out[4])
+{
+	out[0] = out[1] = out[2] = out[3] = 0;
+	if (op->regType == AGAL_REG_SAMPLER) {
+		return;
+	}
+	AgalValue *reg = agal_reg(r, op->regType, agal_index(r, op));
 	if (reg == NULL) {
 		return;
 	}
@@ -311,19 +316,33 @@ static void agal_write(AgalRegisters *r, const AgalOperand *op, const float valu
 	}
 }
 
-static void agal_texel(const BitmapData *texture, int x, int y, float out[4])
+static void agal_texel(const BitmapData *texture, int x, int y, bool wrapU, bool wrapV, float out[4])
 {
-	if (x < 0) {
-		x = 0;
+	if (wrapU) {
+		x %= texture->width;
+		if (x < 0) {
+			x += texture->width;
+		}
+	} else {
+		if (x < 0) {
+			x = 0;
+		}
+		if (x >= texture->width) {
+			x = texture->width - 1;
+		}
 	}
-	if (y < 0) {
-		y = 0;
-	}
-	if (x >= texture->width) {
-		x = texture->width - 1;
-	}
-	if (y >= texture->height) {
-		y = texture->height - 1;
+	if (wrapV) {
+		y %= texture->height;
+		if (y < 0) {
+			y += texture->height;
+		}
+	} else {
+		if (y < 0) {
+			y = 0;
+		}
+		if (y >= texture->height) {
+			y = texture->height - 1;
+		}
 	}
 	uint32_t argb = texture->pixels[y * texture->width + x];
 	out[0] = (float)((argb >> 16) & 255u) / 255.0f;
@@ -338,27 +357,33 @@ static void agal_sample(const BitmapData *texture, float u, float v, uint32_t fl
 	if (texture == NULL || texture->pixels == NULL || texture->width < 1 || texture->height < 1) {
 		return;
 	}
-	bool repeat = ((flags >> 20) & 0xFu) == 1; /* wrap / repeat; clamp is 0 */
+	/* repeat mode: 0 clamp, 1 repeat both, 2 clamp u / repeat v, 3 repeat u / clamp v */
+	uint32_t repeatMode = (flags >> 20) & 3u;
+	bool wrapU = repeatMode == 1 || repeatMode == 3;
+	bool wrapV = repeatMode == 1 || repeatMode == 2;
 	bool linear = ((flags >> 28) & 0xFu) != 0; /* nearest is 0 */
-	if (repeat) {
+	if (wrapU) {
 		u -= floorf(u);
-		v -= floorf(v);
 	} else {
 		u = u < 0 ? 0 : u > 1 ? 1 : u;
+	}
+	if (wrapV) {
+		v -= floorf(v);
+	} else {
 		v = v < 0 ? 0 : v > 1 ? 1 : v;
 	}
 	float x = u * texture->width - 0.5f, y = v * texture->height - 0.5f;
 	if (!linear) {
-		agal_texel(texture, (int)floorf(x + 0.5f), (int)floorf(y + 0.5f), out);
+		agal_texel(texture, (int)floorf(x + 0.5f), (int)floorf(y + 0.5f), wrapU, wrapV, out);
 		return;
 	}
 	int x0 = (int)floorf(x), y0 = (int)floorf(y);
 	float fx = x - x0, fy = y - y0;
 	float c00[4], c10[4], c01[4], c11[4];
-	agal_texel(texture, x0, y0, c00);
-	agal_texel(texture, x0 + 1, y0, c10);
-	agal_texel(texture, x0, y0 + 1, c01);
-	agal_texel(texture, x0 + 1, y0 + 1, c11);
+	agal_texel(texture, x0, y0, wrapU, wrapV, c00);
+	agal_texel(texture, x0 + 1, y0, wrapU, wrapV, c10);
+	agal_texel(texture, x0, y0 + 1, wrapU, wrapV, c01);
+	agal_texel(texture, x0 + 1, y0 + 1, wrapU, wrapV, c11);
 	for (int i = 0; i < 4; i++) {
 		float top = c00[i] + (c10[i] - c00[i]) * fx;
 		float bottom = c01[i] + (c11[i] - c01[i]) * fx;
@@ -467,9 +492,10 @@ static bool agal_execOne(AgalRegisters *r, const AgalInstr *in)
 	case AGAL_M34:
 	case AGAL_M44: {
 		agal_read(r, &in->source[0], a);
+		int32_t base = agal_index(r, &in->source[1]);
 		int rows = in->opcode == AGAL_M44 ? 4 : 3;
 		for (int row = 0; row < rows; row++) {
-			AgalValue *m = agal_reg(r, in->source[1].regType, in->source[1].index + row);
+			AgalValue *m = agal_reg(r, in->source[1].regType, base + row);
 			d[row] = m == NULL ? 0 : m->v[0] * a[0] + m->v[1] * a[1] + m->v[2] * a[2] +
 				(in->opcode == AGAL_M33 ? 0 : m->v[3] * a[3]);
 		}
@@ -724,7 +750,7 @@ void Stage3DRender_clear(BitmapData *target, Number red, Number green, Number bl
 	BITMAP_SETTLE(target);
 	BITMAP_PIXELS(target);
 	BITMAP_WRITTEN(target);
-	float c[4] = {(float)red, (float)green, (float)blue, (float)alpha};
+	float c[4] = {(float)red, (float)green, (float)blue, target->transparent ? (float)alpha : 1.0f};
 	uint32_t argb = pack_argb(c);
 	uint32_t *pixels = target->pixels;
 	for (int i = 0; i < target->width * target->height; i++) {
@@ -798,10 +824,11 @@ void Stage3DRender_drawTriangles(BitmapData *target,
 
 	int count = triangleCount < 0 ? ((int)indices->length - firstIndex) / 3 : triangleCount;
 	for (int tri = 0; tri < count; tri++) {
-		float clip[3][4];
-		AgalValue varying[3][AGAL_MAX_SLOTS];
-		bool ok = true;
-		memset(varying, 0, sizeof varying);
+		float vertexClip[3][4];
+		AgalValue vertexVarying[3][AGAL_MAX_SLOTS];
+		bool finite = true;
+		int insideCount = 0;
+		memset(vertexVarying, 0, sizeof vertexVarying);
 		for (int v = 0; v < 3; v++) {
 			int32_t at = firstIndex + tri * 3 + v;
 			int vertexIndex = at >= 0 && at < (int32_t)indices->length ? (int)any_to_num(List_get(indices, at)) : 0;
@@ -812,111 +839,182 @@ void Stage3DRender_drawTriangles(BitmapData *target,
 			stage3d_attribute(&regs, attributeBuffers, attributeOffsets, attributeFormats, attributeStrides, vertexIndex);
 			agal_run(&vertex, &regs, NULL, 0, -1, false);
 			for (int k = 0; k < 4; k++) {
-				clip[v][k] = regs.output[0].v[k];
+				vertexClip[v][k] = regs.output[0].v[k];
 			}
-			memcpy(varying[v], regs.varying, sizeof varying[v]);
-			if (clip[v][3] == 0) {
-				ok = false;
+			memcpy(vertexVarying[v], regs.varying, sizeof vertexVarying[v]);
+			if (!isfinite(vertexClip[v][0]) || !isfinite(vertexClip[v][1]) ||
+				!isfinite(vertexClip[v][2]) || !isfinite(vertexClip[v][3])) {
+				finite = false;
+			}
+			if (vertexClip[v][3] >= 1e-6f) {
+				insideCount++;
 			}
 		}
-		if (!ok) {
+		if (!finite || insideCount == 0) {
 			continue;
 		}
-		float sx[3], sy[3], invW[3];
+		/* clip against the near plane w = 1e-6 in homogeneous clip space: a triangle crossing it becomes one
+		   triangle or a quad (the far/left/right sides are cut by the pixel bounds below) */
+		float polyClip[4][4];
+		AgalValue polyVarying[4][AGAL_MAX_SLOTS];
+		int polyCount = 0;
 		for (int v = 0; v < 3; v++) {
-			invW[v] = 1.0f / clip[v][3];
-			float nx = clip[v][0] * invW[v], ny = clip[v][1] * invW[v];
-			sx[v] = (nx * 0.5f + 0.5f) * (float)width;
-			sy[v] = (0.5f - ny * 0.5f) * (float)height;
-		}
-		float area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sy[1] - sy[0]) * (sx[2] - sx[0]);
-		if (area == 0) {
-			continue;
-		}
-		/* front faces are the clockwise ones in the screen's y-down coordinates (positive area) */
-		if ((cullFace == 1 && area > 0) || (cullFace == 2 && area < 0) || cullFace == 3) {
-			continue;
-		}
-		float sign = area > 0 ? 1.0f : -1.0f;
-		float invArea = 1.0f / area;
-		int x0 = (int)floorf(sx[0] < sx[1] ? (sx[0] < sx[2] ? sx[0] : sx[2]) : (sx[1] < sx[2] ? sx[1] : sx[2]));
-		int x1 = (int)ceilf(sx[0] > sx[1] ? (sx[0] > sx[2] ? sx[0] : sx[2]) : (sx[1] > sx[2] ? sx[1] : sx[2]));
-		int y0 = (int)floorf(sy[0] < sy[1] ? (sy[0] < sy[2] ? sy[0] : sy[2]) : (sy[1] < sy[2] ? sy[1] : sy[2]));
-		int y1 = (int)ceilf(sy[0] > sy[1] ? (sy[0] > sy[2] ? sy[0] : sy[2]) : (sy[1] > sy[2] ? sy[1] : sy[2]));
-		if (scissorWidth >= 0) {
-			x0 = x0 > scissorX ? x0 : scissorX;
-			y0 = y0 > scissorY ? y0 : scissorY;
-			x1 = x1 < scissorX + scissorWidth ? x1 : scissorX + scissorWidth;
-			y1 = y1 < scissorY + scissorHeight ? y1 : scissorY + scissorHeight;
-		}
-		if (x0 < 0) {
-			x0 = 0;
-		}
-		if (y0 < 0) {
-			y0 = 0;
-		}
-		if (x1 > width) {
-			x1 = width;
-		}
-		if (y1 > height) {
-			y1 = height;
-		}
-		for (int y = y0; y < y1; y++) {
-			for (int x = x0; x < x1; x++) {
-				float px = (float)x + 0.5f, py = (float)y + 0.5f;
-				float w0 = ((sx[2] - sx[1]) * (py - sy[1]) - (sy[2] - sy[1]) * (px - sx[1])) * invArea * sign;
-				float w1 = ((sx[0] - sx[2]) * (py - sy[2]) - (sy[0] - sy[2]) * (px - sx[2])) * invArea * sign;
-				float w2 = 1.0f - w0 - w1;
-				if (w0 < 0 || w1 < 0 || w2 < 0) {
-					continue;
+			int a = v, b = (v + 1) % 3;
+			bool ina = vertexClip[a][3] >= 1e-6f, inb = vertexClip[b][3] >= 1e-6f;
+			if (ina) {
+				memcpy(polyClip[polyCount], vertexClip[a], sizeof polyClip[polyCount]);
+				memcpy(polyVarying[polyCount], vertexVarying[a], sizeof polyVarying[polyCount]);
+				polyCount++;
+			}
+			if (ina != inb) {
+				float t = (1e-6f - vertexClip[a][3]) / (vertexClip[b][3] - vertexClip[a][3]);
+				if (t < 0) {
+					t = 0;
 				}
-				if (w0 * invW[0] + w1 * invW[1] + w2 * invW[2] == 0) {
-					continue; /* the perspective sum, as before the quad */
+				if (t > 1) {
+					t = 1;
 				}
-				/* the 2x2 quad of this pixel: its four lanes' entry registers (the neighbours
-				   too, extrapolated: ddx / ddy compare them), then the program on this lane */
-				AgalRegisters lanes[4];
-				AgalQuad quad = {{&lanes[0], &lanes[1], &lanes[2], &lanes[3]}};
-				int baseX = x & ~1, baseY = y & ~1;
-				for (int q = 0; q < 4; q++) {
-					float qx = (float)(baseX + (q & 1)) + 0.5f, qy = (float)(baseY + (q >> 1)) + 0.5f;
-					float qw0 = ((sx[2] - sx[1]) * (qy - sy[1]) - (sy[2] - sy[1]) * (qx - sx[1])) * invArea * sign;
-					float qw1 = ((sx[0] - sx[2]) * (qy - sy[2]) - (sy[0] - sy[2]) * (qx - sx[2])) * invArea * sign;
-					float qw2 = 1.0f - qw0 - qw1;
-					float q0 = qw0 * invW[0], q1 = qw1 * invW[1], q2 = qw2 * invW[2];
-					float qsum = q0 + q1 + q2;
-					if (qsum == 0) {
-						q0 = q1 = q2 = 1.0f / 3.0f;
-					} else {
-						q0 /= qsum, q1 /= qsum, q2 /= qsum;
+				for (int k = 0; k < 4; k++) {
+					polyClip[polyCount][k] = vertexClip[a][k] + t * (vertexClip[b][k] - vertexClip[a][k]);
+				}
+				for (int i = 0; i < AGAL_MAX_SLOTS; i++) {
+					for (int k = 0; k < 4; k++) {
+						polyVarying[polyCount][i].v[k] = vertexVarying[a][i].v[k] + t * (vertexVarying[b][i].v[k] - vertexVarying[a][i].v[k]);
 					}
-					memset(&lanes[q], 0, sizeof lanes[q]);
-					lanes[q].vertex = false;
-					lanes[q].constants = fragmentConstantsFixed;
-					for (int i = 0; i < AGAL_MAX_SLOTS; i++) {
-						for (int k = 0; k < 4; k++) {
-							lanes[q].varying[i].v[k] = varying[0][i].v[k] * q0 + varying[1][i].v[k] * q1 + varying[2][i].v[k] * q2;
+				}
+				polyCount++;
+			}
+		}
+		int parts = polyCount == 3 ? 1 : polyCount == 4 ? 2 : 0;
+		for (int part = 0; part < parts; part++) {
+			float clip[3][4];
+			AgalValue varying[3][AGAL_MAX_SLOTS];
+			static const int corners[2][3] = {{0, 1, 2}, {0, 2, 3}};
+			for (int v = 0; v < 3; v++) {
+				int at = corners[part][v];
+				memcpy(clip[v], polyClip[at], sizeof clip[v]);
+				memcpy(varying[v], polyVarying[at], sizeof varying[v]);
+			}
+			float sx[3], sy[3], invW[3];
+			for (int v = 0; v < 3; v++) {
+				invW[v] = 1.0f / clip[v][3];
+				float nx = clip[v][0] * invW[v], ny = clip[v][1] * invW[v];
+				sx[v] = (nx * 0.5f + 0.5f) * (float)width;
+				sy[v] = (0.5f - ny * 0.5f) * (float)height;
+			}
+			float area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sy[1] - sy[0]) * (sx[2] - sx[0]);
+			if (area == 0) {
+				continue;
+			}
+			/* front faces are the clockwise ones in the screen's y-down coordinates (positive area) */
+			if ((cullFace == 1 && area > 0) || (cullFace == 2 && area < 0) || cullFace == 3) {
+				continue;
+			}
+			float invArea = 1.0f / area;
+			float minX = sx[0] < sx[1] ? (sx[0] < sx[2] ? sx[0] : sx[2]) : (sx[1] < sx[2] ? sx[1] : sx[2]);
+			float maxX = sx[0] > sx[1] ? (sx[0] > sx[2] ? sx[0] : sx[2]) : (sx[1] > sx[2] ? sx[1] : sx[2]);
+			float minY = sy[0] < sy[1] ? (sy[0] < sy[2] ? sy[0] : sy[2]) : (sy[1] < sy[2] ? sy[1] : sy[2]);
+			float maxY = sy[0] > sy[1] ? (sy[0] > sy[2] ? sy[0] : sy[2]) : (sy[1] > sy[2] ? sy[1] : sy[2]);
+			if (!isfinite(minX) || !isfinite(maxX) || !isfinite(minY) || !isfinite(maxY)) {
+				continue;
+			}
+			if (minX < -1.0f) {
+				minX = -1.0f;
+			}
+			if (maxX > (float)width + 1.0f) {
+				maxX = (float)width + 1.0f;
+			}
+			if (minY < -1.0f) {
+				minY = -1.0f;
+			}
+			if (maxY > (float)height + 1.0f) {
+				maxY = (float)height + 1.0f;
+			}
+			int x0 = (int)floorf(minX);
+			int x1 = (int)ceilf(maxX);
+			int y0 = (int)floorf(minY);
+			int y1 = (int)ceilf(maxY);
+			if (scissorWidth >= 0) {
+				x0 = x0 > scissorX ? x0 : scissorX;
+				y0 = y0 > scissorY ? y0 : scissorY;
+				x1 = x1 < scissorX + scissorWidth ? x1 : scissorX + scissorWidth;
+				y1 = y1 < scissorY + scissorHeight ? y1 : scissorY + scissorHeight;
+			}
+			if (x0 < 0) {
+				x0 = 0;
+			}
+			if (y0 < 0) {
+				y0 = 0;
+			}
+			if (x1 > width) {
+				x1 = width;
+			}
+			if (y1 > height) {
+				y1 = height;
+			}
+			for (int y = y0; y < y1; y++) {
+				for (int x = x0; x < x1; x++) {
+					float px = (float)x + 0.5f, py = (float)y + 0.5f;
+					float w0 = ((sx[2] - sx[1]) * (py - sy[1]) - (sy[2] - sy[1]) * (px - sx[1])) * invArea;
+					float w1 = ((sx[0] - sx[2]) * (py - sy[2]) - (sy[0] - sy[2]) * (px - sx[2])) * invArea;
+					float w2 = 1.0f - w0 - w1;
+					if (w0 < 0 || w1 < 0 || w2 < 0) {
+						continue;
+					}
+					if (w0 * invW[0] + w1 * invW[1] + w2 * invW[2] == 0) {
+						continue; /* the perspective sum, as before the quad */
+					}
+					/* the 2x2 quad of this pixel: its four lanes' entry registers (the neighbours
+					   too, extrapolated: ddx / ddy compare them), then the program on this lane */
+					AgalRegisters lanes[4];
+					AgalQuad quad = {{&lanes[0], &lanes[1], &lanes[2], &lanes[3]}};
+					int baseX = x & ~1, baseY = y & ~1;
+					for (int q = 0; q < 4; q++) {
+						float qx = (float)(baseX + (q & 1)) + 0.5f, qy = (float)(baseY + (q >> 1)) + 0.5f;
+						float qw0 = ((sx[2] - sx[1]) * (qy - sy[1]) - (sy[2] - sy[1]) * (qx - sx[1])) * invArea;
+						float qw1 = ((sx[0] - sx[2]) * (qy - sy[2]) - (sy[0] - sy[2]) * (qx - sx[2])) * invArea;
+						float qw2 = 1.0f - qw0 - qw1;
+						float q0 = qw0 * invW[0], q1 = qw1 * invW[1], q2 = qw2 * invW[2];
+						float qsum = q0 + q1 + q2;
+						if (qsum == 0) {
+							q0 = q1 = q2 = 1.0f / 3.0f;
+						} else {
+							q0 /= qsum, q1 /= qsum, q2 /= qsum;
 						}
-						lanes[q].textures[i] = textures != NULL ? any_to_obj(List_get(textures, i)) : NULL;
+						memset(&lanes[q], 0, sizeof lanes[q]);
+						lanes[q].vertex = false;
+						lanes[q].constants = fragmentConstantsFixed;
+						for (int i = 0; i < AGAL_MAX_SLOTS; i++) {
+							for (int k = 0; k < 4; k++) {
+								lanes[q].varying[i].v[k] = varying[0][i].v[k] * q0 + varying[1][i].v[k] * q1 + varying[2][i].v[k] * q2;
+							}
+							lanes[q].textures[i] = textures != NULL ? any_to_obj(List_get(textures, i)) : NULL;
+						}
 					}
+					int lane = ((y & 1) << 1) | (x & 1);
+					if (!agal_run(&fragment, &lanes[lane], &quad, lane, -1, false)) {
+						continue;
+					}
+					uint32_t *pixel = &pixels[y * width + x];
+					float dst[4], src[4], sf[4], df[4];
+					unpack_argb(*pixel, dst);
+					if (!target->transparent) {
+						dst[3] = 1.0f;
+					}
+					for (int i = 0; i < 4; i++) {
+						src[i] = lanes[lane].output[0].v[i];
+					}
+					blend_factor(blendSource, src, dst, sf);
+					blend_factor(blendDestination, src, dst, df);
+					float out[4];
+					for (int i = 0; i < 4; i++) {
+						out[i] = src[i] * sf[i] + dst[i] * df[i];
+					}
+					if (!target->transparent) {
+						out[3] = 1.0f;
+					}
+					*pixel = pack_argb(out);
 				}
-				int lane = ((y & 1) << 1) | (x & 1);
-				if (!agal_run(&fragment, &lanes[lane], &quad, lane, -1, false)) {
-					continue;
-				}
-				uint32_t *pixel = &pixels[y * width + x];
-				float dst[4], src[4], sf[4], df[4];
-				unpack_argb(*pixel, dst);
-				for (int i = 0; i < 4; i++) {
-					src[i] = lanes[lane].output[0].v[i];
-				}
-				blend_factor(blendSource, src, dst, sf);
-				blend_factor(blendDestination, src, dst, df);
-				float out[4];
-				for (int i = 0; i < 4; i++) {
-					out[i] = src[i] * sf[i] + dst[i] * df[i];
-				}
-				*pixel = pack_argb(out);
 			}
 		}
 	}

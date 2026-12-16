@@ -6,7 +6,7 @@ disagree, the rule wins. When you are not sure, STOP and ask the user; do not gu
 ## 1. What this is
 
 **FlashPorter** (folder `flashporter`) puts Flash (ActionScript 3) games on the Nintendo 3DS. It does not rewrite a
-game by hand: the translator `as2c` (`tools/as2c`) turns the game's own ActionScript, with its own Flixel, into C, line
+game by hand: the translator `as2c` (`tools/as2c`) turns the game's own ActionScript, with its own Flixel when it has one, into C, line
 by line. That C runs on a runtime: `as3/` (the language), `flash/` + `tools/as2c/lib` + `tools/as2c/lib_native` (the
 Flash API), `platform/` (the PC runner and the 3DS).
 
@@ -126,6 +126,8 @@ A check you did not do is a check you must not claim. Go from cheap to expensive
 
 **6.3 The real 3DS**: only a person can do it. Ask the user; give them the `.3dsx`/`.cia` from `release/` and tell
 them what to look at. Their logs come back as `runtime.log` and `plays/` from the card (`plays.py --sd E:\`).
+What they report can be kept with the exact file it was about: `python tools/build_evidence.py --game ../<name>
+record --where 3ds --result pass|fail --by <who> --note "..."` (`show` lists what the current build was tried on).
 
 ## 7. How to write tests
 
@@ -175,6 +177,7 @@ FFDec is installed on this computer (`ffdec-cli.cmd` on PATH; `port.py` also loo
 | Pictures, sounds, binary data, texts | `python tools/swfexport/export_assets.py <the.swf> <out>` (ours) | Replaces FFDec's asset export. |
 | One shape or sprite as a picture | `tools/swfdraw/draw.py` (ours) | `port.py` uses it first and FFDec only when it cannot draw a symbol. |
 | Fonts | `tools/swffont/export_fonts.py` (ours) | |
+| The SWF of a game sold as a projector `.exe` | `python tools/projector/extract_swf.py <Game.exe> <out.swf>` (ours) | Reads Adobe's trailer, else searches for the largest whole movie; runs nothing. |
 | Change a SWF (remove, replace, list tags) | `tools/swfedit/swfedit.py` (ours) | `--list` writes nothing. |
 | AS2 / AVM1 games | `tools/as2export/export_as2.py` (ours) | For reading; the AS2 line is not translated. |
 
@@ -229,7 +232,10 @@ python tools/all_games.py --jobs 1 check build        every game next to flashpo
 python tools/all_games.py --only kingdom check        some games only
 python tools/all_games.py publish                     commit + push of every game: the USER runs it, never you
 python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
+python tools/as2c/tests/run_tests.py --web            the same tests as WebAssembly in Node.js (Emscripten)
+python tools/port.py --game ../<name> web             the game for a web browser (guide 5.3)
 python tools/braces.py [--fix]                        braces in C
+python tools/runtime_log.py summary|compare LOG [LOG2]  a 3DS runtime.log by state; two runs by the same frames
 python tools/pictures/picture_sheets.py ../<name>     a game's pictures on sheets, to look for words in them
 ```
 

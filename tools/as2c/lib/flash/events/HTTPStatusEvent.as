@@ -19,7 +19,11 @@ package flash.events
 
 		override public function clone():Event
 		{
-			return new HTTPStatusEvent(type, bubbles, cancelable, status, redirected);
+			// the fields the constructor does not take, or they are lost when an event is dispatched again (audit DR4)
+			var e:HTTPStatusEvent = new HTTPStatusEvent(type, bubbles, cancelable, status, redirected);
+			e.responseURL = responseURL;
+			e.responseHeaders = responseHeaders;
+			return e;
 		}
 	}
 }

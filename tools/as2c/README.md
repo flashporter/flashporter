@@ -3,8 +3,9 @@
 It writes C (`As3Class`, `SUPER()`, `Class_method(self, ...)`, virtual calls through `GameVT`)
 plus the dynamic parts of AS3 through the runtime `as3/as3rt.h` (`Any`, `As3List`, `As3Dict`,
 `As3Xml`, `dyn_get`...). Every class the document class reaches is translated, the game's own
-Flixel included (any version); `flash.*` is the AS3 library in `lib/` plus the C in `flash/`. Used
-by all 23 Flixel games (docs/PORTING_GUIDE.md, docs/AS2C_GENERAL_PLAN.md).
+Flixel included (any version) when the game has one; `flash.*` is the AS3 library in `lib/` plus the C
+in `flash/`. Used by every game of `games.txt`, with Flixel or without it (docs/PORTING_GUIDE.md,
+docs/AS2C_GENERAL_PLAN.md).
 
 ## The one rule
 
@@ -322,14 +323,16 @@ a Flixel Keyboard can both be used. What is there, roughly:
 
 * Error and its subclasses, flash.errors, flash.events (EventDispatcher with capture / target /
   bubbling, weak listeners, the event classes);
-* flash.display: DisplayObject (bounds, transforms, masks, scrollRect), Sprite, MovieClip (the
+* flash.display: DisplayObject (bounds, transforms, masks, scrollRect; broadcast listeners with only weak
+  references stay in the weak table, strong listeners in the strong list), Sprite, MovieClip (the
   frame count of a loaded SWF), Stage, Bitmap, Shape, Graphics (filled in C, flash/raster.c),
   Loader (PNG decoding);
 * flash.text (TextField / TextFormat measured and drawn by flash/text.c), flash.media (over
   flash/sound_backend.c), flash.net (URLRequest, URLLoader for the game's own files, SharedObject
   as a file in the data folder: XML and ByteArray kept), flash.utils (Timer, setTimeout),
-  flash.ui, flash.system, JSON, filters as library classes, AIR classes that report "not
-  supported" as AIR does.
+  flash.ui, flash.system, JSON, filters as library classes (ColorMatrixFilter and
+  DisplacementMapFilter go through flash/filters.c, as does perlinNoise with its stitch option),
+  AIR classes that report "not supported" as AIR does.
 
 [audit/converters/AS2C_THREE_WAY_2026-11-19.md](../../audit/converters/AS2C_THREE_WAY_2026-11-19.md) compares the tool with ax3 and as3-js construct by construct (2026-11-19).
 

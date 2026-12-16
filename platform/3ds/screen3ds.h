@@ -136,6 +136,12 @@ static void Screen3ds_dump(gfxScreen_t screen, gfx3dSide_t side, const char *pat
 		return;
 	}
 	int row = (w * 3 + 3) & ~3;
+	u8 *line = calloc(1, (size_t)row);
+	if (line == NULL) { /* no memory left: no picture (not a crash while the game is being checked) */
+		fclose(f);
+		remove(path);
+		return;
+	}
 	u8 head[54] = {'B', 'M'};
 	u32 size = 54 + (u32)row * (u32)h;
 	memcpy(head + 2, &size, 4);
@@ -144,7 +150,6 @@ static void Screen3ds_dump(gfxScreen_t screen, gfx3dSide_t side, const char *pat
 	memcpy(head + 22, &h, 4);
 	head[26] = 1, head[28] = 24;
 	fwrite(head, 1, 54, f);
-	u8 *line = calloc(1, (size_t)row);
 	for (int y = h - 1; y >= 0; y--) {
 		for (int x = 0; x < w; x++) {
 			const u8 *px = fb + ((size_t)x * fw + (size_t)(fw - 1 - y)) * (size_t)bpp;

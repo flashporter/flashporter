@@ -89,11 +89,23 @@ package
 			SoftKeyboard.answer = function(initial:String, max:int, restrict:String):String { return "a1b2"; };
 			tf.dispatchEvent(new MouseEvent(MouseEvent.MOUSE_DOWN, true, false, 0, 4));
 			trace(tf.text);
-			// a drag selects from where the mouse went down to where it is
+			// a drag selects from where the mouse went down to where it is (no keyboard text: a drag test)
+			SoftKeyboard.answer = null;
 			tf.text = "abcd";
 			tf.dispatchEvent(new MouseEvent(MouseEvent.MOUSE_DOWN, true, false, 0, 4));
 			tf.dispatchEvent(new MouseEvent(MouseEvent.MOUSE_MOVE, true, false, 500, 4, null, false, false, false, true));
 			trace(tf.selectionBeginIndex, tf.selectionEndIndex, tf.caretIndex);
+			tf.dispatchEvent(new MouseEvent(MouseEvent.MOUSE_UP, true, false, 500, 4));
+			// the keyboard starts with the field's text and gives it back edited: it replaces the text,
+			// it is not added to it (the 3DS swkbd; "112" before). Only what is new is typed in.
+			tf.text = "12";
+			SoftKeyboard.answer = function(initial:String, max:int, restrict:String):String { return initial + "3"; };
+			tf.dispatchEvent(new MouseEvent(MouseEvent.MOUSE_DOWN, true, false, 0, 4));
+			trace(tf.text, tf.caretIndex);
+			SoftKeyboard.answer = function(initial:String, max:int, restrict:String):String { return "1"; };
+			tf.dispatchEvent(new MouseEvent(MouseEvent.MOUSE_DOWN, true, false, 0, 4));
+			trace(tf.text, tf.caretIndex);
+			SoftKeyboard.answer = null;
 			tf.dispatchEvent(new MouseEvent(MouseEvent.MOUSE_UP, true, false, 500, 4));
 			// displayAsPassword: two texts of one length look the same, and not as the plain one
 			var field:TextField = new TextField();

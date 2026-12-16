@@ -31,7 +31,7 @@ def png_bytes(w, h, rgba):
     """An 8-bit RGBA PNG, no filter on the rows (a reader has nothing to undo)."""
     stride = w * 4
     if len(rgba) != stride * h:
-        raise ValueError("%d bytes is not a %dx%d RGBA image" % (len(rgba), w, h))
+        raise ValueError("a %dx%d picture needs %d RGBA bytes, not %d" % (w, h, w * h * 4, len(rgba)))
     rows = b"".join(b"\0" + rgba[y * stride:(y + 1) * stride] for y in range(h))
 
     def chunk(kind, data):
@@ -54,10 +54,18 @@ def decode_png(data):
     while p + 8 <= len(data):
         n = struct.unpack_from(">I", data, p)[0]
         kind, chunk = data[p + 4:p + 8], data[p + 8:p + 8 + n]
+        if len(chunk) != n and kind in (b"IHDR", b"IDAT"):
+            raise ValueError("the PNG %s chunk is cut: %d of %d bytes" % (kind.decode("latin-1"), len(chunk), n))
+        if p + 12 + n > len(data):
+            raise ValueError("truncated PNG chunk")
         if kind == b"IHDR":
-            w, h, depth, ctype, _comp, _filt, interlace = struct.unpack(">IIBBBBB", chunk)
+            if n != 13:
+                raise ValueError("a PNG IHDR of %d bytes" % n)
+            w, h, depth, ctype, comp, filt, interlace = struct.unpack(">IIBBBBB", chunk)
             if depth != 8 or interlace:
                 raise ValueError("a PNG of depth %d, interlace %d is not read" % (depth, interlace))
+            if comp or filt:  # 0 is the only method the PNG standard has for either
+                raise ValueError("a PNG of compression method %d, filter method %d" % (comp, filt))
         elif kind == b"IDAT":
             idat += chunk
         elif kind == b"IEND":
@@ -66,14 +74,20 @@ def decode_png(data):
     channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(ctype)
     if not channels:
         raise ValueError("PNG color type %d is not read" % ctype)
+    if not (w and h):  # the PNG standard has no empty picture
+        raise ValueError("a %dx%d PNG has no pixels" % (w, h))
     raw = zlib.decompress(idat)
     stride = w * channels
     out = bytearray()
     prev = bytearray(stride)
     q = 0
     for _ in range(h):
+        if q >= len(raw):
+            raise ValueError("the PNG data is short: %d bytes for %dx%d" % (len(raw), w, h))
         f = raw[q]
         q += 1
+        if q + stride > len(raw):
+            raise ValueError("the PNG data is short: %d bytes for %dx%d" % (len(raw), w, h))
         row = bytearray(raw[q:q + stride])
         q += stride
         _unfilter(f, row, prev, channels)
@@ -159,6 +173,8 @@ def argb_bytes(w, h, rgba, rle=True, palette=True, deflate=True):
     run-length codes, else the plain pixels; deflated when asked."""
     if not (1 <= w <= ARGB_WIDTH and 1 <= h <= 0xFFFFFFFF):
         raise ValueError("a %dx%d .argb picture does not fit its header" % (w, h))
+    if len(rgba) != w * h * 4:
+        raise ValueError("a %dx%d picture needs %d RGBA bytes, not %d" % (w, h, w * h * 4, len(rgba)))
     px = argb_pixels(rgba)
     colours = {}
     if palette:
