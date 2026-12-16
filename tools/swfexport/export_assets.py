@@ -526,8 +526,15 @@ class Exporter:
         fmt, rate, size, stereo = flags >> 4, (flags >> 2) & 3, (flags >> 1) & 1, flags & 1
         samples = r.u32()
         data = r.take(r.left())
-        if fmt == 2:  # MP3
-            self.write("sound", cid, ".mp3", data, t.code, ["MP3, %d samples" % samples])
+        if fmt == 2:  # MP3: a signed 16-bit SeekSamples, then the MP3 frames
+            # (tools/as3export/embeds.py and tools/swftimeline drop the same two bytes, as FFDec does)
+            if len(data) >= 2:
+                seek = struct.unpack_from("<h", data, 0)[0]
+                self.write("sound", cid, ".mp3", data[2:], t.code,
+                           ["MP3, %d samples, seek %d" % (samples, seek)])
+            else:
+                self.write("sound", cid, ".mp3", data, t.code,
+                           ["MP3, %d samples, short data: no SeekSamples" % samples])
         elif fmt in (0, 3):  # uncompressed PCM
             hz = int(5512.5 * (1 << rate))
             bits = 16 if size else 8

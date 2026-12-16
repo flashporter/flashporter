@@ -251,9 +251,23 @@ class ExportTest(unittest.TestCase):
     # --- sound ---
     def test_sound_mp3_passthrough(self):
         mp3 = b"\xff\xfb\x90\x00fake mp3"
-        rc, out, man = self.export(swf(define_sound(4, mp3, fmt=2, rate=3)), "sound")
+        # DefineSound MP3 data starts with the two-byte SeekSamples field: it is not part of the MP3
+        rc, out, man = self.export(swf(define_sound(4, b"\x00\x00" + mp3, fmt=2, rate=3)), "sound")
         self.assertEqual((out / "sound" / "4.mp3").read_bytes(), mp3)
         self.assertEqual(man["assets"][0]["type"], "sound")
+        self.assertIn("seek 0", str(man["assets"][0]["notes"]))
+
+    def test_sound_mp3_negative_seek(self):
+        frames = b"\xff\xfb\x90\x00negative seek"
+        rc, out, man = self.export(swf(define_sound(7, struct.pack("<h", -5) + frames, fmt=2)), "sound")
+        self.assertEqual((out / "sound" / "7.mp3").read_bytes(), frames)
+        self.assertIn("seek -5", str(man["assets"][0]["notes"]))
+
+    def test_sound_mp3_short_data(self):
+        for cid, payload in ((8, b""), (9, b"\xff")):
+            rc, out, man = self.export(swf(define_sound(cid, payload, fmt=2)), "sound")
+            self.assertEqual((out / "sound" / ("%d.mp3" % cid)).read_bytes(), payload)
+            self.assertIn("short data", str(man["assets"][0]["notes"]))
 
     def test_sound_pcm_wav(self):
         pcm = struct.pack("<4h", 1, -2, 3, -4)
