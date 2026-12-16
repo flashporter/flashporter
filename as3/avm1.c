@@ -1627,11 +1627,10 @@ static bool call_func(Avm1 *vm, Avm1Func *f, Any thisArg, int argc, const Any *a
 	vm->stackBase = savedBase;
 	AS3_STORE_WB(As3Dict *, vm->scope, savedScope);
 	AS3_STORE_WB_ANY(vm->thisArg, savedThis);
-	if (savedCount > 32) {
-		AS3_STORE_WB(Any *, vm->registers, savedRegs);
-	} else {
-		vm->registers = savedRegs;
-	}
+	/* savedRegs can be a heap block even when savedCount is small: the four
+	   registers Avm1_new allocates. The barrier is a no-op for a caller's
+	   stack buffer, so it always runs here. */
+	AS3_STORE_WB(Any *, vm->registers, savedRegs);
 	vm->registerCount = savedCount;
 	AS3_STORE_WB(As3List *, vm->arguments, savedArgs);
 	AS3_STORE_WB(As3List *, vm->constantPool, savedPool);
