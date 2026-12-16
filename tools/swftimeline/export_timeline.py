@@ -60,6 +60,7 @@ class Swf:
         self.classes = {}  # id -> SymbolClass name
         self.exports = {}  # id -> ExportAssets name
         self.sounds = {}   # id -> (format, rate, is16, channels, sample_count, raw) of DefineSound
+        self.errors = []   # malformed tags read past: export() warns about each
         data = Path(path).read_bytes()
         body = movie.decompress(data)
         c = Cursor(body)
@@ -70,6 +71,8 @@ class Swf:
             if t.code in FONT_TAGS:
                 font = parse_font_tag(t.code, t.body)
                 self.fonts[font.id] = font
+            elif t.code in (11, 33, 37) and len(t.body) < 2:
+                self.errors.append("tag %d of %d bytes has no character id: left out" % (t.code, len(t.body)))
             elif t.code in (11, 33):
                 self.texts[struct.unpack_from("<H", t.body, 0)[0]] = (t.code, t.body)
             elif t.code == 37:
@@ -80,16 +83,15 @@ class Swf:
                 is16 = bool((how >> 1) & 1)
                 channels = 2 if (how & 1) else 1
                 self.sounds[sid] = (how >> 4, rate, is16, channels, scount, t.body[7:])
-            elif t.code == 56:
+            elif t.code in (56, 76):  # ExportAssets / SymbolClass: a cut tag keeps the names read before the cut
+                names = self.exports if t.code == 56 else self.classes
                 cur = Cursor(t.body)
-                for _ in range(cur.u16()):
-                    cid = cur.u16()
-                    self.exports[cid] = cur.cstr()
-            elif t.code == 76:
-                cur = Cursor(t.body)
-                for _ in range(cur.u16()):
-                    cid = cur.u16()
-                    self.classes[cid] = cur.cstr()
+                try:
+                    for _ in range(cur.u16()):
+                        cid = cur.u16()
+                        names[cid] = cur.cstr()
+                except EOFError as e:
+                    self.errors.append("tag %d is cut short (%s): the names after it are left out" % (t.code, e))
 
     # ---- timelines
 
@@ -501,6 +503,8 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False):
     """writes out_dir/timeline.bin and its pictures; -> {"sprites": n, "pictures": n, ...}. With sounds_dir the
     MP3 of every sound a frame starts is written there as <sound id>.mp3 (tools/port.py makes them .dsp)."""
     swf = Swf(swf_path)
+    for error in swf.errors:
+        warn("  [warn] timeline: %s" % error)
     m = swf.m
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

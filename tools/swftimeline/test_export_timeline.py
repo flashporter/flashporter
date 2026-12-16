@@ -77,6 +77,25 @@ class ExportTest(unittest.TestCase):
             path.write_bytes(data)
             self.assertEqual(set(export_timeline.Swf(path).reach()), {0, 42})
 
+    def test_malformed_metadata_tags_are_read_past(self):
+        # a cut SymbolClass / ExportAssets or a DefineText / DefineEditText too short for its id
+        # stopped the whole export with EOFError or struct.error
+        tags = [fx.sprite(42, [fx.show_frame()]), fx.sprite(43, [fx.show_frame()]),
+                fx.tag(76, struct.pack("<HH", 2, 42) + b"Linked\0"),
+                fx.tag(56, struct.pack("<HH", 1, 43) + b"no end"),
+                fx.tag(11, b"\x01"), fx.tag(37, b"\x01"), fx.show_frame()]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.swf"
+            path.write_bytes(fx.swf(tags))
+            swf = export_timeline.Swf(path)
+            self.assertEqual(swf.classes, {42: "Linked"})  # the name before the cut is kept
+            self.assertEqual(swf.exports, {})
+            self.assertEqual(len(swf.errors), 4)
+            warnings = []
+            export_timeline.export(path, Path(tmp) / "out", warn=warnings.append)
+            self.assertTrue((Path(tmp) / "out" / "timeline.bin").exists())
+            self.assertEqual(sum("timeline: tag" in w for w in warnings), 4)
+
     def test_single_pass_preserves_previous_frames(self):
         # 2026-12-12: long SWF timelines were replayed from the beginning for each frame.
         from unittest.mock import patch
