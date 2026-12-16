@@ -10,6 +10,7 @@ package flash.display
 {
 	import flash.geom.ColorTransform;
 	import flash.geom.Matrix;
+	import flash.utils.Dictionary;
 	import flash.utils.TimerQueue;
 
 	public dynamic class MovieClip extends Sprite
@@ -21,6 +22,11 @@ package flash.display
 		private var _listed:Boolean = false;
 		// the clips with more than one frame that play: Stage.enterFrame moves them (advanceAll)
 		private static var _moving:Array = [];
+		// those of them that are not on the stage, held weakly: the list kept a playing clip that the game had let go
+		// alive for ever (a looping one) or until its last frame (audit OK11); Flash Player collects it. They play on
+		// while something else holds them, after the clips on the stage. null until there is one
+		private static var _offStage:Dictionary = null;
+		private var _isOffStage:Boolean = false;
 		// a clip of a SWF symbol: what shows a frame's content, the labels, the frame scripts by frame
 		private var _swfShow:Function;
 		private var _swfDraw:Function;
@@ -115,7 +121,11 @@ package flash.display
 				_moving.push(this);
 				_listed = true;
 			} else if (!want && _listed) {
-				_moving.splice(_moving.indexOf(this), 1);
+				if (_isOffStage) {
+					delete _offStage[this];
+					_isOffStage = false;
+				} else
+					_moving.splice(_moving.indexOf(this), 1);
 				_listed = false;
 			}
 		}
@@ -146,24 +156,63 @@ package flash.display
 		// a symbol's clip loops, as in Flash Player; a clip made at this frame moves from the next one on
 		public static function advanceAll():void
 		{
-			var there:int = _moving.length;
-			for (var i:int = 0; i < _moving.length && i < there; i++) {
-				var mc:MovieClip = _moving[i] as MovieClip;
-				if (mc._swfShow != null) {
-					var was:int = mc._frame;
-					mc._frame = was < mc._frames ? was + 1 : 1;
-					mc.entered(was);
-					continue;
+			var mc:MovieClip;
+			var i:int;
+			// a clip that left the stage goes to the weak list, one that came back to the ordered one
+			if (_offStage != null)
+				for (var k:Object in _offStage) {
+					mc = k as MovieClip;
+					if (mc.stage != null) {
+						delete _offStage[mc];
+						mc._isOffStage = false;
+						_moving.push(mc);
+					}
 				}
-				if (mc._frame < mc._frames)
-					mc._frame++;
-				if (mc._frame >= mc._frames) {
-					mc._playing = false;
-					mc._listed = false;
+			var there:int = _moving.length;
+			for (i = 0; i < _moving.length && i < there; i++) {
+				mc = _moving[i] as MovieClip;
+				if (mc.stage == null) {
+					if (_offStage == null)
+						_offStage = new Dictionary(true);
+					_offStage[mc] = true;
+					mc._isOffStage = true;
 					_moving.splice(i, 1);
 					i--;
+					there--;
+					continue;
+				}
+				if (!mc.advance()) {
+					_moving.splice(i, 1);
+					i--;
+					there--;
 				}
 			}
+			if (_offStage != null)
+				for (var o:Object in _offStage) {
+					mc = o as MovieClip;
+					if (mc._isOffStage && !mc.advance())
+						delete _offStage[mc];
+				}
+		}
+
+		// one frame on; false when the clip stopped at its last frame (then it is no longer listed)
+		private function advance():Boolean
+		{
+			if (_swfShow != null) {
+				var was:int = _frame;
+				_frame = was < _frames ? was + 1 : 1;
+				entered(was);
+				return true;
+			}
+			if (_frame < _frames)
+				_frame++;
+			if (_frame >= _frames) {
+				_playing = false;
+				_listed = false;
+				_isOffStage = false;
+				return false;
+			}
+			return true;
 		}
 
 		// a frame script (the timeline code of a compiled SWF): the one frame there is runs it once,
