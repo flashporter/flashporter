@@ -8,9 +8,14 @@
 //   that side; NONE keeps its size;
 // * textWidth: the widest line; textHeight: the lines' heights;
 // * setTextFormat without a range, or over the whole text, sets the format of the whole text;
-//   defaultTextFormat is used for text set later.
-// ADAPTATION: one format for the whole text (a range smaller than the text changes the whole text
-// too); bold / italic / underline are not drawn differently; only ASCII glyphs are drawn.
+//   over a range, of those characters only (one character with beginIndex alone);
+//   defaultTextFormat is used for text set later;
+// * htmlText's tags give each part of the text its own format; getTextFormat over a range keeps
+//   the properties its characters share and leaves the others null;
+// * a line is as high as its highest part; the parts of a line sit on one baseline.
+// ADAPTATION: bold / italic / underline are not drawn differently; only ASCII glyphs are drawn;
+// paragraph properties (align) are read from a line's first character, not set per paragraph;
+// an input field's caret moves up and down by the first format's line height.
 package flash.text
 {
 	import flash.display.BitmapData;
@@ -58,7 +63,11 @@ package flash.text
 		private var _width:Number = 100;
 		private var _height:Number = 100;
 		private var _scrollV:int = 1;
-		private var _lines:Array;   // [start, length, width] per line, null when the text changed
+		private var _lines:Array;   // [start, length, width] per line, null when the text changed; with
+		                            // _runs also [height, ascent, descent, leading]
+		// the parts of the text with their own format: null when _format is the whole text's; else
+		// [begin, TextFormat] by begin, the first at 0, each up to the next. _format is then the first part's.
+		private var _runs:Array;
 		private var _selBegin:int = 0; // the selection: from caret to anchor (input text)
 		private var _selEnd:int = 0;
 		private var _anchor:int = 0;   // where the mouse went down: a drag selects from there
@@ -100,6 +109,26 @@ package flash.text
 		{
 			if (format == null)
 				throw new TypeError("Error #2007: Parameter format must be non-null.", 2007);
+			var n:int = _text.length;
+			if (beginIndex >= 0 && endIndex < 0)
+				endIndex = beginIndex + 1; /* as Flash: beginIndex alone is that one character */
+			if (beginIndex < 0)
+				beginIndex = 0;
+			if (endIndex < 0 || endIndex > n)
+				endIndex = n;
+			if (beginIndex > 0 || endIndex < n) {
+				if (beginIndex < endIndex)
+					formatRange(format, beginIndex, endIndex);
+				return;
+			}
+			if (_runs != null) {
+				for (var r:int = 0; r < _runs.length; r++)
+					TextFormat(_runs[r][1]).mergeFrom(format);
+				setRuns(_runs);
+				_lines = null;
+				autoSizeNow();
+				return;
+			}
 			var font:String = fontName(), size:int = fontSize();
 			var spacing:Object = _format.letterSpacing;
 			_format.mergeFrom(format);
@@ -114,7 +143,171 @@ package flash.text
 
 		public function getTextFormat(beginIndex:int = -1, endIndex:int = -1):TextFormat
 		{
-			return _format.copy();
+			if (_runs == null)
+				return _format.copy();
+			var n:int = _text.length;
+			if (beginIndex >= 0 && endIndex < 0)
+				endIndex = beginIndex + 1;
+			if (beginIndex < 0)
+				beginIndex = 0;
+			if (beginIndex > n - 1)
+				beginIndex = n - 1;
+			if (endIndex < 0 || endIndex > n)
+				endIndex = n;
+			var r:int = runAt(beginIndex);
+			var f:TextFormat = TextFormat(_runs[r][1]).copy();
+			for (r++; r < _runs.length && int(_runs[r][0]) < endIndex; r++)
+				shared(f, TextFormat(_runs[r][1]));
+			return f;
+		}
+
+		// the properties of f that g has too; the others null (getTextFormat over parts that differ)
+		private static function shared(f:TextFormat, g:TextFormat):void
+		{
+			if (f.font != g.font)
+				f.font = null;
+			if (f.size != g.size)
+				f.size = null;
+			if (f.color != g.color)
+				f.color = null;
+			if (f.bold != g.bold)
+				f.bold = null;
+			if (f.italic != g.italic)
+				f.italic = null;
+			if (f.underline != g.underline)
+				f.underline = null;
+			if (f.url != g.url)
+				f.url = null;
+			if (f.target != g.target)
+				f.target = null;
+			if (f.align != g.align)
+				f.align = null;
+			if (f.leftMargin != g.leftMargin)
+				f.leftMargin = null;
+			if (f.rightMargin != g.rightMargin)
+				f.rightMargin = null;
+			if (f.indent != g.indent)
+				f.indent = null;
+			if (f.leading != g.leading)
+				f.leading = null;
+			if (f.letterSpacing != g.letterSpacing)
+				f.letterSpacing = null;
+			if (f.kerning != g.kerning)
+				f.kerning = null;
+			if (f.blockIndent != g.blockIndent)
+				f.blockIndent = null;
+			if (f.bullet != g.bullet)
+				f.bullet = null;
+		}
+
+		// ---- the parts of the text ----------------------------------------------------------------
+		// the part a character is in
+		private function runAt(index:int):int
+		{
+			var r:int = 0;
+			while (r + 1 < _runs.length && int(_runs[r + 1][0]) <= index)
+				r++;
+			return r;
+		}
+
+		private function formatAt(index:int):TextFormat
+		{
+			return _runs == null ? _format : TextFormat(_runs[runAt(index)][1]);
+		}
+
+		// where a part ends: the next one's begin, the text's end for the last
+		private function runEnd(r:int):int
+		{
+			return r + 1 < _runs.length ? int(_runs[r + 1][0]) : _text.length;
+		}
+
+		// format merged into the characters [b, e) only: the parts are split at b and e
+		private function formatRange(format:TextFormat, b:int, e:int):void
+		{
+			var runs:Array = _runs != null ? _runs : [[0, _format]];
+			runs = splitRuns(runs, b);
+			runs = splitRuns(runs, e);
+			for (var r:int = 0; r < runs.length; r++) {
+				var at:int = runs[r][0];
+				if (at >= b && at < e) {
+					var f:TextFormat = TextFormat(runs[r][1]).copy();
+					f.mergeFrom(format);
+					runs[r] = [at, f];
+				}
+			}
+			setRuns(runs);
+			_lines = null;
+			autoSizeNow();
+		}
+
+		// the parts with one beginning at index (a copy of the format of the part it was in)
+		private static function splitRuns(runs:Array, index:int):Array
+		{
+			var out:Array = [];
+			for (var r:int = 0; r < runs.length; r++) {
+				out.push(runs[r]);
+				var at:int = runs[r][0];
+				if (at < index && (r + 1 >= runs.length || index < int(runs[r + 1][0])))
+					out.push([index, TextFormat(runs[r][1]).copy()]);
+			}
+			return out;
+		}
+
+		// the parts after text [b, e) was replaced by n characters: a part that began in it begins after them.
+		// The new characters take the format of the first replaced one; typed in (nothing replaced), of the one
+		// before them.
+		private function spliceRuns(b:int, e:int, n:int):void
+		{
+			if (_runs == null)
+				return;
+			var d:int = n - (e - b);
+			var runs:Array = [];
+			for (var r:int = 0; r < _runs.length; r++) {
+				var at:int = _runs[r][0];
+				if (at >= e && (at > b || b > 0))
+					at += d;
+				else if (at > b)
+					at = b + n;
+				runs.push([at, _runs[r][1]]);
+			}
+			setRuns(runs);
+		}
+
+		// the parts kept: one with no characters left out, two after another in the same format made one. One part
+		// left: the whole text's format, _runs null.
+		private function setRuns(runs:Array):void
+		{
+			var length:int = _text.length;
+			var out:Array = [];
+			for (var r:int = 0; r < runs.length; r++) {
+				var at:int = runs[r][0];
+				if (out.length > 0 && at >= length)
+					break;
+				if (out.length > 0 && int(out[out.length - 1][0]) >= at)
+					out.pop(); /* the part before has no characters */
+				if (out.length > 0 && sameFormat(TextFormat(out[out.length - 1][1]), TextFormat(runs[r][1])))
+					continue;
+				out.push([at, runs[r][1]]);
+			}
+			out[0][0] = 0;
+			_format = TextFormat(out[0][1]);
+			_runs = out.length > 1 ? out : null;
+			_formatIsDefault = false;
+		}
+
+		private static function sizeOf(f:TextFormat):int
+		{
+			return f.size == null ? 12 : int(f.size);
+		}
+
+		private static function spacingOf(f:TextFormat):int
+		{
+			return f.letterSpacing == null ? 0 : int(f.letterSpacing);
+		}
+
+		private static function leadingOf(f:TextFormat):int
+		{
+			return f.leading == null ? 0 : int(f.leading);
 		}
 
 		private function fontName():String
@@ -151,6 +344,7 @@ package flash.text
 				_format = _default.copy();
 				_formatIsDefault = true;
 			}
+			_runs = null;
 			_lines = null;
 			autoSizeNow();
 		}
@@ -181,6 +375,7 @@ package flash.text
 		public function replaceText(beginIndex:int, endIndex:int, newText:String):void
 		{
 			_text = _text.substring(0, beginIndex) + newText + _text.substring(endIndex);
+			spliceRuns(beginIndex, endIndex, newText.length);
 			_scrollV = 1;
 			scrollH = 0;
 			_selBegin = _selEnd = _text.length;
@@ -189,31 +384,31 @@ package flash.text
 		}
 
 		// as Flash: each line a paragraph, so that what a game adds after it starts a new line (htmlText +=).
-		// ADAPTATION: no TEXTFORMAT and FONT markup around them (the setter reads no formats); a field with one
-		// line gives its text as it is.
+		// ADAPTATION: no TEXTFORMAT and FONT markup around them when the text has one format; a field with one
+		// line gives its text as it is. A text with parts in their own formats gives each part in FONT (B, I, U)
+		// markup, so that htmlText += keeps them.
 		public function get htmlText():String
 		{
+			if (_runs != null)
+				return htmlRuns();
 			if (!multiline || _text.length == 0)
 				return _text;
 			return TextHtml.toHtml(_text, _format.align);
 		}
 
-		// the text of the HTML without its tags; <br> and </p> end a line; the usual entities. The tags open at the
-		// first character (<font color size face letterspacing>, <b>, <i>, <u>, <p align>, <a href target>,
-		// <textformat leading leftmargin rightmargin indent blockindent>) set the field's format over the default
-		// (TEXTFIELD_AUDIT Y3). ADAPTATION: one format for the whole text, so it is the first character's, as
-		// getTextFormat(0, 1) gives in Flash; a later tag changes nothing.
+		// the text of the HTML without its tags; <br> and </p> end a line; the usual entities. The tags (<font color
+		// size face letterspacing>, <b>, <i>, <u>, <p align>, <a href target>, <textformat leading leftmargin
+		// rightmargin indent blockindent>) set the format of the characters inside them over the default
+		// (TEXTFIELD_AUDIT Y3; parts in their own formats, #131).
 		public function set htmlText(value:String):void
 		{
 			var out:String = "";
 			var i:int = 0;
 			var cur:TextFormat = new TextFormat();
 			var open:Array = [];
-			var first:TextFormat = null;
+			var parts:Array = []; /* [begin in out, the tags' format, cur when it began] where the format changes */
 			while (i < value.length) {
 				var ch:String = value.charAt(i);
-				if (first == null && ch != "<")
-					first = cur.copy(); /* the first character (an entity too) */
 				if (ch == "<") {
 					var end:int = value.indexOf(">", i);
 					if (end < 0)
@@ -222,10 +417,10 @@ package flash.text
 					var tag:String = raw.toLowerCase();
 					if (tag == "br" || tag == "br/" || tag == "br /" || tag == "/p" ||
 						tag == "sbr" || tag == "sbr/" || tag == "sbr /") {
-						if (first == null)
-							first = cur.copy();
-						out += "\r";
-					} else if (first == null)
+						out = htmlChar(out, "\r", cur, parts);
+						if (tag == "/p")
+							cur = htmlTag(raw, tag, cur, open); /* the paragraph's format ends after its line end */
+					} else
 						cur = htmlTag(raw, tag, cur, open);
 					i = end + 1;
 				} else if (ch == "&") {
@@ -233,24 +428,30 @@ package flash.text
 					var ent:String = semi > i ? value.substring(i + 1, semi) : "";
 					var rep:String = ent == "lt" ? "<" : ent == "gt" ? ">" : ent == "amp" ? "&" : ent == "quot" ? "\"" : ent == "apos" ? "'" : ent == "nbsp" ? " " : null;
 					if (rep != null) {
-						out += rep;
+						out = htmlChar(out, rep, cur, parts);
 						i = semi + 1;
 					} else {
-						out += ch;
+						out = htmlChar(out, ch, cur, parts);
 						i++;
 					}
 				} else {
-					out += ch;
+					out = htmlChar(out, ch, cur, parts);
 					i++;
 				}
 			}
 			if (out.length > 0 && out.charAt(out.length - 1) == "\r")
 				out = out.substring(0, out.length - 1);
-			var tags:TextFormat = first != null ? first : cur;
+			while (parts.length > 1 && int(parts[parts.length - 1][0]) >= out.length)
+				parts.pop();
+			if (parts.length > 1) {
+				htmlParts(out, parts);
+				return;
+			}
+			var tags:TextFormat = parts.length == 1 ? TextFormat(parts[0][1]) : cur;
 			// the same text in the same format: nothing changes (a game sets htmlText every frame, as text)
 			var target:TextFormat = _default.copy();
 			target.mergeFrom(tags);
-			if (toCR(out) == _text && _lines != null && sameFormat(target, _format))
+			if (_runs == null && out == _text && _lines != null && sameFormat(target, _format))
 				return;
 			text = out;
 			// only when it changes the format: a field that keeps its default format keeps text's shortcut for a
@@ -259,6 +460,103 @@ package flash.text
 			merged.mergeFrom(tags);
 			if (!sameFormat(merged, _format))
 				setTextFormat(tags);
+		}
+
+		// one character of htmlText's text: a new part when the tags' format changed. Line ends as "\r", as
+		// text's setter keeps them ("\r\n" one line end)
+		private static function htmlChar(out:String, c:String, cur:TextFormat, parts:Array):String
+		{
+			if (c == "\n") {
+				if (out.length > 0 && out.charAt(out.length - 1) == "\r")
+					return out;
+				c = "\r";
+			}
+			if (parts.length == 0 ||
+				(parts[parts.length - 1][2] != cur && !sameFormat(TextFormat(parts[parts.length - 1][1]), cur)))
+				parts.push([out.length, cur.copy(), cur]);
+			return out + c;
+		}
+
+		// htmlText with parts in their own formats: each part the default format with its tags over it
+		private function htmlParts(out:String, parts:Array):void
+		{
+			var runs:Array = [];
+			for (var p:int = 0; p < parts.length; p++) {
+				var f:TextFormat = _default.copy();
+				f.mergeFrom(TextFormat(parts[p][1]));
+				runs.push([int(parts[p][0]), f]);
+			}
+			// the same text in the same formats: nothing changes (set every frame, as above)
+			if (_runs != null && out == _text && _lines != null && sameRuns(runs))
+				return;
+			text = out;
+			setRuns(runs);
+			_lines = null;
+			autoSizeNow();
+		}
+
+		// runs (as setRuns keeps them) are the text's parts
+		private function sameRuns(runs:Array):Boolean
+		{
+			var k:int = 0;
+			for (var r:int = 0; r < runs.length; r++) {
+				var f:TextFormat = TextFormat(runs[r][1]);
+				if (r > 0 && sameFormat(TextFormat(runs[r - 1][1]), f))
+					continue;
+				if (k >= _runs.length || int(_runs[k][0]) != int(runs[r][0]) || !sameFormat(TextFormat(_runs[k][1]), f))
+					return false;
+				k++;
+			}
+			return k == _runs.length;
+		}
+
+		// the text's parts as Flash's htmlText gives them: FONT around each part (B, I, U, A inside), each line a
+		// paragraph when multiline
+		private function htmlRuns():String
+		{
+			var out:String = "";
+			var start:int = 0;
+			var paragraphs:Array = _text.split("\r");
+			for (var p:int = 0; p < paragraphs.length; p++) {
+				var end:int = start + String(paragraphs[p]).length;
+				var body:String = "";
+				var from:int = start;
+				var r:int = runAt(start);
+				while (from < end) {
+					var to:int = runEnd(r);
+					if (to > end)
+						to = end;
+					body += htmlPart(_text.substring(from, to), TextFormat(_runs[r][1]));
+					from = to;
+					r++;
+				}
+				if (multiline) {
+					var align:Object = formatAt(start).align;
+					out += "<P ALIGN=\"" + (align == null ? "LEFT" : String(align).toUpperCase()) + "\">" + body + "</P>";
+				} else
+					out += (p > 0 ? "<BR>" : "") + body;
+				start = end + 1;
+			}
+			return out;
+		}
+
+		private static function htmlPart(s:String, f:TextFormat):String
+		{
+			s = s.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;");
+			if (f.underline == true)
+				s = "<U>" + s + "</U>";
+			if (f.italic == true)
+				s = "<I>" + s + "</I>";
+			if (f.bold == true)
+				s = "<B>" + s + "</B>";
+			if (f.url != null && f.url != "")
+				s = "<A HREF=\"" + f.url + "\" TARGET=\"" + (f.target == null ? "" : f.target) + "\">" + s + "</A>";
+			var c:uint = f.color == null ? 0 : uint(f.color);
+			var color:String = c.toString(16).toUpperCase();
+			while (color.length < 6)
+				color = "0" + color;
+			return "<FONT FACE=\"" + f.font + "\" SIZE=\"" + sizeOf(f) + "\" COLOR=\"#" + color + "\" LETTERSPACING=\"" +
+				spacingOf(f) + "\" KERNING=\"0\">" + s + "</FONT>";
 		}
 
 		private static function sameFormat(a:TextFormat, b:TextFormat):Boolean
@@ -270,7 +568,7 @@ package flash.text
 				a.blockIndent == b.blockIndent;
 		}
 
-		// one tag of htmlText before the first character: an opening tag sets its attributes on a copy of the
+		// one tag of htmlText: an opening tag sets its attributes on a copy of the
 		// format (the old one kept on open), its closing tag takes the old one back
 		private function htmlTag(raw:String, tag:String, cur:TextFormat, open:Array):TextFormat
 		{
@@ -280,11 +578,16 @@ package flash.text
 				name == "a" || name == "textformat";
 			if (!known)
 				return cur;
-			if (closing)
-				return open.length > 0 ? TextFormat(open.pop()) : cur;
+			// a closing tag takes back the format its own opening tag kept; one that closes no open tag changes
+			// nothing (a stray </p> no longer ends the <font> around it)
+			if (closing) {
+				if (open.length > 0 && open[open.length - 1][0] == name)
+					return TextFormat(open.pop()[1]);
+				return cur;
+			}
 			if (tag.charAt(tag.length - 1) == "/")
 				return cur; /* <b/>: opens and closes at once */
-			open.push(cur);
+			open.push([name, cur]);
 			var f:TextFormat = cur.copy();
 			if (name == "b")
 				f.bold = true;
@@ -370,6 +673,11 @@ package flash.text
 		{
 			_format.color = value;
 			_formatIsDefault = false;
+			if (_runs != null) {
+				for (var r:int = 0; r < _runs.length; r++)
+					TextFormat(_runs[r][1]).color = value;
+				setRuns(_runs);
+			}
 		}
 
 		// ---- size --------------------------------------------------------------------------------
@@ -471,6 +779,87 @@ package flash.text
 			return TextRender.advanceText(f, size, s) + spacing * s.length;
 		}
 
+		private static function widthIn(s:String, f:TextFormat):int
+		{
+			return TextRender.advanceText(f.font, sizeOf(f), s) + spacingOf(f) * s.length;
+		}
+
+		// the width of the text [from, to), each part in its own format
+		private function widthRange(from:int, to:int):int
+		{
+			if (_runs == null)
+				return widthOf(_text.substring(from, to));
+			var w:int = 0;
+			var r:int = runAt(from);
+			while (from < to) {
+				var end:int = runEnd(r);
+				if (end > to)
+					end = to;
+				w += widthIn(_text.substring(from, end), TextFormat(_runs[r][1]));
+				from = end;
+				r++;
+			}
+			return w;
+		}
+
+		// a line with parts: as high as its highest part ([3]), its baseline the largest ascent down ([4]),
+		// the largest descent ([5]) and leading ([6]). An empty line takes the format at its start.
+		private function lineBox(line:Array):void
+		{
+			var e:int = int(line[0]) + int(line[1]);
+			var r:int = runAt(int(line[0]));
+			var h:int = 0, asc:int = 0, desc:int = 0, leading:int = 0;
+			do {
+				var f:TextFormat = TextFormat(_runs[r][1]);
+				var size:int = sizeOf(f);
+				var lh:int = TextRender.lineHeight(f.font, size) + leadingOf(f);
+				var a:int = TextRender.ascent(f.font, size);
+				var d:int = TextRender.descent(f.font, size);
+				if (lh > h)
+					h = lh;
+				if (a > asc)
+					asc = a;
+				if (d > desc)
+					desc = d;
+				if (leadingOf(f) > leading)
+					leading = leadingOf(f);
+				r++;
+			} while (r < _runs.length && int(_runs[r][0]) < e);
+			line.push(h, asc, desc, leading);
+		}
+
+		// the height of a line (lines from layout())
+		private function rowHeight(lines:Array, row:int):int
+		{
+			return _runs == null ? lineHeight() : int(lines[row][3]);
+		}
+
+		// how far down a line starts, from the first line's top
+		private function rowTop(lines:Array, row:int):Number
+		{
+			if (_runs == null)
+				return row * lineHeight();
+			var top:Number = 0;
+			for (var i:int = 0; i < row && i < lines.length; i++)
+				top += int(lines[i][3]);
+			return top;
+		}
+
+		// the lines that fit in the field from a line (0-based) down, one at least
+		private function visibleFrom(row:int):int
+		{
+			if (_runs == null)
+				return Math.max(1, int((_height - 4) / Math.max(1, lineHeight())));
+			var lines:Array = layout();
+			var room:Number = _height - 4;
+			var n:int = 0;
+			while (row + n < lines.length && room >= int(lines[row + n][3])) {
+				room -= int(lines[row + n][3]);
+				n++;
+			}
+			return n < 1 ? 1 : n;
+		}
+
 		private function layout():Array
 		{
 			if (_lines != null)
@@ -481,8 +870,9 @@ package flash.text
 			var start:int = 0;
 			for (var p:int = 0; p < paragraphs.length; p++) {
 				var para:String = paragraphs[p];
-				if (!_wordWrap || widthOf(para) <= maxW) {
-					_lines.push([start, para.length, widthOf(para)]);
+				var paraW:int = widthRange(start, start + para.length);
+				if (!_wordWrap || paraW <= maxW) {
+					_lines.push([start, para.length, paraW]);
 				} else {
 					// whole words while they fit; a word longer than the line is broken by characters
 					var from:int = 0;
@@ -490,7 +880,7 @@ package flash.text
 						var best:int = -1;
 						for (var i:int = from + 1; i <= para.length; i++) {
 							if (i == para.length || para.charAt(i) == " ") {
-								if (widthOf(para.substring(from, i)) <= maxW)
+								if (widthRange(start + from, start + i) <= maxW)
 									best = i;
 								else
 									break;
@@ -498,11 +888,10 @@ package flash.text
 						}
 						if (best < 0) {
 							best = from + 1;
-							while (best < para.length && widthOf(para.substring(from, best + 1)) <= maxW)
+							while (best < para.length && widthRange(start + from, start + best + 1) <= maxW)
 								best++;
 						}
-						var line:String = para.substring(from, best);
-						_lines.push([start + from, line.length, widthOf(line)]);
+						_lines.push([start + from, best - from, widthRange(start + from, start + best)]);
 						from = best;
 						while (from < para.length && para.charAt(from) == " ")
 							from++;
@@ -510,6 +899,9 @@ package flash.text
 				}
 				start += para.length + 1;
 			}
+			if (_runs != null)
+				for (var k:int = 0; k < _lines.length; k++)
+					lineBox(_lines[k]);
 			return _lines;
 		}
 
@@ -538,7 +930,7 @@ package flash.text
 			var lines:Array = layout();
 			if (_text.length == 0)
 				return 0;
-			return lines.length * lineHeight();
+			return _runs == null ? lines.length * lineHeight() : rowTop(lines, lines.length);
 		}
 
 		public function getLineMetrics(lineIndex:int):TextLineMetrics
@@ -546,10 +938,14 @@ package flash.text
 			var lines:Array = layout();
 			if (lineIndex < 0 || lineIndex >= lines.length)
 				throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
+			var line:Array = lines[lineIndex];
+			if (_runs != null)
+				return new TextLineMetrics(lineX(line[2], line[0]), line[2], int(line[4]) + int(line[5]) + int(line[6]),
+					line[4], line[5], line[6]);
 			var asc:Number = TextRender.ascent(fontName(), fontSize());
 			var desc:Number = TextRender.descent(fontName(), fontSize());
 			var leading:Number = _format.leading == null ? 0 : Number(_format.leading);
-			return new TextLineMetrics(lineX(lines[lineIndex][2]), lines[lineIndex][2], asc + desc + leading, asc, desc, leading);
+			return new TextLineMetrics(lineX(line[2], line[0]), line[2], asc + desc + leading, asc, desc, leading);
 		}
 
 		public function getLineText(lineIndex:int):String
@@ -594,13 +990,24 @@ package flash.text
 
 		public function get maxScrollV():int
 		{
+			if (_runs != null) {
+				// the lines that fit from the last one up
+				var lines:Array = layout();
+				var room:Number = _height - 4;
+				var n:int = 0;
+				while (n < lines.length && room >= int(lines[lines.length - 1 - n][3])) {
+					room -= int(lines[lines.length - 1 - n][3]);
+					n++;
+				}
+				return Math.max(1, lines.length - Math.max(1, n) + 1);
+			}
 			var visible:int = Math.max(1, int((_height - 4) / Math.max(1, lineHeight())));
 			return Math.max(1, numLines - visible + 1);
 		}
 
 		public function get bottomScrollV():int
 		{
-			var visible:int = Math.max(1, int((_height - 4) / Math.max(1, lineHeight())));
+			var visible:int = visibleFrom(_scrollV - 1);
 			return Math.min(numLines, _scrollV + visible - 1);
 		}
 
@@ -697,13 +1104,13 @@ package flash.text
 					row = i;
 					break;
 				}
-			var visible:int = Math.max(1, int((_height - 4) / Math.max(1, lineHeight())));
+			var visible:int = visibleFrom(_scrollV - 1);
 			if (row < _scrollV - 1)
 				scrollV = row + 1;
 			else if (row >= _scrollV - 1 + visible)
 				scrollV = row - visible + 2;
 			// the same sideways: the caret stays inside the field's width
-			var caretX:Number = widthOf(_text.substr(line[0], selectionEndIndex - line[0]));
+			var caretX:Number = widthRange(line[0], selectionEndIndex);
 			var w:int = int(_width) - 4;
 			if (caretX < scrollH)
 				scrollH = int(caretX);
@@ -722,8 +1129,8 @@ package flash.text
 					row = i;
 					break;
 				}
-			var prefix:String = _text.substr(line[0], selectionEndIndex - line[0]);
-			return new Point(lineX(line[2]) + widthOf(prefix), 2 + row * lineHeight() + lineHeight() / 2);
+			return new Point(lineX(line[2], line[0]) + widthRange(line[0], selectionEndIndex),
+				2 + rowTop(lines, row) + rowHeight(lines, row) / 2);
 		}
 
 		// the character place nearest to a point of the field (the caret after a click)
@@ -732,15 +1139,26 @@ package flash.text
 			var lines:Array = layout();
 			if (lines.length == 0)
 				return 0;
-			var lh:int = lineHeight();
-			var row:int = lh > 0 ? int((y - 2) / lh) : 0;
-			row = row < 0 ? 0 : row >= lines.length ? lines.length - 1 : row;
+			var row:int;
+			if (_runs == null) {
+				var lh:int = lineHeight();
+				row = lh > 0 ? int((y - 2) / lh) : 0;
+				row = row < 0 ? 0 : row >= lines.length ? lines.length - 1 : row;
+			} else {
+				row = 0;
+				var top:Number = 2 + int(lines[0][3]);
+				while (row < lines.length - 1 && y >= top) {
+					row++;
+					top += int(lines[row][3]);
+				}
+			}
 			var start:int = lines[row][0], len:int = lines[row][1];
-			var w:Number = lineX(lines[row][2]);
-			var f:String = fontName(), size:int = fontSize();
-			var spacing:int = _format.letterSpacing == null ? 0 : int(_format.letterSpacing);
+			var w:Number = lineX(lines[row][2], start);
+			var fmt:TextFormat = _format;
 			for (var k:int = 0; k < len; k++) {
-				var a:int = TextRender.advance(f, size, _text.charCodeAt(start + k)) + spacing;
+				if (_runs != null)
+					fmt = formatAt(start + k);
+				var a:int = TextRender.advance(fmt.font, sizeOf(fmt), _text.charCodeAt(start + k)) + spacingOf(fmt);
 				if (x < w + a / 2)
 					break;
 				w += a;
@@ -823,6 +1241,7 @@ package flash.text
 				}
 			}
 			_text = _text.substring(0, b) + _text.substring(e);
+			spliceRuns(b, e, 0);
 			_selBegin = _selEnd = b;
 			_lines = null;
 			autoSizeNow();
@@ -855,6 +1274,7 @@ package flash.text
 			if (!dispatchEvent(new TextEvent(TextEvent.TEXT_INPUT, false, true, ch)))
 				return;
 			_text = _text.substring(0, b) + ch + _text.substring(e);
+			spliceRuns(b, e, ch.length);
 			_selBegin = _selEnd = b + ch.length;
 			_lines = null;
 			autoSizeNow();
@@ -868,9 +1288,10 @@ package flash.text
 			return TextRestrict.allows(restrict, s);
 		}
 
-		private function lineX(lineWidth:Number):Number
+		// a line's left edge; its alignment the format's at the line's start
+		private function lineX(lineWidth:Number, start:int):Number
 		{
-			var align:String = _format.align;
+			var align:String = formatAt(start).align;
 			if (align == "center")
 				return 2 + Math.floor((_width - 4 - lineWidth) / 2);
 			if (align == "right" || align == "end")
@@ -903,6 +1324,10 @@ package flash.text
 			var bo:Number = ct != null ? ct.blueOffset : 0;
 			var ao:Number = ct != null ? ct.alphaOffset : 0;
 			var lines:Array = layout();
+			if (_runs != null) {
+				renderRuns(target, m, lines, rm, gm, bm, am, ro, go, bo, ao);
+				return;
+			}
 			var lh:int = lineHeight();
 			var color:uint = textColor;
 			for (var i:int = _scrollV - 1; i < lines.length; i++) {
@@ -912,8 +1337,42 @@ package flash.text
 				var s:String = _text.substr(lines[i][0], lines[i][1]);
 				if (displayAsPassword)
 					s = new Array(s.length + 1).join("*");
-				TextRender.drawText(target, fontName(), fontSize(), s, lineX(lines[i][2]) - scrollH, y, color,
+				TextRender.drawText(target, fontName(), fontSize(), s, lineX(lines[i][2], lines[i][0]) - scrollH, y, color,
 					m.a, m.b, m.c, m.d, m.tx, m.ty, rm, gm, bm, am, ro, go, bo, ao);
+			}
+		}
+
+		// the lines of a text with parts: each part in its own font, size and colour, on the line's baseline
+		private function renderRuns(target:BitmapData, m:Matrix, lines:Array, rm:Number, gm:Number, bm:Number,
+			am:Number, ro:Number, go:Number, bo:Number, ao:Number):void
+		{
+			var top:Number = 2;
+			for (var i:int = _scrollV - 1; i < lines.length; i++) {
+				if (top > _height)
+					break;
+				var line:Array = lines[i];
+				var x:Number = lineX(line[2], line[0]) - scrollH;
+				var from:int = line[0];
+				var to:int = from + int(line[1]);
+				var r:int = runAt(from);
+				while (from < to) {
+					var end:int = runEnd(r);
+					if (end > to)
+						end = to;
+					var f:TextFormat = TextFormat(_runs[r][1]);
+					var s:String = _text.substring(from, end);
+					var w:int = widthIn(s, f);
+					if (displayAsPassword)
+						s = new Array(s.length + 1).join("*");
+					var size:int = sizeOf(f);
+					var color:uint = f.color == null ? 0 : uint(f.color);
+					TextRender.drawText(target, f.font, size, s, x, top + int(line[4]) - TextRender.ascent(f.font, size), color,
+						m.a, m.b, m.c, m.d, m.tx, m.ty, rm, gm, bm, am, ro, go, bo, ao);
+					x += w;
+					from = end;
+					r++;
+				}
+				top += int(line[3]);
 			}
 		}
 	}

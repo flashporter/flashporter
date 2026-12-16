@@ -1,7 +1,6 @@
 // htmlText's tags set the format (TEXTFIELD_AUDIT Y3): the setter dropped every tag, so
-// <font color="#FF0000" size="24"> left the colour 0 and the size 12. The field has one format here
-// (TextField.as ADAPTATION), so it takes the format of the first character, the one getTextFormat(0, 1)
-// gives in Flash.
+// <font color="#FF0000" size="24"> left the colour 0 and the size 12. Here the format of the first
+// character, getTextFormat(0, 1); the parts after it are in T_HtmlTextRuns (#131).
 package {
     import flash.text.TextField;
     import flash.text.TextFormat;
