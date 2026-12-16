@@ -1,0 +1,57 @@
+# written by FlashPorter (tools/game_repo): rebuilt by engine/tools/port.py sync
+name: Bug report
+description: Something goes wrong, or plays differently from the Flash game
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! The game records your last plays on the SD card, so we can often watch exactly what happened.
+        Right when you see the problem, you can press **L + R + SELECT** to mark that moment in the recording.
+  - type: input
+    id: release
+    attributes:
+      label: Which release
+      description: The release name or date from the Releases page, or where you got the file
+    validations:
+      required: true
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console
+      options:
+        - Old 3DS / 3DS XL
+        - Old 2DS
+        - New 3DS / New 3DS XL
+        - New 2DS XL
+        - Emulator (Azahar or another)
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: Started from
+      options:
+        - .cia (HOME Menu)
+        - .3dsx (Homebrew Launcher)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Where you were in the game, what you did, what happened, and what the Flash game does there
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: The play and its logs
+      description: |
+        On the SD card, `@DATA@/plays/` has a numbered folder for each of your last plays. Zip the folder of the play where it happened (the highest number, or the one before it if you started the game again since) and drop the zip here.
+        If the game has not been started again since, also add `runtime.log`, `stderr.txt` and `crash.txt` from `@DATA@/` (the next start moves them into that play's folder).
+  - type: textarea
+    id: media
+    attributes:
+      label: Photo or video
+      description: A photo of both screens helps a lot

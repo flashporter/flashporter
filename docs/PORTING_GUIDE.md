@@ -364,12 +364,15 @@ In the game's own folder: `python engine/tools/port.py build` (or `cia`, `icon`,
   that FlashPorter had changes outside of its commit: commit FlashPorter, then sync again, before a release.
 * To send a new FlashPorter to every game from this computer: commit FlashPorter, then
   `python tools/all_games.py --jobs 1 sync verify`, then `python tools/all_games.py publish`. publish commits in each game only
-  what sync writes (`engine/`, `generated/`, `assets/`, `flashporter.lock`, the workflows, `.gitignore`, `.gitattributes`) as
+  what sync writes (`engine/`, `generated/`, `assets/`, `flashporter.lock`, the workflows, the bug form, `.gitignore`, `.gitattributes`) as
   "FlashPorter <commit>" and pushes it; a changed file of the game's own (`port/`, `home/`, `README.md`, ...) stays out and is
   named. It refuses while FlashPorter has uncommitted changes or the lock names another commit (sync again). `--no-push` (port.py)
   commits only. The workflow **Sync games** below does the same on GitHub.
 * `README.md` and `BUILD.cmd` are written once, when the game has none. The workflows and the rules for AI agents
   (`AGENTS.md`, `CLAUDE.md`, written at every sync) come from `tools/game_repo/`: change them there, not in a game.
+* The players' bug form (`.github/ISSUE_TEMPLATE/bug_report.yml`, from `tools/game_repo/ISSUE_TEMPLATE/`) asks for the release,
+  the console, what happened and the zipped folder of that play from the SD card (`plays/<number>/`, see 5.1) with its logs, so the
+  play can be replayed (`plays.py replay`) instead of guessed at.
 * A game's workflow: **Build 3DSX and CIA** (`build-3dsx.yml`, every push). The `.3dsx` is built in devkitPro's container; the
   `.cia` is made from the same program on Ubuntu 24.04, because the Linux makerom and bannertool need a newer glibc than the
   container has. The release (`latest`, or one of its own for a tag) gets the `.3dsx`, the `.cia` and a QR code of the `.cia`'s
