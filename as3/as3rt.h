@@ -744,6 +744,8 @@ const char *XmlList_toXMLString(const As3List *l);
    (Level Up's GathTilemap: this.floor = Math.floor). NULL name / unknown: undefined */
 Any as3_math_fn(const char *name);
 const char *XmlList_toString(const As3List *l);
+As3List *XmlList_parse(const char *text);   /* "<a/><b/>": two items; throws TypeError as XML(text) does */
+As3List *XmlList_new(Any v, bool copy);     /* XMLList(v) (copy false) and new XMLList(v) (copy true) */
 const char *XmlList_attribute(const As3List *l, const char *name);
 As3List *XmlList_children(const As3List *l);
 /* E4X list.name: the children of that name of every element of the list */

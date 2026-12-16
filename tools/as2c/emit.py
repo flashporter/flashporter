@@ -926,6 +926,14 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
                 return E("Xml_parseStrict(%s)" % self.text(e), "XML")
             # an XML / XMLList argument is copied, not turned into its text (as3rt.c Xml_new, T_XmlNew)
             return E("Xml_new(%s)" % self.conv(e, "*", "Any"), "XML")
+        if name == "XMLList":
+            # new XMLList(v): a copy of an XMLList, an XML in a list, a text read (as3xml.c XmlList_new; there was no constructor)
+            if not n.args:
+                return E("List_new()", "XMLList", "As3List *")
+            e = self.expr(n.args[0])
+            if e.t == "String":
+                return E("XmlList_parse(%s)" % self.text(e), "XMLList", "As3List *")
+            return E("XmlList_new(%s, true)" % self.conv(e, "*", "Any"), "XMLList", "As3List *")
         if name == "String":
             return E(self.text(self.expr(n.args[0])) if n.args else '""', "String")
         ci = w.classes.get(name)

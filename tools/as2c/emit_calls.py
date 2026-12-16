@@ -370,6 +370,17 @@ class EmitCalls:
             if e.t == "String":  # XML("<break />") reads the text; it was a cast of the characters' address (T_XmlIndex)
                 return E("Xml_parseStrict(%s)" % self.text(e), "XML")
             return E(self.conv(e, "XML"), "XML")
+        if name == "XMLList":
+            # XMLList(v): an XMLList is itself, anything else is read (as3xml.c XmlList_new). It was a cast: XMLList("<a/><b/>")
+            # read the String's characters as a list (AddressSanitizer global-buffer-overflow)
+            e = args[0] if args else None
+            if e is None:
+                return E("List_new()", "XMLList", "As3List *")
+            if e.t == "XMLList" and (e.ct or self.ctype(e.t)) == "As3List *":
+                return E(e.c, "XMLList", "As3List *")
+            if e.t == "String":
+                return E("XmlList_parse(%s)" % self.text(e), "XMLList", "As3List *")
+            return E("XmlList_new(%s, false)" % self.conv(e, "*", "Any"), "XMLList", "As3List *")
         if name == "describeType":
             # flash.utils.describeType(SomeClass): the list of its variables, from the reflection table
             if args[0].kind == "class":
