@@ -299,7 +299,8 @@ class Parser:
 
     # -- file level
     def parse_file(self):
-        """File(package, imports[], classes[Class], functions[Function])"""
+        """File(package, imports[], classes[Class], functions[Function], vars[], script[], filename,
+        comments, included)"""
         f = Node("File", 1, package="", imports=[], classes=[], functions=[], vars=[], script=[], filename=self.filename)
         while self.tok.t != "eof":
             if self.accept("package"):

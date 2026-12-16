@@ -358,7 +358,7 @@ def _rewrite_file(f, by_simple, key_of, ambiguous, packages, class_nodes=None):
             if isinstance(v, (Node, list, tuple)):
                 walk(v)
 
+    # package_functions has already moved every package-level function into a pkgfn_ class (f.functions
+    # is empty here): the classes are all there is
     for c in f.classes:
         walk(c)
-    for fn in f.functions:
-        walk(fn)

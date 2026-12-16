@@ -149,7 +149,7 @@ class World:
         self.errors = []
         self.source_errors = []  # parsed, but not a valid program (an [Embed] without a file): --strict fails
         self.config = {}  # CONFIG::name values (as2c --config); undefined is false, as mxmlc
-        self.files = []  # (File node, path) of game sources
+        self.files = []  # the File nodes of the output: the game's, --library's and tools/as2c/lib's
 
     # ---- AS3 side
     def add_source_tree(self, root, engine=False, skip=(), rel_root=None):
