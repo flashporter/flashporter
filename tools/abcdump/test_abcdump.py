@@ -289,6 +289,12 @@ class TestPcode(unittest.TestCase):
             self.assertEqual(errs, [(1, "getlocal: u30 operand at 2 is over 30 bits")], hex(last))
             self.assertEqual([i.name for i in ins], ["getlocal_0", "getlocal", "returnvoid"])
 
+    def test_negative_pushshort_is_not_noted(self):
+        # pushshort -200 as a 32-bit value; as3export fails a body on any disassembly error
+        ins, errs = disassemble(bytes([0x25, 0xB8, 0xFE, 0xFF, 0xFF, 0x0F, 0x47]))
+        self.assertEqual(errs, [])
+        self.assertEqual(ins[0].operands[0][1], 0xFFFFFF38)
+
 
 class TestMalformed(unittest.TestCase):
     def test_every_truncation_is_reported(self):
