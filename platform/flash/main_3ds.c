@@ -652,6 +652,28 @@ static void gpu_dump(FILE *log, const GpuList *list, uint32_t frame)
 	fflush(log);
 }
 
+/* The DSP. libctru's ndspInit loads the DSP firmware from sdmc:/3ds/dspfirm.cdc (dumped from a console) and fails without
+   it. Azahar runs the DSP in HLE and does not need the firmware, but an Azahar SD card without the file gave a silent game
+   (runtime.log: ndspInit not 0). In Azahar only, a stand-in component is handed to libctru and ndspInit is tried once more.
+   The emulator is asked with svcGetSystemInfo(0x20000, 0) (Citra's "is this Citra", 1 or 2 in Citra and Azahar); a console
+   refuses that call, so a console without the firmware stays silent as before. From the hand-made Lume and Samorost 1
+   ports (audio_device.h), where a user log showed the silent start. *retried: the second try was made. */
+static Result sound_start(bool *retried)
+{
+	Result r = ndspInit();
+	*retried = false;
+	if (R_FAILED(r)) {
+		s64 emulator = 0;
+		if (R_SUCCEEDED(svcGetSystemInfo(&emulator, 0x20000, 0)) && (emulator == 1 || emulator == 2)) {
+			static const u8 standIn[] = "FlashPorter: stand-in DSP component for Azahar HLE audio";
+			ndspUseComponent(standIn, sizeof standIn, 0xFF, 0xFF);
+			*retried = true;
+			r = ndspInit();
+		}
+	}
+	return r;
+}
+
 /* the 3DS software keyboard (NativeKeyboard.open in lib_native, for an editable TextField):
    the text typed, or NULL when it was cancelled. TextField applies maxChars/restrict as it
    takes each character, so the keyboard only gives the text. */
@@ -728,7 +750,8 @@ int main(void)
 	/* the GPU path (flash_port.h): the frame is recorded and played by the GPU (platform/3ds/gpu.c);
 	   without video memory the stage is drawn on the CPU as before */
 	Flash_gpu = Gpu3ds_init();
-	Result ndspRes = ndspInit();
+	bool ndspStandIn = false;
+	Result ndspRes = sound_start(&ndspStandIn);
 	if (R_SUCCEEDED(ndspRes)) {
 		ndspSetOutputMode(NDSP_OUTPUT_STEREO);
 	}
@@ -786,8 +809,8 @@ int main(void)
 	bool isNew3ds = false;
 	APT_CheckNew3DS(&isNew3ds);
 	if (rlog) {
-		fprintf(rlog, "%s (translated Flixel); built " __DATE__ " " __TIME__ "; new3ds=%d; ndspInit 0x%08lX (0 = sound ok); autotest=%d\n",
-			Flash_game.title, isNew3ds, (unsigned long)ndspRes, autotest);
+		fprintf(rlog, "%s (translated Flixel); built " __DATE__ " " __TIME__ "; new3ds=%d; ndspInit 0x%08lX (0 = sound ok)%s; autotest=%d\n",
+			Flash_game.title, isNew3ds, (unsigned long)ndspRes, ndspStandIn ? " (no dspfirm.cdc: Azahar stand-in)" : "", autotest);
 		fprintf(rlog, "document %s, stage %dx%d, %.0f fps, drawing on the %s\n", Flash_game.document, Flash_game.width,
 			Flash_game.height, (double)Flash_game.frameRate, Flash_gpu ? "GPU" : "CPU");
 		/* How the console started us and which memory layout it chose: the same .cia was given the 64 MB region at
