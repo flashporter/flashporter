@@ -205,15 +205,17 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	bool pixelsShared; /* views look at these pixels: a write makes them this bitmap's own first */ \
 	uint8_t viewUnshares; /* how often a write had to copy them: written often, it gets no more views */ \
 	uint32_t *packed; /* while pixels == NULL: PACKED (flash.h): [colours][palette][an index byte a pixel] */ \
-	uint32_t packSlot; /* its place + 1 in the list of bitmaps that may be packed (flash.c), 0 = none */ \
-	uint32_t packGen; /* gen when last seen by BitmapData_packIdle */ \
-	uint16_t packIdle; /* frames since its pixels last changed or were made */ \
-	uint32_t packSeen; /* BitmapData_packIdle's frame when packIdle was last brought up to date */ \
-	uint8_t packAgain; /* how often it was unpacked soon after: it waits longer each time */ \
-	bool packNever; /* more than 256 colours: not packed (until it changes) */ \
+	struct { /* PACKED (flash.c): the list of bitmaps that may be packed, and when (audit T1: grouped) */ \
+		uint32_t slot; /* its place + 1 in that list, 0 = none */ \
+		uint32_t gen; /* gen when last seen by BitmapData_packIdle */ \
+		uint16_t idle; /* frames since its pixels last changed or were made */ \
+		uint32_t seen; /* BitmapData_packIdle's frame when idle was last brought up to date */ \
+		uint8_t again; /* how often it was unpacked soon after: it waits longer each time */ \
+		bool never; /* more than 256 colours: not packed (until it changes) */ \
+		uint32_t *old; /* the packed block it had before its pixels were made again: packed again at once if */ \
+		uint32_t oldGen; /* ... gen is still this (views may still look at that block) */ \
+	} pack; \
 	bool viewPacked; /* a view whose block is a PACKED one (viewStride: its row length) */ \
-	uint32_t *packedOld; /* the packed block it had before its pixels were made again: packed again at once if */ \
-	uint32_t packedOldGen; /* ... gen is still this (views may still look at that block) */ \
 	uint32_t viewSlot; /* its place + 1 in the list of views (flash.c), 0 = none */ \
 	const void *viewOf; /* a view: the BitmapData whose block it looks at (the GPU draws the view from its texture) */ \
 	const void *gpuAlias; /* a whole copy of this GPU surface, made this frame (gpu.c alias_of): drawn from it */ \

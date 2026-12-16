@@ -149,7 +149,7 @@ static uint32_t packFrame; /* BitmapData_packIdle's calls: the frames a bitmap's
 
 static void pack_note(BitmapData *bd)
 {
-	if (!BitmapData_packing || bd->packSlot != 0 || (int64_t)bd->width * bd->height < PACK_MIN) {
+	if (!BitmapData_packing || bd->pack.slot != 0 || (int64_t)bd->width * bd->height < PACK_MIN) {
 		return;
 	}
 	if (packCount == packCap) {
@@ -161,10 +161,10 @@ static void pack_note(BitmapData *bd)
 		packList = grown, packCap = cap;
 	}
 	packList[packCount++] = bd;
-	bd->packSlot = packCount;
-	bd->packIdle = 0;
-	bd->packSeen = packFrame;
-	bd->packGen = bd->gen;
+	bd->pack.slot = packCount;
+	bd->pack.idle = 0;
+	bd->pack.seen = packFrame;
+	bd->pack.gen = bd->gen;
 }
 
 /* the views (flash.h), so that a bitmap they look at can be packed: they are moved onto the packed block
@@ -205,15 +205,15 @@ static void view_forget(BitmapData *bd)
 static void pack_forget(BitmapData *bd)
 {
 	view_forget(bd);
-	if (bd->packSlot == 0) {
+	if (bd->pack.slot == 0) {
 		return;
 	}
-	uint32_t i = bd->packSlot - 1;
+	uint32_t i = bd->pack.slot - 1;
 	packList[i] = packList[--packCount];
 	if (i < packCount) {
-		packList[i]->packSlot = i + 1;
+		packList[i]->pack.slot = i + 1;
 	}
-	bd->packSlot = 0;
+	bd->pack.slot = 0;
 }
 
 #ifdef FLASH_BITMAP_CHECK
@@ -238,8 +238,8 @@ void BitmapData_check(const BitmapData *bd, const char *where)
 		bad = "viewOf and viewPixels disagree";
 	} else if (bd->gpuAuto && bd->cpuState > 2) {
 		bad = "cpuState above 2";
-	} else if (bd->packSlot != 0 && (bd->packSlot > packCount || packList[bd->packSlot - 1] != bd)) {
-		bad = "packSlot does not name it in the pack list";
+	} else if (bd->pack.slot != 0 && (bd->pack.slot > packCount || packList[bd->pack.slot - 1] != bd)) {
+		bad = "pack.slot does not name it in the pack list";
 	} else if (bd->viewSlot != 0 && (bd->viewSlot > viewCount || viewList[bd->viewSlot - 1] != bd)) {
 		bad = "viewSlot does not name it in the view list";
 	}
@@ -266,13 +266,13 @@ static void unpack_into(uint32_t *px, const uint32_t *packed, size_t n)
 static bool pack_now(BitmapData *bd)
 {
 	size_t n = (size_t)bd->width * (size_t)bd->height;
-	if (bd->packedOld != NULL && bd->packedOldGen == bd->gen) {
+	if (bd->pack.old != NULL && bd->pack.oldGen == bd->gen) {
 		/* unchanged since it was unpacked: its old packed block again (no scan, no second copy) */
-		uint32_t *again = bd->packedOld;
-		bd->packedOld = NULL;
+		uint32_t *again = bd->pack.old;
+		bd->pack.old = NULL;
 		return pack_with(bd, again);
 	}
-	bd->packedOld = NULL;
+	bd->pack.old = NULL;
 	const uint32_t *px = bd->pixels;
 	enum { SLOTS = 1024 };
 	uint32_t keys[SLOTS];
@@ -352,7 +352,7 @@ void BitmapData_packIdle(void)
 	}
 	/* PACK_SLICE bitmaps a frame, the list in turn (packCursor): every listed bitmap each frame was ~3 % of
 	   Snailiad's play in Azahar (2026-11-26). A bitmap's idle count goes up by the frames since it was last
-	   brought up to date (packSeen), so it is packed after as many frames as before. (The frames of a whole
+	   brought up to date (pack.seen), so it is packed after as many frames as before. (The frames of a whole
 	   round were added first: a bitmap listed in the middle of a round was packed at its first visit;
 	   audit, 2026-11-26.) */
 	packFrame++;
@@ -370,20 +370,20 @@ void BitmapData_packIdle(void)
 				!as3_gc_is_live(bd) ? "is not alive" : "has dead pixels", (unsigned long)bd->serial, (int)bd->width, (int)bd->height);
 			abort();
 		}
-		uint32_t since = packFrame - bd->packSeen;
-		bd->packSeen = packFrame;
-		if (bd->gen != bd->packGen) {
-			bd->packGen = bd->gen;
-			bd->packIdle = 0;
-			bd->packNever = false; /* new pixels: maybe few colours now */
+		uint32_t since = packFrame - bd->pack.seen;
+		bd->pack.seen = packFrame;
+		if (bd->gen != bd->pack.gen) {
+			bd->pack.gen = bd->gen;
+			bd->pack.idle = 0;
+			bd->pack.never = false; /* new pixels: maybe few colours now */
 			continue;
 		}
-		bd->packIdle = (uint32_t)bd->packIdle + since < 65535 ? (uint16_t)(bd->packIdle + since) : 65535;
-		uint32_t wait = (uint32_t)PACK_IDLE << (bd->packAgain < 6 ? bd->packAgain : 6);
+		bd->pack.idle = (uint32_t)bd->pack.idle + since < 65535 ? (uint16_t)(bd->pack.idle + since) : 65535;
+		uint32_t wait = (uint32_t)PACK_IDLE << (bd->pack.again < 6 ? bd->pack.again : 6);
 		/* PACK_BUDGET pixels looked at a frame (one bitmap at least): a try that failed (more than 256
 		   colours) was not counted, so one frame could scan every large idle bitmap (audit PF-15,
 		   pack_now was 4 % of Snailiad's menu in Azahar's profile, 2026-11-26) */
-		if (bd->pixels == NULL || bd->packNever || bd->packIdle < wait || packedNow >= PACK_BUDGET ||
+		if (bd->pixels == NULL || bd->pack.never || bd->pack.idle < wait || packedNow >= PACK_BUDGET ||
 			bd->viewPixels != NULL || bd->gpuSurface || bd->gpuView || bd->gpuAuto || bd == Gpu_screen || bd->ctPending ||
 			bd->disposed || bd->stereoTwin != NULL || bd == Stereo_left || bd == Stereo_right) {
 			continue;
@@ -393,7 +393,7 @@ void BitmapData_packIdle(void)
 		}
 		packedNow += (uint32_t)(bd->width * bd->height);
 		if (!pack_now(bd)) {
-			bd->packNever = true;
+			bd->pack.never = true;
 		}
 	}
 	packCursor = end;
@@ -477,14 +477,14 @@ uint32_t *BitmapData_pixelsNow(const BitmapData *cbd)
 	if (bd->packed != NULL) {
 		/* packed (flash.h): made again; needed again soon after packing, it waits longer next time */
 		unpack_into(px, bd->packed, (size_t)width * (size_t)height);
-		as3_store_ptr(&bd->packedOld, bd->packed); /* packed again as it is while these pixels do not change */
-		bd->packedOldGen = bd->gen;
+		as3_store_ptr(&bd->pack.old, bd->packed); /* packed again as it is while these pixels do not change */
+		bd->pack.oldGen = bd->gen;
 		bd->packed = NULL;
-		if (bd->packIdle < 4 * PACK_IDLE && bd->packAgain < 255) {
-			bd->packAgain++;
+		if (bd->pack.idle < 4 * PACK_IDLE && bd->pack.again < 255) {
+			bd->pack.again++;
 		}
-		bd->packIdle = 0;
-		bd->packSeen = packFrame;
+		bd->pack.idle = 0;
+		bd->pack.seen = packFrame;
 		as3_store_ptr(&bd->pixels, px);
 		pack_note(bd); /* one loaded packed (a palette image) is in no list yet */
 		return px;
@@ -558,7 +558,7 @@ void BitmapData_fromEmbed(BitmapData *self, const char *embedName)
 	self->viewOf = NULL;
 	self->viewPacked = false;
 	self->packed = NULL;
-	self->packedOld = NULL;
+	self->pack.old = NULL;
 	if (src->packed != NULL) {
 		/* a palette image (tools/port.py), loaded packed: it stays so */
 		self->pixels = NULL;
@@ -2311,7 +2311,7 @@ static bool copy_as_view(BitmapData *self, const BitmapData *source, Rectangle r
 	   horse, whose framePixels was packed while it stood, galloped in its standing frame for ever, on the
 	   PC and the 3DS (2026-11-25; tests @pack_view) */
 	self->packed = NULL;
-	self->packedOld = NULL;
+	self->pack.old = NULL;
 	as3_store_ptr(&self->viewPixels, block); /* the barrier (as3.h): the block may be young, self old */
 	as3_store_ptr((void **)&self->viewOf, (void *)of);
 	self->viewStride = stride, self->viewX = x, self->viewY = y;

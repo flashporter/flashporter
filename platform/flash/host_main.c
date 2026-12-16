@@ -152,9 +152,9 @@ static void note_bitmap(void *object, void *arg)
 		if (px >= 16384 && unpackedShown < 25) { /* the large ones with pixels: why they are not packed */
 			unpackedShown++;
 			fprintf(stderr, "  with pixels: %4d x %4d  %s%s%s%s%s%s idle %u gen %u\n", bd->width, bd->height,
-				bd->pixelsShared ? "views-of-it " : "", bd->packNever ? "over-256-colours " : "", bd->gpuSurface ? "gpu-surface " : "",
-				bd->gpuView ? "camera " : "", bd->packSlot == 0 ? "not-listed " : "", bd->packAgain ? "unpacked-again " : "",
-				(unsigned)bd->packIdle, (unsigned)bd->gen);
+				bd->pixelsShared ? "views-of-it " : "", bd->pack.never ? "over-256-colours " : "", bd->gpuSurface ? "gpu-surface " : "",
+				bd->gpuView ? "camera " : "", bd->pack.slot == 0 ? "not-listed " : "", bd->pack.again ? "unpacked-again " : "",
+				(unsigned)bd->pack.idle, (unsigned)bd->gen);
 		}
 	} else if (bd->packed != NULL) {
 		packedCount++, packedAsPixels += px * 4, packedBytes += px + 4u * (1u + bd->packed[0]);
