@@ -2074,6 +2074,9 @@ const char *any_className(Any a)
 	case ANY_T_POINT: return "Point";
 	case ANY_T_RECT: return "Rectangle";
 	case ANY_T_RAW: return "Object";
+	/* Flash names undefined's type "void" (getQualifiedClassName() and getQualifiedClassName(undefined));
+	   it was "null" */
+	case ANY_T_UNDEF: return "void";
 	default: return "null";
 	}
 }
