@@ -310,7 +310,7 @@ class EmitCalls:
                 return E("parseIntRadix(%s, %s)" % (self.text(args[0]), self.conv(args[1], "int", "int32_t")), "Number")
             return E("parseInt(%s)" % self.text(args[0]), "Number")
         if name == "parseFloat":
-            return E("as3_str_num(%s)" % self.text(args[0]), "Number")
+            return E("as3_parseFloat(%s)" % self.text(args[0]), "Number")
         if name == "isNaN":
             return E("isnan(%s)" % self.conv(args[0], "Number", "Number"), "Boolean")
         if name == "isFinite":

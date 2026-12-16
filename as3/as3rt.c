@@ -578,6 +578,51 @@ Number as3_str_num(const char *s)
 	return *end ? NAN : v;
 }
 
+/* parseFloat(s): unlike Number(s), it reads the longest decimal number at the start of s and ignores what
+   follows ("3.5e2px" is 350, "12abc" is 12), gives NaN for "" or no digits, and does not read hex
+   ("0x10" is 0). It was translated as Number(s), which gave NaN for "3.5e2px" and 0 for "". */
+Number as3_parseFloat(const char *s)
+{
+	if (s == NULL) {
+		return NAN; /* parseFloat(null): parseFloat("null") */
+	}
+	while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r' || *s == '\f' || *s == '\v') {
+		s++;
+	}
+	const char *p = s + (*s == '+' || *s == '-');
+	if (strncmp(p, "Infinity", 8) == 0) {
+		return *s == '-' ? -INFINITY : INFINITY;
+	}
+	size_t digits = 0;
+	while (*p >= '0' && *p <= '9') {
+		p++, digits++;
+	}
+	if (*p == '.') {
+		p++;
+		while (*p >= '0' && *p <= '9') {
+			p++, digits++;
+		}
+	}
+	if (digits == 0) {
+		return NAN;
+	}
+	if (*p == 'e' || *p == 'E') {
+		const char *q = p + 1;
+		q += (*q == '+' || *q == '-');
+		if (*q >= '0' && *q <= '9') {
+			while (*q >= '0' && *q <= '9') {
+				q++;
+			}
+			p = q;
+		}
+	}
+	size_t n = (size_t)(p - s);
+	char small[64], *text = n < sizeof small ? small : as3_alloc_atomic(n + 1);
+	memcpy(text, s, n);
+	text[n] = 0;
+	return strtod(text, NULL);
+}
+
 const char *as3_num_toString(Number n, int32_t radix)
 {
 	/* Infinity and NaN are written as such in any radix; a whole number of any size digit by digit in

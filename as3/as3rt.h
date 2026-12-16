@@ -263,7 +263,8 @@ const char *as3_num_str(Number n);            /* String(n) */
 const char *as3_bool_str(bool b);
 const char *as3_obj_str(const void *object);  /* "[object Name]" */
 Number as3_obj_num(const void *object);       /* Number(object): its valueOf(), else its string as a number */
-Number as3_str_num(const char *s);            /* Number(s) / parseFloat(s) */
+Number as3_str_num(const char *s);            /* Number(s) */
+Number as3_parseFloat(const char *s);         /* parseFloat(s): the number at the start of s, NaN when none */
 /* AVM2 relational operators on two Strings: < 0, 0, > 0 by characters when both are strings, else
    the difference of their numbers (null -> 0; NaN when one is not a number: every comparison false) */
 Number as3_str_compare(const char *a, const char *b);
