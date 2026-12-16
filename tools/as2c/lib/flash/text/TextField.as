@@ -202,21 +202,35 @@ package flash.text
 			return out;
 		}
 
-		// the text of the HTML without its tags; <br> and </p> end a line; the usual entities
+		// the text of the HTML without its tags; <br> and </p> end a line; the usual entities. The tags open at the
+		// first character (<font color size face letterspacing>, <b>, <i>, <u>, <p align>, <a href target>,
+		// <textformat leading leftmargin rightmargin indent blockindent>) set the field's format over the default
+		// (TEXTFIELD_AUDIT Y3). ADAPTATION: one format for the whole text, so it is the first character's, as
+		// getTextFormat(0, 1) gives in Flash; a later tag changes nothing.
 		public function set htmlText(value:String):void
 		{
 			var out:String = "";
 			var i:int = 0;
+			var cur:TextFormat = new TextFormat();
+			var open:Array = [];
+			var first:TextFormat = null;
 			while (i < value.length) {
 				var ch:String = value.charAt(i);
+				if (first == null && ch != "<")
+					first = cur.copy(); /* the first character (an entity too) */
 				if (ch == "<") {
 					var end:int = value.indexOf(">", i);
 					if (end < 0)
 						break;
-					var tag:String = value.substring(i + 1, end).toLowerCase();
+					var raw:String = value.substring(i + 1, end);
+					var tag:String = raw.toLowerCase();
 					if (tag == "br" || tag == "br/" || tag == "br /" || tag == "/p" ||
-						tag == "sbr" || tag == "sbr/" || tag == "sbr /")
+						tag == "sbr" || tag == "sbr/" || tag == "sbr /") {
+						if (first == null)
+							first = cur.copy();
 						out += "\r";
+					} else if (first == null)
+						cur = htmlTag(raw, tag, cur, open);
 					i = end + 1;
 				} else if (ch == "&") {
 					var semi:int = value.indexOf(";", i);
@@ -236,7 +250,114 @@ package flash.text
 			}
 			if (out.length > 0 && out.charAt(out.length - 1) == "\r")
 				out = out.substring(0, out.length - 1);
+			var tags:TextFormat = first != null ? first : cur;
+			// the same text in the same format: nothing changes (a game sets htmlText every frame, as text)
+			var target:TextFormat = _default.copy();
+			target.mergeFrom(tags);
+			if (toCR(out) == _text && _lines != null && sameFormat(target, _format))
+				return;
 			text = out;
+			// only when it changes the format: a field that keeps its default format keeps text's shortcut for a
+			// text set again (the getter's <P ALIGN="LEFT"> comes back)
+			var merged:TextFormat = _format.copy();
+			merged.mergeFrom(tags);
+			if (!sameFormat(merged, _format))
+				setTextFormat(tags);
+		}
+
+		private static function sameFormat(a:TextFormat, b:TextFormat):Boolean
+		{
+			return a.font == b.font && a.size == b.size && a.color == b.color && a.bold == b.bold &&
+				a.italic == b.italic && a.underline == b.underline && a.url == b.url && a.target == b.target &&
+				a.align == b.align && a.leftMargin == b.leftMargin && a.rightMargin == b.rightMargin &&
+				a.indent == b.indent && a.leading == b.leading && a.letterSpacing == b.letterSpacing &&
+				a.blockIndent == b.blockIndent;
+		}
+
+		// one tag of htmlText before the first character: an opening tag sets its attributes on a copy of the
+		// format (the old one kept on open), its closing tag takes the old one back
+		private function htmlTag(raw:String, tag:String, cur:TextFormat, open:Array):TextFormat
+		{
+			var closing:Boolean = tag.charAt(0) == "/";
+			var name:String = (closing ? tag.substring(1) : tag).split(" ")[0].split("/")[0];
+			var known:Boolean = name == "font" || name == "b" || name == "i" || name == "u" || name == "p" ||
+				name == "a" || name == "textformat";
+			if (!known)
+				return cur;
+			if (closing)
+				return open.length > 0 ? TextFormat(open.pop()) : cur;
+			if (tag.charAt(tag.length - 1) == "/")
+				return cur; /* <b/>: opens and closes at once */
+			open.push(cur);
+			var f:TextFormat = cur.copy();
+			if (name == "b")
+				f.bold = true;
+			else if (name == "i")
+				f.italic = true;
+			else if (name == "u")
+				f.underline = true;
+			var v:String;
+			if (name == "font") {
+				v = htmlAttr(raw, tag, "color");
+				if (v != null && v.charAt(0) == "#")
+					f.color = uint(parseInt(v.substring(1), 16));
+				v = htmlAttr(raw, tag, "size");
+				if (v != null) {
+					var base:int = f.size != null ? int(f.size) : _default.size != null ? int(_default.size) : 12;
+					var n:int = parseInt(v.charAt(0) == "+" ? v.substring(1) : v);
+					f.size = v.charAt(0) == "+" || v.charAt(0) == "-" ? base + n : n;
+				}
+				v = htmlAttr(raw, tag, "face");
+				if (v != null)
+					f.font = v;
+				v = htmlAttr(raw, tag, "letterspacing");
+				if (v != null)
+					f.letterSpacing = Number(v);
+			} else if (name == "p") {
+				v = htmlAttr(raw, tag, "align");
+				if (v != null)
+					f.align = v.toLowerCase();
+			} else if (name == "a") {
+				v = htmlAttr(raw, tag, "href");
+				if (v != null)
+					f.url = v;
+				v = htmlAttr(raw, tag, "target");
+				if (v != null)
+					f.target = v;
+			} else if (name == "textformat") {
+				v = htmlAttr(raw, tag, "leading");
+				if (v != null && v != "")
+					f.leading = int(v);
+				v = htmlAttr(raw, tag, "leftmargin");
+				if (v != null && v != "")
+					f.leftMargin = int(v);
+				v = htmlAttr(raw, tag, "rightmargin");
+				if (v != null && v != "")
+					f.rightMargin = int(v);
+				v = htmlAttr(raw, tag, "indent");
+				if (v != null && v != "")
+					f.indent = int(v);
+				v = htmlAttr(raw, tag, "blockindent");
+				if (v != null && v != "")
+					f.blockIndent = int(v);
+			}
+			return f;
+		}
+
+		// the value of an attribute of a tag (name="v", name='v' or name=v), its case kept; null when there is none
+		private static function htmlAttr(raw:String, tag:String, name:String):String
+		{
+			var at:int = tag.indexOf(" " + name + "=");
+			if (at < 0)
+				return null;
+			var p:int = at + name.length + 2;
+			var q:String = raw.charAt(p);
+			if (q == "\"" || q == "'") {
+				var close:int = raw.indexOf(q, p + 1);
+				return close < 0 ? raw.substring(p + 1) : raw.substring(p + 1, close);
+			}
+			var stop:int = raw.indexOf(" ", p);
+			return stop < 0 ? raw.substring(p) : raw.substring(p, stop);
 		}
 
 		public function get length():int
