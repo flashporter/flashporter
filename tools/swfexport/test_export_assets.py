@@ -216,12 +216,21 @@ class ExportTest(unittest.TestCase):
         self.assertTrue(any("DefineBitsLossless2" in e["where"] for e in man["errors"]), man["errors"])
 
     def test_reader_crash_falls_back_to_raw_tags(self):
-        # a PlaceObject2 whose matrix bit is set but has no bytes makes swf.read raise;
-        # the raw tag walk must still export
+        # make the avm1 reader raise, whatever SWF stops it today: the raw tag walk
+        # must still export, and the error must say what stopped the reader
+        from unittest import mock
+        with mock.patch.object(ea.swf, "read", side_effect=RuntimeError("forced reader failure")):
+            rc, out, man = self.export(swf(binary_data(7, b"still here")), "binary")
+        self.assertEqual(rc, 0)
+        self.assertTrue(any(e["error"] == "the avm1 reader stopped: RuntimeError: forced reader failure"
+                            for e in man["errors"]), man["errors"])
+        self.assertEqual((out / "binary" / "7.bin").read_bytes(), b"still here")
+
+    def test_truncated_placement_still_exports(self):
+        # a PlaceObject2 whose matrix bit is set but has no bytes: the avm1 reader
+        # used to raise on it and now reads past it; either way the binary survives
         broken = tag(26, struct.pack("<BH", 0x04, 0))
         rc, out, man = self.export(swf(broken, binary_data(7, b"still here")), "binary")
-        self.assertTrue(man["errors"])
-        self.assertTrue(any("avm1 reader stopped" in e["error"] for e in man["errors"]), man["errors"])
         self.assertEqual((out / "binary" / "7.bin").read_bytes(), b"still here")
 
     def test_zws(self):

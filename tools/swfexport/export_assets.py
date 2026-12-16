@@ -122,7 +122,7 @@ def load(path):
         movie = read_movie(path)
     except Exception as e:
         movie = None
-        errors.append((str(path), "the avm1 reader stopped: %s" % e))
+        errors.append((str(path), "the avm1 reader stopped: %s: %s" % (type(e).__name__, e)))
     if movie is not None:
         errors.extend(movie.errors)
         return movie, list(movie_tags(movie)), errors
