@@ -707,6 +707,7 @@ As3List *Xml_children(const As3Xml *x);
 As3List *Xml_elements(const As3Xml *x, const char *name);
 As3List *Xml_descendants(const As3Xml *x, const char *name);
 As3List *Xml_attributes(const As3Xml *x);
+As3List *Xml_attrList(const As3Xml *x, const char *name); /* x.@name, x.@* as attribute nodes */
 As3List *Xml_text(const As3Xml *x);
 As3Xml *Xml_appendChild(As3Xml *x, Any child);
 As3Xml *Xml_first(const As3List *list); /* an XMLList used as one XML */

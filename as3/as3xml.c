@@ -471,12 +471,28 @@ As3List *Xml_descendants(const As3Xml *x, const char *name)
 
 As3List *Xml_attributes(const As3Xml *x)
 {
+	return Xml_attrList(x, "*");
+}
+
+/* x.@name as an XMLList: the attribute called name, or every attribute for "*" (an empty list when there is none).
+   XML_AUDIT X-01: o["@id"] looked for a child element called "@id". ADAPTATION: the nodes are copies (Flash's are
+   the element's own), so setting one does not change the element; their parent() is the element, as in Flash. */
+As3List *Xml_attrList(const As3Xml *x, const char *name)
+{
+	if (name == NULL) {
+		name = "null"; /* as Xml_attr */
+	}
+	bool all = strcmp(name, "*") == 0;
 	As3List *out = List_new();
 	for (uint32_t i = 0; x != NULL && i < x->attrCount; i++) {
+		if (!all && strcmp(x->attrNames[i], name) != 0) {
+			continue;
+		}
 		/* XML nodes: Level Up! takes them with for each (var a:XML ...), and a string was parsed as markup then: "" (T_XmlIndex) */
 		As3Xml *a = xml_new(x->attrNames[i]);
 		a->text = x->attrValues[i];
 		a->attribute = true;
+		AS3_STORE_WB(As3Xml *, a->parentNode, (As3Xml *)x);
 		List_push(out, any_obj(a));
 	}
 	return out;

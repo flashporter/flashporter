@@ -4615,7 +4615,8 @@ Any dyn_get_in(const As3Class *scope, Any object, const char *name)
 			return any_num(closure_length(object.u.p));
 		}
 		if (k == &As3Xml_class) {
-			return any_obj(Xml_child(object.u.p, name));
+			/* o["@id"], o["@*"]: the attributes as an XMLList, not a child element called "@id" (XML_AUDIT X-01) */
+			return any_obj(name[0] == '@' ? Xml_attrList(object.u.p, name + 1) : Xml_child(object.u.p, name));
 		}
 		if (as3_is_bytes_class(k)) {
 			/* an untyped ByteArray (Snailiad's save code reads data.length through `*`: "no such member
@@ -5386,6 +5387,10 @@ static bool xml_delete(As3Xml *x, const char *name)
 		return false;
 	}
 	if (name[0] == '@') {
+		if (strcmp(name, "@*") == 0) { /* every attribute, not one called "*" (XML_AUDIT X-01) */
+			x->attrCount = 0;
+			return true;
+		}
 		for (uint32_t i = 0; i < x->attrCount; i++)
 			if (strcmp(x->attrNames[i], name + 1) == 0) {
 				for (uint32_t j = i + 1; j < x->attrCount; j++) {
