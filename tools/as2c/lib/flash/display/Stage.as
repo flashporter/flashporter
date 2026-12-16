@@ -61,6 +61,7 @@ package flash.display
 		// when invalidate() was called since the last frame (audit AUD-040: the last two were never sent)
 		public function enterFrame():void
 		{
+			Sprite.followDrag(); // a sprite in startDrag goes where the pointer is now
 			MovieClip.runFrameScripts(); // of the clips made since the last frame
 			MovieClip.advanceAll();
 			MovieClip.runFrameScripts();
