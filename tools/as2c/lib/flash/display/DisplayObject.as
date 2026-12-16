@@ -319,14 +319,11 @@ package flash.display
 			}
 		}
 
-		// the transform from this object's space to its parent's
+		// the transform from this object's space to its parent's (its 2x2 part: localNow)
 		public function localMatrix():Array
 		{
-			if (_skew)
-				return [_ma, _mb, _mc, _md, x, y];
-			if (_rotation == 0)
-				return [scaleX, 0, 0, scaleY, x, y];
-			return [_rotCos * scaleX, _rotSin * scaleX, -_rotSin * scaleY, _rotCos * scaleY, x, y];
+			localNow();
+			return [lA, lB, lC, lD, x, y];
 		}
 
 		// concatMatrix(localMatrix(), m) in one Array, the same arithmetic; m itself when this object adds
@@ -413,18 +410,8 @@ package flash.display
 				dst.ty = x * m.b + y * m.d + m.ty;
 				return dst;
 			}
-			var la:Number, lb:Number, lc:Number, ld:Number;
-			if (_skew) {
-				la = _ma;
-				lb = _mb;
-				lc = _mc;
-				ld = _md;
-			} else {
-				la = _rotCos * scaleX;
-				lb = _rotSin * scaleX;
-				lc = -_rotSin * scaleY;
-				ld = _rotCos * scaleY;
-			}
+			localNow();
+			var la:Number = lA, lb:Number = lB, lc:Number = lC, ld:Number = lD;
 			dst.a = la * m.a + lb * m.c;
 			dst.b = la * m.b + lb * m.d;
 			dst.c = lc * m.a + ld * m.c;
@@ -444,14 +431,26 @@ package flash.display
 
 		public static function invertMatrix(m:Array):Array
 		{
-			var det:Number = m[0] * m[3] - m[1] * m[2];
-			if (det == 0)
-				return [0, 0, 0, 0, -m[4], -m[5]];
-			var a:Number = m[3] / det;
-			var b:Number = -m[1] / det;
-			var c:Number = -m[2] / det;
-			var d:Number = m[0] / det;
-			return [a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])];
+			invertInto(m[0], m[1], m[2], m[3], m[4], m[5]);
+			return [iA, iB, iC, iD, iX, iY];
+		}
+
+		// the inverse of (a, b, c, d, tx, ty) into iA..iY; a matrix with no inverse (det 0): 0, 0, 0, 0, -tx, -ty
+		private static var iA:Number, iB:Number, iC:Number, iD:Number, iX:Number, iY:Number;
+		private static function invertInto(a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
+		{
+			var det:Number = a * d - b * c;
+			if (det == 0) {
+				iA = 0, iB = 0, iC = 0, iD = 0, iX = -tx, iY = -ty;
+				return;
+			}
+			var na:Number = d / det;
+			var nb:Number = -b / det;
+			var nc:Number = -c / det;
+			var nd:Number = a / det;
+			iA = na, iB = nb, iC = nc, iD = nd;
+			iX = -(na * tx + nc * ty);
+			iY = -(nb * tx + nd * ty);
 		}
 
 		// this object's space to the space of the top of its tree (the stage when on it)
@@ -466,6 +465,9 @@ package flash.display
 		// concatenatedMatrix() as six numbers in cA..cY, without Arrays (Flixel reads mouseX / mouseY every
 		// frame: globalToLocal); the arithmetic of localMatrix and concatMatrix, in the same order
 		private static var cA:Number, cB:Number, cC:Number, cD:Number, cX:Number, cY:Number;
+		// the 2x2 part of this object's own matrix (scale, rotation or a skew matrix), the one place it is
+		// worked out: localMatrix, matrixInTo, the bounds and concatenatedNow read it (audit DR1). Read lA..lD
+		// before the next call that may run localNow again.
 		private static var lA:Number, lB:Number, lC:Number, lD:Number;
 		private function localNow():void
 		{
@@ -503,18 +505,8 @@ package flash.display
 		public function globalToLocal(point:Point):Point
 		{
 			concatenatedNow();
-			// invertMatrix
-			var det:Number = cA * cD - cB * cC;
-			var a:Number = 0, b:Number = 0, c:Number = 0, d:Number = 0, tx:Number = -cX, ty:Number = -cY;
-			if (det != 0) {
-				a = cD / det;
-				b = -cB / det;
-				c = -cC / det;
-				d = cA / det;
-				tx = -(a * cX + c * cY);
-				ty = -(b * cX + d * cY);
-			}
-			return new Point(a * point.x + c * point.y + tx, b * point.x + d * point.y + ty);
+			invertInto(cA, cB, cC, cD, cX, cY);
+			return new Point(iA * point.x + iC * point.y + iX, iB * point.x + iD * point.y + iY);
 		}
 
 		// the object's own content in its own space: [left, top, right, bottom], or null when it has
@@ -584,33 +576,17 @@ package flash.display
 		// through this object's own matrix (localMatrix), then (a, b, c, d, tx, ty): concatMatrix(localMatrix(), m)
 		public function addBoundsAsChild(a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
 		{
-			var la:Number = scaleX, lb:Number = 0, lc:Number = 0, ld:Number = scaleY;
-			if (_skew) {
-				la = _ma;
-				lb = _mb;
-				lc = _mc;
-				ld = _md;
-			} else if (_rotation != 0) {
-				la = _rotCos * scaleX;
-				lb = _rotSin * scaleX;
-				lc = -_rotSin * scaleY;
-				ld = _rotCos * scaleY;
-			}
+			localNow();
+			var la:Number = lA, lb:Number = lB, lc:Number = lC, ld:Number = lD;
 			addBounds(la * a + lb * c, la * b + lb * d, lc * a + ld * c, lc * b + ld * d, x * a + y * c + tx, x * b + y * d + ty);
 		}
 
 		// the bounds through this object's own matrix only (width, height)
 		private function addBoundsLocal():void
 		{
-			if (_skew) {
-				addBounds(_ma, _mb, _mc, _md, x, y);
-				return;
-			}
-			if (_rotation == 0) {
-				addBounds(scaleX, 0, 0, scaleY, x, y);
-				return;
-			}
-			addBounds(_rotCos * scaleX, _rotSin * scaleX, -_rotSin * scaleY, _rotCos * scaleY, x, y);
+			localNow();
+			var la:Number = lA, lb:Number = lB, lc:Number = lC, ld:Number = lD;
+			addBounds(la, lb, lc, ld, x, y);
 		}
 
 		// one measure: what was being added up around it is kept (a contentRect may measure another object)
@@ -667,16 +643,8 @@ package flash.display
 				concatenatedNow();
 				var a:Number = cA, b:Number = cB, c:Number = cC, d:Number = cD, tx:Number = cX, ty:Number = cY;
 				targetCoordinateSpace.concatenatedNow();
-				var det:Number = cA * cD - cB * cC;
-				var ia:Number = 0, ib:Number = 0, ic:Number = 0, id:Number = 0, itx:Number = -cX, ity:Number = -cY;
-				if (det != 0) {
-					ia = cD / det;
-					ib = -cB / det;
-					ic = -cC / det;
-					id = cA / det;
-					itx = -(ia * cX + ic * cY);
-					ity = -(ib * cX + id * cY);
-				}
+				invertInto(cA, cB, cC, cD, cX, cY);
+				var ia:Number = iA, ib:Number = iB, ic:Number = iC, id:Number = iD, itx:Number = iX, ity:Number = iY;
 				ok = boundsMeasure(0, a * ia + b * ic, a * ib + b * id,
 					c * ia + d * ic, c * ib + d * id,
 					tx * ia + ty * ic + itx, tx * ib + ty * id + ity);
