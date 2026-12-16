@@ -423,6 +423,9 @@ class _Parser:
         except DecodeError as e:
             self.fail(label, "count: %s" % e)
             return [default()]
+        if count - 1 > self.r.left():   # every entry is at least one byte
+            self.fail(label, "count %d, %d bytes left" % (count, self.r.left()))
+            return [default()]
         out = [default()]
         for i in range(1, count):
             if self.lost:
@@ -541,8 +544,8 @@ class _Parser:
         code_len = self.r.u30()
         b.code = self.r.take(code_len)
         n = self.r.u30()
-        if n > self.r.left():
-            raise DecodeError("exception count %d, %d bytes left" % (n, self.r.left()))
+        if n * 5 > self.r.left():   # five u30 each, at least one byte a u30
+            raise DecodeError("exception count %d needs %d bytes, %d left" % (n, n * 5, self.r.left()))
         for _ in range(n):
             b.exceptions.append(Exception(
                 self.r.u30(), self.r.u30(), self.r.u30(), self.r.u30(), self.r.u30()))

@@ -304,6 +304,23 @@ class TestMalformed(unittest.TestCase):
         self.assertTrue(any("multinames[1]" in where for where, _why in abc.errors),
                         abc.errors)
 
+    def test_pool_count_past_the_data_is_reported_at_the_count(self):
+        data = bytearray(minimal_abc())
+        data[4:5] = u30(1000)             # int pool count; far fewer bytes follow
+        abc = parse(bytes(data))
+        self.assertEqual(len(abc.errors), 1, abc.errors)
+        where, why = abc.errors[0]
+        self.assertEqual(where, "cpool ints")
+        self.assertTrue(why.startswith("count 1000, "), why)
+
+    def test_exception_count_needs_five_bytes_each(self):
+        data = bytearray(minimal_abc())
+        self.assertEqual(data[31:33], u30(0) + u30(0))   # exception count, trait count
+        data[31:32] = u30(1)              # one exception: five u30, one byte left
+        abc = parse(bytes(data))
+        self.assertEqual(abc.errors, [("method bodies[0]",
+                                       "exception count 1 needs 5 bytes, 1 left")])
+
     def test_bad_header(self):
         abc = parse(b"\x10")
         self.assertTrue(abc.errors)
