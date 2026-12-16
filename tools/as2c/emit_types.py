@@ -224,6 +224,10 @@ class EmitTypes:
             return "as3_obj_str(%s)" % c
         if ct == "As3Xml *" and sct == "As3List *":
             return self.xml_first(e)
+        if ct == "As3Xml *" and sct == "const char *":
+            # AVM2's coerce XML parses a String, and a null one stays null (XML_AUDIT X-19): the pointer cast
+            # below read the text's memory as an As3Xml
+            return "any_to_xml(any_str(%s))" % c
         if ct in VALUE_STRUCTS:
             if sct == ct + " *" or sct == "const " + ct + " *":
                 return "(*%s)" % c
