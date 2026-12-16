@@ -2,6 +2,7 @@
 // written back on close. A missing file opened to read: Flash's IOError #3003.
 package flash.filesystem
 {
+	import flash.errors.IllegalOperationError;
 	import flash.errors.IOError;
 	import flash.events.EventDispatcher;
 	import flash.utils.ByteArray;
@@ -49,20 +50,34 @@ package flash.filesystem
 		public function get position():Number { return bytes != null ? bytes.position : 0; }
 		public function set position(value:Number):void { if (bytes != null) bytes.position = uint(value); }
 
-		public function readUTFBytes(length:uint):String { return bytes.readUTFBytes(length); }
-		public function readMultiByte(length:uint, charSet:String):String { return bytes.readUTFBytes(length); }
-		public function readUTF():String { return bytes.readUTF(); }
-		public function readByte():int { return bytes.readByte(); }
-		public function readUnsignedByte():uint { return bytes.readUnsignedByte(); }
-		public function readInt():int { return bytes.readInt(); }
-		public function readBytes(target:ByteArray, offset:uint = 0, length:uint = 0):void { bytes.readBytes(target, offset, length); }
+		public function readUTFBytes(length:uint):String { return stream().readUTFBytes(length); }
+		public function readMultiByte(length:uint, charSet:String):String { return stream().readUTFBytes(length); }
+		public function readUTF():String { return stream().readUTF(); }
+		public function readByte():int { return stream().readByte(); }
+		public function readUnsignedByte():uint { return stream().readUnsignedByte(); }
+		public function readInt():int { return stream().readInt(); }
+		public function readBytes(target:ByteArray, offset:uint = 0, length:uint = 0):void { stream().readBytes(target, offset, length); }
 
-		public function writeUTFBytes(value:String):void { bytes.writeUTFBytes(value); }
-		public function writeMultiByte(value:String, charSet:String):void { bytes.writeUTFBytes(value); }
-		public function writeUTF(value:String):void { bytes.writeUTF(value); }
-		public function writeByte(value:int):void { bytes.writeByte(value); }
-		public function writeInt(value:int):void { bytes.writeInt(value); }
-		public function writeBytes(source:ByteArray, offset:uint = 0, length:uint = 0):void { bytes.writeBytes(source, offset, length); }
-		public function truncate():void { bytes.length = bytes.position; }
+		public function writeUTFBytes(value:String):void { stream().writeUTFBytes(value); }
+		public function writeMultiByte(value:String, charSet:String):void { stream().writeUTFBytes(value); }
+		public function writeUTF(value:String):void { stream().writeUTF(value); }
+		public function writeByte(value:int):void { stream().writeByte(value); }
+		public function writeInt(value:int):void { stream().writeInt(value); }
+		public function writeBytes(source:ByteArray, offset:uint = 0, length:uint = 0):void { stream().writeBytes(source, offset, length); }
+		public function truncate():void
+		{
+			if (bytes == null)
+				throw new IllegalOperationError("Error #2037: Functions called in incorrect sequence, or earlier call was unsuccessful.", 2037);
+			bytes.length = bytes.position;
+		}
+
+		// the bytes of an open stream: a read or write after close() (or before open) is AIR's IOError, not a #1009 on
+		// the null ByteArray (audit NK5)
+		private function stream():ByteArray
+		{
+			if (bytes == null)
+				throw new IOError("Error #2029: This URLStream object does not have a stream opened.", 2029);
+			return bytes;
+		}
 	}
 }
