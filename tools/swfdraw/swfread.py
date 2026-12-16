@@ -30,6 +30,8 @@ class Cursor:
         return len(self.data) - (self.pos >> 3)
 
     def bits(self, n):
+        if self.pos + n > len(self.data) * 8:   # the same EOFError as take(), not an IndexError
+            raise EOFError("wanted %d bits at bit %d, %d left" % (n, self.pos, len(self.data) * 8 - self.pos))
         v = 0
         for _ in range(n):
             byte = self.data[self.pos >> 3]

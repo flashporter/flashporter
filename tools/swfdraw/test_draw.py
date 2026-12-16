@@ -726,6 +726,20 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(pixel(rgba, w, 75, 75), (255, 0, 0, 255))
 
 
+class CursorTest(unittest.TestCase):
+    def test_bits_past_the_end_is_an_eof_error(self):
+        from swfread import Cursor, read_rect
+        c = Cursor(b"\xa5")
+        self.assertEqual(c.bits(3), 0b101)
+        with self.assertRaisesRegex(EOFError, "wanted 6 bits at bit 3, 5 left"):
+            c.bits(6)
+        self.assertEqual(c.bits(5), 0b00101)      # nothing was taken by the failed read
+        with self.assertRaises(EOFError):
+            c.signed(1)
+        with self.assertRaises(EOFError):         # a RECT of 31-bit fields in two bytes
+            read_rect(Cursor(b"\xf8\x00"))
+
+
 class MatrixTest(unittest.TestCase):
     def test_scale(self):
         inner = [place2(1, 1, matrix(2.0, 0, 0, 2.0)), show_frame()]
