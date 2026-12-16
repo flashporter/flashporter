@@ -25,7 +25,7 @@ ENGINE_DIRS = ("as3", "flash", "platform", "vendor")
 ENGINE_TOOLS = ("port.py", "port_hooks_gen.py", "port_layers.py", "port_override.py", "braces.py", "plays.py", "game_sync.py", "game_schema.py", "controls_report.py", "api_registry/flash_api.json", "home/cia.py", "home/cia.rsf", "home/home_art.py",
                 "home/icon.png", "azahar/azahar_shot.ps1",
                 "flixel_src/2.55/org/flixel/data/nokiafc22.ttf")
-TEXT = (".c", ".h", ".inc", ".py", ".rsf", ".ps1", ".md")
+TEXT = (".c", ".h", ".inc", ".py", ".rsf", ".ps1", ".md", ".html")
 # in tools/game_repo/ -> in the game
 REPO_FILES = {"gitignore": ".gitignore", "gitattributes": ".gitattributes", "BUILD.cmd": "BUILD.cmd",
               "workflows/build-3dsx.yml": ".github/workflows/build-3dsx.yml",

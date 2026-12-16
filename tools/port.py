@@ -6,6 +6,7 @@ for a game folder next to it (its ActionScript, assets and port.json):
   python tools/port.py --game ../<name> gen      as2c -> generated/game/gen
   python tools/port.py --game ../<name> check    gen + rules + assets + PC build + run -> build/translated/out/*.png
   python tools/port.py --game ../<name> build    3DS build -> release/<name>.3dsx
+  python tools/port.py --game ../<name> web      browser build (Emscripten) -> build/translated/web/index.html
   python tools/port.py --game ../<name> cia      the last build as release/<name>.cia (HOME menu; tools/home/cia.py)
   python tools/port.py --game ../<name> sync     this engine, the workflows and flashporter.lock into the game (tools/game_sync.py)
   python tools/port.py --game ../<name> verify   engine/, generated/ and assets/ are what FlashPorter wrote
@@ -131,7 +132,7 @@ def apply_overrides(platform):
 
 def sources(platform, overrides=False):
     """the C files of one build, in a fixed order. overrides: the generated files with the game's port/
-    function overrides of that platform (3DS: common + 3ds; PC: common + pc). The translator tests and
+    function overrides of that platform (3DS: common + 3ds; PC and web: common + pc). The translator tests and
     `check` build the plain generated C."""
     files = sorted((ENG / "as3").glob("*.c")) + sorted((ENG / "flash").glob("*.c"))
     gen = sorted((TR / "game/gen").glob("*.c"))
@@ -143,6 +144,8 @@ def sources(platform, overrides=False):
     if platform == "host":
         files += [ENG / "platform/flash/host_main.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c",
                   ENG / "platform/host/sampler.c"]
+    elif platform == "web":
+        files += [ENG / "platform/web/web_main.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c"]
     else:
         files += [ENG / "platform/flash/main_3ds.c", ENG / "platform/3ds/media.c", ENG / "platform/3ds/gpu.c",
                   ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
@@ -2052,6 +2055,64 @@ def cmd_build(_a):
     print("BUILT %s (%.1f KB)" % (out, out.stat().st_size / 1024))
 
 
+# ---------------------------------------------------------------------------- web
+
+def emcc_tool():
+    """Emscripten's compiler (emsdk: https://emscripten.org/docs/getting_started/downloads.html), on PATH or in $EMSDK"""
+    found = shutil.which("emcc")
+    if found is None and os.environ.get("EMSDK"):
+        for name in ("emcc.bat", "emcc") if os.name == "nt" else ("emcc",):
+            p = Path(os.environ["EMSDK"]) / "upstream/emscripten" / name
+            if p.exists():
+                return str(p)
+    return found
+
+
+def cmd_web(_a):
+    """the game for a browser: WebAssembly built with Emscripten (platform/web/web_main.c) -> build/translated/web/index.html
+    with index.js, index.wasm and index.data (the assets). A browser opens it from a web server, not as a file:
+    `python -m http.server -d build/translated/web`, then http://localhost:8000/. The game's port/ overrides are those of
+    the PC build (port/common + port/pc)."""
+    emcc = emcc_tool()
+    if emcc is None:
+        fail("emcc not found: install Emscripten (emsdk) and run its emsdk_env script, or set EMSDK")
+    if not ROMFS.exists():
+        fail("assets/ is missing: run  python tools/port.py assets")
+    work = BUILD / "web"
+    obj_dir = work / "obj"
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    flags = ["-std=gnu11", "-fwrapv", "-D_DEFAULT_SOURCE", "-O2", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation",
+             "-Wno-override-init", "-Wno-unknown-warning-option", f"-I{ENG / 'vendor'}", *["-I%s" % d for d in include_roots()]]
+    flags += os.environ.get("PORT_CFLAGS", "").split()
+    pairs = [(src, obj_dir / (obj_name(src) + ".o")) for src in sources("web", True)]
+    text, bad = compile_changed(pairs, lambda f, o: [emcc, *flags, "-c", str(f), "-o", str(o)], " ".join([emcc] + flags), obj_dir / "objects.json")
+    if text:
+        print(text)
+    if bad:
+        fail("web compile failed: %s" % bad[0])
+    import html
+    shell = work / "shell.html"
+    page = (ENG / "platform/web/shell.html").read_text(encoding="utf-8")
+    shell.write_text(page.replace("<title>FlashPorter</title>", "<title>%s</title>" % html.escape(TITLE)), encoding="utf-8")
+    rsp = work / "objects.rsp"
+    rsp.write_text("\n".join('"%s"' % Path(o).as_posix() for _f, o in pairs) + "\n")
+    out = work / "index.html"
+    run([emcc, f"@{rsp}", "-O2", "-o", out, "--shell-file", shell, "-lm",
+         "--preload-file", "%s@/assets" % ROMFS.as_posix(),
+         # the collector reads the C stack for what a function holds: WebAssembly's locals are spilled there before
+         # every call (Binaryen's pass for collectors like ours), else a collection inside a frame frees what they hold
+         "-sBINARYEN_EXTRA_PASSES=--spill-pointers",
+         "--profiling-funcs",  # the pass finds the stack pointer by its name: keep the names (also in stack traces)
+         "-sALLOW_MEMORY_GROWTH=1", "-sINITIAL_MEMORY=64MB", "-sMAXIMUM_MEMORY=2GB",
+         "-sSTACK_SIZE=8MB",  # the translated code recurses as deep as on the PC (its default stack is 8 MB on Linux)
+         "-sENVIRONMENT=web", "-sEXIT_RUNTIME=0"])
+    for f in ("index.js", "index.wasm", "index.data"):
+        if not (work / f).exists():
+            fail("%s was not made" % (work / f))
+    size = sum((work / f).stat().st_size for f in ("index.html", "index.js", "index.wasm", "index.data"))
+    print("BUILT %s (%.1f MB with its assets). Serve the folder: python -m http.server -d \"%s\"" % (out, size / 1048576, work))
+
+
 # ---------------------------------------------------------------------------- CIA
 
 def cmd_cia(a):
@@ -2265,7 +2326,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("inspect-swf", help="inspect an AVM1 source and verify its action tables in memory")
     p.add_argument("--swf", help="SWF path relative to the current directory, overriding avm1.source")
-    for name in ("doctor", "assets", "host", "rules", "build", "icon", "gen", "sync", "verify", "override-accept", "lang-scan"):
+    for name in ("doctor", "assets", "host", "rules", "build", "icon", "gen", "sync", "verify", "override-accept", "lang-scan", "web"):
         sub.add_parser(name)
     for name in ("run", "check", "all", "debug"):
         p = sub.add_parser(name)
@@ -2309,11 +2370,11 @@ def main():
     set_game(a.game)
     set_translated()
     if not (ENG / "tools/as2c").is_dir() and a.cmd in ("gen", "assets", "check", "all", "sync", "publish", "override-accept"):
-        fail("%s: only FlashPorter translates a game (https://github.com/flashporter/flashporter); here: build, cia, icon, deploy, host, run, verify" % a.cmd)
+        fail("%s: only FlashPorter translates a game (https://github.com/flashporter/flashporter); here: build, cia, icon, deploy, host, run, verify, web" % a.cmd)
     {"inspect-swf": cmd_inspect_swf, "gen": cmd_gen, "doctor": cmd_doctor, "assets": cmd_assets, "host": cmd_host, "run": cmd_run, "rules": cmd_rules, "check": cmd_check,
      "build": cmd_build, "cia": cmd_cia, "debug": cmd_debug, "deploy": cmd_deploy, "all": cmd_all, "azahar": cmd_azahar,
      "icon": cmd_icon, "sync": cmd_sync, "publish": cmd_publish, "verify": cmd_verify, "override-accept": cmd_override_accept,
-     "controls": cmd_controls, "lang-scan": cmd_lang_scan}[a.cmd](a)
+     "controls": cmd_controls, "lang-scan": cmd_lang_scan, "web": cmd_web}[a.cmd](a)
 
 
 if __name__ == "__main__":

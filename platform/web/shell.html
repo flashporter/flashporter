@@ -1,0 +1,49 @@
+<!doctype html>
+<!-- The page of a translated game built for the web (tools/port.py web, platform/web/web_main.c). Emscripten puts the
+     program's script where the SCRIPT line is. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlashPorter</title>
+<style>
+	html, body { margin: 0; height: 100%; background: #000; color: #ccc; font: 14px sans-serif; }
+	body { display: flex; align-items: center; justify-content: center; }
+	/* the stage at its own size in the program, scaled to fit the window (sharp pixels, as the game's art is drawn) */
+	canvas { display: block; max-width: 100vw; max-height: 100vh; width: auto; height: auto; image-rendering: pixelated;
+	         outline: none; }
+	#status { position: absolute; top: 50%; left: 0; right: 0; text-align: center; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+<div id="status">Loading...</div>
+<script>
+	var Module = {
+		canvas: document.getElementById('canvas'),
+		setStatus: function (text) {
+			var status = document.getElementById('status');
+			status.textContent = text;
+			status.style.display = text ? 'block' : 'none';
+		},
+		print: function (text) { console.log(text); },
+		printErr: function (text) { console.error(text); },
+		onAbort: function (what) { Module.setStatus('The game stopped: ' + what); }
+	};
+	window.onerror = function (message) { Module.setStatus('The game stopped: ' + message); };
+	/* the canvas grows to the window, keeping the stage's shape */
+	function fitCanvas() {
+		var c = Module.canvas;
+		if (!c.width || !c.height) {
+			return;
+		}
+		var s = Math.min(window.innerWidth / c.width, window.innerHeight / c.height);
+		c.style.width = Math.floor(c.width * s) + 'px';
+		c.style.height = Math.floor(c.height * s) + 'px';
+	}
+	Module.onCanvasSize = fitCanvas; /* web_main.c: the stage picture's size is known or changed */
+	window.addEventListener('resize', fitCanvas);
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>
