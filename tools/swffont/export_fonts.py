@@ -227,11 +227,14 @@ def path_bounds(commands):
 def _glyph_region(offsets, i, table, shape_end):
     """the absolute (start, end) of glyph i; offsets are from `table`"""
     start = table + offsets[i]
+    if shape_end is not None and start > shape_end:  # the shapes end where the code table starts
+        raise FontError("offset %d starts past the code table" % offsets[i])
     if i + 1 < len(offsets):
         if offsets[i + 1] < offsets[i]:
             raise FontError("offset %d is before %d" % (offsets[i + 1], offsets[i]))
-        return start, table + offsets[i + 1]
-    if shape_end is not None and shape_end >= start:
+        end = table + offsets[i + 1]
+        return start, end if shape_end is None else min(end, shape_end)
+    if shape_end is not None:
         return start, shape_end
     return start, None  # bounded by the tag body
 
