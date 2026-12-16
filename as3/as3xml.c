@@ -91,6 +91,12 @@ static const char *xml_value(const char *s, size_t n)
 	return xml_unescape(s, n);
 }
 
+/* a text node as xml_read makes one (XML_AUDIT X-07): no name, attributes or children, the text is its text */
+static bool xml_is_text(const As3Xml *x)
+{
+	return !x->attribute && (x->name == NULL || x->name[0] == 0) && x->attrCount == 0 && x->childList->length == 0;
+}
+
 static void xml_skip_ws(const char **p)
 {
 	while (**p == ' ' || **p == '\t' || **p == '\n' || **p == '\r')
@@ -283,7 +289,25 @@ static As3Xml *xml_read(const char *text)
 	const char *p = text;
 	XmlNames known = {{NULL}};
 	As3Xml *x = xml_element(&p, &known, 0);
-	return x ? x : xml_new("");
+	if (x != NULL) {
+		return x;
+	}
+	/* no element: Flash's XML is then a text node (new XML("hello") is "hello", new XML("") an empty one; Ruffle
+	   globals/xml.rs init). It was an element without a name, so the text was lost and toXMLString gave "</>" (XML_AUDIT
+	   X-07). The port has no text nodes (X-03): ADAPTATION: a text node is an element without a name, attributes or
+	   children, whose text is the text. Whitespace around it goes, as with Flash's default ignoreWhitespace. Text with
+	   markup after it is left as before (Flash: #1088). */
+	x = xml_new("");
+	xml_skip_ws(&p);
+	if (strchr(p, '<') == NULL) {
+		size_t n = strlen(p);
+		while (n > 0 && (p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '\n' || p[n - 1] == '\r'))
+			n--;
+		if (n > 0) {
+			AS3_STORE_WB(const char *, x->text, xml_unescape(p, n));
+		}
+	}
+	return x;
 }
 
 As3Xml *Xml_parse(const char *text)
@@ -575,6 +599,10 @@ As3Xml *Xml_appendChild(As3Xml *x, Any child)
 	}
 	if (child.tag == ANY_T_OBJ && ((As3Object *)child.u.p)->klass == &As3Xml_class) {
 		As3Xml *c = child.u.p;
+		if (xml_is_text(c)) { /* a text node (new XML("t")): its text, as a String is appended (no text nodes, X-03) */
+			AS3_STORE_WB(const char *, x->text, AS3_CAT(x->text, c->text));
+			return x;
+		}
 		AS3_STORE_WB(As3Xml *, c->parentNode, x);
 		xml_push(x, child);
 	} else if (child.tag == ANY_T_OBJ && as3_is_list_class(((As3Object *)child.u.p)->klass)) {
@@ -691,6 +719,10 @@ static void xml_write(StrBuf *s, const As3Xml *x, int depth)
 	memset(indent, ' ', (size_t)n);
 	indent[n] = 0;
 	sb_add(s, indent);
+	if (xml_is_text(x)) { /* a text node (xml_read): its text, escaped */
+		xml_escape_into(s, x->text, false);
+		return;
+	}
 	sb_add(s, "<");
 	sb_add(s, x->name);
 	for (uint32_t i = 0; i < x->attrCount; i++) {
