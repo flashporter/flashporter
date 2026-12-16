@@ -125,7 +125,11 @@ def computed_class_lookups(files):
         path = getattr(f, "path", None)
         if not path:
             continue
-        text = _CODE_ONLY.sub(lambda m: m.group(1) or " ", path.read_text(encoding="utf-8", errors="replace"))
+        # a comment becomes spaces but keeps its line breaks: one space for a block comment moved every later
+        # call up by the lines of the comment (FlxPreloader.as:154 was reported as :126; audit
+        # CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:128-132)
+        text = _CODE_ONLY.sub(lambda m: m.group(1) or re.sub(r"[^\n]", " ", m.group(0)),
+                              path.read_text(encoding="utf-8", errors="replace"))
         for m in _COMPUTED_LOOKUP.finditer(text):
             line = text.count("\n", 0, m.start()) + 1
             src = text.splitlines()[line - 1].strip()

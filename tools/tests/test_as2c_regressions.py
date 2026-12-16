@@ -131,3 +131,29 @@ class As2cRegressions(unittest.TestCase):
             self.assertIsNotNone(merged)
             self.assertIn("extra.h", merged)
             self.assertLess(merged.index("extra.h"), merged.index("Sample_run"))
+
+    def test_computed_lookup_reports_its_own_line(self):
+        # the report's line of a getDefinitionByName(name) call: a block comment above it was counted as one
+        # line (audit CODE_REVIEW_TOOLS_B 2026-12-08, as2c.py:128-132)
+        sys.path.insert(0, str(AS2C))
+        try:
+            import as2c
+        finally:
+            sys.path.remove(str(AS2C))
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "Finder.as"
+            path.write_text(
+                "package {\n"
+                "  /* one\n"
+                "     two\n"
+                "     three */\n"
+                "  public class Finder {\n"
+                "    public function find(name:String):Object { return getDefinitionByName(name); }\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(as2c.computed_class_lookups([SimpleNamespace(path=path)]),
+                             ["Finder.as:6: public function find(name:String):Object { return getDefinitionByName(name); }"])
+
