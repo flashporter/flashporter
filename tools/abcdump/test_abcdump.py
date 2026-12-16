@@ -277,6 +277,18 @@ class TestPcode(unittest.TestCase):
         self.assertEqual(ins[1].raw, b"\x24")
         self.assertEqual(errs[0][0], 1)
 
+    def test_u30_operand_over_30_bits_is_noted(self):
+        # getlocal with a 5-byte operand, then returnvoid
+        top = bytes([0xD0, 0x62, 0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x47])
+        ins, errs = disassemble(top)
+        self.assertEqual(errs, [])
+        self.assertEqual(ins[1].operands[0][1], 0x3FFFFFFF)
+        for last in (0x04, 0x0F, 0x80):
+            code = top[:6] + bytes([last]) + top[7:]
+            ins, errs = disassemble(code)
+            self.assertEqual(errs, [(1, "getlocal: u30 operand at 2 is over 30 bits")], hex(last))
+            self.assertEqual([i.name for i in ins], ["getlocal_0", "getlocal", "returnvoid"])
+
 
 class TestMalformed(unittest.TestCase):
     def test_every_truncation_is_reported(self):

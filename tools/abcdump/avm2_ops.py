@@ -260,8 +260,13 @@ def disassemble(code):
                     operands.append(("u8", code[p]))
                     p += 1
                 else:   # every other kind is a u30 operand
+                    at = p
                     v, p = read_u30(code, p)
                     operands.append((kind, v))
+                    if p - at == 5 and code[p - 1] & 0xFC:
+                        # the fifth byte only has room for bits 28 and 29;
+                        # kept as read, the decoding goes on
+                        errors.append((start, "%s: u30 operand at %d is over 30 bits" % (name, at)))
         except IndexError:
             instructions.append(Instruction(start, opcode, name, operands, code[start:p]))
             errors.append((start, "%s: operand cut off after %d bytes" % (name, p - start)))
