@@ -25,6 +25,9 @@ from reflect import emit_reflect, emit_class_table  # noqa: E402
 import lang  # noqa: E402
 
 
+_WORD = re.compile(r"\w+")
+
+
 def keep_used_library(w, lib, lib_files, src, game_files, more_files=(), exclude=(), always=()):
     """only the library classes the program names (and those they name, and what the runtime makes:
     as3_make_error -> ReferenceError) are translated: every game need not build all of flash.*"""
@@ -36,18 +39,27 @@ def keep_used_library(w, lib, lib_files, src, game_files, more_files=(), exclude
     game_text += "\n".join(f.path.read_text(encoding="utf-8", errors="replace") for f in more_files if getattr(f, "path", None))
     needed = {"Error", "ReferenceError"} | set(always)
     names = {getattr(c, "fn_name", None) or getattr(c, "simple", None) or c.name: f for f in lib_files for c in f.classes}
-    needed |= {n for n in names if re.search(r"\b%s\b" % re.escape(n), game_text)}
-    grow = True
-    while grow:
-        grow = False
-        for n in list(needed):
-            f = names.get(n)
-            if f is None:
-                continue
-            for m in names:
-                if m not in needed and re.search(r"\b%s\b" % re.escape(m), text[f]):
-                    needed.add(m)
-                    grow = True
+
+    def named_in(t):
+        """the names that stand in the text t as a whole word (as re.search(r"\bname\b") finds them): the words of
+        the text read once, not one regular expression search per name and text (under cProfile, 4.9 s of the 30 s
+        that translating the tests took)"""
+        words = set(_WORD.findall(t))
+        found = {n for n in names if n in words}
+        # a name with a character that is no word character (none so far) keeps the search
+        return found | {n for n in names if not _WORD.fullmatch(n) and re.search(r"\b%s\b" % re.escape(n), t)}
+
+    needed |= named_in(game_text)
+    # every file of a needed name: the names its text has are needed too, until nothing new comes
+    todo, done = list(needed), set()
+    while todo:
+        f = names.get(todo.pop())
+        if f is None or f in done:
+            continue
+        done.add(f)
+        for m in named_in(text[f]) - needed:
+            needed.add(m)
+            todo.append(m)
     needed -= set(exclude)
     for f in lib_files:
         if all((getattr(c, "fn_name", None) or getattr(c, "simple", None) or c.name) not in needed for c in f.classes):
