@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE.parent / "avm1"))
 import abcdump  # noqa: E402
 import export_as3  # noqa: E402
 from abcfile import parse  # noqa: E402
-from as3names import Names  # noqa: E402
+from as3names import Names, number_text  # noqa: E402
 from decompile import MethodEmitter  # noqa: E402
 
 # opcodes used below
@@ -289,6 +289,14 @@ class TestClassFile(unittest.TestCase):
         abc = parse(b.build())
         text, _stats = export_as3.class_file(abc, 0, "Test", None)
         self.assertIn("Vector.<int>", text)
+
+
+class TestNumberText(unittest.TestCase):
+    def test_negative_zero(self):
+        self.assertEqual(number_text(-0.0), "-0.0")
+        self.assertEqual(number_text(0.0), "0")
+        self.assertEqual(number_text(-2.0), "-2")
+        self.assertEqual(number_text(float("inf")), "Infinity")
 
 
 class TestPackageAndImports(unittest.TestCase):

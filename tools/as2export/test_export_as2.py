@@ -23,6 +23,12 @@ def export(code):
 
 
 class ExportAs2Test(unittest.TestCase):
+    def test_negative_zero(self):
+        self.assertEqual(export_as2.num(-0.0), "-0.0")
+        self.assertEqual(export_as2.num(0.0), "0")
+        self.assertEqual(export_as2.num(-2.0), "-2")
+        self.assertEqual(export_as2.num(float("-inf")), "-Infinity")
+
     def test_literal_escaping(self):
         text, errors = export(assemble.push("x", 'he said "hi"\\\n') + assemble.op("setVariable"))
         self.assertEqual(errors, [])

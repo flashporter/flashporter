@@ -16,6 +16,7 @@ counts for the character it initializes). --frame N keeps only blocks of that
 frame. Both are applied before the blocks are decoded.
 """
 import argparse
+import math
 import re
 import sys
 from bisect import bisect_left
@@ -103,6 +104,8 @@ def num(v):
             return "Infinity"
         if v == float("-inf"):
             return "-Infinity"
+        if v == 0 and math.copysign(1.0, v) < 0:
+            return "-0.0"  # str(int(-0.0)) would lose the sign: 1 / -0 is -Infinity
         if v.is_integer() and abs(v) < 1e16:
             return str(int(v))
     return repr(v)
