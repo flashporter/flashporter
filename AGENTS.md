@@ -175,6 +175,7 @@ FFDec is installed on this computer (`ffdec-cli.cmd` on PATH; `port.py` also loo
 | Pictures, sounds, binary data, texts | `python tools/swfexport/export_assets.py <the.swf> <out>` (ours) | Replaces FFDec's asset export. |
 | One shape or sprite as a picture | `tools/swfdraw/draw.py` (ours) | `port.py` uses it first and FFDec only when it cannot draw a symbol. |
 | Fonts | `tools/swffont/export_fonts.py` (ours) | |
+| The SWF of a game sold as a projector `.exe` | `python tools/projector/extract_swf.py <Game.exe> <out.swf>` (ours) | Reads Adobe's trailer, else searches for the largest whole movie; runs nothing. |
 | Change a SWF (remove, replace, list tags) | `tools/swfedit/swfedit.py` (ours) | `--list` writes nothing. |
 | AS2 / AVM1 games | `tools/as2export/export_as2.py` (ours) | For reading; the AS2 line is not translated. |
 
