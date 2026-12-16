@@ -606,8 +606,37 @@ const char *as3_num_toFixed(Number n, int32_t digits)
 	if (isnan(n) || fabs(n) >= 1e21) { /* ECMA-262 15.7.4.5: "1e+21", not 22 digits (code scan KS-40) */
 		return as3_num_str(n);
 	}
+	int f = digits < 0 ? 0 : digits > 20 ? 20 : digits;
 	char b[64];
-	snprintf(b, sizeof b, "%.*f", (int)(digits < 0 ? 0 : digits > 20 ? 20 : digits), n);
+	double t = ldexp(fabs(n), f + 1);
+	if (t != floor(t) || fmod(t, 2.0) != 1.0) {
+		snprintf(b, sizeof b, "%.*f", f, n);
+		return as3_strdup(b);
+	}
+	/* |n| is a tie: it has exactly f + 1 decimals and the last one is 5. printf rounds a tie to the even digit
+	   ((2.5).toFixed(0) gave "2", (0.125).toFixed(2) "0.12"); ECMA-262 15.7.4.5 takes the larger n, away from zero
+	   ("3", "0.13"). So print the f + 1 decimals (exact), drop the 5 and add one to the last digit left. */
+	snprintf(b, sizeof b, "%.*f", f + 1, n);
+	size_t len = strlen(b) - (f == 0 ? 2 : 1);
+	b[len] = 0;
+	size_t i = len;
+	bool carry = true;
+	while (carry && i > 0 && b[i - 1] != '-') {
+		i--;
+		if (b[i] == '.') {
+			continue;
+		}
+		if (b[i] == '9') {
+			b[i] = '0';
+		} else {
+			b[i]++;
+			carry = false;
+		}
+	}
+	if (carry) { /* 9.95 -> 10.0: one more digit in front */
+		memmove(b + i + 1, b + i, len - i + 1);
+		b[i] = '1';
+	}
 	return as3_strdup(b);
 }
 
