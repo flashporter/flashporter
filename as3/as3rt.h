@@ -691,6 +691,8 @@ As3Again *as3_again(void **cell);                      /* what the cell holds; N
 void **as3_again_hold(const char *text, uint32_t bytes, void *made); /* a new cell with a copy of the text */
 
 As3Xml *Xml_parse(const char *text);
+/* the same, with a text Flash does not take thrown as its TypeError (#1085, #1088, #1090...): new XML(text), XML(text) */
+As3Xml *Xml_parseStrict(const char *text);
 /* a value coerced to XML: an XML object as it is, a String parsed, null / undefined null, anything else
    null with a warning (it is not XML: reading it as XML would crash) */
 As3Xml *any_to_xml(Any v);

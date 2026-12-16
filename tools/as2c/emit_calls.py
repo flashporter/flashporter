@@ -322,7 +322,7 @@ class EmitCalls:
         if name == "XML":
             e = args[0]
             if e.t == "String":  # XML("<break />") reads the text; it was a cast of the characters' address (T_XmlIndex)
-                return E("Xml_parse(%s)" % self.text(e), "XML")
+                return E("Xml_parseStrict(%s)" % self.text(e), "XML")
             return E(self.conv(e, "XML"), "XML")
         if name == "describeType":
             # flash.utils.describeType(SomeClass): the list of its variables, from the reflection table

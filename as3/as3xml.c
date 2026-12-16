@@ -56,9 +56,23 @@ static const char *xml_unescape(const char *s, size_t n)
 /* THE NAMES OF ONE TEXT: a map file has a few dozen element and attribute names, thousands of times each. One string
    for each (a string never changes). On the stack while a text is read: the collector sees them there. */
 #define XML_NAMES 128
+/* the first fault in a text (XML_AUDIT X-06): Flash's error number and the names its message gives. Recorded while the text is
+   read, which goes on as before, so Xml_parse (AVM1's XML, AMF) still gets its lenient tree; Xml_parseStrict throws it */
+typedef struct {
+	int code;
+	const char *a, *b;
+} XmlFault;
 typedef struct {
 	const char *names[XML_NAMES];
+	XmlFault fault;
 } XmlNames;
+
+static void xml_fault(XmlNames *k, int code, const char *a, const char *b)
+{
+	if (k->fault.code == 0) {
+		k->fault.code = code, k->fault.a = a, k->fault.b = b;
+	}
+}
 
 static const char *xml_name(XmlNames *t, const char *s, size_t n)
 {
@@ -154,6 +168,7 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 	const char *p = *pp;
 	if (depth > XML_MAX_DEPTH) {
 		*pp = p + strlen(p); /* nothing deeper is read: the parent ends its element */
+		xml_fault(known, -1, NULL, NULL); /* the port's limit, not a fault of the text: nothing is judged */
 		return NULL;
 	}
 	/* skip prolog, comments, doctype */
@@ -164,9 +179,15 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 		}
 		if (p[1] == '?') {
 			const char *e = strstr(p, "?>");
+			if (e == NULL) {
+				xml_fault(known, strncmp(p, "<?xml", 5) == 0 && (ends[(uint8_t)p[5]] & 1) ? 1092 : 1097, NULL, NULL);
+			}
 			p = e ? e + 2 : p + strlen(p);
 		} else if (strncmp(p, "<!--", 4) == 0) {
 			const char *e = strstr(p, "-->");
+			if (e == NULL) {
+				xml_fault(known, 1094, NULL, NULL);
+			}
 			p = e ? e + 3 : p + strlen(p);
 		} else {
 			const char *e = strchr(p, '>');
@@ -181,12 +202,18 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 	const char *n0 = p;
 	while ((ends[(uint8_t)*p] & 1) == 0)
 		p++;
+	if (p == n0) { /* "<>", "< a>" */
+		xml_fault(known, 1090, NULL, NULL);
+	}
 	As3Xml *x = xml_new(xml_name(known, n0, (size_t)(p - n0)));
 	const char *names[XML_ATTRS], *values[XML_ATTRS];
 	uint32_t attrs = 0;
 	for (;;) {
 		xml_skip_ws(&p);
 		if (*p == 0 || *p == '>' || *p == '/') {
+			if (*p == 0) { /* "<a x='1'": the tag never ends */
+				xml_fault(known, 1090, NULL, NULL);
+			}
 			break;
 		}
 		const char *a0 = p;
@@ -195,6 +222,7 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 		const char *aname = xml_name(known, a0, (size_t)(p - a0));
 		xml_skip_ws(&p);
 		const char *value = "";
+		bool quoted = false;
 		if (*p == '=') {
 			p++;
 			xml_skip_ws(&p);
@@ -206,9 +234,21 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 				value = xml_value(v0, (size_t)(p - v0));
 				if (*p) {
 					p++;
+					quoted = true;
 				}
 			}
 		}
+		if (!quoted) { /* "<a b>", "<a b=1>" or a value that never ends */
+			xml_fault(known, 1090, NULL, NULL);
+		}
+		for (uint32_t i = 0; i < attrs; i++)
+			if (names[i] == aname || (names[i][0] == aname[0] && strcmp(names[i], aname) == 0)) { /* mostly one string (xml_name) */
+				xml_fault(known, 1104, aname, x->name);
+			}
+		for (uint32_t i = 0; i < x->attrCount; i++)
+			if (strcmp(x->attrNames[i], aname) == 0) {
+				xml_fault(known, 1104, aname, x->name);
+			}
 		if (attrs < XML_ATTRS) {
 			names[attrs] = aname, values[attrs++] = value;
 			continue;
@@ -225,6 +265,8 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 		p++;
 		if (*p == '>') {
 			p++;
+		} else {
+			xml_fault(known, 1090, NULL, NULL);
 		}
 		*pp = p;
 		return x;
@@ -244,16 +286,31 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 			}
 			AS3_STORE_WB(const char *, x->text, t);
 		}
-		if (*p == 0) {
+		if (*p == 0) { /* "<a>open": the element never ends */
+			xml_fault(known, 1085, x->name, NULL);
 			break;
 		}
 		if (p[1] == '/') {
+			/* its end tag: "</a>", or "</a >" / "</a/>", which Flash takes too (Ruffle e4x.rs parse). Another name ("<a><b></a>")
+			   leaves this one open: #1085 names it */
+			const char *n0 = p + 2, *n1 = n0;
+			while ((ends[(uint8_t)*n1] & 1) == 0)
+				n1++;
+			if ((size_t)(n1 - n0) != strlen(x->name) || strncmp(n0, x->name, (size_t)(n1 - n0)) != 0) {
+				xml_fault(known, 1085, x->name, NULL);
+			}
 			const char *e = strchr(p, '>');
+			if (e == NULL) {
+				xml_fault(known, 1090, NULL, NULL);
+			}
 			p = e ? e + 1 : p + strlen(p);
 			break;
 		}
 		if (p[1] == '!' && strncmp(p, "<![CDATA[", 9) == 0) {
 			const char *e = strstr(p, "]]>");
+			if (e == NULL) {
+				xml_fault(known, 1091, NULL, NULL);
+			}
 			size_t n = e ? (size_t)(e - p - 9) : strlen(p + 9);
 			AS3_STORE_WB(const char *, x->text, AS3_CAT(x->text, bytes_dup(p + 9, (size_t)n)));
 			p = e ? e + 3 : p + strlen(p);
@@ -264,6 +321,9 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 		bool comment = p[1] == '!' && strncmp(p, "<!--", 4) == 0;
 		if (comment || p[1] == '?') {
 			const char *e = strstr(p, comment ? "-->" : "?>");
+			if (e == NULL) {
+				xml_fault(known, comment ? 1094 : 1097, NULL, NULL);
+			}
 			p = e ? e + (comment ? 3 : 2) : p + strlen(p);
 			continue;
 		}
@@ -278,22 +338,49 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 	return x;
 }
 
-static As3Xml *xml_read(const char *text)
+/* what may follow the root: spaces, comments and processing instructions. Another element or text is #1088 (Flash's XML takes
+   one element, Ruffle globals/xml.rs init) */
+static void xml_after_root(const char *p, XmlNames *known)
+{
+	for (;;) {
+		xml_skip_ws(&p);
+		if (*p == 0) {
+			return;
+		}
+		bool comment = strncmp(p, "<!--", 4) == 0;
+		if (!comment && strncmp(p, "<?", 2) != 0) {
+			xml_fault(known, 1088, NULL, NULL);
+			return;
+		}
+		const char *e = strstr(p, comment ? "-->" : "?>");
+		if (e == NULL) {
+			xml_fault(known, comment ? 1094 : 1097, NULL, NULL);
+			return;
+		}
+		p = e + (comment ? 3 : 2);
+	}
+}
+
+static As3Xml *xml_read(const char *text, XmlFault *fault)
 {
 	const char *p = text;
-	XmlNames known = {{NULL}};
+	XmlNames known = {{NULL}, {0, NULL, NULL}};
 	As3Xml *x = xml_element(&p, &known, 0);
+	if (x != NULL || strchr(p, '<') != NULL) { /* text alone is no fault ("hello", X-07); text then markup is */
+		xml_after_root(p, &known);
+	}
+	*fault = known.fault;
 	return x ? x : xml_new("");
 }
 
-As3Xml *Xml_parse(const char *text)
+static As3Xml *xml_parse(const char *text, XmlFault *fault)
 {
 	if (text == NULL) {
 		return xml_new("");
 	}
 	size_t n = strlen(text);
 	if (n < AS3_AGAIN_MIN || n > AS3_AGAIN_MAX) {
-		return xml_read(text);
+		return xml_read(text, fault);
 	}
 	/* as3rt.h: the same again. A text seen once is only its length and a few of its bytes */
 	static struct {
@@ -311,14 +398,63 @@ As3Xml *Xml_parse(const char *text)
 		k = next++ % AS3_AGAIN;
 		seen[k].bytes = (uint32_t)n, seen[k].some = some;
 		seen[k].cell = NULL;
-		return xml_read(text);
+		return xml_read(text, fault);
 	}
 	As3Again *a = as3_again(seen[k].cell);
 	if (a != NULL && memcmp(a->text, text, n) == 0) {
 		return Xml_copy(a->made);
 	}
-	As3Xml *x = xml_read(text);
-	seen[k].cell = as3_again_hold(text, (uint32_t)n, Xml_copy(x));
+	As3Xml *x = xml_read(text, fault);
+	if (fault->code == 0) { /* only a text without fault is kept: the copy given later is not judged again */
+		seen[k].cell = as3_again_hold(text, (uint32_t)n, Xml_copy(x));
+	}
+	return x;
+}
+
+As3Xml *Xml_parse(const char *text)
+{
+	XmlFault fault = {0, NULL, NULL};
+	return xml_parse(text, &fault);
+}
+
+/* new XML(text) / XML(text) in AS3: a text Flash does not take is a TypeError, where the tree read up to the fault came back
+   (XML_AUDIT X-06). Messages as Flash's (Ruffle error_messages.rs). AVM1's XML and AMF keep Xml_parse, which never throws. */
+As3Xml *Xml_parseStrict(const char *text)
+{
+	XmlFault f = {0, NULL, NULL};
+	As3Xml *x = xml_parse(text, &f);
+	if (f.code <= 0) {
+		return x;
+	}
+	const char *m;
+	switch (f.code) {
+	case 1085:
+		m = AS3_CAT("Error #1085: The element type \"", f.a, "\" must be terminated by the matching end-tag \"</", f.a, ">\".");
+		break;
+	case 1088:
+		m = "Error #1088: The markup in the document following the root element must be well-formed.";
+		break;
+	case 1091:
+		m = "Error #1091: XML parser failure: Unterminated CDATA section.";
+		break;
+	case 1092:
+		m = "Error #1092: XML parser failure: Unterminated XML declaration.";
+		break;
+	case 1094:
+		m = "Error #1094: XML parser failure: Unterminated comment.";
+		break;
+	case 1097:
+		m = "Error #1097: XML parser failure: Unterminated processing instruction.";
+		break;
+	case 1104:
+		m = AS3_CAT("Error #1104: Attribute \"", f.a, "\" was already specified for element \"", f.b, "\".");
+		break;
+	default:
+		m = "Error #1090: XML parser failure: element is malformed.";
+		f.code = 1090;
+		break;
+	}
+	as3_throw(as3_make_error("TypeError", m, f.code));
 	return x;
 }
 
@@ -371,7 +507,7 @@ As3List *Xml_elements(const As3Xml *x, const char *name)
 As3Xml *any_to_xml(Any v)
 {
 	if (v.tag == ANY_T_STR) {
-		return Xml_parse(v.u.s);
+		return Xml_parseStrict(v.u.s); /* XML(text): a text Flash does not take throws (X-06) */
 	}
 	if (v.tag != ANY_T_OBJ || v.u.p == NULL) {
 		return NULL;
@@ -610,7 +746,7 @@ As3Xml *Xml_new(Any v)
 	if (v.tag == ANY_T_UNDEF || v.tag == ANY_T_NULL) {
 		return Xml_parse("");
 	}
-	return Xml_parse(any_to_str(v));
+	return Xml_parseStrict(any_to_str(v));
 }
 
 As3Xml *Xml_copy(const As3Xml *x)

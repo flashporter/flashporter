@@ -139,7 +139,7 @@ class EmitExpressions:
                 parts.append("Xml_value(%s, %s)" % (self.conv(self.expr(expr), "*", "Any"), "true" if attr else "false"))
             if n.tail:
                 parts.append(cstr(n.tail))
-            return E("Xml_parse(AS3_CAT(%s))" % ", ".join(parts), "XML")
+            return E("Xml_parseStrict(AS3_CAT(%s))" % ", ".join(parts), "XML")
         return E("Xml_parse(%s)" % cstr(n.text), "XML")
 
     def x_FunctionExpr(self, n):

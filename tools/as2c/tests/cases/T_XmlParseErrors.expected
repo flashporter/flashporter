@@ -1,0 +1,14 @@
+1085 Error #1085: The element type "b" must be terminated by the matching end-tag "</b>".
+1088 Error #1088: The markup in the document following the root element must be well-formed.
+1090 Error #1090: XML parser failure: element is malformed.
+1104 Error #1104: Attribute "b" was already specified for element "a".
+1085 Error #1085: The element type "a" must be terminated by the matching end-tag "</a>".
+1090 Error #1090: XML parser failure: element is malformed.
+1088 Error #1088: The markup in the document following the root element must be well-formed.
+1094 Error #1094: XML parser failure: Unterminated comment.
+1091 Error #1091: XML parser failure: Unterminated CDATA section.
+ok <a>
+  <b/>
+</a>
+ok <a k="v"/>
+XML() 1085

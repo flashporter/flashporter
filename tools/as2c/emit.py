@@ -908,7 +908,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
                 return E('Xml_parse("")', "XML")
             e = self.expr(n.args[0])
             if e.t == "String":
-                return E("Xml_parse(%s)" % self.text(e), "XML")
+                return E("Xml_parseStrict(%s)" % self.text(e), "XML")
             # an XML / XMLList argument is copied, not turned into its text (as3rt.c Xml_new, T_XmlNew)
             return E("Xml_new(%s)" % self.conv(e, "*", "Any"), "XML")
         if name == "String":
