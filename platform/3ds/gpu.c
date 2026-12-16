@@ -2708,8 +2708,11 @@ static void surfaces_prepare(void)
 		}
 		vramWanted = 0;
 	}
-	/* the parked ones this frame draws into */
-	for (int i = 0; i < Gpu_list.count; i++) {
+	/* the parked ones this frame draws into. None parked (most frames): no look at the frame's commands */
+	bool anyParked = false;
+	for (int k = 0; k < MAX_SURFACES && !anyParked; k++)
+		anyParked = surfaces[k].parked;
+	for (int i = 0; anyParked && i < Gpu_list.count; i++) {
 		const BitmapData *bd = Gpu_list.cmds[i].target;
 		if (bd == NULL || (i > 0 && Gpu_list.cmds[i - 1].target == bd)) {
 			continue;
