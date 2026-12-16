@@ -311,6 +311,8 @@ package
 		}
 
 		public function toLocaleString():String { return toString(); }
+		// JSON.stringify writes a Date as its toString() text (AS3 Date.toJSON; there is no toISOString in AS3)
+		public function toJSON(k:String):* { return toString(); }
 		public function toLocaleDateString():String { return toDateString(); }
 		public function toLocaleTimeString():String { return two(getHours()) + ":" + two(getMinutes()) + ":" + two(getSeconds()); }
 	}
