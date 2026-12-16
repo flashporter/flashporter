@@ -54,10 +54,16 @@ def decode_png(data):
     while p + 8 <= len(data):
         n = struct.unpack_from(">I", data, p)[0]
         kind, chunk = data[p + 4:p + 8], data[p + 8:p + 8 + n]
+        if len(chunk) != n and kind in (b"IHDR", b"IDAT"):
+            raise ValueError("the PNG %s chunk is cut: %d of %d bytes" % (kind.decode("latin-1"), len(chunk), n))
         if kind == b"IHDR":
-            w, h, depth, ctype, _comp, _filt, interlace = struct.unpack(">IIBBBBB", chunk)
+            if n != 13:
+                raise ValueError("a PNG IHDR of %d bytes" % n)
+            w, h, depth, ctype, comp, filt, interlace = struct.unpack(">IIBBBBB", chunk)
             if depth != 8 or interlace:
                 raise ValueError("a PNG of depth %d, interlace %d is not read" % (depth, interlace))
+            if comp or filt:  # 0 is the only method the PNG standard has for either
+                raise ValueError("a PNG of compression method %d, filter method %d" % (comp, filt))
         elif kind == b"IDAT":
             idat += chunk
         elif kind == b"IEND":
@@ -72,6 +78,8 @@ def decode_png(data):
     prev = bytearray(stride)
     q = 0
     for _ in range(h):
+        if q + 1 + stride > len(raw):
+            raise ValueError("the PNG data is short: %d bytes for %dx%d" % (len(raw), w, h))
         f = raw[q]
         q += 1
         row = bytearray(raw[q:q + stride])

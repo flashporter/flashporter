@@ -1035,6 +1035,58 @@ class JpegTest(unittest.TestCase):
         self.assertIn("only PNG is decoded", str(cm.exception))
 
 
+def png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def raw_png(w, h, rows, ihdr_tail=b"\x08\x06\x00\x00\x00", ihdr=None):
+    """a PNG of 8-bit RGBA rows (filter byte 0) with the IHDR as given"""
+    head = ihdr if ihdr is not None else struct.pack(">II", w, h) + ihdr_tail
+    raw = b"".join(b"\0" + r for r in rows)
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", head) + png_chunk(b"IDAT", zlib.compress(raw))
+            + png_chunk(b"IEND", b""))
+
+
+class PngCheckTest(unittest.TestCase):
+    """decode_png refuses what it would read wrong (both copies: swfdraw/output and swfexport)"""
+
+    def decoders(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "swfexport"))
+        import export_assets
+        return (output.decode_png, export_assets.decode_png)
+
+    def test_good_png(self):
+        png = raw_png(2, 1, [bytes([1, 2, 3, 4, 5, 6, 7, 8])])
+        for decode in self.decoders():
+            self.assertEqual(decode(png), (2, 1, bytes([1, 2, 3, 4, 5, 6, 7, 8])))
+
+    def test_short_data(self):
+        png = raw_png(2, 2, [bytes(8)])             # 2 rows said, 1 row of data
+        for decode in self.decoders():
+            with self.assertRaisesRegex(ValueError, "short"):
+                decode(png)
+
+    def test_methods_other_than_0(self):
+        for tail in (b"\x08\x06\x01\x00\x00", b"\x08\x06\x00\x01\x00"):
+            png = raw_png(1, 1, [bytes(4)], ihdr_tail=tail)
+            for decode in self.decoders():
+                with self.assertRaisesRegex(ValueError, "compression method"):
+                    decode(png)
+
+    def test_ihdr_of_another_size(self):
+        png = raw_png(1, 1, [bytes(4)], ihdr=struct.pack(">II", 1, 1) + b"\x08\x06\x00\x00\x00\x00")
+        for decode in self.decoders():
+            with self.assertRaisesRegex(ValueError, "IHDR of 14 bytes"):
+                decode(png)
+
+    def test_cut_idat(self):
+        png = raw_png(2, 2, [bytes(8), bytes(8)])
+        cut = png[:png.index(b"IEND") - 4 - 4 - 6]   # the IDAT loses its last bytes and its CRC
+        for decode in self.decoders():
+            with self.assertRaisesRegex(ValueError, "IDAT chunk is cut"):
+                decode(cut)
+
+
 class OutputTest(unittest.TestCase):
     def test_png_round_trip(self):
         rgba = bytes([255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 1, 2, 3, 4])
