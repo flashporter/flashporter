@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """The assets of a SWF, exported without the Free Flash Decompiler (FFDec):
 
-    python tools/swfexport/export_assets.py INPUT.swf OUTDIR [--types image,sound,binary,text,symbolclass] [--manifest]
+    python tools/swfexport/export_assets.py INPUT.swf OUTDIR [--types image,sound,binary,text,symbolclass,video] [--manifest]
 
 tools/avm1/swf.py reads the movie (the same tag reader the AS2 line uses) and
 every asset tag is decoded here: images (DefineBitsJPEG2/3, DefineBitsLossless/2)
 to PNG (a small writer over zlib and struct), sounds (DefineSound) to MP3 / WAV,
 binary data (DefineBinaryData), text (DefineText/2, DefineEditText) and the
-symbol table (ExportAssets, SymbolClass) as symbols.csv. --manifest writes
+symbol table (ExportAssets, SymbolClass) as symbols.csv, embedded video
+(DefineVideoStream, VideoFrame) as FLV (swfvideo.py). --manifest writes
 manifest.json with every asset and every error.
 
 A malformed tag is recorded in the manifest and the export goes on. FWS and CWS
@@ -24,19 +25,21 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avm1"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import swf  # noqa: E402
+import swfvideo  # noqa: E402  (tools/swfexport/swfvideo.py)
 from bytecode import Reader  # noqa: E402
 from swf import Bits, read_matrix, read_rect, tag_stream  # noqa: E402
 
-ALL_TYPES = ("image", "sound", "binary", "text", "symbolclass")
+ALL_TYPES = ("image", "sound", "binary", "text", "symbolclass", "video")
 
 # The tags this tool exports, with the name the manifest shows.
 ASSET_TAGS = {
     11: "DefineText", 13: "DefineFontInfo", 14: "DefineSound", 20: "DefineBitsLossless",
     21: "DefineBitsJPEG2", 33: "DefineText2", 35: "DefineBitsJPEG3", 36: "DefineBitsLossless2",
     37: "DefineEditText", 48: "DefineFont2", 62: "DefineFontInfo2", 75: "DefineFont3",
-    87: "DefineBinaryData",
+    87: "DefineBinaryData", 60: "DefineVideoStream", 61: "VideoFrame",
 }
 
 
@@ -112,6 +115,16 @@ def movie_tags(movie):
         for n, frame in enumerate(timeline.frames, 1):
             for t in frame:
                 yield t, "sprite %d frame %d" % (sid, n)
+
+
+def raw_frame_rate(path):
+    """The frame rate in the header of a movie the avm1 reader stopped on (None when unreadable)."""
+    try:
+        body = decompress(Path(path).read_bytes())
+        _w, _h, at = read_rect(body, 0)
+        return struct.unpack_from("<H", body, at)[0] / 256.0
+    except Exception:
+        return None
 
 
 def load(path):
@@ -430,6 +443,7 @@ class Exporter:
         self.assets = []
         self.errors = []
         self.written = set()
+        self.videos = {}  # stream id -> swfvideo.Stream
 
     def name(self, cid):
         entry = self.symbols.get(cid)
@@ -463,6 +477,7 @@ class Exporter:
 
     HANDLERS = ((14, "sound"), (20, "image"), (21, "image"), (35, "image"), (36, "image"),
                 (87, "binary"), (11, "text"), (33, "text"), (37, "text"))
+    HANDLERS += ((60, "video"), (61, "video"))
 
     def handle(self, t, place):
         for code, kind in self.HANDLERS:
@@ -539,6 +554,26 @@ class Exporter:
         else:
             self.write("sound", cid, ".adpcm" if fmt == 1 else ".bin", data, t.code,
                        ["sound format %d is not converted: the bytes as they are" % fmt])
+
+    # video: DefineVideoStream and its VideoFrames, written as FLV by write_videos() once every tag is read
+    def video(self, t):
+        if t.code == 60:
+            stream = swfvideo.read_stream(t.body)
+            self.videos[stream.cid] = stream
+            return
+        sid, num, packet = swfvideo.read_frame(t.body)
+        if sid not in self.videos:
+            raise ValueError("a frame of video stream %d, which is not defined" % sid)
+        swfvideo.add_frame(self.videos[sid], num, packet)
+
+    def write_videos(self, frame_rate):
+        for cid in sorted(self.videos):
+            stream = self.videos[cid]
+            data, notes = swfvideo.flv_bytes(stream, frame_rate)
+            self.write("video", cid, ".flv", data, 60, notes)
+            for num in stream.conflicts:
+                self.errors.append(("video %d frame %d" % (cid, num),
+                                    "two different packets for one frame: the first is kept"))
 
     # binary: DefineBinaryData
     def binary(self, t):
@@ -667,6 +702,8 @@ def export(path, outdir, types, manifest=False):
     ex.errors = errors  # one list: the reader's, the fonts', the symbols' and the tags'
     for t, place in tags:
         ex.handle(t, place)
+    if "video" in types and ex.videos:
+        ex.write_videos(movie.frame_rate if movie else raw_frame_rate(path))
     if "symbolclass" in types:
         ex.symbols_csv()
     if manifest:
