@@ -870,6 +870,8 @@ typedef struct As3ClassInfo {
 /* The table that as2c generates (game/gen/reflect.c: `As3_reflect`). The generated
    Game_static_init() stores it here; a program without translated classes has none (NULL: no member is found). */
 extern const As3ClassInfo *As3_reflectTable;
+/* the engine's own classes with reflected members (flash/flash.c engineReflect: BitmapData); ends like it */
+extern const As3ClassInfo *const As3_engineReflectTable;
 /* the interfaces (classes.c): `x is t` where the Class t is one (emit.py emit_interface_checks); ends with a NULL */
 typedef struct As3InterfaceInfo {
 	const As3Class *klass;

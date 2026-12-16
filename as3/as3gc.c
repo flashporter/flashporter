@@ -179,7 +179,7 @@ void (*as3_gc_squeeze_hook)(void);
    in one piece every other time in Snailiad's play, 100-180 ms frames. A failed allocation still collects
    and tries again, so this is not what keeps the program from running out.) */
 #define FREE_CHECK_EVERY 4096u
-extern size_t as3_gc_poolFreeBytes;
+static size_t as3_gc_poolFreeBytes; /* bytes in free slots of the pool (counted as free memory) */
 static uint32_t free_kb(void)
 {
 	return as3_gc_free_kb() + (uint32_t)(as3_gc_poolFreeBytes / 1024u);
@@ -259,7 +259,6 @@ static void broken_block(const char *when, GcHeader *h, const char *what)
 	report(line);
 #ifdef AS3_ALLOC_STATS
 	{
-		extern const char *as3_alloc_site_name(uint32_t site);
 		snprintf(line, sizeof line, "  made at %s", as3_alloc_site_name(h->site));
 		report(line);
 	}
@@ -355,7 +354,6 @@ static void give_back_dead(uint32_t most)
 		GIVE_BACK(dead[--deadCount]);
 }
 
-size_t as3_gc_poolFreeBytes; /* bytes in free slots of the pool (counted as free memory) */
 void (*as3_gc_stackHook)(void); /* as3.h */
 const char *as3_gc_cause = ""; /* as3.h: why the last collection ended at once ("" = paced, in pieces) */
 
@@ -1242,7 +1240,6 @@ static void reserve_take(void)
 	}
 }
 
-extern bool as3_gc_tablesNeedReserve;
 /* a collector table (its own lists: the block index, the marking list, the survivors ...) grown to `bytes`.
    Memory short: the reserve goes back to malloc and the growth is tried again, then the table reserve
    (both are taken again at safe points once no marking goes on). Each of these was realloc then abort()

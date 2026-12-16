@@ -4076,7 +4076,6 @@ static const As3ClassInfo *info_of(const As3Class *klass)
 			break;
 		}
 	/* the engine's own classes (flash/flash.c: BitmapData) */
-	extern const As3ClassInfo *const As3_engineReflectTable;
 	for (const As3ClassInfo *ci = As3_engineReflectTable; found == NULL && ci != NULL && ci->klass != NULL; ci++)
 		if (ci->klass == klass) {
 			found = ci;

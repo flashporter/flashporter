@@ -23,6 +23,8 @@
 
 #include "../host/png.inc"
 #include "../../flash/gpu.h" /* Gpu_list: the commands of a frame (last line) */
+#include "../../flash/sound_backend.h" /* SoundBackend_skipSong */
+#include "../host/media.h" /* HostMedia_made, HostMedia_plays */
 
 void host_gc_roots(void); /* platform/host/gcroots.c */
 void host_profile_start(void); /* platform/host/sampler.c */
@@ -175,9 +177,6 @@ static void save_wake(void)
 /* --songs <list>: each line "class method module output.wav". The game's own player computes the module and what it
    then plays is written as a WAV. The game runs meanwhile (its timers drive the player), but another module than the
    one of the line counts as ready: the first sound made is this one's */
-extern bool (*SoundBackend_skipSong)(uint32_t crc);
-extern void (*HostMedia_made)(void (*read)(void *from, uint32_t first, int16_t *out, uint32_t samples), void *from, uint32_t samples,
-	int channels, uint32_t rate);
 static Any songPlayer;
 static bool songWanted, songMade;
 static const char *songOut;
@@ -600,7 +599,6 @@ int main(int argc, char **argv)
 	}
 	{
 		/* platform/host/media.c: how many sounds were started (none: are its sounds packed?) */
-		extern int HostMedia_plays(const char *part);
 		printf("sounds played: %d\n", HostMedia_plays(""));
 	}
 	as3_warn_report(stderr); /* the missing APIs and untranslated places met, most seen first */

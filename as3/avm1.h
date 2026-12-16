@@ -300,4 +300,15 @@ void Avm1Movie_setTextVars(Avm1 *vm, const Avm1TextVar *vars, int count);
 void Avm1Movie_mouse(Avm1 *vm, Any clip, bool down);
 bool Avm1Movie_advance(Avm1 *vm, Any movie);
 
+/* the movie, generated (tools/avm1/avm1c.py; avm1_program: tools/as2c/emit_avm1_body.py). Declared here so that the
+   generated definitions, which include this header, are checked against what the player reads (flash_port.c). */
+extern const Avm1ClipData avm1_clips[];
+extern const Avm1ButtonData avm1_buttons[];
+extern const Avm1Symbol avm1_symbols[];
+extern const Avm1TextVar avm1_textVars[];
+extern const int avm1_clipCount, avm1_buttonCount, avm1_symbolCount, avm1_textVarCount;
+extern const uint32_t avm1_movieBytes;
+extern const Avm1Program avm1_program;
+extern const double avm1_movieRate;
+
 #endif

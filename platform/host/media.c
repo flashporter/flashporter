@@ -6,7 +6,7 @@
    voice, after 24 no sound played" (2026-11-21) could not show on the PC. Running out of voices is
    written once to stderr. Plays are counted per embed name so scenario tests can observe FlxG.play /
    Sound.play calls. */
-#include "../../flash/media.h"
+#include "media.h"
 #include "../../as3/as3rt.h"
 #include <stdio.h>
 #include <string.h>
@@ -73,7 +73,7 @@ int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 	return count++;
 }
 
-/* every sound the program makes goes here too (platform/flash/host_main.c --songs) */
+/* media.h */
 void (*HostMedia_made)(FlashPcmRead read, void *from, uint32_t samples, int channels, uint32_t rate);
 
 int FlashMediaBackend_fromPcm(FlashPcmRead read, void *from, uint32_t samples, int channels, uint32_t rate, Number *lengthMs)

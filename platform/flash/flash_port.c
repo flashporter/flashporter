@@ -17,15 +17,7 @@ int Flash_stageW, Flash_stageH;
 /* FlashMediaBackend_musicEnabled / masterVolume: flash/sound_backend.c */
 static Any stage;
 #ifdef FLASH_AVM1_PLAYER
-#include "../../as3/avm1.h"
-extern const Avm1ClipData avm1_clips[];
-extern const Avm1ButtonData avm1_buttons[];
-extern const Avm1Symbol avm1_symbols[];
-extern const Avm1TextVar avm1_textVars[];
-extern const int avm1_clipCount, avm1_buttonCount, avm1_symbolCount, avm1_textVarCount;
-extern const uint32_t avm1_movieBytes;
-extern const Avm1Program avm1_program;
-extern const double avm1_movieRate;
+#include "../../as3/avm1.h" /* avm1_clips, avm1_program ...: the movie's generated data */
 static Avm1 *movieVM;
 static Any movieRoot;
 static double movieTime;
