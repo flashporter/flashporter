@@ -436,7 +436,9 @@ class EmitCalls:
             m = self.w.find("String", name)
             args = self.simple_args(n.args, m)
             return E("as3_str_%s(%s)" % (name, ", ".join([obj.c] + args)), m.type)
-        if oct_ == "As3List *" and name in self.LIST_M:
+        if oct_ == "As3List *" and name in self.LIST_M and not (obj.t == "XMLList" and name == "toString"):
+            # (an XMLList's toString is its own, below: the text of one simple element, else toXMLString;
+            # T_XmlListToString)
             # a method of a null Array: TypeError #1009 in Flash (code scan KS-02: List_push read through NULL)
             obj = E(self.null_checked(obj, "->"), obj.t, obj.ct)
             if name in ("push", "unshift"):
@@ -512,7 +514,8 @@ class EmitCalls:
         if oct_ == "As3List *" and obj.t == "XMLList" and name in ("toXMLString", "toString", "attribute", "children"):
             m = self.w.find("XMLList", name)
             args = self.simple_args(n.args, m)
-            return E("XmlList_%s(%s)" % (name, ", ".join([obj.c] + args)), m.type)
+            # a method of a null XMLList: TypeError #1009, as the Array branch above gave toString
+            return E("XmlList_%s(%s)" % (name, ", ".join([self.null_checked(obj, "->")] + args)), m.type)
         if oct_.endswith(" *") and oct_[:-2] in ("Point", "Rectangle", "Matrix", "ColorTransform") and name == "toString" and not n.args:
             return E("%s_toString(%s)" % (oct_[:-2], self.null_checked(obj, "->")), "String")
         if oct_ in NUM_CT and name in ("toString", "toFixed"):
