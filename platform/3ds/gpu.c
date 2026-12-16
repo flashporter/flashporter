@@ -1417,6 +1417,20 @@ static Target *surface_of(const BitmapData *bd, bool create)
 	return NULL;
 }
 
+/* x * 255 / a rounded, for a premultiplied channel x (0..255) of alpha a (1..254): a multiply by the table's 2^32 / a
+   in place of a division (the ARM11 has no divide instruction: a library call each, three a pixel). The same as
+   (x * 255 + a / 2) / a for every x and a: all 256 x 254 compared on the PC (2026-12-16). a = 1 is not in the table
+   (2^32 does not fit 32 bits): x * 255 is 0 or past 255 there. */
+static uint32_t unpremulBy[255];
+static inline uint32_t unpremul(uint32_t x, uint32_t a)
+{
+	if (a == 1) {
+		return x != 0 ? 255 : 0;
+	}
+	uint32_t q = (uint32_t)(((uint64_t)(x * 255 + a / 2) * unpremulBy[a]) >> 32);
+	return q > 255 ? 255 : q;
+}
+
 /* Gpu_readSurface: called while the game runs, between two frames of the GPU (C3D_SyncTextureCopy waits for the last
    one to end). ~1 ms for 160x180 */
 static bool play_early(void);
@@ -1449,8 +1463,7 @@ static bool read_surface(BitmapData *bd)
 			} else if (a == 0) {
 				out[x] = 0;
 			} else {
-				uint32_t r = ((v >> 24) * 255 + a / 2) / a, g = ((v >> 16 & 255) * 255 + a / 2) / a, b = ((v >> 8 & 255) * 255 + a / 2) / a;
-				out[x] = a << 24 | (r > 255 ? 255 : r) << 16 | (g > 255 ? 255 : g) << 8 | (b > 255 ? 255 : b);
+				out[x] = a << 24 | unpremul(v >> 24, a) << 16 | unpremul(v >> 16 & 255, a) << 8 | unpremul(v >> 8 & 255, a);
 			}
 		}
 	}
@@ -1477,6 +1490,8 @@ static void pica_init(void); /* the Stage3D -> PICA hooks, defined at the end */
 
 bool Gpu3ds_init(void)
 {
+	for (uint32_t a = 2; a < 255; a++)
+		unpremulBy[a] = 0xFFFFFFFFu / a + 1; /* read_surface's unpremul */
 	Gpu_releaseTexture = release_texture;
 	Gpu_surfaceRoom = surface_room;
 	Gpu_readSurface = read_surface;
