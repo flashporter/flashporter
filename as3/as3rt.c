@@ -1477,10 +1477,40 @@ static bool is_xml_list(Any v)
 	return l->length > 0 && is_xml(LIST_AT(l, 0));
 }
 
+/* E4X [[Equals]] of two nodes (ECMA-357 9.1.1.9, Ruffle avm2/e4x.rs E4XNode::equals): the same name, the same
+   attributes in any order, the same text and the same children in order. ADAPTATION: no namespaces (XML_AUDIT
+   X-02), and the text of an element is one string here, not text nodes among its children (X-03). */
+static bool xml_node_eq(const As3Xml *x, const As3Xml *y)
+{
+	if (x == y) {
+		return true;
+	}
+	if (strcmp(x->name ? x->name : "", y->name ? y->name : "") != 0 || x->attrCount != y->attrCount ||
+		strcmp(x->text ? x->text : "", y->text ? y->text : "") != 0 || x->childList->length != y->childList->length) {
+		return false;
+	}
+	for (uint32_t i = 0; i < x->attrCount; i++) {
+		bool found = false;
+		for (uint32_t j = 0; j < y->attrCount && !found; j++) {
+			found = strcmp(x->attrNames[i], y->attrNames[j]) == 0 && strcmp(x->attrValues[i], y->attrValues[j]) == 0;
+		}
+		if (!found) {
+			return false;
+		}
+	}
+	for (uint32_t i = 0; i < x->childList->length; i++) {
+		Any a = LIST_AT(x->childList, i), b = LIST_AT(y->childList, i);
+		if (!is_xml(a) || !is_xml(b) || !xml_node_eq(a.u.p, b.u.p)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /* E4X equality (ECMA-357 11.5.1) when a side is XML or an XMLList: 1 / 0, or -1 when neither is.
-   An XMLList: each item against the other list's, or its one item against the other value. Two XML with
-   simple content (text only): their text; else their markup (ADAPTATION: E4X compares the trees, the
-   order of attributes does not count; here the markup text does). XML and any other value: ToString of
+   An XMLList: each item against the other list's, or its one item against the other value. Two XML: their
+   text when one is an attribute and the other has simple content (11.5.1 3.a.i), else [[Equals]]
+   (xml_node_eq: <p>5</p> == <q>5</q> was true, XML_AUDIT X-04). XML and any other value: ToString of
    both. The number path compared numbers and true / false as numbers: <hasWeaponOne>true</hasWeaponOne>
    == true was false, and Snailiad read every flag of its save as false (a picked-up weapon was gone after
    a restart, 2026-12-02, T_XmlEqualsBool) */
@@ -1513,10 +1543,10 @@ static int e4x_eq(Any a, Any b)
 			return 1;
 		}
 		bool sx = x->childList->length == 0, sy = y->childList->length == 0;
-		if (sx && sy) {
+		if ((x->attribute && sy) || (y->attribute && sx)) {
 			return strcmp(x->text ? x->text : "", y->text ? y->text : "") == 0;
 		}
-		return strcmp(Xml_toXMLString(x), Xml_toXMLString(y)) == 0;
+		return xml_node_eq(x, y);
 	}
 	Any other = xa ? b : a;
 	const char *sx = Xml_toString(xa ? a.u.p : b.u.p), *so = any_to_str(other);
