@@ -145,8 +145,8 @@ def sources(platform, overrides=False):
         files += [ENG / "platform/flash/host_main.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c",
                   ENG / "platform/host/sampler.c"]
     elif platform == "web":
-        files += [ENG / "platform/web/web_main.c", ENG / "platform/web/web_audio.c", ENG / "platform/host/media.c",
-                  ENG / "platform/host/gcroots.c"]
+        files += [ENG / "platform/web/web_main.c", ENG / "platform/web/web_audio.c",
+                  ENG / "platform/web/web_saves.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c"]
     else:
         files += [ENG / "platform/flash/main_3ds.c", ENG / "platform/3ds/media.c", ENG / "platform/3ds/gpu.c",
                   ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
@@ -2106,7 +2106,8 @@ def cmd_web(_a):
          "--profiling-funcs",  # the pass finds the stack pointer by its name: keep the names (also in stack traces)
          "-sALLOW_MEMORY_GROWTH=1", "-sINITIAL_MEMORY=64MB", "-sMAXIMUM_MEMORY=2GB",
          "-sSTACK_SIZE=8MB",  # the translated code recurses as deep as on the PC (its default stack is 8 MB on Linux)
-         "-sENVIRONMENT=web", "-sEXIT_RUNTIME=0"])
+         "-sENVIRONMENT=web", "-sEXIT_RUNTIME=0",
+         "-lidbfs.js"])  # the saves in the browser's storage (platform/web/web_saves.c)
     for f in ("index.js", "index.wasm", "index.data"):
         if not (work / f).exists():
             fail("%s was not made" % (work / f))

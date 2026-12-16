@@ -8,6 +8,8 @@
  * The picture is the stage at its own size (what the Flash Player shows), drawn as on the PC: the GPU path with its
  * commands played on the CPU (Flash_gpuReference), copied to the canvas each frame that ran.
  *
+ * The saves are kept in the browser's storage (platform/web/web_saves.c).
+ *
  * The sound is the page's Web Audio (platform/web/web_audio.c), told by platform/host/media.c what to play.
  *
  * The keyboard and the mouse are the page's (Flash_hostKeys, Flash_hostPointer): the keys by their key codes, which
@@ -24,10 +26,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 void host_gc_roots(void); /* platform/host/gcroots.c: the global variables */
 void WebAudio_init(void); /* platform/web/web_audio.c: the sounds aloud */
+void WebSaves_load(void (*then)(void)); /* platform/web/web_saves.c: the saves in the browser's storage */
+void WebSaves_frame(void);
 
 static uint64_t web_now_us(void)
 {
@@ -254,7 +257,25 @@ static void frame(void)
 	}
 	if (ran) {
 		present(Flash_stagePicture());
+		WebSaves_frame();
 	}
+}
+
+/* the game, once its saves are there (WebSaves_load) */
+static void start(void)
+{
+	Math_random_seed((uint32_t)emscripten_get_now() ^ (uint32_t)emscripten_date_now());
+	As3_dateStart = (int64_t)emscripten_date_now();
+	As3_fixedClockMs = 0;
+	if (!Flash_init(Flash_game.document, Flash_game.width, Flash_game.height, Flash_game.color, Flash_game.frameRate)) {
+		fprintf(stderr, "could not start %s\n", Flash_game.document);
+		return;
+	}
+	startMs = emscripten_get_now();
+	dueMs = 0;
+	present(Flash_stagePicture());
+	web_listen();
+	emscripten_set_main_loop(frame, 0, false); /* at each screen refresh */
 }
 
 int main(void)
@@ -271,21 +292,9 @@ int main(void)
 	static char fontRoot[64];
 	snprintf(fontRoot, sizeof fontRoot, "%s/fonts", Embed_root);
 	TextField_fontRoot = fontRoot;
-	As3_dataRoot = "/save"; /* SharedObject files: the page's memory (they are gone when the page is left) */
-	mkdir(As3_dataRoot, 0755);
+	As3_dataRoot = "/save"; /* SharedObject files: kept in the browser's storage (web_saves.c) */
 	Flash_gpu = Flash_gpuReference = true;
 	WebAudio_init();
-	Math_random_seed((uint32_t)emscripten_get_now() ^ (uint32_t)emscripten_date_now());
-	As3_dateStart = (int64_t)emscripten_date_now();
-	As3_fixedClockMs = 0;
-	if (!Flash_init(Flash_game.document, Flash_game.width, Flash_game.height, Flash_game.color, Flash_game.frameRate)) {
-		fprintf(stderr, "could not start %s\n", Flash_game.document);
-		return 1;
-	}
-	startMs = emscripten_get_now();
-	dueMs = 0;
-	present(Flash_stagePicture());
-	web_listen();
-	emscripten_set_main_loop(frame, 0, false); /* at each screen refresh; main returns and the page goes on */
+	WebSaves_load(start); /* the game starts once its saves have been read; main returns and the page goes on */
 	return 0;
 }
