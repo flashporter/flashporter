@@ -644,6 +644,7 @@ Any NativeWeak_hold(Any listener);
 Any NativeWeak_get(Any holder);
 bool NativeWeak_same(Any holder, Any listener);
 Any any_fn4(const void *self, void *fn, As3Thunk thunk, int32_t length);
+Any as3_new_function(int32_t argc); /* new Function(...args): an empty function; with arguments EvalError #1066 */
 /* `this` of a function expression / local function: the thisArg of f.call / f.apply, else undefined
    (AS3: a function closure's `this` is set by the call; a method closure keeps its object). The
    thunk of a nested function that reads `this` takes it once, at its start. */

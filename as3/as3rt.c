@@ -508,6 +508,9 @@ const char *as3_obj_str(const void *object)
 		const char *s = any_to_str(dyn_callv(any_obj(object), "toString", 0, NULL));
 		return s ? s : "null";
 	}
+	if (o->klass == &As3Closure_class) { /* String(f) of any function is this text in Flash Player (Ruffle function_proto) */
+		return "function Function() {}";
+	}
 	return AS3_CAT("[object ", o->klass->name, "]");
 }
 
@@ -4226,6 +4229,27 @@ Any any_fn4(const void *self, void *fn, As3Thunk thunk, int32_t length)
 	c->thunk = thunk;
 	c->length = length;
 	return any_obj(c);
+}
+
+/* new Function(): a function that does nothing and answers undefined, as in Flash. new Function("body")
+   is EvalError #1066 there, since Flash Player compiles no code at run time (avmplus FunctionClass) */
+static void fn_empty(void *penv)
+{
+	(void)penv;
+}
+
+static Any fn_empty_thunk(void *penv, int argc, const Any *argv)
+{
+	(void)penv, (void)argc, (void)argv;
+	return ANY_UNDEF;
+}
+
+Any as3_new_function(int32_t argc)
+{
+	if (argc > 0) {
+		as3_throw(as3_make_error("EvalError", "Error #1066: The form function('function body') is not supported.", 1066));
+	}
+	return any_fn4(NULL, (void *)fn_empty, fn_empty_thunk, 0);
 }
 
 /* A static method as a value (`FlxU.solveXCollision`, self NULL): one Function for each method, as in

@@ -928,6 +928,10 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             return E("Xml_new(%s)" % self.conv(e, "*", "Any"), "XML")
         if name == "String":
             return E(self.text(self.expr(n.args[0])) if n.args else '""', "String")
+        if name == "Function":
+            # new Function(): an empty function (as3rt.c as3_new_function); the arguments are evaluated first
+            side = ["(void)%s" % self.expr(x).c for x in n.args]
+            return E("(%s)" % ", ".join(side + ["as3_new_function(%d)" % len(n.args)]), "Function", "Any")
         ci = w.classes.get(name)
         if ci is None:
             if self.undefined_class_name(name):
