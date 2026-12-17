@@ -1,3 +1,6 @@
+// Converted from Ruffle's test tests/swfs/avm2/qname_constr_namespace (https://github.com/ruffle-rs/ruffle,
+// MIT OR Apache-2.0, Copyright (c) 2018 Ruffle LLC), as SWFRecomp-CC runs it. The expected
+// output is Ruffle's output.txt.
 package
 {
 
