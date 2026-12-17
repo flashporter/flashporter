@@ -137,34 +137,100 @@ package
 				}
 				return timeClip(makeDate(makeDay(yy, mo, dd), makeTime(hh, mm, ss, ms)) - zone * 60000);
 			}
-			var words:Array = s.split(",").join(" ").split("  ").join(" ").split(" ");
-			var y:Number = NaN, m:Number = NaN, d:Number = NaN, h:Number = 0, mi:Number = 0, se:Number = 0;
+			// the other form, as Flash reads it (Ruffle's avm2/date_parse): words in any order. A month's name
+			// (a later one wins), a day's name (left out), a day and a year (the first number up to 31 is the day,
+			// a year under 100 is 19xx), "h:m[:s]", "m/d/y" or "y/m/d" (or "Apr/03/1988"), AM / PM, and
+			// "GMT" or "UTC" with a zone "+hhmm" / "-hhmm" (the time is then that zone's). Any other word, a second
+			// day, year, time or zone, or no month, day or year: NaN. The zone was left out, "77" was the year
+			// 77, and a word such as "random" was skipped
+			var words:Array = s.split(",").join(" ").split("\t").join(" ").split(" ");
+			var y:Number = NaN, m:Number = NaN, d:Number = NaN, h:Number = NaN, mi:Number = 0, se:Number = 0;
+			var zone:Number = NaN, half:int = 0;
 			for (var i:int = 0; i < words.length; i++) {
 				var w:String = words[i];
 				if (w.length == 0)
 					continue;
-				var mon:int = MONTHS.indexOf(w.substr(0, 3));
-				if (mon >= 0 && w.length >= 3 && isNaN(Number(w))) {
-					m = mon;
-				} else if (w.indexOf("/") > 0) {
+				if (w.indexOf("/") > 0) {
 					var p:Array = w.split("/");
-					if (p.length == 3) {
-						if (Number(p[0]) > 31) { y = Number(p[0]); m = Number(p[1]) - 1; d = Number(p[2]); }
-						else { m = Number(p[0]) - 1; d = Number(p[1]); y = Number(p[2]); }
+					var allNumbers:Boolean = true;
+					for (var j:int = 0; j < p.length; j++)
+						if (p[j].length == 0 || isNaN(Number(p[j])))
+							allNumbers = false;
+					if (!allNumbers) {
+						// "Apr/03/1988": its parts are words
+						for (j = p.length - 1; j >= 0; j--)
+							words.splice(i + 1, 0, p[j]);
+						continue;
 					}
-				} else if (w.indexOf(":") > 0) {
+					if (p.length != 3 || !isNaN(y) || !isNaN(d))
+						return NaN;
+					if (Number(p[0]) > 31) { y = Number(p[0]); m = Number(p[1]) - 1; d = Number(p[2]); }
+					else { m = Number(p[0]) - 1; d = Number(p[1]); y = Number(p[2]); }
+					continue;
+				}
+				if (w.indexOf(":") > 0) {
+					if (!isNaN(h))
+						return NaN;
 					var tp:Array = w.split(":");
 					h = Number(tp[0]);
 					mi = Number(tp[1]);
 					se = tp.length > 2 ? Number(tp[2]) : 0;
-				} else if (!isNaN(Number(w))) {
-					if (isNaN(d) && Number(w) <= 31) d = Number(w);
-					else y = Number(w);
+					if (tp.length > 3 || isNaN(h) || isNaN(mi) || isNaN(se))
+						return NaN;
+					continue;
 				}
+				var num:Number = Number(w);
+				if (!isNaN(num)) {
+					if (isNaN(d) && num <= 31)
+						d = num;
+					else if (isNaN(y))
+						y = num;
+					else
+						return NaN;
+					continue;
+				}
+				var up:String = w.toUpperCase();
+				if (up.substr(0, 3) == "GMT" || up.substr(0, 3) == "UTC") {
+					if (!isNaN(zone))
+						return NaN;
+					var z:String = w.substring(3);
+					if (z.length == 0) {
+						zone = 0;
+					} else {
+						var sign:String = z.charAt(0), digits:String = z.substring(1).split(":").join("");
+						if ((sign != "+" && sign != "-") || digits.length == 0 || digits.length > 4 || isNaN(Number(digits)))
+							return NaN;
+						var zn:Number = Number(digits);
+						zone = (digits.length <= 2 ? zn * 60 : Math.floor(zn / 100) * 60 + zn % 100) * (sign == "-" ? -1 : 1);
+					}
+					continue;
+				}
+				if (up == "AM" || up == "PM") {
+					half = up == "AM" ? 1 : 2;
+					continue;
+				}
+				var name:String = up.charAt(0) + w.substr(1, 2).toLowerCase();
+				var mon:int = MONTHS.indexOf(name);
+				if (mon >= 0) {
+					m = mon;
+					continue;
+				}
+				if (DAYS.indexOf(name) >= 0)
+					continue;
+				return NaN;
 			}
 			if (isNaN(y) || isNaN(m) || isNaN(d))
 				return NaN;
-			return timeClip(makeDate(makeDay(y, m, d), makeTime(h, mi, se, 0)));
+			if (y >= 0 && y < 100)
+				y += 1900;
+			if (isNaN(h))
+				h = 0;
+			if (half != 0) {
+				if (h < 1 || h > 12)
+					return NaN;
+				h = h % 12 + (half == 2 ? 12 : 0);
+			}
+			return timeClip(makeDate(makeDay(y, m, d), makeTime(h, mi, se, 0)) - (isNaN(zone) ? 0 : zone * 60000));
 		}
 
 		// ---- reading ---------------------------------------------------------------------------------
