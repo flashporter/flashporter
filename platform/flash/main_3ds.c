@@ -281,6 +281,7 @@ static void heap_map(void)
 	} largest[LARGEST];
 	memset(largest, 0, sizeof largest);
 	static uint32_t cell[CELLS][4]; /* KB of P, B, ?, free in each cell */
+	AS3_SKIP_ROOT_ONCE(cell);
 	memset(cell, 0, sizeof cell);
 	size_t cellBytes = MAP_CELL;
 	while ((size_t)(top - start) / cellBytes >= CELLS)
@@ -466,6 +467,14 @@ static uint32_t read_buttons(void)
 		{KEY_L, PORT_BTN_L}, {KEY_R, PORT_BTN_R}, {KEY_ZL, PORT_BTN_ZL}, {KEY_ZR, PORT_BTN_ZR},
 		{KEY_SELECT, PORT_BTN_SELECT}, {KEY_START, PORT_BTN_START}, {KEY_TOUCH, PORT_BTN_TOUCH},
 		{KEY_UP, PORT_BTN_UP}, {KEY_DOWN, PORT_BTN_DOWN}, {KEY_LEFT, PORT_BTN_LEFT}, {KEY_RIGHT, PORT_BTN_RIGHT},
+		{KEY_CPAD_UP, PORT_BTN_CPAD_UP},
+		{KEY_CPAD_DOWN, PORT_BTN_CPAD_DOWN},
+		{KEY_CPAD_LEFT, PORT_BTN_CPAD_LEFT},
+		{KEY_CPAD_RIGHT, PORT_BTN_CPAD_RIGHT},
+		{KEY_DUP, PORT_BTN_DPAD_UP},
+		{KEY_DDOWN, PORT_BTN_DPAD_DOWN},
+		{KEY_DLEFT, PORT_BTN_DPAD_LEFT},
+		{KEY_DRIGHT, PORT_BTN_DPAD_RIGHT},
 		{KEY_CSTICK_UP, PORT_BTN_CSTICK_UP}, {KEY_CSTICK_DOWN, PORT_BTN_CSTICK_DOWN},
 		{KEY_CSTICK_LEFT, PORT_BTN_CSTICK_LEFT}, {KEY_CSTICK_RIGHT, PORT_BTN_CSTICK_RIGHT}, /* (New 3DS: never held on an old one) */
 	};
@@ -474,6 +483,14 @@ static uint32_t read_buttons(void)
 		if (held & map[i].key) {
 			b |= map[i].button;
 		}
+	/* Do not add duplicate directions to recordings of games with combined bindings. */
+	if (b & ~((1u << 19) - 1)) {
+		uint32_t used = (1u << 19) - 1;
+		for (int i = 0; i < FLASH_MAX_KEYS && Flash_keyMap[i].button; i++) {
+			used |= Flash_keyMap[i].button;
+		}
+		b &= used;
+	}
 	return b;
 }
 
@@ -805,6 +822,7 @@ int main(void)
 		As3_dateStart = Script_date;
 		Script_stateFn = Flash_stateHash;
 	}
+	Plays_keepLogs(PORT_DATA_ROOT);
 	if (!autotest || Script_record) { /* before Flash_init: the save files as the game will read them */
 		As3_dateStart = (int64_t)(osGetTime() - 2208988800000ULL); /* (osGetTime counts from 1900) */
 		recFile = Plays_begin(PORT_DATA_ROOT, seed, As3_dateStart, osGet3DSliderState());
@@ -1269,9 +1287,10 @@ int main(void)
 						p[5] / n / 1000, p[6] / n / 1000, p[7] / n / 1000, p[8] / n / 1000, (unsigned long)as3_gc_minorCardKB,
 						(unsigned long)as3_gc_lastMinorCounts[0], (unsigned long)as3_gc_lastMinorCounts[1], (unsigned long)as3_gc_lastMinorCounts[2],
 						(unsigned long)as3_gc_lastMinorCounts[3]);
-					fprintf(rlog, "   nursery chunks (last minor): %lu, %lu slots, %lu empty, %lu became ordinary\n",
+					fprintf(rlog, "   nursery chunks (last minor): %lu, %lu slots, %lu empty, %lu became ordinary, %lu untouched\n",
 						(unsigned long)as3_gc_lastNurseryChunks[0], (unsigned long)as3_gc_lastNurseryChunks[1],
-						(unsigned long)as3_gc_lastNurseryChunks[2], (unsigned long)as3_gc_lastNurseryChunks[3]);
+						(unsigned long)as3_gc_lastNurseryChunks[2], (unsigned long)as3_gc_lastNurseryChunks[3],
+						(unsigned long)as3_gc_lastNurseryChunks[4]);
 					{
 						const uint64_t *m = as3_gc_madeBytes;
 						fprintf(rlog, "   made KB/frame: pool young %.1f, old %.1f, old atomic %.1f; big young %.1f, old %.1f, old atomic %.1f\n",

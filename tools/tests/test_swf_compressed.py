@@ -23,14 +23,15 @@ import test_draw as fx  # noqa: E402
 
 
 def compressed(fws):
-    """(CWS, ZWS) of a FWS movie; a ZWS as Flash tools write it: the compressed length, 5 LZMA properties, raw LZMA1"""
+    """(CWS, ZWS) of a FWS movie; a ZWS as Flash tools write it: the compressed length (of the LZMA data alone),
+    5 LZMA properties, raw LZMA1"""
     body = fws[8:]
     cws = b"CWS" + fws[3:8] + zlib.compress(body)
     filters = [{"id": lzma.FILTER_LZMA1, "dict_size": 1 << 16, "lc": 3, "lp": 0, "pb": 2}]
     comp = lzma.LZMACompressor(format=lzma.FORMAT_RAW, filters=filters)
     stream = comp.compress(body) + comp.flush()
     props = bytes([(2 * 5 + 0) * 9 + 3]) + struct.pack("<I", 1 << 16)
-    zws = b"ZWS" + fws[3:8] + struct.pack("<I", len(props) + len(stream)) + props + stream
+    zws = b"ZWS" + fws[3:8] + struct.pack("<I", len(stream)) + props + stream
     return cws, zws
 
 
@@ -51,6 +52,37 @@ class TestDecompress(unittest.TestCase):
         zws[4:8] = struct.pack("<I", len(fws) + 1)
         with self.assertRaisesRegex(ValueError, "ZWS says %d bytes, %d decompressed" % (len(fws) + 1, len(fws))):
             swf.decompress(bytes(zws))
+
+    def test_the_zws_length_leaves_out_the_properties(self):
+        # The compressed length at byte 8 counts the LZMA data alone. Read as counting the 5 properties bytes
+        # too, the last 5 bytes of the data were cut off: harmless only while the stream ends in an end
+        # marker, which Flash's own writer leaves out.
+        fws = fx.swf([fx.show_frame()])
+        zws = compressed(fws)[1]
+        fed = []
+        real = lzma.LZMADecompressor
+
+        class Spy:
+            def __init__(self, **kw):
+                self.d = real(**kw)
+
+            def decompress(self, data):
+                fed.append(bytes(data))
+                return self.d.decompress(data)
+
+        lzma.LZMADecompressor = Spy
+        try:
+            self.assertEqual(swf.decompress(zws), fws[8:])
+        finally:
+            lzma.LZMADecompressor = real
+        self.assertEqual(fed, [zws[17:]])
+
+    def test_a_zws_length_that_counts_the_properties_still_reads(self):
+        # what this repo's swfedit wrote before: the length plus 5
+        fws = fx.swf([fx.show_frame()])
+        zws = bytearray(compressed(fws)[1])
+        zws[8:12] = struct.pack("<I", len(zws) - 12)
+        self.assertEqual(swf.decompress(bytes(zws)), fws[8:])
 
 
 class TestPortSymbolId(unittest.TestCase):

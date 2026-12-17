@@ -389,9 +389,48 @@ class EmitExpressions:
             return e
         return E("(%s = %s, %s)" % (tmp, a.c, e.c), e.t, e.ct)
 
+    def logical_guarded(self, op, a, b, b_pre):
+        """a && b / a || b where b needs statements first (self.pre: an E4X filter's loop). They were written
+        before the statement and ran whatever a was, so a call in the filter ran for a side Flash skips (audit
+        CODE_REVIEW_TOOLS_C 2026-12-08, T_LogicalFilterGuard). a goes into a temporary before the statement and
+        b's statements run under it, as x_Cond does for its branches"""
+        act, bct = a.ct or self.ctype(a.t), b.ct or self.ctype(b.t)
+        t, ct = self.common(a, b)
+        as_bool = (act == "bool" and bct == "bool") or ct == "bool" or self.in_condition
+        if as_bool:
+            ta = self.new_tmp("bool")
+            self.pre.append("%s = %s;" % (ta, self.as_bool(a)))
+            test = ta
+        else:
+            ta = self.new_tmp(ct)
+            self.pre.append("%s = %s;" % (ta, self.conv(a, t, ct)))
+            test = self.conv(E(ta, t, ct), "Boolean", "bool")
+        saved_pre = self.pre
+        self.pre = []
+        bc = self.as_bool(b) if as_bool else self.conv(b, t, ct)
+        b_post = self.pre
+        self.pre = saved_pre
+        guard = test if op == "&&" else "!%s" % self.paren(test)
+        self.pre += ["if (%s) {" % guard] + ["\t" + p for p in b_pre + b_post] + ["}"]
+        if as_bool:
+            return E("(%s %s %s)" % (ta, op, bc), "Boolean")
+        if op == "||":
+            return E("(%s ? %s : %s)" % (test, ta, bc), t, ct)
+        return E("(%s ? %s : %s)" % (test, bc, ta), t, ct)
+
     def x_Binary_inner(self, n):
         op = n.op
-        a, b = self.expr(n.a), self.expr(n.b)
+        if op in ("&&", "||"):
+            a = self.expr(n.a)
+            saved_pre = self.pre
+            self.pre = []
+            b = self.expr(n.b)
+            b_pre = self.pre
+            self.pre = saved_pre
+            if b_pre:
+                return self.logical_guarded(op, a, b, b_pre)
+        else:
+            a, b = self.expr(n.a), self.expr(n.b)
         act, bct = a.ct or self.ctype(a.t), b.ct or self.ctype(b.t)
         if op in ("&&", "||"):
             if act == "bool" and bct == "bool":
@@ -610,6 +649,11 @@ class EmitExpressions:
             return E(self.todo(n, "@attribute outside an E4X filter"), "String")
         obj = self.expr(n.object)
         key = cstr(n.name) if isinstance(n.name, str) else self.text(self.expr(n.name))
+        if obj.t == "XMLList" and (obj.ct or self.ctype(obj.t)) == "As3List *":
+            # x.item.@id: the attributes of every element (as3xml.c XmlList_attrList), "12" for two items as text. It was
+            # the first element's ("1"), and its length() undefined. E.val's third item marks the list
+            # (one of the three forms is written, so the list is read once)
+            return E("XmlList_toString(XmlList_attrList(%s, %s))" % (obj.c, key), "String", kind="attr", val=(obj.c, key, True))
         return self.xml_attr(self.conv(obj, "XML"), key, obj.t == "XML")
 
     def xml_attr(self, obj_c, key, one=True):

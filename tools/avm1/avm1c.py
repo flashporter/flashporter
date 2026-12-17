@@ -180,6 +180,7 @@ def main():
     if a.movie is None or (a.out is None and not a.verify):
         ap.error("a movie with --out or --verify (or --check)")
     movie = swf.read(a.movie)
+    poses = swf.morph_pictures(movie)
 
     if movie.errors:
         for where, message in movie.errors[:10]:
@@ -229,6 +230,7 @@ def main():
         out.append("static const char *const labels_%d[] = {%s};" % (tid, ", ".join(cstr(l) for l in labels) or "NULL"))
         if places:
             cur_mat, cur_op, cur_blend = {}, {}, {}
+            pictures = {j: poses[char, ratio] for j, char, ratio in swf.morph_changes(timeline, movie.morphs)} if poses else {}
             rows = []
             for j, pl in enumerate(places):
                 pf, pd, pi, pn, pmat = pl
@@ -260,6 +262,8 @@ def main():
                 rows.append(place_text(pl, timeline.events.get(j, ()), "events_%d_%d" % (tid, j), emit, out,
                                        pop, blend=pbl, clip_depth=timeline.clips.get(j, 0),
                                        filters=timeline.filters.get(j, ())))
+                if j in pictures:
+                    rows[-1] = rows[-1][:-1] + ", %d}" % pictures[j]
             out.append("static const Avm1Place places_%d[] = {\n\t%s\n};" % (tid, ",\n\t".join(rows)))
         if sounds:
             srows = ", ".join("{%d, %d, %d, %d}" % (fr, sid, fl, lp) for fr, sid, fl, lp in sounds)

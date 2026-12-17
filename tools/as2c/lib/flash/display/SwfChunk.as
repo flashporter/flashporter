@@ -3,6 +3,8 @@ package flash.display
 {
 	public class SwfChunk
 	{
+		public var served:int = 0; // draws of the picture since it was made
+		public var brief:int = 0; // pictures in a row that changed too soon (SwfClip.PAYS)
 		public var key:Number = 0; // what the children looked like at the last draws (DisplayObject.sigOf)
 		public var seen:Boolean = false;
 		public var still:int = 0; // draws in a row that looked the same

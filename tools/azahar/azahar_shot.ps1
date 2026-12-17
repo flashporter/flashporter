@@ -97,7 +97,12 @@ try {
 	$lines | Set-Content $cfg -Encoding utf8
 	# the previous run's log must not answer -DoneText / -StallSeconds of this run: before this,
 	# a run after a finished one stopped within a second ("FROZEN at frame" was still in the old log)
-	Remove-Item "$data\runtime.log" -ErrorAction SilentlyContinue
+	# (it is put away, not deleted: port.py keep_logs has moved it already when this script was started by it)
+	if (Test-Path "$data\runtime.log") {
+		New-Item -ItemType Directory -Force "$data\logs" | Out-Null
+		$n = [int](1 + (Get-ChildItem "$data\logs" | ForEach-Object { if ($_.Name -match '^\d+') { [int]$Matches[0] } } | Measure-Object -Maximum).Maximum) # (Measure-Object gives a double, which {0:d4} refuses)
+		Move-Item "$data\runtime.log" ("$data\logs\{0:d4}_runtime.log" -f $n)
+	}
 	$proc = Start-Process $Azahar -ArgumentList "`"$game`"" -PassThru
 	if ($DoneText -eq "" -and $StallSeconds -le 0) {
 		Start-Sleep $Wait

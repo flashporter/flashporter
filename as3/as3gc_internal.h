@@ -17,6 +17,9 @@ enum {
 	GC_YOUNG = 0x04000000u,     /* the nursery (below): made since the last collection, not kept by one yet
 	                               (AS3_GC_PROBE: every block made in the window) */
 	GC_REMEMBERED = 0x02000000u, /* the nursery: an old block already scanned by this minor collection */
+	GC_NOTED = 0x00008000u,     /* the nursery: an old pool block with a place in the store buffer. The next minor collection
+	                               scans it whole: no other place in it is noted (as3.h AS3_GC_TOLD) */
+	GC_FRESH = 0x00004000u,     /* the nursery: the block is in freshOld, scanned whole as well */
 	GC_MINOR = 0x01000000u      /* the nursery: reached by this minor collection (GC_MARK is the major one's: a minor
 	                               collection may run while a major marking goes on) */
 };
@@ -79,6 +82,7 @@ typedef struct Chunk {
 	bool unswept;       /* marked by the last collection, its dead not given back yet (sweep_step) */
 	bool nursery;       /* young blocks are made here (the nursery's free lists), and old ones that lived */
 	bool minorLazy;     /* a minor collection left it to sweep: its young slots are dead (nursery_sweep_step) */
+	GcHeader *first, *last; /* (a nursery chunk's) its free slots as its last sweep chained them; NULL: not known (nursery_sweep_chunk) */
 #ifdef AS3_GC_PROBE
 	uint64_t probeCards; /* one bit per 256 bytes of this 16 KiB pool chunk */
 #endif

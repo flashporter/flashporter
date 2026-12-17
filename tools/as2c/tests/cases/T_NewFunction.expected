@@ -1,0 +1,7 @@
+call undefined
+type function true
+text function Function() {}
+length 0
+untyped undefined
+body 1066 count 1
+named function Function() {}

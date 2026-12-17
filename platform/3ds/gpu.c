@@ -35,6 +35,19 @@ uint32_t Gpu3ds_uploadedBytes; /* texture bytes uploaded this frame (speed log) 
 #include "gpu_profile.h"
 #include "../common/memprobe.h"
 
+/* newlib's fminf and fmaxf ask fpclassify for both numbers (function calls, ~3% of a frame of many quads in Azahar);
+   no number here is NaN */
+static inline float min_f(float a, float b)
+{
+	return a < b ? a : b;
+}
+static inline float max_f(float a, float b)
+{
+	return a > b ? a : b;
+}
+#define fminf min_f
+#define fmaxf max_f
+
 /* the largest piece of the linear memory and of the video memory (runtime.log): 4 KB exact */
 #define LARGEST_GRAIN ((size_t)4096)
 static void *linear_take(size_t bytes)
@@ -84,6 +97,15 @@ static void vram_text(char *out, size_t size)
 #define MAX_PAGES 16
 #define MAX_AXIS 8   /* pieces of one side: whole PAGEs, then at most 4 */
 #define SPLIT_MIN_BYTES (64 * 1024) /* smaller textures stay whole (more quads for little memory) */
+/* A LARGE PICTURE HAS TEXTURES ONLY WHERE IT IS SEEN. Grow Cube has a shape of 2204x2119 pixels: 19.6 MB of textures, of
+   the 27 MB for all of them and the sounds. It did not fit, and every frame began again: each page made and cleared, all given
+   back at the first that found no room, 18 ms a frame, and 755 textures and 30 sounds of others thrown out for it (Azahar,
+   2026-12-17). Now it is cut into squares of SPARSE_SIDE pixels. One gets its texture when a part of it is drawn inside the
+   clip, a transparent one never, and one that found no room is tried again after SPARSE_RETRY frames. Each texture has a pixel
+   of the squares around it at its edges: a smoothed draw has no seams. */
+#define SPARSE_MIN_BYTES (4 * 1024 * 1024)
+#define SPARSE_SIDE 254
+#define SPARSE_RETRY 60
 /* A picture wider than PAGE and low (a tile sheet in one row: Level Up!'s 8176x16) is FOLDED: its pages lie one below the
    other in page 0's texture. As eight textures, each change from a tile of one to a tile of another ended citro2d's
    batch: 512 tiles a frame took 6-10 ms (Azahar, 2026-12-03). Not a picture drawn smoothed (the page below would be
@@ -93,14 +115,25 @@ typedef struct Page {
 	int pw, ph;            /* the part of the picture in it, with the empty rest */
 	int tw, th, xo, yo;    /* the texture it is in, and its corner there */
 	bool smooth;
+	bool ok;               /* (a sparse picture's) its texture is that of the last upload; no texture: nothing to see in it */
+	uint32_t seen;         /* (...) renderFrame it was last wanted in */
+	uint32_t failed;       /* (...) renderFrame + 1 when it found no memory; 0: it did not fail */
 } Page;
+#define EDGE_COPIES 3
 typedef struct Tex {
 	int w, h, cols, rows;
-	int16_t colX[MAX_AXIS + 1], rowY[MAX_AXIS + 1]; /* where each column / row of pages starts; [cols] = w */
+	int16_t *colX, *rowY;  /* where each column / row of pages starts; [cols] = w (these and the pages are in the Tex's block) */
 	bool split;            /* cut into power-of-two pieces (not only at PAGE), or folded */
 	bool folded;           /* (see Page) */
+	bool sparse;           /* large: only the pages that are seen have a texture (SPARSE_MIN_BYTES) */
+	bool counted;          /* it is in texSizes */
 	struct Shared *shared; /* its only page is a part of this one */
-	Page page[MAX_PAGES];
+	uint8_t cellX, cellY, cellW, cellH; /* ... its cells there */
+	bool edge;             /* ... a smoothed picture, its edge pixels once more around it (SMOOTH_LARGEST) */
+	struct { struct Shared *shared; uint8_t x, y; } copy[EDGE_COPIES]; /* ... and the same picture in other ones (edge_spot) */
+	int copies;
+	uint32_t changed;      /* renderFrame of its last upload */
+	Page *page;            /* cols * rows */
 	bool hashed;           /* hashA/B hold the uploaded pixels' hash */
 	uint32_t hashA, hashB;
 	int form;              /* the texel form (TEXEL_ ... ): how the pixels were converted */
@@ -119,6 +152,26 @@ typedef struct Tex {
 #define TEX_IDLE 300
 static Tex *texList;
 static uint32_t renderFrame;
+
+/* citro3d asks before every draw call whether one of its 2 x 100 uniforms has changed, one by one: 6% of GROW CUBE's
+   time in Azahar (2026-12-17), and nothing has after the first call of a target. Four at a time here (port.py links with
+   --wrap=C3D_UpdateUniforms). A new shader's constants come with C3D_BoolUnifsDirty (C3Di_LoadShaderUniforms,
+   C3Di_DirtyUniforms) */
+void __real_C3D_UpdateUniforms(GPU_SHADER_TYPE type);
+void __wrap_C3D_UpdateUniforms(GPU_SHADER_TYPE type);
+void __wrap_C3D_UpdateUniforms(GPU_SHADER_TYPE type)
+{
+	uint32_t any = C3D_BoolUnifsDirty[type], w[C3D_FVUNIF_COUNT / 4], n[C3D_IVUNIF_COUNT / 4];
+	memcpy(w, C3D_FVUnifDirty[type], sizeof w);
+	memcpy(n, C3D_IVUnifDirty[type], sizeof n);
+	for (size_t i = 0; i < sizeof w / sizeof w[0]; i++)
+		any |= w[i];
+	for (size_t i = 0; i < sizeof n / sizeof n[0]; i++)
+		any |= n[i];
+	if (any != 0) {
+		__real_C3D_UpdateUniforms(type);
+	}
+}
 
 /* two independent 32-bit hashes of the pixels (and of `transparent`, which changes the texels):
    comparing them costs a small part of a conversion and upload (Morton order, premultiply, flush) */
@@ -218,15 +271,24 @@ static uint32_t texCount, texBytes;
 /* SHARED TEXTURES: small pictures lie together in textures of 256x256. Flixel 2 has a frame bitmap for every sprite,
    so every sprite was another texture, and each change of texture ends citro2d's batch: a draw call of ~10 us. Mode:
    450 pictures a frame and eye, 9 ms each eye, 30 fps (Azahar, 2026-12-03). A place is 8 pixels on its grid (the GPU's
-   tiles), as large as the picture's own texture would be. One drawn smoothed gets a texture of its own (gpuWhole): it
-   would read its neighbours at its edges; a turned one is read from a little inside (TURNED_INSET). */
+   tiles), as large as the picture's own texture would be. A turned one is read from a little inside (TURNED_INSET).
+   SMOOTHED pictures have shared textures of their own (the filter belongs to the texture), each with its edge pixels once
+   more around it: the filter reads there what it read past the end of a texture of its own. GROW CUBE's late game: 345
+   pictures a frame, nearly all small and smoothed, 331 changes of texture (Azahar, 2026-12-18). A picture that is drawn both
+   smoothed and not has a texture of its own (gpuWhole), as a larger smoothed one */
 #define SHARED_SIDE 256
 #define SHARED_CELLS (SHARED_SIDE / 8)
 #define SHARED_LARGEST 64 /* a picture's longest side */
+#define SMOOTH_LARGEST 192 /* ... a smoothed one's */
+#define SMOOTH_SIDE 512    /* the second and later textures of smoothed pictures, while linear memory is plenty */
+#define SMOOTH_PLENTY (6u << 20)
 #define SHARED_MAX 32
 typedef struct Shared {
 	C3D_Tex tex;
-	uint32_t used[SHARED_CELLS]; /* a bit a cell */
+	int side;                    /* pixels */
+	bool smooth;                 /* for smoothed pictures */
+	uint64_t used[SMOOTH_SIDE / 8]; /* a bit a cell */
+	int noW, noH;                /* so many cells found no place in it since a picture last left (0: no search failed) */
 	int count;                   /* pictures in it; 0: no texture */
 	uint32_t goneFrame;          /* renderFrame + 1 when it lost its texture: citro2d knows a texture by its address, the
 	                                same one is not used again in that frame */
@@ -245,9 +307,13 @@ static inline C3D_Tex *tex_of(Tex *t, int i)
 
 static bool shared_place(Shared *s, int cw, int ch, int *cx, int *cy)
 {
-	uint32_t bits = cw == 32 ? 0xFFFFFFFFu : (1u << cw) - 1;
-	for (int y = 0; y + ch <= SHARED_CELLS; y += ch)
-		for (int x = 0; x + cw <= SHARED_CELLS; x += cw) {
+	if (s->noW != 0 && cw >= s->noW && ch >= s->noH) {
+		return false;
+	}
+	uint64_t bits = ((uint64_t)1 << cw) - 1; /* (cw is 25 at most) */
+	int cells = s->side / 8, stepX = s->smooth ? 1 : cw, stepY = s->smooth ? 1 : ch;
+	for (int y = 0; y + ch <= cells; y += stepY)
+		for (int x = 0; x + cw <= cells; x += stepX) {
 			int r = 0;
 			while (r < ch && (s->used[y + r] & bits << x) == 0)
 				r++;
@@ -259,37 +325,53 @@ static bool shared_place(Shared *s, int cw, int ch, int *cx, int *cy)
 			*cx = x, *cy = y;
 			return true;
 		}
+	s->noW = cw, s->noH = ch;
 	return false;
 }
 
-static void shared_leave(Tex *t)
+static void spot_leave(Shared *s, int x, int y, int cw, int ch)
 {
-	Shared *s = t->shared;
-	if (s == NULL) {
-		return;
-	}
-	const Page *pg = &t->page[0];
-	uint32_t bits = ((1u << (pg->pw >> 3)) - 1) << (pg->xo >> 3);
-	for (int r = 0; r < pg->ph >> 3; r++)
-		s->used[(pg->yo >> 3) + r] &= ~bits;
-	t->shared = NULL;
+	uint64_t bits = (((uint64_t)1 << cw) - 1) << x;
+	for (int r = 0; r < ch; r++)
+		s->used[y + r] &= ~bits;
+	s->noW = s->noH = 0;
 	if (--s->count == 0) {
 		C3D_TexDelete(&s->tex);
 		s->goneFrame = renderFrame + 1;
 	}
 }
-static void tex_count(const Tex *t, int sign)
+static void copies_leave(Tex *t)
+{
+	while (t->copies > 0) {
+		t->copies--;
+		spot_leave(t->copy[t->copies].shared, t->copy[t->copies].x, t->copy[t->copies].y, t->cellW, t->cellH);
+	}
+}
+static void shared_leave(Tex *t)
+{
+	if (t->shared == NULL) {
+		return;
+	}
+	copies_leave(t);
+	spot_leave(t->shared, t->cellX, t->cellY, t->cellW, t->cellH);
+	t->shared = NULL;
+}
+static void tex_count(Tex *t, int sign)
 {
 	uint32_t bytes = 0;
 	for (int i = 0; i < tex_own(t); i++)
 		bytes += t->page[i].tex.size;
 	if (t->shared != NULL) {
-		bytes = (uint32_t)(t->page[0].pw * t->page[0].ph * 4);
+		bytes = (uint32_t)t->cellW * t->cellH * 256;
 	}
 	texCount += (uint32_t)sign, texBytes += (uint32_t)sign * bytes;
+	if (sign < 0 && !t->counted) {
+		return; /* the table was full when it came: taking it out made another size's count negative */
+	}
 	int k = 0;
 	while (k < TEX_SIZES && texSizes[k].count != 0 && !(texSizes[k].w == t->w && texSizes[k].h == t->h))
 		k++;
+	t->counted = sign > 0 && k < TEX_SIZES;
 	if (k == TEX_SIZES) {
 		return;
 	}
@@ -326,6 +408,15 @@ void Gpu3ds_textureReport(char *out, size_t size)
 		}
 }
 
+/* the textures of its own (a sparse picture has some pages without one) */
+static void pages_free(Tex *t)
+{
+	for (int i = 0; i < tex_own(t); i++)
+		if (t->page[i].tex.data != NULL) {
+			C3D_TexDelete(&t->page[i].tex);
+		}
+}
+
 static void unlink_tex(Tex *t)
 {
 	if (t->prev) {
@@ -355,8 +446,7 @@ static void free_tex(Tex *t)
 {
 	tex_count(t, -1);
 	unlink_tex(t);
-	for (int i = 0; i < tex_own(t); i++)
-		C3D_TexDelete(&t->page[i].tex);
+	pages_free(t);
 	shared_leave(t);
 	free(t);
 }
@@ -373,8 +463,7 @@ static void free_retired(void)
 		}
 		*at = t->next;
 		tex_count(t, -1);
-		for (int i = 0; i < tex_own(t); i++)
-			C3D_TexDelete(&t->page[i].tex);
+		pages_free(t);
 		shared_leave(t);
 		free(t);
 	}
@@ -404,6 +493,29 @@ static bool give_texture(uint32_t idle)
 	return true;
 }
 
+/* a page of a large picture that has not been seen for `idle` frames */
+static bool give_page(uint32_t idle)
+{
+	Tex *of = NULL;
+	Page *oldest = NULL;
+	for (Tex *t = texList; t != NULL; t = t->next)
+		for (int i = 0; t->sparse && i < t->cols * t->rows; i++) {
+			Page *pg = &t->page[i];
+			if (pg->tex.data != NULL && renderFrame - pg->seen >= idle && (oldest == NULL || renderFrame - pg->seen > renderFrame - oldest->seen)) {
+				of = t, oldest = pg;
+			}
+		}
+	if (oldest == NULL) {
+		return false;
+	}
+	tex_count(of, -1);
+	C3D_TexDelete(&oldest->tex);
+	memset(&oldest->tex, 0, sizeof oldest->tex);
+	oldest->ok = oldest->smooth = false;
+	tex_count(of, +1);
+	return true;
+}
+
 static bool linear_give(void)
 {
 	/* the program's huge blocks (as3.h as3_gc_spare_alloc), the dead ones first. One may be dead that no collection has
@@ -416,14 +528,14 @@ static bool linear_give(void)
 		asked = as3_gc_spareMade;
 		Gpu_wantCollect = true;
 	}
-	if (give_texture(ROOM_IDLE)) {
+	if (give_texture(ROOM_IDLE) || give_page(ROOM_IDLE)) {
 		return true;
 	}
 	if (Media3ds_giveOne()) {
 		Gpu3ds_gaveSounds++;
 		return true;
 	}
-	return give_texture(2);
+	return give_texture(2) || give_page(2);
 }
 
 /* Enough is free but in holes (textures of many sizes coming and going between the sounds): the textures are put
@@ -450,8 +562,7 @@ static void linear_compact(void)
 		Tex *t = retired;
 		retired = t->next;
 		tex_count(t, -1);
-		for (int i = 0; i < tex_own(t); i++)
-			C3D_TexDelete(&t->page[i].tex);
+		pages_free(t);
 		shared_leave(t);
 		free(t);
 	}
@@ -659,28 +770,46 @@ static Tex *texture_upload(BitmapData *bd, int form)
 	return t;
 }
 
-/* a place in a shared texture for a new Tex of one page */
-static bool shared_join(Tex *t)
+/* a place in a shared texture for a new Tex of one page; edge: among the smoothed pictures, with a border of one pixel */
+static const C3D_Tex *lastEdge; /* the shared texture of the smoothed picture drawn last */
+static Shared *edge_shared(const C3D_Tex *tex)
+{
+	for (int i = 0; i < SHARED_MAX; i++)
+		if (&shared[i].tex == tex && shared[i].count > 0 && shared[i].smooth) {
+			return &shared[i];
+		}
+	return NULL;
+}
+static bool shared_join(Tex *t, bool edge)
 {
 	Page *pg = &t->page[0];
-	int cx, cy;
-	Shared *s = NULL;
+	int cx, cy, cw = edge ? (t->w + 2 + 7) >> 3 : pg->pw >> 3, ch = edge ? (t->h + 2 + 7) >> 3 : pg->ph >> 3;
+	Shared *s = edge ? edge_shared(lastEdge) : NULL; /* with the picture drawn before it, if it can: no change of texture */
+	if (s != NULL && !shared_place(s, cw, ch, &cx, &cy)) {
+		s = NULL;
+	}
+	int side = SHARED_SIDE;
 	for (int i = 0; i < SHARED_MAX && s == NULL; i++)
-		if (shared[i].count > 0 && shared_place(&shared[i], pg->pw >> 3, pg->ph >> 3, &cx, &cy)) {
-			s = &shared[i];
+		if (shared[i].count > 0 && shared[i].smooth == edge) {
+			if (shared_place(&shared[i], cw, ch, &cx, &cy)) {
+				s = &shared[i];
+			} else if (edge && linearSpaceFree() > SMOOTH_PLENTY) {
+				side = SMOOTH_SIDE;
+			}
 		}
 	for (int i = 0; i < SHARED_MAX && s == NULL; i++) {
 		Shared *n = &shared[i];
 		if (n->count > 0 || n->goneFrame == renderFrame + 1) {
 			continue;
 		}
-		if (!C3D_TexInit(&n->tex, SHARED_SIDE, SHARED_SIDE, GPU_RGBA8)) {
+		if (!C3D_TexInit(&n->tex, (u16)side, (u16)side, GPU_RGBA8)) {
 			return false; /* memory is short: a texture of its own, which makes room (tex_init) */
 		}
-		C3D_TexSetFilter(&n->tex, GPU_NEAREST, GPU_NEAREST);
+		C3D_TexSetFilter(&n->tex, edge ? GPU_LINEAR : GPU_NEAREST, edge ? GPU_LINEAR : GPU_NEAREST);
 		C3D_TexSetWrap(&n->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+		n->side = side, n->smooth = edge, n->noW = n->noH = 0;
 		memset(n->used, 0, sizeof n->used);
-		shared_place(n, pg->pw >> 3, pg->ph >> 3, &cx, &cy);
+		shared_place(n, cw, ch, &cx, &cy);
 		s = n;
 	}
 	if (s == NULL) {
@@ -688,10 +817,158 @@ static bool shared_join(Tex *t)
 	}
 	s->count++;
 	t->shared = s;
-	pg->xo = cx * 8, pg->yo = cy * 8, pg->tw = pg->th = SHARED_SIDE;
+	t->cellX = (uint8_t)cx, t->cellY = (uint8_t)cy, t->cellW = (uint8_t)cw, t->cellH = (uint8_t)ch;
+	pg->xo = cx * 8, pg->yo = cy * 8, pg->tw = pg->th = s->side;
+	if (edge) {
+		t->edge = true;
+		pg->xo++, pg->yo++, pg->pw = t->w, pg->ph = t->h;
+		return true; /* (edge_fill writes all that is read) */
+	}
 	for (int y = 0; y < pg->ph >> 3; y++) /* a row of tiles at a time: 64 texels of 4 bytes each */
 		memset((uint32_t *)s->tex.data + ((((size_t)cy + y) * SHARED_CELLS + cx) << 6), 0, (size_t)(pg->pw >> 3) * 256);
 	return true;
+}
+
+/* the pixels of a smoothed picture in a shared texture from (x0, y0) on, its edge pixels once more around it */
+static void edge_fill(const Tex *t, const BitmapData *bd, Shared *s, int x0, int y0)
+{
+	uint32_t *dst = (uint32_t *)s->tex.data;
+	bool packed = bd->pixels == NULL;
+	const uint32_t *pal = packed ? bd->packed + 1 : NULL;
+	const uint8_t *ix = packed ? (const uint8_t *)(pal + bd->packed[0]) : NULL;
+	uint32_t lastP = 0, lastV = texel_of(t->form, 0, bd->transparent);
+	for (int y = -1; y <= t->h; y++) {
+		size_t row = (size_t)(y < 0 ? 0 : y < t->h ? y : t->h - 1) * (size_t)t->w;
+		uint32_t ly = (uint32_t)(y0 + y), py = ly & 7;
+		uint32_t *line = dst + (((size_t)(ly >> 3) * (size_t)(s->side >> 3)) << 6) + (((py & 1) << 1) | ((py & 2) << 2) | ((py & 4) << 3));
+		for (int x = -1; x <= t->w; x++) {
+			size_t at = row + (size_t)(x < 0 ? 0 : x < t->w ? x : t->w - 1);
+			uint32_t p = packed ? pal[ix[at]] : bd->pixels[at], lx = (uint32_t)(x0 + x);
+			if (p != lastP) {
+				lastP = p, lastV = texel_of(t->form, p, bd->transparent);
+			}
+			line[((lx >> 3) << 6) + mortonX[lx & 7]] = lastV;
+		}
+	}
+}
+
+/* A small smoothed picture is drawn from the texture `with`, the last quad's, when it is there too, so that no change of
+   texture comes between the two. One that does not change gets a copy there if there is room: GROW CUBE draws a star of
+   24x22 forty times a frame between blocks that lie in four textures (345 pictures: 246 -> about 100 changes) */
+#define COPY_LARGEST 64
+#define COPY_STILL 30 /* frames */
+static Shared *edge_spot(Tex *t, const C3D_Tex *with, int *xo, int *yo)
+{
+	*xo = t->page[0].xo, *yo = t->page[0].yo;
+	if (&t->shared->tex == with) {
+		return t->shared;
+	}
+	for (int i = 0; i < t->copies; i++)
+		if (&t->copy[i].shared->tex == with) {
+			*xo = t->copy[i].x * 8 + 1, *yo = t->copy[i].y * 8 + 1;
+			return t->copy[i].shared;
+		}
+	const BitmapData *bd = t->owner;
+	if (t->copies == EDGE_COPIES || t->w > COPY_LARGEST || t->h > COPY_LARGEST || renderFrame - t->changed < COPY_STILL || bd == NULL ||
+		bd->gpuGen != bd->gen || (bd->pixels == NULL && bd->packed == NULL)) {
+		return t->shared;
+	}
+	Shared *s = edge_shared(with);
+	int cx, cy;
+	if (s == NULL || !shared_place(s, t->cellW, t->cellH, &cx, &cy)) {
+		return t->shared;
+	}
+	s->count++;
+	t->copy[t->copies].shared = s, t->copy[t->copies].x = (uint8_t)cx, t->copy[t->copies].y = (uint8_t)cy;
+	t->copies++;
+	*xo = cx * 8 + 1, *yo = cy * 8 + 1;
+	edge_fill(t, bd, s, *xo, *yo);
+	Gpu3ds_uploadedBytes += (uint32_t)(t->w * t->h * 4);
+	return s;
+}
+
+static bool wantSmooth; /* the picture is drawn smoothed (image_now) */
+static const float *wantBox; /* the part of the picture that is drawn: x0, y0, x1, y1 in its pixels; NULL: all of it */
+
+/* the pixels of a sparse picture's page (with the border: the picture's own edge goes on past it, as a clamped texture's); dst NULL: only looks whether there are any.
+   false: all of them are transparent */
+static bool sparse_fill(const Tex *t, const BitmapData *bd, int r, int c, uint32_t *dst)
+{
+	int x0 = t->colX[c] - 1, y0 = t->rowY[r] - 1;
+	int toX = t->colX[c + 1] + 1, toY = t->rowY[r + 1] + 1;
+	bool packed = bd->pixels == NULL;
+	const uint32_t *pal = packed ? bd->packed + 1 : NULL;
+	const uint8_t *ix = packed ? (const uint8_t *)(pal + bd->packed[0]) : NULL;
+	uint32_t lastP = 0, lastV = texel_of(t->form, 0, bd->transparent);
+	for (int y = y0; y < toY; y++) {
+		size_t row = (size_t)(y < 0 ? 0 : y < t->h ? y : t->h - 1) * (size_t)t->w;
+		uint32_t ly = (uint32_t)(y - y0), py = ly & 7;
+		uint32_t mortonY = ((py & 1) << 1) | ((py & 2) << 2) | ((py & 4) << 3), tileRow = (ly >> 3) * ((SPARSE_SIDE + 2) >> 3);
+		for (int x = x0; x < toX; x++) {
+			size_t at = row + (size_t)(x < 0 ? 0 : x < t->w ? x : t->w - 1);
+			uint32_t p = packed ? pal[ix[at]] : bd->pixels[at];
+			if (dst == NULL) {
+				if (p >> 24 != 0) {
+					return true;
+				}
+				continue;
+			}
+			if (p != lastP) {
+				lastP = p, lastV = texel_of(t->form, p, bd->transparent);
+			}
+			uint32_t lx = (uint32_t)(x - x0);
+			dst[((tileRow + (lx >> 3)) << 6) + mortonY + mortonX[lx & 7]] = lastV;
+		}
+	}
+	return dst != NULL;
+}
+
+/* a sparse picture: the pages of wantBox get their textures. stale: the pixels changed since the last time */
+static void sparse_upload(Tex *t, BitmapData *bd, bool stale)
+{
+	t->usedFrame = renderFrame; /* (the room made for its pages is not its own) */
+	if (bd->pixels == NULL && bd->packed == NULL) {
+		BITMAP_PIXELS(bd);
+		if (bd->pixels == NULL) {
+			return;
+		}
+	}
+	for (int i = 0; i < t->cols * t->rows && stale; i++)
+		t->page[i].ok = false;
+	for (int r = 0; r < t->rows; r++)
+		for (int c = 0; c < t->cols; c++) {
+			Page *pg = &t->page[r * t->cols + c];
+			if (wantBox != NULL && (wantBox[2] <= t->colX[c] || wantBox[0] >= t->colX[c + 1] || wantBox[3] <= t->rowY[r] || wantBox[1] >= t->rowY[r + 1])) {
+				continue;
+			}
+			pg->seen = renderFrame;
+			if (pg->ok || (pg->failed != 0 && renderFrame + 1 - pg->failed < SPARSE_RETRY)) {
+				continue;
+			}
+			if (pg->tex.data == NULL) {
+				if (bd->transparent && t->form == TEXEL_PLAIN && !sparse_fill(t, bd, r, c, NULL)) {
+					pg->ok = true;
+					continue;
+				}
+				tex_count(t, -1);
+				bool made = tex_init(&pg->tex, pg->tw, pg->th);
+				if (!made) {
+					memset(&pg->tex, 0, sizeof pg->tex);
+				}
+				tex_count(t, +1);
+				pg->failed = made ? 0 : renderFrame + 1;
+				if (!made) {
+					continue;
+				}
+				pg->smooth = false;
+				C3D_TexSetFilter(&pg->tex, GPU_NEAREST, GPU_NEAREST);
+				C3D_TexSetWrap(&pg->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+				memset(pg->tex.data, 0, pg->tex.size);
+			}
+			sparse_fill(t, bd, r, c, (uint32_t *)pg->tex.data);
+			Gpu3ds_uploadedBytes += pg->tex.size;
+			pg->ok = true;
+		}
 }
 
 static Tex *texture_upload_now(BitmapData *bd, int form)
@@ -705,6 +982,10 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 		BITMAP_PIXELS(bd); /* flash.h: made when first used */
 	}
 	bool narrow = (t == NULL || bd->gpuGen != bd->gen) ? (fromPacked ? rows_uniform_packed(bd) : rows_uniform(bd)) : t->narrow;
+	/* drawn smoothed: one texture, no seams (see PAGE); a small one, always smoothed until now, among others like it */
+	if (wantSmooth ? (bd->width > SMOOTH_LARGEST || bd->height > SMOOTH_LARGEST || (t != NULL && !t->edge)) : (t != NULL && t->edge)) {
+		bd->gpuWhole = true;
+	}
 	if (t != NULL && (t->w != bd->width || t->h != bd->height || t->narrow != narrow || t->form != form || (t->split && bd->gpuWhole))) {
 		retire_tex(t); /* this frame's commands may still read it (and its texel form) */
 		t = bd->gpu = NULL;
@@ -713,11 +994,13 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 		int16_t cx[MAX_AXIS + 1], ry[MAX_AXIS + 1];
 		int cw[MAX_AXIS], rh[MAX_AXIS];
 		int cols = axis_pieces(bd->width, false, cx, cw), rows = axis_pieces(bd->height, false, ry, rh);
-		if (cols < 1 || rows < 1 || cols * rows > MAX_PAGES) {
+		bool sparse = cols < 1 || rows < 1 || cols * rows > MAX_PAGES || /* (too large for pages of PAGE: it was not drawn) */
+			(!narrow && cols * rows > 1 && (int64_t)sum_of(cw, cols) * sum_of(rh, rows) * 4 >= SPARSE_MIN_BYTES);
+		if (sparse && (bd->width < 1 || bd->height < 1 || bd->width > INT16_MAX || bd->height > INT16_MAX)) {
 			return NULL;
 		}
 		bool split = false;
-		if (!narrow && !bd->gpuWhole && (int64_t)sum_of(cw, cols) * sum_of(rh, rows) * 4 >= SPLIT_MIN_BYTES) {
+		if (!sparse && !narrow && !bd->gpuWhole && !wantSmooth && (int64_t)sum_of(cw, cols) * sum_of(rh, rows) * 4 >= SPLIT_MIN_BYTES) {
 			int16_t sx[MAX_AXIS + 1], sy[MAX_AXIS + 1];
 			int sw[MAX_AXIS], sh[MAX_AXIS];
 			int scols = axis_pieces(bd->width, true, sx, sw), srows = axis_pieces(bd->height, true, sy, sh);
@@ -735,6 +1018,7 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 			if (th <= PAGE && fx <= MAX_AXIS && (int64_t)PAGE * th * 4 <= (int64_t)sum_of(cw, cols) * sum_of(rh, rows) * 5) {
 				foldH = th;
 				split = true;
+				sparse = false;
 				cols = fx, rows = 1;
 				for (int c = 0; c < fx; c++)
 					cx[c] = (int16_t)(c * PAGE), cw[c] = PAGE;
@@ -742,23 +1026,38 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 				ry[0] = 0, ry[1] = (int16_t)bd->height, rh[0] = ph;
 			}
 		}
-		static uint32_t serials;
-		t = calloc(1, sizeof *t);
-		if (t != NULL) {
-			t->serial = ++serials;
+		if (sparse) {
+			cols = (bd->width + SPARSE_SIDE - 1) / SPARSE_SIDE, rows = (bd->height + SPARSE_SIDE - 1) / SPARSE_SIDE;
 		}
+		static uint32_t serials;
+		size_t pages = (size_t)cols * (size_t)rows * sizeof(Page);
+		t = calloc(1, sizeof *t + pages + (size_t)(cols + rows + 2) * sizeof(int16_t));
 		if (!t) {
 			return NULL;
 		}
+		t->serial = ++serials;
+		t->page = (Page *)(t + 1);
+		t->colX = (int16_t *)((char *)t->page + pages), t->rowY = t->colX + cols + 1;
+		t->sparse = sparse;
 		t->folded = foldH > 0;
 		t->w = bd->width, t->h = bd->height;
-		memcpy(t->colX, cx, sizeof cx), memcpy(t->rowY, ry, sizeof ry);
+		for (int c = 0; c <= cols; c++)
+			t->colX[c] = sparse ? (int16_t)(c < cols ? c * SPARSE_SIDE : bd->width) : cx[c];
+		for (int r = 0; r <= rows; r++)
+			t->rowY[r] = sparse ? (int16_t)(r < rows ? r * SPARSE_SIDE : bd->height) : ry[r];
 		t->split = split;
-		if (cols * rows == 1 && !narrow && !bd->gpuWhole && cw[0] <= SHARED_LARGEST && rh[0] <= SHARED_LARGEST) {
+		if (!sparse && cols * rows == 1 && !narrow && !bd->gpuWhole && (wantSmooth || (cw[0] <= SHARED_LARGEST && rh[0] <= SHARED_LARGEST))) {
 			t->page[0].pw = cw[0], t->page[0].ph = rh[0];
-			t->split = shared_join(t); /* (given up when it is drawn smoothed, as a cut one) */
+			t->split = shared_join(t, wantSmooth); /* (given up when it is drawn smoothed, as a cut one) */
+			if (wantSmooth && !t->split) {
+				bd->gpuWhole = true;
+			}
 		}
-		for (int r = 0; r < rows && t->shared == NULL; r++)
+		for (int i = 0; i < cols * rows && sparse; i++) {
+			Page *pg = &t->page[i];
+			pg->pw = pg->ph = SPARSE_SIDE, pg->tw = pg->th = SPARSE_SIDE + 2, pg->xo = pg->yo = 1;
+		}
+		for (int r = 0; r < rows && t->shared == NULL && !sparse; r++)
 			for (int c = 0; c < cols; c++) {
 				Page *pg = &t->page[r * cols + c];
 				pg->pw = narrow ? NARROW : cw[c];
@@ -792,6 +1091,27 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 		t->form = form; /* the same pixels in another texel form: upload again */
 		t->hashed = false;
 		bd->gpuGen = bd->gen - 1;
+	}
+	if (t->sparse) {
+		sparse_upload(t, bd, bd->gpuGen != bd->gen);
+		bd->gpuGen = bd->gen;
+		return t;
+	}
+	if (bd->gpuGen != bd->gen && t->edge) {
+		if (fromPacked) {
+			t->hashed = false;
+		} else if (t->hashed && same_pixels(t, bd)) {
+			bd->gpuGen = bd->gen;
+			return t;
+		} else if (!t->hashed) {
+			t->hashed = true, pixel_hash(bd, &t->hashA, &t->hashB);
+		}
+		copies_leave(t);
+		t->changed = renderFrame;
+		edge_fill(t, bd, t->shared, t->page[0].xo, t->page[0].yo);
+		bd->gpuGen = bd->gen;
+		Gpu3ds_uploadedBytes += (uint32_t)(bd->width * bd->height * 4);
+		return t;
 	}
 	if (bd->gpuGen != bd->gen && fromPacked) {
 		/* 8x8 Morton tiles from the palette: each colour converted once */
@@ -1081,7 +1401,7 @@ static bool surface_room(int w, int h)
 static int currentBlend = -1;
 
 /* the last quad that went through C2D_DrawImage, for quad_again: what is in citro2d's buffers since is like it */
-static struct { bool on; const C3D_Tex *tex; float tint[4]; u32 firstAt, vtx, idx; } run;
+static struct { bool on, plain; const C3D_Tex *tex; float tint[4], place[7]; u32 firstAt, vtx, idx; } run;
 
 static void blend(int mode)
 {
@@ -1274,7 +1594,8 @@ static bool frame_nearly_full(void)
 
 static bool surfaceClip; /* the scissor of the surface being drawn into is on (surface_cmd) */
 static C3D_RenderTarget *drawingInto;
-static struct { bool on; u32 left, top, right, bottom; } clipNow; /* the scissor, to set it again (room) */
+static struct { bool on; u32 left, top, right, bottom; float x0, y0, x1, y1; } clipNow; /* the scissor, to set it again (room); x0..: from
+                                                                                          the picture's top left */
 static void clip_off(void)
 {
 	clipNow.on = false;
@@ -1358,6 +1679,7 @@ static bool scissor(const Target *t, float x, float y, float w, float h)
 	} else {
 		clipNow.left = (u32)x0, clipNow.top = (u32)(t->rows - y1), clipNow.right = (u32)x1, clipNow.bottom = (u32)(t->rows - y0);
 	}
+	clipNow.x0 = (float)x0, clipNow.y0 = (float)y0, clipNow.x1 = (float)x1, clipNow.y1 = (float)y1;
 	C3D_SetScissor(GPU_SCISSOR_NORMAL, clipNow.left, clipNow.top, clipNow.right, clipNow.bottom);
 	return any;
 }
@@ -1564,6 +1886,7 @@ static bool quadNarrow; /* quad_tex of a narrow texture (rows_uniform) */
 #define TURNED_INSET (1.0f / 16)
 static bool quadInset;
 static bool quadSmoothClamp;
+static bool quadEdge; /* quad_tex of a smoothed picture in a shared texture (edge_fill) */
 static float quadClampL, quadClampR, quadClampT, quadClampB;
 
 /* one unturned, unmirrored quad as citro2d writes it; `first`: the first vertex of the first quad of its kind */
@@ -1581,10 +1904,108 @@ static inline void strip_quad(float *restrict v, const float *restrict first, fl
 	memcpy(&v[31], &first[7], 4);
 }
 
+/* THE RIGHT EYE OF A PICTURE WITH A SHAPE (Stereo_field): the quad that citro2d just wrote is cut into the pieces on which
+   the shift is a straight line, each corner moved by its own shift. A shear in the vertices costs nothing more than a quad */
+static const GpuField *fieldNow;
+static GpuFieldCell fieldCell[GPU_FIELD_CELLS];
+static GpuFieldFace fieldFace[3];
+static inline bool place_plain(const Place *pl)
+{
+	return pl->scale == 1 && pl->ox == 0 && pl->oy == 0 && pl->tint[0] == 1 && pl->tint[1] == 1 && pl->tint[2] == 1 && pl->tint[3] == 1;
+}
+_Static_assert(sizeof(Place) == 7 * sizeof(float), "run.place");
+/* a body with faces: each face's polygon as a fan of quads */
+static void quad_faces(u32 at, u32 ix, int faces, const Place *pl)
+{
+	C2dBuffers *b = &__C2Di_Context;
+	float q[32];
+	memcpy(q, b->vtx + at * 8, sizeof q);
+	float du = (q[11] - q[3]) / (q[8] - q[0]), dv = (q[20] - q[4]) / (q[17] - q[1]);
+	for (int i = 0; i < faces; i++) {
+		const GpuFieldFace *f = &fieldFace[i];
+		for (int from = 0; from + 2 < f->n; from += 2) {
+			for (int k = 0; k < 4; k++) {
+				int c = k == 0 ? 0 : from + k < f->n ? from + k : f->n - 1; /* (three corners left: the last one twice) */
+				float x = pl->ox + f->at[c][0] * pl->scale, y = pl->oy + f->at[c][1] * pl->scale, *v = b->vtx + (at + (u32)k) * 8;
+				memcpy(v, q, 8 * sizeof *v);
+				v[0] = x + f->at[c][2] * pl->scale, v[1] = y, v[3] = q[3] + (x - q[0]) * du, v[4] = q[4] + (y - q[1]) * dv;
+			}
+			u16 *k = b->idx + ix;
+			k[0] = (u16)at, k[1] = (u16)(at + 1), k[2] = (u16)(at + 2), k[3] = (u16)at, k[4] = (u16)(at + 2), k[5] = (u16)(at + 3);
+			at += 4, ix += 6;
+		}
+	}
+	b->vtxPos = at, b->idxPos = ix;
+}
+static void quad_bent(u32 at, u32 ix, int cells, const Place *pl)
+{
+	C2dBuffers *b = &__C2Di_Context;
+	float q[32];
+	memcpy(q, b->vtx + at * 8, sizeof q);
+	if (cells == 0) { /* turned: each corner where it is */
+		for (int k = 0; k < 4; k++) {
+			float *v = b->vtx + (at + (u32)k) * 8;
+			v[0] += Gpu_fieldAt(fieldNow, (v[0] - pl->ox) / pl->scale, (v[1] - pl->oy) / pl->scale) * pl->scale;
+		}
+		return;
+	}
+	float w = q[8] - q[0], h = q[17] - q[1]; /* (the texture may be mirrored in it, the place is not) */
+	for (int i = 0; i < cells; i++) {
+		const GpuFieldCell *g = &fieldCell[i];
+		float *v = b->vtx + (at + 4 * (u32)i) * 8;
+		float x0 = pl->ox + g->x0 * pl->scale, x1 = pl->ox + g->x1 * pl->scale, y0 = pl->oy + g->y0 * pl->scale, y1 = pl->oy + g->y1 * pl->scale;
+		float s0 = (x0 - q[0]) / w, s1 = (x1 - q[0]) / w, t0 = (y0 - q[1]) / h, t1 = (y1 - q[1]) / h;
+		float du = q[11] - q[3], dv = q[20] - q[4];
+		strip_quad(v, q, x0 + g->shift[0] * pl->scale, y0, x1 + g->shift[1] * pl->scale, y1, q[3] + du * s0, q[4] + dv * t0, q[3] + du * s1,
+			q[4] + dv * t1);
+		v[16] = x0 + g->shift[2] * pl->scale, v[24] = x1 + g->shift[3] * pl->scale;
+		u16 *k = b->idx + ix + 6 * (u32)i;
+		u32 a = at + 4 * (u32)i;
+		k[0] = (u16)a, k[1] = (u16)(a + 2), k[2] = (u16)(a + 1), k[3] = (u16)(a + 1), k[4] = (u16)(a + 2), k[5] = (u16)(a + 3);
+	}
+	b->vtxPos = at + 4 * (u32)cells;
+	b->idxPos = ix + 6 * (u32)cells;
+}
+
+/* what the next quads may be written behind (quad_again): the vertices up to here */
+static void run_from(const C3D_Tex *tex, const GpuCmd *c, const Place *pl, u32 firstAt)
+{
+	run.on = true;
+	run.plain = place_plain(pl);
+	run.tex = tex;
+	memcpy(run.place, pl, sizeof run.place);
+	memcpy(run.tint, c->tint, sizeof run.tint);
+	run.firstAt = firstAt, run.vtx = __C2Di_Context.vtxPos, run.idx = __C2Di_Context.idxPos;
+}
+
+/* fieldNow's pieces of the upright picture of command c (fieldCell, or faces of fieldFace); returns how many quads */
+static int quad_pieces(const GpuCmd *c, int *faces)
+{
+	float x0 = c->a * c->sx + c->tx, y0 = c->d * c->sy + c->ty, x1 = x0 + c->a * c->sw, y1 = y0 + c->d * c->sh;
+	AS3_SKIP_ROOT_ONCE(fieldCell);
+	if (fieldNow->f.planes > 0) {
+		*faces = Gpu_fieldFaces(fieldNow, fminf(x0, x1), fminf(y0, y1), fmaxf(x0, x1), fmaxf(y0, y1), fieldFace);
+		return 2 * *faces;
+	}
+	return Gpu_fieldCells(fieldNow, fminf(x0, x1), fminf(y0, y1), fmaxf(x0, x1), fmaxf(y0, y1), fieldCell, GPU_FIELD_CELLS);
+}
+
+static int known; /* 1: citro2d writes a quad as strip_quad does, -1: it does not */
 static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd *c, float dx, const Place *pl)
 {
 	if (c->sw <= 0 || c->sh <= 0) {
 		return;
+	}
+	int cells = 0, faces = 0;
+	if (fieldNow != NULL) {
+		if (sheared(c)) {
+			float mx = c->sx + c->sw / 2, my = c->sy + c->sh / 2;
+			dx = Gpu_fieldAt(fieldNow, c->a * mx + c->c * my + c->tx, c->b * mx + c->d * my + c->ty);
+		} else if (fabsf(c->b) <= 1e-5f && fabsf(c->c) <= 1e-5f) {
+			cells = quad_pieces(c, &faces);
+			profQuads[profEye] += (uint32_t)(cells - 1);
+			room((u32)cells);
+		}
 	}
 	room(1);
 	profQuads[profEye]++;
@@ -1651,9 +2072,20 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 	u32 at = b->vtxPos, ix = b->idxPos;
 	bool drawn = C2D_DrawImage(image, &params, &tint);
 	run.on = false;
-	static int known; /* 1: citro2d writes a quad as strip_quad does, -1: it does not */
-	if (!drawn || known < 0 || (angle != 0 ? known == 0 : !(scaleX > 0 && scaleY > 0)) || quadNarrow || c->smooth || pl->scale != 1 || pl->ox != 0 ||
-		pl->oy != 0 || pl->tint[0] != 1 || pl->tint[1] != 1 || pl->tint[2] != 1 || pl->tint[3] != 1 || !buffers_known()) {
+	if (fieldNow != NULL) {
+		if (drawn && buffers_known() && b->vtxPos == at + 4 && b->idxPos == ix + 6) {
+			if (faces > 0) {
+				quad_faces(at, ix, faces, pl);
+			} else {
+				quad_bent(at, ix, cells, pl);
+			}
+			if (known > 0 && quadEdge && angle == 0 && scaleX > 0 && scaleY > 0 && cells > 0) { /* (the first vertex has the run's colour) */
+				run_from(tex, c, pl, at);
+			}
+		}
+		return;
+	}
+	if (!drawn || known < 0 || (angle != 0 ? known == 0 : !(scaleX > 0 && scaleY > 0)) || quadNarrow || (c->smooth && !quadEdge) || !buffers_known()) {
 		return;
 	}
 	if (b->vtxPos != at + 4 || b->idxPos != ix + 6) {
@@ -1671,35 +2103,32 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 			return;
 		}
 	}
-	run.on = true;
-	run.tex = tex;
-	memcpy(run.tint, c->tint, sizeof run.tint);
-	run.firstAt = at, run.vtx = at + 4, run.idx = ix + 6;
+	run_from(tex, c, pl, at);
 }
 
 static int form_of(int mode);
 
-/* AN IMAGE LIKE THE LAST QUAD: the same texture, tint and blend mode, not turned or mirrored, drawn into a surface as
-   it is (surface_cmd): its four vertices are written behind the last ones, the numbers of quad(). A tile map's tiles,
-   sprites of one sheet or of one shared texture: 10 us each the long way, 540 a frame in Level Up!, 900 in Mode with
-   3D (Azahar, 2026-12-03). false: it takes the long way. */
-static bool quad_again(const GpuCmd *c, float dx)
+/* AN IMAGE LIKE THE LAST QUAD: the same texture, blend mode and place, not mirrored: its four vertices are written behind
+   the last ones, the numbers of quad(). A tile map's tiles, sprites of one sheet or of one shared texture: 10 us each the
+   long way, 540 a frame in Level Up!, 900 in Mode with 3D (Azahar, 2026-12-03). false: it takes the long way. */
+static bool quad_again(const GpuCmd *c, float dx, const Place *pl, int eye)
 {
 	bool turned = c->b != 0 || c->c != 0;
-	if (!run.on || c->right != NULL || c->blend != currentBlend || c->segN > 0 || c->smooth || c->src == NULL || (!turned && (!(c->a > 0) || !(c->d > 0))) ||
-		!(c->sw > 0) || !(c->sh > 0)) {
+	bool bent = eye != 0 && c->field != 0; /* cut into pieces for the right eye (quad_bent, quad_faces) */
+	if (!run.on || (eye != 0 && c->right != NULL) || (bent && turned) || c->blend != currentBlend || c->segN > 0 || c->src == NULL ||
+		(!turned && (!(c->a > 0) || !(c->d > 0))) || !(c->sw > 0) || !(c->sh > 0)) {
 		return false;
 	}
 	const BitmapData *bd = c->src;
 	Tex *t = bd->gpu;
 	if (t == NULL || bd->gpuSurface || bd->gpuView || bd->stageCanvas || bd->gpuGen != bd->gen || t->narrow || t->w != bd->width ||
-		t->h != bd->height || (t->split && bd->gpuWhole) || t->form != form_of(c->blend) || (turned && t->shared == NULL)) {
+		t->h != bd->height || (t->split && bd->gpuWhole) || t->form != form_of(c->blend) || (turned && t->shared == NULL) || (c->smooth != 0) != t->edge ||
+		(bent && !t->edge)) { /* (it is drawn smoothed) */
 		return false;
 	}
 	C2dBuffers *b = &__C2Di_Context;
 	u32 at = b->vtxPos, ix = b->idxPos;
-	if (at != run.vtx || ix != run.idx || at + 4 > b->vtxSize || ix + 6 > b->idxSize || c->tint[0] != run.tint[0] || c->tint[1] != run.tint[1] ||
-		c->tint[2] != run.tint[2] || c->tint[3] != run.tint[3]) {
+	if (at != run.vtx || ix != run.idx || at + 4 > b->vtxSize || ix + 6 > b->idxSize || memcmp(run.place, pl, sizeof run.place) != 0) {
 		return false;
 	}
 	int k = 0, r = 0;
@@ -1708,7 +2137,15 @@ static bool quad_again(const GpuCmd *c, float dx)
 	while (r + 1 < t->rows && c->sy >= t->rowY[r + 1])
 		r++;
 	const Page *pg = &t->page[r * t->cols + k];
-	if (tex_of(t, r * t->cols + k) != run.tex) {
+	Page there;
+	if (t->edge) {
+		Shared *s = edge_spot(t, run.tex, &there.xo, &there.yo);
+		if (&s->tex != run.tex) {
+			return false;
+		}
+		there.tw = there.th = s->side, there.pw = pg->pw, there.ph = pg->ph;
+		pg = &there;
+	} else if (tex_of(t, r * t->cols + k) != run.tex) {
 		return false;
 	}
 	float px0 = t->colX[k], py0 = t->rowY[r];
@@ -1716,24 +2153,52 @@ static bool quad_again(const GpuCmd *c, float dx)
 	if (c->sx < px0 || c->sy < py0 || c->sx + c->sw > px1 || c->sy + c->sh > py1) {
 		return false;
 	}
+	int cells = 0, faces = 0;
+	if (bent) {
+		fieldNow = &Gpu_list.fields[c->field - 1];
+		cells = quad_pieces(c, &faces);
+		if (cells == 0 || at + 4 * (u32)cells > b->vtxSize || ix + 6 * (u32)cells > b->idxSize) {
+			fieldNow = NULL;
+			return false;
+		}
+		profQuads[profEye] += (uint32_t)(cells - 1);
+	}
 	t->usedFrame = renderFrame;
 	profQuads[profEye]++;
 	float iw = 1.0f / (float)pg->tw, ih = 1.0f / (float)pg->th; /* powers of two: exact */
 	float u = c->sx - (px0 - (float)pg->xo), v = c->sy - (py0 - (float)pg->yo);
+	float u0 = u * iw, v0 = 1.0f - v * ih, u1 = (u + c->sw) * iw, v1 = 1.0f - (v + c->sh) * ih;
+	float *q = b->vtx + at * 8;
 	if (turned) { /* the corners by the matrix: no angle, sine and cosine */
-		float x0 = c->a * c->sx + c->c * c->sy + c->tx + dx, y0 = c->b * c->sx + c->d * c->sy + c->ty;
-		float ax = c->a * c->sw, ay = c->b * c->sw, bx = c->c * c->sh, by = c->d * c->sh;
-		float *q = b->vtx + at * 8;
-		strip_quad(q, b->vtx + run.firstAt * 8, 0, 0, 0, 0, (u + TURNED_INSET) * iw, 1.0f - (v + TURNED_INSET) * ih, (u + c->sw - TURNED_INSET) * iw,
-			1.0f - (v + c->sh - TURNED_INSET) * ih);
+		float x0 = pl->ox + (c->a * c->sx + c->c * c->sy + c->tx + dx) * pl->scale, y0 = pl->oy + (c->b * c->sx + c->d * c->sy + c->ty) * pl->scale;
+		float ax = c->a * c->sw * pl->scale, ay = c->b * c->sw * pl->scale, bx = c->c * c->sh * pl->scale, by = c->d * c->sh * pl->scale;
+		float in = t->edge ? 0 : TURNED_INSET;
+		strip_quad(q, b->vtx + run.firstAt * 8, 0, 0, 0, 0, u0 + in * iw, v0 - in * ih, u1 - in * iw, v1 + in * ih);
 		q[0] = x0, q[1] = y0;
 		q[8] = x0 + ax, q[9] = y0 + ay;
 		q[16] = x0 + bx, q[17] = y0 + by;
 		q[24] = x0 + ax + bx, q[25] = y0 + ay + by;
 	} else {
-		float x = c->a * c->sx + c->tx + dx, y = c->d * c->sy + c->ty;
-		strip_quad(b->vtx + at * 8, b->vtx + run.firstAt * 8, x, y, x + c->sw * c->a, y + c->sh * c->d, u * iw, 1.0f - v * ih, (u + c->sw) * iw,
-			1.0f - (v + c->sh) * ih);
+		float x = pl->ox + (c->a * c->sx + c->tx + dx) * pl->scale, y = pl->oy + (c->d * c->sy + c->ty) * pl->scale;
+		strip_quad(q, b->vtx + run.firstAt * 8, x, y, x + c->sw * c->a * pl->scale, y + c->sh * c->d * pl->scale, u0, v0, u1, v1);
+	}
+	if (c->tint[0] != run.tint[0] || c->tint[1] != run.tint[1] || c->tint[2] != run.tint[2] || c->tint[3] != run.tint[3]) {
+		float ta = c->tint[3] * pl->tint[3]; /* the colour is the vertices' own (quad) */
+		u32 color = C2D_Color32f(c->tint[0] * pl->tint[0] * ta, c->tint[1] * pl->tint[1] * ta, c->tint[2] * pl->tint[2] * ta, ta);
+		for (int n = 0; n < 4; n++)
+			memcpy(&q[8 * n + 7], &color, 4);
+		memcpy(run.tint, c->tint, sizeof run.tint);
+		run.firstAt = at;
+	}
+	if (bent) {
+		if (faces > 0) {
+			quad_faces(at, ix, faces, pl);
+		} else {
+			quad_bent(at, ix, cells, pl);
+		}
+		fieldNow = NULL;
+		run.vtx = b->vtxPos, run.idx = b->idxPos;
+		return true;
 	}
 	u16 *i = b->idx + ix;
 	i[0] = (u16)at, i[1] = (u16)(at + 2), i[2] = (u16)(at + 1), i[3] = (u16)(at + 1), i[4] = (u16)(at + 2), i[5] = (u16)(at + 3);
@@ -1748,7 +2213,7 @@ static bool quad_again(const GpuCmd *c, float dx)
 static int segs_again(const GpuCmd *c, Tex *t, int k, int eye, bool shifted)
 {
 	C2dBuffers *b = &__C2Di_Context;
-	if (!run.on || c->blend != currentBlend || c->smooth || c->c != 0 || !(c->d > 0) || t->narrow || b->vtxPos != run.vtx || b->idxPos != run.idx ||
+	if (!run.on || !run.plain || c->field != 0 || c->blend != currentBlend || c->smooth || c->c != 0 || !(c->d > 0) || t->narrow || b->vtxPos != run.vtx || b->idxPos != run.idx ||
 		c->tint[0] != run.tint[0] || c->tint[1] != run.tint[1] || c->tint[2] != run.tint[2] || c->tint[3] != run.tint[3]) {
 		return k;
 	}
@@ -1805,7 +2270,7 @@ static void set_filter(C3D_Tex *tex, bool *state, bool smooth)
 
 static void quad_target(Target *t, float ox, float oy, const GpuCmd *c, float dx, const Place *pl)
 {
-	set_filter(&t->tex, &t->smooth, c->smooth);
+	set_filter(&t->tex, &t->smooth, c->smooth || fieldNow != NULL);
 	quad(&t->tex, t->tw, t->th, ox, oy, c, dx, pl);
 }
 
@@ -1833,13 +2298,27 @@ static void quad_tex(Tex *t, const GpuCmd *c, float dx, const Place *pl)
 			piece.sx = x0, piece.sw = x1 - x0, piece.sy = y0, piece.sh = y1 - y0;
 			Page *pg = &t->page[r * t->cols + k];
 			C3D_Tex *tex = tex_of(t, r * t->cols + k);
+			if (t->sparse && (!pg->ok || pg->tex.data == NULL)) {
+				continue; /* outside the clip, transparent, or no memory for it */
+			}
+			Page there;
+			if (t->edge) { /* (a picture cut for the right eye's shape, or after a change of state) */
+				Shared *s = edge_spot(t, boundTex, &there.xo, &there.yo);
+				there.tw = there.th = s->side, there.pw = pg->pw, there.ph = pg->ph;
+				tex = &s->tex, pg = &there;
+				lastEdge = tex;
+			}
 			if (t->shared == NULL) {
-				set_filter(tex, &t->page[t->folded ? 0 : r * t->cols + k].smooth, c->smooth);
+				set_filter(tex, &t->page[t->folded ? 0 : r * t->cols + k].smooth, c->smooth || fieldNow != NULL);
 			}
 			quadNarrow = t->narrow;
-			quadInset = t->shared != NULL && (c->b != 0 || c->c != 0);
+			quadInset = t->shared != NULL && !t->edge && (c->b != 0 || c->c != 0);
+			quadEdge = t->edge;
 			quadSmoothClamp = false;
-			if (c->smooth && !t->narrow && (t->shared != NULL || t->w < pg->pw || t->h < pg->ph || t->cols > 1 || t->rows > 1)) {
+			/* (not for a picture with its edge pixels once more around it, edge_fill: nothing strange is read there, and the
+			   clamp stretches a picture by up to half a texel at each side: a small one looked a quarter of a pixel off, and
+			   the same picture in a larger bitmap did not, 2026-12-17) */
+			if (c->smooth && !t->narrow && !t->sparse && !t->edge && (t->shared != NULL || t->w < pg->pw || t->h < pg->ph || t->cols > 1 || t->rows > 1)) {
 				float pageW = (k == t->cols - 1 ? (float)t->w : t->colX[k + 1]) - px0;
 				float pageH = (r == t->rows - 1 ? (float)t->h : t->rowY[r + 1]) - py0;
 				if (pageW >= 1.0f && pageH >= 1.0f) {
@@ -1851,7 +2330,7 @@ static void quad_tex(Tex *t, const GpuCmd *c, float dx, const Place *pl)
 				}
 			}
 			quad(tex, pg->tw, pg->th, px0 - (float)pg->xo, py0 - (float)pg->yo, &piece, dx, pl);
-			quadNarrow = quadInset = quadSmoothClamp = false;
+			quadNarrow = quadInset = quadSmoothClamp = quadEdge = false;
 		}
 }
 
@@ -2010,11 +2489,13 @@ static void image(const GpuCmd *c, float dx, const Place *pl, int eye, bool shif
 		own = Gpu_rightCmd(c);
 		c = &own;
 	}
+	fieldNow = eye != 0 && shifted && c->field != 0 ? &Gpu_list.fields[c->field - 1] : NULL;
 	int was = prof_to(c->segN > 0 ? PROF_STRIPS : profSlot);
 	if (c->segN > 0) {
 		profCmds[profEye][PROF_STRIPS] += (uint32_t)c->segN;
 	}
 	image_now(c, dx, pl, eye, shifted);
+	fieldNow = NULL;
 	prof_to(was);
 }
 
@@ -2081,10 +2562,28 @@ static void image_now(const GpuCmd *c, float dx, const Place *pl, int eye, bool 
 				c = &smooth;
 			}
 		}
-		if (c->smooth) {
-			c->src->gpuWhole = true; /* drawn smoothed: one texture, no seams (see PAGE) */
+		/* what must be uploaded, and a large picture: only what the clip shows of it */
+		float box[4], one[4];
+		const Tex *had = c->src->gpu;
+		bool look = clipNow.on && (had == NULL || had->sparse || c->src->gpuGen != c->src->gen), any = !look;
+		for (int i = 0; i < n && look; i++) {
+			const GpuCmd *q = piece_of(c, i, dx, shifted, eye, &buf, &d);
+			float more = fieldNow != NULL ? 32 : 0; /* (as far as a shape may bring something in) */
+			if (Gpu_sourceBox(q, d, pl->ox, pl->oy, pl->scale, clipNow.x0 - more, clipNow.y0, clipNow.x1 + more, clipNow.y1, one)) {
+				for (int k = 0; k < 2; k++) {
+					box[k] = any ? fminf(box[k], one[k]) : one[k];
+					box[k + 2] = any ? fmaxf(box[k + 2], one[k + 2]) : one[k + 2];
+				}
+				any = true;
+			}
 		}
+		if (!any) {
+			return;
+		}
+		wantSmooth = c->smooth != 0;
+		wantBox = look ? box : NULL;
 		Tex *t = texture_as(c->src, form_of(c->blend));
+		wantBox = NULL, wantSmooth = false;
 		if (t != NULL) {
 			for (int i = 0; i < n; i++) {
 				if (c->segN > 0) { /* the first one puts the texture and the state in place, the others follow it */
@@ -2144,7 +2643,9 @@ static void draw_cmd(const GpuCmd *c, float dx, const Place *pl, int eye)
 		C2D_DrawRectSolid(pl->ox + (c->fx + dx) * pl->scale, pl->oy + c->fy * pl->scale, 0.5f, c->fw * pl->scale, c->fh * pl->scale,
 			premul(c->color, pl));
 	} else if (c->op == GPUCMD_IMAGE) {
-		image(c, dx, pl, eye, true);
+		if (!quad_again(c, dx, pl, eye)) {
+			image(c, dx, pl, eye, true);
+		}
 	} else if (c->op == GPUCMD_REFLECT) {
 		reflect_from(&copyT, c, pl->ox, pl->oy, pl->scale, dx, pl); /* play() made the copy */
 	}
@@ -2214,7 +2715,7 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 			y1 = y1 < (float)c->target->height ? y1 : (float)c->target->height;
 			shown = scissor(s, x0, y0, x1 - x0, y1 - y0); /* an empty clip: nothing (the box would let one pixel through) */
 		}
-		if (shown && !quad_again(c, dx)) {
+		if (shown && !quad_again(c, dx, &plain, eye)) {
 			image(c, dx, &plain, eye, true);
 		} /* (strips have shifts of their own: without them KingdomGen's water, which a
 			                                    translated game draws into its canvas, had no depth, 2026-12-03) */
@@ -3084,7 +3585,7 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 		lower.fresh = false;
 		for (int i = 0; i < list->count; i++)
 			if (list->cmds[i].target == NULL && list->cmds[i].view == bottomView &&
-				(list->cmds[i].op != GPUCMD_IMAGE || !quad_again(&list->cmds[i], 0))) {
+				(list->cmds[i].op != GPUCMD_IMAGE || !quad_again(&list->cmds[i], 0, &plain, 0))) {
 				draw_cmd(&list->cmds[i], 0, &plain, 0);
 			}
 		C2D_Flush();

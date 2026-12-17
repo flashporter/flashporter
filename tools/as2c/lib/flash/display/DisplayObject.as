@@ -102,6 +102,22 @@ package flash.display
 			return h;
 		}
 
+		// SwfClip: an object of the timeline that comes back; its placement sets its place, scale and rotation
+		public function asNew():void
+		{
+			alpha = 1;
+			_ct = null;
+			visible = true;
+			blendMode = "normal";
+			scrollRect = null;
+			cacheAsBitmap = false;
+			mask = null;
+			if (filters.length > 0)
+				filters = [];
+			_clipBd = null;
+			_clipMade = NaN;
+		}
+
 		// The document class: Flash makes it a child of the stage before its constructor runs (`stage`
 		// works inside the constructor, no ADDED_TO_STAGE for it). The platform sets this just before
 		// `new DocumentClass()`; the first display object made then is taken.
@@ -464,10 +480,8 @@ package flash.display
 		// this object's space to the space of the top of its tree (the stage when on it)
 		public function concatenatedMatrix():Array
 		{
-			var m:Array = localMatrix();
-			for (var p:DisplayObject = _parent; p != null; p = p._parent)
-				m = concatMatrix(m, p.localMatrix());
-			return m;
+			concatenatedNow();
+			return [cA, cB, cC, cD, cX, cY];
 		}
 
 		// concatenatedMatrix() as six numbers in cA..cY, without Arrays (Flixel reads mouseX / mouseY every
@@ -872,19 +886,100 @@ package flash.display
 			var w:int = x1 - x0, h:int = y1 - y0;
 			var area:Rectangle = new Rectangle(0, 0, w, h);
 			var origin:Point = new Point(0, 0);
-			var content:BitmapData = layerOf(w, h);
+			// the same as at the last draw: the picture made then, kept in a bitmap of its own. A mask is drawn in software
+			// (two layers and their product, then an upload), also for things that stand still: 25 ms a frame in GROW CUBE's
+			// late game in Azahar, 2026-12-17
+			var key:Number = clipKey(cm, maskM, ct, x0, y0, w, h);
+			if (_clipBd != null && _clipMade == key) { // (NaN, not known: never the same)
+				showClip(target, _clipBd, x0, y0, w, h);
+				return;
+			}
+			clipsDrawn++;
+			// what changes is put together on the GPU; what has stood still for a while is made once more, on the CPU, and kept
+			// as a picture like any other. (ADAPTATION: the GPU rounds in its own way, seen in single steps of 255, a few more at a moving edge)
+			_clipStill = key == _clipSeen ? _clipStill + 1 : 0;
+			_clipSeen = key;
+			if (_mask != null && w * h >= CLIP_GPU_MIN && _clipStill < CLIP_STILL) {
+				// (one more pixel at the right and below, which nothing shows in: showClip reads half of it)
+				var below:BitmapData = GraphicsRaster.maskLayer(target, w + 1, h + 1);
+				var above:BitmapData = below != null ? GraphicsRaster.maskLayer(target, w + 1, h + 1) : null;
+				if (above != null) {
+					renderTree(below, new Matrix(cm[0], cm[1], cm[2], cm[3], cm[4] - x0, cm[5] - y0), ct);
+					_mask.renderTree(above, new Matrix(maskM[0], maskM[1], maskM[2], maskM[3], maskM[4] - x0, maskM[5] - y0), null);
+					below.draw(above, null, null, "alpha", new Rectangle(0, 0, w + 1, h + 1));
+					showClip(target, below, x0, y0, w, h);
+					return;
+				}
+			}
+			var content:BitmapData = _mask != null ? cutLayer(w, h) : layerOf(w, h);
 			content.fillRect(area, 0);
 			renderTree(content, new Matrix(cm[0], cm[1], cm[2], cm[3], cm[4] - x0, cm[5] - y0), ct);
 			var shown:BitmapData = content;
 			if (_mask != null) {
-				var maskLayer:BitmapData = layerOf(w, h);
+				var maskLayer:BitmapData = cutLayer(w, h);
 				maskLayer.fillRect(area, 0);
 				_mask.renderTree(maskLayer, new Matrix(maskM[0], maskM[1], maskM[2], maskM[3], maskM[4] - x0, maskM[5] - y0), null);
-				shown = layerOf(w, h);
-				shown.fillRect(area, 0);
+				// kept (not twice in a frame: a recorded command still reads the pixels). A bitmap a little larger does: what
+				// moves under a mask changes its size by a few pixels from one picture to the next
+				if (key == key && w * h <= CACHE_MAX_PIXELS && _clipFrame != layerFrame) {
+					if (_clipBd == null || _clipBd.width < w || _clipBd.height < h || _clipBd.width * _clipBd.height > 2 * w * h + 4096)
+						_clipBd = new BitmapData(w, h, true, 0);
+					shown = _clipBd;
+					_clipMade = key;
+					_clipFrame = layerFrame;
+				} else {
+					shown = layerOf(w, h);
+				}
+				shown.fillRect(new Rectangle(0, 0, w + 1, h + 1), 0);
 				shown.copyPixels(content, area, origin, maskLayer, origin, false);
+				_cuts -= 2;
+				showClip(target, shown, x0, y0, w, h);
+				return;
 			}
 			target.copyPixels(shown, area, new Point(x0, y0), null, null, true);
+		}
+
+		// a masked picture onto the target: smoothed, which shows where the target is a stage smaller on the screen than in the
+		// file (a picture on the CPU was drawn with gaps there, one on the GPU was not)
+		private static function showClip(target:BitmapData, picture:BitmapData, x0:int, y0:int, w:int, h:int):void
+		{
+			target.draw(picture, new Matrix(1, 0, 0, 1, x0, y0), null, null, new Rectangle(x0, y0, w, h), true);
+		}
+
+		public static var clipsDrawn:int = 0; // how many masked or cut pictures were put together (a test counts them)
+		private var _clipBd:BitmapData;
+		private var _clipMade:Number = NaN;
+		private var _clipSeen:Number = NaN;
+		private var _clipStill:int = 0;
+		private static const CLIP_STILL:int = 8; // draws that look the same before the picture is made
+		private static const CLIP_GPU_MIN:int = 1024; // pixels: fewer are quicker on the CPU than two changes of the render target
+		private var _clipFrame:int = -1;
+
+		// a number made of all that renderClipped's picture depends on (sigOf); NaN: not known
+		private function clipKey(cm:Array, maskM:Array, ct:ColorTransform, x0:int, y0:int, w:int, h:int):Number
+		{
+			if (scrollRect != null || blendFromAbove != null)
+				return NaN;
+			var was:Boolean = sigBad;
+			sigBad = false;
+			var key:Number = sigOf(w * 3.7 + h * 5.3);
+			var bad:Boolean = sigBad;
+			sigBad = was;
+			if (bad)
+				return NaN;
+			key = mixMatrix(key, cm, x0, y0);
+			if (maskM != null)
+				key = mixMatrix(key, maskM, x0, y0);
+			if (ct != null)
+				key = ((((((((key * 0.97 + ct.redMultiplier * 3.1) * 0.97 + ct.greenMultiplier * 4.1) * 0.97 + ct.blueMultiplier * 5.1) * 0.97 +
+					ct.alphaMultiplier * 6.1) * 0.97 + ct.redOffset * 7.1) * 0.97 + ct.greenOffset * 8.1) * 0.97 + ct.blueOffset * 9.1) * 0.97 +
+					ct.alphaOffset * 10.1);
+			return key;
+		}
+
+		private static function mixMatrix(h:Number, m:Array, x0:int, y0:int):Number
+		{
+			return (h * 0.97 + m[0] * 7.1 + m[1] * 11.3 + m[2] * 13.7 + m[3] * 17.9) * 0.97 + (m[4] - x0) * 1.31 + (m[5] - y0) * 1.73;
 		}
 
 		// the bounds [x0, y0, x1, y1] of the rectangle (x, y, w, h) through m
@@ -912,6 +1007,7 @@ package flash.display
 		public static function layersBegin():void
 		{
 			layerUsed = 0;
+			_cuts = 0;
 			layerFrame++;
 			bakeBudget = BAKES_PER_FRAME;
 		}
@@ -1044,6 +1140,24 @@ package flash.display
 				layerPool[layerUsed] = bd;
 			}
 			layerUsed++;
+			return bd;
+		}
+
+		// what is under a mask and the mask: just as large as the part that shows, for nothing else of them is drawn then
+		// (layerOf's are as large as the largest one so far: 155 x 216 pixels were filled for 50 x 35 of them, GROW CUBE).
+		// Only copied from, never drawn onto the screen: free again after the copy, a mask inside a mask takes the next two
+		private static var _cutPool:Array = [];
+		private static var _cuts:int = 0;
+		private static function cutLayer(w:int, h:int):BitmapData
+		{
+			var bd:BitmapData = _cuts < _cutPool.length ? _cutPool[_cuts] : null;
+			if (bd == null || bd.width != w || bd.height != h) {
+				if (bd != null)
+					bd.dispose();
+				bd = new BitmapData(w, h, true, 0);
+				_cutPool[_cuts] = bd;
+			}
+			_cuts++;
 			return bd;
 		}
 

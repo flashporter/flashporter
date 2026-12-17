@@ -417,6 +417,24 @@ struct BitmapData *Stereo_rightPicture(const struct BitmapData *source, bool lef
 bool Stereo_hasPicture(void);
 /* what has none is drawn flat, at this shift (StereoDepth.level) */
 int32_t Stereo_flatShift(void);
+/* THE SHAPE OF A SURFACE: what is drawn until Stereo_field(NULL) has a right-eye shift at every PLACE of the picture, not one for
+   each draw. A game drawn as solid things seen at an angle (Grow Cube's cube of blocks) has floors and walls that go away from
+   the eye: with one depth for a draw they are steps, and the pieces come apart. With the same field for all pieces of one
+   body, neighbours have the same shift where they touch, so nothing opens between them. Shifts are pixels of the picture at a
+   Stereo_maxShift of 8, + is behind the screen, parts of a pixel count. Only pictures that are not turned are bent; a turned
+   one is moved by the shift in its middle. The left eye is never touched. ADAPTATION: Flash has no stereo picture. */
+typedef struct StereoField {
+	const float *grid;          /* cols x rows shifts, the first at x0, y0, then every stepX, stepY; between them in a straight
+	                               line, outside as at the edge. Read when the frame is drawn: static. NULL: a plane or more, below */
+	int cols, rows;
+	float x0, y0, stepX, stepY;
+	float at, perX, perY;       /* the plane: at + perX * x + perY * y */
+	uint32_t version;           /* another number whenever the grid holds something else, so that the work done for it is kept; 0: none is kept */
+	int planes;                 /* 2 or 3: no grid but a body with so many flat faces (a box: its top and its two sides), and the shift */
+	float plane[3][3];          /* at a place is the largest of at, perX, perY. Exact at the edges, and three quads where a grid has hundreds */
+} StereoField;
+void Stereo_field(const StereoField *field); /* (copied, but not its grid) */
+const StereoField *Stereo_fieldNow(void);    /* NULL: none */
 /* a Stereo_enter was made: the game has depth (the platform shows the right eye only then) */
 extern bool Stereo_wanted;
 

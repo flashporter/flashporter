@@ -284,6 +284,7 @@ int main(int argc, char **argv)
 	/* flash.h: a translated game reaches pixels only through the engine. FLASH_NO_LAZY=1: every bitmap gets
 	   its pixels at once (to compare pictures) */
 	As3_traceOn = getenv("AS3_TRACE") != NULL; /* AS3_TRACE=1: the program's trace() lines */
+	Gpu_maskLayers = getenv("FLASH_MASKS") != NULL; /* what is masked is put together on the GPU, as on the 3DS (flash/gpu.h) */
 	BitmapData_lazyPixels = getenv("FLASH_NO_LAZY") == NULL;
 	BitmapData_packing = BitmapData_lazyPixels && getenv("FLASH_NO_PACK") == NULL; /* flash.h: packed pixels */
 	/* as3.h: the collection spread over the frames (every store goes through the write barrier in translated
@@ -440,10 +441,10 @@ int main(int argc, char **argv)
 			if ((int)frame == dumpAt) {
 				for (int i = 0; i < Gpu_list.count; i++) {
 					const GpuCmd *c = &Gpu_list.cmds[i];
-					fprintf(stderr, "GPU %d: op %d blend %d target %p view %p src %p %dx%d src (%.1f %.1f %.1f %.1f) m (%.2f %.2f %.2f %.2f %.1f %.1f) fill %08x (%.1f %.1f %.1f %.1f)\n",
+					fprintf(stderr, "GPU %d: op %d blend %d target %p view %p src %p %dx%d src (%.1f %.1f %.1f %.1f) m (%.2f %.2f %.2f %.2f %.1f %.1f) fill %08x (%.1f %.1f %.1f %.1f) smooth %d tint %.2f,%.2f,%.2f,%.2f\n",
 						i, c->op, c->blend, (void *)c->target, (void *)c->view, (void *)c->src, c->src ? c->src->width : 0,
 						c->src ? c->src->height : 0, c->sx, c->sy, c->sw, c->sh, c->a, c->b, c->c, c->d, c->tx, c->ty,
-						(unsigned)c->color, c->fx, c->fy, c->fw, c->fh);
+						(unsigned)c->color, c->fx, c->fy, c->fw, c->fh, c->smooth, c->tint[0], c->tint[1], c->tint[2], c->tint[3]);
 				}
 			}
 		}

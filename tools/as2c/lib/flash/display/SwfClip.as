@@ -26,6 +26,9 @@ package flash.display
 		private static const BAKE_MIN:int = 8; // children: fewer are not worth a picture
 		private static const CHUNK:int = 8; // children: a run with one clip that moves is walked whole, so it is short
 		private static const BAKE_MAX:int = 600 * 600; // pixels of one picture
+		private static const EMPTY:int = 3; // a picture this many times as large as what is drawn in it is mostly nothing: not made
+		private static const EMPTY_SMALL:int = 64 * 64; // pixels: so small a one is made all the same
+		private static const PAYS:int = 16; // draws a picture must serve to have been worth it
 		private static const BACK_OFF:int = 30; // draws before a run that is not a picture is looked at again
 		public static var bakes:int = 0; // how many pictures were made (a test counts them)
 
@@ -33,6 +36,15 @@ package flash.display
 		private var _c:SwfCharacter;
 		private var _shown:Array = []; // [SwfLive]
 		private var _at:Array = []; // [SwfLive] by depth, null where there is none
+		// ADAPTATION: Flash makes a new object each time a frame places one again. GROW CUBE's late game made 260 a frame so (a
+		// star of two pictures in turn, 108 times; clips of one picture). A thing that is nothing but its character
+		// (SwfCharacter.comesBack) waits here when its frame takes it, by depth, and comes back at that depth. A program that
+		// kept one from getChildAt sees it again where Flash would have put another one like it.
+		private var _spare:Array; // [SwfLive] by depth, the others behind it (SwfLive.spare)
+		private var _spares:int = 0;
+		private static const SPARES:int = 64; // of one clip
+		public static var cameBack:int = 0; // how many objects were not made again (a test counts them)
+		private var _changed:Boolean = false; // show() has placed, moved or taken something
 		private var _frame:int = 0; // the frame the children show now (0: none yet)
 		private var _chunks:Array; // [SwfChunk] of the children as they are numbered now
 		private var _seenSx:Number = 0; // the scale the pictures were made at
@@ -128,18 +140,25 @@ package flash.display
 				return false;
 			}
 			if (!chunk.seen || !(key == chunk.key)) {
+				if (chunk.ready)
+					chunk.brief = chunk.served < PAYS ? chunk.brief + 1 : 0;
 				chunk.seen = true;
 				chunk.key = key;
 				chunk.still = 1;
 				chunk.ready = false;
 				return false;
 			}
-			if (chunk.still < STILL)
+			// a run that changes every few draws (an animation with held frames) was made again and again, each a new upload:
+			// after three pictures that did not pay it must stand still for longer
+			var need:int = chunk.brief < 3 ? STILL : STILL * 8;
+			if (chunk.still < need)
 				chunk.still++;
-			if (chunk.still < STILL)
+			if (chunk.still < need)
 				return false;
-			if (chunk.ready)
+			if (chunk.ready) {
+				chunk.served++;
 				return true;
+			}
 			if (DisplayObject.bakeBudget <= 0)
 				return false; // the picture is made in one of the next frames; the children are drawn as they are till then
 			return bake(chunk, from, to, sx, sy);
@@ -154,7 +173,7 @@ package flash.display
 				w = Math.ceil((b[2] - b[0]) * sx) + 2;
 				h = Math.ceil((b[3] - b[1]) * sy) + 2;
 			}
-			if (b == null || w * h > BAKE_MAX) {
+			if (b == null || w * h > BAKE_MAX || (w * h > EMPTY_SMALL && w * h > EMPTY * drawnArea(from, to) * sx * sy)) {
 				chunk.still = 0; // nothing to draw, or too large: it is walked, and looked at again later
 				chunk.skip = BACK_OFF;
 				return false;
@@ -181,9 +200,35 @@ package flash.display
 			_baking = false;
 			chunk.picture = made;
 			chunk.ready = true;
+			chunk.served = 0;
 			DisplayObject.bakeBudget--;
 			bakes++;
 			return true;
+		}
+
+		// the areas of the pictures in the run, added up, in the clip's units: two small things far apart are a large picture
+		// of nothing (GROW CUBE: 544 x 524 pixels, 4 MB of texture, for 45,000 pixels: the memory ran full, and other
+		// textures were uploaded again and again)
+		private function drawnArea(from:int, to:int):Number
+		{
+			var sum:Number = 0;
+			var open:Array = [];
+			for (var i:int = from; i < to; i++)
+				open.push(_target.getChildAt(i));
+			while (open.length > 0) {
+				var o:DisplayObject = open.pop();
+				if (!o.visible || o.alpha <= 0 || o.isMaskObject())
+					continue;
+				if (o is DisplayObjectContainer && (o as DisplayObjectContainer).numChildren > 0) {
+					var inner:DisplayObjectContainer = o as DisplayObjectContainer;
+					for (i = 0; i < inner.numChildren; i++)
+						open.push(inner.getChildAt(i));
+					continue;
+				}
+				var r:Rectangle = o.getBounds(_target);
+				sum += r.width * r.height;
+			}
+			return sum;
 		}
 
 		public function show(frame:int):void
@@ -228,11 +273,27 @@ package flash.display
 			_frame = frame;
 			if (_c.clips)
 				mask();
+			if (_changed) {
+				_changed = false;
+				if (_target is MovieClip)
+					(_target as MovieClip).setSwfLook(onlyPictures() ? _c.id * 2.3 + frame * 0.0137 : 0, _shown.length);
+			}
 			var heard:Array = _c.sounds != null ? _c.sounds[frame - 1] : null;
 			if (heard != null) {
 				for (i = 0; i < heard.length; i++)
 					SwfTimeline.startSound(heard[i][0], heard[i][1], heard[i][2]);
 			}
+		}
+
+		// are the things shown now all ones that never change by themselves?
+		private function onlyPictures():Boolean
+		{
+			if (_c.clips)
+				return false;
+			for (var i:int = 0; i < _shown.length; i++)
+				if (!SwfTimeline.character((_shown[i] as SwfLive).place.id).comesBack())
+					return false;
+			return true;
 		}
 
 		// a placement that is new or changed: the object is made, or moved when it is the same one
@@ -244,11 +305,18 @@ package flash.display
 				live = null;
 			}
 			if (live == null) {
-				var made:DisplayObject = SwfTimeline.create(e.id);
-				if (made == null)
-					return;
-				live = new SwfLive();
-				live.object = made;
+				_changed = true;
+				live = again(e);
+				var made:DisplayObject;
+				if (live != null) {
+					made = live.object;
+				} else {
+					made = SwfTimeline.create(e.id);
+					if (made == null)
+						return;
+					live = new SwfLive();
+					live.object = made;
+				}
 				live.place = e;
 				SwfTimeline.placeOn(made, e);
 				if (e.clipDepth > 0)
@@ -261,6 +329,7 @@ package flash.display
 						_target[e.field] = made;
 				}
 			} else if (live.place != e) {
+				_changed = true;
 				SwfTimeline.moveOn(live.object, live.place, e);
 				live.place = e;
 			}
@@ -272,10 +341,47 @@ package flash.display
 			var live:SwfLive = _at[depth];
 			if (live == null)
 				return;
+			_changed = true;
 			live.object.mask = null;
+			var mine:Boolean = live.object.parent == _target;
 			remove(live);
 			_shown.splice(_shown.indexOf(live), 1);
 			_at[depth] = null;
+			// (an object the program gave a listener or put somewhere else is the program's)
+			if (mine && _spares < SPARES && live.place.name == null && live.place.clipDepth == 0 && live.object.parent == null &&
+					!live.object.hasListeners() && SwfTimeline.character(live.place.id).comesBack()) {
+				if (_spare == null)
+					_spare = [];
+				live.spare = _spare[depth];
+				_spare[depth] = live;
+				_spares++;
+			}
+		}
+
+		// the object of this character that a frame took from this depth before, as it was when it was new; or null
+		private function again(e:SwfPlace):SwfLive
+		{
+			if (_spare == null || e.name != null || e.clipDepth > 0)
+				return null;
+			var before:SwfLive = null;
+			for (var live:SwfLive = _spare[e.depth]; live != null; live = live.spare) {
+				if (live.place.id == e.id)
+					break;
+				before = live;
+			}
+			if (live == null)
+				return null;
+			if (before == null)
+				_spare[e.depth] = live.spare;
+			else
+				before.spare = live.spare;
+			live.spare = null;
+			_spares--;
+			if (live.object.parent != null || live.object.hasListeners())
+				return null; // the program has taken it meanwhile
+			live.object.asNew();
+			cameBack++;
+			return live;
 		}
 
 		// a placement masks the ones above it up to its clip depth

@@ -9,6 +9,7 @@ struct As3List;
 void GraphicsRaster_fillPolygon(BitmapData *target, struct As3List *pts, struct As3List *fill, struct As3List *m, struct As3List *ct);
 /* the fill is drawn by the GPU itself when target is recorded (flash/raster.c) */
 void GraphicsRaster_stageBitmap(BitmapData *bd);
+BitmapData *GraphicsRaster_maskLayer(BitmapData *target, int32_t w, int32_t h);
 bool GraphicsRaster_strokeLine(BitmapData *target, int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t color);
 bool GraphicsRaster_recordable(BitmapData *target, struct As3List *pts, struct As3List *fill, struct As3List *m, struct As3List *ct);
 

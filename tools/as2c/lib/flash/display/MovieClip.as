@@ -31,6 +31,8 @@ package flash.display
 		private var _swfShow:Function;
 		private var _swfDraw:Function;
 		private var _swfQuiet:Boolean = false;
+		private var _swfLook:Number = 0; // a number for what the frame shows, 0: its children must be asked
+		private var _swfCount:int = 0; // the children that number stands for
 		private var _labelNames:Array;
 		private var _labelFrames:Array;
 		private var _scripts:Object;
@@ -75,15 +77,27 @@ package flash.display
 
 		override public function sigOf(h:Number):Number
 		{
-			h = h * 0.97 + _frame * 13.7;
+			// (not the frame's number: what a frame shows is the children. A clip that plays on and shows the same, GROW CUBE's
+			// dragon, was another picture every frame)
 			if (!_swfQuiet)
 				return super.sigOf(h);
 			if (pixelContent()) {
 				sigBad = true;
 				return h;
 			}
+			// pictures put there by the timeline and nothing else: the number stands for all of them (GROW CUBE: the walk over
+			// 800 bricks and what is in them was 15% of a frame)
+			if (_swfLook != 0 && numChildren == _swfCount)
+				return sigBase(h * 0.97 + _swfLook);
 			h = sigBase(h * 0.97 + numChildren * 1.9);
 			return sigBad ? h : sigChildren(h);
+		}
+
+		// SwfClip.show: what the clip shows from now on
+		public function setSwfLook(look:Number, count:int):void
+		{
+			_swfLook = look;
+			_swfCount = count;
 		}
 
 		// SwfClip.draw: a clip that stays still is drawn as one picture (true: it drew itself)
@@ -111,8 +125,16 @@ package flash.display
 
 		public static function runFrameScripts():void
 		{
-			while (_due.length > 0)
-				(_due.shift() as Function)();
+			// Flash Player: an error a frame script does not catch ends that script only, as a listener's (EventDispatcher).
+			// GROW CUBE's sound menu opened with the sound off: its frame 1 goes to frame 7 and then asks for a button of
+			// frame 1 (#1009). The game ended there (a person's play, 2026-12-17)
+			while (_due.length > 0) {
+				try {
+					(_due.shift() as Function)();
+				} catch (err:*) {
+					NativeError.uncaught(err);
+				}
+			}
 		}
 
 		private function moving():void

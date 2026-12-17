@@ -68,7 +68,8 @@ bool PortHooks_touchStage(int x, int y, int w, int h, Number stageX, Number stag
 /* this key (flash.ui.Keyboard code) is down until the next picture: if (PortHooks_touchArea(..., "jump")) PortHooks_key(38); */
 void PortHooks_key(uint32_t keyCode);
 /* The top screen shows this part of the stage (in the SWF's own pixels), as large as fits but never enlarged, instead of the
-   whole of it: for what is left when a panel went to the lower screen. It stays until it is changed; w = 0: the whole. */
+   whole of it: for what is left when a panel went to the lower screen. It stays until it is changed; w = 0: the whole. The part
+   may reach past the stage (a picture as wide as the screen): what the game has there is then seen. */
 void PortHooks_view(Number x, Number y, Number w, Number h);
 /* a whole picture with its top-left corner at x, y (a sprite's framePixels, a text's) */
 void PortHooks_picture(BitmapData *dst, const BitmapData *picture, Number x, Number y, Number scale, Number alpha);

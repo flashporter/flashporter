@@ -180,9 +180,23 @@ void (*as3_gc_squeeze_hook)(void);
    and tries again, so this is not what keeps the program from running out.) */
 #define FREE_CHECK_EVERY 4096u
 static size_t as3_gc_poolFreeBytes; /* bytes in free slots of the pool (counted as free memory) */
+/* The platform's count walks malloc's lists (3% of GROW CUBE's time, asked every frame when memory is not plenty): counted
+   at every FREE_KB_EVERY-th question, after a collection, and whenever little could be left; between these the last count
+   less what the program has made since. */
+#define FREE_KB_EVERY 16u
 static uint32_t free_kb(void)
 {
-	return as3_gc_free_kb() + (uint32_t)(as3_gc_poolFreeBytes / 1024u);
+	static uint32_t counted, asked;
+	static size_t at; /* as3_gc_sinceLast when it was counted */
+	size_t made = as3_gc_sinceLast - at;
+	uint32_t left = as3_gc_sinceLast < at || made / 1024u >= counted ? 0 : counted - (uint32_t)(made / 1024u);
+	if (++asked % FREE_KB_EVERY != 0 && left > 2u * LOW_FREE_IN_FRAME_KB) {
+		return left;
+	}
+	asked = 0;
+	at = as3_gc_sinceLast;
+	counted = as3_gc_free_kb() + (uint32_t)(as3_gc_poolFreeBytes / 1024u);
+	return counted;
 }
 
 /* TESTS ONLY: when not 0, a collection runs every as3_gc_stress allocations (not only at the safe
@@ -194,7 +208,7 @@ uint32_t as3_gc_stress;
 static struct { const char *start, *end; } roots[16];
 static int rootCount;
 /* HOLES in the roots: global tables that hold no pointer to a block (as3_gc_skip_root), by address */
-#define HOLES_MAX 32
+#define HOLES_MAX 64
 static struct { const char *start, *end; } holes[HOLES_MAX];
 static int holeCount;
 static const char *stackBase;
@@ -530,6 +544,7 @@ void as3_gc_heap_region(char *top, char **mallocLimit, char *(*mallocTop)(void))
 	regionTop = regionFloor = top;
 	regionMallocLimit = mallocLimit, regionMallocTop = mallocTop;
 	regionFreeCount = 0;
+	AS3_SKIP_ROOT_ONCE(regionFree);
 	if (regionMallocLimit != NULL) {
 		*regionMallocLimit = regionFloor;
 	}
@@ -820,6 +835,7 @@ static bool pool_grow(int cls, bool nursery)
 	c->unswept = false;
 	c->nursery = nursery;
 	c->minorLazy = false;
+	c->first = c->last = NULL;
 #ifdef AS3_GC_PROBE
 	c->probeCards = 0;
 #endif
@@ -909,6 +925,7 @@ static void pool_free(GcHeader *h)
 	h->flags &= ~(GC_SLOT_LIVE | GC_FINAL | GC_MARK | GC_YOUNG | (uint32_t)AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
 	int cls = (int)((h->flags & CLASS_MASK) >> CLASS_SHIFT);
 	if (c != NULL && c->nursery) {
+		c->first = NULL;
 		*(GcHeader **)payload(h) = nurseryFree[cls];
 		nurseryFree[cls] = h;
 	} else {
@@ -992,6 +1009,7 @@ static bool sweep_chunk(uint32_t ci)
 	}
 	c->used = used;
 	c->unswept = false;
+	c->first = NULL;
 	if (c->nursery) {
 		if (used == 0 && sweepAllBack) {
 			table_remove((uintptr_t)c->data >> CHUNK_SHIFT);
@@ -1917,6 +1935,10 @@ void as3_gc_set_finalizer(void *p, void (*finalize)(void *))
 
 void as3_gc_add_root(const void *start, size_t bytes)
 {
+#if defined(GC_POOL) && UINTPTR_MAX == 0xFFFFFFFFu
+	AS3_SKIP_ROOT_ONCE(direct); /* tables from malloc */
+	_Static_assert(AS3_GC_TOLD == (GC_NOTED | GC_FRESH), "as3.h AS3_GC_TOLD");
+#endif
 	if (rootCount < 16) {
 		roots[rootCount].start = start;
 		roots[rootCount].end = (const char *)start + bytes;
@@ -2962,7 +2984,7 @@ static void mark_end(bool rescan)
 	memset(sweepFreeSlots, 0, sizeof sweepFreeSlots);
 	as3_gc_poolFreeBytes = 0;
 	for (uint32_t ci = 0; ci < chunkCount; ci++)
-		chunks[ci]->unswept = true;
+		chunks[ci]->unswept = true, chunks[ci]->first = NULL;
 	sweepCursor = 0;
 #endif
 	for (uint32_t i = 0; i < blockCount;) {
@@ -3144,7 +3166,7 @@ uint64_t (*as3_gc_now_us)(void);    /* as3.h: the platform's clock in microsecon
 uint64_t as3_gc_minorPartUs[9];     /* as3.h: summed over the minor collections since the platform cleared it */
 uint32_t as3_gc_minorCardKB;        /* as3.h: scanned in cards, in all */
 uint64_t as3_gc_madeBytes[6];       /* as3.h: made, by kind (the platform clears it) */
-uint32_t as3_gc_lastNurseryChunks[4]; /* as3.h: the last minor: nursery chunks, their slots, empty ones, became ordinary */
+uint32_t as3_gc_lastNurseryChunks[5]; /* as3.h */
 uint32_t as3_gc_minorPartN;         /* as3.h: ... how many */
 static inline uint64_t now_us(void)
 {
@@ -3205,6 +3227,28 @@ static void list_push(GcHeader ***list, uint32_t *count, uint32_t *cap, GcHeader
 	(*list)[(*count)++] = h;
 }
 
+/* into freshOld; a pool block once (until the next minor collection at a safe point) */
+static void fresh_push(GcHeader *h)
+{
+	if (!(h->flags & GC_FRESH)) {
+		h->flags |= h->flags & GC_SMALL ? GC_FRESH : 0;
+		list_push(&freshOld, &freshOldCount, &freshOldCap, h);
+	}
+}
+
+/* the pool block at v, if there is one still, may be noted again */
+static inline void untold(uintptr_t v, uint32_t flag)
+{
+#ifdef GC_POOL
+	GcHeader *h = pool_find(v);
+	if (h != NULL) {
+		h->flags &= ~flag;
+	}
+#else
+	(void)v, (void)flag;
+#endif
+}
+
 /* young: AS3_GC_NEW, a pool block, or a big one made while no major marking goes on (in the index the next minor
    collection builds, or in the marking's if one begins) */
 static inline void nursery_note(GcHeader *h, unsigned flags)
@@ -3220,7 +3264,7 @@ static inline void nursery_note(GcHeader *h, unsigned flags)
 			list_push(&young, &youngCount, &youngCap, h);
 		}
 	} else if (!(flags & (AS3_GC_ATOMIC | AS3_GC_WEAK))) {
-		list_push(&freshOld, &freshOldCount, &freshOldCap, h);
+		fresh_push(h);
 	}
 }
 
@@ -3240,7 +3284,7 @@ static void nursery_moved(GcHeader *from, GcHeader *to)
 			freshOld[i] = to, found = true;
 		}
 	if (!found && !(to->flags & AS3_GC_ATOMIC) && as3_gc_remembering) {
-		list_push(&freshOld, &freshOldCount, &freshOldCap, to);
+		fresh_push(to);
 	}
 }
 
@@ -3271,8 +3315,11 @@ void as3_gc_note_place(const void *slot)
 {
 #ifdef GC_POOL
 	GcHeader *h = pool_find((uintptr_t)slot);
-	if (h != NULL && (h->flags & GC_YOUNG)) {
-		return;
+	if (h != NULL) {
+		if (h->flags & (GC_YOUNG | GC_NOTED | GC_FRESH)) {
+			return;
+		}
+		h->flags |= GC_NOTED;
 	}
 #endif
 	if (as3_gc_storeTop == as3_gc_storeEnd) {
@@ -3295,7 +3342,7 @@ void as3_gc_store_full(void)
 void as3_gc_remember_block(const void *p)
 {
 	if (as3_gc_remembering && p != NULL) {
-		list_push(&freshOld, &freshOldCount, &freshOldCap, header_of(p));
+		fresh_push(header_of(p));
 	}
 }
 
@@ -3306,8 +3353,12 @@ static void nursery_clear(bool safePoint)
 	youngCount = youngSmall = 0;
 	youngSmallBytes = 0;
 	if (safePoint) {
+		for (uint32_t i = 0; i < freshOldCount; i++)
+			untold((uintptr_t)payload(freshOld[i]), GC_FRESH);
 		freshOldCount = 0;
 	}
+	for (void **at = storeBase; at < as3_gc_storeTop; at++)
+		untold((uintptr_t)*at, GC_NOTED);
 	as3_gc_newSize = 0; /* the young block made last is old now */
 	youngBytes = 0;
 	as3_gc_storeTop = storeBase;
@@ -3436,6 +3487,17 @@ static void nursery_sweep_chunk(Chunk *c)
 		c->minorLazy = false;
 		nurseryLazy--;
 	}
+	/* No block was made in it since its last sweep: the first slot of its chain would have been the first taken. The chain is
+	   as it was, only what follows it is another one. A third of Kingdom's nursery, gone through slot by slot for nothing
+	   (2026-12-17) */
+	if (c->first != NULL && !(c->first->flags & GC_SLOT_LIVE)) {
+		*(GcHeader **)payload(c->last) = nurseryFree[c->cls];
+		nurseryFree[c->cls] = c->first;
+		as3_gc_lastNurseryChunks[2] += c->used == 0;
+		as3_gc_lastNurseryChunks[4]++;
+		return;
+	}
+	c->first = NULL;
 	uint32_t used = 0;
 	GcHeader *first = NULL, *last = NULL;
 	char *at = c->data;
@@ -3499,6 +3561,7 @@ static void nursery_sweep_chunk(Chunk *c)
 	} else {
 		*(GcHeader **)payload(last) = nurseryFree[c->cls];
 		nurseryFree[c->cls] = first;
+		c->first = first, c->last = last;
 	}
 }
 

@@ -5,5 +5,6 @@ package flash.display
 	{
 		public var object:DisplayObject;
 		public var place:SwfPlace;
+		public var spare:SwfLive; // the next one that waits to come back at this depth (SwfClip.take)
 	}
 }

@@ -76,7 +76,9 @@ class EmitTypes:
         to a list (`(As3List *)Xml_attr(...)`: a string read as a list, which crashed: T_XmlAttrList).
         A loop before the statement, like a filter (x_Filter), so only for an element held in a variable and a name
         that is a constant or a variable: reading them earlier changes nothing. Else an untranslated place"""
-        el, key = e.val
+        el, key = e.val[:2]
+        if len(e.val) > 2:  # of an XMLList: every element's (as3xml.c XmlList_attrList)
+            return "XmlList_attrList(%s, %s)" % (el, key)
         if key == '"*"':
             return "Xml_attributes(%s)" % el
         if not re.fullmatch(r"\w+", el) or not (re.fullmatch(r'"[\w.\-]*"', key) or re.fullmatch(r"\w+", key)):

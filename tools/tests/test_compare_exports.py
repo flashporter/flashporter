@@ -50,6 +50,26 @@ class CompareExportsTest(unittest.TestCase):
         self.assertEqual([ce.exit_code({"records": [r]}) for r in m["records"]], [1, 1, 1, 0])
         self.assertEqual(ce.exit_code({"records": []}), 2)
 
+    @unittest.skipUnless(hasattr(__import__("os"), "symlink"), "no symbolic links")
+    def test_a_broken_link_is_listed(self):
+        # a link whose target is gone was left out (is_file() is False for it): a folder with it and one with
+        # the file were reported "same", or "only in B" where B had the file
+        try:
+            (self.a / "scripts/Gone.as").symlink_to(self.root / "nowhere.as")
+        except OSError as e:
+            self.skipTest("cannot make a symbolic link here: %s" % e)
+        (self.b / "scripts/Gone.as").write_bytes(b"x")
+        m = ce.compare(self.a, self.b)
+        gone = [r for r in m["records"] if r["name"] == "scripts/Gone.as"]
+        self.assertEqual(len(gone), 1)
+        self.assertEqual(gone[0]["status"], "broken")
+        self.assertIsNone(gone[0]["a"])
+        self.assertEqual(len(gone[0]["b"]), 64)
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(ce.main([str(self.a / "scripts"), str(self.b / "scripts")]), 1)
+        self.assertIn("broken link Gone.as", printed.getvalue())
+        self.assertEqual(printed.getvalue().splitlines()[-1], "1 same, 1 differs, 0 only_a, 0 only_b, 1 broken")
+
     def test_command(self):
         out = self.root / "report" / "manifest.json"
         with contextlib.redirect_stdout(io.StringIO()) as printed:

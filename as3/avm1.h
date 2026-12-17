@@ -284,6 +284,7 @@ typedef struct Avm1Place {
 	Number ma, mb, mc, md;
 	const Avm1Filter *filters;
 	int filterCount;
+	uint16_t pictureId; /* sampled morph pose, zero for ordinary placements */
 } Avm1Place;
 typedef struct Avm1SoundEvent {
 	int frame;

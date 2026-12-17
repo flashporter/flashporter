@@ -644,6 +644,7 @@ Any NativeWeak_hold(Any listener);
 Any NativeWeak_get(Any holder);
 bool NativeWeak_same(Any holder, Any listener);
 Any any_fn4(const void *self, void *fn, As3Thunk thunk, int32_t length);
+Any as3_new_function(int32_t argc); /* new Function(...args): an empty function; with arguments EvalError #1066 */
 /* `this` of a function expression / local function: the thisArg of f.call / f.apply, else undefined
    (AS3: a function closure's `this` is set by the call; a method closure keeps its object). The
    thunk of a nested function that reads `this` takes it once, at its start. */
@@ -744,7 +745,11 @@ const char *XmlList_toXMLString(const As3List *l);
    (Level Up's GathTilemap: this.floor = Math.floor). NULL name / unknown: undefined */
 Any as3_math_fn(const char *name);
 const char *XmlList_toString(const As3List *l);
+As3List *XmlList_parse(const char *text);   /* "<a/><b/>": two items; throws TypeError as XML(text) does */
+As3List *XmlList_new(Any v, bool copy);     /* XMLList(v) (copy false) and new XMLList(v) (copy true) */
 const char *XmlList_attribute(const As3List *l, const char *name);
+As3List *XmlList_attrList(const As3List *l, const char *name); /* list.@name of every element; "*": all */
+bool XmlList_isAttrs(const As3List *l); /* not empty, and every item an attribute node */
 As3List *XmlList_children(const As3List *l);
 /* E4X list.name: the children of that name of every element of the list */
 As3List *XmlList_child(const As3List *l, const char *name);

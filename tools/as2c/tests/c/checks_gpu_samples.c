@@ -34,6 +34,257 @@ static int check_gpu_samples(int argc, char **argv)
 	return 0;
 }
 
+/* @smooth_exact: a smoothed, scaled draw on the CPU gives the numbers of the plain bilinear formula (its short ways and its one
+   division for three channels change nothing), and so does a masked copy */
+static int check_smooth_exact(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	uint32_t seed = 7;
+	for (int round = 0; round < 60; round++) {
+		BitmapData *s = BitmapData_new(13, 11, round % 5 != 0, 0), *d = BitmapData_new(24, 20, true, 0);
+		for (int i = 0; i < 13 * 11; i++) {
+			seed = seed * 1664525u + 1013904223u;
+			uint32_t v = seed ^ seed >> 13, kind = v >> 5 & 3;
+			if (round % 3 == 1) { /* pieces of one colour, five pixels wide: drawn as runs */
+				v = (uint32_t)(i % 13 / 5 * 7919 + i / 13 / 4 * 104729 + round * 31) * 2654435761u, kind = v >> 5 & 3;
+			}
+			BitmapData_setPixel32(s, i % 13, i / 13, kind == 0 ? 0 : kind == 1 ? 0xFF336699u : kind == 2 ? 0x00336699u | v << 24 : v * 2654435761u);
+		}
+		Matrix m = Matrix_new();
+		m.a = 0.4 + 0.05 * (round % 25), m.d = 0.5 + 0.07 * (round % 17), m.tx = 0.37 * (round % 7), m.ty = 0.21 * (round % 9);
+		if (round % 4 == 2) {
+			m.a = 1, m.d = round % 8 == 2 ? 1 : m.d; /* (steps of a whole pixel) */
+		}
+		BitmapData_draw(d, s, &m, NULL, NULL, NULL, true);
+		for (int y = 0; y < 20; y++) {
+			for (int x = 0; x < 24; x++) {
+				Number fx = (x + 0.5 - m.tx) / m.a - 0.5, fy = (y + 0.5 - m.ty) / m.d - 0.5;
+				uint32_t want = 0;
+				if (fx + 0.5 >= 0 && fx + 0.5 < 13 && fy + 0.5 >= 0 && fy + 0.5 < 11) {
+					int32_t ix = (int32_t)floor(fx * 65536.0), iy = (int32_t)floor(fy * 65536.0);
+					ix = ix < 0 ? 0 : ix > 12 << 16 ? 12 << 16 : ix, iy = iy < 0 ? 0 : iy > 10 << 16 ? 10 << 16 : iy;
+					uint32_t wx = (uint32_t)ix >> 8 & 255, wy = (uint32_t)iy >> 8 & 255, w[4] = {(256 - wx) * (256 - wy), wx * (256 - wy), (256 - wx) * wy, wx * wy};
+					uint32_t p[4], aw = 0, sum[3] = {0}, all = 255;
+					for (int k = 0; k < 4; k++) {
+						int sx = (ix >> 16) + (k & 1), sy = (iy >> 16) + (k >> 1);
+						p[k] = BitmapData_getPixel32(s, sx > 12 ? 12 : sx, sy > 10 ? 10 : sy);
+						all &= p[k] >> 24, aw += (p[k] >> 24) * w[k];
+					}
+					aw >>= 8;
+					for (int k = 0; k < 4; k++)
+						for (int c = 0; c < 3; c++)
+							sum[c] += (p[k] >> (8 * c) & 255) * (all == 255 ? w[k] : (p[k] >> 24) * w[k] >> 8);
+					if (all == 255) {
+						want = 0xFF000000u | (sum[2] >> 16) << 16 | (sum[1] >> 16) << 8 | sum[0] >> 16;
+					} else if (aw >> 8 != 0) {
+						want = aw >> 8 << 24 | sum[2] / aw << 16 | sum[1] / aw << 8 | sum[0] / aw;
+					}
+				}
+				uint32_t got = BitmapData_getPixel32(d, x, y);
+				if (got != want && got >> 24 != 0) {
+					printf("round %d, %d %d: %08X, expected %08X\n", round, x, y, (unsigned)got, (unsigned)want);
+					return 1;
+				}
+				if (got >> 24 != want >> 24) {
+					printf("round %d, %d %d: alpha of %08X, expected %08X\n", round, x, y, (unsigned)got, (unsigned)want);
+					return 1;
+				}
+			}
+		}
+		BitmapData *mask = BitmapData_new(13, 11, true, 0), *cut = BitmapData_new(13, 11, true, 0);
+		for (int i = 0; i < 13 * 11; i++) {
+			seed = seed * 1664525u + 1013904223u;
+			BitmapData_setPixel32(mask, i % 13, i / 13, (seed >> 9 & 3) == 0 ? 0 : (seed >> 9 & 3) == 1 ? 0xFF000000u : seed);
+		}
+		BitmapData_copyPixelsMasked(cut, s, Rectangle_new(0, 0, 13, 11), Point_new(0, 0), mask, Point_new(0, 0), false);
+		for (int i = 0; i < 13 * 11; i++) {
+			uint32_t p = BitmapData_getPixel32(s, i % 13, i / 13), ma = BitmapData_getPixel32(mask, i % 13, i / 13) >> 24;
+			uint32_t got = BitmapData_getPixel32(cut, i % 13, i / 13), a = ((p >> 24) * ma + 127) / 255;
+			if (got >> 24 != a || (a != 0 && (got ^ p) << 8 != 0)) {
+				printf("round %d, pixel %d: masked %08X, expected alpha %u of %08X\n", round, i, (unsigned)got, (unsigned)a, (unsigned)p);
+				return 1;
+			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @field_faces: the parts of a picture on the faces of a body cover it once, and each has its face's shift: the largest one */
+static int check_field_faces(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	GpuField g = {.scale = 2};
+	g.f.planes = 3;
+	const float planes[3][3] = {{4, 0, 0.1f}, {1, 0.2f, 0}, {9, -0.2f, 0}};
+	memcpy(g.f.plane, planes, sizeof planes);
+	for (int i = 0; i < 200; i++) {
+		float x0 = (float)(i * 7 % 60), y0 = (float)(i * 11 % 50), x1 = x0 + 1 + (float)(i % 23), y1 = y0 + 1 + (float)(i % 17), area = 0;
+		GpuFieldFace face[3];
+		int n = Gpu_fieldFaces(&g, x0, y0, x1, y1, face);
+		for (int f = 0; f < n; f++) {
+			for (int k = 0; k < face[f].n; k++) {
+				const float *a = face[f].at[k], *b = face[f].at[(k + 1) % face[f].n];
+				area += (a[0] * b[1] - b[0] * a[1]) / 2;
+				if (fabsf(a[2] - Gpu_fieldAt(&g, a[0], a[1])) > 0.01f) {
+					printf("picture %d face %d: shift %g, expected %g\n", i, f, (double)a[2], (double)Gpu_fieldAt(&g, a[0], a[1]));
+					return 1;
+				}
+			}
+		}
+		if (fabsf(area - (x1 - x0) * (y1 - y0)) > 0.05f) {
+			printf("picture %d: %d faces cover %g of %g\n", i, n, (double)area, (double)((x1 - x0) * (y1 - y0)));
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gpu_kept: a tinted picture (colour offsets: drawn on the CPU) that is the same in the next frames is drawn once and kept;
+   another tint or other pixels make it anew */
+static int check_gpu_kept(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	extern int Gpu_bakesKept;
+	BitmapData *screen = BitmapData_new(32, 32, false, 0);
+	BitmapData *s = BitmapData_new(4, 4, true, 0xFF204060u);
+	BitmapData_setPixel32(s, 1, 1, 0xFF000000u);
+	Matrix m = Matrix_new();
+	m.a = m.d = 2, m.tx = 3, m.ty = 5;
+	ColorTransform ct = {.redMultiplier = 0.5, .greenMultiplier = 0.5, .blueMultiplier = 0.5, .alphaMultiplier = 1, .redOffset = 128};
+	const struct { int kept; uint32_t pixel; } want[7] = {{0, 0xFF902030u}, {0, 0xFF902030u}, {1, 0xFF902030u}, {2, 0xFF902030u},
+		{2, 0xFF502030u}, {3, 0xFF902030u}, {3, 0xFF80FF80u}};
+	for (int f = 0; f < 7; f++) {
+		ct.redOffset = f == 4 ? 64 : 128; /* frame 4: another tint */
+		if (f == 6) {
+			BitmapData_fillRect(s, Rectangle_new(0, 0, 4, 4), 0xFF00FF00u); /* frame 6: other pixels */
+			ct.greenMultiplier = 1, ct.blueOffset = 128;
+		}
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		Gpu_draw(screen, s, &m, &ct, NULL, NULL, false);
+		Gpu_recording = false;
+		if (Gpu_list.count < 1) {
+			printf("frame %d: nothing recorded\n", f);
+			return 1;
+		}
+		const GpuCmd *c = &Gpu_list.cmds[Gpu_list.count - 1];
+		uint32_t p = BitmapData_getPixel32(c->src, 0, 0);
+		if (Gpu_bakesKept != want[f].kept || p != want[f].pixel || c->sw != 8 || c->sh != 8 || c->tx != 3 || c->ty != 5) {
+			printf("frame %d: kept %d (wanted %d), pixel %08X (wanted %08X), %g x %g at %g, %g\n", f, Gpu_bakesKept, want[f].kept, (unsigned)p,
+				(unsigned)want[f].pixel, c->sw, c->sh, c->tx, c->ty);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @mask_layers: a masked picture put together from two GPU surfaces (Gpu_maskLayer) is the one the CPU makes; a surface is
+   given out once in a frame; none for a target that is not recorded, for something too large, after there was no room, or
+   when the platform has it off; unused ones go */
+static bool mask_no_room(int w, int h)
+{
+	(void)w, (void)h;
+	return false;
+}
+
+static int check_mask_layers(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData *screen = BitmapData_new(64, 48, false, 0xFF204060u), *want = BitmapData_new(64, 48, false, 0xFF204060u), *cut = BitmapData_new(30, 20, true, 0);
+	BitmapData *s = BitmapData_new(30, 20, true, 0), *mask = BitmapData_new(30, 20, true, 0), *plain = BitmapData_new(30, 20, true, 0);
+	uint32_t seed = 5;
+	for (int i = 0; i < 600; i++) {
+		seed = seed * 1664525u + 1013904223u;
+		BitmapData_setPixel32(s, i % 30, i / 30, 0xFF000000u | seed >> 8);
+		BitmapData_setPixel32(mask, i % 30, i / 30, i % 30 > 4 && i / 30 < 15 && (seed >> 5 & 3) != 0 ? 0xFF000000u : 0);
+	}
+	BitmapData_copyPixelsMasked(cut, s, Rectangle_new(0, 0, 30, 20), Point_new(0, 0), mask, Point_new(0, 0), false);
+	BitmapData_copyPixels(want, cut, Rectangle_new(0, 0, 30, 20), Point_new(7, 9), true);
+	Gpu_beginFrame(screen);
+	Gpu_recording = true;
+	if (Gpu_maskLayer(screen, 31, 21) != NULL) {
+		printf("a layer though it is off\n");
+		return 1;
+	}
+	Gpu_maskLayers = true;
+	for (int f = 0; f < 3; f++) { /* (the surfaces are used again: what was in them is gone) */
+		Gpu_beginFrame(screen);
+		BitmapData_fillRect(screen, Rectangle_new(0, 0, 64, 48), 0xFF204060u);
+		if (f == 1) {
+			BitmapData *big = Gpu_maskLayer(screen, 60, 40);
+			BitmapData_fillRect(big, Rectangle_new(0, 0, 60, 40), 0xFFFFFFFFu);
+		}
+		BitmapData *below = Gpu_maskLayer(screen, 31, 21), *above = Gpu_maskLayer(screen, 31, 21);
+		if (below == NULL || above == NULL || below == above || !below->gpuSurface || below->width < 31 || below->height < 21) {
+			printf("frame %d: no two layers\n", f);
+			return 1;
+		}
+		Matrix one = Matrix_new(), there = Matrix_new();
+		there.tx = 7, there.ty = 9;
+		Rectangle all = Rectangle_new(0, 0, 31, 21), to = Rectangle_new(7, 9, 30, 20);
+		BitmapData_draw(below, s, &one, NULL, NULL, NULL, false);
+		BitmapData_draw(above, mask, &one, NULL, NULL, NULL, false);
+		BitmapData_draw(below, above, NULL, NULL, "alpha", &all, false);
+		BitmapData_draw(screen, below, &there, NULL, NULL, &to, true);
+		Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+		for (int i = 0; i < 64 * 48; i++) {
+			uint32_t got = BitmapData_getPixel32(screen, i % 64, i / 64), w = BitmapData_getPixel32(want, i % 64, i / 64);
+			if (got != w) {
+				printf("frame %d, %d %d: %08X, the CPU makes %08X\n", f, i % 64, i / 64, (unsigned)got, (unsigned)w);
+				return 1;
+			}
+		}
+		Gpu_recording = true;
+	}
+	if (Gpu_maskLayer(plain, 8, 8) != NULL || Gpu_maskLayer(screen, 513, 8) != NULL || Gpu_maskLayer(screen, 8, 0) != NULL) {
+		printf("a layer where there is none\n");
+		return 1;
+	}
+	Gpu_beginFrame(screen);
+	BitmapData *first = Gpu_maskLayer(screen, 31, 21);
+	int n = 1;
+	while (n < 100 && Gpu_maskLayer(screen, 31, 21) != NULL) {
+		n++;
+	}
+	Gpu_beginFrame(screen);
+	if (n == 100 || Gpu_maskLayer(screen, 31, 21) != first) {
+		printf("%d layers in a frame, or not the same one again\n", n);
+		return 1;
+	}
+	for (int f = 0; f < 400; f++) {
+		Gpu_beginFrame(screen);
+	}
+	Gpu_surfaceRoom = mask_no_room;
+	if (Gpu_maskLayer(screen, 31, 21) != NULL) { /* (the old ones are gone: a new one would be needed) */
+		printf("a layer though there is no room\n");
+		return 1;
+	}
+	Gpu_surfaceRoom = NULL;
+	Gpu_beginFrame(screen);
+	if (Gpu_maskLayer(screen, 31, 21) != NULL) {
+		printf("tried again at once\n");
+		return 1;
+	}
+	for (int f = 0; f < 130; f++) {
+		Gpu_beginFrame(screen);
+	}
+	if (Gpu_maskLayer(screen, 31, 21) == NULL) {
+		printf("never tried again\n");
+		return 1;
+	}
+	Gpu_recording = false;
+	if (Gpu_drawsInto(plain) || BitmapData_getPixel32(plain, 0, 0) != 0) {
+		printf("a plain picture is no GPU target\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @ripple_stack: equal moves in consecutive rows share one quad. Never bridge a changed row. */
 static int check_ripple_stack(int argc, char **argv)
 {
@@ -302,6 +553,48 @@ static int check_noise_sparse(int argc, char **argv)
 			if (BitmapData_getPixel32(a, x, y) != BitmapData_getPixel32(b, x, y)) {
 				return 1;
 			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @source_box: the part of a picture that a clip shows (a large one gets textures only there: platform/3ds/gpu.c): every pixel of
+   the target whose centre is in the picture is found in the box, and a picture beside the clip has none */
+static int check_source_box(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const struct { float a, b, c, d, tx, ty, dx, ox, oy, scale; bool shown; } cases[] = {
+		{1, 0, 0, 1, 0, 0, 0, 0, 0, 1, true}, {1, 0, 0, 1, -900, -700, 3, 0, 0, 1, true}, {0.5f, 0, 0, 0.5f, -300, -200, 0, 30, 0, 0.47f, true},
+		{-1, 0, 0, 1, 500, -20, 0, 0, 0, 1, true}, {0.8f, 0.6f, -0.6f, 0.8f, -100, -900, 0, 5, 7, 1, true}, {2, 0.3f, 0.1f, 1.5f, -2000, -1800, 0, 0, 0, 1, true},
+		{1, 0, 0, 1, 420, 0, 0, 0, 0, 1, false}, {1, 0, 0, 1, 0, -2200, 0, 0, 0, 1, false}, {-1, 0, 0, 1, -5, 0, 0, 0, 0, 1, false},
+	};
+	const float w = 2204, h = 2119, cx0 = 10, cy0 = 20, cx1 = 400, cy1 = 240;
+	for (int i = 0; i < (int)(sizeof cases / sizeof cases[0]); i++) {
+		GpuCmd c = {0};
+		c.sw = w, c.sh = h;
+		c.a = cases[i].a, c.b = cases[i].b, c.c = cases[i].c, c.d = cases[i].d, c.tx = cases[i].tx, c.ty = cases[i].ty;
+		const float dx = cases[i].dx, ox = cases[i].ox, oy = cases[i].oy, k = cases[i].scale;
+		float box[4];
+		bool shown = Gpu_sourceBox(&c, dx, ox, oy, k, cx0, cy0, cx1, cy1, box);
+		if (shown != cases[i].shown) {
+			printf("case %d: shown %d\n", i, shown);
+			return 1;
+		}
+		double det = (double)c.a * c.d - (double)c.b * c.c;
+		for (float y = cy0 + 0.5f; y < cy1 && shown; y += 3) {
+			for (float x = cx0 + 0.5f; x < cx1; x += 3) {
+				double px = (x - ox) / k - c.tx - dx, py = (y - oy) / k - c.ty;
+				double u = (c.d * px - c.c * py) / det, v = (c.a * py - c.b * px) / det;
+				if (u >= 0 && v >= 0 && u < w && v < h && (u < box[0] || v < box[1] || u > box[2] || v > box[3])) {
+					printf("case %d: pixel %g,%g of the picture is not in the box\n", i, u, v);
+					return 1;
+				}
+			}
+		}
+		if (shown && i != 2 && (box[2] - box[0]) * (box[3] - box[1]) > w * h / 2) {
+			printf("case %d: the box holds most of the picture\n", i);
+			return 1;
 		}
 	}
 	printf("ok\n");

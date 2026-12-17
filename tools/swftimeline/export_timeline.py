@@ -19,6 +19,9 @@ HERE = Path(__file__).resolve().parent
 for folder in ("swfdraw", "swffont", "avm1", "as2c"):
     sys.path.insert(0, str(HERE.parent / folder))
 
+from dataclasses import replace  # noqa: E402
+import swf as swf_reader  # noqa: E402
+import morph  # noqa: E402
 import display  # noqa: E402
 import draw  # noqa: E402
 import movie  # noqa: E402
@@ -56,6 +59,8 @@ def utf(text):
 class Swf:
     def __init__(self, path):
         self.m = movie.read_movie(path)
+        self.samples = {cid: (cid, 0) for cid in self.m.morphshapes}
+        self.poses = swf_reader.morph_pictures(swf_reader.read(path), self.samples) if self.samples else {}
         self.fonts = {}   # id -> export_fonts.Font
         self.texts = {}   # id -> (code, body) of DefineText / DefineText2
         self.edits = {}   # id -> body of DefineEditText
@@ -102,7 +107,11 @@ class Swf:
 
     def states(self, char):
         """[[display.Placed]]: the display list of each frame of a sprite (0: the root)"""
-        return display.states(self.frames_of(char))
+        for items in display.states(self.frames_of(char)):
+            if self.poses:
+                items = [replace(it, char=self.poses.get((it.char, it.ratio or 0), it.char))
+                         if it.char in self.m.morphshapes else it for it in items]
+            yield items
 
     def labels(self, char):
         out = []
@@ -516,6 +525,11 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     reached = swf.reach()
+    # Materialize only the pose being rasterized. A move retains the original sprite and transform.
+    poses = swf.samples
+    for cid, (char, _) in poses.items():
+        if cid in reached:
+            reached.setdefault(char, reached[cid])
     used = set()
     records, count = [], {"sprites": 0, "buttons": 0, "texts": 0, "pictures": 0, "skipped": 0, "sounds": 0}
     for char in sorted(reached):
@@ -544,6 +558,19 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False):
                 picture = None
                 if char in swf.texts:
                     picture = text_picture(swf, char, scale)
+                elif char in poses:
+                    source, ratio = poses[char]
+                    shape = morph.interpolate(*m.morphshapes[source], ratio)
+                    x0, x1, y0, y1 = shape.bounds
+                    if compact:
+                        # ADAPTATION: bound the 3DS texture and storage cost of a whole sequence.
+                        scale = min(scale, 384 / max(1, (x1 - x0) / 20, (y1 - y0) / 20),
+                                    math.sqrt(16384 / max(1, (x1 - x0) * (y1 - y0) / 400)))
+                    m.shapes[char] = shape
+                    try:
+                        picture = shape_picture(swf, char, scale, 1 if compact else 4)
+                    finally:
+                        del m.shapes[char]
                 elif char in m.shapes or char in m.bitmaps:
                     if compact:
                         # ADAPTATION: large scenery is paged, with a cap on export

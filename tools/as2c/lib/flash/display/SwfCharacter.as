@@ -27,6 +27,8 @@ package flash.display
 		// labels. clips: some placement masks the ones above it
 		public var frames:Array;
 		public var taken:Array;
+		public var linked:Boolean = false; // SwfTimeline.create made an object of the program's own class for it
+		private var _comesBack:int = 0; // 1 yes, 2 no, 0 not asked yet
 		public var clips:Boolean = false;		// the sounds frames start: by frame (0-based), null or [[sound id, flags, loops]]
 		public var sounds:Array;
 		public var labelNames:Array;
@@ -129,6 +131,34 @@ package flash.display
 			var bits:ByteArray = masks[slot];
 			var bit:int = py * stride + px;
 			return (int(bits[bit >> 3]) & (1 << (bit & 7))) != 0;
+		}
+
+		// Is an object of this character, once made, the same as a new one when its frame shows it again? A picture is; so
+		// is a clip of the timeline with one frame, no class, no names and no sounds, with nothing but such things in it
+		// (a clip of several frames would have to start again). Few children: SwfClip keeps no pictures of it.
+		public function comesBack():Boolean
+		{
+			if (_comesBack == 0)
+				_comesBack = plain() ? 1 : 2;
+			return _comesBack == 1;
+		}
+
+		private function plain():Boolean
+		{
+			if (kind == PICTURE || kind == TILED)
+				return true;
+			if (kind != TIMELINE || linked || clips || frames.length != 1 || (sounds != null && sounds[0] != null))
+				return false;
+			var places:Array = frames[0];
+			if (places.length >= 8)
+				return false;
+			for (var i:int = 0; i < places.length; i++) {
+				var e:SwfPlace = places[i];
+				var c:SwfCharacter = SwfTimeline.character(e.id);
+				if (e.name != null || c == null || !c.comesBack())
+					return false;
+			}
+			return true;
 		}
 
 		private var _picture:BitmapData;

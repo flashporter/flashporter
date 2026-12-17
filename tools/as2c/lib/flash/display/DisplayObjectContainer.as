@@ -176,7 +176,7 @@ package flash.display
 				child.dispatchEvent(new Event(Event.ADDED, true));
 			// an ADDED listener may have moved the child: off the stage it gets no ADDED_TO_STAGE, and
 			// moved to another container that one's addChild sent it already (audit EKT-08, 2026-11-25)
-			if (child._parent == this && stage != null && EventDispatcher.hasAnyListener(Event.ADDED_TO_STAGE))
+			if (child._parent == this && EventDispatcher.hasAnyListener(Event.ADDED_TO_STAGE) && stage != null)
 				broadcastTree(child, Event.ADDED_TO_STAGE);
 			return child;
 		}
@@ -209,7 +209,7 @@ package flash.display
 			var child:DisplayObject = _children[index];
 			if (EventDispatcher.hasAnyListener(Event.REMOVED))
 				child.dispatchEvent(new Event(Event.REMOVED, true));
-			if (stage != null && EventDispatcher.hasAnyListener(Event.REMOVED_FROM_STAGE))
+			if (EventDispatcher.hasAnyListener(Event.REMOVED_FROM_STAGE) && stage != null)
 				broadcastTree(child, Event.REMOVED_FROM_STAGE);
 			index = _children.indexOf(child); // a listener may have moved it
 			if (index >= 0) {

@@ -115,6 +115,88 @@ package {
             for (n = 0; n <= SwfClip.STILL + 1; n++)
                 text = shot(s, area);
             trace(text, SwfClip.bakes - was, sum(area) == first);
+
+            // an animation that holds its frames for a few draws only: its pictures change too soon to pay, and after three
+            // of them it must stand still for longer (a new picture is a new upload)
+            was = SwfClip.bakes;
+            for (var turn:int = 0; turn < 8; turn++) {
+                s.gotoAndStop(1 + turn % 2);
+                for (n = 0; n <= SwfClip.STILL; n++) {
+                    DisplayObject.layersBegin();
+                    shot(s, area);
+                }
+            }
+            trace("held frames", SwfClip.bakes - was);
+            // two small things far apart are no picture: it would be nearly all empty
+            for (n = 0; n < 40; n++) {
+                DisplayObject.layersBegin();
+                shot(s, area);
+            }
+            was = SwfClip.bakes;
+            s.getChildAt(1).x += 900;
+            for (n = 0; n < 40; n++) {
+                DisplayObject.layersBegin();
+                shot(s, area);
+            }
+            trace("far apart", SwfClip.bakes - was);
+            s.getChildAt(1).x -= 900;
+
+            // a masked child that stays still is put together once, then its kept picture is drawn (GROW CUBE's late game:
+            // 13 ms a frame in Azahar for things that did not move); moved, or its mask moved, it is made again
+            st.gotoAndStop(2);
+            st.getChildAt(1).x = 10; // half under the mask
+            var masked:BitmapData = new BitmapData(100, 30, true, 0);
+            var clips:int = DisplayObject.clipsDrawn;
+            for (n = 0; n < 5; n++) {
+                DisplayObject.layersBegin();
+                shot(st, masked);
+                if (n == 0)
+                    first = sum(masked);
+                trace("masked", DisplayObject.clipsDrawn - clips, sum(masked) == first, first > 0);
+            }
+            st.getChildAt(0).x += 3;
+            clips = DisplayObject.clipsDrawn;
+            for (n = 0; n < 4; n++) {
+                DisplayObject.layersBegin();
+                shot(st, masked);
+                if (n == 0)
+                    var second:Number = sum(masked);
+                trace("mask moved", DisplayObject.clipsDrawn - clips, sum(masked) == second, second != first);
+            }
+
+            // other sizes one after the other: nothing of the larger picture is left in a smaller one
+            var sizes:Array = [];
+            for each (var at:int in [10, 2, 18, 10, 18, 2]) {
+                st.getChildAt(1).x = at;
+                DisplayObject.layersBegin();
+                shot(st, masked);
+                sizes.push(sum(masked));
+            }
+            trace("other sizes", sizes[0] == sizes[3], sizes[1] == sizes[5], sizes[2] == sizes[4], sizes[0] != sizes[1], sizes[1] != sizes[2]);
+            st.getChildAt(1).x = 10;
+
+            // a thing the timeline takes and puts back is the same object, as it was when it was new (GROW CUBE made 260 a
+            // frame); one the program listens to is the program's: Flash's new object comes
+            var off:DisplayObject = st.getChildAt(1);
+            off.alpha = 0.5;
+            var back:int = SwfClip.cameBack;
+            st.gotoAndStop(4);
+            trace("taken", st.numChildren, off.parent == null);
+            st.gotoAndStop(2);
+            trace("came back", st.getChildAt(1) == off, off.alpha, off.x, SwfClip.cameBack - back);
+            off.addEventListener("enterFrame", function(e:*):void { });
+            st.gotoAndStop(4);
+            st.gotoAndStop(2);
+            trace("not this one", st.getChildAt(1) == off, st.getChildAt(1).x, SwfClip.cameBack - back);
+
+            // an error in a frame script ends that script only: the next one runs, and the program goes on
+            s.gotoAndStop(3);
+            s.addFrameScript(0, function():void { trace("script 1"); var none:MovieClip = null; none.play(); trace("not here"); },
+                1, function():void { trace("script 2"); });
+            s.gotoAndStop(1);
+            s.gotoAndStop(2);
+            MovieClip.runFrameScripts();
+            trace("after the scripts");
         }
 
         // the alpha of three points of the bitmap after the clip is drawn into it

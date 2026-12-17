@@ -74,7 +74,7 @@ static inline void note_prop_write(As3Dict *d, const char *name)
 
 /* the movie clip functions come after run_frame, which places children */
 Any Avm1Clip_new(Avm1 *vm, Any parent, const char *name);
-static Any clip_setup(Avm1 *vm, As3Dict *clip, Any parent, const char *name);
+static Any clip_setup(Avm1 *vm, As3Dict *clip, Any parent, const char *name, Any artwork);
 void Avm1Clip_setTimeline(Any clip, int frameCount, const int32_t *frameFirst,
 	const unsigned char *const *code, const uint32_t *length, const char *const *labels,
 	const Avm1Place *places, int placeCount);
@@ -371,9 +371,12 @@ static ClipProperty *display_property(const char *name)
 	return NULL;
 }
 
+static bool own_member(const As3Dict *d, const char *name, Any *out);
+
 static Any display_of(Any clip)
 {
-	return is_dict(clip) ? Dict_gets(clip.u.p, DISPLAY) : ANY_UNDEF;
+	Any d;
+	return is_dict(clip) && own_member(clip.u.p, DISPLAY, &d) ? d : ANY_UNDEF;
 }
 
 /* the AS2 path of a clip: _level0, then ".name" for each child */
@@ -1158,7 +1161,7 @@ Avm1 *Avm1_new(void)
 	Dict_set(vm->global, any_str("XML"), xmlCtor);
 	/* the built-in classes and global functions of the movie */
 	{
-		static const char *const classes[] = {"Math", "String", "Number", "Boolean", "Array"};
+		static const char *const classes[] = {"Math", "String", "Number", "Boolean", "Array", "SharedObject"};
 		for (unsigned i = 0; i < sizeof classes / sizeof classes[0]; i++) {
 			const As3Class *k = as3_class_named(classes[i]);
 			if (k == NULL) {
@@ -1401,7 +1404,7 @@ static bool is_function(Any v)
 	return func_of(v) != NULL;
 }
 
-static bool call_func(Avm1 *vm, Avm1Func *f, Any thisArg, int argc, const Any *args, Any *out)
+static bool call_func(Avm1 *vm, Avm1Func *f, Any fn, Any thisArg, int argc, const Any *args, Any *out)
 {
 	*out = ANY_UNDEF;
 	if (f == NULL) {
@@ -1451,6 +1454,9 @@ static bool call_func(Avm1 *vm, Avm1Func *f, Any thisArg, int argc, const Any *a
 	As3List *argument = NULL;
 	if (!f->noArguments && ((flags & 8) == 0 || (flags & 4))) {
 		argument = List_new();
+		/* A function may return its arguments or use arguments.callee to
+		   copy nested data. Preserve the function object, not just its body. */
+		dyn_set(any_obj(argument), "callee", fn);
 		for (int i = 0; i < argc; i++) {
 			List_push(argument, args[i]);
 		}
@@ -1674,7 +1680,7 @@ static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args,
 		*out = ANY_UNDEF;
 		return true;
 	}
-	return call_func(vm, f, thisArg, argc, args, out);
+	return call_func(vm, f, fn, thisArg, argc, args, out);
 }
 
 /* ---- running --------------------------------------------------------------------------------- */
@@ -1837,7 +1843,7 @@ bool Avm1_callMethodArgs(Avm1 *vm, Any object, const char *name, int argc, const
 		activeVm = savedVm;
 		return true;
 	}
-	if (!call_func(vm, f, object, argc, args, out)) {
+	if (!call_func(vm, f, fn, object, argc, args, out)) {
 		fprintf(stderr, "avm1: CallMethod %s: the call failed\n", name);
 		return false;
 	}
@@ -2093,7 +2099,7 @@ bool Avm1_callMethodPlain(Avm1 *vm, Any object, const char *name, int argc, cons
 				activeVm = savedVm;
 				return true;
 			}
-			if (!call_func(vm, f, object, argc, args, out)) {
+			if (!call_func(vm, f, fn, object, argc, args, out)) {
 				fprintf(stderr, "avm1: CallMethod %s: the call failed\n", name);
 				return false;
 			}
@@ -2112,6 +2118,10 @@ bool Avm1_callMethodPlain(Avm1 *vm, Any object, const char *name, int argc, cons
 		}
 		*out = dyn_callv(object, name, argc, args);
 		return true;
+	}
+	if (object.tag == ANY_T_OBJ && name[0] == 'c' && !strcmp(name, "callee") &&
+		as3_is_list_class(((As3Object *)object.u.p)->klass)) {
+		return Avm1_callMethodArgs(vm, object, name, argc, args, out);
 	}
 	*out = dyn_callv(object, name, argc, args);
 	return true;
@@ -3317,8 +3327,8 @@ bool Avm1_run(Avm1 *vm, const unsigned char *code, uint32_t length)
 
 static Avm1Timeline *timeline_of(Any clip)
 {
-	Any t = is_dict(clip) ? Dict_gets(clip.u.p, CLIP_TIMELINE) : ANY_UNDEF;
-	return t.tag == ANY_T_RAW ? t.u.p : NULL;
+	Any t;
+	return is_dict(clip) && own_member(clip.u.p, CLIP_TIMELINE, &t) && t.tag == ANY_T_RAW ? t.u.p : NULL;
 }
 
 static void activate_up(Avm1Timeline *t)
@@ -3382,6 +3392,32 @@ static void clip_event(Avm1 *vm, Any clip, uint32_t flags)
 		const Avm1Event *event = &place->events[i];
 		if (event->flags & flags) {
 			run_block(vm, clip, event->code, event->length);
+		}
+	}
+}
+
+/* A ratio change updates the picture inside the same display object. Preserve
+   its transforms, clip events, depth and references held by scripts. */
+static void update_pose(Avm1 *vm, Any kid, const Avm1Place *pl)
+{
+	if (!pl->pictureId || !vm->picture) {
+		return;
+	}
+	Any prior = Dict_gets(kid.u.p, "@pose");
+	if (prior.tag == ANY_T_NUM && prior.u.n == pl->pictureId) {
+		return;
+	}
+	Any container = display_of(kid);
+	if (container.tag == ANY_T_OBJ) {
+		Any next = vm->picture(pl->pictureId);
+		if (next.tag == ANY_T_OBJ) {
+			Any old = Dict_gets(kid.u.p, "@poseObject");
+			if (old.tag == ANY_T_OBJ) {
+				dyn_callv(container, "removeChild", 1, &old);
+			}
+			dyn_callv(container, "addChild", 1, &next);
+			Dict_set(kid.u.p, any_str("@poseObject"), next);
+			Dict_set(kid.u.p, any_str("@pose"), any_num(pl->pictureId));
 		}
 	}
 }
@@ -3521,7 +3557,7 @@ static void call_handler(Avm1 *vm, Any clip, const char *name)
 
 /* a child clip at a depth: made, bound by name, in the display list, its frame 1 run
    (data NULL: an empty clip) */
-static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const Avm1ClipData *data, const Avm1Place *place, Any init)
+static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const Avm1ClipData *data, const Avm1Place *place, Any init, Any artwork)
 {
 	if (!is_dict(parent) || !is_dict(Dict_gets(parent.u.p, "@children"))) {
 		return ANY_UNDEF;
@@ -3533,7 +3569,7 @@ static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const A
 	if (is_dict(oldAtDepth) && Dict_gets(oldAtDepth.u.p, "@alive").tag != ANY_T_UNDEF) {
 		remove_child(vm, oldAtDepth); /* a new child at an occupied depth replaces the old one */
 	}
-	Any kid = Avm1Clip_new(vm, parent, name);
+	Any kid = clip_setup(vm, Dict_new(), parent, name, artwork);
 	if (!data && !place) {
 		/* An empty dynamic clip can still have EnterFrame and children. */
 		Avm1Clip_setTimeline(kid, 1, NULL, NULL, NULL, NULL, NULL, 0);
@@ -3563,9 +3599,10 @@ static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const A
 		int index = 0;
 		for (uint32_t i = 0; i + 1 < siblings->length; i++) {
 			Any other = LIST_AT(siblings, i);
-			if (is_dict(other) && Dict_has(other.u.p, DISPLAY) &&
-				Dict_gets(other.u.p, "@alive").tag != ANY_T_UNDEF &&
-				any_to_num(Dict_gets(other.u.p, "@depth")) < depth) {
+			Any alive, level, display;
+			if (is_dict(other) && own_member(other.u.p, "@alive", &alive) && alive.tag != ANY_T_UNDEF &&
+				own_member(other.u.p, "@depth", &level) && any_to_num(level) < depth &&
+				own_member(other.u.p, DISPLAY, &display)) {
 				index++;
 			}
 		}
@@ -3828,7 +3865,7 @@ static Any clip_removeTextField(Avm1 *vm, Any thisArg, int argc, const Any *args
 	if (n == NULL) {
 		return ANY_UNDEF;
 	}
-	return make_child(vm, thisArg, n, argc > 1 ? (int)any_to_num(args[1]) : 0, NULL, NULL, ANY_UNDEF);
+	return make_child(vm, thisArg, n, argc > 1 ? (int)any_to_num(args[1]) : 0, NULL, NULL, ANY_UNDEF, ANY_UNDEF);
 }
 
 /* MovieClip.removeMovieClip() */static Any clip_remove(Avm1 *vm, Any thisArg, int argc, const Any *args)
@@ -3852,7 +3889,7 @@ static Any clip_duplicate(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	}
 	Any d = is_dict(thisArg) ? Dict_gets(thisArg.u.p, "@data") : ANY_UNDEF;
 	const Avm1ClipData *data = d.tag == ANY_T_RAW ? d.u.p : NULL;
-	Any kid = make_child(vm, parent, name, depth, data, NULL, ANY_UNDEF);
+	Any kid = make_child(vm, parent, name, depth, data, NULL, ANY_UNDEF, ANY_UNDEF);
 	Avm1Timeline *src = timeline_of(thisArg), *dst = timeline_of(kid);
 	if (src != NULL && dst != NULL) {
 		dst->current = src->current;
@@ -3923,7 +3960,7 @@ static Any clip_createTextField(Avm1 *vm, Any thisArg, int argc, const Any *args
 	if (argc < 6 || any_to_str(args[0]) == NULL) {
 		return ANY_UNDEF;
 	}
-	Any kid = make_child(vm, thisArg, any_to_str(args[0]), (int)any_to_num(args[1]), NULL, NULL, ANY_UNDEF);
+	Any kid = make_child(vm, thisArg, any_to_str(args[0]), (int)any_to_num(args[1]), NULL, NULL, ANY_UNDEF, ANY_UNDEF);
 	const As3Class *tfClass = as3_class_named("TextField");
 	if (tfClass == NULL) {
 		return kid;
@@ -3962,7 +3999,7 @@ static Any clip_createTextField(Avm1 *vm, Any thisArg, int argc, const Any *args
 	}
 	for (int i = 0; i < vm->movieCount; i++) {
 		if (vm->movie[i].id == id) {
-			return make_child(vm, thisArg, name, depth, &vm->movie[i], NULL, argc > 3 ? args[3] : ANY_UNDEF);
+			return make_child(vm, thisArg, name, depth, &vm->movie[i], NULL, argc > 3 ? args[3] : ANY_UNDEF, ANY_UNDEF);
 		}
 	}
 	return ANY_UNDEF;
@@ -4121,6 +4158,7 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 		if (pl->id == -1) {
 			if (old.tag == ANY_T_OBJ) {
 				apply_place(old, pl);
+				update_pose(vm, old, pl);
 			}
 			continue;
 		}
@@ -4144,6 +4182,7 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 						ot->hasEnterEvent = false;
 					}
 					apply_place(old, pl);
+					update_pose(vm, old, pl);
 				}
 				continue; /* looping back over the same placement */
 			}
@@ -4176,7 +4215,7 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 		}
 		Any picture = ANY_UNDEF;
 		if (data == NULL && vm->picture != NULL) {
-			picture = vm->picture(pl->id);
+			picture = vm->picture(pl->pictureId ? pl->pictureId : pl->id);
 		}
 		if (data == NULL && button == NULL && picture.tag != ANY_T_OBJ) {
 			continue;
@@ -4192,7 +4231,10 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 		} else {
 			fmt_prefix_int(name, sizeof name, "depth", pl->depth);
 		}
-		Any kid = make_child(vm, clip, name, pl->depth, data, pl, ANY_UNDEF);
+		bool direct = picture.tag == ANY_T_OBJ && !button && !pl->pictureId && !pl->name &&
+			!pl->eventCount && !pl->clipDepth && !pl->filterCount && !pl->blend &&
+			((As3Object *)picture.u.p)->klass == as3_class_named("SwfShape");
+		Any kid = make_child(vm, clip, name, pl->depth, data, pl, ANY_UNDEF, direct ? picture : ANY_UNDEF);
 		if (inheritPos && kid.tag == ANY_T_OBJ) {
 			obj_set(kid, "_x", any_num(savedX));
 			obj_set(kid, "_y", any_num(savedY));
@@ -4203,10 +4245,14 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 		if (inheritAlpha && kid.tag == ANY_T_OBJ) {
 			obj_set(kid, "_alpha", any_num(savedAlpha));
 		}
-		if (picture.tag == ANY_T_OBJ) {
+		if (!direct && picture.tag == ANY_T_OBJ) {
 			Any container = display_of(kid);
 			if (container.tag == ANY_T_OBJ) {
 				dyn_callv(container, "addChild", 1, &picture);
+				if (pl->pictureId) {
+					Dict_set(kid.u.p, any_str("@poseObject"), picture);
+					Dict_set(kid.u.p, any_str("@pose"), any_num(pl->pictureId));
+				}
 			}
 			const Avm1TextVar *tv = find_text_var(vm, pl->id);
 			if (tv != NULL) {
@@ -4685,17 +4731,17 @@ static Any clip_construct(Avm1 *vm, Any receiver, int argc, const Any *args)
 {
 	(void)argc, (void)args;
 	if (is_dict(receiver)) {
-		return clip_setup(vm, receiver.u.p, ANY_UNDEF, "");
+		return clip_setup(vm, receiver.u.p, ANY_UNDEF, "", ANY_UNDEF);
 	}
 	return Avm1Clip_new(vm, ANY_UNDEF, "");
 }
 
 Any Avm1Clip_new(Avm1 *vm, Any parent, const char *name)
 {
-	return clip_setup(vm, Dict_new(), parent, name);
+	return clip_setup(vm, Dict_new(), parent, name, ANY_UNDEF);
 }
 
-static Any clip_setup(Avm1 *vm, As3Dict *clip, Any parent, const char *name)
+static Any clip_setup(Avm1 *vm, As3Dict *clip, Any parent, const char *name, Any artwork)
 {
 	As3Dict *proto = vm->clipProto;
 	if (proto == NULL) {
@@ -4754,6 +4800,12 @@ static Any clip_setup(Avm1 *vm, As3Dict *clip, Any parent, const char *name)
 	} else {
 		Dict_set(clip, any_str("_parent"), ANY_NULL);
 		Dict_set(clip, any_str("_root"), any_obj(clip));
+	}
+	/* A static, anonymous shape is already a display object. It has no instance
+	   timeline, mouse handlers or children of its own. */
+	if (artwork.tag == ANY_T_OBJ) {
+		Dict_set(clip, any_str(DISPLAY), artwork);
+		return any_obj(clip);
 	}
 	/* the visible side: an AS3 MovieClip, when the program has one (the runtime names no class
 	   in its types; it is looked up) */

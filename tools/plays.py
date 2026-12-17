@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The plays a person recorded on the 3DS: list them, play them again, make tests of them.
 
-A translated game that runs without a test script keeps its last plays on the SD card, sdmc:/3ds/<game>/plays/<number>/
+A translated game that runs without a test script keeps its plays on the SD card, sdmc:/3ds/<game>/plays/<number>/
 (platform/3ds/plays.h): the input and the clock of every frame, the save files it began with, and problem.txt when
 something went wrong (a crash, an AS3 error nobody caught, no memory, a game that stands still, or the player's own mark:
 L + R + SELECT).

@@ -51,12 +51,12 @@ def swf(*tags, version=8):
 
 
 def zws(data):
-    """The SWF's body as a ZWS: header, compressed length, 5 LZMA properties, raw LZMA1."""
+    """The SWF's body as a ZWS: header, compressed length (of the LZMA data alone), 5 LZMA properties, raw LZMA1."""
     body = data[8:]
     alone = lzma.compress(body, format=lzma.FORMAT_ALONE)  # 13-byte header: props, dict, size
     raw = alone[13:]
     return (b"ZWS" + data[3:4] + struct.pack("<I", len(data))
-            + struct.pack("<I", 5 + len(raw)) + alone[:5] + raw)
+            + struct.pack("<I", len(raw)) + alone[:5] + raw)
 
 
 def exports(*pairs):

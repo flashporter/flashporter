@@ -4,6 +4,19 @@
 #include "filters.h" /* GPUCMD_MATRIX on the PC: BitmapData_applyColorMatrixFilter */
 #include <math.h>
 
+/* newlib's fminf and fmaxf ask fpclassify for both numbers (function calls, ~3% of a frame of many quads in Azahar);
+   no number here is NaN */
+static inline float min_f(float a, float b)
+{
+	return a < b ? a : b;
+}
+static inline float max_f(float a, float b)
+{
+	return a > b ? a : b;
+}
+#define fminf min_f
+#define fmaxf max_f
+
 bool Gpu_recording;
 bool Gpu_wantCollect;
 bool Gpu_autoSurfaces;
@@ -176,6 +189,264 @@ void Gpu_sourceWritten(BitmapData *bd)
 	}
 }
 
+/* Stereo_field: the shape that a command into this target has now, as GpuCmd.field */
+static int32_t field_of(const BitmapData *target)
+{
+	const StereoField *f = Stereo_fieldNow();
+	if (f == NULL || (target != NULL && !target->stageCanvas) || current_view != NULL) {
+		return 0;
+	}
+	float scale = (float)Stereo_maxShift / 8.0f;
+	if (Gpu_list.fieldCount > 0) {
+		const GpuField *last = &Gpu_list.fields[Gpu_list.fieldCount - 1];
+		if (last->scale == scale && memcmp(&last->f, f, sizeof *f) == 0) {
+			return Gpu_list.fieldCount;
+		}
+	}
+	if (Gpu_list.fieldCount == Gpu_list.fieldCap) {
+		int cap = Gpu_list.fieldCap ? Gpu_list.fieldCap * 2 : 64;
+		GpuField *grown = realloc(Gpu_list.fields, sizeof *grown * (size_t)cap);
+		if (grown == NULL) {
+			return 0;
+		}
+		Gpu_list.fields = grown, Gpu_list.fieldCap = cap;
+	}
+	GpuField *g = &Gpu_list.fields[Gpu_list.fieldCount++];
+	memcpy(&g->f, f, sizeof g->f); /* (its padding too: compared above) */
+	g->scale = scale;
+	return Gpu_list.fieldCount;
+}
+
+float Gpu_fieldAt(const GpuField *g, float x, float y)
+{
+	const StereoField *f = &g->f;
+	if (f->planes > 0) {
+		float most = -INFINITY;
+		for (int i = 0; i < f->planes; i++) {
+			most = fmaxf(most, f->plane[i][0] + f->plane[i][1] * x + f->plane[i][2] * y);
+		}
+		return most * g->scale;
+	}
+	if (f->grid == NULL) {
+		return (f->at + f->perX * x + f->perY * y) * g->scale;
+	}
+	float u = (x - f->x0) / f->stepX, v = (y - f->y0) / f->stepY;
+	u = fminf(fmaxf(u, 0), (float)(f->cols - 1)), v = fminf(fmaxf(v, 0), (float)(f->rows - 1));
+	int c = (int)u, r = (int)v;
+	c = c > f->cols - 2 ? (f->cols > 1 ? f->cols - 2 : 0) : c, r = r > f->rows - 2 ? (f->rows > 1 ? f->rows - 2 : 0) : r;
+	int right = f->cols > 1 ? 1 : 0, down = f->rows > 1 ? f->cols : 0;
+	const float *p = f->grid + r * f->cols + c;
+	u -= (float)c, v -= (float)r;
+	float top = p[0] + (p[right] - p[0]) * u, low = p[down] + (p[down + right] - p[down]) * u;
+	return (top + (low - top) * v) * g->scale;
+}
+
+int Gpu_fieldFaces(const GpuField *g, float x0, float y0, float x1, float y1, GpuFieldFace out[3])
+{
+	const StereoField *f = &g->f;
+	int faces = 0;
+	for (int i = 0; i < f->planes; i++) {
+		const float *p = f->plane[i];
+		float poly[8][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}, next[8][2];
+		int n = 4;
+		for (int j = 0; j < f->planes && n > 0; j++) { /* cut off where another face has the larger shift */
+			if (j == i) {
+				continue;
+			}
+			const float *o = f->plane[j];
+			float above[8];
+			int under = 0, m = 0;
+			for (int k = 0; k < n; k++) {
+				above[k] = p[0] - o[0] + (p[1] - o[1]) * poly[k][0] + (p[2] - o[2]) * poly[k][1];
+				under += above[k] < 0;
+			}
+			if (under == 0) {
+				continue; /* (most pictures lie on one face) */
+			}
+			if (under == n) {
+				n = 0;
+				break;
+			}
+			for (int k = 0; k < n; k++) {
+				int then = k + 1 < n ? k + 1 : 0;
+				const float *a = poly[k], *b = poly[then];
+				float da = above[k], db = above[then];
+				if (da >= 0) {
+					next[m][0] = a[0], next[m][1] = a[1], m++;
+				}
+				if ((da > 0 && db < 0) || (da < 0 && db > 0)) {
+					float t = da / (da - db);
+					next[m][0] = a[0] + (b[0] - a[0]) * t, next[m][1] = a[1] + (b[1] - a[1]) * t, m++;
+				}
+			}
+			n = m;
+			memcpy(poly, next, sizeof poly);
+		}
+		if (n < 3) {
+			continue;
+		}
+		GpuFieldFace *q = &out[faces++];
+		q->n = n > 6 ? 6 : n; /* (a rectangle cut twice has no more) */
+		for (int k = 0; k < q->n; k++) {
+			q->at[k][0] = poly[k][0], q->at[k][1] = poly[k][1];
+			q->at[k][2] = (p[0] + p[1] * poly[k][0] + p[2] * poly[k][1]) * g->scale;
+		}
+	}
+	return faces;
+}
+
+/* where the lines of the grid cut a..b: at[0] = a .. at[n] = b; returns n. in[], part[]: the column (or row) of the grid that each
+   is in, and how far into it, held at the grid's edges */
+static int field_cuts(float a, float b, float first, float step, int count, float *at, int *in, float *part, int max)
+{
+	int n = 0;
+	at[0] = a;
+	float from = (a - first) / step;
+	for (int k = from < 0 ? 0 : (int)from + 1; k < count && n < max - 1; k++) {
+		float x = first + step * (float)k;
+		if (x >= b - 0.01f) {
+			break;
+		}
+		if (x > at[n] + 0.01f) {
+			at[++n] = x;
+		}
+	}
+	at[++n] = b;
+	for (int i = 0; i <= n; i++) {
+		float u = fminf(fmaxf((at[i] - first) / step, 0), (float)(count - 1));
+		int c = (int)u;
+		c = c > count - 2 ? count - 2 : c;
+		in[i] = c < 0 ? 0 : c, part[i] = u - (float)in[i];
+	}
+	return n;
+}
+
+static int field_cells(const GpuField *g, float x0, float y0, float x1, float y1, GpuFieldCell *out, int max)
+{
+	enum { CUTS = 256 };
+	static float xs[CUTS + 1], ys[CUTS + 1], px[CUTS + 1], py[CUTS + 1], rows[2][CUTS + 1];
+	static int cx[CUTS + 1], cy[CUTS + 1];
+	const float tiny = 0.25f; /* pixels: less is not seen (and no gap opens: pieces beside each other have the same corners) */
+	const StereoField *f = &g->f;
+	GpuFieldCell whole = {x0, y0, x1, y1, {Gpu_fieldAt(g, x0, y0), Gpu_fieldAt(g, x1, y0), Gpu_fieldAt(g, x0, y1), Gpu_fieldAt(g, x1, y1)}};
+	out[0] = whole;
+	if (f->grid == NULL) {
+		return 1;
+	}
+	int nx = field_cuts(x0, x1, f->x0, f->stepX, f->cols, xs, cx, px, CUTS), ny = field_cuts(y0, y1, f->y0, f->stepY, f->rows, ys, cy, py, CUTS);
+	int right = f->cols > 1 ? 1 : 0, down = f->rows > 1 ? f->cols : 0, n = 0, rowNow = 0;
+	float *top = rows[0], *low = rows[1];
+	for (int r = 0; r <= ny; r++) {
+		float *line = top;
+		top = low, low = line;
+		const float *p = f->grid + cy[r] * f->cols;
+		for (int i = 0; i <= nx; i++) {
+			const float *q = p + cx[i];
+			float above = q[0] + (q[right] - q[0]) * px[i], below = q[down] + (q[down + right] - q[down]) * px[i];
+			low[i] = (above + (below - above) * py[r]) * g->scale;
+		}
+		if (r == 0) {
+			continue;
+		}
+		int rowAbove = rowNow, endAbove = n;
+		rowNow = n;
+		for (int s = 0; s < nx;) {
+			/* as far as a straight line from here passes near every place between, at both edges */
+			float lo0 = -INFINITY, hi0 = INFINITY, lo1 = -INFINITY, hi1 = INFINITY;
+			int e = s + 1;
+			for (; e < nx; e++) {
+				float w = 1 / (xs[e] - xs[s]), to = 1 / (xs[e + 1] - xs[s]);
+				lo0 = fmaxf(lo0, (top[e] - tiny - top[s]) * w), hi0 = fminf(hi0, (top[e] + tiny - top[s]) * w);
+				lo1 = fmaxf(lo1, (low[e] - tiny - low[s]) * w), hi1 = fminf(hi1, (low[e] + tiny - low[s]) * w);
+				float s0 = (top[e + 1] - top[s]) * to, s1 = (low[e + 1] - low[s]) * to;
+				if (s0 < lo0 || s0 > hi0 || s1 < lo1 || s1 > hi1) {
+					break;
+				}
+			}
+			/* the piece above goes on straight: one piece */
+			GpuFieldCell *over = NULL;
+			for (int k = rowAbove; k < endAbove; k++) {
+				if (out[k].x0 == xs[s] && out[k].x1 == xs[e] && out[k].y1 == ys[r - 1]) {
+					over = &out[k];
+					break;
+				}
+			}
+			if (over != NULL) {
+				float t = (over->y1 - over->y0) / (ys[r] - over->y0);
+				if (fabsf(over->shift[0] + (low[s] - over->shift[0]) * t - over->shift[2]) >= tiny / 4 ||
+					fabsf(over->shift[1] + (low[e] - over->shift[1]) * t - over->shift[3]) >= tiny / 4) {
+					over = NULL;
+				}
+			}
+			if (over != NULL) {
+				over->y1 = ys[r], over->shift[2] = low[s], over->shift[3] = low[e];
+				if (over - out < rowNow) {
+					rowNow = (int)(over - out); /* (the next row looks for it too) */
+				}
+			} else {
+				if (n == max) {
+					out[0] = whole;
+					return 1;
+				}
+				out[n++] = (GpuFieldCell){xs[s], ys[r - 1], xs[e], ys[r], {top[s], top[e], low[s], low[e]}};
+			}
+			s = e;
+		}
+	}
+	return n;
+}
+
+/* The pieces of the last pictures: what stands still has the same ones in every frame (Grow Cube in Azahar, 2026-12-17: found again
+   each frame they took 100 ms). Only for a grid with a number (StereoField.version) */
+int Gpu_fieldCells(const GpuField *g, float x0, float y0, float x1, float y1, GpuFieldCell *out, int max)
+{
+	enum { KEPT = 1024, ROOM = 8192 };
+	static struct FieldKept {
+		StereoField f;
+		float scale, box[4];
+		int32_t at, count;
+		uint32_t round;
+	} kept[KEPT];
+	static GpuFieldCell *room;
+	static int32_t used;
+	static uint32_t round = 1;
+	if (g->f.grid == NULL || g->f.version == 0) {
+		return field_cells(g, x0, y0, x1, y1, out, max);
+	}
+	if (room == NULL) {
+		AS3_SKIP_ROOT_ONCE(kept); /* numbers, and the address of the game's own grid: no block */
+		room = malloc(sizeof *room * ROOM);
+		if (room == NULL) {
+			return field_cells(g, x0, y0, x1, y1, out, max);
+		}
+	}
+	float box[4] = {x0, y0, x1, y1};
+	uint32_t key[4], h = g->f.version;
+	memcpy(key, box, sizeof key);
+	for (int i = 0; i < 4; i++) {
+		h = (h ^ key[i]) * 16777619u;
+		h ^= h >> 15;
+	}
+	struct FieldKept *k = &kept[h % KEPT];
+	if (k->round != round || k->count > max || k->scale != g->scale || memcmp(k->box, box, sizeof box) != 0 || memcmp(&k->f, &g->f, sizeof k->f) != 0) {
+		int n = field_cells(g, x0, y0, x1, y1, out, max);
+		if (n > ROOM / 4) {
+			return n;
+		}
+		if (used + n > ROOM) {
+			used = 0, round++; /* all anew */
+		}
+		memcpy(&k->f, &g->f, sizeof k->f);
+		memcpy(k->box, box, sizeof box);
+		k->scale = g->scale, k->at = used, k->count = n, k->round = round;
+		memcpy(room + used, out, sizeof *out * (size_t)n);
+		used += n;
+		return n;
+	}
+	memcpy(out, room + k->at, sizeof *out * (size_t)k->count);
+	return k->count;
+}
+
 static GpuCmd *push(void)
 {
 	if (Gpu_list.count == Gpu_list.cap) {
@@ -206,6 +477,7 @@ static GpuCmd *push(void)
 	GpuCmd *c = &Gpu_list.cmds[Gpu_list.count++];
 	memset(c, 0, sizeof *c);
 	c->dx = (int16_t)shift_of(current_target);
+	c->field = field_of(current_target);
 	c->target = current_target;
 	c->view = current_view;
 	c->tint[0] = c->tint[1] = c->tint[2] = c->tint[3] = 1;
@@ -260,10 +532,80 @@ uint32_t Gpu_frameNo; /* Gpu_beginFrame counts frames (ripple_strips' cache, pla
 
 static void strip_cache_age(void);
 static void copy_forget(void);
+static void kept_age(void);
+
+/* gpu.h Gpu_maskLayer. A surface is one thing's for the whole frame: the right eye shows it again without filling it */
+#define MASK_LAYERS 12
+#define MASK_LARGEST_W 512
+#define MASK_LARGEST_H 256
+#define MASK_IDLE 300    /* frames without use: it gives its video memory back */
+#define MASK_AGAIN 120   /* frames until it is tried again after there was no room */
+static bool active(const BitmapData *self);
+bool Gpu_maskLayers;
+static BitmapData *maskLayer[MASK_LAYERS];
+static uint32_t maskIdle[MASK_LAYERS], maskRefused;
+static int maskUsed;
+static void mask_drop(int k)
+{
+	BitmapData_dispose(maskLayer[k]);
+	maskLayer[k] = NULL;
+}
+
+static void mask_age(void)
+{
+	for (int k = 0; k < MASK_LAYERS; k++) {
+		maskIdle[k] = k < maskUsed ? 0 : maskIdle[k] + 1;
+		if (maskLayer[k] != NULL && (maskIdle[k] > MASK_IDLE || maskLayer[k]->gpuLost)) {
+			if (maskLayer[k]->gpuLost) {
+				maskRefused = MASK_AGAIN;
+			}
+			mask_drop(k);
+		}
+	}
+	maskUsed = 0;
+	maskRefused -= maskRefused > 0;
+}
+
+static int mask_side(int n)
+{
+	int side = 64;
+	while (side < n) {
+		side *= 2;
+	}
+	return side;
+}
+
+BitmapData *Gpu_maskLayer(const BitmapData *target, int w, int h)
+{
+	if (!Gpu_maskLayers || maskRefused > 0 || maskUsed == MASK_LAYERS || !active(target) || w <= 0 || h <= 0 ||
+		w > MASK_LARGEST_W || h > MASK_LARGEST_H) {
+		return NULL;
+	}
+	int k = maskUsed;
+	BitmapData *bd = maskLayer[k];
+	if (bd == NULL || bd->width < w || bd->height < h) {
+		/* (its texture has sides of powers of two anyway; the rows past the height take no memory there) */
+		int nw = mask_side(bd != NULL && bd->width > w ? bd->width : w), nh = bd != NULL && bd->height > h ? bd->height : (h + 31) & ~31;
+		if (Gpu_surfaceRoom != NULL && !Gpu_surfaceRoom(nw, nh)) {
+			maskRefused = MASK_AGAIN;
+			return NULL;
+		}
+		if (bd != NULL) {
+			mask_drop(k);
+		}
+		bd = BitmapData_new(nw, nh, true, 0);
+		bd->gpuSurface = true;
+		maskLayer[k] = bd;
+	}
+	maskUsed++;
+	Gpu_fillRect(bd, Rectangle_new(0, 0, w, h), 0);
+	return bd;
+}
 
 void Gpu_beginFrame(BitmapData *screen)
 {
 	frameNo++;
+	mask_age();
 	BitmapData_flushDisposed();
 	copy_forget();
 	/* a surface that was not rippled in the frame that ended gives its place back: the 4 places were taken
@@ -282,6 +624,7 @@ void Gpu_beginFrame(BitmapData *screen)
 	pool_age(stripPool, stripIdle, STRIP_POOL, stripUsed);
 	bakeUsed = 0;
 	stripUsed = 0;
+	kept_age();
 	/* last frame's commands no longer keep their bitmaps alive (the list is collector memory): their
 	   pointers are cleared (push() zeroes a command when it is used again). A memset of the whole list
 	   was 7 % of Level Up!'s frame on the 3DS (tools/azahar/azahar_profile.py, 2026-11-21). */
@@ -294,7 +637,7 @@ void Gpu_beginFrame(BitmapData *screen)
 	Gpu_list.count = 0;
 	Gpu_list.filterAt = -1;
 	Gpu_list.matrixCount = 0;
-	Gpu_list.segCount = 0;
+	Gpu_list.segCount = Gpu_list.fieldCount = 0;
 	pending.target = NULL;
 	pending.map = NULL;
 	current_target = NULL;
@@ -309,6 +652,11 @@ static bool active(const BitmapData *self)
 	return Gpu_recording && self != NULL && (self == Gpu_screen || self->gpuSurface || self->gpuView);
 }
 
+
+bool Gpu_drawsInto(const BitmapData *self)
+{
+	return active(self) || (Gpu_recording && self != NULL && self->stageCanvas);
+}
 
 static void fill_cmd(Rectangle r, uint32_t color)
 {
@@ -366,7 +714,7 @@ static const char *const blendNames[] = {"normal", "multiply", "screen", "add", 
 
 int Gpu_blendOf(const char *blend)
 {
-	if (blend == NULL) {
+	if (blend == NULL || blend[0] == 'n') { /* "normal", nearly always: no other mode begins so */
 		return GPUBLEND_NORMAL;
 	}
 	for (int i = 1; i < GPUBLEND_REPLACE; i++)
@@ -402,6 +750,58 @@ static BitmapData *bake_layer(int32_t w, int32_t h)
 	bakeUsed++;
 	BitmapData_fillRect(bd, Rectangle_new(0, 0, w, h), 0); /* a CPU bitmap: never recorded */
 	return bd;
+}
+
+/* THE BAKED PICTURES THAT COME AGAIN: the same source through the same matrix and colours as in an earlier frame (a tinted
+   button: GROW CUBE drew 5 of them on the CPU and uploaded them in every frame, 8% of it, for pictures that did not
+   change). The first time only what it was made of is noted: a tint that changes every frame would take a bitmap each */
+typedef struct KeptBake {
+	const BitmapData *source;
+	uint32_t gen;
+	Matrix m;
+	ColorTransform ct;
+	bool smoothing;
+	int32_t w, h;
+	BitmapData *picture; /* NULL: seen once */
+	uint32_t used;       /* the frame it was drawn in last */
+} KeptBake;
+#define KEPT_BAKES 48
+#define KEPT_BAKE_FRAMES 120u
+static KeptBake kept[KEPT_BAKES];
+int Gpu_bakesKept; /* draws that needed no baking (a test counts them) */
+
+static void kept_age(void)
+{
+	for (int i = 0; i < KEPT_BAKES; i++)
+		if (kept[i].source != NULL && frameNo - kept[i].used > KEPT_BAKE_FRAMES) {
+			memset(&kept[i], 0, sizeof kept[i]); /* (globals: they keep the bitmaps alive) */
+		}
+}
+
+/* the place of this picture; *hit: it was there. NULL: every place was used in this frame */
+static KeptBake *kept_find(const BitmapData *source, const Matrix *m, const ColorTransform *ct, bool smoothing, int32_t w, int32_t h, bool *hit)
+{
+	KeptBake *old = NULL;
+	for (int i = 0; i < KEPT_BAKES; i++) {
+		KeptBake *k = &kept[i];
+		if (k->source == source && k->gen == source->gen && k->w == w && k->h == h && k->smoothing == smoothing && k->m.a == m->a && k->m.b == m->b &&
+			k->m.c == m->c && k->m.d == m->d && k->m.tx == m->tx && k->m.ty == m->ty && k->ct.redMultiplier == ct->redMultiplier &&
+			k->ct.greenMultiplier == ct->greenMultiplier && k->ct.blueMultiplier == ct->blueMultiplier && k->ct.alphaMultiplier == ct->alphaMultiplier &&
+			k->ct.redOffset == ct->redOffset && k->ct.greenOffset == ct->greenOffset && k->ct.blueOffset == ct->blueOffset &&
+			k->ct.alphaOffset == ct->alphaOffset) {
+			k->used = frameNo;
+			*hit = true;
+			return k;
+		}
+		if ((k->source == NULL || k->used != frameNo) && (old == NULL || (old->source != NULL && (k->source == NULL || k->used < old->used)))) {
+			old = k;
+		}
+	}
+	*hit = false;
+	if (old != NULL) {
+		*old = (KeptBake){.source = source, .gen = source->gen, .m = *m, .ct = *ct, .smoothing = smoothing, .w = w, .h = h, .used = frameNo};
+	}
+	return old;
 }
 
 /* Gpu_gradientStrip: the colours of a gradient along one axis, a strip bitmap of this frame stretched over
@@ -973,7 +1373,7 @@ static bool play_now(void)
 	Gpu_list.count = 0;
 	Gpu_list.filterAt = -1;
 	Gpu_list.matrixCount = 0;
-	Gpu_list.segCount = 0;
+	Gpu_list.segCount = Gpu_list.fieldCount = 0;
 	Gpu_epoch++;
 	Gpu_playedNow++;
 	return true;
@@ -1286,10 +1686,21 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 	const uint32_t *mapPx = BitmapData_pixelsNow(rp->map);
 	int32_t mapX = (int32_t)rp->mapPoint.x, mapY = (int32_t)rp->mapPoint.y, mapW = rp->map->width;
 	bool direct = mapPx != NULL && rp->mapPoint.x == mapX && rp->mapPoint.y == mapY;
-	Number moveX[256], moveY[256];
-	for (int v = 0; direct && v < 256; v++) {
-		moveX[v] = ((Number)v - 128) * rp->scaleX / 256;
-		moveY[v] = as3_floor(((Number)v - 128) * rp->scaleY / 256);
+	static Number moveX[256], moveY[256], moveOfX = NAN, moveOfY = NAN; /* (a map drawn in several pieces: made once) */
+	if (direct && !(moveOfX == rp->scaleX && moveOfY == rp->scaleY)) {
+		moveOfX = rp->scaleX, moveOfY = rp->scaleY;
+		for (int v = 0; v < 256; v++) {
+			moveX[v] = ((Number)v - 128) * rp->scaleX / 256;
+			moveY[v] = as3_floor(((Number)v - 128) * rp->scaleY / 256);
+		}
+	}
+	/* the columns outside the picture, for both eyes: the right one's is shifted (a strip just right of the picture, of a
+	   surface in front of the screen, is at its edge there). The same in every row unless the surface is turned */
+	uint8_t out[128];
+	bool outKnown = tb != NULL && m.c == 0 && (int64_t)x1 - x0 <= (int64_t)seg * 128;
+	for (int32_t x = x0, column = 0; outKnown && x < x1; x += seg, column++) {
+		Number colX = m.a * x + m.tx, right = colX + cmdDx;
+		out[column] = (colX > right ? colX : right) + seg * fabs(m.a) <= 0 || (colX < right ? colX : right) >= tb->width;
 	}
 	/* ADAPTATION: spend the coarse reflection's existing row budget closer to the top of the
 	   visible map. Each pair of bands still covers 2 * rowStep rows. Keep single-row water,
@@ -1338,11 +1749,15 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 			break;
 		}
 		for (int32_t x = x0, column = 0; x < x1; x += seg, column++) {
-			Number colX = m.a * x + m.c * y + m.tx;
-			/* outside the picture for both eyes: the right one's is shifted (a strip just right of the picture, of a
-			   surface in front of the screen, is at its edge there) */
-			if (tb != NULL && (fmax(colX, colX + cmdDx) + seg * fabs(m.a) <= 0 || fmin(colX, colX + cmdDx) >= tb->width)) {
-				continue;
+			if (outKnown) {
+				if (out[column]) {
+					continue;
+				}
+			} else if (tb != NULL) {
+				Number colX = m.a * x + m.c * y + m.tx;
+				if (fmax(colX, colX + cmdDx) + seg * fabs(m.a) <= 0 || fmin(colX, colX + cmdDx) >= tb->width) {
+					continue;
+				}
 			}
 			int k = seg_reserve(1);
 			if (k < 0) {
@@ -1662,7 +2077,7 @@ bool Gpu_copyJoins(BitmapData *self, const BitmapData *source, const Rectangle *
 	}
 	GpuCmd *c = &Gpu_list.cmds[tail.at];
 	if (c->src != source || c->right != NULL || source->gen != tail.gen || source->gpuReadFrame != Gpu_frameNo || source->gpuSurface || source->gpuView ||
-		source->ctPending || source->gpuAlias != NULL || source->solid || c->deferred || c->dx != shift_of(c->target) || !active(self) ||
+		source->ctPending || source->gpuAlias != NULL || source->solid || c->deferred || c->dx != shift_of(c->target) || c->field != 0 || Stereo_fieldNow() != NULL || !active(self) ||
 		self->gpuLost || self->cpuState != 0 || c->target != (self->gpuView || self == Gpu_screen ? NULL : self) ||
 		(c->target == NULL && c->view != (self->gpuView ? self : NULL)) || pending.target != NULL) {
 		return false;
@@ -1918,14 +2333,29 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 			return true; /* nothing of it lands on the target */
 		}
 		int32_t w = (int32_t)(x1 - x0), h = (int32_t)(y1 - y0);
-		BitmapData *layer = bake_layer(w, h);
+		Matrix lm = m;
+		lm.tx -= x0, lm.ty -= y0;
+		bool again = false;
+		KeptBake *keep = ct != NULL ? kept_find(source, &lm, ct, smoothing, w, h, &again) : NULL;
+		BitmapData *layer = again ? keep->picture : NULL;
+		bool made = layer != NULL;
+		if (made) {
+			Gpu_bakesKept++;
+		} else if (again) {
+			bool was = Gpu_recording;
+			Gpu_recording = false;
+			layer = keep->picture = BitmapData_new(w, h, true, 0);
+			Gpu_recording = was;
+		} else {
+			layer = bake_layer(w, h);
+		}
 		if (layer != NULL) {
-			Matrix lm = m;
-			lm.tx -= x0, lm.ty -= y0;
 			Rectangle lc = Rectangle_new(0, 0, w, h);
 			bool was = Gpu_recording;
 			Gpu_recording = false;
-			BitmapData_drawPixels(layer, source, &lm, ct, NULL, &lc, smoothing);
+			if (!made) {
+				BitmapData_drawPixels(layer, source, &lm, ct, NULL, &lc, smoothing);
+			}
 			Gpu_recording = was;
 			set_target(self);
 			GpuCmd *c = push();
@@ -2137,6 +2567,125 @@ bool Gpu_screenFilter(BitmapData *self)
 static void play_into(const GpuList *list, int from, int upto, BitmapData *dst, const BitmapData *target, bool rightEye, BitmapData **copy);
 static void play_image(const GpuCmd *c, BitmapData *dst, const BitmapData *src, float dx, bool opaque);
 
+/* one pixel of a picture at u, v (its own pixels, the middle of the first is 0.5), smoothed or not, 0 outside */
+static uint32_t field_texel(const BitmapData *s, float u, float v, bool smooth)
+{
+	if (!smooth) {
+		int x = (int)floorf(u), y = (int)floorf(v);
+		return x < 0 || y < 0 || x >= s->width || y >= s->height ? 0 : s->pixels[y * s->width + x] | (s->transparent ? 0 : 0xFF000000u);
+	}
+	u -= 0.5f, v -= 0.5f;
+	int x = (int)floorf(u), y = (int)floorf(v);
+	float fu = u - (float)x, fv = v - (float)y, sum[4] = {0, 0, 0, 0};
+	for (int k = 0; k < 4; k++) {
+		int px = x + (k & 1), py = y + (k >> 1);
+		float w = (k & 1 ? fu : 1 - fu) * (k >> 1 ? fv : 1 - fv);
+		px = px < 0 ? 0 : px >= s->width ? s->width - 1 : px, py = py < 0 ? 0 : py >= s->height ? s->height - 1 : py;
+		uint32_t p = s->pixels[py * s->width + px] | (s->transparent ? 0 : 0xFF000000u);
+		float a = (float)(p >> 24) * w;
+		sum[0] += a;
+		sum[1] += (float)(p >> 16 & 255) * a, sum[2] += (float)(p >> 8 & 255) * a, sum[3] += (float)(p & 255) * a;
+	}
+	if (sum[0] < 0.5f) {
+		return 0;
+	}
+	uint32_t p = (uint32_t)(sum[0] + 0.5f) << 24;
+	for (int k = 1; k < 4; k++) {
+		p |= (uint32_t)(sum[k] / sum[0] + 0.5f) << (24 - 8 * k);
+	}
+	return p;
+}
+
+static void play_bent_done(const GpuCmd *c, BitmapData *dst, BitmapData *bent, int left, int top, bool opaque)
+{
+	bent->solid = false, bent->gen++;
+	GpuCmd plain = *c;
+	plain.field = 0, plain.src = bent;
+	plain.sx = plain.sy = 0, plain.sw = (float)bent->width, plain.sh = (float)bent->height;
+	plain.a = plain.d = 1, plain.tx = (float)left, plain.ty = (float)top;
+	play_image(&plain, dst, bent, 0, opaque);
+	BitmapData_dispose(bent);
+}
+
+/* the right eye's picture of a command with a shape (Stereo_field): bent first, then played as any other */
+static void play_bent(const GpuList *list, const GpuCmd *c, BitmapData *dst, const BitmapData *src, bool opaque)
+{
+	const GpuField *g = &list->fields[c->field - 1];
+	float x0 = c->a * c->sx + c->tx, y0 = c->d * c->sy + c->ty, x1 = x0 + c->a * c->sw, y1 = y0 + c->d * c->sh;
+	if (c->b != 0 || c->c != 0 || c->a == 0 || c->d == 0) { /* turned: as a whole */
+		float mx = c->sx + c->sw / 2, my = c->sy + c->sh / 2;
+		play_image(c, dst, src, floorf(Gpu_fieldAt(g, c->a * mx + c->c * my + c->tx, c->b * mx + c->d * my + c->ty) + 0.5f), opaque);
+		return;
+	}
+	float l = fminf(x0, x1), r = fmaxf(x0, x1), t = fminf(y0, y1), b = fmaxf(y0, y1);
+	const StereoField *shape = &g->f;
+	if (shape->planes > 0) { /* each place of the right eye's row comes from the leftmost place that a face would bring there */
+		float from = fminf(fminf(Gpu_fieldAt(g, l, t), Gpu_fieldAt(g, l, b)), 0), to = fmaxf(fmaxf(Gpu_fieldAt(g, r, t), Gpu_fieldAt(g, r, b)), 0);
+		int left = (int)floorf(l + from) - 1, topY = (int)floorf(t), w = (int)ceilf(r + to) + 1 - left, h = (int)ceilf(b) - topY;
+		if (w <= 0 || h <= 0 || w > 4096 || h > 4096) {
+			return;
+		}
+		BITMAP_PIXELS(src);
+		BitmapData *bent = BitmapData_new(w, h, true, 0);
+		BITMAP_PIXELS(bent);
+		for (int py = 0; py < h; py++) {
+			float y = (float)(topY + py) + 0.5f;
+			for (int px = 0; px < w; px++) {
+				float x = INFINITY;
+				for (int i = 0; i < shape->planes; i++) {
+					const float *p = shape->plane[i];
+					x = fminf(x, ((float)(left + px) + 0.5f - (p[0] + p[2] * y) * g->scale) / (1 + p[1] * g->scale));
+				}
+				if (x >= l && x < r && y >= t && y < b) {
+					bent->pixels[py * w + px] = field_texel(src, (x - c->tx) / c->a, (y - c->ty) / c->d, true);
+				}
+			}
+		}
+		play_bent_done(c, dst, bent, left, topY, opaque);
+		return;
+	}
+	static GpuFieldCell cells[GPU_FIELD_CELLS];
+	AS3_SKIP_ROOT_ONCE(cells);
+	int n = Gpu_fieldCells(g, l, t, r, b, cells, GPU_FIELD_CELLS);
+	float from = INFINITY, to = -INFINITY;
+	for (int i = 0; i < n; i++) {
+		from = fminf(from, cells[i].x0 + fminf(cells[i].shift[0], cells[i].shift[2]));
+		to = fmaxf(to, cells[i].x1 + fmaxf(cells[i].shift[1], cells[i].shift[3]));
+	}
+	int left = (int)floorf(from), topY = (int)floorf(t), w = (int)ceilf(to) - left, h = (int)ceilf(b) - topY;
+	if (w <= 0 || h <= 0 || w > 4096 || h > 4096) {
+		return;
+	}
+	BITMAP_PIXELS(src);
+	BitmapData *bent = BitmapData_new(w, h, true, 0);
+	BITMAP_PIXELS(bent);
+	for (int i = 0; i < n; i++) {
+		const GpuFieldCell *q = &cells[i];
+		for (int y = (int)ceilf(q->y0 - 0.5f); (float)y + 0.5f < q->y1; y++) {
+			float k = ((float)y + 0.5f - q->y0) / (q->y1 - q->y0);
+			float ql = q->x0 + q->shift[0] + (q->shift[2] - q->shift[0]) * k, qr = q->x1 + q->shift[1] + (q->shift[3] - q->shift[1]) * k;
+			for (int x = (int)ceilf(ql - 0.5f); (float)x + 0.5f < qr; x++) {
+				float at = q->x0 + (q->x1 - q->x0) * ((float)x + 0.5f - ql) / (qr - ql);
+				int px = x - left, py = y - topY;
+				if (px >= 0 && py >= 0 && px < w && py < h) {
+					bent->pixels[py * w + px] = field_texel(src, (at - c->tx) / c->a, ((float)y + 0.5f - c->ty) / c->d, true);
+				}
+			}
+		}
+	}
+	play_bent_done(c, dst, bent, left, topY, opaque);
+}
+
+/* an IMAGE command or a piece of one, for this eye */
+static void play_eye(const GpuList *list, const GpuCmd *c, BitmapData *dst, const BitmapData *src, bool rightEye, bool opaque)
+{
+	if (rightEye && c->field != 0) {
+		play_bent(list, c, dst, src, opaque);
+	} else {
+		play_image(c, dst, src, rightEye ? c->dx : 0, opaque);
+	}
+}
+
 /* after this command nothing is left of what was in the surface before (for both eyes) */
 static bool covers_surface(const GpuList *list, const GpuCmd *c, const BitmapData *surface)
 {
@@ -2151,7 +2700,7 @@ static bool covers_surface(const GpuList *list, const GpuCmd *c, const BitmapDat
 	}
 	float x = c->fx, y = c->fy, w = c->fw, h = c->fh, dx = c->dx;
 	if (c->op == GPUCMD_IMAGE) {
-		if (c->a != 1 || c->b != 0 || c->c != 0 || c->d != 1 || c->src == NULL ||
+		if (c->field != 0 || c->a != 1 || c->b != 0 || c->c != 0 || c->d != 1 || c->src == NULL ||
 			!(c->blend == GPUBLEND_REPLACE || (c->blend == GPUBLEND_NORMAL && !c->src->transparent && c->tint[3] == 1))) {
 			return false;
 		}
@@ -2257,7 +2806,7 @@ static bool opaque_before(const GpuList *list, const BitmapData *bd, int upto, i
 static bool paints_all(const GpuList *list, int i, int w, int h, int depth)
 {
 	const GpuCmd *c = &list->cmds[i];
-	if (c->dx != 0 || c->clipped || c->segN > 0 || c->right != NULL) {
+	if (c->dx != 0 || c->clipped || c->segN > 0 || c->right != NULL || (c->field != 0 && c->op == GPUCMD_IMAGE)) {
 		return false;
 	}
 	if (c->op == GPUCMD_FILL) {
@@ -2339,6 +2888,30 @@ bool Gpu_matrixPlan(const Number *m, GpuMatrixPlan *p)
 	return true;
 }
 
+bool Gpu_sourceBox(const GpuCmd *c, float dx, float ox, float oy, float scale, float x0, float y0, float x1, float y1, float box[4])
+{
+	float sx0 = c->sx, sy0 = c->sy, sx1 = c->sx + c->sw, sy1 = c->sy + c->sh;
+	float det = c->a * c->d - c->b * c->c;
+	if (!(sx1 > sx0) || !(sy1 > sy0) || !(x1 > x0) || !(y1 > y0)) {
+		return false;
+	}
+	if (fabsf(det) > 1e-9f && scale > 0) { /* (else: a line or nothing of it is drawn; all of it is taken) */
+		float u0 = INFINITY, v0 = INFINITY, u1 = -INFINITY, v1 = -INFINITY;
+		for (int i = 0; i < 4; i++) { /* the box's corners, a pixel further out, in the picture */
+			float x = ((i & 1 ? x1 + 1 : x0 - 1) - ox) / scale - c->tx - dx, y = ((i & 2 ? y1 + 1 : y0 - 1) - oy) / scale - c->ty;
+			float u = (c->d * x - c->c * y) / det, v = (c->a * y - c->b * x) / det;
+			u0 = fminf(u0, u), v0 = fminf(v0, v), u1 = fmaxf(u1, u), v1 = fmaxf(v1, v);
+		}
+		sx0 = fmaxf(sx0, floorf(u0) - 1), sy0 = fmaxf(sy0, floorf(v0) - 1);
+		sx1 = fminf(sx1, ceilf(u1) + 1), sy1 = fminf(sy1, ceilf(v1) + 1);
+		if (!(sx1 > sx0) || !(sy1 > sy0)) {
+			return false;
+		}
+	}
+	box[0] = sx0, box[1] = sy0, box[2] = sx1, box[3] = sy1;
+	return true;
+}
+
 #define FILL_DEPTH 3
 void Gpu_pruneFills(void)
 {
@@ -2402,7 +2975,7 @@ bool Gpu_surfaceShifted(const GpuList *list, const BitmapData *surface)
 			continue;
 		}
 		covered = covered || covers_surface(list, c, surface);
-		shifted = shifted || c->dx != 0 || c->right != NULL;
+		shifted = shifted || c->dx != 0 || c->right != NULL || c->field != 0;
 	}
 	return covered && shifted;
 }
@@ -2507,11 +3080,11 @@ static void play_into(const GpuList *list, int from, int upto, BitmapData *dst, 
 		if (c->segN > 0) { /* strips: each as a command of its own */
 			for (int k = 0; k < c->segN; k++) {
 				GpuCmd s = Gpu_segCmd(list, c, k);
-				play_image(&s, dst, src, rightEye ? s.dx : 0, false);
+				play_eye(list, &s, dst, src, rightEye, false);
 			}
 			continue;
 		}
-		play_image(c, dst, src, dx, false);
+		play_eye(list, c, dst, src, rightEye, false);
 	}
 }
 
@@ -2553,11 +3126,11 @@ static void play_one(const GpuList *list, const GpuCmd *c, BitmapData *dst, cons
 	if (c->segN > 0) { /* strips: each as a command of its own */
 		for (int k = 0; k < c->segN; k++) {
 			GpuCmd s = Gpu_segCmd(list, c, k);
-			play_image(&s, dst, src, rightEye ? s.dx : 0, true);
+			play_eye(list, &s, dst, src, rightEye, true);
 		}
 		return;
 	}
-	play_image(c, dst, src, dx, true);
+	play_eye(list, c, dst, src, rightEye, true);
 }
 
 /* an IMAGE command without strips into dst, reading src (the end of both players). opaque: an opaque source's

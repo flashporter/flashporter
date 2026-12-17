@@ -637,6 +637,9 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
 
     def inst(self, v):
         """the operand of `is` / `as` as a pointer to an object with a class (as3rt.h any_to_inst), else NULL"""
+        if getattr(v, "kind", None) in ("method", "super_method"):
+            # `new C().m is Function`: the method as a value (two C values, `obj, (void *)C_m`, until then)
+            v = self.closure(v)
         if (v.ct or self.ctype(v.t)) == "Any":
             return "any_to_inst(%s)" % v.c
         return self.conv(v, "*ptr", "void *")
@@ -926,8 +929,20 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
                 return E("Xml_parseStrict(%s)" % self.text(e), "XML")
             # an XML / XMLList argument is copied, not turned into its text (as3rt.c Xml_new, T_XmlNew)
             return E("Xml_new(%s)" % self.conv(e, "*", "Any"), "XML")
+        if name == "XMLList":
+            # new XMLList(v): a copy of an XMLList, an XML in a list, a text read (as3xml.c XmlList_new; there was no constructor)
+            if not n.args:
+                return E("List_new()", "XMLList", "As3List *")
+            e = self.expr(n.args[0])
+            if e.t == "String":
+                return E("XmlList_parse(%s)" % self.text(e), "XMLList", "As3List *")
+            return E("XmlList_new(%s, true)" % self.conv(e, "*", "Any"), "XMLList", "As3List *")
         if name == "String":
             return E(self.text(self.expr(n.args[0])) if n.args else '""', "String")
+        if name == "Function":
+            # new Function(): an empty function (as3rt.c as3_new_function); the arguments are evaluated first
+            side = ["(void)%s" % self.expr(x).c for x in n.args]
+            return E("(%s)" % ", ".join(side + ["as3_new_function(%d)" % len(n.args)]), "Function", "Any")
         ci = w.classes.get(name)
         if ci is None:
             if self.undefined_class_name(name):

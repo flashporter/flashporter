@@ -62,7 +62,7 @@ def source(swf_path, src):
         """the class as the sources write it: every part between section signs, which is always allowed"""
         return ".".join("§%s§" % p for p in parts)
 
-    imports = ["\timport %s;" % written(parts) for parts in [p for _cid, p in classes] + others if len(parts) > 1]
+    imports = ["\timport flash.utils.Dictionary;"] + ["\timport %s;" % written(parts) for parts in [p for _cid, p in classes] + others if len(parts) > 1]
     kept = ["", "\t\tprivate static function linked():Array", "\t\t{",
             "\t\t\treturn [%s];" % ", ".join(written(parts) for parts in others), "\t\t}"] if others else []
     # the document class last: a linked class may extend it
@@ -81,7 +81,22 @@ def source(swf_path, src):
         "\t\tSwfTimeline.symbolCreate = create;",
         "\t\tSprite.swfAttach = SwfTimeline.attach;",
         "",
+        "\t\t// asked for every object that is made: the table is walked once for a class (GROW CUBE: 200 classes, 4% of its",
+        "\t\t// time in Azahar)",
+        "\t\tprivate static var _ids:Dictionary = new Dictionary();",
         "\t\tprivate static function idOf(o:Object):int",
+        "\t\t{",
+        "\t\t\tvar made:Object = o.constructor;",
+        "\t\t\tvar id:* = _ids[made];",
+        "\t\t\tif (id === undefined) {",
+        "\t\t\t\tid = find(o);",
+        "\t\t\t\tif (made != null)",
+        "\t\t\t\t\t_ids[made] = id;",
+        "\t\t\t}",
+        "\t\t\treturn int(id);",
+        "\t\t}",
+        "",
+        "\t\tprivate static function find(o:Object):int",
         "\t\t{",
         *ids,
         "\t\t\treturn -1;",

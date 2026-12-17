@@ -175,6 +175,9 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 	static Turbulence T;
 	static int32_t T_seed;
 	static bool T_ready;
+	if (!T_ready) {
+		as3_gc_skip_root(&T, sizeof T); /* numbers: no block */
+	}
 	if (!T_ready || T_seed != randomSeed) {
 		turb_init(&T, randomSeed);
 		T_seed = randomSeed;

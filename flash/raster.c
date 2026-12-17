@@ -166,6 +166,46 @@ static void ramp_init(Ramp *r, const Fill *f, const Number ct[8])
 	memset(r->have, 0, sizeof r->have);
 }
 
+/* The ramps of the last gradients, kept: a game draws the same one again and again (Kingdom's water shade is a Shape
+   made anew each frame: its 44 colours were ~3 % of the frame, Azahar, 2026-12-17). The same stops and colour transform,
+   bit by bit, give the same entries. `own` is used when the gradient has more stops than are kept. */
+enum { RAMPS_KEPT = 8, RAMP_STOPS = 8 };
+static struct RampKept {
+	int32_t stops;
+	uint32_t colors[RAMP_STOPS];
+	Number alphas[RAMP_STOPS], ratios[RAMP_STOPS], ct[8];
+	uint32_t used;
+	Ramp ramp;
+} rampsKept[RAMPS_KEPT];
+static uint32_t rampUses;
+
+static Ramp *ramp_of(Ramp *own, const Fill *f, const Number ct[8])
+{
+	if (f->stops < 1 || f->stops > RAMP_STOPS) {
+		ramp_init(own, f, ct);
+		return own;
+	}
+	AS3_SKIP_ROOT_ONCE(rampsKept); /* numbers, and pointers to a drawing that is over */
+	size_t n = (size_t)f->stops;
+	struct RampKept *oldest = &rampsKept[0];
+	for (int i = 0; i < RAMPS_KEPT; i++) {
+		struct RampKept *k = &rampsKept[i];
+		if (k->stops == f->stops && memcmp(k->colors, f->colors, n * sizeof(uint32_t)) == 0 && memcmp(k->alphas, f->alphas, n * sizeof(Number)) == 0 &&
+			memcmp(k->ratios, f->ratios, n * sizeof(Number)) == 0 && memcmp(k->ct, ct, sizeof k->ct) == 0) {
+			k->used = ++rampUses;
+			k->ramp.f = f, k->ramp.ct = ct;
+			return &k->ramp;
+		}
+		oldest = k->used < oldest->used ? k : oldest;
+	}
+	oldest->stops = f->stops;
+	memcpy(oldest->colors, f->colors, n * sizeof(uint32_t)), memcpy(oldest->alphas, f->alphas, n * sizeof(Number));
+	memcpy(oldest->ratios, f->ratios, n * sizeof(Number)), memcpy(oldest->ct, ct, sizeof oldest->ct);
+	oldest->used = ++rampUses;
+	ramp_init(&oldest->ramp, f, ct);
+	return &oldest->ramp;
+}
+
 static uint32_t ramp_entry(const Fill *f, const Number ct[8], int i)
 {
 	{
@@ -457,14 +497,13 @@ static bool gradient_rect(const BitmapData *target, const Number *pts, uint32_t 
 	if (out == NULL) {
 		return false;
 	}
-	Ramp ramp;
-	ramp_init(&ramp, f, ct);
+	Ramp own, *ramp = ramp_of(&own, f, ct);
 	for (int32_t i = 0; i < len; i++) {
 		Number px = (vert ? xa : xa + i) + 0.5, py = (vert ? y0 + i : y0) + 0.5;
 		/* in gradient_span's order of operations: the same doubles, the same ramp index */
 		Number sx = inv[0] * px + inv[2] * py + inv[4], sy = inv[1] * px + inv[3] * py + inv[5];
 		Number t = (bi[0] * sx + bi[2] * sy + bi[4] + 819.2) / 1638.4;
-		out[i] = ramp_at(&ramp, (int32_t)(unit01(t) * 255 + 0.5));
+		out[i] = ramp_at(ramp, (int32_t)(unit01(t) * 255 + 0.5));
 	}
 	*colors = out;
 	return true;
@@ -621,6 +660,11 @@ static bool is_rect(const Number *pts, uint32_t count)
 		}
 	}
 	return true;
+}
+
+BitmapData *GraphicsRaster_maskLayer(BitmapData *target, int32_t w, int32_t h)
+{
+	return Gpu_maskLayer(target, w, h);
 }
 
 void GraphicsRaster_stageBitmap(BitmapData *bd)
@@ -863,8 +907,7 @@ void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *f
 		if (y1 > target->height - 1) { y1 = target->height - 1; }
 		Number *xs = malloc(sizeof(Number) * (count / 2 + 2));
 		uint32_t solid = f.kind == FILL_SOLID ? argb(f.rgb, f.alpha, ct) : 0;
-		Ramp ramp;
-		ramp_init(&ramp, &f, ct);
+		Ramp own, *ramp = ramp_of(&own, &f, ct);
 		for (int32_t y = y0; xs != NULL && y <= y1; y++) {
 			Number cy = y + 0.5;
 			uint32_t nx = crossings(pts, count, cy, xs);
@@ -881,7 +924,7 @@ void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *f
 						plot(target, x, y, solid);
 				} else if (f.kind != FILL_BITMAP && f.stops > 0) {
 					if (xa <= xb) {
-						gradient_span(target, y, xa, xb, &f, inv, &ramp);
+						gradient_span(target, y, xa, xb, &f, inv, ramp);
 					}
 				} else {
 					for (int32_t x = xa; x <= xb; x++)

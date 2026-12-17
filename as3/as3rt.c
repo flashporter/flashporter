@@ -415,9 +415,21 @@ const char *as3_num_str(Number n)
 	}
 	/* a whole number below 2^53 is just its digits (what the search below finds, up to 17 snprintf calls) */
 	if (n == as3_floor(n) && fabs(n) < 9007199254740992.0) {
-		char w[24];
-		snprintf(w, sizeof w, "%lld", (long long)n);
-		return as3_strdup(w);
+		/* by hand: snprintf took 5% of a frame that made many display objects ("instance" + number, 3DS) */
+		char w[24], *q = w + sizeof w - 1;
+		*q = 0;
+		uint64_t v = (uint64_t)fabs(n);
+		while (v > 0xffffffffu) {
+			*--q = (char)('0' + (int)(v % 10u));
+			v /= 10u;
+		}
+		for (uint32_t u = (uint32_t)v; u != 0; u /= 10u) { /* (32 bits: the console divides 64 in software) */
+			*--q = (char)('0' + (int)(u % 10u));
+		}
+		if (n < 0) {
+			*--q = '-';
+		}
+		return as3_strdup(q);
 	}
 	char e[40], digits[24], b[48];
 	Number a = fabs(n);
@@ -507,6 +519,9 @@ const char *as3_obj_str(const void *object)
 		/* the class's own toString() (an Error: "RangeError: text"), as AS3's String(object) */
 		const char *s = any_to_str(dyn_callv(any_obj(object), "toString", 0, NULL));
 		return s ? s : "null";
+	}
+	if (o->klass == &As3Closure_class) { /* String(f) of any function is this text in Flash Player (Ruffle function_proto) */
+		return "function Function() {}";
 	}
 	return AS3_CAT("[object ", o->klass->name, "]");
 }
@@ -2074,6 +2089,9 @@ const char *any_className(Any a)
 	case ANY_T_POINT: return "Point";
 	case ANY_T_RECT: return "Rectangle";
 	case ANY_T_RAW: return "Object";
+	/* Flash names undefined's type "void" (getQualifiedClassName() and getQualifiedClassName(undefined));
+	   it was "null" */
+	case ANY_T_UNDEF: return "void";
 	default: return "null";
 	}
 }
@@ -2644,6 +2662,11 @@ const char *List_toString(const As3List *l)
 {
 	/* a null Array traced: Flash prints "null" (trace(null)); Array.toString itself never gets NULL
 	   (the call is made on the object) */
+	if (XmlList_isAttrs(l)) {
+		/* a list of attribute nodes is an XMLList here (an Array and an XMLList are one type): its text, the values one after
+		   the other. list["@id"] of an untyped list gave "1,2" for "12" */
+		return XmlList_toString(l);
+	}
 	return l == NULL ? "null" : List_join(l, ",");
 }
 
@@ -3717,6 +3740,7 @@ bool NativeFile_unsaved(void)
 
 bool NativeFile_writeData(const char *name, const char *text)
 {
+	AS3_SKIP_ROOT_ONCE(saves); /* paths, texts from malloc */
 	char path[600];
 	data_path(path, sizeof path, name, false);
 	text = text ? text : "";
@@ -4228,6 +4252,27 @@ Any any_fn4(const void *self, void *fn, As3Thunk thunk, int32_t length)
 	return any_obj(c);
 }
 
+/* new Function(): a function that does nothing and answers undefined, as in Flash. new Function("body")
+   is EvalError #1066 there, since Flash Player compiles no code at run time (avmplus FunctionClass) */
+static void fn_empty(void *penv)
+{
+	(void)penv;
+}
+
+static Any fn_empty_thunk(void *penv, int argc, const Any *argv)
+{
+	(void)penv, (void)argc, (void)argv;
+	return ANY_UNDEF;
+}
+
+Any as3_new_function(int32_t argc)
+{
+	if (argc > 0) {
+		as3_throw(as3_make_error("EvalError", "Error #1066: The form function('function body') is not supported.", 1066));
+	}
+	return any_fn4(NULL, (void *)fn_empty, fn_empty_thunk, 0);
+}
+
 /* A static method as a value (`FlxU.solveXCollision`, self NULL): one Function for each method, as in
    Flash (`C.m === C.m`). Flixel's collide gave two of them to the quad tree at every call: 219 936 new
    closures in a Snailiad replay (audit CALLBACK_CARPISMA_FONT_SES, 2026-11-26). A method of an object is
@@ -4386,6 +4431,7 @@ static struct {
 
 static As3Thunk thunk_of_fn(void *fn)
 {
+	AS3_SKIP_ROOT_ONCE(thunkCache); /* code */
 	uintptr_t h = (uintptr_t)fn;
 	uint32_t k = (uint32_t)((h >> 2) ^ (h >> 12)) % THUNK_CACHE;
 	if (thunkCache[k].fn == fn && fn != NULL) {
@@ -5109,6 +5155,9 @@ Any dyn_get_in(const As3Class *scope, Any object, const char *name)
 			bool xml = l->length > 0;
 			for (uint32_t i = 0; xml && i < l->length; i++)
 				xml = LIST_AT(l, i).tag == ANY_T_OBJ && LIST_AT(l, i).u.p != NULL && ((const As3Object *)LIST_AT(l, i).u.p)->klass == &As3Xml_class;
+			if (xml && name[0] == '@') { /* list["@id"]: the attributes of every element (XmlList_attrList) */
+				return any_obj(XmlList_attrList(l, name + 1));
+			}
 			if (xml) {
 				As3List *out = List_new();
 				for (uint32_t i = 0; i < l->length; i++) {

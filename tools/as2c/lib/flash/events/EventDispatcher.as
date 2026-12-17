@@ -181,6 +181,12 @@ package flash.events
 			return list != null && list.length > 0;
 		}
 
+		// was a listener ever added to it
+		public function hasListeners():Boolean
+		{
+			return _listeners != null;
+		}
+
 		public function hasStrongListener(type:String):Boolean
 		{
 			if (_listeners == null)

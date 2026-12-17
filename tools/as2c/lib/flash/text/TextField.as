@@ -884,6 +884,29 @@ package flash.text
 			return true;
 		}
 
+		// what the text's picture was made of the last time it was asked; _look counts the changes. Every text on the stage was
+		// drawn letter by letter, compared with its texture and copied in every frame, also one that never changes: 18% of
+		// the time in GROW CUBE's late game (azahar_profile.py, 2026-12-17)
+		private var _look:int = 0;
+		private var _wasLines:Array; // (a new Array when the text, its font or its width has changed: layout)
+		private var _was:TextFormat;
+		private var _wasBox:Array;
+
+		override public function contentCacheKey():int
+		{
+			var f:TextFormat = _format, w:TextFormat = _was, b:Array = _wasBox, lines:Array = layout();
+			var flags:int = (background ? 1 : 0) + (border ? 2 : 0) + (displayAsPassword ? 4 : 0);
+			if (w != null && lines == _wasLines && f.font == w.font && f.size == w.size && f.color == w.color && f.align == w.align &&
+					f.leading == w.leading && b[0] == _width && b[1] == _height && b[2] == _scrollV && b[3] == scrollH && b[4] == flags &&
+					b[5] == backgroundColor && b[6] == borderColor)
+				return _look;
+			_wasLines = lines;
+			_was = f.copy();
+			_wasBox = [_width, _height, _scrollV, scrollH, flags, backgroundColor, borderColor];
+			_look = (_look + 1) & 0x3FFFFFFF; // (-1 means: no cache)
+			return _look;
+		}
+
 		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			if (background)

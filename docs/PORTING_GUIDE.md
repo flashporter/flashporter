@@ -316,8 +316,9 @@ To test the .cia's program in the emulator without installing it: `port.py cia -
 A play leaves in `plays/<number>/`: `play.txt` (the recording), the `.sol` files it began with, the log files (moved
 there when the game starts the next time; until then they are in the data folder) and, when something went wrong,
 `problem.txt` with a line for each thing and its frame: `crash`, `error` (an AS3 error nobody caught), `memory`, `stuck`
-(no new frame for 6 s) or `marked`: the player pressed L + R + SELECT because something looked or sounded wrong. The
-last 5 plays are kept, and 10 older ones with a problem.
+(no new frame for 6 s) or `marked`: the player pressed L + R + SELECT because something looked or sounded wrong.
+Nothing is deleted, however many plays there are; who needs the room deletes old folders by hand. The logs of a run without a folder (a test
+script's) go to `logs/<number>_runtime.log` beside it, also before `port.py azahar` starts the next one.
 
 ```
 python tools/plays.py --game ../mygame list                    (--sd E:\ for a console's card)
@@ -562,7 +563,8 @@ errors name the override's own lines. `generated/` and the AS3 sources stay as t
      hold its key with `PortHooks_key(code)` (`snailiad`: every menu; `robotwantskitty`);
   2. the game's own sprites: while they are drawn, put `PortHooks_canvas(w, h)` in the place of the camera's buffer, show
      `PortHooks_canvasPicture()` below, and let the stylus be the mouse in it with `PortHooks_touchStage` (`anodyne`, `levelup`);
-  3. `PortHooks_view(x, y, w, h)`: the upper screen shows only the part of the stage without the panel (`pathfinding`).
+  3. `PortHooks_view(x, y, w, h)`: the upper screen shows only the part of the stage without the panel (`pathfinding`). The
+     part may reach past the stage, when the game draws there too (a web page never showed it): 720 x 432 of `growcube`'s world fill the whole screen.
   Use the game's OWN look: its pictures, frames, fonts, colours and cursors (`FlxG_addBitmap` gives an embedded picture; look at the
   original menu first: the plain `<name>_host.exe` shows it). `PortHooks_button` is for demos that have no look of their own.
   A map is readable: it follows the player and can be pulled and made larger (`PortHooks_map`, `MapView_zoom`).
@@ -642,6 +644,22 @@ It is for large pictures with painted depth. A sprite of 30 pixels has none that
 Where the depth maps do not help (tried 2026-12-04 with two pictures of 12 games): seen from the side the model finds the layers
 that `port/` has already (KingdomGen, LevelUp, Snailiad, Canabalt); flat colours and thin bricks on black give it nothing
 (Mode, EZPlatformer, Pathfinding, Robot Wants Kitty). It sees large painted pictures well: Snailiad's story, Fear Less!'s title (one picture in relief).
+
+**The shape of a body** (`Stereo_field(&field)` .. `Stereo_field(NULL)`, `flash/flash.h`; the example is `growcube/port/common/depth_of_cube.h`). For
+flat drawings of solid things seen at an angle: a cube of blocks, an isometric room, a road. No model is needed, the game's own places
+say where things are. Every place of the picture has its own shift, and each picture drawn under the field is bent by it:
+
+1. One field for the whole body: a grid of shifts (static: read when the frame is drawn) with its lines on the edges of the blocks, found from what is
+   drawn there now, made again only when a block changed. Neighbours share their edges, so no gap opens, and one picture of many blocks works too.
+   Past the outline the faces go on in a straight line, or the outline bends.
+2. What lies on it (water, a logo, a road sign's paint) is drawn under the same field.
+3. What stands on it (a person, a tree) is one thing for itself: a plane (`grid` NULL) with the shift of the field under its foot, a little
+   nearer upwards. So nothing floats.
+4. Speed (measured in Azahar, the late game of GROW CUBE: 150 ms a frame for the right eye, then 25): change the field's `version` only when the
+   grid changes, then the cut pieces are kept. And give a box its own field: `planes` 3 with the shift of its top and its two sides in
+   `plane`. That is three pieces with sharp edges, where a grid has hundreds. So draw a ROW of equal blocks as one picture of one box.
+5. Only upright pictures are bent, a turned one moves as a whole. Shifts are pixels of the stage at a slider of 8; mind the scale of the view.
+6. The same draws with and without 3D (do not choose the pictures by the slider), or the left eye changes.
 
 Proof for all: the LEFT eye is the picture without 3D, pixel for pixel: `python tools/pictures/compare_pictures.py eyes [--only game] [--script file --frames N
 --every N]`, after `port.py host`. It also makes `out/compare/eyes/<game>.png`: left eye | right eye | red/cyan. Look at it.
@@ -886,6 +904,9 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     textures, a wide low tile sheet is folded into one, and a quad like the last one is written straight into
     citro2d's buffer (`platform/3ds/gpu.c` SHARED, `folded`, `quad_again`): Mode with 3D 15 -> 5 ms a frame (Azahar,
     2026-12-03). `gpu_prof 1` in a test script tells the player's time by kind.
+    Smoothed pictures up to 192 pixels have shared textures of their own, with their edge pixels once more around them, and a
+    small one that does not change may lie in several (`edge_spot`): GROW CUBE with 3D 12.3 -> 7.7 ms a frame (Azahar,
+    2026-12-18). A picture that is drawn both smoothed and not keeps a texture of its own.
 38. **A canvas the game reads or writes pixel by pixel stays on the GPU.** What was recorded so far is played in the middle
     of the game's frame, the picture is read back once, and the game's pixels go into the surface as one picture
     (`flash/gpu.c canvas_now`): Anodyne's fade over its title 67 -> 14 ms a frame (Azahar, 2026-12-03). Only while nothing

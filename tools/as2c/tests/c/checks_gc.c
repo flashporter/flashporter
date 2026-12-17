@@ -402,6 +402,22 @@ static int check_final_reenter(int argc, char **argv)
 /* @gc_store_field: as3.h as3_store_field (AS3_STORE_FIELD: obj->field = p, obj known): whether obj is young is read
    from its header. A store into a young pool block is not noted, into an old one or a big young one it is, and what
    was stored lives through the next minor collection */
+/* two new blocks that only `old` knows: in a function of its own, or the stack would keep them alive (it is scanned) */
+static TEST_NOINLINE void store_two_young(void **old, int round)
+{
+	void **young = as3_gc_alloc(64, AS3_GC_NEW), **newest = as3_gc_alloc(64, AS3_GC_NEW);
+	((uintptr_t *)young)[3] = 0xA5u + (unsigned)round, ((uintptr_t *)newest)[3] = 0xB5u + (unsigned)round;
+	if (round == 1) {
+		as3_gc_remember_block(old);
+		as3_gc_remember_block(old);
+		old[0] = young, old[1] = newest;
+	} else {
+		AS3_STORE_FIELD(void *, old, old[0], young);
+		AS3_STORE_FIELD(void *, old, old[1], newest);
+	}
+	as3_gc_alloc(64, AS3_GC_NEW); /* newest is not the block made last */
+}
+
 static int check_gc_store_field(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -431,16 +447,38 @@ static int check_gc_store_field(int argc, char **argv)
 	}
 	AS3_STORE_FIELD(void *, old, old[0], young);
 	AS3_STORE_FIELD(void *, big, big[0], young);
-	if (as3_gc_storeTop != before + 2) {
-		printf("%d of 2 stores into an old and a big young block noted\n", (int)(as3_gc_storeTop - before));
+	if (as3_gc_storeTop != before + 1) { /* old was told before: it is scanned whole */
+		printf("%d places noted for a second store into an old block and one into a big young one, expected 1\n", (int)(as3_gc_storeTop - before));
 		return 1;
 	}
 	young = newest = big = NULL;
 	as3_gc_minor_at_safe_point();
 	void **kept = old[0];
-	if (!as3_gc_is_live(kept) || !as3_gc_is_live(kept[0])) {
+	if (!as3_gc_is_live(kept) || !as3_gc_is_live(kept[0]) || !as3_gc_is_live(old[1])) {
 		printf("a block stored into an old one was freed\n");
 		return 1;
+	}
+	/* after each minor collection the block is noted again, also one that C code told of (as3_gc_remember_block), and after a
+	   major one too */
+	for (int round = 0; round < 4; round++) {
+		store_two_young(old, round);
+		scrub_stack();
+		if (round == 2) {
+			as3_gc_collect();
+		} else {
+			as3_gc_minor_at_safe_point();
+		}
+		for (int i = 0; i < 40; i++) {
+			as3_gc_safe_point(); /* a dead block looks alive until its chunk is swept */
+		}
+		for (int i = 0; i < 2000; i++) {
+			memset(as3_gc_alloc(64, AS3_GC_NEW), 0x55, 64); /* ... and its place is given to another one */
+		}
+		if (!as3_gc_is_live(old[0]) || !as3_gc_is_live(old[1]) || ((uintptr_t *)old[0])[3] != 0xA5u + (unsigned)round ||
+			((uintptr_t *)old[1])[3] != 0xB5u + (unsigned)round) {
+			printf("round %d: a block stored into an old one was freed\n", round);
+			return 1;
+		}
 	}
 	printf("ok\n");
 	return 0;
@@ -623,6 +661,65 @@ static int check_gc_nursery_lazy_mark(int argc, char **argv)
 	}
 	if (kept != 30000) {
 		printf("markingChain length %d, expected 30000\n", kept);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gc_nursery_untouched: a nursery chunk in which no block was made since its last sweep is not gone through again, and its
+   slots are handed out once each, also after some of the chunk's blocks grew old and after a full collection */
+static uintptr_t **untouchedRoots;
+static TEST_NOINLINE void untouched_drop(int n)
+{
+	for (int i = 0; i < n; i++) {
+		uintptr_t *p = as3_gc_alloc(48, AS3_GC_NEW);
+		p[0] = (uintptr_t)i;
+	}
+}
+static int check_gc_nursery_untouched(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { MANY = 20000, KEPT = 3000 };
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&untouchedRoots, sizeof untouchedRoots);
+	as3_gc_enabled = true;
+	as3_gc_incremental = true;
+	as3_gc_verify = true;
+	as3_gc_nursery = as3_gc_remembering = true;
+	untouched_drop(MANY); /* the nursery grows to this */
+	untouchedRoots = as3_gc_alloc(KEPT * sizeof *untouchedRoots, 0);
+	uint32_t most = 0;
+	for (int round = 0; round < 12; round++) {
+		scrub_stack();
+		as3_gc_minor_at_safe_point();
+		for (int i = 0; i < 40; i++) {
+			as3_gc_safe_point(); /* the sweep of its chunks, a few at a time */
+		}
+		most = as3_gc_lastNurseryChunks[4] > most ? as3_gc_lastNurseryChunks[4] : most;
+		if (round == 6) {
+			as3_gc_collect();
+		}
+		for (int i = round * 250; i < (round + 1) * 250; i++) { /* a few live on, among others that do not */
+			uintptr_t *p = as3_gc_alloc(48, AS3_GC_NEW);
+			if (p[0] != 0 || p[5] != 0) {
+				printf("block %d is not zeroed\n", i);
+				return 1;
+			}
+			p[0] = (uintptr_t)i, p[5] = ~(uintptr_t)i;
+			AS3_STORE_WB(uintptr_t *, untouchedRoots[i], p);
+			untouched_drop(3);
+		}
+		for (int i = 0; i < (round + 1) * 250; i++) {
+			if (!as3_gc_is_live(untouchedRoots[i]) || untouchedRoots[i][0] != (uintptr_t)i || untouchedRoots[i][5] != ~(uintptr_t)i) {
+				printf("round %d: block %d died or was handed out again\n", round, i);
+				return 1;
+			}
+		}
+	}
+	if (most < 10) {
+		printf("%lu chunks were not swept again, expected more\n", (unsigned long)most);
 		return 1;
 	}
 	printf("ok\n");

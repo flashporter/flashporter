@@ -59,6 +59,7 @@ typedef struct GpuCmd {
 	   texture and one blend for ~1300 strips instead of a command each (Kingdom's water, 2026-11-27) */
 	int32_t seg0, segN;
 	BitmapData *right;     /* IMAGE: the right eye's own picture instead of src (Stereo_picture), NULL = the same for both */
+	int32_t field;         /* IMAGE: the right eye's shift is list->fields[field - 1] (Stereo_field), 0 = dx */
 } GpuCmd;
 typedef struct GpuSeg {
 	float sx, sy, sw, sh;  /* the piece of src */
@@ -66,6 +67,11 @@ typedef struct GpuSeg {
 	float tx, ty;          /* the translation of this piece (the command's tx, ty) */
 	int16_t dx;            /* the right eye's shift of this piece (the command's dx) */
 } GpuSeg;
+
+typedef struct GpuField {
+	StereoField f;
+	float scale;           /* the slider: Stereo_maxShift / 8 when recorded */
+} GpuField;
 
 typedef struct GpuList {
 	GpuCmd *cmds;
@@ -82,7 +88,24 @@ typedef struct GpuList {
 	/* the strips of IMAGE commands with segN > 0 (malloc'd; no collector pointers) */
 	GpuSeg *segs;
 	int segCount, segCap;
+	/* the shapes of this frame (Stereo_field; malloc'd; no collector pointers) */
+	GpuField *fields;
+	int fieldCount, fieldCap;
 } GpuList;
+/* A picture at x0, y0 .. x1, y1 of its target, cut into pieces on each of which the shift is a straight line in both
+   directions: shift[] at the corners x0 y0, x1 y0, x0 y1, x1 y1 of the piece. Returns how many (at least 1, at most max) */
+typedef struct GpuFieldCell {
+	float x0, y0, x1, y1, shift[4];
+} GpuFieldCell;
+#define GPU_FIELD_CELLS 1024
+int Gpu_fieldCells(const GpuField *g, float x0, float y0, float x1, float y1, GpuFieldCell *out, int max);
+float Gpu_fieldAt(const GpuField *g, float x, float y);
+/* the same for a body with faces (StereoField.planes): the part of the picture on each face, a polygon of up to 6 corners */
+typedef struct GpuFieldFace {
+	int n;
+	float at[6][3]; /* x, y, the shift */
+} GpuFieldFace;
+int Gpu_fieldFaces(const GpuField *g, float x0, float y0, float x1, float y1, GpuFieldFace out[3]);
 /* command c's strip k as a plain command (players): its piece, translation and stereo shift */
 static inline GpuCmd Gpu_segCmd(const GpuList *list, const GpuCmd *c, int k)
 {
@@ -129,6 +152,9 @@ extern GpuList Gpu_list;
 void Gpu_beginFrame(BitmapData *screen);
 void Gpu_pruneCopies(void); /* after recording both screens, before GPU submission */
 void Gpu_pruneFills(void);  /* after it: fills that the next picture covers whole */
+/* the part of picture command c's source that the box x0, y0, x1, y1 of its target can show (its place there: moved by dx, then
+   scaled by `scale` and put at ox, oy), in `box` as x0, y0, x1, y1; a pixel is left around it for a smoothed draw. false: nothing */
+bool Gpu_sourceBox(const GpuCmd *c, float dx, float ox, float oy, float scale, float x0, float y0, float x1, float y1, float box[4]);
 /* does the first command on this picture (NULL: the stage) paint all of it, opaque? Its black ground is not needed then */
 bool Gpu_coversAll(const GpuList *list, const BitmapData *view);
 
@@ -171,6 +197,14 @@ bool Gpu_gradientStripRoom(void); /* one more strip fits in this frame */
 void Gpu_stageBitmap(BitmapData *bd);
 /* a copy into a recorded picture that lands wholly beside it (gpu.c copy_record culls it, after a long way there) */
 bool Gpu_copyOutside(const BitmapData *self, const Rectangle *r, const Point *p);
+/* THINGS UNDER A MASK ARE PUT TOGETHER ON THE GPU (DisplayObject.renderClipped): what is masked is drawn into one surface, the
+   mask into another, that one into the first with "alpha", and the first onto the target. Gpu_maskLayer: the next such
+   surface of this frame, its first w x h pixels empty; NULL: the caller does it on the CPU (target is not recorded, no room,
+   too large, enough of them in this frame). Gpu_maskLayers: the platform has it on (off: the PC, its pictures are the
+   reference). GROW CUBE's scenery that moves under a mask took 20 ms of a frame on the CPU (Azahar, 2026-12-18) */
+extern bool Gpu_maskLayers;
+BitmapData *Gpu_maskLayer(const BitmapData *target, int w, int h);
+bool Gpu_drawsInto(const BitmapData *self); /* a copy into it may become a command: the screen, a surface, a canvas of the stage */
 /* a copy like the last recorded one becomes a piece of that command (flash/gpu.c); false: the usual way */
 extern bool Gpu_noPieces; /* every copy a command of its own (tests, to compare) */
 bool Gpu_copyJoins(BitmapData *self, const BitmapData *source, const Rectangle *r, const Point *p, bool mergeAlpha);

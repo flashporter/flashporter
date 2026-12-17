@@ -376,6 +376,33 @@ static int check_tofixed_zero(int argc, char **argv)
 	return 0;
 }
 
+/* @font_fine: text.c: format 3 keeps the 256ths of a pixel of a letter's width, and a text's width is the sum of the exact
+   ones, rounded once ("Lvl.MAX" was 4 of 45 pixels too wide and broke into two lines: GROW CUBE) */
+static int check_font_fine(int argc, char **argv)
+{
+	extern const char *TextField_fontRoot;
+	const char *before = TextField_fontRoot;
+	const char *dir = argc > 2 ? argv[2] : ".";
+	char path[600];
+	snprintf(path, sizeof path, "%s/a_fine_font_8.font", dir);
+	FILE *f = fopen(path, "wb");
+	if (f == NULL) { printf("cannot write %s\n", path); return 1; }
+	uint32_t header[6] = {0x544E4F46, 3, 5, 2, 9, 1}, code = 'A';
+	fwrite(header, sizeof header, 1, f);
+	static const unsigned char glyph[7] = {6, 102, 1, 1, 0, 0xFB, 0xFF}; /* 6.4 wide, one full pixel on the first row */
+	fwrite(&code, sizeof code, 1, f);
+	fwrite(glyph, sizeof glyph, 1, f);
+	fclose(f);
+	TextField_fontRoot = dir;
+	int32_t one = TextRender_advanceText("a_fine_font", 8, "A"), five = TextRender_advanceText("a_fine_font", 8, "AAAAA");
+	int32_t ascent = TextRender_ascent("a_fine_font", 8);
+	remove(path);
+	TextField_fontRoot = before;
+	if (one != 6 || five != 32 || ascent != 5) { printf("one %d (6), five %d (32), ascent %d (5)\n", one, five, ascent); return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @font_long_name: text.c: a font whose name is 32 characters or more is found again (Font.name was a [32] copy,
    compared with the whole name: never found, its file read again at every use) */
 static int check_font_long_name(int argc, char **argv)

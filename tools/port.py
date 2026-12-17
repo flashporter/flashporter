@@ -331,6 +331,8 @@ def is_current_argb(path: Path, deflate: bool = True):
 
 FONT_MAGIC = 0x544E4F46  # "FONT", the first word of format 2 (flash/text.c)
 FONT_VERSION = 2
+FINE = 8  # a smooth font's letters are drawn this many times as large first (convert_font)
+FONT_VERSION_FINE = 3  # as 2, with the 256ths of a pixel of each letter's width: a smooth font's
 DEFAULT_CODEPOINTS = list(range(32, 127))  # ASCII, what a font needed before format 2
 # the marks a Flash text has even when the sources spell them another way (Flash3DS's font_whitelist.py list)
 TYPOGRAPHIC_CODEPOINTS = (0x0152, 0x0153, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0x20AC, 0x2122)
@@ -469,23 +471,42 @@ class FontGlyphs:
 
 def convert_font(ttf: Path, name: str, size: int, out_dir: Path, codepoints=None, smooth=False):
     """<name>_<size>.font, format 2: ascent, descent, line height, then for every code point (default:
-    ASCII 32..126) its glyph as 8-bit alpha, sorted. flash/text.c reads it (and the older format 1)."""
+    ASCII 32..126) its glyph as 8-bit alpha, sorted. flash/text.c reads it (and the older format 1).
+    smooth: format 3, each width has its 256ths of a pixel too (FONT_VERSION_FINE)."""
     from PIL import ImageFont
     codepoints = sorted(set(DEFAULT_CODEPOINTS if codepoints is None else codepoints))
     font = ImageFont.truetype(str(ttf), size)
     ascent, descent = font.getmetrics()
-    glyphs = FontGlyphs(font, size, smooth=smooth)
-    out = bytearray(struct.pack("<IIiiiI", FONT_MAGIC, FONT_VERSION, ascent, descent, ascent + descent, len(codepoints)))
+    # FreeType fits a letter's shape and width to whole pixels, Flash does not: a smooth font is drawn FINE times as large and
+    # made smaller, and its widths keep their fraction
+    fine = FINE if smooth else 1
+    big = ImageFont.truetype(str(ttf), size * fine) if smooth else font
+    glyphs = FontGlyphs(big, size * fine, smooth=smooth)
+
+    def width(advance):
+        return struct.pack(">H", min(int(round(advance * 256 / fine)), 0xFFFF)) if smooth else struct.pack("<B", min(advance, 255))
+
+    def smaller(img):
+        """a FINE times larger picture, its baseline put on a pixel's edge"""
+        from PIL import Image
+        w, h = img.size[0] // fine + 1, img.size[1] // fine + 2
+        whole = Image.new("L", (w * fine, h * fine), 0)
+        whole.paste(img, (0, ascent * fine - glyphs.ascent))
+        return whole.resize((w, h), Image.BOX)
+
+    out = bytearray(struct.pack("<IIiiiI", FONT_MAGIC, FONT_VERSION_FINE if smooth else FONT_VERSION, ascent, descent, ascent + descent, len(codepoints)))
     for code in codepoints:
         img, advance = glyphs.glyph(chr(code))
+        if smooth:
+            img = smaller(img)
         out += struct.pack("<I", code)
         bbox = img.getbbox()
         if bbox is None:
-            out += struct.pack("<BBBbb", min(advance, 255), 0, 0, 0, 0)
+            out += width(advance) + struct.pack("<BBbb", 0, 0, 0, 0)
             continue
         x0, y0, x1, y1 = bbox
         glyph = img.crop(bbox)
-        out += struct.pack("<BBBbb", min(advance, 255), x1 - x0, y1 - y0, x0, y0 - glyphs.pad - ascent)
+        out += width(advance) + struct.pack("<BBbb", x1 - x0, y1 - y0, x0, y0 - glyphs.pad // fine - ascent)
         out += glyph.tobytes()
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / f"{name}_{size}.font").write_bytes(bytes(out))
@@ -783,7 +804,9 @@ Any PortHooks_state(void)
 """ % (decl, klass, member, game_look, guard, member)
 
 BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", "RIGHT", "SELECT", "START", "TOUCH",
-                "CSTICK_UP", "CSTICK_DOWN", "CSTICK_LEFT", "CSTICK_RIGHT"]  # the C-stick: New 3DS only
+                "CSTICK_UP", "CSTICK_DOWN", "CSTICK_LEFT", "CSTICK_RIGHT",  # the C-stick: New 3DS only
+                "CPAD_UP", "CPAD_DOWN", "CPAD_LEFT", "CPAD_RIGHT",
+                "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"]
 
 
 def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, languages=()):
@@ -1010,7 +1033,8 @@ def as2c_command(src, libraries, out):
             cmd += ["--library", folder]
             roots.append("SwfSymbols")
     if CFG.get("avm1"):
-        roots += ["BlurFilter", "GlowFilter", "DropShadowFilter", "BevelFilter", "ColorMatrixFilter"]
+        # AVM1 resolves the class by name. Use the same serializer and save folder as AS3.
+        roots += ["SharedObject", "BlurFilter", "GlowFilter", "DropShadowFilter", "BevelFilter", "ColorMatrixFilter"]
     if roots:
         # port.json "translated": {"keep": [class names]}: classes the original SWF had that the code
         # reaches only by a name made at run time (gen_report.txt lists such lookups)
@@ -1329,7 +1353,7 @@ def _swf_timeline_fonts(swf_path: Path, families: set, font_chars, font_salt: by
             continue
         sz = max(6, min(64, int(round(fh))))
         needed.setdefault(fn, set()).add(sz)
-    smooth_salt = font_salt + b" smooth=1"
+    smooth_salt = font_salt + b" smooth=3"
     ttf_dir = BUILD / "swf_fonts"
     for fn, sizes_set in sorted(needed.items()):
         if fn in families:
@@ -1762,7 +1786,11 @@ def compile_changed(pairs, command, how, book, env=None):
         made = json.loads(book.read_text())
     except (OSError, ValueError):
         made = {}
-    keys = {o.name: hashlib.sha1((common + str(f)).encode() + f.read_bytes()).hexdigest() for f, o in pairs}
+    # the headers of the game's own port/ folder: only the files merged with its overrides read them. A changed one left the old
+    # objects in the program (Grow Cube, 2026-12-17)
+    ours = hashlib.sha1(b"".join(str(f).encode() + b"=" + f.read_bytes() for ext in ("*.h", "*.inc") for f in sorted((ROOT / "port").rglob(ext))))
+    keys = {o.name: hashlib.sha1((common + str(f) + (ours.hexdigest() if BUILD / "port" in f.parents else "")).encode() + f.read_bytes()).hexdigest()
+            for f, o in pairs}
     todo = [(f, o) for f, o in pairs if not o.exists() or made.get(o.name) != keys[o.name]]
     for _f, o in todo: # stopped in the middle: these are not made
         made.pop(o.name, None)
@@ -2127,7 +2155,7 @@ def cmd_build(_a):
     # a 500-object command line exceeds the Windows limit (WinError 206); use a response file
     rsp = work / "objects.rsp"
     rsp.write_text("\n".join('"%s"' % o for o in objects) + "\n")
-    run([cc, *arch, "-specs=3dsx.specs", "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
+    run([cc, *arch, "-specs=3dsx.specs", "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps", "-Wl,--wrap=C3D_UpdateUniforms", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
          "-lcitro2d", "-lcitro3d", "-lctru", "-lm", "-o", elf])
     from PIL import Image
     # the icon in the Homebrew Launcher: the game's own icon.png (made from a picture of the game by
@@ -2320,8 +2348,9 @@ def cmd_azahar(a):
     if a.stereo:
         cmd += ["-Stereo"]
     sd = azahar_sdmc() / "3ds" / DATA_ROOT.split("/")[-1]
-    for old in ("screen_top.bmp", "screen_top_right.bmp", "screen_bottom.bmp", "stderr.txt"):
+    for old in ("screen_top.bmp", "screen_top_right.bmp", "screen_bottom.bmp"):
         (sd / old).unlink(missing_ok=True)
+    keep_logs(sd)  # (a log that is there would answer --freeze of this run)
     # last run's pictures too: a run that writes none must not leave an old one to compare (audit DER-06)
     for old in ("azahar_screen_top.png", "azahar_screen_top_right.png", "azahar_screen_bottom.png"):
         (OUT / old).unlink(missing_ok=True)
@@ -2364,6 +2393,16 @@ def cmd_azahar(a):
         if (sd / (name + ".bmp")).exists():
             Image.open(sd / (name + ".bmp")).save(OUT / ("azahar_%s.png" % name))
             print("saved", OUT / ("azahar_%s.png" % name))
+    # Keep the log pair with this capture. A previous run in OUT can have
+    # different frame timings even when its screenshots look identical.
+    OUT.mkdir(parents=True, exist_ok=True)
+    for filename in ("runtime.log", "stderr.txt"):
+        source = sd / filename
+        target = OUT / filename
+        if source.is_file():
+            shutil.copy2(source, target)
+        else:
+            target.unlink(missing_ok=True)
     log = sd / "runtime.log"
     if log.exists():
         speed = [l for l in log.read_text(errors="replace").splitlines() if l.startswith(("frames ", "FROZEN", "CRASH", "could not"))]
@@ -2371,6 +2410,38 @@ def cmd_azahar(a):
     err = sd / "stderr.txt"
     if err.exists() and err.stat().st_size:
         print("stderr:", err.read_text(errors="replace")[-600:])
+
+
+LOGS = ("runtime.log", "stderr.txt", "crash.txt")
+
+
+def keep_logs(sd):
+    """The last run's log files are put away, never deleted: a person's play to its folder plays/N when that has none yet,
+    another run to logs/NNNN_<name>. The same as platform/3ds/plays.c Plays_keepLogs does when a game starts"""
+    there = [n for n in LOGS if (sd / n).is_file() and (sd / n).stat().st_size]
+
+    def number(p):
+        m = re.match(r"\d+", p.name)
+        return int(m.group()) if m else 0
+
+    plays = sorted((p for p in (sd / "plays").glob("*") if p.is_dir() and number(p)), key=number)
+    if "runtime.log" in there and plays and not (plays[-1] / "runtime.log").exists():
+        with open(sd / "runtime.log", "rb") as f:
+            person = b"autotest=0" in f.read(400)
+        if person:
+            for n in there:
+                if not (plays[-1] / n).exists():
+                    shutil.move(str(sd / n), str(plays[-1] / n))
+            if "crash.txt" in there and not (plays[-1] / "problem.txt").exists():
+                (plays[-1] / "problem.txt").write_text("frame 0: crash: see crash.txt\n")
+            there = [n for n in there if (sd / n).exists()]
+    if there:
+        (sd / "logs").mkdir(exist_ok=True)
+        k = max([number(p) for p in (sd / "logs").iterdir()], default=0) + 1
+        for n in there:
+            shutil.move(str(sd / n), str(sd / "logs" / ("%04d_%s" % (k, n))))
+    for n in LOGS:  # an empty one says nothing
+        (sd / n).unlink(missing_ok=True)
 
 
 def cmd_override_accept(_a):

@@ -1,3 +1,10 @@
+static Any test_shape_picture(int id)
+{
+	(void)id;
+	Any empty = ANY_NULL;
+	return as3_newv(as3_class_named("SwfShape"), 1, &empty);
+}
+
 /* 2026-12-12: clip actions and move-only tags were discarded (Super Mario 63).
    avm1_case.py builds the SWF from scratch. */
 static int check_avm1_places(int argc, char **argv)
@@ -420,6 +427,42 @@ static int check_avm1_places(int argc, char **argv)
 		{0, 2, fidRootFirst, stopCode, stopLen, NULL, fidPlaces, 4, NULL, NULL, 0},
 		{2, 1, fidKidFirst, stopCode, stopLen, NULL, NULL, 0, NULL, NULL, 0}
 	};
+	/* Plain artwork needs no extra MovieClip. A changing picture keeps its named
+	   container and its transform across a move, a repeated ratio and a rewind. */
+	{
+		static const Avm1Place pics[] = {
+			{.frame=1, .depth=1, .id=4},
+			{.frame=1, .depth=2, .id=5, .name="tween", .x=13, .sx=1, .sy=1, .hasMatrix=true, .pictureId=5},
+			{.frame=2, .depth=2, .id=-1, .pictureId=6}
+		};
+		static const Avm1ClipData clips[] = {
+			{0, 2, fidRootFirst, stopCode, stopLen, NULL, pics, 3, NULL, NULL, 0}
+		};
+		Avm1 *pv = Avm1_new();
+		pv->picture = test_shape_picture;
+		Any stage = Avm1Movie_new(pv, clips, 1);
+		Any leafClip = Dict_gets(stage.u.p, "depth1");
+		Any leafDisplay = Dict_gets(leafClip.u.p, "@display");
+		if (leafDisplay.tag != ANY_T_OBJ || ((As3Object *)leafDisplay.u.p)->klass != as3_class_named("SwfShape")) {
+			printf("static shape has a redundant MovieClip wrapper\n");
+			return 1;
+		}
+		Any tween = Dict_gets(stage.u.p, "tween");
+		Any layerDisplay = Dict_gets(tween.u.p, "@display");
+		for (int pass = 0; pass < 2; pass++) {
+			Any previous = Dict_gets(tween.u.p, "@poseObject");
+			Avm1Movie_advance(pv, stage);
+			Any now = Dict_gets(tween.u.p, "@poseObject");
+			if (now.tag != ANY_T_OBJ || now.u.p == previous.u.p ||
+				Dict_gets(stage.u.p, "tween").u.p != tween.u.p ||
+				any_to_num(dyn_get(layerDisplay, "numChildren")) != 1 ||
+				any_to_num(dyn_get(layerDisplay, "x")) != 13 ||
+				any_to_num(Dict_gets(tween.u.p, "@pose")) != (pass ? 5 : 6)) {
+				printf("morph pose lost its identity, transform or depth\n");
+				return 1;
+			}
+		}
+	}
 	Avm1 *fvm = Avm1_new();
 	Any froot = Avm1Movie_new(fvm, fidMovie, 2);
 	Any maskerDisp = dyn_get(Dict_gets(froot.u.p, "masker"), "@display");
@@ -641,6 +684,45 @@ static int check_avm1_extra(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	Avm1 *vm = Avm1_new();
+	/* function savedArgs() { return arguments; } The callee must still be
+	   callable after the activation has returned, including from compiled code. */
+	{
+		static const unsigned char getArgs[] = {
+			0x9b, 14, 0, 's','a','v','e','d','A','r','g','s',0, 0,0, 16,0,
+			0x96, 11,0, 0,'a','r','g','u','m','e','n','t','s',0, 0x1c,0x3e,0
+		};
+		Avm1 *av = Avm1_new();
+		Any arg = any_num(8), args, next;
+		uint32_t h = 0;
+		if (!Avm1_run(av, getArgs, sizeof getArgs) ||
+			!Avm1_callFunctionArgs(av, "savedArgs", 1, &arg, &args) || args.tag != ANY_T_OBJ ||
+			Avm1_getMemberPlain(args, "callee", &h).u.p != Avm1_getVarName(av, "savedArgs").u.p ||
+			!Avm1_callMethodPlain(av, args, "callee", 1, &arg, &next, &h) || next.tag != ANY_T_OBJ ||
+			any_to_num(List_get(next.u.p, 0)) != 8 ||
+			!Avm1_callMethodArgs(av, args, "callee", 1, &arg, &next) || next.tag != ANY_T_OBJ) {
+			printf("AVM1 arguments.callee missing or not callable\n");
+			return 1;
+		}
+	}
+	/* Compiled AS2 and interpreted AS2 share the same open local storage. */
+	{
+		uint32_t hint = 0;
+		Any cls = Avm1_getVarPlain(vm, "SharedObject", &hint);
+		Any name = any_str("avm1_slot_test"), local, again;
+		if (cls.tag != ANY_T_CLASS || !Avm1_callMethodPlain(vm, cls, "getLocal", 1, &name, &local, &hint) ||
+			local.tag != ANY_T_OBJ) {
+			printf("AVM1 SharedObject.getLocal missing\n");
+			return 1;
+		}
+		Any fields = Avm1_getMemberPlain(local, "data", &hint);
+		Avm1_setMemberPlain(fields, "stars", any_num(17), &hint);
+		again = dyn_callv(Avm1_getVarName(vm, "SharedObject"), "getLocal", 1, &name);
+		if (again.tag != ANY_T_OBJ || again.u.p != local.u.p ||
+			any_to_num(dyn_get(dyn_get(again, "data"), "stars")) != 17) {
+			printf("AVM1 local data not shared\n");
+			return 1;
+		}
+	}
 	Any root = Avm1Movie_new(vm, avm1_clips, avm1_clipCount);
 	Any kid = Dict_get(root.u.p, any_str("child"));
 	vm->scope = root.u.p;

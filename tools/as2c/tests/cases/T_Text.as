@@ -42,6 +42,38 @@ package
 				joined += (i > 0 ? " " : "") + w.getLineText(i);
 			trace(joined == w.text);
 
+			// the number of the text's picture stays while nothing that shows changes, and is another one after each change
+			// (DisplayObject.drawContent keeps the picture; every text was drawn again in every frame)
+			var kept:TextField = new TextField();
+			kept.defaultTextFormat = new TextFormat("system", 8);
+			kept.text = "one two three";
+			var look:int = kept.contentCacheKey();
+			kept.text = "one two three";
+			kept.selectable = false;
+			trace("same", kept.contentCacheKey() == look, look != -1);
+			var changes:Array = [
+				function():void { kept.text = "one two"; },
+				function():void { kept.appendText("!"); },
+				function():void { kept.textColor = 0xFF00; },
+				function():void { kept.setTextFormat(new TextFormat("system", 16)); },
+				function():void { kept.setTextFormat(new TextFormat(null, null, null, null, null, null, null, null, "center")); },
+				function():void { kept.width = 33; },
+				function():void { kept.height = 12; },
+				function():void { kept.wordWrap = true; },
+				function():void { kept.scrollV = 2; },
+				function():void { kept.border = true; },
+				function():void { kept.borderColor = 0x123456; },
+				function():void { kept.background = true; },
+				function():void { kept.backgroundColor = 0x123456; },
+				function():void { kept.displayAsPassword = true; }];
+			var seen:String = "";
+			for each (var change:Function in changes) {
+				change();
+				seen += kept.contentCacheKey() != look && kept.contentCacheKey() == kept.contentCacheKey() ? "+" : "-";
+				look = kept.contentCacheKey();
+			}
+			trace(seen);
+
 			var h:TextField = new TextField();
 			h.htmlText = "<p>a &amp; b</p><p><b>c</b></p>";
 			trace(h.text.split("\r").join("|"), h.length);

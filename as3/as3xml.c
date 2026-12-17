@@ -535,13 +535,8 @@ As3Xml *Xml_parse(const char *text)
 
 /* new XML(text) / XML(text) in AS3: a text Flash does not take is a TypeError, where the tree read up to the fault came back
    (XML_AUDIT X-06). Messages as Flash's (Ruffle error_messages.rs). AVM1's XML and AMF keep Xml_parse, which never throws. */
-As3Xml *Xml_parseStrict(const char *text)
+static void xml_throw(XmlFault f)
 {
-	XmlFault f = {0, NULL, NULL};
-	As3Xml *x = xml_parse(text, &f);
-	if (f.code <= 0) {
-		return x;
-	}
 	const char *m;
 	switch (f.code) {
 	case 1085:
@@ -571,7 +566,97 @@ As3Xml *Xml_parseStrict(const char *text)
 		break;
 	}
 	as3_throw(as3_make_error("TypeError", m, f.code));
+}
+
+As3Xml *Xml_parseStrict(const char *text)
+{
+	XmlFault f = {0, NULL, NULL};
+	As3Xml *x = xml_parse(text, &f);
+	if (f.code > 0) {
+		xml_throw(f);
+	}
 	return x;
+}
+
+/* SEVERAL ROOTS: XMLList(text) and new XMLList(text) read a text of any number of elements and texts, "<a/><b/>" two
+   (ECMA-357 10.4.1 ToXMLList; Ruffle E4XNode::parse gives every top-level node). XMLList(s) was a cast of the String's
+   characters to a list: length() read past them (AddressSanitizer global-buffer-overflow), and new XMLList(s) had no
+   constructor at all. The items have no parent (10.4.1 step 2.e). Comments and processing instructions between them go,
+   a text between them is a text node (the form xml_read gives one: an element without a name), CDATA one too. The faults
+   are the ones of XML(text), except #1088: more than one root is the point here. */
+static As3List *xml_read_list(const char *text, XmlFault *fault)
+{
+	const char *p = text != NULL ? text : "";
+	XmlNames known = {{NULL}, {0, NULL, NULL}};
+	As3List *out = List_new();
+	for (;;) {
+		xml_skip_ws(&p);
+		if (*p == 0) {
+			break;
+		}
+		const char *t0 = p, *t1;
+		if (strncmp(p, "<![CDATA[", 9) == 0) { /* xml_element would skip it as a declaration */
+			const char *e = strstr(p + 9, "]]>");
+			if (e == NULL) {
+				xml_fault(&known, 1091, NULL, NULL);
+			}
+			t0 = p + 9, t1 = e ? e : p + strlen(p);
+			p = e ? e + 3 : t1;
+			As3Xml *t = xml_new("");
+			AS3_STORE_WB(const char *, t->text, bytes_dup(t0, (size_t)(t1 - t0)));
+			List_push(out, any_obj(t));
+			continue;
+		}
+		if (*p != '<') { /* a text: up to the next markup, its spaces at the end gone (ignoreWhitespace) */
+			const char *e = strchr(p, '<');
+			p = t1 = e ? e : p + strlen(p);
+			while (t1 > t0 && (t1[-1] == ' ' || t1[-1] == '\t' || t1[-1] == '\n' || t1[-1] == '\r')) {
+				t1--;
+			}
+			As3Xml *t = xml_new("");
+			AS3_STORE_WB(const char *, t->text, xml_unescape(t0, (size_t)(t1 - t0)));
+			List_push(out, any_obj(t));
+			continue;
+		}
+		As3Xml *x = xml_element(&p, &known, 0); /* comments and processing instructions before it are skipped there */
+		if (x != NULL) {
+			List_push(out, any_obj(x));
+		} else if (p == t0) { /* nothing read: never so, but no endless loop */
+			break;
+		}
+	}
+	*fault = known.fault;
+	return out;
+}
+
+As3List *XmlList_parse(const char *text)
+{
+	XmlFault f = {0, NULL, NULL};
+	As3List *l = xml_read_list(text, &f);
+	if (f.code > 0) {
+		xml_throw(f);
+	}
+	return l;
+}
+
+/* XMLList(v) (copy false) and new XMLList(v) (copy true): an XMLList is itself or a copy of its list (the nodes are the same,
+   E4X 13.5.1 / 13.5.2), an XML a list of it, undefined and null an empty list (Ruffle globals/xml_list.rs), anything else its
+   text read as above */
+As3List *XmlList_new(Any v, bool copy)
+{
+	if (v.tag == ANY_T_UNDEF || v.tag == ANY_T_NULL) {
+		return List_new();
+	}
+	if (v.tag == ANY_T_OBJ && v.u.p != NULL) {
+		const As3Class *k = ((As3Object *)v.u.p)->klass;
+		if (k == &As3Xml_class) {
+			return List_of(1, (Any[]){v});
+		}
+		if (as3_is_list_class(k)) {
+			return copy ? List_slice(v.u.p, 0, 0x7fffffff) : v.u.p;
+		}
+	}
+	return XmlList_parse(any_to_str(v));
 }
 
 const char *Xml_attr(const As3Xml *x, const char *name)
@@ -1119,6 +1204,16 @@ const char *XmlList_toXMLString(const As3List *l)
 	return sb_done(&out);
 }
 
+bool XmlList_isAttrs(const As3List *l)
+{
+	bool attrs = l != NULL && l->length > 0;
+	for (uint32_t i = 0; attrs && i < l->length; i++) {
+		const As3Xml *x = xml_item(l, i);
+		attrs = x != NULL && x->attribute;
+	}
+	return attrs;
+}
+
 const char *XmlList_toString(const As3List *l)
 {
 	if (l != NULL && l->length == 1 && LIST_AT(l, 0).tag == ANY_T_STR) {
@@ -1127,7 +1222,31 @@ const char *XmlList_toString(const As3List *l)
 	if (l != NULL && l->length == 1 && xml_item(l, 0) != NULL) {
 		return Xml_toString(xml_item(l, 0));
 	}
+	if (XmlList_isAttrs(l)) { /* E4X 10.1.2: a list of attributes (x.item.@id) is their values one after the other, "12" */
+		StrBuf out = {0};
+		for (uint32_t i = 0; i < l->length; i++)
+			sb_add(&out, xml_item(l, i)->text);
+		return sb_done(&out);
+	}
 	return XmlList_toXMLString(l);
+}
+
+/* list.@name, list["@name"]: the attributes called name ("*": all) of every element of an XMLList, in order (ECMA-357 9.2.1.1).
+   The translator took the first element's only (x.item.@id gave "1" for two items, length() undefined), and a dynamic
+   list["@id"] looked for children called "@id" ("") */
+As3List *XmlList_attrList(const As3List *l, const char *name)
+{
+	As3List *out = List_new();
+	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
+		const As3Xml *x = xml_item(l, i);
+		if (x == NULL) {
+			continue;
+		}
+		As3List *a = Xml_attrList(x, name);
+		for (uint32_t j = 0; j < a->length; j++)
+			List_push(out, LIST_AT(a, j));
+	}
+	return out;
 }
 
 const char *XmlList_attribute(const As3List *l, const char *name)

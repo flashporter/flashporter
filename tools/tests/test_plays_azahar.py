@@ -13,6 +13,33 @@ def function(path, name):
 
 
 class PlaysAzahar(unittest.TestCase):
+    def test_capture_keeps_its_own_logs(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import sys
+        with patch.object(sys, "path", [str(TOOLS)] + sys.path):
+            import port
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            sd = root / "3ds" / "sample"
+            sd.mkdir(parents=True)
+            out = root / "out"
+            out.mkdir()
+            args = SimpleNamespace(out=None, wait=1, cxi=False, stall=0, stereo=False, keep_saves=True)
+            def launch(*a, **kw):
+                (sd / "runtime.log").write_bytes(b"frames 60")
+                (sd / "stderr.txt").write_bytes(b"diagnostic")
+                return SimpleNamespace(returncode=0)
+            with patch.multiple(port, ROOT=root, OUT=out, NAME="sample", DATA_ROOT="sample", CFG={},
+                                azahar_sdmc=lambda: root, default_script=lambda a: None), \
+                    patch.object(port, "os", SimpleNamespace(name="nt")), \
+                    patch.object(port.subprocess, "run", launch):
+                (out / "runtime.log").write_bytes(b"stale")
+                port.cmd_azahar(args)
+                self.assertEqual((out / "runtime.log").read_bytes(), b"frames 60")
+                self.assertEqual((out / "stderr.txt").read_bytes(), b"diagnostic")
+
     def test_namespace_has_every_option(self):
         read = {n.attr for n in ast.walk(function(TOOLS / "port.py", "cmd_azahar"))
                 if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "a"}

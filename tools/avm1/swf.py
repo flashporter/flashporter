@@ -44,6 +44,8 @@ class Timeline:
     frames: list = field(default_factory=list)
     labels: dict = field(default_factory=dict)  # frame number -> label
     places: list = field(default_factory=list)  # (frame, depth, character id: -1 move, 0 remove, name, matrix)
+    ratios: dict = field(default_factory=dict)  # place index -> UI16 morph ratio, including explicit zero
+    moves: set = field(default_factory=set)  # indices with PlaceFlagMove
     opacity: dict = field(default_factory=dict)  # place index -> alpha multiplier in 8.8 format
     blends: dict = field(default_factory=dict)   # place index -> SWF blend mode (2..14)
     clips: dict = field(default_factory=dict)    # place index -> clip depth
@@ -72,6 +74,9 @@ class Movie:
     errors: list = field(default_factory=list)    # (place, message)
     has_abc: bool = False                        # an AS3 DoABC tag (a mixed movie has both)
     edit_vars: dict = field(default_factory=dict)  # cid -> (var_name, is_html)
+
+    morphs: set = field(default_factory=set)
+    reserved_ids: set = field(default_factory=set)
 
     def decode(self):
         """-> (actions by place, errors): every action block decoded"""
@@ -304,8 +309,7 @@ def _placement(t, movie, tl, place, version):
     cid = r.u16() if f & 2 else -1
     mat = read_matrix(r) if f & 4 else None
     opacity = read_cxform(r, True) if f & 8 else None
-    if f & 0x10:
-        r.u16()  # ratio
+    ratio = r.u16() if f & 0x10 else None
     name = r.cstr() if f & 0x20 else None
     clip_depth = r.u16() if f & 0x40 else 0
     blend = 0
@@ -325,6 +329,10 @@ def _placement(t, movie, tl, place, version):
     index = len(tl.places)
     if cid >= 0 or f & 1:
         tl.places.append((frame, depth, cid, name, mat))
+        if ratio is not None:
+            tl.ratios[index] = ratio
+        if f & 1:
+            tl.moves.add(index)
         if opacity is not None:
             tl.opacity[index] = opacity
         if clip_depth > 0:
@@ -371,6 +379,12 @@ def _timeline(body, movie, place, version):
     saw_show = False
     for t in tag_stream(body):
         code, b = t.code, t.body
+        if len(b) >= 2 and code in (2, 6, 7, 10, 11, 14, 20, 21, 22, 32, 33, 34, 35, 36, 37, 39,
+                                    46, 48, 60, 75, 83, 84, 87, 90, 91):
+            cid = struct.unpack_from("<H", b)[0]
+            movie.reserved_ids.add(cid)
+            if code in (46, 84):
+                movie.morphs.add(cid)
         if code == 1:  # ShowFrame
             tl.frames.append(frame)
             frame = []
@@ -444,7 +458,9 @@ def _timeline(body, movie, place, version):
 def decompress(data, path=None):
     """The body after the 8-byte header of a FWS, CWS or ZWS movie: the one copy every tool reads a SWF with.
     A ValueError names `path` when it is given. ZWS: the 8-byte header, the compressed length (u32), the 5 LZMA
-    properties bytes, then a raw LZMA1 stream."""
+    properties bytes, then a raw LZMA1 stream. The compressed length counts the LZMA data only, not the 5 properties
+    bytes (the SWF spec; Flash, FFDec and swfzip write it so). Some writers count the properties too; that length
+    only runs past the end of the file, so both are read."""
     where = "" if path is None else "%s: " % path
     sig = data[:3]
     if sig == b"FWS":
@@ -457,18 +473,64 @@ def decompress(data, path=None):
         if len(data) < 17:
             raise ValueError("%sZWS shorter than its header" % where)
         size = struct.unpack_from("<I", data, 8)[0]
-        stream = data[12:12 + size]
-        if len(stream) < 5:
-            raise ValueError("%sZWS with a compressed length of %d" % (where, size))
-        props, dict_size = stream[0], struct.unpack_from("<I", stream, 1)[0]
+        if size == 0:
+            raise ValueError("%sZWS with a compressed length of 0" % where)
+        props, dict_size = data[12], struct.unpack_from("<I", data, 13)[0]
         filters = [{"id": lzma.FILTER_LZMA1, "dict_size": max(dict_size, 4096),
                     "lc": props % 9, "lp": (props // 9) % 5, "pb": props // 45}]
-        body = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters).decompress(stream[5:])
+        body = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filters).decompress(data[17:17 + size])
         expected = struct.unpack_from("<I", data, 4)[0]
         if expected and len(body) + 8 != expected:
             raise ValueError("%sZWS says %d bytes, %d decompressed" % (where, expected, len(body) + 8))
         return body
     raise ValueError("%s%r is not a SWF (FWS, CWS or ZWS)" % (where, sig))
+
+
+def morph_changes(timeline, morphs):
+    """Yield only ratio changes and new placements. A move inherits the last ratio at that depth."""
+    depths = {}
+    for i, (_, depth, char, _, _) in enumerate(timeline.places):
+        if char == 0:
+            depths.pop(depth, None)
+            continue
+        old, ratio = depths.get(depth, (0, 0))
+        if i not in timeline.moves:
+            ratio = 0
+        current = old if char == -1 else char
+        next_ratio = timeline.ratios.get(i, ratio)
+        depths[depth] = current, next_ratio
+        if current in morphs and (char != -1 or next_ratio != ratio):
+            yield i, current, next_ratio
+
+
+def morph_pictures(movie, samples=None):
+    """One deterministic SWTL picture id per sampled pose, shared with the AVM1 packer.
+    ADAPTATION: keep both endpoints, sample long tweens at most 16 times. The original
+    character id always draws ratio zero. Never overwrite a real character or wrap a UI16.
+    """
+    if not movie.morphs:
+        return {}
+    used = movie.reserved_ids | {0} | set(movie.exports)
+    ratios = {}
+    for tl in [movie.root, *movie.sprites.values()]:
+        used.update(p[2] for p in tl.places if p[2] > 0)
+        for _, char, ratio in morph_changes(tl, movie.morphs):
+            ratios.setdefault(char, {0}).add(ratio)
+    free = (i for i in range(1, 65536) if i not in used)
+    remaining = max(0, 65535 - len(used))
+    result = {}
+    for char, values in sorted(ratios.items()):
+        levels = sorted(values)
+        count = min(16, len(levels), remaining + 1)
+        if len(levels) > count:
+            levels = [levels[round(i * (len(levels) - 1) / max(1, count - 1))] for i in range(count)]
+        ids = {v: next(free) if v else char for v in levels}
+        if samples is not None:
+            samples.update((cid, (char, v)) for v, cid in ids.items())
+        remaining -= count - 1
+        for v in values:
+            result[char, v] = ids[min(levels, key=lambda x: abs(x - v))]
+    return result
 
 
 def read(path):

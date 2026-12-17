@@ -337,7 +337,7 @@ extern uint64_t (*as3_gc_now_us)(void);  /* the platform: a clock in microsecond
 extern uint64_t as3_gc_minorPartUs[9];    /* summed: index, globals, stack, fresh runtime blocks, noted places, young, weak, sweep, the rest */
 extern uint32_t as3_gc_minorCardKB;       /* scanned in cards (parts of big blocks), in all */
 extern uint64_t as3_gc_madeBytes[6];      /* made: pool young, pool old with pointers, pool old atomic, big young, big old, big old atomic */
-extern uint32_t as3_gc_lastNurseryChunks[4]; /* the last minor: nursery chunks, their slots, empty ones, became ordinary */
+extern uint32_t as3_gc_lastNurseryChunks[5]; /* the last minor: nursery chunks, their slots, empty ones, became ordinary, untouched since the one before */
 extern uint32_t as3_gc_minorPartN;        /* ... over this many minor collections (the platform clears both) */
 extern uint32_t as3_gc_lastMinorCounts[4];  /* ... fresh runtime blocks, noted places, old blocks scanned, young blocks */
 extern void **as3_gc_storeTop, **as3_gc_storeEnd;
@@ -375,11 +375,14 @@ static inline void *as3_store_ptr(void *slot, const void *p)
    collision tree stores into its new nodes and list items: as3_gc_note_place was 3 % of the console's time (Azahar
    profile, 2026-12-10). The bits are as3gc_internal.h's GC_SMALL | GC_SLOT_LIVE | GC_YOUNG (as3gc.c checks them). */
 #define AS3_GC_YOUNG_SLOT 0x64000000u
+/* ... GC_NOTED | GC_FRESH: the next minor collection scans the whole block already. GROW CUBE's timeline stores into the same
+   1500 lists and objects again and again: 10 400 noted places in 10 frames, a collection of 12 ms for them (Azahar, 2026-12-18) */
+#define AS3_GC_TOLD 0x0000C000u
 static inline void *as3_store_field(const void *obj, void *slot, const void *p)
 {
 	if (p != NULL) {
 		if (as3_gc_remembering && (uintptr_t)slot - as3_gc_newStart >= as3_gc_newSize &&
-			(((const uint32_t *)obj)[-1] & AS3_GC_YOUNG_SLOT) != AS3_GC_YOUNG_SLOT) {
+			(((const uint32_t *)obj)[-1] & AS3_GC_YOUNG_SLOT) != AS3_GC_YOUNG_SLOT && !(((const uint32_t *)obj)[-1] & AS3_GC_TOLD)) {
 			as3_gc_note_place(slot);
 		}
 		if (as3_gc_marking) {

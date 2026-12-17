@@ -38,6 +38,12 @@ class TestSwfSymbols(unittest.TestCase):
         self.assertIn("[§thud1§]", text)
         self.assertNotIn("is §thud1§", text)
 
+    def test_the_table_is_walked_once_for_a_class(self):
+        text = self.make([(2, "Base"), (0, "Main")], {})
+        asked = text[text.index("function idOf("):text.index("function find(")]
+        self.assertIn("_ids[made]", asked)
+        self.assertNotIn("o is ", asked)
+
     def test_no_linked_class_no_table(self):
         self.assertIsNone(self.make([], {}))
 

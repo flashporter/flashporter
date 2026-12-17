@@ -114,6 +114,120 @@ static int check_stereo_stand(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @stereo_field */
+/* pictures that lie on one shape (Stereo_field): every place of the right eye's picture is the one the shape says, two
+   pictures that touch stay together, the left eye is the same as without it, and the pieces of a picture fill it */
+static int check_stereo_field(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static BitmapData *b[5];
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(b, sizeof b);
+	as3_gc_enabled = true;
+	enum { W = 160, H = 120, COLS = 11, ROWS = 7 };
+	int bad = 0;
+	Matrix one = {1, 0, 0, 1, 0, 0};
+	Gpu_autoSurfaces = true;
+	BitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *right = b[1] = BitmapData_new(W, H, false, 0xFF000000u);
+	BitmapData *c = b[2] = BitmapData_new(W, H, true, 0xFF000000u), *half = b[3] = BitmapData_new(50, 80, true, 0xFF000000u), *rest = b[4] = BitmapData_new(50, 80, true, 0xFF000000u);
+	BitmapData_pixelsNow(screen), BitmapData_pixelsNow(right), BitmapData_pixelsNow(half), BitmapData_pixelsNow(rest);
+	Gpu_stageBitmap(c);
+	for (int i = 0; i < 50 * 80; i++) { /* blue is the column, green the row, of both together */
+		BitmapData_setPixel32(half, i % 50, i / 50, 0xFF000000u + (uint32_t)(i / 50) * 512 + (uint32_t)(i % 50) * 2);
+		BitmapData_setPixel32(rest, i % 50, i / 50, 0xFF000000u + (uint32_t)(i / 50) * 512 + (uint32_t)(i % 50 + 50) * 2);
+	}
+	static float grid[ROWS * COLS];
+	for (int i = 0; i < ROWS * COLS; i++) { /* a ridge that leans, nearer in its middle */
+		grid[i] = 5 - 1.5f * (float)(5 - abs(i % COLS - 5)) + 0.5f * (float)(i / COLS);
+	}
+	for (int f = 1; f <= 32; f++) {
+		int way = f / 8; /* 0 the shape, 1 a plane, 2 the slider half way, 3 a box: its top and two sides */
+		Stereo_maxShift = way == 2 ? 4 : 8;
+		StereoField shape = {grid, COLS, ROWS, 20, 15, 12.3f, 14, 0, 0, 0, (uint32_t)(f & 1)}, flat = {NULL, 0, 0, 0, 0, 0, 0, 3, 0.02f, -0.05f, 0};
+		StereoField box = {.planes = 3, .plane = {{-11.8f, 0, 0.16f}, {4.4f, -0.08f, 0}, {-8.4f, 0.08f, 0}}};
+		const StereoField *on = way == 1 ? &flat : way >= 3 ? &box : &shape;
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		Stereo_dx = 0;
+		BitmapData_fillRect(c, Rectangle_new(0, 0, W, H), 0xFFFF0000u);
+		Stereo_field(on);
+		BitmapData_copyPixels(c, half, Rectangle_new(0, 0, 50, 80), Point_new(30, 20), true);
+		BitmapData_copyPixels(c, rest, Rectangle_new(0, 0, 50, 80), Point_new(80, 20), true);
+		Stereo_field(NULL);
+		BitmapData_copyPixels(c, half, Rectangle_new(0, 0, 50, 10), Point_new(30, 105), true); /* after it: as ever */
+		BitmapData_draw(screen, c, &one, NULL, NULL, NULL, false);
+		Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+		BitmapData_fillRect(right, Rectangle_new(0, 0, W, H), 0xFF000000u);
+		Gpu_playSoftware(&Gpu_list, right, true);
+		if (f % 8 < 6) {
+			continue; /* (the canvas is a surface then) */
+		}
+		GpuField g = {*on, (float)Stereo_maxShift / 8};
+		for (int y = 20; y < 100; y++) {
+			for (int x = 0; x < W; x++) {
+				uint32_t l = BitmapData_getPixel32(screen, x, y), r = BitmapData_getPixel32(right, x, y);
+				uint32_t want = x >= 30 && x < 130 ? 0xFF000000u + (uint32_t)(y - 20) * 512 + (uint32_t)(x - 30) * 2 : 0xFFFF0000u;
+				float from = (float)x + 0.5f;
+				for (int k = 0; k < 60; k++) { /* the place that the shape moves here */
+					from = (float)x + 0.5f - Gpu_fieldAt(&g, from, (float)y + 0.5f);
+				}
+				bool in = from > 31.5f && from < 128.5f, out = from < 28.5f || from > 131.5f;
+				bool good = in ? (r >> 16 & 255) == 0 && fabsf((float)(r & 255) - (from - 30.5f) * 2) < 2.5f && abs((int)(r >> 8 & 255) - (y - 20) * 2) <= 2 : !out || r == 0xFFFF0000u;
+				if ((l != want || !good) && bad++ < 8) {
+					printf("frame %d at %d %d: left %08x, not %08x; right %08x, from %.2f\n", f, x, y, (unsigned)l, (unsigned)want, (unsigned)r, from);
+				}
+			}
+		}
+		for (int x = 0; x < W; x++) {
+			uint32_t r = BitmapData_getPixel32(right, x, 107), want = x >= 30 && x < 80 ? 0xFF000000u + 2 * 512 + (uint32_t)(x - 30) * 2 : 0xFFFF0000u;
+			if (r != want && bad++ < 8) {
+				printf("frame %d, after the shape, at %d: %08x, not %08x\n", f, x, (unsigned)r, (unsigned)want);
+			}
+		}
+		if (way >= 3) { /* its faces: they fill the picture, and have the box's shift at each corner */
+			GpuFieldFace face[3];
+			int n = Gpu_fieldFaces(&g, 30, 20, 130, 100, face);
+			float area = 0;
+			for (int i = 0; i < n; i++) {
+				for (int k = 0; k < face[i].n; k++) {
+					const float *p = face[i].at[k], *q = face[i].at[(k + 1) % face[i].n];
+					area += (p[0] * q[1] - q[0] * p[1]) / 2;
+					if (fabsf(p[2] - Gpu_fieldAt(&g, p[0], p[1])) > 0.01f && bad++ < 8) {
+						printf("face %d, corner %d: %.3f, not %.3f\n", i, k, p[2], Gpu_fieldAt(&g, p[0], p[1]));
+					}
+				}
+			}
+			if (n != 3 || fabsf(area - 100 * 80) > 1) {
+				bad++, printf("%d faces fill %.1f\n", n, area);
+			}
+			continue;
+		}
+		/* the pieces: they fill the picture, and say the same shift as the shape */
+		static GpuFieldCell cell[GPU_FIELD_CELLS];
+		int n = Gpu_fieldCells(&g, 3.5f, 7, 150, 111, cell, GPU_FIELD_CELLS);
+		float area = 0;
+		for (int i = 0; i < n; i++) {
+			const GpuFieldCell *q = &cell[i];
+			area += (q->x1 - q->x0) * (q->y1 - q->y0);
+			float mid = (q->shift[0] + q->shift[1] + q->shift[2] + q->shift[3]) / 4, is = Gpu_fieldAt(&g, (q->x0 + q->x1) / 2, (q->y0 + q->y1) / 2);
+			if (fabsf(mid - is) > 0.3f && bad++ < 8) {
+				printf("piece %d of %d has %.3f in its middle, not %.3f\n", i, n, mid, is);
+			}
+		}
+		if (fabsf(area - 146.5f * 104) > 1 || (way == 1 && n != 1)) {
+			bad++, printf("%d pieces fill %.1f\n", n, area);
+		}
+	}
+	printf("%d wrong\n", bad);
+	if (bad) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @stereo_picture */
 static int check_stereo_picture(int argc, char **argv)
 {

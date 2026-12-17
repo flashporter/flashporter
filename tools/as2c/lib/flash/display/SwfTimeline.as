@@ -86,8 +86,10 @@ package flash.display
 			if (c.kind == SwfCharacter.EDITTEXT)
 				return textField(c);
 			var linked:DisplayObject = symbolCreate(id); // its constructor attaches the timeline
-			if (linked != null)
+			if (linked != null) {
+				c.linked = true;
 				return linked;
+			}
 			if (c.kind == SwfCharacter.BUTTON)
 				return new SimpleButton(state(c.states[0]), state(c.states[1]), state(c.states[2]), state(c.states[3]));
 			var clip:MovieClip = new MovieClip();
@@ -155,10 +157,21 @@ package flash.display
 			var c:Array = e.color, was:Array = before.color;
 			if (c == null && was != null)
 				o.setOwnColorTransform([1, 1, 1, 1, 0, 0, 0, 0]);
-			else if (c != null && (was == null || c.join() != was.join()))
+			else if (c != null && (was == null || !sameColor(c, was)))
 				o.setOwnColorTransform(c);
 			if (e.blend != before.blend)
 				o.blendMode = BLEND_MODES[e.blend];
+		}
+
+		// (they were compared as texts: 16 numbers written out for every object that fades, a few milliseconds a frame)
+		private static function sameColor(a:Array, b:Array):Boolean
+		{
+			if (a == b)
+				return true;
+			for (var i:int = 0; i < 8; i++)
+				if (a[i] != b[i])
+					return false;
+			return true;
 		}
 
 		private static function transformOn(o:DisplayObject, e:SwfPlace):void

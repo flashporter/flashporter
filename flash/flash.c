@@ -1137,6 +1137,14 @@ static inline void draw_over(uint32_t *d, uint32_t sp, bool dstTransparent)
 	}
 }
 
+/* n / d rounded down, inv = 0xFFFFFFFF / d: the ARM11 has no divide instruction, three channels share one division.
+   n < 2^32: n * inv >> 32 is the quotient or one less */
+static inline uint32_t div_by(uint32_t n, uint32_t d, uint32_t inv)
+{
+	uint32_t q = (uint32_t)(((uint64_t)n * inv) >> 32);
+	return n - q * d >= d ? q + 1 : q;
+}
+
 static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, const Matrix *matrix,
 	const ColorTransform *colorTransform, NativeBlendMode mode, const Rectangle *clipRect, bool smoothing)
 {
@@ -1228,6 +1236,9 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 		int32_t n = c.x1 > c.x0 ? c.x1 - c.x0 : 1;
 		int32_t *fxs = malloc(sizeof(int32_t) * (size_t)n);
 		int32_t maxX = (source->width - 1) << 16, maxY = (source->height - 1) << 16;
+		const int32_t lastX = source->width - 1;
+		const uint32_t force = source->transparent ? 0 : 0xFF000000u;
+		const bool intoAlpha = self->transparent, over_ = mode == BLEND_NORMAL && colorTransform == NULL;
 		for (int32_t x = c.x0; x < c.x1; x++) {
 			Number sx = (x + 0.5 - m.tx) / m.a - 0.5;
 			int32_t f = (int32_t)as3_floor(sx * 65536.0);
@@ -1235,6 +1246,13 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 			   column and row, and the edge clamp painted them (2x of 1x1 gave 3x3: audit GFX-05) */
 			fxs[x - c.x0] = sx + 0.5 < 0 || sx + 0.5 >= source->width ? -1 : f < 0 ? 0 : f > maxX ? maxX : f;
 		}
+		/* from..to: the pixels that show the source. unit: not scaled, one source pixel to the next (the first and the last
+		   one may be held at the edge) */
+		int32_t from = c.x0, to = c.x1;
+		while (from < to && fxs[from - c.x0] < 0) { from++; }
+		while (to > from && fxs[to - 1 - c.x0] < 0) { to--; }
+		bool unit = m.a == 1;
+		for (int32_t x = from + 2; unit && x < to - 1; x++) { unit = fxs[x - c.x0] - fxs[x - 1 - c.x0] == 65536; }
 		for (int32_t y = c.y0; y < c.y1; y++) {
 			Number syf = (y + 0.5 - m.ty) / m.d - 0.5;
 			if (syf + 0.5 < 0 || syf + 0.5 >= source->height) {
@@ -1246,24 +1264,53 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 			uint32_t wy = ((uint32_t)fy >> 8) & 255;
 			const uint32_t *row0 = &source->pixels[y0 * source->width], *row1 = &source->pixels[y1 * source->width];
 			uint32_t *drow = &self->pixels[y * self->width];
-			for (int32_t x = c.x0; x < c.x1; x++) {
+			/* the source columns up to runEnd are one colour in both rows, from the one that was looked at on */
+			int32_t runEnd = -1, have = -2;
+			uint32_t haveRb = 0, haveG = 0; /* column `have`: both rows mixed by wy, 8.8 bits a channel (opaque pixels) */
+			for (int32_t x = from; x < to; x++) {
 				int32_t fx = fxs[x - c.x0];
-				if (fx < 0) {
+				int32_t x0 = fx >> 16, x1 = x0 < lastX ? x0 + 1 : x0;
+				if (over_) { /* what most pixels of a drawing are: nothing, or inside an area of one colour */
+					uint32_t one = row0[x0];
+					if (x0 > runEnd && row1[x0] == one) {
+						runEnd = x0;
+						while (runEnd < lastX && row0[runEnd + 1] == one && row1[runEnd + 1] == one) { runEnd++; }
+					}
+					one |= force;
+					if (x1 <= runEnd && (one >> 24 == 0 || one >> 24 == 255)) {
+						int32_t more = 0; /* the pixels after this one that are the same */
+						if (unit && x > from && x < to - 1) {
+							more = runEnd == lastX || runEnd - x0 > to - 1 - x ? to - 2 - x : runEnd - x0 - 1;
+						}
+						if (one != 0 && one >> 24 == 255) {
+							for (uint32_t *d = &drow[x], *end = d + more; d <= end; d++) { *d = one; }
+						}
+						x += more;
+						continue;
+					}
+				}
+				uint32_t p00 = row0[x0] | force, p10 = row0[x1] | force, p01 = row1[x0] | force, p11 = row1[x1] | force;
+				uint32_t any = p00 | p10 | p01 | p11, all = p00 & p10 & p01 & p11;
+				if (over_ && any >> 24 == 0) {
 					continue;
 				}
-				int32_t x0 = fx >> 16, x1 = x0 + 1 < source->width ? x0 + 1 : x0;
 				uint32_t wx = ((uint32_t)fx >> 8) & 255;
-				uint32_t p00 = row0[x0], p10 = row0[x1], p01 = row1[x0], p11 = row1[x1];
-				if (!source->transparent) {
-					p00 |= 0xFF000000u, p10 |= 0xFF000000u, p01 |= 0xFF000000u, p11 |= 0xFF000000u;
-				}
 				uint32_t w00 = (256 - wx) * (256 - wy), w10 = wx * (256 - wy), w01 = (256 - wx) * wy, w11 = wx * wy; /* sum = 65536 */
 				uint32_t sp;
-				if ((p00 & p10 & p01 & p11) >> 24 == 255) {
-					/* all four opaque: plain interpolation per channel */
-					uint32_t r = (((p00 >> 16) & 255) * w00 + ((p10 >> 16) & 255) * w10 + ((p01 >> 16) & 255) * w01 + ((p11 >> 16) & 255) * w11) >> 16;
-					uint32_t g = (((p00 >> 8) & 255) * w00 + ((p10 >> 8) & 255) * w10 + ((p01 >> 8) & 255) * w01 + ((p11 >> 8) & 255) * w11) >> 16;
-					uint32_t b = ((p00 & 255) * w00 + (p10 & 255) * w10 + (p01 & 255) * w01 + (p11 & 255) * w11) >> 16;
+				if (all >> 24 == 255) {
+					/* all four opaque: plain interpolation per channel, first down the columns (two channels at once, and the
+					   right column is the next pixel's left one), then across: the same sum as of the four weights */
+					uint32_t leftRb = haveRb, leftG = haveG;
+					if (have != x0) {
+						leftRb = (p00 & 0xFF00FFu) * (256 - wy) + (p01 & 0xFF00FFu) * wy;
+						leftG = ((p00 >> 8) & 255) * (256 - wy) + ((p01 >> 8) & 255) * wy;
+					}
+					haveRb = (p10 & 0xFF00FFu) * (256 - wy) + (p11 & 0xFF00FFu) * wy;
+					haveG = ((p10 >> 8) & 255) * (256 - wy) + ((p11 >> 8) & 255) * wy;
+					have = x1;
+					uint32_t r = ((leftRb >> 16) * (256 - wx) + (haveRb >> 16) * wx) >> 16;
+					uint32_t g = (leftG * (256 - wx) + haveG * wx) >> 16;
+					uint32_t b = ((leftRb & 0xFFFF) * (256 - wx) + (haveRb & 0xFFFF) * wx) >> 16;
 					sp = 0xFF000000u | (r << 16) | (g << 8) | b;
 				} else {
 					/* interpolate with colours weighted by their alpha (premultiplied) */
@@ -1276,12 +1323,22 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 						sp = 0;
 					} else {
 						uint32_t k00 = (a00 * w00) >> 8, k10 = (a10 * w10) >> 8, k01 = (a01 * w01) >> 8, k11 = (a11 * w11) >> 8;
-						uint32_t r = (((p00 >> 16) & 255) * k00 + ((p10 >> 16) & 255) * k10 + ((p01 >> 16) & 255) * k01 + ((p11 >> 16) & 255) * k11) / aw;
-						uint32_t g = (((p00 >> 8) & 255) * k00 + ((p10 >> 8) & 255) * k10 + ((p01 >> 8) & 255) * k01 + ((p11 >> 8) & 255) * k11) / aw;
-						uint32_t b = ((p00 & 255) * k00 + (p10 & 255) * k10 + (p01 & 255) * k01 + (p11 & 255) * k11) / aw;
+						uint32_t r, g, b;
+						if ((any ^ all) << 8 == 0 && k00 + k10 + k01 + k11 == aw) { /* one colour, only the alpha differs: an edge */
+							r = (p00 >> 16) & 255, g = (p00 >> 8) & 255, b = p00 & 255;
+						} else {
+							uint32_t inv = 0xFFFFFFFFu / aw;
+							r = div_by(((p00 >> 16) & 255) * k00 + ((p10 >> 16) & 255) * k10 + ((p01 >> 16) & 255) * k01 + ((p11 >> 16) & 255) * k11, aw, inv);
+							g = div_by(((p00 >> 8) & 255) * k00 + ((p10 >> 8) & 255) * k10 + ((p01 >> 8) & 255) * k01 + ((p11 >> 8) & 255) * k11, aw, inv);
+							b = div_by((p00 & 255) * k00 + (p10 & 255) * k10 + (p01 & 255) * k01 + (p11 & 255) * k11, aw, inv);
+						}
 						uint32_t a = aw >> 8;
 						sp = ((a > 255 ? 255 : a) << 24) | ((r > 255 ? 255 : r) << 16) | ((g > 255 ? 255 : g) << 8) | (b > 255 ? 255 : b);
 					}
+				}
+				if (over_) {
+					draw_over(&drow[x], sp, intoAlpha);
+					continue;
 				}
 				if (colorTransform) {
 					sp = apply_ct(sp, colorTransform);
@@ -1867,6 +1924,22 @@ int32_t Stereo_enter(float depth)
 void Stereo_leave(int32_t was)
 {
 	Stereo_dx = was;
+}
+
+static struct { bool on; StereoField f; } field;
+
+void Stereo_field(const StereoField *f)
+{
+	field.on = f != NULL && Stereo_maxShift > 0;
+	if (f != NULL) {
+		Stereo_wanted = true;
+		field.f = *f;
+	}
+}
+
+const StereoField *Stereo_fieldNow(void)
+{
+	return field.on ? &field.f : NULL;
 }
 
 static struct { bool on; Number ground, rise; float nearest; } standing;
@@ -2787,7 +2860,7 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
 		BitmapData_copyPixels(self, source, sourceRect, destPoint, mergeAlpha);
 		return;
 	}
-	if (Gpu_recording && source != self && alphaBitmap != self) {
+	if (source != self && alphaBitmap != self && Gpu_drawsInto(self)) { /* (a layer of DisplayObject.renderClipped is none: it was made twice) */
 		/* a GPU target: make only the rectangle the CPU path would actually copy (clipped to source,
 		   target and mask), then record a copy of that piece. */
 		int32_t sx0 = (int32_t)as3_floor(sourceRect.x), sy0 = (int32_t)as3_floor(sourceRect.y);
@@ -2870,6 +2943,18 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
 		const uint32_t *srow = &source->pixels[(sy0 + j) * source->width + sx0];
 		const uint32_t *arow = &alphaBitmap->pixels[(ay0 + j) * alphaBitmap->width + ax0];
 		uint32_t *drow = &self->pixels[(dy0 + j) * self->width + dx0];
+		if (!mergeAlpha && !same && alphaBitmap != self && source->transparent && alphaBitmap->transparent && self->transparent) {
+			/* a masked picture (DisplayObject.renderClipped): where one of the two is nothing or all, no product */
+			for (int32_t i = 0; i < w; i++) {
+				uint32_t sp = srow[i], ma = arow[i] >> 24;
+				if (ma != 255) {
+					uint32_t sa = sp >> 24;
+					sp = (sp & 0x00FFFFFFu) | (sa == 255 ? ma : ma == 0 || sa == 0 ? 0 : (sa * ma + 127) / 255) << 24;
+				}
+				drow[i] = sp;
+			}
+			continue;
+		}
 		for (int32_t ii = 0; ii < w; ii++) {
 			int32_t i = leftward ? w - 1 - ii : ii;
 			uint32_t sp = srow[i], sa = source->transparent ? sp >> 24 : 255;

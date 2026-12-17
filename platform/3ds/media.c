@@ -390,9 +390,6 @@ static int load_now(const char *embedName, Number *lengthMs)
 	if (soundCount >= MAX_SOUNDS) {
 		return -1;
 	}
-	if (soundCount == 0) {
-		as3_gc_skip_root(sounds, sizeof sounds); /* names, paths, malloc and linear memory: no block (as3gc.c) */
-	}
 	LoadedSound *s = &sounds[soundCount];
 	memset(s, 0, sizeof *s);
 	snprintf(s->name, sizeof s->name, "%s", embedName);
@@ -466,9 +463,6 @@ static int fromPcm_now(FlashPcmRead read, void *from, uint32_t samples, int chan
 	if (channels < 1 || channels > 2 || rate == 0 || samples == 0) {
 		return -1;
 	}
-	if (soundCount == 0) {
-		as3_gc_skip_root(sounds, sizeof sounds);
-	}
 	int id = -1;
 	u64 now = osGetTime();
 	for (int i = 0; i < soundCount; i++) {
@@ -519,6 +513,7 @@ static int fromPcm_now(FlashPcmRead read, void *from, uint32_t samples, int chan
 	s->channels = (uint32_t)channels;
 	enum { PART = 2048 };
 	static int16_t part[2 * PART];
+	AS3_SKIP_ROOT_ONCE(part);
 	for (uint32_t i = 0, n; i < s->samples; i += n) {
 		n = s->samples - i < PART / step ? s->samples - i : PART / step;
 		read(from, i * step, part, n * step);
@@ -1067,6 +1062,9 @@ static void guard_stop(void)
 
 void Media3ds_frame(void)
 {
+	/* names, paths, malloc and linear memory: no block (as3gc.c). Here, not at the first sound: a program without one had
+	   its 240 KB scanned at every minor collection, 1.5 ms of 3 (Azahar, 2026-12-17) */
+	AS3_SKIP_ROOT_ONCE(sounds);
 	media_lock();
 	polled();
 	frame_now();

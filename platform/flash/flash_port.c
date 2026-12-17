@@ -432,6 +432,9 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 		   drawn pixel by pixel goes into it through small layer bitmaps) */
 		stagePicture = BitmapData_new(stageWidth, stageHeight, false, 0xFF000000u | color);
 		Gpu_autoSurfaces = true;
+#ifdef __3DS__
+		Gpu_maskLayers = true;
+#endif
 		Gpu_noteHook = Port_note;
 	}
 	Stage3D_presentHook = stage3d_present; /* Stage3D.present draws into the stage picture */
@@ -1122,6 +1125,29 @@ static Rectangle shown_part(void)
 {
 	return view_on() ? view : Rectangle_new(0, 0, Flash_stageW, Flash_stageH);
 }
+/* A part that reaches past the stage (a view as wide as the screen when the side panels went to the lower one): the stage
+   picture is that part, else the whole stage. ADAPTATION: Flash shows nothing outside the stage of a page */
+static bool view_beyond(void)
+{
+	return view_on() && !windowOn &&
+		(view.x < 0 || view.y < 0 || view.x + view.width > Flash_stageW || view.y + view.height > Flash_stageH);
+}
+static Rectangle picture_part(void)
+{
+	return view_beyond() ? view : Rectangle_new(0, 0, Flash_stageW, Flash_stageH);
+}
+/* before a frame: the stage picture has the size of what it shows */
+static void picture_size(void)
+{
+	Rectangle p = picture_part();
+	int w = (int)ceil(p.width), h = (int)ceil(p.height);
+	if (stagePicture->width == w && stagePicture->height == h) {
+		return;
+	}
+	stagePicture = BitmapData_new(w, h, false, 0xFF000000u | stageColor);
+	const As3Class *display = as3_class_named("DisplayObject");
+	dyn_set(any_class(display), "layerTarget", any_raw(stagePicture));
+}
 static int window_w(void) { Rectangle p = shown_part(); return p.width < FLASH_SCREEN_W ? (int)p.width : FLASH_SCREEN_W; }
 static int window_h(void) { Rectangle p = shown_part(); return p.height < FLASH_SCREEN_H ? (int)p.height : FLASH_SCREEN_H; }
 
@@ -1182,9 +1208,11 @@ static void window_update(void)
 static void gpu_stage(void)
 {
 	Gpu_recording = true;
-	BitmapData_fillRect(stagePicture, Rectangle_new(0, 0, Flash_stageW, Flash_stageH), 0xFF000000u | stageColor);
+	Rectangle part = picture_part();
+	bool beyond = view_beyond();
+	BitmapData_fillRect(stagePicture, Rectangle_new(0, 0, stagePicture->width, stagePicture->height), 0xFF000000u | stageColor);
 	stage3d_composite(); /* Stage3D content is behind the display list */
-	render_into(stagePicture, 1, 0, 0);
+	render_into(stagePicture, 1, -part.x, -part.y);
 	Gpu_recording = false;
 	/* the scene is the stage at the size the top screen shows it (never larger than the stage): every
 	   draw lands at its final size, and a large stage needs no large texture (480x540 -> 213x240) */
@@ -1194,20 +1222,20 @@ static void gpu_stage(void)
 		s = 1;
 	}
 	/* the top-screen window: the scene is the whole stage 1:1, the GPU player shows the window of it */
-	Port_windowed = windowOn || view_on();
+	Port_windowed = windowOn || (view_on() && !beyond);
 	Port_windowW = windowOn ? window_w() : 0;
 	Port_windowH = windowOn ? window_h() : 0;
 	Port_tall = Flash_game.tall;
 	Port_windowX = windowOn ? (int)windowX : 0;
 	Port_windowY = windowOn ? (int)windowY : 0;
-	if (view_on() && !windowOn) {
+	if (view_on() && !windowOn && !beyond) {
 		Port_windowX = (int)(view.x * s + 0.5), Port_windowY = (int)(view.y * s + 0.5);
 		Port_windowW = (int)(view.width * s + 0.5), Port_windowH = (int)(view.height * s + 0.5);
 	}
 	Port_viewCount = 1;
-	Port_views[0] = (PortView){NULL, 0, 0, (float)s, (float)ceil(Flash_stageW * s), (float)ceil(Flash_stageH * s), {1, 1, 1, 1}};
-	Port_sceneW = (int)ceil(Flash_stageW * s);
-	Port_sceneH = (int)ceil(Flash_stageH * s);
+	Port_views[0] = (PortView){NULL, 0, 0, (float)s, (float)ceil(part.width * s), (float)ceil(part.height * s), {1, 1, 1, 1}};
+	Port_sceneW = (int)ceil(part.width * s);
+	Port_sceneH = (int)ceil(part.height * s);
 	Number sb, bx, by;
 	Flash_fitBottom(&sb, &bx, &by);
 	Port_mirrorScale = (float)(sb / s), Port_mirrorX = (float)bx, Port_mirrorY = (float)by;
@@ -1750,6 +1778,7 @@ void Flash_frame(void)
 	part_mark(-1);
 	Stereo_dx = 0; /* a throw out of a draw skips its Stereo_leave */
 	if (Flash_gpu) {
+		picture_size();
 		Gpu_beginFrame(stagePicture); /* a new, empty display list */
 		/* the layer bitmaps of the last frame may be used again: here, before the game's own draws (a
 		   vector shape drawn into a GPU-recorded camera buffer uses one too, DisplayObject.drawContent);
@@ -1890,7 +1919,8 @@ BitmapData *Flash_render(void)
 	if (Flash_gpu) {
 		/* the stage picture (played by Flash_frame on the PC) scaled as the GPU shows it (smooth) */
 		BitmapData_fillRect(screen, Rectangle_new(0, 0, FLASH_SCREEN_W, FLASH_SCREEN_H), 0xFF000000u);
-		Matrix m = {s, 0, 0, s, ox, oy};
+		Rectangle part = picture_part();
+		Matrix m = {s, 0, 0, s, ox + as3_floor(part.x * s + 0.5), oy + as3_floor(part.y * s + 0.5)};
 		BitmapData_draw(screen, stagePicture, &m, NULL, NULL, NULL, s != as3_floor(s));
 		view_edges(screen);
 		return screen;
@@ -1931,15 +1961,16 @@ BitmapData *Flash_renderRight(void)
 	if (right == NULL) {
 		right = BitmapData_new(FLASH_SCREEN_W, FLASH_SCREEN_H, false, 0xFF000000u);
 	}
-	if (rightStage == NULL || rightStage->width != Flash_stageW || rightStage->height != Flash_stageH) {
-		rightStage = BitmapData_new(Flash_stageW, Flash_stageH, false, 0xFF000000u);
+	if (rightStage == NULL || rightStage->width != stagePicture->width || rightStage->height != stagePicture->height) {
+		rightStage = BitmapData_new(stagePicture->width, stagePicture->height, false, 0xFF000000u);
 	}
-	BitmapData_fillRect(rightStage, Rectangle_new(0, 0, Flash_stageW, Flash_stageH), 0xFF000000u | stageColor);
+	BitmapData_fillRect(rightStage, Rectangle_new(0, 0, rightStage->width, rightStage->height), 0xFF000000u | stageColor);
 	Gpu_playSoftware(&Gpu_list, rightStage, true);
 	Number s, ox, oy;
 	Flash_fit(&s, &ox, &oy);
 	BitmapData_fillRect(right, Rectangle_new(0, 0, FLASH_SCREEN_W, FLASH_SCREEN_H), 0xFF000000u);
-	Matrix m = {s, 0, 0, s, ox, oy};
+	Rectangle part = picture_part();
+	Matrix m = {s, 0, 0, s, ox + as3_floor(part.x * s + 0.5), oy + as3_floor(part.y * s + 0.5)};
 	BitmapData_draw(right, rightStage, &m, NULL, NULL, NULL, s != as3_floor(s));
 	view_edges(right);
 	return right;

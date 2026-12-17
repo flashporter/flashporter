@@ -5,17 +5,18 @@
  *   problem.txt   only when something went wrong: a line for each thing, with its frame
  *   runtime.log, stderr.txt, crash.txt   put there when the game starts the next time (until then: in the data folder)
  *
- * Before, only the last play was there (play_record.txt): who opened the game again after a crash lost it. The last
- * PLAYS_KEPT are kept, and of the older ones the last PROBLEMS_KEPT with a problem.txt. tools/plays.py lists them, plays
- * them again and makes tests of them. */
+ * Nothing is deleted: not a play, not a log (before 2026-12-17 the last 5 plays were kept, and 10 with a problem; a play
+ * that was needed later was gone). The logs of a run without a folder (a test script's, or on a slow card) go to
+ * <data folder>/logs/<number>_runtime.log ... tools/plays.py lists the plays, plays them again and makes tests of them. */
 #ifndef FLASHPORTER_PLAYS_H
 #define FLASHPORTER_PLAYS_H
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 
-/* before the game, its log files and its crash file are opened: the last play's log files go to its folder,
-   old plays go, and a new folder with the save files is made. NULL: no card */
+/* before anything writes a log: the last run's log files go where they are kept. At every start, with a test script too */
+void Plays_keepLogs(const char *dataRoot);
+/* after it, before the game is opened: a new folder with the save files is made. NULL: no card */
 FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float slider);
 /* A SLOW CARD: a nearly full one, on which the console looks for free room for ten seconds and more at every new file
    (a person's console, 2026-12-04: 12.6 s each; 37 s until a game began, 39 s and 13 s of it standing still while the

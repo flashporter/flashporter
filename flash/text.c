@@ -10,7 +10,9 @@ const char *TextField_fontRoot = "assets/fonts";
 
 typedef struct Glyph {
 	uint32_t code; /* the code point, sorted: a binary search finds it */
-	uint8_t advance, w, h;
+	uint8_t w, h;
+	uint16_t advance; /* in 1/256 pixel: whole in a pixel font; a smooth one's letters rounded each to a pixel made "Lvl.MAX" 4 of 45
+	                     pixels wider, and it broke into two lines (GROW CUBE, 2026-12-17) */
 	int8_t xoff, yoff;
 	uint8_t *alpha;
 } Glyph;
@@ -26,6 +28,7 @@ typedef struct Font {
 
 #define FONT_MAGIC 0x544E4F46u /* "FONT", the first word of format 2 */
 #define FONT_VERSION 2
+#define FONT_VERSION_FINE 3 /* as 2, after each glyph's advance a byte with its 256ths of a pixel */
 #define FONT_MAX_GLYPHS 65536
 
 static Font *fonts;
@@ -40,13 +43,13 @@ static const char *font_file(const char *name)
 }
 
 /* one glyph entry after its code point: 5 header bytes then w*h alpha bytes */
-static bool glyph_read(Glyph *gl, FILE *in)
+static bool glyph_read(Glyph *gl, FILE *in, bool fine)
 {
-	uint8_t g[5];
-	if (fread(g, 5, 1, in) != 1) {
+	uint8_t g[5], part = 0;
+	if (fread(g, 1, 1, in) != 1 || (fine && fread(&part, 1, 1, in) != 1) || fread(g + 1, 4, 1, in) != 1) {
 		return false;
 	}
-	gl->advance = g[0];
+	gl->advance = (uint16_t)(g[0] << 8 | part);
 	gl->w = g[1];
 	gl->h = g[2];
 	gl->xoff = (int8_t)g[3];
@@ -75,7 +78,7 @@ static bool font_read(Font *f, const char *name, int size)
 	if (magic == FONT_MAGIC) {
 		uint32_t version = 0, count = 0;
 		int32_t header[3];
-		bool ok = fread(&version, sizeof version, 1, in) == 1 && version == FONT_VERSION &&
+		bool ok = fread(&version, sizeof version, 1, in) == 1 && (version == FONT_VERSION || version == FONT_VERSION_FINE) &&
 			fread(header, sizeof header, 1, in) == 1 && fread(&count, sizeof count, 1, in) == 1 &&
 			count <= FONT_MAX_GLYPHS;
 		if (ok) {
@@ -85,7 +88,7 @@ static bool font_read(Font *f, const char *name, int size)
 			f->glyphs = as3_alloc((count ? count : 1) * sizeof *f->glyphs);
 			for (uint32_t c = 0; c < count; c++) {
 				Glyph *gl = &f->glyphs[c];
-				if (fread(&gl->code, sizeof gl->code, 1, in) != 1 || !glyph_read(gl, in)) {
+				if (fread(&gl->code, sizeof gl->code, 1, in) != 1 || !glyph_read(gl, in, version == FONT_VERSION_FINE)) {
 					ok = false;
 					break;
 				}
@@ -112,7 +115,7 @@ static bool font_read(Font *f, const char *name, int size)
 	for (int c = 0; c < 95; c++) {
 		Glyph *gl = &f->glyphs[c];
 		gl->code = 32u + (uint32_t)c;
-		if (!glyph_read(gl, in)) {
+		if (!glyph_read(gl, in, false)) {
 			break; /* a cut file: what was read stays (as before) */
 		}
 		f->glyphCount = c + 1;
@@ -266,7 +269,7 @@ NativeTextField *NativeTextField_new(void)
 
 static int text_width(Font *f, const char *s, size_t n)
 {
-	int w = 0;
+	int w = 0; /* 1/256 pixel */
 	const unsigned char *p = (const unsigned char *)s;
 	for (size_t i = 0; i < n && p[i];) {
 		int bytes;
@@ -277,7 +280,7 @@ static int text_width(Font *f, const char *s, size_t n)
 		}
 		i += (size_t)bytes;
 	}
-	return w;
+	return (w + 128) >> 8;
 }
 
 /* Breaks the text into lines (explicit newlines, then word wrap). */
@@ -362,7 +365,7 @@ NativeTextLineMetrics NativeTextField_getLineMetrics(NativeTextField *t, uint32_
 int32_t TextRender_advance(const char *font, int32_t size, int32_t code)
 {
 	Glyph *g = font_glyph(font_get(font, size), code > 0 ? (uint32_t)code : 0);
-	return g != NULL ? g->advance : 0;
+	return g != NULL ? (g->advance + 128) >> 8 : 0;
 }
 
 int32_t TextRender_advanceText(const char *font, int32_t size, const char *text)
@@ -436,7 +439,7 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 					uint32_t *dst = &target->pixels[dy * target->width + dx];
 					*dst = BitmapData_blendOver(flash_clamp255(al * alphaMul + alphaOff) << 24 | rgb, *dst, target->transparent);
 				}
-			x += gl->advance;
+			x += gl->advance / 256.0;
 			continue;
 		}
 		/* moved only (no scale, no turn: most texts): the glyph's corner once, its pixels whole steps from it */
@@ -465,6 +468,6 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 				uint32_t *dst = &target->pixels[dy * target->width + dx];
 				*dst = BitmapData_blendOver(src, *dst, target->transparent);
 			}
-		x += gl->advance;
+		x += gl->advance / 256.0;
 	}
 }

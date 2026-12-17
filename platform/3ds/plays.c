@@ -8,9 +8,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define PLAYS_KEPT 5
-#define PROBLEMS_KEPT 10
-
 static char root[160], folder[200]; /* the data folder; this play's folder, "" = none */
 
 static bool copy_file(const char *from, const char *to)
@@ -78,25 +75,6 @@ static void names_free(char **names, int count)
 	for (int i = 0; i < count; i++)
 		free(names[i]);
 	free(names);
-}
-
-/* a play's folder: it has files only */
-static void remove_play(const char *dir)
-{
-	char **names, path[900];
-	int n = names_in(dir, "", &names);
-	for (int i = 0; i < n; i++) {
-		snprintf(path, sizeof path, "%s/%s", dir, names[i]);
-		remove(path);
-	}
-	names_free(names, n);
-	rmdir(dir);
-}
-
-static int newest_first(const void *a, const void *b)
-{
-	int x = *(const int *)a, y = *(const int *)b;
-	return x < y ? 1 : x > y ? -1 : 0;
 }
 
 /* the save files into this play's folder; how many could not be copied */
@@ -176,34 +154,41 @@ static bool new_folder(const char *path)
 	return !Plays_slowCard((uint32_t)(osGetTime() - t)) && made;
 }
 
-FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float slider)
+/* the highest number that a name in dir begins with; 0: none */
+static int last_number(const char *dir)
 {
-	char plays[180], path[600], to[600];
-	snprintf(root, sizeof root, "%s", dataRoot);
-	snprintf(plays, sizeof plays, "%s/plays", root);
-	if (is_there(root, "slow_card", false)) {
-		return NULL;
-	}
-	if (!is_there(root, "plays", false) && !new_folder(plays)) {
-		return NULL;
-	}
-	int numbers[256], count = 0;
 	char **names;
-	int n = names_in(plays, "", &names);
-	for (int i = 0; i < n; i++)
-		if (count < 256 && atoi(names[i]) > 0) {
-			numbers[count++] = atoi(names[i]);
-		}
+	int n = names_in(dir, "", &names), last = 0;
+	for (int i = 0; i < n; i++) {
+		int number = atoi(names[i]);
+		last = number > last ? number : last;
+	}
 	names_free(names, n);
-	qsort(numbers, (size_t)count, sizeof *numbers, newest_first);
-	if (count > 0) {
-		/* the log files in the data folder are the last play's: they go to its folder (a play that just stops, its
-		   console switched off or the crash handler broken too, has nothing else to say why). It had a problem if it
-		   said so, or crashed (the crash handler writes crash.txt only: the program may be broken) */
-		snprintf(folder, sizeof folder, "%s/%04d", plays, numbers[0]);
-		if (log_of_play()) {
+	return last;
+}
+
+void Plays_keepLogs(const char *dataRoot)
+{
+	static const char *const logs[] = {"runtime.log", "stderr.txt", "crash.txt"};
+	char dir[180], path[600], to[600];
+	snprintf(root, sizeof root, "%s", dataRoot);
+	bool any = false;
+	for (size_t i = 0; i < sizeof logs / sizeof logs[0]; i++) {
+		any = is_there(root, logs[i], true) || any;
+	}
+	if (!any) {
+		root[0] = 0;
+		return;
+	}
+	/* the last play's go to its folder (a play that just stops, its console switched off or the crash handler broken too, has
+	   nothing else to say why). It had a problem if it said so, or crashed (the crash handler writes crash.txt only: the
+	   program may be broken) */
+	snprintf(dir, sizeof dir, "%s/plays", root);
+	int last = last_number(dir);
+	if (last > 0 && log_of_play()) {
+		snprintf(folder, sizeof folder, "%s/%04d", dir, last);
+		if (!is_there(folder, "runtime.log", false)) {
 			bool crashed = is_there(root, "crash.txt", true);
-			static const char *const logs[] = {"runtime.log", "stderr.txt", "crash.txt"};
 			for (size_t i = 0; i < sizeof logs / sizeof logs[0]; i++) {
 				snprintf(path, sizeof path, "%s/%s", root, logs[i]);
 				snprintf(to, sizeof to, "%s/%s", folder, logs[i]);
@@ -215,19 +200,37 @@ FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float sli
 				Plays_problem(0, "crash", "see crash.txt");
 			}
 		}
+		folder[0] = 0;
 	}
-	int problems = 0;
-	for (int i = 0; i < count; i++) {
-		snprintf(path, sizeof path, "%s/%04d", plays, numbers[i]);
-		if (i < PLAYS_KEPT - 1) { /* (the new one is the last of them) */
-			continue;
-		}
-		if (is_there(path, "problem.txt", false) && problems++ < PROBLEMS_KEPT) {
-			continue;
-		}
-		remove_play(path);
+	/* those of a run without a folder (a test script's, or on a slow card): logs/<number>_<name>, or beside the new ones where no
+	   folder can be made */
+	snprintf(dir, sizeof dir, "%s/logs", root);
+	if (!is_there(root, "logs", false) && (is_there(root, "slow_card", false) || !new_folder(dir))) {
+		snprintf(dir, sizeof dir, "%s", root);
 	}
-	snprintf(folder, sizeof folder, "%s/%04d", plays, count > 0 ? numbers[0] + 1 : 1);
+	int number = last_number(dir) + 1;
+	for (size_t i = 0; i < sizeof logs / sizeof logs[0]; i++) {
+		if (is_there(root, logs[i], true)) {
+			snprintf(path, sizeof path, "%s/%s", root, logs[i]);
+			snprintf(to, sizeof to, "%s/%04d_%s", dir, number, logs[i]);
+			rename(path, to);
+		}
+	}
+	root[0] = 0; /* (Plays_begin's: without it, in a test script's run, no card is called slow) */
+}
+
+FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float slider)
+{
+	char plays[180], path[600];
+	snprintf(root, sizeof root, "%s", dataRoot);
+	snprintf(plays, sizeof plays, "%s/plays", root);
+	if (is_there(root, "slow_card", false)) {
+		return NULL;
+	}
+	if (!is_there(root, "plays", false) && !new_folder(plays)) {
+		return NULL;
+	}
+	snprintf(folder, sizeof folder, "%s/%04d", plays, last_number(plays) + 1);
 	if (!new_folder(folder)) {
 		rmdir(folder);
 		folder[0] = 0;

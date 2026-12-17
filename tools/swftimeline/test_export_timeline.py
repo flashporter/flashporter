@@ -81,6 +81,43 @@ class UtfTest(unittest.TestCase):
 
 
 class ExportTest(unittest.TestCase):
+    def test_morph_pose_is_shared_by_player_and_picture_export(self):
+        import swf
+        from test_morph import morph_tag
+        for code in (46, 84):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as folder:
+                out = Path(folder)
+                src = out / "shape.swf"
+                src.write_bytes(fx.swf([
+                    morph_tag(code, None, 100, colors=((255, 0, 0, 255), (0, 0, 255, 255))),
+                    fx.place2(7, 1), fx.show_frame(),
+                    fx.tag(26, struct.pack("<BHH", 17, 1, 65535)), fx.show_frame(),
+                    fx.tag(70, struct.pack("<HHH", 17, 1, 32768)), fx.show_frame(),
+                    fx.tag(26, struct.pack("<BH", 1, 1)), fx.show_frame()]))
+                info = export_timeline.export(src, out, warn=lambda msg: None, compact=True)
+                self.assertEqual(info["skipped"], 0)
+                self.assertEqual(info["pictures"], 3)
+                movie = swf.read(src)
+                plan = swf.morph_pictures(movie)
+                self.assertEqual(movie.root.ratios, {1: 65535, 2: 32768})
+                _, _, chars = read_timeline(out / "timeline.bin")
+                root = chars[0][1]
+                self.assertEqual(root.get("2H"), (4, 0))
+                ids = [root.frame()[0][0]["char"] for _ in range(3)]
+                self.assertEqual(ids, [7, plan[7, 65535], plan[7, 32768]])
+                self.assertEqual(root.frame(), ([], []))
+                pixels = [(out / ("%d.argb" % cid)).read_bytes() for cid in ids]
+                self.assertEqual(len(set(pixels)), 3)
+                # The AVM1 player must swap only the picture on move-only tags.
+                import subprocess
+                generated = out / "actions.c"
+                subprocess.run([sys.executable, str(HERE.parent / "avm1/avm1c.py"), str(src),
+                                "--out", str(generated)], check=True, capture_output=True)
+                rows = generated.read_text(encoding="utf8").split("places_0[] = {")[1].split("};")[0]
+                for frame, cid in enumerate(ids[1:], 2):
+                    self.assertRegex(rows, r"\{%d, 1, -1, [^\n]+, %d\}" % (frame, cid))
+
+
     def test_exported_sprite_outside_root(self):
         # AS2 attachMovie can create a symbol that no display tag places.
         data = fx.swf([fx.sprite(42, [fx.show_frame()]), fx.sprite(43, [fx.show_frame()]),

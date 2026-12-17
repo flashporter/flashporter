@@ -33,3 +33,22 @@ script of frame 2
 255 0 255 2 true
 255 0 255 2 true
 255 0 255 2 true
+held frames 1
+far apart 0
+masked 1 true true
+masked 1 true true
+masked 1 true true
+masked 1 true true
+masked 1 true true
+mask moved 1 true true
+mask moved 1 true true
+mask moved 1 true true
+mask moved 1 true true
+other sizes true true true true true
+taken 1 true
+came back true 1 100 1
+not this one false 100 1
+script 2
+script 1
+script 2
+after the scripts
