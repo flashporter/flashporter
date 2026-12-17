@@ -746,6 +746,7 @@ Any as3_math_fn(const char *name);
 const char *XmlList_toString(const As3List *l);
 const char *XmlList_attribute(const As3List *l, const char *name);
 As3List *XmlList_children(const As3List *l);
+Any as3_xml_add(Any a, Any b); /* XML or XMLList + XML or XMLList: an XMLList of both (E4X) */
 /* E4X list.name: the children of that name of every element of the list */
 As3List *XmlList_child(const As3List *l, const char *name);
 bool Xml_hasOwnProperty(const As3Xml *x, const char *name);

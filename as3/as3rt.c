@@ -2006,6 +2006,10 @@ const char *any_String(Any a)
 
 Any any_add_slow(Any a, Any b)
 {
+	if (a.tag == ANY_T_OBJ && b.tag == ANY_T_OBJ && a.u.p != NULL && b.u.p != NULL &&
+		((const As3Object *)a.u.p)->klass == &As3Xml_class && ((const As3Object *)b.u.p)->klass == &As3Xml_class) {
+		return as3_xml_add(a, b); /* two untyped XML values: an XMLList of both (E4X), not their text */
+	}
 	if (a.tag == ANY_T_STR || b.tag == ANY_T_STR || a.tag == ANY_T_OBJ || b.tag == ANY_T_OBJ) {
 		const char *sa = any_to_str(a), *sb = any_to_str(b);
 		return any_str(AS3_CAT(sa ? sa : "null", sb ? sb : "null"));

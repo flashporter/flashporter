@@ -472,6 +472,10 @@ class EmitExpressions:
             if self.mixed_sign(act, bct):  # uint == int compares the values: 4294967295 != -1
                 return E("((int64_t)%s %s (int64_t)%s)" % (self.paren(a.c), op[:2], self.paren(b.c)), "Boolean")
             return E("(%s %s %s)" % (a.c, op[:2], b.c), "Boolean")
+        if op == "+" and a.t in ("XML", "XMLList") and b.t in ("XML", "XMLList"):
+            # E4X: XML or XMLList + XML or XMLList is an XMLList of both (as3xml.c as3_xml_add). It was a number
+            # addition, its result cast to a pointer
+            return E("as3_xml_add(%s, %s)" % (self.conv(a, "*", "Any"), self.conv(b, "*", "Any")), "*", "Any")
         if op == "+" and (act == "const char *" or bct == "const char *" or act == "Any" or bct == "Any"):
             if act == "Any" or bct == "Any":
                 if act != "const char *" and bct != "const char *":

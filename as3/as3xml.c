@@ -1142,6 +1142,37 @@ const char *XmlList_attribute(const As3List *l, const char *name)
 	return sb_done(&out);
 }
 
+/* E4X a + b where both are XML or XMLList (ECMA-357 11.4.1): a new XMLList of a's items, then b's. as2c added
+   the two as numbers and cast the sum to a pointer: `list1.item + list2.item` crashed (Ruffle's
+   avm2/xml_list_concat). A null side is no XML: the ordinary + then (text or number) */
+static bool xml_add_items(As3List *out, Any v)
+{
+	if (v.tag != ANY_T_OBJ || v.u.p == NULL) {
+		return false;
+	}
+	const As3Class *k = ((const As3Object *)v.u.p)->klass;
+	if (k == &As3Xml_class) {
+		List_push(out, v);
+		return true;
+	}
+	if (!as3_is_list_class(k)) {
+		return false;
+	}
+	const As3List *l = v.u.p;
+	for (uint32_t i = 0; i < l->length; i++)
+		List_push(out, LIST_AT(l, i));
+	return true;
+}
+
+Any as3_xml_add(Any a, Any b)
+{
+	As3List *out = List_new();
+	if (!xml_add_items(out, a) || !xml_add_items(out, b)) {
+		return any_add(a, b);
+	}
+	return any_obj(out);
+}
+
 As3List *XmlList_children(const As3List *l)
 {
 	As3List *out = List_new();
