@@ -4966,11 +4966,38 @@ static Any builtin_method_thunk(void *self, int argc, const Any *argv)
 	return dyn_callv_in(AS3_SCOPE_ALL, t, (const char *)self, argc, argv);
 }
 
+/* Object.prototype.toString (and toLocaleString, the same function in Flash) called on any value, as in
+   `Object.prototype.toString.call(e)`: "[object Name]" of the class the value really is, never the class's own
+   toString ("[object TypeError]" for an error, where e.toString() is "TypeError: Error #..."). Reading it
+   gave undefined, then TypeError #1009 at .call (Ruffle's avm2/constructprop_method) */
+static Any object_tostring_thunk(void *self, int argc, const Any *argv)
+{
+	(void)self, (void)argc, (void)argv;
+	Any t = as3_take_this();
+	bool isClass = false;
+	const As3Class *k = t.tag == ANY_T_STR ? as3_builtin_class("String") : t.tag == ANY_T_BOOL ? as3_builtin_class("Boolean") :
+		t.tag == ANY_T_NUM ? as3_builtin_class("Number") : class_of(t, &isClass);
+	if (k == NULL) {
+		return any_str("[object Object]"); /* (null and undefined: the global object in Flash) */
+	}
+	return any_str(isClass ? AS3_CAT("[class ", k->name, "]") : AS3_CAT("[object ", k->name, "]"));
+}
+
+/* Object.prototype's other methods as values (.call(o, ...)): the object's own one, called on `this` */
+static const char *const OBJECT_METHODS[] = {"valueOf", "hasOwnProperty", "propertyIsEnumerable", "isPrototypeOf",
+	"setPropertyIsEnumerable", NULL};
+
 static void builtin_proto_fill(const As3Class *k, As3Dict *proto)
 {
-	const char *const *names = k == &As3List_class ? ARRAY_METHODS : k == as3_builtin_class("String") ? STRING_METHODS : NULL;
+	const char *const *names = k == &As3List_class ? ARRAY_METHODS : k == as3_builtin_class("String") ? STRING_METHODS :
+		k == &As3Dict_class ? OBJECT_METHODS : NULL;
 	for (int i = 0; names != NULL && names[i] != NULL; i++)
 		Dict_sets(proto, names[i], any_fn3(names[i], (void *)builtin_method_thunk, builtin_method_thunk));
+	if (k == &As3Dict_class) {
+		Any f = any_fn3(NULL, (void *)object_tostring_thunk, object_tostring_thunk);
+		Dict_sets(proto, "toString", f);
+		Dict_sets(proto, "toLocaleString", f);
+	}
 }
 
 /* a prototype's property for an object of class k (its class's, then its superclasses'), not one of
@@ -4987,7 +5014,7 @@ static bool proto_find(const As3Class *k, const char *name, Any *out)
 		}
 		Any v = Dict_gets(e->proto, name);
 		if (v.tag == ANY_T_OBJ && v.u.p != NULL && ((As3Object *)v.u.p)->klass == &As3Closure_class &&
-			((As3Closure *)v.u.p)->thunk == builtin_method_thunk) {
+			(((As3Closure *)v.u.p)->thunk == builtin_method_thunk || ((As3Closure *)v.u.p)->thunk == object_tostring_thunk)) {
 			return false;
 		}
 		*out = v;
