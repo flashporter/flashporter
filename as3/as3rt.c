@@ -5047,6 +5047,66 @@ static bool struct_getter(Any object, const char *name, Any *out)
 	return true;
 }
 
+/* flash.utils.Proxy (tools/as2c/lib/flash/utils/Proxy.as): an object of a subclass of it gets the names its class
+   does not declare through its getProperty, setProperty, callProperty, hasProperty, deleteProperty and, for for..in
+   and for each, nextNameIndex / nextName / nextValue. A name is passed as a QName with the public namespace (""), as
+   Flash passes `p.name` (Ruffle's avm2/proxy_* tests). ADAPTATION: as2c drops namespaces, so a name in another
+   namespace (p.ns::name, or a flash_proxy member) is not told apart. Before, such a read or call was "no such member" */
+static const As3Class *proxy_base(void)
+{
+	static const As3Class *base;
+	static bool looked;
+	if (!looked) {
+		looked = true;
+		for (int i = 0; As3_classTable[i] != NULL; i++) {
+			const As3ClassInfo *ci = info_of(As3_classTable[i]);
+			/* the library's Proxy: called Proxy, with no superclass, and declaring getProperty and nextValue */
+			if (strcmp(As3_classTable[i]->name, "Proxy") == 0 && As3_classTable[i]->super == NULL && ci != NULL) {
+				bool get = false, next = false;
+				for (uint32_t j = 0; j < ci->methodCount; j++) {
+					get = get || strcmp(ci->methods[j].name, "getProperty") == 0;
+					next = next || strcmp(ci->methods[j].name, "nextValue") == 0;
+				}
+				if (get && next) {
+					base = As3_classTable[i];
+				}
+			}
+		}
+	}
+	return base;
+}
+
+static bool is_proxy(const As3Class *k)
+{
+	const As3Class *base = proxy_base();
+	for (; base != NULL && k != NULL; k = k->super) {
+		if (k == base) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static Any proxy_call(Any object, const char *method, int argc, const Any *argv)
+{
+	const As3MethodInfo *m = find_method(((As3Object *)object.u.p)->klass, method, AS3_SCOPE_ALL, false);
+	if (m == NULL || m->thunk == NULL) {
+		missing("Proxy method", object, method);
+		return ANY_UNDEF;
+	}
+	return m->thunk(object.u.p, argc, argv);
+}
+
+static Any proxy_name(const char *name)
+{
+	const As3Class *q = as3_class_named("QName");
+	if (q == NULL) {
+		return any_str(name);
+	}
+	Any args[2] = {any_str(""), any_str(name)};
+	return as3_newv(q, 2, args);
+}
+
 Any dyn_get(Any object, const char *name)
 {
 	return dyn_get_in(AS3_SCOPE_ALL, object, name);
@@ -5189,6 +5249,10 @@ Any dyn_get_in(const As3Class *scope, Any object, const char *name)
 			return Dict_gets(e->props, name);
 		}
 	} else {
+		if (is_proxy(k)) {
+			Any qn = proxy_name(name);
+			return proxy_call(object, "getProperty", 1, &qn);
+		}
 		Any v;
 		if (proto_find(k, name, &v)) {
 			return v;
@@ -5304,6 +5368,11 @@ Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
 	const As3MethodInfo *s = find_method(k, accessor, scope, isClass);
 	if (s != NULL && s->thunk != NULL) {
 		s->thunk(isClass ? NULL : object.u.p, 1, &value);
+		return value;
+	}
+	if (!isClass && is_proxy(k)) {
+		Any args[2] = {proxy_name(name), value};
+		proxy_call(object, "setProperty", 2, args);
 		return value;
 	}
 	if (!isClass) {
@@ -5853,6 +5922,13 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 			return callv_this(Dict_gets(e->props, name), object, argc, argv);
 		}
 	} else {
+		if (is_proxy(k)) {
+			Any *args = as3_alloc(((size_t)argc + 1) * sizeof *args);
+			args[0] = proxy_name(name);
+			for (int i = 0; i < argc; i++)
+				args[i + 1] = argv[i];
+			return proxy_call(object, "callProperty", argc + 1, args);
+		}
 		Any pf;
 		if (useProto && proto_find(k, name, &pf)) {
 			return callv_this(pf, object, argc, argv);
@@ -6047,6 +6123,11 @@ bool dyn_has_in(const As3Class *scope, Any object, Any name)
 			}
 		}
 	}
+	if (!isClass && is_proxy(k) && find_field(k, n, false, scope) == NULL && find_method(k, n, scope, false) == NULL &&
+		find_method(k, AS3_CAT("get_", n), scope, false) == NULL) {
+		/* `name in p` passes the name as it was given (a String), not a QName (Ruffle's proxy_hasproperty) */
+		return any_to_bool(proxy_call(object, "hasProperty", 1, &name));
+	}
 	if (!isClass) {
 		As3Dict *props = dyn_props(object.u.p, k, false);
 		if (props != NULL && Dict_has(props, n)) {
@@ -6152,6 +6233,16 @@ bool dyn_delete(Any object, Any key)
 	if (object.tag == ANY_T_OBJ && ((As3Object *)object.u.p)->klass == &As3Dict_class) {
 		return Dict_delete(object.u.p, key_str(key)) /* an object key: by identity */;
 	}
+	if (object.tag == ANY_T_OBJ && object.u.p != NULL && is_proxy(((As3Object *)object.u.p)->klass)) {
+		const As3Class *k = ((As3Object *)object.u.p)->klass;
+		const char *n = any_to_str(key);
+		n = n != NULL ? n : "null";
+		if (find_field(k, n, false, AS3_SCOPE_ALL) != NULL || find_method(k, n, AS3_SCOPE_ALL, false) != NULL) {
+			return false; /* a declared member is not deleted, and deleteProperty is not asked (proxy_deleteproperty) */
+		}
+		Any qn = proxy_name(n);
+		return any_to_bool(proxy_call(object, "deleteProperty", 1, &qn));
+	}
 	if (object.tag == ANY_T_OBJ) {
 		As3Dict *props = dyn_props(object.u.p, ((As3Object *)object.u.p)->klass, false);
 		if (props != NULL) {
@@ -6161,12 +6252,29 @@ bool dyn_delete(Any object, Any key)
 	return false;
 }
 
+/* for..in (names) or for each (values) over a Proxy: nextNameIndex from 0 until it gives 0 */
+static As3List *proxy_enumerate(Any object, bool values)
+{
+	As3List *out = List_new();
+	Any index = any_num(0);
+	for (;;) {
+		index = any_num(AS3_INT(any_to_num(proxy_call(object, "nextNameIndex", 1, &index))));
+		if (index.u.n <= 0) {
+			return out;
+		}
+		List_push(out, proxy_call(object, values ? "nextValue" : "nextName", 1, &index));
+	}
+}
+
 As3List *any_values(Any object)
 {
 	if (object.tag != ANY_T_OBJ) {
 		return NULL;
 	}
 	const As3Class *k = ((As3Object *)object.u.p)->klass;
+	if (is_proxy(k)) {
+		return proxy_enumerate(object, true);
+	}
 	if (as3_is_list_class(k)) {
 		return object.u.p;
 	}
@@ -6194,6 +6302,9 @@ As3List *any_keys(Any object)
 		return out;
 	}
 	const As3Class *k = ((As3Object *)object.u.p)->klass;
+	if (is_proxy(k)) {
+		return proxy_enumerate(object, false);
+	}
 	if (as3_is_list_class(k)) {
 		for (uint32_t i = 0; i < ((As3List *)object.u.p)->length; i++)
 			if (list_has_item((As3List *)object.u.p, i)) { /* a hole is not enumerated; a set undefined is (LSCAN-11) */
