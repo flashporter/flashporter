@@ -481,6 +481,8 @@ def sound_events(swf, char, used, warn):
 
 def alpha_mask_bytes(rgba):
     """Pack alpha != 0 as 1 bit per pixel, contiguous across rows, LSB first (matches NativePicture_alphaMask)."""
+    if len(rgba) % 4 != 0:
+        raise ValueError("alpha_mask_bytes: %d bytes is not RGBA-aligned" % len(rgba))
     alpha = rgba[3::4]
     n = len(alpha)
     out = bytearray((n + 7) // 8)

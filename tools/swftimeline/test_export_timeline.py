@@ -80,6 +80,40 @@ class UtfTest(unittest.TestCase):
         self.assertEqual(export_timeline.utf("a" * 0x10000), b"\xff\xff" + b"a" * 0xFFFF)
 
 
+class AlphaMaskTest(unittest.TestCase):
+    @staticmethod
+    def rgba(*alphas):
+        out = bytearray()
+        for alpha in alphas:
+            out.extend((1, 2, 3, alpha))
+        return bytes(out)
+
+    def test_rejects_partial_pixel(self):
+        for size in (1, 3, 5):
+            with self.subTest(size=size):
+                with self.assertRaises(ValueError):
+                    export_timeline.alpha_mask_bytes(bytes((255,)) * size)
+
+    def test_empty(self):
+        self.assertEqual(export_timeline.alpha_mask_bytes(b''), b'')
+
+    def test_pixel_bit_packing(self):
+        cases = (
+            (7, bytes((0x55,)), (1, 0, 1, 0, 1, 0, 1)),
+            (8, bytes((0xD5,)), (1, 0, 1, 0, 1, 0, 1, 1)),
+            (9, bytes((0xD5, 0x01)), (1, 0, 1, 0, 1, 0, 1, 1, 1)),
+        )
+        for count, expected, alphas in cases:
+            with self.subTest(pixels=count):
+                self.assertEqual(export_timeline.alpha_mask_bytes(self.rgba(*alphas)), expected)
+
+    def test_cross_row_bits_are_contiguous(self):
+        # 3x3: rows start at bits 3 and 6, not at byte boundaries.
+        self.assertEqual(
+            export_timeline.alpha_mask_bytes(self.rgba(1, 1, 1, 0, 0, 0, 1, 1, 1)),
+            bytes((0xC7, 0x01)))
+
+
 class ExportTest(unittest.TestCase):
     def test_morph_pose_is_shared_by_player_and_picture_export(self):
         import swf
