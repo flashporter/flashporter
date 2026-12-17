@@ -637,6 +637,9 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
 
     def inst(self, v):
         """the operand of `is` / `as` as a pointer to an object with a class (as3rt.h any_to_inst), else NULL"""
+        if getattr(v, "kind", None) in ("method", "super_method"):
+            # `new C().m is Function`: the method as a value (two C values, `obj, (void *)C_m`, until then)
+            v = self.closure(v)
         if (v.ct or self.ctype(v.t)) == "Any":
             return "any_to_inst(%s)" % v.c
         return self.conv(v, "*ptr", "void *")
