@@ -881,33 +881,26 @@ class Parser:
             if t.v == ".":
                 self.p += 1
                 if self.accept("@"):
-                    if self.accept("["):
-                        name = self.expression()
-                        self.expect("]")
-                    elif self.accept("*"):
-                        name = "*"
-                    else:
-                        name = self.name_any()
-                    e = Node("Attr", t.line, object=e, name=name)
+                    e = Node("Attr", t.line, object=e, name=self.e4x_name(attribute=True))
                 elif self.at("("):
                     self.p += 1
                     cond = self.expression()
                     self.expect(")")
                     e = Node("Filter", t.line, object=e, cond=cond)
-                elif self.accept("*"):
-                    e = Node("Member", t.line, object=e, name="*")
                 else:
-                    nm = self.name_any()
-                    if self.accept("::"):  # obj.ns::name: the namespace is dropped
-                        nm = self.name_any()
-                    e = Node("Member", t.line, object=e, name=nm)
+                    nm = self.e4x_name()
+                    # obj.ns::[expr]: the namespace dropped, as for ns::name; it stopped the parse
+                    e = Node("Index", t.line, object=e, index=nm) if isinstance(nm, Node) else Node("Member", t.line, object=e, name=nm)
             elif t.v == "..":
                 self.p += 1
                 if self.accept("@"):  # x..@name: the attribute of every descendant
                     e = Node("Attr", t.line, object=Node("Descend", t.line, object=e, name="*"),
-                             name="*" if self.accept("*") else self.name_any())
-                else:  # x..name, x..* (every descendant)
-                    e = Node("Descend", t.line, object=e, name="*" if self.accept("*") else self.name_any())
+                             name=self.e4x_name(attribute=True))
+                else:  # x..name, x..* (every descendant), x..ns::name
+                    nm = self.e4x_name()
+                    if isinstance(nm, Node):  # x..ns::[expr]: no such descendant name here
+                        self.fail("x..ns::[expression]: a descendant name from an expression is not supported")
+                    e = Node("Descend", t.line, object=e, name=nm)
             elif t.v == "[" :
                 self.p += 1
                 index = self.expression()
@@ -917,6 +910,26 @@ class Parser:
                 e = Node("Call", t.line, callee=e, args=self.args())
             else:
                 return e
+
+    def e4x_name(self, attribute=False):
+        """the name after `.`, `..`, `.@` or `..@`: a name, `*`, `[expression]` (an attribute's only, or after
+        `ns::`), or any of these after a namespace `ns::` or `*::`, which is dropped as as2c drops namespaces
+        (`x..ns::name`, `x.@*::id`, `o.ns::[key]`, `x..@[q]` stopped the parse). An expression comes back as
+        its Node, a name as a string"""
+        def one(qualified):
+            if self.accept("*"):
+                return "*"
+            if self.at("[") and (attribute or qualified):
+                self.p += 1
+                name = self.expression()
+                self.expect("]")
+                return name
+            return self.name_any()
+        name = one(False)
+        if name == "*" or isinstance(name, str):
+            if self.accept("::"):
+                name = one(True)
+        return name
 
     def primary(self):
         """Num(text) Str(value) Regex(text) Name(name) This Super Null True False Undefined
