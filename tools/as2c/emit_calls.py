@@ -352,9 +352,11 @@ class EmitCalls:
         if name == "Boolean":
             return E(self.as_bool(args[0]), "Boolean")
         if name == "parseInt":
+            # the argument is a String: undefined is null there, read as "null" (as3.h parseIntRadix), not "undefined"
+            s = self.conv(args[0], "String")
             if len(args) > 1:  # the radix (as3.h parseIntRadix; it was dropped: T_ParseInt)
-                return E("parseIntRadix(%s, %s)" % (self.text(args[0]), self.conv(args[1], "int", "int32_t")), "Number")
-            return E("parseInt(%s)" % self.text(args[0]), "Number")
+                return E("parseIntRadix(%s, %s)" % (s, self.conv(args[1], "int", "int32_t")), "Number")
+            return E("parseInt(%s)" % s, "Number")
         if name == "parseFloat":
             return E("as3_parseFloat(%s)" % self.text(args[0]), "Number")
         if name == "isNaN":
