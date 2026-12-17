@@ -53,7 +53,7 @@ TOKEN_RE = re.compile(r"""
 
 
 class Tok:
-    # t: id kw num str punct regex eof; nl: a newline came before it; ws: a space, newline or comment came
+    # t: id kw num str punct regex xmlraw eof; nl: a newline came before it; ws: a space, newline or comment came
     # before it (the text of an XML literal keeps its spaces); src: (file, line) in an `include`d file, whose
     # tokens take the line of the include itself (Parser.with_includes)
     __slots__ = ("t", "v", "line", "nl", "ws", "src")
@@ -114,6 +114,22 @@ def tokenize(src, filename="?"):
             # FFDec lost the object of a call and wrote a statement as `.trace(x)`; trace is a
             # global function, so the dot is dropped (nothing is valid in front of a statement's dot)
             i += 1
+            continue
+        raw_end = -1
+        if src.startswith("<!--", i):
+            raw_end = src.find("-->", i + 4) + 3
+        elif src.startswith("<![CDATA[", i):
+            raw_end = src.find("]]>", i + 9) + 3
+        elif src.startswith("<?", i):
+            raw_end = src.find("?>", i + 2) + 2
+        if raw_end > i:
+            # an XML comment, CDATA section or processing instruction inside an XML literal: its text as it is,
+            # one token (its quotes, `<` and `&` are not AS3). None of the three is AS3 code (`a <!--b` would be,
+            # and is not written). Before, the literal stopped at `!` or `?` with a parse error
+            text = src[i:raw_end]
+            toks.append(Tok("xmlraw", text, line, nl)); nl = False
+            line += text.count("\n")
+            i = raw_end
             continue
         m = TOKEN_RE.match(src, i)
         if m:
@@ -991,6 +1007,13 @@ class Parser:
                     # var f = function g(n) { ... g(n - 1) ... }: g is known inside it only, as a variable of it
                     fn.body.body.insert(0, Node("VarDecl", line, decls=[(fn.name, "Function", Node("SelfFunction", line))], const=True))
                 return Node("FunctionExpr", line, function=fn)
+        if t.t == "xmlraw":
+            if self.peek().v == "<":
+                # an XML literal that starts with a processing instruction or a comment: <?xml version="1.0"?><a/>
+                return self.xml_literal()
+            # a literal that is one comment, CDATA section or processing instruction (an XML object of that kind)
+            self.p += 1
+            return Node("XmlLit", t.line, text=t.v)
         if t.t == "punct":
             if t.v == "(":
                 self.p += 1
