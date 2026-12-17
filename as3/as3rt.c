@@ -605,49 +605,128 @@ Number as3_str_num(const char *s)
 	return *end ? NAN : v;
 }
 
-/* parseFloat(s): unlike Number(s), it reads the longest decimal number at the start of s and ignores what
-   follows ("3.5e2px" is 350, "12abc" is 12), gives NaN for "" or no digits, and does not read hex
-   ("0x10" is 0). It was translated as Number(s), which gave NaN for "3.5e2px" and 0 for "". */
+static bool parse_float_space(char c)
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+/* 10^e by squaring, as LLVM's powi (Rust's f64::powi): not correctly rounded, and Flash's results show it
+   (parseFloat("+100e-100") is 9.999999999999998e-99, not 1e-98) */
+static Number parse_float_pow10(uint32_t e)
+{
+	Number r = 1.0, a = 10.0;
+	for (;;) {
+		if (e & 1u) {
+			r *= a;
+		}
+		e >>= 1;
+		if (e == 0) {
+			return r;
+		}
+		a *= a;
+	}
+}
+
+/* parseFloat(s): unlike Number(s), it reads the decimal number at the start of s and ignores what follows
+   ("3.5e2px" is 350, "12abc" is 12), gives NaN for "" or no digits, and does not read hex ("0x10" is 0). It was
+   translated as Number(s), which gave NaN for "3.5e2px" and 0 for "".
+   Read as avmplus does, with its quirks (Ruffle's string_to_f64 in core/src/avm2/value.rs, MIT OR Apache-2.0,
+   Copyright (c) 2018 Ruffle LLC, as SWFRecomp-CC ports it in SWFModernRuntime/src/avm2/avm2_value.c, MIT,
+   Copyright (c) 2024 LittleCube, (c) 2025-2026 PeerInfinity; Ruffle's avm2/parse_float):
+   - the digits are summed (result * 10 + digit), or, past 15 digits, read as one integer, then scaled by a
+     power of ten that is not correctly rounded: "-22222222.222222222" is -22222222.222222224;
+   - the exponent is a 32-bit integer that wraps: "1e4294967297" is 10 and "1e2147483648" is 0;
+   - "10e-" is NaN, while "10e" and "10e-x" are 10;
+   - with no digits, spaces and then "Infinity" give Infinity, followed by nothing or a space: ".   Infinity"
+     and "e10   Infinity" are Infinity, "Infinitya" is NaN.
+   It used strtod, which rounds correctly and saturates the exponent. */
 Number as3_parseFloat(const char *s)
 {
 	if (s == NULL) {
 		return NAN; /* parseFloat(null): parseFloat("null") */
 	}
-	while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r' || *s == '\f' || *s == '\v') {
+	while (parse_float_space(*s)) {
 		s++;
 	}
-	const char *p = s + (*s == '+' || *s == '-');
-	if (strncmp(p, "Infinity", 8) == 0) {
-		return *s == '-' ? -INFINITY : INFINITY;
-	}
-	size_t digits = 0;
+	bool neg = *s == '-';
+	const char *digits = s + (*s == '+' || *s == '-');
+	const char *p = digits;
+	int total = 0;
 	while (*p >= '0' && *p <= '9') {
-		p++, digits++;
+		p++, total++;
 	}
 	if (*p == '.') {
 		p++;
 		while (*p >= '0' && *p <= '9') {
-			p++, digits++;
+			p++, total++;
 		}
 	}
-	if (digits == 0) {
+	uint32_t exponent = 0; /* wraps as avmplus's int32 does: unsigned, so the wrap is defined in C */
+	if (*p == 'e' || *p == 'E') {
+		p++;
+		bool expNeg = *p == '-';
+		p += (*p == '+' || *p == '-');
+		if (expNeg && *p == 0) {
+			return NAN;
+		}
+		while (*p >= '0' && *p <= '9') {
+			exponent = exponent * 10u + (uint32_t)(*p - '0');
+			p++;
+		}
+		if (expNeg) {
+			exponent = 0u - exponent;
+		}
+	}
+	if (total == 0) {
+		while (parse_float_space(*p)) {
+			p++;
+		}
+		if (strncmp(p, "Infinity", 8) == 0 && (p[8] == 0 || parse_float_space(p[8]))) {
+			return neg ? -INFINITY : INFINITY;
+		}
 		return NAN;
 	}
-	if (*p == 'e' || *p == 'E') {
-		const char *q = p + 1;
-		q += (*q == '+' || *q == '-');
-		if (*q >= '0' && *q <= '9') {
-			while (*q >= '0' && *q <= '9') {
-				q++;
+	Number result = 0.0;
+	int32_t decimals = -1;
+	if (total > 15) {
+		/* one integer of all the digits, rounded once (Ruffle reads a BigInt) */
+		char small[64], *text = total < (int)sizeof small ? small : as3_alloc_atomic((size_t)total + 1);
+		int n = 0;
+		for (const char *q = digits; (*q >= '0' && *q <= '9') || (*q == '.' && decimals < 0); q++) {
+			if (*q == '.') {
+				decimals = 0;
+			} else {
+				decimals += decimals >= 0;
+				text[n++] = *q;
 			}
-			p = q;
+		}
+		text[n] = 0;
+		result = strtod(text, NULL);
+	} else {
+		for (const char *q = digits; (*q >= '0' && *q <= '9') || (*q == '.' && decimals < 0); q++) {
+			if (*q == '.') {
+				decimals = 0;
+			} else {
+				decimals += decimals >= 0;
+				result = result * 10.0 + (*q - '0');
+			}
 		}
 	}
-	size_t n = (size_t)(p - s);
-	char small[64], *text = n < sizeof small ? small : as3_alloc_atomic(n + 1);
-	memcpy(text, s, n);
-	text[n] = 0;
-	return strtod(text, NULL);
+	int32_t e = (int32_t)exponent;
+	if (decimals > 0) {
+		e = (int32_t)((uint32_t)e - (uint32_t)decimals);
+	}
+	if (e > 0) {
+		result *= parse_float_pow10((uint32_t)e);
+	} else if (e < 0) {
+		int64_t down = -(int64_t)e;
+		if (down > 307) {
+			result /= parse_float_pow10((uint32_t)(down - 307));
+			down = 307;
+		}
+		result /= parse_float_pow10((uint32_t)down);
+	}
+	return neg ? -result : result;
 }
 
 const char *as3_num_toString(Number n, int32_t radix)

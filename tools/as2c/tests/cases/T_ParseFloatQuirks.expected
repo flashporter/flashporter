@@ -1,0 +1,6 @@
+true false
+10 0 0
+NaN 10 10 NaN
+NaN Infinity Infinity Infinity -Infinity 1
+1.2345 350 0 -7.25
+true 12.5
