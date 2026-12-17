@@ -1904,6 +1904,13 @@ static inline void strip_quad(float *restrict v, const float *restrict first, fl
 	memcpy(&v[31], &first[7], 4);
 }
 
+/* a strip whose source row goes down along it (GpuSeg.drop): the quad's right end reads `rows` further down, ih = 1 / the
+   texture's height. The GPU takes the nearest row for every pixel, as Flash's displacement does */
+static inline void strip_drop(float *v, float rows, float ih)
+{
+	v[12] -= rows * ih, v[28] -= rows * ih;
+}
+
 /* THE RIGHT EYE OF A PICTURE WITH A SHAPE (Stereo_field): the quad that citro2d just wrote is cut into the pieces on which
    the shift is a straight line, each corner moved by its own shift. A shear in the vertices costs nothing more than a quad */
 static const GpuField *fieldNow;
@@ -2223,7 +2230,7 @@ static int segs_again(const GpuCmd *c, Tex *t, int k, int eye, bool shifted)
 	int begun = k, page = -1;
 	float px0 = 0, py0 = 0, px1 = 0, py1 = 0, ox = 0, oy = 0, iw = 0, ih = 0;
 	for (const GpuSeg *g = &Gpu_list.segs[c->seg0 + k]; k < c->segN; k++, g++) {
-		if (g->b != 0 || !(g->a > 0) || !(g->sw > 0) || !(g->sh > 0) || at + 4 > b->vtxSize || ix + 6 > b->idxSize) {
+		if (g->b != 0 || g->drop != 0 || !(g->a > 0) || !(g->sw > 0) || !(g->sh > 0) || at + 4 > b->vtxSize || ix + 6 > b->idxSize) {
 			break;
 		}
 		if (page < 0 || g->sx < px0 || g->sy < py0 || g->sx + g->sw > px1 || g->sy + g->sh > py1) {
@@ -2373,6 +2380,9 @@ static int plain_strips(const GpuCmd *c, int k, u32 firstAt, float iw, float ih,
 		float x = g->a * g->sx + g->tx + (shift ? (float)g->dx : 0), y = c->d * g->sy + g->ty;
 		strip_quad(b->vtx + at * 8, first, x, y, x + g->sw * g->a, y + g->sh * c->d,
 			g->sx * iw, 1.0f - g->sy * ih, (g->sx + g->sw) * iw, 1.0f - (g->sy + g->sh) * ih);
+		if (g->drop != 0) {
+			strip_drop(b->vtx + at * 8, g->drop, ih);
+		}
 		u16 *index = b->idx + ix;
 		index[0] = (u16)at, index[1] = (u16)(at + 2), index[2] = (u16)(at + 1);
 		index[3] = (u16)(at + 1), index[4] = (u16)(at + 2), index[5] = (u16)(at + 3);
@@ -2443,12 +2453,15 @@ static void strips_target(Target *t, float ox, float oy, const GpuCmd *c, const 
 				continue;
 			}
 			strip_quad(b->vtx + at * 8, b->vtx + firstAt * 8, px, py, px + pw, py + ph, u0, v0, u1, v1);
+			strip_drop(b->vtx + at * 8, g->drop, ih);
 			u16 *i = b->idx + ix;
 			i[0] = (u16)at, i[1] = (u16)(at + 2), i[2] = (u16)(at + 1), i[3] = (u16)(at + 1), i[4] = (u16)(at + 2), i[5] = (u16)(at + 3);
 			b->vtxPos = at + 4;
 			b->idxPos = ix + 6;
 			continue;
 		}
+		float mid = g->drop != 0 ? (floorf(g->sy + g->drop / 2 + 0.5f) - g->sy) * ih : 0; /* (flat: the row at its middle) */
+		v0 -= mid, v1 -= mid;
 		sub = (Tex3DS_SubTexture){(u16)g->sw, (u16)g->sh, u0, v0, u1, v1};
 		C2D_DrawParams params = {{px, py, pw, ph}, {0, 0}, 0.5f, 0};
 		u32 at = b->vtxPos, ix = b->idxPos;
@@ -2461,6 +2474,10 @@ static void strips_target(Target *t, float ox, float oy, const GpuCmd *c, const 
 			direct = b->vtxPos == at + 4 && b->idxPos == ix + 6 && memcmp(want, b->vtx + at * 8, sizeof want) == 0 && i[0] == at &&
 				i[1] == at + 2 && i[2] == at + 1 && i[3] == at + 1 && i[4] == at + 2 && i[5] == at + 3;
 			firstAt = at;
+			if (direct && g->drop != 0) {
+				strip_quad(b->vtx + at * 8, want, px, py, px + pw, py + ph, u0, v0 + mid, u1, v1 + mid);
+				strip_drop(b->vtx + at * 8, g->drop, ih);
+			}
 			if (direct && k + 1 < c->segN && ox == 0 && oy == 0 && pl->ox == 0 && pl->oy == 0 && pl->scale == 1 && c->d > 0) {
 				k = plain_strips(c, k + 1, firstAt, iw, ih, shifted && eye) - 1;
 				g = &Gpu_list.segs[c->seg0 + k];

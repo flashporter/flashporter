@@ -276,6 +276,11 @@ extern uint32_t as3_gc_spareMade; /* blocks made there so far */
 extern void (*as3_gc_squeeze_hook)(void);
 /* where the memory is, one line (as3gc.c): big blocks, dead ones waiting, the pool, the collector's tables */
 void as3_gc_memory_text(char *out, size_t n);
+/* runtime.log at an OUT OF MEMORY: what points into the blocks of `least` bytes or more (as3gc.c) */
+void as3_gc_big_holders(size_t least);
+/* words outside the stack that were addresses inside a large block of data, not of its start: they do not keep it (as3gc.c
+   INSIDE_BIG). On a 64-bit PC such a word is almost surely a real pointer, which the engine must not keep there */
+extern uint32_t as3_gc_insideWords;
 void as3_gc_census(void *file); /* diagnosis: the live heap by class / kind / source line (FILE *; as3gc.c) */
 /* why the last collection was done (or ended) at once, in one pause: "no room for a big block", ...;
    "" when it went in pieces as paced */

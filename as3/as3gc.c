@@ -9,7 +9,8 @@
  *   - as3_gc_collect() marks every block that can be reached from the ROOTS: the program's global
  *     variables (data + bss, given by the platform with as3_gc_add_root) and the stack. Any word
  *     that has the value of an address inside a block counts as a reference ("conservative": it
- *     may keep a dead block alive, it never frees a live one);
+ *     may keep a dead block alive, it never frees a live one). A large block without pointers is
+ *     the exception: outside the stack only a word near its start counts (INSIDE_BIG);
  *   - reached blocks are scanned the same way, except ATOMIC ones (pixels, strings: no pointers);
  *   - every block not reached is freed; a block with a finaliser (BitmapData: its GPU texture)
  *     gets it called first.
@@ -19,6 +20,8 @@
  * Rules for the engine's C code when the collector is on:
  *   - a pointer to an as3_alloc block must be kept where the collector looks: in another
  *     as3_alloc block, a global/static variable, or a local variable. NOT in malloc memory.
+ *   - a global or an object that keeps a large block of data (INSIDE_BIG: pixels, sound) keeps the
+ *     address of its START, not of a place further in.
  *   - give such a block back with as3_free, never with free.
  *   - a reference that must NOT keep the block alive (a cache of GPU surfaces) is stored hidden
  *     (AS3_HIDE / AS3_UNHIDE).
@@ -1420,6 +1423,7 @@ static void out_of_memory(size_t size)
 				as3_alloc_site_name(site[k]));
 	}
 #endif
+	as3_gc_big_holders(1024u * 1024u);
 	if (as3_gc_oom_hook != NULL) {
 		as3_gc_oom_hook();
 	}
@@ -2163,6 +2167,21 @@ static void mark(GcHeader *h)
 	todo[todoCount++] = h;
 }
 
+/* A LARGE BLOCK WITHOUT POINTERS (pixels) is kept by a word in a global or an object only when that word is an address
+   in its first INSIDE_HEAD bytes; the stack keeps it with any address inside. On the 3DS such a block is a tenth of the
+   heap's addresses, and small whole numbers in four bytes (09080706, 0c00070b) are addresses there: Fear Less unpacks an
+   8.5 MB picture every two seconds, and each of the nine dead copies was held by a few such words of the fonts, of tables
+   and of points, not one by a pointer: OUT OF MEMORY after a minute (Azahar, 2026-12-17, @gc_inside). */
+#define INSIDE_BIG (64u * 1024u)
+#define INSIDE_HEAD 4096u
+static bool scanningStack;
+uint32_t as3_gc_insideWords; /* as3.h */
+
+static inline bool only_inside(const GcHeader *h, uintptr_t v)
+{
+	return h->size >= INSIDE_BIG && (h->flags & AS3_GC_ATOMIC) != 0 && !scanningStack && v - (uintptr_t)payload((GcHeader *)h) >= INSIDE_HEAD;
+}
+
 NO_ASAN static void scan(const char *start, const char *end)
 {
 	const uintptr_t *w = (const uintptr_t *)(((uintptr_t)start + sizeof(uintptr_t) - 1) & ~(uintptr_t)(sizeof(uintptr_t) - 1));
@@ -2180,9 +2199,22 @@ NO_ASAN static void scan(const char *start, const char *end)
 			continue;
 		}
 		GcHeader *h = find(v);
-		if (h != NULL) {
-			mark(h);
+		if (h == NULL) {
+			continue;
 		}
+		if (only_inside(h, v)) {
+			if (as3_gc_insideWords++ < 8 && as3_gc_verify) { /* the PC's check runs: who keeps it so? */
+				char line[200], name[96];
+				snprintf(line, sizeof line, "GC: %s%p holds an address %lu bytes into a block of %lu bytes of data: that does not keep it",
+					scanning != NULL ? "an object, " : "a global, ", (void *)w, (unsigned long)(v - (uintptr_t)payload(h)), (unsigned long)h->size);
+				report(line);
+				if (scanning != NULL) {
+					report(block_name(scanning, name, sizeof name));
+				}
+			}
+			continue;
+		}
+		mark(h);
 	}
 }
 
@@ -2219,10 +2251,12 @@ NO_ASAN static void scan_stack(void)
 	setjmp(regs);
 	volatile char here = 0;
 	const char *top = (const char *)&here;
+	scanningStack = true; /* a loop over pixels may have only its running pointer left */
 	if (stackBase != NULL && top < stackBase) {
 		scan(top, stackBase);
 	}
 	scan((const char *)&regs, (const char *)&regs + sizeof regs);
+	scanningStack = false;
 }
 
 /* ---- a collection: mark_begin (the address index, the roots), the marking (blocks from `todo`: at once,
@@ -4161,6 +4195,76 @@ void as3_gc_referrers(const void *klass, void *out)
 /* the shortest chain from a root (a global, or the stack) to the newest live object of `klass`:
    breadth-first over every block. as3_gc_why_alive goes backwards from the object and can circle in a
    cycle (Canabalt: PlayState -> FlxLayer -> FlxArray -> FlxButton -> closure -> PlayState). */
+/* runtime.log at an OUT OF MEMORY: which words point into the blocks of `least` bytes or more, the first few of each:
+   a global (its address: the .elf names it), an object, the stack. "start" is a word with the block's own address,
+   "inside" one that only falls somewhere in it: in a block of megabytes often no pointer at all, and it keeps the
+   block only on the stack (only_inside). */
+static int holder_note(const char *what, uintptr_t at, uintptr_t v, uintptr_t start, int said)
+{
+	enum { SAY = 4 };
+	if (said < SAY) {
+		char line[200];
+		snprintf(line, sizeof line, "      %s %08lx holds %08lx (%s)", what, (unsigned long)at, (unsigned long)v,
+			v == start ? "start" : "inside");
+		report(line);
+	}
+	return said + 1;
+}
+
+void as3_gc_big_holders(size_t least)
+{
+	uint32_t n = 0, shown = 0;
+	GcHeader **all = all_blocks(&n);
+	for (uint32_t b = 0; all != NULL && b < n && shown < 12; b++) {
+		const GcHeader *h = all[b];
+		if (h->size < least) {
+			continue;
+		}
+		shown++;
+		char line[200];
+		uintptr_t lo = (uintptr_t)payload(all[b]), hi = lo + h->size;
+		snprintf(line, sizeof line, "   big block %08lx..%08lx, %lu KB, held by:", (unsigned long)lo, (unsigned long)hi, (unsigned long)(h->size / 1024u));
+		report(line);
+		int said = 0;
+		for (int r = 0; r < rootCount; r++) {
+			const char *from = (const char *)(((uintptr_t)roots[r].start + sizeof(uintptr_t) - 1) & ~(uintptr_t)(sizeof(uintptr_t) - 1));
+			for (const uintptr_t *w = (const uintptr_t *)from; (const char *)(w + 1) <= roots[r].end; w++) {
+				if (*w < lo || *w >= hi) {
+					continue;
+				}
+				bool hole = false;
+				for (int k = 0; k < holeCount; k++)
+					hole = hole || ((const char *)w >= holes[k].start && (const char *)w < holes[k].end);
+				if (!hole) {
+					said = holder_note("global", (uintptr_t)w, *w, lo, said);
+				}
+			}
+		}
+		for (uint32_t i = 0; i < n; i++) {
+			if (all[i]->flags & AS3_GC_ATOMIC) {
+				continue;
+			}
+			const uintptr_t *w = (const uintptr_t *)payload(all[i]);
+			for (size_t k = 0; k < all[i]->size / sizeof *w; k++)
+				if (w[k] >= lo && w[k] < hi) {
+					char name[96];
+					block_name(all[i], name, sizeof name);
+					said = holder_note(name, (uintptr_t)(w + k), w[k], lo, said);
+				}
+		}
+		volatile char here = 0;
+		const uintptr_t *w = (const uintptr_t *)((uintptr_t)&here & ~(uintptr_t)(sizeof *w - 1));
+		for (; stackBase != NULL && (const char *)(w + 1) <= stackBase; w++)
+			if (*w >= lo && *w < hi) {
+				said = holder_note("stack", (uintptr_t)w, *w, lo, said);
+			}
+		if (said == 0) {
+			report("      nothing: dead, not collected yet");
+		}
+	}
+	free(all);
+}
+
 size_t as3_gc_rootPathSize = 4096; /* as3.h */
 bool as3_gc_rootPathItems; /* as3.h */
 bool (*as3_gc_rootPathPick)(const void *object);

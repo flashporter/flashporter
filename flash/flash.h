@@ -230,10 +230,11 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	struct { /* PACKED (flash.c): the list of bitmaps that may be packed, and when (audit T1: grouped) */ \
 		uint32_t slot; /* its place + 1 in that list, 0 = none */ \
 		uint32_t gen; /* gen when last seen by BitmapData_packIdle */ \
-		uint16_t idle; /* frames since its pixels last changed or were made */ \
+		uint16_t idle; /* frames since its pixels last changed, were made or needed; packed: since it was packed */ \
 		uint32_t seen; /* BitmapData_packIdle's frame when idle was last brought up to date */ \
 		uint8_t again; /* how often it was unpacked soon after: it waits longer each time */ \
 		bool never; /* more than 256 colours: not packed (until it changes) */ \
+		bool used; /* its pixels were needed (BITMAP_PIXELS, BITMAP_SETTLE) since packIdle last saw it */ \
 		uint32_t *old; /* the packed block it had before its pixels were made again: packed again at once if */ \
 		uint32_t oldGen; /* ... gen is still this (views may still look at that block) */ \
 	} pack; \
@@ -306,7 +307,9 @@ void Gpu_cpuReads(const struct BitmapData *bd);
    (flash.c BitmapData_colorTransform: Flixel's FlxSprite.calcFrame transforms its frame on every alpha or
    colour change; Snailiad's fading story pictures cost 18 ms a frame on the 3DS, 2026-11-21) */
 void BitmapData_settleNow(struct BitmapData *bd);
-#define BITMAP_SETTLE(bd) do { if ((bd) != NULL && ((bd)->ctPending || (bd)->pixels == NULL)) BitmapData_settleNow((struct BitmapData *)(bd)); BITMAP_CHECK(bd, "SETTLE"); } while (0)
+#define BITMAP_SETTLE(bd) do { if ((bd) != NULL && ((bd)->ctPending || (bd)->pixels == NULL)) BitmapData_settleNow((struct BitmapData *)(bd)); BITMAP_USED(bd); BITMAP_CHECK(bd, "SETTLE"); } while (0)
+/* who needs the pixels of a packed bitmap (PACKED, below) has them made again: one whose pixels are needed is not idle */
+#define BITMAP_USED(bd) do { if ((bd) != NULL) ((struct BitmapData *)(bd))->pack.used = true; } while (0)
 /* Pixels made when first used (BitmapData_lazyPixels): a new bitmap has pixels == NULL, every pixel its
    fill colour (lazyColor), until something reads or writes them. Flixel makes bitmaps that are never
    touched: Snailiad's FlxSprite and FlxText keep a bounds bitmap each (_bbb, drawn only with
@@ -316,7 +319,7 @@ void BitmapData_settleNow(struct BitmapData *bd);
    tests' own main. */
 extern bool BitmapData_lazyPixels;
 uint32_t *BitmapData_pixelsNow(const struct BitmapData *bd);
-#define BITMAP_PIXELS(bd) do { if ((bd) != NULL && (bd)->pixels == NULL) BitmapData_pixelsNow((const struct BitmapData *)(bd)); BITMAP_CHECK(bd, "PIXELS"); } while (0)
+#define BITMAP_PIXELS(bd) do { if ((bd) != NULL && (bd)->pixels == NULL) BitmapData_pixelsNow((const struct BitmapData *)(bd)); BITMAP_USED(bd); BITMAP_CHECK(bd, "PIXELS"); } while (0)
 /* VIEWS (copy on write): a copyPixels of a whole lazy bitmap from a part of another one (Flixel's calcFrame:
    a sprite's frame from its sheet into _framePixels) copies nothing. The bitmap keeps pixels == NULL and
    viewPixels = the source's pixel block; its pixels are made from there when something needs them
@@ -326,7 +329,7 @@ uint32_t *BitmapData_pixelsNow(const struct BitmapData *bd);
    bitmap each: Snailiad, 12 MB of them, out of memory in Mare Carelina (2026-11-22). Translated games
    only (BitmapData_lazyPixels). */
 void BitmapData_unshare(struct BitmapData *bd);
-/* PACKED pixels (translated games): a bitmap whose pixels have not changed for a while and that has at
+/* PACKED pixels (translated games): a bitmap whose pixels were not changed or needed for a while and that has at
    most 256 colours keeps them as a palette and a byte a pixel (a quarter), with pixels == NULL; they are
    made again when something needs them (BITMAP_PIXELS) and packed again when idle. Its GPU texture stays
    (the platform uploads from the pixels only when they changed). Snailiad's 22.7 MB of pixel art on the

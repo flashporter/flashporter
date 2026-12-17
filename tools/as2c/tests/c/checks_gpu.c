@@ -999,6 +999,54 @@ static int check_gfx_canvas_back(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @ripple_slant: flash/gpu.c ripple_strips: a vertical move that changes along the row, a pixel every 4 columns. One move
+   a strip made a staircase of it (Kingdom's water in the wind: blocks). And what comes from outside the surface is the
+   filter's colour (mode "color"): it was a hole. The picture must be the CPU filter's, pixel for pixel, with few strips */
+static int check_ripple_slant(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const int W = 64, H = 32;
+	BitmapData *ref = BitmapData_new(W, H, true, 0), *surf = BitmapData_new(W, H, true, 0), *map = BitmapData_new(W, H, false, 0xFF808080u);
+	BitmapData *screen = BitmapData_new(W, H, false, 0xFF204060u), *want = BitmapData_new(W, H, false, 0xFF204060u);
+	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+		int at = x < 56 ? x : 55; /* the last strip ends outside the map and keeps its move */
+		BitmapData_setPixel32(map, x, y, 0xFF800080u | (uint32_t)(128 + (int)floor((at + 0.5 - 32) / 4 + 0.5)) << 8);
+		BitmapData_setPixel32(ref, x, y, 0xFF000000u | (uint32_t)(x * 4) << 16 | (uint32_t)(y * 8) << 8 | 0x55u);
+	}
+	NativeDisplacementMapFilter f = {map, {0, 0}, 1, 2, 256, 256, "color", 0xC08040, 0.5};
+	Rectangle all = Rectangle_new(0, 0, W, H);
+	Gpu_beginFrame(screen);
+	Gpu_recording = true;
+	surf->gpuSurface = true;
+	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+		BitmapData_fillRect(surf, Rectangle_new(x, y, 1, 1), BitmapData_getPixel32(ref, x, y));
+	BitmapData_applyDisplacementFilter(surf, surf, all, Point_new(0, 0), &f);
+	BitmapData_copyPixels(screen, surf, all, Point_new(0, 0), true);
+	Gpu_recording = false;
+	int strips = 0, commands = 0;
+	for (int i = 0; i < Gpu_list.count; i++) {
+		const GpuCmd *c = &Gpu_list.cmds[i];
+		if (c->target == NULL) { commands++, strips += c->segN; }
+	}
+	Gpu_playSoftware(&Gpu_list, screen, false);
+	BitmapData_applyDisplacementFilter(ref, ref, all, Point_new(0, 0), &f);
+	BitmapData_copyPixels(want, ref, all, Point_new(0, 0), true);
+	int differ = 0;
+	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+		uint32_t g = BitmapData_getPixel32(screen, x, y), c = BitmapData_getPixel32(want, x, y);
+		for (int sh = 0; sh < 24; sh += 8) {
+			if (abs((int)(g >> sh & 255) - (int)(c >> sh & 255)) > 2) { /* (a colour mixed by a tint: rounded another way) */
+				if (differ++ < 3) { printf("(%d, %d): gpu %08x cpu %08x\n", x, y, (unsigned)g, (unsigned)c); }
+				break;
+			}
+		}
+	}
+	printf("%d commands with %d pieces; %d pixels differ from the CPU filter\n", commands, strips, differ);
+	if (differ != 0 || commands != 2 || strips > 4 * H) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @gfx_ripple: flash/gpu.c ripple_strips: DisplacementMapFilter on a surface */
 static int check_gfx_ripple(int argc, char **argv)
 {
@@ -1049,7 +1097,7 @@ static int check_gfx_ripple(int argc, char **argv)
 	}
 	printf("map %d: %d command with %d strips, %d other commands; %d pixels differ from the CPU filter, source column %d off at most\n",
 		mode, withStrips, strips, others, differ, worst);
-	if (withStrips != 1 || others != 0 || strips < 16 || (mode == 0 && differ != 0) || (mode == 1 && worst > 1)) { fails++; }
+	if (withStrips != 1 || others != 0 || strips < 3 || strips > 26 || (mode == 0 && differ != 0) || (mode == 1 && worst > 1)) { fails++; }
 	}
 	if (fails) { return 1; }
 	printf("ok\n");

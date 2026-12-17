@@ -90,6 +90,32 @@ static int check_pack_age(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @pack_used: flash.c packIdle: a bitmap whose pixels are read again and again is not idle, though nobody writes it; one
+   needed again soon after it was packed waits longer the next time, however long the wait is by then */
+static int check_pack_used(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData *sheet = BitmapData_new(64, 64, true, 0xFF00FF00u);
+	BitmapData_setPixel32(sheet, 1, 1, 0xFF0000FFu);
+	for (int i = 0; i < 2000; i++) {
+		if (i % 8 == 0 && BitmapData_getPixel32(sheet, 1, 1) != 0xFF0000FFu) { printf("a wrong pixel\n"); return 1; }
+		BitmapData_packIdle();
+		if (sheet->packed != NULL) { printf("read every 8 frames, packed at frame %d\n", i); return 1; }
+	}
+	int waits[8];
+	for (int k = 0; k < 8; k++) {
+		waits[k] = 0;
+		while (waits[k] < 9000 && sheet->packed == NULL) { BitmapData_packIdle(); waits[k]++; }
+		if (sheet->packed == NULL) { printf("never packed\n"); return 1; }
+		BitmapData_packIdle();
+		if (BitmapData_pixelsNow(sheet)[64 + 1] != 0xFF0000FFu) { printf("a wrong pixel after packing\n"); return 1; }
+	}
+	printf("packed after %d %d %d %d %d %d %d %d frames\n", waits[0], waits[1], waits[2], waits[3], waits[4], waits[5], waits[6], waits[7]);
+	if (waits[4] < 16 * 30 || waits[7] < 64 * 30) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @embed_damaged: flash.c embedded .argb with a damaged size (code scan KS-61) */
 static int check_embed_damaged(int argc, char **argv)
 {

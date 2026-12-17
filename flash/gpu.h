@@ -65,6 +65,8 @@ typedef struct GpuSeg {
 	float sx, sy, sw, sh;  /* the piece of src */
 	float a, b;            /* its source x axis (the command's a, b): a piece stretched to its place on the target */
 	float tx, ty;          /* the translation of this piece (the command's tx, ty) */
+	float drop;            /* the source row at its right end minus the one at its left end (sy): the rows read go down or up
+	                          along the piece, its place on the target stays a rectangle. Only with b = 0 and the command's c = 0 */
 	int16_t dx;            /* the right eye's shift of this piece (the command's dx) */
 } GpuSeg;
 
@@ -106,14 +108,38 @@ typedef struct GpuFieldFace {
 	float at[6][3]; /* x, y, the shift */
 } GpuFieldFace;
 int Gpu_fieldFaces(const GpuField *g, float x0, float y0, float x1, float y1, GpuFieldFace out[3]);
-/* command c's strip k as a plain command (players): its piece, translation and stereo shift */
+/* command c's strip k as a plain command (players): its piece, translation and stereo shift. A strip with a drop: the row
+   at its middle all along (Gpu_segLevel has its parts) */
 static inline GpuCmd Gpu_segCmd(const GpuList *list, const GpuCmd *c, int k)
 {
 	GpuCmd s = *c;
 	const GpuSeg *g = &list->segs[c->seg0 + k];
 	s.sx = g->sx, s.sy = g->sy, s.sw = g->sw, s.sh = g->sh, s.a = g->a, s.b = g->b, s.tx = g->tx, s.ty = g->ty, s.dx = g->dx;
 	s.seg0 = s.segN = 0;
+	if (g->drop != 0) {
+		s.sy = floorf(g->sy + g->drop / 2 + 0.5f);
+		s.ty = g->ty + c->d * (g->sy - s.sy);
+	}
 	return s;
+}
+/* the same strip as the parts on which the nearest source row is one and the same, as a GPU reads it: part i = 0, 1, ...,
+   false after the last one */
+static inline bool Gpu_segLevel(const GpuList *list, const GpuCmd *c, int k, int i, GpuCmd *s)
+{
+	const GpuSeg *g = &list->segs[c->seg0 + k];
+	float first = floorf(g->sy + 0.5f), last = floorf(g->sy + g->drop + 0.5f), dir = last < first ? -1 : 1;
+	*s = Gpu_segCmd(list, c, k);
+	if (g->drop == 0) {
+		return i == 0;
+	}
+	if (i > (int)fabsf(last - first)) {
+		return false;
+	}
+	float row = first + dir * (float)i;
+	float t0 = i == 0 ? 0 : (row - dir * 0.5f - g->sy) / g->drop, t1 = row == last ? 1 : (row + dir * 0.5f - g->sy) / g->drop;
+	s->sx = g->sx + g->sw * t0, s->sw = g->sw * (t1 - t0);
+	s->sy = row, s->ty = g->ty + c->d * (g->sy - row);
+	return true;
 }
 
 /* command c (with a `right`) as the right eye sees it: the picture is STEREO_MARGIN pixels wider at each side than src */
@@ -229,6 +255,8 @@ bool Gpu_screenFilter(BitmapData *self);
    applied, so what is drawn after it (a camera flash or fade) stays unfiltered. Kingdom's night
    colour (weather.ambientTransform.applyFilter(FlxG.camera.buffer)). False = not recorded. */
 bool Gpu_colorMatrix(BitmapData *self, Rectangle rect, const Number matrix[20]);
+/* right after a captured filter of mode "color": the colour (ARGB) of a place moved in from outside the surface */
+void Gpu_rippleOutside(const BitmapData *surface, uint32_t argb);
 bool Gpu_skipDisplacement(const BitmapData *self, const BitmapData *map, Point mapPoint, uint32_t componentX,
 	uint32_t componentY, Number scaleX, Number scaleY);
 /* diagnosis and tests: ripple strips computed so far (not taken from the strip cache) */
@@ -250,8 +278,8 @@ void Gpu_playSoftwareView(const GpuList *list, BitmapData *dst, const BitmapData
    first, the camera FX after it on the filtered image) */
 /* stereo: the Water sprite's surface bitmap (set by the platform each frame); the recorder gives it a
    depth slope (rows shift further in the right eye towards the front). NULL = no water effect. */
-/* GPU water ripple: the DisplacementMapFilter is applied per strip of this many pixels (the map is read at the
-   strip's middle column; perlinNoise fills every SEG/2-th column). Smaller = closer to the exact per-pixel
+/* GPU water ripple: the DisplacementMapFilter is applied in strips that end at multiples of this many pixels (the map is read at the
+   strips' ends; perlinNoise fills every SEG/2-th column). Smaller = closer to the exact per-pixel
    filter (the original) but more draw commands. Must divide 16 and be >= 4 (the lower screen's deep water
    reads map columns x + 8). */
 extern int Gpu_waterSlope; /* 3D water: extra right-eye shift (px) reached at the screen bottom: 0 mirror, 2 soft, 4 tilt */

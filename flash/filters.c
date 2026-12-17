@@ -319,6 +319,9 @@ void BitmapData_applyDisplacementFilter(BitmapData *self, const BitmapData *sour
 	BITMAP_SETTLE(self);
 	BITMAP_SETTLE(f->mapBitmap);
 	if (Gpu_skipDisplacement(self, f->mapBitmap, f->mapPoint, f->componentX, f->componentY, f->scaleX, f->scaleY)) {
+		if (as3_streq(f->mode, "color")) {
+			Gpu_rippleOutside(self, ((uint32_t)(f->alpha * 255 + 0.5) << 24) | (f->color & 0x00FFFFFFu));
+		}
 		return;
 	}
 	BITMAP_WRITTEN(self);

@@ -292,7 +292,7 @@ static int check_ripple_stack(int argc, char **argv)
 	BitmapData *screen = BitmapData_new(8, 8, true, 0);
 	BitmapData *map = BitmapData_new(8, 8, false, 0xFF808080u);
 	BitmapData *s = BitmapData_new(8, 8, true, 0xFF00FF00u);
-	BitmapData_setPixel32(map, 4, 3, 0xFF80A080u);
+	BitmapData_fillRect(map, Rectangle_new(0, 3, 8, 1), 0xFF80A080u);
 	s->gpuSurface = true;
 	Gpu_beginFrame(screen);
 	Gpu_recording = true;
@@ -324,8 +324,8 @@ static int check_ripple_budget(int argc, char **argv)
 	BitmapData *map = BitmapData_new(32, 36, false, 0xFF808080u);
 	BitmapData *s = BitmapData_new(32, 45, true, 0xFF00FF00u);
 	s->gpuSurface = true;
-	/* The first wide band starts at row 12. Its centre sample at 13 moves it by one. */
-	BitmapData_setPixel32(map, 16, 13, 0xFF80A080u);
+	/* The first wide band starts at row 12. Its centre row 13 moves it by one. */
+	BitmapData_fillRect(map, Rectangle_new(0, 13, 32, 1), 0xFF80A080u);
 	for (int frame = 0; frame < 2; frame++) {
 		Gpu_beginFrame(screen);
 		Gpu_recording = true;

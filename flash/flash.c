@@ -140,7 +140,7 @@ void Flash_profSitesText(char *out, size_t n, double frames)
    collector does not see it: the finalizer takes a bitmap out before it is freed). */
 bool BitmapData_packing;
 #define PACK_MIN 4096          /* pixels: smaller ones are not worth it */
-#define PACK_IDLE 30           /* frames without a change (or without being unpacked) before packing */
+#define PACK_IDLE 30           /* frames without its pixels changed, made or needed before packing */
 #define PACK_BUDGET (128u * 1024u) /* pixels BitmapData_packIdle looks at in one frame (one bitmap at least) */
 #define PACK_SLICE 64u             /* listed bitmaps BitmapData_packIdle goes over in one frame */
 static BitmapData **packList;
@@ -323,6 +323,9 @@ static bool pack_with(BitmapData *bd, uint32_t *block)
 	uint32_t *old = bd->pixels;
 	as3_store_ptr(&bd->packed, block);
 	bd->pixels = NULL; /* the collector takes the old block */
+	bd->pack.idle = 0; /* from now on the frames it stays packed (BitmapData_pixelsNow: needed again soon?) */
+	bd->pack.seen = packFrame;
+	bd->pack.used = false;
 	if (bd->pixelsShared) {
 		/* its views look at the old block: they look at the packed one now (the same pixels), and the old
 		   block goes. A packed block is never written: the bitmap's next pixels are a new block */
@@ -376,6 +379,13 @@ void BitmapData_packIdle(void)
 			bd->pack.gen = bd->gen;
 			bd->pack.idle = 0;
 			bd->pack.never = false; /* new pixels: maybe few colours now */
+			continue;
+		}
+		if (bd->pack.used) {
+			/* read: packed it would be made again at once. Fear Less's 8.5 MB house, read every second frame and never
+			   written, was packed and made again every two seconds, 75 ms each time (Azahar, 2026-12-17, @pack_used) */
+			bd->pack.used = false;
+			bd->pack.idle = 0;
 			continue;
 		}
 		bd->pack.idle = (uint32_t)bd->pack.idle + since < 65535 ? (uint16_t)(bd->pack.idle + since) : 65535;

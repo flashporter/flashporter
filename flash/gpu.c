@@ -493,6 +493,7 @@ typedef struct {
 	Number scaleX, scaleY;
 	bool valid;
 	int stripW, stripH; /* Gpu_rippleStrip: 0 = Gpu_waterSeg x 1 */
+	uint32_t outside; /* Gpu_rippleOutside: ARGB, 0 = transparent */
 } SurfaceRipple;
 static SurfaceRipple ripples[4];
 
@@ -518,6 +519,14 @@ void Gpu_rippleStrip(const BitmapData *surface, int w, int h)
 	SurfaceRipple *r = surface != NULL && surface->gpuSurface ? ripple_of(surface, true) : NULL;
 	if (r != NULL) {
 		r->stripW = w, r->stripH = h;
+	}
+}
+
+void Gpu_rippleOutside(const BitmapData *surface, uint32_t argb)
+{
+	SurfaceRipple *r = ripple_of(surface, false);
+	if (r != NULL) {
+		r->outside = argb;
 	}
 }
 
@@ -1527,10 +1536,16 @@ typedef struct {
 	GpuCmd base;   /* the command (its seg0 is set again when it is used) */
 	GpuSeg *segs;
 	int count, cap;
+	uint32_t outside;
+	GpuSeg *hole; /* the places from outside the surface (ripple_holes) */
+	int holes, holeCap;
 } StripCache;
 static StripCache stripCaches[STRIP_CACHE];
 
 uint32_t Gpu_stripsMade;
+/* how far (pixels) a node of the map may lie beside its strip's straight line: in strips of Gpu_waterSeg, in coarser ones */
+#define LOOSE_N 0.5f
+#define LOOSE_W 1.0f
 
 /* the cache is good for the next frame only: older, its bitmaps are let go (KS-58) */
 static void strip_cache_age(void)
@@ -1575,48 +1590,119 @@ static Number ripple_move(const SurfaceRipple *rp, Number px, int32_t y, uint32_
 /* Strip x .. x + sw0 of row y of a W x H surface, drawn through m: its horizontal move is read at both of its ends
    (the next strip starts where this one ends: no step between them) and its piece of the source is stretched
    between them, so the move changes along the strip, as Flash's (per pixel) does, instead of one move a strip
-   (steps every Gpu_waterSeg pixels). The vertical move: the one at the strip's middle, whole pixels (an
-   axis-aligned quad cannot shear; the mean of both ends was further from the CPU filter's picture: Kingdom's
-   water, mean difference +10%, 2026-11-27). The end past the map (the surface's last strip) takes the move of
-   the start. The part whose
+   (steps every Gpu_waterSeg pixels). The vertical move the same: whole pixels at each end, a straight line between them
+   (GpuSeg.drop: the quad stays a rectangle, the rows it reads go down or up along it). One move a strip cut strong waves
+   into blocks, 32 pixels wide in Kingdom's lower screen (2026-12-17). A turned surface keeps the move at the strip's
+   middle. The end past the map (the surface's last strip) takes the move of the start. The part whose
    source lies outside the surface is cut off: nothing is drawn there, as the CPU filter draws nothing (stretched
    from the edge, it was a smear). smoothing and a draw's clip rectangle stay on the strip command, so both
    players draw the strips as the GPU does. false: nothing of the strip is left. */
-static bool ripple_cut(const Matrix *m, int32_t x, int32_t y, Number sw0, int rows, int32_t W, int32_t H, Number dA, Number dB, Number ddy, GpuSeg *g);
+static bool ripple_cut(const Matrix *m, int32_t x, int32_t y, Number sw0, int rows, int32_t W, int32_t H, Number dA, Number dB, Number eA, Number eB, GpuSeg *g);
 static bool ripple_piece(const SurfaceRipple *rp, const Matrix *m, int32_t x, int32_t y, Number sw0, int rows, int32_t W, int32_t H, GpuSeg *g)
 {
 	bool endIn = x + sw0 - rp->mapPoint.x < rp->map->width;
 	Number dA = ripple_move(rp, x, y, rp->cx, rp->scaleX), dB = endIn ? ripple_move(rp, x + sw0, y, rp->cx, rp->scaleX) : dA;
-	return ripple_cut(m, x, y, sw0, rows, W, H, dA, dB, as3_floor(ripple_move(rp, x + as3_floor(sw0 / 2), y, rp->cy, rp->scaleY)), g);
+	Number eA, eB;
+	if (m->b == 0 && m->c == 0) {
+		eA = as3_floor(ripple_move(rp, x, y, rp->cy, rp->scaleY));
+		eB = endIn ? as3_floor(ripple_move(rp, x + sw0, y, rp->cy, rp->scaleY)) : eA;
+	} else {
+		eA = eB = as3_floor(ripple_move(rp, x + as3_floor(sw0 / 2), y, rp->cy, rp->scaleY));
+	}
+	return ripple_cut(m, x, y, sw0, rows, W, H, dA, dB, eA, eB, g);
 }
 
-/* the strip with its moves known: dA and dB at its ends, ddy down */
-static bool ripple_cut(const Matrix *m, int32_t x, int32_t y, Number sw0, int rows, int32_t W, int32_t H, Number dA, Number dB, Number ddy, GpuSeg *g)
+/* the strip with its moves known: dA and dB across at its ends, eA and eB down (the same in a turned surface) */
+static bool ripple_cut(const Matrix *m, int32_t x, int32_t y, Number sw0, int rows, int32_t W, int32_t H, Number dA, Number dB, Number eA, Number eB, GpuSeg *g)
 {
 	Number sxA = x + dA, sxB = x + sw0 + dB;
 	if (sxB - sxA < 0.5) { /* folded over (a very steep map): half a pixel at least */
 		sxB = sxA + 0.5;
 	}
-	Number sy = y + ddy;
-	if (sy < 0 || sy > H - rows) {
+	Number sy = y + eA, end = y + eB;
+	if ((sy < 0 && end < 0) || (sy > H - rows && end > H - rows)) {
 		return false; /* moved in from above or below the surface */
 	}
 	Number k = sxB - sxA == sw0 ? 1 : sw0 / (sxB - sxA); /* target pixels per source pixel */
 	Number t0 = x; /* the column of the surface's picture where source sxA lands */
+	Number fall = (end - sy) / (sxB - sxA); /* source rows per source pixel */
 	if (sxA < 0) {
-		t0 += -sxA * k, sxA = 0;
+		t0 += -sxA * k, sy += -sxA * fall, sxA = 0;
 	}
 	if (sxB > W) {
-		sxB = W;
+		end -= (sxB - W) * fall, sxB = W;
+	}
+	if (fall != 0) { /* the part that reads above or below the surface (the nearest row: half a pixel further) */
+		const Number low = -0.49, high = H - rows + 0.49;
+		Number in = sy < low ? low : sy > high ? high : sy, out = end < low ? low : end > high ? high : end;
+		Number cut = (in - sy) / fall;
+		t0 += cut * k, sxA += cut, sy = in;
+		sxB -= (end - out) / fall, end = out;
 	}
 	if (sxB - sxA <= 0) {
 		return false;
 	}
+	g->drop = (float)(end - sy);
 	g->sx = (float)sxA, g->sy = (float)sy, g->sw = (float)(sxB - sxA), g->sh = (float)rows;
 	g->a = (float)(m->a * k), g->b = (float)(m->b * k);
 	g->tx = (float)(m->a * t0 + m->c * y + m->tx - (m->a * k * sxA + m->c * sy));
 	g->ty = (float)(m->b * t0 + m->d * y + m->ty - (m->b * k * sxA + m->d * sy));
 	return true;
+}
+
+/* The places whose source lies outside the surface, with a filter of mode "color": Flash puts the filter's colour there.
+   Nothing was drawn, and what lies behind the surface showed through (the shore's stones in Kingdom's water). One command
+   more, pieces of a white picture in that colour; like = the strips' command */
+enum { HOLES = 256, HOLE_ROWS = 64 };
+static GpuSeg holeNow[HOLES];
+static int holeCount;
+static void hole_add(const Matrix *m, Number x0, Number x1, int32_t y, int rows, int16_t dx)
+{
+	if (x1 - x0 < 0.01) {
+		return;
+	}
+	GpuSeg g = {.sw = 8, .sh = (float)rows, .a = (float)(m->a * (x1 - x0) / 8), .tx = (float)(m->a * x0 + m->tx), .ty = (float)(m->d * y + m->ty), .dx = dx};
+	for (int i = holeCount - 1; i >= 0 && i >= holeCount - 24; i--) { /* right below one of the same columns: one piece */
+		GpuSeg *p = &holeNow[i];
+		if (p->tx == g.tx && p->a == g.a && p->dx == g.dx && p->sh + rows <= HOLE_ROWS && fabsf(p->ty + p->sh * (float)m->d - g.ty) < 0.01f) {
+			p->sh += (float)rows;
+			return;
+		}
+	}
+	if (holeCount < HOLES) {
+		holeNow[holeCount++] = g;
+	}
+}
+
+static void ripple_holes(const GpuCmd *like, const GpuSeg *holes, int n, uint32_t argb)
+{
+	static BitmapData *white;
+	if (n <= 0) {
+		return;
+	}
+	if (white == NULL) {
+		white = BitmapData_new(8, HOLE_ROWS, true, 0xFFFFFFFFu);
+	}
+	int at = seg_reserve(n);
+	if (at < 0) {
+		return;
+	}
+	GpuCmd was = *like; /* (push may move the list) */
+	GpuCmd *c = push();
+	int16_t dx = c->dx;
+	BitmapData *target = c->target, *view = c->view;
+	*c = was;
+	c->dx = dx, c->target = target, c->view = view;
+	use_src(c, white);
+	c->smooth = 0;
+	c->sx = 0, c->sy = 0, c->sw = 8, c->sh = HOLE_ROWS;
+	for (int i = 0; i < 3; i++) {
+		c->tint[i] = was.tint[i] * (float)(argb >> (16 - 8 * i) & 255) / 255;
+	}
+	c->tint[3] = was.tint[3] * (float)(argb >> 24) / 255;
+	c->seg0 = at, c->segN = n;
+	memcpy(&Gpu_list.segs[at], holes, sizeof(GpuSeg) * (size_t)n);
+	Gpu_list.segCount += n;
 }
 
 static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const ColorTransform *ct, int blendMode,
@@ -1642,7 +1728,7 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 				!memcmp(&e->r, &r, sizeof r) && !memcmp(&e->m, &m, sizeof m) && !memcmp(e->tint, tint, sizeof tint) &&
 				e->blend == blendMode && e->smooth == smooth && e->clipped == (clip != NULL) &&
 				(clip == NULL || (e->clip.x == clip->x && e->clip.y == clip->y && e->clip.width == clip->width && e->clip.height == clip->height)) &&
-				e->seg == seg && e->rowStep == rowStep && e->tw == tw && e->th == th && e->sw == W && e->sh == H &&
+				e->outside == rp->outside && e->seg == seg && e->rowStep == rowStep && e->tw == tw && e->th == th && e->sw == W && e->sh == H &&
 				e->base.dx == (int16_t)shift_of(current_target))) {
 			continue;
 		}
@@ -1659,6 +1745,7 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 		c->seg0 = at, c->segN = e->count;
 		memcpy(&Gpu_list.segs[at], e->segs, sizeof(GpuSeg) * (size_t)e->count);
 		Gpu_list.segCount += e->count;
+		ripple_holes(c, e->hole, e->holes, e->outside);
 		e->frame = frameNo;
 		return true;
 	}
@@ -1721,6 +1808,18 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 	}
 	int above[128] = {0};
 	bool stackRows = rowStep == 1 && m.b == 0 && m.c == 0 && m.d > 0 && m.a > 0;
+	/* An upright surface: the moves are read every `node` pixels (half a coarse strip: Gpu_rippleStrip), and a strip goes on over as many of them as lie on one
+	   straight line, `loose` pixels off at most: still water costs a quad a row, and a wave has the strips it needs */
+	enum { NODES = 256 };
+	static float part[NODES + 2]; /* 1 / n: no division for every node */
+	for (int i = 1; part[1] == 0 && i < NODES + 2; i++) {
+		part[NODES + 2 - i] = 1.0f / (float)(NODES + 2 - i);
+	}
+	int32_t node = Gpu_waterSeg > 0 && Gpu_waterSeg < seg ? (seg / 2 > Gpu_waterSeg ? seg / 2 : Gpu_waterSeg) : seg;
+	bool upright = direct && m.b == 0 && m.c == 0 && x1 > x0 && (x1 - x0 + node - 1) / node < NODES;
+	float loose = seg > node ? LOOSE_W : LOOSE_N;
+	holeCount = 0;
+	bool fill = upright && rp->outside >> 24 != 0 && blendMode == GPUBLEND_NORMAL;
 	int step;
 	for (int32_t y = y0; y < y1; y += step) {
 		step = rowStep;
@@ -1748,6 +1847,67 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 			Gpu_list.segCount++;
 			break;
 		}
+		if (upright && mapRow != NULL) {
+			float across[NODES + 1], down[NODES + 1];
+			int n = (x1 - x0 + node - 1) / node, rows = y1 - y < step ? y1 - y : step;
+			for (int i = 0; i <= n; i++) {
+				int32_t at = (i < n ? x0 + i * node : x1) - mapX;
+				bool in = at >= 0 && at < mapW;
+				across[i] = in ? (float)moveX[channel(mapRow[at], rp->cx) & 255] : at >= mapW && i > 0 ? across[i - 1] : 0;
+				down[i] = in ? (float)moveY[channel(mapRow[at], rp->cy) & 255] : at >= mapW && i > 0 ? down[i - 1] : 0;
+			}
+			for (int i = 0, j; i < n; i = j) {
+				float lo = -1e9f, hi = 1e9f, lo2 = -1e9f, hi2 = 1e9f; /* the slopes that pass close to every node so far */
+				j = i + 1;
+				for (; j < n; j++) {
+					float by = part[j - i], s = (across[j] - across[i]) * by, s2 = (down[j] - down[i]) * by, off = loose * by;
+					/* (fmaxf and fminf are library calls on the 3DS) */
+					lo = s - off > lo ? s - off : lo, hi = s + off < hi ? s + off : hi;
+					lo2 = s2 - off > lo2 ? s2 - off : lo2, hi2 = s2 + off < hi2 ? s2 + off : hi2;
+					float t = (across[j + 1] - across[i]) * part[j + 1 - i], t2 = (down[j + 1] - down[i]) * part[j + 1 - i];
+					if (t < lo || t > hi || t2 < lo2 || t2 > hi2) {
+						break;
+					}
+				}
+				int32_t x = x0 + i * node, e = j < n ? x0 + j * node : x1;
+				if (tb != NULL) {
+					Number p = m.a * x + m.tx, q = m.a * e + m.tx, left = p < q ? p : q, right = p < q ? q : p;
+					if (right + (cmdDx > 0 ? cmdDx : 0) <= 0 || left + (cmdDx < 0 ? cmdDx : 0) >= tb->width) {
+						continue;
+					}
+				}
+				int k = seg_reserve(1);
+				if (k < 0) {
+					continue; /* no memory for the strip: left out */
+				}
+				GpuSeg *g = &Gpu_list.segs[k];
+				if (!ripple_cut(&m, x, y, e - x, rows, W, H, across[i], across[j], down[i], down[j], g)) {
+					if (fill) {
+						hole_add(&m, x, e, y, rows, cmdDx);
+					}
+					continue;
+				}
+				if (fill) {
+					Number from = (g->a * g->sx + g->tx - m.tx) / m.a;
+					hole_add(&m, x, from, y, rows, cmdDx);
+					hole_add(&m, from + g->sw * g->a / m.a, e, y, rows, cmdDx);
+				}
+				g->dx = cmdDx;
+				Gpu_list.segCount++;
+				if (stackRows && i < 128) { /* the same strip as the one above it: one quad for both */
+					GpuSeg *p = above[i] > 0 ? &Gpu_list.segs[above[i] - 1] : NULL;
+					if (p != NULL && p->sx == g->sx && p->sw == g->sw && p->sy + p->sh == g->sy && p->drop == g->drop &&
+						p->a == g->a && p->tx == g->tx && p->ty == g->ty && p->dx == g->dx) {
+						p->sh += g->sh;
+						Gpu_list.segCount--;
+						continue;
+					}
+					above[i] = k + 1;
+				}
+				Gpu_stripsMade++;
+			}
+			continue;
+		}
 		for (int32_t x = x0, column = 0; x < x1; x += seg, column++) {
 			if (outKnown) {
 				if (out[column]) {
@@ -1772,7 +1932,8 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 				int32_t a = x - mapX, b = a + w0, mid = a + w0 / 2;
 				Number dA = a >= 0 && a < mapW ? moveX[channel(mapRow[a], rp->cx) & 255] : 0;
 				Number dB = b >= mapW ? dA : b >= 0 ? moveX[channel(mapRow[b], rp->cx) & 255] : 0;
-				some = ripple_cut(&m, x, y, w0, rows, W, H, dA, dB, mid >= 0 && mid < mapW ? moveY[channel(mapRow[mid], rp->cy) & 255] : 0, g);
+				Number ddy = mid >= 0 && mid < mapW ? moveY[channel(mapRow[mid], rp->cy) & 255] : 0;
+				some = ripple_cut(&m, x, y, w0, rows, W, H, dA, dB, ddy, ddy, g);
 			} else {
 				some = ripple_piece(rp, &m, x, y, w0, rows, W, H, g);
 			}
@@ -1786,7 +1947,7 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 			   same, one strip fewer for the 3DS drawer, 0.7 us each in Azahar, 2026-12-10) */
 			if (k > c->seg0) {
 				GpuSeg *p = g - 1;
-				if (p->sy == g->sy && p->sh == g->sh && p->a == g->a && p->b == g->b && p->tx == g->tx && p->ty == g->ty &&
+				if (p->drop == 0 && g->drop == 0 && p->sy == g->sy && p->sh == g->sh && p->a == g->a && p->b == g->b && p->tx == g->tx && p->ty == g->ty &&
 					p->dx == g->dx && p->sx + p->sw == g->sx) {
 					p->sw += g->sw;
 					Gpu_list.segCount--;
@@ -1798,7 +1959,7 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 			if (stackRows && column < 128) {
 				if (above[column] > 0) {
 					GpuSeg *p = &Gpu_list.segs[above[column] - 1];
-					if (p->sx == g->sx && p->sw == g->sw && p->sy + p->sh == g->sy &&
+					if (p->sx == g->sx && p->sw == g->sw && p->sy + p->sh == g->sy && p->drop == g->drop &&
 						p->a == g->a && p->tx == g->tx && p->ty == g->ty && p->dx == g->dx) {
 						p->sh += g->sh;
 						Gpu_list.segCount--;
@@ -1812,10 +1973,14 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 	}
 	c->segN = Gpu_list.segCount - c->seg0;
 	if (c->segN == 0) { /* nothing of it shows: no command (one without strips would draw the whole rectangle) */
+		GpuCmd like = *c;
 		Gpu_list.count--;
+		ripple_holes(&like, holeNow, holeCount, rp->outside);
 		return true;
 	}
-	int n = c->segN;
+	int n = c->segN, base = (int)(c - Gpu_list.cmds);
+	ripple_holes(c, holeNow, holeCount, rp->outside);
+	c = &Gpu_list.cmds[base];
 	/* kept in the place used longest ago (an unused one: frame 0) */
 	StripCache *e = &stripCaches[0];
 	for (int i = 1; i < STRIP_CACHE; i++)
@@ -1829,6 +1994,17 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 		}
 		e->segs = grown, e->cap = n;
 	}
+	if (holeCount > e->holeCap) {
+		GpuSeg *grown = realloc(e->hole, sizeof(GpuSeg) * (size_t)holeCount);
+		if (grown == NULL) {
+			return true;
+		}
+		e->hole = grown, e->holeCap = holeCount;
+	}
+	if (holeCount > 0) {
+		memcpy(e->hole, holeNow, sizeof(GpuSeg) * (size_t)holeCount);
+	}
+	e->holes = holeCount, e->outside = rp->outside;
 	memcpy(e->segs, &Gpu_list.segs[c->seg0], sizeof(GpuSeg) * (size_t)n);
 	e->base = *c;
 	e->base.src = NULL; /* set again (use_src) when it is used: the cache holds no collector pointer */
@@ -2107,12 +2283,12 @@ bool Gpu_copyJoins(BitmapData *self, const BitmapData *source, const Rectangle *
 	}
 	if (first) {
 		GpuSeg *one = &Gpu_list.segs[at++];
-		*one = (GpuSeg){c->sx, c->sy, c->sw, c->sh, 1, 0, c->tx, c->ty, c->dx};
+		*one = (GpuSeg){.sx = c->sx, .sy = c->sy, .sw = c->sw, .sh = c->sh, .a = 1, .tx = c->tx, .ty = c->ty, .dx = c->dx};
 		c->seg0 = Gpu_list.segCount++, c->segN = 1;
 	}
 	float sx = (float)r.x, sy = (float)r.y, sw = (float)r.width, sh = (float)r.height;
 	GpuSeg *g = &Gpu_list.segs[at];
-	g->sx = sx, g->sy = sy, g->sw = sw, g->sh = sh, g->a = 1, g->b = 0, g->tx = (float)(p.x - r.x), g->ty = (float)(p.y - r.y), g->dx = c->dx;
+	g->sx = sx, g->sy = sy, g->sw = sw, g->sh = sh, g->a = 1, g->b = 0, g->tx = (float)(p.x - r.x), g->ty = (float)(p.y - r.y), g->drop = 0, g->dx = c->dx;
 	Gpu_list.segCount++, c->segN++;
 	/* the command's own rectangle: all that its pieces read */
 	if (sx < c->sx) {
@@ -3078,9 +3254,11 @@ static void play_into(const GpuList *list, int from, int upto, BitmapData *dst, 
 			continue;
 		}
 		if (c->segN > 0) { /* strips: each as a command of its own */
+			GpuCmd s;
 			for (int k = 0; k < c->segN; k++) {
-				GpuCmd s = Gpu_segCmd(list, c, k);
-				play_eye(list, &s, dst, src, rightEye, false);
+				for (int i = 0; Gpu_segLevel(list, c, k, i, &s); i++) {
+					play_eye(list, &s, dst, src, rightEye, false);
+				}
 			}
 			continue;
 		}
@@ -3124,9 +3302,11 @@ static void play_one(const GpuList *list, const GpuCmd *c, BitmapData *dst, cons
 		return;
 	}
 	if (c->segN > 0) { /* strips: each as a command of its own */
+		GpuCmd s;
 		for (int k = 0; k < c->segN; k++) {
-			GpuCmd s = Gpu_segCmd(list, c, k);
-			play_eye(list, &s, dst, src, rightEye, true);
+			for (int i = 0; Gpu_segLevel(list, c, k, i, &s); i++) {
+				play_eye(list, &s, dst, src, rightEye, true);
+			}
 		}
 		return;
 	}
@@ -3250,14 +3430,16 @@ bool Gpu_skipDisplacement(const BitmapData *self, const BitmapData *map, Point m
 	   On the GPU path the reflection is drawn from the scene, so the filter
 	   is captured and applied to the reflection strips; the bitmap itself is
 	   still displaced on the CPU (torch reflections etc. ripple as before).
-	   ADAPTATION: the strips do not take the filter's mode: a place moved outside the surface is
-	   transparent, also in "wrap" and "clamp" (the CPU filter has those since code scan KS-56). */
+	   ADAPTATION: of the filter's modes the strips take "color" (Gpu_rippleOutside) and "ignore" is not
+	   known: a place moved outside the surface is transparent there, also in "wrap" and "clamp" (the CPU
+	   filter has those since code scan KS-56). */
 	BITMAP_PIXELS(map); /* read when the strips are drawn (flash.h: made when first used) */
 	if (Gpu_recording && self != NULL && self->gpuSurface) {
 		SurfaceRipple *r = ripple_of(self, true);
 		if (r) {
 			r->map = map, r->mapPoint = mapPoint, r->cx = componentX, r->cy = componentY;
 			r->scaleX = scaleX, r->scaleY = scaleY, r->valid = true;
+			r->outside = 0; /* (mode "color" sets it: Gpu_rippleOutside) */
 			/* the strips read the map's columns at their ends (x - mapPoint.x, x a multiple of Gpu_waterSeg):
 			   perlinNoise computes every (Gpu_waterSeg / 2)-th column from 0 only (filters.c), which holds them when
 			   mapPoint.x is a multiple of that; else every column */

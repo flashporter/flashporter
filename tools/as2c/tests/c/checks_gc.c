@@ -152,6 +152,61 @@ static int check_weak_full(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @gc_inside: as3gc.c INSIDE_BIG: a word that only falls inside a large block of data does not keep it (a global, an
+   object), the block's own address does; the stack and the small blocks go on as before (Fear Less, 2026-12-17) */
+static TEST_NOINLINE uintptr_t inside_hidden(size_t size, int flags)
+{
+	uint32_t *b = as3_gc_alloc(size, flags);
+	b[0] = 7;
+	return (uintptr_t)b ^ STALE_MASK;
+}
+static int check_gc_inside(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(staleRoot, sizeof staleRoot);
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	enum { BIG = 1 << 20, FAR = 600000, N = 6 };
+	static const struct { const char *what; size_t size; int flags; bool kept; } cases[N] = {
+		{"a word inside, in a global", BIG, AS3_GC_ATOMIC, false},
+		{"a word inside, in an object", BIG, AS3_GC_ATOMIC, false},
+		{"the block's address, in a global", BIG, AS3_GC_ATOMIC, true},
+		{"the block's address, in an object", BIG, AS3_GC_ATOMIC, true},
+		{"a word inside a block with pointers", BIG, 0, true},
+		{"a word inside a small block", 8192, AS3_GC_ATOMIC, true},
+	};
+	uintptr_t hidden[N];
+	for (int i = 0; i < N; i++)
+		hidden[i] = inside_hidden(cases[i].size, cases[i].flags);
+	markingChain = as3_gc_alloc(4 * sizeof(void *), 0);
+	staleRoot[0] = (hidden[0] ^ STALE_MASK) + FAR;
+	markingChain[1] = (void *)((hidden[1] ^ STALE_MASK) + FAR);
+	staleRoot[1] = hidden[2] ^ STALE_MASK;
+	markingChain[2] = (void *)(hidden[3] ^ STALE_MASK);
+	staleRoot[2] = (hidden[4] ^ STALE_MASK) + FAR;
+	staleRoot[3] = (hidden[5] ^ STALE_MASK) + 6000;
+	scrub_stack();
+	as3_gc_collect();
+	as3_gc_collect(); /* the dead ones back to malloc */
+	int bad = 0;
+	for (int i = 0; i < N; i++) {
+		bool kept = as3_gc_is_live((void *)(hidden[i] ^ STALE_MASK));
+		printf("%s: %s%s\n", cases[i].what, kept ? "kept" : "freed", kept == cases[i].kept ? "" : "  WRONG");
+		bad += kept != cases[i].kept;
+	}
+	/* a loop over pixels may have only its running pointer left, on the stack */
+	uintptr_t other = inside_hidden(BIG, AS3_GC_ATOMIC);
+	volatile uintptr_t running = (other ^ STALE_MASK) + FAR;
+	scrub_stack();
+	as3_gc_collect();
+	if (!as3_gc_is_live((void *)(other ^ STALE_MASK)) || running == 0) { printf("a word inside, on the stack: freed  WRONG\n"); bad++; }
+	if (bad) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @gc_huge: as3.h: the third place, for huge blocks (Level Up!'s song, 2026-12-04) */
 static int check_gc_huge(int argc, char **argv)
 {
