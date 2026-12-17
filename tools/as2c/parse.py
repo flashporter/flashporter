@@ -473,6 +473,8 @@ class Parser:
         (new QName(mx_internal, "x")): NAMESPACES; `ns::name` and `use namespace` drop it"""
         start = self.p
         while not self.at(";") and not self.at("}") and self.tok.t != "eof":
+            if self.p > start + 1 and self.tok.nl and self.toks[self.p - 1].v != "=":
+                break  # no `;` (ASI): the declaration ends with its line; the next statement was skipped with it
             self.p += 1
         toks = self.toks[start:self.p]
         if len(toks) >= 4 and toks[1].t == "id" and toks[2].v == "=" and toks[3].t == "str":
@@ -641,6 +643,15 @@ class Parser:
             e = self.expression()
             self.end_statement()
             return Node("Expr", line, expr=e)
+        if t.t in ("id", "kw") and t.v == "namespace" and self.peek().t == "id" and not self.peek().nl \
+                and (self.peek(2).v in ("=", ";", "}") or self.peek(2).nl):
+            # `namespace ns = "uri";` in a function body, as at file or class level (Ruffle's avm2 tests declare
+            # one in the code they run): the name stands for its URI; it stopped the parse ("expected ';'")
+            self.skip_namespace_decl()
+            return Node("Empty", line)
+        if t.t in ("id", "kw") and t.v == "use" and self.peek().v == "namespace":
+            self.skip_use()  # `use namespace ns;` in a function body: `ns::name` drops the namespace anyway
+            return Node("Empty", line)
         if v in ("var", "const"):
             s = self.var_statement()
             self.end_statement()
