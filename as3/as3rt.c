@@ -3419,11 +3419,68 @@ bool Dict_has(const As3Dict *d, const char *key)
 	return dict_find(d, key) >= 0;
 }
 
+/* the names a program set not enumerable with setPropertyIsEnumerable(name, false), by the dictionary that holds
+   the properties (an Object itself, or a dynamic object's dyn_props), with weak keys: a { name: true } dictionary.
+   for..in, for each, JSON.stringify and propertyIsEnumerable leave such a name out (avmplus DontEnum); it was a
+   no-op (Ruffle's json_stringify) */
+static As3Dict *dontEnum;
+
+static As3Dict *dont_enum_names(const As3Dict *props, bool create)
+{
+	if (props == NULL || (dontEnum == NULL && !create) || props == dontEnum) {
+		return NULL;
+	}
+	if (dontEnum == NULL) {
+		dontEnum = Dict_newWeak(true);
+		as3_gc_add_root(&dontEnum, sizeof dontEnum);
+	}
+	as3_dict_purge_weak(dontEnum);
+	Any v = Dict_get(dontEnum, any_obj((void *)props));
+	if (v.tag == ANY_T_OBJ) {
+		return v.u.p;
+	}
+	if (!create) {
+		return NULL;
+	}
+	As3Dict *names = Dict_new();
+	Dict_set(dontEnum, any_obj((void *)props), any_obj(names));
+	return names;
+}
+
+static bool dont_enum(const As3Dict *names, const char *key)
+{
+	return names != NULL && key != NULL && Dict_has(names, key);
+}
+
+/* setPropertyIsEnumerable on the properties dictionary props: only a property it has (avmplus
+   InlineHashtable::setAtomPropertyIsEnumerable leaves a missing name alone) */
+static void set_enumerable(As3Dict *props, Any name, Any enumerable)
+{
+	const char *key = any_to_str(name);
+	if (props == NULL || !Dict_has(props, key ? key : "null")) {
+		return;
+	}
+	if (any_to_bool(enumerable)) {
+		As3Dict *names = dont_enum_names(props, false);
+		if (names != NULL) {
+			Dict_delete(names, key ? key : "null");
+		}
+	} else {
+		Dict_sets(dont_enum_names(props, true), key ? key : "null", any_bool(true));
+	}
+}
+
 bool Dict_delete(As3Dict *d, const char *key)
 {
 	int32_t i = dict_find(d, key);
 	if (i < 0) {
 		return true;
+	}
+	if (dontEnum != NULL) { /* a property made again later is enumerable, as in Flash */
+		As3Dict *names = dont_enum_names(d, false);
+		if (names != NULL) {
+			Dict_delete(names, key);
+		}
 	}
 	d->keys[i] = NULL; /* a hole: skipped by the loops, never reused */
 	d->values[i] = ANY_UNDEF;
@@ -5671,10 +5728,12 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 			if (!Dict_has(d, name)) {
 				/* Object.prototype's methods */
 				if (strcmp(name, "hasOwnProperty") == 0 || strcmp(name, "propertyIsEnumerable") == 0) {
-					return any_bool(argc > 0 && Dict_has(d, any_to_str(argv[0]) ? any_to_str(argv[0]) : "null"));
+					const char *key = argc > 0 && any_to_str(argv[0]) ? any_to_str(argv[0]) : "null";
+					return any_bool(argc > 0 && Dict_has(d, key) && (name[0] == 'h' || !dont_enum(dont_enum_names(d, false), key)));
 				}
 				if (strcmp(name, "setPropertyIsEnumerable") == 0) {
-					return ANY_UNDEF; /* for..in here never lists a prototype's properties */
+					set_enumerable(d, argc > 0 ? argv[0] : ANY_UNDEF, argc > 1 ? argv[1] : ANY_UNDEF);
+					return ANY_UNDEF;
 				}
 				if (strcmp(name, "isPrototypeOf") == 0) {
 					return any_bool(false);
@@ -5895,7 +5954,12 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 			return any_bool(dyn_has_in(scope, object, any_str(key)));
 		}
 		As3Dict *props = dyn_props(object.u.p, k, false);
-		return any_bool(props != NULL && Dict_has(props, key));
+		return any_bool(props != NULL && Dict_has(props, key) && !dont_enum(dont_enum_names(props, false), key));
+	}
+	if (!isClass && strcmp(name, "setPropertyIsEnumerable") == 0 && (dyn_slot(object.u.p, k) != NULL || as3_is_list_class(k))) {
+		/* a dynamic object's run-time property; an Array's item stays enumerable */
+		set_enumerable(dyn_props(object.u.p, k, false), argc > 0 ? argv[0] : ANY_UNDEF, argc > 1 ? argv[1] : ANY_UNDEF);
+		return ANY_UNDEF;
 	}
 	/* Object.prototype.hasOwnProperty, inherited by every object: reached only when the class
 	   declares no own one (a native method such as Graphics.lineStyle counts as a member, as in
@@ -6178,9 +6242,10 @@ As3List *any_values(Any object)
 	As3List *out = List_new();
 	const As3Dict *d = k == &As3Dict_class ? object.u.p : dyn_props(object.u.p, k, false);
 	as3_dict_purge_weak((As3Dict *)d);
+	const As3Dict *hidden = dont_enum_names(d, false);
 	if (d != NULL) {
 		for (uint32_t i = 0; i < d->length; i++)
-			if (d->keys[i] != NULL) {
+			if (d->keys[i] != NULL && !dont_enum(hidden, d->keys[i])) {
 				List_push(out, d->values[i]);
 			}
 	}
@@ -6205,8 +6270,9 @@ As3List *any_keys(Any object)
 		if (d != NULL && d->weakKeys && d->weakSweep != as3_gc_runs) {
 			dict_purge((As3Dict *)d);
 		}
+		const As3Dict *hidden = dont_enum_names(d, false);
 		for (uint32_t i = 0; d != NULL && i < d->length; i++) {
-			if (d->keys[i] == NULL) {
+			if (d->keys[i] == NULL || dont_enum(hidden, d->keys[i])) {
 				continue;
 			}
 			Any key = d->keyObjects != NULL ? d->keyObjects[i] : ANY_UNDEF;
