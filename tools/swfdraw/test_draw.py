@@ -1225,6 +1225,17 @@ class OutputTest(unittest.TestCase):
         self.assertEqual(output.decode_png(self._png_raw(1, 1, 4, bytes([0, 5, 6]))),
                          (1, 1, bytes([5, 5, 5, 6])))
 
+    def test_png_bytes_refuses_a_size_with_no_pixels(self):
+        # 0x1 was written as a PNG that both decoders refuse; -1x-1 with 4 bytes ended in struct.error
+        sys.path.insert(0, str(HERE.parent / "swfexport"))
+        import export_assets
+        for write in (output.png_bytes, export_assets.png_bytes):
+            for w, h, rgba in ((0, 1, b""), (1, 0, b""), (0, 0, b""), (-1, -1, b"\0" * 4), (1.0, 1, b"\0" * 4)):
+                with self.subTest(write=write.__module__, w=w, h=h):
+                    with self.assertRaisesRegex(ValueError, "each side must be"):
+                        write(w, h, rgba)
+            self.assertEqual(output.decode_png(write(1, 1, b"\1\2\3\4")), (1, 1, b"\1\2\3\4"))
+
     def test_png_zero_size(self):
         # both came back as an empty picture
         for w, h in ((0, 1), (1, 0)):

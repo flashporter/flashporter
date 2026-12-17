@@ -27,8 +27,13 @@ ARGB_WIDTH = 0x0FFFFFFF
 
 # --- PNG -----------------------------------------------------------------------
 
+PNG_MAX_SIDE = 0x7FFFFFFF
+
 def png_bytes(w, h, rgba):
     """An 8-bit RGBA PNG, no filter on the rows (a reader has nothing to undo)."""
+    if not (isinstance(w, int) and isinstance(h, int) and 0 < w <= PNG_MAX_SIDE and 0 < h <= PNG_MAX_SIDE):
+        # the PNG standard: width and height are 1 to 2^31 - 1; decode_png refuses a picture with no pixels
+        raise ValueError("a PNG of %r x %r: each side must be 1 to %d pixels" % (w, h, PNG_MAX_SIDE))
     stride = w * 4
     if len(rgba) != stride * h:
         raise ValueError("a %dx%d picture needs %d RGBA bytes, not %d" % (w, h, w * h * 4, len(rgba)))

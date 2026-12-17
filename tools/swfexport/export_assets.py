@@ -116,6 +116,9 @@ def png_bytes(w, h, pixels, color_type=6):
     """A PNG of 8-bit pixels: color_type 6 (RGBA, 4 bytes a pixel), 2 (RGB) or 0 (gray).
     No filter is used on the rows (filter 0), so a reader has nothing to undo."""
     channels = {0: 1, 2: 3, 6: 4}[color_type]
+    if not (isinstance(w, int) and isinstance(h, int) and 0 < w <= 0x7FFFFFFF and 0 < h <= 0x7FFFFFFF):
+        # the PNG standard: width and height are 1 to 2^31 - 1; decode_png refuses a picture with no pixels
+        raise ValueError("a PNG of %r x %r: each side must be 1 to %d pixels" % (w, h, 0x7FFFFFFF))
     stride = w * channels
     if len(pixels) != stride * h:
         raise ValueError("%d bytes is not a %dx%d image of %d channels" % (len(pixels), w, h, channels))
