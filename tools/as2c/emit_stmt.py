@@ -250,6 +250,10 @@ class EmitStatements:
         t = obj.t
         ci = self.w.classes.get(t) if t else None
         dynamic = ci is not None and ci.node is not None and "dynamic" in (getattr(ci.node, "mods", None) or ())
+        if t in ("Object", "*") or (dynamic and not ci.interface):
+            body = self.with_dynamic(n, obj, t, ind)
+            if body is not None:
+                return body
         if ci is None or ci.interface or dynamic or t in ("Object", "*", "Class", "Function"):
             pre = self.pre
             self.pre = []
@@ -267,6 +271,80 @@ class EmitStatements:
             # a function in the body that names a member of o: its own scope chain holds o, which the
             # closure's environment here does not keep
             return out + [ind + "(void)%s;" % self.todo(n, "with: a function inside names a member of the with object")]
+        self.scopes.append({})
+        out += [ind + "{"] + self.block_lines(body, ind + "\t") + [ind + "}"]
+        self.scopes.pop()
+        return out
+
+    def with_dynamic(self, n, obj, t, ind):
+        """with (o) on an untyped, Object or dynamic object: a name of the body that is nothing here (no
+        variable, member, class or global: before, an untranslated place) is o's property, read at run time.
+        A name that is something here keeps its meaning, even when o has a property of that name at run time
+        (Flash finds o's first). None when a function inside the body names such a property (the closure
+        would have to keep o)"""
+        unknown = set()
+
+        def is_unknown(x):
+            if x.name in unknown:
+                return True
+            todos, undefined, pre = len(self.todos), len(getattr(self, "undefined", ())), self.pre
+            self.pre = []
+            try:
+                c = self.name(Node("Name", x.line, name=x.name)).c
+            finally:
+                del self.todos[todos:]
+                if hasattr(self, "undefined"):
+                    del self.undefined[undefined:]
+                self.pre = pre
+            if c.startswith(("AS2C_TODO(", "AS2C_MISSING_API(", "as3_undefined_name(")):
+                unknown.add(x.name)
+                return True
+            return False
+
+        self.with_count = getattr(self, "with_count", 0) + 1
+        tmp = "with_%d" % self.with_count
+        nested = []
+
+        def copy(x, callee=False):
+            if isinstance(x, Node):
+                if x.kind == "Name":
+                    if callee or not is_unknown(x):
+                        return x
+                    return Node("Member", x.line, object=Node("Name", x.line, name=tmp), name=x.name)
+                if x.kind in ("FunctionExpr", "Function"):
+                    if any_unknown(x):
+                        nested.append(x)
+                    return x
+                if x.kind == "With":
+                    return x  # its own object and body: translated as they are, after this with's names
+                y = Node(x.kind, x.line)
+                for k, v in x.__dict__.items():
+                    if k not in ("kind", "line"):
+                        # a called name (`f()`) is left as it is: a global function or a method is not found by name()
+                        setattr(y, k, copy(v, callee=(x.kind == "Call" and k == "callee")))
+                return y
+            if isinstance(x, list):
+                return [copy(v) for v in x]
+            if isinstance(x, tuple):
+                return tuple(copy(v) for v in x)
+            return x
+
+        def any_unknown(x):
+            if isinstance(x, Node):
+                if x.kind == "Name" and x.name not in self.fn_locals and is_unknown(x):
+                    return True
+                return any(any_unknown(v) for k, v in x.__dict__.items() if k not in ("kind", "line", "callee"))
+            if isinstance(x, (list, tuple)):
+                return any(any_unknown(v) for v in x)
+            return False
+
+        body = copy(n.body)
+        if nested:
+            self.with_count -= 1
+            return None
+        cname = self.declare(tmp, "*")
+        out = self.with_pre(ind, "%s%s;" % (ind, self.wb_assign(cname, "Any", self.conv(obj, "*", "Any"), cname in self.env_cnames)))
+        out.append("%sif (any_is_null(%s)) { as3_null_error(); } /* with (null): TypeError #1009 */" % (ind, cname))
         self.scopes.append({})
         out += [ind + "{"] + self.block_lines(body, ind + "\t") + [ind + "}"]
         self.scopes.pop()
