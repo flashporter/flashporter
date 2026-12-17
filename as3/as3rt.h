@@ -1001,6 +1001,7 @@ bool dyn_delete(Any object, Any key);
 As3List *any_values(Any object); /* for each (v in object) */
 As3List *any_keys(Any object);   /* for (k in object) */
 Any as3_newv(const void *klass, int argc, const Any *argv); /* new SomeClassValue(...) */
+Any as3_new_value(Any klass, int argc, const Any *argv); /* new v(...) on a value of no known class */
 #define as3_new(klass, argc, ...) as3_newv(klass, argc, (Any[]){ANY_UNDEF, ##__VA_ARGS__} + 1)
 
 /* `x as T`: x when it is a T, else null */

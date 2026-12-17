@@ -6398,6 +6398,39 @@ Any as3_newv(const void *klass, int argc, const Any *argv)
 	return ANY_NULL;
 }
 
+/* `new f(...)` where f is a value of no known class (`new (o.f)()`, `var f:* = ...; new f()`): a Class value
+   goes to as3_newv. A function expression or `new Function()` builds an object, as a constructor function
+   does in Flash: a new Object is `this` in the call, and the call's result is used when it is an object.
+   A method of a class is not a constructor (TypeError #1064), and any other value, null and undefined
+   included, is TypeError #1007. Before, as3_newv read such a value as an [Embed] file's path */
+static const char *closure_name(const As3Closure *c)
+{
+	for (const As3ClassInfo *ci = As3_reflectTable; ci != NULL && ci->klass != NULL; ci++)
+		for (uint32_t i = 0; i < ci->methodCount; i++)
+			if (ci->methods[i].fn == c->fn) {
+				return ci->methods[i].name;
+			}
+	return "function";
+}
+
+Any as3_new_value(Any klass, int argc, const Any *argv)
+{
+	if (klass.tag == ANY_T_CLASS || klass.tag == ANY_T_STR) { /* a String: an [Embed] path, as before */
+		return as3_newv(any_to_classref(klass), argc, argv);
+	}
+	As3Closure *c = closure_of(klass);
+	if (c == NULL) {
+		as3_throw(as3_make_error("TypeError", "Error #1007: Instantiation attempted on a non-constructor.", 1007));
+	}
+	if (c->length < 0) {
+		const char *name = closure_name(c);
+		as3_throw(as3_make_error("TypeError", AS3_CAT("Error #1064: Cannot call method ", name != NULL ? name : "function", " as constructor."), 1064));
+	}
+	Any made = any_obj(Dict_new());
+	Any r = callv_this(klass, made, argc, argv);
+	return r.tag == ANY_T_OBJ || r.tag == ANY_T_CLASS ? r : made;
+}
+
 /* ---- small helpers for translated code ------------------------------------------------------------------- */
 
 void *as3_copy(const void *value, size_t size)

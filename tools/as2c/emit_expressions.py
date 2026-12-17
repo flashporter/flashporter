@@ -911,6 +911,9 @@ class EmitExpressions:
                 if m is not None and m.embed:
                     return self.new_embed(m, n)
         cls = self.expr(tn)
+        if cls.t in ("*", "Object", "Function") or getattr(cls, "kind", None) in ("method", "super_method"):
+            # a value of no known class: a function value is a constructor, any other is TypeError (as3_new_value)
+            return E("as3_new_value(%s, %s)" % (self.conv(cls, "*", "Any"), self.argv(n.args)), "*", "Any")
         return E("as3_newv(%s, %s)" % (self.conv(cls, "Class", "const void *"), self.argv(n.args)), "*", "Any")
 
     def x_Call(self, n):
