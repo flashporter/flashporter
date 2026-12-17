@@ -76,6 +76,10 @@ class EmitExpressions:
     def x_This(self, n):
         if getattr(self, "nested_this", False):
             return E("_this", "*", "Any")  # a function expression: the thisArg of call / apply (emit_nested)
+        if self.cls is None or self.fn_static:
+            # `this` in a static method (or outside a class) is mxmlc's compile error 1042: there is no `self`
+            # in the C function, and gcc refused the generated code ("'self' undeclared")
+            return E(self.todo(n, "`this` in a static function: no object (mxmlc error 1042)"), "*", "Any")
         return E("self", self.cls.name, self.cls.name + " *")
 
     def x_Super(self, n):

@@ -497,3 +497,37 @@ class As2cRegressions(unittest.TestCase):
             message = str(caught.exception)
             self.assertTrue(message.startswith(str(outer) + ":5: "), message)
             self.assertTrue(message.endswith("(%s:2)" % (Path(folder) / "Part.as")), message)
+
+    def test_this_in_a_static_function_is_an_untranslated_place(self):
+        # `this` in a static method is mxmlc's error 1042. as2c emitted `self`, which the static C function does
+        # not have: gcc refused the code ("'self' undeclared", Ruffle's avm2/resolve_order as SWFRecomp-CC
+        # converts it). It is now an untranslated place, which --strict reports. A function expression inside
+        # keeps its own `this` (its thisArg)
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / "src"
+            out = Path(folder) / "gen"
+            src.mkdir()
+            (src / "StaticThis.as").write_text(
+                "package {\n"
+                "  public class StaticThis {\n"
+                "    public static function run():void {\n"
+                "      trace(this);\n"
+                "      var f:Function = function ():* { return this; };\n"
+                "      f();\n"
+                "    }\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            base = [sys.executable, str(AS2C / "as2c.py"), "--src", str(src), "--out", str(out), "--engine", str(ROOT)]
+            res = subprocess.run(base, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr + "\n" + res.stdout)
+            code = (out / "StaticThis.c").read_text(encoding="utf-8")
+            self.assertIn("mxmlc error 1042", code)
+            run = code[code.index("void StaticThis_run(void)"):code.index("void StaticThis_static_init")]
+            self.assertNotRegex(run, r"\bself\b")
+            self.assertIn("return _this;", code)
+            self.assertEqual(code.count("AS2C_TODO("), 1, code)
+            res = subprocess.run(base + ["--strict"], capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0, res.stdout)
+            self.assertIn("untranslated", res.stderr)
