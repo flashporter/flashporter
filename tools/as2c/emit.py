@@ -1370,6 +1370,13 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             self.scopes[-1][name] = cap
             self.scopes[0][name] = cap
             return cap[1]
+        param = getattr(self, "fn_params", {}).get(name)
+        if param is not None and name not in self.fn_locals:
+            # `function f(x) { var x = ... }`: the var is the parameter itself in AS3 (ECMA-262 10.1.3),
+            # with the parameter's type. A C local of the same name was a redeclaration (Ruffle date_parse)
+            self.scopes[-1][name] = param
+            self.scopes[0].setdefault(name, param)
+            return param[1]
         cname = cid(name)
         known = self.fn_locals.get(name)
         if known is None:
@@ -1612,7 +1619,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         return bool(found)
 
     CTX = ("fn", "fn_body", "fn_static", "fn_rtype", "fn_rct", "fn_locals", "hoisted", "tmp", "memo", "in_condition", "ctl",
-           "scopes", "pre", "captured_map", "env", "outer_names", "tracing", "nested_this", "seq_stack", "self_fn")
+           "scopes", "pre", "captured_map", "env", "outer_names", "tracing", "nested_this", "seq_stack", "self_fn", "fn_params")
 
     @staticmethod
     def fn_length(fnode):
@@ -1756,8 +1763,9 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
                 self.scopes[0][name] = (typ, text)
                 self.env_cnames.add(text)
             self.outer_names = set(visible)
+            self.fn_params = {}
             for (pn, pt, pd, rest) in params:
-                self.scopes[0][pn] = ("Array" if rest else pt, cid(pn))
+                self.scopes[0][pn] = self.fn_params[pn] = ("Array" if rest else pt, cid(pn))
             self.hoist_vars(fnode.body)
             self.nested_this = self.uses_own(fnode.body, "This")
             body = self.arguments_lines(fnode.body, params)
@@ -1906,6 +1914,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         self.in_condition = False
         self.ctl = []
         self.scopes = [{}]
+        self.fn_params = {}
         self.captured_map, self.env, self.outer_names = {}, None, set()
         body = self.field_inits(ci)
         decls = ["\t" + h for h in self.hoisted]

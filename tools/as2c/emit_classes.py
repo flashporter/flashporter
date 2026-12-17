@@ -58,8 +58,9 @@ class EmitClasses:
         self.in_condition = False
         self.ctl = []  # loops, switches and try bodies around the current statement (try_leaves)
         self.scopes = [{}]
+        self.fn_params = {}
         for (pn, pt, pd, rest) in (m.params or []):
-            self.scopes[0][pn] = ("Array" if rest else pt, cid(pn))
+            self.scopes[0][pn] = self.fn_params[pn] = ("Array" if rest else pt, cid(pn))
         self.captured_map, self.env, self.outer_names = {}, None, set()
         self.nested_this = False
         if m.node is not None and m.node.body is not None:
@@ -258,6 +259,7 @@ class EmitClasses:
         self.fn_locals = OrderedDict()
         self.hoisted = []
         self.scopes = [{}]
+        self.fn_params = {}
         self.in_condition = False
         self.pre = []
         for m in statics:
