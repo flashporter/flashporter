@@ -97,6 +97,9 @@ static int check_avm1_places(int argc, char **argv)
 		any_to_num(Dict_gets(root.u.p, "aotBits")) != 4 ||
 		!any_to_bool(Dict_gets(root.u.p, "aotInst")) ||
 		strcmp(any_to_str(Dict_gets(root.u.p, "aotType")), "object") != 0 ||
+		/* a clip and the root are "movieclip", a plain object stays "object" */
+		strcmp(any_to_str(Avm1_typeOf(plain)), "movieclip") != 0 ||
+		strcmp(any_to_str(Avm1_typeOf(child)), "movieclip") != 0 ||
 		any_to_num(Dict_gets(root.u.p, "aotSum")) != any_to_num(Dict_gets(plain.u.p, "aotSum")) ||
 		any_to_num(Dict_gets(root.u.p, "aotClosure")) != any_to_num(Dict_gets(plain.u.p, "aotClosure")) ||
 		any_to_num(Dict_gets(root.u.p, "aotBits")) != any_to_num(Dict_gets(plain.u.p, "aotBits"))) {

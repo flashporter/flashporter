@@ -2436,6 +2436,14 @@ Any Avm1_instanceOf(Any object, Any ctor)
 	return any_bool(match);
 }
 
+/* a movie clip (a sprite instance, the root or an empty clip) is "movieclip"; a button or a text
+   field placed from the timeline has no timeline of its own and stays "object" */
+static bool is_movie_clip(Any v)
+{
+	return is_dict(v) && Dict_gets(v.u.p, CLIP_TIMELINE).tag == ANY_T_RAW &&
+		Dict_gets(v.u.p, "@button").tag == ANY_T_UNDEF;
+}
+
 Any Avm1_typeOf(Any v)
 {
 	const char *t;
@@ -2444,7 +2452,7 @@ Any Avm1_typeOf(Any v)
 	case ANY_T_BOOL: t = "boolean"; break;
 	case ANY_T_STR: t = "string"; break;
 	case ANY_T_UNDEF: t = "undefined"; break;
-	case ANY_T_OBJ: t = is_function(v) ? "function" : "object"; break;
+	case ANY_T_OBJ: t = is_function(v) ? "function" : is_movie_clip(v) ? "movieclip" : "object"; break;
 	default: t = "object"; break;
 	}
 	return any_str(t);
@@ -2893,20 +2901,9 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			push(vm, any_num(r));
 			break;
 		}
-		case 0x44: { /* TypeOf */
-			Any v = pop(vm);
-			const char *t;
-			switch (v.tag) {
-			case ANY_T_NUM: t = "number"; break;
-			case ANY_T_BOOL: t = "boolean"; break;
-			case ANY_T_STR: t = "string"; break;
-			case ANY_T_UNDEF: t = "undefined"; break;
-			case ANY_T_OBJ: t = is_function(v) ? "function" : "object"; break;
-			default: t = "object"; break; /* null too, as AS2 */
-			}
-			push(vm, any_str(t));
+		case 0x44: /* TypeOf: null is "object" too, as AS2 */
+			push(vm, Avm1_typeOf(pop(vm)));
 			break;
-		}
 		case 0x22: { /* GetProperty: target, index */
 			Any index = pop(vm), target = pop(vm);
 			push(vm, Avm1_loadProperty(vm, targetClip, target, index));
