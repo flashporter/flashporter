@@ -900,6 +900,7 @@ int main(void)
 	bool awayLogPending = false;
 	u32 begunAt = 0; /* the screen's picture count when the GPU frame began (end_frame) */
 	double period = 1000.0 / Flash_frameRate(); /* stage.frameRate, read again every frame */
+	u64 lastGameMs = 0; /* the game's time in the last frame (Embed_readAhead below) */
 	double due = 0, clockMs = 0;
 	u64 last = osGetTime(), statStart = last;
 	u64 gameSum = 0, renderSum = 0, gameMax = 0;
@@ -980,6 +981,12 @@ int main(void)
 		}
 		bool touching = (buttons & PORT_BTN_TOUCH) != 0;
 		int tx = touch.px, ty = touch.py;
+		/* the Circle Pad's position (-1..1, y up): about 156 at the rim, a few units off centre at rest */
+		circlePosition pad;
+		hidCircleRead(&pad);
+		float padX = pad.dx / 156.0f, padY = pad.dy / 156.0f;
+		padX = padX > 1 ? 1 : (padX < -1 ? -1 : padX);
+		padY = padY > 1 ? 1 : (padY < -1 ? -1 : padY);
 
 		u64 now = osGetTime();
 		uint32_t elapsed = (uint32_t)(now - last);
@@ -1043,6 +1050,8 @@ int main(void)
 				Script_apply(frames, &scripted);
 				buttons = scripted.buttons;
 				touching = scripted.touching;
+				padX = scripted.circleX;
+				padY = scripted.circleY;
 				tx = scripted.touchX;
 				ty = scripted.touchY;
 				if (scripted.clockSet) {
@@ -1078,6 +1087,7 @@ int main(void)
 					PlayLog_check(frames, Flash_stateHash());
 				}
 				PlayLog_frame(frames, buttons & ~(uint32_t)PORT_BTN_TOUCH, touching, tx, ty, As3_fixedClockMs);
+				PlayLog_stick(frames, padX, padY);
 				/* L + R + SELECT: the person saw something wrong (a picture, a sound) and marks the place */
 				const uint32_t mark = PORT_BTN_L | PORT_BTN_R | PORT_BTN_SELECT;
 				static bool marking;
@@ -1130,6 +1140,11 @@ int main(void)
 				as3_gc_safe_point();
 				BitmapData_packIdle(); /* flash.h: the last list was played, its pixels are not needed now */
 			}
+			/* READ AHEAD (flash.h Embed_readAhead): a file the game will likely need, in a frame whose game took under a
+			   third of its time (a file costs 5-13 ms in Azahar) */
+			if (lastGameMs * 3 < (u64)period) {
+				Embed_readAhead();
+			}
 			/* the drawing profile (flash.h FLASH_PROF) reads the system tick twice per drawing call, an SVC:
 			   Kingdom makes ~1600 calls a frame. Every PROF_EVERY-th frame only, scaled up in the log. */
 			Flash_profClock = frames % profEvery == 0 ? clock_us : NULL;
@@ -1139,6 +1154,7 @@ int main(void)
 				fprintf(rlog, "frame %lu: input\n", (unsigned long)frames);
 				fflush(rlog);
 			}
+			Flash_circle(padX, padY);
 			Flash_input(buttons, touching, tx, ty);
 			if (early) {
 				note("frame: enterFrame");
@@ -1158,6 +1174,7 @@ int main(void)
 				as3_gc_safe_point();
 			}
 			u64 t1 = osGetTime();
+			lastGameMs = t1 - t0;
 			/* the first 20 collections, then every one that paused the game for 30 ms or more (Snailiad's
 			   ~420 ms collections every second in Mare Carelina were only in the "gc runs" count) */
 			/* every incremental collection, one line: over how many frames it marked, and its time in all (the
@@ -1216,7 +1233,8 @@ int main(void)
 				static unsigned long lastFrame, lastCommands, lastMade;
 				static uint64_t madeSum;
 				static int slowLines;
-				static char lastDraw[160];
+				static char lastDraw[160], lastParts[160];
+				static uint64_t partsSeen[FLASH_PARTS];
 				if (frames % STAT_FRAMES == 0) {
 					slowLines = 0;
 				}
@@ -1229,9 +1247,10 @@ int main(void)
 				}
 				if (took >= 34 && slowLines < 20 && rlog != NULL && lastFrame > 2) {
 					slowLines++;
-					fprintf(rlog, "   slow frame %lu: %llu ms; safe point %llu, game %llu, gpu play %llu ms; %lu commands; upload %lu KB; made %lu KB; %s%s\n",
+					fprintf(rlog, "   slow frame %lu: %llu ms; safe point %llu, game %llu, gpu play %llu ms; %lu commands; upload %lu KB; made %lu KB; %s%s%s\n",
 						lastFrame, (unsigned long long)took, (unsigned long long)lastSafe, (unsigned long long)lastGame,
-						(unsigned long long)lastPlayMs, lastCommands, (unsigned long)(Gpu3ds_uploadedBytes / 1024), lastMade, state_text(), lastDraw);
+						(unsigned long long)lastPlayMs, lastCommands, (unsigned long)(Gpu3ds_uploadedBytes / 1024), lastMade, state_text(), lastParts,
+						lastDraw);
 				}
 				/* this frame's drawing calls, when they were timed (PROF_EVERY) */
 				static uint64_t drawn[FLASH_PROF_KINDS];
@@ -1245,6 +1264,28 @@ int main(void)
 				memcpy(drawn, Flash_prof, sizeof drawn);
 				if ((frames + 1) % STAT_FRAMES == 0) { /* the window's line clears Flash_prof below */
 					memset(drawn, 0, sizeof drawn);
+				}
+				/* this frame's game parts (a slow frame: was it the game's code or the drawing of the stage?) */
+				uint64_t part[FLASH_PARTS];
+				for (int i = 0; i < FLASH_PARTS; i++) {
+					part[i] = Flash_parts[i] >= partsSeen[i] ? Flash_parts[i] - partsSeen[i] : Flash_parts[i];
+				}
+				/* and the files it read (pictures, fonts: flash.h Flash_fileUs), the saves it read and wrote itself (as3rt.h) */
+				static uint64_t fileUsSeen, saveUsSeen;
+				static uint32_t fileReadsSeen, saveOpsSeen;
+				snprintf(lastParts, sizeof lastParts,
+					"; parts ms: start %.0f enterFrame %.0f stage %.0f after %.0f; files %lu in %.0f ms; saves %lu in %.0f ms",
+					part[FLASH_PART_BEGIN] / 1000.0, part[FLASH_PART_ENTER] / 1000.0, part[FLASH_PART_STAGE] / 1000.0,
+					(part[FLASH_PART_WINDOW] + part[FLASH_PART_AFTER]) / 1000.0, (unsigned long)(Flash_fileReads - fileReadsSeen),
+					(Flash_fileUs - fileUsSeen) / 1000.0, (unsigned long)(NativeFile_frameOps - saveOpsSeen),
+					(NativeFile_frameUs - saveUsSeen) / 1000.0);
+				fileUsSeen = Flash_fileUs;
+				fileReadsSeen = Flash_fileReads;
+				saveUsSeen = NativeFile_frameUs;
+				saveOpsSeen = NativeFile_frameOps;
+				memcpy(partsSeen, Flash_parts, sizeof partsSeen);
+				if ((frames + 1) % STAT_FRAMES == 0) { /* the window's line clears Flash_parts below */
+					memset(partsSeen, 0, sizeof partsSeen);
 				}
 				uint64_t sum = 0;
 				for (int i = 0; i < 6; i++)

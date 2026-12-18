@@ -47,6 +47,7 @@ typedef struct GpuCmd {
 	uint8_t smooth;        /* IMAGE: bilinear filtering (BitmapData.draw smoothing=true) */
 	uint8_t deferred;      /* IMAGE: tint includes src's pending colour transform (flash.h ctPending) */
 	uint8_t clipped;       /* IMAGE: cut to clipX, clipY, clipW, clipH by the players (a turned matrix with a clip) */
+	uint8_t upper;         /* the top screen's only: not in the stage's part on the lower screen (Gpu_upperOnly) */
 	BitmapData *view;      /* the camera buffer this command draws into (gpuView); NULL = Gpu_screen */
 	int16_t dx;
 	BitmapData *target;    /* NULL = screen, else a gpuSurface bitmap */            /* right-eye shift (Stereo_dx when recorded) */
@@ -66,6 +67,8 @@ typedef struct GpuCmd {
 	BitmapData *right;     /* IMAGE: the right eye's own picture instead of src (Stereo_picture), NULL = the same for both */
 	int32_t field;         /* IMAGE: the right eye's shift is list->fields[field - 1] (Stereo_field), 0 = dx */
 } GpuCmd;
+/* while true, the commands recorded are the top screen's only (PortHooks_upperOnly, platform/flash/port_hooks.h) */
+extern bool Gpu_upperOnly;
 typedef struct GpuSeg {
 	float sx, sy, sw, sh;  /* the piece of src */
 	float a, b;            /* its source x axis (the command's a, b): a piece stretched to its place on the target */

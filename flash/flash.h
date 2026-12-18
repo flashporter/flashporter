@@ -424,6 +424,8 @@ void Stereo_picture(const StereoDepth *depth);
 enum { STEREO_MARGIN = 8 };
 struct BitmapData *Stereo_rightPicture(const struct BitmapData *source, bool left, bool right);
 bool Stereo_hasPicture(void);
+/* the picture in relief ends (Stereo_lie ends it too, and what stands) */
+void Stereo_pictureEnd(void);
 /* what has none is drawn flat, at this shift (StereoDepth.level) */
 int32_t Stereo_flatShift(void);
 /* THE SHAPE OF A SURFACE: what is drawn until Stereo_field(NULL) has a right-eye shift at every PLACE of the picture, not one for
@@ -536,6 +538,13 @@ BitmapData *Embed_bitmapData(const char *embedName);
 void BitmapData_fromEmbed(BitmapData *self, const char *embedName);
 /* the same for the AS3 library (tools/as2c/lib_native/flash/display/NativePicture.as: Loader of a picture) */
 static inline BitmapData *NativePicture_load(const char *path) { return Embed_bitmapData(path); }
+/* READ AHEAD: a picture the game will likely need (the pictures of a SWF's timeline). The platform calls
+   Embed_readAhead() in a frame that had time to spare: it reads the next such picture into the picture cache (half of
+   Embed_cacheBytes at most), so that its first show reads no file. Microputt's score card read 17 pictures and 6 fonts
+   in one frame: 120 of 166 ms in Azahar (2026-12-18). True: a file was read */
+void Embed_ahead(const char *embedName);
+bool Embed_readAhead(void);
+static inline void NativePicture_ahead(const char *path) { Embed_ahead(path); }
 bool Embed_exists(const char *embedName); /* the image is in the game's files (a missing one: false) */
 static inline bool NativePicture_exists(const char *path) { return Embed_exists(path); }
 /* NativePicture.recorded(bd): is what is drawn into bd now recorded as GPU commands (a GPU surface or
@@ -569,6 +578,12 @@ extern int Flash_profDepth;
    the call (the stage picture, a camera view, a GPU surface, a CPU bitmap): which bitmaps cost the CPU time.
    Flash_profSitesText writes the costliest ones and clears the table (flash.c). */
 void Flash_profSite(int kind, const BitmapData *target, const BitmapData *source, uint64_t us);
+/* files of the game read (pictures, fonts): microseconds and how many, added up (the platform reads the change of a
+   slow frame: was it reading?). Flash_fileClock() before, Flash_fileDone(that) after a read */
+extern uint64_t Flash_fileUs;
+extern uint32_t Flash_fileReads;
+uint64_t Flash_fileClock(void);
+void Flash_fileDone(uint64_t since);
 void Flash_profSitesText(char *out, size_t n, double frames);
 #if defined(__GNUC__) && !defined(__clang__)
 typedef struct FlashProf { int kind; uint64_t t0; const BitmapData *target, *source; } FlashProf;

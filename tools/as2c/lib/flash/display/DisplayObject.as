@@ -1154,6 +1154,9 @@ package flash.display
 		// pictures SwfClip may still make this frame: a clip of hundreds of children that changes as a whole (a restart)
 		// would make all its pictures in one frame, half a second
 		public static const BAKES_PER_FRAME:int = 3;
+		// ADAPTATION: the 3D picture is on and the game's port gives its draws depths (platform/flash/port_hooks.h
+		// PortHooks_layered): a picture of many children (SwfClip) would have one depth for all of them, so none is made
+		public static var bakeOff:Boolean = false;
 		public static var bakeBudget:int = BAKES_PER_FRAME;
 		private static var layerFrame:int = 0;
 

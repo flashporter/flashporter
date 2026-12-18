@@ -982,6 +982,11 @@ def lang_pictures(code):
             rel = f.relative_to(folder).as_posix()
             if f.suffix.lower() not in PICTURE_SUFFIXES:
                 fail("port/lang/pictures/%s/%s: only pictures go here (%s)" % (c, rel, " ".join(PICTURE_SUFFIXES)))
+            # a picture of the SWF's timeline has no file name of its own (_swf/249: its character): its copy is
+            # _swf/249.png
+            bare = rel[:-len(f.suffix)]
+            if not (ROMFS / (rel + ".argb")).is_file() and (ROMFS / (bare + ".argb")).is_file():
+                rel = bare
             if not (ROMFS / (rel + ".argb")).is_file():
                 fail("port/lang/pictures/%s/%s replaces no picture: assets/ has no %s.argb (the path is the game's own, "
                      "as in port/assets/)" % (c, rel, rel))
@@ -1467,6 +1472,38 @@ def _swf_timeline_fonts(swf_path: Path, families: set, font_chars, font_salt: by
                     break
 
 
+PORT_FILES_TEXT = (".xml", ".json", ".txt", ".csv", ".ini")
+
+
+def port_files(font_text):
+    """port/files/<path>: a file the published game had next to its SWF and not in its sources (a site's own name and
+    messages: Microputt's MicroPuttContent.txt), as the game's own file <path> (URLLoader and Loader read it by a relative
+    URL or one of the game's folder, file:///<path>). A picture becomes <path>.argb as the others; a text's letters go into
+    the fonts. A file of the sources is changed in port/assets/, not here. -> how many files"""
+    folder = ROOT / "port" / "files"
+    if not folder.is_dir():
+        return 0
+    n = 0
+    for f in sorted(p for p in folder.rglob("*") if p.is_file()):
+        rel = f.relative_to(folder).as_posix()
+        suffix = f.suffix.lower()
+        if suffix in PICTURE_SUFFIXES:
+            dst = ROMFS / (rel + ".argb")
+            if not dst.exists() or dst.stat().st_mtime < f.stat().st_mtime or not is_current_argb(dst):
+                convert_png(f, dst, rle=True, palette=True, deflate=True)
+        elif suffix in (".mp3", ".wav"):
+            fail("port/files/%s: a sound is not read from here (put the game's own sound in port/assets/)" % rel)
+        else:
+            dst = ROMFS / rel
+            if not dst.exists() or dst.read_bytes() != f.read_bytes():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, dst)
+            if suffix in PORT_FILES_TEXT:
+                font_text.append(f.read_text(encoding="utf-8", errors="replace"))
+        n += 1
+    return n
+
+
 def assets_translated():
     """translated mode: every picture, sound and data file under the sources and the Flixel folder,
     at its path relative to the sources (as [Embed(source=...)] names it); fonts (Flixel's nokiafc22 as
@@ -1577,6 +1614,7 @@ def assets_translated():
             counts["text"] += 1
     if unused:
         fail("port/assets/ has files that are not in the sources, so they replace nothing: %s" % ", ".join(sorted(unused)[:10]))
+    counts["text"] += port_files(font_text)
     # the timeline's sounds (StartSound of a sprite's frame): its MP3s join the sounds below as _swf/sound<id>.mp3
     timeline_count = None
     tl_swf = timeline_swf()

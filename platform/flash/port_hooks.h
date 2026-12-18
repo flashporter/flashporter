@@ -29,6 +29,18 @@ bool PortHooks_drawBottom(BitmapData *dst);
  *                          generated draw functions to wrap: tools/port_layers.py).
  */
 bool PortHooks_layer(void *object, float *depth);
+/*                          It may also begin a picture in relief for this draw (platform/common/relief.h Relief_picture):
+ *                          the wrapper ends it after the draw. */
+/* a wrapped draw has given a depth (set by the wrappers): while the 3D picture is on, a timeline clip's still children are not
+   made into one picture (SwfClip, DisplayObject.bakeOff), which would have one depth for all of them */
+extern bool PortHooks_layered;
+/* PortHooks_layer may set this for the draw it was asked about (the wrapper clears it first): drawn on the top screen only,
+   left out of the stage's part on the lower screen (PortHooks_bottomStage). For what belongs above only: a game's own message
+   boxes, its buttons when the lower screen has its own. The wrapper's functions: */
+extern bool PortHooks_upperOnly;
+bool PortHooks_upperBegin(void);    /* true: leave this draw out (the PC's lower picture is being drawn); else begins it */
+void PortHooks_upperEnd(bool was);  /* (was: what PortHooks_upperWas gave) */
+bool PortHooks_upperWas(void);
 
 /* The game's current screen object (a menu, a play state): the lower screen, the focus window, the
    touch lines and the run log use it. Its default comes from the game's own configuration -
@@ -71,6 +83,23 @@ void PortHooks_key(uint32_t keyCode);
    whole of it: for what is left when a panel went to the lower screen. It stays until it is changed; w = 0: the whole. The part
    may reach past the stage (a picture as wide as the screen): what the game has there is then seen. */
 void PortHooks_view(Number x, Number y, Number w, Number h);
+/* The lower screen shows this part of the stage (in the SWF's own pixels; w:h of 4:3 fills it), drawn from the game's frame
+   again (sharp at any size: on the console its commands are played once more), under what PortHooks_drawBottom draws. Call
+   it in PortHooks_drawBottom every time it is wanted: from the first call on, dst is transparent and starts empty each frame,
+   and the stage shows where nothing was drawn. For the stylus on it: PortHooks_touchStage with the same part. */
+void PortHooks_bottomStage(Number x, Number y, Number w, Number h);
+/* The mouse, moved by the game's port/ (a pad that aims): in the NEXT frame it is at this stage point, a hover (down = false)
+   or with its button down (mouseDown when it goes down, mouseUp and click when it comes up). Call it every frame it is
+   wanted (from PortHooks_drawBottom); a frame without a call gives the mouse back to the stylus. A stylus on the stage
+   comes first. */
+void PortHooks_pointer(Number x, Number y, bool down);
+/* the Circle Pad's position in this frame: x to the right, y up, each -1..1 (a recorded play keeps it: script.h stick).
+   Its four directions are buttons too (CPAD_*, port.json keys); this is for a game that wants how far it is pushed */
+void PortHooks_circle(Number *x, Number *y);
+/* this console button (buttons.h PORT_BTN_*) is held in this frame, whatever key it is for the game */
+bool PortHooks_held(uint32_t button);
+/* the document class's object (the SWF's main timeline, a game without a framework): NULL before it is made */
+Any PortHooks_document(void);
 /* a whole picture with its top-left corner at x, y (a sprite's framePixels, a text's) */
 void PortHooks_picture(BitmapData *dst, const BitmapData *picture, Number x, Number y, Number scale, Number alpha);
 /* One of the game's pictures for a lower screen, by its [Embed] name ("/assets/gfx/coin.png", as the generated C names it),

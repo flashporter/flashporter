@@ -189,6 +189,32 @@ package {
             st.gotoAndStop(2);
             trace("not this one", st.getChildAt(1) == off, st.getChildAt(1).x, SwfClip.cameBack - back);
 
+            // 2026-12-18: the picture of a still clip is the clip as it is drawn without one, also when its leftmost child
+            // stands between two pixels (Microputt: the picture of a hole began at x -186.85; its background, at x 0, was
+            // drawn into it smoothed at 187.85, 60 ms in Azahar at the end of every hole, and blurred twice)
+            s.gotoAndStop(1);
+            // (120 draws: a run looked at in vain waits BACK_OFF draws, one that changed often stands still STILL * 8)
+            s.getChildAt(7).x = -10.4;
+            was = SwfClip.bakes;
+            for (n = 0; n < 120; n++) {
+                DisplayObject.layersBegin();
+                text = shot(s, area);
+                if (n == 0)
+                    first = sum(area);
+            }
+            trace("between pixels", SwfClip.bakes - was, sum(area) == first, text);
+            // 2026-12-18: with the 3D picture on and depths given by the game's port (Microputt's course, ball and flags), no
+            // picture is made of still children: it would have one depth for all of them
+            s.getChildAt(7).x = -20.4;
+            was = SwfClip.bakes;
+            DisplayObject.bakeOff = true;
+            for (n = 0; n < 120; n++) {
+                DisplayObject.layersBegin();
+                text = shot(s, area);
+            }
+            DisplayObject.bakeOff = false;
+            trace("in 3D", SwfClip.bakes - was, text);
+
             // an error in a frame script ends that script only: the next one runs, and the program goes on
             s.gotoAndStop(3);
             s.addFrameScript(0, function():void { trace("script 1"); var none:MovieClip = null; none.play(); trace("not here"); },

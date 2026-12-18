@@ -26,6 +26,11 @@ extern int Port_viewCount, Port_sceneW, Port_sceneH;
 extern bool Port_stereo, Port_windowed, Port_tall;
 extern int Port_windowX, Port_windowY, Port_windowW, Port_windowH;
 extern float Port_mirrorScale, Port_mirrorX, Port_mirrorY;
+/* the part of the stage (its picture's pixels) the lower screen shows under the game's own lower-screen picture
+   (port_hooks.h PortHooks_bottomStage): drawn from the stage's commands again, at the lower screen's size. W = 0: none */
+extern float Port_lowerStageX, Port_lowerStageY, Port_lowerStageW, Port_lowerStageH;
+/* what is around the stage there when that part goes past its edges: the stage's colour (0xAARRGGBB) */
+extern uint32_t Port_lowerStageColor;
 /* a line in the start-up log (3DS: runtime.log, PC: the console) */
 void Port_note(const char *text);
 #endif

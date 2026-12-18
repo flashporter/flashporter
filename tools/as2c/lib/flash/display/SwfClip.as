@@ -81,7 +81,7 @@ package flash.display
 		public function draw(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
 		{
 			var n:int = _target.numChildren;
-			if (_baking || n < BAKE_MIN)
+			if (_baking || n < BAKE_MIN || DisplayObject.bakeOff)
 				return false;
 			var sx:Number = Math.sqrt(m.a * m.a + m.b * m.b);
 			var sy:Number = Math.sqrt(m.c * m.c + m.d * m.d);
@@ -169,17 +169,24 @@ package flash.display
 		{
 			var b:Array = _target.rangeBounds(from, to);
 			var w:int = 0, h:int = 0;
+			// the picture begins on a whole pixel of the clip's scale: a child on a whole pixel is drawn into it at a whole
+			// pixel too, a plain copy. At the place of the leftmost child it was drawn smoothed between two pixels, also the
+			// stage-sized background of a Microputt hole that began 186.85 to its right: 60 ms in Azahar, and the picture
+			// blurred (T_SwfTimeline "between pixels")
+			var left:Number = 0, top:Number = 0;
 			if (b != null) {
-				w = Math.ceil((b[2] - b[0]) * sx) + 2;
-				h = Math.ceil((b[3] - b[1]) * sy) + 2;
+				left = Math.floor(b[0] * sx);
+				top = Math.floor(b[1] * sy);
+				w = Math.ceil(b[2] * sx) - left + 2;
+				h = Math.ceil(b[3] * sy) - top + 2;
 			}
 			if (b == null || w * h > BAKE_MAX || (w * h > EMPTY_SMALL && w * h > EMPTY * drawnArea(from, to) * sx * sy)) {
 				chunk.still = 0; // nothing to draw, or too large: it is walked, and looked at again later
 				chunk.skip = BACK_OFF;
 				return false;
 			}
-			chunk.ox = b[0] - 1 / sx;
-			chunk.oy = b[1] - 1 / sy;
+			chunk.ox = (left - 1) / sx;
+			chunk.oy = (top - 1) / sy;
 			// the same bitmap again when it has the size (a new one is a new texture: cleared, uploaded, and a collection
 			// later); one is made at most once a frame, and the frame before has been played (as DisplayObject._cacheBd)
 			// (a bitmap that is a little larger does: its texture is the same, and the sizes of a run that animates differ by

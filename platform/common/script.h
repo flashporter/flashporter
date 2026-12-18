@@ -7,6 +7,8 @@
  *   <frame> touch 160 120      stylus down at lower-screen pixel x y
  *   <frame> touch up
  *   <frame> circle 0.5 -1.0    Circle Pad position (x y, each -1..1; mapped to the direction buttons at 0.5)
+ *   <frame> stick 0.5 -1.0     the Circle Pad's position only (no buttons; x right, y up): what a recorded play has
+ *                              next to the console's own CPAD_* buttons; a game's port/ reads it (PortHooks_circle)
  *   seed 0.25                  FlxG.globalSeed start value (0..1)
  *   slider 0.8                 3D slider (0..1)
  *   freeze 600                 3DS only: stop advancing after this frame (the picture stays)

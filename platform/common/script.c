@@ -6,7 +6,7 @@
 
 typedef struct Event {
 	uint32_t frame;
-	int kind; /* 0 btn, 1 touch, 2 circle, 3 do, 4 clock, 5 check, 6 away */
+	int kind; /* 0 btn, 1 touch, 2 circle, 3 do, 4 clock, 5 check, 6 away, 7 stick */
 	uint32_t order; /* the line's place: events of one frame stay in their order */
 	uint32_t button;
 	bool down;
@@ -224,6 +224,10 @@ int Script_load(const char *path)
 			e.kind = 2;
 			e.cx = (float)atof(a);
 			e.cy = (float)atof(b);
+		} else if (strcmp(kind, "stick") == 0) {
+			e.kind = 7;
+			e.cx = (float)atof(a);
+			e.cy = (float)atof(b);
 		} else if (strcmp(kind, "clock") == 0) {
 			e.kind = 4;
 			e.x = clock = atoi(a);
@@ -285,6 +289,9 @@ void Script_apply(uint32_t frame, ScriptState *state)
 				dirs |= PORT_BTN_RIGHT;
 			}
 			state->buttons = dirs;
+		} else if (e->kind == 7) {
+			state->circleX = e->cx;
+			state->circleY = e->cy;
 		} else if (e->kind == 4) {
 			state->clockSet = true;
 			state->clockMs = e->x;

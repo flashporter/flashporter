@@ -321,8 +321,8 @@ const char *NativeFile_readDataLegacy(const char *name); /* the name before code
 bool NativeFile_writeData(const char *name, const char *text);
 bool NativeFile_deleteData(const char *name); /* removes the file; false when there was none */
 /* Saves in the background. Games flush a SharedObject many times in one frame (each of Snailiad's settings writes the
-   whole file three times), and a card needs 50 to 200 ms for one. With NativeFile_wake set by the platform, only the
-   first write of a file is done at once (it tells whether the card takes it); the later ones wait in memory, the last
+   whole file three times), and a card needs 50 to 200 ms for one. With NativeFile_wake set by the platform, every
+   write waits in memory (the first of a file too, since 2026-12-18: a 3DS program runs from its card), the last
    text of each file only, until a thread (or the PC's loop) calls NativeFile_writeWaiting. Reading or deleting a file
    writes what waits first. After a background write that failed the next one is done at once again and tells it. */
 extern void (*NativeFile_wake)(void);                /* something waits; NULL: every write at once */
@@ -330,6 +330,9 @@ extern void (*NativeFile_guard)(int lock, bool take); /* two locks (0: the list,
 bool NativeFile_writeWaiting(void); /* writes one file; false: nothing waits */
 void NativeFile_settle(void);       /* all of them (the program is left or suspended) */
 bool NativeFile_unsaved(void);      /* something waits or is being written now */
+/* saves read and written in the game's own thread: microseconds and how many, added up (a slow frame: was it a save?) */
+extern uint64_t NativeFile_frameUs;
+extern uint32_t NativeFile_frameOps;
 /* SharedObject: a ByteArray as hex digits and back (NULL / null: not one, or not all hex digits) */
 const char *NativeFile_hexOf(Any bytes);
 Any NativeFile_bytesOfHex(const char *s, int32_t at, int32_t count);

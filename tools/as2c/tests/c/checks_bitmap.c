@@ -139,6 +139,41 @@ static int check_embed_damaged(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @embed_ahead: flash.h Embed_ahead / Embed_readAhead: the pictures told are read one a call, then the list is done;
+   a picture read ahead is made without reading its file again (Microputt's score card read 17 in one frame, 2026-12-18) */
+static int check_embed_ahead(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const char *names[2] = {"ahead_a", "ahead_b"};
+	char path[600];
+	for (int i = 0; i < 2; i++) {
+		snprintf(path, sizeof path, "%s/%s.argb", Embed_root, names[i]);
+		FILE *f = fopen(path, "wb");
+		if (f == NULL) { printf("cannot write %s\n", path); return 1; }
+		uint32_t header[2] = {2u, 2u};
+		uint32_t px[4] = {0xFF102030u + (uint32_t)i, 0xFF405060u, 0xFF708090u, 0x80A0B0C0u};
+		fwrite(header, sizeof header, 1, f);
+		fwrite(px, sizeof px, 1, f);
+		fclose(f);
+		Embed_ahead(names[i]);
+	}
+	bool first = Embed_readAhead(), second = Embed_readAhead(), third = Embed_readAhead();
+	uint32_t reads = Flash_fileReads;
+	BitmapData *a = Embed_bitmapData("ahead_a"), *b = Embed_bitmapData("ahead_b");
+	uint32_t after = Flash_fileReads;
+	for (int i = 0; i < 2; i++) {
+		snprintf(path, sizeof path, "%s/%s.argb", Embed_root, names[i]);
+		remove(path);
+	}
+	bool pixels = BitmapData_getPixel32(a, 0, 0) == 0xFF102030u && BitmapData_getPixel32(b, 0, 0) == 0xFF102031u &&
+		BitmapData_getPixel32(b, 1, 1) == 0x80A0B0C0u;
+	printf("read ahead %d %d %d, files read to make them %u, pixels %d\n", first, second, third, (unsigned)(after - reads), pixels);
+	if (!first || !second || third || after != reads || !pixels) { return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
 /* @view_tint: flash.c getPixel32 of a view with a pending tint (code scan KS-62) */
 static int check_view_tint(int argc, char **argv)
 {

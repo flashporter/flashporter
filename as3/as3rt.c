@@ -3904,7 +3904,29 @@ As3Bytes *NativeFile_readBytes(const char *path)
 	return b;
 }
 
+static void save_known(const char *path); /* below */
+uint64_t NativeFile_frameUs;
+uint32_t NativeFile_frameOps;
+static uint64_t save_clock(void)
+{
+	return as3_gc_now_us != NULL ? as3_gc_now_us() : 0;
+}
+static void save_timed(uint64_t since)
+{
+	if (as3_gc_now_us != NULL) {
+		NativeFile_frameUs += as3_gc_now_us() - since;
+	}
+	NativeFile_frameOps++;
+}
+static const char *data_read_file(const char *name, bool legacy);
 static const char *data_read(const char *name, bool legacy)
+{
+	uint64_t t0 = save_clock();
+	const char *text = data_read_file(name, legacy);
+	save_timed(t0);
+	return text;
+}
+static const char *data_read_file(const char *name, bool legacy)
 {
 	NativeFile_settle();
 	char path[600];
@@ -3915,6 +3937,8 @@ static const char *data_read(const char *name, bool legacy)
 		char old[620];
 		snprintf(old, sizeof old, "%s.old", path);
 		text = read_whole(old);
+	} else if (!legacy) {
+		save_known(path);
 	}
 	return text;
 }
@@ -3993,6 +4017,25 @@ static void save_guard(int lock, bool take)
 	}
 }
 
+/* a save read whole in this run: the card is there, so its first write goes to the background too (only the first
+   write of a file the run has not read is made at once, to tell a missing card at once). ADAPTATION: a failure of that
+   write is told by the next flush (as for any write in the background). Microputt saved its high score at the score
+   card: eight file operations on the card in that frame, ~150 ms in Azahar (2026-12-18; T: @save_queue) */
+static void save_known(const char *path)
+{
+	int at = 0;
+	while (at < saveCount && strcmp(saves[at].path, path) != 0)
+		at++;
+	if (at < saveCount || saveCount >= SAVES) {
+		return;
+	}
+	snprintf(saves[at].path, sizeof saves[at].path, "%s", path);
+	saves[at].failed = false;
+	save_guard(0, true);
+	saveCount++;
+	save_guard(0, false);
+}
+
 bool NativeFile_writeWaiting(void)
 {
 	save_guard(1, true); /* (a write of the other thread ends first) */
@@ -4034,7 +4077,15 @@ bool NativeFile_unsaved(void)
 	return saveBusy;
 }
 
+static bool write_data(const char *name, const char *text);
 bool NativeFile_writeData(const char *name, const char *text)
+{
+	uint64_t t0 = save_clock();
+	bool ok = write_data(name, text);
+	save_timed(t0);
+	return ok;
+}
+static bool write_data(const char *name, const char *text)
 {
 	AS3_SKIP_ROOT_ONCE(saves); /* paths, texts from malloc */
 	char path[600];
@@ -4043,6 +4094,12 @@ bool NativeFile_writeData(const char *name, const char *text)
 	int at = 0;
 	while (at < saveCount && strcmp(saves[at].path, path) != 0)
 		at++;
+	/* the first write of a file waits too. ADAPTATION: Flash tells a failed flush at once (Error #2130); here the next
+	   flush tells it. A 3DS program runs from its card, so the card is there; that first write in the game's frame was
+	   ~136 ms in Azahar (Microputt's first high score, at its score card, 2026-12-18; T: @save_queue) */
+	if (NativeFile_wake != NULL && at == saveCount) {
+		save_known(path);
+	}
 	if (NativeFile_wake != NULL && at < saveCount && !saves[at].failed) {
 		size_t n = strlen(text) + 1;
 		char *copy = malloc(n);

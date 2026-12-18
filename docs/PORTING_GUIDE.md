@@ -554,6 +554,14 @@ A picture or data file can be replaced the same way: `<game>/port/assets/<path>`
 replaces nothing is an error. `port/lang/` holds a translation of the game's own: its texts and the scripts that turn them
 into C for an override (Anodyne's Turkish: `port/lang/make_tr.py` writes `port/common/tr_dialogue.h`).
 
+A file the published game had NEXT TO its SWF, not in its sources, goes in `<game>/port/files/<path>` (port.py
+port_files): it becomes the game's own file `<path>` (a picture `<path>.argb`; a text's letters go into the fonts). A game
+reads such files by a relative URL, or by one of its own folder: its `loaderInfo.url` is `file:///game.swf`, so a game
+that cuts its URL after the last `/` asks for `file:///<path>`, which URLLoader, URLStream and Loader read from the game's
+files as Flash reads them from the SWF's folder (URLLoader.gameFile; test T_GameFolderUrl). Microputt is a game made to
+carry a site's brand: its `port/files/MicroPuttContent.txt`, in Damp Gnat's own layout (www.dampgnat.com/microputtfaq),
+gives it its name, its info page, the text of each hole's tab and no links (the console opens no web pages).
+
 `check` and the translator tests build the plain generated C (the overrides are only checked there);
 the merged files are written to `build/translated/port/<platform>/` with `#line` directives, so compiler
 errors name the override's own lines. `generated/` and the AS3 sources stay as they are.
@@ -645,6 +653,23 @@ frames of an animation, has a depth 0 (far) .. 255 (near) for every pixel. Examp
    Cut it out, show it to the model `relief.alone(frame, mask, tones)` in lighter greys, and give it a range of its own with
    `relief.things(frames, [(masks, depths, farthest, nearest), ...])`: walls, monster, bed.
 
+**The game's geometry and the model together** (example: `microputt/port/make_depth.py` and `port/common/PortHooks.c`, a SWF timeline
+game, 2026-12-18). Microputt's course is one rendered picture, but the game knows its shape: a plan of levels that it asks with
+hitTestPoint, and the formula that turns the plan into the picture. So:
+
+1. The game writes what it knows once, on the PC (`geometry_dump`: the formula's numbers and every level's plan pixels, asked with the
+   game's own hitTestPoint). `make_depth.py` puts each level's top and its sides (down to the level below) into the picture with that
+   formula, the nearest seen: the floors have exactly the ball's height. The model (iw3) then adds only its small differences (its depth
+   less its own smoothed form, scaled to the shape by a straight line), so it brings the tubes and rims and cannot move a floor.
+2. A timeline game's draws get depths through `port.json` `"layers"` on `SwfShape_renderContent` (and `TextField_renderContent`,
+   `Bitmap_renderContent`); `PortHooks_layer` finds the child of the document the drawn object belongs to (its `_parent` chain). It may
+   begin a picture in relief for that one draw (`Relief_picture`): the wrapper ends it. While 3D is on, a clip's still children are not
+   made into one picture (`DisplayObject.bakeOff`), which would have one depth for all of them.
+3. Pieces of the picture that the game draws again over what stands before them (Microputt's `var`: the walls in front of the ball) get
+   the same depth map at their place: `Relief_part(name, frame, w, h, x, y, ...)`.
+4. What stands on the picture (the ball, its shadow, the flags) gets the depth of the map at its foot, `Relief_shiftAt`, a little nearer;
+   the texts and menus are before all.
+
 It is for large pictures with painted depth. A sprite of 30 pixels has none that the model can see; flat silhouettes neither
 (the strips of forest in Fear Less!'s run): their layers are enough.
 
@@ -711,6 +736,11 @@ Words drawn inside a picture (LevelUp's title and its "READY!" button) are not t
 picture at `port/lang/pictures/<code>/<the picture's path in the sources>` (the same path as in `port/assets/`); it becomes
 `assets/lang/<code>/<path>.argb`, read the same way. A language without its own copy uses en's, then the game's. A copy
 that replaces no picture of the game stops the build. LevelUp keeps the scripts that drew its copies next to them.
+A picture of a SWF's timeline has no file name, only its character (`assets/_swf/249.argb`): its copy is
+`port/lang/pictures/<code>/_swf/249.png`. `picture_sheets.py` does not find those yet; Microputt's course (249) was found on
+sheets made from `assets/_swf/*.argb`. Its `port/lang/pictures/make_course.py` brands it the way Damp Gnat asks a site
+to: it starts from Damp Gnat's own "two tone" course template (no logos; it lies exactly on the game's course), paints it
+in the game's own pink and prints FlashPorter's logo and name on the two boxes, in the faces' light.
 The fonts get the tables' letters; a letter a font has not got is made from its parts (port.py FontGlyphs: é from e and
 ´, ı from i, œ from o and e).
 

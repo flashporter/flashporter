@@ -30,13 +30,26 @@ package flash.net
 
 		public static function isLocal(url:String):Boolean
 		{
+			url = gameFile(url);
 			return url != null && url.indexOf("://") < 0 && url.indexOf("mailto:") != 0;
 		}
+
+		// the game's own folder as a URL: its loaderInfo.url is file:///game.swf (LoaderInfo.as), so a game that
+		// makes the URL of a file next to it from its own asks for file:///<name> (Microputt's MicroPuttContent.txt).
+		// Flash Player reads such a file from the SWF's folder too. -> the path in the game's files (else the URL)
+		public static function gameFile(url:String):String
+		{
+			if (url != null && url.indexOf(GAME_FOLDER) == 0)
+				return url.substr(GAME_FOLDER.length);
+			return url;
+		}
+
+		public static const GAME_FOLDER:String = "file:///";
 
 		public function load(request:URLRequest):void
 		{
 			var url:String = request.url;
-			var text:String = isLocal(url) ? NativeFile.read(url) : null;
+			var text:String = isLocal(url) ? NativeFile.read(gameFile(url)) : null;
 			var self:URLLoader = this;
 			var id:int = ++_loading;
 			TimerQueue.add(function():void {

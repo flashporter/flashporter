@@ -321,6 +321,8 @@ int main(int argc, char **argv)
 	const char *script = NULL, *songs = NULL, *out = "out", *doc = Flash_game.document;
 	int treeAt = -1;
 	bool profile = false, cpu = false;
+	int profileFrom = -1;
+	int slowMs = 0; /* --slow-ms N: print each frame that took N ms or more on this PC (a hitch: then --profile-from) */
 	Number screenHz = 0; /* --screen-hz: the most game frames a second, as a console's screen (0: no limit) */
 	for (int i = 1; i + 1 < argc; i += 2) {
 		if (!strcmp(argv[i], "--frames")) { frames = (uint32_t)atoi(argv[i + 1]); }
@@ -337,6 +339,8 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--tree")) { treeAt = atoi(argv[i + 1]); } /* print the display list at that frame */
 		else if (!strcmp(argv[i], "--cpu")) { cpu = atoi(argv[i + 1]) != 0; } /* 1: the old CPU drawing, not the GPU path */
 		else if (!strcmp(argv[i], "--profile")) { profile = atoi(argv[i + 1]) != 0; } /* where the time goes (platform/host/sampler.c) */
+		else if (!strcmp(argv[i], "--slow-ms")) { slowMs = atoi(argv[i + 1]); }
+		else if (!strcmp(argv[i], "--profile-from")) { profileFrom = atoi(argv[i + 1]); } /* the profile of frame N on only (a hitch: --frames N+1) */
 		else if (!strcmp(argv[i], "--stereo")) { /* the right eye too (frame_N_right.png), this largest shift */
 			Stereo_maxShift = atoi(argv[i + 1]);
 			Port_stereo = Stereo_maxShift > 0;
@@ -405,6 +409,10 @@ int main(int argc, char **argv)
 	int cmdMax = 0;
 	NativeFile_wake = save_wake;
 	for (uint32_t frame = 0; frame < frames; frame++) {
+		if (!profile && profileFrom >= 0 && frame == (uint32_t)profileFrom) {
+			host_profile_start();
+			profile = true;
+		}
 		NativeFile_settle(); /* what the last frame saved (the 3DS: a thread) */
 		As3_fixedClockMs = (int32_t)clockMs; /* each frame 1000 / stage.frameRate ms (it may change) */
 		Number rate = Flash_frameRate();
@@ -423,8 +431,15 @@ int main(int argc, char **argv)
 			Flash_active(false);
 			Flash_active(true);
 		}
+		Flash_circle(input.circleX, input.circleY);
 		Flash_input(input.buttons, input.touching, input.touchX, input.touchY);
+		uint64_t frameUs = host_now_us();
 		Flash_frame();
+		frameUs = host_now_us() - frameUs;
+		if (slowMs > 0 && frameUs >= (uint64_t)slowMs * 1000u) {
+			printf("slow frame %u: %.1f ms\n", frame, frameUs / 1000.0);
+			fflush(stdout); /* in order with what the engine writes to stderr */
+		}
 		cmdSum += (uint64_t)Gpu_list.count;
 		if (Gpu_list.count > cmdMax) {
 			cmdMax = Gpu_list.count;
@@ -469,6 +484,7 @@ int main(int argc, char **argv)
 		}
 		as3_gc_safe_point();
 		BitmapData_packIdle(); /* flash.h: idle pixel art kept with a palette */
+		Embed_readAhead(); /* flash.h: a file the game will likely need (the 3DS: in a frame with time to spare) */
 		{
 			/* FLASH_GC_LOG=1: a line per collection (live memory over the run, as the 3DS runtime.log has) */
 			static int gcLog = -1;

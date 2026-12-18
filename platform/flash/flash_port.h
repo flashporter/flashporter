@@ -85,6 +85,9 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY);
    lower screen (Flash_bottom), which such a host may show beside the stage. A console calls neither. */
 void Flash_hostKeys(const uint32_t *codes, int count);
 void Flash_hostPointer(bool inside, bool down, Number x, Number y);
+/* the Circle Pad's position for this frame (-1..1, x right, y up), before Flash_input: a game's port/ reads it
+   (port_hooks.h PortHooks_circle). Hosts without one never call it (0, 0) */
+void Flash_circle(float x, float y);
 /* Flash_hostChar: a press of a key of the host's keyboard, or its repeat while it is held, with the character it types
    (Shift and the keyboard's layout applied; 0: the key's own, as for a console button), in the order they came, before
    Flash_input. The key's KEY_DOWN carries that charCode (an input TextField types it), and a press of a key that is down

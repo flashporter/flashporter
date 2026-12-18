@@ -448,6 +448,8 @@ int Gpu_fieldCells(const GpuField *g, float x0, float y0, float x1, float y1, Gp
 	return k->count;
 }
 
+bool Gpu_upperOnly;
+
 static GpuCmd *push(void)
 {
 	if (Gpu_list.count == Gpu_list.cap) {
@@ -481,6 +483,7 @@ static GpuCmd *push(void)
 	c->field = field_of(current_target);
 	c->target = current_target;
 	c->view = current_view;
+	c->upper = Gpu_upperOnly;
 	c->tint[0] = c->tint[1] = c->tint[2] = c->tint[3] = 1;
 	return c;
 }

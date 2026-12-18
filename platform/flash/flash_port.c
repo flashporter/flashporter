@@ -204,6 +204,58 @@ static void stage3d_composite(void)
 static BitmapData *bottomPicture, *bottomView;
 static bool bottomOwn;
 uint32_t PortHooks_frame;
+bool PortHooks_layered;
+/* a game that shows a part of the stage on the lower screen (PortHooks_bottomStage): its own picture is transparent from
+   then on, and starts empty every frame (bottomClear). PC: bottomShot, the two together (frame_N_bottom.png) */
+static bool bottomClear, bottomClearMade;
+static BitmapData *bottomShot;
+/* the mouse moved by the game's port/ (PortHooks_pointer): for the frame after the one it was asked in */
+static uint32_t portPointerAt;
+static Number portPointerX, portPointerY;
+static bool portPointerDown;
+
+void PortHooks_pointer(Number x, Number y, bool down)
+{
+	portPointerAt = PortHooks_frame; /* (bottom_frame counted this frame before drawing; the next Flash_input comes before the next count) */
+	portPointerX = x, portPointerY = y, portPointerDown = down;
+}
+
+/* the Circle Pad (Flash_circle) */
+static float circleX, circleY;
+
+void Flash_circle(float x, float y)
+{
+	circleX = x, circleY = y;
+}
+
+void PortHooks_circle(Number *x, Number *y)
+{
+	*x = circleX, *y = circleY;
+}
+
+bool PortHooks_held(uint32_t button)
+{
+	return (lastButtons & button) != 0;
+}
+
+/* the document class's object (PortHooks_document) */
+static Any documentObject;
+
+void PortHooks_bottomStage(Number x, Number y, Number w, Number h)
+{
+	if (w <= 0 || h <= 0) {
+		Port_lowerStageW = Port_lowerStageH = 0;
+		return;
+	}
+	Port_lowerStageX = (float)x, Port_lowerStageY = (float)y, Port_lowerStageW = (float)w, Port_lowerStageH = (float)h;
+	Port_lowerStageColor = 0xFF000000u | stageColor;
+	bottomClear = true;
+}
+
+Any PortHooks_document(void)
+{
+	return documentObject;
+}
 
 /* ---------------------------------------------------------------- the language (port/lang) */
 
@@ -380,6 +432,30 @@ int Port_viewCount, Port_sceneW, Port_sceneH;
 bool Port_stereo, Port_windowed, Port_tall;
 int Port_windowX, Port_windowY, Port_windowW, Port_windowH;
 float Port_mirrorScale, Port_mirrorX, Port_mirrorY;
+float Port_lowerStageX, Port_lowerStageY, Port_lowerStageW, Port_lowerStageH;
+uint32_t Port_lowerStageColor = 0xFF000000u;
+bool PortHooks_upperOnly;
+/* the PC draws the stage's part on the lower screen again (Flash_bottom), without the top screen's only draws */
+static bool lowerPass;
+
+bool PortHooks_upperWas(void)
+{
+	return Gpu_upperOnly;
+}
+
+bool PortHooks_upperBegin(void)
+{
+	if (PortHooks_upperOnly && lowerPass) {
+		return true;
+	}
+	Gpu_upperOnly = Gpu_upperOnly || PortHooks_upperOnly;
+	return false;
+}
+
+void PortHooks_upperEnd(bool was)
+{
+	Gpu_upperOnly = was;
+}
 void (*Flash_noteHook)(const char *line);
 
 void Port_note(const char *text)
@@ -471,6 +547,7 @@ static bool start_document(void)
 		dyn_set(any_class(display), "layerTarget", any_raw(stagePicture));
 	}
 	Any doc = as3_newv(docClass, 0, NULL);
+	documentObject = doc;
 	if (doc.tag == ANY_T_OBJ) {
 		/* the document class's own ADDED_TO_STAGE, after its constructor (DisplayObjectContainer.documentReady) */
 		dyn_set(any_class(display), "adoptingStage", ANY_NULL);
@@ -1031,7 +1108,15 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 	}
 	bool began = pen.phase == PEN_UP && touching, wasPen = pen.phase != PEN_UP;
 	bool over = false;
-	if (hostMouse && !ownTouch) {
+	bool portMouse = portPointerAt != 0 && portPointerAt == PortHooks_frame && !touching && pen.phase == PEN_UP;
+	if (portMouse) {
+		/* the port's mouse (PortHooks_pointer): a hover, or its button down, at a stage point. A stylus on the stage
+		   comes first. ADAPTATION: a console has no mouse; a game's port/ makes one from the Circle Pad */
+		touching = portPointerDown;
+		over = !portPointerDown;
+		pen.x = portPointerX, pen.y = portPointerY, pointerSet = true;
+		sx = pen.x, sy = pen.y;
+	} else if (hostMouse && !ownTouch) {
 		/* the host's mouse, in stage pixels: over the stage with its button up is a hover (Pen_step's PEN_OVER), and the
 		   pointer stays where it left the stage. (A console button that is the mouse button is not looked at.) While the
 		   host touches the game's own lower screen (touching, touchX / touchY), that touch is read as the stylus's below. */
@@ -1274,12 +1359,20 @@ Number Flash_frameRate(void)
 static void bottom_frame(void)
 {
 	PortHooks_frame++;
+	if (bottomClear && !bottomClearMade) { /* the stage under it from now on: transparent pictures */
+		bottomClearMade = true;
+		bottomPicture = bottomView = NULL;
+	}
 	if (bottomPicture == NULL) {
-		bottomPicture = BitmapData_new(FLASH_BOTTOM_W, FLASH_BOTTOM_H, false, 0xFF000000u);
+		bottomPicture = BitmapData_new(FLASH_BOTTOM_W, FLASH_BOTTOM_H, bottomClear, bottomClear ? 0 : 0xFF000000u);
 	}
 	if (Flash_gpu && bottomView == NULL) {
-		bottomView = BitmapData_new(FLASH_BOTTOM_W, FLASH_BOTTOM_H, false, 0xFF000000u);
+		bottomView = BitmapData_new(FLASH_BOTTOM_W, FLASH_BOTTOM_H, bottomClear, bottomClear ? 0 : 0xFF000000u);
 		bottomView->gpuView = true;
+	}
+	Port_lowerStageW = Port_lowerStageH = 0; /* (PortHooks_bottomStage, every frame) */
+	if (bottomClear && (!Flash_gpu || Flash_gpuReference)) { /* (the view needs nothing: what is recorded into it this frame is all it shows) */
+		BitmapData_fillRect(bottomPicture, Rectangle_new(0, 0, FLASH_BOTTOM_W, FLASH_BOTTOM_H), 0);
 	}
 	uint64_t t0 = Flash_profClock ? Flash_profClock() : 0;
 	int32_t dx = Stereo_dx;
@@ -1302,6 +1395,8 @@ static void bottom_frame(void)
 	}
 }
 
+static void render_into(BitmapData *target, Number s, Number ox, Number oy);
+
 BitmapData *Flash_bottom(void)
 {
 	if (Flash_game.tall && !bottomOwn && bottomPicture != NULL) { /* (PC: the picture of the lower half) */
@@ -1311,6 +1406,19 @@ BitmapData *Flash_bottom(void)
 		BitmapData_fillRect(bottomPicture, Rectangle_new(0, 0, FLASH_BOTTOM_W, FLASH_BOTTOM_H), 0xFF000000u);
 		BitmapData_draw(bottomPicture, Flash_stagePicture(), &m, NULL, NULL, NULL, false);
 		return bottomPicture;
+	}
+	if (bottomOwn && Port_lowerStageW > 0 && bottomPicture != NULL) { /* (PC) the part of the stage, the own picture over it */
+		if (bottomShot == NULL) {
+			bottomShot = BitmapData_new(FLASH_BOTTOM_W, FLASH_BOTTOM_H, false, 0xFF000000u);
+		}
+		Number z = FLASH_BOTTOM_W / (Number)Port_lowerStageW;
+		BitmapData_fillRect(bottomShot, Rectangle_new(0, 0, FLASH_BOTTOM_W, FLASH_BOTTOM_H), Port_lowerStageColor);
+		/* the stage drawn again at that size, as the 3DS does (sharp), without the top screen's only draws */
+		lowerPass = true;
+		render_into(bottomShot, z, -Port_lowerStageX * z, -Port_lowerStageY * z);
+		lowerPass = false;
+		BitmapData_draw(bottomShot, bottomPicture, NULL, NULL, NULL, NULL, false);
+		return bottomShot;
 	}
 	return bottomOwn ? bottomPicture : NULL;
 }
@@ -1795,6 +1903,7 @@ void Flash_frame(void)
 		   the stage drawn after it must not take the same ones */
 		const As3Class *display = as3_class_named("DisplayObject");
 		dyn_callv(any_class(display), "layersBegin", 0, NULL);
+		dyn_set(any_class(display), "bakeOff", any_bool(PortHooks_layered && Stereo_maxShift > 0));
 		Gpu_recording = true;
 	}
 	part_mark(FLASH_PART_BEGIN);

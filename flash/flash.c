@@ -1617,8 +1617,32 @@ static EmbedImage *embed_entry(const char *embedName)
 	return e;
 }
 
-/* opens the file and reads the size into e; px != NULL: also the pixels (n = width * height of them) */
+/* the time spent reading files of the game (pictures, fonts) and how many (flash.h Flash_fileUs) */
+uint64_t Flash_fileUs;
+uint32_t Flash_fileReads;
+uint64_t Flash_fileClock(void)
+{
+	return as3_gc_now_us != NULL ? as3_gc_now_us() : 0;
+}
+void Flash_fileDone(uint64_t since)
+{
+	if (as3_gc_now_us != NULL) {
+		Flash_fileUs += as3_gc_now_us() - since;
+	}
+	Flash_fileReads++;
+}
+
+static bool embed_read_file(const char *embedName, EmbedImage *e, uint32_t *(*pixelsFor)(EmbedImage *, void *), void *arg);
 static bool embed_read(const char *embedName, EmbedImage *e, uint32_t *(*pixelsFor)(EmbedImage *, void *), void *arg)
+{
+	uint64_t t0 = Flash_fileClock();
+	bool ok = embed_read_file(embedName, e, pixelsFor, arg);
+	Flash_fileDone(t0);
+	return ok;
+}
+
+/* opens the file and reads the size into e; px != NULL: also the pixels (n = width * height of them) */
+static bool embed_read_file(const char *embedName, EmbedImage *e, uint32_t *(*pixelsFor)(EmbedImage *, void *), void *arg)
 {
 	char path[512];
 	as3_embed_path(path, sizeof path, embedName, ".argb");
@@ -1747,7 +1771,15 @@ static uint32_t *pixels_cache(EmbedImage *e, void *arg)
 
 /* reads a palette image's packed block ([colours][the colours][a byte a pixel], flash.h) into `into` (bytes
    of it), or into a malloc block when into == NULL; e gets its size. NULL: not a palette image */
+static uint32_t *embed_read_packed_file(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes);
 static uint32_t *embed_read_packed(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes)
+{
+	uint64_t t0 = Flash_fileClock();
+	uint32_t *block = embed_read_packed_file(embedName, e, into, intoBytes);
+	Flash_fileDone(t0);
+	return block;
+}
+static uint32_t *embed_read_packed_file(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes)
 {
 	char path[512];
 	as3_embed_path(path, sizeof path, embedName, ".argb");
@@ -1888,6 +1920,85 @@ As3Bytes *NativePicture_alphaMask(const BitmapData *bd)
 	return bits;
 }
 
+/* flash.h Embed_ahead / Embed_readAhead: the names told, read one by one in frames with time to spare */
+static char **aheadNames;
+static int aheadCount, aheadRoom, aheadNext;
+
+void Embed_ahead(const char *embedName)
+{
+	if (aheadCount == aheadRoom) {
+		int room = aheadRoom > 0 ? aheadRoom * 2 : 64;
+		char **more = realloc(aheadNames, (size_t)room * sizeof *more);
+		if (more == NULL) {
+			return;
+		}
+		aheadNames = more;
+		aheadRoom = room;
+	}
+	size_t n = strlen(embedName) + 1;
+	char *name = malloc(n);
+	if (name != NULL) {
+		memcpy(name, embedName, n);
+		aheadNames[aheadCount++] = name;
+	}
+}
+
+/* every name read (or no room left): the list goes */
+static void ahead_done(void)
+{
+	for (int i = 0; i < aheadCount; i++) {
+		free(aheadNames[i]);
+	}
+	free(aheadNames);
+	aheadNames = NULL;
+	aheadCount = aheadRoom = aheadNext = 0;
+}
+
+bool Embed_readAhead(void)
+{
+	while (aheadNext < aheadCount) {
+		/* half of the cache at most: what the game loads by itself keeps its room */
+		if (embedCacheOff || embedCacheBytes >= Embed_cacheBytes / 2) {
+			ahead_done();
+			return false;
+		}
+		const char *name = aheadNames[aheadNext++];
+		EmbedImage *e = embed_entry(name);
+		if (e == NULL || e->missing || e->pixels != NULL || e->packed != NULL) {
+			continue;
+		}
+		/* as Embed_bitmapData keeps it: a palette image packed, another one as its pixels */
+		if (BitmapData_packing && !(e->sized && !e->palette)) {
+			uint32_t *fresh = embed_read_packed(name, e, NULL, 0);
+			if (fresh != NULL) {
+				if (e->packedBytes <= EMBED_CACHE_ONE && embedCacheBytes + e->packedBytes <= Embed_cacheBytes / 2) {
+					as3_gc_squeeze_hook = embed_cache_drop;
+					e->packed = fresh;
+					embedCacheBytes += e->packedBytes;
+				} else {
+					free(fresh);
+				}
+				return true;
+			}
+			if (e->palette || !e->sized) {
+				return true; /* (a broken file: Embed_bitmapData tells) */
+			}
+		}
+		if (!e->sized) {
+			embed_read(name, e, NULL, NULL);
+		}
+		if (e->sized && !e->missing && (size_t)e->width * e->height * 4u <= EMBED_CACHE_ONE &&
+			embedCacheBytes + (size_t)e->width * e->height * 4u <= Embed_cacheBytes / 2) {
+			embed_read(name, e, pixels_cache, NULL);
+		}
+		return true;
+	}
+	if (aheadNames != NULL) {
+		ahead_done();
+	}
+	return false;
+}
+
 bool Embed_exists(const char *embedName)
 {
 	EmbedImage *e = embed_entry(embedName);
@@ -1977,6 +2088,11 @@ void Stereo_picture(const StereoDepth *depth)
 bool Stereo_hasPicture(void)
 {
 	return relief.on;
+}
+
+void Stereo_pictureEnd(void)
+{
+	relief.on = false;
 }
 
 /* THE RIGHT EYE'S PICTURES of the last pictures in relief. A frame of an animation comes back, a fade changes only the tint:

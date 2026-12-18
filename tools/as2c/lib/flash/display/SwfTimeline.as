@@ -222,6 +222,10 @@ package flash.display
 							c.text = data.readUTF();
 					}
 				}
+				// its file is read ahead, in frames with time to spare: the first show of a screen reads no file (Microputt's
+				// score card: 17 pictures in one frame, 2026-12-18)
+				if (c.kind == SwfCharacter.PICTURE)
+					NativePicture.ahead("_swf/" + c.id);
 				data.position = end;
 				while (_characters.length <= c.id)
 					_characters.push(null);

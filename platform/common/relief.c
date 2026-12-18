@@ -106,6 +106,32 @@ bool Relief_picture(const char *name, int frame, int w, int h, float farthest, f
 	return true;
 }
 
+bool Relief_part(const char *name, int frame, int w, int h, int x, int y, float farthest, float nearest)
+{
+	int file = Stereo_maxShift > 0 && name != NULL ? file_of(name) : -1;
+	if (file < 0 || frame < 0 || frame >= files[file].frames || w <= 0 || h <= 0) {
+		return false;
+	}
+	Stereo_picture(&(StereoDepth){.key = (uint32_t)file << 16 | (uint32_t)frame, .values = frame_values, .w = w, .h = h, .farthest = farthest,
+		.nearest = nearest, .across = files[file].w, .down = files[file].h, .x = x, .y = y});
+	return true;
+}
+
+float Relief_shiftAt(const char *name, int frame, int x, int y, float farthest, float nearest, float none)
+{
+	int file = name != NULL ? file_of(name) : -1;
+	if (file < 0 || frame < 0 || frame >= files[file].frames) {
+		return none;
+	}
+	const uint8_t *v = frame_values((uint32_t)file << 16 | (uint32_t)frame);
+	if (v == NULL) {
+		return none;
+	}
+	x = x < 0 ? 0 : x >= files[file].w ? files[file].w - 1 : x;
+	y = y < 0 ? 0 : y >= files[file].h ? files[file].h - 1 : y;
+	return farthest + (nearest - farthest) * v[(size_t)y * (size_t)files[file].w + (size_t)x] / 255.0f;
+}
+
 /* A MAP, ROOM BY ROOM */
 enum { TILES = 400, BLOCKS = 12 };
 typedef struct Block {

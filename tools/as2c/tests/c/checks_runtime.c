@@ -200,10 +200,10 @@ static int check_save_queue(int argc, char **argv)
 	OK(NativeFile_writeData("as2c_queue", "a")); SAVED("a");
 	OK(NativeFile_writeData("as2c_queue", "b")); SAVED("b"); /* no thread: at once */
 	NativeFile_wake = save_wake;
-	OK(NativeFile_writeData("as2c_queue", "c")); SAVED("c"); /* the first of a file at once: is the card there? */
-	OK(saveWakes == 0 && !NativeFile_unsaved());
+	OK(NativeFile_writeData("as2c_queue", "c")); SAVED("b"); /* the first of a file waits too (2026-12-18: the card is there) */
+	OK(saveWakes == 1 && NativeFile_unsaved());
 	OK(NativeFile_writeData("as2c_queue", "d")); OK(NativeFile_writeData("as2c_queue", "e")); OK(NativeFile_writeData("as2c_queue", "f"));
-	SAVED("c"); OK(saveWakes == 3 && NativeFile_unsaved());
+	SAVED("b"); OK(saveWakes == 4 && NativeFile_unsaved());
 	while (NativeFile_writeWaiting()) n++;
 	OK(n == 1); SAVED("f"); OK(!NativeFile_unsaved());
 	OK(NativeFile_writeData("as2c_queue", "g"));
@@ -218,6 +218,13 @@ static int check_save_queue(int argc, char **argv)
 	OK(system("rmdir as2c_queue.sol.new") == 0);
 	OK(NativeFile_writeData("as2c_queue", "m")); SAVED("m");
 	OK(NativeFile_writeData("as2c_queue", "n")); SAVED("m"); NativeFile_settle(); SAVED("n");
+	/* a save read whole in this run (the card is there): its first write goes to the background too (Microputt's high
+	   score: eight file operations in the frame of the score card, ~150 ms in Azahar, 2026-12-18) */
+	{ FILE *f = fopen("./as2c_known.sol", "wb"); if (f) { fputs("old", f); fclose(f); } }
+	r = NativeFile_readData("as2c_known"); OK(r != NULL && strcmp(r, "old") == 0);
+	OK(NativeFile_writeData("as2c_known", "new")); OK(NativeFile_unsaved());
+	r = NativeFile_readData("as2c_known"); OK(r != NULL && strcmp(r, "new") == 0); /* (a read settles the writes first) */
+	NativeFile_deleteData("as2c_known");
 	/* more files than places: those are written at once */
 	for (int k = 0; k < 40; k++) { char name[40], v[8]; snprintf(name, sizeof name, "as2c_queue%d", k); snprintf(v, sizeof v, "v%d", k);
 		OK(NativeFile_writeData(name, "x")); OK(NativeFile_writeData(name, v)); }

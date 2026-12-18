@@ -3785,6 +3785,41 @@ static void lower_keep(const GpuList *list, const BitmapData *view)
 	keptCount = n;
 }
 
+/* PortHooks_bottomStage: the stage's own commands once more, into the lower screen, at its part and size (sharp: not the
+   top screen's smaller picture made larger). The fills, pictures and triangles of the first view only: a colour matrix, a
+   mosaic or a reflection works on the scene's own target and is left out there */
+static void lower_stage(const GpuList *list)
+{
+	if (Port_viewCount < 1) {
+		return;
+	}
+	/* the screen's 320 pixels: lower.tw is its texture's width (512), which made the part 1.6 times too large (Azahar,
+	   2026-12-18: Microputt's ball far from the middle) */
+	float z = 320.0f / Port_lowerStageW;
+	Place pl = {-Port_lowerStageX * z, -Port_lowerStageY * z, z, {1, 1, 1, 1}};
+	const BitmapData *buffer = Port_views[0].buffer;
+	use_target(&lower);
+	scissor(&lower, 0, 0, (float)lower.tw, (float)lower.rows);
+	blend(GPUBLEND_NORMAL);
+	for (int i = 0; i < list->count; i++) {
+		const GpuCmd *c = &list->cmds[i];
+		if (c->target != NULL || c->view != buffer || c->upper || (c->op != GPUCMD_FILL && c->op != GPUCMD_IMAGE && c->op != GPUCMD_TRI)) {
+			continue;
+		}
+		bool shown = true;
+		if (c->clipped != 0) {
+			shown = scissor(&lower, pl.ox + c->clipX * z, pl.oy + c->clipY * z, c->clipW * z, c->clipH * z);
+		}
+		if (shown) {
+			draw_cmd(c, 0, &pl, 0);
+		}
+		if (c->clipped != 0) {
+			scissor(&lower, 0, 0, (float)lower.tw, (float)lower.rows);
+		}
+	}
+	clip_off();
+}
+
 void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 {
 	Gpu3ds_uploadedBytes = earlyBytes;
@@ -3805,7 +3840,8 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 	}
 	prof_to(PROF_OTHER);
 	profEye = 0;
-	if (bottomView != NULL && lower.target != NULL && !lower.fresh && !Gpu3ds_showSurfaces && lower_same(list, bottomView)) {
+	bool lowerStage = Port_lowerStageW > 0 && Port_lowerStageH > 0;
+	if (bottomView != NULL && lower.target != NULL && !lower.fresh && !Gpu3ds_showSurfaces && !lowerStage && lower_same(list, bottomView)) {
 		Gpu3ds_lowerKept++;
 	} else if (bottomView != NULL && lower.target != NULL) {
 		static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
@@ -3814,12 +3850,17 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 		/* clear it first: video memory is NOT empty on a real console. Where the panel does not
 		   paint, the Homebrew Launcher's last picture showed through (Azahar starts with zeros,
 		   so only the real 3DS showed it) */
-		if (lower.fresh || !Gpu_coversAll(list, bottomView)) {
+		if (lower.fresh || lowerStage || !Gpu_coversAll(list, bottomView)) {
+			uint32_t c = lowerStage ? Port_lowerStageColor : 0xFF000000u; /* (past the stage's edges: its colour) */
 			blend(GPUBLEND_REPLACE);
-			C2D_DrawRectSolid(0, 0, 0.5f, (float)lower.tw, (float)lower.rows, C2D_Color32(0, 0, 0, 255));
+			C2D_DrawRectSolid(0, 0, 0.5f, (float)lower.tw, (float)lower.rows,
+				C2D_Color32((u8)(c >> 16), (u8)(c >> 8), (u8)c, 255));
 			blend(GPUBLEND_NORMAL);
 		}
 		lower.fresh = false;
+		if (lowerStage) {
+			lower_stage(list);
+		}
 		for (int i = 0; i < list->count; i++)
 			if (list->cmds[i].target == NULL && list->cmds[i].view == bottomView &&
 				(list->cmds[i].op != GPUCMD_IMAGE || !quad_again(&list->cmds[i], 0, &plain, 0))) {

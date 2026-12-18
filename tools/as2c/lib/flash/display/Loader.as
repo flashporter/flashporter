@@ -13,6 +13,7 @@ package flash.display
 	import flash.events.IOErrorEvent;
 	import flash.events.ProgressEvent;
 	import flash.media.SwfSound;
+	import flash.net.URLLoader;
 	import flash.net.URLRequest;
 	import flash.utils.ByteArray;
 	import flash.utils.TimerQueue;
@@ -82,21 +83,22 @@ package flash.display
 				finish(new KongregateOffline()); // ADAPTATION: KongregateOffline.as
 				return;
 			}
-			if (url != null && url.indexOf("://") > 0) {
+			var path:String = URLLoader.gameFile(url); // file:/// of the game's own folder: its own file (URLLoader.as)
+			if (path != null && path.indexOf("://") > 0) {
 				failSoon(url);
 				return;
 			}
-			if (isPicture(url) && !NativePicture.exists(url)) {
+			if (isPicture(path) && !NativePicture.exists(path)) {
 				// a picture that is not in the game's files: Flash's IOErrorEvent #2035, as for a URL. It
 				// completed with an empty Bitmap (code scan KS-68)
 				failSoon(url);
 				return;
 			}
-			if (isPicture(url)) {
-				finish(new Bitmap(NativePicture.load(url)));
+			if (isPicture(path)) {
+				finish(new Bitmap(NativePicture.load(path)));
 				return;
 			}
-			var movie:Class = translatedMovie(url);
+			var movie:Class = translatedMovie(path);
 			if (movie != null)
 				finish(null, null, movie);
 			else

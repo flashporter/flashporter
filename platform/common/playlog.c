@@ -6,6 +6,7 @@ static FILE *file;
 static uint32_t lastButtons;
 static bool lastTouching;
 static int lastX, lastY;
+static int lastStickX, lastStickY; /* the Circle Pad, in hundredths */
 
 /* the frames whose clock is not written yet: their steps, as text */
 #define STEPS_A_LINE 60
@@ -48,6 +49,7 @@ void PlayLog_begin(FILE *f, uint32_t seed, int64_t dateMs, float slider)
 	file = f;
 	lastButtons = 0;
 	lastTouching = false;
+	lastStickX = lastStickY = 0;
 	stepsN = 0, stepsLen = 0;
 	clockKnown = false;
 	if (f != NULL) {
@@ -92,6 +94,16 @@ void PlayLog_frame(uint32_t frame, uint32_t buttons, bool touching, int x, int y
 		fprintf(file, "%lu touch up\n", (unsigned long)frame);
 	}
 	lastTouching = touching, lastX = x, lastY = y;
+}
+
+void PlayLog_stick(uint32_t frame, float x, float y)
+{
+	int sx = (int)(x * 100 + (x < 0 ? -0.5f : 0.5f)), sy = (int)(y * 100 + (y < 0 ? -0.5f : 0.5f));
+	if (file == NULL || (sx == lastStickX && sy == lastStickY)) {
+		return;
+	}
+	fprintf(file, "%lu stick %.2f %.2f\n", (unsigned long)frame, sx / 100.0, sy / 100.0);
+	lastStickX = sx, lastStickY = sy;
 }
 
 void PlayLog_check(uint32_t frame, uint32_t state)

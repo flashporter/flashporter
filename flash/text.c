@@ -61,7 +61,15 @@ static bool glyph_read(Glyph *gl, FILE *in, bool fine)
 /* read <root>/<name>_<size>.font into f: false when there is no such file (or it is broken).
    format 2 (tools/port.py convert_font): magic, version, ascent, descent, line height, count,
    then count x {code point, glyph}; format 1 (older assets): ascent, descent, line height, 95 ASCII glyphs */
+static bool font_read_file(Font *f, const char *name, int size);
 static bool font_read(Font *f, const char *name, int size)
+{
+	uint64_t t0 = Flash_fileClock();
+	bool ok = font_read_file(f, name, size);
+	Flash_fileDone(t0);
+	return ok;
+}
+static bool font_read_file(Font *f, const char *name, int size)
 {
 	char path[512];
 	snprintf(path, sizeof path, "%s/%s_%d.font", TextField_fontRoot, name, size);

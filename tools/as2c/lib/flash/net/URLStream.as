@@ -26,7 +26,7 @@ package flash.net
 		public function load(request:URLRequest):void
 		{
 			// the file whole and binary: a text read stops at a NUL byte and changes what is not UTF-8
-			var data:ByteArray = URLLoader.isLocal(request.url) ? NativeFile.readBytes(request.url) : null;
+			var data:ByteArray = URLLoader.isLocal(request.url) ? NativeFile.readBytes(URLLoader.gameFile(request.url)) : null;
 			var self:URLStream = this;
 			var id:int = ++_loading;
 			TimerQueue.add(function():void {

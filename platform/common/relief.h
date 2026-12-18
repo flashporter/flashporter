@@ -10,6 +10,12 @@
    the depth map `name` (its frames lie below each other in the PNG: name@<height of a frame>.png). farthest, nearest: the
    shifts of 0 and 255 in pixels at a Stereo_maxShift of 8. false: there is no such map or frame, nothing changes */
 bool Relief_picture(const char *name, int frame, int w, int h, float farthest, float nearest);
+/* a smaller picture of w x h that lies at x, y of that frame's picture (a piece of it drawn again over what stands before it): it
+   gets that part of the same depth map, so it matches the picture under it. A part past the edge goes on as the edge */
+bool Relief_part(const char *name, int frame, int w, int h, int x, int y, float farthest, float nearest);
+/* the shift at pixel x, y of that frame's picture, with farthest and nearest as Relief_picture's (the edge past it); `none` when
+   there is no such depth map. For what stands on the picture (a ball, a flag): its foot there */
+float Relief_shiftAt(const char *name, int frame, int x, int y, float farthest, float nearest, float none);
 
 /* A TILE MAP whose rooms each have a depth map (a game seen from above, Anodyne): one frame of the file is one room. The whole
    room is one picture, so a tree, a wall or a cave goes from tile to tile without an edge */

@@ -48,6 +48,8 @@ other sizes true true true true true
 taken 1 true
 came back true 1 100 1
 not this one false 100 1
+between pixels 1 true 255 0 0
+in 3D 0 255 0 0
 script 2
 script 1
 script 2

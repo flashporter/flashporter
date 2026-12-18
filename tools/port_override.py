@@ -218,6 +218,7 @@ def line_of(text, offset):
 # the other folders of port/: not C
 OTHER_FOLDERS = {"depth": "depth maps (port.py depth_file)",
                  "assets": "files in the place of the source files (port.py own_asset)",
+                 "files": "files the published game had next to its SWF, not in its sources (port.py port_files)",
                  "lang": "a translation of the game's own, its texts and the scripts that make them"}
 
 
