@@ -86,6 +86,7 @@ static void run_block(Avm1 *vm, Any clip, const unsigned char *code, uint32_t le
 static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t);
 static const char PROTO[] = "__proto__";
 #define WITH "@avm1with"
+#define DONT_ENUM "@dontEnum" /* the members ASSetPropFlags hid from for-in (true) or showed (false) */
 #define DISPLAY "@display"
 
 static inline Any dict_proto(const As3Dict *d)
@@ -553,6 +554,9 @@ static Any obj_get(Any object, const char *name)
 	if (object.tag == ANY_T_OBJ) {
 		return dyn_get_in(AS3_SCOPE_ALL, object, name); /* an Array, a MovieClip... */
 	}
+	if (object.tag == ANY_T_CLASS && strcmp(name, "prototype") == 0) {
+		return dyn_get(object, name); /* Array.prototype: the object the class's instances find members in */
+	}
 	return ANY_UNDEF;
 }
 
@@ -829,6 +833,8 @@ static Any global_isNaN(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	Number n = argc > 0 ? any_to_num(args[0]) : NAN;
 	return any_bool(isnan(n));
 }
+
+static Any global_ASSetPropFlags(Avm1 *vm, Any thisArg, int argc, const Any *args);
 
 static Any global_trace(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
@@ -1174,6 +1180,7 @@ Avm1 *Avm1_new(void)
 	}
 	Dict_set(vm->global, any_str("parseInt"), make_native("parseInt", global_parseInt));
 	Dict_set(vm->global, any_str("isNaN"), make_native("isNaN", global_isNaN));
+	Dict_set(vm->global, any_str("ASSetPropFlags"), make_native("ASSetPropFlags", global_ASSetPropFlags));
 	Dict_set(vm->global, any_str("trace"), make_native("trace", global_trace));
 	/* the math functions (the translator inlines the calls; as a value they are as3_math_fn)
 	   and String.fromCharCode */
@@ -2450,23 +2457,130 @@ Any Avm1_typeOf(Any v)
 	return any_str(t);
 }
 
+/* for (k in o) skips these: a member ASSetPropFlags hid (bit 1, kept in the object's DONT_ENUM marks), and by
+   default the engine's own members (a built-in method, a prototype's constructor, a function's prototype)
+   as Flash Player's are. ASSetPropFlags can show one of those again (Array.prototype.push). */
+static bool enumerable(const As3Dict *d, const char *key, Any value)
+{
+	if (key == NULL || key[0] == '@' || strcmp(key, PROTO) == 0 || strcmp(key, "__constructor__") == 0) {
+		return false;
+	}
+	Any marks = Dict_gets(d, DONT_ENUM);
+	if (is_dict(marks) && Dict_has(marks.u.p, key)) {
+		return !any_to_bool(Dict_gets(marks.u.p, key));
+	}
+	Avm1Func *f = func_of(value);
+	if ((f != NULL && f->isNative) || as3_is_builtin_fn(value)) {
+		return false;
+	}
+	if (strcmp(key, "constructor") == 0 && (func_of(value) != NULL || value.tag == ANY_T_CLASS)) {
+		return false;
+	}
+	return !(strcmp(key, "prototype") == 0 && func_of(any_obj((As3Dict *)d)) != NULL);
+}
+
+/* one object's names for for-in: those it has not already given (seen), in the order they were made */
+static void enumerate_level(As3List *out, As3Dict *seen, const As3Dict *d)
+{
+	for (uint32_t i = 0; d != NULL && i < d->length; i++) {
+		const char *key = d->keys[i];
+		if (key == NULL || Dict_has(seen, key) || !enumerable(d, key, d->values[i])) {
+			continue; /* a hidden member does not hide the prototype's one (Ruffle: Object.prototype.toString
+			             shown again is listed for an Array, though Array.prototype has its own) */
+		}
+		Dict_set(seen, any_str(key), any_bool(true));
+		List_push(out, any_str(key));
+	}
+}
+
+/* Enumerate2: a null, then the names. Flash Player gives the object's own names newest first, then its
+   prototype's (those the object does not have itself), up the __proto__ chain to Object.prototype. The loop
+   pops them, so they are pushed oldest first, own names before the prototype's. An Array gives its indexes,
+   its own named members, then Array.prototype's members and Object.prototype's. */
 void Avm1_enumerate2(Avm1 *vm, Any object)
 {
 	push(vm, ANY_NULL);
+	As3List *names = List_new();
+	As3Dict *seen = Dict_new();
+	Any next = ANY_UNDEF;
 	if (is_dict(object)) {
-		As3Dict *d = object.u.p;
-		for (uint32_t i = d->length; i > 0; i--) {
-			const char *key = d->keys[i - 1];
-			if (key != NULL && key[0] != '@' && strcmp(key, PROTO) != 0) {
-				push(vm, any_str(key));
-			}
-		}
+		next = object;
 	} else if (object.tag == ANY_T_OBJ && as3_is(object.u.p, &As3List_class)) {
 		As3List *list = object.u.p;
-		for (uint32_t i = list->length; i > 0; i--) {
-			push(vm, any_str(any_String(any_num(i - 1))));
+		for (uint32_t i = 0; i < list->length; i++) {
+			const char *index = any_String(any_num(i));
+			Dict_set(seen, any_str(index), any_bool(true));
+			List_push(names, any_str(index));
+		}
+		As3Dict *own = as3_own_props(object);
+		enumerate_level(names, seen, own);
+		Any proto = own != NULL ? Dict_gets(own, PROTO) : ANY_UNDEF;
+		if (is_dict(proto)) { /* a.__proto__ = {...} replaces Array.prototype */
+			next = proto;
+		} else {
+			enumerate_level(names, seen, as3_class_prototype(&As3List_class));
+			next = any_obj(vm->objectProto);
 		}
 	}
+	int guard = 0;
+	for (; is_dict(next) && guard++ < 1000; next = dict_proto(next.u.p)) {
+		enumerate_level(names, seen, next.u.p);
+	}
+	for (uint32_t i = 0; i < names->length; i++) {
+		push(vm, LIST_AT(names, i));
+	}
+}
+
+/* ASSetPropFlags(object, names, set, clear): the flags of these members become (flags & ~clear) | set. Only
+   bit 1, "not enumerated by for-in", is kept; bits 2 and 4 (not deleted, read only) are not. names: null for
+   every own member, "a,b", or an array of names. */
+static Any global_ASSetPropFlags(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)vm, (void)thisArg;
+	if (argc < 3 || !is_dict(args[0])) {
+		return ANY_UNDEF;
+	}
+	int set = (int)AS3_INT(any_to_num(args[2])), clear = argc > 3 ? (int)AS3_INT(any_to_num(args[3])) : 0;
+	if (((set | clear) & 1) == 0) {
+		return ANY_UNDEF;
+	}
+	As3Dict *d = args[0].u.p;
+	Any marks = Dict_gets(d, DONT_ENUM);
+	if (!is_dict(marks)) {
+		marks = any_obj(Dict_new());
+		Dict_set(d, any_str(DONT_ENUM), marks);
+	}
+	Any hide = any_bool((set & 1) != 0);
+	As3List *names = List_new();
+	if (args[1].tag == ANY_T_NULL || args[1].tag == ANY_T_UNDEF) {
+		for (uint32_t i = 0; i < d->length; i++) {
+			if (d->keys[i] != NULL && d->keys[i][0] != '@') {
+				List_push(names, any_str(d->keys[i]));
+			}
+		}
+	} else if (args[1].tag == ANY_T_OBJ && as3_is(args[1].u.p, &As3List_class)) {
+		As3List *list = args[1].u.p;
+		for (uint32_t i = 0; i < list->length; i++) {
+			List_push(names, any_str(any_String(LIST_AT(list, i))));
+		}
+	} else {
+		const char *text = any_String(args[1]);
+		while (text != NULL && *text != 0) {
+			const char *comma = strchr(text, ',');
+			size_t n = comma != NULL ? (size_t)(comma - text) : strlen(text);
+			if (n > 0) {
+				char *name = as3_alloc(n + 1);
+				memcpy(name, text, n);
+				name[n] = 0;
+				List_push(names, any_str(name));
+			}
+			text = comma != NULL ? comma + 1 : NULL;
+		}
+	}
+	for (uint32_t i = 0; i < names->length; i++) {
+		Dict_set(marks.u.p, LIST_AT(names, i), hide);
+	}
+	return ANY_UNDEF;
 }
 
 void Avm1_removeSprite(Avm1 *vm, Any targetClip, Any target)

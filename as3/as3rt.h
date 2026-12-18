@@ -1005,6 +1005,9 @@ bool dyn_has(Any object, Any name);                 /* hasOwnProperty / `in` */
 bool dyn_delete(Any object, Any key);
 As3List *any_values(Any object); /* for each (v in object) */
 As3List *any_keys(Any object);   /* for (k in object) */
+As3Dict *as3_own_props(Any object);             /* its own run-time properties, NULL when none */
+As3Dict *as3_class_prototype(const As3Class *k); /* a class's prototype object, NULL before it is used */
+bool as3_is_builtin_fn(Any value);               /* a built-in method of a prototype */
 Any as3_newv(const void *klass, int argc, const Any *argv); /* new SomeClassValue(...) */
 #define as3_new(klass, argc, ...) as3_newv(klass, argc, (Any[]){ANY_UNDEF, ##__VA_ARGS__} + 1)
 

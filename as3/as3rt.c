@@ -4959,6 +4959,32 @@ static ClassExtra *class_extra(const As3Class *k, bool create)
 	return e;
 }
 
+/* an object's own run-time properties (an Object's members, a.foo = 3 on an Array or a dynamic class's object)
+   and a class's prototype object, NULL when it has none. AVM1's for (k in o) reads both (avm1.c Avm1_enumerate2). */
+As3Dict *as3_own_props(Any object)
+{
+	if (object.tag != ANY_T_OBJ || object.u.p == NULL) {
+		return NULL;
+	}
+	const As3Class *k = ((As3Object *)object.u.p)->klass;
+	return k == &As3Dict_class ? object.u.p : dyn_props(object.u.p, k, false);
+}
+
+As3Dict *as3_class_prototype(const As3Class *k)
+{
+	ClassExtra *e = class_extra(k, false);
+	return e != NULL ? e->proto : NULL;
+}
+
+static Any builtin_method_thunk(void *self, int argc, const Any *argv);
+
+/* an engine function (a built-in method of a prototype), not one the game made */
+bool as3_is_builtin_fn(Any value)
+{
+	return value.tag == ANY_T_OBJ && value.u.p != NULL && ((As3Object *)value.u.p)->klass == &As3Closure_class &&
+		((As3Closure *)value.u.p)->thunk == builtin_method_thunk;
+}
+
 const As3Class *as3_builtin_class(const char *name)
 {
 	if (strcmp(name, "Array") == 0) {
