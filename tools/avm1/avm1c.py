@@ -13,6 +13,7 @@ its frame scripts (DoAction blocks, in frame order), the frame labels and, with
 import argparse
 from collections import Counter
 import math
+import struct
 import sys
 from pathlib import Path
 
@@ -29,15 +30,24 @@ def frames_of(timeline):
     return frames
 
 
-def pack(timeline):
-    """-> (blocks, lengths, frameFirst, labels) of one timeline"""
+def pack(timeline, inits=None):
+    """-> (blocks, lengths, frameFirst, labels) of one timeline. inits: a list that gets, per block, the sprite a
+    DoInitAction block initialises or -1 for a DoAction. A frame's DoInitAction blocks come before its DoAction
+    blocks, as Flash runs them (as3/avm1.h Avm1ClipData.blockInit)."""
     frames = frames_of(timeline)
     blocks, lengths, first, labels = [], [], [0], []
     for frame in frames:
         for t in frame:
+            if t.code == 59 and inits is not None and len(t.body) >= 2:  # DoInitAction: u16 sprite id
+                blocks.append(t.body[2:])
+                lengths.append(len(t.body) - 2)
+                inits.append(struct.unpack_from("<H", t.body, 0)[0])
+        for t in frame:
             if t.code == 12:  # DoAction
                 blocks.append(t.body)
                 lengths.append(len(t.body))
+                if inits is not None:
+                    inits.append(-1)
         first.append(len(blocks))
         labels.append(timeline.labels.get(len(first) - 1))
     return blocks, lengths, first, labels
@@ -209,21 +219,18 @@ def main():
         return unique[block]
 
     for tid, timeline in timelines:
-        blocks, lengths, first, labels = pack(timeline)
+        block_inits = []  # per block: the sprite a DoInitAction initialises, -1 for a DoAction
+        blocks, lengths, first, labels = pack(timeline, block_inits)
         places = timeline.places
         sounds = timeline.sounds
         stream_start = timeline.stream_start
-        inits = movie.inits.get(tid, [])
-        if not blocks and len(first) <= 1 and not places and not inits and not sounds and stream_start <= 0:
+        if not blocks and len(first) <= 1 and not places and not sounds and stream_start <= 0:
             continue  # nothing to run
         codes = []
         for i, block in enumerate(blocks):
             name = "code_%d_%d" % (tid, i)
             codes.append(emit(name, block))
-        init_codes = []
-        for i, block in enumerate(inits):
-            name = "init_%d_%d" % (tid, i)
-            init_codes.append(emit(name, block))
+        has_inits = any(sid >= 0 for sid in block_inits)
         out.append("static const unsigned char *const codes_%d[] = {%s};" % (tid, ", ".join(codes) or "NULL"))
         out.append("static const uint32_t lengths_%d[] = {%s};" % (tid, ", ".join(str(n) for n in lengths) or "0"))
         out.append("static const int32_t first_%d[] = {%s};" % (tid, ", ".join(str(n) for n in first)))
@@ -268,14 +275,14 @@ def main():
         if sounds:
             srows = ", ".join("{%d, %d, %d, %d}" % (fr, sid, fl, lp) for fr, sid, fl, lp in sounds)
             out.append("static const Avm1SoundEvent sounds_%d[] = {%s};" % (tid, srows))
-        if inits:
-            out.append("static const unsigned char *const initcodes_%d[] = {%s};" % (tid, ", ".join(init_codes)))
-            out.append("static const uint32_t initlengths_%d[] = {%s};" % (tid, ", ".join(str(len(b)) for b in inits)))
+        if has_inits:
+            # a DoInitAction runs in the frame of this timeline that holds it (as3/avm1.h Avm1ClipData.blockInit)
+            out.append("static const int32_t blockinit_%d[] = {%s};" % (tid, ", ".join(str(n) for n in block_inits)))
         out.append("")
-        entries.append("\t{%d, %d, first_%d, codes_%d, lengths_%d, labels_%d, %s, %d, %s, %s, %d, %s, %d, %d}," % (
+        entries.append("\t{%d, %d, first_%d, codes_%d, lengths_%d, labels_%d, %s, %d, NULL, NULL, 0, %s, %d, %d, %s}," % (
             tid, len(first) - 1, tid, tid, tid, tid, "places_%d" % tid if places else "NULL", len(places),
-            "initcodes_%d" % tid if inits else "NULL", "initlengths_%d" % tid if inits else "NULL", len(inits),
-            "sounds_%d" % tid if sounds else "NULL", len(sounds), stream_start))
+            "sounds_%d" % tid if sounds else "NULL", len(sounds), stream_start,
+            "blockinit_%d" % tid if has_inits else "NULL"))
     out += ["const Avm1ClipData avm1_clips[] = {"] + entries + ["};", "const int avm1_clipCount = %d;" % len(entries), ""]
     if a.symbols:
         syms = sorted(movie.exports.items(), key=lambda kv: kv[1])

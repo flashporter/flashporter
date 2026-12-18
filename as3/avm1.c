@@ -40,6 +40,7 @@ typedef struct Avm1Timeline {
 	As3List *kidList;
 	const Avm1Place *place;
 	const int32_t *first;            /* frame f runs blocks first[f] .. first[f + 1] */
+	const int32_t *blockInit;        /* Avm1ClipData.blockInit: DoInitAction blocks, NULL for none */
 	const unsigned char *const *code;
 	const uint32_t *length;
 	const char *const *labels;
@@ -84,6 +85,7 @@ static int frame_of(Avm1Timeline *t, Any v);
 static void remove_child(Avm1 *vm, Any clip);
 static void run_block(Avm1 *vm, Any clip, const unsigned char *code, uint32_t length);
 static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t);
+static void run_init_block(Avm1 *vm, Any clip, Avm1Timeline *t, int32_t b);
 static const char PROTO[] = "__proto__";
 #define WITH "@avm1with"
 #define DISPLAY "@display"
@@ -1071,6 +1073,7 @@ Avm1 *Avm1_new(void)
 		vm->registers[i] = ANY_UNDEF;
 	}
 	vm->steps = 0;
+	memset(vm->initDone, 0, sizeof vm->initDone);
 	vm->code = NULL;
 	vm->at = vm->length = 0;
 	vm->thisArg = ANY_UNDEF;
@@ -3580,6 +3583,7 @@ static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const A
 		Avm1Timeline *kt = timeline_of(kid);
 		if (kt != NULL) {
 			kt->clipId = data->id;
+			kt->blockInit = data->blockInit;
 			kt->sounds = data->sounds;
 			kt->soundCount = data->soundCount;
 			kt->streamStartFrame = data->streamStartFrame;
@@ -3623,7 +3627,8 @@ static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const A
 				}
 			}
 		}
-		/* DoInitAction first (the clip's onLoad code), then onLoad, then its frame 1 */
+		/* DoInitAction of hand-built data first (avm1c runs it from its frame: blockInit), then onLoad, then
+		   its frame 1 */
 		for (int i = 0; i < data->initCount; i++) {
 			run_block(vm, kid, data->init[i], data->initLength[i]);
 		}
@@ -4340,10 +4345,36 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 			}
 		}
 	}
+	if (t->blockInit != NULL) {
+		/* the DoInitAction blocks of the frames a goto went past (start .. frame - 1): Flash runs them, not
+		   those frames' DoAction blocks */
+		for (int f = start; f < frame && f <= t->count && frame == t->current; f++) {
+			for (int32_t b = t->first[f - 1]; b < t->first[f] && frame == t->current; b++) {
+				if (t->blockInit[b] >= 0) {
+					run_init_block(vm, clip, t, b);
+				}
+			}
+		}
+	}
 	for (int32_t b = t->first[frame - 1]; b < t->first[frame] && frame == t->current; b++) {
+		if (t->blockInit != NULL && t->blockInit[b] >= 0) {
+			run_init_block(vm, clip, t, b);
+			continue;
+		}
 		/* End terminates this DoAction, not the other blocks on its frame. */
 		run_block(vm, clip, t->code[b], t->length[b]);
 	}
+}
+
+/* a DoInitAction block of a frame (Avm1ClipData.blockInit): once a movie for its sprite */
+static void run_init_block(Avm1 *vm, Any clip, Avm1Timeline *t, int32_t b)
+{
+	int id = t->blockInit[b];
+	if (id < 0 || id > 65535 || (vm->initDone[id >> 3] & (1u << (id & 7))) != 0) {
+		return;
+	}
+	vm->initDone[id >> 3] |= (uint8_t)(1u << (id & 7));
+	run_block(vm, clip, t->code[b], t->length[b]);
 }
 
 /* one action block of the clip on its own stack */
@@ -5043,6 +5074,7 @@ Any Avm1Movie_new(Avm1 *vm, const Avm1ClipData *clips, int count)
 		Avm1Timeline *rt = timeline_of(root);
 		if (rt != NULL) {
 			rt->clipId = rootData->id;
+			rt->blockInit = rootData->blockInit;
 			rt->sounds = rootData->sounds;
 			rt->soundCount = rootData->soundCount;
 			rt->streamStartFrame = rootData->streamStartFrame;
