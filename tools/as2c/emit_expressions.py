@@ -76,6 +76,10 @@ class EmitExpressions:
     def x_This(self, n):
         if getattr(self, "nested_this", False):
             return E("_this", "*", "Any")  # a function expression: the thisArg of call / apply (emit_nested)
+        if self.fn_static and self.cls is not None:
+            # in a static method or a static initializer `this` is the class itself: mx.core.EdgeMetrics has
+            # `static const EMPTY:EdgeMetrics = new this(0, 0, 0, 0)`, which gave `self`, undeclared there
+            return self.expr(Node("Name", n.line, name=self.cls.name))
         return E("self", self.cls.name, self.cls.name + " *")
 
     def x_Super(self, n):
@@ -948,6 +952,8 @@ class EmitExpressions:
                     return self.new_embed(m, n)
                 if m is None or m.kind != "field":
                     return self.new_class(name, n)
+        elif tn.kind == "This" and self.fn_static and self.cls is not None and not getattr(self, "nested_this", False):
+            return self.new_class(self.cls.name, n)  # `new this(...)` in a static context: the class itself
         elif tn.kind == "Member":
             obj = self.expr(tn.object)
             if obj.kind == "class":
