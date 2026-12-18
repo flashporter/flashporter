@@ -29,6 +29,7 @@ typedef struct Avm1Func {
 	bool isNative;
 	bool noLocalScope;
 	bool noArguments;
+	int8_t usesSuper; /* -1 not known yet; 1: its code or its constant pool names super (func_uses_super) */
 } Avm1Func;
 
 /* a movie clip's timeline: its frames' action blocks (C arrays that stay) */
@@ -1389,6 +1390,7 @@ static Any make_function(Avm1 *vm, const unsigned char *code, uint32_t length, A
 	f->body = body != NULL ? body : (vm != NULL ? find_body(vm->program, code, length) : NULL);
 	f->noLocalScope = (f->body != NULL && (f->body->flags & 1) != 0);
 	f->noArguments = (f->body != NULL && (f->body->flags & 2) != 0);
+	f->usesSuper = -1;
 	As3Dict *d = Dict_new();
 	Dict_set(d, any_str(FN_SLOT), any_raw(f));
 	As3Dict *proto = Dict_new(); /* every function has a prototype object (new C() takes it) */
@@ -1405,9 +1407,94 @@ static bool is_function(Any v)
 	return func_of(v) != NULL;
 }
 
+/* ---- super ----------------------------------------------------------------------------------------------------
+   AS2's super (Ruffle core/src/avm1/object/super_object.rs): an object for one call, that holds the call's this and
+   the prototype the running function was found on (its home). super(args) runs home.__constructor__ (Extends set it
+   to the superclass), super.m(args) the m found above home; both with the same this. The function they run gets
+   its own home one prototype up, so a chain of three classes walks up and does not loop. */
+static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args, Any *out);
+static const char SUPER_THIS[] = "@superThis";
+static const char SUPER_HOME[] = "@superHome";
+
+static bool is_super(Any v)
+{
+	return is_dict(v) && Dict_has(v.u.p, SUPER_HOME);
+}
+
+/* the prototype in this's chain that holds fn itself (not as __constructor__), else this.__proto__ */
+static Any find_home(Any thisArg, Any fn)
+{
+	Any first = obj_get(thisArg, PROTO), p = first;
+	for (int i = 0; i < 64 && is_dict(p); i++) {
+		const As3Dict *d = p.u.p;
+		for (uint32_t k = 0; k < d->length; k++) {
+			if (d->keys[k] != NULL && d->values[k].tag == ANY_T_OBJ && d->values[k].u.p == fn.u.p &&
+				strcmp(d->keys[k], "__constructor__") != 0) {
+				return p;
+			}
+		}
+		p = Dict_gets(p.u.p, PROTO);
+	}
+	return first;
+}
+
+static Any make_super(Any thisArg, Any home)
+{
+	As3Dict *d = Dict_new();
+	Dict_set(d, any_str(PROTO), obj_get(home, PROTO));
+	Dict_set(d, any_str(SUPER_THIS), thisArg);
+	Dict_set(d, any_str(SUPER_HOME), home);
+	return any_obj(d);
+}
+
+static bool func_uses_super(Avm1Func *f)
+{
+	if (f->usesSuper < 0) {
+		bool uses = false;
+		for (uint32_t i = 0; f->code != NULL && i + 5 <= f->length && !uses; i++) {
+			uses = f->code[i] == 's' && memcmp(f->code + i, "super", 5) == 0;
+		}
+		for (uint32_t i = 0; !uses && f->pool != NULL && i < f->pool->length; i++) {
+			Any v = List_get(f->pool, (int32_t)i);
+			uses = v.tag == ANY_T_STR && v.u.s != NULL && strcmp(v.u.s, "super") == 0;
+		}
+		f->usesSuper = uses ? 1 : 0;
+	}
+	return f->usesSuper > 0;
+}
+
+/* super(args), or super.name(args) when name is a method name: the call on a super object */
+static bool call_super(Avm1 *vm, Any super, const char *name, int argc, const Any *args, Any *out)
+{
+	Any home = Dict_gets(super.u.p, SUPER_HOME), thisArg = Dict_gets(super.u.p, SUPER_THIS);
+	Any fn = ANY_UNDEF, owner = ANY_UNDEF;
+	if (name == NULL || name[0] == 0) {
+		fn = obj_get(home, "__constructor__");
+		owner = obj_get(home, PROTO);
+	} else {
+		for (Any p = obj_get(home, PROTO); is_dict(p); p = Dict_gets(p.u.p, PROTO)) {
+			Any v;
+			uint32_t hint = 0;
+			if (Dict_tryGet(p.u.p, name, &v, &hint)) {
+				fn = v;
+				owner = p;
+				break;
+			}
+		}
+	}
+	if (func_of(fn) == NULL) {
+		*out = ANY_UNDEF;
+		return true;
+	}
+	AS3_STORE_WB_ANY(vm->superHome, owner);
+	return call_value(vm, fn, thisArg, argc, args, out);
+}
+
 static bool call_func(Avm1 *vm, Avm1Func *f, Any fn, Any thisArg, int argc, const Any *args, Any *out)
 {
 	*out = ANY_UNDEF;
+	Any home = vm->superHome; /* set by call_super for this call only */
+	vm->superHome = ANY_UNDEF;
 	if (f == NULL) {
 		return true; /* not callable: Flash pushes undefined */
 	}
@@ -1516,8 +1603,25 @@ static bool call_func(Avm1 *vm, Avm1Func *f, Any fn, Any thisArg, int argc, cons
 		}
 		r++;
 	}
-	if (flags & 16) {
-		r++; /* super is not implemented, but still has a slot */
+	if (flags & 16) { /* PreloadSuper */
+		if (home.tag == ANY_T_UNDEF) {
+			home = find_home(thisArg, fn);
+		}
+		Any sup = make_super(thisArg, home);
+		if (r < vm->registerCount) {
+			if (regsOnHeap) {
+				AS3_STORE_WB_ANY(regs[r], sup);
+			} else {
+				regs[r] = sup;
+			}
+		}
+		r++;
+	} else if (local != NULL && (flags & 32) == 0 && func_uses_super(f)) {
+		/* super as a variable: a DefineFunction, or a DefineFunction2 that neither preloads nor suppresses it */
+		if (home.tag == ANY_T_UNDEF) {
+			home = find_home(thisArg, fn);
+		}
+		Dict_set(local, any_str("super"), make_super(thisArg, home));
 	}
 	if ((flags & 64) && r < vm->registerCount) {
 		static uint32_t rootHint = 0;
@@ -1716,6 +1820,12 @@ static bool pop_args(Avm1 *vm, int argc, Any *small, Any **argsOut)
 
 bool Avm1_callFunctionArgs(Avm1 *vm, const char *name, int argc, const Any *args, Any *out)
 {
+	if (name[0] == 's' && strcmp(name, "super") == 0) {
+		Any sup = var_get(vm, name);
+		if (is_super(sup)) {
+			return call_super(vm, sup, NULL, argc, args, out); /* super(args) */
+		}
+	}
 	/* A method invoked by name must receive the target clip, not
 	   the activation dictionary of the enclosing function. */
 	Any receiver = any_obj(vm->scope);
@@ -1820,6 +1930,10 @@ bool Avm1_callMethodArgs(Avm1 *vm, Any object, const char *name, int argc, const
 	if (object.tag == ANY_T_NULL || object.tag == ANY_T_UNDEF) {
 		*out = ANY_UNDEF; /* Flash: the call is skipped */
 		return true;
+	}
+	if (is_super(object)) { /* super.name(args); an empty or undefined name is super(args) */
+		bool ctor = name == NULL || name[0] == 0 || strcmp(name, "undefined") == 0 || strcmp(name, "null") == 0;
+		return call_super(vm, object, ctor ? NULL : name, argc, args, out);
 	}
 	if (object.tag == ANY_T_CLASS && object.u.p == vm->mathClass && avm1_call_math(name, argc, args, out)) {
 		return true;
@@ -2073,6 +2187,9 @@ bool Avm1_callMethodPlain(Avm1 *vm, Any object, const char *name, int argc, cons
 	}
 	if (object.tag == ANY_T_CLASS && object.u.p == vm->mathClass && avm1_call_math(name, argc, args, out)) {
 		return true;
+	}
+	if (is_super(object)) {
+		return Avm1_callMethodArgs(vm, object, name, argc, args, out);
 	}
 	if (is_dict(object)) {
 		As3Dict *d = object.u.p;

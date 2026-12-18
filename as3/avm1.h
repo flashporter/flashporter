@@ -88,6 +88,7 @@ typedef struct Avm1 {
 	Any returnValue;
 	As3List *arguments;
 	As3List *constantPool; /* ActionConstantPool of the frame (Push's constants) */
+	Any superHome;    /* the prototype the next called function was found on, for its super (a super call sets it) */
 	bool returned;
 	int depth;        /* function calls inside each other, stopped at AVM1_MAX_DEPTH */
 	/* the movie being played (Avm1Movie_new): a placed sprite is found here */
