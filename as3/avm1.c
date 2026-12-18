@@ -84,6 +84,7 @@ static int frame_of(Avm1Timeline *t, Any v);
 static void remove_child(Avm1 *vm, Any clip);
 static void run_block(Avm1 *vm, Any clip, const unsigned char *code, uint32_t length);
 static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t);
+static Any clip_duplicate(Avm1 *vm, Any thisArg, int argc, const Any *args);
 static const char PROTO[] = "__proto__";
 #define WITH "@avm1with"
 #define DISPLAY "@display"
@@ -2431,6 +2432,18 @@ Any Avm1_instanceOf(Any object, Any ctor)
 				match = true;
 				break;
 			}
+			/* an interface a class on the chain implements (ImplementsOp) */
+			Any ifaces = is_dict(object) ? Dict_gets(object.u.p, "@interfaces") : ANY_UNDEF;
+			if (ifaces.tag == ANY_T_OBJ && as3_is(ifaces.u.p, &As3List_class)) {
+				As3List *l = ifaces.u.p;
+				for (uint32_t k = 0; k < l->length && !match; k++) {
+					Any it = List_get(l, k);
+					match = it.tag == ANY_T_OBJ && it.u.p == ctor.u.p;
+				}
+				if (match) {
+					break;
+				}
+			}
 		}
 	}
 	return any_bool(match);
@@ -3287,6 +3300,106 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 		case 0x26: /* Trace */
 			as3_trace(any_String(pop(vm)));
 			break;
+		case 0x08: /* ToggleQuality: the console draws at one quality */
+			break;
+		case 0x8A: case 0x8D: /* WaitForFrame / WaitForFrame2: every frame is loaded, nothing is skipped */
+			if (op == 0x8D) {
+				pop(vm); /* the frame */
+			}
+			break;
+		case 0x18: /* ToInteger */
+			push(vm, any_num(AS3_INT(Avm1_as1Num(pop(vm)))));
+			break;
+		case 0x31: /* MBStringLength: the strings are Unicode already, as StringLength */
+			push(vm, any_num(as3_strlen(Avm1_as1Str(pop(vm)))));
+			break;
+		case 0x35: { /* MBStringExtract: as StringExtract */
+			Any count = pop(vm), index = pop(vm), s = pop(vm);
+			const char *str = Avm1_as1Str(s);
+			int32_t idx = AS3_INT(Avm1_as1Num(index));
+			int32_t cnt = AS3_INT(Avm1_as1Num(count));
+			int32_t len = as3_strlen(str);
+			int32_t start = idx >= 1 ? idx - 1 : 0;
+			if (start > len) {
+				start = len;
+			}
+			if (cnt < 0 || cnt > len - start) {
+				cnt = len - start;
+			}
+			push(vm, any_str(as3_str_substr(str, start, cnt)));
+			break;
+		}
+		case 0x32: case 0x36: { /* CharToAscii / MBCharToAscii: the code of the first character, 0 for "" */
+			Number code = as3_str_charCodeAt(Avm1_as1Str(pop(vm)), 0);
+			push(vm, any_num(code == code ? code : 0));
+			break;
+		}
+		case 0x37: /* MBAsciiToChar: as AsciiToChar */
+			push(vm, any_str(as3_fromCharCode(AS3_INT(Avm1_as1Num(pop(vm))) & 65535)));
+			break;
+		case 0x3A: { /* Delete: object, name: an own member of the object */
+			const char *n = name_of(pop(vm));
+			Any object = pop(vm);
+			push(vm, any_bool(is_dict(object) && n != NULL && Dict_has(object.u.p, n) && Dict_delete(object.u.p, n)));
+			break;
+		}
+		case 0x46: /* Enumerate: the names of the variable named on the stack */
+			Avm1_enumerate2(vm, var_get(vm, name_of(pop(vm))));
+			break;
+		case 0x45: { /* TargetPath: a clip's _level0.a.b, undefined for anything else */
+			Any clip = pop(vm);
+			push(vm, timeline_of(clip) != NULL ? any_str(target_path(clip)) : ANY_UNDEF);
+			break;
+		}
+		case 0x2B: { /* CastOp: the object when it is an instance of the class, else null */
+			Any object = pop(vm), ctor = pop(vm);
+			push(vm, Avm1_instanceOf(object, ctor).u.b ? object : ANY_NULL);
+			break;
+		}
+		case 0x2C: { /* ImplementsOp: the class, the count, the interfaces (instanceof finds them) */
+			Any ctor = pop(vm);
+			int n = (int)Avm1_as1Num(pop(vm));
+			As3List *list = List_new();
+			for (int i = 0; i < n && i < 256; i++) {
+				List_push(list, pop(vm));
+			}
+			Any proto = obj_get(ctor, "prototype");
+			if (is_dict(proto)) {
+				Dict_set(proto.u.p, any_str("@interfaces"), any_obj(list));
+			}
+			break;
+		}
+		case 0x69: { /* Extends: the subclass, then the superclass */
+			Any superClass = pop(vm), sub = pop(vm);
+			As3Dict *proto = Dict_new();
+			Any superProto = obj_get(superClass, "prototype");
+			Dict_set(proto, any_str(PROTO), superProto.tag == ANY_T_OBJ ? superProto : any_obj(vm->objectProto));
+			Dict_set(proto, any_str("__constructor__"), superClass);
+			if (sub.tag == ANY_T_OBJ) {
+				obj_set(sub, "prototype", any_obj(proto));
+			}
+			break;
+		}
+		case 0x24: { /* CloneSprite: the source, the new name, the depth (+16384, as duplicateMovieClip writes) */
+			Any depth = pop(vm), name = pop(vm), source = pop(vm);
+			Any clip = target_of(vm, source, targetClip);
+			Any args[2] = {name, any_num(Avm1_as1Num(depth) - 16384)};
+			if (is_dict(clip)) {
+				clip_duplicate(vm, clip, 2, args);
+			}
+			break;
+		}
+		case 0x9E: { /* Call: runs a frame's actions (by number or label) of the target clip, which stays */
+			Any which = pop(vm);
+			Avm1Timeline *t = timeline_of(targetClip);
+			int frame = t != NULL ? frame_of(t, which) : 0;
+			if (t != NULL && t->code != NULL && frame >= 1 && frame <= t->count) {
+				for (int32_t b = t->first[frame - 1]; b < t->first[frame]; b++) {
+					run_block(vm, targetClip, t->code[b], t->length[b]);
+				}
+			}
+			break;
+		}
 		default:
 			fprintf(stderr, "avm1: opcode 0x%02X not translated yet\n", op);
 			return false;
