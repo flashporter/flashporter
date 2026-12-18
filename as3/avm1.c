@@ -2869,8 +2869,16 @@ const char *Avm1_nameOf(Any v)
 
 /* runs this frame's code from vm->at to stop (or the block's end). *returned: a Return or End
    ended the frame. Used for the whole block and for the bodies of With and Try. */
+/* the clip of the running action block was removed: Flash runs none of the block's remaining actions
+   (only the block's own code; a function it calls runs on) */
+bool Avm1_blockGone(const Avm1 *vm)
+{
+	return vm->blockClip != NULL && vm->depth == vm->blockDepth && Dict_gets(vm->blockClip, "@alive").tag == ANY_T_UNDEF;
+}
+
 static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 {
+	uint32_t removals = vm->removals;
 	As3Dict *baseScope = vm->scope;
 	Any targetClip = vm->thisArg;
 	*returned = false;
@@ -2889,6 +2897,13 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 		}
 	}
 	while (vm->at < stop && vm->at < vm->length) {
+		if (vm->removals != removals) {
+			removals = vm->removals;
+			if (Avm1_blockGone(vm)) {
+				*returned = false;
+				return true;
+			}
+		}
 		if (sites && sites[vm->at] && vm->steps < AVM1_MAX_STEPS) {
 			uint32_t before = vm->compiledSteps;
 			uint32_t room = (stop < vm->length ? stop : vm->length) - vm->at;
@@ -4062,6 +4077,7 @@ static void remove_child(Avm1 *vm, Any clip)
 		Dict_set(parent.u.p, any_str(nm), ANY_UNDEF);
 	}
 	Dict_set(clip.u.p, any_str("@alive"), ANY_UNDEF);
+	vm->removals++;
 	Avm1Timeline *kt = timeline_of(clip);
 	if (kt != NULL) {
 		kt->alive = false;
@@ -4859,6 +4875,10 @@ static void run_block(Avm1 *vm, Any clip, const unsigned char *code, uint32_t le
 	Avm1 *savedVm = activeVm;
 	activeVm = vm;
 	vm->depth++;
+	As3Dict *savedBlockClip = vm->blockClip;
+	int savedBlockDepth = vm->blockDepth;
+	AS3_STORE_WB(As3Dict *, vm->blockClip, is_dict(clip) ? clip.u.p : NULL);
+	vm->blockDepth = vm->depth;
 	if (vm->prof != NULL) {
 		Avm1Prof *prof = vm->prof;
 		uint32_t prevIdx = prof->currentIdx;
@@ -4887,6 +4907,8 @@ static void run_block(Avm1 *vm, Any clip, const unsigned char *code, uint32_t le
 	} else {
 		run_to(vm, vm->length, &returned);
 	}
+	AS3_STORE_WB(As3Dict *, vm->blockClip, savedBlockClip);
+	vm->blockDepth = savedBlockDepth;
 	vm->depth--;
 	activeVm = savedVm;
 	AS3_STORE_WB(As3List *, vm->constantPool, savedPool);
