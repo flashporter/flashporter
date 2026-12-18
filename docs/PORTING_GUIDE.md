@@ -894,7 +894,9 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     38 ms every 80 frames. `as3gc.c MINOR_WORK_MAX` does it before the work is long; a global table without
     pointers to blocks is taken out of the scan (`as3_gc_skip_root`).
 34. **Cull before the work.** Canabalt copies ~1000 tiles a frame that are off the screen; `Gpu_copyOutside`
-    drops them with six comparisons (the game part of a frame: 10.4 -> 6.5 ms in Azahar).
+    drops them with six comparisons (the game part of a frame: 10.4 -> 6.5 ms in Azahar). A `draw()` whose
+    picture lands wholly outside its target is dropped the same way (`flash/gpu.c` `draw_outside`, 2026-12-18; its
+    gain not measured yet).
 35. **`tools/azahar/azahar_profile.py` samples can stand on one function for a long time.** Azahar stops only between
     blocks of code and does not model the cache: use its shares to find candidates, then measure the frame itself.
 36. **Azahar's pictures depend on the desktop.** With its resolution on "auto" the window's size decides how large it

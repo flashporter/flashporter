@@ -2387,6 +2387,33 @@ static bool copy_record(BitmapData *self, const BitmapData *source, Rectangle r,
 static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix *matrix, const ColorTransform *ct,
 	const char *blend, const Rectangle *clipRect, bool smoothing);
 
+/* the picture of part of a source through m lands wholly outside self: Flash draws none of it. copy_cut drops such
+   copies; draws were recorded all the same, and each was a quad on the 3DS (its texture uploaded and kept when it had
+   none) though the scissor showed nothing of it. The same margins as copy_cut: 2 px around (smoothing reads a
+   neighbour pixel), OFF_TARGET_MARGIN sideways (the right eye's shift). The four corners of the turned rectangle
+   bound it. A corner that is not a finite number: false, the long way decides (T: @gfx_draw_outside) */
+static bool draw_outside(const BitmapData *self, Rectangle part, const Matrix *m)
+{
+	if (self == NULL) {
+		return false;
+	}
+	Number x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+	for (int k = 0; k < 4; k++) {
+		Number sx = part.x + ((k & 1) != 0 ? part.width : 0), sy = part.y + ((k & 2) != 0 ? part.height : 0);
+		Number x = m->a * sx + m->c * sy + m->tx, y = m->b * sx + m->d * sy + m->ty;
+		if (!isfinite(x) || !isfinite(y)) {
+			return false;
+		}
+		if (k == 0) {
+			x0 = x1 = x, y0 = y1 = y;
+		} else {
+			x0 = x < x0 ? x : x0, x1 = x > x1 ? x : x1;
+			y0 = y < y0 ? y : y0, y1 = y > y1 ? y : y1;
+		}
+	}
+	return y0 >= self->height + 2 || y1 + 2 <= 0 || x0 >= self->width + OFF_TARGET_MARGIN || x1 + OFF_TARGET_MARGIN <= 0;
+}
+
 bool Gpu_draw(BitmapData *self, const BitmapData *source, const Matrix *matrix, const ColorTransform *ct, const char *blend,
 	const Rectangle *clipRect, bool smoothing)
 {
@@ -2545,6 +2572,12 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 		}
 	}
 	if (ripple_strips(source, srcPart, m, ct, Gpu_blendOf(blend), smoothing, keepClip ? &cmdClip : NULL)) {
+		return true;
+	}
+	if (draw_outside(self, srcPart, &m)) {
+		if (current_target == NULL) {
+			reflection_after(source, NULL, &m); /* (as below: the water's pending reflection is still played or let go) */
+		}
 		return true;
 	}
 	GpuCmd *c = push();
