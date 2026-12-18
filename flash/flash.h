@@ -463,6 +463,14 @@ void BitmapData_applyFilter(BitmapData *self, const BitmapData *source, Rectangl
 
 void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTransform *colorTransform);
 
+/* paletteMap(source, sourceRect, destPoint, redArray, greenArray, blueArray, alphaArray): each pixel of source's
+   part becomes redArray[its red] + greenArray[its green] + blueArray[its blue] + alphaArray[its alpha] (an
+   unsigned 32-bit sum) at destPoint. A null (or empty) array keeps its channel (v << its shift); an index past
+   an array's end reads 0. */
+void BitmapData_paletteMap(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	const uint32_t *redArray, uint32_t redCount, const uint32_t *greenArray, uint32_t greenCount,
+	const uint32_t *blueArray, uint32_t blueCount, const uint32_t *alphaArray, uint32_t alphaCount);
+
 /* Blend modes accepted by draw(). NULL / "normal" is BLEND_NORMAL. BLEND_REPLACE is not a draw() name: it is the
    CPU player's GPUBLEND_REPLACE (the source's pixels, alpha included, overwrite the target). */
 typedef enum NativeBlendMode {

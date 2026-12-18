@@ -396,3 +396,47 @@ static int check_graphics_copy_pool(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @palette_map: BitmapData.paletteMap sums the four arrays' entries; a null array keeps its channel
+   (Ruffle's avm2_bitmapdata_palettemap_index) */
+static int check_palette_map(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static uint32_t red[256], green[256], blue[256], alpha[256], zeroRed[256], none[256];
+	for (uint32_t i = 0; i < 256; i++) {
+		red[i] = i << 16, green[i] = i << 8, blue[i] = i, alpha[i] = i << 24;
+		zeroRed[i] = i == 0 ? 0xAA0000u : 0;
+		none[i] = 0;
+	}
+	static const struct {
+		bool transparent;
+		uint32_t from, expected;
+		const uint32_t *r, *g, *b, *a;
+	} cases[] = {
+		{false, 0xFF102030u, 0xFF102030u, red, green, blue, alpha},
+		{true, 0xFF000000u, 0xFFAA0000u, zeroRed, none, none, alpha},
+		{true, 0x80102030u, 0x80102030u, red, green, blue, alpha},
+		{false, 0xFF102030u, 0xFF102030u, NULL, green, blue, alpha},
+	};
+	for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+		BitmapData *from = BitmapData_new(1, 1, cases[k].transparent, cases[k].from);
+		BitmapData *to = BitmapData_new(1, 1, cases[k].transparent, 0xFF000000u);
+		BitmapData_paletteMap(to, from, Rectangle_new(0, 0, 1, 1), (Point){0, 0}, cases[k].r, cases[k].r ? 256 : 0,
+			cases[k].g, 256, cases[k].b, 256, cases[k].a, 256);
+		uint32_t got = BitmapData_getPixel32(to, 0, 0);
+		if (got != cases[k].expected) {
+			printf("paletteMap case %u gave %08X, expected %08X\n", k, got, cases[k].expected);
+			return 1;
+		}
+	}
+	/* a part outside the target is left out; the rest lands at destPoint */
+	BitmapData *from = BitmapData_new(2, 1, false, 0xFF000010u);
+	BitmapData *to = BitmapData_new(2, 1, false, 0xFF000000u);
+	BitmapData_paletteMap(to, from, Rectangle_new(0, 0, 2, 1), (Point){1, 0}, NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+	if (BitmapData_getPixel32(to, 0, 0) != 0xFF000000u || BitmapData_getPixel32(to, 1, 0) != 0xFF000010u) {
+		printf("paletteMap at destPoint: %08X %08X\n", BitmapData_getPixel32(to, 0, 0), BitmapData_getPixel32(to, 1, 0));
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
