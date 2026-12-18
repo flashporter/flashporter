@@ -531,6 +531,49 @@ class TestRuntimeAndAttributeNames(unittest.TestCase):
         self.assertNotIn("this(", text)
 
 
+class TestStaticThis(unittest.TestCase):
+    """register 0 of static code is the class itself: Flex's mx.core.EdgeMetrics has
+    `public static const EMPTY:EdgeMetrics = new EdgeMetrics(0, 0, 0, 0)`, which mxmlc compiles to getlocal_0;
+    construct in the class initializer. It was written `new this(0, 0, 0, 0)`, and as2c turned that `this`
+    into a `self` the static C function does not have (gcc: 'self' undeclared)"""
+
+    def build(self, cinit, static_method):
+        FINDPROPERTY, CONSTRUCT, INITPROPERTY = 0x5E, 0x42, 0x68
+        b = AbcBuilder()
+        name = b.qname(0, b.string("Test"))      # 1
+        empty = b.qname(0, b.string("EMPTY"))    # 2
+        make = b.qname(0, b.string("make"))      # 3
+        m_ctor = b.method()
+        b.body(m_ctor, [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        m_cinit = b.method()
+        b.body(m_cinit, [GETLOCAL_0, PUSHSCOPE, FINDPROPERTY, empty, GETLOCAL_0, CONSTRUCT, 0,
+                         INITPROPERTY, empty, RETURNVOID] if cinit else [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        m_make = b.method(ret=name)
+        b.body(m_make, [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, CONSTRUCT, 0, RETURNVALUE] if static_method
+               else [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, RETURNVALUE])
+        b.instance(name, init=m_ctor)
+        b.klass(init=m_cinit, traits=[("const", empty, 1, name, None), ("method", make, 2, m_make)])
+        b.script(init=m_ctor)
+        return parse(b.build())
+
+    def test_new_this_in_the_class_initializer(self):
+        text, stats = export_as3.class_file(self.build(True, False), 0, "Test", None)
+        self.assertEqual(stats.failed, 0, text)
+        self.assertIn("new Test()", text)
+        self.assertNotIn("new this", text)
+
+    def test_new_this_in_a_static_method(self):
+        text, stats = export_as3.class_file(self.build(False, True), 0, "Test", None)
+        self.assertEqual(stats.failed, 0, text)
+        self.assertIn("return new Test();", text)
+        self.assertNotIn("this", text)
+
+    def test_an_instance_method_keeps_this(self):
+        b = base_abc({"foo": [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, RETURNVALUE]})
+        text, _stats = export_as3.class_file(parse(b.build()), 0, "Test", None)
+        self.assertIn("return this;", text)
+
+
 class TestCompoundAssignment(unittest.TestCase):
     def test_plus_equals(self):
         # 2026-12-10, Robot Wants Kitty FlxTilemap.render: FFDec writes `_p.x += _tileSize;`, we wrote

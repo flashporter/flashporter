@@ -180,9 +180,10 @@ def method_name(abc, m, index):
 
 
 def emit_method(abc, names, m, decl, slots, max_lines, indent=2,
-                with_return=True, interface=False, fields=None):
+                with_return=True, interface=False, fields=None, static=False):
     """-> (lines, status): a method declaration and, when it has a body, its code. fields: (mode, names, {}) with
-    mode "ctor" or "cinit": the field initialisers found in the body are taken out into the dict (body.py)"""
+    mode "ctor" or "cinit": the field initialisers found in the body are taken out into the dict (body.py).
+    static: a static method or the class initializer, whose register 0 is the class itself, not an instance"""
     if m is None:
         return [indent_text(decl + ";", indent)], "declared"
     head = "%s(%s)" % (decl, param_list(abc, names, m))
@@ -197,13 +198,19 @@ def emit_method(abc, names, m, decl, slots, max_lines, indent=2,
         body_slots = dict(slots or {})
         body_slots.update({t.slot_id: names.short(t.name) for t in body.traits
                            if t.kind in (0, 6) and t.slot_id is not None})
+        lnames = local_names(abc, m)
+        if static and CONTEXT.get("class"):
+            # register 0 of static code is the class: `new this(0, 0)` in Flex's EdgeMetrics.EMPTY is
+            # `new EdgeMetrics(0, 0)` (FFDec writes the class name); `this` does not translate there
+            lnames[0] = CONTEXT["class"]
         if CONTEXT["engine"] == "body":
-            emitter = Body(names, abc, body, m, local_names(abc, m), body_slots, CONTEXT["types"], CONTEXT["class"])
+            emitter = Body(names, abc, body, m, lnames, body_slots, CONTEXT["types"], CONTEXT["class"])
+            emitter.exec.static_this = static
             if fields is not None:
                 emitter.field_mode, emitter.fields = fields[0], set(fields[1])
             emitter.exec.global_slots = CONTEXT.get("global_slots") or {}
         else:
-            emitter = MethodEmitter(names, abc, body, m, local_names(abc, m), body_slots)
+            emitter = MethodEmitter(names, abc, body, m, lnames, body_slots)
         lines, status, _info = emitter.run()
         if fields is not None:
             fields[2].update(getattr(emitter, "field_inits", {}))
@@ -306,7 +313,7 @@ def trait_method(abc, names, trait, static, slots, max_lines, interface=False):
         decl = "%s function %s" % (mods, name)
     lines = [indent_text(x, 2) for x in metadata_lines(abc, trait)]
     body, status = emit_method(abc, names, m, decl.strip(), slots, max_lines,
-                               interface=interface)
+                               interface=interface, static=static)
     return Member(lines + body, status)
 
 
@@ -396,7 +403,8 @@ def class_members(abc, index, names, max_lines):
             cm = abc.methods[cls.init]
             if cm.body is not None and 0 <= cm.body < len(abc.bodies) and not trivial_body(abc.bodies[cm.body]):
                 lines, status = emit_method(abc, names, cm, None, static_slots, max_lines, indent=3,
-                                            fields=("cinit", [names.short(t.name) for t in cls.traits if t.kind in (0, 6)], initializers))
+                                            fields=("cinit", [names.short(t.name) for t in cls.traits if t.kind in (0, 6)], initializers),
+                                            static=True)
                 if any(line.strip() for line in lines):
                     static_block = lines
                     stats.add(status)
@@ -457,7 +465,7 @@ def class_members(abc, index, names, max_lines):
                 out.append("")
                 body, status = emit_method(abc, names, cm,
                                            "private static function $cinit", static_slots,
-                                           max_lines, with_return=False)
+                                           max_lines, with_return=False, static=True)
                 stats.add(status)
                 out.extend(body)
     return out, stats
