@@ -6,7 +6,8 @@
 // made a SWF around samples they computed, the way to play them before Flash Player 10).
 // Events on contentLoaderInfo between frames: OPEN, PROGRESS, INIT, COMPLETE (Flash's order).
 // A SWF of the game's own files that port.json "translated": {"movies"} names was translated with the game
-// (port.py): load() of its URL makes an instance of its document class (LoadedMovie_<url>) as content.
+// (port.py): load() of its URL makes an instance of its document class (LoadedMovie_<url>.document) as
+// content, and its sprites, shapes and text come from its own timeline (SwfTimeline.addMovie).
 package flash.display
 {
 	import flash.events.Event;
@@ -14,6 +15,7 @@ package flash.display
 	import flash.events.ProgressEvent;
 	import flash.media.SwfSound;
 	import flash.net.URLRequest;
+	import flash.system.ApplicationDomain;
 	import flash.utils.ByteArray;
 	import flash.utils.TimerQueue;
 	import flash.utils.getDefinitionByName;
@@ -158,7 +160,7 @@ package flash.display
 			return SwfHeader.frames(b);
 		}
 
-		// `movie`: a translated SWF's document class, made when the load completes (its constructor runs
+		// `movie`: port.py's class for a translated SWF, whose document class is made when the load completes (its constructor runs
 		// before INIT, off the display list, as a loaded SWF's does)
 		private function finish(c:DisplayObject, sounds:Array = null, movie:Class = null):void
 		{
@@ -166,8 +168,14 @@ package flash.display
 			var gen:uint = _gen;
 			_pending = TimerQueue.add(function():void {
 				self._pending = 0;
-				if (movie != null)
-					c = new movie() as DisplayObject;
+				if (movie != null) {
+					// port.py's class for a translated SWF: its static `document` is the SWF's document class
+					var document:Class = movie["document"] as Class;
+					c = new (document != null ? document : movie)() as DisplayObject;
+					// ADAPTATION: one application domain for the game and every SWF it loads (Flash gives a
+					// loaded SWF a child domain of its own)
+					self._info.applicationDomain = ApplicationDomain.currentDomain;
+				}
 				if (c == null)
 					c = new MovieClip();
 				self.removeChildren();

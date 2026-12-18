@@ -18,6 +18,60 @@ package flash.display
 		public static var symbolId:Function; // (o:Object):int: the character an object's class is linked to, or -1
 		public static var symbolCreate:Function; // (id:int):DisplayObject: an object of the linked class, or null
 
+		// A SWF the game loads (port.json "translated": {"movies"}) has its own timeline, exported by tools/port.py
+		// to its own folder, and its own character ids. Movie n's character id is n * MOVIE + the id in its SWF:
+		// movie 0 is the game's own SWF (port.json "timeline"), whose ids stay as they are.
+		public static const MOVIE:int = 65536;
+		// all null until the first addMovie: the game's SwfSymbols sets symbolId from outside the class, which does
+		// not run its static initialiser first, so nothing here may count on one
+		private static var _folders:Array; // by movie: where its timeline.bin, pictures and sounds are
+		private static var _sets:Array; // by movie: its characters by id in its SWF (null: not read yet)
+		private static var _sources:Array; // by movie: its timeline.bin while timelines are read on use
+		private static var _movieIds:Array; // (o:Object):int of each loaded movie's linked classes, or -1
+		private static var _movieCreates:Array; // by movie: (id:int):DisplayObject, as symbolCreate
+
+		// the wrapper class port.py writes for a loaded SWF (LoadedMovie_<url>) calls this before its first object
+		// is made; idOf and create take and give ids with the movie's part (MOVIE * movie)
+		public static function addMovie(movie:int, folder:String, idOf:Function, create:Function):void
+		{
+			if (_folders == null) {
+				_folders = ["_swf/"];
+				_sets = [null];
+				_sources = [null];
+				_movieIds = [];
+				_movieCreates = [null];
+			}
+			if (movie < 1 || (movie < _folders.length && _folders[movie] != null))
+				return;
+			while (_folders.length <= movie) {
+				_folders.push(null);
+				_sets.push(null);
+				_sources.push(null);
+				_movieCreates.push(null);
+			}
+			_folders[movie] = folder;
+			_movieCreates[movie] = create;
+			_movieIds.push(idOf);
+			if (Sprite.swfAttach == null)
+				Sprite.swfAttach = attach;
+		}
+
+		// where the files of the movie a character id belongs to are ("_swf/" for the game's own SWF)
+		public static function folderOf(id:int):String
+		{
+			var movie:int = id >> 16; // (MOVIE)
+			return movie > 0 && _folders != null && movie < _folders.length && _folders[movie] != null ? _folders[movie] : "_swf/";
+		}
+
+		// the character an object's class is linked to, in the game's SWF or in a loaded one, or -1
+		public static function idOf(o:Object):int
+		{
+			var id:int = symbolId != null ? symbolId(o) : -1;
+			for (var i:int = 0; id < 0 && _movieIds != null && i < _movieIds.length; i++)
+				id = _movieIds[i](o);
+			return id;
+		}
+
 		// the sounds frames start (StartSound): the sound's number -> [its channel, the getTimer() it began, ms it lasts]
 		private static var _voices:Object = {};
 		public static var soundsStarted:int = 0; // how many starts there were (a test counts them)
@@ -35,9 +89,10 @@ package flash.display
 			if ((flags & 2) != 0 && voice != null && getTimer() < voice[1] + voice[2])
 				return;
 			var s:Sound = new Sound();
-			var path:String = "_swf/sound" + id + ".mp3";
+			var folder:String = folderOf(id), own:int = id & 0xFFFF;
+			var path:String = folder + "sound" + own + ".mp3";
 			if (!SoundBackend.exists(path))
-				path = "_swf/sound" + id + ".wav";
+				path = folder + "sound" + own + ".wav";
 			s.loadEmbedded(path);
 			var channel:SoundChannel = s.play(0, loops - 1);
 			soundsStarted++;
@@ -48,7 +103,7 @@ package flash.display
 		// only when a button state or a linked symbol needs one.
 		public static var deferTimelines:Boolean = false;
 		private static var _source:ByteArray;
-		private static var _characters:Array; // by character id
+		private static var _characters:Array; // by character id (the game's own SWF: movie 0)
 		private static const BLEND_MODES:Array = ["normal", "normal", "layer", "multiply", "screen", "lighten", "darken",
 			"difference", "add", "subtract", "invert", "alpha", "erase", "overlay", "hardlight"];
 
@@ -56,7 +111,7 @@ package flash.display
 		// is there when the class's own constructor goes on after super()
 		public static function attach(target:Sprite):void
 		{
-			var id:int = symbolId(target);
+			var id:int = idOf(target);
 			if (id < 0)
 				return;
 			var c:SwfCharacter = character(id);
@@ -66,12 +121,27 @@ package flash.display
 
 		public static function character(id:int):SwfCharacter
 		{
-			if (_characters == null)
-				load();
-			var c:SwfCharacter = id >= 0 && id < _characters.length ? _characters[id] : null;
+			if (id < 0)
+				return null;
+			var movie:int = id >> 16, own:int = id & 0xFFFF; // (MOVIE)
+			var set:Array, source:ByteArray;
+			if (movie == 0) {
+				if (_characters == null)
+					_characters = load(0);
+				set = _characters;
+				source = _source;
+			} else {
+				if (_folders == null || movie >= _folders.length || _folders[movie] == null)
+					return null;
+				if (_sets[movie] == null)
+					_sets[movie] = load(movie);
+				set = _sets[movie];
+				source = _sources[movie];
+			}
+			var c:SwfCharacter = own < set.length ? set[own] : null;
 			if (c != null && c.offset != 0) {
-				_source.position = c.offset;
-				read(_source, c);
+				source.position = c.offset;
+				read(source, c);
 				c.offset = 0;
 			}
 			return c;
@@ -90,7 +160,8 @@ package flash.display
 				return new SwfShape(c);
 			if (c.kind == SwfCharacter.EDITTEXT)
 				return textField(c);
-			var linked:DisplayObject = symbolCreate(id); // its constructor attaches the timeline
+			var make:Function = id < MOVIE ? symbolCreate : (_movieCreates != null && (id >> 16) < _movieCreates.length ? _movieCreates[id >> 16] : null);
+			var linked:DisplayObject = make != null ? make(id) : null; // its constructor attaches the timeline
 			if (linked != null) {
 				c.linked = true;
 				return linked;
@@ -192,27 +263,33 @@ package flash.display
 			o.setMatrix2x2(e.a, e.b, e.c, e.d);
 		}
 
-		private static function load():void
+		// movie 0: the game's own SWF; another: a loaded one (addMovie), whose ids get its part (MOVIE * movie)
+		private static function load(movie:int):Array
 		{
-			_characters = [];
-			var data:ByteArray = NativeFile.readBytes("_swf/timeline.bin");
+			var set:Array = [];
+			var file:String = folderOf(movie * MOVIE) + "timeline.bin";
+			var data:ByteArray = NativeFile.readBytes(file);
 			if (data == null || data.readUTFBytes(4) != "SWTL" || data.readUnsignedByte() != 2) {
-				trace("SwfTimeline: no _swf/timeline.bin of version 2 in the game's files");
-				return;
+				trace("SwfTimeline: no " + file + " of version 2 in the game's files");
+				return set;
 			}
 			data.readUnsignedShort(); // the stage's width and height
 			data.readUnsignedShort();
 			var count:int = data.readUnsignedShort();
 			for (var i:int = 0; i < count; i++) {
 				var c:SwfCharacter = new SwfCharacter();
-				c.id = data.readUnsignedShort();
+				var own:int = data.readUnsignedShort();
+				c.id = movie * MOVIE + own;
 				c.kind = data.readUnsignedByte();
 				var size:uint = data.readUnsignedInt();
 				var end:uint = data.position + size;
 				if (c.kind == SwfCharacter.TILED && size > 16)
 					c.regions = [];
 				if (deferTimelines && (c.kind == SwfCharacter.TIMELINE || c.kind == SwfCharacter.TILED)) {
-					_source = data;
+					if (movie == 0)
+						_source = data;
+					else
+						_sources[movie] = data;
 					c.offset = data.position;
 				} else {
 					read(data, c);
@@ -223,15 +300,17 @@ package flash.display
 					}
 				}
 				data.position = end;
-				while (_characters.length <= c.id)
-					_characters.push(null);
-				_characters[c.id] = c;
+				while (set.length <= own)
+					set.push(null);
+				set[own] = c;
 			}
+			return set;
 		}
 
 		private static function read(data:ByteArray, c:SwfCharacter):void
 		{
 			var i:int, n:int;
+			var base:int = c.id - (c.id & 0xFFFF); // a loaded movie's part of its ids
 			if (c.kind == SwfCharacter.PICTURE || c.kind == SwfCharacter.TILED) {
 				c.x = data.readFloat();
 				c.y = data.readFloat();
@@ -262,7 +341,7 @@ package flash.display
 				c.frames = [];
 				c.taken = [];
 				for (i = 0; i < n; i++) {
-					var changed:Array = places(data);
+					var changed:Array = places(data, base);
 					c.frames.push(changed);
 					for (var j:int = 0; j < changed.length; j++)
 						if ((changed[j] as SwfPlace).clipDepth > 0)
@@ -279,7 +358,7 @@ package flash.display
 					c.sounds.push(null);
 				for (i = 0; i < heard; i++) {
 					var at:int = data.readUnsignedShort() - 1;
-					var start:Array = [data.readUnsignedShort(), data.readUnsignedByte(), data.readUnsignedShort()];
+					var start:Array = [base + data.readUnsignedShort(), data.readUnsignedByte(), data.readUnsignedShort()];
 					if (c.sounds[at] == null)
 						c.sounds[at] = [];
 					c.sounds[at].push(start);
@@ -287,7 +366,7 @@ package flash.display
 			} else if (c.kind == SwfCharacter.BUTTON) {
 				c.states = [];
 				for (i = 0; i < 4; i++)
-					c.states.push(places(data));
+					c.states.push(places(data, base));
 			} else if (c.kind == SwfCharacter.EDITTEXT) {
 				c.x = data.readFloat();
 				c.y = data.readFloat();
@@ -303,14 +382,14 @@ package flash.display
 			}
 		}
 
-		private static function places(data:ByteArray):Array
+		private static function places(data:ByteArray, base:int):Array
 		{
 			var out:Array = [];
 			var n:int = data.readUnsignedShort();
 			for (var i:int = 0; i < n; i++) {
 				var e:SwfPlace = new SwfPlace();
 				e.depth = data.readUnsignedShort();
-				e.id = data.readUnsignedShort();
+				e.id = base + data.readUnsignedShort();
 				e.key = data.readUnsignedShort();
 				e.a = data.readFloat();
 				e.b = data.readFloat();
