@@ -902,6 +902,10 @@ static Any global_isNaN(Avm1 *vm, Any thisArg, int argc, const Any *args)
 }
 
 static Any global_ASSetPropFlags(Avm1 *vm, Any thisArg, int argc, const Any *args);
+static Any broadcaster_initialize(Avm1 *vm, Any thisArg, int argc, const Any *args);
+static Any broadcaster_broadcast(Avm1 *vm, Any thisArg, int argc, const Any *args);
+static Any broadcaster_add(Avm1 *vm, Any thisArg, int argc, const Any *args);
+static Any broadcaster_remove(Avm1 *vm, Any thisArg, int argc, const Any *args);
 
 static Any global_trace(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
@@ -1453,6 +1457,13 @@ Avm1 *Avm1_new(void)
 	host_globals(vm);
 	Dict_set(vm->global, any_str("isNaN"), make_native("isNaN", global_isNaN));
 	Dict_set(vm->global, any_str("ASSetPropFlags"), make_native("ASSetPropFlags", global_ASSetPropFlags));
+	As3Dict *broadcaster = Dict_new();
+	Dict_set(broadcaster, any_str("initialize"), make_native("initialize", broadcaster_initialize));
+	Dict_set(broadcaster, any_str("broadcastMessage"), make_native("broadcastMessage", broadcaster_broadcast));
+	Dict_set(broadcaster, any_str("addListener"), make_native("addListener", broadcaster_add));
+	Dict_set(broadcaster, any_str("removeListener"), make_native("removeListener", broadcaster_remove));
+	Dict_set(broadcaster, any_str(PROTO), any_obj(vm->objectProto));
+	Dict_set(vm->global, any_str("AsBroadcaster"), any_obj(broadcaster));
 	Dict_set(vm->global, any_str("trace"), make_native("trace", global_trace));
 	/* the math functions (the translator inlines the calls; as a value they are as3_math_fn)
 	   and String.fromCharCode */
@@ -3013,6 +3024,100 @@ static Any global_ASSetPropFlags(Avm1 *vm, Any thisArg, int argc, const Any *arg
 	}
 	for (uint32_t i = 0; i < names->length; i++) {
 		Dict_set(marks.u.p, LIST_AT(names, i), hide);
+	}
+	return ANY_UNDEF;
+}
+
+/* AsBroadcaster (Flash Player 6+, undocumented but used by AS2 code: MovieClipLoader, TextField, Stage, Key and
+   Mouse are built on it). initialize(o) gives o its own broadcastMessage, addListener and removeListener and an
+   empty _listeners Array, all four hidden from for-in (ASSetPropFlags(o, names, 1), as Flash Player does). */
+static Any broadcaster_list(Any self)
+{
+	Any list = obj_get(self, "_listeners");
+	return list.tag == ANY_T_OBJ && as3_is(list.u.p, &As3List_class) ? list : ANY_UNDEF;
+}
+
+/* addListener(o): o once, at the end (one that is there already moves); true */
+static Any broadcaster_add(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)vm;
+	Any list = broadcaster_list(thisArg);
+	if (list.tag != ANY_T_OBJ) {
+		return ANY_UNDEF;
+	}
+	Any who = argc > 0 ? args[0] : ANY_UNDEF;
+	As3List *l = list.u.p;
+	for (uint32_t i = 0; i < l->length; i++) {
+		if (any_strict_eq(LIST_AT(l, i), who)) {
+			List_spliceDrop(l, (int32_t)i, 1, NULL);
+			break;
+		}
+	}
+	List_push(l, who);
+	return any_bool(true);
+}
+
+/* removeListener(o): true when o was a listener */
+static Any broadcaster_remove(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)vm;
+	Any list = broadcaster_list(thisArg);
+	if (list.tag != ANY_T_OBJ) {
+		return any_bool(false);
+	}
+	Any who = argc > 0 ? args[0] : ANY_UNDEF;
+	As3List *l = list.u.p;
+	for (uint32_t i = 0; i < l->length; i++) {
+		if (any_strict_eq(LIST_AT(l, i), who)) {
+			List_spliceDrop(l, (int32_t)i, 1, NULL);
+			return any_bool(true);
+		}
+	}
+	return any_bool(false);
+}
+
+/* broadcastMessage(name, args...): name(args...) on each listener, in the order they were added. It goes over a
+   copy, so a listener that adds or removes listeners changes the next broadcast, not this one. undefined, as
+   Ruffle gives (its AsBroadcaster tests are checked against Flash Player) */
+static Any broadcaster_broadcast(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	Any list = broadcaster_list(thisArg);
+	if (list.tag != ANY_T_OBJ || argc < 1) {
+		return ANY_UNDEF;
+	}
+	const char *name = any_String(args[0]);
+	As3List *l = list.u.p;
+	uint32_t n = l->length;
+	if (n == 0) {
+		return ANY_UNDEF;
+	}
+	Any *who = as3_alloc(n * sizeof *who);
+	for (uint32_t i = 0; i < n; i++) {
+		who[i] = LIST_AT(l, i);
+	}
+	for (uint32_t i = 0; i < n; i++) {
+		Any out;
+		Avm1_callMethodArgs(vm, who[i], name, argc - 1, args + 1, &out);
+	}
+	return ANY_UNDEF;
+}
+
+static Any broadcaster_initialize(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)thisArg;
+	if (argc < 1 || args[0].tag != ANY_T_OBJ) {
+		return ANY_UNDEF;
+	}
+	Any self = Dict_gets(vm->global, "AsBroadcaster");
+	static const char *const methods[] = {"broadcastMessage", "addListener", "removeListener"};
+	for (unsigned i = 0; i < 3; i++) {
+		obj_set(args[0], methods[i], is_dict(self) ? Dict_gets(self.u.p, methods[i]) : ANY_UNDEF);
+	}
+	obj_set(args[0], "_listeners", any_obj(List_new()));
+	if (is_dict(args[0])) {
+		Any hide[4] = {args[0], any_str("broadcastMessage,addListener,removeListener,_listeners"), any_num(1),
+			any_num(0)};
+		global_ASSetPropFlags(vm, ANY_UNDEF, 4, hide);
 	}
 	return ANY_UNDEF;
 }
