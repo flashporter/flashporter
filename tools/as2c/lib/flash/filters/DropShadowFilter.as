@@ -41,6 +41,7 @@ package flash.filters
 
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
+			needAlpha(target);
 			var a:Number = angle * Math.PI / 180;
 			shadow(target, source, sourceRect, destPoint, color, alpha, blurX, blurY, strength, quality,
 				Math.cos(a) * distance, Math.sin(a) * distance, inner, knockout, hideObject);

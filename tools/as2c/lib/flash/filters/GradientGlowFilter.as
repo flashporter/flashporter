@@ -48,6 +48,7 @@ package flash.filters
 
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
+			needAlpha(target);
 			var w:int = sourceRect.width, h:int = sourceRect.height;
 			var src:Vector.<uint> = read(source, sourceRect);
 			var inner:Boolean = type == "inner";
