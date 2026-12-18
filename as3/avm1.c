@@ -408,6 +408,18 @@ static const char *target_path(Any clip)
 	return AS3_CAT(pn, ".", n != NULL ? n : "");
 }
 
+/* a clip's _target, Flash's slash form: "/" for the root, then "/name" for each child */
+static const char *slash_path(Any clip)
+{
+	Any parent = obj_get(clip, "_parent");
+	if (parent.tag != ANY_T_OBJ) {
+		return as3_strdup("/");
+	}
+	const char *pn = slash_path(parent);
+	const char *n = any_to_str(obj_get(clip, "_name"));
+	return AS3_CAT(strcmp(pn, "/") == 0 ? "" : pn, "/", n != NULL ? n : "");
+}
+
 static uint16_t rd16(const unsigned char *p)
 {
 	return (uint16_t)(p[0] | p[1] << 8);
@@ -573,7 +585,7 @@ static Any obj_get(Any object, const char *name)
 			}
 		}
 		if (strcmp(name, "_target") == 0 && is_dict(object) && Dict_has(object.u.p, "_parent")) {
-			return any_str(target_path(object)); /* _level0.clip.child */
+			return any_str(slash_path(object)); /* /clip/child, as Flash gives it */
 		}
 	}
 	if (is_dict(object)) {
