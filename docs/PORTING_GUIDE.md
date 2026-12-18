@@ -71,6 +71,13 @@ data: the approved pictures in `tests/golden` (section 4); controls and the top-
 
 ## 2. A new game
 
+When all there is is one published SWF, `python tools/swf2game.py THE.swf ../<name>` writes the folder: the SWF in
+`original/`, and a `port.json` for its kind. An AS3 movie has its code exported with `tools/as3export` into
+`original_swf/scripts`; an AS1/AS2 movie is played by the AVM1 player from a small document class (`src/Movie.as`)
+that holds the stage of the SWF. `port.py gen`, `assets`, `host` and `run` then build and run it as below. The
+steps that follow are for a game with sources, or for filling in what that port.json leaves out (hooks, the 3DS
+section).
+
 1. Make the folder `../<name>` with the original in `original/` (sources and assets) and, when the
    published SWF differs from the sources, the SWF decompiled with FFDec into `original_swf/`
    (mistake 8): `ffdec-cli -exportembed -export script ../<name>/original_swf <the.swf>` writes `scripts/` and
