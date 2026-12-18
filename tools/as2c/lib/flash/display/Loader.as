@@ -6,7 +6,8 @@
 // made a SWF around samples they computed, the way to play them before Flash Player 10).
 // Events on contentLoaderInfo between frames: OPEN, PROGRESS, INIT, COMPLETE (Flash's order).
 // A SWF of the game's own files that port.json "translated": {"movies"} names was translated with the game
-// (port.py): load() of its URL makes an instance of its document class (LoadedMovie_<url>) as content.
+// (port.py): load() of its URL makes an instance of its document class (LoadedMovie_<url>.document) as
+// content, and its sprites, shapes and text come from its own timeline (SwfTimeline.addMovie).
 package flash.display
 {
 	import flash.events.Event;
@@ -192,7 +193,7 @@ package flash.display
 			return SwfHeader.frames(b);
 		}
 
-		// `movie`: a translated SWF's document class, made when the load completes (its constructor runs
+		// `movie`: port.py's class for a translated SWF, whose static `document` is the document class made when the load completes (its constructor runs
 		// before INIT, off the display list, as a loaded SWF's does); `document`: the same for the timeline's character of
 		// that number; `size`: the loaded SWF's stage
 		private function finish(c:DisplayObject, sounds:Array = null, movie:Class = null, document:int = -1,
@@ -203,10 +204,12 @@ package flash.display
 			_pending = TimerQueue.add(function():void {
 				self._pending = 0;
 				if (movie != null || document >= 0) {
+					// port.py's class for a translated SWF: its static `document` is the SWF's document class
+					var made:Class = movie != null && movie["document"] is Class ? movie["document"] as Class : movie;
 					DisplayObject.adoptingInfo = self._info;
-					DisplayObject.adoptingInfoClass = movie;
+					DisplayObject.adoptingInfoClass = made;
 					try {
-						c = (movie != null ? new movie() : swfCreate(document)) as DisplayObject;
+						c = (made != null ? new made() : swfCreate(document)) as DisplayObject;
 					} finally {
 						DisplayObject.adoptingInfo = null;
 						DisplayObject.adoptingInfoClass = null;

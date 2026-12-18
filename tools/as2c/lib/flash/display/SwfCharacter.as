@@ -113,7 +113,7 @@ package flash.display
 				if (page != null)
 					resting[index] = null;
 				else
-					page = NativePicture.load("_swf/" + id + "_" + index);
+					page = NativePicture.load(files() + "_" + index);
 				var cost:int = page.width * page.height;
 				while (pixels > 0 && (pixels + cost > 3145728 || (free.length == 0 && pages.length >= 128)))
 					if (!evict())
@@ -150,12 +150,12 @@ package flash.display
 				_told = evictions;
 			if (kind == PICTURE) {
 				if (_picture == null)
-					NativePicture.soon("_swf/" + id, likely);
+					NativePicture.soon(files(), likely);
 			} else if (kind == TILED) {
 				var n:int = ((int(width) + 255) >> 8) * ((int(height) + 255) >> 8);
 				for (var i:int = 0; i < n; i++) {
 					if (away(i))
-						NativePicture.soon("_swf/" + id + "_" + i, likely);
+						NativePicture.soon(files() + "_" + i, likely);
 				}
 			} else if (kind == TIMELINE) {
 				if (frames.length > 0)
@@ -177,12 +177,12 @@ package flash.display
 		{
 			if (kind == PICTURE) {
 				if (_picture == null)
-					NativePicture.now("_swf/" + id);
+					NativePicture.now(files());
 			} else if (kind == TILED) {
 				var n:int = ((int(width) + 255) >> 8) * ((int(height) + 255) >> 8);
 				for (var i:int = 0; i < n; i++) {
 					if (away(i))
-						NativePicture.now("_swf/" + id + "_" + i);
+						NativePicture.now(files() + "_" + i);
 				}
 			}
 		}
@@ -232,7 +232,7 @@ package flash.display
 					masks[slot] = NativePicture.alphaMask(pages[pageSlot]);
 				} else {
 					var expect:int = rows > 0 ? ((stride * rows + 7) >> 3) : 0;
-					var pre:ByteArray = expect > 0 ? NativeFile.readBytes("_swf/" + id + "_" + index + ".mask") : null;
+					var pre:ByteArray = expect > 0 ? NativeFile.readBytes(files() + "_" + index + ".mask") : null;
 					if (pre != null && pre.length >= expect)
 						masks[slot] = pre;
 					else
@@ -318,10 +318,17 @@ package flash.display
 			return _solid;
 		}
 
+		// its pictures' name in the game's files, without the tile's number: a loaded SWF's are in its own folder
+		// (SwfTimeline.addMovie), named by the id in that SWF
+		private function files():String
+		{
+			return SwfTimeline.folderOf(id) + (id & 0xFFFF);
+		}
+
 		public function picture():BitmapData
 		{
 			if (_picture == null) {
-				_picture = NativePicture.load("_swf/" + id);
+				_picture = NativePicture.load(files());
 				_changing = true;
 				_kept.push(this);
 				_changing = false;

@@ -71,6 +71,40 @@ class TestSwfSymbols(unittest.TestCase):
         self.assertIsNone(self.make([], {}))
 
 
+class TestMovieHooks(unittest.TestCase):
+    """a SWF the game loads (port.json "translated": {"movies"}): its wrapper class hooks its own timeline in, with
+    its ids moved by the movie's part (symbols.movie_hooks, SwfTimeline.addMovie)"""
+
+    def hooks(self, links, sources, movie=2):
+        tags = [fx.sprite(2, [fx.show_frame()]), fx.sprite(3, [fx.show_frame()])]
+        tags += [fx.symbol_class(links)] if links else []
+        with tempfile.TemporaryDirectory() as tmp:
+            swf = Path(tmp) / "child.swf"
+            swf.write_bytes(fx.swf(tags + [fx.show_frame()]))
+            for name, text in sources.items():
+                (Path(tmp) / name).write_text(text, encoding="utf-8")
+            imports, body = symbols.movie_hooks(swf, tmp, "Child", movie, "_swf/movies/x/")
+        return "\n".join(imports), "\n".join(body)
+
+    def test_ids_are_the_movies_own(self):
+        imports, body = self.hooks([(2, "ui.Base"), (3, "ui.Child"), (0, "Child")],
+                                   {"Child.as": "package ui { public class Child extends Base {} }"})
+        self.assertIn('SwfTimeline.addMovie(2, "_swf/movies/x/", swfIdOf, swfCreate);', body)
+        self.assertLess(body.index("o is §ui§.§Child§) return 131075;"), body.index("o is §ui§.§Base§) return 131074;"))
+        self.assertIn("o is §Child§) return 131072;", body)
+        self.assertIn("case 131074: return new §ui§.§Base§();", body)
+        self.assertNotIn("case 131072:", body)  # Loader makes the wrapper itself
+        self.assertIn("import §ui§.§Base§;", imports)
+        self.assertIn("import flash.display.SwfTimeline;", imports)
+
+    def test_no_document_class_in_the_table_is_the_document_class(self):
+        # Flash plays the root timeline for the document object
+        _imports, body = self.hooks([(2, "Base")], {})
+        self.assertIn("o is §Child§) return 131072;", body)
+        _imports, body = self.hooks([], {})
+        self.assertIn("o is §Child§) return 131072;", body)
+
+
 class TestRootClass(unittest.TestCase):
     """a SWF that links no class to character 0: its root timeline is a plain MovieClip (symbols.root_source)"""
 

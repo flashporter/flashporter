@@ -940,22 +940,39 @@ def embedded_stubs(src):
     return out
 
 
-def translated_movies():
-    """port.json "translated": {"movies": {"url": "path/to/child.swf"}}: SWFs the game loads with Loader.load.
-    Each is exported (tools/as3export) to build/movies/<class>, and a class LoadedMovie_<url> extending its
-    document class is written beside them: Loader.load(url) makes one as the loaded content.
-    -> [(library folder, root class name)]"""
-    movies = TCFG.get("movies") or {}
-    if not movies:
-        return []
-    loaders = BUILD / "movies" / "_loaders"
-    loaders.mkdir(parents=True, exist_ok=True)
-    out = [(loaders, None)]
-    for url, path in sorted(movies.items()):
+def movie_list():
+    """port.json "translated": {"movies"} as [(number, wrapper class, SWF path)]: the number is the movie's part of
+    its character ids (SwfTimeline.MOVIE * number; 0 is the game's own SWF), its timeline is in
+    movie_folder(wrapper class)"""
+    out = []
+    for n, (url, path) in enumerate(sorted((TCFG.get("movies") or {}).items()), 1):
         swf = ROOT / path
         if not swf.is_file():
             fail("port.json translated.movies: %s does not exist" % swf)
-        name = movie_class_name(url)
+        out.append((n, movie_class_name(url), swf))
+    return out
+
+
+def movie_folder(name):
+    """where a loaded SWF's timeline.bin, pictures and sounds are in the game's files (SwfTimeline.addMovie)"""
+    return "_swf/movies/%s/" % name
+
+
+def translated_movies():
+    """port.json "translated": {"movies": {"url": "path/to/child.swf"}}: SWFs the game loads with Loader.load.
+    Each is exported (tools/as3export) to build/movies/<class>, and a class LoadedMovie_<url> is written beside
+    them: its static `document` is the SWF's document class, which Loader.load(url) makes as the loaded content,
+    and it hooks the SWF's own timeline in (tools/swftimeline/symbols.py movie_hooks), which cmd_assets exports.
+    -> [(library folder, root class name)]"""
+    movies = movie_list()
+    if not movies:
+        return []
+    sys.path.insert(0, str(ENG / "tools/swftimeline"))
+    import symbols
+    loaders = BUILD / "movies" / "_loaders"
+    loaders.mkdir(parents=True, exist_ok=True)
+    out = [(loaders, None)]
+    for number, name, swf in movies:
         scripts = BUILD / "movies" / name
         export_movie(swf, scripts)
         doc = None
@@ -969,11 +986,16 @@ def translated_movies():
                 break
         if doc is None:
             fail("port.json translated.movies: %s has no document class ([SWF] metadata) after export" % swf)
-        imports = "\timport %s;\n\n" % doc if "." in doc else ""
-        wrapper = ("// written by port.py from port.json translated.movies: do not edit\n"
-                   "package\n{\n%s\tpublic class %s extends %s\n\t{\n"
-                   "\t\tpublic function %s()\n\t\t{\n\t\t\tsuper();\n\t\t}\n\t}\n}\n"
-                   % (imports, name, doc.split(".")[-1], name))
+        short = doc.split(".")[-1]
+        hook_imports, hooks = symbols.movie_hooks(swf, scripts, short, number, movie_folder(name))
+        imports = (["\timport %s;" % doc] if "." in doc else []) + hook_imports
+        # not a subclass of the document class: Loader makes the document class itself, so the content is what
+        # Flash gives (getQualifiedClassName(loader.content) is the SWF's class, not LoadedMovie_...)
+        wrapper = "\n".join(["// written by port.py from port.json translated.movies: do not edit", "package", "{",
+                              *imports, "", "\tpublic class %s" % name, "\t{",
+                              "\t\t// the SWF's document class: Loader makes one as the loaded content",
+                              "\t\tpublic static var document:Class = %s;" % short, "", *hooks,
+                              "\t}", "}", ""])
         write_if_changed(loaders / (name + ".as"), wrapper)
         out.append((scripts, name))
     return out
@@ -1895,6 +1917,13 @@ def assets_translated():
             continue
         seen_roots.add(lr)
         roots.append(lib)
+    # the SWFs the game loads (port.json "translated": {"movies"}): their exported scripts' embedded pictures,
+    # sounds and data (translated_movies writes them to build/movies/<class>)
+    for _number, name, _swf in movie_list():
+        folder = BUILD / "movies" / name
+        if folder.is_dir() and folder.resolve() not in seen_roots:
+            seen_roots.add(folder.resolve())
+            roots.append(folder)
 
     def rel_of(f, root):
         return f.relative_to(src) if src in f.parents else f.relative_to(package_base(root))
@@ -2037,6 +2066,34 @@ def assets_translated():
         for snd in sorted(list(tl_sounds.glob("*.mp3")) + list(tl_sounds.glob("*.wav"))) if tl_sounds.is_dir() else []:
             sound_jobs.append((snd, "_swf/sound" + snd.name))
             counts["sounds"] += 1
+    # the SWFs the game loads (port.json "translated": {"movies"}): each one's timeline, pictures and sounds in a
+    # folder of its own, as its character ids are its own (SwfTimeline.addMovie)
+    movies = movie_list()
+    if movies:
+        sys.path.insert(0, str(ENG / "tools/swftimeline"))
+        import export_timeline
+        tl_tools = ([ROOT / "port.json", ENG / "tools/avm1/swf.py"] + list((ENG / "tools/swftimeline").glob("*.py"))
+                    + list((ENG / "tools/swfdraw").glob("*.py")))
+        kept = set()
+        for _number, name, swf in movies:
+            folder = ROMFS / movie_folder(name)
+            kept.add(folder.name)
+            sounds = ROOT / "build" / "movie_sounds" / name
+            bin_ = folder / "timeline.bin"
+            if not bin_.is_file() or any(p.is_file() and p.stat().st_mtime > bin_.stat().st_mtime for p in [swf] + tl_tools):
+                shutil.rmtree(folder, ignore_errors=True)
+                shutil.rmtree(sounds, ignore_errors=True)
+                export_timeline.export(swf, folder, sounds_dir=sounds,
+                                       compact=CFG.get("avm1", {}).get("compact", False))
+            for snd in sorted(list(sounds.glob("*.mp3")) + list(sounds.glob("*.wav"))) if sounds.is_dir() else []:
+                sound_jobs.append((snd, movie_folder(name) + "sound" + snd.name))
+                counts["sounds"] += 1
+        # a movie that port.json no longer names
+        for old in sorted((ROMFS / "_swf" / "movies").iterdir()) if (ROMFS / "_swf" / "movies").is_dir() else []:
+            if old.is_dir() and old.name not in kept:
+                shutil.rmtree(old)
+    elif (ROMFS / "_swf" / "movies").is_dir():
+        shutil.rmtree(ROMFS / "_swf" / "movies")
     # sounds: DSP-ADPCM .dsp files (convert_audio_dsp); the old PCM file of the same sound goes
     todo, seen_todo = [], set()
     for f, name in sound_jobs:

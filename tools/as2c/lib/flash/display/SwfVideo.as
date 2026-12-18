@@ -48,7 +48,7 @@ package flash.display
 			var ry:Number = (_c.width * Math.abs(m.b) + _c.height * Math.abs(m.d)) * 0.5;
 			if (cx + rx <= 0 || cy + ry <= 0 || cx - rx >= target.width || cy - ry >= target.height)
 				return;
-			var bd:BitmapData = NativePicture.video("_swf/" + _c.id + ".vid", _frame);
+			var bd:BitmapData = NativePicture.video(SwfTimeline.folderOf(_c.id) + (_c.id & 0xFFFF) + ".vid", _frame);
 			if (bd == null)
 				return;
 			// its pictures are as large as the screen shows them, the video is as large as the SWF says
