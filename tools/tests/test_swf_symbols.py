@@ -51,13 +51,13 @@ class TestSwfSymbols(unittest.TestCase):
 class TestRootClass(unittest.TestCase):
     """a SWF that links no class to character 0: its root timeline is a plain MovieClip (symbols.root_source)"""
 
-    def write(self, tags, links, root=True):
+    def write(self, tags, links, root=True, entries=()):
         with tempfile.TemporaryDirectory() as tmp:
             swf = Path(tmp) / "a.swf"
             swf.write_bytes(fx.swf(tags + ([fx.symbol_class(links)] if links else []) + [fx.show_frame()],
                                    width=4000, height=3000))
             out = Path(tmp) / "out"
-            folder = symbols.write(swf, tmp, out, root)
+            folder = symbols.write(swf, tmp, out, root, entries)
             root_file = out / (symbols.ROOT_CLASS + ".as")
             return (folder is not None,
                     root_file.read_text(encoding="utf-8") if root_file.exists() else None,
@@ -80,6 +80,12 @@ class TestRootClass(unittest.TestCase):
         self.assertIsNone(root)
         self.assertIn("o is §Main§) return 0;", table)
         self.assertNotIn("SwfRoot", table)
+
+    def test_the_entry_scripts_run_first(self):
+        _made, root, _table = self.write([], [], entries=["probe_script", "a.b.Other_script"])
+        self.assertIn("import a.b.Other_script;", root)
+        self.assertLess(root.index("super();"), root.index("probe_script.run();"))
+        self.assertLess(root.index("probe_script.run();"), root.index("Other_script.run();"))
 
     def test_only_when_the_sources_have_no_document_class(self):
         made, root, _table = self.write([], [], root=False)

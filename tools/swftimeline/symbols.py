@@ -42,11 +42,13 @@ def display_classes(swf_path, root=False):
     return out
 
 
-def root_source(swf_path):
+def root_source(swf_path, entries=()):
     """the ActionScript of ROOT_CLASS: a document class for an AS3 SWF that links none to character 0, such as a
     timeline with frame art only or with a DoABC of script code alone. Flash Player then plays the root timeline as
     a plain MovieClip; this class is that MovieClip, and its [SWF] is the header's stage size and frame rate and the
-    first SetBackgroundColor (white without one)."""
+    first SetBackgroundColor (white without one). entries: the classes whose static run() holds the top-level code of
+    a DoABC's entry script (tools/as3export summary.json "entries"), which Flash Player runs when the tag is reached;
+    the constructor calls them, in order."""
     m = export_timeline.movie.read_movie(swf_path)
     color = 0xFFFFFF
     found = False
@@ -59,12 +61,15 @@ def root_source(swf_path):
         if found:
             break
     rate = m.frame_rate if m.frame_rate > 0 else 24.0
+    imports = ["\timport %s;" % e for e in entries if "." in e]
+    calls = ["\t\t\t%s.run();" % e.rsplit(".", 1)[-1] for e in entries]
     return "\n".join([
         "// written by tools/port.py: the SWF links no document class, so the root timeline is a plain MovieClip",
         "// (tools/swftimeline/symbols.py root_source)",
         "package",
         "{",
         "\timport flash.display.MovieClip;",
+        *imports,
         "",
         '\t[SWF(width="%d", height="%d", backgroundColor="#%06X", frameRate="%s")]' % (
             max(m.width, 1), max(m.height, 1), color, ("%g" % rate)),
@@ -73,6 +78,7 @@ def root_source(swf_path):
         "\t\tpublic function %s()" % ROOT_CLASS,
         "\t\t{",
         "\t\t\tsuper();",
+        *calls,
         "\t\t}",
         "\t}",
         "}",
@@ -161,10 +167,10 @@ def source(swf_path, src, root=False):
     ])
 
 
-def write(swf_path, src, folder, root=False):
+def write(swf_path, src, folder, root=False, entries=()):
     """writes folder/flash/display/SwfSymbols.as; -> folder, or None when there is nothing to write.
     root: the sources have no document class, so a SWF that links none to character 0 gets folder/ROOT_CLASS.as
-    (root_source) and SwfSymbols links it there"""
+    (root_source, which calls the entries) and SwfSymbols links it there"""
     root_file = Path(folder) / (ROOT_CLASS + ".as")
     if root_file.exists():
         root_file.unlink()  # from an earlier build whose sources had no document class yet
@@ -175,5 +181,5 @@ def write(swf_path, src, folder, root=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
     if root and 0 not in export_timeline.Swf(swf_path).classes:
-        root_file.write_text(root_source(swf_path), encoding="utf-8", newline="\n")
+        root_file.write_text(root_source(swf_path, entries), encoding="utf-8", newline="\n")
     return Path(folder)

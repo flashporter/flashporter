@@ -751,5 +751,44 @@ class TestJson(unittest.TestCase):
         self.assertEqual(doc["per_file"][0]["name"], "Test")
 
 
+class TestEntryScript(unittest.TestCase):
+    """the top-level code of a block's entry script that defines nothing (a hand-made SWF): run() of a class"""
+
+    def entry_abc(self, code):
+        b = AbcBuilder()
+        init = b.method()
+        b.body(init, code)
+        b.script(init)
+        return parse(b.build())
+
+    def export(self, abc, flags):
+        with tempfile.TemporaryDirectory() as d:
+            summary = export_as3.Summary(input="test")
+            block = abcdump.AbcBlock(0, 82, "root", 0, flags=flags, name="probe")
+            export_as3.export_block(abc, block, Path(d), summary, None, None, set())
+            files = {p.name: p.read_text(encoding="utf-8") for p in Path(d).glob("*.as")}
+        return summary, files
+
+    def test_the_code_is_a_static_run(self):
+        summary, files = self.export(self.entry_abc([GETLOCAL_0, PUSHSCOPE, PUSHBYTE, 5, POP, RETURNVOID]), 0)
+        self.assertEqual(summary.entries, ["probe_script"])
+        self.assertIn("public class probe_script", files["probe_script.as"])
+        self.assertIn("public static function run()", files["probe_script.as"])
+
+    def test_a_lazy_block_runs_nothing_at_load(self):
+        summary, files = self.export(self.entry_abc([GETLOCAL_0, PUSHSCOPE, PUSHBYTE, 5, POP, RETURNVOID]), 1)
+        self.assertEqual((summary.entries, files), ([], {}))
+
+    def test_an_empty_entry_is_not_written(self):
+        summary, files = self.export(self.entry_abc([GETLOCAL_0, PUSHSCOPE, RETURNVOID]), 0)
+        self.assertEqual((summary.entries, files), ([], {}))
+
+    def test_a_script_with_classes_keeps_its_code_out(self):
+        abc = parse_base({})
+        summary, files = self.export(abc, 0)
+        self.assertEqual(summary.entries, [])
+        self.assertEqual(sorted(files), ["Test.as"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

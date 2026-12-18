@@ -1012,6 +1012,17 @@ def timeline_swf():
     return swf
 
 
+def export_entries(src):
+    """the classes tools/as3export wrote for the top-level code of a DoABC's entry script (summary.json "entries"),
+    which the written document class runs first; [] for sources not exported by it"""
+    try:
+        data = json.loads((Path(src) / "summary.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    entries = data.get("entries") if isinstance(data, dict) else None
+    return [e for e in entries if isinstance(e, str)] if isinstance(entries, list) else []
+
+
 def as2c_command(src, libraries, out):
     cmd = [sys.executable, ENG / "tools/as2c/as2c.py", "--src", src, "--out", out, "--strict"]
     for k, v in (CFG.get("config") or {}).items():  # CONFIG::name constants
@@ -1030,7 +1041,8 @@ def as2c_command(src, libraries, out):
         import symbols
         # no [SWF] class in the sources and none named in port.json: a SWF that links no document class gets one
         # (symbols.root_source), as Flash Player plays such a root timeline as a plain MovieClip
-        folder = symbols.write(timeline_swf(), src, BUILD / "swf_symbols", root=not roots and not CFG.get("avm1"))
+        folder = symbols.write(timeline_swf(), src, BUILD / "swf_symbols", root=not roots and not CFG.get("avm1"),
+                               entries=export_entries(src))
         if folder:
             cmd += ["--library", folder]
             roots.append("SwfSymbols")
