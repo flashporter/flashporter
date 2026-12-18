@@ -84,6 +84,8 @@ static int frame_of(Avm1Timeline *t, Any v);
 static void remove_child(Avm1 *vm, Any clip);
 static void run_block(Avm1 *vm, Any clip, const unsigned char *code, uint32_t length);
 static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t);
+static void goto_run_frame(Avm1 *vm, Any clip, Avm1Timeline *t);
+static void drain_actions(Avm1 *vm);
 static const char PROTO[] = "__proto__";
 #define WITH "@avm1with"
 #define DISPLAY "@display"
@@ -1098,6 +1100,9 @@ Avm1 *Avm1_new(void)
 	vm->textVars = NULL;
 	vm->textVarCount = 0;
 	AS3_STORE_WB(As3List *, vm->boundTexts, List_new());
+	AS3_STORE_WB(As3List *, vm->actionQueue, List_new());
+	vm->queueGoto = false;
+	vm->drainingQueue = false;
 	vm->keyDown = NULL;
 	vm->picture = NULL;
 	vm->movieBytes = 1; /* a complete in-memory fixture without a file */
@@ -1668,6 +1673,7 @@ static bool call_func(Avm1 *vm, Avm1Func *f, Any fn, Any thisArg, int argc, cons
 	AS3_STORE_WB_ANY(vm->returnValue, savedReturn);
 	vm->returned = savedReturned;
 	vm->depth--;
+	drain_actions(vm);
 	return ok;
 }
 
@@ -2323,7 +2329,7 @@ static void apply_goto(Avm1 *vm, Any targetClip, Avm1Timeline *t, int frame, boo
 		}
 		if (frame != t->current) {
 			t->current = frame;
-			run_frame(vm, targetClip, t);
+			goto_run_frame(vm, targetClip, t);
 		}
 	}
 }
@@ -2687,7 +2693,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 				timeline_set_playing(t, play);
 				if (frame != t->current) {
 					t->current = frame;
-					run_frame(vm, targetClip, t);
+					goto_run_frame(vm, targetClip, t);
 				}
 			}
 			break;
@@ -4086,6 +4092,9 @@ static void sync_bound_texts(Avm1 *vm)
 /* runs the current frame's scripts with the clip as scope (its own stack) */
 static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 {
+	/* only this frame's own DoActions wait: a child placed here runs its frame 1 as before */
+	bool queue = vm->queueGoto && vm->depth > 0;
+	vm->queueGoto = false;
 	if (t->code == NULL || t->current < 1 || t->current > t->count) {
 		return;
 	}
@@ -4340,10 +4349,49 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 			}
 		}
 	}
+	if (queue) {
+		for (int32_t b = t->first[frame - 1]; b < t->first[frame]; b++) {
+			List_push(vm->actionQueue, clip);
+			List_push(vm->actionQueue, any_raw((void *)t->code[b]));
+			List_push(vm->actionQueue, any_num(t->length[b]));
+		}
+		return;
+	}
 	for (int32_t b = t->first[frame - 1]; b < t->first[frame] && frame == t->current; b++) {
 		/* End terminates this DoAction, not the other blocks on its frame. */
 		run_block(vm, clip, t->code[b], t->length[b]);
 	}
+}
+
+/* a goto's frame: when running code asked for it, the frame's display changes are made now and
+   its DoActions wait in vm->actionQueue until the outermost script has finished (Flash runs the
+   rest of the calling script first: _currentframe is already the new frame there) */
+static void goto_run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
+{
+	vm->queueGoto = true;
+	run_frame(vm, clip, t);
+	vm->queueGoto = false;
+}
+
+/* the DoActions that gotos queued, in the order they were asked for (one queued now runs too) */
+static void drain_actions(Avm1 *vm)
+{
+	if (vm->drainingQueue || vm->depth != 0 || vm->actionQueue == NULL || vm->actionQueue->length == 0) {
+		return;
+	}
+	vm->drainingQueue = true;
+	for (uint32_t i = 0; i + 2 < vm->actionQueue->length; i += 3) {
+		Any clip = LIST_AT(vm->actionQueue, i);
+		Any code = LIST_AT(vm->actionQueue, i + 1);
+		Any length = LIST_AT(vm->actionQueue, i + 2);
+		/* a clip removed in the meantime runs nothing */
+		if (!is_dict(clip) || Dict_gets(clip.u.p, "@alive").tag == ANY_T_UNDEF) {
+			continue;
+		}
+		run_block(vm, clip, (const unsigned char *)code.u.p, (uint32_t)length.u.n);
+	}
+	List_setLength(vm->actionQueue, 0, ANY_UNDEF);
+	vm->drainingQueue = false;
 }
 
 /* one action block of the clip on its own stack */
@@ -4420,6 +4468,7 @@ static void run_block(Avm1 *vm, Any clip, const unsigned char *code, uint32_t le
 	vm->length = savedLength;
 	AS3_STORE_WB_ANY(vm->returnValue, savedReturn);
 	vm->returned = savedReturned;
+	drain_actions(vm);
 }
 
 static int frame_of(Avm1Timeline *t, Any v)
@@ -4637,7 +4686,7 @@ static Any clip_gotoAndStop(Avm1 *vm, Any thisArg, int argc, const Any *args)
 		timeline_set_playing(t, false);
 		if (frame != t->current) {
 			t->current = frame;
-			run_frame(vm, thisArg, t);
+			goto_run_frame(vm, thisArg, t);
 		}
 	}
 	return ANY_UNDEF;
@@ -4655,7 +4704,7 @@ static Any clip_gotoAndPlay(Avm1 *vm, Any thisArg, int argc, const Any *args)
 		timeline_set_playing(t, true);
 		if (frame != t->current) {
 			t->current = frame;
-			run_frame(vm, thisArg, t);
+			goto_run_frame(vm, thisArg, t);
 		}
 	}
 	return ANY_UNDEF;

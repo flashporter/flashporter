@@ -126,6 +126,11 @@ typedef struct Avm1 {
 	uint32_t advanceVisits;
 	void *mathClass; /* cached Math class pointer for fast Math.* dispatch */
 	void *prof; /* opt-in body profiler (Avm1_profEnable), NULL when disabled */
+	/* a goto made by running code: the target frame's DoActions wait here (clip, code, length per
+	   entry) and run once the outermost script has finished, as in Flash */
+	As3List *actionQueue;
+	bool queueGoto;     /* set around a goto's run_frame: its DoActions go to actionQueue */
+	bool drainingQueue; /* actionQueue is being run: a script that ends inside does not run it again */
 } Avm1;
 
 void Avm1_profEnable(Avm1 *vm, bool on);
