@@ -71,6 +71,13 @@ data: the approved pictures in `tests/golden` (section 4); controls and the top-
 
 ## 2. A new game
 
+When all there is is one published SWF, `python tools/swf2game.py THE.swf ../<name>` writes the folder: the SWF in
+`original/`, and a `port.json` for its kind. An AS3 movie has its code exported with `tools/as3export` into
+`original_swf/scripts`; an AS1/AS2 movie is played by the AVM1 player from a small document class (`src/Movie.as`)
+that holds the stage of the SWF. `port.py gen`, `assets`, `host` and `run` then build and run it as below. The
+steps that follow are for a game with sources, or for filling in what that port.json leaves out (hooks, the 3DS
+section).
+
 1. Make the folder `../<name>` with the original in `original/` (sources and assets) and, when the
    published SWF differs from the sources, the SWF decompiled with FFDec into `original_swf/`
    (mistake 8): `ffdec-cli -exportembed -export script ../<name>/original_swf <the.swf>` writes `scripts/` and
@@ -894,7 +901,9 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     38 ms every 80 frames. `as3gc.c MINOR_WORK_MAX` does it before the work is long; a global table without
     pointers to blocks is taken out of the scan (`as3_gc_skip_root`).
 34. **Cull before the work.** Canabalt copies ~1000 tiles a frame that are off the screen; `Gpu_copyOutside`
-    drops them with six comparisons (the game part of a frame: 10.4 -> 6.5 ms in Azahar).
+    drops them with six comparisons (the game part of a frame: 10.4 -> 6.5 ms in Azahar). A `draw()` whose
+    picture lands wholly outside its target is dropped the same way (`flash/gpu.c` `draw_outside`, 2026-12-18; its
+    gain not measured yet).
 35. **`tools/azahar/azahar_profile.py` samples can stand on one function for a long time.** Azahar stops only between
     blocks of code and does not model the cache: use its shares to find candidates, then measure the frame itself.
 36. **Azahar's pictures depend on the desktop.** With its resolution on "auto" the window's size decides how large it
@@ -1048,3 +1057,20 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     longer before a picture is made (10, or doubling after a short-lived one: walking costs more than baking), runs
     of 4 (more GPU commands), runs of 16 (the whole run is made again for one brick). Azahar's times are a PC's: the
     console will be slower, so measure again on one.
+77. **A game that came as a preloader plus a game class** (Big Pixel Racing: `PreloaderCPM` waits for ADDED_TO_STAGE in
+    its constructor, `Main` the same): a document class gets ADDED and ADDED_TO_STAGE ONCE, after its constructor
+    (`DisplayObjectContainer.documentReady`, called by `flash_port.c`); `stage` already works inside the constructor. Before,
+    the game stayed black with no message: `AS3_TRACE=1` shows the `trace()` lines of a PC run (a quiet host prints none),
+    `--tree N` the display list.
+78. **An obfuscated SWF is exported with `-config autoDeobfuscate=1`** (`ffdec-cli -config autoDeobfuscate=1 -exportembed
+    -export script <dir> <swf>`): Microputt and Big Pixel Racing had 11 parse errors and 42 TODO without it (`§§push`,
+    loop labels), none with it. Read `gen_report.txt` after the first `gen`.
+79. **Names**: two classes whose names differ only in case (Box2D's `b2ContactListener` and a game's `B2ContactListener`)
+    get case-coded macro and file names, and a class of the empty package with the same simple name as a package's
+    (`MuteButton`) keeps the plain name while the other gets its package in its key (test T_ClassNamesCase,
+    T_ClassNamesSame). The table initialiser is `As3_gameTablesInit` (a game class called `Game` clashed with
+    `Game_static_init`).
+80. **E4X over a name kept as written**: `xml.namespace()` and `namespace(prefix)` give the URI of an `xmlns` declaration
+    (a Namespace is its URI), `attribute(new QName(uri, local))` finds `prefix:local` by it (`Xml_attrQ`), and
+    `x..ns::name` / FFDec's `x..this.ns::name` drop the namespace as `x.ns::name` does. Inkscape SVGs (sodipodi:type) need it.
+    CDATA inside an XML literal is one token. An element's own namespace does not filter `x.name` (ADAPTATION).

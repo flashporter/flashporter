@@ -67,6 +67,129 @@ static char *xml_put_utf8(char *q, uint32_t c)
 	return q;
 }
 
+/* ---- TEXT NODES (XML_AUDIT X-03) -------------------------------------------------------------------------------------
+   Flash: text and CDATA are child nodes of their own, in their place among the elements (Ruffle e4x.rs E4XNodeKind::Text).
+   Most elements of a map have text and nothing else, or nothing: they keep it in text as before, no node is made for it until
+   children() or text() asks (xml_text_child). An element with a child node holds each of its texts as a node, in order;
+   its text field is still all of them together, which toString, equality and AVM1's nodeValue read. */
+
+static As3Xml *xml_text_node(const char *t, As3Xml *parent)
+{
+	As3Xml *n = xml_new("");
+	n->kind = XML_TEXT;
+	n->text = t;
+	n->parentNode = parent;
+	return n;
+}
+
+/* the one text child of an element that keeps its text in text alone; NULL: it has none */
+static As3Xml *xml_text_child(const As3Xml *x)
+{
+	if (x == NULL || x->kind != XML_ELEMENT || x->attribute || x->childList->length != 0 || x->text[0] == 0) {
+		return NULL;
+	}
+	return xml_text_node(x->text, (As3Xml *)x);
+}
+
+/* x is about to get its first child node: the text it held alone becomes a node in front */
+static void xml_open(As3Xml *x)
+{
+	if (x->childList->length == 0 && x->text[0] != 0) {
+		xml_push(x, any_obj(xml_text_node(x->text, x)));
+	}
+}
+
+/* text put after the last child of x. join: it goes on the text just before it (the reader: a text, then CDATA, then text
+   again is one run); else it is a text node of its own, as appendChild("t") makes. An element with nothing in it yet keeps the
+   text alone, without a node */
+static void xml_add_text(As3Xml *x, const char *t, bool join)
+{
+	if (t == NULL || t[0] == 0) {
+		return;
+	}
+	if (!join) {
+		xml_open(x);
+	}
+	uint32_t n = x->childList->length;
+	if (n > 0) {
+		As3Xml *last = LIST_AT(x->childList, n - 1).u.p;
+		if (join && last->kind == XML_TEXT) {
+			AS3_STORE_WB(const char *, last->text, AS3_CAT(last->text, t));
+		} else {
+			xml_push(x, any_obj(xml_text_node(t, x)));
+		}
+	}
+	AS3_STORE_WB(const char *, x->text, x->text[0] ? AS3_CAT(x->text, t) : t);
+}
+
+/* c leaves its parent: a text node takes its text with it (X-03) */
+static void xml_detach(As3Xml *c)
+{
+	if (c == NULL || c->parentNode == NULL) {
+		return;
+	}
+	As3Xml *p = c->parentNode;
+	As3List *siblings = p->childList;
+	int32_t at = List_indexOf(siblings, any_obj(c));
+	if (at >= 0) {
+		List_splice(siblings, at, 1, NULL);
+		if (c->kind == XML_TEXT) {
+			Xml_retext(p); /* text is its text nodes together (X-03) */
+		}
+	} else if (c->kind == XML_TEXT && siblings->length == 0) { /* the one text of <s>hi</s> (xml_text_child) */
+		AS3_STORE_WB(const char *, p->text, "");
+	}
+	AS3_STORE_WB(As3Xml *, c->parentNode, NULL);
+}
+
+/* a node put after the last child of x (appendChild): it leaves its parent first (xml_detach), a text node too, which keeps
+   its identity here; x's text before it becomes a node in front of it */
+static void xml_add_node(As3Xml *x, As3Xml *c)
+{
+	xml_detach(c);
+	xml_open(x);
+	AS3_STORE_WB(As3Xml *, c->parentNode, x);
+	xml_push(x, any_obj(c));
+	if (c->kind == XML_TEXT && c->text[0] != 0) {
+		AS3_STORE_WB(const char *, x->text, x->text[0] ? AS3_CAT(x->text, c->text) : c->text);
+	}
+}
+
+void Xml_retext(As3Xml *x)
+{
+	if (x == NULL) {
+		return;
+	}
+	StrBuf out = {0};
+	for (uint32_t i = 0; i < x->childList->length; i++) {
+		const As3Xml *c = LIST_AT(x->childList, i).u.p;
+		if (c->kind == XML_TEXT) {
+			sb_add(&out, c->text);
+		}
+	}
+	AS3_STORE_WB(const char *, x->text, sb_done(&out));
+}
+
+const char *Xml_nodeKind(const As3Xml *x)
+{
+	if (x == NULL) {
+		return NULL;
+	}
+	return x->attribute ? "attribute" : x->kind == XML_TEXT ? "text" : "element";
+}
+
+bool Xml_hasSimpleContent(const As3Xml *x)
+{
+	if (x == NULL) {
+		return false;
+	}
+	for (uint32_t i = 0; i < x->childList->length; i++)
+		if (((const As3Xml *)LIST_AT(x->childList, i).u.p)->kind == XML_ELEMENT) {
+			return false;
+		}
+	return true;
+}
+
 static const char *xml_unescape(const char *s, size_t n)
 {
 	if (memchr(s, '&', n) == NULL) {
@@ -152,12 +275,6 @@ static const char *xml_value(const char *s, size_t n)
 		return "";
 	}
 	return xml_unescape(s, n);
-}
-
-/* a text node as xml_read makes one (XML_AUDIT X-07): no name, attributes or children, the text is its text */
-static bool xml_is_text(const As3Xml *x)
-{
-	return !x->attribute && (x->name == NULL || x->name[0] == 0) && x->attrCount == 0 && x->childList->length == 0;
 }
 
 static void xml_skip_ws(const char **p)
@@ -378,11 +495,7 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 			while (t1 > t0 && (t1[-1] == ' ' || t1[-1] == '\t' || t1[-1] == '\n' || t1[-1] == '\r')) {
 				t1--;
 			}
-			const char *t = xml_unescape(t0, (size_t)(t1 - t0));
-			if (x->text[0]) {
-				t = AS3_CAT(x->text, t);
-			}
-			AS3_STORE_WB(const char *, x->text, t);
+			xml_add_text(x, xml_unescape(t0, (size_t)(t1 - t0)), true);
 		}
 		if (*p == 0) { /* "<a>open": the element never ends */
 			xml_fault(known, 1085, x->name, NULL);
@@ -410,7 +523,7 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 				xml_fault(known, 1091, NULL, NULL);
 			}
 			size_t n = e ? (size_t)(e - p - 9) : strlen(p + 9);
-			AS3_STORE_WB(const char *, x->text, AS3_CAT(x->text, bytes_dup(p + 9, (size_t)n)));
+			xml_add_text(x, bytes_dup(p + 9, (size_t)n), true); /* CDATA is text (nodeKind "text"), one run with the text around it */
 			p = e ? e + 3 : p + strlen(p);
 			continue;
 		}
@@ -429,6 +542,7 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 		if (child == NULL) {
 			break;
 		}
+		xml_open(x); /* "one<b/>two": the text before the first element becomes a node in front of it */
 		child->parentNode = x;
 		xml_push(x, any_obj(child));
 	}
@@ -472,21 +586,16 @@ static As3Xml *xml_read(const char *text, XmlFault *fault)
 		return x;
 	}
 	/* no element: Flash's XML is then a text node (new XML("hello") is "hello", new XML("") an empty one; Ruffle
-	   globals/xml.rs init). It was an element without a name, so the text was lost and toXMLString gave "</>" (XML_AUDIT
-	   X-07). The port has no text nodes (X-03): ADAPTATION: a text node is an element without a name, attributes or
-	   children, whose text is the text. Whitespace around it goes, as with Flash's default ignoreWhitespace. Text with
-	   markup after it is the fault #1088 above. */
-	x = xml_new("");
+	   globals/xml.rs init). Whitespace around it goes, as with Flash's default ignoreWhitespace. Text with markup after it is
+	   the fault #1088 above; read leniently (Xml_parse) it stays an empty element, as before. */
 	xml_skip_ws(&p);
-	if (strchr(p, '<') == NULL) {
-		size_t n = strlen(p);
-		while (n > 0 && (p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '\n' || p[n - 1] == '\r'))
-			n--;
-		if (n > 0) {
-			AS3_STORE_WB(const char *, x->text, xml_unescape(p, n));
-		}
+	if (strchr(p, '<') != NULL) {
+		return xml_new("");
 	}
-	return x;
+	size_t n = strlen(p);
+	while (n > 0 && (p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '\n' || p[n - 1] == '\r'))
+		n--;
+	return xml_text_node(n > 0 ? xml_unescape(p, n) : "", NULL);
 }
 
 static As3Xml *xml_parse(const char *text, XmlFault *fault)
@@ -671,6 +780,79 @@ const char *Xml_attr(const As3Xml *x, const char *name)
 	return "";
 }
 
+/* the URI of an xmlns declaration on x or an ancestor: `xmlns:prefix`, or `xmlns` for prefix NULL; NULL when none */
+static const char *xml_declared_ns(const As3Xml *x, const char *prefix)
+{
+	char key[128];
+	snprintf(key, sizeof key, prefix != NULL ? "xmlns:%s" : "xmlns", prefix != NULL ? prefix : "");
+	for (; x != NULL; x = x->parentNode) {
+		for (uint32_t i = 0; i < x->attrCount; i++)
+			if (strcmp(x->attrNames[i], key) == 0) {
+				return x->attrValues[i];
+			}
+	}
+	return NULL;
+}
+
+const char *Xml_namespace(const As3Xml *x)
+{
+	if (x == NULL || x->name == NULL) {
+		return "";
+	}
+	const char *colon = strchr(x->name, ':');
+	const char *uri;
+	if (colon != NULL) {
+		char prefix[128];
+		size_t n = (size_t)(colon - x->name);
+		if (n >= sizeof prefix) {
+			n = sizeof prefix - 1;
+		}
+		memcpy(prefix, x->name, n);
+		prefix[n] = 0;
+		uri = xml_declared_ns(x, prefix);
+	} else {
+		uri = xml_declared_ns(x, NULL);
+	}
+	return uri != NULL ? uri : "";
+}
+
+const char *Xml_namespacePrefix(const As3Xml *x, const char *prefix)
+{
+	return xml_declared_ns(x, prefix);
+}
+
+const char *Xml_attrQ(const As3Xml *x, const char *uri, const char *local)
+{
+	if (x == NULL || local == NULL) {
+		return "";
+	}
+	if (uri != NULL && uri[0] == 0) {
+		return Xml_attr(x, local);
+	}
+	for (uint32_t i = 0; i < x->attrCount; i++) {
+		const char *name = x->attrNames[i];
+		const char *colon = strchr(name, ':');
+		if (colon == NULL || strcmp(colon + 1, local) != 0 || strncmp(name, "xmlns", 5) == 0) {
+			continue;
+		}
+		if (uri == NULL) {
+			return x->attrValues[i];
+		}
+		char prefix[128];
+		size_t n = (size_t)(colon - name);
+		if (n >= sizeof prefix) {
+			continue;
+		}
+		memcpy(prefix, name, n);
+		prefix[n] = 0;
+		const char *declared = xml_declared_ns(x, prefix);
+		if (declared != NULL && strcmp(declared, uri) == 0) {
+			return x->attrValues[i];
+		}
+	}
+	return "";
+}
+
 const char *Xml_setAttr(As3Xml *x, const char *name, const char *value)
 {
 	if (x == NULL) {
@@ -693,14 +875,23 @@ const char *Xml_setAttr(As3Xml *x, const char *name, const char *value)
 
 As3List *Xml_children(const As3Xml *x)
 {
+	As3Xml *t = xml_text_child(x); /* <s>hi</s>: its one text node */
+	if (t != NULL) {
+		return List_of(1, (Any[]){any_obj(t)});
+	}
 	/* a copy: AS3 code appends to the node while it loops over its children */
 	return x ? List_slice(x->childList, 0, 0x7fffffff) : List_new();
 }
 
 As3List *Xml_elements(const As3Xml *x, const char *name)
 {
-	if (name == NULL || strcmp(name, "*") == 0) {
-		return Xml_children(x);
+	if (name == NULL || strcmp(name, "*") == 0) { /* the elements only: no text (X-03) */
+		As3List *out = List_new();
+		for (uint32_t i = 0; x != NULL && i < x->childList->length; i++)
+			if (((const As3Xml *)LIST_AT(x->childList, i).u.p)->kind == XML_ELEMENT) {
+				List_push(out, LIST_AT(x->childList, i));
+			}
+		return out;
 	}
 	return Xml_child(x, name);
 }
@@ -731,19 +922,25 @@ static As3Xml *xml_find(const As3Xml *x, const char *name, uint32_t at, uint32_t
 	if (name == NULL) { /* child(null): the name "null" */
 		name = "null";
 	}
-	if (name[0] == '*' && name[1] == 0) { /* xml.* and child("*"): every element */
-		*n = count;
-		return at < count ? LIST_AT(x->childList, at).u.p : NULL;
-	}
-	if (name[0] >= '0' && name[0] <= '9') { /* child(2): the third one (no element's name begins with a digit; E4X 13.4.4.6) */
+	bool all = name[0] == '*' && name[1] == 0;
+	if (all || (name[0] >= '0' && name[0] <= '9')) {
+		As3Xml *t = xml_text_child(x); /* <s>hi</s>: its one text node is its one child */
+		if (t != NULL) {
+			count = 1;
+		}
+		if (all) { /* xml.* and child("*"): every child node, its text too (X-03) */
+			*n = count;
+			return at < count ? (t != NULL ? t : LIST_AT(x->childList, at).u.p) : NULL;
+		}
+		/* child(2): the third one (no element's name begins with a digit; E4X 13.4.4.6) */
 		char *end;
 		unsigned long k = strtoul(name, &end, 10);
 		*n = *end == 0 && k < count;
-		return *n != 0 && at == 0 ? LIST_AT(x->childList, k).u.p : NULL;
+		return *n != 0 && at == 0 ? (t != NULL ? t : LIST_AT(x->childList, k).u.p) : NULL;
 	}
 	for (uint32_t i = 0; i < count; i++) {
 		As3Xml *c = LIST_AT(x->childList, i).u.p;
-		if (c->name == name || (c->name[0] == name[0] && strcmp(c->name, name) == 0)) {
+		if (c->kind == XML_ELEMENT && (c->name == name || (c->name[0] == name[0] && strcmp(c->name, name) == 0))) {
 			if (got++ == at) {
 				found = c;
 			}
@@ -757,7 +954,7 @@ As3List *Xml_child(const As3Xml *x, const char *name)
 {
 	uint32_t n, put = 0;
 	As3Xml *one = xml_find(x, name, 0, &n);
-	if (n <= 1) {
+	if (n <= 1 || one == NULL || one->kind == XML_TEXT) { /* one, none, or the text node of <s>hi</s> */
 		return n == 0 ? List_new() : List_of(1, (Any[]){any_obj(one)});
 	}
 	As3List *out = list_new_with(n);
@@ -766,7 +963,7 @@ As3List *Xml_child(const As3Xml *x, const char *name)
 	bool all = of[0] == '*' && of[1] == 0;
 	for (uint32_t i = 0; put < n; i++) {
 		As3Xml *c = LIST_AT(x->childList, i).u.p;
-		if (all || c->name == of || (c->name[0] == of[0] && strcmp(c->name, of) == 0)) {
+		if (all || (c->kind == XML_ELEMENT && (c->name == of || (c->name[0] == of[0] && strcmp(c->name, of) == 0)))) {
 			LIST_PUT(out, put, any_obj(c));
 			put++;
 		}
@@ -790,9 +987,14 @@ As3Xml *Xml_childAt(const As3Xml *x, const char *name, int32_t i)
 
 static void xml_descend(const As3Xml *x, const char *name, As3List *out)
 {
+	bool all = strcmp(name, "*") == 0;
+	As3Xml *t = all ? xml_text_child(x) : NULL; /* x..*: the text nodes too (X-03) */
+	if (t != NULL) {
+		List_push(out, any_obj(t));
+	}
 	for (uint32_t i = 0; x != NULL && i < x->childList->length; i++) {
 		As3Xml *c = LIST_AT(x->childList, i).u.p;
-		if (strcmp(c->name, name) == 0 || strcmp(name, "*") == 0) {
+		if (all || (c->kind == XML_ELEMENT && strcmp(c->name, name) == 0)) {
 			List_push(out, any_obj(c));
 		}
 		xml_descend(c, name, out);
@@ -835,12 +1037,18 @@ As3List *Xml_attrList(const As3Xml *x, const char *name)
 	return out;
 }
 
+/* the text nodes of x, one item each (X-03): <a>one<b/>two</a>.text() has two. They were one String of all of them */
 As3List *Xml_text(const As3Xml *x)
 {
 	As3List *out = List_new();
-	if (x != NULL && x->text[0]) {
-		List_push(out, any_str(x->text));
+	As3Xml *t = xml_text_child(x);
+	if (t != NULL) {
+		List_push(out, any_obj(t));
 	}
+	for (uint32_t i = 0; x != NULL && i < x->childList->length; i++)
+		if (((const As3Xml *)LIST_AT(x->childList, i).u.p)->kind == XML_TEXT) {
+			List_push(out, LIST_AT(x->childList, i));
+		}
 	return out;
 }
 
@@ -868,23 +1076,10 @@ static const char *xml_value_text(Any v)
 	return t ? t : "";
 }
 
-static void xml_detach(As3Xml *c)
-{
-	if (c == NULL || c->parentNode == NULL) {
-		return;
-	}
-	As3Xml *p = c->parentNode;
-	As3List *siblings = p->childList;
-	int32_t at = List_indexOf(siblings, any_obj(c));
-	if (at >= 0) {
-		List_splice(siblings, at, 1, NULL);
-	}
-	AS3_STORE_WB(As3Xml *, c->parentNode, NULL);
-}
 
 Any Xml_setChild(As3Xml *x, const char *name, Any value)
 {
-	if (x == NULL || name == NULL) {
+	if (x == NULL || name == NULL || x->kind == XML_TEXT || x->attribute) { /* E4X 9.1.1.2: a text or attribute takes nothing */
 		return value;
 	}
 	if (name[0] == '@') {
@@ -918,6 +1113,7 @@ Any Xml_setChild(As3Xml *x, const char *name, Any value)
 			}
 		}
 	}
+	xml_open(x); /* <s>hi</s>.b = 1: the text stays, as a node in front (X-03) */
 	/* the first child of that name keeps its place; the others go */
 	int32_t at = -1;
 	As3List *kept = List_new();
@@ -928,8 +1124,9 @@ Any Xml_setChild(As3Xml *x, const char *name, Any value)
 			if (is_xml(LIST_AT(put, j)) && LIST_AT(put, j).u.p == (void *)c) {
 				inPut = true;
 			}
-		if (strcmp(c->name, name) == 0 || inPut) {
-			if (strcmp(c->name, name) == 0) {
+		bool named = c->kind == XML_ELEMENT && strcmp(c->name, name) == 0; /* a text node has no name (X-03) */
+		if (named || inPut) {
+			if (named) {
 				if (at < 0) {
 					at = (int32_t)kept->length;
 				}
@@ -957,29 +1154,23 @@ Any Xml_setChild(As3Xml *x, const char *name, Any value)
 	for (uint32_t j = 0; j < out->length; j++)
 		AS3_STORE_WB(As3Xml *, ((As3Xml *)LIST_AT(out, j).u.p)->parentNode, x);
 	AS3_STORE_WB(As3List *, x->childList, out);
+	Xml_retext(x); /* text is its text nodes together (X-03) */
 	return value;
 }
 
 As3Xml *Xml_appendChild(As3Xml *x, Any child)
 {
-	if (x == NULL) {
+	if (x == NULL || x->kind == XML_TEXT || x->attribute) { /* Flash: only an element takes children */
 		return x;
 	}
 	if (child.tag == ANY_T_OBJ && child.u.p != NULL && ((As3Object *)child.u.p)->klass == &As3Xml_class) {
-		As3Xml *c = child.u.p;
-		if (xml_is_text(c)) { /* a text node (new XML("t")): its text, as a String is appended (no text nodes, X-03) */
-			AS3_STORE_WB(const char *, x->text, AS3_CAT(x->text, c->text));
-			return x;
-		}
-		xml_detach(c);
-		AS3_STORE_WB(As3Xml *, c->parentNode, x);
-		xml_push(x, child);
+		xml_add_node(x, child.u.p);
 	} else if (child.tag == ANY_T_OBJ && child.u.p != NULL && as3_is_list_class(((As3Object *)child.u.p)->klass)) {
 		const As3List *l = child.u.p;
 		for (uint32_t i = 0; i < l->length; i++)
 			Xml_appendChild(x, LIST_AT(l, i));
 	} else if (child.tag != ANY_T_UNDEF) { /* a String, number, Boolean or null: a text node (T_AuditXml) */
-		AS3_STORE_WB(const char *, x->text, AS3_CAT(x->text, xml_value_text(child)));
+		xml_add_text(x, xml_value_text(child), false);
 	}
 	return x;
 }
@@ -1018,6 +1209,8 @@ As3Xml *Xml_copy(const As3Xml *x)
 	As3Xml *c = xml_new(x->name);
 	c->attribute = x->attribute;
 	c->text = x->text;
+	c->kind = x->kind;
+	c->attribute = x->attribute;
 	if (x->attrCount > 0) {
 		xml_attrs(c, x->attrNames, x->attrValues, x->attrCount);
 	}
@@ -1038,6 +1231,9 @@ int32_t Xml_childIndex(const As3Xml *x)
 {
 	if (x == NULL || x->parentNode == NULL) {
 		return -1;
+	}
+	if (x->kind == XML_TEXT && x->parentNode->childList->length == 0) { /* the one text of <s>hi</s> (xml_text_child) */
+		return 0;
 	}
 	return List_indexOf(x->parentNode->childList, any_obj(x));
 }
@@ -1089,7 +1285,7 @@ static void xml_write(StrBuf *s, const As3Xml *x, int depth)
 	memset(indent, ' ', (size_t)n);
 	indent[n] = 0;
 	sb_add(s, indent);
-	if (xml_is_text(x)) { /* a text node (xml_read): its text, escaped */
+	if (x->kind == XML_TEXT) { /* a text node: its text, escaped */
 		xml_escape_into(s, x->text, false);
 		return;
 	}
@@ -1120,12 +1316,16 @@ static void xml_write(StrBuf *s, const As3Xml *x, int depth)
 		return;
 	}
 	sb_add(s, ">");
-	xml_escape_into(s, x->text, false);
-	for (uint32_t i = 0; i < x->childList->length; i++) {
-		sb_add(s, "\n");
-		xml_write(s, LIST_AT(x->childList, i).u.p, depth + 1);
-	}
-	if (x->childList->length) {
+	uint32_t count = x->childList->length;
+	/* E4X 10.2.1: the children go on lines of their own unless there is one and it is text. A text kept alone in text
+	   (xml_text_child) is such a one; with child nodes each text is one of them, in its place (X-03) */
+	if (count == 0 || (count == 1 && ((const As3Xml *)LIST_AT(x->childList, 0).u.p)->kind == XML_TEXT)) {
+		xml_escape_into(s, x->text, false);
+	} else {
+		for (uint32_t i = 0; i < count; i++) {
+			sb_add(s, "\n");
+			xml_write(s, LIST_AT(x->childList, i).u.p, depth + 1);
+		}
 		sb_add(s, "\n");
 		sb_add(s, indent);
 	}
@@ -1228,6 +1428,20 @@ const char *XmlList_toString(const As3List *l)
 			sb_add(&out, xml_item(l, i)->text);
 		return sb_done(&out);
 	}
+	/* E4X 10.1.2: a list without elements (x.text() of <a>one<b/>two</a>) is its texts one after the other, "onetwo" */
+	bool simple = true;
+	for (uint32_t i = 0; l != NULL && i < l->length && simple; i++) {
+		const As3Xml *x = xml_item(l, i);
+		simple = x != NULL ? x->kind == XML_TEXT || x->attribute : LIST_AT(l, i).tag == ANY_T_STR;
+	}
+	if (simple && l != NULL && l->length > 1) {
+		StrBuf out = {0};
+		for (uint32_t i = 0; i < l->length; i++) {
+			const As3Xml *x = xml_item(l, i);
+			sb_add(&out, x != NULL ? x->text : LIST_AT(l, i).u.s);
+		}
+		return sb_done(&out);
+	}
 	return XmlList_toXMLString(l);
 }
 
@@ -1261,6 +1475,37 @@ const char *XmlList_attribute(const As3List *l, const char *name)
 	return sb_done(&out);
 }
 
+/* E4X a + b where both are XML or XMLList (ECMA-357 11.4.1): a new XMLList of a's items, then b's. as2c added
+   the two as numbers and cast the sum to a pointer: `list1.item + list2.item` crashed (Ruffle's
+   avm2/xml_list_concat). A null side is no XML: the ordinary + then (text or number) */
+static bool xml_add_items(As3List *out, Any v)
+{
+	if (v.tag != ANY_T_OBJ || v.u.p == NULL) {
+		return false;
+	}
+	const As3Class *k = ((const As3Object *)v.u.p)->klass;
+	if (k == &As3Xml_class) {
+		List_push(out, v);
+		return true;
+	}
+	if (!as3_is_list_class(k)) {
+		return false;
+	}
+	const As3List *l = v.u.p;
+	for (uint32_t i = 0; i < l->length; i++)
+		List_push(out, LIST_AT(l, i));
+	return true;
+}
+
+Any as3_xml_add(Any a, Any b)
+{
+	As3List *out = List_new();
+	if (!xml_add_items(out, a) || !xml_add_items(out, b)) {
+		return any_add(a, b);
+	}
+	return any_obj(out);
+}
+
 As3List *XmlList_children(const As3List *l)
 {
 	As3List *out = List_new();
@@ -1290,8 +1535,8 @@ const char *Xml_toString(const As3Xml *x)
 	if (x == NULL) {
 		return "";
 	}
-	if (x->childList->length == 0) {
-		return x->text; /* simple content: the text */
+	if (Xml_hasSimpleContent(x)) {
+		return x->text; /* simple content: the text (all of its text nodes, when it has some) */
 	}
 	return xml_string(x, 0);
 }

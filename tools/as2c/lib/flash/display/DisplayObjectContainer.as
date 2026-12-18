@@ -135,11 +135,25 @@ package flash.display
 			return out;
 		}
 
-		// the document class joins the stage while it is made (DisplayObject.adoptingStage): no events
+		// the document class joins the stage while it is made (DisplayObject.adoptingStage): no events then,
+		// its own children made in its constructor already got theirs (they were added to the stage)
 		public function adoptDocument(child:DisplayObject):void
 		{
 			_children.push(child);
 			child._parent = this;
+		}
+
+		// After the document class's constructor (the platform calls it): the document class itself gets ADDED and
+		// ADDED_TO_STAGE once, as a Flash program expects (Big Pixel Racing's preloader and its Main wait for
+		// ADDED_TO_STAGE in their constructors, with no `if (stage)` before it).
+		public function documentReady(doc:DisplayObject):void
+		{
+			if (doc == null || doc._parent != this)
+				return;
+			if (doc.hasEventListener(Event.ADDED))
+				doc.dispatchEvent(new Event(Event.ADDED, true));
+			if (doc._parent == this && stage != null && doc.hasEventListener(Event.ADDED_TO_STAGE))
+				doc.dispatchEvent(new Event(Event.ADDED_TO_STAGE));
 		}
 
 		public function addChild(child:DisplayObject):DisplayObject
@@ -374,6 +388,8 @@ package flash.display
 				var nct:ColorTransform = c.childCTTo(ct, cct);
 				if (c.scrollRect != null || c.mask != null)
 					c.renderClipped(target, nm, nct);
+				else if (c.filters != null && c.filters.length > 0)
+					c.renderFiltered(target, nm, nct);
 				else
 					c.renderTree(target, nm, nct);
 			}

@@ -24,9 +24,22 @@ package flash.filters
 
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
-			var px:Vector.<uint> = read(source, sourceRect);
-			boxBlur(px, sourceRect.width, sourceRect.height, int(blurX / 2), int(blurY / 2), Math.max(1, quality));
-			write(target, px, sourceRect.width, sourceRect.height, destPoint);
+			FilterNative.blur(target, source, sourceRect, destPoint, blurX, blurY, quality);
+		}
+
+		override public function padX():int
+		{
+			return blurX > 0 ? Math.min(64, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality))) : 0;
+		}
+
+		override public function padY():int
+		{
+			return blurY > 0 ? Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality))) : 0;
+		}
+
+		override public function filterKey(h:Number):Number
+		{
+			return ((h * 0.97 + 2.0) * 0.97 + blurX * 3.1 + blurY * 5.3) * 0.97 + quality * 7.1;
 		}
 	}
 }

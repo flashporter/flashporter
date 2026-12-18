@@ -241,10 +241,14 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	bool viewPacked; /* a view whose block is a PACKED one (viewStride: its row length) */ \
 	uint32_t viewSlot; /* its place + 1 in the list of views (flash.c), 0 = none */ \
 	const void *viewOf; /* a view: the BitmapData whose block it looks at (the GPU draws the view from its texture) */ \
-	const void *gpuAlias; /* a whole copy of this GPU surface, made this frame (gpu.c alias_of): drawn from it */ \
-	uint32_t aliasFrame; /* ... Gpu_frameNo of the copy */ \
-	int32_t aliasAt; /* ... the command count then: the copy holds while nothing is drawn into the surface since */ \
-	uint32_t aliasEpoch; /* ... Gpu_epoch then */ \
+	const void *gpuAlias; /* a whole copy of this GPU surface (gpu.c alias_of): drawn from it */ \
+	uint32_t aliasSeq;   /* ... its drawSeq at the copy: it holds while nothing was drawn into the surface since */ \
+	uint32_t drawSeq;    /* how often something was recorded into this surface (gpu.c set_target) */ \
+	uint32_t copySeq;    /* ... after the last whole copy of another bitmap into it */ \
+	uint16_t copyFrames; /* whole copies into it one after the other with nothing else (gpu.c canvas_handed) */ \
+	uint8_t aliasOwned;  /* how often it needed a surface again after it gave its own up */ \
+	bool aliasGave;      /* it gave its surface up for this alias */ \
+	bool gpuRefused;     /* painted every frame, and there was no room for a surface */ \
 	uint8_t cpuState; /* a GPU surface's CPU pixels (flash/gpu.c canvas_now): 0 old, 1 the surface's picture, 2 newer */ \
 	uint32_t cpuEpoch; /* ... Gpu_epoch when the command that puts them back was recorded, 0 none */ \
 	struct BitmapData *cpuPatch; /* ... the bitmap that command draws: it has the same pixels */ \
@@ -302,7 +306,9 @@ void BitmapData_check(const struct BitmapData *bd, const char *where);
 #endif
 /* the CPU is about to read bd's pixels: those of a GPU surface are brought up to date first */
 void Gpu_cpuReads(const struct BitmapData *bd);
-#define BITMAP_READ(bd) do { if ((bd)->gpuAuto && (bd)->cpuState == 0) Gpu_cpuReads(bd); BITMAP_CHECK(bd, "READ"); } while (0)
+/* the same before a write into a whole copy of a GPU surface (gpuAlias) */
+void Gpu_aliasWritten(struct BitmapData *bd);
+#define BITMAP_READ(bd) do { if (((bd)->gpuAuto && (bd)->cpuState == 0) || (bd)->gpuAlias != NULL) Gpu_cpuReads(bd); BITMAP_CHECK(bd, "READ"); } while (0)
 /* the pending colour transform of bd applied to its pixels, before the CPU reads or writes them
    (flash.c BitmapData_colorTransform: Flixel's FlxSprite.calcFrame transforms its frame on every alpha or
    colour change; Snailiad's fading story pictures cost 18 ms a frame on the 3DS, 2026-11-21) */
@@ -348,7 +354,7 @@ extern void (*BitmapData_viewHook)(const struct BitmapData *bd); /* diagnosis: a
    commands take a copy of its pixels as they are now (flash/gpu.c Gpu_sourceWritten). They read the bitmap
    when played, after the write, and so drew its later pixels (audit GFX-02). */
 void Gpu_sourceWritten(struct BitmapData *bd);
-#define BITMAP_WRITTEN(bd) do { if ((bd)->gpuReadFrame != 0) Gpu_sourceWritten(bd); BITMAP_OWN(bd); (bd)->gen++; (bd)->gpuAlias = NULL; if ((bd)->gpuAuto && ((bd)->cpuState != 2 || (bd)->cpuEpoch != Gpu_epoch)) Gpu_cpuWrote(bd); BITMAP_CHECK(bd, "WRITTEN"); } while (0)
+#define BITMAP_WRITTEN(bd) do { if ((bd)->gpuReadFrame != 0) Gpu_sourceWritten(bd); BITMAP_OWN(bd); (bd)->gen++; if ((bd)->gpuAlias != NULL) Gpu_aliasWritten(bd); if ((bd)->gpuAuto && ((bd)->cpuState != 2 || (bd)->cpuEpoch != Gpu_epoch)) Gpu_cpuWrote(bd); BITMAP_CHECK(bd, "WRITTEN"); } while (0)
 
 /* new BitmapData(width, height, transparent=true, fillColor=0xFFFFFFFF) */
 BitmapData *BitmapData_new(int32_t width, int32_t height, bool transparent, uint32_t fillColor);
@@ -449,6 +455,12 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
 	const BitmapData *alphaBitmap, Point alphaPoint, bool mergeAlpha);
 
+/* threshold(source, sourceRect, destPoint, operation, threshold, color, mask, copySource): each pixel of the source's
+   part, ANDed with mask, is compared with threshold ("<" "<=" ">" ">=" "==" "!="); where it holds the target at
+   destPoint gets color, else (copySource) the source's pixel. Gives the number of pixels that were set. */
+uint32_t BitmapData_threshold(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	const char *operation, uint32_t threshold, uint32_t color, uint32_t mask, bool copySource);
+
 /* merge(source, sourceRect, destPoint, red, green, blue, alpha): per channel
    (source * multiplier + target * (256 - multiplier)) / 256 */
 void BitmapData_merge(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
@@ -462,6 +474,14 @@ void BitmapData_applyFilter(BitmapData *self, const BitmapData *source, Rectangl
 	Point destPoint, Any filter);
 
 void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTransform *colorTransform);
+
+/* paletteMap(source, sourceRect, destPoint, redArray, greenArray, blueArray, alphaArray): each pixel of source's
+   part becomes redArray[its red] + greenArray[its green] + blueArray[its blue] + alphaArray[its alpha] (an
+   unsigned 32-bit sum) at destPoint. A null (or empty) array keeps its channel (v << its shift); an index past
+   an array's end reads 0. */
+void BitmapData_paletteMap(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	const uint32_t *redArray, uint32_t redCount, const uint32_t *greenArray, uint32_t greenCount,
+	const uint32_t *blueArray, uint32_t blueCount, const uint32_t *alphaArray, uint32_t alphaCount);
 
 /* Blend modes accepted by draw(). NULL / "normal" is BLEND_NORMAL. BLEND_REPLACE is not a draw() name: it is the
    CPU player's GPUBLEND_REPLACE (the source's pixels, alpha included, overwrite the target). */

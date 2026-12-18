@@ -41,7 +41,8 @@ package
 			trace(p.children().length(), p.toXMLString());
 			p.appendChild(<k>again</k>);
 			trace(p.k, q.children().length());
-			// the text of an element, with spaces, entities, comments, CDATA and several parts
+			// the text of an element, with spaces, entities, comments, CDATA and several parts. Its children are four: the two texts
+			// are nodes of their own between <i/> and <j/> (XML_AUDIT X-03, T_XmlTextNodes)
 			var t:XML = new XML("<?xml version='1.0'?><!DOCTYPE t><!-- c --><t  one = '1'\ttwo=\"a &amp; b\">  first &lt; <i/>\n <!-- no --> second<![CDATA[<&>]]><?p i?><j\tx='&quot;'/></t>");
 			trace("[" + t.text() + "]", t.@one, t.@two, t.children().length(), t.j.@x);
 			trace(new XML("<e>\n\t </e>").toString().length);

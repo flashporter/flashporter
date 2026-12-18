@@ -493,12 +493,29 @@ static const As3MethodInfo *find_method(const As3Class *klass, const char *name,
 
 static Any callv_this(Any f, Any thisArg, int argc, const Any *argv);
 
+Any (*as3_dict_to_primitive)(Any object, int hint) = NULL;
+
+/* an AVM1 object as a primitive (as3_dict_to_primitive), or the object itself */
+static Any dict_primitive(const void *object, int hint)
+{
+	if (as3_dict_to_primitive == NULL || object == NULL || ((const As3Object *)object)->klass != &As3Dict_class) {
+		return any_obj(object);
+	}
+	return as3_dict_to_primitive(any_obj(object), hint);
+}
+
 const char *as3_obj_str(const void *object)
 {
 	if (object == NULL) {
 		return "null";
 	}
 	const As3Object *o = object;
+	if (o->klass == &As3Dict_class && as3_dict_to_primitive != NULL) {
+		Any v = dict_primitive(object, AS3_HINT_STRING);
+		if (v.tag <= ANY_T_STR) {
+			return any_String(v);
+		}
+	}
 	if (as3_is_list_class(o->klass)) {
 		return List_toString(object);
 	}
@@ -540,6 +557,12 @@ Number as3_obj_num(const void *object)
 		o->klass != &As3Closure_class && find_method(o->klass, "valueOf", AS3_SCOPE_PUBLIC, false) != NULL) {
 		Any v = dyn_callv(any_obj(object), "valueOf", 0, NULL);
 		if (v.tag <= ANY_T_STR) { /* a primitive */
+			return any_to_num(v);
+		}
+	}
+	if (o->klass == &As3Dict_class && as3_dict_to_primitive != NULL) {
+		Any v = dict_primitive(object, AS3_HINT_NUMBER);
+		if (v.tag <= ANY_T_STR) {
 			return any_to_num(v);
 		}
 	}
@@ -620,49 +643,128 @@ Number as3_str_num(const char *s)
 	return *end ? NAN : v;
 }
 
-/* parseFloat(s): unlike Number(s), it reads the longest decimal number at the start of s and ignores what
-   follows ("3.5e2px" is 350, "12abc" is 12), gives NaN for "" or no digits, and does not read hex
-   ("0x10" is 0). It was translated as Number(s), which gave NaN for "3.5e2px" and 0 for "". */
+static bool parse_float_space(char c)
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+/* 10^e by squaring, as LLVM's powi (Rust's f64::powi): not correctly rounded, and Flash's results show it
+   (parseFloat("+100e-100") is 9.999999999999998e-99, not 1e-98) */
+static Number parse_float_pow10(uint32_t e)
+{
+	Number r = 1.0, a = 10.0;
+	for (;;) {
+		if (e & 1u) {
+			r *= a;
+		}
+		e >>= 1;
+		if (e == 0) {
+			return r;
+		}
+		a *= a;
+	}
+}
+
+/* parseFloat(s): unlike Number(s), it reads the decimal number at the start of s and ignores what follows
+   ("3.5e2px" is 350, "12abc" is 12), gives NaN for "" or no digits, and does not read hex ("0x10" is 0). It was
+   translated as Number(s), which gave NaN for "3.5e2px" and 0 for "".
+   Read as avmplus does, with its quirks (Ruffle's string_to_f64 in core/src/avm2/value.rs, MIT OR Apache-2.0,
+   Copyright (c) 2018 Ruffle LLC, as SWFRecomp-CC ports it in SWFModernRuntime/src/avm2/avm2_value.c, MIT,
+   Copyright (c) 2024 LittleCube, (c) 2025-2026 PeerInfinity; Ruffle's avm2/parse_float):
+   - the digits are summed (result * 10 + digit), or, past 15 digits, read as one integer, then scaled by a
+     power of ten that is not correctly rounded: "-22222222.222222222" is -22222222.222222224;
+   - the exponent is a 32-bit integer that wraps: "1e4294967297" is 10 and "1e2147483648" is 0;
+   - "10e-" is NaN, while "10e" and "10e-x" are 10;
+   - with no digits, spaces and then "Infinity" give Infinity, followed by nothing or a space: ".   Infinity"
+     and "e10   Infinity" are Infinity, "Infinitya" is NaN.
+   It used strtod, which rounds correctly and saturates the exponent. */
 Number as3_parseFloat(const char *s)
 {
 	if (s == NULL) {
 		return NAN; /* parseFloat(null): parseFloat("null") */
 	}
-	while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r' || *s == '\f' || *s == '\v') {
+	while (parse_float_space(*s)) {
 		s++;
 	}
-	const char *p = s + (*s == '+' || *s == '-');
-	if (strncmp(p, "Infinity", 8) == 0) {
-		return *s == '-' ? -INFINITY : INFINITY;
-	}
-	size_t digits = 0;
+	bool neg = *s == '-';
+	const char *digits = s + (*s == '+' || *s == '-');
+	const char *p = digits;
+	int total = 0;
 	while (*p >= '0' && *p <= '9') {
-		p++, digits++;
+		p++, total++;
 	}
 	if (*p == '.') {
 		p++;
 		while (*p >= '0' && *p <= '9') {
-			p++, digits++;
+			p++, total++;
 		}
 	}
-	if (digits == 0) {
+	uint32_t exponent = 0; /* wraps as avmplus's int32 does: unsigned, so the wrap is defined in C */
+	if (*p == 'e' || *p == 'E') {
+		p++;
+		bool expNeg = *p == '-';
+		p += (*p == '+' || *p == '-');
+		if (expNeg && *p == 0) {
+			return NAN;
+		}
+		while (*p >= '0' && *p <= '9') {
+			exponent = exponent * 10u + (uint32_t)(*p - '0');
+			p++;
+		}
+		if (expNeg) {
+			exponent = 0u - exponent;
+		}
+	}
+	if (total == 0) {
+		while (parse_float_space(*p)) {
+			p++;
+		}
+		if (strncmp(p, "Infinity", 8) == 0 && (p[8] == 0 || parse_float_space(p[8]))) {
+			return neg ? -INFINITY : INFINITY;
+		}
 		return NAN;
 	}
-	if (*p == 'e' || *p == 'E') {
-		const char *q = p + 1;
-		q += (*q == '+' || *q == '-');
-		if (*q >= '0' && *q <= '9') {
-			while (*q >= '0' && *q <= '9') {
-				q++;
+	Number result = 0.0;
+	int32_t decimals = -1;
+	if (total > 15) {
+		/* one integer of all the digits, rounded once (Ruffle reads a BigInt) */
+		char small[64], *text = total < (int)sizeof small ? small : as3_alloc_atomic((size_t)total + 1);
+		int n = 0;
+		for (const char *q = digits; (*q >= '0' && *q <= '9') || (*q == '.' && decimals < 0); q++) {
+			if (*q == '.') {
+				decimals = 0;
+			} else {
+				decimals += decimals >= 0;
+				text[n++] = *q;
 			}
-			p = q;
+		}
+		text[n] = 0;
+		result = strtod(text, NULL);
+	} else {
+		for (const char *q = digits; (*q >= '0' && *q <= '9') || (*q == '.' && decimals < 0); q++) {
+			if (*q == '.') {
+				decimals = 0;
+			} else {
+				decimals += decimals >= 0;
+				result = result * 10.0 + (*q - '0');
+			}
 		}
 	}
-	size_t n = (size_t)(p - s);
-	char small[64], *text = n < sizeof small ? small : as3_alloc_atomic(n + 1);
-	memcpy(text, s, n);
-	text[n] = 0;
-	return strtod(text, NULL);
+	int32_t e = (int32_t)exponent;
+	if (decimals > 0) {
+		e = (int32_t)((uint32_t)e - (uint32_t)decimals);
+	}
+	if (e > 0) {
+		result *= parse_float_pow10((uint32_t)e);
+	} else if (e < 0) {
+		int64_t down = -(int64_t)e;
+		if (down > 307) {
+			result /= parse_float_pow10((uint32_t)(down - 307));
+			down = 307;
+		}
+		result /= parse_float_pow10((uint32_t)down);
+	}
+	return neg ? -result : result;
 }
 
 const char *as3_num_toString(Number n, int32_t radix)
@@ -1036,21 +1138,50 @@ static const StrInfo *str_info(const char *s)
 	return f;
 }
 
-/* as3_strlen of a string past its first 64 bytes: the characters from s on (s = start + 64) */
-int32_t as3_str_long_length(const char *s)
+/* how many of the first n bytes of s are ASCII characters one after the other (n, or where the text ends or another
+   character starts). Four bytes at a time: Naya's Quest asks for the length and the letter of a text for every letter
+   of every text it measures, and one new line of talk stood still for half a second in Azahar (2026-12-17) */
+static int32_t ascii_run(const char *s, int32_t n)
 {
-	const StrInfo *f = str_info(s - 64);
-	if (f != NULL) {
-		/* the first 64 bytes were counted by the caller */
-		int32_t head = 0;
-		for (int i = 0; i < 64; i++)
-			head += UNITS_OF(s[i - 64]);
-		return f->chars - head;
+	int32_t i = 0;
+#if !defined(__SANITIZE_ADDRESS__) /* (it reads to the end of the last word, past the text's 0) */
+	while (i < n && ((uintptr_t)(s + i) & 3) != 0) {
+		if ((signed char)s[i] <= 0) {
+			return i;
+		}
+		i++;
 	}
-	int32_t n = 0;
-	for (; *s != 0; s++)
-		n += UNITS_OF(*s);
-	return n;
+	for (; i < n; i += 4) {
+		uint32_t w;
+		memcpy(&w, s + i, 4);
+		if ((((w - 0x01010101u) | w) & 0x80808080u) != 0) {
+			break;
+		}
+	}
+	if (i >= n) {
+		return n;
+	}
+#endif
+	while (i < n && (signed char)s[i] > 0)
+		i++;
+	return i;
+}
+
+int32_t as3_strlen(const char *s)
+{
+	if (s == NULL) {
+		return 0;
+	}
+	int32_t n = ascii_run(s, 64), b = n;
+	if (n < 64) {
+		for (; b < 64 && s[b] != 0; b++)
+			n += UNITS_OF(s[b]);
+		if (b < 64) {
+			return n;
+		}
+	}
+	const StrInfo *f = str_info(s);
+	return f != NULL ? f->chars : n;
 }
 
 /* byte offset of UTF-16 unit number `units`; *half: that unit is the low half of the 4-byte
@@ -1062,7 +1193,10 @@ static int32_t byte_of_half(const char *s, int32_t units, bool *half)
 	}
 	StrInfo *from = NULL;
 	int32_t b = 0, asked = units;
-	if (units > 64) {
+	if (units <= 64) {
+		b = units > 0 ? ascii_run(s, units) : 0;
+		units -= b;
+	} else {
 		StrInfo *f = (StrInfo *)str_info(s);
 		if (f != NULL && f->ascii) {
 			return units < f->bytes ? units : f->bytes;
@@ -1223,7 +1357,13 @@ const char *as3_str_charAt(const char *s, int32_t i)
 
 Number as3_str_charCodeAt(const char *s, int32_t i)
 {
-	if (s == NULL || i < 0 || i >= as3_strlen(s)) {
+	if (s == NULL || i < 0) {
+		return NAN;
+	}
+	if (i < 64 && ascii_run(s, i + 1) == i + 1) {
+		return s[i];
+	}
+	if (i >= as3_strlen(s)) {
 		return NAN;
 	}
 	bool half;
@@ -1876,15 +2016,20 @@ static bool is_xml_list(Any v)
 
 /* E4X [[Equals]] of two nodes (ECMA-357 9.1.1.9, Ruffle avm2/e4x.rs E4XNode::equals): the same name, the same
    attributes in any order, the same text and the same children in order. ADAPTATION: no namespaces (XML_AUDIT
-   X-02), and the text of an element is one string here, not text nodes among its children (X-03). */
+   X-02). An element with text alone and one holding it as its one text node (X-03) are the same: their text is. */
 static bool xml_node_eq(const As3Xml *x, const As3Xml *y)
 {
 	if (x == y) {
 		return true;
 	}
-	if (strcmp(x->name ? x->name : "", y->name ? y->name : "") != 0 || x->attrCount != y->attrCount ||
-		strcmp(x->text ? x->text : "", y->text ? y->text : "") != 0 || x->childList->length != y->childList->length) {
+	if (x->kind != y->kind || strcmp(x->name ? x->name : "", y->name ? y->name : "") != 0 || x->attrCount != y->attrCount ||
+		strcmp(x->text ? x->text : "", y->text ? y->text : "") != 0) {
 		return false;
+	}
+	if (x->childList->length != y->childList->length) {
+		const As3List *one = x->childList->length == 1 ? x->childList : y->childList;
+		uint32_t other = x->childList->length == 1 ? y->childList->length : x->childList->length;
+		return other == 0 && one->length == 1 && is_xml(LIST_AT(one, 0)) && ((const As3Xml *)LIST_AT(one, 0).u.p)->kind == XML_TEXT;
 	}
 	for (uint32_t i = 0; i < x->attrCount; i++) {
 		bool found = false;
@@ -1958,6 +2103,14 @@ bool any_eq_slow(Any a, Any b)
 	if (a.tag == ANY_T_STR && b.tag == ANY_T_STR) {
 		return strcmp(a.u.s, b.u.s) == 0;
 	}
+	if (as3_dict_to_primitive != NULL && (a.tag == ANY_T_OBJ) != (b.tag == ANY_T_OBJ)) {
+		/* an AVM1 object against a primitive: the object's ToPrimitive (ECMA-262 11.9.3, 20 and 21) */
+		Any pa = a.tag == ANY_T_OBJ ? dict_primitive(a.u.p, AS3_HINT_NONE) : a;
+		Any pb = b.tag == ANY_T_OBJ ? dict_primitive(b.u.p, AS3_HINT_NONE) : b;
+		if (pa.tag != ANY_T_OBJ && pb.tag != ANY_T_OBJ) {
+			return any_eq(pa, pb);
+		}
+	}
 	if (a.tag >= ANY_T_OBJ || b.tag >= ANY_T_OBJ) {
 		int x = e4x_eq(a, b);
 		if (x >= 0) {
@@ -2021,6 +2174,21 @@ const char *any_String(Any a)
 
 Any any_add_slow(Any a, Any b)
 {
+	if (a.tag == ANY_T_OBJ && b.tag == ANY_T_OBJ && a.u.p != NULL && b.u.p != NULL &&
+		((const As3Object *)a.u.p)->klass == &As3Xml_class && ((const As3Object *)b.u.p)->klass == &As3Xml_class) {
+		return as3_xml_add(a, b); /* two untyped XML values: an XMLList of both (E4X), not their text */
+	}
+	if (as3_dict_to_primitive != NULL) { /* an AVM1 object: ToPrimitive with no hint, its valueOf first */
+		if (a.tag == ANY_T_OBJ) {
+			a = dict_primitive(a.u.p, AS3_HINT_NONE);
+		}
+		if (b.tag == ANY_T_OBJ) {
+			b = dict_primitive(b.u.p, AS3_HINT_NONE);
+		}
+		if (a.tag == ANY_T_NUM && b.tag == ANY_T_NUM) {
+			return any_num(a.u.n + b.u.n);
+		}
+	}
 	if (a.tag == ANY_T_STR || b.tag == ANY_T_STR || a.tag == ANY_T_OBJ || b.tag == ANY_T_OBJ) {
 		const char *sa = any_to_str(a), *sb = any_to_str(b);
 		return any_str(AS3_CAT(sa ? sa : "null", sb ? sb : "null"));
@@ -2196,12 +2364,55 @@ static void vector_fixed_error(const As3List *l)
 	}
 }
 
+static As3Dict *dyn_props(void *object, const As3Class *klass, bool create);
+
+/* an Array index too far to be a place in items: LIST_LENGTH_MAX .. 2^32-2 (As3List.farLength) */
+static bool list_far_index(Number n)
+{
+	return n >= (Number)LIST_LENGTH_MAX && n <= 4294967294.0 && n == as3_floor(n);
+}
+
+/* an Array's item kept by name: a far place, or a number that is no index (a[-1], a[1.5]): Flash's names */
+static Any list_named_get(const As3List *l, Number n)
+{
+	As3Dict *props = dyn_props((void *)l, l->klass, false);
+	return props != NULL ? Dict_gets(props, any_to_str(any_num(n))) : ANY_UNDEF;
+}
+
+static Any list_named_set(As3List *l, Number n, Any v)
+{
+	Dict_sets(dyn_props(l, l->klass, true), any_to_str(any_num(n)), v);
+	if (list_far_index(n) && n + 1 > (Number)l->farLength) {
+		l->farLength = (uint32_t)(n + 1);
+	}
+	return v;
+}
+
 Any List_getMiss(const As3List *l, int32_t i)
 {
 	if (l != NULL && l->vector) {
 		vector_index_error(i, l->length);
 	}
+	if (l != NULL && (i < 0 || (uint32_t)i >= LIST_LENGTH_MAX)) {
+		return list_named_get(l, i);
+	}
 	return ANY_UNDEF;
+}
+
+Any List_getNMiss(As3List *l, Number n)
+{
+	if (l == NULL || l->vector) {
+		return List_get(l, AS3_INT(n));
+	}
+	return list_named_get(l, n);
+}
+
+Any List_setNMiss(As3List *l, Number n, Any v)
+{
+	if (l == NULL || l->vector) {
+		return List_set(l, AS3_INT(n), v);
+	}
+	return list_named_set(l, n, v);
 }
 
 As3List *Vector_make(As3List *l, bool fixed)
@@ -2254,6 +2465,20 @@ static void list_clear_tail(As3List *l, uint32_t from, uint32_t to)
 
 static void list_sync(As3List *l);
 
+/* the far places (As3List.farLength) at n or past it go: their names are taken out of the Array's properties */
+static void list_drop_far(As3List *l, uint32_t n)
+{
+	As3Dict *props = dyn_props(l, l->klass, false);
+	for (uint32_t i = 0; props != NULL && i < props->length; i++) {
+		const char *key = props->keys[i]; /* NULL: a deleted key's hole (Dict_delete keeps the others in place) */
+		Number at = key != NULL ? as3_str_num(key) : NAN;
+		if (list_far_index(at) && at >= (Number)n && as3_streq(any_to_str(any_num(at)), key)) {
+			Dict_delete(props, key);
+		}
+	}
+	l->farLength = 0;
+}
+
 uint32_t List_setLength(As3List *l, uint32_t n, Any fill)
 {
 	if (l == NULL) { /* `a.length = n` on a null Array: TypeError #1009, as in Flash (it crashed; audit M3) */
@@ -2262,6 +2487,15 @@ uint32_t List_setLength(As3List *l, uint32_t n, Any fill)
 	}
 	if (n != l->length) {
 		vector_fixed_error(l);
+	}
+	if (l->farLength > n || (n > LIST_LENGTH_MAX && !l->vector)) {
+		/* an Array's far places (As3List.farLength): a shorter length drops those at or past it; a length past
+		   the largest list leaves the items as they are, as Flash's sparse Array */
+		list_drop_far(l, n);
+		if (n > LIST_LENGTH_MAX) {
+			l->farLength = n;
+			return n;
+		}
 	}
 	if (n > LIST_LENGTH_MAX) {
 		/* ADAPTATION: Flash Player keeps a sparse Array of any uint length; ours are dense, so a length
@@ -2382,7 +2616,12 @@ Any List_set(As3List *l, int32_t i, Any v)
 	if (l != NULL && l->vector && (i < 0 || (uint32_t)i > l->length || (l->vector == 2 && (uint32_t)i == l->length))) {
 		vector_index_error(i, l->length);
 	}
-	if (l == NULL || i < 0) {
+	if (l != NULL && (i < 0 || (uint32_t)i >= LIST_LENGTH_MAX)) {
+		/* a[-1] = v: the name "-1", as in Flash (it was dropped); a far place by its name, not as billions of
+		   empty places (As3List.farLength) */
+		return list_named_set(l, i, v);
+	}
+	if (l == NULL) {
 		return v;
 	}
 	int16_t s;
@@ -3442,11 +3681,68 @@ bool Dict_has(const As3Dict *d, const char *key)
 	return dict_find(d, key) >= 0;
 }
 
+/* the names a program set not enumerable with setPropertyIsEnumerable(name, false), by the dictionary that holds
+   the properties (an Object itself, or a dynamic object's dyn_props), with weak keys: a { name: true } dictionary.
+   for..in, for each, JSON.stringify and propertyIsEnumerable leave such a name out (avmplus DontEnum); it was a
+   no-op (Ruffle's json_stringify) */
+static As3Dict *dontEnum;
+
+static As3Dict *dont_enum_names(const As3Dict *props, bool create)
+{
+	if (props == NULL || (dontEnum == NULL && !create) || props == dontEnum) {
+		return NULL;
+	}
+	if (dontEnum == NULL) {
+		dontEnum = Dict_newWeak(true);
+		as3_gc_add_root(&dontEnum, sizeof dontEnum);
+	}
+	as3_dict_purge_weak(dontEnum);
+	Any v = Dict_get(dontEnum, any_obj((void *)props));
+	if (v.tag == ANY_T_OBJ) {
+		return v.u.p;
+	}
+	if (!create) {
+		return NULL;
+	}
+	As3Dict *names = Dict_new();
+	Dict_set(dontEnum, any_obj((void *)props), any_obj(names));
+	return names;
+}
+
+static bool dont_enum(const As3Dict *names, const char *key)
+{
+	return names != NULL && key != NULL && Dict_has(names, key);
+}
+
+/* setPropertyIsEnumerable on the properties dictionary props: only a property it has (avmplus
+   InlineHashtable::setAtomPropertyIsEnumerable leaves a missing name alone) */
+static void set_enumerable(As3Dict *props, Any name, Any enumerable)
+{
+	const char *key = any_to_str(name);
+	if (props == NULL || !Dict_has(props, key ? key : "null")) {
+		return;
+	}
+	if (any_to_bool(enumerable)) {
+		As3Dict *names = dont_enum_names(props, false);
+		if (names != NULL) {
+			Dict_delete(names, key ? key : "null");
+		}
+	} else {
+		Dict_sets(dont_enum_names(props, true), key ? key : "null", any_bool(true));
+	}
+}
+
 bool Dict_delete(As3Dict *d, const char *key)
 {
 	int32_t i = dict_find(d, key);
 	if (i < 0) {
 		return true;
+	}
+	if (dontEnum != NULL) { /* a property made again later is enumerable, as in Flash */
+		As3Dict *names = dont_enum_names(d, false);
+		if (names != NULL) {
+			Dict_delete(names, key);
+		}
 	}
 	d->keys[i] = NULL; /* a hole: skipped by the loops, never reused */
 	d->values[i] = ANY_UNDEF;
@@ -4959,6 +5255,32 @@ static ClassExtra *class_extra(const As3Class *k, bool create)
 	return e;
 }
 
+/* an object's own run-time properties (an Object's members, a.foo = 3 on an Array or a dynamic class's object)
+   and a class's prototype object, NULL when it has none. AVM1's for (k in o) reads both (avm1.c Avm1_enumerate2). */
+As3Dict *as3_own_props(Any object)
+{
+	if (object.tag != ANY_T_OBJ || object.u.p == NULL) {
+		return NULL;
+	}
+	const As3Class *k = ((As3Object *)object.u.p)->klass;
+	return k == &As3Dict_class ? object.u.p : dyn_props(object.u.p, k, false);
+}
+
+As3Dict *as3_class_prototype(const As3Class *k)
+{
+	ClassExtra *e = class_extra(k, false);
+	return e != NULL ? e->proto : NULL;
+}
+
+static Any builtin_method_thunk(void *self, int argc, const Any *argv);
+
+/* an engine function (a built-in method of a prototype), not one the game made */
+bool as3_is_builtin_fn(Any value)
+{
+	return value.tag == ANY_T_OBJ && value.u.p != NULL && ((As3Object *)value.u.p)->klass == &As3Closure_class &&
+		((As3Closure *)value.u.p)->thunk == builtin_method_thunk;
+}
+
 const As3Class *as3_builtin_class(const char *name)
 {
 	if (strcmp(name, "Array") == 0) {
@@ -5012,11 +5334,38 @@ static Any builtin_method_thunk(void *self, int argc, const Any *argv)
 	return dyn_callv_in(AS3_SCOPE_ALL, t, (const char *)self, argc, argv);
 }
 
+/* Object.prototype.toString (and toLocaleString, the same function in Flash) called on any value, as in
+   `Object.prototype.toString.call(e)`: "[object Name]" of the class the value really is, never the class's own
+   toString ("[object TypeError]" for an error, where e.toString() is "TypeError: Error #..."). Reading it
+   gave undefined, then TypeError #1009 at .call (Ruffle's avm2/constructprop_method) */
+static Any object_tostring_thunk(void *self, int argc, const Any *argv)
+{
+	(void)self, (void)argc, (void)argv;
+	Any t = as3_take_this();
+	bool isClass = false;
+	const As3Class *k = t.tag == ANY_T_STR ? as3_builtin_class("String") : t.tag == ANY_T_BOOL ? as3_builtin_class("Boolean") :
+		t.tag == ANY_T_NUM ? as3_builtin_class("Number") : class_of(t, &isClass);
+	if (k == NULL) {
+		return any_str("[object Object]"); /* (null and undefined: the global object in Flash) */
+	}
+	return any_str(isClass ? AS3_CAT("[class ", k->name, "]") : AS3_CAT("[object ", k->name, "]"));
+}
+
+/* Object.prototype's other methods as values (.call(o, ...)): the object's own one, called on `this` */
+static const char *const OBJECT_METHODS[] = {"valueOf", "hasOwnProperty", "propertyIsEnumerable", "isPrototypeOf",
+	"setPropertyIsEnumerable", NULL};
+
 static void builtin_proto_fill(const As3Class *k, As3Dict *proto)
 {
-	const char *const *names = k == &As3List_class ? ARRAY_METHODS : k == as3_builtin_class("String") ? STRING_METHODS : NULL;
+	const char *const *names = k == &As3List_class ? ARRAY_METHODS : k == as3_builtin_class("String") ? STRING_METHODS :
+		k == &As3Dict_class ? OBJECT_METHODS : NULL;
 	for (int i = 0; names != NULL && names[i] != NULL; i++)
 		Dict_sets(proto, names[i], any_fn3(names[i], (void *)builtin_method_thunk, builtin_method_thunk));
+	if (k == &As3Dict_class) {
+		Any f = any_fn3(NULL, (void *)object_tostring_thunk, object_tostring_thunk);
+		Dict_sets(proto, "toString", f);
+		Dict_sets(proto, "toLocaleString", f);
+	}
 }
 
 /* a prototype's property for an object of class k (its class's, then its superclasses'), not one of
@@ -5033,7 +5382,7 @@ static bool proto_find(const As3Class *k, const char *name, Any *out)
 		}
 		Any v = Dict_gets(e->proto, name);
 		if (v.tag == ANY_T_OBJ && v.u.p != NULL && ((As3Object *)v.u.p)->klass == &As3Closure_class &&
-			((As3Closure *)v.u.p)->thunk == builtin_method_thunk) {
+			(((As3Closure *)v.u.p)->thunk == builtin_method_thunk || ((As3Closure *)v.u.p)->thunk == object_tostring_thunk)) {
 			return false;
 		}
 		*out = v;
@@ -5093,12 +5442,80 @@ static bool struct_getter(Any object, const char *name, Any *out)
 	return true;
 }
 
+/* flash.utils.Proxy (tools/as2c/lib/flash/utils/Proxy.as): an object of a subclass of it gets the names its class
+   does not declare through its getProperty, setProperty, callProperty, hasProperty, deleteProperty and, for for..in
+   and for each, nextNameIndex / nextName / nextValue. A name is passed as a QName with the public namespace (""), as
+   Flash passes `p.name` (Ruffle's avm2/proxy_* tests). ADAPTATION: as2c drops namespaces, so a name in another
+   namespace (p.ns::name, or a flash_proxy member) is not told apart. Before, such a read or call was "no such member" */
+static const As3Class *proxy_base(void)
+{
+	static const As3Class *base;
+	static bool looked;
+	if (!looked) {
+		looked = true;
+		for (int i = 0; As3_classTable[i] != NULL; i++) {
+			const As3ClassInfo *ci = info_of(As3_classTable[i]);
+			/* the library's Proxy: called Proxy, with no superclass, and declaring getProperty and nextValue */
+			if (strcmp(As3_classTable[i]->name, "Proxy") == 0 && As3_classTable[i]->super == NULL && ci != NULL) {
+				bool get = false, next = false;
+				for (uint32_t j = 0; j < ci->methodCount; j++) {
+					get = get || strcmp(ci->methods[j].name, "getProperty") == 0;
+					next = next || strcmp(ci->methods[j].name, "nextValue") == 0;
+				}
+				if (get && next) {
+					base = As3_classTable[i];
+				}
+			}
+		}
+	}
+	return base;
+}
+
+static bool is_proxy(const As3Class *k)
+{
+	const As3Class *base = proxy_base();
+	for (; base != NULL && k != NULL; k = k->super) {
+		if (k == base) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static Any proxy_call(Any object, const char *method, int argc, const Any *argv)
+{
+	const As3MethodInfo *m = find_method(((As3Object *)object.u.p)->klass, method, AS3_SCOPE_ALL, false);
+	if (m == NULL || m->thunk == NULL) {
+		missing("Proxy method", object, method);
+		return ANY_UNDEF;
+	}
+	return m->thunk(object.u.p, argc, argv);
+}
+
+static Any proxy_name(const char *name)
+{
+	const As3Class *q = as3_class_named("QName");
+	if (q == NULL) {
+		return any_str(name);
+	}
+	Any args[2] = {any_str(""), any_str(name)};
+	return as3_newv(q, 2, args);
+}
+
 Any dyn_get(Any object, const char *name)
 {
 	return dyn_get_in(AS3_SCOPE_ALL, object, name);
 }
 
+static bool plain_instance(const As3Class *k);
+static Any get_in(As3DynSite *getterSite, const As3Class *scope, Any object, const char *name);
 Any dyn_get_in(const As3Class *scope, Any object, const char *name)
+{
+	return get_in(NULL, scope, object, name);
+}
+
+/* getterSite: the place of the program (dyn_get_site_slow), told when the member is a getter of the object's class; or NULL */
+static Any get_in(As3DynSite *getterSite, const As3Class *scope, Any object, const char *name)
 {
 	bool isClass;
 	if (object.tag == ANY_T_POINT || object.tag == ANY_T_RECT || object.tag == ANY_T_RAW) {
@@ -5146,7 +5563,7 @@ Any dyn_get_in(const As3Class *scope, Any object, const char *name)
 		if (as3_is_list_class(k)) {
 			As3List *l = object.u.p;
 			if (strcmp(name, "length") == 0) {
-				return any_num(l->length);
+				return any_num(List_length(l));
 			}
 			if (strcmp(name, "fixed") == 0 && l->vector) {
 				return any_bool(Vector_get_fixed(l));
@@ -5226,6 +5643,10 @@ Any dyn_get_in(const As3Class *scope, Any object, const char *name)
 	snprintf(accessor, sizeof accessor, "get_%s", name); /* not a new string each read */
 	const As3MethodInfo *g = find_method(k, accessor, scope, isClass);
 	if (g != NULL && g->thunk != NULL) {
+		if (getterSite != NULL && !isClass && plain_instance(k)) {
+			getterSite->get = g->thunk;
+			getterSite->getKlass = k;
+		}
 		return g->thunk(isClass ? NULL : object.u.p, 0, NULL);
 	}
 	if (isClass) {
@@ -5238,6 +5659,10 @@ Any dyn_get_in(const As3Class *scope, Any object, const char *name)
 			return Dict_gets(e->props, name);
 		}
 	} else {
+		if (is_proxy(k)) {
+			Any qn = proxy_name(name);
+			return proxy_call(object, "getProperty", 1, &qn);
+		}
 		Any v;
 		if (proto_find(k, name, &v)) {
 			return v;
@@ -5299,7 +5724,7 @@ Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
 			/* `a.length = n` on an Array or Vector in an untyped variable: the list grows or shrinks, as a typed one
 			   (emit_expressions.py). It was a dynamic property that a read of length never saw (audit M4) */
 			Number n = any_to_num(value);
-			if (!(n >= 0 && n <= (Number)LIST_LENGTH_MAX && n == as3_floor(n))) {
+			if (!(n >= 0 && n <= (l->vector ? (Number)LIST_LENGTH_MAX : 4294967295.0) && n == as3_floor(n))) {
 				as3_throw(as3_make_error("RangeError", "Error #1005: Array length is not a valid integer.", 1005));
 				return value;
 			}
@@ -5353,6 +5778,11 @@ Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
 	const As3MethodInfo *s = find_method(k, accessor, scope, isClass);
 	if (s != NULL && s->thunk != NULL) {
 		s->thunk(isClass ? NULL : object.u.p, 1, &value);
+		return value;
+	}
+	if (!isClass && is_proxy(k)) {
+		Any args[2] = {proxy_name(name), value};
+		proxy_call(object, "setProperty", 2, args);
 		return value;
 	}
 	if (!isClass) {
@@ -5480,6 +5910,9 @@ Any dyn_get_site_slow(As3DynSite *site, const As3Class *scope, Any object, const
 		if ((k == site->klass && k != NULL) || site_recall(site, k)) {
 			return field_read(site->hit, object.u.p);
 		}
+		if (k == site->getKlass && k != NULL) {
+			return site->get(object.u.p, 0, NULL);
+		}
 		if (plain_instance(k)) {
 			const As3FieldInfo *f = find_field(k, name, false, scope);
 			if (f != NULL) {
@@ -5488,7 +5921,7 @@ Any dyn_get_site_slow(As3DynSite *site, const As3Class *scope, Any object, const
 			}
 		}
 	}
-	return dyn_get_in(scope, object, name);
+	return get_in(site, scope, object, name);
 }
 
 uint32_t List_seek_site(As3DynSite *site, const As3Class *scope, const As3List *l, uint32_t i, uint32_t n, const char *name, const char *key)
@@ -5720,10 +6153,12 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 			if (!Dict_has(d, name)) {
 				/* Object.prototype's methods */
 				if (strcmp(name, "hasOwnProperty") == 0 || strcmp(name, "propertyIsEnumerable") == 0) {
-					return any_bool(argc > 0 && Dict_has(d, any_to_str(argv[0]) ? any_to_str(argv[0]) : "null"));
+					const char *key = argc > 0 && any_to_str(argv[0]) ? any_to_str(argv[0]) : "null";
+					return any_bool(argc > 0 && Dict_has(d, key) && (name[0] == 'h' || !dont_enum(dont_enum_names(d, false), key)));
 				}
 				if (strcmp(name, "setPropertyIsEnumerable") == 0) {
-					return ANY_UNDEF; /* for..in here never lists a prototype's properties */
+					set_enumerable(d, argc > 0 ? argv[0] : ANY_UNDEF, argc > 1 ? argv[1] : ANY_UNDEF);
+					return ANY_UNDEF;
 				}
 				if (strcmp(name, "isPrototypeOf") == 0) {
 					return any_bool(false);
@@ -5847,7 +6282,7 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 		if (k == &As3Xml_class) {
 			As3Xml *x = object.u.p;
 			if (strcmp(name, "appendChild") == 0 && argc > 0) { return any_obj(Xml_appendChild(x, argv[0])); }
-			if (strcmp(name, "name") == 0) { return any_str(x->name); }
+			if (strcmp(name, "name") == 0) { return Xml_name(x) ? any_str(Xml_name(x)) : ANY_NULL; }
 			if (strcmp(name, "children") == 0) { return any_obj(Xml_children(x)); }
 			if (strcmp(name, "toString") == 0) { return any_str(Xml_toString(x)); }
 			if (strcmp(name, "toXMLString") == 0) { return any_str(Xml_toXMLString(x)); }
@@ -5857,7 +6292,10 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 			if (strcmp(name, "attributes") == 0) { return any_obj(Xml_attributes(x)); }
 			if (strcmp(name, "copy") == 0) { return any_obj(Xml_copy(x)); }
 			if (strcmp(name, "length") == 0) { return any_num(1); }
-			if (strcmp(name, "localName") == 0) { return any_str(x->name); }
+			if (strcmp(name, "localName") == 0) { return Xml_localName(x) ? any_str(Xml_localName(x)) : ANY_NULL; }
+			if (strcmp(name, "nodeKind") == 0) { return any_str(Xml_nodeKind(x)); }
+			if (strcmp(name, "hasSimpleContent") == 0) { return any_bool(Xml_hasSimpleContent(x)); }
+			if (strcmp(name, "hasComplexContent") == 0) { return any_bool(Xml_hasComplexContent(x)); }
 			if (strcmp(name, "parent") == 0) { return any_obj(x->parentNode); }
 			if (strcmp(name, "childIndex") == 0) { return any_num(Xml_childIndex(x)); }
 			if (strcmp(name, "hasOwnProperty") == 0 && argc > 0) { return any_bool(Xml_hasOwnProperty(x, any_to_str(argv[0]))); }
@@ -5902,6 +6340,13 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 			return callv_this(Dict_gets(e->props, name), object, argc, argv);
 		}
 	} else {
+		if (is_proxy(k)) {
+			Any *args = as3_alloc(((size_t)argc + 1) * sizeof *args);
+			args[0] = proxy_name(name);
+			for (int i = 0; i < argc; i++)
+				args[i + 1] = argv[i];
+			return proxy_call(object, "callProperty", argc + 1, args);
+		}
 		Any pf;
 		if (useProto && proto_find(k, name, &pf)) {
 			return callv_this(pf, object, argc, argv);
@@ -5944,7 +6389,12 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 			return any_bool(dyn_has_in(scope, object, any_str(key)));
 		}
 		As3Dict *props = dyn_props(object.u.p, k, false);
-		return any_bool(props != NULL && Dict_has(props, key));
+		return any_bool(props != NULL && Dict_has(props, key) && !dont_enum(dont_enum_names(props, false), key));
+	}
+	if (!isClass && strcmp(name, "setPropertyIsEnumerable") == 0 && (dyn_slot(object.u.p, k) != NULL || as3_is_list_class(k))) {
+		/* a dynamic object's run-time property; an Array's item stays enumerable */
+		set_enumerable(dyn_props(object.u.p, k, false), argc > 0 ? argv[0] : ANY_UNDEF, argc > 1 ? argv[1] : ANY_UNDEF);
+		return ANY_UNDEF;
 	}
 	/* Object.prototype.hasOwnProperty, inherited by every object: reached only when the class
 	   declares no own one (a native method such as Graphics.lineStyle counts as a member, as in
@@ -5972,7 +6422,16 @@ static bool byte_index(const As3Class *k, Any key, int32_t *index)
 	return *index == key.u.n;
 }
 
-/* a canonical Array/Vector index key: a whole number 0 .. 2^31-1, or its decimal text ("1", not "01"/"1.5") */
+/* an Array index: a whole number 0 .. 2^32-2, as in Flash. The number key (list_index_key: a[k], a[k] = v) and
+   the text key (list_index_text: "k" in a, delete a["k"]) both go by this one rule; a place from LIST_LENGTH_MAX on is
+   kept by its name (As3List.farLength). They had different limits (2^31-1 and 2^32-1): after a[2147483647] = v,
+   "2147483647" in a was false */
+static bool list_index_number(Number n)
+{
+	return n >= 0 && n <= 4294967294.0 && n == as3_floor(n);
+}
+
+/* a canonical Array/Vector index key: a list_index_number, or its decimal text ("1", not "01"/"1.5") */
 static bool list_index_key(Any key, uint32_t *out)
 {
 	Number n;
@@ -5986,18 +6445,18 @@ static bool list_index_key(Any key, uint32_t *out)
 	} else {
 		return false;
 	}
-	if (!(n >= 0 && n < 2147483647.0 && n == as3_floor(n))) {
+	if (!list_index_number(n)) {
 		return false;
 	}
 	*out = (uint32_t)n;
 	return true;
 }
 
-/* text that names an Array's item: a whole number 0..2^32-2 written as such ("1", not "1.5", "01" nor "1e0");
+/* text that names an Array's item: a list_index_number written as such ("1", not "1.5", "01" nor "1e0");
    n is the text's number. Any other text is a dynamic property's name, as in Flash (audit LSCAN-04, L2) */
 static bool list_index_text(const char *s, Number n)
 {
-	return !isnan(n) && n >= 0 && n == as3_floor(n) && n < 4294967295.0 && as3_streq(any_to_str(any_num(n)), s);
+	return !isnan(n) && list_index_number(n) && as3_streq(any_to_str(any_num(n)), s);
 }
 
 Any dyn_index_in(const As3Class *scope, Any object, Any key)
@@ -6007,7 +6466,7 @@ Any dyn_index_in(const As3Class *scope, Any object, Any key)
 		int32_t at;
 		uint32_t listAt;
 		if (as3_is_list_class(k) && list_index_key(key, &listAt)) {
-			return List_get(object.u.p, (int32_t)listAt);
+			return List_getN(object.u.p, listAt);
 		}
 		if (k == &As3Dict_class) {
 			return Dict_get(object.u.p, key);
@@ -6046,7 +6505,7 @@ Any dyn_index_set_in(const As3Class *scope, Any object, Any key, Any value)
 		int32_t at;
 		uint32_t listAt;
 		if (as3_is_list_class(k) && list_index_key(key, &listAt)) {
-			return List_set(object.u.p, (int32_t)listAt, value);
+			return List_setN(object.u.p, listAt, value);
 		}
 		if (k == &As3Dict_class) {
 			return Dict_set(object.u.p, key, value);
@@ -6088,13 +6547,18 @@ bool dyn_has_in(const As3Class *scope, Any object, Any name)
 			/* an index is a whole number written as such ("1", not "0.5" nor "01"); "length" is there;
 			   any other name is a dynamic property (audit LSCAN-04) */
 			Number i = as3_str_num(n);
-			if (list_index_text(n, i)) {
+			if (list_index_text(n, i) && (i < LIST_LENGTH_MAX || ((As3List *)object.u.p)->vector)) {
 				return i < ((As3List *)object.u.p)->length && list_has_item((As3List *)object.u.p, (uint32_t)i);
 			}
 			if (strcmp(n, "length") == 0) {
 				return true;
 			}
 		}
+	}
+	if (!isClass && is_proxy(k) && find_field(k, n, false, scope) == NULL && find_method(k, n, scope, false) == NULL &&
+		find_method(k, AS3_CAT("get_", n), scope, false) == NULL) {
+		/* `name in p` passes the name as it was given (a String), not a QName (Ruffle's proxy_hasproperty) */
+		return any_to_bool(proxy_call(object, "hasProperty", 1, &name));
 	}
 	if (!isClass) {
 		As3Dict *props = dyn_props(object.u.p, k, false);
@@ -6130,16 +6594,22 @@ static bool xml_delete(As3Xml *x, const char *name)
 			}
 		return true;
 	}
+	bool all = strcmp(name, "*") == 0, nodes = x->childList->length > 0;
 	As3List *kept = List_new();
 	for (uint32_t i = 0; i < x->childList->length; i++) {
 		As3Xml *c = LIST_AT(x->childList, i).u.p;
-		if (strcmp(name, "*") == 0 || strcmp(c->name, name) == 0) {
+		if (all || (c->kind == XML_ELEMENT && strcmp(c->name, name) == 0)) { /* a text node has no name; x.* takes it too */
 			c->parentNode = NULL;
 		} else {
 			List_push(kept, LIST_AT(x->childList, i));
 		}
 	}
 	AS3_STORE_WB(As3List *, x->childList, kept);
+	if (all) {
+		x->text = ""; /* <s>hi</s>: its text was its one child (X-03) */
+	} else if (nodes) {
+		Xml_retext(x); /* text is its text nodes together */
+	}
 	return true;
 }
 
@@ -6166,19 +6636,27 @@ bool dyn_delete(Any object, Any key)
 		if (!list_index_key(key, &listAt)) {
 			listAt = 0xffffffffu;
 		}
-		Any item = listAt != 0xffffffffu ? List_get(list, (int32_t)listAt) : ANY_UNDEF;
+		Any item = listAt != 0xffffffffu ? List_getN(list, listAt) : ANY_UNDEF;
 		As3Xml *x = item.tag == ANY_T_OBJ && item.u.p != NULL && ((As3Object *)item.u.p)->klass == &As3Xml_class ? item.u.p : NULL;
 		if (x != NULL) {
 			if (listAt != 0xffffffffu && listAt < list->length) {
 				List_splice(list, (int32_t)listAt, 1, NULL);
 			}
 			if (x->parentNode != NULL) {
-				As3List *siblings = x->parentNode->childList;
-				if (siblings != list) {
+				As3Xml *parent = x->parentNode;
+				As3List *siblings = parent->childList;
+				bool gone = siblings == list;
+				if (!gone) {
 					int32_t at = List_indexOf(siblings, item);
 					if (at >= 0) {
 						List_splice(siblings, at, 1, NULL);
+						gone = true;
 					}
+				}
+				if (gone && x->kind == XML_TEXT) {
+					Xml_retext(parent); /* text is its text nodes together (X-03) */
+				} else if (!gone && x->kind == XML_TEXT && siblings->length == 0) { /* the one text of <s>hi</s> */
+					parent->text = "";
 				}
 				x->parentNode = NULL;
 			}
@@ -6189,7 +6667,8 @@ bool dyn_delete(Any object, Any key)
 		/* delete a[i] on an Array: the item becomes a hole, the length stays (audit LSCAN-10) */
 		As3List *l = object.u.p;
 		Number i = key.tag == ANY_T_NUM ? key.u.n : as3_str_num(key.u.s);
-		if (l->vector == 0 && !isnan(i) && i >= 0 && i == as3_floor(i) && i < 4294967295.0 &&
+		/* a far place (As3List.farLength) is a named property: deleted below, the length stays */
+		if (l->vector == 0 && !isnan(i) && i >= 0 && i == as3_floor(i) && i < (Number)LIST_LENGTH_MAX &&
 		    (key.tag == ANY_T_NUM || as3_streq(any_to_str(any_num(i)), key.u.s))) {
 			if (i < l->length) {
 				list_put_hole(l, (uint32_t)i);
@@ -6201,6 +6680,16 @@ bool dyn_delete(Any object, Any key)
 	if (object.tag == ANY_T_OBJ && ((As3Object *)object.u.p)->klass == &As3Dict_class) {
 		return Dict_delete(object.u.p, key_str(key)) /* an object key: by identity */;
 	}
+	if (object.tag == ANY_T_OBJ && object.u.p != NULL && is_proxy(((As3Object *)object.u.p)->klass)) {
+		const As3Class *k = ((As3Object *)object.u.p)->klass;
+		const char *n = any_to_str(key);
+		n = n != NULL ? n : "null";
+		if (find_field(k, n, false, AS3_SCOPE_ALL) != NULL || find_method(k, n, AS3_SCOPE_ALL, false) != NULL) {
+			return false; /* a declared member is not deleted, and deleteProperty is not asked (proxy_deleteproperty) */
+		}
+		Any qn = proxy_name(n);
+		return any_to_bool(proxy_call(object, "deleteProperty", 1, &qn));
+	}
 	if (object.tag == ANY_T_OBJ) {
 		As3Dict *props = dyn_props(object.u.p, ((As3Object *)object.u.p)->klass, false);
 		if (props != NULL) {
@@ -6210,12 +6699,29 @@ bool dyn_delete(Any object, Any key)
 	return false;
 }
 
+/* for..in (names) or for each (values) over a Proxy: nextNameIndex from 0 until it gives 0 */
+static As3List *proxy_enumerate(Any object, bool values)
+{
+	As3List *out = List_new();
+	Any index = any_num(0);
+	for (;;) {
+		index = any_num(AS3_INT(any_to_num(proxy_call(object, "nextNameIndex", 1, &index))));
+		if (index.u.n <= 0) {
+			return out;
+		}
+		List_push(out, proxy_call(object, values ? "nextValue" : "nextName", 1, &index));
+	}
+}
+
 As3List *any_values(Any object)
 {
 	if (object.tag != ANY_T_OBJ) {
 		return NULL;
 	}
 	const As3Class *k = ((As3Object *)object.u.p)->klass;
+	if (is_proxy(k)) {
+		return proxy_enumerate(object, true);
+	}
 	if (as3_is_list_class(k)) {
 		return object.u.p;
 	}
@@ -6227,9 +6733,10 @@ As3List *any_values(Any object)
 	As3List *out = List_new();
 	const As3Dict *d = k == &As3Dict_class ? object.u.p : dyn_props(object.u.p, k, false);
 	as3_dict_purge_weak((As3Dict *)d);
+	const As3Dict *hidden = dont_enum_names(d, false);
 	if (d != NULL) {
 		for (uint32_t i = 0; i < d->length; i++)
-			if (d->keys[i] != NULL) {
+			if (d->keys[i] != NULL && !dont_enum(hidden, d->keys[i])) {
 				List_push(out, d->values[i]);
 			}
 	}
@@ -6243,6 +6750,9 @@ As3List *any_keys(Any object)
 		return out;
 	}
 	const As3Class *k = ((As3Object *)object.u.p)->klass;
+	if (is_proxy(k)) {
+		return proxy_enumerate(object, false);
+	}
 	if (as3_is_list_class(k)) {
 		for (uint32_t i = 0; i < ((As3List *)object.u.p)->length; i++)
 			if (list_has_item((As3List *)object.u.p, i)) { /* a hole is not enumerated; a set undefined is (LSCAN-11) */
@@ -6254,8 +6764,9 @@ As3List *any_keys(Any object)
 		if (d != NULL && d->weakKeys && d->weakSweep != as3_gc_runs) {
 			dict_purge((As3Dict *)d);
 		}
+		const As3Dict *hidden = dont_enum_names(d, false);
 		for (uint32_t i = 0; d != NULL && i < d->length; i++) {
-			if (d->keys[i] == NULL) {
+			if (d->keys[i] == NULL || dont_enum(hidden, d->keys[i])) {
 				continue;
 			}
 			Any key = d->keyObjects != NULL ? d->keyObjects[i] : ANY_UNDEF;
@@ -6445,6 +6956,39 @@ Any as3_newv(const void *klass, int argc, const Any *argv)
 	}
 	as3_warn("new on a class value: no constructor thunk", k->name);
 	return ANY_NULL;
+}
+
+/* `new f(...)` where f is a value of no known class (`new (o.f)()`, `var f:* = ...; new f()`): a Class value
+   goes to as3_newv. A function expression or `new Function()` builds an object, as a constructor function
+   does in Flash: a new Object is `this` in the call, and the call's result is used when it is an object.
+   A method of a class is not a constructor (TypeError #1064), and any other value, null and undefined
+   included, is TypeError #1007. Before, as3_newv read such a value as an [Embed] file's path */
+static const char *closure_name(const As3Closure *c)
+{
+	for (const As3ClassInfo *ci = As3_reflectTable; ci != NULL && ci->klass != NULL; ci++)
+		for (uint32_t i = 0; i < ci->methodCount; i++)
+			if (ci->methods[i].fn == c->fn) {
+				return ci->methods[i].name;
+			}
+	return "function";
+}
+
+Any as3_new_value(Any klass, int argc, const Any *argv)
+{
+	if (klass.tag == ANY_T_CLASS || klass.tag == ANY_T_STR) { /* a String: an [Embed] path, as before */
+		return as3_newv(any_to_classref(klass), argc, argv);
+	}
+	As3Closure *c = closure_of(klass);
+	if (c == NULL) {
+		as3_throw(as3_make_error("TypeError", "Error #1007: Instantiation attempted on a non-constructor.", 1007));
+	}
+	if (c->length < 0) {
+		const char *name = closure_name(c);
+		as3_throw(as3_make_error("TypeError", AS3_CAT("Error #1064: Cannot call method ", name != NULL ? name : "function", " as constructor."), 1064));
+	}
+	Any made = any_obj(Dict_new());
+	Any r = callv_this(klass, made, argc, argv);
+	return r.tag == ANY_T_OBJ || r.tag == ANY_T_CLASS ? r : made;
 }
 
 /* ---- small helpers for translated code ------------------------------------------------------------------- */

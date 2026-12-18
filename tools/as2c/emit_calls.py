@@ -96,7 +96,11 @@ class EmitCalls:
                     continue
                 # Array -> a C array of uint / Number / Point, and its count when the next C parameter is one
                 # (Kingdom: perlinNoise(..., [offset]) went to C as `(const Point *)LIST(...), 0`)
-                if cct in self.w.C_ARRAYS and (e.ct or self.ctype(e.t)) in ("As3List *", "Any", "void *"):
+                single_point = cct in ("const Point *", "Point *") and not (ci + 1 < len(cparams) and cparams[ci + 1][0] in ("uint32_t", "int32_t")) \
+                    and e.t in ("*", "Object", "Point")
+                # (a Point parameter with no count after it is one Point, not an array of them: Point.distance(list[i], p),
+                # Big Pixel Racing's Vehicle.setPathInfo, went through List_c_points and crashed)
+                if cct in self.w.C_ARRAYS and not single_point and (e.ct or self.ctype(e.t)) in ("As3List *", "Any", "void *"):
                     elem = cct.replace("const ", "").replace("*", "").strip()
                     has_count = ci + 1 < len(cparams) and cparams[ci + 1][0] in ("uint32_t", "int32_t")
                     if anode is not None and anode.kind == "Array" and anode.items:
@@ -352,9 +356,11 @@ class EmitCalls:
         if name == "Boolean":
             return E(self.as_bool(args[0]), "Boolean")
         if name == "parseInt":
+            # the argument is a String: undefined is null there, read as "null" (as3.h parseIntRadix), not "undefined"
+            s = self.conv(args[0], "String")
             if len(args) > 1:  # the radix (as3.h parseIntRadix; it was dropped: T_ParseInt)
-                return E("parseIntRadix(%s, %s)" % (self.text(args[0]), self.conv(args[1], "int", "int32_t")), "Number")
-            return E("parseInt(%s)" % self.text(args[0]), "Number")
+                return E("parseIntRadix(%s, %s)" % (s, self.conv(args[1], "int", "int32_t")), "Number")
+            return E("parseInt(%s)" % s, "Number")
         if name == "parseFloat":
             return E("as3_parseFloat(%s)" % self.text(args[0]), "Number")
         if name == "isNaN":
@@ -439,8 +445,7 @@ class EmitCalls:
     STRING_M = {"charAt", "charCodeAt", "indexOf", "lastIndexOf", "substr", "substring", "slice", "split", "toLowerCase", "toUpperCase",
                 "replace", "toString", "concat", "search", "match"}
     LIST_M = {"push", "pop", "shift", "unshift", "indexOf", "join", "concat", "slice", "splice", "reverse", "sort", "sortOn", "toString", "lastIndexOf"}
-    XML_M = {"name", "attribute", "child", "children", "elements", "appendChild", "toXMLString", "toString", "parent", "length", "attributes",
-             "copy", "localName", "text", "hasOwnProperty", "childIndex", "setName"}
+    XML_M = {"name", "namespace", "attribute", "child", "children", "elements", "appendChild", "toXMLString", "toString", "parent", "length", "attributes", "copy", "localName", "text", "hasOwnProperty", "childIndex", "setName", "nodeKind", "hasSimpleContent", "hasComplexContent"}
 
     def object_method_inherited(self, cname, name):
         """an instance of cname (a class of the program, or Object when None) takes Object.prototype's method
@@ -511,9 +516,22 @@ class EmitCalls:
             k = self.new_tmp("const char *")
             return E('(%s = %s, %s = %s != NULL ? %s : "null", strcmp(%s, "*") == 0 ? (int32_t)Xml_attributes(%s)->length : '
                      '(int32_t)Xml_hasOwnProperty(%s, AS3_CAT("@", %s)))' % (k, key, k, k, k, k, el, el, k), "int")
+        if oct_ == "As3Xml *" and name == "namespace" and len(n.args) <= 1:
+            # a Namespace is its URI (emit.py NAMESPACES): x.namespace() and x.namespace(prefix), as3rt.h Xml_namespace
+            if not n.args:
+                return E("any_str(Xml_namespace(%s))" % obj.c, "*", "Any")
+            ns = self.new_tmp("const char *")
+            return E("(%s = Xml_namespacePrefix(%s, %s), %s != NULL ? any_str(%s) : ANY_UNDEF)"
+                     % (ns, obj.c, self.text(self.expr(n.args[0])), ns, ns), "*", "Any")
         if oct_ == "As3Xml *" and name == "attribute" and len(n.args) == 1:
+            arg = self.expr(n.args[0])
+            if arg.t == "QName":
+                # x.attribute(new QName(uri, local)): the attribute of that namespace (as3rt.h Xml_attrQ)
+                q = self.new_tmp("QName *")
+                return E("(%s = %s, %s != NULL ? Xml_attrQ(%s, %s->uri, %s->localName) : Xml_attr(%s, \"null\"))"
+                         % (q, self.conv(arg, "QName", "QName *"), q, obj.c, q, q, obj.c), "String")
             # x.attribute("name") is x.@name
-            return self.xml_attr(obj.c, self.text(self.expr(n.args[0])))
+            return self.xml_attr(obj.c, self.text(arg))
         if name == "hasOwnProperty" and n.args:
             self.note_computed_member(obj, self.expr(n.args[0]))
             return E("dyn_has_in(AS3_SCOPE_PUBLIC, %s, %s)" % (self.conv(obj, "*", "Any"), self.conv(self.expr(n.args[0]), "*", "Any")), "Boolean")
@@ -592,7 +610,7 @@ class EmitCalls:
                 if len(items) == 1:
                     return E("List_%s(%s, %s)" % (name, obj.c, items[0]), "uint")
                 if not items:
-                    return E("%s->length" % obj.c, "uint")
+                    return E(("%s->length" if et else "List_length(%s)") % obj.c, "uint")
 
                 def several(_):
                     # one call for all the items: the receiver once, the items left to right, and inside a

@@ -88,6 +88,7 @@ typedef struct Avm1 {
 	Any returnValue;
 	As3List *arguments;
 	As3List *constantPool; /* ActionConstantPool of the frame (Push's constants) */
+	Any superHome;    /* the prototype the next called function was found on, for its super (a super call sets it) */
 	bool returned;
 	int depth;        /* function calls inside each other, stopped at AVM1_MAX_DEPTH */
 	/* the movie being played (Avm1Movie_new): a placed sprite is found here */
@@ -126,6 +127,13 @@ typedef struct Avm1 {
 	uint32_t advanceVisits;
 	void *mathClass; /* cached Math class pointer for fast Math.* dispatch */
 	void *prof; /* opt-in body profiler (Avm1_profEnable), NULL when disabled */
+	/* the sprites whose DoInitAction has run (bit per character id): Flash runs it once a movie */
+	uint8_t initDone[65536 / 8];
+	/* a goto made by running code: the target frame's DoActions wait here (clip, code, length per
+	   entry) and run once the outermost script has finished, as in Flash */
+	As3List *actionQueue;
+	bool queueGoto;     /* set around a goto's run_frame: its DoActions go to actionQueue */
+	bool drainingQueue; /* actionQueue is being run: a script that ends inside does not run it again */
 } Avm1;
 
 void Avm1_profEnable(Avm1 *vm, bool on);
@@ -302,13 +310,19 @@ typedef struct Avm1ClipData {
 	const char *const *labels;
 	const Avm1Place *places;
 	int placeCount;
-	/* DoInitAction: run once when the clip is first made */
+	/* DoInitAction blocks run when a clip of this sprite is made (data built by hand; tools/avm1/avm1c.py
+	   writes none here: it puts a DoInitAction in the frame of the timeline whose tag holds it, blockInit) */
 	const unsigned char *const *init;
 	const uint32_t *initLength;
 	int initCount;
 	const Avm1SoundEvent *sounds;
 	int soundCount;
 	int streamStartFrame;
+	/* per block of code: the sprite a DoInitAction block initialises, -1 for a DoAction; NULL when the timeline
+	   holds no DoInitAction. Flash runs a DoInitAction once a movie, when its frame is first reached (also on a
+	   goto past it), before that frame's DoAction blocks, with that timeline as scope, whether or not the sprite
+	   is ever placed: an AS2 class (#initclip) is defined that way. */
+	const int32_t *blockInit;
 } Avm1ClipData;
 
 /* A movie clip for AVM1: a scope object with a timeline of its own. Its frame
@@ -351,5 +365,6 @@ extern const uint32_t avm1_movieBytes;
 extern const Avm1Program avm1_program;
 extern const double avm1_movieRate;
 extern const int avm1_swfVersion;
+extern const int32_t avm1_bgColor;
 
 #endif

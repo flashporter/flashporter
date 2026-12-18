@@ -86,7 +86,7 @@ _NEGATED = [("===", "!=="), ("!==", "==="), ("==", "!="), ("!=", "=="),
 def _flip_comparison(text):
     """a == b -> a != b, when the text holds exactly one comparison"""
     hits = [(op, neg) for op, neg in _NEGATED if text.count(" %s " % op)]
-    if len(hits) == 1:
+    if len(hits) == 1 and text.count(" %s " % hits[0][0]) == 1:
         op, neg = hits[0]
         return text.replace(" %s " % op, " %s " % neg, 1)
     return text

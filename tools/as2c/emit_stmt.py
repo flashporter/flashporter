@@ -248,8 +248,20 @@ class EmitStatements:
         run time, which this translation cannot know"""
         obj = self.expr(n.object)
         t = obj.t
+        if obj.kind == "class" and n.object.kind in ("Name", "Member"):
+            # with (Math), with (SomeClass): the class object, whose names are its static members. Nothing to keep
+            # in a variable: a name is the class's member, also in a function inside (it was `Math *with_1`)
+            body = self.with_names(n.body, [(n.object, t)] + getattr(n, "with_outer", []))
+            self.scopes.append({})
+            out = [ind + "{"] + self.block_lines(body, ind + "\t") + [ind + "}"]
+            self.scopes.pop()
+            return out
         ci = self.w.classes.get(t) if t else None
         dynamic = ci is not None and ci.node is not None and "dynamic" in (getattr(ci.node, "mods", None) or ())
+        if t in ("Object", "*") or (dynamic and not ci.interface):
+            body = self.with_dynamic(n, obj, t, ind)
+            if body is not None:
+                return body
         if ci is None or ci.interface or dynamic or t in ("Object", "*", "Class", "Function"):
             pre = self.pre
             self.pre = []
@@ -272,6 +284,80 @@ class EmitStatements:
         self.scopes.pop()
         return out
 
+    def with_dynamic(self, n, obj, t, ind):
+        """with (o) on an untyped, Object or dynamic object: a name of the body that is nothing here (no
+        variable, member, class or global: before, an untranslated place) is o's property, read at run time.
+        A name that is something here keeps its meaning, even when o has a property of that name at run time
+        (Flash finds o's first). None when a function inside the body names such a property (the closure
+        would have to keep o)"""
+        unknown = set()
+
+        def is_unknown(x):
+            if x.name in unknown:
+                return True
+            todos, undefined, pre = len(self.todos), len(getattr(self, "undefined", ())), self.pre
+            self.pre = []
+            try:
+                c = self.name(Node("Name", x.line, name=x.name)).c
+            finally:
+                del self.todos[todos:]
+                if hasattr(self, "undefined"):
+                    del self.undefined[undefined:]
+                self.pre = pre
+            if c.startswith(("AS2C_TODO(", "AS2C_MISSING_API(", "as3_undefined_name(")):
+                unknown.add(x.name)
+                return True
+            return False
+
+        self.with_count = getattr(self, "with_count", 0) + 1
+        tmp = "with_%d" % self.with_count
+        nested = []
+
+        def copy(x, callee=False):
+            if isinstance(x, Node):
+                if x.kind == "Name":
+                    if callee or not is_unknown(x):
+                        return x
+                    return Node("Member", x.line, object=Node("Name", x.line, name=tmp), name=x.name)
+                if x.kind in ("FunctionExpr", "Function"):
+                    if any_unknown(x):
+                        nested.append(x)
+                    return x
+                if x.kind == "With":
+                    return x  # its own object and body: translated as they are, after this with's names
+                y = Node(x.kind, x.line)
+                for k, v in x.__dict__.items():
+                    if k not in ("kind", "line"):
+                        # a called name (`f()`) is left as it is: a global function or a method is not found by name()
+                        setattr(y, k, copy(v, callee=(x.kind == "Call" and k == "callee")))
+                return y
+            if isinstance(x, list):
+                return [copy(v) for v in x]
+            if isinstance(x, tuple):
+                return tuple(copy(v) for v in x)
+            return x
+
+        def any_unknown(x):
+            if isinstance(x, Node):
+                if x.kind == "Name" and x.name not in self.fn_locals and is_unknown(x):
+                    return True
+                return any(any_unknown(v) for k, v in x.__dict__.items() if k not in ("kind", "line", "callee"))
+            if isinstance(x, (list, tuple)):
+                return any(any_unknown(v) for v in x)
+            return False
+
+        body = copy(n.body)
+        if nested:
+            self.with_count -= 1
+            return None
+        cname = self.declare(tmp, "*")
+        out = self.with_pre(ind, "%s%s;" % (ind, self.wb_assign(cname, "Any", self.conv(obj, "*", "Any"), cname in self.env_cnames)))
+        out.append("%sif (any_is_null(%s)) { as3_null_error(); } /* with (null): TypeError #1009 */" % (ind, cname))
+        self.scopes.append({})
+        out += [ind + "{"] + self.block_lines(body, ind + "\t") + [ind + "}"]
+        self.scopes.pop()
+        return out
+
     def with_names(self, node, objects):
         """a copy of node where a Name that is an instance member of a with object's class is that object's
         member: objects = [(variable, class)], the innermost first. An inner with statement gets the list
@@ -281,11 +367,49 @@ class EmitStatements:
         nested = []
 
         def holder(name):
+            # the variable that holds the with object, or the class's own name node for a with on a class
             for tmp, t in objects:
                 m = w.find(t, name) or w.find(t, name + "=")
-                if m is not None and not m.static and visible(m):
+                if m is not None and m.static == isinstance(tmp, Node) and visible(m):
                     return tmp
             return None
+
+        def holder_node(tmp, line):
+            return tmp if isinstance(tmp, Node) else Node("Name", line, name=tmp)
+
+        def names_instance_member(x, hidden):
+            # a name in a nested function that is a member of a with object kept in a variable (the closure
+            # would have to keep that object). A with on a class keeps nothing: its names are rewritten inside too
+            if isinstance(x, Node):
+                if x.kind == "Name" and x.name not in hidden and not isinstance(holder(x.name), (Node, type(None))):
+                    return True
+                return any(names_instance_member(v, hidden) for k, v in x.__dict__.items() if k not in ("kind", "line"))
+            if isinstance(x, (list, tuple)):
+                return any(names_instance_member(v, hidden) for v in x)
+            return False
+
+        def own_names(fn):
+            # a nested function's parameters and variables: they come before the with object in its scope chain
+            if fn.kind == "FunctionExpr":
+                fn = fn.function
+            names = {getattr(p, "name", None) for p in (getattr(fn, "params", None) or ())}
+            if getattr(fn, "name", None):
+                names.add(fn.name)
+
+            def walk(x):
+                if isinstance(x, Node):
+                    if x.kind in ("FunctionExpr", "Function"):
+                        return
+                    if x.kind == "VarDecl":
+                        names.update(d[0] for d in x.decls)
+                    for k, v in x.__dict__.items():
+                        if k not in ("kind", "line"):
+                            walk(v)
+                elif isinstance(x, (list, tuple)):
+                    for v in x:
+                        walk(v)
+            walk(getattr(fn, "body", None))
+            return names
 
         def visible(m):
             # a name is looked up on the with object with the namespaces open where the code is: a private
@@ -305,15 +429,34 @@ class EmitStatements:
                 return any(names_member(v) for v in x)
             return False
 
+        hidden = set()
+
         def copy(x):
+            nonlocal hidden
             if isinstance(x, Node):
                 if x.kind == "Name":
-                    tmp = holder(x.name)
-                    return x if tmp is None else Node("Member", x.line, object=Node("Name", x.line, name=tmp), name=x.name)
+                    tmp = None if x.name in hidden else holder(x.name)
+                    return x if tmp is None else Node("Member", x.line, object=holder_node(tmp, x.line), name=x.name)
                 if x.kind in ("FunctionExpr", "Function"):
-                    if names_member(x):
+                    inner = hidden | own_names(x)
+                    if names_instance_member(x, inner):
                         nested.append(x)
-                    return x
+                        return x
+                    if not names_member(x):
+                        return x
+                    saved, hidden = hidden, inner
+                    try:
+                        fn = x.function if x.kind == "FunctionExpr" else x
+                        g = Node(fn.kind, fn.line)
+                        g.__dict__.update({k: (copy(v) if k == "body" else v) for k, v in fn.__dict__.items() if k not in ("kind", "line")})
+                    finally:
+                        hidden = saved
+                    if x.kind == "FunctionExpr":
+                        y = Node(x.kind, x.line)
+                        y.__dict__.update({k: v for k, v in x.__dict__.items() if k not in ("kind", "line")})
+                        y.function = g
+                        return y
+                    return g
                 y = Node(x.kind, x.line)
                 if x.kind == "With":
                     # its object here, its body when it is translated (after its own object's members)
@@ -335,17 +478,17 @@ class EmitStatements:
         def var_parts(x):
             # var x = v where x is a member of the object: the variable is the function's, but the value is written
             # to the name as it is found here, the object's member (T_WithVar)
-            if all(d[2] is None or holder(d[0]) is None for d in x.decls):
+            if all(d[2] is None or d[0] in hidden or holder(d[0]) is None for d in x.decls):
                 return [copy(x)]
             parts = []
             for name, typ, init in x.decls:
-                tmp = None if init is None else holder(name)
+                tmp = None if init is None or name in hidden else holder(name)
                 d = Node("VarDecl", x.line)
                 d.__dict__.update({k: v for k, v in x.__dict__.items() if k not in ("kind", "line")})
                 d.decls = [(name, typ, None if tmp is not None else copy(init))]
                 parts.append(d)
                 if tmp is not None:
-                    target = Node("Member", x.line, object=Node("Name", x.line, name=tmp), name=name)
+                    target = Node("Member", x.line, object=holder_node(tmp, x.line), name=name)
                     parts.append(Node("Expr", x.line, expr=Node("Assign", x.line, op="=", target=target, value=copy(init))))
             return parts
 

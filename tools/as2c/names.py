@@ -170,6 +170,10 @@ def disambiguate(files):
     key_of = {}  # full name -> key
     ambiguous = set()
     for simple, lst in by_simple.items():
+        # the class of the empty package has the plain name: another's key is its package and name (_key), and for
+        # a class without a package that IS the plain name (Big Pixel Racing's MuteButton and the package's MuteButton
+        # got one key, and the class extended itself)
+        lst.sort(key=lambda x: bool(x[1]))
         for i, (q, pkg) in enumerate(lst):
             key_of[q] = simple if i == 0 else _key(q)
         if len(lst) > 1:

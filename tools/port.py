@@ -696,6 +696,57 @@ def swf_roots(src):
     return roots
 
 
+def movie_class_name(url):
+    """the class Loader.as looks up for a loaded SWF's URL (Loader.movieClassName: the same rule)"""
+    while url.startswith("./"):
+        url = url[2:]
+    return "LoadedMovie_" + "".join(c if c.isascii() and c.isalnum() else "_" for c in url)
+
+
+def translated_movies():
+    """port.json "translated": {"movies": {"url": "path/to/child.swf"}}: SWFs the game loads with Loader.load.
+    Each is exported (tools/as3export) to build/movies/<class>, and a class LoadedMovie_<url> extending its
+    document class is written beside them: Loader.load(url) makes one as the loaded content.
+    -> [(library folder, root class name)]"""
+    movies = TCFG.get("movies") or {}
+    if not movies:
+        return []
+    loaders = BUILD / "movies" / "_loaders"
+    loaders.mkdir(parents=True, exist_ok=True)
+    out = [(loaders, None)]
+    for url, path in sorted(movies.items()):
+        swf = ROOT / path
+        if not swf.is_file():
+            fail("port.json translated.movies: %s does not exist" % swf)
+        name = movie_class_name(url)
+        scripts = BUILD / "movies" / name
+        stamp = scripts / ".exported_from"
+        key = "%s %d %d" % (swf.resolve(), swf.stat().st_size, swf.stat().st_mtime_ns)
+        if not stamp.is_file() or stamp.read_text(encoding="utf-8") != key:
+            shutil.rmtree(scripts, ignore_errors=True)
+            run([sys.executable, ENG / "tools/as3export/export_as3.py", swf, scripts])
+            stamp.write_text(key, encoding="utf-8")
+        doc = None
+        for f in sorted(scripts.rglob("*.as")):
+            text = f.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r"\[SWF\s*\(([^)]*)\)\]", text)
+            if m:
+                pkg = re.search(r"package\s*([\w.]*)", text)
+                cls = class_after(text[m.end():])
+                doc = (pkg.group(1) + "." + cls) if pkg and pkg.group(1) else cls
+                break
+        if doc is None:
+            fail("port.json translated.movies: %s has no document class ([SWF] metadata) after export" % swf)
+        imports = "\timport %s;\n\n" % doc if "." in doc else ""
+        wrapper = ("// written by port.py from port.json translated.movies: do not edit\n"
+                   "package\n{\n%s\tpublic class %s extends %s\n\t{\n"
+                   "\t\tpublic function %s()\n\t\t{\n\t\t\tsuper();\n\t\t}\n\t}\n}\n"
+                   % (imports, name, doc.split(".")[-1], name))
+        write_if_changed(loaders / (name + ".as"), wrapper)
+        out.append((scripts, name))
+    return out
+
+
 def swf_document(src):
     """(document class, width, height, colour, frame rate) from [SWF(...)] and its [Frame(factoryClass)]"""
     for f in sorted(src.rglob("*.as")):
@@ -1012,6 +1063,17 @@ def timeline_swf():
     return swf
 
 
+def export_entries(src):
+    """the classes tools/as3export wrote for the top-level code of a DoABC's entry script (summary.json "entries"),
+    which the written document class runs first; [] for sources not exported by it"""
+    try:
+        data = json.loads((Path(src) / "summary.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    entries = data.get("entries") if isinstance(data, dict) else None
+    return [e for e in entries if isinstance(e, str)] if isinstance(entries, list) else []
+
+
 def as2c_command(src, libraries, out):
     cmd = [sys.executable, ENG / "tools/as2c/as2c.py", "--src", src, "--out", out, "--strict"]
     for k, v in (CFG.get("config") or {}).items():  # CONFIG::name constants
@@ -1023,12 +1085,19 @@ def as2c_command(src, libraries, out):
     if TCFG.get("allow_undefined"):
         cmd += ["--allow-undefined", *TCFG["allow_undefined"]]
     roots = swf_roots(src)
+    for library, root in translated_movies():
+        cmd += ["--library", library]
+        if root:
+            roots.append(root)
     if TCFG.get("document"):
         roots.append(TCFG["document"]["class"])
     if timeline_swf():
         # flash.display.SwfSymbols, from the SWF's SymbolClass table: one more library, and linked itself
         import symbols
-        folder = symbols.write(timeline_swf(), src, BUILD / "swf_symbols")
+        # no [SWF] class in the sources and none named in port.json: a SWF that links no document class gets one
+        # (symbols.root_source), as Flash Player plays such a root timeline as a plain MovieClip
+        folder = symbols.write(timeline_swf(), src, BUILD / "swf_symbols", root=not roots and not CFG.get("avm1"),
+                               entries=export_entries(src))
         if folder:
             cmd += ["--library", folder]
             roots.append("SwfSymbols")
@@ -1126,6 +1195,9 @@ def cmd_gen(_a):
             except ValueError:
                 fail("port.json translated.document.color: not a colour (%r)" % (raw_color,))
         doc = (d["class"], int(d["width"]), int(d["height"]), color, float(d.get("frameRate", 30)))
+    if doc is None and timeline_swf() and (BUILD / "swf_symbols").is_dir():
+        # the document class written for a SWF that links none (as2c_command, symbols.root_source)
+        doc = swf_document(BUILD / "swf_symbols")
     if doc is None:
         shutil.rmtree(tmp, ignore_errors=True)
         fail("no [SWF] metadata in %s: set port.json \"translated\": {\"document\": {\"class\", \"width\", \"height\", \"color\", \"frameRate\"}}" % src)

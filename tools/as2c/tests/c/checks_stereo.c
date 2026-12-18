@@ -88,6 +88,74 @@ static int check_stereo_helper(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @stereo_chain: a game that draws into a small canvas, draws that twice as large into a second one and copies it into the one on
+   the stage (Naya's Quest): the depth given to the draws of the first must reach the right eye's picture, also when the game
+   clears the first canvas at the end of every frame */
+static int check_stereo_chain(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static BitmapData *b[6]; as3_gc_set_stack_base((const char *)testStackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;
+	const int W = 160, H = 120; int bad = 0; Matrix one = {1, 0, 0, 1, 0, 0}, twice = {2, 0, 0, 2, 0, 0}; Gpu_autoSurfaces = true; Stereo_maxShift = 5;
+	BitmapData *screen = b[0] = BitmapData_new(W * 2, H * 2, false, 0xFF000000u), *right = b[1] = BitmapData_new(W * 2, H * 2, false, 0xFF000000u);
+	BitmapData *stage = b[2] = BitmapData_new(W * 2, H * 2, false, 0), *middle = b[3] = BitmapData_new(W * 2, H * 2, false, 0), *small = b[4] = BitmapData_new(W, H, false, 0);
+	BitmapData *tile = b[5] = BitmapData_new(16, 16, true, 0xFF0000FFu); BitmapData_pixelsNow(screen); BitmapData_pixelsNow(right); BitmapData_pixelsNow(tile);
+	BitmapData_setPixel32(tile, 3, 3, 0xFF0000EEu); Gpu_stageBitmap(stage); Gpu_stageBitmap(small);
+	for (int f = 1; f <= 24; f++) {
+		Gpu_beginFrame(screen); Gpu_recording = true; Stereo_dx = 0; BitmapData_fillRect(small, Rectangle_new(0, 0, W, H), 0xFF800000u);
+		int32_t was = Stereo_enter(1); BitmapData_copyPixels(small, tile, Rectangle_new(0, 0, 16, 16), Point_new(60, 32), true); Stereo_leave(was);
+		BitmapData_draw(middle, small, &twice, NULL, NULL, NULL, false);
+		BitmapData_copyPixels(stage, middle, Rectangle_new(0, 0, W * 2, H * 2), Point_new(0, 0), false);
+		BitmapData_fillRect(small, Rectangle_new(0, 0, W, H), 0);
+		BitmapData_draw(screen, stage, &one, NULL, NULL, NULL, false); Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); BitmapData_fillRect(right, Rectangle_new(0, 0, W * 2, H * 2), 0xFF000000u); Gpu_playSoftware(&Gpu_list, right, true);
+		if (f < 12) { continue; }
+		for (int x = 0; x < W * 2; x++) { uint32_t l = BitmapData_getPixel32(screen, x, 80), r = BitmapData_getPixel32(right, x, 80);
+			uint32_t lw = x >= 120 && x < 152 ? 0xFF0000FFu : 0xFF800000u, rw = x >= 130 && x < 162 ? 0xFF0000FFu : 0xFF800000u;
+			if ((l != lw || r != rw) && bad++ < 6) { printf("frame %d at %d: left %08x right %08x, not %08x %08x\n", f, x, (unsigned)l, (unsigned)r, (unsigned)lw, (unsigned)rw); } }
+	}
+	printf("surfaces %d %d %d, %d wrong\n", small->gpuSurface, middle->gpuSurface, stage->gpuSurface, bad);
+	if (bad || !small->gpuSurface || !middle->gpuSurface) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @stereo_sheet: a tile cut out of a sheet (a view, flash.h) and drawn with a shape: the right eye's picture is smoothed
+   between pixels, and must not take in the neighbour on the sheet: an empty tile beside a red one drew red specks (Naya's
+   Quest). And a line at the edge of the picture stays a line while Gpu_noExtend is on */
+static int check_stereo_sheet(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static BitmapData *b[6]; as3_gc_set_stack_base((const char *)testStackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;
+	const int W = 160, H = 120; int bad = 0; Matrix one = {1, 0, 0, 1, 0, 0}; Gpu_autoSurfaces = true; Stereo_maxShift = 8; BitmapData_lazyPixels = true;
+	BitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *right = b[1] = BitmapData_new(W, H, false, 0xFF000000u), *c = b[2] = BitmapData_new(W, H, true, 0xFF000000u);
+	BitmapData *sheet = b[3] = BitmapData_new(48, 16, true, 0), *empty = NULL, *full = NULL;
+	BitmapData_pixelsNow(screen); BitmapData_pixelsNow(right); BitmapData_pixelsNow(sheet); BitmapData_fillRect(sheet, Rectangle_new(16, 0, 16, 16), 0xFFFF0000u);
+	Gpu_stageBitmap(c);
+	for (int f = 1; f <= 12; f++) {
+		if (f == 1 || f == 5) { /* (cut out again when the canvas is a surface: drawn into a CPU bitmap, a view gets pixels) */
+			empty = b[4] = BitmapData_new(16, 16, true, 0), full = b[5] = BitmapData_new(16, 16, true, 0);
+			BitmapData_copyPixels(empty, sheet, Rectangle_new(0, 0, 16, 16), Point_new(0, 0), false); BitmapData_copyPixels(full, sheet, Rectangle_new(16, 0, 16, 16), Point_new(0, 0), false); }
+		StereoField flat; memset(&flat, 0, sizeof flat); flat.at = 2.75f;
+		Gpu_beginFrame(screen); Gpu_recording = true; Stereo_dx = 0; BitmapData_fillRect(c, Rectangle_new(0, 0, W, H), 0xFF000080u);
+		Stereo_field(&flat); BitmapData_copyPixels(c, empty, Rectangle_new(0, 0, 16, 16), Point_new(40, 20), false); Stereo_field(NULL);
+		BitmapData_copyPixels(c, empty, Rectangle_new(0, 0, 16, 16), Point_new(40, 20), true);
+		Stereo_field(&flat); BitmapData_copyPixels(c, full, Rectangle_new(0, 0, 16, 16), Point_new(40, 60), true); Stereo_field(NULL);
+		int32_t was = Stereo_enter(1); Gpu_noExtend = true; BitmapData_fillRect(c, Rectangle_new(0, 90, 1, 20), 0xFF00FF00u); Gpu_noExtend = false; Stereo_leave(was);
+		BitmapData_draw(screen, c, &one, NULL, NULL, NULL, false); Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); BitmapData_fillRect(right, Rectangle_new(0, 0, W, H), 0xFF000000u); Gpu_playSoftware(&Gpu_list, right, true);
+		if (f < 6) { continue; }
+		for (int x = 0; x < W; x++) {
+			uint32_t l = BitmapData_getPixel32(screen, x, 70), r = BitmapData_getPixel32(right, x, 70), e = BitmapData_getPixel32(right, x, 30), g = BitmapData_getPixel32(right, x, 100);
+			bool red = (r & 0xFF0000u) != 0, inside = x >= 43 && x < 58, beside = x < 42 || x >= 59;
+			if ((e & 0xFF0000u) != 0 || (inside && !red) || (beside && red) || (l == 0xFFFF0000u) != (x >= 40 && x < 56) || (g == 0xFF00FF00u) != (x == 8)) {
+				if (bad++ < 6) { printf("frame %d at %d: left %08x right %08x, the empty one %08x, the line %08x\n", f, x, (unsigned)l, (unsigned)r, (unsigned)e, (unsigned)g); } } }
+	}
+	printf("%d wrong\n", bad);
+	if (bad) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @stereo_stand */
 static int check_stereo_stand(int argc, char **argv)
 {

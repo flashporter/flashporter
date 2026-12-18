@@ -16,7 +16,7 @@
 
 #define DIR "sdmc:/3ds/as2c_tests"
 
-void Game_static_init(void);
+void As3_gameTablesInit(void);
 
 /* media.c asks gpu.c for its sound memory (which frees textures when there is none): no GPU code here */
 void *Gpu3ds_linearAlloc(size_t bytes)
@@ -192,7 +192,7 @@ int main(void)
 		snprintf(fontRoot, sizeof fontRoot, "%s/fonts", Embed_root);
 		TextField_fontRoot = fontRoot;
 	}
-	Game_static_init();
+	As3_gameTablesInit();
 	FlxTestSetUp_static_init();
 	FlxTestSetUp_setUp(); /* FlxG.init without a FlxGame (cases/FlxTestSetUp.as) */
 	int last = count;

@@ -58,7 +58,7 @@ int main(int argc, char **argv)
 	NativeText_useLanguage("fr");
 	NativeText_setTable(0, NativeFile_read("lang/en.txt"));
 	NativeText_setTable(1, NativeFile_read("lang/fr.txt"));
-	Game_static_init();
+	As3_gameTablesInit();
 	FlxTestSetUp_static_init();
 	FlxTestSetUp_setUp(); /* FlxG.init without a FlxGame (cases/FlxTestSetUp.as) */
 	for (size_t i = 0; i < sizeof testChecks / sizeof testChecks[0]; i++) {

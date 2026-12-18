@@ -187,8 +187,11 @@ package flash.net
 				if (v is Array) {
 					var a:Array = v as Array;
 					out = "a" + a.length + ":";
-					for (var i:int = 0; i < a.length; i++)
-						out += encodeValue(a[i], stack);
+					for (var i:int = 0; i < a.length; i++) {
+						// a hole stays one (AMF writes only the indices that exist): "h"; written as undefined it came back
+						// as an item that `for each` visits
+						out += a.hasOwnProperty(i) ? encodeValue(a[i], stack) : "h";
+					}
 					return out;
 				}
 				// the public variables of the object's class first (AMF writes them; for...in does not list
@@ -280,8 +283,14 @@ package flash.net
 			}
 			if (c == "a") {
 				var a:Array = [];
-				for (var i:int = 0; i < n; i++)
-					a.push(decode(s, at));
+				for (var i:int = 0; i < n; i++) {
+					if (at[0] < s.length && s.charAt(at[0]) == "h") {
+						at[0]++; // a hole: no item
+						continue;
+					}
+					a[i] = decode(s, at);
+				}
+				a.length = n;
 				return a;
 			}
 			var o:Object = {};

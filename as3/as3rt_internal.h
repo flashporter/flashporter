@@ -24,6 +24,8 @@ bool is_xml(Any v);
 
 /* as3xml.c, used by as3rt.c too */
 As3Xml *xml_new(const char *name);
+/* after a child node of x went: its text is its text nodes' again (XML_AUDIT X-03) */
+void Xml_retext(As3Xml *x);
 void xml_add_attr(As3Xml *x, const char *name, const char *value);
 
 #endif

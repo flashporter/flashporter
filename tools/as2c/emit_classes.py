@@ -58,8 +58,9 @@ class EmitClasses:
         self.in_condition = False
         self.ctl = []  # loops, switches and try bodies around the current statement (try_leaves)
         self.scopes = [{}]
+        self.fn_params = {}
         for (pn, pt, pd, rest) in (m.params or []):
-            self.scopes[0][pn] = ("Array" if rest else pt, cid(pn))
+            self.scopes[0][pn] = self.fn_params[pn] = ("Array" if rest else pt, cid(pn))
         self.captured_map, self.env, self.outer_names = {}, None, set()
         self.nested_this = False
         if m.node is not None and m.node.body is not None:
@@ -258,6 +259,7 @@ class EmitClasses:
         self.fn_locals = OrderedDict()
         self.hoisted = []
         self.scopes = [{}]
+        self.fn_params = {}
         self.in_condition = False
         self.pre = []
         for m in statics:
@@ -282,6 +284,20 @@ class EmitClasses:
         if statics:
             c.append("")
         return statics, static_init, static_hoisted, static_locals
+
+    def fields_macro_of(self, name):
+        """The #define of a class's struct fields: NAME_FIELDS. Two classes whose names differ only in case
+        (Box2D's b2ContactListener and the game's B2ContactListener, which extends it; Big Pixel Racing) would
+        get one macro: then the case of each letter is in the name too."""
+        names = self.__dict__.get("_fields_macro_groups")
+        if names is None:
+            names = {}
+            for cname in self.w.classes:
+                names.setdefault(cname.upper(), []).append(cname)
+            self._fields_macro_groups = names
+        if len(names.get(name.upper(), ())) > 1:
+            return "%s_%s_FIELDS" % (name.upper(), "".join("U" if ch.isupper() else "L" for ch in name))
+        return "%s_FIELDS" % name.upper()
 
     def emit_class(self, ci):
         """-> (c_lines, h_lines) for one game class"""
@@ -315,8 +331,8 @@ class EmitClasses:
         if ci.interface:
             return [], h
         # struct
-        fields_macro = "%s_FIELDS" % name.upper()
-        parent_macro = "%s_FIELDS" % parent.upper() if parent and parent != "Object" else "AS3_OBJECT_FIELDS"
+        fields_macro = self.fields_macro_of(name)
+        parent_macro = self.fields_macro_of(parent) if parent and parent != "Object" else "AS3_OBJECT_FIELDS"
         own = [m for m in ci.members.values() if m.kind == "field" and not m.static and not m.embed
                and not getattr(m, "inherited_field", None)]
         # a `dynamic` class: the properties added at run time (dyn_set on a name the class does not

@@ -234,25 +234,10 @@ static inline bool as3_str_truthy(const char *s) { return s != NULL && s[0] != 0
 static inline int32_t as3_imod(int32_t a, int32_t b) { return b == 0 || b == -1 ? 0 : a % b; } /* INT_MIN % -1 is no C */
 static inline uint32_t as3_umod(uint32_t a, uint32_t b) { return b == 0 ? 0 : a % b; }
 /* String.length: characters (UTF-8 code points), not bytes. A long string's count is kept (as3rt.c
-   as3_str_long_length): String positions are counted from the start every time, and a parser that reads
+   str_info): String positions are counted from the start every time, and a parser that reads
    a 365 KB string with charAt / indexOf / substring was quadratic (Anodyne's save file: the game stood
-   still for minutes at its start on the 3DS, 2026-11-21). */
-int32_t as3_str_long_length(const char *s);
-static inline int32_t as3_strlen(const char *s)
-{
-	int32_t n = 0;
-	if (s == NULL) {
-		return 0;
-	}
-	for (int i = 0; i < 64; i++, s++) {
-		if (*s == 0) {
-			return n;
-		}
-		/* UTF-16 units: a 4-byte character (outside the BMP) is two (as3rt.c UNITS_OF) */
-		n += (((unsigned char)*s & 0xC0) != 0x80) + ((unsigned char)*s >= 0xF0);
-	}
-	return n + as3_str_long_length(s);
-}
+   still for minutes at its start on the 3DS, 2026-11-21). NULL: 0. */
+int32_t as3_strlen(const char *s);
 static inline Number Math_tan(Number a) { return tan(a); }
 int32_t as3_getTimer(void);
 /* >= 0: getTimer() returns this (a test runner steps the clock by one frame each frame: the same run
@@ -262,6 +247,13 @@ extern int32_t As3_fixedClockMs;
 const char *as3_num_str(Number n);            /* String(n) */
 const char *as3_bool_str(bool b);
 const char *as3_obj_str(const void *object);  /* "[object Name]" */
+/* the AVM1 player's ToPrimitive for its own objects (as3/avm1.c avm1_to_primitive): an AS1/AS2 object's valueOf and
+   toString are functions of the AVM1 player, found through its __proto__ chain, which this runtime cannot call.
+   hint: AS3_HINT_NONE (+ and ==: valueOf first), AS3_HINT_NUMBER, AS3_HINT_STRING (toString first). It returns
+   the primitive, or the object itself when neither gives one or the object is not an AVM1 object. NULL with no
+   AVM1 player. */
+enum { AS3_HINT_NONE = 0, AS3_HINT_NUMBER = 1, AS3_HINT_STRING = 2 };
+extern Any (*as3_dict_to_primitive)(Any object, int hint);
 Number as3_obj_num(const void *object);       /* Number(object): its valueOf(), else its string as a number */
 Number as3_str_num(const char *s);            /* Number(s) */
 Number as3_parseFloat(const char *s);         /* parseFloat(s): the number at the start of s, NaN when none */
@@ -384,12 +376,16 @@ typedef struct As3List {
 	   Flixel's FlxTilemap._data (a tile number per tile, `_data.push(uint(...))`): Snailiad's 4 maps of
 	   262 144 tiles took 8 MB as AnyBox items, 2 MB as these (3DS census, 2026-11-23). */
 	uint8_t compact;
+	/* an Array's length past its items: an item at LIST_LENGTH_MAX (2^27) .. 2^32-2 is kept by its name ("3000000000")
+	   among the Array's dynamic properties, not as a place in items (no billions of empty places), and the length
+	   is then that place + 1, as in Flash. 0: no such item. List_length gives the Array's length */
+	uint32_t farLength;
 } As3List;
 
 /* the fields of a class that extends Array (Flixel 1.x FlxArray): the same layout as As3List, so its
    objects are lists for every Array function; its class object has As3List_class as parent */
 #define ARRAY_FIELDS AS3_OBJECT_FIELDS AnyBox *items; uint32_t length; uint32_t capacity; struct As3Array *source; \
-	uint8_t vector; uint8_t compact;
+	uint8_t vector; uint8_t compact; uint32_t farLength;
 #define Array_class As3List_class
 /* the class is Array or a class that extends it */
 static inline bool as3_is_list_class(const As3Class *k)
@@ -492,6 +488,12 @@ static inline Any list_item(const As3List *l, uint32_t i)
    animation names and a tile map's CSV are millions of such reads (Snailiad's 11 s world setup on the 3DS: list_item
    was 8 % of it, 2026-12-03) */
 void as3_null_error(void); /* a member of null: TypeError #1009 */
+/* an Array's length (As3List.farLength: an item far past the others) */
+static inline uint32_t List_length(const As3List *l)
+{
+	return l->farLength > l->length ? l->farLength : l->length;
+}
+
 static inline Any List_get(const As3List *l, int32_t i)
 {
 	if (l == NULL) {
@@ -512,6 +514,40 @@ static inline Any List_get(const As3List *l, int32_t i)
 		}
 	}
 	return list_item(l, (uint32_t)i);
+}
+/* l[key], the key untyped and nearly always a whole number (`map[x + width[y]]`, the items of an Array being untyped):
+   the item at once; any other key the full way. Naya's Quest reads its map so ~1000 times a frame (2026-12-17) */
+Any dyn_index_in(const As3Class *scope, Any object, Any key);
+static inline Any List_index_in(const As3Class *scope, const As3List *l, Any key)
+{
+	if (l != NULL && key.tag == ANY_T_NUM && key.u.n >= 0 && key.u.n < (Number)l->length) {
+		int32_t i = (int32_t)key.u.n;
+		if ((Number)i == key.u.n) {
+			return List_get(l, i);
+		}
+	}
+	return dyn_index_in(scope, any_obj((void *)(uintptr_t)l), key);
+}
+
+/* a[n] with a Number (or uint) n: an index 0 .. 2^31-2 as List_get; on an Array any other number is a name, as
+   its text (a[1.5] is a["1.5"], a[-1] a["-1"]) or a far place (As3List.farLength). A Vector as before */
+Any List_getNMiss(As3List *l, Number n);
+Any List_setNMiss(As3List *l, Number n, Any v);
+static inline Any List_getN(As3List *l, Number n)
+{
+	if (n >= 0 && n < 2147483647.0 && n == (Number)(int32_t)n) {
+		return List_get(l, (int32_t)n);
+	}
+	return List_getNMiss(l, n);
+}
+/* a[u] with a uint u: List_getN's rule with an integer compare (Flixel's `members[i++]` loops run every frame; the
+   double conversions of List_getN were in each of them, 2026-12-18) */
+static inline Any List_getU(As3List *l, uint32_t u)
+{
+	if (u < 2147483647u) {
+		return List_get(l, (int32_t)u);
+	}
+	return List_getNMiss(l, (Number)u);
 }
 /* an item read as an object (as2c: `members[i] as FlxObject`, a typed local from an Array): the pointer
    straight from its box when the item is an object, else as any_to_obj(List_get) (the same value).
@@ -535,6 +571,20 @@ As3List *Vector_make(As3List *l, bool fixed);
 bool Vector_get_fixed(const As3List *l);
 void Vector_set_fixed(As3List *l, bool fixed);
 Any List_set(As3List *l, int32_t i, Any v);
+static inline Any List_setN(As3List *l, Number n, Any v) /* a[n] = v with a Number n: List_getN */
+{
+	if (n >= 0 && n < 2147483647.0 && n == (Number)(int32_t)n) {
+		return List_set(l, (int32_t)n, v);
+	}
+	return List_setNMiss(l, n, v);
+}
+static inline Any List_setU(As3List *l, uint32_t u, Any v) /* a[u] = v with a uint u: List_getU */
+{
+	if (u < 2147483647u) {
+		return List_set(l, (int32_t)u, v);
+	}
+	return List_setNMiss(l, (Number)u, v);
+}
 uint32_t List_push_slow(As3List *l, Any v);
 /* a short whole number pushed on a list of them (As3List.compact) with room: no call (a tile map pushes a
    million, 2026-12-03) */
@@ -687,7 +737,12 @@ typedef struct As3Xml {
 	As3List *childList; /* of As3Xml */
 	struct As3Xml *parentNode;
 	bool attribute; /* an item of attributes(): a name and its text, no element */
+	/* XML_TEXT: a text node (text or CDATA), its text in text, no name (XML_AUDIT X-03). An element whose childList is empty
+	   keeps its text in text alone: that is its one text child, made when asked for (children(), text()). Once it has a
+	   child node, each text is a node there, in its place, and text is still all of them one after the other. */
+	uint8_t kind;
 } As3Xml;
+enum { XML_ELEMENT = 0, XML_TEXT = 1 };
 
 /* THE SAME AGAIN. A getter that reads an embedded file and makes XML of it is called for every look at it: Level Up!'s start
    reads its 885 KB level eleven times (2026-12-04). From the second time on the bytes of the file (As3Bytes_loadEmbedded)
@@ -708,6 +763,15 @@ As3Xml *Xml_parseStrict(const char *text);
    null with a warning (it is not XML: reading it as XML would crash) */
 As3Xml *any_to_xml(Any v);
 const char *Xml_attr(const As3Xml *x, const char *name); /* "" when there is no such attribute */
+/* E4X namespaces over the names as written (the port keeps `prefix:name` as one name and drops `ns::` from code). A
+   Namespace value is its URI. x.namespace(): the URI of the element's own namespace (its prefix's, else the default
+   xmlns of it or of an ancestor; "" when none). x.namespace(prefix): the URI that prefix stands for there; NULL when
+   it stands for none (undefined in Flash). */
+const char *Xml_namespace(const As3Xml *x);
+const char *Xml_namespacePrefix(const As3Xml *x, const char *prefix);
+/* x.attribute(new QName(uri, local)): the attribute `local` of that namespace ("" when none): uri "" is the
+   attribute without a prefix, NULL any namespace, else the attribute `p:local` whose prefix p stands for uri */
+const char *Xml_attrQ(const As3Xml *x, const char *uri, const char *local);
 const char *Xml_setAttr(As3Xml *x, const char *name, const char *value);
 As3List *Xml_child(const As3Xml *x, const char *name);
 /* as2c (Emitter.xml_lists): Xml_child(x, name)'s length and its item i (NULL: there is none), without the list */
@@ -726,8 +790,11 @@ As3Xml *Xml_appendChild(As3Xml *x, Any child);
 As3Xml *Xml_first(const As3List *list); /* an XMLList used as one XML */
 As3Xml *Xml_copy(const As3Xml *x);
 As3Xml *Xml_new(Any v); /* new XML(v): a copy of an XML (or of a one-item XMLList), else v read as text */
-static inline const char *Xml_name(const As3Xml *x) { return x ? x->name : ""; }
-static inline const char *Xml_localName(const As3Xml *x) { return x ? x->name : ""; }
+static inline const char *Xml_name(const As3Xml *x) { return x ? (x->kind == XML_TEXT ? NULL : x->name) : ""; } /* a text: null */
+static inline const char *Xml_localName(const As3Xml *x) { return x ? (x->kind == XML_TEXT ? NULL : x->name) : ""; }
+const char *Xml_nodeKind(const As3Xml *x);        /* "element", "text" or "attribute" */
+bool Xml_hasSimpleContent(const As3Xml *x);       /* no element child */
+static inline bool Xml_hasComplexContent(const As3Xml *x) { return x != NULL && !Xml_hasSimpleContent(x); }
 static inline As3Xml *Xml_parent(const As3Xml *x) { return x ? x->parentNode : NULL; }
 static inline const char *Xml_attribute(const As3Xml *x, const char *name) { return Xml_attr(x, name); }
 int32_t Xml_length(const As3Xml *x);
@@ -751,6 +818,7 @@ const char *XmlList_attribute(const As3List *l, const char *name);
 As3List *XmlList_attrList(const As3List *l, const char *name); /* list.@name of every element; "*": all */
 bool XmlList_isAttrs(const As3List *l); /* not empty, and every item an attribute node */
 As3List *XmlList_children(const As3List *l);
+Any as3_xml_add(Any a, Any b); /* XML or XMLList + XML or XMLList: an XMLList of both (E4X) */
 /* E4X list.name: the children of that name of every element of the list */
 As3List *XmlList_child(const As3List *l, const char *name);
 bool Xml_hasOwnProperty(const As3Xml *x, const char *name);
@@ -887,7 +955,7 @@ typedef struct As3ClassInfo {
 } As3ClassInfo;
 /* generated by as2c (game/gen/reflect.c); ends with an entry whose klass is NULL */
 /* The table that as2c generates (game/gen/reflect.c: `As3_reflect`). The generated
-   Game_static_init() stores it here; a program without translated classes has none (NULL: no member is found). */
+   As3_gameTablesInit() stores it here; a program without translated classes has none (NULL: no member is found). */
 extern const As3ClassInfo *As3_reflectTable;
 /* the engine's own classes with reflected members (flash/flash.c engineReflect: BitmapData); ends like it */
 extern const As3ClassInfo *const As3_engineReflectTable;
@@ -945,6 +1013,10 @@ typedef struct As3DynSite {
 	   literal ({name: .., current: 0, last: 0}: Flixel's key map, read for every key every frame) keep
 	   their keys in one order, so the next lookup is one comparison, not a search (2026-11-23) */
 	uint32_t at;
+	/* a class whose member of that name is a getter (an engine one: bitmap.rect): found by three searches and a
+	   composed name ("get_rect") each time before (Naya's Quest's letters, 240 a frame, 2026-12-17) */
+	const As3Class *getKlass;
+	Any (*get)(void *self, int argc, const Any *argv);
 } As3DynSite;
 Any dyn_get_site_slow(As3DynSite *site, const As3Class *scope, Any object, const char *name);
 /* o.name read by name (o untyped): the site's last class again and its field a plain one -> read here, no
@@ -1005,7 +1077,11 @@ bool dyn_has(Any object, Any name);                 /* hasOwnProperty / `in` */
 bool dyn_delete(Any object, Any key);
 As3List *any_values(Any object); /* for each (v in object) */
 As3List *any_keys(Any object);   /* for (k in object) */
+As3Dict *as3_own_props(Any object);             /* its own run-time properties, NULL when none */
+As3Dict *as3_class_prototype(const As3Class *k); /* a class's prototype object, NULL before it is used */
+bool as3_is_builtin_fn(Any value);               /* a built-in method of a prototype */
 Any as3_newv(const void *klass, int argc, const Any *argv); /* new SomeClassValue(...) */
+Any as3_new_value(Any klass, int argc, const Any *argv); /* new v(...) on a value of no known class */
 #define as3_new(klass, argc, ...) as3_newv(klass, argc, (Any[]){ANY_UNDEF, ##__VA_ARGS__} + 1)
 
 /* `x as T`: x when it is a T, else null */

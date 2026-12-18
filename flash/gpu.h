@@ -21,7 +21,11 @@
    pixels, each showing its top-left pixel (Gpu_mosaic) */
 /* MATRIX: a colour matrix (ColorMatrixFilter, colorTransform) over everything drawn so far into
    a camera picture, rectangle fx fy fw fh; the matrix is list->matrices[color] (Gpu_colorMatrix) */
-enum { GPUCMD_FILL, GPUCMD_IMAGE, GPUCMD_REFLECT, GPUCMD_MOSAIC, GPUCMD_MATRIX };
+/* TRI: one triangle of a bitmap fill (Graphics.beginBitmapFill, moveTo, lineTo, lineTo, endFill: a textured triangle of
+   Papervision3D). Its corners are tri[0..5] (target pixels); the bitmap src is mapped by a, b, c, d, tx, ty (source pixel ->
+   target, as for IMAGE) and read at the nearest pixel; sx, sy, sw, sh are the part of src the triangle shows (inside src).
+   Normal blending, tint like IMAGE. Gpu_triangle makes it. */
+enum { GPUCMD_FILL, GPUCMD_IMAGE, GPUCMD_REFLECT, GPUCMD_MOSAIC, GPUCMD_MATRIX, GPUCMD_TRI };
 /* OVERLAY on the GPU is 2 * source * destination: exact where the picture below is darker than
    half (Flash's overlay multiplies there), too bright above half and too dark when the source is
    translucent. The PC runner uses Flash's exact formula. */
@@ -58,6 +62,7 @@ typedef struct GpuCmd {
 	   their bounds. A DisplacementMapFilter on a GPU surface (flash/gpu.c ripple_strips): one command, one
 	   texture and one blend for ~1300 strips instead of a command each (Kingdom's water, 2026-11-27) */
 	int32_t seg0, segN;
+	float tri[6];          /* TRI: the three corners x0, y0, x1, y1, x2, y2 in target pixels */
 	BitmapData *right;     /* IMAGE: the right eye's own picture instead of src (Stereo_picture), NULL = the same for both */
 	int32_t field;         /* IMAGE: the right eye's shift is list->fields[field - 1] (Stereo_field), 0 = dx */
 } GpuCmd;
@@ -170,7 +175,8 @@ extern void (*Gpu_noteHook)(const char *line);
 /* true = every FlxCamera buffer is a GPU view (FlxCamera's constructor marks its buffer) */
 extern bool Gpu_cameraViews;
 /* true while a tile map is recorded: its tiles are neighbours on the screen but not in the tile
-   sheet, so the stereo edge extension (which reads the pixels beside the source rectangle) is off */
+   sheet, so the stereo edge extension (which reads the pixels beside the source rectangle) is off. Also for fills: a game's
+   port sets it round thin lines that begin beside the picture by themselves */
 extern bool Gpu_noExtend;
 extern BitmapData *Gpu_screen;
 extern GpuList Gpu_list;
@@ -195,6 +201,9 @@ typedef struct {
 bool Gpu_matrixPlan(const Number *m, GpuMatrixPlan *p);
 /* platform: frees the texture of a bitmap being disposed */
 extern void (*Gpu_releaseTexture)(BitmapData *self);
+/* platform: the surface of `from` becomes the one of `to`, a bitmap of the same size, its picture unknown; false: it has none.
+   NULL: `from` gives its surface back and `to` gets a new one */
+extern bool (*Gpu_moveSurface)(BitmapData *from, BitmapData *to);
 /* the platform writes a GPU surface's picture (as the last played frame left it) into its CPU pixels; false: it cannot.
    NULL on the PC: its player keeps the CPU pixels of the surfaces up to date */
 extern bool (*Gpu_readSurface)(BitmapData *self);
@@ -212,6 +221,23 @@ bool Gpu_fillRect(BitmapData *self, Rectangle rect, uint32_t color);
 /* a translucent rectangle blended over the picture (not a Flash call: used by the console's
    lower-screen helpers). Returns false when `self` is not being recorded. */
 bool Gpu_fillBlend(BitmapData *self, Rectangle rect, uint32_t color);
+/* A textured triangle of a bitmap fill (flash/raster.c GraphicsRaster_fillPolygon): corners v (x0, y0, x1, y1, x2, y2 in
+   target pixels), src pixel -> target pixel by m (a, b, c, d, tx, ty), colour multipliers mul (r, g, b, a). One GPU command
+   (two when the corners are far outside the picture and it is cut) instead of the pixels, which the CPU wrote one by one and
+   the GPU then got as a texture again every frame. Normal blending; the nearest source pixel, as the scan lines read it.
+   False: not taken (the target is not recorded, src is not a plain bitmap or is larger than the platform draws, it shows more
+   than src has, or the numbers are not usable): the caller draws it as before. The same test with draw false only asks. */
+bool Gpu_triangle(BitmapData *self, const BitmapData *src, const Number v[6], const Number m[6], const Number mul[4], bool outsideClear, bool draw);
+/* a polygon in[0..n) cut to the side of one edge, into out (room for n + 1 corners): the corners with sign * (p[axis] - limit) >= 0,
+   axis 0 = x, 1 = y. Returns how many corners are left (Sutherland-Hodgman). A triangle cut four times has at most 7 */
+typedef float GpuPoint[2]; /* x, y (the header reader of tools/as2c/model.py does not take array parameters) */
+int Gpu_polyCut(GpuPoint *in, int n, GpuPoint *out, int axis, float limit, float sign);
+/* diagnosis (runtime.log, the PC's summary): triangle commands recorded, and the triangles asked about that were not taken, by
+   why: 0 the target is not recorded or the source is not a plain bitmap, 1 the platform does not draw that bitmap, 2 numbers that
+   are not usable, 3 a flat map, 4 the corners are beyond the bitmap (a fill that repeats) */
+extern uint32_t Gpu_trianglesMade, Gpu_trianglesRefused[8];
+/* platform: can the GPU draw triangles of this bitmap? NULL: always (the PC) */
+extern bool (*Gpu_triangleSource)(const BitmapData *src);
 /* a linear gradient over the rectangle x, y, w, h whose colour changes along one axis only: colors[] holds the
    colour of each row (vertical, h of them) or each column (w of them), blended normally over the target
    (flash/raster.c: Kingdom's Sky and Haze redraw a 288x160 gradient while the weather changes). False = the

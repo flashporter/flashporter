@@ -531,6 +531,49 @@ class TestRuntimeAndAttributeNames(unittest.TestCase):
         self.assertNotIn("this(", text)
 
 
+class TestStaticThis(unittest.TestCase):
+    """register 0 of static code is the class itself: Flex's mx.core.EdgeMetrics has
+    `public static const EMPTY:EdgeMetrics = new EdgeMetrics(0, 0, 0, 0)`, which mxmlc compiles to getlocal_0;
+    construct in the class initializer. It was written `new this(0, 0, 0, 0)`, and as2c turned that `this`
+    into a `self` the static C function does not have (gcc: 'self' undeclared)"""
+
+    def build(self, cinit, static_method):
+        FINDPROPERTY, CONSTRUCT, INITPROPERTY = 0x5E, 0x42, 0x68
+        b = AbcBuilder()
+        name = b.qname(0, b.string("Test"))      # 1
+        empty = b.qname(0, b.string("EMPTY"))    # 2
+        make = b.qname(0, b.string("make"))      # 3
+        m_ctor = b.method()
+        b.body(m_ctor, [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        m_cinit = b.method()
+        b.body(m_cinit, [GETLOCAL_0, PUSHSCOPE, FINDPROPERTY, empty, GETLOCAL_0, CONSTRUCT, 0,
+                         INITPROPERTY, empty, RETURNVOID] if cinit else [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        m_make = b.method(ret=name)
+        b.body(m_make, [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, CONSTRUCT, 0, RETURNVALUE] if static_method
+               else [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, RETURNVALUE])
+        b.instance(name, init=m_ctor)
+        b.klass(init=m_cinit, traits=[("const", empty, 1, name, None), ("method", make, 2, m_make)])
+        b.script(init=m_ctor)
+        return parse(b.build())
+
+    def test_new_this_in_the_class_initializer(self):
+        text, stats = export_as3.class_file(self.build(True, False), 0, "Test", None)
+        self.assertEqual(stats.failed, 0, text)
+        self.assertIn("new Test()", text)
+        self.assertNotIn("new this", text)
+
+    def test_new_this_in_a_static_method(self):
+        text, stats = export_as3.class_file(self.build(False, True), 0, "Test", None)
+        self.assertEqual(stats.failed, 0, text)
+        self.assertIn("return new Test();", text)
+        self.assertNotIn("this", text)
+
+    def test_an_instance_method_keeps_this(self):
+        b = base_abc({"foo": [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, RETURNVALUE]})
+        text, _stats = export_as3.class_file(parse(b.build()), 0, "Test", None)
+        self.assertIn("return this;", text)
+
+
 class TestCompoundAssignment(unittest.TestCase):
     def test_plus_equals(self):
         # 2026-12-10, Robot Wants Kitty FlxTilemap.render: FFDec writes `_p.x += _tileSize;`, we wrote
@@ -749,6 +792,45 @@ class TestJson(unittest.TestCase):
             doc = json.loads(json.dumps(summary.as_json()))
         self.assertEqual(doc["methods"]["total"], 2)   # ctor and foo
         self.assertEqual(doc["per_file"][0]["name"], "Test")
+
+
+class TestEntryScript(unittest.TestCase):
+    """the top-level code of a block's entry script that defines nothing (a hand-made SWF): run() of a class"""
+
+    def entry_abc(self, code):
+        b = AbcBuilder()
+        init = b.method()
+        b.body(init, code)
+        b.script(init)
+        return parse(b.build())
+
+    def export(self, abc, flags):
+        with tempfile.TemporaryDirectory() as d:
+            summary = export_as3.Summary(input="test")
+            block = abcdump.AbcBlock(0, 82, "root", 0, flags=flags, name="probe")
+            export_as3.export_block(abc, block, Path(d), summary, None, None, set())
+            files = {p.name: p.read_text(encoding="utf-8") for p in Path(d).glob("*.as")}
+        return summary, files
+
+    def test_the_code_is_a_static_run(self):
+        summary, files = self.export(self.entry_abc([GETLOCAL_0, PUSHSCOPE, PUSHBYTE, 5, POP, RETURNVOID]), 0)
+        self.assertEqual(summary.entries, ["probe_script"])
+        self.assertIn("public class probe_script", files["probe_script.as"])
+        self.assertIn("public static function run()", files["probe_script.as"])
+
+    def test_a_lazy_block_runs_nothing_at_load(self):
+        summary, files = self.export(self.entry_abc([GETLOCAL_0, PUSHSCOPE, PUSHBYTE, 5, POP, RETURNVOID]), 1)
+        self.assertEqual((summary.entries, files), ([], {}))
+
+    def test_an_empty_entry_is_not_written(self):
+        summary, files = self.export(self.entry_abc([GETLOCAL_0, PUSHSCOPE, RETURNVOID]), 0)
+        self.assertEqual((summary.entries, files), ([], {}))
+
+    def test_a_script_with_classes_keeps_its_code_out(self):
+        abc = parse_base({})
+        summary, files = self.export(abc, 0)
+        self.assertEqual(summary.entries, [])
+        self.assertEqual(sorted(files), ["Test.as"])
 
 
 if __name__ == "__main__":

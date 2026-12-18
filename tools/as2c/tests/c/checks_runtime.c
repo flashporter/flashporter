@@ -30,6 +30,69 @@ static int check_weak_enum(int argc, char **argv)
 	return 0;
 }
 
+/* @str_positions: String.length, charCodeAt, charAt and substring against a count character by character: every start in
+   memory, ASCII texts with another character at every place, texts around the 64 bytes from which a text's facts are kept
+   (as3rt.c ascii_run, str_info) */
+static int str_units(const char *s, uint16_t *out)
+{
+	int n = 0;
+	for (const unsigned char *p = (const unsigned char *)s; *p != 0;) {
+		uint32_t c = *p++;
+		int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+		c &= more == 3 ? 7 : more == 2 ? 15 : more == 1 ? 31 : 127;
+		while (more-- > 0)
+			c = c << 6 | (*p++ & 63);
+		if (c > 0xFFFF) {
+			out[n++] = (uint16_t)(0xD800 + ((c - 0x10000) >> 10));
+			c = 0xDC00 + ((c - 0x10000) & 0x3FF);
+		}
+		out[n++] = (uint16_t)c;
+	}
+	return n;
+}
+
+static int check_str_positions(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const char *const extra[] = {"", "\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80"}; /* none, 2, 3 and 4 bytes */
+	uint16_t units[256];
+	for (int length = 0; length < 140; length += length < 70 ? 1 : 23) {
+		for (int kind = 0; kind < 4; kind++) {
+			for (int at = 0; at <= (kind == 0 ? 0 : length); at += length < 20 ? 1 : 5) {
+				for (int shift = 0; shift < 4; shift++) {
+					char *block = as3_alloc_atomic(shift + (size_t)length + strlen(extra[kind]) + 1), *s = block + shift;
+					for (int i = 0; i < length; i++)
+						s[i + (i >= at ? (int)strlen(extra[kind]) : 0)] = (char)(32 + (i * 7 + length) % 95);
+					memcpy(s + at, extra[kind], strlen(extra[kind]));
+					s[length + (int)strlen(extra[kind])] = 0;
+					as3_str_epoch++; /* (blocks are used again here) */
+					int n = str_units(s, units);
+					bool ok = as3_strlen(s) == n && isnan(as3_str_charCodeAt(s, n)) && isnan(as3_str_charCodeAt(s, -1)) &&
+						isnan(as3_str_charCodeAt(s, n + 1));
+					for (int i = 0; ok && i < n; i++) {
+						uint16_t one[4];
+						ok = as3_str_charCodeAt(s, i) == units[i];
+						if (units[i] < 0xD800 || units[i] > 0xDFFF) {
+							ok = ok && str_units(as3_str_charAt(s, i), one) == 1 && one[0] == units[i];
+						}
+					}
+					if (ok && n > 2 && kind < 3) {
+						uint16_t part[256];
+						int k = str_units(as3_str_substring(s, 1, n - 1), part);
+						ok = k == n - 2 && memcmp(part, units + 1, (size_t)k * 2) == 0;
+					}
+					if (!ok) {
+						printf("length %d, character kind %d at %d, start %d: wrong\n", length, kind, at, shift);
+						return 1;
+					}
+				}
+			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @embed_many: every [Embed] path is a Class value however many there are (the table held 256, the next path came
    back as a String), and the same path the same class, after a collection too */
 static int check_embed_many(int argc, char **argv)
@@ -226,8 +289,9 @@ static int check_xml_same(int argc, char **argv)
 	bool tail = Xml_parse("<a b='1' ") != NULL && Xml_parse("<") != NULL && Xml_parse("") != NULL && strcmp(Xml_attr(Xml_parse("<a b='1"), "b"), "1") == 0;
 	Xml_setAttr(x, "w", "99"); Xml_setAttr(x, "new", "1"); /* the tables grow afterwards as before */
 	sum = xml_sum(x, sum);
-	printf("sum of the tree %08x, cut off texts %d\n", (unsigned)sum, tail);
-	if (sum != 0xce13f0afu || !tail) { return 1; } /* 2026-12-16: text nodes trimmed (XML.ignoreWhitespace) */
+	int texts = xml_texts_join(x);
+	printf("sum of the tree %08x, cut off texts %d, text nodes %d\n", (unsigned)sum, tail, texts);
+	if (sum != 0xce13f0afu || !tail || texts <= 0) { return 1; } /* 2026-12-16: text nodes trimmed (XML.ignoreWhitespace) */
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */

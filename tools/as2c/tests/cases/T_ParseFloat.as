@@ -10,7 +10,7 @@ package
 			trace(parseFloat("3.5e2px"), parseFloat("12abc"), parseFloat("  -0.25 "), parseFloat(".5"), parseFloat("+7."));
 			trace(parseFloat(""), parseFloat("abc"), parseFloat("  "), parseFloat("."), parseFloat("e5"));
 			trace(parseFloat("0x10"), parseFloat("1e"), parseFloat("1e+"), parseFloat("2E-3x"), parseFloat("1.2.3"));
-			trace(parseFloat("Infinity"), parseFloat("-Infinityx"), parseFloat("inf"), parseFloat("100"), parseFloat("007"));
+			trace(parseFloat("Infinity"), parseFloat("-Infinityx") /* NaN: a letter after Infinity (Ruffle avm2/parse_float "Infinitya") */, parseFloat("inf"), parseFloat("100"), parseFloat("007"));
 			var s:String = "42.5%";
 			trace(parseFloat(s) * 2, Number(s));
 		}

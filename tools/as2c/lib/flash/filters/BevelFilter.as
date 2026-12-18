@@ -49,9 +49,29 @@ package flash.filters
 			var a:Number = angle * Math.PI / 180;
 			var dx:Number = Math.cos(a) * distance, dy:Number = Math.sin(a) * distance;
 			shadow(target, source, sourceRect, destPoint, shadowColor, shadowAlpha, blurX, blurY, strength, quality, dx, dy, true, knockout, false);
-			var tmp:BitmapData = new BitmapData(sourceRect.width, sourceRect.height, true, 0);
-			tmp.copyPixels(target, new Rectangle(destPoint.x, destPoint.y, sourceRect.width, sourceRect.height), new Point(0, 0));
-			shadow(target, tmp, tmp.rect, destPoint, highlightColor, highlightAlpha, blurX, blurY, strength, quality, -dx, -dy, true, false, false);
+			shadow(target, target, new Rectangle(destPoint.x, destPoint.y, sourceRect.width, sourceRect.height),
+				destPoint, highlightColor, highlightAlpha, blurX, blurY, strength, quality, -dx, -dy, true, false, false);
+		}
+
+		override public function padX():int
+		{
+			if (type == "inner")
+				return 0;
+			return Math.min(64, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(Math.abs(distance)) + 1);
+		}
+
+		override public function padY():int
+		{
+			if (type == "inner")
+				return 0;
+			return Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(Math.abs(distance)) + 1);
+		}
+
+		override public function filterKey(h:Number):Number
+		{
+			return ((((h * 0.97 + 5.0) * 0.97 + distance * 2.3 + angle * 2.9 + highlightColor * 0.0001 + highlightAlpha * 11.3) * 0.97 +
+				shadowColor * 0.00013 + shadowAlpha * 13.7 + blurX * 3.1 + blurY * 5.3) * 0.97 +
+				strength * 7.1 + quality * 17.0 + (knockout ? 19.0 : 0.0));
 		}
 	}
 }

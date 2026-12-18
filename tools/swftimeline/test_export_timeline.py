@@ -80,7 +80,53 @@ class UtfTest(unittest.TestCase):
         self.assertEqual(export_timeline.utf("a" * 0x10000), b"\xff\xff" + b"a" * 0xFFFF)
 
 
+class AlphaMaskTest(unittest.TestCase):
+    @staticmethod
+    def rgba(*alphas):
+        out = bytearray()
+        for alpha in alphas:
+            out.extend((1, 2, 3, alpha))
+        return bytes(out)
+
+    def test_rejects_partial_pixel(self):
+        for size in (1, 3, 5):
+            with self.subTest(size=size):
+                with self.assertRaises(ValueError):
+                    export_timeline.alpha_mask_bytes(bytes((255,)) * size)
+
+    def test_empty(self):
+        self.assertEqual(export_timeline.alpha_mask_bytes(b''), b'')
+
+    def test_pixel_bit_packing(self):
+        cases = (
+            (7, bytes((0x55,)), (1, 0, 1, 0, 1, 0, 1)),
+            (8, bytes((0xD5,)), (1, 0, 1, 0, 1, 0, 1, 1)),
+            (9, bytes((0xD5, 0x01)), (1, 0, 1, 0, 1, 0, 1, 1, 1)),
+        )
+        for count, expected, alphas in cases:
+            with self.subTest(pixels=count):
+                self.assertEqual(export_timeline.alpha_mask_bytes(self.rgba(*alphas)), expected)
+
+    def test_cross_row_bits_are_contiguous(self):
+        # 3x3: rows start at bits 3 and 6, not at byte boundaries.
+        self.assertEqual(
+            export_timeline.alpha_mask_bytes(self.rgba(1, 1, 1, 0, 0, 0, 1, 1, 1)),
+            bytes((0xC7, 0x01)))
+
+
 class ExportTest(unittest.TestCase):
+    def test_a_negative_stage_does_not_stop_the_export(self):
+        # a header RECT whose xmax is below xmin (-768 twips): the timeline is still written
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            src = out / "odd.swf"
+            src.write_bytes(fx.swf([fx.tag(12, bytes([7, 0])), fx.show_frame()], width=-768, height=8000))
+            warned = []
+            export_timeline.export(src, out, warn=warned.append, compact=True)
+            width, height, _chars = read_timeline(out / "timeline.bin")
+            self.assertEqual((width, height), (0, 400))
+            self.assertTrue(any("-38 x 400" in w for w in warned), warned)
+
     def test_morph_pose_is_shared_by_player_and_picture_export(self):
         import swf
         from test_morph import morph_tag
@@ -117,6 +163,69 @@ class ExportTest(unittest.TestCase):
                 for frame, cid in enumerate(ids[1:], 2):
                     self.assertRegex(rows, r"\{%d, 1, -1, [^\n]+, %d\}" % (frame, cid))
 
+
+    def test_static_text_and_morph_shape_pictures_say_what_they_are(self):
+        """a static text's picture ends with FORM_TEXT and its characters (from DefineFontInfo's code table),
+        a morph's with FORM_MORPH: SwfTimeline makes a StaticText or a MorphShape of them"""
+        from test_morph import morph_tag
+
+        def glyph(box):
+            b = fx.Bits()
+            b.write(1, 4)  # NumFillBits
+            b.write(0, 4)
+            b.write(0, 1)
+            b.write(0x01 | 0x02, 5)  # moveTo + fill0
+            b.write(16, 5)
+            b.signed(box[0], 16)
+            b.signed(box[1], 16)
+            b.write(1, 1)
+            fx._rect_edges(b, box)
+            b.write(0, 1)
+            b.write(0, 5)
+            return b.bytes()
+
+        shapes = [glyph((0, -800, 600, 0)), glyph((0, -800, 400, 0))]
+        font = struct.pack("<HHH", 3, 4, 4 + len(shapes[0])) + b"".join(shapes)
+        info = struct.pack("<HB", 3, 1) + b"F" + bytes([0]) + b"AB"
+        text = struct.pack("<H", 9) + fx.rect(0, 2000, -400, 1000) + fx.matrix() + bytes([1, 12])
+        b = fx.Bits()
+        for flags, y, glyphs in ((0x80 | 0x08 | 0x04 | 0x01 | 0x02, 0, (0, 1)), (0x80 | 0x02, 800, (0,))):
+            b.write(flags, 8)
+            if flags & 0x08:
+                fx.le16(b, 3)
+            if flags & 0x04:
+                b.write(0, 8), b.write(0, 8), b.write(0, 8)
+            if flags & 0x01:
+                fx.le16(b, 0)
+            fx.le16(b, y)
+            if flags & 0x08:
+                fx.le16(b, 400)
+            b.write(len(glyphs), 8)
+            for index in glyphs:
+                b.write(index, 1)
+                b.signed(400, 12)
+            b.align()
+        b.write(0, 8)
+        text += b.bytes()
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            src = out / "text.swf"
+            src.write_bytes(fx.swf([
+                fx.tag(10, font), fx.tag(13, info), fx.tag(11, text),
+                morph_tag(46, None, 100, colors=((255, 0, 0, 255), (0, 0, 255, 255))),
+                fx.place2(9, 1), fx.place2(7, 2), fx.show_frame()]))
+            info = export_timeline.export(src, out, warn=lambda msg: None)
+            self.assertEqual(info["skipped"], 0)
+            _, _, chars = read_timeline(out / "timeline.bin")
+            kind, r = chars[9]
+            self.assertEqual(kind, export_timeline.PICTURE)
+            r.get("3f")
+            self.assertEqual(r.get("B"), export_timeline.FORM_TEXT)
+            self.assertEqual(r.utf(), "AB\nA")
+            kind, r = chars[7]
+            self.assertEqual(kind, export_timeline.PICTURE)
+            r.get("3f")
+            self.assertEqual(r.get("B"), export_timeline.FORM_MORPH)
 
     def test_exported_sprite_outside_root(self):
         # AS2 attachMovie can create a symbol that no display tag places.

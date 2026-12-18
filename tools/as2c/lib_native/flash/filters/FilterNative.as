@@ -12,5 +12,10 @@ package flash.filters
 		public static function displacement(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point,
 			mapBitmap:BitmapData, mapPoint:Point, componentX:uint, componentY:uint, scaleX:Number, scaleY:Number,
 			mode:String, color:uint, alpha:Number):void {}
+		public static function blur(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point,
+			blurX:Number, blurY:Number, quality:int):void {}
+		public static function shadow(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point,
+			color:uint, alpha:Number, blurX:Number, blurY:Number, strength:Number, quality:int,
+			dx:Number, dy:Number, inner:Boolean, knockout:Boolean, hideObject:Boolean):void {}
 	}
 }

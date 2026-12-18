@@ -269,6 +269,11 @@ class EmitTypes:
             return "any_to_xml(any_str(%s))" % c
         if ct in VALUE_STRUCTS:
             if sct == ct + " *" or sct == "const " + ct + " *":
+                # `copyPixels(b, r, new Point(x, y))`: the value itself, no block of memory for it (Naya's Quest made
+                # 400 Points a frame so)
+                new = ct + "_alloc("
+                if ct in ("Point", "Rectangle") and c.startswith(new) and self.closing(c, len(new)) == len(c):
+                    return "%s_new(%s" % (ct, c[len(new):])
                 return "(*%s)" % c
             if c == "NULL":
                 return "(%s){0}" % ct

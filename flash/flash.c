@@ -2527,6 +2527,12 @@ static bool view_copy_gpu(BitmapData *self, const BitmapData *source, Rectangle 
 	if (!Gpu_records(self) || source == self) {
 		return false;
 	}
+	/* with a shape (Stereo_field) the right eye's picture is smoothed between pixels, and at the edge of a part of a sheet the
+	   part beside it came in: an empty tile drew a few pixels of its neighbour (Naya's Quest; @stereo_sheet). The view
+	   gets its own pixels there, once, and the platform puts its edge round them */
+	if (Stereo_fieldNow() != NULL) {
+		return false;
+	}
 	const BitmapData *of = view_root(source);
 	if (of == NULL || of->gpuSurface || of->gpuView || of == Gpu_screen) {
 		return false;
@@ -2790,6 +2796,60 @@ static inline uint32_t merge_channel(uint32_t src, uint32_t dst, int shift, uint
 	return ((((src >> shift) & 255u) * mult + ((dst >> shift) & 255u) * (256u - mult)) >> 8) << shift;
 }
 
+uint32_t BitmapData_threshold(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	const char *operation, uint32_t threshold, uint32_t color, uint32_t mask, bool copySource)
+{
+	if (self == NULL || source == NULL || operation == NULL) {
+		return 0;
+	}
+	int op;
+	if (strcmp(operation, "<") == 0) {
+		op = 0;
+	} else if (strcmp(operation, "<=") == 0) {
+		op = 1;
+	} else if (strcmp(operation, ">") == 0) {
+		op = 2;
+	} else if (strcmp(operation, ">=") == 0) {
+		op = 3;
+	} else if (strcmp(operation, "==") == 0) {
+		op = 4;
+	} else if (strcmp(operation, "!=") == 0) {
+		op = 5;
+	} else {
+		return 0; /* Flash throws ArgumentError #2004 for another operation */
+	}
+	int32_t sx0 = (int32_t)as3_floor(sourceRect.x), sy0 = (int32_t)as3_floor(sourceRect.y);
+	int32_t w = (int32_t)as3_floor(sourceRect.x + sourceRect.width) - sx0;
+	int32_t h = (int32_t)as3_floor(sourceRect.y + sourceRect.height) - sy0;
+	int32_t dx0 = (int32_t)trunc(destPoint.x), dy0 = (int32_t)trunc(destPoint.y);
+	uint32_t count = 0;
+	/* the pixels one by one through the accessors, which settle a lazy or packed bitmap and tell the GPU that the CPU
+	   changed it (the car colours of Big Pixel Racing: a few small pictures, once each) */
+	for (int32_t y = 0; y < h; y++) {
+		for (int32_t x = 0; x < w; x++) {
+			int32_t sx = sx0 + x, sy = sy0 + y;
+			if (sx < 0 || sy < 0 || sx >= source->width || sy >= source->height) {
+				continue;
+			}
+			int32_t tx = dx0 + x, ty = dy0 + y;
+			if (tx < 0 || ty < 0 || tx >= self->width || ty >= self->height) {
+				continue;
+			}
+			uint32_t pixel = BitmapData_getPixel32(source, sx, sy);
+			uint32_t value = pixel & mask;
+			bool hit = op == 0 ? value < threshold : op == 1 ? value <= threshold : op == 2 ? value > threshold :
+				op == 3 ? value >= threshold : op == 4 ? value == threshold : value != threshold;
+			if (hit) {
+				BitmapData_setPixel32(self, tx, ty, color);
+				count++;
+			} else if (copySource) {
+				BitmapData_setPixel32(self, tx, ty, pixel);
+			}
+		}
+	}
+	return count;
+}
+
 void BitmapData_merge(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
 	uint32_t redMultiplier, uint32_t greenMultiplier, uint32_t blueMultiplier, uint32_t alphaMultiplier)
 {
@@ -3019,6 +3079,68 @@ static void settle_drop(BitmapData *bd)
 static bool covers(const BitmapData *bd, Rectangle r)
 {
 	return r.x <= 0 && r.y <= 0 && r.x + r.width >= bd->width && r.y + r.height >= bd->height;
+}
+
+static uint32_t palette_entry(const uint32_t *table, uint32_t count, uint32_t v, int shift)
+{
+	return table == NULL || count == 0 ? v << shift : v < count ? table[v] : 0u;
+}
+
+/* On the CPU, pixel by pixel through getPixel32 / setPixel32 (unmultiplied, as Flash's arrays are): games
+   call it for a palette swap now and then, not every frame. */
+void BitmapData_paletteMap(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	const uint32_t *redArray, uint32_t redCount, const uint32_t *greenArray, uint32_t greenCount,
+	const uint32_t *blueArray, uint32_t blueCount, const uint32_t *alphaArray, uint32_t alphaCount)
+{
+	if (self == NULL || source == NULL) {
+		return;
+	}
+	int32_t sx = (int32_t)as3_floor(sourceRect.x), sy = (int32_t)as3_floor(sourceRect.y);
+	int32_t w = (int32_t)as3_floor(sourceRect.x + sourceRect.width) - sx;
+	int32_t h = (int32_t)as3_floor(sourceRect.y + sourceRect.height) - sy;
+	int32_t dx = (int32_t)trunc(destPoint.x), dy = (int32_t)trunc(destPoint.y);
+	/* the part inside both bitmaps */
+	if (sx < 0) {
+		w += sx, dx -= sx, sx = 0;
+	}
+	if (sy < 0) {
+		h += sy, dy -= sy, sy = 0;
+	}
+	if (dx < 0) {
+		w += dx, sx -= dx, dx = 0;
+	}
+	if (dy < 0) {
+		h += dy, sy -= dy, dy = 0;
+	}
+	if (w > source->width - sx) {
+		w = source->width - sx;
+	}
+	if (h > source->height - sy) {
+		h = source->height - sy;
+	}
+	if (w > self->width - dx) {
+		w = self->width - dx;
+	}
+	if (h > self->height - dy) {
+		h = self->height - dy;
+	}
+	if (w <= 0 || h <= 0) {
+		return;
+	}
+	/* read the whole part first: source can be self, and the parts can overlap */
+	uint32_t *from = as3_alloc_atomic((size_t)w * (size_t)h * sizeof *from);
+	for (int32_t y = 0; y < h; y++)
+		for (int32_t x = 0; x < w; x++)
+			from[y * w + x] = BitmapData_getPixel32(source, sx + x, sy + y);
+	for (int32_t y = 0; y < h; y++)
+		for (int32_t x = 0; x < w; x++) {
+			uint32_t c = from[y * w + x];
+			uint32_t out = palette_entry(redArray, redCount, (c >> 16) & 255u, 16) +
+				palette_entry(greenArray, greenCount, (c >> 8) & 255u, 8) +
+				palette_entry(blueArray, blueCount, c & 255u, 0) +
+				palette_entry(alphaArray, alphaCount, c >> 24, 24);
+			BitmapData_setPixel32(self, dx + x, dy + y, out);
+		}
 }
 
 void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTransform *colorTransform)
@@ -3359,7 +3481,37 @@ static Any dyn_merge(void *self, int argc, const Any *argv)
 	return ANY_UNDEF;
 }
 
+static Any dyn_threshold(void *self, int argc, const Any *argv)
+{
+	const BitmapData *source = arg_object(argc, argv, 0, "sourceBitmapData");
+	const Rectangle *rect = arg_object(argc, argv, 1, "sourceRect");
+	const Point *dest = arg_object(argc, argv, 2, "destPoint");
+	const char *operation = any_to_str(arg(argc, argv, 3));
+	uint32_t mask = argc > 6 ? arg_uint(argc, argv, 6) : 0xFFFFFFFFu;
+	uint32_t n = BitmapData_threshold(self, source, *rect, *dest, operation, arg_uint(argc, argv, 4),
+		argc > 5 ? arg_uint(argc, argv, 5) : 0, mask, argc > 7 && any_to_bool(arg(argc, argv, 7)));
+	return any_num((Number)n);
+}
+
+static Any dyn_paletteMap(void *self, int argc, const Any *argv)
+{
+	const BitmapData *source = arg_object(argc, argv, 0, "sourceBitmapData");
+	const Rectangle *rect = arg_object(argc, argv, 1, "sourceRect");
+	const Point *dest = arg_object(argc, argv, 2, "destPoint");
+	const As3List *table[4];
+	for (int k = 0; k < 4; k++) {
+		Any a = arg(argc, argv, 3 + k);
+		table[k] = a.tag == ANY_T_OBJ && as3_is(a.u.p, &As3List_class) ? a.u.p : NULL;
+	}
+	BitmapData_paletteMap(self, source, *rect, *dest,
+		List_c_uints(table[0]), table[0] != NULL ? table[0]->length : 0, List_c_uints(table[1]), table[1] != NULL ? table[1]->length : 0,
+		List_c_uints(table[2]), table[2] != NULL ? table[2]->length : 0, List_c_uints(table[3]), table[3] != NULL ? table[3]->length : 0);
+	return ANY_UNDEF;
+}
+
 static const As3MethodInfo bitmapDataMethods[] = {
+	{"threshold", (void *)BitmapData_threshold, dyn_threshold, false, 8, 0},
+	{"paletteMap", (void *)BitmapData_paletteMap, dyn_paletteMap, false, 7, 0},
 	{"merge", (void *)BitmapData_merge, dyn_merge, false, 7, 0},
 	{"get_rect", (void *)dyn_get_rect, dyn_get_rect, false, 0, 0},
 	{"clone", (void *)BitmapData_clone, dyn_clone, false, 0, 0},

@@ -5,7 +5,7 @@
 #include "../../flash/stage3d.h"
 #include "../../flash/sound_backend.h"
 
-void Game_static_init(void); /* game/gen/classes.c */
+void As3_gameTablesInit(void); /* game/gen/classes.c */
 
 FlashKey Flash_keyMap[FLASH_MAX_KEYS] = {
 	{PORT_BTN_UP, 38}, {PORT_BTN_DOWN, 40}, {PORT_BTN_LEFT, 37}, {PORT_BTN_RIGHT, 39},
@@ -413,7 +413,7 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 	As3_stepHook = Port_note; /* as2c --trace: a line before each statement of the traced functions */
 	As3_noteHook = Flash_noteHook; /* as3_report: also in runtime.log on the 3DS (NULL on the PC: stderr only) */
 	PortHooks_startLanguage();
-	Game_static_init();
+	As3_gameTablesInit();
 	if (Flash_game.keys != NULL) {
 		int n = 0;
 		for (; n < FLASH_MAX_KEYS - 1 && Flash_game.keys[n].button; n++)
@@ -471,6 +471,12 @@ static bool start_document(void)
 		dyn_set(any_class(display), "layerTarget", any_raw(stagePicture));
 	}
 	Any doc = as3_newv(docClass, 0, NULL);
+	if (doc.tag == ANY_T_OBJ) {
+		/* the document class's own ADDED_TO_STAGE, after its constructor (DisplayObjectContainer.documentReady) */
+		dyn_set(any_class(display), "adoptingStage", ANY_NULL);
+		dyn_set(any_class(display), "adoptingClass", ANY_NULL);
+		dyn_callv(stage, "documentReady", 1, &doc);
+	}
 #ifdef FLASH_AVM1_PLAYER
 	if (doc.tag == ANY_T_OBJ) {
 		movieVM = Avm1_new();
@@ -480,6 +486,10 @@ static bool start_document(void)
 		movieVM->program = getenv("FLASH_AVM1_INTERP") ? NULL : &avm1_program;
 		movieVM->movieBytes = avm1_movieBytes;
 		Avm1_swfVersion = avm1_swfVersion;
+		if (avm1_bgColor >= 0) {
+			stageColor = (uint32_t)avm1_bgColor & 0xFFFFFFu;
+			dyn_set(stage, "color", any_num(stageColor));
+		}
 		movieVM->picture = movie_picture;
 		movieVM->keyDown = movie_key;
 		movieVM->sound = &movieSound;

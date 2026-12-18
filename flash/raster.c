@@ -449,6 +449,109 @@ static bool rect_fill(BitmapData *target, const Number *pts, uint32_t count, con
 	return true;
 }
 
+/* A bitmap fill on the scan lines (a textured triangle: Papervision3D draws every one as beginBitmapFill, moveTo, lineTo x2,
+   endFill; a 3D scene is hundreds of them a frame). fill_color and plot took, for each pixel, two matrix products, a floor,
+   a modulo, getPixel32, an argb with a division and setPixel32: 272 ms a frame of "shape" for Big Pixel Racing's title
+   scene in Azahar (2026-12-18). Here the two matrices are one, stepped along the row, and the pixels are read and
+   written directly (as rect_fill). The arithmetic is fill_color's with the products added up in another order. */
+typedef struct BitmapRun {
+	bool ok, repeat, plain;
+	const BitmapData *bd;
+	Number m[6]; /* target pixel -> bitmap pixel: bx = m0 * px + m2 * py + m4, by = m1 * px + m3 * py + m5 */
+	uint32_t lastS, lastC;
+	bool haveC, direct;
+} BitmapRun;
+
+static void bitmap_run_init(BitmapRun *r, BitmapData *target, const Fill *f, const Number inv[6], const Number ct[8])
+{
+	memset(r, 0, sizeof *r);
+	if (f->kind != FILL_BITMAP || f->bitmap == NULL || f->bitmap->width <= 0 || f->bitmap->height <= 0 || target->pixels == NULL) {
+		return;
+	}
+	const Number *bi = f->fi;
+	for (int i = 0; i < 6; i++)
+		if (!isfinite(inv[i]) || !isfinite(bi[i])) {
+			return;
+		}
+	BITMAP_SETTLE(f->bitmap);
+	if (f->bitmap->pixels == NULL || f->bitmap == target) {
+		return;
+	}
+	r->bd = f->bitmap;
+	r->repeat = f->repeat;
+	r->plain = ct[0] == 1 && ct[1] == 1 && ct[2] == 1 && ct[3] == 1 && ct[4] == 0 && ct[5] == 0 && ct[6] == 0 && ct[7] == 0;
+	r->m[0] = bi[0] * inv[0] + bi[2] * inv[1];
+	r->m[2] = bi[0] * inv[2] + bi[2] * inv[3];
+	r->m[4] = bi[0] * inv[4] + bi[2] * inv[5] + bi[4];
+	r->m[1] = bi[1] * inv[0] + bi[3] * inv[1];
+	r->m[3] = bi[1] * inv[2] + bi[3] * inv[3];
+	r->m[5] = bi[1] * inv[4] + bi[3] * inv[5] + bi[5];
+	r->ok = true;
+	BITMAP_WRITTEN(target); /* before the rows are taken (as rect_fill) */
+}
+
+static void bitmap_run_span(BitmapRun *r, BitmapData *target, int32_t y, int32_t xa, int32_t xb, const Number ct[8])
+{
+	const BitmapData *bd = r->bd;
+	const int32_t bw = bd->width, bh = bd->height;
+	Number fx = r->m[0] * (xa + 0.5) + r->m[2] * (y + 0.5) + r->m[4];
+	Number fy = r->m[1] * (xa + 0.5) + r->m[3] * (y + 0.5) + r->m[5];
+	const Number dx = r->m[0], dy = r->m[1];
+	uint32_t *row = &target->pixels[(size_t)y * (size_t)target->width];
+	/* the run's coordinates as 32.32 fixed point: two 64-bit adds and a shift a pixel instead of a double add, two
+	   compares and two conversions (the VFP11 of the 3DS). A step is exact for the usual matrices (powers of two) and
+	   off by 2^-32 otherwise: after 640 pixels 2^-23 of a texel. A run of larger coordinates stays in doubles. */
+	const Number span = (Number)(xb - xa);
+	const bool fixed = fabs(fx) < 1e8 && fabs(fy) < 1e8 && fabs(fx + dx * span) < 1e8 && fabs(fy + dy * span) < 1e8;
+	int64_t FX = fixed ? (int64_t)as3_floor(fx * 4294967296.0) : 0, FY = fixed ? (int64_t)as3_floor(fy * 4294967296.0) : 0;
+	const int64_t DX = fixed ? (int64_t)as3_floor(dx * 4294967296.0 + 0.5) : 0, DY = fixed ? (int64_t)as3_floor(dy * 4294967296.0 + 0.5) : 0;
+	const Number fx0 = fx, fy0 = fy;
+	for (int32_t x = xa; x <= xb; x++, FX += DX, FY += DY) {
+		int32_t bx, by;
+		if (fixed) {
+			bx = (int32_t)(FX >> 32), by = (int32_t)(FY >> 32); /* floor */
+		} else {
+			fx = fx0 + dx * (x - xa), fy = fy0 + dy * (x - xa);
+			if (!(fx > -1e9 && fx < 1e9 && fy > -1e9 && fy < 1e9)) {
+				continue;
+			}
+			bx = (int32_t)fx, by = (int32_t)fy;
+			bx -= fx < (Number)bx, by -= fy < (Number)by; /* floor */
+		}
+		if (r->repeat) {
+			if ((uint32_t)bx >= (uint32_t)bw) {
+				bx = ((bx % bw) + bw) % bw;
+			}
+			if ((uint32_t)by >= (uint32_t)bh) {
+				by = ((by % bh) + bh) % bh;
+			}
+		} else if ((uint32_t)bx >= (uint32_t)bw || (uint32_t)by >= (uint32_t)bh) {
+			continue; /* outside the bitmap: no fill */
+		}
+		uint32_t s0 = bd->pixels[(size_t)by * (size_t)bw + (size_t)bx];
+		if (bd->transparent && (s0 >> 24) == 0) {
+			s0 = 0; /* as getPixel32 reads it */
+		}
+		uint32_t c = s0;
+		if (!r->plain) {
+			if (!r->haveC || s0 != r->lastS) { /* runs of one source colour: argb once */
+				r->lastS = s0, r->lastC = argb(s0 & 0xFFFFFF, (s0 >> 24) / 255.0, ct), r->haveC = true;
+			}
+			c = r->lastC;
+		}
+		uint32_t a = c >> 24;
+		if (a == 0) {
+			continue;
+		}
+		if (a == 255) {
+			row[x] = target->transparent ? c : c | 0xFF000000u;
+			r->direct = true;
+			continue;
+		}
+		plot(target, x, y, c);
+	}
+}
+
 static bool is_rect(const Number *pts, uint32_t count);
 
 /* A linear gradient over one axis-aligned rectangle whose colour changes along one axis of the target only
@@ -745,6 +848,118 @@ static bool blended_runs(BitmapData *target, const Path *path, bool draw)
 	return true;
 }
 
+/* A TEXTURED TRIANGLE ON THE GPU. Papervision3D draws every face as beginBitmapFill, moveTo, lineTo, lineTo, endFill; a scene
+   is hundreds of them a frame, and written pixel by pixel on the 3DS they were 90 ms of Big Pixel Racing's 107 (Azahar,
+   2026-12-18, the CPU's scan lines cannot do 640x450 pixels a frame at 27 fps). With a recorded target the triangle is one GPU
+   command (Gpu_triangle) and the target's own pixels are not written. The corners are the path's points (target pixels);
+   the bitmap is read through the fill's matrix, from the corners' target -> bitmap coordinates. draw false: only asks. */
+static bool bitmap_triangle(BitmapData *target, const Path *p, bool draw)
+{
+	const Fill *f = &p->f;
+	if (f->kind != FILL_BITMAP || f->bitmap == NULL || (p->count != 6 && p->count != 8) || !Gpu_records(target)) {
+		if (draw) {
+			Gpu_trianglesRefused[5 + (f->kind == FILL_BITMAP ? (p->count == 6 || p->count == 8 ? 1 : 2) : 0)]++;
+		}
+		return false;
+	}
+	if (p->count == 8 && (p->pts[6] != p->pts[0] || p->pts[7] != p->pts[1])) {
+		return false; /* moveTo, lineTo, lineTo, lineTo back to the start: the same triangle */
+	}
+	for (int i = 0; i < 6; i++)
+		if (!isfinite(p->pts[i])) {
+			return false;
+		}
+	if (p->ct[4] != 0 || p->ct[5] != 0 || p->ct[6] != 0 || p->ct[7] != 0) {
+		return false; /* offsets are not a tint */
+	}
+	/* target pixel -> bitmap pixel, as bitmap_run_init builds it */
+	const Number *bi = f->fi, *inv = p->inv;
+	Number to[6] = {bi[0] * inv[0] + bi[2] * inv[1], bi[1] * inv[0] + bi[3] * inv[1], bi[0] * inv[2] + bi[2] * inv[3],
+		bi[1] * inv[2] + bi[3] * inv[3], bi[0] * inv[4] + bi[2] * inv[5] + bi[4], bi[1] * inv[4] + bi[3] * inv[5] + bi[5]};
+	for (int i = 0; i < 6; i++)
+		if (!isfinite(to[i])) {
+			return false;
+		}
+	if (!(fabs(to[0] * to[3] - to[1] * to[2]) > 1e-12)) {
+		return false; /* flat: the bitmap is not a picture of the target */
+	}
+	Number m[6];
+	invert(to, m);
+	return Gpu_triangle(target, f->bitmap, p->pts, m, p->ct, !f->repeat, draw);
+}
+
+/* the scan lines of a path that is a bitmap fill, a solid colour or a gradient (GraphicsRaster_fillPolygon, after the cases the
+   GPU or rect_fill take) */
+static void scan_fill(BitmapData *target, const Path *path)
+{
+	Number *pts = path->pts;
+	uint32_t count = path->count;
+	Number minY = path->minY, maxY = path->maxY;
+	Fill f = path->f;
+	const Number *inv = path->inv, *ct = path->ct;
+	int32_t y0 = (int32_t)ceil(minY - 0.5), y1 = (int32_t)as3_floor(maxY - 0.5);
+	if (y0 < 0) { y0 = 0; }
+	if (y1 > target->height - 1) { y1 = target->height - 1; }
+	Number *xs = malloc(sizeof(Number) * (count / 2 + 2));
+	uint32_t solid = f.kind == FILL_SOLID ? argb(f.rgb, f.alpha, ct) : 0;
+	Ramp own, *ramp = ramp_of(&own, &f, ct);
+	BitmapRun run;
+	bitmap_run_init(&run, target, &f, inv, ct);
+	for (int32_t y = y0; xs != NULL && y <= y1; y++) {
+		Number cy = y + 0.5;
+		uint32_t nx = crossings(pts, count, cy, xs);
+		for (uint32_t q = 0; q + 1 < nx; q += 2) {
+			int32_t xa = (int32_t)ceil(xs[q] - 0.5), xb = (int32_t)ceil(xs[q + 1] - 0.5) - 1;
+			if (xa < 0) { xa = 0; }
+			if (xb > target->width - 1) { xb = target->width - 1; }
+			if (f.kind == FILL_SOLID) {
+				if ((solid >> 24) == 255 && xb >= xa) {
+					BitmapData_fillRect(target, Rectangle_new(xa, y, xb - xa + 1, 1), solid);
+					continue;
+				}
+				for (int32_t x = xa; x <= xb; x++)
+					plot(target, x, y, solid);
+			} else if (f.kind != FILL_BITMAP && f.stops > 0) {
+				if (xa <= xb) {
+					gradient_span(target, y, xa, xb, &f, inv, ramp);
+				}
+			} else if (run.ok) {
+				if (xa <= xb) {
+					bitmap_run_span(&run, target, y, xa, xb, ct);
+				}
+			} else {
+				for (int32_t x = xa; x <= xb; x++)
+					plot(target, x, y, fill_color(&f, x + 0.5, cy, inv, ct));
+			}
+		}
+	}
+	if (run.ok && run.direct) {
+		BITMAP_WRITTEN(target);
+		target->solid = false;
+	}
+	free(xs);
+}
+
+/* the triangle of a GPUCMD_TRI on the CPU (the reference player of the PC, flash/gpu.c play_one): corners v in dst's pixels, src
+   pixel -> dst pixel by m, colour multipliers mul. The scan lines of GraphicsRaster_fillPolygon, a bitmap fill that does not
+   repeat */
+void GraphicsRaster_triangle(BitmapData *dst, const Number v[6], const BitmapData *src, const Number m[6], const Number mul[4])
+{
+	Path path;
+	memset(&path, 0, sizeof path);
+	Number pts[6];
+	memcpy(pts, v, sizeof pts);
+	path.pts = pts, path.count = 6;
+	path.minY = fmin(pts[1], fmin(pts[3], pts[5])), path.maxY = fmax(pts[1], fmax(pts[3], pts[5]));
+	path.f.kind = FILL_BITMAP, path.f.bitmap = src, path.f.repeat = false;
+	invert(m, path.f.fi); /* the path's own matrix is the identity: target pixel -> bitmap pixel */
+	path.m[0] = path.m[3] = path.inv[0] = path.inv[3] = 1;
+	path.ct[0] = mul[0], path.ct[1] = mul[1], path.ct[2] = mul[2], path.ct[3] = mul[3];
+	BITMAP_PIXELS(dst);
+	BITMAP_SETTLE(dst);
+	scan_fill(dst, &path);
+}
+
 /* GraphicsRaster.recordable (tools/as2c/lib_native): is target recorded for the GPU and is this fill one the GPU
    draws by itself (an opaque colour or a gradient along one axis, over one axis-aligned rectangle)? Then the
    library fills it straight into target (DisplayObject.drawContent) instead of into a layer bitmap of its own
@@ -759,7 +974,7 @@ bool GraphicsRaster_recordable(BitmapData *target, As3List *ptsList, As3List *fi
 	if (!read_path(&p, ptsList, fillList, mList, ctList)) {
 		return false;
 	}
-	bool ok = blended_runs(target, &p, false);
+	bool ok = blended_runs(target, &p, false) || bitmap_triangle(target, &p, false);
 	if (is_rect(p.pts, p.count)) {
 		if (p.f.kind == FILL_SOLID) {
 			ok = (argb(p.f.rgb, p.f.alpha, p.ct) >> 24) == 255; /* rect_fill: one fillRect */
@@ -869,7 +1084,7 @@ void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *f
 	if (!read_path(&path, ptsList, fillList, mList, ctList)) {
 		return;
 	}
-	if (blended_runs(target, &path, true)) {
+	if (blended_runs(target, &path, true) || bitmap_triangle(target, &path, true)) {
 		free_path(&path);
 		return;
 	}
@@ -902,37 +1117,7 @@ void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *f
 		minY = INFINITY;
 	}
 	if (minY <= maxY) {
-		int32_t y0 = (int32_t)ceil(minY - 0.5), y1 = (int32_t)as3_floor(maxY - 0.5);
-		if (y0 < 0) { y0 = 0; }
-		if (y1 > target->height - 1) { y1 = target->height - 1; }
-		Number *xs = malloc(sizeof(Number) * (count / 2 + 2));
-		uint32_t solid = f.kind == FILL_SOLID ? argb(f.rgb, f.alpha, ct) : 0;
-		Ramp own, *ramp = ramp_of(&own, &f, ct);
-		for (int32_t y = y0; xs != NULL && y <= y1; y++) {
-			Number cy = y + 0.5;
-			uint32_t nx = crossings(pts, count, cy, xs);
-			for (uint32_t q = 0; q + 1 < nx; q += 2) {
-				int32_t xa = (int32_t)ceil(xs[q] - 0.5), xb = (int32_t)ceil(xs[q + 1] - 0.5) - 1;
-				if (xa < 0) { xa = 0; }
-				if (xb > target->width - 1) { xb = target->width - 1; }
-				if (f.kind == FILL_SOLID) {
-					if ((solid >> 24) == 255 && xb >= xa) {
-						BitmapData_fillRect(target, Rectangle_new(xa, y, xb - xa + 1, 1), solid);
-						continue;
-					}
-					for (int32_t x = xa; x <= xb; x++)
-						plot(target, x, y, solid);
-				} else if (f.kind != FILL_BITMAP && f.stops > 0) {
-					if (xa <= xb) {
-						gradient_span(target, y, xa, xb, &f, inv, ramp);
-					}
-				} else {
-					for (int32_t x = xa; x <= xb; x++)
-						plot(target, x, y, fill_color(&f, x + 0.5, cy, inv, ct));
-				}
-			}
-		}
-		free(xs);
+		scan_fill(target, &path);
 	}
 	if (grRect) {
 		target->recGen += target->gen - gen0;

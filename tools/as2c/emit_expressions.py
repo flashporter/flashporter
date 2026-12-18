@@ -7,6 +7,10 @@ from emit_base import E, any_binary, NUM_CT, PRIM_CT, VALUE_STRUCTS, cstr
 from parse import Node
 
 
+
+# C types of a key that is always a place a[i] can be: List_get (emit_expressions.py list_index_get)
+INT_KEY_CT = ("int32_t", "int", "int16_t", "uint16_t", "uint8_t")
+
 class EmitExpressions:
     def dyn_site(self):
         """a new As3DynSite for a dynamic access: declared once for the class (emit_class), named _dxN"""
@@ -76,6 +80,10 @@ class EmitExpressions:
     def x_This(self, n):
         if getattr(self, "nested_this", False):
             return E("_this", "*", "Any")  # a function expression: the thisArg of call / apply (emit_nested)
+        if self.fn_static and self.cls is not None:
+            # in a static method or a static initializer `this` is the class itself: mx.core.EdgeMetrics has
+            # `static const EMPTY:EdgeMetrics = new this(0, 0, 0, 0)`, which gave `self`, undeclared there
+            return self.expr(Node("Name", n.line, name=self.cls.name))
         return E("self", self.cls.name, self.cls.name + " *")
 
     def x_Super(self, n):
@@ -479,6 +487,12 @@ class EmitExpressions:
                     s, other = (a, b) if act == "const char *" else (b, a)
                     return E("%sas3_str_eq_num(%s, %s)" % (neg, s.c, self.conv(other, "Number", "Number")), "Boolean")
                 return E("(%s %s %s)" % (self.conv(a, "Number", "Number"), op[:2], self.conv(b, "Number", "Number")), "Boolean")
+            if not strict and a.c != "NULL" and b.c != "NULL" and \
+                    ((a.t == "XMLList" and a.kind != "attr" and bct == "const char *") or
+                     (b.t == "XMLList" and b.kind != "attr" and act == "const char *")):
+                # E4X 11.5.1: an XMLList equals a String only through its one item; <a>one<b/>two</a>.text() has two
+                # text nodes and is not == "onetwo" (XML_AUDIT X-03). As text it was "onetwo" == "onetwo"
+                return E("%sany_eq(%s, %s)" % (neg, self.conv(a, "*", "Any"), self.conv(b, "*", "Any")), "Boolean")
             if act == "const char *" or bct == "const char *":
                 if a.c == "NULL" or b.c == "NULL":
                     return E("(%s %s %s)" % (a.c, op[:2], b.c), "Boolean")
@@ -511,6 +525,10 @@ class EmitExpressions:
             if self.mixed_sign(act, bct):  # uint == int compares the values: 4294967295 != -1
                 return E("((int64_t)%s %s (int64_t)%s)" % (self.paren(a.c), op[:2], self.paren(b.c)), "Boolean")
             return E("(%s %s %s)" % (a.c, op[:2], b.c), "Boolean")
+        if op == "+" and a.t in ("XML", "XMLList") and b.t in ("XML", "XMLList"):
+            # E4X: XML or XMLList + XML or XMLList is an XMLList of both (as3xml.c as3_xml_add). It was a number
+            # addition, its result cast to a pointer
+            return E("as3_xml_add(%s, %s)" % (self.conv(a, "*", "Any"), self.conv(b, "*", "Any")), "*", "Any")
         if op == "+" and (act == "const char *" or bct == "const char *" or act == "Any" or bct == "Any"):
             if act == "Any" or bct == "Any":
                 if act != "const char *" and bct != "const char *":
@@ -618,8 +636,11 @@ class EmitExpressions:
                 # PlayState.saveData.xml.vars.savex; it was looked up as a member of an Array)
                 return E("XmlList_child(%s, %s)" % (obj.c, cstr(name)), "XMLList", "As3List *")
             if name == "length":
-                # a null Array: TypeError #1009 (code scan KS-02/KS-14: l->length read through NULL)
-                return E("%s->length" % self.null_checked(obj, "->"), "uint")
+                # a null Array: TypeError #1009 (code scan KS-02/KS-14: l->length read through NULL). An Array's
+                # length counts an item far past the others too (as3rt.h As3List.farLength); a Vector has none
+                if self.vector_elem(obj.t) or obj.t == "XMLList":
+                    return E("%s->length" % self.null_checked(obj, "->"), "uint")
+                return E("List_length(%s)" % self.null_checked(obj, "->"), "uint")
             if name == "fixed" and self.vector_elem(obj.t):
                 return E("Vector_get_fixed(%s)" % obj.c, "Boolean", "bool")
         if oct_ in ("As3Array", "As3Array *") and name == "length":
@@ -690,6 +711,18 @@ class EmitExpressions:
         self.pre += ["\tif (%s != NULL && %s)" % (item, cond), "\t\tList_push(%s, any_obj(%s));" % (out, item), "}"]
         return E(out, "XMLList", "As3List *")
 
+    def list_index_get(self, obj, idx, ict):
+        """a[i] on a typed Array or Vector. An int key is List_get's place. A Number or uint key on an Array goes
+        through List_getN: a whole number 0 .. 2^31-2 is the same place, any other number is a name (a[1.5] is
+        a["1.5"], a[-1] a["-1"]) or an item far past the others (as3rt.h As3List.farLength), as the text key is.
+        The key was cut to an int: a[3000000000] read a[-1294967296] and a[1.5] read a[1]"""
+        if ict == "uint32_t" and not self.vector_elem(obj.t):
+            # a uint key (Flixel's `members[i++]` loops, every frame): the same rule with one integer compare
+            return "List_getU(%s, %s)" % (obj.c, self.conv(idx, "uint", "uint32_t"))
+        if ict not in INT_KEY_CT and not self.vector_elem(obj.t):
+            return "List_getN(%s, %s)" % (obj.c, self.conv(idx, "Number", "Number"))
+        return "List_get(%s, %s)" % (obj.c, self.conv(idx, "int", "int32_t"))
+
     def x_Index(self, n):
         e = self.ordered(n, ("object", "index"), self.x_Index)
         if e is not None:
@@ -709,11 +742,13 @@ class EmitExpressions:
                 # an item of an XMLList is an XML node: typed, so its methods are called directly
                 return E("((As3Xml *)any_to_obj(List_get(%s, %s)))" % (obj.c, self.conv(idx, "int", "int32_t")), "XML", "As3Xml *")
             if ict in NUM_CT:
-                got = E("List_get(%s, %s)" % (obj.c, self.conv(idx, "int", "int32_t")), "*", "Any")
+                got = E(self.list_index_get(obj, idx, ict), "*", "Any")
                 et = self.vector_elem(obj.t)
                 if et and (et in PRIM_CT or et in self.w.classes):
                     return E(self.conv(got, et), et)
                 return got
+            if ict == "Any":
+                return E("List_index_in(%s, %s, %s)" % (self.scope_c(), obj.c, idx.c), "*", "Any", "list_index", (obj.c, idx.c))
             return E("dyn_index_in(%s, any_obj(%s), %s)" % (self.scope_c(), obj.c, self.conv(idx, "*", "Any")), "*", "Any")
         if oct_ in ("As3Array", "As3Array *"):
             return E("As3Array_get(%s%s, %s)" % ("&" if oct_ == "As3Array" else "", obj.c, self.conv(idx, "uint", "uint32_t")), "*ptr", "void *")
@@ -814,6 +849,11 @@ class EmitExpressions:
                     args = self.split_args(m.group(1))
                     if len(args) == 4:
                         return E("List_setNewRect(%s, %s, %s)" % (obj.c, self.conv(idx, "int", "int32_t"), ", ".join(args)), "void", "void")
+                if ict == "uint32_t" and not et:
+                    return E("List_setU(%s, %s, %s)" % (obj.c, self.conv(idx, "uint", "uint32_t"), val), "*", "Any")  # (list_index_get)
+                if ict not in INT_KEY_CT and not et:
+                    # a Number or uint key on an Array: List_setN (list_index_get)
+                    return E("List_setN(%s, %s, %s)" % (obj.c, self.conv(idx, "Number", "Number"), val), "*", "Any")
                 return E("List_set(%s, %s, %s)" % (obj.c, self.conv(idx, "int", "int32_t"), val), "*", "Any")
             if oct_ in ("As3Array", "As3Array *"):
                 return E("As3Array_set(%s%s, %s, %s)" % ("&" if oct_ == "As3Array" else "", obj.c, self.conv(idx, "uint", "uint32_t"), self.conv(v, "*ptr", "void *")), "*ptr", "void *")
@@ -948,6 +988,8 @@ class EmitExpressions:
                     return self.new_embed(m, n)
                 if m is None or m.kind != "field":
                     return self.new_class(name, n)
+        elif tn.kind == "This" and self.fn_static and self.cls is not None and not getattr(self, "nested_this", False):
+            return self.new_class(self.cls.name, n)  # `new this(...)` in a static context: the class itself
         elif tn.kind == "Member":
             obj = self.expr(tn.object)
             if obj.kind == "class":
@@ -955,6 +997,9 @@ class EmitExpressions:
                 if m is not None and m.embed:
                     return self.new_embed(m, n)
         cls = self.expr(tn)
+        if cls.t in ("*", "Object", "Function") or getattr(cls, "kind", None) in ("method", "super_method"):
+            # a value of no known class: a function value is a constructor, any other is TypeError (as3_new_value)
+            return E("as3_new_value(%s, %s)" % (self.conv(cls, "*", "Any"), self.argv(n.args)), "*", "Any")
         return E("as3_newv(%s, %s)" % (self.conv(cls, "Class", "const void *"), self.argv(n.args)), "*", "Any")
 
     def x_Call(self, n):
@@ -1052,6 +1097,8 @@ class EmitExpressions:
         if f.kind == "dyn_get":  # its origin, not the C text (Typed IR)
             site, scope, obj, nm = f.val
             return E("dyn_callv_site(&%s, %s, %s, %s, %s)" % (site, scope, obj, nm, self.argv(n.args)), "*", "Any")
+        if f.kind == "list_index":  # a[key](): `this` is the array, as below
+            return E("dyn_call_index_in(%s, any_obj(%s), %s, %s)" % ((self.scope_c(),) + f.val + (self.argv(n.args),)), "*", "Any")
         if f.c.startswith("dyn_index_in(") and callee.kind == "Index":
             return E("dyn_call_index_in(%s, %s)" % (f.c[len("dyn_index_in("):-1], self.argv(n.args)), "*", "Any")
         return E("any_callv(%s, %s)" % (self.conv(f, "*", "Any"), self.argv(n.args)), "*", "Any")

@@ -90,6 +90,7 @@ static void set_target(BitmapData *self)
 	} else {
 		current_target = self;
 		current_view = NULL;
+		self->drawSeq++;
 	}
 }
 
@@ -655,6 +656,7 @@ void Gpu_beginFrame(BitmapData *screen)
 
 static void lost(const BitmapData *bd); /* below: an automatic surface the platform could not make */
 static void canvas_early(BitmapData *self); /* below */
+static void alias_own(BitmapData *self); /* below: a whole copy that is drawn into */
 
 static bool active(const BitmapData *self)
 {
@@ -693,7 +695,7 @@ static int edge_width(void)
 /* stereo: a fill that covers a screen edge is extended past it by the shift (see stereo_extend) */
 static Rectangle stereo_fill(Rectangle rect)
 {
-	int dx = Stereo_dx, W = dx != 0 ? edge_width() : 0;
+	int dx = Stereo_dx, W = dx != 0 && !Gpu_noExtend ? edge_width() : 0;
 	if (W == 0) {
 		return rect;
 	}
@@ -709,6 +711,9 @@ static Rectangle stereo_fill(Rectangle rect)
 bool Gpu_fillRect(BitmapData *self, Rectangle rect, uint32_t color)
 {
 	lost(self);
+	if (self != NULL && self->gpuAlias != NULL && rect.x <= 0 && rect.y <= 0 && rect.x + rect.width >= self->width && rect.y + rect.height >= self->height) {
+		self->gpuAlias = NULL; /* nothing of the copy is left */
+	}
 	canvas_early(self);
 	if (!active(self)) {
 		return false;
@@ -876,6 +881,172 @@ bool Gpu_fillBlend(BitmapData *self, Rectangle rect, uint32_t color)
 	}
 	set_target(self);
 	fill_cmd(rect, color);
+	return true;
+}
+
+/* A TEXTURED TRIANGLE (flash/raster.c bitmap_triangle). The corners are cut to a box a little larger than the picture when
+   some are far outside it (a face just in front of a camera): a fan of at most five commands, each with its own part of the
+   bitmap. Inside the box nothing is cut, so each pixel is where the scan lines have it. */
+bool (*Gpu_triangleSource)(const BitmapData *src);
+#define TRI_FAR 96.0f /* beyond this outside the picture the corners are cut (a large ground face: only its visible part may name pages of a big bitmap) */
+#define TRI_BOX 64.0f   /* ... to this far outside it */
+#define TRI_BIG_BYTES (4.0 * 1024 * 1024) /* a picture this large (4 bytes a pixel) ... */
+#define TRI_MINIFY 6.0                    /* ... drawn this many times smaller (by area) is not taken: it would need all of it as textures */
+
+/* the part of the polygon in[0..n) on the side of an edge: sign * (p[axis] - limit) >= 0 */
+int Gpu_polyCut(GpuPoint *in, int n, GpuPoint *out, int axis, float limit, float sign)
+{
+	int m = 0;
+	for (int i = 0; i < n; i++) {
+		const float *a = in[i], *b = in[(i + 1) % n];
+		float da = sign * (a[axis] - limit), db = sign * (b[axis] - limit);
+		if (da >= 0) {
+			out[m][0] = a[0], out[m][1] = a[1], m++;
+		}
+		if ((da >= 0) != (db >= 0)) {
+			float t = da / (da - db);
+			out[m][0] = a[0] + (b[0] - a[0]) * t, out[m][1] = a[1] + (b[1] - a[1]) * t, m++;
+		}
+	}
+	return m;
+}
+
+uint32_t Gpu_trianglesMade, Gpu_trianglesRefused[8];
+
+/* one GPUCMD_TRI of the corners p, p + 1, p + 2 (the map m: source pixel -> target; det its determinant) */
+static void tri_record(const BitmapData *src, float p[3][2], const Number m[6], Number det, const Number mul[4])
+{
+	GpuCmd *c = push();
+	Gpu_trianglesMade++;
+	c->op = GPUCMD_TRI;
+	use_src(c, src);
+	c->blend = GPUBLEND_NORMAL;
+	Number u0 = INFINITY, u1 = -INFINITY, w0 = INFINITY, w1 = -INFINITY;
+	for (int k = 0; k < 3; k++) {
+		Number x = p[k][0] - m[4], y = p[k][1] - m[5];
+		Number u = (m[3] * x - m[2] * y) / det, w = (m[0] * y - m[1] * x) / det;
+		u0 = u < u0 ? u : u0, u1 = u > u1 ? u : u1, w0 = w < w0 ? w : w0, w1 = w > w1 ? w : w1;
+		c->tri[2 * k] = p[k][0], c->tri[2 * k + 1] = p[k][1];
+	}
+	/* the pixels it shows, inside the bitmap */
+	u0 = floor(u0 < 0 ? 0 : u0), w0 = floor(w0 < 0 ? 0 : w0);
+	u1 = ceil(u1 > src->width ? src->width : u1), w1 = ceil(w1 > src->height ? src->height : w1);
+	c->sx = (float)u0, c->sy = (float)w0;
+	c->sw = (float)(u1 > u0 ? u1 - u0 : 1), c->sh = (float)(w1 > w0 ? w1 - w0 : 1);
+	c->a = (float)m[0], c->b = (float)m[1], c->c = (float)m[2], c->d = (float)m[3], c->tx = (float)m[4], c->ty = (float)m[5];
+	c->tint[0] = (float)mul[0], c->tint[1] = (float)mul[1], c->tint[2] = (float)mul[2], c->tint[3] = (float)mul[3];
+}
+
+/* a triangle in target pixels, inside the bitmap (or one edge of it), to the list: nothing of it in the picture is no command; far
+   corners cut to a fan */
+static void tri_emit(BitmapData *self, const BitmapData *src, float poly[12][2], const Number m[6], Number det, const Number mul[4])
+{
+	float W = (float)self->width, H = (float)self->height;
+	float minX = poly[0][0], maxX = poly[0][0], minY = poly[0][1], maxY = poly[0][1];
+	for (int k = 1; k < 3; k++) {
+		minX = fminf(minX, poly[k][0]), maxX = fmaxf(maxX, poly[k][0]), minY = fminf(minY, poly[k][1]), maxY = fmaxf(maxY, poly[k][1]);
+	}
+	if (maxX < 0 || minX > W || maxY < 0 || minY > H) {
+		return; /* nothing of it in the picture */
+	}
+	set_target(self);
+	if (minX < -TRI_FAR || maxX > W + TRI_FAR || minY < -TRI_FAR || maxY > H + TRI_FAR) {
+		float cut[2][12][2];
+		memcpy(cut[0], poly, sizeof(float) * 6);
+		int from = 0, n = 3;
+		n = Gpu_polyCut(cut[from], n, cut[1 - from], 0, -TRI_BOX, 1), from = 1 - from;
+		n = n > 0 ? Gpu_polyCut(cut[from], n, cut[1 - from], 0, W + TRI_BOX, -1) : 0, from = 1 - from;
+		n = n > 0 ? Gpu_polyCut(cut[from], n, cut[1 - from], 1, -TRI_BOX, 1) : 0, from = 1 - from;
+		n = n > 0 ? Gpu_polyCut(cut[from], n, cut[1 - from], 1, H + TRI_BOX, -1) : 0, from = 1 - from;
+		for (int k = 1; k + 1 < n; k++) {
+			float t[3][2] = {{cut[from][0][0], cut[from][0][1]}, {cut[from][k][0], cut[from][k][1]}, {cut[from][k + 1][0], cut[from][k + 1][1]}};
+			tri_record(src, t, m, det, mul);
+		}
+		return;
+	}
+	tri_record(src, (float(*)[2])poly, m, det, mul);
+}
+
+/* v: the corners (target pixels); m: bitmap pixel -> target pixel; mul: the tint. outsideClear: the bitmap is clear beyond its edge (a
+   fill that does not repeat): the corners may be anywhere and the triangle is cut to the bitmap; else (it repeats) the corners must
+   be within a pixel of the bitmap, or the triangle is not taken */
+bool Gpu_triangle(BitmapData *self, const BitmapData *src, const Number v[6], const Number m[6], const Number mul[4], bool outsideClear, bool draw)
+{
+	if (!active(self) || src == NULL || src->gpuView || src->gpuSurface || src->stageCanvas || src == self || src->width <= 0 ||
+		src->height <= 0) {
+		Gpu_trianglesRefused[0]++;
+		return false;
+	}
+	if (Gpu_triangleSource != NULL && !Gpu_triangleSource(src)) {
+		Gpu_trianglesRefused[1]++;
+		return false;
+	}
+	for (int i = 0; i < 6; i++)
+		if (!isfinite(v[i]) || !isfinite(m[i]) || fabs(v[i]) > 1e7 || fabs(m[i]) > 1e7) {
+			Gpu_trianglesRefused[2]++;
+			return false;
+		}
+	for (int i = 0; i < 4; i++)
+		if (!isfinite(mul[i])) {
+			Gpu_trianglesRefused[2]++;
+			return false;
+		}
+	Number det = m[0] * m[3] - m[1] * m[2];
+	if (!(fabs(det) > 1e-12)) {
+		Gpu_trianglesRefused[3]++;
+		return false;
+	}
+	/* A large picture drawn far smaller than it is (Big Pixel Racing's whole city map, 2880x2321, seen from afar in its first
+	   frames) needs all of it as textures, 20 MB of the console's linear memory, and the textures have no mip levels: the
+	   scan lines (a few pixels sampled) draw it. Its faces are not taken, so that the sprite is drawn as before */
+	if ((double)src->width * src->height * 4 >= TRI_BIG_BYTES && fabs(det) < 1.0 / TRI_MINIFY) {
+		Gpu_trianglesRefused[3]++;
+		return false;
+	}
+	/* the bitmap pixels the corners are at */
+	float uv[12][2];
+	bool inside = true;
+	for (int k = 0; k < 3; k++) {
+		Number x = v[2 * k] - m[4], y = v[2 * k + 1] - m[5];
+		Number u = (m[3] * x - m[2] * y) / det, w = (m[0] * y - m[1] * x) / det;
+		uv[k][0] = (float)u, uv[k][1] = (float)w;
+		if (u < -1 || w < -1 || u > src->width + 1 || w > src->height + 1) {
+			if (!outsideClear) {
+				Gpu_trianglesRefused[4]++;
+				return false; /* a fill that repeats is not a picture of one texture */
+			}
+		}
+		if (u < 0 || w < 0 || u > src->width || w > src->height) {
+			inside = false;
+		}
+	}
+	if (!draw) {
+		return true;
+	}
+	float poly[12][2];
+	if (inside) {
+		for (int k = 0; k < 3; k++)
+			poly[k][0] = (float)v[2 * k], poly[k][1] = (float)v[2 * k + 1];
+		tri_emit(self, src, poly, m, det, mul);
+		return true;
+	}
+	/* the CPU path shows nothing beyond the bitmap's edge (a fill that does not repeat), the GPU would stretch the
+	   edge pixels: the triangle is cut to the bitmap here, once, for every player */
+	float cut[2][12][2];
+	memcpy(cut[0], uv, sizeof(float) * 6);
+	int from = 0, n = 3;
+	n = Gpu_polyCut(cut[from], n, cut[1 - from], 0, 0, 1), from = 1 - from;
+	n = n > 0 ? Gpu_polyCut(cut[from], n, cut[1 - from], 0, (float)src->width, -1) : 0, from = 1 - from;
+	n = n > 0 ? Gpu_polyCut(cut[from], n, cut[1 - from], 1, 0, 1) : 0, from = 1 - from;
+	n = n > 0 ? Gpu_polyCut(cut[from], n, cut[1 - from], 1, (float)src->height, -1) : 0, from = 1 - from;
+	for (int k = 1; k + 1 < n; k++) {
+		const int at[3] = {0, k, k + 1};
+		for (int j = 0; j < 3; j++) {
+			float u = cut[from][at[j]][0], w = cut[from][at[j]][1];
+			poly[j][0] = (float)(m[0] * u + m[2] * w + m[4]), poly[j][1] = (float)(m[1] * u + m[3] * w + m[5]);
+		}
+		tri_emit(self, src, poly, m, det, mul);
+	}
 	return true;
 }
 
@@ -1183,6 +1354,7 @@ static void promote(BitmapData *source)
 {
 	if (Gpu_surfaceRoom != NULL && !Gpu_surfaceRoom((int)source->width, (int)source->height)) {
 		source->shownChanged = 0;
+		source->gpuRefused = true; /* (canvas_handed) */
 		return;
 	}
 	becomes_surface(source);
@@ -1218,6 +1390,9 @@ void Gpu_stageBitmap(BitmapData *bd)
 
 static void canvas_early(BitmapData *self)
 {
+	if (self != NULL && self->gpuAlias != NULL) {
+		alias_own(self);
+	}
 	/* one colour (its first draw), or refused a surface for room at it and waiting since (gpuRoomWait) */
 	if (self == NULL || !self->stageCanvas || self->gpuSurface || !Gpu_autoSurfaces || !Gpu_recording || !(self->solid || self->gpuRoomWait) ||
 		self->gpuView || self->gpuNoAuto || self->ctPending || self == Gpu_screen || self->width * self->height < AUTO_MIN_PIXELS) {
@@ -1412,9 +1587,20 @@ static bool canvas_now(BitmapData *bd)
 
 void Gpu_cpuReads(const BitmapData *bd)
 {
+	if (bd->gpuAlias != NULL && bd->aliasGave) {
+		alias_own((BitmapData *)bd);
+	}
 	if (Gpu_recording && bd->gpuSurface) {
 		canvas_now((BitmapData *)bd);
 	}
+}
+
+void Gpu_aliasWritten(BitmapData *bd)
+{
+	if (bd->aliasGave) {
+		alias_own(bd);
+	}
+	bd->gpuAlias = NULL;
 }
 
 static bool canvas_write(BitmapData *bd)
@@ -1437,6 +1623,7 @@ static bool canvas_write(BitmapData *bd)
 	int32_t dx = Stereo_dx;
 	current_target = bd, current_view = NULL, Stereo_dx = 0;
 	bd->cpuState = 0;
+	bd->drawSeq++;
 	GpuCmd *c = push();
 	c->op = GPUCMD_IMAGE;
 	c->blend = GPUBLEND_REPLACE;
@@ -2100,21 +2287,69 @@ static bool copy_record(BitmapData *self, const BitmapData *source, Rectangle r,
    copy remembers the surface (gpuAlias), and a recorded draw or copy of it reads the surface itself, as long as
    nothing was drawn into the surface since. It used to make the copy a surface of its own: FlxBloom's second
    640x480 surface found no video memory, went back to the CPU and was promoted again every frame (1.2 MB
-   uploaded a frame, 24 fps on the 3DS, 2026-11-28; tests @gfx_surface_alias). A copy read later (another
-   frame, or after the surface changed) becomes a surface then, holding the surface as it is at that point. */
+   uploaded a frame, 24 fps on the 3DS, 2026-11-28; tests @gfx_surface_alias). A copy read after the surface
+   changed becomes a surface then, holding the surface as it is at that point. */
+static bool whole_copy(const BitmapData *self, const BitmapData *source, Rectangle r, Point p, bool mergeAlpha)
+{
+	return source != NULL && self != NULL && self != source && !mergeAlpha && p.x == 0 && p.y == 0 && r.x == 0 && r.y == 0 &&
+		r.width == source->width && r.height == source->height && self->width == source->width && self->height == source->height &&
+		self->transparent == source->transparent;
+}
+
+/* A CANVAS THAT ONLY HOLDS WHOLE COPIES OF ANOTHER ONE GIVES ITS SURFACE UP. A game paints one canvas and copies all of it into
+   a second, which the stage shows: both were surfaces, 2 MB of video memory each for 640x480, and with 3D and a lower screen
+   there was room for one. The copy had it, the painted one stayed on the CPU: Naya's Quest, 60 -> 8 fps (Azahar,
+   2026-12-18). After HANDED_FRAMES such copies with nothing else drawn into it (two, when the painted canvas was refused for
+   room: it then gets this very surface) the copy has none, and is drawn from the painted one (alias_make). When something is
+   drawn into it after all, it gets one again (alias_own), and the next time it must wait longer (T: @gfx_canvas_handed) */
+#define HANDED_FRAMES 30
+bool (*Gpu_moveSurface)(BitmapData *from, BitmapData *to);
+static void canvas_handed(BitmapData *self, BitmapData *source)
+{
+	if (self->drawSeq != self->copySeq || self->copyFrames == 0) {
+		self->copyFrames = 0;
+		return;
+	}
+	bool refused = !source->gpuSurface && source->gpuRefused;
+	uint32_t wait = (refused ? 2u : HANDED_FRAMES) << (self->aliasOwned < 5 ? self->aliasOwned * 2 : 10);
+	if (self->copyFrames < wait || (!source->gpuSurface && (!refused || source->gpuNoAuto || source->gpuView || source->ctPending || source->solid))) {
+		return;
+	}
+	for (int i = 0; i < Gpu_list.count; i++) {
+		if (Gpu_list.cmds[i].target == self || Gpu_list.cmds[i].src == self) {
+			return; /* drawn this frame already: its surface is needed */
+		}
+	}
+	bool moved = !source->gpuSurface && Gpu_moveSurface != NULL && Gpu_moveSurface(self, source);
+	self->gpuSurface = self->gpuAuto = self->gpuSeed = self->gpuEarly = self->gpuRoomWait = false;
+	self->cpuState = 0;
+	self->shownChanged = 0;
+	self->copyFrames = 0;
+	self->aliasGave = true;
+	if (!moved && Gpu_releaseTexture != NULL) {
+		Gpu_releaseTexture(self);
+	}
+	if (!source->gpuSurface) {
+		becomes_surface(source);
+		source->gpuRefused = false;
+	}
+}
+
 static bool alias_make(BitmapData *self, const BitmapData *source, Rectangle r, Point p, bool mergeAlpha)
 {
-	if (!Gpu_autoSurfaces || !Gpu_recording || source == NULL || !source->gpuSurface || self == NULL || active(self) ||
-		self == source || mergeAlpha || p.x != 0 || p.y != 0 || r.x != 0 || r.y != 0 || r.width != source->width ||
-		r.height != source->height || self->width != source->width || self->height != source->height ||
-		self->transparent != source->transparent) {
+	if (!Gpu_autoSurfaces || !Gpu_recording || !whole_copy(self, source, r, p, mergeAlpha)) {
+		return false;
+	}
+	if (self->gpuSurface && self->gpuAuto && !self->gpuLost && !self->gpuView && self != Gpu_screen) {
+		canvas_handed(self, (BitmapData *)source);
+	}
+	if (!source->gpuSurface || active(self)) {
+		self->gpuAlias = NULL; /* (all of it is copied: nothing of an earlier copy is left) */
 		return false;
 	}
 	as3_store_ptr((void *)&self->gpuAlias, (const void *)source);
-	self->aliasFrame = Gpu_frameNo;
-	self->aliasAt = Gpu_list.count;
-	tail.at = -1; /* what is drawn into the surface from here on is a command behind this place */
-	self->aliasEpoch = Gpu_epoch;
+	self->aliasSeq = source->drawSeq;
+	tail.at = -1; /* what is drawn into the surface from here on is a command of its own */
 	canvas_used((BitmapData *)source);
 	self->gen++; /* its picture changed (caches keyed on gen) */
 	return true;
@@ -2129,19 +2364,39 @@ static const BitmapData *alias_of(const BitmapData *bd)
 		return bd;
 	}
 	const BitmapData *root = bd->gpuAlias;
-	bool holds = bd->aliasFrame == Gpu_frameNo && bd->aliasEpoch == Gpu_epoch && root->gpuSurface;
-	for (int i = bd->aliasAt; holds && i < Gpu_list.count; i++)
-		holds = Gpu_list.cmds[i].target != root;
-	if (holds) {
+	if (root->gpuSurface && !root->disposed && bd->aliasSeq == root->drawSeq) {
 		return root;
 	}
 	/* no longer the surface's picture: a surface of its own from now on, filled with the surface as it is */
-	BitmapData *self = (BitmapData *)bd;
-	self->gpuAlias = NULL;
-	if (Gpu_recording && root->gpuSurface) {
-		copy_record(self, root, Rectangle_new(0, 0, root->width, root->height), Point_new(0, 0), false);
-	}
+	alias_own((BitmapData *)bd);
 	return bd;
+}
+
+/* a whole copy of a surface that is drawn into, read by the CPU, or no longer the surface's picture: it gets a surface of its own,
+   with the picture as it is now. (Drawn into as it was, its CPU pixels were those of long ago) */
+static void alias_own(BitmapData *self)
+{
+	const BitmapData *root = self->gpuAlias;
+	if (!Gpu_recording) {
+		return;
+	}
+	self->gpuAlias = NULL;
+	if (!root->gpuSurface || root->disposed) {
+		return;
+	}
+	if (self->aliasGave) {
+		self->aliasGave = false;
+		self->aliasOwned += self->aliasOwned < 255;
+	}
+	BitmapData *target = current_target, *view = current_view;
+	const StereoField *field = Stereo_fieldNow();
+	int32_t dx = Stereo_dx;
+	Stereo_dx = 0;
+	Stereo_field(NULL);
+	copy_record(self, root, Rectangle_new(0, 0, root->width, root->height), Point_new(0, 0), false);
+	Stereo_field(field);
+	Stereo_dx = dx;
+	current_target = target, current_view = view;
 }
 
 void Gpu_tintFrom(int first, const BitmapData *drawn, const float mul[4])
@@ -2167,6 +2422,10 @@ bool Gpu_copyPixels(BitmapData *self, const BitmapData *source, Rectangle r, Poi
 	bool done = copy_record(self, source, r, p, mergeAlpha);
 	if (done) {
 		defer_tint(source, first);
+	}
+	if (self != NULL && self->gpuSurface && self->gpuAuto && whole_copy(self, source, r, p, mergeAlpha)) { /* (canvas_handed) */
+		self->copySeq = self->drawSeq;
+		self->copyFrames += self->copyFrames < UINT16_MAX;
 	}
 	return done;
 }
@@ -2387,6 +2646,33 @@ static bool copy_record(BitmapData *self, const BitmapData *source, Rectangle r,
 static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix *matrix, const ColorTransform *ct,
 	const char *blend, const Rectangle *clipRect, bool smoothing);
 
+/* the picture of part of a source through m lands wholly outside self: Flash draws none of it. copy_cut drops such
+   copies; draws were recorded all the same, and each was a quad on the 3DS (its texture uploaded and kept when it had
+   none) though the scissor showed nothing of it. The same margins as copy_cut: 2 px around (smoothing reads a
+   neighbour pixel), OFF_TARGET_MARGIN sideways (the right eye's shift). The four corners of the turned rectangle
+   bound it. A corner that is not a finite number: false, the long way decides (T: @gfx_draw_outside) */
+static bool draw_outside(const BitmapData *self, Rectangle part, const Matrix *m)
+{
+	if (self == NULL) {
+		return false;
+	}
+	Number x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+	for (int k = 0; k < 4; k++) {
+		Number sx = part.x + ((k & 1) != 0 ? part.width : 0), sy = part.y + ((k & 2) != 0 ? part.height : 0);
+		Number x = m->a * sx + m->c * sy + m->tx, y = m->b * sx + m->d * sy + m->ty;
+		if (!isfinite(x) || !isfinite(y)) {
+			return false;
+		}
+		if (k == 0) {
+			x0 = x1 = x, y0 = y1 = y;
+		} else {
+			x0 = x < x0 ? x : x0, x1 = x > x1 ? x : x1;
+			y0 = y < y0 ? y : y0, y1 = y > y1 ? y : y1;
+		}
+	}
+	return y0 >= self->height + 2 || y1 + 2 <= 0 || x0 >= self->width + OFF_TARGET_MARGIN || x1 + OFF_TARGET_MARGIN <= 0;
+}
+
 bool Gpu_draw(BitmapData *self, const BitmapData *source, const Matrix *matrix, const ColorTransform *ct, const char *blend,
 	const Rectangle *clipRect, bool smoothing)
 {
@@ -2545,6 +2831,12 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 		}
 	}
 	if (ripple_strips(source, srcPart, m, ct, Gpu_blendOf(blend), smoothing, keepClip ? &cmdClip : NULL)) {
+		return true;
+	}
+	if (draw_outside(self, srcPart, &m)) {
+		if (current_target == NULL) {
+			reflection_after(source, NULL, &m); /* (as below: the water's pending reflection is still played or let go) */
+		}
 		return true;
 	}
 	GpuCmd *c = push();
@@ -2852,6 +3144,17 @@ static void play_bent(const GpuList *list, const GpuCmd *c, BitmapData *dst, con
 	play_bent_done(c, dst, bent, left, topY, opaque);
 }
 
+/* a TRI command into dst (the reference player): the scan lines of flash/raster.c, the corners and the map moved by the eye's shift */
+static void play_tri(const GpuCmd *c, BitmapData *dst, const BitmapData *src, float dx)
+{
+	if (src == NULL) {
+		return;
+	}
+	Number v[6] = {c->tri[0] + dx, c->tri[1], c->tri[2] + dx, c->tri[3], c->tri[4] + dx, c->tri[5]};
+	Number m[6] = {c->a, c->b, c->c, c->d, c->tx + dx, c->ty}, mul[4] = {c->tint[0], c->tint[1], c->tint[2], c->tint[3]};
+	GraphicsRaster_triangle(dst, v, src, m, mul);
+}
+
 /* an IMAGE command or a piece of one, for this eye */
 static void play_eye(const GpuList *list, const GpuCmd *c, BitmapData *dst, const BitmapData *src, bool rightEye, bool opaque)
 {
@@ -2876,11 +3179,11 @@ static bool covers_surface(const GpuList *list, const GpuCmd *c, const BitmapDat
 	}
 	float x = c->fx, y = c->fy, w = c->fw, h = c->fh, dx = c->dx;
 	if (c->op == GPUCMD_IMAGE) {
-		if (c->field != 0 || c->a != 1 || c->b != 0 || c->c != 0 || c->d != 1 || c->src == NULL ||
+		if (c->field != 0 || !(c->a > 0) || c->b != 0 || c->c != 0 || !(c->d > 0) || c->src == NULL ||
 			!(c->blend == GPUBLEND_REPLACE || (c->blend == GPUBLEND_NORMAL && !c->src->transparent && c->tint[3] == 1))) {
 			return false;
 		}
-		x = c->sx + c->tx, y = c->sy + c->ty, w = c->sw, h = c->sh;
+		x = c->sx * c->a + c->tx, y = c->sy * c->d + c->ty, w = c->sw * c->a, h = c->sh * c->d;
 	} else if (c->op != GPUCMD_FILL) { /* (a fill of a surface replaces its pixels, also with a translucent colour) */
 		return false;
 	}
@@ -3141,10 +3444,13 @@ bool Gpu_coversAll(const GpuList *list, const BitmapData *view)
 
 /* does the right eye see another picture of this surface? Something in it is shifted, and it is painted anew in this
    frame: one of its commands covers all of it (the first one had to, and to be an opaque fill: Fear Less! clears its
-   canvas through a helper bitmap, and had no depth: 2026-12-03). The platform's player and the PC's ask this */
-bool Gpu_surfaceShifted(const GpuList *list, const BitmapData *surface)
+   canvas through a helper bitmap, and had no depth: 2026-12-03). Or it shows such a surface itself: a game may draw into a
+   small canvas and copy that, larger, into the one on the stage (Naya's Quest, 2026-12-17; @stereo_chain). The
+   platform's player and the PC's ask this */
+static bool surface_shifted(const GpuList *list, const BitmapData *surface, int depth)
 {
 	bool covered = false, shifted = false;
+	const BitmapData *asked = NULL;
 	for (int i = 0; i < list->count; i++) {
 		const GpuCmd *c = &list->cmds[i];
 		if (c->target != surface) {
@@ -3152,8 +3458,17 @@ bool Gpu_surfaceShifted(const GpuList *list, const BitmapData *surface)
 		}
 		covered = covered || covers_surface(list, c, surface);
 		shifted = shifted || c->dx != 0 || c->right != NULL || c->field != 0;
+		if (!shifted && depth > 0 && c->src != NULL && c->src->gpuSurface && c->src != surface && c->src != asked) {
+			asked = c->src;
+			shifted = surface_shifted(list, asked, depth - 1);
+		}
 	}
 	return covered && shifted;
+}
+
+bool Gpu_surfaceShifted(const GpuList *list, const BitmapData *surface)
+{
+	return surface_shifted(list, surface, 3);
 }
 
 /* play_into: the surface composed last (Gpu_playSoftware forgets it: its place in the list says nothing about another
@@ -3250,6 +3565,10 @@ static void play_into(const GpuList *list, int from, int upto, BitmapData *dst, 
 			composedAt = i;
 			src = composedImage;
 		}
+		if (c->op == GPUCMD_TRI) {
+			play_tri(c, dst, src, dx);
+			continue;
+		}
 		if (c->sw <= 0 || c->sh <= 0) {
 			continue;
 		}
@@ -3296,6 +3615,10 @@ static void play_one(const GpuList *list, const GpuCmd *c, BitmapData *dst, cons
 				dst->pixels[y * dst->width + x] = BitmapData_blendOver(c->color, dst->pixels[y * dst->width + x], dst->transparent);
 		dst->gen++;
 		dst->solid = false;
+		return;
+	}
+	if (c->op == GPUCMD_TRI) {
+		play_tri(c, dst, src, dx);
 		return;
 	}
 	if (c->op != GPUCMD_IMAGE || src == NULL || c->sw <= 0 || c->sh <= 0) {

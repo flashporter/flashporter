@@ -597,8 +597,17 @@ void *Gpu3ds_linearAlloc(size_t bytes)
 	return p;
 }
 
+/* a triangle's texture (tri_cmd) leaves this much linear memory to the game (its sounds, its own bitmaps): Big Pixel Racing's first
+   frames show every object of the world far away, 20 MB of textures for a few pixels each, and a sound then had no memory (Azahar,
+   2026-12-18). The objects wait until there is room (a few frames of a loading scene) */
+#define TRI_LINEAR_LEFT (6u * 1024 * 1024)
+static bool triangleTexture;
+
 static bool tex_init(C3D_Tex *tex, int w, int h)
 {
+	if (triangleTexture && linearSpaceFree() < (size_t)w * (size_t)h * 4 + TRI_LINEAR_LEFT) {
+		return false; /* (no giving back of the others' textures for this, and no note) */
+	}
 	while (!C3D_TexInit(tex, (u16)w, (u16)h, GPU_RGBA8))
 		if (!linear_give()) {
 			linear_failed((size_t)w * (size_t)h * 4, "texture");
@@ -1812,13 +1821,30 @@ static void release_texture(BitmapData *bd)
 	}
 }
 
+/* Gpu_moveSurface (flash/gpu.c canvas_handed): possibly while the GPU draws the last frame: the new owner is drawn into in the
+   next one, and its picture begins anew (fresh) */
+static bool move_surface(BitmapData *from, BitmapData *to)
+{
+	Target *s = surface_of(from, false);
+	if (s == NULL || s->target == NULL || s->parked || surface_of(to, false) != NULL || from->width != to->width || from->height != to->height) {
+		return false;
+	}
+	s->owner = AS3_HIDE(to);
+	s->fresh = true;
+	release_texture(from); /* (its picture of before it was a surface) */
+	return true;
+}
+
 static void pica_init(void); /* the Stage3D -> PICA hooks, defined at the end */
+static bool tri_source(const BitmapData *bd); /* GPUCMD_TRI (tri_cmd) */
 
 bool Gpu3ds_init(void)
 {
 	for (uint32_t a = 2; a < 255; a++)
 		unpremulBy[a] = 0xFFFFFFFFu / a + 1; /* read_surface's unpremul */
 	Gpu_releaseTexture = release_texture;
+	Gpu_triangleSource = tri_source;
+	Gpu_moveSurface = move_surface;
 	Gpu_surfaceRoom = surface_room;
 	Gpu_readSurface = read_surface;
 	Gpu_playNow = play_early;
@@ -1997,6 +2023,7 @@ static int quad_pieces(const GpuCmd *c, int *faces)
 	return Gpu_fieldCells(fieldNow, fminf(x0, x1), fminf(y0, y1), fmaxf(x0, x1), fmaxf(y0, y1), fieldCell, GPU_FIELD_CELLS);
 }
 
+static bool quadShared; /* the next quad's texture is shared by many pictures: its filter never changes */
 static int known; /* 1: citro2d writes a quad as strip_quad does, -1: it does not */
 static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd *c, float dx, const Place *pl)
 {
@@ -2086,7 +2113,7 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 			} else {
 				quad_bent(at, ix, cells, pl);
 			}
-			if (known > 0 && quadEdge && angle == 0 && scaleX > 0 && scaleY > 0 && cells > 0) { /* (the first vertex has the run's colour) */
+			if (known > 0 && (quadEdge || (quadShared && !c->smooth)) && angle == 0 && scaleX > 0 && scaleY > 0 && cells > 0) { /* (the first vertex has the run's colour) */
 				run_from(tex, c, pl, at);
 			}
 		}
@@ -2115,6 +2142,14 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 
 static int form_of(int mode);
 
+/* the place of the last quad? (asked for every picture: without a call of memcmp) */
+static inline bool place_same(const Place *pl)
+{
+	uint32_t a[7], b[7];
+	memcpy(a, run.place, sizeof a), memcpy(b, pl, sizeof b);
+	return ((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3]) | (a[4] ^ b[4]) | (a[5] ^ b[5]) | (a[6] ^ b[6])) == 0;
+}
+
 /* AN IMAGE LIKE THE LAST QUAD: the same texture, blend mode and place, not mirrored: its four vertices are written behind
    the last ones, the numbers of quad(). A tile map's tiles, sprites of one sheet or of one shared texture: 10 us each the
    long way, 540 a frame in Level Up!, 900 in Mode with 3D (Azahar, 2026-12-03). false: it takes the long way. */
@@ -2130,12 +2165,13 @@ static bool quad_again(const GpuCmd *c, float dx, const Place *pl, int eye)
 	Tex *t = bd->gpu;
 	if (t == NULL || bd->gpuSurface || bd->gpuView || bd->stageCanvas || bd->gpuGen != bd->gen || t->narrow || t->w != bd->width ||
 		t->h != bd->height || (t->split && bd->gpuWhole) || t->form != form_of(c->blend) || (turned && t->shared == NULL) || (c->smooth != 0) != t->edge ||
-		(bent && !t->edge)) { /* (it is drawn smoothed) */
+		(bent && t->shared == NULL)) { /* (a texture of its own is smoothed for it, quad_tex; a shared one stays as it is. Every
+		                                  tile of Naya's Quest took the long way for the right eye, 365 of 607 a frame, 2026-12-18) */
 		return false;
 	}
 	C2dBuffers *b = &__C2Di_Context;
 	u32 at = b->vtxPos, ix = b->idxPos;
-	if (at != run.vtx || ix != run.idx || at + 4 > b->vtxSize || ix + 6 > b->idxSize || memcmp(run.place, pl, sizeof run.place) != 0) {
+	if (at != run.vtx || ix != run.idx || at + 4 > b->vtxSize || ix + 6 > b->idxSize || !place_same(pl)) {
 		return false;
 	}
 	int k = 0, r = 0;
@@ -2321,6 +2357,7 @@ static void quad_tex(Tex *t, const GpuCmd *c, float dx, const Place *pl)
 			quadNarrow = t->narrow;
 			quadInset = t->shared != NULL && !t->edge && (c->b != 0 || c->c != 0);
 			quadEdge = t->edge;
+			quadShared = t->shared != NULL;
 			quadSmoothClamp = false;
 			/* (not for a picture with its edge pixels once more around it, edge_fill: nothing strange is read there, and the
 			   clamp stretches a picture by up to half a texel at each side: a small one looked a quarter of a pixel off, and
@@ -2337,8 +2374,187 @@ static void quad_tex(Tex *t, const GpuCmd *c, float dx, const Place *pl)
 				}
 			}
 			quad(tex, pg->tw, pg->th, px0 - (float)pg->xo, py0 - (float)pg->yo, &piece, dx, pl);
-			quadNarrow = quadInset = quadSmoothClamp = quadEdge = false;
+			quadNarrow = quadInset = quadSmoothClamp = quadEdge = quadShared = false;
 		}
+}
+
+/* GPUCMD_TRI: A TEXTURED TRIANGLE (flash/gpu.h; Papervision3D's faces). It goes through citro2d's quad: the first of a run is
+   a quad of the picture put in place by C2D_DrawImage (texture, blend, tint) and its four vertices are then written over: the
+   three corners and the second one again, so that the quad's second triangle has no area. The next ones of the same texture,
+   blend and place are written behind it, as quad_again does for pictures. A large picture lies in several pages (textures, or
+   squares of it that are seen: sparse): the triangle is cut to the pages it is in, in the picture's own pixels, and a piece is
+   drawn from each. It is cut to what the scissor shows first, so that a sparse picture needs only the squares that are seen.
+   Not drawn: a picture of one row of pages (folded), one that is a single colour a row (narrow). */
+static bool tri_source(const BitmapData *bd)
+{
+	return bd->width > 0 && bd->height > 0 && !bd->gpuSurface && !bd->gpuView && (bd->width <= PAGE || bd->height > PAGE / 2);
+}
+
+/* one triangle of page (r, k) of t: uv its corners in picture pixels, pos where they go on the render target */
+static void tri_piece(Tex *t, int r, int k, float uv[3][2], float pos[3][2], const GpuCmd *c, const Place *pl)
+{
+	int page = r * t->cols + k;
+	const Page *pg = &t->page[page];
+	if (t->sparse && (!pg->ok || pg->tex.data == NULL)) {
+		return; /* outside the clip, transparent, or no memory for it */
+	}
+	C3D_Tex *tex = tex_of(t, page);
+	float px0 = t->colX[k], py0 = t->rowY[r];
+	float iw = 1.0f / (float)pg->tw, ih = 1.0f / (float)pg->th; /* powers of two (sparse: 256) */
+	/* a shared texture holds other pictures right beside this one: its corners are read a hair inside it (TURNED_INSET) */
+	float in = t->shared != NULL ? TURNED_INSET : 0, ku = ((float)t->w - 2 * in) / (float)t->w, kv = ((float)t->h - 2 * in) / (float)t->h;
+	float st[3][2];
+	for (int j = 0; j < 3; j++) {
+		float u = t->shared != NULL ? in + uv[j][0] * ku : uv[j][0], v = t->shared != NULL ? in + uv[j][1] * kv : uv[j][1];
+		st[j][0] = (u - px0 + (float)pg->xo) * iw, st[j][1] = 1.0f - (v - py0 + (float)pg->yo) * ih;
+	}
+	C2dBuffers *b = &__C2Di_Context;
+	u32 at = b->vtxPos, ix = b->idxPos;
+	bool again = run.on && tex == run.tex && c->blend == currentBlend && place_same(pl) && at == run.vtx && ix == run.idx &&
+		at + 4 <= b->vtxSize && ix + 6 <= b->idxSize;
+	float *q;
+	if (again) {
+		q = b->vtx + at * 8;
+		strip_quad(q, b->vtx + run.firstAt * 8, 0, 0, 0, 0, 0, 0, 0, 0); /* z, blend and colour of the run */
+		profQuads[profEye]++;
+		if (c->tint[0] != run.tint[0] || c->tint[1] != run.tint[1] || c->tint[2] != run.tint[2] || c->tint[3] != run.tint[3]) {
+			float ta = c->tint[3] * pl->tint[3];
+			u32 color = C2D_Color32f(c->tint[0] * pl->tint[0] * ta, c->tint[1] * pl->tint[1] * ta, c->tint[2] * pl->tint[2] * ta, ta);
+			for (int n = 0; n < 4; n++)
+				memcpy(&q[8 * n + 7], &color, 4);
+			memcpy(run.tint, c->tint, sizeof run.tint);
+			run.firstAt = at;
+		}
+		u16 *i = b->idx + ix;
+		i[0] = (u16)at, i[1] = (u16)(at + 2), i[2] = (u16)(at + 1), i[3] = (u16)(at + 1), i[4] = (u16)(at + 2), i[5] = (u16)(at + 3);
+		run.vtx = b->vtxPos = at + 4;
+		run.idx = b->idxPos = ix + 6;
+	} else {
+		/* a quad of one pixel of this page, as a picture is drawn: it puts the texture, blend and tint in place */
+		if (t->shared == NULL) {
+			set_filter(tex, &t->page[t->folded ? 0 : page].smooth, false);
+		}
+		GpuCmd q0;
+		memset(&q0, 0, sizeof q0);
+		q0.op = GPUCMD_IMAGE, q0.blend = c->blend;
+		q0.sx = px0, q0.sy = py0, q0.sw = q0.sh = 1, q0.a = q0.d = 1;
+		memcpy(q0.tint, c->tint, sizeof q0.tint);
+		room(1);
+		at = b->vtxPos, ix = b->idxPos;
+		quadNarrow = quadInset = quadEdge = quadSmoothClamp = false;
+		quadShared = t->shared != NULL;
+		boundTex = tex;
+		quad(tex, pg->tw, pg->th, px0 - (float)pg->xo, py0 - (float)pg->yo, &q0, 0, pl);
+		quadShared = false;
+		if (b->vtxPos != at + 4 || b->idxPos != ix + 6 || known <= 0) {
+			static bool said;
+			if (b->vtxPos >= at && b->idxPos >= ix) {
+				b->vtxPos = at, b->idxPos = ix; /* not the quad we know: nothing of it stays (nothing was sent yet) */
+			}
+			run.on = false;
+			if (!said) {
+				said = true;
+				Port_note("GPU: a triangle's quad was not written as expected: not drawn");
+			}
+			return;
+		}
+		q = b->vtx + at * 8;
+	}
+	for (int j = 0; j < 3; j++) {
+		float *p = q + 8 * j;
+		p[0] = pos[j][0], p[1] = pos[j][1], p[3] = st[j][0], p[4] = st[j][1];
+	}
+	memcpy(q + 24, q + 8, 5 * sizeof *q); /* the fourth: the second corner again (x, y, z, u, v) */
+	t->usedFrame = renderFrame;
+}
+
+static void tri_cmd(const GpuCmd *c, float dx, const Place *pl)
+{
+	BitmapData *bd = c->src;
+	if (bd == NULL || !tri_source(bd)) {
+		return;
+	}
+	static bool said;
+	if (!buffers_known() || known < 0) {
+		if (!said) {
+			said = true;
+			Port_note("GPU: triangles need citro2d's quads as it writes them: not drawn");
+		}
+		return;
+	}
+	float det = c->a * c->d - c->b * c->c;
+	if (!(fabsf(det) > 1e-12f)) {
+		return;
+	}
+	float idet = 1.0f / det;
+	/* the corners, cut to what the scissor shows (a little more: its edge is the GPU's) */
+	float cut[2][12][2];
+	int from = 0, n = 3;
+	for (int j = 0; j < 3; j++)
+		cut[0][j][0] = c->tri[2 * j], cut[0][j][1] = c->tri[2 * j + 1];
+	if (clipNow.on) {
+		float x0 = (clipNow.x0 - 2 - pl->ox) / pl->scale - dx, x1 = (clipNow.x1 + 2 - pl->ox) / pl->scale - dx;
+		float y0 = (clipNow.y0 - 2 - pl->oy) / pl->scale, y1 = (clipNow.y1 + 2 - pl->oy) / pl->scale;
+		n = Gpu_polyCut(cut[from], n, cut[1 - from], 0, x0, 1), from = 1 - from;
+		n = n > 0 ? Gpu_polyCut(cut[from], n, cut[1 - from], 0, x1, -1) : 0, from = 1 - from;
+		n = n > 0 ? Gpu_polyCut(cut[from], n, cut[1 - from], 1, y0, 1) : 0, from = 1 - from;
+		n = n > 0 ? Gpu_polyCut(cut[from], n, cut[1 - from], 1, y1, -1) : 0, from = 1 - from;
+		if (n < 3) {
+			return; /* none of it is seen */
+		}
+	}
+	/* where the corners are in the picture, and the part of it they span */
+	float uv[12][2], lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
+	for (int j = 0; j < n; j++) {
+		float px = cut[from][j][0] - c->tx, py = cut[from][j][1] - c->ty;
+		uv[j][0] = (c->d * px - c->c * py) * idet, uv[j][1] = (c->a * py - c->b * px) * idet;
+		for (int a = 0; a < 2; a++) {
+			lo[a] = uv[j][a] < lo[a] ? uv[j][a] : lo[a], hi[a] = uv[j][a] > hi[a] ? uv[j][a] : hi[a];
+		}
+	}
+	float bw = (float)bd->width, bh = (float)bd->height;
+	float box[4] = {fmaxf(lo[0], 0), fmaxf(lo[1], 0), fminf(hi[0], bw), fminf(hi[1], bh)};
+	if (box[2] < box[0] || box[3] < box[1]) {
+		return;
+	}
+	blend(c->blend);
+	wantSmooth = false, wantBox = box;
+	triangleTexture = true;
+	Tex *t = texture_as(bd, form_of(c->blend));
+	triangleTexture = false;
+	wantBox = NULL;
+	if (t == NULL || t->folded || t->narrow || t->edge) {
+		return;
+	}
+	for (int r = 0; r < t->rows; r++) {
+		for (int k = 0; k < t->cols; k++) {
+			float x0 = t->colX[k], x1 = t->colX[k + 1], y0 = t->rowY[r], y1 = t->rowY[r + 1];
+			float poly[2][12][2];
+			int m = n, side = 0;
+			if (t->cols * t->rows > 1) {
+				if (box[2] < x0 || box[0] > x1 || box[3] < y0 || box[1] > y1) {
+					continue;
+				}
+				memcpy(poly[0], uv, sizeof(float) * 2 * (size_t)n);
+				m = Gpu_polyCut(poly[side], m, poly[1 - side], 0, x0, 1), side = 1 - side;
+				m = m > 0 ? Gpu_polyCut(poly[side], m, poly[1 - side], 0, x1, -1) : 0, side = 1 - side;
+				m = m > 0 ? Gpu_polyCut(poly[side], m, poly[1 - side], 1, y0, 1) : 0, side = 1 - side;
+				m = m > 0 ? Gpu_polyCut(poly[side], m, poly[1 - side], 1, y1, -1) : 0, side = 1 - side;
+			} else {
+				memcpy(poly[0], uv, sizeof(float) * 2 * (size_t)n);
+			}
+			for (int f = 1; f + 1 < m; f++) { /* a fan of triangles */
+				float tu[3][2] = {{poly[side][0][0], poly[side][0][1]}, {poly[side][f][0], poly[side][f][1]},
+					{poly[side][f + 1][0], poly[side][f + 1][1]}};
+				float pos[3][2];
+				for (int j = 0; j < 3; j++) {
+					float x = c->a * tu[j][0] + c->c * tu[j][1] + c->tx + dx, y = c->b * tu[j][0] + c->d * tu[j][1] + c->ty;
+					pos[j][0] = pl->ox + x * pl->scale, pos[j][1] = pl->oy + y * pl->scale;
+				}
+				tri_piece(t, r, k, tu, pos, c, pl);
+			}
+		}
+	}
 }
 
 static const PortView *view_of(const BitmapData *buffer)
@@ -2663,6 +2879,8 @@ static void draw_cmd(const GpuCmd *c, float dx, const Place *pl, int eye)
 		if (!quad_again(c, dx, pl, eye)) {
 			image(c, dx, pl, eye, true);
 		}
+	} else if (c->op == GPUCMD_TRI) {
+		tri_cmd(c, dx, pl);
 	} else if (c->op == GPUCMD_REFLECT) {
 		reflect_from(&copyT, c, pl->ox, pl->oy, pl->scale, dx, pl); /* play() made the copy */
 	}
@@ -2739,6 +2957,8 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 		if (cut) {
 			scissor(s, 0, 0, (float)c->target->width, (float)c->target->height);
 		}
+	} else if (c->op == GPUCMD_TRI) {
+		tri_cmd(c, dx, &plain);
 	}
 	else if (c->op == GPUCMD_MATRIX) {
 		color_matrix_surface(&Gpu_list, c, s);
@@ -3199,7 +3419,7 @@ static void play(const GpuList *list, int eye)
 				use_target(&scene[eye]);
 				scissor(&scene[eye], v->x, v->y, v->w, v->h);
 			}
-			int slot = c->op == GPUCMD_FILL ? PROF_FILL : c->op == GPUCMD_IMAGE ? PROF_IMAGE : c->op == GPUCMD_REFLECT ? PROF_REFLECT
+			int slot = c->op == GPUCMD_FILL ? PROF_FILL : c->op == GPUCMD_IMAGE || c->op == GPUCMD_TRI ? PROF_IMAGE : c->op == GPUCMD_REFLECT ? PROF_REFLECT
 				: c->op == GPUCMD_MATRIX ? PROF_MATRIX : PROF_MOSAIC;
 			int was = prof_to(slot);
 			profCmds[eye][slot]++;

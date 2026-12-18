@@ -454,6 +454,51 @@ static int check_gfx_stroke_tiles(int argc, char **argv)
 	return 0;
 }
 
+/* @gfx_canvas_handed: a game paints one canvas and copies all of it into a second one, which the stage shows (Naya's Quest). The
+   second needs no surface of its own; with video memory for one only, the painted one gets it. The pictures are those of the
+   CPU at every frame: also when the copy is drawn into after all, shown again with nothing new, read, or written pixel by pixel */
+static BitmapData *handedA, *handedB;
+static int handedRoom;
+static bool handed_room(int w, int h) { (void)w, (void)h; return (int)handedA->gpuSurface + (int)handedB->gpuSurface < handedRoom; }
+static int check_gfx_canvas_handed(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { W = 160, H = 120, FRAMES = 150 };
+	static uint32_t want[FRAMES][W * H / 16]; static BitmapData *b[4]; static uint32_t readBack[2][FRAMES];
+	as3_gc_set_stack_base((const char *)testStackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;
+	Matrix one = {1, 0, 0, 1, 0, 0}; int bad = 0, shape = 0;
+	for (int run = 0; run < 3; run++) { /* 0: on the CPU, 1: room for one surface, 2: for both */
+		Gpu_autoSurfaces = run > 0;
+		BitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *a = handedA = b[1] = BitmapData_new(W, H, false, 0), *c = handedB = b[2] = BitmapData_new(W, H, false, 0);
+		BitmapData_pixelsNow(screen); handedRoom = run; Gpu_surfaceRoom = run > 0 ? handed_room : NULL;
+		for (int f = 0; f < FRAMES; f++) {
+			Gpu_beginFrame(screen); Gpu_recording = run > 0;
+			if (f % 50 != 45) { /* (else: a frame in which the game draws nothing) */
+				BitmapData_fillRect(a, Rectangle_new(0, 0, W, H), 0xFF102030u); BitmapData_fillRect(a, Rectangle_new(f % 100, 20, 40, 40), 0xFFFF0000u + (uint32_t)f);
+				BitmapData_copyPixels(c, a, Rectangle_new(0, 0, W, H), Point_new(0, 0), false);
+			}
+			if (f == 55) { BitmapData_fillRect(c, Rectangle_new(8, 8, 20, 90), 0xFF00FF00u); }
+			if (f == 105) { BitmapData_setPixel32(c, 4, 4, 0xFFFFFFFFu); }
+			if (f == 108) { readBack[run > 0][f] = BitmapData_getPixel32(c, 20, 30); }
+			if (f == 110) { BitmapData_fillRect(a, Rectangle_new(0, 0, W, 60), 0xFF0000FFu); } /* after the copy: not in the picture */
+			BitmapData_draw(screen, c, &one, NULL, NULL, NULL, false); Gpu_recording = false;
+			if (run > 0) { Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); }
+			for (int i = 0; i < W * H / 16; i++) {
+				uint32_t p = BitmapData_getPixel32(screen, i % (W / 4) * 4, i / (W / 4) * 4);
+				if (run == 0) { want[f][i] = p; }
+				else if (p != want[f][i] && bad++ < 6) { printf("run %d frame %d at %d,%d: %08x, %08x wanted\n", run, f, i % (W / 4) * 4, i / (W / 4) * 4, (unsigned)p, (unsigned)want[f][i]); }
+			}
+			if (run > 0 && (f == 44 || f == 46 || f == 54) && (!a->gpuSurface || c->gpuSurface)) {
+				shape++; printf("run %d frame %d: the painted canvas a surface %d, its copy %d\n", run, f, a->gpuSurface, c->gpuSurface); }
+		}
+	}
+	Gpu_surfaceRoom = NULL;
+	printf("%d wrong, %d times the wrong surface, read %08x %08x\n", bad, shape, (unsigned)readBack[0][108], (unsigned)readBack[1][108]);
+	if (bad || shape || readBack[0][108] != readBack[1][108]) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @gfx_surface_alias: flash.c a whole copy of a GPU surface */
 static int check_gfx_surface_alias(int argc, char **argv)
 {
@@ -632,6 +677,63 @@ static int check_gfx_copy_outside(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @gfx_draw_outside: BitmapData.draw of a picture wholly outside its target records no command (2026-12-18; copies
+   had this, Gpu_copyOutside, draws not: a Bitmap scrolled off the stage was still a quad on the 3DS). Every draw it
+   drops must change no pixel of the same draw on the CPU; turned, mirrored, scaled and smoothed draws */
+static int check_gfx_draw_outside(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { W = 200, H = 100, N = 3000 };
+	BitmapData *screen = BitmapData_new(W, H, false, 0xFF000000u), *cpu = BitmapData_new(W, H, false, 0xFF000000u);
+	BitmapData *src = BitmapData_new(12, 10, true, 0xFF0000FFu);
+	BitmapData_pixelsNow(screen); BitmapData_pixelsNow(cpu); BitmapData_pixelsNow(src);
+	static Matrix ms[N];
+	static bool recorded[N];
+	uint32_t seed = 11;
+	for (int k = 0; k < N; k++) {
+		double v[5];
+		for (int i = 0; i < 5; i++) seed = seed * 1103515245u + 12345u, v[i] = (seed >> 8) % 10000 / 10000.0;
+		double s = 0.3 + v[0] * 2.7, t = k % 3 == 0 ? v[1] * 6.2832 : 0;
+		Matrix m = {s * cos(t), s * sin(t), -s * sin(t), s * cos(t), v[2] * 600 - 250, v[3] * 300 - 120};
+		if (k % 5 == 1) { m.a = -m.a, m.b = -m.b; } /* mirrored */
+		if (k % 7 == 2) { m.c = -m.c, m.d = -m.d; }
+		ms[k] = m;
+	}
+	Gpu_beginFrame(screen);
+	Gpu_recording = true;
+	for (int k = 0; k < N; k++) {
+		int before = Gpu_list.count;
+		Gpu_draw(screen, src, &ms[k], NULL, NULL, NULL, k % 2 == 0);
+		recorded[k] = Gpu_list.count > before;
+	}
+	/* never dropped: a NaN place (the long way decides), and a picture inside the sideways margin (the right eye's shift) */
+	Matrix odd[2] = {{1, 0, 0, 1, NAN, 10}, {1, 0, 0, 1, W + 20, 10}};
+	int kept = 0;
+	for (int k = 0; k < 2; k++) {
+		int before = Gpu_list.count;
+		Gpu_draw(screen, src, &odd[k], NULL, NULL, NULL, false);
+		kept += Gpu_list.count > before;
+	}
+	Gpu_recording = false;
+	int dropped = 0, wrong = 0;
+	for (int k = 0; k < N; k++) {
+		if (recorded[k]) { continue; }
+		dropped++;
+		BitmapData_draw(cpu, src, &ms[k], NULL, NULL, NULL, k % 2 == 0); /* the CPU: Flash's picture */
+		const uint32_t *p = BitmapData_pixelsNow(cpu);
+		int changed = 0;
+		for (int i = 0; i < W * H; i++) changed += p[i] != 0xFF000000u;
+		if (changed) {
+			if (wrong++ < 4) { printf("draw %d dropped, but the CPU changes %d pixels\n", k, changed); }
+			BitmapData_fillRect(cpu, Rectangle_new(0, 0, W, H), 0xFF000000u);
+		}
+	}
+	printf("of %d draws %d dropped, %d of them change pixels on the CPU; kept %d of 2 that must stay\n", N, dropped, wrong, kept);
+	if (wrong || kept != 2 || dropped < N / 3 || dropped > N - N / 10) { return 1; }
+	printf("ok\n");
+	return 0;
 }
 
 /* @gfx_turned */

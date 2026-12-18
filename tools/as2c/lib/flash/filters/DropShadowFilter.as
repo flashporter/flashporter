@@ -45,5 +45,28 @@ package flash.filters
 			shadow(target, source, sourceRect, destPoint, color, alpha, blurX, blurY, strength, quality,
 				Math.cos(a) * distance, Math.sin(a) * distance, inner, knockout, hideObject);
 		}
+
+		override public function padX():int
+		{
+			if (inner)
+				return 0;
+			var d:Number = Math.abs(Math.cos(angle * Math.PI / 180) * distance);
+			return Math.min(64, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(d) + 1);
+		}
+
+		override public function padY():int
+		{
+			if (inner)
+				return 0;
+			var d:Number = Math.abs(Math.sin(angle * Math.PI / 180) * distance);
+			return Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(d) + 1);
+		}
+
+		override public function filterKey(h:Number):Number
+		{
+			return ((((h * 0.97 + 4.0) * 0.97 + distance * 2.3 + angle * 2.9 + color * 0.0001 + alpha * 11.3) * 0.97 +
+				blurX * 3.1 + blurY * 5.3 + strength * 7.1 + quality * 13.7) * 0.97 +
+				(inner ? 17.0 : 0.0) + (knockout ? 19.0 : 0.0) + (hideObject ? 23.0 : 0.0));
+		}
 	}
 }

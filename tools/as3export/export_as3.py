@@ -180,9 +180,10 @@ def method_name(abc, m, index):
 
 
 def emit_method(abc, names, m, decl, slots, max_lines, indent=2,
-                with_return=True, interface=False, fields=None):
+                with_return=True, interface=False, fields=None, static=False):
     """-> (lines, status): a method declaration and, when it has a body, its code. fields: (mode, names, {}) with
-    mode "ctor" or "cinit": the field initialisers found in the body are taken out into the dict (body.py)"""
+    mode "ctor" or "cinit": the field initialisers found in the body are taken out into the dict (body.py).
+    static: a static method or the class initializer, whose register 0 is the class itself, not an instance"""
     if m is None:
         return [indent_text(decl + ";", indent)], "declared"
     head = "%s(%s)" % (decl, param_list(abc, names, m))
@@ -197,13 +198,19 @@ def emit_method(abc, names, m, decl, slots, max_lines, indent=2,
         body_slots = dict(slots or {})
         body_slots.update({t.slot_id: names.short(t.name) for t in body.traits
                            if t.kind in (0, 6) and t.slot_id is not None})
+        lnames = local_names(abc, m)
+        if static and CONTEXT.get("class"):
+            # register 0 of static code is the class: `new this(0, 0)` in Flex's EdgeMetrics.EMPTY is
+            # `new EdgeMetrics(0, 0)` (FFDec writes the class name); `this` does not translate there
+            lnames[0] = CONTEXT["class"]
         if CONTEXT["engine"] == "body":
-            emitter = Body(names, abc, body, m, local_names(abc, m), body_slots, CONTEXT["types"], CONTEXT["class"])
+            emitter = Body(names, abc, body, m, lnames, body_slots, CONTEXT["types"], CONTEXT["class"])
+            emitter.exec.static_this = static
             if fields is not None:
                 emitter.field_mode, emitter.fields = fields[0], set(fields[1])
             emitter.exec.global_slots = CONTEXT.get("global_slots") or {}
         else:
-            emitter = MethodEmitter(names, abc, body, m, local_names(abc, m), body_slots)
+            emitter = MethodEmitter(names, abc, body, m, lnames, body_slots)
         lines, status, _info = emitter.run()
         if fields is not None:
             fields[2].update(getattr(emitter, "field_inits", {}))
@@ -306,7 +313,7 @@ def trait_method(abc, names, trait, static, slots, max_lines, interface=False):
         decl = "%s function %s" % (mods, name)
     lines = [indent_text(x, 2) for x in metadata_lines(abc, trait)]
     body, status = emit_method(abc, names, m, decl.strip(), slots, max_lines,
-                               interface=interface)
+                               interface=interface, static=static)
     return Member(lines + body, status)
 
 
@@ -396,7 +403,8 @@ def class_members(abc, index, names, max_lines):
             cm = abc.methods[cls.init]
             if cm.body is not None and 0 <= cm.body < len(abc.bodies) and not trivial_body(abc.bodies[cm.body]):
                 lines, status = emit_method(abc, names, cm, None, static_slots, max_lines, indent=3,
-                                            fields=("cinit", [names.short(t.name) for t in cls.traits if t.kind in (0, 6)], initializers))
+                                            fields=("cinit", [names.short(t.name) for t in cls.traits if t.kind in (0, 6)], initializers),
+                                            static=True)
                 if any(line.strip() for line in lines):
                     static_block = lines
                     stats.add(status)
@@ -457,7 +465,7 @@ def class_members(abc, index, names, max_lines):
                 out.append("")
                 body, status = emit_method(abc, names, cm,
                                            "private static function $cinit", static_slots,
-                                           max_lines, with_return=False)
+                                           max_lines, with_return=False, static=True)
                 stats.add(status)
                 out.extend(body)
     return out, stats
@@ -693,6 +701,7 @@ class Summary:
     assets: int = 0
     errors: list = field(default_factory=list)
     per_file: list = field(default_factory=list)
+    entries: list = field(default_factory=list)  # the classes whose run() is a block's entry script (entry_file)
 
     @property
     def methods(self):
@@ -719,6 +728,7 @@ class Summary:
                 "percent_full": round(self.percent(), 1),
                 "assets": self.assets,
                 "errors": self.errors,
+                "entries": self.entries,
                 "per_file": [s.as_json() for s in self.per_file]}
 
 
@@ -867,7 +877,10 @@ def export_block(abc, block, outdir, summary, only_class, max_lines, used):
     if not abc.instances and not abc.scripts:
         return
     if CONTEXT["engine"] == "body":
-        export_scripts(abc, block_name, outdir, summary, only_class, max_lines, used)
+        # DoABC2's flag 1 is kDoAbcLazyInitializeFlag: without it Flash Player runs the block's last script (its
+        # entry point) when the tag is reached; a DoABC (tag 72) has no flags and runs it too
+        lazy = bool((getattr(block, "flags", 0) or 0) & 1)
+        export_scripts(abc, block_name, outdir, summary, only_class, max_lines, used, entry=not lazy)
         return
     for index, inst in enumerate(abc.instances):
         package, short = class_name_parts(abc, index, block_name)
@@ -886,10 +899,39 @@ def export_block(abc, block, outdir, summary, only_class, max_lines, used):
         summary.add_file(stats, str(path.relative_to(outdir)))
 
 
-def export_scripts(abc, block_name, outdir, summary, only_class, max_lines, used):
+def entry_file(abc, m, package, short, block_name, max_lines):
+    """the top-level code of a block's entry script that defines nothing (no class, function or variable), as a
+    hand-made SWF has it: Flash Player runs it when the DoABC tag is reached, before the frame's display list is
+    built. It is written as the static function run() of a class of its own, which the document class calls first
+    (summary.json "entries"; tools/swftimeline/symbols.py root_source for a SWF that links no document class)"""
+    names = Names(abc)
+    stats = FileStats(short, "script")
+    body, status = emit_method(abc, names, m, "public static function run", {}, max_lines, indent=2)
+    stats.add(status)
+    lines = ["// %s" % (("%s.%s" % (package, short)) if package else short),
+             "// the top-level code of the entry script of %s, which defines nothing. Flash Player runs it when the"
+             % block_name,
+             "// DoABC tag is reached. Reconstructed from AVM2 bytecode by tools/as3export.",
+             ""]
+    lines.append("package %s" % package if package else "package")
+    lines.append("{")
+    imports = import_lines(names, package)
+    if imports:
+        lines.extend("    " + line for line in imports)
+        lines.append("")
+    lines.append("    public class %s" % short)
+    lines.append("    {")
+    lines.extend(body)
+    lines.append("    }")
+    lines.append("}")
+    return "\n".join(lines) + "\n", stats
+
+
+def export_scripts(abc, block_name, outdir, summary, only_class, max_lines, used, entry=False):
     """FFDec's files, script by script: a public class in its own file, the script's private classes after its
-    package block, every other package-level definition in a file of its own; a script's top-level code is not
-    written (the compiler's: it only creates the classes)"""
+    package block, every other package-level definition in a file of its own. A script's top-level code is not
+    written (the compiler's: it only creates the classes), except the code of an entry script with no traits at
+    all, as a hand-made SWF has it (entry: the block runs its last script when loaded; entry_file)"""
     written = set()
 
     def write_class(index, extra=""):
@@ -934,6 +976,16 @@ def export_scripts(abc, block_name, outdir, summary, only_class, max_lines, used
                                                      private_traits if k == 0 and not classes else ())
             path = write_file(outdir, package, short, text, used)
             summary.add_file(stats, str(path.relative_to(outdir)))
+    last = abc.scripts[-1] if abc.scripts else None
+    if entry and not only_class and last is not None and not last.traits and 0 <= last.init < len(abc.methods):
+        m = abc.methods[last.init]
+        if m.body is not None and 0 <= m.body < len(abc.bodies) and not trivial_body(abc.bodies[m.body]):
+            package, short = block_parts(block_name)
+            short = safe_name(short + "_script")
+            text, stats = entry_file(abc, m, package, short, block_name, max_lines)
+            path = write_file(outdir, package, short, text, used)
+            summary.add_file(stats, str(path.relative_to(outdir)))
+            summary.entries.append(("%s.%s" % (package, path.stem)) if package else path.stem)
     for index in range(len(abc.instances)):
         if index not in written and class_matches(only_class, *class_name_parts(abc, index, block_name)):
             write_class(index)      # a class no script defines (a damaged block)

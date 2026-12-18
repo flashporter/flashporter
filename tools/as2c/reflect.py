@@ -225,7 +225,7 @@ def emit_class_table(em, names):
     out += ["\t{NULL, NULL, 0},", "};", ""]
     out += ["/* static initialisers of every class (AS3 runs them when a class is first used) */",
             "extern const As3ClassInfo As3_reflect[]; /* reflect.c */",
-            "void Game_static_init(void)", "{", "	As3_reflectTable = As3_reflect;", "	As3_staticTable = statics;",
+            "void As3_gameTablesInit(void)", "{", "	As3_reflectTable = As3_reflect;", "	As3_staticTable = statics;",
             "	As3_interfaceTable = interfaces;"]
     # none here. A class's static initialiser runs when the class is first used
     # (AVM2): emit.py guards every use from outside the class (X_inited), and X_new.

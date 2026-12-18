@@ -5,6 +5,8 @@
 // The sounds such a SWF starts in its first frame are played when they are plain samples (SwfSound.as: programs
 // made a SWF around samples they computed, the way to play them before Flash Player 10).
 // Events on contentLoaderInfo between frames: OPEN, PROGRESS, INIT, COMPLETE (Flash's order).
+// A SWF of the game's own files that port.json "translated": {"movies"} names was translated with the game
+// (port.py): load() of its URL makes an instance of its document class (LoadedMovie_<url>) as content.
 package flash.display
 {
 	import flash.events.Event;
@@ -14,6 +16,7 @@ package flash.display
 	import flash.net.URLRequest;
 	import flash.utils.ByteArray;
 	import flash.utils.TimerQueue;
+	import flash.utils.getDefinitionByName;
 
 	public class Loader extends DisplayObjectContainer
 	{
@@ -89,10 +92,43 @@ package flash.display
 				failSoon(url);
 				return;
 			}
-			if (isPicture(url))
+			if (isPicture(url)) {
 				finish(new Bitmap(NativePicture.load(url)));
+				return;
+			}
+			var movie:Class = translatedMovie(url);
+			if (movie != null)
+				finish(null, null, movie);
 			else
 				finish(new MovieClip());
+		}
+
+		// the class port.py made for a SWF that port.json "movies" names (null: the SWF was not translated)
+		public static function movieClassName(url:String):String
+		{
+			if (url == null)
+				return null;
+			var u:String = url;
+			while (u.indexOf("./") == 0)
+				u = u.substr(2);
+			var out:String = "LoadedMovie_";
+			for (var i:int = 0; i < u.length; i++) {
+				var c:String = u.charAt(i);
+				out += (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") ? c : "_";
+			}
+			return out;
+		}
+
+		private static function translatedMovie(url:String):Class
+		{
+			var name:String = movieClassName(url);
+			if (name == null)
+				return null;
+			try {
+				return getDefinitionByName(name) as Class;
+			} catch (e:Error) {
+			}
+			return null;
 		}
 
 		public function loadBytes(bytes:Object, context:Object = null):void
@@ -122,12 +158,18 @@ package flash.display
 			return SwfHeader.frames(b);
 		}
 
-		private function finish(c:DisplayObject, sounds:Array = null):void
+		// `movie`: a translated SWF's document class, made when the load completes (its constructor runs
+		// before INIT, off the display list, as a loaded SWF's does)
+		private function finish(c:DisplayObject, sounds:Array = null, movie:Class = null):void
 		{
 			var self:Loader = this;
 			var gen:uint = _gen;
 			_pending = TimerQueue.add(function():void {
 				self._pending = 0;
+				if (movie != null)
+					c = new movie() as DisplayObject;
+				if (c == null)
+					c = new MovieClip();
 				self.removeChildren();
 				self._content = c;
 				self._info.content = c;

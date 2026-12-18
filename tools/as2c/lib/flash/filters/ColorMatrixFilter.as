@@ -41,5 +41,13 @@ package flash.filters
 		{
 			FilterNative.colorMatrix(target, source, sourceRect, destPoint, _matrix);
 		}
+
+		override public function filterKey(h:Number):Number
+		{
+			h = h * 0.97 + 6.0;
+			for (var i:int = 0; i < 20; i++)
+				h = h * 0.97 + _matrix[i] * (2.3 + i * 0.37);
+			return h;
+		}
 	}
 }

@@ -678,13 +678,45 @@ static inline char *As3Array_join(const As3Array *a, const char *sep)
 /* parseInt(s, radix): the leading integer in that radix, NaN when there is none (or s is null). radix 0
    (none given): 10, or 16 after "0x"; outside 2..36: NaN. The radix was not taken at all: parseInt("7f",
    16) gave 7, and SharedObject's ByteArray (hex) came back wrong (T_SharedObjectBytes, 2026-11-23). */
+/* s past its leading white space: ASCII tab, line feed, vertical tab, form feed, carriage return and space,
+   and in UTF-8 the other spaces of ECMAScript 3 (U+00A0, U+1680, U+2000..U+200A, U+2028, U+2029, U+202F,
+   U+205F, U+3000, U+FEFF). parseInt skipped only " \t\n\r": parseInt("\u2000" + "123") was NaN, 123 in
+   Flash (Ruffle's test avm2/parse_int) */
+static inline const char *as3_skip_space(const char *s)
+{
+	for (;;) {
+		const unsigned char *u = (const unsigned char *)s;
+		if (*u == ' ' || (*u >= '\t' && *u <= '\r')) {
+			s++;
+			continue;
+		}
+		if (u[0] == 0xC2 && u[1] == 0xA0) {
+			s += 2;
+			continue;
+		}
+		if (u[0] >= 0xE1 && u[0] <= 0xEF && u[1] >= 0x80 && u[2] >= 0x80) {
+			unsigned c = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+			if (c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F ||
+					c == 0x205F || c == 0x3000 || c == 0xFEFF) {
+				s += 3;
+				continue;
+			}
+		}
+		return s;
+	}
+}
+
 static inline Number parseIntRadix(const char *s, int32_t radix)
 {
-	if (s == NULL || (radix != 0 && (radix < 2 || radix > 36))) {
+	if (radix != 0 && (radix < 2 || radix > 36)) {
 		return NAN;
 	}
-	while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
-		s++;
+	if (s == NULL) {
+		/* parseInt(null), parseInt(undefined) (a String argument: null): the text "null", as Flash
+		   (parseInt(undefined, 32) is 785077, the "null" of base 32: Ruffle's test avm2/parse_int) */
+		s = "null";
+	}
+	s = as3_skip_space(s);
 	bool neg = *s == '-';
 	if (*s == '-' || *s == '+') {
 		s++;

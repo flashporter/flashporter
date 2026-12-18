@@ -986,7 +986,9 @@ class Body:
                 stack.append(self.aliases[r])
                 return
             v = Value(self.local(r), P_ATOM, "this" if r == 0 else "local", raw=r)
-            if r == 0 and self.class_name:
+            if r == 0 and getattr(self, "static_this", False):
+                typed(v, "Class")   # static code: register 0 is the class (export_as3.emit_method)
+            elif r == 0 and self.class_name:
                 typed(v, self.class_name)
             elif 1 <= r <= self.param_count and r - 1 < len(self.method.param_types):
                 typed(v, self.names.type(self.method.param_types[r - 1]))

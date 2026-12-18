@@ -6,6 +6,8 @@ void Matrix_createGradientBox(Matrix *m, Number width, Number height, Number rot
 
 /* the AS3 library's Graphics polygon fill (tools/as2c/lib/flash/display/Graphics.as), in C: flash/raster.c */
 struct As3List;
+/* a GPUCMD_TRI on the CPU (flash/raster.c): corners v, src pixel -> dst pixel m, colour multipliers mul */
+void GraphicsRaster_triangle(BitmapData *dst, const Number v[6], const BitmapData *src, const Number m[6], const Number mul[4]);
 void GraphicsRaster_fillPolygon(BitmapData *target, struct As3List *pts, struct As3List *fill, struct As3List *m, struct As3List *ct);
 /* the fill is drawn by the GPU itself when target is recorded (flash/raster.c) */
 void GraphicsRaster_stageBitmap(BitmapData *bd);
@@ -41,6 +43,11 @@ void FilterNative_colorMatrix(BitmapData *target, const BitmapData *source, Rect
 void FilterNative_displacement(BitmapData *target, const BitmapData *source, Rectangle sourceRect, Point destPoint,
 	BitmapData *mapBitmap, Point mapPoint, uint32_t componentX, uint32_t componentY, Number scaleX, Number scaleY,
 	const char *mode, uint32_t color, Number alpha);
+void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	Number blurX, Number blurY, int32_t quality);
+void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	uint32_t color, Number alpha, Number blurX, Number blurY, Number strength, int32_t quality,
+	Number dx, Number dy, bool inner, bool knockout, bool hideObject);
 
 /* Platform hook: run fn over rows [0, rows) possibly split across cores
    (fn(ctx, y0, y1) for disjoint ranges); NULL = single thread. */

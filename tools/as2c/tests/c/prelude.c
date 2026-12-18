@@ -18,6 +18,9 @@
 #include "platform/common/memprobe.h"
 enum { RELIEF_MAP = TEST_RELIEF_MAP }; static int relief_map[RELIEF_MAP * RELIEF_MAP]; static int relief_tile(const void *map, int col, int row) { return ((const int *)map)[row * RELIEF_MAP + col]; }
 static const uint8_t *depth_mid(uint32_t key) { static uint8_t v[16 * 16]; memset(v, key == 1000 ? 0 : 85, sizeof v); return key == 1001 ? NULL : v; }
+/* The sum covers the elements, their attributes and their whole text; the text nodes among the
+   children (mixed content) are left out, so the sum is the one from before they were kept as
+   nodes. xml_texts_join checks them instead. */
 static uint32_t xml_sum(const As3Xml *x, uint32_t h)
 {
 	for (const char *c = x->name; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
@@ -28,13 +31,40 @@ static uint32_t xml_sum(const As3Xml *x, uint32_t h)
 	}
 	for (uint32_t i = 0; i < x->childList->length; i++) {
 		const As3Xml *c = LIST_AT(x->childList, i).u.p;
+		if (c->kind == XML_TEXT) { continue; }
 		h = (xml_sum(c, h) ^ (c->parentNode == x)) * 16777619u;
 	}
 	return h;
 }
+/* Every element with child nodes: its text nodes, joined, are its text, each one its child, and no
+   two of them side by side. Gives the number of text nodes, or -1. */
+static int xml_texts_join(const As3Xml *x)
+{
+	int n = 0;
+	if (x->childList->length == 0) { return 0; }
+	char joined[4096]; size_t at = 0;
+	bool lastText = false;
+	for (uint32_t i = 0; i < x->childList->length; i++) {
+		const As3Xml *c = LIST_AT(x->childList, i).u.p;
+		if (c->parentNode != x) { return -1; }
+		if (c->kind == XML_TEXT) {
+			if (lastText || c->childList->length != 0) { return -1; }
+			size_t len = strlen(c->text);
+			if (at + len >= sizeof joined) { return -1; }
+			memcpy(joined + at, c->text, len); at += len;
+			n++; lastText = true;
+		} else {
+			int k = xml_texts_join(c);
+			if (k < 0) { return -1; }
+			n += k; lastText = false;
+		}
+	}
+	joined[at] = 0;
+	return strcmp(joined, x->text) == 0 ? n : -1;
+}
 static uint32_t playLogState;
 static uint32_t play_log_state(void) { return playLogState; }
-void Game_static_init(void);
+void As3_gameTablesInit(void);
 void host_gc_roots(void); /* platform/host/gcroots.c */
 
 static int saveWakes; /* @save_queue */

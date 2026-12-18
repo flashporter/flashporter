@@ -94,6 +94,13 @@ package flash.media
 
 		// the sound a SAMPLE_DATA listener read last (extract)
 		private static var extracted:Sound;
+		// the sound extract() was called on last, in the listener or before
+		private static var lastExtracted:Sound;
+
+		private function playable():Boolean
+		{
+			return _id >= 0 || _pcm != null;
+		}
 
 		public function play(startTime:Number = 0, loops:int = 0, sndTransform:SoundTransform = null):SoundChannel
 		{
@@ -103,8 +110,17 @@ package flash.media
 				dispatchEvent(new SampleDataEvent(SampleDataEvent.SAMPLE_DATA, false, false, 0, data));
 				var source:Sound = extracted;
 				extracted = null;
-				if (source != null && source._id >= 0)
+				// ADAPTATION: extract() gives no samples here, so a listener that reads them (Big Pixel Racing's
+				// DynamicSound: a looped engine sound, extract in the constructor, the samples read by the listener
+				// at play time) finds none and writes none. The sound the program extracted last is played looped
+				// instead (its pitch changes are lost), and when there is none a silent channel is returned: Flash
+				// gives a channel to every sound that plays, and a program sets its soundTransform at once.
+				if (source == null && data.length == 0)
+					source = lastExtracted;
+				if (source != null && source.playable())
 					return source.play(0, 0x7fffffff, sndTransform);
+				if (data.length == 0)
+					return new SoundChannel();
 				return playSampled(data, sndTransform);
 			}
 			if (_pcm != null)
@@ -149,6 +165,7 @@ package flash.media
 		public function extract(target:Object, length:Number, startPosition:Number = -1):Number
 		{
 			extracted = this;
+			lastExtracted = this;
 			return 0;
 		}
 	}

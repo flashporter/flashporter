@@ -6077,21 +6077,47 @@
   },
   "flash.filters.GradientBevelFilter": {
    "games": [],
-   "members": {},
-   "note": "Gradient bevel filtresi",
-   "priority": "High",
-   "status": "unsupported",
+   "members": {
+    "GradientBevelFilter": "method",
+    "alphas": "field",
+    "angle": "field",
+    "blurX": "field",
+    "blurY": "field",
+    "colors": "field",
+    "distance": "field",
+    "knockout": "field",
+    "quality": "field",
+    "ratios": "field",
+    "strength": "field",
+    "type": "field"
+   },
+   "status": "implemented",
    "tests": [],
-   "where": []
+   "where": [
+    "tools/as2c/lib/flash/filters/GradientBevelFilter.as"
+   ]
   },
   "flash.filters.GradientGlowFilter": {
    "games": [],
-   "members": {},
-   "note": "Gradient glow filtresi",
-   "priority": "High",
-   "status": "unsupported",
+   "members": {
+    "GradientGlowFilter": "method",
+    "alphas": "field",
+    "angle": "field",
+    "blurX": "field",
+    "blurY": "field",
+    "colors": "field",
+    "distance": "field",
+    "knockout": "field",
+    "quality": "field",
+    "ratios": "field",
+    "strength": "field",
+    "type": "field"
+   },
+   "status": "implemented",
    "tests": [],
-   "where": []
+   "where": [
+    "tools/as2c/lib/flash/filters/GradientGlowFilter.as"
+   ]
   },
   "flash.filters.ShaderFilter": {
    "games": [

@@ -53,7 +53,7 @@ TOKEN_RE = re.compile(r"""
 
 
 class Tok:
-    # t: id kw num str punct regex eof; nl: a newline came before it; ws: a space, newline or comment came
+    # t: id kw num str punct regex xmlraw eof; nl: a newline came before it; ws: a space, newline or comment came
     # before it (the text of an XML literal keeps its spaces); src: (file, line) in an `include`d file, whose
     # tokens take the line of the include itself (Parser.with_includes)
     __slots__ = ("t", "v", "line", "nl", "ws", "src")
@@ -114,6 +114,22 @@ def tokenize(src, filename="?"):
             # FFDec lost the object of a call and wrote a statement as `.trace(x)`; trace is a
             # global function, so the dot is dropped (nothing is valid in front of a statement's dot)
             i += 1
+            continue
+        raw_end = -1
+        for opener, closer in (("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")):
+            if src.startswith(opener, i):
+                raw_end = src.find(closer, i + len(opener))
+                raw_end = n if raw_end < 0 else raw_end + len(closer)  # unterminated: the rest (the literal fails)
+                break
+        if raw_end > i:
+            # an XML comment, CDATA section or processing instruction inside an XML literal: its text as it is,
+            # one token (its quotes, `<` and `&` are not AS3; Big Pixel Racing's texts are CDATA sections with
+            # "I've got ... <it> ..." and line breaks). None of the three is AS3 code (`a <!--b` would be, and is not
+            # written). Before, the literal stopped at `!` or `?` with a parse error
+            text = src[i:raw_end]
+            toks.append(Tok("xmlraw", text, line, nl)); nl = False
+            line += text.count("\n")
+            i = raw_end
             continue
         m = TOKEN_RE.match(src, i)
         if m:
@@ -478,6 +494,8 @@ class Parser:
         (new QName(mx_internal, "x")): NAMESPACES; `ns::name` and `use namespace` drop it"""
         start = self.p
         while not self.at(";") and not self.at("}") and self.tok.t != "eof":
+            if self.p > start + 1 and self.tok.nl and self.toks[self.p - 1].v != "=":
+                break  # no `;` (ASI): the declaration ends with its line; the next statement was skipped with it
             self.p += 1
         toks = self.toks[start:self.p]
         if len(toks) >= 4 and toks[1].t == "id" and toks[2].v == "=" and toks[3].t == "str":
@@ -646,6 +664,15 @@ class Parser:
             e = self.expression()
             self.end_statement()
             return Node("Expr", line, expr=e)
+        if t.t in ("id", "kw") and t.v == "namespace" and self.peek().t == "id" and not self.peek().nl \
+                and (self.peek(2).v in ("=", ";", "}") or self.peek(2).nl):
+            # `namespace ns = "uri";` in a function body, as at file or class level (Ruffle's avm2 tests declare
+            # one in the code they run): the name stands for its URI; it stopped the parse ("expected ';'")
+            self.skip_namespace_decl()
+            return Node("Empty", line)
+        if t.t in ("id", "kw") and t.v == "use" and self.peek().v == "namespace":
+            self.skip_use()  # `use namespace ns;` in a function body: `ns::name` drops the namespace anyway
+            return Node("Empty", line)
         if v in ("var", "const"):
             s = self.var_statement()
             self.end_statement()
@@ -886,33 +913,26 @@ class Parser:
             if t.v == ".":
                 self.p += 1
                 if self.accept("@"):
-                    if self.accept("["):
-                        name = self.expression()
-                        self.expect("]")
-                    elif self.accept("*"):
-                        name = "*"
-                    else:
-                        name = self.name_any()
-                    e = Node("Attr", t.line, object=e, name=name)
+                    e = Node("Attr", t.line, object=e, name=self.e4x_name(attribute=True))
                 elif self.at("("):
                     self.p += 1
                     cond = self.expression()
                     self.expect(")")
                     e = Node("Filter", t.line, object=e, cond=cond)
-                elif self.accept("*"):
-                    e = Node("Member", t.line, object=e, name="*")
                 else:
-                    nm = self.name_any()
-                    if self.accept("::"):  # obj.ns::name: the namespace is dropped
-                        nm = self.name_any()
-                    e = Node("Member", t.line, object=e, name=nm)
+                    nm = self.e4x_name()
+                    # obj.ns::[expr]: the namespace dropped, as for ns::name; it stopped the parse
+                    e = Node("Index", t.line, object=e, index=nm) if isinstance(nm, Node) else Node("Member", t.line, object=e, name=nm)
             elif t.v == "..":
                 self.p += 1
                 if self.accept("@"):  # x..@name: the attribute of every descendant
                     e = Node("Attr", t.line, object=Node("Descend", t.line, object=e, name="*"),
-                             name="*" if self.accept("*") else self.name_any())
-                else:  # x..name, x..* (every descendant)
-                    e = Node("Descend", t.line, object=e, name="*" if self.accept("*") else self.name_any())
+                             name=self.e4x_name(attribute=True))
+                else:  # x..name, x..* (every descendant), x..ns::name
+                    nm = self.e4x_name()
+                    if isinstance(nm, Node):  # x..ns::[expr]: no such descendant name here
+                        self.fail("x..ns::[expression]: a descendant name from an expression is not supported")
+                    e = Node("Descend", t.line, object=e, name=nm)
             elif t.v == "[" :
                 self.p += 1
                 index = self.expression()
@@ -922,6 +942,35 @@ class Parser:
                 e = Node("Call", t.line, callee=e, args=self.args())
             else:
                 return e
+
+    def e4x_name(self, attribute=False):
+        """the name after `.`, `..`, `.@` or `..@`: a name, `*`, `[expression]` (an attribute's only, or after
+        `ns::`), or any of these after a namespace `ns::` or `*::`, which is dropped as as2c drops namespaces
+        (`x..ns::name`, `x.@*::id`, `o.ns::[key]`, `x..@[q]` stopped the parse). An expression comes back as
+        its Node, a name as a string"""
+        def one(qualified):
+            if self.accept("*"):
+                return "*"
+            if self.at("[") and (attribute or qualified):
+                self.p += 1
+                name = self.expression()
+                self.expect("]")
+                return name
+            return self.name_any()
+        name = one(False)
+        if name == "*" or isinstance(name, str):
+            if self.accept("::"):
+                name = one(True)
+            elif name != "*":
+                # FFDec's x..this.ns::name (Big Pixel Racing's SVGParser): a dotted namespace before `::`
+                save = self.p
+                while self.at(".") and self.peek().t in ("id", "kw"):
+                    self.p += 2
+                if self.accept("::"):
+                    name = one(True)
+                else:
+                    self.p = save
+        return name
 
     def primary(self):
         """Num(text) Str(value) Regex(text) Name(name) This Super Null True False Undefined
@@ -996,6 +1045,13 @@ class Parser:
                     # var f = function g(n) { ... g(n - 1) ... }: g is known inside it only, as a variable of it
                     fn.body.body.insert(0, Node("VarDecl", line, decls=[(fn.name, "Function", Node("SelfFunction", line))], const=True))
                 return Node("FunctionExpr", line, function=fn)
+        if t.t == "xmlraw":
+            if self.peek().v == "<":
+                # an XML literal that starts with a processing instruction or a comment: <?xml version="1.0"?><a/>
+                return self.xml_literal()
+            # a literal that is one comment, CDATA section or processing instruction (an XML object of that kind)
+            self.p += 1
+            return Node("XmlLit", t.line, text=t.v)
         if t.t == "punct":
             if t.v == "(":
                 self.p += 1
@@ -1067,6 +1123,10 @@ class Parser:
             if t.t == "eof":
                 self.fail("unterminated XML literal")
             self.p += 1
+            if t.t == "xmlraw":
+                parts.append(t.v)  # <![CDATA[...]]>, <!-- ... -->, <?...?>: as it is
+                prev = None
+                continue
             if t.v == "{" and t.t != "str":
                 # E4X: {expression} in an element's content or as an attribute value, its value put in when
                 # the literal is made (Snailiad's save: <savex>{param1}</savex>; it was kept as text)

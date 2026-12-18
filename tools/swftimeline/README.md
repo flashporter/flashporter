@@ -27,6 +27,8 @@ places are SWF pixels.
 count times: u16 character id, u8 kind, u32 size, then size bytes:
   0 nothing
   1 picture   f32 x, f32 y (its top left corner in the character's space), f32 scale (picture pixels a pixel)
+              then, for a static text or a morph shape, u8 form: 1 static text, followed by utf text (its
+              characters, a new line as \n), or 2 morph shape (SwfTimeline makes a StaticText or a MorphShape)
   2 timeline  u16 frames, u16 labels; labels: u16 frame, utf name; then for each frame: entries, u16 count, u16 depths;
               then u16 count of sounds, each u16 frame (1-based), u16 sound, u8 flags (1 stop it, 2 not while it
               plays), u16 loops (1: once)

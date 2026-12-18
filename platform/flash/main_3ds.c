@@ -1305,6 +1305,12 @@ int main(void)
 					playPart[0] / (double)(loops ? loops : 1), playPart[1] / (double)(loops ? loops : 1), playPart[2] / (double)(loops ? loops : 1),
 					Gpu3ds_restartWaitTicks / (double)CPU_TICKS_PER_MSEC / (loops ? loops : 1),
 					playPart[3] / (double)(loops ? loops : 1), playUpload / 1024.0 / STAT_FRAMES, Gpu3ds_frameRestarts, Gpu3ds_targetSwitches / (double)STAT_FRAMES, (unsigned long)Gpu_playedNow);
+				fprintf(rlog, "   gpu triangles/frame: recorded %.0f; refused (not recordable, platform, numbers, flat, beyond bitmap; other fill, bitmap but a target or bitmap that is not taken, bitmap of another point count) %.1f %.1f %.1f %.1f %.1f; %.1f %.1f %.1f\n",
+					Gpu_trianglesMade / (double)STAT_FRAMES, Gpu_trianglesRefused[0] / (double)STAT_FRAMES, Gpu_trianglesRefused[1] / (double)STAT_FRAMES,
+					Gpu_trianglesRefused[2] / (double)STAT_FRAMES, Gpu_trianglesRefused[3] / (double)STAT_FRAMES, Gpu_trianglesRefused[4] / (double)STAT_FRAMES,
+					Gpu_trianglesRefused[5] / (double)STAT_FRAMES, Gpu_trianglesRefused[6] / (double)STAT_FRAMES, Gpu_trianglesRefused[7] / (double)STAT_FRAMES);
+				Gpu_trianglesMade = 0;
+				memset(Gpu_trianglesRefused, 0, sizeof Gpu_trianglesRefused);
 				Gpu_playedNow = 0;
 				{
 					/* 60 fps wants all of a frame's CPU work under 16.7 ms, and the GPU's own drawing too (it runs while the

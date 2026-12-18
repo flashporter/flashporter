@@ -2,7 +2,7 @@
  * program: a Stage (tools/as2c/lib/flash/display/Stage.as)
  * with the document class on it; this file plays the Flash Player's part:
  *
- *   Flash_init      Game_static_init, the Stage (SWF size, colour, frame rate), the document class
+ *   Flash_init      As3_gameTablesInit, the Stage (SWF size, colour, frame rate), the document class
  *                   made while the stage adopts it (DisplayObject.adoptingStage)
  *   Flash_input     console buttons -> KeyboardEvent KEY_DOWN / KEY_UP on the stage (key codes from
  *                   Flash_keyMap); the stylus -> MouseEvent MOUSE_DOWN / MOVE / UP and mouseX / mouseY

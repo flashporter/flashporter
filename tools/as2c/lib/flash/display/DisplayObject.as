@@ -15,6 +15,7 @@ package flash.display
 {
 	import flash.events.Event;
 	import flash.events.EventDispatcher;
+	import flash.filters.BitmapFilter;
 	import flash.geom.Point;
 	import flash.utils.Dictionary;
 	import flash.geom.ColorTransform;
@@ -81,7 +82,8 @@ package flash.display
 		// (Numbers, not ints: int(x * 32) is a modulo of a double on the console, a fifth of a frame for 800 clips)
 		public function sigBase(h:Number):Number
 		{
-			if (scrollRect != null || filters.length > 0 || (blendMode != "normal" && blendMode != "layer") ||
+			var selfFilter:Boolean = _ignoreSelfFilter == this;
+			if (scrollRect != null || (filters.length > 0 && !selfFilter) || (blendMode != "normal" && blendMode != "layer") ||
 					(_mask != null && _mask._parent != _parent)) {
 				sigBad = true;
 				return h;
@@ -92,10 +94,14 @@ package flash.display
 				if (sigBad)
 					return h;
 			}
-			h = h * 0.97 + x * 1.31 + y * 1.73 + scaleX * 37.1 + scaleY * 41.3 + _rotation * 0.57 + alpha * 53.9;
+			if (selfFilter) {
+				h = h * 0.97 + scaleX * 37.1 + scaleY * 41.3 + _rotation * 0.57;
+			} else {
+				h = h * 0.97 + x * 1.31 + y * 1.73 + scaleX * 37.1 + scaleY * 41.3 + _rotation * 0.57 + alpha * 53.9;
+			}
 			if (_skew)
 				h = h * 0.97 + _ma * 7.1 + _mb * 11.3 + _mc * 13.7 + _md * 17.9;
-			if (_ct != null) {
+			if (!selfFilter && _ct != null) {
 				for (var i:int = 0; i < 8; i++)
 					h = h * 0.97 + _ct[i] * (3.1 + i);
 			}
@@ -116,6 +122,8 @@ package flash.display
 				filters = [];
 			_clipBd = null;
 			_clipMade = NaN;
+			_filterBd = null;
+			_filterKey = NaN;
 		}
 
 		// The document class: Flash makes it a child of the stage before its constructor runs (`stage`
@@ -954,6 +962,138 @@ package flash.display
 		private static const CLIP_STILL:int = 8; // draws that look the same before the picture is made
 		private static const CLIP_GPU_MIN:int = 1024; // pixels: fewer are quicker on the CPU than two changes of the render target
 		private var _clipFrame:int = -1;
+
+		// DisplayObject.filters: rendered into an offscreen bitmap, passed through each BitmapFilter.applyTo,
+		// and cached in _filterBd while the object's content, 2x2 matrix and filter parameters stay the same
+		// (translation and alpha/colorTransform reuse the cached picture as a single GPU draw).
+		private static const FILTER_MAX_PIXELS:int = 163840;
+		private static var _ignoreSelfFilter:DisplayObject = null;
+		private var _filterBd:BitmapData;
+		private var _filterKey:Number = NaN;
+		private var _filterW:int = 0;
+		private var _filterH:int = 0;
+		private var _filterOffX:Number = 0;
+		private var _filterOffY:Number = 0;
+		private var _filterFrame:int = -1;
+
+		public function renderFiltered(target:BitmapData, m:Matrix, ct:ColorTransform):void
+		{
+			var fl:Array = filters;
+			var n:int = fl != null ? fl.length : 0;
+			if (n == 0) {
+				renderTree(target, m, ct);
+				return;
+			}
+			var px:int = 0, py:int = 0;
+			var fKey:Number = n * 13.7;
+			var i:int;
+			var f:BitmapFilter;
+			for (i = 0; i < n; i++) {
+				f = fl[i] as BitmapFilter;
+				if (f != null) {
+					px += f.padX();
+					py += f.padY();
+					fKey = f.filterKey(fKey);
+				}
+			}
+			if (px > 64)
+				px = 64;
+			if (py > 64)
+				py = 64;
+			if (!boundsMeasure(0, m.a, m.b, m.c, m.d, m.tx, m.ty))
+				return;
+			var ux0:int = Math.floor(measL) - px;
+			var uy0:int = Math.floor(measT) - py;
+			var ux1:int = Math.ceil(measR) + px;
+			var uy1:int = Math.ceil(measB) + py;
+			if (ux1 <= 0 || uy1 <= 0 || ux0 >= target.width || uy0 >= target.height)
+				return;
+			var w:int = ux1 - ux0, h:int = uy1 - uy0;
+			var clipped:Boolean = false;
+			if (w * h > FILTER_MAX_PIXELS) {
+				if (ux0 < 0) ux0 = 0;
+				if (uy0 < 0) uy0 = 0;
+				if (ux1 > target.width) ux1 = target.width;
+				if (uy1 > target.height) uy1 = target.height;
+				w = ux1 - ux0;
+				h = uy1 - uy0;
+				clipped = true;
+				if (w <= 0 || h <= 0 || w * h > FILTER_MAX_PIXELS) {
+					renderTree(target, m, ct);
+					return;
+				}
+			}
+			// Compute a translation-invariant key (content + 2x2 matrix + filters) so moving or fading
+			// filtered objects reuse _filterBd without re-running the filters.
+			var key:Number = NaN;
+			if (!clipped) {
+				var wasBad:Boolean = sigBad;
+				var wasIgn:DisplayObject = _ignoreSelfFilter;
+				sigBad = false;
+				_ignoreSelfFilter = this;
+				var contentKey:Number = sigOf(w * 3.7 + h * 5.3);
+				var bad:Boolean = sigBad;
+				sigBad = wasBad;
+				_ignoreSelfFilter = wasIgn;
+				if (!bad) {
+					// Subtract this object's own x/y/alpha from contentKey? sigBase already included x/y/alpha,
+					// so use a translation-invariant key when x/y changed by checking only 2x2 + children + filters:
+					key = (((fKey * 0.97 + m.a * 7.1 + m.b * 11.3 + m.c * 13.7 + m.d * 17.9) * 0.97 + contentKey) * 0.97 + px * 2.3 + py * 2.9);
+				}
+			}
+			if (_filterBd != null && _filterKey == key && _filterW == w && _filterH == h) {
+				drawFilteredPic(target, _filterBd, m.tx - _filterOffX, m.ty - _filterOffY, w, h, ct);
+				return;
+			}
+			var offX:Number = m.tx - ux0;
+			var offY:Number = m.ty - uy0;
+			var area:Rectangle = new Rectangle(0, 0, w, h);
+			var origin:Point = new Point(0, 0);
+			var buf:BitmapData;
+			var keep:Boolean = (key == key && w * h <= CACHE_MAX_PIXELS && _filterFrame != layerFrame);
+			if (keep) {
+				if (_filterBd == null || _filterBd.width < w || _filterBd.height < h || _filterBd.width * _filterBd.height > 2 * w * h + 4096)
+					_filterBd = new BitmapData(w, h, true, 0);
+				buf = _filterBd;
+			} else {
+				buf = layerOf(w, h);
+			}
+			buf.fillRect(area, 0);
+			// Render the object's tree with its own transform (excluding outer ct, which is applied when
+			// drawing the filtered bitmap onto target). Temporarily pass ct=null so alpha/tint don't bust cache.
+			var savedAlpha:Number = alpha;
+			var savedCt:Array = _ct;
+			alpha = 1;
+			_ct = null;
+			renderTree(buf, new Matrix(m.a, m.b, m.c, m.d, offX, offY), null);
+			alpha = savedAlpha;
+			_ct = savedCt;
+			for (i = 0; i < n; i++) {
+				f = fl[i] as BitmapFilter;
+				if (f != null)
+					f.applyTo(buf, buf, area, origin);
+			}
+			if (keep) {
+				_filterKey = key;
+				_filterW = w;
+				_filterH = h;
+				_filterOffX = offX;
+				_filterOffY = offY;
+				_filterFrame = layerFrame;
+			}
+			drawFilteredPic(target, buf, ux0, uy0, w, h, ct);
+		}
+
+		private static function drawFilteredPic(target:BitmapData, pic:BitmapData, x0:Number, y0:Number, w:int, h:int, ct:ColorTransform):void
+		{
+			var noCt:Boolean = ct == null || (ct.redMultiplier == 1 && ct.greenMultiplier == 1 && ct.blueMultiplier == 1 &&
+				ct.alphaMultiplier == 1 && ct.redOffset == 0 && ct.greenOffset == 0 && ct.blueOffset == 0 && ct.alphaOffset == 0);
+			if (noCt && x0 == Math.floor(x0) && y0 == Math.floor(y0)) {
+				target.copyPixels(pic, new Rectangle(0, 0, w, h), new Point(x0, y0), null, null, true);
+			} else {
+				target.draw(pic, new Matrix(1, 0, 0, 1, x0, y0), ct, null, new Rectangle(Math.floor(x0), Math.floor(y0), w + 1, h + 1), false);
+			}
+		}
 
 		// a number made of all that renderClipped's picture depends on (sigOf); NaN: not known
 		private function clipKey(cm:Array, maskM:Array, ct:ColorTransform, x0:int, y0:int, w:int, h:int):Number

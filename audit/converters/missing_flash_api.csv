@@ -10,8 +10,6 @@ flash.display.GraphicsEndFill,High,missing,,End fill veri sinifi
 flash.display.GraphicsGradientFill,High,missing,,Gradient fill veri sinifi
 flash.display.GraphicsSolidFill,High,missing,,Solid fill veri sinifi
 flash.display.GraphicsStroke,High,missing,,Stroke veri sinifi
-flash.filters.GradientGlowFilter,High,missing,,Gradient glow filtresi
-flash.filters.GradientBevelFilter,High,missing,,Gradient bevel filtresi
 flash.net.Socket,High,missing,,TCP soket
 flash.net.XMLSocket,High,missing,,XML soket
 flash.net.SecureSocket,High,missing,,Guvenli soket

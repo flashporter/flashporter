@@ -597,6 +597,9 @@ int main(int argc, char **argv)
 	NativeFile_settle();
 	/* the GPU commands a frame (what the 3DS records and plays; 0 with --cpu 1) */
 	printf("gpu commands a frame: avg %.0f, max %d\n", frames ? (double)cmdSum / frames : 0.0, cmdMax);
+	printf("gpu triangles: recorded %u; refused %u %u %u %u %u %u %u %u (not recordable, platform, numbers, flat, beyond bitmap, other fill, bitmap not taken, bitmap other count)\n",
+		Gpu_trianglesMade, Gpu_trianglesRefused[0], Gpu_trianglesRefused[1], Gpu_trianglesRefused[2], Gpu_trianglesRefused[3],
+		Gpu_trianglesRefused[4], Gpu_trianglesRefused[5], Gpu_trianglesRefused[6], Gpu_trianglesRefused[7]);
 	if (Script_checks > 0) { /* tools/plays.py reads this */
 		if (Script_differs > 0) {
 			printf("replay: DIFFERENT from frame %u on (%u of %u checks)\n", Script_differsAt, Script_differs, Script_checks);

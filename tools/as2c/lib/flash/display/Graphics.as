@@ -280,6 +280,74 @@ package flash.display
 			}
 		}
 
+		// triangles, each a closed path of its own (so two that overlap do not cut each other out),
+		// filled with the current fill and outlined with the current line. With uvtData and a bitmap fill,
+		// each triangle maps its corners' u, v (0..1 across the bitmap) to its corners on screen.
+		// ADAPTATION: the t of uvtData (perspective) is read but not used: a triangle's texture is affine.
+		public function drawTriangles(vertices:Vector.<Number>, indices:Vector.<int> = null, uvtData:Vector.<Number> = null,
+			culling:String = "none"):void
+		{
+			if (vertices == null)
+				return;
+			_version++;
+			flush();
+			var count:int = indices != null ? indices.length : int(vertices.length / 2);
+			var stride:int = 0;
+			if (uvtData != null && vertices.length >= 2) {
+				var corners:int = int(vertices.length / 2);
+				stride = uvtData.length >= corners * 3 ? 3 : uvtData.length >= corners * 2 ? 2 : 0;
+			}
+			var bitmap:Boolean = _fill != null && _fill[0] == "bitmap";
+			for (var t:int = 0; t + 2 < count; t += 3) {
+				var i0:int = indices != null ? indices[t] : t;
+				var i1:int = indices != null ? indices[t + 1] : t + 1;
+				var i2:int = indices != null ? indices[t + 2] : t + 2;
+				if (i0 < 0 || i1 < 0 || i2 < 0 || (i0 * 2 + 1) >= vertices.length || (i1 * 2 + 1) >= vertices.length ||
+					(i2 * 2 + 1) >= vertices.length)
+					continue;
+				var x0:Number = vertices[i0 * 2], y0:Number = vertices[i0 * 2 + 1];
+				var x1:Number = vertices[i1 * 2], y1:Number = vertices[i1 * 2 + 1];
+				var x2:Number = vertices[i2 * 2], y2:Number = vertices[i2 * 2 + 1];
+				// positive = clockwise on screen (y grows downward)
+				var cross:Number = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+				if ((culling == "positive" && cross > 0) || (culling == "negative" && cross < 0))
+					continue;
+				var fill:Array = _fill;
+				if (bitmap && stride > 0)
+					fill = uvFill(_fill, uvtData, stride, i0, i1, i2, x0, y0, x1, y1, x2, y2);
+				var entry:Array = takePath();
+				var pts:Array = takePoints();
+				pts.push(x0, y0, x1, y1, x2, y2, x0, y0);
+				entry[0] = fill;
+				entry[1] = _line;
+				entry[2] = pts;
+				_paths.push(entry);
+			}
+		}
+
+		// a bitmap fill whose matrix takes the triangle's u, v corners (in bitmap pixels) to its screen corners
+		private static function uvFill(fill:Array, uvt:Vector.<Number>, stride:int, i0:int, i1:int, i2:int,
+			x0:Number, y0:Number, x1:Number, y1:Number, x2:Number, y2:Number):Array
+		{
+			var bd:BitmapData = fill[1];
+			var w:Number = bd.width, h:Number = bd.height;
+			if (i0 * stride + 1 >= uvt.length || i1 * stride + 1 >= uvt.length || i2 * stride + 1 >= uvt.length)
+				return fill;
+			var u0:Number = uvt[i0 * stride] * w, v0:Number = uvt[i0 * stride + 1] * h;
+			var u1:Number = uvt[i1 * stride] * w, v1:Number = uvt[i1 * stride + 1] * h;
+			var u2:Number = uvt[i2 * stride] * w, v2:Number = uvt[i2 * stride + 1] * h;
+			var du1x:Number = u1 - u0, du1y:Number = v1 - v0, du2x:Number = u2 - u0, du2y:Number = v2 - v0;
+			var det:Number = du1x * du2y - du2x * du1y;
+			if (det == 0 || isNaN(det))
+				return fill;
+			var dq1x:Number = x1 - x0, dq1y:Number = y1 - y0, dq2x:Number = x2 - x0, dq2y:Number = y2 - y0;
+			var a:Number = (dq1x * du2y - dq2x * du1y) / det;
+			var c:Number = (dq2x * du1x - dq1x * du2x) / det;
+			var b:Number = (dq1y * du2y - dq2y * du1y) / det;
+			var d:Number = (dq2y * du1x - dq1y * du2x) / det;
+			return ["bitmap", bd, [a, b, c, d, x0 - a * u0 - c * v0, y0 - b * u0 - d * v0], fill[3]];
+		}
+
 		// fills, strokes and paths in one call (the items of a GraphicsPath drawing)
 		public function drawGraphicsData(graphicsData:Vector.<IGraphicsData>):void
 		{
@@ -307,8 +375,10 @@ package flash.display
 				} else if (item is GraphicsPath) {
 					var path:GraphicsPath = item as GraphicsPath;
 					drawPath(path.commands, path.data, path.winding);
+				} else if (item is GraphicsTrianglePath) {
+					var tri:GraphicsTrianglePath = item as GraphicsTrianglePath;
+					drawTriangles(tri.vertices, tri.indices, tri.uvtData, tri.culling);
 				}
-				// GraphicsTrianglePath: this raster path fills no textured triangles
 			}
 		}
 
@@ -555,6 +625,16 @@ package flash.display
 		// (T_StrokePixels).
 		private static function strokeRuns(target:BitmapData, x0:int, y0:int, x1:int, y1:int, w:int, c:uint):void
 		{
+			if (x0 == x1 || y0 == y1) {
+				// upright or level: one run. The loop below took a step a pixel (Naya's Quest's grid: 10 lines of 240
+				// pixels a frame, with the slanted ones a tenth of its frame in Azahar, 2026-12-17)
+				_scratchRect.x = Math.min(x0, x1) - (w >> 1);
+				_scratchRect.y = Math.min(y0, y1) - (w >> 1);
+				_scratchRect.width = Math.abs(x1 - x0) + w;
+				_scratchRect.height = Math.abs(y1 - y0) + w;
+				target.fillRect(_scratchRect, c);
+				return;
+			}
 			var dx:int = Math.abs(x1 - x0), dy:int = -Math.abs(y1 - y0);
 			var sx:int = x0 < x1 ? 1 : -1, sy:int = y0 < y1 ? 1 : -1;
 			var err:int = dx + dy;

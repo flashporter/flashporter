@@ -7,6 +7,7 @@ package flash.display
 	import flash.media.Sound;
 	import flash.media.SoundBackend;
 	import flash.media.SoundChannel;
+	import flash.text.StaticText;
 	import flash.text.TextField;
 	import flash.utils.getTimer;
 	import flash.text.TextFormat;
@@ -81,6 +82,10 @@ package flash.display
 			var c:SwfCharacter = character(id);
 			if (c == null || c.kind == 0) // unsupported character, no timeline data
 				return null;
+			if (c.kind == SwfCharacter.PICTURE && c.form == SwfCharacter.FORM_TEXT)
+				return new StaticText(c);
+			if (c.kind == SwfCharacter.PICTURE && c.form == SwfCharacter.FORM_MORPH)
+				return new MorphShape(c);
 			if (c.kind == SwfCharacter.PICTURE || c.kind == SwfCharacter.TILED)
 				return new SwfShape(c);
 			if (c.kind == SwfCharacter.EDITTEXT)
@@ -211,6 +216,11 @@ package flash.display
 					c.offset = data.position;
 				} else {
 					read(data, c);
+					if (c.kind == SwfCharacter.PICTURE && data.position < end) {
+						c.form = data.readUnsignedByte();
+						if (c.form == SwfCharacter.FORM_TEXT)
+							c.text = data.readUTF();
+					}
 				}
 				data.position = end;
 				while (_characters.length <= c.id)

@@ -77,6 +77,7 @@ class Movie:
 
     morphs: set = field(default_factory=set)
     reserved_ids: set = field(default_factory=set)
+    bg_color: int = -1                           # SetBackgroundColor (tag 9), 0xRRGGBB or -1 if absent
 
     def decode(self):
         """-> (actions by place, errors): every action block decoded"""
@@ -422,6 +423,10 @@ def _timeline(body, movie, place, version):
             if r.left():
                 read_cxform(r, False)
             tl.places.append((len(tl.frames) + 1, depth, cid, None, mat))
+            frame.append(t)
+        elif code == 9 and len(b) >= 3:  # SetBackgroundColor
+            if movie.bg_color < 0:
+                movie.bg_color = (b[0] << 16) | (b[1] << 8) | b[2]
             frame.append(t)
         elif code == 15 and len(b) >= 3:  # StartSound
             sid, info = struct.unpack_from("<HB", b, 0)

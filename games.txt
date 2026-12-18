@@ -1,5 +1,6 @@
 # the games' repositories in the organization, one a line (.github/workflows/sync-games.yml)
 anodyne
+bigpixelracing
 blockscometh
 canabalt
 collisionsdemo

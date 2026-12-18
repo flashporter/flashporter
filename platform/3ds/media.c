@@ -121,6 +121,13 @@ static struct {
 	bool ok;
 } ahead;
 
+/* the reader's own priority: below the game's thread, so it reads while that thread waits. The guard raises it to its own
+   when the reader holds a slot the guard needs (take_asked): in a long frame the game's thread never waits, so the reader
+   would not finish that slot until the frame is over, and the music would stop as before. The reader lowers itself again
+   once that slot is read. */
+static s32 readerPrio;
+static bool readerRaised; /* under readerLock */
+
 static void reader_main(void *arg)
 {
 	(void)arg;
@@ -141,7 +148,14 @@ static void reader_main(void *arg)
 						continue;
 					}
 					read_slot(vo, i);
+					LightLock_Lock(&readerLock);
 					vo->io[i] = READ_DONE;
+					bool lower = readerRaised;
+					readerRaised = false;
+					LightLock_Unlock(&readerLock);
+					if (lower) { /* the slot the guard waited for is read: below the game's thread again */
+						svcSetThreadPriority(CUR_THREAD_HANDLE, readerPrio);
+					}
 					any = true;
 				}
 			if (!any && ahead.io == READ_ASKED) { /* only when no playing sound waits */
@@ -166,7 +180,8 @@ static bool reader_start(void)
 	LightLock_Init(&readerLock);
 	s32 prio = 0x30;
 	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-	reader = threadCreate(reader_main, NULL, 16 * 1024, prio + 1 < 0x3F ? prio + 1 : 0x3F, -2, false);
+	readerPrio = prio + 1 < 0x3F ? prio + 1 : 0x3F;
+	reader = threadCreate(reader_main, NULL, 16 * 1024, readerPrio, -2, false);
 	return reader != NULL;
 }
 
@@ -888,7 +903,7 @@ static Number position_now(int voice)
 
 /* the guard (below) reads a slot that was asked of the reader thread itself: the reader runs only while the game's thread
    waits, so during a long frame it never would. -> false when the reader is reading one of this voice's slots now
-   (its file is the reader's until then) */
+   (its file is the reader's until then; the reader is raised to finish it, and the next turn takes it) */
 static bool take_asked(Voice *vo)
 {
 	bool mine[2] = {false, false};
@@ -899,6 +914,11 @@ static bool take_asked(Voice *vo)
 			vo->io[i] = READ_BUSY;
 			mine[i] = true;
 		}
+	if (busy && !readerRaised && reader != NULL) { /* the reader finishes it above the game's thread (readerPrio) */
+		s32 prio = readerPrio;
+		svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+		readerRaised = R_SUCCEEDED(svcSetThreadPriority(threadGetHandle(reader), prio));
+	}
 	LightLock_Unlock(&readerLock);
 	if (busy) {
 		return false;

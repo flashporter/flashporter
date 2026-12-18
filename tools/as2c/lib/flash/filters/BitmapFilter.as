@@ -1,6 +1,6 @@
 // flash.filters.BitmapFilter written in AS3: the base of the filters of this library. A filter is
-// applied by BitmapData.applyFilter (emit.py routes it to applyTo). On display objects
-// (DisplayObject.filters) filters are not drawn: ADAPTATION.
+// applied by BitmapData.applyFilter (emit.py routes it to applyTo) and by DisplayObject.filters
+// (DisplayObject.renderFiltered).
 package flash.filters
 {
 	import flash.display.BitmapData;
@@ -18,6 +18,23 @@ package flash.filters
 		public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
 			target.copyPixels(source, sourceRect, destPoint);
+		}
+
+		// margin in pixels the filter can paint outside the object's bounds
+		public function padX():int
+		{
+			return 0;
+		}
+
+		public function padY():int
+		{
+			return 0;
+		}
+
+		// mixes the filter's current parameters into h for DisplayObject's filter cache
+		public function filterKey(h:Number):Number
+		{
+			return h * 0.97 + 1.0;
 		}
 
 		// ---- helpers for the filters ---------------------------------------------------------------
@@ -92,37 +109,93 @@ package flash.filters
 			return (uint(Math.round(oa * 255)) << 24) | (r << 16) | (g << 8) | b;
 		}
 
+		// the source's alpha (inverted for an inner glow), blurred, as 0..255 per pixel (gradient filters)
+		public static function alphaPlane(src:Vector.<uint>, w:int, h:int, invert:Boolean, blurX:Number, blurY:Number,
+			quality:int):Vector.<uint>
+		{
+			var plane:Vector.<uint> = new Vector.<uint>(w * h);
+			for (var i:int = 0; i < w * h; i++) {
+				var a:uint = src[i] >>> 24;
+				plane[i] = (invert ? 255 - a : a) << 24;
+			}
+			boxBlur(plane, w, h, int(blurX / 2), int(blurY / 2), Math.max(1, quality));
+			for (i = 0; i < w * h; i++)
+				plane[i] = plane[i] >>> 24;
+			return plane;
+		}
+
+		// a plane's value at x, y (`outside` past its edges)
+		public static function planeAt(plane:Vector.<uint>, w:int, h:int, x:int, y:int, outside:uint):uint
+		{
+			return (x >= 0 && y >= 0 && x < w && y < h) ? plane[y * w + x] : outside;
+		}
+
+		// the colour of a gradient (colors, alphas 0..1, ratios 0..255) at position v (0..255), as ARGB
+		public static function gradientAt(colors:Array, alphas:Array, ratios:Array, v:Number):uint
+		{
+			var n:int = colors == null ? 0 : colors.length;
+			if (n == 0)
+				return 0;
+			var r0:Number = ratio(ratios, 0, n);
+			if (n == 1 || v <= r0)
+				return stop(colors, alphas, 0);
+			for (var i:int = 1; i < n; i++) {
+				var r1:Number = ratio(ratios, i, n);
+				if (v <= r1) {
+					var t:Number = r1 > r0 ? (v - r0) / (r1 - r0) : 1;
+					var c0:uint = stop(colors, alphas, i - 1), c1:uint = stop(colors, alphas, i);
+					return (mix(c0 >>> 24, c1 >>> 24, t) << 24) | (mix((c0 >> 16) & 255, (c1 >> 16) & 255, t) << 16) |
+						(mix((c0 >> 8) & 255, (c1 >> 8) & 255, t) << 8) | mix(c0 & 255, c1 & 255, t);
+				}
+				r0 = r1;
+			}
+			return stop(colors, alphas, n - 1);
+		}
+
+		private static function ratio(ratios:Array, i:int, n:int):Number
+		{
+			return ratios != null && i < ratios.length ? Number(ratios[i]) : (n > 1 ? i * 255 / (n - 1) : 0);
+		}
+
+		private static function stop(colors:Array, alphas:Array, i:int):uint
+		{
+			var a:Number = alphas != null && i < alphas.length ? Number(alphas[i]) : 1;
+			return (uint(Math.round(Math.max(0, Math.min(1, a)) * 255)) << 24) | (uint(colors[i]) & 0xFFFFFF);
+		}
+
+		private static function mix(a:uint, b:uint, t:Number):uint
+		{
+			return uint(Math.round(a + (Number(b) - Number(a)) * t));
+		}
+
+		// ARGB with its alpha scaled by k (0..1)
+		public static function fade(c:uint, k:Number):uint
+		{
+			return (uint(Math.round((c >>> 24) * Math.max(0, Math.min(1, k)))) << 24) | (c & 0xFFFFFF);
+		}
+
+		// a gradient filter's colour g put with the source pixel s: inner tints the object (its alpha
+		// stays), outer goes under it, full over it; knockout leaves the object out
+		public static function gradientPut(s:uint, g:uint, type:String, knockout:Boolean):uint
+		{
+			var sa:Number = (s >>> 24) / 255;
+			if (type == "inner") {
+				if (knockout)
+					return fade(g, sa);
+				var k:Number = (g >>> 24) / 255;
+				return (s & 0xFF000000) | (mix((s >> 16) & 255, (g >> 16) & 255, k) << 16) |
+					(mix((s >> 8) & 255, (g >> 8) & 255, k) << 8) | mix(s & 255, g & 255, k);
+			}
+			if (type == "outer")
+				return knockout ? fade(g, 1 - sa) : over(s, g);
+			return knockout ? g : over(g, s);
+		}
+
 		// a shadow / glow: the source's alpha, blurred, in one colour, `dx` `dy` away, under the source
 		public static function shadow(target:BitmapData, source:BitmapData, r:Rectangle, p:Point, color:uint, alpha:Number,
 			blurX:Number, blurY:Number, strength:Number, quality:int, dx:Number, dy:Number, inner:Boolean, knockout:Boolean, hideObject:Boolean):void
 		{
-			var w:int = r.width, h:int = r.height;
-			var src:Vector.<uint> = read(source, r);
-			var sh:Vector.<uint> = new Vector.<uint>(w * h);
-			var ox:int = Math.round(dx), oy:int = Math.round(dy);
-			for (var y:int = 0; y < h; y++)
-				for (var x:int = 0; x < w; x++) {
-					var sx:int = x - ox, sy:int = y - oy;
-					var a:uint = (sx >= 0 && sy >= 0 && sx < w && sy < h) ? src[sy * w + sx] >>> 24 : 0;
-					if (inner)
-						a = 255 - a;
-					sh[y * w + x] = a << 24;
-				}
-			boxBlur(sh, w, h, int(blurX / 2), int(blurY / 2), Math.max(1, quality));
-			var rgb:uint = color & 0xFFFFFF;
-			for (var i:int = 0; i < w * h; i++) {
-				var sa:Number = Math.min(255, (sh[i] >>> 24) * strength * alpha);
-				var s:uint = src[i];
-				var shadowPx:uint = (uint(sa) << 24) | rgb;
-				if (inner) {
-					var inside:uint = (uint(Math.min(255, sa * (s >>> 24) / 255)) << 24) | rgb;
-					sh[i] = knockout ? inside : over(inside, s);
-				} else if (knockout || hideObject)
-					sh[i] = knockout ? (uint(Math.max(0, sa - (s >>> 24))) << 24) | rgb : shadowPx;
-				else
-					sh[i] = over(s, shadowPx);
-			}
-			write(target, sh, w, h, p);
+			FilterNative.shadow(target, source, r, p, color, alpha, blurX, blurY, strength, quality, dx, dy, inner, knockout, hideObject);
 		}
 	}
 }

@@ -1,0 +1,30 @@
+3 2 1
+text element element
+one two false
+<a>
+  one
+  <b/>
+  two
+</a>
+1 2
+null true
+1 1 text true true
+<s>hi</s> hi 0
+2 <b> text
+3 <e>
+  first
+  <f/>
+  last
+</e>
+text,element,text,
+3 3 true
+2 <e>
+  first
+  last
+</e> firstlast
+text hello hello
+one 3 0
+0 1 <o>alpha</o> alpha
+<s2/> 2 alphasolo
+2 2 two true
+attribute
