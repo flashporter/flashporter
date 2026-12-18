@@ -270,3 +270,41 @@ static int check_avm1_catch_finally(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* AsBroadcaster (avm1_array_forin_proto_swf6/8 of the Ruffle regression tests): initialize gives an object its
+   own broadcastMessage, addListener, removeListener and an empty _listeners, hidden from for-in; a listener is
+   there once; broadcastMessage calls the named method on each listener */
+static int check_avm1_broadcaster(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	Avm1 *vm = Avm1_new();
+	Any bc = Avm1_getVarName(vm, "AsBroadcaster");
+	if (bc.tag != ANY_T_OBJ) { printf("no AsBroadcaster\n"); return 1; }
+	Any o = any_obj(Dict_new()), out = ANY_UNDEF;
+	Avm1_callMethodArgs(vm, bc, "initialize", 1, &o, &out);
+	Any listeners = Avm1_getMemberName(o, "_listeners");
+	if (listeners.tag != ANY_T_OBJ || !as3_is(listeners.u.p, &As3List_class) || ((As3List *)listeners.u.p)->length != 0) {
+		printf("_listeners is not an empty Array\n");
+		return 1;
+	}
+	uint32_t before = vm->stack->length;
+	Avm1_enumerate2(vm, o);
+	if (vm->stack->length != before + 1) { printf("for-in lists %u names of o, not none\n", vm->stack->length - before - 1); return 1; }
+	List_setLength(vm->stack, before, ANY_UNDEF);
+	As3List *heard = List_new();
+	Any listener = any_obj(heard);
+	Avm1_callMethodArgs(vm, o, "addListener", 1, &listener, &out);
+	Avm1_callMethodArgs(vm, o, "addListener", 1, &listener, &out);
+	if (!any_to_bool(out)) { printf("addListener did not give true\n"); return 1; }
+	Any ping[2] = {any_str("push"), any_num(7)};
+	Avm1_callMethodArgs(vm, o, "broadcastMessage", 2, ping, &out);
+	if (heard->length != 1 || any_to_num(LIST_AT(heard, 0)) != 7) { printf("the listener heard %u messages, not one 7\n", heard->length); return 1; }
+	Avm1_callMethodArgs(vm, o, "removeListener", 1, &listener, &out);
+	if (!any_to_bool(out)) { printf("removeListener of a listener did not give true\n"); return 1; }
+	Avm1_callMethodArgs(vm, o, "removeListener", 1, &listener, &out);
+	if (any_to_bool(out)) { printf("removeListener of no listener gave true\n"); return 1; }
+	Avm1_callMethodArgs(vm, o, "broadcastMessage", 2, ping, &out);
+	if (heard->length != 1) { printf("a removed listener heard a message\n"); return 1; }
+	printf("ok\n");
+	return 0;
+}
