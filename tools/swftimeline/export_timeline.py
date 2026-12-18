@@ -623,7 +623,14 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False):
             count["skipped"] += 1
             kind, data = NOTHING, b""
         records.append(struct.pack(">HBI", char, kind, len(data)) + data)
-    head = MAGIC + struct.pack(">BHHH", VERSION, m.width, m.height, len(records))
+    # the header's RECT can be odd: xmax below xmin, as some hand-made SWFs have it (SWFRecomp-CC's
+    # *_type1_args tests), gives a negative width. The runtime does not read these two numbers
+    # (SwfTimeline.load), so they are only kept in range.
+    width, height = (max(0, min(0xFFFF, v)) for v in (m.width, m.height))
+    if (width, height) != (m.width, m.height):
+        warn("  [warn] timeline: the stage in the SWF header is %d x %d pixels: written as %d x %d"
+             % (m.width, m.height, width, height))
+    head = MAGIC + struct.pack(">BHHH", VERSION, width, height, len(records))
     (out_dir / "timeline.bin").write_bytes(head + b"".join(records))
     all_sounds = sorted(
         used

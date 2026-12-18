@@ -81,6 +81,18 @@ class UtfTest(unittest.TestCase):
 
 
 class ExportTest(unittest.TestCase):
+    def test_a_negative_stage_does_not_stop_the_export(self):
+        # a header RECT whose xmax is below xmin (-768 twips): the timeline is still written
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            src = out / "odd.swf"
+            src.write_bytes(fx.swf([fx.tag(12, bytes([7, 0])), fx.show_frame()], width=-768, height=8000))
+            warned = []
+            export_timeline.export(src, out, warn=warned.append, compact=True)
+            width, height, _chars = read_timeline(out / "timeline.bin")
+            self.assertEqual((width, height), (0, 400))
+            self.assertTrue(any("-38 x 400" in w for w in warned), warned)
+
     def test_morph_pose_is_shared_by_player_and_picture_export(self):
         import swf
         from test_morph import morph_tag
