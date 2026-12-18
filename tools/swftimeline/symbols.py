@@ -25,19 +25,64 @@ def superclasses(src):
     return out
 
 
-def display_classes(swf_path):
-    """[(character id, [package parts..., class])] of the SymbolClass entries that are a timeline's or a button's"""
+# the document class written for a SWF that links none to its root (root_source)
+ROOT_CLASS = "SwfRoot"
+
+
+def display_classes(swf_path, root=False):
+    """[(character id, [package parts..., class])] of the SymbolClass entries that are a timeline's or a button's;
+    root: a SWF with no class for character 0 gets ROOT_CLASS there (root_source)"""
     swf = export_timeline.Swf(swf_path)
     out = []
     for cid, name in sorted(swf.classes.items()):
         if cid == 0 or cid in swf.m.sprites or cid in swf.m.buttons:
             out.append((cid, name.replace("::", ".").split(".")))
+    if root and 0 not in swf.classes:
+        out.insert(0, (0, [ROOT_CLASS]))
     return out
 
 
-def source(swf_path, src):
+def root_source(swf_path):
+    """the ActionScript of ROOT_CLASS: a document class for an AS3 SWF that links none to character 0, such as a
+    timeline with frame art only or with a DoABC of script code alone. Flash Player then plays the root timeline as
+    a plain MovieClip; this class is that MovieClip, and its [SWF] is the header's stage size and frame rate and the
+    first SetBackgroundColor (white without one)."""
+    m = export_timeline.movie.read_movie(swf_path)
+    color = 0xFFFFFF
+    found = False
+    for frame in m.root:
+        for t in frame:
+            if t.code == 9 and len(t.body) >= 3:  # SetBackgroundColor: RGB
+                color = (t.body[0] << 16) | (t.body[1] << 8) | t.body[2]
+                found = True
+                break
+        if found:
+            break
+    rate = m.frame_rate if m.frame_rate > 0 else 24.0
+    return "\n".join([
+        "// written by tools/port.py: the SWF links no document class, so the root timeline is a plain MovieClip",
+        "// (tools/swftimeline/symbols.py root_source)",
+        "package",
+        "{",
+        "\timport flash.display.MovieClip;",
+        "",
+        '\t[SWF(width="%d", height="%d", backgroundColor="#%06X", frameRate="%s")]' % (
+            max(m.width, 1), max(m.height, 1), color, ("%g" % rate)),
+        "\tpublic class %s extends MovieClip" % ROOT_CLASS,
+        "\t{",
+        "\t\tpublic function %s()" % ROOT_CLASS,
+        "\t\t{",
+        "\t\t\tsuper();",
+        "\t\t}",
+        "\t}",
+        "}",
+        "",
+    ])
+
+
+def source(swf_path, src, root=False):
     """the ActionScript of flash.display.SwfSymbols, or None when the SWF links no class to a symbol"""
-    classes = display_classes(swf_path)
+    classes = display_classes(swf_path, root)
     if not classes:
         return None
     parents = superclasses(src)
@@ -116,12 +161,19 @@ def source(swf_path, src):
     ])
 
 
-def write(swf_path, src, folder):
-    """writes folder/flash/display/SwfSymbols.as; -> folder, or None when there is nothing to write"""
-    text = source(swf_path, src)
+def write(swf_path, src, folder, root=False):
+    """writes folder/flash/display/SwfSymbols.as; -> folder, or None when there is nothing to write.
+    root: the sources have no document class, so a SWF that links none to character 0 gets folder/ROOT_CLASS.as
+    (root_source) and SwfSymbols links it there"""
+    root_file = Path(folder) / (ROOT_CLASS + ".as")
+    if root_file.exists():
+        root_file.unlink()  # from an earlier build whose sources had no document class yet
+    text = source(swf_path, src, root)
     if text is None:
         return None
     path = Path(folder) / "flash" / "display" / "SwfSymbols.as"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
+    if root and 0 not in export_timeline.Swf(swf_path).classes:
+        root_file.write_text(root_source(swf_path), encoding="utf-8", newline="\n")
     return Path(folder)

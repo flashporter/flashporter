@@ -220,7 +220,11 @@ Measure: `python tools/as2c/tests/translated_survey.py` (TODO kinds over all gam
 * Sources: port.json `"translated": {"src", "flixel", "document", "keys", "skip"}`, all optional:
   src = original_swf/scripts (decompiled SWF) or asset_root; flixel = the folder of the game's own
   FlxG.as, else the official Flixel 2.55 in tools/flixel_src/2.55 (the flixel.org demos); the stage
-  from [SWF] / [Frame(factoryClass)]. Default test script tests/play_translated.txt.
+  from [SWF] / [Frame(factoryClass)]. A game with a `"timeline"` SWF that links no document class
+  (no SymbolClass entry for character 0) and sources with no [SWF] gets the class SwfRoot, a plain
+  MovieClip with the header's stage size, frame rate and background colour, as Flash Player plays
+  such a root timeline (tools/swftimeline/symbols.py root_source). Default test script
+  tests/play_translated.txt.
 * platform/flash/main_3ds.c: the stage drawn on the CPU (Flash_render) into one texture on the top
   screen, the same picture at 4/5 on the lower screen (the stylus is the mouse there); SWF frame
   rate; runtime.log speed line every 60 frames with the time of the drawing calls (flash.h

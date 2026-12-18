@@ -1028,7 +1028,9 @@ def as2c_command(src, libraries, out):
     if timeline_swf():
         # flash.display.SwfSymbols, from the SWF's SymbolClass table: one more library, and linked itself
         import symbols
-        folder = symbols.write(timeline_swf(), src, BUILD / "swf_symbols")
+        # no [SWF] class in the sources and none named in port.json: a SWF that links no document class gets one
+        # (symbols.root_source), as Flash Player plays such a root timeline as a plain MovieClip
+        folder = symbols.write(timeline_swf(), src, BUILD / "swf_symbols", root=not roots and not CFG.get("avm1"))
         if folder:
             cmd += ["--library", folder]
             roots.append("SwfSymbols")
@@ -1126,6 +1128,9 @@ def cmd_gen(_a):
             except ValueError:
                 fail("port.json translated.document.color: not a colour (%r)" % (raw_color,))
         doc = (d["class"], int(d["width"]), int(d["height"]), color, float(d.get("frameRate", 30)))
+    if doc is None and timeline_swf() and (BUILD / "swf_symbols").is_dir():
+        # the document class written for a SWF that links none (as2c_command, symbols.root_source)
+        doc = swf_document(BUILD / "swf_symbols")
     if doc is None:
         shutil.rmtree(tmp, ignore_errors=True)
         fail("no [SWF] metadata in %s: set port.json \"translated\": {\"document\": {\"class\", \"width\", \"height\", \"color\", \"frameRate\"}}" % src)
