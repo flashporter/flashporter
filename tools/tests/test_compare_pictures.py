@@ -122,5 +122,42 @@ class ReportTest(unittest.TestCase):
                     cp.report_main(args + ["--tolerance", bad])
 
 
+class GamesTest(unittest.TestCase):
+    """2026-12-19: Kingdom's folder also held kingdomgen-tr_host.exe (an old program of another build, which crashes);
+    games() took the first *_host.exe the folder listed, that one, and both runs of the gpu mode failed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.games = cp.GAMES
+        cp.GAMES = self.root
+
+    def tearDown(self):
+        cp.GAMES = self.games
+        self.tmp.cleanup()
+
+    def game(self, folder, exes, name=None):
+        d = self.root / folder
+        (d / "build" / "translated").mkdir(parents=True)
+        (d / "port.json").write_text('{"name": "%s"}' % (name or folder))
+        for e in exes:
+            (d / "build" / "translated" / (e + cp.HOST_EXE)).write_bytes(b"")
+        return d
+
+    def test_the_games_own_program_before_another_one_in_its_folder(self):
+        d = self.game("kingdom", ["kingdomgen-tr_host", "kingdom_host", "kingdom_host_port"])
+        self.assertEqual(cp.games(None), [(d, d / "build/translated" / ("kingdom_host" + cp.HOST_EXE))])
+        port = d / "build/translated" / ("kingdom_host_port" + cp.HOST_EXE)
+        self.assertEqual(cp.games(None, ("_host_port" + cp.HOST_EXE, "_host" + cp.HOST_EXE)), [(d, port)])
+
+    def test_the_name_in_port_json(self):
+        d = self.game("kingdom-3ds", ["kingdom_host", "other_host"], name="kingdom")
+        self.assertEqual(cp.games(None), [(d, d / "build/translated" / ("kingdom_host" + cp.HOST_EXE))])
+
+    def test_one_program_of_another_name_is_still_taken(self):
+        d = self.game("mygame", ["built_host"])
+        self.assertEqual(cp.games(None), [(d, d / "build/translated" / ("built_host" + cp.HOST_EXE))])
+
+
 if __name__ == "__main__":
     unittest.main()

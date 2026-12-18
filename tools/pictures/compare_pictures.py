@@ -38,13 +38,33 @@ THRESHOLD = 16  # a channel difference above this counts (of 255)
 HOST_EXE = ".exe" if os.name == "nt" else ""
 
 
+def own_name(d):
+    """the game's name in its port.json (its programs are <name>_host...), else its folder's"""
+    try:
+        import json
+        return json.loads((d / "port.json").read_text(encoding="utf-8")).get("name") or d.name
+    except (OSError, ValueError):
+        return d.name
+
+
 def games(only, ends=("_host" + HOST_EXE,)):
+    """(folder, program) of each game: for each end in turn, the game's own <name><end> first (its folder can hold
+    programs of other builds, as Kingdom's kingdomgen-tr_host.exe), else the only or newest one of that end"""
     found = []
     for d in sorted(p.parent for p in GAMES.glob("*/port.json")):
-        exe = [p for e in ends for p in (d / "build" / "translated").glob("*" + e)]
-        if not exe or (only and d.name not in only):
+        if only and d.name not in only:
             continue
-        found.append((d, exe[0]))
+        built = d / "build" / "translated"
+        name = own_name(d)
+        exe = None
+        for e in ends:
+            own = built / (name + e)
+            others = sorted(built.glob("*" + e), key=lambda p: (-p.stat().st_mtime, p.name))
+            exe = own if own.exists() else (others[0] if others else None)
+            if exe is not None:
+                break
+        if exe is not None:
+            found.append((d, exe))
     return found
 
 

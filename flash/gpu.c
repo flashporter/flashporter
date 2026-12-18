@@ -2078,9 +2078,10 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 					continue;
 				}
 				if (fill) {
-					Number from = (g->a * g->sx + g->tx - m.tx) / m.a;
+					/* (in Number: a float product would be rounded to float before the Number sum) */
+					Number from = ((Number)g->a * g->sx + g->tx - m.tx) / m.a;
 					hole_add(&m, x, from, y, rows, cmdDx);
-					hole_add(&m, from + g->sw * g->a / m.a, e, y, rows, cmdDx);
+					hole_add(&m, from + (Number)g->sw * g->a / m.a, e, y, rows, cmdDx);
 				}
 				g->dx = cmdDx;
 				Gpu_list.segCount++;
