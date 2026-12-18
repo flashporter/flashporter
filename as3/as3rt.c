@@ -493,12 +493,29 @@ static const As3MethodInfo *find_method(const As3Class *klass, const char *name,
 
 static Any callv_this(Any f, Any thisArg, int argc, const Any *argv);
 
+Any (*as3_dict_to_primitive)(Any object, int hint) = NULL;
+
+/* an AVM1 object as a primitive (as3_dict_to_primitive), or the object itself */
+static Any dict_primitive(const void *object, int hint)
+{
+	if (as3_dict_to_primitive == NULL || object == NULL || ((const As3Object *)object)->klass != &As3Dict_class) {
+		return any_obj(object);
+	}
+	return as3_dict_to_primitive(any_obj(object), hint);
+}
+
 const char *as3_obj_str(const void *object)
 {
 	if (object == NULL) {
 		return "null";
 	}
 	const As3Object *o = object;
+	if (o->klass == &As3Dict_class && as3_dict_to_primitive != NULL) {
+		Any v = dict_primitive(object, AS3_HINT_STRING);
+		if (v.tag <= ANY_T_STR) {
+			return any_String(v);
+		}
+	}
 	if (as3_is_list_class(o->klass)) {
 		return List_toString(object);
 	}
@@ -540,6 +557,12 @@ Number as3_obj_num(const void *object)
 		o->klass != &As3Closure_class && find_method(o->klass, "valueOf", AS3_SCOPE_PUBLIC, false) != NULL) {
 		Any v = dyn_callv(any_obj(object), "valueOf", 0, NULL);
 		if (v.tag <= ANY_T_STR) { /* a primitive */
+			return any_to_num(v);
+		}
+	}
+	if (o->klass == &As3Dict_class && as3_dict_to_primitive != NULL) {
+		Any v = dict_primitive(object, AS3_HINT_NUMBER);
+		if (v.tag <= ANY_T_STR) {
 			return any_to_num(v);
 		}
 	}
@@ -1958,6 +1981,14 @@ bool any_eq_slow(Any a, Any b)
 	if (a.tag == ANY_T_STR && b.tag == ANY_T_STR) {
 		return strcmp(a.u.s, b.u.s) == 0;
 	}
+	if (as3_dict_to_primitive != NULL && (a.tag == ANY_T_OBJ) != (b.tag == ANY_T_OBJ)) {
+		/* an AVM1 object against a primitive: the object's ToPrimitive (ECMA-262 11.9.3, 20 and 21) */
+		Any pa = a.tag == ANY_T_OBJ ? dict_primitive(a.u.p, AS3_HINT_NONE) : a;
+		Any pb = b.tag == ANY_T_OBJ ? dict_primitive(b.u.p, AS3_HINT_NONE) : b;
+		if (pa.tag != ANY_T_OBJ && pb.tag != ANY_T_OBJ) {
+			return any_eq(pa, pb);
+		}
+	}
 	if (a.tag >= ANY_T_OBJ || b.tag >= ANY_T_OBJ) {
 		int x = e4x_eq(a, b);
 		if (x >= 0) {
@@ -2021,6 +2052,17 @@ const char *any_String(Any a)
 
 Any any_add_slow(Any a, Any b)
 {
+	if (as3_dict_to_primitive != NULL) { /* an AVM1 object: ToPrimitive with no hint, its valueOf first */
+		if (a.tag == ANY_T_OBJ) {
+			a = dict_primitive(a.u.p, AS3_HINT_NONE);
+		}
+		if (b.tag == ANY_T_OBJ) {
+			b = dict_primitive(b.u.p, AS3_HINT_NONE);
+		}
+		if (a.tag == ANY_T_NUM && b.tag == ANY_T_NUM) {
+			return any_num(a.u.n + b.u.n);
+		}
+	}
 	if (a.tag == ANY_T_STR || b.tag == ANY_T_STR || a.tag == ANY_T_OBJ || b.tag == ANY_T_OBJ) {
 		const char *sa = any_to_str(a), *sb = any_to_str(b);
 		return any_str(AS3_CAT(sa ? sa : "null", sb ? sb : "null"));

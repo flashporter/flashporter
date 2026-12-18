@@ -381,6 +381,8 @@ static Any display_of(Any clip)
 
 /* the AS2 path of a clip: _level0, then ".name" for each child */
 static Any obj_get(Any object, const char *name);
+static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args, Any *out);
+static Any avm1_to_primitive(Any object, int hint);
 static const char *target_path(Any clip)
 {
 	Any parent = obj_get(clip, "_parent");
@@ -1057,6 +1059,7 @@ static Any xml_cloneNode(Avm1 *vm, Any thisArg, int argc, const Any *args)
 Avm1 *Avm1_new(void)
 {
 	Avm1 *vm = as3_alloc(sizeof *vm);
+	as3_dict_to_primitive = avm1_to_primitive;
 	AS3_STORE_WB(As3List *, vm->stack, List_new());
 	/* Widen out of compact int16 mode and reserve 64 slots once so frame slices reuse it. */
 	List_push(vm->stack, any_str(""));
@@ -2512,6 +2515,44 @@ static Any as1_add_side(Any v, Any other)
 		return v.tag == ANY_T_UNDEF ? any_str("") : v;
 	}
 	return any_num(0);
+}
+
+/* ECMA-262 ToPrimitive for an AS1/AS2 object (as3rt.h as3_dict_to_primitive): its valueOf, then its toString
+   (toString first for the string hint), each found through the __proto__ chain and called with no arguments; the
+   first one that gives a primitive wins. Object.prototype.valueOf gives the object itself, so a plain object ends at
+   its toString ("[object Object]"). A function object and an object with no __proto__ (not made by the player) are
+   left as they are. A valueOf that coerces its own object again stops after AVM1_PRIMITIVE_DEPTH calls with
+   undefined (Flash Player and Ruffle halt the script there; coerce_recursion_guard). */
+#define AVM1_PRIMITIVE_DEPTH 64
+static Any avm1_to_primitive(Any object, int hint)
+{
+	static int depth = 0;
+	Avm1 *vm = activeVm;
+	if (vm == NULL || !is_dict(object) || func_of(object) != NULL || !Dict_has(object.u.p, PROTO)) {
+		return object;
+	}
+	if (depth >= AVM1_PRIMITIVE_DEPTH) {
+		return ANY_UNDEF;
+	}
+	const char *order[2] = {"valueOf", "toString"};
+	if (hint == AS3_HINT_STRING) {
+		order[0] = "toString";
+		order[1] = "valueOf";
+	}
+	for (int i = 0; i < 2; i++) {
+		Any fn = obj_get(object, order[i]);
+		if (func_of(fn) == NULL) {
+			continue;
+		}
+		Any out = ANY_UNDEF;
+		depth++;
+		bool ok = call_value(vm, fn, object, 0, NULL, &out);
+		depth--;
+		if (ok && out.tag <= ANY_T_STR) {
+			return out;
+		}
+	}
+	return object;
 }
 
 Any Avm1_as1Add_slow(Any a, Any b)

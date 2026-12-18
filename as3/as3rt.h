@@ -262,6 +262,13 @@ extern int32_t As3_fixedClockMs;
 const char *as3_num_str(Number n);            /* String(n) */
 const char *as3_bool_str(bool b);
 const char *as3_obj_str(const void *object);  /* "[object Name]" */
+/* the AVM1 player's ToPrimitive for its own objects (as3/avm1.c avm1_to_primitive): an AS1/AS2 object's valueOf and
+   toString are functions of the AVM1 player, found through its __proto__ chain, which this runtime cannot call.
+   hint: AS3_HINT_NONE (+ and ==: valueOf first), AS3_HINT_NUMBER, AS3_HINT_STRING (toString first). It returns
+   the primitive, or the object itself when neither gives one or the object is not an AVM1 object. NULL with no
+   AVM1 player. */
+enum { AS3_HINT_NONE = 0, AS3_HINT_NUMBER = 1, AS3_HINT_STRING = 2 };
+extern Any (*as3_dict_to_primitive)(Any object, int hint);
 Number as3_obj_num(const void *object);       /* Number(object): its valueOf(), else its string as a number */
 Number as3_str_num(const char *s);            /* Number(s) */
 Number as3_parseFloat(const char *s);         /* parseFloat(s): the number at the start of s, NaN when none */
