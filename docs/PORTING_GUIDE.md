@@ -743,6 +743,13 @@ to: it starts from Damp Gnat's own "two tone" course template (no logos; it lies
 in the game's own pink and prints FlashPorter's logo and name on the two boxes, in the faces' light.
 The fonts get the tables' letters; a letter a font has not got is made from its parts (port.py FontGlyphs: é from e and
 ´, ı from i, œ from o and e).
+A game that draws its words from a picture of 256 letters, one cell for each character code (Naya's Quest:
+`bfont[text.charCodeAt(i)]`), has no cell for Ş Ğ İ ı Œ (codes above 255). Draw them in free cells of the picture's
+language copy and name the cells in the table: `"letters": {"Ş": 128, "İ": 132}`. port.py (lang_letters) writes that
+code in the language's texts in the letter's place; the table itself stays readable. A port text (`PORT_TEXT`) gets the
+same codes, so one the engine's own font draws (`PortHooks_text`) should not use those letters. Naya's
+`port/lang/pictures/make_fonts.py` draws its accented letters from the game's own (an accented capital goes one row down
+and loses a row where two are alike, the accent above it).
 
 The language picker: `PortHooks_languagePicker(dst, x, y, w, h)` on a game's lower screen (port/common/PortHooks.c)
 draws one row for any number of languages, `<`, a name, `>`, and returns the height it took. A game only calls it; the

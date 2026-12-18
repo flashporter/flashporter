@@ -130,8 +130,8 @@ def load(folder):
             data = json.loads(path.read_text(encoding="utf-8"))
         except ValueError as e:
             raise LangError("%s: %s" % (path, e))
-        if not isinstance(data, dict) or set(data) - {"code", "keyboard", "data", "why", "name"}:
-            raise LangError('%s: an object with "code", "keyboard" and/or "data" (and "why")' % path)
+        if not isinstance(data, dict) or set(data) - {"code", "keyboard", "data", "why", "name", "letters"}:
+            raise LangError('%s: an object with "code", "keyboard" and/or "data" (and "why", "name", "letters")' % path)
         for lid, v in list(data.get("code", {}).items()) + list(data.get("keyboard", {}).items()):
             if PORT_ID.match(lid):
                 if not isinstance(v, str):

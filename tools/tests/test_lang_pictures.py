@@ -78,5 +78,32 @@ class LangPicturesTest(unittest.TestCase):
         self.assertFalse((self.romfs / "lang/fr/_assets/ready.png.argb").exists())
 
 
+class LangLettersTest(LangPicturesTest):
+    """2026-12-18, Naya's Quest: its words are drawn from a picture of 256 letters, one for each character code
+    (bfont[charCodeAt(i)]); Ş Ğ İ ı are above 255. A table's "letters" names the cell such a letter is drawn in, and the
+    language's texts carry that code in its place."""
+
+    def write(self, table):
+        (self.lang / "tr.json").write_text(json.dumps(table, ensure_ascii=False), encoding="utf-8")
+
+    def test_letters_put_in_the_texts(self):
+        self.write({"letters": {"Ş": 128, "İ": 132}, "code": {"Main.a#1": "ŞİMDİ", "port.keys": "TUŞLAR"},
+                    "keyboard": {"Main.b#1": "İŞ"}})
+        fonts = []
+        port.lang_assets(fonts)
+        text = (self.romfs / "lang/tr.txt").read_text(encoding="utf-8")
+        self.assertIn("Main.a#1\t\x80\x84MD\x84", text)
+        self.assertIn("port.keys\tTU\x80LAR", text)
+        self.assertIn("Main.b#1\t\x84\x80", (self.romfs / "lang/tr.keyboard.txt").read_text(encoding="utf-8"))
+        self.assertNotIn("\x80", (self.romfs / "lang/en.txt").read_text(encoding="utf-8")
+                         if (self.romfs / "lang/en.txt").exists() else "")
+
+    def test_bad_letters_fail(self):
+        for bad in ({"ŞŞ": 128}, {"Ş": 70000}, {"Ş": "x"}, ["Ş"]):
+            self.write({"letters": bad, "code": {"Main.a#1": "Ş"}})
+            with self.assertRaises(SystemExit):
+                port.lang_assets([])
+
+
 if __name__ == "__main__":
     unittest.main()

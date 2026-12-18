@@ -994,6 +994,22 @@ def lang_pictures(code):
     return out
 
 
+def lang_letters(code, table):
+    """a table's "letters": {"Ş": 128}: a letter the game's own picture font draws in another cell. ADAPTATION: a game
+    that draws its words from a picture of 256 letters, one for each character code (Naya's Quest:
+    bfont[charCodeAt(i)]), has no cell for a code above 255 (Ş Ğ İ ı Œ); the language's texts carry the cell's code in
+    the letter's place. -> a str.translate table"""
+    letters = table.get("letters", {})
+    if not isinstance(letters, dict):
+        fail("port/lang/%s.json: \"letters\" is {\"letter\": the code of its cell}" % code)
+    cells = {}
+    for ch, cell in letters.items():
+        if len(ch) != 1 or isinstance(cell, bool) or not isinstance(cell, int) or not 0 <= cell <= 0xFFFF:
+            fail("port/lang/%s.json: \"letters\": %r: one letter and the code of its cell (0-65535)" % (code, ch))
+        cells[ord(ch)] = cell
+    return cells
+
+
 def lang_assets(font_text, made=None):
     """port/lang -> assets/lang/<code>.txt (the code's texts: as3rt.c NativeText_setTable), assets/lang/<code>.keyboard.txt
     (its "keyboard" texts: platform/flash/flash_port.c reads them where Flash_consoleWording is false) and assets/lang/<code>/<file>
@@ -1009,12 +1025,13 @@ def lang_assets(font_text, made=None):
         font_text.extend(LANGUAGE_NOTES)
     for code, name, table in tables:
         font_text.append(name)
+        cells = lang_letters(code, table)
         for key, suffix in (("code", ".txt"), ("keyboard", ".keyboard.txt")):
             lines = []
             for lid, v in table.get(key, {}).items():
                 text = v["whole"] if isinstance(v, dict) else v
                 font_text.append(text)
-                lines.append((lid.encode("utf-8"), lang_text_line(lid, text)))
+                lines.append((lid.encode("utf-8"), lang_text_line(lid, text.translate(cells))))
             if lines:
                 dst = out_dir / (code + suffix)
                 wanted.add(dst)
