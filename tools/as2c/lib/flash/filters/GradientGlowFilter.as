@@ -1,0 +1,70 @@
+// flash.filters.GradientGlowFilter: a glow whose colour comes from a gradient. The blurred alpha of
+// the object (0 far away, 255 deep inside) picks the colour and alpha of the gradient at that ratio.
+// ADAPTATION: a box blur as in GlowFilter, offsets are rounded to whole pixels, and the Flash
+// Player's exact kernel is not reproduced (pixels may differ slightly from Flash).
+package flash.filters
+{
+	import flash.display.BitmapData;
+	import flash.geom.Point;
+	import flash.geom.Rectangle;
+
+	public final class GradientGlowFilter extends BitmapFilter
+	{
+		public var distance:Number;
+		public var angle:Number;
+		public var colors:Array;
+		public var alphas:Array;
+		public var ratios:Array;
+		public var blurX:Number;
+		public var blurY:Number;
+		public var strength:Number;
+		public var quality:int;
+		public var type:String;
+		public var knockout:Boolean;
+
+		public function GradientGlowFilter(distance:Number = 4, angle:Number = 45, colors:Array = null, alphas:Array = null,
+			ratios:Array = null, blurX:Number = 4, blurY:Number = 4, strength:Number = 1, quality:int = 1,
+			type:String = "inner", knockout:Boolean = false)
+		{
+			this.distance = distance;
+			this.angle = angle;
+			this.colors = colors;
+			this.alphas = alphas;
+			this.ratios = ratios;
+			this.blurX = blurX;
+			this.blurY = blurY;
+			this.strength = strength;
+			this.quality = quality;
+			this.type = type;
+			this.knockout = knockout;
+		}
+
+		override public function clone():BitmapFilter
+		{
+			return new GradientGlowFilter(distance, angle, colors == null ? null : colors.concat(),
+				alphas == null ? null : alphas.concat(), ratios == null ? null : ratios.concat(),
+				blurX, blurY, strength, quality, type, knockout);
+		}
+
+		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
+		{
+			var w:int = sourceRect.width, h:int = sourceRect.height;
+			var src:Vector.<uint> = read(source, sourceRect);
+			var inner:Boolean = type == "inner";
+			var plane:Vector.<uint> = alphaPlane(src, w, h, inner, blurX, blurY, quality);
+			var a:Number = angle * Math.PI / 180;
+			var ox:int = Math.round(Math.cos(a) * distance), oy:int = Math.round(Math.sin(a) * distance);
+			var out:Vector.<uint> = new Vector.<uint>(w * h);
+			for (var y:int = 0; y < h; y++)
+				for (var x:int = 0; x < w; x++) {
+					var i:int = y * w + x;
+					var v:Number = Math.min(255, planeAt(plane, w, h, x - ox, y - oy, inner ? 255 : 0) * strength);
+					// the gradient's last ratio is where the object is solid, its first where the glow fades
+					// out (outside the object; for an inner glow, at the object's edge)
+					var g:uint = gradientAt(colors, alphas, ratios, inner ? 255 - v : v);
+					out[i] = gradientPut(src[i], g, type, knockout);
+				}
+			write(target, out, w, h, destPoint);
+		}
+	}
+}
