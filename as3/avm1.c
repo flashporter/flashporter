@@ -615,8 +615,10 @@ static Any obj_get(Any object, const char *name)
 	if (object.tag == ANY_T_OBJ) {
 		return dyn_get_in(AS3_SCOPE_ALL, object, name); /* an Array, a MovieClip... */
 	}
-	if (object.tag == ANY_T_CLASS && strcmp(name, "prototype") == 0) {
-		return dyn_get(object, name); /* Array.prototype: the object the class's instances find members in */
+	if (object.tag == ANY_T_CLASS) {
+		/* Array.prototype: the object the class's instances find members in; Number.MAX_VALUE, Math.PI:
+		   a constant set on the class */
+		return dyn_get(object, name);
 	}
 	return ANY_UNDEF;
 }
@@ -642,7 +644,32 @@ static void obj_set(Any object, const char *name, Any value)
 				dyn_callv(disp, "clearSkew", 0, NULL);
 			}
 		}
-		dyn_set_site(&dp->write, AS3_SCOPE_ALL, disp, dp->field, dp->percent ? any_num(any_to_num(value) / 100) : value);
+		/* Flash 32: undefined, null and NaN leave the property as it was; _x and _y keep whole twips
+		   (a value past the int range is the lowest one), _alpha keeps 1/256 steps, _visible is n != 0 */
+		if (value.tag == ANY_T_UNDEF || value.tag == ANY_T_NULL) {
+			return;
+		}
+		Number n = any_to_num(value);
+		if (n != n) {
+			return;
+		}
+		Any v;
+		if (dp->key[1] == 'x' || dp->key[1] == 'y') {
+			if (dp->key[2] == 0) {
+				Number tw = n * 20;
+				v = any_num((tw >= -2147483648.0 && tw < 2147483648.0 ? (Number)(int32_t)tw : -2147483648.0) / 20);
+			} else {
+				v = any_num(n / 100); /* _xscale, _yscale */
+			}
+		} else if (dp->key[1] == 'a') {
+			Number steps = n * 256 / 100;
+			v = any_num((steps >= -2147483648.0 && steps < 2147483648.0 ? (Number)(int32_t)steps : 0) / 256);
+		} else if (dp->key[1] == 'v') {
+			v = any_bool(n != 0);
+		} else {
+			v = dp->percent ? any_num(n / 100) : any_num(n);
+		}
+		dyn_set_site(&dp->write, AS3_SCOPE_ALL, disp, dp->field, v);
 		return;
 	}
 	Any tf = avm1_everText && is_dict(object) && text_property_name(name) ? Dict_gets(object.u.p, "@text") : ANY_UNDEF;
@@ -666,6 +693,9 @@ static void obj_set(Any object, const char *name, Any value)
 
 static bool obj_has(Any object, const char *name)
 {
+	if (name[0] == '_' && display_property(name) != NULL && display_of(object).tag == ANY_T_OBJ) {
+		return true; /* with (clip) { _x = 5 }: a clip has its display properties */
+	}
 	int guard = 0;
 	while (is_dict(object) && guard++ < 1000) {
 		if (Dict_has(object.u.p, name)) {
@@ -1465,6 +1495,14 @@ Avm1 *Avm1_new(void)
 			dyn_set(math, funcs[i], as3_math_fn(funcs[i]));
 		}
 		dyn_set(math, "PI", any_num(3.141592653589793));
+	}
+	Any numberClass = Dict_gets(vm->global, "Number");
+	if (numberClass.tag == ANY_T_CLASS) { /* Number's constants (AS2 reads them off the class) */
+		dyn_set(numberClass, "MAX_VALUE", any_num(1.7976931348623157e308));
+		dyn_set(numberClass, "MIN_VALUE", any_num(5e-324));
+		dyn_set(numberClass, "NaN", any_num(NAN));
+		dyn_set(numberClass, "POSITIVE_INFINITY", any_num(INFINITY));
+		dyn_set(numberClass, "NEGATIVE_INFINITY", any_num(-INFINITY));
 	}
 	Any stringClass = Dict_gets(vm->global, "String");
 	if (stringClass.tag == ANY_T_CLASS) {
