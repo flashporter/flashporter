@@ -35,6 +35,7 @@ from swfread import Cursor, apply, read_matrix, read_rect  # noqa: E402
 MAGIC = b"SWTL"
 VERSION = 2  # 2: a sprite's frame holds what it changed (frames()); 1 held every placement of every frame
 NOTHING, PICTURE, SPRITE, BUTTON, EDITTEXT, TILED = range(6)
+FORM_TEXT, FORM_MORPH = 1, 2  # a picture's last byte: what Flash made of the character (StaticText, MorphShape)
 FONT_TAGS = (10, 48, 75)
 MAX_SCALE = 3.0  # a picture is drawn at the largest scale it is placed with, at least 1, at most this
 
@@ -78,6 +79,8 @@ class Swf:
             if t.code in FONT_TAGS:
                 font = parse_font_tag(t.code, t.body)
                 self.fonts[font.id] = font
+            elif t.code in (13, 62):
+                font_info(self.fonts, t.code, t.body)
             elif t.code in (11, 33, 37) and len(t.body) < 2:
                 self.errors.append("tag %d of %d bytes has no character id: left out" % (t.code, len(t.body)))
             elif t.code in (11, 33):
@@ -256,6 +259,61 @@ def read_text(swf, char):
 
 def signed16(v):
     return v - 0x10000 if v & 0x8000 else v
+
+
+def font_info(fonts, code, body):
+    """DefineFontInfo (13) or DefineFontInfo2 (62): the character code of each glyph of a DefineFont
+    (DefineFont2 and 3 hold their own codes)"""
+    if len(body) < 4:
+        return
+    font = fonts.get(struct.unpack_from("<H", body, 0)[0])
+    at = 3 + body[2]  # past the name
+    if font is None or at >= len(body):
+        return
+    wide = body[at] & 0x01
+    at += 2 if code == 62 else 1  # DefineFontInfo2: a language code after the flags
+    if len(body) - at < len(font.glyphs) * (2 if wide else 1):
+        return
+    for glyph in font.glyphs:
+        glyph.code = struct.unpack_from("<H", body, at)[0] if wide else body[at]
+        at += 2 if wide else 1
+
+
+def text_string(swf, char):
+    """the characters of a static text (StaticText.text), as its fonts' code tables give them"""
+    code, body = swf.texts[char]
+    c = Cursor(body)
+    c.u16()
+    read_rect(c)
+    c.align()
+    read_matrix(c)
+    c.align()
+    glyph_bits, advance_bits = c.u8(), c.u8()
+    font, out = None, []
+    while True:
+        flags = c.u8()
+        if flags == 0:
+            break
+        font_id = c.u16() if flags & 0x08 else None
+        if flags & 0x04:
+            c.take(4 if code == 33 else 3)
+        if flags & 0x01:
+            c.u16()
+        if flags & 0x02:
+            if out:
+                out.append("\n")  # a record on a new line
+            c.u16()
+        if flags & 0x08:
+            c.u16()
+            font = swf.fonts.get(font_id)
+        for _ in range(c.u8()):
+            index = c.bits(glyph_bits)
+            c.signed(advance_bits)
+            g = font.glyphs[index] if font is not None and index < len(font.glyphs) else None
+            if g is not None and g.code:
+                out.append(chr(g.code))
+        c.align()
+    return "".join(out)
 
 
 def text_picture(swf, char, scale):
@@ -555,10 +613,12 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False):
                 kind = EDITTEXT
                 count["texts"] += 1
             else:
-                picture = None
+                picture, form = None, b""
                 if char in swf.texts:
                     picture = text_picture(swf, char, scale)
+                    form = struct.pack(">B", FORM_TEXT) + utf(text_string(swf, char))
                 elif char in poses:
+                    form = struct.pack(">B", FORM_MORPH)
                     source, ratio = poses[char]
                     shape = morph.interpolate(*m.morphshapes[source], ratio)
                     x0, x1, y0, y1 = shape.bounds
@@ -617,6 +677,7 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False):
                     else:
                         (out_dir / ("%d.argb" % char)).write_bytes(output.argb_bytes(w, h, rgba))
                         kind = PICTURE
+                        data += form
                     count["pictures"] += 1
         except Exception as e:  # one character that cannot be read does not stop the rest
             warn("  [warn] timeline: character %d is left out: %s" % (char, e))

@@ -10,6 +10,10 @@ package flash.display
 		public static const BUTTON:int = 3;
 		public static const EDITTEXT:int = 4;
 		public static const TILED:int = 5;
+		// PICTURE: what Flash makes of the character (its last byte in the file): a Shape, a static text, a morph
+		public static const FORM_SHAPE:int = 0;
+		public static const FORM_TEXT:int = 1;
+		public static const FORM_MORPH:int = 2;
 
 		public var id:int;
 		public var offset:uint = 0;
@@ -20,6 +24,7 @@ package flash.display
 		public var x:Number = 0;
 		public var y:Number = 0;
 		public var scale:Number = 1;
+		public var form:int = FORM_SHAPE;
 		public var width:Number = 0;
 		public var height:Number = 0;
 		// TIMELINE: a frame holds what changed since the frame before: frames[i] is [SwfPlace] it places or changes,
@@ -35,7 +40,7 @@ package flash.display
 		public var labelFrames:Array;
 		// BUTTON: [up, over, down, hit], each [SwfPlace]
 		public var states:Array;
-		// EDITTEXT
+		// EDITTEXT, and a static text's characters (FORM_TEXT)
 		public var font:String;
 		public var size:Number;
 		public var color:uint;
