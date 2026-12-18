@@ -134,6 +134,11 @@ typedef struct Avm1 {
 	As3List *actionQueue;
 	bool queueGoto;     /* set around a goto's run_frame: its DoActions go to actionQueue */
 	bool drainingQueue; /* actionQueue is being run: a script that ends inside does not run it again */
+	/* the DoInitAction blocks of the frames a running script's goto reached (clip, timeline, block per
+	   entry): Flash runs them once a function call returns or the outermost script ends, before the
+	   queued DoActions */
+	As3List *initQueue;
+	bool drainingInits;
 } Avm1;
 
 void Avm1_profEnable(Avm1 *vm, bool on);
