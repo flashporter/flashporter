@@ -404,6 +404,46 @@ class As2cRegressions(unittest.TestCase):
         self.assertEqual(res.stdout.strip(), "Stray.as:2: unexpected '}'", res.stderr)
 
 
+    def test_this_in_static_code_is_the_class(self):
+        # `this` in a static method or a static initializer: mxmlc refuses it (error 1042), but bytecode
+        # reconstructed by a decompiler has it (FFDec wrote mx.core.EdgeMetrics's
+        # `static const EMPTY:EdgeMetrics = new this(0, 0, 0, 0)`). It became `self`, which a static C
+        # function does not have, and the C did not compile (#215). So this is a translator check, not a
+        # case in tests/cases, whose expected output has to come from Flash.
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / "src"
+            out = Path(folder) / "gen"
+            src.mkdir()
+            (src / "Edges.as").write_text(
+                "package {\n"
+                "  public class Edges {\n"
+                "    public static const EMPTY:Edges = new this(1, 2);\n"
+                "    public var a:int;\n"
+                "    public var b:int;\n"
+                "    public function Edges(a:int, b:int) { this.a = a; this.b = b; }\n"
+                "    public static function make(n:int):Edges { return new this(n, n * 2); }\n"
+                "    public static function same():Boolean { return this == Edges; }\n"
+                "    public function own():int { return this.a; }\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [sys.executable, str(AS2C / "as2c.py"),
+                 "--src", str(src), "--out", str(out), "--engine", str(ROOT)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + "\n" + res.stdout)
+            c = (out / "Edges.c").read_text(encoding="utf-8")
+            body = lambda name: c[c.index(name):c.index("\n}\n", c.index(name))]
+            self.assertIn("Edges_EMPTY = Edges_new(1, 2);", body("void Edges_static_init(void)"))
+            self.assertIn("return Edges_new(n,", body("Edges *Edges_make(int32_t n)"))
+            self.assertIn("&Edges_class == &Edges_class", body("bool Edges_same(void)"))
+            for name in ("void Edges_static_init(void)", "Edges *Edges_make(int32_t n)", "bool Edges_same(void)"):
+                self.assertNotIn("self", body(name), name)
+            self.assertIn("self->a", body("int32_t Edges_own(Edges *self)"))
+
+
     def test_callback_object_holding_a_function_pointer(self):
         # a method value given where C takes a callback: e.c is "obj, (void *)Class_m", and obj may itself
         # hold ", (void *)" (a callback in a `new`, as method_call says); split() gave three parts and as2c
