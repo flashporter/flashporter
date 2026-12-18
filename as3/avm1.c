@@ -2436,12 +2436,12 @@ Any Avm1_instanceOf(Any object, Any ctor)
 	return any_bool(match);
 }
 
-/* a movie clip (a sprite instance, the root or an empty clip) is "movieclip"; a button or a text
-   field placed from the timeline has no timeline of its own and stays "object" */
+/* a movie clip (a sprite instance, the root or an empty clip) is "movieclip"; a button and a text
+   field (createTextField or an edit text on the timeline: it carries "@text") stay "object" */
 static bool is_movie_clip(Any v)
 {
 	return is_dict(v) && Dict_gets(v.u.p, CLIP_TIMELINE).tag == ANY_T_RAW &&
-		Dict_gets(v.u.p, "@button").tag == ANY_T_UNDEF;
+		Dict_gets(v.u.p, "@button").tag == ANY_T_UNDEF && Dict_gets(v.u.p, "@text").tag == ANY_T_UNDEF;
 }
 
 Any Avm1_typeOf(Any v)
