@@ -862,6 +862,8 @@ class _Emitter:
                 self.lines.append("if (!%s) {" % call)
                 self.lines.append("\treturn false;")
                 self.lines.append("}")
+                if c in (0x3D, 0x52):
+                    self._gone_check()
                 sp_ref[1].append(None)
                 sp_ref[2].append(None)
                 sp_ref[0] = res_slot + 1
@@ -903,16 +905,19 @@ class _Emitter:
                 self._flush_steps(guard=True)
                 self._flush_deferred(sp_ref)
                 self.lines.append("Avm1_stepFrame(vm, *targetClip, %d);" % (1 if c == 0x04 else -1))
+                self._gone_check()
             elif c in (0x06, 0x07):
                 self.lines.append("Avm1_setPlaying(*targetClip, %s);" % ("true" if c == 0x06 else "false"))
             elif c == 0x81:
                 self._flush_steps(guard=True)
                 self._flush_deferred(sp_ref)
                 self.lines.append("Avm1_gotoFrame(vm, *targetClip, %d, false);" % (1 + a.parsed["frame"]))
+                self._gone_check()
             elif c == 0x8C:
                 self._flush_steps(guard=True)
                 self._flush_deferred(sp_ref)
                 self.lines.append("Avm1_gotoLabel(vm, *targetClip, %s);" % cstr(a.parsed["label"]))
+                self._gone_check()
             elif c == 0x9F:
                 arg_expr, _ = self._pop_fast_expr(sp_ref)
                 self._flush_steps(guard=True)
@@ -920,6 +925,7 @@ class _Emitter:
                 play = "true" if a.parsed["setPlaying"] else "false"
                 bias = a.parsed["frame"] or 0
                 self.lines.append("Avm1_gotoFrame2(vm, *targetClip, %s, %s, %d);" % (arg_expr, play, bias))
+                self._gone_check()
             elif c == 0x8B:
                 self.lines.append("Avm1_setTarget(vm, targetClip, baseScope, any_str(%s));" % cstr(a.parsed["target"]))
             elif c == 0x20:
@@ -1060,11 +1066,13 @@ class _Emitter:
                 self.lines.append("if (!Avm1_callFunction(vm)) {")
                 self.lines.append("\treturn false;")
                 self.lines.append("}")
+                self._gone_check()
             elif c == 0x52:
                 self._flush_steps(guard=True)
                 self.lines.append("if (!Avm1_callMethod(vm)) {")
                 self.lines.append("\treturn false;")
                 self.lines.append("}")
+                self._gone_check()
             elif c in (0x40, 0x53):
                 self._flush_steps(guard=True)
                 recv = "Avm1_takeOperand(vm)" if c == 0x53 else "ANY_UNDEF"
@@ -1095,19 +1103,23 @@ class _Emitter:
             elif c in (0x04, 0x05):
                 self._flush_steps(guard=True)
                 self.lines.append("Avm1_stepFrame(vm, *targetClip, %d);" % (1 if c == 0x04 else -1))
+                self._gone_check()
             elif c in (0x06, 0x07):
                 self.lines.append("Avm1_setPlaying(*targetClip, %s);" % ("true" if c == 0x06 else "false"))
             elif c == 0x81:
                 self._flush_steps(guard=True)
                 self.lines.append("Avm1_gotoFrame(vm, *targetClip, %d, false);" % (1 + a.parsed["frame"]))
+                self._gone_check()
             elif c == 0x8C:
                 self._flush_steps(guard=True)
                 self.lines.append("Avm1_gotoLabel(vm, *targetClip, %s);" % cstr(a.parsed["label"]))
+                self._gone_check()
             elif c == 0x9F:
                 self._flush_steps(guard=True)
                 play = "true" if a.parsed["setPlaying"] else "false"
                 bias = a.parsed["frame"] or 0
                 self.lines.append("Avm1_gotoFrame2(vm, *targetClip, Avm1_takeOperand(vm), %s, %d);" % (play, bias))
+                self._gone_check()
             elif c == 0x8B:
                 self.lines.append("Avm1_setTarget(vm, targetClip, baseScope, any_str(%s));" % cstr(a.parsed["target"]))
             elif c == 0x20:
@@ -1149,6 +1161,15 @@ class _Emitter:
         elif self.step_acc > 0:
             self._flush_steps()
 
+    def _gone_check(self):
+        """After a call, a goto or a removal: once the running block's clip is removed, Flash runs none of
+        the block's remaining actions (Avm1_blockGone; a function body never matches)."""
+        self.used_gone = True
+        self.lines.append("if (vm->removals != rm0 && Avm1_blockGone(vm)) {")
+        self.lines.append("\t*returned = false;")
+        self.lines.append("\treturn true;")
+        self.lines.append("}")
+
     def emit(self, fn_name, storage):
         if not self.cfg["blocks"]:
             return ["%s bool %s(Avm1 *vm, Any *targetClip, As3Dict *baseScope, bool *returned)" % (storage, fn_name),
@@ -1184,6 +1205,8 @@ class _Emitter:
             slots = ", ".join("s%d = ANY_UNDEF" % k for k in range(self.max_depth) if k in used_slots)
             if slots:
                 out.append("\tAny %s;" % slots)
+        if getattr(self, "used_gone", False):
+            out.append("\tconst uint32_t rm0 = vm->removals;")
         for d in self.decls:
             out.append("\t" + d)
         for line in kept_lines:

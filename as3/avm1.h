@@ -151,6 +151,12 @@ typedef struct Avm1 {
 	As3List *actionQueue;
 	bool queueGoto;     /* set around a goto's run_frame: its DoActions go to actionQueue */
 	bool drainingQueue; /* actionQueue is being run: a script that ends inside does not run it again */
+	/* the clip of the action block that run_block is running, and the vm depth it runs at: once that
+	   clip is removed (a goto past its frames, removeMovieClip), Flash ends the block's remaining
+	   actions. removals counts the clips removed so far, so a block checks only after one. */
+	As3Dict *blockClip;
+	int blockDepth;
+	uint32_t removals;
 } Avm1;
 
 void Avm1_profEnable(Avm1 *vm, bool on);
@@ -447,6 +453,8 @@ static inline Any Avm1_constant(Avm1 *vm, unsigned index)
 /* a function of the program's own that a movie can call or keep as a value */
 Any Avm1_nativeFunction(const char *name, Any (*fn)(Avm1 *vm, Any thisArg, int argc, const Any *args));
 Avm1 *Avm1_new(void);
+/* the clip of the running action block was removed (its remaining actions do not run) */
+bool Avm1_blockGone(const Avm1 *vm);
 /* runs one action block to its end. false: an opcode not translated yet
    (the stack is as far as it got), or too many steps. */
 bool Avm1_run(Avm1 *vm, const unsigned char *code, uint32_t length);
