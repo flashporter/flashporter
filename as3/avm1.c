@@ -96,6 +96,8 @@ static Any clip_duplicate(Avm1 *vm, Any thisArg, int argc, const Any *args);
 static void goto_run_frame(Avm1 *vm, Any clip, Avm1Timeline *t);
 static void drain_actions(Avm1 *vm);
 static Any object_registerClass(Avm1 *vm, Any thisArg, int argc, const Any *args);
+static void drain_inits(Avm1 *vm);
+static void queue_init_block(Avm1 *vm, Any clip, Avm1Timeline *t, int32_t b);
 static const char PROTO[] = "__proto__";
 #define WITH "@avm1with"
 #define DONT_ENUM "@dontEnum" /* the members ASSetPropFlags hid from for-in (true) or showed (false) */
@@ -1357,6 +1359,8 @@ Avm1 *Avm1_new(void)
 	vm->textVarCount = 0;
 	AS3_STORE_WB(As3List *, vm->boundTexts, List_new());
 	AS3_STORE_WB(As3List *, vm->actionQueue, List_new());
+	AS3_STORE_WB(As3List *, vm->initQueue, List_new());
+	vm->drainingInits = false;
 	vm->queueGoto = false;
 	vm->drainingQueue = false;
 	vm->keyDown = NULL;
@@ -2066,6 +2070,7 @@ static bool call_func(Avm1 *vm, Avm1Func *f, Any fn, Any thisArg, int argc, cons
 	AS3_STORE_WB_ANY(vm->returnValue, savedReturn);
 	vm->returned = savedReturned;
 	vm->depth--;
+	drain_inits(vm);
 	drain_actions(vm);
 	return ok;
 }
@@ -5197,7 +5202,8 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 			}
 		}
 	}
-	if (t->blockInit != NULL) { /* the classes these frames define, before the clips they place (which can be of them) */
+	if (t->blockInit != NULL && !queue) { /* the classes these frames define, before the clips they place (which can be of them);
+		   a running script's goto queues them below instead (Flash 32: the script's next lines run first) */
 		for (int32_t b = t->first[start - 1]; b < t->first[target] && target == t->current; b++) {
 			if (t->blockInit[b] >= 0) {
 				run_init_block(vm, clip, t, b);
@@ -5426,21 +5432,25 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 	}
 	if (t->blockInit != NULL) {
 		/* the DoInitAction blocks of the frames a goto went past (start .. frame - 1): Flash runs them, not
-		   those frames' DoAction blocks */
+		   those frames' DoAction blocks (a running script's goto: once a function returns or the script ends) */
 		for (int f = start; f < frame && f <= t->count && frame == t->current; f++) {
 			for (int32_t b = t->first[f - 1]; b < t->first[f] && frame == t->current; b++) {
 				if (t->blockInit[b] >= 0) {
-					run_init_block(vm, clip, t, b);
+					if (queue) {
+						queue_init_block(vm, clip, t, b);
+					} else {
+						run_init_block(vm, clip, t, b);
+					}
 				}
 			}
 		}
 	}
 	if (queue) {
-		/* the frame's DoInitAction blocks run now (they define classes the rest of the calling script may use);
-		   its DoActions wait for the outermost script */
+		/* the frame's DoInitAction blocks wait for the next function return or the script's end (Flash 32:
+		   the calling script's next lines run first); its DoActions wait for the outermost script */
 		for (int32_t b = t->first[frame - 1]; b < t->first[frame]; b++) {
 			if (t->blockInit != NULL && t->blockInit[b] >= 0) {
-				run_init_block(vm, clip, t, b);
+				queue_init_block(vm, clip, t, b);
 				continue;
 			}
 			List_push(vm->actionQueue, clip);
@@ -5457,6 +5467,35 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 		/* End terminates this DoAction, not the other blocks on its frame. */
 		run_block(vm, clip, t->code[b], t->length[b]);
 	}
+}
+
+/* a DoInitAction block that a running script's goto reached: it waits in vm->initQueue */
+static void queue_init_block(Avm1 *vm, Any clip, Avm1Timeline *t, int32_t b)
+{
+	List_push(vm->initQueue, clip);
+	List_push(vm->initQueue, any_raw(t));
+	List_push(vm->initQueue, any_num(b));
+}
+
+/* the DoInitAction blocks that gotos queued, in order: after a function call returns and before the
+   outermost script's queued DoActions (Flash 32) */
+static void drain_inits(Avm1 *vm)
+{
+	if (vm->drainingInits || vm->initQueue == NULL || vm->initQueue->length == 0) {
+		return;
+	}
+	vm->drainingInits = true;
+	for (uint32_t i = 0; i + 2 < vm->initQueue->length; i += 3) {
+		Any clip = LIST_AT(vm->initQueue, i);
+		Any t = LIST_AT(vm->initQueue, i + 1);
+		Any b = LIST_AT(vm->initQueue, i + 2);
+		if (!is_dict(clip) || Dict_gets(clip.u.p, "@alive").tag == ANY_T_UNDEF || timeline_of(clip) != t.u.p) {
+			continue; /* a clip removed in the meantime runs nothing */
+		}
+		run_init_block(vm, clip, t.u.p, (int32_t)b.u.n);
+	}
+	List_setLength(vm->initQueue, 0, ANY_UNDEF);
+	vm->drainingInits = false;
 }
 
 /* a DoInitAction block of a frame (Avm1ClipData.blockInit): once a movie for its sprite */
@@ -5483,6 +5522,12 @@ static void goto_run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 /* the DoActions that gotos queued, in the order they were asked for (one queued now runs too) */
 static void drain_actions(Avm1 *vm)
 {
+	if (vm->drainingInits) {
+		return; /* an init block ending: the DoActions wait until every queued init has run */
+	}
+	if (vm->depth == 0) {
+		drain_inits(vm);
+	}
 	if (vm->drainingQueue || vm->depth != 0 || vm->actionQueue == NULL || vm->actionQueue->length == 0) {
 		return;
 	}
