@@ -696,6 +696,57 @@ def swf_roots(src):
     return roots
 
 
+def movie_class_name(url):
+    """the class Loader.as looks up for a loaded SWF's URL (Loader.movieClassName: the same rule)"""
+    while url.startswith("./"):
+        url = url[2:]
+    return "LoadedMovie_" + "".join(c if c.isascii() and c.isalnum() else "_" for c in url)
+
+
+def translated_movies():
+    """port.json "translated": {"movies": {"url": "path/to/child.swf"}}: SWFs the game loads with Loader.load.
+    Each is exported (tools/as3export) to build/movies/<class>, and a class LoadedMovie_<url> extending its
+    document class is written beside them: Loader.load(url) makes one as the loaded content.
+    -> [(library folder, root class name)]"""
+    movies = TCFG.get("movies") or {}
+    if not movies:
+        return []
+    loaders = BUILD / "movies" / "_loaders"
+    loaders.mkdir(parents=True, exist_ok=True)
+    out = [(loaders, None)]
+    for url, path in sorted(movies.items()):
+        swf = ROOT / path
+        if not swf.is_file():
+            fail("port.json translated.movies: %s does not exist" % swf)
+        name = movie_class_name(url)
+        scripts = BUILD / "movies" / name
+        stamp = scripts / ".exported_from"
+        key = "%s %d %d" % (swf.resolve(), swf.stat().st_size, swf.stat().st_mtime_ns)
+        if not stamp.is_file() or stamp.read_text(encoding="utf-8") != key:
+            shutil.rmtree(scripts, ignore_errors=True)
+            run([sys.executable, ENG / "tools/as3export/export_as3.py", swf, scripts])
+            stamp.write_text(key, encoding="utf-8")
+        doc = None
+        for f in sorted(scripts.rglob("*.as")):
+            text = f.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r"\[SWF\s*\(([^)]*)\)\]", text)
+            if m:
+                pkg = re.search(r"package\s*([\w.]*)", text)
+                cls = class_after(text[m.end():])
+                doc = (pkg.group(1) + "." + cls) if pkg and pkg.group(1) else cls
+                break
+        if doc is None:
+            fail("port.json translated.movies: %s has no document class ([SWF] metadata) after export" % swf)
+        imports = "\timport %s;\n\n" % doc if "." in doc else ""
+        wrapper = ("// written by port.py from port.json translated.movies: do not edit\n"
+                   "package\n{\n%s\tpublic class %s extends %s\n\t{\n"
+                   "\t\tpublic function %s()\n\t\t{\n\t\t\tsuper();\n\t\t}\n\t}\n}\n"
+                   % (imports, name, doc.split(".")[-1], name))
+        write_if_changed(loaders / (name + ".as"), wrapper)
+        out.append((scripts, name))
+    return out
+
+
 def swf_document(src):
     """(document class, width, height, colour, frame rate) from [SWF(...)] and its [Frame(factoryClass)]"""
     for f in sorted(src.rglob("*.as")):
@@ -1023,6 +1074,10 @@ def as2c_command(src, libraries, out):
     if TCFG.get("allow_undefined"):
         cmd += ["--allow-undefined", *TCFG["allow_undefined"]]
     roots = swf_roots(src)
+    for library, root in translated_movies():
+        cmd += ["--library", library]
+        if root:
+            roots.append(root)
     if TCFG.get("document"):
         roots.append(TCFG["document"]["class"])
     if timeline_swf():
