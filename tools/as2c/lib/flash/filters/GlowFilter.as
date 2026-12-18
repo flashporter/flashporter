@@ -35,6 +35,7 @@ package flash.filters
 
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
+			needAlpha(target);
 			shadow(target, source, sourceRect, destPoint, color, alpha, blurX, blurY, strength, quality, 0, 0, inner, knockout, false);
 		}
 
