@@ -82,7 +82,7 @@ package flash.display
 			var slot:int = int(slots[index]) - 1;
 			if (slot < 0) {
 				// Narrow edge tiles should only cost their decoded size.
-				var page:BitmapData = NativePicture.load("_swf/" + id + "_" + index);
+				var page:BitmapData = NativePicture.load(SwfTimeline.folderOf(id) + (id & 0xFFFF) + "_" + index);
 				var cost:int = page.width * page.height;
 				while (pixels > 0 && (pixels + cost > 3145728 || (free.length == 0 && pages.length >= 128)))
 					evict();
@@ -123,7 +123,7 @@ package flash.display
 					masks[slot] = NativePicture.alphaMask(pages[pageSlot]);
 				} else {
 					var expect:int = rows > 0 ? ((stride * rows + 7) >> 3) : 0;
-					var pre:ByteArray = expect > 0 ? NativeFile.readBytes("_swf/" + id + "_" + index + ".mask") : null;
+					var pre:ByteArray = expect > 0 ? NativeFile.readBytes(SwfTimeline.folderOf(id) + (id & 0xFFFF) + "_" + index + ".mask") : null;
 					if (pre != null && pre.length >= expect)
 						masks[slot] = pre;
 					else
@@ -172,7 +172,7 @@ package flash.display
 		public function picture():BitmapData
 		{
 			if (_picture == null)
-				_picture = NativePicture.load("_swf/" + id);
+				_picture = NativePicture.load(SwfTimeline.folderOf(id) + (id & 0xFFFF));
 			return _picture;
 		}
 	}

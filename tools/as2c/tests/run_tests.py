@@ -146,6 +146,7 @@ def embed_files():
     sys.path.insert(0, str(HERE))
     import timeline_case
     timeline_case.write(FILES / "_swf")
+    timeline_case.write_movie(FILES / "_swf" / "movies" / "case")  # a loaded SWF's (cases/T_SwfTimelineMovie)
     # tests/lang as a game's port/lang (port.py lang_assets): build/files/lang/<code>.txt and the French copy of
     # pics/lang.xml (cases/T_Lang; the test main runs in French)
     import port
