@@ -26,13 +26,23 @@ def edges(control, start):
     return b.bytes()
 
 
-def morph_tag(code, a, b, cid=7, colors=((255, 0, 0, 255), (255, 0, 0, 255))):
+def morph_tag(code, a, b, cid=7, colors=((255, 0, 0, 255), (255, 0, 0, 255)), fills=None):
     bounds = fx.rect(0, 200, -200, 200 if a or b else 0)
     header = struct.pack("<H", cid) + bounds * 2
     if code == 84:
         header += bounds * 2 + bytes(1)
-    first = bytes([1, 0]) + bytes(colors[0]) + bytes(colors[1]) + bytes(1) + edges(a, True)
+    if fills is None:
+        fills = bytes([1, 0]) + bytes(colors[0]) + bytes(colors[1])
+    first = fills + bytes(1) + edges(a, True)
     return fx.tag(code, header + struct.pack("<I", len(first)) + first + edges(b, False))
+
+
+def gradient_fills(first, second):
+    # One two-stop linear gradient: stop 0 first->second, stop 1 second->first.
+    stops = (bytes([0]) + bytes(first) + bytes([0]) + bytes(second)
+             + bytes([255]) + bytes(second) + bytes([255]) + bytes(first))
+    return (bytes([1, 0x10]) + bytes(2)  # identity start/end matrices
+            + bytes([2]) + stops)
 
 
 class MorphTimeline(unittest.TestCase):
@@ -98,6 +108,115 @@ class MorphTimeline(unittest.TestCase):
                         heights.append(max(y for x, y in contour))
                     x, y = (a or 0) / 2, (b or 0) / 2
                     self.assertEqual(heights, [x, round((x + y) / 2), y, y, x])
+
+    def _parsed_morph(self, code, a, b, fills=None):
+        movie = fx.load(fx.swf([morph_tag(code, a, b, fills=fills)]))
+        return movie.morphshapes[7]
+
+    def test_straight_paired_edge_literal_points_and_bounds(self):
+        # Inputs: DefineMorphShape/2 (tags 46,84), straight start/end controls (None,None), ratios 0/32768/65535.
+        import morph
+        expected = {(0, 0), (200, 0), (200, -200), (0, -200)}
+        for code in (46, 84):
+            start, end = self._parsed_morph(code, None, None)
+            for ratio in (0, 32768, 65535):
+                with self.subTest(tag=code, ratio=ratio):
+                    shape = morph.interpolate(start, end, ratio)
+                    self.assertEqual(set(shape.paths[0].contours[0]), expected)
+                    self.assertEqual(shape.bounds, (0, 200, -200, 0))
+
+    def test_straight_quadratic_paired_edge_literal_samples(self):
+        # Inputs: straight<->quadratic paired edges, controls (None,200) and (200,None), ratios 0/32768/65535.
+        import morph
+        corners = {(0, 0), (200, 0), (200, -200), (0, -200)}
+        cases = [
+            (None, 200, {
+                0: ([(50, 0), (100, 0), (150, 0)], (0, 200, -200, 200)),
+                32768: ([(50, 38), (100, 50), (150, 38)], (0, 200, -200, 200)),
+                65535: ([(50, 75), (100, 100), (150, 75)], (0, 200, -200, 200)),
+            }),
+            (200, None, {
+                0: ([(50, 75), (100, 100), (150, 75)], (0, 200, -200, 200)),
+                32768: ([(50, 37), (100, 50), (150, 37)], (0, 200, -200, 200)),
+                65535: ([(50, 0), (100, 0), (150, 0)], (0, 200, -200, 200)),
+            }),
+        ]
+        for code in (46, 84):
+            for a, b, expected in cases:
+                start, end = self._parsed_morph(code, a, b)
+                for ratio, (samples, bounds) in expected.items():
+                    with self.subTest(tag=code, start=a, end=b, ratio=ratio):
+                        shape = morph.interpolate(start, end, ratio)
+                        contour = shape.paths[0].contours[0]
+                        self.assertTrue(corners.issubset(set(contour)))
+                        self.assertEqual(
+                            [(x, y) for x, y in contour if x in (50, 100, 150)],
+                            samples,
+                        )
+                        self.assertEqual(shape.bounds, bounds)
+
+    def test_quadratic_to_quadratic_paired_edge_literal_samples(self):
+        # Inputs: quadratic<->quadratic paired edges, controls (8,200), ratios 0/32768/65535.
+        import morph
+        expected = {
+            0: [(50, 3), (100, 4), (150, 3)],
+            32768: [(50, 39), (100, 52), (150, 39)],
+            65535: [(50, 75), (100, 100), (150, 75)],
+        }
+        for code in (46, 84):
+            start, end = self._parsed_morph(code, 8, 200)
+            for ratio, samples in expected.items():
+                with self.subTest(tag=code, ratio=ratio):
+                    shape = morph.interpolate(start, end, ratio)
+                    contour = shape.paths[0].contours[0]
+                    self.assertEqual(
+                        [(x, y) for x, y in contour if x in (50, 100, 150)],
+                        samples,
+                    )
+                    self.assertEqual(shape.bounds, (0, 200, -200, 200))
+
+    def test_degenerate_quadratic_paired_edge_literal_points(self):
+        # Inputs: degenerate quadratic controls (0,None), (None,0), (0,0), ratios 0/32768/65535.
+        import morph
+        expected = {(0, 0), (200, 0), (200, -200), (0, -200)}
+        for code in (46, 84):
+            for a, b in ((0, None), (None, 0), (0, 0)):
+                start, end = self._parsed_morph(code, a, b)
+                for ratio in (0, 32768, 65535):
+                    with self.subTest(tag=code, start=a, end=b, ratio=ratio):
+                        shape = morph.interpolate(start, end, ratio)
+                        self.assertEqual(set(shape.paths[0].contours[0]), expected)
+                        self.assertEqual(shape.bounds, (0, 200, -200, 0))
+
+    def test_gradient_stop_colors_at_morph_ratios(self):
+        # Two-stop linear gradient: stop 0 morphs A->B, stop 1 morphs B->A.
+        import morph
+        a = (10, 20, 30, 40)
+        b = (250, 200, 150, 100)
+        expected = {
+            0: ((10, 20, 30, 40), (250, 200, 150, 100)),
+            1: ((10, 20, 30, 40), (249, 199, 149, 99)),
+            32768: ((130, 110, 90, 70), (129, 109, 89, 69)),
+            65534: ((249, 199, 149, 99), (10, 20, 30, 40)),
+            65535: ((250, 200, 150, 100), (10, 20, 30, 40)),
+        }
+        for code in (46, 84):
+            start, end = self._parsed_morph(code, None, None, gradient_fills(a, b))
+            for ratio, colors in expected.items():
+                with self.subTest(tag=code, ratio=ratio):
+                    path = morph.interpolate(start, end, ratio).paths[0]
+                    gradient = path.fill.gradient
+                    self.assertEqual(tuple(stop[1:] for stop in gradient.stops), colors)
+            with self.subTest(tag=code, endpoint=0):
+                self.assertEqual(
+                    morph.interpolate(start, end, 0).paths[0].fill.gradient.stops,
+                    start.paths[0].fill.gradient.stops,
+                )
+            with self.subTest(tag=code, endpoint=65535):
+                self.assertEqual(
+                    morph.interpolate(start, end, 65535).paths[0].fill.gradient.stops,
+                    end.paths[0].fill.gradient.stops,
+                )
 
 
 if __name__ == "__main__":
