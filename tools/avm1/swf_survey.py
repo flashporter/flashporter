@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What a SWF is made of, for the AS2 / AVM1 line (audit/plans/AS2_PLAN.md):
+"""What a SWF is made of, for the AS2 / AVM1 line (audit/plans/AVM1.md):
 
     python tools/avm1/swf_survey.py <file.swf | folder> ...        a summary of each
     python tools/avm1/swf_survey.py --api <file.swf> ...           also the pushed strings

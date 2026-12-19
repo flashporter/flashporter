@@ -35,7 +35,7 @@ package flash.media
 		{
 			// The backend gives no PCM to the CPU (the 3DS's DSP decodes it), so no sound is mixed
 			// here: Flash then fills the array with zeros - 256 values per channel, 512 floats
-			// (2048 bytes). A real spectrum needs a software mixer (audit/plans/AUDIO_SPECTRUM_DESIGN.md).
+			// (2048 bytes). A real spectrum needs a software mixer (audit/plans/AUDIO_SPECTRUM.md).
 			var ba:ByteArray = outputArray as ByteArray;
 			if (ba == null)
 				return;

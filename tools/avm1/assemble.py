@@ -1,4 +1,4 @@
-"""A small AVM1 assembler for the tests (audit/plans/AS2_PLAN.md F2):
+"""A small AVM1 assembler for the tests (audit/plans/AVM1.md):
 
     import assemble
     code = assemble.push(1, 2) + assemble.op("add") + assemble.push("3") + assemble.op("trace")

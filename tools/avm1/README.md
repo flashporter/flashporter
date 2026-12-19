@@ -85,4 +85,4 @@ targets inside a sequence) still execute from the original bytes. Running
 avm1c without the flag produces interpreter tables for comparison. Regenerate
 player sources before linking after updating the engine.
 
-See the [AVM1 AOT decision record](../../audit/plans/AVM1_AOT_2026-12-13.md) for the measured limits of sequence dispatch and the next AS2C milestone.
+See the [AVM1 plan](../../audit/plans/AVM1.md) for the measured limits of sequence dispatch and the next AS2C milestone.

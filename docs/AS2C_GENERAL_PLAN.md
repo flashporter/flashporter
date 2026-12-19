@@ -38,7 +38,10 @@ built on the SWF's timeline are ported as well (PORTING_GUIDE.md section 2).
   [porting guide](PORTING_GUIDE.md) (mistakes 6, 9, 13). This verification record does not include a
   translated-game gameplay and performance run on real hardware.
 
-## Open (the one list; the history below keeps what was open at each date)
+## Open (the engine's list of 2026-11-23; the history below keeps what was open at each date)
+
+The current list of all open work is [audit/OPEN_WORK.md](../audit/OPEN_WORK.md); what was tried and taken back is in
+[audit/DENENENLER.md](../audit/DENENENLER.md): read it before you propose a memory or speed change.
 
 Memory
 1. Headerless small blocks: the 8-byte header of ~600 000-1 000 000 small blocks (~3-5 MB on the
@@ -89,7 +92,7 @@ images were the first)
     115 grey + alpha (LA8: half); RGB565 / RGBA5551 / RGBA4 are almost never exact (6 pictures).
 17. Files copied into romfs that the code never names: 19.7 MB (KingdomGen 15.6: a source .aiff of
     8.8 MB, .wav twins of its .mp3 sounds). Pruning must keep files loaded by a URL at run time.
-18. Fonts (.font, TextField) hold ASCII 32-126 only. NOT a visible bug today (checked 2026-11-23):
+18. DONE 2026-12-09 (`.font` format 2 holds the characters the game's texts use, test T_TextChars). Was: fonts (.font, TextField) hold ASCII 32-126 only. NOT a visible bug today (checked 2026-11-23):
     Anodyne's other languages are drawn with its own PNG fonts (FlxBitmapFont: jp_white.png ...;
     Japanese dialogue checked on the PC), and no other game's code or data has non-ASCII text.
     A future game with accents in a TextField would draw nothing for them.
@@ -138,7 +141,7 @@ ARRAY_RESULT_COUNT; as2c.py --flixel / --game-flixel; model.py engine prototypes
 
 ### First steps (2026-11-19)
 
-* 2026-11-19: the language gaps of audit/converters/AS2C_THREE_WAY_2026-11-19.md fixed with tests (int arithmetic,
+* 2026-11-19: the language gaps of the three-way comparison with ax3 and as3-js fixed with tests (int arithmetic,
   ===/switch, Vector element types, String(null), Error objects, closures, apply/call).
 * Step 1 started in a different form than first written: flash.* classes that need no C are
   **AS3 sources** in tools/as2c/lib (as as3-js writes parts of playerglobal in AS3), translated

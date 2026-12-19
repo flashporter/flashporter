@@ -6,7 +6,7 @@
   python tools/api_report.py --out C:/tmp/x     another folder
 
 Reads: each game's generated/game/gen/gen_report.txt (classes, untranslated places, dynamic names,
-missing engine functions...) and audit/converters/missing_flash_api.csv (the missing Flash API
+missing engine functions...) and tools/api_registry/missing_flash_api.csv (the missing Flash API
 inventory with its used_by_games column). Writes a Markdown table per game, the missing API list
 sorted by how many games it hits, and the dynamic member names with the games that use them (the
 first data of the API registry of docs/MIMARI_HEDEFLER.md).
@@ -127,7 +127,7 @@ def main():
 
     md = ["# FlashPorter API uyumluluk raporu", "",
           "`tools/api_report.py` ile üretildi; kaynak: her oyunun `gen_report.txt` dosyası ve",
-          "`audit/converters/missing_flash_api.csv`. Boş bir hücre 0 demektir.", "",
+          "`tools/api_registry/missing_flash_api.csv`. Boş bir hücre 0 demektir.", "",
           "## Oyunlar", "",
           "| Oyun | Sınıf | TODO | Eksik C | Dinamik ad | Bağlanmayan sınıf | Tanımsız ad |",
           "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]

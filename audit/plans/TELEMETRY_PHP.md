@@ -6,7 +6,7 @@
 **Durum:** Tasarım/denetim. Bu belge yazılırken **sunucu kurulmadı, kod yazılmadı, veri toplanmadı**.
 **Dil:** Türkçe (audit kuralı). Teknik adlar İngilizce.
 
-> İlgili raporlar: [telemetri planı](TELEMETRY_PLAN_AUDIT_2026-12-15.md), [başarım planı](ACHIEVEMENTS_PLAN_AUDIT_2026-12-15.md).
+> İlgili raporlar: [telemetri planı](TELEMETRY.md), [başarım planı](ACHIEVEMENTS.md).
 > Kullanıcı kararı (15 Aralık 2026): "PHP ile SQL de olsun, MySQL/SQLite; gizlilik için bu kadar şeye gerek yok." Bu rapor önceki JSON dosyası + çoklu onay tasarımının yerine SQL + tek anahtar tasarımını anlatır.
 
 ---

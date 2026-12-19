@@ -276,7 +276,7 @@ waiting for the GPU (queue restarts: only a frame that nearly fills the vertex o
 adds a line `gpu play CPU` with that CPU time by eye (left, right with 3D) and kind (`strips`: images with
 a DisplacementMapFilter's strips, `surface`: draws into GPU surfaces, `upload`, `switch`: render target
 changes); it costs about 1 ms a frame itself. `slider V` runs the same script with the 3D slider at V.
-[Timing fields and limits](../audit/PERFORMANCE_FINDINGS.md#1-log-alanlarını-doğru-okumak)
+[Timing fields and limits](../audit/RUNTIME_LOG.md)
 
 | the log says | meaning | fix |
 |---|---|---|
@@ -838,7 +838,8 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
 15. **A profiler that stops the console changes the game's clock.** `tools/azahar/azahar_profile.py` stops
     Azahar ~100 times a second; the game counts that time, so the frames inside the sampling window look
     5-10 times slower in runtime.log. Use the profile for SHARES of the time only.
-16. **GPU memory runs out separately from the heap.** A game has a 16 MB linear heap (GPU-visible:
+16. **GPU memory runs out separately from the heap.** A game has a 24 MB linear heap (40; 12 MB when the console gives
+    64 MB, 81; it was 16 when this was written) (GPU-visible:
     textures, sounds up to 512 KB, stream buffers; platform/flash/main_3ds.c) beside the ~100 MB heap,
     and 6 MB of VRAM for render targets. Snailiad had 100 KB of it left although the heap was fine: a
     hidden 800x480 picture kept in a static held a 2 MB texture. Textures not drawn for 300 frames are
@@ -889,7 +890,7 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     false (a picked-up weapon was gone after a restart) and Anodyne's `xml.@alive == true` too.
     `as3rt.c any_eq` / `e4x_eq`, attributes in `emit.py` (kind "attr"); tests T_XmlEqualsBool,
     T_XmlEqualsE4X. Identity is `===`.
-24. **The GPU's two memories run short without an error.** Linear memory (16 MB: textures, short sounds,
+24. **The GPU's two memories run short without an error.** Linear memory (24 MB, 12 in a 64 MB console; 40, 81: textures, short sounds,
     stream buffers): a texture without room was simply not drawn. `platform/3ds/gpu.c` linear_give now
     gives back idle textures, then sounds that are not playing, and tries again; room in holes is put
     together (linear_compact); what still fails is `LINEAR MEMORY FULL` in runtime.log. Video memory
@@ -1120,3 +1121,13 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     game or an engine change goes to the console, run it in Azahar with the small region simulated
     (`PORT_CFLAGS=-DPORT_SIM_LEFT_KB=56328` at `build`, then `deploy`, `azahar`) and read runtime.log for
     `OUT OF MEMORY`, `found no room` and `LINEAR MEMORY FULL`. Build again without it afterwards.
+82. **Big blocks are checked game by game.** Most of what does not fit in 64 MB is one picture held whole, 4 bytes a
+    pixel: Big Pixel Racing's `CityBase1` (26.7 MB, more than 256 colours, out of memory at frame 0 with 64 MB), Naya's
+    `tiles.png` (2.4 MB), Naya's 1280x960 sprite sheet unpacked whole when cut half past its edge (4.8 MB, fixed in
+    `BitmapData_copyPixels`, test @pack_part), FlxTeroids' prerotated sheets (3.6 MB x 3), measured 2026-12-19. For every
+    game ported or made faster, list the blocks of 1 MB or more and say where each comes from (AGENTS.md 6.2 step 9):
+    `AS3_BIG_ALLOC=1000000` with `port.py run` gives the sizes, `AS3_BIG_ALLOC=<size> AS3_BIG_ONLY=<size>` the call
+    stacks. A stage-sized block each frame through `Gpu_playSoftwareView` is the PC's reference player, not the
+    console's. A packed bitmap unpacked whole (`BitmapData_pixelsNow` of one with `packed`) is an engine bug; an
+    embedded picture read whole (`embed_read_file`) has more than 256 colours and goes into the game's notes with its
+    size. Run `port.py run`, not an older exe: an exe built before a fix showed the 4.8 MB block that was already gone.

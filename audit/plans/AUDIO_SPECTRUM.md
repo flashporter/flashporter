@@ -29,7 +29,7 @@
   hiç saklamıyor.
 - `T_Spectrum` bugünkü 4096 baytlık davranışı sabitliyor (`tools/as2c/tests/cases/T_Spectrum.expected`:
   `4096 true / 0 / 4096`).
-- Kayıtlar: `audit/OPEN_WORK.md:74` ve `audit/plans/BIG_PROJECTS_PLAN.md` §5.2 aynı eksiği yazıyor;
+- Kayıtlar: `audit/OPEN_WORK.md` ("Doğruluk") ve `audit/plans/BIG_PROJECTS_PLAN.md` §5.2 aynı eksiği yazıyor;
   §5.2-B (ses yokken sıfır) uygulanmış sayılıyor, gerçek spektrum ertelenmiş.
 
 **Neden DSP çıkışı okunamıyor?** libctru NDSP'sinde `ndspSetCapture()` bir `ndspWaveBuf`'a yakalama
@@ -598,4 +598,4 @@ ile birebir karşılaştırılır (tamsayı aritmetiği, tolerans yok).
 - `tools/dspadpcm/dspenc.c` (`.dsp` biçimi), `tools/dspadpcm/test_dspenc.py` (DSP çözme formülü)
 - `as3/bytes.c` (`writeFloat`, endian varsayılanı)
 - `tools/as2c/tests/cases/T_Spectrum.as`, `T_MadeSound.as`, `tools/as2c/tests/run_tests.py`
-- `audit/OPEN_WORK.md:74`, `audit/plans/BIG_PROJECTS_PLAN.md` §5.2, `docs/MIMARI_HEDEFLER.md`
+- `audit/OPEN_WORK.md` ("Doğruluk"), `audit/plans/BIG_PROJECTS_PLAN.md` §5.2, `docs/MIMARI_HEDEFLER.md`

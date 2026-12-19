@@ -38,16 +38,25 @@ Read the guide section your task needs before you start it.
 2. **No rule for one game in the tools.** Never write `if game == "anodyne"` (or a class name of one game) in
    `tools/`, `as3/`, `flash/` or `platform/`. A change only one game needs goes in that game's `port/` (section 4).
 3. **A translator or engine bug gets a test first.** Add a case in `tools/as2c/tests/cases` (`T_Name.as` +
-   `T_Name.expected`). Run it: it must FAIL before your fix and PASS after it. Say both in your report.
-4. **After any engine change run both checks, and both must pass:**
-   `python tools/as2c/tests/run_tests.py` (all tests) and `python tools/all_games.py --jobs 1 check build`
-   (every game). Never start a second all_games run while one is running: they break each other's builds.
+   `T_Name.expected`), or, for the Flash layer, the GPU or the collector, a C check (`tools/as2c/tests/c/checks_*.c`,
+   run as `@name`, listed in `run_tests.py`, like `@pack_part`). Run it: it must FAIL before your fix and PASS after
+   it. Say both in your report.
+4. **Before an engine change is called done, run both checks, and both must pass:**
+   `python tools/as2c/tests/run_tests.py` (all tests) and `python tools/all_games.py check build` (every game; jobs:
+   trap 13). They take long, so they run ONCE, at the end of a series of changes, not after each one:
+   - while a new game is being ported: only that game's `check`, `build` and Azahar runs, until it is playable and
+     fast enough; more engine fixes always follow before then (the user, 2026-12-18).
+   - for anything seen (pictures, menus, branding): show the pictures and wait for the user's approval first.
+   Never start a second all_games run while one is running: they break each other's builds. Never change a file
+   while one runs (trap 18).
 5. **Every `if` and `else` in C has braces**, even around one line. `python tools/braces.py --fix` adds them; the
    build refuses code without them.
 6. **A change from how Flash behaves gets an `ADAPTATION:` comment** that says why.
 7. **No mouse pointer.** Buttons and the lower touch screen replace the mouse; the arrow is never drawn (guide 3).
 8. **Speed is measured, not assumed.** `runtime.log` shows the frame rate (guide 5). Speed fixes go in the engine,
-   for every game, never in one game's `port/`.
+   for every game, never in one game's `port/`. The goal is the game's own frame rate (Microputt 30, Big Pixel
+   Racing 27, most Flixel games 60), and then a cheaper frame still: room left in a frame is room for what is added
+   later (3D, lower screens), so think of it while making the game fast, not afterwards.
 9. **Do not write C (or any text with backslashes) through a shell here-document** (`<<EOF`). The shell eats the
    backslashes: `\n` becomes a real line break. Write the file with your editor/Write tool, then run it. A user-wide
    hook refuses such commands; when it blocks you, do not try to get around it.
@@ -55,7 +64,8 @@ Read the guide section your task needs before you start it.
 11. **Never close an Azahar emulator window you did not start.** Never delete a save file; copy saves before a test
     and put them back after.
 12. **Report honestly.** Say what you checked (PC pictures, emulator picture, speed log) and what you did NOT check.
-    A real 3DS is never "verified" unless a person ran it there. Do not say "fixed" when you only built it.
+    A real 3DS is never "verified" unless a person ran it there. Do not say "fixed" when you only built it. Mark
+    every number as measured or estimated, and say "Azahar", never "3DS", for what the emulator showed.
 13. **Downloads need the user's yes**, and deleting anything the user made needs the user's yes.
 
 ## 4. How to add something to ONE game (the `port/` folder)
@@ -87,7 +97,9 @@ Run every command from this folder (`flashporter`).
 3. For a player's bug: replay their recording (`python tools/plays.py --game ../<name> list`, guide 5.1), do not
    guess by playing again.
 
-**Port a new game**: follow `docs/PORTING_GUIDE.md` section 2 step by step, in order.
+**Port a new game**: follow `docs/PORTING_GUIDE.md` section 2 step by step, in order. It is finished only when it is
+set up like the others (guide section 2 step 6): its name in `games.txt`, `home/3ds/art.json` with icon and banner made from the
+game's own pictures, `port.py icon`, `port.py sync`, and the same repository layout.
 
 ## 6. How to check your work
 
@@ -128,6 +140,19 @@ A check you did not do is a check you must not claim. Go from cheap to expensive
    the console, run it once in Azahar with the small region simulated:
    `PORT_CFLAGS=-DPORT_SIM_LEFT_KB=56328 python tools/port.py --game ../<name> build`, `deploy`, `azahar`, and look for
    `OUT OF MEMORY`, `found no room` and `LINEAR MEMORY FULL` in runtime.log. Build and deploy again without it after.
+9. **Big blocks, for every game.** Passing step 8 once is not enough: one big block can be all that is short. When a
+   game is ported or made faster, list every block of 1 MB or more (guide mistake 82):
+   `AS3_BIG_ALLOC=1000000 python tools/port.py --game ../<name> run --frames 2400 --png-every 0 2>&1 | grep "BIG ALLOC" | sort | uniq -c`
+   (`run` rebuilds first; never run an older exe by hand: it gave a block already fixed). For each size, where it is
+   asked: `AS3_BIG_ALLOC=<size> AS3_BIG_ONLY=<size>` with the same command (up to 20 call stacks). Then:
+   - asked through `Gpu_playSoftwareView` (`play_one`, `play_image`): the PC's reference player, not on the 3DS; skip.
+   - `BitmapData_pixelsNow` of a PACKED bitmap (a whole sheet unpacked to 4 bytes a pixel): an engine bug; fix it in
+     flash/, with a test (`@pack_part`).
+   - `embed_read_file`: an embedded picture of more than 256 colours, 4 bytes a pixel. Write its size in the game's
+     notes and count it against the 44 MB of heap.
+   - made by the game (FlxG.addBitmap, prerotated sheets): write it in the notes; it stays while the game holds it.
+   Tell the user each block left with its size [measured] and its cause; `FLASH_BITMAPS=1` with `run` lists the live
+   bitmaps by size at the end.
 
 **6.3 The real 3DS**: only a person can do it. Ask the user; give them the `.3dsx`/`.cia` from `release/` and tell
 them what to look at. Their logs come back as `runtime.log` and `plays/` from the card (`plays.py --sd E:\`).
@@ -214,7 +239,8 @@ with `abcdump` before you trust it, and fix the reading in as2c (with a test), n
 ## 9. Before you say you are done
 
 - [ ] `run_tests.py` passed (when you changed the engine or translator), with the count.
-- [ ] `all_games.py --jobs 1 check build`: 0 failures (when you changed the engine or translator).
+- [ ] `all_games.py check build`: 0 failures (when you changed the engine or translator; once, at the end, rule 4).
+- [ ] Before it goes to the console: an Azahar run with 64 MB simulated, and the big blocks listed (6.2 steps 8-9).
 - [ ] You looked at the pictures of the games you changed.
 - [ ] A new test failed before your fix and passes after it (when you fixed a bug).
 - [ ] After an Azahar run: you read runtime.log AND azahar_log.txt, and you closed no window you did not start.
@@ -233,7 +259,7 @@ python tools/port.py --game ../<name> override-accept   port/ overrides looked a
 python tools/port.py --game ../<name> icon|cia      home/3ds/art.json -> icon + banner; release/<name>.cia (guide 5.0)
 python tools/port.py --game ../<name> controls       the keys the sources use and the 3DS mapping they suggest
 python tools/port.py --game ../<name> lang-scan      the text ids for port/lang (guide 7.4)
-python tools/all_games.py --jobs 1 check build        every game next to flashporter
+python tools/all_games.py check build                 every game next to flashporter (--jobs: trap 13)
 python tools/all_games.py --only kingdom check        some games only
 python tools/all_games.py publish                     commit + push of every game: the USER runs it, never you
 python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
@@ -244,8 +270,8 @@ python tools/runtime_log.py summary|compare LOG [LOG2]  a 3DS runtime.log by sta
 python tools/pictures/picture_sheets.py ../<name>     a game's pictures on sheets, to look for words in them
 ```
 
-`--mode translated` is accepted everywhere and is the only mode. Heavy runs (all_games, Azahar) take long: run
-them at low priority and one at a time.
+`--mode translated` is accepted everywhere and is the only mode. Heavy runs (all_games, Azahar) take long: one at
+a time, with as many jobs as the computer has free (trap 13).
 
 ## 11. Background you may need
 
@@ -255,12 +281,16 @@ them at low priority and one at a time.
   game's only version. Approved pictures are in each game's `tests/golden`.
 - `docs/PORTING_GUIDE.md` section 8 lists mistakes that already happened (tiny numbers on the 3DS, CPU drawing too
   slow, video memory not empty on the console, ...). Read it before engine work.
-- `audit/` holds dated records in Turkish; paths in old ones may be out of date.
+- `audit/` (Turkish) is small on purpose; start at `audit/README.md`. **Before you propose or start a memory, speed or
+  converter idea, read `audit/DENENENLER.md`**: what is done, what was tried and taken back, what was never started.
+  Do not add report files: a finding is one line in `audit/OPEN_WORK.md` (after you ran it or saw it in today's code),
+  a trial is one line in `DENENENLER.md`, whatever came out. When work is done, DELETE its line (git keeps the history).
+  Name a heading or a mistake number, never a line number (test `tools/tests/test_audit_index.py`).
 - Split out of `../flixel-3ds` on 2026-11-27; that folder is left as it is.
 
 ## 12. Traps that already caught agents (read before you trust a result)
 
-Each of these cost an agent time on 2026-12-10 or before. When something looks like a bug, check this list first.
+Each of these cost an agent time (dates in the items). When something looks like a bug, check this list first.
 
 **A result that looks wrong but is not**
 1. **A check warning you did not cause.** `check` can say `WARNING: ... does not look like the native port` for an old
@@ -296,13 +326,31 @@ Each of these cost an agent time on 2026-12-10 or before. When something looks l
 10. **No heredoc with backslashes** (rule 9): a hook refuses it every time. Write the script with your editor, then run it.
     Do not retry the same command.
 11. **Windows PowerShell 5.1**: no `&&`, no `-Encoding utf8NoBOM`. Python here is newer than CI's (3.10,
-    `.github/workflows/tests.yml`): no `rmtree(onexc=...)` and other 3.12+ features in tools.
+    `.github/workflows/tests.yml`): no `rmtree(onexc=...)` and other 3.12+ features in tools. Never rewrite a source
+    file with PowerShell `Get-Content`/`Set-Content`/`WriteAllText`: it turned `§§` into mojibake in `emit_calls.py`
+    (2026-12-18). Use your editor, or Python with utf-8.
 12. **Azahar runs the deployed file**: `build`, then `deploy`, then `azahar`, every time. One run at a time; read both logs;
     never close a window you did not start.
-13. **Heavy runs one at a time, at low priority** (`PORT_JOBS=4`, idle priority, `all_games --jobs 1`). Two all_games runs
-    break each other's builds.
+13. **Heavy runs one at a time, at normal priority, on the cores that are free.** Low priority made everything slow and
+    is not used (the user, 2026-12-19). Look at the processor first (PowerShell:
+    `(Get-CimInstance Win32_Processor).LoadPercentage`). Free (under ~30 %), whether the user is at the computer or
+    not: `PORT_JOBS=10` for run_tests, `PORT_JOBS=5 all_games.py --jobs 2` for the games (this computer has 12
+    threads). Busy with the user's own work: `PORT_JOBS=4`, `--jobs 1`. Two all_games runs break each other's builds.
 14. **"Works in Azahar" is not "fits on the console".** The console often gives 64 MB (section 6.2 step 8): Naya's
     Quest ran in Azahar and was a black screen on the console, out of memory at its first frame (2026-12-19).
+15. **A 1 MB block every frame on the PC is not the console's.** `AS3_BIG_ALLOC` shows a stage-sized block each frame in
+    most games: it is the PC's reference player (`Gpu_playSoftwareView`). Read the call stack before counting a block
+    (section 6.2 step 9); the console's are the ones asked once, from the game or from flash.c.
+16. **A command that reads its input from the terminal hangs the session.** `python -` (the script on stdin), `cat > f`
+    and the like wait for input forever when the tool runs them (it happened twice). Write the script to a file and run
+    the file, or use `python -c "..."` for one line.
+17. **`build` does not translate again.** After a change in `tools/as2c` or its AS3 library (`tools/as2c/lib`, for
+    example `DisplayObject.as`), run `port.py gen` (or `check`) before `build`, or Azahar runs the old code: Microputt's
+    letter fix seemed to do nothing in Azahar until `gen` (2026-12-19). A change only in `as3/`, `flash/` or
+    `platform/` needs no `gen`.
+18. **Nothing changes on disk while all_games runs.** A file changed mid-run goes into the games built after it and not
+    into the ones before: the result belongs to neither version and the run must start again (2026-12-19). Finish your
+    edits first, or stop the run, change, and start it again.
 
 **What the user decided (keep to it)**
 - Menus and buttons go on the lower screen, never over the game above.

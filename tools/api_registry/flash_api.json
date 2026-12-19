@@ -4,6 +4,7 @@
   "ArgumentError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -14,10 +15,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -44,6 +48,7 @@
   "Bitmap": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -54,10 +59,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -70,6 +78,11 @@
    "members": {},
    "status": "implemented",
    "tests": [
+    "T_ContainerBlend",
+    "T_EmbedByName",
+    "T_EmbedName",
+    "T_EmbedTwin",
+    "T_GameFolderUrl",
     "T_LoaderNames",
     "T_LoadPng",
     "T_PaletteImage"
@@ -81,6 +94,7 @@
   "BitmapData": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -91,10 +105,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -118,6 +135,7 @@
     "dispose": "native",
     "draw": "native",
     "drawPixels": "native",
+    "drawReplacePixels": "native",
     "fillRect": "native",
     "fillSpan": "native",
     "flushDisposed": "native",
@@ -127,15 +145,18 @@
     "get_rect": "native",
     "hitTest": "native",
     "lock": "native",
+    "merge": "native",
     "new": "native",
     "noise": "native",
     "packIdle": "native",
+    "paletteMap": "native",
     "perlinNoise": "native",
     "pixelsNow": "native",
     "rowsUniform": "native",
     "setPixel": "native",
     "setPixel32": "native",
     "settleNow": "native",
+    "threshold": "native",
     "unlock": "native",
     "unshare": "native"
    },
@@ -144,13 +165,22 @@
     "T_AuditGfx",
     "T_AuditOrder",
     "T_BitmapFill",
+    "T_BitmapMerge",
+    "T_BitmapThreshold",
     "T_BitmapView",
     "T_BlendModes",
+    "T_ContainerBlend",
     "T_CopyMask",
     "T_CopyNegative",
+    "T_CopyPixelsOpaque",
+    "T_DisplaySkew",
+    "T_DynBitmapData",
+    "T_EmbedName",
     "T_EvalOnce",
+    "T_FastPaths",
     "T_Flash",
     "T_GraphicsData",
+    "T_HtmlTextRuns",
     "T_LazyBitmap",
     "T_LoadPng",
     "T_NurseryBitmap",
@@ -162,6 +192,9 @@
     "T_SimpleButton",
     "T_SortSaveMask",
     "T_Stage3D",
+    "T_StrokePixels",
+    "T_SwfFilters",
+    "T_SwfTimeline",
     "T_Text",
     "T_TextField",
     "T_TextGrown"
@@ -173,6 +206,7 @@
   "Date": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "collisionsdemo",
     "ezplatformer",
@@ -182,10 +216,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -250,6 +287,7 @@
     "time": "set",
     "timezoneOffset": "get",
     "toDateString": "method",
+    "toJSON": "method",
     "toLocaleDateString": "method",
     "toLocaleString": "method",
     "toLocaleTimeString": "method",
@@ -261,7 +299,10 @@
    "status": "implemented",
    "tests": [
     "T_Date",
-    "T_ObjectNumber"
+    "T_DateParseWords",
+    "T_DateToJSON",
+    "T_ObjectNumber",
+    "T_ObjectValueOf"
    ],
    "where": [
     "tools/as2c/lib/Date.as"
@@ -281,6 +322,7 @@
   "Error": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -291,10 +333,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -324,6 +369,7 @@
     "T_Errors",
     "T_FieldWrite",
     "T_Finally",
+    "T_IOErrorEvent",
     "T_IsClassValue",
     "T_JooCatch",
     "T_JooIs",
@@ -331,13 +377,20 @@
     "T_Kingdom",
     "T_MapNumbers",
     "T_NameSearch",
+    "T_NewFunction",
     "T_NullAsLocal",
     "T_NullThrow",
+    "T_NumberPrecision",
+    "T_ObjectProtoToString",
     "T_PreSwitchThrow",
+    "T_ProxyClass",
     "T_RegExp",
+    "T_RegExpCtor",
+    "T_RemoveChildrenRange",
     "T_ScanBytes",
     "T_ScanLang",
     "T_SortSaveMask",
+    "T_ToFixedRange",
     "T_Try",
     "T_ValueLocals"
    ],
@@ -351,7 +404,9 @@
     "EvalError": "method"
    },
    "status": "implemented",
-   "tests": [],
+   "tests": [
+    "T_NewFunction"
+   ],
    "where": [
     "tools/as2c/lib/EvalError.as"
    ]
@@ -371,7 +426,12 @@
    "status": "implemented",
    "tests": [
     "T_AuditLib",
-    "T_LangGaps"
+    "T_DateToJSON",
+    "T_JsonClass",
+    "T_JsonPoint",
+    "T_LangGaps",
+    "T_SetPropertyIsEnumerable",
+    "T_WithDynamic"
    ],
    "where": [
     "tools/as2c/lib/JSON.as"
@@ -402,6 +462,7 @@
   "NativeClasses": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -412,10 +473,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -437,6 +501,7 @@
   "NativeClock": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -447,10 +512,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -472,6 +540,7 @@
   "NativeError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -482,10 +551,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -507,6 +579,7 @@
   "NativeFile": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -517,10 +590,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -551,6 +627,7 @@
   "NativeGc": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -561,10 +638,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -590,6 +670,7 @@
   "NativeKeyboard": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -600,10 +681,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -625,6 +709,7 @@
   "NativeReflect": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -635,10 +720,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -660,6 +748,7 @@
   "NativeText": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -670,10 +759,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -684,10 +776,13 @@
     "tilemapdemo"
    ],
    "members": {
-    "screen": "method"
+    "lang": "method",
+    "langParts": "method"
    },
    "status": "implemented",
-   "tests": [],
+   "tests": [
+    "T_Lang"
+   ],
    "where": [
     "tools/as2c/lib_native/NativeText.as"
    ]
@@ -695,6 +790,7 @@
   "NativeWeak": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -705,10 +801,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -732,6 +831,7 @@
   "Point": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -742,10 +842,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -777,25 +880,37 @@
    "tests": [
     "T_AuditGfx",
     "T_AuditOrder",
+    "T_BitmapMerge",
+    "T_BitmapThreshold",
     "T_BitmapView",
     "T_BlendModes",
     "T_CopyMask",
     "T_CopyNegative",
+    "T_CopyPixelsOpaque",
     "T_Display",
+    "T_DisplaySkew",
+    "T_DynBitmapData",
     "T_EvalOnce",
+    "T_FastPaths",
     "T_FieldWrite",
     "T_Flash",
     "T_Geom",
     "T_IndexOfObject",
     "T_IsClassValue",
+    "T_JsonPoint",
     "T_LazyBitmap",
+    "T_ListToXmlCheck",
+    "T_MatrixPaths",
     "T_NurseryBitmap",
     "T_PaletteImage",
     "T_Pixels",
+    "T_PointDistanceUntyped",
+    "T_RectPointSet",
     "T_ScanFilter",
     "T_ScanRaster",
     "T_ScanStruct",
-    "T_ValuePtr"
+    "T_ValuePtr",
+    "T_With"
    ],
    "where": [
     "flash/flash.c"
@@ -803,6 +918,7 @@
   },
   "QName": {
    "games": [
+    "bigpixelracing",
     "snailiad"
    ],
    "members": {
@@ -814,7 +930,12 @@
    },
    "status": "implemented",
    "tests": [
-    "T_LangGaps"
+    "T_LangGaps",
+    "T_LibNullArgs",
+    "T_NamespaceInFunction",
+    "T_ProxyClass",
+    "T_Rf_qname_constr_namespace",
+    "T_XmlNamespaceCall"
    ],
    "where": [
     "tools/as2c/lib/QName.as"
@@ -823,6 +944,7 @@
   "RangeError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -833,10 +955,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -852,13 +977,18 @@
    "status": "implemented",
    "tests": [
     "T_AmfVector",
+    "T_ArraySuperArgs",
     "T_AuditArgs",
     "T_AuditLine",
     "T_Display",
     "T_Errors",
     "T_Globals",
+    "T_NumberPrecision",
+    "T_RemoveChildrenRange",
     "T_ScanLength",
     "T_Text",
+    "T_ToFixedRange",
+    "T_UntypedNumberMethods",
     "T_Utils3D"
    ],
    "where": [
@@ -868,6 +998,7 @@
   "Rectangle": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -878,10 +1009,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -918,9 +1052,12 @@
     "setEmpty": "native",
     "setTo": "native",
     "set_bottom": "native",
+    "set_bottomRight": "native",
     "set_left": "native",
     "set_right": "native",
+    "set_size": "native",
     "set_top": "native",
+    "set_topLeft": "native",
     "toString": "native",
     "union": "native"
    },
@@ -929,28 +1066,38 @@
     "T_AuditGfx",
     "T_AuditOrder",
     "T_AuditSwitchAdd",
+    "T_BitmapMerge",
+    "T_BitmapThreshold",
     "T_BitmapView",
     "T_BlendModes",
     "T_CopyMask",
     "T_CopyNegative",
     "T_Display",
+    "T_DragMoved",
+    "T_DynBitmapData",
     "T_EvalOnce",
+    "T_FastPaths",
     "T_FieldWrite",
     "T_Flash",
     "T_Geom",
     "T_IndexOfObject",
     "T_IsClassValue",
+    "T_JsonPoint",
     "T_LazyBitmap",
+    "T_MatrixPaths",
     "T_NurseryBitmap",
     "T_PaletteImage",
     "T_Pixels",
     "T_PushRect",
     "T_RectInArray",
+    "T_RectPointSet",
     "T_ScanFilter",
     "T_ScanLib",
     "T_ScanRaster",
     "T_ScanStruct",
-    "T_SortSaveMask"
+    "T_SortSaveMask",
+    "T_StartDrag",
+    "T_SwfTimeline"
    ],
    "where": [
     "flash/flash.c"
@@ -959,6 +1106,7 @@
   "ReferenceError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -969,10 +1117,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -988,7 +1139,8 @@
    "status": "implemented",
    "tests": [
     "T_Errors",
-    "T_Try"
+    "T_Try",
+    "T_UndefinedCall"
    ],
    "where": [
     "tools/as2c/lib/ReferenceError.as"
@@ -997,6 +1149,7 @@
   "RegExp": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1007,10 +1160,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1041,10 +1197,54 @@
    "tests": [
     "T_AuditArgs",
     "T_Kingdom",
-    "T_RegExp"
+    "T_RegExp",
+    "T_RegExpCall",
+    "T_RegExpCtor",
+    "T_SplitRegExp"
    ],
    "where": [
     "tools/as2c/lib/RegExp.as"
+   ]
+  },
+  "RegExpParser": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "RegExpParser": "method",
+    "groups": "field",
+    "tree": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/RegExpParser.as"
    ]
   },
   "SecurityError": {
@@ -1054,6 +1254,7 @@
     "fearless",
     "kingdom",
     "levelup",
+    "microputt",
     "robotwantskitty",
     "snailiad"
    ],
@@ -1069,6 +1270,7 @@
   "SoftKeyboard": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1079,10 +1281,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1126,6 +1331,7 @@
   "TypeError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1136,10 +1342,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1161,11 +1370,29 @@
     "T_JooIs",
     "T_LangGaps",
     "T_LangMore",
+    "T_LibNullArgs",
+    "T_NewValue",
     "T_NullAsLocal",
+    "T_NullListLength",
     "T_NullThrow",
+    "T_ObjectProtoToString",
+    "T_ObjectToString",
     "T_PrivateByName",
+    "T_RectPointSet",
+    "T_RegExpCall",
+    "T_RegExpCtor",
+    "T_SaveSparseArray",
     "T_ScanNull",
-    "T_Text"
+    "T_SoundExtractEmpty",
+    "T_Text",
+    "T_UntypedToClass",
+    "T_With",
+    "T_WithDynamic",
+    "T_XmlAttrList",
+    "T_XmlListParse",
+    "T_XmlLists",
+    "T_XmlListToString",
+    "T_XmlParseErrors"
    ],
    "where": [
     "tools/as2c/lib/TypeError.as"
@@ -1174,6 +1401,7 @@
   "URICodec": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1184,10 +1412,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1212,6 +1443,7 @@
   "URIError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1222,10 +1454,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1244,6 +1479,46 @@
    ],
    "where": [
     "tools/as2c/lib/URIError.as"
+   ]
+  },
+  "UnicodeFold": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "fold": "method",
+    "sameFolded": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/UnicodeFold.as"
    ]
   },
   "VerifyError": {
@@ -1270,6 +1545,7 @@
   "flash.accessibility.Accessibility": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1280,10 +1556,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1307,6 +1586,7 @@
   "flash.accessibility.AccessibilityProperties": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1317,10 +1597,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1358,6 +1641,7 @@
   "flash.desktop.NativeApplication": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1368,10 +1652,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1406,6 +1693,7 @@
   "flash.desktop.NativeProcess": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1416,10 +1704,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1451,6 +1742,7 @@
   "flash.desktop.NativeProcessStartupInfo": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1461,10 +1753,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1491,6 +1786,7 @@
   "flash.desktop.SystemIdleMode": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1501,10 +1797,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1527,6 +1826,7 @@
   "flash.display.Bitmap": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1537,10 +1837,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1558,6 +1861,11 @@
    },
    "status": "implemented",
    "tests": [
+    "T_ContainerBlend",
+    "T_EmbedByName",
+    "T_EmbedName",
+    "T_EmbedTwin",
+    "T_GameFolderUrl",
     "T_PaletteImage"
    ],
    "where": [
@@ -1567,6 +1875,7 @@
   "flash.display.BitmapDataChannel": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1577,10 +1886,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1607,6 +1919,7 @@
   "flash.display.BlendMode": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1617,10 +1930,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1656,6 +1972,7 @@
   "flash.display.CapsStyle": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1666,10 +1983,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1693,6 +2013,7 @@
   "flash.display.DisplayObject": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1703,10 +2024,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1717,8 +2041,13 @@
     "tilemapdemo"
    ],
    "members": {
+    "BAKES_PER_FRAME": "const",
     "DisplayObject": "method",
     "IDENTITY_CT": "const",
+    "_gCT": "field",
+    "_gM": "field",
+    "_rDepth": "field",
+    "_scratchMx": "field",
     "accessibilityProperties": "field",
     "addBounds": "method",
     "addBoundsAsChild": "method",
@@ -1726,12 +2055,19 @@
     "adoptingClass": "field",
     "adoptingStage": "field",
     "alpha": "field",
+    "asNew": "method",
+    "bakeBudget": "field",
+    "bakeOff": "field",
+    "blendFromAbove": "field",
     "blendMode": "field",
     "blendShader": "set",
     "boundsThrough": "method",
     "broadcast": "method",
     "cacheAsBitmap": "field",
     "childCT": "method",
+    "childCTTo": "method",
+    "clearSkew": "method",
+    "clipsDrawn": "field",
     "composeCT": "method",
     "concatMatrix": "method",
     "concatenatedMatrix": "method",
@@ -1740,6 +2076,8 @@
     "contentCacheKey": "method",
     "contentRecordable": "method",
     "contentRect": "method",
+    "ctToArr": "method",
+    "drawBlend": "method",
     "drawContent": "method",
     "drawOnto": "method",
     "filters": "field",
@@ -1747,11 +2085,14 @@
     "getRect": "method",
     "globalToLocal": "method",
     "height": "set",
+    "hitTestFromParent": "method",
+    "hitTestLocal": "method",
     "hitTestObject": "method",
     "hitTestPoint": "method",
     "invertMatrix": "method",
     "isBroadcast": "method",
     "isMaskObject": "method",
+    "layerSmooth": "field",
     "layerTarget": "field",
     "layersBegin": "method",
     "loadedBy": "field",
@@ -1760,6 +2101,8 @@
     "localToGlobal": "method",
     "mask": "set",
     "matrixIn": "method",
+    "matrixInTo": "method",
+    "matrixToArr": "method",
     "mouseHitTest": "method",
     "mouseX": "get",
     "mouseY": "get",
@@ -1773,6 +2116,10 @@
     "rectThrough": "method",
     "renderClipped": "method",
     "renderContent": "method",
+    "renderFiltered": "method",
+    "renderRoot": "method",
+    "renderScratchCT": "method",
+    "renderScratchM": "method",
     "renderTree": "method",
     "root": "get",
     "rotation": "set",
@@ -1784,7 +2131,12 @@
     "scaleY": "field",
     "scaleZ": "field",
     "scrollRect": "field",
+    "setMaskLayer": "method",
+    "setMatrix2x2": "method",
     "setOwnColorTransform": "method",
+    "sigBad": "field",
+    "sigBase": "method",
+    "sigOf": "method",
     "stage": "get",
     "transform": "set",
     "unionBounds": "method",
@@ -1797,8 +2149,15 @@
    },
    "status": "implemented",
    "tests": [
+    "T_DocumentAddedToStage",
+    "T_DragMoved",
     "T_Globals",
-    "T_SimpleButton"
+    "T_MatrixPaths",
+    "T_SimpleButton",
+    "T_StartDrag",
+    "T_SwfFilters",
+    "T_SwfHitCache",
+    "T_SwfTimeline"
    ],
    "where": [
     "tools/as2c/lib/flash/display/DisplayObject.as"
@@ -1807,6 +2166,7 @@
   "flash.display.DisplayObjectContainer": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1817,10 +2177,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1837,6 +2200,7 @@
     "adoptDocument": "method",
     "broadcastTree": "method",
     "contains": "method",
+    "documentReady": "method",
     "getChildAt": "method",
     "getChildByName": "method",
     "getChildIndex": "method",
@@ -1844,16 +2208,22 @@
     "mouseChildren": "field",
     "mouseTargetAt": "method",
     "numChildren": "get",
+    "rangeBounds": "method",
     "removeChild": "method",
     "removeChildAt": "method",
     "removeChildren": "method",
+    "renderRange": "method",
     "setChildIndex": "method",
+    "sigChildren": "method",
+    "sigRange": "method",
     "swapChildren": "method",
     "swapChildrenAt": "method",
     "tabChildren": "field"
    },
    "status": "implemented",
-   "tests": [],
+   "tests": [
+    "T_MousePick"
+   ],
    "where": [
     "tools/as2c/lib/flash/display/DisplayObjectContainer.as"
    ]
@@ -1876,6 +2246,7 @@
   "flash.display.GradientType": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1886,10 +2257,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1914,6 +2288,7 @@
   "flash.display.Graphics": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1924,10 +2299,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -1954,8 +2332,10 @@
     "drawPath": "method",
     "drawRect": "method",
     "drawRoundRect": "method",
+    "drawTriangles": "method",
     "endFill": "method",
     "hasPaths": "method",
+    "hitTestLocal": "method",
     "lineGradientStyle": "method",
     "lineStyle": "method",
     "lineTo": "method",
@@ -1974,6 +2354,7 @@
   "flash.display.GraphicsBitmapFill": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -1984,10 +2365,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2015,6 +2399,7 @@
   "flash.display.GraphicsEndFill": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2025,10 +2410,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2061,6 +2449,7 @@
   "flash.display.GraphicsPath": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2071,10 +2460,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2103,6 +2495,7 @@
   "flash.display.GraphicsPathCommand": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2113,10 +2506,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2145,6 +2541,7 @@
   "flash.display.GraphicsRaster": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2155,10 +2552,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2170,8 +2570,10 @@
    ],
    "members": {
     "fillPolygon": "method",
+    "maskLayer": "method",
     "recordable": "method",
-    "stageBitmap": "method"
+    "stageBitmap": "method",
+    "strokeLine": "method"
    },
    "status": "implemented",
    "tests": [],
@@ -2182,6 +2584,7 @@
   "flash.display.GraphicsSolidFill": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2192,10 +2595,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2223,6 +2629,7 @@
   "flash.display.GraphicsStroke": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2233,10 +2640,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2269,6 +2679,7 @@
   "flash.display.GraphicsTrianglePath": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2279,10 +2690,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2308,6 +2722,7 @@
   "flash.display.InteractiveObject": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2318,10 +2733,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2343,6 +2761,7 @@
    },
    "status": "implemented",
    "tests": [
+    "T_MousePick",
     "T_ScanLib",
     "T_SimpleButton"
    ],
@@ -2353,6 +2772,7 @@
   "flash.display.InterpolationMethod": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2363,10 +2783,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2389,6 +2812,7 @@
   "flash.display.JointStyle": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2399,10 +2823,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2426,6 +2853,7 @@
   "flash.display.KongregateOffline": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2436,10 +2864,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2469,6 +2900,7 @@
   "flash.display.KongregateOfflinePart": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2479,10 +2911,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2516,6 +2951,7 @@
   "flash.display.LineScaleMode": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2526,10 +2962,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2554,6 +2993,7 @@
   "flash.display.Loader": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2564,10 +3004,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2586,6 +3029,7 @@
     "isPicture": "method",
     "load": "method",
     "loadBytes": "method",
+    "movieClassName": "method",
     "swfFrames": "method",
     "uncaughtErrorEvents": "field",
     "unload": "method",
@@ -2594,10 +3038,12 @@
    "status": "implemented",
    "tests": [
     "T_AuditLoaderTimer",
+    "T_GameFolderUrl",
     "T_LoaderNames",
     "T_LoadPng",
     "T_MadeSound",
-    "T_ScanLib"
+    "T_ScanLib",
+    "T_SwfHeaderFrames"
    ],
    "where": [
     "tools/as2c/lib/flash/display/Loader.as"
@@ -2606,6 +3052,7 @@
   "flash.display.LoaderInfo": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2616,10 +3063,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2658,9 +3108,10 @@
     "tools/as2c/lib/flash/display/LoaderInfo.as"
    ]
   },
-  "flash.display.MovieClip": {
+  "flash.display.MorphShape": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2671,10 +3122,52 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "MorphShape": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/MorphShape.as"
+   ]
+  },
+  "flash.display.MovieClip": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2689,8 +3182,8 @@
     "addFrameScript": "method",
     "advanceAll": "method",
     "currentFrame": "get",
-    "currentFrameLabel": "field",
-    "currentLabel": "field",
+    "currentFrameLabel": "get",
+    "currentLabel": "get",
     "currentScene": "field",
     "enabled": "field",
     "framesLoaded": "get",
@@ -2700,7 +3193,12 @@
     "nextFrame": "method",
     "play": "method",
     "prevFrame": "method",
+    "runFrameScripts": "method",
     "scenes": "field",
+    "setSwfDraw": "method",
+    "setSwfLook": "method",
+    "setSwfQuiet": "method",
+    "setSwfTimeline": "method",
     "setTimeline": "method",
     "stop": "method",
     "totalFrames": "get",
@@ -2708,7 +3206,11 @@
    },
    "status": "implemented",
    "tests": [
-    "T_Display"
+    "T_ClipOffStage",
+    "T_Display",
+    "T_Rf_try_catch",
+    "T_SwfFilters",
+    "T_SwfTimeline"
    ],
    "where": [
     "tools/as2c/lib/flash/display/MovieClip.as"
@@ -2717,6 +3219,7 @@
   "flash.display.NativePicture": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2727,10 +3230,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2741,6 +3247,7 @@
     "tilemapdemo"
    ],
    "members": {
+    "ahead": "method",
     "alphaMask": "method",
     "exists": "method",
     "gen": "method",
@@ -2748,7 +3255,9 @@
     "recorded": "method"
    },
    "status": "implemented",
-   "tests": [],
+   "tests": [
+    "T_SwfFilters"
+   ],
    "where": [
     "tools/as2c/lib_native/flash/display/NativePicture.as"
    ]
@@ -2756,6 +3265,7 @@
   "flash.display.PixelSnapping": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2766,10 +3276,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2788,6 +3301,45 @@
    "tests": [],
    "where": [
     "tools/as2c/lib/flash/display/PixelSnapping.as"
+   ]
+  },
+  "flash.display.PngDecoder": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "decode": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/PngDecoder.as"
    ]
   },
   "flash.display.Scene": {
@@ -2811,6 +3363,7 @@
   "flash.display.Shader": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2821,10 +3374,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2849,6 +3405,7 @@
   "flash.display.ShaderData": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2859,10 +3416,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2884,6 +3444,7 @@
   "flash.display.ShaderInput": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2894,10 +3455,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2924,6 +3488,7 @@
   "flash.display.ShaderJob": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2934,10 +3499,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -2966,6 +3534,7 @@
   "flash.display.ShaderParameter": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -2976,10 +3545,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3004,6 +3576,7 @@
   "flash.display.Shape": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3014,10 +3587,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3034,9 +3610,17 @@
    "status": "implemented",
    "tests": [
     "T_BitmapFill",
+    "T_DisplaySkew",
+    "T_FastPaths",
     "T_Flash",
+    "T_GraphicsCopy",
     "T_GraphicsData",
-    "T_ScanRaster"
+    "T_GraphicsHitTest",
+    "T_MatrixPaths",
+    "T_MousePick",
+    "T_ScanRaster",
+    "T_SizeFromZeroScale",
+    "T_StrokePixels"
    ],
    "where": [
     "tools/as2c/lib/flash/display/Shape.as"
@@ -3045,6 +3629,7 @@
   "flash.display.SimpleButton": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3055,10 +3640,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3083,7 +3671,11 @@
    "priority": "High",
    "status": "partial",
    "tests": [
-    "T_SimpleButton"
+    "T_ContainerBlend",
+    "T_SimpleButton",
+    "T_SwfFilters",
+    "T_SwfHitCache",
+    "T_SwfTimeline"
    ],
    "where": [
     "tools/as2c/lib/flash/display/SimpleButton.as"
@@ -3092,6 +3684,7 @@
   "flash.display.SpreadMethod": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3102,10 +3695,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3129,6 +3725,7 @@
   "flash.display.Sprite": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3139,10 +3736,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3155,11 +3755,13 @@
    "members": {
     "Sprite": "method",
     "buttonMode": "field",
+    "followDrag": "method",
     "graphics": "get",
     "hitArea": "field",
     "soundTransform": "field",
     "startDrag": "method",
     "stopDrag": "method",
+    "swfAttach": "field",
     "useHandCursor": "field"
    },
    "status": "implemented",
@@ -3167,12 +3769,27 @@
     "T_AuditFrame",
     "T_AuditLoaderTimer",
     "T_AuditSwitchAdd",
+    "T_ClipOffStage",
+    "T_ContainerBlend",
     "T_Display",
+    "T_DisplaySkew",
+    "T_DragMoved",
+    "T_FastPaths",
+    "T_GameFolderUrl",
     "T_Globals",
+    "T_GraphicsHitTest",
+    "T_MatrixPaths",
+    "T_MousePick",
     "T_PreSuper",
+    "T_RemoveChildrenRange",
     "T_ScanLib",
     "T_SimpleButton",
+    "T_SizeFromZeroScale",
     "T_SortSaveMask",
+    "T_StartDrag",
+    "T_SwfFilters",
+    "T_SwfHitCache",
+    "T_SwfTimeline",
     "T_Text",
     "T_TextGrown"
    ],
@@ -3183,6 +3800,7 @@
   "flash.display.Stage": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3193,10 +3811,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3243,12 +3864,18 @@
     "T_AuditFrame",
     "T_AuditLoaderTimer",
     "T_AuditSwitchAdd",
+    "T_ClipOffStage",
     "T_Display",
+    "T_DocumentAddedToStage",
+    "T_DragMoved",
+    "T_GameFolderUrl",
     "T_Globals",
     "T_ScanLib",
     "T_SimpleButton",
     "T_Stage3D",
+    "T_StartDrag",
     "T_TextField",
+    "T_TimerQueueDelay",
     "T_WeakListeners"
    ],
    "where": [
@@ -3258,6 +3885,7 @@
   "flash.display.Stage3D": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3268,10 +3896,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3303,6 +3934,7 @@
   "flash.display.StageAlign": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3313,10 +3945,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3347,6 +3982,7 @@
   "flash.display.StageDisplayState": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3357,10 +3993,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3386,6 +4025,7 @@
   "flash.display.StageOrientation": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3396,10 +4036,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3425,6 +4068,7 @@
   "flash.display.StageQuality": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3435,10 +4079,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3467,6 +4114,7 @@
   "flash.display.StageScaleMode": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3477,10 +4125,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3504,9 +4155,10 @@
     "tools/as2c/lib/flash/display/StageScaleMode.as"
    ]
   },
-  "flash.display.TriangleCulling": {
+  "flash.display.SwfCharacter": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3517,10 +4169,413 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "BUTTON": "const",
+    "EDITTEXT": "const",
+    "FORM_MORPH": "const",
+    "FORM_SHAPE": "const",
+    "FORM_TEXT": "const",
+    "PICTURE": "const",
+    "TILED": "const",
+    "TIMELINE": "const",
+    "align": "field",
+    "clips": "field",
+    "color": "field",
+    "comesBack": "method",
+    "flags": "field",
+    "font": "field",
+    "form": "field",
+    "frames": "field",
+    "height": "field",
+    "id": "field",
+    "kind": "field",
+    "labelFrames": "field",
+    "labelNames": "field",
+    "leading": "field",
+    "linked": "field",
+    "offset": "field",
+    "picture": "method",
+    "regions": "field",
+    "scale": "field",
+    "size": "field",
+    "sounds": "field",
+    "states": "field",
+    "taken": "field",
+    "text": "field",
+    "tile": "method",
+    "tileHit": "method",
+    "width": "field",
+    "x": "field",
+    "y": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_SwfFilters",
+    "T_SwfHitCache"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/SwfCharacter.as"
+   ]
+  },
+  "flash.display.SwfChunk": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "brief": "field",
+    "key": "field",
+    "ox": "field",
+    "oy": "field",
+    "picture": "field",
+    "ready": "field",
+    "seen": "field",
+    "served": "field",
+    "skip": "field",
+    "still": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/SwfChunk.as"
+   ]
+  },
+  "flash.display.SwfClip": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "STILL": "const",
+    "SwfClip": "method",
+    "bakes": "field",
+    "cameBack": "field",
+    "draw": "method",
+    "show": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_SwfTimeline"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/SwfClip.as"
+   ]
+  },
+  "flash.display.SwfHeader": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "frames": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_SwfHeaderFrames"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/SwfHeader.as"
+   ]
+  },
+  "flash.display.SwfLive": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "object": "field",
+    "place": "field",
+    "spare": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/SwfLive.as"
+   ]
+  },
+  "flash.display.SwfPlace": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "a": "field",
+    "b": "field",
+    "blend": "field",
+    "c": "field",
+    "clipDepth": "field",
+    "color": "field",
+    "d": "field",
+    "depth": "field",
+    "field": "field",
+    "id": "field",
+    "key": "field",
+    "name": "field",
+    "tx": "field",
+    "ty": "field"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/SwfPlace.as"
+   ]
+  },
+  "flash.display.SwfShape": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "SwfShape": "method"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_SwfFilters",
+    "T_SwfHitCache"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/SwfShape.as"
+   ]
+  },
+  "flash.display.SwfTimeline": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "attach": "method",
+    "character": "method",
+    "create": "method",
+    "deferTimelines": "field",
+    "moveOn": "method",
+    "placeOn": "method",
+    "soundsStarted": "field",
+    "startSound": "method",
+    "symbolCreate": "field",
+    "symbolId": "field"
+   },
+   "status": "implemented",
+   "tests": [
+    "T_SwfFilters",
+    "T_SwfHitCache",
+    "T_SwfTimeline"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/display/SwfTimeline.as"
+   ]
+  },
+  "flash.display.TriangleCulling": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3556,6 +4611,7 @@
   "flash.display3D.Context3D": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3566,10 +4622,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3616,6 +4675,7 @@
   "flash.display3D.Context3DBlendFactor": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3626,10 +4686,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3662,6 +4725,7 @@
   "flash.display3D.Context3DCompareMode": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3672,10 +4736,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3704,6 +4771,7 @@
   "flash.display3D.Context3DProgramType": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3714,10 +4782,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3742,6 +4813,7 @@
   "flash.display3D.Context3DTextureFormat": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3752,10 +4824,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3782,6 +4857,7 @@
   "flash.display3D.Context3DTriangleFace": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3792,10 +4868,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3822,6 +4901,7 @@
   "flash.display3D.Context3DVertexBufferFormat": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3832,10 +4912,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3863,6 +4946,7 @@
   "flash.display3D.IndexBuffer3D": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3873,10 +4957,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3905,6 +4992,7 @@
   "flash.display3D.Program3D": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3915,10 +5003,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3945,6 +5036,7 @@
   "flash.display3D.Stage3DRender": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3955,10 +5047,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -3981,6 +5076,7 @@
   "flash.display3D.VertexBuffer3D": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -3991,10 +5087,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4024,6 +5123,7 @@
   "flash.display3D.textures.Texture": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4034,10 +5134,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4069,6 +5172,7 @@
   "flash.errors.EOFError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4079,10 +5183,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4106,6 +5213,7 @@
   "flash.errors.IOError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4116,10 +5224,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4135,7 +5246,9 @@
    "status": "implemented",
    "tests": [
     "T_AuditFile",
-    "T_Errors"
+    "T_Errors",
+    "T_FileStreamClosed",
+    "T_FileStreamMode"
    ],
    "where": [
     "tools/as2c/lib/flash/errors/IOError.as"
@@ -4144,6 +5257,7 @@
   "flash.errors.IllegalOperationError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4154,10 +5268,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4171,7 +5288,10 @@
     "IllegalOperationError": "method"
    },
    "status": "implemented",
-   "tests": [],
+   "tests": [
+    "T_FileStreamClosed",
+    "T_FileStreamMode"
+   ],
    "where": [
     "tools/as2c/lib/flash/errors/IllegalOperationError.as"
    ]
@@ -4179,6 +5299,7 @@
   "flash.errors.InvalidSWFError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4189,10 +5310,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4214,6 +5338,7 @@
   "flash.errors.MemoryError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4224,10 +5349,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4249,6 +5377,7 @@
   "flash.errors.ScriptTimeoutError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4259,10 +5388,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4284,6 +5416,7 @@
   "flash.errors.StackOverflowError": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4294,10 +5427,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4319,6 +5455,7 @@
   "flash.events.AsyncErrorEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4329,10 +5466,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4356,6 +5496,7 @@
   "flash.events.ContextMenuEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4366,10 +5507,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4388,7 +5532,9 @@
     "mouseTarget": "field"
    },
    "status": "implemented",
-   "tests": [],
+   "tests": [
+    "T_EventCloneFields"
+   ],
    "where": [
     "tools/as2c/lib/flash/events/ContextMenuEvent.as"
    ]
@@ -4396,6 +5542,7 @@
   "flash.events.ErrorEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4406,10 +5553,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4426,7 +5576,8 @@
    },
    "status": "implemented",
    "tests": [
-    "T_FlashLib"
+    "T_FlashLib",
+    "T_IOErrorEvent"
    ],
    "where": [
     "tools/as2c/lib/flash/events/ErrorEvent.as"
@@ -4435,6 +5586,7 @@
   "flash.events.Event": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4445,10 +5597,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4517,13 +5672,18 @@
     "T_AuditLoaderTimer",
     "T_AuditSwitchAdd",
     "T_Display",
+    "T_EventCloneFields",
     "T_Events",
     "T_FlashLib",
+    "T_GameFolderUrl",
+    "T_IOErrorEvent",
     "T_MadeSound",
     "T_MethodValue",
+    "T_RemoveChildrenRange",
     "T_ScanLib",
     "T_Stage3D",
     "T_TextField",
+    "T_UpdateAfterEvent",
     "T_WeakListeners"
    ],
    "where": [
@@ -4533,6 +5693,7 @@
   "flash.events.EventDispatcher": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4543,10 +5704,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4562,7 +5726,10 @@
     "dispatchEvent": "method",
     "eventParent": "method",
     "fireListeners": "method",
+    "hasAnyListener": "method",
     "hasEventListener": "method",
+    "hasListeners": "method",
+    "hasStrongListener": "method",
     "holdsMethodsWeakly": "method",
     "removeEventListener": "method",
     "willTrigger": "method"
@@ -4572,6 +5739,7 @@
     "T_ArgsNul",
     "T_AuditLib",
     "T_Events",
+    "T_IOErrorEvent",
     "T_WeakListeners"
    ],
    "where": [
@@ -4581,6 +5749,7 @@
   "flash.events.EventPhase": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4591,10 +5760,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4618,6 +5790,7 @@
   "flash.events.FocusEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4628,10 +5801,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4660,6 +5836,7 @@
   "flash.events.HTTPStatusEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4670,10 +5847,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4693,7 +5873,9 @@
     "status": "field"
    },
    "status": "implemented",
-   "tests": [],
+   "tests": [
+    "T_EventCloneFields"
+   ],
    "where": [
     "tools/as2c/lib/flash/events/HTTPStatusEvent.as"
    ]
@@ -4701,6 +5883,7 @@
   "flash.events.IOErrorEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4711,10 +5894,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4729,12 +5915,12 @@
     "IO_ERROR": "const",
     "STANDARD_ERROR_IO_ERROR": "const",
     "STANDARD_INPUT_IO_ERROR": "const",
-    "STANDARD_OUTPUT_IO_ERROR": "const",
-    "errorID": "field",
-    "text": "field"
+    "STANDARD_OUTPUT_IO_ERROR": "const"
    },
    "status": "implemented",
    "tests": [
+    "T_GameFolderUrl",
+    "T_IOErrorEvent",
     "T_ScanLib"
    ],
    "where": [
@@ -4744,6 +5930,7 @@
   "flash.events.KeyboardEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4754,10 +5941,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4776,12 +5966,14 @@
     "ctrlKey": "field",
     "keyCode": "field",
     "keyLocation": "field",
-    "shiftKey": "field"
+    "shiftKey": "field",
+    "updateAfterEvent": "method"
    },
    "status": "implemented",
    "tests": [
     "T_Events",
-    "T_TextField"
+    "T_TextField",
+    "T_UpdateAfterEvent"
    ],
    "where": [
     "tools/as2c/lib/flash/events/KeyboardEvent.as"
@@ -4790,6 +5982,7 @@
   "flash.events.ListenerEntry": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4800,10 +5993,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4831,6 +6027,7 @@
   "flash.events.MouseEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4841,10 +6038,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4875,12 +6075,15 @@
     "relatedObject": "field",
     "shiftKey": "field",
     "stageX": "field",
-    "stageY": "field"
+    "stageY": "field",
+    "updateAfterEvent": "method"
    },
    "status": "implemented",
    "tests": [
+    "T_EventCloneFields",
     "T_SimpleButton",
-    "T_TextField"
+    "T_TextField",
+    "T_UpdateAfterEvent"
    ],
    "where": [
     "tools/as2c/lib/flash/events/MouseEvent.as"
@@ -4889,6 +6092,7 @@
   "flash.events.NativeProcessExitEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4899,10 +6103,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4926,6 +6133,7 @@
   "flash.events.NetStatusEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4936,10 +6144,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -4963,6 +6174,7 @@
   "flash.events.ProgressEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -4973,10 +6185,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5007,6 +6222,7 @@
   "flash.events.SampleDataEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5017,10 +6233,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5038,7 +6257,8 @@
    },
    "status": "implemented",
    "tests": [
-    "T_MadeSound"
+    "T_MadeSound",
+    "T_SoundExtractEmpty"
    ],
    "where": [
     "tools/as2c/lib/flash/events/SampleDataEvent.as"
@@ -5047,6 +6267,7 @@
   "flash.events.SecurityErrorEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5057,10 +6278,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5085,6 +6309,7 @@
   "flash.events.StageOrientationEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5095,10 +6320,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5124,6 +6352,7 @@
   "flash.events.StatusEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5134,10 +6363,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5162,6 +6394,7 @@
   "flash.events.TextEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5172,10 +6405,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5194,6 +6430,7 @@
    "status": "implemented",
    "tests": [
     "T_FlashLib",
+    "T_IOErrorEvent",
     "T_TextField"
    ],
    "where": [
@@ -5203,6 +6440,7 @@
   "flash.events.TimerEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5213,10 +6451,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5229,12 +6470,14 @@
    "members": {
     "TIMER": "const",
     "TIMER_COMPLETE": "const",
-    "TimerEvent": "method"
+    "TimerEvent": "method",
+    "updateAfterEvent": "method"
    },
    "status": "implemented",
    "tests": [
     "T_AuditLoaderTimer",
-    "T_Globals"
+    "T_Globals",
+    "T_UpdateAfterEvent"
    ],
    "where": [
     "tools/as2c/lib/flash/events/TimerEvent.as"
@@ -5243,6 +6486,7 @@
   "flash.events.TouchEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5253,10 +6497,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5292,6 +6539,7 @@
    },
    "status": "implemented",
    "tests": [
+    "T_EventCloneFields",
     "T_FlashLib"
    ],
    "where": [
@@ -5301,6 +6549,7 @@
   "flash.events.TransformGestureEvent": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5311,10 +6560,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5342,7 +6594,9 @@
     "velocity": "field"
    },
    "status": "implemented",
-   "tests": [],
+   "tests": [
+    "T_EventCloneFields"
+   ],
    "where": [
     "tools/as2c/lib/flash/events/TransformGestureEvent.as"
    ]
@@ -5361,6 +6615,7 @@
   "flash.external.ExtensionContext": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5371,10 +6626,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5403,6 +6661,7 @@
   "flash.external.ExternalInterface": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5413,10 +6672,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5444,6 +6706,7 @@
   "flash.filesystem.File": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5454,10 +6717,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5504,6 +6770,9 @@
    "status": "partial",
    "tests": [
     "T_AuditFile",
+    "T_FileStreamClosed",
+    "T_FileStreamMode",
+    "T_SaveClose",
     "T_SaveKey",
     "T_ScanFile"
    ],
@@ -5514,6 +6783,7 @@
   "flash.filesystem.FileMode": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5524,10 +6794,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5548,6 +6821,8 @@
    "status": "partial",
    "tests": [
     "T_AuditFile",
+    "T_FileStreamClosed",
+    "T_FileStreamMode",
     "T_ScanFile"
    ],
    "where": [
@@ -5557,6 +6832,7 @@
   "flash.filesystem.FileStream": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5567,10 +6843,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5607,6 +6886,8 @@
    "status": "partial",
    "tests": [
     "T_AuditFile",
+    "T_FileStreamClosed",
+    "T_FileStreamMode",
     "T_ScanFile"
    ],
    "where": [
@@ -5616,6 +6897,7 @@
   "flash.filters.BevelFilter": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5626,10 +6908,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5663,6 +6948,7 @@
   "flash.filters.BitmapFilter": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5673,10 +6959,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5687,10 +6976,18 @@
     "tilemapdemo"
    ],
    "members": {
+    "alphaPlane": "method",
     "applyTo": "method",
     "boxBlur": "method",
     "clone": "method",
+    "fade": "method",
+    "filterKey": "method",
+    "gradientAt": "method",
+    "gradientPut": "method",
     "over": "method",
+    "padX": "method",
+    "padY": "method",
+    "planeAt": "method",
     "read": "method",
     "shadow": "method",
     "write": "method"
@@ -5704,6 +7001,7 @@
   "flash.filters.BitmapFilterQuality": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5714,10 +7012,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5741,6 +7042,7 @@
   "flash.filters.BitmapFilterType": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5751,10 +7053,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5778,6 +7083,7 @@
   "flash.filters.BlurFilter": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5788,10 +7094,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5818,6 +7127,7 @@
   "flash.filters.ColorMatrixFilter": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5828,10 +7138,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5856,6 +7169,7 @@
   "flash.filters.ConvolutionFilter": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5866,10 +7180,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5902,6 +7219,7 @@
   "flash.filters.DisplacementMapFilter": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5912,10 +7230,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5949,6 +7270,7 @@
   "flash.filters.DropShadowFilter": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -5959,10 +7281,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -5997,6 +7322,7 @@
   "flash.filters.FilterNative": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6007,10 +7333,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6021,8 +7350,10 @@
     "tilemapdemo"
    ],
    "members": {
+    "blur": "method",
     "colorMatrix": "method",
-    "displacement": "method"
+    "displacement": "method",
+    "shadow": "method"
    },
    "status": "implemented",
    "tests": [],
@@ -6033,6 +7364,7 @@
   "flash.filters.GlowFilter": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6043,10 +7375,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6076,7 +7411,35 @@
    ]
   },
   "flash.filters.GradientBevelFilter": {
-   "games": [],
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
    "members": {
     "GradientBevelFilter": "method",
     "alphas": "field",
@@ -6098,7 +7461,35 @@
    ]
   },
   "flash.filters.GradientGlowFilter": {
-   "games": [],
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
    "members": {
     "GradientGlowFilter": "method",
     "alphas": "field",
@@ -6122,6 +7513,7 @@
   "flash.filters.ShaderFilter": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6132,10 +7524,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6162,6 +7557,7 @@
   "flash.geom.Matrix3D": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6172,10 +7568,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6224,6 +7623,7 @@
   "flash.geom.Orientation3D": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6234,10 +7634,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6261,6 +7664,7 @@
   "flash.geom.PerspectiveProjection": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6271,10 +7675,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6302,6 +7709,7 @@
   "flash.geom.Transform": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6312,10 +7720,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6345,6 +7756,7 @@
   "flash.geom.Utils3D": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6355,10 +7767,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6386,6 +7801,7 @@
   "flash.geom.Vector3D": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6396,10 +7812,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6460,6 +7879,7 @@
   "flash.media.AudioPlaybackMode": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6470,10 +7890,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6515,6 +7938,7 @@
   "flash.media.Sound": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6525,10 +7949,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6556,7 +7983,8 @@
    },
    "status": "implemented",
    "tests": [
-    "T_MadeSound"
+    "T_MadeSound",
+    "T_SoundExtractEmpty"
    ],
    "where": [
     "tools/as2c/lib/flash/media/Sound.as"
@@ -6565,6 +7993,7 @@
   "flash.media.SoundBackend": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6575,10 +8004,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6612,6 +8044,7 @@
   "flash.media.SoundChannel": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6622,10 +8055,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6649,7 +8085,8 @@
    },
    "status": "implemented",
    "tests": [
-    "T_MadeSound"
+    "T_MadeSound",
+    "T_SoundExtractEmpty"
    ],
    "where": [
     "tools/as2c/lib/flash/media/SoundChannel.as"
@@ -6658,6 +8095,7 @@
   "flash.media.SoundLoaderContext": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6668,10 +8106,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6695,6 +8136,7 @@
   "flash.media.SoundMixer": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6705,10 +8147,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6738,6 +8183,7 @@
   "flash.media.SoundTransform": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6748,10 +8194,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6771,7 +8220,9 @@
     "volume": "field"
    },
    "status": "implemented",
-   "tests": [],
+   "tests": [
+    "T_SoundExtractEmpty"
+   ],
    "where": [
     "tools/as2c/lib/flash/media/SoundTransform.as"
    ]
@@ -6788,6 +8239,7 @@
   "flash.media.SwfSound": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6798,10 +8250,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6829,6 +8284,7 @@
   "flash.media.Video": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6839,10 +8295,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6873,6 +8332,7 @@
   "flash.net.DatagramSocket": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6883,10 +8343,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6913,6 +8376,7 @@
   "flash.net.FileFilter": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6923,10 +8387,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -6951,6 +8418,7 @@
   "flash.net.FileReference": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -6961,10 +8429,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7009,6 +8480,7 @@
   "flash.net.LocalConnection": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7019,10 +8491,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7073,6 +8548,7 @@
   "flash.net.ObjectEncoding": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7083,10 +8559,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7130,6 +8609,7 @@
   "flash.net.SharedObject": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7140,10 +8620,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7178,7 +8661,11 @@
    "status": "implemented",
    "tests": [
     "T_AuditSave",
+    "T_LibNullArgs",
+    "T_SaveAlias",
+    "T_SaveClose",
     "T_SaveKey",
+    "T_SaveSparseArray",
     "T_SharedObjectBytes",
     "T_SortSaveMask"
    ],
@@ -7189,6 +8676,7 @@
   "flash.net.SharedObjectFlushStatus": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7199,10 +8687,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7234,6 +8725,7 @@
   "flash.net.URLLoader": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7244,10 +8736,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7258,17 +8753,20 @@
     "tilemapdemo"
    ],
    "members": {
+    "GAME_FOLDER": "const",
     "URLLoader": "method",
     "bytesLoaded": "field",
     "bytesTotal": "field",
     "close": "method",
     "data": "field",
     "dataFormat": "field",
+    "gameFile": "method",
     "isLocal": "method",
     "load": "method"
    },
    "status": "implemented",
    "tests": [
+    "T_GameFolderUrl",
     "T_ScanLib"
    ],
    "where": [
@@ -7278,6 +8776,7 @@
   "flash.net.URLLoaderDataFormat": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7288,10 +8787,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7315,6 +8817,7 @@
   "flash.net.URLRequest": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7325,10 +8828,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7357,6 +8863,7 @@
    "status": "implemented",
    "tests": [
     "T_AuditLoaderTimer",
+    "T_GameFolderUrl",
     "T_ScanLib"
    ],
    "where": [
@@ -7366,6 +8873,7 @@
   "flash.net.URLRequestHeader": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7376,10 +8884,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7403,6 +8914,7 @@
   "flash.net.URLRequestMethod": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7413,10 +8925,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7443,6 +8958,7 @@
   "flash.net.URLStream": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7453,10 +8969,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7471,7 +8990,7 @@
     "bytesAvailable": "get",
     "close": "method",
     "connected": "field",
-    "endian": "field",
+    "endian": "set",
     "load": "method",
     "objectEncoding": "field",
     "readBytes": "method",
@@ -7490,6 +9009,7 @@
   "flash.net.URLVariables": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7500,10 +9020,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7559,6 +9082,7 @@
   "flash.system.ApplicationDomain": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7569,10 +9093,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7604,6 +9131,7 @@
   "flash.system.Capabilities": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7614,10 +9142,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7666,6 +9197,7 @@
   "flash.system.LoaderContext": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7676,10 +9208,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7711,6 +9246,7 @@
   "flash.system.Security": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7721,10 +9257,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7760,6 +9299,7 @@
   "flash.system.SecurityDomain": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7770,10 +9310,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7798,6 +9341,7 @@
   "flash.system.System": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7808,10 +9352,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7847,6 +9394,7 @@
   "flash.text.AntiAliasType": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7857,10 +9405,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7883,6 +9434,7 @@
   "flash.text.Font": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7893,10 +9445,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7924,6 +9479,7 @@
   "flash.text.FontStyle": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7934,10 +9490,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7962,6 +9521,7 @@
   "flash.text.FontType": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -7972,10 +9532,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -7999,6 +9562,7 @@
   "flash.text.GridFitType": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8009,10 +9573,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8033,6 +9600,46 @@
     "tools/as2c/lib/flash/text/GridFitType.as"
    ]
   },
+  "flash.text.StaticText": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "StaticText": "method",
+    "text": "get"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/StaticText.as"
+   ]
+  },
   "flash.text.StyleSheet": {
    "games": [
     "snailiad",
@@ -8048,6 +9655,7 @@
   "flash.text.TextField": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8058,10 +9666,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8126,7 +9737,11 @@
    },
    "status": "implemented",
    "tests": [
-    "T_PortTexts",
+    "T_HtmlTextFormat",
+    "T_HtmlTextRead",
+    "T_HtmlTextRuns",
+    "T_LibNullArgs",
+    "T_MousePick",
     "T_ScanText",
     "T_Text",
     "T_TextChars",
@@ -8141,6 +9756,7 @@
   "flash.text.TextFieldAutoSize": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8151,10 +9767,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8179,9 +9798,10 @@
     "tools/as2c/lib/flash/text/TextFieldAutoSize.as"
    ]
   },
-  "flash.text.TextFieldType": {
+  "flash.text.TextFieldBox": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8192,10 +9812,52 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "fill": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/TextFieldBox.as"
+   ]
+  },
+  "flash.text.TextFieldType": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8220,6 +9882,7 @@
   "flash.text.TextFormat": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8230,10 +9893,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8269,6 +9935,8 @@
    },
    "status": "implemented",
    "tests": [
+    "T_HtmlTextFormat",
+    "T_HtmlTextRuns",
     "T_ScanText",
     "T_Text",
     "T_TextField",
@@ -8282,6 +9950,7 @@
   "flash.text.TextFormatAlign": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8292,10 +9961,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8319,9 +9991,10 @@
     "tools/as2c/lib/flash/text/TextFormatAlign.as"
    ]
   },
-  "flash.text.TextLineMetrics": {
+  "flash.text.TextHtml": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8332,10 +10005,53 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "toHtml": "method",
+    "toText": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/TextHtml.as"
+   ]
+  },
+  "flash.text.TextLineMetrics": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8363,6 +10079,7 @@
   "flash.text.TextRender": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8373,10 +10090,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8414,6 +10134,45 @@
    "tests": [],
    "where": []
   },
+  "flash.text.TextRestrict": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "allows": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/text/TextRestrict.as"
+   ]
+  },
   "flash.text.TextSnapshot": {
    "games": [
     "snailiad",
@@ -8439,6 +10198,7 @@
   "flash.text.engine.ElementFormat": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8449,10 +10209,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8480,6 +10243,7 @@
   "flash.text.engine.FontDescription": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8490,10 +10254,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8523,6 +10290,7 @@
   "flash.text.engine.FontLookup": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8533,10 +10301,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8559,6 +10330,7 @@
   "flash.text.engine.FontPosture": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8569,10 +10341,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8595,6 +10370,7 @@
   "flash.text.engine.FontWeight": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8605,10 +10381,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8631,6 +10410,7 @@
   "flash.text.engine.TextBlock": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8641,10 +10421,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8671,6 +10454,7 @@
   "flash.text.engine.TextElement": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8681,10 +10465,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8708,6 +10495,7 @@
   "flash.text.engine.TextLine": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8718,10 +10506,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8749,6 +10540,7 @@
   "flash.ui.ContextMenu": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8759,10 +10551,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8792,6 +10587,7 @@
   "flash.ui.ContextMenuBuiltInItems": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8802,10 +10598,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8837,6 +10636,7 @@
   "flash.ui.ContextMenuItem": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8847,10 +10647,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8878,6 +10681,7 @@
   "flash.ui.GameInput": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8888,10 +10692,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -8914,6 +10721,7 @@
   "flash.ui.Keyboard": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -8924,10 +10732,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -9066,6 +10877,7 @@
   "flash.ui.Mouse": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -9076,10 +10888,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -9110,6 +10925,7 @@
   "flash.ui.MouseCursor": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -9120,10 +10936,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -9149,6 +10968,7 @@
   "flash.ui.MouseCursorData": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -9159,10 +10979,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -9188,6 +11011,7 @@
   "flash.ui.Multitouch": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -9198,10 +11022,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -9231,6 +11058,7 @@
   "flash.ui.MultitouchInputMode": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -9241,10 +11069,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -9281,6 +11112,7 @@
   "flash.utils.Endian": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -9291,10 +11123,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -9316,28 +11151,8 @@
   },
   "flash.utils.Proxy": {
    "games": [
-    "blockscometh",
-    "snailiad",
-    "lava-river",
-    "zfstarlingtd",
-    "starling",
-    "particle-system",
-    "platformgame",
-    "levelup",
-    "whack",
-    "hungryhero",
-    "fearless"
-   ],
-   "members": {},
-   "note": "Dinamik dispatch (getProperty/setProperty/hasProperty/deleteProperty/callProperty/nextName/nextValue) yok",
-   "priority": "High",
-   "status": "unsupported",
-   "tests": [],
-   "where": []
-  },
-  "flash.utils.Timer": {
-   "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -9348,10 +11163,65 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "callProperty": "method",
+    "deleteProperty": "method",
+    "getDescendants": "method",
+    "getProperty": "method",
+    "hasProperty": "method",
+    "isAttribute": "method",
+    "nextName": "method",
+    "nextNameIndex": "method",
+    "nextValue": "method",
+    "setProperty": "method"
+   },
+   "note": "the API inventory says missing (High): Dinamik dispatch (getProperty/setProperty/hasProperty/deleteProperty/callProperty/nextName/nextValue) yok",
+   "priority": "High",
+   "status": "partial",
+   "tests": [
+    "T_ProxyClass"
+   ],
+   "where": [
+    "tools/as2c/lib/flash/utils/Proxy.as"
+   ]
+  },
+  "flash.utils.Timer": {
+   "games": [
+    "anodyne",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -9385,6 +11255,7 @@
   "flash.utils.TimerQueue": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -9395,10 +11266,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",
@@ -9424,6 +11298,7 @@
   "flash.xml.XMLNode": {
    "games": [
     "anodyne",
+    "bigpixelracing",
     "blockscometh",
     "canabalt",
     "collisionsdemo",
@@ -9434,10 +11309,13 @@
     "flxcollisions",
     "flxinvaders",
     "flxteroids",
+    "growcube",
     "helloworld",
     "kingdom",
     "levelup",
+    "microputt",
     "mode",
+    "nayasquest",
     "particlesdemo",
     "pathfinding",
     "replaydemo",

@@ -116,9 +116,6 @@ memory and the largest textures.
 | `reflect.py` | tables for access by name (`game/gen/reflect.c`) and the class list (`classes.c`) |
 | `as2c.py` | the command; writes `game/gen/*.c`, `gen.h`, `gen_report.txt` |
 
-A review of the tool from 2026-11-16 (a snapshot: test results, findings, priorities) is in
-[`audit/AS2C_REVIEW_2026-11-16.md`](../../audit/reports/AS2C_REVIEW_2026-11-16.md).
-
 ## Running it
 
 `python tools/port.py --game ../<game> gen` (in the flashporter folder) runs as2c with the settings
@@ -251,7 +248,7 @@ listed here.)
 | a test that draws an embedded picture got an empty one ("missing embedded image ... .argb") | the runner pointed Embed_root at cases/, where pictures are .png only; the engine reads .png.argb (port.py assets) | run_tests.py `embed_files()`: cases/pics -> build/files/pics with every .png converted |
 | tilemapdemo: corner tiles looked cut, the whole map 1 px up-left (PC and 3DS alike) (test T_Pixels) | `BitmapData.copyPixels` floored the destination point; Flash cuts it toward zero, and Flixel adds +-0.0000001 away from zero expecting that: a map at 0 (-0.0000001) went to -1 | flash.c and flash/gpu.c: `trunc()` for the destination point. Found with an independent reference (Flixel autoTile in Python), not by PC = 3DS |
 | labelled `break outer` / `continue outer` did the wrong loop (test T_Labels) | the parser kept the label but `s_Break`/`s_Continue` ignored it, so the C got a plain `break`/`continue` for the nearest loop | emit.py `begin_label`/`end_label`/`loop_labels`: a labelled loop gets `_lblN_cont` at the end of its body and `_lblN_end` after it; labelled jumps use `goto` and leave only the try blocks above the target loop. T_Labels passes on PC (ASAN + collector stress) and 3DS |
-| int.MAX + 1 was -2147483648, `uint > -1` false, `-int.MIN` overflowed (test T_IntMath; found by the three-way comparison, audit/converters/AS2C_THREE_WAY_2026-11-19.md) | int + int was C `int32_t` arithmetic (undefined behaviour on overflow, and the wrong Number); C turned the -1 into 0xFFFFFFFF | emit.py: + and - in `int64_t` (exact), * as a double (int64 only by a small constant), cut on store; mixed-sign compares in int64; gcc builds get `-fwrapv` |
+| int.MAX + 1 was -2147483648, `uint > -1` false, `-int.MIN` overflowed (test T_IntMath; found by the three-way comparison with ax3 and as3-js) | int + int was C `int32_t` arithmetic (undefined behaviour on overflow, and the wrong Number); C turned the -1 into 0xFFFFFFFF | emit.py: + and - in `int64_t` (exact), * as a double (int64 only by a small constant), cut on store; mixed-sign compares in int64; gcc builds get `-fwrapv` |
 | web only: `int(3000000000 * n - m)` 1024 off (test T_Fuzz16, `run_tests.py --web`) | clang joined the product and the difference into one rounding | `-ffp-contract=off` in the web and gcc/clang builds (port.py, run_tests.py) |
 | `"1" === 1` true, `switch ("7") { case 7: }` matched (test T_Equality) | strict equality compared as strings | `any_strict_eq`; switch cases use ===; String == number compares numbers |
 | `Vector.<int>.push(1.7)` stored 1.7, `String(null)` gave NULL (test T_Vector) | the element type was dropped; String() was a plain store | element type applied on store and read (as as3-js's analyzer does); `as3_String` / `any_String` |
@@ -335,14 +332,11 @@ a Flixel Keyboard can both be used. What is there, roughly:
   DisplacementMapFilter go through flash/filters.c, as does perlinNoise with its stitch option),
   AIR classes that report "not supported" as AIR does.
 
-[audit/converters/AS2C_THREE_WAY_2026-11-19.md](../../audit/converters/AS2C_THREE_WAY_2026-11-19.md) compares the tool with ax3 and as3-js construct by construct (2026-11-19).
-
 ## Known limits
 
 * The collector is conservative (the C stack is scanned for anything that looks like a pointer).
   Translated builds use incremental collection. An allocation can trigger a collection within
   the frame.
-  [GC timing evidence](../../audit/PERFORMANCE_FINDINGS.md)
 * `dyn_get` on an untyped value finds the member by name; each call site remembers the last class
   and slot (`As3DynSite`), so a loop over objects of one class is fast, mixed classes are slower.
 * `with` and getters that are overridden as fields are not supported; they are reported as

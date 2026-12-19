@@ -1,4 +1,4 @@
-/* AVM1 (AS2) virtual machine: the first slices (audit/plans/AS2_PLAN.md F2).
+/* AVM1 (AS2) virtual machine: the first slices (audit/plans/AVM1.md).
  *
  * AVM1 is a stack machine. This runs an action block over the AS3 value
  * model (Any, As3List, As3Dict): the stack, four registers and a scope object

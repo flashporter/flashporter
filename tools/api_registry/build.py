@@ -2,7 +2,7 @@
 """Builds tools/api_registry/flash_api.json from what already exists (docs/MIMARI_HEDEFLER.md 2.3):
 
   tools/as2c/lib, lib_native, flash/*.c   the classes a source defines (status implemented)
-  audit/converters/missing_flash_api.csv  the classes known missing (status unsupported)
+  tools/api_registry/missing_flash_api.csv  the classes known missing (status unsupported)
   game/gen_report.txt                    which game links a class (written, not "not linked")
   tests/cases/T_*.as                     the tests that name a class
 
@@ -24,7 +24,7 @@ sys.path.insert(0, str(ENGINE / "tools"))
 from all_games import game_folders  # noqa: E402  the games list, read once
 LIB = ENGINE / "tools/as2c/lib"
 LIB_NATIVE = ENGINE / "tools/as2c/lib_native"
-CSV = ENGINE / "audit/converters/missing_flash_api.csv"
+CSV = ENGINE / "tools/api_registry/missing_flash_api.csv"
 OUT = Path(__file__).resolve().parent / "flash_api.json"
 
 STATUSES = ("implemented", "partial", "stub", "unsupported", "platform-limited")

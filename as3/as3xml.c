@@ -490,7 +490,7 @@ static As3Xml *xml_element(const char **pp, XmlNames *known, int depth)
 			const char *e = strchr(p, '<');
 			p = e ? e : p + strlen(p);
 			/* XML.ignoreWhitespace (true by default): a text node loses its leading and trailing white space,
-			   so <a>  hi  </a> reads as "hi" (ECMA-357 10.3.1; audit/reports/XML_AUDIT_2026-12-08.md X-08). CDATA keeps its spaces. */
+			   so <a>  hi  </a> reads as "hi" (ECMA-357 10.3.1). CDATA keeps its spaces. */
 			const char *t1 = p;
 			while (t1 > t0 && (t1[-1] == ' ' || t1[-1] == '\t' || t1[-1] == '\n' || t1[-1] == '\r')) {
 				t1--;

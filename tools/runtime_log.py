@@ -19,7 +19,7 @@ between the two logs is shown but left out of the averages: it is another worklo
 
 What it does NOT tell you:
 - Under a test script without `realtime 1`, every screen loop runs one Flash frame, so `flash fps` is the test's clock,
-  not the game's speed (audit/PERFORMANCE_FINDINGS.md PF-01). The summary says so when the log has autotest=1.
+  not the game's speed (audit/RUNTIME_LOG.md PF-01). The summary says so when the log has autotest=1.
 - `gpu play` includes the wait for the screen: a 30 fps game shows ~30 ms there at 60 Hz (PF-02). It is not GPU cost.
 - main_3ds.c writes at most 20 slow frame lines a speed window (the count starts again with every window); the
   last line ("the game was left at frame ...") has the full count.

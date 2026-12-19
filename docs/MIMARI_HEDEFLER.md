@@ -211,7 +211,7 @@ override, headers...). 3DS koşusu `--3ds` ile Azahar'da.
 | 3 | `As3Array` büyümesi 32-bit'te taşıyor | (çözüldü) `as3/as3.h:404-425` (`as3_size_mul` 65); yol `as3/as3rt.c:1883` | P1 |
 | 4 | Flixel tutkalı çekirdekte | `port_hooks.h`, `flash_port.c`, `all_games.py`, `as2c.py` (`--library`) | P2 |
 | 5 | `port.json` şemasız, sürümsüz | (kısmen) `tools/game_schema.py` var; sürüm alanı yok | P2 |
-| 6 | API envanteri dağınık; uyumluluk raporu yok | `missing_flash_api.csv` (76 kayıt), `gen_report.txt` | P2 |
+| 6 | API envanteri dağınık; uyumluluk raporu yok | `missing_flash_api.csv` (74 kayıt), `gen_report.txt` | P2 |
 | 7 | BitmapData durum makinesinin invariant'ları yok | `flash/flash.h:148-212, 251-302` | P2 |
 | 8 | Yazı bariyeri kararı C metninden | (çözüldü) `tools/as2c/emit.py:700` (`wb_assign` `into_block` alıyor) | P3 |
 | 9 | C header analizi regex tabanlı | `tools/as2c/model.py:353` (`PROTO_RE` 66, `FIELD_RE` 69) | P3 |
@@ -356,7 +356,7 @@ tanındı. `port.json`'da bir `schema` sürüm alanı yok; Lock'a şema sürüm�
 
 **Sorun [eksik]:** Envanter dağınık:
 
-- `audit/converters/missing_flash_api.csv`: **76 kayıt**; sütunlar `class,priority,status,used_by_games,notes`.
+- `tools/api_registry/missing_flash_api.csv`: **74 kayıt**; sütunlar `class,priority,status,used_by_games,notes`.
   Örnekler: `flash.utils.Proxy` (High, 11 oyun), `SimpleButton` (5 oyun), `StyleSheet`, `TextRenderer`,
   `TextSnapshot`, `GraphicsPath`, `GraphicsBitmapFill`. (Eski belgelerdeki 219 sayısı bu dosyayla uyuşmuyor.)
 - `gen_report.txt`: bağlanmayan sınıflar, dinamik sınıf aramaları, tanımsız adlar, TODO, eksik motor

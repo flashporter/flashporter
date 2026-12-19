@@ -6,7 +6,7 @@
 **Durum:** Plan/denetim. Bu belge yazılırken **kod değiştirilmedi**.
 **Dil:** Türkçe (audit kuralı). Teknik adlar İngilizce.
 
-> Telemetri tarafı için [telemetri planı](TELEMETRY_PLAN_AUDIT_2026-12-15.md), PHP uçları için [vanilla PHP arka uç denetimi](TELEMETRY_PHP_BACKEND_AUDIT_2026-12-15.md).
+> Telemetri tarafı için [telemetri planı](TELEMETRY.md), PHP uçları için [vanilla PHP arka uç denetimi](TELEMETRY_PHP.md).
 
 ---
 

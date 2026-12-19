@@ -6,7 +6,7 @@
 **Durum:** Plan/denetim. Bu belge yazılırken **kod değiştirilmedi, sunucu kurulmadı, hiçbir veri toplanmadı**.
 **Dil:** Türkçe (audit kuralı). Teknik adlar İngilizce.
 
-> Satır numaraları ve dosya yolları 15 Aralık 2026 ağacına aittir. Ayrıntılı PHP uçları ve depolama için [vanilla PHP arka uç denetimi](TELEMETRY_PHP_BACKEND_AUDIT_2026-12-15.md) raporuna bakın.
+> Satır numaraları ve dosya yolları 15 Aralık 2026 ağacına aittir. Ayrıntılı PHP uçları ve depolama için [vanilla PHP arka uç denetimi](TELEMETRY_PHP.md) raporuna bakın.
 
 ---
 

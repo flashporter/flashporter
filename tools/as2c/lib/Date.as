@@ -15,7 +15,7 @@ package
 			second:Number = 0, millisecond:Number = 0)
 		{
 			// (by isNaN(month): reading arguments.length here exposed an as3_argc
-			// quirk in a compound expression - see audit/reports/DATE_AUDIT_2026-12-08.md)
+			// quirk in a compound expression)
 			if (yearOrTimevalue == null && isNaN(month))
 				_t = NativeClock.now();
 			else if (isNaN(month)) {

@@ -452,7 +452,7 @@ def api_check():
     import json
     reg = json.loads((ENGINE / "tools/api_registry/flash_api.json").read_text(encoding="utf-8"))
     inventory = set()
-    with (ENGINE / "audit/converters/missing_flash_api.csv").open(encoding="utf-8", newline="") as f:
+    with (ENGINE / "tools/api_registry/missing_flash_api.csv").open(encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):
             inventory.add(row["class"][:-2] if row["class"].endswith(".*") else row["class"])
     problems = []

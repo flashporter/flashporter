@@ -8,7 +8,7 @@ package
 	import flash.display.Stage;
 	import flash.events.MouseEvent;
 
-	// GAP-04 (audit/converters/AS2C_GAP_REPORT.md): SimpleButton and its four states.
+	// SimpleButton and its four states.
 	// First what can be observed of the class itself: construction, state preservation,
 	// defaults, mutation and inheritance. Then the behaviour:
 	// * hitTestPoint tests the state drawn now; the mouse (mouseTargetAt) goes by
