@@ -319,6 +319,9 @@ It needs two programs that devkitPro does not bring, makerom (3DSGuy/Project_CTR
 
 To test the .cia's program in the emulator without installing it: `port.py cia --cxi`, then `port.py azahar --cxi`.
 
+A .cia's RomFS is packed by makerom, which on Linux mangles file names with non-ASCII bytes; `port.py cia` stages the
+assets under ASCII names for it (`safe_romfs` in port.py, mistake 83). The `.3dsx` is not affected.
+
 ### 5.1 What a person played: recordings, problems, tests
 
 A play leaves in `plays/<number>/`: `play.txt` (the recording), the `.sol` files it began with, the log files (moved
@@ -1131,3 +1134,12 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     console's. A packed bitmap unpacked whole (`BitmapData_pixelsNow` of one with `packed`) is an engine bug; an
     embedded picture read whole (`embed_read_file`) has more than 256 colours and goes into the game's notes with its
     size. Run `port.py run`, not an older exe: an exe built before a fix showed the 4.8 MB block that was already gone.
+83. **A file name with a byte over 127 is not found in a .cia's ROMFS** (Naya's Quest on the real 3DS, 2026-12-19). makerom
+    on Linux (v0.19.0) writes a UTF-8 name's byte count as its UTF-16 length (`oschar.c` uses `os_strlen`), so its
+    RomFS entry for `_assets/59_§6_menu_mp3$….mp3.dsp` has a different name length than libctru looks for; the
+    `.3dsx` made by 3dsxtool and Azahar's runs were fine. The sounds.idx header still loaded, then `dsp_ready` could not
+    open the file: runtime.log showed `sound: 1 plays, 1 failed, 0 files missing, 0 of 6 read ahead`, Sound.play returned
+    null and the game's music class got TypeError #1009 at its first play (black top screen). `port.py cia` now uses
+    `safe_romfs`: every file is hard-linked in `build/.../romfs_safe` under an ASCII name with `%XX` for each such byte
+    (`as3rt.c as3_embed_path` opens that name first), and Sound.play returns a silent SoundChannel when a sound cannot
+    be played (test T_SoundSilentChannel, tools/tests/test_romfs_safe.py).

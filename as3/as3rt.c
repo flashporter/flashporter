@@ -4489,15 +4489,61 @@ const char *as3_embed_rel(const char *name)
 	return name;
 }
 
+/* ROMFS file names made by makerom on Linux: it writes a UTF-8 name's byte count where the UTF-16 length
+   belongs (oschar.c os_strlen), so a name with a byte >= 128 (Naya's Quest's § sound and picture names) gets an
+   entry the console's ROMFS never finds (libctru compares name lengths; 2026-12-19). tools/port.py safe_romfs,
+   for a .cia, stages every file under its ASCII name with bytes outside printable ASCII (and %) as %XX;
+   as3_embed_path tries that name before the name as written. */
+static void embed_safe_rel(char *out, size_t room, const char *rel)
+{
+	static const char hex[] = "0123456789ABCDEF";
+	size_t k = 0;
+	for (const unsigned char *p = (const unsigned char *)rel; *p != 0; p++) {
+		unsigned char c = *p;
+		if (c >= 32 && c < 127 && c != '%') {
+			if (k + 1 >= room) {
+				break;
+			}
+			out[k++] = (char)c;
+		} else {
+			if (k + 3 >= room) {
+				break;
+			}
+			out[k++] = '%', out[k++] = hex[c >> 4], out[k++] = hex[c & 15];
+		}
+	}
+	out[k] = 0;
+}
+
 void as3_embed_path(char *out, size_t room, const char *name, const char *suffix)
 {
-	const char *rel = as3_embed_rel(name);
+	const char *raw = as3_embed_rel(name);
+	const char *rel = raw;
+	char safe[600];
+	embed_safe_rel(safe, sizeof safe, raw);
+	bool safeDiff = strcmp(safe, raw) != 0;
 #ifdef _WIN32
 	char ansi[512];
 	rel = ansi_name(rel, ansi, sizeof ansi);
 #endif
 	if (NativeText_language[0] != 0) {
+		if (safeDiff) {
+			snprintf(out, room, "%s/lang/%s/%s%s", Embed_root, NativeText_language, safe, suffix);
+			FILE *f = fopen(out, "rb");
+			if (f != NULL) {
+				fclose(f);
+				return;
+			}
+		}
 		snprintf(out, room, "%s/lang/%s/%s%s", Embed_root, NativeText_language, rel, suffix);
+		FILE *f = fopen(out, "rb");
+		if (f != NULL) {
+			fclose(f);
+			return;
+		}
+	}
+	if (safeDiff) {
+		snprintf(out, room, "%s/%s%s", Embed_root, safe, suffix);
 		FILE *f = fopen(out, "rb");
 		if (f != NULL) {
 			fclose(f);

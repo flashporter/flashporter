@@ -2374,6 +2374,47 @@ def cmd_web(_a):
 
 # ---------------------------------------------------------------------------- CIA
 
+def safe_embed_name(rel):
+    """the ASCII path as3rt.c as3_embed_path tries for a file whose path has bytes outside printable ASCII (or %): %XX"""
+    out = []
+    for c in rel.encode("utf-8"):
+        if 32 <= c < 127 and c != 37:
+            out.append(chr(c))
+        else:
+            out.append("%%%02X" % c)
+    return "".join(out)
+
+
+def safe_romfs():
+    """ROMFS for makerom: on Linux makerom writes a UTF-8 name's byte count where the UTF-16 length belongs
+    (oschar.c os_strlen), so a file name with a byte >= 128 (Naya's Quest's 6 sounds and 2 pictures with §) gets a
+    RomFS entry the console never finds (libctru compares name lengths; 2026-12-19). Returns ROMFS unchanged when
+    every name is plain ASCII; otherwise every file is hard-linked under its safe name in build/.../romfs_safe
+    (only those names: makerom then sees ASCII alone), which as3rt.c as3_embed_path tries before the name as written."""
+    files = [(f, f.relative_to(ROMFS).as_posix()) for f in sorted(ROMFS.rglob("*")) if f.is_file()]
+    changed = [(f, rel) for f, rel in files if safe_embed_name(rel) != rel]
+    if not changed:
+        return ROMFS
+    out = BUILD / "romfs_safe"
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    seen = {}
+    for f, rel in files:
+        safe = safe_embed_name(rel)
+        if safe in seen and seen[safe] != rel:
+            fail("ROMFS names %s and %s get the same safe name %s" % (seen[safe], rel, safe))
+        seen[safe] = rel
+        dst = out / safe
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(f, dst)
+        except OSError:
+            shutil.copy2(f, dst)
+    print("  romfs: %d name(s) with non-ASCII bytes staged under ASCII names in %s" % (len(changed), out.relative_to(ROOT).as_posix()))
+    return out
+
+
 def cmd_cia(a):
     """release/<name>.cia from the last build: the same program and data as the .3dsx, installed on the HOME menu"""
     from home import cia
@@ -2383,8 +2424,9 @@ def cmd_cia(a):
         fail("build first: python tools/port.py --game %s build" % ROOT)
     out = work / (NAME + ".cxi") if a.cxi else ROOT / "release" / (NAME + ".cia")
     out.parent.mkdir(exist_ok=True)
+    romfs = safe_romfs()
     try:
-        info = cia.make(out, elf, smdh, ROMFS, ROOT / "home/3ds/banner.png", work, NAME, TITLE, CFG.get("author", "as2c"), PCFG.get("cia", {}))
+        info = cia.make(out, elf, smdh, romfs, ROOT / "home/3ds/banner.png", work, NAME, TITLE, CFG.get("author", "as2c"), PCFG.get("cia", {}))
     except cia.CiaError as e:
         fail(str(e))
     print("BUILT %s (%.1f KB), title ID 00040000%08X, %s" % (out, out.stat().st_size / 1024, info["id"] << 8, info["code"]))

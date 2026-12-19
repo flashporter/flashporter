@@ -126,7 +126,7 @@ package flash.media
 			if (_pcm != null)
 				return begin(SoundBackend.fromBytes(_pcm, 0, _pcm.length, 16, _pcmChannels, _pcmRate), startTime, loops, sndTransform);
 			if (_id < 0)
-				return null;
+				return new SoundChannel(); // ADAPTATION: silent, not null when its file did not load
 			return begin(_id, startTime, loops, sndTransform);
 		}
 
@@ -152,12 +152,16 @@ package flash.media
 
 		private static function begin(id:int, startTime:Number, loops:int, sndTransform:SoundTransform):SoundChannel
 		{
+			// ADAPTATION: Flash returns null when there is no sound or the sound card has no free channel. A 3DS
+			// sound that failed to load or play (missing file, no free channel) still gives a silent channel, so
+			// a program that attaches its listener to what play() returns (Naya's Quest's music class: the
+			// console's black screen, TypeError #1009 at its first play, 2026-12-19) goes on without sound.
 			if (id < 0)
-				return null;
+				return new SoundChannel();
 			var t:SoundTransform = sndTransform != null ? sndTransform : new SoundTransform();
 			var voice:int = SoundBackend.play(id, startTime, loops, t.volume * SoundMixer.soundTransform.volume, t.pan);
 			if (voice < 0)
-				return null; // Flash: null when the sound card has no free channel
+				return new SoundChannel();
 			return SoundChannel.start(voice, t);
 		}
 

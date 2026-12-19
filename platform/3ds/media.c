@@ -409,9 +409,10 @@ static int load_now(const char *embedName, Number *lengthMs)
 	memset(s, 0, sizeof *s);
 	snprintf(s->name, sizeof s->name, "%s", embedName);
 	s->music = strstr(embedName, "/music/") != NULL;
-	const char *rel = as3_embed_rel(embedName); /* as3rt.h: as sound_backend.c SoundBackend_exists finds it */
-	/* "/assets/sound/hit.mp3" -> <root>/assets/sound/hit.mp3.dsp, else .pcm */
-	snprintf(s->path, sizeof s->path, "%s/%s.dsp", Embed_root, rel);
+	const char *rel = as3_embed_rel(embedName); /* the index's names: as3rt.h, sound_backend.c SoundBackend_exists */
+	/* "/assets/sound/hit.mp3" -> <root>/assets/sound/hit.mp3.dsp, else .pcm (a non-ASCII name under its safe
+	   ROMFS name: as3rt.c as3_embed_path, port.py safe_romfs) */
+	as3_embed_path(s->path, sizeof s->path, embedName, ".dsp");
 	const uint8_t *head = index_find(rel);
 	FILE *f = NULL;
 	if (head != NULL && load_dsp(s, head, DSP_HEAD)) {
@@ -429,7 +430,7 @@ static int load_now(const char *embedName, Number *lengthMs)
 		Media_loadFailed++;
 	}
 	if (f == NULL) {
-		snprintf(s->path, sizeof s->path, "%s/%s.pcm", Embed_root, rel);
+		as3_embed_path(s->path, sizeof s->path, embedName, ".pcm");
 		f = fopen(s->path, "rb");
 		if (!f) {
 			Media_loadFailed++;
