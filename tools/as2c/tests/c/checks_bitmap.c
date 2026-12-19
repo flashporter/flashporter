@@ -73,6 +73,71 @@ static int check_pack_view(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @view_temp: a small part copied out of a much larger picture made for the moment and then dropped keeps no hold on
+   that picture (flash.c copy_as_view). Naya's Quest makes each letter of its big fonts so: a 96x96 picture, a 24x48 part
+   of it kept; as views the 512 letters held 50 MB of dropped pictures and the game ran out of memory at its first frame
+   in a 64 MB console (2026-12-19). A second part of the same picture (a sprite sheet's frames) is still a view. */
+static int check_view_temp(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	enum { LETTERS = 200 };
+	BitmapData *kept[LETTERS]; /* on the stack: the collector sees them */
+	for (int i = 0; i < LETTERS; i++) {
+		BitmapData *big = BitmapData_new(96, 96, true, 0);
+		BitmapData_setPixel32(big, 1, 1, 0xFF00FF00u + (uint32_t)i);
+		BitmapData *letter = BitmapData_new(24, 48, true, 0);
+		BitmapData_copyPixels(letter, big, Rectangle_new(0, 0, 24, 48), Point_new(0, 0), false);
+		kept[i] = letter;
+		big = NULL;
+	}
+	as3_gc_collect();
+	as3_gc_collect();
+	/* the letters themselves: 200 x 4.5 KB; the dropped pictures were 200 x 36 KB */
+	printf("live after %d letters: %u KB\n", LETTERS, (unsigned)as3_gc_lastLiveKB);
+	if (as3_gc_lastLiveKB > 3000) { return 1; }
+	BitmapData *first = kept[7];
+	if (BitmapData_getPixel32(first, 1, 1) != 0xFF00FF07u) { printf("a letter lost its pixels\n"); return 1; }
+	/* a sheet: its second frame is a view again */
+	BitmapData *sheet = BitmapData_new(64, 64, true, 0);
+	BitmapData_setPixel32(sheet, 17, 1, 0xFF0000FFu);
+	BitmapData *frameA = BitmapData_new(16, 16, true, 0), *frameB = BitmapData_new(16, 16, true, 0);
+	BitmapData_copyPixels(frameA, sheet, Rectangle_new(0, 0, 16, 16), Point_new(0, 0), false);
+	BitmapData_copyPixels(frameB, sheet, Rectangle_new(16, 0, 16, 16), Point_new(0, 0), false);
+	if (frameB->viewPixels == NULL) { printf("the sheet's second frame is not a view\n"); return 1; }
+	if (BitmapData_getPixel32(frameB, 1, 1) != 0xFF0000FFu) { printf("the second frame shows the wrong pixels\n"); return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @pack_part: a part of a PACKED picture copied where it is no view (it reaches past the picture's edge) unpacks only
+   that part, not the whole picture (flash.c BitmapData_copyPixels). Naya's Quest cuts its 1280x960 sprite sheet into
+   30x20 frames of 64x64, half of them past its edge: the whole sheet was unpacked, 4.8 MB in one piece, and a console
+   with 64 MB had no such piece left (2026-12-19). */
+static int check_pack_part(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData *sheet = BitmapData_new(128, 64, true, 0);
+	BitmapData_fillRect(sheet, Rectangle_new(0, 0, 64, 64), 0xFFFF0000u);
+	BitmapData_fillRect(sheet, Rectangle_new(64, 0, 64, 64), 0xFF0000FFu);
+	BitmapData_pixelsNow(sheet);
+	for (int i = 0; i < 5000 && sheet->packed == NULL; i++) BitmapData_packIdle();
+	if (sheet->packed == NULL) { printf("the sheet was never packed\n"); return 1; }
+	BitmapData *frame = BitmapData_new(64, 64, true, 0);
+	BitmapData_copyPixels(frame, sheet, Rectangle_new(64, 32, 64, 64), Point_new(0, 0), false); /* half past the edge */
+	uint32_t in = BitmapData_getPixel32(frame, 1, 1), out = BitmapData_getPixel32(frame, 1, 40);
+	printf("the frame: %08x inside, %08x past the edge; the sheet unpacked %d\n", (unsigned)in, (unsigned)out, sheet->pixels != NULL);
+	if (in != 0xFF0000FFu || out != 0) { return 1; }
+	if (sheet->pixels != NULL) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @pack_age: flash.c packIdle: a new bitmap's idle frames */
 static int check_pack_age(int argc, char **argv)
 {

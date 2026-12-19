@@ -290,6 +290,10 @@ static int check_gfx_glyph_tint(int argc, char **argv)
 	BitmapData *shown = BitmapData_new(8, 8, false, 0x000000);
 	BitmapData_pixelsNow(shown);
 	Rectangle eight = Rectangle_new(0, 0, 8, 8);
+	/* a letter taken from it once before: the first small part of a much larger picture is a copy, the next ones
+	   views (flash.c copy_as_view, @view_temp); a game's font gives many letters */
+	BitmapData *before = BitmapData_new(8, 8, true, 0);
+	BitmapData_copyPixels(before, big, Rectangle_new(8, 0, 8, 8), Point_new(0, 0), false);
 	bool packed = false;
 	uint32_t got[2];
 	for (int k = 0; k < 2; k++) {
@@ -1145,6 +1149,47 @@ static int check_ripple_slant(int argc, char **argv)
 	}
 	printf("%d commands with %d pieces; %d pixels differ from the CPU filter\n", commands, strips, differ);
 	if (differ != 0 || commands != 2 || strips > 4 * H) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @text_smooth: DisplayObject.drawContent: a text's layer on the stage picture is drawn smoothed while the top screen
+   shows the stage smaller than it is (DisplayObject.layerSmooth, flash_port.c). Copied as it was, the GPU showed it at
+   0.81 with every fifth column left out: Microputt's message box read "Flosh" and "fhe" (2026-12-19) */
+static int check_text_smooth(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	int fails = 0;
+	for (int smooth = 0; smooth < 2; smooth++) {
+		BitmapData *stage = BitmapData_new(120, 40, false, 0xFFFFFFFFu);
+		Gpu_beginFrame(stage);
+		DisplayObject_layersBegin();
+		DisplayObject_layerTarget = stage;
+		DisplayObject_layerSmooth = smooth != 0;
+		Gpu_recording = true;
+		TextField *t = TextField_new();
+		TextField_set_text(t, "Flash games");
+		Matrix m = {1, 0, 0, 1, 4, 4};
+		int before = Gpu_list.count;
+		DisplayObject_drawContent((DisplayObject *)t, stage, &m, NULL);
+		Gpu_recording = false;
+		int drawn = 0, smoothed = 0;
+		for (int i = before; i < Gpu_list.count; i++) {
+			if (Gpu_list.cmds[i].target == NULL && Gpu_list.cmds[i].src != NULL) {
+				drawn++;
+				smoothed += Gpu_list.cmds[i].smooth != 0;
+			}
+		}
+		printf("layerSmooth %d: %d draws of the text, %d smoothed\n", smooth, drawn, smoothed);
+		if (drawn != 1 || smoothed != smooth) {
+			fails++;
+		}
+		DisplayObject_layerTarget = NULL;
+		DisplayObject_layerSmooth = false;
+	}
+	if (fails != 0) {
+		return 1;
+	}
 	printf("ok\n");
 	return 0;
 }

@@ -2508,6 +2508,18 @@ static bool copy_as_view(BitmapData *self, const BitmapData *source, Rectangle r
 		r.x < 0 || r.y < 0 || r.x + r.width > source->width || r.y + r.height > source->height || self->width <= 0 || self->height <= 0) {
 		return false;
 	}
+	/* A SMALL PART OF A MUCH LARGER PICTURE (a quarter of it or less): a view keeps the whole of that picture's pixels for
+	   as long as the part lives, though the program may drop the picture at once. Naya's Quest makes each letter of its
+	   big fonts from a 96x96 picture made for it: as views its 512 letters held 50 MB of dropped pictures, and the game
+	   ran out of memory at its first frame on a console with 64 MB (2026-12-19, tests @view_temp). So the first such
+	   part is copied; a picture asked for a second part (a sprite sheet and its frames) is kept anyway, and its parts
+	   are views from then on. Only a picture with pixels of its own (made and drawn by the program): a packed or
+	   embedded one would have to be unpacked whole for the copy (Naya's 1280x960 sprite sheet: 4.8 MB at once). */
+	if (source->pixels != NULL && !source->viewAsked &&
+		(int64_t)self->width * self->height * 4 <= (int64_t)source->width * source->height) {
+		((BitmapData *)source)->viewAsked = true;
+		return false;
+	}
 	uint32_t *block;
 	bool packedBlock = false;
 	const void *of = source;
@@ -2813,7 +2825,12 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 		return;
 	}
 	BITMAP_PIXELS(self);
-	BITMAP_PIXELS(source);
+	if (source->packed == NULL || source == self) {
+		/* a packed source: below, only the part asked for. Made whole here, the branch below never ran: Naya's
+		   1280x960 sprite sheet, cut into frames half past its edge, was unpacked whole (4.8 MB, no such piece in a
+		   console's 64 MB, 2026-12-19, tests @pack_part) */
+		BITMAP_PIXELS(source);
+	}
 	if (source->pixels == NULL && source->packed != NULL && source != self) {
 		/* a PACKED source (flash.h): only the part asked for is unpacked, into a bitmap of its own. Making the
 		   whole sheet's pixels for one frame unpacked Snailiad's 1280x256 player sheet (1.25 MB) at every

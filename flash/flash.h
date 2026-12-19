@@ -226,6 +226,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	int32_t viewStride, viewX, viewY; /* ... the block's row length, the part's corner */ \
 	bool pixelsShared; /* views look at these pixels: a write makes them this bitmap's own first */ \
 	uint8_t viewUnshares; /* how often a write had to copy them: written often, it gets no more views */ \
+	bool viewAsked; /* a small part of it was copied once: the next small part is a view (flash.c copy_as_view) */ \
 	uint32_t *packed; /* while pixels == NULL: PACKED (flash.h): [colours][palette][an index byte a pixel] */ \
 	struct { /* PACKED (flash.c): the list of bitmaps that may be packed, and when (audit T1: grouped) */ \
 		uint32_t slot; /* its place + 1 in that list, 0 = none */ \

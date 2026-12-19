@@ -1158,6 +1158,11 @@ package flash.display
 		// PortHooks_layered): a picture of many children (SwfClip) would have one depth for all of them, so none is made
 		public static var bakeOff:Boolean = false;
 		public static var bakeBudget:int = BAKES_PER_FRAME;
+		// ADAPTATION: the top screen shows the stage smaller than it is (platform/flash/flash_port.c, a 494 px stage on the 400 px
+		// screen): text and vector shapes drawn pixel by pixel at the stage's size were shown with every fifth column and row
+		// left out, and their letters broke (Microputt's message box, 2026-12-19). Their layers are drawn smoothed then, as
+		// the PC's picture of the screen is
+		public static var layerSmooth:Boolean = false;
 		private static var layerFrame:int = 0;
 
 		// the key of what renderContent draws, when only it decides (-1: no cache; Sprite, Shape: their
@@ -1248,13 +1253,14 @@ package flash.display
 						_cacheHasM = true;
 						_cacheFrame = layerFrame;
 					}
-					if (ct == null || (ct.redMultiplier == 1 && ct.greenMultiplier == 1 && ct.blueMultiplier == 1 && ct.alphaMultiplier == 1)) {
+					var plain:Boolean = ct == null || (ct.redMultiplier == 1 && ct.greenMultiplier == 1 && ct.blueMultiplier == 1 && ct.alphaMultiplier == 1);
+					if (plain && !(layerSmooth && target == layerTarget)) {
 						_scratchRect.x = 0; _scratchRect.y = 0; _scratchRect.width = w; _scratchRect.height = h;
 						_scratchPt.x = x0; _scratchPt.y = y0;
 						target.copyPixels(_cacheBd, _scratchRect, _scratchPt, null, null, true);
 					} else {
 						_scratchMx.a = 1; _scratchMx.b = 0; _scratchMx.c = 0; _scratchMx.d = 1; _scratchMx.tx = x0; _scratchMx.ty = y0;
-						target.draw(_cacheBd, _scratchMx, ct);
+						target.draw(_cacheBd, _scratchMx, plain ? null : ct, null, null, layerSmooth && target == layerTarget);
 					}
 					return;
 				}
@@ -1267,7 +1273,13 @@ package flash.display
 			renderContent(layer, _scratchLmMx, ct);
 			_scratchRect.x = 0; _scratchRect.y = 0; _scratchRect.width = w; _scratchRect.height = h;
 			_scratchPt.x = x0; _scratchPt.y = y0;
-			target.copyPixels(layer, _scratchRect, _scratchPt, null, null, true);
+			if (layerSmooth && target == layerTarget) {
+				_scratchMx.a = 1; _scratchMx.b = 0; _scratchMx.c = 0; _scratchMx.d = 1; _scratchMx.tx = x0; _scratchMx.ty = y0;
+				_scratchRect.x = x0; _scratchRect.y = y0; // (the layer may be larger: only its w x h part)
+				target.draw(layer, _scratchMx, null, null, _scratchRect, true);
+			} else {
+				target.copyPixels(layer, _scratchRect, _scratchPt, null, null, true);
+			}
 		}
 
 		// a transparent bitmap of at least w x h that is not used yet this frame (a recorded command

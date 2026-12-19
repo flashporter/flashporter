@@ -123,6 +123,11 @@ A check you did not do is a check you must not claim. Go from cheap to expensive
    clock: for real speed put `realtime 1` in the script (guide 5).
 7. The emulator is not the console: it is faster at reading the card, its video memory starts empty, it does not
    crash where the console does (guide section 8). Say "Azahar", never "3DS", for what you saw there.
+8. **64 MB, always.** Azahar gives a game 96-124 MB, but the console often gives only 64 MB (~44 MB of heap, 12 MB
+   of linear memory), even to an installed `.cia` (guide 8, mistake 81). Before a game or an engine change goes to
+   the console, run it once in Azahar with the small region simulated:
+   `PORT_CFLAGS=-DPORT_SIM_LEFT_KB=56328 python tools/port.py --game ../<name> build`, `deploy`, `azahar`, and look for
+   `OUT OF MEMORY`, `found no room` and `LINEAR MEMORY FULL` in runtime.log. Build and deploy again without it after.
 
 **6.3 The real 3DS**: only a person can do it. Ask the user; give them the `.3dsx`/`.cia` from `release/` and tell
 them what to look at. Their logs come back as `runtime.log` and `plays/` from the card (`plays.py --sd E:\`).
@@ -296,6 +301,8 @@ Each of these cost an agent time on 2026-12-10 or before. When something looks l
     never close a window you did not start.
 13. **Heavy runs one at a time, at low priority** (`PORT_JOBS=4`, idle priority, `all_games --jobs 1`). Two all_games runs
     break each other's builds.
+14. **"Works in Azahar" is not "fits on the console".** The console often gives 64 MB (section 6.2 step 8): Naya's
+    Quest ran in Azahar and was a black screen on the console, out of memory at its first frame (2026-12-19).
 
 **What the user decided (keep to it)**
 - Menus and buttons go on the lower screen, never over the game above.

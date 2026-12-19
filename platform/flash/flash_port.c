@@ -1904,6 +1904,10 @@ void Flash_frame(void)
 		const As3Class *display = as3_class_named("DisplayObject");
 		dyn_callv(any_class(display), "layersBegin", 0, NULL);
 		dyn_set(any_class(display), "bakeOff", any_bool(PortHooks_layered && Stereo_maxShift > 0));
+		/* the top screen shows the stage smaller: text layers smoothed (DisplayObject.layerSmooth, tests @text_smooth) */
+		Number fitS, fitX, fitY;
+		Flash_fit(&fitS, &fitX, &fitY);
+		dyn_set(any_class(display), "layerSmooth", any_bool(fitS < 1));
 		Gpu_recording = true;
 	}
 	part_mark(FLASH_PART_BEGIN);

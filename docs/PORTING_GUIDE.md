@@ -287,6 +287,7 @@ changes); it costs about 1 ms a frame itself. `slider V` runs the same script wi
 | no `fps` lines at all | the program hangs or crashed | compare with `port.py debug` on the PC |
 | `startup (ms):` has a large step | that start-up step is slow (mistake 6) | e.g. `game`: the game loads too much in `create` |
 | `OUT OF MEMORY` | the heap (~100 MB) is full or too broken up | read the `memory:` lines before it and `census.txt` (section 7) |
+| `application region 65536 KB` in the start lines | the console gave the game only 64 MB (~44 MB heap, 12 MB linear): often so, even for a .cia (mistake 81) | try it in Azahar with `PORT_CFLAGS=-DPORT_SIM_LEFT_KB=56328` |
 | the console closes the game at once, no `runtime.log` at all, a Luma dump with `ifsr` 2 and the pc in `svcBreak` | the heaps did not fit: the console gives at most 96 MB to the heap, Azahar more (2026-12-04) | `__wrap___system_allocateHeaps` in `platform/flash/main_3ds.c`: what does not fit goes to the linear heap |
 | `SLOW CARD` | the card needs seconds for every new file (12.6 s on a person's console; probably nearly full): no play is recorded, the log is written rarely | free room on the card, or format it again |
 | `sound: ... failed` grows, or a sound is `off` | no free voice / NDSP channel (a stereo sound takes two of 24), or a missing file | the `sound:` line names what plays |
@@ -1111,3 +1112,11 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     (a Namespace is its URI), `attribute(new QName(uri, local))` finds `prefix:local` by it (`Xml_attrQ`), and
     `x..ns::name` / FFDec's `x..this.ns::name` drop the namespace as `x.ns::name` does. Inkscape SVGs (sodipodi:type) need it.
     CDATA inside an XML literal is one token. An element's own namespace does not filter `x.name` (ADAPTATION).
+81. **The console often gives 64 MB.** Azahar gives a game 96-124 MB; the user's New 3DS gave the installed .cia of Naya's
+    Quest, Microputt, Growcube, LevelUp and Snailiad only the 64 MB region (`application region 65536 KB` in runtime.log;
+    ~44 MB of heap, 12 MB of linear memory), though `tools/home/cia.rsf` asks 124 MB, and Kingdom's .cia got 124 MB
+    (2026-12-13). Naya's Quest ran in Azahar and was black on the console: out of memory at its first frame, its fonts
+    made from dropped 96x96 pictures that views kept alive (flash.c copy_as_view, test @view_temp, 2026-12-19). Before a
+    game or an engine change goes to the console, run it in Azahar with the small region simulated
+    (`PORT_CFLAGS=-DPORT_SIM_LEFT_KB=56328` at `build`, then `deploy`, `azahar`) and read runtime.log for
+    `OUT OF MEMORY`, `found no room` and `LINEAR MEMORY FULL`. Build again without it afterwards.
