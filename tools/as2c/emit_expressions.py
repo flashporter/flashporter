@@ -705,6 +705,8 @@ class EmitExpressions:
             return E(self.todo(n, "@attribute outside an E4X filter"), "String")
         obj = self.expr(n.object)
         key = cstr(n.name) if isinstance(n.name, str) else self.text(self.expr(n.name))
+        if self.is_proxy(obj):  # p.@name of a flash.utils.Proxy: its getProperty with an attribute's name
+            return E("as3_proxyAttribute(%s, %s)" % (self.conv(obj, "*", "Any"), key), "*", "Any")
         if obj.t == "XMLList" and (obj.ct or self.ctype(obj.t)) == "As3List *":
             # x.item.@id: the attributes of every element (as3xml.c XmlList_attrList), "12" for two items as text. It was
             # the first element's ("1"), and its length() undefined. E.val's third item marks the list
@@ -719,8 +721,19 @@ class EmitExpressions:
         first element's, and so would be the count"""
         return E("Xml_attr(%s, %s)" % (obj_c, key), "String", kind="attr", val=(obj_c, key) if one else None)
 
+    def is_proxy(self, obj):
+        """an object whose class extends flash.utils.Proxy. An untyped one (`*`) is taken for XML by the E4X operators"""
+        return obj.t in self.w.classes and self.w.is_subclass(obj.t, "Proxy")
+
+    def set_proxy_attr(self, obj, target, v):
+        """p.@name = v of a flash.utils.Proxy: its setProperty with an attribute's name"""
+        key = cstr(target.name) if isinstance(target.name, str) else self.text(self.expr(target.name))
+        return E("as3_proxySetAttribute(%s, %s, %s)" % (self.conv(obj, "*", "Any"), key, self.conv(v, "*", "Any")), "*", "Any")
+
     def x_Descend(self, n):
         obj = self.expr(n.object)
+        if self.is_proxy(obj):  # p..name: its getDescendants
+            return E("as3_proxyDescendants(%s, %s)" % (self.conv(obj, "*", "Any"), cstr(n.name)), "*", "Any")
         return E("Xml_descendants(%s, %s)" % (self.conv(obj, "XML"), cstr(n.name)), "XMLList")
 
     def x_Filter(self, n):
@@ -944,6 +957,8 @@ class EmitExpressions:
                 return E("List_setLength(%s, %s, %s)" % (lobj.c, self.conv(v, "uint", "uint32_t"), fill), "uint", "uint32_t")
         if target.kind == "Attr":
             obj = self.expr(target.object)
+            if self.is_proxy(obj):
+                return self.set_proxy_attr(obj, target, v)
             key = cstr(target.name) if isinstance(target.name, str) else self.text(self.expr(target.name))
             return E("Xml_setAttr(%s, %s, %s)" % (self.conv(obj, "XML"), key, self.text(v)), "String")
         setter = self.find_setter(target)

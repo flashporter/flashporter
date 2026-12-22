@@ -6493,6 +6493,45 @@ static Any proxy_name(const char *name)
 	return as3_newv(q, 2, args);
 }
 
+/* the QName of an attribute: Proxy.isAttribute tells it by this mark */
+static Any proxy_attribute(const char *name)
+{
+	Any q = proxy_name(name);
+	if (q.tag == ANY_T_OBJ) {
+		dyn_set(q, "attributeName", any_bool(true));
+	}
+	return q;
+}
+
+static void proxy_there(Any proxy)
+{
+	if (proxy.tag != ANY_T_OBJ || proxy.u.p == NULL) {
+		as3_throw(as3_make_error("TypeError", "Error #1009: Cannot access a property or method of a null object reference.", 1009));
+	}
+}
+
+Any as3_proxyAttribute(Any proxy, const char *name)
+{
+	proxy_there(proxy);
+	Any q = proxy_attribute(name);
+	return proxy_call(proxy, "getProperty", 1, &q);
+}
+
+Any as3_proxySetAttribute(Any proxy, const char *name, Any value)
+{
+	proxy_there(proxy);
+	Any args[2] = {proxy_attribute(name), value};
+	proxy_call(proxy, "setProperty", 2, args);
+	return value;
+}
+
+Any as3_proxyDescendants(Any proxy, const char *name)
+{
+	proxy_there(proxy);
+	Any q = proxy_name(name);
+	return proxy_call(proxy, "getDescendants", 1, &q);
+}
+
 Any dyn_get(Any object, const char *name)
 {
 	return dyn_get_in(AS3_SCOPE_ALL, object, name);

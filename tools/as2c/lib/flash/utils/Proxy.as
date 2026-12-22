@@ -1,5 +1,6 @@
 // flash.utils.Proxy: a class whose subclass decides what reading, writing, calling, deleting, `in` and for..in
-// do on the names it does not declare. The runtime calls these methods for such names (as3rt.c proxy_*); each
+// do on the names it does not declare; also p.@name and p..name when p's type is such a class. The runtime calls these methods
+// for such names (as3rt.c proxy_*); each
 // throws IllegalOperationError #2088 unless the subclass overrides it, as Flash's own Proxy does. The methods are
 // in the flash_proxy namespace in Flash; as2c drops namespaces, so they are public here
 package flash.utils
@@ -19,7 +20,8 @@ package flash.utils
 		public function hasProperty(name:*):Boolean { return notImplemented("hasProperty"); }
 		public function deleteProperty(name:*):Boolean { return notImplemented("deleteProperty"); }
 		public function getDescendants(name:*):* { return notImplemented("getDescendants"); }
-		public function isAttribute(name:*):Boolean { return notImplemented("isAttribute"); }
+		// (Flash's own: true for the QName that p.@name gives to getProperty)
+		public function isAttribute(name:*):Boolean { return name is QName && (name as QName).attributeName; }
 		public function nextNameIndex(index:int):int { return notImplemented("nextNameIndex"); }
 		public function nextName(index:int):String { return notImplemented("nextName"); }
 		public function nextValue(index:int):* { return notImplemented("nextValue"); }

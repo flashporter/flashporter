@@ -1274,6 +1274,10 @@ Any dyn_index_set_in(const As3Class *scope, Any object, Any key, Any value);
 Any dyn_call_index_in(const As3Class *scope, Any object, Any key, int argc, const Any *argv); /* object[key](...) */
 bool dyn_has_in(const As3Class *scope, Any object, Any name);
 Any dyn_get(Any object, const char *name);
+/* p.@name, p.@name = value and p..name of a flash.utils.Proxy */
+Any as3_proxyAttribute(Any proxy, const char *name);
+Any as3_proxySetAttribute(Any proxy, const char *name, Any value);
+Any as3_proxyDescendants(Any proxy, const char *name);
 Any dyn_set(Any object, const char *name, Any value);
 Any dyn_callv(Any object, const char *name, int argc, const Any *argv);
 #define dyn_call(object, name, argc, ...) dyn_callv(object, name, argc, (Any[]){ANY_UNDEF, ##__VA_ARGS__} + 1)
