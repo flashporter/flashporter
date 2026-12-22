@@ -106,6 +106,30 @@ TOLERANCES = {
 TRACE_LIMIT = 8  # the first differing pixels listed, (x, y, dr, dg, db)
 
 
+def global_ssim(a, b):
+    """Global luminance SSIM of two same-size pictures (0..1, 1 = identical): a second,
+    structural measure beside the per-pixel ratios (standard constants C1, C2 for 8-bit)."""
+    if a.size != b.size:
+        return 0.0
+    pa = list(a.convert("L").getdata())
+    pb = list(b.convert("L").getdata())
+    n = len(pa)
+    if n == 0:
+        return 1.0
+    c1, c2 = 6.5025, 58.5225
+    sx = sum(pa)
+    sy = sum(pb)
+    sxx = sum(x * x for x in pa)
+    syy = sum(y * y for y in pb)
+    sxy = sum(x * y for x, y in zip(pa, pb))
+    mx = sx / float(n)
+    my = sy / float(n)
+    vx = max(0.0, sxx / float(n) - mx * mx)
+    vy = max(0.0, syy / float(n) - my * my)
+    cov = sxy / float(n) - mx * my
+    return ((2 * mx * my + c1) * (2 * cov + c2)) / ((mx * mx + my * my + c1) * (vx + vy + c2))
+
+
 def picture_metrics(a, b, tolerances=None, trace_limit=TRACE_LIMIT):
     """-> a dict: size, other_size, pixels, differing, ratio, outliers (per channel), outlier_pixels,
     outlier_ratio, max_channel, trace, verdict ("PASS" or "FAIL") and reason ("ok", "size", or
@@ -120,9 +144,10 @@ def picture_metrics(a, b, tolerances=None, trace_limit=TRACE_LIMIT):
         t.update(tolerances)
     m = {"size": a.size, "other_size": b.size, "pixels": 0, "differing": 0, "ratio": 0.0,
          "outliers": (0, 0, 0), "outlier_pixels": 0, "outlier_ratio": 0.0, "max_channel": (0, 0, 0),
-         "trace": [], "verdict": "FAIL", "reason": "size"}
+         "ssim": 0.0, "trace": [], "verdict": "FAIL", "reason": "size"}
     if a.size != b.size:
         return m
+    m["ssim"] = global_ssim(a, b)
     diff = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
     chans = diff.split()
     worst = ImageChops.lighter(ImageChops.lighter(chans[0], chans[1]), chans[2])
@@ -235,6 +260,13 @@ def eyes(exe, d, out, frames, every, script=None):
     return "" if rows else "no pictures", rows
 
 
+def mixed_pixels(left, right):
+    """the right eye's pixels in a colour that the left eye's picture has nowhere: two pixels smoothed into one, or something behind a
+    joint that shows through. Pixel art has next to none (what is transparent over something else makes a few)"""
+    known = {c for _n, c in left.getcolors(left.width * left.height)}
+    return sum(n for n, c in right.getcolors(right.width * right.height) if c not in known)
+
+
 def eyes_row(left, right, label):
     """left eye | right eye | red/cyan (glasses, or just to see the shifts)"""
     from PIL import Image, ImageDraw
@@ -257,12 +289,14 @@ def cmd_eyes(found, md, frames, every, script):
         wrong, rows = eyes(exe, d, OUT / "tmp" / "eyes" / d.name, frames or max(601, last + 401), every, play)
         differ = [r for r in rows if r[3]]
         deep = sum(left.tobytes() != right.tobytes() for _n, left, right, _k in rows)
+        mixed, where = max(((mixed_pixels(left, right), n) for n, left, right, _k in rows), default=(0, ""))
         say = wrong or ("DIFFERS in %d of %d frames, first %s" % (len(differ), len(rows), differ[0][0]) if differ else "the same")
         bad += bool(wrong or differ)
         sheet([eyes_row(left, right, "%s %s%s" % (d.name, n, "  LEFT EYE: %d pixels differ" % k if k else "")) for n, left, right, k in (differ or rows)[:24]],
               OUT / "eyes" / (d.name + ".png"))
-        md.append("| %s | %d | %s | %s |" % (d.name, len(rows), say, "3D in %d frames" % deep if deep else "no 3D seen"))
-        print("%-22s left eye: %s; 3D in %d of %d frames" % (d.name, say, deep, len(rows)), flush=True)
+        md.append("| %s | %d | %s | %s |" % (d.name, len(rows), say, "3D in %d frames, at most %d mixed pixels (%s)" % (deep, mixed, where) if deep else "no 3D seen"))
+        print("%-22s left eye: %s; 3D in %d of %d frames; mixed pixels in the right eye: at most %d%s" % (
+            d.name, say, deep, len(rows), mixed, " (%s)" % where if mixed else ""), flush=True)
     return bad
 
 

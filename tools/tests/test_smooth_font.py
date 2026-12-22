@@ -52,6 +52,28 @@ class TestSmoothFont(unittest.TestCase):
         self.assertEqual(version, 2)
         self.assertTrue(all(isinstance(w, int) for w in got.values()))
 
+    def test_letters_a_games_font_has_not_got(self):
+        # Lume's own Arial has only the letters the game wrote: the German and Spanish texts showed boxes (2026-12-22)
+        from PIL import ImageFont
+
+        class Small(port.FontGlyphs):
+            def has(self, ch):
+                return ch < "\x7f" and super().has(ch)
+
+        for smooth in (False, True):
+            glyphs = Small(ImageFont.truetype(str(FONT), 32), 32, smooth=smooth)
+            box = lambda ch: glyphs.glyph(ch)[0].getbbox()
+            for ch in "ß¡¿":
+                self.assertIsNotNone(glyphs.make(ch), ch)
+            self.assertEqual(glyphs.glyph("ß")[1], 2 * glyphs.glyph("s")[1])
+            self.assertGreater(box("¡")[3], box("!")[3])  # it hangs below the line
+            self.assertEqual(box("¡")[3] - box("¡")[1], box("!")[3] - box("!")[1])
+            plain, _w = glyphs.glyph("ı")
+            accented, _w = glyphs.glyph("í")  # an i without its dot under the accent
+            top = plain.getbbox()[1]
+            stem = (0, top - 1, plain.size[0], plain.size[1])
+            self.assertEqual(accented.crop(stem).tobytes(), plain.crop(stem).tobytes())
+
 
 if __name__ == "__main__":
     unittest.main()

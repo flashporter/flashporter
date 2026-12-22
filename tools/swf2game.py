@@ -90,7 +90,7 @@ def port_json(head, name, title, swf_rel):
            "author": "unknown", "timeline": swf_rel}
     if head["as3"]:
         cfg["asset_root"] = "original_swf/scripts"
-        cfg["translated"] = {"libraries": []}
+        cfg["translated"] = {"libraries": [], "embedded": True}  # (the SWFs in its code too: port.py embedded_movies)
     else:
         cfg["asset_root"] = "src"
         cfg["avm1"] = {"source": swf_rel, "player": True}

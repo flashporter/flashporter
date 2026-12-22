@@ -6,7 +6,8 @@
 # "<frame> btn A down", "<frame> touch X Y", ...).
 # The script temporarily switches Azahar to the plain top/bottom layout and restores
 # qt-config.ini afterwards. autotest.txt is deleted at the end so normal play is unaffected.
-# If another Azahar is already running the script stops: it never closes someone else's emulator.
+# Another Azahar that is open stays open: this run gets a window of its own beside it and closes only that one. Only the
+# same game open in another window stops the script (the two would write the same saves, autotest.txt and runtime.log).
 # -Wait is the LONGEST wait. With -DoneText the script stops as soon as runtime.log contains that
 # text (e.g. "CRAWL FINISHED"); with -StallSeconds N it stops when runtime.log has not grown for N
 # seconds (the game hung or crashed). Tests then take as long as the game needs, not the worst case.
@@ -67,11 +68,8 @@ if ($ScriptFile -ne "") { $text = $text + "`n" + (Get-Content $ScriptFile -Raw) 
 # autotest.txt is written only after the checks below and removed in the finally block: a leftover file would put
 # the game into frozen autotest mode on its next normal start.
 
-# Only touch Azahar processes of this tool (their command line names this game's .3dsx). Another piece of work may
-# be using the same emulator and SD card: then stop instead of killing it or capturing its window.
+# Another Azahar window (a person's, another piece of work) is left alone: this run opens its own (the user, 2026-12-22).
 $mine = @(Get-CimInstance Win32_Process -Filter "Name='azahar.exe'" | Where-Object { $_.CommandLine -like "*$Product.3dsx*" })
-$others = @(Get-CimInstance Win32_Process -Filter "Name='azahar.exe'" | Where-Object { $_.CommandLine -notlike "*$Product.3dsx*" })
-if ($others.Count -gt 0) { throw "Another Azahar is running (pid $($others[0].ProcessId)): not touching it. Close it or wait, then retry." }
 # the same game in an emulator this script did not start (a person playing it) is not ours either: it was
 # stopped before (audit DER-07, 2026-11-25). This script stops only the process it starts ($proc).
 if ($mine.Count -gt 0) { throw "This game is already running in Azahar (pid $($mine[0].ProcessId)), not started by this run: not touching it. Close it, then retry." }
@@ -81,6 +79,7 @@ $autotest = "$data\autotest.txt"
 $autotestBak = $null
 if (Test-Path $autotest) { $autotestBak = "$env:TEMP\${Product}_autotest.txt.bak"; Copy-Item $autotest $autotestBak -Force }
 $done = $false
+$cfgBack = $false
 try {
 	Set-Content $autotest $text -Encoding ascii
 	$mode3d = if ($Stereo) { 'render_3d=1' } else { 'render_3d=0' }
@@ -104,6 +103,12 @@ try {
 		Move-Item "$data\runtime.log" ("$data\logs\{0:d4}_runtime.log" -f $n)
 	}
 	$proc = Start-Process $Azahar -ArgumentList "`"$game`"" -PassThru
+	# the settings go back as soon as this Azahar has read them: another one opened or closed meanwhile has its own
+	$opened = Get-Date
+	while (-not $proc.HasExited -and $proc.MainWindowHandle -eq 0 -and ((Get-Date) - $opened).TotalSeconds -lt 15) { Start-Sleep -Milliseconds 250; $proc.Refresh() }
+	Start-Sleep 3
+	Copy-Item $bak $cfg -Force
+	$cfgBack = $true
 	if ($DoneText -eq "" -and $StallSeconds -le 0) {
 		Start-Sleep $Wait
 	} else {
@@ -150,7 +155,7 @@ public class AzWin {
 } finally {
 	if ($proc) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
 	Start-Sleep 1
-	Copy-Item $bak $cfg -Force
+	if (-not $cfgBack) { Copy-Item $bak $cfg -Force }
 	if ($autotestBak) { Move-Item $autotestBak $autotest -Force }
 	else { Remove-Item $autotest -ErrorAction SilentlyContinue }
 }

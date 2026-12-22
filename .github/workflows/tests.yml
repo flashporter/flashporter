@@ -46,6 +46,8 @@ jobs:
             echo "== $d"
             python -u -m unittest discover -s "$d" -p "test_*.py" -t "$d"
           done
+          echo "== tools/avm1"
+          python -u tools/avm1/avm1c.py --check
 
   web:
     # the same tests built with Emscripten to WebAssembly and run by Node.js (run_tests.py --web): the web build's runtime

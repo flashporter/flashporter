@@ -9,6 +9,8 @@
   python tools/all_games.py publish                every game's repository: commit what sync wrote and push it
                                                    (FlashPorter committed and synced first; the game's own files stay out)
   python tools/all_games.py --only kingdom,canabalt check     some games only
+  python tools/all_games.py --avm1 check                    local AVM1 games beside flashporter
+  python tools/all_games.py --all check                     games.txt plus local AVM1 games
   python tools/all_games.py --jobs 1 check                       one game after the other (default: 4 at a time; with azahar always 1)
 
 A game folder is a folder beside flashporter named in games.txt (each with its port.json and its
@@ -16,6 +18,7 @@ ActionScript). Use this after every change here. The result table at the end say
 at which step.
 """
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -37,6 +40,37 @@ def game_folders():
     """the games of games.txt (the same list the sync workflow uses), each a folder with a port.json:
     no framework or engine is looked at or named here (2026-12-07)"""
     return sorted(p for p in (ENGINE.parent / n for n in game_names()) if (p / "port.json").exists())
+
+
+def avm1_game_folders():
+    """local AVM1 games beside flashporter (explicit avm1.player=true, or timeline SWF with AVM1 actions) not in games.txt"""
+    listed = set(game_names())
+    avm1_dir = str(ENGINE / "tools" / "avm1")
+    if avm1_dir not in sys.path:
+        sys.path.insert(0, avm1_dir)
+    from swf import is_avm1_swf
+    out = []
+    for p in sorted(ENGINE.parent.iterdir()):
+        if not p.is_dir() or p.name in listed:
+            continue
+        pj = p / "port.json"
+        if not pj.exists():
+            continue
+        try:
+            cfg = json.loads(pj.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(cfg, dict):
+            continue
+        avm1_cfg = cfg.get("avm1")
+        if isinstance(avm1_cfg, dict) and "player" in avm1_cfg:
+            if avm1_cfg["player"]:
+                out.append(p)
+            continue
+        tl = cfg.get("timeline")
+        if isinstance(tl, str) and tl and is_avm1_swf(p / tl):
+            out.append(p)
+    return out
 
 
 GAMES = game_folders()
@@ -69,6 +103,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mode", choices=("translated",), default="translated", help="the only mode (kept for the commands' habit)")
     ap.add_argument("--only", help="comma-separated game folder names")
+    ap.add_argument("--avm1", action="store_true", help="run on local AVM1 games (port.json avm1.player=true) not in games.txt")
+    ap.add_argument("--all", action="store_true", help="run on games.txt plus local AVM1 games")
     ap.add_argument("--base", action="store_true", help="every game without its port/ overrides (port.py --base)")
     ap.add_argument("--jobs", type=int, default=4, help="games at a time")
     ap.add_argument("--freeze", type=int, default=None, help="azahar freeze frame override; default plays past each game's tests/play*.txt")
@@ -77,14 +113,20 @@ def main():
     if "sync-engine" in a.steps:
         print("FlashPorter has no sync-engine: it never changes a game's own engine copy")
         return 1
-    games = GAMES
+    if a.all:
+        pool_games = GAMES + avm1_game_folders()
+    elif a.avm1:
+        pool_games = avm1_game_folders()
+    else:
+        pool_games = GAMES
+    games = pool_games
     if a.only:
         want = {n.strip() for n in a.only.split(",") if n.strip()}
         games = [g for g in games if g.name in want]
         # a misspelt name ran nothing and said "0 failures" (audit F3DS-05, 2026-11-25)
         unknown = sorted(n for n in want if not any(g.name == n for g in games))
         if unknown:
-            print("no such game: %s (games: %s)" % (", ".join(unknown), " ".join(g.name for g in GAMES)))
+            print("no such game: %s (games: %s)" % (", ".join(unknown), " ".join(g.name for g in pool_games)))
             return 1
     if not games:
         print("no game to run the steps on")

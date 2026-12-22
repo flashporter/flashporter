@@ -159,5 +159,21 @@ class GamesTest(unittest.TestCase):
         self.assertEqual(cp.games(None), [(d, d / "build/translated" / ("built_host" + cp.HOST_EXE))])
 
 
+
+class MixedPixels(unittest.TestCase):
+    """the right eye of pixel art has the left eye's colours only (Naya's Quest, 2026-12-22)"""
+
+    def test_moved_whole_and_smoothed(self):
+        from PIL import Image
+        left = Image.new("RGB", (8, 2), (0, 0, 128))
+        left.paste((255, 0, 0), (2, 0, 5, 2))
+        whole = Image.new("RGB", (8, 2), (0, 0, 128))
+        whole.paste((255, 0, 0), (3, 0, 6, 2))
+        smoothed = whole.copy()
+        smoothed.paste((128, 0, 64), (3, 0, 4, 2))
+        self.assertEqual(cp.mixed_pixels(left, whole), 0)
+        self.assertEqual(cp.mixed_pixels(left, smoothed), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

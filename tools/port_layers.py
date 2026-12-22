@@ -63,9 +63,9 @@ def wrappers(gen_dir, build_dir, layers, fail):
         first = names[0] if names else "NULL"
         body = ["/* %s wrapping %s (port_hooks.h) */" % (layer["file"], fn), sig, "{"]
         if layer.get("stereo", True):
-            # a picture in relief that the hook began (Relief_picture) is for this draw only
+            # a picture in relief or a shape that the hook began (Relief_picture, Stereo_field) is for this draw only
             body += ["\tfloat depth = 0;",
-                     "\tbool relief = Stereo_hasPicture();",
+                     "\tbool relief = Stereo_hasPicture(), bent = Stereo_fieldNow() != NULL;",
                      "\tPortHooks_layered = true;",
                      "\tPortHooks_upperOnly = false;",
                      "\tif (!PortHooks_layer(%s, &depth)) {" % first,
@@ -82,6 +82,9 @@ def wrappers(gen_dir, build_dir, layers, fail):
                      "\tPortHooks_upperEnd(upper);",
                      "\tif (began) {",
                      "\t\tStereo_pictureEnd();",
+                     "\t}",
+                     "\tif (!bent && Stereo_fieldNow() != NULL) {",
+                     "\t\tStereo_field(NULL);",
                      "\t}"]
         else:
             body += ["\tfloat depth = 0;",

@@ -30,6 +30,7 @@ Every setting comes from port.json in the game folder (see docs/PORTING_GUIDE.md
 Exit code 0 = success, 1 = something failed (read the message, fix it, run again).
 """
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -39,6 +40,7 @@ import struct
 import subprocess
 import sys
 import time
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]  # the game folder (see --game)
@@ -143,13 +145,13 @@ def sources(platform, overrides=False):
     files += [ENG / "platform/flash/flash_port.c", ENG / "platform/common/script.c", ENG / "platform/common/pen.c", ENG / "platform/common/mapview.c", ENG / "platform/common/relief.c"]
     if platform == "host":
         files += [ENG / "platform/flash/host_main.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c",
-                  ENG / "platform/host/sampler.c"]
+                  ENG / "platform/host/sampler.c", ENG / "platform/host/movieplay.c"]
     elif platform == "web":
         files += [ENG / "platform/web/web_main.c", ENG / "platform/web/web_audio.c",
                   ENG / "platform/web/web_saves.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c"]
     else:
         files += [ENG / "platform/flash/main_3ds.c", ENG / "platform/3ds/media.c", ENG / "platform/3ds/gpu.c",
-                  ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
+                  ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/linearcheck.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
     return files
 
 
@@ -248,6 +250,26 @@ ARGB_CHECKED = 0x20000000  # written by a converter that tries the palette: olde
 ARGB_DEFLATE = 0x10000000
 
 
+# more than 256 colours, but no more in any square of 32x32 pixels: PALETTE and RLE together, a palette for each square
+# (tools/argb_squares.py, flash.h PACKED_SQUARES). Big Pixel Racing's track: 25.5 -> 6.7 MB in memory (2026-12-22)
+ARGB_SQUARES = ARGB_RLE | ARGB_PALETTE
+ARGB_TRIED = 0x08000000  # written by a converter that tries the squares and marks OPAQUE: older files are made again
+# the picture's file has no alpha: Flash's bitmap is not transparent (a PNG of RGB, a JPEG; Big Pixel Racing's track)
+ARGB_OPAQUE = 0x04000000
+
+
+def argb_squares():
+    if str(ENG / "tools") not in sys.path:
+        sys.path.insert(0, str(ENG / "tools"))
+    import argb_squares as squares
+    return squares
+
+
+# at least this many pixels of more than 256 colours: deflated without the run-length codes, whose block (as large as the
+# pixels) the game needed beside them for the reading: Lume found no room for it at 64 MB (2026-12-22)
+ARGB_DIRECT = 16384
+
+
 def deflated(data):
     import zlib
     c = zlib.compressobj(9, zlib.DEFLATED, -15, 9)
@@ -257,7 +279,9 @@ def deflated(data):
 
 def convert_png(src: Path, dst: Path, rle: bool = False, palette: bool = False, deflate: bool = False):
     from PIL import Image
-    img = Image.open(src).convert("RGBA")
+    img = Image.open(src)
+    opaque = img.mode not in ("RGBA", "LA", "PA", "RGBa", "La") and "transparency" not in img.info
+    img = img.convert("RGBA")
     w, h = img.size
     raw = img.tobytes()
     px = [(raw[i + 3] << 24) | (raw[i] << 16) | (raw[i + 1] << 8) | raw[i + 2] for i in range(0, len(raw), 4)]
@@ -269,21 +293,92 @@ def convert_png(src: Path, dst: Path, rle: bool = False, palette: bool = False, 
                     colours = None
                     break
                 colours[p] = len(colours)
-    checked = ARGB_CHECKED if palette else 0
+    checked = (ARGB_CHECKED if palette else 0) | ARGB_TRIED | (ARGB_OPAQUE if opaque else 0)
     pack = deflated if deflate else (lambda b: b)
     flag = ARGB_DEFLATE if deflate else 0
     if palette and colours is not None:
         pal = list(colours)
-        data = (struct.pack("<III", w | ARGB_PALETTE | ARGB_CHECKED | flag, h, len(pal)) + struct.pack("<%dI" % len(pal), *pal) +
+        data = (struct.pack("<III", w | ARGB_PALETTE | checked | flag, h, len(pal)) + struct.pack("<%dI" % len(pal), *pal) +
                 pack(bytes(colours[p] for p in px)))
-    elif rle:
-        tokens = rle_pixels(px)
-        data = struct.pack("<II", w | ARGB_RLE | checked | flag, h) + pack(struct.pack("<%dI" % len(tokens), *tokens))
     else:
-        data = struct.pack("<II", w | checked | flag, h) + pack(struct.pack("<%dI" % len(px), *px))
+        block = argb_squares().squares_block(px, w, h) if palette else None
+        if block is not None:
+            colours = struct.unpack_from("<I", block)[0] & 0x7FFFFFFF
+            data = struct.pack("<III", w | ARGB_SQUARES | checked | flag, h, colours) + pack(block)
+        elif rle and not (deflate and w * h >= ARGB_DIRECT):
+            tokens = rle_pixels(px)
+            data = struct.pack("<II", w | ARGB_RLE | checked | flag, h) + pack(struct.pack("<%dI" % len(tokens), *tokens))
+        else:
+            data = struct.pack("<II", w | checked | flag, h) + pack(struct.pack("<%dI" % len(px), *px))
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(data)
 
+
+def write_swz(src: Path, dst: Path):
+    """Build-time pre-swizzled Stage3D RGBA8 texture (<embed>.png.swz, S3T1): the exact 8x8 tiled
+    morton layout and row flip of platform/3ds/stage3d_pica.inc s3d_upload_face, plus the full
+    box-filtered mip chain down to 8x8 (levels generated from the tiled words like
+    C3D_TexGenerateMipmap). The PICA texture cache reads it straight into C3D_Tex (level 0 only, or
+    the whole chain when the texture opts into mipmapping). Images over 512 px are skipped: the
+    runtime falls back to its CPU swizzle and maxSide capping. Enabled by port.json 3ds.swizzle_textures."""
+    from PIL import Image
+    with Image.open(src) as im:
+        im = im.convert("RGBA")
+        sw, sh = im.size
+        raw = im.tobytes()
+    tw = 1 << max(3, (sw - 1).bit_length())
+    th = 1 << max(3, (sh - 1).bit_length())
+    if tw > 512 or th > 512:
+        if dst.exists():
+            dst.unlink()
+        return
+    def morton(x, y):
+        return ((x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) |
+                ((x & 4) << 2) | ((y & 4) << 3))
+    def tile_words(words, w, h):
+        out = bytearray(w * h * 4)
+        tiles_x = w >> 3
+        for y in range(h):
+            row = y * w
+            ty = y >> 3
+            ly = y & 7
+            for x in range(w):
+                idx = (((ty * tiles_x + (x >> 3)) << 6) | morton(x & 7, ly))
+                struct.pack_into("<I", out, idx * 4, words[row + x])
+        return bytes(out)
+    words = [0] * (tw * th)
+    for ty in range(th):
+        sy = (th - 1 - ty) * sh // th
+        dst_row = ty * tw
+        src_row = sy * sw * 4
+        for tx in range(tw):
+            sx = tx * sw // tw
+            off = src_row + sx * 4
+            r, g, b, a = raw[off], raw[off + 1], raw[off + 2], raw[off + 3]
+            words[dst_row + tx] = (r << 24) | (g << 16) | (b << 8) | a
+    chunks = [tile_words(words, tw, th)]
+    w, h = tw, th
+    while min(w, h) > 8:
+        w2, h2 = w // 2, h // 2
+        nxt = [0] * (w2 * h2)
+        for y in range(h2):
+            r0 = (y * 2) * w
+            r1 = r0 + w
+            out_row = y * w2
+            for x in range(w2):
+                a = words[r0 + x * 2]; b = words[r0 + x * 2 + 1]
+                c = words[r1 + x * 2]; d = words[r1 + x * 2 + 1]
+                nxt[out_row + x] = (
+                    (((a >> 24 & 255) + (b >> 24 & 255) + (c >> 24 & 255) + (d >> 24 & 255)) >> 2) << 24 |
+                    (((a >> 16 & 255) + (b >> 16 & 255) + (c >> 16 & 255) + (d >> 16 & 255)) >> 2) << 16 |
+                    (((a >> 8 & 255) + (b >> 8 & 255) + (c >> 8 & 255) + (d >> 8 & 255)) >> 2) << 8 |
+                    (((a & 255) + (b & 255) + (c & 255) + (d & 255)) >> 2))
+        chunks.append(tile_words(nxt, w2, h2))
+        words, w, h = nxt, w2, h2
+    payload = b"".join(chunks)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    # header 16 bytes: magic, tw, th, (mipLevels << 8) | format(0), reserved, payload size
+    dst.write_bytes(struct.pack("<4sHHHHI", b"S3T1", tw, th, len(chunks) << 8, 0, len(payload)) + payload)
 
 def depth_file(src: Path, dst: Path):
     """port/depth/<name>.png, grey, 0 far .. 255 near (tools/pictures/relief.py) -> assets/_depth/<name>.depth, which
@@ -316,15 +411,27 @@ def depth_file(src: Path, dst: Path):
     dst.write_bytes(b"DPTH" + struct.pack("<HHI", a.shape[1], high, len(frames)) + struct.pack("<%dI" % len(places), *places) + b"".join(out))
 
 
-def is_current_argb(path: Path, deflate: bool = True):
-    """written by this converter (palette tried; deflated when asked: flash.c reads both): else made again"""
+def is_palette_argb(path: Path):
     try:
         with open(path, "rb") as f:
             head = f.read(4)
-        if len(head) != 4:
+        return len(head) == 4 and (struct.unpack("<I", head)[0] & ARGB_PALETTE) != 0
+    except OSError:
+        return False
+
+
+def is_current_argb(path: Path, deflate: bool = True):
+    """written by this converter (palette and squares tried, opaque marked; deflated when asked: flash.c reads both): else made
+    again"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+        if len(head) != 8:
             return False
-        word = struct.unpack("<I", head)[0]
-        return (word & ARGB_CHECKED) != 0 and (not deflate or (word & ARGB_DEFLATE) != 0)
+        word, high = struct.unpack("<II", head)
+        if deflate and word & (ARGB_RLE | ARGB_PALETTE) == ARGB_RLE and (word & 0x03FFFFFF) * high >= ARGB_DIRECT:
+            return False  # (run-length codes where convert_png writes none now)
+        return (word & ARGB_CHECKED) != 0 and (word & ARGB_TRIED) != 0 and (not deflate or (word & ARGB_DEFLATE) != 0)
     except OSError:
         return False
 
@@ -366,7 +473,7 @@ def font_codepoints(texts, typed=False):
     return sorted(codes)
 
 
-FONT_SYNTH = 1  # the made letters' version (FontGlyphs): a change makes the fonts again
+FONT_SYNTH = 2  # the made letters' version (FontGlyphs): a change makes the fonts again
 # accents a font may have as letters of their own, by the combining mark of a letter's decomposition (NFD)
 SPACING_MARKS = {0x300: "`", 0x301: "´", 0x302: "^", 0x303: "~", 0x306: "˘", 0x307: "˙", 0x308: "¨",
                  0x30A: "˚", 0x30B: "˝", 0x30C: "ˇ", 0x327: "¸", 0x328: "˛"}
@@ -381,7 +488,7 @@ PIXEL_MARKS = {0x300: ((0, 0), (1, 1)), 0x301: ((1, 0), (0, 1)), 0x302: ((1, 0),
 class FontGlyphs:
     """the pictures of a font's letters; a letter the font has not got is made from what it has (ADAPTATION: the
     game's own font, for texts of the port's languages): an accented letter from its letter and its accent (the font's
-    own, else a few pixels), ı from i without its dot, İ from I and a dot, œ Œ from o e / O E, « » from < >"""
+    own, else a few pixels), ı from i without its dot, İ from I and a dot, œ Œ from o e / O E, « » from < >, ß as s s, ¡ ¿ from ! ? turned round"""
 
     def __init__(self, font, size, smooth=False):
         from PIL import Image, ImageDraw
@@ -427,6 +534,17 @@ class FontGlyphs:
             b, wb = self.render(two[1])
             step = wa - (self.unit if two[0] in "oO" else max(1, wa // 2))
             return self.paste(a, b, step, 0), step + wb
+        if ch == "ß" and self.has("s"):
+            a, wa = self.render("s")
+            return self.paste(a, a, wa, 0), 2 * wa
+        if ch in "¡¿" and self.has("!?"["¡¿".index(ch)]):  # upside down, its top where a small letter's is
+            img, advance = self.render("!?"["¡¿".index(ch)])
+            box, small = img.getbbox(), self.render("x")[0].getbbox()
+            if box is None or small is None:
+                return None
+            turned = self.Image.new("L", img.size, 0)
+            turned.paste(img.crop(box).rotate(180), (box[0], min(small[1], img.size[1] - (box[3] - box[1]))))
+            return turned, advance
         if ch == "ı" and self.has("i"):  # dotless i: the i without what is above its first empty row
             img, advance = self.render("i")
             box = img.getbbox()
@@ -442,7 +560,8 @@ class FontGlyphs:
         parts = unicodedata.normalize("NFD", "İ" if ch == "İ" else ch)
         if len(parts) < 2 or not self.has(parts[0]):
             return None
-        img, advance = self.render(parts[0])
+        above = any(ord(m) not in MARKS_BELOW for m in parts[1:])
+        img, advance = (self.make("ı") if parts[0] == "i" and above else None) or self.render(parts[0])
         for mark in map(ord, parts[1:]):
             if mark not in PIXEL_MARKS:
                 return None
@@ -469,10 +588,11 @@ class FontGlyphs:
         return img, advance
 
 
-def convert_font(ttf: Path, name: str, size: int, out_dir: Path, codepoints=None, smooth=False):
+def convert_font(ttf: Path, name: str, size: int, out_dir: Path, codepoints=None, smooth=False, lines=None):
     """<name>_<size>.font, format 2: ascent, descent, line height, then for every code point (default:
     ASCII 32..126) its glyph as 8-bit alpha, sorted. flash/text.c reads it (and the older format 1).
-    smooth: format 3, each width has its 256ths of a pixel too (FONT_VERSION_FINE)."""
+    smooth: format 3, each width has its 256ths of a pixel too (FONT_VERSION_FINE).
+    lines: (ascent, descent) of a line for a size of 1, as the SWF's font names them; else the font file's own."""
     from PIL import ImageFont
     codepoints = sorted(set(DEFAULT_CODEPOINTS if codepoints is None else codepoints))
     font = ImageFont.truetype(str(ttf), size)
@@ -494,7 +614,8 @@ def convert_font(ttf: Path, name: str, size: int, out_dir: Path, codepoints=None
         whole.paste(img, (0, ascent * fine - glyphs.ascent))
         return whole.resize((w, h), Image.BOX)
 
-    out = bytearray(struct.pack("<IIiiiI", FONT_MAGIC, FONT_VERSION_FINE if smooth else FONT_VERSION, ascent, descent, ascent + descent, len(codepoints)))
+    up, down = (int(round(m * size)) for m in lines) if lines else (ascent, descent)
+    out = bytearray(struct.pack("<IIiiiI", FONT_MAGIC, FONT_VERSION_FINE if smooth else FONT_VERSION, up, down, up + down, len(codepoints)))
     for code in codepoints:
         img, advance = glyphs.glyph(chr(code))
         if smooth:
@@ -654,7 +775,7 @@ def tr_sources():
         # no library named: the framework sources inside the game are used, else the standard Flixel 2.55
         # (tools/flixel_src/README.md). This old default knows Flixel; another framework sets "libraries".
         libraries = [found[0].parent if found else ENG / "tools/flixel_src/2.55/org/flixel"]
-    return src, [ROOT / l for l in libraries]
+    return src, [ROOT / l for l in libraries] + [folder for _file, _base, folder in embedded_movies(src)]
 
 
 def layer_wrappers():
@@ -701,6 +822,117 @@ def movie_class_name(url):
     while url.startswith("./"):
         url = url[2:]
     return "LoadedMovie_" + "".join(c if c.isascii() and c.isalnum() else "_" for c in url)
+
+
+_EMBEDDED = {}
+_TEXT_MOVIES = {}  # the SWF made from a text -> (the text, whether it was deflated)
+
+
+def text_movies(folder):
+    """the SWFs a program keeps as Base64 text in its own code, deflated or not (Battle Panic's publisher logo): written
+    to build/movies/_texts/. The class behind them is the game's: it decodes the text itself (embedded_texts)"""
+    out = []
+    for f in sorted(folder.rglob("*.as")):
+        code = f.read_text(encoding="utf-8", errors="replace")
+        for text in re.findall(r'"([A-Za-z0-9+/]{1000,}={0,2})"', code):
+            try:
+                data = base64.b64decode(text + "=" * (-len(text) % 4))
+                deflated = data[:1] == b"\x78"
+                if deflated:
+                    data = zlib.decompress(data)
+            except (ValueError, zlib.error):
+                continue
+            if data[:3] not in (b"FWS", b"CWS", b"ZWS"):
+                continue
+            swf = BUILD / "movies" / "_texts" / ("text_%s.swf" % hashlib.sha256(data).hexdigest()[:12])
+            if not swf.is_file():
+                swf.parent.mkdir(parents=True, exist_ok=True)
+                swf.write_bytes(data)
+            if swf not in out:
+                out.append(swf)
+            _TEXT_MOVIES[swf] = (text, deflated)
+    return out
+
+
+def embedded_texts(src):
+    """{a text of the code that holds a translated SWF: (the SWF, its base, the text of its stub)}"""
+    out = {}
+    for f, base, _folder in embedded_movies(src):
+        if f in _TEXT_MOVIES:
+            import export_timeline
+            text, deflated = _TEXT_MOVIES[f]
+            data = export_timeline.stub(f, base)
+            out[text] = (f, base, base64.b64encode(zlib.compress(data) if deflated else data).decode("ascii"))
+    return out
+
+
+def exported_class(f, folder):
+    """the class of an exported source: its first line names it (tools/as3export; the file of a name that is no
+    identifier is script.as, script_2.as...), else its path"""
+    with open(f, encoding="utf-8", errors="replace") as text:
+        first = text.readline()
+    m = re.match(r"// (\S+)\s*$", first)
+    return m.group(1) if m else ".".join(f.relative_to(folder).with_suffix("").parts)
+
+
+def embedded_movies(src):
+    """port.json "translated": {"embedded": true, or a list of file names}: the SWFs embedded in the game's code
+    ([Embed] of a ByteArray; tools/as3export writes them as _assets/<n>_<class>.bin; or a text, text_movies), which Loader.loadBytes loads. Each is
+    exported to build/movies/<file name>, one more library, and its characters join the game's timeline. An AVM1 SWF
+    (sponsors' intros) is left as it is. -> [(the SWF, what is added to its character ids, its sources)]"""
+    wanted = TCFG.get("embedded")
+    if not wanted or timeline_swf() is None:
+        return []
+    if src in _EMBEDDED:
+        return _EMBEDDED[src]
+    import export_timeline
+    found, folders, look = [], [], [src]
+    # a class that is there already is used, not the second SWF's of that name (one ApplicationDomain)
+    classes = {exported_class(f, src) for f in src.rglob("*.as")}
+    names = {f.name for f in src.glob("_assets/*.bin")}
+    if isinstance(wanted, list) and set(wanted) - names:
+        fail("port.json translated.embedded: no such file in %s/_assets: %s" % (src, ", ".join(sorted(set(wanted) - names))))
+    while look:
+        here = look.pop(0)
+        for f in sorted(here.glob("_assets/*.bin")) + (text_movies(here) if wanted is True else []):
+            with open(f, "rb") as file:
+                if file.read(3) not in (b"FWS", b"CWS", b"ZWS"):
+                    continue
+            if (isinstance(wanted, list) and f.name in names and f.name not in wanted) or _swf_is_avm1(f):
+                continue
+            folder = BUILD / "movies" / f.stem
+            stamp = folder / ".exported_from"
+            tool = max(p.stat().st_mtime_ns for p in (ENG / "tools/as3export").glob("*.py"))
+            key = "%s %d %d %d" % (f.resolve(), f.stat().st_size, f.stat().st_mtime_ns, tool)
+            if not stamp.is_file() or stamp.read_text(encoding="utf-8") != key:
+                shutil.rmtree(folder, ignore_errors=True)
+                run([sys.executable, ENG / "tools/as3export/export_as3.py", f, folder])
+                stamp.write_text(key, encoding="utf-8")
+            for source in sorted(folder.rglob("*.as")):
+                name = exported_class(source, folder)
+                if name in classes:
+                    source.unlink()
+                classes.add(name)
+            found.append(f)
+            folders.append(folder)
+            look.append(folder)
+    placed = export_timeline.bases([timeline_swf(), *found])[1:] if found else []
+    _EMBEDDED[src] = [(f, base, folder) for (f, base), folder in zip(placed, folders)]
+    return _EMBEDDED[src]
+
+
+def embedded_stubs(src):
+    """{an embedded SWF that was translated: what the game's files have in its place (export_timeline.stub)}"""
+    out = {}
+    for f, base, _folder in embedded_movies(src):
+        import export_timeline
+        dst = BUILD / "movies" / "_stubs" / f.name
+        data = export_timeline.stub(f, base)
+        if not dst.is_file() or dst.read_bytes() != data:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
+        out[f] = dst
+    return out
 
 
 def translated_movies():
@@ -794,6 +1026,11 @@ bool PortHooks_layer(void *object, float *depth)
 	(void)object, (void)depth;
 	return true; /* (asked only when the game's port/ has its own: port_hooks.h) */
 }
+
+void PortHooks_drawOver(BitmapData *stage)
+{
+	(void)stage;
+}
 """
 
 
@@ -860,7 +1097,7 @@ BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", 
                 "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"]
 
 
-def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, languages=()):
+def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, languages=(), url=None):
     """generated/game/flash_game.c: Flash_game (platform/flash/flash_port.h)"""
     lines = ["/* written by tools/port.py --mode translated from the [SWF] metadata and port.json: do not edit */",
              '#include "platform/flash/flash_port.h"', ""]
@@ -897,10 +1134,10 @@ def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, scr
         # port/lang: code, name, ..., NULL (flash_port.h Flash_game.languages)
         lines.append("static const char *const languages[] = {%s, NULL};" % ", ".join(
             "%s, %s" % (c_string(code), c_string(name)) for code, name in languages))
-    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s, %s, %s};' % (
+    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s, %s, %s, %s};' % (
         title.replace('"', "'"), doc, w, h, color, float(fps), key_ref, focus_c, "clickOnRelease" if release else "NULL",
         "false" if touch.get("cursor", True) else "true", "true" if screens == "tall" else "false",
-        "languages" if languages else "NULL"))
+        "languages" if languages else "NULL", c_string(url) if url else "NULL"))
     return "\n".join(lines) + "\n"
 
 
@@ -909,6 +1146,15 @@ def write_if_changed(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists() or path.read_bytes() != text.encode("utf-8"):
         path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def game_url():
+    """port.json "translated": {"url"}: the address the game was published at, for a game that only runs on its own site
+    (guide 7.1); None: it runs as a local file"""
+    url = TCFG.get("url")
+    if url is not None and not (isinstance(url, str) and re.match(r"https?://[^/\s]+/\S*$", url)):
+        fail('port.json translated.url: the full address of the SWF, "http://www.example.com/games/game.swf" (%r)' % (url,))
+    return url
 
 
 def c_string(text):
@@ -1074,6 +1320,43 @@ def lang_assets(font_text, made=None):
     return len(tables)
 
 
+_AVM1_SWF_CACHE = {}
+
+
+def _avm1_cfg():
+    cfg = CFG.get("avm1")
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _swf_is_avm1(swf_path):
+    key = str(swf_path.resolve())
+    if key not in _AVM1_SWF_CACHE:
+        avm1_dir = str(ENG / "tools" / "avm1")
+        if avm1_dir not in sys.path:
+            sys.path.insert(0, avm1_dir)
+        from swf import is_avm1_swf
+        _AVM1_SWF_CACHE[key] = is_avm1_swf(swf_path)
+    return _AVM1_SWF_CACHE[key]
+
+
+def avm1_player():
+    """True when this project runs through the AVM1 player (explicit avm1.player, or auto-detected from timeline SWF)."""
+    cfg = _avm1_cfg()
+    if "player" in cfg:
+        return bool(cfg["player"])
+    swf = timeline_swf()
+    return bool(swf and _swf_is_avm1(swf))
+
+
+def avm1_source():
+    """The SWF used by the AVM1 player: explicit avm1.source, else port.json timeline."""
+    cfg = _avm1_cfg()
+    src = cfg.get("source")
+    if isinstance(src, str) and src:
+        return ROOT / src
+    return timeline_swf()
+
+
 def timeline_swf():
     """port.json "timeline": the SWF whose sprites, buttons and text fields the game is built of, or None"""
     if not CFG.get("timeline"):
@@ -1104,6 +1387,11 @@ def as2c_command(src, libraries, out):
         cmd += ["--library", library]
     if TCFG.get("skip"):
         cmd += ["--skip", *TCFG["skip"]]
+    texts = {text: again for text, (_f, _base, again) in embedded_texts(src).items()}
+    if texts:
+        file = BUILD / "movies" / "_texts" / "replace.json"
+        file.write_text(json.dumps(texts), encoding="utf-8")
+        cmd += ["--replace-texts", file]
     if TCFG.get("allow_undefined"):
         cmd += ["--allow-undefined", *TCFG["allow_undefined"]]
     roots = swf_roots(src)
@@ -1118,14 +1406,14 @@ def as2c_command(src, libraries, out):
         import symbols
         # no [SWF] class in the sources and none named in port.json: a SWF that links no document class gets one
         # (symbols.root_source), as Flash Player plays such a root timeline as a plain MovieClip
-        folder = symbols.write(timeline_swf(), src, BUILD / "swf_symbols", root=not roots and not CFG.get("avm1"),
-                               entries=export_entries(src))
+        folder = symbols.write(timeline_swf(), src, BUILD / "swf_symbols", root=not roots and not avm1_player(),
+                               entries=export_entries(src), allow_load_bytes=not avm1_player(), more=embedded_movies(src))
         if folder:
             cmd += ["--library", folder]
             roots.append("SwfSymbols")
-    if CFG.get("avm1"):
+    if avm1_player():
         # AVM1 resolves the class by name. Use the same serializer and save folder as AS3.
-        roots += ["SharedObject", "BlurFilter", "GlowFilter", "DropShadowFilter", "BevelFilter", "ColorMatrixFilter"]
+        roots += ["SharedObject", "Date", "BlurFilter", "GlowFilter", "DropShadowFilter", "BevelFilter", "ColorMatrixFilter"]
     if roots:
         # port.json "translated": {"keep": [class names]}: classes the original SWF had that the code
         # reaches only by a name made at run time (gen_report.txt lists such lookups)
@@ -1230,9 +1518,9 @@ def cmd_gen(_a):
     gen_h = (tmp / "gen.h").read_text(encoding="utf-8", errors="replace") if (tmp / "gen.h").exists() else ""
     (tmp / "PortHooks.c").write_text(PORT_HOOKS_C + port_state_c(CFG.get("hooks"), gen_h) + port_hooks_gen.extra(CFG.get("hooks")), encoding="utf-8", newline="\n")
     header = TR_GAME_H
-    if CFG.get("avm1", {}).get("player"):
-        source = ROOT / CFG["avm1"]["source"]
-        if timeline_swf() != source:
+    if avm1_player():
+        source = avm1_source()
+        if source is None or timeline_swf() != source:
             fail("The AVM1 player requires the same SWF for its timeline and action tables")
         run([sys.executable, ENG / "tools/avm1/avm1c.py", source, "--symbols", "--native", "--split", "200", "--out", tmp / "movie_actions.c"])
         header = "#define FLASH_AVM1_PLAYER 1\n" + header
@@ -1257,7 +1545,7 @@ def cmd_gen(_a):
         keys = list(keys) + [("START", 32, None, None), ("START", 13, None, None)]
     # the top-screen window: port.json "3ds": {"focus"}
     focus = PCFG.get("focus")
-    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, PCFG.get("touch"), PCFG.get("screens"), [(c, n) for c, n, _t in lang_tables()]))
+    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, PCFG.get("touch"), PCFG.get("screens"), [(c, n) for c, n, _t in lang_tables()], game_url()))
     report = gen / "gen_report.txt"
     todo = sum(f.read_text(encoding="utf-8", errors="replace").count("AS2C_TODO(\"") for f in gen.glob("*.c"))
     print("gen: %d files, document %s %dx%d, %d AS2C_TODO%s" % (len(new), doc[0], doc[1], doc[2], todo,
@@ -1393,8 +1681,38 @@ def _find_system_ttf(font_name):
     return None
 
 
-def _swf_timeline_fonts(swf_path: Path, families: set, font_chars, font_salt: bytes, made, default_sizes):
-    """Export fonts referenced by DefineEditText in a timeline SWF (system TTF if subsetted, else swffont/ttf.py)."""
+def swf_font_names(swf_path: Path):
+    """the names of the fonts a SWF has with their letters (DefineFont2/3)"""
+    for folder in ("swfdraw", "swffont", "swftimeline", "avm1"):
+        if str(ENG / "tools" / folder) not in sys.path:
+            sys.path.insert(0, str(ENG / "tools" / folder))
+    import export_timeline as et
+    c = et.Cursor(et.movie.decompress(swf_path.read_bytes()))
+    et.read_rect(c)
+    c.u16()
+    c.u16()
+    names = set()
+    for tag in et.tag_stream(c.data[c.pos >> 3:]):
+        if tag.code in (48, 75):
+            try:
+                f = et.parse_font_tag(tag.code, tag.body)
+            except Exception:
+                continue
+            if f.glyphs and f.name.rstrip("\0").strip():
+                names.add(f.name.rstrip("\0").strip())
+    return names
+
+
+def from_the_swf(ttf: Path, family, swf_names):
+    """is this TTF of the sources a decompiler's copy (<id>_<name>.ttf) of a font the timeline's SWF has? Then the font
+    is made from the SWF (_swf_timeline_fonts): its line height and widths, smooth. From the copy Hack Slash Crawl's
+    lines of text stood upon each other (2026-12-23)"""
+    return family in swf_names and re.match(r"\d+_", ttf.name) is not None
+
+
+def _swf_timeline_fonts(swf_path: Path, families: set, font_chars, font_salt: bytes, made, default_sizes, coded=()):
+    """Export fonts referenced by DefineEditText in a timeline SWF (system TTF if subsetted, else swffont/ttf.py).
+    coded: the names of those the code may use too, at any size (from_the_swf): they get the default sizes as well"""
     if not swf_path.is_file():
         return
     for folder in ("swfdraw", "swffont", "swftimeline", "avm1"):
@@ -1412,6 +1730,9 @@ def _swf_timeline_fonts(swf_path: Path, families: set, font_chars, font_salt: by
     fonts = {}
     edits = {}
     by_name = {}  # font_name -> [(ascii_count, code, body)]
+    # font_name -> (ascent, descent) for a size of 1. A line of text is as high as the SWF's font says, not as its letters or the
+    # TTF made of them: with those Big Pixel Racing's talks stood line upon line and its HUD was cut at the top (2026-12-22)
+    lines = {}
     for tag in et.tag_stream(body[c.pos >> 3:]):
         if tag.code in (10, 48, 75):
             try:
@@ -1424,11 +1745,11 @@ def _swf_timeline_fonts(swf_path: Path, families: set, font_chars, font_salt: by
                 if fn:
                     ascii_n = sum(1 for g in f.glyphs if g.code is not None and 32 <= g.code < 127)
                     by_name.setdefault(fn, []).append((ascii_n, tag.code, tag.body))
+                if fn and f.layout and f.layout["ascent"] > 0:
+                    lines.setdefault(fn, (f.layout["ascent"] / f.em, f.layout["descent"] / f.em))
         elif tag.code == 37 and len(tag.body) >= 2:
             edits[struct.unpack_from("<H", tag.body, 0)[0]] = tag.body
-    if not edits:
-        return
-    needed = {}  # font_name -> set(sizes)
+    needed = {fn: set() for fn in by_name if fn in coded}  # font_name -> set(sizes)
     for ebody in edits.values():
         ec = et.Cursor(ebody)
         ec.u16()
@@ -1479,11 +1800,11 @@ def _swf_timeline_fonts(swf_path: Path, families: set, font_chars, font_salt: by
         if ttf_path is None:
             continue
         families.add(fn)
-        export_sizes = sorted(sizes_set | (set(default_sizes) if len(sizes_set) >= 5 else set()))
+        export_sizes = sorted(sizes_set | (set(default_sizes) if len(sizes_set) >= 5 or fn in coded else set()))
         for size in export_sizes:
-            if made.stale(ROMFS / "fonts" / f"{fn}_{size}.font", ttf_path, salt=smooth_salt):
+            if made.stale(ROMFS / "fonts" / f"{fn}_{size}.font", ttf_path, salt=smooth_salt + b" lines %r" % (lines.get(fn),)):
                 try:
-                    convert_font(ttf_path, fn, size, ROMFS / "fonts", font_chars, smooth=True)
+                    convert_font(ttf_path, fn, size, ROMFS / "fonts", font_chars, smooth=True, lines=lines.get(fn))
                 except Exception as e:
                     print("  swf font %s: %s" % (fn, e))
                     break
@@ -1492,24 +1813,52 @@ def _swf_timeline_fonts(swf_path: Path, families: set, font_chars, font_salt: by
 PORT_FILES_TEXT = (".xml", ".json", ".txt", ".csv", ".ini")
 
 
-def port_files(font_text):
+def port_files(font_text, sound_jobs):
     """port/files/<path>: a file the published game had next to its SWF and not in its sources (a site's own name and
     messages: Microputt's MicroPuttContent.txt), as the game's own file <path> (URLLoader and Loader read it by a relative
     URL or one of the game's folder, file:///<path>). A picture becomes <path>.argb as the others; a text's letters go into
-    the fonts. A file of the sources is changed in port/assets/, not here. -> how many files"""
+    the fonts. A sound is converted as the sources' are; _made/sounds/<CRC-32 of the bytes>.mp3 is the sound of an MP3
+    the game holds in memory (Sound.loadCompressedDataFromByteArray). A file of the sources is changed in port/assets/,
+    not here. -> how many files"""
     folder = ROOT / "port" / "files"
     if not folder.is_dir():
         return 0
+    max_tex = int(CFG.get("3ds", {}).get("max_texture", 0) or 0)
     n = 0
     for f in sorted(p for p in folder.rglob("*") if p.is_file()):
         rel = f.relative_to(folder).as_posix()
         suffix = f.suffix.lower()
         if suffix in PICTURE_SUFFIXES:
+            raw = ROMFS / rel
             dst = ROMFS / (rel + ".argb")
-            if not dst.exists() or dst.stat().st_mtime < f.stat().st_mtime or not is_current_argb(dst):
-                convert_png(f, dst, rle=True, palette=True, deflate=True)
+            src_img = f
+            resized = False
+            if max_tex > 0:
+                from PIL import Image
+                with Image.open(f) as im:
+                    w, h = im.size
+                    nw, nh = w, h
+                    while nw > max_tex and nw > 1:
+                        nw = max(1, nw // 2)
+                    while nh > max_tex and nh > 1:
+                        nh = max(1, nh // 2)
+                    if nw != w or nh != h:
+                        raw.parent.mkdir(parents=True, exist_ok=True)
+                        out_im = im.resize((nw, nh), Image.LANCZOS)
+                        if suffix in (".jpg", ".jpeg"):
+                            out_im.convert("RGB").save(raw, quality=88, optimize=True)
+                        else:
+                            out_im.save(raw, optimize=True)
+                        src_img = raw
+                        resized = True
+            if resized or not dst.exists() or dst.stat().st_mtime < f.stat().st_mtime or not is_current_argb(dst):
+                convert_png(src_img, dst, rle=True, palette=True, deflate=True)
+            # Keep raw bytes alongside .argb so binary URLLoader + Loader.loadBytes() can read them too.
+            if not resized and (not raw.exists() or raw.read_bytes() != f.read_bytes()):
+                raw.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, raw)
         elif suffix in (".mp3", ".wav"):
-            fail("port/files/%s: a sound is not read from here (put the game's own sound in port/assets/)" % rel)
+            sound_jobs.append((f, rel))
         else:
             dst = ROMFS / rel
             if not dst.exists() or dst.read_bytes() != f.read_bytes():
@@ -1563,17 +1912,23 @@ def assets_translated():
                 if source and symbol:
                     raw_source = source.group(1).replace("\\", "/")
                     if raw_source.startswith("/"):
-                        rel_embed = os.path.normpath(raw_source.lstrip("/"))
+                        rel_embed = os.path.normpath(raw_source.lstrip("/")).replace("\\", "/")
                     else:
-                        rel_embed = os.path.normpath((rel_of(c, root).parent / raw_source).as_posix())
-                    symbol_embeds[Path(rel_embed).as_posix()] = symbol.group(1)
+                        rel_embed = os.path.normpath((rel_of(c, root).parent / raw_source).as_posix()).replace("\\", "/")
+                    eparts = rel_embed.split("/")
+                    ek = 0
+                    while ek < len(eparts) and eparts[ek] == "..":
+                        eparts[ek] = "_up"
+                        ek += 1
+                    symbol_embeds["/".join(eparts)] = symbol.group(1)
+    stubs = embedded_stubs(src)
     for root in roots:
         for f in sorted(root.rglob("*")):
             if not f.is_file() or f.suffix.lower() == ".as" or ".git" in f.parts:
                 continue
             rel = rel_of(f, root)
             unused.discard(rel.as_posix())
-            f = own_asset(rel, f)
+            f = own_asset(rel, stubs.get(f, f))
             suffix = f.suffix.lower()
             if suffix == ".swf" and rel.as_posix() in symbol_embeds:
                 dst = ROMFS / (str(rel) + ".argb")
@@ -1581,8 +1936,13 @@ def assets_translated():
                     extract_swf_symbol(f, symbol_embeds[rel.as_posix()], dst)
             if suffix in (".png", ".jpg", ".jpeg", ".gif"):
                 dst = ROMFS / (str(rel) + ".argb")
-                if made.stale(dst, f) or not is_current_argb(dst):
-                    convert_png(f, dst, rle=True, palette=True, deflate=True)
+                swz_on = bool(CFG.get("3ds", {}).get("swizzle_textures"))
+                if made.stale(dst, f) or not is_current_argb(dst) or (swz_on and is_palette_argb(dst)):
+                    convert_png(f, dst, rle=True, palette=not swz_on, deflate=True)
+                if swz_on:
+                    swz = ROMFS / (str(rel) + ".swz")
+                    if made.stale(swz, f) or not swz.exists():
+                        write_swz(f, swz)
                 counts["images"] += 1
             elif suffix in (".mp3", ".wav"):
                 sound_jobs.append((f, str(rel)))
@@ -1607,16 +1967,31 @@ def assets_translated():
             parts[k] = ".."
             k += 1
         f = Path(os.path.normpath(src / "/".join(parts)))
+        if not f.is_file():
+            for lib in libraries:
+                cand = Path(os.path.normpath(lib / "/".join(parts)))
+                if cand.is_file():
+                    f = cand
+                    break
         unused.discard(name)
         f = own_asset(name, f)
         if not f.is_file():
             print("  embedded file not found: %s (%s)" % (name, f))
             continue
         suffix = f.suffix.lower()
+        if suffix == ".swf" and name in symbol_embeds:
+            dst = ROMFS / (name + ".argb")
+            if made.stale(dst, f):
+                extract_swf_symbol(f, symbol_embeds[name], dst)
         if suffix in (".png", ".jpg", ".jpeg", ".gif"):
             dst = ROMFS / (name + ".argb")
-            if made.stale(dst, f) or not is_current_argb(dst):
-                convert_png(f, dst, rle=True, palette=True, deflate=True)
+            swz_on = bool(CFG.get("3ds", {}).get("swizzle_textures"))
+            if made.stale(dst, f) or not is_current_argb(dst) or (swz_on and is_palette_argb(dst)):
+                convert_png(f, dst, rle=True, palette=not swz_on, deflate=True)
+            if swz_on:
+                swz = ROMFS / (name + ".swz")
+                if made.stale(swz, f) or not swz.exists():
+                    write_swz(f, swz)
             counts["images"] += 1
         elif suffix in (".mp3", ".wav"):
             sound_jobs.append((f, name))
@@ -1631,20 +2006,29 @@ def assets_translated():
             counts["text"] += 1
     if unused:
         fail("port/assets/ has files that are not in the sources, so they replace nothing: %s" % ", ".join(sorted(unused)[:10]))
-    counts["text"] += port_files(font_text)
+    counts["text"] += port_files(font_text, sound_jobs)
     # the timeline's sounds (StartSound of a sprite's frame): its MP3s join the sounds below as _swf/sound<id>.mp3
     timeline_count = None
     tl_swf = timeline_swf()
     if tl_swf:
         import export_timeline
+        import symbols
         tl_sounds = ROOT / "build" / "timeline_sounds"
         tl_bin = ROMFS / "_swf" / "timeline.bin"
-        tl_deps = ([tl_swf, ROOT / "port.json", ENG / "tools/avm1/swf.py"]
+        embedded = [(f, base) for f, base, _folder in embedded_movies(src)]
+        # the names the sources got from tools/as3export: an instance is bound to its member by them
+        sources = {0: Path(src), **{base: Path(folder) for _f, base, folder in embedded_movies(src)}}
+        tl_deps = ([tl_swf, *(f for f, _base in embedded), *(folder / "names.json" for folder in sources.values()), ROOT / "port.json", ENG / "tools/avm1/swf.py"]
                    + list((ENG / "tools/swftimeline").glob("*.py"))
                    + list((ENG / "tools/swfdraw").glob("*.py")))
-        if not tl_bin.is_file() or any(p.is_file() and p.stat().st_mtime > tl_bin.stat().st_mtime for p in tl_deps):
+        # a picture that a language has its own copy of (port/lang/pictures/<code>/_swf/<id>.png) is not cut into tiles
+        whole = {int(f.stem) for f in (LANG / "pictures").glob("*/_swf/*.*") if f.stem.isdecimal()}
+        if not tl_bin.is_file() or any(p.is_file() and p.stat().st_mtime > tl_bin.stat().st_mtime for p in tl_deps) or any(
+                (ROMFS / "_swf" / ("%d_0.mask" % n)).is_file() for n in whole):
             timeline_count = export_timeline.export(tl_swf, ROMFS / "_swf", sounds_dir=tl_sounds,
-                                                    compact=CFG.get("avm1", {}).get("compact", False))
+                                                    compact=CFG.get("avm1", {}).get("compact", False), whole=whole,
+                                                    more=embedded,
+                                                    renamed={base: symbols.new_names(folder) for base, folder in sources.items()})
         for snd in sorted(list(tl_sounds.glob("*.mp3")) + list(tl_sounds.glob("*.wav"))) if tl_sounds.is_dir() else []:
             sound_jobs.append((snd, "_swf/sound" + snd.name))
             counts["sounds"] += 1
@@ -1705,19 +2089,20 @@ def assets_translated():
     font_chars = font_codepoints(font_text, typed)
     font_salt = ("font %d %d %s" % (FONT_VERSION, FONT_SYNTH, " ".join(map(str, font_chars)))).encode()
     # Flixel's font: the copy in tools/flixel_src
+    named = fonts_by_name(sorted(src.rglob("*.ttf")))
+    timelines = [ROOT / CFG["timeline"], *(f for f, _base, _folder in embedded_movies(src))] if CFG.get("timeline") else []
+    swf_names, coded = set().union(*(swf_font_names(swf) for swf in timelines if swf.is_file())), set()
     for ttf in [ENG / "tools/flixel_src/2.55/org/flixel/data/nokiafc22.ttf"] + sorted(src.rglob("*.ttf")):
         stem = "system" if ttf.name == "nokiafc22.ttf" else ttf.stem
         names = [stem]
         # flash/text.c looks a font up by the fontName the game uses. A decompiled SWF's fonts are files
         # named "134_Fonts_normalFont_Snailplanes.ttf": the name inside the font ("Snailplanes") is the one
         # the game asks for. Without it Snailiad drew no text at all (menu, story; 2026-11-21).
-        try:
-            from PIL import ImageFont
-            family = ImageFont.truetype(str(ttf), 10).getname()[0]
-            if family and family not in names and family not in families and family != "system":
-                names.append(family)
-        except Exception:
-            pass
+        names += [family for family, best in named.items() if best == ttf and family not in names and family != "system"]
+        family = ttf_family(ttf)
+        if from_the_swf(ttf, family, swf_names):
+            coded.add(family)
+            continue
         for name in names:
             families.add(name)
             for size in sizes:
@@ -1727,8 +2112,8 @@ def assets_translated():
                     except Exception as e:  # a font file PIL cannot read
                         print("  font %s: %s" % (ttf.name, e))
                         break
-    if CFG.get("timeline"):
-        _swf_timeline_fonts(ROOT / CFG["timeline"], families, font_chars, font_salt, made, sizes)
+    for swf in timelines:
+        _swf_timeline_fonts(swf, families, font_chars, font_salt, made, sizes, coded)
     make_songs(songs)
     made.save()
     for lic in ("LICENSE", "LICENSE.txt", "original/license.txt"):
@@ -1764,6 +2149,27 @@ def module_songs(src, made, encoder):
             if made.stale(dst, f, src / source, encoder):
                 todo.append((cls, method, f, dst))
     return todo
+
+
+def ttf_family(ttf: Path):
+    """the name inside the font file; None: a file PIL cannot read"""
+    from PIL import ImageFont
+    try:
+        return ImageFont.truetype(str(ttf), 10).getname()[0]
+    except Exception:  # (PIL's errors have no class in common)
+        return None
+
+
+def fonts_by_name(files):
+    """{the name inside the font: its file}. A SWF has several fonts of one name (bold, italic, another text's letters),
+    each with the letters that its texts use: the name goes to the one with the most of them (the largest file). It was the
+    first in the folder: Icarus Needs' loader showed its per cents in one without digits, as boxes (2026-12-22)"""
+    best = {}
+    for ttf in files:
+        family = ttf_family(ttf)
+        if family and (family not in best or ttf.stat().st_size > best[family].stat().st_size):
+            best[family] = ttf
+    return best
 
 
 def sounds_index():
@@ -1855,7 +2261,7 @@ def obj_name(f):
 
 def include_roots():
     """include folders after vendor/: generated/ first (platform/flash includes "game/game.h")"""
-    return [TR, ENG] + ([ENG / "as3"] if CFG.get("avm1", {}).get("player") else [])
+    return [TR, ENG] + ([ENG / "as3"] if avm1_player() else [])
 
 
 def has_overrides():
@@ -2082,6 +2488,7 @@ def gc_stress_check(a):
 
 
 def cmd_check(a):
+    os.environ.setdefault("FLASH_CLOCK", str(int(time.time())))  # the same time of day in both runs (host_main.c)
     cmd_gen(a)
     cmd_rules(a)
     cmd_assets(a)
@@ -2269,6 +2676,8 @@ def cmd_build(_a):
                     "-ffunction-sections", "-fdata-sections", "-D__3DS__", "-std=gnu11", "-fwrapv",
                     f'-DPORT_DATA_ROOT="{data_root}"',
                     f"-I{ENG / 'vendor'}", *["-I%s" % d for d in include_roots()], f"-I{s / 'libctru/include'}", f"-I{s / 'portlibs/3ds/include'}"]
+    if CFG.get("3ds", {}).get("float32_vectors"):
+        flags.append("-DAS3_FLOAT32_VECTORS")
     flags += os.environ.get("PORT_CFLAGS", "").split()  # e.g. -DAS3_GC_CHECK (memory checks, see as3/as3gc.c)
     pairs = [(src, work / (obj_name(src) + ".o")) for src in sources("3ds", True)]
     objects = [o for _f, o in pairs]
@@ -2282,7 +2691,9 @@ def cmd_build(_a):
     # a 500-object command line exceeds the Windows limit (WinError 206); use a response file
     rsp = work / "objects.rsp"
     rsp.write_text("\n".join('"%s"' % o for o in objects) + "\n")
-    run([cc, *arch, "-specs=3dsx.specs", "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps", "-Wl,--wrap=C3D_UpdateUniforms", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
+    # every block of the linear memory watched (platform/3ds/linearcheck.c)
+    watch = ["-Wl,--wrap=%s" % f for f in ("linearAlloc", "linearMemAlign", "linearFree")] if "-DPORT_LINEAR_CHECK" in flags else []
+    run([cc, *arch, "-specs=3dsx.specs", *watch, "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps", "-Wl,--wrap=C3D_UpdateUniforms", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
          "-lcitro2d", "-lcitro3d", "-lctru", "-lm", "-o", elf])
     from PIL import Image
     # the icon in the Homebrew Launcher: the game's own icon.png (made from a picture of the game by
@@ -2644,10 +3055,10 @@ def cmd_controls(a):
 
 def cmd_inspect_swf(a):
     """Read-only check for AVM1 projects. The AS3 build needs a document class."""
-    config = CFG.get("avm1", {})
-    source = a.swf or (config.get("source") if isinstance(config, dict) else None)
+    config = _avm1_cfg()
+    source = a.swf or (config.get("source") if isinstance(config.get("source"), str) else None) or CFG.get("timeline")
     if not isinstance(source, str) or not source:
-        fail('pass --swf FILE or set port.json "avm1": {"source": "original/movie.swf"}')
+        fail('pass --swf FILE or set port.json "timeline" / "avm1": {"source": "original/movie.swf"}')
     path = Path(source).resolve() if a.swf else (ROOT / source).resolve()
     if not path.is_file():
         fail("missing SWF %s (an explicit --swf FILE overrides the project path)" % path)
