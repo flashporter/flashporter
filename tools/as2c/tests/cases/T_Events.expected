@@ -4,3 +4,4 @@ b,late
 true key65true 0
 true true 2
 true false enterFrame [Event type="x" bubbles=true cancelable=true eventPhase=0]
+[FormatEvent type="x" bubbles=true cancelable=false eventPhase=0 n=7]

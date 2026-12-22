@@ -6,6 +6,7 @@ package {
     import flash.display.SwfCharacter;
     import flash.display.SwfShape;
     import flash.display.SwfTimeline;
+    import flash.utils.ByteArray;
 
     public class T_SwfHitCache {
         public static function run():void {
@@ -79,6 +80,27 @@ package {
             fbChar.height = 4;
             var fbShape:SwfShape = new SwfShape(fbChar);
             trace(fbShape.hitTestPoint(2, 1, true), fbShape.hitTestPoint(2, 5, true));
+
+            // the area Flash picks a shape by, when its picture has transparent parts: no picture is read for it (no file 93 here)
+            for (var whole:int = 0; whole < 2; whole++) {
+                var area:SwfCharacter = new SwfCharacter();
+                area.id = 93;
+                area.kind = whole ? SwfCharacter.TILED : SwfCharacter.PICTURE;
+                area.x = -4;
+                area.y = 2;
+                area.scale = 2;
+                area.areaScale = 0.5;
+                area.areaWidth = 5;
+                area.areaHeight = 2;
+                if (!whole) {
+                    area.areaBits = new ByteArray();
+                    area.areaBits.writeByte(0x12); // the first row: its cells 1 and 4
+                    area.areaBits.writeByte(0);
+                }
+                var areaShape:SwfShape = new SwfShape(area);
+                trace(areaShape.hitTestPoint(-1, 3, true), areaShape.hitTestPoint(-3, 3, true), areaShape.hitTestPoint(5, 3, true),
+                      areaShape.hitTestPoint(-1, 5, true), areaShape.hitTestPoint(7, 3, true), areaShape.hitTestPoint(-5, 3, true));
+            }
 
             // SimpleButton with invisible (alpha=0, empty regions) TILED hit-area shape.
             var emptyChar:SwfCharacter = new SwfCharacter();

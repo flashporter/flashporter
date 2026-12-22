@@ -1,3 +1,6 @@
 top+package
 package
 true false
+CaseSame top+package CaseSame CaseSame
+casepkg3.CaseSame package casepkg3::CaseSame casepkg3::CaseSame
+casepkg3::CaseSame package casepkg3::CaseSame casepkg3::CaseSame

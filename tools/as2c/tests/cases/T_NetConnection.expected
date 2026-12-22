@@ -1,0 +1,7 @@
+false http://example.com/gateway
+called
+event NetConnection.Call.Failed
+no answer error
+event NetConnection.Call.Failed
+true
+false

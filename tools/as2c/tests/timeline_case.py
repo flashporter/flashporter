@@ -4,6 +4,7 @@ import struct
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[2]
 for folder in ("swfdraw", "swftimeline"):
@@ -33,7 +34,7 @@ def movie():
     states = [(bit, 1, 1, fx.matrix(tx=x * 20), fx.cxform()) for bit, x in ((1, 0), (2, 5), (4, 7), (8, 0))]
     panel = [named(2, 1, "ball", 100, 40), named(3, 2, "go_btn", 200, 0), named(5, 3, "label_txt", 0, 100),
              named(6, 4, "steps", 0, 200), named(7, 5, "gate", 0, 400), named(8, 6, "voice", 300, 400),
-             named(10, 7, "still", 0, 500), fx.show_frame()]
+             named(10, 7, "still", 0, 500), named(14, 8, "parent_case", 0, 600), fx.show_frame()]
     # a clip whose frames start a sound (an MP3 here, number 9): frame 1 once, frame 3 twice, frame 4 stops it
     mp3 = struct.pack("<HBIh", 9, 0x28, 100, 0) + b"\xff\xfb\x90\x00x"
     voice = [fx.tag(15, struct.pack("<HB", 9, 0)), fx.show_frame(), fx.show_frame(),
@@ -50,6 +51,8 @@ def movie():
     # (8 pictures: a clip of fewer is not worth one, and 8 is one run of SwfClip; the first 7 lie on each other)
     still = [fx.place2(1, d, fx.matrix()) for d in range(1, 8)] + [fx.place2(1, 8, fx.matrix(tx=600)), fx.show_frame(),
              fx.place2(None, 8, fx.matrix(tx=1200), move=True), fx.show_frame()]
+    # an embedded video: frame 2 shows its picture 1 (the placement's ratio)
+    film = [fx.place2(16, 1, fx.matrix()), fx.show_frame(), fx.tag(26, struct.pack("<BHH", 0x11, 1, 1)), fx.show_frame()]
     blur = bytes([1, 1]) + bytes(9)  # count, BlurFilter, two FIXEDs and flags
     record = struct.pack("<HH", 1, 1) + fx.matrix() + fx.cxform()
     button = fx.tag(34, struct.pack("<HBH", 11, 0, 0) + bytes([0x11]) + record + blur +
@@ -60,15 +63,17 @@ def movie():
                    fx.sprite(10, still, frames=2),
                    edit_text(5, "hello"), fx.sprite(6, steps, frames=4),
                    fx.sprite(7, [fx.place2(1, 1, fx.matrix(), clip=2), fx.show_frame()]), fx.tag(14, mp3),
-                   fx.sprite(8, voice, frames=4), fx.sprite(4, panel),
-                   fx.symbol_class([(4, "SwfPanelCase")]), fx.show_frame()])
+                   fx.sprite(8, voice, frames=4), fx.sprite(14, [fx.show_frame()]), fx.sprite(4, panel),
+                   fx.tag(60, struct.pack("<4H2B", 16, 2, 32, 32, 0, 2)), fx.sprite(17, film, frames=2), fx.place2(17, 4, fx.matrix()),
+                   fx.symbol_class([(4, "SwfPanelCase"), (14, "SwfParentCase")]), fx.show_frame()])
 
 
 def write(folder):
     with tempfile.TemporaryDirectory() as tmp:
         swf = Path(tmp) / "case.swf"
         swf.write_bytes(movie())
-        export_timeline.export(swf, folder)
+        with mock.patch.object(export_timeline.video, "convert", return_value=b"SVID"):  # (its pictures are not looked at)
+            export_timeline.export(swf, folder)
 
     # One more than the resident set. Distinct colours catch a stale slot.
     for index in range(129):

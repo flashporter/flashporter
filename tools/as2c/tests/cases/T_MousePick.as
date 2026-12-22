@@ -69,6 +69,14 @@ package {
 
             holder.mouseChildren = false;
             pick(root, 10, 10);
+
+            // 2026-12-23, Burrito Bison: a transparent picture over the whole menu lies above its buttons. The interactive
+            // children are asked before the shapes, whatever their depths; a shape alone gives its parent
+            var menu:Sprite = sprite("menu", new Sprite());
+            box(sprite("start", menu).graphics, 0, 0, 20);
+            shape(menu, 0, 0, 100);
+            pick(menu, 10, 10);
+            pick(menu, 60, 60);
         }
     }
 }

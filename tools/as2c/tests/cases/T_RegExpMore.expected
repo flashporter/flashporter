@@ -1,0 +1,45 @@
+2026 12 2026 3
+0:a.b1.c@|b1.
+2:ab c
+0:ab
+1:1-a
+0:aab
+null
+null
+0:xxy
+1:aabcb
+1:aab
+0:aaa
+0:aa
+0:aaa|a
+0:aaab
+0:abcd|a|bcd|
+0:|
+0:aa|
+0:aab
+0:aabac|a
+0:ab|b|
+0:xxxxxxxy|xxxxxxx
+0:ab123|ab12|3
+0:ab123|ab|123
+2:a|a|c
+2:ac|c
+3:25
+3:25
+4:d
+2:b|a
+4:'a"b'|'
+4:Cat cat|Cat
+4:foo
+2:b
+0:abc|||c
+3:aba|a
+0:
+a
+1:b
+1:abababc
+0:ab|b
+2:a|
+3:ab|b
+null
+-a-a-a- .a.b.c. a<1>b<2>

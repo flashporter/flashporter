@@ -1,0 +1,8 @@
+no mask false true true true
+masked false false true false
+the pattern asked itself false false true false
+the mask asked itself false false true true
+moved false false true false
+mask elsewhere false false true
+one level deeper false false true
+mask gone false true true false

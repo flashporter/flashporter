@@ -1,6 +1,9 @@
-7 7 3
+8 8 3
+2 first 1 2
+panel:true true true true
 100 40 ball true true
 1 2 first 0
+labels first1,second2 0
 2 second 10
 1 1 0
 true false false
@@ -54,3 +57,7 @@ script 2
 script 1
 script 2
 after the scripts
+script of frame 1 on 1
+1 false
+1 true
+2 1 true

@@ -10,8 +10,24 @@ package {
             trace(a.twice(21), a is §if§, a is §for§, o is §while§);
             trace(§while§.§do§, new §while§().§else§(3));
             trace(new link().id + new pipe().id + new sleep().id + new truncate().id);
+            // 2026-12-19: names of engine/platform C symbols: common.Dict made a second Dict_new (as3rt.h's
+            // dictionary), MapView a second MapView (platform/common/mapview.h, Infectonator's class)
+            trace(new Dict().id, new Dict().ping(), new MapView().w);
+            trace(new __try().id, new __int64().id, new _try().id);
         }
     }
+}
+
+class __try {
+    public var id:int = 7;
+}
+
+class _try {
+    public var id:int = 9;
+}
+
+class __int64 {
+    public var id:int = 8;
 }
 
 class link {
@@ -28,6 +44,15 @@ class sleep {
 
 class truncate {
     public var id:int = 4;
+}
+
+class Dict {
+    public var id:int = 5;
+    public function ping():String { return "dict"; }
+}
+
+class MapView {
+    public var w:int = 6;
 }
 
 class §if§ {

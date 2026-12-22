@@ -33,6 +33,10 @@ package
 				if (a.getPixel(x, 4) != b.getPixel(x, 4))
 					same = false;
 			trace(same);
+			// 2026-12-19: null offsets (Happy Wheels Demo): the C call is List_c_points(NULL), 0; the count
+			// expression was `((NULL) ? (NULL)->length : 0)`, which C will not compile
+			a.perlinNoise(16, 4, 1, 7, false, false, 1 | 2, true, null);
+			trace(a.width == 32);
 
 			// a gradient from red (left) to blue (right)
 			var g:BitmapData = new BitmapData(64, 4, true, 0);

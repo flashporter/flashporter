@@ -2,5 +2,9 @@ past the call, reach = false
 1065
 Error #1065: Variable startEverything is not defined.
 arguments evaluated: 0
+1065 Error #1065: Variable sumOfAll is not defined.
+7 3.5 7
+1065
+2 3 false
 sprite past the call, reach = false
 1065

@@ -24,6 +24,14 @@ package {
 			var dst3:BitmapData = new BitmapData(4, 1, true, 0xFF000000);
 			n = dst3.threshold(src, rect, new Point(0, 0), ">=", 0x00800000, 0xFFFFFFFF, 0x00FF0000, false);
 			trace(n, dst3.getPixel32(0, 0).toString(16), dst3.getPixel32(1, 0).toString(16), dst3.getPixel32(3, 0).toString(16));
+			// 2026-12-22: getColorBoundsRect, which cuts Battle Panic's sprites out of a large picture (no such method: it crashed)
+			var pic:BitmapData = new BitmapData(20, 10, true, 0);
+			pic.fillRect(new Rectangle(3, 2, 5, 4), 0xFF336699);
+			pic.setPixel32(12, 7, 0x80FF0000);
+			trace(pic.getColorBoundsRect(0xFF000000, 0, false), pic.getColorBoundsRect(0xFFFFFFFF, 0xFF336699));
+			var any:Object = pic;
+			trace(any.getColorBoundsRect(0xFF000000, 0x80000000), any.getColorBoundsRect(0xFFFFFFFF, 0x123456, true).isEmpty(),
+				any.generateFilterRect(new Rectangle(1, 2, 3, 4), new flash.filters.BlurFilter(0, 0)).height);
 		}
 	}
 }

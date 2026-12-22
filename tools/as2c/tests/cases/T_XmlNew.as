@@ -27,6 +27,14 @@ package
 			f.appendChild(<x>1</x>);
 			save.appendChild(f);
 			trace(save.empty.length(), int(save.empty.x));
+			// 2026-12-22: XML(bytes) reads the bytes' text (Demons vs Fairyland's GameSettings: XML(new Xml_divers()),
+			// an embedded file); it was null
+			var bytes:flash.utils.ByteArray = new flash.utils.ByteArray();
+			bytes.writeUTFBytes("<s><gold>12</gold></s>");
+			var g:XML = XML(bytes);
+			trace(g.name(), int(g.gold));
+			var o:Object = bytes;
+			trace(int(XML(o).gold), XML(o) === XML(o), XML(c) === c);
 		}
 	}
 }

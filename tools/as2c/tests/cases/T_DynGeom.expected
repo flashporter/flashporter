@@ -1,0 +1,5 @@
+false true false (x=1, y=2, w=10, h=20)
+(x=3, y=0, w=12, h=24) true (x=0, y=0, w=15, h=24) true
+(x=4, y=5) (x=2, y=3) true
+(x=6, y=8) true (x=0, y=0, w=0, h=5)
+1009

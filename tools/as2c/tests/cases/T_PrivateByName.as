@@ -11,6 +11,11 @@ package
 			var c:PB_Child = new PB_Child();
 			c.check();
 			trace(c.readByName("open"));
+			// a name that only the engine's own MovieClip uses, for itself: a property like any other (Every Day the Same
+			// Dream's `carsBeforeYou.moving = true` was translated as an assignment to that method)
+			var clip:flash.display.MovieClip = new flash.display.MovieClip();
+			clip.moving = true;
+			trace(clip.moving, clip.hasOwnProperty("moving"));
 		}
 	}
 }

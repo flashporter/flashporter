@@ -1,0 +1,10 @@
+true 100000 false
+bigEndian 100000 0
+0 0 100000
+EOFError 100000
+8191 8192 32772
+true 0
+90003 20010 90040
+90003 0
+EOFError 99990
+write: true

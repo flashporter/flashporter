@@ -28,6 +28,27 @@ package {
 			}
 			trace("arguments evaluated: " + evaluated);
 
+			// a variable no source declares: read, #1065; set, a property of the global object, found from then on
+			try {
+				trace(sumOfAll + 1);
+			} catch (e:ReferenceError) {
+				trace(e.errorID, e.message);
+			}
+			sumOfAll = 5;
+			sumOfAll += 2;
+			trace(sumOfAll, sumOfAll / 2, function():* { return sumOfAll; }());
+
+			var one:UndefinedDynamicSprite = new UndefinedDynamicSprite(), two:UndefinedDynamicSprite = new UndefinedDynamicSprite();
+			try {
+				one.take();
+			} catch (e:ReferenceError) {
+				trace(e.errorID);
+			}
+			one["angleOf"] = 1;
+			one.put(2); // one's own
+			two.put(3); // the global object's
+			trace(one.take(), two.take(), two.hasOwnProperty("angleOf"));
+
 			var clip:UndefinedCallSprite = new UndefinedCallSprite();
 			try {
 				clip.start(false);

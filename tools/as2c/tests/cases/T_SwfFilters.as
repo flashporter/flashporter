@@ -21,6 +21,8 @@ package {
             var button:SimpleButton = SwfTimeline.create(11) as SimpleButton;
             trace(button.upState != null, button.overState != null);
             trace((SwfTimeline.create(12) as MovieClip).getChildAt(0).blendMode);
+            // no memory at all: the file's bytes go, the characters not read yet come from the file one by one
+            trace("urgent", SwfTimeline.urgent(), SwfTimeline.urgent());
             // A collapsed parent has no hit area. The inverse used to map every
             // stage point to the same painted pixel during a level transition.
             var layer:Sprite = new Sprite();
@@ -46,8 +48,10 @@ package {
             for (var k:int = 1; k <= 40; k++)
                 c.tile(k);
             trace(c.tile(0) == original);
-            for (var i:int = 0; i <= 128; i++)
+            for (var i:int = 0; i <= 128; i++) {
+                DisplayObject.layersBegin(); // a frame each: what one frame shows stays (T_SwfTiles)
                 c.tile(i);
+            }
             trace(c.tile(0) != original);
             trace(c.tile(128).getPixel(2, 1) >> 16, c.tile(0).getPixel(0, 1) >> 16);
             trace(shape.hitTestPoint(32770, 1, true), shape.hitTestPoint(32771, 1, true));
@@ -55,6 +59,13 @@ package {
             trace(bd.getPixel(1, 1) >> 16, bd.getPixel(2, 1) >> 16);
             // The cropped image starts inside its cell. An empty cell
             // must never sample the adjacent image or request a file.
+            // a shape filled with alpha 0 only is not drawn, but the pointer is on it (Lume's rooms, 2026-12-22)
+            c.form = 3;
+            var hit:SwfShape = new SwfShape(c);
+            var clear:BitmapData = new BitmapData(4, 4, true, 0);
+            clear.draw(hit, new Matrix(1, 0, 0, 1, -254, 0));
+            trace(clear.getPixel32(1, 1), hit.hitTestPoint(32770, 1, true), hit.mouseHitTest(32771, 1));
+            c.form = 0;
             c.width = 512;
             c.height = 10;
             c.regions = [0, 0, (6 << 8) | 3, 250 | (4 << 9)];
@@ -70,6 +81,20 @@ package {
             alpha.setPixel32(4, 2, 0x80000000);
             var bits:ByteArray = NativePicture.alphaMask(alpha);
             trace(bits.length, bits[0], bits[1]);
+            // SwfCharacter.sweep: with little memory free, a picture not shown for 8 calls goes; one still shown stays
+            var a:SwfCharacter = SwfTimeline.character(1);
+            var shown:BitmapData = a.picture();
+            for (k = 0; k < 20; k++)
+                SwfCharacter.sweep(false);
+            trace(a.picture() == shown); // enough memory: kept
+            for (k = 0; k < 20; k++) {
+                SwfCharacter.sweep(true);
+                if (a.picture() != shown)
+                    trace("a shown picture was dropped");
+            }
+            for (k = 0; k < 9; k++)
+                SwfCharacter.sweep(true);
+            trace(a.picture() == shown, a.picture().width == shown.width);
         }
     }
 }

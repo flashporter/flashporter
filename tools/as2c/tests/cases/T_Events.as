@@ -39,6 +39,24 @@ package
 			var c:Event = new Event("x", true, true);
 			c.preventDefault();
 			trace(c.isDefaultPrevented(), new Event("y").isDefaultPrevented(), Event.ENTER_FRAME, c);
+			// 2026-12-19: Event.formatToString (Flixel's ComponentEvent / ScrollEvent toString; Relic of War)
+			trace(new FormatEvent("x", true, false, 7).toString());
 		}
+	}
+}
+
+class FormatEvent extends Event
+{
+	public var n:int;
+
+	public function FormatEvent(type:String, bubbles:Boolean, cancelable:Boolean, n:int)
+	{
+		super(type, bubbles, cancelable);
+		this.n = n;
+	}
+
+	override public function toString():String
+	{
+		return formatToString("FormatEvent", "type", "bubbles", "cancelable", "eventPhase", "n");
 	}
 }

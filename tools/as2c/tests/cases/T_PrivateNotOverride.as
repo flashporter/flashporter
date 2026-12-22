@@ -14,6 +14,12 @@ package
 			var c:PO_Child = new PO_Child();
 			trace(c.f(), c.g());
 			trace(new PO_Base().f());
+			// 2026-12-22, Samorost 1: the class's own code calls its private one, also when another subclass overrides
+			// the public one (each level's scene was drawn at half its size: Scene.updateParalax, empty, ran instead)
+			var level:PO_Level = new PO_Level();
+			var scene:PO_Scene = level;
+			trace(level.frame());
+			trace(scene.update(3), "|", new PO_Start().update(4), "|", level.kept()(5));
 		}
 	}
 }

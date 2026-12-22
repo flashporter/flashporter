@@ -12,6 +12,7 @@ package {
         public var still:MovieClip;
         public var go_btn:SimpleButton;
         public var label_txt:TextField;
+        public var parent_case:SwfParentCase;
         public var ownField:int = 3;
         public var childrenInCtor:int;
 

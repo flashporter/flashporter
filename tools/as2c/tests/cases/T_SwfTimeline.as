@@ -12,19 +12,35 @@ package {
     import flash.display.Sprite;
     import flash.display.SwfClip;
     import flash.display.SwfTimeline;
+    import flash.display.SwfVideo;
     import flash.geom.Rectangle;
 
     public class T_SwfTimeline {
         public static function run():void {
-            SwfTimeline.symbolId = function(o:Object):int { return o is SwfPanelCase ? 4 : -1; };
-            SwfTimeline.symbolCreate = function(id:int):DisplayObject { return id == 4 ? new SwfPanelCase() : null; };
+            SwfTimeline.symbolId = function(o:Object):int { return o is SwfPanelCase ? 4 : o is SwfParentCase ? 14 : -1; };
+            SwfTimeline.symbolCreate = function(id:int):DisplayObject {
+                return id == 4 ? new SwfPanelCase() : id == 14 ? new SwfParentCase() : null;
+            };
+            SwfTimeline.symbolClass = function(id:int):Class { return id == 4 ? SwfPanelCase : id == 14 ? SwfParentCase : null; };
             Sprite.swfAttach = SwfTimeline.attach;
 
             var p:SwfPanelCase = new SwfPanelCase();
             trace(p.childrenInCtor, p.numChildren, p.ownField);
+            // 2026-12-19: a symbol clip's Scene labels (Shopping Cart Hero 3's MovieClipInstance.PlayLoop
+            // reads currentScene.labels)
+            trace(p.ball.currentScene.labels.length, p.ball.currentScene.labels[0].name,
+                p.ball.currentScene.labels[0].frame, p.ball.currentScene.numFrames);
+            // 2026-12-19: a timeline-placed symbol's constructor sees its parent (Hack Slash Crawl's loadbar:
+            // MovieClip(parent).loaderInfo in its constructor); the child is at its depth after the placement
+            trace(SwfParentCase.seen, p.parent_case == p.getChildAt(7), p.parent_case is SwfParentCase,
+                p.parent_case.parent == p);
             trace(p.ball.x, p.ball.y, p.ball.name, p.ball.parent == p, p.getChildByName("go_btn") == p.go_btn);
             var ball:MovieClip = p.ball;
             trace(ball.currentFrame, ball.totalFrames, ball.currentLabel, ball.getChildAt(0).x);
+            var names:Array = [];
+            for each (var label:FrameLabel in ball.currentLabels)
+                names.push(label.name + label.frame);
+            trace("labels", names, new MovieClip().currentLabels.length);
             ball.gotoAndStop(2);
             trace(ball.currentFrame, ball.currentLabel, ball.getChildAt(0).x);
             ball.gotoAndStop("first");
@@ -223,6 +239,21 @@ package {
             s.gotoAndStop(2);
             MovieClip.runFrameScripts();
             trace("after the scripts");
+
+            // a clip just made: its first frame's script runs before it moves on, with that frame's objects (ImmorTall's
+            // preloader listens to a button of frame 1 and stops there)
+            var young:MovieClip = (new SwfPanelCase()).ball;
+            young.addFrameScript(0, function():void { trace("script of frame 1 on", young.currentFrame); young.stop(); });
+            MovieClip.advanceAll();
+            MovieClip.runFrameScripts();
+            MovieClip.advanceAll();
+            trace(young.currentFrame, young.isPlaying);
+            // 2026-12-23: a frame of an embedded video has no character of its own; asking it stopped Hack Slash Crawl
+            // and Bite Jacker at their first frames
+            var film:MovieClip = SwfTimeline.create(17) as MovieClip;
+            trace(film.numChildren, film.getChildAt(0) is SwfVideo);
+            film.gotoAndStop(2);
+            trace(film.currentFrame, film.numChildren, film.getChildAt(0) is SwfVideo);
         }
 
         // the alpha of three points of the bitmap after the clip is drawn into it

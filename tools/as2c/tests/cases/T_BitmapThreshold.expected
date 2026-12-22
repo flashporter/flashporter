@@ -1,3 +1,5 @@
 2 ff0000ff ff000000 ff0000ff ff000000
 2 ff0000ff ff00ff00 ff804000
 3 ffffffff ff000000 ffffffff
+(x=3, y=2, w=10, h=6) (x=3, y=2, w=5, h=4)
+(x=12, y=7, w=1, h=1) true 4

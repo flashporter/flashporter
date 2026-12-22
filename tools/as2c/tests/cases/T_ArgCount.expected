@@ -1,0 +1,7 @@
+need2() 1063 true
+need2(arg()) 1063
+log [arg ]
+need2(1) 1063
+log [arg ]
+new Pair(5) 1063
+true log [arg ]
