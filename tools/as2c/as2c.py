@@ -32,6 +32,7 @@ songs ready for, players.py; only when there are any) and gen_report.txt.
 
 Read gen_report.txt after every run: it lists what the tool could not translate.
 """
+import json
 import argparse
 import pathlib
 import re
@@ -41,6 +42,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from model import World, add_language_builtins, BUILTIN_C_FIELDS  # noqa: E402
 from parse import section_name  # noqa: E402
 from players import use_prepared  # noqa: E402
+import lazy_fill  # noqa: E402
+from emit_base import TYPE_NAMES  # noqa: E402
 from emit import Emitter  # noqa: E402
 from reflect import emit_reflect, emit_class_table  # noqa: E402
 import lang  # noqa: E402
@@ -241,6 +244,9 @@ def main():
     ap.add_argument("--allow-undefined", nargs="+", default=[], metavar="NAME",
                     help="with --strict: calls of these names, which no source defines, do not fail: the game's code reaches "
                          "them only where Flash Player throws ReferenceError too (port.json translated.allow_undefined)")
+    ap.add_argument("--replace-texts", default=None, metavar="FILE",
+                    help="JSON {a string literal of the sources: what is written in its place} (port.py: a SWF kept as "
+                         "Base64 text in the code, of which only a stub is needed)")
     a = ap.parse_args()
 
     engine = pathlib.Path(a.engine)
@@ -293,7 +299,6 @@ def main():
     w.add_source_tree(src, engine=False, skip=skip)
     texts_of = library_files + w.files[first_game:]
     if a.lang_scan:
-        import json
         pathlib.Path(a.lang_scan).write_text(json.dumps(lang.scan(texts_of), ensure_ascii=False, indent=1) + "\n",
                                              encoding="utf-8", newline="\n")
     try:
@@ -305,6 +310,8 @@ def main():
         # a typing error in a table, or the game's code changed: the port would show the old text, unseen
         sys.exit("as2c: %s:\n  %s" % (a.lang, "\n  ".join(lang_problems)))
     players = use_prepared(library_files + w.files[first_game:])  # players.py
+    for owner, name, cls, many in lazy_fill.apply(library_files + w.files[first_game:]):
+        print("as2c: %s.%s: its %d %s objects are made as they are read (lazy_fill.py)" % (owner, name, many, cls))
     w.register_sources()
     # the library's classes stand for the Flash Player's native ones: see Emitter.lib_fields_function
     for f in lib_files:
@@ -410,7 +417,11 @@ def main():
                     break
                 p = w.classes.get(p.extends) if p.extends else None
 
+    TYPE_NAMES.update(w.classes)
     em = Emitter(w, src)
+    em.allow_undefined = a.allow_undefined
+    if a.replace_texts:
+        em.replace_texts = json.loads(pathlib.Path(a.replace_texts).read_text(encoding="utf-8"))
     em.undefined = []
     em.undefined_calls = []
     em.unparsed = {error_stem(e) for e in w.errors}

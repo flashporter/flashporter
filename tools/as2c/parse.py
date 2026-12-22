@@ -346,6 +346,7 @@ class Parser:
         """File(package, imports[], classes[Class], functions[Function], vars[], script[], filename,
         comments, included)"""
         f = Node("File", 1, package="", imports=[], classes=[], functions=[], vars=[], script=[], filename=self.filename)
+        self._cur_file = f
         while self.tok.t != "eof":
             if self.accept("package"):
                 name = []
@@ -524,6 +525,13 @@ class Parser:
         self.expect("{")
         while not self.accept("}"):
             if self.accept(";"):
+                continue
+            if self.accept("import"):  # import inside a class body (AS3 allows it; Away3D FP11 SegmentSet.as, OBJParser.as)
+                name = [self.name_any()]
+                while self.accept("."):
+                    name.append("*" if self.accept("*") else self.name_any())
+                self._cur_file.imports.append(".".join(name))
+                self.end_statement()
                 continue
             meta = self.metadata()
             if self.at("use"):  # use namespace ns;

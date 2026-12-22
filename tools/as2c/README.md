@@ -110,6 +110,7 @@ memory and the largest textures.
 | `emit_opt.py` | the optimisations of the emitted C (dynamic site caches, XML lists, Rectangle items...) |
 | `emit_base.py` | what those groups share: `E`, the C control stack, small helpers |
 | `emit_config.py` | `CONFIG::` compile constants, from port.json `"config"` (false when undefined) |
+| `lazy_fill.py` | a list of scratch objects filled at once and read one by one: each is made when it is read |
 | `lang.py` | `port/lang`: the game's texts by id, the console's wording and other languages (guide 7.4) |
 | `players.py` | the sound-module players a game carries (a song computed once on the PC) |
 | `flash_api.py` | the Flash API registry (`tools/api_registry/flash_api.json`) for the reports |
@@ -136,6 +137,9 @@ untranslated operation from a thrown AS3 exception. For example, null member acc
 
 ## What the output means
 
+* `as3_undefined_name("x")`: a name nothing declares, as in the original program. Flash throws `#1065` when the code
+  reaches it, unless the program has assigned it before (it is a property of the global object then) or the class is
+  `dynamic` and the object has it. A name of Flash's that `lib/` lacks stays an `AS2C_TODO`.
 * `AS2C_TODO("...")` in the C: the tool could not translate this (list in `gen_report.txt`).
   It compiles, prints `as3: untranslated: ...` once when it runs, and gives `undefined`.
   Use the report to tell whether the active port reached a missing language feature or Flash API.

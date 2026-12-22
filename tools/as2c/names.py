@@ -33,7 +33,16 @@ C_RESERVED_CLASS_NAMES = {"main", "exit", "abort", "free", "malloc", "calloc", "
                           "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum",
                           "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return",
                           "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void",
-                          "volatile", "while", "bool"}
+                          "volatile", "while", "bool",
+                          # the compilers' own words (Demons vs Fairyland's class `__try`)
+                          "__try", "__except", "__finally", "__leave", "_try", "_except", "_finally", "_leave", "__asm", "__inline", "__based", "__if_exists",
+                          "__int8", "__int16", "__int32", "__int64", "__declspec", "__cdecl", "__stdcall", "__fastcall",
+                          "__attribute__", "__typeof__", "__extension__", "__builtin", "__volatile", "__const", "__restrict",
+                          # engine / platform C names that a game class's generated functions would redefine
+                          # (Doodle God's common.Dict made a second Dict_new; Infectonator's MapView a second
+                          # MapView from platform/common/mapview.h; Away3D's LightEvent clashes with libctru's LightEvent;
+                          # MinimalComps' List clashes with as3rt.h's List_new)
+                          "Dict", "MapView", "LightEvent", "List"}
 
 
 def _key(qualified):
@@ -195,7 +204,7 @@ def disambiguate(files):
 
 def _member_names(c, class_nodes, depth=0):
     """the names of a class's members and of its superclasses' (as written: a superclass by its simple name)"""
-    names = {m.name for m in c.members if getattr(m, "name", None)}
+    names = {m.name for m in c.members if getattr(m, "name", None)} - {c.name}  # (its constructor is no member)
     if c.extends and depth < 32:
         for s in class_nodes.get(c.extends.rsplit(".", 1)[-1], ()):
             if s is not c:
@@ -287,12 +296,15 @@ def _rewrite_file(f, by_simple, key_of, ambiguous, packages, class_nodes=None):
         if any(d.split(".", 1)[0] in s for s in scope):
             return None
         if d in key_of:
-            return Node("Name", n.line, name=key_of[d])
+            # full: not the local or the member of that short name (T_FullNameBesideLocal)
+            return Node("Name", n.line, name=key_of[d], full=True)
         head, last = d.rsplit(".", 1)
         if head in key_of:
             return None  # a member of a written full class name: the class part is collapsed below
+        if head not in packages and head.rsplit(".", 1)[-1][:1].isupper():
+            return None  # the same of one of Flash's own classes: flash.geom.Point.distance (T_FullNameBesideLocal)
         if head in packages or head.startswith("flash.") or head.startswith("mx."):
-            return Node("Name", n.line, name=last)  # a package function / an unknown class of a package
+            return Node("Name", n.line, name=last, full=True)  # a package function / an unknown class of a package
         return None
 
     def walk(x):
@@ -332,7 +344,7 @@ def _rewrite_file(f, by_simple, key_of, ambiguous, packages, class_nodes=None):
         if k == "Name":
             if x.name.startswith("Vector.<"):
                 x.name = T(x.name)
-            elif x.name in ambiguous:
+            elif x.name in ambiguous and not any(x.name in s for s in scope):  # (T_LocalNamedClass)
                 x.name = T(x.name)
         elif k in ("Var", "Param"):
             x.type = T(x.type)
@@ -350,6 +362,8 @@ def _rewrite_file(f, by_simple, key_of, ambiguous, packages, class_nodes=None):
             own = (f.package + "." + x.name) if f.package else x.name
             if key_of.get(own, x.name) != x.name:
                 x.simple = x.name  # the name the code writes (as2c.py keep_used_library looks for it)
+            if len(by_simple.get(x.name, ())) > 1:
+                x.package = f.package or ""  # As3Class.package: a full name finds it (as3rt.c as3_class_named)
             x.name = key_of.get(own, x.name)
         for attr, v in list(x.__dict__.items()):
             if attr in ("kind", "line"):

@@ -146,6 +146,7 @@ class World:
     def __init__(self):
         self.pending = []  # (parsed file, translated?) until register_sources
         self.classes = {}
+        self.seen_from = None  # the class whose code is translated now (Emitter.cls): what find sees
         self.cprotos = {}
         self.cfields = {}
         self.ctypedefs = set()
@@ -299,11 +300,18 @@ class World:
         return None
 
     def find(self, cls, name):
-        """Member `name` of class `cls` or of an ancestor, else None"""
+        """Member `name` of class `cls` or of an ancestor, else None. A private one of another class than the code's
+        (seen_from) is passed over when an ancestor has one that the code can see (T_PrivateNotOverride: c.f()); one of the
+        library's classes is not there at all: Flash's class has no such member (T_PrivateByName)"""
+        hidden = None
         for ci in self.chain(cls):
             if name in ci.members:
-                return ci.members[name]
-        return None
+                m = ci.members[name]
+                if m.access != "'p'" or self.seen_from in (None, ci.name):
+                    return m
+                if not getattr(ci, "lib", False):
+                    hidden = hidden or m
+        return hidden
 
     def is_subclass(self, a, b):
         """a is a b: b is a or an ancestor, or an interface that a (or an ancestor) implements"""
@@ -350,7 +358,11 @@ class World:
         Flex's UIComponent.measure, and the child's method was called with the parent's arguments
         (Snailiad, 2026-11-23; T_PrivateMethod). A static is not inherited either: an instance method of
         the name of an ancestor's static is not its override (it took the static's slot and was called
-        with self: code scan KS-23, T_ScanLang2)"""
+        with self: code scan KS-23, T_ScanLang2). And a private member of cls itself is no override of an
+        ancestor's (T_PrivateNotOverride)"""
+        own = self.classes[cls].members.get(name) if cls in self.classes else None
+        if own is not None and own.access == "'p'":
+            return self.classes[cls]
         owner, static = None, None
         for i, ci in enumerate(self.chain(cls)):
             m = ci.members.get(name)
@@ -545,7 +557,8 @@ def add_language_builtins(w):
     b("Boolean")
     b("Dictionary")
     b("BitmapData", fields="width:int height:int rect:Rectangle transparent:Boolean",
-      methods="$ctor(int,int,Boolean=true,uint=4294967295):void applyFilter(BitmapData,Rectangle,Point,*):void")  # emit.py: filter.applyTo
+      methods="$ctor(int,int,Boolean=true,uint=4294967295):void applyFilter(BitmapData,Rectangle,Point,*):void "
+              "getColorBoundsRect(uint,uint,Boolean=true):Rectangle")  # emit.py: filter.applyTo
     b("Bitmap", fields="bitmapData:BitmapData")
     b("Matrix", fields="a:Number b:Number c:Number d:Number tx:Number ty:Number")
     b("ColorTransform", fields="redMultiplier:Number greenMultiplier:Number blueMultiplier:Number alphaMultiplier:Number redOffset:Number greenOffset:Number blueOffset:Number alphaOffset:Number color:uint")

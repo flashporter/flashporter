@@ -31,6 +31,12 @@ PRIM_CT = {"int": "int32_t", "uint": "uint32_t", "Number": "Number", "Boolean": 
 def cid(name):
     return name + "_" if name in C_KEYWORDS or GENERATED_NAME.match(name) else name
 
+TYPE_NAMES = set()  # the classes of the program (as2c.py): C types
+
+def lid(name):
+    """the C name of a local or a parameter: one called like a class would hide the C type (T_FullNameBesideLocal)"""
+    return name + "_" if name in TYPE_NAMES else cid(name)
+
 C_KEYWORDS = {"auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for",
               # the Windows SDK's excpt.h defines _try/_except/_finally/_leave as __try/...: a field
               # of one of these names would not compile on MSVC (Papervision3D's QuadTree._except)

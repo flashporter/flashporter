@@ -2,7 +2,7 @@
 (E carries both). A responsibility group of emit.py, mixed into Emitter; it decides no C text."""
 import re
 
-from emit_base import E, NUM_CT, PRIM_CT, VALUE_STRUCTS
+from emit_base import E, CtlTry, NUM_CT, PRIM_CT, VALUE_STRUCTS
 
 
 class EmitTypes:
@@ -170,11 +170,14 @@ class EmitTypes:
             return "%s(%s)" % (self.box_fn(sct.replace("const ", "").replace(" *", "").strip()), c)
         if sct == "Any":
             if ct == "Number":
-                return "any_to_num(%s)" % c
+                direct_n = self.list_get_num(c)
+                return direct_n if direct_n is not None else "any_to_num(%s)" % c
             if ct == "int32_t":
-                return "AS3_INT(any_to_num(%s))" % c
+                direct_n = self.list_get_num(c)
+                return "AS3_INT(%s)" % (direct_n if direct_n is not None else "any_to_num(%s)" % c)
             if ct == "uint32_t":
-                return "AS3_UINT(any_to_num(%s))" % c
+                direct_n = self.list_get_num(c)
+                return "AS3_UINT(%s)" % (direct_n if direct_n is not None else "any_to_num(%s)" % c)
             if ct == "bool":
                 return "any_to_bool(%s)" % c
             if ct == "const char *":
@@ -191,6 +194,10 @@ class EmitTypes:
                 return "any_to_xml(%s)" % c
             ci = self.w.classes.get(t)
             checked = ci is not None and ct == t + " *" and not (ci.engine or ci.builtin or ci.interface) and t not in VALUE_STRUCTS
+            if (checked or (t == "Array" and ct == "As3List *")) and any(isinstance(x, CtlTry) for x in self.ctl):
+                # in a try the program can catch the TypeError #1034 of the wrong kind of value: checked on every
+                # platform (Battle Panic's address lock opens the game in that catch, T_CastInTry)
+                return "((%s)any_cast(%s, &%s_class))" % (ct, c, "As3List" if t == "Array" else t)
             direct = self.list_get_obj(c)
             if direct is not None:
                 if checked:

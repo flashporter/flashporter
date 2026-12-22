@@ -15,7 +15,7 @@ from emit_classes import EmitClasses
 from emit_expressions import EmitExpressions
 from emit_calls import EmitCalls
 from emit_config import EmitConfig
-from emit_base import E, NUMERIC, NUM_CT, PRIM_CT, VALUE_STRUCTS, cid, cstr, fcid, scid, walk_nodes
+from emit_base import E, NUMERIC, NUM_CT, PRIM_CT, VALUE_STRUCTS, cid, cstr, fcid, lid, scid, walk_nodes
 
 # int64_t: the exact value of an int/uint + or -. AS3 computes these as Number
 # (int.MAX + 1 is 2147483648) and cuts only when the result is stored into an int / uint; in the C
@@ -49,12 +49,35 @@ FLASH_FUNCTIONS = set("""
     startDrag stopDrag startTouchDrag stopTouchDrag
     play stop gotoAndPlay gotoAndStop nextFrame prevFrame nextScene prevScene addFrameScript
 """.split())
+# the properties of FLASH_DISPLAY_CLASSES: such a name is a gap of the library when nothing declares it, not an undefined one
+# (Emitter.undefined_variable)
+FLASH_PROPERTIES = set("""
+    constructor prototype length accessibilityProperties alpha blendMode blendShader cacheAsBitmap cacheAsBitmapMatrix filters
+    height loaderInfo mask metaData mouseX mouseY name opaqueBackground parent root rotation rotationX rotationY rotationZ
+    scale9Grid scaleX scaleY scaleZ scrollRect stage transform visible width x y z
+    accessibilityImplementation contextMenu doubleClickEnabled focusRect mouseEnabled needsSoftKeyboard softKeyboard
+    softKeyboardInputAreaOfInterest tabEnabled tabIndex mouseChildren numChildren tabChildren textSnapshot buttonMode dropTarget
+    graphics hitArea soundTransform useHandCursor currentFrame currentFrameLabel currentLabel currentLabels currentScene enabled
+    framesLoaded isPlaying scenes totalFrames trackAsMenu arguments undefined global
+""".split())
 # the names as2c gives its own temporaries (new_tmp _t1, switch _s1, dyn sites _ds1...): a game's
 # variable of that name gets a "_" (code scan KS-18: `var _t1:int` was declared twice)
 class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressions, EmitCalls, EmitConfig):
+    @property
+    def cls(self):
+        """the class whose code is translated now: World.find sees its private members"""
+        return self._cls
+
+    @cls.setter
+    def cls(self, ci):
+        self._cls = ci
+        self.w.seen_from = ci.name if ci is not None else None
+
     def __init__(self, world, src_root):
         self.w = world
         self.src_root = src_root
+        self.allow_undefined = []  # names no source defines: reading one throws, as in Flash (as2c.py --allow-undefined)
+        self.replace_texts = {}  # a long string literal -> what is written in its place (as2c.py --replace-texts)
         self.todos = []          # (file, line, reason)
         self.ctl = []            # see stmt / try_leaves
         self.loop_labels = []    # labelled loops around the current statement (break/continue label)
@@ -166,10 +189,9 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
 
     # ------------------------------------------------------------ conversions
     @staticmethod
-    def list_get_obj(c):
+    def list_get_as(c, fn):
         """`List_get(l, i)` (alone, or last in a comma expression that orders its operands: `(_t1 = a,
-        _t2 = b, List_get(_t1, _t2))`) read as an object: the same text with List_getObj (as3rt.h: the
-        pointer straight from the item, no Any). None for any other text."""
+        _t2 = b, List_get(_t1, _t2))`) read via `fn` (List_getObj / List_getNum: no Any). None otherwise."""
         k = c.rfind("List_get(")
         if k < 0 or (k > 0 and (c[k - 1].isalnum() or c[k - 1] == "_")):
             return None
@@ -187,7 +209,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             return None
         rest = c[end + 1:]
         if k == 0 and rest == "":
-            return "List_getObj(" + c[k + len("List_get("):]
+            return fn + "(" + c[k + len("List_get("):]
         # the ordered form: "(" + assignments to temporaries + ", " + List_get(...) + ")"
         if rest == ")" and c.startswith("(_t") and c[k - 2:k] == ", ":
             depth = 0
@@ -196,8 +218,16 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
                 depth -= ch == ")"
                 if depth == 0 and j < len(c) - 1:
                     return None
-            return c[:k] + "List_getObj(" + c[k + len("List_get("):]
+            return c[:k] + fn + "(" + c[k + len("List_get("):]
         return None
+
+    @staticmethod
+    def list_get_obj(c):
+        return Emitter.list_get_as(c, "List_getObj")
+
+    @staticmethod
+    def list_get_num(c):
+        return Emitter.list_get_as(c, "List_getNum")
 
     as_text = False  # conv() makes a text, not a value for a String variable (text())
 
@@ -236,7 +266,8 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
 
     def name(self, n):
         name = n.name
-        loc = self.lookup_local(name)
+        full = getattr(n, "full", False)  # written with its package: a class (names.py)
+        loc = None if full else self.lookup_local(name)
         if loc is not None:
             return E(loc[1], loc[0], self.ctype(loc[0]))
         if self.cls is not None and not self.fn_static and self.array_member(self.cls.name, name) \
@@ -245,6 +276,8 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         m = self.w.find_static(self.cls.name, name) if self.fn_static else self.w.find(self.cls.name, name)
         if m is None and (name + "=") in [k for ci in self.w.chain(self.cls.name) for k in ci.members]:
             m = self.w.find(self.cls.name, name + "=")
+        if full:
+            m = None
         if m is not None and self.fn_static and not (m.static or (m.kind == "field" and m.embed)):
             # AVM2: a static method's scope is the class object, not an instance: an instance member's
             # name is not found there (the rules below: the class object's own `length`, a global...)
@@ -281,7 +314,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         if getattr(self, "e4x_item", None):
             # inside xmlList.(condition): a name is the children of that name of the node tested
             return E("Xml_child(%s, %s)" % (self.e4x_item, cstr(name)), "XMLList", "As3List *")
-        if self.undefined_class_name(name):
+        if self.undefined_class_name(name) or self.undefined_variable(name) or name in self.allow_undefined:
             return E(self.undefined_name(n, name), "*", "Any")
         return E(self.todo(n, "unknown name %s" % name, self.missing_api(None, name)), "*", "Any")
 
@@ -296,13 +329,13 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         imports = getattr(self.cls.file, "imports", None) or [] if self.cls is not None else []
         return not any(i.startswith("flash.") and (i.endswith("." + name) or i.endswith(".*")) for i in imports)
 
-    def undefined_function(self, name):
+    def undefined_function(self, name, dynamic=False):
         """a bare call name() that nothing can resolve (Naya's Quest: Main calls an init() no class has):
         Flash Player throws ReferenceError #1065 when the code reaches it. Only where that is certain: a
         function of Flash's the library lacks stays a TODO, so it is not turned into a run-time error
         nobody asked for. The name must not be a Flash function (the top level, a package, a method of the
         display classes), and the class's chain must be the game's own classes and those display classes,
-        none of them dynamic (a dynamic object may get the property at run time)."""
+        none of them dynamic (a dynamic object may get the property at run time), unless `dynamic` allows it."""
         if self.cls is None or name in FLASH_FUNCTIONS or name in getattr(self, "unparsed", ()) \
                 or self.missing_api(None, name):
             return False
@@ -316,16 +349,33 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             flash = ci.builtin or ci.engine or getattr(ci, "lib", False)
             if flash and ci.name not in FLASH_DISPLAY_CLASSES:
                 return False
-            if not flash and "dynamic" in (getattr(ci.node, "mods", None) or ()):
+            if not dynamic and self.is_dynamic(ci):
                 return False
         return True
+
+    def is_dynamic(self, ci):
+        return not (ci.builtin or ci.engine or getattr(ci, "lib", False)) and \
+            "dynamic" in (getattr(ci.node, "mods", None) or ())
+
+    def undefined_self(self):
+        """the object whose own properties an undeclared name can be: that of a dynamic class's method, else None"""
+        if self.cls is None or self.fn_static or not any(self.is_dynamic(ci) for ci in self.w.chain(self.cls.name)):
+            return None
+        return "any_obj(self)"
+
+    def undefined_variable(self, name):
+        """a bare name read or set that nothing can resolve (undefined_function's rule). Read, it is #1065; set, it becomes a
+        property of the script's global object, and is read from there (Demons vs Fairyland: a scrambler renamed a function's
+        variables, but not the names its inner functions use)"""
+        return name.isidentifier() and name not in FLASH_PROPERTIES and self.undefined_function(name, dynamic=True)
 
     def undefined_name(self, node, name):
         """a name the program's sources do not have (Kingdom's MochiWrapper, kept out of its repository):
         Flash Player throws ReferenceError #1065 when the code reaches it (as3rt.c as3_undefined_name);
         listed in gen_report.txt"""
         self.undefined.append((self.cls.file.rel if self.cls else "?", getattr(node, "line", 0), name))
-        return "as3_undefined_name(%s)" % cstr(name)
+        me = self.undefined_self()
+        return "as3_undefined_name_in(%s, %s)" % (me, cstr(name)) if me else "as3_undefined_name(%s)" % cstr(name)
 
     def static_member(self, m, n):
         owner = m.owner.name
@@ -352,13 +402,14 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             return E("%s_%s" % (owner, scid(m)), m.type, self.ctype(m.type))
         if m.kind == "get":
             p = self.w.cprotos.get("%s_get_%s" % (owner, m.name))
-            call = "%s_get_%s()" % (owner, m.name)
+            call = "%s()" % (self.fn_cname(m.owner, m) if getattr(m, "static_twin", False) else "%s_get_%s" % (owner, m.name))
             guard = None if m.owner.engine else self.init_guard(m.owner)  # a static getter of another class: it is initialised first
             if guard:
                 call = "(%s, %s)" % (guard, call)
             return E(call, m.type, p.ret if p else self.ctype(m.type))
         if m.kind == "method":
-            return E("NULL, (void *)%s_%s" % (owner, m.name), "Function", kind="method")
+            cname = self.fn_cname(m.owner, m) if getattr(m, "static_twin", False) else "%s_%s" % (owner, m.name)
+            return E("NULL, (void *)%s" % cname, "Function", kind="method")
         return E(self.todo(n, "static %s" % m.name), "*", "Any")
 
     def member_of(self, obj, m, n):
@@ -414,6 +465,10 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
                 return E("V_%s(%s)" % (self.gslots[(root.name, name)], obj.c), m.type, self.ctype(m.type))
             return E("%s_get_%s(%s)" % (owner, name, self.conv(obj, m.owner.name, cstruct + " *")), m.type, p.ret if p else self.ctype(m.type))
         if m.kind == "method":
+            if m.owner.builtin and m.owner.name in ("Array", "String", "XML", "XMLList", "Object", "ByteArray"):
+                # a built-in method taken as a value (arr.splice.apply(null, args) in Bite Jacker): there
+                # is no C function Array_splice; a bound method closure calls the runtime's dispatch
+                return E("as3_bound_method(%s, %s)" % (self.conv(obj, "*", "Any"), cstr(m.name)), "Function", "Any")
             via_super = getattr(n, "kind", None) == "Super" or (n is not None and getattr(n, "object", None) is not None
                                                                  and n.object.kind == "Super")
             root = self.w.root_owner(m.owner.name, m.name)
@@ -660,36 +715,52 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         return self.conv(e, "Number", "Number")
 
     def cat_parts(self, n):
-        """flatten a + b + c of strings"""
-        if n.kind == "Binary" and n.op == "+":
-            a, b = self.expr(n.a), self.expr(n.b)
+        """flatten a + b + c of strings (iteratively along the left spine)"""
+        spine = []
+        cur = n
+        while cur.kind == "Binary" and cur.op == "+":
+            a, b = self.expr(cur.a), self.expr(cur.b)
             act, bct = a.ct or self.ctype(a.t), b.ct or self.ctype(b.t)
-            if act == "const char *" or bct == "const char *":
-                chain = n.a.kind == "Binary" and n.a.op == "+" and act == "const char *" and id(n.a) not in self.no_flatten
-                left = self.cat_parts(n.a) if chain else [self.text(a)]
-                right = self.text(b)
-                # AVM2's add concatenates only when an operand IS a string at run time; a null String with
-                # a number is a number addition (null -> 0): Flixel's arrayToCSV starts with
-                # `var csv:String; csv += index`, which is "41", not "null41" (that dropped the first tile
-                # of every Anodyne room: a black 16x16 square in the top left corner)
-                if not chain and act == "const char *" and bct in NUM_CT and not left[0].startswith('"'):
-                    left = ["as3_str_or_empty(%s)" % left[0]]
-                if bct == "const char *" and act in NUM_CT and not right.startswith('"'):
-                    right = "as3_str_or_empty(%s)" % right
-                # ... and with an UNTYPED operand it depends on what that holds at run time: as3rt.c decides
-                # (Flixel 1.x's arrayToCSV: `csv += Data[0]`, Data an Array: Robot Wants Kitty's title lost
-                # its first tile, T_StrNullAny)
-                if not chain and act == "const char *" and bct == "Any" and not left[0].startswith('"'):
-                    return ["as3_str_add_any(%s, %s)" % (left[0], b.c)]
-                # a Boolean the same: null + true is 1 (code scan KS-15: `var s:String; s += true` was "nulltrue")
-                if not chain and act == "const char *" and bct == "bool" and not left[0].startswith('"'):
-                    return ["as3_str_add_any(%s, any_bool(%s))" % (left[0], b.c)]
-                if bct == "const char *" and act == "bool" and not right.startswith('"'):
-                    return ["as3_any_add_str(any_bool(%s), %s)" % (a.c, right)]
-                if bct == "const char *" and act == "Any" and not right.startswith('"'):
-                    return ["as3_any_add_str(%s, %s)" % (a.c, right)]
-                return left + [right]
-        return [self.text(self.expr(n))]
+            if act != "const char *" and bct != "const char *":
+                spine.append(("leaf", self.text(self.expr(cur))))
+                cur = None
+                break
+            chain = cur.a.kind == "Binary" and cur.a.op == "+" and act == "const char *" and id(cur.a) not in self.no_flatten
+            right = self.text(b)
+            if bct == "const char *" and act in NUM_CT and not right.startswith('"'):
+                right = "as3_str_or_empty(%s)" % right
+            if not chain and act == "const char *" and bct == "Any" and not self.text(a).startswith('"'):
+                spine.append(("leaf", "as3_str_add_any(%s, %s)" % (self.text(a), b.c)))
+                cur = None
+                break
+            if not chain and act == "const char *" and bct == "bool" and not self.text(a).startswith('"'):
+                spine.append(("leaf", "as3_str_add_any(%s, any_bool(%s))" % (self.text(a), b.c)))
+                cur = None
+                break
+            if bct == "const char *" and act == "bool" and not right.startswith('"'):
+                spine.append(("leaf", "as3_any_add_str(any_bool(%s), %s)" % (a.c, right)))
+                cur = None
+                break
+            if bct == "const char *" and act == "Any" and not right.startswith('"'):
+                spine.append(("leaf", "as3_any_add_str(%s, %s)" % (a.c, right)))
+                cur = None
+                break
+            spine.append(("right", right))
+            if chain:
+                cur = cur.a
+            else:
+                left = self.text(a)
+                if act == "const char *" and bct in NUM_CT and not left.startswith('"'):
+                    left = "as3_str_or_empty(%s)" % left
+                spine.append(("leaf", left))
+                cur = None
+                break
+        if cur is not None:
+            spine.append(("leaf", self.text(self.expr(cur))))
+        parts = []
+        for _, text in reversed(spine):
+            parts.append(text)
+        return parts
 
     def new_tmp(self, ct):
         self.tmp += 1
@@ -908,10 +979,19 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             vt = name if name.startswith("Vector.<") else None
             if n.args and vt is not None:
                 # new Vector.<T>(length, fixed): a Vector (As3List.vector: bounds, fixed length)
+                elem = self.vector_elem(vt)
                 fixed = self.conv(self.expr(n.args[1]), "Boolean", "bool") if len(n.args) > 1 else "false"
-                return E("Vector_make(List_filled(%s, %s), %s)" % (self.conv(self.expr(n.args[0]), "int", "int32_t"),
-                         self.elem_default(self.vector_elem(vt)), fixed), vt, "As3List *")
+                fn = "List_filledInts" if elem == "int" else ("List_filledUints" if elem == "uint" else "List_filled")
+                return E("Vector_make(%s(%s, %s), %s)" % (fn, self.conv(self.expr(n.args[0]), "int", "int32_t"),
+                         self.elem_default(elem), fixed), vt, "As3List *")
             if vt is not None:
+                elem = self.vector_elem(vt)
+                if elem == "Number":
+                    return E("Vector_make(List_newNums(), false)", vt, "As3List *")
+                if elem == "int":
+                    return E("Vector_make(List_newInts(), false)", vt, "As3List *")
+                if elem == "uint":
+                    return E("Vector_make(List_newUints(), false)", vt, "As3List *")
                 return E("Vector_make(List_new(), false)", vt, "As3List *")
             return E("List_new()", "Array", "As3List *")
         if name == "Object":
@@ -959,6 +1039,8 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         if name == "ByteArray":
             return E("As3Bytes_new()", "ByteArray")
         params = ctor.params if ctor is not None else []
+        if not ci.builtin and not ci.engine and len(n.args) < self.required_args(params):
+            return self.arg_count_error(n, params, n.args, name)
         if name in VALUE_STRUCTS and cname not in w.cprotos and (name + "_new") in w.cprotos:
             args = self.call_args(n.args, params, w.cprotos.get(name + "_new"), False, n, name + "_new", engine=True)
             return E("as3_copy((%s[]){%s_new(%s)}, sizeof(%s))" % (name, name, ", ".join(args), name), name, name + " *")
@@ -1040,7 +1122,11 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             t = ci.extends
         return False
 
-    def draw_display(self, n):
+    def is_unknown_drawable(self, t):
+        """the source of a BitmapData.draw that can be a display object or a bitmap (untyped: seen when it runs)"""
+        return t in ("*", "Object", "IBitmapDrawable") and self.is_display("DisplayObject")
+
+    def draw_display(self, n, unknown=False):
         """bitmapData.draw(displayObject, matrix, colorTransform, ...) -> displayObject.drawOnto(bitmapData,
         hasMatrix, matrix, hasColorTransform, colorTransform): the library draws its display objects
         (TextField, Sprite...); the engine's BitmapData_draw takes only a BitmapData"""
@@ -1060,6 +1146,10 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         for i in (3, 4, 5):
             if i < len(args):
                 new_args.append(args[i])
+        if unknown:
+            # DisplayObject.drawSource(target, source, ...)
+            fn = Node("Member", line, object=Node("Name", line, name="DisplayObject", full=True), name="drawSource")
+            return self.x_Call(Node("Call", line, callee=fn, args=[target, args[0]] + new_args[1:]))
         call = Node("Call", line, callee=Node("Member", line, object=args[0], name="drawOnto"), args=new_args)
         return self.x_Call(call)
 
@@ -1392,7 +1482,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             self.scopes[-1][name] = param
             self.scopes[0].setdefault(name, param)
             return param[1]
-        cname = cid(name)
+        cname = lid(name)
         known = self.fn_locals.get(name)
         if known is None:
             self.fn_locals[name] = [(typ, cname)]
@@ -1402,7 +1492,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
                     cname = c
                     break
             else:
-                cname = "%s_%d" % (cid(name), len(known) + 1)
+                cname = "%s_%d" % (lid(name), len(known) + 1)
                 known.append((typ, cname))
         self.scopes[-1][name] = (typ, cname)
         # function scoped in AS3: visible in the outer blocks as well
@@ -1568,7 +1658,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             self.captured_map[name] = (typ, text)
             self.env_cnames.add(text)
             if name in param_names:
-                lines.append("\t%s = %s;" % (text, cid(name)))
+                lines.append("\t%s = %s;" % (text, lid(name)))
                 self.scopes[0][name] = (typ, text)
             elif name in self.fn_locals:
                 del self.fn_locals[name]
@@ -1693,7 +1783,22 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         return any(x.kind == kind and (name is None or getattr(x, "name", None) == name)
                    for x in walk_nodes(body, skip=("FunctionExpr", "LocalFunction")))
 
-    def arguments_lines(self, body, params, name=None):
+    def reads_callee(self, body):
+        """does the body read arguments.callee, or arguments[a name worked out when it runs]? (Battle Panic's address
+        lock: arguments[secret(-844)])"""
+        def named(key):
+            if key.kind == "Name":
+                local = self.lookup_local(key.name)
+                return local is not None and local[0] in ("String", "Object", "*")
+            return key.kind in ("Str", "Call", "Member")
+        for x in walk_nodes(body, skip=("FunctionExpr", "LocalFunction")):
+            of = getattr(x, "object", None)
+            if x.kind in ("Member", "Index") and getattr(of, "kind", None) == "Name" and of.name == "arguments" \
+                    and (x.name == "callee" if x.kind == "Member" else named(x.index)):
+                return True
+        return False
+
+    def arguments_lines(self, body, params, name=None, callee=None):
         """`arguments` used in the body: an Array of the arguments the caller passed (AVM2): the declared
         parameters up to as3_argc (the C caller fills every default in; the call sets as3_argc, see
         argc_set) and the ...rest items. A method of a name some other class reads `arguments` in only
@@ -1701,8 +1806,8 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         if body is None or any(p[0] == "arguments" for p in params) or "arguments" in self.fn_locals \
                 or not self.uses_own(body, "Name", "arguments"):
             return ["\tas3_argc = -1, as3_argv = NULL;"] if name is not None and name in self.args_names() else []
-        fixed = [self.conv(E(cid(pn), pt, None), "*", "Any") for (pn, pt, pd, rest) in params if not rest]
-        rest = [cid(pn) for (pn, pt, pd, r) in params if r]
+        fixed = [self.conv(E(lid(pn), pt, None), "*", "Any") for (pn, pt, pd, rest) in params if not rest]
+        rest = [lid(pn) for (pn, pt, pd, r) in params if r]
         lst = "LIST(%s)" % ", ".join(fixed) if fixed else "List_new()"
         self.scopes[0]["arguments"] = ("Array", "arguments")
         lines = ["\tint32_t _argc = as3_argc;", "\tconst Any *_argv = as3_argv;", "\tas3_argc = -1, as3_argv = NULL;",
@@ -1716,6 +1821,11 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             lines += ["\t(void)_argv;", "\targuments = List_concat(arguments, any_obj(%s));" % rest[0]]
         else:
             lines += ["\tfor (int32_t _a = %d; _argv != NULL && _a < _argc; _a++) {" % len(fixed), "\t\tList_push(arguments, _argv[_a]);", "\t}"]
+        if callee == "as3_callee" and self.reads_callee(body):
+            lines.insert(0, "\tvoid *_callee = as3_callee;")  # before anything else is called
+            callee = "_callee"
+        if callee is not None and self.reads_callee(body):
+            lines.append("\tAS3_STORE_WB(void *, arguments->callee, %s);" % callee)
         return lines
 
     def args_names(self):
@@ -1780,10 +1890,10 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             self.outer_names = set(visible)
             self.fn_params = {}
             for (pn, pt, pd, rest) in params:
-                self.scopes[0][pn] = self.fn_params[pn] = ("Array" if rest else pt, cid(pn))
+                self.scopes[0][pn] = self.fn_params[pn] = ("Array" if rest else pt, lid(pn))
             self.hoist_vars(fnode.body)
             self.nested_this = self.uses_own(fnode.body, "This")
-            body = self.arguments_lines(fnode.body, params)
+            body = self.arguments_lines(fnode.body, params, callee="as3_callee")
             body += self.setup_env(cname, [fnode.body], params, penv)
             if not self.fn_static and penv:
                 body.insert(0, "\t%s *self = _penv->self;" % self.cls.name)
@@ -1805,7 +1915,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
                 plist.append("Any _this")
             for (pn, pt, pd, rest) in params:
                 ct = "As3List *" if rest else self.ctype(pt)
-                plist.append(ct + ("" if ct.endswith("*") else " ") + cid(pn))
+                plist.append(ct + ("" if ct.endswith("*") else " ") + lid(pn))
             rct = self.fn_rct
             head = "static %s%s%s(%s)" % (rct, "" if rct.endswith("*") else " ", cname, ", ".join(plist))
             self.nested_decls.append(head + ";")
@@ -1851,7 +1961,12 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
 
     # ------------------------------------------------------------ classes
     def embed_path(self, ci, source):
-        base = os.path.dirname(ci.file.rel)
+        if source.startswith(("/", "\\")):
+            # Flex/AS3 treats a leading slash as relative to the source root, not the filesystem root.
+            base = ""
+            source = source.lstrip("/\\")
+        else:
+            base = os.path.dirname(ci.file.rel)
         path = os.path.normpath(os.path.join(base, source)).replace("\\", "/")
         path = self.real_case(path)
         # a file above the sources ([Embed(source="../../sfx/dustpoof.mp3")]: Anodyne keeps its sounds
@@ -1907,7 +2022,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         for (pn, pt, pd, rest) in (m.params or []):
             ct = "As3List *" if rest else self.ctype(pt)
             v = "volatile " if volatile and ct not in VALUE_STRUCTS else ""
-            params.append((ct + ("" if ct.endswith("*") else " ") + v + cid(pn)) if names else ct)
+            params.append((ct + ("" if ct.endswith("*") else " ") + v + lid(pn)) if names else ct)
         rct = "void" if m.name == "$ctor" or m.kind == "set" else self.ctype(m.type)
         return rct, "%s(%s)" % (self.fn_cname(ci, m), ", ".join(params) if params else "void")
 

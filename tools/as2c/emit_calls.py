@@ -14,6 +14,26 @@ class EmitCalls:
             return "0, NULL"
         return "%d, (Any[]){%s}" % (len(arg_nodes), ", ".join(self.conv(self.expr(a), "*", "Any") for a in arg_nodes))
 
+    @staticmethod
+    def required_args(params):
+        """how many arguments a call must pass: parameters without a default that are not ...rest"""
+        return sum(1 for p in params if p[2] is None and not p[3])
+
+    def arg_count_error(self, node, params, arg_nodes, display, prefix=None):
+        """a call that leaves out a required parameter: AS3 evaluates the receiver and the arguments given
+        (left to right), then throws ArgumentError #1063 without entering the function (avmplus
+        MethodEnv::argcError; as3rt.c as3_arg_count_error). It was an AS2C_TODO "missing argument"
+        (Hack Slash Crawl's SwfSymbols: new hud(); T_ArgCount)."""
+        parts = []
+        if prefix is not None:
+            parts.append("(void)(%s)" % prefix)
+        for i, a in enumerate(arg_nodes):
+            p = params[i] if i < len(params) else None
+            e = self.conv(self.expr(a), p[1]) if p is not None else self.conv(self.expr(a), "*", "Any")
+            parts.append("(void)(%s)" % e)
+        parts.append("as3_arg_count_error(%s, %d, %d)" % (cstr(display), self.required_args(params), len(arg_nodes)))
+        return E("(" + ", ".join(parts) + ")", "*", "Any")
+
     def call_args(self, arg_nodes, params, proto, has_self, node, cname, engine=False, order_all=False):
         """C argument texts (without self). params: AS3 [(name, type, default, rest)] or None."""
         out = []
@@ -61,6 +81,12 @@ class EmitCalls:
                 e = self.default_expr(d, cname) if isinstance(d, Node) else self.default_text(d, p[1])
             elif p is not None and cparams is not None and ci < len(cparams):
                 cct = cparams[ci][0]  # the AS3 call leaves it out (an AS3 default that the C function spells out)
+                if cct in self.w.C_ARRAYS and ci + 1 < len(cparams) and cparams[ci + 1][0] in ("uint32_t", "int32_t"):
+                    out.append("NULL")
+                    out.append("0")
+                    ci += 2
+                    i += 1
+                    continue
                 out.append("false" if cct == "bool" else "0" if cct in NUM_CT else "(%s){0}" % cct if cct in VALUE_STRUCTS else "NULL")
                 ci += 1
                 i += 1
@@ -121,7 +147,9 @@ class EmitCalls:
                                 self.pre.append("%s = %s;" % (tmp, lc))
                             lc = tmp
                         out.append("List_c_%s(%s)" % ({"int32_t": "ints", "uint32_t": "uints", "Number": "nums", "Point": "points"}[elem], lc))
-                        count = "((%s) ? (%s)->length : 0)" % (lc, lc)
+                        # a null array (perlinNoise(..., null) in Happy Wheels Demo) has no ->length: C
+                        # type-checks both arms of ?:, so `((NULL) ? (NULL)->length : 0)` did not compile
+                        count = "0" if lc == "NULL" else "((%s) ? (%s)->length : 0)" % (lc, lc)
                     if has_count:
                         out.append(count)
                         ci += 1
@@ -226,6 +254,12 @@ class EmitCalls:
             return E(self.todo(n, "call of %s" % fn), "*", "Any")
         owner = m.owner.name
         cname = self.fn_cname(m.owner, m) if getattr(m, "static_twin", False) else "%s_%s" % (owner, m.name)
+        if m.params is not None and not m.owner.builtin and not m.owner.engine \
+                and len(n.args) < self.required_args(m.params):
+            prefix = None
+            if not m.static and m.kind != "constructor" and callee.kind == "Member" and callee.object.kind != "Super" and ", (void *)" in f.c:
+                prefix = f.c.rsplit(", (void *)", 1)[0]
+            return self.arg_count_error(n, m.params, n.args, "%s.%s" % (owner, m.name), prefix)
         proto = w.cprotos.get(cname)
         # AS3 evaluates the object before the arguments: when both have effects (`next().copyPixels(src(),
         # ...)`), the object goes into a temporary first, in the same ordered frame as the arguments
@@ -377,6 +411,8 @@ class EmitCalls:
             e = args[0]
             if e.t == "String":  # XML("<break />") reads the text; it was a cast of the characters' address (T_XmlIndex)
                 return E("Xml_parseStrict(%s)" % self.text(e), "XML")
+            if e.t not in ("XML", "XMLList") and e.c != "NULL":
+                return E("Xml_convert(%s)" % self.conv(e, "*", "Any"), "XML")
             return E(self.conv(e, "XML"), "XML")
         if name == "XMLList":
             # XMLList(v): an XMLList is itself, anything else is read (as3xml.c XmlList_new). It was a cast: XMLList("<a/><b/>")

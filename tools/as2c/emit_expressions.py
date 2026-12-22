@@ -46,7 +46,7 @@ class EmitExpressions:
         # A string that is the name of a member of some class may be used as a member name later
         # (EventScripts.send_property_to(light, "base_x_scale", ...) -> o[prop] = v): such names
         # must be in the reflection tables, whatever object they will be used on.
-        v = n.value
+        v = self.replace_texts.get(n.value, n.value) if len(n.value) >= 1000 else n.value
         # (not for tools/as2c/lib: Event.RENDER = "render" is an event name there, not a member name)
         lib = getattr(getattr(getattr(self, "cls", None), "file", None), "lib", False)
         if not lib and re.match(r"^[A-Za-z_]\w*$", v) and v in self.all_member_names():
@@ -128,7 +128,12 @@ class EmitExpressions:
         table = self.constant_table(n.items)
         if table is not None:
             return E("List_of%s(%s, %d)" % (table[1], table[0], len(n.items)), "Array", "As3List *")
-        items = ", ".join(self.in_order_texts(n.items, [self.conv(self.expr(i), "*", "Any") for i in n.items], "Any"))
+        values = [self.expr(i) for i in n.items]
+        # numbers alone: one block of doubles that the collector does not read (a matrix, a rectangle)
+        if all(v.t in ("Number", "int", "uint") for v in values):
+            items = ", ".join(self.in_order_texts(n.items, [self.conv(v, "Number", "Number") for v in values], "Number"))
+            return E("LIST_NUMS(%s)" % items, "Array")
+        items = ", ".join(self.in_order_texts(n.items, [self.conv(v, "*", "Any") for v in values], "Any"))
         return E("LIST(%s)" % items, "Array")
 
     def x_VectorLit(self, n):
@@ -374,6 +379,20 @@ class EmitExpressions:
             e = self.ordered(n, ("a", "b"), self.x_Binary)
             if e is not None:
                 return e
+        if n.op == "+" and n.a.kind == "Binary" and n.a.op == "+":
+            # Long left-associative `+` chains (e.g. generated AGAL shaders) can exceed Python's
+            # recursion limit when evaluated top-down; warm the left spine bottom-up first.
+            spine = []
+            cur = n.a
+            while cur.kind == "Binary" and cur.op == "+" and id(cur) not in self.no_flatten:
+                spine.append(cur)
+                cur = cur.a
+            if len(spine) > 32:
+                self.expr(cur)
+                for node in reversed(spine):
+                    key = (id(node), self.in_condition)
+                    if key not in self.memo:
+                        self.memo[key] = (node, self.x_Binary(node))
         if n.op in ("&&", "||", "??") or n.a.kind in self.LITERALS or not self.has_effects(n.b):
             return self.x_Binary_inner(n)
         a = self.expr(n.a)
@@ -766,6 +785,14 @@ class EmitExpressions:
             n = fixed
         op = n.op
         target = n.target
+        if op == "=" and target.kind == "Name" and self.lookup_local(target.name) is None and target.name != "global" and \
+                target.name not in self.w.classes and self.w.find(self.cls.name, target.name) is None and \
+                self.w.find(self.cls.name, target.name + "=") is None and self.undefined_variable(target.name):
+            me = self.undefined_self()
+            owner = Node("Name", n.line, name="global") if me is None else \
+                Node("CText", n.line, c="as3_undefined_owner(%s, %s)" % (me, cstr(target.name)), t="*", ct="Any")
+            to = Node("Member", n.line, object=owner, name=target.name)
+            return self.x_Assign(Node("Assign", n.line, op="=", target=to, value=n.value, unused=self.value_unused(n)))
         if op != "=":
             # a op= b  ->  a = a op b. The target is read and written: its object and index must be
             # computed once (arr[i++] += 5, next().x += 1), so those go into temporaries first.
@@ -854,6 +881,8 @@ class EmitExpressions:
                 if ict not in INT_KEY_CT and not et:
                     # a Number or uint key on an Array: List_setN (list_index_get)
                     return E("List_setN(%s, %s, %s)" % (obj.c, self.conv(idx, "Number", "Number"), val), "*", "Any")
+                if v.ct in NUM_CT and (et == "Number" or (et is None and ict in INT_KEY_CT)):
+                    return E("List_setNum(%s, %s, %s)" % (obj.c, self.conv(idx, "int", "int32_t"), self.conv(v, "Number", "Number")), "Number", "Number")
                 return E("List_set(%s, %s, %s)" % (obj.c, self.conv(idx, "int", "int32_t"), val), "*", "Any")
             if oct_ in ("As3Array", "As3Array *"):
                 return E("As3Array_set(%s%s, %s, %s)" % ("&" if oct_ == "As3Array" else "", obj.c, self.conv(idx, "uint", "uint32_t"), self.conv(v, "*ptr", "void *")), "*ptr", "void *")
@@ -940,7 +969,8 @@ class EmitExpressions:
                 return E("V_%s(%s, %s)" % (self.gslots[(root.name, m.name)], obj_c, arg), "void", "void", kind="setter", val=vv)
             if m.static:
                 guard = None if m.owner.engine else self.init_guard(m.owner)
-                call = "%s%s_set_%s(%s)%s" % ("(%s, " % guard if guard else "", owner, name, arg, ")" if guard else "")
+                cname = self.fn_cname(m.owner, m) if getattr(m, "static_twin", False) else "%s_set_%s" % (owner, name)
+                call = "%s%s(%s)%s" % ("(%s, " % guard if guard else "", cname, arg, ")" if guard else "")
                 return E(call, "void", "void", kind="setter", val=vv)
             return E("%s_set_%s(%s, %s)" % (owner, name, obj_c, arg), "void", "void", kind="setter", val=vv)
         te = self.expr(target)
@@ -976,6 +1006,8 @@ class EmitExpressions:
         tn = n.type
         if tn.kind == "Name":
             name = tn.name
+            if getattr(tn, "full", False):
+                return self.new_class(name, n)
             loc = self.lookup_local(name)
             if loc is None and name in ("int", "uint", "Number", "String", "Boolean") and len(n.args) <= 1:
                 # `new int(x)` is `int(x)` (a value, not an object, in AS3); `new int()` is 0
@@ -1045,9 +1077,10 @@ class EmitExpressions:
                 callee = Node("Member", callee.line, object=parts[0], name=callee.name)
                 return self.x_Call(Node("Call", n.line, callee=callee, args=parts[1:4] + [parts[6]], mapped=True))
             return self.x_Call(Node("Call", n.line, callee=callee, args=list(n.args[:3]) + [merge], mapped=True))
-        if callee.kind == "Member" and callee.name == "draw" and n.args and self.expr(callee.object).t == "BitmapData" \
-                and self.is_display(self.expr(n.args[0]).t):
-            return self.draw_display(n)
+        if callee.kind == "Member" and callee.name == "draw" and n.args and self.expr(callee.object).t == "BitmapData":
+            source = self.expr(n.args[0]).t
+            if self.is_display(source) or self.is_unknown_drawable(source):
+                return self.draw_display(n, not self.is_display(source))
         # super(...)
         if callee.kind == "Super":
             parent = self.cls.extends
@@ -1059,8 +1092,12 @@ class EmitExpressions:
                 return E("/* super() */ (void)0", "void")
             ctor = w.find(parent, "$ctor") if "$ctor" in w.classes[parent].members else None
             cname = "%s_ctor" % parent
+            sp = ctor.params if ctor else []
+            parent_ci = w.classes[parent]
+            if not parent_ci.builtin and not parent_ci.engine and len(n.args) < self.required_args(sp):
+                return self.arg_count_error(n, sp, n.args, parent)
             argc = self.ctor_reads_arguments(w.classes[parent], ctor)
-            args = self.call_args(n.args, ctor.params if ctor else [], w.cprotos.get(cname), True, n, cname,
+            args = self.call_args(n.args, sp, w.cprotos.get(cname), True, n, cname,
                                   engine=w.classes[parent].engine, order_all=argc)
             e = E("SUPER(%s(%s))" % (cname, ", ".join(["(%s *)self" % parent] + args)), "void")
             return self.argc_set(e, len(n.args)) if argc else e

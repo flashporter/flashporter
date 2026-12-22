@@ -4,7 +4,7 @@ import copy
 import re
 from collections import OrderedDict
 
-from emit_base import E, VALUE_STRUCTS, cid, cstr, fcid, scid
+from emit_base import E, VALUE_STRUCTS, cid, cstr, fcid, lid, scid
 from parse import Node
 
 
@@ -60,7 +60,7 @@ class EmitClasses:
         self.scopes = [{}]
         self.fn_params = {}
         for (pn, pt, pd, rest) in (m.params or []):
-            self.scopes[0][pn] = self.fn_params[pn] = ("Array" if rest else pt, cid(pn))
+            self.scopes[0][pn] = self.fn_params[pn] = ("Array" if rest else pt, lid(pn))
         self.captured_map, self.env, self.outer_names = {}, None, set()
         self.nested_this = False
         if m.node is not None and m.node.body is not None:
@@ -72,7 +72,8 @@ class EmitClasses:
         node = m.node
         body = []
         if node is not None and node.body is not None:
-            body += self.arguments_lines(node.body, m.params, m.name)
+            body += self.arguments_lines(node.body, m.params, m.name,
+                                         "any_fn(%s, (void *)%s).u.p" % ("NULL" if m.static else "self", self.fn_cname(ci, m)))
             roots = [node.body] + ([f.node.init for f in ci.members.values() if m.name == "$ctor" and f.kind == "field"
                                     and not f.static and f.node is not None and getattr(f.node, "init", None) is not None])
             body += self.setup_env(self.fn_cname(ci, m), roots, m.params, None)
@@ -357,7 +358,7 @@ class EmitClasses:
                           body=Node("Block", ci.node.line, body=[], end_line=ci.node.line), mods=set(), meta=[], accessor=None))
             ctor.params = []
             methods.insert(0, ctor)
-        nparams = ", ".join((lambda ct, pn: ct + ("" if ct.endswith("*") else " ") + cid(pn))("As3List *" if rest else self.ctype(pt), pn) for (pn, pt, pd, rest) in ctor.params)
+        nparams = ", ".join((lambda ct, pn: ct + ("" if ct.endswith("*") else " ") + lid(pn))("As3List *" if rest else self.ctype(pt), pn) for (pn, pt, pd, rest) in ctor.params)
         h.append("%s *%s_new(%s);" % (name, name, nparams or "void"))
         for m in methods:
             rct, sig = self.fn_signature(ci, m)
@@ -386,6 +387,8 @@ class EmitClasses:
         if gc_refs is not None:
             c.append("\t.gcRefs = %s," % ("%s_gcRefs" % name if gc_refs else "as3_gc_no_refs"))
             c.append("\t.gcRefCount = %d," % len(gc_refs))
+        if getattr(ci.node, "package", None) is not None:
+            c.append("\t.package = %s," % cstr(ci.node.package))
         c.append("};")
         c.append("")
         # new
@@ -401,7 +404,7 @@ class EmitClasses:
         for a in self.lib_ancestors(ci):  # the library's (native) part of the object first
             c.append("\t%s_fields((%s *)self);" % (a, a))
         c += self.slot_defaults(ci)
-        c.append("\t%s_ctor(%s);" % (name, ", ".join(["self"] + [cid(p[0]) for p in ctor.params])))
+        c.append("\t%s_ctor(%s);" % (name, ", ".join(["self"] + [lid(p[0]) for p in ctor.params])))
         c.append("\treturn self;")
         c.append("}")
         c.append("")

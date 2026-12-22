@@ -4,7 +4,7 @@ of the AS3 statements around it."""
 import math
 import re
 
-from emit_base import E, CtlTry, PRIM_CT, cid
+from emit_base import E, CtlTry, PRIM_CT, lid
 from parse import Node
 
 
@@ -779,9 +779,9 @@ class EmitStatements:
                 self.scopes.append({name: cap})
                 out.append(ind + "\t\t%s = %s;" % (cap[1], self.conv(E(err, "*", "Any"), cap[0], self.ctype(cap[0]))))
             else:
-                self.scopes.append({name: (vt, cid(name))})
-                out.append(ind + "\t\t%s%s%s = %s;" % (vct, "" if vct.endswith("*") else " ", cid(name), self.conv(E(err, "*", "Any"), vt, vct)))
-                out.append(ind + "\t\t(void)%s;" % cid(name))
+                self.scopes.append({name: (vt, lid(name))})
+                out.append(ind + "\t\t%s%s%s = %s;" % (vct, "" if vct.endswith("*") else " ", lid(name), self.conv(E(err, "*", "Any"), vt, vct)))
+                out.append(ind + "\t\t(void)%s;" % lid(name))
             if n.final is None:
                 out += self.block_lines(block, ind + "\t\t")
             else:
