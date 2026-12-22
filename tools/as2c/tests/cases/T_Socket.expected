@@ -1,0 +1,27 @@
+false 0 bigEndian 20000
+IOError 2002
+IOError 2002
+IOError 2002
+IOError 2002
+SecurityError 2003
+false
+connect
+true true
+pending 14
+pending 0
+14 true naïve 6 5
+13 1.5 hel 2
+IOError 2030
+3000000 77 0
+close
+false 2 lo
+IOError 2002
+ioError | 2031 | Error #2031: Socket Error. URL: 127.0.0.1
+IOError 2002
+connect
+18 0 <hello to='you'/>
+data | <a/>
+data | <b>é</b>
+false
+false
+Error 2014

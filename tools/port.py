@@ -112,6 +112,10 @@ def sdk():
     return Path(os.environ.get("DEVKITPRO") or CFG.get("devkitpro", "C:/devkitPro"))
 
 
+# flash/net_socket.c: Winsock is a library of its own for MinGW (Visual Studio's compiler is told in the source)
+SOCKETS = ["-lws2_32"] if os.name == "nt" else []
+
+
 def exe(p):
     return Path(str(p) + (".exe" if os.name == "nt" else ""))
 
@@ -2388,7 +2392,7 @@ def cmd_host(_a, overrides=True):
     else:
         flags = ["-std=gnu11", "-fwrapv", "-ffp-contract=off", "-D_DEFAULT_SOURCE", "-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation",
                  "-Wno-override-init", f"-I{vendor}"] + ["-I%s" % d for d in include_roots()]
-        run([cc, *flags, "-o", out, *files, "-lm"])
+        run([cc, *flags, "-o", out, *files, "-lm", *SOCKETS])
     print("BUILT", out)
 
 
@@ -2423,7 +2427,7 @@ def cmd_debug(a):
     else:
         cc = host_compiler()
         run([cc, "-std=gnu11", "-fwrapv", "-ffp-contract=off", "-D_DEFAULT_SOURCE", "-O2" if getattr(a, "opt", False) else "-O0", "-g", "-fsanitize=address", f"-I{vendor}", *["-I%s" % d for d in include_roots()], "-o", out,
-             *files, "-lm"])
+             *files, "-lm", *SOCKETS])
         r = subprocess.run([str(out), *args], cwd=ROOT, capture_output=True, text=True, errors="replace")
     text = (r.stdout or "") + (r.stderr or "")
     keep = [l for l in text.splitlines() if l.strip()]

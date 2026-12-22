@@ -882,4 +882,15 @@ static inline void flash_prof_end(FlashProf *p)
 #define FLASH_PROF(k, target, source) ((void)(Flash_workKind = (k)))
 #endif
 
+/* TCP sockets (net_socket.c): flash.net.NativeSocket of tools/as2c/lib_native, a number each. state: 0 being made, 1 connected,
+   2 the other side closed it, 3 it failed */
+int32_t NativeSocket_open(const char *host, int32_t port);
+int32_t NativeSocket_state(int32_t id);
+int32_t NativeSocket_receive(int32_t id, As3Bytes *into);
+int32_t NativeSocket_send(int32_t id, As3Bytes *from, uint32_t at);
+void NativeSocket_close(int32_t id);
+int32_t NativeSocket_listen(int32_t port);
+int32_t NativeSocket_accept(int32_t id);
+int32_t NativeSocket_port(int32_t id);
+
 #endif

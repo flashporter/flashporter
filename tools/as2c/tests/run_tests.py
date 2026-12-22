@@ -267,7 +267,7 @@ def build(asan=None, name="as2c_tests", game_gen=None, main=None, include=()):
         cc = shutil.which("gcc") or shutil.which("clang")
         san = ["-fsanitize=address", "-fno-omit-frame-pointer"] if asan else []
         r = subprocess.run([cc, "-std=gnu11", "-fwrapv", "-ffp-contract=off", "-g", "-w", "-DFLASH_BITMAP_CHECK", *san, *[x for d in incs for x in ("-I", str(d))], "-o", str(exe)]
-                           + [str(f) for f in files] + ["-lm"], cwd=WORK)
+                           + [str(f) for f in files] + ["-lm", *(["-lws2_32"] if os.name == "nt" else [])], cwd=WORK)
     if r.returncode != 0:
         log = (WORK / "build.log").read_text(errors="replace") if (WORK / "build.log").exists() else ""
         errs = [l for l in log.splitlines() if "error" in l.lower()]
