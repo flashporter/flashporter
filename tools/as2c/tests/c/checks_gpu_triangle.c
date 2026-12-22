@@ -573,6 +573,9 @@ static int check_gfx_polygons(int argc, char **argv)
 	fails += polygons_case("a radial gradient", hill, hillN, poly_gradient("radial", box), NULL, id, plain, 1500, true, 60, 14);
 	fails += polygons_case("a radial gradient, turned", ring, ringN, poly_gradient("radial", slope), NULL, id, plain, 1500, true, 60, 14);
 	fails += polygons_case("a translucent line", star, starN, poly_solid(0xFFC020, 1), poly_line_style(4, 0xFFFFFF, 0.5), id, plain, 1500, false, 0, 0);
+	As3List *painted = poly_line_style(4, 0, 1);
+	List_push(painted, any_obj(poly_gradient("linear", box)));
+	fails += polygons_case("a line painted with a gradient", star, starN, poly_solid(0xFFC020, 1), painted, id, plain, 1500, false, 0, 0);
 	fails += polygons_case("too many triangles", ring, ringN, poly_picture(at, true), NULL, id, plain, 20, false, 0, 0);
 	if (fails) {
 		return 1;

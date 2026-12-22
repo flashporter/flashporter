@@ -1,8 +1,8 @@
 // flash.display.GraphicsStroke: a line style for Graphics.drawGraphicsData, with the fill of
-// the line (a GraphicsSolidFill, ...).
+// the line (a GraphicsSolidFill, GraphicsGradientFill or GraphicsBitmapFill).
 package flash.display
 {
-	public class GraphicsStroke implements IGraphicsData
+	public class GraphicsStroke implements IGraphicsStroke
 	{
 		public var thickness:Number;
 		public var pixelHinting:Boolean;

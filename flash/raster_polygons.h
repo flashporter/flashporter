@@ -634,7 +634,7 @@ static bool polygons(BitmapData *target, As3List *paths, As3List *mList, As3List
 		}
 		uint32_t color = line != NULL ? argb((uint32_t)any_to_num(List_get(line, 1)), num_at(line, 2), ct) : 0;
 		if ((color >> 24) != 0) {
-			if ((color >> 24) != 255) {
+			if ((color >> 24) != 255 || line->length > 3) { /* (more than 3: painted with a gradient or a picture) */
 				polyWhy = POLY_LINE;
 				return false;
 			}

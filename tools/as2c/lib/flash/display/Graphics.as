@@ -38,10 +38,19 @@ package flash.display
 				var fill:Array = _paths[p][0];
 				if (fill != null && fill[0] == "bitmap")
 					k = k * 31 + NativePicture.gen(fill[1]);
+				var paint:Array = paintOf(_paths[p][1]);
+				if (paint != null && paint[0] == "bitmap")
+					k = k * 31 + NativePicture.gen(paint[1]);
 			}
 			if (_fill != null && _fill[0] == "bitmap")
 				k = k * 31 + NativePicture.gen(_fill[1]);
 			return k;
+		}
+
+		// the gradient or bitmap a line is painted with: a fourth item of the line, a fill as _fill's; null: its own colour
+		private static function paintOf(line:Array):Array
+		{
+			return line != null && line.length > 3 ? line[3] : null;
 		}
 
 		// is anything drawn (DisplayObject.pixelContent)?
@@ -226,8 +235,27 @@ package flash.display
 			spreadMethod:String = "pad", interpolationMethod:String = "rgb", focalPointRatio:Number = 0):void
 		{
 			_version++;
-			if (_line != null && colors.length > 0)
-				_line = [_line[0], uint(colors[0]) & 0xFFFFFF, Number(alphas[0])];
+			if (_fill != null && _points.length > 0)
+				lineChanges();
+			else
+				flush();
+			if (_line != null)
+				_line = [_line[0], 0, 1, gradient(type, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod, focalPointRatio)];
+		}
+
+		// (Flash Player 10) the line of the last lineStyle is painted with a bitmap
+		public function lineBitmapStyle(bitmap:BitmapData, matrix:Matrix = null, repeat:Boolean = true, smooth:Boolean = false):void
+		{
+			_version++;
+			if (_fill != null && _points.length > 0)
+				lineChanges();
+			else
+				flush();
+			if (bitmap == null)
+				throw new TypeError("Error #2007: Parameter bitmap must be non-null.", 2007);
+			if (_line != null)
+				_line = [_line[0], 0, 1, ["bitmap", bitmap, matrix == null ? [1, 0, 0, 1, 0, 0] :
+					[matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty], repeat, smooth]];
 		}
 
 		public function moveTo(x:Number, y:Number):void
@@ -460,6 +488,14 @@ package flash.display
 					}
 					lineStyle(stroke.thickness, color, alpha, stroke.pixelHinting, stroke.scaleMode,
 					          stroke.caps, stroke.joints, stroke.miterLimit);
+					if (stroke.fill is GraphicsGradientFill) {
+						var lg:GraphicsGradientFill = stroke.fill as GraphicsGradientFill;
+						lineGradientStyle(lg.type, lg.colors, lg.alphas, lg.ratios, lg.matrix, lg.spreadMethod, lg.interpolationMethod,
+						                  lg.focalPointRatio);
+					} else if (stroke.fill is GraphicsBitmapFill) {
+						var lb:GraphicsBitmapFill = stroke.fill as GraphicsBitmapFill;
+						lineBitmapStyle(lb.bitmapData, lb.matrix, lb.repeat, lb.smooth);
+					}
 				} else if (item is GraphicsPath) {
 					var path:GraphicsPath = item as GraphicsPath;
 					drawPath(path.commands, path.data, path.winding);
@@ -657,6 +693,8 @@ package flash.display
 				var path:Array = _paths[p];
 				// (a stroke of alpha 0 draws nothing. The black between two days of Every day the same dream has one: its
 				// 1024 x 768 pixels were filled on the CPU at every frame, 44 ms in Azahar, 2026-12-22)
+				if (paintOf(path[1]) != null)
+					return false; // a line painted with a gradient or a bitmap: the CPU's scan lines (paintStroke)
 				var stroke:uint = path[1] != null ? argb(path[1][1], path[1][2], ct) >>> 24 : 0;
 				if (stroke != 0) {
 					if (!NativePicture.recorded(target) || stroke != 255)
@@ -706,7 +744,9 @@ package flash.display
 				}
 				if (path[0] != null)
 					fillPolygon(target, pts, path[0], m, ct);
-				if (path[1] != null)
+				if (paintOf(path[1]) != null)
+					paintStroke(target, pts, path[1], Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), m, ct);
+				else if (path[1] != null)
 					strokePolygon(target, pts, path[1], Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), ct);
 			}
 		}
@@ -788,6 +828,31 @@ package flash.display
 					fromY = y0;
 				}
 			}
+		}
+
+		// a line painted with a gradient or a bitmap: a box around each segment and an eight-cornered dot at each end of one,
+		// all turning the same way and filled together (non-zero), so a translucent line is not darker where they meet
+		private static function paintStroke(target:BitmapData, pts:Array, line:Array, scale:Number, m:Array, ct:Array):void
+		{
+			var half:Number = Math.max(1, line[0] * scale) / 2;
+			var cut:Number = half * (Math.SQRT2 - 1);
+			var out:Array = [NaN, NaN];
+			for (var i:int = 0; i + 1 < pts.length; i += 2) {
+				var x:Number = pts[i], y:Number = pts[i + 1];
+				if (isNaN(x))
+					continue;
+				out.push(x - cut, y - half, x + cut, y - half, x + half, y - cut, x + half, y + cut,
+					x + cut, y + half, x - cut, y + half, x - half, y + cut, x - half, y - cut, NaN, NaN);
+				if (i + 3 >= pts.length || isNaN(pts[i + 2]))
+					continue;
+				var dx:Number = pts[i + 2] - x, dy:Number = pts[i + 3] - y;
+				var len:Number = Math.sqrt(dx * dx + dy * dy);
+				if (!(len > 0))
+					continue;
+				var nx:Number = dy / len * half, ny:Number = -dx / len * half;
+				out.push(x + nx, y + ny, x + dx + nx, y + dy + ny, x + dx - nx, y + dy - ny, x - nx, y - ny, NaN, NaN);
+			}
+			fillPolygon(target, out, line[3], m, ct);
 		}
 
 		private static function strokePolygon(target:BitmapData, pts:Array, line:Array, scale:Number, ct:Array):void
