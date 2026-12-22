@@ -551,6 +551,9 @@ static int check_gfx_polygons(int argc, char **argv)
 	int fails = 0;
 	fails += polygons_case("a hill", hill, hillN, poly_solid(0x40C020, 1), NULL, id, plain, 1500, true, 12, 1);
 	fails += polygons_case("a star that crosses itself", star, starN, poly_solid(0xFFC020, 1), NULL, id, plain, 1500, true, 20, 1);
+	double nonZero[2 + sizeof star / sizeof *star] = {NAN, NAN};
+	memcpy(nonZero + 2, star, sizeof star);
+	fails += polygons_case("the non-zero rule", nonZero, starN + 2, poly_solid(0xFFC020, 1), NULL, id, plain, 1500, false, 0, 0);
 	fails += polygons_case("a ring, turned", ring, ringN, poly_solid(0xFFC020, 1), NULL, turned, plain, 1500, true, 20, 1);
 	fails += polygons_case("a ring, translucent, tinted", ring, ringN, poly_solid(0xFFC020, 0.5), NULL, id, tinted, 1500, true, 20, 2);
 	fails += polygons_case("a ring much larger than the target", ring, ringN, poly_solid(0xFFC020, 1), NULL, large, plain, 1500, true, 20, 1);

@@ -591,7 +591,9 @@ static bool polygons(BitmapData *target, As3List *paths, As3List *mList, As3List
 	for (uint32_t p = 0; p < paths->length; p++) {
 		const As3List *path = any_to_obj(List_get(paths, (int32_t)p));
 		const As3List *fill = path != NULL ? any_to_obj(List_get(path, 0)) : NULL, *at = path != NULL ? any_to_obj(List_get(path, 2)) : NULL;
-		(void)fill;
+		if (fill != NULL && at != NULL && at->length > 0 && isnan(List_getNum(at, 0))) {
+			return false; /* the non-zero rule: poly_sweep knows the even-odd one alone */
+		}
 		if (path == NULL || at == NULL || at->length > POLY_POINTS) {
 			polyWhy = POLY_MANY;
 			return false;

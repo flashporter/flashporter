@@ -9,6 +9,7 @@
  *   fill ["solid", rgb, alpha] | ["linear" / "radial", colors, alphas, ratios, matrix] |
  *        ["bitmap", bitmapData, matrix, repeat, smooth]      (matrix: [a, b, c, d, tx, ty])
  *   m    shape space -> target;  ct  [redMul, greenMul, blueMul, alphaMul, redOff, greenOff, blueOff, alphaOff]
+ * NaN NaN in front of the first point: filled with the non-zero rule (drawPath's winding), else even-odd.
  */
 #include <math.h>
 #include <stddef.h>
@@ -920,6 +921,43 @@ static uint32_t crossings(const Number *pts, uint32_t count, Number cy, Number *
 	return nx;
 }
 
+/* crossings for the non-zero rule: the ends of the pieces that some subpath goes round more often one way than the other,
+   in pairs as the even-odd ones */
+typedef struct Turn {
+	Number x;
+	int way;
+} Turn;
+static int by_turn(const void *a, const void *b)
+{
+	return by_number(&((const Turn *)a)->x, &((const Turn *)b)->x);
+}
+static uint32_t turns(const Number *pts, uint32_t count, Number cy, Turn *at, Number *xs)
+{
+	uint32_t n = 0, nx = 0;
+	for (uint32_t s = 0, e; s < count; s = e + 2) {
+		for (e = s; e < count && !isnan(pts[e]);) {
+			e += 2;
+		}
+		for (uint32_t k = s; k < e; k += 2) {
+			uint32_t j = k + 2 < e ? k + 2 : s;
+			Number ay = pts[k + 1], by = pts[j + 1];
+			if ((ay <= cy) != (by <= cy)) {
+				at[n++] = (Turn){pts[k] + (cy - ay) / (by - ay) * (pts[j] - pts[k]), by > ay ? 1 : -1};
+			}
+		}
+	}
+	qsort(at, n, sizeof *at, by_turn);
+	int round = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		int was = round;
+		round += at[i].way;
+		if ((was == 0) != (round == 0)) {
+			xs[nx++] = at[i].x;
+		}
+	}
+	return nx;
+}
+
 /* The runs of equal rows of a filled path. REMEMBERED: each translucent shape is asked about (GraphicsRaster_recordable)
    and then drawn, and many stand where they stood in the last frame: working the rows out each time was the largest single
    piece of Super Mario 63's frame (6 %, Azahar 2026-12-22). The key is all that the runs come from: the points in target
@@ -1261,13 +1299,14 @@ static void scan_fill(BitmapData *target, const Path *path)
 	if (y0 < 0) { y0 = 0; }
 	if (y1 > target->height - 1) { y1 = target->height - 1; }
 	Number *xs = malloc(sizeof(Number) * (count / 2 + 2));
+	Turn *at = count > 0 && isnan(pts[0]) ? malloc(sizeof(Turn) * (count / 2 + 2)) : NULL; /* the non-zero rule */
 	uint32_t solid = f.kind == FILL_SOLID ? argb(f.rgb, f.alpha, ct) : 0;
 	Ramp own, *ramp = ramp_of(&own, &f, ct);
 	BitmapRun run;
 	bitmap_run_init(&run, target, &f, inv, ct);
 	for (int32_t y = y0; xs != NULL && y <= y1; y++) {
 		Number cy = y + 0.5;
-		uint32_t nx = crossings(pts, count, cy, xs);
+		uint32_t nx = at != NULL ? turns(pts, count, cy, at, xs) : crossings(pts, count, cy, xs);
 		for (uint32_t q = 0; q + 1 < nx; q += 2) {
 			int32_t xa = (int32_t)ceil(xs[q] - 0.5), xb = (int32_t)ceil(xs[q + 1] - 0.5) - 1;
 			if (xa < 0) { xa = 0; }
@@ -1297,6 +1336,7 @@ static void scan_fill(BitmapData *target, const Path *path)
 		BITMAP_WRITTEN(target);
 		target->solid = false;
 	}
+	free(at);
 	free(xs);
 }
 

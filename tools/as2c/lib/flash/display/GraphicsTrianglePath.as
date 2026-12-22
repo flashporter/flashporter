@@ -1,7 +1,7 @@
 // flash.display.GraphicsTrianglePath: textured triangles for Graphics.drawGraphicsData.
 package flash.display
 {
-	public class GraphicsTrianglePath implements IGraphicsData
+	public class GraphicsTrianglePath implements IGraphicsPath
 	{
 		public var indices:Vector.<int>;
 		public var vertices:Vector.<Number>;

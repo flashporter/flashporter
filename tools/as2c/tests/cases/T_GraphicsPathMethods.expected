@@ -1,0 +1,10 @@
+null null evenOdd true
+1,2,3,6,4,5
+1,2,3,4,5,6,7,8,9,10,11,12,13,14,0,0,15,16,0,0,17,18
+6 evenOdd nonZero
+evenOdd, same way: ff00ff00 0 ff00ff00 true false
+nonZero, same way: ff00ff00 ff00ff00 ff00ff00 true true
+nonZero, other way: ff00ff00 0 ff00ff00 true false
+star: 0 ff00ff00
+ffff0000 0 ff0000ff
+line: ff00ff00 ffff0000 0 ffff0000
