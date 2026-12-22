@@ -23,14 +23,19 @@ package flash.display
 			return _graphics;
 		}
 
-		// vector drawing of the code is not known to stay: not a picture (DisplayObject.sigOf)
+		// vector drawing of the code is a picture while its Graphics stay the same (Graphics.contentKey)
 		override public function sigOf(h:Number):Number
 		{
-			if (_graphics != null) {
-				sigBad = true;
-				return h;
-			}
+			if (_graphics != null)
+				h = h * 0.97 + _graphics.contentKey() * 1.13 + 7.3;
 			return super.sigOf(h);
+		}
+
+		override public function solidRect():Array
+		{
+			if (_graphics == null || !_graphics.hasPaths())
+				return super.solidRect();
+			return numChildren == 0 ? _graphics.solidRect() : null;
 		}
 
 		override public function contentRect():Array
@@ -59,6 +64,11 @@ package flash.display
 		override public function pixelContent():Boolean
 		{
 			return _graphics != null && _graphics.hasPaths();
+		}
+
+		override public function contentDrawn(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
+		{
+			return _graphics != null && _graphics.trianglesOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));
 		}
 
 		override public function contentRecordable(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean

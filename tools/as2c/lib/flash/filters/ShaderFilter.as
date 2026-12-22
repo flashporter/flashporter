@@ -27,7 +27,7 @@ package flash.filters
 
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
-			target.copyPixels(source, sourceRect, destPoint);
+			target.copyPixels(source, sourceRect, destPoint, null, null, false);
 		}
 	}
 }

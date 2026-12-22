@@ -39,8 +39,20 @@ package flash.filters
 			return new DropShadowFilter(distance, angle, color, alpha, blurX, blurY, strength, quality, inner, knockout, hideObject);
 		}
 
+		private function noOp():Boolean
+		{
+			return !inner && !knockout && !hideObject && !(strength * alpha > 0);
+		}
+
+		override public function isNoOp():Boolean
+		{
+			return noOp();
+		}
+
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
+			if (noOp())
+				return;
 			var a:Number = angle * Math.PI / 180;
 			shadow(target, source, sourceRect, destPoint, color, alpha, blurX, blurY, strength, quality,
 				Math.cos(a) * distance, Math.sin(a) * distance, inner, knockout, hideObject);
@@ -48,7 +60,7 @@ package flash.filters
 
 		override public function padX():int
 		{
-			if (inner)
+			if (inner || noOp())
 				return 0;
 			var d:Number = Math.abs(Math.cos(angle * Math.PI / 180) * distance);
 			return Math.min(64, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(d) + 1);
@@ -56,17 +68,54 @@ package flash.filters
 
 		override public function padY():int
 		{
-			if (inner)
+			if (inner || noOp())
 				return 0;
 			var d:Number = Math.abs(Math.sin(angle * Math.PI / 180) * distance);
 			return Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(d) + 1);
 		}
 
+		// FilterNative.shadow uses the whole pixel radii, passes, scale and rounded dx, dy
 		override public function filterKey(h:Number):Number
 		{
-			return ((((h * 0.97 + 4.0) * 0.97 + distance * 2.3 + angle * 2.9 + color * 0.0001 + alpha * 11.3) * 0.97 +
-				blurX * 3.1 + blurY * 5.3 + strength * 7.1 + quality * 13.7) * 0.97 +
-				(inner ? 17.0 : 0.0) + (knockout ? 19.0 : 0.0) + (hideObject ? 23.0 : 0.0));
+			if (noOp())
+				return h * 0.97 + 779.0;
+			var a:Number = angle * Math.PI / 180;
+			var ox:Number = Math.floor(Math.cos(a) * distance + 0.5);
+			var oy:Number = Math.floor(Math.sin(a) * distance + 0.5);
+			var rx:int = blurX > 0 ? int(blurX * 0.5) : 0;
+			var ry:int = blurY > 0 ? int(blurY * 0.5) : 0;
+			var passes:int = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
+			var sc:Number = strength * alpha;
+			if (!(sc > 0))
+				sc = 0;
+			h = h * 0.97 + 4.0;
+			h = h * 0.97 + ox * 2.3;
+			h = h * 0.97 + oy * 2.9;
+			h = h * 0.97 + color * 0.00013;
+			h = h * 0.97 + sc * 11.3;
+			h = h * 0.97 + rx * 3.1;
+			h = h * 0.97 + ry * 5.3;
+			h = h * 0.97 + passes * 7.1;
+			h = h * 0.97 + (inner ? 17.0 : 0.0);
+			h = h * 0.97 + (knockout ? 19.0 : 0.0);
+			return h * 0.97 + (hideObject ? 23.0 : 0.0);
+		}
+
+		// a filter with a complete filterKey can stand inside a cached picture (DisplayObject.sigBase)
+		override public function sigKey(h:Number):Number
+		{
+			return filterKey(h) * 0.97 + 13.0;
+		}
+
+		override public function shadowAlone(r:Number):BitmapFilter
+		{
+			return inner || knockout || hideObject ? null :
+				new DropShadowFilter(distance * r, angle, color, alpha, blurX * r, blurY * r, strength, quality, false, false, true);
+		}
+
+		override public function gpuScratch():int
+		{
+			return !inner && knockout ? -1 : 2;
 		}
 	}
 }

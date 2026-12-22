@@ -1,7 +1,7 @@
 // flash.net.SharedObject (local only): `data` kept in a file of the console's data folder
 // (NativeFile.writeData, one file per name), written by flush() and by the program's end in Flash
 // (here: flush(), close() and clear(); not at the end: a console program is switched off, it does not
-// end). The values: null, undefined, Boolean, Number, String, Array, Object, Date, XML (Anodyne keeps its
+// end; keep() instead, now and then). The values: null, undefined, Boolean, Number, String, Array, Object, Date, XML (Anodyne keeps its
 // world state in XML), ByteArray (Snailiad keeps its whole save in one: it was written as an empty Object,
 // so no game was ever continued, 2026-11-23, T_SharedObjectBytes), objects (their dynamic and public
 // fields): one of a class with an alias (registerClassAlias) comes back as that class (T_SaveAlias),
@@ -24,6 +24,8 @@ package flash.net
 		public var client:Object;
 		public var fps:Number = 0;
 		private var _name:String;
+		private var _own:Boolean = false; // the game writes it itself (flush, close)
+		private var _written:uint = 0;    // NativeFile.dataHash of what is in the file
 
 		public function SharedObject()
 		{
@@ -104,6 +106,7 @@ package flash.net
 				if (parsed != null && typeof parsed == "object")
 					so.data = parsed;
 			}
+			so._written = NativeFile.dataHash(so.data);
 			_open[key] = so;
 			return so;
 		}
@@ -113,10 +116,25 @@ package flash.net
 			return getLocal(name);
 		}
 
+		// The player calls this every few seconds (platform/flash/flash_port.c). ADAPTATION: Flash writes the saves that
+		// changed when the program ends; a console program is switched off. Only those the game never writes
+		// itself: Lume's "Save" sets data and leaves the rest to Flash (2026-12-22, T_SaveKept)
+		public static function keep():void
+		{
+			for each (var so:SharedObject in _open) {
+				if (so._own)
+					continue;
+				var now:uint = NativeFile.dataHash(so.data);
+				if (now != so._written && NativeFile.writeData(so._name, encode(so.data)))
+					so._written = now;
+			}
+		}
+
 		public function flush(minDiskSpace:int = 0):String
 		{
 			// a write that failed (SD card full or read-only, no data folder) is Flash's Error #2130,
 			// not "flushed" (2026-11-22: the result of the write was not looked at)
+			_own = true;
 			if (_name == null) // `new SharedObject()`, not getLocal: it has no file (audit NK8)
 				return SharedObjectFlushStatus.FLUSHED;
 			if (!NativeFile.writeData(_name, encode(data)))
@@ -136,6 +154,7 @@ package flash.net
 		// (T_SaveClose, 2026-12-11). A failed write throws nothing here: Flash's close() reports nothing.
 		public function close():void
 		{
+			_own = true;
 			if (_name != null)
 				NativeFile.writeData(_name, encode(data));
 		}
@@ -157,7 +176,7 @@ package flash.net
 		// ---- a text form of the values -----------------------------------------------------------
 		public static function encode(v:*):String
 		{
-			return encodeValue(v, []);
+			return encodeValue(NativeFile.savedForm(v), []);
 		}
 
 		private static function encodeValue(v:*, stack:Array):String

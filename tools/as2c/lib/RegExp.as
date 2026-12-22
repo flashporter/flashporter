@@ -1,12 +1,12 @@
 // The AS3 top-level RegExp written in AS3 (ECMA-262 15.10 with the AS3 flags g i m s x): a parser
-// to a node tree (RegExpParser.as) and a backtracking matcher (case folding: UnicodeFold.as). Also the
+// to a node tree (RegExpParser.as), a compiler to a flat program and a backtracking matcher (case folding: UnicodeFold.as). Also the
 // RegExp work of String.match / replace / search / split (emit.py routes those calls here when the
 // argument is a RegExp).
 //
 // Nodes (Arrays): [0 = kind, ...]
 //   CHAR  [1, code]                 ANY   [2]              CLASS [3, ranges[], negate]
 //   BOL   [4]  EOL [5]  WORDB [6]  NWORDB [7]               BACKREF [8, group]
-//   GROUP [9, alternatives[[node...]...], capture index or -1, look: 0 none 1 ahead 2 not ahead]
+//   GROUP [9, alternatives[[node...]...], capture index or -1, look: 0 none 1 ahead 2 not ahead 3 behind 4 not behind 5 atomic]
 //   REPEAT [10, node, min, max (-1 = no limit), greedy]
 package
 {
@@ -22,8 +22,20 @@ package
 
 		private var _tree:Array;        // alternatives of the whole pattern (RegExpParser.as)
 		private var _groups:int = 0;
-		private var _s:String;          // the subject while matching
-		private var _caps:Array;        // [start, end] per group while matching
+		private var _firstLit:String = null;
+		private var _bolOnly:Boolean = false;
+		private var _names:Array;       // name, group, name, group...
+		private var _valid:Boolean = true; // a broken pattern matches nothing (Flash: PCRE does not compile it)
+		private var _code:Vector.<int>; // the program (compileNode)
+		private var _classes:Array;     // the CLASS nodes the program names
+		private var _loops:int = 0;
+		// while matching:
+		private var _s:String;          // the subject
+		private var _len:int = 0;
+		private var _stack:Vector.<int>; // choices and old register values (push)
+		private var _sp:int = 0;
+		private var _reg:Vector.<int>;  // start and end of each group, where each open group began, two per loop
+		private var _gaveUp:Boolean = false;
 
 		// Flash (Ruffle's regexp_constr test): new RegExp() has the source "" (toString "//"); flags given when one
 		// RegExp is made from another, even "", are a TypeError #1100 (T_RegExpCtor)
@@ -54,11 +66,206 @@ package
 			var parser:RegExpParser = new RegExpParser(pattern, extended);
 			_tree = parser.tree;
 			_groups = parser.groups;
+			_names = parser.names;
+			_valid = !parser.broken;
+			_loops = 0;
+			_classes = [];
+			_code = new Vector.<int>();
+			if (_valid) {
+				compileAlts(_tree);
+				_code.push(0);
+			}
+			_firstLit = null;
+			_bolOnly = false;
+			if (_tree.length == 1) {
+				var seq:Array = _tree[0];
+				if (seq.length > 0 && !multiline && seq[0][0] == 4) {
+					_bolOnly = true;
+				}
+				if (!ignoreCase && seq.length > 0 && seq[0][0] == 1 && seq[0][1] > 0 && seq[0][1] < 0x80) {
+					var lit:String = "";
+					for (var li:int = 0; li < seq.length && seq[li][0] == 1 && seq[li][1] > 0 && seq[li][1] < 0x80; li++) {
+						lit += String.fromCharCode(seq[li][1]);
+					}
+					_firstLit = lit;
+				}
+			}
 		}
 
 		public function toString():String
 		{
 			return "/" + source + "/" + flagText();
+		}
+
+		// ---- compiler: the node tree -> _code -------------------------------------------------------
+		// The matcher ran over the tree by calling itself for every character: /^a*$/ on 32768 characters
+		// overflowed the stack (2026-12-19; the 3DS main stack is 1 MB). It now runs a flat program with its own
+		// stack of choices, so the depth no longer follows the length of the text (T_RegExpLong).
+		//
+		// Instructions (ints):
+		//   0 END                       the pattern (or the body of a look / atomic group) matched
+		//   1 CHAR code   2 ANY 0   3 CLASS index   4 FOLDED code      one character (two ints each)
+		//   5 BOL   6 EOL   7 WORDB   8 NWORDB
+		//   9 BACKREF group             10 SPLIT other (tries what follows first)   11 JUMP to
+		//  12 OPEN group                13 CLOSE group
+		//  14 RUN min max greedy, then one character instruction        a repeated single character
+		//  15 LOOP reg min max greedy exit, then 16 MORE reg min firstGroup lastGroup, the body, 11 JUMP to the LOOP
+		//  17 ENTER reg                a loop begins: no iteration yet
+		//  18 LOOK kind end minWidth maxWidth, then the body and 0 END    kind: 1 ahead 2 not ahead 3 behind 4 not behind 5 atomic
+		private function add(a:int, b:int):void
+		{
+			_code.push(a);
+			_code.push(b);
+		}
+
+		private function compileAlts(alts:Array):void
+		{
+			var ends:Array = [];
+			for (var i:int = 0; i < alts.length; i++) {
+				var split:int = -1;
+				if (i + 1 < alts.length) {
+					split = _code.length + 1;
+					add(10, 0);
+				}
+				var seq:Array = alts[i];
+				for (var j:int = 0; j < seq.length; j++) {
+					compileNode(seq[j]);
+				}
+				if (split >= 0) {
+					ends.push(_code.length + 1);
+					add(11, 0);
+					_code[split] = _code.length;
+				}
+			}
+			for (var e:int = 0; e < ends.length; e++) {
+				_code[ends[e]] = _code.length;
+			}
+		}
+
+		private function compileNode(node:Array):void
+		{
+			var k:int = node[0];
+			if (k == 1) {
+				if (ignoreCase) {
+					add(4, UnicodeFold.fold(node[1]));
+				} else {
+					add(1, node[1]);
+				}
+			} else if (k == 2) {
+				add(2, 0);
+			} else if (k == 3) {
+				add(3, _classes.length);
+				_classes.push(node);
+			} else if (k >= 4 && k <= 7) {
+				_code.push(k + 1);
+			} else if (k == 8) {
+				add(9, node[1]);
+			} else if (k == 9) {
+				if (node[3] != 0) {
+					var look:int = _code.length;
+					add(18, node[3]);
+					add(0, groupWidth(node, false));
+					_code.push(groupWidth(node, true));
+					compileAlts(node[1]);
+					_code.push(0);
+					_code[look + 2] = _code.length;
+				} else if (node[2] >= 0) {
+					add(12, node[2]);
+					compileAlts(node[1]);
+					add(13, node[2]);
+				} else {
+					compileAlts(node[1]);
+				}
+			} else if (k == 10) {
+				compileRepeat(node);
+			}
+		}
+
+		private function compileRepeat(node:Array):void
+		{
+			var atom:Array = node[1];
+			if (node[3] == 0) {
+				return;
+			}
+			if (atom[0] <= 3) {
+				add(14, node[2]);
+				add(node[3], node[4] ? 1 : 0);
+				compileNode(atom);
+				return;
+			}
+			var reg:int = _loops * 2 + (_groups + 1) * 3;
+			_loops++;
+			add(17, reg);
+			var loop:int = _code.length;
+			add(15, reg);
+			add(node[2], node[3]);
+			add(node[4] ? 1 : 0, 0);
+			add(16, reg);
+			var inside:Array = captureIndices(atom, []);
+			_code.push(node[2]);
+			add(inside.length > 0 ? inside[0] : 1, inside.length > 0 ? inside[inside.length - 1] : 0);
+			compileNode(atom);
+			add(11, loop);
+			_code[loop + 5] = _code.length;
+		}
+
+		// the least or the most characters a node takes (-1: no limit), so that a look-behind tries only the starts
+		// that can end here
+		private function nodeWidth(node:Array, most:Boolean):int
+		{
+			var k:int = node[0];
+			if (k <= 3) {
+				return 1;
+			}
+			if (k == 8) {
+				return most ? -1 : 0;
+			}
+			if (k == 9) {
+				return node[3] != 0 && node[3] != 5 ? 0 : groupWidth(node, most);
+			}
+			if (k == 10) {
+				var one:int = nodeWidth(node[1], most);
+				if (one == 0) {
+					return 0;
+				}
+				var times:int = most ? node[3] : node[2];
+				return one < 0 || times < 0 || (times > 0 && one > 0x3FFFFFFF / times) ? (most ? -1 : 0x3FFFFFFF) : one * times;
+			}
+			return 0;
+		}
+
+		private function groupWidth(node:Array, most:Boolean):int
+		{
+			var alts:Array = node[1];
+			var out:int = -2;
+			for (var i:int = 0; i < alts.length; i++) {
+				var sum:int = 0;
+				for (var j:int = 0; j < alts[i].length && sum >= 0; j++) {
+					var w:int = nodeWidth(alts[i][j], most);
+					sum = w < 0 ? -1 : (sum > 0x3FFFFFFF - w ? (most ? -1 : 0x3FFFFFFF) : sum + w);
+				}
+				if (most && sum < 0) {
+					return -1;
+				}
+				if (out == -2 || (most ? sum > out : sum < out)) {
+					out = sum;
+				}
+			}
+			return out;
+		}
+
+		// the capture group numbers inside a node, in order (a quantified atom resets them each time)
+		private function captureIndices(node:Array, out:Array):Array
+		{
+			if (node[0] == 9) {
+				if (node[2] >= 0) out.push(node[2]);
+				var alts:Array = node[1];
+				for (var i:int = 0; i < alts.length; i++)
+					for (var j:int = 0; j < alts[i].length; j++) captureIndices(alts[i][j], out);
+			} else if (node[0] == 10) {
+				captureIndices(node[1], out);
+			}
+			return out;
 		}
 
 		// ---- matcher ------------------------------------------------------------------------------
@@ -94,157 +301,305 @@ package
 			return c == 10 || c == 13 || c == 0x2028 || c == 0x2029;
 		}
 
-		// does node match one step at pos? the end position, or -1 (single-width nodes only)
-		private function single(node:Array, pos:int):int
+		// does the character at pos fit the one-character instruction at pc?
+		private function one(pc:int, pos:int):Boolean
 		{
-			var k:int = node[0];
-			if (k == 1) {
-				if (pos >= _s.length) return -1;
-				var c:int = _s.charCodeAt(pos);
-				return (c == node[1] || (ignoreCase && UnicodeFold.fold(c) == UnicodeFold.fold(node[1]))) ? pos + 1 : -1;
+			if (pos >= _len) {
+				return false;
 			}
-			if (k == 2) return (pos < _s.length && (dotall || !isLineEnd(_s.charCodeAt(pos)))) ? pos + 1 : -1;
-			if (k == 3) return (pos < _s.length && inClass(node, _s.charCodeAt(pos))) ? pos + 1 : -1;
-			return -2; // not a single-width node
+			var c:int = _s.charCodeAt(pos);
+			var op:int = _code[pc];
+			if (op == 1) {
+				return c == _code[pc + 1];
+			}
+			if (op == 4) {
+				return c == _code[pc + 1] || UnicodeFold.fold(c) == _code[pc + 1];
+			}
+			if (op == 3) {
+				return inClass(_classes[_code[pc + 1]], c);
+			}
+			return dotall || !isLineEnd(c);
 		}
 
-		// matches seq[i..] at pos, then calls next(pos); the end position or -1
-		private function matchSeq(seq:Array, i:int, pos:int, next:Function):int
+		// The stack holds pairs of ints: [pc, pos] goes on at pc from pos, [-1 - r, old] gives register r its old value
+		// back, and [RETRY - pc of a RUN, pos] takes one character less (or more) there; it has a second pair under it
+		// ([limit, 0]). A plain choice may go on at a RUN too, so the two have to look different (T_RegExpMore, line 2).
+		private static const RETRY:int = -0x40000000;
+
+		private function push(a:int, b:int):void
 		{
-			if (i >= seq.length)
-				return next(pos);
-			var node:Array = seq[i];
-			var k:int = node[0];
-			var s:int = single(node, pos);
-			if (s != -2)
-				return s < 0 ? -1 : matchSeq(seq, i + 1, s, next);
-			var self:RegExp = this;
-			if (k == 4) {
-				if (pos == 0 || (multiline && isLineEnd(_s.charCodeAt(pos - 1)))) return matchSeq(seq, i + 1, pos, next);
-				return -1;
+			if (_sp + 2 > _stack.length) {
+				_stack.push(a);
+				_stack.push(b);
+			} else {
+				_stack[_sp] = a;
+				_stack[_sp + 1] = b;
 			}
-			if (k == 5) {
-				if (pos == _s.length || (multiline && isLineEnd(_s.charCodeAt(pos)))) return matchSeq(seq, i + 1, pos, next);
-				return -1;
-			}
-			if (k == 6 || k == 7) {
-				var b:Boolean = isWord(pos - 1) != isWord(pos);
-				return (b == (k == 6)) ? matchSeq(seq, i + 1, pos, next) : -1;
-			}
-			if (k == 8) {
-				var cap:Array = _caps[node[1]];
-				if (cap == null || cap[0] < 0) return matchSeq(seq, i + 1, pos, next);
-				var text:String = _s.substring(cap[0], cap[1]);
-				var here:String = _s.substr(pos, text.length);
-				if (ignoreCase ? !UnicodeFold.sameFolded(here, text) : here != text) return -1;
-				return matchSeq(seq, i + 1, pos + text.length, next);
-			}
-			if (k == 9)
-				return matchGroup(node, pos, function(p:int):int { return self.matchSeq(seq, i + 1, p, next); });
-			if (k == 10)
-				return matchRepeat(node, 0, pos, -1, function(p:int):int { return self.matchSeq(seq, i + 1, p, next); });
-			return -1;
+			_sp += 2;
 		}
 
-		private function matchGroup(node:Array, pos:int, next:Function):int
+		private function setReg(r:int, v:int):void
 		{
-			var alts:Array = node[1];
-			var capture:int = node[2];
-			var look:int = node[3];
-			var self:RegExp = this;
-			if (look != 0) {
-				var saved:Array = copyCaps();
-				var found:Boolean = false;
-				for (var a:int = 0; a < alts.length && !found; a++)
-					if (matchSeq(alts[a], 0, pos, function(p:int):int { return p; }) >= 0)
-						found = true;
-				if (look == 2) _caps = saved;
-				if (found != (look == 1)) { _caps = saved; return -1; }
-				return next(pos);
-			}
-			for (var i:int = 0; i < alts.length; i++) {
-				var before:Array = capture >= 0 ? _caps[capture] : null;
-				var r:int = matchSeq(alts[i], 0, pos, function(p:int):int {
-					var old:Array = capture >= 0 ? self._caps[capture] : null;
-					if (capture >= 0) self._caps[capture] = [pos, p];
-					var e:int = next(p);
-					if (e < 0 && capture >= 0) self._caps[capture] = old;
-					return e;
-				});
-				if (r >= 0) return r;
-				if (capture >= 0) _caps[capture] = before;
-			}
-			return -1;
+			push(-1 - r, _reg[r]);
+			_reg[r] = v;
 		}
 
-		private function matchRepeat(node:Array, count:int, pos:int, lastPos:int, next:Function):int
+		// drops the choices above base and keeps the register values to give back (a look that matched, an atomic group)
+		private function cut(base:int):void
 		{
-			var min:int = node[2], max:int = node[3], greedy:Boolean = node[4];
-			var self:RegExp = this;
-			var canMore:Boolean = (max < 0 || count < max) && pos != lastPos; // an empty step does not repeat
-			var mine:Array = captureIndices(node[1], []); // the groups inside: reset at each iteration (ECMA-262)
-			var more:Function = function():int {
-				var saved:Array = self.copyCaps(); // a failed iteration gives the captures of the last one back
-				for (var k:int = 0; k < mine.length; k++) self._caps[mine[k]] = null;
-				var r:int = self.matchSeq([node[1]], 0, pos, function(p:int):int { return self.matchRepeat(node, count + 1, p, pos, next); });
-				if (r < 0) self._caps = saved;
-				return r;
-			};
-			if (count < min) {
-				var saved2:Array = copyCaps();
-				for (var k2:int = 0; k2 < mine.length; k2++) _caps[mine[k2]] = null;
-				var r2:int = (max < 0 || count < max) ? matchSeq([node[1]], 0, pos, function(p:int):int { return self.matchRepeat(node, count + 1, p, -1, next); }) : -1;
-				if (r2 < 0) _caps = saved2;
-				return r2;
-			}
-			if (greedy) {
-				if (canMore) {
-					var r:int = more();
-					if (r >= 0) return r;
+			var keep:Array = [];
+			while (_sp > base) {
+				_sp -= 2;
+				if (_stack[_sp] <= RETRY) {
+					_sp -= 2;
+				} else if (_stack[_sp] < 0) {
+					keep.push(_stack[_sp], _stack[_sp + 1]);
 				}
-				return next(pos);
 			}
-			var e:int = next(pos);
-			if (e >= 0) return e;
-			return canMore ? more() : -1;
+			for (var i:int = keep.length - 2; i >= 0; i -= 2) {
+				push(keep[i], keep[i + 1]);
+			}
 		}
 
-		// the capture group numbers inside a node (a quantified atom resets them each time)
-		private function captureIndices(node:Array, out:Array):Array
+		// gives every register changed above base its value back
+		private function undo(base:int):void
 		{
-			if (node == null) return out;
-			if (node[0] == 9) {
-				if (node[2] >= 0) out.push(node[2]);
-				var alts:Array = node[1];
-				for (var i:int = 0; i < alts.length; i++)
-					for (var j:int = 0; j < alts[i].length; j++) captureIndices(alts[i][j], out);
-			} else if (node[0] == 10) {
-				captureIndices(node[1], out);
+			while (_sp > base) {
+				_sp -= 2;
+				if (_stack[_sp] <= RETRY) {
+					_sp -= 2;
+				} else if (_stack[_sp] < 0) {
+					_reg[-1 - _stack[_sp]] = _stack[_sp + 1];
+				}
 			}
-			return out;
 		}
 
-		private function copyCaps():Array
+		// runs the program from pc at pos until END: the end position, or -1. Calls itself only for a look or an
+		// atomic group, so the depth is that of the pattern. target: where a look-behind has to end (else -1)
+		private function go(pc:int, pos:int, target:int):int
 		{
-			var c:Array = [];
-			for (var i:int = 0; i < _caps.length; i++) c.push(_caps[i] == null ? null : [_caps[i][0], _caps[i][1]]);
-			return c;
+			var base:int = _sp;
+			while (true) {
+				var ok:Boolean = true;
+				var op:int = _code[pc];
+				if (op <= 4) {
+					if (op == 0) {
+						if (target < 0 || pos == target) {
+							return pos;
+						}
+						ok = false;
+					} else {
+						ok = one(pc, pos);
+						pos++;
+						pc += 2;
+					}
+				} else if (op == 14) {
+					var min:int = _code[pc + 1], max:int = _code[pc + 2];
+					var limit:int = max < 0 || max > _len - pos ? _len : pos + max;
+					var least:int = pos + min;
+					var greedy:Boolean = _code[pc + 3] == 1;
+					var stop:int = greedy ? limit : least;
+					if (least > _len) {
+						ok = false;
+					} else {
+						while (pos < stop && one(pc + 4, pos)) {
+							pos++;
+						}
+						if (pos < least) {
+							ok = false;
+						} else {
+							if (greedy ? pos > least : pos < limit) {
+								push(greedy ? least : limit, 0);
+								push(RETRY - pc, pos);
+							}
+							pc += 6;
+						}
+					}
+				} else if (op == 10) {
+					push(_code[pc + 1], pos);
+					pc += 2;
+				} else if (op == 11) {
+					pc = _code[pc + 1];
+				} else if (op == 12) {
+					setReg((_groups + 1) * 2 + _code[pc + 1], pos);
+					pc += 2;
+				} else if (op == 13) {
+					var g:int = _code[pc + 1];
+					setReg(g * 2, _reg[(_groups + 1) * 2 + g]);
+					setReg(g * 2 + 1, pos);
+					pc += 2;
+				} else if (op == 17) {
+					setReg(_code[pc + 1], 0);
+					setReg(_code[pc + 1] + 1, -1);
+					pc += 2;
+				} else if (op == 15) {
+					var count:int = _reg[_code[pc + 1]];
+					if (count < _code[pc + 2]) {
+						pc += 6;
+					} else if ((_code[pc + 3] < 0 || count < _code[pc + 3]) && pos != _reg[_code[pc + 1] + 1]) { // an empty step does not repeat
+						if (_code[pc + 4] == 1) {
+							push(_code[pc + 5], pos);
+							pc += 6;
+						} else {
+							push(pc + 6, pos);
+							pc = _code[pc + 5];
+						}
+					} else {
+						pc = _code[pc + 5];
+					}
+				} else if (op == 16) {
+					var r:int = _code[pc + 1];
+					var done:int = _reg[r];
+					setReg(r + 1, done < _code[pc + 2] ? -1 : pos);
+					setReg(r, done + 1);
+					for (var c:int = _code[pc + 3]; c <= _code[pc + 4]; c++) { // the groups inside begin again (ECMA-262)
+						if (_reg[c * 2] >= 0) {
+							setReg(c * 2, -1);
+						}
+					}
+					pc += 5;
+				} else if (op == 5) {
+					ok = pos == 0 || (multiline && isLineEnd(_s.charCodeAt(pos - 1)));
+					pc++;
+				} else if (op == 6) {
+					ok = pos == _len || (multiline && isLineEnd(_s.charCodeAt(pos)));
+					pc++;
+				} else if (op == 7 || op == 8) {
+					ok = (isWord(pos - 1) != isWord(pos)) == (op == 7);
+					pc++;
+				} else if (op == 9) {
+					var b:int = _code[pc + 1];
+					if (b <= _groups && _reg[b * 2] >= 0) {
+						var text:String = _s.substring(_reg[b * 2], _reg[b * 2 + 1]);
+						var here:String = _s.substr(pos, text.length);
+						ok = ignoreCase ? UnicodeFold.sameFolded(here, text) : here == text;
+						pos += text.length;
+					}
+					pc += 2;
+				} else { // 18 LOOK
+					var kind:int = _code[pc + 1];
+					var before:int = _sp;
+					var end:int = -1;
+					if (kind == 3 || kind == 4) {
+						var last:int = _code[pc + 4] < 0 || _code[pc + 4] > pos ? 0 : pos - _code[pc + 4];
+						for (var from:int = pos - _code[pc + 3]; from >= last && end < 0; from--) {
+							end = go(pc + 5, from, pos);
+						}
+					} else {
+						end = go(pc + 5, pos, -1);
+					}
+					if (kind == 2 || kind == 4) {
+						undo(before);
+						ok = end < 0;
+					} else {
+						ok = end >= 0;
+						if (ok) {
+							cut(before);
+						}
+						if (kind == 5) {
+							pos = end;
+						}
+					}
+					pc = _code[pc + 2];
+				}
+				// ADAPTATION: a pattern that keeps this many choices gives up (no match) instead of taking all the memory
+				// of a 3DS. Flash's own PCRE has a limit of the same kind.
+				if (_sp > 0x100000) {
+					_gaveUp = true;
+				}
+				if (_gaveUp) {
+					undo(base);
+					return -1;
+				}
+				if (ok) {
+					continue;
+				}
+				// back to the newest choice
+				while (true) {
+					if (_sp <= base) {
+						return -1;
+					}
+					_sp -= 2;
+					var a:int = _stack[_sp];
+					var v:int = _stack[_sp + 1];
+					if (a < 0 && a > RETRY) {
+						_reg[-1 - a] = v;
+						continue;
+					}
+					pc = a;
+					pos = v;
+					if (a <= RETRY) {
+						a = RETRY - a;
+						var edge:int = _stack[_sp - 2];
+						_sp -= 2;
+						if (_code[a + 3] == 1) {
+							pos--;
+							if (pos > edge) {
+								_sp += 2;
+								push(RETRY - a, pos);
+							}
+						} else {
+							if (!one(a + 4, pos)) {
+								continue;
+							}
+							pos++;
+							if (pos < edge) {
+								_sp += 2;
+								push(RETRY - a, pos);
+							}
+						}
+						pc = a + 6;
+					}
+					break;
+				}
+			}
+			return -1;
 		}
 
 		// the first match at or after `from`: [start, end, caps] or null
 		private function run(s:String, from:int):Array
 		{
-			_s = s;
-			for (var start:int = from; start <= s.length; start++) {
-				_caps = [];
-				for (var g:int = 0; g <= _groups; g++) _caps.push(null);
-				var end:int = -1;
-				for (var a:int = 0; a < _tree.length && end < 0; a++)
-					end = matchSeq(_tree[a], 0, start, function(p:int):int { return p; });
-				if (end >= 0)
-					return [start, end, _caps];
+			if (!_valid || (_bolOnly && from > 0)) {
+				return null;
 			}
-			return null;
+			_s = s;
+			_len = s.length;
+			_sp = 0;
+			_gaveUp = false;
+			if (_stack == null) {
+				_stack = new Vector.<int>();
+			}
+			var registers:int = (_groups + 1) * 3 + _loops * 2;
+			if (_reg == null) {
+				_reg = new Vector.<int>(registers);
+			}
+			for (var i:int = 0; i < registers; i++) {
+				_reg[i] = -1;
+			}
+			var found:Array = null;
+			var endStart:int = _bolOnly ? 0 : _len;
+			for (var start:int = from < 0 ? 0 : from; start <= endStart && !_gaveUp; start++) {
+				if (_firstLit != null) {
+					var hit:int = s.indexOf(_firstLit, start);
+					if (hit < 0 || hit > endStart) {
+						break;
+					}
+					start = hit;
+				}
+				var end:int = go(0, start, -1);
+				if (end >= 0) {
+					var caps:Array = [null];
+					for (var g:int = 1; g <= _groups; g++) {
+						caps.push(_reg[g * 2] < 0 ? null : [_reg[g * 2], _reg[g * 2 + 1]]);
+					}
+					found = [start, end, caps];
+					break;
+				}
+			}
+			if (_stack.length > 1024) { // a long text's choices do not stay with the RegExp
+				_stack = null;
+			}
+			return found;
 		}
 
 		private function result(s:String, m:Array):Array
@@ -257,6 +612,9 @@ package
 			// as Flash (and ECMA-262): the match Array also has the match's place and the input
 			out.index = m[0];
 			out.input = s;
+			// and each named group under its name (Flash: /(?P<year>\d+)/ gives result.year)
+			for (var n:int = 0; n < _names.length; n += 2)
+				out[_names[n]] = out[_names[n + 1]];
 			return out;
 		}
 
@@ -317,6 +675,10 @@ package
 				var r:Array = re.result(s, m);
 				if (repl is Function) {
 					var args:Array = r.slice();
+					/* Flash (AVM2) passes "" for unmatched capture groups to function replacers. */
+					for (var ai:int = 1; ai < args.length; ai++) {
+						if (args[ai] === undefined) args[ai] = "";
+					}
 					args.push(m[0], s);
 					out += String((repl as Function).apply(null, args));
 				} else

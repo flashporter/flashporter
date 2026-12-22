@@ -70,6 +70,19 @@ package flash.media
 			toPcm(bytes, samples * _pcmChannels, format == "short", _pcm);
 		}
 
+		// ADAPTATION: an MP3 in memory is not decoded here (the 3DS has no time for it). The sound of these bytes that
+		// port.py made ready is played (SoundBackend.prepared: a game's port/files/_made/sounds/<their CRC-32>.mp3);
+		// without one the sound is silent.
+		public function loadCompressedDataFromByteArray(bytes:ByteArray, bytesLength:uint):void
+		{
+			if (bytes == null)
+				throw new TypeError("Error #2007: Parameter bytes must be non-null.", 2007);
+			var data:ByteArray = new ByteArray();
+			if (bytesLength > 0)
+				bytes.readBytes(data, 0, bytesLength);
+			_id = SoundBackend.prepared(data);
+		}
+
 		private static function toPcm(from:ByteArray, values:uint, short16:Boolean, to:ByteArray):void
 		{
 			for (var i:uint = 0; i < values && from.bytesAvailable >= (short16 ? 2 : 4); i++) {

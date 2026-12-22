@@ -9,5 +9,7 @@ package flash.display
 		{
 			super(c);
 		}
+
+		override public function solidRect():Array { return null; }
 	}
 }

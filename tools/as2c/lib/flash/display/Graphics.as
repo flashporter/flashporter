@@ -13,7 +13,7 @@ package flash.display
 		// one path: [fill, line, points]; fill / line: null or a style Array; points: [x0, y0, x1, y1, ...]
 		// in subpaths split by NaN pairs
 		private var _paths:Array = [];
-		private var _fill:Array;      // ["solid", color, alpha] | ["linear"|"radial", colors, alphas, ratios, m(6)] | ["bitmap", bd, m(6), repeat]
+		private var _fill:Array;      // ["solid", color, alpha] | ["linear"|"radial", colors, alphas, ratios, m(6)] | ["bitmap", bd, m(6), repeat, smooth]
 		private var _line:Array;      // [thickness, color, alpha]
 		private var _points:Array = [];
 		private var _freePaths:Array;
@@ -125,7 +125,8 @@ package flash.display
 		{
 			_version++;
 			flush();
-			_fill = ["bitmap", bitmap, matrix == null ? [1, 0, 0, 1, 0, 0] : [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty], repeat];
+			_fill = ["bitmap", bitmap, matrix == null ? [1, 0, 0, 1, 0, 0] : [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty], repeat, smooth];
+			GraphicsRaster.face(_fill);
 		}
 
 		public function endFill():void
@@ -345,7 +346,7 @@ package flash.display
 			var c:Number = (dq2x * du1x - dq1x * du2x) / det;
 			var b:Number = (dq1y * du2y - dq2y * du1y) / det;
 			var d:Number = (dq2y * du1x - dq1y * du2x) / det;
-			return ["bitmap", bd, [a, b, c, d, x0 - a * u0 - c * v0, y0 - b * u0 - d * v0], fill[3]];
+			return ["bitmap", bd, [a, b, c, d, x0 - a * u0 - c * v0, y0 - b * u0 - d * v0], fill[3], fill[4]];
 		}
 
 		// fills, strokes and paths in one call (the items of a GraphicsPath drawing)
@@ -409,6 +410,20 @@ package flash.display
 		// the bounds, kept until the next change (_version): a display object's width / height asks every frame
 		private var _boundsVersion:int = -1;
 		private var _boundsKept:Array;
+		// the rectangle when all that is drawn is one filled upright one (DisplayObject.solidRect), else null
+		public function solidRect():Array
+		{
+			flush();
+			if (_paths.length != 1 || _paths[0][1] != null || _paths[0][0] == null || _paths[0][0][0] != "solid" || _paths[0][0][2] <= 0)
+				return null;
+			var p:Array = _paths[0][2], n:int = p.length;
+			if (n == 10 && p[8] == p[0] && p[9] == p[1])
+				n = 8;
+			if (n != 8 || !((p[0] == p[6] && p[2] == p[4] && p[1] == p[3] && p[5] == p[7]) || (p[0] == p[2] && p[4] == p[6] && p[1] == p[7] && p[3] == p[5])))
+				return null;
+			return boundsShared();
+		}
+
 		public function bounds():Array
 		{
 			var b:Array = boundsShared();
@@ -517,8 +532,18 @@ package flash.display
 			return false;
 		}
 
+		// the most rectangles filled with a bitmap (flash/raster.c bitmap_rect) before one layer kept for all is cheaper
+		private static const PICTURES:int = 16;
+
 		// the most rectangles the strokes of one drawing may be before a layer (one picture) is cheaper
 		private static const STROKE_RUNS:int = 512;
+
+		// a whole 3D scene (every path a triangle of a bitmap fill) drawn on the GPU at once; false: nothing is drawn
+		public function trianglesOn(target:BitmapData, m:Array, ct:Array):Boolean
+		{
+			flush();
+			return GraphicsRaster.triangles(target, _paths, m, ct);
+		}
 
 		// does the GPU draw every path by itself into target (flash/raster.c GraphicsRaster_recordable: target
 		// recorded, fills that are an opaque colour or a gradient along one axis over one rectangle, and opaque
@@ -532,8 +557,11 @@ package flash.display
 			var runs:int = 0;
 			for (var p:int = 0; p < _paths.length; p++) {
 				var path:Array = _paths[p];
-				if (path[1] != null) {
-					if (!NativePicture.recorded(target) || (argb(path[1][1], path[1][2], ct) >>> 24) != 255)
+				// (a stroke of alpha 0 draws nothing. The black between two days of Every day the same dream has one: its
+				// 1024 x 768 pixels were filled on the CPU at every frame, 44 ms in Azahar, 2026-12-22)
+				var stroke:uint = path[1] != null ? argb(path[1][1], path[1][2], ct) >>> 24 : 0;
+				if (stroke != 0) {
+					if (!NativePicture.recorded(target) || stroke != 255)
 						return false; // a translucent stroke: pixel by pixel on the CPU
 					var s:Array = path[2];
 					for (var k:int = 0; k + 3 < s.length; k += 2) {
@@ -547,6 +575,8 @@ package flash.display
 				}
 				if (path[0] == null)
 					continue;
+				if (_paths.length > PICTURES && path[0][0] == "bitmap" && path[2].length > 8)
+					return false;
 				var pts:Array = _scratchPts;
 				pts.length = 0;
 				for (var i:int = 0; i + 1 < path[2].length; i += 2) {

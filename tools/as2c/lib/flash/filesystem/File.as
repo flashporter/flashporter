@@ -2,7 +2,8 @@
 // folder (as SharedObject). A File is a path; its contents live there under that path
 // (NativeFile.readData / writeData; FileStream reads and writes them). The AIR directories
 // (applicationStorageDirectory, userDirectory, documentsDirectory...) are names inside it.
-// Text files only: the data folder keeps text.
+// Text files only: the data folder keeps text. What is in applicationDirectory came with the program: the game's own
+// data (port/files/<path>), any bytes, only read (FileStream).
 package flash.filesystem
 {
 	import flash.errors.IOError;
@@ -43,6 +44,22 @@ package flash.filesystem
 		public static function get desktopDirectory():File { return dir("desktop"); }
 		public static function get cacheDirectory():File { return dir("cache"); }
 
+		// the path in the game's data of a file of the application's folder, null for another
+		internal static function applicationPath(path:String):String
+		{
+			return path != null && path.substr(0, 4) == "app/" ? path.substr(4) : null;
+		}
+
+		override public function get size():Number
+		{
+			var own:String = applicationPath(nativePath);
+			var text:String = own == null ? NativeFile.readData(nativePath) : null;
+			var n:Number = own != null ? NativeFile.sizeOf(own) : text != null ? NativeFile.textBytes(text) : -1;
+			if (n < 0)
+				throw new IOError("Error #3003: File or directory does not exist.", 3003);
+			return n;
+		}
+
 		private static function dir(path:String):File
 		{
 			made[path] = true;
@@ -53,7 +70,8 @@ package flash.filesystem
 
 		public function get exists():Boolean
 		{
-			return made[nativePath] == true || NativeFile.readData(nativePath) != null;
+			var own:String = applicationPath(nativePath);
+			return made[nativePath] == true || (own != null ? NativeFile.sizeOf(own) >= 0 : NativeFile.readData(nativePath) != null);
 		}
 
 		public function get parent():File

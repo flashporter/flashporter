@@ -17,6 +17,7 @@ package flash.display
 	{
 		public static var symbolId:Function; // (o:Object):int: the character an object's class is linked to, or -1
 		public static var symbolCreate:Function; // (id:int):DisplayObject: an object of the linked class, or null
+		public static var symbolClass:Function; // (id:int):Class: the class a character is linked to, or null
 
 		// the sounds frames start (StartSound): the sound's number -> [its channel, the getTimer() it began, ms it lasts]
 		private static var _voices:Object = {};
@@ -48,6 +49,7 @@ package flash.display
 		// only when a button state or a linked symbol needs one.
 		public static var deferTimelines:Boolean = false;
 		private static var _source:ByteArray;
+		private static var _videos:Array; // the characters of kind VIDEO
 		private static var _characters:Array; // by character id
 		private static const BLEND_MODES:Array = ["normal", "normal", "layer", "multiply", "screen", "lighten", "darken",
 			"difference", "add", "subtract", "invert", "alpha", "erase", "overlay", "hardlight"];
@@ -64,33 +66,86 @@ package flash.display
 				new SwfClip(target, c);
 		}
 
+		private static const FILE:String = "_swf/timeline.bin";
+
+		// ADAPTATION: a block found no room in the console's memory: the file's bytes (Lume: 4.7 MB) go, and the characters
+		// not read yet are read from the file one by one. True when they were there
+		public static function urgent():Boolean
+		{
+			var some:Boolean = _source != null;
+			_source = null;
+			return some;
+		}
+
 		public static function character(id:int):SwfCharacter
 		{
 			if (_characters == null)
 				load();
 			var c:SwfCharacter = id >= 0 && id < _characters.length ? _characters[id] : null;
 			if (c != null && c.offset != 0) {
-				_source.position = c.offset;
-				read(_source, c);
+				if (_source != null) {
+					_source.position = c.offset;
+					read(_source, c);
+				} else {
+					var part:ByteArray = new ByteArray();
+					if (!NativeFile.readPart(FILE, c.offset, part, 0, c.end - c.offset))
+						return null;
+					c.end = part.length;
+					read(part, c);
+				}
 				c.offset = 0;
 			}
 			return c;
 		}
 
-		public static function create(id:int):DisplayObject
+		// the character will be shown within seconds, or likely some time (SwfCharacter.soon)
+		public static function soon(id:int, likely:Boolean):void
 		{
 			var c:SwfCharacter = character(id);
+			if (c != null)
+				c.soon(likely);
+		}
+
+		// parent: the container the timeline places the object in. A linked class's constructor sees it as its
+		// parent (DisplayObject.adoptingParent; Flash attaches a timeline's object before its constructor runs;
+		// 2026-12-19: Hack Slash Crawl's loadbar read MovieClip(parent).loaderInfo in its constructor)
+		public static function create(id:int, parent:DisplayObjectContainer = null):DisplayObject
+		{
+			var c:SwfCharacter = character(id);
+			if (c != null && c.kind == SwfCharacter.VIDEO)
+				return new SwfVideo(c, 0);
+			if (c == null)
+				for each (var v:SwfCharacter in _videos)
+					if (id >= v.base && id < v.base + v.frameCount)
+						return new SwfVideo(v, id - v.base);
 			if (c == null || c.kind == 0) // unsupported character, no timeline data
 				return null;
 			if (c.kind == SwfCharacter.PICTURE && c.form == SwfCharacter.FORM_TEXT)
 				return new StaticText(c);
 			if (c.kind == SwfCharacter.PICTURE && c.form == SwfCharacter.FORM_MORPH)
 				return new MorphShape(c);
-			if (c.kind == SwfCharacter.PICTURE || c.kind == SwfCharacter.TILED)
+			if (c.kind == SwfCharacter.PICTURE || c.kind == SwfCharacter.TILED) {
+				c.now();
 				return new SwfShape(c);
+			}
 			if (c.kind == SwfCharacter.EDITTEXT)
 				return textField(c);
-			var linked:DisplayObject = symbolCreate(id); // its constructor attaches the timeline
+			var linked:DisplayObject = null;
+			if (symbolCreate != null) {
+				if (DisplayObject.adoptingInfo != null && symbolClass != null) // (a loaded SWF's document)
+					DisplayObject.adoptingInfoClass = symbolClass(id);
+				// (a class being made can make others before its own constructor runs: what waits for it stays)
+				var waiting:DisplayObjectContainer = DisplayObject.adoptingParent;
+				var waitingClass:Class = DisplayObject.adoptingParentClass;
+				DisplayObject.adoptingParent = parent;
+				DisplayObject.adoptingParentClass = symbolClass != null ? symbolClass(id) : null;
+				try {
+					linked = symbolCreate(id); // its constructor attaches the timeline
+				} finally {
+					DisplayObject.adoptingParent = waiting;
+					DisplayObject.adoptingParentClass = waitingClass;
+				}
+			}
 			if (linked != null) {
 				c.linked = true;
 				return linked;
@@ -109,7 +164,7 @@ package flash.display
 			var s:Sprite = new Sprite();
 			for (var i:int = 0; i < places.length; i++) {
 				var e:SwfPlace = places[i];
-				var o:DisplayObject = create(e.id);
+				var o:DisplayObject = create(e.id, s);
 				if (o == null)
 					continue;
 				placeOn(o, e);
@@ -119,6 +174,15 @@ package flash.display
 		}
 
 		private static function textField(c:SwfCharacter):TextField
+		{
+			if (c.sample == null)
+				c.sample = firstTextField(c);
+			var t:TextField = new TextField();
+			t.startAs(c.sample as TextField);
+			return t;
+		}
+
+		private static function firstTextField(c:SwfCharacter):TextField
 		{
 			var t:TextField = new TextField();
 			var align:String = c.align == 1 ? "right" : (c.align == 2 ? "center" : (c.align == 3 ? "justify" : "left"));
@@ -195,7 +259,8 @@ package flash.display
 		private static function load():void
 		{
 			_characters = [];
-			var data:ByteArray = NativeFile.readBytes("_swf/timeline.bin");
+			_videos = [];
+			var data:ByteArray = NativeFile.readBytes(FILE);
 			if (data == null || data.readUTFBytes(4) != "SWTL" || data.readUnsignedByte() != 2) {
 				trace("SwfTimeline: no _swf/timeline.bin of version 2 in the game's files");
 				return;
@@ -209,6 +274,7 @@ package flash.display
 				c.kind = data.readUnsignedByte();
 				var size:uint = data.readUnsignedInt();
 				var end:uint = data.position + size;
+				c.end = end;
 				if (c.kind == SwfCharacter.TILED && size > 16)
 					c.regions = [];
 				if (deferTimelines && (c.kind == SwfCharacter.TIMELINE || c.kind == SwfCharacter.TILED)) {
@@ -216,20 +282,19 @@ package flash.display
 					c.offset = data.position;
 				} else {
 					read(data, c);
-					if (c.kind == SwfCharacter.PICTURE && data.position < end) {
-						c.form = data.readUnsignedByte();
-						if (c.form == SwfCharacter.FORM_TEXT)
-							c.text = data.readUTF();
-					}
 				}
 				// its file is read ahead, in frames with time to spare: the first show of a screen reads no file (Microputt's
 				// score card: 17 pictures in one frame, 2026-12-18)
-				if (c.kind == SwfCharacter.PICTURE)
+				if (c.kind == SwfCharacter.PICTURE && c.form != SwfCharacter.FORM_HIT)
 					NativePicture.ahead("_swf/" + c.id);
 				data.position = end;
 				while (_characters.length <= c.id)
 					_characters.push(null);
 				_characters[c.id] = c;
+				if (c.kind == SwfCharacter.VIDEO) {
+					_videos.push(c);
+					NativePicture.videoRoom("_swf/" + c.id + ".vid");
+				}
 			}
 		}
 
@@ -251,6 +316,20 @@ package flash.display
 							var th:int = data.readUnsignedShort();
 							c.regions.push(offset);
 							c.regions.push(tw | (th << 9));
+						}
+					}
+				}
+				if (data.position < c.end) {
+					c.form = data.readUnsignedByte();
+					if (c.form == SwfCharacter.FORM_TEXT) {
+						c.text = data.readUTF();
+					} else if (c.form == SwfCharacter.FORM_AREA) {
+						c.areaScale = data.readFloat();
+						c.areaWidth = data.readUnsignedShort();
+						c.areaHeight = data.readUnsignedShort();
+						if (data.readUnsignedByte() == 0) {
+							c.areaBits = new ByteArray();
+							data.readBytes(c.areaBits, 0, (c.areaWidth * c.areaHeight + 7) >> 3);
 						}
 					}
 				}
@@ -292,6 +371,11 @@ package flash.display
 				c.states = [];
 				for (i = 0; i < 4; i++)
 					c.states.push(places(data));
+			} else if (c.kind == SwfCharacter.VIDEO) {
+				c.base = data.readUnsignedShort();
+				c.frameCount = data.readUnsignedShort();
+				c.width = data.readUnsignedShort();
+				c.height = data.readUnsignedShort();
 			} else if (c.kind == SwfCharacter.EDITTEXT) {
 				c.x = data.readFloat();
 				c.y = data.readFloat();

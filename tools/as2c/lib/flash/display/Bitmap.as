@@ -39,11 +39,26 @@ package flash.display
 			return true;
 		}
 
+		// (a transparent one can change at any time: only what can have no hole)
+		override public function solidRect():Array
+		{
+			return bitmapData == null || bitmapData.transparent ? null : contentRect();
+		}
+
 		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			if (bitmapData == null)
 				return;
 			target.draw(bitmapData, m, ct, drawBlend(), null, smoothing);
+		}
+
+		// a picture while its BitmapData's pixels stay the same (NativePicture.gen changes on every write)
+		override public function sigOf(h:Number):Number
+		{
+			if (bitmapData != null)
+				h = h * 0.97 + NativePicture.gen(bitmapData) * 1.13 + bitmapData.width * 3.7 +
+					bitmapData.height * 5.3 + (smoothing ? 17.0 : 0.0);
+			return sigBase(h);
 		}
 	}
 }

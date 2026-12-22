@@ -49,5 +49,17 @@ package flash.filters
 				h = h * 0.97 + _matrix[i] * (2.3 + i * 0.37);
 			return h;
 		}
+
+		// a filter with a complete filterKey can stand inside a cached picture (DisplayObject.sigBase)
+		override public function sigKey(h:Number):Number
+		{
+			return filterKey(h) * 0.97 + 23.0;
+		}
+
+		// the GPU colour matrix command rewrites the RGB channels only: an alpha row that leaves alpha alone fits
+		override public function gpuScratch():int
+		{
+			return _matrix[15] == 0 && _matrix[16] == 0 && _matrix[17] == 0 && _matrix[18] == 1 && _matrix[19] == 0 ? 0 : -1;
+		}
 	}
 }

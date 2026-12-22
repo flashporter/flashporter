@@ -39,8 +39,15 @@ package flash.display
 			return true;
 		}
 
+		override public function solidRect():Array
+		{
+			return _c.form == SwfCharacter.FORM_SHAPE || _c.form == SwfCharacter.FORM_AREA ? _c.solidRect() : null;
+		}
+
 		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
+			if (_c.form == SwfCharacter.FORM_HIT)
+				return;
 			var s:Number = 1 / _c.scale;
 			var mx:Matrix = DisplayObject._scratchMx;
 			mx.a = m.a * s;
@@ -148,6 +155,14 @@ package flash.display
 
 		override public function hitTestLocal(lx:Number, ly:Number):Boolean
 		{
+			if (_c.areaWidth > 0) {
+				var ax:int = Math.floor((lx - _c.x) * _c.areaScale);
+				var ay:int = Math.floor((ly - _c.y) * _c.areaScale);
+				if (ax < 0 || ay < 0 || ax >= _c.areaWidth || ay >= _c.areaHeight)
+					return false;
+				var bit:int = ay * _c.areaWidth + ax;
+				return _c.areaBits == null || (int(_c.areaBits[bit >> 3]) & (1 << (bit & 7))) != 0;
+			}
 			var px:int = Math.floor((lx - _c.x) * _c.scale);
 			var py:int = Math.floor((ly - _c.y) * _c.scale);
 			if (_c.kind == SwfCharacter.TILED) {
@@ -184,10 +199,12 @@ package flash.display
 
 		override public function hitTestPoint(x:Number, y:Number, shapeFlag:Boolean = false):Boolean
 		{
-			return shapeFlag ? painted(x, y) : super.hitTestPoint(x, y);
+			if (!isFinite(x) || !isFinite(y))
+				return false; // (DisplayObject.hitTestPoint)
+			return shapeFlag ? (mask == null || mask.hitTestPoint(x, y, true)) && painted(x, y) : super.hitTestPoint(x, y);
 		}
 
-		// the pointer is on a shape where it is painted (Flash picks by the shape, not by its box)
+		// the pointer is on a shape where it is filled (Flash picks by the shape, not by its box or its colours)
 		override public function mouseHitTest(x:Number, y:Number):Boolean
 		{
 			return painted(x, y);

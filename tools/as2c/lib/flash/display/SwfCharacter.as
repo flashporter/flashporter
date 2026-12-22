@@ -10,16 +10,28 @@ package flash.display
 		public static const BUTTON:int = 3;
 		public static const EDITTEXT:int = 4;
 		public static const TILED:int = 5;
+		public static const VIDEO:int = 6;
 		// PICTURE: what Flash makes of the character (its last byte in the file): a Shape, a static text, a morph
 		public static const FORM_SHAPE:int = 0;
 		public static const FORM_TEXT:int = 1;
 		public static const FORM_MORPH:int = 2;
+		public static const FORM_HIT:int = 3; // never seen (all alpha 0), only there for the pointer: its picture says where
+		public static const FORM_AREA:int = 4; // where the pointer is on it, when its picture does not say it: below
+		// its cells a pixel, how many across (0: the picture says it) and down, and a bit for each (null: all of them)
+		public var areaScale:Number = 1;
+		public var areaWidth:int = 0;
+		public var areaHeight:int = 0;
+		public var areaBits:ByteArray;
 
 		public var id:int;
+		public var end:uint = 0; // its record in the file: offset .. end
 		public var offset:uint = 0;
 		// Cropped pages: byte offsets and 9-bit dimensions packed separately.
 		public var regions:Array;
 		public var kind:int;
+		// VIDEO: its frame n is the character base + n (tools/swftimeline), frameCount of them; width, height
+		public var base:int = 0;
+		public var frameCount:int = 0;
 		// PICTURE: its top left corner and its pixels a SWF pixel; EDITTEXT: its box
 		public var x:Number = 0;
 		public var y:Number = 0;
@@ -41,6 +53,7 @@ package flash.display
 		// BUTTON: [up, over, down, hit], each [SwfPlace]
 		public var states:Array;
 		// EDITTEXT, and a static text's characters (FORM_TEXT)
+		public var sample:DisplayObject; // EDITTEXT: the field each new one starts as (SwfTimeline.textField)
 		public var font:String;
 		public var size:Number;
 		public var color:uint;
@@ -50,29 +63,43 @@ package flash.display
 		public var text:String;
 
 		// Shared by all instances. Retain at most 12 MiB of decoded 256-square
-		// tiles. Dropping a reference leaves any queued draw commands intact.
+		// tiles, and always those that this frame or the one before drew: a scene of more than 48 (a room of Lume) dropped
+		// each tile just before its next use and read all of them again in every frame, 1.2 s a frame (2026-12-22).
+		// Dropping a reference leaves any queued draw commands intact.
 		private static var pages:Array = [];
 		private static var owners:Array = [];
 		private static var indices:Array = [];
 		private static var ages:Array = [];
+		private static var drawn:Array = []; // DisplayObject.layerFrame of its last use
 		private static var clock:uint = 0;
 		private static var pixels:int = 0;
 		private static var free:Array = [];
 		private var slots:Array;
+		private var resting:Array; // tiles dropped here whose textures are still on the GPU
 
-		private static function evict():void
+		// the oldest tile goes; false: the picture shows all of them (those of the last `keep` frames before this one too)
+		private static function evict(keep:int = 1):Boolean
 		{
 			var slot:int = -1;
 			for (var i:int = 0; i < pages.length; i++)
 				if (pages[i] != null && (slot < 0 || ages[i] < ages[slot]))
 					slot = i;
+			if (slot < 0 || DisplayObject.layerFrame - int(drawn[slot]) <= keep)
+				return false;
 			var old:SwfCharacter = owners[slot];
 			old.slots[indices[slot]] = 0;
 			var page:BitmapData = pages[slot];
+			if (NativePicture.rest(page)) {
+				if (old.resting == null)
+					old.resting = [];
+				old.resting[indices[slot]] = page;
+			}
 			pixels -= page.width * page.height;
 			pages[slot] = null;
 			owners[slot] = null;
 			free.push(slot);
+			evictions++;
+			return true;
 		}
 
 		public function tile(index:int):BitmapData
@@ -82,20 +109,102 @@ package flash.display
 			var slot:int = int(slots[index]) - 1;
 			if (slot < 0) {
 				// Narrow edge tiles should only cost their decoded size.
-				var page:BitmapData = NativePicture.load("_swf/" + id + "_" + index);
+				var page:BitmapData = resting != null ? resting[index] : null;
+				if (page != null)
+					resting[index] = null;
+				else
+					page = NativePicture.load("_swf/" + id + "_" + index);
 				var cost:int = page.width * page.height;
 				while (pixels > 0 && (pixels + cost > 3145728 || (free.length == 0 && pages.length >= 128)))
-					evict();
+					if (!evict())
+						break;
+				_changing = true;
 				slot = free.length > 0 ? int(free.pop()) : pages.length;
 				pages[slot] = page;
 				pixels += cost;
 				owners[slot] = this;
 				indices[slot] = index;
 				slots[index] = slot + 1;
+				_changing = false;
 			}
 			clock++;
 			ages[slot] = clock;
+			drawn[slot] = DisplayObject.layerFrame;
 			return pages[slot];
+		}
+
+		// THE NEXT FRAMES' PICTURES: a film or a room shows many at once, and each is a file (SwfClip.look). They are told
+		// here before their frame comes (NativePicture.soon). Once each, until a page is dropped: it may be one of these.
+		private static var evictions:uint = 1;
+		private var _told:uint = 0;
+		private var _likely:uint = 0;
+		private var _looked:uint = 0;
+
+		public function soon(likely:Boolean = false):void
+		{
+			if (_told == evictions || (likely && _likely == evictions))
+				return;
+			if (likely)
+				_likely = evictions;
+			else
+				_told = evictions;
+			if (kind == PICTURE) {
+				if (_picture == null)
+					NativePicture.soon("_swf/" + id, likely);
+			} else if (kind == TILED) {
+				var n:int = ((int(width) + 255) >> 8) * ((int(height) + 255) >> 8);
+				for (var i:int = 0; i < n; i++) {
+					if (away(i))
+						NativePicture.soon("_swf/" + id + "_" + i, likely);
+				}
+			} else if (kind == TIMELINE) {
+				if (frames.length > 0)
+					placed(frames[0], likely);
+			} else if (kind == BUTTON) {
+				placed(states[0], likely);
+			}
+		}
+
+		// the tile must be read before it is shown
+		private function away(i:int):Boolean
+		{
+			return (slots == null || int(slots[i]) == 0) && (resting == null || resting[i] == null);
+		}
+
+		// An object of it was made: its pictures are read when the frame is drawn, one after another. A new room of Lume has 50 to
+		// 120 of them, 1 to 2 seconds (Azahar, 2026-12-22): the other core begins now, at the last one
+		public function now():void
+		{
+			if (kind == PICTURE) {
+				if (_picture == null)
+					NativePicture.now("_swf/" + id);
+			} else if (kind == TILED) {
+				var n:int = ((int(width) + 255) >> 8) * ((int(height) + 255) >> 8);
+				for (var i:int = 0; i < n; i++) {
+					if (away(i))
+						NativePicture.now("_swf/" + id + "_" + i);
+				}
+			}
+		}
+
+		private static function placed(places:Array, likely:Boolean):void
+		{
+			for (var i:int = 0; i < places.length; i++) {
+				var c:SwfCharacter = SwfTimeline.character((places[i] as SwfPlace).id);
+				if (c != null)
+					c.soon(likely);
+			}
+		}
+
+		// what the frames from..to - 1 (0-based) of this timeline place
+		public function look(from:int, to:int):void
+		{
+			if (_looked == evictions)
+				return;
+			for (var f:int = from; f < to; f++)
+				placed(frames[f], false);
+			if (from <= 1 && to == frames.length)
+				_looked = evictions;
 		}
 
 		// Collision can keep testing a page after its colour texture is evicted.
@@ -169,11 +278,125 @@ package flash.display
 		private var _picture:BitmapData;
 
 		// read once: every instance shows the same pixels (Embed_bitmapData makes a new copy at each call)
+		// the filled rectangle the whole picture is, or null (DisplayObject.solidRect); read once from its pixels
+		private var _solid:Array;
+		private var _solidKnown:Boolean = false;
+		public function solidRect():Array
+		{
+			if (_solidKnown)
+				return _solid;
+			_solidKnown = true;
+			var edges:int = 0, pw:Number = width, ph:Number = height;
+			if (kind == TILED) {
+				if (regions != null) // (a tile that is cropped or empty)
+					for (var i:int = 0; i * 2 < regions.length; i++)
+						if (regions[i * 2] != 0 || regions[i * 2 + 1] == 0)
+							return null;
+				var cols:int = (width + 255) >> 8, rows:int = (height + 255) >> 8;
+				for (var n:int = 0; n < cols * rows; n++) {
+					var col:int = n % cols, row:int = int(n / cols);
+					var page:BitmapData = tile(n);
+					if (page.width < Math.min(256, width - col * 256) || page.height < Math.min(256, height - row * 256))
+						return null;
+					var e:int = NativePicture.solidEdges(page);
+					// an edge between two tiles is not one of the rectangle
+					if (e < 0 || (col > 0 && (e & 3) != 0) || (row > 0 && (e & 12) != 0) || (col < cols - 1 && (e & 48) != 0) || (row < rows - 1 && (e & 192) != 0))
+						return null;
+					edges |= e;
+				}
+			} else {
+				var bd:BitmapData = picture();
+				edges = NativePicture.solidEdges(bd);
+				if (edges < 0)
+					return null;
+				pw = bd.width;
+				ph = bd.height;
+			}
+			// an outermost row or column that is covered less than half is not part of it
+			_solid = [x + ((edges & 2) != 0 ? 1 : 0) / scale, y + ((edges & 8) != 0 ? 1 : 0) / scale,
+				x + (pw - ((edges & 32) != 0 ? 1 : 0)) / scale, y + (ph - ((edges & 128) != 0 ? 1 : 0)) / scale];
+			return _solid;
+		}
+
 		public function picture():BitmapData
 		{
-			if (_picture == null)
+			if (_picture == null) {
 				_picture = NativePicture.load("_swf/" + id);
+				_changing = true;
+				_kept.push(this);
+				_changing = false;
+			}
+			_shown = _now;
+			_drawn = DisplayObject.layerFrame;
+			_rests = false;
 			return _picture;
+		}
+
+		// THE PICTURES OF WHAT IS OVER. A picture stays with its character once it was shown, so a menu's 800 pictures were
+		// still there when the game began, and a console with 64 MB had no room for it (Super Mario 63, 2026-12-22). Called
+		// by the platform every SWEEP_FRAMES frames; low: little memory is free. Then the ones not shown for STALE calls
+		// (about 4 seconds) go, and the oldest tiles above half of their room. Shown again they are read again
+		private static const STALE:int = 8;
+		private static var _kept:Array = [];
+		private static var _now:int = 0;
+		private var _shown:int = 0;
+		private var _drawn:int = 0; // DisplayObject.layerFrame of its last use
+		private var _rests:Boolean = false; // its pixels were given back since then (NativePicture.rest)
+		private static var _changing:Boolean = false; // the lists are being written: urgent, called by an allocation there, leaves them
+
+		// The program is about to end without memory (as3.h as3_gc_last_hook): every picture this frame has not drawn goes. A
+		// room's first frame needs its own pictures while the last room's, seen a moment ago, are still there (Lume at 64 MB).
+		// true: some went
+		public static function urgent():Boolean
+		{
+			var some:Boolean = SwfTimeline.urgent();
+			if (_changing)
+				return some;
+			var n:int = 0;
+			for (var i:int = 0; i < _kept.length; i++) {
+				var c:SwfCharacter = _kept[i];
+				if (c._drawn != DisplayObject.layerFrame && !c._rests) {
+					some = true;
+					c._rests = NativePicture.rest(c._picture);
+					if (!c._rests) {
+						c._picture = null;
+						continue;
+					}
+				}
+				_kept[n++] = c;
+			}
+			_kept.length = n;
+			while (evict(0))
+				some = true;
+			if (some)
+				evictions++;
+			return some;
+		}
+
+		public static function sweep(low:Boolean):void
+		{
+			_now++;
+			if (!low)
+				return;
+			var n:int = 0;
+			for (var i:int = 0; i < _kept.length; i++) {
+				var c:SwfCharacter = _kept[i];
+				if (_now - c._shown > STALE && !c._rests) {
+					c._rests = NativePicture.rest(c._picture);
+					if (!c._rests) {
+						c._picture = null;
+						continue;
+					}
+				}
+				_kept[n++] = c;
+			}
+			if (n < _kept.length) {
+				_kept.length = n;
+				evictions++;
+			}
+			while (pixels > 3145728 / 2)
+				if (!evict())
+					break;
 		}
 	}
 }

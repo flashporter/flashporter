@@ -57,7 +57,7 @@ package flash.display
 			_c = c;
 			if (target is MovieClip) {
 				(target as MovieClip).setSwfTimeline(c.frames.length, c.labelNames, c.labelFrames, show);
-				(target as MovieClip).setSwfDraw(draw);
+				(target as MovieClip).setSwfDraw(draw, dropPictures);
 				(target as MovieClip).setSwfQuiet(!named(c));
 			} else {
 				show(1);
@@ -102,6 +102,7 @@ package flash.display
 			while (_chunks.length > count)
 				_chunks.pop();
 			var k:int;
+			_target.keepsLayers();
 			var above:String = DisplayObject.blendFromAbove;
 			if (_target.blendMode != "normal" && _target.blendMode != "layer")
 				DisplayObject.blendFromAbove = _target.blendMode;
@@ -121,6 +122,15 @@ package flash.display
 			}
 			DisplayObject.blendFromAbove = above;
 			return true;
+		}
+
+		// MovieClip.dropPictures
+		private function dropPictures():void
+		{
+			for each (var chunk:SwfChunk in _chunks) {
+				chunk.picture = null;
+				chunk.ready = false;
+			}
 		}
 
 		// is the run from..to a picture now? Made when it has looked the same for STILL draws
@@ -247,6 +257,7 @@ package flash.display
 			var e:SwfPlace;
 			var gone:Array;
 			var changed:Array;
+			var next:Boolean = frame == _frame + 1 && frame > 1;
 			if (frame == _frame + 1) {
 				// the next frame: its changes
 				gone = _c.taken[frame - 1];
@@ -290,7 +301,16 @@ package flash.display
 				for (i = 0; i < heard.length; i++)
 					SwfTimeline.startSound(heard[i][0], heard[i][1], heard[i][2]);
 			}
+			// The pictures of the next AHEAD frames. Not after a jump: most clips stop on the frame they start with. Playing on,
+			// the first frame looks at all of them, then only the last is new
+			var last:int = _c.frames.length, to:int = frame + AHEAD;
+			if (next && (!_looked || to <= last))
+				_c.look(_looked ? to - 1 : frame, to < last ? to : last);
+			_looked = next;
 		}
+
+		private static const AHEAD:int = 50;
+		private var _looked:Boolean = false;
 
 		// are the things shown now all ones that never change by themselves?
 		private function onlyPictures():Boolean
@@ -298,9 +318,16 @@ package flash.display
 			if (_c.clips)
 				return false;
 			for (var i:int = 0; i < _shown.length; i++)
-				if (!SwfTimeline.character((_shown[i] as SwfLive).place.id).comesBack())
+				if (!comesBack((_shown[i] as SwfLive).place.id))
 					return false;
 			return true;
+		}
+
+		// (a frame of an embedded video has no character of its own: Hack Slash Crawl, Bite Jacker)
+		private static function comesBack(id:int):Boolean
+		{
+			var c:SwfCharacter = SwfTimeline.character(id);
+			return c != null && c.comesBack();
 		}
 
 		// a placement that is new or changed: the object is made, or moved when it is the same one
@@ -318,7 +345,7 @@ package flash.display
 				if (live != null) {
 					made = live.object;
 				} else {
-					made = SwfTimeline.create(e.id);
+					made = SwfTimeline.create(e.id, _target);
 					if (made == null)
 						return;
 					live = new SwfLive();
@@ -356,7 +383,7 @@ package flash.display
 			_at[depth] = null;
 			// (an object the program gave a listener or put somewhere else is the program's)
 			if (mine && _spares < SPARES && live.place.name == null && live.place.clipDepth == 0 && live.object.parent == null &&
-					!live.object.hasListeners() && SwfTimeline.character(live.place.id).comesBack()) {
+					!live.object.hasListeners() && comesBack(live.place.id)) {
 				if (_spare == null)
 					_spare = [];
 				live.spare = _spare[depth];
@@ -413,6 +440,9 @@ package flash.display
 		// above the timeline's objects of a lower depth, below what the code added on top
 		private function insert(live:SwfLive):void
 		{
+			// an object adopted by its parent while its constructor ran (DisplayObject.adoptingParent) is put in
+			// its place here, with the events of addChildAt
+			_target.detachTimeline(live.object);
 			var depth:int = live.place.depth;
 			var n:int = _shown.length;
 			var lower:SwfLive = null; // the nearest below, the nearest above

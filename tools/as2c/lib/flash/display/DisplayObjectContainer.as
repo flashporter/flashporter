@@ -35,19 +35,26 @@ package flash.display
 		}
 
 		// with shapeFlag the shapes of the content, not the box around all of it (a hole between two children is
-		// no hit): each child's own test, then the container's own drawing
+		// no hit): each child's own test, then the container's own drawing. A mask is no hit, and a masked child only inside it:
+		// Super Mario 63's hero swam in the air, in the part of the cave water's pattern that its mask cuts away (2026-12-22)
 		override public function hitTestLocal(lx:Number, ly:Number):Boolean
 		{
-			for (var i:int = 0; i < _children.length; i++)
-				if ((_children[i] as DisplayObject).hitTestFromParent(lx, ly))
+			for (var i:int = 0; i < _children.length; i++) {
+				var c:DisplayObject = _children[i] as DisplayObject;
+				if (!c.isMaskObject() && c.hitTestFromParent(lx, ly) && c.maskHitFromParent(lx, ly))
 					return true;
+			}
 			return contentHitTest(lx, ly);
 		}
 
 		override public function hitTestPoint(x:Number, y:Number, shapeFlag:Boolean = false):Boolean
 		{
+			if (!isFinite(x) || !isFinite(y))
+				return false; // (DisplayObject.hitTestPoint)
 			if (!shapeFlag || _children.length == 0)
 				return super.hitTestPoint(x, y, shapeFlag);
+			if (mask != null && !mask.hitTestPoint(x, y, true))
+				return false;
 			if (!stageToLocalXY(x, y))
 				return false;
 			return hitTestLocal(hitLocalX, hitLocalY);
@@ -61,61 +68,91 @@ package flash.display
 		// container. null: nothing here (the Stage).
 		private var passedUp:Boolean; // the last search found only what takes no mouse
 
+		// (object) -> may the mouse go to it; null: to any (AS3). In an AS2 movie only a button, a clip with a mouse handler
+		// and an input text take it, and what is behind anything else gets it (avm1.c Avm1Movie_ownMouse; @avm1_extra)
+		public static var takesMouse:Function = null;
+
 		public function mouseTargetAt(x:Number, y:Number):InteractiveObject
 		{
-			var passed:Boolean = false;
+			// ActionScript 3 asks the interactive children first and the shapes and bitmaps after them, whatever their depths
+			// (Ruffle's mouse_pick_avm2): a picture that lies over a button does not take its click (Burrito Bison's menu). In
+			// ActionScript 1 (takesMouse) the depths alone count
+			var interactiveFirst:Boolean = takesMouse == null;
+			var later:Boolean = false;
+			var hit:InteractiveObject;
+			var i:int;
 			passedUp = false;
-			for (var i:int = _children.length - 1; i >= 0; i--) {
-				var c:DisplayObject = _children[i];
-				if (!c.visible)
+			for (i = _children.length - 1; i >= 0; i--) {
+				if (interactiveFirst && !(_children[i] is InteractiveObject)) {
+					later = true;
 					continue;
-				// as it is drawn (renderClipped): a mask object is not drawn, an object shows only inside
-				// its scrollRect and where its mask is (the mask's bounds); the stylus went to what was
-				// cut away and to the masks themselves (audit EKT-07, 2026-11-25)
-				if (c.isMaskObject())
+				}
+				hit = pickChild(_children[i], x, y);
+				if (hit != null)
+					return hit;
+			}
+			for (i = _children.length - 1; later && i >= 0; i--) {
+				if (_children[i] is InteractiveObject)
 					continue;
-				// the point the object's own drawing and its children are tested at: with a scrollRect they are
-				// drawn moved by -scrollRect.x, -scrollRect.y (renderClipped), the matrices do not have that,
-				// so the point moves the other way. They were tested where they would be unscrolled: the
-				// stylus hit the wrong child (code scan KS-65)
-				var qx:Number = x, qy:Number = y;
-				if (c.scrollRect != null) {
-					var at:Point = c.globalToLocal(new Point(x, y));
-					if (at.x < 0 || at.y < 0 || at.x >= c.scrollRect.width || at.y >= c.scrollRect.height)
-						continue;
-					var moved:Point = c.localToGlobal(new Point(at.x + c.scrollRect.x, at.y + c.scrollRect.y));
-					qx = moved.x;
-					qy = moved.y;
-				}
-				if (c.mask != null && !c.mask.hitTestPoint(x, y))
-					continue;
-				var hit:InteractiveObject = null;
-				if (c is DisplayObjectContainer) {
-					var box:DisplayObjectContainer = DisplayObjectContainer(c);
-					var inner:InteractiveObject = box.mouseTargetAt(qx, qy);
-					if (inner != null)
-						hit = box.mouseChildren ? inner : box;
-					else if (box.passedUp)
-						passed = true;
-				} else if (c.mouseHitTest(qx, qy)) {
-					hit = c is InteractiveObject ? InteractiveObject(c) : this;
-				}
-				if (hit != null) {
-					if (hit.mouseEnabled)
-						return hit;
-					passed = true;
-				}
+				hit = pickChild(_children[i], x, y);
+				if (hit != null)
+					return hit;
 			}
 			// the container's own drawing (a Sprite's graphics)
 			var own:Array = contentRect();
 			if (own != null) {
 				var b:Array = rectThrough(own[0], own[1], own[2] - own[0], own[3] - own[1], concatenatedMatrix());
 				if (b != null && x >= b[0] && x < b[2] && y >= b[1] && y < b[3])
-					passed = true;
+					passedUp = true;
 			}
-			if (passed && mouseEnabled)
+			if (passedUp && mouseEnabled && (takesMouse == null || takesMouse(this)))
 				return this;
-			passedUp = passed;
+			return null;
+		}
+
+		// one child of mouseTargetAt: what it gives the mouse to, or null; passedUp: something is there that takes no mouse
+		private function pickChild(c:DisplayObject, x:Number, y:Number):InteractiveObject
+		{
+			if (!c.visible)
+				return null;
+			// as it is drawn (renderClipped): a mask object is not drawn, an object shows only inside
+			// its scrollRect and where its mask is (the mask's bounds); the stylus went to what was
+			// cut away and to the masks themselves (audit EKT-07, 2026-11-25)
+			if (c.isMaskObject())
+				return null;
+			// the point the object's own drawing and its children are tested at: with a scrollRect they are
+			// drawn moved by -scrollRect.x, -scrollRect.y (renderClipped), the matrices do not have that,
+			// so the point moves the other way. They were tested where they would be unscrolled: the
+			// stylus hit the wrong child (code scan KS-65)
+			var qx:Number = x, qy:Number = y;
+			if (c.scrollRect != null) {
+				var at:Point = c.globalToLocal(new Point(x, y));
+				if (at.x < 0 || at.y < 0 || at.x >= c.scrollRect.width || at.y >= c.scrollRect.height)
+					return null;
+				var moved:Point = c.localToGlobal(new Point(at.x + c.scrollRect.x, at.y + c.scrollRect.y));
+				qx = moved.x;
+				qy = moved.y;
+			}
+			if (c.mask != null && !c.mask.hitTestPoint(x, y))
+				return null;
+			var hit:InteractiveObject = null;
+			if (c is DisplayObjectContainer) {
+				var box:DisplayObjectContainer = DisplayObjectContainer(c);
+				var inner:InteractiveObject = box.mouseTargetAt(qx, qy);
+				if (inner != null)
+					hit = box.mouseChildren ? inner : box;
+				else if (box.passedUp)
+					passedUp = true;
+			} else if (c.mouseHitTest(qx, qy)) {
+				hit = c is InteractiveObject ? InteractiveObject(c) : this;
+				if (takesMouse != null && !takesMouse(hit))
+					return null;
+			}
+			if (hit != null) {
+				if (hit.mouseEnabled)
+					return hit;
+				passedUp = true;
+			}
 			return null;
 		}
 
@@ -141,6 +178,26 @@ package flash.display
 		{
 			_children.push(child);
 			child._parent = this;
+		}
+
+		// a timeline-placed symbol joins its container while its constructor is made (DisplayObject.adoptingParent,
+		// SwfTimeline.create): no events until SwfClip.insert puts it at its depth
+		internal function adoptTimeline(child:DisplayObject):void
+		{
+			_children.push(child);
+			child._parent = this;
+		}
+
+		// SwfClip.insert: the object was adopted before its constructor; insert puts it at its depth now (addChildAt
+		// dispatches the ADDED events)
+		internal function detachTimeline(child:DisplayObject):void
+		{
+			if (child._parent != this)
+				return;
+			var at:int = _children.indexOf(child);
+			if (at >= 0)
+				_children.splice(at, 1);
+			child._parent = null;
 		}
 
 		// After the document class's constructor (the platform calls it): the document class itself gets ADDED and
@@ -311,6 +368,20 @@ package flash.display
 		}
 
 		// DisplayObject.sigOf: the container's own look, then the children in order
+		// one child that is a rectangle, and nothing else
+		override public function solidRect():Array
+		{
+			var only:DisplayObject = null;
+			for each (var c:DisplayObject in _children) {
+				if (!c.visible || c.alpha <= 0 || c.isMaskObject())
+					continue;
+				if (only != null)
+					return null;
+				only = c;
+			}
+			return only == null ? null : only.solidInParent();
+		}
+
 		override public function sigOf(h:Number):Number
 		{
 			h = sigBase(h);
@@ -331,7 +402,10 @@ package flash.display
 					h = h * 0.97 + 7.7; // not drawn (renderTree skips these): only that it is not
 					continue;
 				}
-				h = c.sigOf(h);
+				if (!isNaN(c.stereoDepth))
+					sigBad = true; // a depth of its own: one picture of the run would have one for all of them
+				else
+					h = c.sigOf(h);
 				if (sigBad)
 					return h;
 			}
@@ -386,12 +460,16 @@ package flash.display
 					continue; // an object that is another's mask is not drawn itself (Flash)
 				var nm:Matrix = c.matrixInTo(m, cm);
 				var nct:ColorTransform = c.childCTTo(ct, cct);
+				var deep:Boolean = !isNaN(c.stereoDepth);
+				var was:int = deep ? NativePicture.stereoEnter(c.stereoDepth) : 0;
 				if (c.scrollRect != null || c.mask != null)
 					c.renderClipped(target, nm, nct);
 				else if (c.filters != null && c.filters.length > 0)
 					c.renderFiltered(target, nm, nct);
 				else
 					c.renderTree(target, nm, nct);
+				if (deep)
+					NativePicture.stereoLeave(was);
 			}
 			DisplayObject._rDepth = depth;
 		}

@@ -25,6 +25,11 @@ package flash.display
 			return _graphics == null ? null : _graphics.bounds();
 		}
 
+		override public function solidRect():Array
+		{
+			return _graphics == null ? null : _graphics.solidRect();
+		}
+
 		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			if (_graphics != null)
@@ -41,6 +46,11 @@ package flash.display
 			return _graphics != null && _graphics.hasPaths();
 		}
 
+		override public function contentDrawn(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
+		{
+			return _graphics != null && _graphics.trianglesOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));
+		}
+
 		override public function contentRecordable(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
 		{
 			return _graphics != null && _graphics.recordableOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));
@@ -49,6 +59,15 @@ package flash.display
 		override public function contentCacheKey():int
 		{
 			return _graphics != null ? _graphics.contentKey() : -1;
+		}
+
+		// vector drawing the code made is a picture while its Graphics stay the same (DisplayObject.sigOf):
+		// a filtered Shape (a glow on a drawn panel) is then filtered once, not again every frame
+		override public function sigOf(h:Number):Number
+		{
+			if (_graphics != null)
+				h = h * 0.97 + _graphics.contentKey() * 1.13 + 3.7;
+			return sigBase(h);
 		}
 	}
 }

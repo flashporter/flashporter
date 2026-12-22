@@ -17,6 +17,7 @@ package flash.display
 	import flash.net.URLRequest;
 	import flash.utils.ByteArray;
 	import flash.utils.TimerQueue;
+	import flash.system.LoaderContext;
 	import flash.utils.getDefinitionByName;
 
 	public class Loader extends DisplayObjectContainer
@@ -41,6 +42,14 @@ package flash.display
 			}
 		}
 		public var uncaughtErrorEvents:Object;
+
+		// LoaderContext.parameters: contentLoaderInfo.parameters of what is loaded with it
+		private function begin(context:Object):void
+		{
+			cancel();
+			var given:LoaderContext = context as LoaderContext;
+			_info.parameters = given != null && given.parameters != null ? given.parameters : {};
+		}
 
 		public function Loader()
 		{
@@ -77,7 +86,7 @@ package flash.display
 		public function load(request:URLRequest, context:Object = null):void
 		{
 			var url:String = request == null ? null : request.url;
-			cancel();
+			begin(context);
 			_info.url = url;
 			if (KongregateOffline.isApiUrl(url)) {
 				finish(new KongregateOffline()); // ADAPTATION: KongregateOffline.as
@@ -133,19 +142,41 @@ package flash.display
 			return null;
 		}
 
+		// Optional hook installed by SwfSymbols (tools/swftimeline/symbols.py) when port.json names a
+		// timeline SWF loaded via loadBytes(): returns a MovieClip built from its root timeline when
+		// the ByteArray matches, or null otherwise.
+		public static var swfTimeline:Function;
+
+		// Set by SwfSymbols when the SWFs embedded in the game's code were translated with it (port.json "translated":
+		// {"embedded": true}): SwfTimeline.create, (character:int):DisplayObject
+		public static var swfCreate:Function;
+
 		public function loadBytes(bytes:Object, context:Object = null):void
 		{
-			// a PNG becomes a Bitmap, as in Flash (it was an empty MovieClip, 2026-11-22). JPEG and GIF
-			// are not decoded here (ADAPTATION: an empty MovieClip, as before)
-			cancel();
-			var picture:BitmapData = decodePng(bytes as ByteArray);
+			// a PNG or JPEG becomes a Bitmap, as in Flash (it was an empty MovieClip, 2026-11-22).
+			begin(context);
+			var ba:ByteArray = bytes as ByteArray;
+			var picture:BitmapData = decodePng(ba);
+			if (picture == null)
+				picture = NativePicture.decodeJpeg(ba);
 			if (picture != null) {
 				finish(new Bitmap(picture));
 				return;
 			}
+			var size:Array = SwfHeader.size(ba);
+			var document:int = swfCreate != null ? SwfHeader.character(ba) : -1;
+			if (document >= 0) {
+				finish(null, null, null, document, size); // (its timeline starts its sounds)
+				return;
+			}
+			var tl:MovieClip = swfTimeline != null ? (swfTimeline(ba) as MovieClip) : null;
+			if (tl != null) {
+				finish(tl, SwfSound.read(ba), null, -1, size);
+				return;
+			}
 			var mc:MovieClip = new MovieClip();
-			mc.setTimeline(swfFrames(bytes as ByteArray));
-			finish(mc, SwfSound.read(bytes as ByteArray));
+			mc.setTimeline(swfFrames(ba));
+			finish(mc, SwfSound.read(ba), null, -1, size);
 		}
 
 		// A PNG file -> BitmapData (null: not a PNG, or one this cannot read): PngDecoder.as
@@ -161,24 +192,34 @@ package flash.display
 		}
 
 		// `movie`: a translated SWF's document class, made when the load completes (its constructor runs
-		// before INIT, off the display list, as a loaded SWF's does)
-		private function finish(c:DisplayObject, sounds:Array = null, movie:Class = null):void
+		// before INIT, off the display list, as a loaded SWF's does); `document`: the same for the timeline's character of
+		// that number; `size`: the loaded SWF's stage
+		private function finish(c:DisplayObject, sounds:Array = null, movie:Class = null, document:int = -1,
+			size:Array = null):void
 		{
 			var self:Loader = this;
 			var gen:uint = _gen;
 			_pending = TimerQueue.add(function():void {
 				self._pending = 0;
-				if (movie != null)
-					c = new movie() as DisplayObject;
+				if (movie != null || document >= 0) {
+					DisplayObject.adoptingInfo = self._info;
+					DisplayObject.adoptingInfoClass = movie;
+					try {
+						c = (movie != null ? new movie() : swfCreate(document)) as DisplayObject;
+					} finally {
+						DisplayObject.adoptingInfo = null;
+						DisplayObject.adoptingInfoClass = null;
+					}
+				}
 				if (c == null)
 					c = new MovieClip();
 				self.removeChildren();
 				self._content = c;
 				self._info.content = c;
-				// the size of what was loaded (a picture's; a movie's own, 0 here) (KS-69)
+				// the size of what was loaded (a picture's, a SWF's stage) (KS-69)
 				var bm:Bitmap = c as Bitmap;
-				self._info.width = bm != null && bm.bitmapData != null ? bm.bitmapData.width : 0;
-				self._info.height = bm != null && bm.bitmapData != null ? bm.bitmapData.height : 0;
+				self._info.width = bm != null && bm.bitmapData != null ? bm.bitmapData.width : size != null ? size[0] : 0;
+				self._info.height = bm != null && bm.bitmapData != null ? bm.bitmapData.height : size != null ? size[1] : 0;
 				c.loadedBy = self._info; // content.loaderInfo == contentLoaderInfo (OT-03)
 				self.addChild(c);
 				for each (var s:SwfSound in sounds)

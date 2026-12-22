@@ -1,8 +1,13 @@
-// flash.ui.Multitouch: the 3DS touch screen is one resistive point (no multi-touch, no gestures);
-// touch input comes as MouseEvent (what Flash does when touch events are not supported). inputMode keeps
-// Flash's default, "gesture", and nothing reads it: no TouchEvent or gesture event comes in any mode (audit YM6).
+// flash.ui.Multitouch: the 3DS touch screen is one resistive point (no multi-touch, no gestures). A program that sets
+// inputMode to "touchPoint" gets TouchEvents of that one point, and the MouseEvents too, as on a Flash device with a touch
+// screen (Starling with multitouchEnabled listens to nothing else: Samorost 1). In the other modes only MouseEvents come.
+// ADAPTATION: supportsTouchEvents stays false, so a program that asks first keeps to the mouse.
 package flash.ui
 {
+	import flash.display.InteractiveObject;
+	import flash.events.TouchEvent;
+	import flash.geom.Point;
+
 	public final class Multitouch
 	{
 		public static var inputMode:String = "gesture";
@@ -10,5 +15,19 @@ package flash.ui
 		public static const supportsGestureEvents:Boolean = false;
 		public static const supportsTouchEvents:Boolean = false;
 		public static const mapTouchToMouse:Boolean = true;
+
+		// the platform's stylus (platform/flash/flash_port.c), before the MouseEvent of the same step
+		public static function sendTouch(target:InteractiveObject, type:String, x:Number, y:Number):void
+		{
+			if (inputMode != "touchPoint")
+			{
+				return;
+			}
+			var local:Point = target.globalToLocal(new Point(x, y));
+			var e:TouchEvent = new TouchEvent(type, true, false, 0, true, local.x, local.y, 1, 1, 1);
+			e.stageX = x;
+			e.stageY = y;
+			target.dispatchEvent(e);
+		}
 	}
 }

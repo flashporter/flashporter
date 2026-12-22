@@ -17,7 +17,13 @@ package flash.filters
 		// the filtered rectangle of source into target at destPoint (the base: a plain copy)
 		public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
-			target.copyPixels(source, sourceRect, destPoint);
+			target.copyPixels(source, sourceRect, destPoint, null, null, false);
+		}
+
+		// true when applyTo leaves its target as it found it: renderFiltered draws the object without a layer for it
+		public function isNoOp():Boolean
+		{
+			return false;
 		}
 
 		// margin in pixels the filter can paint outside the object's bounds
@@ -35,6 +41,28 @@ package flash.filters
 		public function filterKey(h:Number):Number
 		{
 			return h * 0.97 + 1.0;
+		}
+
+		// mixes everything the filter paints into h, for a cached picture that holds this filter as a child
+		// (DisplayObject.sigBase); NaN: not one of the library's filters, or not all its parameters are in
+		// filterKey, so the picture cannot be cached while it has one
+		public function sigKey(h:Number):Number
+		{
+			return NaN;
+		}
+
+		// GPU surface path of DisplayObject.renderFiltered (flash/gpu.h Gpu_filterLayer): how many scratch GPU
+		// surfaces applyTo needs (0, 1 or 2); -1: no GPU path for this filter, the object is drawn on the CPU
+		public function gpuScratch():int
+		{
+			return -1;
+		}
+
+		// what this filter adds below the object, alone and for a picture `r` times as large; null: it changes the object
+		// itself (DisplayObject.bigShadow)
+		public function shadowAlone(r:Number):BitmapFilter
+		{
+			return null;
 		}
 
 		// ---- helpers for the filters ---------------------------------------------------------------

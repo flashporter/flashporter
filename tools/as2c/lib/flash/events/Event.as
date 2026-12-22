@@ -21,6 +21,7 @@ package flash.events
 		public static const STANDARD_INPUT_CLOSE:String = "standardInputClose";
 		public static const COMPLETE:String = "complete";
 		public static const CONNECT:String = "connect";
+		public static const CONTEXT3D_CREATE:String = "context3DCreate";
 		public static const DEACTIVATE:String = "deactivate";
 		public static const ENTER_FRAME:String = "enterFrame";
 		public static const EXIT_FRAME:String = "exitFrame";
@@ -83,9 +84,24 @@ package flash.events
 			immediateStopped = true;
 		}
 
+		public function formatToString(className:String, ...args):String
+		{
+			var out:String = "[" + className;
+			for (var i:int = 0; i < args.length; i++) {
+				var name:String = String(args[i]);
+				var v:* = this[name];
+				out += " " + name + "=";
+				if (v is String)
+					out += "\"" + v + "\"";
+				else
+					out += String(v);
+			}
+			return out + "]";
+		}
+
 		public function toString():String
 		{
-			return "[Event type=\"" + type + "\" bubbles=" + bubbles + " cancelable=" + cancelable + " eventPhase=" + eventPhase + "]";
+			return formatToString("Event", "type", "bubbles", "cancelable", "eventPhase");
 		}
 	}
 }

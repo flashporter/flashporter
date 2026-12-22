@@ -10,7 +10,6 @@ package flash.display
 {
 	import flash.geom.ColorTransform;
 	import flash.geom.Matrix;
-	import flash.utils.Dictionary;
 	import flash.utils.TimerQueue;
 
 	public dynamic class MovieClip extends Sprite
@@ -24,9 +23,12 @@ package flash.display
 		private static var _moving:Array = [];
 		// those of them that are not on the stage, held weakly: the list kept a playing clip that the game had let go
 		// alive for ever (a looping one) or until its last frame (audit OK11); Flash Player collects it. They play on
-		// while something else holds them, after the clips on the stage. null until there is one
-		private static var _offStage:Dictionary = null;
+		// while something else holds them, after the clips on the stage. NativeWeak's cells; one whose clip is not off the
+		// stage any more goes at the next advanceAll
+		private static var _offStage:Array = [];
 		private var _isOffStage:Boolean = false;
+		private var _behind:int = 0; // the frames a clip off the stage has not moved while the collector did not know if it lives
+		private static const CATCH_UP:int = 3; // of them at one frame
 		// a clip of a SWF symbol: what shows a frame's content, the labels, the frame scripts by frame
 		private var _swfShow:Function;
 		private var _swfDraw:Function;
@@ -37,6 +39,8 @@ package flash.display
 		private var _labelFrames:Array;
 		private var _scripts:Object;
 		private static var _due:Array = []; // frame scripts to run: their functions
+		private static var _round:int = 1; // of runFrameScripts
+		private var _dueRound:int = 0; // == _round: a script of this clip has not run yet, it stays on its frame
 
 		public function MovieClip()
 		{
@@ -53,6 +57,8 @@ package flash.display
 		{
 			_frames = frames > 1 ? frames : 1;
 			_frame = 1;
+			currentScene = new Scene("Scene 1", [], _frames);
+			scenes = [currentScene];
 			moving();
 		}
 
@@ -64,6 +70,12 @@ package flash.display
 			_swfShow = show;
 			_labelNames = labelNames;
 			_labelFrames = labelFrames;
+			// the clip's Scene for code that reads currentScene.labels (Shopping Cart Hero 3's PlayLoop)
+			var labels:Array = [];
+			for (var li:int = 0; labelNames != null && li < labelNames.length; li++)
+				labels.push(new FrameLabel(labelNames[li], labelFrames[li]));
+			currentScene = new Scene("Scene 1", labels, _frames);
+			scenes = [currentScene];
 			show(1);
 			moving();
 		}
@@ -101,8 +113,17 @@ package flash.display
 		}
 
 		// SwfClip.draw: a clip that stays still is drawn as one picture (true: it drew itself)
-		public function setSwfDraw(draw:Function):void
+		private var _swfDrop:Function;
+		override protected function dropPictures():void
 		{
+			super.dropPictures();
+			if (_swfDrop != null)
+				_swfDrop();
+		}
+
+		public function setSwfDraw(draw:Function, drop:Function):void
+		{
+			_swfDrop = drop;
 			_swfDraw = draw;
 		}
 
@@ -119,8 +140,10 @@ package flash.display
 			if (_swfShow == null || _frame == from)
 				return;
 			_swfShow(_frame);
-			if (_scripts != null && _scripts[_frame] != null)
+			if (_scripts != null && _scripts[_frame] != null) {
 				_due.push(_scripts[_frame]);
+				_dueRound = _round;
+			}
 		}
 
 		public static function runFrameScripts():void
@@ -135,6 +158,7 @@ package flash.display
 					NativeError.uncaught(err);
 				}
 			}
+			_round++;
 		}
 
 		private function moving():void
@@ -144,10 +168,9 @@ package flash.display
 				_moving.push(this);
 				_listed = true;
 			} else if (!want && _listed) {
-				if (_isOffStage) {
-					delete _offStage[this];
+				if (_isOffStage)
 					_isOffStage = false;
-				} else
+				else
 					_moving.splice(_moving.indexOf(this), 1);
 				_listed = false;
 			}
@@ -182,23 +205,23 @@ package flash.display
 			var mc:MovieClip;
 			var i:int;
 			// a clip that left the stage goes to the weak list, one that came back to the ordered one
-			if (_offStage != null)
-				for (var k:Object in _offStage) {
-					mc = k as MovieClip;
-					if (mc.stage != null) {
-						delete _offStage[mc];
-						mc._isOffStage = false;
-						_moving.push(mc);
-					}
-				}
+			var kept:int = 0;
+			for (i = 0; i < _offStage.length; i++) {
+				mc = NativeWeak.peek(_offStage[i]) as MovieClip;
+				if (mc == null || !mc._isOffStage)
+					continue;
+				if (mc.stage != null) {
+					mc._isOffStage = false;
+					_moving.push(mc);
+				} else
+					_offStage[kept++] = _offStage[i];
+			}
+			_offStage.length = kept;
 			var there:int = _moving.length;
 			for (i = 0; i < _moving.length && i < there; i++) {
 				mc = _moving[i] as MovieClip;
 				if (mc.stage == null) {
-					if (_offStage == null)
-						_offStage = new Dictionary(true);
-					_offStage[mc] = true;
-					mc._isOffStage = true;
+					mc.leaves();
 					_moving.splice(i, 1);
 					i--;
 					there--;
@@ -210,18 +233,53 @@ package flash.display
 					there--;
 				}
 			}
-			if (_offStage != null)
-				for (var o:Object in _offStage) {
-					mc = o as MovieClip;
-					if (mc._isOffStage && !mc.advance())
-						delete _offStage[mc];
+			// ADAPTATION: while an incremental collection marks, a clip it has not reached waits: to play it would keep it, and
+			// all its children, alive (its children point to it), also when nothing else holds it. It catches up once it is
+			// known to live (T_ClipOffStageDead)
+			there = _moving.length;
+			kept = _offStage.length;
+			for (i = 0; i < kept; i++) {
+				mc = NativeWeak.peek(_offStage[i]) as MovieClip;
+				if (mc == null || !mc._isOffStage)
+					continue;
+				if (mc._dueRound != _round)
+					mc._behind++;
+				if (NativeWeak.reached(mc))
+					mc.catchUp();
+			}
+			// what they made is off the stage too: not in the list that holds its clips
+			for (i = _moving.length - 1; i >= there; i--) {
+				mc = _moving[i] as MovieClip;
+				if (mc.stage == null) {
+					mc.leaves();
+					_moving.splice(i, 1);
 				}
+			}
+		}
+
+		private function leaves():void
+		{
+			_isOffStage = true;
+			_behind = 0;
+			_offStage.push(NativeWeak.cell(this));
+		}
+
+		private function catchUp():void
+		{
+			for (var n:int = 0; n < CATCH_UP && _behind > 0 && _isOffStage && _dueRound != _round; n++) {
+				_behind--;
+				advance();
+			}
 		}
 
 		// one frame on; false when the clip stopped at its last frame (then it is no longer listed)
 		private function advance():Boolean
 		{
 			if (_swfShow != null) {
+				// a clip made or sent to a frame since the last frame scripts: Flash runs the script of the frame it is on
+				// before it moves on (it ran one frame late, when the frame's objects were gone)
+				if (_dueRound == _round)
+					return true;
 				var was:int = _frame;
 				_frame = was < _frames ? was + 1 : 1;
 				entered(was);
@@ -249,10 +307,12 @@ package flash.display
 					if (_scripts == null)
 						_scripts = {};
 					_scripts[int(args[i]) + 1] = args[i + 1];
-					if (int(args[i]) + 1 == _frame && args[i + 1] is Function)
+					if (int(args[i]) + 1 == _frame && args[i + 1] is Function) {
 						_due.push(args[i + 1]);
+						_dueRound = _round;
+					}
 				} else if (int(args[i]) == 0 && args[i + 1] is Function)
-					flash.utils.TimerQueue.add(args[i + 1] as Function, 0, [], false);
+					_due.push(args[i + 1]);
 			}
 		}
 
@@ -268,6 +328,12 @@ package flash.display
 				}
 			}
 			return out;
+		}
+
+		// the FrameLabels of the scene; none: an empty Array, never null
+		public function get currentLabels():Array
+		{
+			return currentScene is Scene ? (currentScene as Scene).labels.concat() : [];
 		}
 
 		public function get currentFrameLabel():String

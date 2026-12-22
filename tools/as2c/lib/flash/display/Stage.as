@@ -22,6 +22,7 @@ package flash.display
 		public var fullScreenHeight:int = 240;
 		public var fullScreenSourceRect:Object;
 		public var mouseChildrenEnabled:Boolean = true;
+		public var mouseLock:Boolean = false;
 		public var showDefaultContextMenu:Boolean = true;
 		public var allowsFullScreen:Boolean = false;
 		public var allowsFullScreenInteractive:Boolean = false;
@@ -40,13 +41,25 @@ package flash.display
 			super();
 			stageWidth = width;
 			stageHeight = height;
-			// one Stage3D slot, as Starling's Stage.stage3Ds[0] expects (the 3D context is made by
-			// Stage3D.requestContext3D)
-			stage3Ds.push(new Stage3D());
+			// Flash Player offers four Stage3D slots (stage.stage3Ds[0..3]); a context is made
+			// by Stage3D.requestContext3D. Slot 0 is the primary hardware-accelerated context.
+			for (var s:int = 0; s < 4; s++) {
+				stage3Ds.push(new Stage3D(s));
+			}
 			// the SWF's size (its LoaderInfo, shared by the program's objects): it was 0 x 0, and a game that
 			// lays itself out by loaderInfo.width did so for nothing (code scan KS-69)
 			loaderInfo.width = width;
 			loaderInfo.height = height;
+		}
+
+		private var window:NativeWindow;
+
+		// Adobe AIR: the program's window (NativeWindow)
+		public function get nativeWindow():NativeWindow
+		{
+			if (window == null)
+				window = new NativeWindow(this);
+			return window;
 		}
 
 		// EventDispatcher.holdsMethodsWeakly: the Stage keeps its method listeners' objects weakly (ADAPTATION)
@@ -59,8 +72,13 @@ package flash.display
 
 		// Flash Player's frame: ENTER_FRAME, FRAME_CONSTRUCTED, (frame scripts), EXIT_FRAME, then RENDER
 		// when invalidate() was called since the last frame (audit AUD-040: the last two were never sent)
+		private var loadTold:Boolean = false; // the SWF's own load events went out (after its first frame)
+
 		public function enterFrame():void
 		{
+			if (Stage3D.waiting) {
+				Stage3D.makeAsked();
+			}
 			MovieClip.advanceAll();
 			Sprite.followDrag();
 			DisplayObject.broadcast(Event.ENTER_FRAME);
@@ -71,6 +89,10 @@ package flash.display
 			if (invalidated) {
 				invalidated = false;
 				DisplayObject.broadcast(Event.RENDER);
+			}
+			if (!loadTold) {
+				loadTold = true;
+				loaderInfo.tellLoaded();
 			}
 		}
 

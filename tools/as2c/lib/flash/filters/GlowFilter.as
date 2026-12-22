@@ -33,29 +33,74 @@ package flash.filters
 			return new GlowFilter(color, alpha, blurX, blurY, strength, quality, inner, knockout);
 		}
 
+		// an outer glow with no strength or alpha leaves the picture as it is (FilterNative.shadow's scale is 0)
+		private function noOp():Boolean
+		{
+			return !inner && !knockout && !(strength * alpha > 0);
+		}
+
+		override public function isNoOp():Boolean
+		{
+			return noOp();
+		}
+
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
+			if (noOp())
+				return;
 			shadow(target, source, sourceRect, destPoint, color, alpha, blurX, blurY, strength, quality, 0, 0, inner, knockout, false);
 		}
 
 		override public function padX():int
 		{
-			if (inner)
+			if (inner || noOp())
 				return 0;
 			return blurX > 0 ? Math.min(64, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality)) + 1) : 0;
 		}
 
 		override public function padY():int
 		{
-			if (inner)
+			if (inner || noOp())
 				return 0;
 			return blurY > 0 ? Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + 1) : 0;
 		}
 
+		// FilterNative.shadow uses the whole pixel radii, passes and scale = strength * alpha
 		override public function filterKey(h:Number):Number
 		{
-			return (((h * 0.97 + 3.0) * 0.97 + color * 0.0001 + alpha * 11.3 + blurX * 3.1 + blurY * 5.3) * 0.97 +
-				strength * 7.1 + quality * 13.7 + (inner ? 17.0 : 0.0) + (knockout ? 19.0 : 0.0));
+			if (noOp())
+				return h * 0.97 + 777.0;
+			var rx:int = blurX > 0 ? int(blurX * 0.5) : 0;
+			var ry:int = blurY > 0 ? int(blurY * 0.5) : 0;
+			var passes:int = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
+			var sc:Number = strength * alpha;
+			if (!(sc > 0))
+				sc = 0;
+			h = h * 0.97 + 3.0;
+			h = h * 0.97 + color * 0.00013;
+			h = h * 0.97 + sc * 11.3;
+			h = h * 0.97 + rx * 3.1;
+			h = h * 0.97 + ry * 5.3;
+			h = h * 0.97 + passes * 7.1;
+			h = h * 0.97 + (inner ? 17.0 : 0.0);
+			return h * 0.97 + (knockout ? 19.0 : 0.0);
+		}
+
+		// a filter with a complete filterKey can stand inside a cached picture (DisplayObject.sigBase)
+		override public function sigKey(h:Number):Number
+		{
+			return filterKey(h) * 0.97 + 17.0;
+		}
+
+		override public function shadowAlone(r:Number):BitmapFilter
+		{
+			return inner || knockout ? null :
+				new DropShadowFilter(0, 0, color, alpha, blurX * r, blurY * r, strength, quality, false, false, true);
+		}
+
+		override public function gpuScratch():int
+		{
+			return !inner && knockout ? -1 : 2;
 		}
 	}
 }

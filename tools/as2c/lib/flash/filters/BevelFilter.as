@@ -44,34 +44,86 @@ package flash.filters
 			return new BevelFilter(distance, angle, highlightColor, highlightAlpha, shadowColor, shadowAlpha, blurX, blurY, strength, quality, type, knockout);
 		}
 
+		private function noOp():Boolean
+		{
+			if (knockout)
+				return false;
+			return !(strength > 0) || (!(strength * shadowAlpha > 0) && !(strength * highlightAlpha > 0));
+		}
+
+		override public function isNoOp():Boolean
+		{
+			return noOp();
+		}
+
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
+			if (noOp())
+				return;
 			var a:Number = angle * Math.PI / 180;
 			var dx:Number = Math.cos(a) * distance, dy:Number = Math.sin(a) * distance;
-			shadow(target, source, sourceRect, destPoint, shadowColor, shadowAlpha, blurX, blurY, strength, quality, dx, dy, true, knockout, false);
-			shadow(target, target, new Rectangle(destPoint.x, destPoint.y, sourceRect.width, sourceRect.height),
-				destPoint, highlightColor, highlightAlpha, blurX, blurY, strength, quality, -dx, -dy, true, false, false);
+			if (knockout || strength * shadowAlpha > 0)
+				shadow(target, source, sourceRect, destPoint, shadowColor, shadowAlpha, blurX, blurY, strength, quality, dx, dy, true, knockout, false);
+			if (strength * highlightAlpha > 0)
+				shadow(target, target, new Rectangle(destPoint.x, destPoint.y, sourceRect.width, sourceRect.height),
+					destPoint, highlightColor, highlightAlpha, blurX, blurY, strength, quality, -dx, -dy, true, false, false);
 		}
 
 		override public function padX():int
 		{
-			if (type == "inner")
+			if (type == "inner" || noOp())
 				return 0;
 			return Math.min(64, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(Math.abs(distance)) + 1);
 		}
 
 		override public function padY():int
 		{
-			if (type == "inner")
+			if (type == "inner" || noOp())
 				return 0;
 			return Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(Math.abs(distance)) + 1);
 		}
 
+		// FilterNative.shadow uses the whole pixel radii, passes, scales and rounded dx, dy of both inner shadows
 		override public function filterKey(h:Number):Number
 		{
-			return ((((h * 0.97 + 5.0) * 0.97 + distance * 2.3 + angle * 2.9 + highlightColor * 0.0001 + highlightAlpha * 11.3) * 0.97 +
-				shadowColor * 0.00013 + shadowAlpha * 13.7 + blurX * 3.1 + blurY * 5.3) * 0.97 +
-				strength * 7.1 + quality * 17.0 + (knockout ? 19.0 : 0.0));
+			if (noOp())
+				return h * 0.97 + 781.0;
+			var a:Number = angle * Math.PI / 180;
+			var cx:Number = Math.cos(a) * distance, cy:Number = Math.sin(a) * distance;
+			var ox:Number = Math.floor(cx + 0.5), oy:Number = Math.floor(cy + 0.5);
+			var hx:Number = Math.floor(-cx + 0.5), hy:Number = Math.floor(-cy + 0.5);
+			var rx:int = blurX > 0 ? int(blurX * 0.5) : 0;
+			var ry:int = blurY > 0 ? int(blurY * 0.5) : 0;
+			var passes:int = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
+			var ss:Number = strength * shadowAlpha, hs:Number = strength * highlightAlpha;
+			if (!(ss > 0))
+				ss = 0;
+			if (!(hs > 0))
+				hs = 0;
+			h = h * 0.97 + 5.0;
+			h = h * 0.97 + ox * 2.3;
+			h = h * 0.97 + oy * 2.9;
+			h = h * 0.97 + hx * 3.1;
+			h = h * 0.97 + hy * 3.7;
+			h = h * 0.97 + shadowColor * 0.00013;
+			h = h * 0.97 + ss * 11.3;
+			h = h * 0.97 + highlightColor * 0.00013;
+			h = h * 0.97 + hs * 13.7;
+			h = h * 0.97 + rx * 3.1;
+			h = h * 0.97 + ry * 5.3;
+			h = h * 0.97 + passes * 17.0;
+			return h * 0.97 + (knockout ? 19.0 : 0.0);
+		}
+
+		// a filter with a complete filterKey can stand inside a cached picture (DisplayObject.sigBase)
+		override public function sigKey(h:Number):Number
+		{
+			return filterKey(h) * 0.97 + 19.0;
+		}
+
+		override public function gpuScratch():int
+		{
+			return 2;
 		}
 	}
 }

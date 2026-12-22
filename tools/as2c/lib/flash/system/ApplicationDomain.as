@@ -1,6 +1,7 @@
 // flash.system.ApplicationDomain: one program, one domain; definitions are the program's classes.
 package flash.system
 {
+	import flash.utils.ByteArray;
 	import flash.utils.getDefinitionByName;
 
 	public final class ApplicationDomain
@@ -44,6 +45,16 @@ package flash.system
 		}
 
 		public static const MIN_DOMAIN_MEMORY_LENGTH:uint = 1024;
-		public var domainMemory:Object;
+		private var _domainMemory:ByteArray;
+
+		public function get domainMemory():ByteArray { return _domainMemory; }
+
+		// the operators of avm2.intrinsics.memory work on it
+		public function set domainMemory(value:ByteArray):void
+		{
+			_domainMemory = value;
+			if (this == _current)
+				NativeMemory.use(value);
+		}
 	}
 }

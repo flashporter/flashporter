@@ -21,5 +21,12 @@ package flash.text
 		{
 			return _text;
 		}
+
+		// the pointer is on a text in its whole box. ADAPTATION: Flash does so only for the texts made for its advanced text
+		// rendering and asks for the letters' own outlines else; a stylus cannot hit those (T_TextTouch)
+		override public function mouseHitTest(x:Number, y:Number):Boolean
+		{
+			return hitTestPoint(x, y);
+		}
 	}
 }

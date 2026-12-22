@@ -7,6 +7,10 @@ package
 	{
 		public var tree:Array;          // alternatives of the whole pattern
 		public var groups:int = 0;      // capture groups
+		public var names:Array = [];    // name, group, name, group...
+		// a pattern PCRE (Flash's RegExp) does not compile: a missing ) or ], nothing to repeat, [z-a]... Flash makes
+		// the RegExp all the same and it never matches (T_RegExpBroken)
+		public var broken:Boolean = false;
 		private var _p:int = 0;         // position in the pattern
 		private var _pattern:String;
 
@@ -14,6 +18,8 @@ package
 		{
 			_pattern = extended ? stripExtended(pattern) : pattern;
 			tree = parseAlternatives();
+			if (!atEnd())
+				broken = true; // a ) that closes nothing
 		}
 
 		// x: white space and # comments outside classes are not part of the pattern
@@ -72,6 +78,8 @@ package
 				var body:String = close > 0 ? _pattern.substring(_p + 1, close) : "";
 				if (close > 0 && isCount(body)) {
 					var parts:Array = body.split(",");
+					if (Number(parts[0]) > 65535 || (parts.length > 1 && parts[1] != "" && (Number(parts[1]) > 65535 || Number(parts[1]) < Number(parts[0]))))
+						broken = true;
 					min = int(parts[0]);
 					max = parts.length == 1 ? min : (parts[1] == "" ? -1 : int(parts[1]));
 					_p = close + 1;
@@ -81,6 +89,7 @@ package
 				return atom;
 			var greedy:Boolean = true;
 			if (!atEnd() && peek() == "?") { greedy = false; _p++; }
+			else if (!atEnd() && peek() == "+") { _p++; return [9, [[[10, atom, min, max, true]]], -1, 5]; } // a++: takes all, gives nothing back
 			return [10, atom, min, max, greedy];
 		}
 
@@ -109,19 +118,68 @@ package
 				if (_pattern.substr(_p, 2) == "?:") _p += 2;
 				else if (_pattern.substr(_p, 2) == "?=") { _p += 2; look = 1; }
 				else if (_pattern.substr(_p, 2) == "?!") { _p += 2; look = 2; }
-				else if (_pattern.substr(_p, 2) == "?P" || _pattern.substr(_p, 2) == "?<") { // named group: (?P<name>...) / (?<name>...)
+				else if (_pattern.substr(_p, 3) == "?<=") { _p += 3; look = 3; }
+				else if (_pattern.substr(_p, 3) == "?<!") { _p += 3; look = 4; }
+				else if (_pattern.substr(_p, 2) == "?>") { _p += 2; look = 5; }
+				else if (_pattern.substr(_p, 2) == "?#") { // a comment
+					var stop:int = _pattern.indexOf(")", _p);
+					if (stop < 0)
+						broken = true;
+					_p = stop < 0 ? _pattern.length : stop + 1;
+					return null;
+				} else if (_pattern.substr(_p, 3) == "?P<" || _pattern.substr(_p, 2) == "?<") { // named group: (?P<name>...) / (?<name>...)
+					var lt:int = _pattern.indexOf("<", _p);
 					var gt:int = _pattern.indexOf(">", _p);
-					// no ">": the pattern is broken; go to its end (with -1 the position went back to 0
-					// and the whole parse began again for ever)
+					// no ">": go to the end (with -1 the position went back to 0 and the whole parse began again for ever)
+					var name:String = gt >= 0 ? _pattern.substring(lt + 1, gt) : "";
+					if (!isName(name))
+						broken = true;
 					_p = gt >= 0 ? gt + 1 : _pattern.length;
 					capture = ++groups;
-				} else capture = ++groups;
+					names.push(name, capture);
+				} else {
+					if (peek() == "?")
+						broken = true; // (?i) and the like: not read
+					capture = ++groups;
+				}
 				var alts:Array = parseAlternatives();
 				if (!atEnd() && peek() == ")") _p++;
+				else broken = true;
 				return [9, alts, capture, look];
 			}
+			if (c == "*" || c == "+" || c == "?") broken = true; // nothing to repeat
 			if (c == "\\") return parseEscape(false);
 			return [1, c.charCodeAt(0)];
+		}
+
+		private static function isName(s:String):Boolean
+		{
+			for (var i:int = 0; i < s.length; i++) {
+				var c:String = s.charAt(i);
+				if (!((c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c == "_" || (i > 0 && c >= "0" && c <= "9")))
+					return false;
+			}
+			return s.length > 0;
+		}
+
+		// the ranges of [:alpha:] and the others inside a class (PCRE's, for ASCII), null for an unknown name
+		private static function posixClass(name:String):Array
+		{
+			if (name == "alnum") return [48, 57, 65, 90, 97, 122];
+			if (name == "alpha") return [65, 90, 97, 122];
+			if (name == "digit") return [48, 57];
+			if (name == "lower") return [97, 122];
+			if (name == "upper") return [65, 90];
+			if (name == "punct") return [33, 47, 58, 64, 91, 96, 123, 126];
+			if (name == "space") return [9, 13, 32, 32];
+			if (name == "blank") return [9, 9, 32, 32];
+			if (name == "xdigit") return [48, 57, 65, 70, 97, 102];
+			if (name == "word") return [48, 57, 65, 90, 95, 95, 97, 122];
+			if (name == "cntrl") return [0, 31, 127, 127];
+			if (name == "print") return [32, 126];
+			if (name == "graph") return [33, 126];
+			if (name == "ascii") return [0, 127];
+			return null;
 		}
 
 		private function classEscape(e:String):Array
@@ -151,6 +209,10 @@ package
 
 		private function parseEscape(inClass:Boolean):Array
 		{
+			if (atEnd()) {
+				broken = true; // a \ with nothing after it
+				return [1, 92];
+			}
 			var e:String = _pattern.charAt(_p++);
 			if (e == "c") {
 				// \cA: the control character (ECMA-262 CharacterEscape: ControlLetter)
@@ -220,6 +282,20 @@ package
 			while (!atEnd() && peek() != "]") {
 				var lo:int;
 				var c:String = _pattern.charAt(_p++);
+				if (c == "[" && peek() == ":") { // [:alpha:]
+					var close:int = _pattern.indexOf(":]", _p + 1);
+					var not:Boolean = _pattern.charAt(_p + 1) == "^";
+					var posix:String = close > 0 ? _pattern.substring(_p + (not ? 2 : 1), close) : "";
+					if (isName(posix)) {
+						var known:Array = posixClass(posix);
+						if (known == null)
+							broken = true;
+						else
+							ranges = ranges.concat(not ? complement(known) : known);
+						_p = close + 2;
+						continue;
+					}
+				}
 				if (c == "\\") {
 					var e:Array = parseEscape(true);
 					if (e[0] == 3) {
@@ -235,10 +311,23 @@ package
 				if (peek() == "-" && _pattern.charAt(_p + 1) != "]" && _p + 1 < _pattern.length) {
 					_p++;
 					var c2:String = _pattern.charAt(_p++);
-					hi = c2 == "\\" ? parseEscape(true)[1] : c2.charCodeAt(0);
+					if (c2 == "\\") {
+						var h:Array = parseEscape(true);
+						if (h[0] == 3) { // [a-\d]: the a, the - and the digits
+							ranges.push(lo, lo, 45, 45);
+							ranges = ranges.concat(h[2] ? complement(h[1]) : h[1]);
+							continue;
+						}
+						hi = h[1];
+					} else
+						hi = c2.charCodeAt(0);
+					if (hi < lo)
+						broken = true;
 				}
 				ranges.push(lo, hi);
 			}
+			if (atEnd())
+				broken = true; // no ]
 			_p++; // ]
 			return [3, ranges, negate];
 		}

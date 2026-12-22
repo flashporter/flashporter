@@ -35,6 +35,9 @@ package flash.display
 		public var alpha:Number = 1;
 		public var visible:Boolean = true;
 		public var cacheAsBitmap:Boolean = false;
+		// ADAPTATION: the 3D picture. A game's port/ may say how deep a child of a container lies (-1 out of the screen .. 0 on it ..
+		// 1 far behind it: flash.h Stereo_enter); all that is in it goes there. NaN: where its container is
+		public var stereoDepth:Number = NaN;
 		// mask / scrollRect clip what the object draws (renderClipped; before 2026-11-22 both were kept and
 		// never used: nothing was clipped, and the mask object was drawn as well)
 		private var _mask:DisplayObject;
@@ -55,6 +58,17 @@ package flash.display
 		public function isMaskObject():Boolean
 		{
 			return _maskLayer || (_maskOwner != null && _maskOwner._mask == this);
+		}
+		// hitTestPoint with shapeFlag: what the mask cuts away is not hit (Ruffle: MovieClip hit_test_shape). Here the point is
+		// in the space of this object's parent, where the mask of a SWF's timeline lies as well; elsewhere it is asked on the stage
+		internal function maskHitFromParent(px:Number, py:Number):Boolean
+		{
+			if (_mask == null)
+				return true;
+			if (_mask._parent == _parent)
+				return _mask.hitTestFromParent(px, py);
+			var at:Point = _parent.localToGlobal(new Point(px, py));
+			return _mask.hitTestPoint(at.x, at.y, true);
 		}
 		internal var _parent:DisplayObjectContainer;
 		private var _rotation:Number = 0;
@@ -83,7 +97,7 @@ package flash.display
 		public function sigBase(h:Number):Number
 		{
 			var selfFilter:Boolean = _ignoreSelfFilter == this;
-			if (scrollRect != null || (filters.length > 0 && !selfFilter) || (blendMode != "normal" && blendMode != "layer") ||
+			if (scrollRect != null || (blendMode != "normal" && blendMode != "layer") ||
 					(_mask != null && _mask._parent != _parent)) {
 				sigBad = true;
 				return h;
@@ -94,12 +108,30 @@ package flash.display
 				if (sigBad)
 					return h;
 			}
+			if (!selfFilter && filters.length > 0) {
+				// a filtered child is its own picture too: the filters' complete keys say what it paints
+				h = h * 0.97 + filters.length * 1.3;
+				for (var fi:int = 0; fi < filters.length; fi++) {
+					var bf:BitmapFilter = filters[fi] as BitmapFilter;
+					if (bf == null) {
+						sigBad = true;
+						return h;
+					}
+					var fk:Number = bf.sigKey(h);
+					if (fk != fk) {
+						sigBad = true;
+						return h;
+					}
+					h = fk;
+				}
+			}
 			if (selfFilter) {
-				h = h * 0.97 + scaleX * 37.1 + scaleY * 41.3 + _rotation * 0.57;
+				if (!_flatSelf)
+					h = h * 0.97 + scaleX * 37.1 + scaleY * 41.3 + _rotation * 0.57;
 			} else {
 				h = h * 0.97 + x * 1.31 + y * 1.73 + scaleX * 37.1 + scaleY * 41.3 + _rotation * 0.57 + alpha * 53.9;
 			}
-			if (_skew)
+			if (_skew && !(selfFilter && _flatSelf))
 				h = h * 0.97 + _ma * 7.1 + _mb * 11.3 + _mc * 13.7 + _md * 17.9;
 			if (!selfFilter && _ct != null) {
 				for (var i:int = 0; i < 8; i++)
@@ -111,6 +143,7 @@ package flash.display
 		// SwfClip: an object of the timeline that comes back; its placement sets its place, scale and rotation
 		public function asNew():void
 		{
+			dropLayers();
 			alpha = 1;
 			_ct = null;
 			visible = true;
@@ -120,10 +153,69 @@ package flash.display
 			mask = null;
 			if (filters.length > 0)
 				filters = [];
+			_filterLocSeen = NaN;
+		}
+
+		// the pictures the object keeps of itself (under its mask, filtered): made again when
+		// it is drawn
+		private function dropLayers():void
+		{
 			_clipBd = null;
 			_clipMade = NaN;
 			_filterBd = null;
 			_filterKey = NaN;
+			_filterSrcBd = null;
+			_filterSrcKey = NaN;
+			_filterLocBd = null;
+			_filterLocKey = NaN;
+		}
+
+		// all of them (MovieClip: also those of runs of its children)
+		protected function dropPictures():void
+		{
+			dropLayers();
+			_cacheBd = null;
+			_cacheHasM = false;
+		}
+
+		private static var _keepers:Dictionary = new Dictionary(true); // the objects that have made such a picture
+		private static var _keepersChange:Boolean = false; // written now: urgent, called by an allocation there, leaves them
+		private var _keeps:Boolean = false; // this one is among them
+		private var _keptFrame:int = -1; // layerFrame when its pictures were last drawn or made
+
+		// before the object draws or makes a picture it keeps: a recorded command reads its pixels until the frame is drawn
+		internal function keepsLayers():void
+		{
+			_keptFrame = layerFrame;
+			if (_keeps)
+				return;
+			_keeps = true;
+			_keepersChange = true;
+			_keepers[this] = true;
+			_keepersChange = false;
+		}
+
+		// ADAPTATION: a block found no room in the console's memory (platform/flash/flash_port.c): the pictures kept by
+		// objects this frame has not drawn go. Lume held 7 MB of them, of rooms left long ago (2026-12-22). True when
+		// there were some
+		public static function urgent():Boolean
+		{
+			var some:Boolean = layerPool.length > layerUsed || _cutPool.length > _cuts;
+			if (layerPool.length > layerUsed)
+				layerPool.length = layerUsed;
+			if (_cutPool.length > _cuts)
+				_cutPool.length = _cuts;
+			if (_keepersChange)
+				return some;
+			for (var k:Object in _keepers) {
+				var o:DisplayObject = k as DisplayObject;
+				if (o != null && o._keptFrame != layerFrame) {
+					o.dropPictures();
+					o._keptFrame = layerFrame; // (nothing left: not counted again)
+					some = true;
+				}
+			}
+			return some;
 		}
 
 		// The document class: Flash makes it a child of the stage before its constructor runs (`stage`
@@ -134,6 +226,19 @@ package flash.display
 		// super(), Snailiad's Preloader background, is not the document)
 		public static var adoptingClass:Class;
 
+		// A timeline-placed symbol: Flash attaches the object to the timeline's container before its
+		// constructor body runs, so its constructor can read parent, root, stage and loaderInfo
+		// (Hack Slash Crawl's loadbar: MovieClip(parent).loaderInfo in loadbar()). SwfTimeline.create sets
+		// these around the linked class's constructor; only that class's own object is taken (one its
+		// field initializers make before super() is not), then SwfClip puts it at its depth.
+		public static var adoptingParent:DisplayObjectContainer;
+		public static var adoptingParentClass:Class;
+
+		// a loaded SWF's document: Loader sets its LoaderInfo here before the constructor, SwfTimeline.create the class
+		// (root and loaderInfo work in it: Burrito Bison's Main reads root.loaderInfo.loaderURL)
+		public static var adoptingInfo:LoaderInfo;
+		public static var adoptingInfoClass:Class;
+
 		public function DisplayObject()
 		{
 			_instances++;
@@ -143,6 +248,17 @@ package flash.display
 				adoptingStage = null;
 				name = "root1";
 				s.adoptDocument(this);
+			}
+			if (adoptingInfo != null && (adoptingInfoClass == null || this is adoptingInfoClass)) {
+				loadedBy = adoptingInfo;
+				adoptingInfo = null;
+				adoptingInfoClass = null;
+			}
+			if (adoptingParent != null && (adoptingParentClass == null || this is adoptingParentClass)) {
+				var pp:DisplayObjectContainer = adoptingParent;
+				adoptingParent = null;
+				adoptingParentClass = null;
+				pp.adoptTimeline(this);
 			}
 		}
 
@@ -155,8 +271,9 @@ package flash.display
 
 		public function get loaderInfo():LoaderInfo
 		{
-			if (loadedBy != null)
-				return loadedBy;
+			for (var o:DisplayObject = this; o != null; o = o._parent)
+				if (o.loadedBy != null)
+					return o.loadedBy; // (what is in a loaded SWF has the SWF's)
 			if (_swfInfo == null)
 				_swfInfo = new LoaderInfo();
 			return _swfInfo;
@@ -245,12 +362,16 @@ package flash.display
 
 		public function get mouseX():Number
 		{
-			return globalToLocal(new Point(pointerX, pointerY)).x;
+			var px:Number = pointerX <= -10000 ? 0 : pointerX;
+			var py:Number = pointerY <= -10000 ? 0 : pointerY;
+			return globalToLocal(new Point(px, py)).x;
 		}
 
 		public function get mouseY():Number
 		{
-			return globalToLocal(new Point(pointerX, pointerY)).y;
+			var px:Number = pointerX <= -10000 ? 0 : pointerX;
+			var py:Number = pointerY <= -10000 ? 0 : pointerY;
+			return globalToLocal(new Point(px, py)).y;
 		}
 
 		public var blendMode:String = "normal";
@@ -300,9 +421,10 @@ package flash.display
 			if (this is Stage)
 				return this;
 			var o:DisplayObject = this;
-			while (o._parent != null && !(o._parent is Stage))
+			// (what a Loader loaded is the root of all that is in it, on the stage or not)
+			while (o.loadedBy == null && o._parent != null && !(o._parent is Stage))
 				o = o._parent;
-			return o._parent != null ? o : null;
+			return o._parent != null || o.loadedBy != null ? o : null;
 		}
 
 		public function get rotation():Number
@@ -425,7 +547,9 @@ package flash.display
 		public function renderRoot(target:BitmapData, s:Number, ox:Number, oy:Number):void
 		{
 			_rootMx.a = s; _rootMx.b = 0; _rootMx.c = 0; _rootMx.d = s; _rootMx.tx = ox; _rootMx.ty = oy;
+			_rootScale = s;
 			renderTree(target, _rootMx, null);
+			_rootScale = 1;
 		}
 
 		public function matrixInTo(m:Matrix, dst:Matrix):Matrix
@@ -828,7 +952,11 @@ package flash.display
 		// shapeFlag is taken as false: the bounding box decides
 		public function hitTestPoint(x:Number, y:Number, shapeFlag:Boolean = false):Boolean
 		{
+			if (!isFinite(x) || !isFinite(y))
+				return false; // no place touches nothing (Super Mario 63's title: its Star Coins ask where a missing player is)
 			if (shapeFlag) {
+				if (_mask != null && !_mask.hitTestPoint(x, y, true))
+					return false;
 				if (!stageToLocalXY(x, y))
 					return false;
 				return hitTestLocal(hitLocalX, hitLocalY);
@@ -868,30 +996,61 @@ package flash.display
 		// alpha is used as it is (Flash: a vector mask is all or nothing unless both are cacheAsBitmap).
 		public function renderClipped(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
-			var ma:Array = [m.a, m.b, m.c, m.d, m.tx, m.ty];
-			var cm:Array = ma;
-			var b:Array;
+			keepsLayers();
+			// where it can be seen, on the target. The cheap questions come first and make no Arrays: the comic page of Icarus
+			// Needs is 41 masked panels wide, of which a few are on the screen (12.7 ms a frame in Azahar, 2026-12-22)
+			var l:Number = 0, t:Number = 0, r:Number = target.width, bo:Number = target.height;
+			var cx:Number = m.tx, cy:Number = m.ty;
+			var ka:Number = 1, kb:Number = 0, kc:Number = 0, kd:Number = 1, kx:Number = 0, ky:Number = 0;
+			var upright:Boolean = true; // all that cuts it is an upright filled rectangle
 			if (scrollRect != null) {
-				cm = concatMatrix([1, 0, 0, 1, -scrollRect.x, -scrollRect.y], ma);
-				b = rectThrough(0, 0, scrollRect.width, scrollRect.height, ma);
-			} else {
-				b = boundsThrough(ma);
+				upright = m.b == 0 && m.c == 0;
+				cx = -scrollRect.x * m.a + -scrollRect.y * m.c + m.tx;
+				cy = -scrollRect.x * m.b + -scrollRect.y * m.d + m.ty;
+				throughRect(0, 0, scrollRect.width, scrollRect.height, m.a, m.b, m.c, m.d, m.tx, m.ty);
+				l = Math.max(l, measL), t = Math.max(t, measT), r = Math.min(r, measR), bo = Math.min(bo, measB);
 			}
-			var maskM:Array = null;
 			if (_mask != null) {
 				// the stage -> target transform, then the mask where it is on the stage
-				var stageToTarget:Array = concatMatrix(invertMatrix(concatenatedMatrix()), ma);
-				maskM = concatMatrix(_mask.concatenatedMatrix(), stageToTarget);
-				var mb:Array = _mask.boundsThrough(maskM);
-				b = (b == null || mb == null) ? null : [Math.max(b[0], mb[0]), Math.max(b[1], mb[1]), Math.min(b[2], mb[2]), Math.min(b[3], mb[3])];
+				concatenatedNow();
+				invertInto(cA, cB, cC, cD, cX, cY);
+				var sa:Number = iA * m.a + iB * m.c, sb:Number = iA * m.b + iB * m.d;
+				var sc:Number = iC * m.a + iD * m.c, sd:Number = iC * m.b + iD * m.d;
+				var sx:Number = iX * m.a + iY * m.c + m.tx, sy:Number = iX * m.b + iY * m.d + m.ty;
+				_mask.concatenatedNow();
+				ka = cA * sa + cB * sc, kb = cA * sb + cB * sd, kc = cC * sa + cD * sc, kd = cC * sb + cD * sd;
+				kx = cX * sa + cY * sc + sx, ky = cX * sb + cY * sd + sy;
+				// (Flash: how transparent a mask is counts only when both are cached as bitmaps. The room of Every day the same
+				// dream, under a mask of 91 %, was 9 % too dark)
+				var solid:Array = kb != 0 || kc != 0 || (cacheAsBitmap && _mask.cacheAsBitmap) ? null : _mask.solidRect();
+				if (solid != null) {
+					throughRect(solid[0], solid[1], solid[2], solid[3], ka, kb, kc, kd, kx, ky);
+				} else {
+					upright = false;
+					if (!_mask.boundsMeasure(0, ka, kb, kc, kd, kx, ky))
+						return;
+				}
+				l = Math.max(l, measL), t = Math.max(t, measT), r = Math.min(r, measR), bo = Math.min(bo, measB);
 			}
-			if (b == null)
+			if (!(r > l && bo > t))
 				return;
-			var x0:int = Math.max(0, Math.floor(b[0])), y0:int = Math.max(0, Math.floor(b[1]));
-			var x1:int = Math.min(target.width, Math.ceil(b[2])), y1:int = Math.min(target.height, Math.ceil(b[3]));
+			// an upright rectangle: the GPU cuts to it by itself, no layers (NativePicture.clipBegin)
+			if (upright && NativePicture.clipBegin(target, l, t, r - l, bo - t)) {
+				renderTree(target, scrollRect == null ? m : new Matrix(m.a, m.b, m.c, m.d, cx, cy), ct);
+				NativePicture.clipEnd();
+				return;
+			}
+			if (scrollRect == null) {
+				if (!boundsMeasure(0, m.a, m.b, m.c, m.d, m.tx, m.ty))
+					return;
+				l = Math.max(l, measL), t = Math.max(t, measT), r = Math.min(r, measR), bo = Math.min(bo, measB);
+			}
+			var x0:int = Math.floor(l), y0:int = Math.floor(t), x1:int = Math.ceil(r), y1:int = Math.ceil(bo);
 			if (x1 <= x0 || y1 <= y0)
 				return;
 			var w:int = x1 - x0, h:int = y1 - y0;
+			var cm:Array = [m.a, m.b, m.c, m.d, cx, cy];
+			var maskM:Array = _mask == null ? null : [ka, kb, kc, kd, kx, ky];
 			var area:Rectangle = new Rectangle(0, 0, w, h);
 			var origin:Point = new Point(0, 0);
 			// the same as at the last draw: the picture made then, kept in a bitmap of its own. A mask is drawn in software
@@ -907,17 +1066,9 @@ package flash.display
 			// as a picture like any other. (ADAPTATION: the GPU rounds in its own way, seen in single steps of 255, a few more at a moving edge)
 			_clipStill = key == _clipSeen ? _clipStill + 1 : 0;
 			_clipSeen = key;
-			if (_mask != null && w * h >= CLIP_GPU_MIN && _clipStill < CLIP_STILL) {
-				// (one more pixel at the right and below, which nothing shows in: showClip reads half of it)
-				var below:BitmapData = GraphicsRaster.maskLayer(target, w + 1, h + 1);
-				var above:BitmapData = below != null ? GraphicsRaster.maskLayer(target, w + 1, h + 1) : null;
-				if (above != null) {
-					renderTree(below, new Matrix(cm[0], cm[1], cm[2], cm[3], cm[4] - x0, cm[5] - y0), ct);
-					_mask.renderTree(above, new Matrix(maskM[0], maskM[1], maskM[2], maskM[3], maskM[4] - x0, maskM[5] - y0), null);
-					below.draw(above, null, null, "alpha", new Rectangle(0, 0, w + 1, h + 1));
-					showClip(target, below, x0, y0, w, h);
+			if (_mask != null && w * h >= CLIP_GPU_MIN && (_clipStill < CLIP_STILL || w * h > CACHE_MAX_PIXELS)) { // (too large to be kept: it would be made on the CPU at every draw)
+				if (clipOnGpu(target, cm, maskM, ct, x0, y0, w, h))
 					return;
-				}
 			}
 			var content:BitmapData = _mask != null ? cutLayer(w, h) : layerOf(w, h);
 			content.fillRect(area, 0);
@@ -947,6 +1098,88 @@ package flash.display
 			target.copyPixels(shown, area, new Point(x0, y0), null, null, true);
 		}
 
+		// the bounds of (x0, y0)-(x1, y1) through a matrix, into measL..measB
+		private static function throughRect(x0:Number, y0:Number, x1:Number, y1:Number, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
+		{
+			var ax:Number = a * x0, bx:Number = a * x1, ay:Number = c * y0, by:Number = c * y1;
+			measL = Math.min(ax, bx) + Math.min(ay, by) + tx, measR = Math.max(ax, bx) + Math.max(ay, by) + tx;
+			ax = b * x0, bx = b * x1, ay = d * y0, by = d * y1;
+			measT = Math.min(ax, bx) + Math.min(ay, by) + ty, measB = Math.max(ax, bx) + Math.max(ay, by) + ty;
+		}
+
+		private static function straight(m:Array):Boolean { return m[1] == 0 && m[2] == 0; }
+
+		// the filled rectangle that all of a mask is, through m (its corners upright), or null: it is anything else
+		private static function solidThrough(o:DisplayObject, m:Array):Array
+		{
+			var r:Array = straight(m) ? o.solidRect() : null;
+			return r == null ? null : rectThrough(r[0], r[1], r[2] - r[0], r[3] - r[1], m);
+		}
+
+		// [left, top, right, bottom] when all the object draws is one evenly filled upright rectangle of its own space, else null
+		public function solidRect():Array
+		{
+			return null;
+		}
+
+		// the same in its parent's space, for a mask made of objects: nothing about the object may change the picture
+		public function solidInParent():Array
+		{
+			if (_mask != null || scrollRect != null || (filters != null && filters.length > 0))
+				return null;
+			return solidThrough(this, localMatrix());
+		}
+
+		// The masked picture (w x h at (x0, y0) of the target) put together on GPU surfaces. One larger than a surface may be
+		// goes in pieces, each with a pixel more on every side that has a neighbour: showClip's smoothing reads half of it
+		// (Bloons' title is 424 x 267 pixels under a mask: 260 ms a frame on the CPU, Azahar, 2026-12-22; @mask_still).
+		// False: no surface for the first piece, nothing is drawn
+		private static const CLIP_PIECE_W:int = 510;
+		private static const CLIP_PIECE_H:int = 254;
+
+		private function clipOnGpu(target:BitmapData, cm:Array, maskM:Array, ct:ColorTransform, x0:int, y0:int, w:int, h:int):Boolean
+		{
+			for (var y:int = 0; y < h; y += CLIP_PIECE_H) {
+				for (var x:int = 0; x < w; x += CLIP_PIECE_W) {
+					var sw:int = Math.min(CLIP_PIECE_W, w - x), sh:int = Math.min(CLIP_PIECE_H, h - y);
+					var l:int = x > 0 ? 1 : 0, t:int = y > 0 ? 1 : 0;
+					// (one more pixel at the right and below)
+					var pw:int = l + sw + 1, ph:int = t + sh + 1;
+					var below:BitmapData = GraphicsRaster.maskLayer(target, pw, ph);
+					var above:BitmapData = below != null ? GraphicsRaster.maskLayer(target, pw, ph) : null;
+					if (above == null) {
+						if (below != null)
+							GraphicsRaster.maskDone(below);
+						if (x == 0 && y == 0)
+							return false;
+						clipPieceOnCpu(target, cm, maskM, ct, x0 + x, y0 + y, sw, sh);
+						continue;
+					}
+					var px:int = x0 + x - l, py:int = y0 + y - t;
+					renderTree(below, new Matrix(cm[0], cm[1], cm[2], cm[3], cm[4] - px, cm[5] - py), ct);
+					_mask.renderTree(above, new Matrix(maskM[0], maskM[1], maskM[2], maskM[3], maskM[4] - px, maskM[5] - py), null);
+					below.draw(above, null, null, "alpha", new Rectangle(0, 0, pw, ph), false);
+					GraphicsRaster.maskDone(above); // (only below is shown: the next mask draws its shape here)
+					target.draw(below, new Matrix(1, 0, 0, 1, px, py), null, null, new Rectangle(x0 + x, y0 + y, sw, sh), true);
+				}
+			}
+			return true;
+		}
+
+		private function clipPieceOnCpu(target:BitmapData, cm:Array, maskM:Array, ct:ColorTransform, x0:int, y0:int, w:int, h:int):void
+		{
+			var area:Rectangle = new Rectangle(0, 0, w, h), origin:Point = new Point(0, 0);
+			var content:BitmapData = cutLayer(w, h), maskLayer:BitmapData = cutLayer(w, h), shown:BitmapData = layerOf(w, h);
+			content.fillRect(area, 0);
+			renderTree(content, new Matrix(cm[0], cm[1], cm[2], cm[3], cm[4] - x0, cm[5] - y0), ct);
+			maskLayer.fillRect(area, 0);
+			_mask.renderTree(maskLayer, new Matrix(maskM[0], maskM[1], maskM[2], maskM[3], maskM[4] - x0, maskM[5] - y0), null);
+			shown.fillRect(new Rectangle(0, 0, w + 1, h + 1), 0);
+			shown.copyPixels(content, area, origin, maskLayer, origin, false);
+			_cuts -= 2;
+			showClip(target, shown, x0, y0, w, h);
+		}
+
 		// a masked picture onto the target: smoothed, which shows where the target is a stage smaller on the screen than in the
 		// file (a picture on the CPU was drawn with gaps there, one on the GPU was not)
 		private static function showClip(target:BitmapData, picture:BitmapData, x0:int, y0:int, w:int, h:int):void
@@ -967,8 +1200,35 @@ package flash.display
 		// and cached in _filterBd while the object's content, 2x2 matrix and filter parameters stay the same
 		// (translation and alpha/colorTransform reuse the cached picture as a single GPU draw).
 		private static const FILTER_MAX_PIXELS:int = 163840;
+		// a filtered picture as large as FILTER_MAX_PIXELS (a glowing panel or logo of 400 x 300) is kept across frames too:
+		// it is one bitmap of the object's own, filtered once while its content, size and filters stay the same
+		private static const FILTER_CACHE_MAX_PIXELS:int = FILTER_MAX_PIXELS;
+		// under a changing scale (a menu sprite growing), a filtered picture of this many local pixels or more is
+		// baked in its own space once and drawn with the matrix, until the scale differs from the bake by over 25%
+		private static const FILTER_LOCAL_MIN_PIXELS:int = 64;
 		private static var _ignoreSelfFilter:DisplayObject = null;
+		private static var _flatSelf:Boolean = false;
 		private var _filterBd:BitmapData;
+		private static const FILTER_STILL:int = 8;
+		private static const SHADOW_MAX_PIXELS:int = 40960;
+		private static var _rootScale:Number = 1; // the stage's scale in renderRoot (filters are measured in the stage's pixels)
+		private static var _filterMade:int = -1;
+		private var _filterNowKey:Number = NaN; // the key of the last GPU filtering, and the layerFrame it came in
+		private var _filterNowSince:int = 0;
+		// the object's tree drawn without its filters, while its content and matrix stay the same (the filters then
+		// run on a copy of this picture instead of drawing the tree again every frame)
+		private var _filterSrcBd:BitmapData;
+		private var _filterSrcKey:Number = NaN;
+		private var _filterLocBd:BitmapData;
+		private var _filterLocKey:Number = NaN;
+		private var _filterLocSeen:Number = NaN;
+		private var _filterLocScale:Number = 1;
+		private var _filterLocBl:int = 0;
+		private var _filterLocBt:int = 0;
+		private var _filterLocPx:int = 0;
+		private var _filterLocPy:int = 0;
+		private var _filterLocW:int = 0;
+		private var _filterLocH:int = 0;
 		private var _filterKey:Number = NaN;
 		private var _filterW:int = 0;
 		private var _filterH:int = 0;
@@ -976,8 +1236,28 @@ package flash.display
 		private var _filterOffY:Number = 0;
 		private var _filterFrame:int = -1;
 
+		// the scratch GPU surfaces the live filters of an object need, or -1 when its target or a filter has no GPU path
+		private static function gpuFilterNeed(target:BitmapData, fl:Array, n:int):int
+		{
+			if (!(target == layerTarget || NativePicture.recorded(target)))
+				return -1;
+			var need:int = 0;
+			for (var i:int = 0; i < n; i++) {
+				var f:BitmapFilter = fl[i] as BitmapFilter;
+				if (f != null && !f.isNoOp()) {
+					var gs:int = f.gpuScratch();
+					if (gs < 0)
+						return -1;
+					if (gs > need)
+						need = gs;
+				}
+			}
+			return need;
+		}
+
 		public function renderFiltered(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
+			keepsLayers();
 			var fl:Array = filters;
 			var n:int = fl != null ? fl.length : 0;
 			if (n == 0) {
@@ -985,16 +1265,23 @@ package flash.display
 				return;
 			}
 			var px:int = 0, py:int = 0;
-			var fKey:Number = n * 13.7;
-			var i:int;
+			var fKey:Number = 0;
+			var i:int, live:int = 0;
 			var f:BitmapFilter;
 			for (i = 0; i < n; i++) {
 				f = fl[i] as BitmapFilter;
-				if (f != null) {
+				if (f != null && !f.isNoOp()) {
+					live++;
 					px += f.padX();
 					py += f.padY();
 					fKey = f.filterKey(fKey);
 				}
+			}
+			// a filter that leaves the picture as it is (a glow with no strength or alpha, an unsupported filter):
+			// the object is drawn straight as without filters (the GPU path, and no filter cache to fill)
+			if (live == 0) {
+				renderTree(target, m, ct);
+				return;
 			}
 			if (px > 64)
 				px = 64;
@@ -1019,38 +1306,170 @@ package flash.display
 				h = uy1 - uy0;
 				clipped = true;
 				if (w <= 0 || h <= 0 || w * h > FILTER_MAX_PIXELS) {
+					if (w > 0 && h > 0)
+						bigShadow(target, m, ct, fl, n, live, fKey);
 					renderTree(target, m, ct);
 					return;
 				}
 			}
+			// can the GPU surfaces take these filters on this target? (scratch surfaces needed, -1: CPU only)
+			var gpuNeedNow:int = gpuFilterNeed(target, fl, n);
 			// Compute a translation-invariant key (content + 2x2 matrix + filters) so moving or fading
 			// filtered objects reuse _filterBd without re-running the filters.
 			var key:Number = NaN;
-			if (!clipped) {
-				var wasBad:Boolean = sigBad;
-				var wasIgn:DisplayObject = _ignoreSelfFilter;
-				sigBad = false;
-				_ignoreSelfFilter = this;
-				var contentKey:Number = sigOf(w * 3.7 + h * 5.3);
-				var bad:Boolean = sigBad;
-				sigBad = wasBad;
-				_ignoreSelfFilter = wasIgn;
-				if (!bad) {
-					// Subtract this object's own x/y/alpha from contentKey? sigBase already included x/y/alpha,
-					// so use a translation-invariant key when x/y changed by checking only 2x2 + children + filters:
-					key = (((fKey * 0.97 + m.a * 7.1 + m.b * 11.3 + m.c * 13.7 + m.d * 17.9) * 0.97 + contentKey) * 0.97 + px * 2.3 + py * 2.9);
+			var srcKey:Number = NaN;
+			var cux0:int = 0, cuy0:int = 0, cw:int = 0, ch:int = 0;
+			var sox:Number = 0, soy:Number = 0;
+			var bad:Boolean = false;
+			var wasBad:Boolean = sigBad;
+			var wasIgn:DisplayObject = _ignoreSelfFilter;
+			sigBad = false;
+			_ignoreSelfFilter = this;
+			var contentKey:Number = sigOf(13.7);
+			bad = sigBad;
+			sigBad = wasBad;
+			_ignoreSelfFilter = wasIgn;
+			if (!bad) {
+				// For unclipped objects, use a translation-invariant key so moving/fading reuses _filterBd.
+				// For clipped objects (e.g. a wide HUD TextField wider than the stage), include the clipped
+				// screen rect (ux0, uy0, w, h) so a static clipped overlay caches once instead of re-filtering every frame.
+				key = (((fKey * 0.97 + m.a * 7.1 + m.b * 11.3 + m.c * 13.7 + m.d * 17.9) * 0.97 + contentKey) * 0.97 + px * 2.3 + py * 2.9);
+				if (clipped) {
+					key = (((key * 0.97 + ux0 * 3.1) * 0.97 + uy0 * 5.3) * 0.97 + w * 7.1) * 0.97 + h * 11.3;
+				} else {
+					cux0 = Math.floor(measL);
+					cuy0 = Math.floor(measT);
+					cw = Math.ceil(measR) - cux0;
+					ch = Math.ceil(measB) - cuy0;
+					if (cw > 0 && ch > 0 && cw * ch <= FILTER_CACHE_MAX_PIXELS) {
+						sox = m.tx - cux0;
+						soy = m.ty - cuy0;
+						srcKey = (contentKey * 0.97 + m.a * 7.1) * 0.97 + m.b * 11.3;
+						srcKey = (srcKey * 0.97 + m.c * 13.7) * 0.97 + m.d * 17.9;
+						srcKey = (srcKey * 0.97 + sox * 1.31) * 0.97 + soy * 1.73;
+						srcKey = (srcKey * 0.97 + cw * 3.7) * 0.97 + ch * 5.3;
+					}
 				}
 			}
 			if (_filterBd != null && _filterKey == key && _filterW == w && _filterH == h) {
 				drawFilteredPic(target, _filterBd, m.tx - _filterOffX, m.ty - _filterOffY, w, h, ct);
 				return;
 			}
+			// A filtered picture whose content and filters stay the same while its scale changes (a glowing logo
+			// growing or shrinking on a menu): keep the filtered picture baked in its own space and draw it with
+			// the object's matrix, instead of filtering the whole tree again every frame. The bake is made again
+			// when the scale has changed by more than a quarter, so a long zoom is only a few bakes.
+			var keepNow:Boolean = (key == key && w * h <= FILTER_CACHE_MAX_PIXELS && _filterFrame != layerFrame);
+			if (!clipped && !bad) {
+				// (a GPU-capable target takes the GPU surfaces below until the object, its own matrix aside, has been the
+				// same for FILTER_STILL frames; then one object a frame is baked. Super Mario 63's file menu: buttons that
+				// swing a little were filtered every frame, 2000 GPU commands)
+				var sCur:Number = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
+				if (sCur > 0 && sCur == sCur) {
+					var wasFlat:Boolean = _flatSelf;
+					var wasFB:Boolean = sigBad;
+					var wasFI:DisplayObject = _ignoreSelfFilter;
+					sigBad = false;
+					_flatSelf = true;
+					_ignoreSelfFilter = this;
+					var flatKey:Number = sigOf(17.3);
+					var flatBad:Boolean = sigBad;
+					sigBad = wasFB;
+					_flatSelf = wasFlat;
+					_ignoreSelfFilter = wasFI;
+					if (!flatBad && boundsMeasure(0, 1, 0, 0, 1, 0, 0)) {
+						var bl:int = Math.floor(measL), bt:int = Math.floor(measT);
+						var bw0:int = Math.ceil(measR) - bl, bh0:int = Math.ceil(measB) - bt;
+						if (bw0 > 0 && bh0 > 0) {
+							var locKey:Number = ((((((flatKey * 0.97 + fKey) * 0.97 + bl * 3.1) * 0.97 + bt * 5.3) * 0.97 +
+								bw0 * 7.1) * 0.97 + bh0 * 11.3) * 0.97 + px * 2.3) * 0.97 + py * 2.9;
+							if (_filterLocBd != null && _filterLocKey == locKey &&
+									sCur >= _filterLocScale * 0.8 && sCur <= _filterLocScale * 1.25) {
+								drawFilteredLocal(target, m, ct);
+								return;
+							}
+							// bake in local space only once this content + filter key was seen before: if it
+							// changes every frame (animated filters, moving children), the normal path below
+							// still keeps its cached source picture and filter buffer
+							// Static filtered objects (seen twice with the same locKey) bake once into _filterLocBd
+							// even when GPU surface filters are active, avoiding re-running multi-pass GPU filters every frame.
+							var mayBake:Boolean = true;
+							if (gpuNeedNow >= 0) {
+								if (_filterNowKey != locKey) {
+									_filterNowKey = locKey;
+									_filterNowSince = layerFrame;
+								}
+								mayBake = layerFrame - _filterNowSince >= FILTER_STILL && _filterMade != layerFrame;
+								if (mayBake)
+									_filterMade = layerFrame;
+							}
+							if (mayBake && bw0 * bh0 >= FILTER_LOCAL_MIN_PIXELS) {
+								if ((_filterLocBd != null && _filterLocKey == locKey) || _filterLocSeen == locKey || gpuNeedNow >= 0) {
+									_filterLocSeen = locKey;
+									var sBake:Number = sCur;
+									var bw:int = Math.ceil(bw0 * sBake) + 2 * px;
+									var bh:int = Math.ceil(bh0 * sBake) + 2 * py;
+									if (bw > 0 && bh > 0 && bw * bh <= FILTER_MAX_PIXELS) {
+										var locArea:Rectangle = new Rectangle(0, 0, bw, bh);
+										var locOrigin:Point = new Point(0, 0);
+										if (_filterLocBd == null || _filterLocBd.width != bw || _filterLocBd.height != bh)
+											_filterLocBd = new BitmapData(bw, bh, true, 0);
+										_filterLocBd.fillRect(locArea, 0);
+										var lAlpha:Number = alpha;
+										var lCt:Array = _ct;
+										alpha = 1;
+										_ct = null;
+										renderTree(_filterLocBd, new Matrix(sBake, 0, 0, sBake, px - bl * sBake, py - bt * sBake), null);
+										alpha = lAlpha;
+										_ct = lCt;
+										for (i = 0; i < n; i++) {
+											f = fl[i] as BitmapFilter;
+											if (f != null && !f.isNoOp())
+												f.applyTo(_filterLocBd, _filterLocBd, locArea, locOrigin);
+										}
+										_filterLocKey = locKey;
+										_filterLocScale = sBake;
+										_filterLocBl = bl;
+										_filterLocBt = bt;
+										_filterLocPx = px;
+										_filterLocPy = py;
+										_filterLocW = bw;
+										_filterLocH = bh;
+										drawFilteredLocal(target, m, ct);
+										return;
+									}
+								} else {
+									_filterLocSeen = locKey;
+								}
+							}
+						}
+					}
+				}
+			}
+			// GPU path (prototype): changing filters of a recorded target run as commands on GPU surfaces. A
+			// picture with a computable key builds its usual CPU cache once first (`_filterBd`), as on the CPU path;
+			// changing keys or unmeasurable contents then take the GPU surfaces.
+			var gpuOk:Boolean = gpuNeedNow >= 0;
+			if (gpuOk && key == key && _filterBd == null && keepNow)
+				gpuOk = false;
+			// a clipped one whose picture changed and then stays the same gets its cache again, one object a frame
+			if (gpuOk && keepNow && clipped) {
+				if (_filterNowKey != key) {
+					_filterNowKey = key;
+					_filterNowSince = layerFrame;
+				} else if (layerFrame - _filterNowSince >= FILTER_STILL && _filterMade != layerFrame) {
+					_filterMade = layerFrame;
+					gpuOk = false;
+				}
+			}
+			if (gpuOk && renderFilteredGpu(target, m, ct, fl, n, ux0, uy0, w, h, px, py, gpuNeedNow > 0 ? gpuNeedNow : 0))
+				return;
 			var offX:Number = m.tx - ux0;
 			var offY:Number = m.ty - uy0;
 			var area:Rectangle = new Rectangle(0, 0, w, h);
 			var origin:Point = new Point(0, 0);
 			var buf:BitmapData;
-			var keep:Boolean = (key == key && w * h <= CACHE_MAX_PIXELS && _filterFrame != layerFrame);
+			var keep:Boolean = (key == key && w * h <= FILTER_CACHE_MAX_PIXELS && _filterFrame != layerFrame);
 			if (keep) {
 				if (_filterBd == null || _filterBd.width < w || _filterBd.height < h || _filterBd.width * _filterBd.height > 2 * w * h + 4096)
 					_filterBd = new BitmapData(w, h, true, 0);
@@ -1065,13 +1484,26 @@ package flash.display
 			var savedCt:Array = _ct;
 			alpha = 1;
 			_ct = null;
-			renderTree(buf, new Matrix(m.a, m.b, m.c, m.d, offX, offY), null);
+			if (srcKey == srcKey) {
+				if (_filterSrcBd == null || _filterSrcBd.width < cw || _filterSrcBd.height < ch ||
+						_filterSrcBd.width * _filterSrcBd.height > 2 * cw * ch + 4096)
+					_filterSrcBd = new BitmapData(cw, ch, true, 0);
+				if (_filterSrcKey != srcKey) {
+					_filterSrcBd.fillRect(new Rectangle(0, 0, cw, ch), 0);
+					renderTree(_filterSrcBd, new Matrix(m.a, m.b, m.c, m.d, sox, soy), null);
+					_filterSrcKey = srcKey;
+				}
+				buf.copyPixels(_filterSrcBd, new Rectangle(0, 0, cw, ch), new Point(px, py), null, null, true);
+			} else {
+				renderTree(buf, new Matrix(m.a, m.b, m.c, m.d, offX, offY), null);
+			}
 			alpha = savedAlpha;
 			_ct = savedCt;
 			for (i = 0; i < n; i++) {
 				f = fl[i] as BitmapFilter;
-				if (f != null)
+				if (f != null && !f.isNoOp()) {
 					f.applyTo(buf, buf, area, origin);
+				}
 			}
 			if (keep) {
 				_filterKey = key;
@@ -1084,15 +1516,208 @@ package flash.display
 			drawFilteredPic(target, buf, ux0, uy0, w, h, ct);
 		}
 
+		// The filters on GPU surfaces (GraphicsRaster.filterLayer). An area wider or higher than a surface may be, or one
+		// that would need surfaces of 512x512 (three of them are 3 MB of the console's 6 MB of video memory), goes in
+		// pieces of 512x256 one after another in the same surfaces: each is drawn with the filters' reach around it, and
+		// only its own part is shown. Big Pixel Racing's outline around its cars is 427x348 to 640x163: on the CPU it was
+		// 55 to 112 ms a frame (Azahar, 2026-12-22; @gfx_filter_pieces). False: no surfaces, the CPU draws it
+		private static const PIECE_W:int = 512;
+		private static const PIECE_H:int = 256;
+		private static const PIECE_SMALL:int = 256;
+		private static const SMALL_FRAMES:int = 60;
+		private static var _smallPieces:int = 0; // 1: pieces of PIECE_SMALL until the layerFrame _smallUntil
+		private static var _smallUntil:int = 0;
+
+		private function renderFilteredGpu(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int,
+			ux0:int, uy0:int, w:int, h:int, px:int, py:int, need:int):Boolean
+		{
+			if (_smallPieces > 0 && layerFrame >= _smallUntil)
+				_smallPieces = 0;
+			if (_smallPieces == 0) {
+				if (renderInPieces(target, m, ct, fl, n, ux0, uy0, w, h, px, py, need, PIECE_W))
+					return true;
+				// no video memory for three surfaces of that size: smaller ones, for a while (Big Pixel Racing with the 3D
+				// picture on: its outlines went to the CPU, 100 to 450 ms a frame; Azahar with 64 MB, 2026-12-22)
+				if (need == 0 || (w <= PIECE_SMALL && h <= PIECE_SMALL))
+					return false;
+				_smallPieces = 1;
+				_smallUntil = layerFrame + SMALL_FRAMES;
+			}
+			return renderInPieces(target, m, ct, fl, n, ux0, uy0, w, h, px, py, need, PIECE_SMALL);
+		}
+
+		private function renderInPieces(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int,
+			ux0:int, uy0:int, w:int, h:int, px:int, py:int, need:int, wide:int):Boolean
+		{
+			// a high narrow area fits a surface of the same size turned round
+			var maxW:int = wide, maxH:int = PIECE_H;
+			if (w <= PIECE_H && h > PIECE_H) {
+				maxW = PIECE_H;
+				maxH = wide;
+			}
+			var y:int = 0;
+			while (y < h) {
+				var top:int = y > py ? y - py : 0;
+				var y1:int = top + maxH >= h ? h : top + maxH - py;
+				var ph:int = (y1 + py < h ? y1 + py : h) - top;
+				var x:int = 0;
+				while (x < w) {
+					var left:int = x > px ? x - px : 0;
+					var x1:int = left + maxW >= w ? w : left + maxW - px;
+					var pw:int = (x1 + px < w ? x1 + px : w) - left;
+					// (a piece beyond the target shows nothing)
+					if (ux0 + x1 > 0 && uy0 + y1 > 0 && ux0 + x < target.width && uy0 + y < target.height &&
+						!filteredPiece(target, m, ct, fl, n, ux0 + left, uy0 + top, pw, ph, x - left, y - top, x1 - x, y1 - y, need))
+						return false;
+					x = x1;
+				}
+				y = y1;
+			}
+			return true;
+		}
+
+		// one piece: the tree and its filters over pw x ph at (x0, y0) of the target; its part (sx, sy, sw, sh) is shown
+		private function filteredPiece(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int, x0:int, y0:int,
+			pw:int, ph:int, sx:int, sy:int, sw:int, sh:int, need:int):Boolean
+		{
+			var gbuf:BitmapData = GraphicsRaster.filterLayer(target, pw, ph);
+			if (gbuf == null)
+				return false;
+			var gArea:Rectangle = new Rectangle(0, 0, pw, ph);
+			var gOrigin:Point = new Point(0, 0);
+			gbuf.fillRect(gArea, 0);
+			var savedAlphaG:Number = alpha;
+			var savedCtG:Array = _ct;
+			alpha = 1;
+			_ct = null;
+			// the tree is drawn straight into the GPU filter layer: its pictures stay on the GPU (a moving
+			// picture is not rasterized again on the CPU every frame through _filterSrcBd, 96 ms at frame 720)
+			renderTree(gbuf, new Matrix(m.a, m.b, m.c, m.d, m.tx - x0, m.ty - y0), null);
+			alpha = savedAlphaG;
+			_ct = savedCtG;
+			// scratch surfaces only now: nested filtered children have given theirs back (VRAM was short with
+			// every level holding its two scratch surfaces while its tree was drawn)
+			var gs1:BitmapData = need >= 1 ? GraphicsRaster.filterLayer(target, pw, ph) : null;
+			var gs2:BitmapData = need >= 2 && gs1 != null ? GraphicsRaster.filterLayer(target, pw, ph) : null;
+			if ((need == 0 || (gs1 != null && (need < 2 || gs2 != null))) &&
+					GraphicsRaster.filterAttach(gbuf, gs1, gs2)) {
+				for (var i:int = 0; i < n; i++) {
+					var f:BitmapFilter = fl[i] as BitmapFilter;
+					if (f != null && !f.isNoOp())
+						f.applyTo(gbuf, gbuf, gArea, gOrigin);
+				}
+				if (sx == 0 && sy == 0 && sw == pw && sh == ph)
+					drawFilteredPic(target, gbuf, x0, y0, pw, ph, ct);
+				else if (plainCt(ct))
+					target.copyPixels(gbuf, new Rectangle(sx, sy, sw, sh), new Point(x0 + sx, y0 + sy), null, null, true);
+				else
+					target.draw(gbuf, new Matrix(1, 0, 0, 1, x0, y0), ct, null, new Rectangle(x0 + sx, y0 + sy, sw, sh), false);
+				GraphicsRaster.filterDone(gbuf);
+				return true;
+			}
+			if (gs1 != null)
+				GraphicsRaster.filterFree(gs1);
+			if (gs2 != null)
+				GraphicsRaster.filterFree(gs2);
+			GraphicsRaster.filterFree(gbuf);
+			return false;
+		}
+
+		private static function plainCt(ct:ColorTransform):Boolean
+		{
+			return ct == null || (ct.redMultiplier == 1 && ct.greenMultiplier == 1 && ct.blueMultiplier == 1 &&
+				ct.alphaMultiplier == 1 && ct.redOffset == 0 && ct.greenOffset == 0 && ct.blueOffset == 0 && ct.alphaOffset == 0);
+		}
+
 		private static function drawFilteredPic(target:BitmapData, pic:BitmapData, x0:Number, y0:Number, w:int, h:int, ct:ColorTransform):void
 		{
-			var noCt:Boolean = ct == null || (ct.redMultiplier == 1 && ct.greenMultiplier == 1 && ct.blueMultiplier == 1 &&
-				ct.alphaMultiplier == 1 && ct.redOffset == 0 && ct.greenOffset == 0 && ct.blueOffset == 0 && ct.alphaOffset == 0);
-			if (noCt && x0 == Math.floor(x0) && y0 == Math.floor(y0)) {
+			if (plainCt(ct) && x0 == Math.floor(x0) && y0 == Math.floor(y0)) {
 				target.copyPixels(pic, new Rectangle(0, 0, w, h), new Point(x0, y0), null, null, true);
 			} else {
-				target.draw(pic, new Matrix(1, 0, 0, 1, x0, y0), ct, null, new Rectangle(Math.floor(x0), Math.floor(y0), w + 1, h + 1), false);
+				// exact destination coverage: an extra pixel at an integer x0/y0 drew sources larger than
+				// w x h (the GPU filter surface is a capacity bucket: pixels beyond the filtered rect held
+				// the tree's overflow and made 1 px red/green lines at the right and bottom edges)
+				var fx0:int = Math.floor(x0), fy0:int = Math.floor(y0);
+				target.draw(pic, new Matrix(1, 0, 0, 1, x0, y0), ct, null,
+					new Rectangle(fx0, fy0, Math.ceil(x0 + w) - fx0, Math.ceil(y0 + h) - fy0), false);
 			}
+		}
+
+		// the locally baked filtered picture (renderFiltered): bitmap pixels -> local space -> target, with the
+		// object's present matrix and colour transform
+		// The shadow or outer glow of an object that is too large to be filtered (FILTER_MAX_PIXELS): the shadow alone, made
+		// once in a small picture when the object is the same for a second time, and drawn below the object at its size. The
+		// object itself stays sharp. Lume's key ring and wires fill the stage and had no shadow at all (2026-12-22;
+		// T_BigShadow). ADAPTATION: a changing object has none while it changes, and only one filter is taken
+		private function bigShadow(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int, live:int, fKey:Number):void
+		{
+			var f:BitmapFilter = null;
+			for (var i:int = 0; i < n; i++) {
+				var one:BitmapFilter = fl[i] as BitmapFilter;
+				if (one != null && !one.isNoOp())
+					f = one;
+			}
+			var scale:Number = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) / _rootScale;
+			if (live != 1 || f.shadowAlone(1) == null || !(scale > 0) || !boundsMeasure(0, 1, 0, 0, 1, 0, 0))
+				return;
+			var l:int = Math.floor(measL), t:int = Math.floor(measT);
+			var lw:int = Math.ceil(measR) - l, lh:int = Math.ceil(measB) - t;
+			if (lw <= 0 || lh <= 0)
+				return;
+			var wasFlat:Boolean = _flatSelf, wasBad:Boolean = sigBad;
+			var wasIgnored:DisplayObject = _ignoreSelfFilter;
+			sigBad = false;
+			_flatSelf = true;
+			_ignoreSelfFilter = this;
+			var key:Number = sigOf(19.1);
+			var bad:Boolean = sigBad;
+			sigBad = wasBad;
+			_flatSelf = wasFlat;
+			_ignoreSelfFilter = wasIgnored;
+			if (bad)
+				return;
+			key = (((key * 0.97 + fKey) * 0.97 + l * 3.1) * 0.97 + t * 5.3) * 0.97 + lw * 7.1 + lh * 11.3;
+			// r: the small picture's pixels for one of the stage's
+			var r:Number = Math.min(1, Math.sqrt(SHADOW_MAX_PIXELS / (lw * scale * lh * scale)));
+			var s:Number = scale * r;
+			if (_filterLocBd == null || _filterLocKey != key || s < _filterLocScale * 0.8 || s > _filterLocScale * 1.25) {
+				if (_filterLocSeen != key) {
+					_filterLocSeen = key;
+					_filterLocBd = null;
+					return;
+				}
+				var small:BitmapFilter = f.shadowAlone(r);
+				var px:int = small.padX(), py:int = small.padY();
+				var w:int = Math.ceil(lw * s) + 2 * px, h:int = Math.ceil(lh * s) + 2 * py;
+				var pic:BitmapData = new BitmapData(w, h, true, 0);
+				var wasAlpha:Number = alpha, wasCt:Array = _ct;
+				alpha = 1;
+				_ct = null;
+				renderTree(pic, new Matrix(s, 0, 0, s, px - l * s, py - t * s), null);
+				alpha = wasAlpha;
+				_ct = wasCt;
+				small.applyTo(pic, pic, new Rectangle(0, 0, w, h), new Point(0, 0));
+				_filterLocBd = pic;
+				_filterLocKey = key;
+				_filterLocScale = s;
+				_filterLocBl = l;
+				_filterLocBt = t;
+				_filterLocPx = px;
+				_filterLocPy = py;
+				_filterLocW = w;
+				_filterLocH = h;
+			}
+			drawFilteredLocal(target, m, ct);
+		}
+
+		private function drawFilteredLocal(target:BitmapData, m:Matrix, ct:ColorTransform):void
+		{
+			var inv:Number = 1 / _filterLocScale;
+			var ox:Number = _filterLocBl - _filterLocPx * inv;
+			var oy:Number = _filterLocBt - _filterLocPy * inv;
+			var dm:Matrix = new Matrix(m.a * inv, m.b * inv, m.c * inv, m.d * inv,
+				m.a * ox + m.c * oy + m.tx, m.b * ox + m.d * oy + m.ty);
+			target.draw(_filterLocBd, dm, ct, null, null, true);
 		}
 
 		// a number made of all that renderClipped's picture depends on (sigOf); NaN: not known
@@ -1125,13 +1750,8 @@ package flash.display
 		// the bounds [x0, y0, x1, y1] of the rectangle (x, y, w, h) through m
 		public static function rectThrough(x:Number, y:Number, w:Number, h:Number, m:Array):Array
 		{
-			var xs:Array = [x, x + w, x, x + w], ys:Array = [y, y, y + h, y + h];
-			var b:Array = null;
-			for (var i:int = 0; i < 4; i++) {
-				var px:Number = m[0] * xs[i] + m[2] * ys[i] + m[4], py:Number = m[1] * xs[i] + m[3] * ys[i] + m[5];
-				b = b == null ? [px, py, px, py] : [Math.min(b[0], px), Math.min(b[1], py), Math.max(b[2], px), Math.max(b[3], py)];
-			}
-			return b;
+			throughRect(x, y, x + w, y + h, m[0], m[1], m[2], m[3], m[4], m[5]);
+			return [measL, measT, measR, measB];
 		}
 
 		// ---- the GPU path (platform/flash/flash_port.c) ----------------------------------------------
@@ -1163,7 +1783,7 @@ package flash.display
 		// left out, and their letters broke (Microputt's message box, 2026-12-19). Their layers are drawn smoothed then, as
 		// the PC's picture of the screen is
 		public static var layerSmooth:Boolean = false;
-		private static var layerFrame:int = 0;
+		internal static var layerFrame:int = 0;
 
 		// the key of what renderContent draws, when only it decides (-1: no cache; Sprite, Shape: their
 		// Graphics)
@@ -1202,6 +1822,12 @@ package flash.display
 			return false;
 		}
 
+		// has the GPU drawn all of renderContent already, into target (Shape, Sprite: their Graphics.trianglesOn)?
+		public function contentDrawn(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
+		{
+			return false;
+		}
+
 		// renderContent, through a layer when the target is the recorded stage picture
 		public function drawContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
@@ -1215,6 +1841,8 @@ package flash.display
 			// filled rectangles of one colour or of a gradient along one axis: GPU commands straight into the
 			// target, no layer rasterized and uploaded (Kingdom's Sky and Haze, a new Shape every time: a new
 			// 288x160 cache layer twice a frame while the weather changed, 2026-11-27)
+			if (contentDrawn(target, m, ct))
+				return;
 			if (contentRecordable(target, m, ct)) {
 				renderContent(target, m, ct);
 				return;
@@ -1231,6 +1859,7 @@ package flash.display
 			var key:int = contentCacheKey();
 			var noOff:Boolean = ct == null || (ct.redOffset == 0 && ct.greenOffset == 0 && ct.blueOffset == 0 && ct.alphaOffset == 0);
 			if (key != -1 && w * h <= CACHE_MAX_PIXELS && noOff) {
+				keepsLayers();
 				var same:Boolean = _cacheBd != null && _cacheKey == key && _cacheBd.width == w && _cacheBd.height == h &&
 					_cacheHasM && _cacheMa == m.a && _cacheMb == m.b && _cacheMc == m.c &&
 					_cacheMd == m.d && _cacheMtx == tx && _cacheMty == ty;
@@ -1404,22 +2033,35 @@ package flash.display
 		public static const IDENTITY_CT:Array = [1, 1, 1, 1, 0, 0, 0, 0];
 
 		// BitmapData.draw(this, matrix, colorTransform): the object's content and children through
-		// matrix; its own x, y, scale, rotation, alpha and visible are not used (Flash)
+		// matrix; its own x, y, scale, rotation, alpha and visible are not used, its filters are (Flash)
 		public function drawOnto(target:BitmapData, hasMatrix:Boolean, matrix:Matrix, hasColorTransform:Boolean, colorTransform:ColorTransform,
 			blendMode:String = null, clipRect:Rectangle = null, smoothing:Boolean = false):void
 		{
 			var m:Matrix = (hasMatrix && matrix != null) ? matrix : IDENTITY_MX;
 			var ct:ColorTransform = (hasColorTransform && colorTransform != null) ? colorTransform : null;
 			if ((blendMode == null || blendMode == "normal") && clipRect == null) {
-				renderTree(target, m, ct);
+				renderFiltered(target, m, ct);
 				return;
 			}
 			// a blend mode or a clip (they were dropped: audit GFX-03, 2026-11-25): the object drawn into a
 			// clear layer of the target's size, the layer drawn onto the target with them
 			var layer:BitmapData = new BitmapData(target.width, target.height, true, 0);
-			renderTree(layer, m, ct);
+			renderFiltered(layer, m, ct);
 			target.draw(layer, null, null, blendMode, clipRect, smoothing);
 			layer.dispose();
+		}
+
+		// BitmapData.draw(source, ...) with a source whose type the program does not give (clip.background of a MovieClip):
+		// a display object or a bitmap, seen when it runs (as2c emit.py draw_display)
+		public static function drawSource(target:BitmapData, source:*, hasMatrix:Boolean, matrix:Matrix, hasColorTransform:Boolean,
+			colorTransform:ColorTransform, blendMode:String = null, clipRect:Rectangle = null, smoothing:Boolean = false):void
+		{
+			if (source is DisplayObject) {
+				(source as DisplayObject).drawOnto(target, hasMatrix, matrix, hasColorTransform, colorTransform, blendMode, clipRect, smoothing);
+				return;
+			}
+			target.draw(source as BitmapData, hasMatrix ? matrix : null, hasColorTransform ? colorTransform : null, blendMode, clipRect,
+				smoothing);
 		}
 
 		public function hitTestObject(obj:DisplayObject):Boolean

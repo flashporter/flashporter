@@ -86,6 +86,37 @@ package flash.text
 			addEventListener(MouseEvent.MOUSE_UP, mouseUp);
 		}
 
+		// SwfTimeline.textField: this new field is as `t`, one of the same character that nobody else has: the text is not
+		// read as HTML and laid out again each time a clip comes back to its frame (Big Pixel Racing's looping clips:
+		// 16% of its game code, 2026-12-22)
+		public function startAs(t:TextField):void
+		{
+			embedFonts = t.embedFonts;
+			selectable = t.selectable;
+			displayAsPassword = t.displayAsPassword;
+			border = t.border;
+			_multiline = t._multiline;
+			_wordWrap = t._wordWrap;
+			_width = t._width;
+			_height = t._height;
+			x = t.x;
+			y = t.y;
+			_text = t._text;
+			_selBegin = _selEnd = t._selEnd;
+			_default = t._default.copy();
+			_formatIsDefault = t._formatIsDefault;
+			_runs = null;
+			if (t._runs == null) {
+				_format = t._format.copy();
+			} else {
+				_runs = [];
+				for (var r:int = 0; r < t._runs.length; r++)
+					_runs.push([t._runs[r][0], TextFormat(t._runs[r][1]).copy()]);
+				_format = TextFormat(_runs[0][1]);
+			}
+			_lines = t.layout(); // (never written after it is made)
+		}
+
 		// ---- the format ------------------------------------------------------------------------
 		public function get defaultTextFormat():TextFormat
 		{
@@ -1312,6 +1343,12 @@ package flash.text
 		private var _wasLines:Array; // (a new Array when the text, its font or its width has changed: layout)
 		private var _was:TextFormat;
 		private var _wasBox:Array;
+
+		// the filter cache's key too (DisplayObject.renderFiltered): a text that did not change keeps its filtered picture
+		override public function sigOf(h:Number):Number
+		{
+			return sigBase(h * 0.97 + contentCacheKey() * 1.13 + 5.7);
+		}
 
 		override public function contentCacheKey():int
 		{

@@ -2,6 +2,7 @@
 // reaches nobody (Flash: a StatusEvent with level "error").
 package flash.net
 {
+	import flash.display.LoaderInfo;
 	import flash.events.EventDispatcher;
 	import flash.events.StatusEvent;
 	import flash.utils.TimerQueue;
@@ -18,7 +19,12 @@ package flash.net
 			client = this;
 		}
 
-		public function get domain():String { return "localhost"; }
+		public function get domain():String
+		{
+			var host:String = LoaderInfo.gameHost();
+			return host == "" ? "localhost" : host;
+		}
+
 		public function allowDomain(...domains):void {}
 		public function allowInsecureDomain(...domains):void {}
 		public function connect(connectionName:String):void {}
