@@ -141,7 +141,7 @@ static int check_field_faces(int argc, char **argv)
 	return 0;
 }
 
-/* @gpu_kept: a tinted picture (colour offsets: drawn on the CPU) that is the same in the next frames is drawn once and kept;
+/* @gpu_kept: a tinted picture (an alpha offset: drawn on the CPU) that is the same in the next frames is drawn once and kept;
    another tint or other pixels make it anew */
 static int check_gpu_kept(int argc, char **argv)
 {
@@ -152,7 +152,7 @@ static int check_gpu_kept(int argc, char **argv)
 	BitmapData_setPixel32(s, 1, 1, 0xFF000000u);
 	Matrix m = Matrix_new();
 	m.a = m.d = 2, m.tx = 3, m.ty = 5;
-	ColorTransform ct = {.redMultiplier = 0.5, .greenMultiplier = 0.5, .blueMultiplier = 0.5, .alphaMultiplier = 1, .redOffset = 128};
+	ColorTransform ct = {.redMultiplier = 0.5, .greenMultiplier = 0.5, .blueMultiplier = 0.5, .alphaMultiplier = 1, .redOffset = 128, .alphaOffset = 1};
 	const struct { int kept; uint32_t pixel; } want[7] = {{0, 0xFF902030u}, {0, 0xFF902030u}, {1, 0xFF902030u}, {2, 0xFF902030u},
 		{2, 0xFF502030u}, {3, 0xFF902030u}, {3, 0xFF80FF80u}};
 	for (int f = 0; f < 7; f++) {
@@ -175,6 +175,51 @@ static int check_gpu_kept(int argc, char **argv)
 			printf("frame %d: kept %d (wanted %d), pixel %08X (wanted %08X), %g x %g at %g, %g\n", f, Gpu_bakesKept, want[f].kept, (unsigned)p,
 				(unsigned)want[f].pixel, c->sw, c->sh, c->tx, c->ty);
 			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gfx_offset_draw: a picture drawn with colour offsets is recorded as itself, its offsets in the command, and played as the
+   CPU draws it; an alpha offset (but a shadow's), a multiplier above 1 and overlay are still made on the CPU. Until 2026-12-22 all
+   were: a tinted picture that moves was drawn and uploaded at every frame (Lume's first scene) */
+static int check_gfx_offset_draw(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData *s = BitmapData_new(9, 7, true, 0);
+	for (int i = 0; i < 63; i++) {
+		BitmapData_setPixel32(s, i % 9, i / 9, i % 5 == 0 ? 0 : (uint32_t)(i % 7 == 0 ? 0x80 : 0xFF) << 24 | (uint32_t)(i * 263167) % 0xFFFFFFu);
+	}
+	const struct { ColorTransform ct; const char *blend; bool gpu; } want[8] = {
+		{ColorTransform_new(1, 1, 1, 1, 60, 60, 60, 0), NULL, true}, {ColorTransform_new(0.5, 0.6, 0.7, 0.5, 40, -30, 0, 0), NULL, true},
+		{ColorTransform_new(1, 0.2, 1, 1, -90, -20, 0, 0), "add", true}, {ColorTransform_new(1, 1, 1, 1, 60, 0, 0, -40), NULL, false},
+		{ColorTransform_new(1.5, 1, 1, 1, 60, 0, 0, 0), NULL, false}, {ColorTransform_new(1, 1, 1, 1, 60, 0, 0, 0), "overlay", false},
+		{ColorTransform_new(0, 0, 0, 0.8, 1, 1, 1, -100), "multiply", true}, {ColorTransform_new(1, 1, 1, 1, 60, 0, 0, 0), "multiply", true}};
+	for (int f = 0; f < 8; f++) {
+		BitmapData *screen = BitmapData_new(32, 32, false, 0xFF335577u), *cpu = BitmapData_new(32, 32, false, 0xFF335577u);
+		Matrix m = Matrix_new();
+		m.a = 1.5, m.b = 0.25, m.c = -0.25, m.d = 1.5, m.tx = 5 + f, m.ty = 4;
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		Gpu_draw(screen, s, &m, &want[f].ct, want[f].blend, NULL, false);
+		Gpu_recording = false;
+		if (Gpu_list.count < 1 || (Gpu_list.cmds[Gpu_list.count - 1].src == s) != want[f].gpu) {
+			printf("draw %d: %s\n", f, want[f].gpu ? "made on the CPU" : "recorded, but the console cannot draw it");
+			return 1;
+		}
+		Gpu_playSoftware(&Gpu_list, screen, false);
+		BitmapData_draw(cpu, s, &m, &want[f].ct, want[f].blend, NULL, false);
+		for (int i = 0; i < 32 * 32 && want[f].gpu; i++) {
+			uint32_t p = BitmapData_getPixel32(screen, i % 32, i / 32), q = BitmapData_getPixel32(cpu, i % 32, i / 32);
+			int far = 0;
+			for (int k = 0; k < 32; k += 8) {
+				far = abs((int)(p >> k & 255) - (int)(q >> k & 255)) > far ? abs((int)(p >> k & 255) - (int)(q >> k & 255)) : far;
+			}
+			if (far > 1) { /* (the command holds floats) */
+				printf("draw %d, %d %d: %08X, the CPU draws %08X\n", f, i % 32, i / 32, (unsigned)p, (unsigned)q);
+				return 1;
+			}
 		}
 	}
 	printf("ok\n");
@@ -240,6 +285,43 @@ static int check_mask_layers(int argc, char **argv)
 		}
 		Gpu_recording = true;
 	}
+	/* 24 masks in one frame, each shape's layer given back when it is used (2026-12-22: only 6 had room, Lume's title has more) */
+	Gpu_beginFrame(screen);
+	BitmapData_fillRect(screen, Rectangle_new(0, 0, 64, 48), 0xFF204060u);
+	BitmapData_fillRect(want, Rectangle_new(0, 0, 64, 48), 0xFF204060u);
+	for (int i = 0; i < 24; i++) {
+		int x = i * 7 % 34, y = i * 5 % 28;
+		BitmapData *below = Gpu_maskLayer(screen, 31, 21), *above = below != NULL ? Gpu_maskLayer(screen, 31, 21) : NULL;
+		if (above == NULL) {
+			printf("no layers for mask %d\n", i);
+			return 1;
+		}
+		Matrix one = Matrix_new(), there = Matrix_new(), turned = Matrix_new();
+		there.tx = x, there.ty = y;
+		turned.d = i % 2 ? -1 : 1, turned.ty = i % 2 ? 20 : 0; /* (every second mask upside down: no two alike) */
+		BitmapData *shape = BitmapData_new(30, 20, true, 0);
+		for (int k = 0; k < 600; k++) {
+			BitmapData_setPixel32(shape, k % 30, k / 30, BitmapData_getPixel32(mask, k % 30, i % 2 ? 19 - k / 30 : k / 30));
+		}
+		Rectangle all = Rectangle_new(0, 0, 31, 21), to = Rectangle_new(x, y, 30, 20);
+		BitmapData_draw(below, s, &one, NULL, NULL, NULL, false);
+		BitmapData_draw(above, mask, &turned, NULL, NULL, NULL, false);
+		BitmapData_draw(below, above, NULL, NULL, "alpha", &all, false);
+		Gpu_maskDone(above);
+		BitmapData_draw(screen, below, &there, NULL, NULL, &to, true);
+		BitmapData_copyPixelsMasked(cut, s, Rectangle_new(0, 0, 30, 20), Point_new(0, 0), shape, Point_new(0, 0), false);
+		BitmapData_copyPixels(want, cut, Rectangle_new(0, 0, 30, 20), Point_new(x, y), true);
+	}
+	Gpu_recording = false;
+	Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+	for (int i = 0; i < 64 * 48; i++) {
+		uint32_t got = BitmapData_getPixel32(screen, i % 64, i / 64), w = BitmapData_getPixel32(want, i % 64, i / 64);
+		if (got != w) {
+			printf("24 masks, %d %d: %08X, the CPU makes %08X\n", i % 64, i / 64, (unsigned)got, (unsigned)w);
+			return 1;
+		}
+	}
+	Gpu_recording = true;
 	if (Gpu_maskLayer(plain, 8, 8) != NULL || Gpu_maskLayer(screen, 513, 8) != NULL || Gpu_maskLayer(screen, 8, 0) != NULL) {
 		printf("a layer where there is none\n");
 		return 1;

@@ -1,0 +1,45 @@
+/* Files read ahead of time: the pictures a game will likely need are read on worker threads of
+   their own while the game goes on. Ported from Super Mario 63 3DS's source/readahead.c (2026-12-19).
+   The main thread asks with aheadWant(); aheadTake() / aheadOpen() hand back what is ready and
+   fall back to a normal fopen otherwise. The 3DS starts workers; elsewhere every call passes
+   straight through to fopen. */
+#ifndef FLASH_READAHEAD_H
+#define FLASH_READAHEAD_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+/* how soon it is needed (wanted again by streams every frame). LOAD_FRAME: this very frame will ask for it, with others:
+   the worker takes the LAST one wanted, so that it comes from the end while the game's thread reads from the start */
+enum { LOAD_FRAME, LOAD_NOW, LOAD_SOON, LOAD_LATER, LOAD_IDLE };
+
+void aheadInit(void);
+void aheadExit(void);
+bool aheadRunning(void);
+/* read it ahead; a path already wanted keeps its place, with the lower prio */
+void aheadWant(const char *path, int prio);
+/* it has been read */
+bool aheadReady(const char *path);
+/* ready, failed or not queued any more (false while queued or loading): Embed_readAhead waits for this */
+bool aheadSettled(const char *path);
+/* the first n bytes of one that is ready; it stays */
+bool aheadPeek(const char *path, void *to, size_t n);
+/* its bytes, if it was read ahead (waits while a worker is reading it): the caller frees them. False if
+   it wasn't wanted, or couldn't be read */
+bool aheadTake(const char *path, void **data, size_t *size);
+/* once a frame: what has not been wanted for a while is let go */
+void aheadTick(void);
+/* lets go of all that was not wanted on this frame */
+void aheadForget(void);
+/* fopen(path, "rb"), from memory if it was read ahead; close with aheadClose() */
+FILE *aheadOpen(const char *path);
+void aheadClose(FILE *f);
+/* how many files were taken ready and how many were not, and bytes held */
+void aheadStats(int *hits, int *misses, size_t *held);
+
+/* flash.c: a .argb file's bytes, unpacked on the worker's thread (work: as3_inflate_work() bytes of its own) */
+uint8_t *Embed_unpackFile(uint8_t *file, size_t *size, void *work);
+
+#endif

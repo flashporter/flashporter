@@ -20,6 +20,7 @@ static inline float max_f(float a, float b)
 bool Gpu_recording;
 bool Gpu_wantCollect;
 bool Gpu_autoSurfaces;
+bool Gpu_surfaceFilters;
 void (*Gpu_noteHook)(const char *line);
 bool Gpu_cameraViews;
 bool Gpu_noExtend;
@@ -126,8 +127,22 @@ static void canvas_used(BitmapData *bd)
 }
 
 /* a command's source bitmap; marked as read in this recorded frame (Gpu_sourceWritten) */
+/* the same embedded picture (flash.c embed_packed): one texture, and one small copy (quarter_of), for all its bitmaps */
+static const BitmapData *one_of(const BitmapData *source)
+{
+	if (source != NULL && source->packedOf != NULL && source->packed != NULL && !source->ctPending) {
+		const BitmapData *of = source->packedOf;
+		if (!of->disposed && !of->ctPending && (of->packed == source->packed ||
+			(of->pack.old == source->packed && of->pack.oldGen == of->gen && of->pixels != NULL))) {
+			return of;
+		}
+	}
+	return source;
+}
+
 static void use_src(GpuCmd *c, const BitmapData *source)
 {
+	source = one_of(source);
 	c->src = (BitmapData *)source;
 	if (source != NULL) {
 		canvas_used((BitmapData *)source);
@@ -335,7 +350,9 @@ static int field_cells(const GpuField *g, float x0, float y0, float x1, float y1
 		return 1;
 	}
 	int nx = field_cuts(x0, x1, f->x0, f->stepX, f->cols, xs, cx, px, CUTS), ny = field_cuts(y0, y1, f->y0, f->stepY, f->rows, ys, cy, py, CUTS);
-	int right = f->cols > 1 ? 1 : 0, down = f->rows > 1 ? f->cols : 0, n = 0, rowNow = 0;
+	int right = f->cols > 1 ? 1 : 0, down = f->rows > 1 ? f->cols : 0, n = 0;
+	static int lists[2][CUTS]; /* the pieces of the row above and of this one, from left to right */
+	int *last = lists[0], *these = lists[1], lasts = 0;
 	float *top = rows[0], *low = rows[1];
 	for (int r = 0; r <= ny; r++) {
 		float *line = top;
@@ -349,8 +366,7 @@ static int field_cells(const GpuField *g, float x0, float y0, float x1, float y1
 		if (r == 0) {
 			continue;
 		}
-		int rowAbove = rowNow, endAbove = n;
-		rowNow = n;
+		int first = n;
 		for (int s = 0; s < nx;) {
 			/* as far as a straight line from here passes near every place between, at both edges */
 			float lo0 = -INFINITY, hi0 = INFINITY, lo1 = -INFINITY, hi1 = INFINITY;
@@ -364,35 +380,50 @@ static int field_cells(const GpuField *g, float x0, float y0, float x1, float y1
 					break;
 				}
 			}
-			/* the piece above goes on straight: one piece */
-			GpuFieldCell *over = NULL;
-			for (int k = rowAbove; k < endAbove; k++) {
-				if (out[k].x0 == xs[s] && out[k].x1 == xs[e] && out[k].y1 == ys[r - 1]) {
-					over = &out[k];
-					break;
-				}
+			if (n == max) {
+				out[0] = whole;
+				return 1;
 			}
-			if (over != NULL) {
-				float t = (over->y1 - over->y0) / (ys[r] - over->y0);
-				if (fabsf(over->shift[0] + (low[s] - over->shift[0]) * t - over->shift[2]) >= tiny / 4 ||
-					fabsf(over->shift[1] + (low[e] - over->shift[1]) * t - over->shift[3]) >= tiny / 4) {
-					over = NULL;
-				}
-			}
-			if (over != NULL) {
-				over->y1 = ys[r], over->shift[2] = low[s], over->shift[3] = low[e];
-				if (over - out < rowNow) {
-					rowNow = (int)(over - out); /* (the next row looks for it too) */
-				}
-			} else {
-				if (n == max) {
-					out[0] = whole;
-					return 1;
-				}
-				out[n++] = (GpuFieldCell){xs[s], ys[r - 1], xs[e], ys[r], {top[s], top[e], low[s], low[e]}};
-			}
+			out[n++] = (GpuFieldCell){xs[s], ys[r - 1], xs[e], ys[r], {top[s], top[e], low[s], low[e]}};
 			s = e;
 		}
+		/* A piece above that goes on straight takes in the one below. Neighbours keep the same edge, or single dots of what lies
+		   behind would show between them: the whole row goes on, or the piece's edges are upright */
+		int count = n - first;
+		bool row = count == lasts;
+		for (int i = 0; i < count && row; i++) {
+			const GpuFieldCell *q = &out[first + i], *over = &out[last[i]];
+			float t = (over->y1 - over->y0) / (q->y1 - over->y0);
+			row = over->x0 == q->x0 && over->x1 == q->x1 && fabsf(over->shift[0] + (q->shift[2] - over->shift[0]) * t - over->shift[2]) < tiny / 4 &&
+				fabsf(over->shift[1] + (q->shift[3] - over->shift[1]) * t - over->shift[3]) < tiny / 4;
+		}
+		if (row) {
+			for (int i = 0; i < count; i++) {
+				GpuFieldCell *over = &out[last[i]], *q = &out[first + i];
+				over->y1 = q->y1, over->shift[2] = q->shift[2], over->shift[3] = q->shift[3];
+			}
+			n = first;
+			continue;
+		}
+		int now = first, above = 0;
+		for (int i = 0; i < count; i++) {
+			GpuFieldCell q = out[first + i];
+			while (above < lasts && out[last[above]].x0 < q.x0) {
+				above++;
+			}
+			GpuFieldCell *over = above < lasts ? &out[last[above]] : NULL;
+			if (over != NULL && over->x0 == q.x0 && over->x1 == q.x1 && over->shift[0] == q.shift[2] && over->shift[2] == q.shift[2] && q.shift[0] == q.shift[2] &&
+				over->shift[1] == q.shift[3] && over->shift[3] == q.shift[3] && q.shift[1] == q.shift[3]) {
+				over->y1 = q.y1;
+				these[i] = last[above];
+			} else {
+				out[now] = q;
+				these[i] = now++;
+			}
+		}
+		n = now, lasts = count;
+		int *swap = last;
+		last = these, these = swap;
 	}
 	return n;
 }
@@ -546,9 +577,12 @@ uint32_t Gpu_frameNo; /* Gpu_beginFrame counts frames (ripple_strips' cache, pla
 static void strip_cache_age(void);
 static void copy_forget(void);
 static void kept_age(void);
+static void filter_age(void);
 
 /* gpu.h Gpu_maskLayer. A surface is one thing's for the whole frame: the right eye shows it again without filling it */
-#define MASK_LAYERS 12
+/* one a mask that is seen and one for all the masks' shapes. 12, two a mask, were 6 masks: Lume's title has more, and the rest
+   was put together on the CPU, 84 ms a frame in Azahar (2026-12-22) */
+#define MASK_LAYERS 32
 #define MASK_LARGEST_W 512
 #define MASK_LARGEST_H 256
 #define MASK_IDLE 300    /* frames without use: it gives its video memory back */
@@ -557,7 +591,7 @@ static bool active(const BitmapData *self);
 bool Gpu_maskLayers;
 static BitmapData *maskLayer[MASK_LAYERS];
 static uint32_t maskIdle[MASK_LAYERS], maskRefused;
-static int maskUsed;
+static bool maskTaken[MASK_LAYERS]; /* in this frame */
 static void mask_drop(int k)
 {
 	BitmapData_dispose(maskLayer[k]);
@@ -567,7 +601,8 @@ static void mask_drop(int k)
 static void mask_age(void)
 {
 	for (int k = 0; k < MASK_LAYERS; k++) {
-		maskIdle[k] = k < maskUsed ? 0 : maskIdle[k] + 1;
+		maskIdle[k] = maskTaken[k] ? 0 : maskIdle[k] + 1;
+		maskTaken[k] = false;
 		if (maskLayer[k] != NULL && (maskIdle[k] > MASK_IDLE || maskLayer[k]->gpuLost)) {
 			if (maskLayer[k]->gpuLost) {
 				maskRefused = MASK_AGAIN;
@@ -575,7 +610,6 @@ static void mask_age(void)
 			mask_drop(k);
 		}
 	}
-	maskUsed = 0;
 	maskRefused -= maskRefused > 0;
 }
 
@@ -588,17 +622,34 @@ static int mask_side(int n)
 	return side;
 }
 
+/* the free layer that fits with the least area; else a new one; else, with no place left, a free one made larger */
 BitmapData *Gpu_maskLayer(const BitmapData *target, int w, int h)
 {
-	if (!Gpu_maskLayers || maskRefused > 0 || maskUsed == MASK_LAYERS || !active(target) || w <= 0 || h <= 0 ||
-		w > MASK_LARGEST_W || h > MASK_LARGEST_H) {
+	if (!Gpu_maskLayers || maskRefused > 0 || !active(target) || w <= 0 || h <= 0 || w > MASK_LARGEST_W || h > MASK_LARGEST_H) {
 		return NULL;
 	}
-	int k = maskUsed;
+	int fits = -1, empty = -1, idle = -1;
+	for (int k = 0; k < MASK_LAYERS; k++) {
+		const BitmapData *l = maskLayer[k];
+		if (l == NULL) {
+			empty = empty < 0 ? k : empty;
+		} else if (!maskTaken[k]) {
+			if (l->width >= w && l->height >= h && (fits < 0 || l->width * l->height < maskLayer[fits]->width * maskLayer[fits]->height)) {
+				fits = k;
+			}
+			if (idle < 0 || maskIdle[k] > maskIdle[idle]) {
+				idle = k;
+			}
+		}
+	}
+	int k = fits >= 0 ? fits : empty >= 0 ? empty : idle;
+	if (k < 0) {
+		return NULL;
+	}
 	BitmapData *bd = maskLayer[k];
-	if (bd == NULL || bd->width < w || bd->height < h) {
+	if (fits < 0) {
 		/* (its texture has sides of powers of two anyway; the rows past the height take no memory there) */
-		int nw = mask_side(bd != NULL && bd->width > w ? bd->width : w), nh = bd != NULL && bd->height > h ? bd->height : (h + 31) & ~31;
+		int nw = mask_side(w), nh = (h + 31) & ~31;
 		if (Gpu_surfaceRoom != NULL && !Gpu_surfaceRoom(nw, nh)) {
 			maskRefused = MASK_AGAIN;
 			return NULL;
@@ -610,15 +661,28 @@ BitmapData *Gpu_maskLayer(const BitmapData *target, int w, int h)
 		bd->gpuSurface = true;
 		maskLayer[k] = bd;
 	}
-	maskUsed++;
+	maskTaken[k] = true;
 	Gpu_fillRect(bd, Rectangle_new(0, 0, w, h), 0);
 	return bd;
 }
 
+void Gpu_maskDone(const BitmapData *layer)
+{
+	for (int k = 0; k < MASK_LAYERS; k++) {
+		if (maskLayer[k] != NULL && maskLayer[k] == layer) {
+			maskTaken[k] = false;
+			maskIdle[k] = 0;
+		}
+	}
+}
+
+static void quarter_age(void);
 void Gpu_beginFrame(BitmapData *screen)
 {
 	frameNo++;
 	mask_age();
+	filter_age();
+	quarter_age();
 	BitmapData_flushDisposed();
 	copy_forget();
 	/* a surface that was not rippled in the frame that ended gives its place back: the 4 places were taken
@@ -727,7 +791,7 @@ bool Gpu_fillRect(BitmapData *self, Rectangle rect, uint32_t color)
 }
 
 static const char *const blendNames[] = {"normal", "multiply", "screen", "add", "overlay", "hardlight", "lighten", "darken",
-	"difference", "subtract", "invert", "alpha", "erase", "normal"};
+	"difference", "subtract", "invert", "alpha", "erase", "normal", "plus"};
 
 int Gpu_blendOf(const char *blend)
 {
@@ -743,7 +807,7 @@ int Gpu_blendOf(const char *blend)
 
 const char *Gpu_blendName(int mode)
 {
-	return mode >= 0 && mode <= GPUBLEND_REPLACE ? blendNames[mode] : "normal";
+	return mode >= 0 && mode <= GPUBLEND_PLUS ? blendNames[mode] : "normal";
 }
 
 /* layer bitmaps of this frame: a draw the GPU cannot record as it is (a clip rectangle, colour
@@ -887,14 +951,502 @@ bool Gpu_fillBlend(BitmapData *self, Rectangle rect, uint32_t color)
 	return true;
 }
 
+/* ---- GPU filters (prototype, gpu.h Gpu_surfaceFilters) -----------------------------------------
+   A changing filtered object draws its tree into a GPU surface, runs each filter as recorded draws between
+   surfaces (GPUCMD_IMAGE with GPUBLEND_PLUS for a box blur's weighted sum), and draws the result onto its
+   target. All commands are existing IMAGE/FILL ones: the 3DS plays them on its render targets and the PC
+   reference player plays them into the surfaces' CPU pixels (play_plus below). */
+
+#define FILTER_LAYERS 10
+#define FILTER_OWNERS 12
+#define FILTER_IDLE 4 /* scan variants are dropped soon: 7 held filter surfaces left no VRAM for a mask layer */
+#define FILTER_LARGEST_W 512
+#define FILTER_LARGEST_H 512
+
+static struct {
+	BitmapData *bd;
+	int capW, capH;   /* surface capacity: power-of-two sides (64..512), reused across small size changes */
+	bool busy;
+	uint32_t idle;
+} filterPool[FILTER_LAYERS];
+
+static struct {
+	BitmapData *owner;
+	BitmapData *scratch[2];
+} filterOwners[FILTER_OWNERS];
+
+static void filter_drop(int k)
+{
+	if (filterPool[k].bd != NULL) {
+		BitmapData_dispose(filterPool[k].bd);
+		filterPool[k].bd = NULL;
+	}
+	filterPool[k].capW = filterPool[k].capH = 0;
+	filterPool[k].busy = false;
+	filterPool[k].idle = 0;
+}
+
+static int filter_cap(int v)
+{
+	int p = 64;
+	while (p < v) {
+		p <<= 1;
+	}
+	return p;
+}
+
+/* once a frame: a surface not used for a while gives its video memory back */
+static void filter_age(void)
+{
+	for (int k = 0; k < FILTER_LAYERS; k++) {
+		if (filterPool[k].bd != NULL && (filterPool[k].idle > FILTER_IDLE || filterPool[k].bd->gpuLost)) {
+			filter_drop(k);
+		} else if (filterPool[k].bd != NULL) {
+			filterPool[k].idle++;
+		}
+		filterPool[k].busy = false; /* (a caller always gives its surfaces back; recover if not) */
+	}
+	for (int k = 0; k < FILTER_OWNERS; k++) {
+		filterOwners[k].owner = NULL;
+		filterOwners[k].scratch[0] = filterOwners[k].scratch[1] = NULL;
+	}
+}
+
+BitmapData *Gpu_filterLayer(const BitmapData *target, int w, int h)
+{
+	if (!Gpu_surfaceFilters || target == NULL || !active(target) || w <= 0 || h <= 0 ||
+		w > FILTER_LARGEST_W || h > FILTER_LARGEST_H) {
+		return NULL;
+	}
+	int cw = filter_cap(w), ch = filter_cap(h);
+	int slot = -1, fallback = -1;
+	for (int k = 0; k < FILTER_LAYERS; k++) {
+		if (filterPool[k].bd != NULL && !filterPool[k].busy && filterPool[k].capW == cw && filterPool[k].capH == ch) {
+			slot = k;
+			break;
+		}
+		if (filterPool[k].bd != NULL && !filterPool[k].busy && filterPool[k].capW >= cw && filterPool[k].capH >= ch &&
+				(fallback < 0 || (filterPool[k].capW + filterPool[k].capH < filterPool[fallback].capW + filterPool[fallback].capH))) {
+			fallback = k;
+		}
+	}
+	if (slot < 0) {
+		slot = fallback;
+	}
+	if (slot < 0) {
+		for (int k = 0; k < FILTER_LAYERS && slot < 0; k++) {
+			if (filterPool[k].bd == NULL) {
+				slot = k;
+			}
+		}
+		for (int k = 0; k < FILTER_LAYERS && slot < 0; k++) {
+			if (!filterPool[k].busy) {
+				slot = k;
+			}
+		}
+		if (slot < 0) {
+			return NULL; /* every surface in use by a nested filter */
+		}
+		if (Gpu_surfaceRoom != NULL && !Gpu_surfaceRoom(cw, ch)) {
+			return NULL;
+		}
+		if (filterPool[slot].bd != NULL) {
+			filter_drop(slot);
+		}
+		BitmapData *bd = BitmapData_new(cw, ch, true, 0);
+		if (bd == NULL) {
+			return NULL;
+		}
+		bd->gpuSurface = true;
+		bd->gpuScratch = true;
+		filterPool[slot].bd = bd;
+		filterPool[slot].capW = cw;
+		filterPool[slot].capH = ch;
+	}
+	filterPool[slot].busy = true;
+	filterPool[slot].idle = 0;
+	return filterPool[slot].bd;
+}
+
+static void filter_release(BitmapData *bd)
+{
+	if (bd == NULL) {
+		return;
+	}
+	for (int k = 0; k < FILTER_OWNERS; k++) {
+		if (filterOwners[k].scratch[0] == bd) {
+			filterOwners[k].scratch[0] = NULL;
+		}
+		if (filterOwners[k].scratch[1] == bd) {
+			filterOwners[k].scratch[1] = NULL;
+		}
+	}
+	for (int k = 0; k < FILTER_LAYERS; k++) {
+		if (filterPool[k].bd == bd) {
+			filterPool[k].busy = false;
+			filterPool[k].idle = 0;
+			return;
+		}
+	}
+}
+
+void Gpu_filterFree(BitmapData *bd)
+{
+	filter_release(bd);
+}
+
+/* an object's cached filter source picture stays on the CPU: drawn into a filter layer it would otherwise be
+   promoted to a surface after two frames, and the CPU path could no longer copy its pixels */
+void Gpu_filterSource(BitmapData *bd)
+{
+	if (bd != NULL) {
+		bd->gpuNoAuto = true;
+	}
+}
+
+bool Gpu_filterAttach(BitmapData *owner, BitmapData *s1, BitmapData *s2)
+{
+	if (!Gpu_surfaceFilters || owner == NULL) {
+		return false;
+	}
+	int slot = -1, first = -1;
+	for (int k = 0; k < FILTER_OWNERS; k++) {
+		if (filterOwners[k].owner == owner) {
+			slot = k;
+		} else if (filterOwners[k].owner == NULL && first < 0) {
+			first = k;
+		}
+	}
+	if (slot < 0) {
+		slot = first;
+	}
+	if (slot < 0) {
+		return false;
+	}
+	filterOwners[slot].owner = owner;
+	filterOwners[slot].scratch[0] = s1;
+	filterOwners[slot].scratch[1] = s2;
+	return true;
+}
+
+static BitmapData *filter_scratch(const BitmapData *owner, int k)
+{
+	for (int i = 0; i < FILTER_OWNERS; i++) {
+		if (filterOwners[i].owner == owner) {
+			return k >= 0 && k < 2 ? filterOwners[i].scratch[k] : NULL;
+		}
+	}
+	return NULL;
+}
+
+void Gpu_filterDone(BitmapData *owner)
+{
+	if (owner == NULL) {
+		return;
+	}
+	for (int k = 0; k < FILTER_OWNERS; k++) {
+		if (filterOwners[k].owner == owner) {
+			BitmapData *s1 = filterOwners[k].scratch[0], *s2 = filterOwners[k].scratch[1];
+			filterOwners[k].owner = NULL;
+			filterOwners[k].scratch[0] = filterOwners[k].scratch[1] = NULL;
+			filter_release(s1);
+			filter_release(s2);
+			break;
+		}
+	}
+	filter_release(owner);
+}
+
+/* one textured rectangle: source (sx, sy, sw, sh) of src stretched over destination (dx, dy, dw, dh) of dst.
+   tint[3] scales all four channels (tint[0..2] = 1), blend is a GPUBLEND_. The corners stay inside both surfaces. */
+static void filter_image_tint(BitmapData *dst, const BitmapData *src, int sx, int sy, int sw, int sh,
+	int dx, int dy, int dw, int dh, float r, float g, float b, float weight, int blend)
+{
+	if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || !(weight > 0.0f)) {
+		return;
+	}
+	set_target(dst);
+	GpuCmd *c = push();
+	c->op = GPUCMD_IMAGE;
+	use_src(c, (BitmapData *)src);
+	c->sx = (float)sx, c->sy = (float)sy, c->sw = (float)sw, c->sh = (float)sh;
+	float a = (float)dw / (float)sw, d = (float)dh / (float)sh;
+	c->a = a, c->b = 0, c->c = 0, c->d = d;
+	c->tx = (float)dx - a * (float)sx;
+	c->ty = (float)dy - d * (float)sy;
+	c->tint[0] = r, c->tint[1] = g, c->tint[2] = b;
+	c->tint[3] = weight;
+	c->blend = (uint8_t)blend;
+	c->smooth = 0;
+}
+
+static void filter_image_rect(BitmapData *dst, const BitmapData *src, int sx, int sy, int sw, int sh,
+	int dx, int dy, int dw, int dh, float weight, int blend)
+{
+	filter_image_tint(dst, src, sx, sy, sw, sh, dx, dy, dw, dh, 1.0f, 1.0f, 1.0f, weight, blend);
+}
+
+/* a weighted additive copy (GPUBLEND_PLUS): weights above 1 become several copies (tint alpha is at most 1) */
+static void filter_add_piece(BitmapData *dst, const BitmapData *src, int sx, int sy, int sw, int sh,
+	int dx, int dy, int dw, int dh, double weight)
+{
+	if (!(weight > 0.0) || sw <= 0 || sh <= 0) {
+		return;
+	}
+	while (weight > 1.000001) {
+		filter_image_rect(dst, src, sx, sy, sw, sh, dx, dy, dw, dh, 1.0f, GPUBLEND_PLUS);
+		weight -= 1.0;
+	}
+	if (weight > 1e-5) {
+		filter_image_rect(dst, src, sx, sy, sw, sh, dx, dy, dw, dh, (float)weight, GPUBLEND_PLUS);
+	}
+}
+
+/* box blur taps: every offset for radius <= 4, else nine bins across the box (kept small: a quad per bin and side) */
+#define FILTER_MAX_TAPS 9
+typedef struct { int off; float weight; } FilterTap;
+static int filter_taps(int r, FilterTap *taps)
+{
+	if (r <= 0) {
+		return 0;
+	}
+	int total = 2 * r + 1;
+	if (total <= FILTER_MAX_TAPS) {
+		for (int i = 0; i < total; i++) {
+			taps[i].off = i - r;
+			taps[i].weight = 1.0f / (float)total;
+		}
+		return total;
+	}
+	int n = FILTER_MAX_TAPS, pos = 0;
+	for (int i = 0; i < n; i++) {
+		int end = i == n - 1 ? total : (int)(((long long)(i + 1) * total + n / 2) / n);
+		if (end <= pos) {
+			end = pos + 1;
+		}
+		if (end > total) {
+			end = total;
+		}
+		int count = end - pos;
+		int mid = (pos + end - 1) / 2;
+		taps[i].off = mid - r;
+		taps[i].weight = (float)((double)count / (double)total);
+		pos = end;
+	}
+	return n;
+}
+
+/* horizontal box blur of a w x h surface from src to dst (dst cleared first): clamped at x = 0 and x = w - 1,
+   weights multiplied by scale */
+static void filter_hpass(BitmapData *dst, const BitmapData *src, int w, int h, int r, double scale)
+{
+	Gpu_fillRect(dst, Rectangle_new(0, 0, w, h), 0);
+	FilterTap taps[FILTER_MAX_TAPS];
+	int n = filter_taps(r, taps);
+	for (int i = 0; i < n; i++) {
+		int k = taps[i].off;
+		double wt = (double)taps[i].weight * scale;
+		if (k == 0) {
+			filter_add_piece(dst, src, 0, 0, w, h, 0, 0, w, h, wt);
+		} else if (k > 0) {
+			int inner = w - k;
+			if (inner > 0) {
+				filter_add_piece(dst, src, k, 0, inner, h, 0, 0, inner, h, wt);
+			}
+			int strip = k < w ? k : w;
+			filter_add_piece(dst, src, w - 1, 0, 1, h, w - strip, 0, strip, h, wt);
+		} else {
+			int m = -k, inner = w - m;
+			if (inner > 0) {
+				filter_add_piece(dst, src, 0, 0, inner, h, m, 0, inner, h, wt);
+			}
+			int strip = m < w ? m : w;
+			filter_add_piece(dst, src, 0, 0, 1, h, 0, 0, strip, h, wt);
+		}
+	}
+}
+
+/* vertical box blur, clamped at y = 0 and y = h - 1 */
+static void filter_vpass(BitmapData *dst, const BitmapData *src, int w, int h, int r, double scale)
+{
+	Gpu_fillRect(dst, Rectangle_new(0, 0, w, h), 0);
+	FilterTap taps[FILTER_MAX_TAPS];
+	int n = filter_taps(r, taps);
+	for (int i = 0; i < n; i++) {
+		int k = taps[i].off;
+		double wt = (double)taps[i].weight * scale;
+		if (k == 0) {
+			filter_add_piece(dst, src, 0, 0, w, h, 0, 0, w, h, wt);
+		} else if (k > 0) {
+			int inner = h - k;
+			if (inner > 0) {
+				filter_add_piece(dst, src, 0, k, w, inner, 0, 0, w, inner, wt);
+			}
+			int strip = k < h ? k : h;
+			filter_add_piece(dst, src, 0, h - 1, w, 1, 0, h - strip, w, strip, wt);
+		} else {
+			int m = -k, inner = h - m;
+			if (inner > 0) {
+				filter_add_piece(dst, src, 0, 0, w, inner, 0, m, w, inner, wt);
+			}
+			int strip = m < h ? m : h;
+			filter_add_piece(dst, src, 0, 0, w, 1, 0, 0, w, strip, wt);
+		}
+	}
+}
+
+/* blur passes ping-ponging between cur and other; finalScale multiplies the last pass (a shadow's scale) */
+static BitmapData *filter_blur_run(BitmapData *cur, BitmapData *other, int w, int h, int rx, int ry, int passes, double finalScale)
+{
+	for (int p = 0; p < passes; p++) {
+		if (rx > 0) {
+			double sc = p == passes - 1 && ry <= 0 ? finalScale : 1.0;
+			filter_hpass(other, cur, w, h, rx, sc);
+			BitmapData *sw = cur;
+			cur = other;
+			other = sw;
+		}
+		if (ry > 0) {
+			double sc = p == passes - 1 ? finalScale : 1.0;
+			filter_vpass(other, cur, w, h, ry, sc);
+			BitmapData *sw = cur;
+			cur = other;
+			other = sw;
+		}
+	}
+	return cur;
+}
+
+bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, int32_t rx, int32_t ry, int32_t passes)
+{
+	if (!Gpu_surfaceFilters || target == NULL || !target->gpuSurface || w <= 0 || h <= 0 ||
+		w > target->width || h > target->height) {
+		return false;
+	}
+	if (rx <= 0 && ry <= 0) {
+		return true; /* a GPU surface already holds premultiplied pixels: nothing to change */
+	}
+	BitmapData *s1 = filter_scratch(target, 0);
+	if (s1 == NULL) {
+		return false;
+	}
+	if (passes < 1) {
+		passes = 1;
+	}
+	BitmapData *res = filter_blur_run(target, s1, w, h, rx, ry, passes, 1.0);
+	if (res != target) {
+		filter_image_rect(target, res, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_REPLACE);
+	}
+	return true;
+}
+
+bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, int32_t rx, int32_t ry, int32_t passes,
+	int32_t ox, int32_t oy, Number scale, bool inner, bool knockout, bool hideObject)
+{
+	if (!Gpu_surfaceFilters || target == NULL || !target->gpuSurface || (!inner && knockout) || !isfinite((double)scale) ||
+			w <= 0 || h <= 0 || w > target->width || h > target->height) {
+		return false;
+	}
+	Rectangle all = Rectangle_new(0, 0, w, h);
+	if (!(scale > 0.0)) {
+		if ((inner && knockout) || (!inner && hideObject)) {
+			Gpu_fillRect(target, all, 0); /* the object is hidden (or knocked out): a transparent picture */
+		}
+		return true; /* lut is all zero: otherwise the shadow changes nothing */
+	}
+	if (passes < 1) {
+		passes = 1;
+	}
+	int sx0 = ox < 0 ? -ox : 0, sy0 = oy < 0 ? -oy : 0;
+	int sx1 = ox > 0 ? w - ox : w, sy1 = oy > 0 ? h - oy : h;
+	/* Fast path for crisp black outer DropShadowFilter (no blur, strength*alpha <= 1):
+	 * multiplicative tint (0, 0, 0, scale) produces exact (0, 0, 0, src.a * scale) in one draw,
+	 * avoiding s2 and halving render-target switches. */
+	if (rx <= 0 && ry <= 0 && !inner && !hideObject && (rgb & 0xFFFFFFu) == 0 && scale <= 1.0) {
+		BitmapData *s1 = filter_scratch(target, 0);
+		if (s1 == NULL) {
+			return false;
+		}
+		Gpu_fillRect(s1, all, 0);
+		if (sx1 > sx0 && sy1 > sy0) {
+			filter_image_tint(s1, target, sx0, sy0, sx1 - sx0, sy1 - sy0, sx0 + ox, sy0 + oy,
+				sx1 - sx0, sy1 - sy0, 0.0f, 0.0f, 0.0f, (float)scale, GPUBLEND_NORMAL);
+		}
+		filter_image_rect(s1, target, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_NORMAL);
+		filter_image_rect(target, s1, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_REPLACE);
+		return true;
+	}
+	BitmapData *s1 = filter_scratch(target, 0), *s2 = filter_scratch(target, 1);
+	if (s1 == NULL || s2 == NULL) {
+		return false;
+	}
+	/* the alpha mask of the source shifted by (ox, oy): outer = source alpha, inner = 255 - source alpha */
+	if (inner) {
+		Gpu_fillRect(s1, all, 0xFFFFFFFFu);
+		if (sx1 > sx0 && sy1 > sy0) {
+			filter_image_rect(s1, target, sx0, sy0, sx1 - sx0, sy1 - sy0, sx0 + ox, sy0 + oy,
+				sx1 - sx0, sy1 - sy0, 1.0f, GPUBLEND_ERASE);
+		}
+	} else {
+		Gpu_fillRect(s1, all, 0);
+		if (sx1 > sx0 && sy1 > sy0) {
+			filter_image_rect(s1, target, sx0, sy0, sx1 - sx0, sy1 - sy0, sx0 + ox, sy0 + oy,
+				sx1 - sx0, sy1 - sy0, 1.0f, GPUBLEND_PLUS);
+		}
+	}
+	BitmapData *mask, *free;
+	if (rx > 0 || ry > 0) {
+		mask = filter_blur_run(s1, s2, w, h, rx, ry, passes, (double)scale);
+		free = mask == s1 ? s2 : s1;
+	} else {
+		Gpu_fillRect(s2, all, 0);
+		filter_add_piece(s2, s1, 0, 0, w, h, 0, 0, w, h, (double)scale);
+		mask = s2;
+		free = s1;
+	}
+	/* shadow colour with the mask as its alpha: fill opaque colour, multiply both RGB and alpha by the mask */
+	Gpu_fillRect(free, all, 0xFF000000u | (rgb & 0xFFFFFFu));
+	filter_image_rect(free, mask, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_ALPHA);
+	if (inner) {
+		filter_image_rect(free, target, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_ALPHA);
+		if (knockout) {
+			filter_image_rect(target, free, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_REPLACE);
+		} else {
+			filter_image_rect(target, free, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_NORMAL);
+		}
+	} else {
+		if (!hideObject) {
+			filter_image_rect(free, target, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_NORMAL);
+		}
+		filter_image_rect(target, free, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_REPLACE);
+	}
+	return true;
+}
+
 /* A TEXTURED TRIANGLE (flash/raster.c bitmap_triangle). The corners are cut to a box a little larger than the picture when
    some are far outside it (a face just in front of a camera): a fan of at most five commands, each with its own part of the
    bitmap. Inside the box nothing is cut, so each pixel is where the scan lines have it. */
 bool (*Gpu_triangleSource)(const BitmapData *src);
 #define TRI_FAR 96.0f /* beyond this outside the picture the corners are cut (a large ground face: only its visible part may name pages of a big bitmap) */
 #define TRI_BOX 64.0f   /* ... to this far outside it */
-#define TRI_BIG_BYTES (4.0 * 1024 * 1024) /* a picture this large (4 bytes a pixel) ... */
-#define TRI_MINIFY 6.0                    /* ... drawn this many times smaller (by area) is not taken: it would need all of it as textures */
+#define TRI_BIG_BYTES (4.0 * 1024 * 1024) /* a picture this large (4 bytes a pixel) is never drawn whole when it is far away */
+#define TRI_FAR_BYTES (64 * 64 * 4)       /* a picture of this size or more ... */
+#define TRI_FAR_SIDE 16                   /* (and not a narrow one) */
+/* the pictures with a small copy (quarter_of): a copy nobody drew for a while goes with its texture (Big Pixel Racing's city map:
+   1.6 MB and a texture of 2 MB, needed on the title alone) */
+#define QUARTERS 64
+#define QUARTER_IDLE 120u
+static BitmapData *quarters[QUARTERS];
+static void quarter_age(void)
+{
+	for (int i = 0; i < QUARTERS; i++) {
+		if (quarters[i] != NULL && (quarters[i]->quarter == NULL || Gpu_frameNo - quarters[i]->quarterUsed > QUARTER_IDLE)) {
+			quarters[i]->quarter = NULL;
+			quarters[i] = NULL;
+		}
+	}
+}
+#define TRI_MINIFY 6.0                    /* ... drawn this many times smaller (by area) is drawn from a small copy (quarter_of) */
 
 /* the part of the polygon in[0..n) on the side of an edge: sign * (p[axis] - limit) >= 0 */
 int Gpu_polyCut(GpuPoint *in, int n, GpuPoint *out, int axis, float limit, float sign)
@@ -917,13 +1469,17 @@ int Gpu_polyCut(GpuPoint *in, int n, GpuPoint *out, int axis, float limit, float
 uint32_t Gpu_trianglesMade, Gpu_trianglesRefused[8];
 
 /* one GPUCMD_TRI of the corners p, p + 1, p + 2 (the map m: source pixel -> target; det its determinant) */
-static void tri_record(const BitmapData *src, float p[3][2], const Number m[6], Number det, const Number mul[4])
+static void tri_record(const BitmapData *src, float p[3][2], const Number m[6], Number det, const Number mul[4], const float tilt[3])
 {
 	GpuCmd *c = push();
 	Gpu_trianglesMade++;
 	c->op = GPUCMD_TRI;
 	use_src(c, src);
 	c->blend = GPUBLEND_NORMAL;
+	if (Stereo_maxShift > 0) {
+		float scale = (float)Stereo_maxShift / 8;
+		c->fx = tilt[0] * scale, c->fy = tilt[1] * scale, c->fw = tilt[2] * scale;
+	}
 	Number u0 = INFINITY, u1 = -INFINITY, w0 = INFINITY, w1 = -INFINITY;
 	for (int k = 0; k < 3; k++) {
 		Number x = p[k][0] - m[4], y = p[k][1] - m[5];
@@ -940,9 +1496,20 @@ static void tri_record(const BitmapData *src, float p[3][2], const Number m[6], 
 	c->tint[0] = (float)mul[0], c->tint[1] = (float)mul[1], c->tint[2] = (float)mul[2], c->tint[3] = (float)mul[3];
 }
 
+GpuCmd Gpu_triRight(const GpuCmd *c)
+{
+	GpuCmd r = *c;
+	float gx = c->fx, gy = c->fy, g = c->fw;
+	for (int k = 0; k < 6; k += 2) {
+		r.tri[k] += gx * c->tri[k] + gy * c->tri[k + 1] + g;
+	}
+	r.a += gx * c->a + gy * c->b, r.c += gx * c->c + gy * c->d, r.tx += gx * c->tx + gy * c->ty + g;
+	return r;
+}
+
 /* a triangle in target pixels, inside the bitmap (or one edge of it), to the list: nothing of it in the picture is no command; far
    corners cut to a fan */
-static void tri_emit(BitmapData *self, const BitmapData *src, float poly[12][2], const Number m[6], Number det, const Number mul[4])
+static void tri_emit(BitmapData *self, const BitmapData *src, float poly[12][2], const Number m[6], Number det, const Number mul[4], const float tilt[3])
 {
 	float W = (float)self->width, H = (float)self->height;
 	float minX = poly[0][0], maxX = poly[0][0], minY = poly[0][1], maxY = poly[0][1];
@@ -963,17 +1530,77 @@ static void tri_emit(BitmapData *self, const BitmapData *src, float poly[12][2],
 		n = n > 0 ? Gpu_polyCut(cut[from], n, cut[1 - from], 1, H + TRI_BOX, -1) : 0, from = 1 - from;
 		for (int k = 1; k + 1 < n; k++) {
 			float t[3][2] = {{cut[from][0][0], cut[from][0][1]}, {cut[from][k][0], cut[from][k][1]}, {cut[from][k + 1][0], cut[from][k + 1][1]}};
-			tri_record(src, t, m, det, mul);
+			tri_record(src, t, m, det, mul, tilt);
 		}
 		return;
 	}
-	tri_record(src, (float(*)[2])poly, m, det, mul);
+	tri_record(src, (float(*)[2])poly, m, det, mul, tilt);
+}
+
+/* A LARGE PICTURE SEEN FROM AFAR. As textures all of it would be needed (Big Pixel Racing's city map, 2880x2321: 20 MB of
+   the console's linear memory for a title screen), and on the CPU the scan lines of its few triangles were 40 ms a frame
+   (Azahar, 2026-12-22). Its triangles take a copy of a quarter of its width and height, made once.
+   ADAPTATION: Flash reads the nearest pixel of the full picture; here it is the mean of four in each 4x4 (at this size a
+   pixel of the target covers 6 or more of the picture's: calmer, not sharper). NULL: painted again and again, not worth it */
+#define QUARTER 4
+#define QUARTER_AGAIN 120u /* frames at least between two copies */
+static const BitmapData *quarter_of(const BitmapData *src)
+{
+	BitmapData *of = (BitmapData *)src;
+	of->quarterUsed = Gpu_frameNo;
+	if (of->quarter != NULL && of->quarterGen == of->gen) {
+		return of->quarter;
+	}
+	if ((of->quarter != NULL && Gpu_frameNo - of->quarterFrame < QUARTER_AGAIN) || src->ctPending ||
+		(src->packed == NULL && src->pixels == NULL) /* one colour, or a view */) {
+		return NULL;
+	}
+	int32_t w = (src->width + QUARTER - 1) / QUARTER, h = (src->height + QUARTER - 1) / QUARTER;
+	BitmapData *q = of->quarter != NULL ? of->quarter : BitmapData_new(w, h, src->transparent, 0);
+	if (q == NULL) {
+		return NULL;
+	}
+	BITMAP_PIXELS(q);
+	BITMAP_WRITTEN(q);
+	PackedPixels packed = {0};
+	bool isPacked = src->packed != NULL && src->pixels == NULL;
+	if (isPacked) {
+		packed = Packed_open(src->packed, src->width);
+	}
+	for (int32_t y = 0; y < h; y++) {
+		uint32_t *out = &q->pixels[y * w];
+		for (int32_t x = 0; x < w; x++) {
+			uint32_t a = 0, r = 0, g = 0, b = 0;
+			for (int k = 0; k < 4; k++) {
+				int32_t sx = x * QUARTER + (k & 1) * 2, sy = y * QUARTER + (k >> 1) * 2;
+				sx = sx < src->width ? sx : src->width - 1, sy = sy < src->height ? sy : src->height - 1;
+				uint32_t p = isPacked ? Packed_at(&packed, sx, sy) : src->pixels[sy * src->width + sx];
+				uint32_t pa = src->transparent ? p >> 24 : 255;
+				a += pa, r += ((p >> 16) & 255) * pa, g += ((p >> 8) & 255) * pa, b += (p & 255) * pa;
+			}
+			out[x] = a == 0 ? 0 : ((a + 2) / 4) << 24 | ((r + a / 2) / a) << 16 | ((g + a / 2) / a) << 8 | (b + a / 2) / a;
+		}
+	}
+	q->solid = false;
+	AS3_STORE_WB(BitmapData *, of->quarter, q);
+	of->quarterGen = of->gen, of->quarterFrame = Gpu_frameNo;
+	int place = -1;
+	for (int i = 0; i < QUARTERS; i++) {
+		if (quarters[i] == of) {
+			return q;
+		}
+		place = quarters[i] == NULL ? i : place;
+	}
+	if (place >= 0) { /* (no place: kept as long as the picture) */
+		quarters[place] = of;
+	}
+	return q;
 }
 
 /* v: the corners (target pixels); m: bitmap pixel -> target pixel; mul: the tint. outsideClear: the bitmap is clear beyond its edge (a
    fill that does not repeat): the corners may be anywhere and the triangle is cut to the bitmap; else (it repeats) the corners must
    be within a pixel of the bitmap, or the triangle is not taken */
-bool Gpu_triangle(BitmapData *self, const BitmapData *src, const Number v[6], const Number m[6], const Number mul[4], bool outsideClear, bool draw)
+bool Gpu_triangleAsk(BitmapData *self, const BitmapData *src, const Number v[6], const Number m[6], bool outsideClear, GpuTriangle *t)
 {
 	if (!active(self) || src == NULL || src->gpuView || src->gpuSurface || src->stageCanvas || src == self || src->width <= 0 ||
 		src->height <= 0) {
@@ -989,25 +1616,31 @@ bool Gpu_triangle(BitmapData *self, const BitmapData *src, const Number v[6], co
 			Gpu_trianglesRefused[2]++;
 			return false;
 		}
-	for (int i = 0; i < 4; i++)
-		if (!isfinite(mul[i])) {
-			Gpu_trianglesRefused[2]++;
-			return false;
-		}
-	Number det = m[0] * m[3] - m[1] * m[2];
+	Number det = m[0] * m[3] - m[1] * m[2], far[6];
 	if (!(fabs(det) > 1e-12)) {
 		Gpu_trianglesRefused[3]++;
 		return false;
 	}
-	/* A large picture drawn far smaller than it is (Big Pixel Racing's whole city map, 2880x2321, seen from afar in its first
-	   frames) needs all of it as textures, 20 MB of the console's linear memory, and the textures have no mip levels: the
-	   scan lines (a few pixels sampled) draw it. Its faces are not taken, so that the sprite is drawn as before */
-	if ((double)src->width * src->height * 4 >= TRI_BIG_BYTES && fabs(det) < 1.0 / TRI_MINIFY) {
-		Gpu_trianglesRefused[3]++;
-		return false;
+	/* seen from afar: the small copy. For every picture, not the large ones only: on Big Pixel Racing's title 30 pictures of cars
+	   and houses (256 KB of texture each, for a few pixels of the screen) had no room and were not drawn (Azahar, 2026-12-22) */
+	double bytes = (double)src->width * src->height * 4;
+	if (bytes >= TRI_FAR_BYTES && src->width >= TRI_FAR_SIDE && src->height >= TRI_FAR_SIDE && fabs(det) < 1.0 / TRI_MINIFY) {
+		const BitmapData *small = quarter_of(one_of(src));
+		if (small == NULL && bytes >= TRI_BIG_BYTES) {
+			Gpu_trianglesRefused[3]++;
+			return false;
+		}
+		if (small != NULL) {
+			src = small;
+			for (int i = 0; i < 4; i++) {
+				far[i] = m[i] * QUARTER;
+			}
+			far[4] = m[4], far[5] = m[5];
+			m = far, det *= QUARTER * QUARTER;
+		}
 	}
 	/* the bitmap pixels the corners are at */
-	float uv[12][2];
+	float (*uv)[2] = t->uv;
 	bool inside = true;
 	for (int k = 0; k < 3; k++) {
 		Number x = v[2 * k] - m[4], y = v[2 * k + 1] - m[5];
@@ -1023,20 +1656,30 @@ bool Gpu_triangle(BitmapData *self, const BitmapData *src, const Number v[6], co
 			inside = false;
 		}
 	}
-	if (!draw) {
-		return true;
+	t->src = src, t->inside = inside, t->det = det;
+	memset(t->tilt, 0, sizeof t->tilt);
+	memcpy(t->m, m, sizeof t->m);
+	for (int k = 0; k < 6; k++) {
+		t->v[k] = (float)v[k];
 	}
+	return true;
+}
+
+void Gpu_triangleDraw(BitmapData *self, const GpuTriangle *t, const Number mul[4])
+{
+	const BitmapData *src = t->src;
+	const Number *m = t->m;
+	Number det = t->det;
 	float poly[12][2];
-	if (inside) {
-		for (int k = 0; k < 3; k++)
-			poly[k][0] = (float)v[2 * k], poly[k][1] = (float)v[2 * k + 1];
-		tri_emit(self, src, poly, m, det, mul);
-		return true;
+	if (t->inside) {
+		memcpy(poly, t->v, sizeof t->v);
+		tri_emit(self, src, poly, m, det, mul, t->tilt);
+		return;
 	}
 	/* the CPU path shows nothing beyond the bitmap's edge (a fill that does not repeat), the GPU would stretch the
 	   edge pixels: the triangle is cut to the bitmap here, once, for every player */
 	float cut[2][12][2];
-	memcpy(cut[0], uv, sizeof(float) * 6);
+	memcpy(cut[0], t->uv, sizeof(float) * 6);
 	int from = 0, n = 3;
 	n = Gpu_polyCut(cut[from], n, cut[1 - from], 0, 0, 1), from = 1 - from;
 	n = n > 0 ? Gpu_polyCut(cut[from], n, cut[1 - from], 0, (float)src->width, -1) : 0, from = 1 - from;
@@ -1048,7 +1691,27 @@ bool Gpu_triangle(BitmapData *self, const BitmapData *src, const Number v[6], co
 			float u = cut[from][at[j]][0], w = cut[from][at[j]][1];
 			poly[j][0] = (float)(m[0] * u + m[2] * w + m[4]), poly[j][1] = (float)(m[1] * u + m[3] * w + m[5]);
 		}
-		tri_emit(self, src, poly, m, det, mul);
+		tri_emit(self, src, poly, m, det, mul, t->tilt);
+	}
+}
+
+bool Gpu_triangle(BitmapData *self, const BitmapData *src, const Number v[6], const Number m[6], const Number mul[4], bool outsideClear, const float *tilt, bool draw)
+{
+	for (int i = 0; i < 4; i++) {
+		if (!isfinite(mul[i])) {
+			Gpu_trianglesRefused[2]++;
+			return false;
+		}
+	}
+	GpuTriangle t;
+	if (!Gpu_triangleAsk(self, src, v, m, outsideClear, &t)) {
+		return false;
+	}
+	if (tilt != NULL) {
+		memcpy(t.tilt, tilt, sizeof t.tilt);
+	}
+	if (draw) {
+		Gpu_triangleDraw(self, &t, mul);
 	}
 	return true;
 }
@@ -2689,6 +3352,17 @@ bool Gpu_draw(BitmapData *self, const BitmapData *source, const Matrix *matrix, 
 	return done;
 }
 
+/* the colour offsets the console draws: multipliers 0..1, a blend mode that takes the ordinary texel, and an alpha offset only
+   below 0 and in one colour (a shadow: the picture's alpha, less some of it, in black) */
+static bool offsets_on_gpu(const ColorTransform *ct, int blend)
+{
+	bool oneColour = ct->redMultiplier == 0 && ct->greenMultiplier == 0 && ct->blueMultiplier == 0 && ct->redOffset >= 0 && ct->greenOffset >= 0 && ct->blueOffset >= 0;
+	return (ct->alphaOffset == 0 || (ct->alphaOffset < 0 && oneColour)) &&
+		(blend == GPUBLEND_NORMAL || blend == GPUBLEND_ADD || blend == GPUBLEND_MULTIPLY || blend == GPUBLEND_SCREEN) && ct->redMultiplier >= 0 && ct->redMultiplier <= 1 &&
+		ct->greenMultiplier >= 0 && ct->greenMultiplier <= 1 && ct->blueMultiplier >= 0 && ct->blueMultiplier <= 1 &&
+		ct->alphaMultiplier >= 0 && ct->alphaMultiplier <= 1;
+}
+
 static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix *matrix, const ColorTransform *ct,
 	const char *blend, const Rectangle *clipRect, bool smoothing)
 {
@@ -2739,7 +3413,11 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 	}
 	set_target(self);
 	Matrix m = matrix ? *matrix : Matrix_new();
-	bool offsets = ct != NULL && (ct->redOffset != 0 || ct->greenOffset != 0 || ct->blueOffset != 0 || ct->alphaOffset != 0);
+	/* colour offsets go into the command (GpuCmd.off). Only what the console's combiner cannot do is made on the CPU
+	   (offsets_on_gpu). All of them were, at every frame for a picture that moves: the room
+	   and the people of Lume's first scene, 60 ms a frame in Azahar (2026-12-22; T: @gfx_offset_draw) */
+	bool anyOffset = ct != NULL && (ct->redOffset != 0 || ct->greenOffset != 0 || ct->blueOffset != 0 || ct->alphaOffset != 0);
+	bool offGpu = anyOffset && offsets_on_gpu(ct, Gpu_blendOf(blend)), offsets = anyOffset && !offGpu;
 	/* a clip of whole pixels around a picture that only scales and moves is a part of the source: recorded as that. (All of it
 	   went through the CPU and to the GPU again in every frame: the maps of the lower screens, 1.5 .. 2.7 ms each, 2026-12-03) */
 	bool part = clipRect != NULL && !offsets && m.b == 0 && m.c == 0 && m.a > 0 && m.d > 0 && clipRect->x == as3_floor(clipRect->x) &&
@@ -2858,6 +3536,9 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 	if (ct) {
 		c->tint[0] = (float)ct->redMultiplier, c->tint[1] = (float)ct->greenMultiplier;
 		c->tint[2] = (float)ct->blueMultiplier, c->tint[3] = (float)ct->alphaMultiplier;
+	}
+	if (offGpu) {
+		c->off[0] = (float)ct->redOffset, c->off[1] = (float)ct->greenOffset, c->off[2] = (float)ct->blueOffset, c->off[3] = (float)ct->alphaOffset;
 	}
 	c->blend = (uint8_t)Gpu_blendOf(blend);
 	use_right(c, source, (int)self->width);
@@ -3039,6 +3720,24 @@ bool Gpu_screenFilter(BitmapData *self)
 static void play_into(const GpuList *list, int from, int upto, BitmapData *dst, const BitmapData *target, bool rightEye, BitmapData **copy);
 static void play_image(const GpuCmd *c, BitmapData *dst, const BitmapData *src, float dx, bool opaque);
 
+/* a command with a clip for one eye: the clip where this eye has it; a fill becomes the part of it that is inside */
+static const GpuCmd *clip_for(const GpuCmd *c, bool rightEye, GpuCmd *own)
+{
+	if (!c->clipped) {
+		return c;
+	}
+	*own = *c;
+	own->clipX += rightEye ? c->clipDx : 0;
+	if (c->op == GPUCMD_FILL) {
+		float dx = rightEye ? c->dx : 0;
+		float x0 = fmaxf(c->fx + dx, own->clipX), x1 = fminf(c->fx + dx + c->fw, own->clipX + c->clipW);
+		float y0 = fmaxf(c->fy, c->clipY), y1 = fminf(c->fy + c->fh, c->clipY + c->clipH);
+		own->clipped = 0;
+		own->fx = x0 - dx, own->fy = y0, own->fw = x1 > x0 ? x1 - x0 : 0, own->fh = y1 > y0 ? y1 - y0 : 0;
+	}
+	return own;
+}
+
 /* one pixel of a picture at u, v (its own pixels, the middle of the first is 0.5), smoothed or not, 0 outside */
 static uint32_t field_texel(const BitmapData *s, float u, float v, bool smooth)
 {
@@ -3109,7 +3808,7 @@ static void play_bent(const GpuList *list, const GpuCmd *c, BitmapData *dst, con
 					x = fminf(x, ((float)(left + px) + 0.5f - (p[0] + p[2] * y) * g->scale) / (1 + p[1] * g->scale));
 				}
 				if (x >= l && x < r && y >= t && y < b) {
-					bent->pixels[py * w + px] = field_texel(src, (x - c->tx) / c->a, (y - c->ty) / c->d, true);
+					bent->pixels[py * w + px] = field_texel(src, (x - c->tx) / c->a, (y - c->ty) / c->d, c->smooth || !shape->crisp);
 				}
 			}
 		}
@@ -3140,7 +3839,7 @@ static void play_bent(const GpuList *list, const GpuCmd *c, BitmapData *dst, con
 				float at = q->x0 + (q->x1 - q->x0) * ((float)x + 0.5f - ql) / (qr - ql);
 				int px = x - left, py = y - topY;
 				if (px >= 0 && py >= 0 && px < w && py < h) {
-					bent->pixels[py * w + px] = field_texel(src, (at - c->tx) / c->a, ((float)y + 0.5f - c->ty) / c->d, true);
+					bent->pixels[py * w + px] = field_texel(src, (at - c->tx) / c->a, ((float)y + 0.5f - c->ty) / c->d, c->smooth || !shape->crisp);
 				}
 			}
 		}
@@ -3156,6 +3855,15 @@ static void play_tri(const GpuCmd *c, BitmapData *dst, const BitmapData *src, fl
 	}
 	Number v[6] = {c->tri[0] + dx, c->tri[1], c->tri[2] + dx, c->tri[3], c->tri[4] + dx, c->tri[5]};
 	Number m[6] = {c->a, c->b, c->c, c->d, c->tx + dx, c->ty}, mul[4] = {c->tint[0], c->tint[1], c->tint[2], c->tint[3]};
+	if (c->clipped) { /* drawn whole on a copy, of which the clip's part is taken (this is only the PC's player) */
+		Rectangle all = Rectangle_new(0, 0, dst->width, dst->height);
+		BitmapData *copy = BitmapData_new(dst->width, dst->height, dst->transparent, 0);
+		BitmapData_copyPixels(copy, dst, all, Point_new(0, 0), false);
+		GraphicsRaster_triangle(copy, v, src, m, mul);
+		BitmapData_copyPixels(dst, copy, Rectangle_new(c->clipX, c->clipY, c->clipW, c->clipH), Point_new(c->clipX, c->clipY), false);
+		BitmapData_dispose(copy);
+		return;
+	}
 	GraphicsRaster_triangle(dst, v, src, m, mul);
 }
 
@@ -3172,6 +3880,9 @@ static void play_eye(const GpuList *list, const GpuCmd *c, BitmapData *dst, cons
 /* after this command nothing is left of what was in the surface before (for both eyes) */
 static bool covers_surface(const GpuList *list, const GpuCmd *c, const BitmapData *surface)
 {
+	if (c->clipped) {
+		return false;
+	}
 	if (c->op == GPUCMD_IMAGE && c->segN > 0) { /* copies that are pieces of one command (Gpu_copyJoins), or strips (smaller) */
 		for (int k = 0; k < c->segN && c->sw >= surface->width && c->sh >= surface->height; k++) {
 			GpuCmd one = Gpu_segCmd(list, c, k);
@@ -3446,33 +4157,179 @@ bool Gpu_coversAll(const GpuList *list, const BitmapData *view)
 	return false;
 }
 
+static struct SceneKept {
+	GpuCmd c;
+	uint32_t serial, gen; /* the picture and its pixels (the collector may give its memory to another one) */
+} *sceneKept;
+static int sceneCount = -1, sceneCap, sceneShift; /* count -1: not known */
+
+void Gpu_sceneForget(void)
+{
+	sceneCount = -1;
+}
+
+bool Gpu_sceneAgain(const GpuList *list, const BitmapData *bottom)
+{
+	bool plain = list->matrixCount == 0, again = sceneCount >= 0 && sceneShift == Stereo_maxShift;
+	int n = 0;
+	for (int i = 0; i < list->count && plain; i++) {
+		const GpuCmd *c = &list->cmds[i];
+		if (c->target != NULL) {
+			again = false; /* a surface is painted: this scene is drawn, and remembered for the next frame */
+			continue;
+		}
+		if (bottom != NULL && c->view == bottom) {
+			continue;
+		}
+		/* (a shape's or strips' place in this frame's list says nothing: such a scene is drawn again) */
+		plain = (c->op == GPUCMD_FILL || (c->op == GPUCMD_IMAGE && c->src != NULL)) && c->right == NULL &&
+			c->field == 0 && c->segN == 0 && !c->deferred;
+		n++;
+	}
+	if (!plain) {
+		sceneCount = -1;
+		return false;
+	}
+	if (n > sceneCap) {
+		struct SceneKept *more = realloc(sceneKept, sizeof *more * (size_t)(n + 64));
+		if (more == NULL) {
+			sceneCount = -1;
+			return false;
+		}
+		sceneKept = more, sceneCap = n + 64;
+	}
+	again = again && n == sceneCount;
+	n = 0;
+	for (int i = 0; i < list->count; i++) {
+		const GpuCmd *c = &list->cmds[i];
+		if (c->target != NULL || (bottom != NULL && c->view == bottom)) {
+			continue;
+		}
+		struct SceneKept *k = &sceneKept[n++];
+		uint32_t serial = c->src != NULL ? c->src->serial : 0, gen = c->src != NULL ? c->src->gen : 0;
+		again = again && k->serial == serial && k->gen == gen && memcmp(&k->c, c, sizeof *c) == 0;
+		if (!again) {
+			k->c = *c, k->serial = serial, k->gen = gen;
+		}
+	}
+	sceneCount = n, sceneShift = Stereo_maxShift;
+	return again;
+}
+
 /* does the right eye see another picture of this surface? Something in it is shifted, and it is painted anew in this
    frame: one of its commands covers all of it (the first one had to, and to be an opaque fill: Fear Less! clears its
    canvas through a helper bitmap, and had no depth: 2026-12-03). Or it shows such a surface itself: a game may draw into a
    small canvas and copy that, larger, into the one on the stage (Naya's Quest, 2026-12-17; @stereo_chain). The
    platform's player and the PC's ask this */
-static bool surface_shifted(const GpuList *list, const BitmapData *surface, int depth)
+enum { SHIFTED = 2048, SHIFTED_CHAIN = 3 }; /* surfaces a frame (a power of two, half of them used); surfaces in surfaces */
+typedef struct {
+	const BitmapData *surface;
+	bool covered, own, yes, next;
+	bool read, reused, view;
+} ShiftedSurface;
+/* the answers for all surfaces of a list, found together: each used to read the whole list, and Super Mario 63's file menu
+   (2000 commands, 350 surfaces) took 300 ms a frame with 3D (Azahar, 2026-12-22) */
+static ShiftedSurface shiftedOf[SHIFTED];
+static int shiftedCount;
+static bool shiftedReused;
+
+static ShiftedSurface *shifted_entry(const BitmapData *surface, bool make)
 {
-	bool covered = false, shifted = false;
-	const BitmapData *asked = NULL;
-	for (int i = 0; i < list->count; i++) {
-		const GpuCmd *c = &list->cmds[i];
-		if (c->target != surface) {
-			continue;
+	uint32_t at = (uint32_t)(((uintptr_t)surface >> 4) * 2654435761u) >> 16;
+	for (;; at++) {
+		ShiftedSurface *s = &shiftedOf[at % SHIFTED];
+		if (s->surface == surface) {
+			return s;
 		}
-		covered = covered || covers_surface(list, c, surface);
-		shifted = shifted || c->dx != 0 || c->right != NULL || c->field != 0;
-		if (!shifted && depth > 0 && c->src != NULL && c->src->gpuSurface && c->src != surface && c->src != asked) {
-			asked = c->src;
-			shifted = surface_shifted(list, asked, depth - 1);
+		if (s->surface == NULL) {
+			if (!make || shiftedCount >= SHIFTED / 2) {
+				return NULL;
+			}
+			shiftedCount++;
+			s->surface = surface;
+			return s;
 		}
 	}
-	return covered && shifted;
+}
+
+static void shifted_find(const GpuList *list)
+{
+	AS3_SKIP_ROOT_ONCE(shiftedOf); /* (compared only: the list keeps the surfaces) */
+	memset(shiftedOf, 0, sizeof shiftedOf);
+	shiftedCount = 0;
+	shiftedReused = false;
+	for (int i = 0; i < list->count; i++) {
+		const GpuCmd *c = &list->cmds[i];
+		if (c->src != NULL && c->src->gpuSurface && c->src != c->target) {
+			ShiftedSurface *from = shifted_entry(c->src, false);
+			if (from != NULL) {
+				from->read = true;
+			}
+		}
+		ShiftedSurface *s = c->target != NULL ? shifted_entry(c->target, true) : NULL;
+		if (s != NULL) {
+			s->reused = s->reused || s->read;
+			s->view = s->view || (c->src != NULL && c->src->gpuView);
+			s->covered = s->covered || c->target->gpuScratch || covers_surface(list, c, c->target);
+			s->own = s->own || c->dx != 0 || c->right != NULL || c->field != 0 || (c->op == GPUCMD_TRI && (c->fx != 0 || c->fy != 0 || c->fw != 0));
+		}
+	}
+	bool any = false;
+	for (int k = 0; k < SHIFTED; k++) {
+		shiftedOf[k].yes = shiftedOf[k].next = shiftedOf[k].covered && shiftedOf[k].own;
+		shiftedOf[k].reused = shiftedOf[k].reused && shiftedOf[k].covered; /* (one that is not cleared would get its draws twice) */
+		shiftedReused = shiftedReused || shiftedOf[k].reused;
+		any = any || shiftedOf[k].yes;
+	}
+	for (int depth = 0; depth < SHIFTED_CHAIN && any; depth++) {
+		any = false;
+		for (int i = 0; i < list->count; i++) {
+			const GpuCmd *c = &list->cmds[i];
+			if (c->target == NULL || c->src == NULL || !c->src->gpuSurface || c->src == c->target) {
+				continue;
+			}
+			const ShiftedSurface *from = shifted_entry(c->src, false);
+			ShiftedSurface *s = from != NULL && from->yes ? shifted_entry(c->target, false) : NULL;
+			if (s != NULL && s->covered && !s->next) {
+				s->next = any = true;
+			}
+		}
+		for (int k = 0; k < SHIFTED; k++) {
+			shiftedOf[k].yes = shiftedOf[k].next;
+		}
+	}
+}
+
+static void shifted_ready(const GpuList *list)
+{
+	static const GpuList *of;
+	static const GpuCmd *cmds;
+	static int count = -1;
+	static uint32_t frame;
+	if (list != of || list->cmds != cmds || list->count != count || Gpu_frameNo != frame) {
+		of = list, cmds = list->cmds, count = list->count, frame = Gpu_frameNo;
+		shifted_find(list);
+	}
 }
 
 bool Gpu_surfaceShifted(const GpuList *list, const BitmapData *surface)
 {
-	return surface_shifted(list, surface, 3);
+	shifted_ready(list);
+	const ShiftedSurface *s = shifted_entry(surface, false);
+	return s != NULL && s->yes;
+}
+
+bool Gpu_surfaceReplayed(const GpuList *list, const BitmapData *surface, bool eye)
+{
+	shifted_ready(list);
+	const ShiftedSurface *s = shifted_entry(surface, false);
+	return s != NULL && (s->reused || (eye && (s->yes || s->view)));
+}
+
+bool Gpu_anyReused(const GpuList *list)
+{
+	shifted_ready(list);
+	return shiftedReused;
 }
 
 /* play_into: the surface composed last (Gpu_playSoftware forgets it: its place in the list says nothing about another
@@ -3506,7 +4363,8 @@ static void play_into(const GpuList *list, int from, int upto, BitmapData *dst, 
 			continue;
 		}
 		float dx = rightEye ? c->dx : 0;
-		GpuCmd own;
+		GpuCmd own, cut;
+		c = clip_for(c, rightEye, &cut);
 		if (rightEye && c->right != NULL) {
 			own = Gpu_rightCmd(c);
 			c = &own;
@@ -3570,6 +4428,9 @@ static void play_into(const GpuList *list, int from, int upto, BitmapData *dst, 
 			src = composedImage;
 		}
 		if (c->op == GPUCMD_TRI) {
+			if (rightEye) {
+				own = Gpu_triRight(c), c = &own;
+			}
 			play_tri(c, dst, src, dx);
 			continue;
 		}
@@ -3593,6 +4454,8 @@ static void play_into(const GpuList *list, int from, int upto, BitmapData *dst, 
 static void play_one(const GpuList *list, const GpuCmd *c, BitmapData *dst, const BitmapData *src, bool rightEye, bool replace)
 {
 	float dx = rightEye ? c->dx : 0;
+	GpuCmd cut;
+	c = clip_for(c, rightEye, &cut);
 	BITMAP_PIXELS(dst);
 	if (c->op == GPUCMD_MOSAIC) {
 		Gpu_mosaicPixels(dst, (int)c->color);
@@ -3640,6 +4503,71 @@ static void play_one(const GpuList *list, const GpuCmd *c, BitmapData *dst, cons
 	play_eye(list, c, dst, src, rightEye, true);
 }
 
+/* GPUBLEND_PLUS in the reference player (GPU filters' box blur accumulation): every channel adds in
+   premultiplied space; the surfaces' CPU pixels are straight alpha, so each destination pixel is converted
+   premultiplied -> sum -> straight. Source geometry is the plain scaled rectangle the filter commands record. */
+static void play_plus(const GpuCmd *c, BitmapData *dst, const BitmapData *src, float dx)
+{
+	if (src == NULL || dst == NULL || c->sw <= 0 || c->sh <= 0 || c->a <= 0 || c->d <= 0 || c->b != 0 || c->c != 0) {
+		return;
+	}
+	BITMAP_PIXELS((BitmapData *)src);
+	BITMAP_PIXELS(dst);
+	BITMAP_OWN(dst);
+	uint32_t *dpx = dst->pixels;
+	const uint32_t *spx = src->pixels;
+	if (dpx == NULL || spx == NULL) {
+		return;
+	}
+	float x0 = c->a * c->sx + c->tx + dx, y0 = c->d * c->sy + c->ty;
+	float x1 = x0 + c->a * c->sw, y1 = y0 + c->d * c->sh;
+	int ix0 = (int)ceilf(fminf(x0, x1) - 0.5f), ix1 = (int)ceilf(fmaxf(x0, x1) - 0.5f);
+	int iy0 = (int)ceilf(fminf(y0, y1) - 0.5f), iy1 = (int)ceilf(fmaxf(y0, y1) - 0.5f);
+	ix0 = ix0 < 0 ? 0 : ix0, iy0 = iy0 < 0 ? 0 : iy0;
+	ix1 = ix1 > dst->width ? dst->width : ix1, iy1 = iy1 > dst->height ? dst->height : iy1;
+	int sxlo = (int)floorf(c->sx), sylo = (int)floorf(c->sy);
+	int sxhi = (int)ceilf(c->sx + c->sw) - 1, syhi = (int)ceilf(c->sy + c->sh) - 1;
+	sxlo = sxlo < 0 ? 0 : sxlo, sylo = sylo < 0 ? 0 : sylo;
+	sxhi = sxhi >= src->width ? src->width - 1 : sxhi, syhi = syhi >= src->height ? src->height - 1 : syhi;
+	if (sxlo > sxhi || sylo > syhi) {
+		return;
+	}
+	float kr = c->tint[0] * c->tint[3], kg = c->tint[1] * c->tint[3], kb = c->tint[2] * c->tint[3], ka = c->tint[3];
+	for (int y = iy0; y < iy1; y++) {
+		int sy = (int)floorf(((float)y + 0.5f - c->ty) / c->d);
+		sy = sy < sylo ? sylo : sy > syhi ? syhi : sy;
+		const uint32_t *srow = spx + (size_t)sy * (size_t)src->width;
+		uint32_t *drow = dpx + (size_t)y * (size_t)dst->width;
+		for (int x = ix0; x < ix1; x++) {
+			int sx = (int)floorf(((float)x + 0.5f - c->tx - dx) / c->a);
+			sx = sx < sxlo ? sxlo : sx > sxhi ? sxhi : sx;
+			uint32_t s = srow[sx], d = drow[x];
+			float sa = (float)(s >> 24), da = (float)(d >> 24);
+			float sr = (float)((s >> 16) & 255) * sa / 255.0f, sg = (float)((s >> 8) & 255) * sa / 255.0f, sb = (float)(s & 255) * sa / 255.0f;
+			float dr = (float)((d >> 16) & 255) * da / 255.0f, dg = (float)((d >> 8) & 255) * da / 255.0f, db = (float)(d & 255) * da / 255.0f;
+			float na = da + sa * ka, nr = dr + sr * kr, ng = dg + sg * kg, nb = db + sb * kb;
+			na = na > 255.0f ? 255.0f : na;
+			nr = nr > 255.0f ? 255.0f : nr, ng = ng > 255.0f ? 255.0f : ng, nb = nb > 255.0f ? 255.0f : nb;
+			uint32_t oa = (uint32_t)(na + 0.5f);
+			uint32_t orr = oa == 0 ? 0 : (uint32_t)(nr * 255.0f / na + 0.5f);
+			uint32_t og = oa == 0 ? 0 : (uint32_t)(ng * 255.0f / na + 0.5f);
+			uint32_t ob = oa == 0 ? 0 : (uint32_t)(nb * 255.0f / na + 0.5f);
+			if (orr > 255) {
+				orr = 255;
+			}
+			if (og > 255) {
+				og = 255;
+			}
+			if (ob > 255) {
+				ob = 255;
+			}
+			drow[x] = (oa << 24) | (orr << 16) | (og << 8) | ob;
+		}
+	}
+	dst->solid = false;
+	dst->gen++;
+}
+
 /* an IMAGE command without strips into dst, reading src (the end of both players). opaque: an opaque source's
    alpha is set (the camera-view player) */
 static void play_image(const GpuCmd *c, BitmapData *dst, const BitmapData *src, float dx, bool opaque)
@@ -3647,17 +4575,36 @@ static void play_image(const GpuCmd *c, BitmapData *dst, const BitmapData *src, 
 	if (c->sw <= 0 || c->sh <= 0) {
 		return;
 	}
+	if (c->blend == GPUBLEND_PLUS) {
+		play_plus(c, dst, src, dx);
+		return;
+	}
 	/* the part from the first whole pixel (copyPixels floors the rectangle), placed there: a stretched strip of a
 	   DisplacementMapFilter starts between pixels. The same for whole-pixel rectangles (every other command) */
 	Number fsx = as3_floor(c->sx), fsy = as3_floor(c->sy);
-	BitmapData *part = BitmapData_new((int32_t)ceil(c->sx + c->sw - fsx), (int32_t)ceil(c->sy + c->sh - fsy), true, 0);
-	BitmapData_copyPixels(part, src, Rectangle_new(fsx, fsy, ceil(c->sx + c->sw - fsx), ceil(c->sy + c->sh - fsy)), Point_new(0, 0), false);
-	if (opaque && !src->transparent) { /* an opaque source (a camera picture) has no alpha to copy */
-		for (int32_t i = 0; i < part->width * part->height; i++)
-			part->pixels[i] |= 0xFF000000u;
+	int32_t pw = (int32_t)ceil(c->sx + c->sw - fsx), ph = (int32_t)ceil(c->sy + c->sh - fsy);
+	bool fullSrc = fsx == 0 && fsy == 0 && pw == src->width && ph == src->height;
+	bool ctIdentity = c->tint[0] == 1 && c->tint[1] == 1 && c->tint[2] == 1 && c->tint[3] == 1 && c->off[0] == 0 && c->off[1] == 0 && c->off[2] == 0 && c->off[3] == 0;
+	bool needPart = !fullSrc || (opaque && !src->transparent) || (c->blend == GPUBLEND_REPLACE && !ctIdentity);
+	BitmapData *part = NULL;
+	const BitmapData *drawSrc = src;
+	if (needPart) {
+		part = BitmapData_new(pw, ph, true, 0);
+		BitmapData_copyPixels(part, src, Rectangle_new(fsx, fsy, pw, ph), Point_new(0, 0), false);
+		drawSrc = part;
+	}
+	if (opaque && !src->transparent && part != NULL) { /* an opaque source (a camera picture) has no alpha to copy */
+		if (part->solid) {
+			part->solidColor |= 0xFF000000u;
+		} else {
+			BITMAP_PIXELS(part);
+			for (int32_t i = 0; i < part->width * part->height; i++) {
+				part->pixels[i] |= 0xFF000000u;
+			}
+		}
 	}
 	Matrix m = {c->a, c->b, c->c, c->d, c->a * fsx + c->c * fsy + c->tx + dx, c->b * fsx + c->d * fsy + c->ty};
-	ColorTransform ct = ColorTransform_new(c->tint[0], c->tint[1], c->tint[2], c->tint[3], 0, 0, 0, 0);
+	ColorTransform ct = ColorTransform_new(c->tint[0], c->tint[1], c->tint[2], c->tint[3], c->off[0], c->off[1], c->off[2], c->off[3]);
 	/* a stretched piece is clipped to its place (its whole pixels reach past it); a turned one has no upright place: that
 	   box cut FlxBloom's spinning squares and FlxTeroids' shots out of the PC's pictures (2026-12-03) */
 	bool upright = c->b == 0 && c->c == 0;
@@ -3680,19 +4627,27 @@ static void play_image(const GpuCmd *c, BitmapData *dst, const BitmapData *src, 
 		clipOn = true;
 	}
 	if (clipOn && (clipUse.width <= 0 || clipUse.height <= 0)) {
-		BitmapData_dispose(part);
+		if (part != NULL) {
+			BitmapData_dispose(part);
+		}
 		return;
 	}
 	if (c->blend == GPUBLEND_REPLACE && !stretched && !clipOn) {
-		replace_tint(part, c);
-		BitmapData_copyPixels(dst, part, Rectangle_new(0, 0, part->width, part->height), Point_new(m.tx, m.ty), false);
+		if (part != NULL) {
+			replace_tint(part, c);
+		}
+		BitmapData_copyPixels(dst, drawSrc, Rectangle_new(0, 0, drawSrc->width, drawSrc->height), Point_new(m.tx, m.ty), false);
 	} else if (c->blend == GPUBLEND_REPLACE) {
-		replace_tint(part, c);
-		BitmapData_drawReplacePixels(dst, part, &m, NULL, clipOn ? &clipUse : NULL, c->smooth); /* tint already applied */
+		if (part != NULL) {
+			replace_tint(part, c);
+		}
+		BitmapData_drawReplacePixels(dst, (BitmapData *)drawSrc, &m, NULL, clipOn ? &clipUse : NULL, c->smooth); /* tint already applied */
 	} else {
-		BitmapData_draw(dst, part, &m, &ct, Gpu_blendName(c->blend), clipOn ? &clipUse : NULL, c->smooth);
+		BitmapData_draw(dst, (BitmapData *)drawSrc, &m, ctIdentity ? NULL : &ct, Gpu_blendName(c->blend), clipOn ? &clipUse : NULL, c->smooth);
 	}
-	BitmapData_dispose(part);
+	if (part != NULL) {
+		BitmapData_dispose(part);
+	}
 }
 
 void Gpu_playSoftwareView(const GpuList *list, BitmapData *dst, const BitmapData *view, bool rightEye, bool surfaces)
@@ -3805,4 +4760,131 @@ int32_t NativePicture_gen(const BitmapData *bd)
 bool NativePicture_recorded(const BitmapData *bd)
 {
 	return Gpu_recording && bd != NULL && bd != Gpu_screen && (bd->gpuSurface || bd->gpuView);
+}
+
+/* RECTANGULAR MASKS. What a mask cuts is drawn into a layer, the mask into another, and their product is shown: two
+   surfaces for each masked object, and on the CPU where video memory has no room for them. Every day the same dream has all
+   it shows under masks as large as its room: 420 to 470 ms a frame in Azahar (2026-12-22). Its masks, and many games', are
+   upright rectangles, and the GPU cuts to those by itself: the commands recorded in between get the rectangle.
+   ADAPTATION: the edge is a whole pixel of the screen, where Flash mixes one that is covered in part. */
+#define CLIPS 16
+static struct { BitmapData *target, *view; float x, y, w, h; int first, segs; int16_t dx; } clips[CLIPS]; /* (empty between frames) */
+static int clipDepth;
+
+bool NativePicture_clipBegin(BitmapData *bd, double x, double y, double w, double h)
+{
+	if (!Gpu_maskLayers || clipDepth == CLIPS || !Gpu_recording || bd == NULL || !active(bd) || Gpu_list.filterAt >= 0) {
+		return false;
+	}
+	set_target(bd);
+	clips[clipDepth].target = current_target, clips[clipDepth].view = current_view;
+	clips[clipDepth].x = (float)x, clips[clipDepth].y = (float)y, clips[clipDepth].w = (float)w, clips[clipDepth].h = (float)h;
+	clips[clipDepth].first = Gpu_list.count;
+	clips[clipDepth].dx = (int16_t)shift_of(current_target);
+	clipDepth++;
+	tail.at = -1; /* no command from outside goes on inside */
+	return true;
+}
+
+/* nothing of the command is inside the clip, for either eye (only where that is easy to say) */
+static bool clip_misses(const GpuCmd *c)
+{
+	if (c->segN > 0 || c->field != 0 || c->right != NULL) {
+		return false;
+	}
+	float x0, y0, x1, y1;
+	if (c->op == GPUCMD_IMAGE) {
+		float cx = c->a * (c->sx + c->sw / 2) + c->c * (c->sy + c->sh / 2) + c->tx, cy = c->b * (c->sx + c->sw / 2) + c->d * (c->sy + c->sh / 2) + c->ty;
+		float rx = (fabsf(c->a) * c->sw + fabsf(c->c) * c->sh) / 2, ry = (fabsf(c->b) * c->sw + fabsf(c->d) * c->sh) / 2;
+		x0 = cx - rx, x1 = cx + rx, y0 = cy - ry, y1 = cy + ry;
+	} else if (c->op == GPUCMD_FILL) {
+		x0 = c->fx, y0 = c->fy, x1 = x0 + c->fw, y1 = y0 + c->fh;
+	} else {
+		return false;
+	}
+	float dx = (float)(c->dx - c->clipDx);
+	return fmaxf(x1, x1 + dx) < c->clipX - 1 || fminf(x0, x0 + dx) > c->clipX + c->clipW + 1 || y1 < c->clipY - 1 || y0 > c->clipY + c->clipH + 1;
+}
+
+void NativePicture_clipEnd(void)
+{
+	if (clipDepth == 0) {
+		return;
+	}
+	clipDepth--;
+	tail.at = -1;
+	BitmapData *target = clips[clipDepth].target, *view = clips[clipDepth].view;
+	float x0 = clips[clipDepth].x, y0 = clips[clipDepth].y, x1 = x0 + clips[clipDepth].w, y1 = y0 + clips[clipDepth].h;
+	int keep = clips[clipDepth].first;
+	for (int i = keep; i < Gpu_list.count; i++) {
+		GpuCmd *c = &Gpu_list.cmds[i];
+		if (c->target == target && c->view == view && (c->op == GPUCMD_IMAGE || c->op == GPUCMD_FILL || c->op == GPUCMD_TRI)) {
+			float cx0 = x0, cy0 = y0, cx1 = x1, cy1 = y1;
+			if (c->clipped) { /* a clip of its own, or of a mask inside this one: what both show */
+				cx0 = fmaxf(cx0, c->clipX), cy0 = fmaxf(cy0, c->clipY);
+				cx1 = fminf(cx1, c->clipX + c->clipW), cy1 = fminf(cy1, c->clipY + c->clipH);
+			} else {
+				c->clipDx = clips[clipDepth].dx;
+			}
+			c->clipped = 1;
+			c->clipX = cx0, c->clipY = cy0, c->clipW = cx1 > cx0 ? cx1 - cx0 : 0, c->clipH = cy1 > cy0 ? cy1 - cy0 : 0;
+			if (c->clipW == 0 || c->clipH == 0 || clip_misses(c)) {
+				continue; /* it goes from the list: its picture need not be a texture */
+			}
+		}
+		if (keep != i) {
+			Gpu_list.cmds[keep] = *c;
+		}
+		keep++;
+	}
+	if (keep < Gpu_list.count) {
+		memset(Gpu_list.cmds + keep, 0, sizeof *Gpu_list.cmds * (size_t)(Gpu_list.count - keep));
+		Gpu_list.count = keep;
+	}
+	clips[clipDepth].target = clips[clipDepth].view = NULL;
+}
+
+int32_t NativePicture_solidEdges(const BitmapData *bd)
+{
+	if (bd == NULL || bd->width < 3 || bd->height < 3) {
+		return -1;
+	}
+	if (!bd->transparent) {
+		return 0;
+	}
+	const uint32_t *px = BitmapData_pixelsNow((BitmapData *)bd);
+	if (px == NULL) {
+		return -1;
+	}
+	int w = bd->width, h = bd->height, edges = 0, full = (int)(px[w + 1] >> 24); /* (what the edges are measured by) */
+	if (full == 0) {
+		return -1;
+	}
+	for (int y = 1; y < h - 1; y++) {
+		for (int x = 1; x < w - 1; x++) {
+			if ((int)(px[y * w + x] >> 24) != full) {
+				return -1;
+			}
+		}
+	}
+	const int from[4] = {w, 1, w + w - 1, (h - 1) * w + 1}, step[4] = {w, 1, w, 1}, count[4] = {h - 2, w - 2, h - 2, w - 2};
+	for (int e = 0; e < 4; e++) {
+		int a = (int)(px[from[e]] >> 24);
+		for (int k = 1; k < count[e]; k++) { /* (one step of rounding: the drawing tool's) */
+			int b = (int)(px[from[e] + k * step[e]] >> 24);
+			if (b - a > 1 || a - b > 1) {
+				return -1;
+			}
+		}
+		edges |= (a >= full - 1 ? 0 : a * 2 >= full ? 1 : 2) << (2 * e);
+	}
+	/* a corner is covered as much as its two edges together: one that is less is round */
+	const int corner[4] = {0, w - 1, (h - 1) * w, h * w - 1}, side[4] = {0, 2, 0, 2}, flat[4] = {1, 1, 3, 3};
+	for (int k = 0; k < 4; k++) {
+		int both = (int)(px[from[side[k]]] >> 24) * (int)(px[from[flat[k]]] >> 24) / full;
+		if ((int)(px[corner[k]] >> 24) < both - 24) {
+			return -1;
+		}
+	}
+	return edges;
 }

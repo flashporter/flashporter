@@ -1,6 +1,7 @@
 /* flash.geom.Point / Rectangle / Matrix / ColorTransform methods (the Flash documentation's rules).
  * The objects are the engine's structs (flash.h); the AS3 methods are found by their C names
  * (tools/as2c/model.py derive_builtin_methods: Class_method(Class *self, ...)). */
+#include <string.h>
 #include "flash.h"
 
 /* ---- Point ---------------------------------------------------------------------------------- */
@@ -171,4 +172,92 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c)
 	t->redOffset = (c >> 16) & 255;
 	t->greenOffset = (c >> 8) & 255;
 	t->blueOffset = c & 255;
+}
+
+/* ---- the methods of a Point / Rectangle held as an untyped value (as3rt.c dyn_callv) */
+
+static Number geom_num(int argc, const Any *argv, int i)
+{
+	return i < argc ? any_to_num(argv[i]) : 0;
+}
+
+/* a Point or a Rectangle argument; null, or another kind of value: TypeError #1009, as reading its x is in Flash */
+static const void *geom_arg(int argc, const Any *argv, int i, int tag)
+{
+	const void *p = i < argc && argv[i].tag == tag ? argv[i].u.p : NULL;
+	return AS3_NN(const void *, p);
+}
+
+static bool point_call(Point *p, const char *name, int argc, const Any *argv, Any *out)
+{
+	*out = ANY_UNDEF;
+	if (strcmp(name, "clone") == 0) {
+		*out = any_point(Point_clone(p));
+	} else if (strcmp(name, "add") == 0) {
+		*out = any_point(Point_add(p, geom_arg(argc, argv, 0, ANY_T_POINT)));
+	} else if (strcmp(name, "subtract") == 0) {
+		*out = any_point(Point_subtract(p, geom_arg(argc, argv, 0, ANY_T_POINT)));
+	} else if (strcmp(name, "equals") == 0) {
+		*out = any_bool(Point_equals(p, geom_arg(argc, argv, 0, ANY_T_POINT)));
+	} else if (strcmp(name, "offset") == 0) {
+		Point_offset(p, geom_num(argc, argv, 0), geom_num(argc, argv, 1));
+	} else if (strcmp(name, "setTo") == 0) {
+		Point_setTo(p, geom_num(argc, argv, 0), geom_num(argc, argv, 1));
+	} else if (strcmp(name, "copyFrom") == 0) {
+		Point_copyFrom(p, geom_arg(argc, argv, 0, ANY_T_POINT));
+	} else if (strcmp(name, "normalize") == 0) {
+		Point_normalize(p, geom_num(argc, argv, 0));
+	} else {
+		return false;
+	}
+	return true;
+}
+
+static bool rectangle_call(Rectangle *r, const char *name, int argc, const Any *argv, Any *out)
+{
+	*out = ANY_UNDEF;
+	if (strcmp(name, "clone") == 0) {
+		*out = any_rect(Rectangle_clone(r));
+	} else if (strcmp(name, "isEmpty") == 0) {
+		*out = any_bool(Rectangle_isEmpty(r));
+	} else if (strcmp(name, "contains") == 0) {
+		*out = any_bool(Rectangle_contains(r, geom_num(argc, argv, 0), geom_num(argc, argv, 1)));
+	} else if (strcmp(name, "containsPoint") == 0) {
+		*out = any_bool(Rectangle_containsPoint(r, geom_arg(argc, argv, 0, ANY_T_POINT)));
+	} else if (strcmp(name, "containsRect") == 0) {
+		*out = any_bool(Rectangle_containsRect(r, geom_arg(argc, argv, 0, ANY_T_RECT)));
+	} else if (strcmp(name, "intersects") == 0) {
+		*out = any_bool(Rectangle_intersects(r, geom_arg(argc, argv, 0, ANY_T_RECT)));
+	} else if (strcmp(name, "intersection") == 0) {
+		*out = any_rect(Rectangle_intersection(r, geom_arg(argc, argv, 0, ANY_T_RECT)));
+	} else if (strcmp(name, "union") == 0) {
+		*out = any_rect(Rectangle_union(r, geom_arg(argc, argv, 0, ANY_T_RECT)));
+	} else if (strcmp(name, "equals") == 0) {
+		*out = any_bool(Rectangle_equals(r, geom_arg(argc, argv, 0, ANY_T_RECT)));
+	} else if (strcmp(name, "offset") == 0) {
+		Rectangle_offset(r, geom_num(argc, argv, 0), geom_num(argc, argv, 1));
+	} else if (strcmp(name, "offsetPoint") == 0) {
+		Rectangle_offsetPoint(r, geom_arg(argc, argv, 0, ANY_T_POINT));
+	} else if (strcmp(name, "inflate") == 0) {
+		Rectangle_inflate(r, geom_num(argc, argv, 0), geom_num(argc, argv, 1));
+	} else if (strcmp(name, "inflatePoint") == 0) {
+		Rectangle_inflatePoint(r, geom_arg(argc, argv, 0, ANY_T_POINT));
+	} else if (strcmp(name, "copyFrom") == 0) {
+		Rectangle_copyFrom(r, geom_arg(argc, argv, 0, ANY_T_RECT));
+	} else if (strcmp(name, "setTo") == 0) {
+		Rectangle_setTo(r, geom_num(argc, argv, 0), geom_num(argc, argv, 1), geom_num(argc, argv, 2), geom_num(argc, argv, 3));
+	} else if (strcmp(name, "setEmpty") == 0) {
+		Rectangle_setEmpty(r);
+	} else {
+		return false;
+	}
+	return true;
+}
+
+bool As3_geomCall(Any object, const char *name, int argc, const Any *argv, Any *out)
+{
+	if (object.u.p == NULL) {
+		return false;
+	}
+	return object.tag == ANY_T_POINT ? point_call(object.u.p, name, argc, argv, out) : rectangle_call(object.u.p, name, argc, argv, out);
 }

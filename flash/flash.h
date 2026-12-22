@@ -37,6 +37,12 @@ typedef struct ColorTransform {
 	Number redOffset, greenOffset, blueOffset, alphaOffset;
 } ColorTransform;
 
+/* A class extending ColorTransform (as2c; Bite Jacker's fl.motion.Color): an object (its class first)
+   whose fields are also one ColorTransform value, colorTransform_, for the C functions that take one */
+#define COLORTRANSFORM_FIELDS AS3_OBJECT_FIELDS union { ColorTransform colorTransform_; struct { \
+	Number redMultiplier, greenMultiplier, blueMultiplier, alphaMultiplier; \
+	Number redOffset, greenOffset, blueOffset, alphaOffset; }; };
+
 /* toString of the value structs (Flash's text; null for a null one). As a String or a Number they have no
    class header to read (code scan KS-03, T_ScanStruct) */
 const char *Point_toString(const Point *p);
@@ -61,6 +67,7 @@ static inline Rectangle Rectangle_new(Number x, Number y, Number w, Number h) { 
    (POINT_FIELDS / RECTANGLE_FIELDS: its class first), not a plain Point / Rectangle value */
 typedef struct PointObject { POINT_FIELDS } PointObject;
 typedef struct RectangleObject { RECTANGLE_FIELDS } RectangleObject;
+typedef struct ColorTransformObject { COLORTRANSFORM_FIELDS } ColorTransformObject;
 static inline void Point_ctor(Point *self, Number x, Number y)
 {
 	PointObject *o = (PointObject *)(void *)self;
@@ -71,6 +78,15 @@ static inline void Rectangle_ctor(Rectangle *self, Number x, Number y, Number w,
 	RectangleObject *o = (RectangleObject *)(void *)self;
 	o->x = x, o->y = y, o->width = w, o->height = h;
 }
+static inline void ColorTransform_ctor(ColorTransform *self, Number redMultiplier, Number greenMultiplier,
+	Number blueMultiplier, Number alphaMultiplier, Number redOffset, Number greenOffset, Number blueOffset,
+	Number alphaOffset)
+{
+	ColorTransformObject *o = (ColorTransformObject *)(void *)self;
+	o->redMultiplier = redMultiplier, o->greenMultiplier = greenMultiplier, o->blueMultiplier = blueMultiplier;
+	o->alphaMultiplier = alphaMultiplier, o->redOffset = redOffset, o->greenOffset = greenOffset;
+	o->blueOffset = blueOffset, o->alphaOffset = alphaOffset;
+}
 /* `new Point(x, y)` / `new Rectangle(...)` kept as an object reference (code translated by as2c) */
 Point *Point_alloc(Number x, Number y);
 /* flash.display.Bitmap: only the holder of a BitmapData (what `new EmbeddedImage()` gives) */
@@ -78,8 +94,9 @@ struct BitmapData;
 extern const As3Class NativeBitmap_class;
 /* the parent class of a class extending BitmapData (a plain BitmapData has klass NULL) */
 extern const As3Class BitmapData_class;
-/* the parent classes of a class extending Point / Rectangle (POINT_FIELDS / RECTANGLE_FIELDS) */
-extern const As3Class Point_class, Rectangle_class;
+/* the parent classes of a class extending Point / Rectangle / ColorTransform (POINT_FIELDS /
+   RECTANGLE_FIELDS / COLORTRANSFORM_FIELDS) */
+extern const As3Class Point_class, Rectangle_class, Matrix_class, ColorTransform_class;
 typedef struct NativeBitmap {
 	AS3_OBJECT_FIELDS
 	struct BitmapData *bitmapData;
@@ -189,6 +206,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	uint32_t *pixels; /* width*height, row-major, 0xAARRGGBB unpremultiplied */ \
 	uint32_t gen;     /* bumped on every pixel write (GPU texture cache) */ \
 	void *gpu;        /* platform texture, owned by the GPU backend */ \
+	void *gpuHalf;    /* ... of this picture at half its size, for where it is drawn that small (platform/3ds/gpu.c half_wanted) */ \
 	uint32_t gpuGen;  /* gen the texture was uploaded from */ \
 	bool gpuLost;     /* set by the platform: the GPU surface could not be made, its content must be drawn again */ \
 	bool gpuSurface;  /* composed on the GPU: draws into it are recorded, not rasterised (e.g. PlayState.darkness) */ \
@@ -204,6 +222,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	float ctMul[4];   /* ... carry it as a tint (a, r, g, b); a CPU use applies it first (BITMAP_SETTLE) */ \
 	uint32_t ctFrame; /* ... the recorded frame it was last drawn in with that tint (gpu.c) */ \
 	uint32_t gpuReadFrame; /* the recorded frame a command took it as its source (gpu.c use_src), 0 none */ \
+	bool gpuScratch;  /* a filter's surface (flash/gpu.c filterPool): painted anew for every object of a frame */ \
 	bool gpuNoAuto;   /* turned back: stays a CPU bitmap (until it was left alone for a while: flash/gpu.c quiet_again) */ \
 	uint8_t backTimes; /* how often pixel writes turned it back: it waits longer each time */ \
 	uint16_t backQuiet; /* ... the frames in a row it was shown without one */ \
@@ -214,6 +233,13 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	uint32_t gpuRoomTried; /* the frame it last asked (once a frame) */ \
 	bool stageCanvas; /* shown by a Bitmap of the display list (flash/gpu.c Gpu_stageBitmap) */ \
 	bool gpuWhole;    /* drawn smoothed once: its 3DS texture is not split into power-of-two pieces (seams) */ \
+	uint8_t stage3dFormat; /* Stage3D texture format tag: 0 RGBA8, 1 RGB565, 2 RGBA4 */ \
+	bool stage3dMipmap; /* Stage3D texture asked for a mip chain (uploadFromBitmapData miplevel > 0) */ \
+	const char *embedName; /* embedded picture path while untouched (build-time pre-swizzled .swz lookup) */ \
+	uint32_t embedGen; /* gen of the untouched embedded pixels */ \
+	bool away;        /* its pixels were given back (Embed_rest): in its file, and its texture still on the GPU */ \
+	bool texDirtyValid; /* Stage3D dynamic texture: a changed rectangle is recorded (texDirtyX/Y/W/H) */ \
+	int32_t texDirtyX, texDirtyY, texDirtyW, texDirtyH; \
 	uint8_t gpuLostTimes; /* how often no surface could be made for it (flash/gpu.c lost) */ \
 	uint32_t recGen;  /* the part of gen that drawing calls the GPU can record made (fill, copy, draw) */ \
 	uint32_t shownRec; /* recGen when it was last drawn */ \
@@ -227,7 +253,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	bool pixelsShared; /* views look at these pixels: a write makes them this bitmap's own first */ \
 	uint8_t viewUnshares; /* how often a write had to copy them: written often, it gets no more views */ \
 	bool viewAsked; /* a small part of it was copied once: the next small part is a view (flash.c copy_as_view) */ \
-	uint32_t *packed; /* while pixels == NULL: PACKED (flash.h): [colours][palette][an index byte a pixel] */ \
+	uint32_t *packed; /* while pixels == NULL: PACKED (Packed_open): its colours, then an index byte a pixel */ \
 	struct { /* PACKED (flash.c): the list of bitmaps that may be packed, and when (audit T1: grouped) */ \
 		uint32_t slot; /* its place + 1 in that list, 0 = none */ \
 		uint32_t gen; /* gen when last seen by BitmapData_packIdle */ \
@@ -235,13 +261,20 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 		uint32_t seen; /* BitmapData_packIdle's frame when idle was last brought up to date */ \
 		uint8_t again; /* how often it was unpacked soon after: it waits longer each time */ \
 		bool never; /* more than 256 colours: not packed (until it changes) */ \
+		bool keep; /* never packed: a video's, whose next picture needs the same room again */ \
 		bool used; /* its pixels were needed (BITMAP_PIXELS, BITMAP_SETTLE) since packIdle last saw it */ \
 		uint32_t *old; /* the packed block it had before its pixels were made again: packed again at once if */ \
 		uint32_t oldGen; /* ... gen is still this (views may still look at that block) */ \
 	} pack; \
+	uint8_t *etc;     /* while pixels == NULL: a Stage3D texture's ETC1 blocks (Stage3DRender_textureFromETC1), level after \
+	                     level; only the Stage3D renderers see such a bitmap */ \
+	uint8_t etcLevels; /* ... how many levels: each half as large as the one before, 8x8 the smallest */ \
+	bool etcAlpha;    /* ... every level's colours are followed by its alpha as a grey ETC1 picture */ \
 	bool viewPacked; /* a view whose block is a PACKED one (viewStride: its row length) */ \
 	uint32_t viewSlot; /* its place + 1 in the list of views (flash.c), 0 = none */ \
 	const void *viewOf; /* a view: the BitmapData whose block it looks at (the GPU draws the view from its texture) */ \
+	const void *packedOf; /* PACKED: the bitmap this block was first read for (flash.c embed_packed); while both have it, the GPU \
+	                         takes that one's texture (gpu.c use_src) */ \
 	const void *gpuAlias; /* a whole copy of this GPU surface (gpu.c alias_of): drawn from it */ \
 	uint32_t aliasSeq;   /* ... its drawSeq at the copy: it holds while nothing was drawn into the surface since */ \
 	uint32_t drawSeq;    /* how often something was recorded into this surface (gpu.c set_target) */ \
@@ -255,6 +288,8 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	struct BitmapData *cpuPatch; /* ... the bitmap that command draws: it has the same pixels */ \
 	struct BitmapData *whiteMask; /* this bitmap's alpha with white colours, for views painted one colour (flash.c) */ \
 	uint32_t whiteGen;   /* ... this bitmap's gen when it was made */ \
+	struct BitmapData *quarter; /* this bitmap at a quarter of its size, for triangles seen from afar (gpu.c quarter_of) */ \
+	uint32_t quarterGen, quarterFrame, quarterUsed; /* ... this bitmap's gen and the frame when it was made; the last frame it was drawn */ \
 	struct BitmapData *stamped; /* a part of this bitmap in a clear one of another size (flash.c copy_as_stamp) */ \
 	int32_t stampAt[6];  /* ... the part (x, y, width, height) and that size */ \
 	uint32_t stampGen;   /* ... this bitmap's gen when it was made */ \
@@ -287,9 +322,28 @@ static inline void BitmapData_fillSpan(uint32_t *p, uint32_t color, int32_t n)
 			"subs %1, %1, #8\n\tbne 1b\n"
 			: "+r"(p), "+r"(k) : "r"(color) : "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "cc", "memory");
 	}
+#elif defined(_M_X64) || defined(__x86_64__)
+	if (n >= 8) {
+		uint64_t pair = (uint64_t)color | ((uint64_t)color << 32);
+		uint64_t *p64 = (uint64_t *)p;
+		int32_t q = n >> 1;
+		int32_t i = 0;
+		for (; i + 4 <= q; i += 4) {
+			p64[i] = pair;
+			p64[i + 1] = pair;
+			p64[i + 2] = pair;
+			p64[i + 3] = pair;
+		}
+		for (; i < q; i++) {
+			p64[i] = pair;
+		}
+		p += q << 1;
+		n &= 1;
+	}
 #endif
-	while (n-- > 0)
+	while (n-- > 0) {
 		*p++ = color;
+	}
 }
 
 /* every write into a bitmap's CPU pixels. A bitmap that became a GPU surface by itself (Gpu_autoSurfaces)
@@ -326,6 +380,7 @@ void BitmapData_settleNow(struct BitmapData *bd);
    tests' own main. */
 extern bool BitmapData_lazyPixels;
 uint32_t *BitmapData_pixelsNow(const struct BitmapData *bd);
+extern void (*BitmapData_etcRead)(const struct BitmapData *bd, uint32_t *px); /* flash/stage3d_render.c: bd->etc's first level */
 #define BITMAP_PIXELS(bd) do { if ((bd) != NULL && (bd)->pixels == NULL) BitmapData_pixelsNow((const struct BitmapData *)(bd)); BITMAP_USED(bd); BITMAP_CHECK(bd, "PIXELS"); } while (0)
 /* VIEWS (copy on write): a copyPixels of a whole lazy bitmap from a part of another one (Flixel's calcFrame:
    a sprite's frame from its sheet into _framePixels) copies nothing. The bitmap keeps pixels == NULL and
@@ -343,12 +398,65 @@ void BitmapData_unshare(struct BitmapData *bd);
    3DS: most of the heap the game had left to work in (2026-11-22). BitmapData_packIdle: once a frame,
    between frames (platform). */
 void BitmapData_packIdle(void);
+/* A packed block: [colours][the colours][an index byte a pixel]; or, for a picture of more than 256 colours,
+   PACKED_SQUARES: every square of 32x32 pixels has its own 256 at most:
+   [PACKED_SQUARES | colours][width][height][a square's first colour ...][the colours][an index byte a pixel].
+   Big Pixel Racing's track (2880x2321, 11,201 colours): 6.7 MB, not 25.5. Made by tools/argb_squares.py.
+   PACKED_PATCHED (with PACKED_SQUARES): such a picture with a few squares changed by the program (flash.c squares_changed):
+   [flags][width][height][words in this block][the block of the rest: a pointer, PATCH_BASE][a square's place in this block,
+   0 = as in the rest ...][the changed squares: its colours' number, the colours, 32x32 index bytes]. A second whole block was
+   7.6 MB for the start line on that track: out of memory with 64 MB (Azahar, 2026-12-22).
+   Read through the functions below, never by hand. */
+#define PACKED_SQUARES 0x80000000u
+#define PACKED_PATCHED 0x40000000u
+#define PATCH_BASE 4 /* words: on 8 bytes, where the collector looks for pointers */
+#define PATCH_TABLE 6
+#define PACKED_SHIFT 5
+typedef struct PackedPixels {
+	const uint32_t *pal, *first; /* first: a square's first colour in pal; NULL: one palette for all */
+	const uint8_t *ix;
+	int32_t stride, across;
+	const uint32_t *patch; /* PACKED_PATCHED: this block, or NULL */
+} PackedPixels;
+static inline PackedPixels Packed_open(const uint32_t *block, int32_t stride)
+{
+	const uint32_t *patch = NULL;
+	if ((block[0] & PACKED_SQUARES) != 0 && (block[0] & PACKED_PATCHED) != 0) {
+		patch = block;
+		block = *(const uint32_t *const *)(const void *)(patch + PATCH_BASE);
+	}
+	PackedPixels p = {block + 1, NULL, (const uint8_t *)(block + 1 + (block[0] & ~PACKED_SQUARES)), stride, 0, patch};
+	if ((block[0] & PACKED_SQUARES) != 0) {
+		int32_t side = 1 << PACKED_SHIFT;
+		p.across = (stride + side - 1) >> PACKED_SHIFT;
+		p.first = block + 3;
+		p.pal = p.first + (size_t)p.across * (size_t)(((int32_t)block[2] + side - 1) >> PACKED_SHIFT);
+		p.ix = (const uint8_t *)(p.pal + (block[0] & ~PACKED_SQUARES));
+	}
+	return p;
+}
+static inline uint32_t Packed_at(const PackedPixels *p, int32_t x, int32_t y)
+{
+	if (p->patch != NULL) {
+		uint32_t at = p->patch[PATCH_TABLE + (size_t)(y >> PACKED_SHIFT) * (size_t)p->across + (size_t)(x >> PACKED_SHIFT)];
+		if (at != 0) {
+			const uint32_t *q = p->patch + at;
+			const int32_t side = 1 << PACKED_SHIFT;
+			return q[1 + ((const uint8_t *)(q + 1 + q[0]))[(y & (side - 1)) * side + (x & (side - 1))]];
+		}
+	}
+	uint32_t i = p->ix[(size_t)y * (size_t)p->stride + (size_t)x];
+	return p->pal[p->first == NULL ? i : i + p->first[(size_t)(y >> PACKED_SHIFT) * (size_t)p->across + (size_t)(x >> PACKED_SHIFT)]];
+}
+/* a part of the picture as 32-bit pixels */
+void Packed_read(const PackedPixels *p, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t *out, int32_t outStride);
+size_t Packed_bytes(const uint32_t *block, int32_t width, int32_t height);
 extern bool BitmapData_packing; /* on in translated games (platform/flash); FLASH_NO_PACK=1 turns it off on the PC */
 /* the image cache's limit in bytes (flash.c, small decoded images kept between Embed_bitmapData calls): the
    platform makes it smaller when the console gave the program little memory */
 extern size_t Embed_cacheBytes;
 /* no pixels and nothing to make them from but its colour (lazyColor): not a view, not packed */
-#define BITMAP_ONE_COLOUR(bd) ((bd)->pixels == NULL && (bd)->viewPixels == NULL && (bd)->packed == NULL)
+#define BITMAP_ONE_COLOUR(bd) ((bd)->pixels == NULL && (bd)->viewPixels == NULL && (bd)->packed == NULL && !(bd)->away)
 extern void (*BitmapData_viewHook)(const struct BitmapData *bd); /* diagnosis: a view's pixels are made (PC FLASH_VIEW_TRACE) */
 #define BITMAP_OWN(bd) do { if ((bd)->pixelsShared) BitmapData_unshare(bd); BITMAP_CHECK(bd, "OWN"); } while (0)
 /* A bitmap a command recorded in this frame draws from, written by the CPU before the frame is played: the
@@ -378,6 +486,7 @@ uint32_t Flash_divSmall(uint32_t x, uint32_t d);
 bool BitmapData_hitTest(const BitmapData *self, Point firstPoint, uint32_t firstAlphaThreshold, Point secondPoint);
 void BitmapData_setPixel(BitmapData *self, int32_t x, int32_t y, uint32_t color);
 void BitmapData_setPixel32(BitmapData *self, int32_t x, int32_t y, uint32_t color);
+void BitmapData_scroll(BitmapData *self, int32_t x, int32_t y);
 /* Source-over of one unpremultiplied pixel (shared by the rasterisers). */
 uint32_t BitmapData_blendOver(uint32_t src, uint32_t dst, bool dstTransparent);
 void BitmapData_fillRect(BitmapData *self, Rectangle rect, uint32_t color);
@@ -444,9 +553,19 @@ typedef struct StereoField {
 	uint32_t version;           /* another number whenever the grid holds something else, so that the work done for it is kept; 0: none is kept */
 	int planes;                 /* 2 or 3: no grid but a body with so many flat faces (a box: its top and its two sides), and the shift */
 	float plane[3][3];          /* at a place is the largest of at, perX, perY. Exact at the edges, and three quads where a grid has hundreds */
+	bool crisp;                 /* pixel art: the right eye's picture is made of whole pixels too, not smoothed between them. Smoothed, a line
+	                               one pixel wide became two dim ones, and two pieces that touch let what is behind them through (dark
+	                               lines on a wall of tiles). A picture under one shift (no perX, perY) stays exactly as it is */
 } StereoField;
 void Stereo_field(const StereoField *field); /* (copied, but not its grid) */
 const StereoField *Stereo_fieldNow(void);    /* NULL: none */
+/* A FACE OF A 3D SCENE (Papervision3D draws each as a bitmap fill of a Graphics): the bitmap fills begun until Stereo_face(NULL)
+   have a right-eye shift that is a plane through three corners: x, y (in the shape's coordinates, as its lineTo takes them) and
+   shift (pixels at a Stereo_maxShift of 8, + is behind the screen, parts of a pixel count), nine numbers in all. In a picture made
+   by perspective the shift of a flat face, k * (1 - d0 / distance), IS such a plane, so the depth is exact, and faces that share
+   an edge stay joined in the right eye. Only triangles that the GPU draws (GPUCMD_TRI) follow it */
+void Stereo_face(const float *corners);
+bool Stereo_faceNow(float plane[3]); /* shift = plane[0] * x + plane[1] * y + plane[2]; false: none */
 /* a Stereo_enter was made: the game has depth (the platform shows the right eye only then) */
 extern bool Stereo_wanted;
 
@@ -457,6 +576,10 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 	Point destPoint, bool mergeAlpha);
 void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
 	const BitmapData *alphaBitmap, Point alphaPoint, bool mergeAlpha);
+
+/* getColorBoundsRect(mask, color, findColor): the smallest rectangle around the pixels whose value ANDed with mask is color
+   (findColor false: is not color); 0, 0, 0, 0 when there is none */
+Rectangle BitmapData_getColorBoundsRect(const BitmapData *self, uint32_t mask, uint32_t color, bool findColor);
 
 /* threshold(source, sourceRect, destPoint, operation, threshold, color, mask, copySource): each pixel of the source's
    part, ANDed with mask, is compared with threshold ("<" "<=" ">" ">=" "==" "!="); where it holds the target at
@@ -469,12 +592,18 @@ uint32_t BitmapData_threshold(BitmapData *self, const BitmapData *source, Rectan
 void BitmapData_merge(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
 	uint32_t redMultiplier, uint32_t greenMultiplier, uint32_t blueMultiplier, uint32_t alphaMultiplier);
 
+/* copyChannel(source, sourceRect, destPoint, sourceChannel, destChannel): copies one channel
+   (BitmapDataChannel: 1=R, 2=G, 4=B, 8=A) from source into destChannel of self. */
+void BitmapData_copyChannel(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	uint32_t sourceChannel, uint32_t destChannel);
+
 /* applyFilter(source, sourceRect, destPoint, filter): the filter applied to source's part, written
    into self at destPoint. The filter does the work itself (its applyTo, tools/as2c/lib/flash/filters:
    ColorMatrixFilter and DisplacementMapFilter through flash/filters.c); one without an applyTo
    changes nothing, as filters on display objects are not drawn (ADAPTATION). */
 void BitmapData_applyFilter(BitmapData *self, const BitmapData *source, Rectangle sourceRect,
 	Point destPoint, Any filter);
+Rectangle BitmapData_generateFilterRect(const BitmapData *self, Rectangle sourceRect, Any filter);
 
 void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTransform *colorTransform);
 
@@ -546,6 +675,13 @@ static inline BitmapData *NativePicture_load(const char *path) { return Embed_bi
 void Embed_ahead(const char *embedName);
 bool Embed_readAhead(void);
 static inline void NativePicture_ahead(const char *path) { Embed_ahead(path); }
+/* a picture that will be shown within seconds (SwfClip.look: the timeline's next frames): read before those of Embed_ahead,
+   in the order asked, and kept until it is shown (Embed_cacheBytes at most in all, beside the cache). Lume's rooms read 70 to
+   80 pictures in the frame that showed them, 0.9 s in Azahar (2026-12-22) */
+void Embed_soon(const char *embedName, bool likely); /* likely: some time; after the others, and it makes room for them */
+static inline void NativePicture_soon(const char *path, bool likely) { Embed_soon(path, likely); }
+void Embed_now(const char *embedName); /* it is placed in this frame and will be asked for when the frame is drawn: another core may read it till then */
+static inline void NativePicture_now(const char *path) { Embed_now(path); }
 bool Embed_exists(const char *embedName); /* the image is in the game's files (a missing one: false) */
 static inline bool NativePicture_exists(const char *path) { return Embed_exists(path); }
 /* NativePicture.recorded(bd): is what is drawn into bd now recorded as GPU commands (a GPU surface or
@@ -553,7 +689,25 @@ static inline bool NativePicture_exists(const char *path) { return Embed_exists(
    DisplayObject.drawContent draws vector shapes and text through a layer bitmap instead (gpu.c) */
 /* A snapshot for repeated shape tests on an immutable picture. */
 As3Bytes *NativePicture_alphaMask(const BitmapData *bd);
+BitmapData *NativePicture_decodeJpeg(const As3Bytes *bytes);
+bool NativePicture_pngDeflated(BitmapData *bd, const As3Bytes *data, int32_t depth, int32_t ctype, const As3Bytes *palette, const As3Bytes *alphas);
+bool NativePicture_pngRows(BitmapData *bd, const As3Bytes *data, int32_t depth, int32_t ctype, const As3Bytes *palette, const As3Bytes *alphas);
+BitmapData *NativePicture_video(const char *name, int32_t frame); /* a frame of a SWF's embedded video (video_decode.c) */
+void NativePicture_videoRoom(const char *name); /* its pixels' room is taken now */
+void Video_drop(void);            /* the videos' memory given back; they are opened again when asked for */
+void Video_exit(void);            /* the program ends: its thread too */
+void Flash_squeezeVideos(void);   /* Video_drop is called when memory runs out */
+/* DisplayObject.stereoDepth (tools/as2c/lib): Stereo_enter, Stereo_leave under the library's names */
+int32_t NativePicture_stereoEnter(double depth);
+void NativePicture_stereoLeave(int32_t was);
 bool NativePicture_recorded(const BitmapData *bd);
+/* What is recorded into bd between the two is cut to the rectangle (bd's pixels): a rectangular mask or a scrollRect
+   without a picture of its own. They nest. false: bd is not recorded, clipEnd must not be called (flash/gpu.c) */
+bool NativePicture_clipBegin(BitmapData *bd, double x, double y, double w, double h);
+void NativePicture_clipEnd(void);
+/* Is a picture a rectangle filled evenly (translucent too)? -1 no; else how its edges are, 2 bits each (left, top, right,
+   bottom from the lowest): 0 as the inside, 1 the outermost pixels are half covered or more, 2 less than half */
+int32_t NativePicture_solidEdges(const BitmapData *bd);
 int32_t NativePicture_gen(const BitmapData *bd); /* changes whenever its pixels change (bd->gen) */
 /* `(new Graphic).bitmapData.width` without decoding the pixels. */
 int32_t Embed_bitmapWidth(const char *embedName);
@@ -563,6 +717,22 @@ const char *Embed_string(const char *embedName);
 /* the embedded pictures and texts kept so far are read again from their files when next asked for (a new start of the
    game in another language: as3_embed_path finds that language's own files) */
 void Embed_forget(void);
+/* The last way out of a memory with room only in small holes: the pixels of every embedded picture that is as its file has it
+   go, all at once, so that the holes between them close (-> how many); then, with the block made that found no room, they are
+   read again, the largest first. Pixels someone else looks at (a view, a C function further up) stay. Nothing may draw or
+   read a picture between the two (as3.h as3_gc_last_hook, as3_gc_last_done) */
+uint32_t Embed_letGo(void);
+/* A picture as it is in its file, with a texture on the GPU: its pixels go, the texture goes on being drawn, and whoever needs the
+   pixels has them read again (BITMAP_PIXELS). false: not such a one, nothing changed. Lume's speech bubble was read from its
+   files at every sentence, 180 ms (Azahar, 2026-12-22) */
+bool Embed_rest(BitmapData *bd);
+static inline bool NativePicture_rest(BitmapData *bd) { return Embed_rest(bd); }
+void Embed_back(BitmapData *bd); /* away: its pixels (or packed ones) again */
+void Embed_readBack(void);
+extern bool Embed_noScratch; /* tests (@embed_again) */
+/* diagnosis: the bitmaps of the lists above by what keeps their pixels in memory, a line each given to `say` */
+void Bitmap_report(void (*say)(const char *line));
+uint32_t Embed_kept(void); /* (tests) how many records of pictures the names lead to */
 /* Math.random() seed (the platform seeds it from the clock) */
 void Math_random_seed(uint32_t seed);
 extern const char *Embed_root;

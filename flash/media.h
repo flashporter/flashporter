@@ -9,6 +9,12 @@
    after changing either, call FlashMediaBackend_refreshMix() */
 extern bool FlashMediaBackend_musicEnabled;
 extern Number FlashMediaBackend_masterVolume;
+/* ... and of the player's own setting (port_hooks.h PortHooks_volumes): 0..1 for the long sounds (MUSIC_FROM_MS and longer, or by the
+   name above) and for all others */
+#define FLASH_MUSIC_FROM_MS 30000
+extern Number FlashMediaBackend_musicVolume, FlashMediaBackend_effectsVolume;
+/* what a sound is multiplied by: named: its name says that it is music */
+Number FlashMediaBackend_kindVolume(bool named, Number lengthMs);
 void FlashMediaBackend_refreshMix(void);
 int FlashMediaBackend_load(const char *embedName, Number *lengthMs);
 /* a sound the program made: `read` gives its 16-bit samples (the channels' taken in turn) a part at a time, from

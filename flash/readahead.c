@@ -1,0 +1,494 @@
+/* Files read ahead of time (readahead.h): the next pictures of a SWF's timeline and the files a
+   game names with NativePicture.ahead, read on threads of their own so that the game's thread
+   does not wait on the SD card / romfs. ADAPTATION of Super Mario 63 3DS's source/readahead.c
+   (2026-12-19): FlashPorter's pictures are .argb files, opened by embed_read_file /
+   embed_read_packed_file through aheadOpen(), and the raw file goes into the slot. */
+#include "readahead.h"
+#include "../as3/as3.h"
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(__3DS__) || defined(_3DS)
+#include <3ds.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+
+typedef LightLock Lock;
+static void lockInit(Lock *l) { LightLock_Init(l); }
+static void lockTake(Lock *l) { LightLock_Lock(l); }
+static void lockGive(Lock *l) { LightLock_Unlock(l); }
+static void nap(void) { svcSleepThread(1000 * 1000); }
+
+#define SLOTS 96
+#define PATH_LEN 512
+/* what may wait in memory (raw .argb files, usually under 100 KB; the largest in the games 1 MB) */
+#define BUDGET (2u << 20)
+/* the largest file a worker reads: larger pictures are left to the game's thread */
+#define LARGEST (1u << 20)
+/* frames a file stays ready without being wanted again */
+#define KEEP_FRAMES 45
+/* one worker: it reads a file and unpacks it (Embed_unpackFile: 7 ms of 9 for a page of a large picture, Lume) */
+#define WORKERS 1
+#define WORKER_STACK (32 * 1024)
+/* what a LOAD_IDLE file may take of the budget, at most, with what is held */
+#define IDLE_ROOM ((256u << 10) + 65536)
+
+typedef enum { FREE, QUEUED, LOADING, READY, FAILED } State;
+
+typedef struct {
+	char path[PATH_LEN];
+	State state;
+	bool cancel;   /* let go while a thread was reading it */
+	int prio;
+	unsigned order; /* when it was first wanted */
+	unsigned seen;  /* the frame it was last wanted */
+	void *data;
+	size_t size;
+} Slot;
+
+static Slot slots[SLOTS];
+static Lock lock;
+static bool lockReady;
+static volatile bool quit, started;
+static size_t held; /* bytes of the ready ones */
+static unsigned frameNo, orderNo;
+static int hits, misses;
+static Thread threads[WORKERS];
+
+static bool readFile(const char *path, void **data, size_t *size)
+{
+	int fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		return false;
+	}
+	off_t end = lseek(fd, 0, SEEK_END);
+	if (end <= 0 || (uint64_t)end > LARGEST || lseek(fd, 0, SEEK_SET) < 0) {
+		close(fd);
+		return false;
+	}
+	size_t n = (size_t)end;
+	uint8_t *d = malloc(n);
+	if (d == NULL) {
+		close(fd);
+		return false;
+	}
+	size_t got = 0;
+	while (got < n) {
+		ssize_t r = read(fd, d + got, n - got);
+		if (r < 0 && errno == EINTR) {
+			continue;
+		}
+		if (r <= 0) {
+			break;
+		}
+		got += (size_t)r;
+	}
+	close(fd);
+	if (got != n) {
+		free(d);
+		return false;
+	}
+	*data = d;
+	*size = n;
+	return true;
+}
+
+static void letGo(Slot *s);
+
+/* the next one to read: the soonest needed, then the first wanted */
+static Slot *nextJob(void)
+{
+	Slot *best = NULL;
+	for (int i = 0; i < SLOTS; i++) {
+		Slot *s = &slots[i];
+		if (s->state == QUEUED && (best == NULL || s->prio < best->prio ||
+			(s->prio == best->prio && (s->prio == LOAD_FRAME ? s->order > best->order : s->order < best->order)))) {
+			best = s;
+		}
+	}
+	return best;
+}
+
+/* the budget is spent: a ready one needed later than s (or no longer wanted) makes room for it */
+static bool makeRoom(const Slot *s)
+{
+	Slot *v = NULL;
+	for (int i = 0; i < SLOTS; i++) {
+		Slot *o = &slots[i];
+		if (o->state != READY || (o->prio <= s->prio && o->seen == frameNo)) {
+			continue;
+		}
+		if (v == NULL || o->seen < v->seen || (o->seen == v->seen && o->prio > v->prio)) {
+			v = o;
+		}
+	}
+	if (v == NULL) {
+		return false;
+	}
+	letGo(v);
+	return true;
+}
+
+static void worker(void *arg)
+{
+	(void)arg;
+	void *work = malloc(as3_inflate_work());
+	while (!quit) {
+		lockTake(&lock);
+		Slot *s = nextJob();
+		if (s != NULL && s->prio == LOAD_IDLE) {
+			if (held + IDLE_ROOM > BUDGET) {
+				s = NULL;
+			}
+		} else {
+			while (s != NULL && held >= BUDGET && makeRoom(s)) {
+			}
+			if (held >= BUDGET) {
+				s = NULL;
+			}
+		}
+		char path[PATH_LEN];
+		if (s != NULL) {
+			s->state = LOADING;
+			s->cancel = false;
+			strcpy(path, s->path);
+		}
+		lockGive(&lock);
+		if (s == NULL) {
+			nap();
+			continue;
+		}
+		void *data = NULL;
+		size_t size = 0;
+		bool ok = readFile(path, &data, &size);
+		size_t n = strlen(path);
+		if (ok && work != NULL && n > 5 && strcmp(path + n - 5, ".argb") == 0) {
+			data = Embed_unpackFile(data, &size, work);
+		}
+		lockTake(&lock);
+		if (s->cancel) {
+			free(data);
+			s->state = FREE;
+			s->data = NULL;
+			s->size = 0;
+		} else if (ok) {
+			s->data = data;
+			s->size = size;
+			s->state = READY;
+			held += size;
+		} else {
+			s->state = FAILED;
+		}
+		lockGive(&lock);
+	}
+	free(work);
+}
+
+void aheadInit(void)
+{
+	if (started || !lockReady) {
+		if (!lockReady) {
+			lockInit(&lock);
+			lockReady = true;
+		}
+		if (started) {
+			return;
+		}
+	}
+	quit = false;
+	memset(slots, 0, sizeof slots);
+	held = 0;
+	frameNo = orderNo = 0;
+	hits = misses = 0;
+	/* below the main thread, on the New 3DS on a core of its own; on the Old 3DS on the game's core
+	   (the system core #1 is left to the sound guard thread) */
+	s32 prio = 0x30;
+	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+	s32 low = prio + 1 < 0x3F ? prio + 1 : 0x3F;
+	bool isNew = false;
+	APT_CheckNew3DS(&isNew);
+	threads[0] = threadCreate(worker, NULL, WORKER_STACK, low, isNew ? 2 : 0, false);
+	started = threads[0] != NULL;
+}
+
+void aheadExit(void)
+{
+	if (!started) {
+		return;
+	}
+	quit = true;
+	for (int i = 0; i < WORKERS; i++) {
+		if (threads[i] != NULL) {
+			threadJoin(threads[i], U64_MAX);
+			threadFree(threads[i]);
+			threads[i] = NULL;
+		}
+	}
+	lockTake(&lock);
+	for (int i = 0; i < SLOTS; i++) {
+		free(slots[i].data);
+		slots[i].data = NULL;
+		slots[i].state = FREE;
+	}
+	held = 0;
+	lockGive(&lock);
+	started = false;
+}
+
+bool aheadRunning(void)
+{
+	return started;
+}
+
+static Slot *find(const char *path)
+{
+	for (int i = 0; i < SLOTS; i++) {
+		if (slots[i].state != FREE && strcmp(slots[i].path, path) == 0) {
+			return &slots[i];
+		}
+	}
+	return NULL;
+}
+
+/* with the lock held */
+static void letGo(Slot *s)
+{
+	if (s->state == LOADING) {
+		s->cancel = true;
+		return;
+	}
+	if (s->state == READY) {
+		held -= s->size;
+	}
+	free(s->data);
+	s->data = NULL;
+	s->size = 0;
+	s->state = FREE;
+	s->cancel = false;
+}
+
+void aheadWant(const char *path, int prio)
+{
+	if (!started || path == NULL || strlen(path) >= PATH_LEN) {
+		return;
+	}
+	lockTake(&lock);
+	Slot *s = find(path);
+	if (s == NULL) {
+		/* a free slot, or else the one that has waited longest unwanted */
+		for (int i = 0; i < SLOTS && s == NULL; i++) {
+			if (slots[i].state == FREE) {
+				s = &slots[i];
+			}
+		}
+		for (int i = 0; i < SLOTS && s == NULL; i++) {
+			Slot *o = &slots[i];
+			if (o->state != LOADING && o->seen != frameNo && (s == NULL || o->seen < s->seen)) {
+				s = o;
+			}
+		}
+		if (s != NULL && s->state != FREE) {
+			letGo(s);
+		}
+		if (s != NULL && s->state == FREE) {
+			strcpy(s->path, path);
+			s->state = QUEUED;
+			s->cancel = false;
+			s->prio = prio;
+			s->order = orderNo++;
+			s->data = NULL;
+			s->size = 0;
+		} else {
+			s = NULL;
+		}
+	}
+	if (s != NULL) {
+		s->seen = frameNo;
+		if (s->state == LOADING && s->cancel) {
+			s->cancel = false; /* wanted again while a worker was finishing its old cancellation */
+		}
+		if (prio < s->prio) {
+			s->prio = prio;
+		}
+	}
+	lockGive(&lock);
+}
+
+bool aheadReady(const char *path)
+{
+	if (!started || path == NULL) {
+		return false;
+	}
+	lockTake(&lock);
+	Slot *s = find(path);
+	bool ready = s != NULL && s->state == READY;
+	lockGive(&lock);
+	return ready;
+}
+
+bool aheadSettled(const char *path)
+{
+	if (!started || path == NULL) {
+		return true;
+	}
+	lockTake(&lock);
+	Slot *s = find(path);
+	bool settled = s == NULL || s->state == READY || s->state == FAILED;
+	lockGive(&lock);
+	return settled;
+}
+
+bool aheadPeek(const char *path, void *to, size_t n)
+{
+	if (!started || path == NULL) {
+		return false;
+	}
+	lockTake(&lock);
+	Slot *s = find(path);
+	bool ready = s != NULL && s->state == READY && s->size >= n;
+	if (ready) {
+		memcpy(to, s->data, n);
+	}
+	lockGive(&lock);
+	return ready;
+}
+
+bool aheadTake(const char *path, void **data, size_t *size)
+{
+	if (!started || path == NULL) {
+		return false;
+	}
+	for (;;) {
+		lockTake(&lock);
+		Slot *s = find(path);
+		if (s != NULL && s->state == LOADING && !s->cancel) {
+			lockGive(&lock);
+			nap();
+			continue;
+		}
+		bool ok = s != NULL && s->state == READY;
+		if (ok) {
+			*data = s->data;
+			*size = s->size;
+			held -= s->size;
+			s->data = NULL;
+			s->size = 0;
+			s->state = FREE;
+			hits++;
+		} else {
+			if (s != NULL) {
+				letGo(s);
+				misses++; /* a file that was wanted ahead was not ready when the game read it */
+			}
+		}
+		lockGive(&lock);
+		return ok;
+	}
+}
+
+void aheadTick(void)
+{
+	if (!started) {
+		return;
+	}
+	lockTake(&lock);
+	frameNo++;
+	for (int i = 0; i < SLOTS; i++) {
+		Slot *s = &slots[i];
+		if (s->state != FREE && frameNo - s->seen > KEEP_FRAMES) {
+			letGo(s);
+		}
+	}
+	lockGive(&lock);
+}
+
+void aheadForget(void)
+{
+	if (!started) {
+		return;
+	}
+	lockTake(&lock);
+	for (int i = 0; i < SLOTS; i++) {
+		if (slots[i].state != FREE && slots[i].seen != frameNo) {
+			letGo(&slots[i]);
+		}
+	}
+	lockGive(&lock);
+}
+
+/* --- a file read ahead, as a FILE ----------------------------------------- */
+
+#define OPEN 16
+static struct {
+	FILE *f;
+	void *data;
+} open_[OPEN];
+
+FILE *aheadOpen(const char *path)
+{
+	void *data = NULL;
+	size_t size = 0;
+	if (path != NULL && aheadTake(path, &data, &size)) {
+		FILE *f = NULL;
+		for (int i = 0; i < OPEN && f == NULL; i++) {
+			if (open_[i].f == NULL && (f = fmemopen(data, size, "rb")) != NULL) {
+				open_[i].f = f;
+				open_[i].data = data;
+			}
+		}
+		if (f != NULL) {
+			return f;
+		}
+		free(data);
+	}
+	FILE *f = path != NULL ? fopen(path, "rb") : NULL;
+	if (f != NULL) {
+		/* the C library asks the system for 1 KB at a time, and each question costs as much as some KB more do */
+		setvbuf(f, NULL, _IOFBF, 32768);
+	}
+	return f;
+}
+
+void aheadClose(FILE *f)
+{
+	if (f == NULL) {
+		return;
+	}
+	fclose(f);
+	for (int i = 0; i < OPEN; i++) {
+		if (open_[i].f == f) {
+			free(open_[i].data);
+			open_[i].f = NULL;
+			open_[i].data = NULL;
+		}
+	}
+}
+
+void aheadStats(int *h, int *m, size_t *b)
+{
+	lockTake(&lock);
+	*h = hits;
+	*m = misses;
+	*b = held;
+	lockGive(&lock);
+}
+
+#else /* PC and web: no threads, every open is a plain fopen */
+
+void aheadInit(void) {}
+void aheadExit(void) {}
+bool aheadRunning(void) { return false; }
+void aheadWant(const char *path, int prio) { (void)path, (void)prio; }
+bool aheadReady(const char *path) { (void)path; return false; }
+bool aheadSettled(const char *path) { (void)path; return true; }
+bool aheadPeek(const char *path, void *to, size_t n) { (void)path, (void)to, (void)n; return false; }
+bool aheadTake(const char *path, void **data, size_t *size) { (void)path, (void)data, (void)size; return false; }
+void aheadTick(void) {}
+void aheadForget(void) {}
+FILE *aheadOpen(const char *path) { return path != NULL ? fopen(path, "rb") : NULL; }
+void aheadClose(FILE *f) { if (f != NULL) { fclose(f); } }
+void aheadStats(int *h, int *m, size_t *b) { if (h) { *h = 0; } if (m) { *m = 0; } if (b) { *b = 0; } }
+
+#endif

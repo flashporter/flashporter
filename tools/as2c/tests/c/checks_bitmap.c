@@ -138,6 +138,70 @@ static int check_pack_part(int argc, char **argv)
 	return 0;
 }
 
+/* @pack_squares: a picture packed with a palette for each square of 32x32 (flash.h PACKED_SQUARES): read pixel by pixel,
+   whole, by a part and through a clone, and a small copy into the clone, which stays packed. Big Pixel Racing's
+   track: 25.5 MB at 4 bytes a pixel, out of memory at the first frame of a console with 64 MB (2026-12-22) */
+#define SQ_W 200
+#define SQ_H 150
+static uint32_t square_colour(int x, int y)
+{
+	return 0xFF000000u | (uint32_t)((y / 32) * 7 + x / 32 + 1) << 16 | (uint32_t)((x % 32) / 2) << 8 | (uint32_t)((y % 32) / 4);
+}
+static int check_pack_squares(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_lazyPixels = true; /* as in a translated game: a clone is a view */
+	enum { ACROSS = 7, DOWN = 5, EACH = 16 * 8 };
+	BitmapData *track = BitmapData_new(SQ_W, SQ_H, false, 0);
+	uint32_t *block = as3_alloc_atomic((3 + ACROSS * DOWN * (1 + EACH)) * sizeof(uint32_t) + SQ_W * SQ_H);
+	block[0] = PACKED_SQUARES | (ACROSS * DOWN * EACH), block[1] = SQ_W, block[2] = SQ_H;
+	uint32_t *pal = block + 3 + ACROSS * DOWN;
+	for (int s = 0; s < ACROSS * DOWN; s++) {
+		block[3 + s] = (uint32_t)(s * EACH);
+		for (int i = 0; i < EACH; i++) pal[s * EACH + i] = square_colour(s % ACROSS * 32 + i % 16 * 2, s / ACROSS * 32 + i / 16 * 4);
+	}
+	uint8_t *ix = (uint8_t *)(pal + ACROSS * DOWN * EACH);
+	for (int y = 0; y < SQ_H; y++)
+		for (int x = 0; x < SQ_W; x++) ix[y * SQ_W + x] = (uint8_t)(y % 32 / 4 * 16 + x % 32 / 2);
+	as3_store_ptr(&track->packed, block);
+	if (Packed_bytes(block, SQ_W, SQ_H) != (size_t)(ix - (uint8_t *)block) + SQ_W * SQ_H) { printf("wrong size\n"); return 1; }
+	BitmapData *copy = BitmapData_clone(track), *line = BitmapData_new(20, 10, true, 0xFF123456u);
+	BitmapData_setPixel32(line, 3, 3, 0);
+	BitmapData_copyPixels(copy, line, Rectangle_new(0, 0, 20, 10), Point_new(55.4, 28), true);
+	BitmapData_copyPixels(copy, line, Rectangle_new(0, 0, 20, 10), Point_new(190, 145), false); /* past two edges */
+	BitmapData_copyPixels(copy, line, Rectangle_new(0, 0, 20, 10), Point_new(900, 0), false); /* outside */
+	if (copy->pixels != NULL || copy->packed == NULL) { printf("the clone was unpacked for a small copy\n"); return 1; }
+	if (Packed_bytes(copy->packed, SQ_W, SQ_H) > SQ_W * SQ_H / 2) { printf("the clone holds the whole picture again\n"); return 1; }
+	as3_gc_collect(); /* the old block is held by the new one alone from here on, in the clone */
+	const uint32_t *whole = BitmapData_pixelsNow(BitmapData_clone(copy));
+	for (int i = 0; i < SQ_W * SQ_H; i++)
+		if (whole[i] != BitmapData_getPixel32(copy, i % SQ_W, i / SQ_W)) { printf("the changed clone unpacked wrong at %d\n", i); return 1; }
+	BitmapData *part = BitmapData_new(40, 40, true, 0);
+	BitmapData_copyPixels(part, track, Rectangle_new(170, 20, 40, 40), Point_new(0, 0), false);
+	for (int y = 0; y < SQ_H; y++) {
+		for (int x = 0; x < SQ_W; x++) {
+			uint32_t want = square_colour(x, y), changed = want;
+			if (x >= 55 && x < 75 && y >= 28 && y < 38 && !(x == 58 && y == 31)) { changed = 0xFF123456u; }
+			if (x >= 190 && y >= 145) { changed = x == 193 && y == 148 ? BitmapData_getPixel32(copy, x, y) : 0xFF123456u; }
+			if (BitmapData_getPixel32(track, x, y) != want || BitmapData_getPixel32(copy, x, y) != changed) {
+				printf("%d,%d: %08x %08x, not %08x %08x\n", x, y, (unsigned)BitmapData_getPixel32(track, x, y),
+					(unsigned)BitmapData_getPixel32(copy, x, y), (unsigned)want, (unsigned)changed);
+				return 1;
+			}
+			if (x >= 170 && y >= 20 && y < 60 && BitmapData_getPixel32(part, x - 170, y - 20) != want) { printf("the part is wrong\n"); return 1; }
+		}
+	}
+	if (track->pixels != NULL) { printf("the picture was unpacked\n"); return 1; }
+	const uint32_t *px = BitmapData_pixelsNow(track);
+	for (int i = 0; i < SQ_W * SQ_H; i++)
+		if (px[i] != square_colour(i % SQ_W, i / SQ_W)) { printf("unpacked wrong at %d\n", i); return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @pack_age: flash.c packIdle: a new bitmap's idle frames */
 static int check_pack_age(int argc, char **argv)
 {
@@ -237,6 +301,111 @@ static int check_embed_ahead(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @embed_soon: flash.h Embed_soon. The pictures asked for are read one a call, the likely ones last (one asked for again as
+   coming now goes before them), then made without reading a file; and Embed_unpackFile leaves the same picture */
+static bool soon_file(const char *name, const void *bytes, size_t n)
+{
+	char path[600];
+	snprintf(path, sizeof path, "%s/%s.argb", Embed_root, name);
+	if (bytes == NULL) {
+		return remove(path) == 0;
+	}
+	FILE *f = fopen(path, "wb");
+	bool ok = f != NULL && fwrite(bytes, n, 1, f) == 1;
+	if (f != NULL) {
+		fclose(f);
+	}
+	return ok;
+}
+static int check_embed_soon(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_packing = true;
+	/* 2 x 2: a palette picture (two colours), and one of pixels; both deflated (a stored block) */
+	const uint8_t index[4] = {0, 1, 1, 0};
+	uint8_t pal[64], raw[64];
+	uint32_t head[7] = {2u | 0x40000000u | 0x10000000u, 2, 2, 0xFF112233u, 0xFF445566u, 9, 4};
+	memcpy(pal, head, sizeof head);
+	const uint8_t stored4[5] = {1, 4, 0, 0xFB, 0xFF}, stored16[5] = {1, 16, 0, 0xEF, 0xFF};
+	memcpy(pal + 28, stored4, 5), memcpy(pal + 33, index, 4);
+	uint32_t head2[4] = {2u | 0x10000000u, 2, 21, 16}, px[4] = {0xFF010203u, 0xFF040506u, 0x80070809u, 0xFF0A0B0Cu};
+	memcpy(raw, head2, sizeof head2), memcpy(raw + 16, stored16, 5), memcpy(raw + 21, px, 16);
+	const char *names[5] = {"soon_a", "soon_b", "soon_c", "soon_d", "soon_e"};
+	int bad = 0;
+	for (int i = 0; i < 4; i++) {
+		bad += !soon_file(names[i], i % 2 ? raw : pal, 37);
+	}
+	uint8_t *copy = malloc(37);
+	memcpy(copy, pal, 37);
+	size_t size = 37;
+	void *work = malloc(as3_inflate_work());
+	copy = Embed_unpackFile(copy, &size, work);
+	bad += size != 24 || !soon_file(names[4], copy, size); /* (e: a as the worker thread leaves it) */
+	free(copy);
+	copy = malloc(30);
+	memcpy(copy, pal, 30);
+	size = 30;
+	uint8_t *same = Embed_unpackFile(copy, &size, work); /* cut short: as it was */
+	bad += same != copy || size != 30;
+	free(same), free(work);
+	printf("files: %d wrong\n", bad);
+	Embed_soon("soon_a", true), Embed_soon("soon_b", true), Embed_soon("soon_c", false), Embed_soon("soon_e", false), Embed_soon("soon_b", false), Embed_soon("soon_none", false);
+	/* c, e, b, none, a: after three reads, all but a are made without a file */
+	int reads = 0;
+	for (int i = 0; i < 3; i++) {
+		reads += Embed_readAhead();
+	}
+	uint32_t before = Flash_fileReads;
+	BitmapData *c = Embed_bitmapData("soon_c"), *e = Embed_bitmapData("soon_e"), *b = Embed_bitmapData("soon_b");
+	uint32_t made = Flash_fileReads - before;
+	Embed_readAhead(), Embed_readAhead();
+	before = Flash_fileReads;
+	BitmapData *a = Embed_bitmapData("soon_a"), *d = Embed_bitmapData("soon_d");
+	uint32_t later = Flash_fileReads - before;
+	for (int i = 0; i < 5; i++) {
+		soon_file(names[i], NULL, 0);
+	}
+	bool right = true;
+	for (int i = 0; i < 4; i++) {
+		uint32_t colour = index[i] ? 0xFF445566u : 0xFF112233u;
+		right = right && BitmapData_getPixel32(a, i % 2, i / 2) == colour && BitmapData_getPixel32(c, i % 2, i / 2) == colour && BitmapData_getPixel32(e, i % 2, i / 2) == colour &&
+			BitmapData_getPixel32(b, i % 2, i / 2) == px[i] && BitmapData_getPixel32(d, i % 2, i / 2) == px[i];
+	}
+	/* Embed_rest: only one with a texture gives its pixels back, and they are read again for who asks */
+	for (int i = 0; i < 2; i++) {
+		soon_file(names[i], i % 2 ? raw : pal, 37);
+	}
+	BitmapData *rest[2] = {Embed_bitmapData("soon_a"), Embed_bitmapData("soon_b")};
+	for (int k = 0; k < 2; k++) {
+		BitmapData *bd = rest[k];
+		uint32_t gen = bd->gen;
+		bool none = !Embed_rest(bd) && !bd->away;
+		void *texture = &rest;
+		bd->gpu = texture; /* (as if the platform had made one) */
+		bool gone = Embed_rest(bd) && Embed_rest(bd) && bd->away && bd->pixels == NULL && bd->packed == NULL && !BITMAP_ONE_COLOUR(bd);
+		uint32_t got = BitmapData_getPixel32(bd, 1, 0);
+		bool back = !bd->away && got == (k == 0 ? 0xFF445566u : px[1]) && bd->gen == gen && bd->embedGen == gen && (bd->packed != NULL) == (k == 0);
+		back = back && Embed_rest(bd) && BitmapData_pixelsNow(bd)[2] == (k == 0 ? 0xFF445566u : BitmapData_getPixel32(b, 0, 1));
+		bd->gpu = NULL;
+		if (!none || !gone || !back) {
+			printf("rest %d: %d %d %d\n", k, none, gone, back);
+			bad++;
+		}
+	}
+	for (int i = 0; i < 2; i++) {
+		soon_file(names[i], NULL, 0);
+	}
+	printf("read %d ahead; files read to make those %u, a and d %u; pixels %d\n", reads, (unsigned)made, (unsigned)later, right);
+	if (bad || reads != 3 || made != 0 || later != 2 || !right) { /* (d: its header, then its pixels) */
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
 }
 
 /* @view_tint: flash.c getPixel32 of a view with a pending tint (code scan KS-62) */
@@ -443,11 +612,26 @@ static int check_blend_same(int argc, char **argv)
 					if (m == 5) { f = c < 128 ? 2 * c * b / 255 : 255 - 2 * (255 - c) * (255 - b) / 255; }
 					if (m == 6) { f = c > b ? c : b; } if (m == 7) { f = c < b ? c : b; } if (m == 8) { f = c > b ? c - b : b - c; }
 					if (m != 0) { f = (c * (255 - oa0) + f * oa0) / 255; }
-					want |= (f * sa + b * oa0 * (255 - sa) / 255) / oa << k;
+					uint32_t v = (f * sa + b * oa0 * (255 - sa) / 255) / oa;
+					if (v > 255) { v = 255; } /* (two translucent whites: oa truncated down can divide to 256) */
+					want |= v << k;
 				}
 			}
 			if (d->pixels[y * 256 + x] != want && bad++ < 5) { printf("%s alpha %u on %08x: %08x, not %08x\n", names[m], (unsigned)alphas[a], (unsigned)o, (unsigned)d->pixels[y * 256 + x], (unsigned)want); }
 		}
+	}
+	/* a pale translucent source over a translucent near-white destination: the floored alpha share
+	   divided a colour channel to 257, whose overflow corrupted the neighbouring bytes */
+	{
+		BitmapData *s1 = BitmapData_new(1, 1, true, 0), *d1 = BitmapData_new(1, 1, true, 0);
+		BitmapData_setPixel32(s1, 0, 0, 0x33FFFFFFu);
+		BitmapData_setPixel32(d1, 0, 0, 0x38FFFFCCu);
+		Matrix id = {1, 0, 0, 1, 0, 0};
+		BitmapData_drawPixels(d1, s1, &id, NULL, "normal", NULL, false);
+		uint32_t got = BitmapData_getPixel32(d1, 0, 0);
+		if (got != 0x5FFFFFE9u) { printf("translucent white over translucent white: %08x, not 5fffffe9\n", (unsigned)got); bad++; }
+		BitmapData_dispose(s1);
+		BitmapData_dispose(d1);
 	}
 	if (bad) { printf("%ld different\n", bad); return 1; }
 	printf("ok\n");
@@ -535,6 +719,161 @@ static int check_palette_map(int argc, char **argv)
 	BitmapData_paletteMap(to, from, Rectangle_new(0, 0, 2, 1), (Point){1, 0}, NULL, 0, NULL, 0, NULL, 0, NULL, 0);
 	if (BitmapData_getPixel32(to, 0, 0) != 0xFF000000u || BitmapData_getPixel32(to, 1, 0) != 0xFF000010u) {
 		printf("paletteMap at destPoint: %08X %08X\n", BitmapData_getPixel32(to, 0, 0), BitmapData_getPixel32(to, 1, 0));
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @pack_draw (2026-12-22): a large packed picture drawn at another size stays packed, and shows what the unpacked one shows: smaller,
+ * larger, smoothed or not, with a clip, half transparent. Big Pixel Racing's map asked for 1.1 MB in one piece on a console of 64 MB. */
+static BitmapData *pack_draw_picture(bool packed)
+{
+	BitmapData *bd = BitmapData_new(640, 450, true, 0xFF336699u);
+	BitmapData_pixelsNow(bd);
+	for (int y = 0; y < 450; y++) {
+		for (int x = 0; x < 640; x++) {
+			uint32_t v = (uint32_t)((x / 5 + y / 7 * 3) % 14);
+			BitmapData_setPixel32(bd, x, y, v == 0 ? 0 : v == 1 ? 0x80FF0000u : 0xFF000000u | v * 0x100F0Bu);
+		}
+	}
+	for (int i = 0; packed && i < 5000 && bd->packed == NULL; i++) {
+		BitmapData_packIdle();
+	}
+	return bd;
+}
+
+static int check_pack_draw(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	BitmapData *packed = pack_draw_picture(true), *plain = pack_draw_picture(false);
+	if (packed->packed == NULL || packed->pixels != NULL) {
+		printf("never packed\n");
+		return 1;
+	}
+	const Matrix sizes[4] = {{0.5, 0, 0, 0.5, 0, 0}, {0.53, 0, 0, 0.61, -31.3, -12.7}, {2.3, 0, 0, 1.7, -300.4, -200.9}, {1, 0, 0, 1, -100, -50}};
+	Rectangle clip = Rectangle_new(20, 31, 150, 90);
+	ColorTransform faded = ColorTransform_new(1, 0.5, 1, 0.5, 0, 20, 0, 0);
+	int fails = 0;
+	for (int k = 0; k < 16; k++) {
+		BitmapData *a = BitmapData_new(240, 200, false, 0xFF112233u), *b = BitmapData_new(240, 200, false, 0xFF112233u);
+		BitmapData_draw(a, packed, &sizes[k % 4], k & 8 ? &faded : NULL, NULL, k & 8 ? &clip : NULL, (k & 4) != 0);
+		BitmapData_draw(b, plain, &sizes[k % 4], k & 8 ? &faded : NULL, NULL, k & 8 ? &clip : NULL, (k & 4) != 0);
+		int differ = 0, drawn = 0, most = 0;
+		for (int y = 0; y < 200; y++) {
+			for (int x = 0; x < 240; x++) {
+				uint32_t p = BitmapData_getPixel32(a, x, y), q = BitmapData_getPixel32(b, x, y);
+				drawn += q != 0xFF112233u, differ += p != q;
+				for (int sh = 0; sh < 24; sh += 8) {
+					int d = abs((int)(p >> sh & 255) - (int)(q >> sh & 255));
+					most = d > most ? d : most;
+				}
+			}
+		}
+		/* (one column or row: where the middle of a target pixel lies exactly between two of the picture, either may be taken) */
+		if (differ > 200 || (k % 4 != 1 && differ != 0) || ((k & 4) != 0 && most > 1) || drawn < 5000 || packed->pixels != NULL) {
+			printf("size %d, %s, %s: %d of %d pixels differ, the most %d; unpacked %d\n", k % 4, k & 4 ? "smoothed" : "plain", k & 8 ? "clipped and faded" : "whole",
+				differ, drawn, most, packed->pixels != NULL);
+			fails++;
+		}
+	}
+	printf("%d of 16 wrong\n", fails);
+	if (fails != 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @etc1_pica: a Stage3D texture keeps its ETC1 blocks and levels, and the 3DS's form of them (flash/etc1_pica.h), read by a
+   decoder written from the hardware's layout, is the same picture upside down */
+static int check_etc1_pica(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { W = 32, H = 16, LEVELS = 2 };
+	static const int table[8][2] = {{2, 8}, {5, 17}, {9, 29}, {13, 42}, {18, 60}, {24, 80}, {33, 106}, {47, 183}};
+	BitmapData_lazyPixels = true;
+	int bad = 0, near_ = 0;
+	uint32_t seed = 12345;
+	As3Bytes *data = As3Bytes_new();
+	const uint32_t level0 = W * H, level1 = W * H / 4; /* bytes with the alpha */
+	for (uint32_t b = 0; b < (level0 + level1) / 8u; b++) {
+		uint32_t w[2];
+		for (int i = 0; i < 2; i++) {
+			seed = seed * 1664525u + 1013904223u;
+			w[i] = seed ^ seed >> 13;
+		}
+		bool grey = b < level0 / 8u ? b >= level0 / 16u : b - level0 / 8u >= level1 / 16u;
+		if ((w[0] & 2u) != 0u) { /* the second colour, a step from the first, must exist */
+			for (int at = 8; at < 32; at += 8) {
+				uint32_t five = 4u + (w[0] >> (at + 3) & 31u) % 24u;
+				w[0] = (w[0] & ~(0xF8u << at)) | five << (at + 3);
+			}
+		}
+		if (grey) {
+			w[0] = (w[0] & 255u) | (w[0] >> 24) * 0x01010100u;
+		}
+		for (int i = 0; i < 8; i++) {
+			As3Bytes_writeByte(data, (int32_t)(w[i >> 2] >> (24 - 8 * (i & 3)) & 255u));
+		}
+	}
+	BitmapData *bd = Stage3DRender_textureFromETC1Alpha(W, H, data, 0);
+	Stage3DRender_addETC1Level(bd, W, H, data, 0, (int32_t)level0); /* not half as large: left out */
+	Stage3DRender_addETC1Level(bd, W / 2, H / 2, data, (int32_t)level0, (int32_t)level1);
+	if (bd->pixels != NULL || bd->etc == NULL || bd->etcLevels != LEVELS) {
+		printf("the blocks are not kept: %d levels\n", bd->etcLevels);
+		return 1;
+	}
+	const uint8_t *from = bd->etc;
+	for (int l = 0; l < LEVELS; l++) {
+		int w = W >> l, h = H >> l;
+		uint8_t pica[W * H];
+		Etc1_toPica(pica, from, from + w * h / 2, w, h);
+		from += w * h;
+		BitmapData *want = Stage3DRender_textureFromETC1Alpha(w, h, data, l == 0 ? 0 : (int32_t)level0);
+		const uint32_t *px = BitmapData_pixelsNow(want);
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				const uint8_t *q = pica + ((y / 8 * (w / 8) + x / 8) * 4 + (y / 4 % 2) * 2 + x / 4 % 2) * 16;
+				uint64_t a = 0, c = 0;
+				for (int i = 7; i >= 0; i--) {
+					a = a << 8 | q[i];
+					c = c << 8 | q[8 + i];
+				}
+				int i = x % 4 * 4 + y % 4, half = (c >> 32 & 1 ? y : x) % 4 / 2;
+				int t = table[c >> (half ? 34 : 37) & 7][c >> i & 1] * (c >> (16 + i) & 1 ? -1 : 1);
+				uint32_t p = px[(h - 1 - y) * w + x];
+				int most = 0, over = 0;
+				for (int ch = 0; ch < 3; ch++) {
+					int v = (int)(c >> (56 - 8 * ch) & 255), base;
+					bool four = false;
+					if (c >> 33 & 1) {
+						int step = (v & 7) - (v & 4 ? 8 : 0);
+						four = step == 3; /* it may have been the 4 that does not fit */
+						base = (v >> 3) + (half ? step : 0);
+						base = base << 3 | base >> 2;
+					} else {
+						base = (half ? v & 15 : v >> 4) * 17;
+					}
+					base += t;
+					base = base < 0 ? 0 : base > 255 ? 255 : base;
+					int d = abs(base - (int)(p >> (16 - 8 * ch) & 255));
+					most = d > most ? d : most;
+					over += d > (four ? 9 : 0);
+				}
+				int alpha = (int)(a >> (4 * i) & 15) * 17;
+				near_ += most != 0;
+				if (over != 0 || abs(alpha - (int)(p >> 24)) > 8) {
+					if (bad++ < 5) {
+						printf("level %d, %d,%d: %08x, colours %d off, alpha %d\n", l, x, y, (unsigned)p, most, alpha);
+					}
+				}
+			}
+		}
+	}
+	printf("%d wrong, %d a little\n", bad, near_);
+	if (bad != 0 || near_ > W * H / 4) {
 		return 1;
 	}
 	printf("ok\n");

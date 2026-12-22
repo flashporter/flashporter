@@ -92,3 +92,346 @@ static int check_gfx_bitmap_triangle(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @gfx_triangle_scene (2026-12-22): GraphicsRaster_triangles records a Graphics whose every path is a textured triangle in one
+ * call: the commands are those of the paths drawn one by one, in the same order; with one path that is no such triangle (a
+ * colour, a stroke, a colour offset) nothing is recorded and the answer is false. */
+static As3List *scene_path(const double *pts, int n, As3List *fill, bool stroke)
+{
+	As3List *path = List_new();
+	List_push(path, any_obj(fill));
+	List_push(path, stroke ? any_obj(List_new()) : ANY_NULL);
+	List_push(path, any_obj(num_list(pts, n)));
+	return path;
+}
+
+static int check_gfx_triangle_scene(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const double m[6] = {0.8, 0.6, -0.6, 0.8, 30, 4}, ct[8] = {1, 0.5, 1, 0.5, 0, 0, 0, 0}, offCt[8] = {1, 1, 1, 1, 30, 0, 0, 0};
+	const double fm[6] = {2, 0, 0, 2, 4, 3};
+	const double shapes[4][8] = {{6, 5, 34, 9, 12, 33}, {6, 5, 34, 9, 12, 33, 6, 5}, {6, 5, 70, 9, 12, 60}, {-900, -900, 900, -880, -700, 900}};
+	const int counts[4] = {6, 8, 6, 6};
+	BitmapData *tex = BitmapData_new(16, 16, true, 0xFF3366AA), *gpu = BitmapData_new(64, 48, false, 0x202020);
+	As3List *fill = List_new(), *solid = List_new(), *paths = List_new(), *mm = num_list(m, 6), *tint = num_list(ct, 8);
+	List_push(fill, any_str("bitmap"));
+	List_push(fill, any_obj(tex));
+	List_push(fill, any_obj(num_list(fm, 6)));
+	List_push(fill, any_bool(false));
+	List_push(solid, any_str("solid"));
+	List_push(solid, any_num(0xFF0000));
+	List_push(solid, any_num(1));
+	for (int i = 0; i < 4; i++) {
+		List_push(paths, any_obj(scene_path(shapes[i], counts[i], fill, false)));
+	}
+	List_push(paths, any_obj(scene_path(shapes[0], 6, NULL, false))); /* neither filled nor stroked: nothing to see */
+	Gpu_beginFrame(gpu);
+	Gpu_recording = true;
+	int fails = 0, start = Gpu_list.count;
+	for (int i = 0; i < 4; i++) {
+		double at[8];
+		for (int k = 0; k < counts[i]; k += 2) {
+			at[k] = m[0] * shapes[i][k] + m[2] * shapes[i][k + 1] + m[4];
+			at[k + 1] = m[1] * shapes[i][k] + m[3] * shapes[i][k + 1] + m[5];
+		}
+		GraphicsRaster_fillPolygon(gpu, num_list(at, counts[i]), fill, mm, tint);
+	}
+	int one = Gpu_list.count - start;
+	bool ok = GraphicsRaster_triangles(gpu, paths, mm, tint);
+	int all = Gpu_list.count - start - one;
+	fails += !ok || one < 4 || all != one;
+	for (int i = 0; i < one && all == one; i++) {
+		const GpuCmd *a = &Gpu_list.cmds[start + i], *b = &Gpu_list.cmds[start + one + i];
+		fails += a->op != GPUCMD_TRI || b->op != GPUCMD_TRI || a->src != b->src || memcmp(a->tri, b->tri, sizeof a->tri) != 0 ||
+			memcmp(a->tint, b->tint, sizeof a->tint) != 0 || a->a != b->a || a->d != b->d || a->tx != b->tx || a->sx != b->sx || a->sw != b->sw;
+	}
+	printf("scene: %d commands one by one, %d at once\n", one, all);
+	int before = Gpu_list.count;
+	fails += GraphicsRaster_triangles(gpu, paths, mm, num_list(offCt, 8));
+	List_push(paths, any_obj(scene_path(shapes[0], 6, solid, false)));
+	fails += GraphicsRaster_triangles(gpu, paths, mm, tint);
+	List_set(paths, 5, any_obj(scene_path(shapes[0], 6, fill, true)));
+	fails += GraphicsRaster_triangles(gpu, paths, mm, tint);
+	fails += Gpu_list.count != before;
+	Gpu_recording = false;
+	fails += GraphicsRaster_triangles(gpu, paths, mm, tint);
+	if (fails != 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gfx_triangle_far (2026-12-22): flash/gpu.c quarter_of: a picture of 4 MB or more drawn at a fifth of its size takes a copy of
+ * a quarter of its width and height as its texture, and shows the same colours in the same places; painted again right after, it
+ * is not taken (the copy would be made every frame). */
+static int check_gfx_triangle_far(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const int W = 1100, H = 1030;
+	BitmapData *big = BitmapData_new(W, H, false, 0xFF000000u), *gpu = BitmapData_new(200, 200, false, 0x202020);
+	for (int y = 0; y < H; y += 103) {
+		for (int x = 0; x < W; x += 110) {
+			BitmapData_fillRect(big, Rectangle_new(x, y, 110, 103), 0xFF000000u | (uint32_t)(x / 5) << 16 | (uint32_t)(y / 5) << 8 | 90u);
+		}
+	}
+	const Number v[6] = {10, 10, 190, 12, 14, 180}, m[6] = {0.2, 0, 0, 0.2, 0, 0}, mul[4] = {1, 1, 1, 1};
+	Gpu_beginFrame(gpu);
+	Gpu_recording = true;
+	int before = Gpu_list.count;
+	bool ok = Gpu_triangle(gpu, big, v, m, mul, true, NULL, true);
+	int commands = Gpu_list.count - before;
+	const BitmapData *src = commands == 1 ? Gpu_list.cmds[before].src : NULL;
+	int wide = src != NULL ? (int)src->width : 0;
+	Gpu_recording = false;
+	Gpu_playSoftware(&Gpu_list, gpu, false);
+	int differ = 0, covered = 0;
+	for (int y = 14; y < 170; y++) {
+		for (int x = 16; x < 180 - y; x++) {
+			int bx = x * 5 + 2, by = y * 5 + 2;
+			if (bx % 110 < 6 || bx % 110 > 103 || by % 103 < 6 || by % 103 > 96) {
+				continue; /* beside an edge of two colours */
+			}
+			covered++;
+			differ += BitmapData_getPixel32(gpu, x, y) != BitmapData_getPixel32(big, bx, by);
+		}
+	}
+	BitmapData_setPixel32(big, 5, 5, 0xFFFFFFFFu);
+	Gpu_beginFrame(gpu);
+	Gpu_recording = true;
+	bool again = Gpu_triangle(gpu, big, v, m, mul, true, NULL, true);
+	Gpu_recording = false;
+	printf("taken %d, %d command, a texture %d wide, %d of %d pixels differ; painted again: taken %d\n", ok, commands, wide, differ, covered, again);
+	bool kept = big->quarter != NULL;
+	for (int i = 0; i < 130; i++) { /* not drawn any more: the copy goes */
+		Gpu_beginFrame(gpu);
+	}
+	printf("the copy: %d, after 130 frames without it: %d\n", kept, big->quarter != NULL);
+	if (!ok || commands != 1 || wide != (W + 3) / 4 || differ != 0 || covered < 5000 || again || !kept || big->quarter != NULL) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gfx_triangle_shared (2026-12-22): two bitmaps of one embedded picture (flash.c embed_packed: packedOf) are drawn from one
+ * texture; seen from afar a picture of 128x128 is drawn from a small copy, one for the two (Big Pixel Racing's title: 30 pictures
+ * had no room for their textures and were not drawn). A changed bitmap is drawn from its own pixels again. */
+static const BitmapData *triangle_src(BitmapData *gpu, const BitmapData *of, Number scale)
+{
+	const Number v[6] = {2, 2, 128 * scale, 3, 4, 128 * scale}, m[6] = {scale, 0, 0, scale, 0, 0}, mul[4] = {1, 1, 1, 1};
+	int before = Gpu_list.count;
+	return Gpu_triangle(gpu, of, v, m, mul, true, NULL, true) && Gpu_list.count == before + 1 ? Gpu_list.cmds[before].src : NULL;
+}
+
+static int check_gfx_triangle_shared(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	BitmapData *one = BitmapData_new(128, 128, false, 0xFF104080u), *gpu = BitmapData_new(200, 200, false, 0x202020);
+	for (int y = 0; y < 128; y += 8) {
+		BitmapData_fillRect(one, Rectangle_new(y, y, 8, 40), 0xFFFFFF00u + (uint32_t)y);
+	}
+	for (int i = 0; i < 5000 && one->packed == NULL; i++) {
+		BitmapData_packIdle();
+	}
+	if (one->packed == NULL) {
+		printf("never packed\n");
+		return 1;
+	}
+	BitmapData *two = BitmapData_new(128, 128, false, 0);
+	as3_store_ptr(&two->pixels, NULL);
+	as3_store_ptr(&two->packed, one->packed);
+	as3_store_ptr((void **)&two->packedOf, one);
+	two->solid = false;
+	Gpu_beginFrame(gpu);
+	Gpu_recording = true;
+	const BitmapData *a = triangle_src(gpu, one, 1), *b = triangle_src(gpu, two, 1);
+	const BitmapData *farA = triangle_src(gpu, one, 0.2), *farB = triangle_src(gpu, two, 0.2);
+	BitmapData_setPixel32(two, 3, 3, 0xFFFFFFFFu);
+	const BitmapData *own = triangle_src(gpu, two, 1);
+	Gpu_recording = false;
+	int farW = farA != NULL ? (int)farA->width : 0;
+	printf("near: the first %d, the second from it %d; far: %d wide, one copy %d; changed: its own %d\n", a == one, b == one, farW, farA == farB,
+		own == two);
+	if (a != one || b != one || farW != 32 || farA != farB || own != two) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @stereo_face (2026-12-22): two faces of a 3D scene that share an edge (Stereo_face): the left eye is as without depth; in the right eye
+ * each corner is moved by its own shift, in parts of a pixel, the shared edge stays closed (no pixel of the background in it), and
+ * the texture goes with the corners. Both ways of drawing a Graphics (the whole scene at once, and path by path) give the same. */
+static As3List *face_fill(BitmapData *tex, const double fm[6], const float corners[9])
+{
+	As3List *fill = List_new();
+	List_push(fill, any_str("bitmap"));
+	List_push(fill, any_obj(tex));
+	List_push(fill, any_obj(num_list(fm, 6)));
+	List_push(fill, any_bool(false));
+	Stereo_face(corners);
+	GraphicsRaster_face(fill);
+	Stereo_face(NULL);
+	return fill;
+}
+
+static int check_stereo_face(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const int W = 100, H = 80;
+	const double ident[6] = {1, 0, 0, 1, 0, 0}, plain[8] = {1, 1, 1, 1, 0, 0, 0, 0}, fm[6] = {1, 0, 0, 1, 10, 10};
+	/* a square 10,10 .. 74,74: its left side on the screen, its right side 6 pixels behind it */
+	const double p1[6] = {10, 10, 74, 10, 10, 74}, p2[6] = {74, 10, 74, 74, 10, 74};
+	const float c1[9] = {10, 10, 0, 74, 10, 6, 10, 74, 0}, c2[9] = {74, 10, 6, 74, 74, 6, 10, 74, 0};
+	BitmapData *tex = BitmapData_new(64, 64, false, 0xFF0000FFu);
+	BitmapData_fillRect(tex, Rectangle_new(0, 0, 32, 64), 0xFFFF0000u);
+	int fails = 0;
+	Stereo_maxShift = 8;
+	for (int way = 0; way < 2; way++) {
+		BitmapData *gpu = BitmapData_new(W, H, false, 0x202020), *eye[2];
+		As3List *f1 = face_fill(tex, fm, c1), *f2 = face_fill(tex, fm, c2), *mm = num_list(ident, 6), *tint = num_list(plain, 8);
+		Gpu_beginFrame(gpu);
+		Gpu_recording = true;
+		if (way == 0) {
+			As3List *paths = List_new();
+			List_push(paths, any_obj(scene_path(p1, 6, f1, false)));
+			List_push(paths, any_obj(scene_path(p2, 6, f2, false)));
+			fails += !GraphicsRaster_triangles(gpu, paths, mm, tint);
+		} else {
+			GraphicsRaster_fillPolygon(gpu, num_list(p1, 6), f1, mm, tint);
+			GraphicsRaster_fillPolygon(gpu, num_list(p2, 6), f2, mm, tint);
+		}
+		Gpu_recording = false;
+		for (int e = 0; e < 2; e++) {
+			eye[e] = BitmapData_new(W, H, false, 0x202020);
+			Gpu_playSoftware(&Gpu_list, eye[e], e != 0);
+		}
+		int holes = 0, redL = 0, redR = 0, endL = 0, endR = 0;
+		for (int y = 12; y < 72; y++) {
+			for (int x = 12; x < 73; x++) {
+				holes += BitmapData_getPixel(eye[1], x, y) == 0x202020;
+			}
+		}
+		for (int x = 0; x < W; x++) {
+			redL += BitmapData_getPixel(eye[0], x, 40) == 0xFF0000, redR += BitmapData_getPixel(eye[1], x, 40) == 0xFF0000;
+			endL += BitmapData_getPixel(eye[0], x, 40) == 0x0000FF, endR += BitmapData_getPixel(eye[1], x, 40) == 0x0000FF;
+		}
+		printf("way %d: %d commands, holes %d, red %d -> %d, blue %d -> %d\n", way, Gpu_list.count, holes, redL, redR, endL, endR);
+		fails += Gpu_list.count != 2 || holes != 0 || redL != 32 || endL != 32 || redR != 35 || endR != 35;
+	}
+	Stereo_maxShift = 0;
+	if (fails != 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gfx_bitmap_rect (2026-12-23): a rectangle filled with a bitmap is one GPUCMD_IMAGE (flash/raster.c bitmap_rect) and shows what the
+ * CPU's scan lines show: the whole bitmap, a part of it, a scaled one, one that ends inside the rectangle when it does not
+ * repeat. Not taken: a bitmap that repeats inside it, a turned one, a colour offset. Time 4 Cat shows its 640x480 canvas so,
+ * and fades with a translucent rectangle of one colour: one blended command (blended_rect). */
+static int rect_case(const char *name, const double r[4], const double *fm, const double *ct, bool repeat, bool taken)
+{
+	const int W = 64, H = 48;
+	const double ident[6] = {1, 0, 0, 1, 0, 0};
+	double pts[10] = {r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3], r[0], r[1]};
+	BitmapData *tex = BitmapData_new(16, 16, true, 0);
+	for (int y = 0; y < 16; y++) {
+		for (int x = 0; x < 16; x++) {
+			BitmapData_setPixel32(tex, x, y, 0xFF000000u | (uint32_t)(x * 16) << 16 | (uint32_t)(y * 16) << 8 | (uint32_t)((x + y) % 2 ? 200 : 40));
+		}
+	}
+	BitmapData *cpu = BitmapData_new(W, H, false, 0x202020), *gpu = BitmapData_new(W, H, false, 0x202020);
+	BitmapData_pixelsNow(cpu);
+	BitmapData_pixelsNow(gpu);
+	As3List *points = num_list(pts, 10), *mm = num_list(ident, 6), *tint = num_list(ct, 8), *fill = List_new();
+	List_push(fill, any_str("bitmap"));
+	List_push(fill, any_obj(tex));
+	List_push(fill, any_obj(num_list(fm, 6)));
+	List_push(fill, any_bool(repeat));
+	List_push(fill, any_bool(false));
+	GraphicsRaster_fillPolygon(cpu, points, fill, mm, tint);
+	Gpu_beginFrame(gpu);
+	Gpu_recording = true;
+	bool ok = GraphicsRaster_recordable(gpu, points, fill, mm, tint);
+	int before = Gpu_list.count;
+	if (ok) {
+		GraphicsRaster_fillPolygon(gpu, points, fill, mm, tint);
+	}
+	int commands = Gpu_list.count - before;
+	Gpu_recording = false;
+	int differ = 0, covered = 0;
+	if (ok) {
+		Gpu_playSoftware(&Gpu_list, gpu, false);
+		for (int y = 0; y < H; y++) {
+			for (int x = 0; x < W; x++) {
+				uint32_t a = BitmapData_getPixel32(cpu, x, y), b = BitmapData_getPixel32(gpu, x, y);
+				covered += a != 0xFF202020u;
+				differ += a != b;
+			}
+		}
+	}
+	printf("%s: recordable %d, %d commands, %d pixels covered, %d differ\n", name, (int)ok, commands, covered, differ);
+	return taken ? !ok || commands != 1 || covered < 20 || differ != 0 : ok || commands != 0;
+}
+
+static int blended_case(double alpha, int commandsWanted)
+{
+	const int W = 64, H = 48;
+	const double ident[6] = {1, 0, 0, 1, 0, 0}, ct[8] = {1, 1, 1, 1, 0, 0, 0, 0};
+	const double pts[10] = {3.2, 4.6, 70, 4.6, 70, 30.4, 3.2, 30.4, 3.2, 4.6};
+	BitmapData *cpu = BitmapData_new(W, H, false, 0x205080), *gpu = BitmapData_new(W, H, false, 0x205080);
+	BitmapData_pixelsNow(cpu);
+	BitmapData_pixelsNow(gpu);
+	As3List *points = num_list(pts, 10), *mm = num_list(ident, 6), *tint = num_list(ct, 8), *fill = List_new();
+	List_push(fill, any_str("solid"));
+	List_push(fill, any_num(0xFFC040));
+	List_push(fill, any_num(alpha));
+	GraphicsRaster_fillPolygon(cpu, points, fill, mm, tint);
+	Gpu_beginFrame(gpu);
+	Gpu_recording = true;
+	bool ok = GraphicsRaster_recordable(gpu, points, fill, mm, tint);
+	int before = Gpu_list.count;
+	GraphicsRaster_fillPolygon(gpu, points, fill, mm, tint);
+	int commands = Gpu_list.count - before, largest = 0;
+	Gpu_recording = false;
+	Gpu_playSoftware(&Gpu_list, gpu, false);
+	for (int y = 0; y < H; y++) {
+		for (int x = 0; x < W; x++) {
+			uint32_t a = BitmapData_getPixel32(cpu, x, y), b = BitmapData_getPixel32(gpu, x, y);
+			for (int s = 0; s < 32; s += 8) {
+				int d = abs((int)((a >> s) & 255) - (int)((b >> s) & 255));
+				largest = d > largest ? d : largest;
+			}
+		}
+	}
+	printf("one colour, alpha %.2f: recordable %d, %d commands, largest difference %d\n", alpha, (int)ok, commands, largest);
+	return !ok || commands != commandsWanted || largest > 1;
+}
+
+static int check_gfx_bitmap_rect(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const double plainCt[8] = {1, 1, 1, 1, 0, 0, 0, 0}, offCt[8] = {1, 1, 1, 1, 30, 0, 0, 0};
+	const double at[6] = {1, 0, 0, 1, 4, 3}, twice[6] = {2, 0, 0, 2, 4, 3}, turned[6] = {0.8, 0.6, -0.6, 0.8, 14, 4};
+	const double whole[4] = {4, 3, 20, 19}, part[4] = {7, 5, 15, 12}, large[4] = {4, 3, 36, 35}, beyond[4] = {4, 3, 40, 30};
+	int fails = 0;
+	fails += rect_case("whole", whole, at, plainCt, false, true);
+	fails += rect_case("whole, repeats", whole, at, plainCt, true, true);
+	fails += rect_case("a part", part, at, plainCt, true, true);
+	fails += rect_case("at 2x", large, twice, plainCt, false, true);
+	fails += rect_case("a part at 2x", part, twice, plainCt, false, true);
+	fails += rect_case("beyond the bitmap", beyond, at, plainCt, false, true);
+	fails += rect_case("beyond, repeats", beyond, at, plainCt, true, false);
+	fails += rect_case("turned", whole, turned, plainCt, false, false);
+	fails += rect_case("colour offsets", whole, at, offCt, false, false);
+	fails += blended_case(0.4, 1) + blended_case(1, 1) + blended_case(0, 0);
+	if (fails) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}

@@ -167,3 +167,120 @@ static int check_pica_branches(int argc, char **argv)
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
+
+/* @mouse_left: the player kept the object the mouse was over last, after it had left the stage: a touch on Growcube's cube
+   and "again" kept the whole old game, 7 MB, until the next touch, and the console with 64 MB ran out (2026-12-22) */
+static int check_mouse_left(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	Sprite *stage = Sprite_new(), *screen = Sprite_new(), *button = Sprite_new();
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)stage, (DisplayObject *)screen);
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)screen, (DisplayObject *)button);
+	Any on = any_obj(stage), over = any_obj(button);
+	OverTarget_keep(&over, on);
+	if (over.tag != ANY_T_OBJ || over.u.p != button) { printf("what is on the stage was dropped\n"); return 1; }
+	DisplayObjectContainer_removeChild((DisplayObjectContainer *)stage, (DisplayObject *)screen);
+	OverTarget_keep(&over, on);
+	if (over.tag == ANY_T_OBJ) { printf("the object is kept though its screen left the stage\n"); return 1; }
+	OverTarget_keep(&over, on); /* (nothing under the mouse) */
+	printf("ok\n");
+	return 0;
+}
+
+/* @embed_again: flash.h Embed_letGo: a palette picture and a picture of many colours go and come back the same; one that was drawn
+   into and one whose pixels a C function holds stay (Lume at 64 MB: 13 MB free, no hole of 337 KB; Azahar, 2026-12-22) */
+static BitmapData *againBitmaps[4];
+static const char *const againNames[4] = {"/again0.png", "/again1.png", "/again2.png", "/again3.png"};
+static uint32_t again_colour(int i, uint32_t k) { return i == 0 ? 0xFF000000u | (k % 7) * 0x102030u : 0xFF000000u | (k * 2654435761u >> 8); }
+static bool again_file(int i)
+{
+	enum { W = 160, H = 120 };
+	char path[512];
+	as3_embed_path(path, sizeof path, againNames[i], ".argb");
+	FILE *f = fopen(path, "wb");
+	if (f == NULL) { return false; }
+	uint32_t header[3] = {i == 0 ? W | 0x40000000u : W, H, 7};
+	fwrite(header, sizeof(uint32_t), i == 0 ? 3 : 2, f);
+	for (uint32_t k = 0; i == 0 && k < 7; k++) { uint32_t c = again_colour(0, k); fwrite(&c, sizeof c, 1, f); }
+	for (uint32_t k = 0; k < W * H; k++) {
+		if (i == 0) { fputc((int)(k % 7), f); } else { uint32_t c = again_colour(i, k); fwrite(&c, sizeof c, 1, f); }
+	}
+	return fclose(f) == 0;
+}
+static TEST_NOINLINE uint32_t again_let_go(const uint32_t *volatile held) { uint32_t n = Embed_letGo(); return held[0] != 0 ? n : 99; }
+static TEST_NOINLINE int again_part(void)
+{
+	uint32_t gens[4];
+	for (int i = 0; i < 4; i++) {
+		againBitmaps[i] = Embed_bitmapData(againNames[i]);
+		if (againBitmaps[i]->width != 160) { printf("picture %d was not read\n", i); return 1; }
+	}
+	if (againBitmaps[0]->packed == NULL || againBitmaps[1]->pixels == NULL) { printf("the pictures are not of the two kinds\n"); return 1; }
+	BitmapData_setPixel32(againBitmaps[2], 0, 0, 0xFF123456u);
+	for (int i = 0; i < 4; i++) { gens[i] = againBitmaps[i]->gen; }
+	scrub_stack();
+	uint32_t n = again_let_go(againBitmaps[3]->pixels);
+	if (n != 2 || againBitmaps[0]->packed != NULL || againBitmaps[1]->pixels != NULL || againBitmaps[2]->pixels == NULL || againBitmaps[3]->pixels == NULL) {
+		printf("%u pictures went\n", n); return 1;
+	}
+	Embed_readBack();
+	if (againBitmaps[0]->packed == NULL || againBitmaps[1]->pixels == NULL) { printf("not read again\n"); return 1; }
+	for (int i = 0; i < 4; i++) {
+		if (againBitmaps[i]->gen != gens[i]) { printf("picture %d is another one now\n", i); return 1; }
+		for (uint32_t k = 0; k < 160 * 120; k++) {
+			uint32_t want = i == 2 && k == 0 ? 0xFF123456u : again_colour(i, k), got = BitmapData_getPixel32(againBitmaps[i], (int32_t)(k % 160), (int32_t)(k / 160));
+			if (got != want) { printf("picture %d, pixel %u: %08x, not %08x\n", i, k, got, want); return 1; }
+		}
+	}
+	return 0;
+}
+static int check_embed_again(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(againBitmaps, sizeof againBitmaps);
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	for (int i = 0; i < 4; i++) { if (!again_file(i)) { printf("no file to write\n"); return 1; } }
+	int bad = again_part();
+	/* malloc has no room for the block a picture is unpacked in: it is not left empty (Lume at 64 MB, 2026-12-22) */
+	BitmapData_packing = false;
+	if (bad == 0) {
+		char path[512];
+		as3_embed_path(path, sizeof path, "/again4.png", ".argb");
+		FILE *f = fopen(path, "wb");
+		uint32_t small[4] = {16 | 0x80000000u, 12, 0x80000000u | (16 * 12), 0xFF336699u}; /* run-length codes */
+		if (f == NULL) { printf("no file to write\n"); return 1; }
+		fwrite(small, sizeof small, 1, f);
+		fclose(f);
+		Embed_noScratch = true;
+		uint32_t got = BitmapData_getPixel32(Embed_bitmapData("/again4.png"), 5, 5);
+		Embed_noScratch = false;
+		remove(path);
+		if (got != 0xFF336699u) { printf("without room for the block: %08x\n", got); bad = 1; }
+	}
+	for (int i = 0; i < 4; i++) { char path[512]; as3_embed_path(path, sizeof path, againNames[i], ".argb"); remove(path); }
+	if (bad == 0) { printf("ok\n"); }
+	return bad;
+}
+
+/* @embed_forget: a language chosen starts the game again and forgets its kept pictures; the table that finds them by name still
+   named the freed records: LevelUp crashed after its language button (2026-12-22, a play of 3000 frames) */
+static int check_embed_forget(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	for (int round = 0; round < 3; round++) {
+		char name[40];
+		for (int i = 0; i < 600; i++) {
+			snprintf(name, sizeof name, "/no/such/picture%d.png", i);
+			Embed_soon(name, false);
+		}
+		if (Embed_kept() != 600) { printf("round %d: %u records of pictures, not 600\n", round, Embed_kept()); return 1; }
+		Embed_forget();
+		if (Embed_kept() != 0) { printf("round %d: %u records found after they were freed\n", round, Embed_kept()); return 1; }
+	}
+	printf("ok\n");
+	return 0;
+}

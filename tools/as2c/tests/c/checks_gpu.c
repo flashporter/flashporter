@@ -365,9 +365,11 @@ static void stroke_reference(BitmapData *to, int x0, int y0, int x1, int y1, uin
 	}
 }
 
+extern uint32_t GraphicsRaster_runsWorked;
 static int check_gfx_stroke_tiles(int argc, char **argv)
 {
 	(void)argc, (void)argv;
+	uint32_t worked = GraphicsRaster_runsWorked;
 	/* A shallow, translucent polygon should record a few blended runs.
 	   Compare it to the unrecorded scanline rasterizer, including clipping. */
 	{
@@ -402,6 +404,27 @@ static int check_gfx_stroke_tiles(int argc, char **argv)
 					return 1;
 				}
 			}
+		}
+	}
+	/* asked and then drawn: its rows are worked out once; at the same place again: not at all; one point moved: again */
+	for (int turn = 0; turn < 2; turn++) {
+		Number coords[] = {-4, 5, 8, 3, 16, 6, 22, 4, 34, 6, 34, 30, -4, 30, -4, 5};
+		Number matrix[] = {1, 0, 0, 1, 0, 0}, tint[] = {1, 1, 1, 1, 0, 0, 0, 0};
+		coords[2] += turn * 3;
+		As3List *points = num_list(coords, 16), *m = num_list(matrix, 6), *ct = num_list(tint, 8), *fill = List_new();
+		List_push(fill, any_str("solid"));
+		List_push(fill, any_num(0x4080C0));
+		List_push(fill, any_num(0.5));
+		BitmapData *gpu = BitmapData_new(32, 24, false, 0);
+		BitmapData_pixelsNow(gpu);
+		Gpu_beginFrame(gpu);
+		Gpu_recording = true;
+		bool ok = GraphicsRaster_recordable(gpu, points, fill, m, ct);
+		GraphicsRaster_fillPolygon(gpu, points, fill, m, ct);
+		Gpu_recording = false;
+		if (!ok || GraphicsRaster_runsWorked != worked + 1 + (uint32_t)turn) {
+			printf("turn %d: the rows were worked out %lu times\n", turn, (unsigned long)(GraphicsRaster_runsWorked - worked));
+			return 1;
 		}
 	}
 	/* long ones (several pieces and a rest), every direction, steep and flat, partly outside */
@@ -1194,6 +1217,167 @@ static int check_text_smooth(int argc, char **argv)
 	return 0;
 }
 
+/* @gfx_filter_pieces: DisplayObject.renderFilteredGpu: an area too large for one GPU surface is filtered in pieces of 512x256.
+   500x400: the same pixels as the whole area on surfaces of 512x512. 700x200 (two pieces side by side): the CPU filter's
+   picture within a few steps of a colour. Big Pixel Racing's outlines, 55 to 112 ms a frame on the CPU (2026-12-22) */
+static Sprite *pieces_scene(int w, int h)
+{
+	Sprite *s = Sprite_new();
+	Graphics *g = Sprite_get_graphics(s);
+	for (int i = 0; i < 9; i++) {
+		Graphics_beginFill(g, 0x203040u * (uint32_t)(i + 1) & 0xFFFFFF, 1);
+		Graphics_drawRect(g, 12 + (w - 80) * i / 8, 12 + (h - 60) * ((i * 5) % 9) / 8, 50, 30);
+		Graphics_endFill(g);
+	}
+	return s;
+}
+
+static BitmapData *pieces_shown(int w, int h, bool whole, bool *took)
+{
+	BitmapData *stage = BitmapData_new(w + 20, h + 20, false, 0xFF66AA22u);
+	Gpu_beginFrame(stage);
+	DisplayObject_layersBegin();
+	DisplayObject_layerTarget = stage;
+	Gpu_recording = true;
+	Sprite *s = pieces_scene(w, h);
+	BlurFilter *blur = BlurFilter_new(8, 8, 1);
+	As3List *filters = List_new();
+	List_push(filters, any_obj(blur));
+	Matrix m = {1, 0, 0, 1, 0, 0};
+	int need = AS3_INT(any_to_num(dyn_callv(any_obj(blur), "gpuScratch", 0, NULL)));
+	*took = whole ? DisplayObject_filteredPiece((DisplayObject *)s, stage, &m, NULL, filters, 1, 3, 5, w, h, 0, 0, w, h, need)
+	              : DisplayObject_renderFilteredGpu((DisplayObject *)s, stage, &m, NULL, filters, 1, 3, 5, w, h, 8, 8, need);
+	Gpu_recording = false;
+	DisplayObject_layerTarget = NULL;
+	Gpu_playSoftware(&Gpu_list, stage, false);
+	return stage;
+}
+
+/* @gfx_filter_still: a filtered object that turns a little every frame with the same content: filtered on GPU surfaces for the
+   first frames, then baked once (DisplayObject.FILTER_STILL) and drawn with its matrix: a few commands. Content that changes
+   takes the surfaces again. Super Mario 63's file menu: 1948 commands a frame, 3 fps (Azahar, 2026-12-22) */
+static int still_frame(Sprite *s, int n)
+{
+	BitmapData *stage = BitmapData_new(240, 200, false, 0xFF66AA22u);
+	Gpu_beginFrame(stage);
+	DisplayObject_layersBegin();
+	DisplayObject_layerTarget = stage;
+	Gpu_recording = true;
+	Number a = 0.02 * (n % 7);
+	Matrix m = {cos(a), sin(a), -sin(a), cos(a), 30, 30};
+	DisplayObjectContainer_renderTree((DisplayObjectContainer *)s, stage, &m, NULL);
+	Gpu_recording = false;
+	DisplayObject_layerTarget = NULL;
+	int surfaces = 0;
+	for (int i = 0; i < Gpu_list.count; i++) {
+		surfaces += Gpu_list.cmds[i].target != stage && Gpu_list.cmds[i].target != NULL;
+	}
+	return surfaces;
+}
+static int check_gfx_filter_still(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	bool was = Gpu_surfaceFilters;
+	Gpu_surfaceFilters = true;
+	Sprite *s = pieces_scene(140, 110), *parent = Sprite_new();
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)parent, (DisplayObject *)s);
+	As3List *filters = List_new();
+	List_push(filters, any_obj(BlurFilter_new(8, 8, 1)));
+	dyn_set(any_obj(s), "filters", any_obj(filters));
+	int first = 0, late = 0, changed = 0;
+	for (int n = 0; n < 40; n++) {
+		if (n >= 30) { /* content that changes every frame */
+			Graphics *g = Sprite_get_graphics(s);
+			Graphics_beginFill(g, 0x112233u * (uint32_t)(n - 29) & 0xFFFFFF, 1);
+			Graphics_drawRect(g, 20 + n, 40, 9, 9);
+			Graphics_endFill(g);
+		}
+		int c = still_frame(parent, n);
+		first += n >= 1 && n < 5 ? c : 0;
+		late += n >= 20 && n < 30 ? c : 0;
+		changed += n >= 32 ? c : 0;
+	}
+	Gpu_surfaceFilters = was;
+	printf("commands on filter surfaces: frames 1-4 %d, 20-29 %d, while it changes %d\n", first, late, changed);
+	if (first == 0 || late != 0 || changed == 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* room for a surface of 256x256 at most (no video memory for a larger one) */
+static bool only_small(int w, int h)
+{
+	return w <= 256 && h <= 256;
+}
+
+static int check_gfx_filter_pieces(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	bool wasFilters = Gpu_surfaceFilters, a, b;
+	Gpu_surfaceFilters = true;
+	int fails = 0;
+	BitmapData *whole = pieces_shown(500, 400, true, &a), *pieces = pieces_shown(500, 400, false, &b);
+	int differ = 0, drawn = 0;
+	for (int y = 0; y < whole->height; y++) {
+		for (int x = 0; x < whole->width; x++) {
+			uint32_t p = BitmapData_getPixel32(whole, x, y);
+			drawn += p != 0xFF66AA22u;
+			differ += p != BitmapData_getPixel32(pieces, x, y);
+		}
+	}
+	printf("500x400: taken %d %d, %d pixels drawn, %d differ\n", a, b, drawn, differ);
+	fails += !a || !b || drawn < 9000 || differ != 0;
+	pieces = pieces_shown(700, 200, false, &b);
+	BitmapData *ref = BitmapData_new(720, 220, false, 0xFF66AA22u), *layer = BitmapData_new(700, 200, true, 0);
+	Matrix at = {1, 0, 0, 1, -3, -5};
+	Gpu_surfaceFilters = false;
+	DisplayObject_renderTree((DisplayObject *)pieces_scene(700, 200), layer, &at, NULL);
+	Rectangle all = Rectangle_new(0, 0, 700, 200);
+	Point origin = Point_new(0, 0);
+	BlurFilter_applyTo(BlurFilter_new(8, 8, 1), layer, layer, &all, &origin);
+	BitmapData_copyPixels(ref, layer, Rectangle_new(0, 0, 700, 200), Point_new(3, 5), true);
+	int most = 0, off = 0;
+	for (int y = 0; y < 220; y++) {
+		for (int x = 0; x < 720; x++) {
+			uint32_t p = BitmapData_getPixel32(ref, x, y), q = BitmapData_getPixel32(pieces, x, y);
+			for (int sh = 0; sh < 24; sh += 8) {
+				int d = abs((int)(p >> sh & 255) - (int)(q >> sh & 255));
+				most = d > most ? d : most;
+				off += d > 24;
+			}
+		}
+	}
+	printf("700x200: taken %d, the largest difference from the CPU filter %d, %d above 24\n", b, most, off);
+	fails += !b || off != 0;
+	/* no room for the large pieces: small ones on the GPU, the same picture as with large ones */
+	Gpu_surfaceFilters = true;
+	BitmapData *large = pieces_shown(700, 200, false, &a);
+	Gpu_beginFrame(large);
+	for (int f = 0; f < 6; f++) { /* the surfaces of before are given back */
+		Gpu_beginFrame(large);
+	}
+	bool (*room)(int, int) = Gpu_surfaceRoom;
+	Gpu_surfaceRoom = only_small;
+	BitmapData *tight = pieces_shown(700, 200, false, &b);
+	Gpu_surfaceRoom = room;
+	Gpu_surfaceFilters = wasFilters;
+	int unlike = 0;
+	for (int y = 0; y < large->height; y++) {
+		for (int x = 0; x < large->width; x++) {
+			unlike += BitmapData_getPixel32(large, x, y) != BitmapData_getPixel32(tight, x, y);
+		}
+	}
+	printf("no room for large pieces: taken %d %d, %d pixels differ\n", a, b, unlike);
+	fails += !a || !b || unlike != 0;
+	if (fails != 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @gfx_ripple: flash/gpu.c ripple_strips: DisplacementMapFilter on a surface */
 static int check_gfx_ripple(int argc, char **argv)
 {
@@ -1250,4 +1434,277 @@ static int check_gfx_ripple(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @gfx_filter_gpu: GPU filter prototype (flash/gpu.c Gpu_filterLayer, Gpu_filterBlur, Gpu_filterShadow, Gpu_colorMatrix):
+   recorded filter passes on GPU surfaces give the CPU filters' picture (within rounding) in the software player. */
+static int gpu_filter_worst(const BitmapData *got, const BitmapData *want, int *diffPixels)
+{
+	int worst = 0, diff = 0;
+	for (int y = 0; y < got->height; y++) for (int x = 0; x < got->width; x++) {
+		uint32_t a = BitmapData_getPixel32(got, x, y), b = BitmapData_getPixel32(want, x, y);
+		int d = 0;
+		for (int k = 0; k < 4; k++) {
+			int da = abs((int)((a >> (k * 8)) & 255) - (int)((b >> (k * 8)) & 255));
+			if (da > d) { d = da; }
+		}
+		if (d > worst) { worst = d; }
+		if (d > 0) { diff++; }
+	}
+	if (diffPixels != NULL) { *diffPixels = diff; }
+	return worst;
+}
+
+static int check_gfx_filter_gpu(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const int W = 36, H = 28;
+	BitmapData *src = BitmapData_new(W, H, true, 0);
+	BitmapData_pixelsNow(src);
+	/* content right up to every border (the box blur clamps at the edges), varied colour and alpha */
+	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+		int in = x >= 2 && y >= 2 && (x < W - 1 || y < H - 1) && !(x > 24 && y > 18);
+		uint32_t a = (uint32_t)(in ? 90 + ((x * 13 + y * 7) % 150) : (x < 2 ? 80 : 0));
+		uint32_t r = (uint32_t)((x * 255) / (W - 1)), g = (uint32_t)((y * 255) / (H - 1)), b = (uint32_t)(((x + y) * 7) & 255);
+		BitmapData_setPixel32(src, x, y, a << 24 | r << 16 | g << 8 | b);
+	}
+	Rectangle all = Rectangle_new(0, 0, W, H);
+	Point origin = Point_new(0, 0);
+	uint32_t bg = 0xFF203040u;
+	bool wasFilters = Gpu_surfaceFilters, wasAuto = Gpu_autoSurfaces;
+	Gpu_surfaceFilters = true;
+	Gpu_autoSurfaces = false;
+	int fails = 0;
+
+	/* blur: exact tap radii (<= 4), binned tap radii (14-15, 20), one and more passes */
+	struct { Number bx, by; int q; int scratch; int tol; const char *name; } blurs[] = {
+		{2, 2, 1, 1, 4, "blur1"},
+		{8, 4, 2, 1, 5, "blur2"},
+		{9.4, 9.4, 1, 1, 5, "blur3"},
+		{0, 0, 1, 1, 2, "blur0"},
+		{2, 2, 3, 1, 8, "blur-p3"},
+		{14, 15, 1, 1, 16, "blur14-15"},
+		{20, 20, 1, 1, 16, "blur20"},
+	};
+	for (int k = 0; k < (int)(sizeof blurs / sizeof blurs[0]); k++) {
+		BitmapData *ref = BitmapData_new(W, H, true, 0);
+		BitmapData_copyPixels(ref, src, all, origin, false);
+		FilterNative_blur(ref, ref, all, origin, blurs[k].bx, blurs[k].by, blurs[k].q);
+		BitmapData *want = BitmapData_new(W, H, false, bg);
+		Matrix id = Matrix_new();
+		BitmapData_fillRect(want, all, bg);
+		BitmapData_draw(want, ref, &id, NULL, NULL, NULL, false);
+
+		BitmapData *screen = BitmapData_new(W, H, false, bg);
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		BitmapData_fillRect(screen, all, bg);
+		BitmapData *buf = Gpu_filterLayer(screen, W, H);
+		BitmapData *s1 = Gpu_filterLayer(screen, W, H);
+		if (buf == NULL || s1 == NULL || !Gpu_filterAttach(buf, s1, NULL)) {
+			printf("%s: no filter surfaces\n", blurs[k].name);
+			return 1;
+		}
+		BitmapData_copyPixels(buf, src, all, origin, false);
+		FilterNative_blur(buf, buf, all, origin, blurs[k].bx, blurs[k].by, blurs[k].q);
+		BitmapData_copyPixels(screen, buf, all, origin, true);
+		Gpu_filterDone(buf);
+		Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+		int diff = 0, worst = gpu_filter_worst(screen, want, &diff);
+		printf("%s (%g,%g q%d): worst %d, %d pixels differ (tol %d), %d commands\n", blurs[k].name, (double)blurs[k].bx,
+			(double)blurs[k].by, blurs[k].q, worst, diff, blurs[k].tol, Gpu_list.count);
+		if (worst > blurs[k].tol || Gpu_list.count == 0) { fails++; }
+		BitmapData_dispose(ref); BitmapData_dispose(want); BitmapData_dispose(screen);
+	}
+
+	/* shadows / glows: outer, offset outer, hideObject, inner, inner knockout, no blur (scale copies) */
+	struct { uint32_t color; Number alpha, bx, by, strength, dx, dy; int q; bool inner, knockout, hide; int tol; const char *name; } shadows[] = {
+		{0x00FF8040u, 0.8, 6, 6, 2, 0, 0, 1, false, false, false, 6, "glow"},
+		{0x00000000u, 0.7, 4, 4, 1.5, 3, 2, 1, false, false, false, 4, "dropshadow"},
+		{0x0040C0FFu, 0.6, 2, 2, 1.2, 1, -1, 1, false, false, true, 4, "shadow-hide"},
+		{0x00FFFFFFu, 1, 4, 4, 1, 2, 2, 1, true, false, false, 4, "inner"},
+		{0x00000000u, 0.9, 3, 3, 1.5, 2, 2, 1, true, true, false, 3, "inner-knockout"},
+		{0x00A0B0C0u, 2, 0, 0, 1.5, 1, 0, 1, false, false, false, 3, "noblur-scale"},
+		{0x00999999u, 1, 2, 2, 1, 0, 0, 2, false, false, false, 4, "shadow-q2"},
+	};
+	for (int k = 0; k < 7; k++) {
+		BitmapData *ref = BitmapData_new(W, H, true, 0);
+		BitmapData_copyPixels(ref, src, all, origin, false);
+		FilterNative_shadow(ref, ref, all, origin, shadows[k].color, shadows[k].alpha, shadows[k].bx, shadows[k].by,
+			shadows[k].strength, shadows[k].q, shadows[k].dx, shadows[k].dy, shadows[k].inner, shadows[k].knockout, shadows[k].hide);
+		BitmapData *want = BitmapData_new(W, H, false, bg);
+		Matrix id = Matrix_new();
+		BitmapData_fillRect(want, all, bg);
+		BitmapData_draw(want, ref, &id, NULL, NULL, NULL, false);
+
+		BitmapData *screen = BitmapData_new(W, H, false, bg);
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		BitmapData_fillRect(screen, all, bg);
+		BitmapData *buf = Gpu_filterLayer(screen, W, H);
+		BitmapData *s1 = Gpu_filterLayer(screen, W, H), *s2 = Gpu_filterLayer(screen, W, H);
+		if (buf == NULL || s1 == NULL || s2 == NULL || !Gpu_filterAttach(buf, s1, s2)) {
+			printf("%s: no filter surfaces\n", shadows[k].name);
+			return 1;
+		}
+		BitmapData_copyPixels(buf, src, all, origin, false);
+		FilterNative_shadow(buf, buf, all, origin, shadows[k].color, shadows[k].alpha, shadows[k].bx, shadows[k].by,
+			shadows[k].strength, shadows[k].q, shadows[k].dx, shadows[k].dy, shadows[k].inner, shadows[k].knockout, shadows[k].hide);
+		BitmapData_copyPixels(screen, buf, all, origin, true);
+		Gpu_filterDone(buf);
+		Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+		int diff = 0, worst = gpu_filter_worst(screen, want, &diff);
+		printf("%s: worst %d, %d pixels differ (tol %d), %d commands\n", shadows[k].name, worst, diff, shadows[k].tol, Gpu_list.count);
+		if (worst > shadows[k].tol || Gpu_list.count == 0) { fails++; }
+		BitmapData_dispose(ref); BitmapData_dispose(want); BitmapData_dispose(screen);
+	}
+
+	/* a bevel: two inner shadows one after the other, the second on the first's pixels (BevelFilter.applyTo) */
+	{
+		BitmapData *ref = BitmapData_new(W, H, true, 0);
+		BitmapData_copyPixels(ref, src, all, origin, false);
+		FilterNative_shadow(ref, ref, all, origin, 0xFFFFFFu, 1, 4, 4, 1, 1, 1, 1, true, false, false);
+		FilterNative_shadow(ref, ref, all, origin, 0, 1, 4, 4, 1, 1, -1, -1, true, false, false);
+		BitmapData *want = BitmapData_new(W, H, false, bg);
+		Matrix id = Matrix_new();
+		BitmapData_fillRect(want, all, bg);
+		BitmapData_draw(want, ref, &id, NULL, NULL, NULL, false);
+		BitmapData *screen = BitmapData_new(W, H, false, bg);
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		BitmapData_fillRect(screen, all, bg);
+		BitmapData *buf = Gpu_filterLayer(screen, W, H);
+		BitmapData *s1 = Gpu_filterLayer(screen, W, H), *s2 = Gpu_filterLayer(screen, W, H);
+		if (buf == NULL || s1 == NULL || s2 == NULL || !Gpu_filterAttach(buf, s1, s2)) { printf("bevel: no filter surfaces\n"); return 1; }
+		BitmapData_copyPixels(buf, src, all, origin, false);
+		FilterNative_shadow(buf, buf, all, origin, 0xFFFFFFu, 1, 4, 4, 1, 1, 1, 1, true, false, false);
+		FilterNative_shadow(buf, buf, all, origin, 0, 1, 4, 4, 1, 1, -1, -1, true, false, false);
+		BitmapData_copyPixels(screen, buf, all, origin, true);
+		Gpu_filterDone(buf);
+		Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+		int diff = 0, worst = gpu_filter_worst(screen, want, &diff);
+		printf("bevel (two inner shadows): worst %d, %d pixels differ (tol 4)\n", worst, diff);
+		if (worst > 4) { fails++; }
+		BitmapData_dispose(ref); BitmapData_dispose(want); BitmapData_dispose(screen);
+	}
+
+	/* colour matrix on a surface: RGB matrix with an unchanged alpha row */
+	{
+		Number m[20] = {0.5, 0.25, 0.1, 0, 10, 0.1, 0.8, 0.2, 0, 0, 0.2, 0.1, 0.7, 0, -5, 0, 0, 0, 1, 0};
+		BitmapData *ref = BitmapData_new(W, H, true, 0);
+		BitmapData_copyPixels(ref, src, all, origin, false);
+		BitmapData_applyColorMatrixFilter(ref, ref, all, origin, m);
+		BitmapData *want = BitmapData_new(W, H, false, bg);
+		Matrix id = Matrix_new();
+		BitmapData_fillRect(want, all, bg);
+		BitmapData_draw(want, ref, &id, NULL, NULL, NULL, false);
+		BitmapData *screen = BitmapData_new(W, H, false, bg);
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		BitmapData_fillRect(screen, all, bg);
+		BitmapData *buf = Gpu_filterLayer(screen, W, H);
+		if (buf == NULL || !Gpu_filterAttach(buf, NULL, NULL)) { printf("matrix: no layer\n"); return 1; }
+		BitmapData_copyPixels(buf, src, all, origin, false);
+		BitmapData_applyColorMatrixFilter(buf, buf, all, origin, m);
+		int matrices = 0;
+		for (int i = 0; i < Gpu_list.count; i++) { matrices += Gpu_list.cmds[i].op == GPUCMD_MATRIX; }
+		BitmapData_copyPixels(screen, buf, all, origin, true);
+		Gpu_filterDone(buf);
+		Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+		int diff = 0, worst = gpu_filter_worst(screen, want, &diff);
+		printf("matrix: worst %d, %d pixels differ, %d matrices\n", worst, diff, matrices);
+		if (worst > 2 || matrices != 1) { fails++; }
+		BitmapData_dispose(ref); BitmapData_dispose(want); BitmapData_dispose(screen);
+	}
+
+	/* reuse of the surface pool over several frames, and no layer when the filters are off */
+	BitmapData *screen = BitmapData_new(8, 8, true, 0);
+	for (int f = 0; f < 4; f++) {
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		BitmapData *a = Gpu_filterLayer(screen, 8, 8);
+		if (a == NULL) { printf("frame %d: no layer\n", f); return 1; }
+		Gpu_filterDone(a);
+		Gpu_recording = false;
+	}
+	Gpu_surfaceFilters = false;
+	Gpu_beginFrame(screen);
+	Gpu_recording = true;
+	if (Gpu_filterLayer(screen, 8, 8) != NULL) { printf("a layer although Gpu_surfaceFilters is off\n"); return 1; }
+	Gpu_recording = false;
+	Gpu_surfaceFilters = wasFilters;
+	Gpu_autoSurfaces = wasAuto;
+	BitmapData_dispose(screen);
+	BitmapData_dispose(src);
+	if (fails != 0) { return 1; }
+	printf("ok\n");
+	return 0;
+	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @stereo_object (2026-12-22): DisplayObject.stereoDepth: a child with a depth, and all that is in it, is moved in the right eye;
+ * the child after it lies on the screen again, and the left eye has everything where it was. */
+static Sprite *depth_box(int x, uint32_t color)
+{
+	Sprite *s = Sprite_new();
+	Graphics *g = Sprite_get_graphics(s);
+	Graphics_beginFill(g, color, 1);
+	Graphics_drawRect(g, x, 10, 20, 20);
+	Graphics_endFill(g);
+	return s;
+}
+
+static int first_of(const BitmapData *p, uint32_t color)
+{
+	for (int x = 0; x < p->width; x++) {
+		if ((BitmapData_getPixel((BitmapData *)p, x, 20) & 0xFFFFFF) == color) {
+			return x;
+		}
+	}
+	return -1;
+}
+
+static int check_stereo_object(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData *stage = BitmapData_new(200, 60, false, 0xFF66AA22u), *eye[2];
+	Sprite *all = Sprite_new(), *deep = Sprite_new(), *in = depth_box(20, 0xFF0000), *flat = depth_box(100, 0x0000FF);
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)deep, (DisplayObject *)in);
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)all, (DisplayObject *)deep);
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)all, (DisplayObject *)flat);
+	deep->stereoDepth = 0.5;
+	Stereo_maxShift = 8;
+	Matrix m = {1, 0, 0, 1, 0, 0};
+	ColorTransform ct = ColorTransform_new(1, 1, 1, 1, 0, 0, 0, 0);
+	Gpu_beginFrame(stage);
+	DisplayObject_layersBegin();
+	DisplayObject_layerTarget = stage;
+	Gpu_recording = true;
+	DisplayObjectContainer_renderRange((DisplayObjectContainer *)all, stage, &m, &ct, 0, 2);
+	Gpu_recording = false;
+	DisplayObject_layerTarget = NULL;
+	int after = Stereo_dx;
+	for (int e = 0; e < 2; e++) {
+		eye[e] = BitmapData_new(200, 60, false, 0xFF66AA22u);
+		Gpu_playSoftware(&Gpu_list, eye[e], e != 0);
+	}
+	Stereo_maxShift = 0;
+	int r0 = first_of(eye[0], 0xFF0000), r1 = first_of(eye[1], 0xFF0000), b0 = first_of(eye[0], 0x0000FF), b1 = first_of(eye[1], 0x0000FF);
+	printf("deep child %d -> %d, the one after it %d -> %d, depth left on %d\n", r0, r1, b0, b1, after);
+	/* and SwfClip does not make one picture of a run that has such a child: the picture would have one depth */
+	DisplayObject_sigBad = false;
+	DisplayObjectContainer_sigRange((DisplayObjectContainer *)all, 1, 0, 2);
+	bool deepRun = DisplayObject_sigBad;
+	DisplayObject_sigBad = false;
+	DisplayObjectContainer_sigRange((DisplayObjectContainer *)all, 1, 1, 2);
+	printf("a run with a deep child may be one picture: %d, one without: %d\n", !deepRun, !DisplayObject_sigBad);
+	if (r0 != 20 || r1 != 24 || b0 != 100 || b1 != 100 || after != 0 || !deepRun || DisplayObject_sigBad) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
 }

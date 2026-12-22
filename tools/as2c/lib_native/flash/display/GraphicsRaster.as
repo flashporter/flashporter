@@ -12,8 +12,23 @@ package flash.display
 		public static function stageBitmap(bd:BitmapData):void {}
 		// flash/gpu.c Gpu_maskLayer: an empty picture on the GPU, at least w x h, for this frame; null: none (renderClipped)
 		public static function maskLayer(target:BitmapData, w:int, h:int):BitmapData { return null; }
+		// a layer whose picture has been used (its commands are recorded): free for the next mask in the same frame
+		public static function maskDone(layer:BitmapData):void {}
+		// flash/gpu.c Gpu_filterLayer: a GPU surface for a filtered picture (renderFiltered's GPU path); null: none, draw on CPU
+		public static function filterLayer(target:BitmapData, w:int, h:int):BitmapData { return null; }
+		// scratch surfaces of a filter layer (up to two, by the filters' gpuScratch)
+		public static function filterAttach(owner:BitmapData, s1:BitmapData, s2:BitmapData):Boolean { return false; }
+		public static function filterDone(owner:BitmapData):void {}
+		public static function filterFree(bd:BitmapData):void {}
+		// keep a cached filter source picture on the CPU (flash/gpu.c Gpu_filterSource)
+		public static function filterSource(bd:BitmapData):void {}
 		// flash/raster.c GraphicsRaster_recordable: target is recorded for the GPU and the GPU draws this fill by
 		// itself (an opaque colour or a gradient along one axis over one axis-aligned rectangle)
 		public static function recordable(target:BitmapData, pts:Array, fill:Array, m:Array, ct:Array):Boolean { return false; }
+		// flash/raster.c GraphicsRaster_triangles: every path is a triangle of a bitmap fill (a 3D scene) and the GPU has
+		// taken them all; false: nothing is drawn
+		public static function triangles(target:BitmapData, paths:Array, m:Array, ct:Array):Boolean { return false; }
+		// flash/raster.c GraphicsRaster_face: a face of a 3D scene that has depth (flash.h Stereo_face): its shifts go behind the fill
+		public static function face(fill:Array):void {}
 	}
 }

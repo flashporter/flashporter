@@ -36,7 +36,9 @@ enum { GPUCMD_FILL, GPUCMD_IMAGE, GPUCMD_REFLECT, GPUCMD_MOSAIC, GPUCMD_MATRIX, 
    REPLACE: copyPixels without mergeAlpha (the source's pixels, alpha included, replace the target's). */
 enum { GPUBLEND_NORMAL, GPUBLEND_MULTIPLY, GPUBLEND_SCREEN, GPUBLEND_ADD, GPUBLEND_OVERLAY, GPUBLEND_HARDLIGHT,
 	GPUBLEND_LIGHTEN, GPUBLEND_DARKEN, GPUBLEND_DIFFERENCE, GPUBLEND_SUBTRACT, GPUBLEND_INVERT, GPUBLEND_ALPHA,
-	GPUBLEND_ERASE, GPUBLEND_REPLACE };
+	GPUBLEND_ERASE, GPUBLEND_REPLACE, GPUBLEND_PLUS };
+/* GPUBLEND_PLUS (internal, GPU filters): premultiplied additive accumulation of every channel including alpha
+   (alpha = src + dst, not source-over). Not a Flash blend mode name. */
 /* the BitmapData.draw name of a GPUBLEND_ (REPLACE: "normal"; the players copy it instead) */
 const char *Gpu_blendName(int mode);
 int Gpu_blendOf(const char *blend); /* "multiply" -> GPUBLEND_MULTIPLY ...; unknown names are NORMAL */
@@ -46,7 +48,8 @@ typedef struct GpuCmd {
 	uint8_t cont;          /* REFLECT strip: reuse the scene copy of the previous strip */
 	uint8_t smooth;        /* IMAGE: bilinear filtering (BitmapData.draw smoothing=true) */
 	uint8_t deferred;      /* IMAGE: tint includes src's pending colour transform (flash.h ctPending) */
-	uint8_t clipped;       /* IMAGE: cut to clipX, clipY, clipW, clipH by the players (a turned matrix with a clip) */
+	uint8_t clipped;       /* cut to clipX, clipY, clipW, clipH by the players (a turned matrix with a clip: IMAGE; under a
+	                          rectangular mask, NativePicture_clipBegin: IMAGE, FILL, TRI) */
 	uint8_t upper;         /* the top screen's only: not in the stage's part on the lower screen (Gpu_upperOnly) */
 	BitmapData *view;      /* the camera buffer this command draws into (gpuView); NULL = Gpu_screen */
 	int16_t dx;
@@ -55,9 +58,12 @@ typedef struct GpuCmd {
 	float sx, sy, sw, sh;  /* source rectangle in source pixels */
 	float a, b, c, d, tx, ty; /* source pixel -> screen */
 	float tint[4];         /* r, g, b, a multipliers */
+	float off[4];          /* IMAGE: r, g, b, a offsets (-255..255) after the multipliers: a ColorTransform's, where the
+	                          console's combiner can do it (gpu.c offsets_on_gpu) */
 	uint32_t color;        /* FILL: ARGB */
-	float fx, fy, fw, fh;  /* FILL rectangle */
-	float clipX, clipY, clipW, clipH; /* IMAGE clipped: the clip rectangle in target pixels */
+	float fx, fy, fw, fh;  /* FILL rectangle. TRI: the right eye's shift is fx * x + fy * y + fw at target pixel x, y (Stereo_face) */
+	float clipX, clipY, clipW, clipH; /* clipped: the clip rectangle in target pixels */
+	int16_t clipDx;        /* the right eye's shift of the clip rectangle: a mask lies at its own depth */
 	/* IMAGE drawn as strips (segN > 0): list->segs[seg0 .. seg0 + segN) are pieces of src, each drawn with this
 	   command's matrix, tint and blend but its own source rectangle, translation and stereo shift; sx..sh is
 	   their bounds. A DisplacementMapFilter on a GPU surface (flash/gpu.c ripple_strips): one command, one
@@ -92,7 +98,7 @@ typedef struct GpuList {
 	   flash/fade in FlxGame.draw -> FlxCamera.drawFX) must not be filtered. */
 	int filterAt;
 	/* GPUCMD_MATRIX: the 4x5 matrices of this frame (Flash's ColorMatrixFilter order, offsets 0..255) */
-#define GPU_MATRICES 8
+#define GPU_MATRICES 32
 	Number matrices[GPU_MATRICES][20];
 	int matrixCount;
 	/* the strips of IMAGE commands with segN > 0 (malloc'd; no collector pointers) */
@@ -192,6 +198,13 @@ void Gpu_pruneFills(void);  /* after it: fills that the next picture covers whol
 bool Gpu_sourceBox(const GpuCmd *c, float dx, float ox, float oy, float scale, float x0, float y0, float x1, float y1, float box[4]);
 /* does the first command on this picture (NULL: the stage) paint all of it, opaque? Its black ground is not needed then */
 bool Gpu_coversAll(const GpuList *list, const BitmapData *view);
+/* asked once for each frame that is to be shown: is the scene (all but the commands into `bottom`) the one of the call
+   before, and nothing drawn into a surface? Then the platform keeps the pictures it has, of both eyes, and draws nothing. A game
+   with a clock of its own (Naya's Quest: 40 pictures a second on a stage of 60) draws nothing in some frames; its canvas, a
+   surface, then held the picture of the eye drawn last, and both eyes showed that one: no depth in every third frame
+   (2026-12-21, @scene_again). Gpu_sceneForget: the kept pictures are gone (or not of the last call) */
+bool Gpu_sceneAgain(const GpuList *list, const BitmapData *bottom);
+void Gpu_sceneForget(void);
 
 /* A colour matrix that is out[r] = own[r] * in[r] + grey[r] * (weight . in) + bias[r], over 0..1 (an opaque picture):
    brightness, contrast, tint, saturation, colorize and any of them one after the other. The console's combiner does one
@@ -228,9 +241,22 @@ bool Gpu_fillBlend(BitmapData *self, Rectangle rect, uint32_t color);
    target pixels), src pixel -> target pixel by m (a, b, c, d, tx, ty), colour multipliers mul (r, g, b, a). One GPU command
    (two when the corners are far outside the picture and it is cut) instead of the pixels, which the CPU wrote one by one and
    the GPU then got as a texture again every frame. Normal blending; the nearest source pixel, as the scan lines read it.
-   False: not taken (the target is not recorded, src is not a plain bitmap or is larger than the platform draws, it shows more
+   False: not taken (tilt: GpuTriangle.tilt, or NULL. The target is not recorded, src is not a plain bitmap or is larger than the platform draws, it shows more
    than src has, or the numbers are not usable): the caller draws it as before. The same test with draw false only asks. */
-bool Gpu_triangle(BitmapData *self, const BitmapData *src, const Number v[6], const Number m[6], const Number mul[4], bool outsideClear, bool draw);
+bool Gpu_triangle(BitmapData *self, const BitmapData *src, const Number v[6], const Number m[6], const Number mul[4], bool outsideClear, const float *tilt, bool draw);
+/* its two halves, for a scene of many triangles that goes to the GPU whole or not at all (GraphicsRaster_triangles): what
+   Ask found out is kept for Draw. mul: finite numbers (the caller looks) */
+typedef struct GpuTriangle {
+	const BitmapData *src;
+	Number m[6], det;
+	float v[6], uv[3][2];
+	float tilt[3]; /* the right eye's shift at target pixel x, y: tilt[0] * x + tilt[1] * y + tilt[2], at a Stereo_maxShift of 8 (Ask: none) */
+	bool inside;
+} GpuTriangle;
+/* the command as the right eye has it: corners and map moved by its plane of shifts (c->dx comes on top, as for the others) */
+GpuCmd Gpu_triRight(const GpuCmd *c);
+bool Gpu_triangleAsk(BitmapData *self, const BitmapData *src, const Number v[6], const Number m[6], bool outsideClear, GpuTriangle *t);
+void Gpu_triangleDraw(BitmapData *self, const GpuTriangle *t, const Number mul[4]);
 /* a polygon in[0..n) cut to the side of one edge, into out (room for n + 1 corners): the corners with sign * (p[axis] - limit) >= 0,
    axis 0 = x, 1 = y. Returns how many corners are left (Sutherland-Hodgman). A triangle cut four times has at most 7 */
 typedef float GpuPoint[2]; /* x, y (the header reader of tools/as2c/model.py does not take array parameters) */
@@ -259,6 +285,22 @@ bool Gpu_copyOutside(const BitmapData *self, const Rectangle *r, const Point *p)
    reference). GROW CUBE's scenery that moves under a mask took 20 ms of a frame on the CPU (Azahar, 2026-12-18) */
 extern bool Gpu_maskLayers;
 BitmapData *Gpu_maskLayer(const BitmapData *target, int w, int h);
+void Gpu_maskDone(const BitmapData *layer); /* its picture has been used: free for the next mask in the same frame */
+/* GPU filters (prototype): a pool of GPU surfaces for DisplayObject.renderFiltered's changing filters. A filtered
+   object draws its tree into a filter layer, applies the filters as recorded draws (blur box passes, shadow/glow
+   composition, colour matrix) and draws the result onto its target. The surfaces are handed out for one use and
+   given back when the object's command is recorded (the command list keeps the order of surface reads/writes).
+   Off on the PC unless enabled (FLASH_FILTER_GPU or tests); on for the 3DS (Flash_gpu). */
+extern bool Gpu_surfaceFilters;
+BitmapData *Gpu_filterLayer(const BitmapData *target, int w, int h);
+bool Gpu_filterAttach(BitmapData *owner, BitmapData *s1, BitmapData *s2);
+void Gpu_filterDone(BitmapData *owner);
+void Gpu_filterFree(BitmapData *bd);
+void Gpu_filterSource(BitmapData *bd);
+/* filtered rectangle w x h (top-left of the surface: it is rounded up to a capacity bucket and reused) */
+bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, int32_t rx, int32_t ry, int32_t passes);
+bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, int32_t rx, int32_t ry, int32_t passes,
+	int32_t ox, int32_t oy, Number scale, bool inner, bool knockout, bool hideObject);
 bool Gpu_drawsInto(const BitmapData *self); /* a copy into it may become a command: the screen, a surface, a canvas of the stage */
 /* a copy like the last recorded one becomes a piece of that command (flash/gpu.c); false: the usual way */
 extern bool Gpu_noPieces; /* every copy a command of its own (tests, to compare) */
@@ -296,6 +338,11 @@ bool Gpu_drawSprite(BitmapData *screen, BitmapData *sheet, BitmapData *frame, Nu
 	const Matrix *m, const ColorTransform *ct, const char *blend, bool smoothing);
 
 bool Gpu_surfaceShifted(const GpuList *list, const BitmapData *surface);
+/* must a player that shows the list once more (the right eye, a second camera, the stage's part on the lower screen) paint the
+   surface again too? eye: the picture differs there (it is shifted, or shows a camera's picture). Always: the surface is painted
+   again in this frame after it was read, so it holds only what came last (@surface_reused) */
+bool Gpu_surfaceReplayed(const GpuList *list, const BitmapData *surface, bool eye);
+bool Gpu_anyReused(const GpuList *list);
 /* reference player on the CPU (host checks of the recorded list) */
 void Gpu_playSoftware(const GpuList *list, BitmapData *dst, bool rightEye);
 /* same for one camera: plays the commands recorded for the camera buffer `view` into dst.

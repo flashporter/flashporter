@@ -119,6 +119,63 @@ static int check_stereo_chain(int argc, char **argv)
 	return 0;
 }
 
+/* @scene_again: flash/gpu.h Gpu_sceneAgain: a frame that draws nothing new keeps both eyes' pictures; any change draws */
+static int check_scene_again(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static BitmapData *b[4];
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(b, sizeof b);
+	as3_gc_enabled = true;
+	Matrix one = {1, 0, 0, 1, 0, 0};
+	Gpu_autoSurfaces = true, Stereo_maxShift = 5;
+	BitmapData *screen = b[0] = BitmapData_new(160, 120, false, 0xFF000000u), *stage = b[1] = BitmapData_new(160, 120, false, 0);
+	BitmapData *tile = b[2] = BitmapData_new(16, 16, true, 0xFF0000FFu), *cpu = b[3] = BitmapData_new(16, 16, true, 0xFF00FF00u);
+	BitmapData_pixelsNow(screen), BitmapData_pixelsNow(tile), BitmapData_pixelsNow(cpu);
+	BitmapData_setPixel32(tile, 3, 3, 0xFF0000EEu), BitmapData_setPixel32(cpu, 3, 3, 0xFF00EE00u);
+	Gpu_stageBitmap(stage);
+	/* per frame: does the game paint its canvas; what else changes (1 a picture's pixels, 2 a place, 3 the slider) */
+	static const struct { int paint, change, again; } frames[] = {
+		{1, 0, 0}, {0, 0, 0}, {0, 0, 1}, {0, 0, 1}, {1, 0, 0}, {0, 0, 0}, {0, 0, 1}, {0, 1, 0}, {0, 0, 1}, {0, 2, 0}, {0, 0, 1}, {0, 3, 0}, {0, 0, 1}
+	};
+	Number at = 40;
+	for (int f = -12; f < (int)(sizeof frames / sizeof frames[0]); f++) {
+		int paint = f < 0 || frames[f].paint, change = f < 0 ? 0 : frames[f].change;
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		if (paint) {
+			BitmapData_fillRect(stage, Rectangle_new(0, 0, 160, 120), 0xFF800000u);
+			int32_t was = Stereo_enter(1);
+			BitmapData_copyPixels(stage, tile, Rectangle_new(0, 0, 16, 16), Point_new(60, 32), true);
+			Stereo_leave(was);
+		}
+		if (change == 1) {
+			BitmapData_setPixel32(cpu, 5, 5, 0xFF00DD00u);
+		} else if (change == 2) {
+			at += 1;
+		} else if (change == 3) {
+			Stereo_maxShift = 3;
+		}
+		BitmapData_draw(screen, stage, &one, NULL, NULL, NULL, false);
+		BitmapData_copyPixels(screen, cpu, Rectangle_new(0, 0, 16, 16), Point_new(at, 4), true);
+		Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); /* (paints the surfaces: first, as host_main.c) */
+		bool again = Gpu_sceneAgain(&Gpu_list, NULL);
+		if (f < 0) {
+			continue;
+		}
+		/* the first frame without paint after a painted one: the scene's pictures are of the painted one */
+		bool want = frames[f].again || (f > 0 && !paint && frames[f - 1].paint);
+		if (!stage->gpuSurface || again != (change == 0 && want)) {
+			printf("frame %d: again %d, surface %d\n", f, again, stage->gpuSurface);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @stereo_sheet: a tile cut out of a sheet (a view, flash.h) and drawn with a shape: the right eye's picture is smoothed
    between pixels, and must not take in the neighbour on the sheet: an empty tile beside a red one drew red specks (Naya's
    Quest). And a line at the edge of the picture stays a line while Gpu_noExtend is on */
@@ -156,6 +213,66 @@ static int check_stereo_sheet(int argc, char **argv)
 	return 0;
 }
 
+/* @stereo_crisp: a shape of pixel art (StereoField.crisp): two tiles that touch let nothing through, and a line one pixel wide
+   stays one, whole and in its own colour. Smoothed, the wall had a dark line and the trunk was two dim ones (Naya's Quest) */
+static int check_stereo_crisp(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static BitmapData *b[5];
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(b, sizeof b);
+	as3_gc_enabled = true;
+	enum { W = 160, H = 120 };
+	Matrix one = {1, 0, 0, 1, 0, 0};
+	Gpu_autoSurfaces = true, Stereo_maxShift = 8;
+	BitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *right = b[1] = BitmapData_new(W, H, false, 0xFF000000u);
+	BitmapData *c = b[2] = BitmapData_new(W, H, true, 0xFF000000u), *tile = b[3] = BitmapData_new(16, 16, true, 0xFFFF0000u);
+	BitmapData *trunk = b[4] = BitmapData_new(9, 40, true, 0);
+	BitmapData_pixelsNow(screen), BitmapData_pixelsNow(right), BitmapData_pixelsNow(tile), BitmapData_pixelsNow(trunk);
+	BitmapData_setPixel32(tile, 3, 3, 0xFFFE0000u);
+	BitmapData_fillRect(trunk, Rectangle_new(4, 0, 1, 40), 0xFF00FF00u);
+	Gpu_stageBitmap(c);
+	int bad = 0;
+	for (int f = 1; f <= 8; f++) {
+		StereoField wall, tree;
+		memset(&wall, 0, sizeof wall), memset(&tree, 0, sizeof tree);
+		wall.at = 2.3f, wall.perY = 0.031f, wall.crisp = true;
+		tree.at = -1.6f, tree.crisp = true;
+		Gpu_beginFrame(screen);
+		Gpu_recording = true, Stereo_dx = 0;
+		BitmapData_fillRect(c, Rectangle_new(0, 0, W, H), 0xFF000080u);
+		Stereo_field(&wall);
+		BitmapData_copyPixels(c, tile, Rectangle_new(0, 0, 16, 16), Point_new(40, 20), true);
+		BitmapData_copyPixels(c, tile, Rectangle_new(0, 0, 16, 16), Point_new(56, 20), true);
+		Stereo_field(&tree);
+		BitmapData_copyPixels(c, trunk, Rectangle_new(0, 0, 9, 40), Point_new(100, 60), true);
+		Stereo_field(NULL);
+		BitmapData_draw(screen, c, &one, NULL, NULL, NULL, false);
+		Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+		BitmapData_fillRect(right, Rectangle_new(0, 0, W, H), 0xFF000000u);
+		Gpu_playSoftware(&Gpu_list, right, true);
+		for (int y = 0; y < H && f >= 5; y++) {
+			int red = 0, other = 0, green = 0;
+			for (int x = 0; x < W; x++) {
+				uint32_t p = BitmapData_getPixel32(right, x, y);
+				red += (p | 0x10000u) == 0xFFFF0000u, green += p == 0xFF00FF00u && x == 102, other += (p | 0x10000u) != 0xFFFF0000u && p != 0xFF00FF00u && p != 0xFF000080u;
+			}
+			if (red != (y >= 20 && y < 36 ? 32 : 0) || other != 0 || green != (y >= 60 && y < 100)) {
+				if (bad++ < 5) {
+					printf("frame %d row %d: %d red, %d of the trunk, %d mixed\n", f, y, red, green, other);
+				}
+			}
+		}
+	}
+	if (bad) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @stereo_stand */
 static int check_stereo_stand(int argc, char **argv)
 {
@@ -185,6 +302,187 @@ static int check_stereo_stand(int argc, char **argv)
 /* @stereo_field */
 /* pictures that lie on one shape (Stereo_field): every place of the right eye's picture is the one the shape says, two
    pictures that touch stay together, the left eye is the same as without it, and the pieces of a picture fill it */
+/* Gpu_surfaceShifted answers for all surfaces of a list at once, as reading the list for each one does (the plain way, here) */
+static bool plain_shifted(const GpuList *list, const BitmapData *surface, int depth)
+{
+	bool covered = false, shifted = false;
+	for (int i = 0; i < list->count; i++) {
+		const GpuCmd *c = &list->cmds[i];
+		if (c->target == surface) {
+			covered = covered || (c->op == GPUCMD_FILL && c->fx <= 0 && c->fy <= 0 && c->fx + c->fw >= surface->width && c->fy + c->fh >= surface->height && c->dx == 0);
+			shifted = shifted || c->dx != 0 || (depth > 0 && c->src != NULL && c->src->gpuSurface && c->src != surface && plain_shifted(list, c->src, depth - 1));
+		}
+	}
+	return covered && shifted;
+}
+static int check_shifted_all(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { SURFACES = 60, COMMANDS = 400 };
+	static BitmapData *b[SURFACES + 1];
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(b, sizeof b);
+	as3_gc_enabled = true;
+	for (int i = 0; i <= SURFACES; i++) {
+		b[i] = BitmapData_new(16, 16, true, 0);
+		b[i]->gpuSurface = i < SURFACES;
+	}
+	static GpuCmd cmds[COMMANDS];
+	uint32_t seed = 7;
+	int bad = 0, yes = 0;
+	for (int round = 0; round < 200; round++) {
+		memset(cmds, 0, sizeof cmds);
+		for (int i = 0; i < COMMANDS; i++) {
+			seed = seed * 1103515245u + 12345u;
+			uint32_t r = seed >> 8;
+			GpuCmd *c = &cmds[i];
+			c->target = b[r % SURFACES];
+			c->dx = (float)((r >> 8) % 40 == 0 ? 2 : 0);
+			if ((r >> 14) % 3 == 0) {
+				c->op = GPUCMD_FILL, c->fw = c->fh = (r >> 16) % 2 ? 16 : 8;
+			} else {
+				c->op = GPUCMD_IMAGE, c->src = b[(r >> 16) % 4 == 0 ? (r >> 3) % SURFACES : SURFACES], c->blend = GPUBLEND_NORMAL, c->sw = c->sh = 4, c->a = c->d = 1, c->tint[3] = 1;
+			}
+		}
+		GpuList list = {.cmds = cmds, .count = COMMANDS - round};
+		Gpu_frameNo++;
+		for (int i = 0; i <= SURFACES; i++) {
+			bool want = plain_shifted(&list, b[i], 3), got = Gpu_surfaceShifted(&list, b[i]);
+			yes += got;
+			if (want != got && bad++ < 5) {
+				printf("round %d surface %d: %d, not %d\n", round, i, got, want);
+			}
+		}
+	}
+	printf("%d shifted, %d wrong\n", yes, bad);
+	if (bad || yes < 100) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* Gpu_surfaceReplayed: a filter's surface painted for one object, shown, then painted for the next */
+static int check_surface_reused(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	BitmapData *b[5]; /* 0 a filter's surface; 1 a canvas painted once; 2 one written on after it was read, never cleared; 3 one cleared
+		in between; 4 a picture */
+	for (int i = 0; i < 5; i++) {
+		b[i] = BitmapData_new(16, 16, true, 0);
+		b[i]->gpuSurface = i < 4;
+	}
+	b[0]->gpuScratch = true;
+	const struct { int to, from; float w; } does[] = {{0, 4, 4}, {-1, 0, 16}, {0, 4, 4}, {1, 0, 16}, {-1, 1, 16}, {2, 4, 4}, {-1, 2, 16}, {2, 4, 4},
+		{3, -1, 16}, {-1, 3, 16}, {3, -1, 16}, {-1, 3, 16}};
+	GpuCmd cmds[12];
+	memset(cmds, 0, sizeof cmds);
+	for (int i = 0; i < 12; i++) {
+		GpuCmd *c = &cmds[i];
+		c->target = does[i].to >= 0 ? b[does[i].to] : NULL, c->src = does[i].from >= 0 ? b[does[i].from] : NULL;
+		c->op = c->src != NULL ? GPUCMD_IMAGE : GPUCMD_FILL;
+		c->fw = c->fh = c->sw = c->sh = does[i].w, c->a = c->d = 1, c->tint[3] = 1;
+	}
+	GpuList list = {.cmds = cmds, .count = 12}, once = {.cmds = cmds, .count = 2};
+	Gpu_frameNo++;
+	bool got[4], good = Gpu_anyReused(&list);
+	for (int i = 0; i < 4; i++) {
+		got[i] = Gpu_surfaceReplayed(&list, b[i], false);
+	}
+	good = good && got[0] && !got[1] && !got[2] && got[3] && !Gpu_anyReused(&once) && !Gpu_surfaceReplayed(&once, b[0], true);
+	cmds[0].dx = 2; /* shifted: again for the right eye */
+	Gpu_frameNo++;
+	good = good && Gpu_surfaceReplayed(&once, b[0], true) && !Gpu_surfaceReplayed(&once, b[0], false);
+	printf("%d %d %d %d\n%s\n", got[0], got[1], got[2], got[3], good ? "ok" : "FAILED");
+	return !good;
+}
+
+/* a whole frame's shifts at once are those asked for one by one, with other files read in between */
+static int check_relief_shifts(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { W = 160, H = 20 };
+	static float all[W * H];
+	int bad = 0;
+	for (int again = 0; again < 3; again++) {
+		all[0] = 77;
+		if (Relief_shifts("slope", 0, 4, -2, all, W * H - 1) || Relief_shifts("slope", 1, 4, -2, all, W * H) || Relief_shifts("no such file", 0, 4, -2, all, W * H) || all[0] != 77) {
+			printf("an answer for a map that is not there\n"), bad++;
+		}
+		if (!Relief_shifts("slope", 0, 4, -2, all, W * H)) {
+			printf("no answer\n"), bad++;
+		}
+		Relief_shiftAt("wide", 0, 0, 0, 4, 0, 0), Relief_shiftAt("small", 0, 0, 0, 4, 0, 0);
+		for (int i = 0; i < W * H; i++) {
+			if (all[i] != Relief_shiftAt("slope", 0, i % W, i / W, 4, -2, 9) && bad++ < 8) {
+				printf("at %d %d: %f\n", i % W, i / W, all[i]);
+			}
+		}
+	}
+	if (fabsf(all[0] - 4) > 0.03f || fabsf(all[W - 1] + 2) > 0.03f) {
+		printf("its ends: %f %f\n", all[0], all[W - 1]), bad++;
+	}
+	printf(bad == 0 ? "relief_shifts ok\n" : "relief_shifts FAILED\n");
+	return bad != 0;
+}
+
+/* the pieces of a sheet (Gpu_fieldCells) leave no gap and never overlap: where one ends, the next begins with the same shift,
+   at every height. A piece longer than its neighbour had a straight edge beside a bent one: single dots of what lies
+   behind it showed in the right eye (Lume, 2026-12-22) */
+static int check_field_seams(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { COLS = 37, ROWS = 25 };
+	static float grid[ROWS * COLS];
+	static GpuFieldCell cell[GPU_FIELD_CELLS];
+	int bad = 0, least = GPU_FIELD_CELLS;
+	for (int way = 0; way < 4; way++) {
+		for (int r = 0; r < ROWS; r++) {
+			for (int c = 0; c < COLS; c++) { /* a wavy sheet, one that is flat in parts, a slope, a flat one */
+				float wave = 3 * sinf((float)c * 0.31f + (float)r * 0.17f) + 2 * cosf((float)r * 0.23f);
+				grid[r * COLS + c] = way == 0 ? wave : way == 1 ? fmaxf(wave, 1) : way == 2 ? 0.1f * (float)c - 0.07f * (float)r : 2;
+			}
+		}
+		GpuField g = {{grid, COLS, ROWS, 20, 0, 10, 10, 0, 0, 0, 0}, 1};
+		int n = Gpu_fieldCells(&g, 20, 0, 380, 240, cell, GPU_FIELD_CELLS);
+		least = n < least ? n : least;
+		if (n < 1 || (way < 2 && n < 20)) {
+			printf("way %d: %d pieces\n", way, n), bad++;
+		}
+		for (float y = 0.5f; y < 240; y += 1) {
+			float x = 20, shift = NAN;
+			while (x < 380) {
+				const GpuFieldCell *q = NULL;
+				for (int i = 0; i < n && q == NULL; i++) {
+					if (cell[i].x0 == x && cell[i].y0 < y && cell[i].y1 > y) {
+						q = &cell[i];
+					}
+				}
+				if (q == NULL) {
+					printf("way %d: no piece at %.1f %.1f\n", way, x, y), bad++;
+					break;
+				}
+				float k = (y - q->y0) / (q->y1 - q->y0), left = q->shift[0] + (q->shift[2] - q->shift[0]) * k;
+				if (!isnan(shift) && fabsf(left - shift) > 1e-4f && bad++ < 8) {
+					printf("way %d at %.1f %.1f: a gap of %f\n", way, x, y, left - shift);
+				}
+				if (fabsf(left - Gpu_fieldAt(&g, x, y)) > 0.3f && bad++ < 8) {
+					printf("way %d at %.1f %.1f: %f, not %f\n", way, x, y, left, Gpu_fieldAt(&g, x, y));
+				}
+				x = q->x1, shift = q->shift[1] + (q->shift[3] - q->shift[1]) * k;
+			}
+		}
+	}
+	if (least != 1) {
+		printf("a flat sheet is %d pieces\n", least), bad++;
+	}
+	printf(bad == 0 ? "field_seams ok\n" : "field_seams FAILED\n");
+	return bad != 0;
+}
+
 static int check_stereo_field(int argc, char **argv)
 {
 	(void)argc, (void)argv;
