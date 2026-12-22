@@ -316,6 +316,9 @@ const char *as3_embed_rel(const char *name);
 void NativeGc_frameEnd(void);
 void NativeGc_markBegin(void);
 void NativeGc_markEnd(void);
+/* flash.system.System's memory numbers, in bytes */
+Number NativeGc_memoryUsed(void);
+Number NativeGc_memoryTaken(void);
 /* files for the AS3 library (tools/as2c/lib_native/NativeFile.as): the game's own files (Embed_root) and
    its saved data (As3_dataRoot: the console's folder of the game, set by the platform) */
 extern const char *Embed_root; /* the folder the game's files are in (the platform sets it; flash.c's default "assets") */

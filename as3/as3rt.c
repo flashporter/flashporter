@@ -4898,6 +4898,15 @@ void NativeGc_markEnd(void)
 {
 	as3_gc_test_marking(false);
 }
+Number NativeGc_memoryUsed(void)
+{
+	return (Number)as3_gc_lastLiveKB * 1024 + (Number)as3_gc_sinceLast;
+}
+Number NativeGc_memoryTaken(void)
+{
+	Number used = NativeGc_memoryUsed(), taken = (Number)as3_gc_region_bytes();
+	return taken > used ? taken : used;
+}
 /* as3rt.h: the wall clock of a recorded play */
 int64_t As3_dateStart = -1;
 void (*as3_problemHook)(const char *kind, const char *text);

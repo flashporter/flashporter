@@ -12,6 +12,7 @@ package flash.system
 		public static const REMOTE:String = "remote";
 
 		public static var exactSettings:Boolean = true;
+		public static var disableAVM1Loading:Boolean = false;
 
 		public static function get sandboxType():String { return LoaderInfo.gameHost() == "" ? LOCAL_TRUSTED : REMOTE; }
 
