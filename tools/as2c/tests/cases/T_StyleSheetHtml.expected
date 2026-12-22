@@ -1,0 +1,16 @@
+.big,.loud,p,title
+20px #ff0000 bold underline
+Arial true 5 7 true null
+_typewriter _serif
+20px #0000FF
+null
+[12/0]a[20/ff]b[30/ffb]c[20/ff]d|[12/0u]e[12/0i]f
+[30/ffb]x[30/ff00b]y[30/ffb]|[12/0]z
+<p class="big">x<font color="#00FF00">y</font></p>z
+[12/0]14|5|6 [12/123456]7
+[12/0]ab|c
+[12/0]a[20/ff]b|[12/0u]c
+2009
+2009
+2009
+no error

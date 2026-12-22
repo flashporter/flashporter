@@ -48,10 +48,11 @@ package flash.text
 		public var mouseWheelEnabled:Boolean = true;
 		public var alwaysShowSelection:Boolean = false;
 		public var useRichTextClipboard:Boolean = false;
-		public var styleSheet:Object;
 		public var scrollH:int = 0;
 
 		private var _text:String = "";
+		private var _sheet:StyleSheet;
+		private var _html:String; // the htmlText the text was made from, null when it was set in another way
 		private var _format:TextFormat;
 		private var _default:TextFormat;
 		// _format is a copy of _default not changed since: setting the text needs no new copy (a game
@@ -125,6 +126,7 @@ package flash.text
 
 		public function set defaultTextFormat(f:TextFormat):void
 		{
+			noSheet();
 			if (f == null) // Flash's #2007, not a #1009 from mergeFrom (audit NK3)
 				throw new TypeError("Error #2007: Parameter format must be non-null.", 2007);
 			_default = _default.copy();
@@ -137,6 +139,12 @@ package flash.text
 		}
 
 		public function setTextFormat(format:TextFormat, beginIndex:int = -1, endIndex:int = -1):void
+		{
+			noSheet();
+			this.format(format, beginIndex, endIndex);
+		}
+
+		private function format(format:TextFormat, beginIndex:int, endIndex:int):void
 		{
 			if (format == null)
 				throw new TypeError("Error #2007: Parameter format must be non-null.", 2007);
@@ -361,6 +369,7 @@ package flash.text
 		{
 			if (value == null)
 				throw new TypeError("Error #2007: Parameter text must be non-null.", 2007);
+			_html = null;
 			var cr:String = toCR(value);
 			// the same text in the default format: nothing changes, the lines stay laid out. Flixel's FlxText and
 			// the games set their text every frame; each set laid it out again, character by character (Kingdom:
@@ -382,6 +391,7 @@ package flash.text
 
 		public function appendText(newText:String):void
 		{
+			_html = null;
 			_text += toCR(newText);
 			_selBegin = _selEnd = _text.length;
 			_lines = null;
@@ -405,6 +415,8 @@ package flash.text
 
 		public function replaceText(beginIndex:int, endIndex:int, newText:String):void
 		{
+			noSheet();
+			_html = null;
 			_text = _text.substring(0, beginIndex) + newText + _text.substring(endIndex);
 			spliceRuns(beginIndex, endIndex, newText.length);
 			_scrollV = 1;
@@ -418,8 +430,11 @@ package flash.text
 		// ADAPTATION: no TEXTFORMAT and FONT markup around them when the text has one format; a field with one
 		// line gives its text as it is. A text with parts in their own formats gives each part in FONT (B, I, U)
 		// markup, so that htmlText += keeps them.
+		// With a style sheet it is what was set.
 		public function get htmlText():String
 		{
+			if (_sheet != null && _html != null)
+				return _html;
 			if (_runs != null)
 				return htmlRuns();
 			if (!multiline || _text.length == 0)
@@ -431,12 +446,48 @@ package flash.text
 		// size face letterspacing>, <b>, <i>, <u>, <p align>, <a href target>, <textformat leading leftmargin
 		// rightmargin indent blockindent>) set the format of the characters inside them over the default
 		// (TEXTFIELD_AUDIT Y3; parts in their own formats, #131).
+		// With a style sheet a tag's style (its name's, then its class's) is set first, its attributes over it; any tag name
+		// can have a style; display "none" leaves out what is in the tag, "block" puts it on lines of its own.
 		public function set htmlText(value:String):void
+		{
+			readHtml(value);
+			_html = value;
+		}
+
+		public function get styleSheet():StyleSheet { return _sheet; }
+
+		// the text is made again from its HTML with the new styles, or without any (null)
+		public function set styleSheet(value:StyleSheet):void
+		{
+			if (_sheet == value)
+				return;
+			_sheet = value;
+			if (_html != null)
+				htmlText = _html;
+		}
+
+		private function noSheet():void
+		{
+			if (_sheet != null)
+				throw new Error("Error #2009: This method cannot be used on a text field with a style sheet.", 2009);
+		}
+
+		// is a tag open whose style has this display
+		private static function displayIn(open:Array, how:String):Boolean
+		{
+			for (var i:int = 0; i < open.length; i++)
+				if (open[i][2] == how)
+					return true;
+			return false;
+		}
+
+		private function readHtml(value:String):void
 		{
 			var out:String = "";
 			var i:int = 0;
 			var cur:TextFormat = new TextFormat();
 			var open:Array = [];
+			var hidden:Boolean = false;
 			var parts:Array = []; /* [begin in out, the tags' format, cur when it began] where the format changes */
 			while (i < value.length) {
 				var ch:String = value.charAt(i);
@@ -448,12 +499,23 @@ package flash.text
 					var tag:String = raw.toLowerCase();
 					if (tag == "br" || tag == "br/" || tag == "br /" || tag == "/p" ||
 						tag == "sbr" || tag == "sbr/" || tag == "sbr /") {
-						out = htmlChar(out, "\r", cur, parts);
+						if (!hidden)
+							out = htmlChar(out, "\r", cur, parts);
 						if (tag == "/p")
 							cur = htmlTag(raw, tag, cur, open); /* the paragraph's format ends after its line end */
-					} else
+					} else {
+						var was:int = open.length;
+						var block:Boolean = was > 0 && open[was - 1][2] == "block";
 						cur = htmlTag(raw, tag, cur, open);
+						// a block's lines begin and end with it
+						if (_sheet != null && !hidden && (open.length > was ? open[was][2] == "block" : open.length < was && block) &&
+							out.length > 0 && out.charAt(out.length - 1) != "\r")
+							out = htmlChar(out, "\r", cur, parts);
+					}
+					hidden = _sheet != null && displayIn(open, "none");
 					i = end + 1;
+				} else if (hidden) {
+					i++;
 				} else if (ch == "&") {
 					var semi:int = value.indexOf(";", i);
 					var ent:String = semi > i ? value.substring(i + 1, semi) : "";
@@ -490,7 +552,7 @@ package flash.text
 			var merged:TextFormat = _format.copy();
 			merged.mergeFrom(tags);
 			if (!sameFormat(merged, _format))
-				setTextFormat(tags);
+				format(tags, -1, -1);
 		}
 
 		// one character of htmlText's text: a new part when the tags' format changed. Line ends as "\r", as
@@ -607,7 +669,7 @@ package flash.text
 			var name:String = (closing ? tag.substring(1) : tag).split(" ")[0].split("/")[0];
 			var known:Boolean = name == "font" || name == "b" || name == "i" || name == "u" || name == "p" ||
 				name == "a" || name == "textformat";
-			if (!known)
+			if (!known && (_sheet == null || name.length == 0))
 				return cur;
 			// a closing tag takes back the format its own opening tag kept; one that closes no open tag changes
 			// nothing (a stray </p> no longer ends the <font> around it)
@@ -620,6 +682,14 @@ package flash.text
 				return cur; /* <b/>: opens and closes at once */
 			open.push([name, cur]);
 			var f:TextFormat = cur.copy();
+			if (_sheet != null) {
+				styled(f, name, open);
+				if (name == "a")
+					styled(f, "a:link", open);
+				var kind:String = htmlAttr(raw, tag, "class");
+				if (kind != null)
+					styled(f, "." + kind, open);
+			}
 			if (name == "b")
 				f.bold = true;
 			else if (name == "i")
@@ -672,6 +742,19 @@ package flash.text
 					f.blockIndent = int(v);
 			}
 			return f;
+		}
+
+		// the style of that name in the style sheet over f; its display is noted on the open tag
+		private function styled(f:TextFormat, name:String, open:Array):void
+		{
+			var style:Object = _sheet.getStyle(name);
+			if (style == null)
+				return;
+			var format:TextFormat = _sheet.transform(style);
+			if (format != null)
+				f.mergeFrom(format);
+			if (style.display != null)
+				open[open.length - 1][2] = String(style.display).toLowerCase();
 		}
 
 		// the value of an attribute of a tag (name="v", name='v' or name=v), its case kept; null when there is none
@@ -1284,6 +1367,7 @@ package flash.text
 					e++;
 				}
 			}
+			_html = null;
 			_text = _text.substring(0, b) + _text.substring(e);
 			spliceRuns(b, e, 0);
 			_selBegin = _selEnd = b;
@@ -1317,6 +1401,7 @@ package flash.text
 			// TEXT_INPUT first: a listener may prevent it (preventDefault)
 			if (!dispatchEvent(new TextEvent(TextEvent.TEXT_INPUT, false, true, ch)))
 				return;
+			_html = null;
 			_text = _text.substring(0, b) + ch + _text.substring(e);
 			spliceRuns(b, e, ch.length);
 			_selBegin = _selEnd = b + ch.length;
