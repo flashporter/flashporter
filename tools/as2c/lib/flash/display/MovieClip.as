@@ -8,6 +8,8 @@
 // (2026-11-21, a long run on the 3DS).
 package flash.display
 {
+	import flash.events.Event;
+	import flash.events.EventDispatcher;
 	import flash.geom.ColorTransform;
 	import flash.geom.Matrix;
 	import flash.utils.TimerQueue;
@@ -43,6 +45,7 @@ package flash.display
 		private static var _running:MovieClip; // the clip whose frame script runs
 		private var _sentTo:int = 0; // the frame it is sent to by that script (0: none), and the state there
 		private var _sentPlays:Boolean = false;
+		private static var _enteredLabels:Array = []; // the FrameLabels with a "frameLabel" listener whose frames were entered
 		private static var _round:int = 1; // of runFrameScripts
 		private var _dueRound:int = 0; // == _round: a script of this clip has not run yet, it stays on its frame
 
@@ -144,6 +147,12 @@ package flash.display
 			if (_swfShow == null || _frame == from)
 				return;
 			_swfShow(_frame);
+			if (EventDispatcher.hasAnyListener(Event.FRAME_LABEL)) {
+				for each (var label:FrameLabel in currentLabels) {
+					if (label.frame == currentFrame && label.hasEventListener(Event.FRAME_LABEL))
+						_enteredLabels.push(label);
+				}
+			}
 			if (_scripts != null && _scripts[_frame] != null) {
 				_due.push(_scripts[_frame]);
 				_dueOf.push(this);
@@ -153,6 +162,9 @@ package flash.display
 
 		public static function runFrameScripts():void
 		{
+			// a frame's label is told before the frame's script runs
+			while (_enteredLabels.length > 0)
+				(_enteredLabels.shift() as FrameLabel).dispatchEvent(new Event(Event.FRAME_LABEL));
 			// Flash Player: an error a frame script does not catch ends that script only, as a listener's (EventDispatcher).
 			// GROW CUBE's sound menu opened with the sound off: its frame 1 goes to frame 7 and then asks for a button of
 			// frame 1 (#1009). The game ended there (a person's play, 2026-12-17)

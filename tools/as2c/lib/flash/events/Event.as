@@ -26,6 +26,7 @@ package flash.events
 		public static const ENTER_FRAME:String = "enterFrame";
 		public static const EXIT_FRAME:String = "exitFrame";
 		public static const FRAME_CONSTRUCTED:String = "frameConstructed";
+		public static const FRAME_LABEL:String = "frameLabel";
 		public static const FULLSCREEN:String = "fullScreen";
 		public static const ID3:String = "id3";
 		public static const INIT:String = "init";
