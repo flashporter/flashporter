@@ -16,6 +16,9 @@ bool Relief_part(const char *name, int frame, int w, int h, int x, int y, float 
 /* the shift at pixel x, y of that frame's picture, with farthest and nearest as Relief_picture's (the edge past it); `none` when
    there is no such depth map. For what stands on the picture (a ball, a flag): its foot there */
 float Relief_shiftAt(const char *name, int frame, int x, int y, float farthest, float nearest, float none);
+/* the shifts of the whole frame, row by row, into out[count] (count: its width * height, the grid of a Stereo_field). false,
+   and out is not touched: there is no such depth map, or it has another size */
+bool Relief_shifts(const char *name, int frame, float farthest, float nearest, float *out, int count);
 
 /* A TILE MAP whose rooms each have a depth map (a game seen from above, Anodyne): one frame of the file is one room. The whole
    room is one picture, so a tree, a wall or a cave goes from tile to tile without an edge */

@@ -14,6 +14,10 @@ static int fileCount;
 /* the frames that were read last */
 static struct { uint32_t key; uint8_t *values; uint32_t asked; } kept[FRAMES];
 static uint32_t keptAsks;
+/* the file that was read last stays open: a film asks for its next frame again and again, and to open a file takes the
+   console longer than to read one of these */
+static FILE *openFile;
+static int openIs = -1;
 
 static void path_of(char *path, size_t room, const char *name)
 {
@@ -49,10 +53,17 @@ static int file_of(const char *name)
 static bool frame_read(uint32_t key, uint8_t *out)
 {
 	const int file = (int)(key >> 16), frame = (int)(key & 0xFFFF), w = files[file].w, h = files[file].h;
-	char path[512];
 	uint32_t at[2];
-	path_of(path, sizeof path, files[file].name);
-	FILE *f = fopen(path, "rb");
+	if (openIs != file) {
+		char path[512];
+		if (openFile != NULL) {
+			fclose(openFile);
+		}
+		path_of(path, sizeof path, files[file].name);
+		openFile = fopen(path, "rb");
+		openIs = openFile != NULL ? file : -1;
+	}
+	FILE *f = openFile;
 	if (f == NULL) {
 		return false;
 	}
@@ -60,7 +71,6 @@ static bool frame_read(uint32_t key, uint8_t *out)
 	bool ok = fseek(f, 12 + 4L * frame, SEEK_SET) == 0 && fread(at, sizeof at, 1, f) == 1 && at[1] > at[0] && (z = malloc(at[1] - at[0])) != NULL &&
 		fseek(f, (long)at[0], SEEK_SET) == 0 && fread(z, at[1] - at[0], 1, f) == 1 && as3_inflate_into(z, at[1] - at[0], out, (size_t)w * (size_t)h);
 	free(z);
-	fclose(f);
 	for (int y = 0; ok && y < h; y++) {
 		uint8_t *row = out + (size_t)y * (size_t)w;
 		const uint8_t *up = y > 0 ? row - w : NULL;
@@ -130,6 +140,22 @@ float Relief_shiftAt(const char *name, int frame, int x, int y, float farthest, 
 	x = x < 0 ? 0 : x >= files[file].w ? files[file].w - 1 : x;
 	y = y < 0 ? 0 : y >= files[file].h ? files[file].h - 1 : y;
 	return farthest + (nearest - farthest) * v[(size_t)y * (size_t)files[file].w + (size_t)x] / 255.0f;
+}
+
+bool Relief_shifts(const char *name, int frame, float farthest, float nearest, float *out, int count)
+{
+	int file = name != NULL ? file_of(name) : -1;
+	if (file < 0 || frame < 0 || frame >= files[file].frames || files[file].w * files[file].h != count) {
+		return false;
+	}
+	const uint8_t *v = frame_values((uint32_t)file << 16 | (uint32_t)frame);
+	if (v == NULL) {
+		return false;
+	}
+	for (int i = 0; i < count; i++) {
+		out[i] = farthest + (nearest - farthest) * v[i] / 255.0f;
+	}
+	return true;
 }
 
 /* A MAP, ROOM BY ROOM */

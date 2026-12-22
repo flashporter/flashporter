@@ -1,0 +1,137 @@
+/* A picture of palette indices as a PICA200 texture: tiles of 8x8, their pixels in Morton order (platform/3ds/gpu.c; test
+   @tile_texels).
+
+   Tile by tile and not row by row: a tile is 256 bytes in one place, a row of the picture goes through all tiles of its row.
+   Most tiles of vector art have one colour: seen in sixteen comparisons, then written in a row. Icarus Needs' change from the
+   title to the game is a shape tween of 16 pictures of 800x480, each loaded once: 30 ms each, 100 ms cut into squares (Azahar,
+   2026-12-22). */
+#ifndef TILETEXELS_H
+#define TILETEXELS_H
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+/* one whole tile; texel: the texture's value for each index */
+static inline void TileTexels_tile(uint32_t *tile, const uint8_t *src, size_t stride, const uint32_t *texel)
+{
+	uint32_t all = 0;
+	const uint32_t one = src[0] * 0x01010101u;
+	const uint8_t *s = src;
+	for (int y = 0; y < 8 && all == 0; y++, s += stride) {
+		uint32_t w[2];
+		memcpy(w, s, 8);
+		all = (w[0] ^ one) | (w[1] ^ one);
+	}
+	if (all == 0) {
+		const uint32_t v = texel[src[0]];
+		for (int i = 0; i < 64; i += 8) {
+			tile[i] = v, tile[i + 1] = v, tile[i + 2] = v, tile[i + 3] = v;
+			tile[i + 4] = v, tile[i + 5] = v, tile[i + 6] = v, tile[i + 7] = v;
+		}
+		return;
+	}
+	for (uint32_t y = 0; y < 8; y++, src += stride) {
+		uint32_t *row = tile + (((y & 1) << 1) | ((y & 2) << 2) | ((y & 4) << 3));
+		row[0] = texel[src[0]], row[1] = texel[src[1]], row[4] = texel[src[2]], row[5] = texel[src[3]];
+		row[16] = texel[src[4]], row[17] = texel[src[5]], row[20] = texel[src[6]], row[21] = texel[src[7]];
+	}
+}
+
+/* w x h pixels from a tile's corner on; tilesWide: the tiles in a row of the texture. What is right of and below them in the last
+   tiles stays as it was */
+static inline void TileTexels_picture(uint32_t *dst, size_t tilesWide, const uint8_t *src, size_t stride, int w, int h, const uint32_t *texel)
+{
+	static const uint8_t spread[8] = {0, 1, 4, 5, 16, 17, 20, 21};
+	for (int y = 0; y < h; y += 8) {
+		uint32_t *tile = dst + (size_t)(y >> 3) * tilesWide * 64;
+		const uint8_t *s = src + (size_t)y * stride;
+		for (int x = 0; x < w; x += 8, tile += 64, s += 8) {
+			if (x + 8 <= w && y + 8 <= h) {
+				TileTexels_tile(tile, s, stride, texel);
+				continue;
+			}
+			for (int py = 0; py < 8 && y + py < h; py++)
+				for (int px = 0; px < 8 && x + px < w; px++)
+					tile[spread[py] * 2 + spread[px]] = texel[s[(size_t)py * stride + (size_t)px]];
+		}
+	}
+}
+/* the mean of four ARGB pixels (straight alpha): a pixel of the picture at half its size. A clear one adds no colour */
+static inline uint32_t TileTexels_mean(uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3)
+{
+	if (p0 == p1 && p0 == p2 && p0 == p3) {
+		return p0;
+	}
+	uint32_t a0 = p0 >> 24, a1 = p1 >> 24, a2 = p2 >> 24, a3 = p3 >> 24, a = a0 + a1 + a2 + a3;
+	if (a == 4 * 255) { /* two colours at a time */
+		uint32_t rb = (p0 & 0xFF00FFu) + (p1 & 0xFF00FFu) + (p2 & 0xFF00FFu) + (p3 & 0xFF00FFu) + 0x020002u;
+		uint32_t g = (p0 & 0xFF00u) + (p1 & 0xFF00u) + (p2 & 0xFF00u) + (p3 & 0xFF00u) + 0x0200u;
+		return 0xFF000000u | ((rb >> 2) & 0xFF00FFu) | ((g >> 2) & 0xFF00u);
+	}
+	if (a == 0) {
+		return 0;
+	}
+	uint32_t r = ((p0 >> 16) & 255) * a0 + ((p1 >> 16) & 255) * a1 + ((p2 >> 16) & 255) * a2 + ((p3 >> 16) & 255) * a3;
+	uint32_t g = ((p0 >> 8) & 255) * a0 + ((p1 >> 8) & 255) * a1 + ((p2 >> 8) & 255) * a2 + ((p3 >> 8) & 255) * a3;
+	uint32_t b = (p0 & 255) * a0 + (p1 & 255) * a1 + (p2 & 255) * a2 + (p3 & 255) * a3;
+	return ((a + 2) / 4) << 24 | ((r + a / 2) / a) << 16 | ((g + a / 2) / a) << 8 | (b + a / 2) / a;
+}
+
+/* SMALLER TEXELS. A texel has four bytes, red << 24 | green << 16 | blue << 8 | alpha, the colour multiplied by the alpha. The shadow
+   round a room (black that is more or less clear) needs only its alpha, a grey picture two bytes; the GPU gives the same colours for
+   them, no draw is told. A covered picture in 5, 6 and 5 bits and any other in 4 bits each are not the same: the rest is spread
+   over the neighbours (a pattern of 4 x 4), for a console whose memory is full */
+enum { TILETEXELS_FULL, TILETEXELS_ALPHA, TILETEXELS_GREY, TILETEXELS_COVERED, TILETEXELS_SHORT };
+
+/* the smallest kind that can hold these tiles (w x h of them in a texture tilesWide wide) */
+static inline int TileTexels_kind(const uint32_t *texels, size_t tilesWide, int w, int h)
+{
+	uint32_t any = 0, all = 0xFFFFFFFFu, colours = 0;
+	for (int y = 0; y < h; y++) {
+		const uint32_t *t = texels + (size_t)y * tilesWide * 64;
+		for (int i = 0; i < w * 64; i++) {
+			uint32_t v = t[i];
+			any |= v, all &= v;
+			colours |= (v ^ v << 8) & 0xFFFF0000u; /* red and green, green and blue */
+		}
+	}
+	return (any & 0xFFFFFF00u) == 0 ? TILETEXELS_ALPHA : colours == 0 ? TILETEXELS_GREY : (all & 255) == 255 ? TILETEXELS_COVERED : TILETEXELS_FULL;
+}
+
+static inline int TileTexels_bytes(int kind)
+{
+	return kind == TILETEXELS_FULL ? 4 : kind == TILETEXELS_ALPHA ? 1 : 2;
+}
+
+/* n whole tiles as that kind */
+static inline void TileTexels_pack(void *to, const uint32_t *from, size_t tiles, int kind)
+{
+	/* the pattern 0 8 2 10 / 12 4 14 6 / 3 11 1 9 / 15 7 13 5 in the order of a tile's pixels */
+	static const uint8_t spread[16] = {0, 8, 12, 4, 2, 10, 14, 6, 3, 11, 15, 7, 1, 9, 13, 5};
+	uint8_t *a = to;
+	uint16_t *d = to;
+	for (size_t i = 0; i < tiles * 64; i++) {
+		uint32_t v = from[i], r = v >> 24, g = (v >> 16) & 255, b = (v >> 8) & 255, alpha = v & 255, s = spread[i & 15];
+		switch (kind) {
+		case TILETEXELS_ALPHA:
+			a[i] = (uint8_t)alpha;
+			break;
+		case TILETEXELS_GREY:
+			d[i] = (uint16_t)(r << 8 | alpha);
+			break;
+		case TILETEXELS_COVERED: /* (value * 31 / 255, the rest rounded up in as many of the 16 places as it has sixteenths) */
+			d[i] = (uint16_t)((r * 31 * 16 + s * 255 + 127) / (255 * 16) << 11 | (g * 63 * 16 + s * 255 + 127) / (255 * 16) << 5 |
+				(b * 31 * 16 + s * 255 + 127) / (255 * 16));
+			break;
+		case TILETEXELS_SHORT: { /* (the colour is never more than the alpha: the same place of the pattern for all) */
+			d[i] = (uint16_t)((r * 15 * 16 + s * 255 + 127) / (255 * 16) << 12 | (g * 15 * 16 + s * 255 + 127) / (255 * 16) << 8 |
+				(b * 15 * 16 + s * 255 + 127) / (255 * 16) << 4 | (alpha * 15 * 16 + s * 255 + 127) / (255 * 16));
+			break;
+		}
+		default:
+			((uint32_t *)to)[i] = v;
+		}
+	}
+}
+
+#endif

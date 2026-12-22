@@ -35,6 +35,7 @@ extern void (*HostMediaOut_mix)(void);
 static struct {
 	char *name; /* the embed name; NULL: a made sound (already in the page) */
 	bool ready, failed, music;
+	Number lengthMs; /* 0: not read yet */
 } sounds[MAX_SOUNDS];
 static struct {
 	bool used;
@@ -260,6 +261,7 @@ static void prepare(int id)
 		return;
 	}
 	web_audio_buffer(id, pcm, (int)samples, channels, (int)rate);
+	sounds[id].lengthMs = samples * 1000.0 / rate;
 	free(pcm);
 	sounds[id].ready = true;
 }
@@ -269,10 +271,7 @@ static void prepare(int id)
 static void gains(int voice, double *left, double *right)
 {
 	Number volume = voices[voice].volume, pan = voices[voice].pan;
-	if (sounds[voices[voice].sound].music && !FlashMediaBackend_musicEnabled) {
-		volume = 0;
-	}
-	volume *= FlashMediaBackend_masterVolume;
+	volume *= FlashMediaBackend_kindVolume(sounds[voices[voice].sound].music, sounds[voices[voice].sound].lengthMs);
 	pan = pan < -1 ? -1 : pan > 1 ? 1 : pan;
 	*left = volume * (pan > 0 ? 1 - pan : 1);
 	*right = volume * (pan < 0 ? 1 + pan : 1);
@@ -313,6 +312,7 @@ static void on_sound(int id, const char *embedName, FlashPcmRead read, void *fro
 				pcm[(size_t)c * samples + first + i] = part[i * (uint32_t)channels + (uint32_t)c] / 32768.0f;
 	}
 	web_audio_buffer(id, pcm, (int)samples, channels, (int)rate);
+	sounds[id].lengthMs = samples * 1000.0 / rate;
 	free(pcm);
 	sounds[id].ready = true;
 }

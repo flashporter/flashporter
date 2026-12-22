@@ -1,8 +1,10 @@
 /* See flash_port.h. */
 #include "../common/pen.h"
+#include "../common/overtarget.h"
 #include "flash_port.h"
 #include "port_hooks.h"
 #include "../../flash/stage3d.h"
+#include "../../flash/media.h"
 #include "../../flash/sound_backend.h"
 
 void As3_gameTablesInit(void); /* game/gen/classes.c */
@@ -22,11 +24,44 @@ static Avm1 *movieVM;
 static Any movieRoot;
 static double movieTime;
 static unsigned movieMouse;
+static struct { uint32_t code, chr; bool down; } movieKeys[16]; /* the key events since the movie's last frame */
+static int movieKeyCount;
+
+Any Flash_movieRoot(void)
+{
+	return movieRoot;
+}
+
+static void movie_button_found(const char *path, const char *text, Number x, Number y, Number w, Number h)
+{
+	Number s, ox, oy;
+	Flash_fitBottom(&s, &ox, &oy);
+	fprintf(stderr, "button %u %s%s stage %.0f,%.0f %.0fx%.0f touch %.0f %.0f\n", (unsigned)PortHooks_frame, path, text, x, y, w, h,
+		ox + (x + w / 2) * s, oy + (y + h / 2) * s);
+}
+
+/* diagnosis for writing a play: FLASH_BUTTONS=100 names every button there is, with the lower screen's point for it, each 100 frames */
+static void list_movie_buttons(void)
+{
+	static int every = -1;
+	if (every < 0) {
+		const char *asked = getenv("FLASH_BUTTONS");
+		every = asked != NULL ? atoi(asked) : 0;
+	}
+	if (every > 0 && PortHooks_frame % every == 0) {
+		Avm1Movie_buttons(movieRoot, movie_button_found);
+	}
+}
 static bool movie_key(uint32_t code);
 static Any movie_picture(int id)
 {
-	DisplayObject *picture = SwfTimeline_create(id);
+	DisplayObject *picture = SwfTimeline_create(id, NULL);
 	return picture ? any_obj(picture) : ANY_UNDEF;
+}
+
+static void movie_soon(int id, bool likely)
+{
+	SwfTimeline_soon(id, likely);
 }
 
 typedef struct MovieVoice {
@@ -58,6 +93,26 @@ static Number clamp_range(Number v, Number lo, Number hi)
 	return v;
 }
 
+/* FLASH_SOUND_LOG=1: every AS2 Sound load / start / stop, on stderr (which file plays at which frame) */
+static bool movie_sound_log(void)
+{
+	static int on = -1;
+	if (on < 0) {
+		on = getenv("FLASH_SOUND_LOG") != NULL;
+	}
+	return on;
+}
+
+/* a sound file by path: SoundBackend_load when it is in the assets; -1 when it is not */
+static int movie_sound_file(const char *path, const char *who)
+{
+	int got = SoundBackend_exists(path) ? SoundBackend_load(path) : -1;
+	if (movie_sound_log()) {
+		fprintf(stderr, "SNDLOAD frame %u %s -> %s (%d)\n", (unsigned)PortHooks_frame, who != NULL ? who : "?", path, got);
+	}
+	return got;
+}
+
 static int movie_sound_load(const char *name)
 {
 	if (name == NULL || !name[0]) {
@@ -70,19 +125,44 @@ static int movie_sound_load(const char *name)
 			break;
 		}
 	}
+	char path[80];
 	if (symId >= 0) {
-		char path[48];
 		snprintf(path, sizeof path, "_swf/sound%d.mp3", symId);
 		if (SoundBackend_exists(path)) {
-			return SoundBackend_load(path);
+			return movie_sound_file(path, name);
 		}
 		snprintf(path, sizeof path, "_swf/sound%d.wav", symId);
 		if (SoundBackend_exists(path)) {
-			return SoundBackend_load(path);
+			return movie_sound_file(path, name);
+		}
+	}
+	/* the movie timeline's own sound events (avm1.c StartSound / SoundStreamBlock): "sound<id>" and
+	   "stream_<timeline id>" are named after the files tools/port.py made in _swf (sound<id>.mp3 and
+	   soundstream_<id>.mp3), not exported symbol names */
+	if (strncmp(name, "stream_", 7) == 0) {
+		snprintf(path, sizeof path, "_swf/sound%s.mp3", name);
+		if (SoundBackend_exists(path)) {
+			return movie_sound_file(path, name);
+		}
+		snprintf(path, sizeof path, "_swf/sound%s.wav", name);
+		if (SoundBackend_exists(path)) {
+			return movie_sound_file(path, name);
+		}
+	} else if (strncmp(name, "sound", 5) == 0) {
+		snprintf(path, sizeof path, "_swf/%s.mp3", name);
+		if (SoundBackend_exists(path)) {
+			return movie_sound_file(path, name);
+		}
+		snprintf(path, sizeof path, "_swf/%s.wav", name);
+		if (SoundBackend_exists(path)) {
+			return movie_sound_file(path, name);
 		}
 	}
 	if (SoundBackend_exists(name)) {
-		return SoundBackend_load(name);
+		return movie_sound_file(name, name);
+	}
+	if (movie_sound_log()) {
+		fprintf(stderr, "SNDLOAD frame %u %s -> missing\n", (unsigned)PortHooks_frame, name);
 	}
 	return -1;
 }
@@ -93,6 +173,10 @@ static int movie_sound_play(int sound, Number startMs, int loops, Number volume,
 	Number pan11 = clamp_range(pan, -100, 100) / 100.0;
 	int backendLoops = loops > 1 ? loops - 1 : 0;
 	int v = SoundBackend_play(sound, startMs, backendLoops, vol01, pan11);
+	if (movie_sound_log()) {
+		fprintf(stderr, "SNDPLAY frame %u sound %d start %.0f loops %d vol %.2f -> voice %d\n", (unsigned)PortHooks_frame, sound,
+			(double)startMs, loops, (double)vol01, v);
+	}
 	if (v >= 0) {
 		int idx = find_movie_voice(v);
 		if (idx < 0) {
@@ -115,6 +199,17 @@ static int movie_sound_play(int sound, Number startMs, int loops, Number volume,
 
 static void movie_sound_stop(int voice)
 {
+	if (voice == AVM1_ALL_VOICES) {
+		for (int i = 0; i < (int)(sizeof movieVoices / sizeof movieVoices[0]); i++) {
+			if (movieVoices[i].active) {
+				movie_sound_stop(movieVoices[i].voice);
+			}
+		}
+		return;
+	}
+	if (movie_sound_log()) {
+		fprintf(stderr, "SNDSTOP frame %u voice %d\n", (unsigned)PortHooks_frame, voice);
+	}
 	SoundBackend_stop(voice);
 	int idx = find_movie_voice(voice);
 	if (idx >= 0) {
@@ -175,29 +270,75 @@ static const Avm1Sound movieSound = {
 static bool avm1ProfWanted;
 static uint32_t stageColor;
 static uint32_t lastButtons;
+static Number stageAtX, stageAtY; /* the stage's place under the stylus (PortHooks_touchStage) */
 static bool lastTouching;
 static BitmapData *screen, *stagePicture;
-/* Stage3D.present: the last presented back buffer and its place: the stage picture gets it behind
-   the display list every frame (the context keeps the bitmap alive while it exists) */
-static BitmapData *stage3dBuffer;
-static Number stage3dX, stage3dY;
+/* Stage3D.present: up to four Stage3D slots; each presented back buffer and its place are
+   composited behind the display list every frame (the context keeps the bitmap alive). */
+#define STAGE3D_MAX_LAYERS 8
+static struct {
+	BitmapData *buffer;
+	Number x, y;
+	bool visible;
+} stage3dLayers[STAGE3D_MAX_LAYERS];
 
-static void stage3d_present(BitmapData *backBuffer, Number x, Number y)
+static void stage3d_present_slot(BitmapData *backBuffer, Number x, Number y, bool visible, int32_t slot)
 {
-	stage3dBuffer = backBuffer;
-	stage3dX = x;
-	stage3dY = y;
+	if (slot < 0 || slot >= STAGE3D_MAX_LAYERS) {
+		return;
+	}
+	stage3dLayers[slot].buffer = backBuffer;
+	stage3dLayers[slot].x = x;
+	stage3dLayers[slot].y = y;
+	stage3dLayers[slot].visible = visible;
+}
+
+static void stage3d_present(BitmapData *backBuffer, Number x, Number y, bool visible)
+{
+	stage3d_present_slot(backBuffer, x, y, visible, 0);
+}
+
+static StereoField stage3dShape;
+static bool stage3dBent;
+
+void PortHooks_stage3dShape(const StereoField *shape)
+{
+	stage3dBent = shape != NULL;
+	if (shape != NULL) {
+		stage3dShape = *shape;
+		Stereo_wanted = true;
+	}
+}
+
+const StereoField *Port_stage3dShape(void)
+{
+	return stage3dBent ? &stage3dShape : NULL;
 }
 
 /* after the background clear, before the display list is drawn over it */
 static void stage3d_composite(void)
 {
-	if (stage3dBuffer == NULL || stagePicture == NULL) {
+	if (stagePicture == NULL) {
 		return;
 	}
-	BitmapData_copyPixels(stagePicture, stage3dBuffer,
-		Rectangle_new(0, 0, stage3dBuffer->width, stage3dBuffer->height),
-		Point_new(stage3dX, stage3dY), false);
+	for (int i = 0; i < STAGE3D_MAX_LAYERS; i++) {
+		BitmapData *buffer = stage3dLayers[i].buffer;
+		if (buffer == NULL || !stage3dLayers[i].visible) {
+			continue;
+		}
+		if (Stage3D_hwHasBackBufferHook != NULL && Stage3D_hwHasBackBufferHook(buffer)) {
+			continue; /* hardware Stage3D renders directly on the GPU; no 859 KB CPU copy/upload */
+		}
+		if (stage3dBent) {
+			Stereo_field(&stage3dShape);
+		}
+		BitmapData_copyPixels(stagePicture, buffer,
+			Rectangle_new(0, 0, buffer->width, buffer->height),
+			Point_new(stage3dLayers[i].x, stage3dLayers[i].y), false);
+		if (stage3dBent) {
+			Stereo_field(NULL);
+		}
+	}
 }
 /* the game's own lower screen (port_hooks.h PortHooks_drawBottom): its CPU picture, and on the GPU path
    the view it is copied into (gpuview.h) */
@@ -252,9 +393,255 @@ void PortHooks_bottomStage(Number x, Number y, Number w, Number h)
 	bottomClear = true;
 }
 
+/* ---- PortHooks_lens. The sizes are the lower screen's: a part of the stage w wide is shown 320 / w times as large */
+
+static struct {
+	bool made;
+	Number zoom, x, y;             /* wanted: 1 = the whole stage; the part's middle */
+	Number shownZoom, shownX, shownY;
+	Number closeZoom, closeX, closeY; /* where L and R go back to */
+	Number touchX, touchY;
+	Number map;                    /* the map is seen: 1 .. 0 */
+	uint32_t buttons;
+	int touchFrames;
+} lens;
+
+static Number lens_within(Number v, Number low, Number high)
+{
+	return low > high ? (low + high) / 2 : v < low ? low : v > high ? high : v;
+}
+
+/* the width of the part that shows the whole stage */
+static Number lens_whole(void)
+{
+	return fmax((Number)Flash_stageW, (Number)Flash_stageH * FLASH_BOTTOM_W / FLASH_BOTTOM_H);
+}
+
+static void lens_part(Number zoom, Number x, Number y, Rectangle *out)
+{
+	out->width = lens_whole() / zoom;
+	out->height = out->width * FLASH_BOTTOM_H / FLASH_BOTTOM_W;
+	out->x = lens_within(x, out->width / 2, Flash_stageW - out->width / 2) - out->width / 2;
+	out->y = lens_within(y, out->height / 2, Flash_stageH - out->height / 2) - out->height / 2;
+}
+
+void PortHooks_lensPart(Number *x, Number *y, Number *w, Number *h)
+{
+	Rectangle r;
+	lens_part(lens.made ? lens.shownZoom : 1, lens.shownX, lens.shownY, &r);
+	*x = r.x, *y = r.y, *w = r.width, *h = r.height;
+}
+
+void PortHooks_lens(BitmapData *dst, Number most, bool active)
+{
+	const uint32_t IN = PORT_BTN_DPAD_UP | PORT_BTN_X, OUT = PORT_BTN_DPAD_DOWN | PORT_BTN_B, SWITCH = PORT_BTN_L | PORT_BTN_R;
+	Number dt = 1 / Flash_frameRate(), sx = 0, sy = 0;
+	if (!lens.made) {
+		memset(&lens, 0, sizeof lens);
+		lens.made = true;
+		lens.zoom = lens.shownZoom = 1;
+		lens.closeZoom = fmin(most, 2);
+		lens.x = lens.shownX = lens.closeX = lens.touchX = Flash_stageW / 2.0;
+		lens.y = lens.shownY = lens.closeY = lens.touchY = Flash_stageH / 2.0;
+	}
+	uint32_t held = active ? lastButtons : 0, pressed = held & ~lens.buttons;
+	lens.buttons = active ? lastButtons : ~(uint32_t)0; /* (a button held from before is not pressed when it is active again) */
+	if (active) {
+		PortHooks_circle(&sx, &sy);
+		sx += ((held & PORT_BTN_CSTICK_RIGHT) != 0) - ((held & PORT_BTN_CSTICK_LEFT) != 0);
+		sy += ((held & PORT_BTN_CSTICK_UP) != 0) - ((held & PORT_BTN_CSTICK_DOWN) != 0);
+		sx = lens_within(sx, -1, 1), sy = lens_within(sy, -1, 1);
+	}
+	Number before = lens.zoom;
+	if ((held & (IN | OUT)) != 0) {
+		if ((held & IN) != 0 && lens.zoom <= 1.001) { /* it begins at the place touched last */
+			lens.x = lens.touchX, lens.y = lens.touchY;
+		}
+		lens.zoom *= pow((held & IN) != 0 ? 3.0 : 1 / 3.0, dt);
+	} else if ((pressed & PORT_BTN_Y) != 0 || ((pressed & SWITCH) != 0 && lens.zoom > 1.001)) {
+		if (lens.zoom > 1.001) {
+			lens.closeZoom = lens.zoom, lens.closeX = lens.x, lens.closeY = lens.y;
+		}
+		lens.zoom = 1;
+	} else if ((pressed & SWITCH) != 0) {
+		lens.zoom = lens.closeZoom, lens.x = lens.closeX, lens.y = lens.closeY;
+	}
+	lens.zoom = lens_within(lens.zoom, 1, most);
+	Number pace = lens_whole() / lens.zoom * dt;
+	lens.x += sx * pace, lens.y -= sy * pace;
+	Rectangle goal;
+	lens_part(lens.zoom, lens.x, lens.y, &goal);
+	if (lens.zoom > 1.001) { /* (the whole has no middle of its own: the place is kept for the way back) */
+		lens.x = goal.x + goal.width / 2, lens.y = goal.y + goal.height / 2;
+	}
+	/* it follows softly, and arrives */
+	Number follow = 1 - exp(-14 * dt);
+	lens.shownZoom += (lens.zoom - lens.shownZoom) * follow;
+	lens.shownX += (goal.x + goal.width / 2 - lens.shownX) * follow;
+	lens.shownY += (goal.y + goal.height / 2 - lens.shownY) * follow;
+	if (fabs(lens.zoom - lens.shownZoom) < 0.002) {
+		lens.shownZoom = lens.zoom;
+	}
+	if (fabs(goal.x + goal.width / 2 - lens.shownX) + fabs(goal.y + goal.height / 2 - lens.shownY) < 0.2) {
+		lens.shownX = goal.x + goal.width / 2, lens.shownY = goal.y + goal.height / 2;
+	}
+	Rectangle r;
+	lens_part(lens.shownZoom, lens.shownX, lens.shownY, &r);
+	PortHooks_bottomStage(r.x, r.y, r.width, r.height);
+	if (PortHooks_touchStage(0, 0, FLASH_BOTTOM_W, FLASH_BOTTOM_H, r.x, r.y, r.width, r.height)) {
+		lens.touchX = lens_within(stageAtX, 0, Flash_stageW), lens.touchY = lens_within(stageAtY, 0, Flash_stageH);
+	}
+	/* the map: where the part is, while it moves and a moment after */
+	bool moves = lens.zoom != before || lens.shownZoom != lens.zoom || (lens.zoom > 1.001 && (sx != 0 || sy != 0));
+	lens.map = moves ? 1.6 : lens.map - dt;
+	if (lens.map > 0 && lens.shownZoom > 1.02) {
+		uint32_t a = (uint32_t)(0xC0 * fmin(lens.map * 2, 1));
+		int w = 56, h = (int)(56.0 * Flash_stageH / Flash_stageW + 0.5), x = FLASH_BOTTOM_W - w - 6, y = FLASH_BOTTOM_H - h - 6;
+		Number k = (Number)w / Flash_stageW;
+		int l = (int)(fmax(r.x, 0) * k), t = (int)(fmax(r.y, 0) * k), pw = (int)(r.width * k + 0.5), ph = (int)(r.height * k + 0.5);
+		pw = l + pw > w ? w - l : pw, ph = t + ph > h ? h - t : ph;
+		PortHooks_rect(dst, x - 1, y - 1, w + 2, h + 2, a * 2 / 3 << 24);
+		PortHooks_rect(dst, x + l, y + t, pw, ph, a / 2 << 24 | 0xFFFFFF);
+	}
+}
+
 Any PortHooks_document(void)
 {
 	return documentObject;
+}
+
+/* ---------------------------------------------------------------- AVM1 movie variables (port_hooks.h) */
+
+bool PortHooks_movieVar(const char *name, Any *out)
+{
+#ifdef FLASH_AVM1_PLAYER
+	if (movieVM == NULL || movieRoot.tag != ANY_T_OBJ) {
+		return false;
+	}
+	/* the root clip's own variables: its dict directly (Avm1_getMemberName would resolve DisplayObject
+	   properties such as _currentframe from the display object instead of the movie's value) */
+	Any v = Dict_get(movieRoot.u.p, any_str(name));
+	if (v.tag == ANY_T_UNDEF) {
+		return false;
+	}
+	if (out != NULL) {
+		*out = v;
+	}
+	return true;
+#else
+	(void)name, (void)out;
+	return false;
+#endif
+}
+
+bool PortHooks_movieDepth(const char *name, Number depth)
+{
+#ifdef FLASH_AVM1_PLAYER
+	Any clip, shown;
+	if (!PortHooks_movieVar(name, &clip) || (shown = Avm1_displayOf(clip)).tag != ANY_T_OBJ || shown.u.p == NULL ||
+		!dyn_has(shown, any_str("stereoDepth"))) {
+		return false;
+	}
+	dyn_set(shown, "stereoDepth", any_num(depth));
+	return true;
+#else
+	(void)name, (void)depth;
+	return false;
+#endif
+}
+
+void PortHooks_movieSet(const char *name, Any value)
+{
+#ifdef FLASH_AVM1_PLAYER
+	if (movieVM == NULL || movieRoot.tag != ANY_T_OBJ) {
+		return;
+	}
+	Avm1_setMemberName(movieRoot, name, value);
+#else
+	(void)name, (void)value;
+#endif
+}
+
+bool PortHooks_movieMember(Any object, const char *name, Any *out)
+{
+#ifdef FLASH_AVM1_PLAYER
+	if (object.tag != ANY_T_OBJ || object.u.p == NULL) {
+		return false;
+	}
+	Any v = Avm1_getMemberName(object, name);
+	if (v.tag == ANY_T_UNDEF) {
+		return false;
+	}
+	if (out != NULL) {
+		*out = v;
+	}
+	return true;
+#else
+	(void)object, (void)name, (void)out;
+	return false;
+#endif
+}
+
+bool PortHooks_movieOwner(const char *name, Any *out)
+{
+#ifdef FLASH_AVM1_PLAYER
+	if (movieVM == NULL || movieRoot.tag != ANY_T_OBJ) {
+		return false;
+	}
+	Any clip = Avm1_ownerOf(movieRoot, name);
+	if (clip.tag == ANY_T_UNDEF) {
+		return false;
+	}
+	if (out != NULL) {
+		*out = clip;
+	}
+	return true;
+#else
+	(void)name, (void)out;
+	return false;
+#endif
+}
+
+void PortHooks_movieSetMember(Any object, const char *name, Any value)
+{
+#ifdef FLASH_AVM1_PLAYER
+	if (object.tag == ANY_T_OBJ && object.u.p != NULL) {
+		Avm1_setMemberName(object, name, value);
+	}
+#else
+	(void)object, (void)name, (void)value;
+#endif
+}
+
+bool PortHooks_movieCall(const char *name, int argc, const Any *args, Any *out)
+{
+#ifdef FLASH_AVM1_PLAYER
+	Any fn = movieRoot.tag == ANY_T_OBJ ? Avm1_getMemberName(movieRoot, name) : ANY_UNDEF;
+	return fn.tag != ANY_T_UNDEF && fn.tag != ANY_T_NULL && PortHooks_movieCallOn(movieRoot, name, argc, args, out);
+#else
+	(void)name, (void)argc, (void)args, (void)out;
+	return false;
+#endif
+}
+
+bool PortHooks_movieCallOn(Any object, const char *name, int argc, const Any *args, Any *out)
+{
+#ifdef FLASH_AVM1_PLAYER
+	if (movieVM == NULL || object.tag != ANY_T_OBJ || object.u.p == NULL) {
+		return false;
+	}
+	Any r = ANY_UNDEF;
+	if (!Avm1_callMethodArgs(movieVM, object, name, argc, args, &r)) {
+		return false;
+	}
+	if (out != NULL) {
+		*out = r;
+	}
+	return true;
+#else
+	(void)object, (void)name, (void)argc, (void)args, (void)out;
+	return false;
+#endif
 }
 
 /* ---------------------------------------------------------------- the language (port/lang) */
@@ -265,6 +652,73 @@ static bool restartWanted; /* a language was chosen: the game starts again befor
 static const char *documentName; /* Flash_init's: the game's start again */
 static Number documentRate;
 static bool start_document(void);
+/* ---- PortHooks_setting: "name value" lines */
+#define SETTINGS_FILE "flashporter_settings"
+#define SETTINGS_MOST 16
+static struct { char name[32]; int value; } settings[SETTINGS_MOST];
+static int settingCount = -1; /* not read yet */
+
+static int setting_find(const char *name)
+{
+	if (settingCount < 0) {
+		settingCount = 0;
+		const char *text = NativeFile_readData(SETTINGS_FILE);
+		int used = 0;
+		while (text != NULL && settingCount < SETTINGS_MOST &&
+			sscanf(text, "%31s %d%n", settings[settingCount].name, &settings[settingCount].value, &used) == 2) {
+			settingCount++;
+			text += used;
+		}
+	}
+	for (int i = 0; i < settingCount; i++) {
+		if (strcmp(settings[i].name, name) == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+int PortHooks_setting(const char *name, int otherwise)
+{
+	int i = setting_find(name);
+	return i >= 0 ? settings[i].value : otherwise;
+}
+
+bool PortHooks_saveSetting(const char *name, int value)
+{
+	int i = setting_find(name);
+	if (i < 0) {
+		if (settingCount >= SETTINGS_MOST || name[0] == 0 || strlen(name) >= sizeof settings[0].name || strpbrk(name, " \t\r\n") != NULL) {
+			return false;
+		}
+		i = settingCount++;
+		strcpy(settings[i].name, name);
+	} else if (settings[i].value == value) {
+		return true;
+	}
+	settings[i].value = value;
+	char text[SETTINGS_MOST * 48];
+	size_t n = 0;
+	for (int k = 0; k < settingCount; k++) {
+		n += (size_t)snprintf(text + n, sizeof text - n, "%s %d\n", settings[k].name, settings[k].value);
+	}
+	return NativeFile_writeData(SETTINGS_FILE, text);
+}
+
+void PortHooks_volumes(Number music, Number effects)
+{
+	if (music != FlashMediaBackend_musicVolume || effects != FlashMediaBackend_effectsVolume) {
+		FlashMediaBackend_musicVolume = music, FlashMediaBackend_effectsVolume = effects;
+		FlashMediaBackend_refreshMix();
+	}
+}
+
+float Port_stereoStrength = 1;
+void PortHooks_stereoStrength(Number times)
+{
+	Port_stereoStrength = (float)times;
+}
+
 #define LANGUAGE_FILE "flashporter_language" /* in the game's data folder: the code of the language chosen */
 
 int PortHooks_languageCount(void)
@@ -429,6 +883,7 @@ bool Flash_gpu, Flash_gpuReference;
 /* what the GPU player reads (platform/common/gpuview.h) */
 PortView Port_views[PORT_MAX_VIEWS];
 int Port_viewCount, Port_sceneW, Port_sceneH;
+float Port_sceneScale = 1.0f, Port_sceneOffX, Port_sceneOffY;
 bool Port_stereo, Port_windowed, Port_tall;
 int Port_windowX, Port_windowY, Port_windowW, Port_windowH;
 float Port_mirrorScale, Port_mirrorX, Port_mirrorY;
@@ -467,7 +922,7 @@ void Port_note(const char *text)
 	}
 }
 
-static const As3Class *need_class(const char *name)
+static const As3Class *Flash_neededClass(const char *name)
 {
 	const As3Class *k = as3_class_named(name);
 	if (k == NULL) {
@@ -478,14 +933,17 @@ static const As3Class *need_class(const char *name)
 
 static Any make(const char *name, int argc, const Any *argv)
 {
-	const As3Class *k = need_class(name);
+	const As3Class *k = Flash_neededClass(name);
 	return k != NULL ? as3_newv(k, argc, argv) : ANY_NULL;
 }
 
+static bool let_go_of_pictures(int step);
 bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint32_t color, Number frameRate)
 {
 	/* a Flash program never frees memory itself: the collector is always on (as3/as3gc.c) */
 	as3_gc_enabled = true;
+	as3_gc_last_hook = let_go_of_pictures;
+	as3_gc_last_done = Embed_readBack;
 	As3_stepHook = Port_note; /* as2c --trace: a line before each statement of the traced functions */
 	As3_noteHook = Flash_noteHook; /* as3_report: also in runtime.log on the 3DS (NULL on the PC: stderr only) */
 	PortHooks_startLanguage();
@@ -510,16 +968,22 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 		Gpu_autoSurfaces = true;
 #ifdef __3DS__
 		Gpu_maskLayers = true;
+		Gpu_surfaceFilters = true;
 #endif
 		Gpu_noteHook = Port_note;
 	}
 	Stage3D_presentHook = stage3d_present; /* Stage3D.present draws into the stage picture */
+	Stage3D_presentSlotHook = stage3d_present_slot;
 	return start_document();
 }
 
 /* the stage and the document class on it: the game's start (Flash_init, and again for a language chosen) */
 static bool start_document(void)
 {
+	/* before the stage: making it makes the SWF's LoaderInfo, which takes the address */
+	if (Flash_game.url != NULL) {
+		dyn_set(any_class(Flash_neededClass("LoaderInfo")), "gameUrl", any_str(Flash_game.url));
+	}
 	stage = make("Stage", 2, (Any[]){any_num(Flash_stageW), any_num(Flash_stageH)});
 	if (stage.tag != ANY_T_OBJ) {
 		return false;
@@ -533,12 +997,12 @@ static bool start_document(void)
 		as3_newv(symbols, 0, NULL);
 	}
 	/* the document class is made on the stage: `stage` works in its constructor (Flash) */
-	const As3Class *display = need_class("DisplayObject");
+	const As3Class *display = Flash_neededClass("DisplayObject");
 	if (display == NULL) {
 		return false;
 	}
 	dyn_set(any_class(display), "adoptingStage", stage);
-	const As3Class *docClass = need_class(documentName);
+	const As3Class *docClass = Flash_neededClass(documentName);
 	if (docClass == NULL) {
 		return false;
 	}
@@ -562,17 +1026,22 @@ static bool start_document(void)
 		}
 		movieVM->program = getenv("FLASH_AVM1_INTERP") ? NULL : &avm1_program;
 		movieVM->movieBytes = avm1_movieBytes;
+		movieVM->url = Flash_game.url;
 		Avm1_swfVersion = avm1_swfVersion;
 		if (avm1_bgColor >= 0) {
 			stageColor = (uint32_t)avm1_bgColor & 0xFFFFFFu;
 			dyn_set(stage, "color", any_num(stageColor));
 		}
 		movieVM->picture = movie_picture;
+		movieVM->soon = movie_soon;
 		movieVM->keyDown = movie_key;
 		movieVM->sound = &movieSound;
+		Avm1Movie_ownMouse(true);
 		Avm1Movie_setButtons(movieVM, avm1_buttons, avm1_buttonCount);
 		Avm1Movie_setSymbols(movieVM, avm1_symbols, avm1_symbolCount);
 		Avm1Movie_setTextVars(movieVM, avm1_textVars, avm1_textVarCount);
+		Avm1_setStage(movieVM, (int)any_to_num(dyn_get(stage, "stageWidth")), (int)any_to_num(dyn_get(stage, "stageHeight")));
+		movieKeyCount = 0;
 		movieRoot = Avm1Movie_new(movieVM, avm1_clips, avm1_clipCount);
 		if (movieRoot.tag != ANY_T_OBJ) {
 			return false;
@@ -606,6 +1075,13 @@ static uint32_t char_code(uint32_t keyCode)
 
 static void key_event(const char *type, uint32_t keyCode, uint32_t charCode)
 {
+#ifdef FLASH_AVM1_PLAYER
+	if (movieKeyCount < (int)(sizeof movieKeys / sizeof *movieKeys)) {
+		movieKeys[movieKeyCount].code = keyCode;
+		movieKeys[movieKeyCount].chr = charCode;
+		movieKeys[movieKeyCount++].down = strcmp(type, "keyDown") == 0;
+	}
+#endif
 	Any ev = make("KeyboardEvent", 5, (Any[]){any_str(type), any_bool(true), any_bool(false), any_num(charCode), any_num(keyCode)});
 	Any focus = dyn_get(stage, "focus");
 	Any target = focus.tag == ANY_T_OBJ ? focus : stage;
@@ -625,6 +1101,17 @@ static void mouse_event_to(Any target, const char *type, Number x, Number y, boo
 	Any local = dyn_callv(target, "globalToLocal", 1, (Any[]){any_point(Point_alloc(x, y))});
 	Any lx = local.tag == ANY_T_OBJ || local.tag == ANY_T_POINT ? dyn_get(local, "x") : any_num(x);
 	Any ly = local.tag == ANY_T_OBJ || local.tag == ANY_T_POINT ? dyn_get(local, "y") : any_num(y);
+	static int log = -1;
+	if (log < 0) {
+		log = getenv("FLASH_MOUSE_LOG") != NULL;
+	}
+	if (log && (strcmp(type, "mouseDown") == 0 || strcmp(type, "mouseUp") == 0 || strcmp(type, "click") == 0)) { /* diagnosis: what a touch reaches */
+		fprintf(stderr, "frame %u %s %.0f,%.0f:", (unsigned)PortHooks_frame, type, x, y);
+		for (Any o = target; o.tag == ANY_T_OBJ; o = OverTarget_parent(o)) {
+			fprintf(stderr, " %s(%s)", any_className(o), dyn_has(o, any_str("name")) ? any_to_str(dyn_get(o, "name")) : "");
+		}
+		fprintf(stderr, "\n");
+	}
 	Any ev = make("MouseEvent", 5, (Any[]){any_str(type), any_bool(bubbles), any_bool(false), lx, ly});
 	dyn_set(ev, "stageX", any_num(x));
 	dyn_set(ev, "stageY", any_num(y));
@@ -640,25 +1127,20 @@ static void mouse_event(Any target, const char *type, Number x, Number y, bool d
 	mouse_event_to(target, type, x, y, down, true, ANY_NULL);
 }
 
+/* the stylus as a TouchEvent, for a program that asked for them (Multitouch.inputMode; flash/ui/Multitouch.as) */
+static void touch_event(Any target, const char *type, Number x, Number y)
+{
+	const As3Class *touches = as3_class_named("Multitouch");
+	if (touches != NULL && target.tag == ANY_T_OBJ) {
+		dyn_callv(any_class(touches), "sendTouch", 4, (Any[]){target, any_str(type), any_num(x), any_num(y)});
+	}
+}
+
 static Any downTarget;  /* the object the stylus went down on: CLICK only when it comes up on it too */
 static Any overTarget;  /* the object the mouse is over (not the stage), else null */
 static Number lastX, lastY;
 static bool pointerSet; /* pen.x / pen.y are where the stylus was; before that the middle of the stage */
 static Pen pen;         /* the stylus as a mouse; its place is the pointer (for a mouse-button key line without a label) */
-
-static Any parent_of(Any o)
-{
-	return o.tag == ANY_T_OBJ && dyn_has(o, any_str("parent")) ? dyn_get(o, "parent") : ANY_NULL;
-}
-
-static bool inside(Any o, Any container) /* container is o or one of its parents */
-{
-	for (; o.tag == ANY_T_OBJ; o = parent_of(o))
-		if (o.u.p == container.u.p) {
-			return true;
-		}
-	return false;
-}
 
 /* the mouse has moved to (x, y), over `now` (mouse_target: the stage where nothing is): mouseOut and rollOut to what it
    left, mouseOver and rollOver to what it is over now (Flash's order; roll* go to each object that is left or entered
@@ -668,6 +1150,7 @@ static void mouse_over(Any now, Number x, Number y, bool down)
 	if (now.tag != ANY_T_OBJ || now.u.p == stage.u.p) {
 		now = ANY_NULL;
 	}
+	OverTarget_keep(&overTarget, stage);
 	Any was = overTarget;
 	if ((was.tag == ANY_T_OBJ ? was.u.p : NULL) == (now.tag == ANY_T_OBJ ? now.u.p : NULL)) {
 		return;
@@ -675,12 +1158,12 @@ static void mouse_over(Any now, Number x, Number y, bool down)
 	overTarget = now;
 	if (was.tag == ANY_T_OBJ) {
 		mouse_event_to(was, "mouseOut", x, y, down, true, now);
-		for (Any o = was; o.tag == ANY_T_OBJ && o.u.p != stage.u.p && !inside(now, o); o = parent_of(o))
+		for (Any o = was; o.tag == ANY_T_OBJ && o.u.p != stage.u.p && !OverTarget_inside(now, o); o = OverTarget_parent(o))
 			mouse_event_to(o, "rollOut", x, y, down, false, now);
 	}
 	if (now.tag == ANY_T_OBJ) {
 		mouse_event_to(now, "mouseOver", x, y, down, true, was);
-		for (Any o = now; o.tag == ANY_T_OBJ && o.u.p != stage.u.p && !inside(was, o); o = parent_of(o))
+		for (Any o = now; o.tag == ANY_T_OBJ && o.u.p != stage.u.p && !OverTarget_inside(was, o); o = OverTarget_parent(o))
 			mouse_event_to(o, "rollOver", x, y, down, false, was);
 	}
 }
@@ -1006,6 +1489,11 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 				break;
 			}
 	}
+	for (int i = 0; stageTouch && i < areaCount; i++) { /* the part under a stylus that is held may show another place now (a lens) */
+		if (areas[i].stage && areas[i].x == stageArea.x && areas[i].y == stageArea.y && areas[i].w == stageArea.w && areas[i].h == stageArea.h) {
+			stageArea = areas[i];
+		}
+	}
 	if (stageKept && !stageTouch) { /* the part it was on is gone (another screen of the game): no mouse there */
 		stageKept = false;
 		for (int i = 0; i < areaCount; i++)
@@ -1039,8 +1527,8 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 	}
 	for (int c = 0; c < codeCount; c++) {
 		uint32_t code = codes[c];
-		if (code == FLASH_KEY_MOUSE) {
-			continue;
+		if (code == FLASH_KEY_MOUSE || code == 0) {
+			continue; /* a button with no key (keyCode 0): a Controls screen may give it one later */
 		}
 		key_set(code, ((buttons & codeButtons[c]) != 0 && key_down(buttons, code, NULL)) || own_key(code) || host_key(code));
 	}
@@ -1096,6 +1584,7 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		fx = fx < 0 ? 0 : fx > 0.9999 ? 0.9999 : fx;
 		fy = fy < 0 ? 0 : fy > 0.9999 ? 0.9999 : fy;
 		sx = stageArea.sx + fx * stageArea.sw, sy = stageArea.sy + fy * stageArea.sh;
+		stageAtX = sx, stageAtY = sy;
 	}
 	if (bottomOwn && !stageKept && !hostMouse) {
 		pointerSet = false;
@@ -1157,6 +1646,7 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 	if (touching && !lastTouching) {
 		downTarget = mouse_target(sx, sy);
 		mouse_over(downTarget, sx, sy, false);
+		touch_event(downTarget, "touchBegin", sx, sy);
 		mouse_event(downTarget, "mouseDown", sx, sy, true);
 #ifdef FLASH_AVM1_PLAYER
 		movieMouse |= 1;
@@ -1164,13 +1654,23 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 	} else if (touching) {
 		Any t = mouse_target(sx, sy);
 		mouse_over(t, sx, sy, true);
+		if (sx != lastX || sy != lastY) {
+			touch_event(t, "touchMove", sx, sy);
+		}
 		mouse_event(t, "mouseMove", sx, sy, true);
 	} else if (lastTouching) {
 		/* the stylus has left the screen: where it was last */
 		Any up = mouse_target(lastX, lastY);
+		touch_event(up, "touchEnd", lastX, lastY);
+		if (up.u.p == downTarget.u.p) {
+			touch_event(up, "touchTap", lastX, lastY);
+		}
 		mouse_event(up, "mouseUp", lastX, lastY, false);
 #ifdef FLASH_AVM1_PLAYER
 		movieMouse |= 2;
+		if (up.u.p == stage.u.p) {
+			Avm1Movie_mouseOutside(movieVM);
+		}
 #endif
 		if (up.u.p == downTarget.u.p) {
 			mouse_event(up, "click", lastX, lastY, false);
@@ -1221,11 +1721,19 @@ static Rectangle shown_part(void)
 	return view_on() ? view : Rectangle_new(0, 0, Flash_stageW, Flash_stageH);
 }
 /* A part that reaches past the stage (a view as wide as the screen when the side panels went to the lower one): the stage
-   picture is that part, else the whole stage. ADAPTATION: Flash shows nothing outside the stage of a page */
+   picture is that part, else the whole stage. ADAPTATION: Flash shows nothing outside the stage of a page.
+   So too when the whole stage would be more than 512 wide at the size that the part is shown at: its texture is then 1024
+   wide, for each eye. Icarus Needs shows 560 of 800 pixels: 572x343, 1.4 MB, found no video memory, and the top screen
+   stood still while the game went on (Azahar, 2026-12-22). The part itself is never larger than the screen */
 static bool view_beyond(void)
 {
-	return view_on() && !windowOn &&
-		(view.x < 0 || view.y < 0 || view.x + view.width > Flash_stageW || view.y + view.height > Flash_stageH);
+	if (!view_on() || windowOn) {
+		return false;
+	}
+	Number s, ox, oy;
+	Flash_fit(&s, &ox, &oy);
+	return view.x < 0 || view.y < 0 || view.x + view.width > Flash_stageW || view.y + view.height > Flash_stageH ||
+		(Flash_stageW * s > 512 && view.width * s <= 512);
 }
 static Rectangle picture_part(void)
 {
@@ -1299,6 +1807,30 @@ static void window_update(void)
 	windowY = as3_floor(windowY + 0.5);
 }
 
+void PortHooks_topFit(Number *scale, Number *x, Number *y)
+{
+	Flash_fit(scale, x, y);
+}
+
+/* PortHooks_drawOver: left out where the stage's part is drawn again for the lower screen (Gpu_upperOnly) */
+static void draw_over(BitmapData *picture)
+{
+	bool was = Gpu_upperOnly;
+	int32_t dx = Stereo_dx;
+	Gpu_upperOnly = true, Stereo_dx = 0;
+	PortHooks_drawOver(picture);
+	Gpu_upperOnly = was, Stereo_dx = dx;
+}
+
+/* how many of the screen's pixels something of this size has. A last column that it covers by less than half is none: the GPU draws
+   nothing where a pixel's middle is free, and the stage's colour was a thin line there (Lume: 800 pixels at 0.45 are 360.2, a white
+   361st column, Azahar, 2026-12-22) */
+static int shown_pixels(Number size)
+{
+	int n = (int)(size + 0.5);
+	return n > 0 ? n : 1;
+}
+
 /* the GPU path: the stage into the stage picture, recorded (Gpu_screen); the views of the frame */
 static void gpu_stage(void)
 {
@@ -1308,6 +1840,7 @@ static void gpu_stage(void)
 	BitmapData_fillRect(stagePicture, Rectangle_new(0, 0, stagePicture->width, stagePicture->height), 0xFF000000u | stageColor);
 	stage3d_composite(); /* Stage3D content is behind the display list */
 	render_into(stagePicture, 1, -part.x, -part.y);
+	draw_over(stagePicture);
 	Gpu_recording = false;
 	/* the scene is the stage at the size the top screen shows it (never larger than the stage): every
 	   draw lands at its final size, and a large stage needs no large texture (480x540 -> 213x240) */
@@ -1328,12 +1861,15 @@ static void gpu_stage(void)
 		Port_windowW = (int)(view.width * s + 0.5), Port_windowH = (int)(view.height * s + 0.5);
 	}
 	Port_viewCount = 1;
-	Port_views[0] = (PortView){NULL, 0, 0, (float)s, (float)ceil(part.width * s), (float)ceil(part.height * s), {1, 1, 1, 1}};
-	Port_sceneW = (int)ceil(part.width * s);
-	Port_sceneH = (int)ceil(part.height * s);
+	Port_views[0] = (PortView){NULL, 0, 0, (float)s, (float)shown_pixels(part.width * s), (float)shown_pixels(part.height * s), {1, 1, 1, 1}};
+	Port_sceneW = shown_pixels(part.width * s);
+	Port_sceneH = shown_pixels(part.height * s);
+	Port_sceneScale = (float)s;
+	Port_sceneOffX = (float)part.x;
+	Port_sceneOffY = (float)part.y;
 	Number sb, bx, by;
 	Flash_fitBottom(&sb, &bx, &by);
-	Port_mirrorScale = (float)(sb / s), Port_mirrorX = (float)bx, Port_mirrorY = (float)by;
+	Port_mirrorScale = (float)(sb / s), Port_mirrorX = (float)(bx + part.x * sb), Port_mirrorY = (float)(by + part.y * sb);
 	if (Flash_gpuReference) { /* PC: the canvases (GPU surfaces) and the stage picture as the GPU draws them */
 		Gpu_playSoftwareView(&Gpu_list, stagePicture, NULL, false, true);
 	}
@@ -1415,6 +1951,12 @@ BitmapData *Flash_bottom(void)
 		BitmapData_fillRect(bottomShot, Rectangle_new(0, 0, FLASH_BOTTOM_W, FLASH_BOTTOM_H), Port_lowerStageColor);
 		/* the stage drawn again at that size, as the 3DS does (sharp), without the top screen's only draws */
 		lowerPass = true;
+		for (int i = 0; i < STAGE3D_MAX_LAYERS; i++) {
+			if (stage3dLayers[i].buffer != NULL && stage3dLayers[i].visible) {
+				Matrix m = {z, 0, 0, z, (stage3dLayers[i].x - Port_lowerStageX) * z, (stage3dLayers[i].y - Port_lowerStageY) * z};
+				BitmapData_draw(bottomShot, stage3dLayers[i].buffer, &m, NULL, NULL, NULL, true);
+			}
+		}
 		render_into(bottomShot, z, -Port_lowerStageX * z, -Port_lowerStageY * z);
 		lowerPass = false;
 		BitmapData_draw(bottomShot, bottomPicture, NULL, NULL, NULL, NULL, false);
@@ -1800,6 +2342,12 @@ static BitmapData *text_picture(const char *font, int size, const char *line, in
 void PortHooks_text(BitmapData *dst, int x, int y, int w, const char *text, int size, uint32_t color, const char *align,
 	const char *font)
 {
+	PortHooks_textScaled(dst, x, y, w, text, size, color, align, font, 1);
+}
+
+void PortHooks_textScaled(BitmapData *dst, Number x, Number y, Number w, const char *text, int size, uint32_t color, const char *align,
+	const char *font, Number scale)
+{
 	if (text == NULL) {
 		return;
 	}
@@ -1819,22 +2367,19 @@ void PortHooks_text(BitmapData *dst, int x, int y, int w, const char *text, int 
 		/* by code point, not by byte: a letter of two UTF-8 bytes (İ, Ş, é) measured as two wrong ones moved a centred
 		   line (Snailiad's Turkish menu, 2026-12-10) */
 		int width = TextRender_advanceText(font, size, line);
-		int lx = x;
+		Number lx = x;
 		if (align != NULL && !strcmp(align, "center")) {
-			lx = x + (w - width) / 2;
+			lx = scale == 1 ? x + (int)(w - width) / 2 : x + (int)((w / scale - width) / 2) * scale;
 		} else if (align != NULL && !strcmp(align, "right")) {
-			lx = x + w - width;
+			lx = x + w - width * scale;
 		}
-		if (Gpu_records(dst)) {
+		if (Gpu_records(dst) || scale != 1) {
 			/* a GPU view: the line's picture, drawn once and kept, copied in (one recorded command) */
-			BitmapData *pic = text_picture(font, size, line, width, lineH, color);
-			if (pic != NULL) {
-				BitmapData_copyPixels(dst, pic, Rectangle_new(0, 0, pic->width, pic->height), Point_new(lx, y), true);
-			}
+			PortHooks_picture(dst, text_picture(font, size, line, width, lineH, color), lx, y, scale, 1);
 		} else {
 			TextRender_drawText(dst, font, size, line, lx, y, color & 0xFFFFFFu, 1, 0, 0, 1, 0, 0, 1, 1, 1, (color >> 24) / 255.0, 0, 0, 0, 0);
 		}
-		y += lineH;
+		y += lineH * scale;
 		if (end == NULL) {
 			break;
 		}
@@ -1860,9 +2405,19 @@ static void part_mark(int k)
    Flash has no languages to choose. The game's texts, its data files and pictures in that language (as3_embed_path)
    are read again as at a start; the saves are files and stay. Between two frames, never inside one: what the old
    start's objects hold is let go with them (the collector takes them; no game code runs between) */
+/* the saves that changed and that the game leaves to Flash's end (SharedObject.keep) */
+static void keep_saves(void)
+{
+	const As3Class *saves = as3_class_named("SharedObject");
+	if (saves != NULL) {
+		dyn_callv(any_class(saves), "keep", 0, NULL);
+	}
+}
+
 static void restart_game(void)
 {
 	restartWanted = false;
+	keep_saves();
 	const As3Class *mixer = as3_class_named("SoundMixer");
 	if (mixer != NULL) {
 		dyn_callv(any_class(mixer), "stopAll", 0, NULL); /* the old start's sounds: no object will stop them later */
@@ -1879,7 +2434,7 @@ static void restart_game(void)
 		return;
 	}
 	stage = downTarget = overTarget = ANY_NULL;
-	stage3dBuffer = NULL;
+	memset(stage3dLayers, 0, sizeof stage3dLayers);
 	view = (Rectangle){0, 0, 0, 0};
 	windowX = windowY = -1;
 	if (!start_document()) {
@@ -1888,12 +2443,70 @@ static void restart_game(void)
 	as3_gc_collect(); /* the old start's objects, at once: two of them at a time would not fit on the 3DS */
 }
 
+/* Is little memory free, or only small holes? Lume had 9.9 MB free of a 64 MB console's heap and no hole for a video's 337 KB:
+   out of memory, with the pictures of scenes long left still there (2026-12-22) */
+static bool memory_low(void)
+{
+	enum { LOW_KB = 8192, HOLE = 1 << 20 };
+	if (as3_gc_free_kb == NULL) {
+		return false;
+	}
+	if (as3_gc_free_kb() < LOW_KB) {
+		return true;
+	}
+	void *hole = malloc(HOLE);
+	free(hole);
+	return hole == NULL;
+}
+
+/* as3.h as3_gc_last_hook: the SWF's pictures that this frame has not drawn */
+static bool let_go_of_pictures(int step)
+{
+	if (step == 1) {
+		uint32_t n = Embed_letGo();
+		if (n > 0) {
+			char line[96];
+			snprintf(line, sizeof line, "no room for a block: %u pictures are read again after it", (unsigned)n);
+			Port_note(line);
+		}
+		return n > 0;
+	}
+	static const char *const holders[] = {"SwfCharacter", "DisplayObject"};
+	bool some = false;
+	for (int i = 0; i < 2; i++) {
+		const As3Class *c = as3_class_named(holders[i]);
+		if (c != NULL && any_to_bool(dyn_callv(any_class(c), "urgent", 0, NULL))) {
+			some = true;
+		}
+	}
+	if (!some) {
+		return false;
+	}
+	Port_note("no room for a block: the pictures out of sight were given away");
+	return true;
+}
+
 void Flash_frame(void)
 {
 	if (restartWanted) {
 		restart_game();
 	}
 	part_mark(-1);
+	/* the timeline's pictures that nothing shows any more, when little memory is free (SwfCharacter.sweep) */
+	enum { SWEEP_FRAMES = 16 };
+	static uint32_t sweeps;
+	enum { KEEP_FRAMES = 300 };
+	if (sweeps % KEEP_FRAMES == KEEP_FRAMES - 1) {
+		keep_saves();
+	}
+	if (++sweeps % SWEEP_FRAMES == 0) {
+		OverTarget_keep(&overTarget, stage);
+		const As3Class *swf = as3_class_named("SwfCharacter");
+		if (swf != NULL) {
+			Any low = any_bool(memory_low());
+			dyn_callv(any_class(swf), "sweep", 1, &low);
+		}
+	}
 	Stereo_dx = 0; /* a throw out of a draw skips its Stereo_leave */
 	if (Flash_gpu) {
 		picture_size();
@@ -1917,6 +2530,10 @@ void Flash_frame(void)
 	while (documentRate > 0 && movieTime >= documentRate) {
 		movieTime -= documentRate;
 		Avm1Movie_advance(movieVM, movieRoot);
+		for (int i = 0; i < movieKeyCount; i++) {
+			Avm1Movie_key(movieVM, movieRoot, movieKeys[i].code, movieKeys[i].chr, movieKeys[i].down);
+		}
+		movieKeyCount = 0;
 		/* ADAPTATION: stylus contact provides the first hover position. */
 		if (movieMouse & 1) {
 			Avm1Movie_mouse(movieVM, movieRoot, true);
@@ -1927,6 +2544,8 @@ void Flash_frame(void)
 		movieMouse = 0;
 	}
 	movie_sound_sweep();
+	list_movie_buttons();
+	part_mark(FLASH_PART_AVM1);
 #endif
 	dyn_callv(stage, "enterFrame", 0, NULL);
 	part_mark(FLASH_PART_ENTER);
@@ -2110,6 +2729,7 @@ BitmapData *Flash_stagePicture(void)
 	BitmapData_fillRect(stagePicture, Rectangle_new(0, 0, Flash_stageW, Flash_stageH), 0xFF000000u | stageColor);
 	stage3d_composite(); /* Stage3D content is behind the display list */
 	render_into(stagePicture, 1, 0, 0);
+	draw_over(stagePicture);
 	return stagePicture;
 }
 
@@ -2117,7 +2737,8 @@ BitmapData *Flash_stagePicture(void)
 
 uint32_t Flash_commandFrame;
 
-/* the value of a path: Class.member.member... (false when a part is missing; quiet: say nothing) */
+/* the value of a path: Class.member.member..., or document.member... from the document class's object (false when a part
+   is missing; quiet: say nothing) */
 static bool path_value(const char *path, Any *out, bool quiet)
 {
 	char buf[200];
@@ -2127,13 +2748,14 @@ static bool path_value(const char *path, Any *out, bool quiet)
 		*dot = 0;
 	}
 	const As3Class *k = as3_class_named(part);
-	if (k == NULL) {
+	bool document = k == NULL && strcmp(part, "document") == 0;
+	if (k == NULL && !document) {
 		if (!quiet) {
 			fprintf(stderr, "script: no class %s (%s)\n", part, path);
 		}
 		return false;
 	}
-	Any v = any_class(k);
+	Any v = document ? documentObject : any_class(k);
 	while (dot != NULL) {
 		part = dot + 1;
 		dot = strchr(part, '.');
@@ -2148,6 +2770,12 @@ static bool path_value(const char *path, Any *out, bool quiet)
 		}
 		if (part[0] >= '0' && part[0] <= '9') {
 			/* an index: FlxG.state.members.3.x (an Array, a Vector, an object with numeric keys) */
+			if (dyn_has(v, any_str("length")) && atof(part) >= any_to_num(dyn_get(v, "length"))) {
+				if (!quiet) { /* (a Vector would throw a RangeError here, outside of any script) */
+					fprintf(stderr, "script: %s: no element %s\n", path, part);
+				}
+				return false;
+			}
 			v = dyn_index(v, any_num(atof(part)));
 			continue;
 		}
@@ -2161,6 +2789,11 @@ static bool path_value(const char *path, Any *out, bool quiet)
 	}
 	*out = v;
 	return true;
+}
+
+bool Flash_value(const char *path, Any *out)
+{
+	return path_value(path, out, true);
 }
 
 /* the object a path's last member belongs to, and that member's name */

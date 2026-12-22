@@ -36,6 +36,16 @@ void as3_gc_skip_root(const void *start, size_t bytes); /* as3/as3gc.c */
 #define ADPCM_CHUNK_FRAMES 2304      /* frames per stream buffer: 36 saved states apart, 32256 samples (~1 s) */
 #define BUF_BYTES 32768              /* one stream buffer: PCM_CHUNK * 2 >= ADPCM_CHUNK_FRAMES * 8 */
 #define LOOP_FOREVER 9999            /* Flixel's "loop forever" loop count */
+#define SOUND_FILE_BUFFER (32 * 1024) /* a streamed .dsp's header / state reads, as sm63_3ds music.c's Vorbis setup */
+
+static FILE *sound_fopen(const char *path)
+{
+	FILE *f = fopen(path, "rb");
+	if (f != NULL) {
+		setvbuf(f, NULL, _IOFBF, SOUND_FILE_BUFFER);
+	}
+	return f;
+}
 
 typedef struct LoadedSound {
 	char name[96];
@@ -75,6 +85,8 @@ typedef struct Voice {
 	u64 endMs;         /* osGetTime when it was stopped last */
 	volatile int io[2];
 	uint32_t ioFrame[2], ioFrames[2], ioFirst[2], ioCount[2];
+	uint32_t gen;      /* a handle is gen * MAX_VOICES + slot: a reused slot leaves old handles stale */
+	uint32_t seq;      /* play order: the oldest voice is taken when all are busy */
 } Voice;
 
 /* SD reads of streamed sounds on a thread of their own. A stream buffer (~1 s) was read on the game's
@@ -91,6 +103,8 @@ static LightLock readerLock;
 static volatile bool readerStop;
 static void read_slot(Voice *vo, int i);
 static bool poll_voice(int voice, bool later);
+static void stop_now(int voice);
+static uint32_t playSeq;
 
 /* The guard: the sounds go on through a long frame. Every part after a sound's first two is queued by the game's thread,
    when it polls (FlashMediaBackend_finished, every frame). A frame that takes longer than the two queued parts last
@@ -201,7 +215,7 @@ static void reader_forget(Voice *vo)
 }
 
 /* diagnostics for runtime.log */
-uint32_t Media_playCalls, Media_playFailed, Media_loadFailed, Media_readAhead;
+uint32_t Media_playCalls, Media_playFailed, Media_playStolen, Media_loadFailed, Media_readAhead;
 int Media_lastFail;
 static LoadedSound sounds[MAX_SOUNDS];
 static int soundCount;
@@ -352,7 +366,7 @@ static void frame_now(void)
 		ahead.dataBytes = s->dataSize;
 		ahead.ctx = malloc(ahead.ctxBytes + 8);
 		ahead.data = linearAlloc(s->dataSize); /* (no room made here: a sound that may never be played) */
-		ahead.file = ahead.ctx != NULL && ahead.data != NULL ? fopen(s->path, "rb") : NULL;
+		ahead.file = ahead.ctx != NULL && ahead.data != NULL ? sound_fopen(s->path) : NULL;
 		if (ahead.file == NULL || fseek(ahead.file, (long)(32 + 32 * s->channels), SEEK_SET) != 0) {
 			if (ahead.file != NULL) {
 				fclose(ahead.file);
@@ -371,28 +385,52 @@ static void frame_now(void)
 	}
 }
 
-/* before a .dsp plays: its decoder states (its data: sound_back, or streamed). false: they cannot be read */
-static bool dsp_ready(LoadedSound *s)
+/* a sound whose data is small enough to keep in linear memory (the rest are streamed) */
+static bool wants_data(const LoadedSound *s)
+{
+	return s->data == NULL && !s->made && s->dataSize != 0 &&
+		s->dataSize <= 2 * BUF_BYTES * (size_t)s->channels;
+}
+
+/* before a sound plays: its decoder states and, when it fits, its data; one file open for both.
+   false: the decoder states cannot be read */
+static bool sound_prepare(LoadedSound *s)
 {
 	if (ahead.io != READ_NONE && &sounds[ahead.sound] == s) {
 		ahead_take(true);
 	}
-	if (!s->adpcm || s->ctx[0] != NULL) {
+	bool needCtx = s->adpcm && s->ctx[0] == NULL;
+	bool needData = wants_data(s);
+	if (!needCtx && !needData) {
 		return true;
 	}
-	size_t bytes = ctx_bytes(s);
-	uint16_t *ctx = malloc(bytes + 8);
-	FILE *f = ctx != NULL ? fopen(s->path, "rb") : NULL;
-	bool ok = f != NULL && fseek(f, (long)(32 + 32 * s->channels), SEEK_SET) == 0 && fread(ctx, 1, bytes, f) == bytes;
-	if (f != NULL) {
-		fclose(f);
+	FILE *f = sound_fopen(s->path);
+	if (f == NULL) {
+		return !needCtx; /* data missing: streamed instead (as sound_back) */
 	}
-	if (!ok) {
-		free(ctx);
-		return false;
+	bool ok = true;
+	if (needCtx) {
+		size_t bytes = ctx_bytes(s);
+		uint16_t *ctx = malloc(bytes + 8);
+		ok = ctx != NULL && fseek(f, (long)(32 + 32 * s->channels), SEEK_SET) == 0 && fread(ctx, 1, bytes, f) == bytes;
+		if (ok) {
+			ctx_put(s, ctx);
+		} else {
+			free(ctx);
+		}
 	}
-	ctx_put(s, ctx);
-	return true;
+	if (ok && needData) {
+		uint8_t *data = Gpu3ds_linearAlloc(s->dataSize);
+		if (data != NULL && fseek(f, s->adpcm ? (long)s->dataOffset : 0, SEEK_SET) == 0 &&
+			fread(data, 1, s->dataSize, f) == s->dataSize) {
+			DSP_FlushDataCache(data, (u32)s->dataSize);
+			s->data = data;
+		} else if (data != NULL) {
+			linearFree(data);
+		}
+	}
+	fclose(f);
+	return ok;
 }
 
 static int load_now(const char *embedName, Number *lengthMs)
@@ -419,7 +457,7 @@ static int load_now(const char *embedName, Number *lengthMs)
 		*lengthMs = s->samples * 1000.0 / s->rate;
 		return soundCount++;
 	}
-	f = fopen(s->path, "rb"); /* not in the list */
+	f = sound_fopen(s->path); /* not in the list */
 	uint8_t h[DSP_HEAD];
 	if (f != NULL && !load_dsp(s, h, fread(h, 1, sizeof h, f))) {
 		fclose(f);
@@ -431,7 +469,7 @@ static int load_now(const char *embedName, Number *lengthMs)
 	}
 	if (f == NULL) {
 		as3_embed_path(s->path, sizeof s->path, embedName, ".pcm");
-		f = fopen(s->path, "rb");
+		f = sound_fopen(s->path);
 		if (!f) {
 			Media_loadFailed++;
 		}
@@ -555,10 +593,8 @@ static void apply_mix(int voice)
 {
 	Voice *vo = &voices[voice];
 	Number volume = vo->volume, pan = vo->pan;
-	if (sounds[vo->sound].music && !FlashMediaBackend_musicEnabled) {
-		volume = 0;
-	}
-	volume *= FlashMediaBackend_masterVolume;
+	const LoadedSound *s = &sounds[vo->sound];
+	volume *= FlashMediaBackend_kindVolume(s->music, s->rate > 0 ? s->samples * 1000.0 / s->rate : 0);
 	if (pan < -1) { pan = -1; }
 	if (pan > 1) { pan = 1; }
 	/* SoundTransform.pan: -1 left .. 1 right, linear like Flash */
@@ -741,25 +777,94 @@ static bool giveOne_now(void)
 	return false;
 }
 
-/* a sound whose memory was given back (or that found none) played again: its data once more when it is not longer than
-   the stream buffers it would need otherwise; a longer one is streamed */
-static void sound_back(LoadedSound *s)
+/* a voice handle: its slot and the slot's generation (a SoundChannel or a timeline that still holds a
+   voice taken for another sound stops nothing and sees it finished) */
+static int handle_of(int v)
 {
-	if (s->data != NULL || s->made || s->dataSize == 0 || s->dataSize > 2 * BUF_BYTES * (size_t)s->channels) {
-		return;
+	return (int)((voices[v].gen & 0x00FFFFFFu) * MAX_VOICES + (uint32_t)v);
+}
+
+static int slot_of_handle(int voice)
+{
+	if (voice < 0) {
+		return -1;
 	}
-	FILE *f = fopen(s->path, "rb");
-	if (f == NULL) {
-		return;
+	int v = voice % MAX_VOICES;
+	uint32_t gen = (uint32_t)(voice / MAX_VOICES);
+	return voices[v].used && (voices[v].gen & 0x00FFFFFFu) == gen ? v : -1;
+}
+
+static bool room_for(int channels, int *slotOut)
+{
+	int v = 0;
+	while (v < MAX_VOICES && voices[v].used) {
+		v++;
 	}
-	uint8_t *data = Gpu3ds_linearAlloc(s->dataSize);
-	if (data != NULL && fseek(f, s->adpcm ? (long)s->dataOffset : 0, SEEK_SET) == 0 && fread(data, 1, s->dataSize, f) == s->dataSize) {
-		DSP_FlushDataCache(data, (u32)s->dataSize);
-		s->data = data;
-	} else if (data != NULL) {
-		linearFree(data);
+	if (v == MAX_VOICES) {
+		return false;
 	}
-	fclose(f);
+	int got = 0;
+	for (int c = 0; c < CHANNELS; c++)
+		if (!channelUsed[c]) {
+			got++;
+		}
+	if (got < channels) {
+		return false;
+	}
+	*slotOut = v;
+	return true;
+}
+
+/* music and loops (above 1: play(startTime, loops), e.g. 999 or LOOP_FOREVER) or a long sound (> 10 s) */
+static bool voice_protected(const Voice *vo)
+{
+	const LoadedSound *s = &sounds[vo->sound];
+	return s->music || vo->loopsLeft > 1 || (s->rate != 0 && (uint64_t)s->samples * 1000 / s->rate >= 10000);
+}
+
+static int steal_victim(void)
+{
+	int best[2] = {-1, -1};
+	for (int v = 0; v < MAX_VOICES; v++) {
+		Voice *vo = &voices[v];
+		if (!vo->used || voice_protected(vo)) {
+			continue;
+		}
+		int tier = vo->streamed ? 1 : 0; /* short effects in memory before streamed ones */
+		if (best[tier] < 0 || vo->seq < voices[best[tier]].seq) {
+			best[tier] = v;
+		}
+	}
+	return best[0] >= 0 ? best[0] : best[1];
+}
+
+/* a free voice and its channels: finished voices first, then the oldest playing sound that is neither
+   music nor a loop (sm63_3ds sfx.c: with all voices busy the oldest one is played over). false: only
+   music and loops are left, the sound cannot play. */
+static bool make_room(int channels, int *slotOut)
+{
+	if (room_for(channels, slotOut)) {
+		return true;
+	}
+	for (int v = 0; v < MAX_VOICES; v++) {
+		if (voices[v].used && poll_voice(v, true)) {
+			stop_now(v);
+			if (room_for(channels, slotOut)) {
+				return true;
+			}
+		}
+	}
+	while (true) {
+		int victim = steal_victim();
+		if (victim < 0) {
+			return false;
+		}
+		stop_now(victim);
+		Media_playStolen++;
+		if (room_for(channels, slotOut)) {
+			return true;
+		}
+	}
 }
 
 static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volume, Number pan)
@@ -772,31 +877,29 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 	}
 	LoadedSound *s = &sounds[soundId];
 	AS3_SKIP_ROOT_ONCE(voices);
-	int v = 0;
-	while (v < MAX_VOICES && voices[v].used)
-		v++;
-	int chn[2] = {-1, -1}, got = 0;
-	for (int c = 0; c < CHANNELS && got < (int)s->channels; c++)
-		if (!channelUsed[c]) {
-			chn[got++] = c;
-		}
-	if (v == MAX_VOICES || got < (int)s->channels) {
-		Media_playFailed++; /* no free voice / channel */
-		return -1;
-	}
-	Voice *vo = &voices[v];
-	s->usedMs = osGetTime();
-	if (!dsp_ready(s)) {
+	if (!sound_prepare(s)) {
 		Media_playFailed++;
 		Media_lastFail = soundId;
 		return -1;
 	}
-	sound_back(s);
 	if (s->made && s->data == NULL) {
 		Media_playFailed++; /* given back before it was played */
 		Media_lastFail = soundId;
 		return -1;
 	}
+	int v = -1;
+	if (!make_room((int)s->channels, &v)) {
+		Media_playFailed++; /* only music and loops are left */
+		Media_lastFail = soundId;
+		return -1;
+	}
+	int chn[2] = {-1, -1}, got = 0;
+	for (int c = 0; c < CHANNELS && got < (int)s->channels; c++)
+		if (!channelUsed[c]) {
+			chn[got++] = c;
+		}
+	Voice *vo = &voices[v];
+	s->usedMs = osGetTime();
 	vo->streamed = s->data == NULL;
 	if (vo->streamed) {
 		for (int i = 0; i < 2; i++)
@@ -806,7 +909,7 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 					Media_lastFail = soundId;
 					return -1;
 				}
-		vo->file = fopen(s->path, "rb");
+		vo->file = sound_fopen(s->path);
 		if (vo->file == NULL) {
 			Media_playFailed++;
 			Media_lastFail = soundId;
@@ -823,6 +926,8 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 	if (s->adpcm) { /* ADAPTATION: a .dsp starts at a saved decoder state: up to 896 samples (27 ms) early */
 		start -= start % (s->ctxStep * 14);
 	}
+	vo->gen++;
+	vo->seq = ++playSeq;
 	vo->nch = (int)s->channels;
 	for (int c = 0; c < vo->nch; c++) {
 		vo->chn[c] = chn[c];
@@ -849,10 +954,10 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 	vo->used = true;
 	apply_mix(v);
 	fill(v, 0, false);
-	fill(v, 1, false);
 	for (int c = 0; c < vo->nch; c++)
 		ndspChnSetPaused(vo->chn[c], false);
-	return v;
+	fill(v, 1, vo->streamed); /* streamed: start on the first part, the reader brings the second */
+	return handle_of(v);
 }
 
 static void stop_now(int voice)
@@ -966,9 +1071,9 @@ static bool poll_voice(int voice, bool later)
    between two reports: the DSP decodes it) */
 static void report_now(char *out, size_t size)
 {
-	int n = snprintf(out, size, "sound: %lu plays, %lu failed, %lu files missing, %lu of %d read ahead, %lu guard polls; playing:",
-		(unsigned long)Media_playCalls, (unsigned long)Media_playFailed, (unsigned long)Media_loadFailed, (unsigned long)Media_readAhead,
-		soundCount, (unsigned long)Media_guardTurns);
+	int n = snprintf(out, size, "sound: %lu plays, %lu failed, %lu played over, %lu files missing, %lu of %d read ahead, %lu guard polls; playing:",
+		(unsigned long)Media_playCalls, (unsigned long)Media_playFailed, (unsigned long)Media_playStolen, (unsigned long)Media_loadFailed,
+		(unsigned long)Media_readAhead, soundCount, (unsigned long)Media_guardTurns);
 	for (int v = 0; v < MAX_VOICES && n > 0 && (size_t)n < size; v++) {
 		Voice *vo = &voices[v];
 		if (!vo->used || vo->nch == 0) {
@@ -1058,6 +1163,10 @@ static void guard_start(void)
 	APT_CheckNew3DS(&isNew);
 	if (isNew) {
 		guard = threadCreate(guard_main, NULL, 16 * 1024, prio, 2, false);
+	} else if (R_SUCCEEDED(APT_SetAppCpuTimeLimit(50))) {
+		/* the Old 3DS's system core #1 (sm63_3ds music.c): the guard runs through a long game frame there
+		   without taking CPU from the game's own core */
+		guard = threadCreate(guard_main, NULL, 16 * 1024, prio, 1, false);
 	}
 	if (guard == NULL) {
 		guard = threadCreate(guard_main, NULL, 16 * 1024, prio, -2, false);
@@ -1138,14 +1247,17 @@ int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Numbe
 void FlashMediaBackend_stop(int voice)
 {
 	media_lock();
-	stop_now(voice);
+	int v = slot_of_handle(voice);
+	if (v >= 0) {
+		stop_now(v);
+	}
 	media_unlock();
 }
 
 void FlashMediaBackend_setTransform(int voice, Number volume, Number pan)
 {
 	media_lock();
-	setTransform_now(voice, volume, pan);
+	setTransform_now(slot_of_handle(voice), volume, pan);
 	media_unlock();
 }
 
@@ -1153,7 +1265,8 @@ Number FlashMediaBackend_position(int voice)
 {
 	media_lock();
 	polled();
-	Number ms = position_now(voice);
+	int v = slot_of_handle(voice);
+	Number ms = v >= 0 ? position_now(v) : 0;
 	media_unlock();
 	return ms;
 }
@@ -1162,7 +1275,8 @@ bool FlashMediaBackend_finished(int voice)
 {
 	media_lock();
 	polled();
-	bool over = poll_voice(voice, true);
+	int v = slot_of_handle(voice);
+	bool over = v < 0 ? true : poll_voice(v, true);
 	media_unlock();
 	return over;
 }

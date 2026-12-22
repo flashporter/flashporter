@@ -21,6 +21,13 @@
 
 bool PortHooks_drawBottom(BitmapData *dst);
 
+/*   PortHooks_drawOver     what lies over the stage on the top screen only (a text to read large while the hand works below): called
+ *                          after the stage was drawn, stage is the stage's picture in the SWF's own pixels. PortHooks_topFit says
+ *                          how large they are shown: a picture drawn 1 / scale times as large has its own pixels on the screen
+ *                          (PortHooks_picture, PortHooks_textScaled). The lower screen's part of the stage does not have it. */
+void PortHooks_drawOver(BitmapData *stage);
+/* the stage on the top screen: its pixels are scale times as large, its corner is at x, y of the 400 x 240 */
+void PortHooks_topFit(Number *scale, Number *x, Number *y);
 /*   PortHooks_layer        asked for every wrapped draw (a sprite, text, button, tile map: port.json "layers") before
  *                          it is drawn: false = not drawn (the lower screen shows it already); else *depth, 0 when it
  *                          is asked: -1 = out of the screen .. 0 = on it .. +1 = far away (the 3D slider; flash.h
@@ -67,6 +74,9 @@ void PortHooks_rect(BitmapData *dst, int x, int y, int w, int h, uint32_t color)
 /* text in the box x .. x + w, lines split at '\n'; align "left", "center" or "right"; font NULL = "system" */
 void PortHooks_text(BitmapData *dst, int x, int y, int w, const char *text, int size, uint32_t color, const char *align,
 	const char *font);
+/* the same text, each of its pixels scale times as large (its lines too); x, y, w are dst's own pixels */
+void PortHooks_textScaled(BitmapData *dst, Number x, Number y, Number w, const char *text, int size, uint32_t color, const char *align,
+	const char *font, Number scale);
 /* a framed bar, full at value = max */
 void PortHooks_bar(BitmapData *dst, int x, int y, int w, int h, Number value, Number max, uint32_t color);
 /* Touch buttons on a game's own lower screen. A touch there is the mouse button on the Flixel button with this label
@@ -88,6 +98,22 @@ void PortHooks_view(Number x, Number y, Number w, Number h);
    it in PortHooks_drawBottom every time it is wanted: from the first call on, dst is transparent and starts empty each frame,
    and the stage shows where nothing was drawn. For the stylus on it: PortHooks_touchStage with the same part. */
 void PortHooks_bottomStage(Number x, Number y, Number w, Number h);
+/* THE STAGE UNDER A LENS, a whole lower screen for a game that is played with the stylus on a large picture: the stage, and every part of it
+   up to `most` times as large. The left hand has all of it beside the stylus, and so has the right one:
+     Circle Pad, C-stick     moves over the stage (also while something is dragged with the stylus)
+     D-pad up / down, X / B  larger / smaller, towards the place touched last
+     L or R                  there and back: the whole stage, or the part that was large last
+     Y                       the whole stage
+   A small map shows for a moment which part it is. Call it in PortHooks_drawBottom, which then returns true; what is drawn after it lies
+   over the stage. active = false: the buttons are the game's in this frame, the picture stays. The top screen always shows the whole. */
+void PortHooks_lens(BitmapData *dst, Number most, bool active);
+/* the part of the stage it shows now (for what the port/ draws over it) */
+void PortHooks_lensPart(Number *x, Number *y, Number *w, Number *h);
+/* 3D of a Stage3D game that draws flat pictures (Starling): the right eye's picture is the whole Stage3D picture bent by this shape
+   (flash.h Stereo_field, in stage pixels; copied, its grid stays the caller's), so the game's scene is drawn once and not for each eye.
+   It stays until it is changed. NULL: none, a 3D scene is drawn for each eye */
+void PortHooks_stage3dShape(const StereoField *shape);
+const StereoField *Port_stage3dShape(void); /* (the platform's) */
 /* The mouse, moved by the game's port/ (a pad that aims): in the NEXT frame it is at this stage point, a hover (down = false)
    or with its button down (mouseDown when it goes down, mouseUp and click when it comes up). Call it every frame it is
    wanted (from PortHooks_drawBottom); a frame without a call gives the mouse back to the stylus. A stylus on the stage
@@ -100,6 +126,25 @@ void PortHooks_circle(Number *x, Number *y);
 bool PortHooks_held(uint32_t button);
 /* the document class's object (the SWF's main timeline, a game without a framework): NULL before it is made */
 Any PortHooks_document(void);
+/* An AVM1 movie (tools/avm1: an AS1/AS2 SWF played by the movie's own actions): a variable of its root clip
+   (_root.<name>), a member of such a value (an array's index or an object's field, by name) and a call of a
+   method of the root clip (_root.<name>(args)). The value is a loan from the movie: read it now, do not keep
+   it across frames (the memory collector moves things). false: no such variable/member/function, or not an
+   AVM1 movie. Set: PortHooks_movieSet writes _root.<name>. */
+bool PortHooks_movieVar(const char *name, Any *out);
+void PortHooks_movieSet(const char *name, Any value);
+bool PortHooks_movieMember(Any object, const char *name, Any *out);
+bool PortHooks_movieCall(const char *name, int argc, const Any *args, Any *out);
+/* The clip nearest to the root that has a variable, a function or a child of this name itself: for a movie that keeps its game in a
+   clip without a name (Lume's saveGame). It looks through every clip: ask once in a while, not many times a frame. A loan too.
+   movieSetMember writes <object>.<name>; movieCallOn calls <object>.<name>(args), also a clip's own method (gotoAndPlay):
+   false when the call failed, or not an AVM1 movie. */
+bool PortHooks_movieOwner(const char *name, Any *out);
+void PortHooks_movieSetMember(Any object, const char *name, Any value);
+bool PortHooks_movieCallOn(Any object, const char *name, int argc, const Any *args, Any *out);
+/* 3D: the clip _root.<name>, with all in it, at this depth (DisplayObject.stereoDepth: -1 nearest .. 1 farthest). It stays until
+   the clip is gone: call it every frame. false: no such clip now */
+bool PortHooks_movieDepth(const char *name, Number depth);
 /* a whole picture with its top-left corner at x, y (a sprite's framePixels, a text's) */
 void PortHooks_picture(BitmapData *dst, const BitmapData *picture, Number x, Number y, Number scale, Number alpha);
 /* One of the game's pictures for a lower screen, by its [Embed] name ("/assets/gfx/coin.png", as the generated C names it),
@@ -153,6 +198,15 @@ int PortHooks_languagePicker(BitmapData *dst, int x, int y, int w, int h);
 #define PORT_TEXT(id, text) NativeText_lang("port." id, text)
 /* the same with an id made at run time (a line of a list: "port.weapon1"); id must stay (a literal, or static) */
 #define PORT_TEXT_ID(id, text) NativeText_lang(id, text)
+/* THE PLAYER'S OWN SETTINGS, for a game whose port/ has a page for them: whole numbers by name, kept in the game's data folder
+   (names of letters and digits, up to 31 of them, 16 settings). saveSetting: false = it could not be written; it counts all the same */
+int PortHooks_setting(const char *name, int otherwise);
+bool PortHooks_saveSetting(const char *name, int value);
+/* how loud the music (sounds of half a minute and longer) and all other sounds are, 0..1, over what the game itself sets */
+void PortHooks_volumes(Number music, Number effects);
+/* the 3D slider counts this much more (1: as it is, 2: the whole depth at its middle). Its lowest place stays off */
+void PortHooks_stereoStrength(Number times);
+extern float Port_stereoStrength; /* (the platform's) */
 /* frames shown so far (blinking) */
 extern uint32_t PortHooks_frame;
 

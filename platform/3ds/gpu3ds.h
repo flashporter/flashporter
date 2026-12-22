@@ -42,6 +42,7 @@ void GpuPica_reportDvlb(const void *data, uint32_t size); /* a DVLB's shape */
    Can be called without Gpu3ds_render: the last pictures stay (pause). */
 void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_RenderTarget *bottom, bool stretch, bool mirror);
 extern uint32_t Gpu3ds_uploadedBytes;
+extern uint32_t Gpu3ds_sceneKept; /* frames whose scene was the last one's: both eyes' pictures stayed (Gpu_sceneAgain) */
 extern uint32_t Gpu3ds_lowerKept; /* frames whose lower screen was the last one's: not drawn again (runtime.log) */
 /* linear memory (textures, sounds) with room made for it (gpu.c linear_give): NULL only when nothing idle is left */
 void *Gpu3ds_linearAlloc(size_t bytes);
@@ -63,6 +64,7 @@ void Gpu3ds_textureReport(char *out, size_t size); /* the live textures (linear 
 #define GPU3DS_MAX_OBJECTS 6144 /* C2D_Init: quads a frame (128 bytes of linear memory each, and 12 of indices) */
 #endif
 extern int Gpu3ds_targetSwitches; /* render target switches */
+extern uint32_t Gpu_trianglesNoRoom; /* pictures of triangles left out: no room for their texture */
 extern int Gpu3ds_frameRestarts; /* GPU frames ended in the middle (vertex or command buffer nearly full) */
 extern u64 Gpu3ds_restartWaitTicks; /* CPU ticks spent waiting for the GPU in those restarts (runtime.log) */
 extern uint32_t Gpu3ds_diag[4];

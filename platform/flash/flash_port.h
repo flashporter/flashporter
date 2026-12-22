@@ -66,6 +66,9 @@ typedef struct FlashGame {
 	/* port/lang: the languages of the game's texts, code and name ("en", "English", "fr", "Fran\303\247ais", ...,
 	   NULL), "en" first; NULL = the game has no tables (tools/as2c/lang.py, as3rt.h NativeText_lang) */
 	const char *const *languages;
+	/* port.json "translated": {"url"}: the address the game was published at (loaderInfo.url, LocalConnection.domain, AS2
+	   _url): a game that runs on its own site only asks for it; NULL = a local file */
+	const char *url;
 } FlashGame;
 extern const FlashGame Flash_game;
 /* the default: D-pad -> arrow keys, A -> X, B -> C, X -> Z, Y -> SPACE, L -> SHIFT, R -> CONTROL,
@@ -108,6 +111,9 @@ void Flash_fitBottom(Number *scale, Number *ox, Number *oy);
 /* the game's state as a number, the same on the PC and the 3DS: the random numbers taken so far and the class of
    the state. A replay compares it once a second (platform/common/script.h `check`) */
 uint32_t Flash_stateHash(void);
+/* PC: the AS1/2 movie's root clip (undefined: the game is no such movie). platform/host/movieplay.c */
+Any Flash_movieRoot(void);
+bool Flash_value(const char *path, Any *out); /* Class.member.member... or document.member...; false: a part is missing */
 void Flash_frame(void);
 /* the console's HOME menu or sleep (false) and the return (true): Event.DEACTIVATE / ACTIVATE */
 void Flash_active(bool on);
@@ -147,7 +153,7 @@ extern uint64_t Flash_bottomUs;
    reads): the frame's start (a new display list, the layers), the game's enterFrame (its update and its own draws),
    the window, the stage picture (the display tree drawn or recorded), the lower screen and the sounds. The platform
    logs and clears them (runtime.log "game parts") */
-enum { FLASH_PART_BEGIN, FLASH_PART_ENTER, FLASH_PART_WINDOW, FLASH_PART_STAGE, FLASH_PART_AFTER, FLASH_PARTS };
+enum { FLASH_PART_BEGIN, FLASH_PART_AVM1, FLASH_PART_ENTER, FLASH_PART_WINDOW, FLASH_PART_STAGE, FLASH_PART_AFTER, FLASH_PARTS };
 extern uint64_t (*Flash_partsClock)(void);
 extern uint64_t Flash_parts[FLASH_PARTS];
 BitmapData *Flash_bottomView(void);

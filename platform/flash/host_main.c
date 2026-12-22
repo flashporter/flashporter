@@ -11,7 +11,9 @@
  *
  * Output: frame_00060_top.png (400 x 240, what the console shows), frame_00060_stage.png, trace.csv
  */
+#include "../host/movieplay.h"
 #include "flash_port.h"
+#include "port_hooks.h" /* PortHooks_movieVar: FLASH_WATCH */
 #include "../../as3/as3rt.h" /* as3_warn_report */
 #include "../common/script.h"
 #include <sys/stat.h>
@@ -164,7 +166,7 @@ static void note_bitmap(void *object, void *arg)
 				(unsigned)bd->pack.idle, (unsigned)bd->gen);
 		}
 	} else if (bd->packed != NULL) {
-		packedCount++, packedAsPixels += px * 4, packedBytes += px + 4u * (1u + bd->packed[0]);
+		packedCount++, packedAsPixels += px * 4, packedBytes += Packed_bytes(bd->packed, bd->width, bd->height);
 	} else if (bd->viewPixels != NULL) {
 		viewCount++, viewBytes += px * 4;
 	}
@@ -276,6 +278,48 @@ static int make_songs(const char *list)
 	return failed > 0 ? 1 : 0;
 }
 
+static void say_picture(const char *line)
+{
+	fprintf(stderr, "%s\n", line);
+}
+
+/* diagnosis: FLASH_WATCH=Course.Char.Water,Course.Char._y -> a line with the values of an AS2 movie's variables whenever the first
+   one changes, and at every 60th frame */
+static void watch_row(const char *names, uint32_t frame)
+{
+	static char last[64];
+	char list[256], row[512] = "";
+	snprintf(list, sizeof list, "%s", names);
+	bool say = frame % 60 == 0, first = true;
+	for (char *name = list, *next; name != NULL && *name != 0; name = next) {
+		next = strchr(name, ',');
+		if (next != NULL) {
+			*next++ = 0;
+		}
+		Any v = ANY_UNDEF;
+		bool there = true, root = true;
+		for (char *part = name, *dot; there && part != NULL; part = dot) {
+			dot = strchr(part, '.');
+			if (dot != NULL) {
+				*dot++ = 0;
+			}
+			there = root ? PortHooks_movieVar(part, &v) : PortHooks_movieMember(v, part, &v);
+			root = false;
+		}
+		const char *text = !there ? "-" : any_to_str(v);
+		if (first && strcmp(text, last) != 0) {
+			say = true;
+			snprintf(last, sizeof last, "%s", text);
+		}
+		first = false;
+		size_t used = strlen(row);
+		snprintf(row + used, sizeof row - used, " %s", text);
+	}
+	if (say) {
+		fprintf(stderr, "watch %lu:%s\n", (unsigned long)frame, row);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	volatile char stackBase = 0;
@@ -285,6 +329,7 @@ int main(int argc, char **argv)
 	   its pixels at once (to compare pictures) */
 	As3_traceOn = getenv("AS3_TRACE") != NULL; /* AS3_TRACE=1: the program's trace() lines */
 	Gpu_maskLayers = getenv("FLASH_MASKS") != NULL; /* what is masked is put together on the GPU, as on the 3DS (flash/gpu.h) */
+	Gpu_surfaceFilters = getenv("FLASH_FILTER_GPU") != NULL; /* GPU filter prototype in the reference player (flash/gpu.h) */
 	BitmapData_lazyPixels = getenv("FLASH_NO_LAZY") == NULL;
 	BitmapData_packing = BitmapData_lazyPixels && getenv("FLASH_NO_PACK") == NULL; /* flash.h: packed pixels */
 	/* as3.h: the collection spread over the frames (every store goes through the write barrier in translated
@@ -381,6 +426,12 @@ int main(int argc, char **argv)
 	/* the same random numbers as the 3DS program under a test script (main_3ds.c): PC and Azahar
 	   pictures of one script can be compared (tools/pictures/compare_pictures.py azahar) */
 	Math_random_seed(Script_random >= 0 ? (uint32_t)Script_random : 1u); /* a recorded play: its own seed (script.h) */
+	/* FLASH_CLOCK=<seconds since 1970>: the wall clock at the start, so two runs show the same time of day (port.py check: a
+	   demo with an alarm clock differed when a minute ended between its two runs, 2026-12-22) */
+	const char *wall = getenv("FLASH_CLOCK");
+	if (Script_date < 0 && wall != NULL && wall[0] != 0) {
+		Script_date = (int64_t)atoll(wall) * 1000;
+	}
 	As3_dateStart = Script_date;
 	Script_stateFn = Flash_stateHash;
 	if (getenv("FLASH_AVM1_PROF")) {
@@ -422,6 +473,9 @@ int main(int argc, char **argv)
 		clockMs += 1000.0 / rate;
 		Flash_commandFrame = frame;
 		Script_apply(frame, &input);
+		if (!Host_moviePlay(frame, &input, out)) { /* FLASH_PLAY: a play written with the names of an AS1/2 movie's clips */
+			break;
+		}
 		if (input.clockSet) {
 			As3_fixedClockMs = input.clockMs; /* a recorded play: the clock the person had (script.h) */
 		}
@@ -456,10 +510,10 @@ int main(int argc, char **argv)
 			if ((int)frame == dumpAt) {
 				for (int i = 0; i < Gpu_list.count; i++) {
 					const GpuCmd *c = &Gpu_list.cmds[i];
-					fprintf(stderr, "GPU %d: op %d blend %d target %p view %p src %p %dx%d src (%.1f %.1f %.1f %.1f) m (%.2f %.2f %.2f %.2f %.1f %.1f) fill %08x (%.1f %.1f %.1f %.1f) smooth %d tint %.2f,%.2f,%.2f,%.2f\n",
+					fprintf(stderr, "GPU %d: op %d blend %d target %p view %p src %p %dx%d src (%.1f %.1f %.1f %.1f) m (%.2f %.2f %.2f %.2f %.1f %.1f) fill %08x (%.1f %.1f %.1f %.1f) smooth %d tint %.2f,%.2f,%.2f,%.2f dx %d\n",
 						i, c->op, c->blend, (void *)c->target, (void *)c->view, (void *)c->src, c->src ? c->src->width : 0,
 						c->src ? c->src->height : 0, c->sx, c->sy, c->sw, c->sh, c->a, c->b, c->c, c->d, c->tx, c->ty,
-						(unsigned)c->color, c->fx, c->fy, c->fw, c->fh, c->smooth, c->tint[0], c->tint[1], c->tint[2], c->tint[3]);
+						(unsigned)c->color, c->fx, c->fy, c->fw, c->fh, c->smooth, c->tint[0], c->tint[1], c->tint[2], c->tint[3], c->dx);
 				}
 			}
 		}
@@ -496,20 +550,28 @@ int main(int argc, char **argv)
 				lastRuns = as3_gc_runs;
 				char mem[400];
 				as3_gc_memory_text(mem, sizeof mem);
-				fprintf(stderr, "collection %lu at frame %lu: %lu KB live%s%s\n   %s\n", (unsigned long)as3_gc_runs, (unsigned long)frame,
-					(unsigned long)as3_gc_lastLiveKB, as3_gc_cause[0] ? "; at once: " : "", as3_gc_cause, mem);
+				fprintf(stderr, "collection %lu at frame %lu: %lu KB live%s%s\n   begun after %lu KB, marked over %lu frames, %lu KB made meanwhile\n   %s\n", (unsigned long)as3_gc_runs, (unsigned long)frame,
+					(unsigned long)as3_gc_lastLiveKB, as3_gc_cause[0] ? "; at once: " : "", as3_gc_cause, (unsigned long)as3_gc_lastBeginKB,
+					(unsigned long)as3_gc_lastMarkFrames, (unsigned long)as3_gc_lastFloatKB, mem);
 			}
+		}
+		if (getenv("FLASH_WATCH") != NULL) {
+			watch_row(getenv("FLASH_WATCH"), frame);
 		}
 		if (trace) {
 			trace_row(trace, frame);
 		}
 		bool shot = (pngEvery && frame % pngEvery == 0) || frame + 1 == frames;
+		static BitmapData *rightEye; /* kept while the scene stays the same, as on the 3DS (Gpu_sceneAgain) */
+		if (Port_stereo && Stereo_wanted && (!Gpu_sceneAgain(&Gpu_list, Flash_bottomView()) || rightEye == NULL)) {
+			rightEye = Flash_renderRight();
+		}
 		if (shot) {
 			snprintf(path, sizeof path, "%s/frame_%05u_top.png", out, frame);
 			write_png(path, Flash_render());
 			snprintf(path, sizeof path, "%s/frame_%05u_stage.png", out, frame);
 			write_png(path, Flash_stagePicture());
-			BitmapData *right = Port_stereo && Stereo_wanted ? Flash_renderRight() : NULL;
+			BitmapData *right = Port_stereo && Stereo_wanted ? rightEye : NULL;
 			if (right != NULL) {
 				snprintf(path, sizeof path, "%s/frame_%05u_right.png", out, frame);
 				write_png(path, right);
@@ -561,6 +623,7 @@ int main(int argc, char **argv)
 		as3_gc_collect(); /* the live blocks only: without it the garbage since the last collection was counted
 		                     too, and two runs differed by when their last collection happened to be */
 		as3_gc_census(stderr);
+		Bitmap_report(say_picture);
 	}
 	if (getenv("FLASH_ROOT_OF_DATA")) { /* diagnosis: FLASH_ROOT_OF_DATA=4096 -> what keeps a string that big alive */
 		as3_gc_rootPathSize = (size_t)atol(getenv("FLASH_ROOT_OF_DATA"));

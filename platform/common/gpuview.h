@@ -23,6 +23,8 @@ typedef struct PortView {
 
 extern PortView Port_views[PORT_MAX_VIEWS];
 extern int Port_viewCount, Port_sceneW, Port_sceneH;
+/* stage pixels -> scene pixels: scene = (stage - off) * scale (zero offsets and scale 1 for the whole stage) */
+extern float Port_sceneScale, Port_sceneOffX, Port_sceneOffY;
 extern bool Port_stereo, Port_windowed, Port_tall;
 extern int Port_windowX, Port_windowY, Port_windowW, Port_windowH;
 extern float Port_mirrorScale, Port_mirrorX, Port_mirrorY;
