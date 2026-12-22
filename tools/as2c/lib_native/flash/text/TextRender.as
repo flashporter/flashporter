@@ -11,7 +11,7 @@ package flash.text
 		public static function advanceText(font:String, size:int, text:String):int { return 0; }
 		public static function ascent(font:String, size:int):int { return 0; }
 		public static function descent(font:String, size:int):int { return 0; }
-		public static function lineHeight(font:String, size:int):int { return 0; }
+		public static function lineHeight(font:String, size:int):Number { return 0; }
 		public static function drawText(target:BitmapData, font:String, size:int, text:String, x:Number, y:Number, color:uint,
 			a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number,
 			redMul:Number, greenMul:Number, blueMul:Number, alphaMul:Number,

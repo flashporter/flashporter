@@ -4421,6 +4421,7 @@ static void s3d_render_draw(BitmapData *target, BitmapData *depthTarget, BitmapD
 						continue;
 					}
 					const float *outColor = NULL;
+					float laneColor[4]; /* the quad's colour: its registers end with their block */
 					if (fragUOp) {
 						float invQ = 1.0f / qsum;
 						float f0 = q0 * invQ, f1 = q1 * invQ, f2 = q2 * invQ;
@@ -4492,7 +4493,8 @@ static void s3d_render_draw(BitmapData *target, BitmapData *depthTarget, BitmapD
 						if (!agal_run(fragment, &lanes[lane], &quad, lane, -1, false)) {
 							continue;
 						}
-						outColor = lanes[lane].output[0].v;
+						memcpy(laneColor, lanes[lane].output[0].v, sizeof laneColor);
+						outColor = laneColor;
 					}
 					if (stencilEnabled) {
 						stencilPixels[idx] = stencil_apply(stPass, stencilPixels[idx], stencilRef, stencilWriteMask);

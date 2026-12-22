@@ -48,7 +48,7 @@ int32_t TextRender_advance(const char *font, int32_t size, int32_t code);
 int32_t TextRender_advanceText(const char *font, int32_t size, const char *text); /* the width of a UTF-8 text */
 int32_t TextRender_ascent(const char *font, int32_t size);
 int32_t TextRender_descent(const char *font, int32_t size);
-int32_t TextRender_lineHeight(const char *font, int32_t size);
+Number TextRender_lineHeight(const char *font, int32_t size);
 /* the text with its top-left at (x, y) in the field's space, through the matrix a b c d tx ty into
    target; color 0xRRGGBB; then the colour transform (multipliers, offsets: Flash's rule) */
 void TextRender_drawText(BitmapData *target, const char *font, int32_t size, const char *text, Number x, Number y, uint32_t color,

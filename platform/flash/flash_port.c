@@ -700,7 +700,11 @@ bool PortHooks_saveSetting(const char *name, int value)
 	char text[SETTINGS_MOST * 48];
 	size_t n = 0;
 	for (int k = 0; k < settingCount; k++) {
-		n += (size_t)snprintf(text + n, sizeof text - n, "%s %d\n", settings[k].name, settings[k].value);
+		int wrote = snprintf(text + n, sizeof text - n, "%s %d\n", settings[k].name, settings[k].value);
+		if (wrote < 0 || (size_t)wrote >= sizeof text - n) { /* (never: a line is at most 44 of its 48 bytes) */
+			return false;
+		}
+		n += (size_t)wrote;
 	}
 	return NativeFile_writeData(SETTINGS_FILE, text);
 }
@@ -2134,7 +2138,7 @@ BitmapData *PortHooks_canvasPicture(void)
 int PortHooks_textBox(BitmapData *dst, int x, int y, int w, const char *text, int size, uint32_t color, const char *align)
 {
 	const char *font = "system";
-	int lineH = TextRender_lineHeight(font, size), top = y;
+	int lineH = (int)TextRender_lineHeight(font, size), top = y;
 	while (text != NULL && *text) {
 		/* the words that fit into one line */
 		char line[256];
@@ -2354,7 +2358,7 @@ void PortHooks_textScaled(BitmapData *dst, Number x, Number y, Number w, const c
 	if (font == NULL) {
 		font = "system";
 	}
-	int lineH = TextRender_lineHeight(font, size);
+	int lineH = (int)TextRender_lineHeight(font, size);
 	while (*text) {
 		const char *end = strchr(text, '\n');
 		size_t n = end ? (size_t)(end - text) : strlen(text);

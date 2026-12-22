@@ -839,11 +839,12 @@ package flash.text
 		{
 			var e:int = int(line[0]) + int(line[1]);
 			var r:int = runAt(int(line[0]));
-			var h:int = 0, asc:int = 0, desc:int = 0, leading:int = 0;
+			var h:Number = 0;
+			var asc:int = 0, desc:int = 0, leading:int = 0;
 			do {
 				var f:TextFormat = TextFormat(_runs[r][1]);
 				var size:int = sizeOf(f);
-				var lh:int = TextRender.lineHeight(f.font, size) + leadingOf(f);
+				var lh:Number = TextRender.lineHeight(f.font, size) + leadingOf(f);
 				var a:int = TextRender.ascent(f.font, size);
 				var d:int = TextRender.descent(f.font, size);
 				if (lh > h)
@@ -860,9 +861,9 @@ package flash.text
 		}
 
 		// the height of a line (lines from layout())
-		private function rowHeight(lines:Array, row:int):int
+		private function rowHeight(lines:Array, row:int):Number
 		{
-			return _runs == null ? lineHeight() : int(lines[row][3]);
+			return _runs == null ? lineHeight() : Number(lines[row][3]);
 		}
 
 		// how far down a line starts, from the first line's top
@@ -872,7 +873,7 @@ package flash.text
 				return row * lineHeight();
 			var top:Number = 0;
 			for (var i:int = 0; i < row && i < lines.length; i++)
-				top += int(lines[i][3]);
+				top += Number(lines[i][3]);
 			return top;
 		}
 
@@ -884,8 +885,8 @@ package flash.text
 			var lines:Array = layout();
 			var room:Number = _height - 4;
 			var n:int = 0;
-			while (row + n < lines.length && room >= int(lines[row + n][3])) {
-				room -= int(lines[row + n][3]);
+			while (row + n < lines.length && room >= Number(lines[row + n][3])) {
+				room -= Number(lines[row + n][3]);
 				n++;
 			}
 			return n < 1 ? 1 : n;
@@ -936,7 +937,7 @@ package flash.text
 			return _lines;
 		}
 
-		private function lineHeight():int
+		private function lineHeight():Number
 		{
 			var leading:int = _format.leading == null ? 0 : int(_format.leading);
 			return TextRender.lineHeight(fontName(), fontSize()) + leading;
@@ -1026,8 +1027,8 @@ package flash.text
 				var lines:Array = layout();
 				var room:Number = _height - 4;
 				var n:int = 0;
-				while (n < lines.length && room >= int(lines[lines.length - 1 - n][3])) {
-					room -= int(lines[lines.length - 1 - n][3]);
+				while (n < lines.length && room >= Number(lines[lines.length - 1 - n][3])) {
+					room -= Number(lines[lines.length - 1 - n][3]);
 					n++;
 				}
 				return Math.max(1, lines.length - Math.max(1, n) + 1);
@@ -1172,15 +1173,15 @@ package flash.text
 				return 0;
 			var row:int;
 			if (_runs == null) {
-				var lh:int = lineHeight();
+				var lh:Number = lineHeight();
 				row = lh > 0 ? int((y - 2) / lh) : 0;
 				row = row < 0 ? 0 : row >= lines.length ? lines.length - 1 : row;
 			} else {
 				row = 0;
-				var top:Number = 2 + int(lines[0][3]);
+				var top:Number = 2 + Number(lines[0][3]);
 				while (row < lines.length - 1 && y >= top) {
 					row++;
-					top += int(lines[row][3]);
+					top += Number(lines[row][3]);
 				}
 			}
 			var start:int = lines[row][0], len:int = lines[row][1];
@@ -1388,7 +1389,7 @@ package flash.text
 				renderRuns(target, m, lines, rm, gm, bm, am, ro, go, bo, ao);
 				return;
 			}
-			var lh:int = lineHeight();
+			var lh:Number = lineHeight();
 			var color:uint = textColor;
 			for (var i:int = _scrollV - 1; i < lines.length; i++) {
 				var y:Number = 2 + (i - (_scrollV - 1)) * lh;
@@ -1432,7 +1433,7 @@ package flash.text
 					from = end;
 					r++;
 				}
-				top += int(line[3]);
+				top += Number(line[3]);
 			}
 		}
 	}

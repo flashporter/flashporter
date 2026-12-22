@@ -6521,8 +6521,10 @@ static Any get_in(As3DynSite *getterSite, const As3Class *scope, Any object, con
 			if (strcmp(name, "fixed") == 0 && l->vector) {
 				return any_bool(Vector_get_fixed(l));
 			}
-			/* an XMLList (a list of XML elements): list.name = the children called name of every element */
-			bool xml = l->length > 0;
+			/* an XMLList (a list of XML elements): list.name = the children called name of every element. An Array of XML
+			   objects that has names of its own too (levels["Level1"] = xml: Relic of War, 2026-12-23) is none */
+			As3Dict *props = dyn_props(l, k, false);
+			bool xml = l->length > 0 && props == NULL;
 			for (uint32_t i = 0; xml && i < l->length; i++)
 				xml = LIST_AT(l, i).tag == ANY_T_OBJ && LIST_AT(l, i).u.p != NULL && ((const As3Object *)LIST_AT(l, i).u.p)->klass == &As3Xml_class;
 			if (xml && name[0] == '@') { /* list["@id"]: the attributes of every element (XmlList_attrList) */
@@ -6538,7 +6540,6 @@ static Any get_in(As3DynSite *getterSite, const As3Class *scope, Any object, con
 				return any_obj(out);
 			}
 			/* an Array's own dynamic property (a.foo = 3: code scan KS-28) */
-			As3Dict *props = dyn_props(l, k, false);
 			if (props != NULL && Dict_has(props, name)) {
 				return Dict_gets(props, name);
 			}
@@ -7605,8 +7606,8 @@ bool dyn_delete(Any object, Any key)
 		return xml_delete(object.u.p, key.u.s);
 	}
 	if (object.tag == ANY_T_OBJ && object.u.p != NULL && key.tag == ANY_T_STR && as3_is_list_class(((As3Object *)object.u.p)->klass)) {
-		const As3List *l = object.u.p;
-		bool xmlList = l->length > 0;
+		As3List *l = object.u.p;
+		bool xmlList = l->length > 0 && dyn_props(l, l->klass, false) == NULL; /* (get_in's rule) */
 		for (uint32_t i = 0; i < l->length; i++)
 			xmlList = xmlList && is_xml(LIST_AT(l, i));
 		if (xmlList) {

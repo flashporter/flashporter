@@ -501,6 +501,46 @@ static int check_font_fine(int argc, char **argv)
 	return 0;
 }
 
+/* @font_small: text.c: size 4 of a font whose smallest file is 8 is half of it: its widths and its glyphs. It was size 8 itself:
+   the pages of How to Raise a Dragon (size 4 on a sprite of scale 2) ran out of the screen (2026-12-23) */
+static int check_font_small(int argc, char **argv)
+{
+	extern const char *TextField_fontRoot;
+	const char *before = TextField_fontRoot;
+	const char *dir = argc > 2 ? argv[2] : ".";
+	char path[600];
+	snprintf(path, sizeof path, "%s/a_small_font_8.font", dir);
+	FILE *f = fopen(path, "wb");
+	if (f == NULL) { printf("cannot write %s\n", path); return 1; }
+	uint32_t header[6] = {0x544E4F46, 2, 6, 2, 11, 1}, code = 'A';
+	fwrite(header, sizeof header, 1, f);
+	static const unsigned char glyph[4 + 1 + 4] = {6, 4, 2, 0, 0xFE, 0xFF, 0, 0xFF, 0}; /* 6 wide; 4x2 pixels above the baseline, every other one full */
+	fwrite(&code, sizeof code, 1, f);
+	fwrite(glyph, 5, 1, f);
+	static const unsigned char pixels[8] = {0xFF, 0, 0xFF, 0, 0xFF, 0, 0xFF, 0};
+	fwrite(pixels, sizeof pixels, 1, f);
+	fclose(f);
+	TextField_fontRoot = dir;
+	int32_t wide = TextRender_advanceText("a_small_font", 4, "AAAA");
+	double high = (double)TextRender_lineHeight("a_small_font", 4);
+	int32_t ascent = TextRender_ascent("a_small_font", 4), same = TextRender_advanceText("a_small_font", 8, "AAAA"), near = TextRender_advanceText("a_small_font", 9, "AAAA");
+	/* on a sprite of scale 2 its pixels are the file's own */
+	BitmapData *b = BitmapData_new(16, 16, true, 0);
+	TextRender_drawText(b, "a_small_font", 4, "AA", 0, 0, 0xFF0000, 2, 0, 0, 2, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0);
+	remove(path);
+	TextField_fontRoot = before;
+	char row[17] = {0};
+	for (int x = 0; x < 16; x++) row[x] = BitmapData_getPixel32(b, x, 5) != 0 ? '#' : '.';
+	int rows = 0;
+	for (int y = 0; y < 16; y++) rows += BitmapData_getPixel32(b, 0, y) != 0;
+	if (wide != 12 || high != 5.5 || ascent != 3 || same != 24 || near != 24 || strcmp(row, "#.#...#.#.......") != 0 || rows != 2) {
+		printf("wide %d (12), high %g (5.5), ascent %d (3), size 8 %d (24), size 9 %d (24), row %s, %d rows (2)\n", wide, high, ascent, same, near, row, rows);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @font_long_name: text.c: a font whose name is 32 characters or more is found again (Font.name was a [32] copy,
    compared with the whole name: never found, its file read again at every use) */
 static int check_font_long_name(int argc, char **argv)

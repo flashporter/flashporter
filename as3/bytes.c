@@ -1634,6 +1634,9 @@ static uint32_t adler32_of(const uint8_t *p, uint32_t n)
 static void decompress(As3Bytes *b, bool zlib)
 {
 	As3Bytes_init(b);
+	if (b->length == 0) { /* nothing gives nothing, no #2058 (avmplus ByteArray::UncompressViaZlibVariant) */
+		return;
+	}
 	Inflate s = {0};
 	bool copiedIn = b->pages != NULL;
 	uint32_t inLen = b->length;

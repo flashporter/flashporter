@@ -56,7 +56,9 @@ package
 			}
 			shown = 0;
 			frames(stage, 1);
-			trace("let go and still playing:", shown > 3 ? shown : "none"); // (one on the C stack may be kept)
+			// 41 when nothing dies. The one that is held, and a few whose pointers were left on the C stack (WebAssembly's
+			// collector reads every spilled pointer: 4 there)
+			trace("let go and still playing:", shown > 10 ? shown : "none");
 			var before:int = held.currentFrame;
 			frames(stage, 2);
 			trace((held.currentFrame - before + 5) % 5);

@@ -20,7 +20,9 @@ typedef struct Glyph {
 typedef struct Font {
 	const char *name; /* the whole name: a [32] copy cut a longer one, never found again (read again at every use) */
 	int size;
-	int ascent, descent, lineHeight;
+	int ascent, descent;
+	Number lineHeight; /* whole but for a font that is a part of another size (font_scaled): 14 lines of 7 for 6.5 ran out of the page */
+	Number part; /* 1; else this font is the glyphs of a file of another size, to be drawn so large (font_scaled) */
 	Glyph *glyphs; /* from the .font file: format 1 is the 95 ASCII glyphs, format 2 the ones the text needs */
 	int glyphCount;
 	struct Font *next;
@@ -183,6 +185,24 @@ static uint32_t utf8_next(const unsigned char *p, int *bytes)
 /* the sizes tools/port.py makes (DEFAULT_FONT_SIZES, plus a game's own font_sizes) */
 static const int fontSizes[] = {8, 10, 12, 16, 20, 24, 32, 40, 48, 50, 64};
 
+/* The file of size `made` stands for a smaller or larger one than there are files: its numbers for f->size, its glyphs drawn at
+   that part of their size. A size 4 that was as large as 8 ran out of the page (How to Raise a Dragon, 2026-12-23). A size between
+   two files stays the nearest file's: whole pixels, a little wider or narrower. */
+static void font_scaled(Font *f, int made)
+{
+	enum { LAST = sizeof fontSizes / sizeof fontSizes[0] - 1 };
+	if (f->size <= 0 || (f->size >= fontSizes[0] && f->size <= fontSizes[LAST])) {
+		return;
+	}
+	f->part = (Number)f->size / made;
+	f->ascent = (int)as3_floor(f->ascent * f->part + 0.5);
+	f->descent = (int)as3_floor(f->descent * f->part + 0.5);
+	f->lineHeight *= f->part;
+	for (int i = 0; i < f->glyphCount; i++) {
+		f->glyphs[i].advance = (uint16_t)fmin(65535, f->glyphs[i].advance * f->part + 0.5);
+	}
+}
+
 /* a font of another size, the nearest one that exists */
 static bool font_read_near(Font *f, const char *name, int size)
 {
@@ -198,6 +218,7 @@ static bool font_read_near(Font *f, const char *name, int size)
 		}
 	for (int i = 0; i < n; i++)
 		if (fontSizes[order[i]] != size && font_read(f, name, fontSizes[order[i]])) {
+			font_scaled(f, fontSizes[order[i]]);
 			return true;
 		}
 	return false;
@@ -244,6 +265,7 @@ static Font *font_load(const char *name, int size)
 	Font *f = as3_alloc(sizeof *f);
 	AS3_STORE_WB(const char *, f->name, as3_strdup(name));
 	f->size = size;
+	f->part = 1;
 	f->glyphs = NULL;
 	f->glyphCount = 0;
 	/* not there: the same font at the nearest size, else Flixel's system font. Flash draws a text whose
@@ -391,7 +413,7 @@ int32_t TextRender_descent(const char *font, int32_t size)
 	return font_get(font, size)->descent;
 }
 
-int32_t TextRender_lineHeight(const char *font, int32_t size)
+Number TextRender_lineHeight(const char *font, int32_t size)
 {
 	return font_get(font, size)->lineHeight;
 }
@@ -407,6 +429,11 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 	BITMAP_WRITTEN(target);
 	target->solid = false;
 	Font *f = font_get(font, size);
+	Number part = f->part, ascent = f->ascent / part;
+	if (part != 1) { /* the glyphs of another size (font_scaled): in their own pixels from here on */
+		a *= part, b *= part, c *= part, d *= part;
+		x /= part, y /= part;
+	}
 	uint32_t r = flash_clamp255(((color >> 16) & 255) * redMul + redOff);
 	uint32_t g = flash_clamp255(((color >> 8) & 255) * greenMul + greenOff);
 	uint32_t bl = flash_clamp255((color & 255) * blueMul + blueOff);
@@ -429,7 +456,7 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 			continue;
 		}
 		if (inverse) {
-			Number left = x + gl->xoff, top = y + f->ascent + gl->yoff, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+			Number left = x + gl->xoff, top = y + ascent + gl->yoff, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
 			for (int k = 0; k < 4 && gl->w > 0 && gl->h > 0; k++) { /* its four corners in the target */
 				Number px = left + (k & 1 ? gl->w : 0), py = top + (k & 2 ? gl->h : 0), cx = a * px + c * py + tx, cy = b * px + d * py + ty;
 				x0 = fmin(x0, cx), x1 = fmax(x1, cx), y0 = fmin(y0, cy), y1 = fmax(y1, cy);
@@ -447,11 +474,11 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 					uint32_t *dst = &target->pixels[dy * target->width + dx];
 					*dst = BitmapData_blendOver(flash_clamp255(al * alphaMul + alphaOff) << 24 | rgb, *dst, target->transparent);
 				}
-			x += gl->advance / 256.0;
+			x += gl->advance / 256.0 / part;
 			continue;
 		}
 		/* moved only (no scale, no turn: most texts): the glyph's corner once, its pixels whole steps from it */
-		int32_t cornerX = moved ? Flash_ifloor(x + gl->xoff + tx) : 0, cornerY = moved ? Flash_ifloor(y + f->ascent + gl->yoff + ty) : 0;
+		int32_t cornerX = moved ? Flash_ifloor(x + gl->xoff + tx) : 0, cornerY = moved ? Flash_ifloor(y + ascent + gl->yoff + ty) : 0;
 		for (int gy = 0; gy < gl->h; gy++)
 			for (int gx = 0; gx < gl->w; gx++) {
 				uint32_t al = gl->alpha[gy * gl->w + gx];
@@ -462,7 +489,7 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 				if (moved) {
 					dx = cornerX + gx, dy = cornerY + gy;
 				} else {
-					Number px = x + gl->xoff + gx, py = y + f->ascent + gl->yoff + gy;
+					Number px = x + gl->xoff + gx, py = y + ascent + gl->yoff + gy;
 					dx = Flash_ifloor(a * px + c * py + tx), dy = Flash_ifloor(b * px + d * py + ty);
 				}
 				if (dx < 0 || dy < 0 || dx >= target->width || dy >= target->height) {
@@ -476,6 +503,6 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 				uint32_t *dst = &target->pixels[dy * target->width + dx];
 				*dst = BitmapData_blendOver(src, *dst, target->transparent);
 			}
-		x += gl->advance / 256.0;
+		x += gl->advance / 256.0 / part;
 	}
 }
