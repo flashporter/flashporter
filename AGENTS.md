@@ -126,8 +126,13 @@ A check you did not do is a check you must not claim. Go from cheap to expensive
    `--script FILE`, `--stereo` (3D picture), `--keep-saves`.
 3. It puts the game's saves aside and back afterwards. Without `--keep-saves` the player's saves are safe; WITH it,
    copy `%APPDATA%/Azahar/sdmc/3ds/<name>/` somewhere first.
-4. Never start Azahar any other way while the user has an Azahar window open, and never close a window you did not
-   start (no `Stop-Process azahar`, no "kill all"). Only one Azahar run at a time.
+4. Other Azahar windows may be open (the user's, another session's): do not wait for them, `azahar` opens its own
+   beside them (the user, 2026-12-22). Never close a window you did not start (no `Stop-Process azahar`, no "kill
+   all"). `port.py azahar`: only one run of YOURS at a time. Several at once, each with its own card and settings, at 64 MB
+   and normal: `python tools/azahar/azahar_farm.py --games a,b --windows 4 --frames 6000 --mode normal,64 --farm DIR --out DIR`
+   (`--script a.txt,b.txt`, else the game's `tests/long.txt`; 3D on; a table and each run's logs and last screens).
+   LOOK at the whole play before a game is given to the user: `--every 100` puts both screens of every 100th frame into
+   `sheet_*.png`. A picture that found no memory is just missing there; the table of speeds does not show it.
 5. Read BOTH logs: `%APPDATA%/Azahar/sdmc/3ds/<name>/runtime.log` (the game: fps, memory, start-up, errors) and
    `%APPDATA%/Azahar/log/azahar_log.txt` (the emulator: an "unmapped Read32/Write32" line is a crash on a real 3DS,
    even though the emulator goes on).
@@ -151,6 +156,11 @@ A check you did not do is a check you must not claim. Go from cheap to expensive
    - `embed_read_file`: an embedded picture of more than 256 colours, 4 bytes a pixel. Write its size in the game's
      notes and count it against the 44 MB of heap.
    - made by the game (FlxG.addBitmap, prerotated sheets): write it in the notes; it stays while the game holds it.
+   On the console's own run: `PORT_CFLAGS=-DPORT_BIG_ALLOC=1300000` with `build` writes the calls of every such block to
+   runtime.log (`stack:`, addresses for `arm-none-eabi-addr2line -f -e build/translated/3ds/<name>.elf`): the PC does not
+   show what only the GPU's side asks for (Samorost 1, 2026-12-22). After `OUT OF MEMORY` runtime.log also has the live
+   pictures by kind (as in their files, GPU surfaces, made by the program...) and the largest ones; `FLASH_CENSUS=1` on
+   the PC prints the same. `PORT_CFLAGS=-DPORT_LINEAR_CHECK` finds a write past a block of linear memory.
    Tell the user each block left with its size [measured] and its cause; `FLASH_BITMAPS=1` with `run` lists the live
    bitmaps by size at the end.
 
@@ -209,6 +219,7 @@ FFDec is installed on this computer (`ffdec-cli.cmd` on PATH; `port.py` also loo
 | Fonts | `tools/swffont/export_fonts.py` (ours) | |
 | The SWF of a game sold as a projector `.exe` | `python tools/projector/extract_swf.py <Game.exe> <out.swf>` (ours) | Reads Adobe's trailer, else searches for the largest whole movie; runs nothing. |
 | Change a SWF (remove, replace, list tags) | `tools/swfedit/swfedit.py` (ours) | `--list` writes nothing. |
+| Stage3D textures (ATF) for the 3DS | `tools/atf/atf.py` (ours) | DXT, JPEG-XR to ETC1 with mip levels. |
 | AS2 / AVM1 games | `tools/as2export/export_as2.py` (ours) | For reading; the AS2 line is not translated. |
 
 Every one of our tools has a README next to it and a `test_*.py`.

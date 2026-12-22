@@ -135,6 +135,7 @@ Settings of `"translated"` (all optional):
 | `skip` | regular expressions of source files to leave out |
 | `keep` | classes reached only by a name made at run time (`gen_report.txt` lists such lookups) |
 | `allow_undefined` | names the code calls but no source defines (`gen_report.txt`: "names no source defines"), reached only where Flash Player throws ReferenceError too (Naya's Quest: `init`); `gen` fails on any other |
+| `embedded` | `true`, or a list of names: the SWFs inside the game's code that it plays with `Loader.loadBytes` are translated with the game, their classes, pictures and sounds too (Don't Escape's intro). `swf2game.py` writes `true` for an AS3 game; AVM1 ones are left out |
 | `trace` | C function names that log every top-level statement to runtime.log (a slow or hanging line; take it out afterwards) |
 | `like_native` | the scenario pictures must match `tests/golden` (section 4) |
 
@@ -249,6 +250,18 @@ collector stress, and runs every scenario.
   frames a second: a game that asks for more gets 1000 / 60 ms a frame; checked 2026-12-10 that Canabalt (90), Robot
   Wants Kitty (90) and Snailiad (120) are then where they are at their own rate at the same moment, Snailiad's clock
   too, because their Flixel moves by the time passed, capped at 1/30 s).
+* A long play past the menu, `tests/long.txt` (the same lines): `tools/azahar/azahar_farm.py` plays it on the console's side,
+  at 64 MB too. Write it once and LOOK at its pictures: a play that stays in the menu proves nothing (Fear Less!, LevelUp).
+* A play by names, not by points: `FLASH_PLAY=<file>` with the PC runner (`click startButton`, `until Global level 2`; the
+  commands are at the top of `platform/host/movieplay.c`). It writes `<out>/play.txt`, an ordinary script.
+* Environment of the PC runner for one question: `FLASH_CLOCK=<seconds since 1970>` (the wall clock at the start),
+  `STAGE3D_TRACE=<first draw>:<count>` (what each Stage3D draw gets), `FLASH_BITMAPS=1` (the live bitmaps at the end).
+* A long play past the menu, `tests/long.txt` (the same lines): `tools/azahar/azahar_farm.py` plays it on the console's side,
+  at 64 MB too. Write it once and LOOK at its pictures: a play that stays in the menu proves nothing (Fear Less!, LevelUp).
+* A play by names, not by points: `FLASH_PLAY=<file>` with the PC runner (`click startButton`, `until Global level 2`; the
+  commands are at the top of `platform/host/movieplay.c`). It writes `<out>/play.txt`, an ordinary script.
+* Environment of the PC runner for one question: `FLASH_CLOCK=<seconds since 1970>` (the wall clock at the start),
+  `STAGE3D_TRACE=<first draw>:<count>` (what each Stage3D draw gets), `FLASH_BITMAPS=1` (the live bitmaps at the end).
 
 ---
 
@@ -595,6 +608,13 @@ errors name the override's own lines. `generated/` and the AS3 sources stay as t
   `PortHooks_embedPicture` (one of the game's pictures by its [Embed] name, read once: never `Embed_bitmapData` each frame, it
   makes a new copy every time) and `PortHooks_pictureFrame` (one frame of an animation strip; Kingdom's title: its campfire). An
   action that changes the menu is done after all of it is drawn, else one half picture is seen. At most 64 areas for one picture.
+* `PortHooks_lens(dst, most, active)`: the lower screen as a lens over the stage, for games played with the mouse in one large
+  scene (`samorost1`, `lume`: their whole `PortHooks_drawBottom`). Stylus: the mouse; X / B or the D-pad: closer, farther;
+  Circle Pad, C-stick: move; L / R: the whole and back to the last close-up; Y: the whole. `most`: how many times larger at
+  most. `active` false: a menu has the screen and the keys. `PortHooks_lensPart` says which part of the stage it shows. The
+  part is drawn again from the stage's own draws (Stage3D too), so it is sharp, not an enlarged copy.
+* `PortHooks_stage3dShape(field)`: a game that is ONE Stage3D picture (Starling) gets its depth from a grid of shifts
+  (`Stereo_field`, `Relief_shifts` reads one from `port/depth/<name>@<rows>.png`): the right eye is the left picture bent.
 * `PortHooks_layer(object, &depth)` is asked before each wrapped draw (a sprite, text, button, tile map): -1 out of the
   screen, 0 on it, +1 far away; return false for what the lower screen shows already. Nothing else is needed:
   `port.json` `"layers"` names the generated functions to wrap, e.g.
@@ -690,15 +710,25 @@ say where things are. Every place of the picture has its own shift, and each pic
    Past the outline the faces go on in a straight line, or the outline bends.
 2. What lies on it (water, a logo, a road sign's paint) is drawn under the same field.
 3. What stands on it (a person, a tree) is one thing for itself: a plane (`grid` NULL) with the shift of the field under its foot, a little
-   nearer upwards. So nothing floats.
+   nearer upwards. So nothing floats. **In pixel art without "nearer upwards"**: one shift for the whole of it (`perX`, `perY` 0), or a trunk
+   one pixel wide breaks where the shift goes on to the next pixel.
+   What is fixed to a body (a roof on a wall, a window, a door) does not stand: it has the planes of that body.
 4. Speed (measured in Azahar, the late game of GROW CUBE: 150 ms a frame for the right eye, then 25): change the field's `version` only when the
    grid changes, then the cut pieces are kept. And give a box its own field: `planes` 3 with the shift of its top and its two sides in
    `plane`. That is three pieces with sharp edges, where a grid has hundreds. So draw a ROW of equal blocks as one picture of one box.
 5. Only upright pictures are bent, a turned one moves as a whole. Shifts are pixels of the stage at a slider of 8; mind the scale of the view.
 6. The same draws with and without 3D (do not choose the pictures by the slider), or the left eye changes.
+7. **Pixel art: `crisp = true` in every StereoField** (mistake 84). Without it the right eye is smoothed between pixels.
+
+**Objects of a display list or a SWF timeline.** Any DisplayObject has `stereoDepth` (NaN: none; -1 out .. +1 behind), and its children go
+with it. In an AS2 movie `PortHooks_movieDepth("BG", 1)` gives it to a clip of the root by its name; false: no such clip now, so say it every
+frame (`sm63/port/common/PortHooks.c`: sky, far course, near course, course; texts and the score stay at 0). A textured triangle of a 3D scene
+takes the shifts of its corners from `Stereo_face`. Set `Stereo_wanted = true` at the start of the game: the right eye's picture needs 375 KB
+of video memory, and when it was asked for at the first depth, pictures had taken all of it (Super Mario 63: no 3D, one note in runtime.log).
 
 Proof for all: the LEFT eye is the picture without 3D, pixel for pixel: `python tools/pictures/compare_pictures.py eyes [--only game] [--script file --frames N
---every N]`, after `port.py host`. It also makes `out/compare/eyes/<game>.png`: left eye | right eye | red/cyan. Look at it.
+--every N]`, after `port.py host`. It says too in how many frames there is 3D at all (it must be all of the play) and how many *mixed pixels* the
+right eye has: colours that the left eye has nowhere. In pixel art that is next to none. Look at every KIND of room, not at one. It also makes `out/compare/eyes/<game>.png`: left eye | right eye | red/cyan. Look at it.
 
 ### 7.4 A game's texts and languages (port/lang)
 
@@ -1011,7 +1041,7 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     and holes between them (Fear Less!'s "loaded 100%" in a sprite of scale 2; `flash/text.c`, test `T_TextGrown`). Look at the
     loading screen too, not only at the game.
 53. **A large piece of memory is the first thing that is missing.** LevelUp computes a song of 10 MB: the console stopped on
-    "out of memory" with 49 MB free, the largest hole 1 MB. A ByteArray of more than 512 KB is in pages of 256 KB now
+    "out of memory" with 49 MB free, the largest hole 1 MB. A ByteArray of 128 KB or more is in pages of 64 KB now
     (`as3/bytes.c reserve_pages`; its `data` is NULL then: read it with `As3Bytes_copyOut` / `As3Bytes_get`), and what finds no
     place in the heap goes to linear memory before a collection is forced (`as3/as3gc.c`). Free memory says little: look at the
     largest hole in runtime.log. A measurement on the PC proves nothing here, its memory never has holes.
@@ -1059,8 +1089,8 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     Call `BITMAP_PIXELS` before using the block. The letters of a title vanished only after a while, and under collector stress.
 66. **A scripted run does not reach the slow rooms.** The test script ran at 60 fps; the user's own play fell to 37 in later
     rooms. Copy their recording (`sdmc:/3ds/<name>/plays/N/play.txt`), put `realtime 1` first, run it with `azahar --script`
-    and compare the two runtime.logs by the same frames (`python tools/runtime_log.py compare`). When an Azahar window is already open the script refuses and the log
-    you read afterwards is the player's, not yours.
+    and compare the two runtime.logs by the same frames (`python tools/runtime_log.py compare`). When the SAME game is open in another Azahar window the
+    script refuses, and the log you read afterwards is the player's, not yours (other games' windows do not matter).
 67. **A SWF's timeline shows Flash rules the code never exercised** (Microputt): a faded splash with
     `mouseEnabled = false` must let the tap through; a placement's blend mode ("screen" over a white panel) must be
     applied to the pictures in its sprite; `htmlText +=` starts a new paragraph; classes named like C or POSIX
@@ -1134,6 +1164,9 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     console's. A packed bitmap unpacked whole (`BitmapData_pixelsNow` of one with `packed`) is an engine bug; an
     embedded picture read whole (`embed_read_file`) has more than 256 colours and goes into the game's notes with its
     size. Run `port.py run`, not an older exe: an exe built before a fix showed the 4.8 MB block that was already gone.
+    Not only big blocks (Super Mario 63, 2026-12-22): the menu's pictures were kept into the course (`SwfCharacter.sweep` drops them now),
+    free slots of the small blocks' pool were not used while it grew (`poolTight`, test @gc_tight), and a table that grew with every AS2 call
+    (`arguments.callee`) wanted two blocks of 256 KB. `OUT OF MEMORY` with megabytes free means: no such piece in one; read the heap map.
 83. **A file name with a byte over 127 is not found in a .cia's ROMFS** (Naya's Quest on the real 3DS, 2026-12-19). makerom
     on Linux (v0.19.0) writes a UTF-8 name's byte count as its UTF-16 length (`oschar.c` uses `os_strlen`), so its
     RomFS entry for `_assets/59_§6_menu_mp3$….mp3.dsp` has a different name length than libctru looks for; the
@@ -1143,3 +1176,14 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     `safe_romfs`: every file is hard-linked in `build/.../romfs_safe` under an ASCII name with `%XX` for each such byte
     (`as3rt.c as3_embed_path` opens that name first), and Sound.play returns a silent SoundChannel when a sound cannot
     be played (test T_SoundSilentChannel, tools/tests/test_romfs_safe.py).
+84. **3D that breaks in pixel art: mixed pixels, and frames without 3D** (Naya's Quest, 2026-12-22). Only the right eye was wrong, so the
+    left eye's proof passed. Three causes: (a) a shape's picture was smoothed between pixels: at every joint of two blocks what
+    is behind them showed through (dark and dotted lines), and a branch one pixel wide became two dim ones. Now
+    `StereoField.crisp` (test @stereo_crisp). (b) Roofs, windows and doors stood on planes of their own, not on their wall's: they came
+    apart from it; trees and people leaned, and their thin parts broke. (c) The game draws 40 pictures a second on a stage of
+    60: in the frames between, the canvas held one eye's picture, and both eyes showed it: no 3D 20 times a second. Now
+    `Gpu_sceneAgain` keeps both eyes' pictures when nothing new was drawn (test @scene_again). In all 130 rooms: 313,719
+    mixed pixels before, 4,783 after (PC; what is left is mostly transparent light over the background). Check with
+    `compare_pictures.py eyes` and look at the right eye enlarged, in rooms of every kind.
+    Azahar's own pictures are not for this count: with its resolution on "auto" it draws larger and `azahar_screen_top_right.png`
+    is the average, so an edge moved by half a pixel is mixed by exactly one half. Count on the PC, look at shapes in Azahar.

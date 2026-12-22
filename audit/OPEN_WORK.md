@@ -10,8 +10,6 @@ Kural: oyunların kendi kodu (çevrilen Flixel dahil) değiştirilmez; düzeltme
 
 | İş | Bilinen |
 | --- | --- |
-| **RegExp uzun metinde yığını taşırıyor** | `/^a*$/` 32.768 harflik metinde PC'de çöküyor [çalıştırıldı]. Eşleyici her harfte kendini çağırıyor (`matchRepeat`); 3DS'te yığın 1 MB. Çözüm: özyinelemesiz eşleyici. |
-| **Big Pixel Racing 64 MB'ta açılmıyor** | 0. karede OUT OF MEMORY (64 MB benzetimi, Azahar). `CityBase1` tek parça 26,7 MB. |
 | **Fear Less!, FlxTeroids: LINEAR MEMORY FULL** (64 MB) | Koşum başına 8 kez (1 ve 4 MB'lık doku); oyun sürüyor, o doku çizilmiyor. FlxTeroids'in üç döndürülmüş sayfası 3,6'şar MB. |
 | **`reflect.c` derlenmeyen C üretebiliyor** | Ada göre çağrılan bir işlevin varsayılan değeri geçici değişken isterse (`f(x:int = S + int(g()))`) `_t1` bildirilmiyor [çalıştırıldı]. Bugünkü oyunlarda yok. |
 
@@ -19,10 +17,14 @@ Kural: oyunların kendi kodu (çevrilen Flixel dahil) değiştirilmez; düzeltme
 
 | İş | Bilinen |
 | --- | --- |
-| 256'dan çok renkli gömülü resimler 4 bayt/piksel | Big Pixel Racing 26,7 MB, Snailiad 3 MB, Naya 2,4 MB. Piksel başına 2 bayt yarıya indirir. |
 | Küçük blokların 8 baytlık başlığı | 3–5 MB [tahmin]; toplayıcının çekirdeği değişir. |
 | Kingdom gerçek konsolda 30 fps | Karesi ~16,5 ms'ydi; motor kazançlarından sonra ölçülmedi. Önce gerçek 3DS kaydı gerekir. |
 | Snailiad dünya kurulumu (kare 2833) | Azahar'da 10,0 s [eski]. Kalan: mini haritada ada göre arama (türsüz dizi), 954.512 sayılık CSV. Yön: çevirici dizinin eleman türünü çıkarsın. |
+| SM63 bölümde kare işi 17–21 ms | Azahar, 3D açık: 32/32 fps, ama 8 ms hedefinin üstünde. Dağınık: betik ~15,6 ms (en büyük tek işlev %6). Tek seferlik uzun kareler: dosya menüsü 0,9 s, bölüm girişi 0,43 + 0,32 s, 870. karedeki ilk CPU filtresi 0,33 s. |
+| **SM63, 64 MB: bellek bitti** | Mağara suyunda, 4117. kare (Azahar, `tutorial_and_caves`): işlemcide çizilen maskeli parça 256x256 resmin tümünü açıyor; 14 MB boş ama en büyük delik 255 KB, linear dolu. Aynı oynayış önceki derlemede sona gitti. Normal bellekte olmuyor. |
+| Kişinin 23 Aralık'ta oynadığı Hall of Fame oyunları | Alter: kare işi 146–165 ms, dokular belleğe sığmıyor. Happy Wheels: 128. karede takılıyor, linear dolu. How to Raise a Dragon: 44–59 ms. Doodle God: çizim 42 ms. Infectonator: genç nesne toplaması karede 37 ms. You Only Live Once: 28 ms, düğmeler çalışmıyor. Relic of War: bölüm yüklenirken #2058. Drop Dead: 33 fps (Azahar, kayıtları kartta). |
+| Lume'da bulmaca ilk açılırken duraksama | 0,75–0,9 s, neredeyse hepsi 40–70 resim dosyasının açılması; anahtar bulmacası 1,8 s, 1,2 s'si işlemcide maskeli ve süzgeçli resim (Azahar, 64 MB). |
+| Big Pixel Racing başlığı ~6,5 fps | Azahar, 64 MB; yarış 24,5–27 fps. |
 | Snailiad kare 4369 | 607 ms, oyunun kendi kodunda [eski]. |
 | Toplayıcının işaretlemesi sürerken düşen kareler | Snailiad ortalama 57, o sırada 46–51 fps [eski]. Nedeni ayrılmadı: bariyer mi, adım mı. |
 | Fear Less! tek kare 130 ms | Azahar'da 600–659. kareler, PC'de 1,33 ms [eski]. Kaynağı bulunmadı. |
@@ -33,13 +35,15 @@ Oyunların kendi maliyeti (değiştirilmez, genel hızlanma düşürür): Snaili
 18 çarpışma çağrısı ve tam ekran renk filtresi yapar; Anodyne her karede `sortables`'ı sıralar ve tam ekran efekt uygular; MODE
 menüde 650 parçacık ayırır.
 
+- **Vektörden önceden çizilen çok renkli resimler sıkıştırılmıyor.** Battle Panic'te 12.622 resim, 219 MB; paletli paketleme (≤256 renk) toplamı ancak ~%80'e indirir, 4096 pikselden küçüklere de hiç bakılmaz. zlib düzey 1 aynı pikselleri %14–29'a indiriyor (PC'de ölçüldü). Yapılacak: hızlı açılan bir LZ paketi; bellek azken beklemeden paketleme; önce Azahar'da açma süresi.
+
 ## 3. Flash'tan farklı davrananlar
 
 Hepsi [çalıştırıldı], ayrıca işaretli olanlar dışında. Bugünkü oyunlarda görünen bir soruna bağlanmadı.
 
 | Yer | Fark |
 | --- | --- |
-| `RegExp` | Geçersiz desen kabul ediliyor ve eşleşti diyor: `(?<name`, `a(`, `[a`. Adlı grup sonuçta alan olmuyor (`m.yil`). `[a-\d]` tireyi tanımıyor. `(?#yorum)` desteklenmiyor. `split(/(\d)/, 2)` sınırı aşıyor. |
+| `RegExp` | Desen içindeki `(?i)` bayrağı desteklenmiyor. (`split(/(\d)/, 2)` Flash'ta da böyle.) |
 | `Date` | `new Date(null)` şimdiyi veriyor (0 olmalı). `new Date(2000, NaN)` geçerli çıkıyor. Geçersiz tarihte `getTimezoneOffset()` 0. `2000-13-45T99:00` kabul ediliyor. |
 | `XML` | `XML.ignoreWhitespace` gibi ayarlar yok. `x.b[0] = "9"` ağacı değiştirmiyor. Çok öğeli liste XML'e sessizce çevriliyor. `contains`, `insertChildAfter`, `replace`, `descendants` yok ya da işe yaramıyor. |
 | `TextField` | `textColor` sonraki `text` atamasında siliniyor. `setTextFormat` aralık dışında hata vermiyor. `scrollH` sınırlanmıyor. `htmlText` okununca düz metin. `&#65;` gibi karakterler çözülmüyor. `replaceText(3, 1)` metni çoğaltıyor. `selectedText`, `getCharBoundaries` yok. Kalın, eğik ve altı çizili yazı düz çiziliyor [kodda]. |
@@ -50,10 +54,12 @@ Hepsi [çalıştırıldı], ayrıca işaretli olanlar dışında. Bugünkü oyun
 | `EventDispatcher` | Dinleyici tablosu `Object`: `toString` adlı bir olay çakışabilir [eski]. |
 | `SoundMixer.computeSpectrum` | Hep sıfır; [tasarım](plans/AUDIO_SPECTRUM.md) hazır. |
 
-**Eksik API.** Güncel liste `tools/api_registry/flash_api.json` (188 var, 40 kısmi, 26 yok); oyun başına
+**Eksik API.** Güncel liste `tools/api_registry/flash_api.json` (201 var, 43 kısmi, 23 yok); oyun başına
 `tools/api_report.py`. Ayrıca `BitmapData`: `getPixels`, `setPixels`, `getVector`, `setVector`, `copyChannel`,
 `getColorBoundsRect`, `floodFill`, `scroll`, `compare`, `histogram`, `pixelDissolve` [kodda: flash.h'de yok]. Çevirici: aynı
 adlı iki özel namespace [eski]. Bugünkü oyunlar bunları çağırmıyor; yeni oyun isteyince yazılır.
+
+- `any.draw(...)`: türü bilinmeyen bir BitmapData'nın `draw`'ı ada göre çağrılınca bulunmuyor (`bitmapDataMethods`).
 
 ## 4. Araçlar
 

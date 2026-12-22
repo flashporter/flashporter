@@ -22,6 +22,23 @@ Bir deneme bitince **sonucu ne olursa olsun** buraya bir satır yazılır: ne de
 | Kare içinde tek parça yer azalınca toplama | `burst_without_room` | rehber hata 51 |
 | Linear bellek dolunca boştaki doku ve sesler bırakılır, delikler birleştirilir | `linear_give`, `linear_compact` | rehber hata 24 |
 | 64 MB'ta linear heap 12 MB, resim önbelleği 2 MB | `PORT_SMALL_LINEAR_HEAP_KB` (main_3ds.c) | rehber hata 81 |
+| Zamanı geçen SWF resimleri bırakılır: bellek azken 4 s gösterilmeyen gider | `SwfCharacter.sweep` | SM63 64 MB'ta bölüme girebildi (22 Aralık) |
+| Bellek azken genç nesne önce havuzun boş gözünü alır, yeni öbek açılmaz | `poolTight` (as3gc.c), test `@gc_tight` | 1258 KB yerine 156 KB yeni göz (PC); öbek araması atlanmazsa kare 20 → 33 ms |
+| AVM1 `arguments.callee` listenin alanıdır, ortak tabloya yazılmaz | `As3List.callee`, test `@avm1_extra` | çağrı başına 496 → 216 bayt; tablo 256 KB'lık iki blok istiyordu, SM63 64 MB'ta orada bitiyordu |
+| Kullanılmayan gömülü resmin adı da pikseli de bırakılır, SWF'nin aynı bloğu bir kez tutulur | `Embed_forget`, `Embed_kept`, test `@embed_forget` | 22 Aralık |
+| Yer kalmayınca büyük yüzey yerine başka hedefin üstü kullanılır | `platform/common/overtarget.h` | Growcube 64 MB'ta 2472. karede bitiyordu; yeniden koşulmadı |
+| Stage3D dokusu ETC1 olarak kalır, kademeleriyle GPU'ya sıkıştırılmış gider | `BitmapData.etc`, `tools/atf`, test `@etc1_pica` | 1024x1024: 4 MB yerine 0,7–1,4 MB |
+| GPU'daki Stage3D dokusu iki kare çizilmeyince yer gerekiyorsa bırakılır; ETC1 yer bulamazsa küçük kademesi gider | `s3d_tex_room` | Önce hiç bırakılmıyordu: Samorost 64 MB'ta dördüncü sahneden sonra bitti (Azahar) |
+| Zamanı geçen SWF resimleri, 1 MB'lık tek parça yer kalmayınca da bırakılır | `memory_low` (flash_port.c) | Lume 64 MB'ta 9,9 MB boşken 337 KB bulamadı (Azahar, 5880. kare) |
+| Sıkıştırılmış resim 16 KB'lık parçalarla okunur; büyük ve çok renkli olanda tekrar kodu yoktur | `as3_inflate_read`, `ARGB_DIRECT`, testler `@inflate`, `test_argb_direct.py` | Okurken iki ek blok gerekmiyor; Lume'da resimler 18 MB boşken bile yarım kalıyordu |
+| Kapanan videonun bitmap'i aynı boydaki sonraki videoya kalır | `spare` (flash/video_decode.c) | Lume 64 MB'ta 5880. karede 337 KB bulamıyordu |
+| Videonun yeri zaman çizgisi okunurken alınır; gösterilmeyen video yerini aynı boydakine bırakır | `NativePicture_videoRoom`, `room_from_others`, test `@video` | Lume 64 MB'ta 12600. karede 337 KB bulamıyordu |
+| Alanı 65536 pikseli geçen SWF resmi de 256'lık parçalara bölünür (`compact`) | `TILE_AREA` (export_timeline.py) | Sınır 131072 iken 10440. karede 440 KB'lık yer yoktu, 12 MB boştu |
+| Yer kalmayınca, "bellek bitti" demeden önce bu karede çizilmeyen SWF resimleri bırakılır; yetmezse dosyadaki gibi duran bütün gömülü resimlerin pikselleri aynı anda gider, istenen blok alınır, resimler büyükten küçüğe geri okunur | `as3_gc_last_hook`, `SwfCharacter.urgent`, `Embed_letGo` / `Embed_readBack`; testler `@gc_huge`, `@embed_again`, T_SwfTiles | Lume 64 MB, 16200 kare: önce 10440–14040'ta bitiyordu; iki koşumdan biri sona vardı (%94 hız), biri 10500'de yine bitti (Azahar, 22 Aralık). Aşağıdaki 11 Aralık denemesinden farkı: yalnız son çare, hepsi bir arada gittiği için delikler birleşiyor |
+| Aynı son çarede nesnelerin sakladığı ara resimler (maske, filtre, metin, `SwfClip` koşumu) ve zaman çizgisi dosyasının baytları da bırakılır; okunmamış semboller dosyadan tek tek okunur | `DisplayObject.urgent`, `SwfTimeline.urgent`, testler T_LayersLetGo, T_SwfFilters | Lume 64 MB'ta biterken 89 ara resim 6,8 MB, dosya 4,7 MB tutuyordu (`Bitmap_report`) |
+| Videonun pikselleri paketlenmez | `pack.keep`, test `@video` | Sıradaki kare aynı 337 KB'ı yeniden istiyordu |
+| PNG satırları tek, tam boy bir bloğa açılır | `NativePicture_pngDeflated`, test T_LoadPng | 1024x1024: 8 + 4 MB'lık iki geçici blok yerine 4 MB; satırlar C'de 9,9 s → 1,15 s (Azahar) |
+| Resim okurken geçici blok bulunamazsa toplayıcınınki kullanılır | `embed_scratch` (flash.c), test `@embed_again` | Önce saniyede bir toplayıp vazgeçiyordu: Lume 64 MB'ta 14180. karede bir resim boş kaldı |
 
 ### Denendi, geri alındı ya da işe yaramadı
 
@@ -36,7 +53,6 @@ Bir deneme bitince **sonucu ne olursa olsun** buraya bir satır yazılır: ne de
 | Ne | Beklenen | Kayıt |
 | --- | --- | --- |
 | Küçük blokların başlığını kaldırmak | 3–5 MB [tahmin]; toplayıcının çekirdeği değişir | plan "Open" 1 |
-| 256'dan çok renkli resim için piksel başına 2 bayt | bu resimlerde yarı yarıya [tahmin]; Big Pixel Racing `CityBase1` 26,7 MB → ~13,4 MB, yine de tek parça | plan "Open" 2, rehber hata 82 |
 | Tek renkli / gri resim için A8 / LA8 doku | yalnız GPU belleği: 1411 resmin 325'i tek renk, 115'i gri; RGB565 / RGBA4 yalnız 6 resimde kayıpsız | plan "Open" 16, 20 |
 | Büyük, yalnız okunan resim piksellerini ByteArray gibi sayfalarda tutmak | tek parça yer ihtiyacı kalkar, toplam aynı kalır; piksellere doğrudan bakan her yol değişir | 19 Aralık'ta konuşuldu |
 
@@ -47,6 +63,20 @@ Neyin büyük olduğu oyun oyun ölçülür: AGENTS.md 6.2 adım 9, sonuçlar re
 | Ne | Sonuç | Kayıt |
 | --- | --- | --- |
 | `SwfClip` için 4'lük ya da 16'lık koşum; resmi yapmadan önce 10+ kare beklemek | Daha kötü: 4'lük çok GPU komutu, 16'lık tek tuğla için hepsini yeniden yapıyor, beklerken taramak pişirmekten pahalı. 8'lik koşum + 4 kare kaldı. | rehber hata 76 |
+| Her GPU yüzeyi için komut listesini baştan taramak | Tek geçişte hepsine cevap: SM63 dosya menüsü 314 → 64 ms (Azahar, 3D) | test `@shifted_all` |
+| Hareketsiz filtreli nesneyi bir kez pişirmek | 1948 → 484 komut, dosya menüsü 3 → 32 fps (Azahar, 3D) | test `@gfx_filter_still` |
+| Aynı filtre yüzeyini birkaç nesnede kullanmak | Sağ göz ve alt ekran için komutlar sırayla yeniden oynatılmalı; yoksa her düğmede aynı resim çıkar | test `@surface_reused` |
+| 3D'yi ilk derinlikte açmak | Video belleği o ana dek doluyor, sağ göz hiç açılmıyor: `Stereo_wanted` baştan verilir | — |
+| Yarı saydam şeklin satırlarını saklamak (son 16 şekil) | Aynı kare iki kez, durağan şekil her kare hesaplıyordu; SM63 şekil çizimi 0,8–0,9 → 0,1 ms/kare (Azahar) | test `@gfx_stroke_tiles` |
+| Stage3D'nin arka tamponunu gösterildiği boyda çizmek; derinlik tamponunu yalnız kullanan hedefe vermek | Samorost 950x750 yerine 304x240: kazancı ayrı ölçülmedi | `s3d_update_backbuffer` |
+| Bütün sahneyi tek Stage3D resmi yapan oyunda sağ gözü yeniden çizmek yerine sol resmi derinlik haritasıyla eğmek | Kaldı: sağ göz bir ızgara çizimine indi, GPU işi 3D açıkken kare başına ~1,1 ms (Azahar) | `PortHooks_stage3dShape`, `Stereo_field` |
+| Bir karede birkaç kez doldurulan tepe tamponunu iki kopyayla idare etmek | Yanlış resim: çizim kare sonunda, üçüncü doldurma birinciyi eziyordu (Samorost'un arka planı yoktu). Her doldurmanın yeri ayrı | `s3d_get_vbo` |
+| Zaman çizgisinin gelecek resimlerini önceden okumak | Lume 64 MB: kare 747 868 → 189 ms (Azahar) | test `@embed_soon`, `@avm1_ahead` |
+| Ekran kartı yüzeyinden (512x256) büyük maskeli resmi parçalarla birleştirmek | Bloons 64 MB: oyun kısmı 186 → 3,4 ms, hız %34 → %98 (Azahar, 3D) | `clipOnGpu` (DisplayObject.as), test `@mask_still` |
+| SWF resimlerini NumPy ile çizmek (dönüştürücü) | Bloons zaman çizgisi ~530 s → 82 s, pikseller aynı | `test_raster_numpy.py` |
+| SWF resim parçalarında, son iki karede çizileni atmamak (48 parça sınırı yalnız ekranda olmayana) | Lume'da 48'den çok parçalı oda her karede hepsini yeniden okuyordu: 1,2 s/kare (Azahar) | test T_SwfTiles |
+| Dokuyu yükleme sırası gelmeden bırakılan resimden kopyalamak | Bırakılmış belleği okuyordu: yükleme artık hemen (`texture_upload_now`). Otomatik testi yok; `PORT_CFLAGS=-DPORT_LINEAR_CHECK` bozulan linear bloğu gösterir | `linearcheck.c` |
+| Birkaç kare değişmeyen maskeli ya da filtreli resmi saklamak, değişeni ekran kartında birleştirmek | Kaldı: CPU'da her kare iki katman ve çarpımı yapılıyordu | testler `@mask_still`, `@gfx_filter_still` |
 | SM63'te sabit yüksek ayrıntı / çok büyük sayfa bütçesi | ~4 FPS'ten 2,9'a düştü; kırpılmış sayfalar + 12 MiB bütçe seçildi | Codex `SM63.md`, koşum 19–20 |
 | Kingdom suyunda her şeridin ilk satırını örneklemek | Reddedildi (hata arttı); orta satır seçildi | Codex `FlashPorter.md` |
 | Kingdom'da bir GPU yüzeyini tekrar tekrar CPU çizimine düşüren VRAM denemesi | Reddedildi; VRAM bankası sınırını aşmayan ayırma kullanılıyor | Codex `FlashPorter.md` |
@@ -60,6 +90,9 @@ Codex kayıtları: `C:\Users\furka\Documents\Codex\2026-12-12\c-users-furka-docu
 
 Darboğaz olmadığı ölçülenler (24 Kasım, eski kopyada): PF-04 (`end_frame` bekleme), PF-17 (`SYNCDRAW` ~1 ms), PF-18 (doku
 yükleme tek başına), PF-20 (ses ve `Gpu3ds_prepare`).
+| Resimle doldurulmuş ve yarı saydam dikdörtgeni ekran kartına çizdirme | Tuttu: Time 4 Cat ortalama 219 → 25,8 ms (Azahar; yarı saydam olan sonra eklendi, ölçülmedi) | `flash/raster.c` `bitmap_rect`, `blended_rect`; `@gfx_bitmap_rect` |
+| Çöp toplayıcının sınırını, işaretleme sürerken yapılanlar olmadan hesaplama | Tuttu ama tek başına yetmedi: Hack Slash Crawl yine büyüyordu | `paceLiveKB`; `@gc_float` |
+| Sahnede olmayan klip, toplayıcı ona ulaşana kadar bekler | Tuttu: oynatılması onu ve çocuklarını canlı sayıyordu. Hack Slash Crawl 787. karede 403 MB → 1500 kare boyunca 28–36 MB (PC) | `MovieClip.advanceAll`; `T_ClipOffStageDead` |
 
 ## Çevirici
 
@@ -70,7 +103,45 @@ yükleme tek başına), PF-20 (ses ve `Gpu3ds_prepare`).
 | `conv`'un kaynak bilgisini koruması | T_NullAsLocal bozuldu; geri alındı | aynı |
 | `x_Binary`'de metin / türsüz işlenen için geçici değişken | Metin zincirlerini, T_Date, T_DictKeys ve T_Globals'ı bozdu; yalnız sayılar için açık | plan, "the temporary in x_Binary" |
 | `xml_first()` yardımcısı | Aranan desen üretilen C'de hiç yok; sayı değişmedi | aynı |
+| ffdec gibi `coerce_s`'yi `String(x)` diye yazmak | Yanlış: `String(null)` "null" olur, Relic of War'un müziği hiç bulunmadı. Yalnız sayı ve Boolean için yazılır | test TestCoerceString |
+| Yeni yapılan klibi ilk karesinin betiği çalışmadan ilerletmek | Yanlış: 1. karenin düğmesi betik onu ararken kalkmış oluyordu (Alter, ImmorTall, Relic of War). Klip, bekleyen betiği çalışana dek karesinde kalır | test T_SwfTimeline |
+| Kütüphane sınıfının `private` üyesini oyuna göstermek | Yanlış: `clip.moving = true` bir işleve atama diye çevrildi (Every Day the Same Dream); oyun için o ad yoktur | test T_PrivateByName |
+| Karıştırılmış SWF'nin hata ayıklama adlarını hep kullanmak | Yanlış: yerel değişken, gövdenin aradığı sınıfla aynı adı taşıyabiliyor (Battle Panic); o ad yerine `_locN_` | test DebugNamesTest |
+| Bilinmeyen adı her zaman `#1065` saymak | Yanlış: atanan ad genel nesnenin özelliği olur; `dynamic` sınıfta önce nesnenin kendi özelliğine bakılır (Demons vs Fairyland) | test T_UndefinedCall |
 | `QUALITY_C`'nin iki önerisi (`media.c` ve `as3rt.h`) | Derlemeyi bozuyor; uygulama | `voices` ileri bildirimi ve `as3_null_error` bildirimi gerekli |
+
+- Değişkende tutulan bir Class çağrılınca dönüştürür (`T_CallClassValue`); `arguments.callee` çağrılan işlevin kendisidir (`T_ArgumentsCallee`).
+- `try` içinde `*` değerin Array ya da sınıf değişkenine konması konsolda da denetlenir (`T_CastInTry`).
+- Türü bilinmeyen kaynakla `BitmapData.draw` (`T_DrawUntyped`) ve türsüz Point/Rectangle yöntemleri (`T_DynGeom`) çalışırken çözülür.
+- Şekilde çizgiler kendi biçim katmanında kalır (`StateNewStyles`); hepsi en üste konunca beyaz yazılar siyah oluyordu (swfdraw testi).
+- Port derinliği maskeli ya da süzgeçli nesneye `drawContent`'ten ulaşmaz: port.json "layers"a `DisplayObject_renderClipped` ve `DisplayObject_renderFiltered` da yazılır (Every Day).
+- Dik ve düz dolu maske (ve `scrollRect`) katmansız çizilir, komutlara kırpma yazılır (`NativePicture_clipBegin`, `@mask_rect`): Every Day 289 ms → 1,5 ms. Maskenin saydamlığı Flash'taki gibi sayılmaz (ikisi de `cacheAsBitmap` değilse).
+- Saydamlığı 0 olan çizgi, dolu dikdörtgeni işlemciye düşürmez (`Graphics.recordableOn`, `@mask_rect`).
+- Maskeli nesnede önce maskeye bakılır, ekranda görünmeyen hemen bırakılır; hep sayıdan oluşan dizi değişmezi tek blok olur (`LIST_NUMS`): Icarus Needs 12,7 → 8,2 ms.
+- Sınıfta olmayan ad hatırlanır (`FIND_NO_READ`, `FIND_NO_WRITE`): `klip.çocuk` okuması altı arama yerine bir arama; Icarus Needs 8,2 → 6,4 ms (Azahar).
+- Dokunun boş kalan alt satırlarına bellek verilmez (`tex_init`); 64 MB'de, grafik belleğinin yarısı doluyken büyük dosya resimleri karelere bölünür (`SPARSE_TIGHT_BYTES`).
+- Paletli resim dokuya 8x8 parça parça yazılır, tek renk parça bir kerede (`tiletexels.h`): Icarus'un geçişinde 100 → 17-25 ms (Azahar).
+- `PortHooks_view` sahnenin parçasını gösterirken sahne 512'den genişse yalnız o parça çizilir (`view_beyond`). Bütün sahne video belleğine
+  sığmayınca üst ekran duruyor, oyun ve hız sayıları sürüyordu; `azahar_farm.py` artık bu satırı hata sayar.
+- 64 MB'de dosyadan gelen resmin dokusu, onu taşıyan en küçük biçimde yapılır (A8, LA8, RGB565, RGBA4; `TileTexels_kind`, `@tile_texels`): Lume'de
+  doku belleği yetmediği için kaybolan oda ve harita geldi, bütün dokuları toplama takılması (400 ms) bitti (Azahar).
+- Görünmeyen resmin pikselleri bırakılır, dokusu kalır (`Embed_rest`); kayıtlı çizim pikselleri geri istemez (`source->away`). İlk hali her
+  çizimde dosyayı yeniden okuyordu: 5,5 s'lik kare, sonra bellek bitti (Azahar).
+- Gömülü videonun çözücüsü tek parçada 389 KB ister; 64 MB'de sonradan bulunmuyor, video hiç yazmadan kayboluyordu (Lume'nin köyü ve kapanış
+  filmi). Yer başta ayrılır, videodan videoya geçer, yoksa linear bellek; bulunamazsa yazılır (`@video`).
+- Küçültülen sahnenin boyu yuvarlanır, yukarı tamamlanmaz (`shown_pixels`): 360,2 için 361. sütun sahnenin rengini ince çizgi yapıyordu.
+- `azahar_farm.py --every N`: iki ekranın resmi N karede bir, hepsi `sheet_*.png`'de. Hız satırı kaybolan resmi göstermez, bu resimler gösterir.
+- Yığında delik kalmayınca her boyda blok linear belleğe gider (`@gc_huge`). 64 KB alt sınırı varken SM63, orada 5 MB boşken 58 KB
+  bulamayıp kapandı; öncesinde 100 kez 160 ms'lik boş toplama yaptı (kullanıcının 6572 karelik oynayışı, Azahar).
+- Süzülemeyecek kadar büyük nesnenin gölgesi küçük boyda bir kez yapılır, keskin nesnenin altına çizilir (`T_BigShadow`).
+- Şekil vuruşunda (`hitTestPoint(x, y, true)`) maskenin kestiği yer sayılmaz, maskenin kendisi de (`T_HitMasked`): SM63 Mario havada yüzüyordu.
+  AS2 değişkenini kare kare görmek: PC programında `FLASH_WATCH=Course.Char.Water,Course.Char._y`.
+- Kişinin oynayışı kendi kaydıyla çiftlikte oynar: `azahar_farm.py --script <plays/numara>/play.txt` yanındaki `.sol` dosyalarını da alır.
+- Aynı adlı fontlardan ad en çok harfi olana gider (`fonts_by_name`); klasördeki ilk dosya alınınca harfler kutu çıkıyordu (8 oyun).
+- Zaman çizelgesindeki bir ad, üyeye `names.json`'daki yeni adıyla bağlanır (`export_timeline.field_name`): Demons vs Fairyland'in START düğmesinin adı tek bir boşluktu.
+- SWF'nin kendi fontu, kaynaklarda TTF kopyası (`<numara>_<ad>.ttf`) olsa da SWF'den yapılır (`from_the_swf`): kopyadan alınınca satırlar kısa, harfler düzleştirilmemiş çıkıyordu (20 oyun).
+- Aynı kısa adlı sınıflar tam adla bulunur (`As3Class.package`): Doodle God'ın yüzden fazla resminin hepsi `png` adlı, hepsi uçak çiziyordu.
+- Fare önce etkileşimli çocuklara, sonra şekillere sorulur (`mouseTargetAt`, Ruffle'ın `mouse_pick_avm2`'si): düğmenin üstündeki süs resmi tıklamayı almaz. ActionScript 1'de yalnız derinlik sayılır.
 
 ## Hata değil, değiştirme
 

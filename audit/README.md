@@ -16,8 +16,9 @@
 | Plan | Durum |
 | --- | --- |
 | [AS2 / AVM1](plans/AVM1.md) | Motor çalışıyor; hız hedefi ve ilk oyun açık |
+| [Flashpoint Hall of Fame](plans/HALL_OF_FAME.md) | 516 oyunluk liste; her oyunun oynanış, alt ekran ve 3D bölümü oyun çevrilip oynandıktan sonra yazılır |
 | [Online: HTTP, skor tablosu](plans/ONLINE.md) | Başlanmadı |
-| [Stage3D ve Starling](plans/STAGE3D.md) | Kullanıcı erteledi |
+| [Stage3D ve Starling](plans/STAGE3D.md) | Stage3D çalışıyor (28/28 Away3D Azahar'da); PICA200 görsel doğruluk ve 5 demo 60 FPS açık |
 | [Başka konsollar](plans/PLATFORMS.md) | Yalnız inceleme |
 | [Ses spektrumu](plans/AUDIO_SPECTRUM.md) | Tasarım hazır, kod yok |
 | [Telemetri](plans/TELEMETRY.md), [PHP arka ucu](plans/TELEMETRY_PHP.md), [başarımlar](plans/ACHIEVEMENTS.md) | Tasarım hazır, kod yok |

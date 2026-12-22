@@ -1,6 +1,7 @@
 # AS2 / AVM1
 
-**Durum (13 Aralık 2026): motor çalışıyor, hiçbir AS2 oyunu henüz port sayılmıyor.** Uzun ölçüm günlüğü:
+**Durum (22 Aralık 2026): motor çalışıyor. Lume baştan sona oynandı (PC); SM63, Bubble Spinner, Bloons ve
+Monster Evolution oynanıyor.** Uzun ölçüm günlüğü:
 `git show 9fc4ba8:audit/plans/AVM1_AOT_2026-12-13.md`. Kullanım: [tools/avm1/README.md](../../tools/avm1/README.md).
 
 ## Karar
@@ -19,17 +20,15 @@ Yalnız kısa komut dizilerini C'ye çevirmek yetmedi: komutların %97'si kapsan
 | Papa's Pizzeria | 1044 | 86 |
 | Lume | 265 | 5 |
 
-SM63, Azahar, ilk oda (2400–2820. kareler): 9,15 fps → son turda 60 karelik pencerelerde 28,5–30,5 fps; hedef 32. Oyun karesi
-99,4 ms → 25,5 ms. Giriş bölümü 32 fps. Gerçek 3DS denenmedi.
+SM63, Azahar, ilk oda (2400–2820. kareler), 3D açık: 9,15 fps → 31,4–32,3 fps; hedef 32. Oyun karesi 99,4 ms → 16–21 ms.
+64 MB ile 29,6–32 fps. Gerçek 3DS denenmedi.
 
 Bayraklar: `FLASH_AVM1_PROF=1` (gövde başına maliyet), `FLASH_AVM1_INTERP=1` (yalnız yorumlayıcı; resimler AOT ile aynı olmalı).
 
 ## Kalan
 
-1. SM63'te sabit 32 fps (bir pencere hâlâ 25,6).
-2. **İlk oyun uçtan uca.** Aday Lume: 282 betik, 40 API adı. Sıklığa göre gerekenler: `_parent` (312), `gotoAndStop/Play` (185),
-   `onRelease/onPress/onEnterFrame` (120), `SharedObject.data` (50), `_x/_y/_visible`, `hitTest`, `attachMovie`, çizim
-   (`lineStyle`, `curveTo`), `Sound`, `Mouse`, `FSCommand`. Videolar ayrı iş.
+1. SM63'te kare işini 8 ms'ye yaklaştırmak ve tek seferlik uzun kareler ([OPEN_WORK](../OPEN_WORK.md) bölüm 2).
+2. Lume: "çıkılsın mı" sorusu, açılan kutuların derinliği, sahne ilk açılırken 1–2 s duraksama; `games.txt` için deposu.
 3. Papa's Pizzeria: 207 API adı, ayrıca `mx` bileşen çatısı (`UIObject`, `TextInput`).
 4. Kullanılan her API ya çalışmalı ya da açıkça "desteklenmiyor" demeli; bilinmeyen değere çağrılar günlükte sayılıyor.
 
