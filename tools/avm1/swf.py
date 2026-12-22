@@ -47,6 +47,7 @@ class Timeline:
     ratios: dict = field(default_factory=dict)  # place index -> UI16 morph ratio, including explicit zero
     moves: set = field(default_factory=set)  # indices with PlaceFlagMove
     opacity: dict = field(default_factory=dict)  # place index -> alpha multiplier in 8.8 format
+    cxforms: dict = field(default_factory=dict) # place index -> (rm, gm, bm, am, ro, go, bo, ao)
     blends: dict = field(default_factory=dict)   # place index -> SWF blend mode (2..14)
     clips: dict = field(default_factory=dict)    # place index -> clip depth
     events: dict = field(default_factory=dict)  # place index -> [(flags, key or 0, action bytes)]
@@ -76,6 +77,7 @@ class Movie:
     edit_vars: dict = field(default_factory=dict)  # cid -> (var_name, is_html)
 
     morphs: set = field(default_factory=set)
+    videos: dict = field(default_factory=dict)   # video stream id -> its number of frames
     reserved_ids: set = field(default_factory=set)
     bg_color: int = -1                           # SetBackgroundColor (tag 9), 0xRRGGBB or -1 if absent
 
@@ -158,24 +160,29 @@ def read_matrix(r):
 
 
 def read_cxform(r, alpha):
-    """Read CXFORM and preserve the alpha multiplier for the display bridge."""
+    """Read CXFORM / CXFORMWITHALPHA -> ((rm, gm, bm, am), (ra, ga, ba, aa)).
+
+    The four multiplier terms are 8.8 fixed point (256 = 1.0); the four add
+    terms are signed integers added to the 0..255 channels (alpha too when the
+    tag carries it). PlaceObject uses the three-colour form (alpha = 1).
+    """
     b = Bits(r.data, r.at)
-    add, mult = b.read(1), b.read(1)
+    has_add, has_mult = b.read(1), b.read(1)
     n = b.read(4)
-    opacity = 256
-    if mult:
-        for i in range(4 if alpha else 3):
-            value = b.signed(n)
-            if i == 3:
-                opacity = value
-    if add:
-        for _ in range(4 if alpha else 3):
-            b.signed(n)
+    terms = 4 if alpha else 3
+    mult = [256] * 4
+    add = [0] * 4
+    if has_mult:
+        for i in range(terms):
+            mult[i] = b.signed(n)
+    if has_add:
+        for i in range(terms):
+            add[i] = b.signed(n)
     b.align()
     if b.byte() > len(r.data):
         raise ValueError("truncated CXFORM")
     r.at = b.byte()
-    return opacity
+    return tuple(mult), tuple(add)
 
 
 def _f32(x):
@@ -309,7 +316,8 @@ def _placement(t, movie, tl, place, version):
         r.cstr()  # class name
     cid = r.u16() if f & 2 else -1
     mat = read_matrix(r) if f & 4 else None
-    opacity = read_cxform(r, True) if f & 8 else None
+    cx = read_cxform(r, True) if f & 8 else None
+    opacity = cx[0][3] if cx is not None else None
     ratio = r.u16() if f & 0x10 else None
     name = r.cstr() if f & 0x20 else None
     clip_depth = r.u16() if f & 0x40 else 0
@@ -336,6 +344,9 @@ def _placement(t, movie, tl, place, version):
             tl.moves.add(index)
         if opacity is not None:
             tl.opacity[index] = opacity
+        if cx is not None:
+            mult, add = cx
+            tl.cxforms[index] = tuple(v / 256.0 for v in mult) + tuple(float(v) for v in add)
         if clip_depth > 0:
             tl.clips[index] = clip_depth
         if blend > 1:
@@ -386,6 +397,8 @@ def _timeline(body, movie, place, version):
             movie.reserved_ids.add(cid)
             if code in (46, 84):
                 movie.morphs.add(cid)
+            elif code == 60 and len(b) >= 4:
+                movie.videos[cid] = struct.unpack_from("<H", b, 2)[0]
         if code == 1:  # ShowFrame
             tl.frames.append(frame)
             frame = []
@@ -508,12 +521,18 @@ def morph_changes(timeline, morphs):
             yield i, current, next_ratio
 
 
-def morph_pictures(movie, samples=None):
+def changing(movie):
+    """the characters whose picture is the placement's ratio: morph shapes and videos (their frame)"""
+    return movie.morphs | set(movie.videos)
+
+
+def morph_pictures(movie, samples=None, videos=None):
     """One deterministic SWTL picture id per sampled pose, shared with the AVM1 packer.
     ADAPTATION: keep both endpoints, sample long tweens at most 16 times. The original
     character id always draws ratio zero. Never overwrite a real character or wrap a UI16.
+    A video has every frame: frame n is the id base + n, a free range (videos: {id: base} is filled).
     """
-    if not movie.morphs:
+    if not changing(movie):
         return {}
     used = movie.reserved_ids | {0} | set(movie.exports)
     ratios = {}
@@ -524,6 +543,20 @@ def morph_pictures(movie, samples=None):
     free = (i for i in range(1, 65536) if i not in used)
     remaining = max(0, 65535 - len(used))
     result = {}
+    top = max(used) + 1
+    for char, frames in sorted(movie.videos.items()):
+        if top + frames > 65536:
+            raise ValueError("no free ids for the %d frames of video %d" % (frames, char))
+        if videos is not None:
+            videos[char] = top
+        seen = set()
+        for tl in [movie.root, *movie.sprites.values()]:
+            seen.update(r for _, c, r in morph_changes(tl, {char}))
+        for r in seen:
+            result[char, r] = top + min(r, max(0, frames - 1))
+        used.update(range(top, top + frames))
+        top += frames
+    remaining = max(0, 65535 - len(used))
     for char, values in sorted(ratios.items()):
         levels = sorted(values)
         count = min(16, len(levels), remaining + 1)
@@ -601,3 +634,28 @@ def read(path):
             except DecodeError as e:
                 movie.errors.append(("ExportAssets %d bytes" % len(b), "%s: %s" % (e, b[:32].hex())))
     return movie
+
+
+def is_avm1_swf(path):
+    """True when the SWF has no DoABC (AS3) tags and contains AVM1 action blocks (root or sprite)."""
+    try:
+        data = Path(path).read_bytes()
+        raw = decompress(data, str(path))
+        if len(raw) < 5:
+            return False
+        nbits = raw[0] >> 3
+        off = (5 + 4 * nbits + 7) // 8 + 4
+        has_actions = False
+        for t in tag_stream(raw[off:]):
+            if t.code in (72, 82):  # DoABC, DoABC2
+                return False
+            if t.code in (12, 59):  # DoAction, DoInitAction
+                has_actions = True
+            elif t.code == 39 and not has_actions and len(t.body) >= 4:  # DefineSprite
+                for st in tag_stream(t.body[4:]):
+                    if st.code in (12, 59):
+                        has_actions = True
+                        break
+        return has_actions
+    except (OSError, ValueError, DecodeError, IndexError):
+        return False

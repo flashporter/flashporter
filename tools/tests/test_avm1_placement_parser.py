@@ -61,6 +61,16 @@ def _cxform(alpha):
     return w.data()
 
 
+def _cxform_rgb(mult, add):
+    w = _Bits()
+    w.write(1, 1)
+    w.write(1, 1)
+    w.write(10, 4)
+    for value in mult + add:
+        w.signed(value, 10)
+    return w.data()
+
+
 def _blur_filter():
     return bytes([1, 1]) + struct.pack('<i', 0) + struct.pack('<i', 0) + bytes([0])
 
@@ -200,6 +210,13 @@ class PlacementParserTests(unittest.TestCase):
         self.assertEqual(
             _clip_actions(Reader(_clip_actions_v6([(0x00020001, 65, LABEL_ACTIONS)])), 6),
             [(0x00020001, 65, LABEL_ACTIONS)])
+
+    def test_place_object2_parses_rgb_cxform_multipliers_and_offsets(self):
+        body = bytes([0x0A]) + struct.pack('<HH', 1, 11) + _cxform_rgb((128, 256, 64, 256), (10, 20, 30, 5))
+        tl = Timeline()
+        _placement(Tag(26, 0, body), _MovieStub(), tl, 0, 6)
+        self.assertEqual(tl.opacity, {0: 256})
+        self.assertEqual(tl.cxforms, {0: (0.5, 1.0, 0.25, 1.0, 10.0, 20.0, 30.0, 5.0)})
 
     def test_places_and_metadata_are_indexed_by_place(self):
         first = bytes([0x02]) + struct.pack('<HH', 3, 11)

@@ -55,6 +55,29 @@ Static text uses its own rendering path. Regenerate assets after
 changing the flag. Expect visual differences at high magnification. Missing morphs, audio,
 incomplete AS2 APIs and resource limits can still prevent a title from running.
 
+## Rules worth knowing
+
+- **Depths.** `@depth` is what `getDepth` gives. The timeline's places are 16384 below the SWF's numbers, so what a script
+  attaches at 0 and above is above all of them and takes nobody's place. `swapDepths(n)` to an empty depth moves the clip;
+  `removeMovieClip` leaves clips of the timeline (check_avm1_depths in `checks_avm1_places.c`).
+- **Mouse.** A clip with a mouse handler acts as a button; `enabled = false` turns it off. A handler's clip event and its
+  `onPress` member both run.
+- **Text fields with a variable** make the variable with the field's own first text; an empty field leaves it undefined.
+- **Classes of clips.** `Object.registerClass(name, class)`: a clip of that symbol, attached or placed, gets the class's
+  prototype, its first frame's children, then the constructor, then `onLoad` and the frame's scripts. A frame's
+  DoInitAction runs before what the frame places. `super()` of such a class leaves the clip as it is.
+- **The world outside** is `as3/avm1_host.inc`: `Key` and `Mouse` listeners, `on(keyPress)`, `onClipEvent(keyDown)`,
+  `Stage`, `System`, timers, `escape`, `LoadVars`, `LocalConnection`. There is no network: a load ends in `onLoad(false)`.
+- **`Function.call` and `apply`** are found last, after a member of that name (`function_method`).
+- **Saves** are written every 300 frames and at the end (`SharedObject.keep`); functions and the engine's own members are left out.
+
+## Looking into a movie
+
+On the PC program: `FLASH_BUTTONS=<n>` lists the clips that take the mouse, `FLASH_MOUSE_LOG=1` says what a touch reached,
+`FLASH_AVM1_PROF=1` the cost of each body, `FLASH_AVM1_INTERP=1` runs the interpreter only (the pictures must be the same).
+`FLASH_PLAY=<file>` plays by the names of the clips and writes an ordinary script (`platform/host/movieplay.c`: `click`,
+`until`, `loop`; `say <clip> <var>` prints a value).
+
 ## Tests
 
 ```

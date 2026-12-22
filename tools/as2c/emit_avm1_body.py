@@ -19,7 +19,7 @@ SUPPORTED_OPS = frozenset({
     0x40, 0x41, 0x42, 0x43, 0x44, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F,
     0x50, 0x51, 0x52, 0x53, 0x54, 0x55,
     0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
-    0x81, 0x83, 0x87, 0x88, 0x8B, 0x8C, 0x8E, 0x96, 0x99, 0x9A, 0x9B, 0x9D, 0x9F,
+    0x81, 0x83, 0x87, 0x88, 0x8B, 0x8C, 0x8E, 0x94, 0x96, 0x99, 0x9A, 0x9B, 0x9D, 0x9F,
 })
 
 DISALLOW_NO_LOCAL_BASE = frozenset({
@@ -126,7 +126,7 @@ def _pop_delta_push_items(act, actions_by_off):
     if c == 0x9D:
         t = act.end + act.parsed["offset"]
         return (1, 0, (act.end, t))
-    if c in (0x3E, 0x17, 0x20, 0x25, 0x26, 0x3B, 0x41, 0x9F, 0x2A):
+    if c in (0x3E, 0x17, 0x20, 0x25, 0x26, 0x3B, 0x41, 0x9F, 0x2A, 0x94):
         if c == 0x3B or c == 0x44:
             return (1, 1, ())
         return (1, 0, ())
@@ -433,8 +433,9 @@ def _const_int(tok):
 
 class _Emitter:
     def __init__(self, body_idx, abs_off, body_len, actions, cfg, is_fast, max_depth, in_depths,
-                 child_map, func_defs, shard_decls, pool_counter, hint_counter):
+                 child_map, func_defs, shard_decls, pool_counter, hint_counter, split=False):
         self.body_idx = body_idx
+        self.split = split
         self.abs_off = abs_off
         self.body_len = body_len
         self.actions = actions
@@ -455,6 +456,7 @@ class _Emitter:
         self.used_exit_fall = False
         self.used_regs = False
         self.checked_reg = -1
+        self.max_reg = -1
         self.step_acc = 0
 
     def _hint(self):
@@ -463,12 +465,12 @@ class _Emitter:
         return "&avm1_hints[%d]" % idx
 
     def _reg_check(self, reg):
+        # The register count of a body is fixed while it runs (nested calls save and restore it):
+        # one check of the highest register at the body's entry stands for the check every block
+        # made at each register access (section 8 of the AVM1 plan: per-block checks and code size).
         self.used_regs = True
-        if reg > self.checked_reg:
-            self.lines.append("if ((unsigned)%d >= (unsigned)rc) {" % reg)
-            self.lines.append("\treturn false;")
-            self.lines.append("}")
-            self.checked_reg = reg
+        if reg > self.max_reg:
+            self.max_reg = reg
 
     def _flush_steps(self, guard=False):
         if self.step_acc > 0:
@@ -654,6 +656,29 @@ class _Emitter:
             self.lines.append("Avm1_defineFunc(vm, &%s);" % dname)
             return None
         return "Avm1_defineFunc(vm, &%s)" % dname
+
+    def _emit_with(self, a):
+        """ActionWith: run its body (compiled as a body of its own) in the object's scope, else skip it."""
+        body_off = self.abs_off + a.offset + 3 + len(a.data)
+        body_len = a.end - (a.offset + 3 + len(a.data))
+        c_idx = self.child_map.get((body_off, body_len))
+        if c_idx is None:
+            raise ValueError("With body is not a compiled body")
+        self.shard_decls.append("%sbool avm1_b_%d(Avm1 *vm, Any *targetClip, As3Dict *baseScope, bool *returned);"
+                                % ("" if self.split else "static ", c_idx))
+        return c_idx
+
+    def _with_lines(self, c_idx, obj_expr):
+        return [
+            "{ Any _w = %s;" % obj_expr,
+            "  if (_w.tag != ANY_T_NULL && _w.tag != ANY_T_UNDEF) {",
+            "    As3Dict *_ws = Avm1_withEnter(vm, _w);",
+            "    bool _wr = false;",
+            "    if (!avm1_b_%d(vm, targetClip, vm->scope, &_wr)) { Avm1_withLeave(vm, _ws); return false; }" % c_idx,
+            "    Avm1_withLeave(vm, _ws);",
+            "    if (_wr) { *returned = true; return true; }",
+            "  } }",
+        ]
 
     def _emit_fast_block(self, blk):
         b_off = blk["offset"]
@@ -870,6 +895,10 @@ class _Emitter:
                 push_e = self._emit_define_func(a)
                 if push_e is not None:
                     self._push_fast(push_e, sp_ref)
+            elif c == 0x94:
+                obj_expr, _ = self._pop_fast_expr(sp_ref)
+                self._flush_steps(guard=True)
+                self.lines.extend(self._with_lines(self._emit_with(a), obj_expr))
             elif c in (0x04, 0x05):
                 self._flush_steps(guard=True)
                 self._flush_deferred(sp_ref)
@@ -1058,6 +1087,11 @@ class _Emitter:
                 push_e = self._emit_define_func(a)
                 if push_e is not None:
                     self.lines.append("Avm1_push(vm, %s);" % push_e)
+            elif c == 0x94:
+                self.lines.append("{ Any _wo = Avm1_takeOperand(vm);")
+                self._flush_steps(guard=True)
+                self.lines.extend("  " + x for x in self._with_lines(self._emit_with(a), "_wo"))
+                self.lines.append("}")
             elif c in (0x04, 0x05):
                 self._flush_steps(guard=True)
                 self.lines.append("Avm1_stepFrame(vm, *targetClip, %d);" % (1 if c == 0x04 else -1))
@@ -1140,6 +1174,10 @@ class _Emitter:
         if self.used_regs:
             out.append("\tAny *const regs = vm->registers;")
             out.append("\tconst int rc = vm->registerCount;")
+            if self.max_reg >= 0:
+                out.append("\tif ((unsigned)%d >= (unsigned)rc) {" % self.max_reg)
+                out.append("\t\treturn false;")
+                out.append("\t}")
         if self.is_fast and self.max_depth > 0:
             body_text = "\n".join(kept_lines)
             used_slots = {int(s) for s in re.findall(r'(?:^|[^\w"])s(\d+)\b', body_text)}
@@ -1198,6 +1236,15 @@ def _collect_bodies(unique, stream):
                     p_pool = None
                 all_meta = (a.code == 0x8E, a.parsed)
                 queue.append((c_off, c_len, p_pool, all_meta))
+            elif a.code == 0x94 and "truncated" not in a.parsed:
+                # ActionWith: its body is a block of its own, compiled as a body called from the With
+                c_off = abs_off + a.offset + 3 + len(a.data)
+                c_len = a.end - (a.offset + 3 + len(a.data))
+                if c_len > 0:
+                    p_pool = act_pools.get(a.offset, _MIXED)
+                    if p_pool is _MIXED:
+                        p_pool = None
+                    queue.append((c_off, c_len, p_pool, None))
         no_local_scope = False
         no_arguments = False
         if cfg is not None and fn_meta is not None:
@@ -1243,6 +1290,27 @@ def compile_whole_bodies(unique, stream, array, seq_compiler, split=0):
         else:
             fallback.append(info)
 
+    # a With runs its body through its compiled body: keep only bodies whose With bodies are compiled too
+    changed = True
+    while changed:
+        changed = False
+        compiled_keys = {(b["offset"], b["length"]) for b in compiled}
+        keep = []
+        for b in compiled:
+            ok = True
+            for a in b["actions"]:
+                if a.code == 0x94 and "truncated" not in a.parsed:
+                    w_off = b["offset"] + a.offset + 3 + len(a.data)
+                    w_len = a.end - (a.offset + 3 + len(a.data))
+                    if w_len > 0 and (w_off, w_len) not in compiled_keys:
+                        ok = False
+                        break
+            if ok:
+                keep.append(b)
+            else:
+                fallback.append(b)
+                changed = True
+        compiled = keep
     body_idx_map = {(b["offset"], b["length"]): i for i, b in enumerate(compiled)}
     body_funcs = []  # list of (idx, fn_name, shard_decls, func_defs, lines)
     pool_counter = [0]
@@ -1251,7 +1319,8 @@ def compile_whole_bodies(unique, stream, array, seq_compiler, split=0):
         shard_decls = []
         func_defs = []
         em = _Emitter(i, b["offset"], b["length"], b["actions"], b["cfg"], b["mode"] == "fast",
-                      b["max_depth"], b["in_depths"], body_idx_map, func_defs, shard_decls, pool_counter, hint_counter)
+                      b["max_depth"], b["in_depths"], body_idx_map, func_defs, shard_decls, pool_counter, hint_counter,
+                      split=split > 0)
         fn_name = "avm1_b_%d" % i
         fn_lines = em.emit(fn_name, "" if split > 0 else "static")
         body_funcs.append((i, fn_name, shard_decls, func_defs, fn_lines))

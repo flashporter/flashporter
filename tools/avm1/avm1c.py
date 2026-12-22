@@ -69,7 +69,7 @@ def _cfloat(v):
     return s + "f"
 
 
-def place_text(pl, records, label, emit, out, opacity, blend=0, clip_depth=0, filters=()):
+def place_text(pl, records, label, emit, out, opacity, blend=0, clip_depth=0, filters=(), cxform=None, picture=0):
     f, d, i, n, mat = pl
     x, y, sx, sy, angle = 0, 0, 1, 1, 0
     has_skew = False
@@ -104,10 +104,29 @@ def place_text(pl, records, label, emit, out, opacity, blend=0, clip_depth=0, fi
             pstr = ", ".join(_cfloat(v) for v in p8)
             frows.append("{%d, 0x%Xu, 0x%Xu, {%s}, %s, %d}" % (kind, c1, c2, pstr, mname, fl))
         out.append("static const Avm1Filter %s[] = {%s};" % (flt_label, ", ".join(frows)))
-    return "{%d, %d, %d, %s, %.12g, %.12g, %.12g, %.12g, %.12g, %d, %s, %d, %d, %d, %d, %d, %.12g, %.12g, %.12g, %.12g, %s, %d}" % (
+    return "{%d, %d, %d, %s, %.12g, %.12g, %.12g, %.12g, %.12g, %d, %s, %d, %d, %d, %d, %d, %.12g, %.12g, %.12g, %.12g, %s, %d, %d, %s}" % (
         f, d, i, cstr(n), x, y, sx, sy, angle, mat is not None, label if records else "NULL", len(records),
         0 if opacity is None else 1 + max(0, opacity), blend, clip_depth, int(has_skew), ma, mb, mc, md,
-        flt_label, len(filters))
+        flt_label, len(filters), picture, cxform if cxform else "NULL")
+
+
+def coloured_places(places, cxforms):
+    """the places whose colour transform has to be set: those with a colour, and the one that gives a coloured
+    depth its own colours back (left out, a clip stayed tinted after its colour tween)"""
+    out, tinted = set(), set()
+    for j, (_frame, depth, *_rest) in enumerate(places):
+        cx = cxforms.get(j)
+        if cx is None:
+            continue
+        plain = tuple(cx[:3]) == (1, 1, 1) and not any(cx[4:8])
+        if not plain:
+            tinted.add(depth)
+        elif depth not in tinted:
+            continue
+        else:
+            tinted.discard(depth)
+        out.add(j)
+    return out
 
 
 def bytes_array(name, data):
@@ -237,7 +256,8 @@ def main():
         out.append("static const char *const labels_%d[] = {%s};" % (tid, ", ".join(cstr(l) for l in labels) or "NULL"))
         if places:
             cur_mat, cur_op, cur_blend = {}, {}, {}
-            pictures = {j: poses[char, ratio] for j, char, ratio in swf.morph_changes(timeline, movie.morphs)} if poses else {}
+            coloured = coloured_places(places, timeline.cxforms)
+            pictures = {j: poses[char, ratio] for j, char, ratio in swf.morph_changes(timeline, swf.changing(movie))} if poses else {}
             rows = []
             for j, pl in enumerate(places):
                 pf, pd, pi, pn, pmat = pl
@@ -266,11 +286,16 @@ def main():
                     cur_mat[pd] = pmat
                     cur_op[pd] = pop
                     cur_blend[pd] = pbl
+                cx = timeline.cxforms.get(j)
+                cx_label = None
+                if j in coloured:
+                    cx_label = "cx_%d_%d" % (tid, j)
+                    out.append("static const float %s[8] = {%s};" % (
+                        cx_label, ", ".join(_cfloat(v) for v in cx)))
                 rows.append(place_text(pl, timeline.events.get(j, ()), "events_%d_%d" % (tid, j), emit, out,
                                        pop, blend=pbl, clip_depth=timeline.clips.get(j, 0),
-                                       filters=timeline.filters.get(j, ())))
-                if j in pictures:
-                    rows[-1] = rows[-1][:-1] + ", %d}" % pictures[j]
+                                       filters=timeline.filters.get(j, ()), cxform=cx_label,
+                                       picture=pictures.get(j, 0)))
             out.append("static const Avm1Place places_%d[] = {\n\t%s\n};" % (tid, ",\n\t".join(rows)))
         if sounds:
             srows = ", ".join("{%d, %d, %d, %d}" % (fr, sid, fl, lp) for fr, sid, fl, lp in sounds)

@@ -157,7 +157,7 @@ class Native(unittest.TestCase):
                                   blend=m.root.blends.get(0, 0), clip_depth=m.root.clips.get(0, 0))
             r1 = avm1c.place_text(m.root.places[1], (), "e1", lambda n, b: "NULL", out_rows, None,
                                   blend=m.root.blends.get(1, 0), clip_depth=m.root.clips.get(1, 0))
-            self.assertIn(", 8, 0, 1, 1, 0, 0.5, 1, NULL, 0}", r0)
+            self.assertIn(", 8, 0, 1, 1, 0, 0.5, 1, NULL, 0, 0, NULL}", r0)
             self.assertIn(", 0, 5, 0, ", r1)
 
     def test_bits_read_eof(self):
@@ -233,7 +233,7 @@ class Native(unittest.TestCase):
             r0 = avm1c.place_text(m.root.places[0], (), "ef0", lambda n, b: "NULL", out_rows, None,
                                   filters=m.root.filters.get(0, ()))
             self.assertTrue(any("Avm1Filter flt_ef0[]" in row for row in out_rows))
-            self.assertIn("flt_ef0, 2}", r0)
+            self.assertIn("flt_ef0, 2, 0, NULL}", r0)
             import re
             for row in out_rows:
                 self.assertIsNone(re.search(r"(?<![.\deE])\d+f\b", row), row)

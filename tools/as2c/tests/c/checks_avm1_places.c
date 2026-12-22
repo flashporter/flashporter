@@ -38,6 +38,12 @@ static int check_avm1_places(int argc, char **argv)
 		printf("load did not see its placement\n");
 		return 1;
 	}
+	/* 2026-12-22: the clip that has a name of its own, in whichever nameless clip it is (Lume's saveGame) */
+	if (Avm1_ownerOf(root, "start").u.p != kid.u.p || Avm1_ownerOf(root, "child").u.p != root.u.p ||
+		Avm1_ownerOf(root, "nowhere").tag != ANY_T_UNDEF) {
+		printf("Avm1_ownerOf found the wrong clip\n");
+		return 1;
+	}
 	Any sprite = Dict_gets(kid.u.p, "@display");
 	if (sprite.tag != ANY_T_OBJ || any_to_num(dyn_get(sprite, "alpha")) != 0) {
 		printf("transparent placement was drawn as an opaque picture\n");
@@ -72,6 +78,23 @@ static int check_avm1_places(int argc, char **argv)
 		List_pop(vm->stack);
 	}
 	Any displayCanvas = Dict_gets(canvas.u.p, "@display");
+	{ /* 2026-12-21: Color.setTransform({ra: 50}) put the terms it does not name back to plain */
+		As3Dict *color = Dict_new(), *first = Dict_new(), *second = Dict_new();
+		Any holder = any_obj(color), arg, unused;
+		Dict_set(color, any_str("__proto__"), any_obj(vm->colorProto));
+		Dict_set(color, any_str("@colorTarget"), canvas);
+		Dict_set(first, any_str("gb"), any_num(40));
+		Dict_set(second, any_str("ra"), any_num(50));
+		arg = any_obj(first);
+		bool ok = Avm1_callMethodArgs(vm, holder, "setTransform", 1, &arg, &unused);
+		arg = any_obj(second);
+		ok = ok && Avm1_callMethodArgs(vm, holder, "setTransform", 1, &arg, &unused);
+		Any now = dyn_callv(displayCanvas, "ownColorTransform", 0, NULL);
+		if (!ok || List_getNum(now.u.p, 0) != 0.5 || List_getNum(now.u.p, 5) != 40) {
+			printf("Color.setTransform forgot a term it was not given\n");
+			return 1;
+		}
+	}
 	if (any_to_num(dyn_get(displayCanvas, "width")) != 30 || any_to_num(dyn_get(displayCanvas, "height")) != 40) {
 		printf("MovieClip drawing did not reach Graphics\n");
 		return 1;
@@ -95,6 +118,7 @@ static int check_avm1_places(int argc, char **argv)
 		any_to_num(Dict_gets(root.u.p, "aotSum")) != 15 ||
 		any_to_num(Dict_gets(root.u.p, "aotClosure")) != 77 ||
 		any_to_num(Dict_gets(root.u.p, "aotBits")) != 4 ||
+		any_to_num(Dict_gets(root.u.p, "aotWith")) != 9 ||
 		!any_to_bool(Dict_gets(root.u.p, "aotInst")) ||
 		strcmp(any_to_str(Dict_gets(root.u.p, "aotType")), "object") != 0 ||
 		/* a clip and the root are "movieclip", a plain object stays "object" */
@@ -102,7 +126,8 @@ static int check_avm1_places(int argc, char **argv)
 		strcmp(any_to_str(Avm1_typeOf(child)), "movieclip") != 0 ||
 		any_to_num(Dict_gets(root.u.p, "aotSum")) != any_to_num(Dict_gets(plain.u.p, "aotSum")) ||
 		any_to_num(Dict_gets(root.u.p, "aotClosure")) != any_to_num(Dict_gets(plain.u.p, "aotClosure")) ||
-		any_to_num(Dict_gets(root.u.p, "aotBits")) != any_to_num(Dict_gets(plain.u.p, "aotBits"))) {
+		any_to_num(Dict_gets(root.u.p, "aotBits")) != any_to_num(Dict_gets(plain.u.p, "aotBits")) ||
+		any_to_num(Dict_gets(root.u.p, "aotWith")) != any_to_num(Dict_gets(plain.u.p, "aotWith"))) {
 		printf("compiled clip disagrees with interpreter\n");
 		return 1;
 	}
@@ -548,6 +573,64 @@ static int check_avm1_places(int argc, char **argv)
 	return 0;
 }
 
+/* @avm1_ahead: vm->soon. A clip that plays tells the pictures of its next AVM1_AHEAD frames before they are asked for, each
+   once, with those of the clips they place; one that stands still tells its next placing frame, as likely */
+static int soonIds[64], soonAt[64], soonCount, soonFrame;
+static bool soonLikely[64];
+static int shownEarly;
+static void soon_note(int id, bool likely)
+{
+	if (soonCount < 64) {
+		soonIds[soonCount] = id, soonAt[soonCount] = soonFrame, soonLikely[soonCount++] = likely;
+	}
+}
+static Any soon_picture(int id)
+{
+	bool told = false;
+	for (int i = 0; i < soonCount; i++) {
+		told = told || soonIds[i] == id;
+	}
+	if (!told && id != 11) { /* (11 is on the first frame: nothing comes before it) */
+		shownEarly++;
+	}
+	return ANY_UNDEF;
+}
+static int check_avm1_ahead(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { FRAMES = 200 };
+	static int32_t first[FRAMES + 1];
+	static const unsigned char stop[] = {0x07};
+	static const unsigned char *const code[] = {stop};
+	static const uint32_t length[] = {1};
+	/* the root plays to frame 120 and stops there; 13 is in sprite 2, which 60 places; sprite 3 stops at once */
+	static const Avm1Place rootPlaces[] = {{.frame = 1, .depth = 1, .id = 11}, {.frame = 5, .depth = 2, .id = 12}, {.frame = 60, .depth = 3, .id = 2},
+		{.frame = 61, .depth = 1, .id = 0}, {.frame = 110, .depth = 4, .id = 12}, {.frame = 110, .depth = 5, .id = 14}, {.frame = 150, .depth = 6, .id = 0},
+		{.frame = 180, .depth = 6, .id = 15}, {.frame = 190, .depth = 7, .id = 16}};
+	static const Avm1Place kidPlaces[] = {{.frame = 1, .depth = 1, .id = 13}};
+	for (int f = 120; f <= FRAMES; f++) {
+		first[f] = 1;
+	}
+	static const int32_t kidFirst[] = {0, 0};
+	const Avm1ClipData clips[] = {{.id = 0, .frameCount = FRAMES, .frameFirst = first, .code = code, .length = length, .places = rootPlaces, .placeCount = 9},
+		{.id = 2, .frameCount = 1, .frameFirst = kidFirst, .code = code, .length = length, .places = kidPlaces, .placeCount = 1}};
+	Avm1 *vm = Avm1_new();
+	vm->soon = soon_note, vm->picture = soon_picture;
+	soonCount = shownEarly = 0, soonFrame = 1;
+	Any movie = Avm1Movie_new(vm, clips, 2);
+	for (soonFrame = 2; soonFrame < 160; soonFrame++) {
+		Avm1Movie_advance(vm, movie);
+	}
+	static const int want[] = {12, 13, 14, 15}, from[] = {2, 10, 60, 120}, till[] = {2, 11, 61, 140};
+	bool good = soonCount == 4 && shownEarly == 0;
+	for (int i = 0; i < soonCount; i++) {
+		printf("%d at frame %d%s\n", soonIds[i], soonAt[i], soonLikely[i] ? ", likely" : "");
+		good = good && soonIds[i] == want[i] && soonAt[i] >= from[i] && soonAt[i] <= till[i] && soonLikely[i] == (i == 3);
+	}
+	printf(good ? "ok\n" : "FAILED: %d early\n", shownEarly);
+	return !good;
+}
+
 /* @avm1_control: frame numbers in GotoFrame are zero-based, stack arguments are one-based. */
 static int check_avm1_control(int argc, char **argv)
 {
@@ -573,6 +656,22 @@ static int check_avm1_control(int argc, char **argv)
 		if (any_to_num(Dict_get(clip.u.p, any_str("_currentframe"))) != expected[i]) {
 			printf("wrong frame after action %d\n", i);
 			return 1;
+		}
+	}
+	/* a clip property given no number (undefined, null, NaN) stays as it was */
+	static const char *const props[] = {"_x", "_xscale", "_alpha", "_rotation", "_visible"};
+	const Any none[] = {ANY_UNDEF, ANY_NULL, any_num(NAN), any_str("word")};
+	for (int i = 0; i < 5; i++) {
+		Any name = any_str(props[i]);
+		Avm1_storeMember(clip, name, any_num(i == 4 ? 1 : 50));
+		double set = any_to_num(Avm1_loadMember(clip, name));
+		for (int j = 0; j < 4; j++) {
+			Avm1_storeMember(clip, name, none[j]);
+			double now = any_to_num(Avm1_loadMember(clip, name));
+			if (!(fabs(set - (i == 4 ? 1 : 50)) < 0.5) || !(fabs(now - set) < 0.001)) {
+				printf("%s became %g after no number %d\n", props[i], now, j);
+				return 1;
+			}
 		}
 	}
 	/* DefineFunction2, register 8 holds the preloaded root after a StoreRegister. */
@@ -764,6 +863,417 @@ static bool check_avm1_forin(void)
 	return true;
 }
 
+static void mouse_on(Any clip, const char *name)
+{
+	Any type = any_str(name), ev = as3_newv(as3_class_named("MouseEvent"), 1, &type);
+	dyn_callv(Dict_gets(clip.u.p, "@display"), "dispatchEvent", 1, &ev);
+}
+
+/* a clip without a handler lets the mouse through to what is behind it, and a clip with one takes it from everything inside */
+static bool check_avm1_pick(void)
+{
+	/* a.onPress = function () {}; a.in.onRelease = function () { gotoAndStop("bad"); }; b.onRelease = ... "good"; stop */
+	static const unsigned char code[] = {
+		0x96, 3, 0, 0, 'a', 0, 0x1c, 0x96, 9, 0, 0, 'o', 'n', 'P', 'r', 'e', 's', 's', 0, 0x9b, 5, 0, 0, 0, 0, 0, 0, 0x4f,
+		0x96, 3, 0, 0, 'a', 0, 0x1c, 0x96, 4, 0, 0, 'i', 'n', 0, 0x4e, 0x96, 11, 0, 0, 'o', 'n', 'R', 'e', 'l', 'e', 'a', 's', 'e', 0,
+		0x9b, 5, 0, 0, 0, 0, 7, 0, 0x8c, 4, 0, 'b', 'a', 'd', 0, 0x4f,
+		0x96, 3, 0, 0, 'b', 0, 0x1c, 0x96, 11, 0, 0, 'o', 'n', 'R', 'e', 'l', 'e', 'a', 's', 'e', 0,
+		0x9b, 5, 0, 0, 0, 0, 8, 0, 0x8c, 5, 0, 'g', 'o', 'o', 'd', 0, 0x4f, 0x07, 0};
+	static const unsigned char stop[] = {0x07, 0};
+	static const unsigned char *rootCode[] = {code, stop, stop}, *kidCode[] = {stop};
+	static const uint32_t rootLength[] = {sizeof code, sizeof stop, sizeof stop}, kidLength[] = {sizeof stop};
+	static const int32_t first[] = {0, 1, 2, 3};
+	static const char *const labels[] = {NULL, "bad", "good"};
+	static const Avm1Place places[] = {{1, 1, 5, "a", 0, 0, 1, 1}, {1, 2, 6, "b", 100, 0, 1, 1}, {1, 3, 6, "front", 100, 0, 1, 1}};
+	static const Avm1Place inside[] = {{1, 1, 6, "in", 0, 0, 1, 1}};
+	static const Avm1ClipData clips[] = {
+		{0, 3, first, rootCode, rootLength, labels, places, 3, NULL, NULL, 0},
+		{5, 1, first, kidCode, kidLength, NULL, inside, 1, NULL, NULL, 0},
+		{6, 1, first, kidCode, kidLength, NULL, NULL, 0, NULL, NULL, 0}};
+	Avm1 *vm = Avm1_new();
+	Any root = Avm1Movie_new(vm, clips, 3);
+	Any a = Dict_get(root.u.p, any_str("a")), b = Dict_get(root.u.p, any_str("b")), front = Dict_get(root.u.p, any_str("front"));
+	Any in = Dict_get(a.u.p, any_str("in"));
+	Any painted[] = {in, b, front};
+	for (int i = 0; i < 3; i++) {
+		Any g = dyn_get(Dict_gets(painted[i].u.p, "@display"), "graphics"), red = any_num(0xFF0000);
+		dyn_callv(g, "beginFill", 1, &red);
+		dyn_callv(g, "drawRect", 4, (Any[]){any_num(0), any_num(0), any_num(20), any_num(20)});
+		dyn_callv(g, "endFill", 0, NULL);
+	}
+	Any top = Dict_gets(root.u.p, "@display");
+	Avm1Movie_ownMouse(true);
+	Any at = dyn_callv(top, "mouseTargetAt", 2, (Any[]){any_num(105), any_num(5)});
+	Any none = dyn_callv(top, "mouseTargetAt", 2, (Any[]){any_num(60), any_num(5)});
+	Avm1Movie_ownMouse(false);
+	if (at.tag != ANY_T_OBJ || at.u.p != Dict_gets(b.u.p, "@display").u.p || none.tag == ANY_T_OBJ) {
+		printf("the picture in front took the button's mouse\n");
+		return false;
+	}
+	mouse_on(in, "mouseDown");
+	mouse_on(in, "mouseUp");
+	int frame = (int)any_to_num(Dict_get(root.u.p, any_str("_currentframe")));
+	if (frame != 1) {
+		printf("a clip inside one with a handler got the mouse: frame %d\n", frame);
+		return false;
+	}
+	mouse_on(b, "mouseDown");
+	mouse_on(b, "mouseUp");
+	frame = (int)any_to_num(Dict_get(root.u.p, any_str("_currentframe")));
+	if (frame != 3) {
+		printf("the button behind the picture did nothing: frame %d\n", frame);
+		return false;
+	}
+	return true;
+}
+
+/* a button's own actions run in the clip that holds the button: gotoAndStop("main") moves that clip, and a label is found
+   whatever its letters' size (Bubble Spinner's "Start game" did nothing, 2026-12-22) */
+static bool check_avm1_button_clip(void)
+{
+	static const unsigned char onRelease[] = {0x8c, 5, 0, 'm', 'a', 'i', 'n', 0, 0};
+	static const uint16_t conditions[] = {0x08};
+	static const unsigned char *const codes[] = {onRelease};
+	static const uint32_t lengths[] = {sizeof onRelease};
+	static const Avm1ButtonData buttons[] = {{5, 1, conditions, codes, lengths}};
+	static const unsigned char stop[] = {0x07, 0};
+	static const unsigned char *rootCode[] = {stop, stop, stop};
+	static const uint32_t rootLength[] = {sizeof stop, sizeof stop, sizeof stop};
+	static const int32_t first[] = {0, 1, 2, 3};
+	static const char *const labels[] = {"Start", NULL, "Main"};
+	static const Avm1Place places[] = {{1, 1, 5, "btn", 0, 0, 1, 1}};
+	static const Avm1ClipData clips[] = {{0, 3, first, rootCode, rootLength, labels, places, 1, NULL, NULL, 0}};
+	Avm1 *vm = Avm1_new();
+	Avm1Movie_setButtons(vm, buttons, 1);
+	Any root = Avm1Movie_new(vm, clips, 1);
+	Any button = Dict_get(root.u.p, any_str("btn"));
+	if (button.tag != ANY_T_OBJ) {
+		printf("no button to press\n");
+		return false;
+	}
+	mouse_on(button, "mouseUp"); /* not pressed on it: no release (Lume's bubble went as soon as it came) */
+	int frame = (int)any_to_num(Dict_get(root.u.p, any_str("_currentframe")));
+	if (frame != 1) {
+		printf("a button that was not pressed was released: frame %d\n", frame);
+		return false;
+	}
+	mouse_on(button, "mouseDown");
+	mouse_on(button, "mouseUp");
+	frame = (int)any_to_num(Dict_get(root.u.p, any_str("_currentframe")));
+	if (frame != 3) {
+		printf("the button's gotoAndStop left its clip at frame %d\n", frame);
+		return false;
+	}
+	return true;
+}
+
+/* btn.onRelease = function () { gotoAndStop("main"); } written in the root: called with the button as `this`, it moves the
+   root, not the button (Lume's film could not be skipped, 2026-12-22); the clip of the function is gone: `this` moves */
+static bool check_avm1_function_clip(void)
+{
+	static const unsigned char code[] = {
+		0x96, 5, 0, 0, 'b', 't', 'n', 0, 0x1c, 0x96, 11, 0, 0, 'o', 'n', 'R', 'e', 'l', 'e', 'a', 's', 'e', 0,
+		0x9b, 5, 0, 0, 0, 0, 8, 0, 0x8c, 5, 0, 'm', 'a', 'i', 'n', 0, 0x4f, 0x07, 0};
+	static const unsigned char stop[] = {0x07, 0};
+	static const unsigned char *rootCode[] = {code, stop, stop}, *kidCode[] = {stop, stop, stop};
+	static const uint32_t rootLength[] = {sizeof code, sizeof stop, sizeof stop};
+	static const uint32_t kidLength[] = {sizeof stop, sizeof stop, sizeof stop};
+	static const int32_t first[] = {0, 1, 2, 3};
+	static const char *const labels[] = {NULL, NULL, "main"}, *const kidLabels[] = {NULL, "main", NULL};
+	static const Avm1Place places[] = {{1, 3, 5, "btn", 0, 0, 1, 1}};
+	static const Avm1ClipData clips[] = {
+		{0, 3, first, rootCode, rootLength, labels, places, 1, NULL, NULL, 0},
+		{5, 3, first, kidCode, kidLength, kidLabels, NULL, 0, NULL, NULL, 0}};
+	Avm1 *vm = Avm1_new();
+	Any root = Avm1Movie_new(vm, clips, 2);
+	Any button = Dict_get(root.u.p, any_str("btn")), out;
+	if (button.tag != ANY_T_OBJ || !Avm1_callMethodArgs(vm, button, "onRelease", 0, NULL, &out)) {
+		printf("no clip with a handler\n");
+		return false;
+	}
+	int frame = (int)any_to_num(Dict_get(root.u.p, any_str("_currentframe")));
+	int own = (int)any_to_num(Dict_get(button.u.p, any_str("_currentframe")));
+	if (frame != 3 || own != 1) {
+		printf("a handler's gotoAndStop: the clip it was written in is at %d, the button at %d; expected 3 and 1\n", frame, own);
+		return false;
+	}
+	return true;
+}
+
+static Any number_field(int id)
+{
+	Any field = as3_newv(as3_class_named("TextField"), 0, NULL);
+	dyn_set(field, "text", any_str(id == 7 ? "0" : id == 8 ? "old" : ""));
+	return field;
+}
+
+/* A field placed with the name of a variable makes that variable, with the text it was drawn with, when there is none; one
+   that is there stays and is shown (the door's lock in Lume counted up from an undefined number, 2026-12-22) */
+static bool check_avm1_field_variable(void)
+{
+	static const unsigned char set[] = {0x96, 10, 0, 0, 'h', 'a', 's', 0, 0, 'n', 'e', 'w', 0, 0x1d, 0};
+	static const unsigned char *code[] = {set, set};
+	static const uint32_t length[] = {sizeof set, 1};
+	static const int32_t first[] = {0, 1, 1};
+	static const char *const labels[] = {NULL, NULL};
+	static const Avm1Place places[] = {{1, 1, 7, "a", 0, 0, 1, 1}, {1, 2, 9, "c", 0, 0, 1, 1}, {2, 3, 8, "b", 0, 0, 1, 1}};
+	static const Avm1ClipData clips[] = {{0, 2, first, code, length, labels, places, 3, NULL, NULL, 0}};
+	static const Avm1TextVar vars[] = {{7, "count", false}, {8, "has", false}, {9, "empty", false}};
+	Avm1 *vm = Avm1_new();
+	vm->picture = number_field;
+	Avm1Movie_setTextVars(vm, vars, 3);
+	Any root = Avm1Movie_new(vm, clips, 1);
+	Avm1Movie_advance(vm, root);
+	Any count = Dict_get(root.u.p, any_str("count")), has = Dict_get(root.u.p, any_str("has")), empty = Dict_get(root.u.p, any_str("empty"));
+	if (count.tag != ANY_T_STR || strcmp(count.u.s, "0") != 0 || has.tag != ANY_T_STR || strcmp(has.u.s, "new") != 0 || empty.tag != ANY_T_UNDEF) {
+		printf("the fields' variables: count %s, has %s, empty %s; expected 0, new, undefined\n", any_String(count), any_String(has), any_String(empty));
+		return false;
+	}
+	return true;
+}
+
+/* AS2's SharedObject writes an object's own members that for-in lists: no function, no __proto__, a clip as undefined
+   (Monster Evolution's Object.prototype.copy was followed into the engine's own values: a crash, 2026-12-22) */
+static bool check_avm1_save_object(void)
+{
+	Avm1 *vm = Avm1_new();
+	static const unsigned char addCopy[] = {
+		0x96, 8, 0, 0, 'O', 'b', 'j', 'e', 'c', 't', 0, 0x1c, 0x96, 11, 0, 0, 'p', 'r', 'o', 't', 'o', 't', 'y', 'p', 'e', 0, 0x4e,
+		0x96, 6, 0, 0, 'c', 'o', 'p', 'y', 0, 0x9b, 5, 0, 0, 0, 0, 0, 0, 0x4f, 0};
+	Any made, inner;
+	uint32_t hint = 0;
+	if (!Avm1_run(vm, addCopy, sizeof addCopy) || !Avm1_newObjectArgs(vm, "Object", 0, NULL, &made) || !Avm1_newObjectArgs(vm, "Object", 0, NULL, &inner)) {
+		printf("no object to save\n");
+		return false;
+	}
+	Avm1_setMemberPlain(inner, "gold", any_num(7), &hint);
+	Avm1_setMemberPlain(made, "level", any_num(3), &hint);
+	Avm1_setMemberPlain(made, "call", Avm1_getMemberPlain(made, "copy", &hint), &hint);
+	Avm1_setMemberPlain(made, "in", inner, &hint);
+	Avm1_setMemberPlain(inner, "back", made, &hint); /* (a circle: the second time it is undefined) */
+	Any cls = Avm1_getVarPlain(vm, "SharedObject", &hint);
+	Any text = dyn_callv(cls, "encode", 1, &made);
+	const char *want = "o2:s5:leveld3;s2:ino2:s4:goldd7;s4:backu";
+	if (text.tag != ANY_T_STR || strcmp(any_to_str(text), want) != 0) {
+		printf("saved as %s\n", any_String(text));
+		return false;
+	}
+	return true;
+}
+
+static int display_place(Any root, const char *name)
+{
+	Any clip = Dict_get(root.u.p, any_str(name));
+	Any kid = clip.tag == ANY_T_OBJ ? dyn_get(clip, "@display") : ANY_UNDEF;
+	return kid.tag == ANY_T_OBJ ? (int)any_to_num(dyn_callv(dyn_get(root, "@display"), "getChildIndex", 1, &kid)) : -1;
+}
+
+/* The timeline's depths are 16384 below a script's: what attachMovie puts at depth 0 is above all of the timeline and takes
+   nobody's place (Bubble Spinner's board, at depth 0, was behind the background, 2026-12-22). swapDepths to an empty depth
+   moves the clip there; removeMovieClip leaves the timeline's own clips. */
+static bool check_avm1_depths(void)
+{
+	static const int32_t first[] = {0, 0, 0}, kidFirst[] = {0, 0};
+	static const unsigned char *code[] = {(const unsigned char *)""};
+	static const uint32_t length[] = {1};
+	static const Avm1Place places[] = {{1, 1, 2, "back", 0, 0, 1, 1}, {1, 5, 2, "front", 0, 0, 1, 1}};
+	static const Avm1ClipData clips[] = {{0, 2, first, code, length, NULL, places, 2, NULL, NULL, 0}, {2, 1, kidFirst, code, length, NULL, NULL, 0, NULL, NULL, 0}};
+	Avm1 *vm = Avm1_new();
+	Any root = Avm1Movie_new(vm, clips, 2), r;
+	uint32_t h = 0;
+	Any low[] = {any_str("low"), any_num(0)}, five[] = {any_str("five"), any_num(5)};
+	Avm1_callMethodPlain(vm, root, "createEmptyMovieClip", 2, low, &r, &h);
+	h = 0;
+	Avm1_callMethodPlain(vm, root, "createEmptyMovieClip", 2, five, &r, &h);
+	Any front = Dict_get(root.u.p, any_str("front")), to = any_num(3), depth = ANY_UNDEF, next = ANY_UNDEF;
+	if (front.tag != ANY_T_OBJ || display_place(root, "front") != 1 || display_place(root, "low") != 2 || display_place(root, "five") != 3) {
+		printf("a script's clip is not above the timeline: front %d, low %d, five %d\n", display_place(root, "front"), display_place(root, "low"), display_place(root, "five"));
+		return false;
+	}
+	h = 0;
+	Avm1_callMethodPlain(vm, front, "getDepth", 0, NULL, &depth, &h);
+	h = 0;
+	Avm1_callMethodPlain(vm, front, "removeMovieClip", 0, NULL, &r, &h);
+	bool stays = Dict_get(root.u.p, any_str("front")).tag == ANY_T_OBJ;
+	h = 0;
+	Avm1_callMethodPlain(vm, front, "swapDepths", 1, &to, &r, &h);
+	h = 0;
+	Avm1_callMethodPlain(vm, root, "getNextHighestDepth", 0, NULL, &next, &h);
+	if (any_to_num(depth) != 5 - 16384 || !stays || any_to_num(next) != 6 || display_place(root, "low") != 1 || display_place(root, "front") != 2 ||
+		display_place(root, "five") != 3) {
+		printf("depth %g, stays %d, next %g; low %d, front %d, five %d\n", any_to_num(depth), stays, any_to_num(next), display_place(root, "low"),
+			display_place(root, "front"), display_place(root, "five"));
+		return false;
+	}
+	h = 0;
+	Avm1_callMethodPlain(vm, front, "removeMovieClip", 0, NULL, &r, &h);
+	if (Dict_get(root.u.p, any_str("front")).tag == ANY_T_OBJ) {
+		printf("a clip moved to a script's depth was not removed\n");
+		return false;
+	}
+	return true;
+}
+
+static int hostCalls;
+static Any host_called(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)vm;
+	hostCalls += argc == 2 && any_to_num(args[0]) == 4 && thisArg.tag == ANY_T_OBJ ? 1 : argc == 1 && args[0].tag == ANY_T_BOOL && !args[0].u.b ? 100 : 1000;
+	return ANY_UNDEF;
+}
+
+static const char *hostLog;
+static Any host_logged(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	uint32_t h = 0;
+	hostLog = as3_str_add_any(hostLog, Avm1_getMemberPlain(thisArg, "tag", &h));
+	if (vm->clipProto != NULL) { /* what super() of a class that extends MovieClip does */
+		Any out;
+		Any movieClip = Avm1_getVarName(vm, "MovieClip"), call[] = {thisArg};
+		Avm1_callMethodArgs(vm, movieClip, "call", 1, call, &out);
+	}
+	hostLog = as3_str_add_any(hostLog, any_num(argc));
+	hostLog = as3_str_add_any(hostLog, argc > 0 ? args[argc - 1] : any_str("-"));
+	return any_num(7);
+}
+
+/* Function.call and apply (mx.utils.Delegate), Object.registerClass: there were none, so Bloons' monkey threw no dart and its
+   balloons were clips without a class (2026-12-22) */
+static bool check_avm1_functions(void)
+{
+	Avm1 *vm = Avm1_new();
+	uint32_t h = 0;
+	Any self, fn = Avm1_nativeFunction("logged", host_logged), r = ANY_UNDEF, r2 = ANY_UNDEF;
+	Avm1_newObjectArgs(vm, "Object", 0, NULL, &self);
+	Avm1_setMemberPlain(self, "tag", any_str("T"), &h);
+	hostLog = "";
+	Any two[] = {any_num(1), any_num(2)}, call[] = {self, any_num(1), any_num(5)}, apply[] = {self, any_obj(List_of(2, two))};
+	Avm1_callMethodPlain(vm, fn, "call", 3, call, &r, &h);
+	Avm1_callMethodArgs(vm, fn, "apply", 2, apply, &r2);
+	Avm1_callMethodPlain(vm, fn, "apply", 1, apply, &r2, &h);
+	if (strcmp(hostLog, "T25T22T0-") != 0 || any_to_num(r) != 7 || any_to_num(r2) != 7) {
+		printf("Function.call / apply: %s\n", hostLog);
+		return false;
+	}
+	static const Avm1Symbol symbols[] = {{"ball", 5}};
+	static const Avm1Place places[] = {{.frame = 1, .depth = 2, .id = 5, .sx = 1, .sy = 1, .name = "placed"}};
+	static const Avm1ClipData clips[] = {{.id = 0, .frameCount = 1, .places = places, .placeCount = 1}, {.id = 5, .frameCount = 1}};
+	static const int32_t firsts[] = {0, 0};
+	Avm1ClipData all[2] = {clips[0], clips[1]};
+	all[0].frameFirst = all[1].frameFirst = firsts;
+	static const unsigned char *const none[] = {(const unsigned char *)""};
+	all[0].code = all[1].code = none;
+	Avm1Movie_setSymbols(vm, symbols, 1);
+	Any root = Avm1Clip_new(vm, ANY_UNDEF, "maker"); /* (makes the VM's MovieClip) */
+	Any proto = Avm1_getMemberPlain(fn, "prototype", &h), klass[] = {any_str("ball"), fn}, attach[] = {any_str("ball"), any_str("made"), any_num(3), self};
+	if (proto.tag != ANY_T_OBJ) {
+		Avm1_newObjectArgs(vm, "Object", 0, NULL, &proto);
+		Avm1_setMemberPlain(fn, "prototype", proto, &h);
+	}
+	Avm1_setMemberPlain(proto, "tag", any_str("P"), &h);
+	Avm1_setMemberPlain(proto, "kind", any_str("bloon"), &h);
+	Avm1_callMethodArgs(vm, Avm1_getVarName(vm, "Object"), "registerClass", 2, klass, &r);
+	hostLog = "";
+	root = Avm1Movie_new(vm, all, 2);
+	Avm1_callMethodArgs(vm, root, "attachMovie", 4, attach, &r2);
+	Any placed = Avm1_getMemberPlain(root, "placed", &h);
+	if (r.tag != ANY_T_BOOL || !r.u.b || strcmp(hostLog, "P0-T0-") != 0 || placed.tag != ANY_T_OBJ || r2.tag != ANY_T_OBJ ||
+		strcmp(any_String(Avm1_getMemberPlain(placed, "kind", &h)), "bloon") != 0 || strcmp(any_String(Avm1_getMemberPlain(r2, "kind", &h)), "bloon") != 0) {
+		printf("registerClass: %s (%d %d)\n", hostLog, placed.tag, r2.tag);
+		return false;
+	}
+	if (strcmp(any_String(Avm1_getMemberPlain(placed, "_name", &h)), "placed") != 0) {
+		printf("super() of a clip's class made the clip anew\n");
+		return false;
+	}
+	return true;
+}
+
+/* Stage, System, the listeners of Key and Mouse, on(keyPress): there were none, so a dart of Bloons that left the screen
+   (this._x > Stage.width - 20) never came back (2026-12-22) */
+static bool check_avm1_listeners(void)
+{
+	Avm1 *vm = Avm1_new();
+	uint32_t h = 0;
+	Avm1_setStage(vm, 640, 480);
+	Any st = Avm1_getVarName(vm, "Stage"), key = Avm1_getVarName(vm, "Key"), mouse = Avm1_getVarName(vm, "Mouse"), r, ears, fn = Avm1_nativeFunction("heard", host_logged);
+	Avm1_newObjectArgs(vm, "Object", 0, NULL, &ears);
+	Avm1_setMemberPlain(ears, "tag", any_str("E"), &h);
+	Avm1_setMemberPlain(ears, "onKeyDown", fn, &h);
+	Avm1_setMemberPlain(ears, "onMouseUp", fn, &h);
+	Avm1_callMethodArgs(vm, key, "addListener", 1, &ears, &r);
+	Avm1_callMethodArgs(vm, key, "addListener", 1, &ears, &r);
+	Avm1_callMethodArgs(vm, mouse, "addListener", 1, &ears, &r);
+	static const unsigned char set[] = {0x96, 8, 0, 0, 'k', 0, 7, 1, 0, 0, 0, 0x1d, 0}; /* k = 1 */
+	static const uint16_t on[] = {32 << 9};
+	static const unsigned char *const codes[] = {set};
+	static const uint32_t lengths[] = {sizeof set};
+	static const Avm1ButtonData button = {.recordCount = 1, .conditions = on, .code = codes, .length = lengths};
+	Any root = Avm1Clip_new(vm, ANY_UNDEF, "keyed"), kid = Avm1Clip_new(vm, root, "press");
+	Dict_set(kid.u.p, any_str("@button"), any_raw((void *)&button));
+	List_push(Dict_gets(root.u.p, "@childlist").u.p, kid);
+	hostLog = "";
+	Avm1Movie_key(vm, root, 65, 97, true);
+	bool early = Avm1_getMemberPlain(root, "k", &h).tag != ANY_T_UNDEF;
+	Avm1Movie_key(vm, root, 32, 32, true);
+	Avm1Movie_key(vm, root, 32, 32, false);
+	Avm1Movie_mouse(vm, root, false);
+	Any code = ANY_UNDEF;
+	Avm1_callMethodArgs(vm, key, "getCode", 0, NULL, &code);
+	Avm1_callMethodArgs(vm, key, "removeListener", 1, &ears, &r);
+	Avm1Movie_key(vm, root, 32, 32, true);
+	if (strcmp(hostLog, "E0-E0-E0-") != 0 || early || any_to_num(Avm1_getMemberPlain(root, "k", &h)) != 1 || any_to_num(code) != 32 ||
+		any_to_num(Avm1_getMemberPlain(st, "width", &h)) != 640) {
+		printf("listeners: %s, early %d, k %g, code %g, width %g\n", hostLog, early, any_to_num(Avm1_getMemberPlain(root, "k", &h)), any_to_num(code),
+			any_to_num(Avm1_getMemberPlain(st, "width", &h)));
+		return false;
+	}
+	return true;
+}
+
+/* LoadVars, setInterval, escape: there were none (Bloons reads its levels with LoadVars.decode: an empty sky, 2026-12-22) */
+static bool check_avm1_host(void)
+{
+	Avm1 *vm = Avm1_new();
+	uint32_t h = 0;
+	Any vars, text = any_str("name=First+one&0-3=12&note=%C3%A7+%26&empty"), r;
+	if (!Avm1_newObjectArgs(vm, "LoadVars", 0, NULL, &vars) || vars.tag != ANY_T_OBJ || !Avm1_callMethodArgs(vm, vars, "decode", 1, &text, &r) ||
+		strcmp(any_String(Avm1_getMemberPlain(vars, "name", &h)), "First one") != 0 || strcmp(any_String(Avm1_getMemberPlain(vars, "0-3", &h)), "12") != 0 ||
+		strcmp(any_String(Avm1_getMemberPlain(vars, "note", &h)), "\xC3\xA7 &") != 0) {
+		printf("LoadVars.decode did not make the members\n");
+		return false;
+	}
+	Avm1_callMethodArgs(vm, vars, "toString", 0, NULL, &r);
+	if (strcmp(any_String(r), "name=First%20one&0%2D3=12&note=%C3%A7%20%26&empty=") != 0) {
+		printf("LoadVars.toString: %s\n", any_String(r));
+		return false;
+	}
+	Any root = Avm1Clip_new(vm, ANY_UNDEF, "base"), id;
+	Any fn = Avm1_nativeFunction("called", host_called);
+	Any every[] = {root, any_str("tick"), any_num(1), any_num(4), any_num(5)}, url = any_str("http://nowhere/");
+	Avm1_setMemberPlain(root, "tick", fn, &h);
+	Avm1_setMemberPlain(vars, "onLoad", fn, &h);
+	int32_t saved = As3_fixedClockMs;
+	As3_fixedClockMs = 1000;
+	Avm1_callFunctionArgs(vm, "setInterval", 5, every, &id);
+	Avm1_callMethodArgs(vm, vars, "load", 1, &url, &r);
+	hostCalls = 0;
+	for (int i = 0; i < 3; i++) {
+		As3_fixedClockMs += 100;
+		Avm1Movie_advance(vm, root);
+	}
+	int before = hostCalls;
+	Avm1_callFunctionArgs(vm, "clearInterval", 1, &id, &r);
+	As3_fixedClockMs += 100;
+	Avm1Movie_advance(vm, root);
+	As3_fixedClockMs = saved;
+	if (before != 103 || hostCalls != 103) {
+		printf("three ticks and one failed load gave %d, after clearInterval %d; expected 103\n", before, hostCalls);
+		return false;
+	}
+	return true;
+}
+
 /* @avm1_extra: the target changes during a block. The clip running it must come back afterwards. */
 static int check_avm1_extra(int argc, char **argv)
 {
@@ -772,6 +1282,9 @@ static int check_avm1_extra(int argc, char **argv)
 		return 1;
 	}
 	if (!check_avm1_forin()) {
+		return 1;
+	}
+	if (!check_avm1_button_clip() || !check_avm1_pick() || !check_avm1_function_clip() || !check_avm1_field_variable() || !check_avm1_depths() || !check_avm1_host() || !check_avm1_functions() || !check_avm1_listeners() || !check_avm1_save_object()) {
 		return 1;
 	}
 	Avm1 *vm = Avm1_new();
@@ -792,6 +1305,23 @@ static int check_avm1_extra(int argc, char **argv)
 			any_to_num(List_get(next.u.p, 0)) != 8 ||
 			!Avm1_callMethodArgs(av, args, "callee", 1, &arg, &next) || next.tag != ANY_T_OBJ) {
 			printf("AVM1 arguments.callee missing or not callable\n");
+			return 1;
+		}
+		/* a call that never asks for callee makes its list only: no table of properties, no entry in the table of all Arrays */
+		size_t before = as3_allocated;
+		for (int i = 0; i < 1000; i++) {
+			Avm1_callFunctionArgs(av, "savedArgs", 1, &arg, &args);
+		}
+		size_t each = (as3_allocated - before) / 1000;
+		before = as3_allocated;
+		for (int i = 0; i < 1000; i++) {
+			Avm1_callFunctionArgs(av, "savedArgs", 1, &arg, &args);
+			Avm1_getMemberPlain(args, "callee", &h);
+		}
+		size_t asked = (as3_allocated - before) / 1000;
+		printf("a call makes %lu bytes, with callee asked %lu\n", (unsigned long)each, (unsigned long)asked);
+		if (each + 48 > asked) {
+			printf("every call makes callee a property\n");
 			return 1;
 		}
 	}
@@ -857,8 +1387,17 @@ static int check_avm1_extra(int argc, char **argv)
 		return 1;
 	}
 	static const unsigned char drop[] = {0x25, 0};
+	Any own = any_num(1), none; /* (RemoveSprite leaves a clip of the timeline until swapDepths moves it: check_avm1_depths) */
+	uint32_t swapHint = 0;
+	List_push(vm->stack, any_str("child"));
+	if (!Avm1_run(vm, drop, sizeof drop) || Dict_get(root.u.p, any_str("child")).tag != ANY_T_OBJ) {
+		printf("RemoveSprite took a clip of the timeline\n");
+		return 1;
+	}
+	Avm1_callMethodPlain(vm, kid, "swapDepths", 1, &own, &none, &swapHint);
 	List_push(vm->stack, any_str("child"));
 	if (!Avm1_run(vm, drop, sizeof drop) || Dict_get(root.u.p, any_str("child")).tag != ANY_T_UNDEF) {
+		printf("RemoveSprite did not remove a clip\n");
 		return 1;
 	}
 

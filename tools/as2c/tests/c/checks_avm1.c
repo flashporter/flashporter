@@ -121,6 +121,11 @@ static int check_avm1(int argc, char **argv)
 	Avm1 *sv2 = Avm1_new(); /* AS2 Sound over the platform hooks */
 	sv2->sound = &testSound;
 	if (!Avm1_run(sv2, soundprog, sizeof soundprog) || soundPlays != 1 || soundLastVolume != 50) { printf("Sound did not work (%d %d)\n", soundPlays, soundLastVolume); return 1; }
+	/* StopSounds: every voice, and the code after it runs (Lume's "Return to Main Menu" stopped there, 2026-12-22) */
+	static const unsigned char stopSounds[] = {0x09, 0x96, 0x05, 0x00, 0x00, 'a', 'f', 't', 0x00, 0x96, 0x05, 0x00, 0x07, 0x01, 0x00, 0x00, 0x00, 0x1D};
+	if (!Avm1_run(sv2, stopSounds, sizeof stopSounds) || soundStops != 1 || sv2->activeSounds->length != 0 ||
+		any_to_num(Avm1_getVarName(sv2, "aft")) != 1) { printf("StopSounds did not work (%d)\n", soundStops); return 1; }
+	soundStops = 0;
 	/* Verify sec->ms offset conversion, loops normalization, Sound.position, and onSoundComplete polling. */
 	static const unsigned char soundprog2[] = {
 		0x96, 0x0C, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x53, 0x6F, 0x75, 0x6E, 0x64, 0x00, 0x40,

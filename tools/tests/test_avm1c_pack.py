@@ -110,7 +110,7 @@ class PlaceTextTests(unittest.TestCase):
         records = [(1, 7, b'act'), (0, 0, b'')]
         self.assertEqual(
             avm1c.place_text((2, 5, 7, 'txt', None), records, 'ev', emit, out, 200, blend=3, clip_depth=4),
-            '{2, 5, 7, "txt", 0, 0, 1, 1, 0, 0, ev, 2, 201, 3, 4, 0, 1, 0, 0, 1, NULL, 0}',
+            '{2, 5, 7, "txt", 0, 0, 1, 1, 0, 0, ev, 2, 201, 3, 4, 0, 1, 0, 0, 1, NULL, 0, 0, NULL}',
         )
         self.assertEqual(calls, [('ev_0', b'act'), ('ev_1', b'')])
         self.assertEqual(out, [
@@ -124,12 +124,28 @@ class PlaceTextTests(unittest.TestCase):
         ]
         self.assertEqual(
             avm1c.place_text((0, 0, 0, None, (1, 1, 1, 2, 0, 0)), [], 'ev', emit, out, None, filters=filters),
-            '{0, 0, 0, NULL, 0, 0, 1.41421356237, 2.2360679775, 45, 1, NULL, 0, 0, 0, 0, 1, 1, 1, 1, 2, flt_ev, 2}',
+            '{0, 0, 0, NULL, 0, 0, 1.41421356237, 2.2360679775, 45, 1, NULL, 0, 0, 0, 0, 1, 1, 1, 1, 2, flt_ev, 2, 0, NULL}',
         )
         self.assertEqual(out, [
             'static const float fmat_ev_1[20] = {1.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};',
             'static const Avm1Filter flt_ev[] = {{1, 0x12345678u, 0x9ABCDEF0u, {0.5f, 1.0f}, NULL, 3}, {2, 0x0u, 0x0u, {}, fmat_ev_1, 1}};',
         ])
+
+
+    def test_colour_transform_back_to_plain(self):
+        # 2026-12-21: the last key of a colour tween (no colour) was left out, the clip stayed tinted
+        red, plain = (1, 0, 0, 1, 0, 0, 0, 0), (1, 1, 1, 0.5, 0, 0, 0, 0)
+        places = [(1, 5, 2, None, None), (2, 5, -1, None, None), (3, 5, -1, None, None), (3, 6, 2, None, None)]
+        self.assertEqual(avm1c.coloured_places(places, {0: red, 1: plain, 2: plain, 3: plain}), {0, 1})
+
+    def test_place_text_emits_cxform_and_picture_id(self):
+        out = []
+        row = avm1c.place_text((1, 1, 2, None, None), [], 'ev', lambda n, b: 'x', out, None,
+                               cxform="cx_ev", picture=9)
+        self.assertEqual(
+            row,
+            '{1, 1, 2, NULL, 0, 0, 1, 1, 0, 0, NULL, 0, 0, 0, 0, 0, 1, 0, 0, 1, NULL, 0, 9, cx_ev}',
+        )
 
 
 if __name__ == '__main__':
