@@ -518,6 +518,25 @@ class ExportTest(unittest.TestCase):
             self.assertEqual((kind, picture.get("3f")), (export_timeline.PICTURE, (0.0, 0.0, 1.0)))
             self.assertTrue((Path(tmp) / "out" / "1.argb").exists())
 
+    def test_scenes_of_the_main_timeline(self):
+        # two scenes, the second from frame 2 on; frame offsets are EncodedU32 numbers (200 takes two bytes)
+        names = fx.tag(86, bytes([3, 0]) + b"Intro\0" + bytes([1]) + "Oyun ğ".encode() + b"\0" + bytes([0xC8, 0x01]) + b"Far\0" + bytes([0]))
+        shown = [fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.place2(1, 1, fx.matrix()), fx.show_frame()]
+        with tempfile.TemporaryDirectory() as tmp:
+            for tags, want in (([names, *shown, fx.show_frame()], [(1, "Intro"), (2, "Oyun ğ")]), (shown, []),
+                               ([fx.tag(86, bytes([1, 0]) + b"Scene 1\0\0"), *shown], [])):
+                swf = Path(tmp) / "t.swf"
+                swf.write_bytes(fx.swf(tags))
+                export_timeline.export(swf, Path(tmp) / "out", warn=self.fail)
+                root = read_timeline(Path(tmp) / "out" / "timeline.bin")[2][0][1]
+                frames, _ = root.get("HH")
+                for _ in range(frames):
+                    root.frame()
+                self.assertEqual(root.get("H"), 0)  # no sounds
+                found = [(root.get("H"), root.utf()) for _ in range(root.get("H"))] if root.at < len(root.data) else []
+                self.assertEqual(found, want)  # one past the last frame is left out, one scene is not written
+        self.assertEqual(export_timeline.scene_list(b"\x02\x00Intro\x00\x01Cut"), [(1, "Intro")])
+
     def test_a_frame_holds_only_what_changed(self):
         # GROW CUBE's cube: 1029 frames of up to 820 placements, 2621 of them new or moved. Written whole (version 1)
         # that was 835 000 places and 38 MB in the program's memory. Here: a still child (depth 1) all the way, a

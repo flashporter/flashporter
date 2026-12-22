@@ -56,7 +56,7 @@ package flash.display
 			_target = target;
 			_c = c;
 			if (target is MovieClip) {
-				(target as MovieClip).setSwfTimeline(c.frames.length, c.labelNames, c.labelFrames, show);
+				(target as MovieClip).setSwfTimeline(c.frames.length, c.labelNames, c.labelFrames, show, c.sceneNames, c.sceneFrames);
 				(target as MovieClip).setSwfDraw(draw, dropPictures);
 				(target as MovieClip).setSwfQuiet(!named(c));
 			} else {

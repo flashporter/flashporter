@@ -374,6 +374,14 @@ package flash.display
 						c.sounds[at] = [];
 					c.sounds[at].push(start);
 				}
+				if (data.position < c.end) {
+					c.sceneNames = [];
+					c.sceneFrames = [];
+					for (i = data.readUnsignedShort(); i > 0; i--) {
+						c.sceneFrames.push(data.readUnsignedShort());
+						c.sceneNames.push(data.readUTF());
+					}
+				}
 			} else if (c.kind == SwfCharacter.BUTTON) {
 				c.states = [];
 				for (i = 0; i < 4; i++)

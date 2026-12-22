@@ -72,6 +72,31 @@ def utf(text):
     return struct.pack(">H", len(data)) + data
 
 
+def scene_list(body):
+    """[(first frame, name)] of a DefineSceneAndFrameLabelData, frames counted from 1; what is cut short is left out"""
+    at, out = 0, []
+
+    def number():  # EncodedU32: 7 bits a byte, the low ones first
+        nonlocal at
+        value = shift = 0
+        while True:
+            b = body[at]
+            at += 1
+            value |= (b & 0x7F) << shift
+            shift += 7
+            if b < 0x80 or shift > 28:
+                return value
+    try:
+        for _ in range(number()):
+            first = number()
+            end = body.index(b"\0", at)
+            out.append((first + 1, body[at:end].decode("utf-8", "replace")))
+            at = end + 1
+    except (IndexError, ValueError):
+        pass
+    return sorted(out, key=lambda s: s[0])
+
+
 class Swf:
     def __init__(self, path):
         self.m = movie.read_movie(path)
@@ -84,6 +109,7 @@ class Swf:
         self.edits = {}   # id -> body of DefineEditText
         self.classes = {}  # id -> SymbolClass name
         self.exports = {}  # id -> ExportAssets name
+        self.scenes = []   # (first frame, name) of the main timeline's scenes: DefineSceneAndFrameLabelData
         self.sounds = {}   # id -> (format, rate, is16, channels, sample_count, raw) of DefineSound
         self.errors = []   # malformed tags read past: export() warns about each
         self.placing = {}  # placements that could not be read (states): the same, at the end
@@ -117,6 +143,8 @@ class Swf:
                 self.texts[struct.unpack_from("<H", t.body, 0)[0]] = (t.code, t.body)
             elif t.code == 37:
                 self.edits[struct.unpack_from("<H", t.body, 0)[0]] = t.body
+            elif t.code == 86:
+                self.scenes = scene_list(t.body)
             elif t.code == 14 and len(t.body) >= 7:  # DefineSound: id, format (4 bits) rate (2) 16 bit (1) stereo (1), samples
                 sid, how, scount = struct.unpack_from("<HBI", t.body, 0)
                 rate = (5512, 11025, 22050, 44100)[(how >> 2) & 3]
@@ -799,6 +827,10 @@ def export_movie(swf_path, base, out_dir, records, count, written, warn, sounds_
                 data += b"".join(struct.pack(">H", n) + utf(name) for n, name in labels)
                 data += b"".join(changes)
                 data += sound_events(swf, char, used, warn, base)
+                if char == 0:
+                    scenes = [s for s in swf.scenes if s[0] <= len(changes)]
+                    if len(scenes) > 1 and scenes[0][0] == 1:
+                        data += struct.pack(">H", len(scenes)) + b"".join(struct.pack(">H", n) + utf(name) for n, name in scenes)
                 kind = SPRITE
                 count["sprites"] += 1
             elif char in m.buttons:

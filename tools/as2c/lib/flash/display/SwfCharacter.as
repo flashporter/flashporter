@@ -50,6 +50,8 @@ package flash.display
 		public var sounds:Array;
 		public var labelNames:Array;
 		public var labelFrames:Array;
+		public var sceneNames:Array; // of the main timeline when it has more than one scene, and their first frames
+		public var sceneFrames:Array;
 		// BUTTON: [up, over, down, hit], each [SwfPlace]
 		public var states:Array;
 		// EDITTEXT, and a static text's characters (FORM_TEXT)

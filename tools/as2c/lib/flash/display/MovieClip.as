@@ -54,7 +54,8 @@ package flash.display
 			super();
 		}
 
-		public function get currentFrame():int { return _frame; }
+		// the frame in the current scene
+		public function get currentFrame():int { return _sceneFrom == null || _sceneFrom.length < 2 ? _frame : _frame - _sceneFrom[sceneAt()] + 1; }
 		public function get totalFrames():int { return _frames; }
 		public function get framesLoaded():int { return _frames; }
 		public function get isPlaying():Boolean { return _playing; }
@@ -64,13 +65,15 @@ package flash.display
 		{
 			_frames = frames > 1 ? frames : 1;
 			_frame = 1;
-			currentScene = new Scene("Scene 1", [], _frames);
-			scenes = [currentScene];
+			_scenes = [new Scene("Scene 1", [], _frames)];
+			_sceneFrom = [1];
 			moving();
 		}
 
 		// SwfClip: the clip is a symbol's, with frames of content (frame 1 is shown now)
-		public function setSwfTimeline(frames:int, labelNames:Array, labelFrames:Array, show:Function):void
+		// sceneNames, sceneFrom: of a timeline with several scenes, their names and first frames
+		public function setSwfTimeline(frames:int, labelNames:Array, labelFrames:Array, show:Function, sceneNames:Array = null,
+			sceneFrom:Array = null):void
 		{
 			_frames = frames > 1 ? frames : 1;
 			_frame = 1;
@@ -78,11 +81,18 @@ package flash.display
 			_labelNames = labelNames;
 			_labelFrames = labelFrames;
 			// the clip's Scene for code that reads currentScene.labels (Shopping Cart Hero 3's PlayLoop)
-			var labels:Array = [];
-			for (var li:int = 0; labelNames != null && li < labelNames.length; li++)
-				labels.push(new FrameLabel(labelNames[li], labelFrames[li]));
-			currentScene = new Scene("Scene 1", labels, _frames);
-			scenes = [currentScene];
+			_scenes = [];
+			_sceneFrom = sceneFrom != null && sceneFrom.length > 1 ? sceneFrom : [1];
+			for (var s:int = 0; s < _sceneFrom.length; s++) {
+				var from:int = _sceneFrom[s];
+				var end:int = s + 1 < _sceneFrom.length ? _sceneFrom[s + 1] : _frames + 1;
+				var labels:Array = [];
+				for (var li:int = 0; labelNames != null && li < labelNames.length; li++) {
+					if (labelFrames[li] >= from && labelFrames[li] < end)
+						labels.push(new FrameLabel(labelNames[li], labelFrames[li] - from + 1));
+				}
+				_scenes.push(new Scene(_sceneFrom.length > 1 ? sceneNames[s] : "Scene 1", labels, end - from));
+			}
 			show(1);
 			moving();
 		}
@@ -199,24 +209,71 @@ package flash.display
 			}
 		}
 
-		private function frameOf(frame:Object):int
+		// the scene of the playhead's frame
+		private function sceneAt():int
 		{
+			var s:int = _sceneFrom.length - 1;
+			while (s > 0 && _sceneFrom[s] > _frame)
+				s--;
+			return s;
+		}
+
+		// the timeline's frame of a frame number or label. A number counts from the named scene's first frame, or the current
+		// one's; a label is looked for in that scene, then (no scene was named) in the others
+		private function frameOf(frame:Object, scene:String):int
+		{
+			var s:int = -1;
+			if (scene != null) {
+				for (var i:int = 0; _scenes != null && i < _scenes.length && s < 0; i++)
+					if ((_scenes[i] as Scene).name == scene)
+						s = i;
+				if (s < 0)
+					throw new ArgumentError("Error #2108: Scene " + scene + " was not found.", 2108);
+			} else if (_sceneFrom != null && _sceneFrom.length > 1) {
+				s = sceneAt();
+			}
+			var from:int = s < 0 ? 1 : _sceneFrom[s];
 			var f:int = 1;
 			if (!(frame is String))
-				f = int(frame);
-			else if (_labelNames != null && _labelNames.indexOf(frame) >= 0)
+				f = from - 1 + int(frame);
+			else if (s >= 0 && labelIn(s, frame as String) > 0)
+				f = from - 1 + labelIn(s, frame as String);
+			else if (scene == null && _labelNames != null && _labelNames.indexOf(frame) >= 0)
 				f = _labelFrames[_labelNames.indexOf(frame)];
 			else if (String(int(frame)) == frame)
-				f = int(frame);
+				f = from - 1 + int(frame);
+			else
+				f = from;
 			return f < 1 ? 1 : (f > _frames ? _frames : f);
+		}
+
+		private function labelIn(s:int, name:String):int
+		{
+			for each (var label:FrameLabel in (_scenes[s] as Scene).labels)
+				if (label.name == name)
+					return label.frame;
+			return 0;
+		}
+
+		// to the first frame of the next or the previous scene, playing or stopped as it was; at the last or first: nothing
+		public function nextScene():void { toScene(1); }
+		public function prevScene():void { toScene(-1); }
+		private function toScene(by:int):void
+		{
+			if (_sceneFrom == null)
+				return;
+			var to:int = sceneAt() + by;
+			if (to < 0 || to >= _sceneFrom.length)
+				return;
+			goTo(_sceneFrom[to], _playing);
 		}
 
 		public function play():void { _playing = true; moving(); }
 		public function stop():void { _playing = false; moving(); }
 		public function nextFrame():void { goTo(_frame < _frames ? _frame + 1 : _frame, false); }
 		public function prevFrame():void { goTo(_frame > 1 ? _frame - 1 : _frame, false); }
-		public function gotoAndStop(frame:Object, scene:String = null):void { goTo(frameOf(frame), false); }
-		public function gotoAndPlay(frame:Object, scene:String = null):void { goTo(frameOf(frame), true); }
+		public function gotoAndStop(frame:Object, scene:String = null):void { goTo(frameOf(frame, scene), false); }
+		public function gotoAndPlay(frame:Object, scene:String = null):void { goTo(frameOf(frame, scene), true); }
 
 		// Flash Player: a clip that its own frame script sends to a frame goes there after the script, with the state of the
 		// last goto, whatever stop() or play() the script calls after it; until then the script sees the frame it is on
@@ -359,11 +416,11 @@ package flash.display
 			}
 		}
 
-		// the label of the playhead's frame, or of the last labelled frame before it
+		// the label of the playhead's frame, or of the last labelled frame of the scene before it
 		public function get currentLabel():String
 		{
 			var out:String = null;
-			var best:int = 0;
+			var best:int = _sceneFrom != null ? _sceneFrom[sceneAt()] : 0;
 			for (var i:int = 0; _labelNames != null && i < _labelNames.length; i++) {
 				if (_labelFrames[i] <= _frame && _labelFrames[i] >= best) {
 					best = _labelFrames[i];
@@ -376,7 +433,7 @@ package flash.display
 		// the FrameLabels of the scene; none: an empty Array, never null
 		public function get currentLabels():Array
 		{
-			return currentScene is Scene ? (currentScene as Scene).labels.concat() : [];
+			return _scenes != null ? currentScene.labels.concat() : [];
 		}
 
 		public function get currentFrameLabel():String
@@ -386,8 +443,16 @@ package flash.display
 			return _labelNames[_labelFrames.indexOf(_frame)];
 		}
 
-		public var currentScene:Object;
-		public var scenes:Array = [];
+		private var _scenes:Array;
+		private var _sceneFrom:Array; // the first frame of each
+
+		// a clip the code made has one scene without a name
+		public function get currentScene():Scene
+		{
+			return _scenes != null ? _scenes[sceneAt()] : new Scene("", [], _frames);
+		}
+
+		public function get scenes():Array { return _scenes != null ? _scenes.concat() : [currentScene]; }
 		public var trackAsMenu:Boolean = false;
 	}
 }

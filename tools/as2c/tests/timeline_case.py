@@ -65,7 +65,10 @@ def movie():
                    fx.sprite(7, [fx.place2(1, 1, fx.matrix(), clip=2), fx.show_frame()]), fx.tag(14, mp3),
                    fx.sprite(8, voice, frames=4), fx.sprite(14, [fx.show_frame()]), fx.sprite(4, panel),
                    fx.tag(60, struct.pack("<4H2B", 16, 2, 32, 32, 0, 2)), fx.sprite(17, film, frames=2), fx.place2(17, 4, fx.matrix()),
-                   fx.symbol_class([(4, "SwfPanelCase"), (14, "SwfParentCase")]), fx.show_frame()])
+                   fx.symbol_class([(4, "SwfPanelCase"), (14, "SwfParentCase")]), fx.show_frame(),
+                   # the main timeline: three frames in two scenes (T_Scenes)
+                   fx.tag(86, bytes([2, 0]) + b"Intro\0" + bytes([1]) + b"Game\0" + bytes([1, 2]) + b"boss\0"),
+                   fx.show_frame(), label("boss"), fx.show_frame()])
 
 
 def write(folder):
