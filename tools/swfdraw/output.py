@@ -8,6 +8,7 @@ The .argb header (flash/flash.c embed_read): u32 width with flags, u32 height.
   bit 31   run-length coded: 0x80000000|n then a pixel = n copies, n then n
            pixels = literals (tools/port.py rle_pixels)
   bit 30   a palette: u32 colours, the colours (ARGB), then an index byte a pixel
+  bits 31 and 30   a palette for each square of 32x32 pixels: u32 colours, then the block of tools/argb_squares.py
   bit 29   ARGB_CHECKED: "a converter that tries the palette made this"
   bit 28   deflated: [u32 deflated bytes][u32 bytes][raw deflate] of what follows
            the header (and the palette)
@@ -16,13 +17,20 @@ The .argb header (flash/flash.c embed_read): u32 width with flags, u32 height.
 A pixel is ARGB in a little-endian u32: (a << 24) | (r << 16) | (g << 8) | b.
 """
 import struct
+import sys
 import zlib
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+import argb_squares  # noqa: E402
 
 ARGB_RLE = 0x80000000
 ARGB_PALETTE = 0x40000000
 ARGB_CHECKED = 0x20000000
 ARGB_DEFLATE = 0x10000000
 ARGB_WIDTH = 0x0FFFFFFF
+ARGB_DIRECT = 16384  # pixels, as tools/port.py: deflated without run-length codes from here on (they need a second block
+# while the picture is read: Lume at 64 MB had no room for it, 2026-12-22)
 
 
 # --- PNG -----------------------------------------------------------------------
@@ -174,8 +182,9 @@ def _deflated(data):
 
 
 def argb_bytes(w, h, rgba, rle=True, palette=True, deflate=True):
-    """The runtime's picture: the palette when it fits in 256 colours, else
-    run-length codes, else the plain pixels; deflated when asked."""
+    """The runtime's picture: the palette when it fits in 256 colours, else a palette a square
+    (tools/argb_squares.py), else run-length codes (a small one, or one not deflated), else the plain pixels;
+    deflated when asked."""
     if not (1 <= w <= ARGB_WIDTH and 1 <= h <= 0xFFFFFFFF):
         raise ValueError("a %dx%d .argb picture does not fit its header" % (w, h))
     if len(rgba) != w * h * 4:
@@ -197,7 +206,11 @@ def argb_bytes(w, h, rgba, rle=True, palette=True, deflate=True):
         return (struct.pack("<III", w | ARGB_PALETTE | ARGB_CHECKED | flag, h, len(pal))
                 + struct.pack("<%dI" % len(pal), *pal)
                 + pack(bytes(colours[p] for p in px)))
-    if rle:
+    block = argb_squares.squares_block(px, w, h) if palette else None
+    if block is not None:
+        count = struct.unpack_from("<I", block)[0] & 0x7FFFFFFF
+        return struct.pack("<III", w | ARGB_RLE | ARGB_PALETTE | checked | flag, h, count) + pack(block)
+    if rle and not (deflate and w * h >= ARGB_DIRECT):
         tokens = rle_pixels(px)
         return struct.pack("<II", w | ARGB_RLE | checked | flag, h) + pack(struct.pack("<%dI" % len(tokens), *tokens))
     return struct.pack("<II", w | checked | flag, h) + pack(struct.pack("<%dI" % len(px), *px))

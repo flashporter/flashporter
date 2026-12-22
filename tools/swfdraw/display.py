@@ -13,6 +13,11 @@ A morph shape placement is drawn at its PlaceObject2/3 ratio (0 without one).
 import math
 from dataclasses import dataclass, replace
 
+try:
+    import numpy as np
+except ImportError:
+    np = None  # raster.py then never calls row()
+
 import morph
 import raster
 import shape
@@ -122,7 +127,7 @@ def _tag(tag, dl, n, errors):
         if f & 0x0200:  # blend mode
             rec.blend = c.u8()
             rec.blend_set = True
-        if f & 0x0400:  # bitmap cache
+        if f & 0x0400 and c.left() > 0:  # bitmap cache (Flash CS3 leaves its byte out)
             c.u8()
         if f & 0x2000:  # visible
             rec.visible = c.u8() != 0
@@ -398,6 +403,54 @@ class GradientPaint:
             t = _focal_t(gx, gy, self.grad.focal)
         return apply_cx(self.cx, _ramp(self.grad.stops, _spread(t, self.grad.spread)))
 
+    def row(self, xs, y):
+        """at() for an array of x: the same arithmetic in the same order, so the same colours"""
+        gx, gy = apply(self.inv, xs, y)
+        if self.grad.kind == "linear":
+            t = (gx + G_HALF) / G_SPAN
+        elif self.grad.kind == "radial":  # (NumPy's hypot rounds the last bit differently)
+            t = np.fromiter(map(math.hypot, gx.tolist(), gy.tolist()), float, len(xs)) / G_HALF
+        else:
+            t = np.array([_focal_t(a, b, self.grad.focal) for a, b in zip(gx.tolist(), gy.tolist())])
+        if self.grad.spread == 2:
+            t = t % 1.0
+        elif self.grad.spread == 1:
+            t = t % 2.0
+            t = np.where(t > 1.0, 2.0 - t, t)
+        return _cx_row(self.cx, _ramp_row(self.grad.stops, t))
+
+
+def _ramp_row(stops, t):
+    """_ramp for an array of t"""
+    out = np.zeros((len(t), 4), np.int64)
+    if not stops:
+        return out
+    ratio = np.where(t <= 0, 0.0, np.where(t >= 1, 1.0, t)) * 255.0
+    out[:] = stops[-1][1:]
+    left = np.ones(len(t), bool)
+    for i, stop in enumerate(stops):
+        here = left & (ratio <= stop[0])
+        left &= ~here
+        if i == 0:
+            out[here] = stop[1:]
+        elif here.any():
+            r0, span = stops[i - 1][0], stop[0] - stops[i - 1][0]
+            k = (ratio[here] - r0) / (span if span > 1e-9 else 1e-9)
+            c0, c1 = stops[i - 1][1:], stop[1:]
+            for j in range(4):
+                out[here, j] = (c0[j] * (1 - k) + c1[j] * k + 0.5).astype(np.int64)
+    return out
+
+
+def _cx_row(cx, c):
+    """apply_cx for an array of colours"""
+    if cx == IDENTITY_CX:
+        return c
+    out = np.empty_like(c)
+    for j in range(4):
+        out[:, j] = np.clip(c[:, j] * cx[j] + cx[j + 4] + 0.5, 0, 255).astype(np.int64)
+    return out
+
 
 def _spread(t, mode):
     """the gradient's spread: pad (0), reflect (1), repeat (2)"""
@@ -427,6 +480,19 @@ class BitmapPaint:
             return (0, 0, 0, 0)
         o = (iy * self.bm.width + ix) * 4
         return apply_cx(self.cx, tuple(self.bm.rgba[o:o + 4]))
+
+    def row(self, xs, y):
+        """at() for an array of x"""
+        w, h = self.bm.width, self.bm.height
+        bx, by = apply(self.inv, xs, y)
+        ix, iy = np.floor(bx).astype(np.int64), np.floor(by).astype(np.int64)
+        pixels = np.frombuffer(self.bm.rgba, np.uint8).reshape(-1, 4)
+        if self.repeat:
+            return _cx_row(self.cx, pixels[(iy % h) * w + ix % w].astype(np.int64))
+        inside = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
+        out = np.zeros((len(xs), 4), np.int64)
+        out[inside] = _cx_row(self.cx, pixels[iy[inside] * w + ix[inside]].astype(np.int64))
+        return out
 
 
 def _focal_t(gx, gy, focal):

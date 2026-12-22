@@ -289,9 +289,10 @@ def linear_fill(stops, matrix_bytes):
     return write
 
 
-def newstyles_shape(sid, box1, box2, shift=(500, 500)):
+def newstyles_shape(sid, box1, box2, shift=(500, 500), line=0):
     """A Shape3 with two style sets: the second (StateNewStyles) starts at an
-    odd bit position, so its arrays must be read from the next byte boundary."""
+    odd bit position, so its arrays must be read from the next byte boundary.
+    line: the first set has a black line of that width too."""
     b = Bits()
     le16(b, sid)
     for byte in rect(0, 2500, 0, 2500):
@@ -300,25 +301,32 @@ def newstyles_shape(sid, box1, box2, shift=(500, 500)):
     b.write(0x00, 8)
     for v in (255, 0, 0, 255):
         b.write(v, 8)
-    b.write(0, 8)  # no lines
+    b.write(1 if line else 0, 8)
+    if line:
+        for v in (line & 255, line >> 8, 0, 0, 0, 255):
+            b.write(v, 8)
     b.write(1, 4)
-    b.write(0, 4)
+    b.write(1 if line else 0, 4)
     # a move + fill1 record, then the first contour
     b.write(0, 1)
-    b.write(0x01 | 0x04, 5)
+    b.write(0x01 | 0x04 | (0x08 if line else 0), 5)
     b.write(1, 5)  # moveBits
     b.signed(0, 1)
     b.signed(0, 1)
     b.write(1, 1)  # fill1 = 1
+    if line:
+        b.write(1, 1)
     _rect_edges(b, box1)
     # move + fill0 + fill1 + newStyles: 15 bits, so the arrays start mid-byte
     b.write(0, 1)
-    b.write(0x01 | 0x02 | 0x04 | 0x10, 5)
+    b.write(0x01 | 0x02 | 0x04 | 0x10 | (0x08 if line else 0), 5)
     b.write(12, 5)  # moveBits
     b.signed(shift[0], 12)
     b.signed(shift[1], 12)
     b.write(0, 1)  # fill0 = 0
     b.write(0, 1)  # fill1 = 0
+    if line:
+        b.write(0, 1)
     b.align()      # the arrays are written from the next byte boundary
     b.write(1, 8)  # one fill: blue
     b.write(0x00, 8)
@@ -724,6 +732,17 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(pixel(rgba, w, 10, 10), (255, 0, 0, 255))
         self.assertEqual(pixel(rgba, w, 70, 70), (255, 0, 0, 255))
 
+    def test_lines_of_a_lower_layer(self):
+        """The lines of the first style set lie under the fills of the second (StateNewStyles is a layer): they were
+        drawn last of all, and Battle Panic's white letters were black (2026-12-22)."""
+        import shape
+        record = newstyles_shape(1, (0, 0, 1000, 1000), (500, 500, 1500, 1500), line=200)
+        body = record[6:] if record[0] & 0x3F == 0x3F else record[2:]
+        got = shape.read_shape(32, body)
+        self.assertEqual(got.warnings, [])
+        self.assertEqual([("line", p.line.color) if p.line else ("fill", p.fill.color) for p in got.paths],
+                         [("fill", (255, 0, 0, 255)), ("line", (0, 0, 0, 255)), ("fill", (0, 0, 255, 255))])
+
     def test_newstyles_midbyte(self):
         # the second style set starts at an odd bit: its arrays are byte-aligned
         m = load(swf([newstyles_shape(1, (0, 0, 1000, 1000), (500, 500, 2500, 2500))]))
@@ -840,6 +859,17 @@ class CxformTest(unittest.TestCase):
 
 
 class SpriteTest(unittest.TestCase):
+    def test_a_cached_bitmap_flag_without_its_byte(self):
+        # Flash CS3 writes HasCacheAsBitmap and no byte for it: the object was dropped without a word (Relic of War's
+        # button on the disclaimer, its tag as it is in the SWF)
+        import types
+        import display
+        body = bytes.fromhex("26050a0074011ca283ed00706c6179427574746f6e000100253333ff00000000000000001f9201000000020000"
+                             "0121")
+        errors = []
+        items = list(display.states([[types.SimpleNamespace(code=70, body=body)]], errors))[0]
+        self.assertEqual(([(i.char, i.depth, i.name) for i in items], errors), ([(372, 10, "playButton")], []))
+
     def _two(self, blue_depth, red_depth):
         inner = [
             place2(2, blue_depth, matrix(tx=500, ty=500)),
@@ -1200,6 +1230,25 @@ class OutputTest(unittest.TestCase):
         w, h, px = decode_argb(data)
         self.assertEqual((w, h), (20, 20))
         self.assertEqual(px, output.argb_pixels(bytes(rgba)))
+
+    def test_argb_large(self):
+        # as tools/port.py convert_png (a timeline's pictures kept their run-length codes, and Lume had no room to read them)
+        w, h = 160, 128
+        many = bytes(v for y in range(h) for x in range(w) for v in (x * 7 % 256, y * 5 % 256, x ^ y, 255))
+        data = output.argb_bytes(w, h, many)
+        word, high, _packed, plain = struct.unpack_from("<4I", data)
+        self.assertEqual((word & 0x03FFFFFF, high, plain), (w, h, w * h * 4))
+        self.assertEqual(word & (output.ARGB_RLE | output.ARGB_PALETTE), 0)
+        pixels = zlib.decompressobj(-15).decompress(data[16:])
+        self.assertEqual(list(struct.unpack("<%dI" % (w * h), pixels)), output.argb_pixels(many))
+        # few colours in each square of 32x32, many in all: a palette a square
+        squares = bytes(v for y in range(h) for x in range(w) for v in (x // 32 * 40 + x % 8, y // 32 * 40 + y % 8, 7, 255))
+        data = output.argb_bytes(w, h, squares)
+        word, high, count, _packed, plain = struct.unpack_from("<5I", data)
+        self.assertEqual(word & (output.ARGB_RLE | output.ARGB_PALETTE), output.ARGB_RLE | output.ARGB_PALETTE)
+        block = zlib.decompressobj(-15).decompress(data[20:])
+        self.assertEqual((count, len(block)), (64 * 20, plain))
+        self.assertEqual(block, output.argb_squares.squares_block(output.argb_pixels(squares), w, h))
 
     def test_argb_runs(self):
         rgba = bytes([10, 20, 30, 255]) * 10

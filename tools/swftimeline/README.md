@@ -14,6 +14,13 @@ reads it with `flash.display.SwfTimeline` (`tools/as2c/lib`). Both SymbolClass a
 The exporter visits each timeline once per pass and shares unchanged placements across frames.
 A move creates a new placement record so the previous frame keeps its transform.
 
+A SWF inside the game's code (`port.json` `"translated": {"embedded": true}`) goes into the same folder: its ids, pictures
+and sounds are moved up by a base (`export(..., more=[(swf, base)])`), and the program gets a small SWF with only the
+header and that base (`stub`), so `Loader.loadBytes` finds its main timeline.
+
+A picture larger than 1024x512, or longer than 1024 on a side, is cut into tiles (`LARGE_AREA`; `compact` cuts at
+`TILE_AREA`). A character that has a picture for a language in `port/lang/pictures` stays whole (`whole`).
+
 Shapes, placed bitmaps and static texts become
 pictures (`<character id>.argb`), drawn at the largest scale they are placed with (1 to 3).
 
@@ -28,12 +35,17 @@ count times: u16 character id, u8 kind, u32 size, then size bytes:
   0 nothing
   1 picture   f32 x, f32 y (its top left corner in the character's space), f32 scale (picture pixels a pixel)
               then, for a static text or a morph shape, u8 form: 1 static text, followed by utf text (its
-              characters, a new line as \n), or 2 morph shape (SwfTimeline makes a StaticText or a MorphShape)
+              characters, a new line as \n), or 2 morph shape (SwfTimeline makes a StaticText or a MorphShape),
+              3 a shape with nothing to see (all alpha 0), only there for the pointer: its picture says where, or
+              4 where the pointer is on a shape whose bitmap or gradient has clear parts (Flash asks where it is filled):
+              f32 cells a pixel, u16 cells across, u16 down, u8 1 all of them, or 0 and a bit for each (lowest first)
   2 timeline  u16 frames, u16 labels; labels: u16 frame, utf name; then for each frame: entries, u16 count, u16 depths;
               then u16 count of sounds, each u16 frame (1-based), u16 sound, u8 flags (1 stop it, 2 not while it
               plays), u16 loops (1: once)
   3 button    entries four times: up, over, down, hit
   4 edit text f32 x, y, w, h; utf font; f32 size; u32 ARGB; u8 align; u16 flags; f32 leading; utf text
+  6 video     u16 base, u16 frames, u16 width, u16 height: frame n (a placement's ratio) is the character base + n in the
+              entries; its pictures are in `<character id>.vid` (video.py describes the file; flash/video_decode.c plays it)
 entries: u16 count, then:
   u16 depth, u16 character, u16 key, f32 a, b, c, d, tx, ty, u8 flags
   flags & 1: f32 red, green, blue, alpha multipliers, f32 red, green, blue, alpha offsets (0..255)
@@ -65,20 +77,23 @@ following blend mode. The AVM1 packer handles clip actions separately (see ../av
 
 ## Paged pictures
 
-Compact exports split pictures wider or taller than 512 pixels into 256-pixel cells.
+Compact exports split pictures wider or taller than 512 pixels, or of more than 65,536 (`TILE_AREA`: no block over 256 KB, for a
+64 MB console has no larger hole after some minutes of play), into 256-pixel cells. A picture of an earlier export that this
+one does not write is deleted.
 SWTL kind 5 starts with the same three floats as a picture, followed by the full
 raster width and height as two unsigned 16-bit values. Cells follow in row-major
 order. Each record stores the left and top offsets in bytes and the cropped width
 and height as two unsigned 16-bit values. All multi-byte values are big-endian.
 A zero extent means that the cell has no painted pixels. The renderer skips it.
 The early 16-byte variant has no cropping records. Its cells use the full area.
+The cells can be followed by form 4 of a picture (above).
 
 The index in _swf/<id>_<index>.argb starts at zero and counts empty cells too.
 The exporter keeps a transparent texel around painted regions where available.
 The renderer applies the same offsets to drawing and hit testing. Bounds use
 the original raster dimensions even when no tiles have been requested.
 The shared cache evicts least recently used pages at 128 entries or 12 MiB of
-decoded pixels. Queued GPU draws may still reference an evicted image until
+decoded pixels, but never one that this frame or the last one drew. Queued GPU draws may still reference an evicted image until
 the end of the frame. This limit excludes texture memory and decoder buffers.
 
 Point tests create one bit per texel from the decoded page on first use.

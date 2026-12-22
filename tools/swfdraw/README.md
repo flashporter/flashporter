@@ -2,7 +2,8 @@
 
 Draws one shape or sprite of a SWF as a picture, without the Free Flash
 Decompiler: the in-house replacement for the `ffdec -export sprite` step of
-`tools/port.py extract_swf_symbol`. Stdlib only (Python 3); Pillow is an
+`tools/port.py extract_swf_symbol`. The standard library is enough (Python 3);
+with NumPy the pixels are the same and made about 6 times faster. Pillow is an
 optional decoder for JPEG/GIF bitmaps when it is installed (the same
 dependency `tools/port.py convert_png` already has).
 
@@ -35,6 +36,7 @@ an empty picture prints `FAILED:` and exits 1.
 | `output.py` | a small PNG writer/reader and the runtime `.argb` writer |
 | `draw.py` | the command: bounds, device matrix, render, write |
 | `test_draw.py`, `test_morph_timeline.py` | unittest fixtures built in memory |
+| `test_raster_numpy.py` | NumPy's pixels are the plain Python's |
 | `test_gradient_math.py` | the gradient math of `display.py`: spread modes, color ramp, focal radial, color transform |
 | `test_contour_fill.py`, `test_raster_compositing.py` | `raster.py` on its own: fill rules, masks, compositing |
 | `test_matrix_cxform.py` | `swfread.py`'s matrix and CXFORM arithmetic |

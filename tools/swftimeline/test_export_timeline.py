@@ -8,6 +8,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import wave
 from pathlib import Path
 
@@ -161,7 +162,7 @@ class ExportTest(unittest.TestCase):
                                 "--out", str(generated)], check=True, capture_output=True)
                 rows = generated.read_text(encoding="utf8").split("places_0[] = {")[1].split("};")[0]
                 for frame, cid in enumerate(ids[1:], 2):
-                    self.assertRegex(rows, r"\{%d, 1, -1, [^\n]+, %d\}" % (frame, cid))
+                    self.assertRegex(rows, r"\{%d, 1, -1, [^\n]+, %d, NULL\}" % (frame, cid))
 
 
     def test_static_text_and_morph_shape_pictures_say_what_they_are(self):
@@ -227,6 +228,84 @@ class ExportTest(unittest.TestCase):
             r.get("3f")
             self.assertEqual(r.get("B"), export_timeline.FORM_MORPH)
 
+    def test_a_shape_that_is_only_there_for_the_mouse(self):
+        # filled with alpha 0: never seen, and the usual way to make a place that can be clicked. Its picture had no painted
+        # pixel, so nothing in Lume's rooms could be touched (2026-12-22). A half transparent one is an ordinary picture.
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            src = out / "hit.swf"
+            src.write_bytes(fx.swf([
+                fx.shape_tag(32, 7, (0, 0, 400, 200), color=(255, 102, 0, 0)), fx.shape_tag(32, 8, (0, 0, 400, 200), color=(255, 102, 0, 128)),
+                fx.shape_tag(32, 9, (0, 0, 40000, 400), color=(255, 102, 0, 0)),
+                fx.place2(7, 1), fx.place2(8, 2), fx.place2(9, 3), fx.show_frame()]))
+            for compact in (False, True):
+                info = export_timeline.export(src, out, warn=lambda msg: None, compact=compact)
+                self.assertEqual(info["skipped"], 0)
+                _, _, chars = read_timeline(out / "timeline.bin")
+                for char, form in ((7, 3), (9, 3), (8, None)):
+                    kind, r = chars[char]
+                    self.assertEqual(kind, export_timeline.PICTURE)
+                    r.get("3f")
+                    if form is not None:
+                        self.assertEqual(r.get("B"), form)
+                hit, seen = ((out / ("%d.argb" % c)).read_bytes() for c in (7, 8))
+                self.assertIn(b"\xff", hit[12:])  # painted, for the test of the pointer
+                self.assertNotEqual(hit, seen)
+
+    def test_the_transparent_part_of_a_fill_is_the_shape_for_the_mouse(self):
+        # Flash: the pointer is on a shape where it is filled, with whatever colour. The pieces of Lume's puzzle, a picture that is
+        # 84 % transparent, could be touched on their thin lines only (2026-12-22)
+        def record(shape, bitmaps=None):
+            return export_timeline.hit_area(shape, bitmaps or {}, 1.0)
+        Paint, Path_, Shape = export_timeline.shapes.Paint, export_timeline.shapes.Path, export_timeline.shapes.Shape
+        box = [(0, 0), (400, 0), (400, 200), (0, 200), (0, 0)]
+        half = [(0, 0), (400, 0), (0, 200), (0, 0)]
+
+        class Bitmap:
+            width = height = 2
+
+        clear, full = Bitmap(), Bitmap()
+        clear.rgba, full.rgba = bytes([9, 9, 9, 255, 0, 0, 0, 0] * 2), bytes([9, 9, 9, 255] * 4)
+        paint = Paint("bitmap", bitmap=5)
+        shape = Shape(1, (0, 400, 0, 200), [Path_(fill=paint, contours=[box])])
+        self.assertEqual(record(shape, {5: full}), b"")  # its picture says it all
+        self.assertEqual(record(shape, {5: clear}), struct.pack(">BfHHB", 4, 1.0, 20, 10, 1))  # the whole box
+        shape = Shape(1, (0, 400, 0, 200), [Path_(fill=paint, contours=[half])])
+        got = record(shape, {5: clear})
+        self.assertEqual(got[:10], struct.pack(">BfHHB", 4, 1.0, 20, 10, 0))
+        bits = got[10:]
+        self.assertEqual(len(bits), 25)
+        at = lambda x, y: bits[(y * 20 + x) >> 3] >> ((y * 20 + x) & 7) & 1
+        self.assertEqual([at(1, 1), at(18, 0), at(18, 8), at(2, 7)], [1, 1, 0, 1])
+        self.assertEqual(record(Shape(1, (0, 400, 0, 200), [Path_(fill=Paint("solid"), contours=[half])])), b"")
+
+    def test_a_mask_is_all_or_nothing(self):
+        # Flash: a vector mask shows what is under its fills, whatever their alpha. Lume's name on its menu, under a mask painted
+        # with alpha 128, was half as bright (2026-12-22). 7 and 10 only mask, 8 is also seen
+        colour = (0, 51, 0, 128)
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            src = out / "mask.swf"
+            box = (0, 0, 400, 200)
+            src.write_bytes(fx.swf([
+                fx.shape_tag(32, 7, box, color=colour), fx.shape_tag(32, 8, box, color=colour), fx.shape_tag(32, 9, box, color=colour),
+                fx.shape_tag(32, 10, box, color=(0, 51, 0, 0)), fx.sprite(20, [fx.place2(7, 1), fx.show_frame()]),
+                fx.place2(20, 1, clip=2), fx.place2(9, 2), fx.place2(8, 3, clip=4), fx.place2(8, 5), fx.place2(10, 6, clip=7), fx.show_frame()]))
+            pictures, keep = {}, export_timeline.shape_picture
+
+            def drawn(swf, char, *more):
+                got = keep(swf, char, *more)
+                pictures[char] = got[4]
+                return got
+            self.addCleanup(setattr, export_timeline, "shape_picture", keep)
+            export_timeline.shape_picture = drawn
+            for compact in (False, True):
+                export_timeline.export(src, out, warn=lambda msg: None, compact=compact)
+                middle = lambda c: pictures[c][3::4][5 * 20 + 9]
+                self.assertEqual([middle(c) for c in (7, 8, 9, 10)], [255, 128, 128, 255])
+                _, _, chars = read_timeline(out / "timeline.bin")
+                self.assertEqual(len(chars[10][1].data[chars[10][1].at:]), 12)  # (an ordinary picture: not form 3, which is never drawn)
+
     def test_exported_sprite_outside_root(self):
         # AS2 attachMovie can create a symbol that no display tag places.
         data = fx.swf([fx.sprite(42, [fx.show_frame()]), fx.sprite(43, [fx.show_frame()]),
@@ -283,6 +362,72 @@ class ExportTest(unittest.TestCase):
         rgba[-1] = 255
         self.assertEqual(export_timeline.tile_region(8, 6, rgba)[:4], (4, 2, 4, 4))
 
+    def test_large_shape(self):
+        # no texture of the console is wider than 1024: tiles in every export
+        for width, kind in ((1024, 1), (1100, 5)):
+            data = fx.swf([fx.shape_tag(32, 1, (0, 0, width * 20, 2000)), fx.place2(1, 1, fx.matrix()), fx.show_frame()])
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "wide.swf"
+                path.write_bytes(data)
+                export_timeline.export(path, tmp, warn=self.fail)
+                self.assertEqual(read_timeline(Path(tmp) / "timeline.bin")[2][1][0], kind)
+
+    def test_embedded_movies(self):
+        # the SWFs in a game's code share its timeline: their ids are above its own, their documents are there too
+        one = fx.swf([fx.shape_tag(32, 7, (0, 0, 400, 400)), fx.place2(7, 1, fx.matrix()), fx.show_frame()])
+        two = fx.swf([fx.shape_tag(32, 3, (0, 0, 800, 200)), fx.sprite(4, [fx.place2(3, 2, fx.matrix()), fx.show_frame()]),
+                      fx.place2(4, 1, fx.matrix()), fx.show_frame(), fx.show_frame()])
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / "one.swf", Path(tmp) / "two.bin"]
+            for path, data in zip(paths, (one, two)):
+                path.write_bytes(data)
+            placed = export_timeline.bases(paths)
+            self.assertEqual(placed, [(paths[0], 0), (paths[1], 8)])
+            export_timeline.export(paths[0], tmp, warn=self.fail, more=placed[1:])
+            table = read_timeline(Path(tmp) / "timeline.bin")[2]
+            self.assertEqual({k: v[0] for k, v in table.items()}, {0: 2, 7: 1, 8: 2, 11: 1, 12: 2})
+            self.assertEqual(sorted(p.name for p in Path(tmp).glob("*.argb")), ["11.argb", "7.argb"])
+            # each document places its own characters: u16 frames, u16 labels, u16 entries, then depth and character
+            self.assertEqual(struct.unpack_from(">2H", table[0][1].data, 6), (1, 7))
+            self.assertEqual(struct.unpack_from(">2H", table[8][1].data, 6), (1, 12))
+            self.assertEqual(struct.unpack_from(">2H", table[12][1].data, 6), (2, 11))
+            # its file in the package is a SWF of the same header that says which character is its document
+            stub = export_timeline.stub(paths[1], 8)
+            self.assertLess(len(stub), 48)
+            self.assertEqual(stub[-6:], b"FP\0\x08\0\0")
+            (Path(tmp) / "stub.swf").write_bytes(stub)
+            small, whole = export_timeline.Swf(Path(tmp) / "stub.swf"), export_timeline.Swf(paths[1])
+            self.assertEqual((small.m.width, small.m.height, small.rate), (whole.m.width, whole.m.height, whole.rate))
+
+    def test_a_video_keeps_the_numbers(self):
+        # Relic of War (2026-12-22): a movie with a video had every character moved up by the video's first frame's id, so
+        # no class found its symbol
+        data = fx.swf([fx.tag(60, struct.pack("<4H2B", 9, 2, 32, 32, 0, 2)),
+                       fx.shape_tag(32, 7, (0, 0, 400, 400)), fx.place2(7, 1, fx.matrix()), fx.place2(9, 2, fx.matrix()),
+                       fx.show_frame()])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "video.swf"
+            path.write_bytes(data)
+            with mock.patch.object(export_timeline.video, "convert", return_value=b"SVID"):
+                export_timeline.export(path, tmp, warn=self.fail)
+            table = read_timeline(Path(tmp) / "timeline.bin")[2]
+            self.assertLessEqual({0, 7, 9}, set(table))
+            self.assertTrue((Path(tmp) / "9.vid").is_file())
+
+    def test_compact_block_size(self):
+        # 310x364 pixels were one block of 440 KB, and Lume at 64 MB had no hole for it (2026-12-22)
+        data = fx.swf([fx.shape_tag(32, 1, (0, 0, 6200, 7280)), fx.place2(1, 1, fx.matrix()), fx.show_frame()])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "middle.swf"
+            path.write_bytes(data)
+            export_timeline.export(path, tmp, warn=self.fail, compact=True)
+            self.assertEqual(read_timeline(Path(tmp) / "timeline.bin")[2][1][0], 5)
+            self.assertEqual(sorted(p.name for p in Path(tmp).glob("*.argb")), ["1_%d.argb" % i for i in range(4)])
+            # a language's own copy replaces a picture by its name: that one stays whole
+            export_timeline.export(path, tmp, warn=self.fail, compact=True, whole={1})
+            self.assertEqual(read_timeline(Path(tmp) / "timeline.bin")[2][1][0], 1)
+            self.assertEqual([p.name for p in Path(tmp).glob("*.argb")], ["1.argb"])
+
     def test_compact_large_shape(self):
         data = fx.swf([fx.shape_tag(32, 1, (0, 0, 20480, 5120)),
                        fx.place2(1, 1, fx.matrix()), fx.show_frame()])
@@ -297,7 +442,9 @@ class ExportTest(unittest.TestCase):
                 self.assertEqual(record.get("BBHH"), (0, 0, 256, 256))
                 header = (Path(tmp) / ("1_%d.argb" % col)).read_bytes()
                 self.assertEqual(struct.unpack_from("<I", header)[0] & 0xffffff, 256)
+            (Path(tmp) / "other.argb").write_bytes(b"")  # (not a name of ours)
             export_timeline.export(path, tmp, warn=self.fail)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["1.argb", "large.swf", "other.argb", "timeline.bin"])
             self.assertEqual(read_timeline(Path(tmp) / "timeline.bin")[2][1][0], 1)
             header = (Path(tmp) / "1.argb").read_bytes()
             self.assertEqual(struct.unpack_from("<I", header)[0] & 0xffffff, 1024)
@@ -388,6 +535,15 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(export_timeline.field_name("lev02"), "lev02")
         self.assertEqual(export_timeline.field_name("_-2a"), "__2a")
         self.assertEqual(export_timeline.field_name("true "), "true_")
+
+    def test_instance_is_bound_to_the_renamed_member(self):
+        # Demons vs Fairyland (2026-12-23): its START button is named " ", the exported source has the member as `$20`;
+        # the timeline said `_`, the member stayed null and the menu's start failed (#1009)
+        it = export_timeline.display.Placed(char=3, placed_frame=1, name=" ", depth=1)
+        for renamed, field in ((None, "_"), ({" ": "$20"}, "$20"), ({"a": "b"}, "_")):
+            frame = export_timeline.frames([[it]], 0, renamed)[0]
+            placed = Reader(frame).entries()[0]
+            self.assertEqual((placed["name"], placed["field"]), (" ", field))
 
     def test_compact_writes_alpha_mask(self):
         # Alpha bits: 7x3 tile -> 21 pixels -> 3 bytes, LSB first across rows.

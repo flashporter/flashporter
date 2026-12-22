@@ -175,24 +175,24 @@ def _read_shape(code, body):
             nfill, nline = c.bits(4), c.bits(4)
     flush()
 
+    # each StateNewStyles begins a layer of its own over the ones before: its fills, then its lines (Ruffle: flush_layer).
+    # All the lines came last: Battle Panic's white letters lay under the wide black line of the layer below
+    # (test_draw.py test_lines_of_a_lower_layer)
     paths = []
-    for g, idx in sorted({(k[1], k[2]) for k in done if k[0] in ("f0", "f1")}):
-        style_fills = style_sets[g][0]
-        if idx > len(style_fills):
-            warnings.append("fill style %d of %d used" % (idx, len(style_fills)))
+    for g, is_line, idx in sorted({(k[1], k[0] == "l", k[2]) for k in done}):
+        styles = style_sets[g][1 if is_line else 0]
+        if idx > len(styles):
+            warnings.append("%s style %d of %d used" % ("line" if is_line else "fill", idx, len(styles)))
+            continue
+        if is_line:
+            paint, width = styles[idx - 1]
+            paths.append(Path(line=paint, width=width, contours=done[("l", g, idx)]))
             continue
         contours = list(done.get(("f0", g, idx), ()))
         contours += [ct[::-1] for ct in done.get(("f1", g, idx), ())]
         contours = join_pieces(contours)
         if contours:
-            paths.append(Path(fill=style_fills[idx - 1], contours=contours))
-    for g, idx in sorted({(k[1], k[2]) for k in done if k[0] == "l"}):
-        style_lines = style_sets[g][1]
-        if idx > len(style_lines):
-            warnings.append("line style %d of %d used" % (idx, len(style_lines)))
-            continue
-        paint, width = style_lines[idx - 1]
-        paths.append(Path(line=paint, width=width, contours=done[("l", g, idx)]))
+            paths.append(Path(fill=styles[idx - 1], contours=contours))
     return Shape(sid, bounds, paths, winding, warnings)
 
 

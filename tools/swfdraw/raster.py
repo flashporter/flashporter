@@ -12,8 +12,18 @@ A paint is anything with at(x, y) -> (r, g, b, a) and an optional `solid` RGBA
 (the fast path: a run of one colour is one slice assignment). Layers are painted
 in order, so a later one covers an earlier one; a layer may carry a mask: an
 alpha byte per pixel (0..255) that scales its alpha.
+
+A paint may also have row(xs, y) -> an array of RGBA rows for an array of x: with NumPy long spans are filled at once. The
+bytes are the same as without it (test_raster_numpy.py).
 """
 import math
+
+try:
+    import numpy as np
+except ImportError:  # slower, the same pictures
+    np = None
+
+ROW_MIN = 12  # samples: a shorter span is quicker one by one
 
 MAX_SAMPLES = 16 * 1024 * 1024  # ss is lowered until w*h*ss*ss fits (a 4K picture at ss=1)
 
@@ -147,6 +157,14 @@ def _span(canvas, row, W, xa, xb, paint, mask_row, ss):
                 _over(canvas, base + i * 4, solid)
         return
     py = (row + 0.5) / ss
+    if np is not None and i1 - i0 >= ROW_MIN and hasattr(paint, "row"):
+        at = np.arange(i0, i1 + 1)
+        c = paint.row((at + 0.5) / ss, py)
+        if mask_row is not None:
+            c = c.copy()
+            c[:, 3] = c[:, 3] * np.frombuffer(mask_row, np.uint8)[at // ss].astype(np.int64) // 255
+        _over_row(np.frombuffer(canvas, np.uint8, len(at) * 4, base + i0 * 4).reshape(-1, 4), c)
+        return
     for i in range(i0, i1 + 1):
         c = paint.at((i + 0.5) / ss, py)
         if mask_row is not None:
@@ -177,10 +195,44 @@ def _over(canvas, o, c):
     canvas[o + 3] = int(oa * 255.0 + 0.5)
 
 
+def _over_row(under, c):
+    """_over for many samples: `under` (bytes) = c (integers) over it"""
+    a = c[:, 3]
+    da = under[:, 3].astype(np.int64)
+    whole = a >= 255
+    mixed = (a > 0) & ~whole & (da != 0)
+    plain = (a > 0) & ~mixed
+    if mixed.any():
+        sa = a[mixed] / 255.0
+        daf = da[mixed] / 255.0
+        oa = sa + daf * (1.0 - sa)
+        for k in range(3):
+            under[mixed, k] = ((c[mixed, k] * sa + under[mixed, k] * daf * (1.0 - sa)) / oa + 0.5).astype(np.int64)
+        under[mixed, 3] = (oa * 255.0 + 0.5).astype(np.int64)
+    if plain.all():
+        under[:] = c
+    else:
+        under[plain] = c[plain]
+    under[whole, 3] = 255
+
+
 def _downsample(canvas, w, h, ss):
     """sample buffer -> pixels: alpha averaged, colour weighted by alpha (no dark fringe)"""
     if ss == 1:
         return bytes(canvas)
+    if np is not None:
+        rows = []
+        for y in range(h):
+            part = np.frombuffer(canvas, np.uint8, ss * w * ss * 4, y * ss * w * ss * 4).reshape(ss, w, ss, 4).astype(np.int64)
+            alpha = part[..., 3]
+            a = alpha.sum(axis=(0, 2))
+            out = np.zeros((w, 4), np.uint8)
+            some = np.maximum(a, 1)
+            for k in range(3):
+                out[:, k] = np.where(a > 0, ((part[..., k] * alpha).sum(axis=(0, 2)) + a // 2) // some, 0)
+            out[:, 3] = (a + ss * ss // 2) // (ss * ss)
+            rows.append(out.tobytes())
+        return b"".join(rows)
     out = bytearray(w * h * 4)
     n = ss * ss
     W = w * ss

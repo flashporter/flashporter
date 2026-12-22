@@ -31,6 +31,12 @@ class TestSwfSymbols(unittest.TestCase):
         self.assertIn("case 3: return new §ui§.§Child§();", text)
         self.assertNotIn("case 0:", text)  # the program makes the document class itself
         self.assertIn("import §ui§.§Base§;", text)
+        # 2026-12-19: a timeline-placed symbol's constructor has its parent (DisplayObject.adoptingParent:
+        # SwfTimeline.create asks symbolClass for the class before it makes the object)
+        self.assertIn("SwfTimeline.symbolClass = classOf;", text)
+        self.assertIn("case 3: return §ui§.§Child§;", text)
+        self.assertIn("case 2: return §ui§.§Base§;", text)
+        self.assertNotIn("case 0: return", text)
 
     def test_every_class_of_the_swf_is_linked(self):
         # a sound's class is named only by a string (getDefinitionByName): the Flash compiler had it in the SWF
@@ -43,6 +49,23 @@ class TestSwfSymbols(unittest.TestCase):
         asked = text[text.index("function idOf("):text.index("function find(")]
         self.assertIn("_ids[made]", asked)
         self.assertNotIn("o is ", asked)
+
+    def test_embedded_movies(self):
+        # an embedded SWF's classes join the table, its document too; a class the game has already stays the game's
+        with tempfile.TemporaryDirectory() as tmp:
+            game, child = Path(tmp) / "game.swf", Path(tmp) / "child.bin"
+            game.write_bytes(fx.swf([fx.sprite(2, [fx.show_frame()]), fx.symbol_class([(2, "Hero"), (0, "Main")]), fx.show_frame()]))
+            child.write_bytes(fx.swf([fx.sprite(2, [fx.show_frame()]), fx.sprite(3, [fx.show_frame()]),
+                                      fx.symbol_class([(2, "Hero"), (3, "Orc"), (0, "ChildMain")]), fx.show_frame()]))
+            for folder in ("a", "b"):
+                (Path(tmp) / folder).mkdir()
+            text = symbols.source(game, Path(tmp) / "a", more=[(child, 10, Path(tmp) / "b")])
+        self.assertIn("Loader.swfCreate = SwfTimeline.create;", text)
+        self.assertIn("case 13: return new §Orc§();", text)
+        self.assertIn("case 10: return new §ChildMain§();", text)
+        self.assertIn("case 2: return new §Hero§();", text)
+        self.assertNotIn("case 12:", text)
+        self.assertNotIn("case 0:", text)
 
     def test_no_linked_class_no_table(self):
         self.assertIsNone(self.make([], {}))
