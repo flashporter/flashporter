@@ -14,5 +14,19 @@ package flash.ui
 		public function ContextMenuBuiltInItems()
 		{
 		}
+
+		public function clone():ContextMenuBuiltInItems
+		{
+			var c:ContextMenuBuiltInItems = new ContextMenuBuiltInItems();
+			c.forwardAndBack = forwardAndBack;
+			c.loop = loop;
+			c.play = play;
+			c.print = print;
+			c.quality = quality;
+			c.rewind = rewind;
+			c.save = save;
+			c.zoom = zoom;
+			return c;
+		}
 	}
 }
