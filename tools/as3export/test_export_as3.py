@@ -13,7 +13,9 @@ import re
 import struct
 import sys
 import tempfile
+import types
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,9 +25,10 @@ sys.path.insert(0, str(HERE.parent / "abcdump"))
 sys.path.insert(0, str(HERE.parent / "avm1"))
 
 import abcdump  # noqa: E402
+import body  # noqa: E402
 import export_as3  # noqa: E402
 from abcfile import parse  # noqa: E402
-from as3names import Names, number_text, quote  # noqa: E402
+from as3names import Names, number_text, quote, rename_classes  # noqa: E402
 from decompile import MethodEmitter  # noqa: E402
 
 # opcodes used below
@@ -284,6 +287,53 @@ class TestClassFile(unittest.TestCase):
         text, _stats = export_as3.class_file(abc, 0, "Test", None)
         self.assertIn("this.foo = 7;", text)
 
+    def test_with_statement_is_kept(self):
+        # 2026-12-19: with (o) { x = 1; } (Death vs Monstars' main menu handlers; Flex's with scopes):
+        # pushwith ... findproperty ... setproperty ... popscope was dropped, leaving bare x = 1
+        PUSHWITH, POPSCOPE, FINDPROPERTY, SETLOCAL = 0x1C, 0x1D, 0x5E, 0x63
+        code = [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, DUP, SETLOCAL, 3, PUSHWITH,
+                FINDPROPERTY, 1, PUSHBYTE, 7, SETPROPERTY, 1, POPSCOPE, RETURNVOID]
+        abc = parse_base({"foo": code})
+        text, _stats = export_as3.class_file(abc, 0, "Test", None)
+        self.assertIn("with (_loc3_)", text)
+        self.assertIn("foo = 7;", text)
+
+    def test_initialisers_follow_the_constructor_order(self):
+        # 2026-12-19: field declarations came in trait order, not the order the constructor initialises them
+        # (Time 4 Cat: _dx361 = Bitmap(new _md153()).bitmapData was declared before _md153 = Time4Cat__md153,
+        # so it ran while _md153 was still null)
+        INITPROPERTY, FINDPROPERTY = 0x68, 0x5E
+        b = AbcBuilder()
+        first = b.qname(0, b.string("first"))
+        second = b.qname(0, b.string("second"))
+        int_name = b.qname(0, b.string("int"))
+        name = b.qname(0, b.string("Test"))
+        m_ctor = b.method()
+        b.body(m_ctor, [GETLOCAL_0, PUSHSCOPE,
+                        FINDPROPERTY, second, PUSHBYTE, 1, INITPROPERTY, second,
+                        FINDPROPERTY, first, PUSHBYTE, 2, INITPROPERTY, first, RETURNVOID], locals_=2)
+        b.instance(name, init=m_ctor, traits=[
+            ("slot", first, 1, int_name, None),
+            ("slot", second, 2, int_name, None),
+        ])
+        b.klass(init=m_ctor)
+        b.script(m_ctor)
+        text, stats = export_as3.class_file(parse(b.build()), 0, "Test", None)
+        self.assertEqual(stats.failed, 0, text)
+        self.assertLess(text.index("var second"), text.index("var first"), text)
+
+    def test_field_initialiser_wins_over_trait_default(self):
+        # 2026-12-19: a field with both a trait default (null) and an initialiser in the constructor before
+        # super() (Shopping Cart Hero 3's Cow: mCow = new cow(); mCow.getChildByName...; super(...)): the
+        # initialiser was dropped and the field stayed null
+        abc = parse_base({"ctor": [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, PUSHBYTE, 7,
+                                  SETPROPERTY, 1, RETURNVOID]})
+        abc.instances[0].traits[0].value = (0, 0x0C)  # the trait's default: null
+        text, stats = export_as3.class_file(abc, 0, "Test", None)
+        self.assertEqual(stats.failed, 0, text)
+        self.assertIn("var foo:int = 7;", text)
+        self.assertNotIn("var foo:int = null;", text)
+
     def test_if_branch(self):
         # if (this.foo) { this.bar = 1; }
         code = [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, GETPROPERTY, 1,
@@ -395,6 +445,54 @@ class TestPackageAndImports(unittest.TestCase):
         self.assertIn("package com.example", text)
         self.assertIn("import flash.display.Sprite;", text)
         self.assertIn("public class Thing extends Sprite", text)
+
+
+class TestCoerceString(unittest.TestCase):
+    def test_null_stays_null(self):
+        # `var s:String = o.name` is coerce_s: null stays null. Written String(o.name) it was "null", which is true
+        # (Relic of War: the name() of an XML text; no music was found and the game stopped)
+        text = export_as3.class_file(parse_base({"foo": [
+            GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, 0x66, 1, 0x82, 0x85, SETLOCAL_1, 0xD1, 0x48]}), 0, "Test", None)[0]
+        self.assertNotIn("String(", text)
+        self.assertRegex(text, r"var _loc1_:String;")
+
+
+class TestOpenPackages(unittest.TestCase):
+    def test_a_name_goes_to_the_package_that_has_it(self):
+        # Flash's compiler lets a name look in every package of the player: the first one was taken for all
+        b = AbcBuilder()
+        sets = [b.namespace(0x16, b.string(p)) for p in ("adobe.utils", "flash.display", "flash.events", "flash.utils")]
+        game = b.namespace(0x16, b.string("game"))
+        b.ns_sets.append(sets)
+        flash_only = len(b.ns_sets)
+        b.ns_sets.append(sets + [game])
+        with_game = len(b.ns_sets)
+        names = {n: b.multiname(0x09, b.string(n), flash_only) for n in ("Event", "MovieClip", "getTimer", "addFrameScript")}
+        own = b.multiname(0x09, b.string("Hero"), with_game)
+        m = b.method()
+        b.body(m, [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        b.script(init=m)
+        found = export_as3.Names(parse(b.build()))
+        self.assertEqual({n: found.ref(i) for n, i in names.items()},
+                         {"Event": "flash.events.Event", "MovieClip": "flash.display.MovieClip",
+                          "getTimer": "flash.utils.getTimer", "addFrameScript": "addFrameScript"})
+        self.assertEqual(found.ref(own), "game.Hero")
+
+    def test_a_member_of_a_class_has_no_package(self):
+        # Demons vs Fairyland's MochiInventory: `ERROR`, its own static, was written `$5eB.ERROR`, its package's
+        b = base_abc({})
+        b.ns_sets.append([b.namespace(0x16, b.string("game"))])
+        bar = b.multiname(0x09, b.string("bar"), len(b.ns_sets))
+        other = b.multiname(0x09, b.string("Hero"), len(b.ns_sets))
+        found = export_as3.Names(parse(b.build()))
+        self.assertEqual((found.ref(bar), found.ref(other)), ("bar", "game.Hero"))
+
+    def test_a_class_keeps_its_package_beside_a_local_of_its_name(self):
+        # Battle Panic: `var _7__:BitmapData;` and `new _7__(...)`, which made an object of the variable
+        text = "var Hero:int;\nx = new game.Hero(); y = new game.Foe();"
+        found = types.SimpleNamespace(references={"game.Hero", "game.Foe"})
+        self.assertEqual(export_as3.shorten(text, export_as3.short_names(found, "", "Test", export_as3.local_names_in(text))),
+                         "var Hero:int;\nx = new game.Hero(); y = new Foe();")
 
 
 def export_to_dir(abc, outdir, block_name="Test"):
@@ -520,6 +618,54 @@ class TestRuntimeAndAttributeNames(unittest.TestCase):
         self.assertEqual(stats.failed, 0, text)
         self.assertIn("return mx_internal::backup;", text)
 
+    def test_the_domain_memory_opcodes_are_calls(self):
+        # Samorost 1 (2026-12-22): ASC 2.0's li8(..) / si32(..) were `// pcode:` lines and a hole in the statement,
+        # which as2c cannot read. return li8(5) after si16(300, 5): what is read before a write stays before it
+        LI8, SI16, SXI8 = 0x35, 0x3B, 0x51
+        abc = parse_base({"foo": [GETLOCAL_0, PUSHSCOPE, PUSHBYTE, 5, LI8, SXI8, PUSHBYTE, 30, PUSHBYTE, 6, SI16,
+                                  RETURNVALUE]})
+        text, stats = export_as3.class_file(abc, 0, "Test", None)
+        self.assertNotIn("pcode", text)
+        self.assertIn("import avm2.intrinsics.memory.li8;", text)
+        self.assertRegex(text, r"(\w+) = sxi8\(li8\(5\)\);\s+si16\(30, 6\);\s+return \1;")
+
+    def test_a_class_gets_a_name_that_source_can_have(self):
+        # Samorost 1 (2026-12-22): the class Flash made for "0A.png"; `new 0A_png$3f-14()` is no source
+        b = AbcBuilder()
+        bad = b.qname(0, b.string("0A_png$3f-14"))
+        taken = b.qname(0, b.string("_0A_png$3f_14"))
+        base = b.qname(0, b.string("Object"))
+        abc = parse(b.build())
+        abc.scripts = [SimpleNamespace(traits=[SimpleNamespace(name=bad), SimpleNamespace(name=taken)])]
+        self.assertEqual(rename_classes([abc]), {"0A_png$3f-14": "_0A_png$3f_14_"})
+        self.assertEqual([Names(abc).short(n) for n in (bad, taken, base)], ["_0A_png$3f_14_", "_0A_png$3f_14", "Object"])
+        self.assertIn("0A_png$3f-14", abc.pool.strings)   # (a text of the program that says it stays)
+
+    def test_members_and_packages_get_names_that_source_can_have(self):
+        # Demons vs Fairyland (2026-12-22): a scrambler's members `1+`, `1#`, `finally` and package `1M`: 87 files did not
+        # parse. The same name in every SWF: one calls the other's. A key no definition has stays (`o["a b"]`)
+        b = AbcBuilder()
+        plus, sharp = b.qname(0, b.string("1+")), b.qname(0, b.string("1#"))
+        word, key = b.qname(0, b.string("finally")), b.qname(0, b.string("a b"))
+        abc = parse(b.build())
+        abc.pool.strings.append("1M.gui")
+        abc.pool.namespaces.append(SimpleNamespace(kind=0x16, name=len(abc.pool.strings) - 1))
+        abc.scripts = []
+        abc.instances = [SimpleNamespace(traits=[SimpleNamespace(name=plus), SimpleNamespace(name=sharp)])]
+        abc.classes = [SimpleNamespace(traits=[SimpleNamespace(name=word)])]
+        self.assertEqual(rename_classes([abc]), {"1+": "_1$2b", "1#": "_1$23", "finally": "_finally", "1M": "_1M"})
+        self.assertEqual([Names(abc).short(n) for n in (plus, sharp, word, key)], ["_1$2b", "_1$23", "_finally", "a b"])
+        self.assertEqual(abc.string(abc.pool.namespaces[-1].name), "_1M.gui")
+
+    def test_a_renamed_package_with_a_sign_is_a_package(self):
+        # `[E` became `$5bE`, and a namespace with a $ was taken for a class's own: `package [E` was written
+        b = AbcBuilder()
+        thing = b.qname(b.namespace(0x16, b.string("[E")), b.string("Thing"))
+        abc = parse(b.build())
+        abc.scripts = [SimpleNamespace(traits=[SimpleNamespace(name=thing)])]
+        self.assertEqual(rename_classes([abc]), {"[E": "$5bE"})
+        self.assertEqual(Names(abc).ref(thing), "$5bE.Thing")
+
     def test_this_called_in_a_static_method_is_the_class(self):
         # 2026-12-10, LevelUp ResourceBundle.getResourceBundle: `ResourceBundle(x)` in a static method is
         # getlocal_0, getscopeobject 0, getlocal_1, call 1; it was written `this(_loc1_)`
@@ -616,6 +762,46 @@ class TestForIn(unittest.TestCase):
         text, stats = export_as3.class_file(abc, 0, "Test", None)
         self.assertIn("for (_loc3_ in _loc2_)", text)
         self.assertIn("break;", text)
+        self.assertNotIn("hasNext", text)
+
+    def test_a_copy_of_a_local_has_its_type(self):
+        # Samorost 1 (2026-12-22): its compiler wrote small getters in place, `(_loc10_ = _loc8_).mFilter` with no
+        # coerce for the copy. `var _loc10_:*` made the private field a name looked up at run time, and not found.
+        PUSHNULL = 0x20
+        code = [GETLOCAL_0, PUSHSCOPE, PUSHBYTE, 7, COERCE, 4, SETLOCAL_1,
+                PUSHNULL, SETLOCAL_2, GETLOCAL_1, SETLOCAL_2, GETLOCAL_2, SETLOCAL_3, RETURNVOID]
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertIn("var _loc1_:int;", text)
+        self.assertIn("var _loc2_:*;", text)     # null and an int: no one type
+        self.assertIn("var _loc3_:int;", text)   # what _loc2_ holds there
+        code = [GETLOCAL_0, PUSHSCOPE, PUSHBYTE, 7, COERCE, 4, SETLOCAL_1,
+                GETLOCAL_1, SETLOCAL_2, GETLOCAL_2, SETLOCAL_3, GETLOCAL_3, SETLOCAL_2, RETURNVOID]
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertIn("var _loc2_:int;", text)
+        self.assertIn("var _loc3_:int;", text)
+
+    def test_a_call_whose_value_nobody_takes(self):
+        # Samorost 1 (2026-12-22): Starling.requestContext3D ends in `requestNextProfile();`, written as getlex,
+        # getglobalscope, call, returnvoid: no pop before the end. The call was not in our text, and no 3D context
+        # was ever asked for. Before a returned value the same: the call comes first.
+        CALL, RETURNVALUE = 0x41, 0x48
+        for end, last in (([RETURNVOID], None), ([GETLOCAL_3, RETURNVALUE], "return _loc3_;")):
+            code = [GETLOCAL_0, PUSHSCOPE, GETLOCAL_2, GETLOCAL_0, CALL, 0] + end
+            text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+            self.assertEqual(text.count("_loc2_.call(this);"), 1, text)
+            if last:
+                self.assertLess(text.index("_loc2_.call(this);"), text.index(last))
+
+    def test_a_step_outside_a_loop_is_a_library_call(self):
+        # Samorost 1 (2026-12-22): Starling's TouchProcessor, a state machine with `if (hasNext(..))`: no such function
+        code = [PUSHBYTE, 0, SETLOCAL_1, HASNEXT2, 2, 1, IFFALSE, 6, 0, 0,
+                GETLOCAL_2, GETLOCAL_1, NEXTVALUE, COERCE, 4, SETLOCAL_3, RETURNVOID]
+        with unittest.mock.patch.object(body.Body, "structured", side_effect=body.Unstructured("a test")), \
+                unittest.mock.patch.object(body.Body, "read_again", return_value=None):
+            text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertIn("if (!((_loc1_ = nextIndex(_loc2_, _loc1_)) != 0))", text)
+        self.assertIn("_loc3_ = valueAt(_loc2_, _loc1_);", text)
+        self.assertIn("import avm2.intrinsics.loops.nextIndex;", text)
         self.assertNotIn("hasNext", text)
 
     def test_for_each(self):
@@ -727,6 +913,121 @@ class TestLoops(unittest.TestCase):
         self.assertEqual(stats.partial, 0)
 
 
+class TestScrambledNames(unittest.TestCase):
+    def names(self, *lists):
+        abc = SimpleNamespace(methods=[SimpleNamespace(param_names=list(n)) for n in lists])
+        return export_as3.drop_scrambled_param_names(abc), [m.param_names for m in abc.methods]
+
+    def test_names_that_repeat_everywhere_are_dropped(self):
+        self.assertEqual(self.names([1, 1], [2, 2, 2], [3], [4, 4], [5, 6]), (True, [[]] * 5))
+
+    def test_a_few_repeats_keep_the_names(self):
+        lists = [[1, 1], [2, 3], [3], [4, 5], [5, 6]]
+        self.assertEqual(self.names(*lists), (False, lists))
+
+    def test_the_file_keeps_a_leading_underscore(self):
+        self.assertEqual([export_as3.safe_name(n) for n in ("_-0h", "_ModPlayer", "a/b", "", "..", "Main")],
+                         ["_-0h", "_ModPlayer", "a_b", "script", "script", "Main"])
+
+
+class TestScrambled(unittest.TestCase):
+    """the false branches of a code scrambler (opaque.py; Big Pixel Racing's Arrow, 2026-12-22)"""
+
+    PUSHTRUE, PUSHFALSE = 0x26, 0x27
+    # pushfalse; pushtrue; setlocal_2; jump over junk; setlocal_3: register 2 is true and 3 false
+    HEAD = [PUSHFALSE, PUSHTRUE, SETLOCAL_2, JUMP, 2, 0, 0, 0xA0, 0xA3, SETLOCAL_3, GETLOCAL_0, PUSHSCOPE]
+
+    def text(self, code):
+        return export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+
+    def test_a_branch_that_never_jumps_is_gone(self):
+        # read as real branches: a loop with two ways into it (a state machine)
+        code = self.HEAD + [GETLOCAL_2, IFFALSE, 3, 0, 0,          # over the store: never
+                            PUSHBYTE, 1, SETLOCAL_1,
+                            GETLOCAL_2, IFFALSE, 0xF8, 0xFF, 0xFF,  # back to the store above: never
+                            RETURNVOID]
+        text, stats = self.text(code)
+        self.assertIn("_loc1_ = 1;", text)
+        for word in ("_pc_", "while", "if (", "_loc2_", "_loc3_"):
+            self.assertNotIn(word, text)
+        self.assertEqual(stats.partial, 0)
+
+    def test_the_long_form(self):
+        # getlocal_2; dup; iftrue +3; pop; getlocal_3; convertb; iffalse over the store: never jumps
+        code = self.HEAD + [GETLOCAL_2, DUP, IFTRUE, 3, 0, 0, POP, GETLOCAL_3, CONVERTB, IFFALSE, 3, 0, 0,
+                            PUSHBYTE, 7, SETLOCAL_1, RETURNVOID]
+        text, stats = self.text(code)
+        self.assertIn("_loc1_ = 7;", text)
+        self.assertNotIn("if (", text)
+        self.assertEqual(stats.partial, 0)
+
+    def test_a_register_written_again_is_a_real_variable(self):
+        code = self.HEAD + [self.PUSHFALSE, SETLOCAL_2, GETLOCAL_2, IFFALSE, 3, 0, 0,
+                            PUSHBYTE, 7, SETLOCAL_1, RETURNVOID]
+        text, _stats = self.text(code)
+        self.assertIn("if (_loc2_)", text)
+
+    def test_a_plain_boolean_is_left_alone(self):
+        # var ok = true; if (ok) i = 7: the store stands after pushscope, as compilers write it
+        code = [GETLOCAL_0, PUSHSCOPE, self.PUSHTRUE, SETLOCAL_2, GETLOCAL_2, IFFALSE, 3, 0, 0,
+                PUSHBYTE, 7, SETLOCAL_1, RETURNVOID]
+        text, _stats = self.text(code)
+        self.assertIn("if (_loc2_)", text)
+
+
+class TestNearJoin(unittest.TestCase):
+    def test_a_continue_inside_one_arm(self):
+        # while (i < 9) { if (a) { a = 5; if (b) { a = 1; continue; } } b = 1; }: the last block was reached twice, and the whole
+        # method became a state machine (Doodle God StringUtil.replace, 2026-12-22)
+        code = [JUMP, 26, 0, 0,                                # 0 -> test at 30
+                GETLOCAL_2, IFFALSE, 15, 0, 0,                 # 4: not a -> 24
+                PUSHBYTE, 5, SETLOCAL_2,                       # 9
+                GETLOCAL_3, IFFALSE, 7, 0, 0,                  # 12: not b -> 24
+                PUSHBYTE, 1, SETLOCAL_2,                       # 17
+                JUMP, 6, 0, 0,                                 # 20 -> 30
+                PUSHBYTE, 1, SETLOCAL_3,                       # 24
+                0x02, 0x02, 0x02,                              # 27
+                GETLOCAL_1, PUSHBYTE, 9, IFLT, 0xDF, 0xFF, 0xFF,   # 30 -> 4
+                RETURNVOID]
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertNotIn("_pc_", text)
+        self.assertEqual(text.count("_loc3_ = 1;"), 1)
+        self.assertIn("continue;", text)
+        self.assertEqual(stats.partial, 0)
+
+
+class TestSharedBlock(unittest.TestCase):
+    def test_a_small_block_of_two_paths_is_written_twice(self):
+        # while (i < 9) { if (a) { a = 5; if (b) { a = 1; } else { b = 1; } } else { b = 1; } c = 2; }: one `b = 1`
+        code = [JUMP, 26, 0, 0,                                # 0 -> test at 30
+                GETLOCAL_2, IFFALSE, 15, 0, 0,                 # 4: not a -> 24
+                PUSHBYTE, 5, SETLOCAL_2,                       # 9
+                GETLOCAL_3, IFFALSE, 7, 0, 0,                  # 12: not b -> 24
+                PUSHBYTE, 1, SETLOCAL_2,                       # 17
+                JUMP, 3, 0, 0,                                 # 20 -> 27
+                PUSHBYTE, 1, SETLOCAL_3,                       # 24
+                PUSHBYTE, 2, SETLOCAL_1,                       # 27
+                GETLOCAL_1, PUSHBYTE, 9, IFLT, 0xDF, 0xFF, 0xFF,   # 30 -> 4
+                RETURNVOID]
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertNotIn("_pc_", text)
+        self.assertEqual(text.count("_loc3_ = 1;"), 2)
+        self.assertEqual(text.count("_loc1_ = 2;"), 1)
+        self.assertEqual(stats.partial, 0)
+
+    def test_a_literal_test_into_a_loop(self):
+        # pushtrue; iffalse into the middle of the loop (Battle Panic): two ways in, unless the test is read
+        code = [0x26, IFFALSE, 3, 0, 0,                        # 0: never -> 8
+                PUSHBYTE, 1, SETLOCAL_1,                       # 5
+                PUSHBYTE, 2, SETLOCAL_2,                       # 8
+                GETLOCAL_3, IFFALSE, 0xF5, 0xFF, 0xFF,         # 11 -> 5
+                RETURNVOID]
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertNotIn("_pc_", text)
+        self.assertIn("while (!_loc3_);", text)
+        self.assertEqual(stats.partial, 0)
+
+
 class TestClosure(unittest.TestCase):
     def test_nested_function_expression(self):
         b = AbcBuilder()
@@ -749,6 +1050,119 @@ class TestClosure(unittest.TestCase):
         self.assertNotIn("foo = foo;", text)
         self.assertNotIn("pcode", text)
         self.assertEqual(stats.partial, 0)
+
+
+class TestSwap(unittest.TestCase):
+    def test_a_value_that_sets_the_receiver(self):
+        # 2026-12-22, Samorost 1: ASC 2.0 writes a small setter in place; the receiver's register is set inside the
+        # value (a test's first block), and `_loc1_.last = (_loc1_ = this).size == ...` read it before that
+        b = AbcBuilder()
+        pub = b.namespace(0x16, b.string(""))
+        name, size = b.qname(pub, b.string("Node")), b.qname(pub, b.string("size"))
+        last, int_name = b.qname(pub, b.string("last")), b.qname(pub, b.string("int"))
+        ctor, run = b.method(), b.method()
+        b.body(ctor, [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        # this; dup; setlocal 1; .size; getlocal 1; .size; ifeq +5; pushbyte 7; jump +3; getlocal 1; .size
+        # getlocal 1; swap; setproperty last
+        b.body(run, [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, 0x2A, 0xD5, 0x66, size, 0xD1, 0x66, size, 0x13, 6, 0, 0,
+                     0x24, 7, 0x10, 3, 0, 0, 0xD1, 0x66, size, 0xD1, 0x2B, 0x61, last, RETURNVOID])
+        b.instance(name, init=ctor, traits=[("slot", size, 1, int_name, None), ("slot", last, 2, int_name, None),
+                                            ("method", b.qname(pub, b.string("run")), 3, run)])
+        b.klass(init=ctor)
+        b.script(init=ctor)
+        with tempfile.TemporaryDirectory() as d:
+            export_to_dir(parse(b.build()), d, "Node")
+            text = "".join(f.read_text(encoding="utf-8") for f in Path(d).rglob("*.as"))
+        self.assertIn("_loc1_.last = _tmp1_;", text)
+        self.assertLess(text.index("_loc1_ = this"), text.index("_loc1_.last"))
+
+
+class TestMemberTypes(unittest.TestCase):
+    """2026-12-22, Samorost 1: ASC 2.0 writes a small getter in place with copies that have no coerce. Their types come
+    from the members of the SWF's own classes (membertypes.py)"""
+
+    def test_a_copy_of_a_member_has_its_type(self):
+        b = AbcBuilder()
+        pub = b.namespace(0x16, b.string(""))
+        name = b.qname(pub, b.string("Node"))
+        following = b.qname(pub, b.string("next"))
+        size = b.qname(pub, b.string("size"))
+        int_name = b.qname(pub, b.string("int"))
+        ctor, walk = b.method(), b.method()
+        b.body(ctor, [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        # _loc1_ = this.next; _loc2_ = _loc1_.next; _loc3_ = _loc2_.size
+        b.body(walk, [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, 0x66, following, 0xD5, 0xD1, 0x66, following, 0xD6,
+                      0xD2, 0x66, size, 0xD7, RETURNVOID])
+        b.instance(name, init=ctor, traits=[("slot", following, 1, name, None), ("slot", size, 2, int_name, None),
+                                            ("method", b.qname(pub, b.string("walk")), 3, walk)])
+        b.klass(init=ctor)
+        b.script(init=ctor)
+        with tempfile.TemporaryDirectory() as d:
+            export_to_dir(parse(b.build()), d, "Node")
+            text = "".join(f.read_text(encoding="utf-8") for f in Path(d).rglob("*.as"))
+        self.assertIn("var _loc1_:Node;", text)
+        self.assertIn("var _loc2_:Node;", text)
+        self.assertIn("var _loc3_:int;", text)
+
+    def test_the_class_in_a_static_method(self):
+        # Global.onItemDrag: `_loc2_ = Global` was declared `_loc2_:Global`, an object of it (the 3DS compiler refused it)
+        b = AbcBuilder()
+        pub = b.namespace(0x16, b.string(""))
+        name = b.qname(pub, b.string("Node"))
+        ctor, run = b.method(), b.method()
+        b.body(ctor, [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        b.body(run, [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, 0xD5, RETURNVOID])
+        b.instance(name, init=ctor)
+        b.klass(init=ctor, traits=[("method", b.qname(pub, b.string("run")), 1, run)])
+        b.script(init=ctor)
+        with tempfile.TemporaryDirectory() as d:
+            export_to_dir(parse(b.build()), d, "Node")
+            text = "".join(f.read_text(encoding="utf-8") for f in Path(d).rglob("*.as"))
+        self.assertIn("var _loc1_:Class;", text)
+
+    def test_a_bare_name_of_the_class_above(self):
+        # Start: `_loc11_ = _layerBoky`, a static of Scene, which Start extends
+        b = AbcBuilder()
+        pub = b.namespace(0x16, b.string(""))
+        base, name = b.qname(pub, b.string("Scene")), b.qname(pub, b.string("Start"))
+        layer = b.qname(pub, b.string("layer"))
+        ctor, run = b.method(), b.method()
+        b.body(ctor, [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        b.body(run, [GETLOCAL_0, PUSHSCOPE, 0x60, layer, 0xD5, RETURNVOID])
+        b.instance(base, init=ctor)
+        b.klass(init=ctor, traits=[("slot", layer, 1, base, None)])
+        b.instance(name, super_name=base, init=ctor, traits=[("method", b.qname(pub, b.string("run")), 1, run)])
+        b.klass(init=ctor)
+        b.script(init=ctor)
+        with tempfile.TemporaryDirectory() as d:
+            export_to_dir(parse(b.build()), d, "Start")
+            text = "".join(f.read_text(encoding="utf-8") for f in Path(d).rglob("*.as"))
+        self.assertIn("_loc1_ = layer;", text)
+        self.assertIn("var _loc1_:Scene;", text)
+
+    def test_a_register_used_for_an_object_and_a_number(self):
+        # Memory.free: `_loc8_ = block; _loc2_ = _loc8_.mHead; ... _loc8_ = i;` the member is read from the class
+        b = AbcBuilder()
+        pub = b.namespace(0x16, b.string(""))
+        name = b.qname(pub, b.string("Block"))
+        head = b.qname(pub, b.string("head"))
+        int_name = b.qname(pub, b.string("int"))
+        ctor, free = b.method(), b.method()
+        b.body(ctor, [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        # _loc1_ = this; _loc2_ = _loc1_.head; if (_loc2_) { _loc1_.head = 3; } _loc1_ = 7
+        b.body(free, [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, 0xD5, 0xD1, 0x66, head, 0xD6,
+                      0xD2, IFFALSE, 5, 0, 0, 0xD1, PUSHBYTE, 3, 0x61, head, PUSHBYTE, 7, 0xD5, RETURNVOID])
+        b.instance(name, init=ctor, traits=[("slot", head, 1, int_name, None),
+                                            ("method", b.qname(pub, b.string("free")), 2, free)])
+        b.klass(init=ctor)
+        b.script(init=ctor)
+        with tempfile.TemporaryDirectory() as d:
+            export_to_dir(parse(b.build()), d, "Block")
+            text = "".join(f.read_text(encoding="utf-8") for f in Path(d).rglob("*.as"))
+        self.assertIn("var _loc1_:*;", text)
+        self.assertIn("var _loc2_:int;", text)
+        self.assertIn("_loc2_ = Block(_loc1_).head;", text)
+        self.assertIn("Block(_loc1_).head = 3;", text)
 
 
 class TestBadInput(unittest.TestCase):

@@ -23,6 +23,7 @@ from decompile import (  # noqa: E402
     _NEGATED,
     _flip_comparison,
     binary,
+    debug_names,
     has_effect,
     not_value,
     paren,
@@ -30,6 +31,29 @@ from decompile import (  # noqa: E402
 )
 
 _MISSING = object()
+
+
+class DebugNamesTest(unittest.TestCase):
+    def test_invalid_names_are_ignored(self):
+        # 2026-12-19: Doodle God's debug opcodes name locals with qualified names/paths (ArrayUtil.as:
+        # "/Users/mesh/src/as3corelib/..."): they cannot be AS3 identifiers (export_as3/as3names.is_name)
+        import types
+        strings = {1: "flash.display:Number", 2: "count", 3: "return"}
+        abc = types.SimpleNamespace(string=lambda i: strings.get(i, ""))
+        debug = lambda index, reg: types.SimpleNamespace(
+            name="debug", operands=[(0, 1), (0, index), (0, reg), (0, 0)])
+        names = debug_names(abc, [debug(1, 0), debug(2, 1), debug(3, 2)], 5)
+        self.assertEqual(names, {2: "count"})
+
+    def test_a_name_the_body_looks_up_is_no_local(self):
+        # a scrambled SWF names a local like the class the method makes (Battle Panic: `var _7__:BitmapData;` and
+        # `new _7__(...)`): written so, the text makes an object of the local
+        import types
+        abc = types.SimpleNamespace(string=lambda i: {1: "Hero", 2: "count"}.get(i, ""), pool=types.SimpleNamespace(
+            multinames=[None, types.SimpleNamespace(kind=0x07, name=1)]))
+        op = lambda name, *v: types.SimpleNamespace(name=name, operands=[(0, x) for x in v])
+        code = [op("debug", 1, 1, 0, 0), op("debug", 1, 2, 1, 0), op("findpropstrict", 1)]
+        self.assertEqual(debug_names(abc, code, 5), {2: "count"})
 
 
 class ValueHelpersTest(unittest.TestCase):

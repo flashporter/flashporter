@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import re
 
 import abcdump
-from as3names import IDENT, number_text, quote
+from as3names import IDENT, is_name, number_text, quote
 from avm2_ops import disassemble
 
 # expression precedence, high binds tighter
@@ -225,15 +225,22 @@ ATTRIBUTE_KINDS = (0x0D, 0x0E, 0x10, 0x12, 0x1C)
 
 
 def debug_names(abc, instructions, local_count):
-    """local index -> name from the `debug` opcodes (register N there is local N+1)"""
+    """local index -> name from the `debug` opcodes (register N there is local N+1). Not a name that the body looks up in
+    its scopes: a local of that name would be found instead (a scrambler gives a class and a local one name)"""
     names = {}
+    looked_up = set()
+    for ins in instructions:
+        if ins.name in ("getlex", "findpropstrict", "findproperty", "finddef") and ins.operands:
+            mn = ins.operands[0][1]
+            if 0 < mn < len(abc.pool.multinames) and getattr(abc.pool.multinames[mn], "name", None):
+                looked_up.add(abc.string(abc.pool.multinames[mn].name))
     for ins in instructions:
         if ins.name != "debug" or len(ins.operands) != 4:
             continue
         kind, name_index, reg = ins.operands[0][1], ins.operands[1][1], ins.operands[2][1]
         name = abc.string(name_index)
         k = reg + 1
-        if kind == 1 and name and k < local_count:
+        if kind == 1 and is_name(name) and name not in looked_up and k < local_count:
             names.setdefault(k, name)
     return names
 
@@ -1243,7 +1250,8 @@ class MethodEmitter:
             if fn.kind == "this" and getattr(self, "class_name", None):
                 # a static method's `this` is its class: ResourceBundle(x), a conversion (LevelUp ResourceBundle)
                 fn = Value(self.class_name.rsplit(".", 1)[-1], P_ATOM, "global")
-            if receiver.kind == "scope":
+            if receiver.kind == "scope" or fn.text.endswith(">") and len(args) == 1:
+                # (Vector.<int>([0, 0]): a conversion; its receiver, a static's `this`, is not used)
                 text = "%s(%s)" % (paren(fn, P_MEMBER), ", ".join(a.text for a in args))
             else:
                 text = "%s.call(%s)" % (paren(fn, P_MEMBER),
@@ -1466,8 +1474,9 @@ class MethodEmitter:
             fn = {"coerce_b": "Boolean", "coerce_i": "int", "coerce_u": "uint",
                   "coerce_d": "Number", "coerce_s": "String"}[name]
             v = self.pop(ins)
-            if name == "coerce_s" and v.kind == "str":
-                self.stack.append(v)
+            if name == "coerce_s" and v.kind not in ("null", "undefined"):
+                # what an assignment to a String does: null stays null (String(null) is "null")
+                self.stack.append(Value(v.text, v.prec, v.kind, v.raw))
             elif name == "coerce_s" and v.kind in ("null", "undefined"):
                 self.stack.append(Value("null", P_ATOM, "null"))
             else:

@@ -116,6 +116,13 @@ class Embeds:
             return "font"
         return "symbol"
 
+    def rename(self, table):
+        """the classes as3names.rename_classes gave another name (the files keep theirs)"""
+        def new(full):
+            return ".".join(table.get(part, part) for part in full.split("."))
+        self.by_class = {new(name): cid for name, cid in self.by_class.items()}
+        self.document = new(self.document) if self.document else self.document
+
     def class_metadata(self, class_name):
         """the lines FFDec puts above a class: [SWF(...)] on the document class, [Embed(...)] on an asset class"""
         if class_name == self.document and self.movie is not None:

@@ -202,6 +202,26 @@ def slug(place):
 
 # ---- the emitter ---------------------------------------------------------
 
+def while_loops(lines):
+    """`L: if (c) { ...; goto L; }`, with no other goto to L, is `while (c) { ... }`"""
+    lines = list(lines)
+    i = 0
+    while i + 1 < len(lines):
+        label = lines[i].strip()
+        head = lines[i + 1]
+        if label.endswith(":") and head.strip().startswith("if (") and head.endswith("{"):
+            pad = head[:len(head) - len(head.lstrip())]
+            end = next((k for k in range(i + 2, len(lines)) if lines[k].startswith(pad + "}")), None)
+            jump = "goto %s;" % label[:-1]
+            if end is not None and lines[end] == pad + "}" and lines[end - 1].strip() == jump and \
+                    sum(jump in line for line in lines) == 1:
+                lines[i + 1] = pad + "while" + head.strip()[2:]
+                del lines[end - 1], lines[i]
+                continue
+        i += 1
+    return lines
+
+
 class Emitter:
     """one action block, walked with a symbolic stack. run() returns the lines."""
 
@@ -220,6 +240,7 @@ class Emitter:
         self.stack, self.pool, self.regs = [], [], {}
         self.scope = 0
         self.scope_counter = 0
+        self.temps = 0
         self.lines, _, _ = self.emit_seq(0, len(self.actions), 0)
         for v in reversed(self.stack):
             if v.kind in ("call", "new"):
@@ -236,6 +257,7 @@ class Emitter:
             if name not in self.emitted:
                 self.emitted.add(name)
                 self.lines.append(name + ":")
+        self.lines = while_loops(self.lines)
         return self.lines
 
     def body_lines(self, actions, regs=None):
@@ -405,12 +427,23 @@ class Emitter:
                 out.extend(self.function_expr(v, indent))
         elif code == 0x4C:  # PushDuplicate
             if self.stack:
+                if self.stack[-1].kind in ("call", "new", "function"):  # made once, used twice: it gets a name
+                    self.temps += 1
+                    v = Value("t%d" % self.temps, P_ATOM, "var")
+                    out.extend(self.assign(v.text, self.pop(), indent))
+                    self.stack.append(v)
                 self.stack.append(self.stack[-1])
         elif code == 0x4D:  # StackSwap
             if len(self.stack) >= 2:
                 self.stack[-1], self.stack[-2] = self.stack[-2], self.stack[-1]
         elif code == 0x87:  # StoreRegister
-            self.regs[p.get("register", 0)] = self.pop()
+            # the value stays on the stack (a pop here lost every class constructor and every loop's counting)
+            reg = p.get("register", 0)
+            name = self.regs.get(reg, Value("r%d" % reg, P_ATOM, "var"))
+            value = self.pop()
+            if value.text != name.text or value.kind == "function":
+                out.extend(self.assign(name.text, value, indent))
+            self.stack.append(name)
         elif code == 0x1C:  # GetVariable
             self.stack.append(self.variable_value(self.pop()))
         elif code == 0x1D:  # SetVariable
@@ -481,7 +514,8 @@ class Emitter:
         elif code == 0x52:  # CallMethod
             name, obj = self.pop(), self.pop()
             args = self.args(self.count())
-            self.stack.append(call_value(self.member_value(obj, name), args))
+            own = name.kind in ("undefined", "null") or name.raw == ""  # super(...): the object itself is called
+            self.stack.append(call_value(obj if own else self.member_value(obj, name), args))
         elif code == 0x40:  # NewObject
             name = self.pop()
             args = self.args(self.count())
@@ -656,6 +690,11 @@ class Emitter:
             params = list(p.get("params", []))
         else:
             params = []
+            first = 1
+            for bit, pname in ((1, "this"), (4, "arguments"), (16, "super"), (64, "_root"), (128, "_parent"), (256, "_global")):
+                if p.get("flags", 0) & bit:  # registers the player fills before the first action
+                    regs[first] = Value(pname, P_ATOM, "var")
+                    first += 1
             for reg, pname in p.get("params", []):
                 params.append(pname)
                 if reg:

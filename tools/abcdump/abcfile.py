@@ -523,7 +523,9 @@ class _Parser:
         n = self.r.u30()
         if n > self.r.left():
             raise DecodeError("metadata item count %d, %d bytes left" % (n, self.r.left()))
-        md.items = [(self.r.u30(), self.r.u30()) for _ in range(n)]
+        # all the keys, then all the values (not in pairs, as the format's document says)
+        keys = [self.r.u30() for _ in range(n)]
+        md.items = [(k, self.r.u30()) for k in keys]
         return md
 
     def read_instance(self, i):

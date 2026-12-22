@@ -72,6 +72,14 @@ table with FFDec's 29 sizes.
 
 ## What the code engine (body.py) does
 
+* **Names no source can write.** A scrambler names a member `1+`, a package `[E`, a class `0=`. Each becomes a name AS3 can
+  have, the same one in every SWF of the game (`_1$2b`, `$5bE`), and `names.json` in the output folder lists old and new:
+  the asset and symbol tools read it.
+* **The package of a name.** Flash's own compiler lets a name look in every package of the player. The name goes to the one
+  that has it (the game's definitions, `tools/api_registry`, `tools/as2c/lib`); one that none has is a member, without a package.
+* **`coerce_s` is no `String()`.** It is what an assignment to a String does: null stays null. `String(x)` is written only
+  where the bytecode calls it, or where x is a number or a Boolean.
+
 Basic blocks, a symbolic stack per block, dominators and natural loops; out of them:
 
 * `if` / `else` with the arms in code order (an early `return` prints as FFDec's: the `else` part after the `if`),

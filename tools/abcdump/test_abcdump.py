@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import abcdump  # noqa: E402
-from abcfile import Reader, escape_string, parse  # noqa: E402
+from abcfile import Reader, _Parser, escape_string, parse  # noqa: E402
 from avm2_ops import disassemble  # noqa: E402
 
 LAVA_RIVER = Path(os.environ.get(
@@ -193,6 +193,11 @@ class TestRichAbc(unittest.TestCase):
         self.assertEqual(m1.optional, [(1, 0x01)])
         self.assertEqual(m1.param_names, [2, 1])
         self.assertEqual(m1.body, 1)
+
+    def test_metadata_has_all_its_keys_before_its_values(self):
+        # Burrito Bison (2026-12-22): [Embed(source="mimeType", ../main/bin/sounds.swf="application/octet-stream")]
+        r = _Parser(bytes([7, 2, 1, 2, 3, 4]))
+        self.assertEqual(r.read_metadata(0).items, [(1, 3), (2, 4)])
 
     def test_metadata(self):
         md = self.abc.metadata[0]

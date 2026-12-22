@@ -130,6 +130,20 @@ class ExportAs2Test(unittest.TestCase):
         self.assertIn("function add(a, b) {", text)
         self.assertIn("    return a + b;", text)
 
+    def test_store_register_keeps_the_value(self):
+        # r1 = 5; x = r1; and the 5 is still there for the assignment (it was popped: class constructors were lost, 2026-12-22)
+        text, errors = export(assemble.push("x", 5) + struct.pack("<BHB", 0x87, 1, 1) + assemble.op("setVariable"))
+        self.assertEqual(errors, [])
+        self.assertIn("r1 = 5;", text)
+        self.assertIn("x = r1;", text)
+        self.assertNotIn("stack empty", text)
+
+    def test_while(self):
+        lines = ["r2 = 0;", "L5:", "if (r2 < 3) {", "    r2 = r2 + 1;", "    goto L5;", "}", "stop();"]
+        self.assertEqual(export_as2.while_loops(lines), ["r2 = 0;", "while (r2 < 3) {", "    r2 = r2 + 1;", "}", "stop();"])
+        twice = lines[:4] + ["    goto L5;"] + lines[4:]
+        self.assertEqual(export_as2.while_loops(twice), twice)  # (a second goto: left as it is)
+
     def test_if_else(self):
         then = assemble.push("yes") + assemble.op("trace")
         other = assemble.push("no") + assemble.op("trace")

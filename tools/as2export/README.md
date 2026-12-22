@@ -56,13 +56,13 @@ Anything unknown is a comment, never an error:
 
 * Control flow is only partly structured. Function, `with`, `try` and simple
   forward `if` bodies are indented; loops and unusual branches stay flat with
-  labels and `goto`. Backward jumps are shown, not turned into `while`/`for`.
+  labels and `goto`; a loop whose only jump back is its last line is a `while`.
 * The stack is followed symbolically. Where the bytecode uses the stack in a
   way the emitter does not model, the output can be plausible but not exact;
   a `/*stack empty*/` or an unknown action comment marks the gap.
-* Registers are shown as `rN`. DefineFunction2 parameter registers are named;
-  the preloaded values (`this`, `arguments`, `_root`, ...) are not, because
-  their register numbers depend on the whole function record.
+* Registers are shown as `rN`, and what is put in one as `rN = ...;`. DefineFunction2's parameters and the registers the
+  player fills (`this`, `arguments`, `super`, `_root`, `_parent`, `_global`) have their names. A call or a function that the
+  bytecode duplicates on the stack gets a name `tN`.
 * Frame values in `GotoFrame` / `GotoFrame2` are written 1-based (`+ 1`) as
   AS2 frame numbers. A frame taken from the stack is printed as it is (the
   SWF's 0-based index).

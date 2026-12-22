@@ -27,13 +27,57 @@ status: "full" (structured), "partial" (a state machine, or an instruction kept 
 import re
 from dataclasses import dataclass, field
 
+import opaque
+
 from decompile import (COND, COND2_OPS, P_ADD, P_AND, P_ATOM, P_EQ, P_MEMBER, P_OR, P_REL, P_UNARY, SKIP,
-                       MethodEmitter, Value, binary, has_effect, paren, stack_shape)
+                       MethodEmitter, Value, binary, debug_names, has_effect, paren, stack_shape)
+from as3names import is_name
+from avm2_ops import disassemble
+
+
+def param_names_of(abc, method):
+    """the parameter names a (nested) function's body uses: a valid unique method_info name, else the debug
+    opcode's name for the register (Doodle God's closure in Document: method_info says indexOf, indexOf; the
+    debug opcodes say i and s), else paramN"""
+    raw = []
+    for k in range(method.param_count):
+        name = abc.string(method.param_names[k]) if k < len(method.param_names) else ""
+        raw.append(name if is_name(name) else "")
+    debug = {}
+    if method.body is not None and 0 <= method.body < len(abc.bodies):
+        body = abc.bodies[method.body]
+        ins, _errs = disassemble(body.code)
+        debug = debug_names(abc, ins, body.local_count)
+    out = []
+    used = set()
+    for k in range(method.param_count):
+        name = raw[k]
+        if not name or raw.count(name) > 1 or name.startswith(("arg", "local")):
+            dbg = debug.get(k + 1)
+            if dbg and is_name(dbg) and dbg not in used:
+                name = dbg
+            elif not name or raw.count(name) > 1:
+                name = "param%d" % (k + 1)
+        while name in used:
+            name += "_"
+        used.add(name)
+        out.append(name)
+    return out
 
 P_COND = 15
 P_ASSIGN = 10
 
 NOISE = {"label", "debug", "debugline", "debugfile", "nop", "bkpt", "bkptline", "timestamp", "kill"}
+def stores_meet(first, second):
+    """does one of two expressions set a variable that the other one reads (their order matters then)"""
+    def sets(text):
+        return {n for m in re.finditer(r"([A-Za-z_$][\w$]*)(?: [-+*/%&|^<>]*= |\+\+|--)|(?:\+\+|--)([A-Za-z_$][\w$]*)", text) for n in m.groups() if n}
+
+    def reads(text):
+        return set(re.findall(r"[A-Za-z_$][\w$]*", text))
+    return bool(sets(first) & reads(second) or sets(second) & reads(first))
+
+
 STORES = ("setlocal", "setlocal_0", "setlocal_1", "setlocal_2", "setlocal_3", "setproperty", "initproperty",
           "setslot", "setsuper", "setglobalslot")
 # values whose text can be repeated and kept across a statement: no side effect, not changed by one
@@ -50,6 +94,10 @@ CONVERT_TYPES = {"convertb": "Boolean", "converti": "int", "convertu": "uint", "
                  "converts": "String", "coerce_b": "Boolean", "coerce_i": "int", "coerce_u": "uint",
                  "coerce_d": "Number", "coerce_s": "String"}
 NUMERIC = {"int", "uint", "Number"}
+# the domain memory operators, as ASC 2.0's source has them: calls of the functions of avm2.intrinsics.memory
+MEMORY_OPS = {"li8": "int", "li16": "int", "li32": "int", "lf32": "Number", "lf64": "Number",
+              "sxi1": "int", "sxi8": "int", "sxi16": "int", "si8": None, "si16": None, "si32": None,
+              "sf32": None, "sf64": None}
 
 
 class Unstructured(Exception):
@@ -113,6 +161,7 @@ class Block:
     entry_scopes: list = None
     dead: bool = False
     handler: object = None     # the exception entry this block is the handler of
+    test_known: bool = False   # its test always goes one way (opaque.py): only the value is taken off the stack
 
 
 # -- statement nodes ---------------------------------------------------------
@@ -206,9 +255,7 @@ class Exec(MethodEmitter):
 
     def nested_locals(self, method):
         out = ["this"]
-        for k in range(method.param_count):
-            name = self.abc.string(method.param_names[k]) if k < len(method.param_names) else ""
-            out.append(name or "param%d" % (k + 1))
+        out += param_names_of(self.abc, method)
         if method.flags & 0x04:
             out.append("rest")
         elif method.flags & 0x01:
@@ -261,6 +308,7 @@ class Exec(MethodEmitter):
 class Body:
     def __init__(self, names, abc, body, method, local_names, slots=None, types=None, class_name=None,
                  nested=False):
+        self.args = (names, abc, body, method, local_names, slots, types, class_name, nested)
         self.names = names
         self.abc = abc
         self.body = body
@@ -271,11 +319,22 @@ class Body:
         self.nested = nested
         self.sub_status = []
         self.temps = {}              # name -> type text
+        self.opaque = None           # the scrambler's false branches (opaque.py)
+        self.literals = False        # the second reading: tests on a pushed true or false are jumps too
+        self.near_joins = False      # the later tries of structured(): see near_join()
+        self.copies_left = 0         # and the statements it may write a second time
         self.local_types = {}        # register -> set of (type, strong)
         self.aliases = {}            # register -> Value (activation / catch scope kept in a register)
         self.plain = set()           # registers that also hold a plain value: declared even when an alias is left
         self.alias_at = {}           # register -> the block that set its alias
         self.current = 0             # the block being run
+        self.now = {}                # register -> the type of what it holds at the instruction being read
+        self.exit_types = {}         # block -> `now` at its end
+        self.before = {}             # exit_types of the reading before this one
+        self.before_done = False     # ... which found the same as the one before it
+        self.known = {}              # register -> its type, from the reading before this one (typed_again)
+        self.index_value = None
+        self._scope_names = None
         self.exec = Exec(self, names, abc, body, method, local_names, self.slots)
         self.exec.class_name = class_name
         self.ins = self.exec.ins
@@ -290,8 +349,9 @@ class Body:
     def signature(self, method):
         parts = []
         first_opt = method.param_count - len(method.optional)
+        pnames = param_names_of(self.abc, method)
         for k in range(method.param_count):
-            name = (self.abc.string(method.param_names[k]) if k < len(method.param_names) else "") or "param%d" % (k + 1)
+            name = pnames[k]
             t = self.names.type(method.param_types[k]) if k < len(method.param_types) else "*"
             part = "%s:%s" % (name, t)
             if k >= first_opt and method.optional:
@@ -310,20 +370,41 @@ class Body:
         self.temps[name] = t if t else "*"
         return name
 
+    def loop_steps(self, lines):
+        """the for-in steps that stayed outside a `for (.. in ..)` (a state machine): calls of avm2.intrinsics.loops, a
+        package of as2c's library"""
+        if not any(i.name == "hasnext2" for i in self.ins):
+            return lines
+        text = "\n".join(lines)
+        for pattern, new in (
+                (r"(?<![\w$.])hasNext\(([\w$]+), ([\w$]+)\)", r"((\2 = nextIndex(\1, \2)) != 0)"),
+                (r"(?<![\w$.])nextName(?=\([\w$]+, [\w$]+\))", "nameAt"),
+                (r"(?<![\w$.])nextValue(?=\([\w$]+, [\w$]+\))", "valueAt")):
+            text, n = re.subn(pattern, new, text)
+            if n:
+                self.names.references.add("avm2.intrinsics.loops." + re.search(r"nextIndex|nameAt|valueAt", new).group(0))
+        return text.split("\n") if lines else lines
+
     # ---------------------------------------------------------------- run
     def run(self):
         info = {"instructions": len(self.ins)}
         if self.exec.errors:
             return self.failed("the code could not be read: %s" % self.exec.errors[0][1])
+        if self.types is not None and not self.nested and not self.known_done:
+            self.known = self.registers_known()
+            self.known_done = True
         try:
             self.build_blocks()
             self.run_blocks()
             self.merge_conditions()
             try:
                 self.find_loops()
-                tree = self.structure()
+                tree = self.structured()
                 status = "full"
             except Unstructured as e:
+                again = self.read_again()
+                if again is not None:
+                    return again
                 tree = self.state_machine(str(e))
                 status = "partial"
         except Unstructured as e:
@@ -332,13 +413,51 @@ class Body:
         if self.fields is not None:
             tree = self.take_field_inits(tree)
         self.drop_conversions(tree)
-        body_lines = self.print_tree(tree, 0)
+        body_lines = self.loop_steps(self.print_tree(tree, 0))
         lines = self.declarations(body_lines) + body_lines
         if self.exec.fallbacks or any(s != "full" for s in self.sub_status):
             status = "partial"
         info.update({"fallbacks": self.exec.fallbacks, "notes": len(self.exec.notes)})
         self.tree = tree
         return lines, status, info
+
+    known_done = False
+
+    def registers_known(self):
+        """the types of the registers, from readings of the body whose text is thrown away: `b = a; c = b.x` needs b's type
+        for c's, which only the whole body shows"""
+        known, before = {}, {}
+        for _ in range(8):
+            other = self.another()
+            other.known, other.known_done, other.before = known, True, before
+            try:
+                other.build_blocks()
+                other.run_blocks()
+            except Unstructured:
+                break
+            found = {}
+            for r in other.local_types:
+                t = other.local_type(r) if r >= self.first_local else "*"
+                if t not in ("*", "null", "Class"):
+                    found[r] = t
+            if found == known and other.exit_types == before:
+                self.before = before
+                break
+            known, before = found, other.exit_types
+        self.before_done = True
+        return known
+
+    def another(self):
+        """a Body of the same method, set up as this one"""
+        *args, nested = self.args
+        other = Body(*args, nested=nested)
+        for name in ("static_this", "global_slots"):
+            if hasattr(self.exec, name):
+                setattr(other.exec, name, getattr(self.exec, name))
+        for name in ("field_mode", "fields"):
+            if name in self.__dict__:
+                setattr(other, name, getattr(self, name))
+        return other
 
     def fold_filters(self, seq):
         """an E4X filter `r = x.(cond)` compiles to a loop: t = x; r = new XMLList(""); while (hasNext(t, i))
@@ -492,6 +611,31 @@ class Body:
             out.append(node)
         return out
 
+
+    def read_again(self):
+        """run()'s result with the tests on a pushed true or false read as jumps, or None when there are none or it
+        does not help"""
+        if self.literals or not self.find_opaque(True):
+            return None
+        other = self.another()
+        other.literals = True
+        lines, status, info = other.run()
+        if status != "full":
+            return None
+        self.tree, self.exec = other.tree, other.exec
+        self.field_inits = getattr(other, "field_inits", {})
+        return lines, status, info
+
+    def structured(self):
+        """structure(), and when a block comes out twice: again with nearer joins, then with small blocks written twice"""
+        first = None
+        for self.near_joins, self.copies_left in ((False, 0), (True, 0), (False, 16), (True, 16)):
+            try:
+                return self.structure()
+            except Unstructured as e:
+                first = first or e
+        raise first
+
     def failed(self, why):
         return ["// ERROR: " + why], "failed", {"instructions": len(self.ins)}
 
@@ -511,10 +655,30 @@ class Body:
                     return "a switch case at +%d, not an instruction" % (i.offset + delta)
         return None
 
+    def find_opaque(self, literals=False):
+        """the scrambler's registers and branches (opaque.py), or None"""
+        def targets_of(k):
+            i = self.ins[k]
+            if i.name == "lookupswitch":
+                default, cases = i.operands[0][1]
+                offsets = [i.offset + d for d in [default] + list(cases)]
+            else:
+                offsets = [self.branch_target(i)]
+            out = [self.index_of.get(o) for o in offsets]
+            return [] if None in out else out
+        handlers = []
+        for e in self.body.exceptions:
+            first, target = self.index_of.get(e.from_offset), self.index_of.get(e.target_offset)
+            if first is None or target is None:
+                return None
+            handlers.append((first, self.index_of.get(e.to_offset, len(self.ins)), target))
+        return opaque.find(self.ins, self.exec.shape, targets_of, handlers, self.first_local, literals)
+
     def build_blocks(self):
         ins = self.ins
         if not ins:
             raise Unstructured("an empty body")
+        self.opaque = self.find_opaque(self.literals)
         leaders = {0}
         for e in self.body.exceptions:
             for off in (e.from_offset, e.to_offset, e.target_offset):
@@ -550,6 +714,10 @@ class Body:
             if bad is not None:
                 # compilers and obfuscators leave dead code (a jump after a return) whose branch points nowhere
                 blk.term, blk.targets, blk.bad = "bad", [], bad
+            elif self.opaque is not None and blk.end - 1 in self.opaque.taken:
+                blk.term, blk.test_known = "jump", True
+                blk.targets = [self.block_at[self.index_of[self.branch_target(last)]]
+                               if self.opaque.taken[blk.end - 1] else self.next_block(blk)]
             elif n in COND:
                 blk.term = "cond"
                 blk.targets = [self.block_at[self.index_of[self.branch_target(last)]], self.next_block(blk)]
@@ -699,6 +867,33 @@ class Body:
             blk.entry_scopes = list(scopes)
             self.run_block(blk, entry, scopes)
 
+    def types_at(self, blk):
+        """register -> the type of what it holds where the block starts, when all the paths there agree"""
+        if blk.id == 0 or blk.handler is not None:
+            return {}
+        out = None
+        for p in blk.preds:
+            types = self.exit_types.get(p)
+            if types is None:             # a jump back: what the reading before this one found
+                types = self.before.get(p)
+            if types is None:
+                if self.before_done:
+                    return {}
+                continue
+            if out is None:
+                out = dict(types)
+                continue
+            for r in list(out):
+                a, b = out[r], types.get(r)
+                if a != b:
+                    pair = {a, b} - {"null"}
+                    t = pair.pop() if len(pair) == 1 else None
+                    if t is None or t in NUMERIC or t == "Boolean":
+                        del out[r]
+                    else:
+                        out[r] = t
+        return out or {}
+
     def entry_for(self, blk):
         preds = [p for p in blk.preds if (p, blk.id) in self.exit_to]
         if not preds:
@@ -825,6 +1020,7 @@ class Body:
         ex = self.exec
         ex.stack = list(entry)
         self.scopes = list(scopes)
+        self.now = self.types_at(blk)
         blk.stmts = []
         end = blk.end - (0 if blk.term == "fall" else 1)
         k = blk.start
@@ -832,28 +1028,47 @@ class Body:
             self.step(blk, k)
             k += 1
         last = self.ins[blk.end - 1]
-        if blk.term == "cond":
+        if blk.test_known:
+            ex.pop(last)
+        elif blk.term == "cond":
             blk.cond = self.condition(last)
         elif blk.term == "switch":
             blk.switch_index = ex.pop(last)
         elif blk.term == "return":
-            if last.name == "returnvalue":
-                v = ex.pop(last)
+            v = ex.pop(last) if last.name == "returnvalue" else None
+            # a call whose value the code left on the stack (Starling.requestContext3D: `call; returnvoid`)
+            for i, left in enumerate(ex.stack):
+                if not any(left is o for o in ex.stack[:i]):
+                    self.discard(blk, left)
+            if v is not None:
                 blk.end_text = "return %s;" % v.text
             else:
                 blk.end_text = "return;"
         elif blk.term == "throw":
             blk.end_text = "throw %s;" % ex.pop(last).text
+        self.exit_types[blk.id] = self.now
         blk.exit_stack = list(ex.stack)
         blk.scopes = list(self.scopes)
         for t in blk.targets:
             self.exit_to[(blk.id, t)] = list(ex.stack)
 
+    def discard(self, blk, v):
+        """a value taken off the stack and not used: a statement when making it does something"""
+        # a copy left by `dup` for a short-circuit condition: the condition (`iftrue`/`iffalse`) already
+        # wrote the expression, so discarding the other copy must not write it again (Doodle God
+        # JSONEncoder: an E4X filter's `name() == "variable" || name() == "accessor"` was a statement too,
+        # which kept fold_filters from folding the filter)
+        if getattr(v, "used_as_cond", False):
+            return
+        if v.kind in ("call", "new", "delete", "assign", "member", "function") or getattr(v, "effect", False):
+            self.emit(blk, v.text + ";")
+
     def condition(self, ins):
         ex = self.exec
         name = ins.name
-        if name in ("iftrue", "iffalse"):
+        if name == "iftrue" or name == "iffalse":
             v = ex.pop(ins)
+            v.used_as_cond = True
             c = clone(v if name == "iftrue" else negate(v))
             c.base = v
             c.negated = name == "iffalse"
@@ -924,8 +1139,26 @@ class Body:
         t = vtype(v)
         if t:
             self.local_types.setdefault(k, set()).add((t, strong))
+        elif v.kind == "local" and isinstance(v.raw, int):
+            self.local_types.setdefault(k, set()).add((("copy", v.raw), strong))   # that register's type (local_type)
         else:
             self.local_types.setdefault(k, set()).add(("?", False))
+
+    def as_its_class(self, stack, depth):
+        """a register the compiler used for an object and later for a number is declared `*`: the object whose member is
+        read, called or set is then written as its class, `MemoryBlock(_loc8_).mHead` (a private member has no name to
+        look up at run time: Samorost 1 Memory.free)"""
+        v = stack[-depth] if 0 < depth <= len(stack) else None
+        if v is None or not self.known_done or not self.types.is_class(vtype(v)):
+            return
+        if v.kind == "assign":             # (_loc8_ = block).mHead
+            m = re.match(r"(\w+) = ", v.text)
+            r = next((r for r in self.now if m and self.local(r) == m.group(1)), None)
+        else:
+            r = v.raw if v.kind == "local" else None
+        if r is None or r in self.known or r < self.first_local:
+            return
+        stack[-depth] = typed(Value("%s(%s)" % (vtype(v), v.text), P_MEMBER, "value"), vtype(v))
 
     def step(self, blk, k):
         ex = self.exec
@@ -940,7 +1173,9 @@ class Body:
             return
         if name == "popscope":
             if self.scopes:
-                self.scopes.pop()
+                s = self.scopes.pop()
+                if getattr(s, "with_open", False):
+                    self.emit(blk, "}")
             return
         if name in SKIP or name in NOISE:
             return
@@ -952,6 +1187,21 @@ class Body:
                 self.emit(blk, v.text + ";", ("assign", v.text.split(" = ", 1)[0], v) if v.kind == "assign" else None)
                 if v.kind == "assign":
                     v = Value(v.text.split(" = ", 1)[0], P_ATOM, "local")
+            if name == "pushwith":
+                # a source `with (o) { ... }` (Death vs Monstars' tenant fields): emit its block. Two compiler
+                # shapes use a with scope without a with statement: a named function expression's scope object
+                # (`newobject { }`, emitted as function name(...) by the setproperty step) and an E4X filter loop
+                # (`nextvalue` / `nextname` then `pushwith`, folded to x.(cond) by fold_filters)
+                silent = v.text == "{}"
+                if not silent:
+                    j = k - 1
+                    while j >= 0 and (self.ins[j].name == "dup" or self.ins[j].name.startswith("setlocal")):
+                        j -= 1
+                    if j >= 0 and self.ins[j].name in ("nextvalue", "nextname"):
+                        silent = True
+                if not silent:
+                    v.with_open = True
+                    self.emit(blk, "with (%s) {" % v.text)
             self.scopes.append(v)
             return
         if name == "getscopeobject":
@@ -969,6 +1219,12 @@ class Body:
         if name == "newcatch":
             stack.append(Value("catchscope", P_ATOM, "catchscope", raw=ins.operands[0][1]))
             return
+        if name == "swap" and len(stack) >= 2 and stores_meet(stack[-2].text, stack[-1].text):
+            # `v; getlocal r; swap; setproperty` is written `r.x = v`, r first: a v that sets r on its way is stored
+            # before (`_loc10_.previous = (_loc10_ = touch).x == ...`: a null receiver, Samorost 1 TouchProcessor)
+            top = stack.pop()
+            self.spill_top(blk)
+            stack.append(top)
         if name == "dup":
             if not stack:
                 raise Unstructured("dup on an empty stack")
@@ -980,22 +1236,33 @@ class Body:
             return
         if name in ("getlocal", "getlocal_0", "getlocal_1", "getlocal_2", "getlocal_3"):
             r = self.local_index(ins)
+            if self.opaque is not None and r in self.opaque.registers:
+                stack.append(typed(Value("true" if self.opaque.registers[r] else "false", P_ATOM, "bool"), "Boolean"))
+                return
             # an alias holds only where the block that set it leads: the catch scope's register can be a loop's
             # index in code the catch does not reach (Snailiad ObjectUtil: nextValue(_loc4_, catchscope))
             if r in self.aliases and self.dominates(self.alias_at.get(r, 0), self.current):
                 stack.append(self.aliases[r])
                 return
             v = Value(self.local(r), P_ATOM, "this" if r == 0 else "local", raw=r)
-            if r == 0 and getattr(self, "static_this", False):
+            if r == 0 and getattr(self.exec, "static_this", False):
                 typed(v, "Class")   # static code: register 0 is the class (export_as3.emit_method)
+                v.class_text = self.class_name
             elif r == 0 and self.class_name:
                 typed(v, self.class_name)
             elif 1 <= r <= self.param_count and r - 1 < len(self.method.param_types):
                 typed(v, self.names.type(self.method.param_types[r - 1]))
+            elif r in self.known:
+                typed(v, self.known[r])
+            elif self.now.get(r) not in (None, "null"):
+                typed(v, self.now[r])
             stack.append(v)
             return
         if name in ("setlocal", "setlocal_0", "setlocal_1", "setlocal_2", "setlocal_3"):
             r = self.local_index(ins)
+            if self.opaque is not None and r in self.opaque.registers:
+                ex.pop(ins)   # the scrambler's own true or false
+                return
             v = stack[-1] if stack else None
             # a scope object kept in a register (`counter++` on a static: findpropstrict counter; dup; setlocal 5;
             # ...; getlocal 5; setproperty counter) has no text of its own: it was written `(_loc5_ = counter).counter`,
@@ -1017,6 +1284,7 @@ class Body:
             self.plain.add(r)
             self.spill(blk, len(stack), writes=r)
             op = "++" if name.startswith("inc") else "--"
+            self.now.pop(r, None)
             self.emit(blk, "%s%s;" % (self.local(r), op))
             self.local_types.setdefault(r, set()).add(("int" if name.endswith("_i") else "Number", False))
             return
@@ -1038,7 +1306,9 @@ class Body:
                     r = Value("String(%s)" % v.text, P_MEMBER, "value", v.raw)
             elif name == "coerce_s" and v.kind in ("null", "undefined"):
                 r = Value("null", P_ATOM, "null")
-            elif vtype(v) == t or (t == "String" and v.kind == "str") or v.kind == "null" and t == "String":
+            elif vtype(v) == t or (t == "String" and v.kind == "str") or v.kind == "null" and t == "String" or \
+                    name == "coerce_s" and vtype(v) not in NUMERIC | {"Boolean"}:
+                # coerce_s is what an assignment to a String does (null stays null); String(null) is "null"
                 r = Value(v.text, v.prec, v.kind, v.raw)
             else:
                 r = Value("%s(%s)" % (t, v.text), P_MEMBER, v.kind if v.kind == "inc" else "value", v.raw)
@@ -1085,17 +1355,39 @@ class Body:
                 ex.pop(ins)
                 return
         if name in ("setproperty", "initproperty", "setslot", "setsuper", "setglobalslot"):
+            # a named function expression: Flex wraps `function oMouseClick(...) { ... oMouseClick ... }` in
+            # newobject; pushwith; newfunction; dup; getscopeobject; swap; setproperty oMouseClick; popscope
+            # (Doodle God ModalManager.showDialog). The with object holds only the function's own name: write
+            # the named function expression, whose name as2c binds inside the function (parse.py SelfFunction)
+            if name in ("setproperty", "initproperty") and len(stack) >= 3:
+                obj, v = stack[-2], stack[-1]
+                if obj.kind == "scope" and v.kind == "function" and isinstance(v.text, str) \
+                        and v.text.startswith("function(") and any(x is v for x in stack[:-2]):
+                    fn_name = self.names.short(ins.operands[0][1])
+                    if is_name(fn_name):
+                        v.text = "function %s(" % fn_name + v.text[len("function("):]
+                        stack.pop()
+                        stack.pop()
+                        return
             self.store_other(blk, ins)
             return
         if name == "not":
             stack.append(typed(negate(ex.pop(ins)), "Boolean"))
             return
         if name == "pop":
-            v = ex.pop(ins)
-            if v.kind in ("call", "new", "delete", "assign", "member", "function") or getattr(v, "effect", False):
-                self.emit(blk, v.text + ";")
+            self.discard(blk, ex.pop(ins))
             return
         if self.xml_step(ins, stack):
+            return
+        if name in MEMORY_OPS and len(stack) >= ex.shape(ins)[0]:
+            self.names.references.add("avm2.intrinsics.memory." + name)
+            if MEMORY_OPS[name] is None:
+                self.spill(blk, len(stack) - 2, writes="*")   # what was read before is read before
+                addr, v = ex.pop(ins), ex.pop(ins)
+                self.emit(blk, "%s(%s, %s);" % (name, v.text, addr.text))
+            else:
+                v = ex.pop(ins)
+                stack.append(typed(Value("%s(%s)" % (name, v.text), P_MEMBER, "call"), MEMORY_OPS[name]))
             return
         if name in ("equals", "strictequals") and len(stack) >= 2:
             # a == b as a value: kept as a comparison, so that negate() writes a != b, not !(a == b)
@@ -1113,9 +1405,11 @@ class Body:
                     "getsuper") or name.startswith("push") or name in INT_OPS or name in NUMBER_OPS \
                 or name in BOOL_OPS or name in ("add", "urshift", "typeof"):
             recv = None
+            self.index_value = stack[-1] if stack else None      # of getproperty: the index, for a name made at run time
             if name in ("getproperty", "callproperty", "callproplex", "callpropvoid") and shape is not None:
                 depth = shape[0] - (1 if name == "getproperty" else 0)
                 recv = stack[-shape[0]] if len(stack) >= shape[0] and shape[0] else None
+                self.as_its_class(stack, shape[0])
             before = len(stack)
             lines = ex.op(ins, 0)
             self.emit(blk, lines)
@@ -1212,6 +1506,7 @@ class Body:
         v = ex.pop(ins)
         strong = getattr(v, "strong", False)
         self.evidence(r, v, strong)
+        self.now[r] = vtype(v) or ("null" if v.kind == "null" else None)
         name = self.local(r)
         # i++ / i-- as a value: getlocal i; dup; increment; setlocal i
         if v.kind == "inc" and isinstance(v.raw, tuple) and stack:
@@ -1258,6 +1553,8 @@ class Body:
         if len(stack) < pops:
             raise Unstructured("a store on a short stack at +%d" % ins.offset)
         v = stack[-1]
+        if ins.name in ("setproperty", "initproperty"):
+            self.as_its_class(stack, pops)
         rest = stack[:-pops]
         if rest and (rest[-1] is v or self.same_object(rest[-1], v) or self.same_object(v, rest[-1])):
             lines = ex.op(ins, 0)
@@ -1321,20 +1618,55 @@ class Body:
             t = None
         elif name in ("constructprop",):
             t = self.names.ref(ins.operands[0][1], record=False)
-        elif name in ("getproperty", "callproperty", "callproplex") and self.types is not None:
-            rt = vtype(recv) if recv is not None else None
-            if recv is not None and recv.kind == "scope":
-                rt = self.class_name
-            if rt:
-                t = self.types.member(rt, self.names.short(ins.operands[0][1]), name != "getproperty")
-        elif name == "getlex" and self.types is not None:
-            short = self.names.short(ins.operands[0][1])
-            if self.types.is_class(self.names.ref(ins.operands[0][1], record=False)):
-                t = "Class"
-            elif self.class_name:
-                t = self.types.member(self.class_name, short, False)
+        elif name in ("getproperty", "callproperty", "callproplex", "getlex") and self.types is not None:
+            t = self.member_type(ins.operands[0][1], v, recv, name)
         if t:
             typed(v, t)
+
+    def member_type(self, mn, v, recv, name):
+        """the type of a member of a class of this SWF (membertypes.py), None: not known"""
+        call = name in ("callproperty", "callproplex")
+        rt = vtype(recv) if recv is not None else None
+        if self.exec.runtime_name(mn):
+            # an element of a Vector (the only name without a namespace that a Vector takes)
+            if rt and ".<" in rt and rt.endswith(">") and not call and rt.split(".<")[0].endswith("Vector") \
+                    and vtype(self.index_value) in NUMERIC:
+                return rt.split(".<", 1)[1][:-1]
+            return None
+        found = None
+        if name == "getlex" or recv is not None and recv.kind == "scope":
+            text = self.names.ref(mn, record=False)
+            if self.types.is_class(text):
+                if call:
+                    return text            # a conversion: Texture(o)
+                v.class_text = text
+                return "Class"
+            if call and text in ("int", "uint", "Number", "String", "Boolean"):
+                return text
+            # a name of the function's own, or of a `with`, hides the class's
+            if self.class_name and self.names.short(mn) not in self.scope_names():
+                found = (None if getattr(self.exec, "static_this", False) or self.nested else
+                         self.types.member(self.class_name, mn, call)) or \
+                    self.types.member(self.class_name, mn, call, True, lexical=True)
+        elif rt == "Class":
+            of = getattr(recv, "class_text", None)
+            found = self.types.member(of, mn, call, True) if of else None
+        elif rt:
+            found = self.types.member(rt, mn, call)
+        if found is None:
+            return None
+        return self.names.type(found[1])       # (the text with its import)
+
+    def scope_names(self):
+        if self._scope_names is None:
+            # (slots of a method are its class's fields; a nested function's are the outer function's variables too)
+            names = {self.names.short(t.name) for t in self.body.traits} | \
+                (set(self.slots.values()) if self.nested else set())
+            if any(i.name in ("pushwith", "newcatch") for i in self.ins):
+                names |= {self.names.short(i.operands[0][1]) for i in self.ins
+                          if i.name in ("getlex", "findpropstrict", "findproperty") and i.operands}
+            self._scope_names = names
+        return self._scope_names
 
     # ---------------------------------------------------------------- && / || conditions
     def merge_conditions(self):
@@ -1496,7 +1828,9 @@ class Body:
         for x in open_:
             if all(x == y or self.reaches(y, x, body) for y in open_):
                 return x
-        raise Unstructured("a loop with several exits at block %d" % h)
+        # each exit is written inside the loop, where it leaves, and ends in a jump of its own: `continue` of the
+        # enclosing loop from two places (Relic of War TG_State, the walk of the squares)
+        return None
 
     def reaches(self, a, b, avoid):
         seen, work = set(), [a]
@@ -1674,7 +2008,12 @@ class Body:
                 out.append(node)
                 continue
             if n in self.emitted:
-                raise Unstructured("block %d reached twice" % n)
+                # `if (a) { ...; if (b) { x; } else { y; } } else { y; }`: the compiler kept one y; it is written twice,
+                # as the source had it (Doodle God StringUtil.replace)
+                cost = len(blk.stmts) + 1
+                if blk.term not in ("jump", "fall", "return", "throw") or cost > min(6, self.copies_left):
+                    raise Unstructured("block %d reached twice" % n)
+                self.copies_left -= cost
             self.emitted.add(n)
             out.extend(blk.stmts)
             if blk.term in ("return", "throw"):
@@ -1700,6 +2039,8 @@ class Body:
                         join = stop
                 if join is None:
                     join = stop
+                if self.near_joins:
+                    join = self.near_join(n, blk.targets, join, stop)
                 t, f = blk.targets
                 # the compiler puts the `then` arm right after the test and jumps over it when the test fails: the
                 # arm that comes first in the code is written first, as the source had it (the texts keep their order)
@@ -1719,6 +2060,22 @@ class Body:
                 continue
             raise Unstructured("block %d ends in %s" % (n, blk.term))
         return out
+
+    def near_join(self, n, targets, join, stop):
+        """the join of a test whose paths meet before the place all of them reach: a `continue` or `break` inside one
+        arm makes the loop's own test the common end, and the block both arms still run came out twice (Doodle God
+        StringUtil.replace: `if (a) { ...; if (found) { ...; continue; } } rest;`)"""
+        exits = {f["follow"] for f in self.frames if f["kind"] in ("loop", "switch")}
+        exits |= {f["continue"] for f in self.frames if f["kind"] == "loop"}
+        if join is not None and stop is not None and join != stop and self.reaches(stop, join, exits) \
+                and any(self.reaches(t, stop, exits) for t in targets):
+            # the join lies behind the enclosing one: that block came out in the arm and again after it (b2World:
+            # `for (...; c = c.m_next) { if (a) {...} else { ...; if (b) continue; ... } rest; }`)
+            return stop
+        near = self.common_reach(n, targets)
+        if near is None or near in exits or near in self.emitted or not self.dominates(n, near):
+            return join
+        return near
 
     def seq_arm(self, n, join):
         if n == join:
@@ -2081,7 +2438,10 @@ class Body:
     def declarations(self, body_lines=()):
         out = []
         used = set()
-        for ins in self.ins:
+        code = self.ins
+        if self.opaque is not None:   # not the registers of the junk between the real instructions
+            code = [i for b in self.blocks if not b.dead for i in self.ins[b.start:b.end]]
+        for ins in code:
             r = self.local_index(ins) if ins.name else None
             if r is not None:
                 used.add(r)
@@ -2102,15 +2462,27 @@ class Body:
         for r in sorted(used, key=first_use):
             if r < self.first_local or (r in self.aliases and r not in self.plain):
                 continue
+            if self.opaque is not None and r in self.opaque.registers:
+                continue
             out.append("var %s:%s;" % (self.local(r), self.local_type(r)))
         for name, t in self.temps.items():
             out.append("var %s:%s;" % (name, t or "*"))
         return out
 
-    def local_type(self, r):
-        ev = self.local_types.get(r)
+    def local_type(self, r, asked=()):
+        ev = set()
+        for t, s in self.local_types.get(r) or ():
+            if isinstance(t, tuple):
+                if t[1] == r or t[1] in asked:
+                    continue      # a = b and b = a: the others say it
+                t = self.local_type(t[1], asked + (r,))
+                if t is None:
+                    continue
+                if t == "*":
+                    t, s = "?", False
+            ev.add((t, s))
         if not ev:
-            return "*"
+            return None if asked and r in self.local_types else "*"   # only copies of the asking one: no evidence
         strong = {t for t, s in ev if s and t != "?"}
         weak = {t for t, s in ev if not s}
         if len(strong) == 1:
@@ -2119,6 +2491,8 @@ class Body:
             return "Number" if strong <= NUMERIC else "*"
         if "?" in weak:
             return "*"
+        if len(weak) == 2 and "null" in weak and not weak & (NUMERIC | {"Boolean", "*"}):
+            weak = weak - {"null"}
         if len(weak) == 1:
             t = next(iter(weak))
             return "*" if t == "null" else t

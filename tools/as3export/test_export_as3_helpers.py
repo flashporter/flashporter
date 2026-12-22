@@ -32,9 +32,60 @@ class SafeNameTest(unittest.TestCase):
     def test_sanitizes_and_falls_back(self):
         self.assertEqual(export_as3.safe_name("Hello  World/again"), "Hello_World_again")
         self.assertEqual(export_as3.safe_name("a.b-c$d"), "a.b-c$d")
-        self.assertEqual(export_as3.safe_name("_x._"), "x")
+        self.assertEqual(export_as3.safe_name("_x."), "_x")   # its own underscore (Microputt _-0h)
         self.assertEqual(export_as3.safe_name("..."), "script")
         self.assertEqual(export_as3.safe_name(""), "script")
+
+
+class ParamNameTest(unittest.TestCase):
+    def test_invalid_debug_names_fall_back_to_paramN(self):
+        # 2026-12-19: Doodle God's Flex debug names in method_info (and debug opcodes) can be qualified
+        # strings such as "flash.display:InteractiveObject:Event" or source paths; AS3 cannot parse them
+        strings = {1: "flash.display:InteractiveObject:Event", 2: "/Users/mesh/src/a.as", 3: "event",
+                   4: "class", 5: "param7"}
+        abc = SimpleNamespace(string=lambda i: strings.get(i, ""))
+        m = SimpleNamespace(param_names=[1, 2, 3, 4, 5])
+        self.assertEqual([export_as3.param_name(abc, m, k) for k in range(5)],
+                         ["param1", "param2", "event", "param4", "param7"])
+
+    def test_signature_uses_the_debug_opcode_names_of_parameters(self):
+        # Flex writes "args" for every parameter in method_info and their real names in the debug opcodes
+        # (MochiScores.submit: score, name, callbackObj, callbackMethod; the body uses those names)
+        import unittest.mock as mock
+        abc = SimpleNamespace(string=lambda i: "args")
+        names = SimpleNamespace(type=lambda i: "Object")
+        m = SimpleNamespace(param_count=2, param_types=[1, 2], optional=[], flags=0, param_names=[1, 2])
+        with mock.patch.object(export_as3, "local_names", return_value=["this", "score", "name"]):
+            self.assertEqual(export_as3.param_list(abc, names, m), "score:Object, name:Object")
+
+    def test_repeated_method_info_param_names_take_the_debug_names(self):
+        # Flex repeats one valid identifier for every parameter (Doodle God's Tween classes:
+        # SimpleTimeline.renderTime(timeline, timeline, timeline) => duplicate C parameters); the debug
+        # opcodes name the registers: time, suppressEvents, force
+        import types
+        import unittest.mock as mock
+        strings = {1: "timeline", 2: "time", 3: "suppressEvents", 4: "force"}
+        abc = SimpleNamespace(string=lambda i: strings.get(i, ""))
+        m = SimpleNamespace(param_count=3, param_names=[1, 1, 1], body=0, flags=0)
+        body = SimpleNamespace(code=b"", local_count=4)
+        abc.bodies = [body]
+        ins = lambda idx, reg: types.SimpleNamespace(name="debug", operands=[(0, 1), (0, idx), (0, reg), (0, 0)])
+        with mock.patch.object(export_as3, "disassemble", return_value=([ins(2, 0), ins(3, 1), ins(4, 2)], [])):
+            self.assertEqual(export_as3.local_names(abc, m), ["this", "time", "suppressEvents", "force"])
+
+    def test_repeated_closure_param_names_take_the_debug_names(self):
+        # a nested function too (Doodle God Document's closure: method_info says indexOf, indexOf; the debug
+        # opcodes name the registers i and s, and the body uses i / s)
+        import types
+        import unittest.mock as mock
+        import body as body_mod
+        strings = {1: "indexOf", 2: "i", 3: "s"}
+        abc = types.SimpleNamespace(string=lambda i: strings.get(i, ""),
+                                    bodies=[types.SimpleNamespace(code=b"", local_count=3)])
+        m = types.SimpleNamespace(param_count=2, param_names=[1, 1], body=0, flags=0)
+        ins = lambda idx, reg: types.SimpleNamespace(name="debug", operands=[(0, 1), (0, idx), (0, reg), (0, 0)])
+        with mock.patch.object(body_mod, "disassemble", return_value=([ins(2, 0), ins(3, 1)], [])):
+            self.assertEqual(body_mod.param_names_of(abc, m), ["i", "s"])
 
 
 class WriteFileTest(unittest.TestCase):

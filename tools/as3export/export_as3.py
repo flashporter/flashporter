@@ -32,10 +32,11 @@ sys.path.insert(0, str(HERE.parent / "avm1"))
 
 import abcdump  # noqa: E402
 from abcfile import NS_KINDS, MethodBody, parse  # noqa: E402
-from as3names import Names, quote  # noqa: E402
+from as3names import Names, is_name, quote, rename_classes  # noqa: E402
 from avm2_ops import disassemble  # noqa: E402
 from decompile import MethodEmitter, debug_names  # noqa: E402
 from body import Body  # noqa: E402
+import membertypes  # noqa: E402
 
 # the method body writer: "body" (structured AS3 that translates, body.py) or "old" (decompile.py, labels and goto)
 CONTEXT = {"engine": "body", "class": None, "types": None, "global_slots": {},
@@ -114,13 +115,14 @@ def collect_namespaces(abcs):
     return out
 
 
-def metadata_lines(abc, trait):
+def metadata_lines(abc, trait, embedded=False):
+    """embedded: the SWF's own tags say what the class embeds; the compiler's note names a file of its computer"""
     out = []
     for index in trait.metadata:
         if 0 <= index < len(abc.metadata):
             md = abc.metadata[index]
             name = abc.string(md.name)
-            if name.startswith("__"):    # IDE/compiler hints, not source metadata
+            if name.startswith("__") or (embedded and name == "Embed"):    # IDE/compiler hints, not source metadata
                 continue
             # a value without a key ([Bindable("xChanged")]) has key index 0, the empty string
             items = ", ".join(("%s=%s" % (abc.string(k), quote(abc.string(v)))) if abc.string(k)
@@ -134,39 +136,67 @@ def metadata_lines(abc, trait):
 def param_name(abc, m, k):
     if k < len(m.param_names):
         name = abc.string(m.param_names[k])
-        if name:
+        # 2026-12-19: a Flex debug name can be a qualified string or path ("flash.display:Number",
+        # "/Users/mesh/src/as3corelib/...", Doodle God): an identifier AS3 can parse, or FFDec's paramN
+        if is_name(name):
             return name
     return "param%d" % (k + 1)   # FFDec's name: a port/ written against FFDec's text keeps working
 
 
 def local_names(abc, m):
-    """local 0 is this, then the parameters, then localN; debug names fill the rest"""
+    """local 0 is this, then the parameters, then localN; debug names fill the rest.
+    A method_info parameter name is used when it is a valid identifier and unique (Flex sometimes writes one
+    name for every parameter: SimpleTimeline.renderTime's `timeline, timeline, timeline`, or a qualified name),
+    and the debug opcodes' names for the parameter registers (time, suppressEvents, force) come first then."""
     out = ["this"]
-    for k in range(m.param_count):
-        out.append(param_name(abc, m, k))
+    debug = {}
     if m.body is not None and 0 <= m.body < len(abc.bodies):
         body = abc.bodies[m.body]
         instructions, _errors = disassemble(body.code)
-        for k, name in debug_names(abc, instructions, body.local_count).items():
-            while len(out) <= k:
-                out.append(None)
-            if not out[k] or out[k].startswith(("arg", "local")):
-                out[k] = name
+        debug = debug_names(abc, instructions, body.local_count)
+    raw = [param_name(abc, m, k) for k in range(m.param_count)]
+    counts = {}
+    for name in raw:
+        counts[name] = counts.get(name, 0) + 1
+    used = set()
+    for k in range(m.param_count):
+        name = raw[k]
+        # "args"/"arg1"/"local1" are Flex's placeholders (MochiScores.submit: args x 4, debug score/name/...)
+        if counts[name] > 1 or not name or name.startswith(("arg", "local")):
+            dbg = debug.get(k + 1)
+            if dbg and is_name(dbg) and dbg not in used:
+                name = dbg
+            elif counts[name] > 1:
+                name = "param%d" % (k + 1)
+        while name in used:
+            name += "_"
+        used.add(name)
+        out.append(name)
+    for k, name in debug.items():
+        if k + 1 <= m.param_count:
+            continue
+        while len(out) <= k:
+            out.append(None)
+        if is_name(name):
+            out[k] = name
     return out
 
 
 def param_list(abc, names, m):
     parts = []
     first_opt = m.param_count - len(m.optional)
+    # the names the body uses: a debug opcode names a parameter that method_info calls "args"
+    # (Flex's MochiScores.submit: score, name, callbackObj, callbackMethod)
+    locals_ = local_names(abc, m)
     for k in range(m.param_count):
         t = names.type(m.param_types[k]) if k < len(m.param_types) else "*"
-        part = "%s:%s" % (param_name(abc, m, k), t)
+        name = locals_[k + 1] if k + 1 < len(locals_) and is_name(locals_[k + 1]) else param_name(abc, m, k)
+        part = "%s:%s" % (name, t)
         if k >= first_opt and m.optional:
             vi, vk = m.optional[k - first_opt]
             part += " = " + abc.value_text(vi, vk)
         parts.append(part)
     if m.flags & 0x04:   # the rest parameter is not in param_count
-        locals_ = local_names(abc, m)
         rest = locals_[m.param_count + 1] if m.param_count + 1 < len(locals_) else None
         parts.append("..." + (rest or "rest"))
     return ", ".join(parts)
@@ -286,10 +316,12 @@ def field_member(abc, names, trait, static, indent=2, initializer=None):
                                                          (" = " + quote(uri)) if uri else ""), indent))
         return Member(lines, "declared")
     line = "%s %s %s:%s" % (access, kind, name, t)
-    if trait.value is not None:
-        line += " = " + abc.value_text(*trait.value)
-    elif initializer is not None:
+    if initializer is not None:
+        # the constructor's initialiser (moved from before super()) overrides the trait's default value
+        # (Shopping Cart Hero 3's Cow: trait default null, mCow = new cow() in the constructor)
         line += " = " + initializer
+    elif trait.value is not None:
+        line += " = " + abc.value_text(*trait.value)
     lines.append(indent_text(line + ";", indent))
     return Member(lines, "declared")
 
@@ -383,6 +415,8 @@ def class_members(abc, index, names, max_lines):
     cls = abc.classes[index] if index < len(abc.classes) else None
     _package, short = class_name_parts(abc, index, "")
     CONTEXT["class"] = names.ref(inst.name, record=False)
+    if CONTEXT["types"] is None or CONTEXT["types"].abc is not abc:
+        CONTEXT["types"] = membertypes.MemberTypes(abc, names)
     interface = bool(inst.flags & 0x04)
     stats = FileStats(short, "class")
     out = []
@@ -417,8 +451,22 @@ def class_members(abc, index, names, max_lines):
         ctor_lines, ctor_status = emit_method(abc, names, m, "public function %s" % short, slots, max_lines,
                                               with_return=False,
                                               fields=("ctor", [names.short(t.name) for t in inst.traits if t.kind in (0, 6)], instance_inits) if body_engine else None)
-    # instance fields and constants
-    for trait in inst.traits:
+    # instance fields and constants: fields with an initialiser in the order the constructor sets them
+    # (trait order is not source order: Time 4 Cat's _md153 class reference must be set before _dx361 uses it)
+    def ordered_fields(traits, inits):
+        fields = [t for t in traits if t.kind in (0, 6)]
+        if not inits:
+            return fields
+        by_name = {names.short(t.name): t for t in fields}
+        out, seen = [], set()
+        for nm in inits:
+            t = by_name.get(nm)
+            if t is not None and nm not in seen:
+                out.append(t)
+                seen.add(nm)
+        return out + [t for t in fields if names.short(t.name) not in seen]
+
+    for trait in ordered_fields(inst.traits, instance_inits):
         if trait.kind in (0, 6):
             out.extend(field_member(abc, names, trait, False,
                                     initializer=instance_inits.get(names.short(trait.name))).lines)
@@ -439,7 +487,7 @@ def class_members(abc, index, names, max_lines):
             out.extend(member.lines)
     # static members
     if cls:
-        for trait in cls.traits:
+        for trait in ordered_fields(cls.traits, initializers):
             if trait.kind in (0, 6):
                 out.append("")
                 out.extend(field_member(
@@ -528,6 +576,12 @@ def short_names(names, own_package, own_full, members):
     return out
 
 
+def local_names_in(text):
+    """the variables a file declares: a class of such a name keeps its package (a scrambler gives a class and a variable
+    one name)"""
+    return set(re.findall(r"\bvar ([\w$]+)", text))
+
+
 def shorten(text, table):
     """write the references of `table` short, outside string literals (getDefinitionByName("a.b.C") stays)"""
     if not table:
@@ -611,14 +665,14 @@ def class_file(abc, index, block_name, max_lines):
         lines.append("")
     # the class's own metadata ([Event], [Bindable]... on its script trait), then what the SWF says about it:
     # [SWF(...)] on the document class, [Embed(...)] on an asset class (FFDec's lines, the ones port.py reads)
+    embeds = CONTEXT.get("embeds")
+    full = ("%s.%s" % (package, short)) if package else short
+    embedded = embeds.class_metadata(full) if embeds is not None else []
     for script in abc.scripts:
         for t in script.traits:
             if t.kind == 4 and t.class_index == index:
-                lines.extend("    " + x for x in metadata_lines(abc, t))
-    embeds = CONTEXT.get("embeds")
-    if embeds is not None:
-        full = ("%s.%s" % (package, short)) if package else short
-        lines.extend("    " + x for x in embeds.class_metadata(full))
+                lines.extend("    " + x for x in metadata_lines(abc, t, bool(embedded)))
+    lines.extend("    " + x for x in embedded)
     lines.append("    " + head)
     lines.append("    {")
     lines.extend(members)
@@ -629,7 +683,8 @@ def class_file(abc, index, block_name, max_lines):
     full = ("%s.%s" % (package, short)) if package else short
     cls = abc.classes[index] if index < len(abc.classes) else None
     members = {names.short(t.name) for t in inst.traits} | ({names.short(t.name) for t in cls.traits} if cls else set())
-    return shorten("\n".join(lines) + "\n", short_names(names, package, full, members)), stats
+    text = "\n".join(lines) + "\n"
+    return shorten(text, short_names(names, package, full, members | local_names_in(text))), stats
 
 
 def script_trait_lines(abc, names, trait, slots, max_lines, stats):
@@ -733,7 +788,24 @@ class Summary:
 
 
 def safe_name(name):
-    return re.sub(r"[^\w$.\-]+", "_", name).strip("._") or "script"
+    """a class or package name as a file name. A leading underscore is the name's own (Microputt's _-0h, LevelUp's
+    package _ModPlayer): as2c looks for the class in the file of its name, as FFDec writes it"""
+    out = re.sub(r"[^\w$.\-]+", "_", name).strip(".")
+    return out if out.strip("_") else "script"
+
+
+def drop_scrambled_param_names(abc):
+    """a code scrambler gives the parameters any strings of the pool (`ready, ready, ready`, a class name:
+    `overlapBeginHandler(B2OverlapEvent:B2OverlapEvent)`, Big Pixel Racing). When most methods with several
+    parameters repeat a name, which no source can, none of the block's names is used: FFDec's paramN instead.
+    True when they were dropped."""
+    several = [m for m in abc.methods if len(m.param_names) >= 2]
+    repeat = sum(1 for m in several if len(set(m.param_names)) < len(m.param_names))
+    if len(several) < 4 or repeat * 2 <= len(several):
+        return False
+    for m in abc.methods:
+        m.param_names = []
+    return True
 
 
 def write_file(outdir, package, name, text, used):
@@ -876,6 +948,7 @@ def export_block(abc, block, outdir, summary, only_class, max_lines, used):
     block_name = block.name or ("abc%d" % block.index)
     if not abc.instances and not abc.scripts:
         return
+    drop_scrambled_param_names(abc)
     if CONTEXT["engine"] == "body":
         # DoABC2's flag 1 is kDoAbcLazyInitializeFlag: without it Flash Player runs the block's last script (its
         # entry point) when the tag is reached; a DoABC (tag 72) has no flags and runs it too
@@ -1048,6 +1121,11 @@ def main(argv=None):
             summary.errors.append("%s: the _assets export stopped: %s: %s" % (args.input, type(e).__name__, e))
     used = set()
     parsed = [(block, parse(block.data, source="%s #%d" % (args.input, block.index))) for block in chosen]
+    renamed = rename_classes([abc for _b, abc in parsed])
+    if CONTEXT["embeds"] is not None:
+        CONTEXT["embeds"].rename(renamed)
+    if renamed:  # (tools/swftimeline/symbols.py reads it: the SWF's own tables have the old names)
+        (outdir / "names.json").write_text(json.dumps(renamed, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     CONTEXT["ns_names"] = collect_namespaces([abc for _b, abc in parsed])
     for block, abc in parsed:
         summary.blocks += 1
