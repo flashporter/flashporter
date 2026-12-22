@@ -13,7 +13,7 @@ package flash.display
 		// one path: [fill, line, points]; fill / line: null or a style Array; points: [x0, y0, x1, y1, ...]
 		// in subpaths split by NaN pairs; a NaN pair in front of the first one: filled with the non-zero rule
 		private var _paths:Array = [];
-		private var _fill:Array;      // ["solid", color, alpha] | ["linear"|"radial", colors, alphas, ratios, m(6)] | ["bitmap", bd, m(6), repeat, smooth]
+		private var _fill:Array;      // ["solid", color, alpha] | ["linear"|"radial", colors, alphas, ratios, m(6), spread, focal, linearRGB] | ["bitmap", bd, m(6), repeat, smooth]
 		private var _line:Array;      // [thickness, color, alpha]
 		private var _points:Array = [];
 		// inside a fill the line changed: the lines before, [line, first point, end] each (indexes of _points), and where the line of
@@ -165,8 +165,33 @@ package flash.display
 		{
 			_version++;
 			flush();
+			_fill = gradient(type, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod, focalPointRatio);
+		}
+
+		// the fill of a gradient, with copies of the lists as they are now. alphas or ratios left out: opaque, evenly spread
+		private static function gradient(type:String, colors:Array, alphas:Array, ratios:Array, matrix:Matrix, spreadMethod:String,
+			interpolationMethod:String, focalPointRatio:Number):Array
+		{
+			if (type != GradientType.LINEAR && type != GradientType.RADIAL)
+				throw new ArgumentError("Error #2008: Parameter type must be one of the accepted values.", 2008);
+			if (colors == null)
+				throw new TypeError("Error #2007: Parameter colors must be non-null.", 2007);
+			var n:int = colors.length;
+			if (alphas != null)
+				n = Math.min(n, alphas.length);
+			if (ratios != null)
+				n = Math.min(n, ratios.length);
+			var c:Array = [], a:Array = [], r:Array = [];
+			for (var i:int = 0; i < n; i++) {
+				c.push(uint(colors[i]) & 0xFFFFFF);
+				a.push(alphas == null ? 1 : Math.max(0, Math.min(1, Number(alphas[i]))));
+				r.push(ratios == null ? (n > 1 ? int(i * 255 / (n - 1)) : 255) : Math.max(0, Math.min(255, Number(ratios[i]))));
+			}
 			var m:Array = matrix == null ? [1, 0, 0, 1, 0, 0] : [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty];
-			_fill = [type == "radial" ? "radial" : "linear", colors, alphas, ratios, m];
+			var spread:int = spreadMethod == SpreadMethod.REFLECT ? 1 : spreadMethod == SpreadMethod.REPEAT ? 2 : 0;
+			// at the edge itself (1) the circle's rays have no length on one side: just inside it
+			var focal:Number = isNaN(focalPointRatio) ? 0 : Math.max(-0.998, Math.min(0.998, focalPointRatio));
+			return [type, c, a, r, m, spread, focal, interpolationMethod == InterpolationMethod.LINEAR_RGB];
 		}
 
 		public function beginBitmapFill(bitmap:BitmapData, matrix:Matrix = null, repeat:Boolean = true, smooth:Boolean = false):void
@@ -421,6 +446,9 @@ package flash.display
 				} else if (item is GraphicsBitmapFill) {
 					var bitmapFill:GraphicsBitmapFill = item as GraphicsBitmapFill;
 					beginBitmapFill(bitmapFill.bitmapData, bitmapFill.matrix, bitmapFill.repeat, bitmapFill.smooth);
+				} else if (item is GraphicsGradientFill) {
+					var g:GraphicsGradientFill = item as GraphicsGradientFill;
+					beginGradientFill(g.type, g.colors, g.alphas, g.ratios, g.matrix, g.spreadMethod, g.interpolationMethod, g.focalPointRatio);
 				} else if (item is GraphicsEndFill) {
 					endFill();
 				} else if (item is GraphicsStroke) {
