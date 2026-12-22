@@ -66,5 +66,9 @@ int main(int argc, char **argv)
 			return testChecks[i].run(argc, argv);
 		}
 	}
+	if (argc <= 2) { /* no collection by itself, but a case may ask for one (NativeGc.markBegin): it needs the roots */
+		as3_gc_set_stack_base((const char *)&stackBase + 256);
+		host_gc_roots();
+	}
 	return run_case(argc, argv);
 }

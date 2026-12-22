@@ -13,8 +13,12 @@
 #include "platform/common/script.h"
 #include "platform/common/playlog.h"
 #include "platform/common/pen.h"
+#include "platform/common/overtarget.h"
+#include "platform/common/tiletexels.h"
 #include "platform/common/mapview.h"
 #include "platform/common/relief.h"
+#include "flash/readahead.h"
+#include "flash/etc1_pica.h"
 #include "platform/common/memprobe.h"
 enum { RELIEF_MAP = TEST_RELIEF_MAP }; static int relief_map[RELIEF_MAP * RELIEF_MAP]; static int relief_tile(const void *map, int col, int row) { return ((const int *)map)[row * RELIEF_MAP + col]; }
 static const uint8_t *depth_mid(uint32_t key) { static uint8_t v[16 * 16]; memset(v, key == 1000 ? 0 : 85, sizeof v); return key == 1001 ? NULL : v; }
@@ -97,7 +101,9 @@ static uintptr_t staleRoot[4];
 static void **markingChain;
 /* @heap_region (as3gc.c the two-ended heap): a fake heap, its malloc limit and the end of malloc's memory */
 static char *regionLimit, *regionMallocEnd;
-static char *region_malloc_end(void) { return regionMallocEnd; }
+static bool regionLocked; static int regionUnlocked;
+static void region_lock(bool take) { regionLocked = take; }
+static char *region_malloc_end(void) { if (as3_gc_malloc_lock != NULL && !regionLocked) { regionUnlocked++; } return regionMallocEnd; }
 /* small blocks on a chain from markingChain, n of them (in a function: no pointer to them stays on the caller's stack) */
 static void chain_blocks(int n) { for (int i = 0; i < n; i++) { void **b = as3_gc_alloc(64, 0); b[0] = markingChain; markingChain = b; } }
 /* @final_reenter: a finalizer that asks for a collection (it must not run one inside the sweep) */
@@ -138,24 +144,44 @@ static TEST_NOINLINE int region_big(size_t freeBytes, char *regionTop)
 	return 0;
 }
 /* @gc_huge: the platform's other memory: pieces of malloc's, counted; hugeLeft: how many bytes it has */
-static size_t hugeLeft; static int hugeHeld; static struct { char *p; size_t n; } hugeAt[16];
+static size_t hugeLeft; static int hugeHeld; static struct { char *p; size_t n; } hugeAt[64];
 static void *huge_take(size_t n, size_t back, bool last)
 {
 	if (n > hugeLeft || n + (last ? 0 : 8u << 20) > hugeLeft + back) { return NULL; }
-	for (int i = 0; i < 16; i++) if (hugeAt[i].p == NULL) { hugeAt[i].p = malloc(n); memset(hugeAt[i].p, 0x5A, n); hugeAt[i].n = n; hugeLeft -= n; hugeHeld++; return hugeAt[i].p; }
+	for (int i = 0; i < 64; i++) if (hugeAt[i].p == NULL) { hugeAt[i].p = malloc(n); memset(hugeAt[i].p, 0x5A, n); hugeAt[i].n = n; hugeLeft -= n; hugeHeld++; return hugeAt[i].p; }
 	return NULL;
 }
 static void huge_free(void *p)
 {
-	for (int i = 0; i < 16; i++) if (hugeAt[i].p == p) { hugeLeft += hugeAt[i].n; hugeAt[i].p = NULL; hugeHeld--; free(p); return; }
+	for (int i = 0; i < 64; i++) if (hugeAt[i].p == p) { hugeLeft += hugeAt[i].n; hugeAt[i].p = NULL; hugeHeld--; free(p); return; }
 	printf("a wrong address given back\n"); exit(1);
 }
 static bool huge_has(const void *p)
 {
-	for (int i = 0; i < 16; i++) if (hugeAt[i].p != NULL && (const char *)p >= hugeAt[i].p && (const char *)p < hugeAt[i].p + hugeAt[i].n) { return true; }
+	for (int i = 0; i < 64; i++) if (hugeAt[i].p != NULL && (const char *)p >= hugeAt[i].p && (const char *)p < hugeAt[i].p + hugeAt[i].n) { return true; }
 	return false;
 }
+static int lastAsked, lastDone;
+static bool last_room(int step)
+{
+	lastAsked += step == 0 ? 1 : 10;
+	as3_gc_failBig = step == 0; /* room only after the second */
+	return true;
+}
+static void last_done(void) { lastDone++; }
 static unsigned char *hugeBlock, *hugeSmall; static As3Bytes *hugeSong; static const char *hugeText;
+/* smaller ones as well: 58 KB asked, holes of 47 KB at most, 5 MB free there: the program ended (Super Mario 63, a play
+   of 6572 frames, Azahar, 2026-12-22) */
+static TEST_NOINLINE int small_there(void)
+{
+	for (int kb = 57; kb >= 9; kb -= 16) {
+		as3_gc_failBig = true;
+		hugeSmall = as3_alloc_atomic((size_t)kb * 1024);
+		as3_gc_failBig = false;
+		if (!huge_has(hugeSmall) || hugeSmall[kb * 1024 - 1] != 0) { printf("no block of %d KB with the heap full\n", kb); return 1; }
+	}
+	return 0;
+}
 static TEST_NOINLINE int huge_part(void)
 {
 	enum { MB = 1 << 20 };
@@ -182,18 +208,18 @@ static TEST_NOINLINE int huge_part(void)
 	as3_gc_failBig = true; /* the heap is full: its pages are in the other memory */
 	for (int i = 0; i < 3 * MB; i++) As3Bytes_set(song, i, i * 7 + (i >> 12));
 	as3_gc_failBig = false;
-	if (hugeHeld != 13) { printf("%d pages in the other memory\n", hugeHeld); return 1; }
+	if (hugeHeld != 49) /* pages of 64 KB - 64 bytes (as3/bytes.c) */ { printf("%d pages in the other memory\n", hugeHeld); return 1; }
 	as3_gc_collect();
 	for (int i = 0; i < 3 * MB; i++) if (As3Bytes_get(song, i) != ((i * 7 + (i >> 12)) & 255)) { printf("the pages are wrong at %d\n", i); return 1; }
 	As3Bytes_set_length(song, MB);
-	if (hugeHeld != 5) { printf("%d pages for 1 MB\n", hugeHeld); return 1; }
+	if (hugeHeld != 17) { printf("%d pages for 1 MB\n", hugeHeld); return 1; }
 	As3Bytes_set_length(song, 0);
 	if (hugeHeld != 0) { printf("length = 0 kept the memory\n"); return 1; }
-	As3Bytes_set_length(song, 300000); memset(song->data, 'x', 300000);
+	As3Bytes_set_length(song, 100000); memset(song->data, 'x', 100000); /* one block: under 128 KB */
 	const char *text = as3_obj_str(song); /* the same memory: it must outlive the array's */
 	hugeText = text;
 	As3Bytes_clear(song);
-	if (!as3_gc_is_live(text) || text[0] != 'x' || text[299999] != 'x') { printf("the text of a cleared ByteArray is gone\n"); return 1; }
+	if (!as3_gc_is_live(text) || text[0] != 'x' || text[99999] != 'x') { printf("the text of a cleared ByteArray is gone\n"); return 1; }
 	hugeText = NULL; hugeSong = NULL;
 	hugeBlock = as3_alloc_atomic(6 * MB); memset(hugeBlock, 0xA5, 6 * MB);
 	hugeLeft = 9u << 20; /* too little stays free: the heap again */
@@ -203,6 +229,16 @@ static TEST_NOINLINE int huge_part(void)
 	hugeSmall = as3_alloc_atomic(200 * 1024);
 	as3_gc_failBig = false;
 	if (!huge_has(hugeSmall) || hugeSmall[200 * 1024 - 1] != 0) { printf("no block with the heap full\n"); return 1; }
+	if (small_there()) { return 1; }
+	/* no room in either: the pictures that are not on the screen go first, then once more (Lume at 64 MB ended with 27 MB of the
+	   last two rooms' pictures, Azahar, 2026-12-22) */
+	as3_gc_failBig = true;
+	hugeLeft = 0;
+	as3_gc_last_hook = last_room;
+	as3_gc_last_done = last_done;
+	hugeSmall = as3_alloc_atomic(300 * 1024);
+	as3_gc_last_hook = NULL; as3_gc_last_done = NULL;
+	if (lastAsked != 11 || lastDone != 1 || hugeSmall[300 * 1024 - 1] != 0) { printf("the last hook: %d, its end: %d\n", lastAsked, lastDone); return 1; }
 	return 0;
 }
 static TEST_NOINLINE void scrub_stack(void);
@@ -215,7 +251,7 @@ static int huge_blocks(void)
 	hugeBlock = hugeSmall = NULL;
 	scrub_stack();
 	for (int i = 0; i < 3; i++) as3_gc_collect();
-	as3_gc_spare_give(); if (hugeHeld != 0) { printf("%d dead huge blocks not given back\n", hugeHeld); return 1; }
+	as3_gc_spare_give(); if (hugeHeld > 1) { /* (an old word on the stack may keep one of the small ones: INSIDE_BIG) */ printf("%d dead huge blocks not given back\n", hugeHeld); return 1; }
 	printf("ok\n");
 	return 0;
 }
@@ -234,8 +270,8 @@ static TEST_NOINLINE uintptr_t bake_one_hidden(void)
 	BitmapData_setPixel32(src, 0, 0, 0xFF123456u);
 	Gpu_beginFrame(screen);
 	Gpu_recording = true;
-	ColorTransform ct = ColorTransform_new(1, 1, 1, 1, 40, 0, 0, 0);
-	BitmapData_draw(screen, src, NULL, &ct, NULL, NULL, false);
+	Rectangle clip = Rectangle_new(0, 0, 3.5, 3.5); /* half a pixel cannot be a part of the source (a colour offset needs no layer now) */
+	BitmapData_draw(screen, src, NULL, NULL, NULL, &clip, false);
 	uintptr_t layer = Gpu_list.count > 0 && Gpu_list.cmds[Gpu_list.count - 1].src != src ? (uintptr_t)Gpu_list.cmds[Gpu_list.count - 1].src ^ STALE_MASK : 0;
 	Gpu_recording = false;
 	Gpu_playSoftware(&Gpu_list, screen, false);
@@ -396,6 +432,17 @@ static unsigned char *read_all(const char *path, size_t *n)
 	fclose(f);
 	return b;
 }
+typedef struct Pieces { const unsigned char *at; size_t left, most; } Pieces;
+static size_t next_piece(void *arg, uint8_t *to, size_t n)
+{
+	Pieces *p = arg;
+	n = n < p->left ? n : p->left;
+	n = n < p->most ? n : p->most;
+	memcpy(to, p->at, n);
+	p->at += n;
+	p->left -= n;
+	return n;
+}
 static int inflate_check(const char *dir)
 {
 	int bad = 0, k;
@@ -411,6 +458,12 @@ static int inflate_check(const char *dir)
 		if (!as3_inflate_into(z, zn, out, rn) || memcmp(out, r, rn) != 0) { printf("case %d: wrong\n", k); bad++; }
 		if (zn > 8 && as3_inflate_into(z, zn / 2, out, rn)) { printf("case %d: a cut stream passed\n", k); bad++; }
 		if (as3_inflate_into(z, zn, out, rn + 1)) { printf("case %d: a wrong length passed\n", k); bad++; }
+		for (size_t most = 1; most < 100000; most = most * 7 + 2) { /* the same in pieces */
+			Pieces all = {z, zn, most}, cut = {z, zn / 2, most};
+			memset(out, 0, rn);
+			if (!as3_inflate_read(next_piece, &all, out, rn) || memcmp(out, r, rn) != 0) { printf("case %d: wrong in pieces of %u\n", k, (unsigned)most); bad++; }
+			if (zn > 8 && as3_inflate_read(next_piece, &cut, out, rn)) { printf("case %d: a cut stream passed in pieces\n", k); bad++; }
+		}
 		free(z); free(r); free(out);
 	}
 	printf("%d cases, %d bad\n", k, bad);

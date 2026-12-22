@@ -254,6 +254,8 @@ const char *as3_obj_str(const void *object);  /* "[object Name]" */
    AVM1 player. */
 enum { AS3_HINT_NONE = 0, AS3_HINT_NUMBER = 1, AS3_HINT_STRING = 2 };
 extern Any (*as3_dict_to_primitive)(Any object, int hint);
+/* an AS2 value as SharedObject writes it (avm1.c); NULL: a movie of AS3, whose values are written as they are */
+extern Any (*as3_saved_form)(Any value);
 Number as3_obj_num(const void *object);       /* Number(object): its valueOf(), else its string as a number */
 Number as3_str_num(const char *s);            /* Number(s) */
 Number as3_parseFloat(const char *s);         /* parseFloat(s): the number at the start of s, NaN when none */
@@ -311,6 +313,8 @@ void as3_embed_path(char *out, size_t room, const char *name, const char *suffix
 const char *as3_embed_rel(const char *name);
 /* tests (tools/as2c/lib_native/NativeGc.as): the nursery's work of the safe point between frames */
 void NativeGc_frameEnd(void);
+void NativeGc_markBegin(void);
+void NativeGc_markEnd(void);
 /* files for the AS3 library (tools/as2c/lib_native/NativeFile.as): the game's own files (Embed_root) and
    its saved data (As3_dataRoot: the console's folder of the game, set by the platform) */
 extern const char *Embed_root; /* the folder the game's files are in (the platform sets it; flash.c's default "assets") */
@@ -335,6 +339,8 @@ extern uint64_t NativeFile_frameUs;
 extern uint32_t NativeFile_frameOps;
 /* SharedObject: a ByteArray as hex digits and back (NULL / null: not one, or not all hex digits) */
 const char *NativeFile_hexOf(Any bytes);
+Any NativeFile_savedForm(Any value); /* (as3_saved_form) */
+uint32_t NativeFile_dataHash(Any value); /* a number for an Object's or an Array's items, as deep as they go (a changed save) */
 Any NativeFile_bytesOfHex(const char *s, int32_t at, int32_t count);
 
 const char *as3_str_charAt(const char *s, int32_t i);
@@ -383,12 +389,15 @@ typedef struct As3List {
 	   among the Array's dynamic properties, not as a place in items (no billions of empty places), and the length
 	   is then that place + 1, as in Flash. 0: no such item. List_length gives the Array's length */
 	uint32_t farLength;
+	/* a call's `arguments` (as3/avm1.c): the function called, until somebody asks for a run-time property of the list
+	   (as3rt.c dyn_props makes "callee" one then). NULL: another Array */
+	void *callee;
 } As3List;
 
 /* the fields of a class that extends Array (Flixel 1.x FlxArray): the same layout as As3List, so its
    objects are lists for every Array function; its class object has As3List_class as parent */
 #define ARRAY_FIELDS AS3_OBJECT_FIELDS AnyBox *items; uint32_t length; uint32_t capacity; struct As3Array *source; \
-	uint8_t vector; uint8_t compact; uint32_t farLength;
+	uint8_t vector; uint8_t compact; uint32_t farLength; void *callee;
 #define Array_class As3List_class
 /* the class is Array or a class that extends it */
 static inline bool as3_is_list_class(const As3Class *k)
@@ -400,10 +409,15 @@ static inline bool as3_is_list_class(const As3Class *k)
 	return false;
 }
 As3List *List_new(void);
+As3List *List_newNums(void); /* empty numeric Vector (compact == 2: atomic unboxed doubles) */
+As3List *List_newInts(void); /* empty Vector.<int> (compact == 3: atomic unboxed int32_t) */
+As3List *List_newUints(void); /* empty Vector.<uint> (compact == 4: atomic unboxed uint32_t) */
 /* arr.length = n: grows with `fill` (undefined; a Vector's default) or shrinks */
 uint32_t List_setLength(As3List *l, uint32_t n, Any fill);
 As3List *List_sized(int32_t length); /* new Array(n): n undefined items */
 As3List *List_filled(int32_t length, Any value); /* new Vector.<T>(n): n items of T's default (0, false, null) */
+As3List *List_filledInts(int32_t length, Any value); /* new Vector.<int>(n): compact == 3 */
+As3List *List_filledUints(int32_t length, Any value); /* new Vector.<uint>(n): compact == 4 */
 As3List *List_new1(Any arg); /* new Array(x) with an untyped x: a length if x is a number, else one item */
 As3List *List_newLength(Number n); /* new Array(n): RangeError #1005 unless n is a whole number >= 0 */
 As3List *List_of(uint32_t count, const Any *items);
@@ -411,6 +425,7 @@ As3List *List_of(uint32_t count, const Any *items);
    Cipher.cipherBytes; one C expression of that size takes the compiler half an hour) */
 As3List *List_ofNums(const Number *items, uint32_t count);
 As3List *List_ofStrs(const char *const *items, uint32_t count);
+#define LIST_NUMS(...) List_ofNums((Number[]){__VA_ARGS__}, (uint32_t)(sizeof((Number[]){__VA_ARGS__}) / sizeof(Number)))
 #define LIST(...) List_of((uint32_t)(sizeof((Any[]){__VA_ARGS__}) / sizeof(Any)), (Any[]){__VA_ARGS__})
 #ifdef AS3_ALLOC_STATS
 /* memory profile: an Array is counted at the line that makes it, not inside as3rt.c */
@@ -419,12 +434,39 @@ extern int as3_list_line;
 #define AS3_LIST_SITE() (as3_list_file = __FILE__, as3_list_line = __LINE__)
 static inline As3List *as3_list_done(As3List *l) { as3_list_file = NULL; return l; }
 #define List_new() (AS3_LIST_SITE(), as3_list_done(List_new()))
+#define List_newNums() (AS3_LIST_SITE(), as3_list_done(List_newNums()))
+#define List_newInts() (AS3_LIST_SITE(), as3_list_done(List_newInts()))
+#define List_newUints() (AS3_LIST_SITE(), as3_list_done(List_newUints()))
+#define List_filledInts(length, value) (AS3_LIST_SITE(), as3_list_done(List_filledInts((length), (value))))
+#define List_filledUints(length, value) (AS3_LIST_SITE(), as3_list_done(List_filledUints((length), (value))))
 #define List_of(...) (AS3_LIST_SITE(), as3_list_done(List_of(__VA_ARGS__)))
 #define List_sized(length) (AS3_LIST_SITE(), as3_list_done(List_sized(length)))
 #endif
 Any List_getMiss(const As3List *l, int32_t i); /* undefined; a Vector: RangeError #1125 */
 #define LIST_SHORT_UNDEF INT16_MIN
-void list_widen(As3List *l); /* as3rt.c: short whole numbers (As3List.compact) -> AnyBox items */
+void list_widen(As3List *l); /* as3rt.c: short whole numbers / compact arrays -> AnyBox items */
+void list_widen_num(As3List *l); /* as3rt.c: exact float32 (compact == 5) -> double (compact == 2) */
+/* n round-trips bit-exactly through IEEE-754 float32 (rejects NaN and wrong-signed zeros). */
+static inline bool list_f32_of(Number n, float *out)
+{
+#ifdef AS3_FLOAT32_VECTORS
+	/* ADAPTATION: opt-in memory-constrained 3DS builds (port.json "3ds": {"float32_vectors": true})
+	   store Vector.<Number> in IEEE-754 float32 (matches GPU vertex buffers; halves RAM). */
+	if (!isfinite(n) || (n >= -1e9 && n <= 1e9)) {
+		*out = (float)n;
+		return true;
+	}
+#endif
+	float f = (float)n;
+	if ((Number)f != n) {
+		return false;
+	}
+	if (f == 0.0f && signbit(f) != signbit(n)) {
+		return false;
+	}
+	*out = f;
+	return true;
+}
 /* v as a short item (As3List.compact): a whole number in -32767..32767 (not -0), or undefined */
 static inline bool list_short_of(Any v, int16_t *out)
 {
@@ -444,13 +486,49 @@ static inline bool list_short_of(Any v, int16_t *out)
 }
 static inline void list_put(As3List *l, uint32_t i, Any x)
 {
-	if (l->compact) {
+	if (l->compact == 1) {
 		int16_t s;
 		if (x.tag != ANY_T_UNDEF && list_short_of(x, &s)) {
 			((int16_t *)(void *)l->items)[i] = s;
 			return;
 		}
 		list_widen(l); /* short items have no "set to undefined" (theirs is a hole) */
+	} else if (l->compact == 2) {
+		if (x.tag == ANY_T_NUM) {
+			((double *)(void *)l->items)[i] = x.u.n;
+			return;
+		}
+		list_widen(l);
+	} else if (l->compact == 3) {
+		if (x.tag == ANY_T_NUM && x.u.n >= -2147483648.0 && x.u.n <= 2147483647.0) {
+			int32_t iv = (int32_t)x.u.n;
+			if ((Number)iv == x.u.n) {
+				((int32_t *)(void *)l->items)[i] = iv;
+				return;
+			}
+		}
+		list_widen(l);
+	} else if (l->compact == 4) {
+		if (x.tag == ANY_T_NUM && x.u.n >= 0.0 && x.u.n <= 4294967295.0) {
+			uint32_t uv = (uint32_t)x.u.n;
+			if ((Number)uv == x.u.n) {
+				((uint32_t *)(void *)l->items)[i] = uv;
+				return;
+			}
+		}
+		list_widen(l);
+	} else if (l->compact == 5) {
+		if (x.tag == ANY_T_NUM) {
+			float f;
+			if (list_f32_of(x.u.n, &f)) {
+				((float *)(void *)l->items)[i] = f;
+				return;
+			}
+			list_widen_num(l);
+			((double *)(void *)l->items)[i] = x.u.n;
+			return;
+		}
+		list_widen(l);
 	}
 	if (x.tag == ANY_T_UNDEF) {
 		l->items[i].v = (uint64_t)ANYBOX_T_UNDEF_SET << 47;
@@ -461,25 +539,43 @@ static inline void list_put(As3List *l, uint32_t i, Any x)
 /* item i becomes a hole (never written: delete a[i], a shorter length) */
 static inline void list_put_hole(As3List *l, uint32_t i)
 {
-	if (l->compact) {
+	if (l->compact == 1) {
 		((int16_t *)(void *)l->items)[i] = LIST_SHORT_UNDEF;
 	} else {
+		if (l->compact >= 2) {
+			list_widen(l);
+		}
 		l->items[i].v = 0;
 	}
 }
 /* item i is there (written, even with undefined), not a hole */
 static inline bool list_has_item(const As3List *l, uint32_t i)
 {
-	if (l->compact) {
+	if (l->compact == 1) {
 		return ((const int16_t *)(const void *)l->items)[i] != LIST_SHORT_UNDEF;
+	}
+	if (l->compact >= 2) {
+		return true;
 	}
 	return l->items[i].v != 0;
 }
 static inline Any list_item(const As3List *l, uint32_t i)
 {
-	if (l->compact) {
+	if (l->compact == 1) {
 		int16_t s = ((const int16_t *)(const void *)l->items)[i];
 		return s == LIST_SHORT_UNDEF ? ANY_UNDEF : any_num((Number)s);
+	}
+	if (l->compact == 2) {
+		return any_num(((const double *)(const void *)l->items)[i]);
+	}
+	if (l->compact == 3) {
+		return any_num((Number)((const int32_t *)(const void *)l->items)[i]);
+	}
+	if (l->compact == 4) {
+		return any_num((Number)((const uint32_t *)(const void *)l->items)[i]);
+	}
+	if (l->compact == 5) {
+		return any_num((Number)((const float *)(const void *)l->items)[i]);
 	}
 	AnyBox b = l->items[i];
 	if ((b.v >> 47) == ANYBOX_T_RECT_IN) {
@@ -491,6 +587,7 @@ static inline Any list_item(const As3List *l, uint32_t i)
    animation names and a tile map's CSV are millions of such reads (Snailiad's 11 s world setup on the 3DS: list_item
    was 8 % of it, 2026-12-03) */
 void as3_null_error(void); /* a member of null: TypeError #1009 */
+Any as3_arg_count_error(const char *method, int32_t expected, int32_t got); /* a call with fewer arguments than the function's required parameters: ArgumentError #1063 */
 /* an Array's length (As3List.farLength: an item far past the others) */
 static inline uint32_t List_length(const As3List *l)
 {
@@ -506,8 +603,17 @@ static inline Any List_get(const As3List *l, int32_t i)
 	if ((uint32_t)i >= l->length) {
 		return List_getMiss(l, i);
 	}
+	if (l->compact == 2) {
+		return any_num(((const double *)(const void *)l->items)[i]);
+	}
 	if (!l->compact) {
 		uint64_t v = l->items[i].v;
+		if (v >> 51) {
+			uint64_t bits = v ^ ANYBOX_FLIP;
+			Any a = {.tag = ANY_T_NUM};
+			memcpy(&a.u.n, &bits, sizeof bits);
+			return a;
+		}
 		uint32_t tag = (uint32_t)(v >> 47);
 		if (tag == ANY_T_STR || tag == ANY_T_OBJ) {
 			Any a = {.tag = (uint8_t)tag};
@@ -566,6 +672,42 @@ static inline void *List_getObj(const As3List *l, int32_t i)
 	}
 	return any_to_obj(List_get(l, i));
 }
+/* Direct Number read/write on a list item (avoids building/passing a 16-byte Any struct on hot
+   Vector.<Number> / Array math loops such as skeletal skinning and particle updates).
+   Fast path targets compact==2 (atomic unboxed double array) to keep ARM11 hot loops L1 I-cache resident;
+   boxed/sparse/short lists fall through to the out-of-line slow helpers. */
+Number List_getNumSlow(const As3List *l, int32_t i);
+Number List_setNumSlow(As3List *l, int32_t i, Number n);
+static inline Number List_getNum(const As3List *l, int32_t i)
+{
+	if (l != NULL && (uint32_t)i < l->length) {
+		if (l->compact == 2) {
+			return ((const double *)(const void *)l->items)[i];
+		}
+		if (l->compact == 5) {
+			return (Number)((const float *)(const void *)l->items)[i];
+		}
+	}
+	return List_getNumSlow(l, i);
+}
+Any List_setSlow(As3List *l, int32_t i, Any v);
+static inline Number List_setNum(As3List *l, int32_t i, Number n)
+{
+	if (l != NULL && (uint32_t)i < l->length && l->source == NULL) {
+		if (l->compact == 2) {
+			((double *)(void *)l->items)[i] = n;
+			return n;
+		}
+		if (l->compact == 5) {
+			float f;
+			if (list_f32_of(n, &f)) {
+				((float *)(void *)l->items)[i] = f;
+				return n;
+			}
+		}
+	}
+	return List_setNumSlow(l, i, n);
+}
 /* `l[i] = new Rectangle(x, y, w, h)` as a statement (as2c): the rectangle kept in the item when it can be */
 void List_setNewRect(As3List *l, int32_t i, Number x, Number y, Number w, Number h);
 void List_pushNewRect(As3List *l, Number x, Number y, Number w, Number h); /* the same for `l.push(new Rectangle(x, y, w, h))` */
@@ -573,7 +715,34 @@ void List_pushNewRect(As3List *l, Number x, Number y, Number w, Number h); /* th
 As3List *Vector_make(As3List *l, bool fixed);
 bool Vector_get_fixed(const As3List *l);
 void Vector_set_fixed(As3List *l, bool fixed);
-Any List_set(As3List *l, int32_t i, Any v);
+static inline Any List_set(As3List *l, int32_t i, Any v)
+{
+	if (l != NULL && (uint32_t)i < l->length && l->source == NULL) {
+		if (l->compact == 2 && v.tag == ANY_T_NUM) {
+			((double *)(void *)l->items)[i] = v.u.n;
+			return v;
+		}
+		if (!l->compact) {
+			if (v.tag == ANY_T_NUM) {
+				uint64_t bits;
+				if (v.u.n != v.u.n) {
+					bits = 0x7FF8000000000000ull;
+				} else {
+					memcpy(&bits, &v.u.n, sizeof bits);
+				}
+				l->items[i].v = bits ^ ANYBOX_FLIP;
+				return v;
+			}
+			if (v.tag == ANY_T_UNDEF) {
+				l->items[i].v = (uint64_t)ANYBOX_T_UNDEF_SET << 47;
+				return v;
+			}
+			l->items[i] = any_box(as3_wb_any_at(&l->items[i], v));
+			return v;
+		}
+	}
+	return List_setSlow(l, i, v);
+}
 static inline Any List_setN(As3List *l, Number n, Any v) /* a[n] = v with a Number n: List_getN */
 {
 	if (n >= 0 && n < 2147483647.0 && n == (Number)(int32_t)n) {
@@ -594,9 +763,15 @@ uint32_t List_push_slow(As3List *l, Any v);
 static inline uint32_t List_push(As3List *l, Any v)
 {
 	int16_t s;
-	if (v.tag == ANY_T_NUM && l != NULL && l->compact && !l->vector && l->source == NULL && l->length < l->capacity && list_short_of(v, &s)) {
-		((int16_t *)(void *)l->items)[l->length] = s;
-		return ++l->length;
+	if (v.tag == ANY_T_NUM && l != NULL && l->source == NULL && l->length < l->capacity) {
+		if (l->compact == 2 && l->vector != 2) {
+			((double *)(void *)l->items)[l->length] = v.u.n;
+			return ++l->length;
+		}
+		if (l->compact == 1 && !l->vector && list_short_of(v, &s)) {
+			((int16_t *)(void *)l->items)[l->length] = s;
+			return ++l->length;
+		}
 	}
 	return List_push_slow(l, v);
 }
@@ -696,6 +871,9 @@ Any NativeReflect_publicVars(Any object); /* lib_native/NativeReflect.as: an Arr
 Any NativeWeak_hold(Any listener);
 Any NativeWeak_get(Any holder);
 bool NativeWeak_same(Any holder, Any listener);
+Any NativeWeak_cell(Any o);
+Any NativeWeak_peek(Any cell);
+bool NativeWeak_reached(Any o);
 Any any_fn4(const void *self, void *fn, As3Thunk thunk, int32_t length);
 Any as3_new_function(int32_t argc); /* new Function(...args): an empty function; with arguments EvalError #1066 */
 /* `this` of a function expression / local function: the thisArg of f.call / f.apply, else undefined
@@ -703,6 +881,9 @@ Any as3_new_function(int32_t argc); /* new Function(...args): an empty function;
    thunk of a nested function that reads `this` takes it once, at its start. */
 Any as3_take_this(void);
 #define any_fn(self, fn) any_fn3(self, fn, NULL)
+/* a built-in method of an Array / String / XML / Object taken as a value (arr.splice, s.charAt): a bound
+   method closure that calls the runtime's dynamic method dispatch on the object (Bite Jacker) */
+Any as3_bound_method(Any object, const char *name);
 Any any_callv(Any f, int argc, const Any *argv);
 /* hand-written code only: as2c writes any_callv(f, n, (Any[]){...}) itself, because a macro with ##
    does not expand a nested use of the same macro in its arguments */
@@ -765,6 +946,8 @@ As3Xml *Xml_parseStrict(const char *text);
 /* a value coerced to XML: an XML object as it is, a String parsed, null / undefined null, anything else
    null with a warning (it is not XML: reading it as XML would crash) */
 As3Xml *any_to_xml(Any v);
+/* XML(v): as any_to_xml, but any other object is read as its text (XML(new XmlFile()) of an [Embed] ByteArray) */
+As3Xml *Xml_convert(Any v);
 const char *Xml_attr(const As3Xml *x, const char *name); /* "" when there is no such attribute */
 /* E4X namespaces over the names as written (the port keeps `prefix:name` as one name and drops `ns::` from code). A
    Namespace value is its URI. x.namespace(): the URI of the element's own namespace (its prefix's, else the default
@@ -856,7 +1039,7 @@ uint32_t As3Bytes_get_bytesAvailable(As3Bytes *b);
 void As3Bytes_set_length(As3Bytes *b, uint32_t length);
 int32_t As3Bytes_get(As3Bytes *b, int32_t index); /* b[i]: 0..255, undefined outside -> 0 */
 void As3Bytes_set(As3Bytes *b, int32_t index, int32_t value);
-void As3Bytes_copyOut(As3Bytes *b, uint32_t at, void *to, uint32_t n); /* n bytes from `at` (they must be there) */
+void As3Bytes_copyOut(const As3Bytes *b, uint32_t at, void *to, uint32_t n); /* n bytes from `at` (they must be there) */
 void As3Bytes_copyIn(As3Bytes *b, uint32_t at, const void *from, uint32_t n);
 const char *As3Bytes_text(As3Bytes *b); /* all of it as a C string, not a copy when it can */
 bool As3Bytes_readBoolean(As3Bytes *b);
@@ -886,6 +1069,19 @@ void As3Bytes_compress(As3Bytes *b, const char *algorithm);
 void As3Bytes_uncompress(As3Bytes *b, const char *algorithm);
 void As3Bytes_deflate(As3Bytes *b);
 void As3Bytes_inflate(As3Bytes *b);
+/* ApplicationDomain.domainMemory and its operators (avm2.intrinsics.memory; the opcodes li8..sf64): little-endian, no
+   position; RangeError #1506 outside */
+void NativeMemory_use(As3Bytes *memory);
+int32_t NativeMemory_li8(int32_t addr);
+int32_t NativeMemory_li16(int32_t addr);
+int32_t NativeMemory_li32(int32_t addr);
+Number NativeMemory_lf32(int32_t addr);
+Number NativeMemory_lf64(int32_t addr);
+void NativeMemory_si8(int32_t value, int32_t addr);
+void NativeMemory_si16(int32_t value, int32_t addr);
+void NativeMemory_si32(int32_t value, int32_t addr);
+void NativeMemory_sf32(Number value, int32_t addr);
+void NativeMemory_sf64(Number value, int32_t addr);
 /* ByteArray methods called by name on an untyped value (dyn_callv) */
 Any As3Bytes_dyncall(As3Bytes *b, const char *name, int argc, const Any *argv, bool *handled);
 void As3Bytes_writeObject(As3Bytes *b, Any object);
@@ -895,6 +1091,9 @@ Any any_deep_copy(Any value); /* copies Object / Array / XML trees; other values
 As3Xml *as3_describeType(Any klass); /* <type><variable name=".."/>...</type> of a class's static variables; of an object: its public variables and getters */
 As3Bytes *Embed_bytes(const char *embedName);
 As3Bytes *As3Bytes_new(void);
+int32_t NativeFile_sizeOf(const char *path); /* a file of the game's own data: its bytes, -1: none */
+int32_t NativeFile_textBytes(const char *text);
+bool NativeFile_readPart(const char *path, uint32_t at, As3Bytes *into, uint32_t offset, uint32_t n);
 As3Bytes *NativeFile_readBytes(const char *path); /* a file of the game's own data, whole and binary (URLStream) */
 Any Embed_object(const char *embedName); /* new EmbeddedImage(): a Bitmap */
 /* a class by name (getDefinitionByName, the library's Error classes) */
@@ -1122,6 +1321,9 @@ void as3_throw(Any error);
  * as3_throw removes the try it jumps to; a return / break out of a try body calls as3_try_leave() first. */
 Number as3_struct_num(const void *p);
 Any as3_undefined_name(const char *name); /* ReferenceError #1065 */
+/* the same in code of a dynamic class: `self` may have been given a property of that name (AVM2 looks through the scopes) */
+Any as3_undefined_name_in(Any self, const char *name);
+Any as3_undefined_owner(Any self, const char *name); /* whose property an assignment to it sets: self's, when it has one */
 /* decompiled code (FFDec): the AVM2 operand stack across statements (§§push / §§pop), the global object */
 void as3_dstack_push(Any v);
 Any as3_dstack_pop(void);
@@ -1155,6 +1357,9 @@ extern int32_t as3_argc;
 /* all the arguments of a call through a thunk (as3_argc of them), else NULL: those beyond the declared parameters are in
    `arguments` too (a function without parameters that reads them: the usual Delegate) */
 extern const Any *as3_argv;
+/* the function value a call runs (as3rt.c callv_this), for a function expression that reads arguments.callee: each value
+   of one is a function of its own, so it cannot be made again from its C function. Read on entry, as as3_argv is */
+extern void *as3_callee;
 static inline void as3_try_enter(As3Try *t) { t->outer = as3_tryTop; as3_tryTop = t; }
 static inline void as3_try_leave(void) { if (as3_tryTop != NULL) { as3_tryTop = as3_tryTop->outer; } }
 /* an error is the text "Type: message" (new Error("x") -> "Error: x"); `catch (e:Error)` takes every error,
@@ -1186,6 +1391,8 @@ void as3_warn_report(FILE *out); /* the warnings so far, most seen first (nothin
    name. Their instances are not plain Objects in dyn_get_in / dyn_callv_in, and a property read by name
    comes from the getter (NULL: no property of its own) */
 typedef Any (*As3NativeGet)(const void *object, const char *name);
+/* a method of a Point or a Rectangle held as an untyped value (flash/geom.c); false: it has none of that name */
+bool As3_geomCall(Any object, const char *name, int argc, const Any *argv, Any *out);
 void as3_native_class(const As3Class *klass, As3NativeGet get); /* once, before an instance is read */
 bool as3_is_native_class(const As3Class *klass);
 Any as3_native_get(const As3Class *klass, const void *object, const char *name);

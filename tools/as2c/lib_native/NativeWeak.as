@@ -7,5 +7,10 @@ package
 		public static function hold(listener:*):* { return null; }
 		public static function get(holder:*):* { return null; }
 		public static function same(holder:*, listener:*):Boolean { return false; }
+		// an object held weakly: a cell for it; the object of a cell, null once it is dead. Read into a local variable only:
+		// to store it keeps it alive. reached(): it is known to live (as3/as3.h as3_gc_reached)
+		public static function cell(o:Object):* { return null; }
+		public static function peek(cell:*):Object { return null; }
+		public static function reached(o:Object):Boolean { return true; }
 	}
 }

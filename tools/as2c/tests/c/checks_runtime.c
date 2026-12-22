@@ -249,8 +249,11 @@ static int check_bytes_self(int argc, char **argv)
 	As3Bytes *c = As3Bytes_new();
 	for (int i = 0; i < 1000; i++) As3Bytes_writeUTFBytes(c, i % 2 ? "y" : "x");
 	c->position = 0;
-	As3Bytes_readBytes(c, c, 200000, 1000); /* a growth that moves the block: the source read after it */
-	if (c->length != 201000 || c->data[200000] != 'x' || c->data[200999] != 'y') { printf("the moved copy is wrong\n"); return 1; }
+	As3Bytes_readBytes(c, c, 100000, 1000); /* a growth that moves the block: the source read after it */
+	if (c->length != 101000 || c->data[100000] != 'x' || c->data[100999] != 'y') { printf("the moved copy is wrong\n"); return 1; }
+	c->position = 0;
+	As3Bytes_readBytes(c, c, 200000, 1000); /* and one that puts the array in pages (128 KB and more) */
+	if (c->length != 201000 || As3Bytes_get(c, 200000) != 'x' || As3Bytes_get(c, 200999) != 'y' || As3Bytes_get(c, 150000) != 0) { printf("the copy into pages is wrong\n"); return 1; }
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
@@ -443,6 +446,30 @@ static int check_tofixed_zero(int argc, char **argv)
 	(void)argc, (void)argv;
 	if (strcmp(as3_num_toFixed(-0.0, 2), "0.00") != 0) { printf("(-0).toFixed(2): %s\n", as3_num_toFixed(-0.0, 2)); return 1; }
 	if (strcmp(as3_num_toFixed(-0.001, 2), "-0.00") != 0) { printf("(-0.001).toFixed(2): %s\n", as3_num_toFixed(-0.001, 2)); return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @list_widen_room: as3rt.c list_widen, list_widen_num: a long list of compact items that gets one that does not fit
+   (a text after whole numbers, 0.1 after exact floats) was made again with room for exactly the items it had, and the
+   push that asked for it wrote the new one past the end of the block (review of 2026-12-21) */
+static int check_list_widen_room(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	for (int kind = 0; kind < 5; kind++) {
+		As3List *l = kind == 0 || kind == 4 ? List_new() : kind == 1 ? List_newNums() : kind == 2 ? List_newInts() : List_newUints();
+		for (int i = 0; i < 1500; i++) {
+			List_push(l, any_num(i));
+		}
+		if (l->capacity <= l->length + 16) { printf("kind %d: no room to lose, the check says nothing\n", kind); return 1; }
+		List_push(l, kind == 4 ? any_str("x") : any_num(0.1));
+		if (l->length != 1501 || l->capacity < l->length) {
+			printf("kind %d: %u items in a block for %u\n", kind, (unsigned)l->length, (unsigned)l->capacity);
+			return 1;
+		}
+		Any last = List_get(l, 1500);
+		if (any_to_num(List_get(l, 1499)) != 1499 || (kind == 4 ? last.tag != ANY_T_STR : any_to_num(last) != 0.1)) { printf("kind %d: wrong items\n", kind); return 1; }
+	}
 	printf("ok\n");
 	return 0;
 }

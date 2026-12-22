@@ -218,6 +218,49 @@ static int check_gc_huge(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @gc_float (2026-12-23): what is made while an incremental collection marks counts as live in it. A program that makes much and
+ * keeps little (Hack Slash Crawl: 1 MB a frame, 20 MB kept) was thought to keep more after every collection, the next one began
+ * at twice that, and its memory doubled each time: 27, 63, 139, 331, 724 MB. */
+static TEST_NOINLINE void float_frame(void)
+{
+	static void **held; /* the frame's blocks, let go by the next frame */
+	static bool rooted;
+	if (!rooted) {
+		as3_gc_add_root(&held, sizeof held);
+		rooted = true;
+	}
+	held = NULL;
+	for (int i = 0; i < 8000; i++) {
+		void **b = as3_gc_alloc(128, 0);
+		as3_store_ptr(&b[0], held);
+		held = b;
+	}
+}
+
+static int check_gc_float(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	as3_gc_incremental = true;
+	chain_blocks(160000); /* kept: ~10 MB */
+	as3_gc_collect();
+	uint32_t kept = as3_gc_lastLiveKB, most = 0, runs = as3_gc_runs;
+	for (int f = 0; f < 700; f++) {
+		float_frame();
+		as3_gc_safe_point();
+		most = as3_gc_lastLiveKB > most ? as3_gc_lastLiveKB : most;
+	}
+	printf("kept %u KB, thought live at most %u KB, %u collections\n", kept, most, as3_gc_runs - runs);
+	if (most > kept + 20 * 1024) { /* (34 MB before, 23 after) */
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @heap_region: as3gc.c the two-ended heap: superblocks from the top down, malloc's limit following (Snailiad's NEW GAME, 2026-12-03) */
 static int check_heap_region(int argc, char **argv)
 {
@@ -229,12 +272,14 @@ static int check_heap_region(int argc, char **argv)
 	enum { MB = 1 << 20 };
 	char *heap = malloc(16 * MB);
 	regionMallocEnd = heap; /* malloc's memory ends at the bottom: the region may grow down to it */
+	as3_gc_malloc_lock = region_lock;
 	char *top = heap + 16 * MB;
 	as3_gc_heap_region(top, &regionLimit, region_malloc_end);
 	char *regionTop = regionLimit; /* the top, rounded down to a superblock */
 	if (regionTop > top || regionTop < top - 256 * 1024) { printf("the region's top %p is not the heap's %p\n", (void *)regionTop, (void *)top); return 1; }
 	chain_blocks(60000); /* ~4 MB of 64-byte blocks: superblocks of their own */
 	size_t taken = as3_gc_region_bytes();
+	if (regionUnlocked != 0 || regionLocked) { printf("malloc's end was read %d times without its lock, held now: %d\n", regionUnlocked, regionLocked); return 1; }
 	if (taken < 2 * MB) { printf("the region took %lu KB, not the pool's superblocks\n", (unsigned long)(taken / 1024)); return 1; }
 	if (regionLimit != regionTop - taken) { printf("malloc's limit %p is not the region's bottom %p\n", (void *)regionLimit, (void *)(regionTop - taken)); return 1; }
 	int inRegion = 0, n = 0;
@@ -342,6 +387,42 @@ static int check_final_full(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @final_spread: as3gc.c final_hash: blocks of one size lie at a fixed distance. With a power of two (BitmapData grown
+   to a 256-byte slot) the hash used few places of its table and each look-up passed hundreds of others: the first
+   frame of Naya's Quest took 34 s instead of 4 (Azahar, 2026-12-21) */
+static int check_final_spread(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { N = 8000, HEAP = 40 << 20 };
+	static void *made[N];
+	/* the console's heap: the pool's chunks one after another (malloc's on the PC lie anywhere) */
+	char *heap = malloc(HEAP);
+	regionMallocEnd = heap;
+	as3_gc_malloc_lock = region_lock;
+	as3_gc_heap_region(heap + HEAP, &regionLimit, region_malloc_end);
+	for (int size = 104; size <= 504; size += 8) {
+		if (size > 128 && size < 232) {
+			size = 232;
+		} else if (size > 256 && size < 488) {
+			size = 488;
+		}
+		for (int i = 0; i < N; i++) {
+			made[i] = as3_gc_alloc((size_t)size, 0);
+			as3_gc_set_finalizer(made[i], count_final);
+		}
+		as3_gc_finalSteps = 0;
+		for (int i = 0; i < N; i++) {
+			as3_gc_set_finalizer(made[i], NULL);
+		}
+		if (as3_gc_finalSteps > 8 * N) {
+			printf("%d-byte blocks: %.1f places passed for each finalizer\n", size, as3_gc_finalSteps / (double)N);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
 }
 
 /* @gc_grow_twice: as3gc.c nursery_moved: a block twice in freshOld (code scan KS-50) */
@@ -779,6 +860,67 @@ static int check_gc_nursery_untouched(int argc, char **argv)
 	}
 	printf("ok\n");
 	return 0;
+}
+
+/* @gc_tight: with little memory free, young blocks take the pool's free slots before the pool grows */
+static uint32_t tight_kb;
+static uint32_t tight_free(void)
+{
+	return tight_kb;
+}
+static uintptr_t **tightRoots;
+static int check_gc_tight(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { MANY = 200000 };
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&tightRoots, sizeof tightRoots);
+	as3_gc_enabled = true;
+	size_t grew[2];
+	for (int tight = 0; tight < 2; tight++) {
+		tight_kb = tight ? 6000 : 60000;
+		as3_gc_free_kb = tight_free;
+		as3_gc_nursery = as3_gc_remembering = false;
+		tightRoots = as3_gc_alloc(MANY / 8 * sizeof *tightRoots, 0);
+		for (int i = 0; i < MANY; i++) { /* every eighth stays: chunks that cannot go back, mostly free */
+			uintptr_t *p = as3_gc_alloc(48, 0);
+			p[0] = (uintptr_t)i;
+			if (i % 8 == 0) {
+				AS3_STORE_WB(uintptr_t *, tightRoots[i / 8], p);
+			}
+		}
+		scrub_stack();
+		as3_gc_collect();
+		as3_gc_nursery = true;
+		for (int i = 0; i < 40; i++) {
+			as3_gc_safe_point();
+		}
+		as3_gc_sinceLast = 2u << 20; /* (the free memory is asked for from 1 MB on) */
+		for (int i = 0; i < 20; i++) {
+			as3_gc_safe_point();
+		}
+		size_t before = as3_gc_poolFreeBytes, made = 0;
+		for (int i = 0; i < 20000; i++) {
+			uintptr_t *p = as3_gc_alloc(48, AS3_GC_NEW);
+			if (p[0] != 0) {
+				printf("not zeroed\n");
+				return 1;
+			}
+			made += 64;
+		}
+		grew[tight] = as3_gc_poolFreeBytes + made > before ? as3_gc_poolFreeBytes + made - before : 0; /* the slots that new chunks brought */
+		for (int i = 0; i < MANY / 8; i++) {
+			if (tightRoots[i][0] != (uintptr_t)i * 8) {
+				printf("block %d was handed out again\n", i);
+				return 1;
+			}
+		}
+	}
+	printf("new slots: %lu KB, with little free %lu KB\n", (unsigned long)(grew[0] / 1024), (unsigned long)(grew[1] / 1024));
+	bool good = grew[0] > 500000 && grew[1] < grew[0] / 2;
+	printf(good ? "ok\n" : "FAILED\n");
+	return !good;
 }
 
 /* @gc_verify_nonclass: verify_marks must not dereference non-As3Class* word 0 (avm1/verify_marks fix, 2026-12-13) */

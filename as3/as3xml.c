@@ -1201,6 +1201,17 @@ As3Xml *Xml_new(Any v)
 	return Xml_parseStrict(any_to_str(v));
 }
 
+As3Xml *Xml_convert(Any v)
+{
+	if (v.tag == ANY_T_OBJ && v.u.p != NULL) {
+		const As3Class *k = ((const As3Object *)v.u.p)->klass;
+		if (k != &As3Xml_class && !as3_is_list_class(k)) {
+			return Xml_parseStrict(any_to_str(v));
+		}
+	}
+	return any_to_xml(v);
+}
+
 As3Xml *Xml_copy(const As3Xml *x)
 {
 	if (x == NULL) {
