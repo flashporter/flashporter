@@ -17,6 +17,7 @@ package flash.display
 	import flash.geom.Matrix;
 	import flash.geom.Point;
 	import flash.geom.Rectangle;
+	import flash.text.TextSnapshot;
 
 	public class DisplayObjectContainer extends InteractiveObject
 	{
@@ -27,6 +28,12 @@ package flash.display
 		public function DisplayObjectContainer()
 		{
 			super();
+		}
+
+		// the static texts among its children
+		public function get textSnapshot():TextSnapshot
+		{
+			return TextSnapshot.of(this);
 		}
 
 		public function get numChildren():int

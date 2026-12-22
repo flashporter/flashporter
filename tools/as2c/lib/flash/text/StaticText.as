@@ -16,6 +16,8 @@ package flash.text
 			_text = c.text == null ? "" : c.text;
 		}
 
+		override public function staticText():String { return _text; }
+
 		// its characters, as the fonts' code tables give them; a new line of the text is "\n"
 		public function get text():String
 		{

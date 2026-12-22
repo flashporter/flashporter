@@ -1066,6 +1066,12 @@ package flash.display
 			return hitTestPoint(x, y);
 		}
 
+		// a StaticText's characters (TextSnapshot), null for anything else
+		public function staticText():String
+		{
+			return null;
+		}
+
 		// ---- drawing (the Stage onto the screen, BitmapData.draw(displayObject)) --------------------
 		// m: this object's space -> the target's pixels [a, b, c, d, tx, ty]; ct: the colour
 		// transform so far [redMul, greenMul, blueMul, alphaMul, redOff, greenOff, blueOff, alphaOff].
