@@ -7,8 +7,10 @@ package
 	import flash.display3D.Context3D;
 	import flash.display3D.Context3DBlendFactor;
 	import flash.display3D.Context3DProgramType;
+	import flash.display3D.Context3DStencilAction;
 	import flash.display3D.Context3DTextureFormat;
 	import flash.display3D.Context3DTriangleFace;
+	import flash.display3D.Context3DCompareMode;
 	import flash.display3D.Context3DVertexBufferFormat;
 	import flash.display3D.IndexBuffer3D;
 	import flash.display3D.Program3D;
@@ -22,7 +24,8 @@ package
 	// AGALMiniAssembler. One coloured triangle (m44 / mov), a 2x2 textured quad (tex, nearest and
 	// linear), every arithmetic / matrix / compare opcode (rcp sqt rsq log exp nrm sin cos sgn seq
 	// sne crs too), the if / els / eif branches (AGAL v2), and an unknown opcode that must be
-	// skipped without breaking the next draw.
+	// skipped without breaking the next draw. The textures' forms, the stencil, the four slots and the unknown opcode:
+	// T_Stage3DTextures (one test took over 300 s with the collector run at every allocation, 2026-12-21).
 	public class T_Stage3D
 	{
 		private static var context:Context3D;
@@ -35,6 +38,10 @@ package
 			var created:Boolean = false;
 			stage3D.addEventListener("context3DCreate", function(e:Event):void { created = true; });
 			stage3D.requestContext3D("baseline");
+			// Flash makes it later, never during the call: Samorost 1 (2026-12-22) adds its listener for what the
+			// context starts after `new Starling(..)`, which asks for the context
+			trace("asked:", created, stage3D.context3D == null);
+			stage.enterFrame();
 			context = stage3D.context3D;
 			trace("context:", created, context != null, stage3D.visible);
 			context.configureBackBuffer(64, 64, 0, false);
@@ -46,7 +53,6 @@ package
 			opcodes();
 			branches();
 			derivatives();
-			unknownOpcode();
 		}
 
 		// the stage's pixels to clip space: x in [0, 64] -> [-1, 1], y down
@@ -115,6 +121,30 @@ package
 			context.drawToBitmapData(picture);
 			var afterPresent:uint = picture.getPixel32(32, 24);
 			trace("present:", near(afterPresent, 128, 128, 128, 1) ? "ok" : "bad " + afterPresent.toString(16));
+
+			// 2026-12-22, Samorost 1: Starling clears right after present(), for the next frame. In Flash present swaps the
+			// buffers; here the picture on show was the one cleared, and the screen stayed black
+			context.present();
+			context.clear(1, 0, 0, 1);
+			var shown:uint = context.shownPicture.getPixel32(32, 24);
+			trace("present, clear:", near(shown, 128, 128, 128, 1) ? "ok" : "bad " + shown.toString(16));
+			context.drawTriangles(indices, 0, 1);
+			context.drawToBitmapData(picture);
+			trace("then a draw over the clear:", picture.getPixel32(2, 2).toString(16));
+
+			// the numbers of an index buffer's bytes are of 16 bits, low byte first (they were read as 32: 0 1 2 as 65536, 2)
+			var numbers:ByteArray = new ByteArray();
+			numbers.endian = "littleEndian";
+			for each (var number:int in [9, 0, 1, 2]) {
+				numbers.writeShort(number);
+			}
+			var fromBytes:IndexBuffer3D = context.createIndexBuffer(3);
+			fromBytes.uploadFromByteArray(numbers, 2, 0, 3);
+			context.clear(0, 0, 0, 1);
+			context.drawTriangles(fromBytes, 0, 1);
+			context.drawToBitmapData(picture);
+			var byBytes:uint = picture.getPixel32(32, 24);
+			trace("index bytes:", near(byBytes, 128, 128, 128, 1) ? "ok" : "bad " + byBytes.toString(16));
 		}
 
 		private static function textured(linear:Boolean):void
@@ -278,38 +308,5 @@ package
 			trace("ddx of a constant:", near(flat, 0, 0, 0, 0) ? "ok" : "bad " + flat.toString(16));
 		}
 
-		private static function unknownOpcode():void
-		{
-			var program:Program3D = context.createProgram();
-			// an opcode that is not AGAL (the assembler made a good program, one byte spoiled):
-			// logged once and skipped
-			var fragment:ByteArray = assembler.assemble("fragment", "mov oc, v0");
-			fragment[7] = 200; // the first instruction's opcode
-			program.upload(assembler.assemble("vertex", "m44 op, va0, vc0"), fragment);
-			context.setProgram(program);
-			var buffer:VertexBuffer3D = context.createVertexBuffer(3, 6);
-			buffer.uploadFromVector(new <Number>[
-				8.5, 8.5, 1, 0, 0, 1,
-				56.5, 8.5, 0, 1, 0, 1,
-				32.5, 56.5, 0, 0, 1, 1], 0, 3);
-			context.setVertexBufferAt(0, buffer, 0, Context3DVertexBufferFormat.FLOAT_2);
-			context.setVertexBufferAt(1, buffer, 2, Context3DVertexBufferFormat.FLOAT_4);
-			var indices:IndexBuffer3D = context.createIndexBuffer(3);
-			indices.uploadFromVector(new <uint>[0, 1, 2], 0, 3);
-			context.setProgramConstantsFromMatrix(Context3DProgramType.VERTEX, 0, orthographic(), true);
-			context.setBlendFactors(Context3DBlendFactor.ONE, Context3DBlendFactor.ZERO);
-			context.clear(0, 0, 0, 1);
-			context.drawTriangles(indices, 0, 1);
-			// the next draw with a good program must still be right
-			var good:Program3D = context.createProgram();
-			good.upload(assembler.assemble("vertex", "m44 op, va0, vc0\nmov v0, va1"),
-				assembler.assemble("fragment", "mov oc, v0"));
-			context.setProgram(good);
-			context.drawTriangles(indices, 0, 1);
-			var picture:BitmapData = new BitmapData(64, 64, false, 0);
-			context.drawToBitmapData(picture);
-			var centroid:uint = picture.getPixel32(32, 24);
-			trace("unknown opcode:", near(centroid, 85, 85, 85, 1) ? "ok" : "bad " + centroid.toString(16));
-		}
 	}
 }

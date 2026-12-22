@@ -39,7 +39,10 @@ typedef struct {
 	uint8_t src2;     /* PICA second source (the binary opcodes) */
 	uint8_t src2Swz;
 	bool src2Neg;
+	uint8_t idx;      /* PICA address register index for SRC1: 0=none, 1=a0.x, 2=a0.y, 3=aL */
 } PicaOp;
+
+#define PICA_AGAL_MOVA 0x90u
 
 /* The opcode word and the operand descriptor (3dbrew formats 1 / 1u; the
  * opcode word's DESC field is the descriptor's id in the table, the caller
@@ -66,12 +69,14 @@ static inline bool Pica_encode(const PicaOp *op, uint32_t descId, uint32_t *word
 	case 21: opcode = 0x13; format = 0; negate1 = !negate1; break; /* neg -> MOV with SRC1 negated */
 	case 41: opcode = 0x09; format = 1; break; /* sge -> SGE */
 	case 42: opcode = 0x0A; format = 1; break; /* slt -> SLT */
+	case 46: opcode = 0x0B; format = 0; break; /* flr -> FLR (PICA internal helper, verified with picasso) */
+	case PICA_AGAL_MOVA: opcode = 0x12; format = 0; break; /* mova -> MOVA (sets a0.x/a0.y; never emit two consecutively) */
 	default: return false;
 	}
-	/* the operand descriptor: mask, selectors and negation bits */
+	/* the operand descriptor: mask, selectors and negation bits (unary format 1u leaves src2 bits 0, matching picasso) */
 	*descriptor = (uint32_t)(op->dstMask & 0xF) |
 		(negate1 ? 1u << 4 : 0) | ((uint32_t)op->src1Swz << 5) |
-		(negate2 ? 1u << 13 : 0) | ((uint32_t)op->src2Swz << 14);
+		(format == 1 ? ((negate2 ? 1u << 13 : 0) | ((uint32_t)op->src2Swz << 14)) : 0);
 	if (format == 1 && op->src2 >= 0x20) {
 		return false; /* SRC2 is 5 bits: a temporary or input register, never a constant (a commutative op can swap) */
 	}
@@ -79,8 +84,10 @@ static inline bool Pica_encode(const PicaOp *op, uint32_t descId, uint32_t *word
 	if (format == 1) {
 		w |= (uint32_t)(op->src1 & 0x7F) << 12; /* SRC1: 7 bits at 0xC */
 		w |= (uint32_t)(op->src2 & 0x1F) << 7;  /* SRC2: 5 bits at 0x7 */
+		w |= (uint32_t)(op->idx & 3u) << 19;    /* IDX: 2 bits at 0x13 (a0.x=1, a0.y=2, aL=3) */
 	} else {
 		w |= (uint32_t)(op->src1 & 0x7F) << 12; /* 1u: SRC1 is the 7-bit field */
+		w |= (uint32_t)(op->idx & 3u) << 19;    /* IDX: 2 bits at 0x13 */
 	}
 	*word = w;
 	return true;
@@ -118,10 +125,10 @@ static inline bool Pica_programAdd(PicaProgram *p, const PicaOp *op)
 	if (p->codeCount >= PICA_MAX_CODE || !Pica_encode(op, 0, &word, &desc)) {
 		return false;
 	}
-	int id = -1; /* the DESC field is the descriptor's word offset in the table (two words per entry) */
+	int id = -1; /* the DESC field is the descriptor index (verified with picasso: 0, 1, 2...) */
 	for (int i = 0; i < p->descCount; i++) {
 		if (p->desc[i] == desc) {
-			id = i * 2;
+			id = i;
 			break;
 		}
 	}
@@ -129,11 +136,21 @@ static inline bool Pica_programAdd(PicaProgram *p, const PicaOp *op)
 		if (p->descCount >= PICA_MAX_DESC) {
 			return false;
 		}
-		id = p->descCount * 2;
+		id = p->descCount;
 		p->desc[p->descCount++] = desc;
 	}
 	Pica_encode(op, (uint32_t)id, &word, &desc);
 	p->code[p->codeCount++] = word;
+	return true;
+}
+
+/* Appends the PICA END instruction (0x88000000, verified with picasso). */
+static inline bool Pica_programEnd(PicaProgram *p)
+{
+	if (p->codeCount >= PICA_MAX_CODE) {
+		return false;
+	}
+	p->code[p->codeCount++] = 0x88000000u;
 	return true;
 }
 
@@ -172,7 +189,7 @@ static inline bool Pica_programIf(PicaProgram *p, int op, uint8_t src1, uint8_t 
 	int id = -1;
 	for (int i = 0; i < p->descCount; i++) {
 		if (p->desc[i] == desc) {
-			id = i * 2;
+			id = i;
 			break;
 		}
 	}
@@ -180,7 +197,7 @@ static inline bool Pica_programIf(PicaProgram *p, int op, uint8_t src1, uint8_t 
 		if (p->descCount >= PICA_MAX_DESC) {
 			return false;
 		}
-		id = p->descCount * 2;
+		id = p->descCount;
 		p->desc[p->descCount++] = desc;
 	}
 	/* format 1c: DESC (word offset in the operand descriptor table),
@@ -266,7 +283,7 @@ static inline uint32_t pica_write(const PicaProgram *p, const PicaUniform *unifo
 	}
 	symbolBytes = (symbolBytes + 3) & ~3u;
 	uint32_t dvleWords = 16 + (uint32_t)uniformCount * 2 + symbolBytes / 4 + (uint32_t)outputCount * 2;
-	uint32_t words = 9 + (uint32_t)p->codeCount + (uint32_t)p->descCount * 2 + dvleWords;
+	uint32_t words = 13 + (uint32_t)p->codeCount + (uint32_t)p->descCount * 2 + dvleWords;
 	if (out == NULL || size < words * 4) {
 		return 0;
 	}
@@ -274,16 +291,18 @@ static inline uint32_t pica_write(const PicaProgram *p, const PicaUniform *unifo
 	memset(w, 0, (size_t)words * 4);
 	w[0] = 0x424C5644u; /* "DVLB" */
 	w[1] = 1;           /* one entry */
-	uint32_t dvlp = 3, codeAt = 9;
+	uint32_t dvlp = 3, codeAt = 13;
 	uint32_t descAt = codeAt + (uint32_t)p->codeCount;
 	uint32_t dvleAt = descAt + (uint32_t)p->descCount * 2;
 	w[2] = dvleAt * 4; /* the DVLE's offset, bytes from the start */
 	uint32_t *d = &w[dvlp];
 	d[0] = 0x504C5644u; /* "DVLP" */
-	d[2] = (codeAt - dvlp) * 4; /* code offset, bytes from DVLP */
+	d[1] = 0;
+	d[2] = (codeAt - dvlp) * 4; /* code offset, bytes from DVLP (0x28, matching picasso) */
 	d[3] = (uint32_t)p->codeCount; /* code size in words: libctru's shaderProgramUse uploads this many words */
 	d[4] = (descAt - dvlp) * 4; /* operand descriptor offset */
 	d[5] = (uint32_t)p->descCount;
+	d[6] = (dvleAt - dvlp) * 4; /* symOffset (matches picasso) */
 	for (int i = 0; i < p->codeCount; i++) {
 		w[codeAt + i] = p->code[i];
 	}
@@ -291,9 +310,15 @@ static inline uint32_t pica_write(const PicaProgram *p, const PicaUniform *unifo
 		w[descAt + i * 2] = p->desc[i]; /* a descriptor pair: the descriptor, then 0 */
 	}
 	uint32_t *e = &w[dvleAt];
-	e[1] = 0;                     /* vertex shader entry (bits 16-23), no merged outmaps */
+	uint32_t outmapMask = 0;
+	for (int i = 0; i < outputCount; i++) {
+		outmapMask |= 1u << outputs[i].reg;
+	}
+	e[0] = 0x454C5644u;           /* "DVLE" */
+	e[1] = 0x00001002u;           /* vertex shader entry (bits 16-23 = 0), no merged outmaps */
 	e[2] = 0;                     /* mainOffset */
 	e[3] = (uint32_t)p->codeCount; /* endmainOffset */
+	e[4] = outmapMask << 16;      /* outmapMask (verified with picasso) */
 	/* the tables, in words from the DVLE start: const (none), uniform, symbols, output */
 	uint32_t uniformAt = 16;
 	uint32_t symbolAt = uniformAt + (uint32_t)uniformCount * 2;
@@ -383,7 +408,7 @@ static inline int Pica_selfCheck(void)
 	if (!Pica_programAdd(&prog, &mov) || !Pica_programAdd(&prog, &mov2) || !Pica_programAdd(&prog, &addop)) {
 		failures++;
 	} else if (prog.codeCount != 3 || prog.descCount != 2 ||
-	           (prog.code[0] & 0x7F) != 0 || (prog.code[1] & 0x7F) != 0 || (prog.code[2] & 0x7F) != 2 ||
+	           (prog.code[0] & 0x7F) != 0 || (prog.code[1] & 0x7F) != 0 || (prog.code[2] & 0x7F) != 1 ||
 	           prog.desc[0] != 0x0000036Fu || prog.desc[1] != 0x0006C36Fu) {
 		failures++;
 	}

@@ -7,7 +7,7 @@ package flash.display3D
 
 	public class VertexBuffer3D
 	{
-		public var data:Vector.<Number>;
+		public var data:ByteArray;
 		public var numVertices:int;
 		public var data32PerVertex:int;
 
@@ -15,28 +15,18 @@ package flash.display3D
 		{
 			this.numVertices = numVertices;
 			this.data32PerVertex = data32PerVertex;
-			data = new Vector.<Number>(numVertices * data32PerVertex);
+			data = new ByteArray();
+			data.length = numVertices * data32PerVertex * 4;
 		}
 
 		public function uploadFromVector(source:Vector.<Number>, startVertex:int, numVertices:int):void
 		{
-			var at:int = startVertex * data32PerVertex;
-			var n:int = numVertices * data32PerVertex;
-			for (var i:int = 0; i < n; i++) {
-				data[at + i] = source[i];
-			}
+			Stage3DRender.copyFloats(data, startVertex * data32PerVertex, source, numVertices * data32PerVertex);
 		}
 
 		public function uploadFromByteArray(source:ByteArray, byteArrayOffset:uint, startVertex:int, numVertices:int):void
 		{
-			var was:uint = source.position;
-			source.position = byteArrayOffset;
-			var at:int = startVertex * data32PerVertex;
-			var n:int = numVertices * data32PerVertex;
-			for (var i:int = 0; i < n; i++) {
-				data[at + i] = source.readFloat();
-			}
-			source.position = was;
+			Stage3DRender.copyFloatBytes(data, startVertex * data32PerVertex, source, byteArrayOffset, numVertices * data32PerVertex);
 		}
 
 		public function dispose():void

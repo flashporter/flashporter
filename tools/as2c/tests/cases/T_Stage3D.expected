@@ -1,8 +1,12 @@
+asked: false true
 context: true true true
 triangle centroid: ok
 triangle corner: ok
 triangle blended: ok
 present: ok
+present, clear: ok
+then a draw over the clear: ffff0000
+index bytes: ok
 texture texels: ok
 texture midpoint: ok
 dp3: ok
@@ -36,4 +40,3 @@ ifl taken: ok
 if without els: ok
 ddx/ddy: ok
 ddx of a constant: ok
-unknown opcode: ok

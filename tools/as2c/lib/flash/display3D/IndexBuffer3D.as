@@ -6,30 +6,24 @@ package flash.display3D
 
 	public class IndexBuffer3D
 	{
-		public var data:Vector.<uint>;
+		public var data:ByteArray;
 		public var numIndices:int;
 
 		public function IndexBuffer3D(numIndices:int)
 		{
 			this.numIndices = numIndices;
-			data = new Vector.<uint>(numIndices);
+			data = new ByteArray();
+			data.length = numIndices * 2;
 		}
 
 		public function uploadFromVector(source:Vector.<uint>, startOffset:int, count:int):void
 		{
-			for (var i:int = 0; i < count; i++) {
-				data[startOffset + i] = source[i];
-			}
+			Stage3DRender.copyIndices(data, startOffset, source, count);
 		}
 
 		public function uploadFromByteArray(source:ByteArray, byteArrayOffset:uint, startOffset:int, count:int):void
 		{
-			var was:uint = source.position;
-			source.position = byteArrayOffset;
-			for (var i:int = 0; i < count; i++) {
-				data[startOffset + i] = source.readUnsignedInt();
-			}
-			source.position = was;
+			Stage3DRender.copyIndexBytes(data, startOffset, source, byteArrayOffset, count);
 		}
 
 		public function dispose():void

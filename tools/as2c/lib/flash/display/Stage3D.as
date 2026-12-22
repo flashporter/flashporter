@@ -13,22 +13,47 @@ package flash.display
 		public var x:Number = 0;
 		public var y:Number = 0;
 		public var visible:Boolean = true;
+		/* index in stage.stage3Ds (0..3); the 3DS hardware path accelerates slot 0 */
+		public var index:int = 0;
 
-		public function Stage3D()
+		public function Stage3D(slot:int = 0)
 		{
 			super();
+			index = slot;
 		}
 
-		// ADAPTATION: the context is made and "context3DCreate" sent during the call. Flash Player
-		// makes it on its render thread and sends the event later; the software reference has none,
-		// and Starling only waits for the event.
+		private static var asked:Vector.<Stage3D> = null; // the slots whose context comes with the next frame
+
+		// The context is made and "context3DCreate" sent before the next frame, as Flash Player (its render thread
+		// makes it): a program adds listeners after the call (Samorost 1: `new Starling(..)` asks, and the listener for
+		// Starling's own "rootCreated" is added after it).
 		public function requestContext3D(renderMode:String = null, profile:String = null):void
 		{
 			if (context3D != null) {
 				return; // Flash: a call after the context exists has no effect
 			}
-			context3D = new Context3D(this);
-			dispatchEvent(new Event("context3DCreate"));
+			if (asked == null) {
+				asked = new Vector.<Stage3D>();
+			}
+			if (asked.indexOf(this) < 0) {
+				asked.push(this);
+			}
+		}
+
+		// Stage.enterFrame, before the frame
+		internal static function makeAsked():void
+		{
+			var slots:Vector.<Stage3D> = asked;
+			asked = null; // (a listener may ask for another)
+			for each (var slot:Stage3D in slots) {
+				slot.context3D = new Context3D(slot);
+				slot.dispatchEvent(new Event("context3DCreate"));
+			}
+		}
+
+		internal static function get waiting():Boolean
+		{
+			return asked != null;
 		}
 
 		// the profiles the device can give (Flash: a subset of the requested ones)

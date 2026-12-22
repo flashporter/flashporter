@@ -63,6 +63,192 @@ package flash.geom
 				v[index + i] = m[transpose ? (i % 4) * 4 + int(i / 4) : i];
 		}
 
+		public function copyColumnFrom(column:uint, vector3D:Vector3D):void
+		{
+			if (column > 3 || vector3D == null)
+				return;
+			var o:int = int(column) * 4;
+			m[o] = vector3D.x;
+			m[o + 1] = vector3D.y;
+			m[o + 2] = vector3D.z;
+			m[o + 3] = vector3D.w;
+		}
+
+		public function copyColumnTo(column:uint, vector3D:Vector3D):void
+		{
+			if (column > 3 || vector3D == null)
+				return;
+			var o:int = int(column) * 4;
+			vector3D.x = m[o];
+			vector3D.y = m[o + 1];
+			vector3D.z = m[o + 2];
+			vector3D.w = m[o + 3];
+		}
+
+		public function copyRowFrom(row:uint, vector3D:Vector3D):void
+		{
+			if (row > 3 || vector3D == null)
+				return;
+			var r:int = int(row);
+			m[r] = vector3D.x;
+			m[4 + r] = vector3D.y;
+			m[8 + r] = vector3D.z;
+			m[12 + r] = vector3D.w;
+		}
+
+		public function copyRowTo(row:uint, vector3D:Vector3D):void
+		{
+			if (row > 3 || vector3D == null)
+				return;
+			var r:int = int(row);
+			vector3D.x = m[r];
+			vector3D.y = m[4 + r];
+			vector3D.z = m[8 + r];
+			vector3D.w = m[12 + r];
+		}
+
+		public function decompose(orientationStyle:String = "eulerAngles"):Vector.<Vector3D>
+		{
+			var pos:Vector3D = new Vector3D(m[12], m[13], m[14], 0);
+			var sx:Number = Math.sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+			var sy:Number = Math.sqrt(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]);
+			var sz:Number = Math.sqrt(m[8] * m[8] + m[9] * m[9] + m[10] * m[10]);
+			var det3:Number = m[0] * (m[5] * m[10] - m[9] * m[6]) -
+				m[4] * (m[1] * m[10] - m[9] * m[2]) +
+				m[8] * (m[1] * m[6] - m[5] * m[2]);
+			if (det3 < 0)
+				sx = -sx;
+			var isx:Number = sx != 0 ? 1 / sx : 0;
+			var isy:Number = sy != 0 ? 1 / sy : 0;
+			var isz:Number = sz != 0 ? 1 / sz : 0;
+			var m00:Number = m[0] * isx, m10:Number = m[1] * isx, m20:Number = m[2] * isx;
+			var m01:Number = m[4] * isy, m11:Number = m[5] * isy, m21:Number = m[6] * isy;
+			var m02:Number = m[8] * isz, m12:Number = m[9] * isz, m22:Number = m[10] * isz;
+			var rot:Vector3D = new Vector3D();
+			if (orientationStyle == Orientation3D.QUATERNION) {
+				var trace:Number = m00 + m11 + m22;
+				var s:Number;
+				if (trace > 0) {
+					s = 0.5 / Math.sqrt(trace + 1.0);
+					rot.w = 0.25 / s;
+					rot.x = (m21 - m12) * s;
+					rot.y = (m02 - m20) * s;
+					rot.z = (m10 - m01) * s;
+				} else if (m00 > m11 && m00 > m22) {
+					s = 2.0 * Math.sqrt(1.0 + m00 - m11 - m22);
+					rot.w = (m21 - m12) / s;
+					rot.x = 0.25 * s;
+					rot.y = (m01 + m10) / s;
+					rot.z = (m02 + m20) / s;
+				} else if (m11 > m22) {
+					s = 2.0 * Math.sqrt(1.0 + m11 - m00 - m22);
+					rot.w = (m02 - m20) / s;
+					rot.x = (m01 + m10) / s;
+					rot.y = 0.25 * s;
+					rot.z = (m12 + m21) / s;
+				} else {
+					s = 2.0 * Math.sqrt(1.0 + m22 - m00 - m11);
+					rot.w = (m10 - m01) / s;
+					rot.x = (m02 + m20) / s;
+					rot.y = (m12 + m21) / s;
+					rot.z = 0.25 * s;
+				}
+			} else if (orientationStyle == Orientation3D.AXIS_ANGLE) {
+				var cosA:Number = (m00 + m11 + m22 - 1) * 0.5;
+				if (cosA > 1) cosA = 1;
+				if (cosA < -1) cosA = -1;
+				var angle:Number = Math.acos(cosA);
+				var ax:Number = m21 - m12;
+				var ay:Number = m02 - m20;
+				var az:Number = m10 - m01;
+				var alen:Number = Math.sqrt(ax * ax + ay * ay + az * az);
+				if (alen > 1e-6) {
+					rot.x = ax / alen;
+					rot.y = ay / alen;
+					rot.z = az / alen;
+				} else {
+					rot.x = 0; rot.y = 1; rot.z = 0;
+				}
+				rot.w = angle;
+			} else {
+				// Euler angles (XYZ order matching Flash's Matrix3D.decompose)
+				var sinY:Number = -m20;
+				if (sinY > 1) sinY = 1;
+				if (sinY < -1) sinY = -1;
+				rot.y = Math.asin(sinY);
+				if (Math.abs(sinY) < 0.999999) {
+					rot.x = Math.atan2(m21, m22);
+					rot.z = Math.atan2(m10, m00);
+				} else {
+					rot.x = Math.atan2(-m12, m11);
+					rot.z = 0;
+				}
+			}
+			var out:Vector.<Vector3D> = new Vector.<Vector3D>(3);
+			out[0] = pos;
+			out[1] = rot;
+			out[2] = new Vector3D(sx, sy, sz, 0);
+			return out;
+		}
+
+		public function recompose(components:Vector.<Vector3D>, orientationStyle:String = "eulerAngles"):Boolean
+		{
+			if (components == null || components.length < 3 ||
+				components[0] == null || components[1] == null || components[2] == null)
+				return false;
+			var pos:Vector3D = components[0];
+			var rot:Vector3D = components[1];
+			var scl:Vector3D = components[2];
+			if (scl.x == 0 || scl.y == 0 || scl.z == 0)
+				return false;
+			if (orientationStyle == Orientation3D.QUATERNION) {
+				var qx:Number = rot.x, qy:Number = rot.y, qz:Number = rot.z, qw:Number = rot.w;
+				var xx:Number = qx * qx, yy:Number = qy * qy, zz:Number = qz * qz;
+				var xy:Number = qx * qy, xz:Number = qx * qz, yz:Number = qy * qz;
+				var wx:Number = qw * qx, wy:Number = qw * qy, wz:Number = qw * qz;
+				m[0] = (1 - 2 * (yy + zz)) * scl.x;
+				m[1] = (2 * (xy + wz)) * scl.x;
+				m[2] = (2 * (xz - wy)) * scl.x;
+				m[4] = (2 * (xy - wz)) * scl.y;
+				m[5] = (1 - 2 * (xx + zz)) * scl.y;
+				m[6] = (2 * (yz + wx)) * scl.y;
+				m[8] = (2 * (xz + wy)) * scl.z;
+				m[9] = (2 * (yz - wx)) * scl.z;
+				m[10] = (1 - 2 * (xx + yy)) * scl.z;
+			} else if (orientationStyle == Orientation3D.AXIS_ANGLE) {
+				var len:Number = Math.sqrt(rot.x * rot.x + rot.y * rot.y + rot.z * rot.z);
+				var ax:Number = len > 0 ? rot.x / len : 0;
+				var ay:Number = len > 0 ? rot.y / len : 1;
+				var az:Number = len > 0 ? rot.z / len : 0;
+				var ca:Number = Math.cos(rot.w), sa:Number = Math.sin(rot.w), t:Number = 1 - ca;
+				m[0] = (t * ax * ax + ca) * scl.x;
+				m[1] = (t * ax * ay + sa * az) * scl.x;
+				m[2] = (t * ax * az - sa * ay) * scl.x;
+				m[4] = (t * ax * ay - sa * az) * scl.y;
+				m[5] = (t * ay * ay + ca) * scl.y;
+				m[6] = (t * ay * az + sa * ax) * scl.y;
+				m[8] = (t * ax * az + sa * ay) * scl.z;
+				m[9] = (t * ay * az - sa * ax) * scl.z;
+				m[10] = (t * az * az + ca) * scl.z;
+			} else {
+				var cx:Number = Math.cos(rot.x), sx:Number = Math.sin(rot.x);
+				var cy:Number = Math.cos(rot.y), sy:Number = Math.sin(rot.y);
+				var cz:Number = Math.cos(rot.z), sz:Number = Math.sin(rot.z);
+				m[0] = cy * cz * scl.x;
+				m[1] = cy * sz * scl.x;
+				m[2] = -sy * scl.x;
+				m[4] = (sx * sy * cz - cx * sz) * scl.y;
+				m[5] = (sx * sy * sz + cx * cz) * scl.y;
+				m[6] = sx * cy * scl.y;
+				m[8] = (cx * sy * cz + sx * sz) * scl.z;
+				m[9] = (cx * sy * sz - sx * cz) * scl.z;
+				m[10] = cx * cy * scl.z;
+			}
+			m[3] = 0; m[7] = 0; m[11] = 0;
+			m[12] = pos.x; m[13] = pos.y; m[14] = pos.z; m[15] = 1;
+			return true;
+		}
+
 		/* this = a * b (column-major: apply b, then a) */
 		private static function mul(a:Vector.<Number>, b:Vector.<Number>):Vector.<Number>
 		{

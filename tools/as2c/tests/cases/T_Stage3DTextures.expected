@@ -1,0 +1,29 @@
+context: true true true
+bytes4: ok
+wrap clamp_u_repeat_v: ok
+wrap repeat_u_clamp_v: ok
+texture bitmap alpha 0 ok
+texture bitmap alpha 1 ok
+texture bitmap alpha, the source: 80ff0000
+texture bytes bgra: ok
+texture half float: ok
+texture atf raw: ok
+texture atf etc1: ok
+texture atf second level: ok
+texture ready: 1
+texture atf compressedAlpha: ok
+texture dynamic update: ok
+texture mul2: ok
+texture alpha cutout: ok
+lit shader: ok
+multi-tap blur: ok
+stencil equal pass: ok
+stencil equal fail: ok
+stencil set stores ref: ok
+stencil ref changed: ok
+stencil depth fail action: ok
+stencil write mask: ok
+unknown opcode: ok
+stage3d slots: ok
+slot1 context: ok
+slot1 draw: ok

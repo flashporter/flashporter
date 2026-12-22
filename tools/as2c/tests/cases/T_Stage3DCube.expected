@@ -1,0 +1,8 @@
+context3DCreate: true
+cube +X: ok
+cube -X: ok
+cube +Y: ok
+cube -Y: ok
+cube +Z: ok
+cube -Z: ok
+disposed info: true

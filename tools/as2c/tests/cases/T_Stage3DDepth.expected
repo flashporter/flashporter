@@ -1,0 +1,8 @@
+depth less: ok
+depth greater: ok
+clear depth keeps color: ok
+after depth clear: ok
+clear color keeps depth: ok
+color mask: ok
+depth only write: ok
+depth mask false: ok
