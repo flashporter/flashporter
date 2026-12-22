@@ -537,6 +537,12 @@ static bool poly_fill(PolyFill *out, const As3List *fill, const Number m[6], con
 		return false;
 	}
 	Fill f = {.kind = out->kind, .stops = (int32_t)ratios->length, .colors = color, .alphas = alpha, .ratios = ratio};
+	if (fill->length >= 8) {
+		if (num_at(fill, 5) != 0 || num_at(fill, 6) != 0) {
+			return false; /* a spread that repeats or a focal point: neither the strip nor the quarter circle has it */
+		}
+		f.linearRGB = any_to_bool(List_get(fill, 7));
+	}
 	for (int32_t i = 0; i < f.stops; i++) {
 		color[i] = (uint32_t)any_to_num(List_get(colors, i)), alpha[i] = num_at(alphas, i), ratio[i] = num_at(ratios, i);
 	}

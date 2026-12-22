@@ -6,7 +6,7 @@
  * every frame (Utils.gradientOverlay): in AS3 that was 84% of the frame time.
  *
  *   pts  [x0, y0, x1, y1, ...] in target pixels, NaN NaN between subpaths (each subpath closed)
- *   fill ["solid", rgb, alpha] | ["linear" / "radial", colors, alphas, ratios, matrix] |
+ *   fill ["solid", rgb, alpha] | ["linear" / "radial", colors, alphas, ratios, matrix, spread, focal, linearRGB] |
  *        ["bitmap", bitmapData, matrix, repeat, smooth]      (matrix: [a, b, c, d, tx, ty])
  *   m    shape space -> target;  ct  [redMul, greenMul, blueMul, alphaMul, redOff, greenOff, blueOff, alphaOff]
  */
@@ -91,6 +91,9 @@ typedef struct Fill {
 	int32_t stops;
 	uint32_t *colors;
 	Number *alphas, *ratios;
+	int spread;      /* a gradient beyond its box: 0 pad (its last colour), 1 reflect, 2 repeat */
+	bool linearRGB;  /* its colours are mixed as light (interpolationMethod "linearRGB"), not as the 0..255 values */
+	Number focal;    /* a radial one: where its centre is, -1..1 of the radius along its x axis */
 	Number fi[6]; /* shape space -> bitmap / gradient box */
 	bool tilted;     /* a bitmap fill of a face of a 3D scene (Stereo_face) ... */
 	Number plane[3]; /* ... its right-eye shift at x, y of the shape */
@@ -105,6 +108,45 @@ static inline Number unit01(Number t)
 }
 
 static bool fill_plane(const As3List *fill, Number plane[3]);
+
+/* where the point (gx, gy) of the gradient box (-819.2 .. 819.2) is between the gradient's two ends, 0..1 */
+static inline Number gradient_at(const Fill *f, Number gx, Number gy)
+{
+	Number t;
+	if (f->kind != FILL_RADIAL) {
+		t = (gx + 819.2) / 1638.4;
+	} else if (f->focal == 0) {
+		t = sqrt(gx * gx + gy * gy) / 819.2;
+	} else {
+		/* the way from the focal point to the point, in parts of the way on to the circle */
+		Number x = gx / 819.2 - f->focal, y = gy / 819.2, dd = x * x + y * y, fd = f->focal * x;
+		Number on = sqrt(fd * fd + dd * (1 - f->focal * f->focal)) - fd;
+		t = on > 1e-12 ? dd / on : dd > 0 ? 1 : 0;
+	}
+	if (f->spread != 0 && isfinite(t)) {
+		if (f->spread == 1) {
+			t = fabs(t - 2 * as3_floor(t / 2 + 0.5)); /* there and back */
+		} else {
+			t -= as3_floor(t);
+		}
+	}
+	return unit01(t);
+}
+
+/* the colour k (0..1) of the way from c0 to c1, without alpha */
+static uint32_t mix_channel(uint32_t c0, uint32_t c1, Number k, bool light)
+{
+	if (light) {
+		Number a = pow(c0 / 255.0, 2.2), b = pow(c1 / 255.0, 2.2);
+		return (uint32_t)round_as3(pow(a * (1 - k) + b * k, 1 / 2.2) * 255);
+	}
+	return (uint32_t)round_as3(c0 * (1 - k) + c1 * k);
+}
+static uint32_t mix_rgb(uint32_t c0, uint32_t c1, Number k, bool light)
+{
+	return (mix_channel((c0 >> 16) & 255, (c1 >> 16) & 255, k, light) << 16) | (mix_channel((c0 >> 8) & 255, (c1 >> 8) & 255, k, light) << 8) |
+		mix_channel(c0 & 255, c1 & 255, k, light);
+}
 
 static uint32_t fill_color(const Fill *f, Number px, Number py, const Number inv[6], const Number ct[8])
 {
@@ -135,8 +177,7 @@ static uint32_t fill_color(const Fill *f, Number px, Number py, const Number inv
 	}
 	Number gx = bi[0] * sx + bi[2] * sy + bi[4];
 	Number gy = bi[1] * sx + bi[3] * sy + bi[5];
-	Number t = f->kind == FILL_RADIAL ? sqrt(gx * gx + gy * gy) / 819.2 : (gx + 819.2) / 1638.4;
-	Number ratio = unit01(t) * 255;
+	Number ratio = gradient_at(f, gx, gy) * 255;
 	if (ratio <= f->ratios[0]) {
 		return argb(f->colors[0], f->alphas[0], ct);
 	}
@@ -144,11 +185,7 @@ static uint32_t fill_color(const Fill *f, Number px, Number py, const Number inv
 		if (ratio <= f->ratios[i]) {
 			Number span = f->ratios[i] - f->ratios[i - 1];
 			Number k = (ratio - f->ratios[i - 1]) / (span > 1e-9 ? span : 1e-9);
-			uint32_t c0 = f->colors[i - 1], c1 = f->colors[i];
-			uint32_t r = (uint32_t)round_as3(((c0 >> 16) & 255) * (1 - k) + ((c1 >> 16) & 255) * k);
-			uint32_t g = (uint32_t)round_as3(((c0 >> 8) & 255) * (1 - k) + ((c1 >> 8) & 255) * k);
-			uint32_t b = (uint32_t)round_as3((c0 & 255) * (1 - k) + (c1 & 255) * k);
-			return argb((r << 16) | (g << 8) | b, f->alphas[i - 1] * (1 - k) + f->alphas[i] * k, ct);
+			return argb(mix_rgb(f->colors[i - 1], f->colors[i], k, f->linearRGB), f->alphas[i - 1] * (1 - k) + f->alphas[i] * k, ct);
 		}
 	return argb(f->colors[f->stops - 1], f->alphas[f->stops - 1], ct);
 }
@@ -180,6 +217,7 @@ static struct RampKept {
 	int32_t stops;
 	uint32_t colors[RAMP_STOPS];
 	Number alphas[RAMP_STOPS], ratios[RAMP_STOPS], ct[8];
+	bool linearRGB;
 	uint32_t used, made; /* made: another number each time the entry is another gradient */
 	Ramp ramp;
 } rampsKept[RAMPS_KEPT];
@@ -196,7 +234,7 @@ static Ramp *ramp_of(Ramp *own, const Fill *f, const Number ct[8])
 	struct RampKept *oldest = &rampsKept[0];
 	for (int i = 0; i < RAMPS_KEPT; i++) {
 		struct RampKept *k = &rampsKept[i];
-		if (k->stops == f->stops && memcmp(k->colors, f->colors, n * sizeof(uint32_t)) == 0 && memcmp(k->alphas, f->alphas, n * sizeof(Number)) == 0 &&
+		if (k->stops == f->stops && k->linearRGB == f->linearRGB && memcmp(k->colors, f->colors, n * sizeof(uint32_t)) == 0 && memcmp(k->alphas, f->alphas, n * sizeof(Number)) == 0 &&
 			memcmp(k->ratios, f->ratios, n * sizeof(Number)) == 0 && memcmp(k->ct, ct, sizeof k->ct) == 0) {
 			k->used = ++rampUses;
 			k->ramp.f = f, k->ramp.ct = ct;
@@ -204,7 +242,7 @@ static Ramp *ramp_of(Ramp *own, const Fill *f, const Number ct[8])
 		}
 		oldest = k->used < oldest->used ? k : oldest;
 	}
-	oldest->stops = f->stops;
+	oldest->stops = f->stops, oldest->linearRGB = f->linearRGB;
 	memcpy(oldest->colors, f->colors, n * sizeof(uint32_t)), memcpy(oldest->alphas, f->alphas, n * sizeof(Number));
 	memcpy(oldest->ratios, f->ratios, n * sizeof(Number)), memcpy(oldest->ct, ct, sizeof oldest->ct);
 	oldest->used = ++rampUses, oldest->made = rampUses;
@@ -224,11 +262,7 @@ static uint32_t ramp_entry(const Fill *f, const Number ct[8], int i)
 				if (ratio <= f->ratios[s]) {
 					Number span = f->ratios[s] - f->ratios[s - 1];
 					Number k = (ratio - f->ratios[s - 1]) / (span > 1e-9 ? span : 1e-9);
-					uint32_t c0 = f->colors[s - 1], c1 = f->colors[s];
-					uint32_t r = (uint32_t)round_as3(((c0 >> 16) & 255) * (1 - k) + ((c1 >> 16) & 255) * k);
-					uint32_t g = (uint32_t)round_as3(((c0 >> 8) & 255) * (1 - k) + ((c1 >> 8) & 255) * k);
-					uint32_t b = (uint32_t)round_as3((c0 & 255) * (1 - k) + (c1 & 255) * k);
-					c = argb((r << 16) | (g << 8) | b, f->alphas[s - 1] * (1 - k) + f->alphas[s] * k, ct);
+					c = argb(mix_rgb(f->colors[s - 1], f->colors[s], k, f->linearRGB), f->alphas[s - 1] * (1 - k) + f->alphas[s] * k, ct);
 					break;
 				}
 		}
@@ -263,7 +297,7 @@ static void gradient_span(BitmapData *target, int32_t y, int32_t xa, int32_t xb,
 	uint32_t *row = &target->pixels[y * target->width];
 	uint32_t lastC = 0, lastD = 0, lastR = 0;
 	bool have = false;
-	if (f->kind == FILL_LINEAR) {
+	if (f->kind == FILL_LINEAR && f->spread == 0) {
 		/* the ramp index of a linear gradient is monotonic along the row: the same index at both ends is
 		   one colour for the whole span (a vertical gradient: every row). The same pixels without a
 		   division per pixel: Kingdom's Sky and Haze (Utils.gradientOverlay, 288x160 every second frame)
@@ -296,8 +330,7 @@ static void gradient_span(BitmapData *target, int32_t y, int32_t xa, int32_t xb,
 		}
 	}
 	for (int32_t x = xa; x <= xb; x++, gx += dgx, gy += dgy) {
-		Number t = f->kind == FILL_RADIAL ? sqrt(gx * gx + gy * gy) / 819.2 : (gx + 819.2) / 1638.4;
-		int32_t idx = (int32_t)(unit01(t) * 255 + 0.5);
+		int32_t idx = (int32_t)(gradient_at(f, gx, gy) * 255 + 0.5);
 		uint32_t c = ramp_at(ramp, idx);
 		uint32_t a = c >> 24;
 		if (a == 0) {
@@ -618,8 +651,7 @@ static bool gradient_rect(const BitmapData *target, const Number *pts, uint32_t 
 		Number px = (vert ? xa : xa + i) + 0.5, py = (vert ? y0 + i : y0) + 0.5;
 		/* in gradient_span's order of operations: the same doubles, the same ramp index */
 		Number sx = inv[0] * px + inv[2] * py + inv[4], sy = inv[1] * px + inv[3] * py + inv[5];
-		Number t = (bi[0] * sx + bi[2] * sy + bi[4] + 819.2) / 1638.4;
-		out[i] = ramp_at(ramp, (int32_t)(unit01(t) * 255 + 0.5));
+		out[i] = ramp_at(ramp, (int32_t)(gradient_at(f, bi[0] * sx + bi[2] * sy + bi[4], 0) * 255 + 0.5));
 	}
 	*colors = out;
 	return true;
@@ -742,6 +774,11 @@ static bool read_path(Path *p, As3List *ptsList, As3List *fillList, As3List *mLi
 		Number fm[6];
 		matrix_of(any_to_obj(List_get(fillList, 4)), fm);
 		invert(fm, f->fi);
+		if (fillList->length >= 8) {
+			f->spread = (int)num_at(fillList, 5);
+			f->focal = num_at(fillList, 6);
+			f->linearRGB = any_to_bool(List_get(fillList, 7));
+		}
 	}
 	matrix_of(mList, p->m);
 	invert(p->m, p->inv);
