@@ -370,7 +370,7 @@ because their draws are recorded (flash/gpu.c) and played by the GPU (platform/3
     top of every instance method and every V_ dispatcher (as3rt.h as3_nn / as3_null_error).
   - runtime: a member read / write / call on null or undefined through the dynamic path throws too
     (as3rt.c missing()).
-  - lib EventDispatcher.fireListeners: a listener's uncaught error is caught (NativeError_uncaught: one
+  - lib EventDispatcher.fireListeners: a listener's uncaught error is caught (NativeErrorLog_uncaught: one
     stderr line per distinct message) and the dispatch goes on: Flash Player's release behaviour.
 * Array.sort / sortOn: undefined items last without calling the compare function; stable merge sort
   (was an O(n^2) insertion sort; FlxGroup.sort runs every frame in Anodyne).

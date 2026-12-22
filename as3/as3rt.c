@@ -4850,7 +4850,7 @@ Any NativeFile_bytesOfHex(const char *s, int32_t at, int32_t count)
 
 /* lib EventDispatcher: an error no listener caught. Flash Player (release) goes on silently; one line
    on stderr per different message (the first 50), so a test still sees it */
-void NativeError_uncaught(Any error)
+void NativeErrorLog_uncaught(Any error)
 {
 	/* each different message once with the time it first came, then again at its 10th, 100th, 1000th...
 	   time, with the count: a message that comes every frame is told apart from one that came once

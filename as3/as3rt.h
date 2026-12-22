@@ -1336,8 +1336,8 @@ Any as3_undefined_owner(Any self, const char *name); /* whose property an assign
 void as3_dstack_push(Any v);
 Any as3_dstack_pop(void);
 Any as3_global(void);
-/* lib EventDispatcher (lib_native/NativeError.as): an error no listener caught; Flash Player goes on */
-void NativeError_uncaught(Any error);
+/* lib NativeError (lib_native/NativeErrorLog.as): an error nothing caught; Flash Player goes on */
+void NativeErrorLog_uncaught(Any error);
 /* Flash: a property or method of null -> TypeError #1009 (thrown: a try, or the event dispatch, catches
    it; Flash Player goes on). The translated program checks every object it reads a member of
    (as2c, translated mode): AS3_NN on the object, AS3_SELF at the top of every instance method. */

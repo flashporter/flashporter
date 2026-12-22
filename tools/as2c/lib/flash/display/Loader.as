@@ -12,6 +12,7 @@ package flash.display
 	import flash.events.Event;
 	import flash.events.IOErrorEvent;
 	import flash.events.ProgressEvent;
+	import flash.events.UncaughtErrorEvents;
 	import flash.media.SwfSound;
 	import flash.net.URLLoader;
 	import flash.net.URLRequest;
@@ -41,7 +42,7 @@ package flash.display
 				_pending = 0;
 			}
 		}
-		public var uncaughtErrorEvents:Object;
+		public var uncaughtErrorEvents:UncaughtErrorEvents = new UncaughtErrorEvents();
 
 		// LoaderContext.parameters: contentLoaderInfo.parameters of what is loaded with it
 		private function begin(context:Object):void

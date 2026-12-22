@@ -15,6 +15,7 @@ package flash.display
 {
 	import flash.events.Event;
 	import flash.events.EventDispatcher;
+	import flash.events.UncaughtErrorEvents;
 	import flash.filters.BitmapFilter;
 	import flash.geom.Point;
 	import flash.utils.Dictionary;
@@ -264,6 +265,12 @@ package flash.display
 
 		// the SWF's LoaderInfo (every display object of the program shares it)
 		private static var _swfInfo:LoaderInfo;
+
+		// UncaughtErrorEvents.tell: the program's own, null while nothing has asked for its LoaderInfo
+		public static function programErrorEvents():UncaughtErrorEvents
+		{
+			return _swfInfo != null ? _swfInfo.uncaughtErrorEvents : null;
+		}
 
 		// the LoaderInfo of the Loader that loaded this object (Loader.finish); others share the SWF's
 		// (audit OT-03, 2026-11-25: content.loaderInfo was the SWF's, not contentLoaderInfo)
