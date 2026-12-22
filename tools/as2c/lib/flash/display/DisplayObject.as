@@ -938,6 +938,7 @@ package flash.display
 		}
 
 		protected static var hitLocalX:Number, hitLocalY:Number;
+		protected static var textAsBox:Boolean = false; // SimpleButton asks where its hit area is: a StaticText is its whole box
 
 		// Transform stage coordinates into this object's local space without heap allocation.
 		// Returns false when any ancestor is collapsed (zero scale or singular matrix).

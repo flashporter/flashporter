@@ -3,13 +3,15 @@
 // * the four states are DisplayObjects drawn in the button's space; they are NOT children of
 //   the button in the display list (it is no container), so their own matrix is applied after
 //   the button's;
-// * hitTestState is the hit area for the mouse; with none the button is inactive (the
+// * hitTestState is the hit area for the mouse: where it is filled, not the box around it; with none the button is inactive (the
 //   Flash Player docs: "the SimpleButton is inactive - it does not respond to user input
 //   events"). hitTestPoint is the geometric test of the state drawn now (as Flash's is:
 //   Ruffle tests the current state child there);
 // * enabled = false: no mouse hit, and the up state is shown;
 // * the state drawn: up (away), over (pointer over it), down (pressed over it); a missing
 //   state falls back down -> over -> up, over -> up;
+// * pressed and dragged off it: the over state while the button is held, down again when the pointer comes back, up when it is
+//   released outside. A pointer that was pressed somewhere else does nothing here, unless trackAsMenu;
 // * the pointer events (ROLL_OVER / ROLL_OUT / MOUSE_DOWN / MOUSE_UP / CLICK, sent to the
 //   button by the platform: platform/flash/flash_port.c) move it between them.
 package flash.display
@@ -18,6 +20,7 @@ package flash.display
 	import flash.events.MouseEvent;
 	import flash.geom.ColorTransform;
 	import flash.geom.Matrix;
+	import flash.media.SoundTransform;
 
 	public class SimpleButton extends InteractiveObject
 	{
@@ -27,12 +30,13 @@ package flash.display
 		public var hitTestState:DisplayObject;
 		public var useHandCursor:Boolean = true;
 		public var trackAsMenu:Boolean = false;
-		public var soundTransform:Object;
+		private var _soundTransform:SoundTransform;
 
 		private var _enabled:Boolean = true;
 		// the pointer as the button's events have shown it
 		private var over:Boolean = false;
 		private var pressed:Boolean = false;
+		private var held:Boolean = false; // it was pressed here and dragged off, not released yet
 
 		public function SimpleButton(upState:DisplayObject = null, overState:DisplayObject = null,
 		                             downState:DisplayObject = null, hitTestState:DisplayObject = null)
@@ -47,6 +51,18 @@ package flash.display
 				Sprite.swfAttach(this);
 		}
 
+		public function get soundTransform():SoundTransform
+		{
+			if (_soundTransform == null)
+				_soundTransform = new SoundTransform();
+			return _soundTransform;
+		}
+
+		public function set soundTransform(value:SoundTransform):void
+		{
+			_soundTransform = value;
+		}
+
 		public function get enabled():Boolean
 		{
 			return _enabled;
@@ -59,6 +75,7 @@ package flash.display
 			if (!value) {
 				over = false;
 				pressed = false;
+				letGo();
 			}
 		}
 
@@ -108,8 +125,14 @@ package flash.display
 			var h:DisplayObject = hitTestState;
 			if (h == null || !h.visible)
 				return false;
-			var b:Array = stateThrough(h, concatenatedMatrix());
-			return b != null && x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
+			if (!stageToLocalXY(x, y))
+				return false;
+			// (a hit area made of a static text is its box: StaticText.mouseHitTest)
+			var was:Boolean = DisplayObject.textAsBox;
+			DisplayObject.textAsBox = true;
+			var hit:Boolean = h.hitTestFromParent(hitLocalX, hitLocalY);
+			DisplayObject.textAsBox = was;
+			return hit;
 		}
 
 		// the state's content and children count for the button's bounds, as a child's would
@@ -149,10 +172,19 @@ package flash.display
 		private function pointer(type:String, pressedNow:Boolean):void
 		{
 			if (type == MouseEvent.ROLL_OVER || type == MouseEvent.MOUSE_OVER) {
-				over = true;
-				pressed = pressedNow; // rolling back onto it with the button still down
+				if (held || trackAsMenu && pressedNow) {
+					over = pressed = pressedNow; // rolling back onto it with the button still down
+					letGo();
+				} else if (!pressedNow) {
+					over = true;
+				}
 			} else if (type == MouseEvent.ROLL_OUT || type == MouseEvent.MOUSE_OUT) {
-				over = false;
+				if (pressed && pressedNow && !trackAsMenu && stage != null) {
+					if (!held)
+						stage.addEventListener(MouseEvent.MOUSE_UP, releasedOutside);
+					held = true;
+				}
+				over = held;
 				pressed = false;
 			} else if (type == MouseEvent.MOUSE_DOWN) {
 				pressed = true;
@@ -162,6 +194,21 @@ package flash.display
 				pressed = false;
 				over = true; // a click only comes when the pointer went down and up on it
 			}
+		}
+
+		private function letGo():void
+		{
+			if (held && stage != null)
+				stage.removeEventListener(MouseEvent.MOUSE_UP, releasedOutside);
+			held = false;
+		}
+
+		private function releasedOutside(e:MouseEvent):void
+		{
+			(e.currentTarget as DisplayObject).removeEventListener(MouseEvent.MOUSE_UP, releasedOutside);
+			if (held)
+				over = false;
+			held = false;
 		}
 	}
 }

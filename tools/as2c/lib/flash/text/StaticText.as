@@ -22,6 +22,11 @@ package flash.text
 			return _text;
 		}
 
+		override public function hitTestLocal(lx:Number, ly:Number):Boolean
+		{
+			return textAsBox ? contentHitTest(lx, ly) : super.hitTestLocal(lx, ly);
+		}
+
 		// the pointer is on a text in its whole box. ADAPTATION: Flash does so only for the texts made for its advanced text
 		// rendering and asks for the letters' own outlines else; a stylus cannot hit those (T_TextTouch)
 		override public function mouseHitTest(x:Number, y:Number):Boolean
