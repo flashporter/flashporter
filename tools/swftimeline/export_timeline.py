@@ -196,10 +196,14 @@ class Swf:
 
     # ---- what is reached, and how large
 
+    def linked(self):
+        """the characters the code can make by itself: `new Symbol()`, attachMovie"""
+        return [cid for cid in self.m.exports if cid in self.m.sprites or cid in self.m.buttons]
+
     def reach(self):
-        """{character id: the largest scale it is placed with} from the root and linked sprites"""
+        """{character id: the largest scale it is placed with} from the root, the linked sprites and the linked buttons"""
         best, self.places = {}, {}
-        todo = [(0, 1.0)] + [(cid, 1.0) for cid in self.m.exports if cid in self.m.sprites]
+        todo = [(0, 1.0)] + [(cid, 1.0) for cid in self.linked()]
         while todo:
             char, scale = todo.pop()
             if char in best and scale <= best[char] * 1.01:
@@ -224,7 +228,7 @@ class Swf:
 
     def only_masks(self):
         """after reach(): the characters that are placed as a mask or inside one, and nowhere else"""
-        seen, todo = set(), [0] + [cid for cid in self.m.exports if cid in self.m.sprites]
+        seen, todo = set(), [0] + self.linked()
         while todo:
             char = todo.pop()
             if char not in seen:

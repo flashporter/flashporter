@@ -51,6 +51,13 @@ package {
             var b:SimpleButton = p.go_btn;
             trace(b.x, b.upState != null, (b.overState as Sprite).getChildAt(0).x, (b.downState as Sprite).getChildAt(0).x);
             trace(p.label_txt.text, p.label_txt.x, p.label_txt.y, p.label_txt.width);
+            // 2026-12-23: a button with a class of its own, made by the code (Shopping Cart Hero 3's shop: new store_but_PCash())
+            var plainId:Function = SwfTimeline.symbolId;
+            SwfTimeline.symbolId = function(o:Object):int { return o is SwfButtonCase ? 3 : -1; };
+            var own:SwfButtonCase = new SwfButtonCase();
+            trace(own.stateInCtor, own.overState != null && (own.overState as Sprite).getChildAt(0).x == (b.overState as Sprite).getChildAt(0).x,
+                own.hitTestState != null, new SimpleButton().upState);
+            SwfTimeline.symbolId = plainId;
 
             ball.play();
             MovieClip.advanceAll();

@@ -39,12 +39,14 @@ Bir deneme bitince **sonucu ne olursa olsun** buraya bir satır yazılır: ne de
 | Videonun pikselleri paketlenmez | `pack.keep`, test `@video` | Sıradaki kare aynı 337 KB'ı yeniden istiyordu |
 | PNG satırları tek, tam boy bir bloğa açılır | `NativePicture_pngDeflated`, test T_LoadPng | 1024x1024: 8 + 4 MB'lık iki geçici blok yerine 4 MB; satırlar C'de 9,9 s → 1,15 s (Azahar) |
 | Resim okurken geçici blok bulunamazsa toplayıcınınki kullanılır | `embed_scratch` (flash.c), test `@embed_again` | Önce saniyede bir toplayıp vazgeçiyordu: Lume 64 MB'ta 14180. karede bir resim boş kaldı |
+| Parçalanmanın cevabı: heap'in dağınık deliklerindeki sayfalar sisteme verilir, aynı sayıda sayfa tek parça olarak başka bir adreste alınır | `platform/common/joined.h`, `as3_gc_joined_alloc`, test `@joined` | SM63 64 MB'ta 4117. karede bitiyordu, 6000'e kadar gitti; blok başına 0,1–0,4 ms (Azahar; konsolda denenmedi) |
+| Bellek bitince programın az önce çizdiği, o an üzerinde çalışılmayan büyük resimler paketlenir (256'dan çok renkte 32x32'lik karelerle) | `BitmapData_packUrgent`, test `@pack_urgent` | Hack Slash Crawl bir karede altı 960x960 sayfa çiziyor: 64 MB'ta altıncısına yer yoktu |
 
 ### Denendi, geri alındı ya da işe yaramadı
 
 | Ne | Sonuç |
 | --- | --- |
-| Boştaki gömülü resmin piksellerini atıp dosyadan yeniden okumak (11 Aralık) | PC'de yalnız 0,1–1,7 MB kazanç (sayfalara bakan görünümler engelliyor). Azahar'da 64 MB ile Snailiad'ın 0906 kaydı 2354. karede durdu: 2960 KB tek parça yer yoktu. Parçalanmaya bir cevap olmadan yeniden önerme. |
+| Boştaki gömülü resmin piksellerini atıp dosyadan yeniden okumak (11 Aralık) | PC'de yalnız 0,1–1,7 MB kazanç (sayfalara bakan görünümler engelliyor). Azahar'da 64 MB ile Snailiad'ın 0906 kaydı 2354. karede durdu: 2960 KB tek parça yer yoktu. Parçalanmanın cevabı artık var (`joined.h`), bu fikir onunla yeniden denenmedi. |
 | Normal bölgede linear heap'i 16 MB'ın altına indirmek | 10 MB ile Snailiad menüsünde 2,5 MB kaldı; 16'ya dönüldü, sonra Fear Less! yüzünden 24 MB oldu (rehber hata 40). |
 | Parçalanmayı nursery ile çözmek | Çözmez: hiçbir blok taşınmaz, yalnız genç bloklar erken boşalır (rehber hata 22). |
 

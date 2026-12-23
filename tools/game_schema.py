@@ -138,6 +138,8 @@ def validate(cfg):
                         errors.append("3ds.touch.cursor: true or false")
             if p.get("screens") not in (None, "tall"):
                 errors.append('3ds.screens: "tall" or nothing')
+            if p.get("clock") not in (None, "frames"):
+                errors.append('3ds.clock: "frames" or nothing')
             f = p.get("focus")
             if f is not None:
                 if not (isinstance(f, dict) and _is_str(f.get("state")) and _is_str(f.get("object"))):

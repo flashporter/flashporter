@@ -43,6 +43,20 @@ static void trace_row(FILE *trace, uint32_t frame)
 	fprintf(trace, "%u,%d,%s,%g\n", frame, as3_getTimer(), state ? state : "", PortHooks_score());
 }
 
+/* diagnosis: FLASH_DUMP_BITMAPS=960x960 -> the live bitmaps of that size at the end, as pictures in the out folder */
+static const char *dumpFolder;
+static int dumpW, dumpH;
+static void dump_bitmap(void *object, void *arg)
+{
+	(void)arg;
+	const BitmapData *bd = object;
+	if (bd->width == dumpW && bd->height == dumpH) {
+		char path[600];
+		snprintf(path, sizeof path, "%s/bitmap_%u.png", dumpFolder, bd->serial);
+		write_png(path, bd);
+	}
+}
+
 /* FLASH_BITMAPS=1: the live bitmaps at the end, largest first */
 static struct { int w, h; uint32_t serial, gen; bool lazy; } bitmapSizes[65536];
 static int pickW, pickH;
@@ -635,6 +649,10 @@ int main(int argc, char **argv)
 		as3_gc_root_path(NULL, stderr);
 		as3_gc_rootPathItems = false;
 	}
+	dumpFolder = out;
+	if (getenv("FLASH_DUMP_BITMAPS") && sscanf(getenv("FLASH_DUMP_BITMAPS"), "%dx%d", &dumpW, &dumpH) == 2) {
+		as3_gc_each(&BitmapData_class, dump_bitmap, NULL);
+	}
 	if (getenv("FLASH_BITMAPS")) { /* diagnosis: the live bitmaps by size (what fills the memory) */
 		as3_gc_collect(); /* only the live ones: without it the garbage since the last collection was counted too */
 		bitmapCount = 0;
@@ -679,6 +697,10 @@ int main(int argc, char **argv)
 	printf("gpu triangles: recorded %u; refused %u %u %u %u %u %u %u %u (not recordable, platform, numbers, flat, beyond bitmap, other fill, bitmap not taken, bitmap other count)\n",
 		Gpu_trianglesMade, Gpu_trianglesRefused[0], Gpu_trianglesRefused[1], Gpu_trianglesRefused[2], Gpu_trianglesRefused[3],
 		Gpu_trianglesRefused[4], Gpu_trianglesRefused[5], Gpu_trianglesRefused[6], Gpu_trianglesRefused[7]);
+	if (Gpu_shapesLeft[0] + Gpu_shapesLeft[1] + Gpu_shapesLeft[2] + Gpu_shapesLeft[3] > 0) {
+		printf("SHAPES PAINTED BY THE CPU: a translucent line %u, too many corners or triangles %u, a picture the GPU cannot draw from %u, other %u\n",
+			Gpu_shapesLeft[POLY_LINE], Gpu_shapesLeft[POLY_MANY], Gpu_shapesLeft[POLY_PICTURE], Gpu_shapesLeft[POLY_OTHER]);
+	}
 	if (Script_checks > 0) { /* tools/plays.py reads this */
 		if (Script_differs > 0) {
 			printf("replay: DIFFERENT from frame %u on (%u of %u checks)\n", Script_differsAt, Script_differs, Script_checks);

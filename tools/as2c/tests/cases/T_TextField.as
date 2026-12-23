@@ -105,6 +105,19 @@ package
 			SoftKeyboard.answer = function(initial:String, max:int, restrict:String):String { return "1"; };
 			tf.dispatchEvent(new MouseEvent(MouseEvent.MOUSE_DOWN, true, false, 0, 4));
 			trace(tf.text, tf.caretIndex);
+			// OK on it is ENTER in the field too (Don't Shit Your Pants! waits for it after every sentence); cancelling is not
+			var entered:Array = [];
+			var heard:Function = function(e:KeyboardEvent):void { entered.push(e.type + e.keyCode + tf.text); };
+			tf.addEventListener(KeyboardEvent.KEY_DOWN, heard);
+			tf.addEventListener(KeyboardEvent.KEY_UP, heard);
+			SoftKeyboard.answer = function(initial:String, max:int, restrict:String):String { return "45"; };
+			tf.dispatchEvent(new MouseEvent(MouseEvent.MOUSE_DOWN, true, false, 0, 4));
+			trace(entered.join(" "), tf.text);
+			SoftKeyboard.answer = function(initial:String, max:int, restrict:String):String { return null; };
+			tf.dispatchEvent(new MouseEvent(MouseEvent.MOUSE_DOWN, true, false, 0, 4));
+			trace(entered.length);
+			tf.removeEventListener(KeyboardEvent.KEY_DOWN, heard);
+			tf.removeEventListener(KeyboardEvent.KEY_UP, heard);
 			SoftKeyboard.answer = null;
 			tf.dispatchEvent(new MouseEvent(MouseEvent.MOUSE_UP, true, false, 500, 4));
 			// displayAsPassword: two texts of one length look the same, and not as the plain one

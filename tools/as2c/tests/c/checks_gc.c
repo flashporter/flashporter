@@ -218,6 +218,115 @@ static int check_gc_huge(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @joined (2026-12-23): platform/common/joined.h: many holes of the heap as one block. The system is played here: a page is given
+   to it, taken from it, and written over when it is gone. And as3gc.c asks for such a block before it stops the game to collect */
+#include "platform/common/joined.h"
+enum { JH_PAGES = 4096 };
+static unsigned char *jhHeap; /* a heap of 8 MB with holes of 200 KB at most, then 8 MB of addresses nobody uses */
+static bool jhThere[2 * JH_PAGES];
+static int jhLeft, jhCalls, jhNo; /* pages the system has to give; calls so far; the call it says no to */
+static struct { size_t at, n; bool used; } jhHole[40];
+static void *jh_take(size_t n)
+{
+	for (int i = 0; i < 40; i++) {
+		if (!jhHole[i].used && n <= jhHole[i].n) { jhHole[i].used = true; memset(jhHeap + jhHole[i].at, 0x11, n); return jhHeap + jhHole[i].at; }
+	}
+	return NULL;
+}
+static void jh_give(void *p)
+{
+	for (int i = 0; i < 40; i++) {
+		if (jhHeap + jhHole[i].at == (unsigned char *)p) {
+			for (size_t k = 0; k < jhHole[i].n / 4096 + 1; k++) if (!jhThere[jhHole[i].at / 4096 + k]) { printf("a hole without its pages went back to malloc\n"); exit(1); }
+			jhHole[i].used = false;
+			return;
+		}
+	}
+	printf("a wrong hole given back\n"); exit(1);
+}
+static bool jh_unmap(uintptr_t at, size_t n)
+{
+	size_t k = (at - (uintptr_t)jhHeap) / 4096;
+	if (++jhCalls == jhNo) { return false; }
+	for (size_t i = 0; i < n / 4096; i++) { if (!jhThere[k + i]) { printf("a page given back twice\n"); exit(1); } jhThere[k + i] = false; jhLeft++; }
+	memset((void *)at, 0xEE, n);
+	return true;
+}
+static bool jh_map(uintptr_t at, size_t n)
+{
+	size_t k = (at - (uintptr_t)jhHeap) / 4096;
+	if (++jhCalls == jhNo || jhLeft < (int)(n / 4096)) { return false; }
+	for (size_t i = 0; i < n / 4096; i++) { if (jhThere[k + i]) { printf("a page there already\n"); exit(1); } jhThere[k + i] = true; jhLeft--; }
+	memset((void *)at, 0, n);
+	return true;
+}
+static void jh_begin(void)
+{
+	memset(&joined, 0, sizeof joined);
+	for (int i = 0; i < 2 * JH_PAGES; i++) jhThere[i] = i < JH_PAGES;
+	jhLeft = jhCalls = jhNo = 0;
+	for (int i = 0; i < 40; i++) { jhHole[i].at = (size_t)i * 209000 + 8; jhHole[i].n = (size_t)(60 + (i * 37) % 141) * 1024; jhHole[i].used = false; }
+	joined.sys = (JoinedSystem){jh_take, jh_give, jh_unmap, jh_map, (uintptr_t)jhHeap + JH_PAGES * 4096u, (uintptr_t)jhHeap + 2 * JH_PAGES * 4096u};
+}
+static int jh_used(void) { int n = 0; for (int i = 0; i < 40; i++) n += jhHole[i].used; return n; }
+static bool jh_whole(void) { for (int i = 0; i < JH_PAGES; i++) if (!jhThere[i]) { return false; } return jhLeft == 0; }
+static void *jh_joined(size_t bytes, bool last) { (void)last; return Joined_alloc(bytes, 4096); }
+static bool jh_has(const void *p) { return Joined_has(p); }
+static unsigned char *jhBlock;
+static TEST_NOINLINE int joined_gc(void)
+{
+	as3_gc_failBig = true;
+	uint32_t runs = as3_gc_runs;
+	jhBlock = as3_alloc_atomic(1500 * 1024);
+	as3_gc_failBig = false;
+	if (!Joined_has(jhBlock) || as3_gc_runs != runs) { printf("no joined block for the program, or the game stopped for a collection: %d, %d\n", Joined_has(jhBlock), (int)(as3_gc_runs - runs)); return 1; }
+	for (int i = 0; i < 1500 * 1024; i++) if (jhBlock[i] != 0) { printf("the block is not clear at %d\n", i); return 1; }
+	memset(jhBlock, 0xA5, 1500 * 1024);
+	for (int i = 0; i < 3; i++) as3_gc_collect();
+	if (!as3_gc_is_live(jhBlock) || jhBlock[1500 * 1024 - 1] != 0xA5) { printf("the block was freed\n"); return 1; }
+	as3_gc_drop(jhBlock); jhBlock = NULL;
+	if (joined.held != 0 || jh_used() != 0 || !jh_whole()) { printf("the block's pages did not go back\n"); return 1; }
+	return 0;
+}
+static int check_joined(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	unsigned char *raw = malloc((2 * JH_PAGES + 1) * 4096u);
+	jhHeap = (unsigned char *)(((uintptr_t)raw + 4095) & ~(uintptr_t)4095);
+	jh_begin();
+	unsigned char *a = Joined_alloc(1 << 20, 4096), *b = Joined_alloc(700 * 1024 + 5, 65536);
+	if (a == NULL || b == NULL || ((uintptr_t)b & 65535) != 0 || !Joined_has(a) || !Joined_has(b + 700 * 1024) || Joined_has(jhHeap)) { printf("two blocks were not made\n"); return 1; }
+	for (int i = 0; i < 1 << 20; i++) if (a[i] != 0) { printf("not clear at %d\n", i); return 1; }
+	memset(a, 1, 1 << 20); memset(b, 2, 700 * 1024 + 5);
+	if (a[(1 << 20) - 1] != 1 || b[0] != 2) { printf("the two share a place\n"); return 1; }
+	int held = jh_used();
+	if (Joined_alloc(7u << 20, 4096) != NULL || jh_used() != held) { printf("more than there is was given, or its holes were kept\n"); return 1; }
+	Joined_free(a);
+	unsigned char *c = Joined_alloc(900 * 1024, 4096); /* into a's place */
+	if (c == NULL || memcmp(b, b + 1, 700 * 1024) != 0) { printf("the place of a freed block is not used again\n"); return 1; }
+	Joined_free(b); Joined_free(c);
+	if (joined.held != 0 || jh_used() != 0 || !jh_whole()) { printf("not everything went back\n"); return 1; }
+	/* the system says no, at any of its calls: no block, and the heap is whole or a hole is lost, never touched */
+	for (int no = 1; no < 40; no++) {
+		jh_begin();
+		jhNo = no;
+		void *p = Joined_alloc(1 << 20, 4096);
+		int calls = jhCalls;
+		if (p == NULL && (jh_used() != 0 || !jh_whole() || !joined.off)) { printf("no at call %d: %d holes kept\n", no, jh_used()); return 1; }
+		if (p != NULL && no <= calls) { printf("a block although call %d failed\n", no); return 1; }
+		if (p != NULL) { Joined_free(p); }
+	}
+	jh_begin();
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&jhBlock, sizeof jhBlock);
+	as3_gc_enabled = true;
+	as3_gc_joined_alloc = jh_joined; as3_gc_spare_free = Joined_free; as3_gc_spare_has = jh_has;
+	if (joined_gc()) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @gc_float (2026-12-23): what is made while an incremental collection marks counts as live in it. A program that makes much and
  * keeps little (Hack Slash Crawl: 1 MB a frame, 20 MB kept) was thought to keep more after every collection, the next one began
  * at twice that, and its memory doubled each time: 27, 63, 139, 331, 724 MB. */

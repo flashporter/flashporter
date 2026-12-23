@@ -1809,6 +1809,10 @@ package flash.display
 		private var _cacheMty:Number = 0;
 		private var _cacheHasM:Boolean = false;
 		private var _cacheFrame:int = -1;
+		// the triangles a shape may be instead of a layer: one too large to be kept (its pixels would be made and uploaded at every
+		// draw), and a small one whose kept picture was made anew in the frame before as well (it turns, grows or moves by parts of a pixel)
+		private static const POLYGONS_LARGE:int = 1500;
+		private static const POLYGONS_SMALL:int = 96;
 
 		// does renderContent draw pixel by pixel (text, vector shapes)?
 		public function pixelContent():Boolean
@@ -1824,6 +1828,12 @@ package flash.display
 
 		// has the GPU drawn all of renderContent already, into target (Shape, Sprite: their Graphics.trianglesOn)?
 		public function contentDrawn(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
+		{
+			return false;
+		}
+
+		// the same for any shape, as at most `most` triangles (Shape, Sprite: their Graphics.polygonsOn)
+		public function contentPolygons(target:BitmapData, m:Matrix, ct:ColorTransform, most:int):Boolean
 		{
 			return false;
 		}
@@ -1858,6 +1868,8 @@ package flash.display
 			var tx:Number = m.tx - x0, ty:Number = m.ty - y0;
 			var key:int = contentCacheKey();
 			var noOff:Boolean = ct == null || (ct.redOffset == 0 && ct.greenOffset == 0 && ct.blueOffset == 0 && ct.alphaOffset == 0);
+			if (w * h > CACHE_MAX_PIXELS && contentPolygons(target, m, ct, POLYGONS_LARGE))
+				return;
 			if (key != -1 && w * h <= CACHE_MAX_PIXELS && noOff) {
 				keepsLayers();
 				var same:Boolean = _cacheBd != null && _cacheKey == key && _cacheBd.width == w && _cacheBd.height == h &&
@@ -1865,6 +1877,10 @@ package flash.display
 					_cacheMd == m.d && _cacheMtx == tx && _cacheMty == ty;
 				// drawn again with other content in the same frame: a recorded command still reads the
 				// cache's pixels, so this one takes a layer
+				if (!same && _cacheHasM && layerFrame - _cacheFrame <= 1 && contentPolygons(target, m, ct, POLYGONS_SMALL)) {
+					_cacheFrame = layerFrame; // (still changing)
+					return;
+				}
 				if (same || _cacheFrame != layerFrame) {
 					if (!same) {
 						if (_cacheBd == null || _cacheBd.width != w || _cacheBd.height != h) {

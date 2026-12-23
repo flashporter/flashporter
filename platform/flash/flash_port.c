@@ -251,6 +251,11 @@ static Number movie_sound_position(int voice)
 	return SoundBackend_position(voice);
 }
 
+static Number movie_sound_length(int sound)
+{
+	return SoundBackend_length(sound);
+}
+
 static void movie_sound_sweep(void)
 {
 	for (int i = 0; i < (int)(sizeof movieVoices / sizeof movieVoices[0]); i++) {
@@ -264,7 +269,7 @@ static void movie_sound_sweep(void)
 static const Avm1Sound movieSound = {
 	movie_sound_load, movie_sound_play, movie_sound_stop,
 	movie_sound_setVolume, movie_sound_setPan,
-	movie_sound_finished, movie_sound_position
+	movie_sound_finished, movie_sound_position, movie_sound_length
 };
 #endif
 static bool avm1ProfWanted;
@@ -2471,6 +2476,15 @@ static bool let_go_of_pictures(int step)
 		if (n > 0) {
 			char line[96];
 			snprintf(line, sizeof line, "no room for a block: %u pictures are read again after it", (unsigned)n);
+			Port_note(line);
+		}
+		return n > 0;
+	}
+	if (step == 2) {
+		uint32_t n = BitmapData_packUrgent();
+		if (n > 0) {
+			char line[96];
+			snprintf(line, sizeof line, "no room for a block: %u pictures the program made were packed", (unsigned)n);
 			Port_note(line);
 		}
 		return n > 0;

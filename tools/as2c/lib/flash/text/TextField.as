@@ -1239,7 +1239,19 @@ package flash.text
 			if (type != TextFieldType.INPUT)
 				return;
 			var got:String = SoftKeyboard.ask(_text, maxChars, restrict);
-			if (got == null || got == _text)
+			if (got == null)
+				return;
+			take(got);
+			// ADAPTATION: OK there is also the ENTER of a real keyboard, which is how a game learns that the text is ready
+			// (Don't Shit Your Pants! says a sentence with it). No character: a field of many lines gets no empty one
+			dispatchEvent(new KeyboardEvent(KeyboardEvent.KEY_DOWN, true, false, _multiline ? 0 : 13, 13));
+			dispatchEvent(new KeyboardEvent(KeyboardEvent.KEY_UP, true, false, _multiline ? 0 : 13, 13));
+		}
+
+		// the field's text as the on-screen keyboard gave it back
+		private function take(got:String):void
+		{
+			if (got == _text)
 				return;
 			var same:int = 0; // the start both have
 			while (same < got.length && same < _text.length && got.charAt(same) == _text.charAt(same))

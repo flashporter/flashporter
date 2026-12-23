@@ -16,6 +16,10 @@ package flash.display
 		private var _fill:Array;      // ["solid", color, alpha] | ["linear"|"radial", colors, alphas, ratios, m(6)] | ["bitmap", bd, m(6), repeat, smooth]
 		private var _line:Array;      // [thickness, color, alpha]
 		private var _points:Array = [];
+		// inside a fill the line changed: the lines before, [line, first point, end] each (indexes of _points), and where the line of
+		// now began (-1: the line did not change). The fill goes on over the change, as in Flash (T_LineStyleInFill)
+		private var _runs:Array;
+		private var _runFrom:int = -1;
 		private var _freePaths:Array;
 		private var _freePoints:Array;
 		private var _x:Number = 0;
@@ -67,6 +71,8 @@ package flash.display
 			}
 			_fill = null;
 			_line = null;
+			_runs = null;
+			_runFrom = -1;
 			_points.length = 0;
 			_x = _y = 0;
 		}
@@ -85,8 +91,44 @@ package flash.display
 			return pts;
 		}
 
+		// the line changes inside a fill: the lines so far are kept for flush
+		private function lineChanges():void
+		{
+			if (_line != null) {
+				if (_runs == null)
+					_runs = [];
+				_runs.push([_line, _runFrom < 0 ? 0 : _runFrom, _points.length]);
+			}
+			_runFrom = _points.length - 2; // from where the pen is
+		}
+
 		private function flush():void
 		{
+			if (_runFrom >= 0) {
+				lineChanges();
+				var runs:Array = _runs;
+				var now:Array = _line;
+				_runs = null;
+				_runFrom = -1;
+				_line = null;
+				var all:Array = _points;
+				flush(); // the fill without a line
+				for (var r:int = 0; runs != null && r < runs.length; r++) {
+					var run:Array = runs[r];
+					if (run[2] - run[1] <= 2)
+						continue;
+					var part:Array = takePoints();
+					for (var k:int = run[1]; k < run[2]; k++)
+						part.push(all[k]);
+					var stroke:Array = takePath();
+					stroke[0] = null;
+					stroke[1] = run[0];
+					stroke[2] = part;
+					_paths.push(stroke);
+				}
+				_line = now;
+				return;
+			}
 			if (_points.length > 2) {
 				var entry:Array = takePath();
 				entry[0] = _fill;
@@ -142,7 +184,10 @@ package flash.display
 			caps:String = null, joints:String = null, miterLimit:Number = 3):void
 		{
 			_version++;
-			flush();
+			if (_fill != null && _points.length > 0)
+				lineChanges();
+			else
+				flush();
 			_line = isNaN(thickness) ? null : [Math.max(1, thickness), color & 0xFFFFFF, alpha];
 		}
 
@@ -543,6 +588,13 @@ package flash.display
 		{
 			flush();
 			return GraphicsRaster.triangles(target, _paths, m, ct);
+		}
+
+		// every path as triangles of the GPU, whatever its shape (flash/raster_polygons.h); false: nothing is drawn
+		public function polygonsOn(target:BitmapData, m:Array, ct:Array, most:int):Boolean
+		{
+			flush();
+			return GraphicsRaster.polygons(target, _paths, m, ct, most);
 		}
 
 		// does the GPU draw every path by itself into target (flash/raster.c GraphicsRaster_recordable: target

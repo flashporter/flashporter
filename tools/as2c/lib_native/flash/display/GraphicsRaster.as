@@ -28,6 +28,9 @@ package flash.display
 		// flash/raster.c GraphicsRaster_triangles: every path is a triangle of a bitmap fill (a 3D scene) and the GPU has
 		// taken them all; false: nothing is drawn
 		public static function triangles(target:BitmapData, paths:Array, m:Array, ct:Array):Boolean { return false; }
+		// flash/raster_polygons.h: every path, whatever its shape, as triangles for the GPU, at most `most` of them; false: nothing
+		// is drawn
+		public static function polygons(target:BitmapData, paths:Array, m:Array, ct:Array, most:int):Boolean { return false; }
 		// flash/raster.c GraphicsRaster_face: a face of a 3D scene that has depth (flash.h Stereo_face): its shifts go behind the fill
 		public static function face(fill:Array):void {}
 	}

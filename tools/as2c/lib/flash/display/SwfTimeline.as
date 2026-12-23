@@ -54,16 +54,23 @@ package flash.display
 		private static const BLEND_MODES:Array = ["normal", "normal", "layer", "multiply", "screen", "lighten", "darken",
 			"difference", "add", "subtract", "invert", "alpha", "erase", "overlay", "hardlight"];
 
-		// Sprite's constructor: Flash makes a symbol's content while the class's native base is constructed, so it
+		// Sprite's and SimpleButton's constructor: Flash makes a symbol's content while the class's native base is constructed, so it
 		// is there when the class's own constructor goes on after super()
-		public static function attach(target:Sprite):void
+		public static function attach(target:DisplayObject):void
 		{
 			var id:int = symbolId(target);
 			if (id < 0)
 				return;
 			var c:SwfCharacter = character(id);
 			if (c != null && c.kind == SwfCharacter.TIMELINE)
-				new SwfClip(target, c);
+				new SwfClip(target as Sprite, c);
+			else if (c != null && c.kind == SwfCharacter.BUTTON && target is SimpleButton) {
+				var b:SimpleButton = target as SimpleButton;
+				b.upState = state(c.states[0]);
+				b.overState = state(c.states[1]);
+				b.downState = state(c.states[2]);
+				b.hitTestState = state(c.states[3]);
+			}
 		}
 
 		private static const FILE:String = "_swf/timeline.bin";

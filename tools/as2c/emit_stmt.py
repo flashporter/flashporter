@@ -597,11 +597,22 @@ class EmitStatements:
             out += self.block_lines(n.body, ind + "\t")
             self.scopes.pop()
             return self.end_label(out, ind, info)
+        start = ""
         if n.each:
-            src = obj.c if oct_ == "As3List *" else "any_values(%s)" % self.conv(obj, "*", "Any")
+            src = ("list_values(%s)" % obj.c if obj.t == "Array" else obj.c) if oct_ == "As3List *" else \
+                "any_values(%s)" % self.conv(obj, "*", "Any")
         else:
-            src = "any_keys(%s)" % self.conv(obj, "*", "Any")
-        out = self.with_pre(ind, "%sfor (%s = %s, %s = 0; %s != NULL && %s < %s->length; %s++) {" % (ind, lst, src, i, lst, i, lst, i))
+            over, deletes = "_o%d" % self.tmp, "_d%d" % self.tmp
+            self.hoisted.append("Any %s;" % over)
+            self.hoisted.append("uint32_t %s;" % deletes)
+            start = "%s = %s, %s = as3_dictDeletes, " % (over, self.conv(obj, "*", "Any"), deletes)
+            src = "any_keys(%s)" % over
+        out = self.with_pre(ind, "%sfor (%s%s = %s, %s = 0; %s != NULL && %s < %s->length; %s++) {" % (ind, start, lst, src, i, lst, i, lst, i))
+        if not n.each:
+            # what was removed since the loop began is not visited
+            out.append("%s\tif (any_key_gone(%s, %s, %s, %s)) {" % (ind, over, lst, i, deletes))
+            out.append("%s\t\tcontinue;" % ind)
+            out.append("%s\t}" % ind)
         item = E("List_get(%s, %s)" % (lst, i), "*", "Any")
         if n.each:
             # an Array's holes (`members.length = 10` leaves 0..9 unset: Flixel 2.55 FlxGroup) are not

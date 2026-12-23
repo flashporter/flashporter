@@ -1278,7 +1278,11 @@ Any dyn_index_set(Any object, Any key, Any value);  /* object[key] = value */
 bool dyn_has(Any object, Any name);                 /* hasOwnProperty / `in` */
 bool dyn_delete(Any object, Any key);
 As3List *any_values(Any object); /* for each (v in object) */
+As3List *list_values(As3List *l); /* the same over an Array */
 As3List *any_keys(Any object);   /* for (k in object) */
+/* for (k in object): item i of any_keys was taken out of the object since the loop began (deletes: as3_dictDeletes then) */
+bool any_key_gone(Any object, const As3List *keys, uint32_t i, uint32_t deletes);
+extern uint32_t as3_dictDeletes; /* how many entries were ever taken out of an object or a Dictionary */
 As3Dict *as3_own_props(Any object);             /* its own run-time properties, NULL when none */
 As3Dict *as3_class_prototype(const As3Class *k); /* a class's prototype object, NULL before it is used */
 bool as3_is_builtin_fn(Any value);               /* a built-in method of a prototype */

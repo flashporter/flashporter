@@ -180,7 +180,7 @@ static struct RampKept {
 	int32_t stops;
 	uint32_t colors[RAMP_STOPS];
 	Number alphas[RAMP_STOPS], ratios[RAMP_STOPS], ct[8];
-	uint32_t used;
+	uint32_t used, made; /* made: another number each time the entry is another gradient */
 	Ramp ramp;
 } rampsKept[RAMPS_KEPT];
 static uint32_t rampUses;
@@ -207,7 +207,7 @@ static Ramp *ramp_of(Ramp *own, const Fill *f, const Number ct[8])
 	oldest->stops = f->stops;
 	memcpy(oldest->colors, f->colors, n * sizeof(uint32_t)), memcpy(oldest->alphas, f->alphas, n * sizeof(Number));
 	memcpy(oldest->ratios, f->ratios, n * sizeof(Number)), memcpy(oldest->ct, ct, sizeof oldest->ct);
-	oldest->used = ++rampUses;
+	oldest->used = ++rampUses, oldest->made = rampUses;
 	ramp_init(&oldest->ramp, f, ct);
 	return &oldest->ramp;
 }
@@ -1171,6 +1171,8 @@ bool GraphicsRaster_triangles(BitmapData *target, As3List *paths, As3List *mList
 	}
 	return true;
 }
+
+#include "raster_polygons.h"
 
 /* the scan lines of a path that is a bitmap fill, a solid colour or a gradient (GraphicsRaster_fillPolygon, after the cases the
    GPU or rect_fill take) */

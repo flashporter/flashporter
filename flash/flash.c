@@ -531,6 +531,109 @@ void BitmapData_packIdle(void)
 	packCursor = end;
 }
 
+/* a colour's place in the palette of one square: an open table of 1024. -1: a 257th colour */
+typedef struct SquareColours {
+	uint32_t keys[1024], stamp[1024], now;
+	int16_t vals[1024];
+	uint32_t count;
+} SquareColours;
+
+static int square_colour(SquareColours *t, uint32_t c)
+{
+	uint32_t h = (c * 2654435761u) >> 22;
+	while (t->stamp[h] == t->now && t->keys[h] != c) {
+		h = (h + 1) & 1023;
+	}
+	if (t->stamp[h] != t->now) {
+		if (t->count == 256) {
+			return -1;
+		}
+		t->stamp[h] = t->now, t->keys[h] = c, t->vals[h] = (int16_t)t->count++;
+	}
+	return t->vals[h];
+}
+
+/* bd's pixels as PACKED_SQUARES (flash.h), when that is at most 6/10 of them and there is room for it */
+static bool pack_squares(BitmapData *bd)
+{
+	const int32_t side = 1 << PACKED_SHIFT, W = bd->width, H = bd->height;
+	const int32_t across = (W + side - 1) >> PACKED_SHIFT, down = (H + side - 1) >> PACKED_SHIFT;
+	const size_t n = (size_t)W * (size_t)H, squares = (size_t)across * (size_t)down;
+	const uint32_t *px = bd->pixels;
+	static SquareColours table; /* numbers */
+	AS3_SKIP_ROOT_ONCE(&table);
+	if (table.now > 0xF0000000u) {
+		memset(&table, 0, sizeof table);
+	}
+	uint32_t *block = NULL, *pal = NULL;
+	uint8_t *ix = NULL;
+	size_t colours = 0;
+	/* twice: the colours counted, then written */
+	for (int pass = 0; pass < 2; pass++) {
+		size_t at = 0;
+		for (int32_t s = 0; s < (int32_t)squares; s++) {
+			const int32_t x0 = s % across * side, y0 = s / across * side;
+			const int32_t x1 = x0 + side < W ? x0 + side : W, y1 = y0 + side < H ? y0 + side : H;
+			table.now++, table.count = 0;
+			for (int32_t y = y0; y < y1; y++) {
+				const uint32_t *row = px + (size_t)y * (size_t)W;
+				uint32_t last = ~row[x0];
+				int i = 0;
+				for (int32_t x = x0; x < x1; x++) {
+					if (row[x] != last) {
+						last = row[x];
+						i = square_colour(&table, last);
+						if (i < 0) {
+							return false;
+						}
+						if (pass == 1) {
+							pal[at + (size_t)i] = last;
+						}
+					}
+					if (pass == 1) {
+						ix[(size_t)y * (size_t)W + (size_t)x] = (uint8_t)i;
+					}
+				}
+			}
+			if (pass == 1) {
+				block[3 + s] = (uint32_t)at;
+			}
+			at += table.count;
+		}
+		if (pass == 0) {
+			colours = at;
+			size_t bytes = (3 + squares + colours) * sizeof(uint32_t) + n;
+			if (bytes > n * sizeof(uint32_t) / 10 * 6 || (block = as3_gc_try_atomic(bytes)) == NULL) {
+				return false;
+			}
+			block[0] = PACKED_SQUARES | (uint32_t)colours, block[1] = (uint32_t)W, block[2] = (uint32_t)H;
+			pal = block + 3 + squares;
+			ix = (uint8_t *)(pal + colours);
+		}
+	}
+	return pack_with(bd, block);
+}
+
+uint32_t BitmapData_packUrgent(void)
+{
+	enum { LEAST = 65536 }; /* pixels: a block of 256 KB */
+	uint32_t packed = 0;
+	for (uint32_t k = 0; BitmapData_packing && k < packCount; k++) {
+		BitmapData *bd = packList[k];
+		if (as3_gc_doomed(bd) || bd->pixels == NULL || (int64_t)bd->width * bd->height < LEAST || bd->viewPixels != NULL || bd->gpuSurface ||
+			bd->gpuView || bd->gpuAuto || bd == Gpu_screen || bd->ctPending || bd->disposed || bd->pack.keep || bd->stereoTwin != NULL ||
+			bd == Stereo_left || bd == Stereo_right || (bd->embedName != NULL && bd->gen == bd->embedGen)) {
+			continue; /* (the last: as in its file, Embed_letGo) */
+		}
+		if (as3_gc_on_stack(bd, bd + 1) || as3_gc_on_stack(bd->pixels, bd->pixels + (size_t)bd->width * (size_t)bd->height)) {
+			continue; /* the function that waits for memory works on it */
+		}
+		bd->pack.old = NULL;
+		packed += pack_squares(bd);
+	}
+	return packed;
+}
+
 /* the memory collector frees a BitmapData nobody references: its GPU texture goes as well */
 static void bitmap_finalize(void *p)
 {

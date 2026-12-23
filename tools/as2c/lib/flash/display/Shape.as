@@ -51,6 +51,11 @@ package flash.display
 			return _graphics != null && _graphics.trianglesOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));
 		}
 
+		override public function contentPolygons(target:BitmapData, m:Matrix, ct:ColorTransform, most:int):Boolean
+		{
+			return _graphics != null && _graphics.polygonsOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT), most);
+		}
+
 		override public function contentRecordable(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
 		{
 			return _graphics != null && _graphics.recordableOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));

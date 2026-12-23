@@ -4298,6 +4298,8 @@ static void set_enumerable(As3Dict *props, Any name, Any enumerable)
 	}
 }
 
+uint32_t as3_dictDeletes;
+
 bool Dict_delete(As3Dict *d, const char *key)
 {
 	int32_t i = dict_find(d, key);
@@ -4311,6 +4313,7 @@ bool Dict_delete(As3Dict *d, const char *key)
 		}
 	}
 	d->keys[i] = NULL; /* a hole: skipped by the loops, never reused */
+	as3_dictDeletes++;
 	d->values[i] = ANY_UNDEF;
 	if (d->keyObjects != NULL) {
 		d->keyObjects[i] = ANY_UNDEF;
@@ -5826,7 +5829,9 @@ static As3Dict *dyn_props(void *object, const As3Class *klass, bool create)
 		if (list->callee != NULL) { /* a call's `arguments`: now a property like the others */
 			Any fn = any_obj(list->callee);
 			list->callee = NULL;
-			Dict_set(dyn_props(object, klass, true), any_str("callee"), fn);
+			As3Dict *props = dyn_props(object, klass, true);
+			Dict_set(props, any_str("callee"), fn);
+			set_enumerable(props, any_str("callee"), any_bool(false)); /* no loop visits it */
 		}
 		/* an Array is a dynamic class: a.foo = 3 is kept (it was lost with a warning: code scan KS-28) */
 		if (listProps == NULL) {
@@ -7701,6 +7706,29 @@ static As3List *proxy_enumerate(Any object, bool values)
 	}
 }
 
+/* for each over an Array: the list itself; one with named properties (types["hero"] = ...): its items, then those
+   (Hack Slash Crawl's kinds of creatures, 2026-12-23) */
+As3List *list_values(As3List *l)
+{
+	const As3Dict *d = l == NULL || l->vector ? NULL : dyn_props(l, l->klass, false);
+	if (d == NULL || d->length == 0) {
+		return l;
+	}
+	As3List *out = List_new();
+	for (uint32_t i = 0; i < l->length; i++) {
+		if (list_has_item(l, i)) {
+			List_push(out, List_get(l, (int32_t)i));
+		}
+	}
+	const As3Dict *hidden = dont_enum_names(d, false);
+	for (uint32_t i = 0; i < d->length; i++) {
+		if (d->keys[i] != NULL && !dont_enum(hidden, d->keys[i])) {
+			List_push(out, d->values[i]);
+		}
+	}
+	return out;
+}
+
 As3List *any_values(Any object)
 {
 	if (object.tag != ANY_T_OBJ) {
@@ -7711,7 +7739,7 @@ As3List *any_values(Any object)
 		return proxy_enumerate(object, true);
 	}
 	if (as3_is_list_class(k)) {
-		return object.u.p;
+		return list_values(object.u.p);
 	}
 	if (k == &As3Xml_class) { /* for each over one XML node visits that node (an XMLList of one) */
 		As3List *one = List_new();
@@ -7746,8 +7774,9 @@ As3List *any_keys(Any object)
 			if (list_has_item((As3List *)object.u.p, i)) { /* a hole is not enumerated; a set undefined is (LSCAN-11) */
 				List_push(out, any_num(i));
 			}
-	} else {
-		/* a Dictionary / Object, or the run-time properties of a dynamic class's object */
+	}
+	if (!as3_is_list_class(k) || !((As3List *)object.u.p)->vector) {
+		/* a Dictionary / Object, or the run-time properties of a dynamic class's object (an Array's too) */
 		const As3Dict *d = k == &As3Dict_class ? object.u.p : dyn_props(object.u.p, k, false);
 		if (d != NULL && d->weakKeys && d->weakSweep != as3_gc_runs) {
 			dict_purge((As3Dict *)d);
@@ -7770,6 +7799,28 @@ As3List *any_keys(Any object)
 		}
 	}
 	return out;
+}
+
+/* A property removed before a for..in loop comes to it is not visited, as in Flash Player and ECMA-262 (Immortall's
+   collision loop, 2026-12-23). A list is only looked at; an object only when anything was deleted since the loop began. */
+bool any_key_gone(Any object, const As3List *keys, uint32_t i, uint32_t deletes)
+{
+	if (object.tag != ANY_T_OBJ) {
+		return false;
+	}
+	const As3Class *k = ((As3Object *)object.u.p)->klass;
+	if (as3_is_list_class(k)) {
+		const As3List *l = object.u.p;
+		if (LIST_AT(keys, i).tag == ANY_T_STR) { /* a named property of an Array */
+			return deletes != as3_dictDeletes && !dyn_has(object, LIST_AT(keys, i));
+		}
+		Number at = any_to_num(LIST_AT(keys, i));
+		return at >= l->length || !list_has_item(l, (uint32_t)at);
+	}
+	if (deletes == as3_dictDeletes || is_proxy(k)) {
+		return false;
+	}
+	return !dyn_has(object, LIST_AT(keys, i));
 }
 
 static bool is_real_class(const void *k)

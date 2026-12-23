@@ -42,6 +42,9 @@ package flash.display
 			this.overState = overState;
 			this.downState = downState;
 			this.hitTestState = hitTestState;
+			// a button symbol's own class: its four states are there when the class's constructor goes on after super()
+			if (upState == null && Sprite.swfAttach != null)
+				Sprite.swfAttach(this);
 		}
 
 		public function get enabled():Boolean

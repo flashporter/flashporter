@@ -398,6 +398,10 @@ void BitmapData_unshare(struct BitmapData *bd);
    3DS: most of the heap the game had left to work in (2026-11-22). BitmapData_packIdle: once a frame,
    between frames (platform). */
 void BitmapData_packIdle(void);
+/* memory has run out (as3.h as3_gc_last_hook): the large pictures the program made, that nobody works on just now, are packed
+   without waiting for them to be idle, by squares when they have more than 256 colours. Returns how many were. Hack Slash Crawl
+   draws the sheets of a dungeon, 960x960 each, in one frame: OUT OF MEMORY at the sixth with 64 MB (Azahar, 2026-12-23; T: @pack_urgent) */
+uint32_t BitmapData_packUrgent(void);
 /* A packed block: [colours][the colours][an index byte a pixel]; or, for a picture of more than 256 colours,
    PACKED_SQUARES: every square of 32x32 pixels has its own 256 at most:
    [PACKED_SQUARES | colours][width][height][a square's first colour ...][the colours][an index byte a pixel].

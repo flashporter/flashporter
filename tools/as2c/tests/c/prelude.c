@@ -123,6 +123,7 @@ static void test_sound_setVolume(int voice, Number v) { (void)voice; soundLastVo
 static void test_sound_setPan(int voice, Number p) { (void)voice, (void)p; }
 static bool test_sound_finished(int voice) { (void)voice; return soundFinishedFlag; }
 static Number test_sound_position(int voice) { (void)voice; return soundPosValue; }
+static Number test_sound_length(int sound) { return sound == 3 ? 2000 : 0; }
 static unsigned char *regionBig; /* @heap_region: a large block in the region; the pointers to it stay in this call's frame */
 static TEST_NOINLINE int region_big(size_t freeBytes, char *regionTop)
 {
@@ -164,6 +165,7 @@ static bool huge_has(const void *p)
 static int lastAsked, lastDone;
 static bool last_room(int step)
 {
+	if (step == 2) { return false; } /* no picture of the program to pack */
 	lastAsked += step == 0 ? 1 : 10;
 	as3_gc_failBig = step == 0; /* room only after the second */
 	return true;

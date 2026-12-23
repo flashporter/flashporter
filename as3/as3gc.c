@@ -1130,6 +1130,19 @@ static char *spare_take(size_t bytes, size_t back, bool last, size_t least)
 #endif
 }
 
+void *(*as3_gc_joined_alloc)(size_t bytes, bool last); /* as3.h */
+static char *joined_take(size_t bytes, bool last)
+{
+#ifdef AS3_GC_CHECK
+	(void)bytes, (void)last;
+	return NULL;
+#else
+	char *p = as3_gc_joined_alloc != NULL && bytes >= AS3_GC_JOINED_MIN ? as3_gc_joined_alloc(bytes, last) : NULL;
+	spareHeld += p != NULL;
+	return p;
+#endif
+}
+
 /* as3.h */
 bool as3_gc_spare_give(void)
 {
@@ -1172,15 +1185,42 @@ void (*as3_gc_malloc_lock)(bool take); /* as3.h */
 bool (*as3_gc_last_hook)(int step); /* as3.h */
 void (*as3_gc_last_done)(void);
 static bool lastInside;
+static bool tryOnly; /* as3_gc_try_atomic */
+/* the registers and the stack as they were when the block was asked for: what as3_gc_on_stack looks at. (The hook's own
+   frames hold the address asked about.) */
+NO_ASAN static bool words_name(const char *w, const char *end, uintptr_t lo, uintptr_t hi)
+{
+	for (; w + sizeof(uintptr_t) <= end; w += sizeof(uintptr_t)) {
+		uintptr_t v = *(const uintptr_t *)(const void *)w;
+		if (v >= lo && v < hi) {
+			return true;
+		}
+	}
+	return false;
+}
+static jmp_buf lastRegs;
+static const char *lastTop;
 static bool last_room_made(int step)
 {
 	if (as3_gc_last_hook == NULL || lastInside || !as3_gc_enabled || inFinalizer) {
 		return false;
 	}
+	volatile char here = 0;
+	setjmp(lastRegs);
+	lastTop = (const char *)(((uintptr_t)&here + sizeof(uintptr_t) - 1) & ~(uintptr_t)(sizeof(uintptr_t) - 1));
 	lastInside = true;
 	bool made = as3_gc_last_hook(step);
 	lastInside = false;
+	lastTop = NULL;
 	return made;
+}
+
+/* as3.h */
+bool as3_gc_on_stack(const void *from, const void *to)
+{
+	return lastTop != NULL && stackBase != NULL &&
+		(words_name((const char *)&lastRegs, (const char *)&lastRegs + sizeof lastRegs, (uintptr_t)from, (uintptr_t)to) ||
+			words_name(lastTop, stackBase, (uintptr_t)from, (uintptr_t)to));
 }
 
 static char *big_calloc(size_t bytes)
@@ -1656,6 +1696,15 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 	if (base == NULL && (base = spare_take(bytes, 0, false, AS3_GC_SPARE_MIN)) != NULL) {
 		memset(base, 0, bytes);
 	}
+	if (base == NULL) { /* the heap's holes put together (it is clear) */
+		base = joined_take(bytes, false);
+	}
+	if (base == NULL && tryOnly) {
+		base = joined_take(bytes, true);
+		if (base == NULL) {
+			return NULL;
+		}
+	}
 	if (base == NULL && rush()) {
 		base = big_calloc(bytes);
 	}
@@ -1672,8 +1721,14 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 			memset(base, 0, bytes);
 		}
 #endif
+		if (base == NULL) {
+			base = joined_take(bytes, true);
+		}
 		bool again = false; /* what step 1 let go of is to be made again */
-		for (int step = 0; base == NULL && step < 2; step++) {
+		/* (step 2 more than once: the first pictures packed make room to pack the next ones) */
+		static const int steps[] = {0, 2, 2, 2, 1};
+		for (size_t k = 0; base == NULL && k < sizeof steps / sizeof *steps; k++) {
+			int step = steps[k];
 			if (!last_room_made(step)) {
 				continue;
 			}
@@ -1687,6 +1742,9 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 				memset(base, 0, bytes);
 			}
 #endif
+			if (base == NULL) {
+				base = joined_take(bytes, true);
+			}
 		}
 		if (base == NULL && (base = spare_take(bytes, 0, true, 0)) != NULL) {
 			memset(base, 0, bytes);
@@ -1746,6 +1804,15 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		}
 	}
 	return payload(h);
+}
+
+/* as3.h */
+void *as3_gc_try_atomic(size_t size)
+{
+	tryOnly = true;
+	void *p = as3_gc_alloc(size, AS3_GC_ATOMIC);
+	tryOnly = false;
+	return p;
 }
 
 static void unlist(GcHeader *h)

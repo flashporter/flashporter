@@ -1097,7 +1097,7 @@ BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", 
                 "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"]
 
 
-def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, languages=(), url=None):
+def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, languages=(), url=None, clock=None):
     """generated/game/flash_game.c: Flash_game (platform/flash/flash_port.h)"""
     lines = ["/* written by tools/port.py --mode translated from the [SWF] metadata and port.json: do not edit */",
              '#include "platform/flash/flash_port.h"', ""]
@@ -1130,14 +1130,16 @@ def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, scr
         fail('port.json 3ds.screens: "tall" (a portrait stage over both screens) or nothing')
     if screens == "tall" and not (w <= 400 and 240 < h <= 480):
         fail('port.json 3ds.screens "tall": the stage is %dx%d; it must fit 400x480 and be higher than 240' % (w, h))
+    if clock not in (None, "frames"):
+        fail('port.json 3ds.clock: "frames" (getTimer goes on by one frame a frame) or nothing')
     if languages:
         # port/lang: code, name, ..., NULL (flash_port.h Flash_game.languages)
         lines.append("static const char *const languages[] = {%s, NULL};" % ", ".join(
             "%s, %s" % (c_string(code), c_string(name)) for code, name in languages))
-    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s, %s, %s, %s};' % (
+    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s, %s, %s, %s, %s};' % (
         title.replace('"', "'"), doc, w, h, color, float(fps), key_ref, focus_c, "clickOnRelease" if release else "NULL",
         "false" if touch.get("cursor", True) else "true", "true" if screens == "tall" else "false",
-        "languages" if languages else "NULL", c_string(url) if url else "NULL"))
+        "languages" if languages else "NULL", c_string(url) if url else "NULL", "true" if clock else "false"))
     return "\n".join(lines) + "\n"
 
 
@@ -1545,7 +1547,7 @@ def cmd_gen(_a):
         keys = list(keys) + [("START", 32, None, None), ("START", 13, None, None)]
     # the top-screen window: port.json "3ds": {"focus"}
     focus = PCFG.get("focus")
-    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, PCFG.get("touch"), PCFG.get("screens"), [(c, n) for c, n, _t in lang_tables()], game_url()))
+    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, PCFG.get("touch"), PCFG.get("screens"), [(c, n) for c, n, _t in lang_tables()], game_url(), PCFG.get("clock")))
     report = gen / "gen_report.txt"
     todo = sum(f.read_text(encoding="utf-8", errors="replace").count("AS2C_TODO(\"") for f in gen.glob("*.c"))
     print("gen: %d files, document %s %dx%d, %d AS2C_TODO%s" % (len(new), doc[0], doc[1], doc[2], todo,

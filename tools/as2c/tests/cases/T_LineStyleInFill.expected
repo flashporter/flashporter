@@ -1,0 +1,6 @@
+ground: ff00 ff00 ff00 ff0000 0 ff00 0
+84 52
+square: ff0000 ff ff ffffff ff00 ff00 ff00 ffff00 0
+hole: ff00 0 ff0000 ff00 ff00
+true false
+lines: ff0000 ff 0

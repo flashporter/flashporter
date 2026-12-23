@@ -276,6 +276,11 @@ char as3_gc_memory_kind(const void *p, size_t n);
 extern void *(*as3_gc_spare_alloc)(size_t bytes, size_t back, bool last);
 extern void (*as3_gc_spare_free)(void *p);
 extern bool (*as3_gc_spare_has)(const void *p);
+/* A block made of many holes of the heap (platform/common/joined.h; may stay NULL): after the third place, before a collection at
+   once (last false: only while much stays free) and again after it (last true). Given back through as3_gc_spare_free, known by
+   as3_gc_spare_has. AS3_GC_JOINED_MIN: a smaller one is not worth it */
+#define AS3_GC_JOINED_MIN ((size_t)64 * 1024)
+extern void *(*as3_gc_joined_alloc)(size_t bytes, bool last);
 /* the platform, when that memory runs short for its own things: the dead blocks that wait to be given back, at once;
    false: there was none */
 bool as3_gc_spare_give(void);
@@ -284,8 +289,13 @@ extern uint32_t as3_gc_spareMade; /* blocks made there so far */
 extern void (*as3_gc_squeeze_hook)(void);
 /* platform: no room after that either, the next thing is OUT OF MEMORY: objects the program can make again let go of (it may run
    translated code; not called inside itself). true: some were, a collection and one more try follow. Asked with step 0, then,
-   when that made no room, with step 1; as3_gc_last_done: after step 1, the block that found no room is made */
+   when that made no room, with step 2 (a few times, while it helps) and with step 1; as3_gc_last_done: after step 1, the block that found no room is made */
 extern bool (*as3_gc_last_hook)(int step);
+/* for step 2: a large block of numbers, or NULL when there is no room (never a collection, never OUT OF MEMORY) */
+void *as3_gc_try_atomic(size_t size);
+/* inside the hook: did the stack or a register hold an address in from .. to when the block was asked for? What a function
+   that waits for the block works on must stay */
+bool as3_gc_on_stack(const void *from, const void *to);
 extern void (*as3_gc_last_done)(void);
 /* where the memory is, one line (as3gc.c): big blocks, dead ones waiting, the pool, the collector's tables */
 void as3_gc_memory_text(char *out, size_t n);

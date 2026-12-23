@@ -43,6 +43,7 @@ typedef struct Avm1Sound {
 	void (*setPan)(int voice, Number pan);       /* -100..100 */
 	bool (*finished)(int voice);
 	Number (*position)(int voice);
+	Number (*length)(int sound); /* milliseconds */
 } Avm1Sound;
 
 struct Avm1;

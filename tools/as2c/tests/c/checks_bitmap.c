@@ -879,3 +879,102 @@ static int check_etc1_pica(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @pack_urgent (2026-12-23): memory has run out: large pictures the program has just made are packed at once, also those of more
+ * than 256 colours (by squares), and show the same after it. Not the one that the waiting function works on, nor one that would
+ * hardly get smaller. Hack Slash Crawl makes six sheets of 960x960 in one frame: 3.6 MB each, the sixth found no room. */
+enum { URGENT_W = 330, URGENT_H = 250, URGENT_KINDS = 4 };
+static BitmapData *urgentPicture[URGENT_KINDS];
+static uint32_t urgentPacked;
+static uint32_t urgent_pixel(int kind, int x, int y)
+{
+	switch (kind) {
+	case 0: return 0xFF000000u | (uint32_t)(x / 6 * 40 + y / 5); /* thousands of colours, few in a square */
+	case 1: return (x + y) % 9 < 4 ? 0 : 0xFF00FF00u;            /* two */
+	case 2: return 0xFF000000u | (uint32_t)(y * URGENT_W + x);   /* each pixel another */
+	default: return 0x80000000u | (uint32_t)(x / 8);             /* the one in work */
+	}
+}
+static bool urgent_room(int step)
+{
+	if (step != 2) {
+		return false;
+	}
+	hugeLeft = 32u << 20;
+	uint32_t n = BitmapData_packUrgent();
+	hugeLeft = 0;
+	urgentPacked += n;
+	as3_gc_failBig = n == 0; /* (the old pixels' room) */
+	return n > 0;
+}
+static TEST_NOINLINE void urgent_make(void)
+{
+	for (int k = 0; k < URGENT_KINDS; k++) {
+		urgentPicture[k] = BitmapData_new(URGENT_W, URGENT_H, true, 0x11223344u);
+		uint32_t *px = BitmapData_pixelsNow(urgentPicture[k]);
+		for (int i = 0; i < URGENT_W * URGENT_H; i++) {
+			px[i] = urgent_pixel(k, i % URGENT_W, i / URGENT_W);
+		}
+	}
+}
+static TEST_NOINLINE const char *urgent_ask(void)
+{
+	BitmapData *volatile work = urgentPicture[3];
+	uint32_t *volatile px = work->pixels;
+	as3_gc_failBig = true;
+	unsigned char *block = as3_alloc_atomic(3u << 20);
+	as3_gc_failBig = false;
+	if (work->pixels != px || px[9] != urgent_pixel(3, 9, 0)) {
+		return "the picture in work was packed";
+	}
+	return block[(3u << 20) - 1] == 0 ? NULL : "the block is not clear";
+}
+static TEST_NOINLINE void scrub_stack(void);
+static int check_pack_urgent(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_packing = true;
+	as3_gc_spare_alloc = huge_take, as3_gc_spare_free = huge_free, as3_gc_spare_has = huge_has;
+	as3_gc_add_root(urgentPicture, sizeof urgentPicture);
+	urgent_make();
+	scrub_stack();
+	as3_gc_last_hook = urgent_room;
+	const char *wrong = urgent_ask();
+	as3_gc_last_hook = NULL;
+	if (wrong != NULL) {
+		printf("%s\n", wrong);
+		return 1;
+	}
+	if (urgentPacked != 2 || urgentPicture[0]->packed == NULL || urgentPicture[1]->packed == NULL || urgentPicture[2]->pixels == NULL) {
+		printf("%u packed: %d %d %d %d\n", (unsigned)urgentPacked, urgentPicture[0]->packed != NULL, urgentPicture[1]->packed != NULL,
+			urgentPicture[2]->packed != NULL, urgentPicture[3]->packed != NULL);
+		return 1;
+	}
+	size_t bytes = Packed_bytes(urgentPicture[0]->packed, URGENT_W, URGENT_H);
+	if (bytes > URGENT_W * URGENT_H * 4 / 10 * 6) {
+		printf("%u bytes for the picture of many colours\n", (unsigned)bytes);
+		return 1;
+	}
+	as3_gc_collect();
+	for (int k = 0; k < URGENT_KINDS; k++) {
+		for (int y = 0; y < URGENT_H; y++) {
+			for (int x = 0; x < URGENT_W; x++) {
+				if (BitmapData_getPixel32(urgentPicture[k], x, y) != urgent_pixel(k, x, y)) {
+					printf("picture %d is wrong at %d,%d\n", k, x, y);
+					return 1;
+				}
+			}
+		}
+	}
+	/* written again: its own pixels */
+	BitmapData_setPixel32(urgentPicture[0], 5, 5, 0xFFFFFFFFu);
+	if (BitmapData_getPixel32(urgentPicture[0], 5, 5) != 0xFFFFFFFFu || BitmapData_getPixel32(urgentPicture[0], 6, 5) != urgent_pixel(0, 6, 5)) {
+		printf("written after it: wrong\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}

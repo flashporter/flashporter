@@ -265,6 +265,10 @@ int Gpu_polyCut(GpuPoint *in, int n, GpuPoint *out, int axis, float limit, float
    why: 0 the target is not recorded or the source is not a plain bitmap, 1 the platform does not draw that bitmap, 2 numbers that
    are not usable, 3 a flat map, 4 the corners are beyond the bitmap (a fill that repeats) */
 extern uint32_t Gpu_trianglesMade, Gpu_trianglesRefused[8];
+/* shapes the GPU could not draw as polygons (flash/raster_polygons.h), counted by their reason: the CPU paints each into a layer.
+   In runtime.log and at the end of a PC run: a game that is slow for it shows it there */
+enum { POLY_OTHER, POLY_LINE, POLY_MANY, POLY_PICTURE, POLY_WHYS };
+extern uint32_t Gpu_shapesLeft[POLY_WHYS];
 /* platform: can the GPU draw triangles of this bitmap? NULL: always (the PC) */
 extern bool (*Gpu_triangleSource)(const BitmapData *src);
 /* a linear gradient over the rectangle x, y, w, h whose colour changes along one axis only: colors[] holds the

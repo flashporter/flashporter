@@ -181,6 +181,10 @@ translate), every class left out and every run-time class lookup. 0 TODOs is the
 The game is a Flash program on a 400x240 top screen (the stage scaled to fit, or a 1:1 window of it).
 The console buttons become Flash key events; the stylus on the lower screen is the mouse.
 
+**A game that waits by the clock.** `"clock": "frames"` in port.json's `3ds`: getTimer goes on by one frame's time a frame, also
+when the frames are late (the game is slower then, instead of its timers running ahead of its clips). Infectonator's doors
+wait 500 ms for 20 frames at 40 a second: one late frame, and they stayed shut (2026-12-23).
+
 **A portrait game over both screens.** `"screens": "tall"` in port.json's `3ds`: the stage (at most 400x480) is shown 1:1,
 its last 240 rows on the lower screen and the rest above (The Blocks Cometh, 320x480: half its size before). The stylus is the
 mouse in the lower part; a button in the upper part needs a key. 3D is only in the upper part: keep what moves between the
@@ -255,13 +259,15 @@ collector stress, and runs every scenario.
 * A play by names, not by points: `FLASH_PLAY=<file>` with the PC runner (`click startButton`, `until Global level 2`; the
   commands are at the top of `platform/host/movieplay.c`). It writes `<out>/play.txt`, an ordinary script.
 * Environment of the PC runner for one question: `FLASH_CLOCK=<seconds since 1970>` (the wall clock at the start),
-  `STAGE3D_TRACE=<first draw>:<count>` (what each Stage3D draw gets), `FLASH_BITMAPS=1` (the live bitmaps at the end).
+  `STAGE3D_TRACE=<first draw>:<count>` (what each Stage3D draw gets), `FLASH_BITMAPS=1` (the live bitmaps at the end),
+  `FLASH_DUMP_BITMAPS=<w>x<h>` (those of one size as pictures in the out folder).
 * A long play past the menu, `tests/long.txt` (the same lines): `tools/azahar/azahar_farm.py` plays it on the console's side,
   at 64 MB too. Write it once and LOOK at its pictures: a play that stays in the menu proves nothing (Fear Less!, LevelUp).
 * A play by names, not by points: `FLASH_PLAY=<file>` with the PC runner (`click startButton`, `until Global level 2`; the
   commands are at the top of `platform/host/movieplay.c`). It writes `<out>/play.txt`, an ordinary script.
 * Environment of the PC runner for one question: `FLASH_CLOCK=<seconds since 1970>` (the wall clock at the start),
-  `STAGE3D_TRACE=<first draw>:<count>` (what each Stage3D draw gets), `FLASH_BITMAPS=1` (the live bitmaps at the end).
+  `STAGE3D_TRACE=<first draw>:<count>` (what each Stage3D draw gets), `FLASH_BITMAPS=1` (the live bitmaps at the end),
+  `FLASH_DUMP_BITMAPS=<w>x<h>` (those of one size as pictures in the out folder).
 
 ---
 

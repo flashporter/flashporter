@@ -533,6 +533,28 @@ Any Avm1_ownerOf(Any root, const char *name)
 	return ANY_UNDEF;
 }
 
+/* Sound.position and Sound.duration, in milliseconds. A sound that ended stands at its end. */
+static bool sound_time(As3Dict *d, const char *name, Any *out)
+{
+	bool position = name[0] == 'p' && strcmp(name, "position") == 0;
+	if (!position && !(name[0] == 'd' && strcmp(name, "duration") == 0)) {
+		return false;
+	}
+	Any id = Dict_gets(d, "@soundId");
+	if (id.tag != ANY_T_NUM || Dict_has(d, name)) {
+		return false;
+	}
+	const Avm1Sound *sound = activeVm != NULL ? activeVm->sound : NULL;
+	int voice = (int)any_to_num(Dict_gets(d, "@voice"));
+	if (position && voice >= 0) {
+		*out = any_num(sound != NULL && sound->position != NULL ? sound->position(voice) : 0);
+		return true;
+	}
+	Any length = Dict_gets(d, "@length");
+	*out = position && !any_to_bool(Dict_gets(d, "@ended")) ? any_num(0) : length;
+	return true;
+}
+
 static Any obj_get(Any object, const char *name)
 {
 	if (activeProf != NULL && activeProf->currentIdx != UINT32_MAX) {
@@ -561,15 +583,9 @@ static Any obj_get(Any object, const char *name)
 				return dyn_get(tf, name);
 			}
 		}
-		if (name[0] == 'p' && strcmp(name, "position") == 0 && !Dict_has(object.u.p, "position")) {
-			Any v = Dict_gets(object.u.p, "@voice");
-			if (v.tag == ANY_T_NUM) {
-				int voice = (int)any_to_num(v);
-				if (voice >= 0 && activeVm != NULL && activeVm->sound != NULL && activeVm->sound->position != NULL) {
-					return any_num(activeVm->sound->position(voice));
-				}
-				return any_num(0);
-			}
+		Any time;
+		if (sound_time(object.u.p, name, &time)) {
+			return time;
 		}
 	}
 	if (object.tag == ANY_T_OBJ && ((const As3Object *)object.u.p)->klass == &As3Xml_class) {
@@ -915,7 +931,9 @@ static Any sound_attach(Avm1 *vm, Any thisArg, int argc, const Any *args)
 		return ANY_UNDEF;
 	}
 	const char *n = any_to_str(args[0]);
-	Dict_set(thisArg.u.p, any_str("@soundId"), any_num(n != NULL ? vm->sound->load(n) : -1));
+	int id = n != NULL ? vm->sound->load(n) : -1;
+	Dict_set(thisArg.u.p, any_str("@soundId"), any_num(id));
+	Dict_set(thisArg.u.p, any_str("@length"), id >= 0 ? any_num(vm->sound->length != NULL ? vm->sound->length(id) : 0) : ANY_UNDEF);
 	return ANY_UNDEF;
 }
 
@@ -957,6 +975,8 @@ static Any sound_start(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	Number pan = any_to_num(Dict_gets(thisArg.u.p, "@pan"));
 	int voice = vm->sound->play(id, offsetMs, loops, volume, pan);
 	Dict_set(thisArg.u.p, any_str("@voice"), any_num(voice));
+	/* ADAPTATION: a sound that got no voice counts as ended at once, so a game that waits for its end goes on */
+	Dict_set(thisArg.u.p, any_str("@ended"), any_bool(voice < 0));
 	if (voice >= 0 && vm->activeSounds != NULL) {
 		bool found = false;
 		for (uint32_t i = 0; i < vm->activeSounds->length; i++) {
@@ -2355,8 +2375,9 @@ Any Avm1_getMemberPlainSlow(Any object, const char *name, uint32_t *hint)
 	if (activeProf != NULL && activeProf->currentIdx != UINT32_MAX) {
 		activeProf->bodies[activeProf->currentIdx].memberGets++;
 	}
-	if (name[0] == 'p' && strcmp(name, "position") == 0 && is_dict(object) && !Dict_has(object.u.p, "position")) {
-		return obj_get(object, name); /* Sound.position is synthesized from @voice */
+	Any time;
+	if (is_dict(object) && sound_time(object.u.p, name, &time)) {
+		return time;
 	}
 	if (is_dict(object)) {
 		As3Dict *d = object.u.p;
@@ -6291,6 +6312,7 @@ static void poll_sounds(Avm1 *vm)
 				vm->sound->stop(voice);
 			}
 			Dict_set(snd.u.p, any_str("@voice"), any_num(-1));
+			Dict_set(snd.u.p, any_str("@ended"), any_bool(true));
 			remove_active_sound(vm, snd);
 			if (doneCount == doneCap) {
 				int newCap = doneCap * 2;

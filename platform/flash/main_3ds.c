@@ -464,10 +464,73 @@ static void *huge_alloc(size_t bytes, size_t back, bool last)
 	return p;
 }
 
+/* A BLOCK MADE OF THE HEAP'S HOLES (platform/common/joined.h; as3.h as3_gc_joined_alloc) */
+#include "platform/common/joined.h"
+#define JOINED_LEFT_MIN ((size_t)3 << 20) /* so much stays free, or a collection comes first */
+static bool pages_unmap(uintptr_t at, size_t bytes)
+{
+	u32 out = 0;
+	return R_SUCCEEDED(svcControlMemory(&out, (u32)at, 0, (u32)bytes, MEMOP_FREE, (MemPerm)0));
+}
+
+static bool pages_map(uintptr_t at, size_t bytes)
+{
+	u32 out = 0;
+	return R_SUCCEEDED(svcControlMemory(&out, (u32)at, 0, (u32)bytes, MEMOP_ALLOC, (MemPerm)(MEMPERM_READ | MEMPERM_WRITE)));
+}
+
+static uint64_t clock_us(void);
+static uint32_t free_memory_kb(void);
+static void joined_begin(void)
+{
+	extern u32 __ctru_heap;
+	/* from the end of the heap to a little under the main thread's stack (the end of the system's heap addresses, 0x10000000) */
+	joined.sys = (JoinedSystem){malloc, free, pages_unmap, pages_map, (__ctru_heap + __ctru_heap_size + 0x1fffu) & ~(uintptr_t)0xfffu, 0x0fe00000u};
+	if (joined.sys.from >= joined.sys.to) {
+		joined.off = true;
+	}
+}
+
+static void *joined_alloc(size_t bytes, bool last)
+{
+	if (!last && (size_t)free_memory_kb() * 1024 < bytes + JOINED_LEFT_MIN) {
+		return NULL;
+	}
+	bool off = joined.off;
+	uint64_t began = clock_us();
+	void *p = Joined_alloc(bytes, JOINED_PAGE);
+	static int said;
+	if (joined.off != off) {
+		note("the system gave no pages for a block of the heap's holes: not asked again");
+	} else if (p != NULL && said < 20) {
+		said++;
+		char line[120];
+		snprintf(line, sizeof line, "a block of %lu KB was made of the heap's holes (%lu us, %lu KB in such blocks now)", (unsigned long)(bytes / 1024),
+			(unsigned long)(clock_us() - began), (unsigned long)(joined.held / 1024));
+		note(line);
+	}
+	return p;
+}
+
 static bool in_linear(const void *p)
 {
 	extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
 	return (u32)(uintptr_t)p - __ctru_linear_heap < __ctru_linear_heap_size;
+}
+
+/* the two places outside malloc: linear memory and the joined blocks */
+static bool spare_has(const void *p)
+{
+	return in_linear(p) || Joined_has(p);
+}
+
+static void spare_free(void *p)
+{
+	if (Joined_has(p)) {
+		Joined_free(p);
+	} else {
+		linearFree(p);
+	}
 }
 
 static uint32_t free_memory_kb(void)
@@ -808,8 +871,10 @@ int main(void)
 		Embed_cacheBytes = (size_t)2u << 20;
 	}
 	as3_gc_spare_alloc = huge_alloc; /* as3.h: the place of the huge blocks */
-	as3_gc_spare_free = linearFree;
-	as3_gc_spare_has = in_linear;
+	as3_gc_spare_free = spare_free;
+	as3_gc_spare_has = spare_has;
+	joined_begin();
+	as3_gc_joined_alloc = joined_alloc;
 	/* the two-ended heap (as3.h): the pool's superblocks from the top of the heap down, malloc below them;
 	   newlib's sbrk reads fake_heap_end at every call, so the line moves with the pool */
 	as3_gc_malloc_lock = malloc_lock;
@@ -1059,10 +1124,11 @@ int main(void)
 			run = false;
 			due = 0;
 		} else {
-			clockMs += elapsed;
+			clockMs += Flash_game.frameClock ? 0 : elapsed;
 			due += elapsed;
 			run = due >= period - 1;
 			if (run) {
+				clockMs += Flash_game.frameClock ? period : 0;
 				due = due - period > period ? period : (due - period < 0 ? 0 : due - period);
 			}
 		}
@@ -1412,6 +1478,12 @@ int main(void)
 					Gpu_trianglesMade / (double)STAT_FRAMES, Gpu_trianglesRefused[0] / (double)STAT_FRAMES, Gpu_trianglesRefused[1] / (double)STAT_FRAMES,
 					Gpu_trianglesRefused[2] / (double)STAT_FRAMES, Gpu_trianglesRefused[3] / (double)STAT_FRAMES, Gpu_trianglesRefused[4] / (double)STAT_FRAMES,
 					Gpu_trianglesRefused[5] / (double)STAT_FRAMES, Gpu_trianglesRefused[6] / (double)STAT_FRAMES, Gpu_trianglesRefused[7] / (double)STAT_FRAMES, Gpu_trianglesNoRoom / (double)STAT_FRAMES);
+				if (Gpu_shapesLeft[0] + Gpu_shapesLeft[1] + Gpu_shapesLeft[2] + Gpu_shapesLeft[3] > 0) {
+					fprintf(rlog, "   SHAPES PAINTED BY THE CPU/frame: a translucent line %.1f, too many corners or triangles %.1f, a picture the GPU cannot draw from %.1f, other %.1f\n",
+						Gpu_shapesLeft[POLY_LINE] / (double)STAT_FRAMES, Gpu_shapesLeft[POLY_MANY] / (double)STAT_FRAMES,
+						Gpu_shapesLeft[POLY_PICTURE] / (double)STAT_FRAMES, Gpu_shapesLeft[POLY_OTHER] / (double)STAT_FRAMES);
+					memset(Gpu_shapesLeft, 0, sizeof Gpu_shapesLeft);
+				}
 				Gpu_trianglesMade = Gpu_trianglesNoRoom = 0;
 				memset(Gpu_trianglesRefused, 0, sizeof Gpu_trianglesRefused);
 				Gpu_playedNow = 0;

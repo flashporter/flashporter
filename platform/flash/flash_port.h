@@ -69,6 +69,10 @@ typedef struct FlashGame {
 	/* port.json "translated": {"url"}: the address the game was published at (loaderInfo.url, LocalConnection.domain, AS2
 	   _url): a game that runs on its own site only asks for it; NULL = a local file */
 	const char *url;
+	/* port.json "clock": "frames": getTimer goes on by one frame's time a frame, also when the frames are late. ADAPTATION: a
+	   game that waits for a time while a clip plays its frames (Infectonator's doors: 500 ms for 20 frames at 40 a second)
+	   breaks when one frame is late; so it runs slower instead */
+	bool frameClock;
 } FlashGame;
 extern const FlashGame Flash_game;
 /* the default: D-pad -> arrow keys, A -> X, B -> C, X -> Z, Y -> SPACE, L -> SHIFT, R -> CONTROL,

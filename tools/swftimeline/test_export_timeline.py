@@ -315,6 +315,22 @@ class ExportTest(unittest.TestCase):
             path.write_bytes(data)
             self.assertEqual(set(export_timeline.Swf(path).reach()), {0, 42})
 
+    def test_linked_button_outside_root(self):
+        # `new store_but_mHasRockets1()`: a button with a class of its own that nothing places. Shopping Cart Hero 3's shop
+        # had no pictures (2026-12-23): only the linked sprites were roots.
+        def button(cid, char):
+            # DefineButton2: up, over, down and hit test show one sprite
+            body = struct.pack("<HBHBHHBB", cid, 0, 0, 0x0F, char, 1, 0, 0) + bytes(1)
+            return fx.tag(34, body)
+        data = fx.swf([fx.sprite(41, [fx.show_frame()]), button(42, 41), button(43, 41),
+                       fx.tag(76, struct.pack("<HH", 1, 42) + b"linked\0"), fx.show_frame()])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "link.swf"
+            path.write_bytes(data)
+            swf = export_timeline.Swf(path)
+            self.assertEqual(set(swf.reach()), {0, 41, 42})
+            self.assertEqual(swf.only_masks(), set())
+
     def test_malformed_metadata_tags_are_read_past(self):
         # a cut SymbolClass / ExportAssets or a DefineText / DefineEditText too short for its id
         # stopped the whole export with EOFError or struct.error

@@ -435,3 +435,138 @@ static int check_gfx_bitmap_rect(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @gfx_polygons (2026-12-23): any shape as triangles of the GPU (flash/raster_polygons.h) shows what the CPU's scan lines show: a
+ * shape with a hole, one that crosses itself, a picture that repeats (turned too), a linear gradient, a translucent colour (no
+ * pixel twice), one much larger than the target. Only pixels at the shape's edge may differ, and few of them: where a pixel's
+ * middle lies on an edge the two may decide differently. Not taken: a translucent line, too many triangles;
+ * then nothing is drawn at all. Shopping Cart Hero 3 painted its hills on the CPU, 74 ms a frame in Azahar. */
+static As3List *poly_path(const double *pts, int n, As3List *fill, As3List *line)
+{
+	As3List *path = List_new();
+	List_push(path, fill != NULL ? any_obj(fill) : ANY_NULL);
+	List_push(path, line != NULL ? any_obj(line) : ANY_NULL);
+	List_push(path, any_obj(num_list(pts, n)));
+	return path;
+}
+
+static int polygons_case(const char *name, const double *pts, int n, As3List *fill, As3List *line, const double *m, const double *ct, int most,
+	bool taken, int allowedPixels, int allowedStep)
+{
+	const int W = 160, H = 120;
+	BitmapData *cpu = BitmapData_new(W, H, false, 0x205080), *gpu = BitmapData_new(W, H, false, 0x205080);
+	BitmapData_pixelsNow(cpu);
+	BitmapData_pixelsNow(gpu);
+	As3List *mm = num_list(m, 6), *tint = num_list(ct, 8), *paths = List_new();
+	List_push(paths, any_obj(poly_path(pts, n, fill, line)));
+	double at[256];
+	for (int i = 0; i + 1 < n; i += 2) {
+		at[i] = m[0] * pts[i] + m[2] * pts[i + 1] + m[4], at[i + 1] = m[1] * pts[i] + m[3] * pts[i + 1] + m[5];
+	}
+	if (fill != NULL) {
+		GraphicsRaster_fillPolygon(cpu, num_list(at, n), fill, mm, tint);
+	}
+	Gpu_beginFrame(gpu);
+	Gpu_recording = true;
+	int before = Gpu_list.count;
+	bool ok = GraphicsRaster_polygons(gpu, paths, mm, tint, most);
+	int commands = Gpu_list.count - before;
+	Gpu_recording = false;
+	Gpu_playSoftware(&Gpu_list, gpu, false);
+	int differ = 0, covered = 0, drawn = 0;
+	for (int y = 0; y < H; y++) {
+		for (int x = 0; x < W; x++) {
+			uint32_t a = BitmapData_getPixel32(cpu, x, y), b = BitmapData_getPixel32(gpu, x, y);
+			int largest = 0;
+			for (int s = 0; s < 24; s += 8) {
+				int d = abs((int)((a >> s) & 255) - (int)((b >> s) & 255));
+				largest = d > largest ? d : largest;
+			}
+			covered += a != 0xFF205080u, drawn += b != 0xFF205080u;
+			differ += largest > allowedStep;
+		}
+	}
+	printf("%s: taken %d, %d commands, CPU %d pixels, GPU %d, %d differ\n", name, (int)ok, commands, covered, drawn, differ);
+	if (!taken) {
+		return ok || commands != 0 || drawn != 0;
+	}
+	return !ok || commands < 1 || drawn < 100 || (fill != NULL && differ > allowedPixels);
+}
+
+static As3List *poly_solid(double rgb, double alpha)
+{
+	As3List *f = List_new();
+	List_push(f, any_str("solid"));
+	List_push(f, any_num(rgb));
+	List_push(f, any_num(alpha));
+	return f;
+}
+
+static As3List *poly_line_style(double width, double rgb, double alpha)
+{
+	const double v[3] = {width, rgb, alpha};
+	return num_list(v, 3);
+}
+
+static As3List *poly_gradient(const char *kind, const double *box)
+{
+	const double colors[3] = {0xFF4020, 0x20FF40, 0x4020FF}, alphas[3] = {1, 1, 1}, ratios[3] = {0, 100, 255};
+	As3List *f = List_new();
+	List_push(f, any_str(kind));
+	List_push(f, any_obj(num_list(colors, 3)));
+	List_push(f, any_obj(num_list(alphas, 3)));
+	List_push(f, any_obj(num_list(ratios, 3)));
+	List_push(f, any_obj(num_list(box, 6)));
+	return f;
+}
+
+static As3List *poly_picture(const double *fm, bool repeat)
+{
+	BitmapData *tex = BitmapData_new(16, 16, true, 0);
+	for (int y = 0; y < 16; y++) {
+		for (int x = 0; x < 16; x++) {
+			/* smooth steps: a sample beside the exact place is a small difference, a wrong place is a large one */
+			BitmapData_setPixel32(tex, x, y, 0xFF000000u | (uint32_t)(x * 12) << 16 | (uint32_t)(y * 12) << 8 | (uint32_t)(255 - (x + y) * 6));
+		}
+	}
+	As3List *f = List_new();
+	List_push(f, any_str("bitmap"));
+	List_push(f, any_obj(tex));
+	List_push(f, any_obj(num_list(fm, 6)));
+	List_push(f, any_bool(repeat));
+	List_push(f, any_bool(false));
+	return f;
+}
+
+static int check_gfx_polygons(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const double id[6] = {1, 0, 0, 1, 0, 0}, turned[6] = {0.9, 0.35, -0.35, 0.9, 30.3, -6.2}, large[6] = {6, 0, 0, 6, -300, -250};
+	const double plain[8] = {1, 1, 1, 1, 0, 0, 0, 0}, tinted[8] = {0.5, 0.8, 1, 0.6, 20, 0, 0, 0};
+	const double hill[] = {-20.3, 130, -20.3, 70.2, 18.7, 52.4, 47.1, 61.9, 80.6, 33.3, 121.2, 58.8, 180.4, 44.1, 180.4, 130};
+	const double star[] = {80.2, 8.1, 112.7, 108.4, 27.3, 46.6, 133.1, 46.2, 47.8, 108.9};
+	const double ring[] = {20.4, 15.3, 140.2, 22.1, 131.7, 104.6, 28.9, 98.2, 20.4, 15.3, NAN, NAN, 60.1, 40.2, 100.7, 44.4, 95.3, 80.6, 58.8, 76.9, 60.1, 40.2};
+	const double at[6] = {1, 0, 0, 1, 3, 5}, tilted[6] = {1.4, 0.3, -0.3, 1.4, 2, 7}, box[6] = {0.07, 0, 0, 0.07, 80, 60}, slope[6] = {0.04, 0.03, -0.03, 0.04, 70, 60};
+	const int hillN = (int)(sizeof hill / sizeof *hill), starN = (int)(sizeof star / sizeof *star), ringN = (int)(sizeof ring / sizeof *ring);
+	int fails = 0;
+	fails += polygons_case("a hill", hill, hillN, poly_solid(0x40C020, 1), NULL, id, plain, 1500, true, 12, 1);
+	fails += polygons_case("a star that crosses itself", star, starN, poly_solid(0xFFC020, 1), NULL, id, plain, 1500, true, 20, 1);
+	fails += polygons_case("a ring, turned", ring, ringN, poly_solid(0xFFC020, 1), NULL, turned, plain, 1500, true, 20, 1);
+	fails += polygons_case("a ring, translucent, tinted", ring, ringN, poly_solid(0xFFC020, 0.5), NULL, id, tinted, 1500, true, 20, 2);
+	fails += polygons_case("a ring much larger than the target", ring, ringN, poly_solid(0xFFC020, 1), NULL, large, plain, 1500, true, 20, 1);
+	fails += polygons_case("a picture that repeats", hill, hillN, poly_picture(at, true), NULL, id, plain, 1500, true, 40, 40);
+	fails += polygons_case("a picture that repeats, turned", ring, ringN, poly_picture(tilted, true), NULL, turned, plain, 1500, true, 400, 40);
+	fails += polygons_case("a picture once", hill, hillN, poly_picture((const double[6]){6, 0, 0, 5, 20, 30}, false), NULL, id, plain, 1500, true, 60, 40);
+	fails += polygons_case("a linear gradient", ring, ringN, poly_gradient("linear", box), NULL, id, plain, 1500, true, 40, 12);
+	fails += polygons_case("a linear gradient, turned", ring, ringN, poly_gradient("linear", slope), NULL, id, plain, 1500, true, 40, 12);
+	fails += polygons_case("a line around it", star, starN, NULL, poly_line_style(4, 0xFFFFFF, 1), id, plain, 1500, true, 0, 0);
+	fails += polygons_case("a radial gradient", hill, hillN, poly_gradient("radial", box), NULL, id, plain, 1500, true, 60, 14);
+	fails += polygons_case("a radial gradient, turned", ring, ringN, poly_gradient("radial", slope), NULL, id, plain, 1500, true, 60, 14);
+	fails += polygons_case("a translucent line", star, starN, poly_solid(0xFFC020, 1), poly_line_style(4, 0xFFFFFF, 0.5), id, plain, 1500, false, 0, 0);
+	fails += polygons_case("too many triangles", ring, ringN, poly_picture(at, true), NULL, id, plain, 20, false, 0, 0);
+	if (fails) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}

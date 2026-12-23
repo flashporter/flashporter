@@ -21,6 +21,7 @@ void GraphicsRaster_filterSource(BitmapData *bd);
 bool GraphicsRaster_strokeLine(BitmapData *target, int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t color);
 void GraphicsRaster_face(struct As3List *fill);
 bool GraphicsRaster_triangles(BitmapData *target, struct As3List *paths, struct As3List *m, struct As3List *ct);
+bool GraphicsRaster_polygons(BitmapData *target, struct As3List *paths, struct As3List *m, struct As3List *ct, int32_t most);
 bool GraphicsRaster_recordable(BitmapData *target, struct As3List *pts, struct As3List *fill, struct As3List *m, struct As3List *ct);
 
 void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32_t numOctaves, int32_t randomSeed,
