@@ -676,6 +676,17 @@ void Gpu_maskDone(const BitmapData *layer)
 	}
 }
 
+/* (Gpu_setPixel, below) */
+#define PIXELS_RECORDED 2048 /* so many in a frame */
+#define PIXEL_RUNS 4         /* rows that go on at once (a bar is written column by column) */
+static struct {
+	const BitmapData *self;
+	uint32_t epoch;
+	int end;          /* Gpu_list.count after the last one: another command came in between, no run goes on */
+	int at[PIXEL_RUNS]; /* the last fills, oldest first */
+	int n;
+} pixelRuns;
+
 static void quarter_age(void);
 void Gpu_beginFrame(BitmapData *screen)
 {
@@ -696,6 +707,7 @@ void Gpu_beginFrame(BitmapData *screen)
 	}
 	strip_cache_age();
 	tail.self = tail.source = NULL, tail.at = -1; /* (globals: they kept the bitmaps alive) */
+	pixelRuns.self = NULL, pixelRuns.n = 0;
 	Gpu_screen = screen;
 	pool_age(bakePool, bakeIdle, BAKE_POOL, bakeUsed); /* (the counts of the frame that ended) */
 	pool_age(stripPool, stripIdle, STRIP_POOL, stripUsed);
@@ -787,6 +799,56 @@ bool Gpu_fillRect(BitmapData *self, Rectangle rect, uint32_t color)
 	}
 	set_target(self);
 	fill_cmd(stereo_fill(rect), self->transparent ? color : (color | 0xFF000000u));
+	return true;
+}
+
+/* A FEW PIXELS WRITTEN INTO A CANVAS ARE FILLS. Hack Slash Crawl draws the health bars over its monsters with setPixel32, some 120
+   pixels each: the first of them made the canvas a CPU bitmap for the next 60 frames and more, and all tiles of the room were
+   copied there by the CPU, 300 ms a frame in every fight (Azahar, 2026-12-23). Pixels beside each other in a row become one
+   fill. A game that paints with pixels writes far more: then the canvas goes to the CPU as before. */
+bool Gpu_pixelsFew(BitmapData *self)
+{
+	if (self->pixelFrame != frameNo) {
+		self->pixelsMany = self->pixelCount > PIXELS_RECORDED;
+		self->pixelFrame = frameNo;
+		self->pixelCount = 0;
+	}
+	self->pixelCount += self->pixelCount < UINT16_MAX;
+	return !self->pixelsMany && self->pixelCount <= PIXELS_RECORDED;
+}
+
+bool Gpu_setPixel(BitmapData *self, int32_t x, int32_t y, uint32_t color)
+{
+	lost(self);
+	/* (cpuState: its picture is on the CPU at this moment, read or written there: written there too) */
+	if (!Gpu_recording || !self->gpuAuto || !self->gpuSurface || self->cpuState != 0) {
+		return false;
+	}
+	if (x < 0 || y < 0 || x >= self->width || y >= self->height) {
+		return true;
+	}
+	set_target(self);
+	if (pixelRuns.self != self || pixelRuns.epoch != Gpu_epoch || pixelRuns.end != Gpu_list.count) {
+		pixelRuns.n = 0;
+	}
+	for (int k = pixelRuns.n - 1; k >= 0; k--) {
+		GpuCmd *c = &Gpu_list.cmds[pixelRuns.at[k]];
+		bool row = c->fy == (float)y && c->dx == (int16_t)shift_of(self) && c->field == field_of(self);
+		if (row && c->color == color && c->fx + c->fw == (float)x) {
+			c->fw++;
+			return true;
+		}
+		if (row && (float)x >= c->fx && (float)x < c->fx + c->fw) {
+			break; /* this one lies over the older ones here */
+		}
+	}
+	fill_cmd(Rectangle_new(x, y, 1, 1), color);
+	if (pixelRuns.n == PIXEL_RUNS) {
+		memmove(pixelRuns.at, pixelRuns.at + 1, sizeof pixelRuns.at - sizeof pixelRuns.at[0]);
+		pixelRuns.n--;
+	}
+	pixelRuns.at[pixelRuns.n++] = Gpu_list.count - 1;
+	pixelRuns.self = self, pixelRuns.epoch = Gpu_epoch, pixelRuns.end = Gpu_list.count;
 	return true;
 }
 

@@ -1530,9 +1530,10 @@ int main(void)
 						/* the video memory's largest piece too: free memory cut into holes refuses a surface (memprobe.h) */
 						size_t vramAny, vramA, vramB;
 						Gpu3ds_vramLargest(&vramAny, &vramA, &vramB);
-						fprintf(rlog, "   linear %lu KB free (given back for others: %lu textures, %lu sounds; put together %lu times; surfaces parked %lu, back %lu; VRAM %lu KB free, the largest piece %lu KB: A %lu, B %lu); %s\n", (unsigned long)(linearSpaceFree() / 1024),
+						fprintf(rlog, "   linear %lu KB free (given back for others: %lu textures, %lu sounds; put together %lu times; surfaces parked %lu, back %lu; textures moved to video memory %lu, given up there %lu; VRAM %lu KB free, the largest piece %lu KB: A %lu, B %lu); %s\n", (unsigned long)(linearSpaceFree() / 1024),
 							(unsigned long)Gpu3ds_gaveTextures, (unsigned long)Gpu3ds_gaveSounds, (unsigned long)Gpu3ds_compactions,
-							(unsigned long)Gpu3ds_parks, (unsigned long)Gpu3ds_unparks, (unsigned long)(vramSpaceFree() / 1024),
+							(unsigned long)Gpu3ds_parks, (unsigned long)Gpu3ds_unparks, (unsigned long)Gpu3ds_sinks, (unsigned long)Gpu3ds_sinksFreed,
+							(unsigned long)(vramSpaceFree() / 1024),
 							(unsigned long)(vramAny / 1024), (unsigned long)(vramA / 1024), (unsigned long)(vramB / 1024), tex);
 						/* a canvas left on the CPU: was it refused a surface, and why (gpu.c surface_room) */
 						fprintf(rlog, "   surfaces: %d slots open; refused since the last line: %lu for slots, %lu for video memory\n",
@@ -1651,6 +1652,7 @@ int main(void)
 				if (Script_checks > 0) { /* (before the line the PC tools wait for) */
 					fprintf(rlog, "replay: %lu of %lu checks different\n", (unsigned long)Script_differs, (unsigned long)Script_checks);
 				}
+				as3_gc_big_holders(UINT32_MAX); /* whose the large blocks are */
 				fprintf(rlog, "FROZEN at frame %lu (screens written)\n", (unsigned long)frames);
 				fflush(rlog);
 			}

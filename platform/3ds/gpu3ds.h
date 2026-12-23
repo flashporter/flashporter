@@ -48,6 +48,7 @@ extern uint32_t Gpu3ds_lowerKept; /* frames whose lower screen was the last one'
 void *Gpu3ds_linearAlloc(size_t bytes);
 extern uint32_t Gpu3ds_gaveTextures, Gpu3ds_gaveSounds, Gpu3ds_compactions; /* given back for that so far; textures put together (runtime.log) */
 extern uint32_t Gpu3ds_parks, Gpu3ds_unparks; /* surfaces moved to linear memory and back (gpu.c surfaces_prepare) */
+extern uint32_t Gpu3ds_sinks, Gpu3ds_sinksFreed; /* textures moved to video memory, and given up there (gpu.c textures_sink) */
 /* automatic surfaces refused by Gpu_surfaceRoom (gpu.c surface_room): no two slots open, no video memory; runtime.log */
 extern uint32_t Gpu3ds_refusedSlots, Gpu3ds_refusedVram;
 int Gpu3ds_openSlots(void); /* surface slots without an owner */

@@ -576,6 +576,35 @@ class TestLogicalChains(unittest.TestCase):
         self.assertEqual(text.count("0 || 1"), 1)   # the inner value is not written (run) twice
 
 
+    def test_or_of_calls_made_boolean_first(self):
+        # 2026-12-23, Armor Games' AGI.swf: a(), convertb, dup, convertb, iftrue L, pop, b(), convertb, L. The copy the
+        # pop drops was written as a statement of its own: a() ran three times, and an E4X filter was not folded
+        FINDPROPSTRICT, CALLPROPERTY = 0x5D, 0x46
+        code = [GETLOCAL_0, PUSHSCOPE, FINDPROPSTRICT, 2, CALLPROPERTY, 2, 0, CONVERTB, DUP, CONVERTB, IFTRUE, 7, 0, 0,
+                POP, FINDPROPSTRICT, 3, CALLPROPERTY, 3, 0, CONVERTB, RETURNVALUE]
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertIn("return Boolean(bar()) || Boolean(baz());", text)
+        self.assertNotIn("_stack", text)
+        self.assertEqual((stats.failed, stats.partial), (0, 0))
+
+
+class TestElseOfAnEarlyEnd(unittest.TestCase):
+    def test_the_rest_stays_in_the_else(self):
+        # 2026-12-23, Demons vs Fairyland Level: `if (a) { x; } else { if (b) { continue; } y; } z;` was written
+        # `if (a) { x; } else if (b) { continue; } y; z;`: y ran after x too, and the level never opened
+        CALLPROPVOID, JUMP = 0x4F, 0x10
+        code = [GETLOCAL_0, PUSHSCOPE,
+                GETLOCAL_0, GETPROPERTY, 2, IFFALSE, 8, 0, 0,
+                GETLOCAL_0, CALLPROPVOID, 2, 0, JUMP, 12, 0, 0,
+                GETLOCAL_0, GETPROPERTY, 3, IFFALSE, 1, 0, 0, RETURNVOID,
+                GETLOCAL_0, CALLPROPVOID, 3, 0,
+                GETLOCAL_0, CALLPROPVOID, 2, 0, RETURNVOID]
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertEqual((stats.failed, stats.partial), (0, 0), text)
+        self.assertIn("if (this.bar) { this.bar(); } else { if (this.baz) { return; } this.baz(); } this.bar();",
+                      " ".join(text.split()))
+
+
 class TestDupOfAssignment(unittest.TestCase):
     def test_a_copied_assignment_runs_once(self):
         # 2026-12-10, Blocks Cometh GTween.staticTick: `v; dup; dup; setlocal` in a block that ends in a test
@@ -816,6 +845,41 @@ class TestForIn(unittest.TestCase):
         self.assertIn("var _loc3_:int;", text)
         self.assertNotIn("hasNext", text)
         self.assertEqual(stats.partial, 0)
+
+    def node_loop(self, inside):
+        """for each (_loc4_ in this.bar) with (_loc4_) { inside }, the node stored and read back before pushwith"""
+        SETLOCAL, GETLOCAL, PUSHWITH, POPSCOPE, FINDPROPSTRICT = 0x63, 0x62, 0x1C, 0x1D, 0x5D
+        PUSHSTRING, CONSTRUCT = 0x2C, 0x42
+        b = base_abc({})
+        empty, xml_list = b.string(""), b.qname(0, b.string("XMLList"))
+        b.ns_sets.append([1])
+        b.multiname(0x1B, 1)        # MultinameL: r[i], number 7
+        step = [GETLOCAL_2, GETLOCAL_1, NEXTVALUE, SETLOCAL, 4, GETLOCAL, 4, DUP, SETLOCAL, 5, PUSHWITH] + inside + [POPSCOPE]
+        back = (-(len(step) + 7)) & 0xFFFFFF
+        b.bodies[1]["code"] = bytes(
+            [GETLOCAL_0, PUSHSCOPE, PUSHBYTE, 0, SETLOCAL_1, GETLOCAL_0, GETPROPERTY, 2, SETLOCAL_2,
+             FINDPROPSTRICT, xml_list, GETPROPERTY, xml_list, PUSHSTRING, empty, CONSTRUCT, 1, SETLOCAL_3,
+             JUMP, len(step), 0, 0] + step
+            + [HASNEXT2, 2, 1, IFTRUE, back & 0xFF, back >> 8 & 0xFF, back >> 16, RETURNVOID])
+        b.bodies[1]["locals"], b.bodies[1]["max_stack"] = 6, 5
+        text, stats = export_as3.class_file(parse(b.build()), 0, "Test", None)
+        self.assertEqual((stats.failed, stats.partial), (0, 0), text)
+        return text
+
+    def test_filter_whose_node_is_read_back(self):
+        # 2026-12-23, Armor Games' AGI.swf: `nextvalue, setlocal v, getlocal v, dup, setlocal w, pushwith`; the
+        # getlocal made x.(cond) a source's `with`, and the names of its condition were found nowhere
+        EQUALS, GETLOCAL = 0xAB, 0x62
+        text = self.node_loop([0x5D, 3, GETPROPERTY, 3, PUSHBYTE, 7, EQUALS, IFFALSE, 6, 0, 0,
+                               GETLOCAL_3, GETLOCAL_1, GETLOCAL, 4, SETPROPERTY, 7])
+        self.assertIn("this.bar.(baz == 7);", text)
+        self.assertNotIn("with (", text)
+
+    def test_a_with_in_a_for_each_is_kept(self):
+        # the same start, but the body is not a filter's: for each (v in o) with (v) { foo = 7; }
+        text = self.node_loop([0x5E, 1, PUSHBYTE, 7, SETPROPERTY, 1])
+        self.assertIn("with (_loc5_)", text)
+        self.assertIn("foo = 7;", text)
 
     def test_for_in_keys(self):
         code = [PUSHBYTE, 0, SETLOCAL_1, JUMP, 8, 0, 0,

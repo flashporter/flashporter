@@ -1,0 +1,11 @@
+stop 2
+gotoAndPlay, stop 6
+gotoAndStop, play 4
+stop, gotoAndPlay 6
+gotoAndPlay the same, stop 6
+the frame in between 3
+gotoAndStop, nextFrame 3
+nextFrame, play 3
+gotoAndStop the same, play 2
+a listener 6
+no script 4

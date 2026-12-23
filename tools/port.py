@@ -901,13 +901,7 @@ def embedded_movies(src):
             if (isinstance(wanted, list) and f.name in names and f.name not in wanted) or _swf_is_avm1(f):
                 continue
             folder = BUILD / "movies" / f.stem
-            stamp = folder / ".exported_from"
-            tool = max(p.stat().st_mtime_ns for p in (ENG / "tools/as3export").glob("*.py"))
-            key = "%s %d %d %d" % (f.resolve(), f.stat().st_size, f.stat().st_mtime_ns, tool)
-            if not stamp.is_file() or stamp.read_text(encoding="utf-8") != key:
-                shutil.rmtree(folder, ignore_errors=True)
-                run([sys.executable, ENG / "tools/as3export/export_as3.py", f, folder])
-                stamp.write_text(key, encoding="utf-8")
+            export_movie(f, folder)
             for source in sorted(folder.rglob("*.as")):
                 name = exported_class(source, folder)
                 if name in classes:
@@ -919,6 +913,17 @@ def embedded_movies(src):
     placed = export_timeline.bases([timeline_swf(), *found])[1:] if found else []
     _EMBEDDED[src] = [(f, base, folder) for (f, base), folder in zip(placed, folders)]
     return _EMBEDDED[src]
+
+
+def export_movie(swf, folder):
+    """the SWF's classes in folder, written again when the SWF or tools/as3export changed"""
+    stamp = folder / ".exported_from"
+    tool = max(p.stat().st_mtime_ns for p in (ENG / "tools/as3export").glob("*.py"))
+    key = "%s %d %d %d" % (swf.resolve(), swf.stat().st_size, swf.stat().st_mtime_ns, tool)
+    if not stamp.is_file() or stamp.read_text(encoding="utf-8") != key:
+        shutil.rmtree(folder, ignore_errors=True)
+        run([sys.executable, ENG / "tools/as3export/export_as3.py", swf, folder])
+        stamp.write_text(key, encoding="utf-8")
 
 
 def embedded_stubs(src):
@@ -952,12 +957,7 @@ def translated_movies():
             fail("port.json translated.movies: %s does not exist" % swf)
         name = movie_class_name(url)
         scripts = BUILD / "movies" / name
-        stamp = scripts / ".exported_from"
-        key = "%s %d %d" % (swf.resolve(), swf.stat().st_size, swf.stat().st_mtime_ns)
-        if not stamp.is_file() or stamp.read_text(encoding="utf-8") != key:
-            shutil.rmtree(scripts, ignore_errors=True)
-            run([sys.executable, ENG / "tools/as3export/export_as3.py", swf, scripts])
-            stamp.write_text(key, encoding="utf-8")
+        export_movie(swf, scripts)
         doc = None
         for f in sorted(scripts.rglob("*.as")):
             text = f.read_text(encoding="utf-8", errors="replace")
@@ -1712,47 +1712,49 @@ def from_the_swf(ttf: Path, family, swf_names):
     return family in swf_names and re.match(r"\d+_", ttf.name) is not None
 
 
-def _swf_timeline_fonts(swf_path: Path, families: set, font_chars, font_salt: bytes, made, default_sizes, coded=()):
-    """Export fonts referenced by DefineEditText in a timeline SWF (system TTF if subsetted, else swffont/ttf.py).
+def _swf_timeline_fonts(swf_paths, families: set, font_chars, font_salt: bytes, made, default_sizes, coded=()):
+    """Export fonts referenced by DefineEditText in the game's timeline SWFs (system TTF if subsetted, else swffont/ttf.py).
+    A name that several of them have is the font with the most letters, in the sizes of all (test_font_lines).
     coded: the names of those the code may use too, at any size (from_the_swf): they get the default sizes as well"""
-    if not swf_path.is_file():
-        return
     for folder in ("swfdraw", "swffont", "swftimeline", "avm1"):
         p = str(ENG / "tools" / folder)
         if p not in sys.path:
             sys.path.insert(0, p)
     import export_timeline as et
     import ttf as swf_ttf
-    data = swf_path.read_bytes()
-    body = et.movie.decompress(data)
-    c = et.Cursor(body)
-    et.read_rect(c)
-    c.u16()
-    c.u16()
-    fonts = {}
-    edits = {}
     by_name = {}  # font_name -> [(ascii_count, code, body)]
     # font_name -> (ascent, descent) for a size of 1. A line of text is as high as the SWF's font says, not as its letters or the
     # TTF made of them: with those Big Pixel Racing's talks stood line upon line and its HUD was cut at the top (2026-12-22)
     lines = {}
-    for tag in et.tag_stream(body[c.pos >> 3:]):
-        if tag.code in (10, 48, 75):
-            try:
-                f = et.parse_font_tag(tag.code, tag.body)
-            except Exception:
-                continue
-            fonts[f.id] = f
-            if tag.code in (48, 75):
-                fn = f.name.rstrip("\0").strip()
-                if fn:
-                    ascii_n = sum(1 for g in f.glyphs if g.code is not None and 32 <= g.code < 127)
-                    by_name.setdefault(fn, []).append((ascii_n, tag.code, tag.body))
-                if fn and f.layout and f.layout["ascent"] > 0:
-                    lines.setdefault(fn, (f.layout["ascent"] / f.em, f.layout["descent"] / f.em))
-        elif tag.code == 37 and len(tag.body) >= 2:
-            edits[struct.unpack_from("<H", tag.body, 0)[0]] = tag.body
+    edits = []  # (the fonts of its SWF by id, a DefineEditText's body)
+    for swf_path in swf_paths:
+        if not swf_path.is_file():
+            continue
+        body = et.movie.decompress(swf_path.read_bytes())
+        c = et.Cursor(body)
+        et.read_rect(c)
+        c.u16()
+        c.u16()
+        fonts, fields = {}, {}
+        for tag in et.tag_stream(body[c.pos >> 3:]):
+            if tag.code in (10, 48, 75):
+                try:
+                    f = et.parse_font_tag(tag.code, tag.body)
+                except Exception:
+                    continue
+                fonts[f.id] = f
+                if tag.code in (48, 75):
+                    fn = f.name.rstrip("\0").strip()
+                    if fn:
+                        ascii_n = sum(1 for g in f.glyphs if g.code is not None and 32 <= g.code < 127)
+                        by_name.setdefault(fn, []).append((ascii_n, tag.code, tag.body))
+                    if fn and f.layout and f.layout["ascent"] > 0:
+                        lines.setdefault(fn, (f.layout["ascent"] / f.em, f.layout["descent"] / f.em))
+            elif tag.code == 37 and len(tag.body) >= 2:
+                fields[struct.unpack_from("<H", tag.body, 0)[0]] = tag.body
+        edits += [(fonts, ebody) for ebody in fields.values()]
     needed = {fn: set() for fn in by_name if fn in coded}  # font_name -> set(sizes)
-    for ebody in edits.values():
+    for fonts, ebody in edits:
         ec = et.Cursor(ebody)
         ec.u16()
         et.read_rect(ec)
@@ -2030,6 +2032,7 @@ def assets_translated():
             timeline_count = export_timeline.export(tl_swf, ROMFS / "_swf", sounds_dir=tl_sounds,
                                                     compact=CFG.get("avm1", {}).get("compact", False), whole=whole,
                                                     more=embedded,
+                                                    screen=(400, 480 if PCFG.get("screens") == "tall" else 240),
                                                     renamed={base: symbols.new_names(folder) for base, folder in sources.items()})
         for snd in sorted(list(tl_sounds.glob("*.mp3")) + list(tl_sounds.glob("*.wav"))) if tl_sounds.is_dir() else []:
             sound_jobs.append((snd, "_swf/sound" + snd.name))
@@ -2114,8 +2117,7 @@ def assets_translated():
                     except Exception as e:  # a font file PIL cannot read
                         print("  font %s: %s" % (ttf.name, e))
                         break
-    for swf in timelines:
-        _swf_timeline_fonts(swf, families, font_chars, font_salt, made, sizes, coded)
+    _swf_timeline_fonts(timelines, families, font_chars, font_salt, made, sizes, coded)
     make_songs(songs)
     made.save()
     for lic in ("LICENSE", "LICENSE.txt", "original/license.txt"):

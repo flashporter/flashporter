@@ -166,6 +166,12 @@ void as3_warn_report(FILE *out)
 
 /* a class by its name: the program's (game/gen/classes.c As3_classTable, the translated library too) */
 
+/* is k a class of the package that the first n characters of name say? */
+static bool class_of_package(const As3Class *k, const char *name, size_t n)
+{
+	return k->qualified != NULL && strncmp(k->qualified, name, n) == 0 && k->qualified[n] == ':' && k->qualified[n + 1] == ':';
+}
+
 const As3Class *as3_class_named(const char *name)
 {
 	if (name == NULL) {
@@ -206,20 +212,26 @@ const As3Class *as3_class_named(const char *name)
 	const char *simple = strstr(name, "::") ? strstr(name, "::") + 2 : strrchr(name, '.') ? strrchr(name, '.') + 1 : NULL;
 	if (simple != NULL && *simple) {
 		const As3Class *c = as3_class_named(simple);
-		if (c == NULL || c->package == NULL) {
+		size_t n = (size_t)(simple - name) - (simple[-1] == ':' ? 2 : 1);
+		if (c == NULL || class_of_package(c, name, n)) {
 			return c;
 		}
-		/* several packages have a class of this name (T_ClassNamesSame) */
-		size_t n = (size_t)(simple - name) - (simple[-1] == ':' ? 2 : 1);
+		/* several packages may have a class of this name (T_ClassNamesSame) */
 		for (int i = 0; As3_classTable[i] != NULL; i++) {
 			const As3Class *k = As3_classTable[i];
-			if (k->package != NULL && strlen(k->package) == n && strncmp(k->package, name, n) == 0 && strcmp(k->name, simple) == 0) {
+			if (strcmp(k->name, simple) == 0 && class_of_package(k, name, n)) {
 				return k;
 			}
 		}
 		return c;
 	}
 	return NULL;
+}
+
+/* the name getQualifiedClassName says */
+static const char *class_full_name(const As3Class *k)
+{
+	return k->qualified != NULL ? k->qualified : k->name;
 }
 
 /* ApplicationDomain.getQualifiedDefinitionNames (lib/flash/system/ApplicationDomain.as): every class
@@ -229,10 +241,10 @@ As3List *NativeClasses_names(void)
 {
 	As3List *out = List_new();
 	for (int i = 0; As3_classTable[i] != NULL; i++) {
-		List_push(out, any_str(As3_classTable[i]->name));
+		List_push(out, any_str(class_full_name(As3_classTable[i])));
 	}
 	for (int i = 0; As3_interfaceTable != NULL && As3_interfaceTable[i].klass != NULL; i++) {
-		List_push(out, any_str(As3_interfaceTable[i].klass->name));
+		List_push(out, any_str(class_full_name(As3_interfaceTable[i].klass)));
 	}
 	return out;
 }
@@ -245,6 +257,11 @@ const char *NativeKeyboard_open(const char *initial, int32_t maxChars, const cha
 }
 As3Try *as3_tryTop;
 int32_t as3_argc = -1;
+uint32_t as3_displayStamp = 1;
+uintptr_t as3_shownLog[AS3_SHOWN_LOG];
+uint32_t as3_shownRead = 1;
+As3ShownOnce as3_shownOnce[256];
+bool as3_shownWhole[AS3_SHOWN_LOG];
 const Any *as3_argv;
 void *as3_callee;
 #if defined(__SANITIZE_ADDRESS__)
@@ -2385,14 +2402,20 @@ const char *any_superclassName(Any a)
 	if (k == &As3Dict_class) {
 		return NULL;
 	}
-	return k->super != NULL ? k->super->name : "Object";
+	return k->super != NULL ? class_full_name(k->super) : "Object";
 }
 
-/* the name the program sees: with its package where another package has a class of that name (getDefinitionByName must
-   find this one again; the other names are without theirs) */
-static const char *class_full_name(const As3Class *k)
+/* getQualifiedClassName: "package::Class", the class alone in the empty package. It was the class alone for every class whose
+   name no other package had, and Demons vs Fairyland takes what follows "::" (T_QualifiedName, 2026-12-23) */
+const char *any_qualifiedClassName(Any a)
 {
-	return k->package != NULL && k->package[0] != 0 ? AS3_CAT(k->package, "::", k->name) : k->name;
+	switch (a.tag) {
+	case ANY_T_OBJ: return ((As3Object *)a.u.p)->klass ? class_full_name(((As3Object *)a.u.p)->klass) : "Object";
+	case ANY_T_CLASS: return class_full_name(a.u.p);
+	case ANY_T_POINT: return "flash.geom::Point";
+	case ANY_T_RECT: return "flash.geom::Rectangle";
+	default: return any_className(a);
+	}
 }
 
 const char *any_className(Any a)
@@ -2403,8 +2426,8 @@ const char *any_className(Any a)
 	case ANY_T_NUM: return a.u.n == as3_floor(a.u.n) && a.u.n >= -268435456.0 && a.u.n <= 268435455.0 && !(a.u.n == 0 && signbit(a.u.n)) ? "int" : "Number";
 	case ANY_T_BOOL: return "Boolean";
 	case ANY_T_STR: return "String";
-	case ANY_T_OBJ: return ((As3Object *)a.u.p)->klass ? class_full_name(((As3Object *)a.u.p)->klass) : "Object";
-	case ANY_T_CLASS: return class_full_name(a.u.p);
+	case ANY_T_OBJ: return ((As3Object *)a.u.p)->klass ? ((As3Object *)a.u.p)->klass->name : "Object";
+	case ANY_T_CLASS: return ((const As3Class *)a.u.p)->name;
 	case ANY_T_POINT: return "Point";
 	case ANY_T_RECT: return "Rectangle";
 	case ANY_T_RAW: return "Object";
@@ -4062,7 +4085,7 @@ As3Dict *Dict_newWeak(bool weakKeys)
 }
 
 /* the class value and the super() call of AS3 code that extends Dictionary */
-const As3Class Dictionary_class = {"Dictionary", &As3Dict_class, NULL};
+const As3Class Dictionary_class = {"Dictionary", &As3Dict_class, NULL, .qualified = "flash.utils::Dictionary"};
 
 void Dictionary_ctor(Dictionary *self)
 {
@@ -6089,6 +6112,10 @@ static bool field_value_ok(const As3FieldInfo *f, Any v, void *o)
 static void field_write(const As3FieldInfo *f, void *base, Any v)
 {
 	void *p = f->address ? f->address : (char *)base + f->offset;
+	if (f->address == NULL && (f->type != 'n' || *(Number *)p != any_to_num(v))) { /* (it may be the x of a display object) */
+		as3_shown_log(base); /* (an entry of its own: the next line is about it) */
+		as3_shownWhole[as3_displayStamp % AS3_SHOWN_LOG] = f->type != 'n';
+	}
 	switch (f->type) {
 	case 'i': *(int32_t *)p = AS3_INT(any_to_num(v)); break;
 	case 'u': *(uint32_t *)p = AS3_UINT(any_to_num(v)); break;
@@ -6252,6 +6279,12 @@ const As3Class *as3_builtin_class(const char *name)
 		return NULL;
 	}
 	builtinMade[builtinMadeCount].name = name;
+	static const char *const inPackage[] = {"flash.geom::Point", "flash.geom::Rectangle", "flash.geom::Matrix",
+		"flash.geom::ColorTransform", "flash.utils::Dictionary"};
+	for (size_t i = 0; i < sizeof inPackage / sizeof inPackage[0]; i++)
+		if (strcmp(strstr(inPackage[i], "::") + 2, name) == 0) {
+			builtinMade[builtinMadeCount].qualified = inPackage[i];
+		}
 	return &builtinMade[builtinMadeCount++];
 }
 
@@ -7476,6 +7509,43 @@ Any dyn_index_in(const As3Class *scope, Any object, Any key)
 	return dyn_get_in(scope, object, name ? name : "null");
 }
 
+/* as3rt.h */
+Any dyn_index_joined(const As3Class *scope, Any object, const char *left, Number n)
+{
+	typedef struct Joined {
+		const As3Class *klass, *scope;
+		const char *left;
+		const As3FieldInfo *field;
+		uint32_t n;
+	} Joined;
+	enum { PLACES = 256, LARGEST = 1000 };
+	static Joined known[PLACES];
+	Joined *at = NULL;
+	if (object.tag == ANY_T_OBJ && object.u.p != NULL && n >= 0 && n < LARGEST) {
+		const uint32_t i = (uint32_t)n;
+		const As3Class *k = ((As3Object *)object.u.p)->klass;
+		if ((Number)i == n && k != NULL) {
+			at = &known[(i * 7 + (uint32_t)((uintptr_t)left >> 2) * 31 + (uint32_t)((uintptr_t)k >> 4) * 17) % PLACES];
+			if (at->klass == k && at->left == left && at->n == i && at->scope == scope) {
+				return field_read(at->field, object.u.p);
+			}
+			if (!plain_instance(k)) {
+				at = NULL;
+			}
+		}
+	}
+	const char *name = AS3_CAT(left, as3_num_str(n));
+	if (at != NULL) {
+		const As3Class *k = ((As3Object *)object.u.p)->klass;
+		const As3FieldInfo *f = find_field(k, name, false, scope);
+		if (f != NULL) {
+			*at = (Joined){k, scope, left, f, (uint32_t)n};
+			return field_read(f, object.u.p);
+		}
+	}
+	return dyn_index_in(scope, object, any_str(name));
+}
+
 Any dyn_call_index_in(const As3Class *scope, Any object, Any key, int argc, const Any *argv)
 {
 	if (key.tag == ANY_T_STR && key.u.s != NULL) {
@@ -8135,6 +8205,11 @@ static void describe_instance(As3Xml *type, const As3Class *klass)
 As3Xml *as3_describeType(Any klass)
 {
 	As3Xml *type = xml_new("type");
+	xml_add_attr(type, "name", any_qualifiedClassName(klass));
+	const char *base = klass.tag == ANY_T_CLASS ? "Class" : any_superclassName(klass);
+	if (base != NULL) {
+		xml_add_attr(type, "base", base);
+	}
 	if (klass.tag == ANY_T_OBJ && ((As3Object *)klass.u.p)->klass != NULL) {
 		describe_instance(type, ((As3Object *)klass.u.p)->klass);
 		return type;

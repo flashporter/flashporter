@@ -541,6 +541,70 @@ static int check_font_small(int argc, char **argv)
 	return 0;
 }
 
+/* @font_pixels: text.c: a glyph's pixels keep no block alive, whatever address they look like. The collector read them as pointers:
+   with the 70 font files of Hack Slash Crawl dead pictures stayed in memory until it ran out (Azahar, 64 MB, 2026-12-23) */
+static bool fontBlockDied;
+static void font_block_died(void *p)
+{
+	(void)p;
+	fontBlockDied = true;
+}
+static TEST_NOINLINE bool font_with_address(const char *path)
+{
+	FILE *f = fopen(path, "wb");
+	if (f == NULL) {
+		return false;
+	}
+	void *block = as3_gc_alloc(100000, AS3_GC_ATOMIC);
+	uintptr_t row[8];
+	for (int i = 0; i < 8; i++) {
+		row[i] = (uintptr_t)block;
+	}
+	as3_gc_set_finalizer(block, font_block_died);
+	uint32_t header[6] = {0x544E4F46, 2, 6, 2, 11, 1}, code = 'A';
+	const unsigned char glyph[5] = {6, (unsigned char)sizeof(uintptr_t), 8, 0, 0xFE};
+	fwrite(header, sizeof header, 1, f);
+	fwrite(&code, sizeof code, 1, f);
+	fwrite(glyph, sizeof glyph, 1, f);
+	fwrite(row, sizeof row, 1, f);
+	fclose(f);
+	memset(row, 0, sizeof row);
+	return TextRender_advanceText("a_pixel_font", 8, "A") == 6;
+}
+static TEST_NOINLINE void font_scrub(void)
+{
+	volatile char room[8192];
+	for (size_t i = 0; i < sizeof room; i++) {
+		room[i] = 0;
+	}
+}
+static int check_font_pixels(int argc, char **argv)
+{
+	extern const char *TextField_fontRoot;
+	const char *before = TextField_fontRoot;
+	const char *dir = argc > 2 ? argv[2] : ".";
+	char path[600];
+	snprintf(path, sizeof path, "%s/a_pixel_font_8.font", dir);
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	TextField_fontRoot = dir;
+	bool read = font_with_address(path);
+	remove(path);
+	TextField_fontRoot = before;
+	font_scrub();
+	as3_gc_collect();
+	for (int i = 0; i < 40; i++) {
+		as3_gc_safe_point();
+	}
+	if (!read || !fontBlockDied) {
+		printf(read ? "a glyph's pixels keep a block alive\n" : "the font was not read\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @font_long_name: text.c: a font whose name is 32 characters or more is found again (Font.name was a [32] copy,
    compared with the whole name: never found, its file read again at every use) */
 static int check_font_long_name(int argc, char **argv)

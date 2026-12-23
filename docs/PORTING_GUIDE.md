@@ -256,13 +256,7 @@ collector stress, and runs every scenario.
   too, because their Flixel moves by the time passed, capped at 1/30 s).
 * A long play past the menu, `tests/long.txt` (the same lines): `tools/azahar/azahar_farm.py` plays it on the console's side,
   at 64 MB too. Write it once and LOOK at its pictures: a play that stays in the menu proves nothing (Fear Less!, LevelUp).
-* A play by names, not by points: `FLASH_PLAY=<file>` with the PC runner (`click startButton`, `until Global level 2`; the
-  commands are at the top of `platform/host/movieplay.c`). It writes `<out>/play.txt`, an ordinary script.
-* Environment of the PC runner for one question: `FLASH_CLOCK=<seconds since 1970>` (the wall clock at the start),
-  `STAGE3D_TRACE=<first draw>:<count>` (what each Stage3D draw gets), `FLASH_BITMAPS=1` (the live bitmaps at the end),
-  `FLASH_DUMP_BITMAPS=<w>x<h>` (those of one size as pictures in the out folder).
-* A long play past the menu, `tests/long.txt` (the same lines): `tools/azahar/azahar_farm.py` plays it on the console's side,
-  at 64 MB too. Write it once and LOOK at its pictures: a play that stays in the menu proves nothing (Fear Less!, LevelUp).
+  Without a speed limit the emulator's file and sound waits show false seconds: a long frame counts only with `--speed 100`.
 * A play by names, not by points: `FLASH_PLAY=<file>` with the PC runner (`click startButton`, `until Global level 2`; the
   commands are at the top of `platform/host/movieplay.c`). It writes `<out>/play.txt`, an ordinary script.
 * Environment of the PC runner for one question: `FLASH_CLOCK=<seconds since 1970>` (the wall clock at the start),
@@ -984,6 +978,7 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     gain not measured yet).
 35. **`tools/azahar/azahar_profile.py` samples can stand on one function for a long time.** Azahar stops only between
     blocks of code and does not model the cache: use its shares to find candidates, then measure the frame itself.
+    `--lines <function>` shows which lines of one function the samples stand on.
 36. **Azahar's pictures depend on the desktop.** With its resolution on "auto" the window's size decides how large it
     draws: after a change of the Windows scale the same build gave other pictures in 19 of 22 games (other smoothing,
     the same content). Compare only pictures made in the same desktop, or run the old engine again (2026-12-03).
@@ -1173,6 +1168,11 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     Not only big blocks (Super Mario 63, 2026-12-22): the menu's pictures were kept into the course (`SwfCharacter.sweep` drops them now),
     free slots of the small blocks' pool were not used while it grew (`poolTight`, test @gc_tight), and a table that grew with every AS2 call
     (`arguments.callee`) wanted two blocks of 256 KB. `OUT OF MEMORY` with megabytes free means: no such piece in one; read the heap map.
+    What the engine does by itself when a block does not fit, in this order, each with a line `no room for a block: ...` in
+    runtime.log: the SWF's pictures out of sight are read again later; the large pictures the program made are packed
+    (`BitmapData_packUrgent`, test @pack_urgent), and from then on a new large one gets no pixels for a small drawing
+    (`flash/bitmap_sheet.h`, test @sheets); neighbouring blocks of the small blocks' pool are joined (`platform/common/joined.h`, test
+    @joined). `OUT OF MEMORY` after these lines says why each large picture was left ("in work", "hardly smaller", "no room for it").
 83. **A file name with a byte over 127 is not found in a .cia's ROMFS** (Naya's Quest on the real 3DS, 2026-12-19). makerom
     on Linux (v0.19.0) writes a UTF-8 name's byte count as its UTF-16 length (`oschar.c` uses `os_strlen`), so its
     RomFS entry for `_assets/59_§6_menu_mp3$….mp3.dsp` has a different name length than libctru looks for; the
@@ -1193,3 +1193,7 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     `compare_pictures.py eyes` and look at the right eye enlarged, in rooms of every kind.
     Azahar's own pictures are not for this count: with its resolution on "auto" it draws larger and `azahar_screen_top_right.png`
     is the average, so an edge moved by half a pixel is mixed by exactly one half. Count on the PC, look at shapes in Azahar.
+85. **A large shape painted by the CPU.** A shape with many corners, holes, a picture or a gradient went into a layer pixel by pixel:
+    72 ms a frame in Shopping Cart Hero 3, 41 ms in Doodle God (Azahar, 2026-12-23). Now any shape is cut into triangles for the
+    GPU (`flash/raster_polygons.h`, test @gfx_polygons), without a setting. What still cannot be (a translucent line, too many
+    triangles, a target the GPU does not record) is counted by its reason in runtime.log: `SHAPES PAINTED BY THE CPU`.

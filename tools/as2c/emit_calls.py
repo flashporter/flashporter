@@ -300,6 +300,11 @@ class EmitCalls:
                 return E("(%s, %s(%s))" % (guard, cname, ", ".join(args)), m.type, rct)
             return E("%s(%s)" % (cname, ", ".join(args)), m.type, rct)
         selfarg ="(%s *)%s" % (m.owner.name, self.paren(obj_c))
+        if m.owner.name in VALUE_STRUCTS:
+            own = self.expr(callee.object) if callee.kind == "Member" and callee.object.kind != "Super" else None
+            own = self.cls.name + " *" if own is None else own.ct or self.ctype(own.t)
+            if self.value_base(own) is not None:
+                selfarg = self.value_part(obj_c, own)
         if callee.kind == "Member" and callee.object.kind != "Super":
             oe = self.expr(callee.object)
             if (oe.ct or self.ctype(oe.t)) in VALUE_STRUCTS:
@@ -437,7 +442,7 @@ class EmitCalls:
         if name == "§§newclass":  # FFDec: a script defines its class: the class object
             return args[0]
         if name == "getQualifiedClassName":
-            return E("any_className(%s)" % self.conv(args[0], "*", "Any"), "String")
+            return E("any_qualifiedClassName(%s)" % self.conv(args[0], "*", "Any"), "String")
         if name == "getQualifiedSuperclassName":
             return E("any_superclassName(%s)" % self.conv(args[0], "*", "Any"), "String")
         if name.startswith("Vector.<") and name.endswith(">") and len(n.args) == 1:
@@ -475,6 +480,8 @@ class EmitCalls:
                              (t, v, t, name, t, name, t, name, t, cstr(name)), name, name + " *")
                 return E("((%s *)%s(%s, &%s_class))" % (name, "any_cast" if act == "Any" else "as3_cast",
                                                          args[0].c if act == "Any" else "(void *)" + self.paren(args[0].c), name), name, name + " *")
+            if name in VALUE_STRUCTS and (act == "Any" or self.value_base(act) is not None):
+                return E(self.conv(args[0], name, name + " *"), name, name + " *")
             return E("((%s *)%s)" % (name, self.conv(args[0], "*ptr", "void *")), name, name + " *")
         return E(self.todo(n, "global function %s" % name), "*", "Any")
 

@@ -39,6 +39,10 @@ package flash.display
 		private var _labelFrames:Array;
 		private var _scripts:Object;
 		private static var _due:Array = []; // frame scripts to run: their functions
+		private static var _dueOf:Array = []; // the clip of each script in _due
+		private static var _running:MovieClip; // the clip whose frame script runs
+		private var _sentTo:int = 0; // the frame it is sent to by that script (0: none), and the state there
+		private var _sentPlays:Boolean = false;
 		private static var _round:int = 1; // of runFrameScripts
 		private var _dueRound:int = 0; // == _round: a script of this clip has not run yet, it stays on its frame
 
@@ -142,6 +146,7 @@ package flash.display
 			_swfShow(_frame);
 			if (_scripts != null && _scripts[_frame] != null) {
 				_due.push(_scripts[_frame]);
+				_dueOf.push(this);
 				_dueRound = _round;
 			}
 		}
@@ -152,11 +157,17 @@ package flash.display
 			// GROW CUBE's sound menu opened with the sound off: its frame 1 goes to frame 7 and then asks for a button of
 			// frame 1 (#1009). The game ended there (a person's play, 2026-12-17)
 			while (_due.length > 0) {
+				var clip:MovieClip = _dueOf.shift();
+				_running = clip;
+				clip._sentTo = 0;
 				try {
 					(_due.shift() as Function)();
 				} catch (err:*) {
 					NativeError.uncaught(err);
 				}
+				_running = null;
+				if (clip._sentTo > 0)
+					clip.goTo(clip._sentTo, clip._sentPlays);
 			}
 			_round++;
 		}
@@ -190,10 +201,27 @@ package flash.display
 
 		public function play():void { _playing = true; moving(); }
 		public function stop():void { _playing = false; moving(); }
-		public function nextFrame():void { var was:int = _frame; if (_frame < _frames) _frame++; _playing = false; moving(); entered(was); }
-		public function prevFrame():void { var was:int = _frame; if (_frame > 1) _frame--; _playing = false; moving(); entered(was); }
-		public function gotoAndStop(frame:Object, scene:String = null):void { var was:int = _frame; _frame = frameOf(frame); _playing = false; moving(); entered(was); }
-		public function gotoAndPlay(frame:Object, scene:String = null):void { var was:int = _frame; _frame = frameOf(frame); _playing = true; moving(); entered(was); }
+		public function nextFrame():void { goTo(_frame < _frames ? _frame + 1 : _frame, false); }
+		public function prevFrame():void { goTo(_frame > 1 ? _frame - 1 : _frame, false); }
+		public function gotoAndStop(frame:Object, scene:String = null):void { goTo(frameOf(frame), false); }
+		public function gotoAndPlay(frame:Object, scene:String = null):void { goTo(frameOf(frame), true); }
+
+		// Flash Player: a clip that its own frame script sends to a frame goes there after the script, with the state of the
+		// last goto, whatever stop() or play() the script calls after it; until then the script sees the frame it is on
+		// (T_FrameScriptGoto: played in Adobe's Flash Player 32)
+		private function goTo(frame:int, plays:Boolean):void
+		{
+			if (_running == this) {
+				_sentTo = frame;
+				_sentPlays = plays;
+				return;
+			}
+			var was:int = _frame;
+			_frame = frame;
+			_playing = plays;
+			moving();
+			entered(was);
+		}
 
 		// once per stage frame, before ENTER_FRAME (Flash moves the playheads first). At the last frame the
 		// clip stops: its frame scripts (a transition's stop() at the end) do not run here, and looping
@@ -309,10 +337,13 @@ package flash.display
 					_scripts[int(args[i]) + 1] = args[i + 1];
 					if (int(args[i]) + 1 == _frame && args[i + 1] is Function) {
 						_due.push(args[i + 1]);
+						_dueOf.push(this);
 						_dueRound = _round;
 					}
-				} else if (int(args[i]) == 0 && args[i + 1] is Function)
+				} else if (int(args[i]) == 0 && args[i + 1] is Function) {
 					_due.push(args[i + 1]);
+					_dueOf.push(this);
+				}
 			}
 		}
 

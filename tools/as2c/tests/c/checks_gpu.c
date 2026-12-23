@@ -915,6 +915,62 @@ static int check_gfx_pieces(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @gfx_pixel_fills (2026-12-23): flash/gpu.c Gpu_setPixel: a canvas painted anew every frame with bars of single pixels in it (Hack
+   Slash Crawl's monsters) becomes a surface and stays one, its picture is that of the CPU, and the pixels are few commands. Before:
+   on the CPU for 60 frames after each bar, 300 ms a frame on the console */
+static void bar_scene(BitmapData *c, const BitmapData *man, int f)
+{
+	BitmapData_fillRect(c, Rectangle_new(0, 0, c->width, c->height), 0xFF101010u + (uint32_t)f);
+	for (int i = 0; i < 12; i++) {
+		BitmapData_copyPixels(c, man, Rectangle_new(0, 0, 8, 8), Point_new(12 * i + f % 5, 20 + i * 5), true);
+		if (i % 3 == 0) {
+			for (int k = 0; k < 40; k++) { /* column by column, with gaps, over the canvas's right edge */
+				uint32_t colour = k < 25 ? 0xFF00FF00u : 0xFF440000u;
+				if (k % 7 != 6) {
+					BitmapData_setPixel32(c, 12 * i + k, 14 + i * 5, colour);
+					BitmapData_setPixel32(c, 12 * i + k, 15 + i * 5, colour);
+					BitmapData_setPixel(c, 12 * i + k, 16 + i * 5, colour - 0x3300u);
+				}
+			}
+			BitmapData_setPixel32(c, 12 * i + 5, 15 + i * 5, 0xFFFFFFFFu); /* over a run, and one beside it again */
+			BitmapData_setPixel32(c, 12 * i + 6, 15 + i * 5, 0xFF00FF00u);
+			BitmapData_setPixel32(c, 12 * i + 5, 15 + i * 5, 0xFF00FF00u);
+		}
+	}
+}
+static int check_gfx_pixel_fills(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	const int W = 160, H = 120;
+	BitmapData *screen = BitmapData_new(W, H, false, 0xFF000000u), *man = BitmapData_new(8, 8, true, 0xFF0000FFu);
+	BitmapData *c = BitmapData_new(W, H, false, 0), *cpu = BitmapData_new(W, H, false, 0);
+	BitmapData_pixelsNow(screen);
+	BitmapData_pixelsNow(c);
+	Gpu_autoSurfaces = true;
+	Gpu_stageBitmap(c);
+	int wrong = 0, frames = 0, most = 0;
+	for (int f = 1; f <= 30; f++) {
+		bar_scene(cpu, man, f); /* (nothing is recorded now) */
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		bar_scene(c, man, f);
+		most = Gpu_list.count > most ? Gpu_list.count : most;
+		Matrix one = {1, 0, 0, 1, 0, 0};
+		BitmapData_draw(screen, c, &one, NULL, NULL, NULL, false);
+		Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+		frames += c->gpuSurface;
+		for (int i = 0; i < W * H; i++) {
+			wrong += BitmapData_getPixel32(screen, i % W, i / W) != BitmapData_getPixel32(cpu, i % W, i / W);
+		}
+	}
+	printf("a surface in %d of 30 frames, %d pixels wrong, at most %d commands\n", frames, wrong, most);
+	return frames < 26 || wrong != 0 || most > 140;
+}
+
 /* @gfx_canvas_room_late: flash/gpu.c canvas_early refused for room at the canvas's first draw (the last state's surfaces
    not given back yet: no video memory on the 3DS) tries again at its later draws. It was one colour only at that first
    draw, and every frame changes it once in a way the GPU cannot record: neither path took it any more, and the game's

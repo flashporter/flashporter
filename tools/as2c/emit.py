@@ -658,7 +658,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             inner = self.incdec(stable, op, prefix, node)
             return E("(%s, %s)" % (", ".join(setup), inner.c), inner.t, inner.ct)
         t = self.expr(target)
-        if self.simple_lvalue(target, t):
+        if self.simple_lvalue(target, t) and not self.is_shown_field(target):
             if (t.ct or self.ctype(t.t)) in NUM_CT:
                 return E(("%s%s" if prefix else "%s%s") % ((op, t.c) if prefix else (t.c, op)), t.t, t.ct)
         # setter / dynamic target: x = Number(x) + 1. ++ and -- turn the old value into a Number first,
@@ -819,6 +819,35 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
                     return "AS3_STORE_FIELD(%s, %s, %s, %s)" % (ct, obj_c, target_c, value_c)
                 return "AS3_STORE_WB(%s, %s, %s)" % (ct, target_c, value_c)
         return "%s = %s" % (target_c, value_c)
+
+    # DisplayObject's notes about the kept boxes themselves: counted, each look would make the boxes old again
+    NOT_SHOWN = {"_hitBox", "_movedAt", "_insideAt"}
+
+    def is_shown_field(self, target):
+        """is the target of a store a field that Flash's own display classes have (x, scaleX, bitmapData...; also what the
+        library keeps in them and in Graphics)? Such a store is counted (shown_store)"""
+        if target.kind == "Name":
+            if self.cls is None or self.lookup_local(target.name) is not None:
+                return False
+            m = self.w.find(self.cls.name, target.name)
+        elif target.kind == "Member" and target.object.kind != "Super":
+            m = self.w.find(self.expr(target.object).t, target.name)
+        else:
+            return False
+        if m is None or m.kind != "field" or m.static or not getattr(m.owner, "lib", False) or target.name in self.NOT_SHOWN:
+            return False
+        return m.owner.name == "Graphics" or any(ci.name == "DisplayObject" for ci in self.w.chain(m.owner.name))
+
+    SHOWN_STORE = {"Number": "num", "int32_t": "int", "uint32_t": "uint", "bool": "bool"}
+
+    def shown_store(self, target, target_c, ct, value_c, store):
+        """a store into such a field, with as3rt.h as3_displayStamp counted: hitTestObject measures again after it
+        (T_HitBoxKept)"""
+        owner = self.cls.name if target.kind == "Name" else self.expr(target.object).t
+        field = re.search(r"->([A-Za-z_][A-Za-z_0-9]*)$", target_c)
+        if ct in self.SHOWN_STORE and field and owner in self.w.classes:
+            return "as3_shown_%s(&%s, offsetof(%s, %s), %s)" % (self.SHOWN_STORE[ct], target_c, self.ctype(owner).rstrip(" *"), field.group(1), value_c)
+        return "(as3_shown(NULL), %s)" % store
 
     # the object of a field store, as2c's own C for it: self, a local, or AS3_NN(T *, local) (no side effects)
     FIELD_OBJECT = re.compile(r"^(self|[A-Za-z_][A-Za-z_0-9]*|AS3_NN\([A-Za-z_][A-Za-z_0-9]* \*, [A-Za-z_][A-Za-z_0-9]*\))->[A-Za-z_][A-Za-z_0-9]*$")

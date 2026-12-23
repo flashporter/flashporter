@@ -3003,7 +3003,7 @@ static Any global_ASSetPropFlags(Avm1 *vm, Any thisArg, int argc, const Any *arg
 			const char *comma = strchr(text, ',');
 			size_t n = comma != NULL ? (size_t)(comma - text) : strlen(text);
 			if (n > 0) {
-				char *name = as3_alloc(n + 1);
+				char *name = as3_alloc_atomic(n + 1);
 				memcpy(name, text, n);
 				name[n] = 0;
 				List_push(names, any_str(name));

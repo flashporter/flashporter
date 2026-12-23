@@ -1,6 +1,7 @@
 package
 {
 	import flash.net.SharedObject;
+	import flash.net.getClassByAlias;
 	import flash.net.registerClassAlias;
 
 	// A saved object of a class given a name with registerClassAlias comes back as that class, as in Flash
@@ -26,6 +27,15 @@ package
 			// an alias the program did not register (another build): a plain Object with the same values
 			var unknown:* = SharedObject.decode("cs7:Missingo1:s1:vd4;", [0]);
 			trace(unknown is T_SaveAliasData, unknown.v);
+			// Armor Games' AGI asks for each of its classes before it registers it (Demons vs Fairyland, 2026-12-23)
+			trace(getClassByAlias("T_SaveAliasData") == T_SaveAliasData);
+			try {
+				getClassByAlias("Missing");
+				trace("found");
+			}
+			catch (e:Error) {
+				trace(e is ReferenceError, e.errorID, e.message);
+			}
 		}
 	}
 }

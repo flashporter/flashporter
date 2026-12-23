@@ -93,6 +93,11 @@ package flash.display
 				return;
 			}
 			var path:String = URLLoader.gameFile(url); // file:/// of the game's own folder: its own file (URLLoader.as)
+			var movie:Class = translatedMovie(path); // also of a site's URL (T_LoaderSiteMovie)
+			if (movie != null) {
+				finish(null, null, movie);
+				return;
+			}
 			if (path != null && path.indexOf("://") > 0) {
 				failSoon(url);
 				return;
@@ -107,11 +112,7 @@ package flash.display
 				finish(new Bitmap(NativePicture.load(path)));
 				return;
 			}
-			var movie:Class = translatedMovie(path);
-			if (movie != null)
-				finish(null, null, movie);
-			else
-				finish(new MovieClip());
+			finish(new MovieClip());
 		}
 
 		// the class port.py made for a SWF that port.json "movies" names (null: the SWF was not translated)

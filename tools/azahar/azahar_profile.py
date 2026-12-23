@@ -101,6 +101,20 @@ def symbols(elf, cfg=None):
     return addrs, names
 
 
+def source_lines(elf, cfg, addresses):
+    """{address: "file:line", with the function it was inlined into the sampled one from}"""
+    nm = str(nm_path(cfg))
+    tool = nm[:nm.rindex("nm")] + "addr2line" + nm[nm.rindex("nm") + 2:]
+    lines = {}
+    addresses = sorted(addresses)
+    for i in range(0, len(addresses), 500):
+        part = addresses[i:i + 500]
+        out = subprocess.run([tool, "-s", "-f", "-e", str(elf)] + ["%x" % x for x in part], capture_output=True, text=True).stdout.splitlines()
+        for k, x in enumerate(part):
+            lines[x] = "%s  %s" % (out[2 * k + 1].split(" (")[0], out[2 * k]) if 2 * k + 1 < len(out) else "?"
+    return lines
+
+
 def name_of(table, a):
     addrs, names = table
     i = bisect.bisect_right(addrs, a) - 1
@@ -121,6 +135,7 @@ def main():
     ap.add_argument("--top", type=int, default=40)
     ap.add_argument("--catch", action="store_true", help="no sampling: run until the console stops by itself (a crash,"
                     " abort, breakpoint) and print where, with the return addresses found on the stack")
+    ap.add_argument("--lines", metavar="FUNCTION", help="also: the source lines of this function where the samples were")
     a = ap.parse_args()
     if a.game:
         game = Path(a.game).resolve()
@@ -193,6 +208,7 @@ def main():
         time.sleep(a.skip)
         self_count = collections.Counter()
         pair_count = collections.Counter()
+        places = collections.Counter()
         n = 0
         end = time.time() + a.seconds
         while time.time() < end:
@@ -207,6 +223,8 @@ def main():
             pc, lr = reg(15), reg(14) & ~1
             f = name_of(table, pc)
             self_count[f] += 1
+            if a.lines is not None and f == a.lines:
+                places[pc] += 1
             lo, hi = table[0][0], table[0][-1]
             caller = name_of(table, lr) if lo <= lr < hi else None
             if caller is None or caller == f:
@@ -238,6 +256,14 @@ def main():
     print("function <- caller (return address):")
     for (f, c2), c in pair_count.most_common(a.top):
         print("  %5.1f%%  %s  <-  %s" % (100.0 * c / max(n, 1), f, c2))
+    if a.lines is not None:
+        where = source_lines(elf, cfg, places)
+        by_line = collections.Counter()
+        for pc, c in places.items():
+            by_line[where[pc]] += c
+        print("source lines of %s:" % a.lines)
+        for line, c in by_line.most_common(a.top):
+            print("  %5.1f%%  %s" % (100.0 * c / max(n, 1), line))
 
 
 if __name__ == "__main__":

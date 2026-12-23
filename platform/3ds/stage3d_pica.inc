@@ -6139,7 +6139,7 @@ static bool s3d_hw_readback(BitmapData *backBuffer, BitmapData *destination)
 		return false;
 	}
 	GSPGPU_FlushDataCache(t, size);
-	C3D_SyncTextureCopy((u32 *)s3dTargetTex[0].data, 0, (u32 *)t, 0, size, 8);
+	copy_now(s3dTargetTex[0].data, t, size);
 	GSPGPU_InvalidateDataCache(t, size);
 	BITMAP_SETTLE(destination);
 	BITMAP_PIXELS(destination);

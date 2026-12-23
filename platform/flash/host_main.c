@@ -346,6 +346,7 @@ int main(int argc, char **argv)
 	Gpu_surfaceFilters = getenv("FLASH_FILTER_GPU") != NULL; /* GPU filter prototype in the reference player (flash/gpu.h) */
 	BitmapData_lazyPixels = getenv("FLASH_NO_LAZY") == NULL;
 	BitmapData_packing = BitmapData_lazyPixels && getenv("FLASH_NO_PACK") == NULL; /* flash.h: packed pixels */
+	BitmapData_sheets = getenv("FLASH_SHEETS") != NULL; /* flash/bitmap_sheet.h: as when memory has run out, from the start */
 	/* as3.h: the collection spread over the frames (every store goes through the write barrier in translated
 	   code). FLASH_GC_FULL=1: in one piece. AS3_GC_VERIFY=1: each one checked against a full marking (a missing
 	   barrier stops the program, named). AS3_GC_STRESS=N: a marking step at every N-th allocation as well */

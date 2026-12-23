@@ -225,7 +225,8 @@ static inline Any any_add(Any a, Any b)
 	return any_add_slow(a, b);
 }
 const char *any_typeof(Any a);
-const char *any_className(Any a);
+const char *any_className(Any a); /* without its package */
+const char *any_qualifiedClassName(Any a); /* getQualifiedClassName: "flash.display::Sprite" */
 const char *any_superclassName(Any a); /* getQualifiedSuperclassName: null for Object */
 
 /* ---- numbers and strings ------------------------------------------------------------- */
@@ -1221,6 +1222,9 @@ typedef struct As3DynSite {
 	Any (*get)(void *self, int argc, const Any *argv);
 } As3DynSite;
 Any dyn_get_site_slow(As3DynSite *site, const As3Class *scope, Any object, const char *name);
+/* o["left" + n] (left: a literal of the program): a field of the last class asked with these is read at once, without the text and
+   the search. Hack Slash Crawl reads dungeonfloor["tiledec" + layer] 2200 times a frame for its floor (Azahar, 2026-12-23) */
+Any dyn_index_joined(const As3Class *scope, Any object, const char *left, Number n);
 /* o.name read by name (o untyped): the site's last class again and its field a plain one -> read here, no
    call. Snailiad's FlxSprite.play reads `_animations[i].name` for every animation of every sprite: with
    the call, Any conversions and field_read's switch, ~35 % of its world setup in Azahar (2026-11-26). */
@@ -1358,6 +1362,38 @@ extern As3Try *as3_tryTop;
    before it (tools/as2c emit.py argc_set, the thunks), read and reset to -1 (= unknown: every declared
    parameter) on entry (emit.py arguments_lines). */
 extern int32_t as3_argc;
+/* counts every write that changes a field of a display object or its Graphics (tools/as2c emit.py shown_store, as3rt.c field_write):
+   what was measured of the display tree holds while it stays the same (DisplayObject.hitTestObject). The number is counted
+   after the new value is there: `x = hitTestObject(o) ? 1 : 2` measures before it. The last AS3_SHOWN_LOG objects written are
+   kept (as3_shownLog at the number's place): a box that none of them can move is not measured again (DisplayObject.boxHolds).
+   NULL: anything may have changed (a child, a picture, a Graphics). The addresses are kept inverted: the collector does
+   not find them here and the list holds no object. One that dies before it was looked at (as3_shownRead) becomes NULL (as3gc.c). */
+extern uint32_t as3_displayStamp;
+enum { AS3_SHOWN_LOG = 1024 };
+extern uintptr_t as3_shownLog[AS3_SHOWN_LOG]; /* ~address */
+extern uint32_t as3_shownRead; /* the stamp of the last look (GraphicsRaster.displayStamp) */
+extern bool as3_shownWhole[AS3_SHOWN_LOG]; /* not one of its numbers: anything of that object may have changed */
+static inline void as3_shown_log(const void *object) { as3_displayStamp++; as3_shownLog[as3_displayStamp % AS3_SHOWN_LOG] = ~(uintptr_t)object; as3_shownWhole[as3_displayStamp % AS3_SHOWN_LOG] = false; }
+/* An object is in the list once between two looks, not once a write: Alter writes 6000 numbers a frame, mostly x and y of the same few
+   hundred objects, the list ran over two or three times a frame and every box was measured again (2026-12-23) */
+typedef struct { uintptr_t object; uint32_t read; } As3ShownOnce; /* ~address; as3_shownRead when it was listed */
+extern As3ShownOnce as3_shownOnce[256];
+static inline void as3_shown(const void *object)
+{
+	As3ShownOnce *once = &as3_shownOnce[((uintptr_t)object >> 4 ^ (uintptr_t)object >> 12) & 255];
+	if (object != NULL && once->object == ~(uintptr_t)object && once->read == as3_shownRead) {
+		return;
+	}
+	once->object = ~(uintptr_t)object;
+	once->read = as3_shownRead;
+	as3_shown_log(object);
+}
+/* (at: the field's place in its object) */
+#define AS3_SHOWN(p, at) as3_shown((const char *)(p) - (at))
+static inline Number as3_shown_num(Number *p, size_t at, Number v) { if (*p != v) { AS3_SHOWN(p, at); } *p = v; return v; }
+static inline int32_t as3_shown_int(int32_t *p, size_t at, int32_t v) { if (*p != v) { AS3_SHOWN(p, at); } *p = v; return v; }
+static inline uint32_t as3_shown_uint(uint32_t *p, size_t at, uint32_t v) { if (*p != v) { AS3_SHOWN(p, at); } *p = v; return v; }
+static inline bool as3_shown_bool(bool *p, size_t at, bool v) { if (*p != v) { AS3_SHOWN(p, at); } *p = v; return v; }
 /* all the arguments of a call through a thunk (as3_argc of them), else NULL: those beyond the declared parameters are in
    `arguments` too (a function without parameters that reads them: the usual Delegate) */
 extern const Any *as3_argv;

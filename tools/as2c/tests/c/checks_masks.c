@@ -146,6 +146,86 @@ static BitmapData *rect_scene(bool gpu, bool rightEye, int *into, int *commands)
 	return stage;
 }
 
+/* @layer_group (2026-12-23): a "layer" with an "erase" child: the GPU puts only the part that is erased together on a surface and
+   draws the rest straight, the same picture as the CPU's. Demons vs Fairyland's tower range was cut out of the map (black).
+   An "erase" object that is in no layer changes nothing on the stage. */
+static BitmapData *layer_scene(bool gpu, bool grouped, int w, int h, int *into, int *largest)
+{
+	BitmapData *stage = BitmapData_new(w, h, false, 0xFF66AA22u), *hole = BitmapData_new(60, 40, true, 0xFFFF0000u);
+	Sprite *all = Sprite_new(), *group = Sprite_new(), *dark = Sprite_new(), *cutter = Sprite_new();
+	Graphics *g = Sprite_get_graphics(dark), *cg = Sprite_get_graphics(cutter);
+	Graphics_beginFill(g, 0x000000, 0.5);
+	Graphics_drawRect(g, 0, 0, w - 20, h - 20);
+	Graphics_endFill(g);
+	Bitmap *b = Bitmap_new(hole, "auto", false);
+	((DisplayObject *)b)->x = w > 600 ? 40 : 100;
+	((DisplayObject *)b)->y = 50;
+	((DisplayObject *)b)->scaleX = w > 600 ? 10 : 1; /* (more than one surface wide) */
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)cutter, (DisplayObject *)b);
+	Graphics_beginFill(cg, 0x00FF00, 1);
+	Graphics_drawRect(cg, 200, 120, 30, 30);
+	Graphics_endFill(cg);
+	((DisplayObject *)cutter)->blendMode = "erase";
+	((DisplayObject *)group)->blendMode = grouped ? "layer" : "normal";
+	((DisplayObject *)group)->alpha = 0.8;
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)group, (DisplayObject *)dark);
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)group, (DisplayObject *)cutter);
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)all, (DisplayObject *)group);
+	Matrix m = {1, 0, 0, 1, 10, 10};
+	ColorTransform ct = ColorTransform_new(1, 1, 1, 1, 0, 0, 0, 0);
+	Gpu_maskLayers = gpu;
+	Gpu_beginFrame(stage);
+	DisplayObject_layersBegin();
+	DisplayObject_layerTarget = stage;
+	Gpu_recording = true;
+	BitmapData_fillRect(stage, Rectangle_new(0, 0, w, h), 0xFF66AA22u);
+	DisplayObjectContainer_renderRange((DisplayObjectContainer *)all, stage, &m, &ct, 0, 1);
+	*into = 0, *largest = 0;
+	for (int i = 0; i < Gpu_list.count; i++) {
+		const BitmapData *at = Gpu_list.cmds[i].target;
+		if (at != NULL && at != stage && at->gpuSurface) {
+			++*into;
+			*largest = at->width * at->height > *largest ? at->width * at->height : *largest;
+		} else if (Gpu_list.cmds[i].blend == GPUBLEND_ERASE) {
+			*largest = 1 << 30; /* the screen's own alpha: black on the console */
+		}
+	}
+	Gpu_recording = false;
+	DisplayObject_layerTarget = NULL;
+	Gpu_playSoftware(&Gpu_list, stage, false);
+	Gpu_maskLayers = false;
+	return stage;
+}
+
+static int check_layer_group(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	int bad = 0;
+	for (int k = 0; k < 3; k++) {
+		int w = k == 1 ? 800 : 440, h = k == 1 ? 600 : 240, into, largest, x, y;
+		bool grouped = k < 2;
+		BitmapData *cpu = layer_scene(false, grouped, w, h, &x, &y), *gpu = layer_scene(true, grouped, w, h, &into, &largest);
+		int differ = 0;
+		for (y = 0; y < h; y++) {
+			for (x = 0; x < w; x++) {
+				uint32_t a = BitmapData_getPixel(cpu, x, y), b = BitmapData_getPixel(gpu, x, y);
+				bool same = true;
+				for (int s = 0; s < 24; s += 8) {
+					int d = (int)(a >> s & 255) - (int)(b >> s & 255);
+					same = same && d <= 2 && d >= -2;
+				}
+				differ += !same;
+			}
+		}
+		uint32_t hole = BitmapData_getPixel(gpu, 130, 80) & 0xFFFFFF, drawn = BitmapData_getPixel(gpu, 220, 140) & 0xFFFFFF, dark = BitmapData_getPixel(gpu, 30, 30) & 0xFFFFFF;
+		printf("%dx%d %s: %d pixels differ, erased %06x %06x, dark %06x, %d into surfaces, largest %d\n", w, h, grouped ? "layer" : "no layer", differ,
+			(unsigned)hole, (unsigned)drawn, (unsigned)dark, into, largest);
+		bad += differ != 0 || dark == 0x66AA22 || (grouped ? hole != 0x66AA22 || drawn != 0x66AA22 || into == 0 || largest > 512 * 256 : hole != dark || drawn != dark || largest != 0);
+	}
+	printf(bad ? "wrong\n" : "ok\n");
+	return bad != 0;
+}
+
 static int check_mask_rect(int argc, char **argv)
 {
 	(void)argc, (void)argv;

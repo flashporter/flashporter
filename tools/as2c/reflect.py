@@ -8,6 +8,7 @@ in `reflect_all`.
 """
 from parse import Node
 from emit import E, cstr, cid, scid, VALUE_STRUCTS
+from emit_base import VALUE_PART
 
 FIELD_CODES = {"int32_t": "i", "uint32_t": "u", "Number": "n", "bool": "b", "const char *": "s", "Any": "a"}
 NOT_SIMPLE = ("fnptr", "As3Callback0", "As3Callback2", "As3AnimCallback", "const int32_t *", "int32_t *")
@@ -75,6 +76,14 @@ def thunk(em, ci, m):
     return tname, lines
 
 
+# the Number fields of the Flash value structs that a class can extend (flash/flash.h)
+VALUE_NUMBERS = {
+    "Point": ("x", "y"),
+    "Rectangle": ("x", "y", "width", "height"),
+    "ColorTransform": tuple(c + k for k in ("Multiplier", "Offset") for c in ("red", "green", "blue", "alpha")),
+}
+
+
 def emit_reflect(em):
     """-> (lines of reflect.c, [C functions that got no thunk])"""
     w = em.w
@@ -95,6 +104,10 @@ def emit_reflect(em):
         if ci.engine and (ci.name + "_class") not in w.cnames:
             continue  # no class object in C: its objects cannot be recognised at run time
         fields, methods = [], []
+        if ci.extends in VALUE_PART and not ci.engine:
+            # x and y of a class that extends Point: the struct inside its objects has no table of its own (T_PointSubclass)
+            for name in VALUE_NUMBERS[ci.extends]:
+                fields.append("{%s, 'n', 0, offsetof(%s, %s), NULL, 0, NULL}" % (cstr(name), ci.name, name))
         for m in ci.members.values():
             base = m.name.rstrip("=")
             if m.kind == "field" and m.embed and not ci.engine:

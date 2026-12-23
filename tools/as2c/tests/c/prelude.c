@@ -165,7 +165,7 @@ static bool huge_has(const void *p)
 static int lastAsked, lastDone;
 static bool last_room(int step)
 {
-	if (step == 2) { return false; } /* no picture of the program to pack */
+	if (step == 2 || step == 3) { return false; } /* no picture of the program to pack, none packed already */
 	lastAsked += step == 0 ? 1 : 10;
 	as3_gc_failBig = step == 0; /* room only after the second */
 	return true;

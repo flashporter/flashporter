@@ -21,7 +21,10 @@ Kural: oyunların kendi kodu (çevrilen Flixel dahil) değiştirilmez; düzeltme
 | Kingdom gerçek konsolda 30 fps | Karesi ~16,5 ms'ydi; motor kazançlarından sonra ölçülmedi. Önce gerçek 3DS kaydı gerekir. |
 | Snailiad dünya kurulumu (kare 2833) | Azahar'da 10,0 s [eski]. Kalan: mini haritada ada göre arama (türsüz dizi), 954.512 sayılık CSV. Yön: çevirici dizinin eleman türünü çıkarsın. |
 | SM63 bölümde kare işi 17–21 ms | Azahar, 3D açık: 32/32 fps, ama 8 ms hedefinin üstünde. Dağınık: betik ~15,6 ms (en büyük tek işlev %6). Tek seferlik uzun kareler: dosya menüsü 0,9 s, bölüm girişi 0,43 + 0,32 s, 870. karedeki ilk CPU filtresi 0,33 s. |
-| Kişinin 23 Aralık'ta oynadığı Hall of Fame oyunları | Alter: kare işi 146–165 ms, dokular belleğe sığmıyor. Happy Wheels: 128. karede takılıyor, linear dolu. How to Raise a Dragon: 44–59 ms. Doodle God: çizim 42 ms. Infectonator: genç nesne toplaması karede 37 ms. You Only Live Once: 28 ms, düğmeler çalışmıyor. Relic of War: bölüm yüklenirken #2058. Drop Dead: 33 fps (Azahar, kayıtları kartta). |
+| Alter, You Only Live Once yavaş | Azahar, 64 MB. Alter: kare işi 147–161 ms, oyunun kendi kodunda; 192 doku, 17 MB, linear dolu. You Only Live Once: 27–45 ms, betik süresi (hızın %59'u). |
+| Happy Wheels bölüm başında bellek bitiyor | Azahar, 64 MB, kare 566. Arka planı 2113x778'lik resimlere bulanıklık süzgeciyle çiziyor (tanesi 6,4 MB), zaman çizelgesindeki süzgeçli şekiller 5–27 MB istiyor; PC'de 411 MB canlı. Süzgeç resmi yalnız görünen parça için, ekranın ölçeğinde yapılmalı. |
+| How to Raise a Dragon: sahne CPU'da çiziliyor | Oyun her karede yeni bir 320x160 `BitmapData` yapıp sahneyi ona çiziyor, sonra dolgu olarak gösteriyor: çizim ~16 ms (Azahar, oyun hızı %93–99). Aynı boyda her karede yenilenen resim GPU yüzeyi olarak başlayabilir. |
+| Hack Slash Crawl'da kare işi ~29 ms | Azahar: 30 fps yerine 22–25; süre oyunun `enterFrame` kodunda. |
 | Lume'da bulmaca ilk açılırken duraksama | 0,75–0,9 s, neredeyse hepsi 40–70 resim dosyasının açılması; anahtar bulmacası 1,8 s, 1,2 s'si işlemcide maskeli ve süzgeçli resim (Azahar, 64 MB). |
 | Big Pixel Racing başlığı ~6,5 fps | Azahar, 64 MB; yarış 24,5–27 fps. |
 | Snailiad kare 4369 | 607 ms, oyunun kendi kodunda [eski]. |
@@ -59,6 +62,7 @@ Hepsi [çalıştırıldı], ayrıca işaretli olanlar dışında. Bugünkü oyun
 adlı iki özel namespace [eski]. Bugünkü oyunlar bunları çağırmıyor; yeni oyun isteyince yazılır.
 
 - `any.draw(...)`: türü bilinmeyen bir BitmapData'nın `draw`'ı ada göre çağrılınca bulunmuyor (`bitmapDataMethods`).
+- `getQualifiedClassName`: Matrix ve ColorTransform için "Object", Vector için "Array" diyor (değerin sınıfı saklanmıyor).
 
 ## 4. Araçlar
 

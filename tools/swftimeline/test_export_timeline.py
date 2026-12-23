@@ -381,12 +381,33 @@ class ExportTest(unittest.TestCase):
     def test_large_shape(self):
         # no texture of the console is wider than 1024: tiles in every export
         for width, kind in ((1024, 1), (1100, 5)):
-            data = fx.swf([fx.shape_tag(32, 1, (0, 0, width * 20, 2000)), fx.place2(1, 1, fx.matrix()), fx.show_frame()])
+            data = fx.swf([fx.shape_tag(32, 1, (0, 0, width * 20, 2000)), fx.place2(1, 1, fx.matrix()), fx.show_frame()],
+                          8000, 4800)  # the size of the screen
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "wide.swf"
                 path.write_bytes(data)
                 export_timeline.export(path, tmp, warn=self.fail)
                 self.assertEqual(read_timeline(Path(tmp) / "timeline.bin")[2][1][0], kind)
+
+    def test_large_picture_has_the_screens_detail(self):
+        # 2026-12-23, Alter: a ground of 2024x1446 pixels placed at 0.35 on a stage the screen shows at 0.57 was kept
+        # whole: 35 MB of pictures in one frame, out of memory at 64 MB
+        def size(width, height, scale, **more):
+            data = fx.swf([fx.shape_tag(32, 1, (0, 0, width * 20, height * 20)), fx.place2(1, 1, fx.matrix(scale, d=scale)),
+                           fx.show_frame()])
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "ground.swf"
+                path.write_bytes(data)
+                stage = export_timeline.Swf(path).m
+                export_timeline.export(path, tmp, warn=self.fail, **more)
+                record = read_timeline(Path(tmp) / "timeline.bin")[2][1][1]
+            return round(record.get("3f")[2] / max(400 / stage.width, more.get("screen", (400, 240))[1] / stage.height), 2)
+        self.assertEqual(size(1000, 800, 0.75), 0.75)     # what is seen of it
+        self.assertEqual(size(1000, 800, 0.1), 0.5)       # the code may make it larger
+        self.assertEqual(size(1000, 800, 0.75, screen=(400, 480)), 0.75)
+        fit = size(200, 200, 1.0)                         # a small one stays as it was: scale 1
+        self.assertGreater(fit, 1.0)
+        self.assertEqual(size(1000, 800, 0.75, whole={1}), fit)     # a language's copy has the size of the original
 
     def test_embedded_movies(self):
         # the SWFs in a game's code share its timeline: their ids are above its own, their documents are there too
@@ -446,7 +467,7 @@ class ExportTest(unittest.TestCase):
 
     def test_compact_large_shape(self):
         data = fx.swf([fx.shape_tag(32, 1, (0, 0, 20480, 5120)),
-                       fx.place2(1, 1, fx.matrix()), fx.show_frame()])
+                       fx.place2(1, 1, fx.matrix()), fx.show_frame()], 8000, 4800)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "large.swf"
             path.write_bytes(data)

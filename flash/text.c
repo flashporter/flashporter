@@ -56,7 +56,7 @@ static bool glyph_read(Glyph *gl, FILE *in, bool fine)
 	gl->h = g[2];
 	gl->xoff = (int8_t)g[3];
 	gl->yoff = (int8_t)g[4];
-	gl->alpha = as3_alloc((size_t)(gl->w * gl->h) + 1);
+	gl->alpha = as3_alloc_atomic((size_t)(gl->w * gl->h) + 1); /* (not scanned: pixels that look like an address kept dead pictures) */
 	return !(gl->w && gl->h) || fread(gl->alpha, (size_t)(gl->w * gl->h), 1, in) == 1;
 }
 

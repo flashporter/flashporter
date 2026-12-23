@@ -146,6 +146,8 @@ class World:
     def __init__(self):
         self.pending = []  # (parsed file, translated?) until register_sources
         self.classes = {}
+        self.value_bases = {}  # class -> the Flash value struct it extends (emit_types.value_base)
+        self.extended_values = None  # the value structs that a class extends (emit_types.any_struct_fn)
         self.seen_from = None  # the class whose code is translated now (Emitter.cls): what find sees
         self.cprotos = {}
         self.cfields = {}

@@ -1069,6 +1069,10 @@ class Body:
         if name == "iftrue" or name == "iffalse":
             v = ex.pop(ins)
             v.used_as_cond = True
+            kept = getattr(v, "conv_of", None)
+            while kept is not None:     # `convertb; dup; convertb; iftrue`: the copy kept is the value before the second one
+                kept.used_as_cond = True
+                kept = getattr(kept, "conv_of", None)
             c = clone(v if name == "iftrue" else negate(v))
             c.base = v
             c.negated = name == "iffalse"
@@ -1126,6 +1130,30 @@ class Body:
         while k < len(self.ins) and (self.ins[k].name in NOISE or self.ins[k].name in ("coerce", "coerce_a")):
             k += 1
         return self.ins[k] if k < len(self.ins) else None
+
+    def filter_scope(self, k):
+        """is the pushwith at k an E4X filter's? The node nextvalue gave is stored and taken at once"""
+        j, read_back = k - 1, False
+        while j >= 0:
+            name = self.ins[j].name or ""
+            if name.startswith("getlocal") and self.local_index(self.ins[j]) is not None \
+                    and self.local_index(self.ins[j]) == self.local_index(self.ins[j - 1]) \
+                    and (self.ins[j - 1].name or "").startswith("setlocal"):
+                read_back = True
+            elif name != "dup" and not name.startswith("setlocal"):
+                break
+            j -= 1
+        if j < 1 or self.ins[j].name not in ("nextvalue", "nextname"):
+            return False
+        if not read_back:
+            return True
+        # stored and read back (AGI.swf): a source's `for each (v in o) with (v) {...}` starts so too, but only a
+        # filter ends in `r[i] = v`, i the register the loop counts with
+        end = next((n for n in range(k + 1, len(self.ins)) if self.ins[n].name == "popscope"), 0)
+        return end - 3 > k and self.ins[end - 1].name == "setproperty" \
+            and self.local_index(self.ins[j - 1]) is not None \
+            and (self.ins[end - 3].name or "").startswith("getlocal") \
+            and self.local_index(self.ins[end - 3]) == self.local_index(self.ins[j - 1])
 
     def local_index(self, ins):
         n = ins.name
@@ -1194,11 +1222,7 @@ class Body:
                 # (`nextvalue` / `nextname` then `pushwith`, folded to x.(cond) by fold_filters)
                 silent = v.text == "{}"
                 if not silent:
-                    j = k - 1
-                    while j >= 0 and (self.ins[j].name == "dup" or self.ins[j].name.startswith("setlocal")):
-                        j -= 1
-                    if j >= 0 and self.ins[j].name in ("nextvalue", "nextname"):
-                        silent = True
+                    silent = self.filter_scope(k)
                 if not silent:
                     v.with_open = True
                     self.emit(blk, "with (%s) {" % v.text)
@@ -2501,6 +2525,13 @@ class Body:
         return "*"
 
     # ---------------------------------------------------------------- printing
+    @staticmethod
+    def rest_follows(node):
+        """is the else part of this if printed after it, without an else? The other arm ends (return, throw, break,
+        continue), and FFDec writes it so"""
+        then = node.then
+        return bool(node.other and then and (isinstance(then[-1], Jump) or isinstance(then[-1], S) and then[-1].terminal))
+
     def print_tree(self, nodes, indent):
         out = []
         pad = "    " * indent
@@ -2517,11 +2548,11 @@ class Body:
                 out.append(pad + "{")
                 out.extend(self.print_tree(then, indent + 1))
                 out.append(pad + "}")
-                if other and then and (isinstance(then[-1], Jump) or isinstance(then[-1], S) and then[-1].terminal):
-                    # the arm ends (return, throw, break, continue): the rest follows the if, as FFDec writes it
+                if self.rest_follows(If(cond, then, other)):
                     out.extend(self.print_tree(other, indent))
                 elif other:
-                    if len(other) == 1 and isinstance(other[0], If):
+                    # (an if whose rest follows it is two statements: they need the else's braces)
+                    if len(other) == 1 and isinstance(other[0], If) and not self.rest_follows(other[0]):
                         sub = self.print_tree(other, indent)
                         out.append(pad + "else " + sub[0].lstrip())
                         out.extend(sub[1:])

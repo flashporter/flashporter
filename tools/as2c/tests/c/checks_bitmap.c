@@ -530,6 +530,193 @@ static int check_draw_same(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @changed_box: after some writes of every kind, no pixel outside the box that BitmapData_changedSince gives is another one, and for the
+   writers that games use for sheets the box is known; a picture with pixels and one drawn by parts (flash/bitmap_sheet.h) */
+static uint32_t boxSeed = 77;
+static int box_of(int n)
+{
+	boxSeed = boxSeed * 1103515245u + 12345u;
+	return (int)((boxSeed >> 8) % (uint32_t)n);
+}
+static Sprite *sheet_figure(void);
+static int check_changed_box(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	int known = 0, fails = 0, moved = 0, rounds = 0;
+	BitmapData *small = BitmapData_new(40, 30, true, 0x80FF8000u);
+	for (int i = 0; i < 300; i++) {
+		BitmapData_setPixel32(small, box_of(40), box_of(30), 0xFF000000u | (uint32_t)box_of(1 << 24));
+	}
+	Sprite *figure = sheet_figure();
+	for (int parts = 0; parts < 2; parts++) {
+		BitmapData_packing = BitmapData_lazyPixels = BitmapData_sheets = parts == 1;
+		BitmapData *bd = BitmapData_new(900, 600, true, 0x40302010u);
+		const size_t n = 900u * 600u;
+		uint32_t *was = malloc(n * sizeof *was), *is = malloc(n * sizeof *is);
+		if (parts == 0) {
+			(void)BitmapData_pixelsNow(bd);
+		}
+		if (parts == 1) { /* a cell cleared where nothing was drawn (Hack Slash Crawl does before each figure): not a write */
+			BitmapData_fillRect(bd, Rectangle_new(0, 0, 50, 50), 0xFF00FF00u);
+			const uint32_t before = bd->gen;
+			BitmapData_fillRect(bd, Rectangle_new(120, 240, 120, 120), 0x40302010u);
+			const bool wrote = bd->gen != before;
+			BitmapData_fillRect(bd, Rectangle_new(40, 40, 120, 120), 0x40302010u);
+			if (wrote || BitmapData_getPixel32(bd, 45, 45) != 0x40302010u || BitmapData_getPixel32(bd, 39, 39) != 0xFF00FF00u) {
+				printf("the fill of a clear part: %s\n", wrote ? "written" : "wrong");
+				fails++;
+			}
+		}
+		BitmapData_setPixel32(small, 0, 0, 0xFF010203u);
+		for (int k = 0; k < 60; k++) {
+			for (int y = 0; y < 600; y++) {
+				for (int x = 0; x < 900; x++) {
+					was[y * 900 + x] = BitmapData_getPixel32(bd, x, y);
+				}
+			}
+			const uint32_t since = bd->gen;
+			BitmapData_boxSeen(bd); /* as after an upload */
+			const int x = box_of(960) - 40, y = box_of(660) - 40;
+			for (int j = 0; j < 1 + k % 3; j++) {
+				switch ((k + j) % (parts == 1 ? 4 : 6)) {
+				case 0:
+					BitmapData_fillRect(bd, Rectangle_new(x + 5 * j, y, 1 + box_of(60), 1 + box_of(40)), 0xFF000000u | (uint32_t)box_of(1 << 24));
+					break;
+				case 1:
+					BitmapData_copyPixels(bd, small, Rectangle_new(3, 2, 30, 25), Point_new(x, y + 7 * j), true);
+					break;
+				case 2: {
+					const Matrix m = {1.3 + j * 0.2, 0.4, -0.5, k % 2 ? 1.1 : -1.1, x, y};
+					DisplayObject_drawOnto((DisplayObject *)figure, bd, true, (Matrix *)&m, false, NULL, NULL, NULL, true);
+					break;
+				}
+				case 3: {
+					Bitmap *b = Bitmap_new(small, NULL, true);
+					const Matrix m = {1.3, 0.4 * j, -0.5 * j, 1.1, x, y};
+					DisplayObject_drawOnto((DisplayObject *)b, bd, true, (Matrix *)&m, false, NULL, NULL, NULL, true);
+					break;
+				}
+				case 4: {
+					const Matrix m = {j ? 1 : 0.7, 0, 0, 1, x, y};
+					const Rectangle cut = Rectangle_new(x + 3, y + 3, 30, 20);
+					BitmapData_draw(bd, small, &m, NULL, k % 2 ? "multiply" : NULL, k % 3 ? &cut : NULL, k % 2 == 0);
+					break;
+				}
+				default:
+					BitmapData_setPixel32(bd, x + j, y, 0xFF123456u + (uint32_t)k);
+					break;
+				}
+			}
+			int32_t box[4] = {0, 0, 900, 600};
+			const bool told = BitmapData_changedSince(bd, since, box);
+			known += told;
+			rounds++;
+			int outside = 0;
+			for (int v = 0; v < 600; v++) {
+				for (int u = 0; u < 900; u++) {
+					if (BitmapData_getPixel32(bd, u, v) != was[v * 900 + u]) {
+						moved++;
+						outside += told && (u < box[0] || v < box[1] || u >= box[2] || v >= box[3]);
+					}
+				}
+			}
+			if (outside > 0 || (told && (int64_t)(box[2] - box[0]) * (box[3] - box[1]) > 300 * 300)) {
+				printf("parts %d round %d: %d pixels changed outside %d,%d..%d,%d\n", parts, k, outside, box[0], box[1], box[2], box[3]);
+				fails++;
+			}
+		}
+		free(was);
+		free(is);
+	}
+	BitmapData_packing = BitmapData_lazyPixels = BitmapData_sheets = false;
+	printf("%d pixels changed; the box was known in %d of %d rounds\n", moved, known, rounds);
+	if (fails != 0 || known * 10 < rounds * 9) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @draw_turned: a turned, smoothed draw on the CPU (flash.c draw_turned) against the same numbers worked out in doubles here: at most
+   3 of 255 steps apart in each channel times its alpha; with and without a colour transform, a clip, an opaque source and target */
+static void turned_exact(const BitmapData *s, Number x, Number y, Number out[4])
+{
+	const int x0 = (int)floor(x), y0 = (int)floor(y);
+	out[0] = out[1] = out[2] = out[3] = 0;
+	for (int k = 0; k < 4; k++) {
+		const int sx = x0 + (k & 1), sy = y0 + (k >> 1);
+		if (sx >= 0 && sy >= 0 && sx < s->width && sy < s->height) {
+			const uint32_t p = BitmapData_getPixel32(s, sx, sy);
+			const Number w = ((k & 1) ? x - x0 : 1 - (x - x0)) * ((k >> 1) ? y - y0 : 1 - (y - y0)) * (p >> 24) / 255.0;
+			out[0] += w * 255, out[1] += w * (p >> 16 & 255), out[2] += w * (p >> 8 & 255), out[3] += w * (p & 255);
+		}
+	}
+}
+static int check_draw_turned(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	uint32_t seed = 5;
+	int worst = 0, seen = 0;
+	for (int k = 0; k < 96; k++) {
+		const bool alpha = k % 3 != 0, cut = k % 5 == 2, tint = k % 4 >= 2, onto = k % 2 == 1;
+		BitmapData *s = BitmapData_new(19 + k % 7, 13 + k % 5, alpha, 0), *d = BitmapData_new(50, 44, !onto, onto ? 0xFF305070u : 0);
+		for (int i = 0; i < s->width * s->height; i++) {
+			seed = seed * 1103515245u + 12345u;
+			const uint32_t p = (seed >> 7 & 3) == 0 ? 0 : (seed >> 7 & 3) == 1 ? seed : seed | 0xFF000000u;
+			BitmapData_setPixel32(s, i % s->width, i / s->width, k % 8 < 4 ? p : p | 0xFF000000u);
+		}
+		const Number turn = 0.21 + k * 0.37, size = 0.45 + k % 11 * 0.21;
+		Matrix m = {cos(turn) * size, sin(turn) * size, -sin(turn) * size, cos(turn) * size * (k % 6 == 5 ? -1.3 : 1), 20.3 + k % 9, 17.8 + k % 7};
+		Rectangle clipTo = Rectangle_new(9, 7, 25, 21);
+		const ColorTransform ct = ColorTransform_new(0.8, 0.5, 1, k % 8 == 3 ? 0.6 : 1, 10, 0, -20, 0);
+		BitmapData_draw(d, s, &m, tint ? &ct : NULL, NULL, cut ? &clipTo : NULL, true);
+		const Number det = m.a * m.d - m.b * m.c;
+		for (int y = 0; y < d->height; y++) {
+			for (int x = 0; x < d->width; x++) {
+				const Number px = x + 0.5 - m.tx, py = y + 0.5 - m.ty;
+				Number is[4] = {0, 0, 0, 0};
+				if (!cut || (x >= 9 && x < 34 && y >= 7 && y < 28)) {
+					turned_exact(s, (m.d * px - m.c * py) / det - 0.5, (m.a * py - m.b * px) / det - 0.5, is);
+				}
+				const Number wide = (fabs(m.a) * s->width + fabs(m.c) * s->height) / 2, high = (fabs(m.b) * s->width + fabs(m.d) * s->height) / 2;
+				const Number midX = m.tx + (m.a * s->width + m.c * s->height) / 2, midY = m.ty + (m.b * s->width + m.d * s->height) / 2;
+				if (fabs(x + 0.5 - midX) > wide - 1 || fabs(y + 0.5 - midY) > high - 1) {
+					continue; /* (the half pixel around the picture is cut at its box) */
+				}
+				if (is[0] < 3 && is[0] > 0 && tint) {
+					continue; /* its colour is worked out from next to nothing, then the offsets */
+				}
+				if (tint && is[0] > 0) {
+					const Number mul[3] = {ct.redMultiplier, ct.greenMultiplier, ct.blueMultiplier}, add[3] = {ct.redOffset, ct.greenOffset, ct.blueOffset};
+					const Number a = is[0] * ct.alphaMultiplier;
+					for (int c = 0; c < 3; c++) {
+						const Number v = is[c + 1] / is[0] * 255 * mul[c] + add[c];
+						is[c + 1] = (v < 0 ? 0 : v > 255 ? 255 : v) * a / 255;
+					}
+					is[0] = a;
+				}
+				const uint32_t p = BitmapData_getPixel32(d, x, y);
+				for (int c = 0; c < 4; c++) {
+					const Number back = onto ? (0xFF305070u >> (24 - 8 * c) & 255) * (1 - is[0] / 255) : 0;
+					const Number got = c == 0 ? p >> 24 : (p >> (24 - 8 * c) & 255) * (Number)(p >> 24) / 255;
+					const int far = (int)ceil(fabs(got - (is[c] + back)) - 0.001);
+					worst = far > worst ? far : worst;
+				}
+				seen += is[0] > 0;
+			}
+		}
+	}
+	printf("%d pixels, at most %d steps apart\n", seen, worst);
+	if (seen < 20000 || worst > 3) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @pack_same: flash.c copyPixels: a packed source's whole copy again */
 static int check_pack_same(int argc, char **argv)
 {
@@ -881,9 +1068,9 @@ static int check_etc1_pica(int argc, char **argv)
 }
 
 /* @pack_urgent (2026-12-23): memory has run out: large pictures the program has just made are packed at once, also those of more
- * than 256 colours (by squares), and show the same after it. Not the one that the waiting function works on, nor one that would
+ * than 256 colours (by squares: 16x16 pixels never have more than that; one of a single colour takes a word), and show the same after it. Not the one that the waiting function works on, nor one that would
  * hardly get smaller. Hack Slash Crawl makes six sheets of 960x960 in one frame: 3.6 MB each, the sixth found no room. */
-enum { URGENT_W = 330, URGENT_H = 250, URGENT_KINDS = 4 };
+enum { URGENT_W = 330, URGENT_H = 250, URGENT_KINDS = 5, URGENT_WORK = 3 };
 static BitmapData *urgentPicture[URGENT_KINDS];
 static uint32_t urgentPacked;
 static uint32_t urgent_pixel(int kind, int x, int y)
@@ -892,7 +1079,9 @@ static uint32_t urgent_pixel(int kind, int x, int y)
 	case 0: return 0xFF000000u | (uint32_t)(x / 6 * 40 + y / 5); /* thousands of colours, few in a square */
 	case 1: return (x + y) % 9 < 4 ? 0 : 0xFF00FF00u;            /* two */
 	case 2: return 0xFF000000u | (uint32_t)(y * URGENT_W + x);   /* each pixel another */
-	default: return 0x80000000u | (uint32_t)(x / 8);             /* the one in work */
+	case URGENT_WORK: return 0x80000000u | (uint32_t)(x / 8);
+	default: /* a sheet of drawn figures: nothing between them, and where one is each pixel another colour */
+		return (x + 11) % 90 < 40 && (y + 5) % 90 < 40 ? 0xFF000000u | (uint32_t)(y * URGENT_W + x) : 0;
 	}
 }
 static bool urgent_room(int step)
@@ -900,9 +1089,8 @@ static bool urgent_room(int step)
 	if (step != 2) {
 		return false;
 	}
-	hugeLeft = 32u << 20;
+	as3_gc_failBig = false; /* no large hole, but small ones: the packed rows are a few KB each */
 	uint32_t n = BitmapData_packUrgent();
-	hugeLeft = 0;
 	urgentPacked += n;
 	as3_gc_failBig = n == 0; /* (the old pixels' room) */
 	return n > 0;
@@ -919,12 +1107,12 @@ static TEST_NOINLINE void urgent_make(void)
 }
 static TEST_NOINLINE const char *urgent_ask(void)
 {
-	BitmapData *volatile work = urgentPicture[3];
+	BitmapData *volatile work = urgentPicture[URGENT_WORK];
 	uint32_t *volatile px = work->pixels;
 	as3_gc_failBig = true;
 	unsigned char *block = as3_alloc_atomic(3u << 20);
 	as3_gc_failBig = false;
-	if (work->pixels != px || px[9] != urgent_pixel(3, 9, 0)) {
+	if (work->pixels != px || px[9] != urgent_pixel(URGENT_WORK, 9, 0)) {
 		return "the picture in work was packed";
 	}
 	return block[(3u << 20) - 1] == 0 ? NULL : "the block is not clear";
@@ -948,9 +1136,9 @@ static int check_pack_urgent(int argc, char **argv)
 		printf("%s\n", wrong);
 		return 1;
 	}
-	if (urgentPacked != 2 || urgentPicture[0]->packed == NULL || urgentPicture[1]->packed == NULL || urgentPicture[2]->pixels == NULL) {
-		printf("%u packed: %d %d %d %d\n", (unsigned)urgentPacked, urgentPicture[0]->packed != NULL, urgentPicture[1]->packed != NULL,
-			urgentPicture[2]->packed != NULL, urgentPicture[3]->packed != NULL);
+	if (urgentPacked != 3 || urgentPicture[4]->packed == NULL || urgentPicture[0]->packed == NULL || urgentPicture[1]->packed == NULL || urgentPicture[2]->pixels == NULL) {
+		printf("%u packed: %d %d %d %d %d\n", (unsigned)urgentPacked, urgentPicture[0]->packed != NULL, urgentPicture[1]->packed != NULL,
+			urgentPicture[2]->packed != NULL, urgentPicture[3]->packed != NULL, urgentPicture[4]->packed != NULL);
 		return 1;
 	}
 	size_t bytes = Packed_bytes(urgentPicture[0]->packed, URGENT_W, URGENT_H);
@@ -958,7 +1146,25 @@ static int check_pack_urgent(int argc, char **argv)
 		printf("%u bytes for the picture of many colours\n", (unsigned)bytes);
 		return 1;
 	}
+	bytes = Packed_bytes(urgentPicture[4]->packed, URGENT_W, URGENT_H);
+	if (bytes > URGENT_W * URGENT_H * 4 / 2) {
+		printf("%u bytes for the sheet of figures\n", (unsigned)bytes);
+		return 1;
+	}
 	as3_gc_collect();
+	static uint32_t part[70 * 50];
+	PackedPixels from = Packed_open(urgentPicture[4]->packed, URGENT_W);
+	if (Packed_onePalette(&from)) { /* (the console's textures: gpu.c) */
+		printf("a picture of squares passes for one with a palette\n");
+		return 1;
+	}
+	Packed_read(&from, 255, 187, 70, 50, part, 70);
+	for (int i = 0; i < 70 * 50; i++) {
+		if (part[i] != urgent_pixel(4, 255 + i % 70, 187 + i / 70) || Packed_at(&from, 255 + i % 70, 187 + i / 70) != part[i]) {
+			printf("a part of the sheet is wrong at %d\n", i);
+			return 1;
+		}
+	}
 	for (int k = 0; k < URGENT_KINDS; k++) {
 		for (int y = 0; y < URGENT_H; y++) {
 			for (int x = 0; x < URGENT_W; x++) {
@@ -973,6 +1179,364 @@ static int check_pack_urgent(int argc, char **argv)
 	BitmapData_setPixel32(urgentPicture[0], 5, 5, 0xFFFFFFFFu);
 	if (BitmapData_getPixel32(urgentPicture[0], 5, 5) != 0xFFFFFFFFu || BitmapData_getPixel32(urgentPicture[0], 6, 5) != urgent_pixel(0, 6, 5)) {
 		printf("written after it: wrong\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @pack_again (2026-12-23, flash.h BitmapData_packAgain): pictures that were packed and then read have pixels and the packed form. No
+   room for a block: the pixels go first, and not those of one that changed or that is in work. `@pack_again off`: as before it (the
+   pictures of a few colours keep their pixels, the check fails). */
+static bool againOff;
+static uint32_t againCount;
+static bool again_room(int step)
+{
+	const uint32_t n = step == 3 && !againOff ? BitmapData_packAgain() : 0;
+	againCount += n;
+	as3_gc_failBig = n == 0; /* (their pixels' room) */
+	return n > 0;
+}
+static TEST_NOINLINE void again_make(void)
+{
+	for (int k = 0; k < URGENT_KINDS; k++) {
+		BitmapData *bd = urgentPicture[k] = BitmapData_new(URGENT_W, URGENT_H, true, 0);
+		uint32_t *px = BitmapData_pixelsNow(bd);
+		for (int i = 0; i < URGENT_W * URGENT_H; i++) {
+			px[i] = 0xFF000000u | (uint32_t)((i * (k + 3)) % 7 * 30);
+		}
+		bd->gen++;
+	}
+	for (int f = 0; f < 400; f++) {
+		BitmapData_packIdle();
+	}
+	for (int k = 0; k < URGENT_KINDS; k++) {
+		(void)BitmapData_pixelsNow(urgentPicture[k]);
+	}
+	BitmapData_setPixel32(urgentPicture[1], 3, 3, 0xFF123456u);
+}
+static TEST_NOINLINE bool again_ask(void)
+{
+	BitmapData *volatile work = urgentPicture[2];
+	uint32_t *volatile px = work->pixels;
+	as3_gc_failBig = true;
+	unsigned char *block = as3_alloc_atomic(3u << 20);
+	as3_gc_failBig = false;
+	return block != NULL && work->pixels == px;
+}
+static int check_pack_again(int argc, char **argv)
+{
+	againOff = argc > 2 && strcmp(argv[2], "off") == 0;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_packing = true;
+	as3_gc_spare_alloc = huge_take, as3_gc_spare_free = huge_free, as3_gc_spare_has = huge_has;
+	as3_gc_add_root(urgentPicture, sizeof urgentPicture);
+	again_make();
+	scrub_stack();
+	as3_gc_last_hook = again_room;
+	const uint32_t before = as3_gc_runs;
+	const bool kept = again_ask();
+	as3_gc_last_hook = NULL;
+	int fails = kept ? 0 : 1;
+	if (as3_gc_runs != before) {
+		printf("the memory was collected for it\n"); /* 100 ms, for what is no work */
+		fails++;
+	}
+	for (int k = 0; k < URGENT_KINDS; k++) {
+		const bool packed = urgentPicture[k]->pixels == NULL && urgentPicture[k]->packed != NULL;
+		if (k != URGENT_KINDS - 1 && packed != (k != 1 && k != 2)) { /* (the last one made: an old word of the stack may name it) */
+			printf("picture %d is %s\n", k, packed ? "packed" : "not packed");
+			fails++;
+		}
+		for (int i = 0; i < URGENT_W * URGENT_H; i += 7) {
+			const uint32_t is = k == 1 && i == 3 * URGENT_W + 3 ? 0xFF123456u : 0xFF000000u | (uint32_t)((i * (k + 3)) % 7 * 30);
+			if (BitmapData_getPixel32(urgentPicture[k], i % URGENT_W, i / URGENT_W) != is) {
+				printf("picture %d is wrong at %d\n", k, i);
+				fails++;
+				break;
+			}
+		}
+	}
+	if (fails != 0) {
+		printf("%d wrong, %u were packed again\n", fails, (unsigned)againCount);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @big_cheap: no room for a large block a moment after a collection. The engine's caches go first and not the collector again, which
+   can free only what was made since; when much was made, it runs */
+static void cheap_squeeze(void)
+{
+	as3_gc_failBig = false;
+}
+static int check_big_cheap(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	void (*const was)(void) = as3_gc_squeeze_hook;
+	as3_gc_squeeze_hook = cheap_squeeze;
+	int fails = 0;
+	for (int much = 0; much < 2; much++) {
+		as3_gc_collect();
+		for (int k = 0; k < (much ? 60 : 1); k++) {
+			(void)as3_alloc_atomic(100000);
+		}
+		const uint32_t before = as3_gc_runs;
+		as3_gc_failBig = true;
+		void *volatile block = as3_alloc_atomic(300000);
+		as3_gc_failBig = false;
+		const uint32_t runs = as3_gc_runs - before;
+		printf("%s made since: %u collections\n", much ? "much" : "little", (unsigned)runs);
+		if (block == NULL || (much ? runs == 0 : runs != 0)) {
+			fails++;
+		}
+	}
+	as3_gc_squeeze_hook = was;
+	if (fails != 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @sheets (2026-12-23, flash/bitmap_sheet.h): a large picture without pixels gets none for a small drawing once memory has run out, and shows what
+   one with pixels shows; a view keeps what it saw. Hack Slash Crawl's 45 sheets of 960x960: OUT OF MEMORY with 64 MB (Azahar).
+   `@sheets off`: as before it (it fails: the pictures have pixels). */
+enum { SHEET_W = 1000, SHEET_H = 700 };
+static Sprite *sheet_figure(void)
+{
+	Sprite *s = Sprite_new();
+	Graphics *g = Sprite_get_graphics(s);
+	Graphics_beginFill(g, 0x3060C0, 0.6);
+	Graphics_moveTo(g, -20.3, -8);
+	Graphics_lineTo(g, 25.1, -14.4);
+	Graphics_lineTo(g, 12.7, 22.9);
+	Graphics_lineTo(g, -20.3, -8);
+	Graphics_endFill(g);
+	return s;
+}
+
+static int sheet_differ(const char *what, BitmapData *a, BitmapData *b)
+{
+	for (int y = 0; y < a->height; y++) {
+		for (int x = 0; x < a->width; x++) {
+			if (BitmapData_getPixel32(a, x, y) != BitmapData_getPixel32(b, x, y)) {
+				printf("%s: %08X, not %08X, at %d,%d\n", what, (unsigned)BitmapData_getPixel32(a, x, y), (unsigned)BitmapData_getPixel32(b, x, y), x, y);
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+static int check_sheets(int argc, char **argv)
+{
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	const bool on = !(argc > 2 && strcmp(argv[2], "off") == 0);
+	int fails = 0;
+	for (int kind = 0; kind < 2; kind++) { /* transparent, opaque */
+		BitmapData *sheet = BitmapData_new(SHEET_W, SHEET_H, kind == 0, 0xFF204060u * (uint32_t)kind), *plain = BitmapData_new(SHEET_W, SHEET_H, kind == 0, 0xFF204060u * (uint32_t)kind);
+		BitmapData *stamp = BitmapData_new(90, 70, true, 0), *seen[2] = {NULL, NULL};
+		uint32_t *px = BitmapData_pixelsNow(stamp);
+		stamp->solid = false;
+		for (int i = 0; i < 90 * 70; i++) {
+			px[i] = ((uint32_t)(i % 90 * 2) << 24) | (uint32_t)(i * 37 & 0xFF);
+		}
+		Sprite *figure = sheet_figure();
+		(void)BitmapData_pixelsNow(plain);
+		uint32_t r = 12345;
+		for (int step = 0; step < 400; step++) {
+			r = r * 1103515245u + 12345u;
+			const int x = (int)(r >> 8) % (SHEET_W + 60) - 30, y = (int)(r >> 12) % (SHEET_H + 60) - 30, w = (int)(r >> 5) % 90 + 1, h = (int)(r >> 17) % 70 + 1;
+			for (int k = 0; k < 2; k++) {
+				BitmapData *to = k == 0 ? sheet : plain;
+				BitmapData_sheets = on && k == 0;
+				if (step % 3 == 0) {
+					BitmapData_fillRect(to, Rectangle_new(x, y, w, h), r | 0x80000000u);
+				} else if (step % 3 == 1) {
+					BitmapData_copyPixels(to, stamp, Rectangle_new(0, 0, w, h), Point_new(x, y), step % 2 == 0);
+				} else {
+					Matrix m = {1.3, 0.2, -0.2, 1.3, x + 0.4, y + 0.7};
+					DisplayObject_drawOnto((DisplayObject *)figure, to, true, &m, false, NULL, NULL, NULL, false);
+				}
+				if (step == 200) {
+					seen[k] = BitmapData_clone(to);
+				}
+			}
+			if (step % 100 == 99) {
+				as3_gc_collect();
+			}
+		}
+		if (sheet->pixels != NULL || sheet->packed == NULL) {
+			printf("kind %d: the sheet has pixels\n", kind);
+			fails++;
+			continue;
+		}
+		const size_t bytes = Packed_bytes(sheet->packed, SHEET_W, SHEET_H);
+		if (bytes > SHEET_W * SHEET_H * 4 * 2 / 3) {
+			printf("kind %d: %u bytes packed\n", kind, (unsigned)bytes);
+			fails++;
+		}
+		BitmapData_sheets = false;
+		fails += sheet_differ("the view", seen[0], seen[1]);
+		fails += sheet_differ("the sheet", sheet, plain);
+	}
+	if (fails) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @sheet_whole: a figure as large as a picture of more than 4 MB, drawn into it while memory has not run out yet: the picture never
+   gets pixels (strips of it do, one after another) and looks as one drawn at once. Happy Wheels draws its five backdrops so, 16 to
+   27 MB each: OUT OF MEMORY at the first with 64 MB (Azahar, 2026-12-23) */
+static int check_sheet_whole(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	int fails = 0;
+	for (int kind = 0; kind < 3; kind++) { /* transparent, opaque, turned */
+		const uint32_t back = kind == 1 ? 0xFF204060u : 0;
+		BitmapData *sheet = BitmapData_new(1700, 700, kind != 1, back), *plain = BitmapData_new(1700, 700, kind != 1, back);
+		(void)BitmapData_pixelsNow(plain);
+		Sprite *figure = sheet_figure();
+		const Matrix m = {40, kind == 2 ? 3 : 0, kind == 2 ? -3 : 0, 30, 20.4, 10.7};
+		DisplayObject_drawOnto((DisplayObject *)figure, sheet, true, (Matrix *)&m, false, NULL, NULL, NULL, false);
+		DisplayObject_drawOnto((DisplayObject *)figure, plain, true, (Matrix *)&m, false, NULL, NULL, NULL, false);
+		if (sheet->pixels != NULL || sheet->packed == NULL) {
+			printf("kind %d: the picture has pixels\n", kind);
+			fails++;
+		}
+		uint32_t shown = 0;
+		for (int y = 5; y < 700; y += 10) {
+			for (int x = 5; x < 1700; x += 10) {
+				shown += BitmapData_getPixel32(plain, x, y) != back;
+			}
+		}
+		printf("kind %d: the figure is on %u of 11900 places\n", kind, (unsigned)shown);
+		/* a packed picture of 300x300 over some strips: read in parts, it gets no pixels itself */
+		BitmapData *face = BitmapData_new(300, 300, true, 0);
+		uint32_t *fpx = BitmapData_pixelsNow(face);
+		for (int i = 0; i < 300 * 300; i++) {
+			fpx[i] = 0x01000000u * (uint32_t)(i / 300 % 6 * 50) + (uint32_t)(i % 300 / 7 % 5 * 40);
+		}
+		face->gen++;
+		for (int f = 0; f < 400; f++) {
+			BitmapData_packIdle();
+		}
+		const bool wasPacked = face->packed != NULL;
+		Sprite *holder = Sprite_new();
+		Bitmap *seen = Bitmap_new(face, "auto", false);
+		DisplayObjectContainer_addChild((DisplayObjectContainer *)holder, (DisplayObject *)seen);
+		const Matrix at = {5, 0, 0, 2, 100, 40};
+		DisplayObject_drawOnto((DisplayObject *)holder, sheet, true, (Matrix *)&at, false, NULL, NULL, NULL, false);
+		if (!wasPacked || face->pixels != NULL) {
+			printf("kind %d: the picture drawn into it %s\n", kind, wasPacked ? "was unpacked" : "was not packed");
+			fails++;
+		}
+		DisplayObject_drawOnto((DisplayObject *)holder, plain, true, (Matrix *)&at, false, NULL, NULL, NULL, false);
+		fails += shown < 3000;
+		fails += sheet_differ("the picture", sheet, plain);
+	}
+	if (fails) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @sheet_small: a screen that shows 0.4 pixels for one of the stage. A picture of 1701x701 that the program draws is kept at half its
+   size (flash.h BitmapData.small): shown at 0.4 by a Bitmap and as a fill it looks like the whole one, a pixel that is read is right,
+   and what is written after that as well */
+static TEST_NOINLINE uint32_t small_far(const char *what, const BitmapData *a, const BitmapData *b)
+{
+	uint64_t sum = 0;
+	for (int y = 0; y < a->height; y++) {
+		for (int x = 0; x < a->width; x++) {
+			const uint32_t p = BitmapData_getPixel32(a, x, y), q = BitmapData_getPixel32(b, x, y);
+			for (int s = 0; s < 32; s += 8) {
+				sum += (uint32_t)abs((int)(p >> s & 255) - (int)(q >> s & 255));
+			}
+		}
+	}
+	const uint32_t far = (uint32_t)(sum * 100 / 4 / ((uint64_t)a->width * (uint64_t)a->height));
+	printf("%s: %u hundredths of a step a channel apart\n", what, (unsigned)far);
+	return far;
+}
+static int check_sheet_small(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	int fails = 0;
+	for (int kind = 0; kind < 2; kind++) { /* transparent, opaque */
+		const uint32_t back = kind == 1 ? 0xFF204060u : 0;
+		BitmapData *sheet = BitmapData_new(1701, 701, kind == 0, back), *plain = BitmapData_new(1701, 701, kind == 0, back);
+		(void)BitmapData_pixelsNow(plain);
+		Sprite *figure = sheet_figure();
+		BitmapData_screenFit = 0.4;
+		for (int n = 0; n < 2; n++) { /* twice: the second goes onto the first */
+			const Matrix m = {n == 0 ? 40 : 9, 0, 0, n == 0 ? 30 : 9, 20.4 + 300 * n, 10.7 + 200 * n};
+			DisplayObject_drawOnto((DisplayObject *)figure, sheet, true, (Matrix *)&m, false, NULL, NULL, NULL, false);
+			DisplayObject_drawOnto((DisplayObject *)figure, plain, true, (Matrix *)&m, false, NULL, NULL, NULL, false);
+		}
+		if (sheet->pixels != NULL || sheet->packed != NULL || !sheet->away) {
+			printf("kind %d: the picture has its whole size\n", kind);
+			fails++;
+		}
+		BitmapData *view[2][2];
+		for (int k = 0; k < 2; k++) {
+			BitmapData *of = k == 0 ? sheet : plain;
+			view[k][0] = BitmapData_new(681, 281, false, 0xFF808080u);
+			view[k][1] = BitmapData_new(681, 281, false, 0xFF808080u);
+			const Matrix at = {0.4, 0, 0, 0.4, 0, 0};
+			BitmapData_draw(view[k][0], of, &at, NULL, NULL, NULL, true);
+			Sprite *s = Sprite_new();
+			Graphics *g = Sprite_get_graphics(s);
+			Matrix put = Matrix_new();
+			put.tx = 30;
+			Graphics_beginBitmapFill(g, of, &put, true, true);
+			Graphics_drawRect(g, 30, 0, 1600, 701);
+			Graphics_endFill(g);
+			DisplayObject_drawOnto((DisplayObject *)s, view[k][1], true, (Matrix *)&at, false, NULL, NULL, NULL, false);
+		}
+		fails += small_far("as a Bitmap", view[0][0], view[1][0]) > 300;
+		fails += small_far("as a fill", view[0][1], view[1][1]) > 300;
+		if (!sheet->away && fails == 0) {
+			printf("kind %d: shown, it got its whole size\n", kind);
+			fails++;
+		}
+		fails += small_far("read", sheet, plain) > 400;
+		BitmapData_fillRect(sheet, Rectangle_new(100, 100, 50, 50), 0xFF00FF00u);
+		if (BitmapData_getPixel32(sheet, 120, 120) != 0xFF00FF00u || sheet->away) {
+			printf("kind %d: written after it: wrong\n", kind);
+			fails++;
+		}
+		/* a copy of one that was never read */
+		BitmapData *other = BitmapData_new(1701, 701, kind == 0, back), *part = BitmapData_new(300, 200, true, 0), *is = BitmapData_new(300, 200, true, 0);
+		const Matrix m = {40, 0, 0, 30, 20.4, 10.7};
+		DisplayObject_drawOnto((DisplayObject *)figure, other, true, (Matrix *)&m, false, NULL, NULL, NULL, false);
+		BitmapData_copyPixels(part, other, Rectangle_new(700, 80, 300, 100), Point_new(0, 0), false);
+		BitmapData_copyPixels(is, plain, Rectangle_new(700, 80, 300, 100), Point_new(0, 0), false);
+		fails += small_far("copied", part, is) > 400;
+		BitmapData_screenFit = 1;
+	}
+	if (fails) {
 		return 1;
 	}
 	printf("ok\n");

@@ -167,7 +167,7 @@ typedef struct As3Class {
 	const void *gvt;
 	const As3GcRef *gcRefs; /* NULL: conservative scan; non-NULL: exact refs (may have gcRefCount == 0) */
 	uint16_t gcRefCount;
-	const char *package; /* only of a class whose name another package's class has too ("": the empty one); else NULL */
+	const char *qualified; /* "package::Name", what getQualifiedClassName says; NULL: a class of the empty package */
 } As3Class;
 
 /* First field of every translated object. */
@@ -288,11 +288,11 @@ extern uint32_t as3_gc_spareMade; /* blocks made there so far */
 /* engine: give back what can be made again (caches), called when memory ran out, before the last try */
 extern void (*as3_gc_squeeze_hook)(void);
 /* platform: no room after that either, the next thing is OUT OF MEMORY: objects the program can make again let go of (it may run
-   translated code; not called inside itself). true: some were, a collection and one more try follow. Asked with step 0, then,
+   translated code; not called inside itself). true: some were, a collection and one more try follow. Asked with step 3, then 0, then,
    when that made no room, with step 2 (a few times, while it helps) and with step 1; as3_gc_last_done: after step 1, the block that found no room is made */
 extern bool (*as3_gc_last_hook)(int step);
-/* for step 2: a large block of numbers, or NULL when there is no room (never a collection, never OUT OF MEMORY) */
-void *as3_gc_try_atomic(size_t size);
+/* for step 2: a block (atomic: of numbers), or NULL when there is no room (never a collection, never OUT OF MEMORY) */
+void *as3_gc_try(size_t size, bool atomic);
 /* inside the hook: did the stack or a register hold an address in from .. to when the block was asked for? What a function
    that waits for the block works on must stay */
 bool as3_gc_on_stack(const void *from, const void *to);
@@ -357,6 +357,7 @@ extern bool as3_gc_nursery;        /* the platform: young blocks and minor colle
 extern bool as3_gc_failTables;     /* tests (@weak_full, @final_full): the weak and finalizer tables cannot grow */
 extern bool as3_gc_tablesNeedReserve; /* tests (@gc_table_reserve): the collector's tables cannot grow while any of its reserves (the reserve, the table reserve) is held: both must be given up */
 extern bool as3_gc_failBig;         /* tests (@heap_region): malloc has no room for a large block */
+extern bool as3_gc_failPool;        /* tests (@gc_pool_last): the pool finds no room to grow */
 extern bool as3_gc_noPageIndex;    /* tests (run_tests.py @find_nopage): the marking without its page index */
 extern bool as3_gc_remembering;    /* nursery on and no major marking (as3gc.c) */
 extern size_t as3_gc_nurseryBytes; /* a minor collection after this many young bytes */

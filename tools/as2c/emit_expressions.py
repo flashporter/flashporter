@@ -11,6 +11,19 @@ from parse import Node
 # C types of a key that is always a place a[i] can be: List_get (emit_expressions.py list_index_get)
 INT_KEY_CT = ("int32_t", "int", "int16_t", "uint16_t", "uint8_t")
 
+JOINED_KEY = re.compile(r'AS3_CAT\(("(?:[^"\\]|\\.)*"), as3_num_str\((.*)\)\)$', re.S)  # o["name" + a number]
+
+
+def closes_at_end(c):
+    """are the brackets of this C expression its own (none closed that it did not open)?"""
+    depth = 0
+    for ch in re.sub(r'"(?:[^"\\]|\\.)*"', "", c):
+        depth += (ch == "(") - (ch == ")")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
 class EmitExpressions:
     def dyn_site(self):
         """a new As3DynSite for a dynamic access: declared once for the class (emit_class), named _dxN"""
@@ -337,6 +350,9 @@ class EmitExpressions:
         if tn in self.w.classes and self.w.classes[tn].interface:
             return E("as3_as_%s(%s)" % (tn, self.inst(v)), tn, tn + " *")
         if tn in VALUE_STRUCTS or (tn in self.w.classes and self.w.classes[tn].engine and not self.w.classes[tn].builtin and (tn + "_class") not in self.w.cnames):
+            vct = v.ct or self.ctype(v.t)
+            if tn in VALUE_STRUCTS and (vct == "Any" or self.value_base(vct) is not None):
+                return E(self.conv(v, tn, tn + " *"), tn, tn + " *")
             return E("((%s *)%s)" % (tn, self.conv(v, "*ptr", "void *")), tn, tn + " *")  # no class object in C: a plain cast
         if tn in self.w.classes and not self.w.classes[tn].builtin:
             return E("AS3_AS(%s, %s)" % (self.inst(v), tn), tn, tn + " *")
@@ -775,6 +791,9 @@ class EmitExpressions:
             return E("as3_str_charAt(%s, %s)" % (obj.c, self.conv(idx, "int", "int32_t")), "String")
         if oct_ == "As3Dict *":
             return E("Dict_get(%s, %s)" % (obj.c, self.conv(idx, "*", "Any")), "*", "Any")
+        joined = JOINED_KEY.match(idx.c)
+        if joined and closes_at_end(joined.group(2)):
+            return E("dyn_index_joined(%s, %s, %s, %s)" % (self.scope_c(), self.conv(obj, "*", "Any"), joined.group(1), joined.group(2)), "*", "Any")
         return E("dyn_index_in(%s, %s, %s)" % (self.scope_c(), self.conv(obj, "*", "Any"), self.conv(idx, "*", "Any")), "*", "Any")
 
     # ---- assignment
@@ -811,7 +830,7 @@ class EmitExpressions:
                 if len(parts) >= 2:
                     own = self.string_own(te.c)
                     return E("%s = AS3_CAT_OWN(&%s, %s)" % (te.c, own, ", ".join(parts)), te.t, tct, kind="assign")
-            if self.simple_lvalue(target, te) and tct in NUM_CT and binop in ("+", "-", "*", "/"):
+            if self.simple_lvalue(target, te) and tct in NUM_CT and binop in ("+", "-", "*", "/") and not self.is_shown_field(target):
                 v = self.expr(n.value)
                 vct = v.ct or self.ctype(v.t)
                 # int += int: the same low 32 bits as AS3's int(i + j) (the builds use -fwrapv).
@@ -994,7 +1013,11 @@ class EmitExpressions:
             obj_c = self.field_object(te.c, self.cls.name)
         elif target.kind == "Member" and target.object.kind != "Super":
             obj_c = self.field_object(te.c, self.expr(target.object).t)
-        return E(self.wb_assign(te.c, tct, self.conv(v, te.t, tct), self.in_block(target), obj_c), te.t, tct, kind="assign")
+        value_c = self.conv(v, te.t, tct)
+        store = self.wb_assign(te.c, tct, value_c, self.in_block(target), obj_c)
+        if self.is_shown_field(target):
+            store = self.shown_store(target, te.c, tct, value_c, store)
+        return E(store, te.t, tct, kind="assign")
 
     def x_CText(self, n):
         return E(n.c, n.t, n.ct)

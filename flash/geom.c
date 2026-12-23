@@ -261,3 +261,29 @@ bool As3_geomCall(Any object, const char *name, int argc, const Any *argv, Any *
 	}
 	return object.tag == ANY_T_POINT ? point_call(object.u.p, name, argc, argv, out) : rectangle_call(object.u.p, name, argc, argv, out);
 }
+
+/* ---- objects of the classes that extend these ---------------------------------------------- */
+
+static void *struct_inside(Any value, const As3Class *klass)
+{
+	void *p = any_to_obj(value);
+	if (value.tag == ANY_T_OBJ && p != NULL && as3_is(p, klass)) {
+		return (char *)p + offsetof(PointObject, x); /* after the class, in all of them alike */
+	}
+	return p;
+}
+
+void *any_to_Point(Any value)
+{
+	return struct_inside(value, &Point_class);
+}
+
+void *any_to_Rectangle(Any value)
+{
+	return struct_inside(value, &Rectangle_class);
+}
+
+void *any_to_ColorTransform(Any value)
+{
+	return struct_inside(value, &ColorTransform_class);
+}

@@ -49,6 +49,7 @@ LARGE_AREA = 1024 * 512  # any export: larger ones are tiles too, as is a side o
 # (Monster Evolution's grounds are 5400x1687: 9 MB in one block, and 40 MB read in one frame, 2026-12-22)
 TILE_AREA = 256 * 256  # compact: a larger picture is tiles, so no block is over 256 KB (at 64 MB Lume had 12 MB free and no 440 KB hole)
 MAX_SCALE = 3.0  # a picture is drawn at the largest scale it is placed with, at least 1, at most this
+SCREEN_AREA = 256 * 256  # ADAPTATION: a picture of more pixels has only those the 3DS's screen can show (screen_scale)
 
 
 class TimelineError(ValueError):
@@ -721,12 +722,27 @@ def stub(swf_path, base):
     return b"FWS" + raw[3:4] + struct.pack("<I", 8 + len(rest)) + rest
 
 
-def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False, whole=(), more=(), renamed=None):
+def screen_scale(swf, char, scale, reached, fit):
+    """the scale of a picture that is larger than SCREEN_AREA at `scale`: the largest it is placed with (`reached`; at least
+    half, the code may enlarge it) times `fit`, the pixels of the screen for one of the stage when the stage fills it.
+    Alter's ground, 2024x1446 pixels, is placed at 0.75 on a stage of 700x500: 12 MB for 230 thousand pixels seen"""
+    if char in swf.m.shapes:
+        left, right, top, bottom = swf.m.shapes[char].bounds
+        area = (right - left) * (bottom - top) / 400.0
+    else:
+        area = swf.m.bitmaps[char].width * swf.m.bitmaps[char].height
+    if area * scale * scale <= SCREEN_AREA:
+        return scale
+    return min(scale, max(0.5, reached) * fit)
+
+
+def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False, whole=(), more=(), renamed=None, screen=(400, 240)):
     """writes out_dir/timeline.bin and its pictures; -> {"sprites": n, "pictures": n, ...}. With sounds_dir the
     MP3 of every sound a frame starts is written there as <sound id>.mp3 (tools/port.py makes them .dsp).
     whole: the characters that stay one picture in a compact export (a language has its own copy of them).
     more: [(path, base)] the SWFs embedded in the game's code (bases)
-    renamed: {base: {a name in that SWF: its name in the sources}} (field_name)"""
+    renamed: {base: {a name in that SWF: its name in the sources}} (field_name)
+    screen: the pixels the stage is shown in (screen_scale)"""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     written = set()  # the names of this run's pictures and videos
@@ -734,7 +750,7 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False, whole=
     stage = None
     for path, base in [(swf_path, 0), *more]:
         size = export_movie(path, base, out_dir, records, count, written, warn, sounds_dir, compact, whole,
-                            (renamed or {}).get(base))
+                            (renamed or {}).get(base), screen, stage)
         stage = stage or size
     # what an earlier run wrote and this one did not (a picture that is tiles now) goes: it stayed in the game's package
     for old in out_dir.iterdir():
@@ -744,8 +760,8 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False, whole=
     return count
 
 
-def export_movie(swf_path, base, out_dir, records, count, written, warn, sounds_dir, compact, whole, renamed=None):
-    """one SWF's characters, `base` added to their ids -> its stage's (width, height)"""
+def export_movie(swf_path, base, out_dir, records, count, written, warn, sounds_dir, compact, whole, renamed, screen, stage):
+    """one SWF's characters, `base` added to their ids -> its stage's (width, height). stage: the first SWF's, None for it"""
     swf = Swf(swf_path)
     for error in swf.errors:
         warn("  [warn] timeline: %s" % error)
@@ -768,6 +784,8 @@ def export_movie(swf_path, base, out_dir, records, count, written, warn, sounds_
         if char in m.shapes:
             m.shapes[char] = all_filled(m.shapes[char])
     used = set()
+    shown_in = stage or (m.width, m.height)
+    fit = max(screen[0] / max(1, shown_in[0]), screen[1] / max(1, shown_in[1]))
     for char in sorted(reached):
         cid = char + base  # its number in the game's files
         kind, data = NOTHING, b""
@@ -840,6 +858,8 @@ def export_movie(swf_path, base, out_dir, records, count, written, warn, sounds_
                             width, height = bitmap.width, bitmap.height
                         scale = min(1.0, 3072 / max(1, width, height),
                                     math.sqrt(2097152 / max(1, width * height)))
+                    elif cid not in whole:
+                        scale = screen_scale(swf, char, scale, reached[char], fit)
                     picture = shape_picture(swf, char, scale, 1 if compact else 4)
                     if char in m.shapes:
                         form = hit_area(m.shapes[char], m.bitmaps, scale)

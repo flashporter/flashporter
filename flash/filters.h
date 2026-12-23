@@ -11,6 +11,19 @@ void GraphicsRaster_triangle(BitmapData *dst, const Number v[6], const BitmapDat
 void GraphicsRaster_fillPolygon(BitmapData *target, struct As3List *pts, struct As3List *fill, struct As3List *m, struct As3List *ct);
 /* the fill is drawn by the GPU itself when target is recorded (flash/raster.c) */
 void GraphicsRaster_stageBitmap(BitmapData *bd);
+uint32_t GraphicsRaster_displayStamp(void);
+struct As3Object *GraphicsRaster_shownAt(uint32_t stamp);
+bool GraphicsRaster_shownWhole(uint32_t stamp);
+uint32_t GraphicsRaster_shownKept(void);
+/* flash/bitmap_sheet.h, for DisplayObject.drawOnto */
+BitmapData *GraphicsRaster_smallOf(BitmapData *target);
+void GraphicsRaster_smallDrawn(BitmapData *target);
+bool GraphicsRaster_sheets(BitmapData *target);
+BitmapData *GraphicsRaster_sheetPart(BitmapData *target, Number l, Number t, Number r, Number b);
+int32_t GraphicsRaster_sheetX(void);
+int32_t GraphicsRaster_sheetY(void);
+bool GraphicsRaster_sheetBack(BitmapData *target, BitmapData *part, int32_t x, int32_t y);
+bool GraphicsRaster_sheetStrip(BitmapData *target, BitmapData *part, int32_t x, int32_t y);
 BitmapData *GraphicsRaster_maskLayer(BitmapData *target, int32_t w, int32_t h);
 void GraphicsRaster_maskDone(BitmapData *layer);
 BitmapData *GraphicsRaster_filterLayer(BitmapData *target, int32_t w, int32_t h);

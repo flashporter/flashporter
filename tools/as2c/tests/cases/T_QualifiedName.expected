@@ -1,0 +1,10 @@
+casepkg3::OnlyHere OnlyHere casepkg3::OnlyHere
+T_QualifiedName T_QualifiedName
+flash.display::Sprite flash.display::MovieClip flash.events::Event
+flash.geom::Point flash.geom::Rectangle
+flash.geom::Point flash.display::BitmapData flash.utils::ByteArray
+Array Object String Boolean
+casepkg3::CaseSame flash.display::Sprite null
+[object OnlyHere] [class OnlyHere] [object Sprite]
+true true true
+casepkg3::OnlyHere casepkg3::CaseSame casepkg3::OnlyHere

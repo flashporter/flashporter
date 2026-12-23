@@ -165,6 +165,39 @@ static inline double turb_noise2(const Turbulence *T, int channel, const TurbAxi
 	return lerp(cy->s, a, b);
 }
 
+/* One channel of a whole row, 0 .. 255 a column: the octaves' noise2 added up. Along a row the columns of a lattice cell share the
+   two gradients at each side and the row's place between them, so the rows are mixed once a cell and a pixel is two products and one
+   mix. Happy Wheels' menu makes two pictures of 900x500 with ten octaves and two channels: 6.8 s at noise2 for each pixel (Azahar,
+   2026-12-23). The same sum in another order of doubles: @noise_same has the same pixels */
+static void turb_row(const Turbulence *T, int channel, const TurbAxis *cols, size_t columns, uint32_t octaves, const TurbAxis *rows,
+	bool fractal, double *sum, uint8_t *out)
+{
+	memset(sum, 0, columns * sizeof *sum);
+	double part = 1;
+	for (uint32_t o = 0; o < octaves; o++, part *= 0.5) {
+		const TurbAxis *cx = cols + o, *cy = rows + o;
+		int b0 = -1, b1 = -1;
+		double left = 0, leftAt = 0, right = 0, rightAt = 0;
+		for (size_t k = 0; k < columns; k++, cx += octaves) {
+			if (cx->b0 != b0 || cx->b1 != b1) {
+				b0 = cx->b0, b1 = cx->b1;
+				const double *q0 = T->gradient[channel][T->latticeSelector[b0 + cy->b0]], *q1 = T->gradient[channel][T->latticeSelector[b0 + cy->b1]];
+				double a = cy->r0 * q0[1], b = cy->r1 * q1[1];
+				left = lerp(cy->s, q0[0], q1[0]), leftAt = lerp(cy->s, a, b);
+				q0 = T->gradient[channel][T->latticeSelector[b1 + cy->b0]], q1 = T->gradient[channel][T->latticeSelector[b1 + cy->b1]];
+				a = cy->r0 * q0[1], b = cy->r1 * q1[1];
+				right = lerp(cy->s, q0[0], q1[0]), rightAt = lerp(cy->s, a, b);
+			}
+			const double u = cx->r0 * left + leftAt, v = cx->r1 * right + rightAt, n = lerp(cx->s, u, v);
+			sum[k] += (fractal ? n : fabs(n)) * part;
+		}
+	}
+	for (size_t k = 0; k < columns; k++) {
+		const double v = fractal ? (sum[k] * 255 + 255) / 2 : sum[k] * 255;
+		out[k] = v < 0 ? 0 : v > 255 ? 255 : (uint8_t)(v + 0.5);
+	}
+}
+
 void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32_t numOctaves, int32_t randomSeed,
 	bool stitch, bool fractalNoise, uint32_t channelOptions, bool grayScale, const Point *offsets, uint32_t offsetCount)
 {
@@ -212,12 +245,19 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 	int channels[4] = {(channelOptions & 1) != 0, (channelOptions & 2) != 0, (channelOptions & 4) != 0, (channelOptions & 8) != 0};
 	/* GPU adapter: a ripple map read by the GPU strips needs every (Gpu_waterSeg / 2)-th column */
 	int32_t step = Gpu_recording && self->gpuSparse >= 0 ? Gpu_waterSeg / 2 : 1, first = 0;
-	if (numOctaves > 32) { /* further ones add less than the last bit */
-		numOctaves = 32;
+	/* ADAPTATION: Flash adds every octave. The ones after the eighth together change a channel by less than one of its 255 steps, and
+	   they are the slow ones (their lattice cells are a few pixels wide): Happy Wheels asks for ten in two pictures of 900x500 */
+	if (numOctaves > 8) {
+		numOctaves = 8;
 	}
 	size_t columns = (size_t)((self->width - first + step - 1) / step);
 	TurbAxis *cols = malloc(sizeof(TurbAxis) * (columns * numOctaves + 1)), rows[32];
-	if (cols == NULL) {
+	double *sum = malloc(columns * sizeof *sum + 1);
+	uint8_t *line = malloc(columns * 4 + 1); /* a row of each channel */
+	if (cols == NULL || sum == NULL || line == NULL) {
+		free(cols);
+		free(sum);
+		free(line);
 		return;
 	}
 	for (uint32_t o = 0; o < numOctaves; o++) {
@@ -248,53 +288,33 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 			}
 			continue;
 		}
-		for (int32_t x = first; x < self->width; x += step, col += numOctaves) {
-			uint32_t value[4] = {0, 0, 0, 255};
-			if (grayScale) {
-				double sum = 0, part = 1;
-				for (uint32_t o = 0; o < numOctaves; o++) {
-					double n = turb_noise2(&T, 0, &col[o], &rows[o]);
-					sum += (fractalNoise ? n : fabs(n)) * part;
-					part *= 0.5;
-				}
-				double v = fractalNoise ? (sum * 255 + 255) / 2 : sum * 255;
-				uint32_t grey = v < 0 ? 0 : v > 255 ? 255 : (uint32_t)(v + 0.5);
-				value[0] = value[1] = value[2] = grey;
-				if (channels[3]) {
-					sum = 0, part = 1;
-					for (uint32_t o = 0; o < numOctaves; o++) {
-						double n = turb_noise2(&T, 1, &col[o], &rows[o]);
-						sum += (fractalNoise ? n : fabs(n)) * part;
-						part *= 0.5;
-					}
-					v = fractalNoise ? (sum * 255 + 255) / 2 : sum * 255;
-					value[3] = v < 0 ? 0 : v > 255 ? 255 : (uint32_t)(v + 0.5);
-				}
-			} else {
-				/* Flash numbers the noise channels in the order the selected channels are visited: a bitmap with
-				   only green selected uses channel 0's gradients, not channel 1's */
-				int chan = 0;
-				for (int c = 0; c < 4; c++) {
-					if (!channels[c]) {
-						continue;
-					}
-					double sum = 0, part = 1;
-					for (uint32_t o = 0; o < numOctaves; o++) {
-						double n = turb_noise2(&T, chan, &col[o], &rows[o]);
-						sum += (fractalNoise ? n : fabs(n)) * part;
-						part *= 0.5;
-					}
-					double v = fractalNoise ? (sum * 255 + 255) / 2 : sum * 255;
-					value[c] = v < 0 ? 0 : v > 255 ? 255 : (uint32_t)(v + 0.5);
-					chan++;
-				}
+		const uint8_t *made[4] = {NULL, NULL, NULL, NULL};
+		/* Flash numbers the noise channels in the order the selected channels are visited: a bitmap with
+		   only green selected uses channel 0's gradients, not channel 1's */
+		int chan = 0;
+		for (int c = 0; c < 4; c++) {
+			if (grayScale ? c != 0 && c != 3 : !channels[c]) {
+				continue;
 			}
-			if (!self->transparent || !channels[3]) {
-				value[3] = 255;
+			if (c == 3 && (!channels[3] || !self->transparent)) {
+				continue;
 			}
-			self->pixels[y * self->width + x] = value[3] << 24 | value[0] << 16 | value[1] << 8 | value[2];
+			turb_row(&T, chan, cols, columns, numOctaves, rows, fractalNoise, sum, line + (size_t)c * columns);
+			made[c] = line + (size_t)c * columns;
+			chan++;
+		}
+		if (grayScale) {
+			made[1] = made[2] = made[0];
+		}
+		uint32_t *out = self->pixels + (size_t)y * (size_t)self->width;
+		size_t k = 0;
+		for (int32_t x = first; x < self->width; x += step, k++) {
+			out[x] = (made[3] != NULL ? (uint32_t)made[3][k] << 24 : 0xFF000000u) | (made[0] != NULL ? (uint32_t)made[0][k] << 16 : 0) |
+				(made[1] != NULL ? (uint32_t)made[1][k] << 8 : 0) | (made[2] != NULL ? made[2][k] : 0);
 		}
 	}
+	free(sum);
+	free(line);
 	free(cols);
 }
 

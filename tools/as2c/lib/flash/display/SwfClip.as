@@ -104,7 +104,7 @@ package flash.display
 			var k:int;
 			_target.keepsLayers();
 			var above:String = DisplayObject.blendFromAbove;
-			if (_target.blendMode != "normal" && _target.blendMode != "layer")
+			if (_target.blendMode != "normal" && _target.blendMode != "layer" && DisplayObject.blendDone != _target)
 				DisplayObject.blendFromAbove = _target.blendMode;
 			var mx:Matrix = DisplayObject._scratchMx;
 			for (k = 0; k < count; k++) {

@@ -56,6 +56,8 @@ GENERATED_NAME = re.compile(r"^_(t|s|ds|i|l|lbl|table|try)\d+$")
 NUM_CT = ("int32_t", "uint32_t", "Number", "double", "float", "int", "unsigned", "uint8_t", "int16_t", "uint16_t", "int64_t")
 
 VALUE_STRUCTS = {"Point", "Rectangle", "Matrix", "ColorTransform"}
+# the struct inside an object of a class that extends one of them (flash/flash.h POINT_FIELDS...: the class pointer comes first)
+VALUE_PART = {"Point": "point_", "Rectangle": "rect_", "ColorTransform": "colorTransform_"}
 
 def cstr(s):
     out = []

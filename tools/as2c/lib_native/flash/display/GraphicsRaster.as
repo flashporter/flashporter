@@ -10,6 +10,24 @@ package flash.display
 		public static function strokeLine(target:BitmapData, x0:int, y0:int, x1:int, y1:int, c:uint):Boolean { return false; }
 		// flash/raster.c: a Bitmap shows bd (flash/gpu.c Gpu_stageBitmap: it may be the game's canvas)
 		public static function stageBitmap(bd:BitmapData):void {}
+		// a number that changes with every write to a field of a display object or a Graphics (as3/as3rt.h as3_displayStamp)
+		public static function displayStamp():uint { return 0; }
+		// the object whose number was written as displayStamp became `stamp`, one of the last shownKept(); null: anything may have changed
+		public static function shownAt(stamp:uint):Object { return null; }
+		public static function shownKept():uint { return 0; }
+		public static function shownWhole(stamp:uint):Boolean { return false; } // it was no number: anything of that object may have changed
+		// flash/bitmap_sheet.h: once memory has run out, a large picture without pixels gets none for a small drawing: it goes into
+		// a part (its place in sheetX, sheetY, read at once), and sheetBack puts that back (false: it reached the part's edge, nothing changed)
+		public static function sheets(target:BitmapData):Boolean { return false; }
+		// flash/bitmap_sheet.h: the half as large picture that a very large one is kept as (null: it is not); smallDrawn: it was drawn into
+		public static function smallOf(target:BitmapData):BitmapData { return null; }
+		public static function smallDrawn(target:BitmapData):void {}
+		public static function sheetPart(target:BitmapData, l:Number, t:Number, r:Number, b:Number):BitmapData { return null; }
+		public static function sheetX():int { return 0; }
+		public static function sheetY():int { return 0; }
+		public static function sheetBack(target:BitmapData, part:BitmapData, x:int, y:int):Boolean { return false; }
+		// one of several parts of a drawing: it may go on beyond this one's edge
+		public static function sheetStrip(target:BitmapData, part:BitmapData, x:int, y:int):Boolean { return false; }
 		// flash/gpu.c Gpu_maskLayer: an empty picture on the GPU, at least w x h, for this frame; null: none (renderClipped)
 		public static function maskLayer(target:BitmapData, w:int, h:int):BitmapData { return null; }
 		// a layer whose picture has been used (its commands are recorded): free for the next mask in the same frame

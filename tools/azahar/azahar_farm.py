@@ -38,7 +38,7 @@ def find_azahar():
     sys.exit("azahar_farm: no unpacked Azahar in Downloads (--azahar FOLDER)")
 
 
-def make_window(farm, n, source, stereo):
+def make_window(farm, n, source, stereo, speed=0, picture=None):
     """the copy number n: the program copied once, settings from the user's own with this window's folders"""
     at = farm / ("w%d" % n)
     if not (at / "azahar.exe").exists():
@@ -50,9 +50,10 @@ def make_window(farm, n, source, stereo):
             shutil.copytree(mine / d, user / d)
     (user / "config").mkdir(parents=True, exist_ok=True)
     (user / "sdmc/3ds").mkdir(parents=True, exist_ok=True)
-    want = {"sdmc_directory": (user / "sdmc").as_posix() + "/", "nand_directory": (user / "nand").as_posix() + "/", "frame_limit": "0",
+    want = {"sdmc_directory": (user / "sdmc").as_posix() + "/", "nand_directory": (user / "nand").as_posix() + "/", "frame_limit": str(speed),
             "use_vsync": "false", "use_gdbstub": "false", "render_3d": "1" if stereo else "0", "check_for_update_on_start": "false",
             "volume": "0", "layout_option": "0", "confirmClose": "false", "firstStart": "false"}
+    want.update({"software": {"graphics_api": "0"}, "native": {"resolution_factor": "1"}}.get(picture, {}))
     lines = []
     for line in (mine / "config/qt-config.ini").read_text(encoding="utf-8-sig", errors="replace").splitlines():
         key = line.split("=")[0]
@@ -204,6 +205,9 @@ def main():
     ap.add_argument("--flat", action="store_true", help="without 3D (default: the 3D slider at its end, both eyes drawn)")
     ap.add_argument("--script", default="", help="these scripts instead of the game's own: a run for each")
     ap.add_argument("--every", type=int, default=0, help="a picture of both screens every so many frames, all in sheet_1.png ... (LOOK at them)")
+    ap.add_argument("--speed", type=int, default=0, help="per cent of a console's; 0: as fast as it goes. 100 to time waits for files and sounds")
+    ap.add_argument("--picture", choices=("software", "native"), help="software: Azahar draws on the CPU, from the console's memory byte by "
+                    "byte (slow, but no texture of its own that may be an old one: is a wrong picture ours or Azahar's?); native: the console's resolution")
     ap.add_argument("--stall", type=int, default=60)
     ap.add_argument("--longest", type=int, default=600, help="seconds for one run at most")
     ap.add_argument("--farm", type=Path, required=True, help="the folder for the windows' copies")
@@ -225,7 +229,7 @@ def main():
 
     def window(n):
         time.sleep(n)
-        at = make_window(a.farm, n, source, not a.flat)
+        at = make_window(a.farm, n, source, not a.flat, a.speed, a.picture)
         while True:
             with lock:
                 if not work:

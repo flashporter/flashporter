@@ -438,11 +438,35 @@ package flash.display
 		override public function renderTree(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			var above:String = blendFromAbove;
-			if (blendMode != "normal" && blendMode != "layer")
+			if (blendMode != "normal" && blendMode != "layer" && blendDone != this)
 				blendFromAbove = blendMode;
 			drawContent(target, m, ct);
 			renderRange(target, m, ct, 0, _children.length);
 			blendFromAbove = above;
+		}
+
+		// DisplayObject.renderBlended: where the children that cut are to be seen. false: there is none
+		override public function renderLayered(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
+		{
+			var l:Number = Infinity, t:Number = Infinity, r:Number = -Infinity, b:Number = -Infinity;
+			var any:Boolean = false;
+			for (var i:int = 0; i < _children.length; i++) {
+				var c:DisplayObject = _children[i];
+				if ((c.blendMode != "erase" && c.blendMode != "alpha") || !c.visible || c.alpha <= 0 || c.isMaskObject())
+					continue;
+				var cm:Matrix = c.matrixInTo(m, new Matrix());
+				var at:Array = c.boundsThrough([cm.a, cm.b, cm.c, cm.d, cm.tx, cm.ty]);
+				if (at == null)
+					continue;
+				any = true;
+				l = Math.min(l, at[0]);
+				t = Math.min(t, at[1]);
+				r = Math.max(r, at[2]);
+				b = Math.max(b, at[3]);
+			}
+			if (any)
+				renderGroup(target, m, ct, l, t, r, b);
+			return any;
 		}
 
 		// the children from up to to, as renderTree draws them (the caller has set blendFromAbove)
@@ -466,7 +490,7 @@ package flash.display
 					c.renderClipped(target, nm, nct);
 				else if (c.filters != null && c.filters.length > 0)
 					c.renderFiltered(target, nm, nct);
-				else
+				else if (c.blendMode == "normal" || !c.renderBlended(target, nm, nct))
 					c.renderTree(target, nm, nct);
 				if (deep)
 					NativePicture.stereoLeave(was);

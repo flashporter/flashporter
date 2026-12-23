@@ -971,13 +971,61 @@ static int check_gc_nursery_untouched(int argc, char **argv)
 	return 0;
 }
 
+static uintptr_t **tightRoots;
+
+/* @gc_pool_last (2026-12-23): a small block finds no room for a new chunk: the pictures are given away for it too (as3.h as3_gc_last_hook).
+   Before, only for a large block: here the program ended, OUT OF MEMORY, though much could have been read again */
+static int poolLastAsked, poolLastBack;
+static bool pool_last_room(int step)
+{
+	poolLastAsked++;
+	as3_gc_failPool = step != 1;
+	return step == 1;
+}
+static void pool_last_back(void)
+{
+	poolLastBack++;
+	as3_gc_collect(); /* (the pictures' reading may) */
+}
+static int check_gc_pool_last(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { MANY = 40000 };
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&tightRoots, sizeof tightRoots);
+	as3_gc_enabled = true;
+	as3_gc_nursery = as3_gc_remembering = false;
+	tightRoots = as3_gc_alloc(MANY * sizeof *tightRoots, 0);
+	as3_gc_last_hook = pool_last_room, as3_gc_last_done = pool_last_back;
+	for (int i = 0; i < MANY; i++) {
+		as3_gc_failPool = i >= MANY / 2 && poolLastAsked == 0;
+		uintptr_t *p = as3_gc_alloc(48, 0);
+		if (p[0] != 0 || p[5] != 0) {
+			printf("not zeroed\n");
+			return 1;
+		}
+		p[0] = (uintptr_t)i;
+		AS3_STORE_WB(uintptr_t *, tightRoots[i], p);
+	}
+	as3_gc_last_hook = NULL, as3_gc_last_done = NULL;
+	for (int i = 0; i < MANY; i++) {
+		if (tightRoots[i][0] != (uintptr_t)i) {
+			printf("block %d was handed out again\n", i);
+			return 1;
+		}
+	}
+	bool good = poolLastAsked == 6 && poolLastBack == 1; /* steps 3, 0, 2, 2, 2, 1 */
+	printf(good ? "ok\n" : "asked %d times, read again %d times\n", poolLastAsked, poolLastBack);
+	return !good;
+}
+
 /* @gc_tight: with little memory free, young blocks take the pool's free slots before the pool grows */
 static uint32_t tight_kb;
 static uint32_t tight_free(void)
 {
 	return tight_kb;
 }
-static uintptr_t **tightRoots;
 static int check_gc_tight(int argc, char **argv)
 {
 	(void)argc, (void)argv;

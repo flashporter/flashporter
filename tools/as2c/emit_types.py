@@ -2,7 +2,7 @@
 (E carries both). A responsibility group of emit.py, mixed into Emitter; it decides no C text."""
 import re
 
-from emit_base import E, CtlTry, NUM_CT, PRIM_CT, VALUE_STRUCTS
+from emit_base import E, CtlTry, NUM_CT, PRIM_CT, VALUE_PART, VALUE_STRUCTS
 
 
 class EmitTypes:
@@ -26,6 +26,36 @@ class EmitTypes:
         if ci.interface:
             return "void *"
         return t + " *"
+
+    def value_base(self, ct):
+        """the Flash value struct that the class of a C pointer type extends (Vector2D * -> Point), or None"""
+        name = ct[:-2] if ct is not None and ct.endswith(" *") else None
+        if name is None or name in VALUE_STRUCTS or name not in self.w.classes:
+            return None
+        found = self.w.value_bases.get(name, 0)
+        if found == 0:
+            found = next((ci.name for ci in self.w.chain(name) if ci.name in VALUE_PART), None)
+            self.w.value_bases[name] = found
+        return found
+
+    def value_part(self, c, ct):
+        """an object of a class that extends Point, as a Point *: the struct inside the object, not its start, where its class
+        is (T_PointSubclass: Demons vs Fairyland's enemies walked by an angle made of a class pointer)"""
+        part = VALUE_PART[self.value_base(ct)]
+        if c == "self":
+            return "&self->%s" % part
+        if not re.match(r"^[A-Za-z_]\w*$", c):
+            tmp = self.new_tmp(ct)
+            return "((%s = %s) != NULL ? &%s->%s : NULL)" % (tmp, c, tmp, part)
+        return "(%s != NULL ? &%s->%s : NULL)" % (c, c, part)
+
+    def any_struct_fn(self, base):
+        """how a value without a type becomes a Point *: any_to_obj, or where the program has a class that extends Point, the
+        function that looks whether the value is an object of one (flash/geom.c)"""
+        if self.w.extended_values is None:
+            self.w.extended_values = {self.value_base(name + " *") for name, ci in list(self.w.classes.items())
+                                      if not ci.interface}
+        return "any_to_%s" % base if base in self.w.extended_values else "any_to_obj"
 
     def is_ptr(self, ct):
         return ct is not None and ct.endswith("*") and ct != "const char *"
@@ -124,6 +154,12 @@ class EmitTypes:
             return self.attr_list(e)
         if sct == ct:
             return c
+        base = self.value_base(sct)
+        if base is not None and c != "NULL":
+            if ct == "const char *" and self.w.find(sct[:-2], "toString") in (None, self.w.find(base, "toString")):
+                return "%s_toString(%s)" % (base, self.value_part(c, sct))  # Point's own: (x=1, y=2)
+            if ct in (base, base + " *", "const " + base + " *"):
+                return ("*" if ct == base else "") + self.value_part(c, sct)
         if sct.endswith(" *") and sct[:-2] in VALUE_STRUCTS:
             # a value struct (no class header) as a String or a Number: Flash's toString, NaN (code scan
             # KS-03: as3_obj_str / as3_obj_num read its first number as a class pointer)
@@ -185,13 +221,15 @@ class EmitTypes:
             if ct in ("As3Callback0", "As3Callback2", "As3AnimCallback"):
                 return "any_to_%s(%s)" % (ct[3:].lower(), c)
             if ct in VALUE_STRUCTS:
-                return "(*(%s *)any_to_obj(%s))" % (ct, c)
+                return "(*(%s *)%s(%s))" % (ct, self.any_struct_fn(ct), c)
             if ct == "const void *" and t == "Class":
                 return "any_to_classref(%s)" % c  # a class object or an embedded file's path
             if ct == "As3Xml *":
                 # checked: an XML object, a String parsed (XML(text)), else null. A save file's Object
                 # read as XML crashed Anodyne's Registry.patch_some_tree (load.data.stateful)
                 return "any_to_xml(%s)" % c
+            if ct.endswith(" *") and ct[:-2] in VALUE_STRUCTS and self.any_struct_fn(ct[:-2]) != "any_to_obj":
+                return "((%s)%s(%s))" % (ct, self.any_struct_fn(ct[:-2]), c)
             ci = self.w.classes.get(t)
             checked = ci is not None and ct == t + " *" and not (ci.engine or ci.builtin or ci.interface) and t not in VALUE_STRUCTS
             if (checked or (t == "Array" and ct == "As3List *")) and any(isinstance(x, CtlTry) for x in self.ctl):

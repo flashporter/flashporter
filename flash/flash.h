@@ -87,6 +87,11 @@ static inline void ColorTransform_ctor(ColorTransform *self, Number redMultiplie
 	o->alphaMultiplier = alphaMultiplier, o->redOffset = redOffset, o->greenOffset = greenOffset;
 	o->blueOffset = blueOffset, o->alphaOffset = alphaOffset;
 }
+/* a value without a type as a Point / Rectangle / ColorTransform, in a program with a class that extends it: the struct inside
+   such an object (T_PointSubclass), else the value itself. NULL: null, a number, a text */
+void *any_to_Point(Any value);
+void *any_to_Rectangle(Any value);
+void *any_to_ColorTransform(Any value);
 /* `new Point(x, y)` / `new Rectangle(...)` kept as an object reference (code translated by as2c) */
 Point *Point_alloc(Number x, Number y);
 /* flash.display.Bitmap: only the holder of a BitmapData (what `new EmbeddedImage()` gives) */
@@ -205,6 +210,8 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	bool transparent; \
 	uint32_t *pixels; /* width*height, row-major, 0xAARRGGBB unpremultiplied */ \
 	uint32_t gen;     /* bumped on every pixel write (GPU texture cache) */ \
+	uint32_t boxFrom, boxTo; /* what changed from gen boxFrom to boxTo is inside box (x0, y0, x1, y1): BitmapData_changedSince */ \
+	int16_t box[4]; \
 	void *gpu;        /* platform texture, owned by the GPU backend */ \
 	void *gpuHalf;    /* ... of this picture at half its size, for where it is drawn that small (platform/3ds/gpu.c half_wanted) */ \
 	uint32_t gpuGen;  /* gen the texture was uploaded from */ \
@@ -237,10 +244,15 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	bool stage3dMipmap; /* Stage3D texture asked for a mip chain (uploadFromBitmapData miplevel > 0) */ \
 	const char *embedName; /* embedded picture path while untouched (build-time pre-swizzled .swz lookup) */ \
 	uint32_t embedGen; /* gen of the untouched embedded pixels */ \
-	bool away;        /* its pixels were given back (Embed_rest): in its file, and its texture still on the GPU */ \
+	bool away;        /* its pixels were given back (Embed_rest): in its file, and its texture still on the GPU; or in `small` */ \
+	struct BitmapData *small; /* the picture at half its size (flash/bitmap_sheet.h BitmapData_smallOf); it is `away` then */ \
+	bool isSmall;     /* it is such a one itself */ \
 	bool texDirtyValid; /* Stage3D dynamic texture: a changed rectangle is recorded (texDirtyX/Y/W/H) */ \
 	int32_t texDirtyX, texDirtyY, texDirtyW, texDirtyH; \
 	uint8_t gpuLostTimes; /* how often no surface could be made for it (flash/gpu.c lost) */ \
+	uint32_t pixelFrame; /* the recorded frame pixels were last written one by one (flash/gpu.c Gpu_pixelsFew) */ \
+	uint16_t pixelCount; /* ... how many in it */ \
+	bool pixelsMany;  /* ... and the frame before it had too many to record */ \
 	uint32_t recGen;  /* the part of gen that drawing calls the GPU can record made (fill, copy, draw) */ \
 	uint32_t shownRec; /* recGen when it was last drawn */ \
 	bool solid;       /* last write was a fillRect over the whole bitmap */ \
@@ -402,6 +414,33 @@ void BitmapData_packIdle(void);
    without waiting for them to be idle, by squares when they have more than 256 colours. Returns how many were. Hack Slash Crawl
    draws the sheets of a dungeon, 960x960 each, in one frame: OUT OF MEMORY at the sixth with 64 MB (Azahar, 2026-12-23; T: @pack_urgent) */
 uint32_t BitmapData_packUrgent(void);
+/* before that: pictures that were unpacked to be drawn or read, whose packed form is still there and right, lose their pixels: at
+   once, without a file or any work. Happy Wheels draws its level's 56 pictures of 256x256 into its backdrops: 14 MB of pixels that
+   were looked at once, and the files were read again and again instead (Azahar, 64 MB, 2026-12-23; T: @pack_again) */
+uint32_t BitmapData_packAgain(void);
+void BitmapData_urgentSpareGive(void); /* the spare block it keeps to pack into goes back: nothing else is left */
+enum { URGENT_IN_WORK, URGENT_NO_SMALLER, URGENT_NO_ROOM, URGENT_WHYS };
+/* flash/bitmap_sheet.h: a large picture without pixels never gets them for a small drawing. Set by the first
+   BitmapData_packUrgent that packed one. sheetPart: a picture of the squares under l, t .. r, b (at *x, *y), to draw into; NULL:
+   draw into the picture itself. sheetBack: what was drawn there goes back; `whole`: false and nothing changed when the drawing
+   reached the part's edge, for one whose bounds are not sure */
+extern bool BitmapData_sheets;
+extern const struct BitmapData *BitmapData_sheetWork; /* the part that is drawn into now, or NULL */
+/* how many pixels of the screen one of the stage has (the platform); 1: not known */
+extern Number BitmapData_screenFit;
+/* a picture of more than 4 MB never gets pixels for a drawing, memory or not */
+#define SHEET_ALWAYS (1 << 20)
+#define BITMAP_SHEET(bd) (BitmapData_sheets || (bd)->isSmall || (int64_t)(bd)->width * (bd)->height > SHEET_ALWAYS)
+/* ADAPTATION: such a picture on a screen that shows no more than half of the stage's pixels each way is kept and drawn at half its
+   size, as a SWF's large pictures are (tools/swftimeline screen_scale). Happy Wheels draws eleven of them when a level starts, 38
+   million pixels: 38 s of one frame (Azahar, 2026-12-23; T: @sheet_small). NULL: not such a picture. smallFill: a fill with bd's
+   small one instead, its matrix (a, b, c, d, tx, ty) changed to it */
+struct BitmapData *BitmapData_smallOf(struct BitmapData *bd);
+const struct BitmapData *BitmapData_smallFill(const struct BitmapData *bd, Number m[6]);
+void BitmapData_smallBack(struct BitmapData *bd); /* its whole size again (Embed_back) */
+struct BitmapData *BitmapData_sheetPart(struct BitmapData *self, Number l, Number t, Number r, Number b, int32_t *x, int32_t *y);
+bool BitmapData_sheetBack(struct BitmapData *self, struct BitmapData *part, int32_t x, int32_t y, bool whole);
+extern uint32_t BitmapData_urgentLeft[URGENT_WHYS]; /* the large ones the last call left as pixels, by the reason */
 /* A packed block: [colours][the colours][an index byte a pixel]; or, for a picture of more than 256 colours,
    PACKED_SQUARES: every square of 32x32 pixels has its own 256 at most:
    [PACKED_SQUARES | colours][width][height][a square's first colour ...][the colours][an index byte a pixel].
@@ -410,9 +449,46 @@ uint32_t BitmapData_packUrgent(void);
    [flags][width][height][words in this block][the block of the rest: a pointer, PATCH_BASE][a square's place in this block,
    0 = as in the rest ...][the changed squares: its colours' number, the colours, 32x32 index bytes]. A second whole block was
    7.6 MB for the start line on that track: out of memory with 64 MB (Azahar, 2026-12-22).
+   PACKED_FINE (with PACKED_SQUARES): squares of 16x16, which never have more than 256 colours; each row of them is a block of its
+   own, so that a picture needs no large hole: [flags][width][height][0][the rows' blocks: pointers, FINE_ROWS]. A row: [its words
+   in use, FINE_HELD: another table has it too][a square's place in the row ...][the squares]. A square: [0][its one colour], or [the
+   number of colours][the colours][an index byte a pixel; half a byte for FINE_HALF colours at most], or [FINE_RAW][the pixels].
+   What BitmapData_packUrgent makes: Hack Slash Crawl's 31 sheets of drawn figures, 960x960 each, are 12.6 MB so, 110 MB as
+   pixels (2026-12-23).
+   PACKED_HELD (with PACKED_FINE): a view looks at the block, or did: it is never written any more (flash/bitmap_sheet.h writes
+   into the others).
    Read through the functions below, never by hand. */
 #define PACKED_SQUARES 0x80000000u
 #define PACKED_PATCHED 0x40000000u
+#define PACKED_FINE 0x20000000u
+#define PACKED_HELD 0x10000000u
+#define FINE_ROWS 4
+#define FINE_SHIFT 4
+#define FINE_HELD 0x80000000u
+#define FINE_HALF 16u
+#define FINE_RAW 257u
+#define FINE_WORDS (1 + 256 + 64) /* the most words of a square while it is made */
+static inline uint32_t *Fine_row(const uint32_t *table, int32_t r)
+{
+	return ((uint32_t *const *)(const void *)(table + FINE_ROWS))[r];
+}
+/* the words of a square */
+static inline uint32_t Fine_words(const uint32_t *q)
+{
+	return q[0] == 0 ? 2 : q[0] == FINE_RAW ? 1 + 256 : 1 + q[0] + (q[0] <= FINE_HALF ? 32 : 64);
+}
+/* its pixel k: row * 16 + column */
+static inline uint32_t Fine_at(const uint32_t *q, int32_t k)
+{
+	if (q[0] == 0) {
+		return q[1];
+	}
+	if (q[0] == FINE_RAW) {
+		return q[1 + k];
+	}
+	const uint8_t *ix = (const uint8_t *)(q + 1 + q[0]);
+	return q[1 + (q[0] <= FINE_HALF ? (ix[k >> 1] >> ((k & 1) * 4)) & 15 : ix[k])];
+}
 #define PATCH_BASE 4 /* words: on 8 bytes, where the collector looks for pointers */
 #define PATCH_TABLE 6
 #define PACKED_SHIFT 5
@@ -421,15 +497,20 @@ typedef struct PackedPixels {
 	const uint8_t *ix;
 	int32_t stride, across;
 	const uint32_t *patch; /* PACKED_PATCHED: this block, or NULL */
+	const uint32_t *fine; /* PACKED_FINE: this block, or NULL; no pal, no first, no ix */
 } PackedPixels;
 static inline PackedPixels Packed_open(const uint32_t *block, int32_t stride)
 {
 	const uint32_t *patch = NULL;
+	if ((block[0] & PACKED_SQUARES) != 0 && (block[0] & PACKED_FINE) != 0) {
+		PackedPixels f = {NULL, NULL, NULL, stride, (stride + (1 << FINE_SHIFT) - 1) >> FINE_SHIFT, NULL, block};
+		return f;
+	}
 	if ((block[0] & PACKED_SQUARES) != 0 && (block[0] & PACKED_PATCHED) != 0) {
 		patch = block;
 		block = *(const uint32_t *const *)(const void *)(patch + PATCH_BASE);
 	}
-	PackedPixels p = {block + 1, NULL, (const uint8_t *)(block + 1 + (block[0] & ~PACKED_SQUARES)), stride, 0, patch};
+	PackedPixels p = {block + 1, NULL, (const uint8_t *)(block + 1 + (block[0] & ~PACKED_SQUARES)), stride, 0, patch, NULL};
 	if ((block[0] & PACKED_SQUARES) != 0) {
 		int32_t side = 1 << PACKED_SHIFT;
 		p.across = (stride + side - 1) >> PACKED_SHIFT;
@@ -439,8 +520,19 @@ static inline PackedPixels Packed_open(const uint32_t *block, int32_t stride)
 	}
 	return p;
 }
+/* the whole picture has one palette, `pal`, and `ix` is a byte a pixel. Not `first == NULL` alone: a PACKED_FINE picture has none of the three.
+   The console's texture was made from address 0 then: Hack Slash Crawl's quick bar was missing (Azahar, 64 MB, 2026-12-23), on a
+   console it would have been a crash */
+static inline bool Packed_onePalette(const PackedPixels *p)
+{
+	return p->first == NULL && p->fine == NULL;
+}
 static inline uint32_t Packed_at(const PackedPixels *p, int32_t x, int32_t y)
 {
+	if (p->fine != NULL) {
+		const uint32_t *row = Fine_row(p->fine, y >> FINE_SHIFT);
+		return Fine_at(row + row[1 + (x >> FINE_SHIFT)], (y & 15) * 16 + (x & 15));
+	}
 	if (p->patch != NULL) {
 		uint32_t at = p->patch[PATCH_TABLE + (size_t)(y >> PACKED_SHIFT) * (size_t)p->across + (size_t)(x >> PACKED_SHIFT)];
 		if (at != 0) {
@@ -468,6 +560,13 @@ extern void (*BitmapData_viewHook)(const struct BitmapData *bd); /* diagnosis: a
    when played, after the write, and so drew its later pixels (audit GFX-02). */
 void Gpu_sourceWritten(struct BitmapData *bd);
 #define BITMAP_WRITTEN(bd) do { if ((bd)->gpuReadFrame != 0) Gpu_sourceWritten(bd); BITMAP_OWN(bd); (bd)->gen++; if ((bd)->gpuAlias != NULL) Gpu_aliasWritten(bd); if ((bd)->gpuAuto && ((bd)->cpuState != 2 || (bd)->cpuEpoch != Gpu_epoch)) Gpu_cpuWrote(bd); BITMAP_CHECK(bd, "WRITTEN"); } while (0)
+
+/* The part of a picture that writers changed since its gen was `since`; false: not known, all of it. A writer that knows its rectangle
+   tells it (changedIn, right after it: before is the gen it found). A texture gets that part only (platform/3ds/gpu.c): Hack Slash Crawl
+   draws a figure into each of its sheets of 960x960 at each of 62 frames and shows them, 560 ms of uploads a frame (Azahar, 2026-12-23) */
+bool BitmapData_changedSince(const struct BitmapData *bd, uint32_t since, int32_t box[4]);
+void BitmapData_boxSeen(struct BitmapData *bd);
+void BitmapData_changedIn(struct BitmapData *bd, uint32_t before, int32_t x0, int32_t y0, int32_t x1, int32_t y1);
 
 /* new BitmapData(width, height, transparent=true, fillColor=0xFFFFFFFF) */
 BitmapData *BitmapData_new(int32_t width, int32_t height, bool transparent, uint32_t fillColor);

@@ -234,6 +234,10 @@ void BitmapData_flushDisposed(void);
 /* hooks used by flash.c / filters.c; return true when the call was recorded
    (or must be skipped) instead of rasterised */
 bool Gpu_fillRect(BitmapData *self, Rectangle rect, uint32_t color);
+/* setPixel32: true: recorded as a fill of one pixel (color: with its alpha). Gpu_pixelsFew counts the pixel, true: so few in this
+   frame that they could be recorded (asked first, once a pixel) */
+bool Gpu_pixelsFew(BitmapData *self);
+bool Gpu_setPixel(BitmapData *self, int32_t x, int32_t y, uint32_t color);
 /* a translucent rectangle blended over the picture (not a Flash call: used by the console's
    lower-screen helpers). Returns false when `self` is not being recorded. */
 bool Gpu_fillBlend(BitmapData *self, Rectangle rect, uint32_t color);

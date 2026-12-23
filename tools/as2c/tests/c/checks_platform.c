@@ -265,6 +265,62 @@ static int check_embed_again(int argc, char **argv)
 	return bad;
 }
 
+/* @embed_reading: memory runs out while a picture is read: the kept pictures go (as3_gc_squeeze_hook), not the one being read into:
+   its block was freed, the reading went on into it. Hack Slash Crawl's pictures came out three pixels short, their codes written over
+   (Azahar, 64 MB, 2026-12-23). The sanitizer build sees it */
+static bool reading_room(int step)
+{
+	(void)step;
+	as3_gc_failBig = as3_gc_failPool = false;
+	return true;
+}
+static int check_embed_reading(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_packing = false;
+	const char *names[2] = {"/reading0.png", "/reading1.png"};
+	for (int i = 0; i < 2; i++) {
+		char path[512];
+		as3_embed_path(path, sizeof path, names[i], ".argb");
+		FILE *f = fopen(path, "wb");
+		uint32_t codes[7] = {40 | 0x80000000u, 30, 0x80000000u | 600, 0xFF336699u, 2, 0xFF010203u, 0xFF040506u}, last[2] = {0x80000000u | 598, 0xFF778899u};
+		if (f == NULL) { printf("no file to write\n"); return 1; }
+		fwrite(codes, sizeof codes, 1, f);
+		fwrite(last, sizeof last, 1, f);
+		fclose(f);
+	}
+	void (*before)(void) = as3_gc_squeeze_hook;
+	bool (*lastBefore)(int) = as3_gc_last_hook;
+	as3_gc_last_hook = reading_room;
+	int bad = 0;
+	for (int i = 0; i < 2 && bad == 0; i++) {
+		BitmapData_getPixel32(Embed_bitmapData(names[i]), 5, 5); /* the first time: its size; the next one is kept */
+		if (i == 1) {
+			Embed_soon(names[i], true); /* read ahead of its show */
+		}
+		Embed_noScratch = as3_gc_failBig = as3_gc_failPool = true;
+		if (i == 1) {
+			for (int k = 0; k < 10; k++) {
+				Embed_readAhead();
+			}
+		}
+		BitmapData *b = Embed_bitmapData(names[i]);
+		Embed_noScratch = as3_gc_failBig = as3_gc_failPool = false;
+		uint32_t got[4] = {BitmapData_getPixel32(b, 39, 14), BitmapData_getPixel32(b, 0, 15), BitmapData_getPixel32(b, 1, 15), BitmapData_getPixel32(b, 39, 29)};
+		if (got[0] != 0xFF336699u || got[1] != 0xFF010203u || got[2] != 0xFF040506u || got[3] != 0xFF778899u) {
+			printf("picture %d: %08x %08x %08x %08x\n", i, got[0], got[1], got[2], got[3]);
+			bad = 1;
+		}
+	}
+	as3_gc_squeeze_hook = before, as3_gc_last_hook = lastBefore;
+	for (int i = 0; i < 2; i++) { char path[512]; as3_embed_path(path, sizeof path, names[i], ".argb"); remove(path); }
+	if (bad == 0) { printf("ok\n"); }
+	return bad;
+}
+
 /* @embed_forget: a language chosen starts the game again and forgets its kept pictures; the table that finds them by name still
    named the freed records: LevelUp crashed after its language button (2026-12-22, a play of 3000 frames) */
 static int check_embed_forget(int argc, char **argv)

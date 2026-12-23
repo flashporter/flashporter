@@ -40,7 +40,15 @@ Bir deneme bitince **sonucu ne olursa olsun** buraya bir satır yazılır: ne de
 | PNG satırları tek, tam boy bir bloğa açılır | `NativePicture_pngDeflated`, test T_LoadPng | 1024x1024: 8 + 4 MB'lık iki geçici blok yerine 4 MB; satırlar C'de 9,9 s → 1,15 s (Azahar) |
 | Resim okurken geçici blok bulunamazsa toplayıcınınki kullanılır | `embed_scratch` (flash.c), test `@embed_again` | Önce saniyede bir toplayıp vazgeçiyordu: Lume 64 MB'ta 14180. karede bir resim boş kaldı |
 | Parçalanmanın cevabı: heap'in dağınık deliklerindeki sayfalar sisteme verilir, aynı sayıda sayfa tek parça olarak başka bir adreste alınır | `platform/common/joined.h`, `as3_gc_joined_alloc`, test `@joined` | SM63 64 MB'ta 4117. karede bitiyordu, 6000'e kadar gitti; blok başına 0,1–0,4 ms (Azahar; konsolda denenmedi) |
-| Bellek bitince programın az önce çizdiği, o an üzerinde çalışılmayan büyük resimler paketlenir (256'dan çok renkte 32x32'lik karelerle) | `BitmapData_packUrgent`, test `@pack_urgent` | Hack Slash Crawl bir karede altı 960x960 sayfa çiziyor: 64 MB'ta altıncısına yer yoktu |
+| Bellek bitince programın az önce çizdiği, o an üzerinde çalışılmayan büyük resimler paketlenir; 16x16'lık karelerle, tek renkli kare iki sözcük, 16 renge kadar yarım bayt (`PACKED_FINE`) | `BitmapData_packUrgent`, `flash/packed_fine.h`, test `@pack_urgent` | Hack Slash Crawl'ın 960x960'lık 31 sayfası: ham 112 MB, 12,6 MB [ölçüldü]. Eski pikseller hemen geri verilir, paketlemek için 512 KB yedek tutulur. Konsolun doku yüklemesi bu biçimi önce tanımıyordu (adres 0'dan okudu, resim boş kaldı): `Packed_onePalette` |
+| Bellek bir kez bittikten sonra 1 MB'tan büyük, pikselsiz bir resme yapılan küçük çizimler ona piksel yaptırmaz; yalnız değişen kareler yazılır, her kare satırı kendi bloğunda | `flash/bitmap_sheet.h`, test `@sheets`, PC'de `FLASH_SHEETS=1` | Hack Slash Crawl, Azahar, 64 MB: yüklemede OUT OF MEMORY yerine zindana giriyor, 2400 kare [ölçüldü]. Satır bloğunda pay bırakmak 3 MB'a mal oldu, kaldırıldı; tek büyük blok da denendi, 1,5 MB'lık delik bulunamadı |
+| Harflerin pikselleri toplayıcıya "içinde işaretçi yok" diye verilir | `glyph_read` (text.c), test `@font_pixels` | Açık tonlar bir adrese benzeyince ölü resimler bellekte kalıyordu. Hack Slash Crawl (70 font dosyası), Azahar, 64 MB, 900 kare: "yer yok" 4 kez → 0 [ölçüldü, birer koşu] |
+| Küçük blok (havuz) için yer kalmayınca da, büyük bloktaki gibi, önce resimler bırakılır | `pool_last` (as3gc.c), test `@gc_pool_last` | Önce program, geri okunabilecek MB'larca resim dururken bitiyordu |
+| 64 MB'ta büyük, paketli resim dokuya 254'lük kareler halinde gider; bütün dokusuna yer bulunamayan resim de çizilmemek yerine karelere bölünür | `squares_wanted`, `texture_upload_now` (gpu.c) | Hack Slash Crawl'da oyuncu ve düşmanlar görünmüyordu (960x960, 3,9 MB'lık tek doku); şimdi normal bellekteki gibi (Azahar) |
+| Bellek bitince, o an dosyadan okunan resmin bloğu bırakılmaz | `EmbedImage.reading`, test `@embed_reading` | Okuma sürerken blok serbest kalıyordu: "truncated embedded image", çökme |
+| 65536 pikselden büyük SWF resmi, ekranın gösterebildiği ayrıntıyla saklanır: en büyük yerleşim ölçüsü × sahne ekranı doldurduğundaki oran | `screen_scale` (export_timeline.py), test `test_large_picture_has_the_screens_detail` | Açılmış toplam [hesap]: Alter 1543 → 589 MB, Icarus Needs 459 → 181, Happy Wheels 319 → 94, Battle Panic 176 → 41 |
+| Programın yaptığı dev resim yarım boyda tutulur; sayfaya bölünmüş resmin zaten o renkte olan yerini doldurmak yazma sayılmaz | `GraphicsRaster.smallOf`, `sheet_plain` (bitmap_sheet.h), testler `@sheet_small`, `@changed_box` | Hack Slash Crawl zindana giriş 489 → 277 ms/kare (Azahar, 64 MB, 3D) |
+| Linear bellek azalınca duran dokular iki kare arasında video belleğine taşınır | `textures_sink` (platform/3ds/gpu.c), `PORT_CFLAGS=-DSINK_TEST` hepsini taşır | Alter 64 MB'ta öndeki yaprakları çizemiyordu, 4,8 MB video belleği boştu. Bozuk resim çıkardı, nedeni: dokunun yalnız dolu satırları ayrılıyordu ve Azahar dokuyu bildirilen boyda sayıp arkasındaki dokuyla karıştırıyor. Bildirilen boyun tamamı ayrılınca 6 koşunun 6'sı doğru. Kopya DMA iledir: `C3D_SyncTextureCopy` eski bir olayla erken dönebilir. Gerçek konsolda denenmedi |
 
 ### Denendi, geri alındı ya da işe yaramadı
 
@@ -86,6 +94,10 @@ Neyin büyük olduğu oyun oyun ölçülür: AGENTS.md 6.2 adım 9, sonuçlar re
 | `C3D_FrameBegin`'i oyunun güncellemesinden önceye almak | Yapılamadı: güncellemede GC render hedeflerini bırakıyor, citro3d kare içinde buna izin vermiyor | plan, "Moving C3D_FrameBegin" |
 | Farklı renk tonlarını tek GPU koşumunda birleştirmek (Kingdom, 10 Aralık) | Kazanç yok, geri alındı | — |
 | citro3d'nin hedef değişiminde önbellek boşaltma bayrakları | Dokunulmadı: kaynağı olmadan doğrulanamadı. Konsolda sorun çıkarsa `PORT_CFLAGS=-DPORT_SPLIT_TARGETS` | rehber hata 29 |
+| Her biçimdeki şekli (çok köşeli, delikli, resim ya da renk geçişi dolgulu, opak çizgili) üçgenlere bölüp ekran kartına çizdirmek | Tuttu; oyun kendisi seçer, ayar yok. Azahar, 64 MB, 3D: Shopping Cart Hero 3 72 → 10,8 ms, Drop Dead ekran kartı 26–28 ms'den oyun boyu 60 fps'ye, Doodle God 41 → 2,5 ms, How to Raise a Dragon 86–91 → 20,9 ms. Yarı saydam çizgi ve çok fazla üçgen CPU'da kalır; log satırı "SHAPES PAINTED BY THE CPU" nedenini sayar | `flash/raster_polygons.h`, `@gfx_polygons` |
+| `o["ad" + sayı]` için metni kurmadan alanı bulmak | Tuttu: zindana giriş 277 → 262 ms/kare (Azahar) | `dyn_index_joined`, test `T_IndexJoined` |
+| Nesnenin tıklama kutusunu, değişen nesneler yazıldıkça silinen bir kayıtla saklamak | Tuttu: Alter 122 → 60 ms/kare (Azahar, 64 MB). Ağacın 64'ten çok yeri değişen karede yeniden ölçülür | `as3_shown`, `FLASH_NO_HITBOX=1`, test `T_HitBoxKept` |
+| Azahar resmi bozuksa: ekran kartı mı bizim mi? | `azahar_farm.py --picture software` CPU'da, bayt bayt çizer: orada da bozuksa hata bizimdir | Demons vs Fairyland'de ikisini ayırdı |
 | Yandan görünen oyunlara tek resimden derinlik haritası | 12 oyunda denendi; katmanların ötesinde bir şey vermiyor | rehber 7.3 |
 
 Codex kayıtları: `C:\Users\furka\Documents\Codex\2026-12-12\c-users-furka-documents-github\outputs\`.
@@ -144,6 +156,14 @@ yükleme tek başına), PF-20 (ses ve `Gpu3ds_prepare`).
 - SWF'nin kendi fontu, kaynaklarda TTF kopyası (`<numara>_<ad>.ttf`) olsa da SWF'den yapılır (`from_the_swf`): kopyadan alınınca satırlar kısa, harfler düzleştirilmemiş çıkıyordu (20 oyun).
 - Aynı kısa adlı sınıflar tam adla bulunur (`As3Class.package`): Doodle God'ın yüzden fazla resminin hepsi `png` adlı, hepsi uçak çiziyordu.
 - Fare önce etkileşimli çocuklara, sonra şekillere sorulur (`mouseTargetAt`, Ruffle'ın `mouse_pick_avm2`'si): düğmenin üstündeki süs resmi tıklamayı almaz. ActionScript 1'de yalnız derinlik sayılır.
+- Dolgu sürerken değişen çizgi biçimi dolguyu bölmez (`T_LineStyleInFill`).
+- `for..in` sürerken silinen anahtar bir daha gelmez (`T_ForInRemoved`); Array'in sayı olmayan adları da gezilir (`T_ForArrayNames`).
+- Bağlantılı düğme, kökün dışında yapılsa da kendi resimlerini bulur (`test_linked_button_outside_root`): Burrito Bison'ın NEW GAME'i.
+- Ekran klavyesinin OK'i yazıyı koyar ve ENTER gönderir (`T_TextField`).
+- `"3ds": {"clock": "frames"}`: `getTimer` her karede bir karelik ilerler; süreyi kendi ölçen oyun yavaş karede sıçramaz (Infectonator).
+
+- `blendMode = "layer"` olan nesne, "erase" ya da "alpha" çocuğu varsa kendi resminde birleşir; yalnız kesilen bölge için yüzey ayrılır (`T_LayerErase`,
+  `@layer_group`). Demons vs Fairyland'de kulenin menzili haritadan kesiliyor, siyah görünüyordu.
 
 ## Hata değil, değiştirme
 
@@ -154,3 +174,12 @@ Ruffle ve ES3'e göre bilerek böyle:
 - `RegExp`'in `\d \w \s`, açgözlü ve tembel tekrar, `$1 $& $$`, `i` katlaması (tam Unicode) `T_RegExp` ile sınandı.
 - Konsolda saat dilimi yoktur: yerel saat UTC'dir (`Date.as`).
 - 120 FPS isteyen oyun ekran turu başına bir kare çalışır; Flixel'in geçen süresi oyun hızını korur.
+- Klip, kendi kare betiği içinde `goto` ile gönderilirse betik bitince gider ve durumunu `goto` belirler; arkasından gelen `stop()` / `play()`
+  sayılmaz, o ana dek betik eski kareyi görür (`T_FrameScriptGoto`). Adobe'nin Flash Player 32'sinde denendi. Demons vs Fairyland'in perdesi
+  açılmıyordu. Gerçek oynatıcı: `C:/Flashpoint/FPSoftware/Flash/flashplayer_32_sa.exe`; küçük bir SWF yapıp penceresine bakmak tahminden kısa sürer.
+- Sitenin kendi SWF'si (`http://...swf`) port.json "movies" ile verilebilir (`T_LoaderSiteMovie`): Armor Games'in `AGI.swf`'si, Flashpoint paketlerinde var.
+- Aynı adlı font oyunun birkaç SWF'sinde varsa en çok harfi olan alınır, ölçüler birleşir (`test_font_lines`): önyükleyicinin 8 harfli fontu oyununkinin yerine geçiyordu.
+- `as3export`: `convertb; dup; convertb; iftrue` de `a || b`'dir (`test_or_of_calls_made_boolean_first`); süzgecin düğümü geri okunmuşsa da `x.(koşul)` yazılır.
+- `as3export`: `else { if (c) { return; } kalan; }` ayraçlarını yitirmez (`test_the_rest_stays_in_the_else`). `else if` diye yazılınca kalan satır iki yolda da çalışıyordu: Demons vs Fairyland savaşı açmıyordu; on üç oyunun sınıfları yenilendi.
+- `getQualifiedClassName` her sınıfta `paket::Ad` verir, `describeType(x).@name` / `@base` de var (`T_QualifiedName`).
+- `Point` / `Rectangle` / `ColorTransform` türeten sınıfın nesnesi bu türde bir parametreye, değişkene ya da Flash işlevine verilince içindeki yapı verilir (`T_PointSubclass`). Nesnenin başı veriliyordu: Demons vs Fairyland'in düşmanları yoldan çıkıyordu.

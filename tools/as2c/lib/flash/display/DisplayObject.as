@@ -382,8 +382,100 @@ package flash.display
 
 		public function drawBlend():String
 		{
+			if (blendDone == this)
+				return "normal";
 			return blendMode != "normal" || blendFromAbove == null ? blendMode : blendFromAbove;
 		}
+		// the object that is drawn into a picture of its own just now: its blend mode is used when that picture is drawn
+		public static var blendDone:DisplayObject;
+
+		// "alpha" and "erase" change the alpha of what is below them, and "layer" is what they are made for: the object and its
+		// children are put together in a picture of their own, so they cut only that. (T_LayerErase, @layer_group: Demons vs
+		// Fairyland darkens its map with a layer and erases the range of a tower from it, 2026-12-23.) ADAPTATION: a layer without
+		// such a child is drawn like "normal": its alpha is each child's. true: all is drawn
+		public function renderBlended(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
+		{
+			if (blendMode == "layer")
+				return renderLayered(target, m, ct);
+			if (blendMode != "erase" && blendMode != "alpha")
+				return false;
+			if (!target.transparent || target == layerTarget)
+				return true; // an opaque picture has no alpha to change
+			if (this is Bitmap)
+				return false; // one picture: Bitmap draws it with its mode
+			if (!boundsMeasure(0, m.a, m.b, m.c, m.d, m.tx, m.ty))
+				return true;
+			groupPieces(target, m, ct, Math.max(0, Math.floor(measL)), Math.max(0, Math.floor(measT)),
+				Math.min(target.width, Math.ceil(measR)), Math.min(target.height, Math.ceil(measB)), blendMode, false);
+			return true;
+		}
+
+		public function renderLayered(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean { return false; }
+
+		// a "layer" whose cutting children lie in (l, t, r, b) of the target. Only that part needs the picture of its own: around it
+		// the object is drawn straight, in four strips the GPU cuts out. A target whose drawing is not recorded: all in one picture
+		protected function renderGroup(target:BitmapData, m:Matrix, ct:ColorTransform, l:Number, t:Number, r:Number, b:Number):void
+		{
+			var x0:int = Math.max(0, Math.floor(l)), y0:int = Math.max(0, Math.floor(t));
+			var x1:int = Math.min(target.width, Math.ceil(r)), y1:int = Math.min(target.height, Math.ceil(b));
+			if (x1 <= x0 || y1 <= y0) {
+				renderTree(target, m, ct); // (what cuts is not to be seen)
+				return;
+			}
+			if (NativePicture.clipBegin(target, x0, y0, x1 - x0, y1 - y0)) {
+				groupPieces(target, m, ct, x0, y0, x1, y1, drawBlend(), true);
+				NativePicture.clipEnd();
+				groupStrip(target, m, ct, 0, 0, target.width, y0);
+				groupStrip(target, m, ct, 0, y1, target.width, target.height);
+				groupStrip(target, m, ct, 0, y0, x0, y1);
+				groupStrip(target, m, ct, x1, y0, target.width, y1);
+				return;
+			}
+			if (boundsMeasure(0, m.a, m.b, m.c, m.d, m.tx, m.ty))
+				groupPieces(target, m, ct, Math.max(0, Math.floor(measL)), Math.max(0, Math.floor(measT)),
+					Math.min(target.width, Math.ceil(measR)), Math.min(target.height, Math.ceil(measB)), drawBlend(), false);
+		}
+
+		private function groupStrip(target:BitmapData, m:Matrix, ct:ColorTransform, x0:int, y0:int, x1:int, y1:int):void
+		{
+			if (x1 > x0 && y1 > y0 && NativePicture.clipBegin(target, x0, y0, x1 - x0, y1 - y0)) {
+				renderTree(target, m, ct);
+				NativePicture.clipEnd();
+			}
+		}
+
+		// the object put together in pictures of its own, each as large as a GPU surface may be, and drawn with the mode. over: a
+		// clip cuts it to its place, and a pixel more all round keeps the edges of the pieces whole at any scale
+		private function groupPieces(target:BitmapData, m:Matrix, ct:ColorTransform, x0:int, y0:int, x1:int, y1:int, mode:String, over:Boolean):void
+		{
+			var more:int = over ? 1 : 0;
+			for (var y:int = y0; y < y1; y += CLIP_PIECE_H) {
+				for (var x:int = x0; x < x1; x += CLIP_PIECE_W) {
+					var sw:int = Math.min(CLIP_PIECE_W, x1 - x), sh:int = Math.min(CLIP_PIECE_H, y1 - y);
+					var px:int = x - more, py:int = y - more, pw:int = sw + 2 * more, ph:int = sh + 2 * more;
+					var own:BitmapData = GraphicsRaster.maskLayer(target, pw, ph);
+					var onGpu:Boolean = own != null;
+					if (!onGpu) {
+						own = layerOf(pw, ph);
+						own.fillRect(new Rectangle(0, 0, pw, ph), 0);
+					}
+					var above:String = blendFromAbove, done:DisplayObject = blendDone;
+					blendFromAbove = null;
+					blendDone = this;
+					renderTree(own, new Matrix(m.a, m.b, m.c, m.d, m.tx - px, m.ty - py), null);
+					blendFromAbove = above;
+					blendDone = done;
+					var cut:Boolean = over && (x > x0 || y > y0 || x + sw < x1 || y + sh < y1) &&
+						NativePicture.clipBegin(target, x, y, sw, sh);
+					target.draw(own, new Matrix(1, 0, 0, 1, px, py), ct, mode, new Rectangle(px, py, pw, ph), false);
+					if (cut)
+						NativePicture.clipEnd();
+					if (onGpu)
+						GraphicsRaster.maskDone(own);
+				}
+			}
+		}
+
 		// ADAPTATION: a Shader as the blend mode (Pixel Bender) is not run on the console and there is
 		// no blendShader getter: the value is dropped; it draws as BlendMode.NORMAL.
 		public function set blendShader(value:Shader):void { blendMode = "shader"; }
@@ -2056,7 +2148,17 @@ package flash.display
 			var m:Matrix = (hasMatrix && matrix != null) ? matrix : IDENTITY_MX;
 			var ct:ColorTransform = (hasColorTransform && colorTransform != null) ? colorTransform : null;
 			if ((blendMode == null || blendMode == "normal") && clipRect == null) {
-				renderFiltered(target, m, ct);
+				var small:BitmapData = GraphicsRaster.smallOf(target);
+				if (small != null) {
+					// (a filter's reach is as wide as in the whole picture: twice as wide for what is seen)
+					var sx:Number = small.width / target.width, sy:Number = small.height / target.height;
+					drawOnto(small, true, new Matrix(m.a * sx, m.b * sy, m.c * sx, m.d * sy, m.tx * sx, m.ty * sy), hasColorTransform, colorTransform,
+						blendMode, clipRect, smoothing);
+					GraphicsRaster.smallDrawn(target);
+					return;
+				}
+				if (!(GraphicsRaster.sheets(target) && drawOntoPart(target, m, ct)))
+					renderFiltered(target, m, ct);
 				return;
 			}
 			// a blend mode or a clip (they were dropped: audit GFX-03, 2026-11-25): the object drawn into a
@@ -2066,6 +2168,63 @@ package flash.display
 			target.draw(layer, null, null, blendMode, clipRect, smoothing);
 			layer.dispose();
 		}
+
+		// into a large picture that has no pixels (flash/bitmap_sheet.h): only the part under the object is made. The bounds have no
+		// filters in them: this object's are added, a child's that reach further are seen at the part's edge (false: draw it whole)
+		private function drawOntoPart(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
+		{
+			if (!boundsMeasure(0, m.a, m.b, m.c, m.d, m.tx, m.ty))
+				return false;
+			var px:int = 2, py:int = 2;
+			var fl:Array = filters;
+			for (var i:int = 0; fl != null && i < fl.length; i++) {
+				var f:BitmapFilter = fl[i] as BitmapFilter;
+				if (f != null && !f.isNoOp()) {
+					px += f.padX();
+					py += f.padY();
+				}
+			}
+			var l:Number = measL - px, t:Number = measT - py, r:Number = measR + px, b:Number = measB + py;
+			var part:BitmapData = GraphicsRaster.sheetPart(target, l, t, r, b);
+			if (part == null)
+				return drawOntoStrips(target, m, ct, l, t, r, b);
+			var x:int = GraphicsRaster.sheetX(), y:int = GraphicsRaster.sheetY();
+			renderFiltered(part, new Matrix(m.a, m.b, m.c, m.d, m.tx - x, m.ty - y), ct);
+			return GraphicsRaster.sheetBack(target, part, x, y);
+		}
+
+		// an object over most of such a picture: strips of it, one after another. Filtered only where renderFiltered would not
+		// filter it either (too large): a strip alone does not have what a filter reads above and below it
+		private function drawOntoStrips(target:BitmapData, m:Matrix, ct:ColorTransform, l:Number, t:Number, r:Number, b:Number):Boolean
+		{
+			l = Math.max(0, l);
+			t = Math.max(0, t);
+			r = Math.min(target.width, r);
+			b = Math.min(target.height, b);
+			if (!(r > l) || !(b > t))
+				return true;
+			var fl:Array = filters;
+			for (var i:int = 0; fl != null && i < fl.length; i++) {
+				var f:BitmapFilter = fl[i] as BitmapFilter;
+				if (f != null && !f.isNoOp() && ((r - l) * (b - t) <= FILTER_MAX_PIXELS || fl.length > 1 || f.shadowAlone(1) != null))
+					return false;
+			}
+			var high:int = Math.max(32, Math.floor(STRIP_PIXELS / (r - l) / 32) * 32);
+			var done:Boolean = false;
+			for (var y:int = Math.floor(t / 32) * 32; y < b; y += high) {
+				var part:BitmapData = GraphicsRaster.sheetPart(target, l, y, r, Math.min(b, y + high));
+				if (part == null)
+					return done; // (the first one: not such a picture)
+				var x0:int = GraphicsRaster.sheetX(), y0:int = GraphicsRaster.sheetY();
+				renderTree(part, new Matrix(m.a, m.b, m.c, m.d, m.tx - x0, m.ty - y0), ct);
+				if (!GraphicsRaster.sheetStrip(target, part, x0, y0))
+					return done;
+				part.dispose();
+				done = true;
+			}
+			return true;
+		}
+		private static const STRIP_PIXELS:int = 131072; // 512 KB
 
 		// BitmapData.draw(source, ...) with a source whose type the program does not give (clip.background of a MovieClip):
 		// a display object or a bitmap, seen when it runs (as2c emit.py draw_display)
@@ -2084,14 +2243,80 @@ package flash.display
 		{
 			if (obj == null)
 				return false;
+			var a:HitBox = hitBox(), b:HitBox = obj.hitBox();
+			return a.any && b.any && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+		}
+
+		// the bounds on the stage, measured once for all hitTestObject calls until something of the display tree is written. A
+		// game that tests every body against every other measured each of them, with all its children, some fifty times a frame
+		// (Alter: 120 ms of a 3DS frame, tools/azahar/azahar_profile.py, 2026-12-23)
+		private var _hitBox:HitBox;
+		private function hitBox():HitBox
+		{
+			var h:HitBox = _hitBox;
+			if (h != null && boxHolds(h.stamp))
+				return h;
+			if (h == null) {
+				h = new HitBox();
+				_hitBox = h;
+			}
 			concatenatedNow();
-			if (!boundsMeasure(0, cA, cB, cC, cD, cX, cY))
+			h.any = boundsMeasure(0, cA, cB, cC, cD, cX, cY);
+			h.left = measL;
+			h.top = measT;
+			h.right = measR;
+			h.bottom = measB;
+			h.stamp = shownLook();
+			return h;
+		}
+
+		// What was written since the last look (GraphicsRaster.displayStamp): the object gets the number, and all above it get it as
+		// "inside". Each write is looked at once, not once for every box: Alter's 60 bodies are asked for thousands of times a frame,
+		// and a box was given up after 64 writes, 290 measured again a frame (2026-12-23)
+		private static var _shownSeen:uint = 1; // (as3_displayStamp and as3_shownRead begin with it: no entry is there yet)
+		private static var _shownAll:uint = 0; // anything may have changed then
+		private var _movedAt:uint = 0;
+		private var _insideAt:uint = 0;
+		private static function shownLook():uint
+		{
+			var now:uint = GraphicsRaster.displayStamp();
+			if (now == _shownSeen)
+				return now;
+			if (now - _shownSeen >= GraphicsRaster.shownKept()) {
+				_shownAll = _shownSeen = now;
+				return now;
+			}
+			for (var at:uint = _shownSeen + 1; at != now + 1; at++) {
+				var o:Object = GraphicsRaster.shownAt(at);
+				if (o == null || o is Graphics || (o is DisplayObject && GraphicsRaster.shownWhole(at))) {
+					_shownAll = now;
+					break;
+				}
+				if (!(o is DisplayObject))
+					continue;
+				var c:DisplayObject = o as DisplayObject;
+				if (c._movedAt == now)
+					continue;
+				c._movedAt = now;
+				for (var p:DisplayObject = c._parent; p != null && p._insideAt != now; p = p._parent)
+					p._insideAt = now;
+			}
+			_shownSeen = now;
+			return now;
+		}
+
+		// was nothing written since `stamp` that can move this object's bounds: only numbers of objects that are neither above nor
+		// inside it? (the numbers go round: differences)
+		private function boxHolds(stamp:uint):Boolean
+		{
+			shownLook();
+			if (int(stamp - _shownAll) < 0 || int(stamp - _insideAt) < 0)
 				return false;
-			var al:Number = measL, at:Number = measT, ar:Number = measR, ab:Number = measB;
-			obj.concatenatedNow();
-			if (!obj.boundsMeasure(0, cA, cB, cC, cD, cX, cY))
-				return false;
-			return al < measR && measL < ar && at < measB && measT < ab;
+			for (var p:DisplayObject = this; p != null; p = p._parent) {
+				if (int(stamp - p._movedAt) < 0)
+					return false;
+			}
+			return true;
 		}
 	}
 }

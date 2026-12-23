@@ -387,8 +387,8 @@ class EmitClasses:
         if gc_refs is not None:
             c.append("\t.gcRefs = %s," % ("%s_gcRefs" % name if gc_refs else "as3_gc_no_refs"))
             c.append("\t.gcRefCount = %d," % len(gc_refs))
-        if getattr(ci.node, "package", None) is not None:
-            c.append("\t.package = %s," % cstr(ci.node.package))
+        if getattr(ci.node, "qualified", None):
+            c.append("\t.qualified = %s," % cstr(ci.node.qualified))
         c.append("};")
         c.append("")
         # new

@@ -1,0 +1,34 @@
+on each other true true true
+b.x = 20 false false false
+a child's scaleX = 3 true true true
+back false false false
+a.x += 15 true true true
+a.y -= 11 false false false
+a.y++ twice true true true
+a parent's x false false false
+back true true true
+rotation false false false
+no child false false false
+the child again true true true
+b in a true true true
+b far away in a true true true
+b far away in the other false false false
+drawn in b true true true
+cleared false false false
+an empty Bitmap false false false
+its bitmapData true true true
+a TextField of 5 pixels false false false
+of 200 true true true
+any.y = 300 false false false
+back true true true
+b[name] = 2000 false false false
+x from the test true true true
+x from the test again false false false
+measured 0
+true 1
+measured true 0
+measured 0
+true true
+the child of two true
+gone false
+on each other true

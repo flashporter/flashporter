@@ -60,7 +60,13 @@ static bool Joined_has(const void *p)
 /* where `bytes` fit between the blocks there are (a page stays free between two: an overrun ends the program at once) */
 static uintptr_t joined_place(size_t bytes, size_t align)
 {
+#ifdef JOINED_FRESH /* to find a write to a block already given back: its address is not used again, the write ends the program there */
+	static uintptr_t fresh;
+	uintptr_t at = ((fresh > joined.sys.from ? fresh : joined.sys.from) + align - 1) & ~(uintptr_t)(align - 1);
+	fresh = at + bytes + JOINED_PAGE;
+#else
 	uintptr_t at = (joined.sys.from + align - 1) & ~(uintptr_t)(align - 1);
+#endif
 	for (int i = 0; i < JOINED_BLOCKS;) {
 		const JoinedBlock *b = &joined.block[i];
 		if (b->at != 0 && at < b->at + b->bytes + JOINED_PAGE && b->at < at + bytes + JOINED_PAGE) {

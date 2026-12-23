@@ -124,7 +124,7 @@ package flash.display
 		{
 			var s:DisplayObject = currentState();
 			var above:String = blendFromAbove;
-			if (blendMode != "normal" && blendMode != "layer")
+			if (blendMode != "normal" && blendMode != "layer" && blendDone != this)
 				blendFromAbove = blendMode;
 			if (s != null && s.visible && s.alpha > 0) {
 				var depth:int = DisplayObject._rDepth;

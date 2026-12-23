@@ -720,6 +720,7 @@ static bool read_path(Path *p, As3List *ptsList, As3List *fillList, As3List *mLi
 		f->smooth = (fillList->length == 5 || fillList->length == 8) && any_to_bool(List_get(fillList, 4));
 		Number fm[6];
 		matrix_of(any_to_obj(List_get(fillList, 2)), fm);
+		f->bitmap = BitmapData_smallFill(f->bitmap, fm);
 		invert(fm, f->fi);
 		f->tilted = fill_plane(fillList, f->plane);
 	} else {
@@ -818,9 +819,81 @@ void GraphicsRaster_filterSource(BitmapData *bd)
 	Gpu_filterSource(bd);
 }
 
+BitmapData *GraphicsRaster_smallOf(BitmapData *target)
+{
+	return BitmapData_smallOf(target);
+}
+
+void GraphicsRaster_smallDrawn(BitmapData *target)
+{
+	target->gen++;
+}
+
+static int32_t sheetX, sheetY; /* where the last sheetPart is */
+bool GraphicsRaster_sheets(BitmapData *target)
+{
+	return target != NULL && BITMAP_SHEET(target) && target->pixels == NULL;
+}
+
+BitmapData *GraphicsRaster_sheetPart(BitmapData *target, Number l, Number t, Number r, Number b)
+{
+	return BitmapData_sheetPart(target, l, t, r, b, &sheetX, &sheetY);
+}
+
+int32_t GraphicsRaster_sheetX(void)
+{
+	return sheetX;
+}
+
+int32_t GraphicsRaster_sheetY(void)
+{
+	return sheetY;
+}
+
+bool GraphicsRaster_sheetBack(BitmapData *target, BitmapData *part, int32_t x, int32_t y)
+{
+	return BitmapData_sheetBack(target, part, x, y, true);
+}
+
+bool GraphicsRaster_sheetStrip(BitmapData *target, BitmapData *part, int32_t x, int32_t y)
+{
+	return BitmapData_sheetBack(target, part, x, y, false);
+}
+
 void GraphicsRaster_stageBitmap(BitmapData *bd)
 {
 	Gpu_stageBitmap(bd);
+}
+
+/* FLASH_NO_HITBOX=1: another number each time, so nothing measured is kept (to compare) */
+uint32_t GraphicsRaster_displayStamp(void)
+{
+#if !defined(__3DS__)
+	static int off = -1;
+	if (off < 0) {
+		off = getenv("FLASH_NO_HITBOX") != NULL;
+	}
+	if (off) {
+		as3_shown(NULL);
+	}
+#endif
+	as3_shownRead = as3_displayStamp;
+	return as3_displayStamp;
+}
+
+As3Object *GraphicsRaster_shownAt(uint32_t stamp)
+{
+	return (As3Object *)~as3_shownLog[stamp % AS3_SHOWN_LOG];
+}
+
+uint32_t GraphicsRaster_shownKept(void)
+{
+	return AS3_SHOWN_LOG;
+}
+
+bool GraphicsRaster_shownWhole(uint32_t stamp)
+{
+	return as3_shownWhole[stamp % AS3_SHOWN_LOG];
 }
 
 static uint32_t crossings(const Number *pts, uint32_t count, Number cy, Number *xs)
@@ -1148,6 +1221,7 @@ bool GraphicsRaster_triangles(BitmapData *target, As3List *paths, As3List *mList
 			return false;
 		}
 		matrix_of(fmList, fm);
+		bitmap = BitmapData_smallFill(bitmap, fm);
 		invert(fm, fi);
 		if (made == room) {
 			uint32_t more = room == 0 ? 128 : room * 2;
@@ -1408,6 +1482,17 @@ void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *f
 	}
 	if (grRect) {
 		target->recGen += target->gen - gen0;
+	}
+	if (target->gen != gen0 && path.minY <= path.maxY) {
+		Number x0 = INFINITY, x1 = -INFINITY;
+		for (uint32_t i = 0; i + 1 < count; i += 2) {
+			x0 = pts[i] < x0 ? pts[i] : x0, x1 = pts[i] > x1 ? pts[i] : x1;
+		}
+		const Number w = target->width, h = target->height;
+		if (x0 <= x1) {
+			BitmapData_changedIn(target, gen0, (int32_t)fmax(0, fmin(x0 - 1, w)), (int32_t)fmax(0, fmin(path.minY - 1, h)),
+				(int32_t)fmax(0, fmin(x1 + 2, w)), (int32_t)fmax(0, fmin(path.maxY + 2, h)));
+		}
 	}
 	free(grColors);
 	free_path(&path);

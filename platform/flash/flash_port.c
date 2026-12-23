@@ -1753,6 +1753,7 @@ static void picture_size(void)
 {
 	Rectangle p = picture_part();
 	int w = (int)ceil(p.width), h = (int)ceil(p.height);
+	BitmapData_screenFit = fmin((Number)FLASH_SCREEN_W / p.width, (Number)FLASH_SCREEN_H / p.height); /* flash.h */
 	if (stagePicture->width == w && stagePicture->height == h) {
 		return;
 	}
@@ -2472,6 +2473,7 @@ static bool memory_low(void)
 static bool let_go_of_pictures(int step)
 {
 	if (step == 1) {
+		BitmapData_urgentSpareGive();
 		uint32_t n = Embed_letGo();
 		if (n > 0) {
 			char line[96];
@@ -2480,11 +2482,22 @@ static bool let_go_of_pictures(int step)
 		}
 		return n > 0;
 	}
-	if (step == 2) {
-		uint32_t n = BitmapData_packUrgent();
+	if (step == 3) {
+		uint32_t n = BitmapData_packAgain();
 		if (n > 0) {
 			char line[96];
-			snprintf(line, sizeof line, "no room for a block: %u pictures the program made were packed", (unsigned)n);
+			snprintf(line, sizeof line, "no room for a block: %u unpacked pictures were packed again", (unsigned)n);
+			Port_note(line);
+		}
+		return n > 0;
+	}
+	if (step == 2) {
+		uint32_t n = BitmapData_packUrgent();
+		const uint32_t *left = BitmapData_urgentLeft;
+		if (n + left[0] + left[1] + left[2] > 0) {
+			char line[200];
+			snprintf(line, sizeof line, "no room for a block: %u pictures the program made were packed (not: %u in work, %u hardly smaller, %u no room for it)",
+				(unsigned)n, (unsigned)left[URGENT_IN_WORK], (unsigned)left[URGENT_NO_SMALLER], (unsigned)left[URGENT_NO_ROOM]);
 			Port_note(line);
 		}
 		return n > 0;

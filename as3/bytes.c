@@ -7,7 +7,7 @@
  */
 #include "as3rt.h"
 
-const As3Class As3Bytes_class = {"ByteArray", NULL, NULL};
+const As3Class As3Bytes_class = {"ByteArray", NULL, NULL, .qualified = "flash.utils::ByteArray"};
 
 const char *Embed_string(const char *embedName); /* flash/flash.h */
 

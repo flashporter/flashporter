@@ -362,8 +362,8 @@ def _rewrite_file(f, by_simple, key_of, ambiguous, packages, class_nodes=None):
             own = (f.package + "." + x.name) if f.package else x.name
             if key_of.get(own, x.name) != x.name:
                 x.simple = x.name  # the name the code writes (as2c.py keep_used_library looks for it)
-            if len(by_simple.get(x.name, ())) > 1:
-                x.package = f.package or ""  # As3Class.package: a full name finds it (as3rt.c as3_class_named)
+            if f.package:
+                x.qualified = f.package + "::" + x.name  # As3Class.qualified: getQualifiedClassName, and a full name finds it
             x.name = key_of.get(own, x.name)
         for attr, v in list(x.__dict__.items()):
             if attr in ("kind", "line"):
