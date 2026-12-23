@@ -1124,8 +1124,8 @@ static int check_gfx_canvas_ops(int argc, char **argv)
    every frame but the one in which the canvas falls back, and the canvas must be on the GPU again soon after */
 static BitmapData *consoleCanvas, *consoleGpu; /* the canvas; the picture video memory has of it */
 static int consoleFault, consoleReads;
-enum { FAULT_NONE, FAULT_READ, FAULT_PLAY, FAULT_ROOM, FAULTS };
-static const char *const faultNames[FAULTS] = {"nothing refused", "never read back", "never played early", "no room at first"};
+enum { FAULT_NONE, FAULT_READ, FAULT_PLAY, FAULT_ROOM, FAULT_READ_THIRD, FAULTS };
+static const char *const faultNames[FAULTS] = {"nothing refused", "never read back", "never played early", "no room at first", "each third read"};
 static int consoleFrame;
 
 static void console_play(BitmapData *screen, bool surfaces)
@@ -1155,7 +1155,7 @@ static bool console_play_now(void)
 static bool console_read(BitmapData *bd)
 {
 	consoleReads++;
-	if (bd != consoleCanvas || bd->gpuSeed || consoleFault == FAULT_READ) {
+	if (bd != consoleCanvas || bd->gpuSeed || consoleFault == FAULT_READ || (consoleFault == FAULT_READ_THIRD && consoleReads % 3 == 0)) {
 		return false;
 	}
 	memcpy(BitmapData_pixelsNow(bd), BitmapData_pixelsNow(consoleGpu), (size_t)bd->width * (size_t)bd->height * 4);

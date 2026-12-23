@@ -2317,13 +2317,39 @@ static bool canvas_now(BitmapData *bd)
 	return true;
 }
 
+/* THE CPU NEEDS A CANVAS'S PIXELS NOW, AND THE SURFACE COULD NOT GIVE THEM (canvas_now: not played early or not read back):
+   it goes back to the CPU, and a canvas of its size is no longer taken early (canvas_early). For a write (Gpu_cpuWrote) it
+   did already. A read went on with the CPU's old copy: a paletteMap over the whole canvas read its first pixels there and the
+   rest from the surface, which the next read had brought back (@gfx_canvas_faults, each third read refused: 43 of 90 frames
+   wrong) */
+static void canvas_refused(BitmapData *bd, const char *why)
+{
+	int k = canvas_size(bd, false);
+	if (k >= 0) {
+		canvasSizes[k].never = true;
+	}
+	/* one taken early had not shown yet that it is painted every frame: it may still do that (Anodyne's state writes its
+	   camera buffer pixel by pixel while it is set up, and then never again: kept on the CPU for good, it was uploaded
+	   every frame and shown unsmoothed) */
+	bool early = bd->gpuEarly;
+	bd->gpuEarly = false;
+	back_to_cpu(bd, why, !early);
+	if (!early) {
+		bd->backTimes += bd->backTimes < 255;
+		bd->backQuiet = 0;
+		bd->backFrame = frameNo;
+		bd->shownGen = bd->gen;
+		bd->shownRec = bd->recGen;
+	}
+}
+
 void Gpu_cpuReads(const BitmapData *bd)
 {
 	if (bd->gpuAlias != NULL && bd->aliasGave) {
 		alias_own((BitmapData *)bd);
 	}
-	if (Gpu_recording && bd->gpuSurface) {
-		canvas_now((BitmapData *)bd);
+	if (Gpu_recording && bd->gpuSurface && !canvas_now((BitmapData *)bd)) {
+		canvas_refused((BitmapData *)bd, "its picture could not be read back");
 	}
 }
 
@@ -2378,23 +2404,7 @@ void Gpu_cpuWrote(BitmapData *bd)
 	if (canvas_write(bd)) {
 		return;
 	}
-	int k = canvas_size(bd, false);
-	if (k >= 0) {
-		canvasSizes[k].never = true;
-	}
-	/* one taken early had not shown yet that it is painted every frame: it may still do that (Anodyne's state writes its
-	   camera buffer pixel by pixel while it is set up, and then never again: kept on the CPU for good, it was uploaded
-	   every frame and shown unsmoothed) */
-	bool early = bd->gpuEarly;
-	bd->gpuEarly = false;
-	back_to_cpu(bd, "written pixel by pixel", !early);
-	if (!early) {
-		bd->backTimes += bd->backTimes < 255;
-		bd->backQuiet = 0;
-		bd->backFrame = frameNo;
-		bd->shownGen = bd->gen;
-		bd->shownRec = bd->recGen;
-	}
+	canvas_refused(bd, "written pixel by pixel");
 }
 
 /* a surface copied or drawn into a CPU bitmap: that one becomes a surface too (the pixels are on the GPU). Not when it
