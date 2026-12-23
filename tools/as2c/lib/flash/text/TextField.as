@@ -702,6 +702,10 @@ package flash.text
 
 		public function set textColor(value:uint):void
 		{
+			// the default format's color too, as Flash (and Ruffle) do: text set later keeps it. tf.textColor = c;
+			// tf.text = "..." drew the text black and read textColor back as 0 (audit TEXTFIELD O4)
+			_default = _default.copy();
+			_default.color = value;
 			_format.color = value;
 			_formatIsDefault = false;
 			if (_runs != null) {
