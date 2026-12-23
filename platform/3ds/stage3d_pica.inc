@@ -6283,12 +6283,15 @@ static bool s3d_hw_readback(BitmapData *backBuffer, BitmapData *destination)
 	destination->rowsGen = 0;
 	int dw = destination->width, dh = destination->height;
 	int vpW = s3dVpW, vpH = s3dVpH;
-	int tw = s3dTargetTex[0].width;
+	int tw = s3dTargetTex[0].width, th = s3dTargetTex[0].height;
 	for (int y = 0; px != NULL && y < dh; y++) {
 		int sy = dh == vpH ? y : (int)((int64_t)y * vpH / dh);
-		int ty = sy; /* render target memory row 0 is the top row */
-		if (ty < 0) { ty = 0; }
-		if (ty >= vpH) { ty = vpH - 1; }
+		if (sy < 0) { sy = 0; }
+		if (sy >= vpH) { sy = vpH - 1; }
+		/* memory row 0 is the target's top row, and the viewport (0, 0, vpW, vpH) counts from its bottom: the picture is the
+		   last vpH rows, as s3d_composite_to_scene samples it (t from 0 to vpH / th). Read from row 0, a 400x240 back buffer had
+		   the 16 rows above the viewport at its top and lost its own last 16 */
+		int ty = th - vpH + sy;
 		uint32_t py = (uint32_t)ty & 7u;
 		const uint32_t *row = t + (((uint32_t)ty >> 3) * (uint32_t)(tw >> 3) << 6) +
 			(((py & 1u) << 1) | ((py & 2u) << 2) | ((py & 4u) << 3));
