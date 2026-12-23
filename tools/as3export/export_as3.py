@@ -915,7 +915,7 @@ def script_inits(abc, script, max_lines):
     if not 0 <= script.init < len(abc.methods):
         return {}
     own = {names.short(t.name) for t in script.traits if t.kind in (0, 6)}
-    if not own:
+    if not own and not any(t.kind == 4 for t in script.traits):
         return {}
     lines, status = emit_method(abc, names, abc.methods[script.init], "function $init", {}, None, indent=0)
     if status == "failed" or len(lines) < 3:
@@ -931,7 +931,8 @@ def script_inits(abc, script, max_lines):
             k += 1
             continue
         m = re.match(r"    (\w+) = function(\(.*)$", line)
-        if m and m.group(1) in own and k + 1 < len(body) and body[k + 1] == "    {":
+        # (beside a class the function may have no trait: Away3D's Debug.as, `function dotrace` under the package)
+        if m and (m.group(1) in own or any(t.kind == 4 for t in script.traits)) and k + 1 < len(body) and body[k + 1] == "    {":
             end = k + 2
             while end < len(body) and body[end] != "    };":
                 end += 1
@@ -1031,6 +1032,10 @@ def export_scripts(abc, block_name, outdir, summary, only_class, max_lines, used
                 package, short = class_name_parts(abc, i, block_name)
                 summary.add_file(stats, "%s (after %s)" % (short, class_name_parts(abc, host, block_name)[1]))
                 written.add(i)
+        if host is not None:
+            for value in script_inits(abc, script, max_lines).values():
+                if isinstance(value, list):  # a function under the package, for this file alone
+                    extra += "\n" + "\n".join(value) + "\n"
         for i in public:
             if class_matches(only_class, *class_name_parts(abc, i, block_name)):
                 write_class(i, extra if i == host else "")

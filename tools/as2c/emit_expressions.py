@@ -279,6 +279,10 @@ class EmitExpressions:
                 # delete xml.@name: the runtime's XML delete takes the attribute as "@name" (T_AuditXml)
                 o = self.expr(v.object)
                 return E("dyn_delete(%s, any_str(%s))" % (self.conv(o, "*", "Any"), cstr("@" + v.name)), "Boolean")
+            if v.kind in ("Array", "Call", "Num", "Str", "Object", "New") or v.kind == "Name" and v.name == "this":
+                # delete of a value, not of a property (`delete this`, `delete list.splice(..)`: Scylla, Auditorium): the value is
+                # worked out, nothing goes, the answer is true (ECMA-262 11.4.1)
+                return E("((void)(%s), true)" % self.expr(v).c, "Boolean")
             return E(self.todo(n, "delete"), "Boolean")
         e = self.expr(n.value)
         if op == "!":

@@ -166,7 +166,8 @@ def main():
     import argparse
     import json
     from fault_movies import KEEP, old_code
-    from faults import write
+    from fault_drawing import scan_all
+    from faults import worst_first, write
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("swf")
     ap.add_argument("--game", help="its folder (port.json)")
@@ -176,7 +177,8 @@ def main():
     if folder is None:
         sys.exit("%s: its actions could not be written out (tools/as2export)" % a.swf)
     cfg = Path(a.game or ".") / "port.json"
-    write(a.json, scan(folder, json.loads(cfg.read_text(encoding="utf-8")) if a.game and cfg.exists() else {})[0])
+    found = scan(folder, json.loads(cfg.read_text(encoding="utf-8")) if a.game and cfg.exists() else {})[0]
+    write(a.json, worst_first(found + scan_all([a.swf])))
 
 
 if __name__ == "__main__":

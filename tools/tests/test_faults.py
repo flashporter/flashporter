@@ -169,5 +169,45 @@ class Others(unittest.TestCase):
         self.assertEqual(script(pairs % "n += i * j;")["script"]["level"], 1)
 
 
+class Drawings(unittest.TestCase):
+    """fault_drawing.py: what the movie shows without the code's doing (Happy Wheels, You Only Live Once: blurs of the timeline)"""
+
+    @staticmethod
+    def movie(filtered, frames):
+        import struct
+        def tag(code, b):
+            return struct.pack("<HI", code << 6 | 63, len(b)) + b
+        def bits(*fields):
+            s = "".join(format(v & ((1 << n) - 1), "0%db" % n) for v, n in fields)
+            s += "0" * (-len(s) % 8)
+            return bytes(int(s[i:i + 8], 2) for i in range(0, len(s), 8))
+        box = lambda w, h: bits((17, 5), (0, 17), (w * 20, 17), (0, 17), (h * 20, 17))
+        shape = tag(2, struct.pack("<H", 1) + box(2000, 800) + bytes(9))
+        first = tag(26, struct.pack("<BHH", 2, 1, 1)) + tag(1, b"")
+        larger = tag(26, struct.pack("<BH", 5, 1) + bits((1, 1), (19, 5), (2 << 16, 19), (2 << 16, 19), (0, 1), (0, 5))) + tag(1, b"")
+        clip = first + larger * (frames - 1)
+        sprite = tag(39, struct.pack("<HH", 2, frames) + clip + tag(0, b""))
+        blur = bytes([1, 1]) + struct.pack("<ii", 8 << 16, 8 << 16) + bytes([8])
+        place = tag(70, bytes([2, 1 if filtered else 0]) + struct.pack("<HH", 1, 2) + (blur if filtered else b""))
+        body = box(550, 400) + struct.pack("<HH", 30 << 8, 1) + shape + sprite + place + tag(1, b"") + tag(0, b"")
+        return b"FWS" + bytes([9]) + struct.pack("<I", 8 + len(body)) + body
+
+    def causes(self, *a):
+        from fault_drawing import scan
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "m.swf"
+            p.write_bytes(self.movie(*a))
+            return {(f.cause, f.level) for f in scan(p)}
+
+    def test_a_large_blur_over_what_moves(self):
+        self.assertEqual(self.causes(True, 3), {("filter drawn again", 3)})
+
+    def test_none_without_it(self):
+        self.assertEqual(self.causes(False, 3), set())
+
+    def test_a_still_one_is_kept(self):
+        self.assertEqual(self.causes(True, 1), {("still filters", 2)})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -675,9 +675,13 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		return false;
 	}
 	/* Epilogue: AGAL NDC z is [0, 1], PICA200 NDC z is [-1, 0] -> o0.z = -r14.z.
-	 * PICA write mask bits: bit 3 = x (0x8), bit 2 = y (0x4), bit 1 = z (0x2), bit 0 = w (0x1). */
-	if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(0), 0xD, PICA_SRC_TEMP(14), PICA_SWIZZLE(0, 1, 2, 3), false) || /* xyw */
-		!s3d_emit_mov(pp, PICA_DST_OUTPUT(0), 0x2, PICA_SRC_TEMP(14), PICA_SWIZZLE(0, 1, 2, 3), true)) { /* -z */
+	 * PICA write mask bits: bit 3 = x (0x8), bit 2 = y (0x4), bit 1 = z (0x2), bit 0 = w (0x1).
+	 * Build the whole vector in temp r13 first and write o0 ONCE with mask 0xF: hardware notes
+	 * (3dbrew; community PICA200 notes, 6.1) warn that writing the same output register/component twice can
+	 * hang or destabilise the PICA vertex pipeline. */
+	if (!s3d_emit_mov(pp, PICA_DST_TEMP(13), 0xF, PICA_SRC_TEMP(14), PICA_SWIZZLE(0, 1, 2, 3), false) ||
+		!s3d_emit_mov(pp, PICA_DST_TEMP(13), 0x2, PICA_SRC_TEMP(14), PICA_SWIZZLE(2, 2, 2, 2), true) ||
+		!s3d_emit_mov(pp, PICA_DST_OUTPUT(0), 0xF, PICA_SRC_TEMP(13), PICA_SWIZZLE(0, 1, 2, 3), false)) {
 		return false;
 	}
 	bool projTex = (flags & S3D_VPROG_PROJTEX) != 0;
@@ -988,6 +992,9 @@ typedef struct {
 	uint8_t litSpecReg[4];
 	uint8_t litSpecCount;
 	bool hasConstMul;
+	bool hasFog; /* Away3D FogMethod tail: sub/mul/sat(v.z) then lerp(colour, fogColor, ratio) */
+	uint8_t fogColorReg; /* fc register: fog colour (rgb) */
+	uint8_t fogDataReg;  /* fc register: x = minDistance, y = 1/(maxDistance-minDistance) */
 	uint8_t sampler;
 	uint8_t sampler2;
 	uint8_t sampler3;
@@ -2463,6 +2470,88 @@ static bool s3d_detect_depthpack(S3DFragPlan *fp, const S3DAgalIn *ins, int n)
 	return true;
 }
 
+/* Away3D FogMethod appends this tail to the material's fragment shader:
+ *   sub  ftT.w, vFog.z, fcD.x      ; clip z - minDistance
+ *   mul  ftT.w, ftT.w, fcD.y       ; * 1/(maxDistance - minDistance)
+ *   sat  ftT.w, ftT.w
+ *   sub  ftU, fcC, ftCol           ; fogColor - colour
+ *   mul  ftU, ftU, ftT.w
+ *   add  ftCol, ftCol, ftU         ; colour + (fogColor - colour) * ratio
+ * The hardware fog unit replaces the last four instructions (it blends the TEV output towards
+ * FOG_COLOR with the LUT visibility), so only the two constants and the varying are kept. */
+static void s3d_detect_fog(S3DFragPlan *fp, const S3DAgalIn *ins, int n)
+{
+	for (int k = 2; k + 4 < n; k++) {
+		const S3DAgalIn *sat = &ins[k];
+		if (sat->opcode != AGAL_SAT || sat->dstType != AGAL_REG_TEMP || sat->dstMask != 0x8) {
+			continue;
+		}
+		const S3DAgalIn *m = &ins[k - 1];
+		const S3DAgalIn *s = &ins[k - 2];
+		if (s->opcode != AGAL_SUB || m->opcode != AGAL_MUL ||
+			s->dstType != AGAL_REG_TEMP || s->dstIndex != sat->dstIndex || s->dstMask != 0x8 ||
+			m->dstType != AGAL_REG_TEMP || m->dstIndex != sat->dstIndex || m->dstMask != 0x8) {
+			continue;
+		}
+		int dReg = -1;
+		if (s->srcType[0] == AGAL_REG_VARYING && s->srcType[1] == AGAL_REG_CONSTANT) {
+			dReg = s->srcIndex[1];
+		}
+		if (dReg < 0) {
+			continue;
+		}
+		bool mulOk = (m->srcType[1] == AGAL_REG_CONSTANT && m->srcIndex[1] == dReg &&
+			m->srcType[0] == AGAL_REG_TEMP && m->srcIndex[0] == sat->dstIndex) ||
+			(m->srcType[0] == AGAL_REG_CONSTANT && m->srcIndex[0] == dReg &&
+			m->srcType[1] == AGAL_REG_TEMP && m->srcIndex[1] == sat->dstIndex);
+		if (!mulOk) {
+			continue;
+		}
+		/* sub ftU, fcC, ftCol */
+		const S3DAgalIn *sub = &ins[k + 1];
+		if (sub->opcode != AGAL_SUB || sub->dstType != AGAL_REG_TEMP || (sub->dstMask & 0xEu) != 0xEu) {
+			continue;
+		}
+		int cReg = -1, colReg = -1;
+		if (sub->srcType[0] == AGAL_REG_CONSTANT && sub->srcType[1] == AGAL_REG_TEMP) {
+			cReg = sub->srcIndex[0];
+			colReg = sub->srcIndex[1];
+		} else if (sub->srcType[1] == AGAL_REG_CONSTANT && sub->srcType[0] == AGAL_REG_TEMP) {
+			cReg = sub->srcIndex[1];
+			colReg = sub->srcIndex[0];
+		}
+		if (cReg < 0 || cReg == dReg) {
+			continue;
+		}
+		/* mul ftU, ftU, ftT.w */
+		const S3DAgalIn *mul = &ins[k + 2];
+		if (mul->opcode != AGAL_MUL || mul->dstType != AGAL_REG_TEMP || mul->dstIndex != sub->dstIndex ||
+			(mul->dstMask & 0xEu) != 0xEu || mul->srcType[0] != AGAL_REG_TEMP || mul->srcType[1] != AGAL_REG_TEMP) {
+			continue;
+		}
+		bool mulSrc = (mul->srcIndex[0] == sub->dstIndex && mul->srcIndex[1] == sat->dstIndex) ||
+			(mul->srcIndex[1] == sub->dstIndex && mul->srcIndex[0] == sat->dstIndex);
+		if (!mulSrc) {
+			continue;
+		}
+		/* add ftCol, ftCol, ftU */
+		const S3DAgalIn *add = &ins[k + 3];
+		if (add->opcode != AGAL_ADD || add->dstType != AGAL_REG_TEMP || add->dstIndex != colReg ||
+			(add->dstMask & 0xEu) != 0xEu || add->srcType[0] != AGAL_REG_TEMP || add->srcType[1] != AGAL_REG_TEMP) {
+			continue;
+		}
+		bool addSrc = (add->srcIndex[0] == colReg && add->srcIndex[1] == sub->dstIndex) ||
+			(add->srcIndex[1] == colReg && add->srcIndex[0] == sub->dstIndex);
+		if (!addSrc) {
+			continue;
+		}
+		fp->hasFog = true;
+		fp->fogColorReg = (uint8_t)cReg;
+		fp->fogDataReg = (uint8_t)dReg;
+		return;
+	}
+}
+
 static void s3d_analyze_fsh(As3Bytes *bytes, S3DFragPlan *fp)
 {
 	memset(fp, 0, sizeof *fp);
@@ -2717,6 +2806,7 @@ static void s3d_analyze_fsh(As3Bytes *bytes, S3DFragPlan *fp)
 	if (pick >= 0 && !fp->hasTex2) {
 		s3d_detect_lit(fp, ins, n, pick);
 	}
+	s3d_detect_fog(fp, ins, n);
 }
 
 /* ---- Stage3D linear texture cache (straight RGBA8, Morton swizzled) ---------------------- */
@@ -3707,6 +3797,9 @@ typedef struct {
 	float zfadeRange[2]; /* fcR.x (start), fcR.y (scale) */
 	float tevColor[6][4]; /* constant leaves of a general TEV chain */
 	bool depthMask;
+	bool fog;           /* this draw's shader had the FogMethod tail */
+	float fogColor[4];  /* fc fog colour (rgb used) */
+	float fogMin, fogInvRange;
 } S3DCmd;
 
 typedef struct {
@@ -5055,6 +5148,20 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 			c->unpremulFloor = s3d_list_f(fragmentConstants, (uint32_t)at);
 		}
 	}
+	if (c->fplan.hasFog && fragmentConstants != NULL) {
+		int cAt = (int)c->fplan.fogColorReg * 4;
+		int dAt = (int)c->fplan.fogDataReg * 4;
+		if (cAt >= 0 && cAt + 2 < 64 * 4 && dAt >= 0 && dAt + 1 < 64 * 4 &&
+			cAt + 2 < (int)fragmentConstants->length && dAt + 1 < (int)fragmentConstants->length) {
+			c->fog = true;
+			for (int k = 0; k < 3; k++) {
+				c->fogColor[k] = s3d_list_f(fragmentConstants, (uint32_t)(cAt + k));
+			}
+			c->fogColor[3] = 1.0f;
+			c->fogMin = s3d_list_f(fragmentConstants, (uint32_t)dAt);
+			c->fogInvRange = s3d_list_f(fragmentConstants, (uint32_t)(dAt + 1));
+		}
+	}
 	if (c->fplan.zfade && fragmentConstants != NULL) {
 		int bAt = (int)c->fplan.zfadeBaseReg * 4;
 		int kAt = (int)c->fplan.zfadeFloorReg * 4 + (int)c->fplan.zfadeFloorComp;
@@ -5317,8 +5424,11 @@ static void s3d_stencil_apply_face(const S3DCmd *c, bool back)
 /* Emits the indexed draw with its stencil test. The PICA200 has one stencil state per draw, so
  * when front and back faces differ and neither is culled, the triangle list is drawn twice: front
  * faces with back-face culling, then back faces with front-face culling (disjoint pixels). */
+static void s3d_fog_apply(const S3DCmd *c); /* defined after s3d_fog_init */
+
 static void s3d_emit_draw(const S3DCmd *c)
 {
+	s3d_fog_apply(c);
 	bool stActive = s3d_cmd_stencil_active(c);
 	bool faceDiff = c->stencilFrontCompare != c->stencilBackCompare ||
 		c->stencilFrontPass != c->stencilBackPass || c->stencilFrontDepthFail != c->stencilBackDepthFail ||
@@ -5359,6 +5469,107 @@ static void s3d_scissor_none(const S3DPart *part)
 	}
 }
 
+/* Hardware fog unit (PICA "fog/gas" stage, run after the TEV stages). A GPU_FOG <-> GPU_NO_FOG switch in
+ * the middle of a frame loses the following draws on real hardware (emulators hide it), so the mode is
+ * set once (GPU_FOG, plain density) and "no fog" is the 128-entry identity table: visibility 1, slope 0
+ * at every depth. The LUT is bound once here; a scene that wants fog rebinds its own table instead of
+ * touching the mode. */
+static C3D_FogLut s3dFogIdent;
+static bool s3dFogInited;
+
+static void s3d_fog_init(void)
+{
+	if (s3dFogInited) {
+		return;
+	}
+	float d[256];
+	for (int i = 0; i < 128; i++) {
+		d[i] = 1.0f;      /* fog visibility: 1 = no fog at this depth */
+		d[i + 128] = 0.0f; /* per-step slope of the visibility curve */
+	}
+	FogLut_FromArray(&s3dFogIdent, d);
+	C3D_FogGasMode(GPU_FOG, GPU_PLAIN_DENSITY, false);
+	C3D_FogColor(0u);
+	C3D_FogLutBind(&s3dFogIdent);
+	s3dFogInited = true;
+	pica_note("Stage3D PICA: fog unit on (GPU_FOG, plain density), LUT[0]=%08lx LUT[1]=%08lx",
+		(unsigned long)s3dFogIdent.data[0], (unsigned long)s3dFogIdent.data[1]);
+}
+
+static C3D_FogLut s3dFogScene;
+static int s3dFogBound = -1; /* -1 unknown, 0 identity table, 1 scene table */
+static uint32_t s3dFogColorCur;
+static bool s3dFogColorSet;
+
+/* Visibility table for one draw, from the FogMethod constants captured at record time
+ * (min, 1/(max-min), fog colour) and the draw's mvp z/w rows in the vertex constants:
+ *   fog index i <-> z_ndc = i/72        (measured on this replay: fog_index = 72 * z_agal)
+ *   w = m23 / (z - m22)                 (perspective: w = view distance)
+ *   distance d = (w - m33) / m32        (the w row's z coefficient is +-1 for the camera)
+ *   visibility = 1 - sat((d - min) * invRange)
+ * Cube-face cameras (w taken from x or y) and draws without a perspective w row keep the
+ * identity table: depth alone does not give their distance. */
+static bool s3d_fog_build(const S3DCmd *c, C3D_FogLut *lut)
+{
+	if (!c->fog || c->fogInvRange <= 0.0f || c->vconstCount < 4) {
+		return false;
+	}
+	float m22 = c->vconst[10], m23 = c->vconst[11], m32 = c->vconst[14], m33 = c->vconst[15];
+	if (fabsf(m23) < 1e-6f || fabsf(m32) < 1e-6f ||
+		fabsf(c->vconst[12]) > 0.25f * fabsf(m32) || fabsf(c->vconst[13]) > 0.25f * fabsf(m32)) {
+		return false;
+	}
+	float vals[128], data[256];
+	for (int i = 0; i < 128; i++) {
+		float z = (float)i / 72.0f; /* real Away3D cameras put z_agal in ~[1.02, 2.03]; index saturates at 127 */
+		float w = m23 / (z - m22 / m32);
+		float d = (w - m33) / m32;
+		if (d < 0.0f) {
+			d = -d;
+		}
+		float ratio = (d - c->fogMin) * c->fogInvRange;
+		if (ratio < 0.0f) {
+			ratio = 0.0f;
+		} else if (ratio > 1.0f) {
+			ratio = 1.0f;
+		}
+		vals[i] = 1.0f - ratio; /* LUT value = visibility: 1 material colour, 0 fog colour */
+	}
+	for (int i = 0; i < 128; i++) {
+		data[i] = vals[i];
+		data[i + 128] = i < 127 ? vals[i + 1] - vals[i] : 0.0f;
+	}
+	FogLut_FromArray(lut, data);
+	return true;
+}
+
+static void s3d_fog_apply(const S3DCmd *c)
+{
+	bool use = s3d_fog_build(c, &s3dFogScene);
+	if (use) {
+		uint32_t ch[3];
+		for (int k = 0; k < 3; k++) {
+			float v = c->fogColor[k];
+			ch[k] = (uint32_t)(v <= 0.0f ? 0.0f : v >= 1.0f ? 255.0f : v * 255.0f + 0.5f);
+		}
+		uint32_t abgr = ch[0] | (ch[1] << 8) | (ch[2] << 16) | 0xFF000000u;
+		if (!s3dFogColorSet || abgr != s3dFogColorCur) {
+			C3D_FogColor(abgr); /* ABGR8888 (the register is read R low byte); sets the texenv buffer flag once */
+			s3dFogColorCur = abgr;
+			s3dFogColorSet = true;
+		}
+		/* The mode stays GPU_FOG for good (no NO_FOG switch: that loses draws on hardware); re-asserting
+		 * it here also repairs a mode the 2D layer may have reset between frames. */
+		C3D_FogGasMode(GPU_FOG, GPU_PLAIN_DENSITY, false);
+		C3D_FogLutBind(&s3dFogScene);
+		s3dFogBound = 1;
+	} else if (s3dFogBound != 0) {
+		C3D_FogGasMode(GPU_FOG, GPU_PLAIN_DENSITY, false);
+		C3D_FogLutBind(&s3dFogIdent);
+		s3dFogBound = 0;
+	}
+}
+
 static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t matchRt, float eyeOffset, float zConv, const S3DPart *part)
 {
 	if (rt == NULL) {
@@ -5373,6 +5584,7 @@ static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t mat
 	C3D_ColorLogicOp(GPU_LOGICOP_COPY);
 	C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
 
+	s3dFogBound = -1; /* fog table state is re-established for this target */
 	S3DVProg *lastProg = NULL;
 	float lastEye = 0.0f, lastConv = 0.0f, lastBlur = 0.0f;
 	bool scOn = false;

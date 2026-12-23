@@ -374,7 +374,7 @@ class Body:
     def loop_steps(self, lines):
         """the for-in steps that stayed outside a `for (.. in ..)` (a state machine): calls of avm2.intrinsics.loops, a
         package of as2c's library"""
-        if not any(i.name == "hasnext2" for i in self.ins):
+        if not any(i.name in ("hasnext2", "nextname", "nextvalue") for i in self.ins):  # (Haxe: next() and hasNext() of an iterator, Run 3)
             return lines
         text = "\n".join(lines)
         for pattern, new in (

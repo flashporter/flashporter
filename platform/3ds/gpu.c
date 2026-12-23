@@ -4946,11 +4946,14 @@ static uint8_t picaSwizzle(uint8_t swz)
 	return out;
 }
 
+static void s3d_fog_init(void); /* stage3d_pica.inc (included below): the fog unit is set up at the first Stage3D program */
+
 static void stage3d_pica_begin(void)
 {
 	static bool reported;
 	if (!reported) { /* once, at the first Stage3D program: a game without Stage3D never pays for it */
 		reported = true;
+		s3d_fog_init();
 		GpuPica_report();
 	}
 	Pica_programInit(&picaProgram);

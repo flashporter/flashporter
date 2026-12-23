@@ -79,6 +79,9 @@ def _definitions(abc):
         yield from owner.traits
 
 
+PACKAGES = (0x08, 0x16, 0x17)  # a namespace, a package's and its internal one (a scrambler writes packages as the first: Decision's `_-X7`)
+
+
 def rename_classes(abcs):
     """a definition can have any name in a SWF: Flash makes a class name of an [Embed]'s file name (Samorost 1's
     `0A-china_png$3f54...-1499850188`, which as source is a number and a subtraction), a scrambler uses any characters
@@ -115,7 +118,7 @@ def rename_classes(abcs):
     packages = {}
     for abc in abcs:
         for ns in abc.pool.namespaces:
-            uri = abc.string(ns.name) if ns is not None and ns.kind in (0x16, 0x17) else ""
+            uri = abc.string(ns.name) if ns is not None and ns.kind in PACKAGES else ""
             if not uri or re.search(r"[:/$]", uri):
                 continue
             parts = uri.split(".")
@@ -139,7 +142,7 @@ def rename_classes(abcs):
                 old = abc.string(mn.name)
                 mn.name = put(old, table[old])
         for ns in abc.pool.namespaces:
-            if ns is not None and ns.kind in (0x16, 0x17) and abc.string(ns.name) in packages:
+            if ns is not None and ns.kind in PACKAGES and abc.string(ns.name) in packages:
                 old = abc.string(ns.name)
                 ns.name = put("package " + old, packages[old])
     return table

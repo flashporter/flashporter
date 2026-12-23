@@ -1478,7 +1478,9 @@ def document_of(src):
 
 def fault_options(doc, file):
     """as2c.py: tell what will be slow, missing or unlike Flash on the 3DS (tools/as2c/faults.py)"""
-    return ["--faults", file, "--game", ROOT] + (["--stage", "%g,%g,%g" % (doc[1], doc[2], doc[4])] if doc else [])
+    movies = sorted((ROOT / "original").glob("*.swf"))
+    return ["--faults", file, "--game", ROOT] + (["--faults-swf"] + movies if movies else []) + (
+        ["--stage", "%g,%g,%g" % (doc[1], doc[2], doc[4])] if doc else [])
 
 
 def avm1_faults(file):

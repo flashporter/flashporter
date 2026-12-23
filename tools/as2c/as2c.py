@@ -249,6 +249,7 @@ def main():
                          "Base64 text in the code, of which only a stub is needed)")
     ap.add_argument("--faults", default=None, metavar="FILE",
                     help="what will be slow, missing or unlike Flash on the 3DS (faults.py): into this JSON file and at the end of gen_report.txt")
+    ap.add_argument("--faults-swf", nargs="+", default=[], metavar="SWF", help="with --faults: the movies whose drawings are looked at (fault_drawing.py)")
     ap.add_argument("--faults-only", action="store_true", help="with --faults: write no C")
     ap.add_argument("--game", default=None, metavar="DIR", help="with --faults: the game's folder (its port.json, its assets)")
     ap.add_argument("--stage", default=None, metavar="W,H,FPS", help="with --faults: the stage's size and frame rate")
@@ -459,7 +460,7 @@ def main():
             if c and not a.faults_only:
                 (out / class_file_name(ci.name, w.classes)).write_text("\n".join(c) + "\n", encoding="utf-8", newline="\n")
                 count += 1
-    found = faults.find(noted, em, failed) if faults else []
+    found = faults.find(noted, em, failed, a.faults_swf) if faults else []
     if faults:
         faults.write(a.faults, found)
     if a.faults_only:

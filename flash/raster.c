@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../as3/as3rt.h"
+#include "../as3/as3rt_internal.h" /* list_reserve_to */
 #include "flash.h"
 #include "filters.h"
 #include "gpu.h" /* Gpu_gradientStrip */
@@ -945,7 +946,9 @@ void GraphicsRaster_shownChildren(const void *container)
    their convex hull is kept: the answer is the same one, whatever turns or scales the container */
 As3List *GraphicsRaster_pointsNew(void)
 {
-	return List_newNums();
+	As3List *l = List_newNums();
+	l->compact = 2; /* doubles from the start: the functions here write the items themselves */
+	return l;
 }
 
 void GraphicsRaster_pointsClear(As3List *points)

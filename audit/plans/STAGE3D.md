@@ -6,7 +6,19 @@
 
 ---
 
-## Kod Denetimi Özeti (21 Aralık 2026)
+## Kod Denetimi Özeti (21 Aralık 2026; 23 Aralık 2026 durumuyla güncellendi)
+
+**23 Aralık 2026 durumu (kod + Azahar):** Aşama 0 ve 1 tamam (scissor/colorMask/UV-wrap/stencil/BYTES_4, doku formatları,
+ETC1/ATF/compressedAlpha, mipmap, dirty-rect, esnek RTT 8..256). Aşama 2 tamam: 37 benzersiz fragment shader TEV planı
+veya log'lu yaklaşımla kapsandı (genel TEV zinciri `s3d_detect_tev_chain`, unpremul, depth-fade yaklaşımı,
+depth-encode atlaması). Aşama 3-6 büyük ölçüde açık; Aşama 5'in ilk taşı **donanım sis birimi** `GPU_FOG`
+(kimlik LUT) olarak kuruldu (aşağıdaki PICA200 uygulama haritası). Aşağıdaki madde listesi 21 Aralık anındaki
+açıkları tarihsel olarak gösterir; çoğu "Yapıldı" olarak işaretlidir.
+**Doğrulama (23 Aralık 2026):** `T_Stage3D` `PORT_TEST_TIMEOUT=900` ile 8/8 geçti (satır sayısı HEAD'in
+`T_Stage3D.expected` dosyasıyla aynı: 42; PC ASan + collector stress + incremental + nursery + marking, 3DS derleme,
+braces). `stencil_probe` frame 31 taze Azahar koşusu (standart `azahar_shot.ps1`, izole pencere):
+`(223,128,32)`, `(127,128,128)`, `(32,128,223)`, `(255,255,0)`; `PROBLEM`/`PANIC` yok.
+
 
 Aşağıdaki durum doğrudan koda bakılarak çıkarıldı; ölçüm sayıları önceki Azahar koşularından gelir ve her aşamada yeniden kaydedilmelidir.
 
@@ -62,9 +74,9 @@ AGAL bir register/instruction shader modelidir; PICA200 ise vertex ALU'su + sabi
 - `devkitPro/picasso` ve `neobrain/nihstro`: vertex shader SHBIN formatı
 - `azahar-emu/azahar` (`video_core/`): 3DS ve Azahar’daki birebir PICA200 emülasyon davranışı
 - `3dbrew`: `GPU/Fragment Lighting`, `GPU/Internal Registers`
-- `ponuno/BeachDemo3DS` (`TECHNICAL_REFERENCE.md`): gölge haritası, yansıma, nokta ışığı, sis ve ProcTex'i aynı sahnede kullanan demo. **GPL-3.0**: kodu alınmaz (FlashPorter MIT), yalnız yöntem ve donanım bulguları kullanılır.
+- Bir 3DS/PICA200 topluluk teknik referansı (`TECHNICAL_REFERENCE.md`): gölge haritası, yansıma, nokta ışığı, sis ve ProcTex'i aynı sahnede kullanan bir demo üzerinden donanım bulguları. **GPL-3.0**: kodu alınmaz (FlashPorter MIT), yalnız yöntem ve donanım bulguları kullanılır.
 
-### BeachDemo3DS'ten alınan dersler (22 Aralık 2026)
+### PICA200 topluluk notlarından alınan dersler (22 Aralık 2026)
 
 Bulgular demonun yazarına ait; bizde gerçek konsolda denenmedi.
 
@@ -73,9 +85,105 @@ Bulgular demonun yazarına ait; bizde gerçek konsolda denenmedi.
   - `C3D_TexBind(birim > 0, NULL)` çökertiyor: bizde yok.
   - Kare içinde `GPU_FOG` ↔ `GPU_NO_FOG` geçişi ve `GPUREG_TEXENV_UPDATE_BUFFER` yazımı sonraki çizimi kaybettirebiliyor. Sis eklenirse: sis modu hep açık kalır, "sis yok" = her yerde 1 olan tablo, renk doğrudan `GPUREG_FOG_COLOR`. **Biz `C3D_TexEnvBufUpdate` kullanıyoruz** (`gpu.c`, `stage3d_pica.inc`): konsolda tek karelik kaybolma görülürse ilk şüpheli.
   - `C3D_LightEnvBind` tek başına ortamı kirli saymıyor: iki ışık ortamı varsa bağlamadan önce `C3D_LightEnvBumpMode`; ışıksız çizimden önce `C3D_LightEnvBind(NULL)`.
-- **Işık (Aşama 5'in kararı):** demo da sahnenin çoğunu köşe rengi + TEV ile, yalnız iki yüzeyi donanım ışığıyla (`normalquat`) çiziyor; yazar donanım ışığını konsoldaki 20–25 fps'nin şüphelisi sayıyor. Bizde de önce köşe başına ışık; `LightEnv` yalnız normal haritası gözle fark ettiren yüzeylere.
+- **Işık (Aşama 5'in kararı):** topluluk referansı da sahnenin çoğunu köşe rengi + TEV ile, yalnız iki yüzeyi donanım ışığıyla (`normalquat`) çiziyor; yazar donanım ışığını konsoldaki 20–25 fps'nin şüphelisi sayıyor. Bizde de önce köşe başına ışık; `LightEnv` yalnız normal haritası gözle fark ettiren yüzeylere.
 - **Gölge:** `HardShadowMapMethod` için 512×512 `GPU_TEX_SHADOW_2D` + `GPU_FRAGOPMODE_SHADOW`; görünürlük tek TEV adımında köşe rengiyle gölge rengi arasında karıştırma. Harita ışık uzayında bir dokunun tam katına oturtulur (titreme olmaz). Az değişen gölge seyrek yenilenebilir (demo bulutlarda 0,25 s).
 - **Yansıma / RTT:** 128×256 hedef, bir önceki karenin görüntüsü; `GPU_TEX_PROJECTION` ile bölme donanımda. Aynadaki geometri `GPUREG_FRAGOP_CLIP` düzlemiyle kesilir.
+
+### PICA200 uygulama haritası (23 Aralık 2026)
+
+Kaynak: bir 3DS/PICA200 topluluk teknik referansı (`TECHNICAL_REFERENCE.md`; GPL-3.0, kod alınmaz, yöntem/API kullanılır).
+Kurulu devkitPro başlıklarıyla kontrol: `C3D_FogGasMode`, `C3D_FogLutBind`, `FogLut_FromArray`,
+`C3D_ProcTexInit/Bind/LutBind/ColorLutBind`, `C3D_LightEnvInit/Bind/BumpMode`, `C3D_TexInitShadow`,
+`C3D_TexShadowParams`, `C3D_FragOpMode/Shadow`, `GPU_FRAGOPMODE_SHADOW`, `GPU_TEX_SHADOW_2D`,
+`GPU_TEX_PROJECTION`, `GPU_BUMP_AS_BUMP`, `GPU_PT_V`, `C3D_TexFlush`, `C3D_TexInitWithParams`,
+`C3D_FrameSplit`, `GX_CMDLIST_FLUSH` mevcut; LUT kurucusu `LightLutDA_Create` adıyla var
+(`C3D_LightLutDA_Create` değil), clip register'ı `libctru/registers.h` içinde
+`GPUREG_FRAGOP_CLIP` / `GPUREG_FRAGOP_CLIP_DATA0..3`.
+
+**Aşama 5 için doğrudan alınacaklar:**
+- **Sis (fog erratum'u):** Kare içinde `GPU_NO_FOG` ↔ `GPU_FOG` geçişi ve aktif render sırasında
+  `TEXENV_UPDATE_BUFFER` yazımı gerçek donanımda sonraki çizimlerin kaybolmasına yol açıyor (Azahar
+  göstermez). Çözüm: `C3D_FogGasMode(GPU_FOG, GPU_PLAIN_DENSITY, false)` bir kez; "sis yok" =
+  128 girişli kimlik LUT (visibility 1, fark 0) ve sisli LUT arasında `C3D_FogLutBind` ile geçiş;
+  sis rengi `GPUCMD_AddWrite(GPUREG_FOG_COLOR, rgb)` ile doğrudan (citro3d'yi dirty bırakmadan);
+  `C3D_FogColor(...)` yalnız init'te. Bizim dokusuz screen-blend sis atlama hack'imizin yerini bu alır
+  (`s3d_replay_target` içindeki kural kaldırılır) ve fog açık kalırken `C3D_TexEnvBufUpdate`
+  çağrılarımızın kare içi sıklığı gözden geçirilmeli.
+  **Uygulandı (23 Aralık 2026, altyapı):** ilk Stage3D programında `s3d_fog_init()` bir kez
+  `C3D_FogGasMode(GPU_FOG, GPU_PLAIN_DENSITY, false)` + `C3D_FogColor(0)` + kimlik LUT'u (`FogLut_FromArray`, her girişte
+  görünürlük 1, eğim 0 → `data[0]=0x00FFE000`, en yüksek görünürlük 2047/2048) `C3D_FogLutBind` ile bağlar.
+  Azahar `stencil_probe` frame 31 (taze koşu, standart `azahar_shot.ps1`): `(223,128,32)`, `(127,128,128)`,
+  `(32,128,223)`, `(255,255,0)`; eski kanonik değerlerden tek fark 2047/2048 kısıtından gelen 1 LSB
+  (mavi 224→223). Deney (geçici LUT görünürlük 0 + `C3D_FogColor(0x44332211)`): tüm üst ekran
+  `(17,34,51)` → `GPU_FOG_COLOR` ABGR8888, LUT değeri görünürlük (1 = sis yok, 0 = tam sis rengi),
+  `mix(fogColor, color, factor)` (Azahar yazılım rasterizer'ı ve GL gölgelendiricisiyle tutarlı).
+  Sıradaki adım: asıl sis geçişini algılayıp (renk + min/max mesafe sabitleri) derinlik
+  indeksli 128 girişli LUT'u bağlamak ve `s3d_replay_target`'taki atlama kuralını kaldırmak.
+  **Ölçülen sis derinlik eşlemesi (23 Aralık 2026, geçici rampa LUT):** LUT girişi
+  `difference` (1.1.11, bit 0..12) + `value` (0.0.11, bit 13..23), ikisi de /2047; çıkış
+  `mix(fogColor, combiner, factor)`. Frame 31 quad'ı için: z_agal 0 → indeks 0, 0.25 → 18, 0.5 → 36,
+  0.75 → 54; yani mevcut kurulumda (`C3D_DepthMap(true,-1,0)`, PICA viewport derinlik varsayılanları,
+  `o0.z = -z_agal` epiloğu) **fog_index = 72 * z_agal** (0..72). 128'lik LUT'un 72..127 aralığı boş kalır.
+  Perspektif matriste (`m22`, `m23` = mvp z satırı) n = -m23/m22, f = n*m22/(m22-1),
+  d = f*n/(f - z*(f-n)) → LUT[i] görünürlüğü `1 - sat((d - minD)/(maxD - minD))` (FogMethod ile aynı).
+  **FogMethod gerçeği:** Away3D sisi ayrı bir ekran-blend geçişi değil, materyalin fragment shader'ına
+  eklenen `sub fm, fcFog, col; mul fm, fm, sat((v.z - min)*invRange); add col, col, fm` kuyruğudur
+  (`away3dintermediaterealtimeenvmap`: 3 materyalde `addMethod(fogMethod)`, ilk 40 karede 4 benzersiz
+  fragment shader; hiçbiri atlama kuralındaki dokusuz + 1/3 blend şekline girmiyor). Bu yüzden
+  `s3d_replay_target`'taki atlama kuralı FogMethod için değil, başka bir shader için; şimdilik
+  kaldırılmadı. Sıradaki adım: (a) shader kuyruğunu algılayıp (fogColor ve min/max sabit
+  register'ı)+yeniden yazımını (yukarıdaki formül) doğrulayıp, TEV/lit planından sonra donanım LUT'unu bağlamak;
+  (b) `projectionFragment.z`'nin klip z mi / w mi taşıdığını Away3D projeksiyon matrisiyle doğrulamak.
+  Geçici `FOGDBG` enstrümanı ve rampa LUT'u temizlendi; `stencil_probe` quad'ı z=0'a döndü.
+- **Donanımsal gölge haritası:** `C3D_TexInitShadow` (512×512 RGBA8, depth hedefsiz) +
+  `C3D_FragOpMode(GPU_FRAGOPMODE_SHADOW)` + `C3D_FragOpShadow(0, 1)` (gölge atan vertex rengi siyah);
+  harita `GPU_TEX_SHADOW_2D` + `C3D_TexShadowParams(false, bias)` + border `0xffffffff` + linear/clamp.
+  Alıcı TEV: stage0 sabit gölge tonu, stage1 `GPU_TEX_SHADOW_2D` görünürlüğü ile
+  aydınlık/gölge arasında INTERPOLATE. Su üstü geçişi: eşit derinlik + `DST_COLOR/ZERO` çarpma.
+  Işık uzayında texel-snap (`round(c*MAP/SPAN)`) titremeyi keser; haritayı seyrek güncellemek mümkün.
+  Bizim `s3d_detect_lit` gölge-lit yaklaşımı (PCF tap'leri atlanıyor) bu yolla "gerçek" gölge
+  üretimine geçebilir; `af0479ec`/`2f3db418` depth-encode geçişleri için ayrı şart değil, engel sınıfı yeter.
+- **`C3D_LightEnv` disiplini:** `C3D_LightEnvInit` + çift specular (`specular0=0.88, specular1=0.18` gibi) +
+  `LightLut_Phong` ve nokta ışık için `LightLutDA_Create`; **her bağlamadan önce
+  `C3D_LightEnvBumpMode(env, GPU_BUMP_AS_BUMP | GPU_BUMP_NOT_USED)`** (sadece `Bind` ortak donanım
+  kayıtlarını dirty yapmıyor); ışıksız çizimden önce `C3D_LightEnvBind(NULL)`. Vertex shader
+  `RESULT_NORMALQUAT` + `RESULT_VIEW` yazmalı; TEV'de `FRAGMENT_PRIMARY_COLOR` ışık rengi
+  `MULTIPLY_ADD` ile eklenir. Her çizimden önce 6 TEV aşamasının tamamı sıfırlanır (stage 5 dahil).
+- **ProcTex (birim 3):** `C3D_ProcTexInit(&pt, offset, width)` + noise/RGB-map LUT + 256'lık renk tablosu
+  (`C3D_ProcTexLutBind`, `C3D_ProcTexColorLutBind`), doku birimi 3'te dünya koordinatıyla (texcoord1)
+  çalışır; çizimden sonra **`C3D_ProcTexBind(0, NULL)`** şart. Koordinatlar pozitif tutulur, 16-tile
+  tekrar dikişinden kaçınmak için ofset (16) eklenir. Su/sand detay gürültüsü TEV'de doku çarpımı
+  olarak bedava gelir.
+
+**Aşama 3/4 için alınacaklar:**
+- **Yansıma RTT'si:** Aynı hedefi okuyup yazmak yasak olduğu için bir önceki karenin RTT'si örneklenir
+  (kamera matrisi de önceki kareye ait tutulur); yöntem bizim `projTex` için vertex'te yaptığımız
+  w-bölmeyi gereksiz kılar: render target'ın `frameBuf.colorBuf`'u sahte bir dokunun sampler
+  parametreleriyle `C3D_Tex` olarak sarmalanır (kopyasız), `GPU_TEX_PROJECTION` + linear + clamp +
+  `C3D_TexFlush` ile örneklenir. Ayna görünümü `view * mirrorY` (Y satırı -1), `LookAt` değil;
+  alt yarıyı kesmek için `GPUREG_FRAGOP_CLIP_DATA0..3` + `GPUREG_FRAGOP_CLIP` (clip uzayına
+  ters-transpoz düzlem) kullanılır. Bizde gerçek cubemap/planar RTT ve stereo göz anahtarlaması
+  için temel olur.
+- **Doku üretimi/döşeme:** 8×8 tile formülü (`bits[8]={0,1,4,5,16,17,20,21}`,
+  `(y/8*W/8+x/8)*64+bits[x&7]+2*bits[y&7]`) ve `spread3`; mip yalnız tüm tile'lar dolunca
+  `C3D_TexGenerateMipmap` + `C3D_TexFlush` (bizim `s3d_upload_dirty_rect` mip yolunu doğrular).
+- **Görsel teknikler:** nokta ışık gölgesi için CPU'da düzleme izdüşümü + L8 ground-light maskesi
+  (`GPU_EQUAL`, `ONE/ONE` toplamalı), vertex'e bake edilmiş AO, yansıma maskesi için RTT alfa=0
+  clear + model alfa=1; bunlar Away3D `MultiPassMaterial`/gölge geçişlerinin PICA karşılığı için
+  fikir verir.
+
+**Performans / hijyen notları (Aşama 6 adayları):**
+- Topluluk referansı `C3D_FrameEnd(GX_CMDLIST_FLUSH)` + yalnız değişen aralık `GSPGPU_FlushDataCache` kullanıyor
+  (çünkü `C3D_FrameEnd(0)` tüm linear heap'i flush eder). Bizde bilinçli olarak `C3D_FrameEnd(0)` /
+  `C3D_FrameSplit(0)` var (`main_3ds.c`, `gpu.c` yorumlarındaki ölçümler); ölçülmeden değiştirilmemeli,
+  ama `GX_CMDLIST_FLUSH` + açık flush'lara geçiş bir Aşama 6 deneyi olarak not edildi.
+- `osSetSpeedupEnable(true)` bizde zaten var (`main_3ds.c`). `C3D_TexBind(unit>0, NULL)` yasağına uyuyoruz.
+  Vertex shader'da bildirilen her çıkışın her bileşeni her yolda bir kez yazılmalı kuralı bizde
+  kontrol edildi (tek eksik yansıtmalı doku + ikinci doku yolunda kapatıldı). Uygulandı (23 Aralık 2026): `s3d_compile_vsh` position epilogue'u artık tüm vektörü önce temp r13'te kurup `o0`'a tek seferde mask 0xF ile yazıyor (eskiden `o0` iki kez yazılıyordu: xyw + -z; 3dbrew ve topluluk notlarındaki 6.1 uyarısı). Azahar `stencil_probe` frame 31 değerleri değişmedi: x=50 `(223,128,32)`, x=200 `(127,128,128)`, x=350 `(31,128,224)`.
+  `C3D_TexEnvBufUpdate` kare içi sık çağrılıyor (her dokulu çizim + kare sonu); gerçek donanım
+  erratum'u riski nedeniyle yalnız gerektiğinde çağrılacak şekilde sadeleştirme adayı.
+- Eski libctru büyük layout heap çökmesi için güçlü `__system_allocateHeaps` override'ı deseni
+  (24 MiB heap / 32 MiB linear cap); bizim port şu anki devkitPro ile bu çökümeyi yaşamıyor, gerekmiyor.
 
 > Kullanılacak her citro3d API’si (`C3D_FrameBufTex`, `C3D_FogLut`, `C3D_ProcTex`, `C3D_GasLut`, `C3D_TexInitShadow`, `C3D_LightEnv*` vb.) yatırımdan önce kurulu devkitPro sürümüyle küçük bir derleme testinden geçirilmeli.
 

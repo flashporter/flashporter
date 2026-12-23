@@ -8,7 +8,7 @@
 It is a part of the translation: as2c.py --faults gives it the linked files, the World (what the game, its libraries and our Flash have)
 and the Emitter's own notes (a name nobody has, a place not translated). fault_facts.py turns the code into facts and finds what Flash
 runs in every frame; fault_rules.py says what of it is slow, waits for ever, does nothing here, needs a button, is too small to read.
-ActionScript 1 and 2: tools/avm1/avm1_faults.py. How to add a rule: README.md, "Faults".
+What is drawn is read from the SWF (fault_drawing.py). ActionScript 1 and 2: tools/avm1/avm1_faults.py. How to add a rule: README.md, "Faults".
 """
 import argparse
 import concurrent.futures
@@ -80,8 +80,12 @@ def prepare(w, library, root, cfg, stage):
     return Ctx(game, every_frame(game), [f for f in w.files if id(f) in lib], Path(root).resolve(), cfg, stage)
 
 
-def find(ctx, em, failed=()):
-    """after it: -> [Finding], the worst first"""
+def worst_first(found):
+    return sorted(found, key=lambda d: (-d.level, AREAS.index(d.area), -d.score, d.file, d.line))
+
+
+def find(ctx, em, failed=(), movies=()):
+    """after it: -> [Finding], the worst first. movies: the SWFs whose drawings are looked at too (fault_drawing.py)"""
     ctx.missing = missing_names(em)
     ctx.noted = em.noted
     ctx.trouble = [("file not read", re.sub(r"^.*?([^\\/]+\.as)", r"\1", e, count=1), 3) for e in em.w.errors]
@@ -91,7 +95,10 @@ def find(ctx, em, failed=()):
     ctx.trouble += [("translation", "the class crashed the translator: %s" % str(c).split("\n")[0], 3) for c in failed]
     for rule in RULES:
         rule(ctx)
-    ctx.found.sort(key=lambda d: (-d.level, AREAS.index(d.area), -d.score, d.file, d.line))
+    if movies:
+        from fault_drawing import scan_all
+        ctx.found += scan_all(movies)
+    ctx.found = worst_first(ctx.found)
     return ctx.found
 
 
@@ -117,7 +124,7 @@ def lines(found, level=2, most=4):
             out.append("  %s" % area.upper())
         for cause, ds in sorted(causes.items(), key=lambda c: (-c[1][0][0].level, -c[1][0][0].score)):
             for d, n in ds[:most] if most else ds:
-                where = "%s:%d  " % (d.file, d.line) if d.file else ""
+                where = (d.file + (":%d" % d.line if d.line else "") + "  ") if d.file else ""
                 out.append("    %s %s: %s%s%s" % ("!!" if d.level == 3 else " *", cause, where, d.text, " (and %d more there)" % (n - 1) if n > 1 else ""))
                 if d.way:
                     out.append("          " + " > ".join(d.way[:1] + d.way[1:][-3:] + [d.function]))
@@ -164,8 +171,10 @@ def one(path):
             if "avm1" in cfg:
                 sys.path.insert(0, str(HERE.parent / "avm1"))
                 from avm1_faults import scan
-                return scan(root, cfg)[0], note
-            cmd = [sys.executable, str(HERE / "as2c.py"), "--src", str(root), "--out", tmp, "--faults", str(out), "--faults-only"]
+                from fault_drawing import scan_all
+                return worst_first(scan(root, cfg)[0] + scan_all([Path(root).parent / "game.swf"])), note
+            cmd = [sys.executable, str(HERE / "as2c.py"), "--src", str(root), "--out", tmp, "--faults", str(out), "--faults-only",
+                   "--faults-swf", str(Path(root) / "game.swf")]
             if stage:
                 cmd += ["--stage", "%g,%g,%g" % tuple(stage)]
         r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
