@@ -387,7 +387,8 @@ def headers_check():
     sys.path.insert(0, str(HERE.parent))
     import model
     w = model.World()
-    headers = [ENGINE / "as3/as3.h"] + sorted((ENGINE / "flash").glob("*.h")) + [ENGINE / "as3/as3rt.h"]
+    # raster_polygons.h is a part of raster.c, included in its middle: alone it does not compile
+    headers = [ENGINE / "as3/as3.h"] + [p for p in sorted((ENGINE / "flash").glob("*.h")) if p.name != "raster_polygons.h"] + [ENGINE / "as3/as3rt.h"]
     w.add_c_headers(headers)
     problems = []
     for path in headers:
