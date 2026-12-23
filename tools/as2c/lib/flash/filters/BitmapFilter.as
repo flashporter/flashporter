@@ -9,6 +9,12 @@ package flash.filters
 
 	public class BitmapFilter
 	{
+		// a value as a filter keeps it: within its range, NaN as the lowest
+		protected static function within(value:Number, least:Number, most:Number):Number
+		{
+			return value > least ? (value < most ? value : most) : least;
+		}
+
 		public function clone():BitmapFilter
 		{
 			return new BitmapFilter();
