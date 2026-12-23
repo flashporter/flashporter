@@ -28,12 +28,18 @@ package
 			return c;
 		}
 
+		// five at a time, with a frame after each: the lists of clips stay short. A list that grew to 40 left its old memory with
+		// 32 clips in it, and one pointer to that on WebAssembly's stack kept them all (33 were still playing there)
 		private static function letGo(stage:Stage):void
 		{
-			for (var i:int = 0; i < 40; i++)
+			for (var i:int = 0; i < 40; i++) {
 				make(stage);
-			while (stage.numChildren > 0)
-				stage.removeChildAt(0);
+				if (i % 5 == 4) {
+					while (stage.numChildren > 0)
+						stage.removeChildAt(0);
+					stage.enterFrame();
+				}
+			}
 		}
 
 		private static function frames(stage:Stage, n:int):void
@@ -62,7 +68,7 @@ package
 			var before:int = held.currentFrame;
 			frames(stage, 2);
 			trace((held.currentFrame - before + 5) % 5);
-			trace("frames since the start:", (held.currentFrame - 1) == (3 * 7 + 3) % 5);
+			trace("frames since the start:", (held.currentFrame - 1) == (8 + 3 * 7 + 3) % 5);
 		}
 	}
 }
