@@ -299,6 +299,54 @@ static bool s3d_emit_bin(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t ma
 	return s3d_emit_bin_idx(pp, agal, dst, mask, s1, swz1, n1, s2, swz2, n2, 0);
 }
 
+/* AGAL's rcp, rsq, log and exp work on each component; the PICA's RCP, RSQ, LG2 and EX2 take SRC1's first component and
+   write it to every component of the mask (3dbrew "Shader Instruction Set": DST[i] = 1/SRC1[0] for all i). So
+   `div vt0.xy, vt1.xy, vc4.xy` divided both by vc4.x. One instruction for each source component the mask reads (one for
+   all of them when they read the same one); a source that is the destination is read from r13 first, when a later
+   instruction would read a component an earlier one wrote */
+static bool s3d_emit_scalar(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t mask, uint8_t src, uint8_t swz, bool neg, uint8_t idx)
+{
+	uint8_t sel[4], groups = 0, seen = 0;
+	bool clash = false;
+	for (int i = 0; i < 4; i++) {
+		sel[i] = (uint8_t)((swz >> (6 - 2 * i)) & 3u);
+		if ((mask & (1u << (3 - i))) == 0) {
+			continue;
+		}
+		if ((seen & (1u << sel[i])) == 0) {
+			groups++;
+			seen |= (uint8_t)(1u << sel[i]);
+		}
+	}
+	for (int i = 0; i < 4 && groups > 1; i++) /* component i is written: does another group read it? */
+		if ((mask & (1u << (3 - i))) != 0 && (seen & (1u << i)) != 0 && sel[i] != i) {
+			clash = true;
+		}
+	if (clash && src >= 0x10 && src < 0x20 && dst == src) {
+		if (!s3d_emit_mov(pp, PICA_DST_TEMP(13), 0xF, src, PICA_SWIZZLE(0, 1, 2, 3), false)) {
+			return false;
+		}
+		src = PICA_SRC_TEMP(13);
+	}
+	uint8_t done = 0;
+	for (int i = 0; i < 4; i++) {
+		if ((mask & (1u << (3 - i))) == 0 || (done & (1u << sel[i])) != 0) {
+			continue;
+		}
+		uint8_t part = 0;
+		for (int j = i; j < 4; j++)
+			if ((mask & (1u << (3 - j))) != 0 && sel[j] == sel[i]) {
+				part |= (uint8_t)(1u << (3 - j));
+			}
+		done |= (uint8_t)(1u << sel[i]);
+		PicaOp op = {agal, dst, part, src, PICA_SWIZZLE(sel[i], sel[i], sel[i], sel[i]), neg, 0, PICA_SWIZZLE(0, 1, 2, 3), false, idx};
+		if (!Pica_programAdd(pp, &op)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint16_t flags, S3DVProg *out)
 {
 	S3DAgalIn ins[160];
@@ -488,15 +536,17 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		bool ok = true;
 		switch (in->opcode) {
 		case AGAL_MOV:
-		case AGAL_NEG:
-		case AGAL_RCP:
-		case AGAL_RSQ:
-		case AGAL_LOG:
-		case AGAL_EXP: {
+		case AGAL_NEG: {
 			PicaOp op = {in->opcode, d, dm, s1, sw1, false, 0, idSwz, false, relS == 0 ? relIdxMode : 0};
 			ok = Pica_programAdd(pp, &op);
 			break;
 		}
+		case AGAL_RCP:
+		case AGAL_RSQ:
+		case AGAL_LOG:
+		case AGAL_EXP:
+			ok = s3d_emit_scalar(pp, in->opcode, d, dm, s1, sw1, false, relS == 0 ? relIdxMode : 0);
+			break;
 		case AGAL_ADD:
 		case AGAL_SUB:
 		case AGAL_MUL:
@@ -523,21 +573,16 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			}
 			break;
 		case AGAL_DIV:
-			ok = s3d_emit_mov(pp, PICA_DST_TEMP(12), 0xF, s2, sw2, false);
-			if (ok) {
-				PicaOp rcp = {AGAL_RCP, PICA_DST_TEMP(12), 0xF, PICA_SRC_TEMP(12), idSwz, false, 0, idSwz, false};
-				ok = Pica_programAdd(pp, &rcp);
-			}
+			ok = s3d_emit_mov(pp, PICA_DST_TEMP(12), 0xF, s2, sw2, false) &&
+				s3d_emit_scalar(pp, AGAL_RCP, PICA_DST_TEMP(12), dm, PICA_SRC_TEMP(12), idSwz, false, 0);
 			if (ok) {
 				ok = s3d_emit_bin(pp, AGAL_MUL, d, dm, s1, sw1, false, PICA_SRC_TEMP(12), idSwz, false);
 			}
 			break;
-		case AGAL_SQT: {
-			PicaOp rsq = {AGAL_RSQ, PICA_DST_TEMP(12), 0xF, s1, sw1, false, 0, idSwz, false};
-			ok = Pica_programAdd(pp, &rsq) &&
+		case AGAL_SQT:
+			ok = s3d_emit_scalar(pp, AGAL_RSQ, PICA_DST_TEMP(12), dm, s1, sw1, false, 0) &&
 				s3d_emit_bin(pp, AGAL_MUL, d, dm, s1, sw1, false, PICA_SRC_TEMP(12), idSwz, false);
 			break;
-		}
 		case AGAL_FRC: {
 			PicaOp flr = {46, PICA_DST_TEMP(12), 0xF, s1, sw1, false, 0, idSwz, false};
 			ok = Pica_programAdd(pp, &flr) &&
@@ -604,14 +649,11 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			}
 			break;
 		}
-		case AGAL_POW: {
-			PicaOp lg = {AGAL_LOG, PICA_DST_TEMP(12), 0xF, s1, sw1, false, 0, idSwz, false};
-			PicaOp ex = {AGAL_EXP, d, dm, PICA_SRC_TEMP(12), idSwz, false, 0, idSwz, false};
-			ok = Pica_programAdd(pp, &lg) &&
+		case AGAL_POW:
+			ok = s3d_emit_scalar(pp, AGAL_LOG, PICA_DST_TEMP(12), dm, s1, sw1, false, 0) &&
 				s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(12), 0xF, PICA_SRC_TEMP(12), idSwz, false, s2, sw2, false) &&
-				Pica_programAdd(pp, &ex);
+				s3d_emit_scalar(pp, AGAL_EXP, d, dm, PICA_SRC_TEMP(12), idSwz, false, 0);
 			break;
-		}
 		case AGAL_M44:
 		case AGAL_M34:
 		case AGAL_M33: {
