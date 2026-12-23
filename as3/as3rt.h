@@ -1096,6 +1096,10 @@ int32_t NativeFile_sizeOf(const char *path); /* a file of the game's own data: i
 int32_t NativeFile_textBytes(const char *text);
 bool NativeFile_readPart(const char *path, uint32_t at, As3Bytes *into, uint32_t offset, uint32_t n);
 As3Bytes *NativeFile_readBytes(const char *path); /* a file of the game's own data, whole and binary (URLStream) */
+As3Bytes *NativeFile_readDataBytes(const char *name); /* a file of the data folder with any bytes in it (File, FileStream) */
+bool NativeFile_writeDataBytes(const char *name, As3Bytes *bytes);
+int32_t NativeFile_dataSize(const char *name); /* -1: there is none */
+const char *NativeFile_dataNames(void); /* the names of all of them, a line each */
 Any Embed_object(const char *embedName); /* new EmbeddedImage(): a Bitmap */
 /* a class by name (getDefinitionByName, the library's Error classes) */
 const As3Class *as3_class_named(const char *name);

@@ -1,6 +1,6 @@
 // flash.filesystem.FileStream (Adobe AIR). A file of the application's own folder (File.applicationDirectory: what the
 // program came with) is read from the game's data a piece at a time, whatever is in it (Samorost 1's levels are 7 MB).
-// Any other File is the player's data: text (see File), read into a ByteArray on open, written back on close.
+// Any other File is the player's data: any bytes (see File), read into a ByteArray on open, written back on close.
 // A missing file opened to read: Flash's IOError #3003.
 package flash.filesystem
 {
@@ -24,6 +24,9 @@ package flash.filesystem
 		private var base:uint = 0;
 		private var size:uint = 0;
 		private var _endian:String = "bigEndian";
+		private var _encoding:uint = 3;
+		private var async:Boolean = false;
+		public var readAhead:Number = Infinity; // (openAsync has everything there at once)
 
 		public function FileStream()
 		{
@@ -37,7 +40,9 @@ package flash.filesystem
 			own = File.applicationPath(file.nativePath);
 			bytes = new ByteArray();
 			bytes.endian = _endian;
+			bytes.objectEncoding = _encoding;
 			base = 0;
+			async = false;
 			if (own != null) {
 				var n:int = NativeFile.sizeOf(own);
 				if (fileMode != FileMode.READ) {
@@ -51,11 +56,11 @@ package flash.filesystem
 				size = n;
 				return;
 			}
-			var text:String = NativeFile.readData(file.nativePath);
-			if (text == null && fileMode == FileMode.READ)
+			var there:ByteArray = fileMode == FileMode.WRITE ? null : NativeFile.readDataBytes(file.nativePath);
+			if (there == null && fileMode == FileMode.READ)
 				throw new IOError("Error #3003: File or directory does not exist.", 3003);
-			if (text != null && fileMode != FileMode.WRITE) {
-				bytes.writeUTFBytes(text);
+			if (there != null) {
+				bytes.writeBytes(there);
 				bytes.position = fileMode == FileMode.APPEND ? bytes.length : 0;
 			}
 		}
@@ -64,6 +69,7 @@ package flash.filesystem
 		public function openAsync(file:File, fileMode:String):void
 		{
 			open(file, fileMode);
+			async = true;
 			setTimeout(opened, 0, file);
 		}
 
@@ -80,9 +86,13 @@ package flash.filesystem
 		public function close():void
 		{
 			if (bytes != null && own == null && mode != FileMode.READ) {
-				bytes.position = 0;
-				NativeFile.writeData(file.nativePath, bytes.readUTFBytes(bytes.length));
+				if (!NativeFile.writeDataBytes(file.nativePath, bytes)) {
+					bytes = null;
+					throw new IOError("Error #3004: Insufficient file space.", 3004);
+				}
 			}
+			if (async && bytes != null)
+				setTimeout(dispatchEvent, 0, new Event(Event.CLOSE));
 			bytes = null;
 		}
 
@@ -92,6 +102,14 @@ package flash.filesystem
 			_endian = value;
 			if (bytes != null)
 				bytes.endian = value;
+		}
+
+		public function get objectEncoding():uint { return _encoding; }
+		public function set objectEncoding(value:uint):void
+		{
+			_encoding = value;
+			if (bytes != null)
+				bytes.objectEncoding = value;
 		}
 
 		public function get bytesAvailable():uint
@@ -116,7 +134,7 @@ package flash.filesystem
 		}
 
 		public function readUTFBytes(length:uint):String { return stream(length).readUTFBytes(length); }
-		public function readMultiByte(length:uint, charSet:String):String { return stream(length).readUTFBytes(length); }
+		public function readMultiByte(length:uint, charSet:String):String { return stream(length).readMultiByte(length, charSet); }
 		public function readUTF():String
 		{
 			var at:Number = position;
@@ -153,8 +171,12 @@ package flash.filesystem
 			position = at + length;
 		}
 
+		// (an object of an application file: everything from here on is read first)
+		public function readObject():* { return stream(bytesAvailable).readObject(); }
+		public function writeObject(object:*):void { written().writeObject(object); }
+
 		public function writeUTFBytes(value:String):void { written().writeUTFBytes(value); }
-		public function writeMultiByte(value:String, charSet:String):void { written().writeUTFBytes(value); }
+		public function writeMultiByte(value:String, charSet:String):void { written().writeMultiByte(value, charSet); }
 		public function writeUTF(value:String):void { written().writeUTF(value); }
 		public function writeBoolean(value:Boolean):void { written().writeBoolean(value); }
 		public function writeByte(value:int):void { written().writeByte(value); }

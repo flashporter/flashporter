@@ -28,7 +28,10 @@ int as3_list_line;
 #include <ctype.h>
 #include <time.h>
 #ifndef _WIN32
+#include <dirent.h>
 #include <sys/stat.h>
+#else
+#include <io.h> /* _findfirst */
 #endif
 
 static As3Class builtinMade[32]; /* as3_builtin_class: the classes without a C class object */
@@ -4452,6 +4455,7 @@ const char *NativeFile_read(const char *path)
 
 /* the same file, whole and binary: a text read stops at a NUL byte and changes what is not UTF-8
    (URLStream reads the game's own files) */
+static As3Bytes *file_bytes(FILE *in);
 As3Bytes *NativeFile_readBytes(const char *path)
 {
 	if (path == NULL) {
@@ -4462,7 +4466,12 @@ As3Bytes *NativeFile_readBytes(const char *path)
 	}
 	char full[600];
 	as3_embed_path(full, sizeof full, path, "");
-	FILE *in = open_file(full);
+	return file_bytes(open_file(full));
+}
+
+/* the whole of an open file, which is closed; NULL: none */
+static As3Bytes *file_bytes(FILE *in)
+{
 	if (in == NULL) {
 		return NULL;
 	}
@@ -4611,10 +4620,91 @@ const char *NativeFile_readData(const char *name)
 	return data_read(name, false);
 }
 
+/* a file of the data folder, open to be read (the previous one when a write was stopped, as data_read_file) */
+static FILE *data_open(const char *name)
+{
+	NativeFile_settle();
+	char path[600], old[620];
+	data_path(path, sizeof path, name, false);
+	FILE *f = open_file(path);
+	if (f == NULL) {
+		snprintf(old, sizeof old, "%s.old", path);
+		f = open_file(old);
+	}
+	return f;
+}
+
+As3Bytes *NativeFile_readDataBytes(const char *name)
+{
+	uint64_t t0 = save_clock();
+	As3Bytes *b = file_bytes(data_open(name));
+	save_timed(t0);
+	return b;
+}
+
+int32_t NativeFile_dataSize(const char *name)
+{
+	FILE *f = data_open(name);
+	if (f == NULL) {
+		return -1;
+	}
+	long n = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+	fclose(f);
+	return (int32_t)n;
+}
+
+/* the name data_path made the file name `file` from is put on a line of its own; not one of its files: nothing */
+static void data_name(StrBuf *out, const char *file)
+{
+	size_t n = strlen(file);
+	if (n < 4 || strcmp(file + n - 4, ".sol") != 0) {
+		return;
+	}
+	if (out->len > 0) {
+		sb_add(out, "\n");
+	}
+	for (size_t i = 0; i < n - 4; i++) {
+		unsigned code;
+		char one[2] = {file[i], 0};
+		if (file[i] == '%' && i + 2 < n && sscanf(file + i + 1, "%2X", &code) == 1) {
+			one[0] = (char)code;
+			i += 2;
+		}
+		sb_add(out, one);
+	}
+}
+
+const char *NativeFile_dataNames(void)
+{
+	StrBuf out = {0};
+	NativeFile_settle();
+#ifdef _WIN32
+	char all[600];
+	struct _finddata_t found;
+	snprintf(all, sizeof all, "%s/*.sol", As3_dataRoot);
+	intptr_t h = _findfirst(all, &found);
+	if (h != -1) {
+		do {
+			data_name(&out, found.name);
+		} while (_findnext(h, &found) == 0);
+		_findclose(h);
+	}
+#else
+	DIR *d = opendir(As3_dataRoot);
+	if (d != NULL) {
+		for (struct dirent *e; (e = readdir(d)) != NULL;) {
+			data_name(&out, e->d_name);
+		}
+		closedir(d);
+	}
+#endif
+	return sb_done(&out);
+}
+
 /* the new text goes to <name>.sol.new first and takes the old file's place only when it was written
    and closed whole: "wb" on the save itself emptied it at once, and a short write (card full, removed)
    left a piece of the new save instead of the old one (audit EKT-01, 2026-11-25) */
-static bool write_file(const char *path, const char *text)
+static bool write_file(const char *path, const char *text, size_t n)
 {
 	char tmp[620], old[620];
 	snprintf(tmp, sizeof tmp, "%s.new", path);
@@ -4623,7 +4713,6 @@ static bool write_file(const char *path, const char *text)
 	if (f == NULL) {
 		return false;
 	}
-	size_t n = strlen(text ? text : "");
 	bool ok = fwrite(text ? text : "", 1, n, f) == n;
 	ok = fflush(f) == 0 && ok;
 	ok = fclose(f) == 0 && ok;
@@ -4660,6 +4749,7 @@ void (*NativeFile_guard)(int lock, bool take);
 static struct {
 	char path[600];
 	char *volatile text; /* waits; NULL: nothing */
+	size_t size;         /* its bytes */
 	volatile bool failed;
 } saves[SAVES];
 static int saveCount;
@@ -4699,15 +4789,17 @@ bool NativeFile_writeWaiting(void)
 	while (at < saveCount && saves[at].text == NULL)
 		at++;
 	char *text = NULL;
+	size_t size = 0;
 	if (at < saveCount) {
 		saveBusy = true;
 		text = saves[at].text;
+		size = saves[at].size;
 		saves[at].text = NULL;
 	}
 	save_guard(0, false);
 	bool any = text != NULL;
 	if (any) {
-		if (!write_file(saves[at].path, text)) {
+		if (!write_file(saves[at].path, text, size)) {
 			saves[at].failed = true;
 		}
 		free(text);
@@ -4732,20 +4824,37 @@ bool NativeFile_unsaved(void)
 	return saveBusy;
 }
 
-static bool write_data(const char *name, const char *text);
+static bool write_data(const char *name, const char *text, size_t size);
 bool NativeFile_writeData(const char *name, const char *text)
 {
 	uint64_t t0 = save_clock();
-	bool ok = write_data(name, text);
+	bool ok = write_data(name, text ? text : "", text ? strlen(text) : 0);
 	save_timed(t0);
 	return ok;
 }
-static bool write_data(const char *name, const char *text)
+
+bool NativeFile_writeDataBytes(const char *name, As3Bytes *bytes)
+{
+	size_t n = bytes != NULL ? bytes->length : 0;
+	char *copy = malloc(n + 1);
+	if (copy == NULL) {
+		return false;
+	}
+	if (n > 0) {
+		As3Bytes_copyOut(bytes, 0, copy, (uint32_t)n);
+	}
+	uint64_t t0 = save_clock();
+	bool ok = write_data(name, copy, n);
+	save_timed(t0);
+	free(copy);
+	return ok;
+}
+
+static bool write_data(const char *name, const char *text, size_t size)
 {
 	AS3_SKIP_ROOT_ONCE(saves); /* paths, texts from malloc */
 	char path[600];
 	data_path(path, sizeof path, name, false);
-	text = text ? text : "";
 	int at = 0;
 	while (at < saveCount && strcmp(saves[at].path, path) != 0)
 		at++;
@@ -4756,13 +4865,13 @@ static bool write_data(const char *name, const char *text)
 		save_known(path);
 	}
 	if (NativeFile_wake != NULL && at < saveCount && !saves[at].failed) {
-		size_t n = strlen(text) + 1;
-		char *copy = malloc(n);
+		char *copy = malloc(size + 1);
 		if (copy != NULL) {
-			memcpy(copy, text, n);
+			memcpy(copy, text, size);
 			save_guard(0, true);
 			char *before = saves[at].text;
 			saves[at].text = copy;
+			saves[at].size = size;
 			save_guard(0, false);
 			free(before);
 			NativeFile_wake();
@@ -4771,7 +4880,7 @@ static bool write_data(const char *name, const char *text)
 	}
 	NativeFile_settle();
 	save_guard(1, true);
-	bool ok = write_file(path, text);
+	bool ok = write_file(path, text, size);
 	save_guard(1, false);
 	if (at < saveCount) {
 		saves[at].failed = !ok;
