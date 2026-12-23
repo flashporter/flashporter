@@ -1,0 +1,10 @@
+16 4 2048 true false
+3 bigEndian
+clamp  ff0000 ff ff ff
+repeat ff0000 ff ff0000 ff
+its own again ff0000 ff ff ff
+ignoresampler ff0000 ff ff0000 ff
+clamp  ff0000 ff ff ff
+2008
+3724
+wireframe anisotropic16x clamp_u_repeat_v
