@@ -31,7 +31,8 @@ A test that fails shows the lines that differ. Fix the TOOL or the runtime (as3/
 the expected file, unless you are sure Flash prints something else (write down why in the .as).
 
 To add a test: cases/T_Something.as (package-less class with `public static function run():void`)
-and cases/T_Something.expected. Helper classes without T_ in front are allowed.
+and cases/T_Something.expected; where a web page can do less than the console and the PC (no TCP sockets), what it does instead
+stands in cases/T_Something.web.expected, for --web. Helper classes without T_ in front are allowed.
 --web: compiles the PC's test program with Emscripten, as tools/port.py web builds a game (the locals spilled to the C
 stack for the collector), and runs it with Node.js in the PC's five ways (no address sanitizer there): WebAssembly keeps
 a function's locals outside the memory the collector reads, so the stress runs show a block freed while a local still
@@ -1708,7 +1709,10 @@ def main():
     failed = 0
     keys = [k for t in tests for k in ([t] if on_3ds else [t, t + " [collector stress]", t + " [incremental]", t + " [nursery]", t + " [nursery+marking]"])]
     for t in keys:
-        expected = (CASES / (t.split(" ")[0] + ".expected")).read_text(encoding="utf-8").splitlines()
+        name = t.split(" ")[0]
+        if on_web and (CASES / (name + ".web.expected")).exists():
+            name += ".web"
+        expected = (CASES / (name + ".expected")).read_text(encoding="utf-8").splitlines()
         out, err, code = results.get(t, ([], "no result", -1))
         bad = [i for i in range(max(len(out), len(expected)))
                if i >= len(out) or i >= len(expected) or out[i] != expected[i]]

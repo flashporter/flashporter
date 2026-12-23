@@ -1,4 +1,5 @@
 // flash.net.Socket and XMLSocket (2026-12-23): a real connection to this machine itself. NativeSocket.listen is the server.
+// A web page has no sockets (listen is -1 there): every connection fails with ioError.
 // main had neither class: a program with one did not translate.
 package {
 	import flash.display.Stage;
@@ -67,6 +68,10 @@ package {
 			s.connect("127.0.0.1", NativeSocket.port(server));
 			trace(s.connected);
 			frames(1);
+			if (server < 0) {
+				trace(s.connected); // a web page: T_Socket.web.expected
+				return;
+			}
 			var peer:int = accept(server);
 			trace(s.connected, peer >= 0);
 			s.writeInt(0x01020304);
@@ -126,6 +131,10 @@ package {
 			error(function():void { x.send("too early"); });
 			x.connect("127.0.0.1", NativeSocket.port(server));
 			frames(1);
+			if (server < 0) {
+				trace(x.connected);
+				return;
+			}
 			var peer:int = accept(server);
 			x.send("<hello to='you'/>");
 			var got:ByteArray = new ByteArray();

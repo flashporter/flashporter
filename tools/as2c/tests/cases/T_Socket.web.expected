@@ -1,0 +1,14 @@
+false 0 bigEndian 20000
+IOError 2002
+IOError 2002
+IOError 2002
+IOError 2002
+SecurityError 2003
+false
+ioError | 2031 | Error #2031: Socket Error. URL: 127.0.0.1
+false
+IOError 2002
+ioError | 2031 | Error #2031: Socket Error. URL: 127.0.0.1
+false
+false
+Error 2014
