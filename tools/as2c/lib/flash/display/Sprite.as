@@ -46,7 +46,7 @@ package flash.display
 		override public function contentBox():Boolean
 		{
 			if (_graphics == null)
-				return false;
+				return super.contentBox(); // (a class of its own may have another contentRect)
 			_graphics.holder = this; // (what is drawn from now on is told to this object: DisplayObject.shownLook)
 			var b:Array = _graphics.boundsShared();
 			if (b == null)
