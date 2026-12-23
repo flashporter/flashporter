@@ -3833,6 +3833,9 @@ static S3DCmd *s3d_cmd_at(int i)
 	return &s3dCmdBlocks[i / S3D_MAX_CMDS][i % S3D_MAX_CMDS];
 }
 
+/* room for `extra` more commands. A back buffer command asks for 1, an RTT one for 32 (RTT commands leave the last places to
+   the back buffer). The back buffer asked for 0: with the queue exactly full that passed, and the command was written one
+   past the end, into a block that was not there (s3dCmdBlocks[1] is NULL until a block is added; past 2048, past the array) */
 static bool s3d_cmd_reserve(int extra)
 {
 	while (s3dCmdCount + extra > s3dCmdCap && s3dCmdBlockCount < S3D_MAX_CMD_BLOCKS) {
@@ -4222,7 +4225,7 @@ static bool s3d_hw_clear(BitmapData *target, BitmapData *depthTarget, BitmapData
 		 * preserving queued RTT draws when the backbuffer clears (and vice versa). */
 		s3d_discard_cmds_for(rtIdx);
 	}
-	if (!s3d_cmd_reserve(rtIdx >= 0 ? 32 : 0)) {
+	if (!s3d_cmd_reserve(rtIdx >= 0 ? 32 : 1)) {
 		return true;
 	}
 	if (rtIdx < 0) {
@@ -4680,7 +4683,7 @@ static bool s3d_try_skin_draw(S3DVProg *vp, int8_t rtIdx, const S3DFragPlan *pre
 		return false;
 	}
 	S3DVProg *vpSkin = s3d_get_skin_vprog();
-	if (vpSkin == NULL || !s3d_cmd_reserve(rtIdx >= 0 ? 32 : 0)) {
+	if (vpSkin == NULL || !s3d_cmd_reserve(rtIdx >= 0 ? 32 : 1)) {
 		return false;
 	}
 	int slot = skinSlot & 7;
@@ -5028,7 +5031,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		}
 		return true;
 	}
-	if (!s3d_cmd_reserve(rtIdx >= 0 ? 32 : 0)) {
+	if (!s3d_cmd_reserve(rtIdx >= 0 ? 32 : 1)) {
 		return true;
 	}
 	S3DCmd *c = s3d_cmd_at(s3dCmdCount++);
