@@ -380,6 +380,22 @@ def standalone_check():
     return []
 
 
+def engine_parts():
+    """the names of the engine's headers in flash/ that are parts of one .c file (headers_check): that file alone includes
+    them, and they include nothing themselves, as they go by what the file has declared before them"""
+    by = {}
+    for folder in ("as3", "flash", "platform"):
+        for f in (ENGINE / folder).rglob("*"):
+            if f.suffix not in (".c", ".h", ".inc") or not f.is_file():
+                continue
+            for name in re.findall(r'^\s*#\s*include\s+"(?:\.\./)?(?:flash/)?([\w.]+\.h)"', f.read_text(encoding="utf-8", errors="replace"), re.M):
+                by.setdefault(name, set()).add(f)
+    own = re.compile(r'^\s*#\s*include', re.M)
+    return {name for name, files in by.items()
+            if len(files) == 1 and next(iter(files)).suffix == ".c" and (ENGINE / "flash" / name).is_file()
+            and not own.search((ENGINE / "flash" / name).read_text(encoding="utf-8", errors="replace"))}
+
+
 def headers_check():
     """model.py add_c_headers: the parsed engine metadata against the C compiler - every prototype it
     found is the real one (a function-pointer assignment of that type) and every field it found is in its
@@ -387,8 +403,10 @@ def headers_check():
     sys.path.insert(0, str(HERE.parent))
     import model
     w = model.World()
-    # raster_polygons.h is a part of raster.c, included in its middle: alone it does not compile
-    headers = [ENGINE / "as3/as3.h"] + [p for p in sorted((ENGINE / "flash").glob("*.h")) if p.name != "raster_polygons.h"] + [ENGINE / "as3/as3rt.h"]
+    # a header that one .c file alone includes is a part of it, read in its middle (raster.c's raster_polygons.h, flash.c's
+    # bitmap_sheet.h, packed_fine.h and work.h): alone it does not compile, and its static functions are that file's own
+    parts = engine_parts()
+    headers = [ENGINE / "as3/as3.h"] + [p for p in sorted((ENGINE / "flash").glob("*.h")) if p.name not in parts] + [ENGINE / "as3/as3rt.h"]
     w.add_c_headers(headers)
     problems = []
     for path in headers:
