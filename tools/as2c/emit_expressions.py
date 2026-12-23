@@ -3,7 +3,7 @@ A responsibility group of emit.py, mixed into Emitter."""
 import math
 import re
 
-from emit_base import E, any_binary, NUM_CT, PRIM_CT, VALUE_STRUCTS, cstr
+from emit_base import E, any_binary, NUM_CT, PRIM_CT, VALUE_STRUCTS, cstr, walk_nodes
 from parse import Node
 
 
@@ -413,7 +413,7 @@ class EmitExpressions:
                     key = (id(node), self.in_condition)
                     if key not in self.memo:
                         self.memo[key] = (node, self.x_Binary(node))
-        if n.op in ("&&", "||", "??") or n.a.kind in self.LITERALS or not self.has_effects(n.b):
+        if n.op in ("&&", "||", "??") or n.a.kind in self.LITERALS or not (self.has_effects(n.b) or self.writes_read(n.a, n.b)):
             return self.x_Binary_inner(n)
         a = self.expr(n.a)
         act = a.ct or self.ctype(a.t)
@@ -435,6 +435,18 @@ class EmitExpressions:
             self.pre.append("%s = %s;" % (tmp, a.c))
             return e
         return E("(%s = %s, %s)" % (tmp, a.c, e.c), e.t, e.ct)
+
+    @staticmethod
+    def writes_read(a, b):
+        """a sets a variable (v = .., v++, --v) that b reads. C does not order a binary operator's operands, so
+        `(x / (v1 = -0.75)) << (~v1 ^ v3)` read v1 before or after the assignment, by compiler and flags (GCC with
+        -fsanitize=shift read it before: T_Fuzz9). AS3 reads it after: a then goes into a temporary first"""
+        written = set()
+        for x in walk_nodes(a, skip=("FunctionExpr",)):
+            t = x.target if x.kind == "Assign" else x.value if x.kind == "Postfix" or (x.kind == "Unary" and x.op in ("++", "--")) else None
+            if t is not None and t.kind == "Name":
+                written.add(t.name)
+        return bool(written) and any(x.kind == "Name" and x.name in written for x in walk_nodes(b, skip=("FunctionExpr",)))
 
     def logical_guarded(self, op, a, b, b_pre):
         """a && b / a || b where b needs statements first (self.pre: an E4X filter's loop). They were written
