@@ -985,6 +985,20 @@ As3Xml *Xml_childAt(const As3Xml *x, const char *name, int32_t i)
 	return i < 0 ? NULL : xml_find(x, name, (uint32_t)i, &n);
 }
 
+/* the element that x.name.child = v writes into: the first child called name, made (empty, at the end) when x has
+   none, as E4X resolves an empty list before writing to it (ECMA-357 9.2.1.2, ResolveValue). x.b.c = "deep" on <a/>
+   gives <a><b><c>deep</c></b></a>; the write was lost (Xml_setChild on no element) */
+As3Xml *Xml_childMade(As3Xml *x, const char *name)
+{
+	As3Xml *c = Xml_childAt(x, name, 0);
+	if (c != NULL || x == NULL || name == NULL || x->kind != XML_ELEMENT || x->attribute || name[0] == '@' || strcmp(name, "*") == 0) {
+		return c;
+	}
+	c = xml_new(name);
+	Xml_appendChild(x, any_obj(c));
+	return c;
+}
+
 static void xml_descend(const As3Xml *x, const char *name, As3List *out)
 {
 	bool all = strcmp(name, "*") == 0;

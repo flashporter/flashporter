@@ -916,7 +916,9 @@ class EmitExpressions:
             if (sobj.ct or self.ctype(sobj.t)) == "As3List *" and sobj.t == "XMLList" and getattr(n, "op", "=") == "=":
                 # E4X: list.child = v sets it in the list's element (Snailiad's new game:
                 # saveData.xml.vars.savex = start; it was a member write on an Array, lost, the player at 0, 0)
-                return E("Xml_setChild(%s, %s, %s)" % (self.xml_first(sobj), cstr(target.name), self.conv(v, "*", "Any")), "*", "Any")
+                # x.b.c = v when x has no <b>: E4X makes the <b/> first (as3rt.h Xml_childMade); the write was lost
+                first = "Xml_childMade(%s, %s)" % sobj.val if sobj.kind == "xml_child" else self.xml_first(sobj)
+                return E("Xml_setChild(%s, %s, %s)" % (first, cstr(target.name), self.conv(v, "*", "Any")), "*", "Any")
             sci = self.w.classes.get(sobj.t)
             setter = "%s_set_%s" % (sobj.t, target.name)
             if sci is not None and sci.builtin and setter in self.w.cprotos and sobj.kind != "class":
@@ -945,7 +947,9 @@ class EmitExpressions:
         if target.kind == "Attr":
             obj = self.expr(target.object)
             key = cstr(target.name) if isinstance(target.name, str) else self.text(self.expr(target.name))
-            return E("Xml_setAttr(%s, %s, %s)" % (self.conv(obj, "XML"), key, self.text(v)), "String")
+            # x.item.@id = v when x has no <item>: made first, as for x.item.c = v (as3rt.h Xml_childMade)
+            el = "Xml_childMade(%s, %s)" % obj.val if obj.kind == "xml_child" else self.conv(obj, "XML")
+            return E("Xml_setAttr(%s, %s, %s)" % (el, key, self.text(v)), "String")
         setter = self.find_setter(target)
         if setter is not None:
             obj_c, m = setter
