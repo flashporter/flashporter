@@ -804,6 +804,18 @@ void Flash_squeezeVideos(void);   /* Video_drop is called when memory runs out *
 int32_t NativePicture_stereoEnter(double depth);
 void NativePicture_stereoLeave(int32_t was);
 bool NativePicture_recorded(const BitmapData *bd);
+/* the cameras and the microphone (capture.c): flash.media.NativeCapture of tools/as2c/lib_native */
+void NativeCapture_test(bool on);
+int32_t NativeCapture_cameras(void);
+bool NativeCapture_hasMicrophone(void);
+int32_t NativeCapture_nearest(int32_t w, int32_t h);
+bool NativeCapture_openCamera(int32_t which, int32_t w, int32_t h, int32_t fps);
+void NativeCapture_closeCamera(void);
+bool NativeCapture_picture(BitmapData *into);
+int32_t NativeCapture_openMicrophone(int32_t rate, int32_t gain);
+void NativeCapture_closeMicrophone(void);
+void NativeCapture_setGain(int32_t gain);
+int32_t NativeCapture_samples(As3Bytes *into);
 /* What is recorded into bd between the two is cut to the rectangle (bd's pixels): a rectangular mask or a scrollRect
    without a picture of its own. They nest. false: bd is not recorded, clipEnd must not be called (flash/gpu.c) */
 bool NativePicture_clipBegin(BitmapData *bd, double x, double y, double w, double h);

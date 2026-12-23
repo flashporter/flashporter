@@ -39,6 +39,7 @@ package flash.events
 		public static const SELECT:String = "select";
 		public static const SOUND_COMPLETE:String = "soundComplete";
 		public static const UNLOAD:String = "unload";
+		public static const VIDEO_FRAME:String = "videoFrame";
 
 		public var type:String;
 		public var bubbles:Boolean;

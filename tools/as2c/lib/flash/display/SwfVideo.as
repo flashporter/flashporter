@@ -16,9 +16,10 @@ package flash.display
 			super(c.width, c.height);
 			_c = c;
 			_frame = frame;
-			videoWidth = c.width;
-			videoHeight = c.height;
 		}
+
+		override public function get videoWidth():int { return _c.width; }
+		override public function get videoHeight():int { return _c.height; }
 
 		override public function sigOf(h:Number):Number
 		{
