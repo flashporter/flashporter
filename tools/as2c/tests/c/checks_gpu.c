@@ -976,6 +976,274 @@ static int check_gfx_pixel_fills(int argc, char **argv)
 	return 0;
 }
 
+/* @gfx_canvas_ops: EVERY call that writes into a BitmapData, done once a frame to the canvas a game shows, between two draws of the
+   game's own. None may turn the canvas into a CPU bitmap: then all the game draws into it is the CPU's work (Hack Slash Crawl's health
+   bars, setPixel32: 460 ms a frame, Azahar 2026-12-23; found by a player, though the list of calls is short and known). And the picture
+   must be the CPU's. `now`: the call cannot be recorded, so the GPU plays what it has and the canvas is read back, once a frame at most.
+   tools/speed_scan.py reads this table: a call that becomes recordable loses its `now` here and its warning there */
+typedef struct {
+	const char *name;
+	bool now;
+	bool loose; /* the GPU's picture is near, not the same: a displacement in strips of Gpu_waterSeg pixels (gpu.c) */
+} CanvasOp;
+static const CanvasOp canvasOps[] = {
+	{"fillRect", false}, {"copyPixels", false}, {"copyPixels alpha", false}, {"draw", false}, {"draw colour", false}, {"draw turned", false},
+	{"draw add", false}, {"draw multiply", false}, {"draw erase", false}, {"draw invert", false}, {"draw overlay", false}, {"draw clip", false},
+	{"colorTransform", false}, {"setPixel", false}, {"setPixel32", false},
+	{"scroll", true}, {"copyPixelsMasked", true}, {"threshold", true}, {"merge", true}, {"copyChannel", true}, {"paletteMap", true},
+	{"noise", true}, {"perlinNoise", true}, {"colour matrix", true}, {"displacement", true, true}, {"blur", true}, {"copied over itself", true},
+	{"getPixel", true}, {"setPixel many", true},
+};
+#define CANVAS_OPS ((int)(sizeof canvasOps / sizeof *canvasOps))
+
+static void canvas_op(BitmapData *c, BitmapData *pic, BitmapData *mask, int op, int f)
+{
+	const Rectangle all = Rectangle_new(0, 0, c->width, c->height), part = Rectangle_new(0, 0, 32, 32);
+	const Point at = Point_new(40 + f % 9, 30);
+	Matrix m = {1, 0, 0, 1, 50, 40}, turned = {0.8, 0.6, -0.6, 0.8, 60, 40};
+	ColorTransform half = {1, 0.5, 0.25, 1, 0, 0, 0, 0};
+	uint32_t table[256];
+	switch (op) {
+	case 0: BitmapData_fillRect(c, Rectangle_new(20, 20, 30, 9), 0xFF20C040u); break;
+	case 1: BitmapData_copyPixels(c, pic, part, at, false); break;
+	case 2: BitmapData_copyPixels(c, pic, part, at, true); break;
+	case 3: BitmapData_draw(c, pic, &m, NULL, NULL, NULL, false); break;
+	case 4: BitmapData_draw(c, pic, &m, &half, NULL, NULL, false); break;
+	case 5: BitmapData_draw(c, pic, &turned, NULL, NULL, NULL, false); break;
+	case 6: BitmapData_draw(c, pic, &m, NULL, "add", NULL, false); break;
+	case 7: BitmapData_draw(c, pic, &m, NULL, "multiply", NULL, false); break;
+	case 8: BitmapData_draw(c, pic, &m, NULL, "erase", NULL, false); break;
+	case 9: BitmapData_draw(c, pic, &m, NULL, "invert", NULL, false); break;
+	case 10: BitmapData_draw(c, pic, &m, NULL, "overlay", NULL, false); break;
+	case 11: { Rectangle clip = Rectangle_new(55, 45, 12, 12); BitmapData_draw(c, pic, &m, NULL, NULL, &clip, false); break; }
+	case 12: BitmapData_colorTransform(c, all, &half); break;
+	case 13: for (int i = 0; i < 40; i++) { BitmapData_setPixel(c, 30 + i, 25, 0x00FF00u); } break;
+	case 14: for (int i = 0; i < 40; i++) { BitmapData_setPixel32(c, 30 + i, 25, 0xFFFFFF00u); } break;
+	case 15: BitmapData_scroll(c, 3, -2); break;
+	case 16: BitmapData_copyPixelsMasked(c, pic, part, at, mask, Point_new(0, 0), true); break;
+	case 17: BitmapData_threshold(c, c, all, Point_new(0, 0), "<", 0x40, 0xFF102030u, 0xFF, false); break;
+	case 18: BitmapData_merge(c, pic, part, at, 128, 64, 128, 0); break;
+	case 19: BitmapData_copyChannel(c, pic, part, at, 1, 4); break;
+	case 20:
+		for (int i = 0; i < 256; i++) { table[i] = (uint32_t)(255 - i) << 16; }
+		BitmapData_paletteMap(c, c, all, Point_new(0, 0), table, 256, NULL, 0, NULL, 0, NULL, 0);
+		break;
+	case 21: BitmapData_noise(c, f, 0, 255, 7, false); break;
+	case 22: BitmapData_perlinNoise(c, 30, 30, 2, 5, false, true, 7, false, NULL, 0); break;
+	case 23: {
+		const Number grey[20] = {0.3, 0.6, 0.1, 0, 0, 0.3, 0.6, 0.1, 0, 0, 0.3, 0.6, 0.1, 0, 0, 0, 0, 0, 1, 0};
+		BitmapData_applyColorMatrixFilter(c, c, all, Point_new(0, 0), grey);
+		break;
+	}
+	case 24: {
+		NativeDisplacementMapFilter w = {mask, {0, 0}, 1, 2, 20, 20, "clamp", 0, 0};
+		BitmapData_applyDisplacementFilter(c, c, all, Point_new(0, 0), &w);
+		break;
+	}
+	case 25: { Point o = Point_new(0, 0); Rectangle r = all; BlurFilter_applyTo(BlurFilter_new(4, 4, 1), c, c, &r, &o); break; }
+	case 26: BitmapData_copyPixels(c, c, Rectangle_new(0, 0, 60, 60), Point_new(9, 7), false); break;
+	case 27: BitmapData_setPixel32(mask, f % 32, 40, BitmapData_getPixel32(c, 5 + f % 9, 5) | 0xFF000000u); break;
+	case 28: for (int i = 0; i < 4000; i++) { BitmapData_setPixel32(c, i % 120, i / 120, 0xFF000000u + (uint32_t)(i * 977)); } break;
+	default: break;
+	}
+}
+
+static void ops_scene(BitmapData *c, BitmapData *pic, BitmapData *mask, int op, int f)
+{
+	BitmapData_fillRect(c, Rectangle_new(0, 0, c->width, c->height), 0xFF305070u);
+	BitmapData_copyPixels(c, pic, Rectangle_new(0, 0, 32, 32), Point_new(f % 60, 50), true);
+	canvas_op(c, pic, mask, op, f);
+	BitmapData_copyPixels(c, pic, Rectangle_new(0, 0, 32, 32), Point_new(90 - f % 60, 10), true);
+}
+
+static int check_gfx_canvas_ops(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	enum { W = 160, H = 120, FRAMES = 24 };
+	BitmapData *screen = BitmapData_new(W, H, false, 0xFF000000u), *pic = BitmapData_new(32, 32, true, 0);
+	BitmapData *mask[2] = {BitmapData_new(W, H, true, 0xFF808080u), BitmapData_new(W, H, true, 0xFF808080u)};
+	BitmapData_pixelsNow(screen);
+	for (int i = 0; i < 32 * 32; i++) {
+		int x = i % 32, y = i / 32;
+		if ((x - 16) * (x - 16) + (y - 16) * (y - 16) < 200) {
+			BitmapData_setPixel32(pic, x, y, 0xFF000000u | (uint32_t)(x * 7) << 16 | (uint32_t)(y * 7) << 8 | 0x60u);
+		}
+		BitmapData_setPixel32(mask[0], x, y, (uint32_t)(x * 8) << 24 | 0x00907060u);
+		BitmapData_setPixel32(mask[1], x, y, (uint32_t)(x * 8) << 24 | 0x00907060u);
+	}
+	Gpu_autoSurfaces = true;
+	int bad = 0;
+	for (int op = 0; op < CANVAS_OPS; op++) {
+		BitmapData *c = BitmapData_new(W, H, false, 0), *cpu = BitmapData_new(W, H, false, 0);
+		BitmapData_pixelsNow(c);
+		Gpu_stageBitmap(c);
+		int surface = 0, wrong = 0, far = 0, most = 0;
+		for (int f = 1; f <= FRAMES; f++) {
+			ops_scene(cpu, pic, mask[1], op, f); /* (nothing is recorded now) */
+			Gpu_beginFrame(screen);
+			Gpu_recording = true;
+			const uint32_t played = Gpu_playedNow;
+			ops_scene(c, pic, mask[0], op, f);
+			const int now = (int)(Gpu_playedNow - played);
+			Matrix one = {1, 0, 0, 1, 0, 0};
+			BitmapData_draw(screen, c, &one, NULL, NULL, NULL, false);
+			Gpu_recording = false;
+			Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+			surface += c->gpuSurface;
+			most = f > 4 && now > most ? now : most;
+			for (int i = 0; i < W * H; i++) {
+				const uint32_t a = BitmapData_getPixel32(screen, i % W, i / W), b = BitmapData_getPixel32(cpu, i % W, i / W);
+				int d = 0;
+				for (int sh = 0; sh < 24; sh += 8) {
+					const int e = abs((int)(a >> sh & 255) - (int)(b >> sh & 255));
+					d = e > d ? e : d;
+				}
+				wrong += d > 2, far = d > far ? d : far;
+			}
+		}
+		const bool ok = surface >= FRAMES - 4 && (wrong == 0 || canvasOps[op].loose) && most <= (canvasOps[op].now ? 1 : 0);
+		printf("%-20s a surface in %2d of %d frames, played early %d a frame, %d pixels wrong (by %d)%s\n", canvasOps[op].name, surface, FRAMES,
+			most, wrong, far, ok ? "" : "  <-- BAD");
+		bad += !ok;
+		BitmapData_dispose(c);
+		BitmapData_dispose(cpu);
+	}
+	if (bad != 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gfx_canvas_faults: the same calls on a canvas as THE CONSOLE has it: the picture is in video memory, the CPU's copy is old. On the
+   PC the reference player writes both, so a read of the old copy looked right here and wrong there. And what the console refuses is
+   refused: a surface that cannot be read back, a frame that cannot be played early, no room for a surface. The picture must be right in
+   every frame but the one in which the canvas falls back, and the canvas must be on the GPU again soon after */
+static BitmapData *consoleCanvas, *consoleGpu; /* the canvas; the picture video memory has of it */
+static int consoleFault, consoleReads;
+enum { FAULT_NONE, FAULT_READ, FAULT_READ_THIRD, FAULT_PLAY, FAULT_ROOM, FAULTS };
+static const char *const faultNames[FAULTS] = {"nothing refused", "never read back", "each third read", "never played early", "no room at first"};
+static int consoleFrame;
+
+static void console_play(BitmapData *screen, bool surfaces)
+{
+	BitmapData *c = consoleCanvas;
+	if (!c->gpuSurface) {
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, surfaces);
+		return;
+	}
+	uint32_t *cpu = BitmapData_pixelsNow(c), *gpu = BitmapData_pixelsNow(consoleGpu);
+	if (c->gpuSeed) { /* a new surface begins with the CPU's picture */
+		memcpy(gpu, cpu, (size_t)c->width * (size_t)c->height * 4);
+		c->gpuSeed = false;
+	}
+	as3_store_ptr(&c->pixels, gpu);
+	Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, surfaces);
+	as3_store_ptr(&c->pixels, cpu);
+}
+static bool console_play_now(void)
+{
+	if (consoleFault == FAULT_PLAY) {
+		return false;
+	}
+	console_play(NULL, true);
+	return true;
+}
+static bool console_read(BitmapData *bd)
+{
+	consoleReads++;
+	if (bd != consoleCanvas || bd->gpuSeed || consoleFault == FAULT_READ || (consoleFault == FAULT_READ_THIRD && consoleReads % 3 == 0)) {
+		return false;
+	}
+	memcpy(BitmapData_pixelsNow(bd), BitmapData_pixelsNow(consoleGpu), (size_t)bd->width * (size_t)bd->height * 4);
+	return true;
+}
+static bool console_room(int w, int h)
+{
+	(void)w, (void)h;
+	return consoleFault != FAULT_ROOM || consoleFrame > 12;
+}
+
+static int check_gfx_canvas_faults(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	enum { W = 160, H = 120, FRAMES = 90 };
+	BitmapData *screen = BitmapData_new(W, H, false, 0xFF000000u), *pic = BitmapData_new(32, 32, true, 0);
+	BitmapData *mask[2] = {BitmapData_new(W, H, true, 0xFF808080u), BitmapData_new(W, H, true, 0xFF808080u)};
+	BitmapData_pixelsNow(screen);
+	for (int i = 0; i < 32 * 32; i++) {
+		BitmapData_setPixel32(pic, i % 32, i / 32, 0xFF000000u | (uint32_t)(i % 32 * 7) << 16 | (uint32_t)(i / 32 * 7) << 8 | 0x60u);
+	}
+	Gpu_autoSurfaces = true;
+	Gpu_playNow = console_play_now;
+	Gpu_readSurface = console_read;
+	Gpu_surfaceRoom = console_room;
+	int bad = 0;
+	for (consoleFault = 0; consoleFault < FAULTS; consoleFault++) {
+		int least = FRAMES, leastOp = 0, wrongFrames = 0, wrongOp = 0;
+		for (int op = 0; op < CANVAS_OPS; op++) {
+			if (canvasOps[op].loose) {
+				continue;
+			}
+			BitmapData *c = BitmapData_new(W, H, false, 0), *cpu = BitmapData_new(W, H, false, 0);
+			BitmapData_pixelsNow(c);
+			consoleGpu = BitmapData_new(W, H, false, 0);
+			BitmapData_pixelsNow(consoleGpu);
+			consoleCanvas = c;
+			consoleReads = 0;
+			consoleFrame = 1;
+			Gpu_stageBitmap(c);
+			int surface = 0, wrong = 0;
+			for (int f = 1; f <= FRAMES; f++) {
+				consoleFrame = f;
+				ops_scene(cpu, pic, mask[1], op, f);
+				Gpu_beginFrame(screen);
+				Gpu_recording = true;
+				ops_scene(c, pic, mask[0], op, f);
+				Matrix one = {1, 0, 0, 1, 0, 0};
+				BitmapData_draw(screen, c, &one, NULL, NULL, NULL, false);
+				Gpu_recording = false;
+				console_play(screen, true);
+				surface += c->gpuSurface;
+				int off = 0;
+				for (int i = 0; i < W * H; i++) {
+					const uint32_t a = BitmapData_getPixel32(screen, i % W, i / W), b = BitmapData_getPixel32(cpu, i % W, i / W);
+					for (int sh = 0; sh < 24; sh += 8) {
+						off += abs((int)(a >> sh & 255) - (int)(b >> sh & 255)) > 2;
+					}
+				}
+				wrong += off != 0;
+			}
+			if (surface < least) {
+				least = surface, leastOp = op;
+			}
+			if (wrong > wrongFrames) {
+				wrongFrames = wrong, wrongOp = op;
+			}
+			if (wrong > (consoleFault == FAULT_NONE || consoleFault == FAULT_ROOM ? 0 : 3)) {
+				printf("  %s, %s: %d of %d frames wrong\n", faultNames[consoleFault], canvasOps[op].name, wrong, FRAMES);
+				bad++;
+			}
+			BitmapData_dispose(c);
+			BitmapData_dispose(cpu);
+		}
+		printf("%-20s least on the GPU: %2d of %d frames (%s); most frames wrong: %d (%s)\n", faultNames[consoleFault], least, FRAMES,
+			canvasOps[leastOp].name, wrongFrames, canvasOps[wrongOp].name);
+		bad += (consoleFault == FAULT_NONE && least < FRAMES - 4) || (consoleFault == FAULT_ROOM && least < FRAMES - 30);
+	}
+	if (bad != 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @gfx_canvas_room_late: flash/gpu.c canvas_early refused for room at the canvas's first draw (the last state's surfaces
    not given back yet: no video memory on the 3DS) tries again at its later draws. It was one colour only at that first
    draw, and every frame changes it once in a way the GPU cannot record: neither path took it any more, and the game's
