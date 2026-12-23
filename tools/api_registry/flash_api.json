@@ -981,7 +981,7 @@
    "status": "implemented",
    "tests": [],
    "where": [
-    "tools/as2c/lib_native/NativeError.as"
+    "tools/as2c/lib/NativeError.as"
    ]
   },
   "NativeFile": {

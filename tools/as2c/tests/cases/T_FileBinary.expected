@@ -1,0 +1,20 @@
+false false
+IOError 3003
+app-storage/levels/one.bin 6 1,0,200,255,0,7
+app-storage/levels/deep/two.bin 1 0
+true true true false
+deep/ empty/ one.bin
+more/ two.bin | 
+app-storage/levels/one.bin 7 1,77,200,255,0,7,128
+Ayşe 1,2.5 0
+documents/copy/deep/more/three 3.bin 1 9
+IOError 3010
+false false true
+IOError 3003
+empty/ moved/ one.bin
+levels/one.bin null ../save.dat true
+true 0 true true
+listing empty/ moved/ one.bin
+complete false
+ioError 3003
+closed

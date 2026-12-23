@@ -97,7 +97,11 @@ Run every command from this folder (`flashporter`).
 3. For a player's bug: replay their recording (`python tools/plays.py --game ../<name> list`, guide 5.1), do not
    guess by playing again.
 
-**Port a new game**: follow `docs/PORTING_GUIDE.md` section 2 step by step, in order. It is finished only when it is
+**Before a game is built**: the translator tells what will be slow, missing or unlike Flash on the console: `gen` at its end,
+`port.py --game ../<name> faults` alone, `tools/as2c/faults.py` for a `.swf` or a Flashpoint `.zip`. A fault found later by playing gets a rule
+there (`tools/as2c/README.md`, "Faults"); no second tool beside it.
+
+**Port a new game**: `python tools/swf2game.py THE.zip ../<name>` makes the folder from a SWF or a zip and prints that scan. Then follow `docs/PORTING_GUIDE.md` section 2 step by step, in order. It is finished only when it is
 set up like the others (guide section 2 step 6): its name in `games.txt`, `home/3ds/art.json` with icon and banner made from the
 game's own pictures, `port.py icon`, `port.py sync`, and the same repository layout.
 
@@ -220,7 +224,7 @@ FFDec is installed on this computer (`ffdec-cli.cmd` on PATH; `port.py` also loo
 | The SWF of a game sold as a projector `.exe` | `python tools/projector/extract_swf.py <Game.exe> <out.swf>` (ours) | Reads Adobe's trailer, else searches for the largest whole movie; runs nothing. |
 | Change a SWF (remove, replace, list tags) | `tools/swfedit/swfedit.py` (ours) | `--list` writes nothing. |
 | Stage3D textures (ATF) for the 3DS | `tools/atf/atf.py` (ours) | DXT, JPEG-XR to ETC1 with mip levels. |
-| AS2 / AVM1 games | `tools/as2export/export_as2.py` (ours) | For reading; the AS2 line is not translated. |
+| AS2 / AVM1 games | `tools/as2export/export_as2.py` (ours) | For reading. The game itself is played by the AVM1 player (`as3/avm1.c`), its actions compiled ahead by `tools/avm1`. |
 
 Every one of our tools has a README next to it and a `test_*.py`.
 
@@ -264,7 +268,7 @@ with `abcdump` before you trust it, and fix the reading in as2c (with a test), n
 ## 10. All commands
 
 ```
-python tools/port.py --game ../<name> gen|check|build|deploy|azahar
+python tools/port.py --game ../<name> gen|faults|check|build|deploy|azahar
 python tools/port.py --game ../<name> sync|verify   engine/ and flashporter.lock of the game's own repository (guide 5.2)
 python tools/port.py --game ../<name> override-accept   port/ overrides looked at again: new hashes (only when asked)
 python tools/port.py --game ../<name> icon|cia      home/3ds/art.json -> icon + banner; release/<name>.cia (guide 5.0)

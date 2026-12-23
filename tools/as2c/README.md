@@ -115,7 +115,36 @@ memory and the largest textures.
 | `players.py` | the sound-module players a game carries (a song computed once on the PC) |
 | `flash_api.py` | the Flash API registry (`tools/api_registry/flash_api.json`) for the reports |
 | `reflect.py` | tables for access by name (`game/gen/reflect.c`) and the class list (`classes.c`) |
+| `faults.py` | what will be slow, missing or unlike Flash on the 3DS (below, "Faults"); the command for a SWF, a zip, many games |
+| `fault_facts.py` | for it: the code as facts, and what Flash runs in every frame |
+| `fault_rules.py` | for it: the rules |
+| `fault_movies.py` | for it: a SWF or a zip, its code written out (kept in `out/swf_code/`) |
 | `as2c.py` | the command; writes `game/gen/*.c`, `gen.h`, `gen_report.txt` |
+
+## Faults: slow, missing or unlike Flash, told by the translator
+
+The translator knows the types, the slow C it had to write and the names nobody has, so it tells a game's faults before anything is built:
+
+```
+python tools/port.py --game ../<game> gen              tells the sure ones at its end; all of them: gen_report.txt
+python tools/port.py --game ../<game> faults           the report alone, nothing is written into the game (--all, --level 1|2|3)
+python tools/as2c/faults.py THE.swf THE.zip            a SWF or a Flashpoint zip, without a game folder
+python tools/as2c/faults.py --table D:/zips/*.zip      one line a cause: how many games have it, which
+```
+
+`script` adds up the C of what runs in every frame: a look-up by name, a text or an object made counts more than a plain step, a loop of
+unknown length counts as 8 rounds, a condition holds in 6 of 10 cases. It is an order, not a time (its limit and what it was
+compared with stand beside `SCRIPT_MUCH`). `tools/speed_check.py` counts the drawing of a real run on the PC.
+
+Every fault met in a game becomes three things, in this order:
+
+1. closed in the engine or the translator for all games, with a test that failed before;
+2. a rule for what cannot be closed (a function in `RULES` of `fault_rules.py`: `ctx.facts(...)`, `ctx.hot`, `ctx.noted`, `ctx.say(...)`),
+   with a case in `tools/tests/test_faults.py` that has the fault and one that does not. First look whether a rule or a report has it already;
+3. when the engine closes it later, the rule goes, or it narrows to what is left. A rule that warns about what works hides the others.
+
+ActionScript 1 and 2: `tools/avm1/avm1_faults.py`, by the words of the text that `tools/as2export` writes. It takes the player's functions
+from the strings in `as3/avm1*.c`: a function added there is no longer reported.
 
 ## Running it
 

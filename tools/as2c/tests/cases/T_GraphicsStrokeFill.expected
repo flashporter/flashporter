@@ -1,0 +1,10 @@
+gradient ffff0000 ff0000ff ff0000ff 0 42 6
+bitmap ffffff00 ff00ffff ff00ffff 0
+bitmap changed ffff00ff ff00ffff ff00ffff 0
+corner 80ff0000 0 80ff0000 80ff0000
+true
+data, gradient ffff0000 ff0000ff ff0000ff 0
+data, bitmap ffff00ff ff00ffff ff00ffff 0
+no line 0 0 0 0
+plain ff00ff00 ff00ff00 ff00ff00 0
+inside a fill: ff00 ff00 ff0000 ff00

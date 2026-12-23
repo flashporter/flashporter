@@ -1,0 +1,13 @@
+mob ob at ob
+own 03 own 12 own -22 own 1.92.9
+vfx fx fx fx
+   
+mob ob pc ob
+own 03 own 12 own -22 own 1.92.9
+cde ab a
+2 4 -1 -1
+1 -1 2 -1
+-1 -1 -1 -1
+1 -1 -1 0
+3 2 b a 97 NaN ,b
+proto

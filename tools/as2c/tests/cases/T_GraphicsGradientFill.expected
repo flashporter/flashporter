@@ -1,0 +1,16 @@
+true linear null null null null pad rgb 0
+2008
+2008
+2008
+2008
+pad 40 bf ff ff ff
+reflect 40 bf bf 40 40
+repeat 40 bf 40 bf 40
+slanted true true
+rgb 80
+linearRGB ba
+focal 0 darkest at 20 corner ff
+focal 0.5 darkest at 30 corner ff
+focal -0.5 darkest at 10 corner ff
+focal 1 darkest at 40 corner ff
+defaults 255 true true true

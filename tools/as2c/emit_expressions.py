@@ -649,6 +649,7 @@ class EmitExpressions:
                 # Array.prototype): by name at run time (as3rt.c class_extra)
                 scope, obj, nm = self.scope_c(), self.class_value(cname), cstr(name)
                 site = self.dyn_site()
+                self.not_there.append((cname, True, n, self.cls, self.fn))
                 return E("dyn_get_site(&%s, %s, %s, %s)" % (site, scope, obj, nm), "*", "Any",
                          kind="dyn_get", val=(site, scope, obj, nm))
             if cname == "Math" and m.kind == "method":
@@ -690,6 +691,7 @@ class EmitExpressions:
             m = self.w.find(t, name) or self.w.find(t, name + "=")
             if m is not None:
                 return self.member_of(obj, m, n)
+            self.not_there.append((t, False, n, self.cls, self.fn))
         # untyped
         self.dyn_names.add(name)
         scope, o, nm = self.scope_c(), self.conv(obj, "*", "Any"), cstr(name)
@@ -705,6 +707,8 @@ class EmitExpressions:
             return E(self.todo(n, "@attribute outside an E4X filter"), "String")
         obj = self.expr(n.object)
         key = cstr(n.name) if isinstance(n.name, str) else self.text(self.expr(n.name))
+        if self.is_proxy(obj):  # p.@name of a flash.utils.Proxy: its getProperty with an attribute's name
+            return E("as3_proxyAttribute(%s, %s)" % (self.conv(obj, "*", "Any"), key), "*", "Any")
         if obj.t == "XMLList" and (obj.ct or self.ctype(obj.t)) == "As3List *":
             # x.item.@id: the attributes of every element (as3xml.c XmlList_attrList), "12" for two items as text. It was
             # the first element's ("1"), and its length() undefined. E.val's third item marks the list
@@ -719,8 +723,19 @@ class EmitExpressions:
         first element's, and so would be the count"""
         return E("Xml_attr(%s, %s)" % (obj_c, key), "String", kind="attr", val=(obj_c, key) if one else None)
 
+    def is_proxy(self, obj):
+        """an object whose class extends flash.utils.Proxy. An untyped one (`*`) is taken for XML by the E4X operators"""
+        return obj.t in self.w.classes and self.w.is_subclass(obj.t, "Proxy")
+
+    def set_proxy_attr(self, obj, target, v):
+        """p.@name = v of a flash.utils.Proxy: its setProperty with an attribute's name"""
+        key = cstr(target.name) if isinstance(target.name, str) else self.text(self.expr(target.name))
+        return E("as3_proxySetAttribute(%s, %s, %s)" % (self.conv(obj, "*", "Any"), key, self.conv(v, "*", "Any")), "*", "Any")
+
     def x_Descend(self, n):
         obj = self.expr(n.object)
+        if self.is_proxy(obj):  # p..name: its getDescendants
+            return E("as3_proxyDescendants(%s, %s)" % (self.conv(obj, "*", "Any"), cstr(n.name)), "*", "Any")
         return E("Xml_descendants(%s, %s)" % (self.conv(obj, "XML"), cstr(n.name)), "XMLList")
 
     def x_Filter(self, n):
@@ -916,7 +931,9 @@ class EmitExpressions:
             if (sobj.ct or self.ctype(sobj.t)) == "As3List *" and sobj.t == "XMLList" and getattr(n, "op", "=") == "=":
                 # E4X: list.child = v sets it in the list's element (Snailiad's new game:
                 # saveData.xml.vars.savex = start; it was a member write on an Array, lost, the player at 0, 0)
-                return E("Xml_setChild(%s, %s, %s)" % (self.xml_first(sobj), cstr(target.name), self.conv(v, "*", "Any")), "*", "Any")
+                # x.b.c = v when x has no <b>: E4X makes the <b/> first (as3rt.h Xml_childMade); the write was lost
+                first = "Xml_childMade(%s, %s)" % sobj.val if sobj.kind == "xml_child" else self.xml_first(sobj)
+                return E("Xml_setChild(%s, %s, %s)" % (first, cstr(target.name), self.conv(v, "*", "Any")), "*", "Any")
             sci = self.w.classes.get(sobj.t)
             setter = "%s_set_%s" % (sobj.t, target.name)
             if sci is not None and sci.builtin and setter in self.w.cprotos and sobj.kind != "class":
@@ -944,8 +961,12 @@ class EmitExpressions:
                 return E("List_setLength(%s, %s, %s)" % (lobj.c, self.conv(v, "uint", "uint32_t"), fill), "uint", "uint32_t")
         if target.kind == "Attr":
             obj = self.expr(target.object)
+            if self.is_proxy(obj):
+                return self.set_proxy_attr(obj, target, v)
             key = cstr(target.name) if isinstance(target.name, str) else self.text(self.expr(target.name))
-            return E("Xml_setAttr(%s, %s, %s)" % (self.conv(obj, "XML"), key, self.text(v)), "String")
+            # x.item.@id = v when x has no <item>: made first, as for x.item.c = v (as3rt.h Xml_childMade)
+            el = "Xml_childMade(%s, %s)" % obj.val if obj.kind == "xml_child" else self.conv(obj, "XML")
+            return E("Xml_setAttr(%s, %s, %s)" % (el, key, self.text(v)), "String")
         setter = self.find_setter(target)
         if setter is not None:
             obj_c, m = setter
@@ -992,6 +1013,7 @@ class EmitExpressions:
                 call = "%s%s(%s)%s" % ("(%s, " % guard if guard else "", cname, arg, ")" if guard else "")
                 return E(call, "void", "void", kind="setter", val=vv)
             return E("%s_set_%s(%s, %s)" % (owner, name, obj_c, arg), "void", "void", kind="setter", val=vv)
+        target.is_set = True
         te = self.expr(target)
         if te.kind == "dyn_get":  # its origin, not the C text (Typed IR)
             site, scope, obj, nm = te.val

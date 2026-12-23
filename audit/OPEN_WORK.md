@@ -11,6 +11,7 @@ Kural: oyunların kendi kodu (çevrilen Flixel dahil) değiştirilmez; düzeltme
 | İş | Bilinen |
 | --- | --- |
 | **Fear Less!, FlxTeroids: LINEAR MEMORY FULL** (64 MB) | Koşum başına 8 kez (1 ve 4 MB'lık doku); oyun sürüyor, o doku çizilmiyor. FlxTeroids'in üç döndürülmüş sayfası 3,6'şar MB. |
+| **Birleştirilmiş bloğun başlığı bozuluyor** | Alter (~1443. kare) ve Happy Wheels Azahar'da birer kez çöktü: `mark_end` çöp bir `finalize` çağırıyor. Nedeni bilinmiyor; `JOINED_FRESH` ile uzun koşum gerekiyor. |
 | **`reflect.c` derlenmeyen C üretebiliyor** | Ada göre çağrılan bir işlevin varsayılan değeri geçici değişken isterse (`f(x:int = S + int(g()))`) `_t1` bildirilmiyor [çalıştırıldı]. Bugünkü oyunlarda yok. |
 
 ## 2. Bellek ve hız
@@ -24,7 +25,8 @@ Kural: oyunların kendi kodu (çevrilen Flixel dahil) değiştirilmez; düzeltme
 | Alter, You Only Live Once yavaş | Azahar, 64 MB. Alter: kare işi 147–161 ms, oyunun kendi kodunda; 192 doku, 17 MB, linear dolu. You Only Live Once: 27–45 ms, betik süresi (hızın %59'u). |
 | Happy Wheels bölüm başında bellek bitiyor | Azahar, 64 MB, kare 566. Arka planı 2113x778'lik resimlere bulanıklık süzgeciyle çiziyor (tanesi 6,4 MB), zaman çizelgesindeki süzgeçli şekiller 5–27 MB istiyor; PC'de 411 MB canlı. Süzgeç resmi yalnız görünen parça için, ekranın ölçeğinde yapılmalı. |
 | How to Raise a Dragon: sahne CPU'da çiziliyor | Oyun her karede yeni bir 320x160 `BitmapData` yapıp sahneyi ona çiziyor, sonra dolgu olarak gösteriyor: çizim ~16 ms (Azahar, oyun hızı %93–99). Aynı boyda her karede yenilenen resim GPU yüzeyi olarak başlayabilir. |
-| Hack Slash Crawl'da kare işi ~29 ms | Azahar: 30 fps yerine 22–25; süre oyunun `enterFrame` kodunda. |
+| Hack Slash Crawl'da kare işi ~29 ms | Azahar, 64 MB: dövüşte ~18 ms oyun + ~11 ms ekran kartı, hız %84; bölüm başında 400–440. kareler ~290 ms. |
+| Tuvale yazarken bütün tuval okunup yükleniyor | `canvas_write`: yalnız değişen kutu yetmeli; ~9 ms [tahmin]. |
 | Lume'da bulmaca ilk açılırken duraksama | 0,75–0,9 s, neredeyse hepsi 40–70 resim dosyasının açılması; anahtar bulmacası 1,8 s, 1,2 s'si işlemcide maskeli ve süzgeçli resim (Azahar, 64 MB). |
 | Big Pixel Racing başlığı ~6,5 fps | Azahar, 64 MB; yarış 24,5–27 fps. |
 | Snailiad kare 4369 | 607 ms, oyunun kendi kodunda [eski]. |
@@ -57,11 +59,14 @@ Hepsi [çalıştırıldı], ayrıca işaretli olanlar dışında. Bugünkü oyun
 | `SoundMixer.computeSpectrum` | Hep sıfır; [tasarım](plans/AUDIO_SPECTRUM.md) hazır. |
 
 **Eksik API.** Güncel liste `tools/api_registry/flash_api.json` (201 var, 43 kısmi, 23 yok); oyun başına
-`tools/api_report.py`. Ayrıca `BitmapData`: `getPixels`, `setPixels`, `getVector`, `setVector`, `copyChannel`,
-`getColorBoundsRect`, `floodFill`, `scroll`, `compare`, `histogram`, `pixelDissolve` [kodda: flash.h'de yok]. Çevirici: aynı
-adlı iki özel namespace [eski]. Bugünkü oyunlar bunları çağırmıyor; yeni oyun isteyince yazılır.
+`tools/api_report.py`. Ayrıca `BitmapData`: `floodFill`, `compare`,
+`histogram`, `pixelDissolve` [kodda: flash.h'de yok]. 128 HoF oyununda sorulan, motorda olmayan adlar [çalıştırıldı,
+`tools/as2c/faults.py --table`]: `TextField.getCharIndexAtPoint/getCharBoundaries/getXMLText`,
+`Stage.areInaccessibleObjectsUnderPoint` (Decision x3), `XML.settings`, `Event.COPY/CUT/PASTE` (Caravaneer 2), `MouseEvent.movementX/Y`
+(Globe Demo), `Graphics.drawRoundRectComplex` (Scylla), `BitmapData.histogram` (Dead Zed). Çevirici: aynı adlı iki özel namespace [eski].
 
 - `any.draw(...)`: türü bilinmeyen bir BitmapData'nın `draw`'ı ada göre çağrılınca bulunmuyor (`bitmapDataMethods`).
+- AVM1: `loadBitmap` (yalnız ödül simgeleri) ve `watch` (hazır düğme bileşenleri) yok; 127 oyunun 4'ü ve 2'si adını anıyor.
 - `getQualifiedClassName`: Matrix ve ColorTransform için "Object", Vector için "Array" diyor (değerin sınıfı saklanmıyor).
 
 ## 4. Araçlar

@@ -30,13 +30,13 @@ def events(flags, *blocks):
 
 class TestPlaces(unittest.TestCase):
     def test_vm_inventory(self):
-        # Count nested code too. ActionStartDrag (0x27) is decoded but has no VM case.
-        nested = bytes([0x27, 0])
+        # Count nested code too. ActionFSCommand2 (0x2D, Flash Lite) is decoded but has no VM case.
+        nested = bytes([0x2D, 0])
         function = bytes([0x9b, 5, 0, 0, 0, 0, len(nested), 0]) + nested
         movie = read(tag(12, function + bytes([0x30, 7, 0])))
         blocks, errors = movie.decode()
         self.assertFalse(errors)
-        self.assertEqual(swf_survey.vm_gaps(blocks), {0x27: ["root frame 1 DoAction"]})
+        self.assertEqual(swf_survey.vm_gaps(blocks), {0x2D: ["root frame 1 DoAction"]})
         self.assertEqual(swf_survey.vm_gaps({}), {})
 
     def test_trailing_blank_frames_count(self):

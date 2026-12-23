@@ -13,7 +13,18 @@ void GraphicsRaster_fillPolygon(BitmapData *target, struct As3List *pts, struct 
 void GraphicsRaster_stageBitmap(BitmapData *bd);
 uint32_t GraphicsRaster_displayStamp(void);
 struct As3Object *GraphicsRaster_shownAt(uint32_t stamp);
-bool GraphicsRaster_shownWhole(uint32_t stamp);
+int32_t GraphicsRaster_shownKind(uint32_t stamp);
+void GraphicsRaster_shownChildren(const void *container);
+As3List *GraphicsRaster_pointsNew(void);
+void GraphicsRaster_pointsClear(As3List *points);
+void GraphicsRaster_pointsAdd(As3List *to, const As3List *from, Number a, Number b, Number c, Number d, Number tx, Number ty);
+void GraphicsRaster_pointsCorners(As3List *to, Number l, Number t, Number r, Number bo, Number a, Number b, Number c, Number d, Number tx, Number ty);
+void GraphicsRaster_pointsFew(As3List *points);
+bool GraphicsRaster_pointsBox(const As3List *points, Number a, Number b, Number c, Number d, Number tx, Number ty);
+Number GraphicsRaster_boxL(void);
+Number GraphicsRaster_boxT(void);
+Number GraphicsRaster_boxR(void);
+Number GraphicsRaster_boxB(void);
 uint32_t GraphicsRaster_shownKept(void);
 /* flash/bitmap_sheet.h, for DisplayObject.drawOnto */
 BitmapData *GraphicsRaster_smallOf(BitmapData *target);

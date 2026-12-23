@@ -537,7 +537,7 @@ def add_language_builtins(w):
       methods="push(...*):uint pop():* shift():* unshift(...*):uint indexOf(*,int=0):int join(String=','):String concat(...*):Array "
               "slice(int=0,int=16777215):Array splice(...*):Array reverse():Array sort(...*):Array sortOn(*,*=null):Array "
               "toString():String lastIndexOf(*,int=0x7fffffff):int")
-    b("XML", methods="name():String attribute(String):String child(String):XMLList children():XMLList elements(String='*'):XMLList "
+    b("XML", methods="name():String attribute(String):String child(String):XMLList children():XMLList elements(String='*'):XMLList descendants(String='*'):XMLList "
                      "appendChild(*):XML toXMLString():String toString():String parent():XML length():int attributes():XMLList "
                      "copy():XML localName():String text():XMLList hasOwnProperty(String):Boolean childIndex():int setName(String):void "
                      "nodeKind():String hasSimpleContent():Boolean hasComplexContent():Boolean")
@@ -560,6 +560,8 @@ def add_language_builtins(w):
     b("Dictionary")
     b("BitmapData", fields="width:int height:int rect:Rectangle transparent:Boolean",
       methods="$ctor(int,int,Boolean=true,uint=4294967295):void applyFilter(BitmapData,Rectangle,Point,*):void "
+              "getPixels(Rectangle):ByteArray setPixels(Rectangle,ByteArray):void copyPixelsToByteArray(Rectangle,ByteArray):void "
+              "getVector(Rectangle):Vector.<uint> setVector(Rectangle,Vector.<uint>):void "
               "getColorBoundsRect(uint,uint,Boolean=true):Rectangle")  # emit.py: filter.applyTo
     b("Bitmap", fields="bitmapData:BitmapData")
     b("Matrix", fields="a:Number b:Number c:Number d:Number tx:Number ty:Number")

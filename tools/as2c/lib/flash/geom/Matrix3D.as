@@ -44,6 +44,53 @@ package flash.geom
 				(m[8] * m[13] - m[12] * m[9]) * (m[2] * m[7] - m[6] * m[3]);
 		}
 
+		public function copyToMatrix3D(dest:Matrix3D):void { dest.copyFrom(this); }
+
+		// between the two: the place on the line from one to the other, the turn on the shortest way (as quaternions, so without
+		// the detours of angles). The scale is 1, as Flash's reference says ("the scaling value of the matrix will reset")
+		public static function interpolate(thisMat:Matrix3D, toMat:Matrix3D, percent:Number):Matrix3D
+		{
+			var a:Vector.<Vector3D> = thisMat.decompose(Orientation3D.QUATERNION);
+			var b:Vector.<Vector3D> = toMat.decompose(Orientation3D.QUATERNION);
+			var out:Vector.<Vector3D> = new Vector.<Vector3D>(3);
+			out[0] = new Vector3D(a[0].x + (b[0].x - a[0].x) * percent, a[0].y + (b[0].y - a[0].y) * percent,
+				a[0].z + (b[0].z - a[0].z) * percent);
+			out[1] = turn(a[1], b[1], percent);
+			out[2] = new Vector3D(1, 1, 1);
+			var m:Matrix3D = new Matrix3D();
+			m.recompose(out, Orientation3D.QUATERNION);
+			return m;
+		}
+
+		public function interpolateTo(toMat:Matrix3D, percent:Number):void
+		{
+			copyFrom(interpolate(this, toMat, percent));
+		}
+
+		// a quaternion between two on the shorter way around (Utils3D.pointTowards too)
+		public static function turn(a:Vector3D, b:Vector3D, percent:Number):Vector3D
+		{
+			var dot:Number = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+			var sign:Number = dot < 0 ? -1 : 1;
+			dot = Math.min(1, dot * sign);
+			var p:Number = 1 - percent, q:Number = percent;
+			if (dot < 0.9999) { // (nearly the same: the straight line, no division by nearly 0)
+				var angle:Number = Math.acos(dot);
+				p = Math.sin(p * angle) / Math.sin(angle);
+				q = Math.sin(q * angle) / Math.sin(angle);
+			}
+			q *= sign;
+			var out:Vector3D = new Vector3D(a.x * p + b.x * q, a.y * p + b.y * q, a.z * p + b.z * q, a.w * p + b.w * q);
+			var len:Number = Math.sqrt(out.x * out.x + out.y * out.y + out.z * out.z + out.w * out.w);
+			if (len > 0) {
+				out.x /= len;
+				out.y /= len;
+				out.z /= len;
+				out.w /= len;
+			}
+			return out;
+		}
+
 		public function identity():void
 		{
 			for (var i:int = 0; i < 16; i++)

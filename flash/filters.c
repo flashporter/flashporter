@@ -1213,6 +1213,16 @@ static inline uint32_t div_alpha(uint32_t num, uint32_t alpha)
 	return (uint32_t)(((uint64_t)num * inv) >> 32);
 }
 
+/* a filter's picture stays on the CPU: an object's is made there again each time it changes. Not the game's own canvas (stageCanvas):
+   one blur, or one frame without room for its surface, kept all that the game drew into it on the CPU for the rest of the play
+   (@gfx_canvas_faults, 2026-12-23) */
+static void filtered_by_cpu(BitmapData *target)
+{
+	if (target != Gpu_screen && !target->stageCanvas) {
+		target->gpuNoAuto = true;
+	}
+}
+
 void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle sourceRect, Point destPoint,
 	Number blurX, Number blurY, int32_t quality)
 {
@@ -1238,9 +1248,7 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 	BITMAP_PIXELS(target);
 	BITMAP_WRITTEN(target);
 	target->solid = false;
-	if (target != Gpu_screen) {
-		target->gpuNoAuto = true;
-	}
+	filtered_by_cpu(target);
 	int32_t sx0 = (int32_t)as3_floor(sourceRect.x), sy0 = (int32_t)as3_floor(sourceRect.y);
 	int32_t w = (int32_t)sourceRect.width, h = (int32_t)sourceRect.height;
 	int32_t dx0 = (int32_t)as3_floor(destPoint.x), dy0 = (int32_t)as3_floor(destPoint.y);
@@ -1471,9 +1479,7 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 	BITMAP_PIXELS(target);
 	BITMAP_WRITTEN(target);
 	target->solid = false;
-	if (target != Gpu_screen) {
-		target->gpuNoAuto = true;
-	}
+	filtered_by_cpu(target);
 	int32_t sx0 = (int32_t)as3_floor(sourceRect.x), sy0 = (int32_t)as3_floor(sourceRect.y);
 	int32_t w = (int32_t)sourceRect.width, h = (int32_t)sourceRect.height;
 	int32_t dx0 = (int32_t)as3_floor(destPoint.x), dy0 = (int32_t)as3_floor(destPoint.y);

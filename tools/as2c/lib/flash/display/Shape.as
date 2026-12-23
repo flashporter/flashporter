@@ -25,6 +25,21 @@ package flash.display
 			return _graphics == null ? null : _graphics.bounds();
 		}
 
+		override public function contentBox():Boolean
+		{
+			if (_graphics == null)
+				return false;
+			_graphics.holder = this; // (what is drawn from now on is told to this object: DisplayObject.shownLook)
+			var b:Array = _graphics.boundsShared();
+			if (b == null)
+				return false;
+			boxL = b[0];
+			boxT = b[1];
+			boxR = b[2];
+			boxB = b[3];
+			return true;
+		}
+
 		override public function solidRect():Array
 		{
 			return _graphics == null ? null : _graphics.solidRect();

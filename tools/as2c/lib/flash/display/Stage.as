@@ -4,10 +4,28 @@
 package flash.display
 {
 	import flash.events.Event;
+	import flash.events.StageVideoAvailabilityEvent;
+	import flash.media.StageVideo;
+	import flash.media.StageVideoAvailability;
 	import flash.utils.TimerQueue;
 
 	public class Stage extends DisplayObjectContainer
 	{
+		// none: StageVideo. A listener that asks is told so with the next frame
+		public function get stageVideos():Vector.<StageVideo> { return new Vector.<StageVideo>(); }
+
+		override public function addEventListener(type:String, listener:Function, useCapture:Boolean = false, priority:int = 0,
+			useWeakReference:Boolean = false):void
+		{
+			super.addEventListener(type, listener, useCapture, priority, useWeakReference);
+			if (type == StageVideoAvailabilityEvent.STAGE_VIDEO_AVAILABILITY) {
+				var self:Stage = this;
+				TimerQueue.add(function():void {
+					self.dispatchEvent(new StageVideoAvailabilityEvent(type, false, false, StageVideoAvailability.UNAVAILABLE));
+				}, 0, [], false);
+			}
+		}
+
 		public var stageWidth:int;
 		public var stageHeight:int;
 		public var frameRate:Number = 30;

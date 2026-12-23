@@ -1,18 +1,23 @@
-// flash.display.Scene: a timeline's scene with its frame labels (MovieClip.currentScene; the library has
-// one scene per clip timeline: its labels and frame count).
+// flash.display.Scene: a timeline's scene with its frame labels (MovieClip.currentScene). A SWF's main timeline has the scenes
+// of its DefineSceneAndFrameLabelData; every other clip has one.
 package flash.display
 {
-	public class Scene
+	public final class Scene
 	{
-		public var name:String;
-		public var labels:Array;
-		public var numFrames:int;
+		private var _name:String;
+		private var _labels:Array;
+		private var _numFrames:int;
 
 		public function Scene(name:String = "", labels:Array = null, numFrames:int = 0)
 		{
-			this.name = name;
-			this.labels = labels != null ? labels : [];
-			this.numFrames = numFrames;
+			_name = name;
+			_labels = labels != null ? labels : [];
+			_numFrames = numFrames;
 		}
+
+		public function get name():String { return _name; }
+		// FrameLabels, their frames counted from the scene's first
+		public function get labels():Array { return _labels; }
+		public function get numFrames():int { return _numFrames; }
 	}
 }

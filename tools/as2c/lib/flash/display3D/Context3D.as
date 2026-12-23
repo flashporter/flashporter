@@ -6,12 +6,17 @@ package flash.display3D
 	import flash.display.BitmapData;
 	import flash.display.Stage3D;
 	import flash.display3D.textures.CubeTexture;
+	import flash.display3D.textures.RectangleTexture;
 	import flash.display3D.textures.Texture;
 	import flash.display3D.textures.TextureBase;
+	import flash.display3D.textures.VideoTexture;
+	import flash.errors.IllegalOperationError;
 	import flash.events.EventDispatcher;
 	import flash.geom.Matrix3D;
 	import flash.geom.Point;
 	import flash.geom.Rectangle;
+	import flash.utils.ByteArray;
+	import flash.utils.Endian;
 
 	public class Context3D extends EventDispatcher
 	{
@@ -33,6 +38,8 @@ package flash.display3D
 		private var attributeOffsets:Array = [];
 		private var attributeFormats:Array = [];
 		private var textures:Array = [];
+		private var samplerStates:Array = null; // Program3D.sampledCode's; null: none was ever set
+		private var samplerFixed:Array;
 		private var drawBuffers:Array = new Array(8);
 		private var drawOffsets:Array = new Array(8);
 		private var drawFormats:Array = new Array(8);
@@ -77,6 +84,15 @@ package flash.display3D
 			stage3D = owner;
 			useHardware = Stage3DRender.isHardware() && (stage3D == null || stage3D.index == 0);
 		}
+
+		public static function get supportsVideoTexture():Boolean { return false; }
+
+		public function get backBufferWidth():int { return backBuffer != null ? backBuffer.width : 0; }
+		public function get backBufferHeight():int { return backBuffer != null ? backBuffer.height : 0; }
+		public var maxBackBufferWidth:int = 2048;
+		public var maxBackBufferHeight:int = 2048;
+		public function get profile():String { return Context3DProfile.BASELINE; }
+		public function get totalGPUMemory():Number { return 0; } // ADAPTATION: not measured
 
 		public function configureBackBuffer(width:int, height:int, antiAlias:int, enableDepthAndStencil:Boolean,
 			preserveDrawingBuffer:Boolean = false):void
@@ -184,9 +200,56 @@ package flash.display3D
 			return new CubeTexture(size, format);
 		}
 
+		public function createRectangleTexture(width:int, height:int, format:String, optimizeForRenderToTexture:Boolean):RectangleTexture
+		{
+			return new RectangleTexture(width, height, format);
+		}
+
+		public function createVideoTexture():VideoTexture
+		{
+			throw new IllegalOperationError("Error #2014: Feature is not available at this time.", 2014);
+		}
+
+		// what the program's own sampler says (AGAL) is replaced until the next setProgram; with "ignoresampler" in the program it
+		// stays
+		public function setSamplerStateAt(sampler:int, wrap:String, filter:String, mipfilter:String):void
+		{
+			if (sampler < 0 || sampler > 7)
+				throw new RangeError("Error #3724: Sampler State Index is out of range.", 3724);
+			var w:int = [Context3DWrapMode.CLAMP, Context3DWrapMode.REPEAT, Context3DWrapMode.CLAMP_U_REPEAT_V, Context3DWrapMode.REPEAT_U_CLAMP_V].indexOf(wrap);
+			var f:int = [Context3DTextureFilter.NEAREST, Context3DTextureFilter.LINEAR, Context3DTextureFilter.ANISOTROPIC2X,
+				Context3DTextureFilter.ANISOTROPIC4X, Context3DTextureFilter.ANISOTROPIC8X, Context3DTextureFilter.ANISOTROPIC16X].indexOf(filter);
+			var m:int = [Context3DMipFilter.MIPNONE, Context3DMipFilter.MIPNEAREST, Context3DMipFilter.MIPLINEAR].indexOf(mipfilter);
+			if (w < 0 || f < 0 || m < 0)
+				throw new ArgumentError("Error #2008: Parameter " + (w < 0 ? "wrap" : f < 0 ? "filter" : "mipfilter") + " must be one of the accepted values.", 2008);
+			if (samplerStates == null) {
+				samplerStates = [-1, -1, -1, -1, -1, -1, -1, -1];
+				samplerFixed = [false, false, false, false, false, false, false, false];
+			}
+			samplerStates[sampler] = w << 20 | m << 24 | f << 28;
+			samplerFixed[sampler] = true;
+		}
+
+		public function setProgramConstantsFromByteArray(programType:String, firstRegister:int, numRegisters:int, data:ByteArray, byteArrayOffset:uint):void
+		{
+			var constants:Vector.<Number> = programType == Context3DProgramType.VERTEX ? vertexConstants : fragmentConstants;
+			var at:uint = data.position, endian:String = data.endian;
+			data.position = byteArrayOffset;
+			data.endian = Endian.LITTLE_ENDIAN;
+			for (var i:int = 0; i < numRegisters * 4; i++) {
+				var value:Number = data.readFloat();
+				if (firstRegister * 4 + i < constants.length)
+					constants[firstRegister * 4 + i] = value;
+			}
+			data.position = at;
+			data.endian = endian;
+		}
+
 		public function setProgram(program:Program3D):void
 		{
 			currentProgram = program;
+			if (samplerStates != null)
+				samplerFixed = [false, false, false, false, false, false, false, false];
 		}
 
 		public function setProgramConstantsFromVector(programType:String, firstRegister:int, data:Vector.<Number>,
@@ -345,6 +408,7 @@ package flash.display3D
 				clearWaiting();
 			}
 			var hasCube:Boolean = false;
+			var fragment:ByteArray = samplerStates != null ? currentProgram.sampledCode(samplerStates, samplerFixed) : currentProgram.fragmentCode;
 			for (var i:int = 0; i < 8; i++) {
 				var buffer:VertexBuffer3D = attributeBuffers[i];
 				drawBuffers[i] = buffer == null ? null : buffer.data;
@@ -369,7 +433,7 @@ package flash.display3D
 			var depthOn:Boolean = renderTarget == null || renderStencilEnabled;
 			if (useHardware) {
 				Stage3DRender.drawTrianglesStencil(target(), depthTarget(), stencilTarget(),
-					currentProgram.vertexCode, currentProgram.fragmentCode,
+					currentProgram.vertexCode, fragment,
 					drawBuffers, drawOffsets, drawFormats, drawStrides,
 					vertexConstants, fragmentConstants, drawTextures, hasCube ? drawCubeFaces : null,
 					indexBuffer.data, firstIndex, numTriangles,
@@ -382,7 +446,7 @@ package flash.display3D
 					stOn ? stencilRef : 0, stOn ? stencilReadMask : 255, stOn ? stencilWriteMask : 255);
 			} else {
 				Stage3DRender.drawTrianglesStencilSoftware(target(), depthTarget(), stencilTarget(),
-					currentProgram.vertexCode, currentProgram.fragmentCode,
+					currentProgram.vertexCode, fragment,
 					drawBuffers, drawOffsets, drawFormats, drawStrides,
 					vertexConstants, fragmentConstants, drawTextures, hasCube ? drawCubeFaces : null,
 					indexBuffer.data, firstIndex, numTriangles,

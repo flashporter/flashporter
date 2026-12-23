@@ -15,7 +15,20 @@ package flash.display
 		// the object whose number was written as displayStamp became `stamp`, one of the last shownKept(); null: anything may have changed
 		public static function shownAt(stamp:uint):Object { return null; }
 		public static function shownKept():uint { return 0; }
-		public static function shownWhole(stamp:uint):Boolean { return false; } // it was no number: anything of that object may have changed
+		// 0: anything may have changed, 1: the object's place, 2: its content, 3: an object that is gone
+		public static function shownKind(stamp:uint):int { return 0; }
+		public static function shownChildren(container:DisplayObject):void {} // its list of children changed
+		// the outline of a container's content (flash/raster.c): lists of x, y, x, y, ..
+		public static function pointsNew():Vector.<Number> { return null; }
+		public static function pointsClear(points:Vector.<Number>):void {}
+		public static function pointsAdd(to:Vector.<Number>, from:Vector.<Number>, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void {}
+		public static function pointsCorners(to:Vector.<Number>, l:Number, t:Number, r:Number, bo:Number, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void {}
+		public static function pointsFew(points:Vector.<Number>):void {}
+		public static function pointsBox(points:Vector.<Number>, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):Boolean { return false; }
+		public static function boxL():Number { return 0; }
+		public static function boxT():Number { return 0; }
+		public static function boxR():Number { return 0; }
+		public static function boxB():Number { return 0; }
 		// flash/bitmap_sheet.h: once memory has run out, a large picture without pixels gets none for a small drawing: it goes into
 		// a part (its place in sheetX, sheetY, read at once), and sheetBack puts that back (false: it reached the part's edge, nothing changed)
 		public static function sheets(target:BitmapData):Boolean { return false; }

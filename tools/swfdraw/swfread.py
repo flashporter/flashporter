@@ -32,12 +32,10 @@ class Cursor:
     def bits(self, n):
         if self.pos + n > len(self.data) * 8:   # the same EOFError as take(), not an IndexError
             raise EOFError("wanted %d bits at bit %d, %d left" % (n, self.pos, len(self.data) * 8 - self.pos))
-        v = 0
-        for _ in range(n):
-            byte = self.data[self.pos >> 3]
-            v = (v << 1) | ((byte >> (7 - (self.pos & 7))) & 1)
-            self.pos += 1
-        return v
+        at, end = self.pos, self.pos + n
+        self.pos = end
+        last = (end + 7) >> 3
+        return int.from_bytes(self.data[at >> 3:last], "big") >> ((last << 3) - end) & ((1 << n) - 1)
 
     def signed(self, n):
         v = self.bits(n)

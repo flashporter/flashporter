@@ -26,6 +26,9 @@ class TestNumpyRows(unittest.TestCase):
                 out.append(display.GradientPaint(gradient(kind, spread, stops, 0.4), inv, r.choice(cxs)))
         for repeat in (False, True):
             out.append(display.BitmapPaint(bitmap, (0.31, 0.05, -0.07, 0.4, -2.0, -1.0), repeat, r.choice(cxs)))
+        # one colour, translucent: over nothing, over the paints before, over itself
+        out[2:2] = [raster.Solid((200, 30, 90, 77)), raster.Solid((10, 230, 90, 200))]
+        out += [raster.Solid((9, 8, 7, 1)), raster.Solid((250, 230, 90, 254)), raster.Solid((1, 2, 3, 0))]
         mask = bytes(r.randrange(256) for _ in range(60 * 40))
         layers = []
         for i, paint in enumerate(out):

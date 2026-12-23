@@ -17,5 +17,10 @@ package flash.ui
 			this.enabled = enabled;
 			this.visible = visible;
 		}
+
+		public function clone():ContextMenuItem
+		{
+			return new ContextMenuItem(caption, separatorBefore, enabled, visible);
+		}
 	}
 }

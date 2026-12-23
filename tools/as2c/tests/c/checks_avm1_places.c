@@ -1274,6 +1274,147 @@ static bool check_avm1_host(void)
 	return true;
 }
 
+static Any prop_get(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)vm, (void)argc, (void)args;
+	uint32_t h = 0;
+	return any_num(any_to_num(Avm1_getMemberPlain(thisArg, "inside", &h)) * 2);
+}
+
+static Any prop_set(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)vm;
+	uint32_t h = 0;
+	Avm1_setMemberPlain(thisArg, "inside", any_num(argc > 0 ? any_to_num(args[0]) + 1 : -1), &h);
+	return ANY_UNDEF;
+}
+
+/* Object.addProperty: what `function get x()` of an ActionScript 2 class is compiled to. The player had none: every such member was
+   undefined (found by tools/gamescan in the text of six games, 2026-12-23). Read and written by each way the program has */
+static bool check_avm1_properties(void)
+{
+	Avm1 *vm = Avm1_new();
+	uint32_t h = 0;
+	Any proto, one, two, r = ANY_UNDEF;
+	Any get = Avm1_nativeFunction("get", prop_get), set = Avm1_nativeFunction("set", prop_set);
+	Avm1_newObjectArgs(vm, "Object", 0, NULL, &proto);
+	Avm1_newObjectArgs(vm, "Object", 0, NULL, &one);
+	Avm1_newObjectArgs(vm, "Object", 0, NULL, &two);
+	Avm1_setMemberName(one, "__proto__", proto);
+	Avm1_setMemberName(two, "__proto__", proto);
+	Any both[] = {any_str("size"), get, set}, reads[] = {any_str("fixed"), get, ANY_NULL};
+	Avm1_callMethodArgs(vm, proto, "addProperty", 3, both, &r);
+	Avm1_callMethodPlain(vm, proto, "addProperty", 3, reads, &r, &h);
+	uint32_t hs = 0, hg = 0;
+	Avm1_setMemberPlain(one, "size", any_num(4), &hs);  /* inside = 5 */
+	Avm1_setMemberName(two, "size", any_num(9));        /* inside = 10 */
+	Avm1_setMemberPlain(one, "fixed", any_num(1), &hs); /* nobody sets it */
+	Number got[] = {any_to_num(Avm1_getMemberPlain(one, "size", &hg)), any_to_num(Avm1_getMemberName(two, "size")), any_to_num(Avm1_getMemberPlain(one, "fixed", &hg)),
+		any_to_num(Avm1_loadMember(two, any_str("size")))};
+	/* a clip's own, read and written as a variable of its code */
+	Any root = Avm1Clip_new(vm, ANY_UNDEF, "root");
+	Avm1_callMethodArgs(vm, root, "addProperty", 3, both, &r);
+	static const unsigned char vars[] = {0x96, 11, 0, 0, 's', 'i', 'z', 'e', 0, 7, 6, 0, 0, 0, 0x1d, /* size = 6 */
+		0x96, 11, 0, 0, 'o', 'u', 't', 0, 0, 's', 'i', 'z', 'e', 0, 0x1c, 0x1d, 0};               /* out = size */
+	vm->scope = root.u.p;
+	bool ran = Avm1_run(vm, vars, sizeof vars);
+	Number out = any_to_num(Avm1_getMemberName(root, "out"));
+	uint32_t hv = 0, hw = 0;
+	Avm1_setVarPlain(vm, "size", any_num(20), &hw);
+	Number plain = any_to_num(Avm1_getVarPlain(vm, "size", &hv));
+	if (!ran || plain != 42 || got[0] != 10 || got[1] != 20 || got[2] != 10 || got[3] != 20 || out != 14) {
+		printf("addProperty: %g %g %g %g, as a variable %g %g (10 20 10 20, 14 42)\n", got[0], got[1], got[2], got[3], out, plain);
+		return false;
+	}
+	/* Flash 8's classes, by their own names and with ActionScript 2's arguments */
+	{
+		Any flash = Avm1_getVarName(vm, "flash"), display = Avm1_getMemberName(flash, "display"), geom = Avm1_getMemberName(flash, "geom"), filters = Avm1_getMemberName(flash, "filters");
+		Any size[] = {any_num(20), any_num(10), any_bool(true), any_num(0)}, dot[] = {any_num(3), any_num(4), any_num(0xFF336699)}, at[] = {any_num(3), any_num(4)};
+		Any bd, m, glow, moved[] = {any_num(5), any_num(6)}, p, px = ANY_UNDEF, clip = Avm1Clip_new(vm, root, "pic");
+		uint32_t hm = 0;
+		if (!Avm1_newMethodArgs(vm, display, any_str("BitmapData"), 4, size, &bd) || !Avm1_newMethodArgs(vm, geom, any_str("Matrix"), 0, NULL, &m) ||
+			!Avm1_newMethodArgs(vm, filters, any_str("GlowFilter"), 1, dot, &glow) || !Avm1_newMethodArgs(vm, geom, any_str("Point"), 2, at, &p)) {
+			printf("no Flash 8 classes\n");
+			return false;
+		}
+		Avm1_callMethodArgs(vm, bd, "setPixel32", 3, dot, &r);
+		Avm1_callMethodPlain(vm, bd, "getPixel", 2, at, &px, &hm);
+		Avm1_callMethodArgs(vm, m, "translate", 2, moved, &r);
+		Any one1[] = {glow}, list = any_obj(List_of(1, one1)), depth[] = {bd, any_num(7)};
+		Avm1_setMemberPlain(clip, "filters", list, &hm);
+		Avm1_setMemberName(clip, "blendMode", any_num(8));
+		Avm1_callMethodArgs(vm, clip, "attachBitmap", 2, depth, &r);
+		Any seen = Avm1_displayOf(clip), kids = dyn_get(seen, "numChildren"), drawn[] = {clip, m};
+		Avm1_setMemberName(clip, "blendMode", any_str("normal"));
+		Avm1_setMemberName(clip, "filters", ANY_NULL);
+		Any without = Avm1_getMemberName(clip, "filters");
+		Avm1_setMemberPlain(clip, "filters", list, &hm);
+		Avm1_setMemberName(clip, "filters", any_num(0)); /* no list: none (You Only Live Once's chosen flag stayed grey, 2026-12-23) */
+		if (any_to_num(dyn_get(without, "length")) != 0 || any_to_num(dyn_get(dyn_get(seen, "filters"), "length")) != 0) {
+			printf("filters = null or 0 does not take them off\n");
+			return false;
+		}
+		Avm1_callMethodArgs(vm, bd, "draw", 2, drawn, &r);
+		if (any_to_num(px) != 0x336699 || any_to_num(Avm1_getMemberPlain(m, "tx", &hm)) != 5 || any_to_num(Avm1_getMemberName(p, "y")) != 4 ||
+			any_to_num(Avm1_getMemberName(bd, "width")) != 20 || any_to_num(kids) != 1 ||
+			any_to_num(dyn_get(Avm1_getMemberPlain(clip, "filters", &hm), "length")) != 0) {
+			printf("Flash 8: pixel %x, matrix %g, point %g, width %g, children %g\n", (unsigned)any_to_num(px), any_to_num(Avm1_getMemberName(m, "tx")),
+				any_to_num(Avm1_getMemberName(p, "y")), any_to_num(Avm1_getMemberName(bd, "width")), any_to_num(kids));
+			return false;
+		}
+		Any box, sides[] = {any_num(10), any_num(20), any_num(30), any_num(40)}, moves = Avm1_getMemberPlain(clip, "transform", &hm);
+		Avm1_newMethodArgs(vm, geom, any_str("Rectangle"), 4, sides, &box);
+		Avm1_setMemberPlain(box, "right", any_num(100), &hm);
+		Avm1_setMemberPlain(clip, "scrollRect", box, &hm);
+		Avm1_setMemberPlain(moves, "matrix", m, &hm); /* translate(5, 6) */
+		Number seenX = any_to_num(Avm1_getMemberName(clip, "_x")), wide = any_to_num(Avm1_getMemberName(Avm1_getMemberName(clip, "scrollRect"), "width"));
+		if (seenX != 5 || wide != 90 || any_to_num(Avm1_getMemberPlain(Avm1_getMemberName(moves, "matrix"), "ty", &hm)) != 6) {
+			printf("transform.matrix put the clip at %g, scrollRect is %g wide\n", seenX, wide);
+			return false;
+		}
+		Any format, name[] = {any_str("Arial"), any_num(14), any_num(0xFF0000)};
+		if (!Avm1_newObjectArgs(vm, "TextFormat", 3, name, &format) || any_to_num(Avm1_getMemberName(format, "size")) != 14) {
+			printf("no TextFormat\n");
+			return false;
+		}
+		/* startDrag, stopDrag as instructions: no box, no lock, "pic" */
+		static const unsigned char start[] = {0x96, 9, 0, 5, 0, 5, 0, 0, 'p', 'i', 'c', 0, 0x27, 0x28, 0};
+		vm->scope = root.u.p;
+		if (!Avm1_run(vm, start, sizeof start)) {
+			printf("StartDrag, EndDrag\n");
+			return false;
+		}
+	}
+	/* a mask by the program; a movie that cannot be loaded says so */
+	Any a = Avm1Clip_new(vm, root, "a"), b = Avm1Clip_new(vm, root, "b"), loader, ears, onError = Avm1_nativeFunction("onLoadError", host_logged);
+	Avm1_callMethodArgs(vm, a, "setMask", 1, &b, &r);
+	Any shown = Avm1_displayOf(a), mask = dyn_get(shown, "mask");
+	Any off = ANY_NULL;
+	Avm1_callMethodArgs(vm, a, "setMask", 1, &off, &r);
+	if (mask.tag != ANY_T_OBJ || mask.u.p != Avm1_displayOf(b).u.p || dyn_get(shown, "mask").tag == ANY_T_OBJ) {
+		printf("setMask did not set or take away the mask\n");
+		return false;
+	}
+	Avm1_newObjectArgs(vm, "Object", 0, NULL, &ears);
+	Avm1_setMemberName(ears, "tag", any_str("L"));
+	Avm1_setMemberName(ears, "onLoadError", onError);
+	Any call[] = {any_str("http://x/y.swf"), a};
+	if (!Avm1_newObjectArgs(vm, "MovieClipLoader", 0, NULL, &loader) || loader.tag != ANY_T_OBJ) {
+		printf("no MovieClipLoader\n");
+		return false;
+	}
+	Avm1_callMethodArgs(vm, loader, "addListener", 1, &ears, &r);
+	hostLog = "";
+	Avm1_callMethodArgs(vm, loader, "loadClip", 2, call, &r);
+	Any tell[] = {a};
+	Avm1_callMethodArgs(vm, loader, "@fail", 1, tell, &r); /* (what its timer calls) */
+	if (strcmp(hostLog, "L3404") != 0) {
+		printf("MovieClipLoader told %s\n", hostLog);
+		return false;
+	}
+	return true;
+}
+
 /* @avm1_extra: the target changes during a block. The clip running it must come back afterwards. */
 static int check_avm1_extra(int argc, char **argv)
 {
@@ -1284,7 +1425,7 @@ static int check_avm1_extra(int argc, char **argv)
 	if (!check_avm1_forin()) {
 		return 1;
 	}
-	if (!check_avm1_button_clip() || !check_avm1_pick() || !check_avm1_function_clip() || !check_avm1_field_variable() || !check_avm1_depths() || !check_avm1_host() || !check_avm1_functions() || !check_avm1_listeners() || !check_avm1_save_object()) {
+	if (!check_avm1_button_clip() || !check_avm1_pick() || !check_avm1_function_clip() || !check_avm1_field_variable() || !check_avm1_depths() || !check_avm1_host() || !check_avm1_functions() || !check_avm1_listeners() || !check_avm1_save_object() || !check_avm1_properties()) {
 		return 1;
 	}
 	Avm1 *vm = Avm1_new();

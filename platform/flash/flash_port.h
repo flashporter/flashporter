@@ -73,6 +73,9 @@ typedef struct FlashGame {
 	   game that waits for a time while a clip plays its frames (Infectonator's doors: 500 ms for 20 frames at 40 a second)
 	   breaks when one frame is late; so it runs slower instead */
 	bool frameClock;
+	/* port.json "network", "capture": the game may open sockets (flash/net_socket.c); it may use the console's cameras and
+	   microphone (flash/capture.c). Without them it is told that there are none */
+	bool network, capture;
 } FlashGame;
 extern const FlashGame Flash_game;
 /* the default: D-pad -> arrow keys, A -> X, B -> C, X -> Z, Y -> SPACE, L -> SHIFT, R -> CONTROL,

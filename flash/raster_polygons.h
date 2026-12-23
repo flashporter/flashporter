@@ -537,6 +537,12 @@ static bool poly_fill(PolyFill *out, const As3List *fill, const Number m[6], con
 		return false;
 	}
 	Fill f = {.kind = out->kind, .stops = (int32_t)ratios->length, .colors = color, .alphas = alpha, .ratios = ratio};
+	if (fill->length >= 8) {
+		if (num_at(fill, 5) != 0 || num_at(fill, 6) != 0) {
+			return false; /* a spread that repeats or a focal point: neither the strip nor the quarter circle has it */
+		}
+		f.linearRGB = any_to_bool(List_get(fill, 7));
+	}
 	for (int32_t i = 0; i < f.stops; i++) {
 		color[i] = (uint32_t)any_to_num(List_get(colors, i)), alpha[i] = num_at(alphas, i), ratio[i] = num_at(ratios, i);
 	}
@@ -591,7 +597,9 @@ static bool polygons(BitmapData *target, As3List *paths, As3List *mList, As3List
 	for (uint32_t p = 0; p < paths->length; p++) {
 		const As3List *path = any_to_obj(List_get(paths, (int32_t)p));
 		const As3List *fill = path != NULL ? any_to_obj(List_get(path, 0)) : NULL, *at = path != NULL ? any_to_obj(List_get(path, 2)) : NULL;
-		(void)fill;
+		if (fill != NULL && at != NULL && at->length > 0 && isnan(List_getNum(at, 0))) {
+			return false; /* the non-zero rule: poly_sweep knows the even-odd one alone */
+		}
 		if (path == NULL || at == NULL || at->length > POLY_POINTS) {
 			polyWhy = POLY_MANY;
 			return false;
@@ -626,7 +634,7 @@ static bool polygons(BitmapData *target, As3List *paths, As3List *mList, As3List
 		}
 		uint32_t color = line != NULL ? argb((uint32_t)any_to_num(List_get(line, 1)), num_at(line, 2), ct) : 0;
 		if ((color >> 24) != 0) {
-			if ((color >> 24) != 255) {
+			if ((color >> 24) != 255 || line->length > 3) { /* (more than 3: painted with a gradient or a picture) */
 				polyWhy = POLY_LINE;
 				return false;
 			}

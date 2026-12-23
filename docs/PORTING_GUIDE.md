@@ -185,6 +185,10 @@ The console buttons become Flash key events; the stylus on the lower screen is t
 when the frames are late (the game is slower then, instead of its timers running ahead of its clips). Infectonator's doors
 wait 500 ms for 20 frames at 40 a second: one late frame, and they stayed shut (2026-12-23).
 
+**Sockets, cameras, the microphone.** Off: a `Socket` gets an IOErrorEvent, `Camera.getCamera()` and `Microphone.getMicrophone()` are
+null, as on a computer without them. The servers old games name are gone and their addresses can be anybody's by now. A game that needs
+them says `"network": true` or `"capture": true` in port.json's `3ds`.
+
 **A portrait game over both screens.** `"screens": "tall"` in port.json's `3ds`: the stage (at most 400x480) is shown 1:1,
 its last 240 rows on the lower screen and the rest above (The Blocks Cometh, 320x480: half its size before). The stylus is the
 mouse in the lower part; a button in the upper part needs a key. 3D is only in the upper part: keep what moves between the

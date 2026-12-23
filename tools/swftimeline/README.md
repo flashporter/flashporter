@@ -41,7 +41,8 @@ count times: u16 character id, u8 kind, u32 size, then size bytes:
               f32 cells a pixel, u16 cells across, u16 down, u8 1 all of them, or 0 and a bit for each (lowest first)
   2 timeline  u16 frames, u16 labels; labels: u16 frame, utf name; then for each frame: entries, u16 count, u16 depths;
               then u16 count of sounds, each u16 frame (1-based), u16 sound, u8 flags (1 stop it, 2 not while it
-              plays), u16 loops (1: once)
+              plays), u16 loops (1: once); the main timeline with more than one scene: then u16 count of scenes, each
+              u16 first frame (1-based), utf name
   3 button    entries four times: up, over, down, hit
   4 edit text f32 x, y, w, h; utf font; f32 size; u32 ARGB; u8 align; u16 flags; f32 leading; utf text
   6 video     u16 base, u16 frames, u16 width, u16 height: frame n (a placement's ratio) is the character base + n in the

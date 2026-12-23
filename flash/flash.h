@@ -586,10 +586,17 @@ static inline int32_t Flash_ifloor(double v)
 }
 /* x / d for d = 1..255, x < 131588, without a divide (flash.c over(); tests @blend_div) */
 uint32_t Flash_divSmall(uint32_t x, uint32_t d);
-bool BitmapData_hitTest(const BitmapData *self, Point firstPoint, uint32_t firstAlphaThreshold, Point secondPoint);
+bool BitmapData_hitTest(const BitmapData *self, Point firstPoint, uint32_t firstAlphaThreshold, Any second, Point secondPoint, uint32_t secondAlphaThreshold);
 void BitmapData_setPixel(BitmapData *self, int32_t x, int32_t y, uint32_t color);
 void BitmapData_setPixel32(BitmapData *self, int32_t x, int32_t y, uint32_t color);
 void BitmapData_scroll(BitmapData *self, int32_t x, int32_t y);
+/* many pixels at once, the part of rect that is inside the picture, row by row: bytes from their position on (4 a pixel, a, r, g, b, or the
+   other way round in a little-endian ByteArray), or a Vector.<uint> */
+As3Bytes *BitmapData_getPixels(BitmapData *self, Rectangle rect);
+void BitmapData_copyPixelsToByteArray(BitmapData *self, Rectangle rect, As3Bytes *data);
+void BitmapData_setPixels(BitmapData *self, Rectangle rect, As3Bytes *bytes);
+As3List *BitmapData_getVector(BitmapData *self, Rectangle rect);
+void BitmapData_setVector(BitmapData *self, Rectangle rect, As3List *colors);
 /* Source-over of one unpremultiplied pixel (shared by the rasterisers). */
 uint32_t BitmapData_blendOver(uint32_t src, uint32_t dst, bool dstTransparent);
 void BitmapData_fillRect(BitmapData *self, Rectangle rect, uint32_t color);
@@ -804,6 +811,19 @@ void Flash_squeezeVideos(void);   /* Video_drop is called when memory runs out *
 int32_t NativePicture_stereoEnter(double depth);
 void NativePicture_stereoLeave(int32_t was);
 bool NativePicture_recorded(const BitmapData *bd);
+/* the cameras and the microphone (capture.c): flash.media.NativeCapture of tools/as2c/lib_native */
+extern bool NativeCapture_allowed; /* port.json "capture" */
+void NativeCapture_test(bool on);
+int32_t NativeCapture_cameras(void);
+bool NativeCapture_hasMicrophone(void);
+int32_t NativeCapture_nearest(int32_t w, int32_t h);
+bool NativeCapture_openCamera(int32_t which, int32_t w, int32_t h, int32_t fps);
+void NativeCapture_closeCamera(void);
+bool NativeCapture_picture(BitmapData *into);
+int32_t NativeCapture_openMicrophone(int32_t rate, int32_t gain);
+void NativeCapture_closeMicrophone(void);
+void NativeCapture_setGain(int32_t gain);
+int32_t NativeCapture_samples(As3Bytes *into);
 /* What is recorded into bd between the two is cut to the rectangle (bd's pixels): a rectangular mask or a scrollRect
    without a picture of its own. They nest. false: bd is not recorded, clipEnd must not be called (flash/gpu.c) */
 bool NativePicture_clipBegin(BitmapData *bd, double x, double y, double w, double h);
@@ -881,5 +901,17 @@ static inline void flash_prof_end(FlashProf *p)
 #else
 #define FLASH_PROF(k, target, source) ((void)(Flash_workKind = (k)))
 #endif
+
+/* TCP sockets (net_socket.c): flash.net.NativeSocket of tools/as2c/lib_native, a number each. state: 0 being made, 1 connected,
+   2 the other side closed it, 3 it failed */
+extern bool NativeSocket_allowed; /* port.json "network" */
+int32_t NativeSocket_open(const char *host, int32_t port);
+int32_t NativeSocket_state(int32_t id);
+int32_t NativeSocket_receive(int32_t id, As3Bytes *into);
+int32_t NativeSocket_send(int32_t id, As3Bytes *from, uint32_t at);
+void NativeSocket_close(int32_t id);
+int32_t NativeSocket_listen(int32_t port);
+int32_t NativeSocket_accept(int32_t id);
+int32_t NativeSocket_port(int32_t id);
 
 #endif

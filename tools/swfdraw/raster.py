@@ -150,8 +150,14 @@ def _span(canvas, row, W, xa, xb, paint, mask_row, ss):
     base = row * W * 4
     solid = getattr(paint, "solid", None)
     if solid is not None and (mask_row is None or solid[3] == 0):
-        if solid[3] == 255:
-            canvas[base + i0 * 4:base + (i1 + 1) * 4] = bytes(solid) * (i1 - i0 + 1)
+        n, first, end = i1 - i0 + 1, base + i0 * 4, base + (i1 + 1) * 4
+        if solid[3] <= 0:
+            return
+        # (nothing under it: the colour itself, as _over writes it. Burrito Bison's pictures: 448 million samples one by one, 170 s of 230)
+        if solid[3] >= 255 or canvas.count(0, first, end) == end - first:
+            canvas[first:end] = bytes((solid[0], solid[1], solid[2], min(solid[3], 255))) * n
+        elif np is not None and n > ROW_MIN:
+            _over_row(np.frombuffer(canvas, np.uint8, n * 4, first).reshape(-1, 4), np.broadcast_to(np.array(solid, np.int64), (n, 4)))
         else:
             for i in range(i0, i1 + 1):
                 _over(canvas, base + i * 4, solid)

@@ -551,6 +551,9 @@ static int check_gfx_polygons(int argc, char **argv)
 	int fails = 0;
 	fails += polygons_case("a hill", hill, hillN, poly_solid(0x40C020, 1), NULL, id, plain, 1500, true, 12, 1);
 	fails += polygons_case("a star that crosses itself", star, starN, poly_solid(0xFFC020, 1), NULL, id, plain, 1500, true, 20, 1);
+	double nonZero[2 + sizeof star / sizeof *star] = {NAN, NAN};
+	memcpy(nonZero + 2, star, sizeof star);
+	fails += polygons_case("the non-zero rule", nonZero, starN + 2, poly_solid(0xFFC020, 1), NULL, id, plain, 1500, false, 0, 0);
 	fails += polygons_case("a ring, turned", ring, ringN, poly_solid(0xFFC020, 1), NULL, turned, plain, 1500, true, 20, 1);
 	fails += polygons_case("a ring, translucent, tinted", ring, ringN, poly_solid(0xFFC020, 0.5), NULL, id, tinted, 1500, true, 20, 2);
 	fails += polygons_case("a ring much larger than the target", ring, ringN, poly_solid(0xFFC020, 1), NULL, large, plain, 1500, true, 20, 1);
@@ -559,10 +562,20 @@ static int check_gfx_polygons(int argc, char **argv)
 	fails += polygons_case("a picture once", hill, hillN, poly_picture((const double[6]){6, 0, 0, 5, 20, 30}, false), NULL, id, plain, 1500, true, 60, 40);
 	fails += polygons_case("a linear gradient", ring, ringN, poly_gradient("linear", box), NULL, id, plain, 1500, true, 40, 12);
 	fails += polygons_case("a linear gradient, turned", ring, ringN, poly_gradient("linear", slope), NULL, id, plain, 1500, true, 40, 12);
+	As3List *mixed = poly_gradient("linear", box), *repeated = poly_gradient("linear", box), *focal = poly_gradient("radial", box);
+	List_push(mixed, any_num(0)), List_push(mixed, any_num(0)), List_push(mixed, any_bool(true));
+	List_push(repeated, any_num(2)), List_push(repeated, any_num(0)), List_push(repeated, any_bool(false));
+	List_push(focal, any_num(0)), List_push(focal, any_num(0.5)), List_push(focal, any_bool(false));
+	fails += polygons_case("a gradient mixed as light", ring, ringN, mixed, NULL, id, plain, 1500, true, 40, 12);
+	fails += polygons_case("a gradient that repeats", ring, ringN, repeated, NULL, id, plain, 1500, false, 0, 0);
+	fails += polygons_case("a gradient with a focal point", ring, ringN, focal, NULL, id, plain, 1500, false, 0, 0);
 	fails += polygons_case("a line around it", star, starN, NULL, poly_line_style(4, 0xFFFFFF, 1), id, plain, 1500, true, 0, 0);
 	fails += polygons_case("a radial gradient", hill, hillN, poly_gradient("radial", box), NULL, id, plain, 1500, true, 60, 14);
 	fails += polygons_case("a radial gradient, turned", ring, ringN, poly_gradient("radial", slope), NULL, id, plain, 1500, true, 60, 14);
 	fails += polygons_case("a translucent line", star, starN, poly_solid(0xFFC020, 1), poly_line_style(4, 0xFFFFFF, 0.5), id, plain, 1500, false, 0, 0);
+	As3List *painted = poly_line_style(4, 0, 1);
+	List_push(painted, any_obj(poly_gradient("linear", box)));
+	fails += polygons_case("a line painted with a gradient", star, starN, poly_solid(0xFFC020, 1), painted, id, plain, 1500, false, 0, 0);
 	fails += polygons_case("too many triangles", ring, ringN, poly_picture(at, true), NULL, id, plain, 20, false, 0, 0);
 	if (fails) {
 		return 1;

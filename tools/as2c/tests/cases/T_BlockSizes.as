@@ -6,9 +6,12 @@ public class T_BlockSizes
 	private static function text(n:int, c:int):String
 	{
 		var s:String = "";
-		for (var i:int = 0; i < n; i++)
+		for (var i:int = 0; i < n && i < 26 * 27; i++)
 			s += String.fromCharCode(65 + (c + i) % 26);
-		return s;
+		// (the long ones by doubling: letter by letter the stress run collected 135 000 times for them, over 100 s)
+		while (s.length < n)
+			s += s;
+		return s.length > n ? s.substr(0, n) : s;
 	}
 
 	public static function run():void

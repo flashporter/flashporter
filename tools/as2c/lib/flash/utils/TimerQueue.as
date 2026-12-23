@@ -58,7 +58,13 @@ package flash.utils
 						e[4] = now + Math.max(e[3], 1);
 				} else
 					remove(e[0]);
-				(e[1] as Function).apply(null, e[2]);
+				// an error the function does not catch ends that call only, as a listener's (EventDispatcher.fireListeners):
+				// Flash Player goes on with the other timers and the next frame. It ended the program here
+				try {
+					(e[1] as Function).apply(null, e[2]);
+				} catch (err:*) {
+					NativeError.uncaught(err);
+				}
 			}
 		}
 	}

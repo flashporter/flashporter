@@ -1,13 +1,19 @@
 // flash.filesystem.File (Adobe AIR). The console has one place for a program's own files: its data
-// folder (as SharedObject). A File is a path; its contents live there under that path
-// (NativeFile.readData / writeData; FileStream reads and writes them). The AIR directories
+// folder (as SharedObject). A File is a path; its contents live there under that path, any bytes
+// (NativeFile.readDataBytes / writeDataBytes; FileStream reads and writes them). The AIR directories
 // (applicationStorageDirectory, userDirectory, documentsDirectory...) are names inside it.
-// Text files only: the data folder keeps text. What is in applicationDirectory came with the program: the game's own
-// data (port/files/<path>), any bytes, only read (FileStream).
+// A directory is there while a file is in it, or since createDirectory in this run: the data folder itself has none.
+// What is in applicationDirectory came with the program: the game's own data (port/files/<path>), any bytes, only read
+// (FileStream). ADAPTATION: it cannot be listed (getDirectoryListing gives an empty list for it).
 package flash.filesystem
 {
 	import flash.errors.IOError;
+	import flash.events.Event;
+	import flash.events.FileListEvent;
+	import flash.events.IOErrorEvent;
 	import flash.net.FileReference;
+	import flash.utils.ByteArray;
+	import flash.utils.setTimeout;
 
 	public class File extends FileReference
 	{
@@ -19,7 +25,6 @@ package flash.filesystem
 		private static var made:Object = {};
 
 		public var nativePath:String = "";
-		public var isDirectory:Boolean = false;
 		public var isHidden:Boolean = false;
 		public var isPackage:Boolean = false;
 		public var isSymbolicLink:Boolean = false;
@@ -34,7 +39,32 @@ package flash.filesystem
 			name = nativePath.substr(nativePath.lastIndexOf("/") + 1);
 			var dot:int = name.lastIndexOf(".");
 			extension = dot >= 0 ? name.substr(dot + 1) : null;
-			isDirectory = made[nativePath] == true;
+		}
+
+		public function get isDirectory():Boolean { return made[nativePath] == true || inside().length > 0; }
+
+		// the names of the files somewhere in it, without its own
+		private function inside():Array
+		{
+			var out:Array = [];
+			if (nativePath == "" || applicationPath(nativePath) != null)
+				return out;
+			for each (var file:String in NativeFile.dataNames().split("\n"))
+				if (file.indexOf(nativePath + "/") == 0)
+					out.push(file.substr(nativePath.length + 1));
+			return out;
+		}
+
+		// what is in this file, null when it is not there
+		internal static function read(path:String):ByteArray
+		{
+			var own:String = applicationPath(path);
+			return own != null ? NativeFile.readBytes(own) : NativeFile.readDataBytes(path);
+		}
+
+		private static function noFile():void
+		{
+			throw new IOError("Error #3003: File or directory does not exist.", 3003);
 		}
 
 		public static function get applicationDirectory():File { return dir("app"); }
@@ -53,10 +83,11 @@ package flash.filesystem
 		override public function get size():Number
 		{
 			var own:String = applicationPath(nativePath);
-			var text:String = own == null ? NativeFile.readData(nativePath) : null;
-			var n:Number = own != null ? NativeFile.sizeOf(own) : text != null ? NativeFile.textBytes(text) : -1;
+			var n:Number = own != null ? NativeFile.sizeOf(own) : NativeFile.dataSize(nativePath);
+			if (n < 0 && isDirectory)
+				return 0;
 			if (n < 0)
-				throw new IOError("Error #3003: File or directory does not exist.", 3003);
+				noFile();
 			return n;
 		}
 
@@ -71,7 +102,7 @@ package flash.filesystem
 		public function get exists():Boolean
 		{
 			var own:String = applicationPath(nativePath);
-			return made[nativePath] == true || (own != null ? NativeFile.sizeOf(own) >= 0 : NativeFile.readData(nativePath) != null);
+			return (own != null ? NativeFile.sizeOf(own) : NativeFile.dataSize(nativePath)) >= 0 || isDirectory;
 		}
 
 		public function get parent():File
@@ -95,7 +126,6 @@ package flash.filesystem
 		public function createDirectory():void
 		{
 			made[nativePath] = true;
-			isDirectory = true;
 		}
 
 		public function copyTo(newLocation:FileReference, overwrite:Boolean = false):void
@@ -105,34 +135,162 @@ package flash.filesystem
 			var to:File = newLocation as File;
 			if (to == null)
 				throw new ArgumentError("Error #2007: Parameter newLocation must be non-null.", 2007);
-			var text:String = NativeFile.readData(nativePath);
-			if (text == null)
-				throw new IOError("Error #3003: File or directory does not exist.", 3003);
+			var all:Array = inside();
+			if (!exists)
+				noFile();
 			if (!overwrite && to.exists)
 				throw new IOError("Error #3006: The destination already exists.", 3006);
-			if (!NativeFile.writeData(to.nativePath, text))
+			if (isDirectory) {
+				// a directory takes the place of what was there
+				if (to.exists && to.nativePath != nativePath)
+					to.remove();
+				made[to.nativePath] = true;
+				for each (var file:String in all)
+					write(to.nativePath + "/" + file, read(nativePath + "/" + file));
+			} else
+				write(to.nativePath, read(nativePath));
+		}
+
+		private static function write(path:String, bytes:ByteArray):void
+		{
+			if (!NativeFile.writeDataBytes(path, bytes))
 				throw new IOError("Error #3013: Cannot write the file.", 3013);
 		}
 
 		public function moveTo(newLocation:FileReference, overwrite:Boolean = false):void
 		{
 			copyTo(newLocation, overwrite);
-			deleteFile();
+			remove();
+		}
+
+		private function remove():void
+		{
+			if (isDirectory)
+				deleteDirectory(true);
+			else
+				deleteFile();
 		}
 
 		public function deleteFile():void
 		{
 			if (!NativeFile.deleteData(nativePath))
-				throw new IOError("Error #3003: File or directory does not exist.", 3003);
+				noFile();
 		}
 
+		// a directory with something in it goes only when that is said
 		public function deleteDirectory(deleteDirectoryContents:Boolean = false):void
 		{
-			delete made[nativePath];
-			isDirectory = false;
+			var all:Array = inside();
+			if (!isDirectory)
+				noFile();
+			if (all.length > 0 && !deleteDirectoryContents)
+				throw new IOError("Error #3010: Directory is not empty.", 3010);
+			for each (var file:String in all)
+				NativeFile.deleteData(nativePath + "/" + file);
+			for (var path:String in made)
+				if (path == nativePath || path.indexOf(nativePath + "/") == 0)
+					delete made[path];
 		}
 
-		public function getDirectoryListing():Array { return []; }
+		// the files and directories in it, not what is in those
+		public function getDirectoryListing():Array
+		{
+			if (applicationPath(nativePath + "/") != null)
+				return [];
+			if (!isDirectory)
+				noFile();
+			var names:Array = inside(), seen:Object = {}, out:Array = [];
+			for (var path:String in made)
+				if (path.indexOf(nativePath + "/") == 0)
+					names.push(path.substr(nativePath.length + 1));
+			for each (var name:String in names) {
+				name = name.split("/")[0];
+				if (seen[name] != true) {
+					seen[name] = true;
+					out.push(resolvePath(name));
+				}
+			}
+			out.sortOn("nativePath");
+			return out;
+		}
+
+		// the same, done at once and told with the next frame: Event.COMPLETE or an IOErrorEvent
+		private function later(what:Function, told:Function = null):void
+		{
+			var error:IOError = null;
+			try {
+				what();
+			} catch (e:IOError) {
+				error = e;
+			}
+			setTimeout(function():void {
+				dispatchEvent(error != null ? new IOErrorEvent(IOErrorEvent.IO_ERROR, false, false, error.message, error.errorID) :
+					told != null ? told() : new Event(Event.COMPLETE));
+			}, 0);
+		}
+
+		public function copyToAsync(newLocation:FileReference, overwrite:Boolean = false):void
+		{
+			later(function():void { copyTo(newLocation, overwrite); });
+		}
+
+		public function moveToAsync(newLocation:FileReference, overwrite:Boolean = false):void
+		{
+			later(function():void { moveTo(newLocation, overwrite); });
+		}
+
+		public function deleteFileAsync():void { later(function():void { deleteFile(); }); }
+
+		public function deleteDirectoryAsync(deleteDirectoryContents:Boolean = false):void
+		{
+			later(function():void { deleteDirectory(deleteDirectoryContents); });
+		}
+
+		public function getDirectoryListingAsync():void
+		{
+			var list:Array;
+			later(function():void { list = getDirectoryListing(); },
+				function():Event { return new FileListEvent(FileListEvent.DIRECTORY_LISTING, false, false, list); });
+		}
+
+		private static function temporary(ending:String):File
+		{
+			var n:int = 0, out:File;
+			do
+				out = new File("temp/fla" + (++n) + ending);
+			while (out.exists);
+			return out;
+		}
+
+		// an empty file, or a directory, with a name of its own
+		public static function createTempFile():File
+		{
+			var out:File = temporary(".tmp");
+			write(out.nativePath, new ByteArray());
+			return out;
+		}
+
+		public static function createTempDirectory():File
+		{
+			var out:File = temporary("");
+			out.createDirectory();
+			return out;
+		}
+
+		// the way from this directory to ref: "" for itself, null when ref is not in it (useDotDot: then with ".." up to a common one)
+		public function getRelativePath(ref:FileReference, useDotDot:Boolean = false):String
+		{
+			var to:Array = (ref as File).nativePath.split("/"), from:Array = nativePath.split("/");
+			var same:int = 0;
+			while (same < to.length && same < from.length && to[same] == from[same])
+				same++;
+			if (same < from.length && (!useDotDot || same == 0))
+				return null;
+			var out:Array = to.slice(same);
+			for (var i:int = same; i < from.length; i++)
+				out.unshift("..");
+			return out.join("/");
+		}
 
 		public function clone():File
 		{

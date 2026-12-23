@@ -9,8 +9,13 @@ the program reads it with flash.display.SwfTimeline (tools/as2c/lib). The format
 
 Stdlib only; the SWF is read with tools/swfdraw and tools/swffont.
 """
+import collections
+import concurrent.futures
 import dataclasses
+import hashlib
+import json
 import math
+import os
 import re
 import struct
 import sys
@@ -72,9 +77,34 @@ def utf(text):
     return struct.pack(">H", len(data)) + data
 
 
+def scene_list(body):
+    """[(first frame, name)] of a DefineSceneAndFrameLabelData, frames counted from 1; what is cut short is left out"""
+    at, out = 0, []
+
+    def number():  # EncodedU32: 7 bits a byte, the low ones first
+        nonlocal at
+        value = shift = 0
+        while True:
+            b = body[at]
+            at += 1
+            value |= (b & 0x7F) << shift
+            shift += 7
+            if b < 0x80 or shift > 28:
+                return value
+    try:
+        for _ in range(number()):
+            first = number()
+            end = body.index(b"\0", at)
+            out.append((first + 1, body[at:end].decode("utf-8", "replace")))
+            at = end + 1
+    except (IndexError, ValueError):
+        pass
+    return sorted(out, key=lambda s: s[0])
+
+
 class Swf:
-    def __init__(self, path):
-        self.m = movie.read_movie(path)
+    def __init__(self, path, pictures=True):
+        self.m = movie.read_movie(path, pictures)
         self.samples = {cid: (cid, 0) for cid in self.m.morphshapes}
         self.videos = {}   # id -> video.swfvideo.Stream
         self.video_ids = {}  # id -> the id of its frame 0; frame n is n after it
@@ -84,6 +114,7 @@ class Swf:
         self.edits = {}   # id -> body of DefineEditText
         self.classes = {}  # id -> SymbolClass name
         self.exports = {}  # id -> ExportAssets name
+        self.scenes = []   # (first frame, name) of the main timeline's scenes: DefineSceneAndFrameLabelData
         self.sounds = {}   # id -> (format, rate, is16, channels, sample_count, raw) of DefineSound
         self.errors = []   # malformed tags read past: export() warns about each
         self.placing = {}  # placements that could not be read (states): the same, at the end
@@ -117,6 +148,8 @@ class Swf:
                 self.texts[struct.unpack_from("<H", t.body, 0)[0]] = (t.code, t.body)
             elif t.code == 37:
                 self.edits[struct.unpack_from("<H", t.body, 0)[0]] = t.body
+            elif t.code == 86:
+                self.scenes = scene_list(t.body)
             elif t.code == 14 and len(t.body) >= 7:  # DefineSound: id, format (4 bits) rate (2) 16 bit (1) stereo (1), samples
                 sid, how, scount = struct.unpack_from("<HBI", t.body, 0)
                 rate = (5512, 11025, 22050, 44100)[(how >> 2) & 3]
@@ -736,6 +769,50 @@ def screen_scale(swf, char, scale, reached, fit):
     return min(scale, max(0.5, reached) * fit)
 
 
+def _key(*what):
+    """the tools and what they are asked: another key, another result"""
+    h = hashlib.sha256(repr(what).encode())
+    for folder in ("swftimeline", "swfdraw", "swffont", "swfexport", "video", "."):
+        for f in sorted((HERE.parent / folder).glob("*.py")) if folder != "." else [HERE.parent / "argb_squares.py"]:
+            if not f.name.startswith("test_"):
+                h.update(f.name.encode() + f.read_bytes())
+    return h
+
+
+def export_once(book, swf_path, out_dir, warn=print, sounds_dir=None, more=(), **how):
+    """export(), or nothing when the SWFs, the tools and the answers are those of the last time and its files are all there.
+    book: the file that remembers"""
+    book = Path(book)
+    h = _key(str(out_dir), str(sounds_dir), [base for _path, base in more], sorted((k, repr(sorted(v)) if isinstance(v, (set, frozenset)) else repr(v)) for k, v in how.items()))
+    for path in [swf_path, *(path for path, _base in more)]:
+        h.update(Path(path).read_bytes())
+    key = h.hexdigest()
+
+    def files():
+        out = {}
+        for folder in [out_dir] + ([sounds_dir] if sounds_dir is not None else []):
+            out.update((str(f), hashlib.sha256(f.read_bytes()).hexdigest()) for f in sorted(Path(folder).glob("*"))
+                       if f.is_file() and (folder is out_dir or re.fullmatch(r"(stream_)?\d+\.(mp3|wav)", f.name)))
+        return out
+    try:
+        last = json.loads(book.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        last = {}
+    if last.get("key") == key and last.get("files") == files():
+        for line in last["said"]:
+            warn(line)
+        return last["count"]
+    said = []
+
+    def tell(line):
+        said.append(line)
+        warn(line)
+    count = export(swf_path, out_dir, tell, sounds_dir, more=more, **how)
+    book.parent.mkdir(parents=True, exist_ok=True)
+    book.write_text(json.dumps({"key": key, "count": count, "said": said, "files": files()}), encoding="utf-8")
+    return count
+
+
 def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False, whole=(), more=(), renamed=None, screen=(400, 240)):
     """writes out_dir/timeline.bin and its pictures; -> {"sprites": n, "pictures": n, ...}. With sounds_dir the
     MP3 of every sound a frame starts is written there as <sound id>.mp3 (tools/port.py makes them .dsp).
@@ -760,11 +837,9 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False, whole=
     return count
 
 
-def export_movie(swf_path, base, out_dir, records, count, written, warn, sounds_dir, compact, whole, renamed, screen, stage):
-    """one SWF's characters, `base` added to their ids -> its stage's (width, height). stage: the first SWF's, None for it"""
+def prepared(swf_path, base, out_dir, compact, whole, renamed, screen, stage):
+    """a SWF read, and what character() needs of it"""
     swf = Swf(swf_path)
-    for error in swf.errors:
-        warn("  [warn] timeline: %s" % error)
     m = swf.m
     reached = swf.reach()
     # Materialize only the pose being rasterized. A move retains the original sprite and transform.
@@ -783,131 +858,188 @@ def export_movie(swf_path, base, out_dir, records, count, written, warn, sounds_
     for char in swf.only_masks():
         if char in m.shapes:
             m.shapes[char] = all_filled(m.shapes[char])
-    used = set()
     shown_in = stage or (m.width, m.height)
     fit = max(screen[0] / max(1, shown_in[0]), screen[1] / max(1, shown_in[1]))
-    for char in sorted(reached):
-        cid = char + base  # its number in the game's files
-        kind, data = NOTHING, b""
-        # ADAPTATION: large AVM1 libraries can opt into smaller textures for the handheld.
-        scale = 1.0 if compact else min(MAX_SCALE, max(1.0, reached[char]))
-        try:
-            if char == 0 or char in m.sprites:
-                labels = swf.labels(char)
-                changes = frames(swf.states(char), base, renamed) or frames([[]])
-                data = struct.pack(">HH", len(changes), len(labels))
-                data += b"".join(struct.pack(">H", n) + utf(name) for n, name in labels)
-                data += b"".join(changes)
-                data += sound_events(swf, char, used, warn, base)
-                kind = SPRITE
-                count["sprites"] += 1
-            elif char in m.buttons:
-                data = b"".join(entries(items, base, renamed) for items in swf.button_states(char))
-                kind = BUTTON
-                count["buttons"] += 1
-            elif char in swf.videos:
-                stream = swf.videos[char]
-                written.add("%d.vid" % cid)
-                (out_dir / ("%d.vid" % cid)).write_bytes(
-                    video.convert(stream, swf.rate, (m.width, m.height), sorted(swf.jumps.get(char, ()))))
-                data = struct.pack(">4H", swf.video_ids[char] + base, stream.declared, stream.width, stream.height)
-                kind = VIDEO
-                count["videos"] = count.get("videos", 0) + 1
-            elif char in swf.edits:
-                data = edit_record(swf, char)
-                kind = EDITTEXT
-                count["texts"] += 1
-            else:
-                picture, form = None, b""
-                if char in swf.texts:
-                    picture = text_picture(swf, char, scale)
-                    form = struct.pack(">B", FORM_TEXT) + utf(text_string(swf, char))
-                elif char in poses:
-                    form = struct.pack(">B", FORM_MORPH)
-                    source, ratio = poses[char]
-                    shape = morph.interpolate(*m.morphshapes[source], ratio)
-                    x0, x1, y0, y1 = shape.bounds
-                    if compact:
-                        # ADAPTATION: bound the 3DS texture and storage cost of a whole sequence.
-                        scale = min(scale, 384 / max(1, (x1 - x0) / 20, (y1 - y0) / 20),
-                                    math.sqrt(16384 / max(1, (x1 - x0) * (y1 - y0) / 400)))
-                    m.shapes[char] = shape
-                    try:
-                        picture = shape_picture(swf, char, scale, 1 if compact else 4)
-                    finally:
-                        del m.shapes[char]
-                elif char in m.shapes and only_for_the_mouse(m.shapes[char]):
-                    form = struct.pack(">B", FORM_HIT)
-                    shape = m.shapes[char]
-                    x0, x1, y0, y1 = shape.bounds
-                    scale = min(1.0, 512 / max(1, (x1 - x0) / 20, (y1 - y0) / 20))
-                    m.shapes[char] = only_for_the_mouse(shape)
-                    try:
-                        picture = shape_picture(swf, char, scale, 1)
-                    finally:
-                        m.shapes[char] = shape
-                elif char in m.shapes or char in m.bitmaps:
-                    if compact:
-                        # ADAPTATION: large scenery is paged, with a cap on export
-                        # size for extreme SWF bounds. Keep the same scale on both axes.
-                        if char in m.shapes:
-                            left, right, top, bottom = m.shapes[char].bounds
-                            width, height = (right - left) / 20.0, (bottom - top) / 20.0
-                        else:
-                            bitmap = m.bitmaps[char]
-                            width, height = bitmap.width, bitmap.height
-                        scale = min(1.0, 3072 / max(1, width, height),
-                                    math.sqrt(2097152 / max(1, width * height)))
-                    elif cid not in whole:
-                        scale = screen_scale(swf, char, scale, reached[char], fit)
+    return swf, reached, fit, base, Path(out_dir), compact, whole, renamed
+
+
+def character(job, char):
+    """one character: its files are written -> (its record, {what it is: 1}, names of the files, sounds that it starts, warnings)"""
+    swf, reached, fit, base, out_dir, compact, whole, renamed = job
+    m, poses = swf.m, swf.samples
+    count, written, used, said = collections.Counter(), set(), set(), []
+    warn = said.append
+    cid = char + base  # its number in the game's files
+    kind, data = NOTHING, b""
+    # ADAPTATION: large AVM1 libraries can opt into smaller textures for the handheld.
+    scale = 1.0 if compact else min(MAX_SCALE, max(1.0, reached[char]))
+    try:
+        if char == 0 or char in m.sprites:
+            labels = swf.labels(char)
+            changes = frames(swf.states(char), base, renamed) or frames([[]])
+            data = struct.pack(">HH", len(changes), len(labels))
+            data += b"".join(struct.pack(">H", n) + utf(name) for n, name in labels)
+            data += b"".join(changes)
+            data += sound_events(swf, char, used, warn, base)
+            if char == 0:
+                scenes = [s for s in swf.scenes if s[0] <= len(changes)]
+                if len(scenes) > 1 and scenes[0][0] == 1:
+                    data += struct.pack(">H", len(scenes)) + b"".join(struct.pack(">H", n) + utf(name) for n, name in scenes)
+            kind = SPRITE
+            count["sprites"] += 1
+        elif char in m.buttons:
+            data = b"".join(entries(items, base, renamed) for items in swf.button_states(char))
+            kind = BUTTON
+            count["buttons"] += 1
+        elif char in swf.videos:
+            stream = swf.videos[char]
+            written.add("%d.vid" % cid)
+            (out_dir / ("%d.vid" % cid)).write_bytes(
+                video.convert(stream, swf.rate, (m.width, m.height), sorted(swf.jumps.get(char, ()))))
+            data = struct.pack(">4H", swf.video_ids[char] + base, stream.declared, stream.width, stream.height)
+            kind = VIDEO
+            count["videos"] = count.get("videos", 0) + 1
+        elif char in swf.edits:
+            data = edit_record(swf, char)
+            kind = EDITTEXT
+            count["texts"] += 1
+        else:
+            picture, form = None, b""
+            if char in swf.texts:
+                picture = text_picture(swf, char, scale)
+                form = struct.pack(">B", FORM_TEXT) + utf(text_string(swf, char))
+            elif char in poses:
+                form = struct.pack(">B", FORM_MORPH)
+                source, ratio = poses[char]
+                shape = morph.interpolate(*m.morphshapes[source], ratio)
+                x0, x1, y0, y1 = shape.bounds
+                if compact:
+                    # ADAPTATION: bound the 3DS texture and storage cost of a whole sequence.
+                    scale = min(scale, 384 / max(1, (x1 - x0) / 20, (y1 - y0) / 20),
+                                math.sqrt(16384 / max(1, (x1 - x0) * (y1 - y0) / 400)))
+                m.shapes[char] = shape
+                try:
                     picture = shape_picture(swf, char, scale, 1 if compact else 4)
+                finally:
+                    del m.shapes[char]
+            elif char in m.shapes and only_for_the_mouse(m.shapes[char]):
+                form = struct.pack(">B", FORM_HIT)
+                shape = m.shapes[char]
+                x0, x1, y0, y1 = shape.bounds
+                scale = min(1.0, 512 / max(1, (x1 - x0) / 20, (y1 - y0) / 20))
+                m.shapes[char] = only_for_the_mouse(shape)
+                try:
+                    picture = shape_picture(swf, char, scale, 1)
+                finally:
+                    m.shapes[char] = shape
+            elif char in m.shapes or char in m.bitmaps:
+                if compact:
+                    # ADAPTATION: large scenery is paged, with a cap on export
+                    # size for extreme SWF bounds. Keep the same scale on both axes.
                     if char in m.shapes:
-                        form = hit_area(m.shapes[char], m.bitmaps, scale)
-                    elif 0 in picture[4][3::4]:  # a placed bitmap: Flash makes a filled rectangle of it
-                        form = struct.pack(">BfHHB", FORM_AREA, scale, picture[2], picture[3], 1)
-                else:
-                    raise TimelineError(m.unsupported.get(char, "not in the SWF"))
-                if picture is not None:
-                    x, y, w, h, rgba = picture
-                    data = struct.pack(">3f", x, y, scale)
-                    large = (w > 512 or h > 512 or w * h > TILE_AREA) if compact else (w > 1024 or h > 1024 or w * h > LARGE_AREA)
-                    if large and cid not in whole and form != struct.pack(">B", FORM_HIT):
-                        kind = TILED
-                        data += struct.pack(">HH", w, h)
-                        regions = bytearray()
-                        index = 0
-                        for row in range(0, h, 256):
-                            th = min(256, h - row)
-                            for col in range(0, w, 256):
-                                tw = min(256, w - col)
-                                tile = b"".join(rgba[a:a + tw * 4] for a in
-                                                range((row * w + col) * 4, ((row + th) * w + col) * 4, w * 4))
-                                region = tile_region(tw, th, tile)
-                                mask_dst = out_dir / ("%d_%d.mask" % (cid, index))
-                                if region is None:
-                                    regions.extend(bytes(6))
-                                    if mask_dst.exists():
-                                        mask_dst.unlink()
-                                else:
-                                    dx, dy, rw, rh, pixels = region
-                                    regions.extend(struct.pack(">BBHH", dx, dy, rw, rh))
-                                    dst = out_dir / ("%d_%d.argb" % (cid, index))
-                                    dst.write_bytes(output.argb_bytes(rw, rh, pixels))
-                                    written.update((dst.name, mask_dst.name))
-                                    mask_dst.write_bytes(alpha_mask_bytes(pixels))
-                                index += 1
-                        data += regions + form
+                        left, right, top, bottom = m.shapes[char].bounds
+                        width, height = (right - left) / 20.0, (bottom - top) / 20.0
                     else:
-                        written.add("%d.argb" % cid)
-                        (out_dir / ("%d.argb" % cid)).write_bytes(output.argb_bytes(w, h, rgba))
-                        kind = PICTURE
-                        data += form
-                    count["pictures"] += 1
-        except Exception as e:  # one character that cannot be read does not stop the rest
-            warn("  [warn] timeline: character %d is left out: %s" % (char, e))
-            count["skipped"] += 1
-            kind, data = NOTHING, b""
-        records.append(struct.pack(">HBI", cid, kind, len(data)) + data)
+                        bitmap = m.bitmaps[char]
+                        width, height = bitmap.width, bitmap.height
+                    scale = min(1.0, 3072 / max(1, width, height),
+                                math.sqrt(2097152 / max(1, width * height)))
+                elif cid not in whole:
+                    scale = screen_scale(swf, char, scale, reached[char], fit)
+                picture = shape_picture(swf, char, scale, 1 if compact else 4)
+                if char in m.shapes:
+                    form = hit_area(m.shapes[char], m.bitmaps, scale)
+                elif 0 in picture[4][3::4]:  # a placed bitmap: Flash makes a filled rectangle of it
+                    form = struct.pack(">BfHHB", FORM_AREA, scale, picture[2], picture[3], 1)
+            else:
+                raise TimelineError(m.unsupported.get(char, "not in the SWF"))
+            if picture is not None:
+                x, y, w, h, rgba = picture
+                data = struct.pack(">3f", x, y, scale)
+                large = (w > 512 or h > 512 or w * h > TILE_AREA) if compact else (w > 1024 or h > 1024 or w * h > LARGE_AREA)
+                if large and cid not in whole and form != struct.pack(">B", FORM_HIT):
+                    kind = TILED
+                    data += struct.pack(">HH", w, h)
+                    regions = bytearray()
+                    index = 0
+                    for row in range(0, h, 256):
+                        th = min(256, h - row)
+                        for col in range(0, w, 256):
+                            tw = min(256, w - col)
+                            tile = b"".join(rgba[a:a + tw * 4] for a in
+                                            range((row * w + col) * 4, ((row + th) * w + col) * 4, w * 4))
+                            region = tile_region(tw, th, tile)
+                            mask_dst = out_dir / ("%d_%d.mask" % (cid, index))
+                            if region is None:
+                                regions.extend(bytes(6))
+                                if mask_dst.exists():
+                                    mask_dst.unlink()
+                            else:
+                                dx, dy, rw, rh, pixels = region
+                                regions.extend(struct.pack(">BBHH", dx, dy, rw, rh))
+                                dst = out_dir / ("%d_%d.argb" % (cid, index))
+                                dst.write_bytes(output.argb_bytes(rw, rh, pixels))
+                                written.update((dst.name, mask_dst.name))
+                                mask_dst.write_bytes(alpha_mask_bytes(pixels))
+                            index += 1
+                    data += regions + form
+                else:
+                    written.add("%d.argb" % cid)
+                    (out_dir / ("%d.argb" % cid)).write_bytes(output.argb_bytes(w, h, rgba))
+                    kind = PICTURE
+                    data += form
+                count["pictures"] += 1
+    except Exception as e:  # one character that cannot be read does not stop the rest
+        warn("  [warn] timeline: character %d is left out: %s" % (char, e))
+        count["skipped"] += 1
+        kind, data = NOTHING, b""
+    return struct.pack(">HBI", cid, kind, len(data)) + data, count, written, used, said
+
+
+_job = None  # a worker process's own prepared()
+
+
+def _worker(*how):
+    global _job
+    _job = prepared(*how)
+
+
+def _worker_character(char):
+    return character(_job, char)
+
+
+PICTURES_AT_ONCE = 48  # fewer: not worth the processes, each of them reads the SWF
+
+
+def jobs_at_once():
+    return min(8, int(os.environ.get("PORT_JOBS") or os.cpu_count() or 1))
+
+
+def export_movie(swf_path, base, out_dir, records, count, written, warn, sounds_dir, compact, whole, renamed, screen, stage):
+    """one SWF's characters, `base` added to their ids -> its stage's (width, height). stage: the first SWF's, None for it"""
+    how = (str(swf_path), base, str(out_dir), compact, set(whole), renamed, screen, stage)
+    job = prepared(*how)
+    swf, reached = job[:2]
+    m = swf.m
+    for error in swf.errors:
+        warn("  [warn] timeline: %s" % error)
+    used = set()
+    chars = sorted(reached)
+    drawn = sum(1 for char in chars if char in m.shapes or char in swf.samples or char in swf.texts)
+    # (a process started from a program without a main module of its own, `python -c`, cannot start the others)
+    if drawn >= PICTURES_AT_ONCE and jobs_at_once() > 1:
+        with concurrent.futures.ProcessPoolExecutor(jobs_at_once(), initializer=_worker, initargs=how) as pool:
+            done = list(pool.map(_worker_character, chars, chunksize=4))
+    else:
+        done = [character(job, char) for char in chars]
+    for record, of, names, sounds, said in done:
+        records.append(record)
+        for k, n in of.items():
+            count[k] = count.get(k, 0) + n
+        written |= names
+        used |= sounds
+        for line in said:
+            warn(line)
     # the header's RECT can be odd: xmax below xmin, as some hand-made SWFs have it (SWFRecomp-CC's
     # *_type1_args tests), gives a negative width. The runtime does not read these two numbers
     # (SwfTimeline.load), so they are only kept in range.

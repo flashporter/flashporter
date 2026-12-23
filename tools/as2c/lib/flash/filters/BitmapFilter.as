@@ -9,9 +9,23 @@ package flash.filters
 
 	public class BitmapFilter
 	{
+		// a value as a filter keeps it: within its range, NaN as the lowest
+		protected static function within(value:Number, least:Number, most:Number):Number
+		{
+			return value > least ? (value < most ? value : most) : least;
+		}
+
 		public function clone():BitmapFilter
 		{
 			return new BitmapFilter();
+		}
+
+		// Flash 32: a filter that works on the alpha channel (glow, drop shadow, bevel and their gradient
+		// forms) cannot be applied into an opaque BitmapData (Error #2077, a plain Error as in Flash)
+		internal static function needAlpha(target:BitmapData):void
+		{
+			if (!target.transparent)
+				throw new Error("Error #2077: This filter operation cannot be performed with the specified input parameters.", 2077);
 		}
 
 		// the filtered rectangle of source into target at destPoint (the base: a plain copy)

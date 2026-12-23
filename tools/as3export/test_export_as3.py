@@ -225,7 +225,7 @@ class AbcBuilder:
         out = u30(len(traits))
         for t in traits:
             kind, name = t[0], t[1]
-            flags = {"slot": 0, "method": 1, "getter": 2, "setter": 3, "const": 6}[kind]
+            flags = {"slot": 0, "method": 1, "getter": 2, "setter": 3, "class": 4, "const": 6}[kind]
             out += u30(name) + bytes([flags])
             if kind in ("slot", "const"):
                 _kind, _name, slot, type_mn, value = t
@@ -468,6 +468,7 @@ class TestOpenPackages(unittest.TestCase):
         b.ns_sets.append(sets + [game])
         with_game = len(b.ns_sets)
         names = {n: b.multiname(0x09, b.string(n), flash_only) for n in ("Event", "MovieClip", "getTimer", "addFrameScript")}
+        vector = b.multiname(0x09, b.string("Vector"), with_game)
         own = b.multiname(0x09, b.string("Hero"), with_game)
         m = b.method()
         b.body(m, [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
@@ -477,6 +478,7 @@ class TestOpenPackages(unittest.TestCase):
                          {"Event": "flash.events.Event", "MovieClip": "flash.display.MovieClip",
                           "getTimer": "flash.utils.getTimer", "addFrameScript": "addFrameScript"})
         self.assertEqual(found.ref(own), "game.Hero")
+        self.assertEqual(found.ref(vector), "Vector")  # the language has it, no package (it was game.Vector)
 
     def test_a_member_of_a_class_has_no_package(self):
         # Demons vs Fairyland's MochiInventory: `ERROR`, its own static, was written `$5eB.ERROR`, its package's
@@ -1114,6 +1116,20 @@ class TestClosure(unittest.TestCase):
         self.assertNotIn("foo = foo;", text)
         self.assertNotIn("pcode", text)
         self.assertEqual(stats.partial, 0)
+
+    def test_the_script_s_names_in_a_nested_function(self):
+        # 2026-12-23, Kulkis: getglobalscope; getslot 1 there was written `/*global scope*/.slot1`, which does not parse
+        b = AbcBuilder()
+        name, foo = b.qname(0, b.string("Test")), b.qname(0, b.string("foo"))
+        outer, nested = b.method(), b.method()
+        b.body(nested, [0x64, 0x6C, 1, RETURNVALUE])
+        b.body(outer, [GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, 0x40, nested, SETPROPERTY, foo, RETURNVOID])
+        b.instance(name, init=outer, traits=[("slot", foo, 1, 0, None)])
+        b.klass(init=outer)
+        b.script(init=outer, traits=[("class", name, 1, 0)])
+        text, _stats = export_as3.class_file(parse(b.build()), 0, "Test", None)
+        self.assertIn("return Test;", text)
+        self.assertNotIn("global scope", text)
 
 
 class TestSwap(unittest.TestCase):

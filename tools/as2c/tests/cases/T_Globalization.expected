@@ -1,0 +1,33 @@
+en-US en-US noError -1,234,567.89 1,000 $1,254.50 -USD3.00
+tr-TR tr-TR noError -1.234.567,89 1.000 ₺1.254,50 -TRY3,00
+de_DE de-DE noError -1.234.567,89 1.000 1.254,50 € -3,00 EUR
+fr-CA fr-FR usingFallbackWarning -1 234 567,89 1 000 1 254,50 € -3,00 EUR
+xx-YY en-US usingDefaultWarning -1,234,567.89 1,000 $1,254.50 -USD3.00
+i-default en-US noError -1,234,567.89 1,000 $1,254.50 -USD3.00
+.25 0 0 3
+(12,34,56,789) 1234.5 NaN parseError
+-12.75 6 12
+true 12
+-1234.5 € true false
+$ 5,00 CAD
+Friday, March 5, 2010 2:07:09 PM
+3/5/2010 2:07 PM 0 August Mon
+5 Mart 2010 Cuma 14:07:09
+5.03.2010 14:07 1 Ağustos Pzt
+Freitag, 5. März 2010 14:07:09
+05.03.2010 14:07 1 August Mo
+viernes, 5 de marzo de 2010 14:07:09
+05/03/2010 14:07 1 agosto lun
+5 марта 2010 14:07:09
+05.03.2010 14:07 1 август пн
+2:07 PM h:mm a
+10.3.05 o'clock 02 02 64 Q1 045 AD custom
+2020-12-31 23:59 +0000
+IRMAK İKİ ığdır izmir IKI
+_x,10,9,apple,apples,eclair,Eclair,éclair,Zebra
+false true
+cam,çam,dal,hal,ılık,ilik,sal,şal,tel
+-1 0
+zh-Hant-TW@calendar=roc;x=1 zh Hant TW roc false true
+fr-FR,en-GB,en-US
+true

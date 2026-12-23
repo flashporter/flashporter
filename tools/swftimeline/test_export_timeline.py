@@ -518,6 +518,25 @@ class ExportTest(unittest.TestCase):
             self.assertEqual((kind, picture.get("3f")), (export_timeline.PICTURE, (0.0, 0.0, 1.0)))
             self.assertTrue((Path(tmp) / "out" / "1.argb").exists())
 
+    def test_scenes_of_the_main_timeline(self):
+        # two scenes, the second from frame 2 on; frame offsets are EncodedU32 numbers (200 takes two bytes)
+        names = fx.tag(86, bytes([3, 0]) + b"Intro\0" + bytes([1]) + "Oyun ğ".encode() + b"\0" + bytes([0xC8, 0x01]) + b"Far\0" + bytes([0]))
+        shown = [fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.place2(1, 1, fx.matrix()), fx.show_frame()]
+        with tempfile.TemporaryDirectory() as tmp:
+            for tags, want in (([names, *shown, fx.show_frame()], [(1, "Intro"), (2, "Oyun ğ")]), (shown, []),
+                               ([fx.tag(86, bytes([1, 0]) + b"Scene 1\0\0"), *shown], [])):
+                swf = Path(tmp) / "t.swf"
+                swf.write_bytes(fx.swf(tags))
+                export_timeline.export(swf, Path(tmp) / "out", warn=self.fail)
+                root = read_timeline(Path(tmp) / "out" / "timeline.bin")[2][0][1]
+                frames, _ = root.get("HH")
+                for _ in range(frames):
+                    root.frame()
+                self.assertEqual(root.get("H"), 0)  # no sounds
+                found = [(root.get("H"), root.utf()) for _ in range(root.get("H"))] if root.at < len(root.data) else []
+                self.assertEqual(found, want)  # one past the last frame is left out, one scene is not written
+        self.assertEqual(export_timeline.scene_list(b"\x02\x00Intro\x00\x01Cut"), [(1, "Intro")])
+
     def test_a_frame_holds_only_what_changed(self):
         # GROW CUBE's cube: 1029 frames of up to 820 placements, 2621 of them new or moved. Written whole (version 1)
         # that was 835 000 places and 38 MB in the program's memory. Here: a still child (depth 1) all the way, a
@@ -661,6 +680,42 @@ class ExportTest(unittest.TestCase):
                 self.assertEqual((w7.getnchannels(), w7.getframerate(), w7.getnframes()), (1, 11025, 2))
             with wave.open(str(sounds / "8.wav"), "rb") as w8:
                 self.assertEqual((w8.getnchannels(), w8.getframerate(), w8.readframes(2)), (2, 22050, pcm_raw))
+
+
+
+class ManyAtOnceTest(unittest.TestCase):
+    def movie(self, tmp, n, color=(1, 2, 3, 255)):
+        shapes = [fx.shape_tag(32, 10 + k, (0, 0, 400 + 20 * k, 300), color=(k, 9, 200 - k, 255 - k)) for k in range(n)]
+        src = Path(tmp) / "a.swf"
+        src.write_bytes(fx.swf(shapes + [fx.shape_tag(32, 9, (0, 0, 200, 200), color=color)] + [fx.place2(9 + k, k + 1) for k in range(n + 1)] + [fx.show_frame()]))
+        return src
+
+    def files(self, folder):
+        return {f.name: f.read_bytes() for f in sorted(Path(folder).iterdir())}
+
+    def test_processes_write_what_one_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self.movie(tmp, export_timeline.PICTURES_AT_ONCE + 5)
+            made = []
+            for jobs in ("1", "3"):
+                with mock.patch.dict("os.environ", PORT_JOBS=jobs):
+                    made.append((export_timeline.export(src, Path(tmp) / jobs), self.files(Path(tmp) / jobs)))
+            self.assertEqual(made[0], made[1])
+            self.assertEqual(made[0][0]["pictures"], export_timeline.PICTURES_AT_ONCE + 6)
+
+    def test_nothing_changed_nothing_made(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out, book = self.movie(tmp, 2), Path(tmp) / "out", Path(tmp) / "book.json"
+            with mock.patch.object(export_timeline, "export", wraps=export_timeline.export) as made:
+                first = export_timeline.export_once(book, src, out, whole={1, 2})
+                self.assertEqual(export_timeline.export_once(book, src, out, whole={2, 1}), first)
+                self.assertEqual(made.call_count, 1)
+                (out / "9.argb").unlink()  # a file that went, another SWF, another question: again
+                export_timeline.export_once(book, src, out, whole={1, 2})
+                self.movie(tmp, 2, color=(4, 5, 6, 255))
+                export_timeline.export_once(book, src, out, whole={1, 2})
+                export_timeline.export_once(book, src, out, whole={1})
+                self.assertEqual(made.call_count, 4)
 
 
 if __name__ == "__main__":

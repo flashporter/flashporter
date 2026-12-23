@@ -65,7 +65,28 @@ def movie():
                    fx.sprite(7, [fx.place2(1, 1, fx.matrix(), clip=2), fx.show_frame()]), fx.tag(14, mp3),
                    fx.sprite(8, voice, frames=4), fx.sprite(14, [fx.show_frame()]), fx.sprite(4, panel),
                    fx.tag(60, struct.pack("<4H2B", 16, 2, 32, 32, 0, 2)), fx.sprite(17, film, frames=2), fx.place2(17, 4, fx.matrix()),
-                   fx.symbol_class([(4, "SwfPanelCase"), (14, "SwfParentCase")]), fx.show_frame()])
+                   fx.symbol_class([(4, "SwfPanelCase"), (14, "SwfParentCase")]), fx.show_frame(),
+                   # the main timeline: three frames in two scenes (T_Scenes)
+                   fx.tag(86, bytes([2, 0]) + b"Intro\0" + bytes([1]) + b"Game\0" + bytes([1, 2]) + b"boss\0"),
+                   fx.show_frame(), label("boss"), fx.show_frame()])
+
+
+def child_movie():
+    """a SWF the game loads (port.json "translated": {"movies"}, cases/T_SwfTimelineMovie): its ids are the game's
+    SWF's (1, 2, 4, 5) with other content, so the test sees which timeline a character was read from"""
+    ball = [label("open"), fx.place2(1, 1, fx.matrix()), fx.show_frame(),
+            label("shut"), fx.place2(None, 1, fx.matrix(tx=800), move=True), fx.show_frame()]
+    panel = [named(2, 1, "ball", 33, 7), named(5, 2, "label_txt", 0, 50), fx.show_frame()]
+    return fx.swf([fx.shape_tag(32, 1, (0, 0, 2000, 1200)), fx.sprite(2, ball, frames=2), edit_text(5, "child"),
+                   fx.sprite(4, panel), fx.symbol_class([(4, "SwfMovieCase")]), fx.show_frame()])
+
+
+def write_movie(folder):
+    """child_movie() exported as tools/port.py assets exports a loaded SWF: to its own folder"""
+    with tempfile.TemporaryDirectory() as tmp:
+        swf = Path(tmp) / "child.swf"
+        swf.write_bytes(child_movie())
+        export_timeline.export(swf, folder)
 
 
 def write(folder):

@@ -7,16 +7,32 @@ package flash.filters
 	public final class DropShadowFilter extends BitmapFilter
 	{
 		public var distance:Number;
-		public var angle:Number;
-		public var color:uint;
-		public var alpha:Number;
-		public var blurX:Number;
-		public var blurY:Number;
-		public var strength:Number;
-		public var quality:int;
+		private var _angle:Number;
+		private var _color:uint;
+		private var _alpha:Number;
+		private var _blurX:Number;
+		private var _blurY:Number;
+		private var _strength:Number;
+		private var _quality:int;
 		public var inner:Boolean;
 		public var knockout:Boolean;
 		public var hideObject:Boolean;
+
+		// Flash keeps each value within its range: alpha 0 to 1, blur and strength 0 to 255, quality 0 to 15, a color without alpha
+		public function get alpha():Number { return _alpha; }
+		public function set alpha(value:Number):void { _alpha = within(value, 0, 1); }
+		public function get color():uint { return _color; }
+		public function set color(value:uint):void { _color = value & 0xFFFFFF; }
+		public function get blurX():Number { return _blurX; }
+		public function set blurX(value:Number):void { _blurX = within(value, 0, 255); }
+		public function get blurY():Number { return _blurY; }
+		public function set blurY(value:Number):void { _blurY = within(value, 0, 255); }
+		public function get strength():Number { return _strength; }
+		public function set strength(value:Number):void { _strength = within(value, 0, 255); }
+		public function get quality():int { return _quality; }
+		public function set quality(value:int):void { _quality = value < 0 ? 0 : value > 15 ? 15 : value; }
+		public function get angle():Number { return _angle; }
+		public function set angle(value:Number):void { _angle = value % 360; }
 
 		public function DropShadowFilter(distance:Number = 4, angle:Number = 45, color:uint = 0, alpha:Number = 1, blurX:Number = 4,
 			blurY:Number = 4, strength:Number = 1, quality:int = 1, inner:Boolean = false, knockout:Boolean = false, hideObject:Boolean = false)
@@ -51,6 +67,7 @@ package flash.filters
 
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
+			needAlpha(target);
 			if (noOp())
 				return;
 			var a:Number = angle * Math.PI / 180;

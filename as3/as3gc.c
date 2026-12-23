@@ -3162,7 +3162,7 @@ static void nursery_after_major(void);
 uint32_t as3_gc_lastEndMs[3]; /* an incremental collection's end: roots + rescans, the rest of the marking, the sweep */
 size_t as3_gc_lastEndWords;   /* ... the words the rest of the marking scanned */
 
-/* the objects written since the display tree was last looked at (as3rt.h as3_shownLog) that die now: NULL. With more writes than the
+/* the objects written since the display tree was last looked at (as3rt.h as3_shownLog) that die now: AS3_SHOWN_GONE. With more writes than the
    log holds, or a game that never asks, there is nothing to read in it */
 static void shown_forget(bool minor)
 {
@@ -3170,10 +3170,10 @@ static void shown_forget(bool minor)
 		return;
 	}
 	for (uint32_t at = as3_shownRead + 1; at != as3_displayStamp + 1; at++) {
-		uintptr_t p = ~as3_shownLog[at % AS3_SHOWN_LOG];
-		GcHeader *t = p != 0 && p >= lowest && p < highest ? find(p) : NULL;
+		uintptr_t p = ~as3_shownLog[at % AS3_SHOWN_LOG] & ~(uintptr_t)1;
+		GcHeader *t = p > AS3_SHOWN_GONE && p >= lowest && p < highest ? find(p) : NULL;
 		if (t != NULL && (minor ? (t->flags & GC_YOUNG) && !(t->flags & GC_MINOR) : !(t->flags & GC_MARK))) {
-			as3_shownLog[at % AS3_SHOWN_LOG] = ~(uintptr_t)0;
+			as3_shownLog[at % AS3_SHOWN_LOG] = ~AS3_SHOWN_GONE;
 		}
 	}
 }

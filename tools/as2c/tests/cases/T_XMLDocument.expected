@@ -1,0 +1,19 @@
+<?xml version='1.0'?> <!DOCTYPE map [<!ELEMENT a (b)>]>
+map true a & b 3
+a,b,c,c,b,a
+text <AB> 3 <raw>
+true 1
+<map name="a &amp; b"><a id="first" x="1" /><b>text &lt;AB&gt;</b><c>&lt;raw&gt;</c></map>
+3 true null null
+2 true true true
+1 null null <c>&lt;raw&gt;<a id="first" x="1" /></c> <c />
+1
+<?xml version='1.0'?><!DOCTYPE map [<!ELEMENT a (b)>]><map name="a &amp; b"><b>text &lt;AB&gt;</b><d>&lt;&gt;</d></map>
+s Envelope urn:soap true urn:own s null
+3
+1085
+1085
+1095
+1095
+1094
+no error

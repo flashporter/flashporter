@@ -3,7 +3,8 @@
  *
  * writeObject / readObject: AMF3, as Flash (see the section below).
  * compress / uncompress: zlib (and deflate / inflate: raw deflate). Decompression is a full inflate
- * (RFC 1951); compression writes stored blocks (valid zlib data, not smaller: ADAPTATION).
+ * (RFC 1951); compression uses the fixed Huffman codes and LZ77 matches (smaller than the data when it
+ * repeats, though larger than Flash's own output, which also builds codes of its own), else stored blocks.
  */
 #include "as3rt.h"
 
@@ -1690,16 +1691,168 @@ static void decompress(As3Bytes *b, bool zlib)
 	}
 }
 
+/* deflate with the fixed Huffman codes (RFC 1951 3.2.6) and LZ77 matches found through a hash of the
+   next 3 bytes: compress() and deflate() made data smaller than it was, as Flash's do (they wrote stored
+   blocks only, a little larger than the data). One block; NULL when it would not be smaller than stored
+   blocks (data that does not repeat), or when there is no memory for the match tables */
+typedef struct Deflate {
+	uint8_t *out;
+	uint32_t o, cap;
+	uint32_t bits;
+	int count;
+} Deflate;
+
+enum { DEFLATE_WINDOW = 32768, DEFLATE_HASH = 1 << 15, DEFLATE_CHAIN = 64, DEFLATE_MIN = 3, DEFLATE_MAX = 258 };
+
+/* (LEN_BASE, LEN_EXTRA, DIST_BASE and DIST_EXTRA: the tables of inflate above) */
+
+/* n bits of v, the first bit first (the extra bits of a length or distance) */
+static void deflate_bits(Deflate *d, uint32_t v, int n)
+{
+	d->bits |= v << d->count;
+	d->count += n;
+	while (d->count >= 8) {
+		if (d->o < d->cap) {
+			d->out[d->o] = (uint8_t)d->bits;
+		}
+		d->o++;
+		d->bits >>= 8;
+		d->count -= 8;
+	}
+}
+
+/* a Huffman code of n bits: its first bit is the code's highest */
+static void deflate_code(Deflate *d, uint32_t code, int n)
+{
+	uint32_t r = 0;
+	for (int i = 0; i < n; i++) {
+		r = (r << 1) | ((code >> i) & 1);
+	}
+	deflate_bits(d, r, n);
+}
+
+static void deflate_symbol(Deflate *d, int s)
+{
+	if (s < 144) {
+		deflate_code(d, 0x30 + (uint32_t)s, 8);
+	} else if (s < 256) {
+		deflate_code(d, 0x190 + (uint32_t)(s - 144), 9);
+	} else if (s < 280) {
+		deflate_code(d, (uint32_t)(s - 256), 7);
+	} else {
+		deflate_code(d, 0xC0 + (uint32_t)(s - 280), 8);
+	}
+}
+
+static void deflate_match(Deflate *d, uint32_t len, uint32_t dist)
+{
+	int l = 28;
+	while (LEN_BASE[l] > len) {
+		l--;
+	}
+	deflate_symbol(d, 257 + l);
+	deflate_bits(d, len - LEN_BASE[l], LEN_EXTRA[l]);
+	int k = 29;
+	while (DIST_BASE[k] > dist) {
+		k--;
+	}
+	deflate_code(d, (uint32_t)k, 5);
+	deflate_bits(d, dist - DIST_BASE[k], DIST_EXTRA[k]);
+}
+
+static uint32_t deflate_hash(const uint8_t *p)
+{
+	return ((uint32_t)p[0] << 10 ^ (uint32_t)p[1] << 5 ^ p[2]) & (DEFLATE_HASH - 1);
+}
+
+/* the deflate stream of in[0..n) into out (cap bytes), after `start` bytes already there; its end, or 0
+   when it does not fit */
+static uint32_t deflate_fixed(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t start, uint32_t cap)
+{
+	int32_t *head = malloc(DEFLATE_HASH * sizeof(int32_t));
+	int32_t *prev = malloc(DEFLATE_WINDOW * sizeof(int32_t));
+	if (head == NULL || prev == NULL) {
+		free(head);
+		free(prev);
+		return 0;
+	}
+	for (uint32_t i = 0; i < DEFLATE_HASH; i++) {
+		head[i] = -1;
+	}
+	Deflate d = {out, start, cap, 0, 0};
+	deflate_bits(&d, 1, 1); /* the last block */
+	deflate_bits(&d, 1, 2); /* fixed codes */
+	uint32_t pos = 0;
+	while (pos < n && d.o < d.cap) {
+		uint32_t best = 0, bestDist = 0;
+		if (n - pos >= DEFLATE_MIN) {
+			uint32_t h = deflate_hash(in + pos);
+			int32_t cand = head[h];
+			uint32_t most = n - pos < DEFLATE_MAX ? n - pos : DEFLATE_MAX;
+			for (int chain = 0; cand >= 0 && pos - (uint32_t)cand <= DEFLATE_WINDOW && chain < DEFLATE_CHAIN; chain++) {
+				const uint8_t *a = in + cand, *b = in + pos;
+				if (a[best] == b[best]) {
+					uint32_t len = 0;
+					while (len < most && a[len] == b[len]) {
+						len++;
+					}
+					if (len > best) {
+						best = len;
+						bestDist = pos - (uint32_t)cand;
+						if (len == most) {
+							break;
+						}
+					}
+				}
+				cand = prev[cand % DEFLATE_WINDOW];
+			}
+		}
+		uint32_t step = 1;
+		if (best >= DEFLATE_MIN) {
+			deflate_match(&d, best, bestDist);
+			step = best;
+		} else {
+			deflate_symbol(&d, in[pos]);
+		}
+		/* every place passed goes into the hash, so later matches can start there */
+		for (uint32_t i = 0; i < step; i++, pos++) {
+			if (n - pos >= DEFLATE_MIN) {
+				uint32_t h = deflate_hash(in + pos);
+				prev[pos % DEFLATE_WINDOW] = head[h];
+				head[h] = (int32_t)pos;
+			}
+		}
+	}
+	free(head);
+	free(prev);
+	deflate_symbol(&d, 256);
+	deflate_bits(&d, 0, 7); /* the last bits, to a whole byte */
+	return d.o <= d.cap ? d.o : 0;
+}
+
 static void compress_stored(As3Bytes *b, bool zlib)
 {
 	As3Bytes_init(b);
 	uint32_t n = b->length;
+	uint32_t storedLen = n + (n / 65535 + 1) * 5 + (zlib ? 6 : 0);
 	uint8_t *out = as3_alloc_atomic(n + n / 65535 * 5 + 16);
 	const char *in = flat(b);
 	uint32_t o = 0;
 	if (zlib) {
 		out[o++] = 0x78;
 		out[o++] = 0x01;
+	}
+	/* Huffman-coded when that is smaller (it leaves room for the 4 bytes of Adler-32) */
+	uint32_t end = n > 0 ? deflate_fixed((const uint8_t *)in, n, out, o, storedLen - (zlib ? 4 : 0)) : 0;
+	if (end > 0 && end + (zlib ? 4 : 0) < storedLen) {
+		o = end;
+		if (zlib) {
+			uint32_t adler = adler32_of((const uint8_t *)in, n);
+			out[o++] = (uint8_t)(adler >> 24), out[o++] = (uint8_t)(adler >> 16), out[o++] = (uint8_t)(adler >> 8), out[o++] = (uint8_t)adler;
+		}
+		replace_data(b, out, o);
+		b->position = b->length;
+		return;
 	}
 	uint32_t pos = 0;
 	do {

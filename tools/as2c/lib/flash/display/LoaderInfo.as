@@ -5,6 +5,7 @@ package flash.display
 	import flash.events.Event;
 	import flash.events.EventDispatcher;
 	import flash.events.ProgressEvent;
+	import flash.events.UncaughtErrorEvents;
 	import flash.system.ApplicationDomain;
 
 	public class LoaderInfo extends EventDispatcher
@@ -44,6 +45,7 @@ package flash.display
 		public var parentAllowsChild:Boolean = true;
 		public var sameDomain:Boolean = true;
 		public var bytes:Object;
+		public var uncaughtErrorEvents:UncaughtErrorEvents = new UncaughtErrorEvents();
 
 		// the SWF is loaded: Stage.enterFrame calls it once, when the first frame's scripts have added their listeners
 		public function tellLoaded():void

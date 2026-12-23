@@ -31,7 +31,8 @@ A test that fails shows the lines that differ. Fix the TOOL or the runtime (as3/
 the expected file, unless you are sure Flash prints something else (write down why in the .as).
 
 To add a test: cases/T_Something.as (package-less class with `public static function run():void`)
-and cases/T_Something.expected. Helper classes without T_ in front are allowed.
+and cases/T_Something.expected; where a web page can do less than the console and the PC (no TCP sockets), what it does instead
+stands in cases/T_Something.web.expected, for --web. Helper classes without T_ in front are allowed.
 --web: compiles the PC's test program with Emscripten, as tools/port.py web builds a game (the locals spilled to the C
 stack for the collector), and runs it with Node.js in the PC's five ways (no address sanitizer there): WebAssembly keeps
 a function's locals outside the memory the collector reads, so the stress runs show a block freed while a local still
@@ -148,6 +149,7 @@ def embed_files():
     sys.path.insert(0, str(HERE))
     import timeline_case
     timeline_case.write(FILES / "_swf")
+    timeline_case.write_movie(FILES / "_swf" / "movies" / "case")  # a loaded SWF's (cases/T_SwfTimelineMovie)
     # tests/lang as a game's port/lang (port.py lang_assets): build/files/lang/<code>.txt and the French copy of
     # pics/lang.xml (cases/T_Lang; the test main runs in French)
     import port
@@ -232,6 +234,10 @@ def write_main(tests):
     (WORK / "test_main.c").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def jobs_at_once():
+    return int(os.environ.get("PORT_JOBS") or os.cpu_count() or 4)
+
+
 def build(asan=None, name="as2c_tests", game_gen=None, main=None, include=()):
     asan = ASAN if asan is None else asan
     files = []
@@ -246,7 +252,8 @@ def build(asan=None, name="as2c_tests", game_gen=None, main=None, include=()):
     incs = [WORK / "vendor", *include, WORK, WORK / "as3"]
     exe = WORK / (name + ".exe")
     if os.name == "nt" and vcvars() is not None:
-        flags = '/nologo /std:c11 /Od /Zi /W0 /D_CRT_SECURE_NO_WARNINGS /DFLASH_BITMAP_CHECK ' + " ".join('/I"%s"' % d for d in incs)
+        # /MP: as many files at a time; /Z7: each object keeps its own debug information (/Zi: they wait for each other at one file)
+        flags = '/nologo /std:c11 /Od /Z7 /MP%d /W0 /D_CRT_SECURE_NO_WARNINGS /DFLASH_BITMAP_CHECK ' % jobs_at_once() + " ".join('/I"%s"' % d for d in incs)
         if asan:
             flags += " /fsanitize=address"
         bat = WORK / (name + "_build.bat")
@@ -256,23 +263,25 @@ def build(asan=None, name="as2c_tests", game_gen=None, main=None, include=()):
         copy_dll = ('for /f "delims=" %%%%i in (\'where clang_rt.asan_dynamic-x86_64.dll\') do copy /y "%%%%i" "%s" >nul\n' % WORK) if asan else ""
         # the file list in a response file: on one command line it passed cmd's 8191 characters when the
         # folder's path grew (as2c -> flashporter, 2026-11-27) and the rest of the line was cut off
+        log = WORK / ("build.log" if name == "as2c_tests" else name + "_build.log")
         rsp = WORK / (name + "_files.rsp")
         rsp.write_text("\n".join('"%s"' % f for f in files), encoding="utf-8")
         bat.write_text("@echo off\ncall \"%s\" >nul\ncl %s /c @\"%s\" /Fo\"%s\\\\\" >\"%s\" 2>&1 || exit /b 1\n"
                        "link /nologo \"%s\\*.obj\" /OUT:\"%s\" >>\"%s\" 2>&1 || exit /b 1\n%s"
-                       % (vcvars(), flags, rsp, objs, WORK / "build.log", objs, exe, WORK / "build.log", copy_dll),
+                       % (vcvars(), flags, rsp, objs, log, objs, exe, log, copy_dll),
                        encoding="utf-8")
         r = subprocess.run([str(bat)], cwd=WORK)
     else:
         cc = shutil.which("gcc") or shutil.which("clang")
         san = ["-fsanitize=address", "-fno-omit-frame-pointer"] if asan else []
         r = subprocess.run([cc, "-std=gnu11", "-fwrapv", "-ffp-contract=off", "-g", "-w", "-DFLASH_BITMAP_CHECK", *san, *[x for d in incs for x in ("-I", str(d))], "-o", str(exe)]
-                           + [str(f) for f in files] + ["-lm"], cwd=WORK)
+                           + [str(f) for f in files] + ["-lm", *(["-lws2_32"] if os.name == "nt" else [])], cwd=WORK)
     if r.returncode != 0:
-        log = (WORK / "build.log").read_text(errors="replace") if (WORK / "build.log").exists() else ""
-        errs = [l for l in log.splitlines() if "error" in l.lower()]
+        log = WORK / ("build.log" if name == "as2c_tests" else name + "_build.log")
+        text = log.read_text(errors="replace") if log.exists() else ""
+        errs = [l for l in text.splitlines() if "error" in l.lower()]
         print("\n".join(errs[:40]))
-        sys.exit("BUILD FAILED: the generated C does not compile (see %s)" % (WORK / "build.log"))
+        sys.exit("BUILD FAILED: the generated C does not compile (see %s)" % log)
     return exe
 
 
@@ -315,6 +324,7 @@ def run_pool_checks():
     for name in ("@weak_enum", "@bytes_string", "@xml_text", "@tofixed_zero", "@list_widen_room", "@font_long_name", "@font_fine", "@font_small", "@font_pixels", "@avm1_catch_finally"):
         runs.append((exe, [name]))
     runs.append((exe, ["@graphics_copy_pool"]))
+    runs.append((exe, ["@avm1_broadcaster"]))  # (its own line: the list above grows with nearly every change)
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
         runs.append((WORK / "as2c_tests.exe", ["@embed_reading"]))
@@ -329,15 +339,28 @@ def run_pool_checks():
         runs.append((WORK / "as2c_tests.exe", ["@weak_full"]))  # a weak cell's freed target (KS-48)
         runs.append((WORK / "as2c_tests.exe", ["@gc_grow_twice"]))  # the freed old place of a moved block (KS-50)
         runs.append((WORK / "as2c_tests.exe", ["@embed_damaged"]))  # pixels past their block (KS-61)
-    for exe_, argv in runs:
+
+    def check_run(job):
+        exe_, argv = job
         check = " ".join(argv[:1]) + (" (asan)" if exe_ != exe else "")
         try:
             r = subprocess.run([str(exe_)] + argv, capture_output=True, timeout=120, env=env)
             out = r.stdout.decode("utf-8", errors="replace") + r.stderr.decode("utf-8", errors="replace")
             if r.returncode != 0 or "ok" not in out:
-                problems.append("%s: exit %d %s" % (check, r.returncode, out.strip()[-400:]))
+                return "%s: exit %d %s" % (check, r.returncode, out.strip()[-400:])
         except subprocess.TimeoutExpired:
-            problems.append("%s: timeout" % check)
+            return "%s: timeout" % check
+        return None
+    with ThreadPoolExecutor(max_workers=jobs_at_once()) as pool:
+        first = list(pool.map(check_run, runs))
+    # one that failed beside the others is asked again alone (some measure a time); said, not hidden
+    for job, problem in zip(runs, first):
+        if problem is not None:
+            again = check_run(job)
+            if again is None:
+                print("NOTE %s failed beside the others and passed alone: %s" % (job[1][0], problem[:200]))
+            else:
+                problems.append(again)
     # the BitmapData check itself: the impossible state must be caught, or the check proves nothing
     r = subprocess.run([str(exe), "@bitmap_check"], capture_output=True, timeout=120, env=env)
     out = (r.stdout + r.stderr).decode("utf-8", errors="replace")
@@ -380,6 +403,22 @@ def standalone_check():
     return []
 
 
+def engine_parts():
+    """the names of the engine's headers in flash/ that are parts of one .c file (headers_check): that file alone includes
+    them, and they include nothing themselves, as they go by what the file has declared before them"""
+    by = {}
+    for folder in ("as3", "flash", "platform"):
+        for f in (ENGINE / folder).rglob("*"):
+            if f.suffix not in (".c", ".h", ".inc") or not f.is_file():
+                continue
+            for name in re.findall(r'^\s*#\s*include\s+"(?:\.\./)?(?:flash/)?([\w.]+\.h)"', f.read_text(encoding="utf-8", errors="replace"), re.M):
+                by.setdefault(name, set()).add(f)
+    own = re.compile(r'^\s*#\s*include', re.M)
+    return {name for name, files in by.items()
+            if len(files) == 1 and next(iter(files)).suffix == ".c" and (ENGINE / "flash" / name).is_file()
+            and not own.search((ENGINE / "flash" / name).read_text(encoding="utf-8", errors="replace"))}
+
+
 def headers_check():
     """model.py add_c_headers: the parsed engine metadata against the C compiler - every prototype it
     found is the real one (a function-pointer assignment of that type) and every field it found is in its
@@ -387,7 +426,10 @@ def headers_check():
     sys.path.insert(0, str(HERE.parent))
     import model
     w = model.World()
-    headers = [ENGINE / "as3/as3.h"] + sorted((ENGINE / "flash").glob("*.h")) + [ENGINE / "as3/as3rt.h"]
+    # a header that one .c file alone includes is a part of it, read in its middle (raster.c's raster_polygons.h, flash.c's
+    # bitmap_sheet.h, packed_fine.h and work.h): alone it does not compile, and its static functions are that file's own
+    parts = engine_parts()
+    headers = [ENGINE / "as3/as3.h"] + [p for p in sorted((ENGINE / "flash").glob("*.h")) if p.name not in parts] + [ENGINE / "as3/as3rt.h"]
     w.add_c_headers(headers)
     problems = []
     for path in headers:
@@ -1708,7 +1750,10 @@ def main():
     failed = 0
     keys = [k for t in tests for k in ([t] if on_3ds else [t, t + " [collector stress]", t + " [incremental]", t + " [nursery]", t + " [nursery+marking]"])]
     for t in keys:
-        expected = (CASES / (t.split(" ")[0] + ".expected")).read_text(encoding="utf-8").splitlines()
+        name = t.split(" ")[0]
+        if on_web and (CASES / (name + ".web.expected")).exists():
+            name += ".web"
+        expected = (CASES / (name + ".expected")).read_text(encoding="utf-8").splitlines()
         out, err, code = results.get(t, ([], "no result", -1))
         bad = [i for i in range(max(len(out), len(expected)))
                if i >= len(out) or i >= len(expected) or out[i] != expected[i]]

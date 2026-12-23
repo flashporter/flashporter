@@ -6,6 +6,7 @@ package
 	{
 		public var uri:String;
 		public var localName:String;
+		public var attributeName:Boolean = false; // (not Flash's) the name of an attribute: Proxy.isAttribute
 
 		// new QName(name) and new QName(uri, name) are told apart by the count, not by an undefined name: new
 		// QName("u", undefined) is the URI "u" and the name "" (E4X 13.3.2), not the name "u" (audit NK7)
@@ -18,6 +19,7 @@ package
 				// unspecified"): a QName is copied, undefined is "", null is "null", "*" is any name in any namespace
 				var n:* = args.length < 2 ? a : b;
 				var q:QName = n as QName;
+				attributeName = q != null && q.attributeName;
 				localName = q != null ? q.localName : n === undefined ? "" : String(n);
 				uri = q != null ? q.uri : localName == "*" ? null : "";
 			} else {

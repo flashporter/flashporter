@@ -15,6 +15,7 @@ package flash.display
 {
 	import flash.events.Event;
 	import flash.events.EventDispatcher;
+	import flash.events.UncaughtErrorEvents;
 	import flash.filters.BitmapFilter;
 	import flash.geom.Point;
 	import flash.utils.Dictionary;
@@ -264,6 +265,12 @@ package flash.display
 
 		// the SWF's LoaderInfo (every display object of the program shares it)
 		private static var _swfInfo:LoaderInfo;
+
+		// UncaughtErrorEvents.tell: the program's own, null while nothing has asked for its LoaderInfo
+		public static function programErrorEvents():UncaughtErrorEvents
+		{
+			return _swfInfo != null ? _swfInfo.uncaughtErrorEvents : null;
+		}
 
 		// the LoaderInfo of the Loader that loaded this object (Loader.finish); others share the SWF's
 		// (audit OT-03, 2026-11-25: content.loaderInfo was the SWF's, not contentLoaderInfo)
@@ -819,6 +826,29 @@ package flash.display
 			addContentBounds(a, b, c, d, tx, ty);
 		}
 
+		// the corners of what addBounds counts through the matrix, added to a container's outline (DisplayObjectContainer.outline)
+		public function addPoints(to:Vector.<Number>, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
+		{
+			if (contentBox())
+				GraphicsRaster.pointsCorners(to, boxL, boxT, boxR, boxB, a, b, c, d, tx, ty);
+		}
+
+		public function addPointsAsChild(to:Vector.<Number>, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
+		{
+			localNow();
+			var la:Number = lA, lb:Number = lB, lc:Number = lC, ld:Number = lD;
+			addPoints(to, la * a + lb * c, la * b + lb * d, lc * a + ld * c, lc * b + ld * d, x * a + y * c + tx, x * b + y * d + ty);
+		}
+
+		// an outline through the matrix, added to the bounds
+		protected static function accOutline(points:Vector.<Number>, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
+		{
+			if (!GraphicsRaster.pointsBox(points, a, b, c, d, tx, ty))
+				return;
+			accPoint(GraphicsRaster.boxL(), GraphicsRaster.boxT());
+			accPoint(GraphicsRaster.boxR(), GraphicsRaster.boxB());
+		}
+
 		// through this object's own matrix (localMatrix), then (a, b, c, d, tx, ty): concatMatrix(localMatrix(), m)
 		public function addBoundsAsChild(a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
 		{
@@ -938,6 +968,7 @@ package flash.display
 		}
 
 		protected static var hitLocalX:Number, hitLocalY:Number;
+		protected static var textAsBox:Boolean = false; // SimpleButton asks where its hit area is: a StaticText is its whole box
 
 		// Transform stage coordinates into this object's local space without heap allocation.
 		// Returns false when any ancestor is collapsed (zero scale or singular matrix).
@@ -1064,6 +1095,12 @@ package flash.display
 		public function mouseHitTest(x:Number, y:Number):Boolean
 		{
 			return hitTestPoint(x, y);
+		}
+
+		// a StaticText's characters (TextSnapshot), null for anything else
+		public function staticText():String
+		{
+			return null;
 		}
 
 		// ---- drawing (the Stage onto the screen, BitmapData.draw(displayObject)) --------------------
@@ -2277,6 +2314,25 @@ package flash.display
 		private static var _shownAll:uint = 0; // anything may have changed then
 		private var _movedAt:uint = 0;
 		private var _insideAt:uint = 0;
+		// what this object is a part of: its parent, or the button whose state it is (SimpleButton.addBounds)
+		internal var holder:DisplayObject;
+		private function over():DisplayObject
+		{
+			return _parent != null ? _parent : holder;
+		}
+
+		// does what was measured of the content at `stamp` hold (contents alone: the object itself may have moved)
+		protected function insideHolds(stamp:uint):Boolean
+		{
+			shownLook();
+			return int(stamp - _shownAll) >= 0 && int(stamp - _insideAt) >= 0;
+		}
+
+		protected static function shownNow():uint
+		{
+			return _shownSeen;
+		}
+
 		private static function shownLook():uint
 		{
 			var now:uint = GraphicsRaster.displayStamp();
@@ -2288,25 +2344,33 @@ package flash.display
 			}
 			for (var at:uint = _shownSeen + 1; at != now + 1; at++) {
 				var o:Object = GraphicsRaster.shownAt(at);
-				if (o == null || o is Graphics || (o is DisplayObject && GraphicsRaster.shownWhole(at))) {
+				var kind:int = GraphicsRaster.shownKind(at);
+				if (kind == 0) {
 					_shownAll = now;
 					break;
 				}
-				if (!(o is DisplayObject))
-					continue;
+				if (kind == 3)
+					continue; // (what it was in was written when it left)
 				var c:DisplayObject = o as DisplayObject;
-				if (c._movedAt == now)
-					continue;
-				c._movedAt = now;
-				for (var p:DisplayObject = c._parent; p != null && p._insideAt != now; p = p._parent)
-					p._insideAt = now;
+				if (c == null) {
+					if (!(o is Graphics) || (o as Graphics).holder == null)
+						continue; // (never measured)
+					c = (o as Graphics).holder;
+				} else if (kind == 1) {
+					if (c._movedAt == now)
+						continue;
+					c._movedAt = now;
+					c = c.over();
+				}
+				for (; c != null && c._insideAt != now; c = c.over())
+					c._insideAt = now;
 			}
 			_shownSeen = now;
 			return now;
 		}
 
 		// was nothing written since `stamp` that can move this object's bounds: only numbers of objects that are neither above nor
-		// inside it? (the numbers go round: differences)
+		// inside it, or contents of others? (the numbers go round: differences)
 		private function boxHolds(stamp:uint):Boolean
 		{
 			shownLook();

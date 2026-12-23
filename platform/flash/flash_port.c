@@ -989,6 +989,8 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 /* the stage and the document class on it: the game's start (Flash_init, and again for a language chosen) */
 static bool start_document(void)
 {
+	NativeSocket_allowed = Flash_game.network;
+	NativeCapture_allowed = Flash_game.capture;
 	/* before the stage: making it makes the SWF's LoaderInfo, which takes the address */
 	if (Flash_game.url != NULL) {
 		dyn_set(any_class(Flash_neededClass("LoaderInfo")), "gameUrl", any_str(Flash_game.url));

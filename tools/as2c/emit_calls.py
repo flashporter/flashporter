@@ -488,7 +488,7 @@ class EmitCalls:
     STRING_M = {"charAt", "charCodeAt", "indexOf", "lastIndexOf", "substr", "substring", "slice", "split", "toLowerCase", "toUpperCase",
                 "replace", "toString", "concat", "search", "match"}
     LIST_M = {"push", "pop", "shift", "unshift", "indexOf", "join", "concat", "slice", "splice", "reverse", "sort", "sortOn", "toString", "lastIndexOf"}
-    XML_M = {"name", "namespace", "attribute", "child", "children", "elements", "appendChild", "toXMLString", "toString", "parent", "length", "attributes", "copy", "localName", "text", "hasOwnProperty", "childIndex", "setName", "nodeKind", "hasSimpleContent", "hasComplexContent"}
+    XML_M = {"name", "namespace", "attribute", "child", "children", "elements", "descendants", "appendChild", "toXMLString", "toString", "parent", "length", "attributes", "copy", "localName", "text", "hasOwnProperty", "childIndex", "setName", "nodeKind", "hasSimpleContent", "hasComplexContent"}
 
     def object_method_inherited(self, cname, name):
         """an instance of cname (a class of the program, or Object when None) takes Object.prototype's method

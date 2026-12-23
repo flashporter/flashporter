@@ -86,6 +86,8 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         self.h_macros = []       # #define lines of gen.h (embeds, *_FIELDS)
         self.closure_fns = set() # C functions that are used as Function values
         self.dyn_names = set()   # member names used on untyped values
+        self.noted = None        # as2c.py --faults: [(node, its C, function)] of every expression (faults.py)
+        self.not_there = []      # (type, on the class itself?, node, class, function): its type is known and has no such member (faults.py)
         self.reflect_all = set() # classes whose members are reached with a computed name: obj[expr]
         self.env_cnames = set()  # C names of variables kept in a function's environment (a collector block)
         self.gslots = OrderedDict()  # (root class, method) -> slot name
@@ -540,6 +542,8 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         if hit is None or hit[0] is not n:
             hit = (n, getattr(self, "x_" + n.kind)(n))
             self.memo[key] = hit
+            if self.noted is not None:
+                self.noted.append((n, hit[1].c, getattr(self.fn, "node", None)))
         return hit[1]
 
     def all_member_names(self):
@@ -820,23 +824,55 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
                 return "AS3_STORE_WB(%s, %s, %s)" % (ct, target_c, value_c)
         return "%s = %s" % (target_c, value_c)
 
-    # DisplayObject's notes about the kept boxes themselves: counted, each look would make the boxes old again
-    NOT_SHOWN = {"_hitBox", "_movedAt", "_insideAt"}
+    # the numbers of a DisplayObject that place it (and visible: a button measures its state only when it is seen); a Graphics counts its
+    # changes itself
+    PLACE = {"x", "y", "scaleX", "scaleY", "visible", "_rotation", "_rotCos", "_rotSin", "_skew", "_ma", "_mb", "_mc", "_md", "_parent"}
+    OF_CONTENT = ("contentBox", "contentRect", "addBounds")
 
-    def is_shown_field(self, target):
-        """is the target of a store a field that Flash's own display classes have (x, scaleX, bitmapData...; also what the
-        library keeps in them and in Graphics)? Such a store is counted (shown_store)"""
+    def content_fields(self, owner):
+        """the fields of a display class of the library that its content's box is made of: those that its own contentBox, contentRect or
+        addBounds read, also through its other functions"""
+        kept = self.__dict__.setdefault("_content_fields", {})
+        if owner.name not in kept:
+            seen, todo, fields = set(), list(self.OF_CONTENT), set()
+            while todo:
+                name = todo.pop()
+                m = owner.members.get(name)
+                if m is None or name in seen:
+                    continue
+                seen.add(name)
+                if m.kind == "field":
+                    fields.add(name)
+                elif m.node is not None:
+                    todo += [x.name for x in walk_nodes(m.node.body) if x.kind in ("Name", "Member")]
+            kept[owner.name] = fields
+        return kept[owner.name]
+
+    def shown_kind(self, target):
+        """what a store into the target changes of a display object of the library: "place" (x, scaleX..), "content" (its picture, its size,
+        its drawing), or None: nothing that its bounds are made of. Such a store is noted (shown_store)"""
         if target.kind == "Name":
             if self.cls is None or self.lookup_local(target.name) is not None:
-                return False
+                return None
             m = self.w.find(self.cls.name, target.name)
         elif target.kind == "Member" and target.object.kind != "Super":
             m = self.w.find(self.expr(target.object).t, target.name)
         else:
-            return False
-        if m is None or m.kind != "field" or m.static or not getattr(m.owner, "lib", False) or target.name in self.NOT_SHOWN:
-            return False
-        return m.owner.name == "Graphics" or any(ci.name == "DisplayObject" for ci in self.w.chain(m.owner.name))
+            return None
+        if m is None or m.kind != "field" or m.static or not getattr(m.owner, "lib", False):
+            return None
+        name = m.owner.name
+        if name == "Graphics":
+            return "content" if target.name == "_version" else None
+        if name == "DisplayObject":
+            return "place" if target.name in self.PLACE else None
+        # (a container notes the changes of its list itself: DisplayObjectContainer, GraphicsRaster.shownChildren)
+        if name == "DisplayObjectContainer" or not any(ci.name == "DisplayObject" for ci in self.w.chain(name)):
+            return None
+        return "content" if target.name in self.content_fields(m.owner) else None
+
+    def is_shown_field(self, target):
+        return self.shown_kind(target) is not None
 
     SHOWN_STORE = {"Number": "num", "int32_t": "int", "uint32_t": "uint", "bool": "bool"}
 
@@ -845,8 +881,17 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
         (T_HitBoxKept)"""
         owner = self.cls.name if target.kind == "Name" else self.expr(target.object).t
         field = re.search(r"->([A-Za-z_][A-Za-z_0-9]*)$", target_c)
+        content = self.shown_kind(target) == "content"
         if ct in self.SHOWN_STORE and field and owner in self.w.classes:
-            return "as3_shown_%s(&%s, offsetof(%s, %s), %s)" % (self.SHOWN_STORE[ct], target_c, self.ctype(owner).rstrip(" *"), field.group(1), value_c)
+            return "as3_shown_%s(&%s, offsetof(%s, %s)%s, %s)" % (
+                self.SHOWN_STORE[ct], target_c, self.ctype(owner).rstrip(" *"), field.group(1), " - 1" if content else "", value_c)
+        if field and self.FIELD_OBJECT.match(target_c):
+            obj = target_c[:field.start()]
+            obj = "AS3_SHOWN_IN(%s)" % obj if content else obj
+            if ct == "Any":
+                return "as3_shown_any(%s, %s)" % (obj, store)
+            if ct.endswith("*"):
+                return "(%s)as3_shown_ptr(%s, %s)" % (ct, obj, store)
         return "(as3_shown(NULL), %s)" % store
 
     # the object of a field store, as2c's own C for it: self, a local, or AS3_NN(T *, local) (no side effects)

@@ -1,0 +1,8 @@
+A=t&SA=f&SV=f&EV=t&MP3=f&AE=f&VE=f&ACC=f&PR=f&SP=f&SB=f&DEB=f&V=3DS%2011%2C0%2C0%2C0&M=as2c%203DS&R=400x240&DP=132&COL=color&AR=1.0&OS=3DS&L=en&IME=f&PT=StandAlone&AVD=t&LFD=f&TLS=f&ML=
+true false false false false false 32
+true true true
+false
+true 0.5 0 false
+onLoad settingsManager false
+true true true true true
+null 0 2.1

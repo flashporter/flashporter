@@ -316,6 +316,9 @@ const char *as3_embed_rel(const char *name);
 void NativeGc_frameEnd(void);
 void NativeGc_markBegin(void);
 void NativeGc_markEnd(void);
+/* flash.system.System's memory numbers, in bytes */
+Number NativeGc_memoryUsed(void);
+Number NativeGc_memoryTaken(void);
 /* files for the AS3 library (tools/as2c/lib_native/NativeFile.as): the game's own files (Embed_root) and
    its saved data (As3_dataRoot: the console's folder of the game, set by the platform) */
 extern const char *Embed_root; /* the folder the game's files are in (the platform sets it; flash.c's default "assets") */
@@ -964,6 +967,7 @@ As3List *Xml_child(const As3Xml *x, const char *name);
 /* as2c (Emitter.xml_lists): Xml_child(x, name)'s length and its item i (NULL: there is none), without the list */
 int32_t Xml_childCount(const As3Xml *x, const char *name);
 As3Xml *Xml_childAt(const As3Xml *x, const char *name, int32_t i);
+As3Xml *Xml_childMade(As3Xml *x, const char *name); /* x.name.child = v: the first child called name, made when there is none */
 /* E4X xml.name = value: the children called name are replaced by value (an XML, an XMLList, or text:
    one <name> element with that text); "@attr" sets an attribute. Returns value. */
 Any Xml_setChild(As3Xml *x, const char *name, Any value);
@@ -1096,6 +1100,10 @@ int32_t NativeFile_sizeOf(const char *path); /* a file of the game's own data: i
 int32_t NativeFile_textBytes(const char *text);
 bool NativeFile_readPart(const char *path, uint32_t at, As3Bytes *into, uint32_t offset, uint32_t n);
 As3Bytes *NativeFile_readBytes(const char *path); /* a file of the game's own data, whole and binary (URLStream) */
+As3Bytes *NativeFile_readDataBytes(const char *name); /* a file of the data folder with any bytes in it (File, FileStream) */
+bool NativeFile_writeDataBytes(const char *name, As3Bytes *bytes);
+int32_t NativeFile_dataSize(const char *name); /* -1: there is none */
+const char *NativeFile_dataNames(void); /* the names of all of them, a line each */
 Any Embed_object(const char *embedName); /* new EmbeddedImage(): a Bitmap */
 /* a class by name (getDefinitionByName, the library's Error classes) */
 const As3Class *as3_class_named(const char *name);
@@ -1274,6 +1282,10 @@ Any dyn_index_set_in(const As3Class *scope, Any object, Any key, Any value);
 Any dyn_call_index_in(const As3Class *scope, Any object, Any key, int argc, const Any *argv); /* object[key](...) */
 bool dyn_has_in(const As3Class *scope, Any object, Any name);
 Any dyn_get(Any object, const char *name);
+/* p.@name, p.@name = value and p..name of a flash.utils.Proxy */
+Any as3_proxyAttribute(Any proxy, const char *name);
+Any as3_proxySetAttribute(Any proxy, const char *name, Any value);
+Any as3_proxyDescendants(Any proxy, const char *name);
 Any dyn_set(Any object, const char *name, Any value);
 Any dyn_callv(Any object, const char *name, int argc, const Any *argv);
 #define dyn_call(object, name, argc, ...) dyn_callv(object, name, argc, (Any[]){ANY_UNDEF, ##__VA_ARGS__} + 1)
@@ -1336,8 +1348,8 @@ Any as3_undefined_owner(Any self, const char *name); /* whose property an assign
 void as3_dstack_push(Any v);
 Any as3_dstack_pop(void);
 Any as3_global(void);
-/* lib EventDispatcher (lib_native/NativeError.as): an error no listener caught; Flash Player goes on */
-void NativeError_uncaught(Any error);
+/* lib NativeError (lib_native/NativeErrorLog.as): an error nothing caught; Flash Player goes on */
+void NativeErrorLog_uncaught(Any error);
 /* Flash: a property or method of null -> TypeError #1009 (thrown: a try, or the event dispatch, catches
    it; Flash Player goes on). The translated program checks every object it reads a member of
    (as2c, translated mode): AS3_NN on the object, AS3_SELF at the top of every instance method. */
@@ -1366,14 +1378,15 @@ extern int32_t as3_argc;
    what was measured of the display tree holds while it stays the same (DisplayObject.hitTestObject). The number is counted
    after the new value is there: `x = hitTestObject(o) ? 1 : 2` measures before it. The last AS3_SHOWN_LOG objects written are
    kept (as3_shownLog at the number's place): a box that none of them can move is not measured again (DisplayObject.boxHolds).
-   NULL: anything may have changed (a child, a picture, a Graphics). The addresses are kept inverted: the collector does
-   not find them here and the list holds no object. One that dies before it was looked at (as3_shownRead) becomes NULL (as3gc.c). */
+   An address with its lowest bit set: not the object's place but its content changed (its picture, its size, its children). NULL:
+   anything may have changed (a picture disposed of). The addresses are kept inverted: the collector does not find them here and the
+   list holds no object. One that dies before it was looked at (as3_shownRead) becomes AS3_SHOWN_GONE (as3gc.c). */
+#define AS3_SHOWN_GONE ((uintptr_t)2)
 extern uint32_t as3_displayStamp;
 enum { AS3_SHOWN_LOG = 1024 };
 extern uintptr_t as3_shownLog[AS3_SHOWN_LOG]; /* ~address */
 extern uint32_t as3_shownRead; /* the stamp of the last look (GraphicsRaster.displayStamp) */
-extern bool as3_shownWhole[AS3_SHOWN_LOG]; /* not one of its numbers: anything of that object may have changed */
-static inline void as3_shown_log(const void *object) { as3_displayStamp++; as3_shownLog[as3_displayStamp % AS3_SHOWN_LOG] = ~(uintptr_t)object; as3_shownWhole[as3_displayStamp % AS3_SHOWN_LOG] = false; }
+static inline void as3_shown_log(const void *object) { as3_displayStamp++; as3_shownLog[as3_displayStamp % AS3_SHOWN_LOG] = ~(uintptr_t)object; }
 /* An object is in the list once between two looks, not once a write: Alter writes 6000 numbers a frame, mostly x and y of the same few
    hundred objects, the list ran over two or three times a frame and every box was measured again (2026-12-23) */
 typedef struct { uintptr_t object; uint32_t read; } As3ShownOnce; /* ~address; as3_shownRead when it was listed */
@@ -1388,7 +1401,13 @@ static inline void as3_shown(const void *object)
 	once->read = as3_shownRead;
 	as3_shown_log(object);
 }
-/* (at: the field's place in its object) */
+/* the content of the object changed */
+static inline void as3_shown_in(const void *object) { as3_shown((const char *)object + 1); }
+/* a pointer or an Any stored in a field of `object`, then the note (C evaluates both arguments first). object: with AS3_SHOWN_IN for its content */
+#define AS3_SHOWN_IN(object) ((const char *)(object) + 1)
+static inline void *as3_shown_ptr(const void *object, const void *stored) { as3_shown(object); return (void *)(uintptr_t)stored; }
+static inline Any as3_shown_any(const void *object, Any stored) { as3_shown(object); return stored; }
+/* (at: the field's place in its object; one less: a note about its content) */
 #define AS3_SHOWN(p, at) as3_shown((const char *)(p) - (at))
 static inline Number as3_shown_num(Number *p, size_t at, Number v) { if (*p != v) { AS3_SHOWN(p, at); } *p = v; return v; }
 static inline int32_t as3_shown_int(int32_t *p, size_t at, int32_t v) { if (*p != v) { AS3_SHOWN(p, at); } *p = v; return v; }

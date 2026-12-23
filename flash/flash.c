@@ -1156,6 +1156,122 @@ static IRect clip(Rectangle r, int32_t w, int32_t h)
 	return c;
 }
 
+/* flash.h: getPixels, setPixels, getVector, setVector (CLOP, Run 3, Fire Particles; 2026-12-23) */
+static uint32_t *pixels_row(BitmapData *self, IRect r, int32_t y)
+{
+	return self->pixels + (size_t)y * (size_t)self->width + (size_t)r.x0;
+}
+
+static uint32_t bulk_order(const As3Bytes *b, uint32_t p)
+{
+	return as3_streq(b->endian, "littleEndian") ? p : (p << 24 | (p & 0xFF00u) << 8 | (p >> 8 & 0xFF00u) | p >> 24); /* (this machine is little-endian) */
+}
+
+void BitmapData_copyPixelsToByteArray(BitmapData *self, Rectangle rect, As3Bytes *data)
+{
+	BITMAP_READ(self);
+	BITMAP_SETTLE(self);
+	const IRect r = clip(rect, self->width, self->height);
+	const int32_t w = r.x1 - r.x0, h = r.y1 - r.y0;
+	if (w <= 0 || h <= 0) {
+		return;
+	}
+	const uint32_t bytes = (uint32_t)w * 4u;
+	if (data->length < data->position + bytes * (uint32_t)h) {
+		As3Bytes_set_length(data, data->position + bytes * (uint32_t)h);
+	}
+	uint32_t *row = as3_alloc_atomic(bytes);
+	for (int32_t y = r.y0; y < r.y1; y++) {
+		const uint32_t *from = pixels_row(self, r, y);
+		for (int32_t x = 0; x < w; x++) {
+			row[x] = bulk_order(data, self->transparent && from[x] >> 24 == 0 ? 0 : from[x]); /* (BitmapData_getPixel32) */
+		}
+		As3Bytes_copyIn(data, data->position, row, bytes);
+		data->position += bytes;
+	}
+}
+
+As3Bytes *BitmapData_getPixels(BitmapData *self, Rectangle rect)
+{
+	As3Bytes *out = As3Bytes_new();
+	BitmapData_copyPixelsToByteArray(self, rect, out);
+	return out;
+}
+
+void BitmapData_setPixels(BitmapData *self, Rectangle rect, As3Bytes *bytes)
+{
+	const IRect r = clip(rect, self->width, self->height);
+	const int32_t w = r.x1 - r.x0;
+	if (w <= 0 || r.y1 <= r.y0) {
+		return;
+	}
+	BITMAP_SETTLE(self);
+	const uint32_t before = self->gen;
+	BITMAP_WRITTEN(self);
+	BitmapData_changedIn(self, before, r.x0, r.y0, r.x1, r.y1);
+	self->solid = false;
+	const uint32_t full = self->transparent ? 0 : 0xFF000000u;
+	for (int32_t y = r.y0; y < r.y1; y++) {
+		uint32_t *to = pixels_row(self, r, y);
+		const uint32_t left = As3Bytes_get_bytesAvailable(bytes) / 4u;
+		const uint32_t n = left < (uint32_t)w ? left : (uint32_t)w;
+		As3Bytes_copyOut(bytes, bytes->position, to, n * 4u);
+		bytes->position += n * 4u;
+		for (uint32_t x = 0; x < n; x++) {
+			to[x] = bulk_order(bytes, to[x]) | full;
+		}
+		if (n < (uint32_t)w) {
+			(void)As3Bytes_readUnsignedInt(bytes); /* EOFError #2030, what was there is written */
+			return;
+		}
+	}
+}
+
+As3List *BitmapData_getVector(BitmapData *self, Rectangle rect)
+{
+	BITMAP_READ(self);
+	BITMAP_SETTLE(self);
+	const IRect r = clip(rect, self->width, self->height);
+	const int32_t w = r.x1 - r.x0, h = r.y1 - r.y0;
+	if (w <= 0 || h <= 0) {
+		return List_newUints();
+	}
+	As3List *out = List_filledUints(w * h, any_num(0));
+	uint32_t i = 0;
+	for (int32_t y = r.y0; y < r.y1; y++) {
+		const uint32_t *from = pixels_row(self, r, y);
+		for (int32_t x = 0; x < w; x++, i++) {
+			List_set(out, (int32_t)i, any_num(self->transparent && from[x] >> 24 == 0 ? 0 : from[x]));
+		}
+	}
+	return out;
+}
+
+void BitmapData_setVector(BitmapData *self, Rectangle rect, As3List *colors)
+{
+	const IRect r = clip(rect, self->width, self->height);
+	const int32_t w = r.x1 - r.x0;
+	if (w <= 0 || r.y1 <= r.y0) {
+		return;
+	}
+	if ((uint64_t)colors->length < (uint64_t)w * (uint64_t)(r.y1 - r.y0)) {
+		as3_throw(as3_make_error("RangeError", "Error #2006: The supplied index is out of bounds.", 2006));
+	}
+	BITMAP_SETTLE(self);
+	const uint32_t before = self->gen;
+	BITMAP_WRITTEN(self);
+	BitmapData_changedIn(self, before, r.x0, r.y0, r.x1, r.y1);
+	self->solid = false;
+	const uint32_t full = self->transparent ? 0 : 0xFF000000u;
+	uint32_t i = 0;
+	for (int32_t y = r.y0; y < r.y1; y++) {
+		uint32_t *to = pixels_row(self, r, y);
+		for (int32_t x = 0; x < w; x++, i++) {
+			to[x] = AS3_UINT(any_to_num(List_get(colors, (int32_t)i))) | full;
+		}
+	}
+}
+
 static void BitmapData_fillRect_impl(BitmapData *self, Rectangle rect, uint32_t color)
 {
 	BITMAP_PIXELS(self);
@@ -5096,18 +5212,69 @@ void Embed_forget(void)
 }
 
 
-/* BitmapData.hitTest(firstPoint, firstAlphaThreshold, secondObject:Point): is the
-   pixel of the bitmap under secondObject at least as opaque as the threshold */
-bool BitmapData_hitTest(const BitmapData *self, Point firstPoint, uint32_t firstAlphaThreshold, Point secondPoint)
+/* the pixels of a row that are at least as opaque as `least`; a picture without alpha is solid */
+static inline bool hit_pixel(const BitmapData *b, int32_t x, int32_t y, uint32_t least)
 {
-	BITMAP_SETTLE(self);
-	BITMAP_READ(self);
-	int32_t x = (int32_t)as3_floor(secondPoint.x - firstPoint.x), y = (int32_t)as3_floor(secondPoint.y - firstPoint.y);
-	if (x < 0 || y < 0 || x >= self->width || y >= self->height) {
+	return !b->transparent || b->pixels[(size_t)y * b->width + x] >> 24 >= least;
+}
+
+/* BitmapData.hitTest(firstPoint, firstAlphaThreshold, secondObject, secondPoint, secondAlphaThreshold): does the picture, its corner at firstPoint,
+   have a pixel at least as opaque as the threshold under a Point, in a Rectangle, or where another picture (a BitmapData or a Bitmap, its corner at
+   secondPoint) has one. ADAPTATION: a second threshold of 0 (also one left out) is 1, Flash's own default */
+bool BitmapData_hitTest(const BitmapData *self, Point firstPoint, uint32_t firstAlphaThreshold, Any second, Point secondPoint, uint32_t secondAlphaThreshold)
+{
+	if (self == NULL || self->width <= 0 || self->height <= 0) {
 		return false;
 	}
-	uint32_t alpha = self->transparent ? self->pixels[y * self->width + x] >> 24 : 255;
-	return alpha >= firstAlphaThreshold;
+	const BitmapData *other = NULL;
+	Number left, top, right, bottom;
+	secondAlphaThreshold = secondAlphaThreshold == 0 ? 1 : secondAlphaThreshold;
+	if (second.tag == ANY_T_POINT) {
+		left = as3_floor(((const Point *)second.u.p)->x - firstPoint.x);
+		top = as3_floor(((const Point *)second.u.p)->y - firstPoint.y);
+		right = left + 1;
+		bottom = top + 1;
+	} else if (second.tag == ANY_T_RECT) {
+		const Rectangle *r = second.u.p;
+		left = as3_floor(r->x - firstPoint.x);
+		top = as3_floor(r->y - firstPoint.y);
+		right = -as3_floor(-(r->x + r->width - firstPoint.x));
+		bottom = -as3_floor(-(r->y + r->height - firstPoint.y));
+	} else {
+		if (second.tag == ANY_T_OBJ && second.u.p != NULL && ((const As3Object *)second.u.p)->klass != &BitmapData_class) {
+			second = dyn_get(second, "bitmapData");
+		}
+		if (second.tag != ANY_T_OBJ || second.u.p == NULL || ((const As3Object *)second.u.p)->klass != &BitmapData_class) {
+			return false;
+		}
+		other = second.u.p;
+		left = as3_floor(secondPoint.x - firstPoint.x);
+		top = as3_floor(secondPoint.y - firstPoint.y);
+		right = left + other->width;
+		bottom = top + other->height;
+	}
+	Number ox = left, oy = top;
+	left = left < 0 ? 0 : left;
+	top = top < 0 ? 0 : top;
+	right = right > self->width ? self->width : right;
+	bottom = bottom > self->height ? self->height : bottom;
+	if (!(left < right && top < bottom)) {
+		return false; /* they do not meet: no pixel is read (a picture on the GPU stays there) */
+	}
+	BITMAP_SETTLE(self);
+	BITMAP_READ(self);
+	if (other != NULL) {
+		BITMAP_SETTLE(other);
+		BITMAP_READ(other);
+	}
+	for (int32_t y = (int32_t)top; y < (int32_t)bottom; y++) {
+		for (int32_t x = (int32_t)left; x < (int32_t)right; x++) {
+			if (hit_pixel(self, x, y, firstAlphaThreshold) && (other == NULL || hit_pixel(other, x - (int32_t)ox, y - (int32_t)oy, secondAlphaThreshold))) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 Rectangle BitmapData_getColorBoundsRect(const BitmapData *self, uint32_t mask, uint32_t color, bool findColor)
@@ -5278,6 +5445,28 @@ static Any dyn_scroll(void *self, int argc, const Any *argv)
 	return ANY_UNDEF;
 }
 
+static Any dyn_getPixels(void *self, int argc, const Any *argv)
+{
+	return any_obj(BitmapData_getPixels(self, *(Rectangle *)arg_object(argc, argv, 0, "rect")));
+}
+
+static Any dyn_setPixels(void *self, int argc, const Any *argv)
+{
+	BitmapData_setPixels(self, *(Rectangle *)arg_object(argc, argv, 0, "rect"), arg_object(argc, argv, 1, "data"));
+	return ANY_UNDEF;
+}
+
+static Any dyn_getVector(void *self, int argc, const Any *argv)
+{
+	return any_obj(BitmapData_getVector(self, *(Rectangle *)arg_object(argc, argv, 0, "rect")));
+}
+
+static Any dyn_setVector(void *self, int argc, const Any *argv)
+{
+	BitmapData_setVector(self, *(Rectangle *)arg_object(argc, argv, 0, "rect"), arg_object(argc, argv, 1, "data"));
+	return ANY_UNDEF;
+}
+
 static Any dyn_fillRect(void *self, int argc, const Any *argv)
 {
 	BitmapData_fillRect(self, *(Rectangle *)arg_object(argc, argv, 0, "rect"), arg_uint(argc, argv, 1));
@@ -5369,7 +5558,42 @@ static Any dyn_getColorBoundsRect(void *self, int argc, const Any *argv)
 	return any_rect(Rectangle_alloc(out.x, out.y, out.width, out.height)); /* (not &out: it is gone after the return) */
 }
 
+static Any dyn_hitTest(void *self, int argc, const Any *argv)
+{
+	const Point *first = arg_object(argc, argv, 0, "firstPoint"), *second = any_to_obj(arg(argc, argv, 3));
+	return any_bool(BitmapData_hitTest(self, *first, arg_uint(argc, argv, 1), arg(argc, argv, 2), second != NULL ? *second : (Point){0, 0},
+		argc > 4 ? arg_uint(argc, argv, 4) : 1));
+}
+
+static Any dyn_applyFilter(void *self, int argc, const Any *argv)
+{
+	const BitmapData *source = arg_object(argc, argv, 0, "sourceBitmapData");
+	const Rectangle *rect = arg_object(argc, argv, 1, "sourceRect");
+	const Point *dest = arg_object(argc, argv, 2, "destPoint");
+	BitmapData_applyFilter(self, source, *rect, *dest, arg(argc, argv, 3));
+	return ANY_UNDEF;
+}
+
+static Any dyn_noise(void *self, int argc, const Any *argv)
+{
+	BitmapData_noise(self, arg_int(argc, argv, 0), argc > 1 ? arg_uint(argc, argv, 1) : 0, argc > 2 ? arg_uint(argc, argv, 2) : 255,
+		argc > 3 ? arg_uint(argc, argv, 3) : 7, argc > 4 && any_to_bool(arg(argc, argv, 4)));
+	return ANY_UNDEF;
+}
+
+/* lock, unlock */
+static Any dyn_nothing(void *self, int argc, const Any *argv)
+{
+	(void)self, (void)argc, (void)argv;
+	return ANY_UNDEF;
+}
+
 static const As3MethodInfo bitmapDataMethods[] = {
+	{"hitTest", (void *)BitmapData_hitTest, dyn_hitTest, false, 5, 0},
+	{"applyFilter", (void *)BitmapData_applyFilter, dyn_applyFilter, false, 4, 0},
+	{"noise", (void *)BitmapData_noise, dyn_noise, false, 5, 0},
+	{"lock", (void *)dyn_nothing, dyn_nothing, false, 0, 0},
+	{"unlock", (void *)dyn_nothing, dyn_nothing, false, 1, 0},
 	{"getColorBoundsRect", (void *)BitmapData_getColorBoundsRect, dyn_getColorBoundsRect, false, 3, 0},
 	{"threshold", (void *)BitmapData_threshold, dyn_threshold, false, 8, 0},
 	{"paletteMap", (void *)BitmapData_paletteMap, dyn_paletteMap, false, 7, 0},
@@ -5383,6 +5607,10 @@ static const As3MethodInfo bitmapDataMethods[] = {
 	{"getPixel32", (void *)BitmapData_getPixel32, dyn_getPixel32, false, 2, 0},
 	{"setPixel", (void *)BitmapData_setPixel, dyn_setPixel, false, 3, 0},
 	{"setPixel32", (void *)BitmapData_setPixel32, dyn_setPixel32, false, 3, 0},
+	{"getPixels", (void *)BitmapData_getPixels, dyn_getPixels, false, 1, 0},
+	{"setPixels", (void *)BitmapData_setPixels, dyn_setPixels, false, 2, 0},
+	{"getVector", (void *)BitmapData_getVector, dyn_getVector, false, 1, 0},
+	{"setVector", (void *)BitmapData_setVector, dyn_setVector, false, 2, 0},
 	{"scroll", (void *)BitmapData_scroll, dyn_scroll, false, 2, 0},
 	{"fillRect", (void *)BitmapData_fillRect, dyn_fillRect, false, 2, 0},
 	{"copyPixels", (void *)BitmapData_copyPixels, dyn_copyPixels, false, 6, 0},

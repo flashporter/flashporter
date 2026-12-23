@@ -1,0 +1,23 @@
+[one two-three four\n] [five] complete
+[one two-] [three ] [four\n] [five] complete
+[one ] insufficientWidth
+[one ] [two] [-] [thr] [ee ] [fou] [r\n] [fiv] [e] complete
+null true null
+true true true true true
+ink true true true true
+true true true
+dd ee true
+7 true true true true true -12
+true 100 -1 CD
+valid null
+invalid true axyz 4
+ax yz 2 axyz 4
+3 2 true
+4 true
+true valid 9 true
+static null null
+4 5 7 4
+2184 false
+null insufficientWidth
+true 8
+1 true here

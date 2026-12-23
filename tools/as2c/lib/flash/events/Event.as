@@ -26,6 +26,7 @@ package flash.events
 		public static const ENTER_FRAME:String = "enterFrame";
 		public static const EXIT_FRAME:String = "exitFrame";
 		public static const FRAME_CONSTRUCTED:String = "frameConstructed";
+		public static const FRAME_LABEL:String = "frameLabel";
 		public static const FULLSCREEN:String = "fullScreen";
 		public static const ID3:String = "id3";
 		public static const INIT:String = "init";
@@ -39,6 +40,7 @@ package flash.events
 		public static const SELECT:String = "select";
 		public static const SOUND_COMPLETE:String = "soundComplete";
 		public static const UNLOAD:String = "unload";
+		public static const VIDEO_FRAME:String = "videoFrame";
 
 		public var type:String;
 		public var bubbles:Boolean;

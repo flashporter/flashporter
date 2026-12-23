@@ -4,6 +4,7 @@ for a game folder next to it (its ActionScript, assets and port.json):
 
   python tools/port.py --game ../<name> inspect-swf  audit an AVM1 source without generating a game
   python tools/port.py --game ../<name> gen      as2c -> generated/game/gen
+  python tools/port.py --game ../<name> faults   what will be slow, missing or unlike Flash, from the code alone (gen tells it too)
   python tools/port.py --game ../<name> check    gen + rules + assets + PC build + run -> build/translated/out/*.png
   python tools/port.py --game ../<name> build    3DS build -> release/<name>.3dsx
   python tools/port.py --game ../<name> web      browser build (Emscripten) -> build/translated/web/index.html
@@ -110,6 +111,10 @@ def run(cmd, **kw):
 
 def sdk():
     return Path(os.environ.get("DEVKITPRO") or CFG.get("devkitpro", "C:/devkitPro"))
+
+
+# flash/net_socket.c: Winsock is a library of its own for MinGW (Visual Studio's compiler is told in the source)
+SOCKETS = ["-lws2_32"] if os.name == "nt" else []
 
 
 def exe(p):
@@ -940,22 +945,39 @@ def embedded_stubs(src):
     return out
 
 
-def translated_movies():
-    """port.json "translated": {"movies": {"url": "path/to/child.swf"}}: SWFs the game loads with Loader.load.
-    Each is exported (tools/as3export) to build/movies/<class>, and a class LoadedMovie_<url> extending its
-    document class is written beside them: Loader.load(url) makes one as the loaded content.
-    -> [(library folder, root class name)]"""
-    movies = TCFG.get("movies") or {}
-    if not movies:
-        return []
-    loaders = BUILD / "movies" / "_loaders"
-    loaders.mkdir(parents=True, exist_ok=True)
-    out = [(loaders, None)]
-    for url, path in sorted(movies.items()):
+def movie_list():
+    """port.json "translated": {"movies"} as [(number, wrapper class, SWF path)]: the number is the movie's part of
+    its character ids (SwfTimeline.MOVIE * number; 0 is the game's own SWF), its timeline is in
+    movie_folder(wrapper class)"""
+    out = []
+    for n, (url, path) in enumerate(sorted((TCFG.get("movies") or {}).items()), 1):
         swf = ROOT / path
         if not swf.is_file():
             fail("port.json translated.movies: %s does not exist" % swf)
-        name = movie_class_name(url)
+        out.append((n, movie_class_name(url), swf))
+    return out
+
+
+def movie_folder(name):
+    """where a loaded SWF's timeline.bin, pictures and sounds are in the game's files (SwfTimeline.addMovie)"""
+    return "_swf/movies/%s/" % name
+
+
+def translated_movies():
+    """port.json "translated": {"movies": {"url": "path/to/child.swf"}}: SWFs the game loads with Loader.load.
+    Each is exported (tools/as3export) to build/movies/<class>, and a class LoadedMovie_<url> is written beside
+    them: its static `document` is the SWF's document class, which Loader.load(url) makes as the loaded content,
+    and it hooks the SWF's own timeline in (tools/swftimeline/symbols.py movie_hooks), which cmd_assets exports.
+    -> [(library folder, root class name)]"""
+    movies = movie_list()
+    if not movies:
+        return []
+    sys.path.insert(0, str(ENG / "tools/swftimeline"))
+    import symbols
+    loaders = BUILD / "movies" / "_loaders"
+    loaders.mkdir(parents=True, exist_ok=True)
+    out = [(loaders, None)]
+    for number, name, swf in movies:
         scripts = BUILD / "movies" / name
         export_movie(swf, scripts)
         doc = None
@@ -969,11 +991,16 @@ def translated_movies():
                 break
         if doc is None:
             fail("port.json translated.movies: %s has no document class ([SWF] metadata) after export" % swf)
-        imports = "\timport %s;\n\n" % doc if "." in doc else ""
-        wrapper = ("// written by port.py from port.json translated.movies: do not edit\n"
-                   "package\n{\n%s\tpublic class %s extends %s\n\t{\n"
-                   "\t\tpublic function %s()\n\t\t{\n\t\t\tsuper();\n\t\t}\n\t}\n}\n"
-                   % (imports, name, doc.split(".")[-1], name))
+        short = doc.split(".")[-1]
+        hook_imports, hooks = symbols.movie_hooks(swf, scripts, short, number, movie_folder(name))
+        imports = (["\timport %s;" % doc] if "." in doc else []) + hook_imports
+        # not a subclass of the document class: Loader makes the document class itself, so the content is what
+        # Flash gives (getQualifiedClassName(loader.content) is the SWF's class, not LoadedMovie_...)
+        wrapper = "\n".join(["// written by port.py from port.json translated.movies: do not edit", "package", "{",
+                              *imports, "", "\tpublic class %s" % name, "\t{",
+                              "\t\t// the SWF's document class: Loader makes one as the loaded content",
+                              "\t\tpublic static var document:Class = %s;" % short, "", *hooks,
+                              "\t}", "}", ""])
         write_if_changed(loaders / (name + ".as"), wrapper)
         out.append((scripts, name))
     return out
@@ -1097,7 +1124,7 @@ BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", 
                 "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"]
 
 
-def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, languages=(), url=None, clock=None):
+def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, languages=(), url=None, clock=None, network=False, capture=False):
     """generated/game/flash_game.c: Flash_game (platform/flash/flash_port.h)"""
     lines = ["/* written by tools/port.py --mode translated from the [SWF] metadata and port.json: do not edit */",
              '#include "platform/flash/flash_port.h"', ""]
@@ -1136,10 +1163,11 @@ def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, scr
         # port/lang: code, name, ..., NULL (flash_port.h Flash_game.languages)
         lines.append("static const char *const languages[] = {%s, NULL};" % ", ".join(
             "%s, %s" % (c_string(code), c_string(name)) for code, name in languages))
-    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s, %s, %s, %s, %s};' % (
+    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s};' % (
         title.replace('"', "'"), doc, w, h, color, float(fps), key_ref, focus_c, "clickOnRelease" if release else "NULL",
         "false" if touch.get("cursor", True) else "true", "true" if screens == "tall" else "false",
-        "languages" if languages else "NULL", c_string(url) if url else "NULL", "true" if clock else "false"))
+        "languages" if languages else "NULL", c_string(url) if url else "NULL", "true" if clock else "false",
+        "true" if network else "false", "true" if capture else "false"))
     return "\n".join(lines) + "\n"
 
 
@@ -1415,12 +1443,68 @@ def as2c_command(src, libraries, out):
             roots.append("SwfSymbols")
     if avm1_player():
         # AVM1 resolves the class by name. Use the same serializer and save folder as AS3.
-        roots += ["SharedObject", "Date", "BlurFilter", "GlowFilter", "DropShadowFilter", "BevelFilter", "ColorMatrixFilter"]
+        roots += ["SharedObject", "Date", "BlurFilter", "GlowFilter", "DropShadowFilter", "BevelFilter", "ColorMatrixFilter", "Avm1Flash"]
     if roots:
         # port.json "translated": {"keep": [class names]}: classes the original SWF had that the code
         # reaches only by a name made at run time (gen_report.txt lists such lookups)
         cmd += ["--roots", *roots, *TCFG.get("keep", [])]
     return cmd
+
+
+def document_of(src):
+    """(class, width, height, colour, frame rate) of the game, or None (after as2c_command, which may write the class)"""
+    if TCFG.get("document"):
+        d = TCFG["document"]
+        raw_color = d.get("color", "000000")
+        if isinstance(raw_color, int) and not isinstance(raw_color, bool):
+            color = raw_color & 0xFFFFFF
+        else:
+            text_color = str(raw_color).strip()
+            if text_color.startswith("#"):
+                text_color = text_color[1:]
+            if text_color.lower().startswith("0x"):
+                text_color = text_color[2:]
+            try:
+                color = int(text_color, 16) & 0xFFFFFF
+            except ValueError:
+                fail("port.json translated.document.color: not a colour (%r)" % (raw_color,))
+        return (d["class"], int(d["width"]), int(d["height"]), color, float(d.get("frameRate", 30)))
+    doc = swf_document(src)
+    if doc is None and timeline_swf() and (BUILD / "swf_symbols").is_dir():
+        # the document class written for a SWF that links none (as2c_command, symbols.root_source)
+        doc = swf_document(BUILD / "swf_symbols")
+    return doc
+
+
+def fault_options(doc, file):
+    """as2c.py: tell what will be slow, missing or unlike Flash on the 3DS (tools/as2c/faults.py)"""
+    return ["--faults", file, "--game", ROOT] + (["--stage", "%g,%g,%g" % (doc[1], doc[2], doc[4])] if doc else [])
+
+
+def avm1_faults(file):
+    """the same for an ActionScript 1 or 2 game (tools/avm1/avm1_faults.py)"""
+    run([sys.executable, ENG / "tools/avm1/avm1_faults.py", avm1_source(), "--game", ROOT, "--json", file])
+
+
+def print_faults(file, level, most):
+    sys.path.insert(0, str(ENG / "tools/as2c"))
+    import faults
+    found = faults.read(file)
+    print("\n".join([faults.head("faults on the 3DS", found)] + faults.lines(found, level, most)))
+
+
+def cmd_faults(a):
+    """what will be slow, missing or unlike Flash on the 3DS: the translator's report alone, nothing is written into the game"""
+    src, libraries = tr_sources()
+    file = Path(a.faults_json).resolve() if a.faults_json else BUILD / "faults.json"
+    if avm1_player():
+        avm1_faults(file)
+    else:
+        tmp = BUILD / "faults"
+        cmd = as2c_command(src, libraries, tmp)
+        run(cmd + fault_options(document_of(src), file) + ["--faults-only"])
+        shutil.rmtree(tmp, ignore_errors=True)
+    print_faults(file, a.level, 0 if a.all else 4)
 
 
 def cmd_lang_scan(_a):
@@ -1487,29 +1571,11 @@ def cmd_gen(_a):
     if lang_tables():
         # the game's texts by id: the console's wording and other languages (tools/as2c/lang.py; guide 7.2)
         cmd += ["--lang", LANG]
-    run(cmd)
     # the document before anything is put in place: a missing [SWF] failed AFTER the new C was copied
     # into game/gen, which then did not go with the old flash_game.c (audit F3DS-03, 2026-11-26)
-    doc = swf_document(src)
-    if TCFG.get("document"):
-        d = TCFG["document"]
-        raw_color = d.get("color", "000000")
-        if isinstance(raw_color, int) and not isinstance(raw_color, bool):
-            color = raw_color & 0xFFFFFF
-        else:
-            text_color = str(raw_color).strip()
-            if text_color.startswith("#"):
-                text_color = text_color[1:]
-            if text_color.lower().startswith("0x"):
-                text_color = text_color[2:]
-            try:
-                color = int(text_color, 16) & 0xFFFFFF
-            except ValueError:
-                fail("port.json translated.document.color: not a colour (%r)" % (raw_color,))
-        doc = (d["class"], int(d["width"]), int(d["height"]), color, float(d.get("frameRate", 30)))
-    if doc is None and timeline_swf() and (BUILD / "swf_symbols").is_dir():
-        # the document class written for a SWF that links none (as2c_command, symbols.root_source)
-        doc = swf_document(BUILD / "swf_symbols")
+    doc = document_of(src)
+    found = BUILD / "faults.json"
+    run(cmd if avm1_player() else cmd + fault_options(doc, found))
     if doc is None:
         shutil.rmtree(tmp, ignore_errors=True)
         fail("no [SWF] metadata in %s: set port.json \"translated\": {\"document\": {\"class\", \"width\", \"height\", \"color\", \"frameRate\"}}" % src)
@@ -1525,6 +1591,7 @@ def cmd_gen(_a):
         if source is None or timeline_swf() != source:
             fail("The AVM1 player requires the same SWF for its timeline and action tables")
         run([sys.executable, ENG / "tools/avm1/avm1c.py", source, "--symbols", "--native", "--split", "200", "--out", tmp / "movie_actions.c"])
+        avm1_faults(found)
         header = "#define FLASH_AVM1_PLAYER 1\n" + header
     # only files whose text changed get a new time: the build compiles only those again
     new = {f.name for f in tmp.iterdir()}
@@ -1547,11 +1614,12 @@ def cmd_gen(_a):
         keys = list(keys) + [("START", 32, None, None), ("START", 13, None, None)]
     # the top-screen window: port.json "3ds": {"focus"}
     focus = PCFG.get("focus")
-    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, PCFG.get("touch"), PCFG.get("screens"), [(c, n) for c, n, _t in lang_tables()], game_url(), PCFG.get("clock")))
+    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, PCFG.get("touch"), PCFG.get("screens"), [(c, n) for c, n, _t in lang_tables()], game_url(), PCFG.get("clock"), PCFG.get("network"), PCFG.get("capture")))
     report = gen / "gen_report.txt"
     todo = sum(f.read_text(encoding="utf-8", errors="replace").count("AS2C_TODO(\"") for f in gen.glob("*.c"))
     print("gen: %d files, document %s %dx%d, %d AS2C_TODO%s" % (len(new), doc[0], doc[1], doc[2], todo,
           "" if not report.exists() else " (see %s)" % report.relative_to(ROOT)))
+    print_faults(found, 3, 2)
 
 
 def own_asset(rel, f):
@@ -1895,6 +1963,13 @@ def assets_translated():
             continue
         seen_roots.add(lr)
         roots.append(lib)
+    # the SWFs the game loads (port.json "translated": {"movies"}): their exported scripts' embedded pictures,
+    # sounds and data (translated_movies writes them to build/movies/<class>)
+    for _number, name, _swf in movie_list():
+        folder = BUILD / "movies" / name
+        if folder.is_dir() and folder.resolve() not in seen_roots:
+            seen_roots.add(folder.resolve())
+            roots.append(folder)
 
     def rel_of(f, root):
         return f.relative_to(src) if src in f.parents else f.relative_to(package_base(root))
@@ -2018,25 +2093,46 @@ def assets_translated():
         import export_timeline
         import symbols
         tl_sounds = ROOT / "build" / "timeline_sounds"
-        tl_bin = ROMFS / "_swf" / "timeline.bin"
         embedded = [(f, base) for f, base, _folder in embedded_movies(src)]
         # the names the sources got from tools/as3export: an instance is bound to its member by them
         sources = {0: Path(src), **{base: Path(folder) for _f, base, folder in embedded_movies(src)}}
-        tl_deps = ([tl_swf, *(f for f, _base in embedded), *(folder / "names.json" for folder in sources.values()), ROOT / "port.json", ENG / "tools/avm1/swf.py"]
-                   + list((ENG / "tools/swftimeline").glob("*.py"))
-                   + list((ENG / "tools/swfdraw").glob("*.py")))
         # a picture that a language has its own copy of (port/lang/pictures/<code>/_swf/<id>.png) is not cut into tiles
         whole = {int(f.stem) for f in (LANG / "pictures").glob("*/_swf/*.*") if f.stem.isdecimal()}
-        if not tl_bin.is_file() or any(p.is_file() and p.stat().st_mtime > tl_bin.stat().st_mtime for p in tl_deps) or any(
-                (ROMFS / "_swf" / ("%d_0.mask" % n)).is_file() for n in whole):
-            timeline_count = export_timeline.export(tl_swf, ROMFS / "_swf", sounds_dir=tl_sounds,
-                                                    compact=CFG.get("avm1", {}).get("compact", False), whole=whole,
-                                                    more=embedded,
-                                                    screen=(400, 480 if PCFG.get("screens") == "tall" else 240),
-                                                    renamed={base: symbols.new_names(folder) for base, folder in sources.items()})
+        timeline_count = export_timeline.export_once(BUILD / "timeline.json", tl_swf, ROMFS / "_swf", sounds_dir=tl_sounds,
+                                                     compact=CFG.get("avm1", {}).get("compact", False), whole=whole, more=embedded,
+                                                     screen=(400, 480 if PCFG.get("screens") == "tall" else 240),
+                                                     renamed={base: symbols.new_names(folder) for base, folder in sources.items()})
         for snd in sorted(list(tl_sounds.glob("*.mp3")) + list(tl_sounds.glob("*.wav"))) if tl_sounds.is_dir() else []:
             sound_jobs.append((snd, "_swf/sound" + snd.name))
             counts["sounds"] += 1
+    # the SWFs the game loads (port.json "translated": {"movies"}): each one's timeline, pictures and sounds in a
+    # folder of its own, as its character ids are its own (SwfTimeline.addMovie)
+    movies = movie_list()
+    if movies:
+        sys.path.insert(0, str(ENG / "tools/swftimeline"))
+        import export_timeline
+        tl_tools = ([ROOT / "port.json", ENG / "tools/avm1/swf.py"] + list((ENG / "tools/swftimeline").glob("*.py"))
+                    + list((ENG / "tools/swfdraw").glob("*.py")))
+        kept = set()
+        for _number, name, swf in movies:
+            folder = ROMFS / movie_folder(name)
+            kept.add(folder.name)
+            sounds = ROOT / "build" / "movie_sounds" / name
+            bin_ = folder / "timeline.bin"
+            if not bin_.is_file() or any(p.is_file() and p.stat().st_mtime > bin_.stat().st_mtime for p in [swf] + tl_tools):
+                shutil.rmtree(folder, ignore_errors=True)
+                shutil.rmtree(sounds, ignore_errors=True)
+                export_timeline.export(swf, folder, sounds_dir=sounds,
+                                       compact=CFG.get("avm1", {}).get("compact", False))
+            for snd in sorted(list(sounds.glob("*.mp3")) + list(sounds.glob("*.wav"))) if sounds.is_dir() else []:
+                sound_jobs.append((snd, movie_folder(name) + "sound" + snd.name))
+                counts["sounds"] += 1
+        # a movie that port.json no longer names
+        for old in sorted((ROMFS / "_swf" / "movies").iterdir()) if (ROMFS / "_swf" / "movies").is_dir() else []:
+            if old.is_dir() and old.name not in kept:
+                shutil.rmtree(old)
+    elif (ROMFS / "_swf" / "movies").is_dir():
+        shutil.rmtree(ROMFS / "_swf" / "movies")
     # sounds: DSP-ADPCM .dsp files (convert_audio_dsp); the old PCM file of the same sound goes
     todo, seen_todo = [], set()
     for f, name in sound_jobs:
@@ -2305,38 +2401,111 @@ def msvc_env():
     return _msvc_env
 
 
-def compile_changed(pairs, command, how, book, env=None):
+INCLUDE_RE = re.compile(rb'^[ \t]*#[ \t]*include[ \t]+(?:"([^"\n]+)"|<([^>\n]+)>|(\S+))', re.M)
+
+
+def reads_game_first(data):
+    """is game.h the first thing a source reads (only comments above it)? Then the precompiled one can stand for it"""
+    data = data.lstrip()
+    while data.startswith((b"//", b"/*")):
+        end = data.find(b"\n") if data.startswith(b"//") else data.find(b"*/") + 2
+        data = data[end:].lstrip() if end > 1 else b""
+    return data.startswith((b'#include "../game.h"', b'#include "game/game.h"'))
+
+
+class Headers:
+    """which of our headers a file reads, through all its includes (a condition around an include is not looked at: rather one
+    too many), and what they hold. A header of the compiler or of libctru is not ours and not looked at"""
+
+    def __init__(self, roots):
+        self.roots, self.read, self.found = roots, {}, {}
+
+    def look(self, f, data=None):
+        """-> (the hash of f, [the headers it names])"""
+        if f not in self.read:
+            data = f.read_bytes() if data is None else data
+            names = []
+            for own, angle, other in INCLUDE_RE.findall(data):
+                if other:
+                    fail("%s: #include of a macro: compile_changed cannot follow it" % f)
+                h = self.find(f.parent, (own or angle).decode(), bool(own))
+                if h is not None:
+                    names.append(h)
+            self.read[f] = (hashlib.sha1(data).digest(), names)
+        return self.read[f]
+
+    def find(self, folder, name, own):
+        key = (folder if own else None, name)
+        if key not in self.found:
+            places = ([folder] if own else []) + self.roots
+            h = next((d / name for d in places if (d / name).is_file()), None)
+            self.found[key] = Path(os.path.normpath(h)) if h is not None else None
+        return self.found[key]
+
+    def key(self, f, data=None):
+        """a hash of f and of every header behind it"""
+        seen, todo = {f}, [f]
+        while todo:
+            for h in self.look(todo.pop(), data)[1]:
+                if h not in seen:
+                    seen.add(h)
+                    todo.append(h)
+            data = None
+        h = hashlib.sha1()
+        for x in sorted(seen):
+            h.update(str(x).encode() + b"\0" + self.read[x][0])
+        return h.hexdigest()
+
+
+def compile_changed(pairs, command, how, book, env=None, pch=None):
     """compiles the [(source, object)] whose source, headers or way of compiling (`how`: compiler and flags) are not the ones the
     object was made from, as many at a time as there are processors. -> (what the compiler said, [sources that failed])
     By their CONTENT, kept in the file `book`: file times let an old object pass for a new one when an older file was copied
-    over the engine's (2026-12-04). Any header: everything again."""
+    over the engine's (2026-12-04). Headers: those the file reads (Headers), not any: a change in one of flash.c's own parts
+    compiled the 1396 files of Relic of War again (2026-12-23).
+    pch: (the command that makes the precompiled game.h, its files, the command of a source that uses it). A generated file is
+    7 KB and reads game.h, 0.15 of the 0.17 s it takes (cl; GCC 0.26 of 0.31)"""
     from concurrent.futures import ThreadPoolExecutor
-    h = hashlib.sha1(how.encode())
-    # every folder on the include path, and included .inc files: vendor/ was missing, a changed vendor
-    # header left the old objects in the .3dsx (audit DER-01, 2026-11-25)
-    headers = {f for d in ("as3", "flash", "platform", "vendor") for ext in ("*.h", "*.inc") for f in (ENG / d).rglob(ext)}
-    headers |= {f for ext in ("*.h", "*.inc") for f in (TR / "game").rglob(ext)}
-    for f in sorted(headers):
-        h.update(str(f).encode() + b"\0" + hashlib.sha1(f.read_bytes()).digest())
-    common = h.hexdigest()
+    headers = Headers([ENG / "vendor"] + include_roots())
+    # the headers of the game's own port/ folder, for the files merged with its overrides: those are in another folder now, so a header
+    # named beside the override is not found from there (Grow Cube, 2026-12-17)
+    ours = hashlib.sha1(b"".join(str(f).encode() + b"=" + f.read_bytes() for ext in ("*.h", "*.inc") for f in sorted((ROOT / "port").rglob(ext)))).hexdigest()
+    keys, uses = {}, set()
+    for f, o in pairs:
+        data = f.read_bytes()
+        if pch is not None and reads_game_first(data):
+            uses.add(o)
+        keys[o.name] = hashlib.sha1((how + "\0" + headers.key(f, data) + (ours if BUILD / "port" in f.parents else "")).encode()).hexdigest()
     try:
         made = json.loads(book.read_text())
     except (OSError, ValueError):
         made = {}
-    # the headers of the game's own port/ folder: only the files merged with its overrides read them. A changed one left the old
-    # objects in the program (Grow Cube, 2026-12-17)
-    ours = hashlib.sha1(b"".join(str(f).encode() + b"=" + f.read_bytes() for ext in ("*.h", "*.inc") for f in sorted((ROOT / "port").rglob(ext))))
-    keys = {o.name: hashlib.sha1((common + str(f) + (ours.hexdigest() if BUILD / "port" in f.parents else "")).encode() + f.read_bytes()).hexdigest()
-            for f, o in pairs}
+    said, bad = [], []
+    if uses:
+        key = hashlib.sha1((how + "\0" + headers.key(TR / "game" / "game.h")).encode()).hexdigest()
+        if made.get("game.h") != key or not all(f.exists() for f in pch[1]):
+            r = subprocess.run(pch[0], cwd=ROOT, env=env, capture_output=True, text=True, errors="replace")
+            if r.returncode != 0:
+                return (r.stdout or "") + (r.stderr or ""), [TR / "game" / "game.h"]
+            made["game.h"] = key
+            for o in uses:  # (cl: an object belongs to the one header it was made with)
+                made.pop(o.name, None)
     todo = [(f, o) for f, o in pairs if not o.exists() or made.get(o.name) != keys[o.name]]
     for _f, o in todo: # stopped in the middle: these are not made
         made.pop(o.name, None)
     book.write_text(json.dumps(made))
 
-    def one(job):
-        return subprocess.run(command(*job), cwd=ROOT, env=env, capture_output=True, text=True, errors="replace")
+    # the slowest first, by the seconds each took the last time (a new one by its size, near 1 s for 100 KB): one file of 20 s begun
+    # last kept 11 processors waiting
+    took = made.setdefault("seconds", {})
+    todo.sort(key=lambda job: -took.get(job[1].name, job[0].stat().st_size / 1e5))
 
-    said, bad = [], []
+    def one(job):
+        t0 = time.time()
+        r = subprocess.run((pch[2] if job[1] in uses else command)(*job), cwd=ROOT, env=env, capture_output=True, text=True, errors="replace")
+        took[job[1].name] = round(time.time() - t0, 2)
+        return r
+
     with ThreadPoolExecutor(max_workers=int(os.environ.get("PORT_JOBS") or os.cpu_count() or 4)) as pool:
         for (f, o), r in zip(todo, pool.map(one, todo)):
             said.append((r.stdout or "") + (r.stderr or ""))
@@ -2367,8 +2536,16 @@ def cmd_host(_a, overrides=True):
             fail("cl / link not found in the environment of %s" % vcvars())
         pairs = [(f, obj_dir / (obj_name(f) + ".obj")) for f in files]
         objs = [o for _f, o in pairs]
+        # game.h read once (compile_changed); its object holds the debug information of its types: linked too
+        top, head, head_obj = obj_dir / "game_h.c", obj_dir / "game_h.pch", obj_dir / "game_h.obj"
+        if not top.exists():
+            top.write_text('#include "game/game.h"\n')
+        use = '"%s" %s /Fp"%s" ' % (cl, " ".join(flags), head)
         text, bad = compile_changed(pairs, lambda f, o: '"%s" %s /c "%s" /Fo"%s"' % (cl, " ".join(flags), f, o), " ".join([cl] + flags),
-                                    obj_dir / "objects.json", env)
+                                    obj_dir / "objects.json", env, (use + '/Ycgame/game.h /c "%s" /Fo"%s"' % (top, head_obj), [head, head_obj],
+                                                                    lambda f, o: use + '/Yugame/game.h /FIgame/game.h /c "%s" /Fo"%s"' % (f, o)))
+        if head_obj.exists():
+            objs.append(head_obj)
         show_msvc(text)
         if bad:
             build_hints(text)
@@ -2388,7 +2565,7 @@ def cmd_host(_a, overrides=True):
     else:
         flags = ["-std=gnu11", "-fwrapv", "-ffp-contract=off", "-D_DEFAULT_SOURCE", "-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation",
                  "-Wno-override-init", f"-I{vendor}"] + ["-I%s" % d for d in include_roots()]
-        run([cc, *flags, "-o", out, *files, "-lm"])
+        run([cc, *flags, "-o", out, *files, "-lm", *SOCKETS])
     print("BUILT", out)
 
 
@@ -2423,7 +2600,7 @@ def cmd_debug(a):
     else:
         cc = host_compiler()
         run([cc, "-std=gnu11", "-fwrapv", "-ffp-contract=off", "-D_DEFAULT_SOURCE", "-O2" if getattr(a, "opt", False) else "-O0", "-g", "-fsanitize=address", f"-I{vendor}", *["-I%s" % d for d in include_roots()], "-o", out,
-             *files, "-lm"])
+             *files, "-lm", *SOCKETS])
         r = subprocess.run([str(out), *args], cwd=ROOT, capture_output=True, text=True, errors="replace")
     text = (r.stdout or "") + (r.stderr or "")
     keep = [l for l in text.splitlines() if l.strip()]
@@ -2685,7 +2862,13 @@ def cmd_build(_a):
     flags += os.environ.get("PORT_CFLAGS", "").split()  # e.g. -DAS3_GC_CHECK (memory checks, see as3/as3gc.c)
     pairs = [(src, work / (obj_name(src) + ".o")) for src in sources("3ds", True)]
     objects = [o for _f, o in pairs]
-    text, bad = compile_changed(pairs, lambda f, o: [str(cc), *flags, "-c", str(f), "-o", str(o)], " ".join([str(cc)] + flags), work / "objects.json")
+    head = work / "pch/game/game.h.gch"  # game.h read once (compile_changed)
+    head.parent.mkdir(parents=True, exist_ok=True)
+    # an include after the first one ("game/game.h" in port_hooks.h) finds this folder too and cannot take the .gch: it reads this
+    head.with_suffix("").write_text('#include "%s"\n' % (TR / "game/game.h").as_posix())
+    text, bad = compile_changed(pairs, lambda f, o: [str(cc), *flags, "-c", str(f), "-o", str(o)], " ".join([str(cc)] + flags), work / "objects.json",
+                                pch=([str(cc), *flags, "-x", "c-header", str(TR / "game/game.h"), "-o", str(head)], [head],
+                                     lambda f, o: [str(cc), "-I%s" % (work / "pch"), *flags, "-include", "game/game.h", "-c", str(f), "-o", str(o)]))
     if text:
         print(text)
     if bad:
@@ -3102,6 +3285,10 @@ def main():
         if name == "debug":
             p.add_argument("--opt", action="store_true",
                            help="optimize like the normal build (/O2, -O2): a bug that only the optimized code shows")
+    p = sub.add_parser("faults", help="what will be slow, missing or unlike Flash on the 3DS, from the code (gen tells it too)")
+    p.add_argument("--all", action="store_true", help="every place")
+    p.add_argument("--level", type=int, default=2, help="3: will be wrong or slow; 2: look at it; 1: good to know")
+    p.add_argument("--faults-json", help="write them here too")
     p = sub.add_parser("controls")
     p.add_argument("--apply", action="store_true", help="write the suggested keys into port.json")
     p.add_argument("--dry-run", action="store_true", help="with --apply: only show the change")
@@ -3132,12 +3319,12 @@ def main():
         a.game = ENG.parent
     set_game(a.game)
     set_translated()
-    if not (ENG / "tools/as2c").is_dir() and a.cmd in ("gen", "assets", "check", "all", "sync", "publish", "override-accept"):
+    if not (ENG / "tools/as2c").is_dir() and a.cmd in ("gen", "faults", "assets", "check", "all", "sync", "publish", "override-accept"):
         fail("%s: only FlashPorter translates a game (https://github.com/flashporter/flashporter); here: build, cia, icon, deploy, host, run, verify, web" % a.cmd)
     {"inspect-swf": cmd_inspect_swf, "gen": cmd_gen, "doctor": cmd_doctor, "assets": cmd_assets, "host": cmd_host, "run": cmd_run, "rules": cmd_rules, "check": cmd_check,
      "build": cmd_build, "cia": cmd_cia, "debug": cmd_debug, "deploy": cmd_deploy, "all": cmd_all, "azahar": cmd_azahar,
      "icon": cmd_icon, "sync": cmd_sync, "publish": cmd_publish, "verify": cmd_verify, "override-accept": cmd_override_accept,
-     "controls": cmd_controls, "lang-scan": cmd_lang_scan, "web": cmd_web}[a.cmd](a)
+     "controls": cmd_controls, "faults": cmd_faults, "lang-scan": cmd_lang_scan, "web": cmd_web}[a.cmd](a)
 
 
 if __name__ == "__main__":

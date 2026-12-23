@@ -108,6 +108,20 @@ yükleme tek başına), PF-20 (ses ve `Gpu3ds_prepare`).
 | Çöp toplayıcının sınırını, işaretleme sürerken yapılanlar olmadan hesaplama | Tuttu ama tek başına yetmedi: Hack Slash Crawl yine büyüyordu | `paceLiveKB`; `@gc_float` |
 | Sahnede olmayan klip, toplayıcı ona ulaşana kadar bekler | Tuttu: oynatılması onu ve çocuklarını canlı sayıyordu. Hack Slash Crawl 787. karede 403 MB → 1500 kare boyunca 28–36 MB (PC) | `MovieClip.advanceAll`; `T_ClipOffStageDead` |
 
+| Ekran kartındaki tuvalin pikselleri tek büyük blok yerine parça parça okunur, blok saklanır | Tuttu: Hack Slash'in 600x450 ana resmi 64 MB'ta artık CPU'ya düşmüyor; ortalama hız %84 (Azahar) | `canvas_write` (platform/3ds/gpu.c) |
+
+## Kendi işimizin hızı
+
+Hepsi ölçüldü; Relic of War (1396 dosya), başka oyun yazılmadıysa.
+
+| Ne | Sonuç | Kayıt |
+| --- | --- | --- |
+| Hataları oyunu derlemeden bulmak: çevirici kendi yazdığı C'den ve tiplerden söyler, ayrı araç yok | Oyun başına 5–25 s; betik yükü sırası ölçülen sürelerle 0,54 uyumlu (15 oyun) | `tools/as2c/faults.py` |
+| Ortak başlık önceden derlenir; dosya yalnız okuduğu bir başlık değişince derlenir | PC baştan 78 → 28 s, değişiklik yokken 27 → 2,5 s | `port.py` `compile_changed`, `test_port_headers.py` |
+| `gen`'in hızlandırılması | 47 → 23 s | — |
+| Test havuzunun denetimleri aynı anda | 3–5 dk → ~60 s | `run_tests.py pool` |
+| SWF zaman çizgisi süreçlere bölünür, değişmemişse hiç yapılmaz | Burrito Bison `assets` 239–281 → 28,8 s, değişiklik yokken 4,7 s; dosyalar aynı | `export_timeline.export_once` |
+
 ## Çevirici
 
 | Ne | Sonuç | Kayıt |

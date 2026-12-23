@@ -206,7 +206,7 @@ static int check_avm1(int argc, char **argv)
 	Dict_set(dpbase.u.p, any_str("kid"), dpkid);
 	Dict_set(dpkid.u.p, any_str("@depth"), any_num(3));
 	dpv->scope = dpbase.u.p; dpv->thisArg = dpbase;
-	if (!Avm1_run(dpv, depths, sizeof depths) || any_to_num(List_get(dpv->stack, 0)) != 3 || strcmp(any_to_str(List_get(dpv->stack, 1)), "_level0.kid") != 0 || !any_to_bool(List_get(dpv->stack, 2))) { printf("getDepth, _target or _level0 did not work\n"); return 1; }
+	if (!Avm1_run(dpv, depths, sizeof depths) || any_to_num(List_get(dpv->stack, 0)) != 3 || strcmp(any_to_str(List_get(dpv->stack, 1)), "/kid") != 0 || !any_to_bool(List_get(dpv->stack, 2))) { printf("getDepth, _target or _level0 did not work\n"); return 1; }
 	static const unsigned char clipops[] = {0x96, 0x05, 0x00, 0x07, 0x01, 0x00, 0x00, 0x00, 0x96, 0x03, 0x00, 0x00, 0x61, 0x00, 0x96, 0x05, 0x00, 0x07, 0x02, 0x00, 0x00, 0x00, 0x96, 0x07, 0x00, 0x00, 0x5F, 0x72, 0x6F, 0x6F, 0x74, 0x00, 0x1C, 0x96, 0x16, 0x00, 0x00, 0x63, 0x72, 0x65, 0x61, 0x74, 0x65, 0x45, 0x6D, 0x70, 0x74, 0x79, 0x4D, 0x6F, 0x76, 0x69, 0x65, 0x43, 0x6C, 0x69, 0x70, 0x00, 0x52, 0x96, 0x03, 0x00, 0x00, 0x61, 0x00, 0x4D, 0x1D, 0x96, 0x05, 0x00, 0x07, 0x02, 0x00, 0x00, 0x00, 0x96, 0x03, 0x00, 0x00, 0x62, 0x00, 0x96, 0x05, 0x00, 0x07, 0x02, 0x00, 0x00, 0x00, 0x96, 0x03, 0x00, 0x00, 0x61, 0x00, 0x1C, 0x96, 0x14, 0x00, 0x00, 0x64, 0x75, 0x70, 0x6C, 0x69, 0x63, 0x61, 0x74, 0x65, 0x4D, 0x6F, 0x76, 0x69, 0x65, 0x43, 0x6C, 0x69, 0x70, 0x00, 0x52, 0x96, 0x07, 0x00, 0x00, 0x5F, 0x72, 0x6F, 0x6F, 0x74, 0x00, 0x1C, 0x96, 0x03, 0x00, 0x00, 0x62, 0x00, 0x4E, 0x96, 0x05, 0x00, 0x07, 0x01, 0x00, 0x00, 0x00, 0x96, 0x03, 0x00, 0x00, 0x61, 0x00, 0x1C, 0x96, 0x0C, 0x00, 0x00, 0x73, 0x77, 0x61, 0x70, 0x44, 0x65, 0x70, 0x74, 0x68, 0x73, 0x00, 0x52};
 	Avm1 *clv = Avm1_new(); /* duplicateMovieClip and swapDepths */
 	Any clbase = Avm1Clip_new(clv, ANY_UNDEF, "base");
@@ -277,6 +277,44 @@ static int check_avm1_catch_finally(int argc, char **argv)
 	const char *e = any_to_str(t.error);
 	if (e == NULL || strcmp(e, "b") != 0) { printf("the error that went on is %s, not b\n", e ? e : "null"); return 1; }
 	if (any_to_num(Avm1_getVarName(vm, "f")) != 1) { printf("the finally block did not run\n"); return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* AsBroadcaster (avm1_array_forin_proto_swf6/8 of the Ruffle regression tests): initialize gives an object its
+   own broadcastMessage, addListener, removeListener and an empty _listeners, hidden from for-in; a listener is
+   there once; broadcastMessage calls the named method on each listener */
+static int check_avm1_broadcaster(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	Avm1 *vm = Avm1_new();
+	Any bc = Avm1_getVarName(vm, "AsBroadcaster");
+	if (bc.tag != ANY_T_OBJ) { printf("no AsBroadcaster\n"); return 1; }
+	Any o = any_obj(Dict_new()), out = ANY_UNDEF;
+	Avm1_callMethodArgs(vm, bc, "initialize", 1, &o, &out);
+	Any listeners = Avm1_getMemberName(o, "_listeners");
+	if (listeners.tag != ANY_T_OBJ || !as3_is(listeners.u.p, &As3List_class) || ((As3List *)listeners.u.p)->length != 0) {
+		printf("_listeners is not an empty Array\n");
+		return 1;
+	}
+	uint32_t before = vm->stack->length;
+	Avm1_enumerate2(vm, o);
+	if (vm->stack->length != before + 1) { printf("for-in lists %u names of o, not none\n", vm->stack->length - before - 1); return 1; }
+	List_setLength(vm->stack, before, ANY_UNDEF);
+	As3List *heard = List_new();
+	Any listener = any_obj(heard);
+	Avm1_callMethodArgs(vm, o, "addListener", 1, &listener, &out);
+	Avm1_callMethodArgs(vm, o, "addListener", 1, &listener, &out);
+	if (!any_to_bool(out)) { printf("addListener did not give true\n"); return 1; }
+	Any ping[2] = {any_str("push"), any_num(7)};
+	Avm1_callMethodArgs(vm, o, "broadcastMessage", 2, ping, &out);
+	if (heard->length != 1 || any_to_num(LIST_AT(heard, 0)) != 7) { printf("the listener heard %u messages, not one 7\n", heard->length); return 1; }
+	Avm1_callMethodArgs(vm, o, "removeListener", 1, &listener, &out);
+	if (!any_to_bool(out)) { printf("removeListener of a listener did not give true\n"); return 1; }
+	Avm1_callMethodArgs(vm, o, "removeListener", 1, &listener, &out);
+	if (any_to_bool(out)) { printf("removeListener of no listener gave true\n"); return 1; }
+	Avm1_callMethodArgs(vm, o, "broadcastMessage", 2, ping, &out);
+	if (heard->length != 1) { printf("a removed listener heard a message\n"); return 1; }
 	printf("ok\n");
 	return 0;
 }

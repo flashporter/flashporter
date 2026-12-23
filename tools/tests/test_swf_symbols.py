@@ -50,6 +50,17 @@ class TestSwfSymbols(unittest.TestCase):
         self.assertIn("_ids[made]", asked)
         self.assertNotIn("o is ", asked)
 
+    def test_many_classes_are_asked_in_pieces(self):
+        # 900 questions in one function took a C compiler 20 s (Relic of War)
+        links = [(k, "C%d" % k) for k in range(2, 160)] + [(0, "Main")]
+        with tempfile.TemporaryDirectory() as tmp:
+            swf = Path(tmp) / "a.swf"
+            swf.write_bytes(fx.swf([fx.sprite(k, [fx.show_frame()]) for k in range(2, 160)] + [fx.symbol_class(links), fx.show_frame()]))
+            text = symbols.source(swf, tmp)
+        self.assertEqual(text.count("(o is "), 159)
+        self.assertLess(max(part.count("(o is ") for part in text.split("function ")), 61)
+        self.assertLess(text.index("id = find0(o);"), text.index("id = find2(o);"))
+
     def test_embedded_movies(self):
         # an embedded SWF's classes join the table, its document too; a class the game has already stays the game's
         with tempfile.TemporaryDirectory() as tmp:
@@ -69,6 +80,40 @@ class TestSwfSymbols(unittest.TestCase):
 
     def test_no_linked_class_no_table(self):
         self.assertIsNone(self.make([], {}))
+
+
+class TestMovieHooks(unittest.TestCase):
+    """a SWF the game loads (port.json "translated": {"movies"}): its wrapper class hooks its own timeline in, with
+    its ids moved by the movie's part (symbols.movie_hooks, SwfTimeline.addMovie)"""
+
+    def hooks(self, links, sources, movie=2):
+        tags = [fx.sprite(2, [fx.show_frame()]), fx.sprite(3, [fx.show_frame()])]
+        tags += [fx.symbol_class(links)] if links else []
+        with tempfile.TemporaryDirectory() as tmp:
+            swf = Path(tmp) / "child.swf"
+            swf.write_bytes(fx.swf(tags + [fx.show_frame()]))
+            for name, text in sources.items():
+                (Path(tmp) / name).write_text(text, encoding="utf-8")
+            imports, body = symbols.movie_hooks(swf, tmp, "Child", movie, "_swf/movies/x/")
+        return "\n".join(imports), "\n".join(body)
+
+    def test_ids_are_the_movies_own(self):
+        imports, body = self.hooks([(2, "ui.Base"), (3, "ui.Child"), (0, "Child")],
+                                   {"Child.as": "package ui { public class Child extends Base {} }"})
+        self.assertIn('SwfTimeline.addMovie(2, "_swf/movies/x/", swfIdOf, swfCreate);', body)
+        self.assertLess(body.index("o is §ui§.§Child§) return 131075;"), body.index("o is §ui§.§Base§) return 131074;"))
+        self.assertIn("o is §Child§) return 131072;", body)
+        self.assertIn("case 131074: return new §ui§.§Base§();", body)
+        self.assertNotIn("case 131072:", body)  # Loader makes the wrapper itself
+        self.assertIn("import §ui§.§Base§;", imports)
+        self.assertIn("import flash.display.SwfTimeline;", imports)
+
+    def test_no_document_class_in_the_table_is_the_document_class(self):
+        # Flash plays the root timeline for the document object
+        _imports, body = self.hooks([(2, "Base")], {})
+        self.assertIn("o is §Child§) return 131072;", body)
+        _imports, body = self.hooks([], {})
+        self.assertIn("o is §Child§) return 131072;", body)
 
 
 class TestRootClass(unittest.TestCase):

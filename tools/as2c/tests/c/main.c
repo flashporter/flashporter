@@ -5,6 +5,7 @@ int main(int argc, char **argv)
 	volatile char stackBase = 0;
 	testStackBase = &stackBase;
 	if (argc < 2) { return 2; }
+	NativeSocket_allowed = true; /* (T_Socket talks to itself) */
 	if (argc > 2 && strcmp(argv[2], "gc") == 0) { /* collector stress: collect at EVERY allocation */
 		as3_gc_set_stack_base((const char *)&stackBase + 256);
 		host_gc_roots();

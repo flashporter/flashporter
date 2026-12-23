@@ -140,6 +140,9 @@ def validate(cfg):
                 errors.append('3ds.screens: "tall" or nothing')
             if p.get("clock") not in (None, "frames"):
                 errors.append('3ds.clock: "frames" or nothing')
+            for k in ("network", "capture"):
+                if k in p and not isinstance(p[k], bool):
+                    errors.append("3ds.%s: true or false" % k)
             f = p.get("focus")
             if f is not None:
                 if not (isinstance(f, dict) and _is_str(f.get("state")) and _is_str(f.get("object"))):

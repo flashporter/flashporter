@@ -58,6 +58,7 @@ package flash.filters
 
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
+			needAlpha(target);
 			if (noOp())
 				return;
 			var a:Number = angle * Math.PI / 180;

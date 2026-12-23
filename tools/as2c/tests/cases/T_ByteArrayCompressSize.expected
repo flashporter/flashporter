@@ -1,0 +1,8 @@
+A x1000 under 40 bytes true
+same byte 1000 true true true
+text 750 true true true
+text raw 750 true true true
+far matches 70000 true true true
+no repeats true
+no repeats 256 false true true
+empty 0

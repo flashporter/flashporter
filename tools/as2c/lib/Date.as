@@ -11,14 +11,17 @@ package
 
 		private var _t:Number;
 
-		public function Date(yearOrTimevalue:Object = null, month:Number = NaN, date:Number = 1, hour:Number = 0, minute:Number = 0,
+		public function Date(yearOrTimevalue:* = undefined, month:* = undefined, date:Number = 1, hour:Number = 0, minute:Number = 0,
 			second:Number = 0, millisecond:Number = 0)
 		{
-			// (by isNaN(month): reading arguments.length here exposed an as3_argc
-			// quirk in a compound expression)
-			if (yearOrTimevalue == null && isNaN(month))
+			// a month left out is undefined, so a month given as NaN (new Date(2020, NaN, 1)) makes an invalid
+			// date, and new Date(null) is the time 0, as in Flash (ECMA-262 15.9.3); both were taken for the
+			// arguments left out: the time 2020 and now (DATE_AUDIT D-01, D-02). ADAPTATION: new Date(undefined)
+			// is still now (Flash: an invalid date). (By the values: reading arguments.length here exposed an
+			// as3_argc quirk in a compound expression.)
+			if (yearOrTimevalue === undefined && month === undefined)
 				_t = NativeClock.now();
-			else if (isNaN(month)) {
+			else if (month === undefined) {
 				if (yearOrTimevalue is String)
 					_t = parse(String(yearOrTimevalue));
 				else
@@ -27,7 +30,7 @@ package
 				var y:Number = Number(yearOrTimevalue);
 				if (y >= 0 && y <= 99 && y == Math.floor(y))
 					y += 1900;
-				_t = timeClip(makeDate(makeDay(y, month, date), makeTime(hour, minute, second, millisecond)));
+				_t = timeClip(makeDate(makeDay(y, Number(month), date), makeTime(hour, minute, second, millisecond)));
 			}
 		}
 

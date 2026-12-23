@@ -1,0 +1,13 @@
+uncaughtError true true null true uncaughtError
+5
+true true true
+uncaught: Error in a listener true
+next listener
+uncaught: a string true
+caught mine
+uncaught: Error in a frame script true
+uncaught: 42 true
+uncaught: Error in a listener true
+next listener
+uncaught: a string true
+goes on

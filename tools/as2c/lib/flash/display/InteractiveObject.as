@@ -1,5 +1,7 @@
 package flash.display
 {
+	import flash.accessibility.AccessibilityImplementation;
+
 	public class InteractiveObject extends DisplayObject
 	{
 		public var mouseEnabled:Boolean = true;
@@ -10,6 +12,7 @@ package flash.display
 		/* the right-click menu: the console has no right click (the menu is never shown) */
 		public var contextMenu:Object;
 		public var needsSoftKeyboard:Boolean = false;
+		public var accessibilityImplementation:AccessibilityImplementation;
 
 		public function InteractiveObject()
 		{

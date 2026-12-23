@@ -40,6 +40,11 @@ FLASH_FUNCTIONS = {
 }
 
 
+# of the language itself: in no package
+LANGUAGE = frozenset("Array Boolean Class Date Error Function JSON Math Namespace Number Object QName RegExp String Vector XML XMLList int uint "
+                     "ArgumentError DefinitionError EvalError RangeError ReferenceError SecurityError SyntaxError TypeError URIError VerifyError".split())
+
+
 def flash_definitions():
     """"package.name" of what Flash Player defines, as far as the API registry and the library know it"""
     global _flash
@@ -261,8 +266,8 @@ class Names:
                 for p in open_ones:
                     if name is None or self._defined(p, name):
                         return p
-                if name in self.member_names():
-                    return ""
+                if name in LANGUAGE or name in self.member_names():
+                    return ""  # (away3d.materials.Vector.<LightBase>(...) in thirteen Away3D programs did not parse)
                 # Flash's own compiler looks in every package of the player, adobe.utils first: a name none of them has
                 # is a member (`adobe.utils.addFrameScript`, `adobe.utils.Event`: Demons vs Fairyland)
                 return next((p for p in open_ones if not p.startswith(("flash.", "adobe.", "air."))), "")

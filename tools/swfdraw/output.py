@@ -24,6 +24,11 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 import argb_squares  # noqa: E402
 
+try:
+    import numpy as np
+except ImportError:  # slower, the same files
+    np = None
+
 ARGB_RLE = 0x80000000
 ARGB_PALETTE = 0x40000000
 ARGB_CHECKED = 0x20000000
@@ -144,6 +149,9 @@ def _unfilter(f, row, prev, bpp):
 
 def argb_pixels(rgba):
     """RGBA bytes -> ARGB u32 values (the runtime's pixel)"""
+    if np is not None:
+        c = np.frombuffer(rgba, ">u4").astype(np.uint32)
+        return (c >> 8 | c << 24).tolist()
     return [(rgba[i + 3] << 24) | (rgba[i] << 16) | (rgba[i + 1] << 8) | rgba[i + 2]
             for i in range(0, len(rgba), 4)]
 
@@ -192,12 +200,13 @@ def argb_bytes(w, h, rgba, rle=True, palette=True, deflate=True):
     px = argb_pixels(rgba)
     colours = {}
     if palette:
-        for p in px:
-            if p not in colours:
-                if len(colours) == 256:
-                    colours = None
-                    break
-                colours[p] = len(colours)
+        for k in range(0, len(px), 4096):  # (dict.fromkeys: the colours in the order they come)
+            colours.update(dict.fromkeys(px[k:k + 4096]))
+            if len(colours) > 256:
+                colours = None
+                break
+        else:
+            colours = {p: k for k, p in enumerate(colours)}
     checked = ARGB_CHECKED if palette else 0
     pack = _deflated if deflate else (lambda b: b)
     flag = ARGB_DEFLATE if deflate else 0
@@ -205,7 +214,7 @@ def argb_bytes(w, h, rgba, rle=True, palette=True, deflate=True):
         pal = list(colours)
         return (struct.pack("<III", w | ARGB_PALETTE | ARGB_CHECKED | flag, h, len(pal))
                 + struct.pack("<%dI" % len(pal), *pal)
-                + pack(bytes(colours[p] for p in px)))
+                + pack(bytes(map(colours.__getitem__, px))))
     block = argb_squares.squares_block(px, w, h) if palette else None
     if block is not None:
         count = struct.unpack_from("<I", block)[0] & 0x7FFFFFFF

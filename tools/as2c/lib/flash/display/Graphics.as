@@ -1,6 +1,6 @@
 // flash.display.Graphics written in AS3 (tools/as2c/lib): the drawing commands are kept as paths and
-// drawn when the display list (or BitmapData.draw) draws the object: fills with the even-odd rule
-// (scan lines through pixel centres), solid / linear / radial gradient / bitmap fills, lines of the
+// drawn when the display list (or BitmapData.draw) draws the object: fills with the even-odd rule, or drawPath's
+// "nonZero" (scan lines through pixel centres), solid / linear / radial gradient / bitmap fills, lines of the
 // given thickness. Curves are flattened into 8 segments.
 // ADAPTATION: no anti-aliasing; joints and caps are square; a bitmap fill repeats.
 package flash.display
@@ -11,9 +11,9 @@ package flash.display
 	public final class Graphics
 	{
 		// one path: [fill, line, points]; fill / line: null or a style Array; points: [x0, y0, x1, y1, ...]
-		// in subpaths split by NaN pairs
+		// in subpaths split by NaN pairs; a NaN pair in front of the first one: filled with the non-zero rule
 		private var _paths:Array = [];
-		private var _fill:Array;      // ["solid", color, alpha] | ["linear"|"radial", colors, alphas, ratios, m(6)] | ["bitmap", bd, m(6), repeat, smooth]
+		private var _fill:Array;      // ["solid", color, alpha] | ["linear"|"radial", colors, alphas, ratios, m(6), spread, focal, linearRGB] | ["bitmap", bd, m(6), repeat, smooth]
 		private var _line:Array;      // [thickness, color, alpha]
 		private var _points:Array = [];
 		// inside a fill the line changed: the lines before, [line, first point, end] each (indexes of _points), and where the line of
@@ -24,7 +24,9 @@ package flash.display
 		private var _freePoints:Array;
 		private var _x:Number = 0;
 		private var _y:Number = 0;
+		private var _nonZero:Boolean = false; // the rule of the path being made (drawPath's winding)
 		private var _version:int = 0; // counts every change (DisplayObject.drawContent's cache)
+		internal var holder:DisplayObject; // whose drawing it is, once it was measured (DisplayObject.shownLook)
 		private static var _scratchPts:Array = [];
 		private static var _scratchRect:Rectangle = new Rectangle();
 
@@ -37,10 +39,19 @@ package flash.display
 				var fill:Array = _paths[p][0];
 				if (fill != null && fill[0] == "bitmap")
 					k = k * 31 + NativePicture.gen(fill[1]);
+				var paint:Array = paintOf(_paths[p][1]);
+				if (paint != null && paint[0] == "bitmap")
+					k = k * 31 + NativePicture.gen(paint[1]);
 			}
 			if (_fill != null && _fill[0] == "bitmap")
 				k = k * 31 + NativePicture.gen(_fill[1]);
 			return k;
+		}
+
+		// the gradient or bitmap a line is painted with: a fourth item of the line, a fill as _fill's; null: its own colour
+		private static function paintOf(line:Array):Array
+		{
+			return line != null && line.length > 3 ? line[3] : null;
 		}
 
 		// is anything drawn (DisplayObject.pixelContent)?
@@ -74,6 +85,7 @@ package flash.display
 			_runs = null;
 			_runFrom = -1;
 			_points.length = 0;
+			_nonZero = false;
 			_x = _y = 0;
 		}
 
@@ -112,6 +124,7 @@ package flash.display
 				_runFrom = -1;
 				_line = null;
 				var all:Array = _points;
+				var ahead:int = _nonZero && all.length > 2 ? 2 : 0; // flush puts the rule's NaN pair in front
 				flush(); // the fill without a line
 				for (var r:int = 0; runs != null && r < runs.length; r++) {
 					var run:Array = runs[r];
@@ -119,7 +132,7 @@ package flash.display
 						continue;
 					var part:Array = takePoints();
 					for (var k:int = run[1]; k < run[2]; k++)
-						part.push(all[k]);
+						part.push(all[k + ahead]);
 					var stroke:Array = takePath();
 					stroke[0] = null;
 					stroke[1] = run[0];
@@ -130,6 +143,8 @@ package flash.display
 				return;
 			}
 			if (_points.length > 2) {
+				if (_nonZero)
+					_points.unshift(NaN, NaN);
 				var entry:Array = takePath();
 				entry[0] = _fill;
 				entry[1] = _line;
@@ -139,6 +154,7 @@ package flash.display
 			} else if (_points.length > 0) {
 				_points.length = 0;
 			}
+			_nonZero = false;
 		}
 
 		private function start():void
@@ -159,8 +175,33 @@ package flash.display
 		{
 			_version++;
 			flush();
+			_fill = gradient(type, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod, focalPointRatio);
+		}
+
+		// the fill of a gradient, with copies of the lists as they are now. alphas or ratios left out: opaque, evenly spread
+		private static function gradient(type:String, colors:Array, alphas:Array, ratios:Array, matrix:Matrix, spreadMethod:String,
+			interpolationMethod:String, focalPointRatio:Number):Array
+		{
+			if (type != GradientType.LINEAR && type != GradientType.RADIAL)
+				throw new ArgumentError("Error #2008: Parameter type must be one of the accepted values.", 2008);
+			if (colors == null)
+				throw new TypeError("Error #2007: Parameter colors must be non-null.", 2007);
+			var n:int = colors.length;
+			if (alphas != null)
+				n = Math.min(n, alphas.length);
+			if (ratios != null)
+				n = Math.min(n, ratios.length);
+			var c:Array = [], a:Array = [], r:Array = [];
+			for (var i:int = 0; i < n; i++) {
+				c.push(uint(colors[i]) & 0xFFFFFF);
+				a.push(alphas == null ? 1 : Math.max(0, Math.min(1, Number(alphas[i]))));
+				r.push(ratios == null ? (n > 1 ? int(i * 255 / (n - 1)) : 255) : Math.max(0, Math.min(255, Number(ratios[i]))));
+			}
 			var m:Array = matrix == null ? [1, 0, 0, 1, 0, 0] : [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty];
-			_fill = [type == "radial" ? "radial" : "linear", colors, alphas, ratios, m];
+			var spread:int = spreadMethod == SpreadMethod.REFLECT ? 1 : spreadMethod == SpreadMethod.REPEAT ? 2 : 0;
+			// at the edge itself (1) the circle's rays have no length on one side: just inside it
+			var focal:Number = isNaN(focalPointRatio) ? 0 : Math.max(-0.998, Math.min(0.998, focalPointRatio));
+			return [type, c, a, r, m, spread, focal, interpolationMethod == InterpolationMethod.LINEAR_RGB];
 		}
 
 		public function beginBitmapFill(bitmap:BitmapData, matrix:Matrix = null, repeat:Boolean = true, smooth:Boolean = false):void
@@ -195,8 +236,27 @@ package flash.display
 			spreadMethod:String = "pad", interpolationMethod:String = "rgb", focalPointRatio:Number = 0):void
 		{
 			_version++;
-			if (_line != null && colors.length > 0)
-				_line = [_line[0], uint(colors[0]) & 0xFFFFFF, Number(alphas[0])];
+			if (_fill != null && _points.length > 0)
+				lineChanges();
+			else
+				flush();
+			if (_line != null)
+				_line = [_line[0], 0, 1, gradient(type, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod, focalPointRatio)];
+		}
+
+		// (Flash Player 10) the line of the last lineStyle is painted with a bitmap
+		public function lineBitmapStyle(bitmap:BitmapData, matrix:Matrix = null, repeat:Boolean = true, smooth:Boolean = false):void
+		{
+			_version++;
+			if (_fill != null && _points.length > 0)
+				lineChanges();
+			else
+				flush();
+			if (bitmap == null)
+				throw new TypeError("Error #2007: Parameter bitmap must be non-null.", 2007);
+			if (_line != null)
+				_line = [_line[0], 0, 1, ["bitmap", bitmap, matrix == null ? [1, 0, 0, 1, 0, 0] :
+					[matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty], repeat, smooth]];
 		}
 
 		public function moveTo(x:Number, y:Number):void
@@ -294,11 +354,19 @@ package flash.display
 			}
 		}
 
-		// flash.display.GraphicsPathCommand: a path as commands and the numbers they take
+		// flash.display.GraphicsPathCommand: a path as commands and the numbers they take. winding "nonZero": a part that a
+		// subpath goes round twice in the same direction stays filled, one it goes round both ways is a hole ("evenOdd":
+		// every second one is a hole). The rule is of a whole path here: a drawPath with another one starts a new path
 		public function drawPath(commands:Vector.<int>, data:Vector.<Number>, winding:String = "evenOdd"):void
 		{
 			if (commands == null || data == null)
 				return;
+			var nonZero:Boolean = winding == GraphicsPathWinding.NON_ZERO;
+			if (nonZero != _nonZero) {
+				if (_points.length > 0)
+					flush();
+				_nonZero = nonZero;
+			}
 			var i:int = 0, d:int = 0;
 			while (i < commands.length) {
 				var command:int = commands[i++];
@@ -318,8 +386,8 @@ package flash.display
 				} else if (command == GraphicsPathCommand.WIDE_LINE_TO) {
 					lineTo(data[d + 2], data[d + 3]);
 					d += 4;
-				} else if (command == 6) {
-					// CUBIC_CURVE_TO (Flash Player 11): six numbers; left unread, every later point was off
+				} else if (command == GraphicsPathCommand.CUBIC_CURVE_TO) {
+					// (Flash Player 11): six numbers; left unread, every later point was off
 					cubicCurveTo(data[d], data[d + 1], data[d + 2], data[d + 3], data[d + 4], data[d + 5]);
 					d += 6;
 				}
@@ -407,6 +475,9 @@ package flash.display
 				} else if (item is GraphicsBitmapFill) {
 					var bitmapFill:GraphicsBitmapFill = item as GraphicsBitmapFill;
 					beginBitmapFill(bitmapFill.bitmapData, bitmapFill.matrix, bitmapFill.repeat, bitmapFill.smooth);
+				} else if (item is GraphicsGradientFill) {
+					var g:GraphicsGradientFill = item as GraphicsGradientFill;
+					beginGradientFill(g.type, g.colors, g.alphas, g.ratios, g.matrix, g.spreadMethod, g.interpolationMethod, g.focalPointRatio);
 				} else if (item is GraphicsEndFill) {
 					endFill();
 				} else if (item is GraphicsStroke) {
@@ -418,6 +489,14 @@ package flash.display
 					}
 					lineStyle(stroke.thickness, color, alpha, stroke.pixelHinting, stroke.scaleMode,
 					          stroke.caps, stroke.joints, stroke.miterLimit);
+					if (stroke.fill is GraphicsGradientFill) {
+						var lg:GraphicsGradientFill = stroke.fill as GraphicsGradientFill;
+						lineGradientStyle(lg.type, lg.colors, lg.alphas, lg.ratios, lg.matrix, lg.spreadMethod, lg.interpolationMethod,
+						                  lg.focalPointRatio);
+					} else if (stroke.fill is GraphicsBitmapFill) {
+						var lb:GraphicsBitmapFill = stroke.fill as GraphicsBitmapFill;
+						lineBitmapStyle(lb.bitmapData, lb.matrix, lb.repeat, lb.smooth);
+					}
 				} else if (item is GraphicsPath) {
 					var path:GraphicsPath = item as GraphicsPath;
 					drawPath(path.commands, path.data, path.winding);
@@ -524,6 +603,8 @@ package flash.display
 				var pts:Array = path[2];
 				if (path[0] != null) {
 					var inside:Boolean = false;
+					var nonZero:Boolean = isNaN(pts[0]);
+					var turns:int = 0;
 					var i:int = 0;
 					while (i + 1 < pts.length) {
 						if (isNaN(pts[i])) {
@@ -541,12 +622,14 @@ package flash.display
 								var nj:int = j + 2 < end ? j + 2 : start;
 								var bx:Number = pts[nj];
 								var by:Number = pts[nj + 1];
-								if ((ay > ly) != (by > ly) && lx < ax + (ly - ay) * (bx - ax) / (by - ay))
+								if ((ay > ly) != (by > ly) && lx < ax + (ly - ay) * (bx - ax) / (by - ay)) {
 									inside = !inside;
+									turns += by > ay ? 1 : -1;
+								}
 							}
 						}
 					}
-					if (inside)
+					if (nonZero ? turns != 0 : inside)
 						return true;
 				}
 				if (path[1] != null) {
@@ -611,6 +694,8 @@ package flash.display
 				var path:Array = _paths[p];
 				// (a stroke of alpha 0 draws nothing. The black between two days of Every day the same dream has one: its
 				// 1024 x 768 pixels were filled on the CPU at every frame, 44 ms in Azahar, 2026-12-22)
+				if (paintOf(path[1]) != null)
+					return false; // a line painted with a gradient or a bitmap: the CPU's scan lines (paintStroke)
 				var stroke:uint = path[1] != null ? argb(path[1][1], path[1][2], ct) >>> 24 : 0;
 				if (stroke != 0) {
 					if (!NativePicture.recorded(target) || stroke != 255)
@@ -660,7 +745,9 @@ package flash.display
 				}
 				if (path[0] != null)
 					fillPolygon(target, pts, path[0], m, ct);
-				if (path[1] != null)
+				if (paintOf(path[1]) != null)
+					paintStroke(target, pts, path[1], Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), m, ct);
+				else if (path[1] != null)
 					strokePolygon(target, pts, path[1], Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), ct);
 			}
 		}
@@ -742,6 +829,31 @@ package flash.display
 					fromY = y0;
 				}
 			}
+		}
+
+		// a line painted with a gradient or a bitmap: a box around each segment and an eight-cornered dot at each end of one,
+		// all turning the same way and filled together (non-zero), so a translucent line is not darker where they meet
+		private static function paintStroke(target:BitmapData, pts:Array, line:Array, scale:Number, m:Array, ct:Array):void
+		{
+			var half:Number = Math.max(1, line[0] * scale) / 2;
+			var cut:Number = half * (Math.SQRT2 - 1);
+			var out:Array = [NaN, NaN];
+			for (var i:int = 0; i + 1 < pts.length; i += 2) {
+				var x:Number = pts[i], y:Number = pts[i + 1];
+				if (isNaN(x))
+					continue;
+				out.push(x - cut, y - half, x + cut, y - half, x + half, y - cut, x + half, y + cut,
+					x + cut, y + half, x - cut, y + half, x - half, y + cut, x - half, y - cut, NaN, NaN);
+				if (i + 3 >= pts.length || isNaN(pts[i + 2]))
+					continue;
+				var dx:Number = pts[i + 2] - x, dy:Number = pts[i + 3] - y;
+				var len:Number = Math.sqrt(dx * dx + dy * dy);
+				if (!(len > 0))
+					continue;
+				var nx:Number = dy / len * half, ny:Number = -dx / len * half;
+				out.push(x + nx, y + ny, x + dx + nx, y + dy + ny, x + dx - nx, y + dy - ny, x - nx, y - ny, NaN, NaN);
+			}
+			fillPolygon(target, out, line[3], m, ct);
 		}
 
 		private static function strokePolygon(target:BitmapData, pts:Array, line:Array, scale:Number, ct:Array):void

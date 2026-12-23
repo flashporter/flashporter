@@ -242,6 +242,7 @@ class Exec(MethodEmitter):
                       if t.kind in (0, 6) and t.slot_id is not None})
         sub = Body(self.names, self.abc, body, method, self.nested_locals(method), slots, self.owner.types,
                    self.owner.class_name, nested=True)
+        sub.exec.global_slots = self.global_slots  # (rMochi: `/*global scope*/.slot1._disableAll` in a function given as a value did not parse)
         lines, status, _info = sub.run()
         params = self.owner.signature(method)
         text = "\n".join(["function(%s)%s" % (params, self.nested_return(method)), "{"]

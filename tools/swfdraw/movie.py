@@ -56,6 +56,7 @@ class Movie:
     button_cx: dict = field(default_factory=dict)   # id -> cxform of DefineButtonCxform
     tag_bounds: dict = field(default_factory=dict)  # id -> RECT of an unsupported tag
     errors: list = field(default_factory=list)      # (place, message)
+    pictures: bool = True   # False: shapes, morph shapes and bitmaps are not read (read_movie)
 
 
 # tags that name a character this tool cannot draw (id first). A morph shape is
@@ -72,11 +73,13 @@ BOUNDS_TAGS = (11, 33, 37)
 MAX_SPRITE_DEPTH = 64
 
 
-def read_movie(path):
+def read_movie(path, pictures=True):
+    """pictures False: no shape, morph shape or bitmap (a question about names and frames: Relic of War 0.6 s instead of 9)"""
     path = Path(path)
     data = path.read_bytes()
     body = decompress(data)
     m = Movie(path=str(path), version=data[3])
+    m.pictures = pictures
     c = Cursor(body)
     xmin, xmax, ymin, ymax = read_rect(c)
     m.stage = (xmin, xmax, ymin, ymax)
@@ -112,6 +115,8 @@ def _collect(m, tags, place, depth):
 
 def _define(m, t, place, depth):
     code, b = t.code, t.body
+    if not m.pictures and (code in shape.SHAPE_TAGS or code in morph.MORPH_TAGS or code in (6, 20, 36, 21, 35)):
+        return
     if code in shape.SHAPE_TAGS and len(b) >= 2:
         sid = struct.unpack_from("<H", b, 0)[0]
         try:

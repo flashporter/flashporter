@@ -20,7 +20,7 @@ from pathlib import Path
 from all_games import game_names
 
 ENGINE = Path(__file__).resolve().parent.parent
-MISSING = ENGINE / "audit" / "converters" / "missing_flash_api.csv"
+MISSING = ENGINE / "tools" / "api_registry" / "missing_flash_api.csv"
 
 
 def parse_report(text):

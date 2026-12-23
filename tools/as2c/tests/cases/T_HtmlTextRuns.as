@@ -79,7 +79,8 @@ package
 			trace(t.getTextFormat().bold, t.getTextFormat(2, 4).color);
 			t.textColor = 0x123456;
 			trace(t.getTextFormat().color, t.getTextFormat(5).color);
-			// text set again: the default format, one part
+			// text set again: the default format, one part. textColor set the default format's color too, so that
+			// color stays, here and in the htmlText below (T_TextColorKept)
 			t.text = "plain";
 			trace(t.getTextFormat().color, t.getTextFormat().bold);
 

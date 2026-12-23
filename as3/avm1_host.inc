@@ -399,6 +399,29 @@ static void host_objects(Avm1 *vm)
 	Avm1_setStage(vm, 550, 400);
 }
 
+/* MovieClipLoader: nothing can be loaded, and its listeners hear so (a movie that waits for the answer goes on) */
+static Any loader_fail(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	Any told[] = {argc > 0 ? args[0] : ANY_UNDEF, any_str("URLNotFound"), any_num(404)}, out;
+	As3List *list = listeners_of(thisArg, false);
+	uint32_t n = list != NULL ? list->length : 0;
+	for (uint32_t i = 0; i <= n; i++) { /* (itself first: a new MovieClipLoader listens to itself) */
+		Any who = i == 0 ? thisArg : i - 1 < list->length ? LIST_AT(list, i - 1) : ANY_NULL;
+		Any fn = who.tag == ANY_T_OBJ ? obj_get(who, "onLoadError") : ANY_UNDEF;
+		if (is_function(fn)) {
+			call_value(vm, fn, who, 3, told, &out);
+		}
+	}
+	return ANY_UNDEF;
+}
+
+static Any loader_loadClip(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	Any later[] = {thisArg, any_str("@fail"), any_num(100), argc > 1 ? args[1] : ANY_UNDEF};
+	timer_add(vm, 4, later, true);
+	return any_bool(true);
+}
+
 static void host_class(Avm1 *vm, const char *name, As3Dict *proto)
 {
 	Any ctor = make_native(name, host_nothing);
@@ -428,6 +451,14 @@ static void host_globals(Avm1 *vm)
 	Dict_set(vars, any_str("send"), make_native("send", host_false));
 	Dict_set(vars, any_str("addRequestHeader"), make_native("addRequestHeader", host_nothing));
 	host_class(vm, "LoadVars", vars);
+	As3Dict *loader = Dict_new();
+	Dict_set(loader, any_str("loadClip"), make_native("loadClip", loader_loadClip));
+	Dict_set(loader, any_str("unloadClip"), make_native("unloadClip", host_nothing));
+	Dict_set(loader, any_str("getProgress"), make_native("getProgress", host_nothing));
+	Dict_set(loader, any_str("@fail"), make_native("@fail", loader_fail));
+	Dict_set(loader, any_str("addListener"), make_native("addListener", host_addListener));
+	Dict_set(loader, any_str("removeListener"), make_native("removeListener", host_removeListener));
+	host_class(vm, "MovieClipLoader", loader);
 	As3Dict *local = Dict_new(); /* two movies on one computer: here nobody listens */
 	Dict_set(local, any_str("connect"), make_native("connect", host_false));
 	Dict_set(local, any_str("send"), make_native("send", host_false));

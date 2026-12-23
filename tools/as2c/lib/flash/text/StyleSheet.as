@@ -1,6 +1,5 @@
-// flash.text.StyleSheet: CSS-like styles for TextField.styleSheet. The console's text fields read the
-// styles as plain objects (font/size/color...); the styles are kept here as getStyle returns copies
-// (Bite Jacker's net.hires.debug.Stats sets and attaches one).
+// flash.text.StyleSheet: CSS-like styles for TextField.styleSheet (TextField.htmlText puts them on its tags); the styles are
+// kept here and getStyle returns copies (Bite Jacker's net.hires.debug.Stats sets and attaches one).
 package flash.text
 {
 	import flash.events.EventDispatcher;
@@ -41,7 +40,10 @@ package flash.text
 		{
 			if (styleName == null)
 				return;
-			_styles[styleName.toLowerCase()] = copyOf(styleObject);
+			if (styleObject == null)
+				delete _styles[styleName.toLowerCase()];
+			else
+				_styles[styleName.toLowerCase()] = copyOf(styleObject);
 		}
 
 		public function getStyle(styleName:String):Object
@@ -65,11 +67,32 @@ package flash.text
 			return s.substring(a, b);
 		}
 
+		// "font-size" is the style object's fontSize
+		private static function propertyName(css:String):String
+		{
+			var words:Array = css.toLowerCase().split("-");
+			for (var i:int = 1; i < words.length; i++)
+				words[i] = String(words[i]).charAt(0).toUpperCase() + String(words[i]).substring(1);
+			return words.join("");
+		}
+
+		private static function withoutComments(css:String):String
+		{
+			var at:int = css.indexOf("/*");
+			while (at >= 0) {
+				var end:int = css.indexOf("*/", at + 2);
+				css = css.substring(0, at) + (end < 0 ? "" : " " + css.substring(end + 2));
+				at = css.indexOf("/*", at);
+			}
+			return css;
+		}
+
+		// "a, .b { ... }": the properties are added to the styles of these names, which keep their others
 		public function parseCSS(CSSText:String):void
 		{
 			if (CSSText == null)
 				return;
-			var parts:Array = String(CSSText).split("}");
+			var parts:Array = withoutComments(CSSText).split("}");
 			for (var i:int = 0; i < parts.length; i++)
 			{
 				var rule:String = parts[i];
@@ -89,10 +112,20 @@ package flash.text
 					var prop:String = strip(d.substring(0, colon));
 					var val:String = strip(d.substring(colon + 1));
 					if (prop.length > 0)
-						style[prop] = val;
+						style[propertyName(prop)] = val;
 				}
-				if (selector.length > 0)
-					setStyle(selector, style);
+				var names:Array = selector.split(",");
+				for (var n:int = 0; n < names.length; n++) {
+					var name:String = strip(names[n]);
+					if (name.length == 0)
+						continue;
+					var whole:Object = getStyle(name);
+					if (whole == null)
+						whole = {};
+					for (var k:String in style)
+						whole[k] = style[k];
+					setStyle(name, whole);
+				}
 			}
 		}
 
@@ -112,6 +145,17 @@ package flash.text
 			return isNaN(n) ? 0 : n;
 		}
 
+		// the first font of a list; CSS's own names for a kind of font are Flash's device fonts
+		private static function fontOf(list:String):String
+		{
+			var first:String = strip(list.split(",")[0]);
+			var quote:String = first.charAt(0);
+			if (first.length > 1 && (quote == "\"" || quote == "'") && first.charAt(first.length - 1) == quote)
+				first = first.substring(1, first.length - 1);
+			var kind:String = first.toLowerCase();
+			return kind == "mono" || kind == "monospace" ? "_typewriter" : kind == "sans-serif" ? "_sans" : kind == "serif" ? "_serif" : first;
+		}
+
 		public function transform(formatObject:Object):TextFormat
 		{
 			if (formatObject == null)
@@ -120,7 +164,7 @@ package flash.text
 			if (formatObject.color != null)
 				f.color = parseColor(formatObject.color);
 			if (formatObject.fontFamily != null)
-				f.font = String(formatObject.fontFamily).split(",")[0];
+				f.font = fontOf(String(formatObject.fontFamily));
 			if (formatObject.fontSize != null)
 				f.size = int(parseNumber(formatObject.fontSize));
 			if (formatObject.fontWeight != null) {
@@ -143,6 +187,16 @@ package flash.text
 				f.leading = parseNumber(formatObject.leading);
 			if (formatObject.letterSpacing != null)
 				f.letterSpacing = parseNumber(formatObject.letterSpacing);
+			if (formatObject.kerning != null)
+				f.kerning = String(formatObject.kerning).toLowerCase() == "true" || parseNumber(formatObject.kerning) != 0;
+			if (formatObject.textDecoration != null)
+				f.underline = String(formatObject.textDecoration).toLowerCase() == "underline";
+			if (formatObject.textIndent != null)
+				f.indent = parseNumber(formatObject.textIndent);
+			if (formatObject.marginLeft != null)
+				f.leftMargin = parseNumber(formatObject.marginLeft);
+			if (formatObject.marginRight != null)
+				f.rightMargin = parseNumber(formatObject.marginRight);
 			return f;
 		}
 	}

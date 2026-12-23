@@ -28,7 +28,10 @@ int as3_list_line;
 #include <ctype.h>
 #include <time.h>
 #ifndef _WIN32
+#include <dirent.h>
 #include <sys/stat.h>
+#else
+#include <io.h> /* _findfirst */
 #endif
 
 static As3Class builtinMade[32]; /* as3_builtin_class: the classes without a C class object */
@@ -261,7 +264,6 @@ uint32_t as3_displayStamp = 1;
 uintptr_t as3_shownLog[AS3_SHOWN_LOG];
 uint32_t as3_shownRead = 1;
 As3ShownOnce as3_shownOnce[256];
-bool as3_shownWhole[AS3_SHOWN_LOG];
 const Any *as3_argv;
 void *as3_callee;
 #if defined(__SANITIZE_ADDRESS__)
@@ -4452,6 +4454,7 @@ const char *NativeFile_read(const char *path)
 
 /* the same file, whole and binary: a text read stops at a NUL byte and changes what is not UTF-8
    (URLStream reads the game's own files) */
+static As3Bytes *file_bytes(FILE *in);
 As3Bytes *NativeFile_readBytes(const char *path)
 {
 	if (path == NULL) {
@@ -4462,7 +4465,12 @@ As3Bytes *NativeFile_readBytes(const char *path)
 	}
 	char full[600];
 	as3_embed_path(full, sizeof full, path, "");
-	FILE *in = open_file(full);
+	return file_bytes(open_file(full));
+}
+
+/* the whole of an open file, which is closed; NULL: none */
+static As3Bytes *file_bytes(FILE *in)
+{
 	if (in == NULL) {
 		return NULL;
 	}
@@ -4611,10 +4619,91 @@ const char *NativeFile_readData(const char *name)
 	return data_read(name, false);
 }
 
+/* a file of the data folder, open to be read (the previous one when a write was stopped, as data_read_file) */
+static FILE *data_open(const char *name)
+{
+	NativeFile_settle();
+	char path[600], old[620];
+	data_path(path, sizeof path, name, false);
+	FILE *f = open_file(path);
+	if (f == NULL) {
+		snprintf(old, sizeof old, "%s.old", path);
+		f = open_file(old);
+	}
+	return f;
+}
+
+As3Bytes *NativeFile_readDataBytes(const char *name)
+{
+	uint64_t t0 = save_clock();
+	As3Bytes *b = file_bytes(data_open(name));
+	save_timed(t0);
+	return b;
+}
+
+int32_t NativeFile_dataSize(const char *name)
+{
+	FILE *f = data_open(name);
+	if (f == NULL) {
+		return -1;
+	}
+	long n = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+	fclose(f);
+	return (int32_t)n;
+}
+
+/* the name data_path made the file name `file` from is put on a line of its own; not one of its files: nothing */
+static void data_name(StrBuf *out, const char *file)
+{
+	size_t n = strlen(file);
+	if (n < 4 || strcmp(file + n - 4, ".sol") != 0) {
+		return;
+	}
+	if (out->len > 0) {
+		sb_add(out, "\n");
+	}
+	for (size_t i = 0; i < n - 4; i++) {
+		unsigned code;
+		char one[2] = {file[i], 0};
+		if (file[i] == '%' && i + 2 < n && sscanf(file + i + 1, "%2X", &code) == 1) {
+			one[0] = (char)code;
+			i += 2;
+		}
+		sb_add(out, one);
+	}
+}
+
+const char *NativeFile_dataNames(void)
+{
+	StrBuf out = {0};
+	NativeFile_settle();
+#ifdef _WIN32
+	char all[600];
+	struct _finddata_t found;
+	snprintf(all, sizeof all, "%s/*.sol", As3_dataRoot);
+	intptr_t h = _findfirst(all, &found);
+	if (h != -1) {
+		do {
+			data_name(&out, found.name);
+		} while (_findnext(h, &found) == 0);
+		_findclose(h);
+	}
+#else
+	DIR *d = opendir(As3_dataRoot);
+	if (d != NULL) {
+		for (struct dirent *e; (e = readdir(d)) != NULL;) {
+			data_name(&out, e->d_name);
+		}
+		closedir(d);
+	}
+#endif
+	return sb_done(&out);
+}
+
 /* the new text goes to <name>.sol.new first and takes the old file's place only when it was written
    and closed whole: "wb" on the save itself emptied it at once, and a short write (card full, removed)
    left a piece of the new save instead of the old one (audit EKT-01, 2026-11-25) */
-static bool write_file(const char *path, const char *text)
+static bool write_file(const char *path, const char *text, size_t n)
 {
 	char tmp[620], old[620];
 	snprintf(tmp, sizeof tmp, "%s.new", path);
@@ -4623,7 +4712,6 @@ static bool write_file(const char *path, const char *text)
 	if (f == NULL) {
 		return false;
 	}
-	size_t n = strlen(text ? text : "");
 	bool ok = fwrite(text ? text : "", 1, n, f) == n;
 	ok = fflush(f) == 0 && ok;
 	ok = fclose(f) == 0 && ok;
@@ -4660,6 +4748,7 @@ void (*NativeFile_guard)(int lock, bool take);
 static struct {
 	char path[600];
 	char *volatile text; /* waits; NULL: nothing */
+	size_t size;         /* its bytes */
 	volatile bool failed;
 } saves[SAVES];
 static int saveCount;
@@ -4699,15 +4788,17 @@ bool NativeFile_writeWaiting(void)
 	while (at < saveCount && saves[at].text == NULL)
 		at++;
 	char *text = NULL;
+	size_t size = 0;
 	if (at < saveCount) {
 		saveBusy = true;
 		text = saves[at].text;
+		size = saves[at].size;
 		saves[at].text = NULL;
 	}
 	save_guard(0, false);
 	bool any = text != NULL;
 	if (any) {
-		if (!write_file(saves[at].path, text)) {
+		if (!write_file(saves[at].path, text, size)) {
 			saves[at].failed = true;
 		}
 		free(text);
@@ -4732,20 +4823,37 @@ bool NativeFile_unsaved(void)
 	return saveBusy;
 }
 
-static bool write_data(const char *name, const char *text);
+static bool write_data(const char *name, const char *text, size_t size);
 bool NativeFile_writeData(const char *name, const char *text)
 {
 	uint64_t t0 = save_clock();
-	bool ok = write_data(name, text);
+	bool ok = write_data(name, text ? text : "", text ? strlen(text) : 0);
 	save_timed(t0);
 	return ok;
 }
-static bool write_data(const char *name, const char *text)
+
+bool NativeFile_writeDataBytes(const char *name, As3Bytes *bytes)
+{
+	size_t n = bytes != NULL ? bytes->length : 0;
+	char *copy = malloc(n + 1);
+	if (copy == NULL) {
+		return false;
+	}
+	if (n > 0) {
+		As3Bytes_copyOut(bytes, 0, copy, (uint32_t)n);
+	}
+	uint64_t t0 = save_clock();
+	bool ok = write_data(name, copy, n);
+	save_timed(t0);
+	free(copy);
+	return ok;
+}
+
+static bool write_data(const char *name, const char *text, size_t size)
 {
 	AS3_SKIP_ROOT_ONCE(saves); /* paths, texts from malloc */
 	char path[600];
 	data_path(path, sizeof path, name, false);
-	text = text ? text : "";
 	int at = 0;
 	while (at < saveCount && strcmp(saves[at].path, path) != 0)
 		at++;
@@ -4756,13 +4864,13 @@ static bool write_data(const char *name, const char *text)
 		save_known(path);
 	}
 	if (NativeFile_wake != NULL && at < saveCount && !saves[at].failed) {
-		size_t n = strlen(text) + 1;
-		char *copy = malloc(n);
+		char *copy = malloc(size + 1);
 		if (copy != NULL) {
-			memcpy(copy, text, n);
+			memcpy(copy, text, size);
 			save_guard(0, true);
 			char *before = saves[at].text;
 			saves[at].text = copy;
+			saves[at].size = size;
 			save_guard(0, false);
 			free(before);
 			NativeFile_wake();
@@ -4771,7 +4879,7 @@ static bool write_data(const char *name, const char *text)
 	}
 	NativeFile_settle();
 	save_guard(1, true);
-	bool ok = write_file(path, text);
+	bool ok = write_file(path, text, size);
 	save_guard(1, false);
 	if (at < saveCount) {
 		saves[at].failed = !ok;
@@ -4850,7 +4958,7 @@ Any NativeFile_bytesOfHex(const char *s, int32_t at, int32_t count)
 
 /* lib EventDispatcher: an error no listener caught. Flash Player (release) goes on silently; one line
    on stderr per different message (the first 50), so a test still sees it */
-void NativeError_uncaught(Any error)
+void NativeErrorLog_uncaught(Any error)
 {
 	/* each different message once with the time it first came, then again at its 10th, 100th, 1000th...
 	   time, with the count: a message that comes every frame is told apart from one that came once
@@ -4897,6 +5005,15 @@ void NativeGc_markBegin(void)
 void NativeGc_markEnd(void)
 {
 	as3_gc_test_marking(false);
+}
+Number NativeGc_memoryUsed(void)
+{
+	return (Number)as3_gc_lastLiveKB * 1024 + (Number)as3_gc_sinceLast;
+}
+Number NativeGc_memoryTaken(void)
+{
+	Number used = NativeGc_memoryUsed(), taken = (Number)as3_gc_region_bytes();
+	return taken > used ? taken : used;
 }
 /* as3rt.h: the wall clock of a recorded play */
 int64_t As3_dateStart = -1;
@@ -6109,13 +6226,42 @@ static bool field_value_ok(const As3FieldInfo *f, Any v, void *o)
 	return f->size == 0 || (o != NULL && as3_gc_size(o) >= f->size);
 }
 
+/* a field written by name: what it may be of a display object (as3rt.h as3_displayStamp). The public ones: x, y, scaleX, scaleY move it;
+   visible, bitmapData, the states of a button are its content */
+static void field_shown(const As3FieldInfo *f, const void *base)
+{
+	const char *n = f->name;
+	switch (f->type) {
+	case 'n':
+		if (((n[0] == 'x' || n[0] == 'y') && n[1] == '\0') || strcmp(n, "scaleX") == 0 || strcmp(n, "scaleY") == 0) {
+			as3_shown(base);
+		}
+		break;
+	case 'b':
+		if (strcmp(n, "visible") == 0) {
+			as3_shown_in(base);
+		}
+		break;
+	case 'o': case 'r': case 'p': case 'q': case 'v':
+		as3_shown_in(base);
+		break;
+	default:
+		break;
+	}
+}
+
+static void field_write_now(const As3FieldInfo *f, void *base, Any v);
 static void field_write(const As3FieldInfo *f, void *base, Any v)
 {
-	void *p = f->address ? f->address : (char *)base + f->offset;
-	if (f->address == NULL && (f->type != 'n' || *(Number *)p != any_to_num(v))) { /* (it may be the x of a display object) */
-		as3_shown_log(base); /* (an entry of its own: the next line is about it) */
-		as3_shownWhole[as3_displayStamp % AS3_SHOWN_LOG] = f->type != 'n';
+	field_write_now(f, base, v);
+	if (f->address == NULL) {
+		field_shown(f, base);
 	}
+}
+
+static void field_write_now(const As3FieldInfo *f, void *base, Any v)
+{
+	void *p = f->address ? f->address : (char *)base + f->offset;
 	switch (f->type) {
 	case 'i': *(int32_t *)p = AS3_INT(any_to_num(v)); break;
 	case 'u': *(uint32_t *)p = AS3_UINT(any_to_num(v)); break;
@@ -6493,6 +6639,45 @@ static Any proxy_name(const char *name)
 	return as3_newv(q, 2, args);
 }
 
+/* the QName of an attribute: Proxy.isAttribute tells it by this mark */
+static Any proxy_attribute(const char *name)
+{
+	Any q = proxy_name(name);
+	if (q.tag == ANY_T_OBJ) {
+		dyn_set(q, "attributeName", any_bool(true));
+	}
+	return q;
+}
+
+static void proxy_there(Any proxy)
+{
+	if (proxy.tag != ANY_T_OBJ || proxy.u.p == NULL) {
+		as3_throw(as3_make_error("TypeError", "Error #1009: Cannot access a property or method of a null object reference.", 1009));
+	}
+}
+
+Any as3_proxyAttribute(Any proxy, const char *name)
+{
+	proxy_there(proxy);
+	Any q = proxy_attribute(name);
+	return proxy_call(proxy, "getProperty", 1, &q);
+}
+
+Any as3_proxySetAttribute(Any proxy, const char *name, Any value)
+{
+	proxy_there(proxy);
+	Any args[2] = {proxy_attribute(name), value};
+	proxy_call(proxy, "setProperty", 2, args);
+	return value;
+}
+
+Any as3_proxyDescendants(Any proxy, const char *name)
+{
+	proxy_there(proxy);
+	Any q = proxy_name(name);
+	return proxy_call(proxy, "getDescendants", 1, &q);
+}
+
 Any dyn_get(Any object, const char *name)
 {
 	return dyn_get_in(AS3_SCOPE_ALL, object, name);
@@ -6532,14 +6717,14 @@ static Any get_in(As3DynSite *getterSite, const As3Class *scope, Any object, con
 				return any_num(as3_strlen(object.u.s));
 			}
 			Any pf;
-			if (proto_find(as3_builtin_class("String"), name, &pf)) {
+			if (classExtraCount != 0 && proto_find(as3_builtin_class("String"), name, &pf)) {
 				return pf;
 			}
 			return builtin_method_value(object, STRING_METHODS, name);
 		}
 		if (object.tag == ANY_T_NUM || object.tag == ANY_T_BOOL) {
 			Any pf;
-			if (proto_find(as3_builtin_class(object.tag == ANY_T_NUM ? "Number" : "Boolean"), name, &pf)) {
+			if (classExtraCount != 0 && proto_find(as3_builtin_class(object.tag == ANY_T_NUM ? "Number" : "Boolean"), name, &pf)) {
 				return pf;
 			}
 			return ANY_UNDEF;
@@ -7004,8 +7189,46 @@ Any dyn_set_site(As3DynSite *site, const As3Class *scope, Any object, const char
 	return dyn_set_in(scope, object, name, value);
 }
 
+/* A String's method on an untyped value (entity.etype.substr(0, 3), each against each in Hack Slash Crawl): up to twelve names were
+   compared at every call. The place remembers which one it is; every other form goes the long way (dyn_callv_in). */
+static const struct StringSite { const char *name; int fewest; } STRING_SITE[] = {
+	{"substr", 1}, {"substring", 1}, {"charAt", 0}, {"charCodeAt", 0}, {"indexOf", 1}, {"split", 1}, {NULL, 0}};
+static bool string_site(As3DynSite *site, const char *s, const char *name, int argc, const Any *argv, Any *out)
+{
+	const struct StringSite *m = site->hit;
+	if (site->klass != (const As3Class *)STRING_SITE) {
+		for (m = STRING_SITE; m->name != NULL && strcmp(m->name, name) != 0; m++) {
+		}
+		site->klass = (const As3Class *)STRING_SITE, site->hit = m;
+	}
+	if (m->name == NULL || argc < m->fewest || s == NULL || classExtraCount != 0) {
+		return false;
+	}
+	for (int i = 0; i < argc; i++) {
+		if (argv[i].tag != (i == 0 && m->fewest == 1 && m - STRING_SITE >= 4 ? ANY_T_STR : ANY_T_NUM) || (argv[i].tag == ANY_T_STR && argv[i].u.s == NULL)) {
+			return false;
+		}
+	}
+	const int32_t i0 = argc > 0 && argv[0].tag == ANY_T_NUM ? AS3_INT(argv[0].u.n) : 0;
+	const int32_t i1 = argc > 1 ? AS3_INT(argv[1].u.n) : 0x7fffffff;
+	switch (m - STRING_SITE) {
+	case 0: *out = any_str(as3_str_substr(s, i0, i1)); break;
+	case 1: *out = any_str(as3_str_substring(s, i0, i1)); break;
+	case 2: *out = any_str(as3_str_charAt(s, i0)); break;
+	case 3: *out = any_num(as3_str_charCodeAt(s, i0)); break;
+	case 4: *out = any_num(as3_str_indexOf(s, argv[0].u.s, argc > 1 ? i1 : 0)); break;
+	default: *out = any_obj(as3_str_split_any(s, argv[0], i1)); break;
+	}
+	return true;
+}
+
 Any dyn_callv_site(As3DynSite *site, const As3Class *scope, Any object, const char *name, int argc, const Any *argv)
 {
+	Any made;
+	if (object.tag == ANY_T_STR && string_site(site, object.u.s, name, argc, argv, &made)) {
+		protoBypass = 0;
+		return made;
+	}
 	if (object.tag == ANY_T_OBJ && object.u.p != NULL) {
 		const As3Class *k = ((As3Object *)object.u.p)->klass;
 		if ((k == site->klass && k != NULL) || site_recall(site, k)) {
@@ -7065,7 +7288,7 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 	if (object.tag == ANY_T_STR) {
 		/* String methods on an untyped value (a method the program put on String.prototype first) */
 		Any pf;
-		if (useProto && proto_find(as3_builtin_class("String"), name, &pf)) {
+		if (useProto && classExtraCount != 0 && proto_find(as3_builtin_class("String"), name, &pf)) {
 			return callv_this(pf, object, argc, argv);
 		}
 		const char *s = object.u.s;
@@ -7118,7 +7341,7 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 	}
 	if (object.tag == ANY_T_NUM) {
 		Any pf;
-		if (useProto && proto_find(as3_builtin_class("Number"), name, &pf)) {
+		if (useProto && classExtraCount != 0 && proto_find(as3_builtin_class("Number"), name, &pf)) {
 			return callv_this(pf, object, argc, argv);
 		}
 		if (strcmp(name, "toString") == 0) {
@@ -7147,7 +7370,7 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 	}
 	if (object.tag == ANY_T_BOOL) {
 		Any pf;
-		if (useProto && proto_find(as3_builtin_class("Boolean"), name, &pf)) {
+		if (useProto && classExtraCount != 0 && proto_find(as3_builtin_class("Boolean"), name, &pf)) {
 			return callv_this(pf, object, argc, argv);
 		}
 		if (strcmp(name, "toString") == 0 || strcmp(name, "toLocaleString") == 0) {

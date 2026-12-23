@@ -17,6 +17,7 @@ package flash.display
 	import flash.geom.Matrix;
 	import flash.geom.Point;
 	import flash.geom.Rectangle;
+	import flash.text.TextSnapshot;
 
 	public class DisplayObjectContainer extends InteractiveObject
 	{
@@ -27,6 +28,12 @@ package flash.display
 		public function DisplayObjectContainer()
 		{
 			super();
+		}
+
+		// the static texts among its children
+		public function get textSnapshot():TextSnapshot
+		{
+			return TextSnapshot.of(this);
 		}
 
 		public function get numChildren():int
@@ -177,6 +184,7 @@ package flash.display
 		public function adoptDocument(child:DisplayObject):void
 		{
 			_children.push(child);
+			GraphicsRaster.shownChildren(this);
 			child._parent = this;
 		}
 
@@ -185,6 +193,7 @@ package flash.display
 		internal function adoptTimeline(child:DisplayObject):void
 		{
 			_children.push(child);
+			GraphicsRaster.shownChildren(this);
 			child._parent = this;
 		}
 
@@ -197,6 +206,7 @@ package flash.display
 			var at:int = _children.indexOf(child);
 			if (at >= 0)
 				_children.splice(at, 1);
+			GraphicsRaster.shownChildren(this);
 			child._parent = null;
 		}
 
@@ -242,6 +252,7 @@ package flash.display
 			if (child._parent != null)
 				child._parent.removeChild(child);
 			_children.splice(index, 0, child);
+			GraphicsRaster.shownChildren(this);
 			child._parent = this;
 			if (EventDispatcher.hasAnyListener(Event.ADDED))
 				child.dispatchEvent(new Event(Event.ADDED, true));
@@ -285,6 +296,7 @@ package flash.display
 			index = _children.indexOf(child); // a listener may have moved it
 			if (index >= 0) {
 				_children.splice(index, 1);
+				GraphicsRaster.shownChildren(this);
 				child._parent = null;
 			}
 			return child;
@@ -501,11 +513,43 @@ package flash.display
 		// the content and every child (DisplayObject: bounds without Arrays)
 		override public function addBounds(a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
 		{
-			super.addBounds(a, b, c, d, tx, ty);
+			if (_children.length == 0)
+				super.addBounds(a, b, c, d, tx, ty);
+			else
+				accOutline(outline(), a, b, c, d, tx, ty);
+		}
+
+		override public function addPoints(to:Vector.<Number>, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
+		{
+			if (_children.length == 0)
+				super.addPoints(to, a, b, c, d, tx, ty);
+			else
+				GraphicsRaster.pointsAdd(to, outline(), a, b, c, d, tx, ty);
+		}
+
+		/* THE OUTLINE OF THE CONTENT, IN THIS CONTAINER'S OWN SPACE. The bounds of a tree went down to every leaf each time they were asked
+		   for (width, getBounds, hitTestObject), and any change anywhere on the stage made all of them old: nearly half of Alter's frame,
+		   whose physics asks for the boxes of its bodies hundreds of times a frame while some of them move (Azahar, 2026-12-23). A container
+		   keeps the corners of its content instead. They get old only when something inside it changes; when it is moved, turned or scaled
+		   itself, or something it is in, the few corners go through the new matrix (flash/raster.c GraphicsRaster_pointsFew, T_Outline). */
+		private var _outline:Vector.<Number>;
+		private var _outlineAt:uint;
+		private function outline():Vector.<Number>
+		{
+			if (_outline != null && insideHolds(_outlineAt))
+				return _outline;
+			insideHolds(0); // (looks at what was written until now)
+			var at:uint = shownNow();
+			var out:Vector.<Number> = GraphicsRaster.pointsNew(); // (a new one: the old may be in use around this call)
+			super.addPoints(out, 1, 0, 0, 1, 0, 0);
 			for (var i:int = 0; i < _children.length; i++) {
 				var o:DisplayObject = _children[i];
-				o.addBoundsAsChild(a, b, c, d, tx, ty);
+				o.addPointsAsChild(out, 1, 0, 0, 1, 0, 0);
 			}
+			GraphicsRaster.pointsFew(out);
+			_outline = out;
+			_outlineAt = at;
+			return out;
 		}
 	}
 }

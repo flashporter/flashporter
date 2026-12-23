@@ -2202,6 +2202,8 @@ static inline uint32_t unpremul(uint32_t x, uint32_t a)
    one to end). ~1 ms for 160x180 */
 static bool play_early(void);
 #define READ_PIECE (64u * 1024)
+#define READ_KEPT (32u * 1024)
+static uint32_t *readKept; /* one row of tiles of the widest texture, 32 KB, taken at the start: a read back is never without memory */
 static bool read_surface(BitmapData *bd)
 {
 	Target *s = NULL;
@@ -2217,9 +2219,9 @@ static bool read_surface(BitmapData *bd)
 	const uint32_t rowBytes = (uint32_t)s->tw * 8 * 4;
 	uint32_t atOnce = rowBytes < READ_PIECE ? READ_PIECE / rowBytes : 1; /* rows of tiles */
 	uint32_t *t = linearAlloc(atOnce * rowBytes);
-	if (t == NULL && atOnce > 1) {
+	if (t == NULL && rowBytes <= READ_KEPT) {
 		atOnce = 1;
-		t = linearAlloc(rowBytes);
+		t = readKept;
 	}
 	if (t == NULL) {
 		return false;
@@ -2249,7 +2251,9 @@ static bool read_surface(BitmapData *bd)
 			}
 		}
 	}
-	linearFree(t);
+	if (t != readKept) {
+		linearFree(t);
+	}
 	bd->solid = false;
 	bd->rowsGen = 0;
 	return px != NULL;
@@ -2300,6 +2304,9 @@ bool Gpu3ds_init(void)
 	Gpu_surfaceRoom = surface_room;
 	Gpu_readSurface = read_surface;
 	Gpu_playNow = play_early;
+	if (readKept == NULL) {
+		readKept = linearAlloc(READ_KEPT);
+	}
 	/* `small` (mosaic effect) is made in Gpu3ds_prepare when a game first uses it: made here it
 	   took VRAM from every game */
 	/* the right eye's scene is made when 3D is first wanted (Gpu3ds_prepare): a game without 3D (a
