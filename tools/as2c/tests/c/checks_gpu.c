@@ -635,6 +635,7 @@ static int check_gfx_strip_shared(int argc, char **argv)
 /* @gfx_canvas_early: flash/gpu.c canvas_early */
 static int check_gfx_canvas_early(int argc, char **argv)
 {
+	Gpu_pixelsRecorded = 0; /* each pixel is one of a game that paints with them */
 	(void)argc, (void)argv;
 	as3_gc_set_stack_base((const char *)testStackBase + 256);
 	host_gc_roots();
@@ -968,7 +969,11 @@ static int check_gfx_pixel_fills(int argc, char **argv)
 		}
 	}
 	printf("a surface in %d of 30 frames, %d pixels wrong, at most %d commands\n", frames, wrong, most);
-	return frames < 26 || wrong != 0 || most > 140;
+	if (frames < 26 || wrong != 0 || most > 140) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
 }
 
 /* @gfx_canvas_room_late: flash/gpu.c canvas_early refused for room at the canvas's first draw (the last state's surfaces
@@ -1049,6 +1054,7 @@ static int check_gfx_canvas_room_late(int argc, char **argv)
 /* @gfx_canvas_again */
 static int check_gfx_canvas_again(int argc, char **argv)
 {
+	Gpu_pixelsRecorded = 0; /* each pixel is one of a game that paints with them */
 	(void)argc, (void)argv;
 	as3_gc_set_stack_base((const char *)testStackBase + 256);
 	host_gc_roots();
@@ -1148,6 +1154,7 @@ static int check_gfx_canvas_pixels(int argc, char **argv)
 /* @gfx_canvas_back */
 static int check_gfx_canvas_back(int argc, char **argv)
 {
+	Gpu_pixelsRecorded = 0; /* each pixel is one of a game that paints with them */
 	(void)argc, (void)argv;
 	as3_gc_set_stack_base((const char *)testStackBase + 256);
 	host_gc_roots();

@@ -137,6 +137,8 @@ void Flash_profSitesText(char *out, size_t n, double frames)
 	profSiteCount = 0;
 }
 
+#include "work.h"
+
 /* ---- PACKED pixels (flash.h) ---------------------------------------------------------------------------
    The bitmaps that may be packed: every one with at least PACK_MIN pixels made, in a plain malloc list (the
    collector does not see it: the finalizer takes a bitmap out before it is freed). */
@@ -698,6 +700,9 @@ void BitmapData_changedIn(BitmapData *bd, uint32_t before, int32_t x0, int32_t y
 {
 	x0 = x0 > 0 ? x0 : 0, y0 = y0 > 0 ? y0 : 0;
 	x1 = x1 < bd->width ? x1 : bd->width, y1 = y1 < bd->height ? y1 : bd->height;
+	if (Flash_workOn) {
+		work_wrote(bd, x0, y0, x1, y1);
+	}
 	if (bd->width > INT16_MAX || bd->height > INT16_MAX) {
 		return;
 	}
@@ -800,6 +805,9 @@ uint32_t *BitmapData_pixelsNow(const BitmapData *cbd)
 		as3_store_ptr(&bd->pixels, px);
 		pack_note(bd);
 		return px;
+	}
+	if (Flash_workOn && (bd->packed != NULL || (bd->viewPixels != NULL && bd->viewPacked))) {
+		work_unpacked(bd, bd->packed != NULL && bd->pack.idle < 4 * PACK_IDLE);
 	}
 	if (bd->packed != NULL) {
 		/* packed (flash.h): made again; needed again soon after packing, it waits longer next time */
@@ -1087,6 +1095,7 @@ uint32_t BitmapData_getPixel(const BitmapData *self, int32_t x, int32_t y)
 
 void BitmapData_setPixel32(BitmapData *self, int32_t x, int32_t y, uint32_t color)
 {
+	Flash_workKind = FLASH_PROF_KINDS;
 	const bool few = Gpu_recording && Gpu_pixelsFew(self);
 	if (few && Gpu_setPixel(self, x, y, self->transparent ? color : (color | 0xFF000000u))) {
 		return;
@@ -1109,6 +1118,7 @@ void BitmapData_setPixel32(BitmapData *self, int32_t x, int32_t y, uint32_t colo
 void BitmapData_setPixel(BitmapData *self, int32_t x, int32_t y, uint32_t color)
 {
 	/* (a transparent one keeps the alpha the pixel has: that must be read) */
+	Flash_workKind = FLASH_PROF_KINDS;
 	const bool few = Gpu_recording && !self->transparent && Gpu_pixelsFew(self);
 	if (few && Gpu_setPixel(self, x, y, color | 0xFF000000u)) {
 		return;

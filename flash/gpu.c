@@ -677,7 +677,7 @@ void Gpu_maskDone(const BitmapData *layer)
 }
 
 /* (Gpu_setPixel, below) */
-#define PIXELS_RECORDED 2048 /* so many in a frame */
+uint32_t Gpu_pixelsRecorded = 2048;
 #define PIXEL_RUNS 4         /* rows that go on at once (a bar is written column by column) */
 static struct {
 	const BitmapData *self;
@@ -691,6 +691,7 @@ static void quarter_age(void);
 void Gpu_beginFrame(BitmapData *screen)
 {
 	frameNo++;
+	Flash_workFrame();
 	mask_age();
 	filter_age();
 	quarter_age();
@@ -809,12 +810,12 @@ bool Gpu_fillRect(BitmapData *self, Rectangle rect, uint32_t color)
 bool Gpu_pixelsFew(BitmapData *self)
 {
 	if (self->pixelFrame != frameNo) {
-		self->pixelsMany = self->pixelCount > PIXELS_RECORDED;
+		self->pixelsMany = self->pixelCount > Gpu_pixelsRecorded;
 		self->pixelFrame = frameNo;
 		self->pixelCount = 0;
 	}
 	self->pixelCount += self->pixelCount < UINT16_MAX;
-	return !self->pixelsMany && self->pixelCount <= PIXELS_RECORDED;
+	return !self->pixelsMany && self->pixelCount <= Gpu_pixelsRecorded;
 }
 
 bool Gpu_setPixel(BitmapData *self, int32_t x, int32_t y, uint32_t color)
@@ -2244,6 +2245,9 @@ static void back_to_cpu(BitmapData *bd, const char *why, bool forever)
 	bd->cpuState = 0;
 	bd->gpuNoAuto = forever;
 	bd->shownChanged = 0;
+	if (Flash_workOn) {
+		Flash_workToCpu(bd);
+	}
 	if (Gpu_releaseTexture != NULL) {
 		Gpu_releaseTexture(bd);
 	}
@@ -4716,6 +4720,7 @@ void Gpu_playSoftwareView(const GpuList *list, BitmapData *dst, const BitmapData
 {
 	bool was = Gpu_recording;
 	Gpu_recording = false;
+	Flash_workPlayer(true);
 	for (int i = 0; i < list->count; i++) {
 		const GpuCmd *c = &list->cmds[i];
 		GpuCmd own;
@@ -4739,6 +4744,7 @@ void Gpu_playSoftwareView(const GpuList *list, BitmapData *dst, const BitmapData
 		}
 		play_one(list, c, dst, src, rightEye, false);
 	}
+	Flash_workPlayer(false);
 	Gpu_recording = was;
 }
 

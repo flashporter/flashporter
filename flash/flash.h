@@ -859,6 +859,12 @@ extern uint32_t Flash_fileReads;
 uint64_t Flash_fileClock(void);
 void Flash_fileDone(uint64_t since);
 void Flash_profSitesText(char *out, size_t n, double frames);
+/* flash/work.h: the work that is slow on the console, counted on the PC (FLASH_WORK=1, tools/speed_check.py) */
+extern bool Flash_workOn;
+extern int Flash_workKind;
+void Flash_workToCpu(const BitmapData *bd);
+void Flash_workFrame(void);
+void Flash_workPlayer(bool begins);
 #if defined(__GNUC__) && !defined(__clang__)
 typedef struct FlashProf { int kind; uint64_t t0; const BitmapData *target, *source; } FlashProf;
 static inline void flash_prof_end(FlashProf *p)
@@ -873,7 +879,7 @@ static inline void flash_prof_end(FlashProf *p)
 #define FLASH_PROF(k, target, source) FlashProf _prof __attribute__((cleanup(flash_prof_end))) = { \
 	(Flash_profClock != NULL && Flash_profDepth++ == 0) ? (k) : -1, Flash_profClock != NULL ? Flash_profClock() : 0, (target), (source)}
 #else
-#define FLASH_PROF(k, target, source) ((void)0)
+#define FLASH_PROF(k, target, source) ((void)(Flash_workKind = (k)))
 #endif
 
 #endif

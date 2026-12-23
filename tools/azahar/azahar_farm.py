@@ -28,7 +28,7 @@ from pathlib import Path
 ENGINE = Path(__file__).resolve().parents[2]
 SIM_MARK = b"FP_SIM_LEFT_KB="
 SIM_KB = 56328
-BAD = ("OUT OF MEMORY", "PROBLEM at", "CRASH", "LINEAR MEMORY FULL", "found no room", "UNCAUGHT", "missing embedded", "truncated embedded",
+BAD = ("OUT OF MEMORY", "PROBLEM at", "CRASH", "LINEAR MEMORY FULL", "found no room", "drawn on the CPU again", "UNCAUGHT", "missing embedded", "truncated embedded",
        "no video memory", "scene texture could not be made")  # (the last: the top screen stands still, the game goes on)
 
 

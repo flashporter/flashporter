@@ -2201,6 +2201,7 @@ static inline uint32_t unpremul(uint32_t x, uint32_t a)
 /* Gpu_readSurface: called while the game runs, between two frames of the GPU (C3D_SyncTextureCopy waits for the last
    one to end). ~1 ms for 160x180 */
 static bool play_early(void);
+#define READ_PIECE (64u * 1024)
 static bool read_surface(BitmapData *bd)
 {
 	Target *s = NULL;
@@ -2211,17 +2212,31 @@ static bool read_surface(BitmapData *bd)
 	if (bd->gpuSeed || s == NULL || s->fresh || (s->target == NULL && !s->parked) || s->tw < bd->width || s->rows < bd->height || inRender) {
 		return false;
 	}
-	uint32_t *t = linearAlloc(s->tex.size);
+	/* rows of tiles, some at a time: in one piece it needed 2 MB of linear memory for a canvas of 600x450. Without them the canvas
+	   became a CPU bitmap, and every draw into it was the CPU's (Hack Slash Crawl, 64 MB, 2026-12-23) */
+	const uint32_t rowBytes = (uint32_t)s->tw * 8 * 4;
+	uint32_t atOnce = rowBytes < READ_PIECE ? READ_PIECE / rowBytes : 1; /* rows of tiles */
+	uint32_t *t = linearAlloc(atOnce * rowBytes);
+	if (t == NULL && atOnce > 1) {
+		atOnce = 1;
+		t = linearAlloc(rowBytes);
+	}
 	if (t == NULL) {
 		return false;
 	}
-	GSPGPU_FlushDataCache(t, s->tex.size); /* no dirty line may be written over the copy */
-	copy_now(s->tex.data, t, s->tex.size);
-	GSPGPU_InvalidateDataCache(t, s->tex.size);
 	uint32_t *px = BitmapData_pixelsNow(bd);
+	const uint32_t tileRows = ((uint32_t)bd->height + 7) >> 3;
+	uint32_t first = 0; /* the row of tiles t begins with */
 	for (int y = 0; px != NULL && y < bd->height; y++) {
+		if (((uint32_t)y >> 3) % atOnce == 0 && (y & 7) == 0) {
+			first = (uint32_t)y >> 3;
+			const uint32_t bytes = (tileRows - first < atOnce ? tileRows - first : atOnce) * rowBytes;
+			GSPGPU_FlushDataCache(t, bytes); /* no dirty line may be written over the copy */
+			copy_now((const char *)s->tex.data + (size_t)first * rowBytes, t, bytes);
+			GSPGPU_InvalidateDataCache(t, bytes);
+		}
 		uint32_t py = (uint32_t)y & 7;
-		const uint32_t *row = t + (((uint32_t)y >> 3) * (uint32_t)(s->tw >> 3) << 6) + (((py & 1) << 1) | ((py & 2) << 2) | ((py & 4) << 3));
+		const uint32_t *row = t + ((((uint32_t)y >> 3) - first) * (uint32_t)(s->tw >> 3) << 6) + (((py & 1) << 1) | ((py & 2) << 2) | ((py & 4) << 3));
 		uint32_t *out = px + (size_t)y * (size_t)bd->width;
 		for (int x = 0; x < bd->width; x++) {
 			uint32_t v = row[((x >> 3) << 6) + mortonX[x & 7]], a = v & 255; /* r g b a, premultiplied */
