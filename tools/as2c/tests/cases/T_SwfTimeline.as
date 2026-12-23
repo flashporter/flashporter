@@ -10,6 +10,7 @@ package {
     import flash.display.MovieClip;
     import flash.display.SimpleButton;
     import flash.display.Sprite;
+    import flash.display.Stage;
     import flash.display.SwfClip;
     import flash.display.SwfTimeline;
     import flash.display.SwfVideo;
@@ -25,6 +26,10 @@ package {
             Sprite.swfAttach = SwfTimeline.attach;
 
             var p:SwfPanelCase = new SwfPanelCase();
+            // on a stage: a clip off it waits while an incremental collection has not reached it (MovieClip.advanceAll), and
+            // the frame it is on below would hang on where the collector is
+            var stage:Stage = new Stage();
+            stage.addChild(p);
             trace(p.childrenInCtor, p.numChildren, p.ownField);
             // 2026-12-19: a symbol clip's Scene labels (Shopping Cart Hero 3's MovieClipInstance.PlayLoop
             // reads currentScene.labels)
@@ -249,7 +254,9 @@ package {
 
             // a clip just made: its first frame's script runs before it moves on, with that frame's objects (ImmorTall's
             // preloader listens to a button of frame 1 and stops there)
-            var young:MovieClip = (new SwfPanelCase()).ball;
+            var youngPanel:SwfPanelCase = new SwfPanelCase();
+            stage.addChild(youngPanel);
+            var young:MovieClip = youngPanel.ball;
             young.addFrameScript(0, function():void { trace("script of frame 1 on", young.currentFrame); young.stop(); });
             MovieClip.advanceAll();
             MovieClip.runFrameScripts();
