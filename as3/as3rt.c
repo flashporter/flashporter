@@ -4089,11 +4089,13 @@ As3Dict *Dict_newWeak(bool weakKeys)
 /* the class value and the super() call of AS3 code that extends Dictionary */
 const As3Class Dictionary_class = {"Dictionary", &As3Dict_class, NULL, .qualified = "flash.utils::Dictionary"};
 
-void Dictionary_ctor(Dictionary *self)
+void Dictionary_ctor(Dictionary *self, bool weakKeys)
 {
 	if (self->klass == NULL) {
 		self->klass = &Dictionary_class;
 	}
+	self->weakKeys = weakKeys;
+	self->weakSweep = as3_gc_runs;
 }
 
 /* the text a value is a key by. An object or a class is keyed by identity: \001 (no string the program makes starts with
@@ -8251,6 +8253,14 @@ static Any builtin_new(const As3Class *k, int argc, const Any *argv, bool *found
 	}
 	if (strcmp(name, "Boolean") == 0) {
 		return any_bool(argc > 0 && any_to_bool(argv[0]));
+	}
+	const bool point = strcmp(name, "Point") == 0;
+	if (point || strcmp(name, "Rectangle") == 0) { /* (T_FullNameBesideLocal) */
+		Number v[4] = {0, 0, 0, 0};
+		for (int i = 0; i < argc && i < (point ? 2 : 4); i++) {
+			v[i] = any_to_num(argv[i]);
+		}
+		return point ? any_point(as3_copy(v, 2 * sizeof v[0])) : any_rect(as3_copy(v, sizeof v));
 	}
 	*found = false;
 	return ANY_NULL;

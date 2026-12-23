@@ -29,6 +29,7 @@ class Member:
         self.const = const
         self.embed = embed      # path of an [Embed], relative to the source root
         self.params = None      # methods: [(name, type, default, rest)]
+        self.apart = False      # another member than the library's of the same name (World.set_apart)
 
     @property
     def access(self):
@@ -344,6 +345,33 @@ class World:
             todo.extend(c.subclasses)
         return out
 
+    def set_apart(self):
+        """marks the members of the game's classes that have the name of a member only OUR library's class has (DisplayObject.holder,
+        contentBox..). AS3 refuses to declare a visible member of a parent again without `override`, so where a program does it
+        Flash's class has no such member: two members, and neither is the other's override (Happy Wheels, T_EngineNames).
+        toString and valueOf are Object's: a class may give its own without the word"""
+        for ci in self.classes.values():
+            if ci.engine or ci.builtin or ci.interface or getattr(ci, "lib", False):
+                continue
+            above = [c for c in self.chain(ci.name) if getattr(c, "lib", False)]
+            if not above:
+                continue
+            for m in ci.members.values():
+                name = m.name.rstrip("=")
+                if m.static or m.node is None or name in ("toString", "valueOf") or "override" in (getattr(m.node, "mods", None) or ()):
+                    continue
+                m.apart = any(k in c.members and not c.members[k].static for c in above for k in (name, name + "="))
+
+    def cut_off(self, cls, root, name):
+        """is `name` in class cls another member than root's: cls or a class between them declared it apart"""
+        apart = False
+        for c in self.chain(cls):
+            if c.name == root:
+                return apart
+            m = c.members.get(name)
+            apart = apart or m is not None and m.apart
+        return False  # (root is an interface: any member of the name is its)
+
     def overridden_below(self, cls, name):
         """is method `name` redefined in a subclass of cls? A private one is not: a subclass member of that
         name is another member (T_PrivateMethod)"""
@@ -352,7 +380,7 @@ class World:
             return False  # a static is not inherited: a subclass member of its name is another member (KS-23)
         # nor is a subclass's private member of that name (T_PrivateNotOverride)
         return any(name in c.members and not c.members[name].static and c.members[name].access != "'p'"
-                   for c in self.all_subclasses(cls))
+                   and not self.cut_off(c.name, cls, name) for c in self.all_subclasses(cls))
 
     def root_owner(self, cls, name):
         """the top-most class in the chain of cls that declares method `name`. A PRIVATE member of an
@@ -373,6 +401,8 @@ class World:
                     static = m.static
                 if m.static == static:
                     owner = ci
+                if m.apart:
+                    break
         return owner
 
     # ---- C side

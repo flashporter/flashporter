@@ -315,6 +315,8 @@ def _rewrite_file(f, by_simple, key_of, ambiguous, packages, class_nodes=None):
                     if c is not None:
                         x[i] = c
                         continue
+                elif isinstance(v, tuple):  # (an object's key and value)
+                    v = x[i] = tuple((collapse(e) or e) if isinstance(e, Node) and e.kind == "Member" else e for e in v)
                 walk(v)
             return
         if isinstance(x, tuple):

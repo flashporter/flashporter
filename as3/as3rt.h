@@ -844,7 +844,7 @@ typedef struct As3Dict {
 	int32_t *buckets; uint32_t bucketCount; Any *keyObjects; bool weakKeys; uint32_t weakSweep;
 typedef As3Dict Dictionary;
 extern const As3Class Dictionary_class;
-void Dictionary_ctor(Dictionary *self);
+void Dictionary_ctor(Dictionary *self, bool weakKeys);
 
 As3Dict *Dict_new(void);
 As3Dict *Dict_newWeak(bool weakKeys); /* new Dictionary(weakKeys) */

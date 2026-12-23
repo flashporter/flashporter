@@ -1661,7 +1661,7 @@ class MethodEmitter:
             return quote(str(base.raw))
         if key.kind == "num":
             return quote(key.text)
-        return key.text
+        return "(%s)" % key.text  # made at run time (as2c reads it so, T_ComputedKey): Run 3, `{(a ? "x" : "y"): true}`
 
     def push_value(self, ins):
         name = ins.name

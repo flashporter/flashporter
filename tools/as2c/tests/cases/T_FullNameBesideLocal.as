@@ -25,6 +25,9 @@ package
 			d["a"] = this.Dictionary + 1;
 			trace(s.x, Sprite, p.y, flash.geom.Point.distance(new flash.geom.Point(0, 0), new flash.geom.Point(3, 4)));
 			trace(d["a"], Dictionary, s is flash.display.Sprite, Point);
+			// in the values of an object (Decision 2: `{objClass: units.EntityScrap, frames: 9}`)
+			var o:Object = {objClass: flash.geom.Point, list: [flash.geom.Point], frames: 9};
+			trace(new o.objClass(6, 8).length, o.list[0] == o.objClass, o.frames);
 		}
 	}
 }

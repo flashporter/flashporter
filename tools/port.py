@@ -2530,7 +2530,7 @@ def cmd_host(_a, overrides=True):
     out = host_exe(overrides)
     vendor = ENG / "vendor"
     if cc == "msvc":
-        flags = ["/nologo", "/std:c11", "/O2", "/Z7", "/W1", "/wd4244", "/wd4267", "/wd4996", "/wd4305", "/D_CRT_SECURE_NO_WARNINGS",
+        flags = ["/nologo", "/std:c11", "/O2", "/Z7", "/W1", "/we4013", "/wd4244", "/wd4267", "/wd4996", "/wd4305", "/D_CRT_SECURE_NO_WARNINGS",
                  f'/I"{vendor}"'] + ['/I"%s"' % d for d in include_roots()] + os.environ.get("PORT_CFLAGS", "").split()  # e.g. -DAS3_ALLOC_STATS (not /D...: Git Bash turns that into a path)
         env = msvc_env()
         cl, link = (shutil.which(n, path=env["PATH"]) for n in ("cl", "link"))
@@ -2584,7 +2584,7 @@ def cmd_debug(a):
     if script:
         args += ["--script", str(ROOT / script)]
     if host_compiler() == "msvc":
-        flags = ["/nologo", "/std:c11", "/O2" if getattr(a, "opt", False) else "/Od", "/Zi", "/fsanitize=address", "/W0", "/D_CRT_SECURE_NO_WARNINGS",
+        flags = ["/nologo", "/std:c11", "/O2" if getattr(a, "opt", False) else "/Od", "/Zi", "/fsanitize=address", "/W0", "/we4013", "/D_CRT_SECURE_NO_WARNINGS",
                  f'/I"{vendor}"'] + ['/I"%s"' % d for d in include_roots()] + [f'/Fd"{obj_dir / "debug.pdb"}"']
         lines = ["@echo off", f'call "{vcvars()}" >nul 2>nul']
         objs = []

@@ -395,6 +395,7 @@ def main():
         for m in ci.members.values():
             if m.kind == "field" and (m.static or m.embed) and "%s_%s" % (ci.name, m.name) in w.classes:
                 m.scname = m.name + "_"
+    w.set_apart()
     # a field that a parent class also has: AS3 keeps both only when the parent's field is private
     # (not visible to the subclass), so only that one gets its own C name. A visible parent field
     # cannot be redeclared in AS3 (compiler 1152); code that still does it means the parent's field
@@ -416,7 +417,7 @@ def main():
                 seen.add(p.name)
                 pm = p.members.get(m.name)
                 if pm is not None and pm.kind == "field" and not pm.static:
-                    if pm.access == "'p'" or p.builtin or p.engine:
+                    if pm.access == "'p'" or p.builtin or p.engine or m.apart:
                         m.cname = "%s__%s" % (ci.name, m.name)
                     else:
                         m.inherited_field = pm
@@ -527,4 +528,23 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # a shader or a table written as one expression of a thousand "+" is a tree as deep (Away3D's tutorial): more than Python's
+    # 1000 calls, and than the stack a program starts with
+    import threading
+    sys.setrecursionlimit(60000)
+    threading.stack_size(200 << 20)
+    code = []
+
+    def whole():
+        try:
+            main()
+        except SystemExit as e:
+            code.append(e.code)
+        except BaseException:
+            import traceback
+            traceback.print_exc()
+            code.append(1)
+    t = threading.Thread(target=whole)
+    t.start()
+    t.join()
+    sys.exit(code[0] if code else 0)

@@ -118,6 +118,7 @@ memory and the largest textures.
 | `faults.py` | what will be slow, missing or unlike Flash on the 3DS (below, "Faults"); the command for a SWF, a zip, many games |
 | `fault_facts.py` | for it: the code as facts, and what Flash runs in every frame |
 | `fault_rules.py` | for it: the rules |
+| `fault_drawing.py` | for it: what the SWF itself shows (filters, masks, outlines), of either language |
 | `fault_movies.py` | for it: a SWF or a zip, its code written out (kept in `out/swf_code/`) |
 | `as2c.py` | the command; writes `game/gen/*.c`, `gen.h`, `gen_report.txt` |
 
@@ -135,6 +136,10 @@ python tools/as2c/faults.py --table D:/zips/*.zip      one line a cause: how man
 `script` adds up the C of what runs in every frame: a look-up by name, a text or an object made counts more than a plain step, a loop of
 unknown length counts as 8 rounds, a condition holds in 6 of 10 cases. It is an order, not a time (its limit and what it was
 compared with stand beside `SCRIPT_MUCH`). `tools/speed_check.py` counts the drawing of a real run on the PC.
+
+`fault_drawing.py` plays the timelines of the SWF without a picture and counts what a frame shows: filters over something that moves, outlines,
+masks, drawings that come newly in every frame. Its limits (`LIMITS`) come from 23 games beside their speed in Azahar; what the code puts on
+the stage itself is not counted. `python tools/as2c/fault_drawing.py THE.swf` prints the numbers.
 
 Every fault met in a game becomes three things, in this order:
 

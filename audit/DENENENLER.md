@@ -97,6 +97,7 @@ Neyin büyük olduğu oyun oyun ölçülür: AGENTS.md 6.2 adım 9, sonuçlar re
 | Her biçimdeki şekli (çok köşeli, delikli, resim ya da renk geçişi dolgulu, opak çizgili) üçgenlere bölüp ekran kartına çizdirmek | Tuttu; oyun kendisi seçer, ayar yok. Azahar, 64 MB, 3D: Shopping Cart Hero 3 72 → 10,8 ms, Drop Dead ekran kartı 26–28 ms'den oyun boyu 60 fps'ye, Doodle God 41 → 2,5 ms, How to Raise a Dragon 86–91 → 20,9 ms. Yarı saydam çizgi ve çok fazla üçgen CPU'da kalır; log satırı "SHAPES PAINTED BY THE CPU" nedenini sayar | `flash/raster_polygons.h`, `@gfx_polygons` |
 | `o["ad" + sayı]` için metni kurmadan alanı bulmak | Tuttu: zindana giriş 277 → 262 ms/kare (Azahar) | `dyn_index_joined`, test `T_IndexJoined` |
 | Nesnenin tıklama kutusunu, değişen nesneler yazıldıkça silinen bir kayıtla saklamak | Tuttu: Alter 122 → 60 ms/kare (Azahar, 64 MB). Ağacın 64'ten çok yeri değişen karede yeniden ölçülür | `as3_shown`, `FLASH_NO_HITBOX=1`, test `T_HitBoxKept` |
+| Her kapsayıcının, içindekilerin köşelerini kendi uzayında saklaması; kendisi taşınınca yalnız bu birkaç nokta dönüştürülür | Yazıldı, 25 değişiklikte ölçülenle aynı; Azahar'da hızı henüz ölçülmedi | `DisplayObjectContainer.outline`, test `T_Outline` |
 | Azahar resmi bozuksa: ekran kartı mı bizim mi? | `azahar_farm.py --picture software` CPU'da, bayt bayt çizer: orada da bozuksa hata bizimdir | Demons vs Fairyland'de ikisini ayırdı |
 | Yandan görünen oyunlara tek resimden derinlik haritası | 12 oyunda denendi; katmanların ötesinde bir şey vermiyor | rehber 7.3 |
 
@@ -117,6 +118,7 @@ Hepsi ölçüldü; Relic of War (1396 dosya), başka oyun yazılmadıysa.
 | Ne | Sonuç | Kayıt |
 | --- | --- | --- |
 | Hataları oyunu derlemeden bulmak: çevirici kendi yazdığı C'den ve tiplerden söyler, ayrı araç yok | Oyun başına 5–25 s; betik yükü sırası ölçülen sürelerle 0,54 uyumlu (15 oyun) | `tools/as2c/faults.py` |
+| Çizim yükünü (filtre, maske, dış çizgi) SWF'den okumak | Yavaş oyunların kodda görünmeyen nedenini adıyla buldu (You Only Live Once, Happy Wheels, SM63); 128 zip'te 31 oyunda ağır çizim, 24'ünde her kare yenilenen filtre | `tools/as2c/fault_drawing.py` |
 | Ortak başlık önceden derlenir; dosya yalnız okuduğu bir başlık değişince derlenir | PC baştan 78 → 28 s, değişiklik yokken 27 → 2,5 s | `port.py` `compile_changed`, `test_port_headers.py` |
 | `gen`'in hızlandırılması | 47 → 23 s | — |
 | Test havuzunun denetimleri aynı anda | 3–5 dk → ~60 s | `run_tests.py pool` |

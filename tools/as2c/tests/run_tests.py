@@ -253,7 +253,7 @@ def build(asan=None, name="as2c_tests", game_gen=None, main=None, include=()):
     exe = WORK / (name + ".exe")
     if os.name == "nt" and vcvars() is not None:
         # /MP: as many files at a time; /Z7: each object keeps its own debug information (/Zi: they wait for each other at one file)
-        flags = '/nologo /std:c11 /Od /Z7 /MP%d /W0 /D_CRT_SECURE_NO_WARNINGS /DFLASH_BITMAP_CHECK ' % jobs_at_once() + " ".join('/I"%s"' % d for d in incs)
+        flags = '/nologo /std:c11 /Od /Z7 /MP%d /W0 /we4013 /D_CRT_SECURE_NO_WARNINGS /DFLASH_BITMAP_CHECK ' % jobs_at_once() + " ".join('/I"%s"' % d for d in incs)
         if asan:
             flags += " /fsanitize=address"
         bat = WORK / (name + "_build.bat")
@@ -384,7 +384,7 @@ def standalone_check():
         objs = WORK / "obj_standalone"
         objs.mkdir(exist_ok=True)
         bat = WORK / "standalone_build.bat"
-        bat.write_text('@echo off\ncall "%s" >nul\ncl /nologo /std:c11 /Od /W0 /D_CRT_SECURE_NO_WARNINGS /DFLASH_BITMAP_CHECK /I"%s" /I"%s" %s /Fo"%s\\\\" /Fe"%s" >"%s" 2>&1 || exit /b 1\n'
+        bat.write_text('@echo off\ncall "%s" >nul\ncl /nologo /std:c11 /Od /W0 /we4013 /D_CRT_SECURE_NO_WARNINGS /DFLASH_BITMAP_CHECK /I"%s" /I"%s" %s /Fo"%s\\\\" /Fe"%s" >"%s" 2>&1 || exit /b 1\n'
                        % (vcvars(), WORK / "vendor", WORK, " ".join('"%s"' % f for f in files), objs, exe, log), encoding="utf-8")
         r = subprocess.run([str(bat)], cwd=WORK)
         text = log.read_text(errors="replace") if log.exists() else ""
@@ -474,7 +474,7 @@ def headers_check():
     obj, log = WORK / "headers_check.obj", WORK / "headers.log"
     if os.name == "nt" and vcvars() is not None:
         bat = WORK / "headers_build.bat"
-        bat.write_text('@echo off\ncall "%s" >nul\ncl /nologo /std:c11 /Od /W0 /c /DFLASH_BITMAP_CHECK /DAS3_ALLOC_STATS /DAS3_GC_PROBE /I"%s" /I"%s" "%s" /Fo"%s" >"%s" 2>&1 || exit /b 1\n'
+        bat.write_text('@echo off\ncall "%s" >nul\ncl /nologo /std:c11 /Od /W0 /we4013 /c /DFLASH_BITMAP_CHECK /DAS3_ALLOC_STATS /DAS3_GC_PROBE /I"%s" /I"%s" "%s" /Fo"%s" >"%s" 2>&1 || exit /b 1\n'
                        % (vcvars(), WORK / "vendor", WORK, src, obj, log), encoding="utf-8")
         r = subprocess.run([str(bat)], cwd=WORK)
         text = log.read_text(errors="replace") if log.exists() else ""

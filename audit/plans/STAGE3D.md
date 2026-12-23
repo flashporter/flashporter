@@ -18,6 +18,8 @@ açıkları tarihsel olarak gösterir; çoğu "Yapıldı" olarak işaretlidir.
 `T_Stage3D.expected` dosyasıyla aynı: 42; PC ASan + collector stress + incremental + nursery + marking, 3DS derleme,
 braces). `stencil_probe` frame 31 taze Azahar koşusu (standart `azahar_shot.ps1`, izole pencere):
 `(223,128,32)`, `(127,128,128)`, `(32,128,223)`, `(255,255,0)`; `PROBLEM`/`PANIC` yok.
+Fog dedektörü eklendikten ve uygulama kapatıldıktan sonraki koşu da aynı sonucu verdi:
+`T_Stage3D` 8/8, 42 satır (PC ASan + collector stress + incremental + nursery + marking, 3DS derleme, braces).
 
 
 Aşağıdaki durum doğrudan koda bakılarak çıkarıldı; ölçüm sayıları önceki Azahar koşularından gelir ve her aşamada yeniden kaydedilmelidir.
@@ -135,6 +137,52 @@ Kurulu devkitPro başlıklarıyla kontrol: `C3D_FogGasMode`, `C3D_FogLutBind`, `
   register'ı)+yeniden yazımını (yukarıdaki formül) doğrulayıp, TEV/lit planından sonra donanım LUT'unu bağlamak;
   (b) `projectionFragment.z`'nin klip z mi / w mi taşıdığını Away3D projeksiyon matrisiyle doğrulamak.
   Geçici `FOGDBG` enstrümanı ve rampa LUT'u temizlendi; `stencil_probe` quad'ı z=0'a döndü.
+
+  **Sis dedektörü ve sabit yakalama (23 Aralık 2026, uygulandı; uygulama kapalı):**
+  `s3d_analyze_fsh` içine `s3d_detect_fog` eklendi: `sat ftT.w` + öncesindeki `sub(ftT.w, v.z, fcD.x)` /
+  `mul(ftT.w, ftT.w, fcD.y)` ve sonrasındaki `sub(ftU, fcC, ftCol)` / `mul(ftU, ftU, ftT.w)` /
+  `add(ftCol, ftCol, ftU)` dizisini bulup `S3DFragPlan.hasFog/fogColorReg/fogDataReg` alanlarını
+  doldurur; `s3d_hw_draw` bunları `S3DCmd.fog/fogColor/fogMin/fogInvRange`'a yazar.
+  Azahar `away3dintermediaterealtimeenvmap` (ölçüldü): `4e4e4cc7` (967 B, 40 op, lit+kil) ve
+  `377715f7` (727 B, 30 op, lit) shader'larında `hasFog=1`, `c=6`, `d=7`; kayıtta
+  `col=(0.373,0.369,0.431)=0x5f5e6e`, `min=500`, `inv=0.000667=1/1500` — FogMethod(500,2000,0x5f5e6e)
+  sabitleriyle birebir. `97b23d30`/`99f96922` shader'larında `hasFog=0`.
+  **Ek bulgular:** (1) envmap'te foglu çizimler backbuffer'a değil RTT slot 5'e gider (ekrana
+  kompozitlenir; backbuffer'da yalnız 6 indeksli 2D quad var); (2) küp yüzü matrislerinde `m32=0`
+  (w x/y'den gelir), fog indeksi derinlikten çıkarılamaz; (3) `s3d_fog_init`'te bir kez çağrılan
+  `C3D_FogGasMode(GPU_FOG,...)` envmap'te etkili olmadı (fog kapalı kaldı); foglu çizimde yeniden
+çağrılınca sis gerçekten uygulandı. `ratio=1` zorlanan deneyde tüm üst ekran tam sis rengi
+  `(95,94,110)` oldu (pencere görüntüsünde 637.250 piksel değişti) — renk (ABGR8888), LUT yazımı
+  ve mod yolunun çalıştığının kanıtı.
+  **Neden uygulama kapalı:** gerçek perspektif için önerilen `i = 72*z_agal`, `d = |(m23/(z - m22/m32) - m33)/m32|`
+  eşlemesi envmap'te gerçek (500,2000) sabitleriyle de tüm ekranı sis rengine boyadı; yani 72*z_agal
+  doğrusu yalnızca probun w=1, z∈[0,0.75] çizimi için ölçüldü, gerçek perspektif derinlik aralığına
+  genişletilemedi. Regresyon olmasın diye LUT'u üreten/bağlayan kod (`s3d_fog_build/apply`) kaldırıldı;
+  kimlik LUT'u ve dedektör/alanlar duruyor (dormant). Envmap görüntüsü sis öncesi baseline ile aynı
+  (pencere örnekleri `(222,187,152)`, `(255,253,250)`, `(203,197,135)`).
+  **Sıradaki adım:** envmap'te şeritli LUT deneyi (fog rengi siyah, `LUT[i]=1` yalnız i'nin 8'lik
+  bloklarında) ile gerçek perspektif çizimde piksel başına donanım fog indeksini ölçmek
+  (hangi z_agal hangi indekse gidiyor, 127'de doyuyor mu); çıkan eğriyi `s3d_fog_build`'e geri koyup
+  `s3d_fog_apply`'u yeniden eklemek (foglu çizimden önce `C3D_FogGasMode(GPU_FOG,…)` şart, çünkü
+  tek seferlik init yetmedi).
+  **Şeritli rampa deneyi (23 Aralık 2026, envmap):** `s3dFogInit` LUT'ı `factor = i/128` rampasıyla
+  değiştirildi, her hedefin başında `C3D_FogGasMode(GPU_FOG,…)` çağrıldı; RTT hedefleri (matchRt>=0)
+  rampı, ekran hedefi kimlik LUT'unu aldı. Sonuç: üst ekranın tamamı (96.000 piksel) `(0,0,0)`.
+  Deney geri alındı; envmap üst ekranı baseline ile birebir aynı (0/96.000 piksel fark).
+  **Gerçek perspektif ölçümü (23 Aralık 2026, `stencil_probe` yeni frame 33):** vertex shader
+  `mov vt0, va0 ; m44 op, vt0, vc0 ; mov v0, va1`, vc0–vc3 gerçek perspektif matrisi
+  (`m22=-1.0169, m23=-50.8475, m32=-1, m33=0`; n=50, f=3000), w≠1; düzleminde d=75/150/600/2000'de
+  sabit renkli (255,128,64) dört quad, rampa LUT (fogColor siyah, `factor=i/128`). Ölçülen:
+  d=75 (z_agal 0.3389) → indeks 24 (72z=24.4); d=150 (0.6779) → 49 (48.8); d=600 (0.9322) → 67 (67.1);
+  d=2000 (0.9915) → 71 (71.4). Yani **`fog_index = 72*z_agal` gerçek `m44` perspektif + w≠1 için de
+  doğru**; 127'de doyma yok, z_agal∈[0,1] → indeks 0..72. Bu, envmap'in rampa deneyindeki
+  tam-siyah sonucun fog indeksi yasasından değil, envmap'in görünen hedefindeki çizimlerin
+  kendi sabitlerinden/akışından kaynaklandığını gösterir (RTT slot 5'e giden foglu çizimlerin
+  `c->vconst` satırları kamera matrisi gibi görünüyordu; ayrıştırılmalı).
+  **Sıradaki adım:** `s3d_fog_build`'i `i=72*z_agal` (artık doğrulandı) + `d=(w-m33)/m32`,
+  `w=m23/(z-m22/m32)` ile geri koyup frame 33'te sabit aralıklı (min=100, inv=1/500) LUT'la
+  beklenen görünürlükleri doğrulamak (d=75→1, 150→0.9, 600→0, 2000→0), sonra envmap'te
+  RTT slot 5 foglu çizimlerinin gerçek `vconst` satırlarını ölçüp `s3d_fog_apply`'u geri eklemek.
 - **Donanımsal gölge haritası:** `C3D_TexInitShadow` (512×512 RGBA8, depth hedefsiz) +
   `C3D_FragOpMode(GPU_FRAGOPMODE_SHADOW)` + `C3D_FragOpShadow(0, 1)` (gölge atan vertex rengi siyah);
   harita `GPU_TEX_SHADOW_2D` + `C3D_TexShadowParams(false, bias)` + border `0xffffffff` + linear/clamp.

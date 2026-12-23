@@ -7,7 +7,8 @@ Each game has a window of its own, other games beside it. Every window is a copy
 open windows are not touched, and the same game can run twice. Without a speed limit: the times in runtime.log are the
 emulated console's own, only the wait is shorter. Mode 64: the memory of a console that gives the game 64 MB, written
 into the copy of the .3dsx (platform/flash/main_3ds.c simLeft; no build of its own). The play is tests/long.txt of the
-game, else one that tools/azahar/soak_script.py makes up. Build the games first (all_games.py build). Without --games: those
+game, else one that tools/azahar/soak_script.py makes up. Build the games first (all_games.py build). The first minute of all games, is it
+at full speed: --seconds 60 --mode 64 --every 100. Without --games: those
 of games.txt and every other built one with a tests/long.txt.
 
 Results: DIR/<game>-<mode>/ (runtime.log, stderr.txt, crash.txt, the screens of the last frame, the script) and
@@ -87,6 +88,31 @@ def small_memory(program, to):
         raise ValueError("no place for the memory limit in %s: build it with this FlashPorter" % program.name)
     struct.pack_into("<I", data, at + 16, SIM_KB)
     to.write_bytes(data)
+
+
+def rate_of(game):
+    """the game's frames a second: port.json's document, else the head of its SWF"""
+    cfg = json.loads((game / "port.json").read_text(encoding="utf-8"))
+    doc = (cfg.get("translated") or {}).get("document") or {}
+    if doc.get("frameRate"):
+        return float(doc["frameRate"])
+    sys.path.insert(0, str(ENGINE / "tools/as2c"))
+    from fault_movies import head
+    movies = sorted((game / "original").glob("*.swf"), key=lambda f: -f.stat().st_size)
+    return head(movies[0].read_bytes())[0][2] if movies else 60.0
+
+
+def longest_play(game):
+    """(the longest play there is of the game, its last frame): tests/long.txt, tests/plays/ and what a person played on
+    Azahar's card (only read); (None, 0): nobody played it yet"""
+    card = Path(os.environ.get("APPDATA", "")) / "Azahar/sdmc/3ds" / names(game)[1] / "plays"
+    best = (None, 0)
+    for f in [game / "tests/long.txt", *sorted(game.glob("tests/plays/*/play.txt")), *sorted(card.glob("*/play.txt"))]:
+        if f.is_file():
+            last = max((int(x) for x in re.findall(r"^(\d+) ", f.read_text(encoding="utf-8", errors="replace"), re.M)), default=0)
+            if last > best[1]:
+                best = f, last
+    return best
 
 
 def play_of(game, frames, to):
@@ -193,7 +219,10 @@ def told(folder, why, seconds):
         n = log.count(word) + err.count(word)
         if n:
             bad.append("%s x%d" % (word, n))
-    return text + ("  !! " + "; ".join(bad) if bad else "")
+    slow = [r for r in rows[1:] if float(r[1]) < 0.9 * float(r[2])]
+    if slow:  # where: the frames that each line of runtime.log ends at
+        bad.append("slow in %d of %d parts, to frame %s" % (len(slow), len(rows) - 1, ", ".join(r[0] for r in slow[:10])))
+    return text + ("  !! " + "; ".join(bad) if bad else "  ok")
 
 
 def main():
@@ -201,6 +230,10 @@ def main():
     ap.add_argument("--games", default="")
     ap.add_argument("--windows", type=int, default=4)
     ap.add_argument("--frames", type=int, default=6000)
+    ap.add_argument("--seconds", type=float, default=0, help="so many seconds of each game at its own frame rate instead of --frames, "
+                    "with the longest play there is")
+    ap.add_argument("--plays", action="store_true", help="the longest play there is of each game to its end (tests/, or the person's on "
+                    "Azahar's card); --frames or --seconds for a game that nobody played")
     ap.add_argument("--mode", default="normal,64")
     ap.add_argument("--flat", action="store_true", help="without 3D (default: the 3D slider at its end, both eyes drawn)")
     ap.add_argument("--script", default="", help="these scripts instead of the game's own: a run for each")
@@ -239,7 +272,14 @@ def main():
             name = game.name if script is None else "%s-%s" % (game.name, script.stem)
             to = a.out / ("%s-%s" % (name, mode))
             try:
-                why = run_one(at, game, mode, a.frames, to, not a.flat, a.stall, a.longest, script, a.every)
+                frames = a.frames
+                if a.seconds:
+                    frames = round(a.seconds * rate_of(game))
+                if (a.seconds or a.plays) and script is None:
+                    script, last = longest_play(game)
+                    if a.plays and script:
+                        frames = last
+                why = run_one(at, game, mode, frames, to, not a.flat, a.stall, a.longest, script, a.every)
                 line = told(to, why, time.time() - t)
             except (OSError, ValueError, subprocess.CalledProcessError) as e:
                 line = "!! %s" % e

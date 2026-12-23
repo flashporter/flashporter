@@ -19,5 +19,14 @@ package
 		{
 			return [0, 0, w, h];
 		}
+
+		// (the engine's classes with a box of their own give both: Sprite's reads its Graphics, not contentRect)
+		override public function contentBox():Boolean
+		{
+			boxL = boxT = 0;
+			boxR = w;
+			boxB = h;
+			return true;
+		}
 	}
 }

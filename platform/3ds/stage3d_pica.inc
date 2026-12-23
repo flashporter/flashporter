@@ -5424,11 +5424,8 @@ static void s3d_stencil_apply_face(const S3DCmd *c, bool back)
 /* Emits the indexed draw with its stencil test. The PICA200 has one stencil state per draw, so
  * when front and back faces differ and neither is culled, the triangle list is drawn twice: front
  * faces with back-face culling, then back faces with front-face culling (disjoint pixels). */
-static void s3d_fog_apply(const S3DCmd *c); /* defined after s3d_fog_init */
-
 static void s3d_emit_draw(const S3DCmd *c)
 {
-	s3d_fog_apply(c);
 	bool stActive = s3d_cmd_stencil_active(c);
 	bool faceDiff = c->stencilFrontCompare != c->stencilBackCompare ||
 		c->stencilFrontPass != c->stencilBackPass || c->stencilFrontDepthFail != c->stencilBackDepthFail ||
@@ -5496,80 +5493,6 @@ static void s3d_fog_init(void)
 		(unsigned long)s3dFogIdent.data[0], (unsigned long)s3dFogIdent.data[1]);
 }
 
-static C3D_FogLut s3dFogScene;
-static int s3dFogBound = -1; /* -1 unknown, 0 identity table, 1 scene table */
-static uint32_t s3dFogColorCur;
-static bool s3dFogColorSet;
-
-/* Visibility table for one draw, from the FogMethod constants captured at record time
- * (min, 1/(max-min), fog colour) and the draw's mvp z/w rows in the vertex constants:
- *   fog index i <-> z_ndc = i/72        (measured on this replay: fog_index = 72 * z_agal)
- *   w = m23 / (z - m22)                 (perspective: w = view distance)
- *   distance d = (w - m33) / m32        (the w row's z coefficient is +-1 for the camera)
- *   visibility = 1 - sat((d - min) * invRange)
- * Cube-face cameras (w taken from x or y) and draws without a perspective w row keep the
- * identity table: depth alone does not give their distance. */
-static bool s3d_fog_build(const S3DCmd *c, C3D_FogLut *lut)
-{
-	if (!c->fog || c->fogInvRange <= 0.0f || c->vconstCount < 4) {
-		return false;
-	}
-	float m22 = c->vconst[10], m23 = c->vconst[11], m32 = c->vconst[14], m33 = c->vconst[15];
-	if (fabsf(m23) < 1e-6f || fabsf(m32) < 1e-6f ||
-		fabsf(c->vconst[12]) > 0.25f * fabsf(m32) || fabsf(c->vconst[13]) > 0.25f * fabsf(m32)) {
-		return false;
-	}
-	float vals[128], data[256];
-	for (int i = 0; i < 128; i++) {
-		float z = (float)i / 72.0f; /* real Away3D cameras put z_agal in ~[1.02, 2.03]; index saturates at 127 */
-		float w = m23 / (z - m22 / m32);
-		float d = (w - m33) / m32;
-		if (d < 0.0f) {
-			d = -d;
-		}
-		float ratio = (d - c->fogMin) * c->fogInvRange;
-		if (ratio < 0.0f) {
-			ratio = 0.0f;
-		} else if (ratio > 1.0f) {
-			ratio = 1.0f;
-		}
-		vals[i] = 1.0f - ratio; /* LUT value = visibility: 1 material colour, 0 fog colour */
-	}
-	for (int i = 0; i < 128; i++) {
-		data[i] = vals[i];
-		data[i + 128] = i < 127 ? vals[i + 1] - vals[i] : 0.0f;
-	}
-	FogLut_FromArray(lut, data);
-	return true;
-}
-
-static void s3d_fog_apply(const S3DCmd *c)
-{
-	bool use = s3d_fog_build(c, &s3dFogScene);
-	if (use) {
-		uint32_t ch[3];
-		for (int k = 0; k < 3; k++) {
-			float v = c->fogColor[k];
-			ch[k] = (uint32_t)(v <= 0.0f ? 0.0f : v >= 1.0f ? 255.0f : v * 255.0f + 0.5f);
-		}
-		uint32_t abgr = ch[0] | (ch[1] << 8) | (ch[2] << 16) | 0xFF000000u;
-		if (!s3dFogColorSet || abgr != s3dFogColorCur) {
-			C3D_FogColor(abgr); /* ABGR8888 (the register is read R low byte); sets the texenv buffer flag once */
-			s3dFogColorCur = abgr;
-			s3dFogColorSet = true;
-		}
-		/* The mode stays GPU_FOG for good (no NO_FOG switch: that loses draws on hardware); re-asserting
-		 * it here also repairs a mode the 2D layer may have reset between frames. */
-		C3D_FogGasMode(GPU_FOG, GPU_PLAIN_DENSITY, false);
-		C3D_FogLutBind(&s3dFogScene);
-		s3dFogBound = 1;
-	} else if (s3dFogBound != 0) {
-		C3D_FogGasMode(GPU_FOG, GPU_PLAIN_DENSITY, false);
-		C3D_FogLutBind(&s3dFogIdent);
-		s3dFogBound = 0;
-	}
-}
-
 static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t matchRt, float eyeOffset, float zConv, const S3DPart *part)
 {
 	if (rt == NULL) {
@@ -5584,7 +5507,6 @@ static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t mat
 	C3D_ColorLogicOp(GPU_LOGICOP_COPY);
 	C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
 
-	s3dFogBound = -1; /* fog table state is re-established for this target */
 	S3DVProg *lastProg = NULL;
 	float lastEye = 0.0f, lastConv = 0.0f, lastBlur = 0.0f;
 	bool scOn = false;

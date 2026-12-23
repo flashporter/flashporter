@@ -1132,6 +1132,40 @@ class TestClosure(unittest.TestCase):
         self.assertNotIn("global scope", text)
 
 
+class TestGapsOfTheScan(unittest.TestCase):
+    """2026-12-23: what 128 games' code had that the translator could not read"""
+
+    def test_a_function_under_the_package(self):
+        # Away3D's Debug.as: `function dotrace(..)` below the class was lost, `dotrace(..)` in the class had no function
+        b = AbcBuilder()
+        pub = b.namespace(0x16, b.string(""))
+        name, fn = b.qname(pub, b.string("Test")), b.qname(b.namespace(0x05, b.string("Test$1")), b.string("dotrace"))
+        ctor, nested, init = b.method(), b.method(), b.method()
+        b.body(ctor, [GETLOCAL_0, PUSHSCOPE, RETURNVOID])
+        b.body(nested, [PUSHBYTE, 7, RETURNVALUE])
+        b.body(init, [GETLOCAL_0, PUSHSCOPE, 0x65, 0, 0x40, nested, 0x68, fn, RETURNVOID])
+        b.instance(name, init=ctor)
+        b.klass(init=ctor)
+        b.script(init=init, traits=[("class", name, 1, 0)])
+        with tempfile.TemporaryDirectory() as d:
+            export_to_dir(parse(b.build()), Path(d))
+            text = "\n".join(f.read_text(encoding="utf-8") for f in Path(d).rglob("*.as"))
+        self.assertIn("\nfunction dotrace(", text)
+        self.assertIn("return 7;", text)
+
+    def test_a_step_of_a_loop_in_a_method_of_its_own(self):
+        # Haxe's iterators (Run 3): next() is `nextvalue` alone, hasNext() is another method
+        code = [GETLOCAL_2, GETLOCAL_1, NEXTVALUE, SETLOCAL_3, RETURNVOID]
+        text, _stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertIn("valueAt(_loc2_, _loc1_)", text)
+        self.assertNotIn("nextValue", text)
+
+    def test_a_key_made_at_run_time(self):
+        code = [GETLOCAL_1, PUSHBYTE, 5, 0x55, 1, SETLOCAL_3, RETURNVOID]
+        text, _stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertRegex(text, r"\{\(.*_loc1_.*\): 5\}")
+
+
 class TestSwap(unittest.TestCase):
     def test_a_value_that_sets_the_receiver(self):
         # 2026-12-22, Samorost 1: ASC 2.0 writes a small setter in place; the receiver's register is set inside the
