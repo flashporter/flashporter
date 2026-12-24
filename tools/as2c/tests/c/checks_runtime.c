@@ -51,6 +51,32 @@ static int str_units(const char *s, uint16_t *out)
 	return n;
 }
 
+/* @char_shared: String.fromCharCode of an ASCII letter gives the shared one-letter text, as charAt does: no block for each */
+static int check_char_shared(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	size_t before = as3_allocated;
+	for (int c = 1; c < 128; c++) {
+		const char *s = as3_fromCharCode(c);
+		if (s[0] != (char)c || s[1] != 0 || as3_strlen(s) != 1) {
+			printf("the letter of code %d is wrong\n", c);
+			return 1;
+		}
+	}
+	if (as3_allocated != before) {
+		printf("%lu bytes taken for 127 letters\n", (unsigned long)(as3_allocated - before));
+		return 1;
+	}
+	/* the codes around them as before: U+0000, two and three bytes, a code past 16 bits cut to them */
+	if (strcmp(as3_fromCharCode(0), "\xC0\x80") != 0 || strcmp(as3_fromCharCode(0x80), "\xC2\x80") != 0 ||
+		strcmp(as3_fromCharCode(0x20AC), "\xE2\x82\xAC") != 0 || strcmp(as3_fromCharCode(0x10041), "A") != 0) {
+		printf("a code outside ASCII is wrong\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_str_positions(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -91,6 +117,51 @@ static int check_str_positions(int argc, char **argv)
 	}
 	printf("ok\n");
 	return 0;
+}
+
+/* @short_piece: the same short piece asked again is the same String, no new one (Hack Slash Crawl's fight made thousands a
+   frame, 2026-12-24); right for every length and character, when more are asked than are remembered, and after collections */
+static int check_short_piece(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	const char *mob = as3_str_substr("mob_goblin", 0, 3);
+	int fails = strcmp(mob, "mob") != 0;
+	for (int i = 0; i < 1000; i++) {
+		fails += as3_str_substr("mob_goblin", 0, 3) != mob || as3_str_slice("the mob", 4, 7) != mob;
+	}
+	printf("the same one: %s\n", fails == 0 ? "ok" : "WRONG");
+	for (int round = 0; round < 3; round++) {
+		for (int i = 0; i < 3000; i++) {
+			char text[32], want[32];
+			snprintf(text, sizeof(text), "%dx\xC3\xA9%d_tail", i, i * 7);
+			const int from = i % 3, n = 1 + i % 7;
+			const char *got = as3_str_substr(text, from, n);
+			/* the same by characters, two bytes for the one that has two */
+			int b = 0, seen = 0, k = 0;
+			for (; text[b] != 0 && seen < from + n; seen++) {
+				const int size = (unsigned char)text[b] >= 0xC0 ? 2 : 1;
+				if (seen >= from) {
+					memcpy(want + k, text + b, (size_t)size);
+					k += size;
+				}
+				b += size;
+			}
+			want[k] = 0;
+			as3_str_epoch++; /* (text is used again) */
+			if (strcmp(got, want) != 0) {
+				if (fails++ < 5) {
+					printf("piece %d of %d: %s, not %s\n", i, n, got, want);
+				}
+			}
+		}
+		as3_gc_collect();
+	}
+	fails += strcmp(as3_str_substr("mob_goblin", 0, 3), "mob") != 0;
+	printf("pieces: %s\n", fails == 0 ? "ok" : "WRONG");
+	return fails != 0;
 }
 
 /* @embed_many: every [Embed] path is a Class value however many there are (the table held 256, the next path came
@@ -527,6 +598,28 @@ static int check_font_small(int argc, char **argv)
 	/* on a sprite of scale 2 its pixels are the file's own */
 	BitmapData *b = BitmapData_new(16, 16, true, 0);
 	TextRender_drawText(b, "a_small_font", 4, "AA", 0, 0, 0xFF0000, 2, 0, 0, 2, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0);
+	/* turned text: turned and scaled, each pixel of the target shows the glyph's pixel under its centre */
+	BitmapData *plain = BitmapData_new(16, 16, true, 0);
+	TextRender_drawText(plain, "a_small_font", 8, "A", 0, 0, 0xFF0000, 1, 0, 0, 1, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0);
+	int turnedBad = 0, turnedSeen = 0;
+	for (int k = 0; k < 40; k++) {
+		const double turn = 0.13 + k * 0.41, size = 0.73 + k % 7 * 0.81, A = cos(turn) * size, B = sin(turn) * size, C = -sin(turn) * size * 1.17, D = cos(turn) * size * 1.17;
+		BitmapData *t = BitmapData_new(60, 60, true, 0);
+		TextRender_drawText(t, "a_small_font", 8, "A", 0, 0, 0xFF0000, A, B, C, D, 30.21, 29.37, 1, 1, 1, 1, 0, 0, 0, 0);
+		for (int y = 0; y < 60; y++) {
+			for (int x = 0; x < 60; x++) {
+				const double ox = x + 0.5 - 30.21, oy = y + 0.5 - 29.37, det = A * D - B * C;
+				const int gx = (int)floor((D * ox - C * oy) / det), gy = (int)floor((A * oy - B * ox) / det);
+				const uint32_t want = gx >= 0 && gy >= 0 && gx < 16 && gy < 16 ? BitmapData_getPixel32(plain, gx, gy) : 0;
+				turnedBad += BitmapData_getPixel32(t, x, y) != want;
+				turnedSeen += want != 0;
+			}
+		}
+	}
+	if (turnedBad != 0 || turnedSeen < 200) {
+		printf("turned text: %d pixels wrong, %d shown\n", turnedBad, turnedSeen);
+		return 1;
+	}
 	remove(path);
 	TextField_fontRoot = before;
 	char row[17] = {0};

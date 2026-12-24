@@ -562,6 +562,30 @@ class EmitStatements:
         self.scopes.pop()
         return self.end_label(out, ind, info)
 
+    def searched_for(self, n, target, var):
+        """for each (o in list) { if (o == v ..) { .. } } and nothing else in it: v, as an Any (as3rt.c List_skipTo). What is not == v has
+        no effect, so it need not be looked at one by one. None: another loop, or a v that is not a plain local"""
+        body = n.body
+        while body.kind == "Block" and len(body.body) == 1:
+            body = body.body[0]
+        if not n.each or body.kind != "If" or body.other is not None or target.kind != "Name":
+            return None
+        cond = body.cond
+        while cond.kind == "Paren" or cond.kind == "Binary" and cond.op == "&&":  # (the first of them is asked first)
+            cond = cond.value if cond.kind == "Paren" else cond.a
+        if cond.kind != "Binary" or cond.op not in ("==", "==="):
+            return None
+        sides = [cond.a, cond.b]
+        if any(s.kind != "Name" or self.lookup_local(s.name) is None for s in sides) or not re.match(r"^\w+$", var.c):
+            return None
+        other = [s for s in sides if s.name != target.name]
+        if len(other) != 1:
+            return None
+        v = self.expr(other[0])
+        if not re.match(r"^\w+$", v.c) or (v.ct or self.ctype(v.t)) in ("Number", "int32_t", "uint32_t", "bool", "const char *"):
+            return None
+        return self.conv(v, "*", "Any")
+
     def s_ForIn(self, n, ind):
         info = self.begin_label(n)
         obj = self.expr(n.object)
@@ -614,6 +638,9 @@ class EmitStatements:
             out.append("%s\t\tcontinue;" % ind)
             out.append("%s\t}" % ind)
         item = E("List_get(%s, %s)" % (lst, i), "*", "Any")
+        wanted = self.searched_for(n, target, var)
+        if wanted is not None:
+            out.append("%s\t%s = List_skipTo(%s, %s, %s);" % (ind, i, lst, i, wanted))
         if n.each:
             # an Array's holes (`members.length = 10` leaves 0..9 unset: Flixel 2.55 FlxGroup) are not
             # enumerated by for each (as3rt.c any_keys: nor by for in); an item SET to undefined is

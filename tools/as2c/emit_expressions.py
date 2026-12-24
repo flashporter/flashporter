@@ -3,7 +3,7 @@ A responsibility group of emit.py, mixed into Emitter."""
 import math
 import re
 
-from emit_base import E, any_binary, NUM_CT, PRIM_CT, VALUE_STRUCTS, cstr
+from emit_base import E, any_binary, NUM_CT, PRIM_CT, VALUE_STRUCTS, cstr, walk_nodes
 from parse import Node
 
 
@@ -413,7 +413,7 @@ class EmitExpressions:
                     key = (id(node), self.in_condition)
                     if key not in self.memo:
                         self.memo[key] = (node, self.x_Binary(node))
-        if n.op in ("&&", "||", "??") or n.a.kind in self.LITERALS or not self.has_effects(n.b):
+        if n.op in ("&&", "||", "??") or n.a.kind in self.LITERALS or not (self.has_effects(n.b) or self.writes_read(n.a, n.b)):
             return self.x_Binary_inner(n)
         a = self.expr(n.a)
         act = a.ct or self.ctype(a.t)
@@ -435,6 +435,18 @@ class EmitExpressions:
             self.pre.append("%s = %s;" % (tmp, a.c))
             return e
         return E("(%s = %s, %s)" % (tmp, a.c, e.c), e.t, e.ct)
+
+    @staticmethod
+    def writes_read(a, b):
+        """a sets a variable (v = .., v++, --v) that b reads. C does not order a binary operator's operands, so
+        `(x / (v1 = -0.75)) << (~v1 ^ v3)` read v1 before or after the assignment, by compiler and flags (GCC with
+        -fsanitize=shift read it before: T_Fuzz9). AS3 reads it after: a then goes into a temporary first"""
+        written = set()
+        for x in walk_nodes(a, skip=("FunctionExpr",)):
+            t = x.target if x.kind == "Assign" else x.value if x.kind == "Postfix" or (x.kind == "Unary" and x.op in ("++", "--")) else None
+            if t is not None and t.kind == "Name":
+                written.add(t.name)
+        return bool(written) and any(x.kind == "Name" and x.name in written for x in walk_nodes(b, skip=("FunctionExpr",)))
 
     def logical_guarded(self, op, a, b, b_pre):
         """a && b / a || b where b needs statements first (self.pre: an E4X filter's loop). They were written
@@ -621,6 +633,13 @@ class EmitExpressions:
             return E("((Number)%s %s %s)" % (self.paren(na), op, self.paren(nb)), "Number")
         return E("(%s %s %s)" % (na, op, nb), "Number")
 
+    XML_SETTINGS = {"prettyPrinting": ("Boolean", "bool"), "prettyIndent": ("int", "int32_t")}
+
+    def xml_setting(self, n):
+        """XML.prettyPrinting, XML.prettyIndent (as3xml.c): they were properties of the class object that nothing read"""
+        return n.kind == "Member" and n.object.kind == "Name" and n.object.name == "XML" and n.name in self.XML_SETTINGS and \
+            self.lookup_local("XML") is None
+
     def x_Member(self, n):
         if n.object.kind == "Super":
             m = self.w.find(self.cls.extends, n.name)
@@ -632,6 +651,8 @@ class EmitExpressions:
             return e
         if n.object.kind == "Name" and n.object.name == "String" and n.name == "fromCharCode" and self.lookup_local("String") is None:
             return E("as3_fromCharCode_value()", "Function", "Any")
+        if self.xml_setting(n):
+            return E("Xml_" + n.name, *self.XML_SETTINGS[n.name])
         obj = self.expr(n.object)
         name = n.name
         if self.array_member(obj.t, name):
@@ -661,6 +682,8 @@ class EmitExpressions:
                 return E("as3_math_fn(%s)" % cstr(name), "Function", "Any")
             return self.static_member(m, n)
         oct_ = obj.ct or self.ctype(obj.t)
+        if obj.t == "Namespace" and name == "uri":
+            return E("any_str(%s)" % self.text(obj), "*", "Any")  # (a Namespace is its URI: x_New)
         if oct_ == "As3Bytes *" and name == "bytesAvailable":
             return E("As3Bytes_get_bytesAvailable(%s)" % obj.c, "uint", "uint32_t")
         if oct_ == "const char *":
@@ -823,6 +846,9 @@ class EmitExpressions:
             n = fixed
         op = n.op
         target = n.target
+        if op == "=" and self.xml_setting(target):
+            t, ct = self.XML_SETTINGS[target.name]
+            return E("(Xml_%s = %s)" % (target.name, self.conv(self.expr(n.value), t, ct)), t, ct)
         if op == "=" and target.kind == "Name" and self.lookup_local(target.name) is None and target.name != "global" and \
                 target.name not in self.w.classes and self.w.find(self.cls.name, target.name) is None and \
                 self.w.find(self.cls.name, target.name + "=") is None and self.undefined_variable(target.name):
@@ -849,7 +875,14 @@ class EmitExpressions:
                 if len(parts) >= 2:
                     own = self.string_own(te.c)
                     return E("%s = AS3_CAT_OWN(&%s, %s)" % (te.c, own, ", ".join(parts)), te.t, tct, kind="assign")
-            if self.simple_lvalue(target, te) and tct in NUM_CT and binop in ("+", "-", "*", "/") and not self.is_shown_field(target):
+            # x += f() where f changes x: Flash has read x before the call (T_CompoundOrder); C's x += f() may read it after. Only a
+            # local that nothing in the value can reach is changed in place then
+            reached = self.has_effects(n.value) and (
+                target.kind != "Name" or self.lookup_local(target.name) is None or te.c.startswith("(*") or
+                any(x.kind in ("Assign", "Postfix", "Unary") and target.name in (getattr(getattr(x, "target", None), "name", None),
+                                                                                getattr(getattr(x, "value", None), "name", None))
+                    for x in walk_nodes(n.value)))
+            if self.simple_lvalue(target, te) and tct in NUM_CT and binop in ("+", "-", "*", "/") and not self.is_shown_field(target) and not reached:
                 v = self.expr(n.value)
                 vct = v.ct or self.ctype(v.t)
                 # int += int: the same low 32 bits as AS3's int(i + j) (the builds use -fwrapv).
@@ -904,6 +937,16 @@ class EmitExpressions:
             oct_ = obj.ct or self.ctype(obj.t)
             ict = idx.ct or self.ctype(idx.t)
             self.note_computed_member(obj, idx)
+            if oct_ == "As3List *" and obj.t == "XMLList" and ict in NUM_CT:
+                # x.b[0] = v: E4X writes into x (as3xml.c XmlList_setItem); it went into the list x.b had just made, and was lost
+                target_c, name_c = obj.val if obj.kind == "xml_child" else ("NULL", "NULL")
+                made = ""
+                if obj.kind == "xml_child" and not re.fullmatch(r"\w+", target_c):
+                    el = self.new_tmp("As3Xml *")
+                    made, target_c = "%s = %s, " % (el, target_c), el
+                    obj = E("Xml_child(%s, %s)" % (el, name_c), "XMLList")
+                return E("(%sXmlList_setItem(%s, %s, %s, %s, %s))" % (made, target_c, name_c, obj.c, self.conv(idx, "int", "int32_t"),
+                                                                      self.conv(v, "*", "Any")), "*", "Any")
             if oct_ == "As3List *" and ict in NUM_CT:
                 et = self.vector_elem(obj.t)
                 val = self.to_elem(v, et) if et else self.conv(v, "*", "Any")
@@ -1126,6 +1169,10 @@ class EmitExpressions:
                 callee = Node("Member", callee.line, object=parts[0], name=callee.name)
                 return self.x_Call(Node("Call", n.line, callee=callee, args=parts[1:4] + [parts[6]], mapped=True))
             return self.x_Call(Node("Call", n.line, callee=callee, args=list(n.args[:3]) + [merge], mapped=True))
+        if callee.kind == "Member" and callee.name == "drawWithQuality" and n.args and self.expr(callee.object).t == "BitmapData":
+            # ADAPTATION: draw; the quality (its last argument, evaluated as Flash does) is not used: the engine has one
+            parts = self.in_order([callee.object] + list(n.args)) if len(n.args) > 6 else [callee.object] + list(n.args)
+            return self.x_Call(Node("Call", n.line, callee=Node("Member", callee.line, object=parts[0], name="draw"), args=parts[1:7]))
         if callee.kind == "Member" and callee.name == "draw" and n.args and self.expr(callee.object).t == "BitmapData":
             source = self.expr(n.args[0]).t
             if self.is_display(source) or self.is_unknown_drawable(source):

@@ -24,6 +24,7 @@ int as3_list_line;
 #define ITEMS_ALLOC(size) as3_gc_alloc((size), AS3_GC_ANYS | ((size) <= 4096u ? AS3_GC_NEW : 0u))
 #define SHORTS_ALLOC(size) as3_gc_alloc((size), AS3_GC_ATOMIC | AS3_GC_NEW)
 #endif
+#include <errno.h>
 #include <stdarg.h>
 #include <ctype.h>
 #include <time.h>
@@ -449,13 +450,12 @@ int32_t as3_getTimer(void)
    Snailiad's mini map names 240 animations of each of its 572 cells "0".."239" (137k strings, 3DS out of
    memory, 2026-11-22); a tile map's CSV is a million such pieces (split). A string that is one of them
    also gives its number back without being read (as3_str_num: Number(piece) of a CSV, 2026-11-26). */
-static char smallNum[SMALL_NUMS][SMALL_NUM_SIZE];
+static AS3_PLAIN char smallNum[SMALL_NUMS][SMALL_NUM_SIZE];
 
 const char *small_num_str(int v)
 {
 	char *s = smallNum[v];
 	if (s[0] == 0) {
-		AS3_SKIP_ROOT_ONCE(smallNum);
 		snprintf(s, SMALL_NUM_SIZE, "%u", (unsigned)v & (SMALL_NUMS - 1u));
 	}
 	return s;
@@ -471,6 +471,8 @@ static inline int small_num_of(const char *s)
 	uintptr_t v = off / SMALL_NUM_SIZE;
 	return v * SMALL_NUM_SIZE == off ? (int)v : -1;
 }
+
+const char *(*as3_num_text)(Number n) = NULL;
 
 const char *as3_num_str(Number n)
 {
@@ -491,6 +493,12 @@ const char *as3_num_str(Number n)
 	}
 	if (n == 0) {
 		return "0";
+	}
+	if (as3_num_text != NULL) {
+		const char *text = as3_num_text(n);
+		if (text != NULL) {
+			return text;
+		}
 	}
 	/* a whole number below 2^53 is just its digits (what the search below finds, up to 17 snprintf calls) */
 	if (n == as3_floor(n) && fabs(n) < 9007199254740992.0) {
@@ -606,6 +614,7 @@ static uint32_t data_hash(Any v, uint32_t h, int depth)
 			}
 		} else if (klass == &As3List_class) {
 			const As3List *l = v.u.p;
+			List_whole(l);
 			h = (h ^ l->length) * 16777619u;
 			for (uint32_t i = 0; i < l->length; i++) {
 				h = data_hash(LIST_AT(l, i), h, depth + 1);
@@ -970,6 +979,7 @@ const char *as3_num_toFixed(Number n, int32_t digits)
 	return as3_strdup(b);
 }
 
+static const char *ascii_char(unsigned char c);
 const char *as3_fromCharCode(int32_t code)
 {
 	char b[5] = {0};
@@ -977,7 +987,7 @@ const char *as3_fromCharCode(int32_t code)
 	if (c == 0) { /* U+0000: C0 80, so the C string does not end there (emit.py cstr) */
 		b[0] = (char)0xC0, b[1] = (char)0x80;
 	} else if (c < 0x80) {
-		b[0] = (char)c;
+		return ascii_char((unsigned char)c); /* the shared one, as charAt gives: no block for each letter of a text put together */
 	} else if (c < 0x800) {
 		b[0] = (char)(0xC0 | (c >> 6)), b[1] = (char)(0x80 | (c & 63));
 	} else {
@@ -1279,8 +1289,7 @@ static int32_t ascii_run(const char *s, int32_t n)
 		i++;
 	}
 	for (; i < n; i += 4) {
-		uint32_t w;
-		memcpy(&w, s + i, 4);
+		const uint32_t w = as3_load4(s + i);
 		if ((((w - 0x01010101u) | w) & 0x80808080u) != 0) {
 			break;
 		}
@@ -1458,6 +1467,26 @@ static const char *ascii_char(unsigned char c)
 	return c < 128 ? table[c] : "";
 }
 
+/* a short piece of a text (2 to 7 bytes), the same String for the same bytes while it is remembered: a game that asks
+   `name.substr(0, 3) == "mob"` of every object against every other made thousands of Strings a frame (Hack Slash Crawl's
+   fight, 2026-12-24). A String has no identity in AS3: nobody can tell */
+static const char *short_piece(const char *from, size_t n)
+{
+	enum { PIECES = 128 };
+	static AS3_PLAIN uint64_t keys[PIECES];
+	static const char *kept[PIECES];
+	uint64_t key = 0;
+	memcpy(&key, from, n);
+	const uint32_t h = ((uint32_t)key ^ (uint32_t)(key >> 29)) * 2654435761u >> 25;
+	if (kept[h] == NULL || keys[h] != key) {
+		char *p = as3_alloc_atomic_young(n + 1);
+		memcpy(p, from, n);
+		kept[h] = p;
+		keys[h] = key;
+	}
+	return kept[h];
+}
+
 /* characters start .. end (end not included). Slow on long texts: counts from the start. */
 static const char *substr_bytes(const char *s, int32_t start, int32_t end)
 {
@@ -1477,6 +1506,9 @@ static const char *substr_bytes(const char *s, int32_t start, int32_t end)
 	if (!h0 && !h1) {
 		if (b1 - b0 == 1 && (unsigned char)s[b0] < 128) {
 			return ascii_char((unsigned char)s[b0]);
+		}
+		if (b1 - b0 < 8) {
+			return short_piece(s + b0, (size_t)(b1 - b0));
 		}
 		char *p = as3_alloc_atomic_young((size_t)(b1 - b0) + 1);
 		memcpy(p, s + b0, (size_t)(b1 - b0));
@@ -1871,6 +1903,7 @@ void as3_box_bad_pointer(const void *p)
 
 const Any *List_anys(const As3List *l)
 {
+	List_whole(l);
 	uint32_t n = l ? l->length : 0;
 	Any *out = as3_alloc((n ? n : 1) * sizeof *out); /* scanned: its values keep their objects alive */
 	for (uint32_t i = 0; i < n; i++)
@@ -1880,6 +1913,7 @@ const Any *List_anys(const As3List *l)
 
 const uint32_t *List_c_uints(const As3List *l)
 {
+	List_whole(l);
 	uint32_t n = l ? l->length : 0;
 	uint32_t *out = as3_alloc_atomic((n ? n : 1) * sizeof *out);
 	for (uint32_t i = 0; i < n; i++)
@@ -1889,6 +1923,7 @@ const uint32_t *List_c_uints(const As3List *l)
 
 const Number *List_c_nums(const As3List *l)
 {
+	List_whole(l);
 	uint32_t n = l ? l->length : 0;
 	Number *out = as3_alloc_atomic((n ? n : 1) * sizeof *out);
 	for (uint32_t i = 0; i < n; i++)
@@ -1900,6 +1935,7 @@ const Number *List_c_nums(const As3List *l)
    NativeBitmap_new itself), so the two numbers are copied as such */
 const struct Point *List_c_points(const As3List *l)
 {
+	List_whole(l);
 	uint32_t n = l ? l->length : 0;
 	Number *out = as3_alloc_atomic((n ? n : 1) * 2 * sizeof *out);
 	for (uint32_t i = 0; i < n; i++) {
@@ -2606,7 +2642,9 @@ static void vector_fixed_error(const As3List *l)
 
 static As3Dict *dyn_props(void *object, const As3Class *klass, bool create);
 
-/* an Array index too far to be a place in items: LIST_LENGTH_MAX .. 2^32-2 (As3List.farLength) */
+#include "list_far.h"
+
+/* an Array index too far to be a place in items: LIST_LENGTH_MAX .. 2^32-2 (As3List.far) */
 static bool list_far_index(Number n)
 {
 	return n >= (Number)LIST_LENGTH_MAX && n <= 4294967294.0 && n == as3_floor(n);
@@ -2622,8 +2660,8 @@ static Any list_named_get(const As3List *l, Number n)
 static Any list_named_set(As3List *l, Number n, Any v)
 {
 	Dict_sets(dyn_props(l, l->klass, true), any_to_str(any_num(n)), v);
-	if (list_far_index(n) && n + 1 > (Number)l->farLength) {
-		l->farLength = (uint32_t)(n + 1);
+	if (list_far_index(n) && n + 1 > (Number)List_length(l)) {
+		list_far_of(l)->length = (uint32_t)(n + 1);
 	}
 	return v;
 }
@@ -2636,7 +2674,8 @@ Any List_getMiss(const As3List *l, int32_t i)
 	if (l != NULL && (i < 0 || (uint32_t)i >= LIST_LENGTH_MAX)) {
 		return list_named_get(l, i);
 	}
-	return ANY_UNDEF;
+	const AnyBox *at = l != NULL ? list_far_box(l, (uint32_t)i) : NULL;
+	return at != NULL ? any_unbox(*at) : ANY_UNDEF;
 }
 
 Any List_getNMiss(As3List *l, Number n)
@@ -2705,7 +2744,7 @@ static void list_clear_tail(As3List *l, uint32_t from, uint32_t to)
 
 static void list_sync(As3List *l);
 
-/* the far places (As3List.farLength) at n or past it go: their names are taken out of the Array's properties */
+/* the far places (As3List.far) at n or past it go: their names are taken out of the Array's properties */
 static void list_drop_far(As3List *l, uint32_t n)
 {
 	As3Dict *props = dyn_props(l, l->klass, false);
@@ -2716,7 +2755,7 @@ static void list_drop_far(As3List *l, uint32_t n)
 			Dict_delete(props, key);
 		}
 	}
-	l->farLength = 0;
+	l->far = NULL;
 }
 
 uint32_t List_setLength(As3List *l, uint32_t n, Any fill)
@@ -2728,12 +2767,22 @@ uint32_t List_setLength(As3List *l, uint32_t n, Any fill)
 	if (n != l->length) {
 		vector_fixed_error(l);
 	}
-	if (l->farLength > n || (n > LIST_LENGTH_MAX && !l->vector)) {
-		/* an Array's far places (As3List.farLength): a shorter length drops those at or past it; a length past
+	if (l->far != NULL && l->far->count > 0) {
+		if (n == List_length(l)) {
+			return n;
+		}
+		if (n <= l->far->low) {
+			list_far_end(l); /* all of them go */
+		} else {
+			List_whole(l);
+		}
+	}
+	if ((l->far != NULL && l->far->length > n) || (n > LIST_LENGTH_MAX && !l->vector)) {
+		/* an Array's far places (As3List.far): a shorter length drops those at or past it; a length past
 		   the largest list leaves the items as they are, as Flash's sparse Array */
 		list_drop_far(l, n);
 		if (n > LIST_LENGTH_MAX) {
-			l->farLength = n;
+			list_far_of(l)->length = n;
 			return n;
 		}
 	}
@@ -3019,10 +3068,14 @@ Any List_setSlow(As3List *l, int32_t i, Any v)
 	}
 	if (l != NULL && (i < 0 || (uint32_t)i >= LIST_LENGTH_MAX)) {
 		/* a[-1] = v: the name "-1", as in Flash (it was dropped); a far place by its name, not as billions of
-		   empty places (As3List.farLength) */
+		   empty places (As3List.far) */
 		return list_named_set(l, i, v);
 	}
 	if (l == NULL) {
+		return v;
+	}
+	if (list_far_place(l, (uint32_t)i)) {
+		list_far_put(l, (uint32_t)i, v);
 		return v;
 	}
 	int16_t s;
@@ -3052,6 +3105,9 @@ Any List_setSlow(As3List *l, int32_t i, Any v)
 	}
 	LIST_PUT(l, i, v);
 	list_sync(l);
+	if (l->far != NULL && l->far->count > 0 && l->length >= l->far->low) {
+		List_whole(l); /* the row has grown up to them */
+	}
 	return v;
 }
 
@@ -3059,7 +3115,7 @@ Any List_setSlow(As3List *l, int32_t i, Any v)
 #define RECT_IN_FITS(v, bits) ((v) >= 0 && (v) < (Number)(1u << (bits)) && (v) == (Number)(int32_t)(v))
 void List_setNewRect(As3List *l, int32_t i, Number x, Number y, Number w, Number h)
 {
-	if (l != NULL && !l->vector && l->source == NULL && i >= 0 && RECT_IN_FITS(x, 13) && RECT_IN_FITS(y, 14) &&
+	if (l != NULL && !l->vector && l->source == NULL && l->far == NULL && i >= 0 && !list_far_place(l, (uint32_t)i) && RECT_IN_FITS(x, 13) && RECT_IN_FITS(y, 14) &&
 		RECT_IN_FITS(w, 10) && RECT_IN_FITS(h, 10)) {
 		list_widen(l);
 		if ((uint32_t)i >= l->length) {
@@ -3078,6 +3134,7 @@ void List_setNewRect(As3List *l, int32_t i, Number x, Number y, Number w, Number
 
 void List_pushNewRect(As3List *l, Number x, Number y, Number w, Number h)
 {
+	List_whole(l);
 	if (l != NULL && !l->vector && l->source == NULL) {
 		List_setNewRect(l, (int32_t)l->length, x, y, w, h);
 		return;
@@ -3101,6 +3158,7 @@ Any list_item_rect(const As3List *cl, uint32_t i)
 
 uint32_t List_push_slow(As3List *l, Any v)
 {
+	List_whole(l);
 	if (l != NULL && l->compact == 5 && v.tag == ANY_T_NUM && l->source == NULL &&
 		l->length < l->capacity && l->vector != 2) {
 		float f;
@@ -3127,6 +3185,7 @@ uint32_t List_push_slow(As3List *l, Any v)
    KS-05: each push was a statement before the expression, also when a condition skipped it) */
 uint32_t List_pushAll(As3List *l, uint32_t n, const Any *items)
 {
+	List_whole(l);
 	/* an Array of values with room for them: two numbers of a path for every lineTo (Graphics) */
 	if (l != NULL && !l->vector && !l->compact && l->source == NULL && l->items != NULL && l->capacity - l->length >= n) {
 		AnyBox *at = &l->items[l->length];
@@ -3149,6 +3208,7 @@ uint32_t List_unshiftAll(As3List *l, uint32_t n, const Any *items)
 
 uint32_t List_unshift(As3List *l, Any v)
 {
+	List_whole(l);
 	if (l == NULL) { /* on a null Array: TypeError #1009, as in Flash */
 		as3_null_error();
 		return 0;
@@ -3166,6 +3226,7 @@ uint32_t List_unshift(As3List *l, Any v)
 
 Any List_pop(As3List *l)
 {
+	List_whole(l);
 	vector_fixed_error(l);
 	if (l == NULL || l->length == 0) {
 		return ANY_UNDEF;
@@ -3178,6 +3239,7 @@ Any List_pop(As3List *l)
 
 Any List_shift(As3List *l)
 {
+	List_whole(l);
 	vector_fixed_error(l);
 	if (l == NULL || l->length == 0) {
 		return ANY_UNDEF;
@@ -3219,6 +3281,7 @@ static int32_t list_find_object(const As3List *l, Any v, uint32_t from)
 
 int32_t List_indexOf(const As3List *l, Any v)
 {
+	List_whole(l);
 	int32_t found = list_find_object(l, v, 0);
 	if (found != -2) {
 		return found;
@@ -3232,6 +3295,7 @@ int32_t List_indexOf(const As3List *l, Any v)
 
 int32_t List_lastIndexOf(const As3List *l, Any v)
 {
+	List_whole(l);
 	for (int32_t i = l ? (int32_t)l->length - 1 : -1; i >= 0; i--)
 		if (strict_eq(LIST_AT(l, i), v)) {
 			return i;
@@ -3243,6 +3307,7 @@ int32_t List_lastIndexOf(const As3List *l, Any v)
    T_AuditArgs) */
 int32_t List_indexOfFrom(const As3List *l, Any v, Number from)
 {
+	List_whole(l);
 	int64_t n = l ? (int64_t)l->length : 0;
 	if (from != from) {
 		from = 0;
@@ -3269,6 +3334,7 @@ int32_t List_indexOfFrom(const As3List *l, Any v, Number from)
 
 int32_t List_lastIndexOfFrom(const As3List *l, Any v, Number from)
 {
+	List_whole(l);
 	int64_t n = l ? (int64_t)l->length : 0;
 	if (n == 0) {
 		return -1;
@@ -3301,6 +3367,7 @@ int32_t List_lastIndexOfFrom(const As3List *l, Any v, Number from)
 
 const char *List_join(const As3List *l, const char *sep)
 {
+	List_whole(l);
 	if (l == NULL || l->length == 0) {
 		return "";
 	}
@@ -3341,6 +3408,7 @@ const char *List_toString(const As3List *l)
 
 As3List *List_slice(const As3List *l, int32_t start, int32_t end)
 {
+	List_whole(l);
 	int32_t n = l ? (int32_t)l->length : 0;
 	if (start < 0) { start = n + start < 0 ? 0 : n + start; }
 	if (end < 0) { end = n + end < 0 ? 0 : n + end; }
@@ -3379,6 +3447,8 @@ void List_spliceDrop(As3List *l, int32_t start, int32_t deleteCount, const As3Li
 
 As3List *List_spliceTo(As3List *l, int32_t start, int32_t deleteCount, const As3List *insert, bool keep)
 {
+	List_whole(l);
+	List_whole(insert);
 	if (l == NULL) { /* on a null Array: TypeError #1009, as in Flash */
 		as3_null_error();
 		return NULL;
@@ -3412,6 +3482,7 @@ As3List *List_concat(const As3List *l, Any more)
 	As3List *out = List_slice(l, 0, 0x7fffffff);
 	if (more.tag == ANY_T_OBJ && as3_is_list_class(((As3Object *)more.u.p)->klass)) {
 		const As3List *m = more.u.p;
+		List_whole(m);
 		if (out->compact >= 2 && out->compact == m->compact && m->length > 0) {
 			size_t each = out->compact == 2 ? sizeof(double) : sizeof(uint32_t);
 			list_reserve(out, out->length + m->length);
@@ -3429,6 +3500,7 @@ As3List *List_concat(const As3List *l, Any more)
 
 As3List *List_reverse(As3List *l)
 {
+	List_whole(l);
 	for (uint32_t i = 0, j = l->length; i + 1 < j; i++) {
 		Any t = LIST_AT(l, i);
 		LIST_PUT(l, i, LIST_AT(l, --j));
@@ -3681,6 +3753,7 @@ static bool sort_by_keys(As3List *work, As3List *spare, uint32_t n)
 
 static As3List *sort_run(As3List *l, const SortSaved *outer)
 {
+	List_whole(l);
 	for (uint32_t i = 0; l != NULL && i < l->length; i++)
 		(void)LIST_AT(l, i); /* rectangles kept in their items (as3rt.h): made now, the sort moves the boxes */
 	As3List *result = l;
@@ -3846,6 +3919,8 @@ As3List *as3_split_nums(Any s, const char *sep, const As3Class *scope)
 
 uint32_t List_pushShorts(As3List *l, const As3List *row, uint32_t i, uint32_t n)
 {
+	List_whole(l);
+	List_whole(row);
 	if (row == NULL || row->compact != 1 || row->vector || row == l || l->vector || l->source != NULL) {
 		return i;
 	}
@@ -3979,6 +4054,7 @@ As3List *as3_str_split(const char *s, const char *sep, int32_t limit)
 
 const int32_t *List_ints(const As3List *l)
 {
+	List_whole(l);
 	if (l == NULL || l->length == 0) {
 		return NULL;
 	}
@@ -4548,7 +4624,16 @@ int32_t NativeFile_textBytes(const char *text)
 	return text != NULL ? (int32_t)strlen(text) : 0;
 }
 
+static bool read_part(const char *path, uint32_t at, As3Bytes *into, uint32_t offset, uint32_t n);
 bool NativeFile_readPart(const char *path, uint32_t at, As3Bytes *into, uint32_t offset, uint32_t n)
+{
+	const bool ok = read_part(path, at, into, offset, n);
+	if (!ok) { /* (a clip of the timeline is just not there then) */
+		as3_report("%s: %u bytes at %u could not be read (error %d)", path != NULL ? path : "a file", (unsigned)n, (unsigned)at, errno);
+	}
+	return ok;
+}
+static bool read_part(const char *path, uint32_t at, As3Bytes *into, uint32_t offset, uint32_t n)
 {
 	if (into == NULL || !part_open(path) || at > (uint32_t)partSize || n > (uint32_t)partSize - at ||
 		fseek(partFile, (long)at, SEEK_SET) != 0) {
@@ -5351,6 +5436,7 @@ Any as3_fromCharCode_value(void)
 
 As3List *List_toVector(const As3List *src, const char *t)
 {
+	List_whole(src);
 	int kind = 0; /* 0 = other, 1 = Number, 2 = int, 3 = uint, 4 = String, 5 = Boolean */
 	if (strcmp(t, "Number") == 0) {
 		kind = 1;
@@ -7252,6 +7338,7 @@ Any dyn_callv_site(As3DynSite *site, const As3Class *scope, Any object, const ch
 /* forEach ('o'), filter ('i'), map ('m'), some ('s'), every ('e'): callback(item, index, array), `this` in it is thisObject */
 static Any list_each(As3List *l, char kind, Any callback, Any thisObject)
 {
+	List_whole(l);
 	As3List *out = kind == 'm' || kind == 'i' ? List_new() : NULL;
 	uint32_t n = l->length;
 	for (uint32_t i = 0; i < n; i++) {
@@ -7527,6 +7614,20 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 				}
 				return any_str(s);
 			}
+			if (is_xml_list(object)) {
+				if (strcmp(name, "contains") == 0) { return any_bool(XmlList_contains(l, argc > 0 ? argv[0] : ANY_UNDEF)); }
+				if (strcmp(name, "copy") == 0) { return any_obj(XmlList_copy(l)); }
+				if (strcmp(name, "normalize") == 0) { return any_obj(XmlList_normalize(l)); }
+				if (strcmp(name, "hasSimpleContent") == 0) { return any_bool(XmlList_hasSimpleContent(l)); }
+				if (strcmp(name, "hasComplexContent") == 0) { return any_bool(XmlList_hasComplexContent(l)); }
+				static const char *const ofOne[] = {"appendChild", "prependChild", "insertChildAfter", "insertChildBefore", "setChildren", "replace",
+					"setName", "setLocalName", "name", "localName", "nodeKind", "parent", "childIndex"};
+				for (size_t i = 0; l->length == 1 && i < sizeof ofOne / sizeof *ofOne; i++) {
+					if (strcmp(name, ofOne[i]) == 0) { /* a method of XML on a list of one element is that element's (ECMA-357 11.2.2.1) */
+						return dyn_callv_in(scope, LIST_AT(l, 0), name, argc, argv);
+					}
+				}
+			}
 		}
 		if (k == &As3Xml_class) {
 			As3Xml *x = object.u.p;
@@ -7545,11 +7646,22 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 			if (strcmp(name, "nodeKind") == 0) { return any_str(Xml_nodeKind(x)); }
 			if (strcmp(name, "hasSimpleContent") == 0) { return any_bool(Xml_hasSimpleContent(x)); }
 			if (strcmp(name, "hasComplexContent") == 0) { return any_bool(Xml_hasComplexContent(x)); }
-			if (strcmp(name, "parent") == 0) { return any_obj(x->parentNode); }
+			if (strcmp(name, "parent") == 0) { return x->parentNode != NULL ? any_obj(x->parentNode) : ANY_UNDEF; } /* (undefined in Flash) */
 			if (strcmp(name, "childIndex") == 0) { return any_num(Xml_childIndex(x)); }
 			if (strcmp(name, "hasOwnProperty") == 0 && argc > 0) { return any_bool(Xml_hasOwnProperty(x, any_to_str(argv[0]))); }
 			if (strcmp(name, "text") == 0) { return any_obj(Xml_text(x)); }
 			if (strcmp(name, "setName") == 0 && argc > 0) { Xml_setName(x, any_to_str(argv[0])); return ANY_UNDEF; }
+			if (strcmp(name, "setLocalName") == 0 && argc > 0) { Xml_setLocalName(x, any_to_str(argv[0])); return ANY_UNDEF; }
+			if (strcmp(name, "contains") == 0) { return any_bool(Xml_contains(x, argc > 0 ? argv[0] : ANY_UNDEF)); }
+			if (strcmp(name, "prependChild") == 0 && argc > 0) { return any_obj(Xml_prependChild(x, argv[0])); }
+			if (strcmp(name, "setChildren") == 0 && argc > 0) { return any_obj(Xml_setChildren(x, argv[0])); }
+			if (strcmp(name, "normalize") == 0) { return any_obj(Xml_normalize(x)); }
+			if (strcmp(name, "replace") == 0 && argc > 1) { return any_obj(Xml_replace(x, argv[0], argv[1])); }
+			if (strncmp(name, "insertChild", 11) == 0 && argc > 1) {
+				As3Xml *r = strcmp(name + 11, "After") == 0 ? Xml_insertChildAfter(x, argv[0], argv[1]) :
+					strcmp(name + 11, "Before") == 0 ? Xml_insertChildBefore(x, argv[0], argv[1]) : NULL;
+				return r != NULL ? any_obj(r) : ANY_UNDEF;
+			}
 		}
 		if (k == &As3Closure_class && strcmp(name, "call") == 0) {
 			return callv_this(object, argc > 0 ? argv[0] : ANY_UNDEF, argc > 0 ? argc - 1 : 0, argv + 1);
@@ -7673,7 +7785,7 @@ static bool byte_index(const As3Class *k, Any key, int32_t *index)
 
 /* an Array index: a whole number 0 .. 2^32-2, as in Flash. The number key (list_index_key: a[k], a[k] = v) and
    the text key (list_index_text: "k" in a, delete a["k"]) both go by this one rule; a place from LIST_LENGTH_MAX on is
-   kept by its name (As3List.farLength). They had different limits (2^31-1 and 2^32-1): after a[2147483647] = v,
+   kept by its name (As3List.far). They had different limits (2^31-1 and 2^32-1): after a[2147483647] = v,
    "2147483647" in a was false */
 static bool list_index_number(Number n)
 {
@@ -7835,7 +7947,8 @@ bool dyn_has_in(const As3Class *scope, Any object, Any name)
 			   any other name is a dynamic property (audit LSCAN-04) */
 			Number i = as3_str_num(n);
 			if (list_index_text(n, i) && (i < LIST_LENGTH_MAX || ((As3List *)object.u.p)->vector)) {
-				return i < ((As3List *)object.u.p)->length && list_has_item((As3List *)object.u.p, (uint32_t)i);
+				const As3List *l = object.u.p;
+				return i < l->length ? list_has_item(l, (uint32_t)i) : i < LIST_LENGTH_MAX && list_far_has(l, (uint32_t)i);
 			}
 			if (strcmp(n, "length") == 0) {
 				return true;
@@ -7954,12 +8067,14 @@ bool dyn_delete(Any object, Any key)
 		/* delete a[i] on an Array: the item becomes a hole, the length stays (audit LSCAN-10) */
 		As3List *l = object.u.p;
 		Number i = key.tag == ANY_T_NUM ? key.u.n : as3_str_num(key.u.s);
-		/* a far place (As3List.farLength) is a named property: deleted below, the length stays */
+		/* a far place (As3List.far) is a named property: deleted below, the length stays */
 		if (l->vector == 0 && !isnan(i) && i >= 0 && i == as3_floor(i) && i < (Number)LIST_LENGTH_MAX &&
 		    (key.tag == ANY_T_NUM || as3_streq(any_to_str(any_num(i)), key.u.s))) {
 			if (i < l->length) {
 				list_put_hole(l, (uint32_t)i);
 				list_sync(l);
+			} else if (list_far_has(l, (uint32_t)i)) {
+				list_far_box(l, (uint32_t)i)->v = 0;
 			}
 			return true;
 		}
@@ -8006,7 +8121,9 @@ static As3List *proxy_enumerate(Any object, bool values)
 As3List *list_values(As3List *l)
 {
 	const As3Dict *d = l == NULL || l->vector ? NULL : dyn_props(l, l->klass, false);
-	if (d == NULL || d->length == 0) {
+	uint32_t n = 0;
+	const uint32_t *places = l != NULL ? list_far_places(l, &n) : NULL;
+	if ((d == NULL || d->length == 0) && n == 0) {
 		return l;
 	}
 	As3List *out = List_new();
@@ -8014,6 +8131,12 @@ As3List *list_values(As3List *l)
 		if (list_has_item(l, i)) {
 			List_push(out, List_get(l, (int32_t)i));
 		}
+	}
+	for (uint32_t i = 0; i < n; i++) {
+		List_push(out, List_get(l, (int32_t)places[i]));
+	}
+	if (d == NULL) {
+		return out;
 	}
 	const As3Dict *hidden = dont_enum_names(d, false);
 	for (uint32_t i = 0; i < d->length; i++) {
@@ -8054,6 +8177,48 @@ As3List *any_values(Any object)
 	return out;
 }
 
+/* == of one of these is not identity alone (e4x_eq, a bound method's object and function) */
+static bool eq_by_content(const As3Class *k)
+{
+	return k == &As3Closure_class || k == &As3Xml_class || is_proxy(k) || as3_is_list_class(k);
+}
+
+/* THE SEARCH THAT GAMES WRITE THEMSELVES: for each (o in list) { if (o == v) { .. } } (as2c emit_stmt.py s_ForIn). The next item from i
+   that may be == v; what is before it is certainly not. None: the last item there is, so the loop variable ends with it as in Flash.
+   A path search asks "is it in the list" for each neighbour of each step, millions of times: any_eq with its XML, number and text rules
+   for each item stood for seconds at every level of Infectonator (Azahar, 2026-12-23) */
+uint32_t List_skipTo(const As3List *l, uint32_t i, Any v)
+{
+	if (l->compact || v.tag != ANY_T_OBJ || v.u.p == NULL || eq_by_content(((const As3Object *)v.u.p)->klass)) {
+		return i;
+	}
+	uint64_t want = any_box(v).v;
+	const As3Class *plain = NULL; /* a class already looked at */
+	uint32_t last = l->length - 1;
+	for (uint32_t n = i; n < l->length; n++) {
+		uint64_t b = l->items[n].v;
+		if (b == want) {
+			return n;
+		}
+		if (b == 0) { /* a hole */
+			continue;
+		}
+		if ((b >> 47) == ANY_T_OBJ) {
+			const As3Class *k = ((const As3Object *)(uintptr_t)(b & ANYBOX_PTR))->klass;
+			if (k != plain) {
+				if (eq_by_content(k)) {
+					return n;
+				}
+				plain = k;
+			}
+		} else if ((b >> 47) != ANY_T_NULL && (b >> 47) != ANYBOX_T_UNDEF_SET) {
+			return n; /* a number, a text: == turns the object into one */
+		}
+		last = n;
+	}
+	return last;
+}
+
 As3List *any_keys(Any object)
 {
 	As3List *out = List_new();
@@ -8069,6 +8234,11 @@ As3List *any_keys(Any object)
 			if (list_has_item((As3List *)object.u.p, i)) { /* a hole is not enumerated; a set undefined is (LSCAN-11) */
 				List_push(out, any_num(i));
 			}
+		uint32_t n = 0;
+		const uint32_t *places = list_far_places(object.u.p, &n);
+		for (uint32_t i = 0; i < n; i++) {
+			List_push(out, any_num(places[i]));
+		}
 	}
 	if (!as3_is_list_class(k) || !((As3List *)object.u.p)->vector) {
 		/* a Dictionary / Object, or the run-time properties of a dynamic class's object (an Array's too) */
@@ -8110,7 +8280,7 @@ bool any_key_gone(Any object, const As3List *keys, uint32_t i, uint32_t deletes)
 			return deletes != as3_dictDeletes && !dyn_has(object, LIST_AT(keys, i));
 		}
 		Number at = any_to_num(LIST_AT(keys, i));
-		return at >= l->length || !list_has_item(l, (uint32_t)at);
+		return at >= l->length ? !list_far_has(l, (uint32_t)at) : !list_has_item(l, (uint32_t)at);
 	}
 	if (deletes == as3_dictDeletes || is_proxy(k)) {
 		return false;
@@ -8352,6 +8522,7 @@ Any any_deep_copy(Any value)
 	const As3Class *k = ((As3Object *)value.u.p)->klass;
 	if (as3_is_list_class(k)) {
 		const As3List *l = value.u.p;
+		List_whole(l);
 		As3List *out = List_sized((int32_t)l->length);
 		for (uint32_t i = 0; i < l->length; i++)
 			List_set(out, (int32_t)i, any_deep_copy(LIST_AT(l, i)));

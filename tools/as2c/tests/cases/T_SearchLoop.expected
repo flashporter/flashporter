@@ -1,0 +1,12 @@
+true true false true false false
+2 a | 1 a | 0 a | 0 none
+holes 2 b | 0 b
+only holes 0 none
+text true false false true true
+xml true true true true
+list false true
+method true false
+typed 2 0
+changed abbbbb 9
+vector true false
+object true false

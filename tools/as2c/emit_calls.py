@@ -488,7 +488,8 @@ class EmitCalls:
     STRING_M = {"charAt", "charCodeAt", "indexOf", "lastIndexOf", "substr", "substring", "slice", "split", "toLowerCase", "toUpperCase",
                 "replace", "toString", "concat", "search", "match"}
     LIST_M = {"push", "pop", "shift", "unshift", "indexOf", "join", "concat", "slice", "splice", "reverse", "sort", "sortOn", "toString", "lastIndexOf"}
-    XML_M = {"name", "namespace", "attribute", "child", "children", "elements", "descendants", "appendChild", "toXMLString", "toString", "parent", "length", "attributes", "copy", "localName", "text", "hasOwnProperty", "childIndex", "setName", "nodeKind", "hasSimpleContent", "hasComplexContent"}
+    XML_M = {"name", "namespace", "attribute", "child", "children", "elements", "descendants", "appendChild", "toXMLString", "toString", "parent", "length", "attributes", "copy", "localName", "text", "hasOwnProperty", "childIndex", "setName", "nodeKind", "hasSimpleContent", "hasComplexContent",
+             "insertChildAfter", "insertChildBefore", "prependChild", "setChildren", "replace", "normalize", "contains", "setLocalName"}
 
     def object_method_inherited(self, cname, name):
         """an instance of cname (a class of the program, or Object when None) takes Object.prototype's method
@@ -638,7 +639,8 @@ class EmitCalls:
             m = self.w.find("String", name)
             args = self.simple_args(n.args, m)
             return E("as3_str_%s(%s)" % (name, ", ".join([obj.c] + args)), m.type)
-        if oct_ == "As3List *" and obj.t == "XMLList" and name in ("toXMLString", "toString", "attribute", "children"):
+        if oct_ == "As3List *" and obj.t == "XMLList" and name in ("toXMLString", "toString", "attribute", "children", "contains", "copy", "normalize",
+                                                                    "hasSimpleContent", "hasComplexContent"):
             # E4X methods of XMLList: before the generic Array branch (XMLList.toString is the XML text,
             # not the comma-joined List_toString; T_XmlListToString)
             m = self.w.find("XMLList", name)
@@ -711,7 +713,8 @@ class EmitCalls:
             return E("Xml_%s(%s)" % (name, ", ".join([obj.c] + args)), m.type)
         if oct_ == "As3List *" and obj.t == "XMLList" and name in ("length",):
             return E("(int32_t)%s->length" % self.null_checked(obj, "->"), "int")
-        if oct_ == "As3List *" and obj.t == "XMLList" and name in ("appendChild", "name", "localName", "setName", "childIndex", "parent"):
+        if oct_ == "As3List *" and obj.t == "XMLList" and name in ("appendChild", "name", "localName", "setName", "childIndex", "parent", "setLocalName", "nodeKind",
+                                                                    "insertChildAfter", "insertChildBefore", "prependChild", "setChildren", "replace"):
             # E4X: a method of XML called on an XMLList of one element is that element's (Snailiad's save:
             # PlayState.saveData.xml.vars.appendChild(<hasWonBossRush>true</hasWonBossRush>))
             m = self.w.find("XML", name)

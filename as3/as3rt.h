@@ -257,6 +257,8 @@ enum { AS3_HINT_NONE = 0, AS3_HINT_NUMBER = 1, AS3_HINT_STRING = 2 };
 extern Any (*as3_dict_to_primitive)(Any object, int hint);
 /* an AS2 value as SharedObject writes it (avm1.c); NULL: a movie of AS3, whose values are written as they are */
 extern Any (*as3_saved_form)(Any value);
+/* a number's text where it is not ActionScript 3's (as3/avm1_number.inc); NULL from it: the same as there */
+extern const char *(*as3_num_text)(Number n);
 Number as3_obj_num(const void *object);       /* Number(object): its valueOf(), else its string as a number */
 Number as3_str_num(const char *s);            /* Number(s) */
 Number as3_parseFloat(const char *s);         /* parseFloat(s): the number at the start of s, NaN when none */
@@ -370,6 +372,12 @@ extern int64_t As3_dateStart;
 extern void (*as3_problemHook)(const char *kind, const char *text);
 extern const As3Class As3List_class;
 struct As3Array;
+typedef struct ListFar { /* list_far.h */
+	uint32_t length; /* the Array's length, when it is more than the row's */
+	uint32_t count, cap, low, top; /* the table: places in use, its size (a power of two), its lowest place, its highest + 1 */
+	uint32_t *keys; /* place + 1; 0: free */
+	AnyBox *items;
+} ListFar;
 typedef struct As3List {
 	AS3_OBJECT_FIELDS
 	AnyBox *items; /* LIST_AT / LIST_PUT */
@@ -389,10 +397,10 @@ typedef struct As3List {
 	   Flixel's FlxTilemap._data (a tile number per tile, `_data.push(uint(...))`): Snailiad's 4 maps of
 	   262 144 tiles took 8 MB as AnyBox items, 2 MB as these (3DS census, 2026-11-23). */
 	uint8_t compact;
-	/* an Array's length past its items: an item at LIST_LENGTH_MAX (2^27) .. 2^32-2 is kept by its name ("3000000000")
-	   among the Array's dynamic properties, not as a place in items (no billions of empty places), and the length
-	   is then that place + 1, as in Flash. 0: no such item. List_length gives the Array's length */
-	uint32_t farLength;
+	/* the items of an Array far past the others (list_far.h), NULL: none. An item at LIST_LENGTH_MAX (2^27) .. 2^32-2 is
+	   not even there but kept by its name ("3000000000") among the Array's dynamic properties. List_length gives the
+	   Array's length, List_whole puts the far items into the row */
+	struct ListFar *far;
 	/* a call's `arguments` (as3/avm1.c): the function called, until somebody asks for a run-time property of the list
 	   (as3rt.c dyn_props makes "callee" one then). NULL: another Array */
 	void *callee;
@@ -401,7 +409,7 @@ typedef struct As3List {
 /* the fields of a class that extends Array (Flixel 1.x FlxArray): the same layout as As3List, so its
    objects are lists for every Array function; its class object has As3List_class as parent */
 #define ARRAY_FIELDS AS3_OBJECT_FIELDS AnyBox *items; uint32_t length; uint32_t capacity; struct As3Array *source; \
-	uint8_t vector; uint8_t compact; uint32_t farLength; void *callee;
+	uint8_t vector; uint8_t compact; struct ListFar *far; void *callee;
 #define Array_class As3List_class
 /* the class is Array or a class that extends it */
 static inline bool as3_is_list_class(const As3Class *k)
@@ -592,10 +600,18 @@ static inline Any list_item(const As3List *l, uint32_t i)
    was 8 % of it, 2026-12-03) */
 void as3_null_error(void); /* a member of null: TypeError #1009 */
 Any as3_arg_count_error(const char *method, int32_t expected, int32_t got); /* a call with fewer arguments than the function's required parameters: ArgumentError #1063 */
-/* an Array's length (As3List.farLength: an item far past the others) */
+/* an Array's length (As3List.far: an item far past the others) */
 static inline uint32_t List_length(const As3List *l)
 {
-	return l->farLength > l->length ? l->farLength : l->length;
+	return l->far != NULL && l->far->length > l->length ? l->far->length : l->length;
+}
+void list_whole(As3List *l);
+/* before a function that reads or moves `items` up to `length`: the far items are in the row too */
+static inline void List_whole(const As3List *l)
+{
+	if (l != NULL && l->far != NULL && l->far->count > 0) {
+		list_whole((As3List *)(uintptr_t)l); /* (nothing the program can see changes) */
+	}
 }
 
 static inline Any List_get(const As3List *l, int32_t i)
@@ -643,7 +659,7 @@ static inline Any List_index_in(const As3Class *scope, const As3List *l, Any key
 }
 
 /* a[n] with a Number (or uint) n: an index 0 .. 2^31-2 as List_get; on an Array any other number is a name, as
-   its text (a[1.5] is a["1.5"], a[-1] a["-1"]) or a far place (As3List.farLength). A Vector as before */
+   its text (a[1.5] is a["1.5"], a[-1] a["-1"]) or a far place (As3List.far). A Vector as before */
 Any List_getNMiss(As3List *l, Number n);
 Any List_setNMiss(As3List *l, Number n, Any v);
 static inline Any List_getN(As3List *l, Number n)
@@ -1013,7 +1029,25 @@ Any as3_xml_add(Any a, Any b); /* XML or XMLList + XML or XMLList: an XMLList of
 /* E4X list.name: the children of that name of every element of the list */
 As3List *XmlList_child(const As3List *l, const char *name);
 bool Xml_hasOwnProperty(const As3Xml *x, const char *name);
+/* E4X editing (as3xml.c EDITING); NULL from the two inserts: child1 is no child of x (undefined in Flash) */
+As3Xml *Xml_insertChildAfter(As3Xml *x, Any child1, Any child2);
+As3Xml *Xml_insertChildBefore(As3Xml *x, Any child1, Any child2);
+As3Xml *Xml_prependChild(As3Xml *x, Any child);
+As3Xml *Xml_setChildren(As3Xml *x, Any value);
+As3Xml *Xml_replace(As3Xml *x, Any which, Any value); /* which: a name, "*" or an index */
+As3Xml *Xml_normalize(As3Xml *x);
+bool Xml_contains(const As3Xml *x, Any v);
+bool XmlList_contains(const As3List *l, Any v);
+As3List *XmlList_copy(const As3List *l);
+As3List *XmlList_normalize(As3List *l);
+bool XmlList_hasSimpleContent(const As3List *l);
+static inline bool XmlList_hasComplexContent(const As3List *l) { return !XmlList_hasSimpleContent(l); }
+/* as2c: x.name[i] = v (target x, its list l), and list[i] = v (target and name NULL) */
+Any XmlList_setItem(As3Xml *target, const char *name, As3List *l, int32_t i, Any v);
+extern bool Xml_prettyPrinting;   /* XML.prettyPrinting, XML.prettyIndent */
+extern int32_t Xml_prettyIndent;
 static inline void Xml_setName(As3Xml *x, const char *name) { if (x) { x->name = name; } }
+static inline void Xml_setLocalName(As3Xml *x, const char *name) { if (x && x->kind != XML_TEXT) { Xml_setName(x, name); } }
 
 /* ---- ByteArray (embedded files) --------------------------------------------------------------------- */
 extern const As3Class As3Bytes_class;
@@ -1295,6 +1329,7 @@ bool dyn_has(Any object, Any name);                 /* hasOwnProperty / `in` */
 bool dyn_delete(Any object, Any key);
 As3List *any_values(Any object); /* for each (v in object) */
 As3List *list_values(As3List *l); /* the same over an Array */
+uint32_t List_skipTo(const As3List *l, uint32_t i, Any v);
 As3List *any_keys(Any object);   /* for (k in object) */
 /* for (k in object): item i of any_keys was taken out of the object since the loop began (deletes: as3_dictDeletes then) */
 bool any_key_gone(Any object, const As3List *keys, uint32_t i, uint32_t deletes);

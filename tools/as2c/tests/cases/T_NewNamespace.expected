@@ -1,0 +1,5 @@
+http://example.com/ http://example.com/
+http://example.com/ urn:x []
+http://example.com/ urn:q urn:q
+567.8 true
+layer plain true

@@ -570,8 +570,11 @@ def add_language_builtins(w):
     b("XML", methods="name():String attribute(String):String child(String):XMLList children():XMLList elements(String='*'):XMLList descendants(String='*'):XMLList "
                      "appendChild(*):XML toXMLString():String toString():String parent():XML length():int attributes():XMLList "
                      "copy():XML localName():String text():XMLList hasOwnProperty(String):Boolean childIndex():int setName(String):void "
-                     "nodeKind():String hasSimpleContent():Boolean hasComplexContent():Boolean")
-    b("XMLList", methods="length():int toString():String toXMLString():String attribute(String):String children():XMLList")
+                     "nodeKind():String hasSimpleContent():Boolean hasComplexContent():Boolean "
+                     "insertChildAfter(*,*):XML insertChildBefore(*,*):XML prependChild(*):XML setChildren(*):XML replace(*,*):XML "
+                     "normalize():XML contains(*):Boolean setLocalName(String):void")
+    b("XMLList", methods="length():int toString():String toXMLString():String attribute(String):String children():XMLList "
+                         "contains(*):Boolean copy():XMLList normalize():XMLList hasSimpleContent():Boolean hasComplexContent():Boolean")
     # flash.utils.ByteArray: as3/bytes.c (length = and bytesAvailable / b[i]: emit.py)
     b("ByteArray", fields="length:uint position:uint endian:String objectEncoding:uint",
       methods="readBoolean():Boolean readByte():int readUnsignedByte():uint readShort():int readUnsignedShort():uint readInt():int "
@@ -592,7 +595,8 @@ def add_language_builtins(w):
       methods="$ctor(int,int,Boolean=true,uint=4294967295):void applyFilter(BitmapData,Rectangle,Point,*):void "
               "getPixels(Rectangle):ByteArray setPixels(Rectangle,ByteArray):void copyPixelsToByteArray(Rectangle,ByteArray):void "
               "getVector(Rectangle):Vector.<uint> setVector(Rectangle,Vector.<uint>):void "
-              "getColorBoundsRect(uint,uint,Boolean=true):Rectangle")  # emit.py: filter.applyTo
+              "getColorBoundsRect(uint,uint,Boolean=true):Rectangle compare(BitmapData):* histogram(Rectangle=null):Vector.<Vector.<Number>> "
+              "floodFill(int,int,uint):void")  # emit.py: filter.applyTo
     b("Bitmap", fields="bitmapData:BitmapData")
     b("Matrix", fields="a:Number b:Number c:Number d:Number tx:Number ty:Number")
     b("ColorTransform", fields="redMultiplier:Number greenMultiplier:Number blueMultiplier:Number alphaMultiplier:Number redOffset:Number greenOffset:Number blueOffset:Number alphaOffset:Number color:uint")

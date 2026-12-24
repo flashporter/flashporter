@@ -1,0 +1,25 @@
+7600 true
+1000001 a b undefined mid far2 undefined undefined
+true false true false true
+0,1,500000,1000000
+a,b,far2,mid
+null undefined true true false
+1000001 undefined false
+5 true
+1 1000001
+70000 70000 70001 2 70002 70002
+70002 3 4 4 3 70000 1 2 69999
+3 70002
+1 2 3 9 undefined 70002
+3 2 1
+3 70000 2
+70000
+95000 1 undefined 7
+5 undefined 7
+200000 4
+0 undefined undefined
+40001 39999 end undefined
+40002 next
+100000 100000
+3000000001 y x
+60000 y undefined
