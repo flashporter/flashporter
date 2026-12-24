@@ -17,7 +17,8 @@
 #define S3D_MAX_CMDS 256
 #define S3D_MAX_PROGS 32
 #include "flash/etc1_pica.h"
-#define S3D_MAX_TEX 64
+#define S3D_MAX_TEX 256
+#define S3D_TEX_KEPT 64 /* more places than these only for textures in use now */
 #define S3D_MAX_BUFS 512
 #define S3D_PROCTEX_MARKER 0xFFFF00FFu /* solid 2x2 magenta texture at sampler fs3 requests procedural noise */
 #define S3D_MAX_RETIRED 128
@@ -3076,6 +3077,48 @@ typedef struct {
 } S3DTex;
 
 static S3DTex s3dTexCache[S3D_MAX_TEX];
+static int s3dTexTop; /* the places in use are below it */
+
+static void s3d_retire(void *ptr);
+
+/* A texture goes. The frame before may still be read by the GPU, and the draws of this one wait in the queue: the memory of a
+   texture drawn in one of the two is given back later (s3d_free_retired). */
+static void s3d_tex_free(S3DTex *e)
+{
+	if (renderFrame - e->lastFrame >= 2u) {
+		C3D_TexDelete(&e->tex);
+	} else if (e->isCube) {
+		for (int f = 0; f < 6; f++) {
+			s3d_retire(e->cube.data[f]);
+		}
+	} else {
+		s3d_retire(e->tex.data);
+	}
+	memset(e, 0, sizeof *e);
+}
+
+/* A place for one more texture: the longest unused gives its own, but not one that this frame's queue or the GPU still needs (its
+   draws would show the new picture). -1: all of them are needed. */
+static int s3d_tex_slot(void)
+{
+	int old = -1;
+	for (int i = 0; i < s3dTexTop; i++) {
+		const S3DTex *e = &s3dTexCache[i];
+		if (!e->used) {
+			return i;
+		}
+		if (renderFrame - e->lastFrame >= 2u && (old < 0 || renderFrame - e->lastFrame > renderFrame - s3dTexCache[old].lastFrame)) {
+			old = i;
+		}
+	}
+	if (s3dTexTop < S3D_TEX_KEPT || (old < 0 && s3dTexTop < S3D_MAX_TEX)) {
+		return s3dTexTop++;
+	}
+	if (old >= 0) {
+		s3d_tex_free(&s3dTexCache[old]);
+	}
+	return old;
+}
 
 static inline bool s3d_wrap_u(uint32_t mode) { return mode == 1u || mode == 3u; }
 static inline bool s3d_wrap_v(uint32_t mode) { return mode == 1u || mode == 2u; }
@@ -3277,7 +3320,7 @@ static bool s3d_load_swz(C3D_Tex *tex, const BitmapData *bd, int tw, int th, boo
 static bool s3d_tex_drop(uint32_t idle)
 {
 	int old = -1;
-	for (int i = 0; i < S3D_MAX_TEX; i++) {
+	for (int i = 0; i < s3dTexTop; i++) {
 		const S3DTex *e = &s3dTexCache[i];
 		if (e->used && renderFrame - e->lastFrame >= idle && (old < 0 || renderFrame - e->lastFrame > renderFrame - s3dTexCache[old].lastFrame)) {
 			old = i;
@@ -3307,8 +3350,7 @@ static C3D_Tex *s3d_get_tex_etc(BitmapData *bd, bool linear, uint32_t wrapMode)
 		return NULL;
 	}
 	int slot = -1;
-	uint32_t oldest = 0xFFFFFFFFu;
-	for (int i = 0; i < S3D_MAX_TEX; i++) {
+	for (int i = 0; i < s3dTexTop; i++) {
 		S3DTex *e = &s3dTexCache[i];
 		if (e->used && !e->isCube && e->key == (uintptr_t)bd) {
 			if (e->serial == bd->serial && e->gen == bd->gen && e->w == w && e->h == h) {
@@ -3319,27 +3361,16 @@ static C3D_Tex *s3d_get_tex_etc(BitmapData *bd, bool linear, uint32_t wrapMode)
 				e->lastFrame = renderFrame;
 				return &e->tex;
 			}
-			C3D_TexDelete(&e->tex);
-			memset(e, 0, sizeof *e);
+			s3d_tex_free(e);
 		}
 	}
 	S3DTex *e;
 	if (slot < 0) {
-		for (int i = 0; i < S3D_MAX_TEX; i++) {
-			if (!s3dTexCache[i].used) {
-				slot = i;
-				break;
-			}
-			if (s3dTexCache[i].lastFrame < oldest) {
-				oldest = s3dTexCache[i].lastFrame;
-				slot = i;
-			}
+		slot = s3d_tex_slot();
+		if (slot < 0) {
+			return NULL;
 		}
 		e = &s3dTexCache[slot];
-		if (e->used) {
-			C3D_TexDelete(&e->tex);
-		}
-		memset(e, 0, sizeof *e);
 		int planes = bd->etcAlpha ? 2 : 1;
 		GPU_TEXCOLOR fmt = bd->etcAlpha ? GPU_ETC1A4 : GPU_ETC1;
 		size_t skipped = 0;
@@ -3416,7 +3447,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 	if (bd->pixels != NULL || bd->viewPixels != NULL || bd->solid) {
 		uintptr_t fkey = (uintptr_t)bd;
 		GPU_TEXCOLOR fFmt = s3d_gpu_format(bd);
-		for (int i = 0; i < S3D_MAX_TEX; i++) {
+		for (int i = 0; i < s3dTexTop; i++) {
 			S3DTex *fe = &s3dTexCache[i];
 			if (fe->used && !fe->isCube && fe->key == fkey && fe->serial == bd->serial && fe->gen == bd->gen &&
 				fe->gpuFmt == (uint8_t)fFmt && fe->w == bd->width && fe->h == bd->height &&
@@ -3437,7 +3468,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 		}
 	}
 	bool have = false;
-	for (int i = 0; i < S3D_MAX_TEX && !have; i++) {
+	for (int i = 0; i < s3dTexTop && !have; i++) {
 		have = s3dTexCache[i].used && !s3dTexCache[i].isCube && s3dTexCache[i].key == (uintptr_t)bd;
 	}
 	if (!have) {
@@ -3459,19 +3490,17 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 	}
 	uintptr_t key = (uintptr_t)bd;
 	int slot = -1;
-	for (int i = 0; i < S3D_MAX_TEX; i++) {
+	for (int i = 0; i < s3dTexTop; i++) {
 		S3DTex *e = &s3dTexCache[i];
 		if (e->used && !e->isCube && e->key == key && e->w == bd->width && e->h == bd->height) {
 			if (e->serial != bd->serial) {
 				/* The pointer was reused by a new BitmapData: the cached pixels belong to the old one. */
-				C3D_TexDelete(&e->tex);
-				memset(e, 0, sizeof *e);
+				s3d_tex_free(e);
 				slot = i;
 				break;
 			}
 			if (e->gpuFmt != (uint8_t)wantFmt || e->mip != wantMip) {
-				C3D_TexDelete(&e->tex);
-				memset(e, 0, sizeof *e);
+				s3d_tex_free(e);
 				slot = i;
 				break;
 			}
@@ -3505,22 +3534,10 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 		}
 	}
 	if (slot < 0) {
-		uint32_t oldest = 0xFFFFFFFFu;
-		for (int i = 0; i < S3D_MAX_TEX; i++) {
-			if (!s3dTexCache[i].used) {
-				slot = i;
-				break;
-			}
-			if (s3dTexCache[i].lastFrame < oldest) {
-				oldest = s3dTexCache[i].lastFrame;
-				slot = i;
-			}
+		slot = s3d_tex_slot();
+		if (slot < 0) {
+			return NULL;
 		}
-		S3DTex *ev = &s3dTexCache[slot];
-		if (ev->used) {
-			C3D_TexDelete(&ev->tex);
-		}
-		memset(ev, 0, sizeof *ev);
 	}
 	S3DTex *e = &s3dTexCache[slot];
 	if (linFree < 3u * 1024u * 1024u && maxSide > 128) {
@@ -3602,7 +3619,7 @@ static C3D_Tex *s3d_get_tex_cube(BitmapData *faces[6], bool linear)
 			genSum = genSum * 131u + faces[f]->serial + 1u;
 		}
 	}
-	for (int i = 0; i < S3D_MAX_TEX; i++) {
+	for (int i = 0; i < s3dTexTop; i++) {
 		S3DTex *e = &s3dTexCache[i];
 		if (e->used && e->isCube && e->key == key && e->w == side && e->gpuFmt == (uint8_t)cubeFmt) {
 			if (e->gen != genSum) {
@@ -3623,23 +3640,11 @@ static C3D_Tex *s3d_get_tex_cube(BitmapData *faces[6], bool linear)
 			return &e->tex;
 		}
 	}
-	int slot = -1;
-	uint32_t oldest = 0xFFFFFFFFu;
-	for (int i = 0; i < S3D_MAX_TEX; i++) {
-		if (!s3dTexCache[i].used) {
-			slot = i;
-			break;
-		}
-		if (s3dTexCache[i].lastFrame < oldest) {
-			oldest = s3dTexCache[i].lastFrame;
-			slot = i;
-		}
+	int slot = s3d_tex_slot();
+	if (slot < 0) {
+		return NULL;
 	}
 	S3DTex *e = &s3dTexCache[slot];
-	if (e->used) {
-		C3D_TexDelete(&e->tex);
-	}
-	memset(e, 0, sizeof *e);
 	if (!C3D_TexInitWithParams(&e->tex, &e->cube, (C3D_TexInitParams){(u16)side, (u16)side, 0, cubeFmt, GPU_TEX_CUBE_MAP, false})) {
 		return NULL;
 	}
