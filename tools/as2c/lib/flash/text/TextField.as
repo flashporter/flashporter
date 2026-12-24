@@ -27,6 +27,7 @@ package flash.text
 	import flash.geom.ColorTransform;
 	import flash.geom.Matrix;
 	import flash.geom.Point;
+	import flash.geom.Rectangle;
 
 	public class TextField extends InteractiveObject
 	{
@@ -1090,11 +1091,88 @@ package flash.text
 
 		public function getLineIndexOfChar(charIndex:int):int
 		{
+			if (charIndex > _text.length)
+				return -1;
 			var lines:Array = layout();
 			for (var i:int = lines.length - 1; i >= 0; i--)
 				if (charIndex >= lines[i][0])
 					return i;
 			return -1;
+		}
+
+		// ---- the characters and their places: which rules hold at the edges is OpenFL's (openfl.text.TextField, MIT,
+		// docs/OPENFL_LICENSE.txt), measured with this field's own layout ----
+
+		// the box of a character in the unscrolled field; null for a line end and for a character that is not there
+		public function getCharBoundaries(charIndex:int):Rectangle
+		{
+			if (charIndex < 0 || charIndex >= _text.length || _text.charAt(charIndex) == "\r")
+				return null;
+			var lines:Array = layout();
+			var row:int = getLineIndexOfChar(charIndex);
+			var line:Array = lines[row];
+			var f:TextFormat = formatAt(charIndex);
+			var tall:int = _runs == null ? TextRender.ascent(fontName(), fontSize()) + TextRender.descent(fontName(), fontSize()) :
+				int(line[4]) + int(line[5]);
+			return new Rectangle(lineX(line[2], line[0]) + widthRange(line[0], charIndex), 2 + rowTop(lines, row), charWidth(charIndex, f), tall);
+		}
+
+		// the character under a point of the field as it is scrolled now, -1 where there is none
+		public function getCharIndexAtPoint(x:Number, y:Number):int
+		{
+			var row:int = getLineIndexAtPoint(x, y);
+			if (row < 0)
+				return -1;
+			var line:Array = layout()[row];
+			var from:int = line[0], to:int = from + int(line[1]);
+			var right:Number = lineX(line[2], from) - scrollH;
+			if (x < right)
+				return -1;
+			for (var i:int = from; i < to; i++) {
+				right += charWidth(i, formatAt(i));
+				if (x < right)
+					return i;
+			}
+			return -1;
+		}
+
+		// the line under a point of the field as it is scrolled now, however long the line is; -1 below the last one and
+		// outside the field
+		public function getLineIndexAtPoint(x:Number, y:Number):int
+		{
+			if (x <= 2 || x > _width || y <= 2 || y > _height)
+				return -1;
+			var lines:Array = layout();
+			var bottom:Number = 2;
+			for (var row:int = _scrollV - 1; row < lines.length; row++) {
+				bottom += rowHeight(lines, row);
+				if (y < bottom)
+					return row;
+			}
+			return -1;
+		}
+
+		// a paragraph is what lies between two line ends of the text; the place after the last character belongs to the last one
+		public function getFirstCharInParagraph(charIndex:int):int
+		{
+			if (charIndex < 0 || charIndex > _text.length)
+				return -1;
+			return charIndex == 0 ? 0 : _text.lastIndexOf("\r", charIndex - 1) + 1;
+		}
+
+		// with its line end; asked for the place after the last character that place counts as one too
+		public function getParagraphLength(charIndex:int):int
+		{
+			var start:int = getFirstCharInParagraph(charIndex);
+			if (start < 0)
+				return -1;
+			var end:int = _text.indexOf("\r", charIndex);
+			return charIndex == _text.length || end >= 0 ? (end < 0 ? _text.length : end) + 1 - start : _text.length - start;
+		}
+
+		private function charWidth(index:int, f:TextFormat):int
+		{
+			return TextRender.advance(f.font, sizeOf(f), _text.charCodeAt(index)) + spacingOf(f);
 		}
 
 		public function get scrollV():int
@@ -1146,6 +1224,24 @@ package flash.text
 		public function get selectionBeginIndex():int { return _selBegin < _selEnd ? _selBegin : _selEnd; }
 		public function get selectionEndIndex():int { return _selBegin < _selEnd ? _selEnd : _selBegin; }
 		public function get caretIndex():int { return _selEnd; }
+
+		public function get selectedText():String { return _text.substring(selectionBeginIndex, selectionEndIndex); }
+
+		// the selection becomes value, the caret goes after it (nothing selected: value goes in at the caret)
+		public function replaceSelectedText(value:String):void
+		{
+			if (value == null)
+				throw new TypeError("Error #2007: Parameter value must be non-null.", 2007);
+			var b:int = selectionBeginIndex, e:int = selectionEndIndex;
+			value = toCR(value);
+			_html = null;
+			_text = _text.substring(0, b) + value + _text.substring(e);
+			spliceRuns(b, e, value.length);
+			_selBegin = _selEnd = b + value.length;
+			_lines = null;
+			autoSizeNow();
+			ensureCaretVisible();
+		}
 
 		// ---- input (type INPUT, with the stage's focus) ------------------------------------------
 		// the platform sends a key event to stage.focus (platform/flash/flash_port.c key_event)
@@ -1252,7 +1348,13 @@ package flash.text
 				2 + rowTop(lines, row) + rowHeight(lines, row) / 2);
 		}
 
-		// the character place nearest to a point of the field (the caret after a click)
+		// the same for a click: indexAt counts from the text's top left corner, the field shows it scrolled
+		private function indexUnder(x:Number, y:Number):int
+		{
+			return indexAt(x + scrollH, y + rowTop(layout(), _scrollV - 1));
+		}
+
+		// the character place nearest to a point of the unscrolled field (the caret after a click)
 		private function indexAt(x:Number, y:Number):int
 		{
 			var lines:Array = layout();
@@ -1292,7 +1394,7 @@ package flash.text
 			if (type == TextFieldType.INPUT)
 				stage.focus = this; // as Flash: a click on an input field focuses it
 			if (selectable || type == TextFieldType.INPUT) {
-				_selBegin = _selEnd = _anchor = indexAt(e.localX, e.localY);
+				_selBegin = _selEnd = _anchor = indexUnder(e.localX, e.localY);
 				_dragging = true;
 				ensureCaretVisible();
 			} else {
@@ -1307,7 +1409,7 @@ package flash.text
 			if (!_dragging || !e.buttonDown)
 				return;
 			_selBegin = _anchor;
-			_selEnd = indexAt(e.localX, e.localY);
+			_selEnd = indexUnder(e.localX, e.localY);
 			ensureCaretVisible();
 		}
 
