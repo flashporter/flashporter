@@ -25,7 +25,7 @@ import output  # noqa: E402
 import shape  # noqa: E402
 import morph  # noqa: E402
 from swfread import Cursor, IDENTITY_CX, cxform, read_cxform, read_matrix, read_rect  # noqa: E402
-from swf import jpeg3_straight, jpeg_and_alpha  # noqa: E402
+from swf import fix_jpeg, join_jpeg_tables, jpeg3_straight, jpeg_and_alpha  # noqa: E402
 
 
 @dataclass
@@ -238,11 +238,7 @@ def _bitmap(code, b, jpeg_tables=b""):
         image = c.take(c.left())
         # A shared table and its image can each be framed as a JPEG. Keep just
         # one SOI at the beginning and one EOI at the end of the joined stream.
-        if jpeg_tables:
-            tables = jpeg_tables.removesuffix(b"\xff\xd9")
-            if tables.startswith(b"\xff\xd8"):
-                image = image.removeprefix(b"\xff\xd8")
-            image = tables + image
+        image = join_jpeg_tables(fix_jpeg(jpeg_tables)[0], fix_jpeg(image)[0])
         w, h, rgba = _image(image)
     elif code == 21:  # DefineBitsJPEG2: the image as it is (JPEG, PNG or GIF)
         w, h, rgba = _image(c.take(c.left()))
@@ -267,8 +263,7 @@ def _image(data):
     still read by output.decode_png (stdlib zlib)."""
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         return output.decode_png(data)
-    if data[:2] == b"\xff\xd9" and data[-2:] == b"\xff\xd8":  # the known SOI/EOI swap
-        data = b"\xff\xd8" + data[2:-2] + b"\xff\xd9"
+    data = fix_jpeg(data)[0]
     try:
         from PIL import Image
     except ImportError:

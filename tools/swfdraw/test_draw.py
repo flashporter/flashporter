@@ -1114,6 +1114,15 @@ class JpegTest(unittest.TestCase):
         self.assertLessEqual(abs(g - 30), 24)
         self.assertLessEqual(abs(b - 40), 24)
 
+    def test_jpeg_erroneous_header(self):
+        """2026-12-24: FF D9 FF D8 before the real start: the picture and all shapes filled with it were left out
+        (the backdrops of the film "Bitey of Brackenwood")"""
+        jpeg = _encoded("JPEG")
+        want = load(swf([jpeg2(5, jpeg)])).bitmaps[5]
+        m = load(swf([jpeg2(5, bytes([0xFF, 0xD9, 0xFF, 0xD8]) + jpeg)]))
+        self.assertFalse(m.errors)
+        self.assertEqual(m.bitmaps[5], want)
+
     def test_jpeg_alpha(self):
         alpha = [0, 64, 128, 255] * 4
         m = load(swf([jpeg3(5, _encoded("JPEG"), alpha)]))

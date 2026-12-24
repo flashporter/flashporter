@@ -847,11 +847,24 @@ def screen_scale(swf, char, scale, reached, fit):
     return min(scale, max(0.5, reached) * fit)
 
 
+def drawable(swf, char, scale):
+    """ADAPTATION: the scale at which tools/swfdraw still draws it: a backdrop placed far larger than the stage would be 10554x15382
+    pixels, and was left out (the film "Prowlies at the River")"""
+    if char in swf.m.shapes:
+        left, right, top, bottom = swf.m.shapes[char].bounds
+        w, h = (right - left) / 20.0, (bottom - top) / 20.0
+    else:
+        w, h = swf.m.bitmaps[char].width, swf.m.bitmaps[char].height
+    # (w s + 1) (h s + 1) = MAX_PIXELS: a pixel begun is a whole one
+    a, b = max(1e-9, w * h), w + h
+    return min(scale, (draw.MAX_SIDE - 1) / max(1.0, w, h), (math.sqrt(b * b + 4 * a * (draw.MAX_PIXELS - 1)) - b) / (2 * a))
+
+
 def _key(*what):
     """the tools and what they are asked: another key, another result"""
     h = hashlib.sha256(repr(what).encode())
     for folder in ("swftimeline", "swfdraw", "swffont", "swfexport", "video", "."):
-        for f in sorted((HERE.parent / folder).glob("*.py")) if folder != "." else [HERE.parent / "argb_squares.py"]:
+        for f in sorted((HERE.parent / folder).glob("*.py")) if folder != "." else [HERE.parent / "argb_squares.py", HERE.parent / "avm1" / "swf.py"]:
             if not f.name.startswith("test_"):
                 h.update(f.name.encode() + f.read_bytes())
     return h
@@ -1025,6 +1038,7 @@ def character(job, char):
                                 math.sqrt(2097152 / max(1, width * height)))
                 elif cid not in whole:
                     scale = screen_scale(swf, char, scale, reached[char], fit)
+                scale = drawable(swf, char, scale)
                 picture = shape_picture(swf, char, scale, 1 if compact else 4)
                 if char in m.shapes:
                     form = hit_area(m.shapes[char], m.bitmaps, scale)
@@ -1068,6 +1082,8 @@ def character(job, char):
                     kind = PICTURE
                     data += form
                 count["pictures"] += 1
+    except MemoryError:  # (not the character's fault: export_movie makes it again)
+        raise
     except Exception as e:  # one character that cannot be read does not stop the rest
         warn("  [warn] timeline: character %d is left out: %s" % (char, e))
         count["skipped"] += 1
@@ -1084,7 +1100,10 @@ def _worker(*how):
 
 
 def _worker_character(char):
-    return character(_job, char)
+    try:
+        return character(_job, char)
+    except MemoryError:
+        return None
 
 
 PICTURES_AT_ONCE = 48  # fewer: not worth the processes, each of them reads the SWF
@@ -1109,6 +1128,9 @@ def export_movie(swf_path, base, out_dir, records, count, written, warn, sounds_
     if drawn >= PICTURES_AT_ONCE and jobs_at_once() > 1:
         with concurrent.futures.ProcessPoolExecutor(jobs_at_once(), initializer=_worker, initargs=how) as pool:
             done = list(pool.map(_worker_character, chars, chunksize=4))
+        # what found no memory beside the others: alone. (Twelve pictures of a film were left out with an empty warning, three
+        # games being converted at once, 2026-12-24.) No memory here too: the step fails, no picture is lost without a word
+        done = [d or character(job, char) for d, char in zip(done, chars)]
     else:
         done = [character(job, char) for char in chars]
     for record, of, names, sounds, said in done:

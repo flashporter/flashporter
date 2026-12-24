@@ -808,6 +808,21 @@ class ManyAtOnceTest(unittest.TestCase):
             self.assertEqual(made[0], made[1])
             self.assertEqual(made[0][0]["pictures"], export_timeline.PICTURES_AT_ONCE + 6)
 
+    def test_no_memory_is_not_left_out(self):
+        """2026-12-24: twelve pictures of a film were missing, with an empty warning: memory had been short while others were made"""
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self.movie(tmp, 2)
+            with mock.patch.dict("os.environ", PORT_JOBS="1"), mock.patch.object(export_timeline, "shape_picture", side_effect=MemoryError):
+                with self.assertRaises(MemoryError):
+                    export_timeline.export(src, Path(tmp) / "out")
+            with mock.patch.object(export_timeline, "character", side_effect=MemoryError):
+                self.assertIsNone(export_timeline._worker_character(1))  # (export_movie makes that one alone)
+
+    def test_too_large_to_draw_is_drawn_smaller(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(export_timeline.draw, "MAX_PIXELS", 300):
+            count = export_timeline.export(self.movie(tmp, 2), Path(tmp) / "out", warn=self.fail)
+            self.assertEqual((count["skipped"], count["pictures"] > 0), (0, True))
+
     def test_nothing_changed_nothing_made(self):
         with tempfile.TemporaryDirectory() as tmp:
             src, out, book = self.movie(tmp, 2), Path(tmp) / "out", Path(tmp) / "book.json"

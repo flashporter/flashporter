@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import swf  # noqa: E402
 import swfvideo  # noqa: E402  (tools/swfexport/swfvideo.py)
 from bytecode import Reader  # noqa: E402
-from swf import Bits, decompress, jpeg3_straight, jpeg_and_alpha, read_matrix, read_rect, tag_stream  # noqa: E402
+from swf import Bits, decompress, fix_jpeg, join_jpeg_tables, jpeg3_straight, jpeg_and_alpha, read_matrix, read_rect, tag_stream  # noqa: E402
 
 ALL_TYPES = ("image", "sound", "binary", "text", "symbolclass", "video")
 
@@ -273,35 +273,6 @@ def image_ext(data):
     if data[:3] == b"GIF":
         return ".gif"
     return ".bin"
-
-
-SOI, EOI = b"\xff\xd8", b"\xff\xd9"
-
-
-def fix_jpeg(data):
-    """The JPEG of a DefineBits / JPEG2 / JPEG3 tag with its known damage put right; -> (data, notes).
-
-    Before SWF 8 a JPEG could start with an erroneous EOI + SOI (FF D9 FF D8) before its real
-    SOI (SWF spec, DefineBits); some movies have SOI and EOI swapped. A PNG or GIF is untouched."""
-    notes = []
-    if data[:4] == EOI + SOI and data[4:6] == SOI:
-        data = data[4:]
-        notes.append("the erroneous FF D9 FF D8 header before the SOI was removed")
-    if data[:2] == EOI and data[-2:] == SOI:  # the known SOI/EOI swap
-        data = SOI + data[2:-2] + EOI
-        notes.append("SOI and EOI were swapped: put back")
-    return data, notes
-
-
-def join_jpeg_tables(tables, image):
-    """DefineBits' image after JPEGTables' shared tables, as one JPEG stream: one SOI at the
-    start, one EOI at the end (tools/swfdraw/movie.py joins them the same way)."""
-    if not tables:
-        return image
-    tables = tables.removesuffix(EOI)
-    if tables.startswith(SOI):
-        image = image.removeprefix(SOI)
-    return tables + image
 
 
 def jpeg_size(data):
