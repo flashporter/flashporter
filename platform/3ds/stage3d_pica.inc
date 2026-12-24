@@ -5076,6 +5076,41 @@ static S3DVProg *s3d_get_skin_vprog(void)
 	return skinProg.valid ? &skinProg : NULL;
 }
 
+/* Room for the vertices of a mesh whose joints are worked out here, until its draw is over: the frame's queue is drawn at its end,
+   and the GPU still reads the last frame's while this one is made. With a fixed ring of 8 the ninth mesh in two frames was drawn
+   with the vertices of another. */
+#define S3D_SKIN_BUFS 32 /* kept from frame to frame; more of them at once: from linear memory and back */
+static float *s3d_skin_room(int floats)
+{
+	static struct { float *mem; int room; uint32_t at; } kept[S3D_SKIN_BUFS];
+	const int room = floats < 8192 ? 8192 : floats;
+	int pick = -1;
+	for (int i = 0; i < S3D_SKIN_BUFS; i++) {
+		if (kept[i].mem != NULL && renderFrame - kept[i].at < 2u) {
+			continue;
+		}
+		if (kept[i].room >= floats) {
+			pick = i;
+			break;
+		}
+		if (pick < 0) {
+			pick = i;
+		}
+	}
+	if (pick < 0) {
+		float *once = linearAlloc((size_t)room * sizeof(float));
+		s3d_retire(once);
+		return once;
+	}
+	if (kept[pick].room < floats) {
+		linearFree(kept[pick].mem);
+		kept[pick].mem = linearAlloc((size_t)room * sizeof(float));
+		kept[pick].room = kept[pick].mem != NULL ? room : 0;
+	}
+	kept[pick].at = renderFrame;
+	return kept[pick].mem;
+}
+
 static bool s3d_try_skin_draw(S3DVProg *vp, int8_t rtIdx, const S3DFragPlan *prePlan,
 	As3List *attributeBuffers, As3List *attributeOffsets, As3List *attributeStrides,
 	As3List *vertexConstants, As3List *fragmentConstants, As3List *textures,
@@ -5084,9 +5119,6 @@ static bool s3d_try_skin_draw(S3DVProg *vp, int8_t rtIdx, const S3DFragPlan *pre
 	bool depthMask, int32_t depthCompare, int32_t colorMask,
 	int32_t scissorX, int32_t scissorY, int32_t scissorWidth, int32_t scissorHeight)
 {
-	static float *skinBuf[8];
-	static int skinCap[8];
-	static int skinSlot;
 	if (!vp->hasSkin || attributeBuffers == NULL || vertexConstants == NULL || ibo == NULL || idxCount <= 0) {
 		return false;
 	}
@@ -5190,19 +5222,10 @@ static bool s3d_try_skin_draw(S3DVProg *vp, int8_t rtIdx, const S3DFragPlan *pre
 	if (vpSkin == NULL || !s3d_cmd_reserve(rtIdx >= 0 ? 32 : 1)) {
 		return false;
 	}
-	int slot = skinSlot & 7;
-	skinSlot++;
-	int need = numVerts * 5;
-	if (skinCap[slot] < need) {
-		if (skinBuf[slot] != NULL) {
-			linearFree(skinBuf[slot]);
-		}
-		int newCap = need < 8192 ? 8192 : need;
-		skinBuf[slot] = linearAlloc((size_t)newCap * sizeof(float));
-		skinCap[slot] = skinBuf[slot] != NULL ? newCap : 0;
-		if (skinBuf[slot] == NULL) {
-			return false;
-		}
+	const int need = numVerts * 5;
+	float *out = s3d_skin_room(need);
+	if (out == NULL) {
+		return false;
 	}
 	float vcAll[128 * 4];
 	int copyN = vcLen > 128 * 4 ? 128 * 4 : vcLen;
@@ -5216,7 +5239,6 @@ static bool s3d_try_skin_draw(S3DVProg *vp, int8_t rtIdx, const S3DFragPlan *pre
 			vcAll[k] = s3d_list_f(vertexConstants, (uint32_t)k);
 		}
 	}
-	float *out = skinBuf[slot];
 	int maxReg = copyN / 4;
 	if (posF != NULL && idxF != NULL && wgtF != NULL) {
 		const float *pPtr = posF + posOff;
