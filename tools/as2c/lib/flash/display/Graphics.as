@@ -1,7 +1,7 @@
 // flash.display.Graphics written in AS3 (tools/as2c/lib): the drawing commands are kept as paths and
 // drawn when the display list (or BitmapData.draw) draws the object: fills with the even-odd rule, or drawPath's
 // "nonZero" (scan lines through pixel centres), solid / linear / radial gradient / bitmap fills, lines of the
-// given thickness. Curves are flattened into 8 segments.
+// given thickness. Curves are flattened into as many segments as their bend needs (pieces).
 // ADAPTATION: no anti-aliasing; joints and caps are square; a bitmap fill repeats.
 package flash.display
 {
@@ -278,13 +278,26 @@ package flash.display
 			_y = y;
 		}
 
+		// into how many straight pieces a curve goes. It was 8 for each: a rounded corner of 4 pixels had 8 edges that nobody sees, a
+		// quarter of a circle of 200 pixels eight corners that everybody sees. (bx, by): the second difference of its points; a piece is
+		// at most BEND beside the curve: `part` of that, divided by the pieces' square. ADAPTATION: in the drawing's own units, since
+		// its place on the stage is not known yet; enlarged ten times it is a pixel off. The rule is the one of NanoVG's and plutovg's
+		// curves (a tolerance instead of a number), not their code
+		private static const BEND:Number = 0.1;
+		private static function pieces(bx:Number, by:Number, part:Number):int
+		{
+			var n:Number = Math.ceil(Math.sqrt(Math.sqrt(bx * bx + by * by) * part / BEND));
+			return n >= 24 ? 24 : n > 2 ? int(n) : 2; // (no number: 2)
+		}
+
 		public function curveTo(controlX:Number, controlY:Number, anchorX:Number, anchorY:Number):void
 		{
 			_version++;
 			start();
 			var x0:Number = _x, y0:Number = _y;
-			for (var i:int = 1; i <= 8; i++) {
-				var t:Number = i / 8, u:Number = 1 - t;
+			var n:int = pieces(x0 - 2 * controlX + anchorX, y0 - 2 * controlY + anchorY, 0.25);
+			for (var i:int = 1; i <= n; i++) {
+				var t:Number = i / n, u:Number = 1 - t;
 				_points.push(u * u * x0 + 2 * u * t * controlX + t * t * anchorX, u * u * y0 + 2 * u * t * controlY + t * t * anchorY);
 			}
 			_x = anchorX;
@@ -296,8 +309,9 @@ package flash.display
 			_version++;
 			start();
 			var x0:Number = _x, y0:Number = _y;
-			for (var i:int = 1; i <= 8; i++) {
-				var t:Number = i / 8, u:Number = 1 - t;
+			var n:int = Math.max(pieces(x0 - 2 * c1x + c2x, y0 - 2 * c1y + c2y, 0.75), pieces(c1x - 2 * c2x + ax, c1y - 2 * c2y + ay, 0.75));
+			for (var i:int = 1; i <= n; i++) {
+				var t:Number = i / n, u:Number = 1 - t;
 				_points.push(u * u * u * x0 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * ax,
 					u * u * u * y0 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * ay);
 			}
