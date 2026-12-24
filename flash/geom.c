@@ -73,7 +73,9 @@ bool Rectangle_containsPoint(const Rectangle *r, const Point *p)
 bool Rectangle_containsRect(const Rectangle *r, const Rectangle *s)
 {
 	if (Rectangle_isEmpty(s)) {
-		return false;
+		/* an empty rectangle is a place: inside, and not on the edge (it was never contained; OpenFL's test_containsRect,
+		   which Adobe AIR runs as well) */
+		return s->x > r->x && s->y > r->y && s->x + s->width < r->x + r->width && s->y + s->height < r->y + r->height;
 	}
 	return s->x >= r->x && s->y >= r->y && s->x + s->width <= r->x + r->width && s->y + s->height <= r->y + r->height;
 }

@@ -30,7 +30,7 @@ package flash.geom
 			return new Vector3D(y * a.z - z * a.y, z * a.x - x * a.z, x * a.y - y * a.x, 1);
 		}
 		public function clone():Vector3D { return new Vector3D(x, y, z, w); }
-		public function copyFrom(a:Vector3D):void { x = a.x; y = a.y; z = a.z; w = a.w; }
+		public function copyFrom(a:Vector3D):void { x = a.x; y = a.y; z = a.z; } // (not w: OpenFL's test, which Adobe AIR runs as well)
 		public function setTo(x:Number, y:Number, z:Number):void { this.x = x; this.y = y; this.z = z; }
 		public function equals(a:Vector3D, allFour:Boolean = false):Boolean
 		{

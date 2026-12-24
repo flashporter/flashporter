@@ -382,7 +382,7 @@ package flash.geom
 		public function deltaTransformVector(v:Vector3D):Vector3D
 		{
 			return new Vector3D(m[0] * v.x + m[4] * v.y + m[8] * v.z, m[1] * v.x + m[5] * v.y + m[9] * v.z,
-				m[2] * v.x + m[6] * v.y + m[10] * v.z, 0);
+				m[2] * v.x + m[6] * v.y + m[10] * v.z, m[3] * v.x + m[7] * v.y + m[11] * v.z);
 		}
 
 		public function transformVectors(vin:Vector.<Number>, vout:Vector.<Number>):void
