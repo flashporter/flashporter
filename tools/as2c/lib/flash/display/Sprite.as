@@ -68,12 +68,12 @@ package flash.display
 		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			if (_graphics != null)
-				_graphics.render(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));
+				sliced(_graphics).render(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));
 		}
 
 		override protected function contentHitTest(lx:Number, ly:Number):Boolean
 		{
-			return _graphics != null && _graphics.hitTestLocal(lx, ly);
+			return _graphics != null && sliced(_graphics).hitTestLocal(lx, ly);
 		}
 
 		override public function pixelContent():Boolean
@@ -83,22 +83,22 @@ package flash.display
 
 		override public function contentDrawn(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
 		{
-			return _graphics != null && _graphics.trianglesOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));
+			return _graphics != null && sliced(_graphics).trianglesOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));
 		}
 
 		override public function contentPolygons(target:BitmapData, m:Matrix, ct:ColorTransform, most:int):Boolean
 		{
-			return _graphics != null && _graphics.polygonsOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT), most);
+			return _graphics != null && sliced(_graphics).polygonsOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT), most);
 		}
 
 		override public function contentRecordable(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
 		{
-			return _graphics != null && _graphics.recordableOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));
+			return _graphics != null && sliced(_graphics).recordableOn(target, DisplayObject.matrixToArr(m, DisplayObject._gM), DisplayObject.ctToArr(ct, DisplayObject._gCT));
 		}
 
 		override public function contentCacheKey():int
 		{
-			return _graphics != null ? _graphics.contentKey() : -1;
+			return _graphics != null ? sliced(_graphics).contentKey() : -1;
 		}
 
 		// the Sprite that startDrag moves with the pointer (one at a time, as in Flash), where the pointer is from its

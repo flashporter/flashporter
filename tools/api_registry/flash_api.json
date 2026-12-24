@@ -3348,6 +3348,7 @@
     "T_DragMoved",
     "T_Globals",
     "T_MatrixPaths",
+    "T_Scale9Grid",
     "T_SimpleButton",
     "T_StartDrag",
     "T_SwfFilters",

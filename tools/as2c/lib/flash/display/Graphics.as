@@ -530,6 +530,52 @@ package flash.display
 			}
 		}
 
+		// ---- scale9Grid: this drawing with its points moved so that an object scaled by sx, sy shows the four corners outside the
+		// grid at their own size (DisplayObject.sliced). Kept until the drawing, the grid or the scale changes ----
+		private var _sliced:Graphics;
+		private var _slicedKey:Array;
+
+		internal function slicedFor(grid:Rectangle, sx:Number, sy:Number):Graphics
+		{
+			var b:Array = boundsShared(); // (flushes: _paths is all of it)
+			if (b == null || !(b[2] > b[0]) || !(b[3] > b[1]))
+				return this;
+			var key:Array = _slicedKey;
+			if (key != null && key[0] == contentKey() && key[1] == sx && key[2] == sy && key[3] == grid.x && key[4] == grid.y &&
+				key[5] == grid.width && key[6] == grid.height)
+				return _sliced;
+			var l:Number = b[0], t:Number = b[1], w:Number = b[2] - l, h:Number = b[3] - t;
+			if (_sliced == null)
+				_sliced = new Graphics();
+			_sliced.copyFrom(this);
+			_slicedKey = [contentKey(), sx, sy, grid.x, grid.y, grid.width, grid.height];
+			for (var p:int = 0; p < _sliced._paths.length; p++) {
+				var pts:Array = _sliced._paths[p][2];
+				for (var i:int = 0; i + 1 < pts.length; i += 2) {
+					var px:Number = pts[i], py:Number = pts[i + 1];
+					if (px != px)
+						continue; // between two subpaths
+					pts[i] = l + slicedPosition(px - l, grid.x - l, grid.width, w, sx) / Math.abs(sx);
+					pts[i + 1] = t + slicedPosition(py - t, grid.y - t, grid.height, h, sy) / Math.abs(sy);
+				}
+			}
+			return _sliced;
+		}
+
+		// where a place of a line of `size` lies when the line is scaled and only its middle part stretches; the two ends shrink
+		// together when there is no room for them (OpenFL's CairoGraphics.toScale9Position, MIT, docs/OPENFL_LICENSE.txt)
+		private static function slicedPosition(pos:Number, start:Number, middle:Number, size:Number, scale:Number):Number
+		{
+			var end:Number = size - middle - start;
+			var center:Number = size * Math.abs(scale) - start - end;
+			var shrink:Number = center < 0 ? (start + end + center) / (start + end) : 1;
+			if (pos <= start)
+				return pos * shrink;
+			if (pos >= start + middle)
+				return center < 0 ? (pos - middle) * shrink : center + pos - middle;
+			return center < 0 ? start * shrink : start + center * (pos - start) / middle;
+		}
+
 		// ---- for DisplayObject -----------------------------------------------------------------------
 		// the bounds, kept until the next change (_version): a display object's width / height asks every frame
 		private var _boundsVersion:int = -1;

@@ -497,6 +497,17 @@ package flash.display
 		public var rotationZ:Number = 0;
 		public var scale9Grid:Rectangle;
 
+		// the object's own drawing as it is shown: with a scale9Grid its corners keep their size and its edges stretch one way
+		// only, however the object is scaled (its parents' scales still count). Not for a mask or a turned object, as in Flash
+		// (OpenFL's CairoGraphics). ADAPTATION: a picture that came from a SWF's library is stretched whole, and so is a
+		// bitmap or a gradient that fills the drawing
+		protected final function sliced(g:Graphics):Graphics
+		{
+			if (scale9Grid == null || (scaleX == 1 && scaleY == 1) || scaleX == 0 || scaleY == 0 || Math.abs(_rotation) >= 0.02 || isMaskObject())
+				return g;
+			return g.slicedFor(scale9Grid, scaleX, scaleY);
+		}
+
 		public function get parent():DisplayObjectContainer
 		{
 			return _parent;
