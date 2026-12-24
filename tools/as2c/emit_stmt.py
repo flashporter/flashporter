@@ -815,7 +815,8 @@ class EmitStatements:
             if cap is not None and self.scopes[0].get(name) == cap:
                 # used by a closure: the variable is the environment's (setup_env, catch_vars)
                 self.scopes.append({name: cap})
-                out.append(ind + "\t\t%s = %s;" % (cap[1], self.conv(E(err, "*", "Any"), cap[0], self.ctype(cap[0]))))
+                # (with the barrier: the environment may be old by now, and the error is young: T_ScanLang, 2026-12-24)
+                out.append(ind + "\t\t%s;" % self.wb_assign(cap[1], self.ctype(cap[0]), self.conv(E(err, "*", "Any"), cap[0], self.ctype(cap[0])), True))
             else:
                 self.scopes.append({name: (vt, lid(name))})
                 out.append(ind + "\t\t%s%s%s = %s;" % (vct, "" if vct.endswith("*") else " ", lid(name), self.conv(E(err, "*", "Any"), vt, vct)))

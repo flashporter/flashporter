@@ -26,7 +26,7 @@ class EmitClasses:
         ext = path.rsplit(".", 1)[-1].lower()
         if ext in ("png", "jpg", "jpeg", "gif") and self.w.find(ci.name, "bitmapData") is not None:
             owner = self.w.find(ci.name, "bitmapData").owner.name
-            return ["\t((%s *)self)->bitmapData = Embed_bitmapData(%s);" % (owner, cstr(path))]
+            return ["\t%s_set_bitmapData((%s *)self, Embed_bitmapData(%s));" % (owner, owner, cstr(path))]
         if ext in ("png", "jpg", "jpeg", "gif") and self.is_array_sub(ci.name, "BitmapData"):
             # `class FlxLoaderPlay extends BitmapData` with [Embed]: the picture, whatever size the
             # constructor was given (Flash does the same)

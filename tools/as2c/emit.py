@@ -1757,7 +1757,7 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             if f.name not in self.captured_map:
                 self.declare(f.name, "Function")
             target = self.lookup_local(f.name)[1]
-            lines.append("\t%s = any_fn4(_env, (void *)%s, %s, %d);" % (target, fcname, thunk, self.fn_length(f)))
+            lines.append("\t%s;" % self.wb_assign(target, "Any", "any_fn4(_env, (void *)%s, %s, %d)" % (fcname, thunk, self.fn_length(f)), target in self.env_cnames))
         return lines
 
     def catch_type(self, typ):

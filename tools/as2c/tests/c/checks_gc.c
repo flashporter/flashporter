@@ -118,6 +118,135 @@ static int check_dstack(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @one_page: platform/common/onepage.h: malloc is played here, it gives every 8th address of two pages in turn. No block that is used
+   starts in the last bytes of a page and goes on in the next (Battle Panic, Azahar, 64 MB, 2026-12-24) */
+#include "platform/common/onepage.h"
+static char *onePageAligned;
+static int onePageGiven, onePageAsked;
+static void *one_page_aligned(size_t align, size_t size)
+{
+	onePageAsked++;
+	(void)size;
+	return onePageAligned == NULL || ((uintptr_t)onePageAligned & (align - 1)) != 0 ? NULL : onePageAligned;
+}
+static void one_page_give(void *p)
+{
+	(void)p;
+	onePageGiven++;
+}
+static int check_one_page(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static char room[5 * ONE_PAGE];
+	static const size_t sizes[] = {1, 8, 20, 28, 64, 65, 5000};
+	char *page = room + (ONE_PAGE - ((uintptr_t)room & (ONE_PAGE - 1)));
+	for (size_t s = 0; s < sizeof sizes / sizeof *sizes; s++) {
+		const size_t size = sizes[s], start = size < ONE_PAGE_START ? size : ONE_PAGE_START;
+		for (size_t at = 0; at < ONE_PAGE; at += 8) {
+			onePageAligned = page + 2 * ONE_PAGE;
+			onePageGiven = onePageAsked = 0;
+			char *p = page + at, *q = OnePage_block(p, size, one_page_aligned, one_page_give);
+			if (((uintptr_t)q & (ONE_PAGE - 1)) + start > ONE_PAGE) {
+				printf("%u bytes at %u: the start goes over the end of the page\n", (unsigned)size, (unsigned)at);
+				return 1;
+			}
+			if (onePageGiven != (q != p) || (q == p && onePageAsked != 0)) {
+				printf("%u bytes at %u: given back %d times\n", (unsigned)size, (unsigned)at, onePageGiven);
+				return 1;
+			}
+			onePageAligned = NULL;
+			onePageGiven = 0;
+			if (OnePage_block(p, size, one_page_aligned, one_page_give) != p || onePageGiven != 0) {
+				printf("%u bytes at %u: no other room, and the block is lost\n", (unsigned)size, (unsigned)at);
+				return 1;
+			}
+		}
+	}
+	if (OnePage_block(NULL, 8, one_page_aligned, one_page_give) != NULL) {
+		printf("nothing became something\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @mark_lost: as3gc.c put_aside: no memory for what waits to be scanned. The marking drops it and finds it again; everything that is
+   reached lives, the rest goes; in a collection at once, in one in steps and in a minor one */
+enum { LOST_WIDE = 20000, LOST_DEEP = 4 };
+static TEST_NOINLINE void lost_make(int round)
+{
+	void **wide = as3_gc_alloc(LOST_WIDE * sizeof(void *), 0);
+	as3_store_ptr(&markingChain, (void *)wide);
+	for (int i = 0; i < LOST_WIDE; i++) {
+		uint32_t *last = as3_gc_alloc(16, AS3_GC_NEW);
+		last[1] = (uint32_t)(i ^ round);
+		void **node = NULL, *below = last;
+		for (int k = 0; k < LOST_DEEP; k++) {
+			node = as3_gc_alloc(2 * sizeof(void *), AS3_GC_NEW);
+			as3_store_ptr(&node[0], below);
+			below = node;
+			(void)as3_gc_alloc(24, AS3_GC_NEW); /* nobody's */
+		}
+		as3_store_ptr(&wide[i], node);
+	}
+}
+static TEST_NOINLINE int lost_look(int round, const char *what)
+{
+	void **wide = (void **)markingChain;
+	for (int i = 0; i < LOST_WIDE; i++) {
+		void **node = wide[i];
+		for (int k = 0; k < LOST_DEEP; k++) {
+			if (!as3_gc_is_live(node) || as3_gc_doomed(node)) {
+				printf("%s: a block of row %d, %d deep, was freed\n", what, i, k);
+				return 1;
+			}
+			node = node[0];
+		}
+		if (!as3_gc_is_live(node) || as3_gc_doomed(node) || ((uint32_t *)node)[1] != (uint32_t)(i ^ round)) {
+			printf("%s: the end of row %d was freed\n", what, i);
+			return 1;
+		}
+	}
+	return 0;
+}
+static int check_mark_lost(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	as3_gc_threshold = SIZE_MAX / 4;
+	as3_gc_failTables = true;
+	lost_make(1);
+	scrub_stack();
+	as3_gc_collect();
+	if (lost_look(1, "at once") != 0) { return 1; }
+	const uint32_t freed = as3_gc_lastFreedKB;
+	lost_make(2);
+	scrub_stack();
+	as3_gc_collect();
+	if (lost_look(2, "the second") != 0) { return 1; }
+	if (as3_gc_lastFreedKB <= freed) { printf("the first round's blocks stayed (%u, then %u KB freed)\n", (unsigned)freed, (unsigned)as3_gc_lastFreedKB); return 1; }
+	as3_gc_nursery = true;
+	as3_gc_collect(); /* what is made from now on is young */
+	lost_make(3);
+	scrub_stack();
+	as3_gc_minor_at_safe_point();
+	if (lost_look(3, "a minor one") != 0) { return 1; }
+	as3_gc_incremental = true;
+	as3_gc_request();
+	lost_make(4); /* made while the marking goes on */
+	scrub_stack();
+	for (int i = 0; i < 200; i++) {
+		as3_gc_safe_point();
+	}
+	as3_gc_collect();
+	if (lost_look(4, "in steps") != 0) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @weak_full: as3gc.c weak_add when its list cannot grow (code scan KS-48) */
 static int check_weak_full(int argc, char **argv)
 {
@@ -150,6 +279,44 @@ static int check_weak_full(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @weak_full_young: the same list full, and what the cells point to is young: a minor collection freed it, for nobody told it of the
+   cells, and they went on pointing there. Pictures that had let go of their pixels for want of memory (flash.c Embed_letGo) got freed ones
+   back: Battle Panic drew from pages that were no memory any more, in one run of 60 (Azahar, 64 MB, 2026-12-24) */
+static int check_weak_full_young(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	as3_gc_nursery = true;
+	as3_gc_collect(); /* the blocks made from now on are young */
+	enum { N = 1000 };
+	void **cells = as3_gc_alloc(N * sizeof(void *), 0);
+	markingChain = (void *)cells;
+	as3_gc_minor_at_safe_point();
+	as3_gc_failTables = true;
+	for (int i = 0; i < N; i++) {
+		uint32_t *target = as3_alloc_atomic_young(64);
+		target[0] = 7;
+		void **cell = as3_gc_alloc(sizeof(void *), AS3_GC_WEAK);
+		cell[0] = target;
+		as3_store_ptr(&cells[i], cell);
+	}
+	as3_gc_failTables = false;
+	scrub_stack();
+	as3_gc_minor_at_safe_point();
+	for (int i = 0; i < N; i++) {
+		void **cell = cells[i];
+		if (cell[0] != NULL && as3_gc_doomed(cell[0])) {
+			printf("cell %d points to a freed block\n", i);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
 }
 
 /* @gc_inside: as3gc.c INSIDE_BIG: a word that only falls inside a large block of data does not keep it (a global, an
@@ -1607,6 +1774,25 @@ static int check_gc_dead_indexed_verify(int argc, char **argv)
 }
 
 /* @gc_dyn_props_young: storing young Dict_new() into an old dynamic object's _dyn or old classExtra must note the store */
+/* whether a block lives is known without reading the block: its memory may be somebody else's by now, or no memory at all (the pages of a
+   hole went to a joined block: Battle Panic asked for a picture of the frame before, Azahar, 64 MB, 2026-12-24) */
+static int check_gc_live_gone(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	char *large = as3_gc_alloc(300000, AS3_GC_ATOMIC), *small = as3_gc_alloc(40, AS3_GC_ATOMIC);
+	if (!as3_gc_is_live(large) || !as3_gc_is_live(small) || as3_gc_is_live(NULL)) {
+		printf("two blocks that live\n");
+		return 1;
+	}
+	as3_gc_drop(large);
+	if (as3_gc_is_live(large) || as3_gc_is_live((const void *)(uintptr_t)0x10010)) {
+		printf("a block that is gone\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_gc_dyn_props_young(int argc, char **argv)
 {
 	(void)argc, (void)argv;

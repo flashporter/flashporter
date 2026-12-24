@@ -726,3 +726,38 @@ static int check_font_long_name(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @wait_loop: a loop that only asks for the time ends after a few questions and says how long it waited (as3rt.c as3_getTimerPolled); a
+   program that does something between two questions gets the time of its frame; time never goes back */
+static int check_wait_loop(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const int32_t saved = As3_fixedClockMs;
+	int bad = 0;
+	uint32_t steps = 5;
+	int32_t old = 1000, clock = 1000;
+	(void)as3_waitedTake();
+	for (int frame = 0; frame < 50; frame++) {
+		As3_fixedClockMs = clock += 20;
+		int asked = 1;
+		int32_t now = as3_getTimerPolled(steps += 500);
+		while (now - old < 31) {
+			const int32_t next = as3_getTimerPolled(steps += 19);
+			bad += next < now;
+			now = next, asked++;
+		}
+		old = as3_getTimerPolled(steps += 12);
+		const int32_t waited = as3_waitedTake();
+		if (old != now || as3_getTimer() != now || waited != now - clock || asked > 100) {
+			if (bad++ < 5) { printf("frame %d: ended at %d, then %d, waited %d, asked %d times\n", frame, now, old, waited, asked); }
+		}
+		clock += waited;
+	}
+	if (clock < 1000 + 50 * 31 || clock > 1000 + 50 * 33 + 20) { bad++; printf("50 frames took %d ms\n", clock - 1000); }
+	As3_fixedClockMs = clock += 20;
+	for (int i = 0; i < 200; i++) { bad += as3_getTimerPolled(steps += 100) != clock; }
+	bad += as3_waitedTake() != 0;
+	As3_fixedClockMs = saved;
+	printf("wrong: %d\n%s\n", bad, bad != 0 ? "wrong" : "ok");
+	return bad != 0;
+}

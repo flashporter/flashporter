@@ -647,7 +647,7 @@ typedef struct As3StrOwn {
 	size_t len;
 } As3StrOwn;
 size_t as3_gc_size(const void *p); /* the bytes asked for this block (as3/as3gc.c) */
-bool as3_gc_is_live(const void *p); /* diagnosis: p is the payload of a live collector block */
+bool as3_gc_is_live(const void *p); /* p is the payload of a live collector block; p may be gone long ago */
 /* raw deflate data -> exactly outLen bytes at out (as3/bytes.c). false: bad data, or another length */
 bool as3_inflate_into(const uint8_t *in, size_t inLen, uint8_t *out, size_t outLen);
 /* the same with data that comes in pieces: read gives the next bytes, at most n, 0 at the end (main thread only). A picture's

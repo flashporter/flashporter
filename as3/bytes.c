@@ -446,10 +446,18 @@ static void put(As3Bytes *b, const void *src, uint32_t n)
 
 static uint32_t read_uint(As3Bytes *b, int size)
 {
-	const uint8_t *p = take(b, (uint32_t)size);
+	/* (a timeline is read with this, twelve numbers for each placement: a tenth of Alter's frame) */
+	const uint8_t *p;
+	if (b->pages == NULL && b->position <= b->length && b->length - b->position >= (uint32_t)size) {
+		p = (const uint8_t *)b->data + b->position;
+		b->position += (uint32_t)size;
+	} else {
+		p = take(b, (uint32_t)size);
+	}
+	const bool low = little(b);
 	uint32_t v = 0;
 	for (int i = 0; i < size; i++)
-		v |= (uint32_t)p[little(b) ? i : size - 1 - i] << (8 * i);
+		v |= (uint32_t)p[low ? i : size - 1 - i] << (8 * i);
 	return v;
 }
 

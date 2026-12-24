@@ -1493,7 +1493,8 @@ static AS3_PLAIN GcHeader **weakPiece[BLOCK_PIECES]; /* in pieces, as the block 
 #define WEAK(i) (weakPiece[(i) / BLOCK_PIECE][(i) % BLOCK_PIECE])
 static uint32_t weakCount;
 
-static void weak_add(GcHeader *h)
+/* false: no weak cell but an ordinary block; the caller tells the nursery so (@weak_full_young) */
+static bool weak_add(GcHeader *h)
 {
 	const uint32_t piece = weakCount / BLOCK_PIECE;
 	if (piece < BLOCK_PIECES && weakPiece[piece] == NULL && !as3_gc_failTables) {
@@ -1504,10 +1505,11 @@ static void weak_add(GcHeader *h)
 		   cleared nor followed: its target was freed and NativeWeak_get handed out the freed block
 		   (code scan KS-48) */
 		h->flags &= ~AS3_GC_WEAK;
-		return;
+		return false;
 	}
 	WEAK(weakCount) = h;
 	weakCount++;
+	return true;
 }
 
 /* Memory kept back for the collector itself: when an allocation fails, the collection that could free
@@ -1604,7 +1606,7 @@ static bool list_grow(GcHeader ***list, uint32_t *cap, uint32_t first, bool must
 	const uint32_t steps[3] = { *cap ? *cap : first, *cap / 4, 256 };
 	for (int i = 0; i < 3; i++) {
 		size_t bytes = ((size_t)*cap + steps[i]) * sizeof **list;
-		if (steps[i] == 0 || (as3_gc_tablesNeedReserve && (reserveHeld || tableReserveHeld)) || (as3_gc_tableMost && bytes > as3_gc_tableMost)) {
+		if (steps[i] == 0 || as3_gc_failTables || (as3_gc_tablesNeedReserve && (reserveHeld || tableReserveHeld)) || (as3_gc_tableMost && bytes > as3_gc_tableMost)) {
 			continue;
 		}
 		GcHeader **grown = realloc(*list, bytes);
@@ -1695,10 +1697,19 @@ static void list_remove(BlockList *list, const GcHeader *h)
 	}
 }
 
+/* NO ROOM FOR A PIECE EITHER: what waits is dropped, and that something was is noted. Every block that was dropped is marked, so the
+   marking finds them again without any memory: when its list is empty it scans the marked blocks once more (todo_again). It was OUT OF
+   MEMORY for 4 KB: the table reserve is taken at safe points only, and Battle Panic builds a battle in one frame of 13 seconds, with
+   several collections in it (3 of 192 runs, Azahar, 64 MB, 2026-12-24, @mark_lost) */
+static bool todoLost, freshLost;
 static void put_aside(WorkPiece **aside, GcHeader **from, uint32_t n)
 {
 	while (n > 0) {
-		WorkPiece *p = gc_table_grow(NULL, sizeof *p, "marking list");
+		WorkPiece *p = as3_gc_failTables ? NULL : gc_table_try(NULL, sizeof *p);
+		if (p == NULL) {
+			*(aside == &freshAside ? &freshLost : &todoLost) = true;
+			return;
+		}
 		p->n = n < WORK_PIECE ? n : WORK_PIECE;
 		n -= p->n;
 		memcpy(p->h, from + n, p->n * sizeof *from);
@@ -2050,8 +2061,8 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		as3_alloc_site = 0;
 #endif
 		s->flags |= flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
-		if (flags & AS3_GC_WEAK) {
-			weak_add(s);
+		if ((flags & AS3_GC_WEAK) && !weak_add(s)) {
+			flags &= ~(unsigned)AS3_GC_WEAK;
 		}
 		if (as3_gc_remembering && (flags & AS3_GC_NEW) && poolGotYoung) {
 			nursery_note(s, flags); /* young: not marked at birth even while a major marking goes on (as3gc.c the nursery) */
@@ -2230,8 +2241,8 @@ alone:
 	as3_alloc_site = 0;
 #endif
 	h->flags = flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK | AS3_GC_OBJ);
-	if (flags & AS3_GC_WEAK) {
-		weak_add(h);
+	if ((flags & AS3_GC_WEAK) && !weak_add(h)) {
+		flags &= ~(unsigned)AS3_GC_WEAK;
 	}
 	big_of(h)->magic = GC_LIVE;
 #ifdef AS3_GC_CHECK
@@ -2471,9 +2482,34 @@ size_t as3_gc_size(const void *p)
 	return header_of(p)->size;
 }
 
+/* asked about blocks that may be gone, so nothing of the block is read before it is known: its memory may be no memory any more (the pages
+   of a hole, platform/common/joined.h). A large one is looked for among all the large ones, first where it was the last time: the builds
+   with BITMAP_CHECK ask at each pixel (@gc_live_gone) */
 bool as3_gc_is_live(const void *p)
 {
-	return p != NULL && is_live(header_of(p));
+	if (p == NULL) {
+		return false;
+	}
+	const GcHeader *h = header_of(p);
+#ifdef GC_POOL
+	const Chunk *c = chunk_at((uintptr_t)h);
+	if (c != NULL) {
+		const size_t at = (size_t)((uintptr_t)h - (uintptr_t)c->data);
+		return at % c->slot == 0 && at / c->slot < c->slots && is_live(h);
+	}
+#endif
+	static uint32_t was[64]; /* places in the index, not addresses */
+	uint32_t *const at = &was[((uintptr_t)h >> 4 ^ (uintptr_t)h >> 12) % 64];
+	if (*at < blockCount && BLOCK(*at) == h) {
+		return true;
+	}
+	for (uint32_t i = 0; i < blockCount; i++) {
+		if (BLOCK(i) == h) {
+			*at = i;
+			return true;
+		}
+	}
+	return false;
 }
 
 bool as3_gc_reached(const void *p)
@@ -2979,10 +3015,43 @@ static void scan_block(GcHeader *h)
 static GcHeader *partBlock;
 static size_t partOff;
 
+/* a block that is marked may be one of those dropped (put_aside): scanned again, and at once what that finds */
+static void scan_again(GcHeader *h)
+{
+	if ((h->flags & markBit) && !(h->flags & (AS3_GC_ATOMIC | AS3_GC_WEAK))) {
+		scan_block(h);
+		while (todoCount > 0) {
+			scan_block(todo[--todoCount]);
+		}
+	}
+}
+static void todo_again(void)
+{
+	todoLost = false; /* (true again when something is dropped now: then once more. Each time more blocks are marked, so it ends) */
+	for (uint32_t i = 0; i < blockCount; i++) {
+		scan_again(BLOCK(i));
+	}
+#ifdef GC_POOL
+	for (uint32_t ci = 0; ci < chunkCount; ci++) {
+		const Chunk *c = chunks[ci];
+		for (uint32_t i = 0; i < c->slots; i++) {
+			GcHeader *h = (GcHeader *)(c->data + (size_t)i * c->slot);
+			if ((h->flags & GC_SLOT_LIVE) && !((h->flags & GC_YOUNG) && c->minorLazy)) {
+				scan_again(h);
+			}
+		}
+	}
+#endif
+}
+
 /* is there a block in todo? A piece put aside comes back when it is empty */
 static bool todo_more(void)
 {
-	while (todoCount == 0 && todoAside != NULL) {
+	while (todoCount == 0 && (todoAside != NULL || todoLost)) {
+		if (todoAside == NULL) {
+			todo_again();
+			continue;
+		}
 		if (todoCap < WORK_PIECE) {
 			list_grow(&todo, &todoCap, 1024, true, "marking list");
 		}
@@ -3004,7 +3073,7 @@ static bool drain(size_t budget)
 	uint32_t pieces = 0;
 	for (;;) {
 		if (drainDeadline != 0 && (++pieces & 7u) == 0 && (int32_t)(now_ms() - drainDeadline) >= 0) {
-			return partBlock == NULL && todoCount == 0 && todoAside == NULL;
+			return partBlock == NULL && todoCount == 0 && todoAside == NULL && !todoLost;
 		}
 		if (partBlock != NULL) {
 			/* a large block a slice at a time: one Array of Snailiad's world map is 2 MB, one step of 50 ms
@@ -3033,7 +3102,7 @@ static bool drain(size_t budget)
 				partBlock = NULL;
 			}
 			if (cycleWork - start >= budget) {
-				return partBlock == NULL && todoCount == 0 && todoAside == NULL;
+				return partBlock == NULL && todoCount == 0 && todoAside == NULL && !todoLost;
 			}
 			continue;
 		}
@@ -4421,7 +4490,9 @@ static void minor_collect(bool safePoint)
 	GcHeader **majorTodo = todo, *majorPart = partBlock;
 	uint32_t majorTodoCount = todoCount, majorTodoCap = todoCap;
 	WorkPiece *majorAside = todoAside;
+	const bool majorLost = todoLost;
 	todoAside = NULL;
+	todoLost = false;
 	size_t majorPartOff = partOff;
 	todo = minorTodo, todoCap = minorTodoCap, todoCount = 0;
 	partBlock = NULL;
@@ -4593,6 +4664,7 @@ static void minor_collect(bool safePoint)
 	nursery_clear(safePoint);
 	minorTodo = todo, minorTodoCap = todoCap;
 	todoAside = majorAside;
+	todoLost = majorLost;
 	todo = majorTodo, todoCap = majorTodoCap, todoCount = majorTodoCount;
 	partBlock = majorPart, partOff = majorPartOff;
 	if (markedDead) {
@@ -4702,6 +4774,8 @@ static void born(GcHeader *h)
 /* the fresh blocks into `todo`: now they may be scanned */
 static void fresh_to_todo(void)
 {
+	todoLost = todoLost || freshLost;
+	freshLost = false;
 	while (freshAside != NULL) {
 		WorkPiece *p = freshAside;
 		freshAside = p->next;

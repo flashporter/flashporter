@@ -242,6 +242,15 @@ static TEST_NOINLINE int huge_part(void)
 	if (lastAsked != 11 || hugeSmall[300 * 1024 - 1] != 0) { printf("the last hook: %d\n", lastAsked); return 1; }
 	return 0;
 }
+/* a check that writes embedded files: into its run's own folder. In the common one two checks wrote and removed the same name at once
+   (@embed_again, @embed_in_work and @let_go_pieces failed now and then "beside the others") */
+static void own_files(void)
+{
+	const char *dir = getenv("AS3_TEST_DATA");
+	if (dir != NULL && dir[0] != 0) {
+		Embed_root = dir;
+	}
+}
 static TEST_NOINLINE void scrub_stack(void);
 static int huge_blocks(void)
 {
