@@ -138,6 +138,7 @@ def head(name, found):
 
 
 def write(path, found):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)  # (build/translated of a game that was not generated yet)
     Path(path).write_text(json.dumps([d._asdict() for d in found], indent=1), encoding="utf-8")
 
 

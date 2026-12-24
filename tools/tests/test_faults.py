@@ -169,6 +169,16 @@ class Others(unittest.TestCase):
         self.assertEqual(script(pairs % "n += i * j;")["script"]["level"], 1)
 
 
+class Report(unittest.TestCase):
+    def test_the_report_of_a_new_game(self):
+        """swf2game.py asks for the faults before `gen` has made build/translated: an AS1/AS2 movie ended in FileNotFoundError"""
+        import faults
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d) / "build/translated/faults.json"
+            faults.write(file, [])
+            self.assertEqual(faults.read(file), [])
+
+
 class Drawings(unittest.TestCase):
     """fault_drawing.py: what the movie shows without the code's doing (Happy Wheels, You Only Live Once: blurs of the timeline)"""
 
