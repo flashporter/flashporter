@@ -307,6 +307,7 @@ void Gpu_filterDone(BitmapData *owner);
 void Gpu_filterFree(BitmapData *bd);
 void Gpu_filterSource(BitmapData *bd);
 /* filtered rectangle w x h (top-left of the surface: it is rounded up to a capacity bucket and reused) */
+extern bool Gpu_filterFull; /* every blur at the full size (gpu.c filter_blur_wide; the tests compare the two) */
 bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, int32_t rx, int32_t ry, int32_t passes);
 bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, int32_t rx, int32_t ry, int32_t passes,
 	int32_t ox, int32_t oy, Number scale, bool inner, bool knockout, bool hideObject);

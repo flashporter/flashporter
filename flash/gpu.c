@@ -1380,6 +1380,60 @@ static BitmapData *filter_blur_run(BitmapData *cur, BitmapData *other, int w, in
 	return cur;
 }
 
+/* A WIDE BLUR AT A SMALLER SIZE: every pass draws the whole surface up to nine times over, so its cost is its pixels. Beyond 16
+   pixels of blur nothing one pixel wide is left: the picture is halved along that axis (twice beyond 64), blurred there with the
+   radius made smaller as well, and drawn back large and smoothed. At a half in both directions a pass is a quarter of the pixels.
+   ADAPTATION: a few steps of 255 beside the full size (@gfx_filter_gpu). The idea is that of next2d/player's
+   FilterApplyBlurFilterUseCase (MIT, Next2D), which halves again at 32, 64 and 128: at a quarter from 32 on a glow was 68 steps
+   from the CPU's, at a half it is no farther than the full size is. The code is this engine's own.
+   cur: the picture, other: a scratch surface; the answer is one of the two, w x h as filter_blur_run's */
+bool Gpu_filterFull; /* gpu.h */
+
+static int filter_cell(int r)
+{
+	return Gpu_filterFull || r <= 8 ? 1 : r <= 32 ? 2 : 4;
+}
+
+static void filter_smooth(BitmapData *dst, const BitmapData *src, int sw, int sh, int dw, int dh)
+{
+	filter_image_rect(dst, src, 0, 0, sw, sh, 0, 0, dw, dh, 1.0f, GPUBLEND_REPLACE);
+	Gpu_list.cmds[Gpu_list.count - 1].smooth = 1;
+}
+
+static BitmapData *filter_blur_wide(BitmapData *cur, BitmapData *other, int w, int h, int rx, int ry, int passes, double finalScale)
+{
+	int kx = filter_cell(rx), ky = filter_cell(ry);
+	if ((kx == 1 && ky == 1) || w < 16 || h < 16) {
+		return filter_blur_run(cur, other, w, h, rx, ry, passes, finalScale);
+	}
+	/* the radius whose box is the nearest to the full one */
+	rx = kx > 1 ? (2 * rx + 1) / (2 * kx) : rx, ry = ky > 1 ? (2 * ry + 1) / (2 * ky) : ry;
+	int cw = w, ch = h;
+	while (kx > 1 || ky > 1) { /* by halves: a smoothed draw then takes the mean of the pixels it leaves out */
+		const int nw = kx > 1 ? (cw + 1) / 2 : cw, nh = ky > 1 ? (ch + 1) / 2 : ch;
+		filter_smooth(other, cur, cw, ch, nw, nh);
+		BitmapData *sw = cur;
+		cur = other, other = sw;
+		cw = nw, ch = nh;
+		kx = kx > 1 ? kx / 2 : 1, ky = ky > 1 ? ky / 2 : 1;
+	}
+	BitmapData *res = filter_blur_run(cur, other, cw, ch, rx, ry, passes, finalScale);
+	BitmapData *edged = res == cur ? other : cur;
+	/* its last column and row once more beside it: the smoothed draw reads half a pixel beyond */
+	filter_image_rect(edged, res, 0, 0, cw, ch, 0, 0, cw, ch, 1.0f, GPUBLEND_REPLACE);
+	if (cw < edged->width) {
+		filter_image_rect(edged, res, cw - 1, 0, 1, ch, cw, 0, 1, ch, 1.0f, GPUBLEND_REPLACE);
+	}
+	if (ch < edged->height) {
+		filter_image_rect(edged, res, 0, ch - 1, cw, 1, 0, ch, cw, 1, 1.0f, GPUBLEND_REPLACE);
+	}
+	if (cw < edged->width && ch < edged->height) {
+		filter_image_rect(edged, res, cw - 1, ch - 1, 1, 1, cw, ch, 1, 1, 1.0f, GPUBLEND_REPLACE);
+	}
+	filter_smooth(res, edged, cw, ch, w, h);
+	return res;
+}
+
 bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, int32_t rx, int32_t ry, int32_t passes)
 {
 	if (!Gpu_surfaceFilters || target == NULL || !target->gpuSurface || w <= 0 || h <= 0 ||
@@ -1396,7 +1450,7 @@ bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, int32_t rx, int32_
 	if (passes < 1) {
 		passes = 1;
 	}
-	BitmapData *res = filter_blur_run(target, s1, w, h, rx, ry, passes, 1.0);
+	BitmapData *res = filter_blur_wide(target, s1, w, h, rx, ry, passes, 1.0);
 	if (res != target) {
 		filter_image_rect(target, res, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_REPLACE);
 	}
@@ -1459,7 +1513,7 @@ bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, in
 	}
 	BitmapData *mask, *free;
 	if (rx > 0 || ry > 0) {
-		mask = filter_blur_run(s1, s2, w, h, rx, ry, passes, (double)scale);
+		mask = filter_blur_wide(s1, s2, w, h, rx, ry, passes, (double)scale);
 		free = mask == s1 ? s2 : s1;
 	} else {
 		Gpu_fillRect(s2, all, 0);

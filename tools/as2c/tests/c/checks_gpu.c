@@ -1789,6 +1789,79 @@ static int gpu_filter_worst(const BitmapData *got, const BitmapData *want, int *
 	return worst;
 }
 
+/* a wide blur or glow at a smaller size (gpu.c filter_blur_wide, 2026-12-24) beside the CPU's: how far a colour on black may
+   be from it, how many pixels the commands draw (they must be fewer), and they stay near the CPU's */
+static double gpu_filter_pixels(void)
+{
+	double n = 0;
+	for (int i = 0; i < Gpu_list.count; i++) {
+		const GpuCmd *c = &Gpu_list.cmds[i];
+		if (c->op == GPUCMD_IMAGE) {
+			n += fabs((double)c->sw * c->a * c->sh * c->d);
+		}
+	}
+	return n;
+}
+
+static int check_filter_wide(void)
+{
+	const int W = 200, H = 150;
+	BitmapData *src = BitmapData_new(W, H, true, 0);
+	BitmapData_pixelsNow(src);
+	uint32_t seed = 31;
+	for (int k = 0; k < 24; k++) { /* boxes, some up to the picture's right and lower edge */
+		seed = seed * 1664525u + 1013904223u;
+		int x = (int)((seed >> 9) % 170), y = (int)((seed >> 17) % 120);
+		BitmapData_fillRect(src, Rectangle_new(k == 5 ? 150 : x, k == 6 ? 110 : y, k == 5 ? 50 : 12 + k, k == 6 ? 40 : 30 - k),
+			(k % 3 ? 0xFF000000u : 0x90000000u) | (seed >> 8));
+	}
+	const Rectangle all = Rectangle_new(0, 0, W, H);
+	const Point origin = Point_new(0, 0);
+	const struct { Number b; int q; bool glow; int tol; } cases[] = {{16, 1, false, 30}, {20, 1, false, 30}, {30, 2, false, 16}, {48, 1, false, 30}, {64, 3, false, 16}, {100, 1, false, 30}, {40, 2, true, 40}, {90, 1, true, 70}};
+	int fails = 0;
+	for (int k = 0; k < (int)(sizeof cases / sizeof cases[0]); k++) {
+		BitmapData *shown[2];
+		double pixels[2];
+		for (int full = 0; full < 2; full++) {
+			Gpu_filterFull = full != 0;
+			BitmapData *screen = shown[full] = BitmapData_new(W, H, false, 0);
+			Gpu_beginFrame(screen);
+			Gpu_recording = true;
+			BitmapData *buf = Gpu_filterLayer(screen, W, H), *s1 = Gpu_filterLayer(screen, W, H), *s2 = Gpu_filterLayer(screen, W, H);
+			if (buf == NULL || s1 == NULL || s2 == NULL || !Gpu_filterAttach(buf, s1, s2)) {
+				printf("wide: no filter surfaces\n");
+				return 1;
+			}
+			BitmapData_copyPixels(buf, src, all, origin, false);
+			if (cases[k].glow) {
+				FilterNative_shadow(buf, buf, all, origin, 0xFFC040, 1, cases[k].b, cases[k].b, 2, cases[k].q, 0, 0, false, false, false);
+			} else {
+				FilterNative_blur(buf, buf, all, origin, cases[k].b, cases[k].b, cases[k].q);
+			}
+			BitmapData_copyPixels(screen, buf, all, origin, true);
+			Gpu_filterDone(buf);
+			Gpu_recording = false;
+			pixels[full] = gpu_filter_pixels();
+			Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+		}
+		Gpu_filterFull = false;
+		/* and both beside the CPU's, whose box has every pixel (the GPU's has nine bins) */
+		BitmapData *ref = BitmapData_new(W, H, true, 0), *cpu = BitmapData_new(W, H, false, 0);
+		BitmapData_copyPixels(ref, src, all, origin, false);
+		if (cases[k].glow) {
+			FilterNative_shadow(ref, ref, all, origin, 0xFFC040, 1, cases[k].b, cases[k].b, 2, cases[k].q, 0, 0, false, false, false);
+		} else {
+			FilterNative_blur(ref, ref, all, origin, cases[k].b, cases[k].b, cases[k].q);
+		}
+		BitmapData_copyPixels(cpu, ref, all, origin, true);
+		const int worst = gpu_filter_worst(shown[0], cpu, NULL), worstFull = gpu_filter_worst(shown[1], cpu, NULL);
+		printf("wide %s %g q%d: beside the CPU's worst %d (tol %d), at the full size %d; pixels drawn %.0f, at the full size %.0f\n",
+			cases[k].glow ? "glow" : "blur", (double)cases[k].b, cases[k].q, worst, cases[k].tol, worstFull, pixels[0], pixels[1]);
+		fails += worst > cases[k].tol || (cases[k].b > 17 ? pixels[0] * 1.8 > pixels[1] : pixels[0] != pixels[1]);
+	}
+	return fails;
+}
+
 static int check_gfx_filter_gpu(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -1954,6 +2027,8 @@ static int check_gfx_filter_gpu(int argc, char **argv)
 		if (worst > 2 || matrices != 1) { fails++; }
 		BitmapData_dispose(ref); BitmapData_dispose(want); BitmapData_dispose(screen);
 	}
+
+	fails += check_filter_wide();
 
 	/* reuse of the surface pool over several frames, and no layer when the filters are off */
 	BitmapData *screen = BitmapData_new(8, 8, true, 0);
