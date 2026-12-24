@@ -111,6 +111,15 @@ python -m unittest discover -s tools/swffont
 try/catch, closures, activations, counts), `test_embeds.py` (file names, `[Embed]` / `[SWF]` lines, colours,
 `unicodeRange`, the private class layout), `tools/swffont/test_ttf.py` (the TrueType file).
 
+`test_programs.py` exports 600 made-up methods (`programs.py`: ifs, loops, switches, try / catch, `&&`, `?:`, `x++` as a
+value, in the compiler's code) and runs each twice: its bytecode, instruction by instruction, and the exported text, in
+node. Both must make the same calls and return the same value; without node on PATH it is skipped. More of them:
+
+```
+python tools/as3export/programs.py 1000 4000        the programs 1000..3999
+python tools/as3export/programs.py --show 212       one of them: its code and the exported text
+```
+
 ## Against FFDec (2026-12-10)
 
 `_assets`: on the six AS3 games with an FFDec export (Canabalt, Blocks Cometh, Fear Less!, LevelUp, Robot Wants
