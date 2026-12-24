@@ -1098,6 +1098,17 @@ class Emitter(EmitOptimize, EmitStatements, EmitTypes, EmitClasses, EmitExpressi
             side = ["(void)%s" % self.expr(x).c for x in n.args]
             return E("(%s)" % ", ".join(side + ["as3_new_function(%d)" % len(n.args)]), "Function", "Any")
         ci = w.classes.get(name)
+        if ci is None and name == "Namespace":
+            # a Namespace is its URI here (NAMESPACES, as3rt.h Xml_namespace): new Namespace(uri), new Namespace(prefix, uri);
+            # a QName gives its uri. ADAPTATION: the prefix is evaluated and dropped
+            uri = self.expr(n.args[-1]) if n.args else E('""', "String")
+            if uri.t == "QName":
+                c = "(%s)->uri" % self.conv(uri, "QName", "QName *")
+            else:
+                c = self.text(uri)
+            for x in reversed(n.args[:-1]):
+                c = "((void)%s, %s)" % (self.expr(x).c, c)
+            return E("any_str(%s)" % c, "*", "Any")
         if ci is None:
             if self.undefined_class_name(name):
                 return E(self.undefined_name(n, name), "*", "Any")

@@ -661,6 +661,8 @@ class EmitExpressions:
                 return E("as3_math_fn(%s)" % cstr(name), "Function", "Any")
             return self.static_member(m, n)
         oct_ = obj.ct or self.ctype(obj.t)
+        if obj.t == "Namespace" and name == "uri":
+            return E("any_str(%s)" % self.text(obj), "*", "Any")  # (a Namespace is its URI: x_New)
         if oct_ == "As3Bytes *" and name == "bytesAvailable":
             return E("As3Bytes_get_bytesAvailable(%s)" % obj.c, "uint", "uint32_t")
         if oct_ == "const char *":
