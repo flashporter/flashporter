@@ -626,6 +626,25 @@ class ExportTest(unittest.TestCase):
                 self.assertEqual(len(mask), (rw * rh + 7) // 8)
                 self.assertTrue(any(mask))
 
+    def test_streamed_sound(self):
+        """SoundStreamBlock: one file a timeline, and the frame it begins on among the frame's sounds; another codec than MP3: nothing"""
+        block = fx.tag(19, struct.pack("<Hh", 1152, 0) + b"mp3")
+        for codec, events, files in ((2, [(2, 2, 4, 1)], ["stream_2.mp3"]), (1, [], [])):
+            with self.subTest(codec=codec), tempfile.TemporaryDirectory() as tmp:
+                inner = [fx.tag(45, bytes([0, codec << 4]) + struct.pack("<H", 1152)), fx.show_frame(), block, fx.show_frame(), block, fx.show_frame()]
+                src = Path(tmp) / "a.swf"
+                src.write_bytes(fx.swf([fx.sprite(2, inner, frames=3), fx.place2(2, 1, fx.matrix()), fx.show_frame()]))
+                sounds = Path(tmp) / "sounds"
+                export_timeline.export(src, Path(tmp) / "out", sounds_dir=sounds)
+                clip = read_timeline(Path(tmp) / "out" / "timeline.bin")[2][2][1]
+                self.assertEqual(clip.get("HH"), (3, 0))
+                for _ in range(3):
+                    clip.frame()
+                self.assertEqual([clip.get("HHBH") for _ in range(clip.get("H"))], events)
+                self.assertEqual([f.name for f in sounds.iterdir()], files)
+                if files:
+                    self.assertEqual((sounds / files[0]).read_bytes(), b"mp3mp3")
+
     def test_wav_bytes_refuses_a_header_it_cannot_write(self):
         for kw in ({"channels": 0}, {"channels": 3}, {"bits": 12}, {"bits": 0}, {"rate": 0}, {"rate": -8000},
                    {"rate": 0x80000000}):  # 2 bytes a frame: the byte rate is over 32 bits

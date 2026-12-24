@@ -44,6 +44,7 @@ package flash.display
 		private var _spares:int = 0;
 		private static const SPARES:int = 64; // of one clip
 		public static var cameBack:int = 0; // how many objects were not made again (a test counts them)
+		private var _stream:SwfStream; // of a timeline with a streamed sound
 		private var _changed:Boolean = false; // show() has placed, moved or taken something
 		private var _frame:int = 0; // the frame the children show now (0: none yet)
 		private var _chunks:Array; // [SwfChunk] of the children as they are numbered now
@@ -56,6 +57,8 @@ package flash.display
 			_target = target;
 			_c = c;
 			if (target is MovieClip) {
+				if (c.stream > 0)
+					_stream = new SwfStream(target as MovieClip, c.id, c.stream);
 				(target as MovieClip).setSwfTimeline(c.frames.length, c.labelNames, c.labelFrames, show, c.sceneNames, c.sceneFrames);
 				(target as MovieClip).setSwfDraw(draw, dropPictures);
 				(target as MovieClip).setSwfQuiet(!named(c));
@@ -301,6 +304,8 @@ package flash.display
 				for (i = 0; i < heard.length; i++)
 					SwfTimeline.startSound(heard[i][0], heard[i][1], heard[i][2]);
 			}
+			if (_stream != null)
+				_stream.entered(frame, next);
 			// The pictures of the next AHEAD frames. Not after a jump: most clips stop on the frame they start with. Playing on,
 			// the first frame looks at all of them, then only the last is new
 			var last:int = _c.frames.length, to:int = frame + AHEAD;

@@ -41,7 +41,7 @@ count times: u16 character id, u8 kind, u32 size, then size bytes:
               f32 cells a pixel, u16 cells across, u16 down, u8 1 all of them, or 0 and a bit for each (lowest first)
   2 timeline  u16 frames, u16 labels; labels: u16 frame, utf name; then for each frame: entries, u16 count, u16 depths;
               then u16 count of sounds, each u16 frame (1-based), u16 sound, u8 flags (1 stop it, 2 not while it
-              plays), u16 loops (1: once); the main timeline with more than one scene: then u16 count of scenes, each
+              plays, 4 the timeline's streamed sound begins: the number is the timeline's), u16 loops (1: once); the main timeline with more than one scene: then u16 count of scenes, each
               u16 first frame (1-based), utf name
   3 button    entries four times: up, over, down, hit
   4 edit text f32 x, y, w, h; utf font; f32 size; u32 ARGB; u8 align; u16 flags; f32 leading; utf text
@@ -65,7 +65,8 @@ Sounds: the StartSound tags of a sprite's frames (GROW CUBE's effects and music 
 `sounds_dir` the exporter writes every sound used (MP3 as `<sound id>.mp3`, PCM and ADPCM decoded to
 `<sound id>.wav`; format 0 is native little-endian like format 3); `tools/port.py assets` makes them
 `_swf/sound<id>.dsp`/sources, and the program starts one when its frame is entered (a jump included). MP3, PCM
-and ADPCM are supported; an envelope, an in point and an out point are left out.
+and ADPCM are supported. A timeline's streamed sound (SoundStreamBlock, MP3 only) is one file, `stream_<timeline id>.mp3`:
+flash.display.SwfStream plays it while the clip plays (the AVM1 player has its own way); an envelope, an in point and an out point are left out.
 
 Character 0 is the root timeline. `key` is the frame that placed the instance: the same depth, character and key
 in another frame is the same instance. Edit text flags: 1 multiline, 2 word wrap, 4 password, 8 selectable,

@@ -269,7 +269,17 @@ package flash.display
 		}
 
 		public function play():void { _playing = true; moving(); }
-		public function stop():void { _playing = false; moving(); }
+		public function stop():void
+		{
+			_playing = false;
+			moving();
+			if (_swfStream != null)
+				_swfStream.halt();
+		}
+
+		// the streamed sound of its timeline: it ends when the clip stops
+		private var _swfStream:SwfStream;
+		public function setSwfStream(stream:SwfStream):void { _swfStream = stream; }
 		public function nextFrame():void { goTo(_frame < _frames ? _frame + 1 : _frame, false); }
 		public function prevFrame():void { goTo(_frame > 1 ? _frame - 1 : _frame, false); }
 		public function gotoAndStop(frame:Object, scene:String = null):void { goTo(frameOf(frame, scene), false); }

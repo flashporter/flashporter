@@ -103,6 +103,22 @@ package flash.display
 			_voices[id] = [channel, getTimer(), s.length * loops];
 		}
 
+		public static var streamsStarted:int = 0; // how many times a streamed sound began (a test counts them)
+		public static var streamedFrom:Number = 0; // the milliseconds into it the last one began at
+
+		// the streamed sound of a timeline from here on, or null (SwfStream)
+		public static function startStream(id:int, from:Number):SoundChannel
+		{
+			var s:Sound = new Sound();
+			var path:String = folderOf(id) + "soundstream_" + (id & 0xFFFF) + ".mp3";
+			s.loadEmbedded(path);
+			if (SoundBackend.exists(path) && from >= s.length)
+				return null; // these frames are after its end
+			streamsStarted++;
+			streamedFrom = from;
+			return s.play(from);
+		}
+
 		// The AVM1 player already holds its clip timelines in C. Decode AS3 timelines
 		// only when a button state or a linked symbol needs one.
 		public static var deferTimelines:Boolean = false;
@@ -471,6 +487,10 @@ package flash.display
 				for (i = 0; i < heard; i++) {
 					var at:int = data.readUnsignedShort() - 1;
 					var start:Array = [base + data.readUnsignedShort(), data.readUnsignedByte(), data.readUnsignedShort()];
+					if (start[1] & 4) {
+						c.stream = at + 1;
+						continue;
+					}
 					if (c.sounds[at] == null)
 						c.sounds[at] = [];
 					c.sounds[at].push(start);

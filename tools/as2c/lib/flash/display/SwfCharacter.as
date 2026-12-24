@@ -48,6 +48,7 @@ package flash.display
 		private var _comesBack:int = 0; // 1 yes, 2 no, 0 not asked yet
 		public var clips:Boolean = false;		// the sounds frames start: by frame (0-based), null or [[sound id, flags, loops]]
 		public var sounds:Array;
+		public var stream:int = 0; // TIMELINE: the frame its streamed sound begins on (SwfStream), 0: it has none
 		public var labelNames:Array;
 		public var labelFrames:Array;
 		public var sceneNames:Array; // of the main timeline when it has more than one scene, and their first frames

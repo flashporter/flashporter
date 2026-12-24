@@ -220,6 +220,18 @@ class Swf:
                 out.append((n, sid, (1 if info & 0x20 else 0) | (2 if info & 0x10 else 0), max(1, loops)))
         return out
 
+    def stream(self, char):
+        """(first frame, MP3 data) of the sound streamed by a sprite's frames (SoundStreamBlock), or None"""
+        codec, first, chunks = None, 0, []
+        for n, tags in enumerate(self.frames_of(char), 1):
+            for t in tags:
+                if t.code in (18, 45) and len(t.body) >= 4:
+                    codec = (t.body[1] >> 4) & 0xF
+                elif t.code == 19 and codec == 2 and len(t.body) > 4:
+                    first = first or n
+                    chunks.append(t.body[4:])
+        return (first, b"".join(chunks)) if chunks else None
+
     def button_states(self, char):
         """[up, over, down, hit]: each the [display.Placed] of that state"""
         out = []
@@ -555,6 +567,7 @@ def frames(states, base=0, renamed=None):
     return out
 
 
+STREAM = 4  # a sound event's flag: the timeline's own streamed sound, `stream_<timeline id>.mp3`, begins on this frame
 RAW_NATIVE, ADPCM, MP3, RAW_LE = 0, 1, 2, 3  # DefineSound format numbers (format 0 and 3 are little-endian here)
 _ADPCM_STEPS = (
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
@@ -678,6 +691,9 @@ def sound_events(swf, char, used, warn, base=0):
             continue
         used.add(sid)
         events.append(struct.pack(">HHBH", frame, sid + base, flags, min(loops, 0xFFFF)))
+    stream = swf.stream(char)
+    if stream is not None:
+        events.append(struct.pack(">HHBH", stream[0], char + base, STREAM, 1))
     return struct.pack(">H", len(events)) + b"".join(events)
 
 
@@ -1078,16 +1094,9 @@ def export_movie(swf_path, base, out_dir, records, count, written, warn, sounds_
         sounds_dir = Path(sounds_dir)
         sounds_dir.mkdir(parents=True, exist_ok=True)
         for tid in [0] + sorted(m.sprites):
-            codec = None
-            chunks = []
-            for tags in swf.frames_of(tid):
-                for t in tags:
-                    if t.code in (18, 45) and len(t.body) >= 4:
-                        codec = (t.body[1] >> 4) & 0xF
-                    elif t.code == 19 and codec == 2 and len(t.body) > 4:
-                        chunks.append(t.body[4:])
-            if chunks:
-                stream_data = b"".join(chunks)
+            stream = swf.stream(tid)
+            if stream is not None:
+                stream_data = stream[1]
                 target = sounds_dir / ("stream_%d.mp3" % (tid + base))
                 if not target.exists() or target.read_bytes() != stream_data:
                     target.write_bytes(stream_data)

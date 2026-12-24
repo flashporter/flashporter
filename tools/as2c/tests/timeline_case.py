@@ -53,6 +53,9 @@ def movie():
              fx.place2(None, 8, fx.matrix(tx=1200), move=True), fx.show_frame()]
     # an embedded video: frame 2 shows its picture 1 (the placement's ratio)
     film = [fx.place2(16, 1, fx.matrix()), fx.show_frame(), fx.tag(26, struct.pack("<BHH", 0x11, 1, 1)), fx.show_frame()]
+    # a sound streamed from frame 2 on (SoundStreamHead, SoundStreamBlock), 40 frames
+    block = fx.tag(19, struct.pack("<Hh", 1152, 0) + b"\xff\xfb\x90\x00x")
+    streamed = [fx.tag(18, bytes([0x2E, 0x2E]) + struct.pack("<Hh", 1152, 0)), fx.show_frame()] + [block, fx.show_frame()] * 39
     blur = bytes([1, 1]) + bytes(9)  # count, BlurFilter, two FIXEDs and flags
     record = struct.pack("<HH", 1, 1) + fx.matrix() + fx.cxform()
     button = fx.tag(34, struct.pack("<HBH", 11, 0, 0) + bytes([0x11]) + record + blur +
@@ -65,6 +68,7 @@ def movie():
                    fx.sprite(7, [fx.place2(1, 1, fx.matrix(), clip=2), fx.show_frame()]), fx.tag(14, mp3),
                    fx.sprite(8, voice, frames=4), fx.sprite(14, [fx.show_frame()]), fx.sprite(4, panel),
                    fx.tag(60, struct.pack("<4H2B", 16, 2, 32, 32, 0, 2)), fx.sprite(17, film, frames=2), fx.place2(17, 4, fx.matrix()),
+                   fx.sprite(23, streamed, frames=40), fx.place2(23, 7, fx.matrix(ty=24000)),
                    fx.symbol_class([(4, "SwfPanelCase"), (14, "SwfParentCase")]), fx.show_frame(),
                    # the main timeline: three frames in two scenes (T_Scenes)
                    fx.tag(86, bytes([2, 0]) + b"Intro\0" + bytes([1]) + b"Game\0" + bytes([1, 2]) + b"boss\0"),
