@@ -1126,6 +1126,10 @@ class EmitExpressions:
                 callee = Node("Member", callee.line, object=parts[0], name=callee.name)
                 return self.x_Call(Node("Call", n.line, callee=callee, args=parts[1:4] + [parts[6]], mapped=True))
             return self.x_Call(Node("Call", n.line, callee=callee, args=list(n.args[:3]) + [merge], mapped=True))
+        if callee.kind == "Member" and callee.name == "drawWithQuality" and n.args and self.expr(callee.object).t == "BitmapData":
+            # ADAPTATION: draw; the quality (its last argument, evaluated as Flash does) is not used: the engine has one
+            parts = self.in_order([callee.object] + list(n.args)) if len(n.args) > 6 else [callee.object] + list(n.args)
+            return self.x_Call(Node("Call", n.line, callee=Node("Member", callee.line, object=parts[0], name="draw"), args=parts[1:7]))
         if callee.kind == "Member" and callee.name == "draw" and n.args and self.expr(callee.object).t == "BitmapData":
             source = self.expr(n.args[0]).t
             if self.is_display(source) or self.is_unknown_drawable(source):
