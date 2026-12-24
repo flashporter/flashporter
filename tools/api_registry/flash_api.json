@@ -9753,6 +9753,7 @@
    "tests": [
     "T_ArgsNul",
     "T_AuditLib",
+    "T_EventTargetAfter",
     "T_Events",
     "T_IOErrorEvent",
     "T_WeakListeners"

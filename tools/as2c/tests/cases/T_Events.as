@@ -34,7 +34,7 @@ package
 			t.addEventListener(KeyboardEvent.KEY_DOWN, function(e:Event):void { count++; });
 			var k:KeyboardEvent = new KeyboardEvent(KeyboardEvent.KEY_DOWN, true, false, 0, 65);
 			trace(t.dispatchEvent(k), t.log, count);
-			var again:Boolean = t.dispatchEvent(k); // has a target already: dispatched as a clone
+			var again:Boolean = t.dispatchEvent(k); // its target is null again: the same event (T_EventTargetAfter)
 			trace(again, (k.target == t), t.log.length);
 			var c:Event = new Event("x", true, true);
 			c.preventDefault();

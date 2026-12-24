@@ -169,7 +169,10 @@ package flash.events
 					(path[i] as EventDispatcher).fireListeners(event, false);
 			}
 			event.currentTarget = null;
+			event.target = null; // (OpenFL's test_target has this for Flash and runs in Adobe AIR as well)
 			event.eventPhase = 0;
+			event.propagationStopped = false; // (the same event can be sent again: it is no copy then, as it was)
+			event.immediateStopped = false;
 			return !event.isDefaultPrevented();
 		}
 
