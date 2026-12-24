@@ -708,6 +708,26 @@ class TestRuntimeAndAttributeNames(unittest.TestCase):
         self.assertNotIn("this(", text)
 
 
+class TestWithThatReturns(unittest.TestCase):
+    def test_a_with_whose_body_returns(self):
+        # 2026-12-24: with (o) { return foo; }: the compiler leaves its `popscope; kill` behind the return and no code after
+        # it, and the method was only `ERROR: the code runs off its end`
+        code = bytes.fromhex("D0 30 D0 2A D5 1C"    # with (o)
+                             "6001 48"              # return foo
+                             "1D 0801")             # never reached
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertEqual(stats.full, 2, text)
+        lines = [line.strip() for line in text.split("\n")]
+        at = lines.index("with (_loc1_) {")
+        self.assertEqual(lines[at + 1:at + 3], ["return foo;", "}"], text)
+        self.assertEqual(text.count("{"), text.count("}"), text)
+
+    def test_code_that_runs_off_its_end_is_still_an_error(self):
+        text, stats = export_as3.class_file(parse_base({"foo": [GETLOCAL_0, PUSHSCOPE]}), 0, "Test", None)
+        self.assertEqual(stats.failed, 1)
+        self.assertIn("// ERROR: the code runs off its end", text)
+
+
 class TestStaticThis(unittest.TestCase):
     """register 0 of static code is the class itself: Flex's mx.core.EdgeMetrics has
     `public static const EMPTY:EdgeMetrics = new EdgeMetrics(0, 0, 0, 0)`, which mxmlc compiles to getlocal_0;
