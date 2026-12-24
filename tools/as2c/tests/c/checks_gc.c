@@ -971,6 +971,61 @@ static int check_gc_nursery_untouched(int argc, char **argv)
 	return 0;
 }
 
+/* @gc_lazy_walk: the chunks a minor collection left to sweep are looked for from where the last look ended, not from the first
+   chunk of the heap each time (as3gc.c lazyFrom), and every one of them is found: their slots are handed out again */
+static int check_gc_lazy_walk(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	as3_gc_threshold = (size_t)1 << 30; /* minor collections only */
+	chain_blocks(200000);               /* old: a heap of ~900 chunks, in front of the nursery's */
+	as3_gc_nursery = as3_gc_remembering = true;
+	uint32_t heap = 200000u / (16384u / 72u);
+	untouched_drop(40000);
+	as3_gc_minor_at_safe_point();
+	for (int i = 0; i < 40; i++) {
+		as3_gc_safe_point();
+	}
+	for (int round = 0; round < 4; round++) {
+		for (size_t size = 8; size <= 256; size += 8) { /* many sizes, each in chunks of its own */
+			for (int i = 0; i < 3000; i++) {
+				*(uintptr_t *)as3_gc_alloc(size, AS3_GC_NEW) = 1;
+			}
+		}
+		size_t had = as3_gc_poolFreeBytes;
+		scrub_stack();
+		as3_gc_minor_at_safe_point();
+		uint32_t from = as3_gc_lazyLooks;
+		for (size_t size = 8; size <= 256; size += 8) {
+			for (int i = 0; i < 2000; i++) { /* a chunk more is swept whenever the size has no free slot */
+				uintptr_t *p = as3_gc_alloc(size, AS3_GC_NEW);
+				if (*p != 0) {
+					printf("a block is not zeroed\n");
+					return 1;
+				}
+			}
+		}
+		for (int i = 0; i < 40; i++) {
+			as3_gc_safe_point();
+		}
+		uint32_t looks = as3_gc_lazyLooks - from, most = (32u + 1u) * (heap + 1000u);
+		printf("round %d: %lu chunks looked at\n", round, (unsigned long)looks);
+		if (looks == 0 || looks > most) {
+			printf("expected 1 to %lu\n", (unsigned long)most);
+			return 1;
+		}
+		if (as3_gc_poolFreeBytes <= had) {
+			printf("the dead of the minor collection were not all swept\n");
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static uintptr_t **tightRoots;
 
 /* @gc_pool_last (2026-12-23): a small block finds no room for a new chunk: the pictures are given away for it too (as3.h as3_gc_last_hook).

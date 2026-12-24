@@ -255,6 +255,7 @@ void as3_gc_heap_region(char *top, char **mallocLimit, char *(*mallocTop)(void))
    thread's malloc (flash/readahead.c, on a core of its own on the New 3DS) could grow between the two, into the superblock
    just taken. NULL where only one thread allocates */
 extern void (*as3_gc_malloc_lock)(bool take);
+extern uint32_t as3_gc_lazyLooks; /* tests (@gc_lazy_walk): chunks looked at for one that a minor collection left to sweep */
 extern uint32_t as3_gc_finalSteps; /* tests (@final_spread): places of the finalizer table passed over in look-ups */
 size_t as3_gc_region_bytes(void);
 size_t as3_gc_region_free_bytes(void); /* of them, superblocks nothing is in (a large block can take them: region_run) */

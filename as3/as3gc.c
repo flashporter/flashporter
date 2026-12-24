@@ -411,6 +411,13 @@ static GcHeader *freeTail[64];
 static GcHeader *nurseryFree[64];
 static bool poolGotYoung; /* pool_alloc: the block is in a nursery chunk */
 static uint32_t nurseryLazy; /* nursery chunks left to sweep by the last minor collection */
+/* WHERE THE LOOK FOR THEM GOES ON: no chunk before lazyFrom is left to sweep, none of size class k before lazyFromCls[k].
+   Every look began at the first chunk again, one each frame and one each time a size had no free slot: in Snailiad 131 of
+   the 6 286 million instructions of 2230 frames went into passing the same swept chunks (PC, 2026-12-24). As MicroPython's
+   collector keeps the place before which nothing is free (gc_last_free_atb_index) */
+static uint32_t lazyFrom, lazyFromCls[64];
+uint32_t as3_gc_lazyLooks; /* as3.h */
+static void chunk_gone(uint32_t ci);
 static void nursery_sweep_chunk(struct Chunk *c);
 static void nursery_sweep_cls(int cls);
 static void nursery_finish(void);
@@ -1001,6 +1008,16 @@ static bool sweepAllBack; /* give_back_all: every chunk left empty goes back, no
 
 /* sweeps chunk ci: its dead get their finalizers and go to the free list. true: the chunk was empty
    and went back (another chunk moved to place ci) */
+/* chunk ci is no more: the last one takes its place in the table, maybe before the places above */
+static void chunk_gone(uint32_t ci)
+{
+	chunks[ci] = chunks[--chunkCount];
+	if (ci < chunkCount && chunks[ci]->minorLazy) {
+		lazyFrom = ci < lazyFrom ? ci : lazyFrom;
+		lazyFromCls[chunks[ci]->cls] = ci < lazyFromCls[chunks[ci]->cls] ? ci : lazyFromCls[chunks[ci]->cls];
+	}
+}
+
 static bool sweep_chunk(uint32_t ci)
 {
 	Chunk *c = chunks[ci];
@@ -1042,7 +1059,7 @@ static bool sweep_chunk(uint32_t ci)
 			table_remove((uintptr_t)c->data >> CHUNK_SHIFT);
 			free_chunk_memory(c->data);
 			free(c);
-			chunks[ci] = chunks[--chunkCount];
+			chunk_gone(ci);
 			return true;
 		}
 		if (last != NULL) {
@@ -1057,7 +1074,7 @@ static bool sweep_chunk(uint32_t ci)
 		table_remove((uintptr_t)c->data >> CHUNK_SHIFT);
 		free_chunk_memory(c->data);
 		free(c);
-		chunks[ci] = chunks[--chunkCount];
+		chunk_gone(ci);
 		return true;
 	}
 	if (last != NULL && used * 4u < c->slots && freeTail[c->cls] != NULL) {
@@ -3935,11 +3952,13 @@ static void nursery_sweep_step(uint32_t most)
 {
 	nsMarking = false;
 	nsMarkedDead = false;
-	for (uint32_t ci = 0; nurseryLazy > 0 && most > 0 && ci < chunkCount; ci++)
-		if (chunks[ci]->minorLazy) {
-			nursery_sweep_chunk(chunks[ci]);
+	for (; nurseryLazy > 0 && most > 0 && lazyFrom < chunkCount; lazyFrom++) {
+		as3_gc_lazyLooks++;
+		if (chunks[lazyFrom]->minorLazy) {
+			nursery_sweep_chunk(chunks[lazyFrom]);
 			most--;
 		}
+	}
 	if (nsMarkedDead) { /* young blocks a major marking had reached (before the minor collection) and that died */
 		todoCount = drop_dead(todo, todoCount);
 		freshCount = drop_dead(fresh, freshCount);
@@ -3953,11 +3972,14 @@ static void nursery_sweep_cls(int cls)
 {
 	nsMarking = false;
 	nsMarkedDead = false;
-	for (uint32_t i = 0; nurseryFree[cls] == NULL && nurseryLazy > 0 && i < chunkCount; i++) {
+	uint32_t i = lazyFromCls[cls] > lazyFrom ? lazyFromCls[cls] : lazyFrom;
+	for (; nurseryFree[cls] == NULL && nurseryLazy > 0 && i < chunkCount; i++) {
+		as3_gc_lazyLooks++;
 		if (chunks[i]->minorLazy && chunks[i]->cls == (uint8_t)cls) {
 			nursery_sweep_chunk(chunks[i]);
 		}
 	}
+	lazyFromCls[cls] = i;
 	if (nsMarkedDead) {
 		todoCount = drop_dead(todo, todoCount);
 		freshCount = drop_dead(fresh, freshCount);
@@ -4162,6 +4184,8 @@ static void minor_collect(bool safePoint)
 			}
 			kept += h->size;
 		}
+		lazyFrom = 0;
+		memset(lazyFromCls, 0, sizeof lazyFromCls);
 		for (uint32_t ci = 0; ci < chunkCount; ci++)
 			if (chunks[ci]->nursery) {
 				if (!chunks[ci]->minorLazy) { /* (one the last minor collection left: its dead are dead still) */
