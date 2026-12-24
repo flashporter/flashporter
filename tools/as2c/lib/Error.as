@@ -23,7 +23,9 @@ package
 
 		public function getStackTrace():String
 		{
-			return null;
+			// ADAPTATION: the program keeps no list of the calls: the first line alone. Flash Player 11.5 and later give a text to
+			// every program, before that only the debug player did (null was here: err.getStackTrace().split("\n") ended in #1009)
+			return toString();
 		}
 
 		public function toString():String

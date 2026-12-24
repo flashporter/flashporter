@@ -612,6 +612,7 @@
     "T_ScanBytes",
     "T_ScanLang",
     "T_SortSaveMask",
+    "T_StackTraceText",
     "T_ToFixedRange",
     "T_Try",
     "T_ValueLocals"
