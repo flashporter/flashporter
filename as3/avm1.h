@@ -193,6 +193,7 @@ void Avm1_profReport(const Avm1 *vm, void *file);
 
 Any Avm1_loadProperty(Avm1 *vm, Any current, Any target, Any index);
 void Avm1_storeProperty(Avm1 *vm, Any current, Any target, Any index, Any value);
+Any Avm1_extract(Any s, Any index, Any count);
 Any Avm1_less_slow(Any a, Any b);
 static inline Any Avm1_less(Any a, Any b)
 {

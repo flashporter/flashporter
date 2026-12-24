@@ -39,6 +39,9 @@ typedef struct Avm1Timeline {
 	int count, current, displayed;
 	bool playing, removedChildren, hasClipMask, looked; /* (looked: look_ahead since the last jump) */
 	int likely; /* the frame it stood on when tell_likely saw it */
+	bool placed; /* its first frame's children stand there, its scripts have not run (place_first) */
+	bool waits;  /* placed with its parent's first frame: its load event and its scripts run when the parent's do (clip_start) */
+	bool kidsWait; /* some of its children wait so */
 	bool construct; /* the class of registerClass has not run yet: it does once the first frame's children are there */
 	bool alive, hasEnterEvent, hasOnEnterFrame, hasActiveChild, subtreeActive;
 	struct Avm1Timeline *parent;
@@ -1733,6 +1736,21 @@ void Avm1_storeProperty(Avm1 *vm, Any current, Any target, Any index, Any value)
 	if (i >= 0 && i < (int)(sizeof PROPERTY_NAMES / sizeof PROPERTY_NAMES[0])) {
 		obj_set(target_of(vm, target, current), PROPERTY_NAMES[i], value);
 	}
+}
+
+/* StringExtract (Flash 4's substring): the first letter is 1; a count below 0: to the end */
+Any Avm1_extract(Any s, Any index, Any count)
+{
+	const char *str = Avm1_as1Str(s);
+	const int32_t idx = AS3_INT(Avm1_as1Num(index)), len = as3_strlen(str);
+	int32_t cnt = AS3_INT(Avm1_as1Num(count)), start = idx >= 1 ? idx - 1 : 0;
+	if (start > len) {
+		start = len;
+	}
+	if (cnt < 0 || cnt > len - start) {
+		cnt = len - start;
+	}
+	return any_str(as3_str_substr(str, start, cnt));
 }
 
 Any Avm1_less_slow(Any a, Any b)
@@ -3671,7 +3689,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			break;
 		}
 		case 0x34: /* GetTime */
-			push(vm, any_num(as3_getTimer()));
+			push(vm, any_num(as3_getTimerPolled(vm->steps)));
 			break;
 		case 0x06: case 0x07: { /* Play / Stop */
 			Avm1Timeline *t = timeline_of(targetClip);
@@ -3811,18 +3829,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			break;
 		case 0x15: { /* StringExtract: string, 1-based index, count (negative: to the end) */
 			Any count = pop(vm), index = pop(vm), s = pop(vm);
-			const char *str = Avm1_as1Str(s);
-			int32_t idx = AS3_INT(Avm1_as1Num(index));
-			int32_t cnt = AS3_INT(Avm1_as1Num(count));
-			int32_t len = as3_strlen(str);
-			int32_t start = idx >= 1 ? idx - 1 : 0;
-			if (start > len) {
-				start = len;
-			}
-			if (cnt < 0 || cnt > len - start) {
-				cnt = len - start;
-			}
-			push(vm, any_str(as3_str_substr(str, start, cnt)));
+			push(vm, Avm1_extract(s, index, count));
 			break;
 		}
 		case 0x21: { /* StringAdd */
@@ -4261,18 +4268,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			break;
 		case 0x35: { /* MBStringExtract: as StringExtract */
 			Any count = pop(vm), index = pop(vm), s = pop(vm);
-			const char *str = Avm1_as1Str(s);
-			int32_t idx = AS3_INT(Avm1_as1Num(index));
-			int32_t cnt = AS3_INT(Avm1_as1Num(count));
-			int32_t len = as3_strlen(str);
-			int32_t start = idx >= 1 ? idx - 1 : 0;
-			if (start > len) {
-				start = len;
-			}
-			if (cnt < 0 || cnt > len - start) {
-				cnt = len - start;
-			}
-			push(vm, any_str(as3_str_substr(str, start, cnt)));
+			push(vm, Avm1_extract(s, index, count));
 			break;
 		}
 		case 0x32: case 0x36: { /* CharToAscii / MBCharToAscii: the code of the first character, 0 for "" */
@@ -4546,7 +4542,7 @@ static void apply_place(Any kid, const Avm1Place *place)
 			dyn_callv(disp, "setMaskLayer", 0, NULL);
 		}
 	}
-	if (place->filterCount > 0 && place->filters != NULL) {
+	if (place->filters != NULL) { /* (an empty list: the move takes them away) */
 		Any prevF = Dict_gets(kid.u.p, "@filters");
 		if (prevF.tag != ANY_T_RAW || prevF.u.p != (void *)place->filters) {
 			Dict_set(kid.u.p, any_str("@filters"), any_raw((void *)place->filters));
@@ -4672,6 +4668,63 @@ static Any class_of_symbol(Avm1 *vm, int id)
 
 /* a child clip at a depth: made, bound by name, in the display list, its frame 1 run
    (data NULL: an empty clip) */
+/* What stands on a clip's first frame, and in the clips on it, without running a script of them. Flash has it there before the
+   init object of attachMovie and before onClipEvent(load): _width can be set and _root.a.b be read in them (@avm1_init_size) */
+static bool placingFirst = false;
+
+static void place_first(Avm1 *vm, Any kid)
+{
+	Avm1Timeline *t = timeline_of(kid);
+	if (t == NULL) {
+		return;
+	}
+	bool was = placingFirst;
+	placingFirst = true;
+	t->current = 1;
+	run_frame(vm, kid, t);
+	placingFirst = was;
+}
+
+/* The scripts of a clip that was made: hand-built DoInitAction, its load event and onLoad, then its frame 1 */
+static void clip_start(Avm1 *vm, Any kid, const Avm1ClipData *data)
+{
+	Avm1Timeline *t = timeline_of(kid);
+	bool ofClass = t != NULL && t->construct;
+	/* DoInitAction of hand-built data first (avm1c runs it from its frame: blockInit), then onLoad, then its frame 1 */
+	for (int i = 0; i < data->initCount; i++) {
+		run_block(vm, kid, data->init[i], data->initLength[i]);
+	}
+	if (ofClass) { /* its class runs in its first frame (run_frame), before its onLoad */
+		Avm1Clip_gotoAndPlay(vm, kid, 1);
+	}
+	clip_event(vm, kid, 1); /* Load */
+	call_handler(vm, kid, "onLoad");
+	if (!ofClass) {
+		Avm1Clip_gotoAndPlay(vm, kid, 1);
+	}
+}
+
+/* The children that place_first made start now, in the order they were placed; one may have been removed in the meantime */
+static void start_kids(Avm1 *vm, Any clip, Avm1Timeline *t)
+{
+	As3List *list = Dict_gets(clip.u.p, "@childlist").u.p;
+	while (t->kidsWait) {
+		t->kidsWait = false;
+		for (uint32_t i = 0; i < list->length; i++) {
+			Any kid = LIST_AT(list, i);
+			Avm1Timeline *k = is_dict(kid) ? timeline_of(kid) : NULL;
+			if (k == NULL || !k->waits) {
+				continue;
+			}
+			k->waits = false;
+			if (Dict_gets(kid.u.p, "@alive").tag != ANY_T_UNDEF) {
+				t->kidsWait = true; /* (its scripts can move the others in the list: once more from the start) */
+				clip_start(vm, kid, Dict_gets(kid.u.p, "@data").u.p);
+			}
+		}
+	}
+}
+
 static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const Avm1ClipData *data, const Avm1Place *place, Any init, Any artwork)
 {
 	if (!is_dict(parent) || !is_dict(Dict_gets(parent.u.p, "@children"))) {
@@ -4717,6 +4770,14 @@ static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const A
 		apply_place(kid, place);
 	}
 	if (data != NULL) {
+		place_first(vm, kid);
+		if (placingFirst) {
+			Avm1Timeline *mine = timeline_of(kid), *above = timeline_of(parent);
+			if (mine != NULL && above != NULL) {
+				mine->waits = above->kidsWait = true;
+				return kid;
+			}
+		}
 		if (is_dict(init)) {
 			As3Dict *d = init.u.p;
 			for (uint32_t i = 0; i < d->length; i++) {
@@ -4726,19 +4787,7 @@ static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const A
 				}
 			}
 		}
-		/* DoInitAction of hand-built data first (avm1c runs it from its frame: blockInit), then onLoad, then
-		   its frame 1 */
-		for (int i = 0; i < data->initCount; i++) {
-			run_block(vm, kid, data->init[i], data->initLength[i]);
-		}
-		if (kidClass.tag == ANY_T_OBJ) { /* its class runs in its first frame (run_frame), before its onLoad */
-			Avm1Clip_gotoAndPlay(vm, kid, 1);
-		}
-		clip_event(vm, kid, 1); /* Load */
-		call_handler(vm, kid, "onLoad");
-		if (kidClass.tag != ANY_T_OBJ) {
-			Avm1Clip_gotoAndPlay(vm, kid, 1);
-		}
+		clip_start(vm, kid, data);
 	}
 	return kid;
 }
@@ -5228,7 +5277,7 @@ static Any clip_removeTextField(Avm1 *vm, Any thisArg, int argc, const Any *args
 	return ANY_UNDEF;
 }
 
-/* MovieClip.duplicateMovieClip(name, depth): a copy of the clip (its timeline data and frame) */
+/* MovieClip.duplicateMovieClip(name, depth[, init object]): a copy of the clip (its timeline data and frame) */
 static Any clip_duplicate(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
 	const char *name = argc > 0 ? any_to_str(args[0]) : NULL;
@@ -5244,7 +5293,7 @@ static Any clip_duplicate(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	const Avm1ClipData *data = d.tag == ANY_T_RAW ? d.u.p : NULL;
 	Avm1Timeline *src = timeline_of(thisArg);
 	Avm1Loaded *saved = movie_enter(vm, src != NULL ? src->from : vm->from);
-	Any kid = make_child(vm, parent, name, depth, data, NULL, ANY_UNDEF, ANY_UNDEF);
+	Any kid = make_child(vm, parent, name, depth, data, NULL, argc > 2 ? args[2] : ANY_UNDEF, ANY_UNDEF);
 	movie_enter(vm, saved);
 	Avm1Timeline *dst = timeline_of(kid);
 	if (src != NULL && dst != NULL && data != NULL) {
@@ -5565,6 +5614,15 @@ static void run_frame_in(Avm1 *vm, Any clip, Avm1Timeline *t)
 	if (t->code == NULL || t->current < 1 || t->current > t->count) {
 		return;
 	}
+	if (t->kidsWait && !placingFirst) {
+		int asked = t->current;
+		start_kids(vm, clip, t);
+		if (t->current != asked) {
+			return; /* a child's script sent it on */
+		}
+	}
+	bool placed = t->placed && t->displayed == t->current; /* place_first did it: only the scripts are left */
+	t->placed = placingFirst;
 	Dict_set(clip.u.p, any_str("_currentframe"), any_num(t->current));
 	/* the frame's place objects: a sprite is made (its frame 1 runs), a depth is emptied */
 	As3Dict *kids = Dict_gets(clip.u.p, "@children").u.p;
@@ -5577,7 +5635,7 @@ static void run_frame_in(Avm1 *vm, Any clip, Avm1Timeline *t)
 	int lo = first_place(t->places, t->placeCount, start);
 	int end = lo;
 	int maxDepth = 0;
-	while (end < t->placeCount && t->places[end].frame <= target) {
+	while (!placed && end < t->placeCount && t->places[end].frame <= target) {
 		if (t->places[end].depth > maxDepth) {
 			maxDepth = t->places[end].depth;
 		}
@@ -5595,7 +5653,7 @@ static void run_frame_in(Avm1 *vm, Any clip, Avm1Timeline *t)
 			}
 		}
 	}
-	if (t->blockInit != NULL && !queue) { /* the classes these frames define, before the clips they place (which can be of them);
+	if (t->blockInit != NULL && !queue && !placed) { /* the classes these frames define, before the clips they place (which can be of them);
 		   a running script's goto queues them below instead (Flash 32: the script's next lines run first) */
 		for (int32_t b = t->first[start - 1]; b < t->first[target] && target == t->current; b++) {
 			if (t->blockInit[b] >= 0) {
@@ -5752,6 +5810,9 @@ static void run_frame_in(Avm1 *vm, Any clip, Avm1Timeline *t)
 	}
 	if (t->hasClipMask) {
 		sync_clip_masks(clip, t);
+	}
+	if (placingFirst) {
+		return;
 	}
 	look_ahead(vm, t, target, target == from + 1 && target > 1);
 	int frame = target;
@@ -5917,7 +5978,10 @@ static void run_init_block(Avm1 *vm, Any clip, Avm1Timeline *t, int32_t b)
 		return;
 	}
 	vm->initDone[id >> 3] |= (uint8_t)(1u << (id & 7));
+	bool placing = placingFirst;
+	placingFirst = false;
 	run_block(vm, clip, t->code[b], t->length[b]);
+	placingFirst = placing;
 	movie_enter(vm, saved);
 }
 
@@ -6272,8 +6336,8 @@ static Any clip_hit(Avm1 *vm, Any clip, int argc, const Any *args)
 	}
 	bool shapes = argc > 2 && any_to_bool(args[2]);
 	Any at[] = {any_num(x), any_num(y), any_bool(shapes)};
-	static As3DynSite pointTest;
-	return dyn_callv_site(&pointTest, AS3_SCOPE_ALL, d, "hitTestPoint", 3, at);
+	static As3DynSite pointTest, shapeTest;
+	return shapes ? dyn_callv_site(&shapeTest, AS3_SCOPE_ALL, d, "hitShapeAt", 2, at) : dyn_callv_site(&pointTest, AS3_SCOPE_ALL, d, "hitTestPoint", 3, at);
 }
 
 static Any clip_next_depth(Avm1 *vm, Any clip, int argc, const Any *args)

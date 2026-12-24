@@ -8,6 +8,8 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS / "avm1"))
 import assemble as asm
+import avm1c
+import swf
 
 
 class Native(unittest.TestCase):
@@ -282,3 +284,61 @@ class Native(unittest.TestCase):
             ctext = c_path.read_text(encoding="utf-8")
             self.assertIn('{2, 1, 3, NULL, 40, 60, 1, 1, 0, 1,', ctext)
             self.assertIn('{5, "_root.msg", true}', ctext)
+
+
+class ReplacedKeeps(unittest.TestCase):
+    """2026-12-24: The YuYu's clouds are a new shape every frame, darkened by the first one's colour transform: they were
+    bright. A character that takes a depth over keeps the matrix, colour, filters, blend mode and mask of the one before"""
+
+    def timeline(self):
+        tl = swf.Timeline()
+        blur = [(1, 0, 0, (4, 4, 1, 0, 0, 0, 0, 0), None, 0)]
+        dark = (0.5, 0.5, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0)
+        tl.places = [(1, 1, 5, None, (1, 0, 0, 1, 10, 20)), (2, 1, 6, None, None), (3, 1, -1, None, (1, 0, 0, 1, 30, 20)),
+                     (4, 1, 7, None, None), (5, 1, -1, None, None), (6, 1, 8, None, None), (7, 1, 0, None, None),
+                     (8, 1, 9, None, None)]
+        tl.moves = {1, 2, 3, 4, 5}
+        tl.opacity = {0: 256}
+        tl.cxforms = {0: dark}
+        tl.filters = {0: blur, 4: []}
+        tl.blends = {0: 3, 4: 1}
+        tl.clips = {0: 12}
+        return tl, dark, blur
+
+    def test_all_is_kept(self):
+        tl, dark, blur = self.timeline()
+        full = avm1c.complete(tl)
+        for i, x in ((1, 10), (3, 30)):
+            self.assertEqual(full.places[i][4], (1, 0, 0, 1, x, 20))
+            self.assertEqual((full.cxforms[i], full.filters[i], full.blends[i], full.clips[i], full.opacity[i]), (dark, blur, 3, 12, 256))
+
+    def test_what_a_move_ends_is_not_kept(self):
+        full = avm1c.complete(self.timeline()[0])
+        self.assertEqual((full.filters[4], full.blends[4]), ([], 1))
+        self.assertNotIn(5, full.filters)
+        self.assertNotIn(5, full.blends)
+
+    def test_an_empty_depth_gives_nothing(self):
+        full = avm1c.complete(self.timeline()[0])
+        for kept in (full.cxforms, full.filters, full.blends, full.clips, full.opacity):
+            self.assertNotIn(7, kept)
+        self.assertIsNone(full.places[7][4])
+
+    def test_a_loop_begins_plain(self):
+        """the object stays when a clip goes back to frame 1: its place has to undo what the moves after it set"""
+        tl = swf.Timeline()
+        red = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+        tl.places = [(1, 1, 5, None, (1, 0, 0, 1, 0, 0)), (2, 1, -1, None, None), (1, 2, 6, None, (1, 0, 0, 1, 0, 0))]
+        tl.moves = {1}
+        tl.opacity, tl.cxforms, tl.blends = {1: 100}, {1: red}, {1: 3}
+        tl.filters = {1: [(1, 0, 0, (4, 4, 1, 0, 0, 0, 0, 0), None, 0)]}
+        full = avm1c.complete(tl)
+        self.assertEqual((full.opacity[0], full.cxforms[0][:3], full.blends[0], full.filters[0]), (256, (1, 1, 1), 1, []))
+        self.assertEqual(avm1c.coloured_places(full.places, full.cxforms), {0, 1})
+        for kept in (full.cxforms, full.filters, full.blends, full.opacity):
+            self.assertNotIn(2, kept)
+
+    def test_the_timeline_itself_is_left(self):
+        tl = self.timeline()[0]
+        avm1c.complete(tl)
+        self.assertEqual((tl.cxforms.keys(), tl.places[1][4]), ({0}, None))

@@ -12,6 +12,7 @@ its frame scripts (DoAction blocks, in frame order), the frame labels and, with
 --symbols, the exported names (Avm1Symbol). Includes DoInitAction, button and placement events. The generated file includes "avm1.h".
 """
 import argparse
+import dataclasses
 from collections import Counter
 import math
 import re
@@ -71,7 +72,7 @@ def _cfloat(v):
     return s + "f"
 
 
-def place_text(pl, records, label, emit, out, opacity, blend=0, clip_depth=0, filters=(), cxform=None, picture=0):
+def place_text(pl, records, label, emit, out, opacity, blend=0, clip_depth=0, filters=None, cxform=None, picture=0, tables=None):
     f, d, i, n, mat = pl
     x, y, sx, sy, angle = 0, 0, 1, 1, 0
     has_skew = False
@@ -95,8 +96,13 @@ def place_text(pl, records, label, emit, out, opacity, blend=0, clip_depth=0, fi
             rows.append("{%d, %d, %s, %d}" % (flags, key, code, len(block)))
         out.append("static const Avm1Event %s[] = {%s};" % (label, ", ".join(rows)))
     flt_label = "NULL"
-    if filters:
+    filters_key = None if filters is None else tuple(tuple(tuple(v) if isinstance(v, list) else v for v in f) for f in filters)
+    if filters is not None and tables is not None and filters_key in tables:
+        flt_label = tables[filters_key]
+    elif filters is not None:
         flt_label = "flt_" + label
+        if tables is not None:
+            tables[filters_key] = flt_label
         frows = []
         for fi, (kind, c1, c2, p8, mat20, fl) in enumerate(filters):
             mname = "NULL"
@@ -105,29 +111,67 @@ def place_text(pl, records, label, emit, out, opacity, blend=0, clip_depth=0, fi
                 out.append("static const float %s[20] = {%s};" % (mname, ", ".join(_cfloat(v) for v in mat20)))
             pstr = ", ".join(_cfloat(v) for v in p8)
             frows.append("{%d, 0x%Xu, 0x%Xu, {%s}, %s, %d}" % (kind, c1, c2, pstr, mname, fl))
-        out.append("static const Avm1Filter %s[] = {%s};" % (flt_label, ", ".join(frows)))
+        out.append("static const Avm1Filter %s[] = {%s};" % (flt_label, ", ".join(frows) or "{0}"))  # none, but a list: the move takes the filters away
     return "{%d, %d, %d, %s, %.12g, %.12g, %.12g, %.12g, %.12g, %d, %s, %d, %d, %d, %d, %d, %.12g, %.12g, %.12g, %.12g, %s, %d, %d, %s}" % (
         f, d, i, cstr(n), x, y, sx, sy, angle, mat is not None, label if records else "NULL", len(records),
         0 if opacity is None else 1 + max(0, opacity), blend, clip_depth, int(has_skew), ma, mb, mc, md,
-        flt_label, len(filters), picture, cxform if cxform else "NULL")
+        flt_label, len(filters or ()), picture, cxform if cxform else "NULL")
 
 
 def coloured_places(places, cxforms):
     """the places whose colour transform has to be set: those with a colour, and the one that gives a coloured
     depth its own colours back (left out, a clip stayed tinted after its colour tween)"""
     out, tinted = set(), set()
-    for j, (_frame, depth, *_rest) in enumerate(places):
+    placed = {}  # depth -> the place of its character
+    for j, (_frame, depth, char, *_rest) in enumerate(places):
+        if char != -1:
+            placed[depth] = j
         cx = cxforms.get(j)
         if cx is None:
             continue
         plain = tuple(cx[:3]) == (1, 1, 1) and not any(cx[4:8])
         if not plain:
             tinted.add(depth)
+            if placed.get(depth, j) in cxforms:
+                out.add(placed.get(depth, j))
         elif depth not in tinted:
             continue
         else:
             tinted.discard(depth)
         out.add(j)
+    return out
+
+
+PLAIN = {"opacity": 256, "cxforms": (1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0), "blends": 1, "filters": []}
+
+
+def complete(timeline):
+    """the timeline with every new character's place whole: one that takes a depth over keeps what its tag does not say
+    (matrix, colour, filters, blend mode, mask) of the one before, as Flash does. So a jump can skip the ones between.
+    A place whose later moves change its look says the plain look itself: a clip that loops back to it keeps the object"""
+    kinds = ("opacity", "cxforms", "blends", "clips", "filters")
+    out = dataclasses.replace(timeline, places=list(timeline.places), **{k: dict(getattr(timeline, k)) for k in kinds})
+    now = {}  # depth -> [matrix, {kind: value}, the place of its character]
+    for i, (frame, depth, char, name, matrix) in enumerate(timeline.places):
+        if char == 0:
+            now.pop(depth, None)
+            continue
+        if char == -1 and depth not in now:
+            continue
+        mat, look, placed = now.setdefault(depth, [None, {}, i])
+        now[depth][0] = mat = mat if matrix is None else matrix
+        for kind in kinds:
+            if i in getattr(timeline, kind):
+                look[kind] = getattr(timeline, kind)[i]
+                if char == -1 and kind in PLAIN:
+                    getattr(out, kind).setdefault(placed, PLAIN[kind])
+        if char > 0:
+            now[depth][2] = i
+            out.places[i] = (frame, depth, char, name, mat)
+            for kind in kinds:
+                getattr(out, kind).pop(i, None)
+                if kind in look and not (kind == "blends" and look[kind] < 2) and look[kind] != []:
+                    getattr(out, kind)[i] = look[kind]
     return out
 
 
@@ -270,10 +314,12 @@ def main():
                 out.extend(bytes_array(name, block))
         return unique[block]
 
+    tables = {}  # a colour transform or a filter list -> its C name: many places have the same one
     for tid, timeline in timelines:
         block_inits = []  # per block: the sprite a DoInitAction initialises, -1 for a DoAction
         blocks, lengths, first, labels = pack(timeline, block_inits)
-        places = timeline.places
+        whole = complete(timeline)
+        places = whole.places
         sounds = timeline.sounds
         stream_start = timeline.stream_start
         if not blocks and len(first) <= 1 and not places and not sounds and stream_start <= 0:
@@ -288,47 +334,21 @@ def main():
         out.append("static const int32_t first_%d[] = {%s};" % (tid, ", ".join(str(n) for n in first)))
         out.append("static const char *const labels_%d[] = {%s};" % (tid, ", ".join(cstr(l) for l in labels) or "NULL"))
         if places:
-            cur_mat, cur_op, cur_blend = {}, {}, {}
-            coloured = coloured_places(places, timeline.cxforms)
+            coloured = coloured_places(places, whole.cxforms)
             pictures = {j: poses[char, ratio] for j, char, ratio in swf.morph_changes(timeline, swf.changing(movie))} if poses else {}
             rows = []
             for j, pl in enumerate(places):
-                pf, pd, pi, pn, pmat = pl
-                pop = timeline.opacity.get(j)
-                pbl = timeline.blends.get(j, 0)
-                if pi == 0:
-                    cur_mat.pop(pd, None)
-                    cur_op.pop(pd, None)
-                    cur_blend.pop(pd, None)
-                elif pi == -1:
-                    if pmat is not None:
-                        cur_mat[pd] = pmat
-                    if pop is not None:
-                        cur_op[pd] = pop
-                    if pbl != 0:
-                        cur_blend[pd] = pbl
-                else:
-                    if pd in cur_mat:
-                        if pmat is None:
-                            pmat = cur_mat[pd]
-                            pl = (pf, pd, pi, pn, pmat)
-                        if pop is None:
-                            pop = cur_op.get(pd)
-                        if pbl == 0:
-                            pbl = cur_blend.get(pd, 0)
-                    cur_mat[pd] = pmat
-                    cur_op[pd] = pop
-                    cur_blend[pd] = pbl
-                cx = timeline.cxforms.get(j)
                 cx_label = None
                 if j in coloured:
-                    cx_label = "cx_%d_%d" % (tid, j)
-                    out.append("static const float %s[8] = {%s};" % (
-                        cx_label, ", ".join(_cfloat(v) for v in cx)))
+                    cx = tuple(whole.cxforms[j])
+                    cx_label = tables.get(cx)
+                    if cx_label is None:
+                        cx_label = tables[cx] = "cx_%d_%d" % (tid, j)
+                        out.append("static const float %s[8] = {%s};" % (cx_label, ", ".join(_cfloat(v) for v in cx)))
                 rows.append(place_text(pl, timeline.events.get(j, ()), "events_%d_%d" % (tid, j), emit, out,
-                                       pop, blend=pbl, clip_depth=timeline.clips.get(j, 0),
-                                       filters=timeline.filters.get(j, ()), cxform=cx_label,
-                                       picture=pictures.get(j, 0)))
+                                       whole.opacity.get(j), blend=whole.blends.get(j, 0), clip_depth=whole.clips.get(j, 0),
+                                       filters=whole.filters.get(j), cxform=cx_label,
+                                       picture=pictures.get(j, 0), tables=tables))
             out.append("static const Avm1Place places_%d[] = {\n\t%s\n};" % (tid, ",\n\t".join(rows)))
         if sounds:
             srows = []

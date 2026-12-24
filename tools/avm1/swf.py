@@ -191,6 +191,35 @@ def _f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
+SOI, EOI = b"\xff\xd8", b"\xff\xd9"
+
+
+def fix_jpeg(data):
+    """The JPEG of a DefineBits / JPEG2 / JPEG3 tag with its known damage put right; -> (data, notes).
+
+    Before SWF 8 a JPEG could start with an erroneous EOI + SOI (FF D9 FF D8) before its real
+    SOI (SWF spec, DefineBits); some movies have SOI and EOI swapped. A PNG or GIF is untouched."""
+    notes = []
+    if data[:4] == EOI + SOI and data[4:6] == SOI:
+        data = data[4:]
+        notes.append("the erroneous FF D9 FF D8 header before the SOI was removed")
+    if data[:2] == EOI and data[-2:] == SOI:  # the known SOI/EOI swap
+        data = SOI + data[2:-2] + EOI
+        notes.append("SOI and EOI were swapped: put back")
+    return data, notes
+
+
+def join_jpeg_tables(tables, image):
+    """DefineBits' image after JPEGTables' shared tables, as one JPEG stream: one SOI at the
+    start, one EOI at the end."""
+    if not tables:
+        return image
+    tables = tables.removesuffix(EOI)
+    if tables.startswith(SOI):
+        image = image.removeprefix(SOI)
+    return tables + image
+
+
 def jpeg_and_alpha(code, body):
     """DefineBitsJPEG3 (35) or DefineBitsJPEG4 (90: a deblocking strength before the image, which only Flash's own decoder
     uses) -> (the image as it is in the tag, its alpha: a byte a pixel). b"" for the alpha when the tag has none: an opaque
@@ -403,9 +432,9 @@ def _placement(t, movie, tl, place, version):
     ratio = r.u16() if f & 0x10 else None
     name = r.cstr() if f & 0x20 else None
     clip_depth = r.u16() if f & 0x40 else 0
-    blend = 0
+    blend = None
     has_actions = bool(f & 0x80)
-    filters = []
+    filters = None
     if t.code == 70:
         if f & 0x0100:
             filters = read_filters(r)
@@ -431,9 +460,10 @@ def _placement(t, movie, tl, place, version):
             tl.cxforms[index] = tuple(v / 256.0 for v in mult) + tuple(float(v) for v in add)
         if clip_depth > 0:
             tl.clips[index] = clip_depth
-        if blend > 1:
-            tl.blends[index] = blend
-        if filters:
+        # normal and no filters are said too when a move ends the ones before
+        if blend is not None and (blend > 1 or cid < 0 or f & 1):
+            tl.blends[index] = max(1, blend)
+        if filters is not None and (filters or cid < 0 or f & 1):
             tl.filters[index] = filters
     if not has_actions:
         return

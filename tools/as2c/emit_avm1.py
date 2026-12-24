@@ -8,11 +8,11 @@ from collections import Counter
 from emit_base import any_binary
 
 BINARY = {0x0a: "+", 0x47: "+", 0x49: "==", 0x66: "===", 0x0b: "-", 0x0c: "*",
-          0x0d: "/", 0x0e: "==num", 0x0f: "<", 0x67: ">"}
+          0x0d: "/", 0x0e: "==num", 0x0f: "<"}
 UNARY = {0x12: "!any_to_bool(%s)", 0x50: "any_to_num(%s) + 1", 0x51: "any_to_num(%s) - 1",
          0x4a: "any_to_num(%s)"}
 NEEDS = {**dict.fromkeys(BINARY, 2), **dict.fromkeys(UNARY, 1),
-         0x22: 2, 0x23: 3, 0x48: 2, 0x87: 1, 0x4b: 1, 0x1c: 1, 0x1d: 2, 0x4e: 2, 0x4f: 3, 0x4c: 1, 0x4d: 2, 0x17: 1}
+         0x22: 2, 0x23: 3, 0x48: 2, 0x67: 2, 0x87: 1, 0x4b: 1, 0x1c: 1, 0x1d: 2, 0x4e: 2, 0x4f: 3, 0x4c: 1, 0x4d: 2, 0x17: 1}
 SIZES = {1: 4, 6: 8, 2: 0, 3: 0, 4: 1, 5: 1, 7: 4, 8: 1, 9: 2}
 
 
@@ -167,8 +167,10 @@ def body(ops):
         elif fields:
             for kind, i in fields:
                 bind(value(kind, i))
-        elif op == 0x48:
+        elif op in (0x48, 0x67):  # (a > b is b < a)
             right, left = stack.pop(), stack.pop()
+            if op == 0x67:
+                right, left = left, right
             bind("Avm1_less(%s, %s)" % (left, right))
         elif op == 0x22:
             index, target = stack.pop(), stack.pop()

@@ -131,6 +131,15 @@ static int check_avm1_places(int argc, char **argv)
 		printf("compiled clip disagrees with interpreter\n");
 		return 1;
 	}
+	for (int i = 0; i < 2; i++) { /* the compiled movie, the interpreted one (The Prowlies at the River looked at its own address) */
+		As3Dict *of = i == 0 ? root.u.p : plain.u.p;
+		if (strcmp(any_to_str(Dict_gets(of, "aotCut")), "http://a.net") != 0 || strcmp(any_to_str(Dict_gets(of, "aotCutRest")), "abcdefcd") != 0 ||
+			any_to_bool(Dict_gets(of, "aotTexts"))) {
+			printf("%s: substring '%s' '%s', '10' > '9' %d\n", i == 0 ? "compiled" : "interpreted", any_to_str(Dict_gets(of, "aotCut")),
+				any_to_str(Dict_gets(of, "aotCutRest")), any_to_bool(Dict_gets(of, "aotTexts")));
+			return 1;
+		}
+	}
 	vm->thisArg = root;
 	vm->scope = root.u.p;
 	static const unsigned char target_x[] = {0x8b,6,0,'c','h','i','l','d',0,0x96,7,0,0,0,7,0,0,0,0,0x22,0};

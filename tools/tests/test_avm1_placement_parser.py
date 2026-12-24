@@ -184,7 +184,7 @@ class PlacementParserTests(unittest.TestCase):
         _placement(Tag(70, 0, body), _MovieStub(6), tl, 0, 6)
         self.assertEqual(tl.places, [(1, 5, -1, None, None)])
         self.assertEqual(tl.moves, {0})
-        self.assertEqual(tl.blends, {})
+        self.assertEqual(tl.blends, {0: 1})  # normal again: the move ends the mode before
         self.assertEqual(tl.filters, {})
         self.assertEqual(tl.opacity, {})
         self.assertEqual(tl.clips, {})

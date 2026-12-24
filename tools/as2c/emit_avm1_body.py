@@ -575,7 +575,7 @@ class _Emitter:
             0x0A: ("+", None), 0x47: ("+", None),
             0x0B: ("-", "any_num"), 0x0C: ("*", "any_num"), 0x0D: ("/", "any_num"),
             0x49: ("==", "any_bool"), 0x66: ("===", "any_bool"),
-            0x0E: ("==num", "any_bool"), 0x0F: ("<", "any_bool"), 0x67: (">", "any_bool"),
+            0x0E: ("==num", "any_bool"), 0x0F: ("<", "any_bool"),
         }
         if code in bin_map:
             op, wrap = bin_map[code]
@@ -585,6 +585,8 @@ class _Emitter:
             return "any_num(fmod(any_to_num(%s), any_to_num(%s)))" % (a_expr, b_expr)
         if code == 0x48:
             return "Avm1_less(%s, %s)" % (a_expr, b_expr)
+        if code == 0x67:  # (a > b is b < a: two texts are compared as texts)
+            return "Avm1_less(%s, %s)" % (b_expr, a_expr)
         if code == 0x10:
             return "any_bool(any_to_bool(%s) && any_to_bool(%s))" % (a_expr, b_expr)
         if code == 0x11:
@@ -809,10 +811,10 @@ class _Emitter:
                 cnt, _ = self._pop_fast_expr(sp_ref)
                 idx, _ = self._pop_fast_expr(sp_ref)
                 s_e, _ = self._pop_fast_expr(sp_ref)
-                self._push_fast("any_str(as3_str_substr(any_String(%s), AS3_INT(any_to_num(%s)), AS3_INT(any_to_num(%s))))"
+                self._push_fast("Avm1_extract(%s, %s, %s)"
                                 % (s_e, idx, cnt), sp_ref)
             elif c == 0x34:
-                self._push_fast("any_num(as3_getTimer())", sp_ref)
+                self._push_fast("any_num(as3_getTimerPolled(vm->steps))", sp_ref)
             elif c == 0x3B:
                 n_expr, n_tok = self._pop_fast_expr(sp_ref)
                 ns = _const_str(n_tok)
@@ -1050,9 +1052,9 @@ class _Emitter:
                                   % self._unary_expr(c, "_a"))
             elif c == 0x15:
                 self.lines.append("{ Any _c = Avm1_takeOperand(vm), _i = Avm1_takeOperand(vm), _s = Avm1_takeOperand(vm); "
-                                  "Avm1_push(vm, any_str(as3_str_substr(any_String(_s), AS3_INT(any_to_num(_i)), AS3_INT(any_to_num(_c))))); }")
+                                  "Avm1_push(vm, Avm1_extract(_s, _i, _c)); }")
             elif c == 0x34:
-                self.lines.append("Avm1_push(vm, any_num(as3_getTimer()));")
+                self.lines.append("Avm1_push(vm, any_num(as3_getTimerPolled(vm->steps)));")
             elif c == 0x3B:
                 self.lines.append("Avm1_push(vm, Avm1_delete2(vm, Avm1_nameOf(Avm1_takeOperand(vm))));")
             elif c == 0x3C:
