@@ -335,6 +335,7 @@ def run_pool_checks():
         runs.append((WORK / "as2c_tests.exe", ["@gc_dyn_props_young"]))
         runs.append((WORK / "as2c_tests.exe", ["@avm1_places", "nurm"]))
         runs.append((WORK / "as2c_tests.exe", ["@find_nopage"]))  # find() reading past the index (KS-01)
+        runs.append((WORK / "as2c_tests.exe", ["@avm1_by_script"]))
         runs.append((WORK / "as2c_tests.exe", ["@bytes_self"]))  # memcpy of overlapping ranges (KS-44)
         runs.append((WORK / "as2c_tests.exe", ["@weak_full"]))  # a weak cell's freed target (KS-48)
         runs.append((WORK / "as2c_tests.exe", ["@gc_grow_twice"]))  # the freed old place of a moved block (KS-50)

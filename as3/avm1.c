@@ -408,6 +408,24 @@ static Any display_of(Any clip)
 
 /* the AS2 path of a clip: _level0, then ".name" for each child */
 static Any obj_get(Any object, const char *name);
+
+/* A clip that a script has moved, scaled, turned or faded is the script's from then on: the timeline's later tags for it no longer
+   change its place or its colour (Flash; Ruffle: transformed_by_script), until it leaves the timeline. One whose colour alone was
+   set (Color, Transform.colorTransform) still follows the timeline's places: IsaacRecomp saw that of the original game in Flash
+   Player, where Ruffle keeps both. */
+#define BY_SCRIPT "@byScript"
+#define TINTED "@tinted"
+static bool avm1_placing = false; /* apply_place writes the timeline's own values */
+
+static void taken_by_script(Any clip, const char *how)
+{
+	static uint32_t slot;
+	Any placed;
+	if (!avm1_placing && is_dict(clip) && Dict_tryGet(clip.u.p, "@placement", &placed, &slot) && !Dict_has(clip.u.p, how)) {
+		Dict_set(clip.u.p, any_str(how), any_bool(true));
+	}
+}
+
 static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args, Any *out);
 static Any avm1_to_primitive(Any object, int hint);
 static const char *target_path(Any clip)
@@ -777,6 +795,9 @@ static void obj_set(Any object, const char *name, Any value)
 			v = dp->percent ? any_num(n / 100) : any_num(n);
 		}
 		dyn_set_site(&dp->write, AS3_SCOPE_ALL, disp, dp->field, v);
+		if (dp->key[1] != 'v') {
+			taken_by_script(object, BY_SCRIPT);
+		}
 		return;
 	}
 	Any tf = avm1_everText && is_dict(object) && text_property_name(name) ? Dict_gets(object.u.p, "@text") : ANY_UNDEF;
@@ -1380,6 +1401,8 @@ static bool color_apply(Avm1 *vm, Any thisArg, const Number v[8])
 	Any arg = any_obj(arr);
 	Any unused = dyn_callv(disp, "setOwnColorTransform", 1, &arg);
 	(void)unused;
+	Any target = Dict_gets(thisArg.u.p, "@colorTarget");
+	taken_by_script(target.tag == ANY_T_STR && target.u.s != NULL ? var_get(vm, target.u.s) : target, TINTED);
 	return true;
 }
 
@@ -4409,6 +4432,8 @@ static void update_pose(Avm1 *vm, Any kid, const Avm1Place *pl)
 
 static void apply_place(Any kid, const Avm1Place *place)
 {
+	bool wasPlacing = avm1_placing, mine = !Dict_has(kid.u.p, BY_SCRIPT);
+	avm1_placing = true;
 	if (place->events != NULL) {
 		Dict_set(kid.u.p, any_str("@events"), any_raw((void *)place));
 		Avm1Timeline *t = timeline_of(kid);
@@ -4420,7 +4445,8 @@ static void apply_place(Any kid, const Avm1Place *place)
 			}
 		}
 	}
-	if (place->cxform != NULL) {
+	bool colour = mine && !Dict_has(kid.u.p, TINTED);
+	if (place->cxform != NULL && colour) {
 		Any disp = display_of(kid);
 		if (disp.tag == ANY_T_OBJ) {
 			/* RGB multipliers and offsets in the display object's colour transform; the alpha multiplier is
@@ -4433,10 +4459,10 @@ static void apply_place(Any kid, const Avm1Place *place)
 			dyn_callv(disp, "setOwnColorTransform", 1, &arg);
 		}
 	}
-	if (place->alphaPlusOne) {
+	if (place->alphaPlusOne && colour) {
 		obj_set(kid, "_alpha", any_num((place->alphaPlusOne - 1) * (100.0 / 256)));
 	}
-	if (place->hasMatrix || place->id > 0) {
+	if ((place->hasMatrix || place->id > 0) && mine) {
 		obj_set(kid, "_x", any_num(place->x));
 		obj_set(kid, "_y", any_num(place->y));
 		if (place->hasSkew) {
@@ -4535,6 +4561,7 @@ static void apply_place(Any kid, const Avm1Place *place)
 			}
 		}
 	}
+	avm1_placing = wasPlacing;
 }
 
 /* calls the clip's handler of that name (onLoad, onEnterFrame...), when it has one */
@@ -5624,6 +5651,7 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 			!pl->eventCount && !pl->clipDepth && !pl->filterCount && !pl->blend &&
 			((As3Object *)picture.u.p)->klass == as3_class_named("SwfShape");
 		Any kid = make_child(vm, clip, name, pl->depth + PLACED_DEPTH, data, pl, ANY_UNDEF, direct ? picture : ANY_UNDEF);
+		avm1_placing = true;
 		if (inheritPos && kid.tag == ANY_T_OBJ) {
 			obj_set(kid, "_x", any_num(savedX));
 			obj_set(kid, "_y", any_num(savedY));
@@ -5634,6 +5662,7 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 		if (inheritAlpha && kid.tag == ANY_T_OBJ) {
 			obj_set(kid, "_alpha", any_num(savedAlpha));
 		}
+		avm1_placing = false;
 		if (!direct && picture.tag == ANY_T_OBJ) {
 			Any container = display_of(kid);
 			if (container.tag == ANY_T_OBJ) {
