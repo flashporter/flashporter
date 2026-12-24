@@ -251,7 +251,8 @@ static uint8_t s3d_pica_src_reg(uint8_t type, uint8_t idx)
 	}
 }
 
-/* shadowVaryNow: the shadow-mapped lit varying kept in r10 (0xFF none); set by s3d_compile_vsh */
+/* the varying kept in r10 (0xFF none): the light-space coordinates of a shadow-mapped program or the normal of the hardware
+   lighting (never both); set by s3d_compile_vsh. A varying with no register of its own goes to r12, which is written over. */
 static uint8_t s3dShadowVaryNow = 0xFF;
 
 static uint8_t s3d_vary_temp(uint8_t idx, uint8_t texVary, uint8_t colVary)
@@ -405,6 +406,13 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	uint8_t tmpM44Base[16], tmpM44Prev[16];
 	memset(tmpM44Base, 0xFF, sizeof tmpM44Base);
 	memset(tmpM44Prev, 0xFF, sizeof tmpM44Prev);
+	if ((flags & S3D_VPROG_LIGHTENV) != 0) {
+		const uint8_t normVary = (uint8_t)((flags >> 17) & 7u);
+		usesC94 = true;
+		if (shadowVary == 0xFF && normVary != texVary && normVary != colVary) {
+			s3dShadowVaryNow = normVary;
+		}
+	}
 
 	/* First pass: detect trig (c93), flipV/seq/sne (c94), max relative offset,
 	 * MVP/model constant bases, UV attribute, and Away3D/Stage3D skeletal skinning blocks. */
@@ -919,13 +927,20 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	}
 	if (litEnvOut) {
 		/* Hardware fragment lighting (C3D_LightEnv): RESULT_NORMALQUAT = quaternion of the
-		 * normalized view-space normal n; RESULT_VIEW = (0,0,1,0) (no eye-space position here). */
+		 * normalized normal n, the shortest turn of (0,0,1) into it: (-n.y, n.x, 0, 1 + n.z); RESULT_VIEW = (0,0,1,0)
+		 * (no eye-space position here). For n = (0,0,-1) that is no turn at all and the unit would light the other side:
+		 * 1/256 more in x makes it half a turn there and changes nothing anyone sees elsewhere. */
 		uint8_t nSrc = s3d_vary_temp(wantNormVary, texVary, colVary);
 		uint8_t idSwz = PICA_SWIZZLE(0, 1, 2, 3);
 		if (!s3d_emit_bin(pp, AGAL_DP3, PICA_DST_TEMP(2), 0x8, nSrc, idSwz, false, nSrc, idSwz, false) ||
 			!s3d_emit_un(pp, AGAL_RSQ, PICA_DST_TEMP(2), 0x8, PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
 			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(2), 0xE, nSrc, idSwz, false, PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
-			!s3d_emit_mov(pp, PICA_DST_TEMP(1), 0x8, PICA_SRC_TEMP(2), PICA_SWIZZLE(1, 1, 1, 1), true) ||
+			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(1), 0x8, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(2, 2, 2, 2), false,
+				PICA_SRC_CONSTANT(94), PICA_SWIZZLE(2, 2, 2, 2), false) || /* 1/4, 1/16, 1/256 */
+			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(1), 0x8, PICA_SRC_TEMP(1), idSwz, false, PICA_SRC_TEMP(1), idSwz, false) ||
+			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(1), 0x8, PICA_SRC_TEMP(1), idSwz, false, PICA_SRC_TEMP(1), idSwz, false) ||
+			!s3d_emit_bin(pp, AGAL_SUB, PICA_DST_TEMP(1), 0x8, PICA_SRC_TEMP(1), idSwz, false,
+				PICA_SRC_TEMP(2), PICA_SWIZZLE(1, 1, 1, 1), false) ||
 			!s3d_emit_mov(pp, PICA_DST_TEMP(1), 0x4, PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
 			!s3d_emit_mov(pp, PICA_DST_TEMP(1), 0x2, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(0, 0, 0, 0), false) ||
 			!s3d_emit_bin(pp, AGAL_ADD, PICA_DST_TEMP(1), 0x1, PICA_SRC_TEMP(2), PICA_SWIZZLE(2, 2, 2, 2), false,
@@ -6270,7 +6285,8 @@ static void s3d_lit_env_apply(const S3DCmd *c)
 		C3D_Light *l = &s3dLitLights[i];
 		if (i < nl) {
 			C3D_LightEnable(l, true);
-			C3D_FVec dir = FVec4_New(-c->litEnvDir[i][0], -c->litEnvDir[i][1], -c->litEnvDir[i][2], 0.0f);
+			/* a directional light's "position" is the vector towards it, as the constant of dp3 ft, fc, n is */
+			C3D_FVec dir = FVec4_New(c->litEnvDir[i][0], c->litEnvDir[i][1], c->litEnvDir[i][2], 0.0f);
 			C3D_LightPosition(l, &dir);
 			C3D_LightColor(l, c->litEnvCol[i][0], c->litEnvCol[i][1], c->litEnvCol[i][2]);
 			C3D_LightAmbient(l, 0.0f, 0.0f, 0.0f);
