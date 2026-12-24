@@ -7,8 +7,16 @@ enum { FINE_SIDE = 1 << FINE_SHIFT, FINE_PIXELS = FINE_SIDE * FINE_SIDE };
 /* FINE_PIXELS pixels as one square (flash.h) into out, FINE_WORDS at most; the number of words */
 static uint32_t fine_square(const uint32_t *px, uint32_t *out)
 {
+	int same = 1;
+	while (same < FINE_PIXELS && px[same] == px[0]) {
+		same++;
+	}
+	if (same == FINE_PIXELS) {
+		out[0] = 0, out[1] = px[0];
+		return 2;
+	}
 	uint8_t ix[FINE_PIXELS];
-	uint16_t used[512] = {0}; /* 1 + the colour's number; an open table */
+	uint8_t used[512] = {0}; /* 1 + the colour's number; an open table */
 	uint32_t count = 0, last = ~px[0];
 	uint8_t at = 0;
 	for (int i = 0; i < FINE_PIXELS; i++) {
@@ -19,21 +27,17 @@ static uint32_t fine_square(const uint32_t *px, uint32_t *out)
 				h = (h + 1) & 511;
 			}
 			if (used[h] == 0) {
-				out[++count] = last;
-				used[h] = (uint16_t)count;
+				if (++count + FINE_PIXELS / 4 >= FINE_PIXELS) { /* its colours and their index are no smaller than the pixels */
+					out[0] = FINE_RAW;
+					memcpy(out + 1, px, FINE_PIXELS * sizeof *px);
+					return 1 + FINE_PIXELS;
+				}
+				out[count] = last;
+				used[h] = (uint8_t)count;
 			}
 			at = (uint8_t)(used[h] - 1);
 		}
 		ix[i] = at;
-	}
-	if (count == 1) {
-		out[0] = 0;
-		return 2;
-	}
-	if (count + FINE_PIXELS / 4 >= FINE_PIXELS) { /* its colours and their index are no smaller than the pixels */
-		out[0] = FINE_RAW;
-		memcpy(out + 1, px, FINE_PIXELS * sizeof *px);
-		return 1 + FINE_PIXELS;
 	}
 	out[0] = count;
 	uint8_t *to = (uint8_t *)(out + 1 + count);
@@ -81,8 +85,10 @@ static void fine_set_row(uint32_t *table, int32_t r, uint32_t *row)
 
 /* The squares of one row out of px, a picture (or a strip) of W x H, from its line y on: written into row, whose words are returned;
    row NULL: only counted */
+uint32_t BitmapData_fineRows; /* tests: how often */
 static uint32_t fine_row(const uint32_t *px, int32_t W, int32_t H, int32_t y, uint32_t *row)
 {
+	BitmapData_fineRows++;
 	const int32_t across = (W + FINE_SIDE - 1) >> FINE_SHIFT;
 	uint32_t square[FINE_WORDS], in[FINE_PIXELS];
 	uint32_t at = 1 + (uint32_t)across, plain = 0, plainColour = 0; /* the last square of one colour, for the next ones of that colour */
@@ -147,37 +153,42 @@ static bool pack_fine(BitmapData *bd)
 		BitmapData_urgentLeft[URGENT_NO_SMALLER]++;
 		return false;
 	}
-	uint32_t *table = NULL;
-	/* twice: the words of each row counted, then written */
-	for (int pass = 0; pass < 2; pass++) {
+	/* The words of each row are counted, then written. A picture measured before, when there was no room, counts each row just
+	   before it is written: the first row without room ends it (@pack_in_vain) */
+	const bool measured = bd->pack.urgentYes == bd->gen + 1;
+	if (!measured) {
 		size_t all = 0;
 		for (int32_t r = 0; r < down; r++) {
-			uint32_t *row = NULL;
-			if (pass == 1) {
-				if ((row = urgent_block(words[r] * sizeof(uint32_t))) == NULL) {
-					for (int32_t i = 0; i < r; i++) {
-						as3_gc_drop(Fine_row(table, i));
-						fine_set_row(table, i, NULL);
-					}
-					BitmapData_urgentLeft[URGENT_NO_ROOM]++;
-					return false;
-				}
-				fine_set_row(table, r, row);
-				row[0] = words[r]; /* (the collector's size of it, before it is filled) */
-			}
-			words[r] = fine_row(bd->pixels, W, H, r * FINE_SIDE, row);
+			words[r] = fine_row(bd->pixels, W, H, r * FINE_SIDE, NULL);
 			all += words[r];
 		}
-		if (pass == 0) {
-			if (all * sizeof(uint32_t) > (size_t)W * (size_t)H * sizeof(uint32_t) / 10 * 6) {
-				BitmapData_urgentLeft[URGENT_NO_SMALLER]++;
-				return false;
-			}
-			if ((table = fine_table(W, H, true)) == NULL) {
-				BitmapData_urgentLeft[URGENT_NO_ROOM]++;
-				return false;
-			}
+		if (all * sizeof(uint32_t) > (size_t)W * (size_t)H * sizeof(uint32_t) / 10 * 6) {
+			BitmapData_urgentLeft[URGENT_NO_SMALLER]++;
+			return false;
 		}
+		bd->pack.urgentYes = bd->gen + 1;
+	}
+	uint32_t *table = fine_table(W, H, true);
+	if (table == NULL) {
+		BitmapData_urgentLeft[URGENT_NO_ROOM]++;
+		return false;
+	}
+	for (int32_t r = 0; r < down; r++) {
+		if (measured) {
+			words[r] = fine_row(bd->pixels, W, H, r * FINE_SIDE, NULL);
+		}
+		uint32_t *row = urgent_block(words[r] * sizeof(uint32_t));
+		if (row == NULL) {
+			for (int32_t i = 0; i < r; i++) {
+				as3_gc_drop(Fine_row(table, i));
+				fine_set_row(table, i, NULL);
+			}
+			BitmapData_urgentLeft[URGENT_NO_ROOM]++;
+			return false;
+		}
+		fine_set_row(table, r, row);
+		row[0] = words[r]; /* (the collector's size of it, before it is filled) */
+		fine_row(bd->pixels, W, H, r * FINE_SIDE, row);
 	}
 	return pack_with(bd, table);
 }

@@ -218,6 +218,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	uint32_t boxFrom, boxTo; /* what changed from gen boxFrom to boxTo is inside box (x0, y0, x1, y1): BitmapData_changedSince */ \
 	int16_t box[4]; \
 	void *gpu;        /* platform texture, owned by the GPU backend */ \
+	uint32_t gpuGiven; /* the frame it gave its texture up for others though it was in use (tiletexels.h TileTexels_thrifty) */ \
 	void *gpuHalf;    /* ... of this picture at half its size, for where it is drawn that small (platform/3ds/gpu.c half_wanted) */ \
 	uint32_t gpuGen;  /* gen the texture was uploaded from */ \
 	bool gpuLost;     /* set by the platform: the GPU surface could not be made, its content must be drawn again */ \
@@ -246,6 +247,8 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	uint32_t gpuRoomTried; /* the frame it last asked (once a frame) */ \
 	bool stageCanvas; /* shown by a Bitmap of the display list (flash/gpu.c Gpu_stageBitmap) */ \
 	bool partsOnly;   /* such a one, drawn into in parts: there was no room for its pixels (BitmapData_inParts) */ \
+	uint8_t sheetDays; /* the frames in a row it was drawn into in parts (BitmapData_inParts) */ \
+	uint32_t sheetFrame; /* ... the last of them */ \
 	bool gpuWhole;    /* drawn smoothed once: its 3DS texture is not split into power-of-two pieces (seams) */ \
 	uint8_t stage3dFormat; /* Stage3D texture format tag: 0 RGBA8, 1 RGB565, 2 RGBA4 */ \
 	bool stage3dMipmap; /* Stage3D texture asked for a mip chain (uploadFromBitmapData miplevel > 0) */ \
@@ -254,6 +257,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	bool away;        /* its pixels were given back (Embed_rest): in its file, and its texture still on the GPU; or in `small` */ \
 	struct BitmapData *small; /* the picture at half its size (flash/bitmap_sheet.h BitmapData_smallOf); it is `away` then */ \
 	bool isSmall;     /* it is such a one itself */ \
+	bool piece;       /* a tile of a larger picture (SwfCharacter.tile): at its edge another one begins, it does not fade there */ \
 	uint32_t viewSeen; /* flash/bitmap_store.h: the look in which a view still looked at its block */ \
 	uint32_t store, storeGen; /* its place in the file of flash/bitmap_store.h (0: none), and the gen it was written with */ \
 	bool texDirtyValid; /* Stage3D dynamic texture: a changed rectangle is recorded (texDirtyX/Y/W/H) */ \
@@ -268,6 +272,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	uint32_t solidColor; \
 	uint32_t rowsGen; /* gen + 1 when every row was last known to be one colour (BitmapData_rowsUniform), 0 = never */ \
 	bool disposed;    /* dispose() was called: a second call does nothing */ \
+	bool measured;    /* a display object took its size for its bounds (GraphicsRaster_measured) */ \
 	uint32_t lazyColor; /* while pixels == NULL: the colour of every pixel (BITMAP_PIXELS) */ \
 	uint32_t *viewPixels; /* while pixels == NULL: a VIEW, its pixels are a part of this block (flash.h) */ \
 	int32_t viewStride, viewX, viewY; /* ... the block's row length, the part's corner */ \
@@ -287,6 +292,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 		uint32_t *old; /* the packed block it had before its pixels were made again: packed again at once if */ \
 		uint32_t oldGen; /* ... gen is still this (views may still look at that block) */ \
 		uint32_t urgentNo; /* gen + 1 when BitmapData_packUrgent found that it would hardly get smaller */ \
+		uint32_t urgentYes; /* ... and when it would: not measured again before there is room */ \
 	} pack; \
 	uint8_t *etc;     /* while pixels == NULL: a Stage3D texture's ETC1 blocks (Stage3DRender_textureFromETC1), level after \
 	                     level; only the Stage3D renderers see such a bitmap */ \
@@ -388,6 +394,7 @@ void BitmapData_checkAll(const char *where, int step); /* every bitmap of the pa
 void Gpu_cpuReads(const struct BitmapData *bd);
 /* the same before a write into a whole copy of a GPU surface (gpuAlias) */
 void Gpu_aliasWritten(struct BitmapData *bd);
+/* (every function that reads a SOURCE bitmap's pixels itself asks first, before anything turns the recording off: @canvas_read) */
 #define BITMAP_READ(bd) do { if (((bd)->gpuAuto && (bd)->cpuState == 0) || (bd)->gpuAlias != NULL) Gpu_cpuReads(bd); BITMAP_CHECK(bd, "READ"); } while (0)
 /* the pending colour transform of bd applied to its pixels, before the CPU reads or writes them
    (flash.c BitmapData_colorTransform: Flixel's FlxSprite.calcFrame transforms its frame on every alpha or
@@ -427,6 +434,8 @@ void BitmapData_packIdle(void);
    without waiting for them to be idle, by squares when they have more than 256 colours. Returns how many were. Hack Slash Crawl
    draws the sheets of a dungeon, 960x960 each, in one frame: OUT OF MEMORY at the sixth with 64 MB (Azahar, 2026-12-23; T: @pack_urgent) */
 uint32_t BitmapData_packUrgent(void);
+extern uint32_t BitmapData_smoothLooked; /* tests: pixels of smoothed drawings that were looked at one by one */
+extern uint32_t BitmapData_fineRows; /* tests: rows of squares counted or written (packed_fine.h) */
 /* before that: pictures that were unpacked to be drawn or read, whose packed form is still there and right, lose their pixels: at
    once, without a file or any work. Happy Wheels draws its level's 56 pictures of 256x256 into its backdrops: 14 MB of pixels that
    were looked at once, and the files were read again and again instead (Azahar, 64 MB, 2026-12-23; T: @pack_again) */
@@ -829,6 +838,8 @@ void Embed_now(const char *embedName); /* it is placed in this frame and will be
 static inline void NativePicture_now(const char *path) { Embed_now(path); }
 bool Embed_exists(const char *embedName); /* the image is in the game's files (a missing one: false) */
 static inline bool NativePicture_exists(const char *path) { return Embed_exists(path); }
+/* NativePicture.piece: bd is a tile of a larger picture */
+static inline void NativePicture_piece(BitmapData *bd) { if (bd != NULL) { bd->piece = true; } }
 /* NativePicture.recorded(bd): is what is drawn into bd now recorded as GPU commands (a GPU surface or
    camera view while a frame is recorded)? Then pixels written straight into it are never shown:
    DisplayObject.drawContent draws vector shapes and text through a layer bitmap instead (gpu.c) */

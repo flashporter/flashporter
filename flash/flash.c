@@ -924,6 +924,8 @@ uint32_t *BitmapData_pixelsNow(const BitmapData *cbd)
 	return px;
 }
 
+uint32_t BitmapData_smoothLooked;
+
 /* flash.h BITMAP_OWN: views look at bd's pixels, and bd is about to be written: bd gets a copy of its own,
    the views keep the block as it was */
 void BitmapData_unshare(BitmapData *bd)
@@ -1055,35 +1057,38 @@ static void dispose_now(BitmapData *self)
 	if ((self->gpu != NULL || self->gpuHalf != NULL || self->gpuSurface) && Gpu_releaseTexture != NULL) {
 		Gpu_releaseTexture(self);
 	}
-	if (as3_gc_enabled) {
-		/* the game may still hold the bitmap (Flash keeps a disposed BitmapData as an object):
-		   it becomes an empty bitmap, its pixels are freed by the collector, the object itself
-		   when nobody references it any more. An unshared large pixel block not referenced by
-		   the GPU display list goes back at once via as3_gc_drop (avoids piling up disposed
-		   MipmapGenerator/staging buffers inside a single loading frame). */
-		uint32_t *oldPixels = (!self->pixelsShared && self->gpuReadFrame == 0 && !self->gpuSurface &&
-			!self->gpuView && self->gpuAlias == NULL && self->pixels != NULL &&
-			(size_t)self->width * (size_t)self->height >= 16384u) ? self->pixels : NULL;
-		size_t oldBytes = (size_t)self->width * (size_t)self->height * sizeof(uint32_t);
-		self->pixelsShared = false; /* the views of the old pixels keep them */
-		self->viewPixels = NULL;
-		self->viewOf = NULL;
-		self->viewPacked = false;
-		self->packed = NULL;
-		self->etc = NULL;
-		self->away = false;
-		self->small = NULL;
-		store_release(self);
-		self->pixels = as3_alloc_atomic(sizeof(uint32_t));
-		self->width = self->height = 0;
-		BITMAP_WRITTEN(self);
-		if (oldPixels != NULL && !recycle_put(oldPixels, oldBytes)) {
-			as3_gc_drop(oldPixels);
-		}
+	/* the game may still hold the bitmap (Flash keeps a disposed BitmapData as an object):
+	   it becomes an empty bitmap, its pixels are freed by the collector, the object itself
+	   when nobody references it any more. An unshared large pixel block not referenced by
+	   the GPU display list goes back at once via as3_gc_drop (avoids piling up disposed
+	   MipmapGenerator/staging buffers inside a single loading frame).
+	   One way with and without the collector (the tests' runs without it): two had come apart, and a disposed bitmap
+	   kept its view or packed block there (T_DynBitmapData, T_EmbedShared, 2026-12-24) */
+	uint32_t *oldPixels = !self->pixelsShared && self->gpuAlias == NULL ? self->pixels : NULL;
+	const size_t oldBytes = (size_t)self->width * (size_t)self->height * sizeof(uint32_t);
+	if (as3_gc_enabled && (self->gpuReadFrame != 0 || self->gpuSurface || self->gpuView || oldBytes < 16384u * sizeof(uint32_t))) {
+		oldPixels = NULL; /* the collector's */
+	}
+	self->pixelsShared = false; /* the views of the old pixels keep them */
+	self->viewPixels = NULL;
+	self->viewOf = NULL;
+	self->viewPacked = false;
+	self->packed = NULL;
+	self->etc = NULL;
+	self->away = false;
+	self->small = NULL;
+	store_release(self);
+	self->pixels = as3_alloc_atomic(sizeof(uint32_t));
+	self->width = self->height = 0;
+	BITMAP_WRITTEN(self);
+	if (oldPixels == NULL) {
 		return;
 	}
-	as3_free(self->pixels);
-	as3_free(self);
+	if (!as3_gc_enabled) {
+		as3_free(oldPixels);
+	} else if (!recycle_put(oldPixels, oldBytes)) {
+		as3_gc_drop(oldPixels);
+	}
 }
 
 /* bitmaps disposed while a GPU display list may still reference them are
@@ -1109,7 +1114,11 @@ void BitmapData_dispose(BitmapData *self)
 		return;
 	}
 	self->disposed = true;
-	as3_shown(NULL); /* a Bitmap that shows it is empty now */
+	/* a Bitmap that shows it is empty now. Only one that was measured: the engine's own layers go several times a frame, and every
+	   box of the stage was measured again each time, 2100 outlines a frame in Alter (T_HitBoxKept, 2026-12-24) */
+	if (self->measured) {
+		as3_shown(NULL);
+	}
 	/* one that no command recorded so far draws, draws into or has a texture of needs not wait: a game that makes its pictures in one
 	   long frame, each through one it disposes, had all of those in memory at once (Battle Panic: 14 MB; test @dispose_at_once) */
 	const bool unused = self->gpuReadFrame == 0 && self->gpu == NULL && self->gpuHalf == NULL && !self->gpuSurface && !self->gpuView && !self->gpuAuto &&
@@ -1602,6 +1611,10 @@ static void BitmapData_colorTransform_impl(BitmapData *self, Rectangle rect, con
 			uint32_t *row = &self->pixels[y * self->width];
 			for (int32_t x = c.x0; x < c.x1; x++) {
 				uint32_t p = row[x], q = 0;
+				if (self->transparent && p >> 24 == 0) {
+					row[x] = 0; /* (Flash Player 32: also under an alphaOffset, T_ClearTint) */
+					continue;
+				}
 				for (int k = 0; k < 4; k++) {
 					int sh = 24 - 8 * k;
 					q |= (uint32_t)(uint8_t)flash_clamp255(((p >> sh) & 255) * mul[k] + off[k]) << sh;
@@ -1618,6 +1631,10 @@ static void BitmapData_colorTransform_impl(BitmapData *self, Rectangle rect, con
 		uint32_t *row = &self->pixels[y * self->width];
 		for (int32_t x = c.x0; x < c.x1; x++) {
 			uint32_t p = row[x];
+			if (self->transparent && p >> 24 == 0) {
+				row[x] = 0;
+				continue;
+			}
 			p = (uint32_t)lut[0][p >> 24] << 24 | (uint32_t)lut[1][(p >> 16) & 255] << 16 | (uint32_t)lut[2][(p >> 8) & 255] << 8 | lut[3][p & 255];
 			row[x] = self->transparent ? p : (p | 0xFF000000u);
 		}
@@ -1709,6 +1726,17 @@ static inline uint32_t blend(NativeBlendMode mode, uint32_t src, uint32_t dst, b
 	}
 	uint32_t da = dstTransparent ? (dst >> 24) : 255;
 	uint32_t mixed = 0;
+	if (mode == BLEND_ADD || mode == BLEND_SUBTRACT) {
+		/* the premultiplied colours are added or taken away, and the alphas added: Flash Player 32 (T_FilterBlend, 2026-12-24) */
+		uint32_t oa = sa + da > 255 ? 255 : sa + da;
+		for (int shift = 0; shift < 24; shift += 8) {
+			uint32_t s = ((src >> shift) & 255) * sa, d = ((dst >> shift) & 255) * da;
+			uint32_t v = mode == BLEND_ADD ? s + d : d > s ? d - s : 0;
+			v = oa == 255 ? (v >= 65025 ? 255 : div255(v)) : v / oa;
+			mixed |= (v > 255 ? 255 : v) << shift;
+		}
+		return oa << 24 | mixed;
+	}
 	if (da == 255) {
 		/* opaque destination: c = (s*0 + b*255)/255 = b exactly */
 		uint32_t sr = (src >> 16) & 255, sg = (src >> 8) & 255, sb = src & 255;
@@ -1720,6 +1748,9 @@ static inline uint32_t blend(NativeBlendMode mode, uint32_t src, uint32_t dst, b
 		int shift = 16 - 8 * i;
 		uint32_t s = (src >> shift) & 255, d = (dst >> shift) & 255;
 		uint32_t b = blend_channel(mode, s, d);
+		if (mode == BLEND_INVERT) {
+			s = 255; /* the source counts with its alpha alone: white where nothing is below */
+		}
 		uint32_t c = div255(s * (255 - da) + b * da);
 		mixed |= c << shift;
 	}
@@ -1988,6 +2019,22 @@ static bool draw_turned(BitmapData *self, const BitmapData *source, const Matrix
 			if (x0 < -1 || y0 < -1 || x0 >= W || y0 >= H) {
 				continue;
 			}
+			if (source->piece) { /* a pixel whose middle is in it is all its own: the next tile has the others */
+				const int32_t midX = (int32_t)((u + (1LL << 31)) >> 32), midY = (int32_t)((v + (1LL << 31)) >> 32);
+				if (midX < 0 || midY < 0 || midX >= W || midY >= H) {
+					continue;
+				}
+				const int32_t l = x0 < 0 ? 0 : x0, r = x0 + 1 < W ? x0 + 1 : W - 1;
+				const uint32_t *upper = source->pixels + (size_t)(y0 < 0 ? 0 : y0) * (size_t)W, *lower = source->pixels + (size_t)(y0 + 1 < H ? y0 + 1 : H - 1) * (size_t)W;
+				const uint32_t a = upper[l] | force, b = upper[r] | force, e = lower[l] | force, f = lower[r] | force;
+				if ((a | b | e | f) >> 24 != 0) {
+					const uint32_t sp = turned_mix(a, b, e, f, a | b | e | f, a & b & e & f, (uint32_t)u, (uint32_t)v);
+					if (sp >> 24 != 0) {
+						turned_put(d, sp, ct, mode, intoAlpha);
+					}
+				}
+				continue;
+			}
 			uint32_t p00 = 0, p10 = 0, p01 = 0, p11 = 0; /* outside the source: transparent */
 			const uint32_t *at = source->pixels + (ptrdiff_t)y0 * W + x0;
 			if (y0 >= 0) {
@@ -2129,13 +2176,11 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 			   column and row, and the edge clamp painted them (2x of 1x1 gave 3x3: audit GFX-05) */
 			fxs[x - c.x0] = sx + 0.5 < 0 || sx + 0.5 >= source->width ? -1 : f < 0 ? 0 : f > maxX ? maxX : f;
 		}
-		/* from..to: the pixels that show the source. unit: not scaled, one source pixel to the next (the first and the last
-		   one may be held at the edge) */
+		/* from..to: the pixels that show the source */
 		int32_t from = c.x0, to = c.x1;
 		while (from < to && fxs[from - c.x0] < 0) { from++; }
 		while (to > from && fxs[to - 1 - c.x0] < 0) { to--; }
-		bool unit = m.a == 1;
-		for (int32_t x = from + 2; unit && x < to - 1; x++) { unit = fxs[x - c.x0] - fxs[x - 1 - c.x0] == 65536; }
+		const float perColumn = (float)(m.a / 65536.0);
 		for (int32_t y = c.y0; y < c.y1; y++) {
 			Number syf = (y + 0.5 - m.ty) / m.d - 0.5;
 			if (syf + 0.5 < 0 || syf + 0.5 >= source->height) {
@@ -2151,6 +2196,7 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 			int32_t runEnd = -1, have = -2;
 			uint32_t haveRb = 0, haveG = 0; /* column `have`: both rows mixed by wy, 8.8 bits a channel (opaque pixels) */
 			for (int32_t x = from; x < to; x++) {
+				BitmapData_smoothLooked++;
 				int32_t fx = fxs[x - c.x0];
 				int32_t x0 = fx >> 16, x1 = x0 < lastX ? x0 + 1 : x0;
 				if (over_) { /* what most pixels of a drawing are: nothing, or inside an area of one colour */
@@ -2162,8 +2208,12 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 					one |= force;
 					if (x1 <= runEnd && (one >> 24 == 0 || one >> 24 == 255)) {
 						int32_t more = 0; /* the pixels after this one that are the same */
-						if (unit && x > from && x < to - 1) {
-							more = runEnd == lastX || runEnd - x0 > to - 1 - x ? to - 2 - x : runEnd - x0 - 1;
+						if (runEnd == lastX) {
+							more = to - 1 - x;
+						} else if (runEnd - x0 > 1) { /* (about so many at this scale, then back to the last one that is) */
+							const float about = (float)((runEnd << 16) - fx) * perColumn;
+							more = about < (float)(to - 1 - x) ? (int32_t)about : to - 1 - x;
+							while (more > 0 && fxs[x + more - c.x0] >> 16 >= runEnd) { more--; }
 						}
 						if (one != 0 && one >> 24 == 255) {
 							for (uint32_t *d = &drow[x], *end = d + more; d <= end; d++) { *d = one; }
@@ -2335,10 +2385,11 @@ void BitmapData_noise(BitmapData *self, int32_t randomSeed, uint32_t low, uint32
 	BITMAP_PIXELS(self);
 	BITMAP_WRITTEN(self);
 	self->solid = false;
-	uint32_t state = (uint32_t)randomSeed;
-	if (state == 0) {
-		state = 1;
-	}
+	/* a number is drawn only for a channel that is asked for, a gray pixel draws one; a seed of 0 or below is 1 more than its
+	   opposite (Flash Player 32's pixels, T_NoisePixels). Four were drawn for each pixel */
+	uint32_t state = randomSeed > 0 ? (uint32_t)randomSeed : (0u - (uint32_t)randomSeed + 1u) & 0x7FFFFFFFu;
+	const bool drawn[4] = {grayScale || (channelOptions & 1) != 0, !grayScale && (channelOptions & 2) != 0, !grayScale && (channelOptions & 4) != 0,
+		self->transparent && (channelOptions & 8) != 0};
 	uint32_t range = high >= low ? high - low + 1 : 1;
 	/* The ARM11 has no divide instruction: the two remainders per channel were library calls (a 64-bit
 	   one), ~4 us a pixel, Kingdom's 288x160 noise at the start of PlayState ~190 ms on the 3DS
@@ -2346,8 +2397,11 @@ void BitmapData_noise(BitmapData *self, int32_t randomSeed, uint32_t low, uint32
 	   corrected (p < 2^46 here); a power-of-two range (0..255) is a mask. */
 	uint32_t mask = (range & (range - 1)) == 0 ? range - 1 : 0;
 	for (int32_t i = 0; i < self->width * self->height; i++) {
-		uint32_t v[4];
+		uint32_t v[4] = {0, 0, 0, 255};
 		for (int k = 0; k < 4; k++) {
+			if (!drawn[k]) {
+				continue;
+			}
 			uint64_t p = (uint64_t)state * 16807u;
 			uint32_t m = (uint32_t)(p & 0x7FFFFFFFu) + (uint32_t)(p >> 31);
 			if (m >= 2147483647u) {
@@ -2356,16 +2410,7 @@ void BitmapData_noise(BitmapData *self, int32_t randomSeed, uint32_t low, uint32
 			state = m;
 			v[k] = low + (mask || range == 1 ? state & mask : state % range);
 		}
-		uint32_t a = self->transparent && (channelOptions & 8) ? v[3] : 255;
-		uint32_t r, g, b;
-		if (grayScale) {
-			r = g = b = v[0];
-		} else {
-			r = (channelOptions & 1) ? v[0] : 0;
-			g = (channelOptions & 2) ? v[1] : 0;
-			b = (channelOptions & 4) ? v[2] : 0;
-		}
-		self->pixels[i] = argb(a, r, g, b);
+		self->pixels[i] = grayScale ? argb(v[3], v[0], v[0], v[0]) : argb(v[3], v[0], v[1], v[2]);
 	}
 }
 
@@ -4424,6 +4469,7 @@ uint32_t BitmapData_threshold(BitmapData *self, const BitmapData *source, Rectan
 	} else {
 		return 0; /* Flash throws ArgumentError #2004 for another operation */
 	}
+	threshold &= mask; /* both sides are masked: "==" with bits outside the mask never hit (Flash Player 32, T_ThresholdMask) */
 	int32_t sx0 = (int32_t)as3_floor(sourceRect.x), sy0 = (int32_t)as3_floor(sourceRect.y);
 	int32_t w = (int32_t)as3_floor(sourceRect.x + sourceRect.width) - sx0;
 	int32_t h = (int32_t)as3_floor(sourceRect.y + sourceRect.height) - sy0;
@@ -4487,6 +4533,7 @@ void BitmapData_merge(BitmapData *self, const BitmapData *source, Rectangle sour
 		return;
 	}
 	FLASH_PROF(FLASH_PROF_COPY, self, source);
+	BITMAP_READ(source);
 	BITMAP_SETTLE(source);
 	BITMAP_SETTLE(self);
 	cpu_call("merge", source, self);
@@ -4555,6 +4602,7 @@ void BitmapData_copyChannel(BitmapData *self, const BitmapData *source, Rectangl
 		return;
 	}
 	FLASH_PROF(FLASH_PROF_COPY, self, source);
+	BITMAP_READ(source);
 	BITMAP_SETTLE(source);
 	BITMAP_SETTLE(self);
 	cpu_call("copyChannel", source, self);
@@ -4598,6 +4646,8 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
 		BitmapData_copyPixels(self, source, sourceRect, destPoint, mergeAlpha);
 		return;
 	}
+	BITMAP_READ(source);
+	BITMAP_READ(alphaBitmap);
 	if (source != self && alphaBitmap != self && Gpu_drawsInto(self)) { /* (a layer of DisplayObject.renderClipped is none: it was made twice) */
 		/* a GPU target: make only the rectangle the CPU path would actually copy (clipped to source,
 		   target and mask), then record a copy of that piece. */
@@ -4824,7 +4874,7 @@ void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTran
 	FLASH_PROF(FLASH_PROF_COLOR, self, NULL);
 	if (self != NULL && lazy_whole(self) && covers(self, rect)) {
 		/* one colour: the transform of that colour (as colorTransform_impl's tables compute it) */
-		uint32_t c = apply_ct(self->lazyColor, colorTransform);
+		uint32_t c = self->transparent && self->lazyColor >> 24 == 0 ? 0 : apply_ct(self->lazyColor, colorTransform);
 		lazy_recolour(self, self->transparent ? c : (c | 0xFF000000u));
 		return;
 	}
@@ -5499,6 +5549,9 @@ Rectangle BitmapData_getColorBoundsRect(const BitmapData *self, uint32_t mask, u
 		const uint32_t *row = self->pixels + (size_t)y * (size_t)w;
 		left = bounds_first(&ask, row, 0, left);
 		right = bounds_last(&ask, row, right + 1, w);
+	}
+	if (right == 0 && bottom == 0) {
+		return Rectangle_new(0, 0, 0, 0); /* the one pixel at the origin alone: Flash gives nothing (Flash Player 32) */
 	}
 	return Rectangle_new(left, top, right - left + 1, bottom - top + 1);
 }

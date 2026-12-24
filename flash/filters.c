@@ -198,10 +198,46 @@ static void turb_row(const Turbulence *T, int channel, const TurbAxis *cols, siz
 	}
 }
 
+/* THE SAME NOISE AGAIN. The last large one that was made, and with what: asked for once more it is a copy, which shares the pixels
+   while neither is painted on (Happy Wheels' menu makes two of 900x500 with the same numbers, 1.7 s each: Azahar, 2026-12-24) */
+enum { NOISE_KEPT = 65536 };
+typedef struct NoiseAsked {
+	Number baseX, baseY, at[16];
+	uint32_t octaves, channels, offsets;
+	int32_t seed, width, height;
+	bool stitch, fractal, grey, transparent;
+} NoiseAsked;
+static struct { void **cell; uint32_t gen; NoiseAsked asked; } lastNoise; /* (a weak cell: the bitmap) */
+
+static bool noise_again(BitmapData *self, const NoiseAsked *asked)
+{
+	const BitmapData *last = lastNoise.cell != NULL ? *lastNoise.cell : NULL;
+	if (last == NULL || last == self || last->disposed || last->gen != lastNoise.gen || last->ctPending || memcmp(asked, &lastNoise.asked, sizeof *asked) != 0) {
+		return false;
+	}
+	BitmapData_copyPixels(self, last, Rectangle_new(0, 0, self->width, self->height), Point_new(0, 0), false);
+	return true;
+}
+
 void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32_t numOctaves, int32_t randomSeed,
 	bool stitch, bool fractalNoise, uint32_t channelOptions, bool grayScale, const Point *offsets, uint32_t offsetCount)
 {
 	FLASH_PROF(FLASH_PROF_NOISE, self, NULL);
+	NoiseAsked asked;
+	const bool keeps = as3_gc_enabled && (int64_t)self->width * self->height >= NOISE_KEPT && !(Gpu_recording && self->gpuSparse >= 0 && Gpu_waterSeg / 2 > 1);
+	if (keeps) {
+		memset(&asked, 0, sizeof asked); /* (compared whole, the gaps too) */
+		asked.baseX = baseX, asked.baseY = baseY, asked.octaves = numOctaves, asked.channels = channelOptions, asked.seed = randomSeed;
+		asked.offsets = offsetCount < 8 ? offsetCount : 8; /* (no more octaves are made) */
+		for (uint32_t i = 0; i < asked.offsets; i++) {
+			asked.at[i * 2] = offsets[i].x, asked.at[i * 2 + 1] = offsets[i].y;
+		}
+		asked.width = self->width, asked.height = self->height;
+		asked.stitch = stitch, asked.fractal = fractalNoise, asked.grey = grayScale, asked.transparent = self->transparent;
+		if (noise_again(self, &asked)) {
+			return;
+		}
+	}
 	BITMAP_SETTLE(self);
 	BITMAP_WRITTEN(self);
 	self->solid = false;
@@ -316,6 +352,11 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 	free(sum);
 	free(line);
 	free(cols);
+	if (keeps) {
+		lastNoise.cell = as3_gc_alloc(sizeof(void *), AS3_GC_WEAK);
+		*lastNoise.cell = self;
+		lastNoise.gen = self->gen, lastNoise.asked = asked;
+	}
 }
 
 /* ---- DisplacementMapFilter ------------------------------------------------ */
@@ -338,7 +379,8 @@ void BitmapData_applyDisplacementFilter(BitmapData *self, const BitmapData *sour
 	BITMAP_SETTLE(source);
 	BITMAP_SETTLE(self);
 	BITMAP_SETTLE(f->mapBitmap);
-	if (Gpu_skipDisplacement(self, f->mapBitmap, f->mapPoint, f->componentX, f->componentY, f->scaleX, f->scaleY)) {
+	/* (only a picture displaced in place is the GPU's: from another one, nothing of that one was drawn, @canvas_read) */
+	if (source == self && Gpu_skipDisplacement(self, f->mapBitmap, f->mapPoint, f->componentX, f->componentY, f->scaleX, f->scaleY)) {
 		if (as3_streq(f->mode, "color")) {
 			Gpu_rippleOutside(self, ((uint32_t)(f->alpha * 255 + 0.5) << 24) | (f->color & 0x00FFFFFFu));
 		}
@@ -523,6 +565,7 @@ void BitmapData_applyColorMatrixFilter(BitmapData *self, const BitmapData *sourc
 	if (self == Gpu_screen && Gpu_screenFilter(self)) {
 		return;
 	}
+	BITMAP_READ(source);
 	BitmapData_applyColorMatrixFilter_impl(self, source, sourceRect, destPoint, matrix);
 	/* stereo mirror (see flash.c): a full-buffer in-place filter on the left
 	   eye is applied to the right eye as well */
@@ -989,6 +1032,7 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 		}
 	}
 	FLASH_PROF(FLASH_PROF_FILTER, target, source);
+	BITMAP_READ(source);
 	BITMAP_SETTLE(source);
 	BITMAP_SETTLE(target);
 	BITMAP_PIXELS(source);
@@ -1217,6 +1261,7 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 		}
 	}
 	FLASH_PROF(FLASH_PROF_FILTER, target, source);
+	BITMAP_READ(source);
 	BITMAP_SETTLE(source);
 	BITMAP_SETTLE(target);
 	BITMAP_PIXELS(source);

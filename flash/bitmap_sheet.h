@@ -11,7 +11,7 @@
    grow: out of memory with 4 MB free). A table that a view looks at is never changed (PACKED_HELD): the picture gets a copy of the
    table, and of a row when that changes (FINE_HELD).
 
-   A picture that was shown already is drawn so only then: a part costs more than a drawing into pixels. But one that was not
+   A picture that was shown already is drawn so only then: a part costs more than a drawing into pixels (sheet_busy). But one that was not
    shown yet (flash.h BITMAP_SHEET), and a picture of more than 4 MB
    (SHEET_ALWAYS) is drawn so from the start, and a drawing over most of it goes strip by strip (DisplayObject.drawOntoStrips):
    Happy Wheels makes backdrops of 16 to 27 MB, and the first ended the program with 64 MB (Azahar, 2026-12-23). */
@@ -22,18 +22,71 @@ const BitmapData *BitmapData_sheetWork;
 Number BitmapData_screenFit = 1;
 
 /* can it be drawn into in parts? */
-static bool sheet_can(const BitmapData *bd)
+static bool sheet_could(const BitmapData *bd) /* but for how it is packed */
 {
 	return bd != NULL && BitmapData_packing && (int64_t)bd->width * bd->height >= SHEET_CAN && bd->pixels == NULL &&
 		bd->viewPixels == NULL && !bd->away && bd->etc == NULL && !bd->disposed && !bd->ctPending && !bd->gpuSurface && !bd->gpuView &&
 		!bd->gpuAuto && bd->gpuAlias == NULL && !bd->pack.keep && bd->stereoTwin == NULL && bd != Gpu_screen &&
-		bd != Stereo_left && bd != Stereo_right && (bd->gpuReadFrame == 0 || bd->gpuReadFrame != Gpu_frameNo) &&
-		(bd->packed == NULL || (bd->packed[0] & (PACKED_SQUARES | PACKED_FINE)) == (PACKED_SQUARES | PACKED_FINE));
+		bd != Stereo_left && bd != Stereo_right && (bd->gpuReadFrame == 0 || bd->gpuReadFrame != Gpu_frameNo);
+}
+
+static bool sheet_can(const BitmapData *bd)
+{
+	return sheet_could(bd) && (bd->packed == NULL || (bd->packed[0] & (PACKED_SQUARES | PACKED_FINE)) == (PACKED_SQUARES | PACKED_FINE));
 }
 
 static bool sheet_ready(const BitmapData *bd)
 {
 	return sheet_can(bd) && (bd->stageCanvas ? bd->partsOnly : BITMAP_SHEET(bd)); /* (a canvas is the GPU's to take) */
+}
+
+/* a sheet that the program draws into frame after frame is no sheet but a canvas: it gets its pixels when there is room for them and
+   more (@sheet_busy: Hack Slash Crawl draws the chosen character into one, 25 % of its 57 ms went into the squares) */
+#define SHEET_BUSY 30
+static bool sheet_busy(BitmapData *bd)
+{
+	if (bd->sheetFrame != Gpu_frameNo) {
+		bd->sheetDays = Gpu_frameNo - bd->sheetFrame > 4 ? 0 : (uint8_t)(bd->sheetDays + 1);
+		bd->sheetFrame = Gpu_frameNo;
+	}
+	if (bd->sheetDays < SHEET_BUSY || bd->isSmall || (int64_t)bd->width * bd->height > SHEET_ALWAYS || !as3_gc_enabled) {
+		return false;
+	}
+	bd->sheetDays = 0; /* (no room: asked again after as many frames) */
+	void *room = as3_gc_try((size_t)bd->width * (size_t)bd->height * sizeof(uint32_t), true), *more = room != NULL ? as3_gc_try(2u << 20, true) : NULL;
+	const bool open = more != NULL;
+	if (more != NULL) {
+		as3_gc_drop(more);
+	}
+	if (room != NULL) {
+		as3_gc_drop(room);
+	}
+	if (open) {
+		bd->partsOnly = false;
+		(void)BitmapData_pixelsNow(bd);
+	}
+	return open;
+}
+
+static void sheet_refine(BitmapData *bd);
+
+/* packed some other way (few colours: a byte a pixel) and no room for its pixels: it gets fine squares, to be written in parts (@sheet_format) */
+static void sheet_format(BitmapData *bd)
+{
+	if (bd == NULL || bd->packed == NULL || !as3_gc_enabled || sheet_can(bd) || !sheet_could(bd)) {
+		return;
+	}
+	const size_t bytes = (size_t)bd->width * (size_t)bd->height * sizeof(uint32_t);
+	void *room = as3_gc_try(bytes, true);
+	if (room == NULL && as3_gc_sinceLast >= (1u << 20)) {
+		as3_gc_collect();
+		room = as3_gc_try(bytes, true);
+	}
+	if (room != NULL) {
+		as3_gc_drop(room);
+		return;
+	}
+	sheet_refine(bd);
 }
 
 /* flash.h */
@@ -42,8 +95,13 @@ bool BitmapData_inParts(const BitmapData *bd)
 	if (bd != NULL && bd->away && bd->store != 0 && bd->small == NULL) {
 		Embed_back((BitmapData *)bd); /* (on the card it was asked for in one piece: @store_rows) */
 	}
-	if (!sheet_can(bd) || sheet_ready(bd) || !as3_gc_enabled) {
-		return sheet_ready(bd);
+	sheet_format((BitmapData *)bd);
+	/* the next picture of a row of new ones is the GPU's (gpu.c series_next): asked first, for such a one was never seen and may be large */
+	if (!sheet_can(bd) || Gpu_canvasFirst((BitmapData *)bd)) {
+		return false;
+	}
+	if (sheet_ready(bd) || !as3_gc_enabled) {
+		return sheet_ready(bd) && !sheet_busy((BitmapData *)bd);
 	}
 	const size_t bytes = (size_t)bd->width * (size_t)bd->height * sizeof(uint32_t);
 	void *room = as3_gc_try(bytes, true);
@@ -285,6 +343,38 @@ const BitmapData *BitmapData_smallFill(const BitmapData *bd, Number m[6])
 	return bd->small;
 }
 
+/* the squares of one row of a table: from its pixels, W wide and `high` rows; made: room for all of them */
+static void sheet_new_row(uint32_t *table, int32_t r, const uint32_t *px, int32_t W, int32_t high, uint32_t *made)
+{
+	const int32_t across = (W + FINE_SIDE - 1) >> FINE_SHIFT;
+	uint32_t at = 1 + (uint32_t)across;
+	for (int32_t c = 0; c < across; c++) {
+		uint32_t square[FINE_PIXELS];
+		fine_gather(px, W, high, c * FINE_SIDE, 0, square);
+		made[1 + c] = at;
+		at += fine_square(square, made + at);
+	}
+	made[0] = at;
+	uint32_t *row = as3_alloc_atomic((size_t)at * sizeof *row);
+	memcpy(row, made, (size_t)at * sizeof *row);
+	fine_set_row(table, r, row);
+}
+
+/* the same picture packed by fine squares, a row of them at a time */
+static void sheet_refine(BitmapData *bd)
+{
+	const int32_t W = bd->width, H = bd->height, across = (W + FINE_SIDE - 1) >> FINE_SHIFT, down = (H + FINE_SIDE - 1) >> FINE_SHIFT;
+	uint32_t *table = fine_table(W, H, false);
+	uint32_t *px = as3_alloc_atomic((size_t)W * FINE_SIDE * sizeof *px), *made = as3_alloc_atomic((1 + (size_t)across * (1 + FINE_WORDS)) * sizeof *made);
+	for (int32_t r = 0; r < down; r++) {
+		const int32_t y0 = r << FINE_SHIFT, high = H - y0 < FINE_SIDE ? H - y0 : FINE_SIDE;
+		sheet_read(bd, 0, y0, W, high, px, W);
+		sheet_new_row(table, r, px, W, high, made);
+	}
+	as3_store_ptr((void **)&bd->packed, table);
+	pack_note(bd);
+}
+
 void BitmapData_smallBack(BitmapData *bd)
 {
 	BitmapData *small = bd->small;
@@ -314,17 +404,7 @@ void BitmapData_smallBack(BitmapData *bd)
 				to[i] = line[i / 2];
 			}
 		}
-		uint32_t at = 1 + (uint32_t)across;
-		for (int32_t c = 0; c < across; c++) {
-			uint32_t square[FINE_PIXELS];
-			fine_gather(px, W, high, c * FINE_SIDE, 0, square);
-			made[1 + c] = at;
-			at += fine_square(square, made + at);
-		}
-		made[0] = at;
-		uint32_t *row = as3_alloc_atomic((size_t)at * sizeof *row);
-		memcpy(row, made, (size_t)at * sizeof *row);
-		fine_set_row(table, r, row);
+		sheet_new_row(table, r, px, W, high, made);
 	}
 	bd->small = NULL;
 	as3_store_ptr((void **)&bd->packed, table);

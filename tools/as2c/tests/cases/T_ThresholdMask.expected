@@ -1,0 +1,13 @@
+< 1 80ff0000 ff00ff00 ffffffff ff000000
+<= 2 ffffffff ff00ff00 ffffffff ff000000
+> 2 80ff0000 ffffffff 0 ffffffff
+>= 3 ffffffff ffffffff 0 ffffffff
+== 1 ffffffff ff00ff00 0 ff000000
+!= 3 80ff0000 ffffffff ffffffff ffffffff
+(x=0, y=0, w=0, h=0)
+(x=0, y=0, w=2, h=1)
+ffa7f1d9 ff2a82c8 ffd8fe43
+ff959595 ff404040 ff353535
+ff43b540 ffd48ce9 ff38f952
+0 ffffffff
+0 81ffffff

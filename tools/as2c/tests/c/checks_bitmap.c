@@ -388,6 +388,7 @@ static int check_embed_damaged(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	char path[600];
+	own_files();
 	snprintf(path, sizeof path, "%s/ks61_damaged.argb", Embed_root);
 	FILE *f = fopen(path, "wb");
 	if (f == NULL) { printf("cannot write %s\n", path); return 1; }
@@ -446,6 +447,7 @@ static int check_embed_ahead(int argc, char **argv)
 static bool soon_file(const char *name, const void *bytes, size_t n)
 {
 	char path[600];
+	own_files();
 	snprintf(path, sizeof path, "%s/%s.argb", Embed_root, name);
 	if (bytes == NULL) {
 		return remove(path) == 0;
@@ -623,6 +625,91 @@ static int check_rows_uniform(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @fine_colours: squares of 1 .. 256 colours, packed as BitmapData_packUrgent does and read back: the same pixels, in the same number
+   of bytes (192 colours and more are kept as pixels) */
+static uint32_t fine_colour(int x, int y)
+{
+	const int k = (y / 16) * 32 + x / 16, n = (y % 16) * 16 + x % 16;
+	return k < 256 ? 0xFF000000u | (uint32_t)(n % (k + 1)) * 0x010307u : 0xFF445566u;
+}
+static int check_fine_colours(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = BitmapData_packing = true;
+	static BitmapData *bd;
+	as3_gc_add_root(&bd, sizeof bd);
+	bd = BitmapData_new(512, 512, true, 0);
+	uint32_t *px = BitmapData_pixelsNow(bd);
+	for (int i = 0; i < 512 * 512; i++) {
+		px[i] = fine_colour(i % 512, i / 512);
+	}
+	px = NULL;
+	scrub_stack();
+	(void)BitmapData_packUrgent();
+	if (bd->packed == NULL) {
+		printf("not packed\n");
+		return 1;
+	}
+	const unsigned bytes = (unsigned)Packed_bytes(bd->packed, 512, 512);
+	int differ = 0;
+	for (int i = 0; i < 512 * 512; i++) {
+		differ += BitmapData_getPixel32(bd, i % 512, i / 512) != fine_colour(i % 512, i / 512);
+	}
+	printf("%u bytes, %d pixels are others\n", bytes, differ);
+	size_t want = 4 * 4 + 32 * (4 * (1 + 32) + sizeof(uint32_t *));
+	for (int k = 0; k < 256; k++) {
+		want += 4 * (k == 0 ? 2 : k + 1 >= 192 ? 257 : 1 + k + 1 + (k + 1 <= 16 ? 32 : 64));
+	}
+	want += 4 * 2 * 24; /* (one square of the plain colour a row of squares) */
+	if (differ != 0 || bytes != want) {
+		printf("%u bytes wanted\n", (unsigned)want);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @noise_again: a large noise asked for once more with the same numbers shares the pixels of the first (Happy Wheels' menu makes its
+   two smokes so, 1.7 s each: Azahar, 2026-12-24); not with another number, nor after the first was painted on; a write into one is
+   not seen in the other */
+static int check_noise_again(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = BitmapData_lazyPixels = true;
+	enum { W = 300, H = 260 };
+	Point at[1] = {Point_new(3, 4)};
+	BitmapData *b[6];
+	for (int k = 0; k < 6; k++) {
+		b[k] = BitmapData_new(W, H, true, 0xFFFFFFFFu);
+		if (k == 3) {
+			BitmapData_setPixel32(b[2], 5, 5, 0x12345678u);
+		}
+		BitmapData_perlinNoise(b[k], W, H, 3, k == 2 || k == 3 ? 9 : 4, true, true, 8, true, at, k == 5 ? 0 : 1);
+	}
+	const bool shared[6] = {false, b[1]->viewPixels != NULL, b[2]->viewPixels != NULL, b[3]->viewPixels != NULL, b[4]->viewPixels != NULL, b[5]->viewPixels != NULL};
+	if (!shared[1] || shared[2] || shared[3] || shared[4] || shared[5]) {
+		printf("shared: %d %d %d %d %d (1 0 0 0 0 wanted)\n", shared[1], shared[2], shared[3], shared[4], shared[5]);
+		return 1;
+	}
+	const uint32_t was = BitmapData_getPixel32(b[0], 7, 7);
+	BitmapData_setPixel32(b[1], 7, 7, ~was | 0xFF000000u);
+	int differ = 0;
+	for (int i = 0; i < W * H; i++) {
+		differ += BitmapData_getPixel32(b[0], i % W, i / W) != BitmapData_getPixel32(b[4], i % W, i / W);
+		differ += i != 7 * W + 7 && BitmapData_getPixel32(b[1], i % W, i / W) != BitmapData_getPixel32(b[4], i % W, i / W);
+	}
+	if (differ != 0 || BitmapData_getPixel32(b[0], 7, 7) != was) {
+		printf("%d pixels are others\n", differ);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @noise_same: flash/filters.c BitmapData_perlinNoise */
 static int check_noise_same(int argc, char **argv)
 {
@@ -640,6 +727,42 @@ static int check_noise_same(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @smooth_same: a smoothed drawing of areas of one colour, of none, and of edges, at many scales and places, cut and not: the pixels as they
+   were when each was looked at by itself; and how many were. The level's start of Happy Wheels draws 17 million at 1.04 (2026-12-24) */
+static int check_smooth_same(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	uint32_t sum = 2166136261u;
+	static const Number scales[] = {1, 1.04, 2.08, 0.5, 0.97, 3.3, 1.0001, 0.31};
+	BitmapData *s[2];
+	for (int k = 0; k < 2; k++) {
+		s[k] = BitmapData_new(120, 40, k == 0, 0);
+		BitmapData_fillRect(s[k], Rectangle_new(10, 4, 60, 30), 0xFF3366CCu);
+		BitmapData_fillRect(s[k], Rectangle_new(40, 10, 50, 12), 0x80FF8800u);
+		BitmapData_fillRect(s[k], Rectangle_new(100, 0, 20, 40), 0xFFEEDD11u);
+		for (int i = 0; i < 30; i++) {
+			BitmapData_setPixel32(s[k], (i * 37) % 120, (i * 11) % 40, 0xFF000000u + (uint32_t)i * 0x050709u);
+		}
+	}
+	BitmapData_smoothLooked = 0;
+	for (int k = 0; k < 96; k++) {
+		BitmapData *d = BitmapData_new(200, 70, (k & 1) != 0, 0x60203040u);
+		Matrix m = {scales[k % 8], 0, 0, scales[(k / 8 + k) % 8], k % 7 * 2.3 - 9, k % 5 * 1.7 - 4};
+		Rectangle clipTo = Rectangle_new(k % 11, k % 3, 90, 41);
+		BitmapData_draw(d, s[(k >> 1) & 1], &m, NULL, NULL, k % 3 == 0 ? &clipTo : NULL, true);
+		const uint32_t *p = BitmapData_pixelsNow(d);
+		for (int i = 0; i < 200 * 70; i++) {
+			sum = (sum ^ p[i]) * 16777619u;
+		}
+	}
+	printf("sum of the pixels %08x, %u looked at\n", (unsigned)sum, (unsigned)BitmapData_smoothLooked);
+	if (sum != 0x407fc49bu || BitmapData_smoothLooked > 250000) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
 }
 
 /* @draw_same: flash/flash.c BitmapData_draw on the CPU */
@@ -859,6 +982,40 @@ static int check_draw_turned(int argc, char **argv)
 	return 0;
 }
 
+/* @draw_pieces: 2026-12-24: the tiles of a large picture, turned: every one faded out at its edges, so what is behind showed in thin
+   lines between them (The YuYu's sky). One colour cut into four over another colour: no pixel within may have any of that one */
+static int check_draw_pieces(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	int mixed = 0;
+	for (int k = 0; k < 40; k++) {
+		BitmapData *d = BitmapData_new(80, 80, k % 2 != 0, 0xFFFF0000u);
+		const Number turn = 0.05 + k * 0.31, size = 0.7 + k % 7 * 0.3;
+		Matrix m = {cos(turn) * size, sin(turn) * size, -sin(turn) * size, cos(turn) * size * (k % 3 == 2 ? -1 : 1), 0, 0};
+		const Number left = 40 - m.a * 24 - m.c * 20, top = 40 - m.b * 24 - m.d * 20;
+		for (int i = 0; i < 4; i++) {
+			BitmapData *t = BitmapData_new(i % 2 ? 23 : 25, i / 2 ? 17 : 23, k % 4 < 2, 0xFF0000FFu);
+			NativePicture_piece(t);
+			m.tx = left + m.a * (i % 2 * 25) + m.c * (i / 2 * 23);
+			m.ty = top + m.b * (i % 2 * 25) + m.d * (i / 2 * 23);
+			BitmapData_draw(d, t, &m, NULL, NULL, NULL, true);
+		}
+		const Number det = m.a * m.d - m.b * m.c;
+		for (int y = 0; y < 80; y++) {
+			for (int x = 0; x < 80; x++) {
+				const Number px = x + 0.5 - left, py = y + 0.5 - top, u = (m.d * px - m.c * py) / det, v = (m.a * py - m.b * px) / det;
+				mixed += u > 0.01 && v > 0.01 && u < 47.99 && v < 39.99 && BitmapData_getPixel32(d, x, y) != 0xFF0000FFu;
+			}
+		}
+	}
+	if (mixed != 0) {
+		printf("%d pixels between the tiles show what is behind them\n", mixed);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @colour_bounds: getColorBoundsRect against every pixel looked at: rows of all lengths round the eight that are asked at once */
 static int check_colour_bounds(int argc, char **argv)
 {
@@ -885,7 +1042,7 @@ static int check_colour_bounds(int argc, char **argv)
 					}
 				}
 			}
-			const Rectangle r = BitmapData_getColorBoundsRect(b, mask, colour, find), want = x1 < 0 ? Rectangle_new(0, 0, 0, 0) : Rectangle_new(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+			const Rectangle r = BitmapData_getColorBoundsRect(b, mask, colour, find), want = x1 < 0 || (x1 == 0 && y1 == 0) /* (T_ThresholdMask) */ ? Rectangle_new(0, 0, 0, 0) : Rectangle_new(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
 			bad += r.x != want.x || r.y != want.y || r.width != want.width || r.height != want.height;
 			some += x1 >= 0 && (x1 - x0 + 1 < w || y1 - y0 + 1 < h);
 		}
@@ -969,15 +1126,16 @@ static int check_blend_same(int argc, char **argv)
 		for (int y = 0; y < 258; y++) for (int x = 0; x < 256; x++) {
 			uint32_t o = was->pixels[y * 256 + x], want = o;
 			if (x + 3 < 256 && y >= 2 && alphas[a] != 0) {
-				uint32_t p = s->pixels[(y - 2) * 256 + x + 3], sa = p >> 24, oa0 = o >> 24, oa = sa + oa0 * (255 - sa) / 255; want = oa << 24;
+				uint32_t p = s->pixels[(y - 2) * 256 + x + 3], sa = p >> 24, oa0 = o >> 24, oa = sa + oa0 * (255 - sa) / 255; if (m == 3) { oa = sa + oa0 > 255 ? 255 : sa + oa0; } want = oa << 24;
 				for (int k = 0; k < 24; k += 8) {
 					uint32_t c = (p >> k) & 255, b = (o >> k) & 255, f = c;
-					if (m == 1) { f = c * b / 255; } if (m == 2) { f = 255 - (255 - c) * (255 - b) / 255; } if (m == 3) { f = c + b > 255 ? 255 : c + b; }
+					if (m == 1) { f = c * b / 255; } if (m == 2) { f = 255 - (255 - c) * (255 - b) / 255; } 
 					if (m == 4) { f = b < 128 ? 2 * c * b / 255 : 255 - 2 * (255 - c) * (255 - b) / 255; }
 					if (m == 5) { f = c < 128 ? 2 * c * b / 255 : 255 - 2 * (255 - c) * (255 - b) / 255; }
 					if (m == 6) { f = c > b ? c : b; } if (m == 7) { f = c < b ? c : b; } if (m == 8) { f = c > b ? c - b : b - c; }
 					if (m != 0) { f = (c * (255 - oa0) + f * oa0) / 255; }
 					uint32_t v = (f * sa + b * oa0 * (255 - sa) / 255) / oa;
+					if (m == 3) { v = (c * sa + b * oa0) / oa; } /* the premultiplied colours added: Flash Player 32 (T_FilterBlend) */
 					if (v > 255) { v = 255; } /* (two translucent whites: oa truncated down can divide to 256) */
 					want |= v << k;
 				}
@@ -1297,8 +1455,9 @@ static TEST_NOINLINE const char *urgent_ask(void)
 }
 static TEST_NOINLINE void scrub_stack(void);
 /* @pack_in_vain: 400 pictures and no room to pack any: a few are tried, not all, and the stack is not walked for each. Battle Panic
-   packed 1187 in vain at every step, a frame of 30 s (Azahar, 2026-12-24) */
-static uint32_t vainTried, vainWalks;
+   packed 1187 in vain at every step, a frame of 30 s (Azahar, 2026-12-24). Nor are the pictures measured again while they do not change:
+   37 MB of them at the start of a level of Happy Wheels, the same ones at each step */
+static uint32_t vainTried, vainWalks, vainRows;
 static bool vain_room(int step)
 {
 	if (step == 2 && vainTried == 0) {
@@ -1308,6 +1467,11 @@ static bool vain_room(int step)
 		(void)BitmapData_packUrgent();
 		as3_gc_failPool = false;
 		vainTried = BitmapData_urgentLeft[URGENT_NO_ROOM];
+		const uint32_t rows = BitmapData_fineRows;
+		as3_gc_failPool = true;
+		(void)BitmapData_packUrgent();
+		as3_gc_failPool = false;
+		vainRows = BitmapData_fineRows - rows;
 		as3_gc_failBig = false;
 		(void)BitmapData_packUrgent();
 		vainWalks = as3_gc_stackWalks - walks;
@@ -1339,8 +1503,8 @@ static int check_pack_in_vain(int argc, char **argv)
 	as3_gc_last_hook = vain_room;
 	vain_ask();
 	as3_gc_last_hook = NULL;
-	if (vainTried == 0 || vainTried > 40 || vainWalks > MANY / 2) {
-		printf("%u pictures packed in vain, the stack walked %u times\n", (unsigned)vainTried, (unsigned)vainWalks);
+	if (vainTried == 0 || vainTried > 40 || vainWalks > MANY / 2 || vainRows > vainTried) {
+		printf("%u pictures packed in vain, the stack walked %u times, %u rows measured again\n", (unsigned)vainTried, (unsigned)vainWalks, (unsigned)vainRows);
 		return 1;
 	}
 	for (int i = 0; i < 90 * 80; i++) if (BitmapData_getPixel32(many[MANY / 2], i % 90, i / 90) != urgent_pixel(1, i % 90, i / 90)) { printf("wrong at %d\n", i); return 1; }
@@ -1596,6 +1760,55 @@ static int check_bake_room(int argc, char **argv)
 	if (first[(H / 2) * W + 20] == 0) {
 		printf("nothing drawn\n");
 		fails++;
+	}
+	if (fails != 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @kept_filter (2026-12-24, DisplayObject.bigBlur): the filtered picture of a large object is kept while memory comes and goes. It was
+   made at full size with room and at half without, and the kept one was drawn with the scale of the other case: The Last of the
+   Dashkin showed the whole scene at half its size in the corner of the screen (Azahar, 64 MB, frame 2600). */
+static int check_kept_filter(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 720, H = 480 };
+	int fails = 0;
+	for (int first = 0; first < 2; first++) { /* made with room, made without */
+		Sprite *box = Sprite_new();
+		Graphics *g = Sprite_get_graphics(box);
+		Graphics_beginFill(g, 0x0000FF, 1);
+		Graphics_drawRect(g, 0, 0, W, H);
+		Graphics_beginFill(g, 0xFF0000, 1);
+		Graphics_drawRect(g, W / 2, H / 2, W / 2, H / 2);
+		Graphics_endFill(g);
+		const Number half[20] = {0.5, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 1, 0};
+		As3List *m = List_new(), *filters = List_new();
+		for (int i = 0; i < 20; i++) {
+			List_push(m, any_num(half[i]));
+		}
+		List_push(filters, any_obj(ColorMatrixFilter_new(m)));
+		DisplayObject_set_filters((DisplayObject *)box, filters);
+		Sprite *holder = Sprite_new();
+		DisplayObjectContainer_addChild((DisplayObjectContainer *)holder, (DisplayObject *)box);
+		BitmapData *area = BitmapData_new(W, H, false, 0);
+		for (int n = 0; n < 6; n++) {
+			BitmapData_flushDisposed(); /* (a new frame: no room kept for a picture) */
+			BitmapData_fillRect(area, Rectangle_new(0, 0, W, H), 0);
+			BitmapData_pixelsNow(area); /* (one without pixels is drawn in strips) */
+			as3_gc_failOver = (n >= 3) == (first == 0) ? 600u << 10 : 0;
+			DisplayObject_drawOnto((DisplayObject *)holder, area, true, NULL, false, NULL, NULL, NULL, true);
+			as3_gc_failOver = 0;
+			const uint32_t a = BitmapData_getPixel(area, W / 2 - 20, H / 2 - 20), b = BitmapData_getPixel(area, W - 20, H - 20);
+			if ((a & 0xFF) < 0x70 || (a & 0xFF) > 0x90 || a >> 16 != 0 || b >> 16 < 0x70 || b >> 16 > 0x90 || (b & 0xFF) != 0) {
+				printf("made %s, draw %d: %06x and %06x\n", first == 0 ? "with room" : "without", n, (unsigned)a, (unsigned)b);
+				fails++;
+			}
+		}
 	}
 	if (fails != 0) {
 		return 1;
@@ -2492,5 +2705,90 @@ static int check_jpeg(int argc, char **argv)
 		return 1;
 	}
 	printf("ok (%d files)\n", k);
+	return 0;
+}
+
+/* @sheet_format (2026-12-24): a large packed picture of few colours (a byte a pixel, no fine squares) that is drawn into when there is no
+   room for its pixels gets fine squares first and is written in parts: Battle Panic's canvas of 800x600 asked for 1875 KB in one piece
+   and ended the game with 15 MB free in holes (Azahar, 64 MB) */
+static int check_sheet_format(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	BitmapData *canvas = BitmapData_new(800, 600, false, 0xFFFFFFFFu), *same = BitmapData_new(800, 600, false, 0xFFFFFFFFu);
+	BitmapData *figure = BitmapData_new(40, 30, true, 0);
+	BitmapData_fillRect(figure, Rectangle_new(5, 5, 20, 20), 0xFF336699u);
+	for (int which = 0; which < 2; which++) {
+		uint32_t *px = BitmapData_pixelsNow(which ? same : canvas);
+		for (int32_t k = 0; k < 800 * 600; k++) {
+			px[k] = 0xFF000000u | (uint32_t)((k * 7 + k / 800 * 13) % 200) * 0x010203u;
+		}
+		(which ? same : canvas)->solid = false;
+		BITMAP_WRITTEN(which ? same : canvas);
+	}
+	for (int i = 0; i < 100000 && canvas->packed == NULL; i++) {
+		BitmapData_packIdle();
+	}
+	if (canvas->packed == NULL || (canvas->packed[0] & PACKED_FINE) != 0) {
+		printf("not packed by its colours\n");
+		return 1;
+	}
+	(void)BitmapData_pixelsNow(same);
+	as3_gc_failOver = 400000;
+	BitmapData_copyPixels(canvas, figure, Rectangle_new(0, 0, 40, 30), Point_new(333, 444), true);
+	as3_gc_failOver = 0;
+	BitmapData_copyPixels(same, figure, Rectangle_new(0, 0, 40, 30), Point_new(333, 444), true);
+	if (canvas->pixels != NULL) {
+		printf("a whole block was made\n");
+		return 1;
+	}
+	for (int32_t y = 0; y < 600; y++) {
+		for (int32_t x = 0; x < 800; x++) {
+			if (BitmapData_getPixel32(canvas, x, y) != BitmapData_getPixel32(same, x, y)) {
+				printf("wrong at %d,%d\n", (int)x, (int)y);
+				return 1;
+			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @sheet_busy (2026-12-24): flash/bitmap_sheet.h: a sheet without pixels that the program draws into in every frame is opened when there
+   is room: the squares under each drawing were unpacked and packed again, a quarter of Hack Slash Crawl's 57 ms a frame while a
+   character is chosen. One that is filled within a few frames, or drawn into now and then, stays as it is. */
+static int check_sheet_busy(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	BitmapData_sheets = true;
+	BitmapData *busy = BitmapData_new(960, 960, true, 0), *rare = BitmapData_new(960, 960, true, 0), *once = BitmapData_new(960, 960, true, 0);
+	BitmapData *figure = BitmapData_new(60, 54, true, 0xFF336699u);
+	int early = 0;
+	for (int frame = 0; frame < 200; frame++) {
+		Gpu_frameNo++;
+		BitmapData_copyPixels(busy, figure, Rectangle_new(0, 0, 60, 54), Point_new(frame % 10 * 70, 40), true);
+		early += frame < 10 && busy->pixels != NULL;
+		if (frame % 30 == 0) {
+			BitmapData_copyPixels(rare, figure, Rectangle_new(0, 0, 60, 54), Point_new(frame, 40), true);
+		}
+		for (int k = 0; frame == 0 && k < 100; k++) {
+			BitmapData_copyPixels(once, figure, Rectangle_new(0, 0, 60, 54), Point_new(k % 10 * 70, k / 10 * 70), true);
+		}
+	}
+	BitmapData_sheets = false;
+	const bool right = BitmapData_getPixel32(busy, 640, 60) == 0xFF336699u && BitmapData_getPixel32(busy, 640, 10) == 0;
+	printf("drawn into in every frame: pixels %d (within ten frames %d), right %d; now and then: %d; in one frame: %d\n", busy->pixels != NULL, early, right,
+		rare->pixels != NULL, once->pixels != NULL);
+	if (busy->pixels == NULL || early != 0 || !right || rare->pixels != NULL || once->pixels != NULL) {
+		return 1;
+	}
+	printf("ok\n");
 	return 0;
 }
