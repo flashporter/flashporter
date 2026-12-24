@@ -79,6 +79,19 @@ typedef struct Avm1Program {
 	uint32_t hintCount;
 } Avm1Program;
 
+/* what the ids and names of one SWF mean: the fields of Avm1 with these names. They change place while the clips of a loaded SWF
+   run (avm1_load.inc) */
+typedef struct Avm1Set {
+	const struct Avm1ClipData *movie, **library;
+	const Avm1Symbol *symbols;
+	const struct Avm1ButtonData *buttons;
+	const struct Avm1TextVar *textVars;
+	As3Dict *classes;
+	uint8_t *initDone;
+	uint32_t movieBytes;
+	int movieCount, librarySize, symbolCount, buttonCount, textVarCount;
+} Avm1Set;
+
 typedef struct Avm1 {
 	As3List *stack;   /* Any items, the top at the end */
 	As3Dict *scope;   /* the variables of the clip being run */
@@ -149,8 +162,14 @@ typedef struct Avm1 {
 	uint32_t advanceVisits;
 	void *mathClass; /* cached Math class pointer for fast Math.* dispatch */
 	void *prof; /* opt-in body profiler (Avm1_profEnable), NULL when disabled */
-	/* the sprites whose DoInitAction has run (bit per character id): Flash runs it once a movie */
-	uint8_t initDone[65536 / 8];
+	/* the sprites whose DoInitAction has run (bit per character id): Flash runs it once a movie. initDone is initOwn, or a loaded
+	   movie's while its clips run (avm1_load.inc) */
+	uint8_t initOwn[65536 / 8];
+	uint8_t *initDone;
+	const struct Avm1Load *const *loads; /* the SWFs it can load (Avm1Movie_setLoads) */
+	int loadCount;
+	struct Avm1Loaded *from; /* the loaded movie whose library, symbols, buttons... are in the fields above; NULL: the game's own */
+	Avm1Set own; /* the game's own, while `from` is another */
 	/* a goto made by running code: the target frame's DoActions wait here (clip, code, length per
 	   entry) and run once the outermost script has finished, as in Flash */
 	As3List *actionQueue;
@@ -402,6 +421,7 @@ Any Avm1_typeOf(Any v);
 void Avm1_enumerate2(Avm1 *vm, Any object);
 void Avm1_removeSprite(Avm1 *vm, Any targetClip, Any target);
 void Avm1_getURL(Avm1 *vm, const char *url, const char *target);
+void Avm1_getURL2(Avm1 *vm, Any url, Any target, int flags); /* loadMovie(url, target), loadMovieNum(url, 0) too: avm1_load.inc */
 Any Avm1_random(Any maxVal);
 Any Avm1_bitOp(int op, Any a, Any b);
 const char *Avm1_nameOf(Any v);
@@ -570,6 +590,23 @@ void Avm1Movie_setSymbols(Avm1 *vm, const Avm1Symbol *symbols, int count);
 void Avm1Movie_setButtons(Avm1 *vm, const Avm1ButtonData *buttons, int count);
 /* DefineEditText variable bindings */
 void Avm1Movie_setTextVars(Avm1 *vm, const Avm1TextVar *vars, int count);
+/* A SWF the game loads (port.json "translated": {"movies"}; tools/avm1/avm1c.py --load writes one of these for each). Its character
+   ids are its own; its pictures are number * 65536 + the id for Avm1.picture (SwfTimeline.MOVIE) */
+typedef struct Avm1Load {
+	const char *url;
+	const char *folder; /* its timeline, pictures and sounds among the game's files */
+	int number;
+	const Avm1ClipData *clips;
+	int clipCount;
+	const Avm1Symbol *symbols;
+	int symbolCount;
+	const Avm1ButtonData *buttons;
+	int buttonCount;
+	const Avm1TextVar *textVars;
+	int textVarCount;
+	uint32_t bytes;
+} Avm1Load;
+void Avm1Movie_setLoads(Avm1 *vm, const Avm1Load *const *loads, int count);
 /* one frame of the root clip (and its children) */
 void Avm1Movie_mouse(Avm1 *vm, Any clip, bool down);
 /* a key went down or up: on(keyPress), onClipEvent(keyDown), the listeners of Key. charCode: 0 when it writes nothing */
@@ -600,5 +637,7 @@ extern const Avm1Program avm1_program;
 extern const double avm1_movieRate;
 extern const int avm1_swfVersion;
 extern const int32_t avm1_bgColor;
+extern const Avm1Load *const avm1_loads[]; /* (tools/port.py avm1_loads) */
+extern const int avm1_loadCount;
 
 #endif

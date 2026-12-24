@@ -68,6 +68,10 @@ incomplete AS2 APIs and resource limits can still prevent a title from running.
   DoInitAction runs before what the frame places. `super()` of such a class leaves the clip as it is.
 - **The world outside** is `as3/avm1_host.inc`: `Key` and `Mouse` listeners, `on(keyPress)`, `onClipEvent(keyDown)`,
   `Stage`, `System`, timers, `escape`, `LoadVars`, `LocalConnection`. There is no network: a load ends in `onLoad(false)`.
+- **Loaded SWFs** (`as3/avm1_load.inc`): `loadMovie`, `unloadMovie`, `loadMovieNum(url, 0)` and `MovieClipLoader` put a SWF that
+  port.json `translated.movies` names into a clip. `avm1c.py --load` writes its tables, `vm->from` says whose ids and names count
+  while a clip runs, its pictures and sounds are in `_swf/movies/<name>/`. Its code is interpreted. Not there: levels other than
+  `_level0`, pictures (`loadMovie("a.jpg")`), and the older conversions of a SWF 6 loaded by a SWF 7 (the game's version counts).
 - **`Function.call` and `apply`** are found last, after a member of that name (`function_method`).
 - **Saves** are written every 300 frames and at the end (`SharedObject.keep`); functions and the engine's own members are left out.
 

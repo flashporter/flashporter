@@ -3,6 +3,7 @@
 as3/avm1.c:
 
     python tools/avm1/avm1c.py <movie.swf> --out <movie.c> [--symbols]
+    python tools/avm1/avm1c.py <child.swf> --out <file.c> --load N URL FOLDER   a SWF the game loads (Avm1Load)
     python tools/avm1/avm1c.py <movie.swf> --verify   check packing without writing C
     python tools/avm1/avm1c.py --check          tests itself on a small SWF it writes
 
@@ -13,6 +14,7 @@ its frame scripts (DoAction blocks, in frame order), the frame labels and, with
 import argparse
 from collections import Counter
 import math
+import re
 import struct
 import sys
 from pathlib import Path
@@ -168,6 +170,12 @@ def check():
     six = (d / "m6.c").read_text(encoding="utf-8").splitlines()
     at = six.index('#include "avm1.h"')
     assert six[at + 2] == "#define any_to_num(a) Avm1_as1Num(a)" and "const int avm1_swfVersion = 6;" in six, six[:12]
+    r = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(d / "m.swf"), "--load", "2", "a/m.swf", "_swf/movies/m/",
+                        "--out", str(d / "m2.c")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    child = (d / "m2.c").read_text(encoding="utf-8")
+    assert 'const Avm1Load avm1_load_2 = {"a/m.swf", "_swf/movies/m/", 2, load_clips,' in child, child[-400:]
+    assert not re.search(r"^const (?!Avm1Load)", child, re.M), "a loaded SWF's tables are private to their file"
     print("avm1c: ok (%d bytes of C)" % len(text))
     return 0
 
@@ -192,6 +200,22 @@ def as1_conversions(lines, version):
     return lines[:at] + [AS1_CONVERSIONS[0] % version] + AS1_CONVERSIONS[1:] + lines[at:]
 
 
+def as_load(lines, number, url, folder, size):
+    """the tables of a SWF the game loads (port.json "translated": {"movies"}): the same ones, each private to its file, and
+    one Avm1Load that names them. The code stays bytes, which the interpreter runs."""
+    own = {"avm1_" + n: "load_" + n for n in ("clips", "clipCount", "symbols", "symbolCount", "buttons", "buttonCount", "textVars", "textVarCount")}
+    out = []
+    for line in lines:
+        name = re.match(r"const \w+ (\w+)", line)
+        if name is None:
+            out.append(line)
+        elif name.group(1) in own:  # (the others are the game's own: its version, rate, colour)
+            out.append("static " + line.replace(name.group(1), own[name.group(1)], 1))
+    return out + ["const Avm1Load avm1_load_%d = {%s, %s, %d, load_clips, load_clipCount, load_symbols, load_symbolCount," % (
+        number, cstr(url), cstr(folder), number),
+        "\tload_buttons, load_buttonCount, load_textVars, load_textVarCount, %d};" % size]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("movie", nargs="?")
@@ -201,6 +225,8 @@ def main():
     ap.add_argument("--native", action="store_true", help="compile whole bodies and fallback C sequences with AS2C")
     ap.add_argument("--split", type=int, default=0, help="split AOT body C functions into shard files of N bodies")
     ap.add_argument("--symbols", action="store_true", help="also the exported names")
+    ap.add_argument("--load", nargs=3, metavar=("N", "URL", "FOLDER"),
+                    help="write it as the SWF number N that the game loads from URL, with its pictures and sounds in FOLDER (Avm1Load)")
     ap.add_argument("--check", action="store_true", help="test itself on a small SWF it writes")
     a = ap.parse_args()
     if a.check:
@@ -208,6 +234,10 @@ def main():
         return check()
     if a.movie is None or (a.out is None and not a.verify):
         ap.error("a movie with --out or --verify (or --check)")
+    if a.load and a.native:
+        ap.error("--load writes no compiled code: not with --native")
+    if a.load:
+        a.symbols = True
     movie = swf.read(a.movie)
     poses = swf.morph_pictures(movie)
 
@@ -355,6 +385,8 @@ def main():
         from emit_avm1 import compile_movie_split
         body_lines, shards = compile_movie_split(unique, bytes_array, split=a.split if a.out else 0)
         out[3:3] = body_lines
+    if a.load:
+        out = as_load(out, int(a.load[0]), a.load[1], a.load[2], Path(a.movie).stat().st_size)
     if a.out:
         out_path = Path(a.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)

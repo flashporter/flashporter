@@ -944,7 +944,7 @@ class _Emitter:
             elif c == 0x9A:
                 t_expr, _ = self._pop_fast_expr(sp_ref)
                 u_expr, _ = self._pop_fast_expr(sp_ref)
-                self.lines.append("Avm1_getURL(vm, any_to_str(%s), any_to_str(%s));" % (u_expr, t_expr))
+                self.lines.append("Avm1_getURL2(vm, %s, %s, %d);" % (u_expr, t_expr, a.parsed.get("flags", 0)))
             elif c == 0x99:
                 t = a.end + a.parsed["offset"]
                 self._flush_steps()
@@ -1132,7 +1132,7 @@ class _Emitter:
             elif c == 0x83:
                 self.lines.append("Avm1_getURL(vm, %s, %s);" % (cstr(a.parsed["url"]), cstr(a.parsed["target"])))
             elif c == 0x9A:
-                self.lines.append("{ Any _t = Avm1_takeOperand(vm), _u = Avm1_takeOperand(vm); Avm1_getURL(vm, any_to_str(_u), any_to_str(_t)); }")
+                self.lines.append("{ Any _t = Avm1_takeOperand(vm), _u = Avm1_takeOperand(vm); Avm1_getURL2(vm, _u, _t, %d); }" % a.parsed.get("flags", 0))
             elif c == 0x99:
                 t = a.end + a.parsed["offset"]
                 self._flush_steps()

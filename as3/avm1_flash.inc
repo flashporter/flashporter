@@ -862,9 +862,9 @@ static void flash_clip_methods(As3Dict *proto)
 {
 	static const struct { const char *name; Avm1Native fn; } methods[] = {{"setMask", clip_setMask}, {"getSWFVersion", clip_swfVersion}, {"attachBitmap", clip_attachBitmap},
 		{"getInstanceAtDepth", clip_at_depth}, {"startDrag", clip_startDrag}, {"stopDrag", clip_stopDrag}, {"beginGradientFill", clip_beginGradientFill},
-		{"lineGradientStyle", clip_lineGradientStyle},
+		{"lineGradientStyle", clip_lineGradientStyle}, {"loadMovie", clip_loadMovie}, {"unloadMovie", clip_unloadMovie}, {"@load", clip_loadNow},
 		/* ADAPTATION: no network: what they ask for never comes, and the clip keeps what it has */
-		{"loadMovie", host_nothing}, {"unloadMovie", host_nothing}, {"loadVariables", host_nothing}, {"getURL", host_nothing}};
+		{"loadVariables", host_nothing}, {"getURL", host_nothing}};
 	for (unsigned i = 0; i < sizeof methods / sizeof *methods; i++) {
 		Dict_set(proto, any_str(methods[i].name), make_native(methods[i].name, methods[i].fn));
 	}

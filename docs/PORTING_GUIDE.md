@@ -136,6 +136,7 @@ Settings of `"translated"` (all optional):
 | `keep` | classes reached only by a name made at run time (`gen_report.txt` lists such lookups) |
 | `allow_undefined` | names the code calls but no source defines (`gen_report.txt`: "names no source defines"), reached only where Flash Player throws ReferenceError too (Naya's Quest: `init`); `gen` fails on any other |
 | `embedded` | `true`, or a list of names: the SWFs inside the game's code that it plays with `Loader.loadBytes` are translated with the game, their classes, pictures and sounds too (Don't Escape's intro). `swf2game.py` writes `true` for an AS3 game; AVM1 ones are left out |
+| `movies` | `{"address": "path/to/child.swf"}`: the SWFs the game loads with `Loader.load`, or in an AS2 game with `loadMovie` or `MovieClipLoader` (`tools/avm1/README.md`); `swf2game.py` writes those that a zip holds and the code names |
 | `trace` | C function names that log every top-level statement to runtime.log (a slow or hanging line; take it out afterwards) |
 | `like_native` | the scenario pictures must match `tests/golden` (section 4) |
 

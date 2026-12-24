@@ -61,6 +61,7 @@ typedef struct Avm1Timeline {
 		int voice;
 	} voices[16];
 	int voiceCount;
+	struct Avm1Loaded *from; /* the loaded SWF it is of (avm1_load.inc); NULL: the game's own */
 } Avm1Timeline;
 
 static Avm1 *activeVm = NULL;
@@ -99,6 +100,18 @@ static Any object_registerClass(Avm1 *vm, Any thisArg, int argc, const Any *args
 static void drain_inits(Avm1 *vm);
 static void queue_init_block(Avm1 *vm, Any clip, Avm1Timeline *t, int32_t b);
 static const char PROTO[] = "__proto__";
+typedef struct Avm1Loaded Avm1Loaded;
+static Avm1Loaded *movie_enter(Avm1 *vm, Avm1Loaded *to);
+static Any picture_of(Avm1 *vm, int id);
+static void clip_timeline_of(Any clip, const struct Avm1ClipData *data);
+static int sound_of(Avm1 *vm, const char *name, int id);
+static void clip_tell_url(const Avm1 *vm, Any clip);
+static Any loader_loadClip(Avm1 *vm, Any thisArg, int argc, const Any *args);
+static Any loader_unloadClip(Avm1 *vm, Any thisArg, int argc, const Any *args);
+static Any loader_getProgress(Avm1 *vm, Any thisArg, int argc, const Any *args);
+static Any clip_loadMovie(Avm1 *vm, Any thisArg, int argc, const Any *args);
+static Any clip_unloadMovie(Avm1 *vm, Any thisArg, int argc, const Any *args);
+static Any clip_loadNow(Avm1 *vm, Any thisArg, int argc, const Any *args);
 #define WITH "@avm1with"
 #define DONT_ENUM "@dontEnum" /* the members ASSetPropFlags hid from for-in (true) or showed (false) */
 #define DISPLAY "@display"
@@ -1079,7 +1092,7 @@ static Any sound_attach(Avm1 *vm, Any thisArg, int argc, const Any *args)
 		return ANY_UNDEF;
 	}
 	const char *n = any_to_str(args[0]);
-	int id = n != NULL ? vm->sound->load(n) : -1;
+	int id = n != NULL ? sound_of(vm, n, 0) : -1;
 	Dict_set(thisArg.u.p, any_str("@soundId"), any_num(id));
 	Dict_set(thisArg.u.p, any_str("@length"), id >= 0 ? any_num(vm->sound->length != NULL ? vm->sound->length(id) : 0) : ANY_UNDEF);
 	return ANY_UNDEF;
@@ -1474,7 +1487,12 @@ Avm1 *Avm1_new(void)
 		vm->registers[i] = ANY_UNDEF;
 	}
 	vm->steps = 0;
-	memset(vm->initDone, 0, sizeof vm->initDone);
+	memset(vm->initOwn, 0, sizeof vm->initOwn);
+	vm->initDone = vm->initOwn;
+	vm->loads = NULL;
+	vm->loadCount = 0;
+	vm->from = NULL;
+	memset(&vm->own, 0, sizeof vm->own);
 	vm->code = NULL;
 	vm->at = vm->length = 0;
 	vm->thisArg = ANY_UNDEF;
@@ -3312,6 +3330,8 @@ void Avm1_getURL(Avm1 *vm, const char *url, const char *target)
 		if (vm->fsCommand != NULL) {
 			vm->fsCommand(url + 10, target != NULL ? target : "");
 		}
+	} else if (url != NULL && target != NULL && strncmp(target, "_level", 6) == 0) {
+		Avm1_getURL2(vm, any_str(url), any_str(target), 0);
 	}
 }
 
@@ -4146,24 +4166,17 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			vm->at = (uint32_t)target;
 			continue;
 		}
-		case 0x83: case 0x9A: { /* GetURL / GetURL2 */
-			const char *u, *t;
-			if (op == 0x83) {
-				u = rd_str(vm, end);
-				t = rd_str(vm, end);
-				if (u == NULL || t == NULL) {
-					return false;
-				}
-			} else {
-				t = any_to_str(pop(vm));
-				u = any_to_str(pop(vm));
+		case 0x83: { /* GetURL */
+			const char *u = rd_str(vm, end), *t = rd_str(vm, end);
+			if (u == NULL || t == NULL) {
+				return false;
 			}
-			if (u != NULL && strncmp(u, "FSCommand:", 10) == 0) {
-				if (vm->fsCommand != NULL) {
-					vm->fsCommand(u + 10, t != NULL ? t : "");
-				}
-			}
-			/* ADAPTATION: no external navigation on the console. */
+			Avm1_getURL(vm, u, t);
+			break;
+		}
+		case 0x9A: { /* GetURL2: the flags are the last byte of the action */
+			Any t = pop(vm), u = pop(vm);
+			Avm1_getURL2(vm, u, t, vm->at < end ? vm->code[vm->at] : 0);
 			break;
 		}
 		case 0x26: /* Trace */
@@ -4394,7 +4407,7 @@ static void update_pose(Avm1 *vm, Any kid, const Avm1Place *pl)
 	}
 	Any container = display_of(kid);
 	if (container.tag == ANY_T_OBJ) {
-		Any next = vm->picture(pl->pictureId);
+		Any next = picture_of(vm, pl->pictureId);
 		if (next.tag == ANY_T_OBJ) {
 			Any old = Dict_gets(kid.u.p, "@poseObject");
 			if (old.tag == ANY_T_OBJ) {
@@ -4617,16 +4630,11 @@ static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const A
 		Avm1Clip_setTimeline(kid, 1, NULL, NULL, NULL, NULL, NULL, 0);
 	}
 	if (data != NULL) {
-		Avm1Clip_setTimeline(kid, data->frameCount, data->frameFirst, data->code, data->length,
-			data->labels, data->places, data->placeCount);
+		clip_timeline_of(kid, data);
 		Avm1Timeline *kt = timeline_of(kid);
 		if (kt != NULL) {
-			kt->clipId = data->id;
-			kt->blockInit = data->blockInit;
-			kt->sounds = data->sounds;
-			kt->soundCount = data->soundCount;
-			kt->streamStartFrame = data->streamStartFrame;
-			kt->streamVoice = -1;
+			AS3_STORE_WB(Avm1Loaded *, kt->from, vm->from);
+			clip_tell_url(vm, kid);
 			kt->construct = kidClass.tag == ANY_T_OBJ;
 		}
 	}
@@ -5170,9 +5178,12 @@ static Any clip_duplicate(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	}
 	Any d = is_dict(thisArg) ? Dict_gets(thisArg.u.p, "@data") : ANY_UNDEF;
 	const Avm1ClipData *data = d.tag == ANY_T_RAW ? d.u.p : NULL;
+	Avm1Timeline *src = timeline_of(thisArg);
+	Avm1Loaded *saved = movie_enter(vm, src != NULL ? src->from : vm->from);
 	Any kid = make_child(vm, parent, name, depth, data, NULL, ANY_UNDEF, ANY_UNDEF);
-	Avm1Timeline *src = timeline_of(thisArg), *dst = timeline_of(kid);
-	if (src != NULL && dst != NULL) {
+	movie_enter(vm, saved);
+	Avm1Timeline *dst = timeline_of(kid);
+	if (src != NULL && dst != NULL && data != NULL) {
 		dst->current = src->current;
 		run_frame(vm, kid, dst);
 	}
@@ -5280,7 +5291,7 @@ static Any clip_createTextField(Avm1 *vm, Any thisArg, int argc, const Any *args
 	return kid;
 }
 
-/* MovieClip.attachMovie(linkage, name, depth) */static Any clip_attach(Avm1 *vm, Any thisArg, int argc, const Any *args)
+static Any attach_symbol(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
 	const char *link = argc > 0 ? any_to_str(args[0]) : NULL;
 	const char *name = argc > 1 ? any_to_str(args[1]) : NULL;
@@ -5301,6 +5312,16 @@ static Any clip_createTextField(Avm1 *vm, Any thisArg, int argc, const Any *args
 		}
 	}
 	return ANY_UNDEF;
+}
+
+/* MovieClip.attachMovie(linkage, name, depth): a symbol of the SWF that the clip is of */
+static Any clip_attach(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	Avm1Timeline *t = timeline_of(thisArg);
+	Avm1Loaded *saved = movie_enter(vm, t != NULL ? t->from : vm->from);
+	Any made = attach_symbol(vm, thisArg, argc, args);
+	movie_enter(vm, saved);
+	return made;
 }
 
 static const Avm1TextVar *find_text_var(const Avm1 *vm, int id)
@@ -5437,6 +5458,9 @@ static void tell_ahead(Avm1 *vm, const Avm1Timeline *t, int from, int to, bool l
    to the next (Lume: 1, 11, 21). What the next frame that places anything needs is told as likely */
 static void tell_likely(Avm1 *vm, Avm1Timeline *t, int levels)
 {
+	if (t->from != NULL) {
+		return; /* (the ids told are the game's own) */
+	}
 	if (!t->playing && t->likely != t->current && t->current < t->count) {
 		t->likely = t->current;
 		int next = first_place(t->places, t->placeCount, t->current + 1);
@@ -5462,14 +5486,14 @@ static void look_ahead(Avm1 *vm, Avm1Timeline *t, int frame, bool playedOn)
 {
 	bool first = !t->looked;
 	t->looked = playedOn;
-	if (!playedOn || vm->soon == NULL || t->placeCount == 0 || (!first && frame + AVM1_AHEAD > t->count)) {
+	if (!playedOn || vm->soon == NULL || t->from != NULL || t->placeCount == 0 || (!first && frame + AVM1_AHEAD > t->count)) {
 		return;
 	}
 	tell_ahead(vm, t, first ? frame + 1 : frame + AVM1_AHEAD, frame + AVM1_AHEAD, false);
 }
 
 
-static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
+static void run_frame_in(Avm1 *vm, Any clip, Avm1Timeline *t)
 {
 	/* only this frame's own DoActions wait: a child placed here runs its frame 1 as before */
 	bool queue = vm->queueGoto && vm->depth > 0;
@@ -5604,7 +5628,7 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 		}
 		Any picture = ANY_UNDEF;
 		if (data == NULL && vm->picture != NULL) {
-			picture = vm->picture(pl->pictureId ? pl->pictureId : pl->id);
+			picture = picture_of(vm, pl->pictureId ? pl->pictureId : pl->id);
 		}
 		if (data == NULL && button == NULL && picture.tag != ANY_T_OBJ) {
 			continue;
@@ -5670,7 +5694,7 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 			vm->sound->load != NULL && vm->sound->play != NULL) {
 			char sname[32];
 			fmt_prefix_int(sname, sizeof sname, "stream_", t->clipId);
-			int sid = vm->sound->load(sname);
+			int sid = sound_of(vm, sname, 0);
 			if (sid >= 0) {
 				t->streamVoice = vm->sound->play(sid, 0, 1, 100, 0);
 			}
@@ -5705,9 +5729,7 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 				}
 			}
 			if (vm->sound->load != NULL && vm->sound->play != NULL) {
-				char sname[32];
-				fmt_prefix_int(sname, sizeof sname, "sound", ev->id);
-				int sid = vm->sound->load(sname);
+				int sid = sound_of(vm, NULL, ev->id);
 				if (sid >= 0) {
 					int voice = vm->sound->play(sid, 0, ev->loops > 0 ? ev->loops : 1, 100, 0);
 					if (voice >= 0) {
@@ -5803,15 +5825,26 @@ static void drain_inits(Avm1 *vm)
 	vm->drainingInits = false;
 }
 
+/* a frame of a clip, with the library of the SWF it is of */
+static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
+{
+	Avm1Loaded *saved = movie_enter(vm, t->from);
+	run_frame_in(vm, clip, t);
+	movie_enter(vm, saved);
+}
+
 /* a DoInitAction block of a frame (Avm1ClipData.blockInit): once a movie for its sprite */
 static void run_init_block(Avm1 *vm, Any clip, Avm1Timeline *t, int32_t b)
 {
 	int id = t->blockInit[b];
+	Avm1Loaded *saved = movie_enter(vm, t->from);
 	if (id < 0 || id > 65535 || (vm->initDone[id >> 3] & (1u << (id & 7))) != 0) {
+		movie_enter(vm, saved);
 		return;
 	}
 	vm->initDone[id >> 3] |= (uint8_t)(1u << (id & 7));
 	run_block(vm, clip, t->code[b], t->length[b]);
+	movie_enter(vm, saved);
 }
 
 /* a goto's frame: when running code asked for it, the frame's display changes are made now and
@@ -5881,6 +5914,8 @@ static void run_block(Avm1 *vm, Any clip, const unsigned char *code, uint32_t le
 	bool returned = false;
 	Avm1 *savedVm = activeVm;
 	activeVm = vm;
+	Avm1Timeline *own = timeline_of(clip);
+	Avm1Loaded *savedFrom = movie_enter(vm, own != NULL ? own->from : vm->from);
 	vm->depth++;
 	As3Dict *savedBlockClip = vm->blockClip;
 	int savedBlockDepth = vm->blockDepth;
@@ -5917,6 +5952,7 @@ static void run_block(Avm1 *vm, Any clip, const unsigned char *code, uint32_t le
 	AS3_STORE_WB(As3Dict *, vm->blockClip, savedBlockClip);
 	vm->blockDepth = savedBlockDepth;
 	vm->depth--;
+	movie_enter(vm, savedFrom);
 	activeVm = savedVm;
 	AS3_STORE_WB(As3List *, vm->constantPool, savedPool);
 	if (vm->stack->length > savedLen) {
@@ -5977,8 +6013,12 @@ static int frame_of(Avm1Timeline *t, Any v)
 /* A packaged movie has finished loading before its first frame. */
 static Any clip_bytes(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
-	(void)thisArg, (void)argc, (void)args;
-	return any_num(vm->movieBytes);
+	(void)argc, (void)args;
+	Avm1Timeline *t = timeline_of(thisArg);
+	Avm1Loaded *saved = movie_enter(vm, t != NULL ? t->from : NULL);
+	uint32_t bytes = vm->movieBytes;
+	movie_enter(vm, saved);
+	return any_num(bytes);
 }
 
 static Any step_clip(Avm1 *vm, Any clip, int delta)
@@ -6262,6 +6302,45 @@ static Any clip_construct(Avm1 *vm, Any receiver, int argc, const Any *args)
 	return Avm1Clip_new(vm, ANY_UNDEF, "");
 }
 
+/* a SWF's timelines by character id */
+static const Avm1ClipData **library_of(const Avm1ClipData *clips, int count, int *size)
+{
+	*size = 0;
+	for (int i = 0; i < count; i++) {
+		if (clips[i].id >= *size && clips[i].id <= 65535) {
+			*size = clips[i].id + 1;
+		}
+	}
+	if (*size == 0) {
+		return NULL;
+	}
+	size_t bytes = (size_t)*size * sizeof(const Avm1ClipData *);
+	const Avm1ClipData **library = as3_alloc(bytes);
+	memset(library, 0, bytes);
+	for (int i = 0; i < count; i++) {
+		if (clips[i].id >= 0 && clips[i].id < *size) {
+			library[clips[i].id] = &clips[i];
+		}
+	}
+	return library;
+}
+
+/* a clip plays this timeline from now on */
+static void clip_timeline_of(Any clip, const Avm1ClipData *data)
+{
+	Avm1Clip_setTimeline(clip, data->frameCount, data->frameFirst, data->code, data->length, data->labels, data->places, data->placeCount);
+	Avm1Timeline *t = timeline_of(clip);
+	if (t != NULL) {
+		t->clipId = data->id;
+		t->blockInit = data->blockInit;
+		t->sounds = data->sounds;
+		t->soundCount = data->soundCount;
+		t->streamStartFrame = data->streamStartFrame;
+		t->streamVoice = -1;
+	}
+}
+
+#include "avm1_load.inc"
 #include "avm1_flash.inc"
 
 Any Avm1Clip_new(Avm1 *vm, Any parent, const char *name)
@@ -6376,6 +6455,7 @@ void Avm1Clip_setTimeline(Any clip, int frameCount, const int32_t *frameFirst,
 	AS3_STORE_WB(As3List *, t->kidList, kl.tag == ANY_T_OBJ ? (As3List *)kl.u.p : NULL);
 	Any par = Dict_gets(clip.u.p, "_parent");
 	AS3_STORE_WB(Avm1Timeline *, t->parent, timeline_of(par));
+	AS3_STORE_WB(Avm1Loaded *, t->from, t->parent != NULL ? t->parent->from : NULL);
 	Any ev = Dict_gets(clip.u.p, "@events");
 	t->place = ev.tag == ANY_T_RAW ? (const Avm1Place *)ev.u.p : NULL;
 	t->hasEnterEvent = place_has_enter_frame(t->place);
@@ -6536,22 +6616,7 @@ Any Avm1Movie_new(Avm1 *vm, const Avm1ClipData *clips, int count)
 	}
 	vm->movie = clips;
 	vm->movieCount = count;
-	vm->librarySize = 0;
-	for (int i = 0; i < count; i++) {
-		if (clips[i].id >= vm->librarySize && clips[i].id <= 65535) {
-			vm->librarySize = clips[i].id + 1;
-		}
-	}
-	if (vm->librarySize > 0) {
-		size_t bytes = (size_t)vm->librarySize * sizeof *vm->library;
-		AS3_STORE_WB(const Avm1ClipData **, vm->library, as3_alloc(bytes));
-		memset(vm->library, 0, bytes);
-		for (int i = 0; i < count; i++) {
-			if (clips[i].id >= 0 && clips[i].id < vm->librarySize) {
-				vm->library[clips[i].id] = &clips[i];
-			}
-		}
-	}
+	AS3_STORE_WB(const Avm1ClipData **, vm->library, library_of(clips, count, &vm->librarySize));
 	const Avm1ClipData *rootData = NULL;
 	for (int i = 0; i < count; i++) {
 		if (clips[i].id == 0) {
@@ -6563,19 +6628,7 @@ Any Avm1Movie_new(Avm1 *vm, const Avm1ClipData *clips, int count)
 		return ANY_UNDEF;
 	}
 	Any root = Avm1Clip_new(vm, ANY_UNDEF, "_root");
-	Avm1Clip_setTimeline(root, rootData->frameCount, rootData->frameFirst, rootData->code,
-		rootData->length, rootData->labels, rootData->places, rootData->placeCount);
-	{
-		Avm1Timeline *rt = timeline_of(root);
-		if (rt != NULL) {
-			rt->clipId = rootData->id;
-			rt->blockInit = rootData->blockInit;
-			rt->sounds = rootData->sounds;
-			rt->soundCount = rootData->soundCount;
-			rt->streamStartFrame = rootData->streamStartFrame;
-			rt->streamVoice = -1;
-		}
-	}
+	clip_timeline_of(root, rootData);
 	Avm1Clip_gotoAndPlay(vm, root, 1); /* a movie starts playing its frame 1 */
 	return root;
 }

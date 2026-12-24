@@ -125,7 +125,17 @@ static int movie_sound_load(const char *name)
 			break;
 		}
 	}
-	char path[80];
+	char path[160];
+	if (strncmp(name, "_swf/", 5) == 0) { /* a sound of a loaded SWF, in its own folder (avm1_load.inc sound_of) */
+		static const char *const ENDS[] = {"mp3", "wav"};
+		for (int i = 0; i < 2; i++) {
+			snprintf(path, sizeof path, "%s.%s", name, ENDS[i]);
+			if (SoundBackend_exists(path)) {
+				return movie_sound_file(path, name);
+			}
+		}
+		return -1;
+	}
 	if (symId >= 0) {
 		snprintf(path, sizeof path, "_swf/sound%d.mp3", symId);
 		if (SoundBackend_exists(path)) {
@@ -1051,6 +1061,10 @@ static bool start_document(void)
 		Avm1Movie_setButtons(movieVM, avm1_buttons, avm1_buttonCount);
 		Avm1Movie_setSymbols(movieVM, avm1_symbols, avm1_symbolCount);
 		Avm1Movie_setTextVars(movieVM, avm1_textVars, avm1_textVarCount);
+		Avm1Movie_setLoads(movieVM, avm1_loads, avm1_loadCount);
+		for (int i = 0; i < avm1_loadCount; i++) {
+			SwfTimeline_addMovie(avm1_loads[i]->number, avm1_loads[i]->folder, ANY_NULL, ANY_NULL);
+		}
 		Avm1_setStage(movieVM, (int)any_to_num(dyn_get(stage, "stageWidth")), (int)any_to_num(dyn_get(stage, "stageHeight")));
 		movieKeyCount = 0;
 		movieRoot = Avm1Movie_new(movieVM, avm1_clips, avm1_clipCount);

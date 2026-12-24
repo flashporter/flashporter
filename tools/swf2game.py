@@ -116,7 +116,9 @@ def from_zip(path, game, cfg, pack):
     code = ""
     if pack.url:
         cfg["translated"]["url"] = pack.url
-    if "avm1" not in cfg:
+    if "avm1" in cfg:  # (an AS2 game's texts are in its SWF, each ended by a 0)
+        code = swf_reader.decompress((game / cfg["timeline"]).read_bytes(), cfg["timeline"]).decode("latin-1").replace("\0", '"').lower()
+    else:
         code = "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in sorted((game / "original_swf/scripts").rglob("*.as"))).lower()
     movies = {}
     with zipfile.ZipFile(path) as z:

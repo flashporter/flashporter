@@ -55,7 +55,8 @@ package flash.display
 			}
 			_folders[movie] = folder;
 			_movieCreates[movie] = create;
-			_movieIds.push(idOf);
+			if (idOf != null) // (null, as create: a SWF without linked classes, one an AS2 game loads)
+				_movieIds.push(idOf);
 			if (Sprite.swfAttach == null)
 				Sprite.swfAttach = attach;
 		}

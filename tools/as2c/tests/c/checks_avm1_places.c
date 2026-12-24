@@ -1416,6 +1416,164 @@ static bool check_avm1_properties(void)
 }
 
 /* @avm1_extra: the target changes during a block. The clip running it must come back afterwards. */
+static int loadPictures[8], loadPictureCount;
+static Any load_picture(int id)
+{
+	loadPictures[loadPictureCount++ & 7] = id;
+	return ANY_UNDEF;
+}
+
+static Any load_heard(Avm1 *vm, char letter)
+{
+	char one[2] = {letter, 0};
+	Any log = Avm1_getMemberName(any_obj(vm->global), "log");
+	Avm1_setMemberName(any_obj(vm->global), "log", any_str(as3_strdup(as3_str_add_any(any_to_str(log), any_str(one)))));
+	return ANY_UNDEF;
+}
+
+static Any load_start(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)thisArg, (void)args;
+	return load_heard(vm, argc == 1 ? 'S' : '?');
+}
+
+static Any load_progress(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)thisArg;
+	return load_heard(vm, argc == 3 && any_to_num(args[1]) == avm1_loads[0]->bytes && any_to_num(args[2]) == avm1_loads[0]->bytes ? 'P' : '?');
+}
+
+static Any load_complete(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)thisArg;
+	return load_heard(vm, argc == 2 && Avm1_getMemberName(args[0], "own").tag == ANY_T_UNDEF ? 'C' : '?');
+}
+
+static Any load_init(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)thisArg;
+	return load_heard(vm, argc == 1 && any_to_num(Avm1_getMemberName(args[0], "own")) == 5 ? 'I' : '?');
+}
+
+static Any load_unload(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)thisArg, (void)argc, (void)args;
+	return load_heard(vm, 'U');
+}
+
+static bool load_log(Avm1 *vm, const char *what, const char *want)
+{
+	const char *log = any_to_str(Avm1_getMemberName(any_obj(vm->global), "log"));
+	bool same = strcmp(log, want) == 0;
+	if (!same) {
+		printf("%s: %s, not %s\n", what, log, want);
+	}
+	Avm1_setMemberName(any_obj(vm->global), "log", any_str(""));
+	return same;
+}
+
+/* loadMovie, unloadMovie and MovieClipLoader.loadClip did nothing: a game made of several SWFs stood still or stayed empty
+   (2026-12-24). The SWF is avm1_case.py write_loaded's; the order of the events is that of Shumway's
+   test/swfs/avm1/moviecliploader/loader.swf.trace */
+static int check_avm1_loads(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	Avm1 *vm = Avm1_new();
+	vm->url = "http://a.com/game/main.swf";
+	vm->movieBytes = 77;
+	vm->picture = load_picture;
+	Avm1Movie_setLoads(vm, avm1_loads, avm1_loadCount);
+	/* the game's own sprite 7 ("part" is its 8) is empty, and stays the game's after a load */
+	static const Avm1Place places[] = {{.frame = 1, .depth = 1, .id = 7, .name = "box", .x = 30, .hasMatrix = true, .sx = 1, .sy = 1}};
+	static const int32_t first[] = {0, 0};
+	static const unsigned char *const code[] = {NULL};
+	static const Avm1ClipData clips[] = {{.id = 0, .frameCount = 1, .frameFirst = first, .code = code, .places = places, .placeCount = 1}, {.id = 7, .frameCount = 1}, {.id = 8, .frameCount = 3}};
+	static const Avm1Symbol symbols[] = {{"part", 8}};
+	Avm1Movie_setSymbols(vm, symbols, 1);
+	Any root = Avm1Movie_new(vm, clips, 3), box = Avm1_getMemberName(root, "box"), loader, r;
+	loadPictureCount = 0;
+	Avm1_setMemberName(any_obj(vm->global), "log", any_str(""));
+	Avm1_setMemberName(box, "old", any_num(1));
+	Avm1_newObjectArgs(vm, "MovieClipLoader", 0, NULL, &loader);
+	Avm1_setMemberName(loader, "onLoadStart", Avm1_nativeFunction("onLoadStart", load_start));
+	Avm1_setMemberName(loader, "onLoadProgress", Avm1_nativeFunction("onLoadProgress", load_progress));
+	Avm1_setMemberName(loader, "onLoadComplete", Avm1_nativeFunction("onLoadComplete", load_complete));
+	Avm1_setMemberName(loader, "onLoadInit", Avm1_nativeFunction("onLoadInit", load_init));
+	Any call[] = {any_str("./parts/loaded.swf?r=12"), box};
+	Avm1_callMethodArgs(vm, loader, "loadClip", 2, call, &r);
+	if (!any_to_bool(r) || !load_log(vm, "inside loadClip", "")) {
+		return 1;
+	}
+	Avm1Movie_advance(vm, root);
+	if (!load_log(vm, "MovieClipLoader", "SPCik1kI")) {
+		return 1;
+	}
+	Any kid = Avm1_getMemberName(box, "att");
+	if (loadPictureCount != 2 || loadPictures[0] != 65536 + 3 || loadPictures[1] != 65536 + 3) {
+		printf("the loaded SWF's shape 3 is picture 65539: %d of %d\n", loadPictures[0], loadPictureCount);
+		return 1;
+	}
+	if (any_to_num(Avm1_getMemberName(box, "_totalframes")) != 2 || any_to_num(Avm1_getMemberName(box, "_x")) != 30 || Avm1_getMemberName(box, "old").tag != ANY_T_UNDEF ||
+		Avm1_getMemberName(root, "box").u.p != box.u.p || strcmp(any_to_str(Avm1_getMemberName(kid, "_url")), "http://a.com/game/parts/loaded.swf") != 0 ||
+		strcmp(any_to_str(Avm1_getMemberName(root, "_url")), vm->url) != 0) {
+		printf("the clip keeps its place and name and has the loaded timeline and address\n");
+		return 1;
+	}
+	Any progress, mine, theirs, own[] = {any_str("part"), any_str("mine"), any_num(9)};
+	Avm1_callMethodArgs(vm, loader, "getProgress", 1, &box, &progress);
+	Avm1_callMethodArgs(vm, box, "getBytesTotal", 0, NULL, &theirs);
+	Avm1_callMethodArgs(vm, root, "getBytesTotal", 0, NULL, &r);
+	Avm1_callMethodArgs(vm, root, "attachMovie", 3, own, &mine);
+	if (any_to_num(Avm1_getMemberName(progress, "bytesTotal")) != avm1_loads[0]->bytes || any_to_num(theirs) != avm1_loads[0]->bytes || any_to_num(r) != 77 ||
+		any_to_num(Avm1_getMemberName(mine, "_totalframes")) != 3 || !load_log(vm, "the game's own part", "")) {
+		printf("the game's bytes and symbols are its own after a load\n");
+		return 1;
+	}
+	Avm1Movie_advance(vm, root);
+	Avm1Movie_advance(vm, root);
+	if (!load_log(vm, "the loaded frame 2 (it stops there)", "2")) {
+		return 1;
+	}
+	/* unloadMovie: nothing of it stays, the clip does */
+	Avm1_setMemberName(box, "onUnload", Avm1_nativeFunction("onUnload", load_unload));
+	Avm1_callMethodArgs(vm, box, "unloadMovie", 0, NULL, &r);
+	Avm1Movie_advance(vm, root);
+	if (!load_log(vm, "unloadMovie", "U") || Avm1_getMemberName(box, "att").tag != ANY_T_UNDEF || Avm1_getMemberName(box, "own").tag != ANY_T_UNDEF ||
+		any_to_num(Avm1_getMemberName(box, "_totalframes")) != 1 || any_to_num(Avm1_getMemberName(box, "_x")) != 30) {
+		printf("unloadMovie leaves an empty clip\n");
+		return 1;
+	}
+	/* loadMovie(url, "_root.box") is GetURL2 with 0x40; an address that is not translated changes nothing */
+	static const char *const urls[] = {"nowhere.swf", "http://a.com/game/parts/loaded.swf"};
+	for (int i = 0; i < 2; i++) {
+		static const unsigned char getUrl2[] = {0x9A, 1, 0, 0x40, 0};
+		vm->scope = root.u.p;
+		List_push(vm->stack, any_str(urls[i]));
+		List_push(vm->stack, any_str("_root.box"));
+		if (!Avm1_run(vm, getUrl2, sizeof getUrl2)) {
+			return 1;
+		}
+		Avm1Movie_advance(vm, root);
+		if (!load_log(vm, urls[i], i == 0 ? "" : "ik1k")) {
+			return 1;
+		}
+	}
+	/* a clip taken away before the load is there; loadMovie into the whole movie */
+	Avm1_callMethodArgs(vm, mine, "loadMovie", 1, &call[0], &r);
+	Avm1_callMethodArgs(vm, mine, "removeMovieClip", 0, NULL, &r);
+	Avm1Movie_advance(vm, root);
+	if (!load_log(vm, "a load into a removed clip", "2")) {
+		return 1;
+	}
+	Avm1_getURL(vm, "parts/loaded.swf", "_level0");
+	Avm1Movie_advance(vm, root);
+	if (!load_log(vm, "loadMovieNum(url, 0)", "ik1k") || Avm1_getMemberName(root, "box").tag != ANY_T_UNDEF) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_avm1_extra(int argc, char **argv)
 {
 	(void)argc, (void)argv;

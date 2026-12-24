@@ -970,7 +970,7 @@ def translated_movies():
     and it hooks the SWF's own timeline in (tools/swftimeline/symbols.py movie_hooks), which cmd_assets exports.
     -> [(library folder, root class name)]"""
     movies = movie_list()
-    if not movies:
+    if not movies or avm1_player():  # (an AS2 game's have no classes: avm1_loads)
         return []
     sys.path.insert(0, str(ENG / "tools/swftimeline"))
     import symbols
@@ -1004,6 +1004,21 @@ def translated_movies():
         write_if_changed(loaders / (name + ".as"), wrapper)
         out.append((scripts, name))
     return out
+
+
+def avm1_loads(folder):
+    """the SWFs an AS2 game loads (loadMovie, MovieClipLoader; port.json "translated": {"movies"}): the tables of each, and
+    movie_loads.c with the list of them (as3/avm1.h avm1_loads), in folder"""
+    movies = movie_list()
+    urls = {movie_class_name(url): url for url in TCFG.get("movies") or {}}
+    for number, name, swf in movies:
+        run([sys.executable, ENG / "tools/avm1/avm1c.py", swf, "--load", str(number), urls[name], movie_folder(name),
+             "--out", folder / ("movie_load%d.c" % number)])
+    text = ["/* written by tools/port.py from port.json translated.movies: do not edit */", '#include "avm1.h"', ""]
+    text += ["extern const Avm1Load avm1_load_%d;" % number for number, _name, _swf in movies]
+    text += ["const Avm1Load *const avm1_loads[] = {%s};" % (", ".join("&avm1_load_%d" % m[0] for m in movies) or "NULL"),
+             "const int avm1_loadCount = %d;" % len(movies), ""]
+    (folder / "movie_loads.c").write_text("\n".join(text), encoding="utf-8", newline="\n")
 
 
 def swf_document(src):
@@ -1593,6 +1608,7 @@ def cmd_gen(_a):
         if source is None or timeline_swf() != source:
             fail("The AVM1 player requires the same SWF for its timeline and action tables")
         run([sys.executable, ENG / "tools/avm1/avm1c.py", source, "--symbols", "--native", "--split", "200", "--out", tmp / "movie_actions.c"])
+        avm1_loads(tmp)
         avm1_faults(found)
         header = "#define FLASH_AVM1_PLAYER 1\n" + header
     # only files whose text changed get a new time: the build compiles only those again

@@ -65,6 +65,15 @@ class FlashpointTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             swf2game.make(path, game)
 
+    def test_an_as2_game_gets_the_movies_its_code_names(self):
+        """(2026-12-24) an AS2 game's code is in its SWF, not in exported scripts: no loaded SWF was ever found"""
+        code = b"\x96\x0a\x00\x00part.swf\x00\x00"
+        files = {"content/www.a.com/games/the.swf": fx.movie([fx.tag(12, code)]), "content/www.a.com/games/part.swf": fx.movie([]),
+                 "content/www.a.com/games/other.swf": fx.movie([])}
+        path = self.pack(files, "http://www.a.com/games/the.swf")
+        cfg = swf2game.make(path, path.parent / "the_game")
+        self.assertEqual(cfg["translated"]["movies"], {"part.swf": "original/movies/part.swf"})
+
     def test_only_a_movie_that_the_code_names(self):
         self.assertTrue(swf2game.named_in('load("part.swf")', "part.swf"))
         self.assertTrue(swf2game.named_in('u = "http://agi.a.com/x/agi.swf";', "http://agi.a.com/x/AGI.swf"))
