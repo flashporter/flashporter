@@ -620,7 +620,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		}
 		if (in->opcode == AGAL_SIN || in->opcode == AGAL_COS) {
 			usesC93 = true;
-		} else if (in->opcode == AGAL_SEQ || in->opcode == AGAL_SNE) {
+		} else if (in->opcode == AGAL_SEQ || in->opcode == AGAL_SNE || in->opcode == AGAL_SAT) {
 			usesC94 = true;
 		}
 		int ops = s3d_agal_ops(in->opcode);
@@ -646,7 +646,9 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			}
 		}
 	}
-	uint8_t constLimit = usesC93 ? 93 : (usesC94 ? 94 : 95);
+	/* c92: the scale or place of these (s3d_set_c92) */
+	const bool usesC92 = (flags & (S3D_VPROG_SHADOW2 | S3D_VPROG_PROJTEX | S3D_VPROG_TEX2 | S3D_VPROG_ZFADE | S3D_VPROG_UVOFF)) != 0;
+	uint8_t constLimit = usesC92 ? 92 : usesC93 ? 93 : (usesC94 ? 94 : 95);
 	if (hasRel && firstMaxConst < constLimit) {
 		firstMaxConst = constLimit;
 	}
@@ -752,7 +754,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			if (in->srcType[s] == AGAL_REG_CONSTANT) {
 				int span = (s == 1) ? (in->opcode == AGAL_M44 ? 4 : (in->opcode == AGAL_M33 || in->opcode == AGAL_M34) ? 3 : 1) : 1;
 				int endC = in->srcIndex[s] + span;
-				if (endC > S3D_MAX_CONST) {
+				if (endC > constLimit) { /* (S3D_MAX_CONST let a program's vc93 and vc94 through beside sin and sat) */
 					pica_note("S3D vsh fail: const %d at %d", endC, i);
 					return false;
 				}
