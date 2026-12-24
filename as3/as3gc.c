@@ -62,14 +62,22 @@ static inline bool is_live(const GcHeader *h)
 	return (h->flags & GC_SMALL) ? (h->flags & GC_SLOT_LIVE) != 0 : big_of(h)->magic == GC_LIVE;
 }
 
-/* The finalizers of pool blocks (flag GC_FINAL), by payload address: open addressing, an entry taken
-   out moves the following ones of its run back. Few blocks have one (BitmapData, sounds). */
+/* The finalizers of pool blocks (flag GC_FINAL), by payload address: chains from a table of fixed size, the entries in pieces of 6 KB, the
+   next piece made ahead. It was one table that doubled: when no memory was left for the double and it was full, a new finalizer was
+   dropped. A dead BitmapData then stayed in the lists of pictures, and its memory, somebody else's by then, was read and written as a
+   picture (Battle Panic, 7500 pictures, Azahar, 64 MB, 2026-12-24, @final_many) */
 typedef struct FinalEntry {
 	uintptr_t key;
 	void (*fn)(void *);
+	uint32_t next; /* in its chain, or in the free ones: 1 + the entry's number */
 } FinalEntry;
-static FinalEntry *finals;
-static uint32_t finalCap, finalUsed;
+#define FINAL_HEADS 4096u
+#define FINAL_PIECE 512u
+#define FINAL_PIECES 512u
+static AS3_PLAIN uint32_t finalHead[FINAL_HEADS];
+static AS3_PLAIN FinalEntry *finalPiece[FINAL_PIECES];
+#define FINAL(i) (finalPiece[((i) - 1) / FINAL_PIECE][((i) - 1) % FINAL_PIECE])
+static uint32_t finalMade, finalFree;
 /* A finalizer runs: it must not allocate (the sweep's lists are being rebuilt), and a collection
    asked for inside one does not start. The finalizers here (BitmapData's texture, sounds) only give
    resources back. */
@@ -80,81 +88,62 @@ static inline uint32_t final_hash(uintptr_t key)
 {
 	/* the high bits folded in: blocks a power of two apart differ only there (@final_spread) */
 	uint32_t h = (uint32_t)(key >> 3) * 2654435761u;
-	return (h ^ h >> 15) & (finalCap - 1);
+	return (h ^ h >> 15) & (FINAL_HEADS - 1);
 }
 
-static bool final_put(const void *p, void (*fn)(void *))
+static void *gc_table_grow(void *p, size_t bytes, const char *what);
+static void final_put(const void *p, void (*fn)(void *))
 {
-	if ((finalUsed + 1) * 4 >= finalCap * 3) {
-		uint32_t cap = finalCap ? finalCap * 2 : 1024;
-		FinalEntry *grown = as3_gc_failTables ? NULL : calloc(cap, sizeof *grown);
-		/* the table could not grow: the entry still goes in while a place is free (fuller, slower look-ups).
-		   It was dropped, and the block's finalizer never ran: a BitmapData's GPU texture was never given
-		   back (code scan KS-49) */
-		if (grown == NULL && finalUsed + 1 < finalCap) {
-			goto put;
-		}
-		if (grown == NULL) {
-			return false;
-		}
-		FinalEntry *old = finals;
-		uint32_t oldCap = finalCap;
-		finals = grown, finalCap = cap, finalUsed = 0;
-		for (uint32_t i = 0; i < oldCap; i++)
-			if (old[i].key != 0) {
-				uint32_t k = final_hash(old[i].key);
-				while (finals[k].key != 0)
-					k = (k + 1) & (finalCap - 1);
-				finals[k] = old[i];
-				finalUsed++;
+	uint32_t i = finalFree;
+	if (i != 0) {
+		finalFree = FINAL(i).next;
+	} else {
+		const uint32_t piece = finalMade / FINAL_PIECE;
+		for (uint32_t k = piece; k < FINAL_PIECES && k <= piece + 1; k++) {
+			if (finalPiece[k] == NULL && !as3_gc_failTables) {
+				finalPiece[k] = malloc(FINAL_PIECE * sizeof(FinalEntry));
 			}
-		free(old);
+		}
+		if (piece == FINAL_PIECES) {
+			fprintf(stderr, "more than %u blocks with a finalizer\n", (unsigned)finalMade);
+			abort();
+		}
+		if (finalPiece[piece] == NULL) {
+			finalPiece[piece] = gc_table_grow(NULL, FINAL_PIECE * sizeof(FinalEntry), "finalizer table");
+		}
+		i = ++finalMade;
 	}
-put:;
-	uintptr_t key = (uintptr_t)p;
-	uint32_t i = final_hash(key);
-	while (finals[i].key != 0 && finals[i].key != key)
-		i = (i + 1) & (finalCap - 1);
-	if (finals[i].key == 0) {
-		finalUsed++;
-	}
-	finals[i].key = key, finals[i].fn = fn;
-	return true;
+	uint32_t *head = &finalHead[final_hash((uintptr_t)p)];
+	FINAL(i) = (FinalEntry){(uintptr_t)p, fn, *head};
+	*head = i;
 }
 
 /* the finalizer of p, taken out of the table (NULL: none) */
 void (*final_take(const void *p))(void *)
 {
-	if (finalCap == 0) {
-		return NULL;
-	}
-	uintptr_t key = (uintptr_t)p;
-	uint32_t i = final_hash(key);
-	while (finals[i].key != 0 && finals[i].key != key) {
-		i = (i + 1) & (finalCap - 1);
+	for (uint32_t *at = &finalHead[final_hash((uintptr_t)p)]; *at != 0; at = &FINAL(*at).next) {
+		const uint32_t i = *at;
+		if (FINAL(i).key == (uintptr_t)p) {
+			void (*fn)(void *) = FINAL(i).fn;
+			*at = FINAL(i).next;
+			FINAL(i) = (FinalEntry){0, NULL, finalFree};
+			finalFree = i;
+			return fn;
+		}
 		as3_gc_finalSteps++;
 	}
-	if (finals[i].key == 0) {
-		return NULL;
-	}
-	void (*fn)(void *) = finals[i].fn;
-	finals[i].key = 0, finals[i].fn = NULL;
-	finalUsed--;
-	for (uint32_t j = (i + 1) & (finalCap - 1); finals[j].key != 0; j = (j + 1) & (finalCap - 1)) {
-		FinalEntry e = finals[j];
-		finals[j].key = 0, finals[j].fn = NULL;
-		as3_gc_finalSteps++;
-		uint32_t k = final_hash(e.key);
-		while (finals[k].key != 0)
-			k = (k + 1) & (finalCap - 1);
-		finals[k] = e;
-	}
-	return fn;
+	return NULL;
 }
 
-GcHeader **blocks;
+/* all blocks outside the pool, BLOCK(i): in pieces of 8 KB, which find room where one table of all did not (Battle Panic: "the collector's
+   block index could not grow to 32 KB", Azahar, 64 MB, 2026-12-24, @gc_block_pieces) */
+AS3_PLAIN GcHeader **blockPiece[BLOCK_PIECES];
 uint32_t blockCount;
 static uint32_t blockCap;
+/* the blocks by address, for the lookup of a candidate pointer (build_index), in pieces too: made with those of the index, for a collection
+   runs when no memory is left and asks for none (@gc_sorted_room) */
+static AS3_PLAIN GcHeader **sortedPiece[BLOCK_PIECES];
+#define SORTED(i) (sortedPiece[(i) / BLOCK_PIECE][(i) % BLOCK_PIECE])
 size_t as3_gc_sinceLast;           /* bytes allocated since the last collection */
 size_t as3_gc_threshold = 6u << 20; /* collect after this many new bytes */
 bool as3_gc_enabled;
@@ -356,7 +345,7 @@ void as3_gc_check_all(const char *when)
 {
 #ifdef AS3_GC_CHECK
 	for (uint32_t i = 0; i < blockCount; i++) {
-		GcHeader *h = blocks[i];
+		GcHeader *h = BLOCK(i);
 		if (big_of(h)->magic != GC_LIVE || big_of(h)->index != i) {
 			broken_block(when, h, "its header was overwritten (a write before the start of the block, or past the end of the one before)");
 		} else if (!tail_ok(h)) {
@@ -377,8 +366,25 @@ static GcHeader **dead;
 static uint32_t deadCount, deadCap;
 /* big blocks a minor collection freed while a major marking goes on: its address index still lists them (find
    reads their header), so their memory goes only when the marking ends (mark_end) */
-static GcHeader **deadIndexed;
-static uint32_t deadIndexedCount, deadIndexedCap;
+/* A LIST OF BLOCKS IN PIECES of 4 KB, which find room in the heap's holes: a list in one piece had to grow when memory was short, and
+   each of them in turn was where a game ended with megabytes free (Happy Wheels, Immortall, Battle Panic; @gc_minor_pieces) */
+#define WORK_PIECE 1000u
+typedef struct WorkPiece WorkPiece;
+struct WorkPiece {
+	WorkPiece *next;
+	uint32_t n;
+	GcHeader *h[WORK_PIECE];
+};
+typedef struct BlockList {
+	WorkPiece *first, *last;
+	uint32_t count;
+} BlockList;
+/* every block of it, PIECE_BLOCK; those added meanwhile too */
+#define EACH_BLOCK(list) for (WorkPiece *piece = (list)->first; piece != NULL; piece = piece->next) for (uint32_t inPiece = 0; inPiece < piece->n; inPiece++)
+#define PIECE_BLOCK (piece->h[inPiece])
+static void list_push(BlockList *list, GcHeader *h);
+static void list_clear(BlockList *list);
+static BlockList deadIndexed;
 
 static void give_back_dead(uint32_t most)
 {
@@ -390,6 +396,7 @@ void (*as3_gc_stackHook)(void); /* as3.h */
 const char *as3_gc_cause = ""; /* as3.h: why the last collection ended at once ("" = paced, in pieces) */
 
 bool as3_gc_failBig; /* tests: malloc has no room for a large block */
+size_t as3_gc_failOver; /* as3.h */
 bool as3_gc_failPool; /* tests: nor the pool for a new chunk */
 #ifdef GC_POOL
 static void sweep_step(uint32_t most);
@@ -532,6 +539,9 @@ static uint32_t superCap;
 
 static void *aligned_block(size_t bytes)
 {
+	if (as3_gc_poolMost && bytes > as3_gc_poolMost) {
+		return NULL;
+	}
 #if defined(_WIN32)
 	return _aligned_malloc(bytes, CHUNK_BYTES);
 #elif defined(__3DS__) || defined(_3DS)
@@ -555,7 +565,7 @@ static void *aligned_block(size_t bytes)
 static char *regionTop, *regionFloor;  /* the region is [regionFloor, regionTop) */
 static char **regionMallocLimit;       /* the platform's malloc limit, kept at regionFloor */
 static char *(*regionMallocTop)(void); /* where malloc's memory ends now */
-static char *regionFree[REGION_MAX_FREE]; /* the region's superblocks given back, above its bottom */
+static AS3_PLAIN char *regionFree[REGION_MAX_FREE]; /* the region's superblocks given back, above its bottom */
 static uint32_t regionFreeCount;
 
 void as3_gc_heap_region(char *top, char **mallocLimit, char *(*mallocTop)(void))
@@ -564,7 +574,6 @@ void as3_gc_heap_region(char *top, char **mallocLimit, char *(*mallocTop)(void))
 	regionTop = regionFloor = top;
 	regionMallocLimit = mallocLimit, regionMallocTop = mallocTop;
 	regionFreeCount = 0;
-	AS3_SKIP_ROOT_ONCE(regionFree);
 	if (regionMallocLimit != NULL) {
 		*regionMallocLimit = regionFloor;
 	}
@@ -663,8 +672,12 @@ static uint32_t supers_for(size_t bytes)
 	return (uint32_t)((bytes + SUPER_BYTES - 1) / SUPER_BYTES);
 }
 
+static bool blocks_room(bool must);
 static char *region_run(size_t bytes)
 {
+	if (!blocks_room(false)) { /* (as in big_calloc) */
+		return NULL;
+	}
 	uint32_t need = supers_for(bytes);
 	char *best = NULL;
 	for (uint32_t i = 0; i < regionFreeCount; i++) { /* the lowest run: the pool keeps to the top */
@@ -689,8 +702,49 @@ size_t as3_gc_region_free_bytes(void)
 	return (size_t)regionFreeCount * SUPER_BYTES;
 }
 
+static bool spare_has(const void *p);
+static bool spare_put(void *p);
+static char *joined_take(size_t bytes, bool last);
+
+/* A SUPERBLOCK MADE OF THE HEAP'S HOLES (as3_gc_joined_alloc), when malloc has not one chunk in one piece. Without it each few frames
+   ended in a collection at once, for the pool had no room with megabytes free in small holes: Battle Panic's battle, 170 ms every
+   tenth frame with 8 MB free (Azahar, 64 MB, 2026-12-24, @joined). After a refusal it is asked again only when more was made */
+#define JOINED_ASK_AGAIN ((size_t)256 << 10)
+#define JOINED_POOL_AFTER ((size_t)4 << 20) /* more made since the last collection: a collection first, it gives more than that */
+#define JOINED_POOL_KEEP_KB 5120u /* ... and so much stays free for the pictures: without the two a level's loading stood still for 43 s */
+static char *joined_super(uint32_t *count)
+{
+	static size_t refusedAt;
+	static uint32_t refusedRun;
+	static bool refused;
+	if (refused && refusedRun == as3_gc_runs && as3_allocated - refusedAt < JOINED_ASK_AGAIN) {
+		return NULL;
+	}
+	if (as3_gc_sinceLast > JOINED_POOL_AFTER) {
+		return NULL;
+	}
+	/* (too little free is a refusal as well: the platform's count walks malloc's holes, thousands of them then. Asked for each row of
+	   each picture that was packed it was half of a frame of 30 s: Battle Panic, Azahar, 2026-12-24, @joined_refused) */
+	const bool enough = as3_gc_free_kb == NULL || as3_gc_free_kb() >= JOINED_POOL_KEEP_KB;
+	for (uint32_t n = SUPER_CHUNKS; enough && CHUNK_BYTES * n >= AS3_GC_JOINED_MIN; n /= 2) {
+		char *p = joined_take(CHUNK_BYTES * n, false);
+		if (p != NULL) {
+			refused = false;
+			*count = n;
+			return p;
+		}
+	}
+	refused = true;
+	refusedAt = as3_allocated;
+	refusedRun = as3_gc_runs;
+	return NULL;
+}
+
 static void free_super(void *p)
 {
+	if (spare_put(p)) {
+		return;
+	}
 	if (region_has(p)) {
 		region_give(p);
 		return;
@@ -741,21 +795,33 @@ static void *aligned_chunk(void)
 		supers = grown, superCap = cap;
 	}
 	/* no room for a whole superblock (the free memory is in holes of less than 1 MB: Snailiad on the
-	   3DS, 10 MB free, OUT OF MEMORY for 24 bytes, 2026-11-22): a lone chunk */
-	uint32_t all = (1u << SUPER_CHUNKS) - 1u;
+	   3DS, 10 MB free, OUT OF MEMORY for 24 bytes, 2026-11-22): as many chunks in one piece as there is room for, down to one,
+	   and POOL_TAIL bytes less than whole chunks: malloc's own word before the next block then has room in front of the next
+	   16 KB line. With whole chunks no two could stand side by side, and each lone chunk left a hole of its own size: 518 of
+	   them held 9 of Immortall's 37 MB, and it ran out of memory (Azahar, 2026-12-23, @gc_pool_pieces) */
+	uint32_t count = SUPER_CHUNKS;
+	bool tail = false;
 	char *base = region_take(); /* the two-ended heap: from the top (above) */
 	if (base == NULL) {
 		base = aligned_block(SUPER_BYTES);
 	}
+	while (base == NULL && count > 1) {
+		count /= 2;
+		tail = true;
+		base = aligned_block(CHUNK_BYTES * count - POOL_TAIL);
+	}
 	if (base == NULL) {
-		all = 1u;
-		base = aligned_block(CHUNK_BYTES);
+		base = joined_super(&count);
+		tail = false;
 	}
 	if (base == NULL) {
 		return NULL;
 	}
+	const uint32_t all = (1u << count) - 1u;
 	supers[superCount].base = base;
 	supers[superCount].all = all;
+	supers[superCount].count = count;
+	supers[superCount].tail = tail;
 	supers[superCount].freeMask = all & ~1u;
 	superCount++;
 	if ((uintptr_t)base < poolLo) {
@@ -766,6 +832,16 @@ static void *aligned_chunk(void)
 	}
 	pool_range_grew();
 	return base;
+}
+
+/* the bytes of a chunk the pool may use: the last one of a piece from a heap of holes ends POOL_TAIL early */
+static size_t chunk_room(const char *data)
+{
+	for (uint32_t i = 0; i < superCount; i++)
+		if (supers[i].tail && data == supers[i].base + SUPER_SIZE(supers[i]) - CHUNK_BYTES) {
+			return CHUNK_BYTES - POOL_TAIL;
+		}
+	return CHUNK_BYTES;
 }
 
 static void free_chunk_memory(void *p)
@@ -826,6 +902,17 @@ static void pool_init(void)
 	}
 }
 
+/* No chunk could be had although the memory was collected for one: until the pool grows again its blocks go into malloc's holes one by one
+   (as3_gc_alloc), without another collection for each */
+static bool poolDry;
+static size_t holesLeft; /* ... so many bytes of them: some of the free memory stays for the collector's own lists and for larger blocks */
+#define HOLES_KEEP_KB 3072u
+static bool holes_open(void)
+{
+	const uint32_t kb = as3_gc_free_kb != NULL ? as3_gc_free_kb() : UINT32_MAX / 1024u;
+	holesLeft = kb > HOLES_KEEP_KB ? (size_t)(kb - HOLES_KEEP_KB) * 1024u : 0;
+	return poolDry = holesLeft > 0;
+}
 /* a new chunk of class `cls`, its slots on the free list (the nursery's when `nursery`) */
 static bool pool_grow(int cls, bool nursery)
 {
@@ -854,7 +941,7 @@ static bool pool_grow(int cls, bool nursery)
 	}
 	c->data = data;
 	c->slot = classSize[cls];
-	c->slots = (uint32_t)(CHUNK_BYTES / c->slot);
+	c->slots = (uint32_t)(chunk_room(data) / c->slot);
 	c->used = 0;
 	c->recip = (uint32_t)((((uint64_t)1 << 32) + c->slot - 1) / c->slot);
 	c->cls = (uint8_t)cls;
@@ -877,6 +964,7 @@ static bool pool_grow(int cls, bool nursery)
 		list[cls] = h;
 	}
 	as3_gc_poolFreeBytes += (size_t)c->slots * c->slot;
+	poolDry = false;
 	return true;
 }
 
@@ -1114,13 +1202,14 @@ static bool spare_has(const void *p)
 /* (not in the check builds: their quarantine gives memory back with free) */
 uint32_t as3_gc_spareMade;
 static uint32_t spareHeld; /* blocks there now, the dead ones not given back yet too */
+static bool blocks_room(bool must); /* (without the pool too) */
 static char *spare_take(size_t bytes, size_t back, bool last, size_t least)
 {
 #ifdef AS3_GC_CHECK
 	(void)bytes, (void)back, (void)last, (void)least;
 	return NULL;
 #else
-	if (as3_gc_spare_alloc == NULL || bytes < least) {
+	if (as3_gc_spare_alloc == NULL || bytes < least || !blocks_room(false)) {
 		return NULL;
 	}
 	char *p = as3_gc_spare_alloc(bytes, back, last);
@@ -1139,10 +1228,21 @@ static char *joined_take(size_t bytes, bool last)
 	(void)bytes, (void)last;
 	return NULL;
 #else
-	char *p = as3_gc_joined_alloc != NULL && bytes >= AS3_GC_JOINED_MIN ? as3_gc_joined_alloc(bytes, last) : NULL;
+	char *p = as3_gc_joined_alloc != NULL && bytes >= (last ? AS3_GC_JOINED_LAST : AS3_GC_JOINED_MIN) && blocks_room(false) ? as3_gc_joined_alloc(bytes, last) : NULL;
 	spareHeld += p != NULL;
 	return p;
 #endif
+}
+
+/* a block of that memory goes back there; false: it is not from there */
+static bool spare_put(void *p)
+{
+	if (spareHeld == 0 || !spare_has(p)) {
+		return false;
+	}
+	spareHeld--;
+	as3_gc_spare_free(p);
+	return true;
 }
 
 /* as3.h */
@@ -1166,9 +1266,7 @@ bool as3_gc_spare_give(void)
 static void big_give_back(GcHeader *h)
 {
 	char *base = (char *)big_of(h);
-	if (spare_has(base)) {
-		spareHeld--;
-		as3_gc_spare_free(base);
+	if (spare_put(base)) {
 		return;
 	}
 #ifdef GC_POOL
@@ -1184,7 +1282,6 @@ static void big_give_back(GcHeader *h)
 
 void (*as3_gc_malloc_lock)(bool take); /* as3.h */
 bool (*as3_gc_last_hook)(int step); /* as3.h */
-void (*as3_gc_last_done)(void);
 static bool lastInside;
 static bool tryOnly; /* as3_gc_try */
 /* the registers and the stack as they were when the block was asked for: what as3_gc_on_stack looks at. (The hook's own
@@ -1201,6 +1298,42 @@ NO_ASAN static bool words_name(const char *w, const char *end, uintptr_t lo, uin
 }
 static jmp_buf lastRegs;
 static const char *lastTop;
+/* What the stack's words name, a bit for every 256 bytes (many places share one): the stack is walked again only for a place whose bit is
+   set. Every picture of 3600 walked it: 16 % of that frame of 30 s (@embed_in_work) */
+#define SEEN_BITS 32768u
+static uint8_t stackSeen[SEEN_BITS / 8];
+static bool stackLooked;
+uint32_t as3_gc_stackWalks; /* as3.h */
+NO_ASAN static void words_seen(const char *w, const char *end)
+{
+	for (; w + sizeof(uintptr_t) <= end; w += sizeof(uintptr_t)) {
+		const uintptr_t k = (*(const uintptr_t *)(const void *)w >> 8) & (SEEN_BITS - 1);
+		stackSeen[k >> 3] |= (uint8_t)(1u << (k & 7));
+	}
+}
+static bool maybe_named(uintptr_t lo, uintptr_t hi)
+{
+	if (!stackLooked) {
+		stackLooked = true;
+		memset(stackSeen, 0, sizeof stackSeen);
+		words_seen((const char *)&lastRegs, (const char *)&lastRegs + sizeof lastRegs);
+		words_seen(lastTop, stackBase);
+		as3_gc_stackWalks++;
+	}
+	if (hi <= lo) {
+		return false;
+	}
+	const uintptr_t first = lo >> 8, last = (hi - 1) >> 8;
+	if (last - first >= SEEN_BITS) {
+		return true;
+	}
+	for (uintptr_t k = first; k <= last; k++) {
+		if (stackSeen[(k & (SEEN_BITS - 1)) >> 3] & (1u << (k & 7))) {
+			return true;
+		}
+	}
+	return false;
+}
 static bool last_room_made(int step)
 {
 	if (as3_gc_last_hook == NULL || lastInside || !as3_gc_enabled || inFinalizer) {
@@ -1210,6 +1343,7 @@ static bool last_room_made(int step)
 	setjmp(lastRegs);
 	lastTop = (const char *)(((uintptr_t)&here + sizeof(uintptr_t) - 1) & ~(uintptr_t)(sizeof(uintptr_t) - 1));
 	lastInside = true;
+	stackLooked = false;
 	bool made = as3_gc_last_hook(step);
 	lastInside = false;
 	lastTop = NULL;
@@ -1219,8 +1353,11 @@ static bool last_room_made(int step)
 /* as3.h */
 bool as3_gc_on_stack(const void *from, const void *to)
 {
-	return lastTop != NULL && stackBase != NULL &&
-		(words_name((const char *)&lastRegs, (const char *)&lastRegs + sizeof lastRegs, (uintptr_t)from, (uintptr_t)to) ||
+	if (lastTop == NULL || stackBase == NULL || !maybe_named((uintptr_t)from, (uintptr_t)to)) {
+		return false;
+	}
+	as3_gc_stackWalks++;
+	return (words_name((const char *)&lastRegs, (const char *)&lastRegs + sizeof lastRegs, (uintptr_t)from, (uintptr_t)to) ||
 			words_name(lastTop, stackBase, (uintptr_t)from, (uintptr_t)to));
 }
 
@@ -1242,7 +1379,7 @@ static bool over_limit(size_t bytes)
 	}
 	size_t held = bytes;
 	for (uint32_t i = 0; i < blockCount; i++) {
-		held += (blocks[i]->flags & GC_SMALL) != 0 ? 0 : BIGX + HDR + blocks[i]->size + TAIL;
+		held += (BLOCK(i)->flags & GC_SMALL) != 0 ? 0 : BIGX + HDR + BLOCK(i)->size + TAIL;
 	}
 	for (uint32_t i = 0; i < deadCount; i++) {
 		held += BIGX + HDR + dead[i]->size + TAIL;
@@ -1254,9 +1391,36 @@ static bool over_limit(size_t bytes)
 #endif
 }
 
+/* room in the index for one block more. `must`: with the collector's reserves, or OUT OF MEMORY */
+static void *gc_table_grow(void *p, size_t bytes, const char *what);
+static bool blocks_room(bool must)
+{
+	if (blockCount < blockCap) {
+		return true;
+	}
+	const size_t bytes = BLOCK_PIECE * sizeof(GcHeader *);
+	const uint32_t at = blockCap / BLOCK_PIECE;
+	if (at == BLOCK_PIECES) {
+		if (must) {
+			fprintf(stderr, "more than %u blocks outside the pool\n", (unsigned)blockCap);
+			abort();
+		}
+		return false;
+	}
+	GcHeader ***const made[2] = {&blockPiece[at], &sortedPiece[at]};
+	for (int k = 0; k < 2; k++) { /* (the first one stays when there is no room for the second: it is asked for again) */
+		if (*made[k] == NULL && (*made[k] = must ? gc_table_grow(NULL, bytes, "block index") : malloc(bytes)) == NULL) {
+			return false;
+		}
+	}
+	blockCap += BLOCK_PIECE;
+	return true;
+}
+
+/* (a block the index has no room for is one there is no room for: what is done to make some comes next, as for the block itself) */
 static char *big_calloc(size_t bytes)
 {
-	return as3_gc_failBig || over_limit(bytes) ? NULL : calloc(1, bytes);
+	return !blocks_room(false) || as3_gc_failBig || (as3_gc_failOver != 0 && bytes > as3_gc_failOver) || over_limit(bytes) ? NULL : calloc(1, bytes);
 }
 
 /* a big block from wherever there is room now; clear */
@@ -1296,9 +1460,7 @@ static void give_back_all(void)
 }
 
 static void mark(GcHeader *h);
-static GcHeader **survivors; /* the small young blocks a minor collection reached (mark) */
-static uint32_t survivorCount, survivorCap;
-static void list_push(GcHeader ***list, uint32_t *count, uint32_t *cap, GcHeader *h);
+static BlockList survivors; /* the small young blocks a minor collection reached (mark) */
 static size_t paceLastSince; /* as3_gc_safe_point: as3_gc_sinceLast at the last one (pacing an incremental collection) */
 /* the OLD heap's growth: blocks old at birth and young ones a minor collection kept. The pacing of a major marking
    counted every new byte: Snailiad makes ~90 KB a frame and keeps ~6 (Azahar, 2026-11-27), so its marking was
@@ -1311,9 +1473,10 @@ static size_t oldMade, paceLastOld;
 static size_t cycleOldAt;
 static uint32_t paceLiveKB;
 uint32_t as3_gc_lastFloatKB, as3_gc_lastBeginKB; /* the last collection: what was made while it marked; the bytes made before it began */
-static uint32_t drop_dead(GcHeader **list, uint32_t n);
+static void work_drop_dead(void);
 static GcHeader **fresh; /* the incremental marking's blocks made during it (defined with born) */
 static uint32_t freshCount, freshCap;
+static WorkPiece *freshAside;
 static void born(GcHeader *h);
 static inline void nursery_note(GcHeader *h, unsigned flags);
 static void minor_collect(bool safePoint);
@@ -1326,24 +1489,25 @@ static void incremental_step(size_t budget, bool safePoint, uint32_t maxMs);
 #define STRESS_STEP_WORDS 64u
 
 /* the weak cells (AS3_GC_WEAK): cleared after each mark when what they point to was not reached */
-static GcHeader **weakCells;
-static uint32_t weakCount, weakCap;
+static AS3_PLAIN GcHeader **weakPiece[BLOCK_PIECES]; /* in pieces, as the block index */
+#define WEAK(i) (weakPiece[(i) / BLOCK_PIECE][(i) % BLOCK_PIECE])
+static uint32_t weakCount;
 
 static void weak_add(GcHeader *h)
 {
-	if (weakCount == weakCap) {
-		uint32_t cap = weakCap ? weakCap * 2 : 256;
-		GcHeader **grown = as3_gc_failTables ? NULL : realloc(weakCells, cap * sizeof *grown);
-		if (grown == NULL) {
-			/* not in the list: a STRONG cell (its target kept, as for a strong reference). It was neither
-			   cleared nor followed: its target was freed and NativeWeak_get handed out the freed block
-			   (code scan KS-48) */
-			h->flags &= ~AS3_GC_WEAK;
-			return;
-		}
-		weakCells = grown, weakCap = cap;
+	const uint32_t piece = weakCount / BLOCK_PIECE;
+	if (piece < BLOCK_PIECES && weakPiece[piece] == NULL && !as3_gc_failTables) {
+		weakPiece[piece] = malloc(BLOCK_PIECE * sizeof(GcHeader *));
 	}
-	weakCells[weakCount++] = h;
+	if (piece == BLOCK_PIECES || weakPiece[piece] == NULL) {
+		/* not in the list: a STRONG cell (its target kept, as for a strong reference). It was neither
+		   cleared nor followed: its target was freed and NativeWeak_get handed out the freed block
+		   (code scan KS-48) */
+		h->flags &= ~AS3_GC_WEAK;
+		return;
+	}
+	WEAK(weakCount) = h;
+	weakCount++;
 }
 
 /* Memory kept back for the collector itself: when an allocation fails, the collection that could free
@@ -1396,7 +1560,7 @@ static void reserve_take(void)
    old one still lives, and a minor collection inside PlayState_setup could not grow its list (abort in
    mark, Azahar, 2026-12-02, @gc_table_reserve). Only when there is no room even then: OUT OF MEMORY in
    the log, then abort. */
-static void *gc_table_grow(void *p, size_t bytes, const char *what)
+static void *gc_table_try(void *p, size_t bytes)
 {
 	void *grown = as3_gc_tablesNeedReserve && (reserveHeld || tableReserveHeld) ? NULL : realloc(p, bytes);
 	if (grown == NULL && reserveHeld) {
@@ -1409,6 +1573,16 @@ static void *gc_table_grow(void *p, size_t bytes, const char *what)
 		tableReserveHeld = 0;
 		grown = realloc(p, bytes);
 	}
+	return grown;
+}
+
+static void *gc_table_grow(void *p, size_t bytes, const char *what)
+{
+	if (as3_gc_tableMost && bytes > as3_gc_tableMost) {
+		printf("the collector's %s asked for %lu bytes in one piece\n", what, (unsigned long)bytes);
+		abort();
+	}
+	void *grown = gc_table_try(p, bytes);
 	if (grown == NULL) {
 		char line[160];
 		snprintf(line, sizeof line, "OUT OF MEMORY: the collector's %s could not grow to %lu KB", what,
@@ -1421,6 +1595,141 @@ static void *gc_table_grow(void *p, size_t bytes, const char *what)
 	}
 	return grown;
 }
+
+/* one of the collector's lists of blocks with room for more. Twice the size when malloc has that, else a quarter more, else a
+   little: twice a 256 KB list asked for 512 KB in one piece, and Happy Wheels ended there with 5 MB free in holes
+   (Azahar, 2026-12-23, @gc_list_pieces). `must`: with the reserves then, or OUT OF MEMORY */
+static bool list_grow(GcHeader ***list, uint32_t *cap, uint32_t first, bool must, const char *what)
+{
+	const uint32_t steps[3] = { *cap ? *cap : first, *cap / 4, 256 };
+	for (int i = 0; i < 3; i++) {
+		size_t bytes = ((size_t)*cap + steps[i]) * sizeof **list;
+		if (steps[i] == 0 || (as3_gc_tablesNeedReserve && (reserveHeld || tableReserveHeld)) || (as3_gc_tableMost && bytes > as3_gc_tableMost)) {
+			continue;
+		}
+		GcHeader **grown = realloc(*list, bytes);
+		if (grown != NULL) {
+			*list = grown, *cap += steps[i];
+			return true;
+		}
+	}
+	if (must) {
+		uint32_t more = *cap ? *cap / 4 + 256 : first;
+		*list = gc_table_grow(*list, ((size_t)*cap + more) * sizeof **list, what);
+		*cap += more;
+	}
+	return must;
+}
+
+/* THE MARKING'S WORK IN PIECES. How many blocks wait to be scanned depends on the program (a chain holds one, a large Array
+   all of its own), and one list for them had to be one piece of memory, asked for when memory is short: that is when a
+   collection runs. The list stops growing at WORK_MOST; what it has no room for waits in pieces of 4 KB, which fit in the holes. */
+#define WORK_MOST 16384u
+
+static WorkPiece *spareTake; /* pieces kept for the next list, SPARE_PIECES at most: a minor collection a frame fills and empties some */
+static uint32_t spareTakes;
+#define SPARE_PIECES 16u
+
+static void list_push(BlockList *list, GcHeader *h)
+{
+	WorkPiece *p = list->last;
+	if (p == NULL || p->n == WORK_PIECE) {
+		if (spareTake != NULL) {
+			p = spareTake;
+			spareTake = p->next;
+			spareTakes--;
+		} else {
+			p = gc_table_grow(NULL, sizeof *p, "block list");
+		}
+		p->n = 0;
+		p->next = NULL;
+		if (list->last != NULL) {
+			list->last->next = p;
+		} else {
+			list->first = p;
+		}
+		list->last = p;
+	}
+	p->h[p->n++] = h;
+	list->count++;
+}
+
+static void list_clear(BlockList *list)
+{
+	for (WorkPiece *p = list->first; p != NULL;) {
+		WorkPiece *next = p->next;
+		if (spareTakes < SPARE_PIECES) {
+			p->next = spareTake;
+			spareTake = p;
+			spareTakes++;
+		} else {
+			free(p);
+		}
+		p = next;
+	}
+	*list = (BlockList){NULL, NULL, 0};
+}
+
+static bool list_replace(BlockList *list, const GcHeader *from, GcHeader *to)
+{
+	bool found = false;
+	EACH_BLOCK(list) {
+		if (PIECE_BLOCK == from) {
+			PIECE_BLOCK = to, found = true;
+		}
+	}
+	return found;
+}
+
+static void list_remove(BlockList *list, const GcHeader *h)
+{
+	for (WorkPiece *p = list->first; p != NULL; p = p->next) {
+		uint32_t n = 0;
+		for (uint32_t i = 0; i < p->n; i++) {
+			if (p->h[i] != h) {
+				p->h[n++] = p->h[i];
+			}
+		}
+		list->count -= p->n - n;
+		p->n = n;
+	}
+}
+
+static void put_aside(WorkPiece **aside, GcHeader **from, uint32_t n)
+{
+	while (n > 0) {
+		WorkPiece *p = gc_table_grow(NULL, sizeof *p, "marking list");
+		p->n = n < WORK_PIECE ? n : WORK_PIECE;
+		n -= p->n;
+		memcpy(p->h, from + n, p->n * sizeof *from);
+		p->next = *aside;
+		*aside = p;
+	}
+}
+
+static void drop_pieces(WorkPiece **aside)
+{
+	while (*aside != NULL) {
+		WorkPiece *p = *aside;
+		*aside = p->next;
+		free(p);
+	}
+}
+
+/* room for one more in a work list: it grows, or its last half goes aside */
+static void work_full(GcHeader ***list, uint32_t *count, uint32_t *cap, uint32_t first, WorkPiece **aside)
+{
+	if (*cap < WORK_MOST && list_grow(list, cap, first, *cap < WORK_PIECE, "marking list")) {
+		return;
+	}
+	*count = *cap / 2;
+	put_aside(aside, *list + *count, *cap - *count);
+}
+
+/* did the last collection forced by a big block free less than this? (the ladder of a big block) */
+static bool forcedPoor;
+#define FORCED_LITTLE_KB 3072u
+#define FORCED_AGAIN (8u << 20)
 
 /* RUSH: memory ran short in an incremental program (no room for a pool chunk or a large block). Ending
    the collection at once in this frame was a pause of 150-450 ms every few seconds (Snailiad in Mare
@@ -1536,7 +1845,7 @@ static void out_of_memory(size_t size)
 		uint32_t site[TOP] = {0}, count[TOP] = {0};
 		size_t bytes[TOP] = {0};
 		for (uint32_t i = 0; i < blockCount; i++) {
-			GcHeader *h = blocks[i];
+			GcHeader *h = BLOCK(i);
 			int k = 0;
 			while (k < TOP && count[k] != 0 && site[k] != h->site)
 				k++;
@@ -1615,32 +1924,67 @@ static void alloc_checks(void)
 }
 
 #define LITTLE_MADE (2u << 20) /* so little since the last collection: another one is for later */
-static const int lastSteps[] = {3, 0, 2, 2, 2, 1}; /* (3: no work at all; step 2 more than once: the first pictures packed make room to pack the next ones) */
+static const int lastSteps[] = {3, 0, 2, 2, 2, 1, 4, 4, 4, 4, 4, 4}; /* (4: the pictures the program made go to the card, a few megabytes a time; 3: no work at all; step 2 more than once: the first pictures packed make room to pack the next ones) */
+/* The steps were needed AGAIN AND AGAIN, with little made between: what they give is a drop in the sea, so the step that gives much comes
+   first, without a collection before it (@gc_last_again). Battle Panic packed one picture ten thousand times in a frame of 115 s (Azahar,
+   64 MB, 2026-12-24) */
+#define STEPS_WINDOW ((size_t)4 << 20)
+static bool steps_again(void)
+{
+	static size_t windowAt;
+	static uint32_t times;
+	if (as3_allocated - windowAt > STEPS_WINDOW) {
+		windowAt = as3_allocated;
+		times = 0;
+	}
+	return ++times > 3 && last_room_made(4);
+}
+
 #ifdef GC_POOL
+/* A SMALL BLOCK ALONE IN A HOLE, when the pool has no room: a chunk needs 16 KB at an address of 16 KB, and a heap in holes below 32 KB has
+   none: Battle Panic ended, OUT OF MEMORY for 2184 bytes, with 9.7 MB free (Azahar, 64 MB, 2026-12-24, @gc_pool_holes). Not when the
+   blocks' index has no room for it */
+static char *hole_for(size_t size)
+{
+	const size_t bytes = BIGX + HDR + size + TAIL;
+	if (!poolDry && !tryOnly) {
+		return NULL;
+	}
+	if (poolDry && holesLeft < bytes) {
+		poolDry = false;
+		return NULL;
+	}
+	char *base = blockCount < blockCap || blocks_room(false) ? big_calloc(bytes) : NULL;
+	if (base != NULL && poolDry) {
+		holesLeft -= bytes;
+	}
+	return base;
+}
+
 /* no room for the pool either: the pictures go for a small block as they do for a large one. Before 2026-12-23 the program ended here with
-   megabytes of pictures that could have been read again */
-static GcHeader *pool_last(size_t size, bool young)
+   megabytes of pictures that could have been read again. A block of the pool, or NULL and *alone: in a hole */
+static GcHeader *pool_last(size_t size, bool young, char **alone)
 {
 	GcHeader *s = NULL;
-	bool again = false; /* what step 1 let go of is to be made again */
-	for (size_t k = 0; s == NULL && k < sizeof lastSteps / sizeof *lastSteps; k++) {
+	for (size_t k = 0; s == NULL && *alone == NULL && k < sizeof lastSteps / sizeof *lastSteps; k++) {
 		if (!last_room_made(lastSteps[k])) {
 			continue;
 		}
-		again = lastSteps[k] == 1;
+		if (lastSteps[k] == 4) { /* (their blocks went back at once) */
+			give_back_all();
+			if ((s = pool_alloc(size, young && as3_gc_remembering)) != NULL) {
+				break;
+			}
+		}
 		as3_gc_cause = "no room for a pool chunk, pictures given away";
 		as3_gc_collect();
 		give_back_all();
 		s = pool_alloc(size, young && as3_gc_remembering);
+		if (s == NULL && holes_open()) {
+			*alone = hole_for(size);
+		}
 	}
-	if (s != NULL && again && as3_gc_last_done != NULL) {
-		pool_free(s); /* (the reading below may collect, and nothing holds this one yet) */
-		lastInside = true;
-		as3_gc_last_done();
-		lastInside = false;
-		s = pool_alloc(size, young && as3_gc_remembering);
-	}
-	if (s == NULL) {
+	if (s == NULL && *alone == NULL && (*alone = big_calloc(BIGX + HDR + size + TAIL)) == NULL) { /* (the last bytes, whatever they were kept for) */
 		out_of_memory(size);
 	}
 	return s;
@@ -1649,6 +1993,7 @@ static GcHeader *pool_last(size_t size, bool young)
 
 void *as3_gc_alloc(size_t size, unsigned flags)
 {
+	char *base = NULL;
 	/* the tests' stresses and the in-frame checks behind one test each: every allocation passes here (2026-12-10) */
 	if ((as3_gc_minorStress | as3_gc_stress) != 0) {
 		alloc_stress();
@@ -1668,10 +2013,17 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		if (s == NULL && rush()) {
 			s = pool_alloc(size, young && as3_gc_remembering);
 		}
-		if (s == NULL && tryOnly) {
+		if (s == NULL && (poolDry || tryOnly) && (base = hole_for(size)) == NULL && tryOnly) {
 			return NULL;
 		}
-		if (s == NULL) {
+		if (s == NULL && base == NULL && steps_again()) {
+			give_back_all();
+			s = pool_alloc(size, young && as3_gc_remembering);
+			if (s == NULL && holes_open()) {
+				base = hole_for(size);
+			}
+		}
+		if (s == NULL && base == NULL) {
 			reserve_give_up();
 			if (as3_gc_enabled) {
 				as3_gc_cause = "no room for a pool chunk";
@@ -1679,9 +2031,15 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 			}
 			give_back_all();
 			s = pool_alloc(size, young && as3_gc_remembering);
+			if (s == NULL) {
+				base = holes_open() ? hole_for(size) : NULL;
+			}
 		}
-		if (s == NULL) {
-			s = pool_last(size, young);
+		if (s == NULL && base == NULL) {
+			s = pool_last(size, young, &base);
+		}
+		if (base != NULL) {
+			goto alone;
 		}
 		s->size = size;
 #ifdef AS3_ALLOC_STATS
@@ -1744,7 +2102,7 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 			static int shown;
 			/* the 4-8 KB ones (strings, lists), or exactly the size AS3_BIG_ONLY names, however large */
 			const char *only = getenv("AS3_BIG_ONLY");
-			if (as3_gc_stackHook != NULL && (only != NULL ? size == (size_t)atol(only) : size < 8192) && shown++ < 20) {
+			if (as3_gc_stackHook != NULL && (only != NULL ? size == (size_t)atol(only) : size < 8192) && shown++ < (only != NULL ? 2000 : 20)) {
 				as3_gc_stackHook(); /* the PC runner: where it was asked (platform/host/sampler.c) */
 			}
 #endif
@@ -1755,7 +2113,7 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		out_of_memory(size);
 	}
 	size_t bytes = BIGX + HDR + size + TAIL;
-	char *base = spare_take(bytes, 0, false, AS3_GC_HUGE);
+	base = spare_take(bytes, 0, false, AS3_GC_HUGE);
 	if (base != NULL) {
 		memset(base, 0, bytes);
 	} else {
@@ -1806,22 +2164,43 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 				base = big_room(bytes);
 			}
 		}
+		/* THE LAST FORCED COLLECTION FOUND LITTLE, and not much was made since: the pictures out of sight first, a collection only
+		   when that is not enough. Relic of War, full of live objects, collected three times in every frame of a battle, 290 ms
+		   each, for blocks of pictures it reads again and again: one frame a second (Azahar, 64 MB, 2026-12-23) */
+		if (base == NULL && steps_again()) {
+			give_back_all();
+			base = big_room(bytes);
+		}
+		if (base == NULL && as3_gc_enabled && forcedPoor && as3_gc_sinceLast < FORCED_AGAIN) {
+			for (size_t k = 0; base == NULL && k < sizeof lastSteps / sizeof *lastSteps; k++) {
+				if (lastSteps[k] != 4 && last_room_made(lastSteps[k])) {
+					give_back_all();
+					base = big_room(bytes);
+				}
+			}
+		}
 		if (base == NULL) {
 			if (as3_gc_enabled) {
 				as3_gc_cause = "no room for a big block";
 				as3_gc_collect();
+				forcedPoor = as3_gc_lastFreedKB < FORCED_LITTLE_KB;
 			}
 			give_back_all();
 			base = big_room(bytes);
 		}
-		bool again = false; /* what step 1 let go of is to be made again */
 		for (size_t k = 0; base == NULL && k < sizeof lastSteps / sizeof *lastSteps; k++) {
 			int step = lastSteps[k];
+			if (step == 4 && (base = spare_take(bytes, 0, true, 0)) != NULL) { /* (nothing to write for a block that has room there) */
+				memset(base, 0, bytes);
+				break;
+			}
 			if (!last_room_made(step)) {
 				continue;
 			}
-			again = step == 1;
-			if ((step == 2 || step == 3) && (base = big_room(bytes)) != NULL) {
+			if (step == 4) {
+				give_back_all();
+			}
+			if (step >= 2 && (base = big_room(bytes)) != NULL) {
 				break; /* (the pixels of the packed ones went back at once) */
 			}
 			as3_gc_cause = "no room for a big block, pictures given away";
@@ -1835,18 +2214,13 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		if (base == NULL) {
 			out_of_memory(size);
 		}
-		if (again && as3_gc_last_done != NULL) {
-			lastInside = true;
-			as3_gc_last_done();
-			lastInside = false;
-		}
 	}
-	GcHeader *h = (GcHeader *)(base + BIGX);
-	if (blockCount == blockCap) {
-		uint32_t cap = blockCap ? blockCap * 2 : 4096;
-		GcHeader **grown = gc_table_grow(blocks, cap * sizeof *grown, "block index");
-		blocks = grown, blockCap = cap;
-	}
+	GcHeader *h;
+#ifdef GC_POOL
+alone:
+#endif
+	h = (GcHeader *)(base + BIGX);
+	blocks_room(true);
 	h->size = (uint32_t)size;
 #ifdef AS3_ALLOC_STATS
 	h->site = as3_alloc_site;
@@ -1864,7 +2238,8 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 	memset(payload(h) + size, CANARY, TAIL);
 #endif
 	big_of(h)->index = blockCount;
-	blocks[blockCount++] = h;
+	BLOCK(blockCount) = h;
+	blockCount++;
 #ifdef AS3_GC_PROBE
 	h->flags |= GC_YOUNG;
 	probeBlocks++, probeBytes += size, probeBig++, probeBigBytes += size;
@@ -1890,18 +2265,23 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 }
 
 /* as3.h */
-void *as3_gc_try(size_t size, bool atomic)
+void *as3_gc_tryAs(size_t size, unsigned flags)
 {
 	tryOnly = true;
-	void *p = as3_gc_alloc(size, atomic ? AS3_GC_ATOMIC : 0);
+	void *p = as3_gc_alloc(size, flags);
 	tryOnly = false;
 	return p;
+}
+void *as3_gc_try(size_t size, bool atomic)
+{
+	return as3_gc_tryAs(size, atomic ? AS3_GC_ATOMIC : 0);
 }
 
 static void unlist(GcHeader *h)
 {
-	GcHeader *last = blocks[--blockCount];
-	blocks[big_of(h)->index] = last;
+	blockCount--;
+	GcHeader *last = BLOCK(blockCount);
+	BLOCK(big_of(h)->index) = last;
 	big_of(last)->index = big_of(h)->index;
 }
 
@@ -2025,7 +2405,7 @@ void *as3_gc_grow(void *p, size_t size)
 			GcHeader *g = (GcHeader *)(base + BIGX);
 			memset(payload(g) + old, 0, size - old);
 			g->size = (uint32_t)size;
-			blocks[big_of(g)->index] = g;
+			BLOCK(big_of(g)->index) = g;
 			if (as3_gc_nursery) {
 				nursery_moved(h, g);
 			}
@@ -2134,9 +2514,7 @@ bool as3_gc_doomed(const void *p)
 
 /* the young pool blocks given a finalizer since the last minor collection: it runs their finalizers when they
    die (minor_collect), before it frees big blocks they may point to, not later in a lazy sweep */
-static GcHeader **youngFinal;
-static uint32_t youngFinalCount, youngFinalCap;
-static void list_push(GcHeader ***list, uint32_t *count, uint32_t *cap, GcHeader *h);
+static BlockList youngFinal;
 
 void as3_gc_set_finalizer(void *p, void (*finalize)(void *))
 {
@@ -2156,10 +2534,11 @@ void as3_gc_set_finalizer(void *p, void (*finalize)(void *))
 		final_take(p);
 		h->flags &= ~GC_FINAL;
 	}
-	if (finalize != NULL && final_put(p, finalize)) {
+	if (finalize != NULL) {
+		final_put(p, finalize);
 		h->flags |= GC_FINAL;
 		if (h->flags & GC_YOUNG) {
-			list_push(&youngFinal, &youngFinalCount, &youngFinalCap, h);
+			list_push(&youngFinal, h);
 		}
 	}
 }
@@ -2199,7 +2578,6 @@ void as3_gc_set_stack_base(const void *base)
 
 /* ---- marking -------------------------------------------------------------------------------- */
 
-static GcHeader **sorted;     /* blocks by address, for the lookup of a candidate pointer */
 static uint32_t sortedCount;  /* ... how many (blockCount grows while a marking goes on, the index does not) */
 /* the blocks in the third place (as3.h as3_gc_spare_alloc) are after them in `sorted`, by address too. That memory is
    hundreds of MB away from the heap: in one index with the others, its pages would hold many blocks each */
@@ -2227,29 +2605,58 @@ static uint32_t *pageFirst;
 static uint32_t pageCount;
 static GcHeader **todo;       /* blocks reached but not scanned yet */
 static uint32_t todoCount, todoCap;
+static WorkPiece *todoAside;  /* more of them (work_full) */
 
-static int by_address(const void *a, const void *b)
+#define PIECE_AT(table, i) ((table)[(i) / BLOCK_PIECE][(i) % BLOCK_PIECE])
+/* n blocks of a table in pieces from `from` on, by address, without any memory: a heap sort */
+static void heap_sift(GcHeader ***table, uint32_t from, uint32_t at, uint32_t n)
 {
-	uintptr_t x = (uintptr_t)*(GcHeader *const *)a, y = (uintptr_t)*(GcHeader *const *)b;
-	return x < y ? -1 : x > y;
+	for (uint32_t child; (child = at * 2 + 1) < n; at = child) {
+		child += child + 1 < n && PIECE_AT(table, from + child) < PIECE_AT(table, from + child + 1);
+		GcHeader *h = PIECE_AT(table, from + at);
+		if (h >= PIECE_AT(table, from + child)) {
+			return;
+		}
+		PIECE_AT(table, from + at) = PIECE_AT(table, from + child);
+		PIECE_AT(table, from + child) = h;
+	}
+}
+
+static void heap_sort(GcHeader ***table, uint32_t from, uint32_t n)
+{
+	for (uint32_t i = n / 2; i-- > 0;) {
+		heap_sift(table, from, i, n);
+	}
+	for (uint32_t k = n; k-- > 1;) {
+		GcHeader *h = PIECE_AT(table, from);
+		PIECE_AT(table, from) = PIECE_AT(table, from + k);
+		PIECE_AT(table, from + k) = h;
+		heap_sift(table, from, 0, k);
+	}
 }
 
 /* blocks by address: a radix sort (12 bits per pass over the offset from the lowest block). qsort of
    150 000 blocks took 0.2 to 2.2 SECONDS on the 3DS (a collection pause the player sees); this is a
    few passes over the array. Falls back to qsort when there is no memory for the second array. */
-static void sort_by_address(GcHeader **a, uint32_t n)
+static void sort_by_address(uint32_t from, uint32_t n) /* of `sorted` */
 {
 	if (n < 2) {
 		return;
 	}
-	GcHeader **tmp = malloc((size_t)n * sizeof *tmp);
-	if (tmp == NULL) {
-		qsort(a, n, sizeof *a, by_address);
-		return;
+	static AS3_PLAIN GcHeader **tmpPiece[BLOCK_PIECES];
+	const uint32_t pieces = (n + BLOCK_PIECE - 1) / BLOCK_PIECE;
+	for (uint32_t k = 0; k < pieces; k++) {
+		if ((tmpPiece[k] = as3_gc_failTables ? NULL : malloc(BLOCK_PIECE * sizeof(GcHeader *))) == NULL) {
+			while (k-- > 0) {
+				free(tmpPiece[k]);
+			}
+			heap_sort(sortedPiece, from, n);
+			return;
+		}
 	}
-	uintptr_t lo = (uintptr_t)a[0], hi = lo;
+	uintptr_t lo = (uintptr_t)SORTED(from), hi = lo;
 	for (uint32_t i = 1; i < n; i++) {
-		uintptr_t v = (uintptr_t)a[i];
+		uintptr_t v = (uintptr_t)SORTED(from + i);
 		lo = v < lo ? v : lo;
 		hi = v > hi ? v : hi;
 	}
@@ -2258,34 +2665,41 @@ static void sort_by_address(GcHeader **a, uint32_t n)
 	   collection in Kingdom, 2026-11-21) */
 	uintptr_t any = 0;
 	for (uint32_t i = 0; i < n; i++)
-		any |= (uintptr_t)a[i] - lo;
+		any |= (uintptr_t)SORTED(from + i) - lo;
 	unsigned low = 0;
 	while (low < 8 && any != 0 && ((any >> low) & 1) == 0)
 		low++;
 	uintptr_t range = (hi - lo) >> low;
-	static uint32_t count[4096];
-	AS3_SKIP_ROOT_ONCE(count);
-	GcHeader **src = a, **dst = tmp;
+	static AS3_PLAIN uint32_t count[4096];
+	GcHeader ***src = sortedPiece, ***dst = tmpPiece;
+	uint32_t s0 = from, d0 = 0; /* where each begins */
 	unsigned width = (unsigned)(sizeof(uintptr_t) * 8);
 	for (unsigned shift = low; shift < width && (shift == low || (range >> (shift - low)) != 0); shift += 12) {
 		memset(count, 0, sizeof count);
 		for (uint32_t i = 0; i < n; i++)
-			count[(((uintptr_t)src[i] - lo) >> shift) & 4095]++;
+			count[(((uintptr_t)PIECE_AT(src, s0 + i) - lo) >> shift) & 4095]++;
 		uint32_t sum = 0;
 		for (int k = 0; k < 4096; k++) {
 			uint32_t c = count[k];
 			count[k] = sum;
 			sum += c;
 		}
-		for (uint32_t i = 0; i < n; i++)
-			dst[count[(((uintptr_t)src[i] - lo) >> shift) & 4095]++] = src[i];
-		GcHeader **swap = src;
+		for (uint32_t i = 0; i < n; i++) {
+			GcHeader *h = PIECE_AT(src, s0 + i);
+			const uint32_t to = d0 + count[(((uintptr_t)h - lo) >> shift) & 4095]++;
+			PIECE_AT(dst, to) = h;
+		}
+		GcHeader ***swap = src;
+		const uint32_t swap0 = s0;
 		src = dst, dst = swap;
+		s0 = d0, d0 = swap0;
 	}
-	if (src != a) {
-		memcpy(a, src, (size_t)n * sizeof *a);
+	for (uint32_t i = 0; src != sortedPiece && i < n; i++) {
+		SORTED(from + i) = PIECE_AT(src, s0 + i);
 	}
-	free(tmp);
+	for (uint32_t k = 0; k < pieces; k++) {
+		free(tmpPiece[k]);
+	}
 }
 
 /* ... among sorted[lo..hi), and the one before lo (a block that begins on an earlier page) */
@@ -2293,7 +2707,7 @@ static inline GcHeader *find_among(uintptr_t v, uint32_t lo, uint32_t hi)
 {
 	while (lo < hi) { /* the last block that starts at or before v */
 		uint32_t mid = (lo + hi) / 2;
-		if ((uintptr_t)payload(sorted[mid]) <= v) {
+		if ((uintptr_t)payload(SORTED(mid)) <= v) {
 			lo = mid + 1;
 		} else {
 			hi = mid;
@@ -2302,7 +2716,7 @@ static inline GcHeader *find_among(uintptr_t v, uint32_t lo, uint32_t hi)
 	if (lo == 0) {
 		return NULL;
 	}
-	GcHeader *h = sorted[lo - 1];
+	GcHeader *h = SORTED(lo - 1);
 	uintptr_t start = (uintptr_t)payload(h);
 	return v >= start && v < start + h->size + (h->size == 0) && big_of(h)->magic == GC_LIVE ? h : NULL;
 }
@@ -2366,7 +2780,7 @@ static void mark(GcHeader *h)
 	if (markBit == GC_MINOR) {
 		/* a minor collection: its small survivors are listed (made old without sweeping their chunks) */
 		if (h->flags & GC_SMALL) {
-			list_push(&survivors, &survivorCount, &survivorCap, h);
+			list_push(&survivors, h);
 		}
 	} else if (markBit == GC_VMARK && minorVerify) {
 		/* a young block the minor collection did not keep, reached from a block that lives */
@@ -2387,9 +2801,7 @@ static void mark(GcHeader *h)
 		return;
 	}
 	if (todoCount == todoCap) {
-		uint32_t cap = todoCap ? todoCap * 2 : 1024;
-		GcHeader **grown = gc_table_grow(todo, cap * sizeof *grown, "marking list");
-		todo = grown, todoCap = cap;
+		work_full(&todo, &todoCount, &todoCap, 1024, &todoAside);
 	}
 	todo[todoCount++] = h;
 }
@@ -2567,6 +2979,22 @@ static void scan_block(GcHeader *h)
 static GcHeader *partBlock;
 static size_t partOff;
 
+/* is there a block in todo? A piece put aside comes back when it is empty */
+static bool todo_more(void)
+{
+	while (todoCount == 0 && todoAside != NULL) {
+		if (todoCap < WORK_PIECE) {
+			list_grow(&todo, &todoCap, 1024, true, "marking list");
+		}
+		WorkPiece *p = todoAside;
+		todoAside = p->next;
+		memcpy(todo, p->h, p->n * sizeof *todo);
+		todoCount = p->n;
+		free(p);
+	}
+	return todoCount > 0;
+}
+
 /* blocks from todo until about `budget` words were scanned; true: nothing is left */
 static uint32_t drainDeadline; /* incremental_step: stop at this time (now_ms) as well; 0 = no limit */
 
@@ -2576,7 +3004,7 @@ static bool drain(size_t budget)
 	uint32_t pieces = 0;
 	for (;;) {
 		if (drainDeadline != 0 && (++pieces & 7u) == 0 && (int32_t)(now_ms() - drainDeadline) >= 0) {
-			return partBlock == NULL && todoCount == 0;
+			return partBlock == NULL && todoCount == 0 && todoAside == NULL;
 		}
 		if (partBlock != NULL) {
 			/* a large block a slice at a time: one Array of Snailiad's world map is 2 MB, one step of 50 ms
@@ -2605,11 +3033,11 @@ static bool drain(size_t budget)
 				partBlock = NULL;
 			}
 			if (cycleWork - start >= budget) {
-				return partBlock == NULL && todoCount == 0;
+				return partBlock == NULL && todoCount == 0 && todoAside == NULL;
 			}
 			continue;
 		}
-		if (todoCount == 0) {
+		if (todoCount == 0 && !todo_more()) {
 			return true;
 		}
 		if (cycleWork - start >= budget) {
@@ -2998,7 +3426,7 @@ static void probe_count(void)
 	}
 	uint64_t kept = 0, keptBytes = 0, dirty = 0, dirtyBytes = 0, oldLive = 0, rootBytes = 0;
 	for (uint32_t i = 0; i < blockCount; i++)
-		probe_block(blocks[i], &kept, &keptBytes, &dirty, &dirtyBytes, &oldLive);
+		probe_block(BLOCK(i), &kept, &keptBytes, &dirty, &dirtyBytes, &oldLive);
 #ifdef GC_POOL
 	for (uint32_t ci = 0; ci < chunkCount; ci++)
 		for (uint32_t i = 0; i < chunks[ci]->slots; i++) {
@@ -3015,7 +3443,7 @@ static void probe_count(void)
 	}
 #endif
 	for (uint32_t i = 0; i < blockCount; i++)
-		blocks[i]->flags &= ~GC_YOUNG;
+		BLOCK(i)->flags &= ~GC_YOUNG;
 	for (int i = 0; i < rootCount; i++)
 		rootBytes += (uint64_t)(roots[i].end - roots[i].start);
 	probeWindows++;
@@ -3064,8 +3492,8 @@ static void probe_count(void)
 }
 #endif
 
-static bool build_index(void);
-static bool mark_begin(bool incremental)
+static GC_NOINLINE void build_index(void);
+static void mark_begin(bool incremental)
 {
 	cycleT0 = now_ms();
 #ifdef GC_POOL
@@ -3077,51 +3505,50 @@ static bool mark_begin(bool incremental)
 	as3_gc_check_all("collection");
 	empty_quarantine("collection");
 #endif
-	if (!build_index()) {
-		return false; /* no room to collect: try again later */
-	}
+	build_index();
 	if (incremental) {
 		as3_gc_marking = true;
 	}
 	todoCount = 0;
+	drop_pieces(&todoAside);
 	partBlock = NULL;
 	scan_roots();
-	return true;
 }
 
 /* the big blocks by address (find), and the address range of all blocks */
-static bool build_index(void)
+static GC_NOINLINE void build_index(void)
 {
-	sorted = malloc((blockCount + 1) * sizeof *sorted);
-	if (sorted == NULL) {
-		return false;
+	for (uint32_t i = 0; i < blockCount; i += BLOCK_PIECE) {
+		memcpy(sortedPiece[i / BLOCK_PIECE], blockPiece[i / BLOCK_PIECE], (blockCount - i < BLOCK_PIECE ? blockCount - i : BLOCK_PIECE) * sizeof(GcHeader *));
 	}
-	memcpy(sorted, blocks, blockCount * sizeof *sorted);
 	sortedCount = blockCount;
 	spareCount = 0;
 	if (spareHeld > 0) { /* (none in most games) */
 		for (uint32_t i = 0; i < sortedCount;) {
-			GcHeader *h = sorted[i];
+			GcHeader *h = SORTED(i);
 			if (spare_has(big_of(h))) {
-				sorted[i] = sorted[--sortedCount];
-				sorted[sortedCount] = h;
+				sortedCount--;
+				SORTED(i) = SORTED(sortedCount);
+				SORTED(sortedCount) = h;
 				spareCount++;
 			} else {
 				i++;
 			}
 		}
-		sort_by_address(sorted + sortedCount, spareCount);
+		sort_by_address(sortedCount, spareCount);
 	}
-	sort_by_address(sorted, sortedCount);
+	sort_by_address(0, sortedCount);
 	as3_gc_lastBlocks = blockCount;
 #ifdef GC_POOL
 	as3_gc_lastBlocks += poolLive;
 #endif
 	cycleSortedMs = now_ms();
 	if (sortedCount > 0) {
-		lowest = (uintptr_t)sorted[0]; /* its header, not its payload: these are globals, and the collector scans those: the block at the lowest
+		lowest = (uintptr_t)SORTED(0); /* its header, not its payload: these are globals, and the collector scans those: the block at the lowest
 		                                  address, and all it points to, was never freed (@heap_region, 2026-12-03) */
-		highest = (uintptr_t)payload(sorted[sortedCount - 1]) + sorted[sortedCount - 1]->size + 1;
+		const GcHeader *top = SORTED(sortedCount - 1);
+		highest = (uintptr_t)top + top->size + HDR + 1; /* (its payload's address by itself stayed in the caller's frame, where the scan of the
+		                                                   stack found it: this block was never freed, @font_pixels) */
 	} else {
 		lowest = UINTPTR_MAX, highest = 0;
 	}
@@ -3136,13 +3563,13 @@ static bool build_index(void)
 		uint32_t j = 0;
 		for (uint32_t k = 0; k <= pageCount; k++) {
 			uintptr_t pageStart = largeLo + ((uintptr_t)k << pageShift);
-			while (j < sortedCount && (uintptr_t)payload(sorted[j]) < pageStart)
+			while (j < sortedCount && (uintptr_t)payload(SORTED(j)) < pageStart)
 				j++;
 			pageFirst[k] = j;
 		}
 	}
 	if (spareCount > 0) {
-		GcHeader *first = sorted[sortedCount], *last = sorted[sortedCount + spareCount - 1];
+		GcHeader *first = SORTED(sortedCount), *last = SORTED(sortedCount + spareCount - 1);
 		spareLo = (uintptr_t)first; /* (its header: see lowest) */
 		spareHi = (uintptr_t)payload(last) + last->size + 1;
 		lowest = spareLo < lowest ? spareLo : lowest;
@@ -3154,7 +3581,6 @@ static bool build_index(void)
 		highest = poolHi > highest ? poolHi : highest;
 	}
 #endif
-	return true;
 }
 
 static void nursery_after_major(void);
@@ -3214,7 +3640,7 @@ static void mark_end(bool rescan)
 	{
 		uint32_t keep = 0;
 		for (uint32_t i = 0; i < weakCount; i++) {
-			GcHeader *w = weakCells[i];
+			GcHeader *w = WEAK(i);
 			if (!(w->flags & GC_MARK)) {
 				continue; /* the cell itself dies */
 			}
@@ -3225,19 +3651,18 @@ static void mark_end(bool rescan)
 					*slot = 0;
 				}
 			}
-			weakCells[keep++] = w;
+			WEAK(keep) = w;
+			keep++;
 		}
 		weakCount = keep;
 	}
 	shown_forget(false);
-	free(sorted);
-	sorted = NULL;
 	sortedCount = spareCount = 0;
 	free(pageFirst);
 	pageFirst = NULL;
 	/* the big blocks minor collections freed during the marking: no index lists them now */
-	for (uint32_t i = 0; i < deadIndexedCount; i++) {
-		GcHeader *h = deadIndexed[i];
+	EACH_BLOCK(&deadIndexed) {
+		GcHeader *h = PIECE_BLOCK;
 		if (deadCount == deadCap) {
 			uint32_t cap = deadCap ? deadCap * 2 : 4096;
 			GcHeader **grown = realloc(dead, cap * sizeof *grown);
@@ -3249,7 +3674,7 @@ static void mark_end(bool rescan)
 		}
 		dead[deadCount++] = h;
 	}
-	deadIndexedCount = 0;
+	list_clear(&deadIndexed);
 	nursery_after_major();
 	as3_gc_marking = false; /* from here, new blocks are not marked: the sweep below must not keep them... */
 	uint32_t tMarked = now_ms();
@@ -3266,7 +3691,7 @@ static void mark_end(bool rescan)
 	sweepCursor = 0;
 #endif
 	for (uint32_t i = 0; i < blockCount;) {
-		GcHeader *h = blocks[i];
+		GcHeader *h = BLOCK(i);
 		if (h->flags & GC_MARK) {
 			h->flags &= ~GC_MARK;
 			live += h->size;
@@ -3298,7 +3723,7 @@ static void mark_end(bool rescan)
 #endif
 	as3_alloc_live_reset();
 	for (uint32_t i = 0; i < blockCount; i++)
-		as3_alloc_live_add(blocks[i]->site, blocks[i]->size);
+		as3_alloc_live_add(BLOCK(i)->site, BLOCK(i)->size);
 #ifdef GC_POOL
 	for (uint32_t ci = 0; ci < chunkCount; ci++)
 		for (uint32_t i = 0; i < chunks[ci]->slots; i++) {
@@ -3358,12 +3783,12 @@ static void verify_marks(void)
 	missedCount = 0;
 	missedChild = missedParent = NULL;
 	scan_roots();
-	while (todoCount > 0)
+	while (todo_more())
 		scan_block(todo[--todoCount]);
 	markBit = GC_MARK;
 	markedBytes = savedBytes;
 	for (uint32_t i = 0; i < blockCount; i++)
-		blocks[i]->flags &= ~GC_VMARK;
+		BLOCK(i)->flags &= ~GC_VMARK;
 #ifdef GC_POOL
 	for (uint32_t ci = 0; ci < chunkCount; ci++)
 		for (uint32_t i = 0; i < chunks[ci]->slots; i++)
@@ -3437,6 +3862,8 @@ static void verify_marks(void)
    barrier would lose a young block: AS3_GC_VERIFY checks every minor collection with a full marking. */
 bool as3_gc_nursery;            /* as3.h: the platform turns it on */
 bool as3_gc_noPageIndex;        /* as3.h: a test of find() without the page index (its malloc failed) */
+size_t as3_gc_tableMost;       /* as3.h: tests: the largest piece of memory a collector's list gets */
+size_t as3_gc_poolMost;        /* as3.h: tests: the largest piece malloc has for the pool */
 bool as3_gc_failTables;         /* as3.h: tests: the weak cell list and the finalizer table cannot grow */
 bool as3_gc_tablesNeedReserve; /* as3.h: tests: the collector's tables cannot grow while a reserve is held */
 bool as3_gc_remembering;        /* as3.h: nursery on and no major marking: stores are noted */
@@ -3456,7 +3883,7 @@ static inline uint64_t now_us(void)
 uint32_t as3_gc_lastMinorCounts[4]; /* as3.h: fresh runtime blocks, noted places, old blocks scanned, young blocks */
 void **as3_gc_storeTop, **as3_gc_storeEnd; /* as3.h: the store buffer (written places), its end */
 uintptr_t as3_gc_newStart, as3_gc_newSize;  /* as3.h: the young block made last */
-#define STORE_CHUNK_CAP 16384u
+#define STORE_CHUNK_CAP 2048u /* (8 KB: 64 KB in one piece was OUT OF MEMORY with 2 MB free in holes, Battle Panic, Azahar, 64 MB, 2026-12-24) */
 typedef struct StoreChunk {
 	struct StoreChunk *next;
 	void **top;
@@ -3465,8 +3892,7 @@ typedef struct StoreChunk {
 static void **storeBase;
 static StoreChunk *storeCur, *storeFull, *storeSpare;
 static size_t storeFullCount;
-static GcHeader **young, **freshOld, **remembered; /* young: the BIG young blocks (the small ones are in nursery chunks) */
-static uint32_t youngCount, youngCap, freshOldCount, freshOldCap, rememberedCount, rememberedCap;
+static BlockList young, freshOld, remembered; /* young: the BIG young blocks (the small ones are in nursery chunks) */
 static uint32_t youngSmall; /* young blocks in nursery chunks (runtime.log) */
 static size_t youngSmallBytes;
 static size_t youngBytes;
@@ -3477,15 +3903,13 @@ static size_t youngBytes;
 #define MINOR_WORK_MAX 22000u
 static size_t minor_work(void)
 {
-	return (size_t)freshOldCount * 3u + storeFullCount + (size_t)(as3_gc_storeTop - storeBase);
+	return (size_t)freshOld.count * 3u + storeFullCount + (size_t)(as3_gc_storeTop - storeBase);
 }
 
-static GcHeader **bigSince;
-static uint32_t bigSinceCount, bigSinceCap;
-static void list_push(GcHeader ***list, uint32_t *count, uint32_t *cap, GcHeader *h);
+static BlockList bigSince;
 static void big_since_index(GcHeader *h)
 {
-	list_push(&bigSince, &bigSinceCount, &bigSinceCap, h);
+	list_push(&bigSince, h);
 }
 
 /* the block that holds address v: the index (the major marking's, or the minor collection's own), else the big
@@ -3496,8 +3920,8 @@ static GcHeader *find_holder(uintptr_t v)
 	if (h != NULL || !as3_gc_marking) {
 		return h;
 	}
-	for (uint32_t i = 0; i < bigSinceCount; i++) {
-		GcHeader *b = bigSince[i];
+	EACH_BLOCK(&bigSince) {
+		GcHeader *b = PIECE_BLOCK;
 		uintptr_t start = (uintptr_t)payload(b);
 		if (v >= start && v < start + b->size) {
 			return b;
@@ -3506,23 +3930,12 @@ static GcHeader *find_holder(uintptr_t v)
 	return NULL;
 }
 
-static void list_push(GcHeader ***list, uint32_t *count, uint32_t *cap, GcHeader *h)
-{
-	if (*count == *cap) {
-		uint32_t initCap = (list == &freshOld || list == &young) ? 16384u : 1024u;
-		uint32_t c = *cap ? *cap * 2 : initCap;
-		GcHeader **grown = gc_table_grow(*list, c * sizeof *grown, "block list");
-		*list = grown, *cap = c;
-	}
-	(*list)[(*count)++] = h;
-}
-
 /* into freshOld; a pool block once (until the next minor collection at a safe point) */
 static void fresh_push(GcHeader *h)
 {
 	if (!(h->flags & GC_FRESH)) {
 		h->flags |= h->flags & GC_SMALL ? GC_FRESH : 0;
-		list_push(&freshOld, &freshOldCount, &freshOldCap, h);
+		list_push(&freshOld, h);
 	}
 }
 
@@ -3551,7 +3964,7 @@ static inline void nursery_note(GcHeader *h, unsigned flags)
 		if (h->flags & GC_SMALL) {
 			youngSmall++, youngSmallBytes += h->size;
 		} else {
-			list_push(&young, &youngCount, &youngCap, h);
+			list_push(&young, h);
 		}
 	} else if (!(flags & (AS3_GC_ATOMIC | AS3_GC_WEAK))) {
 		fresh_push(h);
@@ -3564,15 +3977,8 @@ static void nursery_moved(GcHeader *from, GcHeader *to)
 {
 	/* every entry: a block is in freshOld once per as3_gc_remember_block. Only the first was changed, and the
 	   next minor collection read the freed old place through the others (code scan KS-50, @gc_grow_twice) */
-	bool found = false;
-	for (uint32_t i = youngCount; i-- > 0;)
-		if (young[i] == from) {
-			young[i] = to, found = true;
-		}
-	for (uint32_t i = freshOldCount; i-- > 0;)
-		if (freshOld[i] == from) {
-			freshOld[i] = to, found = true;
-		}
+	bool found = list_replace(&young, from, to);
+	found = list_replace(&freshOld, from, to) || found;
 	if (!found && !(to->flags & AS3_GC_ATOMIC) && as3_gc_remembering) {
 		fresh_push(to);
 	}
@@ -3581,18 +3987,8 @@ static void nursery_moved(GcHeader *from, GcHeader *to)
 /* as3_gc_drop gives a big block back: out of the lists (a place noted in it is found in no block any more) */
 static void nursery_forget(GcHeader *h)
 {
-	uint32_t n = 0;
-	for (uint32_t i = 0; i < youngCount; i++)
-		if (young[i] != h) {
-			young[n++] = young[i];
-		}
-	youngCount = n;
-	n = 0;
-	for (uint32_t i = 0; i < freshOldCount; i++)
-		if (freshOld[i] != h) {
-			freshOld[n++] = freshOld[i];
-		}
-	freshOldCount = n;
+	list_remove(&young, h);
+	list_remove(&freshOld, h);
 	if (as3_gc_newStart == (uintptr_t)payload(h)) {
 		as3_gc_newSize = 0; /* another block may be made at this address */
 	}
@@ -3654,12 +4050,14 @@ void as3_gc_remember_block(const void *p)
    last safe point stay FRESH: the C function that made one may still be filling it without the barrier */
 static void nursery_clear(bool safePoint)
 {
-	youngCount = youngSmall = 0;
+	list_clear(&young);
+	youngSmall = 0;
 	youngSmallBytes = 0;
 	if (safePoint) {
-		for (uint32_t i = 0; i < freshOldCount; i++)
-			untold((uintptr_t)payload(freshOld[i]), GC_FRESH);
-		freshOldCount = 0;
+		EACH_BLOCK(&freshOld) {
+			untold((uintptr_t)payload(PIECE_BLOCK), GC_FRESH);
+		}
+		list_clear(&freshOld);
 	}
 	for (StoreChunk *c = storeFull; c != NULL; ) {
 		StoreChunk *next = c->next;
@@ -3698,8 +4096,9 @@ static void nursery_after_major(void)
 	/* the young blocks: old now. The marking traced them like any block (stores into old blocks go through its
 	   barrier, the stack and the globals are scanned again at its end), so an unmarked one is dead and is swept
 	   by it */
-	for (uint32_t i = 0; i < youngCount; i++)
-		young[i]->flags &= ~GC_YOUNG;
+	EACH_BLOCK(&young) {
+		PIECE_BLOCK->flags &= ~GC_YOUNG;
+	}
 #ifdef GC_POOL
 	for (uint32_t ci = 0; ci < chunkCount; ci++)
 		if (chunks[ci]->nursery) {
@@ -3708,8 +4107,8 @@ static void nursery_after_major(void)
 		}
 #endif
 	nursery_clear(true);
-	youngFinalCount = 0; /* old now: their finalizers run when a major collection sweeps them */
-	bigSinceCount = 0;
+	list_clear(&youngFinal); /* old now: their finalizers run when a major collection sweeps them */
+	list_clear(&bigSince);
 	as3_gc_remembering = as3_gc_nursery && as3_gc_enabled; /* the blocks made from now on are young again */
 }
 
@@ -3730,12 +4129,7 @@ static void remember_scan(GcHeader *h)
 		return;
 	}
 	h->flags |= GC_REMEMBERED;
-	if (rememberedCount == rememberedCap) {
-		uint32_t c = rememberedCap ? rememberedCap * 2 : 1024;
-		GcHeader **grown = gc_table_grow(remembered, c * sizeof *grown, "remembered list");
-		remembered = grown, rememberedCap = c;
-	}
-	remembered[rememberedCount++] = h;
+	list_push(&remembered, h);
 	scan_block(h);
 }
 
@@ -3772,7 +4166,7 @@ static void remember_card(GcHeader *h, uintptr_t place, uintptr_t *lo, uintptr_t
    its points) went back to the same few cards for every store (Big Pixel Racing, Azahar 2026-12-22) */
 #define RANGE_SHIFT 6
 #define RANGE_SLOTS 1024u
-static struct {
+static AS3_PLAIN struct {
 	uintptr_t lo, hi;
 } rangeDone[RANGE_SLOTS];
 
@@ -3815,13 +4209,13 @@ static void verify_minor(void)
 	missedCount = 0;
 	missedChild = missedParent = NULL;
 	scan_globals();
-	while (todoCount > 0)
+	while (todo_more())
 		scan_block(todo[--todoCount]);
 	minorVerify = false;
 	markBit = GC_MARK;
 	markedBytes = savedBytes;
 	for (uint32_t i = 0; i < blockCount; i++)
-		blocks[i]->flags &= ~GC_VMARK;
+		BLOCK(i)->flags &= ~GC_VMARK;
 #ifdef GC_POOL
 	for (uint32_t ci = 0; ci < chunkCount; ci++)
 		for (uint32_t i = 0; i < chunks[ci]->slots; i++)
@@ -3941,8 +4335,7 @@ static void nursery_sweep_step(uint32_t most)
 			most--;
 		}
 	if (nsMarkedDead) { /* young blocks a major marking had reached (before the minor collection) and that died */
-		todoCount = drop_dead(todo, todoCount);
-		freshCount = drop_dead(fresh, freshCount);
+		work_drop_dead();
 		if (partBlock != NULL && !is_live_block(partBlock)) {
 			partBlock = NULL;
 		}
@@ -3959,8 +4352,7 @@ static void nursery_sweep_cls(int cls)
 		}
 	}
 	if (nsMarkedDead) {
-		todoCount = drop_dead(todo, todoCount);
-		freshCount = drop_dead(fresh, freshCount);
+		work_drop_dead();
 		if (partBlock != NULL && !is_live_block(partBlock)) {
 			partBlock = NULL;
 		}
@@ -3990,6 +4382,17 @@ static uint32_t drop_dead(GcHeader **list, uint32_t n)
 	return keep;
 }
 
+/* the freed blocks out of the marking's work */
+static void work_drop_dead(void)
+{
+	todoCount = drop_dead(todo, todoCount);
+	freshCount = drop_dead(fresh, freshCount);
+	for (WorkPiece *p = todoAside; p != NULL; p = p->next)
+		p->n = drop_dead(p->h, p->n);
+	for (WorkPiece *p = freshAside; p != NULL; p = p->next)
+		p->n = drop_dead(p->h, p->n);
+}
+
 static void minor_collect(bool safePoint)
 {
 	if (inFinalizer) { /* a finalizer may allocate; it must not collect again (the sweep is running) */
@@ -3998,9 +4401,9 @@ static void minor_collect(bool safePoint)
 	uint32_t t0 = now_ms();
 	uint64_t u0 = now_us(), u1;
 	bool marking = as3_gc_marking; /* a major marking goes on: its index and its lists are kept */
-	as3_gc_lastMinorCounts[0] = freshOldCount;
+	as3_gc_lastMinorCounts[0] = freshOld.count;
 	as3_gc_lastMinorCounts[1] = (uint32_t)(storeFullCount + (size_t)(as3_gc_storeTop - storeBase));
-	as3_gc_lastMinorCounts[3] = youngCount + youngSmall;
+	as3_gc_lastMinorCounts[3] = young.count + youngSmall;
 	if (!marking) {
 #ifdef GC_POOL
 		/* the nursery chunks the last major collection left unswept: their dead go first (their live old blocks
@@ -4011,20 +4414,20 @@ static void minor_collect(bool safePoint)
 				ci--; /* the chunk went back: another one is at this place now */
 			}
 #endif
-		if (!build_index()) {
-			return;
-		}
+		build_index();
 	}
 	size_t savedWork = cycleWork;
 	/* the major marking's work list and its block in slices are put aside: a minor collection has its own */
 	GcHeader **majorTodo = todo, *majorPart = partBlock;
 	uint32_t majorTodoCount = todoCount, majorTodoCap = todoCap;
+	WorkPiece *majorAside = todoAside;
+	todoAside = NULL;
 	size_t majorPartOff = partOff;
 	todo = minorTodo, todoCap = minorTodoCap, todoCount = 0;
 	partBlock = NULL;
 	minorMode = true;
 	markBit = GC_MINOR;
-	rememberedCount = 0;
+	list_clear(&remembered);
 #define MINOR_PART(i) (u1 = now_us(), as3_gc_minorPartUs[i] += u1 - u0, u0 = u1)
 	MINOR_PART(0); /* the index */
 	scan_globals();
@@ -4032,10 +4435,11 @@ static void minor_collect(bool safePoint)
 	scan_stack();
 	rescan_end_slots(); /* engine arrays written without the barrier (the GPU's commands) */
 	MINOR_PART(2);
-	for (uint32_t i = 0; i < freshOldCount; i++)
-		if (is_live_block(freshOld[i])) {
-			remember_scan(freshOld[i]);
+	EACH_BLOCK(&freshOld) {
+		if (is_live_block(PIECE_BLOCK)) {
+			remember_scan(PIECE_BLOCK);
 		}
+	}
 	MINOR_PART(3);
 	for (StoreChunk *c = storeFull; c != NULL; c = c->next) {
 		remember_places(c->slots, c->top);
@@ -4043,7 +4447,7 @@ static void minor_collect(bool safePoint)
 	remember_places(storeBase, as3_gc_storeTop);
 	memset(rangeDone, 0, sizeof rangeDone); /* a global: the addresses left in it would keep dead blocks alive (scan_globals) */
 	MINOR_PART(4);
-	as3_gc_lastMinorCounts[2] = rememberedCount;
+	as3_gc_lastMinorCounts[2] = remembered.count;
 	drain(SIZE_MAX);
 	minorMode = false;
 	markBit = GC_MARK;
@@ -4052,7 +4456,7 @@ static void minor_collect(bool safePoint)
 	{
 		uint32_t keep = 0;
 		for (uint32_t i = 0; i < weakCount; i++) {
-			GcHeader *w = weakCells[i];
+			GcHeader *w = WEAK(i);
 			if ((w->flags & GC_YOUNG) && !(w->flags & GC_MINOR)) {
 				continue;
 			}
@@ -4063,7 +4467,8 @@ static void minor_collect(bool safePoint)
 					*slot = 0;
 				}
 			}
-			weakCells[keep++] = w;
+			WEAK(keep) = w;
+			keep++;
 		}
 		weakCount = keep;
 	}
@@ -4073,8 +4478,8 @@ static void minor_collect(bool safePoint)
 		verify_minor();
 	}
 	/* the finalizers of the young blocks that die, now (see youngFinal) */
-	for (uint32_t i = 0; i < youngFinalCount; i++) {
-		GcHeader *h = youngFinal[i];
+	EACH_BLOCK(&youngFinal) {
+		GcHeader *h = PIECE_BLOCK;
 		uint32_t f = h->flags;
 		if ((f & (GC_SLOT_LIVE | GC_YOUNG | GC_FINAL)) == (GC_SLOT_LIVE | GC_YOUNG | GC_FINAL) && !(f & GC_MINOR)) {
 			void (*fin)(void *) = final_take(payload(h));
@@ -4086,11 +4491,11 @@ static void minor_collect(bool safePoint)
 			}
 		}
 	}
-	youngFinalCount = 0;
+	list_clear(&youngFinal);
 	size_t kept = 0, freed = 0;
 	bool markedDead = false;
-	for (uint32_t i = 0; i < youngCount; i++) {
-		GcHeader *h = young[i];
+	EACH_BLOCK(&young) {
+		GcHeader *h = PIECE_BLOCK;
 		if (h->flags & GC_MINOR) {
 			h->flags &= ~(GC_MINOR | GC_YOUNG);
 			if (marking && !(h->flags & GC_MARK)) {
@@ -4130,7 +4535,7 @@ static void minor_collect(bool safePoint)
 		big_of(h)->magic = GC_DEAD;
 		unlist(h);
 		if (marking) { /* in the major marking's index: kept until it ends */
-			list_push(&deadIndexed, &deadIndexedCount, &deadIndexedCap, h);
+			list_push(&deadIndexed, h);
 			continue;
 		}
 		if (deadCount == deadCap) {
@@ -4153,8 +4558,8 @@ static void minor_collect(bool safePoint)
 		/* only the survivors now (old); the chunks are swept over the next safe points (nursery_sweep_step):
 		   a young slot there is dead (pool_find does not see it), and no new block is made there before. A
 		   dead one that a major marking had reached is dropped from its lists when its chunk is swept */
-		for (uint32_t i = 0; i < survivorCount; i++) {
-			GcHeader *h = survivors[i];
+		EACH_BLOCK(&survivors) {
+			GcHeader *h = PIECE_BLOCK;
 			uint32_t f = h->flags;
 			h->flags = f & ~(GC_MINOR | GC_YOUNG);
 			if (marking && !(f & GC_MARK)) {
@@ -4172,32 +4577,32 @@ static void minor_collect(bool safePoint)
 				as3_gc_lastNurseryChunks[1] += chunks[ci]->slots;
 			}
 		size_t keptSmall = 0;
-		for (uint32_t i = 0; i < survivorCount; i++)
-			keptSmall += survivors[i]->size;
+		EACH_BLOCK(&survivors) {
+			keptSmall += PIECE_BLOCK->size;
+		}
 		freed += youngSmallBytes > keptSmall ? youngSmallBytes - keptSmall : 0;
 	}
-	survivorCount = 0;
+	list_clear(&survivors);
 #endif
 	oldMade += kept; /* the young it kept are old now */
 	MINOR_PART(7);
-	for (uint32_t i = 0; i < rememberedCount; i++)
-		remembered[i]->flags &= ~GC_REMEMBERED;
-	rememberedCount = 0;
+	EACH_BLOCK(&remembered) {
+		PIECE_BLOCK->flags &= ~GC_REMEMBERED;
+	}
+	list_clear(&remembered);
 	nursery_clear(safePoint);
 	minorTodo = todo, minorTodoCap = todoCap;
+	todoAside = majorAside;
 	todo = majorTodo, todoCap = majorTodoCap, todoCount = majorTodoCount;
 	partBlock = majorPart, partOff = majorPartOff;
 	if (markedDead) {
 		/* the young blocks freed above that the major marking had reached: out of its work lists */
-		todoCount = drop_dead(todo, todoCount);
-		freshCount = drop_dead(fresh, freshCount);
+		work_drop_dead();
 		if (partBlock != NULL && !is_live_block(partBlock)) {
 			partBlock = NULL;
 		}
 	}
 	if (!marking) {
-		free(sorted);
-		sorted = NULL;
 		sortedCount = spareCount = 0;
 		free(pageFirst);
 		pageFirst = NULL;
@@ -4242,9 +4647,7 @@ void as3_gc_collect(void)
 		return;
 	}
 #endif
-	if (!mark_begin(false)) {
-		return;
-	}
+	mark_begin(false);
 	drain(SIZE_MAX);
 	mark_end(false);
 }
@@ -4264,9 +4667,7 @@ void as3_gc_request(void)
 /* an incremental collection begins: the index and the roots now, the blocks over the next frames */
 static void incremental_begin(void)
 {
-	if (!mark_begin(true)) {
-		return;
-	}
+	mark_begin(true);
 	as3_gc_cause = ""; /* paced, unless something ends it at once */
 	paceLastSince = as3_gc_sinceLast; /* as3_gc_safe_point counts what each frame allocates from here */
 	paceLastOld = cycleOldAt = oldMade;
@@ -4283,6 +4684,7 @@ static void incremental_begin(void)
    lost (blockscometh's [stress] check, AS3_GC_VERIFY). */
 static GcHeader **fresh;
 static uint32_t freshCount, freshCap;
+static WorkPiece *freshAside;
 
 static void born(GcHeader *h)
 {
@@ -4292,9 +4694,7 @@ static void born(GcHeader *h)
 		return;
 	}
 	if (freshCount == freshCap) {
-		uint32_t cap = freshCap ? freshCap * 2 : 16384u;
-		GcHeader **grown = gc_table_grow(fresh, cap * sizeof *grown, "fresh list");
-		fresh = grown, freshCap = cap;
+		work_full(&fresh, &freshCount, &freshCap, 1024, &freshAside);
 	}
 	fresh[freshCount++] = h;
 }
@@ -4302,6 +4702,12 @@ static void born(GcHeader *h)
 /* the fresh blocks into `todo`: now they may be scanned */
 static void fresh_to_todo(void)
 {
+	while (freshAside != NULL) {
+		WorkPiece *p = freshAside;
+		freshAside = p->next;
+		p->next = todoAside;
+		todoAside = p;
+	}
 	if (freshCount == 0) {
 		return;
 	}
@@ -4319,11 +4725,9 @@ static void fresh_to_todo(void)
 		}
 	}
 	if ((uint64_t)todoCount + freshCount > todoCap) {
-		uint32_t cap = todoCap ? todoCap : 1024;
-		while ((uint64_t)todoCount + freshCount > cap)
-			cap *= 2;
-		GcHeader **grown = gc_table_grow(todo, cap * sizeof *grown, "marking list");
-		todo = grown, todoCap = cap;
+		put_aside(&todoAside, fresh, freshCount);
+		freshCount = 0;
+		return;
 	}
 	memcpy(todo + todoCount, fresh, (size_t)freshCount * sizeof *fresh);
 	todoCount += freshCount;
@@ -4437,7 +4841,7 @@ static GcHeader **all_blocks(uint32_t *n)
 		return NULL;
 	}
 	for (uint32_t i = 0; i < blockCount; i++)
-		a[(*n)++] = blocks[i];
+		a[(*n)++] = BLOCK(i);
 #ifdef GC_POOL
 	for (uint32_t ci = 0; ci < chunkCount; ci++)
 		for (uint32_t i = 0; i < chunks[ci]->slots && *n < total; i++) {
@@ -4547,25 +4951,20 @@ static int holder_note(const char *what, uintptr_t at, uintptr_t v, uintptr_t st
 /* The big blocks by the kind of block that points to them (the first one found), asked at OUT OF MEMORY: nothing is allocated here.
    Hack Slash Crawl had 28 MB of them, 17 MB of it its pictures: this line says whose the rest is. */
 static struct OwnerRow { char name[48]; uint32_t count, bytes; } owners[48];
-static uint8_t ownerSeen[2048]; /* a bit a block */
-static int owner_order(const void *a, const void *b)
-{
-	const GcHeader *x = *(GcHeader *const *)a, *y = *(GcHeader *const *)b;
-	return x < y ? -1 : x > y;
-}
+static AS3_PLAIN uint8_t ownerSeen[2048]; /* a bit a block */
 
 static void owner_add(const char *name, uintptr_t v)
 {
 	uint32_t lo = 0, hi = blockCount;
 	while (lo < hi) {
 		uint32_t mid = (lo + hi) / 2;
-		if ((uintptr_t)payload(blocks[mid]) <= v) {
+		if ((uintptr_t)payload(BLOCK(mid)) <= v) {
 			lo = mid + 1;
 		} else {
 			hi = mid;
 		}
 	}
-	if (lo-- == 0 || v - (uintptr_t)payload(blocks[lo]) >= blocks[lo]->size || lo >= sizeof ownerSeen * 8 || (ownerSeen[lo / 8] >> (lo % 8) & 1) != 0) {
+	if (lo-- == 0 || v - (uintptr_t)payload(BLOCK(lo)) >= BLOCK(lo)->size || lo >= sizeof ownerSeen * 8 || (ownerSeen[lo / 8] >> (lo % 8) & 1) != 0) {
 		return;
 	}
 	ownerSeen[lo / 8] |= (uint8_t)(1u << (lo % 8));
@@ -4576,7 +4975,7 @@ static void owner_add(const char *name, uintptr_t v)
 	if (owners[k].count == 0) {
 		snprintf(owners[k].name, sizeof owners[k].name, "%s", name);
 	}
-	owners[k].count++, owners[k].bytes += blocks[lo]->size;
+	owners[k].count++, owners[k].bytes += BLOCK(lo)->size;
 }
 
 static void owner_words(GcHeader *h)
@@ -4586,7 +4985,7 @@ static void owner_words(GcHeader *h)
 	}
 	char name[96] = "";
 	const uintptr_t *w = (const uintptr_t *)payload(h);
-	const uintptr_t first = (uintptr_t)payload(blocks[0]), last = (uintptr_t)payload(blocks[blockCount - 1]) + blocks[blockCount - 1]->size;
+	const uintptr_t first = (uintptr_t)payload(BLOCK(0)), last = (uintptr_t)payload(BLOCK(blockCount - 1)) + BLOCK(blockCount - 1)->size;
 	for (size_t k = 0; k < h->size / sizeof *w; k++) {
 		if (w[k] >= first && w[k] < last && (w[k] < (uintptr_t)w || w[k] >= (uintptr_t)w + h->size)) { /* (not one into itself) */
 			if (name[0] == 0) {
@@ -4604,12 +5003,12 @@ static void big_owners(void)
 	}
 	memset(owners, 0, sizeof owners);
 	memset(ownerSeen, 0, sizeof ownerSeen);
-	qsort(blocks, blockCount, sizeof *blocks, owner_order);
+	heap_sort(blockPiece, 0, blockCount);
 	for (uint32_t b = 0; b < blockCount; b++) {
-		big_of(blocks[b])->index = b;
+		big_of(BLOCK(b))->index = b;
 	}
 	for (uint32_t b = 0; b < blockCount; b++) {
-		owner_words(blocks[b]);
+		owner_words(BLOCK(b));
 	}
 #ifdef GC_POOL
 	for (uint32_t ci = 0; ci < chunkCount; ci++) {
@@ -4630,7 +5029,7 @@ static void big_owners(void)
 	uint32_t others = 0, otherBytes = 0;
 	for (uint32_t b = 0; b < blockCount; b++) {
 		if (b >= sizeof ownerSeen * 8 || (ownerSeen[b / 8] >> (b % 8) & 1) == 0) {
-			others++, otherBytes += blocks[b]->size;
+			others++, otherBytes += BLOCK(b)->size;
 		}
 	}
 	for (int shown = 0; shown < 12; shown++) {
@@ -4652,7 +5051,7 @@ static void big_owners(void)
 	int n = snprintf(line, sizeof line, "         of them (bytes, * no pointers inside):");
 	for (uint32_t b = 0; b < blockCount && n < (int)sizeof line - 12; b++) {
 		if ((ownerSeen[b / 8 % sizeof ownerSeen] >> (b % 8) & 1) == 0) {
-			n += snprintf(line + n, sizeof line - (size_t)n, " %u%s", (unsigned)blocks[b]->size, blocks[b]->flags & AS3_GC_ATOMIC ? "*" : "");
+			n += snprintf(line + n, sizeof line - (size_t)n, " %u%s", (unsigned)BLOCK(b)->size, BLOCK(b)->flags & AS3_GC_ATOMIC ? "*" : "");
 		}
 	}
 	report(line);
@@ -4667,10 +5066,10 @@ void as3_gc_big_holders(size_t least)
 	uint32_t count[5] = {0}, kb[5] = {0};
 	for (uint32_t b = 0; b < blockCount; b++) {
 		int k = 0;
-		while (blocks[b]->size / 1024u >= upTo[k]) {
+		while (BLOCK(b)->size / 1024u >= upTo[k]) {
 			k++;
 		}
-		count[k]++, kb[k] += blocks[b]->size / 1024u;
+		count[k]++, kb[k] += BLOCK(b)->size / 1024u;
 	}
 	char sizes[200];
 	snprintf(sizes, sizeof sizes, "   big blocks: <16K %u (%u KB), <64K %u (%u KB), <256K %u (%u KB), <1M %u (%u KB), larger %u (%u KB)", (unsigned)count[0],
@@ -5109,14 +5508,14 @@ void as3_gc_memory_text(char *out, size_t n)
 	size_t bigBytes = 0, deadBytes = 0;
 	uint32_t big = 0;
 	for (uint32_t i = 0; i < blockCount; i++)
-		if (!(blocks[i]->flags & GC_SMALL)) {
+		if (!(BLOCK(i)->flags & GC_SMALL)) {
 			big++;
-			bigBytes += BIGX + HDR + blocks[i]->size + TAIL;
+			bigBytes += BIGX + HDR + BLOCK(i)->size + TAIL;
 		}
 	for (uint32_t i = 0; i < deadCount; i++)
 		deadBytes += BIGX + HDR + dead[i]->size + TAIL;
-	size_t tables = (size_t)blockCap * sizeof *blocks + (size_t)deadCap * sizeof *dead + (size_t)todoCap * sizeof *todo +
-		(size_t)finalCap * sizeof *finals + (size_t)weakCap * sizeof *weakCells + (size_t)freshCap * sizeof *fresh +
+	size_t tables = (size_t)blockCap * 2u * sizeof(GcHeader *) + (size_t)deadCap * sizeof *dead + (size_t)todoCap * sizeof *todo +
+		(size_t)finalMade * sizeof(FinalEntry) + (size_t)weakCount * sizeof(GcHeader *) + (size_t)freshCap * sizeof *fresh +
 		(size_t)pageCount * sizeof *pageFirst;
 #ifdef GC_POOL
 	size_t superBytes = 0, freeChunks = 0;

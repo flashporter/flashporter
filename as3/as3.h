@@ -20,6 +20,8 @@
 #include <stdio.h>
 /* Exact AS3 Number -> int/uint coercion (vendor/engine, found through -Ivendor). */
 #include "engine/adapters/flash/numeric.h"
+#include "plain.h" /* AS3_PLAIN */
+#include "words.h" /* as3_load4 */
 
 typedef double Number;
 
@@ -221,7 +223,7 @@ void *as3_gc_grow(void *p, size_t size); /* a bigger Any block (a list's items) 
 void as3_gc_drop(void *p);
 void as3_gc_set_finalizer(void *p, void (*finalize)(void *)); /* called before the collector frees it */
 void as3_gc_add_root(const void *start, size_t bytes);         /* platform: global variables */
-void as3_gc_skip_root(const void *start, size_t bytes);        /* a global table with no pointer to a block: not scanned */
+void as3_gc_skip_root(const void *start, size_t bytes);        /* a global table with no pointer to a block: not scanned (a large one: AS3_PLAIN, plain.h) */
 #define AS3_SKIP_ROOT_ONCE(table) do { static bool _as3_sr_; if (!_as3_sr_) { _as3_sr_ = true; as3_gc_skip_root((table), sizeof(table)); } } while (0)
 void as3_gc_set_stack_base(const void *base);                   /* platform: a local of main() */
 void as3_gc_collect(void);
@@ -278,8 +280,11 @@ extern void (*as3_gc_spare_free)(void *p);
 extern bool (*as3_gc_spare_has)(const void *p);
 /* A block made of many holes of the heap (platform/common/joined.h; may stay NULL): after the third place, before a collection at
    once (last false: only while much stays free) and again after it (last true). Given back through as3_gc_spare_free, known by
-   as3_gc_spare_has. AS3_GC_JOINED_MIN: a smaller one is not worth it */
+   as3_gc_spare_has. AS3_GC_JOINED_MIN: a smaller one is not worth it, unless it is asked for the last time: Battle Panic ended for
+   64152 bytes with 13 MB free (Azahar, 64 MB, 2026-12-24, @joined). At an address of AS3_GC_JOINED_ALIGN: the pool grows from it too */
+#define AS3_GC_JOINED_ALIGN ((size_t)16 * 1024)
 #define AS3_GC_JOINED_MIN ((size_t)64 * 1024)
+#define AS3_GC_JOINED_LAST ((size_t)8 * 1024)
 extern void *(*as3_gc_joined_alloc)(size_t bytes, bool last);
 /* the platform, when that memory runs short for its own things: the dead blocks that wait to be given back, at once;
    false: there was none */
@@ -289,14 +294,15 @@ extern uint32_t as3_gc_spareMade; /* blocks made there so far */
 extern void (*as3_gc_squeeze_hook)(void);
 /* platform: no room after that either, the next thing is OUT OF MEMORY: objects the program can make again let go of (it may run
    translated code; not called inside itself). true: some were, a collection and one more try follow. Asked with step 3, then 0, then,
-   when that made no room, with step 2 (a few times, while it helps) and with step 1; as3_gc_last_done: after step 1, the block that found no room is made */
+   when that made no room, with step 2 (a few times, while it helps), with step 1 and with step 4 */
 extern bool (*as3_gc_last_hook)(int step);
 /* for step 2: a block (atomic: of numbers), or NULL when there is no room (never a collection, never OUT OF MEMORY) */
 void *as3_gc_try(size_t size, bool atomic);
+void *as3_gc_tryAs(size_t size, unsigned flags); /* the same, with as3_gc_alloc's flags */
 /* inside the hook: did the stack or a register hold an address in from .. to when the block was asked for? What a function
    that waits for the block works on must stay */
 bool as3_gc_on_stack(const void *from, const void *to);
-extern void (*as3_gc_last_done)(void);
+extern uint32_t as3_gc_stackWalks; /* how often that walked the whole stack (tests) */
 /* where the memory is, one line (as3gc.c): big blocks, dead ones waiting, the pool, the collector's tables */
 void as3_gc_memory_text(char *out, size_t n);
 /* runtime.log at an OUT OF MEMORY: what points into the blocks of `least` bytes or more (as3gc.c) */
@@ -356,7 +362,10 @@ static inline void *as3_wb_ptr(const void *p)
 extern bool as3_gc_nursery;        /* the platform: young blocks and minor collections */
 extern bool as3_gc_failTables;     /* tests (@weak_full, @final_full): the weak and finalizer tables cannot grow */
 extern bool as3_gc_tablesNeedReserve; /* tests (@gc_table_reserve): the collector's tables cannot grow while any of its reserves (the reserve, the table reserve) is held: both must be given up */
+extern size_t as3_gc_tableMost;     /* tests (@gc_list_pieces): the largest piece of memory a collector's list gets; 0: no limit */
+extern size_t as3_gc_poolMost;      /* tests (@gc_pool_pieces): the largest piece malloc has for the pool; 0: no limit */
 extern bool as3_gc_failBig;         /* tests (@heap_region): malloc has no room for a large block */
+extern size_t as3_gc_failOver;      /* tests (@sheets): nor for one of more than this many bytes; 0: no such limit */
 extern bool as3_gc_failPool;        /* tests (@gc_pool_last): the pool finds no room to grow */
 extern bool as3_gc_noPageIndex;    /* tests (run_tests.py @find_nopage): the marking without its page index */
 extern bool as3_gc_remembering;    /* nursery on and no major marking (as3gc.c) */

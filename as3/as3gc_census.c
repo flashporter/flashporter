@@ -58,9 +58,15 @@ void as3_gc_census(void *out)
 	finish_sweep();
 #endif
 	/* the blocks are walked where they are (no list of them: on the 3DS there is no room for one) */
-	enum { MAXROWS = 4096 };
-	CensusRow *rows = calloc(MAXROWS, sizeof *rows);
+	uint32_t most = 4096;
+	CensusRow *rows = NULL;
+	while (rows == NULL && most >= 256) { /* (with memory short there was no room for the table, and nothing was said) */
+		if ((rows = calloc(most, sizeof *rows)) == NULL) {
+			most /= 2;
+		}
+	}
 	if (rows == NULL) {
+		fprintf(f, "census: no room for its table\n");
 		return;
 	}
 	uint32_t rowCount = 0, n = 0;
@@ -69,7 +75,7 @@ void as3_gc_census(void *out)
 	for (;;) {
 		GcHeader *h = NULL;
 		if (bigNext < blockCount) {
-			h = blocks[bigNext++];
+			h = BLOCK(bigNext), bigNext++;
 		}
 #ifdef GC_POOL
 		while (h == NULL && chunkNext < chunkCount) {
@@ -116,6 +122,9 @@ void as3_gc_census(void *out)
 				}
 			}
 		}
+		if (key == NULL && first != NULL && (h->flags & AS3_GC_OBJ)) { /* (a class of the runtime: BitmapData) */
+			key = first, name = ((const As3Class *)first)->name;
+		}
 		if (key == NULL) {
 			if (h->flags & AS3_GC_ANYS) {
 				key = (const void *)1, name = "Array items (boxed values, 8 bytes each)";
@@ -124,8 +133,14 @@ void as3_gc_census(void *out)
 				key = (const void *)(uintptr_t)(16u + h->site);
 				name = as3_alloc_site_name(h->site);
 #else
-				key = (h->flags & AS3_GC_ATOMIC) ? (const void *)2 : (const void *)3;
-				name = (h->flags & AS3_GC_ATOMIC) ? "data without pointers (strings, pixels...)" : "other blocks with pointers";
+				/* (by size: what they are can often be told from it) */
+				static const char *const kinds[2][5] = {
+					{"other blocks with pointers, <= 16 bytes", "other blocks with pointers, <= 64", "other blocks with pointers, <= 256", "other blocks with pointers, <= 2048", "other blocks with pointers, larger"},
+					{"data without pointers (strings, pixels...), <= 16 bytes", "data without pointers, <= 64", "data without pointers, <= 256", "data without pointers, <= 2048", "data without pointers, larger"},
+				};
+				const int by = h->size <= 16 ? 0 : h->size <= 64 ? 1 : h->size <= 256 ? 2 : h->size <= 2048 ? 3 : 4;
+				name = kinds[(h->flags & AS3_GC_ATOMIC) != 0][by];
+				key = name;
 #endif
 			}
 		}
@@ -133,7 +148,7 @@ void as3_gc_census(void *out)
 		while (r < rowCount && rows[r].key != key)
 			r++;
 		if (r == rowCount) {
-			if (rowCount == MAXROWS) {
+			if (rowCount == most) {
 				totalAsked += h->size;
 				totalTaken += taken;
 				continue;
@@ -203,7 +218,7 @@ char as3_gc_memory_kind(const void *p, size_t n)
 	}
 #endif
 	for (uint32_t i = 0; i < blockCount; i++) {
-		uintptr_t b = (uintptr_t)big_of(blocks[i]), e = (uintptr_t)payload(blocks[i]) + blocks[i]->size;
+		uintptr_t b = (uintptr_t)big_of(BLOCK(i)), e = (uintptr_t)payload(BLOCK(i)) + BLOCK(i)->size;
 		if (b < hi && e > lo) {
 			return 'B';
 		}

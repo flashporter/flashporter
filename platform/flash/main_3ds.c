@@ -484,21 +484,32 @@ static uint32_t free_memory_kb(void);
 static void joined_begin(void)
 {
 	extern u32 __ctru_heap;
+	/* (no probe: nothing here goes over the end of a page with one instruction any more: as3/words.h for our code, platform/common/handles.h
+	   for the C library's. The probe turned joined blocks off in Azahar, and Battle Panic ended there with 7 MB free, 2026-12-24) */
 	/* from the end of the heap to a little under the main thread's stack (the end of the system's heap addresses, 0x10000000) */
-	joined.sys = (JoinedSystem){malloc, free, pages_unmap, pages_map, (__ctru_heap + __ctru_heap_size + 0x1fffu) & ~(uintptr_t)0xfffu, 0x0fe00000u};
+	joined.sys = (JoinedSystem){malloc, free, pages_unmap, pages_map, (__ctru_heap + __ctru_heap_size + 0x1fffu) & ~(uintptr_t)0xfffu, 0x0fe00000u, NULL};
 	if (joined.sys.from >= joined.sys.to) {
 		joined.off = true;
+	} else {
+		(void)Joined_probe(); /* (said in main, when there is a runtime.log) */
 	}
 }
 
 static void *joined_alloc(size_t bytes, bool last)
 {
-	if (!last && (size_t)free_memory_kb() * 1024 < bytes + JOINED_LEFT_MIN) {
-		return NULL;
+	/* the count looks at every hole of the heap, 8 % of the opening of Battle Panic's level: not again while the last one less all that was
+	   made since leaves enough (2026-12-24) */
+	static size_t counted, at;
+	const size_t made = as3_gc_sinceLast >= at ? as3_gc_sinceLast - at : SIZE_MAX;
+	if (!last && (made >= counted || counted - made < bytes + JOINED_LEFT_MIN)) {
+		counted = (size_t)free_memory_kb() * 1024, at = as3_gc_sinceLast;
+		if (counted < bytes + JOINED_LEFT_MIN) {
+			return NULL;
+		}
 	}
 	bool off = joined.off;
 	uint64_t began = clock_us();
-	void *p = Joined_alloc(bytes, JOINED_PAGE);
+	void *p = Joined_alloc(bytes, AS3_GC_JOINED_ALIGN);
 	static int said;
 	if (joined.off != off) {
 		note("the system gave no pages for a block of the heap's holes: not asked again");
@@ -527,7 +538,11 @@ static bool spare_has(const void *p)
 static void spare_free(void *p)
 {
 	if (Joined_has(p)) {
+		const bool off = joined.off;
 		Joined_free(p);
+		if (joined.off != off) {
+			note("the system did not take or give back the pages of a block of the heap's holes: some memory is lost, no more such blocks");
+		}
 	} else {
 		linearFree(p);
 	}
@@ -544,6 +559,7 @@ static uint32_t free_memory_kb(void)
 /* the program's global variables for the memory collector: .data starts on the 4 KB page after
    .ARM.exidx and .bss ends at __bss_end__ (devkitARM 3dsx.ld) */
 extern char __exidx_end[], __bss_end__[];
+extern char __start_as3plain[], __stop_as3plain[]; /* (the linker makes these names for a section called as3plain) */
 static uint64_t clock_us(void)
 {
 	/* a multiply, not a 64-bit division (3 % of Level Up!'s frame in __aeabi_uldivmod) */
@@ -601,7 +617,7 @@ static uint32_t read_buttons(void)
 /* a crash (data abort, prefetch abort, undefined instruction) is written to runtime.log with the
    program counter and the return address: arm-none-eabi-addr2line -f -e build/translated/3ds/<name>.elf
    <pc> <lr> names the function. The handler runs on its own stack (a stack overflow is one cause). */
-static u8 crashStack[16 * 1024] __attribute__((aligned(8)));
+static AS3_PLAIN u8 crashStack[16 * 1024] __attribute__((aligned(8)));
 
 /* crash.txt, opened at the start through the FS service itself: the handler writes there first. Its
    fprintf / fclose of runtime.log go through newlib, which may be what broke: Snailiad's crash
@@ -858,7 +874,7 @@ int main(void)
 	{
 		uintptr_t data = ((uintptr_t)__exidx_end + 0xfffu) & ~(uintptr_t)0xfffu;
 		as3_gc_add_root((const void *)data, (size_t)((uintptr_t)__bss_end__ - data));
-		as3_gc_skip_root(crashStack, sizeof crashStack); /* the exception handler's: no block */
+		as3_gc_skip_root(__start_as3plain, (size_t)(__stop_as3plain - __start_as3plain)); /* AS3_PLAIN (the linker may put it between them) */
 	}
 	as3_gc_now_ms = gc_clock_ms;
 	as3_gc_now_us = clock_us;
@@ -939,6 +955,9 @@ int main(void)
 
 	PlayLog_line("# game built " __DATE__ " " __TIME__); /* (a replay on another build may go another way) */
 	rlog = AsyncLog_open(PORT_DATA_ROOT "/runtime.log", 64 * 1024);
+	if (joined.off) {
+		note("pages cannot change places here (an emulator: platform/common/joined.h Joined_probe): no blocks of the heap's holes");
+	}
 	AsyncLog_onStuck(6, stuck);
 	saves_start();
 	signal(SIGABRT, on_abort);
@@ -1015,6 +1034,10 @@ int main(void)
 	u64 gameSum = 0, renderSum = 0, gameMax = 0;
 	uint32_t frames = 0, loops = 0, dumpPending = 0, frozenFrames = 0;
 	bool dumpPendingSet = false;
+	/* THE TIME OF THE PICTURES A TEST SAVES (dump_every) IS NOT THE GAME'S: it is taken out of the frame rate and the frame times.
+	   Infectonator's 89 pictures took 380 s, and its play read as 68 % of the speed (Azahar, 2026-12-23) */
+	u64 dumpMs = 0;
+	uint32_t dumpedFrame = 0xffffffffu;
 	bool recorded = false; /* GPU path: a frame was recorded and not played yet */
 	u64 playSum = 0;
 	u64 lastPlayMs = 0; /* the GPU play of the last loop (slow frame lines) */
@@ -1046,6 +1069,7 @@ int main(void)
 		}
 		AsyncLog_alive(frames);
 		if (dumpPendingSet) {
+			u64 dumpStart = osGetTime();
 			gspWaitForVBlank();
 			char path[96];
 			snprintf(path, sizeof path, PORT_DATA_ROOT "/seq_top_%05lu.bmp", (unsigned long)dumpPending);
@@ -1053,6 +1077,9 @@ int main(void)
 			snprintf(path, sizeof path, PORT_DATA_ROOT "/seq_bottom_%05lu.bmp", (unsigned long)dumpPending);
 			Screen3ds_dump(GFX_BOTTOM, GFX_LEFT, path);
 			dumpPendingSet = false;
+			dumpMs = osGetTime() - dumpStart;
+			statStart += dumpMs;
+			dumpedFrame = frames; /* the frame made now: the card is still writing, and its first file or sound waits for it */
 		}
 		hidScanInput();
 		{
@@ -1366,6 +1393,13 @@ int main(void)
 					slowLines = 0;
 				}
 				u64 took = lastStart != 0 && tSafe > lastStart ? tSafe - lastStart : 0; /* (the clock can go back) */
+				if (dumpMs != 0) { /* the frame before the picture */
+					took = took > dumpMs ? took - dumpMs : 0;
+					dumpMs = 0;
+				} else if (lastFrame == dumpedFrame && took > (u64)period) { /* the frame after it */
+					statStart += took - (u64)period;
+					took = 0;
+				}
 				if (took >= 34 && lastFrame > 2) {
 					slowFrames++;
 					if (took > slowLongest) {
@@ -1423,9 +1457,11 @@ int main(void)
 				lastStart = tSafe, lastSafe = t0 - tSafe, lastGame = t1 - t0;
 				lastFrame = (unsigned long)frames, lastCommands = (unsigned long)Gpu_list.count;
 			}
-			gameSum += t1 - t0;
+			if (frames != dumpedFrame) {
+				gameSum += t1 - t0;
+			}
 			renderSum += t2 - t1;
-			if (t1 - t0 > gameMax) {
+			if (t1 - t0 > gameMax && frames != dumpedFrame) {
 				gameMax = t1 - t0;
 			}
 			frames++;
@@ -1523,6 +1559,8 @@ int main(void)
 						char sites[1400];
 						Flash_profSitesText(sites, sizeof sites, 600.0 / profEvery);
 						fprintf(rlog, "   drawing by site (kind source -> target, where the target is):\n%s", sites);
+						Gpu3ds_uploadReport(sites, sizeof sites, reportEvery);
+						fprintf(rlog, "   uploads (the pictures sent to the GPU most):\n%s", sites);
 					}
 					if (Flash_gpu) { /* linear memory: the live textures by size (platform/3ds/gpu.c) */
 						char tex[400];

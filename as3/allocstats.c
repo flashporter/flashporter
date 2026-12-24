@@ -11,8 +11,14 @@ uint32_t as3_alloc_site;
 static uint32_t site_of(size_t size, const char *file, int line)
 {
 	(void)size;
+	/* (slot 0 is for blocks asked without a line: it was a game's class by chance, and 11969 other blocks were taken for its
+	   objects: Battle Panic, 2026-12-24) */
 	uint32_t h = ((uint32_t)(uintptr_t)file * 31u + (uint32_t)line) & 4095u;
+	allocSites[0].file = "(asked without a line)";
 	for (int n = 0; n < 4096; n++, h = (h + 1) & 4095u) {
+		if (h == 0) {
+			continue;
+		}
 		if (allocSites[h].file == NULL || (allocSites[h].file == file && allocSites[h].line == line)) {
 			allocSites[h].file = file, allocSites[h].line = line;
 			return h;

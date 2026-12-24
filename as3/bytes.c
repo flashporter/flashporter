@@ -1167,9 +1167,9 @@ typedef struct Inflate {
 	void *arg;
 	Huff *codes; /* three of them; NULL: the ones of the main thread (large: not on its small stack) */
 } Inflate;
-static Huff inflateCodes[3];
+static AS3_PLAIN Huff inflateCodes[3];
 enum { INFLATE_CHUNK = 16384, INFLATE_BACK = 8 }; /* (BACK: a stored block gives the bit buffer's bytes back) */
-static uint8_t inflateChunk[INFLATE_CHUNK + 2 * INFLATE_BACK];
+static AS3_PLAIN uint8_t inflateChunk[INFLATE_CHUNK + 2 * INFLATE_BACK];
 
 /* the next piece behind what is left of this one. false: there is none */
 static bool more_in(Inflate *s)
@@ -1354,8 +1354,7 @@ static void inflate_quick(Inflate *s, const Huff *lit, const Huff *dist)
 	int count = s->bitCount;
 #define QUICK_BITS(n) \
 	if (count < (n)) { \
-		uint32_t word; \
-		memcpy(&word, in, 4); \
+		const uint32_t word = as3_load4(in); \
 		buf |= word << count; \
 		in += (31 - count) >> 3; \
 		count |= 24; \
@@ -1417,7 +1416,7 @@ static void inflate_quick(Inflate *s, const Huff *lit, const Huff *dist)
 		uint8_t *end = out + len;
 		if (d >= 4) {
 			do { /* (up to three bytes too many: OUT_ROOM) */
-				memcpy(out, from, 4);
+				as3_store4(out, as3_load4(from));
 				out += 4;
 				from += 4;
 			} while (out < end);

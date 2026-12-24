@@ -6,27 +6,34 @@
    pages back and take as many again at another address (svcControlMemory). So the holes are taken from malloc, the whole pages
    inside them are given back, and the same number of pages is taken in one piece at an address above the heap. malloc's own words
    (before and after a hole's memory) stay where they are: a taken hole is a block in use for it. When the joined block is given
-   back, each hole gets its pages again (cleared) and goes back to malloc.
+   back, each hole gets its pages again and goes back to malloc.
 
-   Slower than malloc (every page is cleared by the system, twice in its life): only for a block that found no room.
+   Slower than malloc (its pages change hands twice, and it is cleared): only for a block that found no room.
    Main thread only. The two system calls and malloc come from outside (JoinedSystem), so that the checks can play the system. */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+#include "../../as3/plain.h"
 
 #define JOINED_PAGE ((size_t)4096)
-#define JOINED_BLOCKS 64
-#define JOINED_HOLES 1024
-#define JOINED_HOLE_LEAST ((size_t)16 * 1024) /* pages of a hole: a smaller one is not worth its two system calls */
+#define JOINED_BLOCKS 256
+#define JOINED_HOLES 2048
+#define JOINED_HOLE_LEAST ((size_t)8 * 1024) /* pages of a hole: a smaller one is not worth its two system calls */
 #define JOINED_HOLE_FIRST ((size_t)1 << 20)   /* the holes are asked for from this size down */
+/* so many pieces of this size stay with malloc: the collector's lists and the C library's files need small blocks at any time, and
+   nothing can be joined for them */
+#define JOINED_KEEP 16
+#define JOINED_KEEP_BYTES ((size_t)8200)
 
 typedef struct JoinedSystem {
 	void *(*take)(size_t bytes); /* malloc */
 	void (*give)(void *p);       /* free */
 	bool (*unmap)(uintptr_t at, size_t bytes); /* the pages go back to the system */
-	bool (*map)(uintptr_t at, size_t bytes);   /* pages of the system, cleared, at this address */
+	bool (*map)(uintptr_t at, size_t bytes);   /* pages of the system at this address, with anything in them */
 	uintptr_t from, to; /* the addresses nobody uses (whole pages) */
+	uint32_t (*read4)(uintptr_t at); /* four bytes at any address with one instruction (Joined_probe); NULL: not looked at */
 } JoinedSystem;
 
 typedef struct JoinedHole {
@@ -43,7 +50,7 @@ typedef struct JoinedBlock {
 	int16_t holes;
 } JoinedBlock;
 
-static struct {
+static AS3_PLAIN struct { /* (addresses of blocks: one read here would keep its block for ever) */
 	JoinedSystem sys;
 	JoinedBlock block[JOINED_BLOCKS];
 	JoinedHole hole[JOINED_HOLES];
@@ -95,10 +102,30 @@ static void joined_holes_back(int first, bool mapped)
 	}
 }
 
+static void *joined_make(size_t bytes, size_t align);
 /* `bytes` in one piece at an address of `align` (a power of two, a page or more), cleared; NULL: the holes do not reach. */
 static void *Joined_alloc(size_t bytes, size_t align)
 {
-	if (joined.off || joined.sys.map == NULL || bytes == 0 || bytes > joined.sys.to - joined.sys.from) {
+	if (joined.off || joined.sys.map == NULL) {
+		return NULL;
+	}
+	void *kept[JOINED_KEEP], *made = NULL;
+	int n = 0;
+	while (n < JOINED_KEEP && (kept[n] = joined.sys.take(JOINED_KEEP_BYTES)) != NULL) {
+		n++;
+	}
+	if (n == JOINED_KEEP) {
+		made = joined_make(bytes, align);
+	}
+	while (n > 0) {
+		joined.sys.give(kept[--n]);
+	}
+	return made;
+}
+
+static void *joined_make(size_t bytes, size_t align)
+{
+	if (bytes == 0 || bytes > joined.sys.to - joined.sys.from) {
 		return NULL;
 	}
 	bytes = (bytes + JOINED_PAGE - 1) & ~(JOINED_PAGE - 1);
@@ -162,10 +189,59 @@ static void *Joined_alloc(size_t bytes, size_t align)
 		joined_holes_back(first, true);
 		return NULL;
 	}
+	/* cleared here: nobody promises that the system does, and the collector takes the block as clear (@joined) */
+	memset((void *)at, 0, bytes);
 	joined.block[place] = (JoinedBlock){at, bytes, (int16_t)first};
 	joined.held += bytes;
 	joined.made++;
 	return (void *)at;
+}
+
+/* CAN PAGES CHANGE PLACES HERE? Once, before the first block; false: joined.off, no block is ever made.
+   Four bytes over the end of a page belong to two pages that need not lie side by side in the real memory. The console's
+   processor looks both up; Azahar goes on in the real memory behind the first one, where any other page may be. A write of
+   four bytes (as3/bytes.c inflate_quick) then changed the first bytes of a block that had nothing to do with it: a collector's
+   header, malloc's lists. Bite Jacker, Hack Slash Crawl, Relic of War and Happy Wheels ended so (64 MB, 2026-12-24, @joined).
+   Looked at with reads, which harm nothing, at three pages mapped out of order, so that no two neighbours were given together. */
+static bool Joined_probe(void)
+{
+	enum { PAGES = 3 };
+	static const uint8_t order[PAGES] = {0, 2, 1};
+	if (joined.off || joined.sys.read4 == NULL) {
+		return !joined.off;
+	}
+	const uintptr_t at = joined.sys.from;
+	char *hole = joined.sys.to - at >= PAGES * JOINED_PAGE ? joined.sys.take((PAGES + 1) * JOINED_PAGE + 64) : NULL;
+	if (hole == NULL) {
+		return true; /* (not known; nothing was changed) */
+	}
+	const uintptr_t page = ((uintptr_t)hole + 64 + JOINED_PAGE - 1) & ~(uintptr_t)(JOINED_PAGE - 1);
+	if (!joined.sys.unmap(page, PAGES * JOINED_PAGE)) {
+		joined.sys.give(hole);
+		joined.off = true;
+		return false;
+	}
+	bool right = true;
+	int mapped = 0;
+	while (mapped < PAGES && joined.sys.map(at + order[mapped] * JOINED_PAGE, JOINED_PAGE)) {
+		memset((void *)(at + order[mapped] * JOINED_PAGE), 0x11 * (order[mapped] + 1), JOINED_PAGE);
+		mapped++;
+	}
+	for (int i = 1; i < PAGES && mapped == PAGES; i++) {
+		const uint32_t before = 0x1111u * (uint32_t)i, after = 0x1111u * (uint32_t)(i + 1);
+		right = right && joined.sys.read4(at + (uintptr_t)i * JOINED_PAGE - 2) == (before | after << 16);
+	}
+	bool back = mapped == PAGES;
+	for (int i = 0; i < mapped; i++) {
+		back = joined.sys.unmap(at + order[i] * JOINED_PAGE, JOINED_PAGE) && back;
+	}
+	/* the hole's pages come back in another order: where that matters it is never used again (16 KB) */
+	back = joined.sys.map(page, PAGES * JOINED_PAGE) && back;
+	if (right && back) {
+		joined.sys.give(hole);
+	}
+	joined.off = !right || !back;
+	return !joined.off;
 }
 
 static void Joined_free(void *p)

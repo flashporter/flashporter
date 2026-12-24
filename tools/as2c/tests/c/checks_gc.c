@@ -257,7 +257,7 @@ static bool jh_map(uintptr_t at, size_t n)
 	size_t k = (at - (uintptr_t)jhHeap) / 4096;
 	if (++jhCalls == jhNo || jhLeft < (int)(n / 4096)) { return false; }
 	for (size_t i = 0; i < n / 4096; i++) { if (jhThere[k + i]) { printf("a page there already\n"); exit(1); } jhThere[k + i] = true; jhLeft--; }
-	memset((void *)at, 0, n);
+	memset((void *)at, 0x5C, n); /* (what was in them before: Azahar does not clear them, 2026-12-23) */
 	return true;
 }
 static void jh_begin(void)
@@ -266,12 +266,37 @@ static void jh_begin(void)
 	for (int i = 0; i < 2 * JH_PAGES; i++) jhThere[i] = i < JH_PAGES;
 	jhLeft = jhCalls = jhNo = 0;
 	for (int i = 0; i < 40; i++) { jhHole[i].at = (size_t)i * 209000 + 8; jhHole[i].n = (size_t)(60 + (i * 37) % 141) * 1024; jhHole[i].used = false; }
-	joined.sys = (JoinedSystem){jh_take, jh_give, jh_unmap, jh_map, (uintptr_t)jhHeap + JH_PAGES * 4096u, (uintptr_t)jhHeap + 2 * JH_PAGES * 4096u};
+	joined.sys = (JoinedSystem){jh_take, jh_give, jh_unmap, jh_map, (uintptr_t)jhHeap + JH_PAGES * 4096u, (uintptr_t)jhHeap + 2 * JH_PAGES * 4096u, NULL};
 }
 static int jh_used(void) { int n = 0; for (int i = 0; i < 40; i++) n += jhHole[i].used; return n; }
 static bool jh_whole(void) { for (int i = 0; i < JH_PAGES; i++) if (!jhThere[i]) { return false; } return jhLeft == 0; }
-static void *jh_joined(size_t bytes, bool last) { (void)last; return Joined_alloc(bytes, 4096); }
+static void *jh_joined(size_t bytes, bool last) { (void)last; return Joined_alloc(bytes, AS3_GC_JOINED_ALIGN); }
 static bool jh_has(const void *p) { return Joined_has(p); }
+/* four bytes at any address: as the console reads them, and as Azahar does (the half behind a page's end is another page's) */
+static uint32_t jh_read4(uintptr_t at) { uint32_t v; memcpy(&v, (const void *)at, 4); return v; }
+static uint32_t jh_read4_wrong(uintptr_t at) { return (at & 4095) > 4092 ? (jh_read4(at) & 0xFFFFu) | 0xEEEE0000u : jh_read4(at); }
+static int joined_probe(void)
+{
+	jh_begin();
+	joined.sys.read4 = jh_read4;
+	if (!Joined_probe() || jh_used() != 0 || !jh_whole()) { printf("the look at the pages: a right system was refused, or a hole was kept: %d\n", jh_used()); return 1; }
+	void *p = Joined_alloc(1 << 20, 4096);
+	if (p == NULL) { printf("no block after the look at the pages\n"); return 1; }
+	Joined_free(p);
+	/* pages that cannot change places: no block, and the hole whose pages came back in another order is never used again */
+	jh_begin();
+	joined.sys.read4 = jh_read4_wrong;
+	if (Joined_probe() || Joined_alloc(1 << 20, 4096) != NULL) { printf("a block where a write over a page's end changes another page\n"); return 1; }
+	if (jh_used() != 1 || !jh_whole()) { printf("the hole of the look: %d kept\n", jh_used()); return 1; }
+	for (int no = 1; no < 12; no++) { /* the system says no at any call (jh_give looks that no hole without its pages goes back) */
+		jh_begin();
+		joined.sys.read4 = jh_read4;
+		jhNo = no;
+		const bool said = Joined_probe();
+		if (said != (jhCalls < no)) { printf("the look at the pages with call %d refused\n", no); return 1; }
+	}
+	return 0;
+}
 static unsigned char *jhBlock;
 static TEST_NOINLINE int joined_gc(void)
 {
@@ -281,11 +306,62 @@ static TEST_NOINLINE int joined_gc(void)
 	as3_gc_failBig = false;
 	if (!Joined_has(jhBlock) || as3_gc_runs != runs) { printf("no joined block for the program, or the game stopped for a collection: %d, %d\n", Joined_has(jhBlock), (int)(as3_gc_runs - runs)); return 1; }
 	for (int i = 0; i < 1500 * 1024; i++) if (jhBlock[i] != 0) { printf("the block is not clear at %d\n", i); return 1; }
+	unsigned char *small = NULL; /* one under the least size, asked for the last time */
+	as3_gc_failBig = as3_gc_failPool = true;
+	small = as3_alloc_atomic(20000);
+	as3_gc_failBig = as3_gc_failPool = false;
+	if (!Joined_has(small)) { printf("no joined block of 20000 bytes at the last time\n"); return 1; }
+	as3_gc_drop(small);
 	memset(jhBlock, 0xA5, 1500 * 1024);
 	for (int i = 0; i < 3; i++) as3_gc_collect();
 	if (!as3_gc_is_live(jhBlock) || jhBlock[1500 * 1024 - 1] != 0xA5) { printf("the block was freed\n"); return 1; }
 	as3_gc_drop(jhBlock); jhBlock = NULL;
 	if (joined.held != 0 || jh_used() != 0 || !jh_whole()) { printf("the block's pages did not go back\n"); return 1; }
+	return 0;
+}
+/* the pool's small blocks: no chunk in one piece, so it grows from the holes, without a collection (2026-12-24) */
+static uintptr_t **jhMany;
+/* too little free for the pool to take holes: that is not asked again for each block (the platform counts malloc's thousands of holes:
+   half of a frame of 30 s, Battle Panic, Azahar, 2026-12-24) */
+static uint32_t jhAsked;
+static uint32_t jh_little(void) { jhAsked++; return 1000; }
+static TEST_NOINLINE int joined_refused(void)
+{
+	enum { MANY = 3000 };
+	uint32_t (*before)(void) = as3_gc_free_kb;
+	const size_t most = as3_gc_poolMost;
+	as3_gc_collect();
+	as3_gc_free_kb = jh_little;
+	as3_gc_poolMost = 1;
+	jhAsked = 0;
+	for (int i = 0; i < MANY; i++) { (void)as3_gc_try(1500 + (size_t)(i % 5) * 100, true); }
+	as3_gc_free_kb = before;
+	as3_gc_poolMost = most;
+	if (jhAsked > MANY / 10) { printf("the free memory was counted %u times for %d blocks\n", (unsigned)jhAsked, MANY); return 1; }
+	return 0;
+}
+static TEST_NOINLINE int joined_pool(void)
+{
+	enum { MANY = 40000 };
+	as3_gc_collect(); /* (more than 4 MB made since the last one: a collection comes first) */
+	jhMany = as3_gc_alloc(MANY * sizeof *jhMany, 0);
+	const size_t most = as3_gc_poolMost;
+	const uint32_t runs = as3_gc_runs;
+	as3_gc_poolMost = 1;
+	int inside = 0;
+	for (int i = 0; i < MANY; i++) {
+		uintptr_t *p = as3_gc_alloc(40, 0);
+		if (p[0] != 0 || p[4] != 0) { printf("a small block of the holes is not clear\n"); return 1; }
+		p[0] = (uintptr_t)(i + 1);
+		AS3_STORE_WB(uintptr_t *, jhMany[i], p);
+		inside += Joined_has(p);
+	}
+	if (inside < MANY / 2 || as3_gc_runs != runs) { printf("%d of %d small blocks in the holes, %d collections\n", inside, MANY, (int)(as3_gc_runs - runs)); return 1; }
+	as3_gc_collect();
+	for (int i = 0; i < MANY; i++) if (jhMany[i][0] != (uintptr_t)(i + 1)) { printf("small block %d is another one's\n", i); return 1; }
+	if (joined_refused()) { return 1; } /* (the pool is full of kept blocks) */
+	as3_gc_poolMost = most;
+	jhMany = NULL;
 	return 0;
 }
 static int check_joined(int argc, char **argv)
@@ -306,6 +382,16 @@ static int check_joined(int argc, char **argv)
 	if (c == NULL || memcmp(b, b + 1, 700 * 1024) != 0) { printf("the place of a freed block is not used again\n"); return 1; }
 	Joined_free(b); Joined_free(c);
 	if (joined.held != 0 || jh_used() != 0 || !jh_whole()) { printf("not everything went back\n"); return 1; }
+	/* blocks until there is no more: malloc still has room for small ones. The holes went to the last KB, and the collector's own lists
+	   found no 3 KB: OUT OF MEMORY in one run of Battle Panic in ten (Azahar, 64 MB, 2026-12-24) */
+	jh_begin();
+	int filled = 0;
+	for (size_t size = 1 << 20; size >= 12 * 1024; size /= 2) {
+		while (Joined_alloc(size, 4096) != NULL) { filled++; }
+	}
+	int small = 0;
+	while (small < 12 && joined.sys.take(8192) != NULL) { small++; }
+	if (filled < 4 || small < 12) { printf("%d joined blocks left room for %d small ones\n", filled, small); return 1; }
 	/* the system says no, at any of its calls: no block, and the heap is whole or a hole is lost, never touched */
 	for (int no = 1; no < 40; no++) {
 		jh_begin();
@@ -316,6 +402,7 @@ static int check_joined(int argc, char **argv)
 		if (p != NULL && no <= calls) { printf("a block although call %d failed\n", no); return 1; }
 		if (p != NULL) { Joined_free(p); }
 	}
+	if (joined_probe()) { return 1; }
 	jh_begin();
 	as3_gc_set_stack_base((const char *)testStackBase + 256);
 	host_gc_roots();
@@ -323,6 +410,24 @@ static int check_joined(int argc, char **argv)
 	as3_gc_enabled = true;
 	as3_gc_joined_alloc = jh_joined; as3_gc_spare_free = Joined_free; as3_gc_spare_has = jh_has;
 	if (joined_gc()) { return 1; }
+	as3_gc_add_root(&jhMany, sizeof jhMany);
+	if (joined_pool()) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @list_far (2026-12-24, as3/list_far.h): an item of an Array far past the others costs an item, not 17 MB of empty places */
+static int check_list_far(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const size_t before = as3_gc_sinceLast;
+	As3List *l = List_new();
+	for (int i = 0; i < 40; i++) {
+		List_set(l, (1000 + i) * 2048 + 1000, any_num(i));
+	}
+	const size_t made = as3_gc_sinceLast - before;
+	if (made > 16384) { printf("40 far items took %u KB\n", (unsigned)(made / 1024)); return 1; }
+	if (List_length(l) != 1039u * 2048 + 1001 || any_to_num(List_get(l, 1039 * 2048 + 1000)) != 39) { printf("not what was stored\n"); return 1; }
 	printf("ok\n");
 	return 0;
 }
@@ -475,6 +580,216 @@ static int check_gc_table_reserve(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* a chain of n blocks in markingChain with 40 blocks on each link, and whether all of it is right after collections */
+static void make_fans(int n)
+{
+	void **head = NULL;
+	for (int i = 0; i < n; i++) {
+		void **b = as3_gc_alloc(42 * sizeof(void *), 0);
+		b[0] = head, b[1] = (void *)(uintptr_t)i;
+		head = b;
+		markingChain = (void *)head;
+		for (int k = 0; k < 40; k++) {
+			uint32_t *leaf = as3_gc_alloc(4 * sizeof(void *), 0);
+			leaf[0] = (uint32_t)(i * 40 + k);
+			AS3_STORE_WB(void *, b[2 + k], leaf);
+		}
+	}
+}
+
+static bool fans_right(int n)
+{
+	int seen = 0;
+	for (void **b = markingChain; b != NULL; b = b[0], seen++) {
+		int i = n - 1 - seen;
+		if (!as3_gc_is_live(b) || (int)(uintptr_t)b[1] != i) { printf("link %d is wrong\n", i); return false; }
+		for (int k = 0; k < 40; k++)
+			if (!as3_gc_is_live(b[2 + k]) || *(uint32_t *)b[2 + k] != (uint32_t)(i * 40 + k)) { printf("leaf %d of link %d is wrong\n", k, i); return false; }
+	}
+	if (seen != n) { printf("%d links, not %d\n", seen, n); }
+	return seen == n;
+}
+
+/* @gc_list_pieces: the collector's lists when the heap has no large piece: Happy Wheels' marking list could not grow to 512 KB
+   (Azahar, 2026-12-23). A wide array makes 100 000 blocks wait at once; no list may ask for more than 128 KB for them */
+static int check_gc_list_pieces(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	enum { WIDE = 100000 };
+	for (int incremental = 0; incremental < 2; incremental++) {
+		as3_gc_enabled = false;
+		void **wide = as3_gc_alloc((WIDE + 1) * sizeof(void *), 0);
+		markingChain = (void *)wide;
+		for (int i = 0; i < WIDE; i++) {
+			uint32_t *leaf = as3_gc_alloc(4 * sizeof(void *), 0);
+			leaf[0] = (uint32_t)i;
+			AS3_STORE_WB(void *, wide[i], leaf);
+		}
+		as3_gc_enabled = true;
+		as3_gc_incremental = incremental != 0;
+		as3_gc_tableMost = 16384u * sizeof(void *);
+		as3_gc_collect();
+		for (int i = 0; i < 40; i++)
+			as3_gc_safe_point();
+		as3_gc_collect();
+		as3_gc_tableMost = 0;
+		for (int i = 0; i < WIDE; i++)
+			if (!as3_gc_is_live(wide[i]) || *(uint32_t *)wide[i] != (uint32_t)i) { printf("block %d is wrong\n", i); return 1; }
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gc_minor_pieces (2026-12-24): the lists of a minor collection in a heap of small holes: many old blocks written to, many made by C code,
+   many large young ones; none of them may ask for more than 8 KB in one piece. Battle Panic ended, "the collector's remembered list could
+   not grow to 41 KB", with 3.4 MB free in holes (Azahar, 64 MB) */
+static int check_gc_minor_pieces(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { MANY = 30000, LARGE = 3000 };
+	const size_t most = 2049u * sizeof(void *) + 64;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	as3_gc_nursery = as3_gc_remembering = true;
+	void **all = as3_gc_alloc((MANY + LARGE) * sizeof(void *), 0);
+	markingChain = (void *)all;
+	for (int i = 0; i < MANY; i++) {
+		void **old = as3_gc_alloc(4 * sizeof(void *), 0); /* (not AS3_GC_NEW: made by C code) */
+		AS3_STORE_WB(void *, all[i], old);
+	}
+	for (int turn = 0; turn < 3; turn++) {
+		as3_gc_tableMost = most;
+		for (int i = 0; i < MANY; i++) {
+			uint32_t *leaf = as3_gc_alloc(4 * sizeof(void *), AS3_GC_NEW);
+			leaf[0] = (uint32_t)(i + turn);
+			AS3_STORE_WB(void *, ((void **)all[i])[1], leaf);
+		}
+		as3_gc_tableMost = 0; /* (the index of the large blocks is one piece still) */
+		for (int i = 0; i < LARGE; i++) {
+			uint32_t *leaf = as3_gc_alloc(5000, AS3_GC_NEW);
+			leaf[0] = (uint32_t)(i + turn);
+			AS3_STORE_WB(void *, all[MANY + i], leaf);
+		}
+		as3_gc_tableMost = most;
+		as3_gc_minor_at_safe_point();
+		as3_gc_tableMost = 0;
+		for (int i = 0; i < MANY + LARGE; i++) {
+			uint32_t *leaf = i < MANY ? ((void **)all[i])[1] : all[i];
+			if (!as3_gc_is_live(leaf) || leaf[0] != (uint32_t)((i < MANY ? i : i - MANY) + turn)) {
+				printf("turn %d: block %d is wrong\n", turn, i);
+				return 1;
+			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gc_block_pieces (2026-12-24): thousands of blocks outside the pool, and the collector's index of them asks for no more than 16 KB in one
+   piece (Battle Panic, as3gc.c blockPiece); every second one goes, the others stay what they were */
+static int check_gc_block_pieces(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { MANY = 9000 };
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	uint32_t **all = as3_gc_alloc(MANY * sizeof *all, 0);
+	markingChain = (void *)all;
+	as3_gc_tableMost = 2048u * sizeof(void *) + 64;
+	for (int turn = 0; turn < 3; turn++) {
+		for (int i = turn; i < MANY; i += turn + 1) {
+			uint32_t *p = as3_gc_alloc(5000, AS3_GC_ATOMIC);
+			p[0] = (uint32_t)i;
+			AS3_STORE_WB(uint32_t *, all[i], p);
+		}
+		as3_gc_collect();
+		for (int i = 0; i < MANY; i++) {
+			if (!as3_gc_is_live(all[i]) || all[i][0] != (uint32_t)i) {
+				printf("turn %d: block %d is wrong\n", turn, i);
+				return 1;
+			}
+		}
+	}
+	as3_gc_tableMost = 0;
+	as3_gc_check_all("the end");
+	printf("ok\n");
+	return 0;
+}
+
+/* @gc_sorted_room (2026-12-24): a collection asks for no memory for its index of the blocks by address: it runs because there is none left.
+   Battle Panic ended with 15.5 MB of dead pictures: 16 KB for that index were in no hole, so nothing was collected, silently (Azahar,
+   64 MB) */
+static int check_gc_sorted_room(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { MANY = 6000 }; /* (three pieces of 2048) */
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	uint32_t **all = as3_gc_alloc(MANY * sizeof *all, 0);
+	markingChain = (void *)all;
+	for (int turn = 0; turn < 3; turn++) {
+		for (int i = 0; i < MANY; i++) {
+			uint32_t *p = as3_gc_alloc(5000, AS3_GC_ATOMIC);
+			p[0] = (uint32_t)i;
+			AS3_STORE_WB(uint32_t *, all[i], p);
+		}
+		const uint32_t runs = as3_gc_runs;
+		as3_gc_failTables = true;
+		as3_gc_incremental = turn == 2;
+		as3_gc_collect();
+		as3_gc_incremental = false;
+		as3_gc_failTables = false;
+		if (as3_gc_runs == runs || as3_gc_lastLiveKB > MANY * 5200u / 1024u) {
+			printf("turn %d: %u collections, %u KB live\n", turn, (unsigned)(as3_gc_runs - runs), (unsigned)as3_gc_lastLiveKB);
+			return 1;
+		}
+		for (int i = 0; i < MANY; i++) {
+			if (!as3_gc_is_live(all[i]) || all[i][0] != (uint32_t)i) {
+				printf("turn %d: block %d is wrong\n", turn, i);
+				return 1;
+			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gc_pool_pieces: the pool in a heap of holes: several chunks in one piece while there is room for them (it took lone ones only,
+   each beside a hole of its size: Immortall, Azahar, 2026-12-23), and nothing in the last bytes of a piece */
+static int check_gc_pool_pieces(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	char text[400];
+	unsigned long poolKB = 0, supersHeld = 0;
+	as3_gc_poolMost = 100u * 1024u; /* no room for 256 or 128 KB: 64 */
+	make_fans(4000);
+	as3_gc_memory_text(text, sizeof text);
+	const char *pool = strstr(text, "pool ");
+	if (pool == NULL || sscanf(pool, "pool %lu KB in %lu superblocks", &poolKB, &supersHeld) != 2) { puts(text); return 1; }
+	if (supersHeld * 40 > poolKB) { printf("%lu KB in %lu pieces: too small ones\n", poolKB, supersHeld); return 1; }
+	as3_gc_poolMost = 16u * 1024u; /* only lone chunks: the bytes after them are malloc's */
+	make_fans(4000);
+	as3_gc_collect();
+	as3_gc_collect();
+	as3_gc_poolMost = 0;
+	if (!fans_right(4000)) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @final_full: as3gc.c final_put when its table cannot grow (code scan KS-49) */
 static int check_final_full(int argc, char **argv)
 {
@@ -496,6 +811,31 @@ static int check_final_full(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
+}
+
+/* @final_many: 9000 blocks with a finalizer while no piece of memory over 16 KB can be had: each finalizer runs (as3gc.c FinalEntry) */
+static int check_final_many(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_tableMost = 2048u * sizeof(void *) + 64;
+	for (int turn = 0; turn < 2; turn++) { /* (the second time in the places of the first) */
+		as3_gc_enabled = false;
+		finalsRun = 0;
+		make_finals(0, 9000);
+		scrub_stack();
+		as3_gc_enabled = true;
+		as3_gc_collect();
+		as3_gc_collect();
+		if (finalsRun < 8998) {
+			printf("turn %d: %d of 9000 finalizers ran\n", turn, finalsRun);
+			return 1;
+		}
+	}
+	as3_gc_tableMost = 0;
+	printf("ok\n");
+	return 0;
 }
 
 /* @final_spread: as3gc.c final_hash: blocks of one size lie at a fixed distance. With a power of two (BitmapData grown
@@ -975,17 +1315,12 @@ static uintptr_t **tightRoots;
 
 /* @gc_pool_last (2026-12-23): a small block finds no room for a new chunk: the pictures are given away for it too (as3.h as3_gc_last_hook).
    Before, only for a large block: here the program ended, OUT OF MEMORY, though much could have been read again */
-static int poolLastAsked, poolLastBack;
+static int poolLastAsked;
 static bool pool_last_room(int step)
 {
 	poolLastAsked++;
-	as3_gc_failPool = step != 1;
+	as3_gc_failPool = as3_gc_failBig = step != 1;
 	return step == 1;
-}
-static void pool_last_back(void)
-{
-	poolLastBack++;
-	as3_gc_collect(); /* (the pictures' reading may) */
 }
 static int check_gc_pool_last(int argc, char **argv)
 {
@@ -997,9 +1332,9 @@ static int check_gc_pool_last(int argc, char **argv)
 	as3_gc_enabled = true;
 	as3_gc_nursery = as3_gc_remembering = false;
 	tightRoots = as3_gc_alloc(MANY * sizeof *tightRoots, 0);
-	as3_gc_last_hook = pool_last_room, as3_gc_last_done = pool_last_back;
+	as3_gc_last_hook = pool_last_room;
 	for (int i = 0; i < MANY; i++) {
-		as3_gc_failPool = i >= MANY / 2 && poolLastAsked == 0;
+		as3_gc_failPool = as3_gc_failBig = i >= MANY / 2 && poolLastAsked == 0; /* (nor a hole for the block alone: @gc_pool_holes) */
 		uintptr_t *p = as3_gc_alloc(48, 0);
 		if (p[0] != 0 || p[5] != 0) {
 			printf("not zeroed\n");
@@ -1008,16 +1343,118 @@ static int check_gc_pool_last(int argc, char **argv)
 		p[0] = (uintptr_t)i;
 		AS3_STORE_WB(uintptr_t *, tightRoots[i], p);
 	}
-	as3_gc_last_hook = NULL, as3_gc_last_done = NULL;
+	as3_gc_last_hook = NULL;
 	for (int i = 0; i < MANY; i++) {
 		if (tightRoots[i][0] != (uintptr_t)i) {
 			printf("block %d was handed out again\n", i);
 			return 1;
 		}
 	}
-	bool good = poolLastAsked == 6 && poolLastBack == 1; /* steps 3, 0, 2, 2, 2, 1 */
-	printf(good ? "ok\n" : "asked %d times, read again %d times\n", poolLastAsked, poolLastBack);
+	bool good = poolLastAsked == 6; /* steps 3, 0, 2, 2, 2, 1 */
+	printf(good ? "ok\n" : "asked %d times\n", poolLastAsked);
 	return !good;
+}
+
+/* @gc_pool_holes (2026-12-24): no chunk of 16 KB for the pool, but smaller holes: the small blocks go into those one by one, with one
+   collection and nothing given away. Battle Panic ended, OUT OF MEMORY for 2184 bytes, with 9.7 MB free in holes below 32 KB (Azahar,
+   64 MB) */
+static int check_gc_pool_holes(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { MANY = 4000 };
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&tightRoots, sizeof tightRoots);
+	as3_gc_enabled = true;
+	as3_gc_nursery = as3_gc_remembering = false;
+	tightRoots = as3_gc_alloc(MANY * sizeof *tightRoots, 0);
+	as3_gc_last_hook = pool_last_room;
+	poolLastAsked = 0;
+	const uint32_t before = as3_gc_runs;
+	for (int turn = 0; turn < 3; turn++) { /* the second: every other one is made again after a collection; the third: the pool has room again */
+		for (int i = 0; i < MANY; i++) {
+			if (turn > 0 && i % 2 == 0) {
+				continue;
+			}
+			as3_gc_failPool = turn < 2;
+			uintptr_t *p = as3_gc_alloc(i % 3 == 0 ? 2184 : 48, 0);
+			for (int k = 0; k < 6; k++) {
+				if (p[k] != 0) {
+					printf("not zeroed\n");
+					return 1;
+				}
+			}
+			p[0] = (uintptr_t)(i + 1);
+			p[1] = (uintptr_t)(i > 0 ? tightRoots[i - 1] : NULL);
+			AS3_STORE_WB(uintptr_t *, tightRoots[i], p);
+		}
+		if (turn == 0 && as3_gc_runs - before > 2) {
+			printf("%u collections\n", (unsigned)(as3_gc_runs - before));
+			return 1;
+		}
+		as3_gc_failPool = false;
+		as3_gc_collect();
+		for (int i = 0; i < MANY; i++) {
+			if (tightRoots[i][0] != (uintptr_t)(i + 1) || as3_gc_size(tightRoots[i]) != (i % 3 == 0 ? 2184u : 48u)) {
+				printf("turn %d: block %d is another one's\n", turn, i);
+				return 1;
+			}
+		}
+	}
+	as3_gc_last_hook = NULL;
+	if (poolLastAsked != 0) {
+		printf("pictures were given away %d times\n", poolLastAsked);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gc_last_again (2026-12-24): every other block finds no room, and the first steps give a little each time: soon the step that gives much
+   (the pictures to the card) comes first, without a collection before it. Battle Panic stood still for 115 s in one frame, ten thousand
+   times one picture packed (Azahar, 64 MB) */
+static int againFirst, againAny;
+static bool last_again_room(int step)
+{
+	if (step == 3) { /* (nothing was unpacked) */
+		return false;
+	}
+	againAny++;
+	againFirst += step == 4;
+	as3_gc_failPool = as3_gc_failBig = false;
+	return true;
+}
+static int check_gc_last_again(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { MANY = 60 };
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	as3_gc_nursery = as3_gc_remembering = false;
+	as3_gc_last_hook = last_again_room;
+	for (int small = 0; small < 2; small++) {
+		againFirst = againAny = 0;
+		const uint32_t before = as3_gc_runs;
+		uintptr_t *kept = NULL;
+		as3_gc_add_root(&kept, sizeof kept);
+		for (int i = 0; i < MANY * (small ? 40 : 1); i++) {
+			if (i % (small ? 40 : 1) == 0) {
+				as3_gc_failPool = as3_gc_failBig = true; /* until the hook is asked */
+			}
+			uintptr_t *p = as3_gc_alloc(small ? 2184 : 20000, 0);
+			p[0] = (uintptr_t)kept; /* (all kept: no free slots) */
+			kept = p;
+		}
+		if (againAny < 8 || againFirst < againAny - 6 || as3_gc_runs - before > 14) {
+			printf("%s blocks: asked %d times, %d times for the step that gives much; %u collections\n", small ? "small" : "large", againAny, againFirst, (unsigned)(as3_gc_runs - before));
+			return 1;
+		}
+		kept = NULL;
+	}
+	as3_gc_last_hook = NULL;
+	printf("ok\n");
+	return 0;
 }
 
 /* @gc_tight: with little memory free, young blocks take the pool's free slots before the pool grows */

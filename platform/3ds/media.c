@@ -217,7 +217,7 @@ static void reader_forget(Voice *vo)
 /* diagnostics for runtime.log */
 uint32_t Media_playCalls, Media_playFailed, Media_playStolen, Media_loadFailed, Media_readAhead;
 int Media_lastFail;
-static LoadedSound sounds[MAX_SOUNDS];
+static AS3_PLAIN LoadedSound sounds[MAX_SOUNDS]; /* (malloc's and linear memory) */
 static int soundCount;
 static bool channelUsed[CHANNELS];
 
@@ -1194,7 +1194,6 @@ void Media3ds_frame(void)
 {
 	/* names, paths, malloc and linear memory: no block (as3gc.c). Here, not at the first sound: a program without one had
 	   its 240 KB scanned at every minor collection, 1.5 ms of 3 (Azahar, 2026-12-17) */
-	AS3_SKIP_ROOT_ONCE(sounds);
 	media_lock();
 	polled();
 	frame_now();

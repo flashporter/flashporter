@@ -97,9 +97,12 @@ typedef struct Chunk {
 typedef struct Super {
 	char *base;
 	uint32_t freeMask; /* bit k: chunk k is free */
-	uint32_t all;      /* its chunks: SUPER_CHUNKS of them, or 1 (a lone chunk, below) */
+	uint32_t all;      /* its chunks: SUPER_CHUNKS of them, or fewer (a heap of holes: aligned_chunk) */
+	uint8_t count;     /* how many */
+	bool tail;         /* the last one ends POOL_TAIL bytes early */
 } Super;
-#define SUPER_SIZE(s) ((s).all == 1u ? CHUNK_BYTES : SUPER_BYTES)
+#define SUPER_SIZE(s) (CHUNK_BYTES * (s).count)
+#define POOL_TAIL 16u
 #endif
 
 /* AS3_GC_CHECK (a test build: PORT_CFLAGS=-DAS3_GC_CHECK python tools/port.py build):
@@ -116,7 +119,17 @@ enum { TAIL = 0 };
 #endif
 
 /* the internals of as3gc.c that as3gc_census.c reads */
-extern GcHeader **blocks;
+/* a function whose variables must be gone when the stack is scanned: inside its caller an address of a block it looked at stays in a
+   register, and that block lives for ever (@font_pixels) */
+#if defined(_MSC_VER)
+#define GC_NOINLINE __declspec(noinline)
+#else
+#define GC_NOINLINE __attribute__((noinline))
+#endif
+#define BLOCK_PIECE 2048u
+#define BLOCK_PIECES 1024u
+extern GcHeader **blockPiece[BLOCK_PIECES];
+#define BLOCK(i) (blockPiece[(i) / BLOCK_PIECE][(i) % BLOCK_PIECE])
 extern uint32_t blockCount;
 #ifdef GC_POOL
 extern Chunk **chunks;

@@ -1,4 +1,5 @@
 #include "plays.h"
+#include "../../as3/plain.h"
 #include "asynclog.h"
 #include "../common/playlog.h"
 #include <3ds.h>
@@ -19,7 +20,7 @@ static bool copy_file(const char *from, const char *to)
 	FILE *b = fopen(to, "wb");
 	bool ok = b != NULL;
 	if (b != NULL) {
-		static char buf[8192];
+		static AS3_PLAIN char buf[8192];
 		size_t n;
 		while ((n = fread(buf, 1, sizeof buf, a)) > 0)
 			ok = fwrite(buf, 1, n, b) == n && ok;
