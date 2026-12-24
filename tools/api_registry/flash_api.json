@@ -5077,6 +5077,7 @@
    "tests": [
     "T_ClipOffStage",
     "T_Display",
+    "T_NewClipFrame",
     "T_Rf_try_catch",
     "T_SwfFilters",
     "T_SwfTimeline"

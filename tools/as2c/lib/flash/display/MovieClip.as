@@ -20,6 +20,7 @@ package flash.display
 		private var _playing:Boolean = true;
 		private var _frame:int = 1;
 		private var _frames:int = 1;
+		private var _onFrame:Boolean = false; // it was sent to a frame, or given a timeline
 		private var _listed:Boolean = false;
 		// the clips with more than one frame that play: Stage.enterFrame moves them (advanceAll)
 		private static var _moving:Array = [];
@@ -55,7 +56,14 @@ package flash.display
 		}
 
 		// the frame in the current scene
-		public function get currentFrame():int { return _sceneFrom == null || _sceneFrom.length < 2 ? _frame : _frame - _sceneFrom[sceneAt()] + 1; }
+		// (0 for a clip that code makes with new MovieClip(), which has no timeline, until it is sent to a frame: OpenFL's
+		// MovieClipTest has this for Flash and runs in Adobe AIR as well)
+		public function get currentFrame():int
+		{
+			if (_frame == 1 && _frames == 1 && !_onFrame && _swfShow == null && Object(this).constructor == MovieClip)
+				return 0;
+			return _sceneFrom == null || _sceneFrom.length < 2 ? _frame : _frame - _sceneFrom[sceneAt()] + 1;
+		}
 		public function get totalFrames():int { return _frames; }
 		public function get framesLoaded():int { return _frames; }
 		public function get isPlaying():Boolean { return _playing; }
@@ -64,6 +72,7 @@ package flash.display
 		public function setTimeline(frames:int):void
 		{
 			_frames = frames > 1 ? frames : 1;
+			_onFrame = true;
 			_frame = 1;
 			_scenes = [new Scene("Scene 1", [], _frames)];
 			_sceneFrom = [1];
@@ -76,6 +85,7 @@ package flash.display
 			sceneFrom:Array = null):void
 		{
 			_frames = frames > 1 ? frames : 1;
+			_onFrame = true;
 			_frame = 1;
 			_swfShow = show;
 			_labelNames = labelNames;
@@ -286,6 +296,7 @@ package flash.display
 				return;
 			}
 			var was:int = _frame;
+			_onFrame = true;
 			_frame = frame;
 			_playing = plays;
 			moving();

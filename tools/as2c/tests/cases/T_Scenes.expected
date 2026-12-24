@@ -12,5 +12,5 @@ no scene after it: Game 1 null true
 in the script: Game 2 boss false
 in the next one: Intro 1 null false
 after them: Game 1 null true
-1 1 1 0
-1
+1 1 0 0
+0
