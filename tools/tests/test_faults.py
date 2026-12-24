@@ -205,6 +205,27 @@ class Drawings(unittest.TestCase):
     def test_none_without_it(self):
         self.assertEqual(self.causes(False, 3), set())
 
+    def test_what_is_left_out_is_told(self):
+        """a tag that nothing here plays or draws was dropped without a word; one that is carried over is not told"""
+        import struct
+        from fault_drawing import scan
+        tag = lambda code, b: struct.pack("<HI", code << 6 | 63, len(b)) + b
+        head = lambda codec: tag(18, bytes([0, codec << 4 | 8]) + struct.pack("<H", 100))
+        plain = tag(15, struct.pack("<HBH", 5, 4, 2)) + head(2) + tag(19, bytes(8))
+        odd = (tag(82, bytes(8)) + tag(56, struct.pack("<HH", 1, 7) + b"Panel\0") + tag(78, struct.pack("<H", 7) + bytes(5)) + tag(71, b"shared.swf\0\1\0" + struct.pack("<HH", 1, 9) + b"x\0") +
+               tag(89, b"Snd\0\0") + tag(15, struct.pack("<HBI", 5, 9, 0) + b"\0") + tag(91, struct.pack("<H", 8) + bytes(3)) + head(1) + tag(19, bytes(8)))
+        for tags, want in ((plain, set()), (odd, {"9-slice scaling", "symbols of another SWF", "sound of a frame", "sound of a timeline", "font not read"})):
+            body = bytes([0]) + struct.pack("<HH", 30 << 8, 1) + tags + tag(1, b"") + tag(0, b"")
+            with tempfile.TemporaryDirectory() as d:
+                p = Path(d) / "m.swf"
+                p.write_bytes(b"FWS" + bytes([9]) + struct.pack("<I", 8 + len(body)) + body)
+                found = scan(p)
+            self.assertEqual({f.cause for f in found}, want)
+            self.assertLessEqual({(f.area, f.level) for f in found}, {("not like Flash", 2)})
+        said = " / ".join(f.text for f in found)
+        for part in ("Panel", "shared.swf", "an envelope (1), an in point (1)"):
+            self.assertIn(part, said)
+
     def test_a_still_one_is_kept(self):
         self.assertEqual(self.causes(True, 1), {("still filters", 2)})
 

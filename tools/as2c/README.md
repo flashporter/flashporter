@@ -139,7 +139,8 @@ compared with stand beside `SCRIPT_MUCH`). `tools/speed_check.py` counts the dra
 
 `fault_drawing.py` plays the timelines of the SWF without a picture and counts what a frame shows: filters over something that moves, outlines,
 masks, drawings that come newly in every frame. Its limits (`LIMITS`) come from 23 games beside their speed in Azahar; what the code puts on
-the stage itself is not counted. `python tools/as2c/fault_drawing.py THE.swf` prints the numbers.
+the stage itself is not counted. `python tools/as2c/fault_drawing.py THE.swf` prints the numbers. It also names what the SWF holds and nothing
+here plays or draws (`left_out`: scaling grids, imports, streams that are not MP3, ...), once each: a kind that the engine learns goes from there.
 
 Every fault met in a game becomes three things, in this order:
 

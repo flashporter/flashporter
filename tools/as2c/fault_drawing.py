@@ -247,12 +247,55 @@ UNIT = {"filter": SCREEN, "still": SCREEN, "edges": 1024, "fresh": 1024, "anew":
 PICTURES = 8 << 20  # pixels of all pictures: they do not fit beside a game even at a byte each
 
 
+def sound_parts(info, as3):
+    """what of a SOUNDINFO's flags is not carried over (the envelope: told for AS3; for AVM1 it is work of its own, tools/avm1)"""
+    return [name for bit, name in ((1, "an in point"), (2, "an out point"), (8 if as3 else 0, "an envelope")) if info & bit]
+
+
+def left_out(d):
+    """what the SWF holds and nothing here plays or draws, each once with how often it is there: it was only missed when somebody saw
+    the game. A kind that the engine learns goes from this list -> [(cause, text)]"""
+    grids, fonts, imports, cut, starts, streams = [], [], [], {}, 0, 0
+    for tl in [d.movie.root] + list(d.movie.sprites.values()):
+        streams += tl.stream_start > 0 and tl.stream_codec != 2
+        for frame in tl.frames:
+            for t in frame:
+                b = t.body
+                if t.code == 78 and len(b) >= 2:
+                    grids.append(struct.unpack_from("<H", b)[0])
+                elif t.code == 91 and len(b) >= 2:
+                    fonts.append(struct.unpack_from("<H", b)[0])
+                elif t.code in (57, 71):
+                    imports.append(b.split(b"\0")[0].decode("utf-8", "replace"))
+                elif t.code == 89:
+                    starts += 1
+                elif t.code == 15 and len(b) >= 3:
+                    for part in sound_parts(b[2], d.movie.has_abc):
+                        cut[part] = cut.get(part, 0) + 1
+    name = lambda cid: d.names.get(cid, "character %d" % cid)
+    out = []
+    if grids:
+        out.append(("9-slice scaling", "%d symbols have a scaling grid and are stretched whole, corners too: %s" % (len(grids), ", ".join(map(name, grids[:3])))))
+    if imports:
+        out.append(("symbols of another SWF", "%d imports are not loaded, from: %s" % (len(imports), ", ".join(sorted(set(imports))[:3]))))
+    if streams:
+        out.append(("sound of a timeline", "%d timelines have a streamed sound that is not MP3: it is not heard" % streams))
+    if starts:
+        out.append(("sound of a frame", "%d frames start a sound by its class (StartSound2): it is not heard" % starts))
+    if cut:
+        out.append(("sound of a frame", "played whole and at its own loudness, without %s" % ", ".join("%s (%d)" % x for x in sorted(cut.items()))))
+    if fonts:
+        out.append(("font not read", "%d fonts are of the new text engine's kind (DefineFont4)" % len(fonts)))
+    return out
+
+
 def scan(path):
     """-> [Finding]: of each cause the worst clip"""
     out, pictures, count = [], 0, 0
     all_of = []
     for file, d in movies(path):
         all_of += [(file, n, w) for n, w in clips(d)]
+        out += [Finding("not like Flash", 2, 1.0, cause, text, file, 0, "", []) for cause, text in left_out(d)]
         sizes = [s for s in d.pictures.values() if s]
         pictures, count = pictures + sum(w * h for w, h in sizes), count + len(sizes)
     for key, (area, cause, look, slow, text) in LIMITS.items():
