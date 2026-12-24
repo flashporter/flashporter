@@ -225,7 +225,6 @@
     "draw": "native",
     "drawPixels": "native",
     "drawReplacePixels": "native",
-    "drawWithQuality": "native",
     "fillRect": "native",
     "fillSpan": "native",
     "flushDisposed": "native",
