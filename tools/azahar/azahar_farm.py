@@ -30,7 +30,7 @@ ENGINE = Path(__file__).resolve().parents[2]
 SIM_MARK = b"FP_SIM_LEFT_KB="
 SIM_KB = 56328
 BAD = ("OUT OF MEMORY", "PROBLEM at", "CRASH", "LINEAR MEMORY FULL", "found no room", "drawn on the CPU again", "UNCAUGHT", "missing embedded", "truncated embedded",
-       "no video memory", "scene texture could not be made")  # (the last: the top screen stands still, the game goes on)
+       "no video memory", "pictures not drawn", "scene texture could not be made")  # (the last: the top screen stands still, the game goes on)
 
 
 def find_azahar():
@@ -123,16 +123,35 @@ def freezes(log):
         "%.1f s at %d (%s, %d MB made)" % (ms / 1000, frame, why, made / 1024) for ms, frame, why, made in found[:4]))]
 
 
-def longest_play(game):
-    """(the longest play there is of the game, its last frame): tests/long.txt, tests/plays/ and what a person played on
-    Azahar's card (only read); (None, 0): nobody played it yet"""
+def played_seconds(text):
+    """in how many seconds (60 frames) of a recording the player did something: a touch, a button or the stick, held ones too"""
+    seconds, held = set(), {}
+    for m in re.finditer(r"^(\d+) (btn|touch|circle) (\S+) ?(\S*)", text, re.M):
+        at = int(m.group(1))
+        what = "btn " + m.group(3) if m.group(2) == "btn" else m.group(2)
+        down = {"btn": m.group(4) == "down", "touch": m.group(3) != "up", "circle": (m.group(3), m.group(4)) != ("0", "0")}[m.group(2)]
+        seconds.add(at // 60)
+        if what in held:
+            seconds.update(range(held.pop(what) // 60, at // 60 + 1))
+        if down:
+            held[what] = at
+    return len(seconds)
+
+
+def most_played(game):
+    """(the play of the game with the most playing in it, its last frame): tests/long.txt, tests/plays/ and what a person played on
+    Azahar's card (only read); (None, 0): nobody played it yet. Not the one of the most frames: that may be a title screen left open. A long.txt made by
+    repeating a short play counts only when there is no other: Relic of War's pressed buttons for 69 seconds, all but a few of them
+    in the box that asks for a name"""
     card = Path(os.environ.get("APPDATA", "")) / "Azahar/sdmc/3ds" / names(game)[1] / "plays"
-    best = (None, 0)
+    best, most = (None, 0), (False, 0, 0)
     for f in [game / "tests/long.txt", *sorted(game.glob("tests/plays/*/play.txt")), *sorted(card.glob("*/play.txt"))]:
         if f.is_file():
-            last = max((int(x) for x in re.findall(r"^(\d+) ", f.read_text(encoding="utf-8", errors="replace"), re.M)), default=0)
-            if last > best[1]:
-                best = f, last
+            text = f.read_text(encoding="utf-8", errors="replace")
+            last = max((int(x) for x in re.findall(r"^(\d+) ", text, re.M)), default=0)
+            worth = (not text.startswith("# made from a short play"), played_seconds(text), last)
+            if worth > most:
+                most, best = worth, (f, last)
     return best
 
 
@@ -256,8 +275,8 @@ def main():
     ap.add_argument("--windows", type=int, default=4)
     ap.add_argument("--frames", type=int, default=6000)
     ap.add_argument("--seconds", type=float, default=0, help="so many seconds of each game at its own frame rate instead of --frames, "
-                    "with the longest play there is")
-    ap.add_argument("--plays", action="store_true", help="the longest play there is of each game to its end (tests/, or the person's on "
+                    "with the play that has the most playing in it")
+    ap.add_argument("--plays", action="store_true", help="the play of each game with the most playing in it, to its end (tests/, or the person's on "
                     "Azahar's card); --frames or --seconds for a game that nobody played")
     ap.add_argument("--mode", default="normal,64")
     ap.add_argument("--flat", action="store_true", help="without 3D (default: the 3D slider at its end, both eyes drawn)")
@@ -301,7 +320,7 @@ def main():
                 if a.seconds:
                     frames = round(a.seconds * rate_of(game))
                 if (a.seconds or a.plays) and script is None:
-                    script, last = longest_play(game)
+                    script, last = most_played(game)
                     if a.plays and script:
                         frames = last
                 why = run_one(at, game, mode, frames, to, not a.flat, a.stall, a.longest, script, a.every)

@@ -1,0 +1,18 @@
+h 33.25 35
+hw 100 23.5
+wh 33.25 35
+3 [abc]
+2 [a ]
+3 [abc]
+3 [a<b]
+1 [a]
+2 [ab]
+paragraph breaks 21/true/false/left,21/true/false/left
+paragraph breaks 20/false/false/left
+paragraph breaks 20/false/false/left,21/false/true/left
+paragraph breaks 21/false/false/right,21/false/false/center
+paragraph breaks 20/false/false/left,21/false/false/left
+paragraph breaks 20/false/false/left
+styled paragraph breaks 18 18
+unstyled font false false
+styled open font 22 22

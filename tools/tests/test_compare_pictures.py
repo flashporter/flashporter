@@ -204,5 +204,51 @@ class WholePlayTest(unittest.TestCase):
             self.assertTrue((at / "out/farm/toy-64.png").exists())
 
 
+
+class Moved(unittest.TestCase):
+    def pictures(self, x, y):
+        import numpy as np
+        from PIL import Image
+        rng = np.random.default_rng(3)
+        for _ in range(5):
+            big = Image.fromarray(rng.integers(0, 255, (12, 16, 3)).astype(np.uint8)).resize((184, 144), Image.BICUBIC)
+            yield big.crop((12 - x, 12 - y, 172 - x, 132 - y)), big.crop((12, 12, 172, 132))
+
+    def test_a_recording_that_lies_lower(self):
+        for at in ((0, 8), (-3, 2), (0, 0)):
+            pairs = list(self.pictures(*at))
+            self.assertEqual(cp.moved(pairs), at)
+            for a, b in pairs:
+                a, b = cp.common(a, b, at)
+                self.assertEqual((a.size, cp.score(a, b)[0]), (b.size, 0))
+
+
+class Follow(unittest.TestCase):
+    def test_frames_left_out_are_followed(self):
+        import numpy as np
+        rng = np.random.default_rng(1)
+        film = {k: rng.integers(0, 255, (48, 64, 3)).astype(np.int16) for k in range(1500)}
+        for k in range(400, 480):
+            film[k] = np.zeros((48, 64, 3), dtype=np.int16)  # (black: like many frames)
+        left_out = lambda n: 0 if n < 250 else 40 if n < 600 else 130  # noqa: E731
+        theirs = {n: film[n + 7 + left_out(n)] for n in range(100, 1101, 100)}
+        found = cp.follow(theirs, film, 7)
+        for n in theirs:
+            if n + 7 + left_out(n) in range(400, 480):
+                self.assertIn(found[n], range(400, 480))
+            else:
+                self.assertEqual(found[n], n + 7 + left_out(n))
+
+    def test_a_late_flash_and_a_wrong_picture(self):
+        import numpy as np
+        rng = np.random.default_rng(2)
+        film = {k: rng.integers(0, 255, (48, 64, 3)).astype(np.int16) for k in range(1500)}
+        late = lambda n: 0 if n < 250 else 60 if n < 700 else 130  # noqa: E731
+        theirs = {n: film[n + 7 - late(n)] for n in range(100, 1101, 100)}
+        theirs[500] = rng.integers(0, 255, (48, 64, 3)).astype(np.int16)  # (drawn wrong by us: like none)
+        found = cp.follow(theirs, film, 7)
+        self.assertEqual(found, {n: n + 7 - late(n) for n in theirs})
+
+
 if __name__ == "__main__":
     unittest.main()

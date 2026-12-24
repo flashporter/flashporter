@@ -1872,7 +1872,7 @@ def main():
             print("FAIL  braces (AGENTS.md rule 11)\n      " + "\n      ".join(bad[:12]))
         else:
             print("ok    braces (every if and else of the engine's C code has them; tools/braces.py)")
-    if not on_3ds and (not wanted or "roots" in args):
+    if not on_3ds and (not wanted or "roots" in wanted):
         keys.append("roots")
         problems = roots_check()
         if problems:
@@ -1890,7 +1890,7 @@ def main():
                 print("      " + p)
         else:
             print("ok    lang (as2c --lang refuses a table that does less than it says)")
-    if not on_3ds and (not wanted or "tools" in args):
+    if not on_3ds and (not wanted or "tools" in wanted):
         keys.append("tools")
         problems = tools_check()
         if problems:
@@ -1900,7 +1900,7 @@ def main():
                 print("      " + p)
         else:
             print("ok    tools (as2c --strict, translated_check.py and all_games.py --only report failure)")
-    if not on_3ds and (not wanted or "only" in args):
+    if not on_3ds and (not wanted or "only" in wanted):
         keys.append("only")
         problems = only_check()
         if problems:
@@ -1910,7 +1910,7 @@ def main():
                 print("      " + p)
         else:
             print("ok    only (as2c --only keeps the classes it reaches: the output links and runs)")
-    if not on_3ds and (not wanted or "depth" in args):
+    if not on_3ds and (not wanted or "depth" in wanted):
         problems = depth_test()
         if problems is None:
             print("skip  depth (no numpy)")
@@ -1921,7 +1921,7 @@ def main():
                 print("FAIL  depth (tools/pictures/relief.py, port.py depth_file)\n      " + "\n      ".join(problems))
             else:
                 print("ok    depth (tools/pictures/relief.py, port.py depth_file: no steps, things with a range of their own, what stands grows out of the floor)")
-    if not on_3ds and (not wanted or "override" in args):
+    if not on_3ds and (not wanted or "override" in wanted):
         keys.append("override")
         problems = override_check()
         if problems:
@@ -1931,7 +1931,7 @@ def main():
                 print("      " + p)
         else:
             print("ok    override (port/ functions replace generated ones; every refused case is an error)")
-    if not on_3ds and (not wanted or "pool" in args):
+    if not on_3ds and (not wanted or "pool" in wanted):
         keys.append("pool")
         problems = run_pool_checks()
         if problems:
@@ -1941,7 +1941,7 @@ def main():
                 print("      " + p)
         else:
             print("ok    pool (runtime checks with the collector's pool and its lazy sweep)")
-    if not on_3ds and (not wanted or "headers" in args):
+    if not on_3ds and (not wanted or "headers" in wanted):
         keys.append("headers")
         problems = headers_check()
         if problems:
@@ -1951,7 +1951,7 @@ def main():
                 print("      " + p)
         else:
             print("ok    headers (every engine header read: prototypes and fields match the C)")
-    if not on_3ds and (not wanted or "standalone" in args):
+    if not on_3ds and (not wanted or "standalone" in wanted):
         keys.append("standalone")
         problems = standalone_check()
         if problems:
@@ -1961,7 +1961,7 @@ def main():
                 print("      " + p)
         else:
             print("ok    standalone (as3/ alone: the runtime and the collector, no Flash class)")
-    if not on_3ds and (not wanted or "api" in args):
+    if not on_3ds and (not wanted or "api" in wanted):
         keys.append("api")
         problems, counts = api_check()
         if problems:
@@ -1971,7 +1971,7 @@ def main():
                 print("      " + p)
         else:
             print("ok    api (the registry: %s)" % ", ".join("%d %s" % (n, k) for k, n in sorted(counts.items())))
-    if not on_3ds and (not wanted or "dspadpcm" in args):
+    if not on_3ds and (not wanted or "dspadpcm" in wanted):
         keys.append("dspadpcm")
         r = subprocess.run([sys.executable, str(ENGINE / "tools/dspadpcm/test_dspenc.py")], capture_output=True, text=True)
         if r.returncode != 0:

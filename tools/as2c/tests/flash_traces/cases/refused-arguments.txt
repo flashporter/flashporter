@@ -1,0 +1,79 @@
+add itself: ArgumentError 2024
+add itself past the end: ArgumentError 2024
+add its parent: ArgumentError 2150
+add its parent past the end: RangeError 2006
+add the stage: ArgumentError 3783
+add the stage past the end: ArgumentError 3783
+add the stage to itself: ArgumentError 3783
+add null past the end: TypeError 2007
+contains null: TypeError 2007
+contains itself: true
+index of another: ArgumentError 2025
+index past the end of another: RangeError 2006
+index of null past the end: TypeError 2007
+mask itself: null
+mask itself, masked: kid
+blendMode null: TypeError 2007
+blendMode after: add
+transform null: TypeError 2007
+colorTransform null: TypeError 2007
+matrix null: ok
+hitTestObject null: TypeError 2007
+globalToLocal null: TypeError 2007
+localToGlobal null: TypeError 2007
+globalToLocal3D null: TypeError 2007
+local3DToGlobal null: TypeError 2007
+no frame script: ArgumentError 2001
+a frame without a script: ArgumentError 2001
+listen with null: TypeError 2007
+listen to null with null: TypeError 2007
+stop listening with null: TypeError 2007
+dispatch null: TypeError 1009
+URLLoader of no URL: TypeError 2007
+URLStream of no URL: TypeError 2007
+Loader of no URL: TypeError 2007
+Sound of no URL: TypeError 2007
+method GET: GET
+method get: get
+method POST: POST
+method post: post
+method : ArgumentError 2004
+method  : ArgumentError 2004
+method a b: ArgumentError 2004
+method GËT: ArgumentError 2004
+method a/b: ArgumentError 2004
+method a~b: ArgumentError 2004
+method null: TypeError 2007
+getDefinitionByName null: ArgumentError 1507
+getDefinition null: TypeError 2007
+hasDefinition null: false
+color 4279312947: -15654349
+color 4294967295: -1
+color 4294967296: 0
+color 0xff112233: -15654349
+color 12: 12
+color bad: 0
+color : 0
+color NaN: 0
+color 1.9: 1
+color -1.5: -1
+color true: 1
+a field's: 1122867 0
+its default's: 1122867
+textColor: 16711680 16711680
+display null: TypeError 2007
+display after: none
+quality low: LOW
+quality : LOW
+quality nope: LOW
+quality  high: LOW
+quality Medium: MEDIUM
+quality best: BEST
+quality 8x8: 8X8
+quality 8x8linear: 8X8
+quality 16X16: 16X16
+quality 16x16LINEAR: 16X16
+quality autolow: LOW
+quality autohigh: HIGH
+quality null: TypeError 2007
+quality after: HIGH

@@ -88,5 +88,15 @@ class Pick(unittest.TestCase):
         self.assertEqual(self.pick()[:2], (["T_Sound"], ["override", "tools"]))
 
 
+class ChosenGroupsRun(unittest.TestCase):
+    """2026-12-24: --changed named the groups it chose (pool, headers, api) and ran none of them: they were looked for in the command line"""
+
+    def test_every_group_is_looked_for_in_what_was_chosen(self):
+        text = pathlib.Path(pt.__file__).with_name("run_tests.py").read_text(encoding="utf-8")
+        for group in ("pool", "headers", "api", "standalone", "roots", "tools", "only"):
+            self.assertIn('(not wanted or "%s" in wanted)' % group, text)
+        self.assertNotIn("in args)):", text)
+
+
 if __name__ == "__main__":
     unittest.main()
