@@ -5,7 +5,7 @@ package flash.net
 		public var url:String;
 		public var method:String = "GET";
 		public var data:Object;
-		public var contentType:String = "application/x-www-form-urlencoded";
+		public var contentType:String; // null until it is set (OpenFL's URLRequestTest, which Adobe AIR runs as well)
 		public var requestHeaders:Array = [];
 		public var digest:String;
 		public var followRedirects:Boolean = true;

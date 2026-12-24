@@ -14771,6 +14771,7 @@
    "tests": [
     "T_AuditLoaderTimer",
     "T_GameFolderUrl",
+    "T_NothingSetYet",
     "T_ScanLib",
     "T_SoundSilentChannel"
    ],
@@ -15879,7 +15880,9 @@
     "registerFont": "method"
    },
    "status": "implemented",
-   "tests": [],
+   "tests": [
+    "T_NothingSetYet"
+   ],
    "where": [
     "tools/as2c/lib/flash/text/Font.as"
    ]
