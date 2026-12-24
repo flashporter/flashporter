@@ -94,6 +94,7 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t);
 static void run_init_block(Avm1 *vm, Any clip, Avm1Timeline *t, int32_t b);
 static Any clip_duplicate(Avm1 *vm, Any thisArg, int argc, const Any *args);
 static void goto_run_frame(Avm1 *vm, Any clip, Avm1Timeline *t);
+static void fade_start(Avm1 *vm, const Avm1SoundEvent *ev, int voice);
 static void drain_actions(Avm1 *vm);
 static Any object_registerClass(Avm1 *vm, Any thisArg, int argc, const Any *args);
 static void drain_inits(Avm1 *vm);
@@ -5686,6 +5687,11 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 						if (vm->sound->stop != NULL && t->voices[j].voice >= 0) {
 							vm->sound->stop(t->voices[j].voice);
 						}
+						for (int k = 0; k < (int)(sizeof vm->fading / sizeof *vm->fading); k++) {
+							if (vm->fading[k].voice == t->voices[j].voice) { /* (its number can be another sound's next) */
+								vm->fading[k].event = NULL;
+							}
+						}
 						t->voices[j] = t->voices[--t->voiceCount];
 					}
 				}
@@ -5725,6 +5731,9 @@ static void run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 						t->voices[t->voiceCount].soundId = ev->id;
 						t->voices[t->voiceCount].voice = voice;
 						t->voiceCount++;
+						if (ev->levelCount > 0) {
+							fade_start(vm, ev, voice);
+						}
 					}
 				}
 			}
@@ -6645,6 +6654,59 @@ void Avm1Movie_key(Avm1 *vm, Any root, uint32_t keyCode, uint32_t charCode, bool
 	activeVm = savedVm;
 }
 
+/* the volume and pan that a timeline sound's envelope has now: straight lines between its points, as Flash mixes them (Ruffle's
+   EnvelopeSignal; IsaacRecomp, audio.cpp envStep). ADAPTATION: once a frame, not at every sample */
+static void fade_voice(Avm1 *vm, const Avm1SoundEvent *ev, int voice, Number ms)
+{
+	Number at = ms * 44.1, side[2];
+	int next = 0;
+	while (next < ev->levelCount && ev->levels[next][0] <= at) {
+		next++;
+	}
+	const uint32_t *b = ev->levels[next < ev->levelCount ? next : ev->levelCount - 1], *a = next > 0 ? ev->levels[next - 1] : b;
+	for (int i = 0; i < 2; i++) {
+		Number from = a[i + 1], to = b[i + 1];
+		side[i] = (b[0] > a[0] ? from + (to - from) * (at - a[0]) / (b[0] - a[0]) : to) / 32768;
+	}
+	Number most = side[0] > side[1] ? side[0] : side[1];
+	if (vm->sound->setVolume != NULL) {
+		vm->sound->setVolume(voice, most * 100);
+	}
+	if (vm->sound->setPan != NULL) {
+		vm->sound->setPan(voice, most > 0 ? (side[1] - side[0]) / most * 100 : 0);
+	}
+}
+
+static void fade_start(Avm1 *vm, const Avm1SoundEvent *ev, int voice)
+{
+	int free = 0;
+	fade_voice(vm, ev, voice, 0);
+	for (int i = 0; i < (int)(sizeof vm->fading / sizeof *vm->fading); i++) {
+		free = vm->fading[i].event == NULL ? i : free;
+	}
+	vm->fading[free].event = ev;
+	vm->fading[free].voice = voice;
+	vm->fading[free].start = as3_getTimer();
+}
+
+static void fade_sounds(Avm1 *vm)
+{
+	for (int i = 0; vm->sound != NULL && i < (int)(sizeof vm->fading / sizeof *vm->fading); i++) {
+		const Avm1SoundEvent *ev = vm->fading[i].event;
+		if (ev == NULL) {
+			continue;
+		}
+		Number ms = as3_getTimer() - vm->fading[i].start;
+		bool over = vm->sound->finished != NULL && vm->sound->finished(vm->fading[i].voice);
+		if (!over) {
+			fade_voice(vm, ev, vm->fading[i].voice, ms);
+		}
+		if (over || ms * 44.1 >= ev->levels[ev->levelCount - 1][0]) {
+			vm->fading[i].event = NULL;
+		}
+	}
+}
+
 static void poll_sounds(Avm1 *vm)
 {
 	if (vm == NULL || vm->sound == NULL || vm->sound->finished == NULL ||
@@ -6710,6 +6772,7 @@ bool Avm1Movie_advance(Avm1 *vm, Any movie)
 	run_timers(vm);
 	drain_actions(vm);
 	sync_bound_texts(vm);
+	fade_sounds(vm);
 	poll_sounds(vm);
 	return ok;
 }

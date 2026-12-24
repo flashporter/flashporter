@@ -298,7 +298,13 @@ def main():
                                        picture=pictures.get(j, 0)))
             out.append("static const Avm1Place places_%d[] = {\n\t%s\n};" % (tid, ",\n\t".join(rows)))
         if sounds:
-            srows = ", ".join("{%d, %d, %d, %d}" % (fr, sid, fl, lp) for fr, sid, fl, lp in sounds)
+            srows = []
+            for i, event in enumerate(sounds):
+                levels = timeline.levels.get(i)
+                if levels:
+                    out.append("static const uint32_t levels_%d_%d[][3] = {%s};" % (tid, i, ", ".join("{%d, %d, %d}" % p for p in levels)))
+                srows.append("{%d, %d, %d, %d%s}" % (*event, ", levels_%d_%d, %d" % (tid, i, len(levels)) if levels else ""))
+            srows = ", ".join(srows)
             out.append("static const Avm1SoundEvent sounds_%d[] = {%s};" % (tid, srows))
         if has_inits:
             # a DoInitAction runs in the frame of this timeline that holds it (as3/avm1.h Avm1ClipData.blockInit)

@@ -122,6 +122,11 @@ typedef struct Avm1 {
 	int soonAge;
 	As3List *timers;  /* setInterval, setTimeout (avm1_host.inc) */
 	int32_t timerId;
+	struct {
+		const struct Avm1SoundEvent *event; /* NULL: free */
+		int voice;
+		Number start; /* getTimer() then */
+	} fading[8]; /* timeline sounds with an envelope that has not ended (fade_sounds) */
 	uint32_t lastKey, lastChar; /* Key.getCode, Key.getAscii */
 	As3Dict *classes; /* Object.registerClass: a symbol's id -> its class. NULL: none yet */
 	/* FSCommand (getURL("FSCommand:...")): set by the platform (a test can read it) */
@@ -519,6 +524,9 @@ typedef struct Avm1SoundEvent {
 	int id;
 	uint8_t flags; /* bit 0: SyncStop, bit 1: SyncNoMultiple */
 	uint16_t loops;
+	/* the tag's volume envelope: rows of [44100ths of a second since the start, left, right], 32768 a full channel; NULL: none */
+	const uint32_t (*levels)[3];
+	int levelCount;
 } Avm1SoundEvent;
 
 typedef struct Avm1ClipData {

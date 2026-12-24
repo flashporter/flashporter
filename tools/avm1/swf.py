@@ -53,6 +53,7 @@ class Timeline:
     events: dict = field(default_factory=dict)  # place index -> [(flags, key or 0, action bytes)]
     filters: dict = field(default_factory=dict)  # place index -> [(kind, color, color2, p8, matrix, flags)]
     sounds: list = field(default_factory=list)  # [(frame, sound_id, flags, loops)]
+    levels: dict = field(default_factory=dict)  # sound index -> its envelope [(44100ths of a second, left, right)], 32768: full
     stream_codec: object = None
     stream_start: int = 0
     stream_blocks: list = field(default_factory=list)
@@ -446,6 +447,11 @@ def _timeline(body, movie, place, version):
             at = 3 + (4 if info & 1 else 0) + (4 if info & 2 else 0)
             loops = struct.unpack_from("<H", b, at)[0] if info & 4 and len(b) >= at + 2 else 1
             flags = (1 if info & 0x20 else 0) | (2 if info & 0x10 else 0)
+            at += 2 if info & 4 else 0
+            if info & 8 and len(b) > at:  # HasEnvelope
+                levels = [struct.unpack_from("<IHH", b, p) for p in range(at + 1, min(at + 1 + 8 * b[at], len(b) - 7), 8)]
+                if levels:
+                    tl.levels[len(tl.sounds)] = levels
             tl.sounds.append((len(tl.frames) + 1, sid, flags, max(1, loops)))
             frame.append(t)
         elif code in (18, 45) and len(b) >= 4:  # SoundStreamHead / SoundStreamHead2
