@@ -2866,6 +2866,8 @@ void Avm1_setTarget(Avm1 *vm, Any *targetClip, As3Dict *baseScope, Any target)
 	}
 }
 
+static int goto_frame(Avm1 *vm, Any *clip, Any v);
+
 static void apply_goto(Avm1 *vm, Any targetClip, Avm1Timeline *t, int frame, bool play)
 {
 	if (t != NULL && frame > 0 && t->count > 0) {
@@ -2896,8 +2898,8 @@ void Avm1_gotoLabel(Avm1 *vm, Any targetClip, const char *label)
 
 void Avm1_gotoFrame2(Avm1 *vm, Any targetClip, Any arg, bool play, int bias)
 {
+	int frame = goto_frame(vm, &targetClip, arg);
 	Avm1Timeline *t = timeline_of(targetClip);
-	int frame = t ? frame_of(t, arg) : 0;
 	if (bias != 0 && frame > 0 && frame <= 65535) {
 		frame += bias;
 	}
@@ -3561,16 +3563,11 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 				}
 				unsigned flags = vm->code[vm->at++];
 				play = (flags & 1) != 0;
-				Any arg = pop(vm);
-				frame = t ? frame_of(t, arg) : 0;
-				if ((flags & 2) != 0) {
-					if (end - vm->at < 2) {
-						return false;
-					}
-					if (frame > 0 && frame <= 65535) {
-						frame += rd16(vm->code + vm->at);
-					}
+				if ((flags & 2) != 0 && end - vm->at < 2) {
+					return false;
 				}
+				Avm1_gotoFrame2(vm, targetClip, pop(vm), play, (flags & 2) != 0 ? rd16(vm->code + vm->at) : 0);
+				break;
 			} else if (t != NULL) {
 				frame = t->current + (op == 4 ? 1 : -1);
 				if (frame < 1) {
@@ -5974,6 +5971,43 @@ static int frame_of(Avm1Timeline *t, Any v)
 	return 0;
 }
 
+/* the frame a goto's argument names, and whose: *clip becomes the clip a path leads to. A whole number is a frame. Any other value
+   is text: a label or a frame number, after "path:" or "path." when it has one ("/menu:2", "_parent.door.open"). So
+   gotoAndStop(2.5) asks for frame 5 of a clip named "2" and does nothing (Ruffle: movie_clip.rs goto_frame; the order of the
+   steps is IsaacRecomp's frameFromValue). 0: no such frame */
+static int goto_frame(Avm1 *vm, Any *clip, Any v)
+{
+	Avm1Timeline *t = timeline_of(*clip);
+	bool whole = v.tag == ANY_T_NUM && v.u.n == as3_floor(v.u.n);
+	if (t == NULL || whole || (v.tag != ANY_T_NUM && v.tag != ANY_T_STR)) {
+		return t == NULL ? 0 : frame_of(t, v);
+	}
+	const char *text = any_String(v);
+	int frame = frame_of(t, any_str(text)); /* (a label may have a dot in it) */
+	const char *dot = strrchr(text, '.'), *colon = strrchr(text, ':');
+	const char *cut = colon != NULL && (dot == NULL || colon > dot) ? colon : dot;
+	if (frame > 0 || cut == NULL || cut == text) {
+		return frame;
+	}
+	char path[256];
+	size_t n = (size_t)(cut - text);
+	if (n >= sizeof path) {
+		return 0;
+	}
+	memcpy(path, text, n);
+	path[n] = 0;
+	As3Dict *scope = vm->scope;
+	AS3_STORE_WB(As3Dict *, vm->scope, clip->u.p); /* the path starts at the clip that is told to go */
+	Any target = var_get(vm, path);
+	AS3_STORE_WB(As3Dict *, vm->scope, scope);
+	t = timeline_of(target);
+	if (t == NULL) {
+		return 0;
+	}
+	*clip = target;
+	return frame_of(t, any_str(as3_strdup(cut + 1)));
+}
+
 /* A packaged movie has finished loading before its first frame. */
 static Any clip_bytes(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
@@ -6150,9 +6184,9 @@ static Any clip_stop(Avm1 *vm, Any thisArg, int argc, const Any *args)
 
 static Any clip_gotoAndStop(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
+	int frame = argc > 0 ? goto_frame(vm, &thisArg, args[0]) : 1;
 	Avm1Timeline *t = timeline_of(thisArg);
 	if (t != NULL) {
-		int frame = argc > 0 ? frame_of(t, args[0]) : 1;
 		if (frame == 0) {
 			return ANY_UNDEF;
 		}
@@ -6168,9 +6202,9 @@ static Any clip_gotoAndStop(Avm1 *vm, Any thisArg, int argc, const Any *args)
 
 static Any clip_gotoAndPlay(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
+	int frame = argc > 0 ? goto_frame(vm, &thisArg, args[0]) : 1;
 	Avm1Timeline *t = timeline_of(thisArg);
 	if (t != NULL) {
-		int frame = argc > 0 ? frame_of(t, args[0]) : 1;
 		if (frame == 0) {
 			return ANY_UNDEF;
 		}
