@@ -486,6 +486,7 @@ int main(int argc, char **argv)
 			rate = screenHz; /* the 3DS: one game frame a screen frame at most (main_3ds.c) */
 		}
 		clockMs += 1000.0 / rate;
+		(void)as3_waitedTake();
 		Flash_commandFrame = frame;
 		Script_apply(frame, &input);
 		if (!Host_moviePlay(frame, &input, out)) { /* FLASH_PLAY: a play written with the names of an AS1/2 movie's clips */
@@ -504,6 +505,7 @@ int main(int argc, char **argv)
 		Flash_input(input.buttons, input.touching, input.touchX, input.touchY);
 		uint64_t frameUs = host_now_us();
 		Flash_frame();
+		clockMs += as3_waitedTake(); /* (a loop of the program waited: main_3ds.c) */
 		frameUs = host_now_us() - frameUs;
 		if (slowMs > 0 && frameUs >= (uint64_t)slowMs * 1000u) {
 			printf("slow frame %u: %.1f ms\n", frame, frameUs / 1000.0);

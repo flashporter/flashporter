@@ -244,6 +244,8 @@ int32_t as3_getTimer(void);
 /* >= 0: getTimer() returns this (a test runner steps the clock by one frame each frame: the same run
    gives the same frames on every machine); -1: the real clock */
 extern int32_t As3_fixedClockMs;
+int32_t as3_getTimerPolled(uint32_t steps); /* the same for a program that counts its instructions: a loop that only waits is seen */
+int32_t as3_waitedTake(void);               /* how long such loops waited since the last call, ms: the next frame comes so much later */
 
 const char *as3_num_str(Number n);            /* String(n) */
 const char *as3_bool_str(bool b);

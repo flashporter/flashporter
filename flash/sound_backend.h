@@ -21,6 +21,10 @@ Number SoundBackend_length(int32_t sound); /* milliseconds */
 int32_t SoundBackend_play(int32_t sound, Number startTimeMs, int32_t loops, Number volume, Number pan);
 void SoundBackend_stop(int32_t voice);
 void SoundBackend_setTransform(int32_t voice, Number volume, Number pan);
+/* a play from a file on the console (platform/flash/main_3ds.c): where a sound is and when it ends come from the game's clock, which is
+   the recorded one, as platform/host/media.c does it on the PC: the sound chip is some frames before or after, and a game that asks it
+   (ImmorTall draws a random number when its music ends) went another way in each run of the same recording */
+extern bool SoundBackend_byGameClock;
 Number SoundBackend_position(int32_t voice);
 bool SoundBackend_finished(int32_t voice);
 /* SoundMixer.soundTransform.volume: every sound */

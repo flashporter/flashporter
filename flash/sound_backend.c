@@ -1,6 +1,7 @@
 /* sound_backend.h on top of the platform backend (FlashMediaBackend_*, media.h). Built for every game
    (the AS3 library has Sound / SoundChannel, whose names
    belong to the AS3 library there). */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -139,14 +140,45 @@ Number SoundBackend_length(int32_t sound)
 	return sound >= 0 && sound < BACKEND_SOUNDS ? backendLength[sound] : 0;
 }
 
+/* the voices of a play from a file (SoundBackend_byGameClock); one that is not here is asked of the backend */
+bool SoundBackend_byGameClock;
+enum { CLOCKED = 32, FOR_EVER = 9999 }; /* more than a backend has voices; platform/3ds/media.c LOOP_FOREVER */
+typedef struct ClockedVoice {
+	int32_t voice; /* + 1; 0: free */
+	int32_t loops;
+	Number began, length;
+} ClockedVoice;
+static AS3_PLAIN ClockedVoice clocked[CLOCKED];
+static int nextClocked;
+
+static ClockedVoice *clocked_of(int32_t voice)
+{
+	for (int i = 0; SoundBackend_byGameClock && i < CLOCKED; i++) {
+		if (clocked[i].voice == voice + 1 && clocked[i].length > 0) {
+			return &clocked[i];
+		}
+	}
+	return NULL;
+}
+
 int32_t SoundBackend_play(int32_t sound, Number startTimeMs, int32_t loops, Number volume, Number pan)
 {
-	return sound < 0 ? -1 : FlashMediaBackend_play(sound, startTimeMs, loops, volume, pan);
+	const int32_t voice = sound < 0 ? -1 : FlashMediaBackend_play(sound, startTimeMs, loops, volume, pan);
+	if (voice >= 0 && SoundBackend_byGameClock) {
+		const Number length = SoundBackend_length(sound), from = startTimeMs > 0 && startTimeMs < length ? startTimeMs : 0;
+		clocked[nextClocked] = (ClockedVoice){voice + 1, loops, as3_getTimer() - from, length};
+		nextClocked = (nextClocked + 1) % CLOCKED;
+	}
+	return voice;
 }
 
 void SoundBackend_stop(int32_t voice)
 {
 	if (voice >= 0) {
+		ClockedVoice *c = clocked_of(voice);
+		if (c != NULL) {
+			c->voice = 0;
+		}
 		FlashMediaBackend_stop(voice);
 	}
 }
@@ -160,12 +192,21 @@ void SoundBackend_setTransform(int32_t voice, Number volume, Number pan)
 
 Number SoundBackend_position(int32_t voice)
 {
+	const ClockedVoice *c = voice >= 0 ? clocked_of(voice) : NULL;
+	if (c != NULL) {
+		return fmod(as3_getTimer() - c->began, c->length);
+	}
 	return voice >= 0 ? FlashMediaBackend_position(voice) : 0;
 }
 
 bool SoundBackend_finished(int32_t voice)
 {
-	return voice < 0 || FlashMediaBackend_finished(voice);
+	const bool over = voice < 0 || FlashMediaBackend_finished(voice); /* (asked in any case: it goes on with the sound's next part) */
+	const ClockedVoice *c = voice >= 0 ? clocked_of(voice) : NULL;
+	if (c != NULL) {
+		return c->loops < FOR_EVER && as3_getTimer() - c->began >= c->length * (c->loops + 1);
+	}
+	return over;
 }
 
 void SoundBackend_setMasterVolume(Number volume)

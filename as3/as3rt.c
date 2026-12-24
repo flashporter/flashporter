@@ -416,6 +416,39 @@ const As3Class *as3_getDefinitionByName(const char *name)
 
 int32_t As3_fixedClockMs = -1;
 
+/* A LOOP THAT WAITS FOR THE CLOCK. The clock stands still within a frame, so `while (getTimer() - old < 31) {}` had to buy each
+   millisecond with 256 calls. You Only Live Once holds itself at 32 frames a second so (the movie says 50): 62 000 instructions, 93 % of
+   its script time, in every frame (2026-12-24, check @wait_loop). Asked again and again with a few instructions in between, the
+   clock goes on by itself, and the main loop starts the next frame later instead (as3_waitedTake): the time passes, the processor is free */
+#define WAIT_STEPS 32 /* instructions at most between two questions of such a loop */
+#define WAIT_SURE 16  /* questions before it is taken for one */
+static int32_t waitedMs, waitedNew;
+
+int32_t as3_getTimerPolled(uint32_t steps)
+{
+	static uint32_t last, polls;
+	static int32_t clock = -1;
+	if (As3_fixedClockMs < 0) {
+		return as3_getTimer();
+	}
+	polls = clock == As3_fixedClockMs && steps - last <= WAIT_STEPS ? polls + 1 : 0;
+	last = steps;
+	clock = As3_fixedClockMs;
+	const int32_t now = as3_getTimer();
+	if (polls >= WAIT_SURE && (polls & 1) == 0) { /* (every second time: what is asked right after the loop is still the same) */
+		waitedMs++, waitedNew++;
+		return now + 1;
+	}
+	return now;
+}
+
+int32_t as3_waitedTake(void)
+{
+	const int32_t ms = waitedNew;
+	waitedNew = 0;
+	return ms;
+}
+
 int32_t as3_getTimer(void)
 {
 	if (As3_fixedClockMs >= 0) {
@@ -426,13 +459,14 @@ int32_t as3_getTimer(void)
 			/* A busy-wait loop polling getTimer() (e.g. Away3D Max3DSParser while (hasTime()))
 			   would hang forever while the deterministic test clock is frozen inside a frame. */
 			if (sameCount >= 256u) {
-				return As3_fixedClockMs + (int32_t)(sameCount >> 8);
+				return As3_fixedClockMs + waitedMs + (int32_t)(sameCount >> 8);
 			}
 		} else {
 			lastClock = As3_fixedClockMs;
 			sameCount = 0;
+			waitedMs = 0;
 		}
-		return As3_fixedClockMs;
+		return As3_fixedClockMs + waitedMs;
 	}
 #ifdef __3DS__
 	/* newlib's clock() does not advance on the 3DS: a busy wait on getTimer() never ended there (the
@@ -8219,8 +8253,51 @@ uint32_t List_skipTo(const As3List *l, uint32_t i, Any v)
 	return last;
 }
 
+/* THE PLACES 0, 1, 2 ... OF A FULL SHORT ARRAY ARE THE SAME FOR EVERY ONE OF ITS LENGTH: one list for all, that nobody writes (only the
+   loops of tools/as2c emit_stmt.py read it). Each loop had a new one, two or three blocks: Alter's physics runs 2200 a frame, a good
+   part of its 1.8 MB (Azahar, 2026-12-24; T_ForInShared). NULL: not such an Array */
+enum { PLACES_MOST = 64 };
+static As3List *places_shared(const As3List *l)
+{
+	static As3List *shared[PLACES_MOST + 1];
+	const uint32_t n = l->length;
+	uint32_t far = 0;
+	if (n > PLACES_MOST) {
+		return NULL;
+	}
+	list_far_places(l, &far);
+	const As3Dict *named = far > 0 || l->vector ? NULL : dyn_props((void *)l, l->klass, false);
+	if (far > 0 || (named != NULL && named->length > 0)) {
+		return NULL;
+	}
+	for (uint32_t i = 0; i < n; i++) {
+		if (!list_has_item(l, i)) {
+			return NULL;
+		}
+	}
+	if (shared[n] == NULL) {
+		static bool rooted;
+		if (!rooted) {
+			rooted = true;
+			as3_gc_add_root(shared, sizeof shared);
+		}
+		As3List *made = List_new();
+		for (uint32_t i = 0; i < n; i++) {
+			List_push(made, any_num(i));
+		}
+		shared[n] = made;
+	}
+	return shared[n];
+}
+
 As3List *any_keys(Any object)
 {
+	if (object.tag == ANY_T_OBJ && as3_is_list_class(((As3Object *)object.u.p)->klass) && !is_proxy(((As3Object *)object.u.p)->klass)) {
+		As3List *same = places_shared(object.u.p);
+		if (same != NULL) {
+			return same;
+		}
+	}
 	As3List *out = List_new();
 	if (object.tag != ANY_T_OBJ) {
 		return out;
