@@ -1095,6 +1095,64 @@ class TestNearJoin(unittest.TestCase):
         self.assertEqual(stats.partial, 0)
 
 
+class TestCodeThatWasLost(unittest.TestCase):
+    """2026-12-24, found by exporting made-up programs and running both"""
+
+    def export(self, code, exceptions=()):
+        b = base_abc({"foo": code})
+        b.bodies[1]["exceptions"] = list(exceptions)
+        text, stats = export_as3.class_file(parse(b.build()), 0, "Test", None)
+        self.assertEqual(stats.full, 2, text)
+        return text
+
+    def test_a_case_that_another_one_falls_into(self):
+        # switch (x) { case 0: if (y) break; foo = 1; case 1: foo = 2; break; default: foo = 3; } foo = 4;
+        # the code of case 1 was written at the end of case 0 and `case 1:` got only a `break;`
+        text = self.export(bytes.fromhex(
+            "D0 30 10230000"                    # 0: jump 41
+            "09 D2 12040000 10430000"           # 6: case 0: if (y) break (83)
+            "D0 2401 6101"                      # 16: foo = 1
+            "09 D0 2402 6101 10340000"          # 21: case 1: foo = 2; break
+            "09 D0 2403 6101 102A0000"          # 31: default: foo = 3; break
+            "2400 D1 1A060000 2400 100F0000"    # 41: 0 === x ? 0
+            "2401 D1 1A060000 2401 10020000"    # 54: 1 === x ? 1
+            "2402"                              # 67: 2
+            "1B DAFFFF 02 C1FFFF D0FFFF DAFFFF"     # 69: lookupswitch default 31, 6, 21, 31
+            "D0 2404 6101 47"))                 # 83: foo = 4
+        lines = [line.strip() for line in text.split("\n")]
+        case = lines.index("case 1:")
+        self.assertEqual(lines[case + 1:case + 3], ["this.foo = 2;", "break;"], text)
+        self.assertEqual(lines.count("this.foo = 2;"), 1, text)
+
+    def test_the_step_after_a_try_at_the_end_of_a_loop(self):
+        # do { try { this.bar(); } catch (e) { this.foo = 1; } i++; } while (i < 3): the catch ended in a `continue`, which
+        # goes to the test of a do-while and past the i++: the loop did not end
+        text = self.export(bytes.fromhex(
+            "D0 30 09"
+            "D0 4F0200 10130000"                # 3: this.bar(); jump 30
+            "D0 30 5A00 2A D6 2A 30 2B 6D01"    # 11: the catch
+            "D0 2401 6101 1D 0802"              # 22: this.foo = 1
+            "C201 D1 2403 15DBFFFF 47"),        # 30: i++; if (i < 3) goto 2
+            [(3, 7, 11, 0, 0)])
+        self.assertIn("do\n", text)
+        self.assertIn("_loc1_++;", text)
+        self.assertNotIn("continue;", text)
+
+    def test_the_code_after_a_try_that_returns(self):
+        # if (x) { try { this.bar(); return; } catch (e) { this.foo = 1; } } if (y) { this.foo = 2; } this.baz();
+        # `ERROR: block 7 reached twice, and the body has exception handlers`: the whole method was lost
+        text = self.export(bytes.fromhex(
+            "D0 30 D1 121C0000"                 # 0: if (!x) goto 35
+            "D0 4F0200 47 10130000"             # 7: this.bar(); return; jump 35
+            "D0 30 5A00 2A D6 2A 30 2B 6D01"    # 16: the catch
+            "D0 2401 6101 1D 0802"              # 27: this.foo = 1
+            "D3 12050000 D0 2402 6101"          # 35: if (y) this.foo = 2
+            "D0 4F0300 47"),                    # 45: this.baz()
+            [(7, 12, 16, 0, 0)])
+        for line in ("this.bar();", "return;", "this.foo = 1;", "this.foo = 2;", "this.baz();"):
+            self.assertEqual(text.count(line), 1, text)
+
+
 class TestSharedBlock(unittest.TestCase):
     def test_a_small_block_of_two_paths_is_written_twice(self):
         # while (i < 9) { if (a) { a = 5; if (b) { a = 1; } else { b = 1; } } else { b = 1; } c = 2; }: one `b = 1`
