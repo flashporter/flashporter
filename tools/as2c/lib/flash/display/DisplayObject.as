@@ -751,12 +751,16 @@ package flash.display
 
 		public function localToGlobal(point:Point):Point
 		{
+			if (point == null)
+				throw new TypeError("Error #2007: Parameter point must be non-null.", 2007);
 			concatenatedNow();
 			return new Point(cA * point.x + cC * point.y + cX, cB * point.x + cD * point.y + cY);
 		}
 
 		public function globalToLocal(point:Point):Point
 		{
+			if (point == null)
+				throw new TypeError("Error #2007: Parameter point must be non-null.", 2007);
 			concatenatedNow();
 			invertInto(cA, cB, cC, cD, cX, cY);
 			return new Point(iA * point.x + iC * point.y + iX, iB * point.x + iD * point.y + iY);
@@ -2168,6 +2172,8 @@ package flash.display
 
 		public function set transform(t:Transform):void
 		{
+			if (t == null)
+				throw new TypeError("Error #2007: Parameter transform must be non-null.", 2007);
 			var m:flash.geom.Matrix = t.matrix;
 			var c:flash.geom.ColorTransform = t.colorTransform;
 			var tr:Transform = new Transform(this);
@@ -2279,7 +2285,7 @@ package flash.display
 		public function hitTestObject(obj:DisplayObject):Boolean
 		{
 			if (obj == null)
-				return false;
+				throw new TypeError("Error #2007: Parameter obj must be non-null.", 2007);
 			var a:HitBox = hitBox(), b:HitBox = obj.hitBox();
 			return a.any && b.any && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 		}

@@ -235,6 +235,8 @@ package flash.display
 		{
 			if (child == null)
 				throw new TypeError("Error #2007: Parameter child must be non-null.", 2007);
+			if (child is Stage)
+				throw new ArgumentError("Error #3783: A Stage object cannot be added as the child of another object.", 3783);
 			if (child == this)
 				throw new ArgumentError("Error #2024: An object cannot be added as a child of itself.", 2024);
 			for (var p:DisplayObjectContainer = _parent; p != null; p = p._parent)
@@ -350,9 +352,12 @@ package flash.display
 
 		public function setChildIndex(child:DisplayObject, index:int):void
 		{
-			var i:int = getChildIndex(child);
+			// Flash looks at the child being null, then at the index, then at whose child it is
+			if (child == null)
+				throw new TypeError("Error #2007: Parameter child must be non-null.", 2007);
 			if (index < 0 || index >= _children.length)
 				throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
+			var i:int = getChildIndex(child);
 			_children.splice(i, 1);
 			_children.splice(index, 0, child);
 		}
@@ -373,6 +378,8 @@ package flash.display
 
 		public function contains(child:DisplayObject):Boolean
 		{
+			if (child == null)
+				throw new TypeError("Error #2007: Parameter child must be non-null.", 2007);
 			for (var o:DisplayObject = child; o != null; o = o._parent)
 				if (o == this)
 					return true;

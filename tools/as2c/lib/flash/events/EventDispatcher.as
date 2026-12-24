@@ -64,6 +64,8 @@ package flash.events
 
 		public function removeEventListener(type:String, listener:Function, useCapture:Boolean = false):void
 		{
+			if (listener == null)
+				throw new TypeError("Error #2007: Parameter listener must be non-null.", 2007);
 			if (_listeners == null)
 				return;
 			var list:Array = _listeners[type];

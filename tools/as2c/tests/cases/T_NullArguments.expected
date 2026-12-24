@@ -1,0 +1,21 @@
+add itself: ArgumentError 2024
+add its parent: ArgumentError 2150
+add the stage: ArgumentError 3783
+add the stage past the end: ArgumentError 3783
+add the stage to itself: ArgumentError 3783
+add null past the end: TypeError 2007
+contains null: TypeError 2007
+contains itself: true
+index of another: ArgumentError 2025
+index past the end of another: RangeError 2006
+index of null past the end: TypeError 2007
+transform null: TypeError 2007
+colorTransform null: TypeError 2007
+matrix null: ok
+hitTestObject null: TypeError 2007
+globalToLocal null: TypeError 2007
+localToGlobal null: TypeError 2007
+listen with null: TypeError 2007
+stop listening with null: TypeError 2007
+30 2 0.5 1 true
+5 6 1 0.25 (x=1, y=2)
