@@ -1111,14 +1111,16 @@ typedef struct {
 	uint8_t kilConstComp;
 	bool tevChain; /* general straight-line TEV chain (textures + constants via MOV/ADD/SUB/MUL/SAT) */
 	uint8_t tevStageCount;
-	uint8_t tevFunc[6];    /* 0 replace, 1 mul, 2 add, 3 sub leaf-prev, 4 sub prev-leaf, 5 add leaf * prev.a (the alpha stays) */
-	uint8_t tevLeaf[6];    /* 0 constant, 1 texture0, 2 texture1, 3 the vertex colour */
+	uint8_t tevFunc[6];    /* 0 replace, 1 mul, 2 add, 3 sub leaf-prev, 4 sub prev-leaf, 5 add leaf * prev.a (the alpha stays), 6 the leaf itself */
+	uint8_t tevLeaf[6];    /* 0 constant, 1 texture0, 2 texture1, 3 the vertex colour, 4 what the stage before made */
 	uint8_t tevScale[6];   /* the stage's result times 1, 2 or 4 (GPU_TEVSCALE) */
 	bool vcolor;           /* a leaf is the varying vcolorVary (S3D_VPROG_COLOR) */
 	uint8_t vcolorVary;
 	bool colorMatrix;      /* Starling's ColorMatrixFilter: s3d_color_matrix writes the chain for each draw */
 	uint8_t matrixReg, offsetReg;
 	uint8_t tevLeafReg[6]; /* fc register for constant leaves */
+	uint8_t tevLeafSwz[6], tevPrevSwz[6]; /* swizzles as AGAL has them, XOR 0xE4 (0: xyzw) */
+	uint8_t tevKeeps[6];   /* what the instruction does not write: 1 the colour, 2 the alpha */
 	bool unpremul; /* particle unpremultiply: sat(rgb / (a + k)), alpha kept */
 	uint8_t unpremulKReg;
 	uint8_t unpremulKComp;
@@ -1960,143 +1962,244 @@ static void s3d_color_matrix(S3DFragPlan *fp, float colour[6][4], const float m[
 	fp->tevStageCount = (uint8_t)at;
 }
 
-/* General straight-line TEV chain compiler (first stage): recognises shaders whose body is a
- * single accumulator fed by texture samples and constants through full-RGB MOV/ADD/SUB/MUL/SAT
- * (e.g. tex0 * fc0 + fc1, tex0 + tex1, (tex0 + tex1) * fc0 + fc1). Each ACC op becomes one TEV
- * stage combining PREVIOUS with a texture unit or a per-stage constant colour. Specialized
- * plans (blur, terrain, bloom DOT3, bright pass, lit, dual-texture) are tried before this. */
-static bool s3d_detect_tev_chain(S3DFragPlan *fp, const S3DAgalIn *ins, int n)
+static float s3d_list_f(const As3List *l, uint32_t i);
+
+/* A STRAIGHT PROGRAM AS COMBINER STAGES: textures, constants and the vertex colour put together by MOV, SAT, MUL, ADD and SUB. The
+ * combiners have one value that goes on (PREVIOUS), so each instruction after the first two values takes it, and becomes one stage;
+ * a texture, a constant or a copy of either costs none until it is used. Masks: .xyz, .w or all. Swizzles: a constant's any
+ * (its colour is put in order for each draw), of a texture and of PREVIOUS xyzw or one component for all.
+ * ADAPTATION: a stage's result is held to 0..1, in AGAL only the last one is. */
+typedef struct {
+	enum { CHAIN_NONE, CHAIN_CONSTANT, CHAIN_TEXTURE, CHAIN_COLOUR, CHAIN_PREVIOUS } kind;
+	uint8_t reg, swz;
+} S3DChainValue;
+
+typedef struct {
+	S3DChainValue temp[32], out;
+	int stages;
+	bool begun; /* PREVIOUS holds something */
+	bool exact; /* false: a swizzle no combiner has is taken as xyzw */
+} S3DChain;
+
+static uint8_t s3d_swizzle_of(uint8_t first, uint8_t then)
 {
-	if (n < 3 || n > 16) {
+	uint8_t made = 0;
+	for (int k = 0; k < 4; k++) {
+		made |= (uint8_t)((first >> (2 * (then >> (2 * k) & 3)) & 3) << (2 * k));
+	}
+	return made;
+}
+
+/* the swizzle as far as the written components have it (0xE4: xyzw); false: no combiner has it */
+static bool s3d_chain_swizzle(const S3DChain *ch, uint8_t *swz, uint8_t keeps)
+{
+	const uint8_t rgb = *swz & 0x3Fu;
+	if ((keeps & 1u) != 0) {
+		*swz = (uint8_t)((*swz & 0xC0u) | 0x24u);
+	} else if (rgb != 0x24u && rgb != (rgb & 3u) * 0x15u) {
+		if (ch->exact) {
+			return false;
+		}
+		*swz = (uint8_t)((*swz & 0xC0u) | 0x24u);
+	}
+	if ((keeps & 2u) != 0) {
+		*swz = (uint8_t)((*swz & 0x3Fu) | 0xC0u);
+	}
+	return true;
+}
+
+static bool s3d_chain_stage(S3DChain *ch, S3DFragPlan *fp, uint8_t func, S3DChainValue leaf, uint8_t previousSwz, uint8_t keeps)
+{
+	if (ch->stages >= 6 || (leaf.kind != CHAIN_CONSTANT && !s3d_chain_swizzle(ch, &leaf.swz, keeps)) ||
+		(func != 0 && func != 6 && !s3d_chain_swizzle(ch, &previousSwz, keeps))) {
 		return false;
 	}
-	const S3DAgalIn *last = &ins[n - 1];
-	if (last->opcode != AGAL_MOV || last->dstType != AGAL_REG_OUTPUT || last->dstIndex != 0 ||
-		last->srcType[0] != AGAL_REG_TEMP) {
+	const int at = ch->stages++;
+	fp->tevFunc[at] = func;
+	fp->tevLeaf[at] = leaf.kind == CHAIN_CONSTANT ? 0 : leaf.kind == CHAIN_TEXTURE ? (uint8_t)(1 + leaf.reg) : leaf.kind == CHAIN_COLOUR ? 3 : 4;
+	fp->tevLeafReg[at] = leaf.reg;
+	fp->tevLeafSwz[at] = leaf.swz ^ 0xE4u;
+	fp->tevPrevSwz[at] = previousSwz ^ 0xE4u;
+	fp->tevKeeps[at] = keeps;
+	for (int i = 0; i < 32; i++) { /* the value of before is gone */
+		if (ch->temp[i].kind == CHAIN_PREVIOUS) {
+			ch->temp[i].kind = CHAIN_NONE;
+		}
+	}
+	ch->begun = true;
+	return true;
+}
+
+static bool s3d_chain_same(S3DChainValue a, S3DChainValue b)
+{
+	return a.kind == b.kind && (a.kind == CHAIN_PREVIOUS || a.reg == b.reg);
+}
+
+static bool s3d_detect_tev_chain(S3DFragPlan *fp, const S3DAgalIn *ins, int n, bool exact)
+{
+	const S3DChainValue previous = {CHAIN_PREVIOUS, 0, 0xE4u};
+	S3DChain ch;
+	S3DFragPlan made = *fp;
+	int textures = 0, varying = -1, colour = -1;
+	if (n < 2 || n > 16) {
 		return false;
 	}
-	int acc = last->srcIndex[0];
-	int leafTex[32];
-	for (int i = 0; i < 32; i++) {
-		leafTex[i] = -1;
-	}
-	int texCount = 0, varying = -1;
-	int texSampler[2] = {0, 0};
-	uint32_t texFlags[2] = {0, 0};
-	uint8_t funcs[6], leafs[6], regs[6];
-	int stages = 0;
-	bool accInit = false;
-	for (int i = 0; i < n - 1; i++) {
+	memset(&ch, 0, sizeof ch);
+	ch.exact = exact;
+	for (int i = 0; i < n; i++) {
 		const S3DAgalIn *op = &ins[i];
+		const bool out = op->dstType == AGAL_REG_OUTPUT;
+		if (!op->hasDest || out != (i == n - 1) || (!out && (op->dstType != AGAL_REG_TEMP || op->dstIndex >= 32)) || (out && op->dstMask != 0xFu)) {
+			return false;
+		}
+		S3DChainValue *to = out ? &ch.out : &ch.temp[op->dstIndex];
 		if (op->opcode == AGAL_TEX) {
-			if (op->dstType != AGAL_REG_TEMP || op->dstIndex >= 32 || op->srcType[0] != AGAL_REG_VARYING) {
+			if (textures >= 2 || op->dstMask != 0xFu || op->srcType[0] != AGAL_REG_VARYING || op->srcIndex[0] > 7 ||
+				(varying >= 0 && varying != op->srcIndex[0]) || (op->sampFlags >> 12 & 0xFu) != 0 ||
+				(exact && op->srcIndex[1] == 3)) { /* (fs3 without a texture: the noise unit, C3D_ProcTex) */
 				return false;
 			}
-			if (op->dstIndex == acc) {
-				if (accInit || texCount >= 2) {
-					return false;
-				}
-				if (varying < 0) {
-					varying = op->srcIndex[0];
-				} else if (varying != op->srcIndex[0]) {
-					return false;
-				}
-				leafTex[op->dstIndex] = texCount;
-				texSampler[texCount] = op->srcIndex[1];
-				texFlags[texCount] = op->sampFlags;
-				funcs[0] = 0;
-				leafs[0] = (uint8_t)(1 + texCount);
-				regs[0] = 0;
-				stages = 1;
-				texCount++;
-				accInit = true;
+			varying = op->srcIndex[0];
+			if (textures == 0) {
+				made.sampler = op->srcIndex[1], made.sampFlags = op->sampFlags;
 			} else {
-				if (leafTex[op->dstIndex] >= 0 || texCount >= 2) {
-					return false;
-				}
-				if (varying < 0) {
-					varying = op->srcIndex[0];
-				} else if (varying != op->srcIndex[0]) {
-					return false;
-				}
-				leafTex[op->dstIndex] = texCount;
-				texSampler[texCount] = op->srcIndex[1];
-				texFlags[texCount] = op->sampFlags;
-				texCount++;
+				made.sampler2 = op->srcIndex[1], made.sampFlags2 = op->sampFlags;
 			}
+			*to = (S3DChainValue){CHAIN_TEXTURE, (uint8_t)textures++, 0xE4u};
 			continue;
 		}
-		if (!accInit) {
-			if (op->opcode == AGAL_MOV && op->dstType == AGAL_REG_TEMP && op->dstIndex == acc &&
-				op->srcType[0] == AGAL_REG_CONSTANT) {
-				funcs[0] = 0;
-				leafs[0] = 0;
-				regs[0] = op->srcIndex[0];
-				stages = 1;
-				accInit = true;
-				continue;
-			}
+		const bool one = op->opcode == AGAL_MOV || op->opcode == AGAL_SAT;
+		if (!one && op->opcode != AGAL_MUL && op->opcode != AGAL_ADD && op->opcode != AGAL_SUB) {
 			return false;
 		}
-		if (op->dstType != AGAL_REG_TEMP || op->dstIndex != acc) {
+		const uint8_t mask = op->dstMask & 0xFu;
+		if (mask != 0xFu && mask != 0x7u && mask != 0x8u) {
 			return false;
 		}
-		if (op->opcode == AGAL_SAT) {
-			if (op->srcType[0] == AGAL_REG_TEMP && op->srcIndex[0] == acc) {
-				continue;
-			}
-			return false;
-		}
-		if (op->opcode != AGAL_MUL && op->opcode != AGAL_ADD && op->opcode != AGAL_SUB) {
-			return false;
-		}
-		if ((op->dstMask & 0x7u) != 0x7u || stages >= 6) {
-			return false;
-		}
-		int accSlot = -1;
-		for (int s = 0; s < 2; s++) {
-			if (op->srcType[s] == AGAL_REG_TEMP && op->srcIndex[s] == acc) {
-				accSlot = s;
+		const uint8_t keeps = mask == 0x7u ? 2 : mask == 0x8u ? 1 : 0;
+		S3DChainValue src[2];
+		for (int k = 0; k < (one ? 1 : 2); k++) {
+			const uint8_t type = op->srcType[k], index = op->srcIndex[k], swz = op->srcSwz[k];
+			if (type == AGAL_REG_CONSTANT) {
+				src[k] = (S3DChainValue){CHAIN_CONSTANT, index, swz};
+			} else if (type == AGAL_REG_TEMP && index < 32 && ch.temp[index].kind != CHAIN_NONE) {
+				src[k] = ch.temp[index];
+				src[k].swz = s3d_swizzle_of(src[k].swz, swz);
+			} else if (type == AGAL_REG_VARYING && op->opcode == AGAL_MUL && index < 8 && (colour < 0 || colour == index)) {
+				colour = index; /* (a varying that multiplies is a colour: s3d_detect_tint) */
+				src[k] = (S3DChainValue){CHAIN_COLOUR, index, swz};
+			} else {
+				return false;
 			}
 		}
-		if (accSlot < 0) {
+		if (one && keeps == 0 && !(op->opcode == AGAL_SAT && src[0].kind == CHAIN_CONSTANT)) {
+			if (src[0].kind == CHAIN_PREVIOUS && src[0].swz != 0xE4u) {
+				if (!s3d_chain_stage(&ch, &made, 6, src[0], 0xE4u, 0)) {
+					return false;
+				}
+				src[0] = previous;
+			}
+			*to = src[0];
+			continue;
+		}
+		if (one && op->opcode == AGAL_SAT) {
 			return false;
 		}
-		int leafSlot = 1 - accSlot;
-		uint8_t fn = op->opcode == AGAL_MUL ? 1u : op->opcode == AGAL_ADD ? 2u : (accSlot == 0 ? 4u : 3u);
-		if (op->srcType[leafSlot] == AGAL_REG_CONSTANT) {
-			funcs[stages] = fn;
-			leafs[stages] = 0;
-			regs[stages] = op->srcIndex[leafSlot];
-			stages++;
-		} else if (op->srcType[leafSlot] == AGAL_REG_TEMP && op->srcIndex[leafSlot] < 32 &&
-			leafTex[op->srcIndex[leafSlot]] >= 0) {
-			funcs[stages] = fn;
-			leafs[stages] = (uint8_t)(1 + leafTex[op->srcIndex[leafSlot]]);
-			regs[stages] = 0;
-			stages++;
+		/* what goes on: PREVIOUS, or the first value the chain begins with. With a mask it is the register that is written */
+		int goes = -1;
+		if (keeps != 0) {
+			if (to->kind == CHAIN_NONE || (to->kind == CHAIN_PREVIOUS) != ch.begun) {
+				return false;
+			}
+			for (int k = 0; k < 2 && !one && goes < 0; k++) {
+				goes = s3d_chain_same(src[k], *to) ? k : -1;
+			}
+			if (goes < 0 && !one) {
+				return false;
+			}
 		} else {
+			for (int k = 0; k < 2 && goes < 0; k++) {
+				goes = src[k].kind == CHAIN_PREVIOUS ? k : -1;
+			}
+			for (int k = 0; k < 2 && goes < 0 && !ch.begun; k++) {
+				goes = src[k].kind != CHAIN_CONSTANT ? k : -1;
+			}
+			if (goes < 0) {
+				return false;
+			}
+		}
+		if (!ch.begun) {
+			S3DChainValue first = keeps != 0 ? *to : src[goes];
+			if (first.kind != CHAIN_CONSTANT) {
+				if (keeps != 0 && first.swz != 0xE4u) {
+					return false;
+				}
+				first.swz = 0xE4u;
+			} else if (!one) {
+				return false; /* (its components are in order already) */
+			}
+			if (!s3d_chain_stage(&ch, &made, 0, first, 0xE4u, 0)) {
+				return false;
+			}
+			for (int k = 0; k < (one ? 1 : 2); k++) { /* the other operand may be the same value */
+				if (first.kind != CHAIN_CONSTANT && s3d_chain_same(src[k], first)) {
+					src[k].kind = CHAIN_PREVIOUS;
+				}
+			}
+		}
+		const uint8_t func = one ? 6 : op->opcode == AGAL_MUL ? 1 : op->opcode == AGAL_ADD ? 2 : goes == 0 ? 4 : 3;
+		if (!s3d_chain_stage(&ch, &made, func, one ? src[0] : src[1 - goes], one ? 0xE4u : src[goes].swz, keeps)) {
 			return false;
 		}
+		*to = previous;
 	}
-	if (!accInit || stages < 2 || stages > 6 || texCount < 1) {
-		return false;
+	if (textures == 0) {
+		return false; /* the other plans know the ones without a texture */
 	}
-	fp->hasTex = true;
-	fp->tevChain = true;
-	fp->tevStageCount = (uint8_t)stages;
-	for (int i = 0; i < stages; i++) {
-		fp->tevFunc[i] = funcs[i];
-		fp->tevLeaf[i] = leafs[i];
-		fp->tevLeafReg[i] = regs[i];
+	if (ch.out.kind != CHAIN_PREVIOUS && (ch.begun || ch.out.kind != CHAIN_TEXTURE || (exact && ch.out.swz == 0xE4u) ||
+		!s3d_chain_stage(&ch, &made, 0, ch.out, 0xE4u, 0))) {
+		return false; /* (a texture as it is: the plain plan) */
 	}
-	fp->sampler = (uint8_t)texSampler[0];
-	fp->sampFlags = texFlags[0];
-	fp->sampler2 = (uint8_t)texSampler[1];
-	fp->sampFlags2 = texFlags[1];
-	fp->hasTex2 = texCount >= 2;
-	fp->texVary = (uint8_t)(varying >= 0 && varying < 8 ? varying : 0);
+	made.hasTex = made.tevChain = true;
+	made.hasTex2 = textures == 2;
+	made.tevStageCount = (uint8_t)ch.stages;
+	made.texVary = (uint8_t)varying;
+	made.vcolor = colour >= 0;
+	made.vcolorVary = (uint8_t)(colour >= 0 ? colour : 0);
+	*fp = made;
 	return true;
+}
+
+/* The constants of a combiner chain for this draw. A combiner's constant is a byte of 0..1: a factor up to 4 becomes one of 0..1 and
+   the stage's own times 2 or 4, and adding what is negative becomes subtracting. (A constant with both signs loses the
+   negative components, and one above 1 is 1 where it is not a factor.) */
+static void s3d_chain_constants(S3DFragPlan *fp, float colour[6][4], const As3List *fragmentConstants)
+{
+	for (int i = 0; i < (int)fp->tevStageCount; i++) {
+		if (fp->tevLeaf[i] != 0) {
+			continue;
+		}
+		const uint8_t swizzle = fp->tevLeafSwz[i] ^ 0xE4u;
+		float least = 0.0f, most = 0.0f;
+		for (int k = 0; k < 4; k++) {
+			colour[i][k] = s3d_list_f(fragmentConstants, (uint32_t)((int)fp->tevLeafReg[i] * 4 + (swizzle >> (2 * k) & 3)));
+			if ((fp->tevKeeps[i] & (k < 3 ? 1u : 2u)) == 0) {
+				least = colour[i][k] < least ? colour[i][k] : least;
+				most = colour[i][k] > most ? colour[i][k] : most;
+			}
+		}
+		if (fp->tevFunc[i] == 1 && most > 1.0f) {
+			fp->tevScale[i] = most <= 2.0f ? 1 : 2;
+			for (int k = 0; k < 4; k++) {
+				colour[i][k] /= (float)(1 << fp->tevScale[i]);
+			}
+		} else if ((fp->tevFunc[i] == 2 || fp->tevFunc[i] == 4) && least < 0.0f && most <= 0.0f) {
+			fp->tevFunc[i] = (uint8_t)(6 - fp->tevFunc[i]); /* 2 add, 4 sub prev-leaf */
+			for (int k = 0; k < 4; k++) {
+				colour[i][k] = -colour[i][k];
+			}
+		}
+	}
 }
 
 /* Recognises Filter3DBrightPassTask:
@@ -2810,7 +2913,7 @@ static void s3d_analyze_fsh(As3Bytes *bytes, S3DFragPlan *fp)
 		return;
 	}
 	const S3DAgalIn *ins = s3dFragIns;
-	if (s3d_detect_tint(fp, ins, n) || s3d_detect_color_matrix(fp, ins, n)) {
+	if (s3d_detect_tint(fp, ins, n) || s3d_detect_color_matrix(fp, ins, n) || s3d_detect_tev_chain(fp, ins, n, true)) {
 		return;
 	}
 	if (s3d_detect_terrain(fp, ins, n)) {
@@ -3015,7 +3118,7 @@ static void s3d_analyze_fsh(As3Bytes *bytes, S3DFragPlan *fp)
 			}
 		}
 	}
-	if (s3d_detect_tev_chain(fp, ins, n)) {
+	if (s3d_detect_tev_chain(fp, ins, n, false)) {
 		return;
 	}
 	int pick = bestTex;
@@ -3729,7 +3832,7 @@ static void s3d_free_retired(void)
 	}
 }
 
-static inline float s3d_list_f(const As3List *l, uint32_t i)
+static float s3d_list_f(const As3List *l, uint32_t i)
 {
 	if (l == NULL || i >= l->length) {
 		return 0.0f;
@@ -5397,6 +5500,9 @@ static bool s3d_try_skin_draw(S3DVProg *vp, int8_t rtIdx, const S3DFragPlan *pre
 	} else {
 		c->fconst0[0] = c->fconst0[1] = c->fconst0[2] = c->fconst0[3] = 1.0f;
 	}
+	if (c->fplan.tevChain && !c->fplan.colorMatrix && fragmentConstants != NULL) {
+		s3d_chain_constants(&c->fplan, c->tevColor, fragmentConstants);
+	}
 	return true;
 }
 
@@ -5752,13 +5858,8 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		}
 		s3d_color_matrix(&c->fplan, c->tevColor, m, offset);
 	} else if (c->fplan.tevChain) {
-		for (int i = 0; i < (int)c->fplan.tevStageCount; i++) {
-			if (c->fplan.tevLeaf[i] == 0 && fragmentConstants != NULL) {
-				int at = (int)c->fplan.tevLeafReg[i] * 4;
-				for (int k = 0; k < 4; k++) {
-					c->tevColor[i][k] = s3d_list_f(fragmentConstants, (uint32_t)(at + k));
-				}
-			}
+		if (fragmentConstants != NULL) {
+			s3d_chain_constants(&c->fplan, c->tevColor, fragmentConstants);
 		}
 		static bool chainNoted;
 		if (!chainNoted) {
@@ -6587,36 +6688,48 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 			for (int st = 0; st < (int)c->fplan.tevStageCount; st++) {
 				C3D_TexEnv *env = C3D_GetTexEnv(st);
 				uint8_t leaf = c->fplan.tevLeaf[st];
-				GPU_TEVSRC lsrc = leaf == 1 ? GPU_TEXTURE0 : leaf == 2 ? GPU_TEXTURE1 : leaf == 3 ? GPU_PRIMARY_COLOR : GPU_CONSTANT;
+				GPU_TEVSRC lsrc = leaf == 1 ? GPU_TEXTURE0 : leaf == 2 ? GPU_TEXTURE1 : leaf == 3 ? GPU_PRIMARY_COLOR : leaf == 4 ? GPU_PREVIOUS : GPU_CONSTANT;
 				if (leaf == 0) {
 					C3D_TexEnvColor(env, s3d_pack_rgba(c->tevColor[st]));
 				}
-				if (st == 0) {
-					C3D_TexEnvSrc(env, C3D_Both, lsrc, 0, 0);
-					C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
-				} else {
-					uint8_t fn = c->fplan.tevFunc[st];
-					if (c->fplan.tevScale[st] != 0) {
-						C3D_TexEnvScale(env, C3D_Both, c->fplan.tevScale[st] == 1 ? GPU_TEVSCALE_2 : GPU_TEVSCALE_4);
+				const uint8_t fn = st == 0 ? 0u : c->fplan.tevFunc[st];
+				if (fn != 0 && c->fplan.tevScale[st] != 0) {
+					C3D_TexEnvScale(env, C3D_Both, c->fplan.tevScale[st] == 1 ? GPU_TEVSCALE_2 : GPU_TEVSCALE_4);
+				}
+				if (fn == 5) {
+					C3D_TexEnvSrc(env, C3D_RGB, lsrc, GPU_PREVIOUS, GPU_PREVIOUS);
+					C3D_TexEnvOpRgb(env, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA, GPU_TEVOP_RGB_SRC_COLOR);
+					C3D_TexEnvFunc(env, C3D_RGB, GPU_MULTIPLY_ADD);
+					C3D_TexEnvSrc(env, C3D_Alpha, GPU_PREVIOUS, 0, 0);
+					C3D_TexEnvFunc(env, C3D_Alpha, GPU_REPLACE);
+					continue;
+				}
+				/* the two operands with one component for all or xyzw (a constant is in order already) */
+				static const GPU_TEVOP_RGB rgbOf[4] = {GPU_TEVOP_RGB_SRC_R, GPU_TEVOP_RGB_SRC_G, GPU_TEVOP_RGB_SRC_B, GPU_TEVOP_RGB_SRC_ALPHA};
+				static const GPU_TEVOP_A alphaOf[4] = {GPU_TEVOP_A_SRC_R, GPU_TEVOP_A_SRC_G, GPU_TEVOP_A_SRC_B, GPU_TEVOP_A_SRC_ALPHA};
+				const uint8_t swz[2] = {(uint8_t)(c->fplan.tevPrevSwz[st] ^ 0xE4u), leaf == 0 ? 0xE4u : (uint8_t)(c->fplan.tevLeafSwz[st] ^ 0xE4u)};
+				const GPU_TEVSRC src[2] = {GPU_PREVIOUS, lsrc};
+				const int a = fn == 1 || fn == 2 || fn == 4 ? 0 : 1;
+				GPU_TEVOP_RGB rgb[2];
+				for (int k = 0; k < 2; k++) {
+					rgb[k] = (swz[k] & 0x3Fu) == 0x24u ? GPU_TEVOP_RGB_SRC_COLOR : rgbOf[swz[k] & 3u];
+				}
+				C3D_TexEnvSrc(env, C3D_Both, src[a], src[1 - a], 0);
+				C3D_TexEnvOpRgb(env, rgb[a], rgb[1 - a], GPU_TEVOP_RGB_SRC_COLOR);
+				C3D_TexEnvOpAlpha(env, alphaOf[swz[a] >> 6], alphaOf[swz[1 - a] >> 6], GPU_TEVOP_A_SRC_ALPHA);
+				C3D_TexEnvFunc(env, C3D_Both, fn == 1 ? GPU_MODULATE : fn == 2 ? GPU_ADD : fn == 3 || fn == 4 ? GPU_SUBTRACT : GPU_REPLACE);
+				for (int k = 0; k < 2; k++) { /* what the mask leaves out */
+					if ((c->fplan.tevKeeps[st] >> k & 1u) == 0) {
+						continue;
 					}
-					if (fn == 5) {
-						C3D_TexEnvSrc(env, C3D_RGB, lsrc, GPU_PREVIOUS, GPU_PREVIOUS);
-						C3D_TexEnvOpRgb(env, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA, GPU_TEVOP_RGB_SRC_COLOR);
-						C3D_TexEnvFunc(env, C3D_RGB, GPU_MULTIPLY_ADD);
-						C3D_TexEnvSrc(env, C3D_Alpha, GPU_PREVIOUS, 0, 0);
-						C3D_TexEnvFunc(env, C3D_Alpha, GPU_REPLACE);
-					} else if (fn == 3) {
-						C3D_TexEnvSrc(env, C3D_Both, lsrc, GPU_PREVIOUS, 0);
-						C3D_TexEnvFunc(env, C3D_Both, GPU_SUBTRACT);
-					} else if (fn == 2) {
-						C3D_TexEnvSrc(env, C3D_Both, GPU_PREVIOUS, lsrc, 0);
-						C3D_TexEnvFunc(env, C3D_Both, GPU_ADD);
-					} else if (fn == 4) {
-						C3D_TexEnvSrc(env, C3D_Both, GPU_PREVIOUS, lsrc, 0);
-						C3D_TexEnvFunc(env, C3D_Both, GPU_SUBTRACT);
+					const C3D_TexEnvMode part = k == 0 ? C3D_RGB : C3D_Alpha;
+					C3D_TexEnvSrc(env, part, GPU_PREVIOUS, 0, 0);
+					C3D_TexEnvFunc(env, part, GPU_REPLACE);
+					C3D_TexEnvScale(env, part, GPU_TEVSCALE_1);
+					if (k == 0) {
+						C3D_TexEnvOpRgb(env, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR);
 					} else {
-						C3D_TexEnvSrc(env, C3D_Both, GPU_PREVIOUS, lsrc, 0);
-						C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
+						C3D_TexEnvOpAlpha(env, GPU_TEVOP_A_SRC_ALPHA, GPU_TEVOP_A_SRC_ALPHA, GPU_TEVOP_A_SRC_ALPHA);
 					}
 				}
 			}
