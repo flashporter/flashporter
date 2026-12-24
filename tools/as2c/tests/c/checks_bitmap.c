@@ -1542,3 +1542,98 @@ static int check_sheet_small(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @jpeg <dir> (run_tests.py jpeg_cases): every file read by flash/jpeg_decode.inc against Pillow's pixels: colour planes of the
+ * picture's size and smaller ones, grey, restart markers, and the same coefficients sent progressively (refused before
+ * 2026-12-24). A CMYK file is refused. A file that is cut off or damaged never reads or writes outside its blocks (the address
+ * sanitizer's run), and shows a picture of its size when its picture data had begun. */
+static BitmapData *jpeg_of(const unsigned char *bytes, size_t n)
+{
+	As3Bytes *b = As3Bytes_new();
+	As3Bytes_set_length(b, (uint32_t)n);
+	for (size_t i = 0; i < n; i++) {
+		As3Bytes_set(b, (int32_t)i, bytes[i]);
+	}
+	return NativePicture_decodeJpeg(b);
+}
+
+static int check_jpeg(int argc, char **argv)
+{
+	if (argc < 3) {
+		return 3;
+	}
+	int bad = 0, k;
+	BitmapData *before = NULL;
+	for (k = 0;; k++) {
+		char p[600];
+		size_t n, rn;
+		snprintf(p, sizeof p, "%s/%d.jpg", argv[2], k);
+		unsigned char *file = read_all(p, &n);
+		if (file == NULL) {
+			break;
+		}
+		snprintf(p, sizeof p, "%s/%d.raw", argv[2], k);
+		unsigned char *raw = read_all(p, &rn);
+		snprintf(p, sizeof p, "%s/%d.same", argv[2], k);
+		unsigned char *same = read_all(p, &rn);
+		BitmapData *bd = jpeg_of(file, n);
+		if (raw == NULL && same == NULL) {
+			if (bd != NULL) {
+				printf("case %d: not refused\n", k), bad++;
+			}
+		} else if (bd == NULL) {
+			printf("case %d: not read\n", k), bad++;
+		} else if (same != NULL) {
+			int differ = 0;
+			for (int i = 0; before != NULL && i < bd->width * bd->height; i++) {
+				differ += BitmapData_getPixel32(bd, i % bd->width, i / bd->width) != BitmapData_getPixel32(before, i % bd->width, i / bd->width);
+			}
+			if (before == NULL || bd->width != before->width || bd->height != before->height || differ != 0) {
+				printf("case %d: %d pixels are not those of the case before it\n", k, differ), bad++;
+			}
+		} else {
+			int32_t head[4];
+			memcpy(head, raw, sizeof head);
+			int largest = 0;
+			double sum = 0;
+			for (int i = 0; bd->width == head[0] && bd->height == head[1] && i < head[0] * head[1]; i++) {
+				uint32_t c = BitmapData_getPixel32(bd, i % head[0], i / head[0]);
+				for (int s = 0; s < 3; s++) {
+					int d = abs((int)((c >> (16 - 8 * s)) & 255) - raw[16 + i * 3 + s]);
+					largest = d > largest ? d : largest, sum += d;
+				}
+			}
+			double average = sum / (head[0] * head[1] * 3.0);
+			printf("case %d: largest difference %d, average %.3f\n", k, largest, average);
+			if (bd->width != head[0] || bd->height != head[1] || largest > head[2] || average * 100 > head[3]) {
+				printf("case %d: wrong\n", k), bad++;
+			}
+			before = bd;
+		}
+		for (size_t cut = 0; cut < n && bd != NULL; cut += 1 + n / 60) {
+			BitmapData *part = jpeg_of(file, cut);
+			if (part != NULL ? part->width != bd->width || part->height != bd->height : cut > n - n / 60) {
+				printf("case %d cut at %u: wrong\n", k, (unsigned)cut), bad++;
+			}
+		}
+		uint32_t seed = 12345;
+		for (int round = 0; round < 200; round++) {
+			unsigned char *broken = malloc(n);
+			memcpy(broken, file, n);
+			for (int i = 0; i < 4; i++) {
+				seed = seed * 1664525u + 1013904223u;
+				broken[(seed >> 8) % (i % 2 ? n : (n < 700 ? n : 700))] = (unsigned char)(seed >> 3);
+			}
+			if (broken[0] == 0xFF && broken[1] == 0xD8) {
+				jpeg_of(broken, n);
+			}
+			free(broken);
+		}
+		free(file), free(raw), free(same);
+	}
+	if (bad || k < 5) {
+		return 1;
+	}
+	printf("ok (%d files)\n", k);
+	return 0;
+}

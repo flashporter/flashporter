@@ -310,6 +310,37 @@ def inflate_cases():
     return d
 
 
+def jpeg_cases():
+    """JPEG files made by Pillow, each with the pixels Pillow reads from it (@jpeg, flash/jpeg_decode.inc): <k>.raw is its width,
+    its height, the largest difference allowed, the average one in hundredths, then red, green, blue a pixel. <k>.same: the
+    pixels are those of the case before it, exactly (the same coefficients, sent another way). No .raw: a file to refuse"""
+    import struct
+    from PIL import Image
+    d = WORK / "jpeg_cases"
+    if d.exists():
+        shutil.rmtree(d)
+    d.mkdir(parents=True)
+    w, h = 131, 77  # no whole number of blocks
+    im = Image.new("RGB", (w, h))
+    im.putdata([((x * 2) % 256, (y * 3 + x) % 256, 200 if (x // 16 + y // 16) % 2 else (x * y) % 97) for y in range(h) for x in range(w)])
+    exact, near = (4, 20), (255, 1200)  # near: Pillow blends the colour samples that are fewer than the pixels, the engine repeats them
+    cases = [(im, dict(quality=85, subsampling=0), exact), (im, dict(quality=85, subsampling=0, progressive=True), "same"),
+             (im, dict(quality=80, subsampling=1), near), (im, dict(quality=80, subsampling=1, progressive=True), "same"),
+             (im, dict(quality=60, subsampling=2), near), (im, dict(quality=60, subsampling=2, progressive=True), "same"),
+             (im, dict(quality=60, subsampling=2, restart_marker_blocks=3), "same"),
+             (im, dict(quality=60, subsampling=2, progressive=True, restart_marker_blocks=2), "same"),
+             (im.convert("L"), dict(quality=75), exact), (im.convert("L"), dict(quality=75, progressive=True), "same"),
+             (im.convert("CMYK"), dict(quality=90), None)]
+    for k, (picture, how, allowed) in enumerate(cases):
+        f = d / ("%d.jpg" % k)
+        picture.save(f, "JPEG", **how)
+        if allowed == "same":
+            (d / ("%d.same" % k)).write_bytes(b"")
+        elif allowed is not None:
+            (d / ("%d.raw" % k)).write_bytes(struct.pack("<4i", w, h, *allowed) + Image.open(f).convert("RGB").tobytes())
+    return d
+
+
 def run_pool_checks():
     """runtime checks in a build WITHOUT the address sanitizer: under it the collector's small-block pool is
     off (as3gc.c GC_POOL), and so is its lazy sweep, so bugs of the pool's timing never show in the other
@@ -318,15 +349,18 @@ def run_pool_checks():
     problems = []
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
+    jpegs = jpeg_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_urgent"]), (exe, ["@pack_again"]), (exe, ["@big_cheap"]), (exe, ["@sheets"]), (exe, ["@sheet_whole"]), (exe, ["@sheet_small"]), (exe, ["@pack_view"]), (exe, ["@view_temp"]), (exe, ["@pack_part"]), (exe, ["@pack_squares"]), (exe, ["@text_smooth"]), (exe, ["@pack_used"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@save_queue"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]), (exe, ["@str_positions"]), (exe, ["@array_grow"]), (exe, ["@missing_api"]), (exe, ["@bitmap_matrix"]),
             (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@palette_map"]), (exe, ["@gfx_bitmap_triangle"]), (exe, ["@gfx_bitmap_rect"]), (exe, ["@gfx_polygons"]), (exe, ["@gc_float"]), (exe, ["@gfx_triangle_scene"]), (exe, ["@gfx_triangle_far"]), (exe, ["@gfx_triangle_shared"]), (exe, ["@stereo_face"]), (exe, ["@pack_draw"]), (exe, ["@video"]), (exe, ["@stereo_object"]), (exe, ["@gfx_filter_pieces"]), (exe, ["@gfx_filter_still"]),(exe, ["@draw_same"]), (exe, ["@draw_turned"]), (exe, ["@changed_box"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_tiles"]), (exe, ["@stereo_helper"]), (exe, ["@stereo_chain"]), (exe, ["@gfx_canvas_handed"]), (exe, ["@stereo_sheet"]), (exe, ["@stereo_crisp"]), (exe, ["@stereo_stand"]), (exe, ["@stereo_field"]), (exe, ["@field_seams"]), (exe, ["@stereo_picture"]), (exe, ["@stereo_many"]), (exe, ["@relief"]), (exe, ["@relief_shifts"]), (exe, ["@shifted_all"]), (exe, ["@surface_reused"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@mem_largest"]), (exe, ["@embed_many"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_pieces"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_draw_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@gfx_canvas_room_late"]), (exe, ["@gfx_pixel_fills"]), (exe, ["@gfx_canvas_ops"]), (exe, ["@gfx_canvas_faults"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@gfx_filter_gpu"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@mask_still"]), (exe, ["@mask_rect"]), (exe, ["@layer_group"]), (exe, ["@tile_texels"]), (exe, ["@half_texels"]), (exe, ["@gfx_offset_draw"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@final_spread"]), (exe, ["@scene_again"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_huge"]), (exe, ["@joined"]), (exe, ["@gc_inside"]), (exe, ["@gc_grow_twice"]), (exe, ["@gc_store_field"]), (exe, ["@gc_exact"]), (exe, ["@gc_nursery_lazy_mark"]), (exe, ["@gc_nursery_untouched"]), (exe, ["@gc_tight"]), (exe, ["@gc_pool_last"]), (exe, ["@gc_dead_indexed_verify"]), (exe, ["@gc_dyn_props_young"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@embed_ahead"]), (exe, ["@embed_soon"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@ripple_budget"]), (exe, ["@ripple_slant"]), (exe, ["@ripple_stack"]), (exe, ["@gpu_samples"]), (exe, ["@gpu_kept"]), (exe, ["@mask_layers"]), (exe, ["@smooth_exact"]), (exe, ["@field_faces"]), (exe, ["@gpu_replace"]), (exe, ["@gpu_fills"]), (exe, ["@matrix_plan"]), (exe, ["@source_box"]), (exe, ["@noise_sparse"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_glyph_tint"]), (exe, ["@gfx_stroke_tiles"]), (exe, ["@gfx_surface_alias"]), (exe, ["@gfx_turned_clip"]), (exe, ["@final_reenter"]), (exe, ["@avm1"]), (exe, ["@avm1", "inc"]), (exe, ["@avm1", "nur"]), (exe, ["@avm1", "nurm"]), (exe, ["@avm1_places"]), (exe, ["@avm1_places", "inc"]), (exe, ["@avm1_places", "nur"]), (exe, ["@avm1_places", "nurm"]), (exe, ["@avm1_control"]), (exe, ["@avm1_ahead"]), (exe, ["@avm1_ahead", "nurm"]), (exe, ["@avm1_control", "nurm"]), (exe, ["@avm1_extra"]), (exe, ["@avm1_extra", "nurm"]), (exe, ["@pica_branches"]), (exe, ["@mouse_left"]), (exe, ["@embed_forget"]), (exe, ["@embed_again"]), (exe, ["@embed_reading"]), (exe, ["@etc1_pica"]), (exe, ["@class_extra"]), (exe, ["@xml_deep"]), (exe, ["@xml_null_list"]), (exe, ["@file_bytes", str(FILES)]), (exe, ["@statics_again"])]
     for name in ("@weak_enum", "@bytes_string", "@xml_text", "@tofixed_zero", "@list_widen_room", "@font_long_name", "@font_fine", "@font_small", "@font_pixels", "@avm1_catch_finally"):
         runs.append((exe, [name]))
     runs.append((exe, ["@graphics_copy_pool"]))
+    runs.append((exe, ["@jpeg", str(jpegs)]))
     runs.append((exe, ["@avm1_broadcaster"]))  # (its own line: the list above grows with nearly every change)
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
+        runs.append((WORK / "as2c_tests.exe", ["@jpeg", str(jpegs)]))
         runs.append((WORK / "as2c_tests.exe", ["@embed_reading"]))
         runs.append((WORK / "as2c_tests.exe", ["@gc_young_marking"]))
         runs.append((WORK / "as2c_tests.exe", ["@gc_exact"]))

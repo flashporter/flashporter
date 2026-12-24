@@ -74,6 +74,7 @@ Neyin büyük olduğu oyun oyun ölçülür: AGENTS.md 6.2 adım 9, sonuçlar re
 | --- | --- | --- |
 | `SwfClip` için 4'lük ya da 16'lık koşum; resmi yapmadan önce 10+ kare beklemek | Daha kötü: 4'lük çok GPU komutu, 16'lık tek tuğla için hepsini yeniden yapıyor, beklerken taramak pişirmekten pahalı. 8'lik koşum + 4 kare kaldı. | rehber hata 76 |
 | Her GPU yüzeyi için komut listesini baştan taramak | Tek geçişte hepsine cevap: SM63 dosya menüsü 314 → 64 ms (Azahar, 3D) | test `@shifted_all` |
+| JPEG'i stb_image v2.30'un tablolarıyla açmak (Huffman'da 9 bit birden, tam sayılı ters DCT) | 1024x768: 26,0 → 5,8 ms (PC, -O2; konsolda ölçülmedi). Kademeli (progressive) JPEG de açılıyor | `jpeg_decode.inc`, test `@jpeg` |
 | Hareketsiz filtreli nesneyi bir kez pişirmek | 1948 → 484 komut, dosya menüsü 3 → 32 fps (Azahar, 3D) | test `@gfx_filter_still` |
 | Aynı filtre yüzeyini birkaç nesnede kullanmak | Sağ göz ve alt ekran için komutlar sırayla yeniden oynatılmalı; yoksa her düğmede aynı resim çıkar | test `@surface_reused` |
 | 3D'yi ilk derinlikte açmak | Video belleği o ana dek doluyor, sağ göz hiç açılmıyor: `Stereo_wanted` baştan verilir | — |
