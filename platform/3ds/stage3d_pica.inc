@@ -283,7 +283,10 @@ static bool s3d_emit_mov(PicaProgram *pp, uint8_t dst, uint8_t mask, uint8_t src
 static bool s3d_emit_bin_idx(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t mask,
 	uint8_t s1, uint8_t swz1, bool n1, uint8_t s2, uint8_t swz2, bool n2, uint8_t idx)
 {
-	if (idx != 0 && s2 >= 0x20) {
+	/* an instruction reads one input register at most: `add vt0, va0, va1` gave nonsense on a console and not in an emulator
+	   (picasso's manual: "specifying different input registers will produce incorrect results"). The second one waits in r13 */
+	const bool twoInputs = s1 < 0x10 && s2 < 0x10 && s1 != s2;
+	if (twoInputs || (idx != 0 && s2 >= 0x20)) {
 		if (!s3d_emit_mov(pp, PICA_DST_TEMP(13), 0xF, s2, swz2, n2)) {
 			return false;
 		}
