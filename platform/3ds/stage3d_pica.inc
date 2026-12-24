@@ -3300,6 +3300,24 @@ static void s3d_tex_room(size_t bytes, uint32_t idle)
 /* A picture kept as ETC1 blocks (BitmapData.etc): the GPU's own format, with the mip levels its file has. ADAPTATION: they
    are used whatever filter the program names: its picture is made for a larger screen, and without them every pixel here
    picks a few of the many it stands for (Samorost 1: 950 pixels of stage on 304). NULL: not one of these, or no room */
+/* A texture gets new pixels, but a draw of this frame that shows the old ones waits in the queue: it keeps this copy, and the
+   new pixels go into another. false: no such draw, they can go into this one. */
+static bool s3d_tex_aside(S3DTex *e)
+{
+	if (e->lastFrame != renderFrame) {
+		return false;
+	}
+	for (int i = 0; i < S3D_MAX_TEX; i++) { /* those of earlier frames, which nothing reads any more */
+		S3DTex *old = &s3dTexCache[i];
+		if (old->used && old->key == 0 && renderFrame - old->lastFrame >= 2u) {
+			C3D_TexDelete(&old->tex);
+			memset(old, 0, sizeof *old);
+		}
+	}
+	e->key = 0; /* nobody's: not found again */
+	return true;
+}
+
 static C3D_Tex *s3d_get_tex_etc(BitmapData *bd, bool linear, uint32_t wrapMode)
 {
 	int w = bd->width, h = bd->height, first = 0;
@@ -3475,6 +3493,9 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 				slot = i;
 				break;
 			}
+			if (e->gen != bd->gen && s3d_tex_aside(e)) {
+				break;
+			}
 			if (e->gen != bd->gen) {
 				if (bd->texDirtyValid && bd->stage3dFormat == (uint8_t)(wantFmt == GPU_RGB565 ? 1 : wantFmt == GPU_RGBA4 ? 2 : 0)) {
 					s3d_upload_dirty_rect((u8 *)e->tex.data, e->tex.width, e->tex.height, bd, wantFmt);
@@ -3605,6 +3626,9 @@ static C3D_Tex *s3d_get_tex_cube(BitmapData *faces[6], bool linear)
 	for (int i = 0; i < S3D_MAX_TEX; i++) {
 		S3DTex *e = &s3dTexCache[i];
 		if (e->used && e->isCube && e->key == key && e->w == side && e->gpuFmt == (uint8_t)cubeFmt) {
+			if (e->gen != genSum && s3d_tex_aside(e)) {
+				break;
+			}
 			if (e->gen != genSum) {
 				for (int f = 0; f < 6; f++) {
 					if (faces[f] != NULL) {
