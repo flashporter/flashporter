@@ -500,7 +500,7 @@ package flash.display
 				var was:int = deep ? NativePicture.stereoEnter(c.stereoDepth) : 0;
 				if (c.scrollRect != null || c.mask != null)
 					c.renderClipped(target, nm, nct);
-				else if (c.filters != null && c.filters.length > 0)
+				else if (c.ownFilters.length > 0)
 					c.renderFiltered(target, nm, nct);
 				else if (c.blendMode == "normal" || !c.renderBlended(target, nm, nct))
 					c.renderTree(target, nm, nct);

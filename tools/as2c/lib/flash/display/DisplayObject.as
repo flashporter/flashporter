@@ -35,7 +35,10 @@ package flash.display
 		public var scaleY:Number = 1;
 		public var alpha:Number = 1;
 		public var visible:Boolean = true;
-		public var cacheAsBitmap:Boolean = false;
+		private var _cacheAsBitmap:Boolean = false;
+		// (an object with filters is always cached: it reads true, and what was set comes back when they go)
+		public function get cacheAsBitmap():Boolean { return _cacheAsBitmap || ownFilters.length > 0; }
+		public function set cacheAsBitmap(value:Boolean):void { _cacheAsBitmap = value; }
 		// ADAPTATION: the 3D picture. A game's port/ may say how deep a child of a container lies (-1 out of the screen .. 0 on it ..
 		// 1 far behind it: flash.h Stereo_enter); all that is in it goes there. NaN: where its container is
 		public var stereoDepth:Number = NaN;
@@ -109,11 +112,11 @@ package flash.display
 				if (sigBad)
 					return h;
 			}
-			if (!selfFilter && filters.length > 0) {
+			if (!selfFilter && ownFilters.length > 0) {
 				// a filtered child is its own picture too: the filters' complete keys say what it paints
-				h = h * 0.97 + filters.length * 1.3;
-				for (var fi:int = 0; fi < filters.length; fi++) {
-					var bf:BitmapFilter = filters[fi] as BitmapFilter;
+				h = h * 0.97 + ownFilters.length * 1.3;
+				for (var fi:int = 0; fi < ownFilters.length; fi++) {
+					var bf:BitmapFilter = ownFilters[fi] as BitmapFilter;
 					if (bf == null) {
 						sigBad = true;
 						return h;
@@ -152,8 +155,8 @@ package flash.display
 			scrollRect = null;
 			cacheAsBitmap = false;
 			mask = null;
-			if (filters.length > 0)
-				filters = [];
+			if (ownFilters.length > 0)
+				ownFilters = [];
 			_filterLocSeen = NaN;
 		}
 
@@ -486,7 +489,24 @@ package flash.display
 		// ADAPTATION: a Shader as the blend mode (Pixel Bender) is not run on the console and there is
 		// no blendShader getter: the value is dropped; it draws as BlendMode.NORMAL.
 		public function set blendShader(value:Shader):void { blendMode = "shader"; }
-		public var filters:Array = [];
+		// the filters as they were when they were set. Flash gives and takes copies: a filter that is changed afterwards, or a list that
+		// is, shows only when it is set again (OpenFL's test_filters and test_cacheAsBitmap, which Adobe AIR runs as well)
+		public var ownFilters:Array = [];
+
+		public function get filters():Array { return copyFilters(ownFilters); }
+
+		public function set filters(value:Array):void { ownFilters = value == null ? [] : copyFilters(value); }
+
+		private static function copyFilters(from:Array):Array
+		{
+			var out:Array = [];
+			for (var i:int = 0; i < from.length; i++) {
+				var f:BitmapFilter = from[i] as BitmapFilter;
+				out.push(f != null ? f.clone() : from[i]);
+			}
+			return out;
+		}
+
 		public var scrollRect:Rectangle;
 		public var opaqueBackground:Object;
 		public var accessibilityProperties:Object;
@@ -1254,7 +1274,7 @@ package flash.display
 		// the same in its parent's space, for a mask made of objects: nothing about the object may change the picture
 		public function solidInParent():Array
 		{
-			if (_mask != null || scrollRect != null || (filters != null && filters.length > 0))
+			if (_mask != null || scrollRect != null || (ownFilters != null && ownFilters.length > 0))
 				return null;
 			return solidThrough(this, localMatrix());
 		}
@@ -1387,7 +1407,7 @@ package flash.display
 		public function renderFiltered(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			keepsLayers();
-			var fl:Array = filters;
+			var fl:Array = ownFilters;
 			var n:int = fl != null ? fl.length : 0;
 			if (n == 0) {
 				renderTree(target, m, ct);
@@ -2213,7 +2233,7 @@ package flash.display
 			if (!boundsMeasure(0, m.a, m.b, m.c, m.d, m.tx, m.ty))
 				return false;
 			var px:int = 2, py:int = 2;
-			var fl:Array = filters;
+			var fl:Array = ownFilters;
 			for (var i:int = 0; fl != null && i < fl.length; i++) {
 				var f:BitmapFilter = fl[i] as BitmapFilter;
 				if (f != null && !f.isNoOp()) {
@@ -2240,7 +2260,7 @@ package flash.display
 			b = Math.min(target.height, b);
 			if (!(r > l) || !(b > t))
 				return true;
-			var fl:Array = filters;
+			var fl:Array = ownFilters;
 			for (var i:int = 0; fl != null && i < fl.length; i++) {
 				var f:BitmapFilter = fl[i] as BitmapFilter;
 				if (f != null && !f.isNoOp() && ((r - l) * (b - t) <= FILTER_MAX_PIXELS || fl.length > 1 || f.shadowAlone(1) != null))
