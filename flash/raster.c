@@ -281,6 +281,24 @@ static inline uint32_t ramp_at(Ramp *r, int32_t i)
 	return r->c[i];
 }
 
+/* a translucent colour over a run of pixels: plot's result is worked out again only where the pixel below is another one than the
+   last (a layer is empty nearly everywhere). The target's pixels are there and its own (BITMAP_WRITTEN) */
+static void blend_span(BitmapData *target, int32_t y, int32_t xa, int32_t xb, uint32_t c)
+{
+	uint32_t *row = &target->pixels[(size_t)y * (size_t)target->width];
+	uint32_t lastD = 0, lastR = 0;
+	bool have = false;
+	for (int32_t x = xa; x <= xb; x++) {
+		const uint32_t d = row[x];
+		if (have && d == lastD) {
+			row[x] = lastR;
+			continue;
+		}
+		plot(target, x, y, c);
+		lastD = d, lastR = row[x], have = true;
+	}
+}
+
 /* plot() for a run of pixels of one row: the colour of the run comes from the ramp; the blend of a
    colour over a destination pixel is computed once for a run of equal pairs (a gradient over a
    flat background repeats them across the row) */
@@ -319,15 +337,7 @@ static void gradient_span(BitmapData *target, int32_t y, int32_t xa, int32_t xb,
 				target->solid = false;
 				return;
 			}
-			for (int32_t x = xa; x <= xb; x++) {
-				uint32_t d = row[x];
-				if (have && d == lastD) {
-					row[x] = lastR;
-					continue;
-				}
-				plot(target, x, y, c);
-				lastD = d, lastR = row[x], have = true;
-			}
+			blend_span(target, y, xa, xb, c);
 			return;
 		}
 	}
@@ -1066,65 +1076,116 @@ Number GraphicsRaster_boxT(void) { return pointsBox[1]; }
 Number GraphicsRaster_boxR(void) { return pointsBox[2]; }
 Number GraphicsRaster_boxB(void) { return pointsBox[3]; }
 
-static uint32_t crossings(const Number *pts, uint32_t count, Number cy, Number *xs)
-{
-	uint32_t nx = 0;
-	/* the edges of every subpath, each closed */
-	uint32_t s = 0;
-	while (s < count) {
-		uint32_t e = s;
-		while (e < count && !isnan(pts[e]))
-			e += 2;
-		uint32_t n = (e - s) / 2;
-		for (uint32_t k = 0; k < n; k++) {
-			Number ax = pts[s + k * 2], ay = pts[s + k * 2 + 1];
-			uint32_t j = (k + 1) % n;
-			Number bx = pts[s + j * 2], by = pts[s + j * 2 + 1];
-			if ((ay <= cy && by > cy) || (by <= cy && ay > cy)) {
-				xs[nx++] = ax + (cy - ay) / (by - ay) * (bx - ax);
-			}
-		}
-		s = e + 2;
-	}
-	qsort(xs, nx, sizeof *xs, by_number);
-	return nx;
-}
-
-/* crossings for the non-zero rule: the ends of the pieces that some subpath goes round more often one way than the other,
-   in pairs as the even-odd ones */
-typedef struct Turn {
+/* WHERE A FILLED PATH'S EDGES CROSS THE MIDDLES OF ITS ROWS, one row after the other. Each row went through every edge of the
+   path and sorted what it found: 500 corners over 400 rows were 200,000 looks for a few crossings a row. Now an edge is looked
+   at in its own rows alone, and the edges of a row stay in the order that they had in the row above. The numbers are worked out
+   as before, so the pixels are the same (test @scan_edges). The idea, not the code, is that of FreeType's smooth rasterizer,
+   which sammycage/plutovg fills its paths with: each edge brings its cells to the rows, no row asks the edges. */
+typedef struct WalkEdge {
+	Number ax, ay, bx, by;
+	int32_t last, next; /* its last row; the next edge that begins in the same row (-1: none) */
+} WalkEdge;
+typedef struct WalkHere { /* an edge in the row of now */
 	Number x;
-	int way;
-} Turn;
-static int by_turn(const void *a, const void *b)
+	int32_t edge;
+} WalkHere;
+typedef struct Walk {
+	WalkEdge *edge;
+	WalkHere *here;
+	int32_t *begin; /* a row's first edge, from row y0 on */
+	Number *xs;     /* the row's crossings, in pairs */
+	int32_t y0, y1, n;
+	bool nonZero;
+} Walk;
+
+/* rows y0 to y1 of a path (a NaN pair in front: the non-zero rule). False: no memory; walk_end in any case */
+static bool walk_begin(Walk *w, const Number *pts, uint32_t count, int32_t y0, int32_t y1)
 {
-	return by_number(&((const Turn *)a)->x, &((const Turn *)b)->x);
-}
-static uint32_t turns(const Number *pts, uint32_t count, Number cy, Turn *at, Number *xs)
-{
-	uint32_t n = 0, nx = 0;
-	for (uint32_t s = 0, e; s < count; s = e + 2) {
-		for (e = s; e < count && !isnan(pts[e]);) {
+	memset(w, 0, sizeof *w);
+	w->y0 = y0, w->y1 = y1;
+	w->nonZero = count > 0 && isnan(pts[0]);
+	if (y1 < y0) {
+		return true;
+	}
+	const size_t rows = (size_t)(y1 - y0) + 1, most = count / 2 + 1;
+	w->edge = malloc(most * (sizeof *w->edge + sizeof *w->here + sizeof *w->xs) + 2 * sizeof *w->xs + rows * sizeof *w->begin);
+	if (w->edge == NULL) {
+		return false;
+	}
+	w->here = (WalkHere *)(w->edge + most);
+	w->xs = (Number *)(w->here + most);
+	w->begin = (int32_t *)(w->xs + most + 2);
+	for (size_t i = 0; i < rows; i++) {
+		w->begin[i] = -1;
+	}
+	int32_t made = 0;
+	/* the edges of every subpath, each closed */
+	for (uint32_t s = 0, e; s + 1 < count; s = e + 2) {
+		for (e = s; e + 1 < count && !isnan(pts[e]);) {
 			e += 2;
 		}
 		for (uint32_t k = s; k < e; k += 2) {
-			uint32_t j = k + 2 < e ? k + 2 : s;
-			Number ay = pts[k + 1], by = pts[j + 1];
-			if ((ay <= cy) != (by <= cy)) {
-				at[n++] = (Turn){pts[k] + (cy - ay) / (by - ay) * (pts[j] - pts[k]), by > ay ? 1 : -1};
+			const uint32_t j = k + 2 < e ? k + 2 : s;
+			const Number ay = pts[k + 1], by = pts[j + 1];
+			if (!(ay < by || by < ay)) {
+				continue; /* level (or no number) */
+			}
+			/* the rows whose middle is at the upper end or below it, and above the lower end */
+			const Number from = fmax(ceil((ay < by ? ay : by) - 0.5), y0), to = fmin(ceil((ay < by ? by : ay) - 0.5) - 1, y1);
+			if (!(from <= to)) {
+				continue;
+			}
+			const int32_t row = (int32_t)from - y0;
+			w->edge[made] = (WalkEdge){pts[k], ay, pts[j], by, (int32_t)to, w->begin[row]};
+			w->begin[row] = made++;
+		}
+	}
+	return true;
+}
+
+/* the next row's crossings from left to right (call it for every row from y0 on): xs in pairs, the pixels between two are inside */
+static uint32_t walk_row(Walk *w, int32_t y)
+{
+	const Number cy = y + 0.5;
+	int32_t n = 0;
+	for (int32_t i = 0; i < w->n; i++) {
+		if (w->edge[w->here[i].edge].last >= y) {
+			w->here[n++].edge = w->here[i].edge;
+		}
+	}
+	for (int32_t e = w->begin[y - w->y0]; e >= 0; e = w->edge[e].next) {
+		w->here[n++].edge = e;
+	}
+	w->n = n;
+	for (int32_t i = 0; i < n; i++) {
+		const int32_t at = w->here[i].edge;
+		const WalkEdge *e = &w->edge[at];
+		const Number x = e->ax + (cy - e->ay) / (e->by - e->ay) * (e->bx - e->ax);
+		int32_t k = i;
+		while (k > 0 && w->here[k - 1].x > x) {
+			w->here[k] = w->here[k - 1], k--;
+		}
+		w->here[k].x = x, w->here[k].edge = at;
+	}
+	uint32_t nx = 0;
+	int round = 0;
+	for (int32_t i = 0; i < n; i++) {
+		if (w->nonZero) { /* the ends of what some subpath goes round more often one way than the other */
+			const WalkEdge *e = &w->edge[w->here[i].edge];
+			const int was = round;
+			round += e->by > e->ay ? 1 : -1;
+			if ((was == 0) == (round == 0)) {
+				continue;
 			}
 		}
-	}
-	qsort(at, n, sizeof *at, by_turn);
-	int round = 0;
-	for (uint32_t i = 0; i < n; i++) {
-		int was = round;
-		round += at[i].way;
-		if ((was == 0) != (round == 0)) {
-			xs[nx++] = at[i].x;
-		}
+		w->xs[nx++] = w->here[i].x;
 	}
 	return nx;
+}
+
+static void walk_end(Walk *w)
+{
+	free(w->edge);
 }
 
 /* The runs of equal rows of a filled path. REMEMBERED: each translucent shape is asked about (GraphicsRaster_recordable)
@@ -1144,14 +1205,18 @@ uint32_t GraphicsRaster_runsWorked; /* how many times they were worked out (@gfx
 
 static void runs_work(ShapeRuns *r, const Path *path)
 {
-	Number xs[RUNS_POINTS / 2 + 2];
+	Walk walk;
 	GraphicsRaster_runsWorked++;
 	r->n = 0;
 	int y0 = (int)ceil(path->minY - 0.5), y1 = (int)as3_floor(path->maxY - 0.5);
 	if (y0 < 0) { y0 = 0; }
 	if (y1 >= r->height) { y1 = r->height - 1; }
-	for (int y = y0; y <= y1; y++) {
-		uint32_t nx = crossings(path->pts, path->count, y + 0.5, xs);
+	if (!walk_begin(&walk, path->pts, path->count, y0, y1)) {
+		r->n = -1;
+	}
+	const Number *xs = walk.xs;
+	for (int y = y0; r->n >= 0 && y <= y1; y++) {
+		uint32_t nx = walk_row(&walk, y);
 		for (uint32_t i = 0; i + 1 < nx; i += 2) {
 			int a = (int)ceil(xs[i] - 0.5), b = (int)ceil(xs[i + 1] - 0.5) - 1;
 			if (a < 0) { a = 0; }
@@ -1164,12 +1229,13 @@ static void runs_work(ShapeRuns *r, const Path *path)
 			} else {
 				if (r->n == RUNS_MOST) {
 					r->n = -1;
-					return;
+					break;
 				}
 				r->at[r->n++] = (struct Span){a, y, w, 1};
 			}
 		}
 	}
+	walk_end(&walk);
 }
 
 static const ShapeRuns *runs_of(const BitmapData *target, const Path *path)
@@ -1467,15 +1533,24 @@ static void scan_fill(BitmapData *target, const Path *path)
 	int32_t y0 = (int32_t)ceil(minY - 0.5), y1 = (int32_t)as3_floor(maxY - 0.5);
 	if (y0 < 0) { y0 = 0; }
 	if (y1 > target->height - 1) { y1 = target->height - 1; }
-	Number *xs = malloc(sizeof(Number) * (count / 2 + 2));
-	Turn *at = count > 0 && isnan(pts[0]) ? malloc(sizeof(Turn) * (count / 2 + 2)) : NULL; /* the non-zero rule */
+	Walk walk;
+	const bool walks = walk_begin(&walk, pts, count, y0, y1);
+	const Number *xs = walk.xs;
 	uint32_t solid = f.kind == FILL_SOLID ? argb(f.rgb, f.alpha, ct) : 0;
 	Ramp own, *ramp = ramp_of(&own, &f, ct);
 	BitmapRun run;
 	bitmap_run_init(&run, target, &f, inv, ct);
-	for (int32_t y = y0; xs != NULL && y <= y1; y++) {
+	/* (a recorded target may take a single pixel as a command: plot alone) */
+	const bool spans = f.kind == FILL_SOLID && (solid >> 24) != 0 && (solid >> 24) != 255 && target->pixels != NULL && !Gpu_records(target);
+	if (spans && minY <= maxY) {
+		const uint32_t before = target->gen;
+		BITMAP_WRITTEN(target);
+		target->solid = false;
+		BitmapData_changedIn(target, before, 0, 0, 0, 0); /* (no pixel yet: GraphicsRaster_fillPolygon tells the whole path's box) */
+	}
+	for (int32_t y = y0; walks && y <= y1; y++) {
 		Number cy = y + 0.5;
-		uint32_t nx = at != NULL ? turns(pts, count, cy, at, xs) : crossings(pts, count, cy, xs);
+		uint32_t nx = walk_row(&walk, y);
 		for (uint32_t q = 0; q + 1 < nx; q += 2) {
 			int32_t xa = (int32_t)ceil(xs[q] - 0.5), xb = (int32_t)ceil(xs[q + 1] - 0.5) - 1;
 			if (xa < 0) { xa = 0; }
@@ -1483,6 +1558,10 @@ static void scan_fill(BitmapData *target, const Path *path)
 			if (f.kind == FILL_SOLID) {
 				if ((solid >> 24) == 255 && xb >= xa) {
 					BitmapData_fillRect(target, Rectangle_new(xa, y, xb - xa + 1, 1), solid);
+					continue;
+				}
+				if (spans && xa <= xb) {
+					blend_span(target, y, xa, xb, solid);
 					continue;
 				}
 				for (int32_t x = xa; x <= xb; x++)
@@ -1505,8 +1584,7 @@ static void scan_fill(BitmapData *target, const Path *path)
 		BITMAP_WRITTEN(target);
 		target->solid = false;
 	}
-	free(at);
-	free(xs);
+	walk_end(&walk);
 }
 
 /* the triangle of a GPUCMD_TRI on the CPU (the reference player of the PC, flash/gpu.c play_one): corners v in dst's pixels, src

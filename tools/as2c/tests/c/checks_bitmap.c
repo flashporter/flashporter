@@ -1,5 +1,105 @@
 /* @ checks: BitmapData on the CPU (flash/flash.c, flash/raster.c, flash/filters.c). Each is `run_tests.py @name`; its return value is the program's exit code. */
 
+/* @scan_edges (2026-12-24): the CPU's scan lines (flash/raster.c walk_row) fill the pixels that a look at every edge for every row
+ * fills, the way it was done before: random shapes of 3 to 60 corners in several parts, with corners on the pixels' middles, level
+ * and upright edges, parts outside the target, both filling rules, an opaque and a translucent colour (no pixel twice). */
+static int scan_row(const double *pts, int n, bool nonZero, double cy, double *xs)
+{
+	int nx = 0, way[128];
+	for (int s = 0, e; s < n; s = e + 2) {
+		for (e = s; e < n && !isnan(pts[e]);) {
+			e += 2;
+		}
+		for (int k = s; k < e; k += 2) {
+			int j = k + 2 < e ? k + 2 : s;
+			double ax = pts[k], ay = pts[k + 1], bx = pts[j], by = pts[j + 1];
+			if ((ay <= cy && by > cy) || (by <= cy && ay > cy)) {
+				double x = ax + (cy - ay) / (by - ay) * (bx - ax);
+				int at = nx++;
+				while (at > 0 && xs[at - 1] > x) {
+					xs[at] = xs[at - 1], way[at] = way[at - 1], at--;
+				}
+				xs[at] = x, way[at] = by > ay ? 1 : -1;
+			}
+		}
+	}
+	if (nonZero) {
+		int out = 0, round = 0;
+		for (int i = 0; i < nx; i++) {
+			int was = round;
+			round += way[i];
+			if ((was == 0) != (round == 0)) {
+				xs[out++] = xs[i];
+			}
+		}
+		nx = out;
+	}
+	return nx;
+}
+
+static int check_scan_edges(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const int W = 90, H = 70;
+	const double id[6] = {1, 0, 0, 1, 0, 0}, plain[8] = {1, 1, 1, 1, 0, 0, 0, 0};
+	uint32_t seed = 4711;
+	int wrong = 0, inside = 0;
+	for (int round = 0; round < 3000; round++) {
+		double pts[160], xs[128];
+		int n = 0;
+		const bool nonZero = round % 2 != 0;
+		if (nonZero) {
+			pts[n++] = NAN, pts[n++] = NAN;
+		}
+		seed = seed * 1664525u + 1013904223u;
+		const int corners = 3 + (int)((seed >> 16) % 58);
+		for (int i = 0; i < corners; i++) {
+			seed = seed * 1664525u + 1013904223u;
+			double x = (double)((seed >> 12) % 1400) / 10 - 25, y = (double)((seed >> 4) % 1100) / 10 - 20;
+			if (round % 3 == 0) {
+				x = floor(x) + 0.5, y = floor(y / 4) * 4 + 0.5; /* on the middles, many edges level or upright */
+			}
+			pts[n++] = x, pts[n++] = y;
+			if (i % 7 == 6) {
+				pts[n++] = NAN, pts[n++] = NAN;
+			}
+		}
+		const uint32_t back = 0xFF204060u;
+		const bool clear = round % 5 == 0;
+		BitmapData *bd = BitmapData_new(W, H, false, back & 0xFFFFFF);
+		BitmapData_pixelsNow(bd);
+		As3List *fill = List_new();
+		List_push(fill, any_str("solid"));
+		List_push(fill, any_num(0xE0C080));
+		List_push(fill, any_num(clear ? 0.5 : 1));
+		GraphicsRaster_fillPolygon(bd, num_list(pts, n), fill, num_list(id, 6), num_list(plain, 8));
+		uint32_t shown = 0;
+		for (int y = 0; y < H; y++) {
+			int nx = scan_row(pts, n, nonZero, y + 0.5, xs);
+			for (int x = 0; x < W; x++) {
+				bool in = false;
+				for (int i = 0; i + 1 < nx; i += 2) {
+					in = in || (x >= ceil(xs[i] - 0.5) && x <= ceil(xs[i + 1] - 0.5) - 1);
+				}
+				uint32_t c = BitmapData_getPixel32(bd, x, y);
+				if (in) {
+					shown = shown == 0 ? c : shown; /* the one colour of all of them */
+				}
+				wrong += in ? c != shown || c == back : c != back;
+				inside += in;
+			}
+		}
+		wrong += !clear && shown != 0 && shown != 0xFFE0C080u;
+	}
+	printf("3000 shapes, %d pixels inside, %d wrong\n", inside, wrong);
+	if (wrong != 0 || inside < 100000) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+
 /* @bitmap_matrix: the CPU picture and the recorded GPU list's: the same */
 static int check_bitmap_matrix(int argc, char **argv)
 {

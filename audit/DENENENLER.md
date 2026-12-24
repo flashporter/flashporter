@@ -78,6 +78,7 @@ Neyin büyük olduğu oyun oyun ölçülür: AGENTS.md 6.2 adım 9, sonuçlar re
 | Aynı filtre yüzeyini birkaç nesnede kullanmak | Sağ göz ve alt ekran için komutlar sırayla yeniden oynatılmalı; yoksa her düğmede aynı resim çıkar | test `@surface_reused` |
 | 3D'yi ilk derinlikte açmak | Video belleği o ana dek doluyor, sağ göz hiç açılmıyor: `Stereo_wanted` baştan verilir | — |
 | Yarı saydam şeklin satırlarını saklamak (son 16 şekil) | Aynı kare iki kez, durağan şekil her kare hesaplıyordu; SM63 şekil çizimi 0,8–0,9 → 0,1 ms/kare (Azahar) | test `@gfx_stroke_tiles` |
+| Şekil doldurmada kenarları satırlara dağıtmak: her satır bütün kenarlara değil yalnız kendi kenarlarına bakar | Aynı pikseller; 40 köşe 0,039 → 0,016 ms, 1000 köşe 0,54 → 0,085 ms, yarı saydam 40 köşe 0,49 → 0,035 ms (PC; konsolda ölçülmedi) | `Walk` (raster.c), test `@scan_edges` |
 | Stage3D'nin arka tamponunu gösterildiği boyda çizmek; derinlik tamponunu yalnız kullanan hedefe vermek | Samorost 950x750 yerine 304x240: kazancı ayrı ölçülmedi | `s3d_update_backbuffer` |
 | Bütün sahneyi tek Stage3D resmi yapan oyunda sağ gözü yeniden çizmek yerine sol resmi derinlik haritasıyla eğmek | Kaldı: sağ göz bir ızgara çizimine indi, GPU işi 3D açıkken kare başına ~1,1 ms (Azahar) | `PortHooks_stage3dShape`, `Stereo_field` |
 | Bir karede birkaç kez doldurulan tepe tamponunu iki kopyayla idare etmek | Yanlış resim: çizim kare sonunda, üçüncü doldurma birinciyi eziyordu (Samorost'un arka planı yoktu). Her doldurmanın yeri ayrı | `s3d_get_vbo` |
