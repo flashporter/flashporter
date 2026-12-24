@@ -340,6 +340,8 @@ def run_pool_checks():
         runs.append((WORK / "as2c_tests.exe", ["@gc_grow_twice"]))  # the freed old place of a moved block (KS-50)
         runs.append((WORK / "as2c_tests.exe", ["@embed_damaged"]))  # pixels past their block (KS-61)
 
+    runs.append((exe, ["@avm1_forin_holes"]))
+
     def check_run(job):
         exe_, argv = job
         check = " ".join(argv[:1]) + (" (asan)" if exe_ != exe else "")

@@ -3128,6 +3128,10 @@ void Avm1_enumerate2(Avm1 *vm, Any object)
 	} else if (object.tag == ANY_T_OBJ && as3_is(object.u.p, &As3List_class)) {
 		As3List *list = object.u.p;
 		for (uint32_t i = 0; i < list->length; i++) {
+			if (!list_has_item(list, i)) {
+				continue; /* new Array(200), or a place jumped over: nothing is there until it is written (Flash keeps the items
+				             of an Array as members like any other; IsaacRecomp found it against Ruffle) */
+			}
 			const char *index = any_String(any_num(i));
 			Dict_set(seen, any_str(index), any_bool(true));
 			List_push(names, any_str(index));
