@@ -3422,6 +3422,7 @@
     "addChild": "method",
     "addChildAt": "method",
     "adoptDocument": "method",
+    "areInaccessibleObjectsUnderPoint": "method",
     "broadcastTree": "method",
     "contains": "method",
     "documentReady": "method",
@@ -3440,13 +3441,15 @@
     "setChildIndex": "method",
     "sigChildren": "method",
     "sigRange": "method",
+    "stopAllMovieClips": "method",
     "swapChildren": "method",
     "swapChildrenAt": "method",
     "tabChildren": "field"
    },
    "status": "implemented",
    "tests": [
-    "T_MousePick"
+    "T_MousePick",
+    "T_StopAllClips"
    ],
    "where": [
     "tools/as2c/lib/flash/display/DisplayObjectContainer.as"

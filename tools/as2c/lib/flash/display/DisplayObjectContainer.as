@@ -179,6 +179,24 @@ package flash.display
 			return out;
 		}
 
+		// objects of another site's SWF that getObjectsUnderPoint leaves out: there is none here
+		public function areInaccessibleObjectsUnderPoint(point:Point):Boolean
+		{
+			return false;
+		}
+
+		// every MovieClip in it, however deep, and itself when it is one
+		public function stopAllMovieClips():void
+		{
+			if (this is MovieClip)
+				MovieClip(this).stop();
+			for (var i:int = 0; i < _children.length; i++) {
+				var c:DisplayObjectContainer = _children[i] as DisplayObjectContainer;
+				if (c != null)
+					c.stopAllMovieClips();
+			}
+		}
+
 		// the document class joins the stage while it is made (DisplayObject.adoptingStage): no events then,
 		// its own children made in its constructor already got theirs (they were added to the stage)
 		public function adoptDocument(child:DisplayObject):void
