@@ -3249,7 +3249,7 @@
     "adoptingParent": "field",
     "adoptingParentClass": "field",
     "adoptingStage": "field",
-    "alpha": "field",
+    "alpha": "set",
     "asNew": "method",
     "bakeBudget": "field",
     "bakeOff": "field",
@@ -3344,6 +3344,7 @@
    },
    "status": "implemented",
    "tests": [
+    "T_AlphaSteps",
     "T_DocumentAddedToStage",
     "T_DragMoved",
     "T_Globals",

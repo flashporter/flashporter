@@ -105,7 +105,7 @@ static BitmapData *rect_scene(bool gpu, bool rightEye, int *into, int *commands)
 		Bitmap *b = Bitmap_new(photo, "auto", false);
 		((DisplayObject *)b)->x = i * 60 - 20;
 		((DisplayObject *)b)->y = i * 14 - 10;
-		((DisplayObject *)b)->alpha = i == 2 ? 0.5 : 1;
+		((DisplayObject *)b)->_alpha = i == 2 ? 0.5 : 1;
 		DisplayObjectContainer_addChild((DisplayObjectContainer *)(i < 4 ? room : inner), (DisplayObject *)b);
 	}
 	Bitmap *in = Bitmap_new(photo, "auto", false), *cut = Bitmap_new(photo, "auto", false), *off = Bitmap_new(photo, "auto", false);
@@ -167,7 +167,7 @@ static BitmapData *layer_scene(bool gpu, bool grouped, int w, int h, int *into, 
 	Graphics_endFill(cg);
 	((DisplayObject *)cutter)->blendMode = "erase";
 	((DisplayObject *)group)->blendMode = grouped ? "layer" : "normal";
-	((DisplayObject *)group)->alpha = 0.8;
+	((DisplayObject *)group)->_alpha = 0.8;
 	DisplayObjectContainer_addChild((DisplayObjectContainer *)group, (DisplayObject *)dark);
 	DisplayObjectContainer_addChild((DisplayObjectContainer *)group, (DisplayObject *)cutter);
 	DisplayObjectContainer_addChild((DisplayObjectContainer *)all, (DisplayObject *)group);

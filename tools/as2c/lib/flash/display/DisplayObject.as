@@ -33,7 +33,11 @@ package flash.display
 		public var y:Number = 0;
 		public var scaleX:Number = 1;
 		public var scaleY:Number = 1;
-		public var alpha:Number = 1;
+		private var _alpha:Number = 1;
+		public function get alpha():Number { return _alpha; }
+		// Flash keeps it in 1/256ths, cut towards 0 (OpenFL's test_alpha has its values: 0.732 reads 0.73046875), so a fade by small
+		// steps goes at Flash's pace; NaN is 0
+		public function set alpha(value:Number):void { _alpha = int(value * 256) / 256; }
 		public var visible:Boolean = true;
 		public var cacheAsBitmap:Boolean = false;
 		// ADAPTATION: the 3D picture. A game's port/ may say how deep a child of a container lies (-1 out of the screen .. 0 on it ..
