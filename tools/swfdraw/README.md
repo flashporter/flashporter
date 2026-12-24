@@ -57,9 +57,9 @@ an empty picture prints `FAILED:` and exits 1.
 | DefineBitsLossless (20), DefineBitsLossless2 (36) | bitmap fills and placed bitmaps |
 | DefineBits (6) | a JPEG that shares tag 8's JPEGTables (through Pillow) |
 | DefineBitsJPEG2 (21) | a PNG always; a JPEG or GIF through Pillow |
-| DefineBitsJPEG3 (35) | the image with its zlib alpha (PNG always, JPEG through Pillow) |
+| DefineBitsJPEG3 (35), DefineBitsJPEG4 (90) | the image with its zlib alpha (PNG always, JPEG through Pillow); JPEG4's deblocking is not done |
 
-A DefineBitsJPEG2/3 holding a JPEG or GIF is decoded with Pillow when it is
+A DefineBitsJPEG2/3/4 holding a JPEG or GIF is decoded with Pillow when it is
 installed (JPEG has no decoder in the stdlib); without Pillow it is reported,
 not drawn as a wrong colour. An animated GIF is its first frame.
 DefineMorphShape and DefineMorphShape2 use the ratio from PlaceObject2/3.

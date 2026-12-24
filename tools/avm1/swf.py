@@ -189,6 +189,38 @@ def _f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
+def jpeg_and_alpha(code, body):
+    """DefineBitsJPEG3 (35) or DefineBitsJPEG4 (90: a deblocking strength before the image, which only Flash's own decoder
+    uses) -> (the image as it is in the tag, its alpha: a byte a pixel). b"" for the alpha when the tag has none: an opaque
+    picture (a PNG or GIF there has its own)"""
+    import zlib
+    r = Reader(body)
+    r.u16()
+    size = r.u32()
+    if code == 90:
+        r.u16()
+    image = r.take(size)
+    rest = r.take(r.left())
+    return image, zlib.decompress(rest) if rest else b""
+
+
+def jpeg3_straight(rgba):
+    """DefineBitsJPEG3's colours are premultiplied by its alpha; a PNG keeps them straight.
+
+    Each colour is first clamped to its alpha, as Flash Player does for JPEG3 files whose colours
+    are not premultiplied (Ruffle, render/src/utils.rs decode_jpeg), then divided by the alpha with
+    FFDec's arithmetic for JPEG3, floor(c * 255.0 / a) (DefineBitsJPEG3Tag.getImage): c * 255 // a
+    is the same number. An alpha of 0 gives colour 0, as the clamp does in Flash (FFDec writes 255
+    there for a colour above 0; the pixel is invisible either way)."""
+    out = bytearray(rgba)
+    for i in range(0, len(out), 4):
+        a = out[i + 3]
+        if a < 255:
+            for k in range(3):
+                out[i + k] = min(out[i + k], a) * 255 // a if a else 0
+    return bytes(out)
+
+
 def unpremultiply(rgba):
     """DefineBitsLossless2 keeps its colours multiplied by alpha; a PNG (and a straight-alpha drawing) keeps them
     straight. FFDec's arithmetic in Java floats, `(int) (c * (255f / a))`, as tools/as3export/embeds.py, so an

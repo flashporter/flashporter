@@ -25,6 +25,7 @@ import output  # noqa: E402
 import shape  # noqa: E402
 import morph  # noqa: E402
 from swfread import Cursor, IDENTITY_CX, cxform, read_cxform, read_matrix, read_rect  # noqa: E402
+from swf import jpeg3_straight, jpeg_and_alpha  # noqa: E402
 
 
 @dataclass
@@ -70,6 +71,7 @@ UNSUPPORTED_TAGS = {
 }
 # of those, the ones whose body starts id then a RECT: their room is still known
 BOUNDS_TAGS = (11, 33, 37)
+BITMAP_TAGS = (6, 20, 21, 35, 36, 90)  # DefineBits, Lossless, JPEG2, JPEG3, Lossless2, JPEG4
 MAX_SPRITE_DEPTH = 64
 
 
@@ -115,7 +117,7 @@ def _collect(m, tags, place, depth):
 
 def _define(m, t, place, depth):
     code, b = t.code, t.body
-    if not m.pictures and (code in shape.SHAPE_TAGS or code in morph.MORPH_TAGS or code in (6, 20, 36, 21, 35)):
+    if not m.pictures and (code in shape.SHAPE_TAGS or code in morph.MORPH_TAGS or code in BITMAP_TAGS):
         return
     if code in shape.SHAPE_TAGS and len(b) >= 2:
         sid = struct.unpack_from("<H", b, 0)[0]
@@ -146,7 +148,7 @@ def _define(m, t, place, depth):
             m.errors.append((place, "sprite %d nests too deep" % sid))
             return
         m.sprites[sid] = _collect(m, tag_stream(b[4:]), "sprite %d" % sid, depth + 1)
-    elif code in (6, 20, 36, 21, 35) and len(b) >= 2:
+    elif code in BITMAP_TAGS and len(b) >= 2:
         bid = struct.unpack_from("<H", b, 0)[0]
         try:
             m.bitmaps[bid] = _bitmap(code, b, m.jpeg_tables)
@@ -218,7 +220,7 @@ def _button_records(code, b):
 # --- bitmaps -------------------------------------------------------------------
 
 def _bitmap(code, b, jpeg_tables=b""):
-    """A Bitmap of DefineBits, DefineBitsLossless/2 or DefineBitsJPEG2/3 (PNG always;
+    """A Bitmap of DefineBits, DefineBitsLossless/2 or DefineBitsJPEG2/3/4 (PNG always;
     JPEG and GIF through Pillow when it is installed, see _image)."""
     c = Cursor(b)
     bid = c.u16()
@@ -243,16 +245,16 @@ def _bitmap(code, b, jpeg_tables=b""):
         w, h, rgba = _image(image)
     elif code == 21:  # DefineBitsJPEG2: the image as it is (JPEG, PNG or GIF)
         w, h, rgba = _image(c.take(c.left()))
-    else:  # DefineBitsJPEG3: the image, then zlib alpha
-        size = c.u32()
-        image = c.take(size)
-        alpha = zlib.decompress(c.take(c.left()))
+    else:  # DefineBitsJPEG3 / 4: the image, then zlib alpha
+        image, alpha = jpeg_and_alpha(code, b)
         w, h, rgba = _image(image)
-        if len(alpha) != w * h:
-            raise ValueError("alpha of %d bytes for a %dx%d image" % (len(alpha), w, h))
-        px = bytearray(rgba)
-        px[3::4] = alpha
-        rgba = bytes(px)
+        if alpha:
+            if len(alpha) != w * h:
+                raise ValueError("alpha of %d bytes for a %dx%d image" % (len(alpha), w, h))
+            px = bytearray(rgba)
+            px[3::4] = alpha
+            # (a JPEG's colours are multiplied by the alpha; raster.py blends straight ones, and a PNG has those)
+            rgba = jpeg3_straight(px) if _image_ext(image) == "JPEG" else bytes(px)
     return Bitmap(bid, w, h, rgba)
 
 
@@ -277,7 +279,7 @@ def _image(data):
 
 
 def _image_ext(data):
-    if data[:2] == b"\xff\xd8":
+    if data[:2] in (b"\xff\xd8", b"\xff\xd9"):  # (the erroneous header of old files: FF D9 FF D8)
         return "JPEG"
     if data[:3] == b"GIF":
         return "GIF"

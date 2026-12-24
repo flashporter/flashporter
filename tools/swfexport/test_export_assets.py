@@ -397,6 +397,23 @@ class ExportTest(unittest.TestCase):
                          (2, 1, bytes([1, 2, 3, 10, 4, 5, 6, 20])))
         self.assertEqual([a["output"] for a in man["assets"]], ["image/23.png"])
 
+    def test_jpeg4(self):
+        """DefineBitsJPEG4 (90): as DefineBitsJPEG3, with a deblocking strength before the image"""
+        rgba = bytes([1, 2, 3, 255, 4, 5, 6, 255])
+        png = ea.png_bytes(2, 1, rgba)
+        body = struct.pack("<HIH", 23, len(png), 0x0100) + png + zlib.compress(bytes([10, 20]))
+        rc, out, man = self.export(swf(tag(90, body)), "image")
+        self.assertEqual(ea.decode_png((out / "image" / "23.png").read_bytes()),
+                         (2, 1, bytes([1, 2, 3, 10, 4, 5, 6, 20])))
+        self.assertEqual([a["tag"] for a in man["assets"]], ["DefineBitsJPEG4"])
+
+    def test_jpeg_without_alpha_data(self):
+        jpeg = b"\xff\xd8fake\xff\xd9"
+        for code, extra in ((35, b""), (90, b"\0\0")):
+            rc, out, man = self.export(swf(tag(code, struct.pack("<HI", 22, len(jpeg)) + extra + jpeg)), "image")
+            self.assertEqual((out / "image" / "22.jpg").read_bytes(), jpeg)
+            self.assertEqual(man["errors"], [])
+
     def test_jpeg2_passthrough(self):
         jpeg = b"\xff\xd8fake\xff\xd9"
         rc, out, man = self.export(swf(tag(21, struct.pack("<H", 22) + jpeg)), "image")
