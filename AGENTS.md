@@ -119,7 +119,8 @@ A check you did not do is a check you must not claim. Go from cheap to expensive
    than before your change = you broke something.
 4. A crash or a strange value: `python tools/port.py --game ../<name> debug` (address sanitizer: file and line).
 5. Picture tools (all games or `--only a,b`): `python tools/pictures/compare_pictures.py gpu` (GPU path against CPU
-   path), `... azahar` (emulator top screen against the PC at the same frame). Results: `out/compare/<mode>.md`.
+   path), `... azahar` (emulator top screen against the PC at the same frame). `... farm --at DIR` (a whole farm run
+   against the PC), `... film` (against pictures of the real Flash Player, `tools/pictures/flash_frames.py`). Results: `out/compare/<mode>.md`.
 6. Does the test script still reach the part you changed? If not, write a script that does (section 7.2) and say so.
 
 **6.2 The emulator (Azahar), after the PC is fine**
@@ -281,6 +282,7 @@ python tools/all_games.py --only kingdom check        some games only
 python tools/all_games.py publish                     commit + push of every game: the USER runs it, never you
 python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
 python tools/as2c/tests/run_tests.py --changed        between changes: only what they can reach (the full run stays the last step)
+python tools/as2c/tests/flash_traces/run_traces.py   programs recorded in Adobe AIR against ours (~3 min; its README; not part of run_tests)
 python tools/as2c/tests/run_tests.py --web            the same tests as WebAssembly in Node.js (Emscripten)
 python tools/port.py --game ../<name> web             the game for a web browser (guide 5.3)
 python tools/braces.py [--fix]                        braces in C

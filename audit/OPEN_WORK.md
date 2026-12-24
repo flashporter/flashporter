@@ -21,9 +21,7 @@ Kural: oyunların kendi kodu (çevrilen Flixel dahil) değiştirilmez; düzeltme
 | Kingdom gerçek konsolda 30 fps | Karesi ~16,5 ms'ydi; motor kazançlarından sonra ölçülmedi. Önce gerçek 3DS kaydı gerekir. |
 | Snailiad dünya kurulumu (kare 2833) | Azahar'da 10,0 s [eski]. Kalan: mini haritada ada göre arama (türsüz dizi), 954.512 sayılık CSV. Yön: çevirici dizinin eleman türünü çıkarsın. |
 | SM63 bölümde kare işi 17–21 ms | Azahar, 3D açık: 32/32 fps, ama 8 ms hedefinin üstünde. Dağınık: betik ~15,6 ms (en büyük tek işlev %6). Tek seferlik uzun kareler: dosya menüsü 0,9 s, bölüm girişi 0,43 + 0,32 s, 870. karedeki ilk CPU filtresi 0,33 s. |
-| Alter, You Only Live Once yavaş | Azahar, 64 MB. Alter: kare işi 147–161 ms, oyunun kendi kodunda; 192 doku, 17 MB, linear dolu. You Only Live Once: 27–45 ms, betik süresi (hızın %59'u). |
-| Happy Wheels bölüm başında bellek bitiyor | Azahar, 64 MB, kare 566. Arka planı 2113x778'lik resimlere bulanıklık süzgeciyle çiziyor (tanesi 6,4 MB), zaman çizelgesindeki süzgeçli şekiller 5–27 MB istiyor; PC'de 411 MB canlı. Süzgeç resmi yalnız görünen parça için, ekranın ölçeğinde yapılmalı. |
-| How to Raise a Dragon: sahne CPU'da çiziliyor | Oyun her karede yeni bir 320x160 `BitmapData` yapıp sahneyi ona çiziyor, sonra dolgu olarak gösteriyor: çizim ~16 ms (Azahar, oyun hızı %93–99). Aynı boyda her karede yenilenen resim GPU yüzeyi olarak başlayabilir. |
+| Alter, Hack Slash Crawl, Happy Wheels: kalan yavaşlık | Azahar, 64 MB. Alter: %83, sokağın sonunda kare işi 47 ms (bütçe 41,7), düz dağılmış: adla alan okuma, zaman çizgisi okuma; bölüm açılışı 4,4 sn. Hack Slash Crawl: yalnız karakter seçme ekranı 57 ms (resim ve yazılar her karede yeniden). Happy Wheels: bölüm kurulumu 8,7 sn (zemin tek dev resme çizilir: 7052 çizim, 16,7 milyon nokta), menü bulutları 2,2 sn. |
 | Hack Slash Crawl'da kare işi ~29 ms | Azahar, 64 MB: dövüşte ~18 ms oyun + ~11 ms ekran kartı, hız %84; bölüm başında 400–440. kareler ~290 ms. |
 | Tuvale yazarken bütün tuval okunup yükleniyor | `canvas_write`: yalnız değişen kutu yetmeli; ~9 ms [tahmin]. |
 | Lume'da bulmaca ilk açılırken duraksama | 0,75–0,9 s, neredeyse hepsi 40–70 resim dosyasının açılması; anahtar bulmacası 1,8 s, 1,2 s'si işlemcide maskeli ve süzgeçli resim (Azahar, 64 MB). |
@@ -65,6 +63,9 @@ Hepsi [çalıştırıldı], ayrıca işaretli olanlar dışında. Bugünkü oyun
 
 - `any.draw(...)`: türü bilinmeyen bir BitmapData'nın `draw`'ı ada göre çağrılınca bulunmuyor (`bitmapDataMethods`).
 - AVM1: `loadBitmap` (yalnız ödül simgeleri) ve `watch` (hazır düğme bileşenleri) yok; 127 oyunun 4'ü ve 2'si adını anıyor.
+- `flash_traces` kayıtlarının gösterdiği, henüz yapılmayanlar: `transform.matrix3D` hep null, `local3DToGlobal`, `pointAt`; AMF0; `BitmapData.encode`;
+  `SharedObject.size`; `Graphics.readGraphicsData`; süzgeç değerlerinin sınırları (blur 0–255, quality 0–15); `scrollRect`'in `width`'i değiştirmesi;
+  `drawTriangles`'ta elenen üçgenin sınıra sayılması; eski XML'in hata kodları [çalıştırıldı].
 - `getQualifiedClassName`: Matrix ve ColorTransform için "Object", Vector için "Array" diyor (değerin sınıfı saklanmıyor).
 
 ## 4. Araçlar
