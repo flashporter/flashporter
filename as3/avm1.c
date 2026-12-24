@@ -960,9 +960,14 @@ static Any object_construct(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	return any_obj(o);
 }
 
+/* a movie clip, a button or a field as text is its path, "_level0.name" (as in the expected output of Shumway's samedepth.swf and
+   symbolclass.swf) */
 static Any object_toString(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
-	(void)vm, (void)thisArg, (void)argc, (void)args;
+	(void)vm, (void)argc, (void)args;
+	if (timeline_of(thisArg) != NULL || (display_of(thisArg).tag == ANY_T_OBJ && obj_get(thisArg, "_parent").tag == ANY_T_OBJ)) {
+		return any_str(target_path(thisArg));
+	}
 	return any_str("[object Object]");
 }
 

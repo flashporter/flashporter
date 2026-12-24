@@ -1415,6 +1415,39 @@ static bool check_avm1_properties(void)
 	return true;
 }
 
+/* A clip used as text is its path: trace(clip) wrote "[object Object]" where Flash writes "_level0.front". A plain object
+   keeps "[object Object]" (2026-12-24). */
+static bool check_avm1_clip_text(void)
+{
+	static const int32_t first[] = {0, 0, 0}, kidFirst[] = {0, 0};
+	static const unsigned char *code[] = {(const unsigned char *)""};
+	static const uint32_t length[] = {1};
+	static const Avm1Place places[] = {{1, 5, 2, "front", 0, 0, 1, 1}};
+	static const Avm1ClipData clips[] = {{0, 2, first, code, length, NULL, places, 1, NULL, NULL, 0}, {2, 1, kidFirst, code, length, NULL, NULL, 0, NULL, NULL, 0}};
+	Avm1 *vm = Avm1_new();
+	Any root = Avm1Movie_new(vm, clips, 2), made = ANY_UNDEF;
+	Any front = Dict_get(root.u.p, any_str("front")), inner[] = {any_str("inner"), any_num(1)};
+	As3Dict *plain = Dict_new();
+	Dict_set(plain, any_str("__proto__"), any_obj(vm->objectProto));
+	uint32_t h = 0;
+	Avm1_callMethodPlain(vm, front, "createEmptyMovieClip", 2, inner, &made, &h);
+	const struct {
+		Any clip;
+		const char *text;
+	} want[] = {{root, "_level0"}, {front, "_level0.front"}, {made, "_level0.front.inner"}, {any_obj(plain), "[object Object]"}};
+	for (size_t i = 0; i < sizeof want / sizeof *want; i++) {
+		Any out = ANY_UNDEF;
+		h = 0;
+		Avm1_callMethodPlain(vm, want[i].clip, "toString", 0, NULL, &out, &h);
+		const char *text = any_to_str(out);
+		if (text == NULL || strcmp(text, want[i].text) != 0) {
+			printf("a clip as text is \"%s\", expected \"%s\"\n", text != NULL ? text : "(null)", want[i].text);
+			return false;
+		}
+	}
+	return true;
+}
+
 /* @avm1_extra: the target changes during a block. The clip running it must come back afterwards. */
 static int check_avm1_extra(int argc, char **argv)
 {
@@ -1425,7 +1458,7 @@ static int check_avm1_extra(int argc, char **argv)
 	if (!check_avm1_forin()) {
 		return 1;
 	}
-	if (!check_avm1_button_clip() || !check_avm1_pick() || !check_avm1_function_clip() || !check_avm1_field_variable() || !check_avm1_depths() || !check_avm1_host() || !check_avm1_functions() || !check_avm1_listeners() || !check_avm1_save_object() || !check_avm1_properties()) {
+	if (!check_avm1_button_clip() || !check_avm1_pick() || !check_avm1_function_clip() || !check_avm1_field_variable() || !check_avm1_depths() || !check_avm1_clip_text() || !check_avm1_host() || !check_avm1_functions() || !check_avm1_listeners() || !check_avm1_save_object() || !check_avm1_properties()) {
 		return 1;
 	}
 	Avm1 *vm = Avm1_new();
