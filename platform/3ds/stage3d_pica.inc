@@ -36,6 +36,9 @@
 #define S3D_VPROG_SHADOW 2048u /* shadow-mapped lit: vary bits 12..14 = shadow varying; TC0 = shadow coords, TC1 = albedo uv */
 #define S3D_VPROG_SHADOW2 0x8000u /* shadow mask pass: TC1 = TC0 + c92 (second PCF tap); bit 15 (free) */
 #define S3D_VPROG_LIGHTENV 0x10000u /* hardware fragment lighting: bits 17..19 = AGAL normal varying index */
+/* an attribute of BYTES_4: the unit loads 0..255, a program of AGAL reads 0..1 */
+#define S3D_VPROG_BYTES(slot) (0x200000u << (slot))
+#define S3D_VPROG_BYTES_ALL (0xFFu * S3D_VPROG_BYTES(0))
 
 /* ---- minimal AGAL bytecode decoder (mirrors flash/stage3d_render.c) ---------------------- */
 
@@ -240,10 +243,14 @@ static uint8_t s3d_pica_swz(uint8_t agalSwz)
 	return s;
 }
 
+/* the temporary register that holds an attribute of bytes divided by 255, 0xFF: the attribute is read itself (set by
+   s3d_bytes_prologue) */
+static uint8_t s3dByteTemp[S3D_MAX_SLOTS] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
 static uint8_t s3d_pica_src_reg(uint8_t type, uint8_t idx)
 {
 	switch (type) {
-	case AGAL_REG_ATTRIBUTE: return PICA_SRC_VERTEX_ATTR(idx);
+	case AGAL_REG_ATTRIBUTE: return idx < S3D_MAX_SLOTS && s3dByteTemp[idx] != 0xFF ? PICA_SRC_TEMP(s3dByteTemp[idx]) : PICA_SRC_VERTEX_ATTR(idx);
 	case AGAL_REG_CONSTANT: return PICA_SRC_CONSTANT(idx);
 	case AGAL_REG_TEMP: return PICA_SRC_TEMP(idx);
 	case AGAL_REG_VARYING: return PICA_SRC_TEMP(8 + (idx & 3)); /* unreachable in vsh normally */
@@ -337,6 +344,37 @@ static bool s3d_emit_un(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t mas
    `div vt0.xy, vt1.xy, vc4.xy` divided both by vc4.x. One instruction for each source component the mask reads (one for
    all of them when they read the same one); a source that is the destination is read from r13 first, when a later
    instruction would read a component an earlier one wrote */
+/* Divides the attributes of bytes by 255 (c92.w) into temporary registers that the program does not use. The unit has no
+   normalized attributes: GPU_UNSIGNED_BYTE gives 0..255. false: no register is free. */
+static bool s3d_bytes_prologue(PicaProgram *pp, const S3DAgalIn *ins, int n, uint32_t flags, bool r10Taken, bool r11Taken)
+{
+	memset(s3dByteTemp, 0xFF, sizeof s3dByteTemp);
+	if ((flags & S3D_VPROG_BYTES_ALL) == 0) {
+		return true;
+	}
+	uint16_t taken = (uint16_t)(0xF000u | (r10Taken ? 0x400u : 0u) | (r11Taken ? 0x800u : 0u));
+	for (int i = 0; i < n; i++) {
+		if (ins[i].hasDest && ins[i].dstType == AGAL_REG_TEMP && ins[i].dstIndex < 16) {
+			taken |= (uint16_t)(1u << ins[i].dstIndex);
+		}
+	}
+	int t = 11;
+	for (int slot = 0; slot < S3D_MAX_SLOTS; slot++) {
+		if ((flags & S3D_VPROG_BYTES(slot)) == 0) {
+			continue;
+		}
+		while (t >= 0 && (taken >> t & 1u) != 0) {
+			t--;
+		}
+		if (t < 0 || !s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(t), 0xF, PICA_SRC_CONSTANT(92), PICA_SWIZZLE(3, 3, 3, 3), false,
+				PICA_SRC_VERTEX_ATTR(slot), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+			return false;
+		}
+		s3dByteTemp[slot] = (uint8_t)t--;
+	}
+	return true;
+}
+
 static bool s3d_emit_scalar(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t mask, uint8_t src, uint8_t swz, bool neg, uint8_t idx)
 {
 	uint8_t sel[4], groups = 0, seen = 0;
@@ -480,6 +518,21 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		}
 	}
 	uint8_t constLimit = usesC93 ? 93 : (usesC94 ? 94 : 95);
+
+	if ((flags & S3D_VPROG_BYTES_ALL) != 0) {
+		for (int i = 0; i < n; i++) {
+			for (int src = 0; src < 2; src++) {
+				int rows = src == 0 ? 1 : ins[i].opcode == AGAL_M44 ? 4 : ins[i].opcode == AGAL_M34 || ins[i].opcode == AGAL_M33 ? 3 : 1;
+				if (ins[i].srcType[src] == AGAL_REG_CONSTANT && (hasRel || ins[i].srcIndex[src] + rows > 92)) {
+					return false; /* c92 is taken, and an index register reaches any */
+				}
+			}
+		}
+	}
+	if (!s3d_bytes_prologue(pp, ins, n, flags, s3dShadowVaryNow != 0xFF, colVary != 0xFF)) {
+		pica_note("S3D vsh fail: no register for the bytes");
+		return false;
+	}
 
 	/* Track varying outputs: AGAL v0..v7 -> o1..o8 (mapped to texcoord0..2 / color). */
 	for (int i = 0; i < n; i++) {
@@ -5520,6 +5573,18 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		((prePlan.litShadowMap && prePlan.shadowVary > 0) ? (S3D_VPROG_SHADOW | ((uint32_t)(prePlan.shadowVary - 1) << 12)) : 0) |
 		(litEnvOk ? (S3D_VPROG_LIGHTENV | ((uint32_t)(prePlan.litNormalVary & 7u) << 17)) : 0));
 	S3DVProg *vp = s3d_get_vprog(vertexProgram, prePlan.texVary, vpFlags);
+	if (vp != NULL && attributeFormats != NULL) {
+		uint32_t byteFlags = 0; /* (only of the attributes it reads: another program's may still be set) */
+		for (int i = 0; i < S3D_MAX_SLOTS; i++) {
+			if ((vp->attrMask & (1u << i)) != 0 && i < (int)attributeFormats->length && (int)any_to_num(List_get(attributeFormats, i)) == 5) {
+				byteFlags |= S3D_VPROG_BYTES(i);
+			}
+		}
+		if (byteFlags != 0) {
+			vpFlags |= byteFlags;
+			vp = s3d_get_vprog(vertexProgram, prePlan.texVary, vpFlags);
+		}
+	}
 	if (vp == NULL) {
 		if (rtIdx >= 0) {
 			static int rttFailLogged = 0;
@@ -6424,7 +6489,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 			}
 			C3D_BindProgram(&c->vprog->prog);
 			if (c->vprog->maxConst <= 92) {
-				C3D_FVUnifSet(GPU_VERTEX_SHADER, 92, 0.001953125f, 0.001953125f, 0.0f, 0.0f);
+				C3D_FVUnifSet(GPU_VERTEX_SHADER, 92, 0.001953125f, 0.001953125f, 0.0f, 1.0f / 255.0f);
 			}
 			if (c->vprog->maxConst <= 93) {
 				C3D_FVUnifSet(GPU_VERTEX_SHADER, 93, 0.15915494f, 2.0f, 4.0f, 0.225f);
@@ -6918,7 +6983,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 				/* Pass 2: 2-tap shadow mask (TEV compare on the RGBA8 depth map), multiplied in */
 				if (c->vprogShadow2 != NULL) {
 					C3D_BindProgram(&c->vprogShadow2->prog);
-					C3D_FVUnifSet(GPU_VERTEX_SHADER, 92, 0.001953125f, 0.001953125f, 0.0f, 0.0f);
+					C3D_FVUnifSet(GPU_VERTEX_SHADER, 92, 0.001953125f, 0.001953125f, 0.0f, 1.0f / 255.0f);
 					if (c->vprogShadow2->maxConst <= 93) {
 						C3D_FVUnifSet(GPU_VERTEX_SHADER, 93, 0.15915494f, 2.0f, 4.0f, 0.225f);
 					}
