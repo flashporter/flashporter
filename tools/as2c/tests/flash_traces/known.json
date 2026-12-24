@@ -1,4 +1,10 @@
 {
+ "accessibility-natives": {
+  "class": "AccessibilityNatives",
+  "frames": 1,
+  "lines": 4,
+  "same": 3
+ },
  "amf0": {
   "class": "Amf0",
   "frames": 1,
@@ -65,6 +71,12 @@
   "lines": 42,
   "same": 5
  },
+ "collator-natives": {
+  "class": "CollatorNatives",
+  "frames": 1,
+  "lines": 56,
+  "same": 14
+ },
  "convolution": {
   "class": "Convolution",
   "frames": 1,
@@ -82,6 +94,24 @@
   "frames": 3,
   "lines": 3,
   "same": 3
+ },
+ "currency-formatter-natives": {
+  "class": "CurrencyFormatterNatives",
+  "frames": 1,
+  "lines": 128,
+  "same": 49
+ },
+ "currency-parse-result-natives": {
+  "class": "CurrencyParseResultNatives",
+  "frames": 1,
+  "lines": 3,
+  "same": 2
+ },
+ "date-time-formatter-natives": {
+  "class": "DateTimeFormatterNatives",
+  "frames": 1,
+  "lines": 321,
+  "same": 111
  },
  "detached-transform": {
   "class": "DetachedTransform",
@@ -112,6 +142,12 @@
   "frames": 1,
   "lines": 11,
   "same": 10
+ },
+ "element-format": {
+  "class": "ElementFormatTest",
+  "frames": 1,
+  "lines": 14,
+  "same": 4
  },
  "empty-child-bounds": {
   "class": "EmptyChildBounds",
@@ -155,11 +191,23 @@
   "lines": 18,
   "same": 0
  },
+ "font-description-natives": {
+  "class": "FontDescriptionNatives",
+  "frames": 1,
+  "lines": 33,
+  "same": 8
+ },
  "gradient-filters": {
   "class": "GradientFilters",
   "frames": 1,
   "lines": 97,
   "same": 40
+ },
+ "group-element": {
+  "class": "GroupElementTest",
+  "frames": 1,
+  "lines": 36,
+  "same": 4
  },
  "hit-area-cycle": {
   "class": "HitAreaCycle",
@@ -227,6 +275,12 @@
   "lines": 10,
   "same": 0
  },
+ "locale-id-natives": {
+  "class": "LocaleIDNatives",
+  "frames": 1,
+  "lines": 66,
+  "same": 17
+ },
  "masks": {
   "class": "Masks",
   "frames": 3,
@@ -268,6 +322,18 @@
   "frames": 3,
   "lines": 201,
   "same": 45
+ },
+ "number-formatter-natives": {
+  "class": "NumberFormatterNatives",
+  "frames": 1,
+  "lines": 192,
+  "same": 74
+ },
+ "number-parse-result-natives": {
+  "class": "NumberParseResultNatives",
+  "frames": 1,
+  "lines": 3,
+  "same": 3
  },
  "palette-compare": {
   "class": "PaletteCompare",
@@ -311,6 +377,12 @@
   "lines": 20,
   "same": 8
  },
+ "security-domain": {
+  "class": "SecurityDomainNatives",
+  "frames": 1,
+  "lines": 3,
+  "same": 2
+ },
  "shared-objects": {
   "class": "Main",
   "frames": 1,
@@ -328,6 +400,12 @@
   "frames": 1,
   "lines": 14,
   "same": 14
+ },
+ "small-natives": {
+  "class": "SmallNatives",
+  "frames": 1,
+  "lines": 44,
+  "same": 18
  },
  "sprite-drag-natives": {
   "class": "SpriteDragNatives",
@@ -359,6 +437,36 @@
   "lines": 7,
   "same": 6
  },
+ "string-tools-natives": {
+  "class": "StringToolsNatives",
+  "frames": 1,
+  "lines": 24,
+  "same": 9
+ },
+ "system-natives": {
+  "class": "SystemNatives",
+  "frames": 2,
+  "lines": 41,
+  "same": 1
+ },
+ "system-small-natives": {
+  "class": "SystemSmallNatives",
+  "frames": 4,
+  "lines": 18,
+  "same": 9
+ },
+ "tab-stop-natives": {
+  "class": "TabStopNatives",
+  "frames": 1,
+  "lines": 13,
+  "same": 5
+ },
+ "text-atom-graphic": {
+  "class": "TextAtomGraphicTest",
+  "frames": 1,
+  "lines": 12,
+  "same": 0
+ },
  "text-autosize-later": {
   "class": "TextAutoSizeLater",
   "frames": 3,
@@ -370,6 +478,36 @@
   "frames": 3,
   "lines": 34,
   "same": 11
+ },
+ "text-block": {
+  "class": "TextBlockTest",
+  "frames": 1,
+  "lines": 25,
+  "same": 1
+ },
+ "text-boundaries": {
+  "class": "TextBoundaries",
+  "frames": 1,
+  "lines": 71,
+  "same": 11
+ },
+ "text-direction": {
+  "class": "TextDirectionTest",
+  "frames": 1,
+  "lines": 62,
+  "same": 12
+ },
+ "text-dump": {
+  "class": "TextDumpTest",
+  "frames": 1,
+  "lines": 113,
+  "same": 4
+ },
+ "text-element": {
+  "class": "TextElementTest",
+  "frames": 1,
+  "lines": 27,
+  "same": 1
  },
  "text-field-markup": {
   "class": "TextFieldMarkup",
@@ -388,6 +526,90 @@
   "frames": 1,
   "lines": 87,
   "same": 34
+ },
+ "text-justifier": {
+  "class": "TextJustifierTest",
+  "frames": 1,
+  "lines": 74,
+  "same": 31
+ },
+ "text-line": {
+  "class": "TextLineTest",
+  "frames": 1,
+  "lines": 17,
+  "same": 9
+ },
+ "text-line-mirrors": {
+  "class": "TextLineMirrors",
+  "frames": 3,
+  "lines": 50,
+  "same": 1
+ },
+ "text-line-reuse": {
+  "class": "TextLineReuseTest",
+  "frames": 1,
+  "lines": 14,
+  "same": 5
+ },
+ "text-line-validation": {
+  "class": "TextLineValidation",
+  "frames": 1,
+  "lines": 15,
+  "same": 9
+ },
+ "text-metrics": {
+  "class": "TextMetricsTest",
+  "frames": 1,
+  "lines": 43,
+  "same": 2
+ },
+ "text-mirror-direction": {
+  "class": "TextMirrorDirectionTest",
+  "frames": 1,
+  "lines": 36,
+  "same": 10
+ },
+ "text-natives": {
+  "class": "TextNatives",
+  "frames": 1,
+  "lines": 63,
+  "same": 13
+ },
+ "text-snapshot-geometry": {
+  "class": "SnapshotGeometry",
+  "frames": 2,
+  "lines": 93,
+  "same": 0
+ },
+ "text-snapshot-ranges": {
+  "class": "SnapshotRanges",
+  "frames": 2,
+  "lines": 20,
+  "same": 0
+ },
+ "text-snapshot-selection": {
+  "class": "SnapshotSelection",
+  "frames": 4,
+  "lines": 49,
+  "same": 6
+ },
+ "text-snapshot-twins": {
+  "class": "SnapshotTwins",
+  "frames": 2,
+  "lines": 11,
+  "same": 0
+ },
+ "text-spacing": {
+  "class": "TextSpacing",
+  "frames": 1,
+  "lines": 25,
+  "same": 12
+ },
+ "text-tab-alignment": {
+  "class": "TextTabAlignment",
+  "frames": 1,
+  "lines": 32,
+  "same": 5
  },
  "three-d": {
   "class": "ThreeD",
@@ -442,6 +664,12 @@
   "frames": 2,
   "lines": 2,
   "same": 0
+ },
+ "touch-natives": {
+  "class": "TouchNatives",
+  "frames": 1,
+  "lines": 25,
+  "same": 5
  },
  "unpainted-bounds": {
   "class": "UnpaintedBounds",

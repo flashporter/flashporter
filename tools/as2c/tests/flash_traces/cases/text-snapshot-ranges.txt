@@ -1,0 +1,20 @@
+-2,-1 "a" "a"
+0,1 "ab" "ab\n"
+0,2 "abW" ""
+0,8 "abWcabÉİΣ" "ab\nÉİΣ"
+1,1 "b" "b\n"
+2,4 "Wca" "Wc\na"
+3,2 "c" "c"
+8,99 "Σ" "Σ"
+99,99 "Σ" "Σ"
+minimum end query true false
+minimum end selection bWcabÉİΣ b
+adjacent end clear WcabÉİΣ
+detached 4 "" "abWcabÉİΣ"
+added "" "abWc"
+removed container 4 2 ""
+returned container "abWc"
+renamed ""
+replaced "abWc"
+restored "abWc"
+empty ""
