@@ -366,3 +366,71 @@ static int check_half_texels(int argc, char **argv)
 	printf("wrong smaller texels: %d\n%s\n", bad, wrong + bad != 0 ? "wrong" : "ok");
 	return wrong + bad != 0;
 }
+
+/* @blur_small (2026-12-24): a wide blur worked out in cells of several pixels (flash/filters.c blur_cell) beside the same blur at the
+ * full size: no channel (as it lies on black) farther off than 10 of 255, a flat opaque picture stays as it is, in place and from
+ * another bitmap give the same, a source rectangle that reaches beyond the bitmap is read as empty there. A picture drawn on up to
+ * its edge and a narrow blur are not touched. Run with the address sanitizer: sizes that are no whole number of cells, one pixel wide or high too. */
+extern bool FilterNative_blurFull;
+static int blur_worst(const BitmapData *a, const BitmapData *b)
+{
+	int worst = 0;
+	for (int y = 0; y < a->height; y++) {
+		for (int x = 0; x < a->width; x++) {
+			uint32_t c = BitmapData_getPixel32(a, x, y), d = BitmapData_getPixel32(b, x, y);
+			for (int s = 0; s < 32; s += 8) {
+				int p = s == 24 ? (int)(c >> 24) : (int)(((c >> s) & 255) * (c >> 24) / 255), q = s == 24 ? (int)(d >> 24) : (int)(((d >> s) & 255) * (d >> 24) / 255);
+				worst = abs(p - q) > worst ? abs(p - q) : worst;
+			}
+		}
+	}
+	return worst;
+}
+
+static int check_blur_small(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const int sizes[][2] = {{160, 120}, {131, 77}, {33, 200}, {1, 60}, {60, 1}, {7, 5}};
+	const struct { double x, y; int q; bool same; } blurs[] = {{16, 16, 3, true}, {60, 60, 1, true}, {20, 20, 2, false}, {40, 12, 3, false}, {6, 90, 2, false},
+		{70, 70, 1, false}, {100, 140, 3, false}, {255, 255, 1, false}};
+	int fails = 0, small = 0;
+	uint32_t seed = 77;
+	for (int k = 0; k < (int)(sizeof sizes / sizeof *sizes); k++) {
+		const int w = sizes[k][0], h = sizes[k][1];
+		BitmapData *src = BitmapData_new(w, h, true, 0), *flat = BitmapData_new(w, h, true, 0xFF3080C0u);
+		BitmapData_pixelsNow(src);
+		for (int i = 0; i < 30; i++) {
+			seed = seed * 1664525u + 1013904223u;
+			BitmapData_fillRect(src, Rectangle_new((int)((seed >> 7) % (unsigned)w), (int)((seed >> 15) % (unsigned)h), 3 + i, 28 - i / 2.0),
+				(i % 3 ? 0xFF000000u : 0x70000000u) | (seed >> 8));
+		}
+		for (int b = 0; b < (int)(sizeof blurs / sizeof *blurs); b++) {
+			const Rectangle all = Rectangle_new(0, 0, w, h), more = Rectangle_new(-9, -13, w + 30, h + 25);
+			BitmapData *out[2], *beyond[2];
+			for (int full = 0; full < 2; full++) {
+				FilterNative_blurFull = full != 0;
+				out[full] = BitmapData_new(w, h, true, 0), beyond[full] = BitmapData_new(w + 30, h + 25, true, 0x80FFFFFFu);
+				FilterNative_blur(out[full], src, all, Point_new(0, 0), blurs[b].x, blurs[b].y, blurs[b].q);
+				FilterNative_blur(beyond[full], src, more, Point_new(0, 0), blurs[b].x, blurs[b].y, blurs[b].q);
+			}
+			FilterNative_blurFull = false;
+			BitmapData *place = BitmapData_new(w, h, true, 0), *plain = BitmapData_new(w, h, true, 0);
+			BitmapData_copyPixels(place, src, all, Point_new(0, 0), false);
+			FilterNative_blur(place, place, all, Point_new(0, 0), blurs[b].x, blurs[b].y, blurs[b].q);
+			FilterNative_blur(plain, flat, all, Point_new(0, 0), blurs[b].x, blurs[b].y, blurs[b].q);
+			const int one = blur_worst(out[0], out[1]), two = blur_worst(beyond[0], beyond[1]), most = blurs[b].same ? 0 : 10; /* one: up to its edge */
+			small += two > 0;
+			if (one > 0 || two > most || blur_worst(place, out[0]) != 0 || blur_worst(plain, flat) != 0) {
+				printf("%d x %d, blur %g x %g quality %d: %d and %d beside the full size, in place %d, a flat colour %d\n", w, h, blurs[b].x, blurs[b].y,
+					blurs[b].q, one, two, blur_worst(place, out[0]), blur_worst(plain, flat));
+				fails++;
+			}
+		}
+	}
+	printf("%d blurs at a smaller size\n", small);
+	if (fails || small < 10) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}

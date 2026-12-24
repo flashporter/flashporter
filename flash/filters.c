@@ -1223,6 +1223,132 @@ static void filtered_by_cpu(BitmapData *target)
 	}
 }
 
+/* A WIDE BLUR AT A SMALLER SIZE. Beyond 16 pixels a blur leaves nothing that is one pixel wide: the picture is averaged into cells
+   of 2, 4 or 8 pixels along that axis, blurred there, and drawn back large with its values between the cells' middles. Fewer
+   pixels are blurred at each pass, and the two work pictures are smaller by the same factor (a background of 2113 x 778 took
+   two of 6.4 MB). One pass is so cheap that the smaller size pays from 64 pixels on only (measured).
+   ADAPTATION: not Flash's own pixels, up to 10 steps of 255 beside them (test @blur_small). FLASH_BLUR_FULL=1 on the PC blurs at
+   the full size. The idea is that of next2d/player's FilterApplyBlurFilterUseCase (MIT, Next2D); the code and the steps are
+   this engine's own. */
+bool FilterNative_blurFull; /* the full size for every blur (@blur_small, FLASH_BLUR_FULL) */
+
+static int32_t blur_cell(int32_t r, int32_t passes)
+{
+	static int asked = -1;
+	if (asked < 0) {
+		const char *v = getenv("FLASH_BLUR_FULL");
+		asked = v != NULL && v[0] == '1';
+	}
+	return FilterNative_blurFull || asked == 1 || r <= (passes == 1 ? 32 : 8) ? 1 : r <= 32 ? 2 : r <= 64 ? 4 : 8;
+}
+
+/* is the outermost row or column of pixels anywhere drawn on? The blur goes on beyond the picture with those pixels as they are,
+   which a cell's average is not: such a picture is blurred at its full size (one with room around it for its blur is not) */
+static bool blur_edges(const BitmapData *source, int32_t x0, int32_t y0, int32_t w, int32_t h)
+{
+	for (int32_t y = 0; y < h; y++) {
+		if (y0 + y < 0 || y0 + y >= source->height) {
+			continue;
+		}
+		const uint32_t *row = source->pixels + (size_t)(y0 + y) * (size_t)source->width;
+		const int32_t step = y == 0 || y == h - 1 || w < 2 ? 1 : w - 1;
+		for (int32_t x = 0; x < w; x += step) {
+			if (x0 + x >= 0 && x0 + x < source->width && row[x0 + x] >> 24 != 0) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/* the radius in cells whose box is the nearest to 2 r + 1 pixels */
+static int32_t blur_cells(int32_t r, int32_t cell)
+{
+	return cell == 1 ? r : (2 * r + 1) / (2 * cell);
+}
+
+/* premultiplied, as the blur wants it */
+static inline uint32_t blur_premultiply(uint32_t c)
+{
+	const uint32_t al = c >> 24;
+	if (al == 0 || al == 255) {
+		return al == 0 ? 0 : c;
+	}
+	return al << 24 | (((c >> 16) & 255) * al + 127) / 255 << 16 | (((c >> 8) & 255) * al + 127) / 255 << 8 | ((c & 255) * al + 127) / 255;
+}
+
+/* one row of cells: the average of ky rows (fewer at the end) from y on, each cell kx pixels (fewer at the end). sum: 4 a cell */
+static void blur_cells_row(uint32_t *out, uint32_t *sum, const BitmapData *source, int32_t sx0, int32_t sy, int32_t w, int32_t rows, int32_t kx)
+{
+	const int32_t cells = (w + kx - 1) / kx;
+	memset(sum, 0, (size_t)cells * 4 * sizeof *sum);
+	for (int32_t j = 0; j < rows; j++) {
+		if (sy + j < 0 || sy + j >= source->height) {
+			continue;
+		}
+		const uint32_t *row = source->pixels + (size_t)(sy + j) * (size_t)source->width;
+		uint32_t *cell = sum;
+		for (int32_t x = 0; x < w; cell += 4) {
+			const int32_t end = x + kx < w ? x + kx : w;
+			for (; x < end; x++) {
+				const int32_t sx = sx0 + x;
+				if (sx >= 0 && sx < source->width && row[sx] >> 24 != 0) {
+					const uint32_t c = blur_premultiply(row[sx]);
+					cell[0] += c >> 24, cell[1] += (c >> 16) & 255, cell[2] += (c >> 8) & 255, cell[3] += c & 255;
+				}
+			}
+		}
+	}
+	for (int32_t i = 0; i < cells; i++, sum += 4) {
+		const uint32_t n = (uint32_t)rows * (uint32_t)(i == cells - 1 ? w - i * kx : kx), half = n / 2;
+		out[i] = (sum[0] + half) / n << 24 | (sum[1] + half) / n << 16 | (sum[2] + half) / n << 8 | (sum[3] + half) / n;
+	}
+}
+
+/* a colour f / 256 of the way from a to b: two channels in each word */
+static inline uint32_t blur_between(uint32_t a, uint32_t b, uint32_t f)
+{
+	if (a == b) {
+		return a;
+	}
+	const uint32_t m = 0x00FF00FFu;
+	const uint32_t low = ((a & m) * (256 - f) + (b & m) * f + 0x00800080u) >> 8 & m;
+	return low | ((((a >> 8) & m) * (256 - f) + ((b >> 8) & m) * f + 0x00800080u) & ~m);
+}
+
+/* where pixel i lies between the cells' middles: the cell before it, and how far on to the next one in 256ths */
+static inline int32_t blur_place(int32_t i, int32_t cell, int32_t cells, uint32_t *f)
+{
+	const int32_t at = ((2 * i + 1) * 128) / cell - 128; /* 256ths of a cell from the first one's middle */
+	*f = 0;
+	if (at <= 0) {
+		return 0;
+	}
+	if (at >> 8 >= cells - 1) {
+		return cells - 1;
+	}
+	*f = (uint32_t)at & 255;
+	return at >> 8;
+}
+
+/* row y of the large picture; mid has room for a row of cells */
+static void blur_large_row(uint32_t *out, uint32_t *mid, const uint32_t *small, int32_t w, int32_t cw, int32_t ch, int32_t kx, int32_t ky, int32_t y)
+{
+	uint32_t f;
+	const int32_t cy = blur_place(y, ky, ch, &f);
+	const uint32_t *a = small + (size_t)cy * (size_t)cw;
+	if (f != 0) {
+		for (int32_t i = 0; i < cw; i++) {
+			mid[i] = blur_between(a[i], a[i + cw], f);
+		}
+		a = mid;
+	}
+	for (int32_t x = 0; x < w; x++) {
+		const int32_t cx = blur_place(x, kx, cw, &f);
+		out[x] = f == 0 ? a[cx] : blur_between(a[cx], a[cx + 1], f);
+	}
+}
+
 void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle sourceRect, Point destPoint,
 	Number blurX, Number blurY, int32_t quality)
 {
@@ -1303,16 +1429,28 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 		}
 		return;
 	}
-	size_t n = (size_t)w * (size_t)h;
+	/* the work pictures: cells of kx x ky pixels, cw x ch of them (blur_cell; 1 x 1: the pixels themselves) */
+	int32_t kx = blur_cell(rx, passes), ky = blur_cell(ry, passes);
+	if ((kx > 1 || ky > 1) && blur_edges(source, sx0, sy0, w, h)) {
+		kx = ky = 1;
+	}
+	const int32_t cw = (w + kx - 1) / kx, ch = (h + ky - 1) / ky;
+	const bool reduced = kx > 1 || ky > 1;
+	size_t n = (size_t)cw * (size_t)ch;
 	uint32_t *a = malloc(n * sizeof(uint32_t));
 	uint32_t *b = malloc(n * sizeof(uint32_t));
-	if (a == NULL || b == NULL) {
+	uint32_t *rowOf = reduced ? malloc(((size_t)w + 4 * (size_t)cw) * sizeof(uint32_t)) : NULL; /* a large row and one of cells (or their sums) */
+	if (a == NULL || b == NULL || (reduced && rowOf == NULL)) {
 		free(a);
 		free(b);
+		free(rowOf);
 		return;
 	}
+	for (int32_t y = 0; reduced && y < ch; y++) {
+		blur_cells_row(a + (size_t)y * (size_t)cw, rowOf + w, source, sx0, sy0 + y * ky, w, y == ch - 1 ? h - y * ky : ky, kx);
+	}
 	/* Read and premultiply RGB by alpha so transparent pixels do not bleed black halos. */
-	for (int32_t y = 0; y < h; y++) {
+	for (int32_t y = 0; !reduced && y < h; y++) {
 		int32_t sy = sy0 + y;
 		uint32_t *dstRow = a + (size_t)y * (size_t)w;
 		if (sy < 0 || sy >= source->height) {
@@ -1325,31 +1463,21 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 			if (sx < 0 || sx >= source->width) {
 				dstRow[x] = 0;
 			} else {
-				uint32_t c = srcRow[sx];
-				uint32_t al = c >> 24;
-				if (al == 0) {
-					dstRow[x] = 0;
-				} else if (al == 255) {
-					dstRow[x] = c;
-				} else {
-					uint32_t r = (((c >> 16) & 255) * al + 127) / 255;
-					uint32_t g = (((c >> 8) & 255) * al + 127) / 255;
-					uint32_t bl = ((c & 255) * al + 127) / 255;
-					dstRow[x] = (al << 24) | (r << 16) | (g << 8) | bl;
-				}
+				dstRow[x] = blur_premultiply(srcRow[sx]);
 			}
 		}
 	}
 	uint32_t *cur = a, *tmp = b;
+	rx = blur_cells(rx, kx), ry = blur_cells(ry, ky);
 	for (int32_t p = 0; p < passes; p++) {
 		if (rx > 0) {
-			box_blur_argb_h(tmp, cur, w, h, rx);
+			box_blur_argb_h(tmp, cur, cw, ch, rx);
 			uint32_t *sw = cur;
 			cur = tmp;
 			tmp = sw;
 		}
 		if (ry > 0) {
-			box_blur_argb_v(tmp, cur, w, h, ry);
+			box_blur_argb_v(tmp, cur, cw, ch, ry);
 			uint32_t *sw = cur;
 			cur = tmp;
 			tmp = sw;
@@ -1362,6 +1490,10 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 			continue;
 		}
 		const uint32_t *inRow = cur + (size_t)y * (size_t)w;
+		if (reduced) {
+			blur_large_row(rowOf, rowOf + w, cur, w, cw, ch, kx, ky, y);
+			inRow = rowOf;
+		}
 		uint32_t *outRow = target->pixels + (size_t)dy * (size_t)target->width;
 		for (int32_t x = 0; x < w; x++) {
 			int32_t dx = dx0 + x;
@@ -1393,6 +1525,7 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 	}
 	free(a);
 	free(b);
+	free(rowOf);
 }
 
 /* one shadow pixel: the shadow colour with its scaled alpha `sa` (0..255) put with the source pixel s */

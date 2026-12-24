@@ -339,6 +339,7 @@ def run_pool_checks():
         runs.append((WORK / "as2c_tests.exe", ["@weak_full"]))  # a weak cell's freed target (KS-48)
         runs.append((WORK / "as2c_tests.exe", ["@gc_grow_twice"]))  # the freed old place of a moved block (KS-50)
         runs.append((WORK / "as2c_tests.exe", ["@embed_damaged"]))  # pixels past their block (KS-61)
+        runs.append((WORK / "as2c_tests.exe", ["@blur_small"]))
 
     def check_run(job):
         exe_, argv = job

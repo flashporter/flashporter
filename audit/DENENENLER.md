@@ -90,6 +90,7 @@ Neyin büyük olduğu oyun oyun ölçülür: AGENTS.md 6.2 adım 9, sonuçlar re
 | SM63'te sabit yüksek ayrıntı / çok büyük sayfa bütçesi | ~4 FPS'ten 2,9'a düştü; kırpılmış sayfalar + 12 MiB bütçe seçildi | Codex `SM63.md`, koşum 19–20 |
 | Kingdom suyunda her şeridin ilk satırını örneklemek | Reddedildi (hata arttı); orta satır seçildi | Codex `FlashPorter.md` |
 | Kingdom'da bir GPU yüzeyini tekrar tekrar CPU çizimine düşüren VRAM denemesi | Reddedildi; VRAM bankası sınırını aşmayan ayırma kullanılıyor | Codex `FlashPorter.md` |
+| Geniş bulanıklığı işlemcide küçültülmüş resimde yapmak | 512x384, kalite 3: 24 px 3,3 → 2,3 ms, 100 px 4,3 → 1,9 ms (PC; konsolda ölçülmedi); en çok 8/255 fark. Dar bulanıklıkta kazanç yok, tam boyda kaldı | `blur_large_row` (filters.c), `FLASH_BLUR_FULL=1`, test `@blur_small` |
 | `-O3 -flto=4 -fno-math-errno` | Yalnız Kingdom'da yerel deneme; başka oyunda doğrulanmadığı için varsayılan değil | Codex `FlashPorter.md` |
 | `C3D_FrameBegin`'i oyunun güncellemesinden önceye almak | Yapılamadı: güncellemede GC render hedeflerini bırakıyor, citro3d kare içinde buna izin vermiyor | plan, "Moving C3D_FrameBegin" |
 | Farklı renk tonlarını tek GPU koşumunda birleştirmek (Kingdom, 10 Aralık) | Kazanç yok, geri alındı | — |
