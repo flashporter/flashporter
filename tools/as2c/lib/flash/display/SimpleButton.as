@@ -58,7 +58,7 @@ package flash.display
 
 		public function set soundTransform(value:SoundTransform):void
 		{
-			_soundTransform = SoundTransform.copyOf(value);
+			_soundTransform = SoundTransform.kept(value);
 		}
 
 		public function get enabled():Boolean

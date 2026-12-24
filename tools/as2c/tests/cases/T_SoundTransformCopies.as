@@ -4,7 +4,8 @@ package {
 	import flash.media.SoundTransform;
 
 	/** 2026-12-24: Sprite.soundTransform was null, a SimpleButton gave its own. Flash gives a new copy each time: OpenFL's
-	 * test_soundTransform (tests/movieclip/src/SimpleButtonTest.hx, MIT), which OpenFL's CI runs in Adobe AIR as well; for a Sprite it is Adobe's reference. */
+	 * test_soundTransform (tests/movieclip/src/SimpleButtonTest.hx, MIT), which OpenFL's CI runs in Adobe AIR as well; for a Sprite they are swf2es's
+	 * recording of Adobe AIR (tests/player sprite-sound), which has the hundredths and the error as well. */
 	public class T_SoundTransformCopies {
 		public static function run():void {
 			var b:SimpleButton = new SimpleButton(), s:Sprite = new Sprite();
@@ -18,7 +19,14 @@ package {
 			b.soundTransform.volume = 1;
 			trace(b.soundTransform.volume, b.soundTransform.pan, b.soundTransform.leftToRight);
 			trace(s.soundTransform.volume, s.soundTransform.pan, s.soundTransform.leftToRight);
-			s.soundTransform = null;
+			s.soundTransform = new SoundTransform(1 - 1 / 24, -0.333);
+			t = s.soundTransform;
+			trace(t.volume, t.pan, t.leftToLeft, t.rightToRight);
+			try {
+				s.soundTransform = null;
+			} catch (e:TypeError) {
+				trace(e.errorID);
+			}
 			trace(s.soundTransform.volume);
 		}
 	}
