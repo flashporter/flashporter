@@ -589,6 +589,15 @@ static int fromPcm_now(FlashPcmRead read, void *from, uint32_t samples, int chan
 	return id;
 }
 
+/* The DSP goes from the old volume to the new one within a DSP frame, by their difference as a signed 16-bit number with 15
+   bits after the point: a rise of exactly 1.0 is -1.0 there, and the sound was up to twice as loud for ~5 ms when a mute was
+   switched off (as Azahar's DSP emulation has it). One step below 1 the difference is right. */
+static float mix_volume(Number volume)
+{
+	const float most = 32767.0f / 32768.0f;
+	return volume > most && volume <= 1 ? most : (float)volume;
+}
+
 static void apply_mix(int voice)
 {
 	Voice *vo = &voices[voice];
@@ -598,7 +607,7 @@ static void apply_mix(int voice)
 	if (pan < -1) { pan = -1; }
 	if (pan > 1) { pan = 1; }
 	/* SoundTransform.pan: -1 left .. 1 right, linear like Flash */
-	float left = (float)(volume * (pan > 0 ? 1 - pan : 1)), right = (float)(volume * (pan < 0 ? 1 + pan : 1));
+	float left = mix_volume(volume * (pan > 0 ? 1 - pan : 1)), right = mix_volume(volume * (pan < 0 ? 1 + pan : 1));
 	for (int c = 0; c < vo->nch; c++) {
 		float mix[12] = {0};
 		if (vo->nch == 1) {
