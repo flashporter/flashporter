@@ -134,4 +134,68 @@ static inline void TileTexels_pack(void *to, const uint32_t *from, size_t tiles,
 	}
 }
 
+/* HOW LARGE THE SQUARES OF A PICTURE THAT IS MOSTLY EMPTY SHOULD BE. One with nothing to see in it takes no texture; with squares of 254
+   there is hardly one: the glints of Battle Panic's river, a few white lines on 157x653, were 384 KB for each of twenty pictures, more
+   than a console of 64 MB has, and went to the GPU again and again (27 ms a frame, Azahar, 2026-12-24, @tile_side). The rows are looked
+   at once for all three sizes; smaller ones only when they halve the texels, for each square is a drawing of its own */
+enum { TILESIDE_SIZES = 3, TILESIDE_LARGEST = 2048, TILESIDE_ACROSS = TILESIDE_LARGEST / 62 + 1, TILESIDE_MOST = 32 };
+static const int tileSides[TILESIDE_SIZES] = {254, 126, 62}; /* (a texture's 2^n less a pixel of the neighbours on each side) */
+typedef struct {
+	int w, h;
+	uint8_t seen[TILESIDE_SIZES][TILESIDE_ACROSS * TILESIDE_ACROSS];
+} TileSide;
+static inline void TileSide_begin(TileSide *l, int w, int h)
+{
+	memset(l, 0, sizeof *l);
+	l->w = w, l->h = h;
+}
+/* n pixels (0xAARRGGBB) from (x, y) on */
+static inline void TileSide_look(TileSide *l, int x, int y, const uint32_t *px, int n)
+{
+	if (l->w > TILESIDE_LARGEST || l->h > TILESIDE_LARGEST) {
+		return;
+	}
+	for (int i = 0; i < n; i++) {
+		if (px[i] >> 24 != 0) {
+			int next = l->w; /* (what comes before the end of all three squares says nothing new) */
+			for (int k = 0; k < TILESIDE_SIZES; k++) {
+				const int at = (x + i) / tileSides[k], end = (at + 1) * tileSides[k];
+				l->seen[k][y / tileSides[k] * TILESIDE_ACROSS + at] = 1;
+				next = end < next ? end : next;
+			}
+			i = next - x - 1;
+		}
+	}
+}
+static inline int tileside_texels(int pixels)
+{
+	int s = 8;
+	while (s < pixels + 2) {
+		s *= 2;
+	}
+	return s;
+}
+static inline int TileSide_best(const TileSide *l)
+{
+	int best = 0;
+	long bestTexels = 0;
+	for (int k = 0; k < TILESIDE_SIZES && l->w <= TILESIDE_LARGEST && l->h <= TILESIDE_LARGEST; k++) {
+		const int side = tileSides[k];
+		long texels = 0;
+		int count = 0;
+		for (int y = 0; y < l->h; y += side) {
+			for (int x = 0; x < l->w; x += side) {
+				if (l->seen[k][y / side * TILESIDE_ACROSS + x / side]) {
+					texels += (long)tileside_texels(l->w - x < side ? l->w - x : side) * tileside_texels(l->h - y < side ? l->h - y : side);
+					count++;
+				}
+			}
+		}
+		if (k == 0 || (count <= TILESIDE_MOST && texels * 2 <= bestTexels)) {
+			best = k, bestTexels = texels;
+		}
+	}
+	return tileSides[best];
+}
+
 #endif

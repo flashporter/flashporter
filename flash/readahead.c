@@ -48,7 +48,7 @@ typedef struct {
 	size_t size;
 } Slot;
 
-static Slot slots[SLOTS];
+static AS3_PLAIN Slot slots[SLOTS]; /* (malloc's memory) */
 static Lock lock;
 static bool lockReady;
 static volatile bool quit, started;

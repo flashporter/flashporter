@@ -125,7 +125,17 @@ static int movie_sound_load(const char *name)
 			break;
 		}
 	}
-	char path[80];
+	char path[160];
+	if (strncmp(name, "_swf/", 5) == 0) { /* a sound of a loaded SWF, in its own folder (avm1_load.inc sound_of) */
+		static const char *const ENDS[] = {"mp3", "wav"};
+		for (int i = 0; i < 2; i++) {
+			snprintf(path, sizeof path, "%s.%s", name, ENDS[i]);
+			if (SoundBackend_exists(path)) {
+				return movie_sound_file(path, name);
+			}
+		}
+		return -1;
+	}
 	if (symId >= 0) {
 		snprintf(path, sizeof path, "_swf/sound%d.mp3", symId);
 		if (SoundBackend_exists(path)) {
@@ -952,7 +962,7 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 	/* a Flash program never frees memory itself: the collector is always on (as3/as3gc.c) */
 	as3_gc_enabled = true;
 	as3_gc_last_hook = let_go_of_pictures;
-	as3_gc_last_done = Embed_readBack;
+	BitmapData_storeBegin();
 	As3_stepHook = Port_note; /* as2c --trace: a line before each statement of the traced functions */
 	As3_noteHook = Flash_noteHook; /* as3_report: also in runtime.log on the 3DS (NULL on the PC: stderr only) */
 	PortHooks_startLanguage();
@@ -1051,6 +1061,10 @@ static bool start_document(void)
 		Avm1Movie_setButtons(movieVM, avm1_buttons, avm1_buttonCount);
 		Avm1Movie_setSymbols(movieVM, avm1_symbols, avm1_symbolCount);
 		Avm1Movie_setTextVars(movieVM, avm1_textVars, avm1_textVarCount);
+		Avm1Movie_setLoads(movieVM, avm1_loads, avm1_loadCount);
+		for (int i = 0; i < avm1_loadCount; i++) {
+			SwfTimeline_addMovie(avm1_loads[i]->number, avm1_loads[i]->folder, ANY_NULL, ANY_NULL);
+		}
 		Avm1_setStage(movieVM, (int)any_to_num(dyn_get(stage, "stageWidth")), (int)any_to_num(dyn_get(stage, "stageHeight")));
 		movieKeyCount = 0;
 		movieRoot = Avm1Movie_new(movieVM, avm1_clips, avm1_clipCount);
@@ -2472,16 +2486,33 @@ static bool memory_low(void)
 }
 
 /* as3.h as3_gc_last_hook: the SWF's pictures that this frame has not drawn */
+static bool let_go_step(int step);
 static bool let_go_of_pictures(int step)
+{
+	const bool made = let_go_step(step);
+	BITMAP_CHECK_ALL("the end of step", step);
+	return made;
+}
+static bool let_go_step(int step)
 {
 	if (step == 1) {
 		BitmapData_urgentSpareGive();
 		uint32_t n = Embed_letGo();
 		if (n > 0) {
 			char line[96];
-			snprintf(line, sizeof line, "no room for a block: %u pictures are read again after it", (unsigned)n);
+			snprintf(line, sizeof line, "no room for a block: %u pictures went back to their files", (unsigned)n);
 			Port_note(line);
 		}
+		return n > 0;
+	}
+	if (step == 4) {
+		enum { STORE_AT_ONCE = 4 << 20 };
+		uint32_t n = BitmapData_storeUrgent(STORE_AT_ONCE);
+		const uint32_t *left = BitmapData_storeLeft;
+		char line[200];
+		snprintf(line, sizeof line, "no room for a block: %u pictures the program made went to the card (not: %u in work, %u small or held, %u could not be written)",
+			(unsigned)n, (unsigned)left[STORE_IN_WORK], (unsigned)left[STORE_SMALL], (unsigned)left[STORE_NO_FILE]);
+		Port_note(line);
 		return n > 0;
 	}
 	if (step == 3) {
@@ -2525,6 +2556,7 @@ void Flash_frame(void)
 		restart_game();
 	}
 	part_mark(-1);
+	BITMAP_CHECK_ALL("the start of a frame", 0);
 	/* the timeline's pictures that nothing shows any more, when little memory is free (SwfCharacter.sweep) */
 	enum { SWEEP_FRAMES = 16 };
 	static uint32_t sweeps;

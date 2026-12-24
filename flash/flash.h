@@ -188,6 +188,11 @@ void Matrix_setTo(Matrix *m, Number a, Number b, Number c, Number d, Number tx, 
 void Matrix_invert(Matrix *m);
 Point *Matrix_transformPoint(const Matrix *m, const Point *p);
 Point *Matrix_deltaTransformPoint(const Matrix *m, const Point *p);
+/* vector3D is the library's Vector3D (AS3: tools/as2c/lib/flash/geom), read and written by its fields' names */
+void Matrix_copyRowTo(const Matrix *m, uint32_t row, Any vector3D);
+void Matrix_copyRowFrom(Matrix *m, uint32_t row, Any vector3D);
+void Matrix_copyColumnTo(const Matrix *m, uint32_t column, Any vector3D);
+void Matrix_copyColumnFrom(Matrix *m, uint32_t column, Any vector3D);
 void Matrix_createBox(Matrix *m, Number scaleX, Number scaleY, Number rotation, Number tx, Number ty);
 
 ColorTransform ColorTransform_new(Number redMultiplier, Number greenMultiplier, Number blueMultiplier,
@@ -236,9 +241,11 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	uint32_t backFrame; /* ... the frame of the last one seen */ \
 	uint32_t changedFrame; /* the last frame it was shown with new pixels (flash/gpu.c shown) */ \
 	bool gpuEarly;    /* a surface since its first draw (flash/gpu.c canvas_early) */ \
+	uint32_t seriesFrame; /* the recorded frame it was last drawn from in, 0 never (flash/gpu.c series_shown) */ \
 	bool gpuRoomWait; /* refused a surface for room at its first draw: asks again at later draws (flash/gpu.c canvas_early) */ \
 	uint32_t gpuRoomTried; /* the frame it last asked (once a frame) */ \
 	bool stageCanvas; /* shown by a Bitmap of the display list (flash/gpu.c Gpu_stageBitmap) */ \
+	bool partsOnly;   /* such a one, drawn into in parts: there was no room for its pixels (BitmapData_inParts) */ \
 	bool gpuWhole;    /* drawn smoothed once: its 3DS texture is not split into power-of-two pieces (seams) */ \
 	uint8_t stage3dFormat; /* Stage3D texture format tag: 0 RGBA8, 1 RGB565, 2 RGBA4 */ \
 	bool stage3dMipmap; /* Stage3D texture asked for a mip chain (uploadFromBitmapData miplevel > 0) */ \
@@ -247,6 +254,8 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	bool away;        /* its pixels were given back (Embed_rest): in its file, and its texture still on the GPU; or in `small` */ \
 	struct BitmapData *small; /* the picture at half its size (flash/bitmap_sheet.h BitmapData_smallOf); it is `away` then */ \
 	bool isSmall;     /* it is such a one itself */ \
+	uint32_t viewSeen; /* flash/bitmap_store.h: the look in which a view still looked at its block */ \
+	uint32_t store, storeGen; /* its place in the file of flash/bitmap_store.h (0: none), and the gen it was written with */ \
 	bool texDirtyValid; /* Stage3D dynamic texture: a changed rectangle is recorded (texDirtyX/Y/W/H) */ \
 	int32_t texDirtyX, texDirtyY, texDirtyW, texDirtyH; \
 	uint8_t gpuLostTimes; /* how often no surface could be made for it (flash/gpu.c lost) */ \
@@ -277,6 +286,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 		bool used; /* its pixels were needed (BITMAP_PIXELS, BITMAP_SETTLE) since packIdle last saw it */ \
 		uint32_t *old; /* the packed block it had before its pixels were made again: packed again at once if */ \
 		uint32_t oldGen; /* ... gen is still this (views may still look at that block) */ \
+		uint32_t urgentNo; /* gen + 1 when BitmapData_packUrgent found that it would hardly get smaller */ \
 	} pack; \
 	uint8_t *etc;     /* while pixels == NULL: a Stage3D texture's ETC1 blocks (Stage3DRender_textureFromETC1), level after \
 	                     level; only the Stage3D renderers see such a bitmap */ \
@@ -368,8 +378,11 @@ extern uint32_t Gpu_epoch; /* counts every time the recorded commands were playe
 #ifdef FLASH_BITMAP_CHECK
 void BitmapData_check(const struct BitmapData *bd, const char *where);
 #define BITMAP_CHECK(bd, where) BitmapData_check((const struct BitmapData *)(bd), where)
+void BitmapData_checkAll(const char *where, int step); /* every bitmap of the pack and view lists (platform/flash/flash_port.c) */
+#define BITMAP_CHECK_ALL(where, step) BitmapData_checkAll(where, step)
 #else
 #define BITMAP_CHECK(bd, where) ((void)0)
+#define BITMAP_CHECK_ALL(where, step) ((void)0)
 #endif
 /* the CPU is about to read bd's pixels: those of a GPU surface are brought up to date first */
 void Gpu_cpuReads(const struct BitmapData *bd);
@@ -410,7 +423,7 @@ void BitmapData_unshare(struct BitmapData *bd);
    3DS: most of the heap the game had left to work in (2026-11-22). BitmapData_packIdle: once a frame,
    between frames (platform). */
 void BitmapData_packIdle(void);
-/* memory has run out (as3.h as3_gc_last_hook): the large pictures the program made, that nobody works on just now, are packed
+/* memory has run out (as3.h as3_gc_last_hook): the pictures the program made (of 256 KB and more; when none is left, smaller ones), that nobody works on just now, are packed
    without waiting for them to be idle, by squares when they have more than 256 colours. Returns how many were. Hack Slash Crawl
    draws the sheets of a dungeon, 960x960 each, in one frame: OUT OF MEMORY at the sixth with 64 MB (Azahar, 2026-12-23; T: @pack_urgent) */
 uint32_t BitmapData_packUrgent(void);
@@ -428,9 +441,19 @@ extern bool BitmapData_sheets;
 extern const struct BitmapData *BitmapData_sheetWork; /* the part that is drawn into now, or NULL */
 /* how many pixels of the screen one of the stage has (the platform); 1: not known */
 extern Number BitmapData_screenFit;
+/* is it drawn into in parts now? Also one that was shown, when there is no room for all its pixels at once (then every other of 1 MB
+   or more from now on, BitmapData_sheets): Hack Slash Crawl clears a sheet of 3.6 MB and fills it anew (Azahar, 64 MB, 2026-12-24) */
+bool BitmapData_inParts(const struct BitmapData *bd);
 /* a picture of more than 4 MB never gets pixels for a drawing, memory or not */
 #define SHEET_ALWAYS (1 << 20)
-#define BITMAP_SHEET(bd) (BitmapData_sheets || (bd)->isSmall || (int64_t)(bd)->width * (bd)->height > SHEET_ALWAYS)
+/* ... and one of 1 MB or more gets them only once it was shown: until then it is being filled (a level's map, a sheet of
+   figures), piece by piece, and needs one block of its whole size for that. Relic of War's three maps of 1280x384 found none
+   (Azahar, 64 MB, 2026-12-24; T: @sheets). A canvas that is drawn anew in each frame was shown in the frame before */
+#define SHEET_LEAST (1 << 18)
+/* ... and one of 64 KB or more only when there was no room for its own (partsOnly) */
+#define SHEET_CAN (1 << 14)
+#define BITMAP_SHEET(bd) ((bd)->partsOnly || (BitmapData_sheets && (int64_t)(bd)->width * (bd)->height >= SHEET_LEAST) || (bd)->isSmall || (int64_t)(bd)->width * (bd)->height > SHEET_ALWAYS || \
+	((bd)->gpuReadFrame == 0 && (int64_t)(bd)->width * (bd)->height >= SHEET_LEAST))
 /* ADAPTATION: such a picture on a screen that shows no more than half of the stage's pixels each way is kept and drawn at half its
    size, as a SWF's large pictures are (tools/swftimeline screen_scale). Happy Wheels draws eleven of them when a level starts, 38
    million pixels: 38 s of one frame (Azahar, 2026-12-23; T: @sheet_small). NULL: not such a picture. smallFill: a fill with bd's
@@ -691,6 +714,18 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
    (findColor false: is not color); 0, 0, 0, 0 when there is none */
 Rectangle BitmapData_getColorBoundsRect(const BitmapData *self, uint32_t mask, uint32_t color, bool findColor);
 
+/* compare(other): 0 when every pixel is the same, -3 / -4 when the widths / heights differ, else a new transparent
+   BitmapData of the differences: 0 where two pixels are the same, 0xFF and self - other of each colour channel where the
+   colours differ, the alphas' difference and FFFFFF where only the alphas do */
+Any BitmapData_compare(BitmapData *self, BitmapData *otherBitmapData);
+
+/* histogram(hRect = the whole picture): Vector.<Vector.<Number>> of 4: how many pixels have each of the 256 values of
+   red, green, blue, alpha */
+As3List *BitmapData_histogram(BitmapData *self, const Rectangle *hRect);
+
+/* floodFill(x, y, color): the pixel's colour, and that of all its neighbours (left, right, up, down) of the same colour */
+void BitmapData_floodFill(BitmapData *self, int32_t x, int32_t y, uint32_t color);
+
 /* threshold(source, sourceRect, destPoint, operation, threshold, color, mask, copySource): each pixel of the source's
    part, ANDed with mask, is compared with threshold ("<" "<=" ">" ">=" "==" "!="); where it holds the target at
    destPoint gets color, else (copySource) the source's pixel. Gives the number of pixels that were set. */
@@ -831,6 +866,10 @@ void NativePicture_clipEnd(void);
 /* Is a picture a rectangle filled evenly (translucent too)? -1 no; else how its edges are, 2 bits each (left, top, right,
    bottom from the lowest): 0 as the inside, 1 the outermost pixels are half covered or more, 2 less than half */
 int32_t NativePicture_solidEdges(const BitmapData *bd);
+/* A PICTURE THE ENGINE COULD DO WITHOUT (a cache that saves time) asks here first: is there room for its pixels as things are, without
+   a collection? The block is kept for it until the frame ends. No: the slower way. Such a picture must never end the program: two
+   games ended for SwfClip's (Azahar, 64 MB, 2026-12-24; T: @bake_room) */
+bool NativePicture_roomFor(int32_t w, int32_t h);
 int32_t NativePicture_gen(const BitmapData *bd); /* changes whenever its pixels change (bd->gen) */
 /* `(new Graphic).bitmapData.width` without decoding the pixels. */
 int32_t Embed_bitmapWidth(const char *embedName);
@@ -841,9 +880,8 @@ const char *Embed_string(const char *embedName);
    game in another language: as3_embed_path finds that language's own files) */
 void Embed_forget(void);
 /* The last way out of a memory with room only in small holes: the pixels of every embedded picture that is as its file has it
-   go, all at once, so that the holes between them close (-> how many); then, with the block made that found no room, they are
-   read again, the largest first. Pixels someone else looks at (a view, a C function further up) stay. Nothing may draw or
-   read a picture between the two (as3.h as3_gc_last_hook, as3_gc_last_done) */
+   go, all at once, so that the holes between them close (-> how many): they are `away` until they are asked for. A picture that a
+   function up the stack works on stays, and pixels someone else looks at (a view, a C function further up) */
 uint32_t Embed_letGo(void);
 /* A picture as it is in its file, with a texture on the GPU: its pixels go, the texture goes on being drawn, and whoever needs the
    pixels has them read again (BITMAP_PIXELS). false: not such a one, nothing changed. Lume's speech bubble was read from its
@@ -851,7 +889,21 @@ uint32_t Embed_letGo(void);
 bool Embed_rest(BitmapData *bd);
 static inline bool NativePicture_rest(BitmapData *bd) { return Embed_rest(bd); }
 void Embed_back(BitmapData *bd); /* away: its pixels (or packed ones) again */
-void Embed_readBack(void);
+/* Is it a picture nobody writes in: as its file has it, or one the program made that went to the card and is as it was then? Its texture
+   may have the smallest texels that hold it (platform/3ds/gpu.c tight_page). Battle Panic's river is twenty pictures of 157x653 the
+   program cut out of a clip, one byte a texel instead of four: 27 ms a frame went into sending them again and again (Azahar, 64 MB,
+   2026-12-24, @still_picture) */
+static inline bool BitmapData_still(const BitmapData *bd)
+{
+	return (bd->embedName != NULL && bd->gen == bd->embedGen) || (bd->store != 0 && bd->storeGen == bd->gen);
+}
+/* flash/bitmap_store.h: pictures the program made go to a file in the game's folder, about `want` bytes of them (-> how many); they are
+   `away` then. storeBegin: as the program starts, the file of the last run goes */
+uint32_t BitmapData_storeUrgent(size_t want);
+enum { STORE_IN_WORK, STORE_SMALL, STORE_NO_FILE, STORE_WHYS };
+extern uint32_t BitmapData_storeLeft[STORE_WHYS]; /* the last call: how many stayed, and why */
+void BitmapData_storeBegin(void);
+extern uint32_t BitmapData_storeWrites; /* tests: pictures written so far */
 extern bool Embed_noScratch; /* tests (@embed_again) */
 /* diagnosis: the bitmaps of the lists above by what keeps their pixels in memory, a line each given to `say` */
 void Bitmap_report(void (*say)(const char *line));

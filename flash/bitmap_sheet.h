@@ -11,24 +11,56 @@
    grow: out of memory with 4 MB free). A table that a view looks at is never changed (PACKED_HELD): the picture gets a copy of the
    table, and of a row when that changes (FINE_HELD).
 
-   Only then: a part costs more than a drawing into pixels, and other games have the memory. But a picture of more than 4 MB
+   A picture that was shown already is drawn so only then: a part costs more than a drawing into pixels. But one that was not
+   shown yet (flash.h BITMAP_SHEET), and a picture of more than 4 MB
    (SHEET_ALWAYS) is drawn so from the start, and a drawing over most of it goes strip by strip (DisplayObject.drawOntoStrips):
    Happy Wheels makes backdrops of 16 to 27 MB, and the first ended the program with 64 MB (Azahar, 2026-12-23). */
 #pragma once
-
-enum { SHEET_LEAST = 1 << 18 /* pixels: 1 MB */ };
 
 bool BitmapData_sheets; /* flash.h */
 const BitmapData *BitmapData_sheetWork;
 Number BitmapData_screenFit = 1;
 
-static bool sheet_ready(const BitmapData *bd)
+/* can it be drawn into in parts? */
+static bool sheet_can(const BitmapData *bd)
 {
-	return bd != NULL && BITMAP_SHEET(bd) && BitmapData_packing && (int64_t)bd->width * bd->height >= SHEET_LEAST && bd->pixels == NULL &&
+	return bd != NULL && BitmapData_packing && (int64_t)bd->width * bd->height >= SHEET_CAN && bd->pixels == NULL &&
 		bd->viewPixels == NULL && !bd->away && bd->etc == NULL && !bd->disposed && !bd->ctPending && !bd->gpuSurface && !bd->gpuView &&
-		!bd->gpuAuto && bd->gpuAlias == NULL && !bd->stageCanvas && !bd->pack.keep && bd->stereoTwin == NULL && bd != Gpu_screen &&
+		!bd->gpuAuto && bd->gpuAlias == NULL && !bd->pack.keep && bd->stereoTwin == NULL && bd != Gpu_screen &&
 		bd != Stereo_left && bd != Stereo_right && (bd->gpuReadFrame == 0 || bd->gpuReadFrame != Gpu_frameNo) &&
 		(bd->packed == NULL || (bd->packed[0] & (PACKED_SQUARES | PACKED_FINE)) == (PACKED_SQUARES | PACKED_FINE));
+}
+
+static bool sheet_ready(const BitmapData *bd)
+{
+	return sheet_can(bd) && (bd->stageCanvas ? bd->partsOnly : BITMAP_SHEET(bd)); /* (a canvas is the GPU's to take) */
+}
+
+/* flash.h */
+bool BitmapData_inParts(const BitmapData *bd)
+{
+	if (bd != NULL && bd->away && bd->store != 0 && bd->small == NULL) {
+		Embed_back((BitmapData *)bd); /* (on the card it was asked for in one piece: @store_rows) */
+	}
+	if (!sheet_can(bd) || sheet_ready(bd) || !as3_gc_enabled) {
+		return sheet_ready(bd);
+	}
+	const size_t bytes = (size_t)bd->width * (size_t)bd->height * sizeof(uint32_t);
+	void *room = as3_gc_try(bytes, true);
+	if (room == NULL && as3_gc_sinceLast >= (1u << 20)) { /* (a collection just now found no room either) */
+		as3_gc_collect(); /* (as its pixels would do) */
+		room = as3_gc_try(bytes, true);
+	}
+	if (room == NULL) {
+		if (bd->stageCanvas || (int64_t)bd->width * bd->height < SHEET_LEAST) {
+			((BitmapData *)bd)->partsOnly = true;
+		} else {
+			BitmapData_sheets = true;
+		}
+		return true;
+	}
+	as3_gc_drop(room);
+	return false;
 }
 
 static void sheet_read(const BitmapData *self, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t *out, int32_t stride)
@@ -210,6 +242,7 @@ bool BitmapData_sheetBack(BitmapData *self, BitmapData *part, int32_t x, int32_t
 			sheet_table(self);
 			const uint32_t before = self->gen;
 			BITMAP_WRITTEN(self);
+			self->recGen += self->gen - before; /* (a drawing call: flash/gpu.c shown) */
 			BitmapData_changedIn(self, before, x, y, x + w, y + h);
 			self->packedOf = NULL;
 			self->pack.old = NULL;
@@ -316,6 +349,23 @@ static bool sheet_plain(const BitmapData *self, IRect r, uint32_t color)
 	return true;
 }
 
+/* rows of a sheet that sheetPart takes at once over its whole width: a fill or a copy over most of it goes in such strips */
+static int32_t sheet_strip(const BitmapData *self)
+{
+	const int64_t most = (int64_t)self->width * self->height / 4 < 131072 ? (int64_t)self->width * self->height / 4 : 131072;
+	int32_t rows = (int32_t)(most / self->width) & ~(FINE_SIDE - 1);
+	/* (no higher than there is room for: half a MB is a lot once a whole picture has found none, @store_rows) */
+	while (rows > FINE_SIDE) {
+		void *room = as3_gc_try((size_t)self->width * (size_t)rows * sizeof(uint32_t), true);
+		if (room != NULL) {
+			as3_gc_drop(room);
+			return rows;
+		}
+		rows = (rows / 2) & ~(FINE_SIDE - 1);
+	}
+	return FINE_SIDE;
+}
+
 /* one colour into a part of a sheet; false: not taken */
 static bool sheet_fill(BitmapData *self, Rectangle r, uint32_t color)
 {
@@ -326,7 +376,18 @@ static bool sheet_fill(BitmapData *self, Rectangle r, uint32_t color)
 	}
 	BitmapData *part = BitmapData_sheetPart(self, r.x - 1, r.y - 1, r.x + r.width + 1, r.y + r.height + 1, &x, &y);
 	if (part == NULL) {
-		return false;
+		bool done = false;
+		const int32_t high = sheet_ready(self) ? sheet_strip(self) : 0;
+		for (int32_t row = to.y0 & ~(FINE_SIDE - 1); high > 0 && row < to.y1; row += high) {
+			part = BitmapData_sheetPart(self, to.x0, row, to.x1, row + high < to.y1 ? row + high : to.y1, &x, &y);
+			if (part == NULL) {
+				return false; /* (all of it is filled again) */
+			}
+			BitmapData_fillRect(part, Rectangle_new(r.x - x, r.y - y, r.width, r.height), color);
+			done = BitmapData_sheetBack(self, part, x, y, false);
+			BitmapData_dispose(part);
+		}
+		return done;
 	}
 	BitmapData_fillRect(part, Rectangle_new(r.x - x, r.y - y, r.width, r.height), color);
 	return BitmapData_sheetBack(self, part, x, y, false);
@@ -344,7 +405,19 @@ static bool sheet_copy(BitmapData *self, const BitmapData *source, Rectangle r, 
 	Number left = at.x + (r.x < 0 ? -r.x : 0), top = at.y + (r.y < 0 ? -r.y : 0);
 	BitmapData *part = BitmapData_sheetPart(self, left - 1, top - 1, left + w + 1, top + h + 1, &x, &y);
 	if (part == NULL) {
-		return false;
+		bool done = false;
+		const IRect to = clip(Rectangle_new(left - 1, top - 1, w + 2, h + 2), self->width, self->height);
+		const int32_t high = sheet_ready(self) ? sheet_strip(self) : 0;
+		for (int32_t row = to.y0 & ~(FINE_SIDE - 1); high > 0 && row < to.y1; row += high) {
+			part = BitmapData_sheetPart(self, to.x0, row, to.x1, row + high < to.y1 ? row + high : to.y1, &x, &y);
+			if (part == NULL) {
+				return done; /* (the first one: a picture that has no such parts; no later one is refused) */
+			}
+			BitmapData_copyPixels(part, source, r, Point_new(at.x - x, at.y - y), mergeAlpha);
+			done = BitmapData_sheetBack(self, part, x, y, false);
+			BitmapData_dispose(part);
+		}
+		return done;
 	}
 	BitmapData_copyPixels(part, source, r, Point_new(at.x - x, at.y - y), mergeAlpha);
 	return BitmapData_sheetBack(self, part, x, y, false);

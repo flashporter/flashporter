@@ -25,11 +25,10 @@ Number FlashMediaBackend_kindVolume(bool named, Number lengthMs)
 /* ---- sound_backend.h: the backend for flash.media written in AS3 (tools/as2c/lib/flash/media) ---- */
 
 enum { BACKEND_SOUNDS = 1024 };
-static Number backendLength[BACKEND_SOUNDS];
+static AS3_PLAIN Number backendLength[BACKEND_SOUNDS];
 
 int32_t SoundBackend_load(const char *embedName)
 {
-	AS3_SKIP_ROOT_ONCE(backendLength);
 	Number length = 0;
 	int id = FlashMediaBackend_load(embedName, &length);
 	if (id >= 0 && id < BACKEND_SOUNDS) {

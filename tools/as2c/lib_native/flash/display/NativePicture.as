@@ -35,6 +35,8 @@ package flash.display
 		public static function clipEnd():void {}
 		// flash.h NativePicture_solidEdges: is it a filled rectangle
 		public static function solidEdges(bd:BitmapData):int { return -1; }
+		// flash.h NativePicture_roomFor: a picture that only saves time asks first
+		public static function roomFor(w:int, h:int):Boolean { return true; }
 		// flash.h NativePicture_gen: changes whenever the pixels change
 		public static function gen(bd:BitmapData):int { return 0; }
 	}

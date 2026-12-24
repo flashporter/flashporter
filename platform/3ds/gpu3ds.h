@@ -61,6 +61,7 @@ bool Media3ds_giveOne(void);
 void Media3ds_frame(void);
 void Media3ds_settle(void); /* the reader thread reads nothing ahead any more (the end) */
 void Gpu3ds_textureReport(char *out, size_t size); /* the live textures (linear memory) by size, the 8 largest */
+void Gpu3ds_uploadReport(char *out, size_t size, uint32_t frames); /* the pictures that were uploaded most since the last call */
 #ifndef GPU3DS_MAX_OBJECTS /* PORT_CFLAGS=-DGPU3DS_MAX_OBJECTS=3000: frames ended in the middle (gpu.c restart_queue), to test that */
 #define GPU3DS_MAX_OBJECTS 6144 /* C2D_Init: quads a frame (128 bytes of linear memory each, and 12 of indices) */
 #endif

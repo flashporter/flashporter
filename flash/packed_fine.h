@@ -79,6 +79,40 @@ static void fine_set_row(uint32_t *table, int32_t r, uint32_t *row)
 	as3_store_ptr((void **)(void *)((uint32_t **)(void *)(table + FINE_ROWS) + r), row);
 }
 
+/* The squares of one row out of px, a picture (or a strip) of W x H, from its line y on: written into row, whose words are returned;
+   row NULL: only counted */
+static uint32_t fine_row(const uint32_t *px, int32_t W, int32_t H, int32_t y, uint32_t *row)
+{
+	const int32_t across = (W + FINE_SIDE - 1) >> FINE_SHIFT;
+	uint32_t square[FINE_WORDS], in[FINE_PIXELS];
+	uint32_t at = 1 + (uint32_t)across, plain = 0, plainColour = 0; /* the last square of one colour, for the next ones of that colour */
+	for (int32_t c = 0; c < across; c++) {
+		fine_gather(px, W, H, c * FINE_SIDE, y, in);
+		const uint32_t n = fine_square(in, square);
+		uint32_t place = at;
+		if (square[0] == 0) {
+			if (plain != 0 && plainColour == square[1]) {
+				place = plain;
+			} else {
+				plain = at, plainColour = square[1];
+			}
+		}
+		if (row != NULL) {
+			row[1 + c] = place;
+		}
+		if (place == at) {
+			if (row != NULL) {
+				memcpy(row + at, square, n * sizeof *square);
+			}
+			at += n;
+		}
+	}
+	if (row != NULL) {
+		row[0] = at;
+	}
+	return at;
+}
+
 uint32_t BitmapData_urgentLeft[URGENT_WHYS]; /* flash.h */
 /* Room to pack into: once memory has run out, a sheet of 3.6 MB that would be 300 KB when packed stayed as it was, there was no
    room for these (Hack Slash Crawl, Azahar, 64 MB, 2026-12-23). Kept from the first packing on; the old pixels, given back at
@@ -107,8 +141,8 @@ static bool pack_fine(BitmapData *bd)
 {
 	enum { MOST_ROWS = 512 };
 	const int32_t W = bd->width, H = bd->height;
-	const int32_t across = (W + FINE_SIDE - 1) >> FINE_SHIFT, down = (H + FINE_SIDE - 1) >> FINE_SHIFT;
-	uint32_t words[MOST_ROWS], square[FINE_WORDS], px[FINE_PIXELS];
+	const int32_t down = (H + FINE_SIDE - 1) >> FINE_SHIFT;
+	uint32_t words[MOST_ROWS];
 	if (down > MOST_ROWS) {
 		BitmapData_urgentLeft[URGENT_NO_SMALLER]++;
 		return false;
@@ -129,32 +163,10 @@ static bool pack_fine(BitmapData *bd)
 					return false;
 				}
 				fine_set_row(table, r, row);
-				row[0] = words[r];
+				row[0] = words[r]; /* (the collector's size of it, before it is filled) */
 			}
-			uint32_t at = 1 + (uint32_t)across, plain = 0, plainColour = 0; /* the last square of one colour, for the next ones of that colour */
-			for (int32_t c = 0; c < across; c++) {
-				fine_gather(bd->pixels, W, H, c * FINE_SIDE, r * FINE_SIDE, px);
-				const uint32_t n = fine_square(px, square);
-				uint32_t place = at;
-				if (square[0] == 0) {
-					if (plain != 0 && plainColour == square[1]) {
-						place = plain;
-					} else {
-						plain = at, plainColour = square[1];
-					}
-				}
-				if (row != NULL) {
-					row[1 + c] = place;
-				}
-				if (place == at) {
-					if (row != NULL) {
-						memcpy(row + at, square, n * sizeof *square);
-					}
-					at += n;
-				}
-			}
-			words[r] = at;
-			all += at;
+			words[r] = fine_row(bd->pixels, W, H, r * FINE_SIDE, row);
+			all += words[r];
 		}
 		if (pass == 0) {
 			if (all * sizeof(uint32_t) > (size_t)W * (size_t)H * sizeof(uint32_t) / 10 * 6) {

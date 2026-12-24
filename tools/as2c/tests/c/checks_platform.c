@@ -223,8 +223,11 @@ static TEST_NOINLINE int again_part(void)
 	if (n != 2 || againBitmaps[0]->packed != NULL || againBitmaps[1]->pixels != NULL || againBitmaps[2]->pixels == NULL || againBitmaps[3]->pixels == NULL) {
 		printf("%u pictures went\n", n); return 1;
 	}
-	Embed_readBack();
-	if (againBitmaps[0]->packed == NULL || againBitmaps[1]->pixels == NULL) { printf("not read again\n"); return 1; }
+	/* not at once: nobody was at work on them. Bite Jacker's 94 pictures were read again after every block that found no room, twenty
+	   times in a frame of 12 s (Azahar, 64 MB, 2026-12-24) */
+	for (int i = 0; i < 2; i++) {
+		if (againBitmaps[i]->packed != NULL || againBitmaps[i]->pixels != NULL || !againBitmaps[i]->away) { printf("picture %d was read though nobody asked\n", i); return 1; }
+	}
 	for (int i = 0; i < 4; i++) {
 		if (againBitmaps[i]->gen != gens[i]) { printf("picture %d is another one now\n", i); return 1; }
 		for (uint32_t k = 0; k < 160 * 120; k++) {
@@ -263,6 +266,174 @@ static int check_embed_again(int argc, char **argv)
 	for (int i = 0; i < 4; i++) { char path[512]; as3_embed_path(path, sizeof path, againNames[i], ".argb"); remove(path); }
 	if (bad == 0) { printf("ok\n"); }
 	return bad;
+}
+
+/* @embed_in_work: a block finds no room while a function works on an embedded picture: the others go, that one stays. It went too and was
+   read again at once, and while it was read there was no way left to make room: Battle Panic's OUT OF MEMORY for 1560 bytes (Azahar,
+   2026-12-24) */
+static uint32_t inWorkGone;
+static bool in_work_room(int step)
+{
+	if (step == 1) {
+		inWorkGone = Embed_letGo();
+	}
+	as3_gc_failBig = step != 4;
+	return step == 1 || step == 4;
+}
+static TEST_NOINLINE const uint32_t *in_work_draws(BitmapData *volatile bd)
+{
+	as3_gc_failBig = true;
+	uint32_t *p = as3_alloc_atomic(300000);
+	as3_gc_failBig = false;
+	p[0] = 1;
+	return bd->pixels;
+}
+static TEST_NOINLINE void in_work_read(void)
+{
+	for (int i = 1; i < 4; i++) { againBitmaps[i] = Embed_bitmapData(againNames[i]); (void)BitmapData_getPixel32(againBitmaps[i], 3, 3); }
+}
+static int check_embed_in_work(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(againBitmaps, sizeof againBitmaps);
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	for (int i = 1; i < 4; i++) { if (!again_file(i)) { printf("no file to write\n"); return 1; } }
+	in_work_read();
+	scrub_stack();
+	bool (*lastBefore)(int) = as3_gc_last_hook;
+	as3_gc_last_hook = in_work_room;
+	const bool stayed = in_work_draws(againBitmaps[1]) != NULL;
+	as3_gc_last_hook = lastBefore;
+	for (int i = 1; i < 4; i++) { char path[512]; as3_embed_path(path, sizeof path, againNames[i], ".argb"); remove(path); }
+	if (!stayed || inWorkGone == 0) {
+		printf("the picture in work %s, %u others went\n", stayed ? "stayed" : "went", inWorkGone);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @let_go_pieces: the pictures of files go because a block finds no room, and the list of them was itself one block: 160 to 300 KB for
+   Battle Panic's ten thousand pictures. OUT OF MEMORY for the list, with 20 MB of pictures to give (64 MB, 2026-12-24) */
+static uint32_t piecesGone;
+static bool pieces_room_made(int step)
+{
+	if (step != 1) {
+		return false;
+	}
+	piecesGone = Embed_letGo();
+	as3_gc_failOver = 0;
+	return true;
+}
+static int check_let_go_pieces(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(againBitmaps, sizeof againBitmaps);
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	enum { MADE = 900 };
+	BitmapData **all = as3_alloc(MADE * sizeof *all);
+	as3_store_ptr((void **)&againBitmaps[3], all);
+	for (int i = 0; i < MADE; i++) {
+		as3_store_ptr((void **)&all[i], BitmapData_new(48, 48, true, 0));
+		BitmapData_setPixel32(all[i], i % 16, 3, 0xFF000000u + (uint32_t)i);
+	}
+	for (int i = 0; i < 3; i++) { if (!again_file(i)) { printf("no file to write\n"); return 1; } }
+	for (int i = 0; i < 3; i++) { againBitmaps[i] = Embed_bitmapData(againNames[i]); (void)BitmapData_getPixel32(againBitmaps[i], 3, 3); }
+	scrub_stack();
+	bool (*lastBefore)(int) = as3_gc_last_hook;
+	as3_gc_last_hook = pieces_room_made;
+	as3_gc_failOver = 8000;
+	uint32_t *asked = as3_alloc_atomic(300000);
+	asked[0] = 1;
+	as3_gc_last_hook = lastBefore;
+	int bad = 0;
+	for (int i = 0; i < 3; i++) {
+		const uint32_t got = BitmapData_getPixel32(againBitmaps[i], 5, 0), want = again_colour(i, 5);
+		if (got != want) { printf("picture %d came back as %08x, not %08x\n", i, got, want); bad = 1; }
+	}
+	for (int i = 0; i < 3; i++) { char path[512]; as3_embed_path(path, sizeof path, againNames[i], ".argb"); remove(path); }
+	if (piecesGone == 0) { printf("no picture went\n"); bad = 1; }
+	if (bad == 0) { printf("ok\n"); }
+	return bad;
+}
+
+/* @embed_second: a program makes a second bitmap of an embedded picture, which takes the packed block of the first. While it is made
+   there is no room, and the first one's block goes back to its file (SwfCharacter.urgent, Embed_rest). The second one took what was left
+   there, nothing: archers without their hair in Battle Panic, one run in ten (Azahar, 64 MB, 2026-12-24) */
+static BitmapData *volatile secondFirst;
+static uint32_t secondRested, secondAsked;
+static bool second_room(int step)
+{
+	if (step != 1) {
+		return false;
+	}
+	secondAsked++;
+	BitmapData *of = secondFirst;
+	void *before = of->gpu;
+	of->gpu = &secondRested; /* (it goes only when the GPU has its texture) */
+	secondRested += Embed_rest(of);
+	of->gpu = before;
+	as3_gc_failBig = as3_gc_failPool = false;
+	return true;
+}
+/* its pixels are asked for, and the room for them is made with its own packed block: they came out empty */
+static TEST_NOINLINE uint32_t second_pixel(void)
+{
+	as3_gc_failBig = as3_gc_failPool = true;
+	const uint32_t got = BitmapData_pixelsNow(secondFirst)[3];
+	as3_gc_failBig = as3_gc_failPool = false;
+	return got;
+}
+static int check_embed_second(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(againBitmaps, sizeof againBitmaps);
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	if (!again_file(0)) { printf("no file to write\n"); return 1; }
+	secondFirst = againBitmaps[0] = Embed_bitmapData(againNames[0]);
+	bool (*lastBefore)(int) = as3_gc_last_hook;
+	as3_gc_last_hook = second_room;
+	uint32_t wrong = 0, made = 0;
+	/* (the pool's chunk is used up somewhere among them: that one asks for room) */
+	enum { MOST = 20000 };
+	BitmapData **all = as3_alloc(MOST * sizeof *all); /* (none is freed) */
+	as3_store_ptr((void **)&againBitmaps[3], all);
+	for (uint32_t i = 0; i < MOST && secondAsked == 0; i++, made++) {
+		as3_gc_failBig = as3_gc_failPool = true;
+		const BitmapData *bd = Embed_bitmapData(againNames[0]);
+		as3_gc_failBig = as3_gc_failPool = false;
+		wrong += bd->packed == NULL && bd->pixels == NULL && !bd->away;
+		as3_store_ptr((void **)&all[i], (void *)bd);
+	}
+	const uint32_t rested = secondRested;
+	if (secondFirst->away) {
+		Embed_back(secondFirst);
+	}
+	const uint32_t unpacked = second_pixel();
+	as3_gc_last_hook = lastBefore;
+	char path[512];
+	as3_embed_path(path, sizeof path, againNames[0], ".argb");
+	const uint32_t got = BitmapData_getPixel32(all[made - 1], 3, 0), want = again_colour(0, 3);
+	remove(path);
+	if (secondAsked == 0 || wrong != 0 || got != want) {
+		printf("%u made, %u times the first one went, %u empty: %08x, not %08x\n", made, secondRested, wrong, got, want);
+		return 1;
+	}
+	if (unpacked != want || secondRested != rested) {
+		printf("the picture in work %s: %08x, not %08x\n", secondRested != rested ? "went" : "stayed", unpacked, want);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
 }
 
 /* @embed_reading: memory runs out while a picture is read: the kept pictures go (as3_gc_squeeze_hook), not the one being read into:

@@ -717,46 +717,26 @@ static bool tri_room(size_t bytes)
 	return true;
 }
 
-/* w x h texels with memory for the first `used` rows and one more, which a smoothed draw reads at its edge (as
-   rows_of below): Icarus Needs' comic page has pictures of 840 x 370, 2 MB each as whole textures, and found no memory
-   for the third of them at 64 MB (Azahar, 2026-12-22). PORT_CFLAGS=-DPORT_WHOLE_TARGETS: all rows */
-static bool tex_init_as(C3D_Tex *tex, int w, int h, int used, GPU_TEXCOLOR format, int texel);
-static bool tex_init(C3D_Tex *tex, int w, int h, int used)
+/* w x h texels, with memory for all of them. It was only for the rows with a picture (Icarus Needs' pictures of 840 x 370, 2026-12-22):
+   Azahar takes a texture for as large as it is declared, so the next texture, lying in the rows left out, was taken for a part of this
+   one. Battle Panic's menu showed pieces of other pictures in every second run, always right when Azahar drew by software (2026-12-24;
+   sink_page had met the same). A picture with many empty rows is cut into squares instead (texture_upload_now EMPTY_MOST) */
+static bool tex_init_as(C3D_Tex *tex, int w, int h, GPU_TEXCOLOR format, int texel)
 {
-	return tex_init_as(tex, w, h, used, GPU_RGBA8, 4);
-}
-static bool tex_init_as(C3D_Tex *tex, int w, int h, int used, GPU_TEXCOLOR format, int texel)
-{
-	int rows = (used + 1 + 7) & ~7;
-#ifdef PORT_WHOLE_TARGETS
-	rows = h;
-#endif
-	bool part = rows < h;
-	size_t bytes = (size_t)w * (size_t)(part ? rows : h) * (size_t)texel;
+	size_t bytes = (size_t)w * (size_t)h * (size_t)texel;
 	if (triangleTexture && !tri_room(bytes)) {
 		return false; /* (no giving back of the others' textures for this, and no note) */
 	}
-	void *data = NULL;
-	while (part ? (data = linearAlloc(bytes)) == NULL : !C3D_TexInit(tex, (u16)w, (u16)h, format))
+	while (!C3D_TexInit(tex, (u16)w, (u16)h, format))
 		if (!linear_give()) {
 			linear_failed(bytes, "texture");
 			return false;
 		}
-	if (!part) {
-		return true;
-	}
-	/* citro3d's own fields, by a texture 8 rows high whose memory is changed for this one (as tex_rows) */
-	while (!C3D_TexInit(tex, (u16)w, 8, format))
-		if (!linear_give()) {
-			linearFree(data);
-			linear_failed((size_t)w * 8 * (size_t)texel, "texture");
-			return false;
-		}
-	linearFree(tex->data);
-	tex->data = data;
-	tex->height = (u16)h;
-	tex->size = bytes;
 	return true;
+}
+static bool tex_init(C3D_Tex *tex, int w, int h)
+{
+	return tex_init_as(tex, w, h, GPU_RGBA8, 4);
 }
 
 /* ARGB (straight alpha) -> RGBA8 premultiplied texel */
@@ -916,10 +896,47 @@ static void sweep_idle(void)
    queue, C3D_FrameEnd starts it), and C3D_FrameEnd(0) writes the whole linear heap back from the cache first. One
    service call per changed texture was 12 % of KingdomGen's time (Azahar, tools/azahar/azahar_profile.py, 2026-12-03). */
 static Tex *texture_upload_now(BitmapData *bd, int form);
+/* runtime.log "uploads": which pictures cost them. Battle Panic sent 520 KB a frame, 27 ms, and nothing said what (2026-12-24) */
+enum { UPLOAD_SITES = 48 };
+static struct { const char *name; int32_t w, h; uint32_t bytes, times; } uploadSite[UPLOAD_SITES];
+static void upload_noted(const BitmapData *bd, uint32_t bytes)
+{
+	int k = 0;
+	while (k < UPLOAD_SITES - 1 && uploadSite[k].times != 0 && (uploadSite[k].w != bd->width || uploadSite[k].h != bd->height || uploadSite[k].name != bd->embedName)) {
+		k++; /* (the last one: all the others) */
+	}
+	uploadSite[k].name = bd->embedName, uploadSite[k].w = bd->width, uploadSite[k].h = bd->height;
+	uploadSite[k].bytes += bytes, uploadSite[k].times++;
+}
+void Gpu3ds_uploadReport(char *out, size_t size, uint32_t frames)
+{
+	size_t n = 0;
+	out[0] = '\0';
+	for (int line = 0; line < 8; line++) {
+		int best = -1;
+		for (int k = 0; k < UPLOAD_SITES; k++) {
+			if (uploadSite[k].times != 0 && (best < 0 || uploadSite[k].bytes > uploadSite[best].bytes)) {
+				best = k;
+			}
+		}
+		if (best < 0 || n >= size) {
+			break;
+		}
+		n += (size_t)snprintf(out + n, size - n, "      %.1f KB/frame  %.2f times/frame  %dx%d %s\n", uploadSite[best].bytes / 1024.0 / frames,
+			(double)uploadSite[best].times / frames, (int)uploadSite[best].w, (int)uploadSite[best].h,
+			uploadSite[best].name != NULL ? uploadSite[best].name : "made by the program");
+		uploadSite[best].times = 0;
+	}
+	memset(uploadSite, 0, sizeof uploadSite);
+}
 static Tex *texture_upload(BitmapData *bd, int form)
 {
 	int was = prof_to(PROF_UPLOAD);
+	const uint32_t before = Gpu3ds_uploadedBytes;
 	Tex *t = texture_upload_now(bd, form);
+	if (Gpu3ds_uploadedBytes != before) {
+		upload_noted(bd, Gpu3ds_uploadedBytes - before);
+	}
 	prof_to(was);
 	return t;
 }
@@ -1046,7 +1063,35 @@ static Shared *edge_spot(Tex *t, const C3D_Tex *with, int *xo, int *yo)
 
 static bool tight_page(const BitmapData *bd)
 {
-	return __ctru_linear_heap_size <= SPARSE_TIGHT_HEAP && bd->embedName != NULL && bd->gen == bd->embedGen;
+	return __ctru_linear_heap_size <= SPARSE_TIGHT_HEAP && BitmapData_still(bd);
+}
+
+/* tiletexels.h TileSide: the squares for a picture nobody writes in any more */
+static int square_side(const BitmapData *bd)
+{
+	if (!bd->transparent || !BitmapData_still(bd) || (bd->pixels == NULL && bd->packed == NULL)) {
+		return SPARSE_SIDE;
+	}
+	static TileSide look;
+	TileSide_begin(&look, bd->width, bd->height);
+	PackedPixels from = {0};
+	if (bd->pixels == NULL) {
+		from = Packed_open(bd->packed, bd->width);
+	}
+	for (int32_t y = 0; y < bd->height && bd->width <= TILESIDE_LARGEST && bd->height <= TILESIDE_LARGEST; y++) {
+		uint32_t part[256];
+		for (int32_t x = 0; x < bd->width; x += 256) {
+			const int32_t n = bd->width - x < 256 ? bd->width - x : 256;
+			const uint32_t *px = part;
+			if (bd->pixels != NULL) {
+				px = bd->pixels + (size_t)y * (size_t)bd->width + (size_t)x;
+			} else {
+				Packed_read(&from, x, y, n, 1, part, n);
+			}
+			TileSide_look(&look, x, y, px, n);
+		}
+	}
+	return TileSide_best(&look);
 }
 
 static uint32_t texSerials;
@@ -1172,8 +1217,8 @@ static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *p
 	int wide = page_wide(pg) >> 3, high = page_high(pg) >> 3;
 	size_t across = (size_t)pg->tw >> 3;
 	int kind = TileTexels_kind(work, across, wide, high);
-	if (!tex_init_as(&pg->tex, pg->tw, pg->th, page_high(pg) - 1, formats[kind], TileTexels_bytes(kind))) {
-		if (kind != TILETEXELS_FULL || !tex_init_as(&pg->tex, pg->tw, pg->th, page_high(pg) - 1, formats[kind = TILETEXELS_SHORT], 2)) {
+	if (!tex_init_as(&pg->tex, pg->tw, pg->th, formats[kind], TileTexels_bytes(kind))) {
+		if (kind != TILETEXELS_FULL || !tex_init_as(&pg->tex, pg->tw, pg->th, formats[kind = TILETEXELS_SHORT], 2)) {
 			return false;
 		}
 	}
@@ -1226,8 +1271,8 @@ static void sparse_upload(Tex *t, BitmapData *bd, bool stale, const int32_t *box
 					continue;
 				}
 				tex_count(t, -1);
-				bool small = tight_page(bd);
-				bool made = small ? page_small(t, bd, r, c, pg) : tex_init(&pg->tex, pg->tw, pg->th, page_high(pg) - 1);
+				bool small = tight_page(bd) && (t->tight || t->half);
+				bool made = small ? page_small(t, bd, r, c, pg) : tex_init(&pg->tex, pg->tw, pg->th);
 				if (!made) {
 					memset(&pg->tex, 0, sizeof pg->tex);
 				}
@@ -1328,6 +1373,7 @@ static bool squares_wanted(const BitmapData *bd, int64_t whole)
 		__ctru_linear_heap_size <= SPARSE_TIGHT_HEAP && linearSpaceFree() < (size_t)whole + __ctru_linear_heap_size / 2);
 }
 
+#define EMPTY_MOST (256 * 1024) /* bytes of a texture with nothing in them */
 #define PART_LEAST (128 * 128) /* pixels; smaller ones are written whole */
 static Tex *texture_upload_now(BitmapData *bd, int form)
 {
@@ -1365,8 +1411,9 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 	if (wantSmooth ? (bd->width > SMOOTH_LARGEST || bd->height > SMOOTH_LARGEST || (t != NULL && !t->edge)) : (t != NULL && t->edge)) {
 		bd->gpuWhole = true;
 	}
-	bool ofFile = bd->embedName != NULL && bd->gen == bd->embedGen;
-	if (t != NULL && ((t->tight && !ofFile) || t->w != bd->width || t->h != bd->height || t->narrow != narrow || t->form != form || (t->split && bd->gpuWhole))) {
+	const bool still = BitmapData_still(bd);
+	/* (written since: its pages may hold smaller texels, which nothing writes into) */
+	if (t != NULL && ((t->tight && (!still || bd->gpuGen != bd->gen)) || t->w != bd->width || t->h != bd->height || t->narrow != narrow || t->form != form || (t->split && bd->gpuWhole))) {
 		retire_tex(t); /* this frame's commands may still read it (and its texel form) */
 		t = bd->gpu = NULL;
 	}
@@ -1377,14 +1424,19 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 		int cols = axis_pieces(bd->width, false, cx, cw), rows = axis_pieces(bd->height, false, ry, rh);
 		bool sparse = cols < 1 || rows < 1 || cols * rows > MAX_PAGES || /* (too large for pages of PAGE: it was not drawn) */
 			(!narrow && cols * rows > 1 && (int64_t)sum_of(cw, cols) * sum_of(rh, rows) * 4 >= SPARSE_MIN_BYTES);
-		int64_t whole = sparse || narrow || !ofFile ? 0 : (int64_t)sum_of(cw, cols) * bd->height * 4;
+		int64_t whole = sparse || narrow || !still ? 0 : (int64_t)sum_of(cw, cols) * bd->height * 4;
 		bool tight = whole >= SPARSE_TIGHT_BYTES && __ctru_linear_heap_size <= SPARSE_TIGHT_HEAP &&
 			linearSpaceFree() < (size_t)whole + __ctru_linear_heap_size / 2;
 		/* (a page of its own for smaller texels: page_small) */
 		bool one = !sparse && !narrow && tight_page(bd) && bd->width <= PAGE / 4 && bd->height <= PAGE / 4 && bd->width > 0 && bd->height > 0 &&
 			(int64_t)pow2(bd->width, 8) * pow2(bd->height, 8) * 4 >= HALF_BYTES;
 		tight = tight || one;
-		bool squares = !sparse && !narrow && !tight && squares_wanted(bd, (int64_t)sum_of(cw, cols) * sum_of(rh, rows) * 4);
+		const int64_t all = sparse ? 0 : (int64_t)sum_of(cw, cols) * sum_of(rh, rows) * 4;
+		/* one that may not be cut in two or three (drawn smoothed) and would be empty for a good part. One that is written again and again
+		   only where memory is short: the squares take longer to fill */
+		bool empty = (wantSmooth || bd->gpuWhole) && (still || __ctru_linear_heap_size <= SPARSE_TIGHT_HEAP) &&
+			all - (int64_t)bd->width * bd->height * 4 >= EMPTY_MOST;
+		bool squares = !sparse && !narrow && !tight && (empty || squares_wanted(bd, all));
 		sparse = sparse || tight || squares;
 		if (sparse && (bd->width < 1 || bd->height < 1 || bd->width > INT16_MAX || bd->height > INT16_MAX)) {
 			return NULL;
@@ -1417,8 +1469,11 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 			}
 		}
 		one = one && sparse;
+		int side = SPARSE_SIDE;
 		if (sparse) {
-			int side = one ? PAGE / 4 : SPARSE_SIDE;
+			side = tight || tight_page(bd) ? square_side(bd) : SPARSE_SIDE;
+			one = one && side == SPARSE_SIDE;
+			side = one ? PAGE / 4 : side;
 			cols = (bd->width + side - 1) / side, rows = (bd->height + side - 1) / side;
 		}
 		size_t pages = (size_t)cols * (size_t)rows * sizeof(Page);
@@ -1429,13 +1484,13 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 		t->serial = ++texSerials;
 		t->page = (Page *)(t + 1);
 		t->colX = (int16_t *)((char *)t->page + pages), t->rowY = t->colX + cols + 1;
-		t->sparse = sparse, t->tight = tight;
+		t->sparse = sparse, t->tight = sparse && (tight || tight_page(bd)); /* (page_small: also for the largest) */
 		t->folded = foldH > 0;
 		t->w = bd->width, t->h = bd->height;
 		for (int c = 0; c <= cols; c++)
-			t->colX[c] = sparse ? (int16_t)(c < cols ? c * SPARSE_SIDE : bd->width) : cx[c];
+			t->colX[c] = sparse ? (int16_t)(c < cols ? c * side : bd->width) : cx[c];
 		for (int r = 0; r <= rows; r++)
-			t->rowY[r] = sparse ? (int16_t)(r < rows ? r * SPARSE_SIDE : bd->height) : ry[r];
+			t->rowY[r] = sparse ? (int16_t)(r < rows ? r * side : bd->height) : ry[r];
 		t->split = split;
 		if (!sparse && cols * rows == 1 && !narrow && !bd->gpuWhole && (wantSmooth || (cw[0] <= SHARED_LARGEST && rh[0] <= SHARED_LARGEST))) {
 			t->page[0].pw = cw[0], t->page[0].ph = rh[0];
@@ -1459,7 +1514,7 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 				if (foldH > 0 && c > 0) {
 					continue;
 				}
-				if (!tex_init(&pg->tex, pg->tw, pg->th, foldH > 0 ? foldH : ry[r + 1] - ry[r])) {
+				if (!tex_init(&pg->tex, pg->tw, pg->th)) {
 					for (int i = 0; i < r * cols + c; i++)
 						C3D_TexDelete(&t->page[i].tex);
 					free(t);
@@ -1687,6 +1742,9 @@ static Target surfaces[MAX_SURFACES];
    two 3 MB banks are separate, so the free total says little: Split Screen had 1373 KB free and no
    1 MB block). The block is taken and given back at once. */
 static uint32_t vramWanted; /* bytes of a surface that found no video memory: surfaces_prepare makes room */
+static uint32_t vramWantedExtent; /* ... and of its whole texture (vram_alloc) */
+static int vramWantedW, vramWantedH;
+static bool vramOnlyB; /* targets_shift: the next target goes into bank B or nowhere */
 
 /* THE EMPTY ROWS OF A RENDER TARGET HAVE NO MEMORY. A texture's sides are powers of two, so a 400x300 canvas took 512x512,
    1 MB, and half of the video memory held nothing (Split Screen 4.0 MB for 2.4 of pictures, 2026-12-03). The rows of
@@ -1749,10 +1807,10 @@ static vramAllocPos vram_bank(size_t bytes)
    its declared texture crossed the end of VRAM (stereo, Azahar: 0x18600000). */
 static void *vram_alloc(size_t bytes, size_t extent)
 {
-	void *p = bytes >= VRAM_LARGE ? vramAlloc(bytes) : vramAllocAt(bytes, vram_bank(bytes));
+	void *p = vramOnlyB ? vramAllocAt(bytes, VRAM_ALLOC_B) : bytes >= VRAM_LARGE ? vramAlloc(bytes) : vramAllocAt(bytes, vram_bank(bytes));
 	if (p && (uintptr_t)p + extent > OS_VRAM_VADDR + OS_VRAM_SIZE) {
 		vramFree(p);
-		p = vramAllocAt(bytes, VRAM_ALLOC_A);
+		p = vramOnlyB ? NULL : vramAllocAt(bytes, VRAM_ALLOC_A);
 		if (p && (uintptr_t)p + extent > OS_VRAM_VADDR + OS_VRAM_SIZE) {
 			vramFree(p);
 			return NULL;
@@ -1795,7 +1853,11 @@ static bool tex_rows(C3D_Tex *tex, int tw, int th, int rows, bool vram)
 static void vram_wanted(int w, int h)
 {
 	uint32_t bytes = target_bytes(w, h);
-	vramWanted = bytes > vramWanted ? bytes : vramWanted;
+	if (bytes > vramWanted) {
+		vramWanted = bytes;
+		vramWantedExtent = (uint32_t)pow2(w, 64) * (uint32_t)pow2(h, 64) * 4;
+		vramWantedW = w, vramWantedH = h;
+	}
 }
 uint32_t Gpu3ds_refusedSlots, Gpu3ds_refusedVram;
 int Gpu3ds_openSlots(void)
@@ -1816,10 +1878,16 @@ static bool surface_room(int w, int h)
 	if (w <= 0 || h <= 0 || w > 1024 || h > 1024) {
 		return true; /* surface_of says why */
 	}
+	/* a size refused a moment ago is only looked at: the textures that went out for it in vain came back in every frame */
+	static uint32_t refused, refusedFrame;
+	bool again = refused == target_bytes(w, h) && renderFrame - refusedFrame < 60;
 	void *probe;
-	while ((probe = vram_alloc(target_bytes(w, h), (size_t)pow2(w, 64) * pow2(h, 64) * 4)) == NULL && sink_free(2))
+	while ((probe = vram_alloc(target_bytes(w, h), (size_t)pow2(w, 64) * pow2(h, 64) * 4)) == NULL && !again && sink_free(2))
 		;
 	if (probe == NULL) {
+		if (!again) {
+			refused = target_bytes(w, h), refusedFrame = renderFrame;
+		}
 		Gpu3ds_refusedVram++;
 		Gpu_wantCollect = true; /* dead bitmaps may hold video memory */
 		vram_wanted(w, h);
@@ -2404,7 +2472,7 @@ static inline void strip_drop(float *v, float rows, float ih)
 /* THE RIGHT EYE OF A PICTURE WITH A SHAPE (Stereo_field): the quad that citro2d just wrote is cut into the pieces on which
    the shift is a straight line, each corner moved by its own shift. A shear in the vertices costs nothing more than a quad */
 static const GpuField *fieldNow;
-static GpuFieldCell fieldCell[GPU_FIELD_CELLS];
+static AS3_PLAIN GpuFieldCell fieldCell[GPU_FIELD_CELLS];
 static GpuFieldFace fieldFace[3];
 static inline bool place_plain(const Place *pl)
 {
@@ -2479,7 +2547,6 @@ static void run_from(const C3D_Tex *tex, const GpuCmd *c, const Place *pl, u32 f
 static int quad_pieces(const GpuCmd *c, int *faces)
 {
 	float x0 = c->a * c->sx + c->tx, y0 = c->d * c->sy + c->ty, x1 = x0 + c->a * c->sw, y1 = y0 + c->d * c->sh;
-	AS3_SKIP_ROOT_ONCE(fieldCell);
 	if (fieldNow->f.planes > 0) {
 		*faces = Gpu_fieldFaces(fieldNow, fminf(x0, x1), fminf(y0, y1), fmaxf(x0, x1), fmaxf(y0, y1), fieldFace);
 		return 2 * *faces;
@@ -4214,8 +4281,7 @@ static void textures_sink(void)
 		C3D_Tex *best = NULL;
 		for (Tex *t = texList; t != NULL; t = t->next) {
 			const BitmapData *bd = t->owner;
-			bool ofFile = bd->embedName != NULL && bd->gen == bd->embedGen;
-			if (t->shared != NULL || t->form != TEXEL_PLAIN || (!t->half && bd->gpuGen != bd->gen) || (!ofFile && renderFrame - t->wrote < SINK_STILL) ||
+			if (t->shared != NULL || t->form != TEXEL_PLAIN || (!t->half && bd->gpuGen != bd->gen) || (!BitmapData_still(bd) && renderFrame - t->wrote < SINK_STILL) ||
 				(!always && renderFrame - t->usedFrame >= ROOM_IDLE)) {
 				continue;
 			}
@@ -4245,18 +4311,110 @@ static void textures_sink(void)
 	sinkAsked = false;
 }
 
+/* ROOM IN ONE PIECE FOR A LARGE CANVAS. A texture of 1024x1024 that has memory for its first rows only must still end inside video
+   memory as a whole (vram_alloc), so a canvas of 680x550 (2.2 MB) can only begin in the first 860 KB. Death vs Monstars had 4.9 MB
+   free, 2.4 MB of them in one piece in bank B, and a scene of 0.5 MB in the middle of bank A: its canvas was refused in every frame,
+   drawn on the CPU and uploaded, 46 % of its speed (Azahar, 2026-12-24). The room was looked for without the texture's extent, so
+   nothing was ever moved. Now the targets that lie in bank A move into bank B until the canvas fits, between two frames; the GPU
+   copies them. PORT_CFLAGS=-DSHIFT_TEST: they move in every frame: pictures must not change */
+#define BANK_B (OS_VRAM_VADDR + OS_VRAM_SIZE / 2)
+uint32_t Gpu3ds_shifts;
+static bool vram_room(uint32_t bytes, uint32_t extent)
+{
+	void *probe = vram_alloc(bytes, extent);
+	if (probe != NULL) {
+		vramFree(probe);
+	}
+	return probe != NULL;
+}
+
+static bool target_shift(Target *t)
+{
+	if (t->target == NULL || t->fresh || (uintptr_t)t->tex.data >= BANK_B) {
+		return false;
+	}
+	Target n = *t;
+	n.target = NULL;
+	vramOnlyB = true;
+	bool made = target_new(&n, t->tw, t->th, t->rows);
+	vramOnlyB = false;
+	if (!made) {
+		return false;
+	}
+	tiles_copy(&t->tex, &n.tex);
+	C3D_TexSetFilter(&n.tex, t->smooth ? GPU_LINEAR : GPU_NEAREST, t->smooth ? GPU_LINEAR : GPU_NEAREST);
+	C3D_RenderTargetDelete(t->target);
+	C3D_TexDelete(&t->tex);
+	n.smooth = t->smooth;
+	n.fresh = false;
+	*t = n;
+	Gpu3ds_shifts++;
+	return true;
+}
+
+/* the targets in bank A move until `bytes` fit (bytes 0: all of them) */
+static bool targets_shift(uint32_t bytes, uint32_t extent)
+{
+	Target *const own[] = {&scene[0], &scene[1], &lower, &small};
+	enum { OWN = sizeof own / sizeof *own };
+	for (int i = 0; i < OWN + MAX_SURFACES; i++) {
+		if (target_shift(i < OWN ? own[i] : &surfaces[i - OWN]) && bytes != 0 && vram_room(bytes, extent)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* runtime.log: what lies where, once for each size that found no room */
+static void vram_map(void)
+{
+	static uint32_t said[4];
+	static int saidCount;
+	for (int i = 0; i < saidCount; i++) {
+		if (said[i] == vramWantedExtent + vramWanted) {
+			return;
+		}
+	}
+	if (saidCount == 4) {
+		return;
+	}
+	said[saidCount++] = vramWantedExtent + vramWanted;
+	char line[240], vram[120];
+	vram_text(vram, sizeof vram);
+	int n = snprintf(line, sizeof line, "GPU: no video memory for a %dx%d canvas (%s); in bank A, KB from its start:", vramWantedW, vramWantedH, vram);
+	const Target *const own[] = {&scene[0], &scene[1], &lower, &small};
+	for (int i = 0; i < 4 + MAX_SURFACES && n < (int)sizeof line - 24; i++) {
+		const Target *t = i < 4 ? own[i] : &surfaces[i - 4];
+		if (t->target != NULL && (uintptr_t)t->tex.data < BANK_B) {
+			n += snprintf(line + n, sizeof line - (size_t)n, " %s %lu+%lu", i < 2 ? "scene" : i == 2 ? "lower" : i == 3 ? "small" : "canvas",
+				(unsigned long)(((uintptr_t)t->tex.data - OS_VRAM_VADDR) / 1024), (unsigned long)(t->tex.size / 1024));
+		}
+	}
+	Port_note(line);
+}
+
 static void surfaces_prepare(void)
 {
+#ifdef SHIFT_TEST
+	targets_shift(0, 0);
+#endif
 #ifdef PARK_TEST /* frames: every surface not used for so many is parked: pictures must not change */
 	while (park_one(NULL, PARK_TEST))
 		;
 #endif
 	if (vramWanted != 0) {
-		void *probe;
-		while ((probe = vramAlloc(vramWanted)) == NULL && (sink_free(0) || park_one(NULL, PARK_IDLE)))
-			;
-		if (probe != NULL) {
-			vramFree(probe);
+		/* a size that could not be helped is not tried in every frame: it would send the textures out again and again */
+		static uint32_t noRoom, noRoomFrame;
+		if (noRoom != vramWanted || renderFrame - noRoomFrame >= 60) {
+			bool room = vram_room(vramWanted, vramWantedExtent) || targets_shift(vramWanted, vramWantedExtent);
+			while (!room && (sink_free(0) || park_one(NULL, PARK_IDLE))) {
+				room = vram_room(vramWanted, vramWantedExtent) || targets_shift(vramWanted, vramWantedExtent);
+			}
+			if (!room) {
+				vram_map();
+			}
+			noRoom = room ? 0 : vramWanted;
+			noRoomFrame = renderFrame;
 		}
 		vramWanted = 0;
 	}
