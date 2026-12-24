@@ -927,7 +927,7 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 		start -= start % (s->ctxStep * 14);
 	} else {
 		/* the DSP reads a buffer from the multiple of 4 at or below its address: an odd sample would begin there anyway, and
-		   the buffer end one sample early (Azahar's DSP emulation, checked against consoles) */
+		   the buffer end one sample early (as Azahar's DSP emulation has it) */
 		start &= ~1u;
 	}
 	vo->gen++;
