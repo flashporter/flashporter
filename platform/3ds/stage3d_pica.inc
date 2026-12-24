@@ -9526,11 +9526,13 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 		}
 		bool wantKil = c->fplan.hasKil && !c->fplan.projTex && !c->envReflectBump;
 		int kilRef = 0;
+		GPU_TESTFUNC kilFunc = GPU_GREATER; /* (kil on another value: alpha 0 goes) */
 		if (wantKil && c->fplan.hasKilConst) {
+			/* kil takes out alpha - k < 0: alpha k itself stays (flash/stage3d_render.c). The first byte that is not below k;
+			   1/1000 of a byte is for a k like 128 / 255, which is a little more than that as a float */
 			float kt = c->kilThreshold;
-			if (!(kt > 0.0f)) { kt = 0.0f; }
-			if (kt > 1.0f) { kt = 1.0f; }
-			kilRef = (int)(kt * 255.0f);
+			kilFunc = kt > 1.0f ? GPU_NEVER : GPU_GEQUAL;
+			kilRef = kt > 0.0f && kt <= 1.0f ? (int)ceilf(kt * 255.0f - 0.001f) : 0;
 			static bool kilNoted;
 			if (!kilNoted) {
 				kilNoted = true;
@@ -9552,9 +9554,9 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 			C3D_CullFace(c->cullFace == 1 ? GPU_CULL_BACK_CCW : c->cullFace == 2 ? GPU_CULL_FRONT_CCW : GPU_CULL_NONE);
 			stCull = c->cullFace;
 		}
-		uint32_t alphaKey = (wantKil ? 0x10000u : 0u) | (uint32_t)(kilRef & 0xFF);
+		uint32_t alphaKey = (wantKil ? 0x10000u | (uint32_t)kilFunc << 8 : 0u) | (uint32_t)(kilRef & 0xFF);
 		if (!stStateValid || alphaKey != stAlphaKey) {
-			C3D_AlphaTest(wantKil, GPU_GREATER, kilRef);
+			C3D_AlphaTest(wantKil, kilFunc, kilRef);
 			stAlphaKey = alphaKey;
 		}
 		uint32_t blendKey = ((uint32_t)(c->blendSrc & 0xFF) << 8) | (uint32_t)(c->blendDst & 0xFF);
