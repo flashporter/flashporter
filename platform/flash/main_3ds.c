@@ -31,6 +31,7 @@
 #include "flash_port.h"
 #include "../../as3/as3rt.h"
 #include "../../flash/media.h"
+#include "../../flash/sound_backend.h"
 #include "../../flash/readahead.h"
 #include "../common/script.h"
 #include "../3ds/screen3ds.h"
@@ -935,6 +936,7 @@ int main(void)
 	As3_dataRoot = PORT_DATA_ROOT;
 
 	bool autotest = Script_load(PORT_DATA_ROOT "/autotest.txt") >= 0;
+	SoundBackend_byGameClock = autotest;
 	if (autotest) {
 		read_dump_settings();
 	}
@@ -1029,7 +1031,7 @@ int main(void)
 	u32 begunAt = 0; /* the screen's picture count when the GPU frame began (end_frame) */
 	double period = 1000.0 / Flash_frameRate(); /* stage.frameRate, read again every frame */
 	u64 lastGameMs = 0; /* the game's time in the last frame (Embed_readAhead below) */
-	double due = 0, clockMs = 0;
+	double due = 0, clockMs = 0, hold = 0; /* hold: ms that a loop of the program waited in the last frame (as3_waitedTake) */
 	u64 last = osGetTime(), statStart = last;
 	u64 gameSum = 0, renderSum = 0, gameMax = 0;
 	uint32_t frames = 0, loops = 0, dumpPending = 0, frozenFrames = 0;
@@ -1145,6 +1147,11 @@ int main(void)
 		period = 1000.0 / Flash_frameRate();
 		bool frozen = autotest && Script_freeze != 0 && frames > Script_freeze;
 		bool run;
+		const int32_t waited = as3_waitedTake();
+		hold = hold + waited > elapsed ? hold + waited - elapsed : 0; /* (the frame's own time is part of the wait) */
+		if (Flash_game.frameClock || (autotest && !Script_realtime)) {
+			clockMs += waited; /* (else it is the real clock, which goes on by itself) */
+		}
 		if (autotest && !Script_realtime) {
 			run = !frozen; /* one Flash frame per screen frame: the same frames as the PC runner */
 		} else if (frozen) {
@@ -1153,7 +1160,7 @@ int main(void)
 		} else {
 			clockMs += Flash_game.frameClock ? 0 : elapsed;
 			due += elapsed;
-			run = due >= period - 1;
+			run = due >= period - 1 && hold < 1;
 			if (run) {
 				clockMs += Flash_game.frameClock ? period : 0;
 				due = due - period > period ? period : (due - period < 0 ? 0 : due - period);
@@ -1520,6 +1527,11 @@ int main(void)
 						Gpu_shapesLeft[POLY_PICTURE] / (double)STAT_FRAMES, Gpu_shapesLeft[POLY_OTHER] / (double)STAT_FRAMES);
 					memset(Gpu_shapesLeft, 0, sizeof Gpu_shapesLeft);
 				}
+				if (Gpu3ds_notDrawn > 0) {
+					fprintf(rlog, "   pictures not drawn for want of memory: %lu in %d frames; %s\n", (unsigned long)Gpu3ds_notDrawn, STAT_FRAMES, Gpu3ds_fullText);
+				}
+				Gpu3ds_notDrawn = 0;
+				Gpu3ds_fullText[0] = '\0';
 				Gpu_trianglesMade = Gpu_trianglesNoRoom = 0;
 				memset(Gpu_trianglesRefused, 0, sizeof Gpu_trianglesRefused);
 				Gpu_playedNow = 0;
@@ -1568,9 +1580,9 @@ int main(void)
 						/* the video memory's largest piece too: free memory cut into holes refuses a surface (memprobe.h) */
 						size_t vramAny, vramA, vramB;
 						Gpu3ds_vramLargest(&vramAny, &vramA, &vramB);
-						fprintf(rlog, "   linear %lu KB free (given back for others: %lu textures, %lu sounds; put together %lu times; surfaces parked %lu, back %lu; textures moved to video memory %lu, given up there %lu; VRAM %lu KB free, the largest piece %lu KB: A %lu, B %lu); %s\n", (unsigned long)(linearSpaceFree() / 1024),
+						fprintf(rlog, "   linear %lu KB free (given back for others: %lu textures, %lu sounds; put together %lu times; surfaces parked %lu, back %lu; textures moved to video memory %lu, given up there %lu, squares at half size %lu; VRAM %lu KB free, the largest piece %lu KB: A %lu, B %lu); %s\n", (unsigned long)(linearSpaceFree() / 1024),
 							(unsigned long)Gpu3ds_gaveTextures, (unsigned long)Gpu3ds_gaveSounds, (unsigned long)Gpu3ds_compactions,
-							(unsigned long)Gpu3ds_parks, (unsigned long)Gpu3ds_unparks, (unsigned long)Gpu3ds_sinks, (unsigned long)Gpu3ds_sinksFreed,
+							(unsigned long)Gpu3ds_parks, (unsigned long)Gpu3ds_unparks, (unsigned long)Gpu3ds_sinks, (unsigned long)Gpu3ds_sinksFreed, (unsigned long)Gpu3ds_coarse,
 							(unsigned long)(vramSpaceFree() / 1024),
 							(unsigned long)(vramAny / 1024), (unsigned long)(vramA / 1024), (unsigned long)(vramB / 1024), tex);
 						/* a canvas left on the CPU: was it refused a surface, and why (gpu.c surface_room) */

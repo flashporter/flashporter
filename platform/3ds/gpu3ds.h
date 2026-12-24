@@ -48,7 +48,7 @@ extern uint32_t Gpu3ds_lowerKept; /* frames whose lower screen was the last one'
 void *Gpu3ds_linearAlloc(size_t bytes);
 extern uint32_t Gpu3ds_gaveTextures, Gpu3ds_gaveSounds, Gpu3ds_compactions; /* given back for that so far; textures put together (runtime.log) */
 extern uint32_t Gpu3ds_parks, Gpu3ds_unparks; /* surfaces moved to linear memory and back (gpu.c surfaces_prepare) */
-extern uint32_t Gpu3ds_sinks, Gpu3ds_sinksFreed; /* textures moved to video memory, and given up there (gpu.c textures_sink) */
+extern uint32_t Gpu3ds_sinks, Gpu3ds_sinksFreed, Gpu3ds_coarse; /* textures moved to video memory, and given up there (gpu.c textures_sink) */
 /* automatic surfaces refused by Gpu_surfaceRoom (gpu.c surface_room): no two slots open, no video memory; runtime.log */
 extern uint32_t Gpu3ds_refusedSlots, Gpu3ds_refusedVram;
 int Gpu3ds_openSlots(void); /* surface slots without an owner */
@@ -66,6 +66,8 @@ void Gpu3ds_uploadReport(char *out, size_t size, uint32_t frames); /* the pictur
 #define GPU3DS_MAX_OBJECTS 6144 /* C2D_Init: quads a frame (128 bytes of linear memory each, and 12 of indices) */
 #endif
 extern int Gpu3ds_targetSwitches; /* render target switches */
+extern uint32_t Gpu3ds_notDrawn; /* pictures left out of a frame: no memory */
+extern char Gpu3ds_fullText[];   /* what stood there at the first time */
 extern uint32_t Gpu_trianglesNoRoom; /* pictures of triangles left out: no room for their texture */
 extern int Gpu3ds_frameRestarts; /* GPU frames ended in the middle (vertex or command buffer nearly full) */
 extern u64 Gpu3ds_restartWaitTicks; /* CPU ticks spent waiting for the GPU in those restarts (runtime.log) */

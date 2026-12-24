@@ -179,6 +179,7 @@ extern bool Gpu_wantCollect;
    composed on the GPU instead of pixel by pixel. Its CPU pixels go into the new surface first
    (gpuSeed). A draw from a surface into a CPU bitmap makes that bitmap a surface too. */
 extern bool Gpu_autoSurfaces;
+bool Gpu_canvasFirst(struct BitmapData *self); /* before a draw into it: is it a surface now? (canvas_early) */
 /* a line for the platform's log ("a bitmap is composed on the GPU from now on"); NULL = quiet */
 extern void (*Gpu_noteHook)(const char *line);
 /* true = every FlxCamera buffer is a GPU view (FlxCamera's constructor marks its buffer) */
@@ -294,6 +295,7 @@ bool Gpu_copyOutside(const BitmapData *self, const Rectangle *r, const Point *p)
    too large, enough of them in this frame). Gpu_maskLayers: the platform has it on (off: the PC, its pictures are the
    reference). GROW CUBE's scenery that moves under a mask took 20 ms of a frame on the CPU (Azahar, 2026-12-18) */
 extern bool Gpu_maskLayers;
+extern Number Gpu_shownScale; /* the pixels of the screen for one of the stage picture (1: as many, or not known) */
 BitmapData *Gpu_maskLayer(const BitmapData *target, int w, int h);
 void Gpu_maskDone(const BitmapData *layer); /* its picture has been used: free for the next mask in the same frame */
 /* GPU filters (prototype): a pool of GPU surfaces for DisplayObject.renderFiltered's changing filters. A filtered

@@ -588,6 +588,7 @@ static void filter_age(void);
 #define MASK_AGAIN 120   /* frames until it is tried again after there was no room */
 static bool active(const BitmapData *self);
 bool Gpu_maskLayers;
+Number Gpu_shownScale = 1;
 static BitmapData *maskLayer[MASK_LAYERS];
 static uint32_t maskIdle[MASK_LAYERS], maskRefused;
 static bool maskTaken[MASK_LAYERS]; /* in this frame */
@@ -2270,6 +2271,12 @@ static void canvas_early(BitmapData *self)
 	}
 }
 
+bool Gpu_canvasFirst(BitmapData *self)
+{
+	canvas_early(self);
+	return self != NULL && self->gpuSurface;
+}
+
 /* A canvas that pixel writes turned back is a surface again once it was shown BACK_QUIET frames in a row without one
    (each time it happens again: twice as long). Anodyne's camera buffer is written pixel by pixel for the half second
    of a change of map; kept on the CPU for good, the rest of the play was drawn there, 24-29 ms a frame (3DS,
@@ -2386,19 +2393,51 @@ static void back_to_cpu(BitmapData *bd, const char *why, bool forever)
 	}
 }
 
+#define CLIPS 16 /* the rectangular masks that are open: NativePicture_clipBegin */
+static struct { BitmapData *target, *view; float x, y, w, h; int first, segs; int16_t dx; } clips[CLIPS]; /* (empty between frames) */
+static int clipDepth;
+
 /* A CANVAS THE GAME READS OR WRITES PIXEL BY PIXEL STAYS ON THE GPU. What was recorded so far is played now, in the middle
    of the game's frame, and the canvas is read back once (cpuState 1). The game's pixels are then written into the CPU
    copy (2), and one command that puts them into the surface is recorded at the first of them; drawing goes on on the
    GPU after it. Before, the canvas became a CPU bitmap, and everything else the game drew into it was drawn there too:
    Anodyne's fade over its title, a dozen layers, 71 ms a frame (3DS, 2026-12-03).
-   Only while every recorded command draws into a surface: a camera view or the stage picture is not finished in the
-   middle of a frame. (false: the caller goes the old way) */
+   The stage picture is not finished in the middle of a frame: what draws on it stays recorded, and only the surfaces' commands are
+   played. (Any of it, the frame's first fill too, made every such read fail, and the CPU went on with the canvas's old pixels: the
+   pages of How to Raise a Dragon, @canvas_read.) (false: the caller goes the old way) */
+static bool drawn_later(const BitmapData *surface, int from)
+{
+	if (surface == NULL || !surface->gpuSurface) {
+		return false;
+	}
+	for (int i = from; i < Gpu_list.count; i++) {
+		if (Gpu_list.cmds[i].target == surface) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool playedBeside; /* ... by the last canvas_now, with commands of the stage that stayed */
 static bool play_now(void)
 {
+	int stays = 0;
 	for (int i = 0; i < Gpu_list.count; i++) {
 		const GpuCmd *c = &Gpu_list.cmds[i];
-		if (c->target == NULL || c->op == GPUCMD_REFLECT || (c->src != NULL && c->src->gpuView)) {
+		if (c->op == GPUCMD_REFLECT || (c->src != NULL && c->src->gpuView)) {
 			return false;
+		}
+		if (c->target == NULL) {
+			/* (what it shows must be the surface as it was then, not as it is after all of them) */
+			if (Gpu_list.filterAt >= 0 || drawn_later(c->src, i + 1) || drawn_later(c->right, i + 1)) {
+				return false;
+			}
+			stays++;
+		}
+	}
+	for (int k = 0; k < clipDepth; k++) {
+		if (drawn_later(clips[k].target, clips[k].first)) {
+			return false; /* (cut when the mask ends) */
 		}
 	}
 	if (Gpu_playNow != NULL) {
@@ -2410,19 +2449,43 @@ static bool play_now(void)
 	} else {
 		Gpu_playSoftwareView(&Gpu_list, NULL, NULL, false, true);
 	}
-	for (int i = 0; i < Gpu_list.count; i++)
-		Gpu_list.cmds[i].view = Gpu_list.cmds[i].target = Gpu_list.cmds[i].src = NULL;
-	Gpu_list.count = 0;
+	int keep = 0;
+	int first[CLIPS];
+	for (int k = 0; k < clipDepth; k++) {
+		first[k] = 0;
+	}
+	for (int i = 0; i < Gpu_list.count; i++) {
+		if (Gpu_list.cmds[i].target == NULL) {
+			for (int k = 0; k < clipDepth; k++) {
+				first[k] += i < clips[k].first;
+			}
+			if (keep != i) {
+				Gpu_list.cmds[keep] = Gpu_list.cmds[i];
+			}
+			keep++;
+		}
+	}
+	for (int k = 0; k < clipDepth; k++) {
+		clips[k].first = first[k];
+	}
+	for (int i = keep; i < Gpu_list.count; i++) {
+		Gpu_list.cmds[i].view = Gpu_list.cmds[i].target = Gpu_list.cmds[i].src = Gpu_list.cmds[i].right = NULL;
+	}
+	Gpu_list.count = keep;
 	Gpu_list.filterAt = -1;
-	Gpu_list.matrixCount = 0;
-	Gpu_list.segCount = Gpu_list.fieldCount = 0;
+	if (stays == 0) { /* (else those that stay name their matrices, strips and shapes by number) */
+		Gpu_list.matrixCount = 0;
+		Gpu_list.segCount = Gpu_list.fieldCount = 0;
+	}
 	Gpu_epoch++;
 	Gpu_playedNow++;
+	playedBeside = stays > 0;
 	return true;
 }
 
 static bool canvas_now(BitmapData *bd)
 {
+	playedBeside = false;
 	if (bd->cpuState != 0) {
 		return true;
 	}
@@ -2469,13 +2532,35 @@ static void canvas_refused(BitmapData *bd, const char *why)
 	}
 }
 
+/* A canvas that is read while the stage is being drawn was read right once: from now on it is the CPU's, as when that read could not
+   be made. Such a one is mostly read or written in every frame, and waiting for the GPU each time cost more than drawing it (@canvas_read).
+   Not when the stage shows it already: that is the surface's picture */
+static bool canvas_leaves(BitmapData *bd, const char *why)
+{
+	if (!playedBeside) {
+		return false;
+	}
+	playedBeside = false;
+	for (int i = 0; i < Gpu_list.count; i++) {
+		if (Gpu_list.cmds[i].src == bd || Gpu_list.cmds[i].right == bd) {
+			return false;
+		}
+	}
+	canvas_refused(bd, why);
+	return true;
+}
+
 void Gpu_cpuReads(const BitmapData *bd)
 {
 	if (bd->gpuAlias != NULL && bd->aliasGave) {
 		alias_own((BitmapData *)bd);
 	}
-	if (Gpu_recording && bd->gpuSurface && !canvas_now((BitmapData *)bd)) {
-		canvas_refused((BitmapData *)bd, "its picture could not be read back");
+	if (Gpu_recording && bd->gpuSurface) {
+		if (!canvas_now((BitmapData *)bd)) {
+			canvas_refused((BitmapData *)bd, "its picture could not be read back");
+		} else if (bd->gpuAuto) {
+			canvas_leaves((BitmapData *)bd, "read while the stage is drawn");
+		}
 	}
 }
 
@@ -2525,6 +2610,9 @@ void Gpu_cpuWrote(BitmapData *bd)
 	/* a surface the game made by itself, written pixel by pixel while a frame is recorded (the PC's
 	   reference player writes the CPU copies of the surfaces after the frame: that is not this) */
 	if (!Gpu_recording || bd == NULL || !bd->gpuAuto || !bd->gpuSurface) {
+		return;
+	}
+	if (canvas_now(bd) && canvas_leaves(bd, "written while the stage is drawn")) {
 		return;
 	}
 	if (canvas_write(bd)) {
@@ -4874,7 +4962,7 @@ void Gpu_playSoftwareView(const GpuList *list, BitmapData *dst, const BitmapData
 			}
 			continue;
 		}
-		if (c->view != view) {
+		if (c->view != view || dst == NULL) { /* (NULL: only the surfaces, play_now) */
 			continue;
 		}
 		play_one(list, c, dst, src, rightEye, false);
@@ -4970,9 +5058,6 @@ bool NativePicture_recorded(const BitmapData *bd)
    it shows under masks as large as its room: 420 to 470 ms a frame in Azahar (2026-12-22). Its masks, and many games', are
    upright rectangles, and the GPU cuts to those by itself: the commands recorded in between get the rectangle.
    ADAPTATION: the edge is a whole pixel of the screen, where Flash mixes one that is covered in part. */
-#define CLIPS 16
-static struct { BitmapData *target, *view; float x, y, w, h; int first, segs; int16_t dx; } clips[CLIPS]; /* (empty between frames) */
-static int clipDepth;
 
 bool NativePicture_clipBegin(BitmapData *bd, double x, double y, double w, double h)
 {

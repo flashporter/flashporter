@@ -196,6 +196,7 @@ static bool again_file(int i)
 {
 	enum { W = 160, H = 120 };
 	char path[512];
+	own_files();
 	as3_embed_path(path, sizeof path, againNames[i], ".argb");
 	FILE *f = fopen(path, "wb");
 	if (f == NULL) { return false; }
@@ -507,6 +508,59 @@ static int check_embed_forget(int argc, char **argv)
 		if (Embed_kept() != 600) { printf("round %d: %u records of pictures, not 600\n", round, Embed_kept()); return 1; }
 		Embed_forget();
 		if (Embed_kept() != 0) { printf("round %d: %u records found after they were freed\n", round, Embed_kept()); return 1; }
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @vram_shift (2026-12-24): platform/common/vramroom.h: room for a canvas while small targets cut one of the two banks in two. Two banks
+   of 24 cells of 128 KB, first fit; a letter is a target that can move, # is what cannot */
+#include "platform/common/vramroom.h"
+typedef struct ShiftPlay { char bank[2][25]; int want, moves; } ShiftPlay;
+static int shift_hole(const char *bank, int cells)
+{
+	for (int at = 0, run = 0; at < 24; at++) {
+		run = bank[at] == '.' ? run + 1 : 0;
+		if (run == cells) { return at + 1 - cells; }
+	}
+	return -1;
+}
+static bool shift_play_fits(void *with)
+{
+	ShiftPlay *p = with;
+	return shift_hole(p->bank[0], p->want) >= 0 || shift_hole(p->bank[1], p->want) >= 0;
+}
+static bool shift_play_move(void *with, int i, int to)
+{
+	ShiftPlay *p = with;
+	char *from = p->bank[!to], *into = p->bank[to], *first = strchr(from, 'a' + i);
+	if (first == NULL) { return false; }
+	int cells = (int)strspn(first, (char[]){(char)('a' + i), 0}), hole = shift_hole(into, cells);
+	if (hole < 0) { return false; }
+	memset(into + hole, 'a' + i, (size_t)cells), memset(first, '.', (size_t)cells);
+	p->moves++;
+	return true;
+}
+static int check_vram_shift(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	ShiftPlay play[] = {
+		{"##########..............", "........aaaa.b......c...", 16, 0},  /* Relic of War: only bank B can become free */
+		{"......aaaa..............", "####....................", 21, 0},  /* Death vs Monstars: bank A */
+		{"############............", "aaaa########....b.......", 16, 0},  /* no way */
+	};
+	const bool want[] = {true, true, false};
+	for (int k = 0; k < 3; k++) {
+		const VramShift s = {3, shift_play_move, shift_play_fits, &play[k]};
+		if (VramShift_run(&s) != want[k] || shift_play_fits(&play[k]) != want[k]) {
+			printf("play %d: %s | %s after %d moves\n", k, play[k].bank[0], play[k].bank[1], play[k].moves);
+			return 1;
+		}
+	}
+	/* textures stay there while 1 MB is left in all: Hack Slash Crawl's banks had 930 KB and 654 KB in one piece, 2549 KB in all */
+	if (!VramSink_may(2293 << 10, 1024 << 10) || VramSink_may(1000 << 10, 1024 << 10)) {
+		printf("a texture's room in video memory\n");
+		return 1;
 	}
 	printf("ok\n");
 	return 0;

@@ -2586,6 +2586,7 @@ void Flash_frame(void)
 		Number fitS, fitX, fitY;
 		Flash_fit(&fitS, &fitX, &fitY);
 		dyn_set(any_class(display), "layerSmooth", any_bool(fitS < 1));
+		Gpu_shownScale = Gpu_maskLayers && !lens.made && fitS < 1 ? fitS : 1; /* (the lens shows a part of the stage larger) */
 		Gpu_recording = true;
 	}
 	part_mark(FLASH_PART_BEGIN);

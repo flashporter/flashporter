@@ -156,7 +156,7 @@ def sources(platform, overrides=False):
                   ENG / "platform/web/web_saves.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c"]
     else:
         files += [ENG / "platform/flash/main_3ds.c", ENG / "platform/3ds/media.c", ENG / "platform/3ds/gpu.c",
-                  ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/handles.c", ENG / "platform/3ds/linearcheck.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
+                  ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/handles.c", ENG / "platform/3ds/onepage.c", ENG / "platform/3ds/linearcheck.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
     return files
 
 
@@ -2912,7 +2912,7 @@ def cmd_build(_a):
     rsp.write_text("\n".join('"%s"' % o for o in objects) + "\n")
     # every block of the linear memory watched (platform/3ds/linearcheck.c)
     watch = ["-Wl,--wrap=%s" % f for f in ("linearAlloc", "linearMemAlign", "linearFree")] if "-DPORT_LINEAR_CHECK" in flags else []
-    run([cc, *arch, "-specs=3dsx.specs", *watch, "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps", "-Wl,--wrap=C3D_UpdateUniforms", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
+    run([cc, *arch, "-specs=3dsx.specs", *watch, "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps", "-Wl,--wrap=C3D_UpdateUniforms", "-Wl,--wrap=malloc", "-Wl,--wrap=_calloc_r", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
          "-lcitro2d", "-lcitro3d", "-lctru", "-lm", "-o", elf])
     from scanned_globals import scanned
     nm = subprocess.run([str(cc).replace("gcc", "nm"), "-S", str(elf)], capture_output=True, text=True, errors="replace").stdout

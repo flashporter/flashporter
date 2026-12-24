@@ -77,6 +77,29 @@ static inline uint32_t TileTexels_mean(uint32_t p0, uint32_t p1, uint32_t p2, ui
 	return ((a + 2) / 4) << 24 | ((r + a / 2) / a) << 16 | ((g + a / 2) / a) << 8 | (b + a / 2) / a;
 }
 
+/* THE SAME TEXTURE AT HALF ITS WIDTH AND HEIGHT, in place: w x h of its tiles are filled, tilesWide lie in a row (more than one).
+   Four texels that follow each other in a tile are a square of 2 x 2 (Morton order), so a tile becomes sixteen texels in a row, and
+   four tiles one. The colours are multiplied by the alpha already: the plain mean. What lies beside the filled ones
+   in the last tiles is clear */
+static inline void TileTexels_halve(uint32_t *texels, size_t tilesWide, int w, int h)
+{
+	for (int y = 0; y < h + (h & 1); y++) {
+		for (int x = 0; x < w + (w & 1); x++) {
+			const uint32_t *from = texels + ((size_t)y * tilesWide + (size_t)x) * 64;
+			uint32_t *to = texels + ((size_t)(y >> 1) * (tilesWide >> 1) + (size_t)(x >> 1)) * 64 + ((y & 1) * 2 + (x & 1)) * 16;
+			for (int i = 0; i < 16; i++, from += 4) {
+				if (x >= w || y >= h) {
+					to[i] = 0;
+					continue;
+				}
+				const uint32_t low = (from[0] & 0xFF00FFu) + (from[1] & 0xFF00FFu) + (from[2] & 0xFF00FFu) + (from[3] & 0xFF00FFu) + 0x020002u;
+				const uint32_t high = (from[0] >> 8 & 0xFF00FFu) + (from[1] >> 8 & 0xFF00FFu) + (from[2] >> 8 & 0xFF00FFu) + (from[3] >> 8 & 0xFF00FFu) + 0x020002u;
+				to[i] = (low >> 2 & 0xFF00FFu) | (high >> 2 & 0xFF00FFu) << 8;
+			}
+		}
+	}
+}
+
 /* SMALLER TEXELS. A texel has four bytes, red << 24 | green << 16 | blue << 8 | alpha, the colour multiplied by the alpha. The shadow
    round a room (black that is more or less clear) needs only its alpha, a grey picture two bytes; the GPU gives the same colours for
    them, no draw is told. A covered picture in 5, 6 and 5 bits and any other in 4 bits each are not the same: the rest is spread
@@ -101,6 +124,19 @@ static inline int TileTexels_kind(const uint32_t *texels, size_t tilesWide, int 
 static inline int TileTexels_bytes(int kind)
 {
 	return kind == TILETEXELS_FULL ? 4 : kind == TILETEXELS_ALPHA ? 1 : 2;
+}
+
+/* A PICTURE THAT GAVE ITS TEXTURE UP WHILE IT WAS IN USE and is wanted again soon: two bytes a texel instead of four from now on. given:
+   the frame it gave it up (0: never), now: this one. The seven pictures of Alter's turning cloud and what stood round them had no
+   room together: each took the place of the one that came next, and one was made anew in every frame, 46 ms (Azahar, 64 MB, 2026-12-24) */
+#define TILETEXELS_SOON 300 /* frames */
+static inline int TileTexels_pushed(uint32_t given, uint32_t now)
+{
+	return given != 0 && now - given < TILETEXELS_SOON;
+}
+static inline int TileTexels_thrifty(int kind, uint32_t given, uint32_t now)
+{
+	return kind == TILETEXELS_FULL && TileTexels_pushed(given, now) ? TILETEXELS_SHORT : kind;
 }
 
 /* n whole tiles as that kind */

@@ -533,11 +533,10 @@ static void series_give(BitmapData *bd) { seriesGiven += bd->gpuSurface; }
    frame on they are surfaces at their first draw, never more of them than two frames need; the pictures are the CPU's at every
    frame, also when the game stops doing it, when it shows an old one again, and when it writes one pixel by pixel. In the last run
    it disposes of the old one before it makes the next: the next one still gets its surface, and none is given back */
-static int check_gfx_canvas_series(int argc, char **argv)
+static int series_run(const int W, const int H)
 {
-	(void)argc, (void)argv;
-	enum { W = 160, H = 120, FRAMES = 60, EACH = 2 };
-	static uint32_t want[FRAMES][W * H / 16]; static BitmapData *b[8];
+	enum { FRAMES = 60, EACH = 2, MOST = 640 * 480 / 16 };
+	static uint32_t want[FRAMES][MOST]; static BitmapData *b[8];
 	as3_gc_set_stack_base((const char *)testStackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;
 	Matrix one = {1, 0, 0, 1, 0, 0}; int bad = 0, late = 0;
 	BitmapData *sheet = b[1] = BitmapData_new(64, 64, true, 0);
@@ -578,10 +577,127 @@ static int check_gfx_canvas_series(int argc, char **argv)
 		}
 	}
 	Gpu_moveSurface = NULL, Gpu_releaseTexture = NULL;
-	printf("%d wrong pixels, %d pictures drawn on the CPU\n", bad, late);
-	if (bad || late) { return 1; }
+	printf("%dx%d: %d wrong pixels, %d pictures drawn on the CPU\n", W, H, bad, late);
+	return bad || late;
+}
+/* ... and large ones: one of 256 K pixels that nobody saw yet is drawn in parts (bitmap_sheet.h), which was decided first, so no canvas
+   of Death vs Monstars became a surface any more: 83 -> 29 % of its speed (Azahar, 64 MB, 2026-12-24) */
+static int check_gfx_canvas_series(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	if (series_run(160, 120) != 0 || series_run(640, 480) != 0) { return 1; }
 	printf("ok\n");
 	return 0;
+}
+
+/* @canvas_read (2026-12-24): what reads the pixels of a bitmap composed on the GPU gets what was drawn into it in this frame, for each
+   call that reads a source, into a CPU bitmap and into another such canvas. A copy through a mask read the pixels of the
+   frame before: the pages of How to Raise a Dragon had no text and half a picture where a mask is made on the CPU. The same after
+   the stage was drawn on in this frame, which made every such read fail; what the stage shows must stay right too. Such a canvas is read once and is then the CPU's: played early
+   and read back in every frame, Hack Slash Crawl's work was 51 ms and not 34 (Azahar, 64 MB) */
+static const char *const canvasReaders[] = {"copyPixels", "draw", "masked: source", "masked: mask", "copyChannel", "merge", "threshold", "paletteMap", "blur", "shadow",
+	"displacement: source", "displacement: map", "scroll", "colour matrix", "clone"};
+static void canvas_reader(int kind, BitmapData *to, BitmapData *canvas, BitmapData *plain)
+{
+	const Rectangle all = Rectangle_new(0, 0, 64, 64);
+	const Point at = Point_new(0, 0);
+	Matrix half = {0.5, 0, 0, 0.5, 3, 5};
+	static uint32_t table[256];
+	for (int i = 0; i < 256; i++) {
+		table[i] = (uint32_t)(255 - i) << 16;
+	}
+	switch (kind) {
+	case 0: BitmapData_copyPixels(to, canvas, all, at, true); break;
+	case 1: BitmapData_draw(to, canvas, &half, NULL, NULL, NULL, false); break;
+	case 2: BitmapData_copyPixelsMasked(to, canvas, all, at, plain, at, true); break;
+	case 3: BitmapData_copyPixelsMasked(to, plain, all, at, canvas, at, true); break;
+	case 4: BitmapData_copyChannel(to, canvas, all, at, 1, 4); break;
+	case 5: BitmapData_merge(to, canvas, all, at, 128, 64, 200, 256); break;
+	case 6: BitmapData_threshold(to, canvas, all, at, "==", 0xFFFF0000u, 0xFF00FF00u, 0xFFFFFFFFu, true); break;
+	case 7: BitmapData_paletteMap(to, canvas, all, at, table, 256, NULL, 0, NULL, 0, NULL, 0); break;
+	case 8: FilterNative_blur(to, canvas, all, at, 4, 4, 1); break;
+	case 9: FilterNative_shadow(to, canvas, all, at, 0x204060, 1, 4, 4, 2, 1, 3, 3, false, false, false); break;
+	case 10: FilterNative_displacement(to, canvas, all, at, plain, at, 1, 2, 8, 8, "clamp", 0, 0); break;
+	case 11: FilterNative_displacement(to, plain, all, at, canvas, at, 1, 2, 8, 8, "clamp", 0, 0); break;
+	case 12: BitmapData_scroll(canvas, 5, 7); BitmapData_copyPixels(to, canvas, all, at, true); break;
+	case 13: {
+		static const Number swap[20] = {0, 0, 1, 0, 9, 0, 0.5, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0};
+		BitmapData_applyColorMatrixFilter(to, canvas, all, at, swap);
+		break;
+	}
+	default: BitmapData_copyPixels(to, BitmapData_clone(canvas), all, at, true); break;
+	}
+}
+
+static int check_canvas_read(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	Gpu_autoSurfaces = true;
+	int bad = 0;
+	for (int kind = 0; kind < (int)(sizeof canvasReaders / sizeof canvasReaders[0]); kind++) {
+		for (int way = 0; way < 4; way++) {
+			const int into = way & 1, stage = way >> 1;
+			BitmapData *made[2] = {NULL, NULL}, *shown[2] = {NULL, NULL}, *canvas = NULL;
+			for (int gpu = 0; gpu < 2; gpu++) {
+				BitmapData *screen = shown[gpu] = BitmapData_new(64, 64, false, 0xFF000000u), *to = made[gpu] = BitmapData_new(64, 64, true, 0xFF101010u);
+				canvas = BitmapData_new(64, 64, true, 0);
+				BitmapData *plain = BitmapData_new(64, 64, true, 0);
+				BitmapData *other = BitmapData_new(64, 64, true, 0);
+				BitmapData_pixelsNow(other), BitmapData_pixelsNow(screen), BitmapData_pixelsNow(to), BitmapData_pixelsNow(canvas), BitmapData_pixelsNow(plain);
+				BitmapData_fillRect(plain, Rectangle_new(8, 8, 40, 40), 0xFF80C020u);
+				if (gpu != 0) {
+					canvas->gpuSurface = canvas->gpuSeed = canvas->gpuAuto = true;
+					to->gpuSurface = to->gpuSeed = to->gpuAuto = into != 0;
+					other->gpuSurface = other->gpuSeed = other->gpuAuto = true;
+				}
+				for (int f = stage != 0 ? 2 : 0; f < 3; f++) { /* (another picture in each frame; after the stage a canvas of this frame: one refused before is the CPU's for good) */
+					Gpu_beginFrame(screen);
+					Gpu_recording = gpu != 0;
+					if (stage != 0) {
+						BitmapData_fillRect(screen, Rectangle_new(0, 0, 64, 64), 0xFF303030u);
+						BitmapData_fillRect(other, Rectangle_new(0, 0, 64, 64), 0xFF00A000u + (uint32_t)f);
+						BitmapData_copyPixels(screen, other, Rectangle_new(0, 0, 20, 64), Point_new(3, 0), false);
+					}
+					BitmapData_fillRect(to, Rectangle_new(0, 0, 64, 64), 0xFF101010u);
+					BitmapData_fillRect(canvas, Rectangle_new(0, 0, 64, 64), 0);
+					BitmapData_fillRect(canvas, Rectangle_new(4 + f * 9, 6, 30, 44), 0xFFFF0000u);
+					BitmapData_fillRect(canvas, Rectangle_new(12, 20 + f * 5, 40, 12), 0xFF2040C0u);
+					canvas_reader(kind, to, canvas, plain);
+					if (stage != 0) {
+						BitmapData_copyPixels(screen, to, Rectangle_new(0, 0, 30, 64), Point_new(30, 0), false);
+					}
+					if (f == 2 && stage == 0) {
+						(void)BitmapData_getPixel32(to, 0, 0); /* (brought back) */
+					}
+					Gpu_recording = false;
+					Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+				}
+			}
+			if (stage != 0 && into == 0 && kind >= 2 && canvas->gpuSurface) { /* (a canvas written into was played for already) */
+				printf("%s: read back in every frame\n", canvasReaders[kind]);
+				bad++;
+			}
+			int differ = 0;
+			for (int y = 0; y < 64; y++) {
+				for (int x = 0; x < 64; x++) {
+					differ += stage == 0 ? BitmapData_getPixel32(made[0], x, y) != BitmapData_getPixel32(made[1], x, y) :
+						BitmapData_getPixel32(shown[0], x, y) != BitmapData_getPixel32(shown[1], x, y);
+				}
+			}
+			if (differ != 0) {
+				printf("%s into %s%s: %d pixels are not the CPU's\n", canvasReaders[kind], into != 0 ? "a canvas" : "a CPU bitmap",
+					stage != 0 ? " after the stage" : "", differ);
+				bad++;
+			}
+		}
+	}
+	Gpu_autoSurfaces = false;
+	printf("%s\n", bad != 0 ? "wrong" : "ok");
+	return bad != 0;
 }
 
 /* @gfx_surface_alias: flash.c a whole copy of a GPU surface */
