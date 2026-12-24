@@ -19,7 +19,7 @@ package
 			trace(t.width, t.height, t.text == "", t.defaultTextFormat.font, t.defaultTextFormat.size, t.numLines);
 			t.defaultTextFormat = new TextFormat("system", 8, 0xFFFFFF);
 			t.text = "AB\nC";
-			trace(t.text.length, t.text.charCodeAt(2), t.numLines, t.getLineText(0), t.getLineText(1), t.getLineOffset(1));
+			trace(t.text.length, t.text.charCodeAt(2), t.numLines, t.getLineText(0).split("\r").join("|"), t.getLineText(1), t.getLineOffset(1));
 			var one:TextField = new TextField();
 			one.defaultTextFormat = new TextFormat("system", 8);
 			one.text = "A";
@@ -39,7 +39,7 @@ package
 			trace(w.numLines > 1, w.textWidth <= w.width - 4, w.getLineText(0).charAt(0), w.getLineText(w.numLines - 1).length > 0);
 			var joined:String = "";
 			for (var i:int = 0; i < w.numLines; i++)
-				joined += (i > 0 ? " " : "") + w.getLineText(i);
+				joined += w.getLineText(i); // (each with the space it broke at: T_TextFlashValues)
 			trace(joined == w.text);
 
 			// the number of the text's picture stays while nothing that shows changes, and is another one after each change

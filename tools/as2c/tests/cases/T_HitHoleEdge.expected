@@ -1,0 +1,5 @@
+hole true false false true false true true false
+bitmap 00001111110 01111110000
+scaled 00001111110 01111110000
+box 00111111100 00111111100
+line false true true true false

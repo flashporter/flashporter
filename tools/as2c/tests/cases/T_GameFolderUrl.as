@@ -22,6 +22,7 @@ package
 			var stage:Stage = new Stage(320, 200);
 			var log:Array = [];
 			var me:Sprite = new Sprite();
+			stage.addChild(me); // (off the stage loaderInfo is null: T_LoaderInfoOffStage)
 			var url:String = me.loaderInfo.url;
 			var folder:String = url.substring(0, url.lastIndexOf("/") + 1);
 			trace(folder);

@@ -27,6 +27,7 @@ package flash.text
 	import flash.geom.ColorTransform;
 	import flash.geom.Matrix;
 	import flash.geom.Point;
+	import flash.geom.Rectangle;
 
 	public class TextField extends InteractiveObject
 	{
@@ -48,11 +49,11 @@ package flash.text
 		public var mouseWheelEnabled:Boolean = true;
 		public var alwaysShowSelection:Boolean = false;
 		public var useRichTextClipboard:Boolean = false;
-		public var scrollH:int = 0;
 
 		private var _text:String = "";
 		private var _sheet:StyleSheet;
 		private var _html:String; // the htmlText the text was made from, null when it was set in another way
+		private var _read:HtmlRead; // the HTML the text and its formats are exactly from; null once either changed
 		private var _format:TextFormat;
 		private var _default:TextFormat;
 		// _format is a copy of _default not changed since: setting the text needs no new copy (a game
@@ -64,6 +65,7 @@ package flash.text
 		private var _width:Number = 100;
 		private var _height:Number = 100;
 		private var _scrollV:int = 1;
+		private var _scrollH:int = 0;
 		private var _lines:Array;   // [start, length, width] per line, null when the text changed; with
 		                            // _runs also [height, ascent, descent, leading]
 		// the parts of the text with their own format: null when _format is the whole text's; else
@@ -78,6 +80,10 @@ package flash.text
 		{
 			super();
 			_default = new TextFormat("Times New Roman", 12, 0, false, false, false, "", "", "left", 0, 0, 0, 0);
+			_default.blockIndent = 0;
+			_default.letterSpacing = 0;
+			_default.kerning = false;
+			_default.bullet = false;
 			_format = _default.copy();
 			// the platform sends a key event to stage.focus when it is set (platform/flash/flash_port.c):
 			// an INPUT field that has it edits its text here
@@ -102,6 +108,7 @@ package flash.text
 			_height = t._height;
 			x = t.x;
 			y = t.y;
+			_read = null;
 			_text = t._text;
 			_selBegin = _selEnd = t._selEnd;
 			_default = t._default.copy();
@@ -131,6 +138,7 @@ package flash.text
 				throw new TypeError("Error #2007: Parameter format must be non-null.", 2007);
 			_default = _default.copy();
 			_default.mergeFrom(f);
+			_read = null;
 			if (_text.length == 0) {
 				_format = _default.copy();
 				_formatIsDefault = true;
@@ -148,6 +156,7 @@ package flash.text
 		{
 			if (format == null)
 				throw new TypeError("Error #2007: Parameter format must be non-null.", 2007);
+			_read = null;
 			var n:int = _text.length;
 			if (beginIndex >= 0 && endIndex < 0)
 				endIndex = beginIndex + 1; /* as Flash: beginIndex alone is that one character */
@@ -182,6 +191,8 @@ package flash.text
 
 		public function getTextFormat(beginIndex:int = -1, endIndex:int = -1):TextFormat
 		{
+			if (_text.length == 0)
+				return new TextFormat(); // no character has a format: all null (OpenFL's test_getTextFormat, which Adobe AIR runs as well)
 			if (_runs == null)
 				return _format.copy();
 			var n:int = _text.length;
@@ -316,6 +327,7 @@ package flash.text
 		// left: the whole text's format, _runs null.
 		private function setRuns(runs:Array):void
 		{
+			_read = null;
 			var length:int = _text.length;
 			var out:Array = [];
 			for (var r:int = 0; r < runs.length; r++) {
@@ -370,6 +382,7 @@ package flash.text
 			if (value == null)
 				throw new TypeError("Error #2007: Parameter text must be non-null.", 2007);
 			_html = null;
+			_read = null;
 			var cr:String = toCR(value);
 			// the same text in the default format: nothing changes, the lines stay laid out. Flixel's FlxText and
 			// the games set their text every frame; each set laid it out again, character by character (Kingdom:
@@ -378,8 +391,8 @@ package flash.text
 				return;
 			_text = cr;
 			_scrollV = 1; /* a new text starts at its top (an old scroll position showed nothing) */
-			scrollH = 0;
-			_selBegin = _selEnd = cr.length;
+			_scrollH = 0;
+			_selBegin = _selEnd = 0; /* the caret at its start (measured on Adobe AIR: OpenFL's TextFieldTest.hx) */
 			if (!_formatIsDefault) {
 				_format = _default.copy();
 				_formatIsDefault = true;
@@ -392,6 +405,7 @@ package flash.text
 		public function appendText(newText:String):void
 		{
 			_html = null;
+			_read = null;
 			_text += toCR(newText);
 			_selBegin = _selEnd = _text.length;
 			_lines = null;
@@ -416,12 +430,22 @@ package flash.text
 		public function replaceText(beginIndex:int, endIndex:int, newText:String):void
 		{
 			noSheet();
+			if (endIndex < beginIndex)
+				return; /* (substring gave the part between them twice) */
+			newText = toCR(newText);
 			_html = null;
+			_read = null;
 			_text = _text.substring(0, beginIndex) + newText + _text.substring(endIndex);
 			spliceRuns(beginIndex, endIndex, newText.length);
 			_scrollV = 1;
-			scrollH = 0;
-			_selBegin = _selEnd = _text.length;
+			_scrollH = 0;
+			// the caret after the new text; an input field that has the focus keeps its selection (recorded in Adobe AIR: swf2es)
+			if (type != "input" || stage == null || stage.focus != this) {
+				_selBegin = _selEnd = Math.min(Math.max(0, beginIndex) + newText.length, _text.length);
+			} else {
+				_selBegin = Math.min(_selBegin, _text.length);
+				_selEnd = Math.min(_selEnd, _text.length);
+			}
 			_lines = null;
 			autoSizeNow();
 		}
@@ -435,10 +459,24 @@ package flash.text
 		{
 			if (_sheet != null && _html != null)
 				return _html;
+			if (_read == null)
+				return toldHtml();
+			if (_multiline) {
+				if (_read.told == null)
+					_read.told = toldHtml();
+				return _read.told;
+			}
+			if (_read.toldLine == null)
+				_read.toldLine = toldHtml();
+			return _read.toldLine;
+		}
+
+		private function toldHtml():String
+		{
 			if (_runs != null)
 				return htmlRuns();
 			if (!multiline || _text.length == 0)
-				return _text;
+				return _text.search(/[&<>]/) < 0 ? _text : TextHtml.escape(_text); /* (htmlText += read its < as a tag) */
 			return TextHtml.toHtml(_text, _format.align);
 		}
 
@@ -450,8 +488,15 @@ package flash.text
 		// can have a style; display "none" leaves out what is in the tag, "block" puts it on lines of its own.
 		public function set htmlText(value:String):void
 		{
+			var was:String = _text, from:int = _selBegin, to:int = _selEnd;
 			readHtml(value);
 			_html = value;
+			if (_text != was) {
+				_selBegin = _selEnd = _text.length; /* (here at its end, as Adobe AIR does) */
+			} else {
+				_selBegin = from; /* the same text again keeps what is selected (recorded in Adobe AIR: swf2es) */
+				_selEnd = to;
+			}
 		}
 
 		public function get styleSheet():StyleSheet { return _sheet; }
@@ -482,6 +527,22 @@ package flash.text
 		}
 
 		private function readHtml(value:String):void
+		{
+			// with a style sheet it is read each time (its styles may have changed)
+			var read:HtmlRead = _sheet == null ? HtmlRead.find(value, _default) : null;
+			if (read == null) {
+				read = parsed(value);
+				if (_sheet == null)
+					read.keep();
+			}
+			if (read.parts != null)
+				htmlParts(read.out, read.parts);
+			else
+				htmlWhole(read.out, read.tags);
+			_read = _sheet == null ? read : null;
+		}
+
+		private function parsed(value:String):HtmlRead
 		{
 			var out:String = "";
 			var i:int = 0;
@@ -519,7 +580,7 @@ package flash.text
 				} else if (ch == "&") {
 					var semi:int = value.indexOf(";", i);
 					var ent:String = semi > i ? value.substring(i + 1, semi) : "";
-					var rep:String = ent == "lt" ? "<" : ent == "gt" ? ">" : ent == "amp" ? "&" : ent == "quot" ? "\"" : ent == "apos" ? "'" : ent == "nbsp" ? " " : null;
+					var rep:String = TextHtml.entity(ent);
 					if (rep != null) {
 						out = htmlChar(out, rep, cur, parts);
 						i = semi + 1;
@@ -536,11 +597,20 @@ package flash.text
 				out = out.substring(0, out.length - 1);
 			while (parts.length > 1 && int(parts[parts.length - 1][0]) >= out.length)
 				parts.pop();
-			if (parts.length > 1) {
-				htmlParts(out, parts);
-				return;
-			}
-			var tags:TextFormat = parts.length == 1 ? TextFormat(parts[0][1]) : cur;
+			var read:HtmlRead = new HtmlRead();
+			read.value = value;
+			read.base = _default;
+			read.out = out;
+			if (parts.length > 1)
+				read.parts = parts;
+			else
+				read.tags = parts.length == 1 ? TextFormat(parts[0][1]) : cur;
+			return read;
+		}
+
+		// htmlText in one format: the default one with its tags over it
+		private function htmlWhole(out:String, tags:TextFormat):void
+		{
 			// the same text in the same format: nothing changes (a game sets htmlText every frame, as text)
 			var target:TextFormat = _default.copy();
 			target.mergeFrom(tags);
@@ -773,6 +843,8 @@ package flash.text
 			return stop < 0 ? raw.substring(p) : raw.substring(p, stop);
 		}
 
+		override protected function tabByItself():Boolean { return type == TextFieldType.INPUT; }
+
 		public function get length():int
 		{
 			return _text.length;
@@ -788,6 +860,7 @@ package flash.text
 			// the default format's color too, as Flash (and Ruffle) do: text set later keeps it. tf.textColor = c;
 			// tf.text = "..." drew the text black and read textColor back as 0 (audit TEXTFIELD O4)
 			_default = _default.copy();
+			_read = null;
 			_default.color = value;
 			_format.color = value;
 			_formatIsDefault = false;
@@ -983,6 +1056,10 @@ package flash.text
 		{
 			if (_lines != null)
 				return _lines;
+			if (_read != null && _read.lines != null && _read.width == _width && _read.wrapped == _wordWrap) {
+				_lines = _read.lines;
+				return _lines;
+			}
 			_lines = [];
 			var maxW:Number = _width - 4;
 			var paragraphs:Array = _text.split("\r");
@@ -1021,6 +1098,11 @@ package flash.text
 			if (_runs != null)
 				for (var k:int = 0; k < _lines.length; k++)
 					lineBox(_lines[k]);
+			if (_read != null) {
+				_read.lines = _lines;
+				_read.width = _width;
+				_read.wrapped = _wordWrap;
+			}
 			return _lines;
 		}
 
@@ -1072,7 +1154,8 @@ package flash.text
 			var lines:Array = layout();
 			if (lineIndex < 0 || lineIndex >= lines.length)
 				throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
-			return _text.substr(lines[lineIndex][0], lines[lineIndex][1]);
+			// up to where the next line begins: with the line end, or the spaces a wrapped line broke at
+			return _text.substring(lines[lineIndex][0], lineIndex + 1 < lines.length ? lines[lineIndex + 1][0] : _text.length);
 		}
 
 		public function getLineLength(lineIndex:int):int
@@ -1090,11 +1173,88 @@ package flash.text
 
 		public function getLineIndexOfChar(charIndex:int):int
 		{
+			if (charIndex >= _text.length)
+				return -1;
 			var lines:Array = layout();
 			for (var i:int = lines.length - 1; i >= 0; i--)
 				if (charIndex >= lines[i][0])
 					return i;
 			return -1;
+		}
+
+		// ---- the characters and their places: which rules hold at the edges is OpenFL's (openfl.text.TextField, MIT,
+		// docs/OPENFL_LICENSE.txt), measured with this field's own layout ----
+
+		// the box of a character in the unscrolled field; null for a line end and for a character that is not there
+		public function getCharBoundaries(charIndex:int):Rectangle
+		{
+			if (charIndex < 0 || charIndex >= _text.length || _text.charAt(charIndex) == "\r")
+				return null;
+			var lines:Array = layout();
+			var row:int = getLineIndexOfChar(charIndex);
+			var line:Array = lines[row];
+			var f:TextFormat = formatAt(charIndex);
+			var tall:int = _runs == null ? TextRender.ascent(fontName(), fontSize()) + TextRender.descent(fontName(), fontSize()) :
+				int(line[4]) + int(line[5]);
+			return new Rectangle(lineX(line[2], line[0]) + widthRange(line[0], charIndex), 2 + rowTop(lines, row), charWidth(charIndex, f), tall);
+		}
+
+		// the character under a point of the field as it is scrolled now, -1 where there is none
+		public function getCharIndexAtPoint(x:Number, y:Number):int
+		{
+			var row:int = getLineIndexAtPoint(x, y);
+			if (row < 0)
+				return -1;
+			var line:Array = layout()[row];
+			var from:int = line[0], to:int = from + int(line[1]);
+			var right:Number = lineX(line[2], from) - scrollH;
+			if (x < right)
+				return -1;
+			for (var i:int = from; i < to; i++) {
+				right += charWidth(i, formatAt(i));
+				if (x < right)
+					return i;
+			}
+			return -1;
+		}
+
+		// the line under a point of the field as it is scrolled now, however long the line is; -1 below the last one and
+		// outside the field
+		public function getLineIndexAtPoint(x:Number, y:Number):int
+		{
+			if (x <= 2 || x > _width || y <= 2 || y > _height)
+				return -1;
+			var lines:Array = layout();
+			var bottom:Number = 2;
+			for (var row:int = _scrollV - 1; row < lines.length; row++) {
+				bottom += rowHeight(lines, row);
+				if (y < bottom)
+					return row;
+			}
+			return -1;
+		}
+
+		// a paragraph is what lies between two line ends of the text; the place after the last character belongs to the last one
+		public function getFirstCharInParagraph(charIndex:int):int
+		{
+			if (charIndex < 0 || charIndex > _text.length)
+				return -1;
+			return charIndex == 0 ? 0 : _text.lastIndexOf("\r", charIndex - 1) + 1;
+		}
+
+		// with its line end; asked for the place after the last character that place counts as one too
+		public function getParagraphLength(charIndex:int):int
+		{
+			var start:int = getFirstCharInParagraph(charIndex);
+			if (start < 0)
+				return -1;
+			var end:int = _text.indexOf("\r", charIndex);
+			return charIndex == _text.length || end >= 0 ? (end < 0 ? _text.length : end) + 1 - start : _text.length - start;
+		}
+
+		private function charWidth(index:int, f:TextFormat):int
+		{
+			return TextRender.advance(f.font, sizeOf(f), _text.charCodeAt(index)) + spacingOf(f);
 		}
 
 		public function get scrollV():int
@@ -1130,6 +1290,16 @@ package flash.text
 			return Math.min(numLines, _scrollV + visible - 1);
 		}
 
+		public function get scrollH():int
+		{
+			return _scrollH;
+		}
+
+		public function set scrollH(value:int):void
+		{
+			_scrollH = Math.max(0, Math.min(value, maxScrollH));
+		}
+
 		public function get maxScrollH():int
 		{
 			return Math.max(0, int(textWidth + 4 - _width));
@@ -1146,6 +1316,24 @@ package flash.text
 		public function get selectionBeginIndex():int { return _selBegin < _selEnd ? _selBegin : _selEnd; }
 		public function get selectionEndIndex():int { return _selBegin < _selEnd ? _selEnd : _selBegin; }
 		public function get caretIndex():int { return _selEnd; }
+
+		public function get selectedText():String { return _text.substring(selectionBeginIndex, selectionEndIndex); }
+
+		// the selection becomes value, the caret goes after it (nothing selected: value goes in at the caret)
+		public function replaceSelectedText(value:String):void
+		{
+			if (value == null)
+				throw new TypeError("Error #2007: Parameter value must be non-null.", 2007);
+			var b:int = selectionBeginIndex, e:int = selectionEndIndex;
+			value = toCR(value);
+			_html = null;
+			_text = _text.substring(0, b) + value + _text.substring(e);
+			spliceRuns(b, e, value.length);
+			_selBegin = _selEnd = b + value.length;
+			_lines = null;
+			autoSizeNow();
+			ensureCaretVisible();
+		}
 
 		// ---- input (type INPUT, with the stage's focus) ------------------------------------------
 		// the platform sends a key event to stage.focus (platform/flash/flash_port.c key_event)
@@ -1231,10 +1419,10 @@ package flash.text
 			// the same sideways: the caret stays inside the field's width
 			var caretX:Number = widthRange(line[0], selectionEndIndex);
 			var w:int = int(_width) - 4;
-			if (caretX < scrollH)
-				scrollH = int(caretX);
-			else if (w > 0 && caretX > scrollH + w)
-				scrollH = int(caretX - w);
+			if (caretX < _scrollH)
+				_scrollH = int(caretX);
+			else if (w > 0 && caretX > _scrollH + w)
+				_scrollH = int(caretX - w);
 		}
 
 		// the caret's place in the field (x: the line's left edge plus its text before the caret)
@@ -1252,7 +1440,13 @@ package flash.text
 				2 + rowTop(lines, row) + rowHeight(lines, row) / 2);
 		}
 
-		// the character place nearest to a point of the field (the caret after a click)
+		// the same for a click: indexAt counts from the text's top left corner, the field shows it scrolled
+		private function indexUnder(x:Number, y:Number):int
+		{
+			return indexAt(x + scrollH, y + rowTop(layout(), _scrollV - 1));
+		}
+
+		// the character place nearest to a point of the unscrolled field (the caret after a click)
 		private function indexAt(x:Number, y:Number):int
 		{
 			var lines:Array = layout();
@@ -1292,7 +1486,7 @@ package flash.text
 			if (type == TextFieldType.INPUT)
 				stage.focus = this; // as Flash: a click on an input field focuses it
 			if (selectable || type == TextFieldType.INPUT) {
-				_selBegin = _selEnd = _anchor = indexAt(e.localX, e.localY);
+				_selBegin = _selEnd = _anchor = indexUnder(e.localX, e.localY);
 				_dragging = true;
 				ensureCaretVisible();
 			} else {
@@ -1307,7 +1501,7 @@ package flash.text
 			if (!_dragging || !e.buttonDown)
 				return;
 			_selBegin = _anchor;
-			_selEnd = indexAt(e.localX, e.localY);
+			_selEnd = indexUnder(e.localX, e.localY);
 			ensureCaretVisible();
 		}
 
@@ -1372,6 +1566,7 @@ package flash.text
 				}
 			}
 			_html = null;
+			_read = null;
 			_text = _text.substring(0, b) + _text.substring(e);
 			spliceRuns(b, e, 0);
 			_selBegin = _selEnd = b;
@@ -1406,6 +1601,7 @@ package flash.text
 			if (!dispatchEvent(new TextEvent(TextEvent.TEXT_INPUT, false, true, ch)))
 				return;
 			_html = null;
+			_read = null;
 			_text = _text.substring(0, b) + ch + _text.substring(e);
 			spliceRuns(b, e, ch.length);
 			_selBegin = _selEnd = b + ch.length;
@@ -1457,12 +1653,12 @@ package flash.text
 			var f:TextFormat = _format, w:TextFormat = _was, b:Array = _wasBox, lines:Array = layout();
 			var flags:int = (background ? 1 : 0) + (border ? 2 : 0) + (displayAsPassword ? 4 : 0);
 			if (w != null && lines == _wasLines && f.font == w.font && f.size == w.size && f.color == w.color && f.align == w.align &&
-					f.leading == w.leading && b[0] == _width && b[1] == _height && b[2] == _scrollV && b[3] == scrollH && b[4] == flags &&
+					f.leading == w.leading && b[0] == _width && b[1] == _height && b[2] == _scrollV && b[3] == _scrollH && b[4] == flags &&
 					b[5] == backgroundColor && b[6] == borderColor)
 				return _look;
 			_wasLines = lines;
 			_was = f.copy();
-			_wasBox = [_width, _height, _scrollV, scrollH, flags, backgroundColor, borderColor];
+			_wasBox = [_width, _height, _scrollV, _scrollH, flags, backgroundColor, borderColor];
 			_look = (_look + 1) & 0x3FFFFFFF; // (-1 means: no cache)
 			return _look;
 		}
@@ -1499,7 +1695,7 @@ package flash.text
 				var s:String = _text.substr(lines[i][0], lines[i][1]);
 				if (displayAsPassword)
 					s = new Array(s.length + 1).join("*");
-				TextRender.drawText(target, fontName(), fontSize(), s, lineX(lines[i][2], lines[i][0]) - scrollH, y, color,
+				TextRender.drawText(target, fontName(), fontSize(), s, lineX(lines[i][2], lines[i][0]) - _scrollH, y, color,
 					m.a, m.b, m.c, m.d, m.tx, m.ty, rm, gm, bm, am, ro, go, bo, ao);
 			}
 		}
@@ -1513,7 +1709,7 @@ package flash.text
 				if (top > _height)
 					break;
 				var line:Array = lines[i];
-				var x:Number = lineX(line[2], line[0]) - scrollH;
+				var x:Number = lineX(line[2], line[0]) - _scrollH;
 				var from:int = line[0];
 				var to:int = from + int(line[1]);
 				var r:int = runAt(from);

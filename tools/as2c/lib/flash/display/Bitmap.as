@@ -8,56 +8,66 @@ package flash.display
 
 	public class Bitmap extends DisplayObject
 	{
-		public var bitmapData:BitmapData;
+		private var _bitmapData:BitmapData;
 		public var pixelSnapping:String;
 		public var smoothing:Boolean;
 
 		public function Bitmap(bitmapData:BitmapData = null, pixelSnapping:String = "auto", smoothing:Boolean = false)
 		{
 			super();
-			this.bitmapData = bitmapData;
+			_bitmapData = bitmapData;
 			this.pixelSnapping = pixelSnapping;
 			this.smoothing = smoothing;
 			if (bitmapData != null)
 				GraphicsRaster.stageBitmap(bitmapData);
 		}
 
+		public function get bitmapData():BitmapData { return _bitmapData; }
+
+		// Flash: a picture that is set, also the same one again, takes smoothing off (OpenFL's test_smoothing, which Adobe AIR
+		// runs as well); a game that wants it sets it after
+		public function set bitmapData(value:BitmapData):void
+		{
+			_bitmapData = value;
+			smoothing = false;
+		}
+
 		override public function contentRect():Array
 		{
-			return bitmapData == null ? null : [0, 0, bitmapData.width, bitmapData.height];
+			return _bitmapData == null ? null : [0, 0, _bitmapData.width, _bitmapData.height];
 		}
 
 		// contentRect without its Array (bounds are asked every frame; audit SINIR_METIN_SES, 2026-11-26)
 		override public function contentBox():Boolean
 		{
-			if (bitmapData == null)
+			if (_bitmapData == null)
 				return false;
 			boxL = 0;
 			boxT = 0;
-			boxR = bitmapData.width;
-			boxB = bitmapData.height;
+			boxR = _bitmapData.width;
+			boxB = _bitmapData.height;
 			return true;
 		}
 
 		// (a transparent one can change at any time: only what can have no hole)
 		override public function solidRect():Array
 		{
-			return bitmapData == null || bitmapData.transparent ? null : contentRect();
+			return _bitmapData == null || _bitmapData.transparent ? null : contentRect();
 		}
 
 		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
-			if (bitmapData == null)
+			if (_bitmapData == null)
 				return;
-			target.draw(bitmapData, m, ct, drawBlend(), null, smoothing);
+			target.draw(_bitmapData, m, ct, drawBlend(), null, smoothing);
 		}
 
 		// a picture while its BitmapData's pixels stay the same (NativePicture.gen changes on every write)
 		override public function sigOf(h:Number):Number
 		{
-			if (bitmapData != null)
-				h = h * 0.97 + NativePicture.gen(bitmapData) * 1.13 + bitmapData.width * 3.7 +
-					bitmapData.height * 5.3 + (smoothing ? 17.0 : 0.0);
+			if (_bitmapData != null)
+				h = h * 0.97 + NativePicture.gen(_bitmapData) * 1.13 + _bitmapData.width * 3.7 +
+					_bitmapData.height * 5.3 + (smoothing ? 17.0 : 0.0);
 			return sigBase(h);
 		}
 	}

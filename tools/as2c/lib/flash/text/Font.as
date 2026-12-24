@@ -7,11 +7,16 @@ package flash.text
 		private static var registered:Array = [];
 
 		public var fontName:String;
-		public var fontStyle:String = "regular";
-		public var fontType:String = "embedded";
+		public var fontStyle:String;
+		public var fontType:String;
 
 		public function Font()
 		{
+			// a font of the program's own (a class that extends Font); a plain new Font() is no font: both are null
+			if (Object(this).constructor != Font) {
+				fontStyle = "regular";
+				fontType = "embedded";
+			}
 		}
 
 		public static function enumerateFonts(enumerateDeviceFonts:Boolean = false):Array

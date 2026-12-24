@@ -1,0 +1,32 @@
+focusOut 1 root target old2 other new2 focus new2
+focusOut 1 old1 target old2 other new2 focus new2
+focusOut 2 old2 target old2 other new2 focus new2
+focusOut 3 old1 target old2 other new2 focus new2
+focusOut 3 root target old2 other new2 focus new2
+focusIn 1 root target new2 other old2 focus new2
+focusIn 1 new1 target new2 other old2 focus new2
+focusIn 2 new2 target new2 other old2 focus new2
+focusIn 3 new1 target new2 other old2 focus new2
+focusIn 3 root target new2 other old2 focus new2
+the same again
+nobody
+focusOut 1 root target new2 other null focus null
+focusOut 1 new1 target new2 other null focus null
+focusOut 2 new2 target new2 other null focus null
+focusOut 3 new1 target new2 other null focus null
+focusOut 3 root target new2 other null focus null
+focusIn 2 field target field other null focus field
+true
+null
+false -1
+true
+false 1
+false
+true 2
+0 202
+2027 0
+true
+false
+true
+false
+copy cut paste selectAll tabChildrenChange

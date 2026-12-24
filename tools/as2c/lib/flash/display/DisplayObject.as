@@ -33,9 +33,16 @@ package flash.display
 		public var y:Number = 0;
 		public var scaleX:Number = 1;
 		public var scaleY:Number = 1;
-		public var alpha:Number = 1;
+		private var _alpha:Number = 1;
+		public function get alpha():Number { return _alpha; }
+		// Flash keeps it in 1/256ths, cut towards 0 (Flash Player 32: 0.732 reads 0.73046875), so a fade by small
+		// steps goes at Flash's pace; NaN is 0
+		public function set alpha(value:Number):void { _alpha = int(value * 256) / 256; }
 		public var visible:Boolean = true;
-		public var cacheAsBitmap:Boolean = false;
+		private var _cacheAsBitmap:Boolean = false;
+		// (an object with filters is always cached: it reads true, and what was set comes back when they go)
+		public function get cacheAsBitmap():Boolean { return _cacheAsBitmap || ownFilters.length > 0; }
+		public function set cacheAsBitmap(value:Boolean):void { _cacheAsBitmap = value; }
 		// ADAPTATION: the 3D picture. A game's port/ may say how deep a child of a container lies (-1 out of the screen .. 0 on it ..
 		// 1 far behind it: flash.h Stereo_enter); all that is in it goes there. NaN: where its container is
 		public var stereoDepth:Number = NaN;
@@ -49,8 +56,13 @@ package flash.display
 			if (_mask != null && _mask._maskOwner == this)
 				_mask._maskOwner = null;
 			_mask = value;
-			if (value != null)
-				value._maskOwner = this;
+			if (value == null)
+				return;
+			// a mask masks one object: the one it masked before has none now (OpenFL's test_mask, which Adobe AIR runs as well)
+			var before:DisplayObject = value._maskOwner;
+			if (before != null && before != this && before._mask == value)
+				before._mask = null;
+			value._maskOwner = this;
 		}
 		private var _maskLayer:Boolean = false;
 		// a mask layer of a SWF's timeline (SwfClip, clipDepth): Flash never draws it, also in a frame where nothing
@@ -109,11 +121,11 @@ package flash.display
 				if (sigBad)
 					return h;
 			}
-			if (!selfFilter && filters.length > 0) {
+			if (!selfFilter && ownFilters.length > 0) {
 				// a filtered child is its own picture too: the filters' complete keys say what it paints
-				h = h * 0.97 + filters.length * 1.3;
-				for (var fi:int = 0; fi < filters.length; fi++) {
-					var bf:BitmapFilter = filters[fi] as BitmapFilter;
+				h = h * 0.97 + ownFilters.length * 1.3;
+				for (var fi:int = 0; fi < ownFilters.length; fi++) {
+					var bf:BitmapFilter = ownFilters[fi] as BitmapFilter;
 					if (bf == null) {
 						sigBad = true;
 						return h;
@@ -152,8 +164,8 @@ package flash.display
 			scrollRect = null;
 			cacheAsBitmap = false;
 			mask = null;
-			if (filters.length > 0)
-				filters = [];
+			if (ownFilters.length > 0)
+				ownFilters = [];
 			_filterLocSeen = NaN;
 		}
 
@@ -281,6 +293,8 @@ package flash.display
 			for (var o:DisplayObject = this; o != null; o = o._parent)
 				if (o.loadedBy != null)
 					return o.loadedBy; // (what is in a loaded SWF has the SWF's)
+			if (stage == null)
+				return null; // Flash: only what is on the stage has one (OpenFL's test_loaderInfo, which Adobe AIR runs as well)
 			if (_swfInfo == null)
 				_swfInfo = new LoaderInfo();
 			return _swfInfo;
@@ -486,7 +500,24 @@ package flash.display
 		// ADAPTATION: a Shader as the blend mode (Pixel Bender) is not run on the console and there is
 		// no blendShader getter: the value is dropped; it draws as BlendMode.NORMAL.
 		public function set blendShader(value:Shader):void { blendMode = "shader"; }
-		public var filters:Array = [];
+		// the filters as they were when they were set. Flash gives and takes copies: a filter that is changed afterwards, or a list that
+		// is, shows only when it is set again (OpenFL's test_filters and test_cacheAsBitmap, which Adobe AIR runs as well)
+		public var ownFilters:Array = [];
+
+		public function get filters():Array { return copyFilters(ownFilters); }
+
+		public function set filters(value:Array):void { ownFilters = value == null ? [] : copyFilters(value); }
+
+		private static function copyFilters(from:Array):Array
+		{
+			var out:Array = [];
+			for (var i:int = 0; i < from.length; i++) {
+				var f:BitmapFilter = from[i] as BitmapFilter;
+				out.push(f != null ? f.clone() : from[i]);
+			}
+			return out;
+		}
+
 		public var scrollRect:Rectangle;
 		public var opaqueBackground:Object;
 		public var accessibilityProperties:Object;
@@ -496,6 +527,17 @@ package flash.display
 		public var rotationY:Number = 0;
 		public var rotationZ:Number = 0;
 		public var scale9Grid:Rectangle;
+
+		// the object's own drawing as it is shown: with a scale9Grid its corners keep their size and its edges stretch one way
+		// only, however the object is scaled (its parents' scales still count). Not for a mask or a turned object, as in Flash
+		// (OpenFL's CairoGraphics). ADAPTATION: a picture that came from a SWF's library is stretched whole, and so is a
+		// bitmap or a gradient that fills the drawing
+		protected final function sliced(g:Graphics):Graphics
+		{
+			if (scale9Grid == null || (scaleX == 1 && scaleY == 1) || scaleX == 0 || scaleY == 0 || Math.abs(_rotation) >= 0.02 || isMaskObject())
+				return g;
+			return g.slicedFor(scale9Grid, scaleX, scaleY);
+		}
 
 		public function get parent():DisplayObjectContainer
 		{
@@ -751,12 +793,16 @@ package flash.display
 
 		public function localToGlobal(point:Point):Point
 		{
+			if (point == null)
+				throw new TypeError("Error #2007: Parameter point must be non-null.", 2007);
 			concatenatedNow();
 			return new Point(cA * point.x + cC * point.y + cX, cB * point.x + cD * point.y + cY);
 		}
 
 		public function globalToLocal(point:Point):Point
 		{
+			if (point == null)
+				throw new TypeError("Error #2007: Parameter point must be non-null.", 2007);
 			concatenatedNow();
 			invertInto(cA, cB, cC, cD, cX, cY);
 			return new Point(iA * point.x + iC * point.y + iX, iB * point.x + iD * point.y + iY);
@@ -908,20 +954,29 @@ package flash.display
 			return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
 		}
 
+		// boundsMeasure for the game: with Flash's numbers for the lines (Graphics.asked)
+		private function askedMeasure(how:int, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):Boolean
+		{
+			Graphics.asked = true;
+			var ok:Boolean = boundsMeasure(how, a, b, c, d, tx, ty);
+			Graphics.asked = false;
+			return ok;
+		}
+
 		public function getBounds(targetCoordinateSpace:DisplayObject):Rectangle
 		{
 			// null is the object's own space, as itself (Ruffle: the object when the argument is not one). It was
 			// the stage's space (code scan KS-66)
 			var ok:Boolean;
 			if (targetCoordinateSpace == null || targetCoordinateSpace == this) {
-				ok = boundsMeasure(0, 1, 0, 0, 1, 0, 0);
+				ok = askedMeasure(0, 1, 0, 0, 1, 0, 0);
 			} else {
 				concatenatedNow();
 				var a:Number = cA, b:Number = cB, c:Number = cC, d:Number = cD, tx:Number = cX, ty:Number = cY;
 				targetCoordinateSpace.concatenatedNow();
 				invertInto(cA, cB, cC, cD, cX, cY);
 				var ia:Number = iA, ib:Number = iB, ic:Number = iC, id:Number = iD, itx:Number = iX, ity:Number = iY;
-				ok = boundsMeasure(0, a * ia + b * ic, a * ib + b * id,
+				ok = askedMeasure(0, a * ia + b * ic, a * ib + b * id,
 					c * ia + d * ic, c * ib + d * id,
 					tx * ia + ty * ic + itx, tx * ib + ty * id + ity);
 			}
@@ -937,7 +992,7 @@ package flash.display
 
 		public function get width():Number
 		{
-			return boundsMeasure(2, 0, 0, 0, 0, 0, 0) ? measR - measL : 0;
+			return askedMeasure(2, 0, 0, 0, 0, 0, 0) ? measR - measL : 0;
 		}
 
 		public function set width(value:Number):void
@@ -945,7 +1000,7 @@ package flash.display
 			var w:Number = width;
 			if (w != 0 && scaleX != 0) {
 				scaleX = value / (w / scaleX);
-			} else if (scaleX == 0 && !_skew && _rotation == 0 && boundsMeasure(0, 1, 0, 0, 1, 0, 0) && measR != measL) {
+			} else if (scaleX == 0 && !_skew && _rotation == 0 && askedMeasure(0, 1, 0, 0, 1, 0, 0) && measR != measL) {
 				// scaleX 0: the width comes from the unscaled bounds, as in Flash (Ruffle comparison RF-24); it did nothing
 				scaleX = value / (measR - measL);
 			}
@@ -953,7 +1008,7 @@ package flash.display
 
 		public function get height():Number
 		{
-			return boundsMeasure(2, 0, 0, 0, 0, 0, 0) ? measB - measT : 0;
+			return askedMeasure(2, 0, 0, 0, 0, 0, 0) ? measB - measT : 0;
 		}
 
 		public function set height(value:Number):void
@@ -961,7 +1016,7 @@ package flash.display
 			var h:Number = height;
 			if (h != 0 && scaleY != 0) {
 				scaleY = value / (h / scaleY);
-			} else if (scaleY == 0 && !_skew && _rotation == 0 && boundsMeasure(0, 1, 0, 0, 1, 0, 0) && measB != measT) {
+			} else if (scaleY == 0 && !_skew && _rotation == 0 && askedMeasure(0, 1, 0, 0, 1, 0, 0) && measB != measT) {
 				// scaleY 0: the height comes from the unscaled bounds, as in Flash (Ruffle comparison RF-24); it did nothing
 				scaleY = value / (measB - measT);
 			}
@@ -1078,6 +1133,11 @@ package flash.display
 			if (!isFinite(x) || !isFinite(y))
 				return false; // no place touches nothing (Super Mario 63's title: its Star Coins ask where a missing player is)
 			if (shapeFlag) {
+				// Flash asks for a whole Stage pixel, half to the even one, and a point on an edge is in on the right and top ones, out on
+				// the left and bottom ones: an eighth of a pixel left and down of it gives both. Flash Player 32 does so for a drawing,
+				// its holes, a SWF's shape and a Bitmap, scaled or not (T_HitHoleEdge)
+				x = wholePixel(x) - 0.125;
+				y = wholePixel(y) + 0.125;
 				if (_mask != null && !_mask.hitTestPoint(x, y, true))
 					return false;
 				if (!stageToLocalXY(x, y))
@@ -1086,7 +1146,41 @@ package flash.display
 			}
 			concatenatedNow();
 			return boundsMeasure(0, cA, cB, cC, cD, cX, cY) &&
-				x >= measL && x < measR && y >= measT && y < measB;
+				x >= measL && x <= measR && y >= measT && y <= measB;
+		}
+
+		private static function wholePixel(v:Number):Number
+		{
+			v = Math.floor(v * 20) / 20; // (twips)
+			var down:Number = Math.floor(v), part:Number = v - down;
+			return part > 0.5 || (part == 0.5 && down % 2 != 0) ? down + 1 : down;
+		}
+
+		// getObjectsUnderPoint, from the top down: what is above gives its matrix, and nothing inside an object is looked at when the point
+		// is not in that object's box. (Each object went up to the stage for its own matrix, whatever the point: Battle Panic asks in
+		// every frame of a battle, half of its 30 ms: Azahar, 2026-12-24, T_UnderPoint)
+		internal function underHere(out:Array, x:Number, y:Number):void
+		{
+			concatenatedNow();
+			underChildren(out, x, y, cA, cB, cC, cD, cX, cY);
+		}
+
+		internal function underChildren(out:Array, x:Number, y:Number, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
+		{
+		}
+
+		private static const NEAR:Number = 0.1; // (the last digits of the box of all are not those of one inside it)
+		internal function underInto(out:Array, x:Number, y:Number, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
+		{
+			localNow();
+			var la:Number = lA, lb:Number = lB, lc:Number = lC, ld:Number = lD;
+			var na:Number = la * a + lb * c, nb:Number = la * b + lb * d, nc:Number = lc * a + ld * c, nd:Number = lc * b + ld * d;
+			var nx:Number = this.x * a + this.y * c + tx, ny:Number = this.x * b + this.y * d + ty;
+			if (!boundsMeasure(0, na, nb, nc, nd, nx, ny) || x < measL - NEAR || x >= measR + NEAR || y < measT - NEAR || y >= measB + NEAR)
+				return;
+			if (x >= measL && x < measR && y >= measT && y < measB)
+				out.push(this);
+			underChildren(out, x, y, na, nb, nc, nd, nx, ny);
 		}
 
 		// What the mouse goes to (DisplayObjectContainer.mouseTargetAt): the same as
@@ -1199,6 +1293,15 @@ package flash.display
 				if (clipOnGpu(target, cm, maskM, ct, x0, y0, w, h))
 					return;
 			}
+			// too large to be kept, and no room on the GPU: piece by piece here too. Three pictures as large as the stage at once were
+			// 5.6 MB, and the end of Battle Panic's first battle (Azahar, 64 MB, 2026-12-24)
+			if (_mask != null && w * h > CACHE_MAX_PIXELS) {
+				for (var y:int = 0; y < h; y += CLIP_PIECE_H) {
+					for (var x:int = 0; x < w; x += CLIP_PIECE_W)
+						clipPieceOnCpu(target, cm, maskM, ct, x0 + x, y0 + y, Math.min(CLIP_PIECE_W, w - x), Math.min(CLIP_PIECE_H, h - y));
+				}
+				return;
+			}
 			var content:BitmapData = _mask != null ? cutLayer(w, h) : layerOf(w, h);
 			content.fillRect(area, 0);
 			renderTree(content, new Matrix(cm[0], cm[1], cm[2], cm[3], cm[4] - x0, cm[5] - y0), ct);
@@ -1254,7 +1357,7 @@ package flash.display
 		// the same in its parent's space, for a mask made of objects: nothing about the object may change the picture
 		public function solidInParent():Array
 		{
-			if (_mask != null || scrollRect != null || (filters != null && filters.length > 0))
+			if (_mask != null || scrollRect != null || (ownFilters != null && ownFilters.length > 0))
 				return null;
 			return solidThrough(this, localMatrix());
 		}
@@ -1295,8 +1398,10 @@ package flash.display
 			return true;
 		}
 
-		private function clipPieceOnCpu(target:BitmapData, cm:Array, maskM:Array, ct:ColorTransform, x0:int, y0:int, w:int, h:int):void
+		// (made with a pixel more on every side: the smoothing reads half of it, and the neighbour's edge shows no line)
+		private function clipPieceOnCpu(target:BitmapData, cm:Array, maskM:Array, ct:ColorTransform, x1:int, y1:int, sw:int, sh:int):void
 		{
+			var x0:int = x1 - 1, y0:int = y1 - 1, w:int = sw + 2, h:int = sh + 2;
 			var area:Rectangle = new Rectangle(0, 0, w, h), origin:Point = new Point(0, 0);
 			var content:BitmapData = cutLayer(w, h), maskLayer:BitmapData = cutLayer(w, h), shown:BitmapData = layerOf(w, h);
 			content.fillRect(area, 0);
@@ -1306,7 +1411,7 @@ package flash.display
 			shown.fillRect(new Rectangle(0, 0, w + 1, h + 1), 0);
 			shown.copyPixels(content, area, origin, maskLayer, origin, false);
 			_cuts -= 2;
-			showClip(target, shown, x0, y0, w, h);
+			target.draw(shown, new Matrix(1, 0, 0, 1, x0, y0), null, null, new Rectangle(x1, y1, sw, sh), true);
 		}
 
 		// a masked picture onto the target: smoothed, which shows where the target is a stage smaller on the screen than in the
@@ -1387,7 +1492,7 @@ package flash.display
 		public function renderFiltered(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			keepsLayers();
-			var fl:Array = filters;
+			var fl:Array = ownFilters;
 			var n:int = fl != null ? fl.length : 0;
 			if (n == 0) {
 				renderTree(target, m, ct);
@@ -1426,6 +1531,11 @@ package flash.display
 				return;
 			var w:int = ux1 - ux0, h:int = uy1 - uy0;
 			var clipped:Boolean = false;
+			if (w * h > FILTER_MAX_PIXELS && _inStrips) { // (the strip's edge is not the picture's: never filtered up to it)
+				bigShadow(target, m, ct, fl, n, live, fKey);
+				renderTree(target, m, ct);
+				return;
+			}
 			if (w * h > FILTER_MAX_PIXELS) {
 				if (ux0 < 0) ux0 = 0;
 				if (uy0 < 0) uy0 = 0;
@@ -1613,7 +1723,7 @@ package flash.display
 			var savedCt:Array = _ct;
 			alpha = 1;
 			_ct = null;
-			if (srcKey == srcKey) {
+			if (srcKey == srcKey && (_filterSrcKey == srcKey || NativePicture.roomFor(cw, ch))) {
 				if (_filterSrcBd == null || _filterSrcBd.width < cw || _filterSrcBd.height < ch ||
 						_filterSrcBd.width * _filterSrcBd.height > 2 * cw * ch + 4096)
 					_filterSrcBd = new BitmapData(cw, ch, true, 0);
@@ -1810,7 +1920,7 @@ package flash.display
 			var r:Number = Math.min(1, Math.sqrt(SHADOW_MAX_PIXELS / (lw * scale * lh * scale)));
 			var s:Number = scale * r;
 			if (_filterLocBd == null || _filterLocKey != key || s < _filterLocScale * 0.8 || s > _filterLocScale * 1.25) {
-				if (_filterLocSeen != key) {
+				if (_filterLocSeen != key && !_inStrips) { // (strips: drawn into a picture once, and the next strip has it as well)
 					_filterLocSeen = key;
 					_filterLocBd = null;
 					return;
@@ -2077,6 +2187,13 @@ package flash.display
 		// Only copied from, never drawn onto the screen: free again after the copy, a mask inside a mask takes the next two
 		private static var _cutPool:Array = [];
 		private static var _cuts:int = 0;
+		public static function largestCut():int // (a test looks at it: T_MaskPieces)
+		{
+			var most:int = 0;
+			for (var i:int = 0; i < _cutPool.length; i++)
+				most = Math.max(most, _cutPool[i].width * _cutPool[i].height);
+			return most;
+		}
 		private static function cutLayer(w:int, h:int):BitmapData
 		{
 			var bd:BitmapData = _cuts < _cutPool.length ? _cutPool[_cuts] : null;
@@ -2168,6 +2285,8 @@ package flash.display
 
 		public function set transform(t:Transform):void
 		{
+			if (t == null)
+				throw new TypeError("Error #2007: Parameter transform must be non-null.", 2007);
 			var m:flash.geom.Matrix = t.matrix;
 			var c:flash.geom.ColorTransform = t.colorTransform;
 			var tr:Transform = new Transform(this);
@@ -2195,39 +2314,74 @@ package flash.display
 					return;
 				}
 				if (!(GraphicsRaster.sheets(target) && drawOntoPart(target, m, ct)))
-					renderFiltered(target, m, ct);
+					renderDrawn(target, m, ct);
 				return;
 			}
 			// a blend mode or a clip (they were dropped: audit GFX-03, 2026-11-25): the object drawn into a
 			// clear layer of the target's size, the layer drawn onto the target with them
 			var layer:BitmapData = new BitmapData(target.width, target.height, true, 0);
-			renderFiltered(layer, m, ct);
+			renderDrawn(layer, m, ct);
 			target.draw(layer, null, null, blendMode, clipRect, smoothing);
 			layer.dispose();
 		}
 
+		// the scrollRect of the object that is drawn cuts it as well: it is part of what the object shows, not of where it is (it was
+		// dropped and all of the object drawn, 2026-12-24; Flash Player 32 cuts and moves it).
+		// ADAPTATION: not with filters of its own (they are drawn, uncut, as before) nor with a mask
+		private function drawnClipped():Boolean
+		{
+			return scrollRect != null && _mask == null && ownFilters.length == 0;
+		}
+
+		private function renderDrawn(target:BitmapData, m:Matrix, ct:ColorTransform):void
+		{
+			if (drawnClipped())
+				renderClipped(target, m, ct);
+			else
+				renderFiltered(target, m, ct);
+		}
+
 		// into a large picture that has no pixels (flash/bitmap_sheet.h): only the part under the object is made. The bounds have no
-		// filters in them: this object's are added, a child's that reach further are seen at the part's edge (false: draw it whole)
+		// filters in them: what this object's and those inside it reach further is added (false: draw it whole)
 		private function drawOntoPart(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
 		{
-			if (!boundsMeasure(0, m.a, m.b, m.c, m.d, m.tx, m.ty))
+			if (drawnClipped())
+				throughRect(0, 0, scrollRect.width, scrollRect.height, m.a, m.b, m.c, m.d, m.tx, m.ty);
+			else if (!boundsMeasure(0, m.a, m.b, m.c, m.d, m.tx, m.ty))
 				return false;
-			var px:int = 2, py:int = 2;
-			var fl:Array = filters;
-			for (var i:int = 0; fl != null && i < fl.length; i++) {
-				var f:BitmapFilter = fl[i] as BitmapFilter;
-				if (f != null && !f.isNoOp()) {
-					px += f.padX();
-					py += f.padY();
-				}
-			}
-			var l:Number = measL - px, t:Number = measT - py, r:Number = measR + px, b:Number = measB + py;
+			_reachX = _reachY = 2;
+			filterReach(2, 2);
+			var l:Number = measL - _reachX, t:Number = measT - _reachY, r:Number = measR + _reachX, b:Number = measB + _reachY;
 			var part:BitmapData = GraphicsRaster.sheetPart(target, l, t, r, b);
 			if (part == null)
 				return drawOntoStrips(target, m, ct, l, t, r, b);
 			var x:int = GraphicsRaster.sheetX(), y:int = GraphicsRaster.sheetY();
-			renderFiltered(part, new Matrix(m.a, m.b, m.c, m.d, m.tx - x, m.ty - y), ct);
+			renderDrawn(part, new Matrix(m.a, m.b, m.c, m.d, m.tx - x, m.ty - y), ct);
 			return GraphicsRaster.sheetBack(target, part, x, y);
+		}
+
+		// how far the filters from here down reach, in _reachX and _reachY; x, y: those of the objects above. (A child's were left out:
+		// its shadow ended with the object, T_BigShadow, 2026-12-24)
+		private static var _reachX:int, _reachY:int;
+		public function filterReach(x:int, y:int):void
+		{
+			x += reachOwn(true);
+			y += reachOwn(false);
+			if (x > _reachX)
+				_reachX = x;
+			if (y > _reachY)
+				_reachY = y;
+		}
+
+		protected function reachOwn(across:Boolean):int
+		{
+			var fl:Array = ownFilters, reach:int = 0;
+			for (var i:int = 0; fl != null && i < fl.length; i++) {
+				var f:BitmapFilter = fl[i] as BitmapFilter;
+				if (f != null && !f.isNoOp())
+					reach += across ? f.padX() : f.padY();
+			}
+			return reach;
 		}
 
 		// an object over most of such a picture: strips of it, one after another. Filtered only where renderFiltered would not
@@ -2240,20 +2394,26 @@ package flash.display
 			b = Math.min(target.height, b);
 			if (!(r > l) || !(b > t))
 				return true;
-			var fl:Array = filters;
+			var fl:Array = ownFilters;
 			for (var i:int = 0; fl != null && i < fl.length; i++) {
 				var f:BitmapFilter = fl[i] as BitmapFilter;
 				if (f != null && !f.isNoOp() && ((r - l) * (b - t) <= FILTER_MAX_PIXELS || fl.length > 1 || f.shadowAlone(1) != null))
 					return false;
 			}
-			var high:int = Math.max(32, Math.floor(STRIP_PIXELS / (r - l) / 32) * 32);
-			var done:Boolean = false;
+			// (sheetPart takes no more than a quarter of the picture: with 131072 pixels a strip, one of 800x600 got none)
+			var high:int = Math.max(32, Math.floor(Math.min(STRIP_PIXELS, target.width * target.height / 4) / (r - l + 32) / 32) * 32);
+			var done:Boolean = false, was:Boolean = _inStrips;
 			for (var y:int = Math.floor(t / 32) * 32; y < b; y += high) {
 				var part:BitmapData = GraphicsRaster.sheetPart(target, l, y, r, Math.min(b, y + high));
 				if (part == null)
 					return done; // (the first one: not such a picture)
 				var x0:int = GraphicsRaster.sheetX(), y0:int = GraphicsRaster.sheetY();
-				renderTree(part, new Matrix(m.a, m.b, m.c, m.d, m.tx - x0, m.ty - y0), ct);
+				_inStrips = true;
+				if (drawnClipped())
+					renderClipped(part, new Matrix(m.a, m.b, m.c, m.d, m.tx - x0, m.ty - y0), ct);
+				else
+					renderTree(part, new Matrix(m.a, m.b, m.c, m.d, m.tx - x0, m.ty - y0), ct);
+				_inStrips = was;
 				if (!GraphicsRaster.sheetStrip(target, part, x0, y0))
 					return done;
 				part.dispose();
@@ -2262,6 +2422,7 @@ package flash.display
 			return true;
 		}
 		private static const STRIP_PIXELS:int = 131072; // 512 KB
+		private static var _inStrips:Boolean = false; // drawOntoStrips draws now
 
 		// BitmapData.draw(source, ...) with a source whose type the program does not give (clip.background of a MovieClip):
 		// a display object or a bitmap, seen when it runs (as2c emit.py draw_display)
@@ -2279,7 +2440,7 @@ package flash.display
 		public function hitTestObject(obj:DisplayObject):Boolean
 		{
 			if (obj == null)
-				return false;
+				throw new TypeError("Error #2007: Parameter obj must be non-null.", 2007);
 			var a:HitBox = hitBox(), b:HitBox = obj.hitBox();
 			return a.any && b.any && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 		}

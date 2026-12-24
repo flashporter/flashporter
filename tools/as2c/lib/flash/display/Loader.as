@@ -49,6 +49,7 @@ package flash.display
 		private function begin(context:Object):void
 		{
 			cancel();
+			_info.contentType = "application/x-shockwave-flash";
 			var given:LoaderContext = context as LoaderContext;
 			_info.parameters = given != null && given.parameters != null ? given.parameters : {};
 		}
@@ -57,6 +58,8 @@ package flash.display
 		{
 			super();
 			_info.loader = this;
+			_info.url = null; // nothing is loaded yet (OpenFL's LoaderInfoTest, which Adobe AIR runs as well)
+			_info.contentType = null;
 		}
 
 		public function get content():DisplayObject { return _content; }

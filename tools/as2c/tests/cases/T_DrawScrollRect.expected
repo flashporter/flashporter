@@ -1,0 +1,39 @@
+top left 3 x 2
+  ff0000 ff0000 ff ffffff
+  ff0000 ff0000 ff ffffff
+  ffffff ffffff ffffff ffffff
+  ffffff ffffff ffffff ffffff
+from (2, 2)
+  ff00ff ff00ff ffffff ffffff
+  ff00ff ff00ff ffffff ffffff
+  ffffff ffffff ffffff ffffff
+  ffffff ffffff ffffff ffffff
+twice as large at (3, 1)
+  ffffff ffffff ffffff ffffff ffffff ffffff ffffff ffffff
+  ffffff ffffff ffffff ff00ff ff00ff ff00ff ff00ff ffffff
+  ffffff ffffff ffffff ff00ff ff00ff ff00ff ff00ff ffffff
+  ffffff ffffff ffffff ff00ff ff00ff ff00ff ff00ff ffffff
+  ffffff ffffff ffffff ff00ff ff00ff ff00ff ff00ff ffffff
+  ffffff ffffff ffffff ffffff ffffff ffffff ffffff ffffff
+with a clipRect
+  ffffff ff00ff ffffff ffffff
+  ffffff ff00ff ffffff ffffff
+  ffffff ffffff ffffff ffffff
+multiplied
+  800080 800080 808080 808080
+  800080 800080 808080 808080
+  808080 808080 808080 808080
+as a child
+  ff00ff ff00ff ffffff ffffff
+  ff00ff ff00ff ffffff ffffff
+  ffffff ffffff ffffff ffffff
+no scrollRect
+  ff0000 ff0000 ff ff
+  ff0000 ff0000 ff ff
+  ff00 ff00 ff00ff ff00ff
+  ff00 ff00 ff00ff ff00ff
+true null
+null true
+null true
+true
+true null

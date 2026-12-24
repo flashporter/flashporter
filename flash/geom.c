@@ -73,7 +73,9 @@ bool Rectangle_containsPoint(const Rectangle *r, const Point *p)
 bool Rectangle_containsRect(const Rectangle *r, const Rectangle *s)
 {
 	if (Rectangle_isEmpty(s)) {
-		return false;
+		/* an empty rectangle is a place: inside, and not on the edge (it was never contained; OpenFL's test_containsRect,
+		   which Adobe AIR runs as well) */
+		return s->x > r->x && s->y > r->y && s->x + s->width < r->x + r->width && s->y + s->height < r->y + r->height;
 	}
 	return s->x >= r->x && s->y >= r->y && s->x + s->width <= r->x + r->width && s->y + s->height <= r->y + r->height;
 }
@@ -138,6 +140,72 @@ Point *Matrix_deltaTransformPoint(const Matrix *m, const Point *p)
 	return Point_alloc(m->a * p->x + m->c * p->y, m->b * p->x + m->d * p->y);
 }
 
+/* The rows (a c tx), (b d ty), (0 0 1) and columns (a b 0), (c d 0), (tx ty 1) of a Matrix from and to a Vector3D's x, y, z:
+   Flash Player 11, after OpenFL's Matrix.hx (MIT, docs/OPENFL_LICENSE.txt). w stays, the last row cannot be written, a line above 2
+   does nothing (Flash Player 32) */
+static bool matrix_line_ok(uint32_t line, Any v)
+{
+	if (any_is_null(v)) {
+		as3_throw(as3_make_error("TypeError", "Error #2007: Parameter vector3D must be non-null.", 2007));
+		return false;
+	}
+	return line <= 2;
+}
+
+static void matrix_line_out(Any v, Number x, Number y, Number z)
+{
+	dyn_set(v, "x", any_num(x));
+	dyn_set(v, "y", any_num(y));
+	dyn_set(v, "z", any_num(z));
+}
+
+void Matrix_copyRowTo(const Matrix *m, uint32_t row, Any vector3D)
+{
+	if (!matrix_line_ok(row, vector3D)) {
+		return;
+	}
+	if (row == 0) {
+		matrix_line_out(vector3D, m->a, m->c, m->tx);
+	} else if (row == 1) {
+		matrix_line_out(vector3D, m->b, m->d, m->ty);
+	} else {
+		matrix_line_out(vector3D, 0, 0, 1);
+	}
+}
+
+void Matrix_copyRowFrom(Matrix *m, uint32_t row, Any vector3D)
+{
+	if (!matrix_line_ok(row, vector3D) || row == 2) {
+		return;
+	}
+	Number x = any_to_num(dyn_get(vector3D, "x")), y = any_to_num(dyn_get(vector3D, "y")), z = any_to_num(dyn_get(vector3D, "z"));
+	if (row == 0) {
+		m->a = x, m->c = y, m->tx = z;
+	} else {
+		m->b = x, m->d = y, m->ty = z;
+	}
+}
+
+void Matrix_copyColumnTo(const Matrix *m, uint32_t column, Any vector3D)
+{
+	if (!matrix_line_ok(column, vector3D)) {
+		return;
+	}
+	if (column == 0) {
+		matrix_line_out(vector3D, m->a, m->b, 0);
+	} else if (column == 1) {
+		matrix_line_out(vector3D, m->c, m->d, 0);
+	} else {
+		matrix_line_out(vector3D, m->tx, m->ty, 1);
+	}
+}
+
+/* (Flash's own mistake: it writes the ROW of that number, played in Flash Player 32: 70 80 90 into column 0 are a, c and tx) */
+void Matrix_copyColumnFrom(Matrix *m, uint32_t column, Any vector3D)
+{
+	Matrix_copyRowFrom(m, column, vector3D);
+}
+
 /* scale, then rotate, then move (Flash) */
 void Matrix_createBox(Matrix *m, Number scaleX, Number scaleY, Number rotation, Number tx, Number ty)
 {
@@ -162,7 +230,10 @@ void ColorTransform_concat(ColorTransform *t, const ColorTransform *s)
 
 uint32_t ColorTransform_get_color(const ColorTransform *t)
 {
-	return ((uint32_t)t->redOffset & 255) << 16 | ((uint32_t)t->greenOffset & 255) << 8 | ((uint32_t)t->blueOffset & 255);
+	/* the offsets as whole numbers, not cut to 8 bits: one below 0 reaches into the bits above it, as in Flash (OpenFL's
+	   test_color, which Adobe AIR runs as well: offsets -255, 5, 255 are 0xFF0105FF) */
+	return AS3_UINT(t->redOffset) << 16 | AS3_UINT(t->greenOffset) << 8 |
+		AS3_UINT(t->blueOffset);
 }
 
 /* color = c: the multipliers become 0, the offsets the colour (Flash) */

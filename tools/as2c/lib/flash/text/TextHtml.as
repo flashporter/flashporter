@@ -11,10 +11,29 @@ package flash.text
 			var lines:Array = text.split("\r");
 			var out:String = "";
 			for (var i:int = 0; i < lines.length; i++) {
-				var line:String = String(lines[i]).split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;");
+				var line:String = escape(String(lines[i]));
 				out += "<P ALIGN=\"" + align + "\">" + line + "</P>";
 			}
 			return out;
+		}
+
+		// what stands for < > & in text that is shown as HTML
+		public static function escape(s:String):String
+		{
+			return s.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;");
+		}
+
+		// the character an entity (without its & and ;) stands for: a name, #38 or #x26; null: it is none
+		public static function entity(name:String):String
+		{
+			if (name.charAt(0) != "#")
+				return name == "lt" ? "<" : name == "gt" ? ">" : name == "amp" ? "&" : name == "quot" ? "\"" : name == "apos" ? "'" : name == "nbsp" ? " " : null;
+			var hex:Boolean = name.charAt(1) == "x" || name.charAt(1) == "X";
+			var digits:String = name.substring(hex ? 2 : 1);
+			if (digits.length == 0 || digits.length > 7 || digits.search(hex ? /[^0-9A-Fa-f]/ : /[^0-9]/) >= 0)
+				return null;
+			var code:int = parseInt(digits, hex ? 16 : 10);
+			return code > 0 && code <= 0xFFFF ? String.fromCharCode(code) : null;
 		}
 
 		// the text of the HTML without its tags; <br> and </p> end a line; the usual entities
@@ -36,7 +55,7 @@ package flash.text
 				} else if (ch == "&") {
 					var semi:int = value.indexOf(";", i);
 					var ent:String = semi > i ? value.substring(i + 1, semi) : "";
-					var rep:String = ent == "lt" ? "<" : ent == "gt" ? ">" : ent == "amp" ? "&" : ent == "quot" ? "\"" : ent == "apos" ? "'" : ent == "nbsp" ? " " : null;
+					var rep:String = entity(ent);
 					if (rep != null) {
 						out += rep;
 						i = semi + 1;

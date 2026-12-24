@@ -3,6 +3,8 @@
 // not drawn in perspective).
 package flash.geom
 {
+	import flash.display3D.Stage3DRender;
+
 	public class Matrix3D
 	{
 		private var m:Vector.<Number>;
@@ -20,13 +22,17 @@ package flash.geom
 		public function get rawData():Vector.<Number>
 		{
 			var out:Vector.<Number> = new Vector.<Number>(16);
-			for (var i:int = 0; i < 16; i++)
-				out[i] = m[i];
+			/* one native copy of the 16 numbers (Stage3DRender.copyConstants) */
+			Stage3DRender.copyConstants(out, 0, m, 16);
 			return out;
 		}
 
 		public function set rawData(v:Vector.<Number>):void
 		{
+			if (v != null && v.length >= 16) {
+				Stage3DRender.copyConstants(m, 0, v, 16);
+				return;
+			}
 			for (var i:int = 0; i < 16; i++)
 				m[i] = v[i];
 		}
@@ -98,7 +104,13 @@ package flash.geom
 		}
 
 		public function clone():Matrix3D { return new Matrix3D(m); }
-		public function copyFrom(a:Matrix3D):void { rawData = a.rawData; }
+		public function copyFrom(a:Matrix3D):void
+		{
+			/* was rawData = a.rawData: a new 16-element Vector allocated and copied twice on every copy */
+			if (a != this) {
+				Stage3DRender.copyConstants(m, 0, a.m, 16);
+			}
+		}
 		public function copyRawDataFrom(v:Vector.<Number>, index:uint = 0, transpose:Boolean = false):void
 		{
 			for (var i:int = 0; i < 16; i++)
@@ -106,6 +118,11 @@ package flash.geom
 		}
 		public function copyRawDataTo(v:Vector.<Number>, index:uint = 0, transpose:Boolean = false):void
 		{
+			if (v != null && index < 0x40000000 && index + 16 <= v.length) {
+				/* column-major or transposed (Away3D uploads its matrix constants transposed) in one native call */
+				Stage3DRender.copyMatrixTo(v, index, m, transpose);
+				return;
+			}
 			for (var i:int = 0; i < 16; i++)
 				v[index + i] = m[transpose ? (i % 4) * 4 + int(i / 4) : i];
 		}
@@ -300,14 +317,13 @@ package flash.geom
 		private static function mul(a:Vector.<Number>, b:Vector.<Number>):Vector.<Number>
 		{
 			var out:Vector.<Number> = new Vector.<Number>(16);
-			for (var c:int = 0; c < 4; c++)
-				for (var r:int = 0; r < 4; r++)
-					out[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+			Stage3DRender.mulMatrix(out, a, b);
 			return out;
 		}
 
-		public function append(lhs:Matrix3D):void { m = mul(lhs.m, m); }
-		public function prepend(rhs:Matrix3D):void { m = mul(m, rhs.m); }
+		/* in place (Stage3DRender.mulMatrix reads both operands first): no 16-slot Vector made per multiply */
+		public function append(lhs:Matrix3D):void { Stage3DRender.mulMatrix(m, lhs.m, m); }
+		public function prepend(rhs:Matrix3D):void { Stage3DRender.mulMatrix(m, m, rhs.m); }
 
 		private static function translation(x:Number, y:Number, z:Number):Matrix3D
 		{
@@ -382,7 +398,7 @@ package flash.geom
 		public function deltaTransformVector(v:Vector3D):Vector3D
 		{
 			return new Vector3D(m[0] * v.x + m[4] * v.y + m[8] * v.z, m[1] * v.x + m[5] * v.y + m[9] * v.z,
-				m[2] * v.x + m[6] * v.y + m[10] * v.z, 0);
+				m[2] * v.x + m[6] * v.y + m[10] * v.z, m[3] * v.x + m[7] * v.y + m[11] * v.z);
 		}
 
 		public function transformVectors(vin:Vector.<Number>, vout:Vector.<Number>):void
@@ -404,31 +420,8 @@ package flash.geom
 
 		public function invert():Boolean
 		{
-			var d:Number = determinant;
-			if (Math.abs(d) < 1e-12)
-				return false;
-			var a:Vector.<Number> = rawData;
-			var inv:Vector.<Number> = new Vector.<Number>(16);
-			inv[0] = a[5] * a[10] * a[15] - a[5] * a[11] * a[14] - a[9] * a[6] * a[15] + a[9] * a[7] * a[14] + a[13] * a[6] * a[11] - a[13] * a[7] * a[10];
-			inv[4] = -a[4] * a[10] * a[15] + a[4] * a[11] * a[14] + a[8] * a[6] * a[15] - a[8] * a[7] * a[14] - a[12] * a[6] * a[11] + a[12] * a[7] * a[10];
-			inv[8] = a[4] * a[9] * a[15] - a[4] * a[11] * a[13] - a[8] * a[5] * a[15] + a[8] * a[7] * a[13] + a[12] * a[5] * a[11] - a[12] * a[7] * a[9];
-			inv[12] = -a[4] * a[9] * a[14] + a[4] * a[10] * a[13] + a[8] * a[5] * a[14] - a[8] * a[6] * a[13] - a[12] * a[5] * a[10] + a[12] * a[6] * a[9];
-			inv[1] = -a[1] * a[10] * a[15] + a[1] * a[11] * a[14] + a[9] * a[2] * a[15] - a[9] * a[3] * a[14] - a[13] * a[2] * a[11] + a[13] * a[3] * a[10];
-			inv[5] = a[0] * a[10] * a[15] - a[0] * a[11] * a[14] - a[8] * a[2] * a[15] + a[8] * a[3] * a[14] + a[12] * a[2] * a[11] - a[12] * a[3] * a[10];
-			inv[9] = -a[0] * a[9] * a[15] + a[0] * a[11] * a[13] + a[8] * a[1] * a[15] - a[8] * a[3] * a[13] - a[12] * a[1] * a[11] + a[12] * a[3] * a[9];
-			inv[13] = a[0] * a[9] * a[14] - a[0] * a[10] * a[13] - a[8] * a[1] * a[14] + a[8] * a[2] * a[13] + a[12] * a[1] * a[10] - a[12] * a[2] * a[9];
-			inv[2] = a[1] * a[6] * a[15] - a[1] * a[7] * a[14] - a[5] * a[2] * a[15] + a[5] * a[3] * a[14] + a[13] * a[2] * a[7] - a[13] * a[3] * a[6];
-			inv[6] = -a[0] * a[6] * a[15] + a[0] * a[7] * a[14] + a[4] * a[2] * a[15] - a[4] * a[3] * a[14] - a[12] * a[2] * a[7] + a[12] * a[3] * a[6];
-			inv[10] = a[0] * a[5] * a[15] - a[0] * a[7] * a[13] - a[4] * a[1] * a[15] + a[4] * a[3] * a[13] + a[12] * a[1] * a[7] - a[12] * a[3] * a[5];
-			inv[14] = -a[0] * a[5] * a[14] + a[0] * a[6] * a[13] + a[4] * a[1] * a[14] - a[4] * a[2] * a[13] - a[12] * a[1] * a[6] + a[12] * a[2] * a[5];
-			inv[3] = -a[1] * a[6] * a[11] + a[1] * a[7] * a[10] + a[5] * a[2] * a[11] - a[5] * a[3] * a[10] - a[9] * a[2] * a[7] + a[9] * a[3] * a[6];
-			inv[7] = a[0] * a[6] * a[11] - a[0] * a[7] * a[10] - a[4] * a[2] * a[11] + a[4] * a[3] * a[10] + a[8] * a[2] * a[7] - a[8] * a[3] * a[6];
-			inv[11] = -a[0] * a[5] * a[11] + a[0] * a[7] * a[9] + a[4] * a[1] * a[11] - a[4] * a[3] * a[9] - a[8] * a[1] * a[7] + a[8] * a[3] * a[5];
-			inv[15] = a[0] * a[5] * a[10] - a[0] * a[6] * a[9] - a[4] * a[1] * a[10] + a[4] * a[2] * a[9] + a[8] * a[1] * a[6] - a[8] * a[2] * a[5];
-			var det:Number = a[0] * inv[0] + a[1] * inv[4] + a[2] * inv[8] + a[3] * inv[12];
-			for (var i:int = 0; i < 16; i++)
-				m[i] = inv[i] / det;
-			return true;
+			/* determinant check + cofactor inverse in one native call (Stage3DRender.invertMatrix) */
+			return Stage3DRender.invertMatrix(m);
 		}
 	}
 }

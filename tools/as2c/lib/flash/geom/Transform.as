@@ -30,8 +30,12 @@ package flash.geom
 			return new Matrix(m[0], m[1], m[2], m[3], m[4], m[5]);
 		}
 
+		// null puts the object into 3D as it stands, and matrix then reads null (ADAPTATION: the display list has no 3D, so null
+		// changes nothing and matrix goes on giving the 2D matrix)
 		public function set matrix(value:Matrix):void
 		{
+			if (value == null)
+				return;
 			_o.x = value.tx;
 			_o.y = value.ty;
 			_o.scaleX = Math.sqrt(value.a * value.a + value.b * value.b);
@@ -49,6 +53,8 @@ package flash.geom
 
 		public function set colorTransform(value:ColorTransform):void
 		{
+			if (value == null)
+				throw new TypeError("Error #2007: Parameter colorTransform must be non-null.", 2007);
 			_o.setOwnColorTransform([value.redMultiplier, value.greenMultiplier, value.blueMultiplier, value.alphaMultiplier,
 				value.redOffset, value.greenOffset, value.blueOffset, value.alphaOffset]);
 		}

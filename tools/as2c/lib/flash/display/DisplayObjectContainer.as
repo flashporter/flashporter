@@ -169,14 +169,33 @@ package flash.display
 		public function getObjectsUnderPoint(point:Point):Array
 		{
 			var out:Array = [];
-			for (var i:int = 0; i < _children.length; i++) {
-				var c:DisplayObject = _children[i];
-				if (c.hitTestPoint(point.x, point.y))
-					out.push(c);
-				if (c is DisplayObjectContainer)
-					out = out.concat(DisplayObjectContainer(c).getObjectsUnderPoint(point));
-			}
+			if (isFinite(point.x) && isFinite(point.y))
+				underHere(out, point.x, point.y);
 			return out;
+		}
+
+		override internal function underChildren(out:Array, x:Number, y:Number, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
+		{
+			for (var i:int = 0; i < _children.length; i++)
+				(_children[i] as DisplayObject).underInto(out, x, y, a, b, c, d, tx, ty);
+		}
+
+		// objects of another site's SWF that getObjectsUnderPoint leaves out: there is none here
+		public function areInaccessibleObjectsUnderPoint(point:Point):Boolean
+		{
+			return false;
+		}
+
+		// every MovieClip in it, however deep, and itself when it is one
+		public function stopAllMovieClips():void
+		{
+			if (this is MovieClip)
+				MovieClip(this).stop();
+			for (var i:int = 0; i < _children.length; i++) {
+				var c:DisplayObjectContainer = _children[i] as DisplayObjectContainer;
+				if (c != null)
+					c.stopAllMovieClips();
+			}
 		}
 
 		// the document class joins the stage while it is made (DisplayObject.adoptingStage): no events then,
@@ -235,6 +254,8 @@ package flash.display
 		{
 			if (child == null)
 				throw new TypeError("Error #2007: Parameter child must be non-null.", 2007);
+			if (child is Stage)
+				throw new ArgumentError("Error #3783: A Stage object cannot be added as the child of another object.", 3783);
 			if (child == this)
 				throw new ArgumentError("Error #2024: An object cannot be added as a child of itself.", 2024);
 			for (var p:DisplayObjectContainer = _parent; p != null; p = p._parent)
@@ -350,9 +371,12 @@ package flash.display
 
 		public function setChildIndex(child:DisplayObject, index:int):void
 		{
-			var i:int = getChildIndex(child);
+			// Flash looks at the child being null, then at the index, then at whose child it is
+			if (child == null)
+				throw new TypeError("Error #2007: Parameter child must be non-null.", 2007);
 			if (index < 0 || index >= _children.length)
 				throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
+			var i:int = getChildIndex(child);
 			_children.splice(i, 1);
 			_children.splice(index, 0, child);
 		}
@@ -373,6 +397,8 @@ package flash.display
 
 		public function contains(child:DisplayObject):Boolean
 		{
+			if (child == null)
+				throw new TypeError("Error #2007: Parameter child must be non-null.", 2007);
 			for (var o:DisplayObject = child; o != null; o = o._parent)
 				if (o == this)
 					return true;
@@ -500,7 +526,7 @@ package flash.display
 				var was:int = deep ? NativePicture.stereoEnter(c.stereoDepth) : 0;
 				if (c.scrollRect != null || c.mask != null)
 					c.renderClipped(target, nm, nct);
-				else if (c.filters != null && c.filters.length > 0)
+				else if (c.ownFilters.length > 0)
 					c.renderFiltered(target, nm, nct);
 				else if (c.blendMode == "normal" || !c.renderBlended(target, nm, nct))
 					c.renderTree(target, nm, nct);
@@ -517,6 +543,18 @@ package flash.display
 				super.addBounds(a, b, c, d, tx, ty);
 			else
 				accOutline(outline(), a, b, c, d, tx, ty);
+		}
+
+		override public function filterReach(x:int, y:int):void
+		{
+			super.filterReach(x, y);
+			x += reachOwn(true);
+			y += reachOwn(false);
+			for (var i:int = 0; i < _children.length; i++) {
+				var c:DisplayObject = _children[i] as DisplayObject;
+				if (c != null && c.visible)
+					c.filterReach(x, y);
+			}
 		}
 
 		override public function addPoints(to:Vector.<Number>, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
