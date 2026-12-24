@@ -6,6 +6,7 @@ package {
 	import flash.display.FrameLabel;
 	import flash.display.MovieClip;
 	import flash.display.Sprite;
+	import flash.display.Stage;
 	import flash.display.SwfTimeline;
 	import flash.events.Event;
 	import flash.events.EventDispatcher;
@@ -23,7 +24,12 @@ package {
 			};
 			SwfTimeline.symbolClass = function(id:int):Class { return id == 4 ? SwfPanelCase : id == 14 ? SwfParentCase : null; };
 			Sprite.swfAttach = SwfTimeline.attach;
-			var ball:MovieClip = new SwfPanelCase().ball;
+			// on a stage: a clip off it waits while an incremental collection has not reached it (MovieClip.advanceAll), and
+			// the frames counted below would hang on where the collector is
+			var stage:Stage = new Stage();
+			var panel:SwfPanelCase = new SwfPanelCase();
+			stage.addChild(panel);
+			var ball:MovieClip = panel.ball;
 			ball.gotoAndStop(1);
 			MovieClip.runFrameScripts();
 
