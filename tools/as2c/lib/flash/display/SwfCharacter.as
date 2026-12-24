@@ -164,6 +164,7 @@ package flash.display
 					resting[index] = null;
 				else
 					page = NativePicture.load(files() + "_" + index);
+				NativePicture.piece(page);
 				var cost:int = page.width * page.height;
 				while (pixels > 0 && (pixels + cost > 3145728 || (free.length == 0 && pages.length >= 128)))
 					if (!evict())

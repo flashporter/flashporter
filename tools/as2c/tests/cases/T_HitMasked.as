@@ -18,7 +18,7 @@ package {
 		{
 			var out:Array = [];
 			for (var i:int = 0; i < y.length; i++)
-				out.push(s.hitTestPoint(50, y[i], true));
+				out.push(s.hitShapeAt(50, y[i]));
 			trace(what, out.join(" "));
 		}
 

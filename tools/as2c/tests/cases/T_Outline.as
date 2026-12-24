@@ -111,6 +111,17 @@ package
 				o.low.addChild(o.many);
 			});
 			change("they turn", function(o:Object):void { o.many.rotation = 31; });
+			change("one of many moves", function(o:Object):void { o.many.getChildAt(7).x = 500; });
+			change("again", function(o:Object):void { o.many.getChildAt(7).x = 40; });
+			change("another too", function(o:Object):void { o.many.getChildAt(7).y = -90; o.many.getChildAt(20).y = 700; });
+			change("only the other", function(o:Object):void { o.many.getChildAt(20).y = 5; });
+			change("it draws", function(o:Object):void { o.many.getChildAt(20).graphics.drawRect(0, 0, 1, 900); });
+			change("the first goes", function(o:Object):void { o.many.removeChildAt(7); });
+			change("a new one comes", function(o:Object):void { o.many.addChildAt(box(-600, 0, 3, 3), 3); });
+			change("the new one moves", function(o:Object):void { o.many.getChildAt(3).x = 100; });
+			change("many of many move", function(o:Object):void { for (var i:int = 0; i < 50; i++) o.many.getChildAt(i).x += i * 9; });
+			change("one goes elsewhere", function(o:Object):void { o.other.addChild(o.many.getChildAt(49)); });
+			change("the container draws", function(o:Object):void { o.many.graphics.beginFill(0); o.many.graphics.drawRect(-900, -900, 5, 5); });
 			change("the whole turns", function(o:Object):void { o.top.rotation = 45; });
 			change("all children gone", function(o:Object):void { while (o.low.numChildren > 0) o.low.removeChildAt(0); });
 			trace("different:", wrong);

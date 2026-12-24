@@ -34,6 +34,7 @@ package flash.display
 
 		override public function contentRect():Array
 		{
+			GraphicsRaster.measured(_bitmapData);
 			return _bitmapData == null ? null : [0, 0, _bitmapData.width, _bitmapData.height];
 		}
 
@@ -42,6 +43,7 @@ package flash.display
 		{
 			if (_bitmapData == null)
 				return false;
+			GraphicsRaster.measured(_bitmapData);
 			boxL = 0;
 			boxT = 0;
 			boxR = _bitmapData.width;
@@ -49,16 +51,20 @@ package flash.display
 			return true;
 		}
 
-		// (a transparent one can change at any time: only what can have no hole)
+		// (a mask is its whole box, whatever its pixels are: DisplayObject.asMask)
 		override public function solidRect():Array
 		{
-			return _bitmapData == null || _bitmapData.transparent ? null : contentRect();
+			return contentRect();
 		}
 
 		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
 			if (_bitmapData == null)
 				return;
+			if (asMask) {
+				Graphics.boxOnto(target, _bitmapData.width, _bitmapData.height, m);
+				return;
+			}
 			target.draw(_bitmapData, m, ct, drawBlend(), null, smoothing);
 		}
 

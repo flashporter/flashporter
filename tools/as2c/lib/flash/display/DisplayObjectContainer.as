@@ -54,19 +54,6 @@ package flash.display
 			return contentHitTest(lx, ly);
 		}
 
-		override public function hitTestPoint(x:Number, y:Number, shapeFlag:Boolean = false):Boolean
-		{
-			if (!isFinite(x) || !isFinite(y))
-				return false; // (DisplayObject.hitTestPoint)
-			if (!shapeFlag || _children.length == 0)
-				return super.hitTestPoint(x, y, shapeFlag);
-			if (mask != null && !mask.hitTestPoint(x, y, true))
-				return false;
-			if (!stageToLocalXY(x, y))
-				return false;
-			return hitTestLocal(hitLocalX, hitLocalY);
-		}
-
 		// The object a mouse event at stage point (x, y) goes to (the platform asks the Stage): the
 		// top-most visible object there, from the last child down; a picture without mouse events of its
 		// own (Bitmap, Shape) gives its container; mouseChildren = false makes the container the target.
@@ -203,7 +190,7 @@ package flash.display
 		public function adoptDocument(child:DisplayObject):void
 		{
 			_children.push(child);
-			GraphicsRaster.shownChildren(this);
+			childListChanged();
 			child._parent = this;
 		}
 
@@ -212,7 +199,7 @@ package flash.display
 		internal function adoptTimeline(child:DisplayObject):void
 		{
 			_children.push(child);
-			GraphicsRaster.shownChildren(this);
+			childListChanged();
 			child._parent = this;
 		}
 
@@ -225,7 +212,7 @@ package flash.display
 			var at:int = _children.indexOf(child);
 			if (at >= 0)
 				_children.splice(at, 1);
-			GraphicsRaster.shownChildren(this);
+			childListChanged();
 			child._parent = null;
 		}
 
@@ -273,7 +260,7 @@ package flash.display
 			if (child._parent != null)
 				child._parent.removeChild(child);
 			_children.splice(index, 0, child);
-			GraphicsRaster.shownChildren(this);
+			childListChanged();
 			child._parent = this;
 			if (EventDispatcher.hasAnyListener(Event.ADDED))
 				child.dispatchEvent(new Event(Event.ADDED, true));
@@ -317,7 +304,7 @@ package flash.display
 			index = _children.indexOf(child); // a listener may have moved it
 			if (index >= 0) {
 				_children.splice(index, 1);
-				GraphicsRaster.shownChildren(this);
+				childListChanged();
 				child._parent = null;
 			}
 			return child;
@@ -411,7 +398,7 @@ package flash.display
 		{
 			var only:DisplayObject = null;
 			for each (var c:DisplayObject in _children) {
-				if (!c.visible || c.alpha <= 0 || c.isMaskObject())
+				if (c.isMaskObject()) // (asMask: how transparent it is does not count)
 					continue;
 				if (only != null)
 					return null;
@@ -436,7 +423,7 @@ package flash.display
 		{
 			for (var i:int = from; i < to; i++) {
 				var c:DisplayObject = _children[i];
-				if (!c.visible || c.alpha <= 0 || c.isMaskObject()) {
+				if ((!asMask && (!c.visible || c.alpha <= 0)) || c.isMaskObject()) {
 					h = h * 0.97 + 7.7; // not drawn (renderTree skips these): only that it is not
 					continue;
 				}
@@ -518,10 +505,10 @@ package flash.display
 			DisplayObject._rDepth = depth + 1;
 			for (var i:int = from; i < to && i < _children.length; i++) {
 				var c:DisplayObject = _children[i];
-				if (!c.visible || c.alpha <= 0 || c.isMaskObject())
+				if ((!asMask && (!c.visible || c.alpha <= 0)) || c.isMaskObject())
 					continue; // an object that is another's mask is not drawn itself (Flash)
 				var nm:Matrix = c.matrixInTo(m, cm);
-				var nct:ColorTransform = c.childCTTo(ct, cct);
+				var nct:ColorTransform = asMask ? null : c.childCTTo(ct, cct);
 				var deep:Boolean = !isNaN(c.stereoDepth);
 				var was:int = deep ? NativePicture.stereoEnter(c.stereoDepth) : 0;
 				if (c.scrollRect != null || c.mask != null)
@@ -572,6 +559,19 @@ package flash.display
 		   itself, or something it is in, the few corners go through the new matrix (flash/raster.c GraphicsRaster_pointsFew, T_Outline). */
 		private var _outline:Vector.<Number>;
 		private var _outlineAt:uint;
+		/* ONE CHILD MOVES, THE OTHERS STAND: the outline of those that stand is kept too, and only the lively ones are added to it anew.
+		   Each of Alter's 19 sections has some figure that breathes among up to 106 children, and the player is tested against every
+		   section: up to 1085 corners were gathered and reduced for each, in every frame (Azahar, 2026-12-24) */
+		private static const STILL_LEAST:int = 6; // children
+		private static const STILL_TURNS:int = 240; // so often it is used, then who moves is found out anew
+		private var _still:Vector.<Number>;
+		private var _stillTurns:int = 0;
+		private function childListChanged():void
+		{
+			_still = null;
+			GraphicsRaster.shownChildren(this);
+		}
+
 		private function outline():Vector.<Number>
 		{
 			if (_outline != null && insideHolds(_outlineAt))
@@ -580,14 +580,51 @@ package flash.display
 			var at:uint = shownNow();
 			var out:Vector.<Number> = GraphicsRaster.pointsNew(); // (a new one: the old may be in use around this call)
 			super.addPoints(out, 1, 0, 0, 1, 0, 0);
-			for (var i:int = 0; i < _children.length; i++) {
+			var i:int, n:int = _children.length;
+			var parts:Boolean = n >= STILL_LEAST && _outline != null && allSeen(_outlineAt);
+			if (parts) {
+				findStill();
+				GraphicsRaster.pointsAdd(out, _still, 1, 0, 0, 1, 0, 0);
+			} else {
+				_still = null;
+			}
+			for (i = 0; i < n; i++) {
 				var o:DisplayObject = _children[i];
-				o.addPointsAsChild(out, 1, 0, 0, 1, 0, 0);
+				if (!parts || o.lively)
+					o.addPointsAsChild(out, 1, 0, 0, 1, 0, 0);
 			}
 			GraphicsRaster.pointsFew(out);
 			_outline = out;
 			_outlineAt = at;
 			return out;
+		}
+
+		// _still: the outline of the children that did not change since the last outline and were not lively before
+		private function findStill():void
+		{
+			var i:int, n:int = _children.length, o:DisplayObject;
+			var anew:Boolean = _still == null || ++_stillTurns >= STILL_TURNS;
+			for (i = 0; i < n; i++) {
+				o = _children[i];
+				var changed:Boolean = o.changedSince(_outlineAt);
+				if (anew)
+					o.lively = changed || (_still == null && o.lively);
+				else if (changed && !o.lively) {
+					o.lively = true;
+					_still = null;
+				}
+			}
+			if (_still != null && !anew)
+				return;
+			var still:Vector.<Number> = GraphicsRaster.pointsNew();
+			for (i = 0; i < n; i++) {
+				o = _children[i];
+				if (!o.lively)
+					o.addPointsAsChild(still, 1, 0, 0, 1, 0, 0);
+			}
+			GraphicsRaster.pointsFew(still);
+			_still = still;
+			_stillTurns = 0;
 		}
 	}
 }

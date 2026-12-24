@@ -36,7 +36,7 @@ package {
 			b = picture(s);
 			for each (var k:int in [0, 4, 7, 10, 13, 22, 25])
 				trace(k, corners(b, k, 200, 160));
-			trace(s.width, s.height, s.hitTestPoint(1, 1, true), s.hitTestPoint(198, 158, true));
+			trace(s.width, s.height, s.hitShapeAt(1, 1), s.hitShapeAt(198, 158));
 
 			// nothing for a size that is not above 0
 			s = new Shape();

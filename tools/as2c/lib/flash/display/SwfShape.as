@@ -33,12 +33,14 @@ package flash.display
 		override public function contentRect():Array
 		{
 			var bd:BitmapData = _c.kind == SwfCharacter.TILED ? null : _c.picture();
+			GraphicsRaster.measured(bd);
 			return [_c.x, _c.y, _c.x + (bd == null ? _c.width : bd.width) / _c.scale, _c.y + (bd == null ? _c.height : bd.height) / _c.scale];
 		}
 
 		override public function contentBox():Boolean
 		{
 			var bd:BitmapData = _c.kind == SwfCharacter.TILED ? null : _c.picture();
+			GraphicsRaster.measured(bd);
 			boxL = _c.x;
 			boxT = _c.y;
 			boxR = _c.x + (bd == null ? _c.width : bd.width) / _c.scale;
@@ -48,12 +50,12 @@ package flash.display
 
 		override public function solidRect():Array
 		{
-			return _c.form == SwfCharacter.FORM_SHAPE || _c.form == SwfCharacter.FORM_AREA ? _c.solidRect() : null;
+			return _c.form == SwfCharacter.FORM_SHAPE || _c.form == SwfCharacter.FORM_AREA || _c.form == SwfCharacter.FORM_HIT ? _c.solidRect() : null;
 		}
 
 		override public function renderContent(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
-			if (_c.form == SwfCharacter.FORM_HIT)
+			if (_c.form == SwfCharacter.FORM_HIT && !asMask)
 				return;
 			var s:Number = 1 / _c.scale;
 			var mx:Matrix = DisplayObject._scratchMx;
@@ -202,13 +204,6 @@ package flash.display
 			if (!stageToLocalXY(x, y))
 				return false;
 			return hitTestLocal(hitLocalX, hitLocalY);
-		}
-
-		override public function hitTestPoint(x:Number, y:Number, shapeFlag:Boolean = false):Boolean
-		{
-			if (!isFinite(x) || !isFinite(y))
-				return false; // (DisplayObject.hitTestPoint)
-			return shapeFlag ? (mask == null || mask.hitTestPoint(x, y, true)) && painted(x, y) : super.hitTestPoint(x, y);
 		}
 
 		// the pointer is on a shape where it is filled (Flash picks by the shape, not by its box or its colours)

@@ -117,11 +117,8 @@ package flash.display
 
 		override public function hitTestPoint(x:Number, y:Number, shapeFlag:Boolean = false):Boolean
 		{
-			if (shapeFlag) {
-				if (!stageToLocalXY(x, y))
-					return false;
-				return hitTestLocal(hitLocalX, hitLocalY);
-			}
+			if (shapeFlag)
+				return super.hitTestPoint(x, y, true);
 			var b:Array = stateThrough(currentState(), concatenatedMatrix());
 			return b != null && x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
 		}

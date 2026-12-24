@@ -12,7 +12,7 @@ package {
             tri.graphics.lineTo(100, 0);
             tri.graphics.lineTo(0, 100);
             tri.graphics.endFill();
-            trace(tri.hitTestPoint(20, 20, true), tri.hitTestPoint(80, 80, true), tri.hitTestPoint(80, 80, false));
+            trace(tri.hitShapeAt(20, 20), tri.hitShapeAt(80, 80), tri.hitTestPoint(80, 80, false));
 
             // 2. Compound even-odd subpath (donut: outer 0..100, inner hole 30..70).
             var donut:Sprite = new Sprite();
@@ -20,15 +20,15 @@ package {
             donut.graphics.drawRect(0, 0, 100, 100);
             donut.graphics.drawRect(30, 30, 40, 40);
             donut.graphics.endFill();
-            trace(donut.hitTestPoint(15, 50, true), donut.hitTestPoint(50, 50, true), donut.hitTestPoint(50, 50, false));
+            trace(donut.hitShapeAt(15, 50), donut.hitShapeAt(50, 50), donut.hitTestPoint(50, 50, false));
 
             // 3. Diagonal stroke without endFill().
             var lineShape:Shape = new Shape();
             lineShape.graphics.lineStyle(6, 0x0000FF);
             lineShape.graphics.moveTo(0, 0);
             lineShape.graphics.lineTo(100, 100);
-            trace(lineShape.hitTestPoint(50, 50, true), lineShape.hitTestPoint(50, 52, true),
-                  lineShape.hitTestPoint(10, 90, true));
+            trace(lineShape.hitShapeAt(50, 50), lineShape.hitShapeAt(50, 52),
+                  lineShape.hitShapeAt(10, 90));
 
             // 4. Rotated + scaled container wrapping a filled triangle.
             var childTri:Shape = new Shape();
@@ -45,10 +45,10 @@ package {
             wrap.rotation = 90;
             wrap.addChild(childTri);
             // Local (5,5) -> (90,60) inside; local (15,15) -> (70,80) outside triangle.
-            var beforeCollapse:Boolean = wrap.hitTestPoint(90, 60, true);
-            var outTriangle:Boolean = wrap.hitTestPoint(70, 80, true);
+            var beforeCollapse:Boolean = wrap.hitShapeAt(90, 60);
+            var outTriangle:Boolean = wrap.hitShapeAt(70, 80);
             wrap.scaleX = 0;
-            trace(beforeCollapse, outTriangle, wrap.hitTestPoint(90, 60, true));
+            trace(beforeCollapse, outTriangle, wrap.hitShapeAt(90, 60));
 
             // 5. Zero-alpha fill still hits geometrically.
             var ghost:Shape = new Shape();
@@ -57,7 +57,7 @@ package {
             ghost.graphics.lineTo(40, 0);
             ghost.graphics.lineTo(0, 40);
             ghost.graphics.endFill();
-            trace(ghost.hitTestPoint(10, 10, true), ghost.hitTestPoint(35, 35, true));
+            trace(ghost.hitShapeAt(10, 10), ghost.hitShapeAt(35, 35));
         }
     }
 }

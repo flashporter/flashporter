@@ -1,0 +1,16 @@
+fill 1 255 0
+fill 0 255 0
+fill 0.5 255 0
+both cached, fill 0.5 half 0
+both cached, fill 0 0 0
+line only 0 0
+empty bitmap fill 255 0
+empty Bitmap 255 0
+child alpha 0 255 0
+child alpha 0.5 255 0
+child invisible 255 0
+mask alpha 0 255 0
+mask alpha 0.5 255 0
+mask invisible 255 0
+circle, fill 0 255 0
+a picture and another 255 0

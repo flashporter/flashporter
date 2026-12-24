@@ -40,6 +40,8 @@ package flash.display
 		private var _swfCount:int = 0; // the children that number stands for
 		private var _labelNames:Array;
 		private var _labelFrames:Array;
+		private var _labelAt:int = 0; // the frame _labelNow is for, 0: none (games ask in every frame)
+		private var _labelNow:String;
 		private var _scripts:Object;
 		private static var _due:Array = []; // frame scripts to run: their functions
 		private static var _dueOf:Array = []; // the clip of each script in _due
@@ -75,6 +77,7 @@ package flash.display
 			_frame = 1;
 			_scenes = null;
 			_sceneFrom = [1];
+			_labelAt = 0;
 			moving();
 		}
 
@@ -89,6 +92,7 @@ package flash.display
 			_swfShow = show;
 			_labelNames = labelNames;
 			_labelFrames = labelFrames;
+			_labelAt = 0;
 			_scenes = null;
 			_sceneNames = sceneNames;
 			_sceneFrom = sceneFrom != null && sceneFrom.length > 1 ? sceneFrom : ONE_SCENE;
@@ -168,7 +172,7 @@ package flash.display
 
 		override public function renderTree(target:BitmapData, m:Matrix, ct:ColorTransform):void
 		{
-			if (_swfDraw != null && _swfDraw(target, m, ct))
+			if (_swfDraw != null && !asMask && _swfDraw(target, m, ct))
 				return;
 			super.renderTree(target, m, ct);
 		}
@@ -451,6 +455,8 @@ package flash.display
 		// the label of the playhead's frame, or of the last labelled frame of the scene before it
 		public function get currentLabel():String
 		{
+			if (_labelAt == _frame && _frame > 0)
+				return _labelNow;
 			var out:String = null;
 			var best:int = _sceneFrom != null ? _sceneFrom[sceneAt()] : 0;
 			for (var i:int = 0; _labelNames != null && i < _labelNames.length; i++) {
@@ -459,6 +465,8 @@ package flash.display
 					out = _labelNames[i];
 				}
 			}
+			_labelAt = _frame;
+			_labelNow = out;
 			return out;
 		}
 

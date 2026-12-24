@@ -44,7 +44,7 @@ package {
 			s.width = 12;
 			s.height = 12;
 			show(picture(box, 12, 12));
-			trace(s.width, s.height, s.scaleX, s.hitTestPoint(11, 11, true), s.hitTestPoint(12.6, 11, true)); // (12.5 is pixel 12, whose right edge is in)
+			trace(s.width, s.height, s.scaleX, s.hitShapeAt(11, 11), s.hitShapeAt(12.6, 11)); // (12.5 is pixel 12, whose right edge is in)
 
 			// one way only, another grid, no grid
 			s.height = 6;

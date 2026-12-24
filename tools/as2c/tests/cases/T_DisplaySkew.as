@@ -20,7 +20,7 @@ package {
             var l:Point = s.globalToLocal(new Point(20, 20));
             trace(Math.round(l.x), Math.round(l.y));
             trace(Math.round(s.width), Math.round(s.height));
-            trace(s.hitTestPoint(25, 20, true), s.hitTestPoint(12, 20, true));
+            trace(s.hitShapeAt(25, 20), s.hitShapeAt(12, 20));
 
             var root:Sprite = new Sprite();
             root.addChild(s);
@@ -28,9 +28,9 @@ package {
             bd.draw(root);
             trace((bd.getPixel32(25, 20) >>> 24) > 0, (bd.getPixel32(12, 20) >>> 24) > 0);
 
-            var beforeClear:Boolean = s.hitTestPoint(35, 20, true);
+            var beforeClear:Boolean = s.hitShapeAt(35, 20);
             s.rotation = 0;
-            trace(s.hitTestPoint(35, 20, true), s.hitTestPoint(12, 20, true) && beforeClear);
+            trace(s.hitShapeAt(35, 20), s.hitShapeAt(12, 20) && beforeClear);
         }
     }
 }

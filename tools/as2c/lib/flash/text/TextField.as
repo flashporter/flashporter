@@ -909,7 +909,7 @@ package flash.text
 
 		override public function get width():Number
 		{
-			return _width * scaleX;
+			return rotation == 0 ? Math.abs(_width * scaleX) : super.width; // (turned: its box on the parent, T_TextTurnedSize)
 		}
 
 		override public function set width(value:Number):void
@@ -921,7 +921,7 @@ package flash.text
 
 		override public function get height():Number
 		{
-			return _height * scaleY;
+			return rotation == 0 ? Math.abs(_height * scaleY) : super.height;
 		}
 
 		override public function set height(value:Number):void

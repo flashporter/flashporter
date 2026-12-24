@@ -17,10 +17,10 @@ package
 			hole.graphics.drawRect(0, 0, 100, 100);
 			hole.graphics.drawRect(20, 20, 60, 60);
 			hole.graphics.endFill();
-			trace("hole", hole.hitTestPoint(20, 50, true), hole.hitTestPoint(80, 50, true), hole.hitTestPoint(50, 20, true),
-				hole.hitTestPoint(50, 80, true),
-				hole.hitTestPoint(0, 50, true), hole.hitTestPoint(100, 50, true), hole.hitTestPoint(50, 0, true),
-				hole.hitTestPoint(50, 100, true));
+			trace("hole", hole.hitShapeAt(20, 50), hole.hitShapeAt(80, 50), hole.hitShapeAt(50, 20),
+				hole.hitShapeAt(50, 80),
+				hole.hitShapeAt(0, 50), hole.hitShapeAt(100, 50), hole.hitShapeAt(50, 0),
+				hole.hitShapeAt(50, 100));
 
 			var bitmap:Bitmap = new Bitmap(new BitmapData(100, 100, true, 0xFFFF0000));
 			ask("bitmap", bitmap, true);
@@ -36,8 +36,8 @@ package
 			line.graphics.lineStyle(10, 0);
 			line.graphics.moveTo(0, 50);
 			line.graphics.lineTo(100, 50);
-			trace("line", line.hitTestPoint(50, 44, true), line.hitTestPoint(50, 45, true), line.hitTestPoint(50, 50, true),
-				line.hitTestPoint(50, 54, true), line.hitTestPoint(50, 55, true));
+			trace("line", line.hitShapeAt(50, 44), line.hitShapeAt(50, 45), line.hitShapeAt(50, 50),
+				line.hitShapeAt(50, 54), line.hitShapeAt(50, 55));
 		}
 
 		private static function ask(name:String, o:DisplayObject, shape:Boolean):void
@@ -45,8 +45,8 @@ package
 			var at:Array = [-0.6, -0.4, 0, 0.4, 0.6, 1, 99.4, 99.6, 100, 100.4, 100.6];
 			var x:String = "", y:String = "";
 			for (var i:int = 0; i < at.length; i++) {
-				x += o.hitTestPoint(at[i], 50, shape) ? "1" : "0";
-				y += o.hitTestPoint(50, at[i], shape) ? "1" : "0";
+				x += (shape ? o.hitShapeAt(at[i], 50) : o.hitTestPoint(at[i], 50)) ? "1" : "0";
+				y += (shape ? o.hitShapeAt(50, at[i]) : o.hitTestPoint(50, at[i])) ? "1" : "0";
 			}
 			trace(name, x, y);
 		}

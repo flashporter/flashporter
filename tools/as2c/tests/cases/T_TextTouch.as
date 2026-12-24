@@ -21,7 +21,7 @@ package
 			var shape:SwfShape = new SwfShape(c);
 			trace(text.mouseHitTest(5, 5), text.mouseHitTest(5, 11), text.mouseHitTest(NaN, 5));
 			trace(shape.mouseHitTest(5, 5));
-			trace(text.hitTestPoint(5, 5, true));
+			trace(text.hitShapeAt(5, 5));
 		}
 	}
 }

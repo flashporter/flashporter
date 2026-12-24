@@ -26,11 +26,11 @@ package {
             // stage point to the same painted pixel during a level transition.
             var layer:Sprite = new Sprite();
             layer.addChild(SwfTimeline.create(1));
-            trace(layer.hitTestPoint(5, 5, true));
+            trace(layer.hitShapeAt(5, 5));
             layer.scaleX = 0;
-            trace(layer.hitTestPoint(5, 5, true));
+            trace(layer.hitShapeAt(5, 5));
             layer.scaleX = -1;
-            trace(layer.hitTestPoint(-5, 5, true));
+            trace(layer.hitShapeAt(-5, 5));
             // Cross a tile seam, visit the narrow final tile, evict the first,
             // and mirror the view. Hit testing uses the very same texels.
             var c:SwfCharacter = new SwfCharacter();
@@ -53,7 +53,8 @@ package {
             }
             trace(c.tile(0) != original);
             trace(c.tile(128).getPixel(2, 1) >> 16, c.tile(0).getPixel(0, 1) >> 16);
-            trace(shape.hitTestPoint(32770, 1, true), shape.hitTestPoint(32771, 1, true));
+            // (a point on an edge is in the pixel left of it, as in Flash: pixel n is asked at n + 1)
+            trace(shape.hitShapeAt(32771, 1), shape.hitShapeAt(32772, 1));
             bd.draw(shape, new Matrix(-1, 0, 0, 1, 258, 0));
             trace(bd.getPixel(1, 1) >> 16, bd.getPixel(2, 1) >> 16);
             // The cropped image starts inside its cell. An empty cell
@@ -63,13 +64,13 @@ package {
             var hit:SwfShape = new SwfShape(c);
             var clear:BitmapData = new BitmapData(4, 4, true, 0);
             clear.draw(hit, new Matrix(1, 0, 0, 1, -254, 0));
-            trace(clear.getPixel32(1, 1), hit.hitTestPoint(32770, 1, true), hit.mouseHitTest(32771, 1));
+            trace(clear.getPixel32(1, 1), hit.hitShapeAt(32771, 1), hit.mouseHitTest(32771, 1));
             c.form = 0;
             c.width = 512;
             c.height = 10;
             c.regions = [0, 0, (6 << 8) | 3, 250 | (4 << 9)];
-            trace(shape.hitTestPoint(2, 3, true), shape.hitTestPoint(261, 3, true),
-                  shape.hitTestPoint(262, 3, true), shape.hitTestPoint(263, 7, true));
+            trace(shape.hitShapeAt(3, 3), shape.hitShapeAt(262, 3),
+                  shape.hitShapeAt(263, 3), shape.hitShapeAt(264, 7));
             var cropped:BitmapData = new BitmapData(4, 4, true, 0);
             cropped.draw(shape, new Matrix(1, 0, 0, 1, -260, -2));
             trace(cropped.getPixel(1, 1) >> 16, cropped.getPixel(2, 1) >> 16);

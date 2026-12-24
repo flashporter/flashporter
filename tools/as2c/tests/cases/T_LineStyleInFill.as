@@ -60,7 +60,7 @@ package
 			s.graphics.drawRect(30, 30, 40, 40);
 			s.graphics.endFill();
 			look("hole", s, [20, 20, 50, 50, 30, 50, 10, 50, 80, 80]);
-			trace(s.hitTestPoint(20, 20, true), s.hitTestPoint(50, 50, true));
+			trace(s.hitShapeAt(20, 20), s.hitShapeAt(50, 50));
 
 			// lines alone: each its own style
 			s = new Shape();

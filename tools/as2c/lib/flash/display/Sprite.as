@@ -138,8 +138,32 @@ package flash.display
 		// (Flash ends the drag whichever sprite it is called on)
 		public function stopDrag():void
 		{
+			if (_drag != null)
+				_drag._dropTarget = _drag.underDrag();
 			_drag = null;
 			_dragBounds = null;
+		}
+
+		private var _dropTarget:DisplayObject;
+
+		// what the dragged sprite is over now, or was let go on: the topmost object under the pointer that is not in the sprite itself
+		public function get dropTarget():DisplayObject
+		{
+			return _drag == this ? underDrag() : _dropTarget;
+		}
+
+		private function underDrag():DisplayObject
+		{
+			var top:Stage = stage;
+			if (top == null || DisplayObject.pointerX <= -10000 || DisplayObject.pointerY <= -10000)
+				return null;
+			var under:Array = top.getObjectsUnderPoint(new Point(DisplayObject.pointerX, DisplayObject.pointerY));
+			for (var i:int = under.length - 1; i >= 0; i--) {
+				var o:DisplayObject = under[i] as DisplayObject;
+				if (o != this && !contains(o))
+					return o;
+			}
+			return null;
 		}
 
 		// the pointer in the dragged sprite's parent, null when it is off the stage (a touch screen before its first touch)

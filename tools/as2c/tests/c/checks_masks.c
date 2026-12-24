@@ -81,6 +81,25 @@ static int check_mask_still(int argc, char **argv)
 	return 0;
 }
 
+/* @mask_shown: on a screen that shows the stage smaller, a masked picture is put together as large as the screen shows it, in one piece, with
+   surfaces and, where there is no room for them, on the CPU (DisplayObject.clipAsShown) */
+static int check_mask_shown(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	int bad = 0;
+	bool right, whole;
+	const int before = mask_surfaces(860, 480, 2, &whole);
+	Gpu_shownScale = 0.45;
+	const int shown = mask_surfaces(860, 480, 2, &right);
+	bad += !right || !whole || shown == 0 || shown * 3 > before;
+	printf("commands into surfaces: %d, as large as shown %d; right %d %d\n", before, shown, whole, right);
+	const int none = mask_surfaces_on(860, 480, 2, &right, false); /* (no surfaces at all) */
+	bad += !right || none != 0;
+	Gpu_shownScale = 1;
+	printf("%s\n", bad != 0 ? "wrong" : "ok");
+	return bad != 0;
+}
+
 /* @mask_rect (2026-12-22): a mask that is an upright filled rectangle, and a scrollRect, cut the recorded commands themselves
    (NativePicture_clipBegin): no surface and no layer. Every day the same dream drew all it shows on the CPU, 420 ms a frame in
    Azahar. The same picture as the CPU's, also with a mask inside a mask and a translucent child; the right eye's clip lies at
@@ -330,6 +349,119 @@ static int check_tile_texels(int argc, char **argv)
 	return wrong != 0;
 }
 
+/* @tile_halve: a texture at half its size, in place: each texel the mean of the four at its place, for every number of filled tiles;
+   beside them it is clear (Alter's grass, Azahar, 64 MB) */
+static uint32_t *tile_at(uint32_t *texels, int across, int x, int y)
+{
+	static const uint8_t spread[8] = {0, 1, 4, 5, 16, 17, 20, 21};
+	return &texels[((y >> 3) * across + (x >> 3)) * 64 + spread[y & 7] * 2 + spread[x & 7]];
+}
+static int check_tile_halve(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { WIDE = 8, HIGH = 4 };
+	static uint32_t was[WIDE * HIGH * 64], got[WIDE * HIGH * 64];
+	int wrong = 0;
+	for (int w = 1; w <= WIDE; w++) {
+		for (int h = 1; h <= HIGH; h++) {
+			for (int i = 0; i < WIDE * HIGH * 64; i++) {
+				was[i] = got[i] = (uint32_t)i * 2654435761u ^ (uint32_t)(i * i);
+			}
+			TileTexels_halve(got, WIDE, w, h);
+			for (int y = 0; y < (h + 1) / 2 * 8; y++) {
+				for (int x = 0; x < (w + 1) / 2 * 8; x++) {
+					uint32_t want = 0;
+					for (int s = 0; s < 32 && x < w * 4 && y < h * 4; s += 8) {
+						uint32_t sum = 2;
+						for (int k = 0; k < 4; k++) { sum += *tile_at(was, WIDE, x * 2 + (k & 1), y * 2 + (k >> 1)) >> s & 255; }
+						want |= sum / 4 << s;
+					}
+					wrong += *tile_at(got, WIDE / 2, x, y) != want;
+				}
+			}
+		}
+	}
+	printf("wrong texels: %d\n%s\n", wrong, wrong != 0 ? "wrong" : "ok");
+	return wrong != 0;
+}
+
+/* @tile_thrift: pictures shown in turn that have no room together: the oldest goes for the next, which is the one wanted soonest. After
+   one round they are half as large (tiletexels.h TileTexels_thrifty) and none is made anew any more; with room all stay whole */
+static int check_tile_thrift(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { SHOWN = 7, FULL = 4 };
+	int bad = 0;
+	for (int room = SHOWN * 2; room <= SHOWN * FULL; room += 7) {
+		int size[SHOWN] = {0}, late = 0, small = 0;
+		uint32_t used[SHOWN] = {0}, given[SHOWN] = {0};
+		for (uint32_t now = 1; now < 400; now++) {
+			const int want = (int)(now % SHOWN);
+			if (size[want] == 0) {
+				late += now > 100;
+				const int kind = TileTexels_thrifty(TILETEXELS_FULL, given[want], now), need = TileTexels_bytes(kind);
+				for (;;) {
+					int all = need, oldest = -1;
+					for (int i = 0; i < SHOWN; i++) {
+						all += size[i];
+						if (size[i] > 0 && (oldest < 0 || used[i] < used[oldest])) { oldest = i; }
+					}
+					if (all <= room || oldest < 0) { break; }
+					size[oldest] = 0, given[oldest] = now;
+				}
+				size[want] = need;
+			}
+			used[want] = now;
+		}
+		for (int i = 0; i < SHOWN; i++) { small += size[i] == 2; }
+		if (late != 0 || (room == SHOWN * FULL && small != 0)) { bad++; printf("room %d: %d made anew, %d small\n", room, late, small); }
+	}
+	bad += TileTexels_thrifty(TILETEXELS_ALPHA, 5, 6) != TILETEXELS_ALPHA || TileTexels_thrifty(TILETEXELS_FULL, 5, 5 + TILETEXELS_SOON) != TILETEXELS_FULL;
+	printf("wrong: %d\n%s\n", bad, bad != 0 ? "wrong" : "ok");
+	return bad != 0;
+}
+
+/* @few_points: an outline with fewer points has the same box through any matrix (raster.c GraphicsRaster_pointsFew); of many scattered
+   ones few are left. Boxes on a grid, a cloud, a circle, a line, one place */
+As3List *GraphicsRaster_pointsNew(void);
+void GraphicsRaster_pointsFew(As3List *points);
+void GraphicsRaster_pointsCorners(As3List *to, Number l, Number t, Number r, Number bo, Number a, Number b, Number c, Number d, Number tx, Number ty);
+static int check_few_points(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	int bad = 0;
+	uint32_t seed = 7;
+	for (int kind = 0; kind < 5; kind++) {
+		for (int boxes = 1; boxes < 300; boxes = boxes * 3 + 1) {
+			As3List *all = GraphicsRaster_pointsNew(), *few = GraphicsRaster_pointsNew();
+			for (int i = 0; i < boxes; i++) {
+				seed = seed * 1664525u + 1013904223u;
+				Number x = seed >> 20, y = (seed >> 8) & 4095, w = 1 + (seed & 63) / 7.0;
+				if (kind == 1) { x = i % 17 * 40, y = i / 17 * 40, w = 40; }
+				if (kind == 2) { x = 900 * cos(i * 0.7), y = 900 * sin(i * 0.7), w = 0; }
+				if (kind == 3) { x = i * 1.1, y = i * 3.3, w = 0; }
+				if (kind == 4) { x = 5, y = 6, w = 0; }
+				GraphicsRaster_pointsCorners(all, x, y, x + w, y + w, 1, 0, 0, 1, 0, 0);
+				GraphicsRaster_pointsCorners(few, x, y, x + w, y + w, 1, 0, 0, 1, 0, 0);
+			}
+			GraphicsRaster_pointsFew(few);
+			for (int turn = 0; turn < 64; turn++) {
+				const Number c = cos(turn * 0.0981747704), s = sin(turn * 0.0981747704);
+				Number most[2] = {-1e30, -1e30};
+				for (int k = 0; k < 2; k++) {
+					const As3List *l = k == 0 ? all : few;
+					const Number *p = (const Number *)(const void *)l->items;
+					for (uint32_t i = 0; i + 1 < l->length; i += 2) { most[k] = fmax(most[k], p[i] * c + p[i + 1] * s); }
+				}
+				if (fabs(most[0] - most[1]) > 1e-9 && bad++ < 5) { printf("kind %d, %d boxes, turn %d: %f, not %f\n", kind, boxes, turn, most[1], most[0]); }
+			}
+			if ((kind < 2 && boxes > 100 && few->length > 100) || few->length > all->length) { bad++; printf("kind %d, %d boxes: %u numbers left\n", kind, boxes, (unsigned)few->length); }
+		}
+	}
+	printf("wrong: %d\n%s\n", bad, bad != 0 ? "wrong" : "ok");
+	return bad != 0;
+}
+
 /* @tile_side: the squares of a still picture: small where it is mostly empty, large where they would save nothing or be too many; the
    last pixel of a row and of the picture counts */
 static int tile_side_of(int w, int h, int kind)
@@ -431,4 +563,72 @@ static int check_half_texels(int argc, char **argv)
 	}
 	printf("wrong smaller texels: %d\n%s\n", bad, wrong + bad != 0 ? "wrong" : "ok");
 	return wrong + bad != 0;
+}
+
+/* @blend_moving (2026-12-24): a drawing with a blend mode that moves in every frame is put together on a GPU surface and blended from
+   there, the same picture as the CPU's. The smoke over Happy Wheels' menu, 900x500, was filled on the CPU: 412 ms a frame. */
+static BitmapData *smoke_scene(bool gpu, const char *mode, int *into)
+{
+	enum { W = 440, H = 240 };
+	BitmapData *stage = BitmapData_new(W, H, false, 0xFF6080A0u), *tile = BitmapData_new(32, 32, true, 0xFFC04020u);
+	BitmapData_fillRect(tile, Rectangle_new(0, 0, 16, 16), 0xFF20C0E0u);
+	Sprite *all = Sprite_new(), *smoke = Sprite_new();
+	Graphics *g = Sprite_get_graphics(smoke);
+	Graphics_beginBitmapFill(g, tile, NULL, true, false);
+	Graphics_drawRect(g, 0, 0, W * 2, H * 2);
+	Graphics_endFill(g);
+	((DisplayObject *)smoke)->blendMode = mode;
+	((DisplayObject *)smoke)->_alpha = 0.5;
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)all, (DisplayObject *)smoke);
+	Matrix m = {1, 0, 0, 1, 0, 0};
+	ColorTransform ct = ColorTransform_new(1, 1, 1, 1, 0, 0, 0, 0);
+	Gpu_maskLayers = gpu;
+	for (int frame = 0; frame < 3; frame++) {
+		((DisplayObject *)smoke)->x = -3 * frame;
+		Gpu_beginFrame(stage);
+		DisplayObject_layersBegin();
+		DisplayObject_layerTarget = stage;
+		Gpu_recording = true;
+		BitmapData_fillRect(stage, Rectangle_new(0, 0, W, H), 0xFF6080A0u);
+		DisplayObjectContainer_renderRange((DisplayObjectContainer *)all, stage, &m, &ct, 0, 1);
+		*into = 0;
+		for (int i = 0; i < Gpu_list.count; i++) {
+			const BitmapData *at = Gpu_list.cmds[i].target;
+			*into += at != NULL && at != stage && at->gpuSurface;
+		}
+		Gpu_recording = false;
+		DisplayObject_layerTarget = NULL;
+		Gpu_playSoftware(&Gpu_list, stage, false);
+	}
+	Gpu_maskLayers = false;
+	return stage;
+}
+
+static int check_blend_moving(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const char *const modes[] = {"hardlight", "add", "multiply"};
+	int bad = 0;
+	for (int k = 0; k < 3; k++) {
+		int into, none, differ = 0;
+		BitmapData *cpu = smoke_scene(false, modes[k], &none), *gpu = smoke_scene(true, modes[k], &into);
+		for (int y = 0; y < 240; y++) {
+			for (int x = 0; x < 440; x++) {
+				uint32_t a = BitmapData_getPixel(cpu, x, y), b = BitmapData_getPixel(gpu, x, y);
+				bool same = true;
+				for (int s = 0; s < 24; s += 8) {
+					int d = (int)(a >> s & 255) - (int)(b >> s & 255);
+					same = same && d <= 2 && d >= -2;
+				}
+				differ += !same;
+			}
+		}
+		bool plain = (BitmapData_getPixel(gpu, 300, 100) & 0xFFFFFF) == 0x6080A0;
+		printf("%s: %d pixels differ, %d commands into surfaces%s\n", modes[k], differ, into, plain ? ", nothing drawn" : "");
+		bad += differ > 0 || into == 0 || plain;
+	}
+	if (bad == 0) {
+		printf("ok\n");
+	}
+	return bad ? 1 : 0;
 }

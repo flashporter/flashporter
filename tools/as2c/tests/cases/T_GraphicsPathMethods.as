@@ -41,7 +41,7 @@ package {
 			var b:BitmapData = new BitmapData(32, 32, true, 0);
 			b.draw(s);
 			return b.getPixel32(5, 5).toString(16) + " " + b.getPixel32(15, 15).toString(16) + " " + b.getPixel32(25, 15).toString(16) +
-				" " + s.hitTestPoint(5, 5, true) + " " + s.hitTestPoint(15, 15, true);
+				" " + s.hitShapeAt(5, 5) + " " + s.hitShapeAt(15, 15);
 		}
 
 		public static function run():void {

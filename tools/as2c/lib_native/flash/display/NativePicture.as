@@ -33,6 +33,8 @@ package flash.display
 		// flash.h NativePicture_clipBegin, clipEnd: what is recorded between them is cut to the rectangle
 		public static function clipBegin(bd:BitmapData, x:Number, y:Number, w:Number, h:Number):Boolean { return false; }
 		public static function clipEnd():void {}
+		// flash.h NativePicture_piece: bd is a tile of a larger picture
+		public static function piece(bd:BitmapData):void {}
 		// flash.h NativePicture_solidEdges: is it a filled rectangle
 		public static function solidEdges(bd:BitmapData):int { return -1; }
 		// flash.h NativePicture_roomFor: a picture that only saves time asks first

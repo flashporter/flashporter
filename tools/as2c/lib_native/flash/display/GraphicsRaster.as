@@ -10,6 +10,8 @@ package flash.display
 		public static function strokeLine(target:BitmapData, x0:int, y0:int, x1:int, y1:int, c:uint):Boolean { return false; }
 		// flash/raster.c: a Bitmap shows bd (flash/gpu.c Gpu_stageBitmap: it may be the game's canvas)
 		public static function stageBitmap(bd:BitmapData):void {}
+		// flash/raster.c: the size of bd is in someone's bounds, so dispose() is a change of the display tree
+		public static function measured(bd:BitmapData):void {}
 		// a number that changes with every write to a field of a display object or a Graphics (as3/as3rt.h as3_displayStamp)
 		public static function displayStamp():uint { return 0; }
 		// the object whose number was written as displayStamp became `stamp`, one of the last shownKept(); null: anything may have changed
@@ -45,6 +47,8 @@ package flash.display
 		public static function maskLayer(target:BitmapData, w:int, h:int):BitmapData { return null; }
 		// a layer whose picture has been used (its commands are recorded): free for the next mask in the same frame
 		public static function maskDone(layer:BitmapData):void {}
+		// flash/gpu.h Gpu_shownScale: how much smaller the screen shows the stage (1: as it is)
+		public static function shownScale():Number { return 1; }
 		// flash/gpu.c Gpu_filterLayer: a GPU surface for a filtered picture (renderFiltered's GPU path); null: none, draw on CPU
 		public static function filterLayer(target:BitmapData, w:int, h:int):BitmapData { return null; }
 		// scratch surfaces of a filter layer (up to two, by the filters' gpuScratch)

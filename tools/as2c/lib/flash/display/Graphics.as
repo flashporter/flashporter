@@ -29,6 +29,9 @@ package flash.display
 		internal var holder:DisplayObject; // whose drawing it is, once it was measured (DisplayObject.shownLook)
 		private static var _scratchPts:Array = [];
 		private static const IDENTITY:Array = [1, 0, 0, 1, 0, 0];
+		private static const SOLID:Array = ["solid", 0, 1];
+		private var _maskPaths:Array; // drawnPaths, made at _maskVersion
+		private var _maskVersion:int = -1;
 		private static var _clearFill:Array = ["solid", 0, 1];
 		private static var _clearLine:Array = [0, 0, 0, _clearFill]; // strokePolygon: a translucent line as one painted with its colour
 		private static var _scratchRect:Rectangle = new Rectangle();
@@ -37,7 +40,7 @@ package flash.display
 		// pixels change (DisplayObject.drawContent keeps the rasterized shape while this stays the same)
 		public function contentKey():int
 		{
-			var k:int = _version;
+			var k:int = DisplayObject.asMask ? ~_version : _version;
 			for (var p:int = 0; p < _paths.length; p++) {
 				var fill:Array = _paths[p][0];
 				if (fill != null && fill[0] == "bitmap")
@@ -636,14 +639,14 @@ package flash.display
 		public function solidRect():Array
 		{
 			flush();
-			if (_paths.length != 1 || _paths[0][1] != null || _paths[0][0] == null || _paths[0][0][0] != "solid" || _paths[0][0][2] <= 0)
+			if (_paths.length != 1 || _paths[0][0] == null) // (asMask: what it is filled with does not count, nor its line)
 				return null;
 			var p:Array = _paths[0][2], n:int = p.length;
 			if (n == 10 && p[8] == p[0] && p[9] == p[1])
 				n = 8;
 			if (n != 8 || !((p[0] == p[6] && p[2] == p[4] && p[1] == p[3] && p[5] == p[7]) || (p[0] == p[2] && p[4] == p[6] && p[1] == p[7] && p[3] == p[5])))
 				return null;
-			return boundsShared();
+			return [Math.min(p[0], p[4]), Math.min(p[1], p[5]), Math.max(p[0], p[4]), Math.max(p[1], p[5])];
 		}
 
 		public function bounds():Array
@@ -786,18 +789,40 @@ package flash.display
 		// the most rectangles the strokes of one drawing may be before a layer (one picture) is cheaper
 		private static const STROKE_RUNS:int = 512;
 
+		// what is drawn of it: all of it, or for a mask its fills, each of them solid (DisplayObject.asMask)
+		private function drawnPaths():Array
+		{
+			if (!DisplayObject.asMask)
+				return _paths;
+			if (_maskPaths == null || _maskVersion != _version) {
+				_maskPaths = [];
+				for (var p:int = 0; p < _paths.length; p++)
+					if (_paths[p][0] != null)
+						_maskPaths.push([SOLID, null, _paths[p][2]]);
+				_maskVersion = _version;
+			}
+			return _maskPaths;
+		}
+
+		// a box as part of a mask (Bitmap)
+		public static function boxOnto(target:BitmapData, w:Number, h:Number, m:Matrix):void
+		{
+			GraphicsRaster.fillPolygon(target, [m.tx, m.ty, m.a * w + m.tx, m.b * w + m.ty, m.a * w + m.c * h + m.tx, m.b * w + m.d * h + m.ty,
+				m.c * h + m.tx, m.d * h + m.ty], SOLID, IDENTITY, [1, 1, 1, 1, 0, 0, 0, 0]);
+		}
+
 		// a whole 3D scene (every path a triangle of a bitmap fill) drawn on the GPU at once; false: nothing is drawn
 		public function trianglesOn(target:BitmapData, m:Array, ct:Array):Boolean
 		{
 			flush();
-			return GraphicsRaster.triangles(target, _paths, m, ct);
+			return GraphicsRaster.triangles(target, drawnPaths(), m, ct);
 		}
 
 		// every path as triangles of the GPU, whatever its shape (flash/raster_polygons.h); false: nothing is drawn
 		public function polygonsOn(target:BitmapData, m:Array, ct:Array, most:int):Boolean
 		{
 			flush();
-			return GraphicsRaster.polygons(target, _paths, m, ct, most);
+			return GraphicsRaster.polygons(target, drawnPaths(), m, ct, most);
 		}
 
 		// does the GPU draw every path by itself into target (flash/raster.c GraphicsRaster_recordable: target
@@ -807,11 +832,12 @@ package flash.display
 		public function recordableOn(target:BitmapData, m:Array, ct:Array):Boolean
 		{
 			flush();
-			if (_paths.length == 0)
+			var paths:Array = drawnPaths();
+			if (paths.length == 0)
 				return false;
 			var runs:int = 0;
-			for (var p:int = 0; p < _paths.length; p++) {
-				var path:Array = _paths[p];
+			for (var p:int = 0; p < paths.length; p++) {
+				var path:Array = paths[p];
 				// (a stroke of alpha 0 draws nothing. The black between two days of Every day the same dream has one: its
 				// 1024 x 768 pixels were filled on the CPU at every frame, 44 ms in Azahar, 2026-12-22)
 				if (paintOf(path[1]) != null)
@@ -832,7 +858,7 @@ package flash.display
 				}
 				if (path[0] == null)
 					continue;
-				if (_paths.length > PICTURES && path[0][0] == "bitmap" && path[2].length > 8)
+				if (paths.length > PICTURES && path[0][0] == "bitmap" && path[2].length > 8)
 					return false;
 				var pts:Array = _scratchPts;
 				pts.length = 0;
@@ -852,9 +878,10 @@ package flash.display
 		public function render(target:BitmapData, m:Array, ct:Array):void
 		{
 			flush();
+			var paths:Array = drawnPaths();
 			var pts:Array = _scratchPts;
-			for (var p:int = 0; p < _paths.length; p++) {
-				var path:Array = _paths[p];
+			for (var p:int = 0; p < paths.length; p++) {
+				var path:Array = paths[p];
 				pts.length = 0;
 				for (var i:int = 0; i + 1 < path[2].length; i += 2) {
 					var x:Number = path[2][i], y:Number = path[2][i + 1];

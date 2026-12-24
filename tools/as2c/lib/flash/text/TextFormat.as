@@ -42,11 +42,20 @@ package flash.text
 			this.leading = leading;
 		}
 
+		// a text field keeps whole numbers, a half goes to the even one (Flash Player 32, T_TextFormatWhole: 12.7 was drawn as 12)
+		private static function whole(v:Object):int
+		{
+			if (v is int)
+				return int(v);
+			var n:Number = Number(v), down:Number = Math.floor(n), part:Number = n - down;
+			return int(part > 0.5 || (part == 0.5 && down % 2 != 0) ? down + 1 : down);
+		}
+
 		// the set properties of f over this one (TextField.setTextFormat / defaultTextFormat)
 		public function mergeFrom(f:TextFormat):void
 		{
 			if (f.font != null) font = f.font;
-			if (f.size != null) size = f.size;
+			if (f.size != null) size = Math.max(1, whole(f.size));
 			if (f.color != null) color = f.color;
 			if (f.bold != null) bold = f.bold;
 			if (f.italic != null) italic = f.italic;
@@ -54,13 +63,13 @@ package flash.text
 			if (f.url != null) url = f.url;
 			if (f.target != null) target = f.target;
 			if (f.align != null) align = f.align;
-			if (f.leftMargin != null) leftMargin = f.leftMargin;
-			if (f.rightMargin != null) rightMargin = f.rightMargin;
-			if (f.indent != null) indent = f.indent;
-			if (f.leading != null) leading = f.leading;
+			if (f.leftMargin != null) leftMargin = whole(f.leftMargin);
+			if (f.rightMargin != null) rightMargin = whole(f.rightMargin);
+			if (f.indent != null) indent = whole(f.indent);
+			if (f.leading != null) leading = whole(f.leading);
 			if (f.letterSpacing != null) letterSpacing = f.letterSpacing;
 			if (f.kerning != null) kerning = f.kerning;
-			if (f.blockIndent != null) blockIndent = f.blockIndent;
+			if (f.blockIndent != null) blockIndent = whole(f.blockIndent);
 			if (f.bullet != null) bullet = f.bullet;
 			if (f.tabStops != null) tabStops = f.tabStops;
 		}

@@ -14,11 +14,11 @@ package
             for (var i:int = 0; i < 64; i++)
                 dst.graphics.copyFrom(src.graphics);
             src.graphics.clear();
-            trace(dst.hitTestPoint(10, 10, true), dst.hitTestPoint(30, 10, true));
+            trace(dst.hitShapeAt(10, 10), dst.hitShapeAt(30, 10));
             dst.graphics.copyFrom(dst.graphics);
-            trace(dst.hitTestPoint(10, 10, true));
+            trace(dst.hitShapeAt(10, 10));
             dst.graphics.copyFrom(src.graphics);
-            trace(dst.hitTestPoint(10, 10, true));
+            trace(dst.hitShapeAt(10, 10));
         }
     }
 }

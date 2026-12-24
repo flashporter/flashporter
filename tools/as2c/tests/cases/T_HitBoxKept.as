@@ -159,6 +159,40 @@ package
 			world.x = 1;
 			one.x = 3;
 			trace("on each other", one.hitTestObject(two));
+			// a picture that no Bitmap shows is disposed of (the engine's own layers, several a frame): all boxes were measured again
+			Counted.count = 0;
+			for (i = 0; i < 20; i++) {
+				var loose:BitmapData = new BitmapData(30, 30, false, 0);
+				loose.dispose();
+				one.hitTestObject(two);
+			}
+			trace("measured", Counted.count);
+			// one that a Bitmap shows: that is empty now
+			var shown:BitmapData = new BitmapData(50, 50, false, 0);
+			var far:Bitmap = new Bitmap(shown);
+			far.x = 500;
+			two.addChild(far);
+			one.x = 520;
+			trace("on the picture", one.hitTestObject(two));
+			shown.dispose();
+			trace("it is disposed of", one.hitTestObject(two));
+			// one of many children moves in each frame: the others are not looked at again (Alter's 19 sections of up to 106 children)
+			var crowd:Sprite = new Sprite();
+			for (i = 0; i < 50; i++) {
+				var member:Counted = new Counted();
+				member.x = i * 10;
+				crowd.addChild(member);
+			}
+			world.addChild(crowd);
+			one.hitTestObject(crowd);
+			crowd.getChildAt(9).y = 1;
+			one.hitTestObject(crowd);
+			Counted.count = 0;
+			for (i = 0; i < 20; i++) {
+				crowd.getChildAt(9).y = 100 + i;
+				one.hitTestObject(crowd);
+			}
+			trace("measured", Counted.count <= 20);
 		}
 	}
 }

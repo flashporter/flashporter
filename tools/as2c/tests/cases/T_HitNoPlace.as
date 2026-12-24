@@ -12,6 +12,7 @@ package {
 			s.graphics.endFill();
 			var c:Sprite = new Sprite(); // a container asks its children
 			c.addChild(s);
+			new Stage(200, 100).addChild(c); // (the shapes of what is on no stage are never hit: T_HitOffStage)
 			var places:Array = [0, NaN, Infinity, -Infinity];
 			for (var i:int = 0; i < places.length; i++) {
 				trace(places[i], s.hitTestPoint(places[i], 0, false), s.hitTestPoint(0, places[i], false),

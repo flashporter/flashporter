@@ -838,6 +838,11 @@ BitmapData *GraphicsRaster_maskLayer(BitmapData *target, int32_t w, int32_t h)
 	return Gpu_maskLayer(target, w, h);
 }
 
+Number GraphicsRaster_shownScale(void)
+{
+	return Gpu_shownScale;
+}
+
 void GraphicsRaster_maskDone(BitmapData *layer)
 {
 	Gpu_maskDone(layer);
@@ -907,6 +912,13 @@ bool GraphicsRaster_sheetBack(BitmapData *target, BitmapData *part, int32_t x, i
 bool GraphicsRaster_sheetStrip(BitmapData *target, BitmapData *part, int32_t x, int32_t y)
 {
 	return BitmapData_sheetBack(target, part, x, y, false);
+}
+
+void GraphicsRaster_measured(BitmapData *bd)
+{
+	if (bd != NULL) {
+		bd->measured = true;
+	}
 }
 
 void GraphicsRaster_stageBitmap(BitmapData *bd)
@@ -1006,10 +1018,67 @@ static bool hull_turns(const HullPoint *o, const HullPoint *a, const HullPoint *
 	return (a->x - o->x) * (b->y - o->y) - (a->y - o->y) * (b->x - o->x) > 0;
 }
 
+/* MOST POINTS LIE FAR INSIDE and are left out before the rest is put in order: those within the polygon of the outermost points in eight
+   directions. One look at each, instead of ten comparisons through a function: Alter asks for the boxes of its 19 sections of up to
+   1085 points in every frame, something moves in each, and ordering them was a third of the frame (Azahar, 2026-12-24; check @few_points).
+   Returns how many are left, in their order. One on the rim or nearly on it stays */
+static uint32_t hull_inner(HullPoint *p, uint32_t n)
+{
+	enum { WAYS = 8 };
+	static const Number way[WAYS][2] = {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}}; /* one turn */
+	HullPoint far[WAYS], rim[WAYS];
+	Number most[4], least[4];
+	uint32_t mostAt[4] = {0}, leastAt[4] = {0};
+	for (int k = 0; k < 4; k++) {
+		most[k] = least[k] = p[0].x * way[k][0] + p[0].y * way[k][1];
+	}
+	for (uint32_t i = 1; i < n; i++) {
+		const Number v[4] = {p[i].x, p[i].x + p[i].y, p[i].y, p[i].y - p[i].x};
+		for (int k = 0; k < 4; k++) {
+			if (v[k] > most[k]) {
+				most[k] = v[k], mostAt[k] = i;
+			} else if (v[k] < least[k]) {
+				least[k] = v[k], leastAt[k] = i;
+			}
+		}
+	}
+	int sides = 0;
+	for (int k = 0; k < WAYS; k++) {
+		far[k] = p[k < 4 ? mostAt[k] : leastAt[k - 4]];
+		if (sides == 0 || far[k].x != rim[sides - 1].x || far[k].y != rim[sides - 1].y) {
+			rim[sides++] = far[k];
+		}
+	}
+	while (sides > 1 && rim[sides - 1].x == rim[0].x && rim[sides - 1].y == rim[0].y) {
+		sides--;
+	}
+	if (sides < 3) {
+		return n;
+	}
+	const Number across = (most[0] - least[0]) + (most[2] - least[2]), near = across * across * 1e-9; /* (what rounding may do) */
+	Number ex[WAYS], ey[WAYS], e0[WAYS]; /* ex * y - ey * x > e0: inside of this side */
+	for (int k = 0; k < sides; k++) {
+		const HullPoint *a = &rim[k], *b = &rim[k + 1 < sides ? k + 1 : 0];
+		ex[k] = b->x - a->x, ey[k] = b->y - a->y;
+		e0[k] = ex[k] * a->y - ey[k] * a->x + near;
+	}
+	uint32_t left = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		int k = 0;
+		while (k < sides && ex[k] * p[i].y - ey[k] * p[i].x > e0[k]) {
+			k++;
+		}
+		if (k < sides) {
+			p[left++] = p[i];
+		}
+	}
+	return left;
+}
+
 void GraphicsRaster_pointsFew(As3List *points)
 {
 	enum { FEW = 24 }; /* so many are kept as they are */
-	const uint32_t n = points->length / 2;
+	uint32_t n = points->length / 2;
 	if (n <= FEW) {
 		return;
 	}
@@ -1018,6 +1087,11 @@ void GraphicsRaster_pointsFew(As3List *points)
 		if (!isfinite(p[i].x) || !isfinite(p[i].y)) {
 			return; /* (nothing can be said about it: all are kept) */
 		}
+	}
+	n = hull_inner(p, n);
+	points->length = 2 * n;
+	if (n <= FEW) {
+		return;
 	}
 	HullPoint *h = malloc(sizeof *h * (2 * (size_t)n + 1));
 	if (h == NULL) {

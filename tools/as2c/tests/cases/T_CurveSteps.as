@@ -28,7 +28,7 @@ package
 				var x:Number = u * u * r + 2 * u * t * r, y:Number = 2 * u * t * r + t * t * r;
 				var nx:Number = u, ny:Number = t; // away from the corner at 0, 0: across the curve
 				var l:Number = Math.sqrt(nx * nx + ny * ny);
-				if (s.hitTestPoint((x + off * nx / l) * 16, (y + off * ny / l) * 16, true)) {
+				if (s.hitShapeAt((x + off * nx / l) * 16, (y + off * ny / l) * 16)) {
 					n++;
 				}
 			}
@@ -56,7 +56,7 @@ package
 			s.graphics.drawRoundRect(0, 0, 30, 20, 8, 8);
 			s.graphics.endFill();
 			b = s.getBounds(s);
-			trace(b.x, b.y, b.width, b.height, s.hitTestPoint(0.5, 0.5, true), s.hitTestPoint(1.5, 1.5, true), s.hitTestPoint(15, 0.5, true));
+			trace(b.x, b.y, b.width, b.height, s.hitShapeAt(0.5, 0.5), s.hitShapeAt(1.5, 1.5), s.hitShapeAt(15, 0.5));
 		}
 	}
 }
