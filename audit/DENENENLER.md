@@ -86,6 +86,7 @@ Neyin büyük olduğu oyun oyun ölçülür: AGENTS.md 6.2 adım 9, sonuçlar re
 | SWF resimlerini NumPy ile çizmek (dönüştürücü) | Bloons zaman çizgisi ~530 s → 82 s, pikseller aynı | `test_raster_numpy.py` |
 | SWF resim parçalarında, son iki karede çizileni atmamak (48 parça sınırı yalnız ekranda olmayana) | Lume'da 48'den çok parçalı oda her karede hepsini yeniden okuyordu: 1,2 s/kare (Azahar) | test T_SwfTiles |
 | Dokuyu yükleme sırası gelmeden bırakılan resimden kopyalamak | Bırakılmış belleği okuyordu: yükleme artık hemen (`texture_upload_now`). Otomatik testi yok; `PORT_CFLAGS=-DPORT_LINEAR_CHECK` bozulan linear bloğu gösterir | `linearcheck.c` |
+| Yarı saydam çizginin dış hattını bir kez doldurmak, ekran kartında üçgenlerle | 40 köşe 8 px: 7,7 → 0,74 ms (PC, işlemci), ekran kartı artık alıyor; 2 px'te işlemci yolu yavaşladı (0,44 → 0,64 ms). Opak çizgide işe yaramadı: 26 yerine 101-121 üçgen, eski yolunda kaldı | `poly_outline` (raster_polygons.h), testler `@gfx_polygons`, `T_ClearLine` |
 | Birkaç kare değişmeyen maskeli ya da filtreli resmi saklamak, değişeni ekran kartında birleştirmek | Kaldı: CPU'da her kare iki katman ve çarpımı yapılıyordu | testler `@mask_still`, `@gfx_filter_still` |
 | SM63'te sabit yüksek ayrıntı / çok büyük sayfa bütçesi | ~4 FPS'ten 2,9'a düştü; kırpılmış sayfalar + 12 MiB bütçe seçildi | Codex `SM63.md`, koşum 19–20 |
 | Kingdom suyunda her şeridin ilk satırını örneklemek | Reddedildi (hata arttı); orta satır seçildi | Codex `FlashPorter.md` |

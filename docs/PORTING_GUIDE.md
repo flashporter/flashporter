@@ -1199,5 +1199,5 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     is the average, so an edge moved by half a pixel is mixed by exactly one half. Count on the PC, look at shapes in Azahar.
 85. **A large shape painted by the CPU.** A shape with many corners, holes, a picture or a gradient went into a layer pixel by pixel:
     72 ms a frame in Shopping Cart Hero 3, 41 ms in Doodle God (Azahar, 2026-12-23). Now any shape is cut into triangles for the
-    GPU (`flash/raster_polygons.h`, test @gfx_polygons), without a setting. What still cannot be (a translucent line, too many
+    GPU (`flash/raster_polygons.h`, test @gfx_polygons), without a setting. What still cannot be (too many
     triangles, a target the GPU does not record) is counted by its reason in runtime.log: `SHAPES PAINTED BY THE CPU`.

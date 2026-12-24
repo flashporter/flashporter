@@ -2,7 +2,7 @@
 // drawn when the display list (or BitmapData.draw) draws the object: fills with the even-odd rule, or drawPath's
 // "nonZero" (scan lines through pixel centres), solid / linear / radial gradient / bitmap fills, lines of the
 // given thickness. Curves are flattened into 8 segments.
-// ADAPTATION: no anti-aliasing; joints and caps are square; a bitmap fill repeats.
+// ADAPTATION: no anti-aliasing; joints and caps are square (a translucent or painted line's: an octagon); a bitmap fill repeats.
 package flash.display
 {
 	import flash.geom.Matrix;
@@ -28,6 +28,9 @@ package flash.display
 		private var _version:int = 0; // counts every change (DisplayObject.drawContent's cache)
 		internal var holder:DisplayObject; // whose drawing it is, once it was measured (DisplayObject.shownLook)
 		private static var _scratchPts:Array = [];
+		private static const IDENTITY:Array = [1, 0, 0, 1, 0, 0];
+		private static var _clearFill:Array = ["solid", 0, 1];
+		private static var _clearLine:Array = [0, 0, 0, _clearFill]; // strokePolygon: a translucent line as one painted with its colour
 		private static var _scratchRect:Rectangle = new Rectangle();
 
 		// the content as a number: changes when a path is added or changed, and when a bitmap fill's
@@ -862,6 +865,15 @@ package flash.display
 			if ((c >>> 24) == 0)
 				return; // an invisible line (lineStyle(0, 0, 0) in Level Up!): plot draws nothing anyway
 			var w:int = Math.max(1, Math.round(line[0] * scale));
+			if (w > 1 && (c >>> 24) != 255) {
+				// its outline filled once. A square of w x w pixels was put at every step along it, one over the other: w times the
+				// work and an alpha of 0.2 looked like a solid colour (T_ClearLine)
+				_clearFill[1] = line[1];
+				_clearFill[2] = line[2];
+				_clearLine[0] = line[0];
+				paintStroke(target, pts, _clearLine, scale, IDENTITY, ct);
+				return;
+			}
 			for (var i:int = 0; i + 3 < pts.length; i += 2) {
 				if (isNaN(pts[i]) || isNaN(pts[i + 2]))
 					continue;
@@ -875,13 +887,8 @@ package flash.display
 						strokeRuns(target, x0, y0, x1, y1, w, c);
 					continue;
 				}
-				while (true) {
-					if (w == 1)
-						plot(target, x0, y0, c);
-					else
-						for (var oy:int = 0; oy < w; oy++)
-							for (var ox:int = 0; ox < w; ox++)
-								plot(target, x0 - (w >> 1) + ox, y0 - (w >> 1) + oy, c);
+				while (true) { // one pixel wide
+					plot(target, x0, y0, c);
 					if (x0 == x1 && y0 == y1)
 						break;
 					var e2:int = 2 * err;
