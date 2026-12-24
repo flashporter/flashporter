@@ -37,6 +37,9 @@
 #define S3D_VPROG_SHADOW 2048u /* shadow-mapped lit: vary bits 12..14 = shadow varying; TC0 = shadow coords, TC1 = albedo uv */
 #define S3D_VPROG_SHADOW2 0x8000u /* shadow mask pass: TC1 = TC0 + c92 (second PCF tap); bit 15 (free) */
 #define S3D_VPROG_LIGHTENV 0x10000u /* hardware fragment lighting: bits 17..19 = AGAL normal varying index */
+/* an attribute of BYTES_4: the unit loads 0..255, a program of AGAL reads 0..1 */
+#define S3D_VPROG_BYTES(slot) (1ULL << (50 + (slot)))
+#define S3D_VPROG_BYTES_ALL (0xFFULL << 50)
 #define S3D_VPROG_REFLECT 0x100000u /* hardware cubemap reflection: R = 2*dot(N,V)*N - V into TC0/TC0W */
 #define S3D_VPROG_VIEWVARY 0x200000u /* bits 22..24 = AGAL view-direction varying index (LightEnv / Reflect) */
 #define S3D_VPROG_FLIPY 0x2000000ULL /* negate clip-space y (renders cube RTT faces in cubemap top-down orientation) */
@@ -265,10 +268,14 @@ static uint8_t s3d_pica_swz(uint8_t agalSwz)
 	return s;
 }
 
+/* the temporary register that holds an attribute of bytes divided by 255, 0xFF: the attribute is read itself (set by
+   s3d_bytes_prologue) */
+static uint8_t s3dByteTemp[S3D_MAX_SLOTS] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
 static uint8_t s3d_pica_src_reg(uint8_t type, uint8_t idx)
 {
 	switch (type) {
-	case AGAL_REG_ATTRIBUTE: return PICA_SRC_VERTEX_ATTR(idx);
+	case AGAL_REG_ATTRIBUTE: return idx < S3D_MAX_SLOTS && s3dByteTemp[idx] != 0xFF ? PICA_SRC_TEMP(s3dByteTemp[idx]) : PICA_SRC_VERTEX_ATTR(idx);
 	case AGAL_REG_CONSTANT: return PICA_SRC_CONSTANT(idx);
 	case AGAL_REG_TEMP: return PICA_SRC_TEMP(idx);
 	case AGAL_REG_VARYING: return PICA_SRC_TEMP(8 + (idx & 3)); /* unreachable in vsh normally */
@@ -379,6 +386,28 @@ static bool s3d_emit_un(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t mas
 {
 	PicaOp op = {agal, dst, mask, s1, swz1, n1, 0, PICA_SWIZZLE(0, 1, 2, 3), false};
 	return Pica_programAdd(pp, &op);
+}
+
+/* Divides the attributes of bytes by 255 (c92.z) into temporary registers, none of `taken`. The unit has no normalized
+   attributes: GPU_UNSIGNED_BYTE gives 0..255. false: no register is free. */
+static bool s3d_bytes_prologue(PicaProgram *pp, uint64_t flags, uint16_t taken)
+{
+	memset(s3dByteTemp, 0xFF, sizeof s3dByteTemp);
+	int t = 11;
+	for (int slot = 0; slot < S3D_MAX_SLOTS; slot++) {
+		if ((flags & S3D_VPROG_BYTES(slot)) == 0) {
+			continue;
+		}
+		while (t >= 0 && (taken >> t & 1u) != 0) {
+			t--;
+		}
+		if (t < 0 || !s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(t), 0xF, PICA_SRC_CONSTANT(92), PICA_SWIZZLE(2, 2, 2, 2), false,
+				PICA_SRC_VERTEX_ATTR(slot), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+			return false;
+		}
+		s3dByteTemp[slot] = (uint8_t)t--;
+	}
+	return true;
 }
 
 /* AGAL's rcp, rsq, log and exp work on each component; the PICA's RCP, RSQ, LG2 and EX2 take SRC1's first component and
@@ -679,6 +708,19 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 				}
 			}
 		}
+	}
+
+	uint16_t varyTemps = 0; /* r8..r11 that hold a varying */
+	for (int v = 0; v < 8; v++) {
+		varyTemps |= (uint16_t)(1u << (s3d_vary_temp((uint8_t)v, texVary, colVary) - PICA_DST_TEMP(0)));
+	}
+	if ((flags & S3D_VPROG_BYTES_ALL) != 0 && (hasRel || firstMaxConst > 92)) {
+		pica_note("S3D vsh fail: c92 is taken, no place for the bytes' scale"); /* (an index register reaches any) */
+		return false;
+	}
+	if (!s3d_bytes_prologue(pp, flags, (uint16_t)(usedTempMask | varyTemps))) {
+		pica_note("S3D vsh fail: no register for the bytes");
+		return false;
 	}
 
 	/* Track varying outputs: AGAL v0..v7 -> o1..o8 (mapped to texcoord0..2 / color). */
@@ -7757,6 +7799,16 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 	uint64_t vpHash = (vertexProgram != NULL && vertexProgram->data != NULL && vertexProgram->length >= 7) ?
 		s3d_bytes_hash_cached(vertexProgram) : 0ULL;
 	S3DVProg *vp = s3d_get_vprog_h(vertexProgram, vpHash, prePlan.texVary, vpFlags);
+	uint64_t byteFlags = 0; /* (only of the attributes it reads: another program's may still be set) */
+	for (int i = 0; vp != NULL && attributeFormats != NULL && i < S3D_MAX_SLOTS; i++) {
+		if ((vp->attrMask & (1u << i)) != 0 && i < (int)attributeFormats->length && (int)any_to_num(List_get(attributeFormats, i)) == 5) {
+			byteFlags |= S3D_VPROG_BYTES(i);
+		}
+	}
+	if (byteFlags != 0) {
+		vpFlags |= byteFlags;
+		vp = s3d_get_vprog_h(vertexProgram, vpHash, prePlan.texVary, vpFlags);
+	}
 	if (vp == NULL) {
 		if (rtIdx >= 0) {
 			static int rttFailLogged = 0;
@@ -8309,7 +8361,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 				ebTex = s3d_get_tex_cube(faces, true);
 			}
 			if (ebTex != NULL) {
-				uint64_t ebFlags = (uint64_t)(S3D_VPROG_REFLECT | ((uint32_t)(c->fplan.envNormVary & 7u) << 17) |
+				uint64_t ebFlags = byteFlags | (uint64_t)(S3D_VPROG_REFLECT | ((uint32_t)(c->fplan.envNormVary & 7u) << 17) |
 					S3D_VPROG_VIEWVARY | ((uint32_t)(c->fplan.envViewVary & 7u) << 22)) |
 					(cubeFlipY ? S3D_VPROG_FLIPY : 0ULL) |
 					(c->fplan.envHasTbn ? (S3D_VPROG_TBN | ((uint64_t)(c->fplan.envTbnVary[0] & 7u) << 33) |
@@ -8365,8 +8417,10 @@ static float s3d_finite(float v)
 
 static void s3d_set_c92(float x, float y, float z)
 {
-	/* c92.w is always 1e-6f (denominator / RSQ / LOG safety floor for real PICA200). */
-	C3D_FVUnifSet(GPU_VERTEX_SHADER, 92, s3d_finite(x), s3d_finite(y), s3d_finite(z), 1e-6f);
+	/* c92.w is always 1e-6f (denominator / RSQ / LOG safety floor for real PICA200), c92.z the scale of a byte
+	 * (s3d_bytes_prologue): no program reads the z its caller gives. */
+	(void)z;
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, 92, s3d_finite(x), s3d_finite(y), 1.0f / 255.0f, 1e-6f);
 	s3dLastVValid[92] = 0;
 }
 
