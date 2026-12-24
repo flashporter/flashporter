@@ -626,6 +626,11 @@ package flash.display
 									inside = !inside;
 									turns += by > ay ? 1 : -1;
 								}
+								// on the outline itself, also a hole's, is on the shape (OpenFL's GraphicsHitTestTest, which Adobe
+								// AIR runs as well); the right and lower edge of all of it are not (the bounds above)
+								if ((bx - ax) * (ly - ay) == (by - ay) * (lx - ax) && lx >= Math.min(ax, bx) && lx <= Math.max(ax, bx) &&
+										ly >= Math.min(ay, by) && ly <= Math.max(ay, by))
+									return true;
 							}
 						}
 					}
