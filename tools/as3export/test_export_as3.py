@@ -447,6 +447,39 @@ class TestPackageAndImports(unittest.TestCase):
         self.assertIn("public class Thing extends Sprite", text)
 
 
+class TestTheTestRunsOnce(unittest.TestCase):
+    """2026-12-24, found by exporting made-up programs and running both"""
+
+    def test_the_call_of_an_and_with_an_assignment(self):
+        # if (this.bar() && (x = this.baz()) > 3) { this.foo = 1; }: written `_stack1_ = this.bar(); if (this.bar())`,
+        # so the call ran twice
+        code = bytes.fromhex(
+            "D0 30 D0 460200 76"        # 0: this.bar(), convertb
+            "2A 120B0000 29"            # 7: dup; iffalse 23; pop
+            "D0 460300 73 2A D5"        # 13: x = this.baz(), the value kept
+            "2403 AF"                   # 20: > 3
+            "12050000 D0 2401 6101"     # 23: iffalse 32; this.foo = 1
+            "47")
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertEqual(stats.full, 2, text)
+        self.assertEqual(text.count("this.bar()"), 1, text)
+        self.assertEqual(text.count("this.baz()"), 1, text)
+
+    def test_what_lies_under_a_test_is_evaluated_before_it(self):
+        # this.bar(x++, x > 3 ? (this.foo = 7) : 1): the x++ was written after the test, which then read the old x
+        code = bytes.fromhex(
+            "D0 30 D0"
+            "D1 2A C0 D5"               # 3: x++ as a value
+            "D1 2403 0E060000"          # 7: x, 3; ifngt 20
+            "2401 100A0000"             # 14: 1; jump 30
+            "D0 2407 2A D6 6101 D2 0802"    # 20: this.foo = 7 as a value
+            "4F0202 47")                # 30: this.bar(.., ..)
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertEqual(stats.full, 2, text)
+        self.assertEqual(text.count("_loc1_++"), 1, text)
+        self.assertLess(text.index("_loc1_++"), text.index("if ("), text)
+
+
 class TestCoerceString(unittest.TestCase):
     def test_null_stays_null(self):
         # `var s:String = o.name` is coerce_s: null stays null. Written String(o.name) it was "null", which is true
