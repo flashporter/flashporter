@@ -36,3 +36,37 @@ static int check_avm1_hit_root(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+/* @avm1_hit_pixel: hitTest(x, y, true) asks for a whole Stage pixel, and an edge is in at the top and right, out at the left and
+   bottom. Rows of Flash 32's avm1_hittest_drawing_edge_rule (SWFRecomp-CC), which has 140 of them. */
+static int check_avm1_hit_pixel(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const struct { Number box[4], x, y; bool hit; } rows[] = {
+		{{100, 20, 200, 120}, 100, 70, false}, {{100, 20, 200, 120}, 100.5, 70, false}, {{100, 20, 200, 120}, 100.55, 70, true},
+		{{100, 20, 200, 120}, 200.54, 70, true}, {{100, 20, 200, 120}, 200.55, 70, false}, {{100, 20, 200, 120}, 150, 19.5, true},
+		{{100, 20, 200, 120}, 150, 119.5, false}, {{230.5, 20.5, 330.5, 120.5}, 230.54, 71, false},
+		{{230.5, 20.5, 330.5, 120.5}, 281, 120.54, true}, {{360.1, 20.1, 460.9, 120.9}, 460.55, 71, true},
+		{{360.1, 20.1, 460.9, 120.9}, 411, 19.5, true}, {{490.15, 20.15, 590.85, 120.85}, 590.55, 71, false},
+		{{490.15, 20.15, 590.85, 120.85}, 541, 20, false}, {{490.15, 20.15, 590.85, 120.85}, 541, 20.55, true}};
+	for (unsigned i = 0; i < sizeof rows / sizeof *rows; i++) {
+		const Number *b = rows[i].box;
+		const Number corners[5][2] = {{b[0], b[1]}, {b[2], b[1]}, {b[2], b[3]}, {b[0], b[3]}, {b[0], b[1]}};
+		Avm1 *vm = Avm1_new();
+		Any clip = Avm1Clip_new(vm, ANY_UNDEF, "clip"), colour = any_num(255), out;
+		Avm1_callMethodArgs(vm, clip, "beginFill", 1, &colour, &out);
+		for (int k = 0; k < 5; k++) {
+			Any to[] = {any_num(corners[k][0]), any_num(corners[k][1])};
+			Avm1_callMethodArgs(vm, clip, k == 0 ? "moveTo" : "lineTo", 2, to, &out);
+		}
+		Avm1_callMethodArgs(vm, clip, "endFill", 0, NULL, &out);
+		Any args[] = {any_num(rows[i].x), any_num(rows[i].y), any_bool(true)};
+		Avm1_callMethodArgs(vm, clip, "hitTest", 3, args, &out);
+		if (any_to_bool(out) != rows[i].hit) {
+			printf("row %u: hitTest(%g, %g, true) is %s\n", i, rows[i].x, rows[i].y, rows[i].hit ? "false" : "true");
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}

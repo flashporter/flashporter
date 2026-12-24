@@ -6119,7 +6119,16 @@ static Any clip_hit(Avm1 *vm, Any clip, int argc, const Any *args)
 	if (!isfinite(x) || !isfinite(y) || (root.tag == ANY_T_OBJ && !display_point(root, "localToGlobal", &x, &y))) {
 		return any_bool(false);
 	}
-	Any at[] = {any_num(x), any_num(y), any_bool(argc > 2 && any_to_bool(args[2]))};
+	bool shapes = argc > 2 && any_to_bool(args[2]);
+	if (shapes) {
+		/* Flash asks for a whole Stage pixel: the point in twips, rounded to a pixel (half to the even one). A drawing's edges lie on
+		   quarter pixels there, and a point on an edge is in on the top and right ones, out on the left and bottom ones: an eighth
+		   of a pixel left and down of the pixel gives both (Flash 32: avm1_hittest_drawing_edge_rule of SWFRecomp-CC).
+		   ADAPTATION: a SWF's own shapes are asked in the same way; what Flash does with those was not captured */
+		x = rint(as3_floor(x * 20) / 20) - 0.125;
+		y = rint(as3_floor(y * 20) / 20) + 0.125;
+	}
+	Any at[] = {any_num(x), any_num(y), any_bool(shapes)};
 	static As3DynSite pointTest;
 	return dyn_callv_site(&pointTest, AS3_SCOPE_ALL, d, "hitTestPoint", 3, at);
 }
