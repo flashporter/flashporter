@@ -416,7 +416,7 @@ class Body:
                 again = self.read_again()
                 if again is not None:
                     return again
-                tree = self.state_machine(str(e))
+                tree = self.close_withs(self.state_machine(str(e)), across=False)
                 status = "partial"
         except SpillFirst as e:
             other = self.another()
@@ -659,6 +659,34 @@ class Body:
                 first = first or e
         raise first
 
+    def close_withs(self, seq, across=True):
+        """the `}` of a `with (o) {` whose body always returns: no popscope of it is reached. across: a `with` may go on
+        into the branches under it (not from one case of the state machine to another)"""
+        opened, out = 0, []
+        for k, node in enumerate(seq):
+            if isinstance(node, S):
+                if node.text.startswith("with (") and node.text.endswith(") {"):
+                    opened += 1
+                elif node.text == "}":
+                    if opened == 0:
+                        # `with (o) { if (a) break; ... }`: the scope is taken off before the jump, which leaves it anyway
+                        rest = seq[k + 1:]
+                        if across and len(rest) == 1 and (isinstance(rest[0], Jump) or getattr(rest[0], "text", "") == "return;"):
+                            continue
+                        raise Unstructured("a with that ends inside a branch")
+                    opened -= 1
+            out.append(node)
+            for name in ("then", "other", "body"):
+                if isinstance(getattr(node, name, None), list):
+                    setattr(node, name, self.close_withs(getattr(node, name), across))
+            if isinstance(node, Switch):
+                node.cases = [(c, self.close_withs(b, across)) for c, b in node.cases]
+            if isinstance(node, Try):
+                node.catches = [(v, t, self.close_withs(b, across)) for v, t, b in node.catches]
+        if opened and not across:
+            raise Unstructured("a with over several states")
+        return out + [S("}") for _ in range(opened)]
+
     def failed(self, why):
         return ["// ERROR: " + why], "failed", {"instructions": len(self.ins)}
 
@@ -757,12 +785,12 @@ class Body:
                 blk.term = "throw"
             else:
                 blk.term = "fall"
-                nxt = self.next_block(blk)
-                if nxt is None:
-                    raise Unstructured("the code runs off its end")
-                blk.targets = [nxt]
+                blk.targets = [self.next_block(blk)]
             if None in blk.targets:
-                raise Unstructured("a branch past the end")
+                # an error only where the code is reached: the compiler writes `popscope; kill` after a `with` whose
+                # body returns, and leaves out the dead return behind it
+                blk.bad = "the code runs off its end" if blk.term == "fall" else "a branch past the end"
+                blk.term, blk.targets = "bad", []
         # exception handlers: entered from every block of the try range (pseudo edges)
         self.handlers = []
         for k, e in enumerate(self.body.exceptions):
@@ -2019,7 +2047,7 @@ class Body:
         self.frames = []
         self.try_done = set()
         tree = self.seq(0, None, first=True)
-        return self.drop_last_return(tree)
+        return self.close_withs(self.drop_last_return(tree))
 
     def drop_last_return(self, seq, arm=False):
         """the end of the method returns anyway: a last `return;`, also at the end of the arms of a last if / try
