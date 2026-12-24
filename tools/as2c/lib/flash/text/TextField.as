@@ -182,6 +182,8 @@ package flash.text
 
 		public function getTextFormat(beginIndex:int = -1, endIndex:int = -1):TextFormat
 		{
+			if (_text.length == 0)
+				return new TextFormat(); // no character has a format: all null (OpenFL's test_getTextFormat, which Adobe AIR runs as well)
 			if (_runs == null)
 				return _format.copy();
 			var n:int = _text.length;

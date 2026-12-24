@@ -16356,6 +16356,7 @@
    },
    "status": "implemented",
    "tests": [
+    "T_EmptyTextFormat",
     "T_HtmlTextFormat",
     "T_HtmlTextRead",
     "T_HtmlTextRuns",
