@@ -17,6 +17,8 @@ static void eof_error(void)
 	as3_throw(as3_make_error("EOFError", "Error #2030: End of file was encountered.", 2030));
 }
 
+uint32_t ByteArray_defaultObjectEncoding = 3;
+
 void As3Bytes_init(As3Bytes *b)
 {
 	if (b->data == NULL && b->pages == NULL) {
@@ -24,7 +26,7 @@ void As3Bytes_init(As3Bytes *b)
 		b->data[0] = 0;
 	}
 	if (b->endian == NULL) { /* the first time: As3Bytes_new, or the super() of a class that extends ByteArray */
-		b->objectEncoding = 3; /* AMF3 once, when made; a later 0 is the program's AMF0 (F3DS-06, T_BytesChildObject) */
+		b->objectEncoding = ByteArray_defaultObjectEncoding; /* AMF3 once, when made; a later 0 is the program's AMF0 (F3DS-06, T_BytesChildObject) */
 		b->endian = "bigEndian";
 	}
 }

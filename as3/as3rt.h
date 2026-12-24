@@ -1030,6 +1030,7 @@ typedef struct As3Bytes {
 	BYTEARRAY_FIELDS
 } As3Bytes;
 #define ByteArray_class As3Bytes_class
+extern uint32_t ByteArray_defaultObjectEncoding; /* what a new ByteArray's objectEncoding is: 3 (AMF3) until the program sets it */
 static inline bool as3_is_bytes_class(const As3Class *k)
 {
 	for (; k != NULL; k = k->super)

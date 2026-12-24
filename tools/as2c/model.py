@@ -573,7 +573,7 @@ def add_language_builtins(w):
                      "nodeKind():String hasSimpleContent():Boolean hasComplexContent():Boolean")
     b("XMLList", methods="length():int toString():String toXMLString():String attribute(String):String children():XMLList")
     # flash.utils.ByteArray: as3/bytes.c (length = and bytesAvailable / b[i]: emit.py)
-    b("ByteArray", fields="length:uint position:uint endian:String objectEncoding:uint",
+    b("ByteArray", fields="length:uint position:uint endian:String objectEncoding:uint +defaultObjectEncoding:uint",
       methods="readBoolean():Boolean readByte():int readUnsignedByte():uint readShort():int readUnsignedShort():uint readInt():int "
               "readUnsignedInt():uint readFloat():Number readDouble():Number readUTF():String readUTFBytes(uint):String "
               "readMultiByte(uint,String):String readBytes(ByteArray,uint=0,uint=0):void readObject():* writeBoolean(Boolean):void "
