@@ -59,12 +59,16 @@ package flash.filters
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
 			needAlpha(target);
-			if (noOp())
+			if (noOp()) {
+				copyUnfiltered(target, source, sourceRect, destPoint);
 				return;
+			}
 			var a:Number = angle * Math.PI / 180;
 			var dx:Number = Math.cos(a) * distance, dy:Number = Math.sin(a) * distance;
 			if (knockout || strength * shadowAlpha > 0)
 				shadow(target, source, sourceRect, destPoint, shadowColor, shadowAlpha, blurX, blurY, strength, quality, dx, dy, true, knockout, false);
+			else
+				copyUnfiltered(target, source, sourceRect, destPoint);
 			if (strength * highlightAlpha > 0)
 				shadow(target, target, new Rectangle(destPoint.x, destPoint.y, sourceRect.width, sourceRect.height),
 					destPoint, highlightColor, highlightAlpha, blurX, blurY, strength, quality, -dx, -dy, true, false, false);

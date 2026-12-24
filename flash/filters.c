@@ -1721,19 +1721,19 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 			uint32_t al = s >> 24;
 			uint32_t res;
 			if (!inner && !knockout && !hideObject) {
-				if (al == 255) {
+				if (al == 255 && identity) {
 					continue; /* the shadow goes under an opaque source: nothing changes */
 				}
 				uint32_t sa = lut[shRow[x]];
 				if (al == 0) {
 					res = (sa << 24) | rgb;
-				} else if (sa == 0) {
+				} else if (sa == 0 || al == 255) {
 					res = s;
 				} else {
 					res = filter_over(s, (sa << 24) | rgb);
 				}
 			} else if (inner && !knockout) {
-				if (target->transparent && al == 0) {
+				if (target->transparent && al == 0 && identity) {
 					continue; /* the inner shadow is drawn inside the source only: transparent stays */
 				}
 				uint32_t sa = lut[shRow[x]];

@@ -34,6 +34,13 @@ package flash.filters
 			target.copyPixels(source, sourceRect, destPoint, null, null, false);
 		}
 
+		// what a filter that changes nothing still does when it is given another bitmap, or another place, to write to
+		protected static function copyUnfiltered(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
+		{
+			if (target != source || sourceRect.x != destPoint.x || sourceRect.y != destPoint.y)
+				target.copyPixels(source, sourceRect, destPoint, null, null, false);
+		}
+
 		// true when applyTo leaves its target as it found it: renderFiltered draws the object without a layer for it
 		public function isNoOp():Boolean
 		{
