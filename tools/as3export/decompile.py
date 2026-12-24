@@ -171,9 +171,7 @@ def stack_shape(ins):
         return (argc + 2, 1)
     if n == "callpropvoid":
         return (argc + 1, 0)
-    if n in ("callstatic",):
-        return (argc, 1)
-    if n == "callmethod":
+    if n in ("callstatic", "callmethod"):     # the receiver, arguments
         return (argc + 1, 1)
     if n == "callsuper":
         return (argc + 1, 1)
@@ -1262,14 +1260,6 @@ class MethodEmitter:
         if name == "callstatic":
             method, argc = ins.operands[0][1], ins.operands[1][1]
             args = [self.pop(ins) for _ in range(argc)][::-1]
-            self.stack.append(Value("%s(%s)" % (self.method_name(method),
-                                               ", ".join(a.text for a in args)),
-                                    P_MEMBER, "call"))
-            self.handled += 1
-            return []
-        if name == "callmethod":
-            method, argc = ins.operands[0][1], ins.operands[1][1]
-            args = [self.pop(ins) for _ in range(argc)][::-1]
             recv = self.pop(ins)
             fn = self.member_value(recv, self.method_name(method))
             self.stack.append(Value("%s(%s)" % (paren(fn, P_MEMBER),
@@ -1277,11 +1267,21 @@ class MethodEmitter:
                                     P_MEMBER, "call"))
             self.handled += 1
             return []
+        if name == "callmethod":
+            disp, argc = ins.operands[0][1], ins.operands[1][1]
+            args = [self.pop(ins) for _ in range(argc)][::-1]
+            recv = self.pop(ins)
+            fn = self.member_value(recv, "$disp%d" % disp)
+            self.stack.append(Value("%s(%s)" % (paren(fn, P_MEMBER),
+                                               ", ".join(a.text for a in args)),
+                                    P_MEMBER, "call"))
+            self.handled += 1
+            return []
         if name in ("callsuper", "callsupervoid"):
-            method, argc = ins.operands[0][1], ins.operands[1][1]
+            mn, argc = ins.operands[0][1], ins.operands[1][1]
             args = [self.pop(ins) for _ in range(argc)][::-1]
             self.pop(ins)   # this
-            text = "super.%s(%s)" % (self.method_name(method),
+            text = "super.%s(%s)" % (self.names.short(mn),
                                     ", ".join(a.text for a in args))
             self.handled += 1
             if name == "callsupervoid":

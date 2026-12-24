@@ -922,6 +922,34 @@ class TestTryCatch(unittest.TestCase):
         self.assertEqual(stats.partial, 0)
 
 
+class TestCallsByNumber(unittest.TestCase):
+    """2026-12-24: the numbers of the calls that are not made by name"""
+
+    def methods(self, code):
+        out = []
+        for engine in ("body", "old"):
+            with unittest.mock.patch.dict(export_as3.CONTEXT, {"engine": engine}):
+                out.append(export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)[0])
+        return out
+
+    def test_super_calls_in_both_engines(self):
+        # super.bar(); return super.baz(7);  (the old engine wrote super.$method2())
+        for text in self.methods([GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, 0x4E, 2, 0,
+                                  GETLOCAL_0, PUSHBYTE, 7, 0x45, 3, 1, RETURNVALUE]):
+            self.assertIn("super.bar();", text)
+            self.assertIn("return super.baz(7);", text)
+
+    def test_callstatic_takes_its_receiver(self):
+        # return 5 + this.m3(7): the receiver stayed on the stack and was taken as the left side of the +
+        for text in self.methods([GETLOCAL_0, PUSHSCOPE, PUSHBYTE, 5, GETLOCAL_0, PUSHBYTE, 7, 0x44, 3, 1, 0xA0,
+                                  RETURNVALUE]):
+            self.assertIn("return 5 + this.$method3(7);", text)
+
+    def test_callmethod_is_no_method_index(self):
+        for text in self.methods([GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, 0x43, 1, 0, RETURNVALUE]):
+            self.assertIn("return this.$disp1();", text)
+
+
 class TestActivation(unittest.TestCase):
     def test_activation_slots_are_named(self):
         # newactivation; ...; activation.slot1 = local2; return activation.slot1

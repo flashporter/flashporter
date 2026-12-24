@@ -276,20 +276,6 @@ class Exec(MethodEmitter):
                 return "arguments"
         return "_loc%d_" % index
 
-    def op(self, ins, indent):
-        if ins.name in ("callsuper", "callsupervoid"):
-            # the operand is a multiname (MethodEmitter read it as a method index: super.$method156())
-            mn, argc = ins.operands[0][1], ins.operands[1][1]
-            args = [self.pop(ins) for _ in range(argc)][::-1]
-            self.pop(ins)
-            text = "super.%s(%s)" % (self.names.short(mn), ", ".join(a.text for a in args))
-            self.handled += 1
-            if ins.name == "callsupervoid":
-                return [text + ";"]
-            self.stack.append(Value(text, P_MEMBER, "call"))
-            return []
-        return super().op(ins, indent)
-
     def call_property(self, ins, indent):
         """a call with a name computed at run time: obj[name](args)"""
         mn, argc = ins.operands[0][1], ins.operands[1][1]
