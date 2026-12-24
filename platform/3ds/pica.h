@@ -201,9 +201,9 @@ static inline bool Pica_programIf(PicaProgram *p, int op, uint8_t src1, uint8_t 
 		p->desc[p->descCount++] = desc;
 	}
 	/* format 1c: DESC (word offset in the operand descriptor table),
-	   SRC2, SRC1, IDX, 3 CMPY, 3 CMPX, 5 opcode (CMP = 0x2E) */
+	   SRC2, SRC1, IDX, 3 CMPY, 3 CMPX, 5 opcode (CMP is 0x2E and 0x2F of six bits: the lowest is CMPX's) */
 	p->code[p->codeCount++] = (uint32_t)id | ((uint32_t)(src2 & 0x1F) << 7) | ((uint32_t)(src1 & 0x7F) << 12) |
-		((uint32_t)op << 21) | ((uint32_t)op << 24) | (0x0Eu << 27);
+		((uint32_t)op << 21) | ((uint32_t)op << 24) | (0x17u << 27);
 	int jump = pica_jmpc(p, false); /* REFX 0: jump to the else part when the comparison is false */
 	if (jump < 0) {
 		return false;
@@ -436,7 +436,7 @@ static inline int Pica_selfCheck(void)
 	    !Pica_programAdd(&prog, &addop) || !Pica_programEif(&prog)) {
 		failures++;
 	} else if (prog.codeCount != 5 || prog.branchCount != 0 || /* eif closed the if and the els */
-	           (prog.code[0] >> 27) != 0x0Eu ||                    /* CMP */
+	           (prog.code[0] >> 27) != 0x17u ||                    /* CMP */
 	           ((prog.code[1] >> 10) & 0xFFF) != 3 ||              /* if's JMPC -> els */
 	           (prog.code[1] >> 26) != PICA_OP_JMPC ||
 	           ((prog.code[3] >> 10) & 0xFFF) != 5) {              /* els's JMPC -> end */
