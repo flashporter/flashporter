@@ -229,7 +229,7 @@ package flash.display
 				lineChanges();
 			else
 				flush();
-			_line = isNaN(thickness) ? null : [Math.max(1, thickness), color & 0xFFFFFF, alpha];
+			_line = isNaN(thickness) ? null : [Math.max(1, thickness), color & 0xFFFFFF, alpha, null, strokeEdge(thickness)];
 		}
 
 		public function lineGradientStyle(type:String, colors:Array, alphas:Array, ratios:Array, matrix:Matrix = null,
@@ -241,7 +241,7 @@ package flash.display
 			else
 				flush();
 			if (_line != null)
-				_line = [_line[0], 0, 1, gradient(type, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod, focalPointRatio)];
+				_line = [_line[0], 0, 1, gradient(type, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod, focalPointRatio), _line[4]];
 		}
 
 		// (Flash Player 10) the line of the last lineStyle is painted with a bitmap
@@ -256,7 +256,7 @@ package flash.display
 				throw new TypeError("Error #2007: Parameter bitmap must be non-null.", 2007);
 			if (_line != null)
 				_line = [_line[0], 0, 1, ["bitmap", bitmap, matrix == null ? [1, 0, 0, 1, 0, 0] :
-					[matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty], repeat, smooth]];
+					[matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty], repeat, smooth], _line[4]];
 		}
 
 		public function moveTo(x:Number, y:Number):void
@@ -554,28 +554,50 @@ package flash.display
 			return b == null ? null : b.slice();
 		}
 
+		// Flash's getBounds, width and height take half the thickness on each side, the thickness rounded to a whole number first, half to
+		// even, whatever the joints (after OpenFL's Graphics.lineStyle, MIT, docs/OPENFL_LICENSE.txt)
+		private static function strokeEdge(thickness:Number):Number
+		{
+			var whole:Number = Math.floor(thickness + 0.5);
+			if (whole - thickness == 0.5 && whole % 2 != 0)
+				whole--;
+			return Math.max(0, whole) / 2;
+		}
+
+		// DisplayObject sets it while the game asks for bounds: they are Flash's numbers then (strokeEdge), not what the lines cover
+		public static var asked:Boolean = false;
+		private var _askedVersion:int = -1;
+		private var _askedKept:Array;
+
 		// the kept bounds themselves: read them, never change them
 		public function boundsShared():Array
 		{
 			flush();
+			if (asked) {
+				if (_askedVersion != _version) {
+					_askedKept = boundsNow(_askedKept);
+					_askedVersion = _version;
+				}
+				return _askedKept;
+			}
 			if (_boundsVersion != _version) {
-				_boundsKept = boundsNow();
+				_boundsKept = boundsNow(_boundsKept);
 				_boundsVersion = _version;
 			}
 			return _boundsKept;
 		}
 
-		private function boundsNow():Array
+		private function boundsNow(kept:Array):Array
 		{
 			var b:Array = null;
 			for (var p:int = 0; p < _paths.length; p++) {
 				var pts:Array = _paths[p][2];
-				var half:Number = _paths[p][1] != null ? _paths[p][1][0] / 2 : 0;
+				var half:Number = _paths[p][1] == null ? 0 : asked ? _paths[p][1][4] : _paths[p][1][0] / 2;
 				for (var i:int = 0; i + 1 < pts.length; i += 2) {
 					if (isNaN(pts[i]))
 						continue;
 					if (b == null) {
-						b = _boundsKept != null ? _boundsKept : [0, 0, 0, 0];
+						b = kept != null ? kept : [0, 0, 0, 0];
 						b[0] = pts[i] - half;
 						b[1] = pts[i + 1] - half;
 						b[2] = pts[i] + half;

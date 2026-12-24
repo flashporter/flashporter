@@ -3350,6 +3350,7 @@
     "T_MatrixPaths",
     "T_SimpleButton",
     "T_StartDrag",
+    "T_StrokeBounds",
     "T_SwfFilters",
     "T_SwfHitCache",
     "T_SwfTimeline"

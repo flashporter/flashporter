@@ -908,20 +908,29 @@ package flash.display
 			return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
 		}
 
+		// boundsMeasure for the game: with Flash's numbers for the lines (Graphics.asked)
+		private function askedMeasure(how:int, a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):Boolean
+		{
+			Graphics.asked = true;
+			var ok:Boolean = boundsMeasure(how, a, b, c, d, tx, ty);
+			Graphics.asked = false;
+			return ok;
+		}
+
 		public function getBounds(targetCoordinateSpace:DisplayObject):Rectangle
 		{
 			// null is the object's own space, as itself (Ruffle: the object when the argument is not one). It was
 			// the stage's space (code scan KS-66)
 			var ok:Boolean;
 			if (targetCoordinateSpace == null || targetCoordinateSpace == this) {
-				ok = boundsMeasure(0, 1, 0, 0, 1, 0, 0);
+				ok = askedMeasure(0, 1, 0, 0, 1, 0, 0);
 			} else {
 				concatenatedNow();
 				var a:Number = cA, b:Number = cB, c:Number = cC, d:Number = cD, tx:Number = cX, ty:Number = cY;
 				targetCoordinateSpace.concatenatedNow();
 				invertInto(cA, cB, cC, cD, cX, cY);
 				var ia:Number = iA, ib:Number = iB, ic:Number = iC, id:Number = iD, itx:Number = iX, ity:Number = iY;
-				ok = boundsMeasure(0, a * ia + b * ic, a * ib + b * id,
+				ok = askedMeasure(0, a * ia + b * ic, a * ib + b * id,
 					c * ia + d * ic, c * ib + d * id,
 					tx * ia + ty * ic + itx, tx * ib + ty * id + ity);
 			}
@@ -937,7 +946,7 @@ package flash.display
 
 		public function get width():Number
 		{
-			return boundsMeasure(2, 0, 0, 0, 0, 0, 0) ? measR - measL : 0;
+			return askedMeasure(2, 0, 0, 0, 0, 0, 0) ? measR - measL : 0;
 		}
 
 		public function set width(value:Number):void
@@ -945,7 +954,7 @@ package flash.display
 			var w:Number = width;
 			if (w != 0 && scaleX != 0) {
 				scaleX = value / (w / scaleX);
-			} else if (scaleX == 0 && !_skew && _rotation == 0 && boundsMeasure(0, 1, 0, 0, 1, 0, 0) && measR != measL) {
+			} else if (scaleX == 0 && !_skew && _rotation == 0 && askedMeasure(0, 1, 0, 0, 1, 0, 0) && measR != measL) {
 				// scaleX 0: the width comes from the unscaled bounds, as in Flash (Ruffle comparison RF-24); it did nothing
 				scaleX = value / (measR - measL);
 			}
@@ -953,7 +962,7 @@ package flash.display
 
 		public function get height():Number
 		{
-			return boundsMeasure(2, 0, 0, 0, 0, 0, 0) ? measB - measT : 0;
+			return askedMeasure(2, 0, 0, 0, 0, 0, 0) ? measB - measT : 0;
 		}
 
 		public function set height(value:Number):void
@@ -961,7 +970,7 @@ package flash.display
 			var h:Number = height;
 			if (h != 0 && scaleY != 0) {
 				scaleY = value / (h / scaleY);
-			} else if (scaleY == 0 && !_skew && _rotation == 0 && boundsMeasure(0, 1, 0, 0, 1, 0, 0) && measB != measT) {
+			} else if (scaleY == 0 && !_skew && _rotation == 0 && askedMeasure(0, 1, 0, 0, 1, 0, 0) && measB != measT) {
 				// scaleY 0: the height comes from the unscaled bounds, as in Flash (Ruffle comparison RF-24); it did nothing
 				scaleY = value / (measB - measT);
 			}
