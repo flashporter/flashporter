@@ -548,7 +548,7 @@ static int fromPcm_now(FlashPcmRead read, void *from, uint32_t samples, int chan
 			break;
 		}
 		s->samples = samples / step;
-		s->dataBytes = s->samples * 2;
+		s->dataBytes = (s->samples * 2 + 3) & ~3u; /* the DSP reads a buffer from a multiple of 4 (play_now) */
 		s->dataSize = (size_t)s->dataBytes * (size_t)channels;
 		if (s->samples == 0 || (s->data = Gpu3ds_linearAlloc(s->dataSize)) != NULL) {
 			break;
@@ -925,6 +925,10 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 	}
 	if (s->adpcm) { /* ADAPTATION: a .dsp starts at a saved decoder state: up to 896 samples (27 ms) early */
 		start -= start % (s->ctxStep * 14);
+	} else {
+		/* the DSP reads a buffer from the multiple of 4 at or below its address: an odd sample would begin there anyway, and
+		   the buffer end one sample early (Azahar's DSP emulation, checked against consoles) */
+		start &= ~1u;
 	}
 	vo->gen++;
 	vo->seq = ++playSeq;
