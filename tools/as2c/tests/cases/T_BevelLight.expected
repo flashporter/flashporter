@@ -1,0 +1,15 @@
+sharp d1 a0
+ row 0 ffffffff ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff000000 0
+ col 0 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 0
+sharp d2 a90
+ row 0 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 0
+ col 0 ffff0000 ffff0000 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff0000ff ff0000ff 0
+sharp d1 a180
+ row 0 ff000000 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ffffffff 0
+ col 0 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 0
+sharp d0
+ row 0 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 0
+ col 0 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 0
+sharp d-2
+ row 0 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 0
+ col 0 ff000000 ff000000 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ff00aa00 ffffffff ffffffff 0

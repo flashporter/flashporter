@@ -1,5 +1,5 @@
-// flash.filters.BevelFilter: a dark inner shadow away from the light and a light one toward it
-// (ADAPTATION: the bevel profile of the Flash Player is not reproduced exactly).
+// flash.filters.BevelFilter: the highlight on the edge the light comes from (angle 0: from the left), the shadow on the one
+// across from it (ADAPTATION: the bevel profile of the Flash Player is not reproduced exactly, and type is always "inner").
 package flash.filters
 {
 	import flash.display.BitmapData;
@@ -63,11 +63,13 @@ package flash.filters
 				return;
 			var a:Number = angle * Math.PI / 180;
 			var dx:Number = Math.cos(a) * distance, dy:Number = Math.sin(a) * distance;
+			// an inner shadow of (dx, dy) lies on the edge at -(dx, dy): the highlight takes the filter's own offset (they were the
+			// other way round until 2026-12-24)
 			if (knockout || strength * shadowAlpha > 0)
-				shadow(target, source, sourceRect, destPoint, shadowColor, shadowAlpha, blurX, blurY, strength, quality, dx, dy, true, knockout, false);
+				shadow(target, source, sourceRect, destPoint, shadowColor, shadowAlpha, blurX, blurY, strength, quality, -dx, -dy, true, knockout, false);
 			if (strength * highlightAlpha > 0)
 				shadow(target, target, new Rectangle(destPoint.x, destPoint.y, sourceRect.width, sourceRect.height),
-					destPoint, highlightColor, highlightAlpha, blurX, blurY, strength, quality, -dx, -dy, true, false, false);
+					destPoint, highlightColor, highlightAlpha, blurX, blurY, strength, quality, dx, dy, true, false, false);
 		}
 
 		override public function padX():int
