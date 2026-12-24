@@ -1479,6 +1479,9 @@ static void inflate_block(Inflate *s, const Huff *lit, const Huff *dist)
 
 static bool inflate_raw(Inflate *s)
 {
+	if (s->codes == NULL) { /* (the main thread; another one must not write the collector's list) */
+		AS3_SKIP_ROOT_ONCE(inflateCodes); /* numbers: no block */
+	}
 	Huff *codes = s->codes != NULL ? s->codes : inflateCodes, *lit = &codes[0], *dist = &codes[1], *clh = &codes[2];
 	int last;
 	do {
@@ -1587,6 +1590,7 @@ bool as3_inflate_into(const uint8_t *in, size_t inLen, uint8_t *out, size_t outL
 
 bool as3_inflate_read(size_t (*read)(void *arg, uint8_t *to, size_t n), void *arg, uint8_t *out, size_t outLen)
 {
+	AS3_SKIP_ROOT_ONCE(inflateChunk);
 	Inflate s = {0};
 	s.in = inflateChunk;
 	s.read = read;

@@ -198,6 +198,7 @@ static void turb_row(const Turbulence *T, int channel, const TurbAxis *cols, siz
 	}
 }
 
+static Turbulence noiseTable;
 void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32_t numOctaves, int32_t randomSeed,
 	bool stitch, bool fractalNoise, uint32_t channelOptions, bool grayScale, const Point *offsets, uint32_t offsetCount)
 {
@@ -205,14 +206,10 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 	BITMAP_SETTLE(self);
 	BITMAP_WRITTEN(self);
 	self->solid = false;
-	static Turbulence T;
 	static int32_t T_seed;
 	static bool T_ready;
-	if (!T_ready) {
-		as3_gc_skip_root(&T, sizeof T); /* numbers: no block */
-	}
 	if (!T_ready || T_seed != randomSeed) {
-		turb_init(&T, randomSeed);
+		turb_init(&noiseTable, randomSeed);
 		T_seed = randomSeed;
 		T_ready = true;
 	}
@@ -266,15 +263,15 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 		size_t k = 0;
 		for (int32_t x = first; x < self->width; x += step) {
 			double v = (x + ox) * fx * (double)(1ull << o);
-			cols[k++ * numOctaves + o] = stitch && tileW > 0 ? turb_axis_stitch(&T, v, true, PerlinN + span, span)
-				: turb_axis(&T, v, true);
+			cols[k++ * numOctaves + o] = stitch && tileW > 0 ? turb_axis_stitch(&noiseTable, v, true, PerlinN + span, span)
+				: turb_axis(&noiseTable, v, true);
 		}
 	}
 	for (int32_t y = 0; y < self->height; y++) {
 		for (uint32_t o = 0; o < numOctaves; o++) {
 			double v = (y + (o < offsetCount ? offsets[o].y : 0)) * fy * (double)(1ull << o);
 			int64_t span = tileH * ((int64_t)1 << o);
-			rows[o] = stitch && tileH > 0 ? turb_axis_stitch(&T, v, false, PerlinN + span, span) : turb_axis(&T, v, false);
+			rows[o] = stitch && tileH > 0 ? turb_axis_stitch(&noiseTable, v, false, PerlinN + span, span) : turb_axis(&noiseTable, v, false);
 		}
 		const TurbAxis *col = cols;
 		/* A one-octave grey map without an alpha channel has one result per sample.
@@ -282,7 +279,7 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 		if (numOctaves == 1 && grayScale && !fractalNoise && !channels[3] && step > 1) {
 			uint32_t *out = self->pixels + (size_t)y * self->width;
 			for (int32_t x = first; x < self->width; x += step, col++) {
-				double value = fabs(turb_noise2(&T, 0, col, rows)) * 255;
+				double value = fabs(turb_noise2(&noiseTable, 0, col, rows)) * 255;
 				uint32_t grey = value > 255 ? 255 : (uint32_t)(value + 0.5);
 				out[x] = 0xFF000000u | (grey * 0x010101u);
 			}
@@ -299,7 +296,7 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 			if (c == 3 && (!channels[3] || !self->transparent)) {
 				continue;
 			}
-			turb_row(&T, chan, cols, columns, numOctaves, rows, fractalNoise, sum, line + (size_t)c * columns);
+			turb_row(&noiseTable, chan, cols, columns, numOctaves, rows, fractalNoise, sum, line + (size_t)c * columns);
 			made[c] = line + (size_t)c * columns;
 			chan++;
 		}
@@ -466,9 +463,6 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 		fm[k] = (float)matrix[k];
 	static float lastM[20];
 	static bool prodValid;
-	if (!prodValid) {
-		as3_gc_skip_root(cm_prod, sizeof cm_prod); /* numbers: no block (as3/as3gc.c) */
-	}
 	if (!prodValid || memcmp(lastM, fm, sizeof fm) != 0) {
 		int32_t qm[20];
 		float most = 0; /* the largest sum a row can come to */
@@ -683,7 +677,6 @@ static int blur_div_lut_div[2];
 static int blur_div_lut_next = 0;
 static const uint8_t *blur_div_table(int32_t div)
 {
-	AS3_SKIP_ROOT_ONCE(blur_div_lut);
 	if (div < 1 || div > BLUR_LUT_MAX_DIV) {
 		return NULL;
 	}
@@ -1638,8 +1631,6 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 	uint8_t *shA, *shB;
 	bool shScratch = n <= SHADOW_SCRATCH_PIXELS;
 	if (shScratch) {
-		AS3_SKIP_ROOT_ONCE(shadow_scratch_a);
-		AS3_SKIP_ROOT_ONCE(shadow_scratch_b);
 		shA = shadow_scratch_a;
 		shB = shadow_scratch_b;
 	} else {
@@ -1767,4 +1758,15 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 		free(shA);
 		free(shB);
 	}
+}
+
+/* the filters' and the noise's tables of numbers (as3.h as3_gc_skip_root): at the start, not when a filter first needs one.
+   A game that uses none had them scanned in every minor collection */
+void Filters_start(void)
+{
+	as3_gc_skip_root(&noiseTable, sizeof noiseTable);
+	AS3_SKIP_ROOT_ONCE(cm_prod);
+	AS3_SKIP_ROOT_ONCE(blur_div_lut);
+	AS3_SKIP_ROOT_ONCE(shadow_scratch_a);
+	AS3_SKIP_ROOT_ONCE(shadow_scratch_b);
 }

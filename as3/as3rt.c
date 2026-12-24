@@ -5061,6 +5061,7 @@ bool NativeText_setTable(int slot, const char *text)
 	}
 	LangTable *t = &langTables[slot];
 	LangTable *old = &langOld[slot];
+	AS3_SKIP_ROOT_ONCE(langCache); /* texts from malloc, by the address of a literal */
 	free(old->data), free(old->ids), free(old->texts);
 	*old = *t;
 	memset(t, 0, sizeof *t);
@@ -5915,6 +5916,8 @@ static const As3ClassInfo *info_of(const As3Class *klass)
 	enum { SLOT_BITS = 11, SLOTS = 1 << SLOT_BITS };
 	static const As3Class *keys[SLOTS];
 	static const As3ClassInfo *values[SLOTS];
+	AS3_SKIP_ROOT_ONCE(keys); /* the program's own tables: no block */
+	AS3_SKIP_ROOT_ONCE(values);
 	uint32_t h = (uint32_t)((uint32_t)((uintptr_t)klass >> 3) * 2654435761u) >> (32 - SLOT_BITS);
 	for (uint32_t n = 0; n < SLOTS; n++, h = (h + 1) & (SLOTS - 1)) {
 		if (keys[h] == klass) {

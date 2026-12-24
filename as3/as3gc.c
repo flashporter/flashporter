@@ -226,7 +226,7 @@ uint32_t as3_gc_stress;
 static struct { const char *start, *end; } roots[16];
 static int rootCount;
 /* HOLES in the roots: global tables that hold no pointer to a block (as3_gc_skip_root), by address */
-#define HOLES_MAX 64
+#define HOLES_MAX 96
 static struct { const char *start, *end; } holes[HOLES_MAX];
 static int holeCount;
 static const char *stackBase;
@@ -3778,6 +3778,7 @@ static struct {
 
 static void remember_places(void **at, void **end)
 {
+	AS3_SKIP_ROOT_ONCE(rangeDone);
 	for (; at < end; at++) {
 		uintptr_t place = (uintptr_t)*at;
 		uint32_t slot = (uint32_t)(place >> RANGE_SHIFT) & (RANGE_SLOTS - 1);

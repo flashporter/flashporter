@@ -10,6 +10,8 @@ struct As3List;
 void GraphicsRaster_triangle(BitmapData *dst, const Number v[6], const BitmapData *src, const Number m[6], const Number mul[4]);
 void GraphicsRaster_fillPolygon(BitmapData *target, struct As3List *pts, struct As3List *fill, struct As3List *m, struct As3List *ct);
 /* the fill is drawn by the GPU itself when target is recorded (flash/raster.c) */
+void GraphicsRaster_start(void); /* Flash_init: the tables of numbers are no roots (as3.h as3_gc_skip_root); gpu.h Gpu_start as well */
+void Filters_start(void);
 void GraphicsRaster_stageBitmap(BitmapData *bd);
 uint32_t GraphicsRaster_displayStamp(void);
 struct As3Object *GraphicsRaster_shownAt(uint32_t stamp);

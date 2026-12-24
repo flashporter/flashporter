@@ -338,6 +338,7 @@ int main(int argc, char **argv)
 {
 	volatile char stackBase = 0;
 	as3_gc_set_stack_base((const char *)&stackBase + 256);
+	AS3_SKIP_ROOT_ONCE(bitmapSizes); /* numbers of a diagnosis, 1.3 MB: with them the PC's minor collections were mostly this table */
 	as3_gc_now_us = host_now_us;
 	/* flash.h: a translated game reaches pixels only through the engine. FLASH_NO_LAZY=1: every bitmap gets
 	   its pixels at once (to compare pictures) */

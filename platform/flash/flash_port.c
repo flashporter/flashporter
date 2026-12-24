@@ -957,6 +957,9 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 	As3_noteHook = Flash_noteHook; /* as3_report: also in runtime.log on the 3DS (NULL on the PC: stderr only) */
 	PortHooks_startLanguage();
 	As3_gameTablesInit();
+	GraphicsRaster_start();
+	Filters_start();
+	Gpu_start();
 	if (Flash_game.keys != NULL) {
 		int n = 0;
 		for (; n < FLASH_MAX_KEYS - 1 && Flash_game.keys[n].button; n++)

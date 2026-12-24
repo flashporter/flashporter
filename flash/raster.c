@@ -1172,9 +1172,10 @@ static void runs_work(ShapeRuns *r, const Path *path)
 	}
 }
 
+static ShapeRuns runsKept[16];
 static const ShapeRuns *runs_of(const BitmapData *target, const Path *path)
 {
-	static ShapeRuns kept[16];
+	ShapeRuns *kept = runsKept;
 	static uint32_t next;
 	size_t bytes = path->count * sizeof *path->pts;
 	uint32_t hash = 2166136261u;
@@ -1454,6 +1455,15 @@ bool GraphicsRaster_triangles(BitmapData *target, As3List *paths, As3List *mList
 }
 
 #include "raster_polygons.h"
+
+/* the drawing's large tables of numbers: a minor collection scans the globals every time, and these hold no block */
+void GraphicsRaster_start(void)
+{
+	AS3_SKIP_ROOT_ONCE(polyEdge);
+	AS3_SKIP_ROOT_ONCE(polyYs);
+	AS3_SKIP_ROOT_ONCE(polyPts);
+	AS3_SKIP_ROOT_ONCE(runsKept);
+}
 
 /* the scan lines of a path that is a bitmap fill, a solid colour or a gradient (GraphicsRaster_fillPolygon, after the cases the
    GPU or rect_fill take) */

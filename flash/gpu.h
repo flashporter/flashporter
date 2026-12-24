@@ -114,6 +114,7 @@ typedef struct GpuFieldCell {
 	float x0, y0, x1, y1, shift[4];
 } GpuFieldCell;
 #define GPU_FIELD_CELLS 1024
+void Gpu_start(void); /* Flash_init: its tables of numbers are no roots (as3.h as3_gc_skip_root) */
 int Gpu_fieldCells(const GpuField *g, float x0, float y0, float x1, float y1, GpuFieldCell *out, int max);
 float Gpu_fieldAt(const GpuField *g, float x, float y);
 /* the same for a body with faces (StereoField.planes): the part of the picture on each face, a polygon of up to 6 corners */

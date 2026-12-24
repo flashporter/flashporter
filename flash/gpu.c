@@ -430,15 +430,16 @@ static int field_cells(const GpuField *g, float x0, float y0, float x1, float y1
 
 /* The pieces of the last pictures: what stands still has the same ones in every frame (Grow Cube in Azahar, 2026-12-17: found again
    each frame they took 100 ms). Only for a grid with a number (StereoField.version) */
+enum { FIELD_KEPT = 1024 };
+static struct FieldKept {
+	StereoField f;
+	float scale, box[4];
+	int32_t at, count;
+	uint32_t round;
+} fieldKept[FIELD_KEPT];
 int Gpu_fieldCells(const GpuField *g, float x0, float y0, float x1, float y1, GpuFieldCell *out, int max)
 {
-	enum { KEPT = 1024, ROOM = 8192 };
-	static struct FieldKept {
-		StereoField f;
-		float scale, box[4];
-		int32_t at, count;
-		uint32_t round;
-	} kept[KEPT];
+	enum { ROOM = 8192 };
 	static GpuFieldCell *room;
 	static int32_t used;
 	static uint32_t round = 1;
@@ -446,7 +447,6 @@ int Gpu_fieldCells(const GpuField *g, float x0, float y0, float x1, float y1, Gp
 		return field_cells(g, x0, y0, x1, y1, out, max);
 	}
 	if (room == NULL) {
-		AS3_SKIP_ROOT_ONCE(kept); /* numbers, and the address of the game's own grid: no block */
 		room = malloc(sizeof *room * ROOM);
 		if (room == NULL) {
 			return field_cells(g, x0, y0, x1, y1, out, max);
@@ -459,7 +459,7 @@ int Gpu_fieldCells(const GpuField *g, float x0, float y0, float x1, float y1, Gp
 		h = (h ^ key[i]) * 16777619u;
 		h ^= h >> 15;
 	}
-	struct FieldKept *k = &kept[h % KEPT];
+	struct FieldKept *k = &fieldKept[h % FIELD_KEPT];
 	if (k->round != round || k->count > max || k->scale != g->scale || memcmp(k->box, box, sizeof box) != 0 || memcmp(&k->f, &g->f, sizeof k->f) != 0) {
 		int n = field_cells(g, x0, y0, x1, y1, out, max);
 		if (n > ROOM / 4) {
@@ -3844,6 +3844,7 @@ static void play_bent_done(const GpuCmd *c, BitmapData *dst, BitmapData *bent, i
 	BitmapData_dispose(bent);
 }
 
+static GpuFieldCell bentCells[GPU_FIELD_CELLS];
 /* the right eye's picture of a command with a shape (Stereo_field): bent first, then played as any other */
 static void play_bent(const GpuList *list, const GpuCmd *c, BitmapData *dst, const BitmapData *src, bool opaque)
 {
@@ -3881,8 +3882,7 @@ static void play_bent(const GpuList *list, const GpuCmd *c, BitmapData *dst, con
 		play_bent_done(c, dst, bent, left, topY, opaque);
 		return;
 	}
-	static GpuFieldCell cells[GPU_FIELD_CELLS];
-	AS3_SKIP_ROOT_ONCE(cells);
+	GpuFieldCell *cells = bentCells;
 	int n = Gpu_fieldCells(g, l, t, r, b, cells, GPU_FIELD_CELLS);
 	float from = INFINITY, to = -INFINITY;
 	for (int i = 0; i < n; i++) {
@@ -4320,7 +4320,6 @@ static ShiftedSurface *shifted_entry(const BitmapData *surface, bool make)
 
 static void shifted_find(const GpuList *list)
 {
-	AS3_SKIP_ROOT_ONCE(shiftedOf); /* (compared only: the list keeps the surfaces) */
 	memset(shiftedOf, 0, sizeof shiftedOf);
 	shiftedCount = 0;
 	shiftedReused = false;
@@ -4955,4 +4954,13 @@ int32_t NativePicture_solidEdges(const BitmapData *bd)
 		}
 	}
 	return edges;
+}
+
+/* tables without a pointer to a block: no roots (as3.h as3_gc_skip_root), also in a game that never fills them */
+void Gpu_start(void)
+{
+	AS3_SKIP_ROOT_ONCE(fieldKept); /* numbers, and the address of the game's own grid */
+	AS3_SKIP_ROOT_ONCE(bentCells);
+	AS3_SKIP_ROOT_ONCE(shiftedOf); /* (compared only: the list keeps the surfaces) */
+	AS3_SKIP_ROOT_ONCE(holeNow);
 }

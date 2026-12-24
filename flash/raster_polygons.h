@@ -244,11 +244,17 @@ static bool poly_trapezoid(const PolyEdge *l, const PolyEdge *r, Number y0, Numb
 	return poly_paint(cut[1], n, f);
 }
 
+/* poly_sweep's and polygons' tables: numbers, 38 KB + 32 KB in every game, also one that draws no polygon. Here and not in
+   the functions, so that GraphicsRaster_start can tell the collector (as3.h as3_gc_skip_root) before the first is drawn */
+static PolyEdge polyEdge[POLY_EDGES];
+static Number polyYs[POLY_EDGES * 2 + 2];
+static Number polyPts[POLY_POINTS];
+
 /* pts: the path in target pixels (NaN between two parts of it), filled where a line crosses it an odd number of times */
 static bool poly_sweep(const Number *pts, uint32_t count, const PolyFill *f)
 {
-	static PolyEdge edge[POLY_EDGES];
-	static Number ys[POLY_EDGES * 2 + 2];
+	PolyEdge *edge = polyEdge;
+	Number *ys = polyYs;
 	static int16_t by[POLY_EDGES], active[POLY_EDGES]; /* edges by their upper end; those the slab has, left to right */
 	static struct { int16_t l, r; Number y; bool on; } open[POLY_OPEN];
 	const Number W = polyTarget->width, H = polyTarget->height, flat = 1e-6;
@@ -588,7 +594,7 @@ static bool poly_fill(PolyFill *out, const As3List *fill, const Number m[6], con
 
 static bool polygons(BitmapData *target, As3List *paths, As3List *mList, As3List *ctList, int32_t most)
 {
-	static Number pts[POLY_POINTS];
+	Number *pts = polyPts;
 	if (target == NULL || paths == NULL || mList == NULL || ctList == NULL || paths->length == 0 || !Gpu_records(target) || target->width < 1 ||
 		target->height < 1) {
 		return false;

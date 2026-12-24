@@ -152,6 +152,7 @@ static const char *depth_key_str(int depth, char buf[16], bool *isStatic)
 		static char cache[2][512][8];
 		static bool ready = false;
 		if (!ready) {
+			as3_gc_skip_root(cache, sizeof cache); /* texts */
 			for (int i = 0; i < 512; i++) {
 				fmt_prefix_int(cache[0][i], sizeof cache[0][i], "", i);
 				fmt_prefix_int(cache[1][i], sizeof cache[1][i], "", i + PLACED_DEPTH);
