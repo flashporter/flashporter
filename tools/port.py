@@ -156,7 +156,7 @@ def sources(platform, overrides=False):
                   ENG / "platform/web/web_saves.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c"]
     else:
         files += [ENG / "platform/flash/main_3ds.c", ENG / "platform/3ds/media.c", ENG / "platform/3ds/gpu.c",
-                  ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/linearcheck.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
+                  ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/handles.c", ENG / "platform/3ds/linearcheck.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
     return files
 
 
@@ -970,7 +970,7 @@ def translated_movies():
     and it hooks the SWF's own timeline in (tools/swftimeline/symbols.py movie_hooks), which cmd_assets exports.
     -> [(library folder, root class name)]"""
     movies = movie_list()
-    if not movies:
+    if not movies or avm1_player():  # (an AS2 game's have no classes: avm1_loads)
         return []
     sys.path.insert(0, str(ENG / "tools/swftimeline"))
     import symbols
@@ -1004,6 +1004,21 @@ def translated_movies():
         write_if_changed(loaders / (name + ".as"), wrapper)
         out.append((scripts, name))
     return out
+
+
+def avm1_loads(folder):
+    """the SWFs an AS2 game loads (loadMovie, MovieClipLoader; port.json "translated": {"movies"}): the tables of each, and
+    movie_loads.c with the list of them (as3/avm1.h avm1_loads), in folder"""
+    movies = movie_list()
+    urls = {movie_class_name(url): url for url in TCFG.get("movies") or {}}
+    for number, name, swf in movies:
+        run([sys.executable, ENG / "tools/avm1/avm1c.py", swf, "--load", str(number), urls[name], movie_folder(name),
+             "--out", folder / ("movie_load%d.c" % number)])
+    text = ["/* written by tools/port.py from port.json translated.movies: do not edit */", '#include "avm1.h"', ""]
+    text += ["extern const Avm1Load avm1_load_%d;" % number for number, _name, _swf in movies]
+    text += ["const Avm1Load *const avm1_loads[] = {%s};" % (", ".join("&avm1_load_%d" % m[0] for m in movies) or "NULL"),
+             "const int avm1_loadCount = %d;" % len(movies), ""]
+    (folder / "movie_loads.c").write_text("\n".join(text), encoding="utf-8", newline="\n")
 
 
 def swf_document(src):
@@ -1593,6 +1608,7 @@ def cmd_gen(_a):
         if source is None or timeline_swf() != source:
             fail("The AVM1 player requires the same SWF for its timeline and action tables")
         run([sys.executable, ENG / "tools/avm1/avm1c.py", source, "--symbols", "--native", "--split", "200", "--out", tmp / "movie_actions.c"])
+        avm1_loads(tmp)
         avm1_faults(found)
         header = "#define FLASH_AVM1_PLAYER 1\n" + header
     # only files whose text changed get a new time: the build compiles only those again
@@ -2584,14 +2600,24 @@ def cmd_debug(a):
     if script:
         args += ["--script", str(ROOT / script)]
     if host_compiler() == "msvc":
-        flags = ["/nologo", "/std:c11", "/O2" if getattr(a, "opt", False) else "/Od", "/Zi", "/fsanitize=address", "/W0", "/we4013", "/D_CRT_SECURE_NO_WARNINGS",
-                 f'/I"{vendor}"'] + ['/I"%s"' % d for d in include_roots()] + [f'/Fd"{obj_dir / "debug.pdb"}"']
-        lines = ["@echo off", f'call "{vcvars()}" >nul 2>nul']
-        objs = []
-        for f in files:
-            o = obj_dir / (obj_name(f) + ".obj")
-            objs.append(o)
-            lines.append(f'cl {" ".join(flags)} /c "{f}" /Fo"{o}" >nul || exit /b 1')
+        flags = ["/nologo", "/std:c11", "/O2" if getattr(a, "opt", False) else "/Od", "/Z7", "/fsanitize=address", "/W0", "/we4013", "/D_CRT_SECURE_NO_WARNINGS",
+                 f'/I"{vendor}"'] + ['/I"%s"' % d for d in include_roots()]
+        head = ["@echo off", f'call "{vcvars()}" >nul 2>nul']
+        objs = [obj_dir / (obj_name(f) + ".obj") for f in files]
+        # (900 files, one after the other before); the largest first, dealt out in turn
+        from concurrent.futures import ThreadPoolExecutor
+        jobs = int(os.environ.get("PORT_JOBS") or os.cpu_count() or 4)
+        order = sorted(zip(files, objs), key=lambda fo: -Path(fo[0]).stat().st_size)
+        bats = []
+        for k in range(jobs):
+            bats.append(obj_dir / f"compile_{k}.bat")
+            bats[k].write_text("\n".join(head + [f'cl {" ".join(flags)} /c "{f}" /Fo"{o}" || exit /b 1' for f, o in order[k::jobs]]) + "\n")
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            for r in pool.map(lambda b: subprocess.run([str(b)], cwd=ROOT, capture_output=True, text=True, errors="replace"), bats):
+                if r.returncode != 0:
+                    print("\n".join((r.stdout + r.stderr).splitlines()[-20:]))
+                    sys.exit(1)
+        lines = head
         rsp = obj_dir / "link.rsp"
         rsp.write_text("\n".join('"%s"' % o for o in objs) + "\n")
         lines.append(f'link /nologo /DEBUG @"{rsp}" /OUT:"{out}" >nul || exit /b 1')
@@ -2844,6 +2870,10 @@ def cmd_icon(_a):
         fail("no pictures in out/: run  python tools/port.py check  first")
 
 
+# the console's processor; no access that is not aligned (as3/words.h says why). The tests build with the same (run_tests.py)
+CONSOLE_ARCH = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-mno-unaligned-access"]
+
+
 def cmd_build(_a):
     s = sdk()
     cc = exe(s / "devkitARM/bin/arm-none-eabi-gcc")
@@ -2853,7 +2883,7 @@ def cmd_build(_a):
         fail("romfs/ is missing: run  python tools/port.py assets")
     work = BUILD / "3ds"
     work.mkdir(parents=True, exist_ok=True)
-    arch = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft"]
+    arch = CONSOLE_ARCH
     data_root = DATA_ROOT
     flags = arch + ["-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation", "-Wno-override-init",
                     "-ffunction-sections", "-fdata-sections", "-D__3DS__", "-std=gnu11", "-fwrapv",
@@ -2884,6 +2914,12 @@ def cmd_build(_a):
     watch = ["-Wl,--wrap=%s" % f for f in ("linearAlloc", "linearMemAlign", "linearFree")] if "-DPORT_LINEAR_CHECK" in flags else []
     run([cc, *arch, "-specs=3dsx.specs", *watch, "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps", "-Wl,--wrap=C3D_UpdateUniforms", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
          "-lcitro2d", "-lcitro3d", "-lctru", "-lm", "-o", elf])
+    from scanned_globals import scanned
+    nm = subprocess.run([str(cc).replace("gcc", "nm"), "-S", str(elf)], capture_output=True, text=True, errors="replace").stdout
+    total, odd = scanned(nm)
+    print("global variables read at each collection: %d KB" % (total // 1024))
+    for name, size in odd:
+        print("WARNING: %s, %d KB, is read at each collection: AS3_PLAIN (as3/plain.h), or name it in tools/scanned_globals.py" % (name, size // 1024))
     from PIL import Image
     # the icon in the Homebrew Launcher: the game's own icon.png (made from a picture of the game by
     # "port.py icon"; you may also draw your own 48x48 icon.png). tools/home/icon.png is only a fallback.
@@ -3323,6 +3359,12 @@ def main():
     set_translated()
     if not (ENG / "tools/as2c").is_dir() and a.cmd in ("gen", "faults", "assets", "check", "all", "sync", "publish", "override-accept"):
         fail("%s: only FlashPorter translates a game (https://github.com/flashporter/flashporter); here: build, cia, icon, deploy, host, run, verify, web" % a.cmd)
+    if a.cmd in ("gen", "assets", "host", "run", "check", "all", "build", "cia", "icon", "debug", "web", "lang-scan"):
+        # what writes generated/, assets/ and build/: two sessions at one game waited for nobody (2026-12-24)
+        sys.path.insert(0, str(ENG / "tools"))
+        from one_run import only_run
+        global RUNNING
+        RUNNING = only_run(ROOT / "build" / "one_run.lock", "the build of " + NAME)
     {"inspect-swf": cmd_inspect_swf, "gen": cmd_gen, "doctor": cmd_doctor, "assets": cmd_assets, "host": cmd_host, "run": cmd_run, "rules": cmd_rules, "check": cmd_check,
      "build": cmd_build, "cia": cmd_cia, "debug": cmd_debug, "deploy": cmd_deploy, "all": cmd_all, "azahar": cmd_azahar,
      "icon": cmd_icon, "sync": cmd_sync, "publish": cmd_publish, "verify": cmd_verify, "override-accept": cmd_override_accept,

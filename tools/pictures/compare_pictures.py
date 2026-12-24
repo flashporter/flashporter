@@ -10,6 +10,11 @@ a run without crashes does not show (run in the engine folder):
                                                              for pixel (PC). The sheet is to be looked at: left eye | right eye |
                                                              both in red/cyan. It runs tests/play_3d.txt if the game has one: the way to the
                                                              scenes with a depth map. --script, --frames, --every: another place
+    python tools/pictures/compare_pictures.py farm --at DIR [--only a,b]   whole plays: the pictures azahar_farm.py --every took
+                                                             (DIR: its --out) against the PC's of the same play at the
+                                                             same frames, the most different ones on the sheet. The farm
+                                                             runs with the real clock: a scene that goes by the clock is
+                                                             at another moment there, so LOOK before you call it a fault
     python tools/pictures/compare_pictures.py report --name N --a A.png --b B.png [--out DIR] [--tolerance pixel_delta=8 ...]
                                                              two pictures against explicit tolerances: one JSON
                                                              line on stdout, exit 0 pass, 1 differ, 2 size differs;
@@ -300,6 +305,51 @@ def cmd_eyes(found, md, frames, every, script):
     return bad
 
 
+def worst(rows, most):
+    """of (share, frame, ...) the `most` that differ most, in the order of their frames"""
+    return sorted(sorted(rows, key=lambda r: -r[0])[:most], key=lambda r: r[1])
+
+
+def cmd_farm(at, only, md, most=12):
+    """the runs side by side, a PC run for each"""
+    from concurrent.futures import ThreadPoolExecutor
+    from PIL import Image
+    md += ["| run | pictures | middle share that differs | most | sheet |", "|---|---|---|---|---|"]
+    runs = [f.parent for f in sorted(at.glob("*/frames")) if not only or f.parent.name.rsplit("-", 1)[0] in only]
+
+    def one(d):
+        name = d.name.rsplit("-", 1)[0]
+        frames = sorted(int(f.stem) for f in (d / "frames").glob("*.png"))
+        found = games([name], ("_host_port" + HOST_EXE, "_host" + HOST_EXE))
+        if not found or len(frames) < 2:
+            return d.name, None
+        game, exe = found[0]
+        out = OUT / "tmp" / ("farm_" + d.name)
+        run(exe, game, out, frames[-1] + 1, frames[1] - frames[0], script=(d / "play.txt").resolve())
+        rows = []
+        for f in frames:
+            p = out / ("frame_%05d_top.png" % f)
+            if p.exists():
+                a, b = Image.open(p).convert("RGB"), Image.open(d / "frames" / ("%05d.png" % f)).convert("RGB")
+                s, mask = score(a, b)
+                rows.append((s, f, a, b, mask))
+        shutil.rmtree(out, ignore_errors=True)
+        return d.name, rows
+
+    with ThreadPoolExecutor(4) as pool:
+        for name, rows in pool.map(one, runs):
+            if not rows:
+                md.append("| %s | 0 | no picture | - | - |" % name)
+                print("%-28s no picture" % name, flush=True)
+                continue
+            sheet([pair(a, b, mask, "%s frame %d  pc | azahar  %.1f%%" % (name, f, 100 * s)) for s, f, a, b, mask in worst(rows, most)],
+                  OUT / "farm" / (name + ".png"))
+            shares = sorted(r[0] for r in rows)
+            line = (name, len(rows), 100 * shares[len(shares) // 2], 100 * shares[-1])
+            md.append("| %s | %d | %.1f %% | %.1f %% | out/compare/farm/%s.png |" % (line + (name,)))
+            print("%-28s %3d pictures, pc/azahar middle %.1f%%, most %.1f%%" % line, flush=True)
+
+
 def cmd_azahar(found, md, frame):
     from PIL import Image
     md += ["| game | frame | share that differs | sheet |", "|---|---|---|---|"]
@@ -389,14 +439,24 @@ def main():
     if sys.argv[1:2] == ["report"]:
         sys.exit(report_main(sys.argv[2:]))
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["gpu", "azahar", "eyes"])
+    ap.add_argument("mode", choices=["gpu", "azahar", "eyes", "farm"])
     ap.add_argument("--only", default="")
     ap.add_argument("--frame", type=int, default=300, help="azahar: the frame both are stopped at")
     ap.add_argument("--script", help="eyes: a play script instead of the game's own")
     ap.add_argument("--frames", type=int, default=0, help="eyes: how long (0: 400 more than the script)")
     ap.add_argument("--every", type=int, default=100, help="eyes: a picture each so many frames")
+    ap.add_argument("--at", type=pathlib.Path, help="farm: the --out folder of azahar_farm.py")
     a = ap.parse_args()
     only = [x for x in a.only.split(",") if x]
+    if a.mode == "farm":
+        if a.at is None:
+            ap.error("farm needs --at")
+        md = ["# Whole plays: PC against Azahar", ""]
+        cmd_farm(a.at.resolve(), only, md)
+        OUT.mkdir(parents=True, exist_ok=True)
+        (OUT / "farm.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+        print("report:", OUT / "farm.md")
+        return
     if a.mode == "eyes":  # (the depth is in the game's port/ files, so it is the build with them)
         md = ["# Both eyes of the 3D slider", ""]
         bad = cmd_eyes(games(only, ("_host_port" + HOST_EXE, "_host" + HOST_EXE)), md, a.frames, a.every,

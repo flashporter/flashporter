@@ -175,5 +175,34 @@ class MixedPixels(unittest.TestCase):
         self.assertEqual(cp.mixed_pixels(left, smoothed), 2)
 
 
+class WholePlayTest(unittest.TestCase):
+    def test_the_most_different_frames_in_their_order(self):
+        self.assertEqual(cp.worst([(0.1, 0), (0.9, 150), (0.2, 300), (0.5, 450)], 2), [(0.9, 150), (0.5, 450)])
+
+    def test_a_play_of_the_farm_against_the_pc(self):
+        with tempfile.TemporaryDirectory() as d:
+            at, old = Path(d), (cp.OUT, cp.run, cp.games)
+            frames = at / "farm/toy-64/frames"
+            frames.mkdir(parents=True)
+            (at / "farm/toy-64/play.txt").write_text("")
+            for f in (0, 150):
+                pic((10, 10), (0, 0, 0) if f == 0 else (200, 0, 0)).save(frames / ("%05d.png" % f))
+
+            def run(exe, game, out, count, every, script=None):
+                self.assertEqual((count, every), (151, 150))
+                out.mkdir(parents=True)
+                for f in (0, 150):
+                    pic((10, 10)).save(out / ("frame_%05d_top.png" % f))
+            cp.OUT, cp.run, cp.games = at / "out", run, lambda only, ends: [(at, at / "toy_host")] if only == ["toy"] else []
+            md = []
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    cp.cmd_farm(at / "farm", [], md)
+            finally:
+                cp.OUT, cp.run, cp.games = old
+            self.assertIn("| toy-64 | 2 | 100.0 % | 100.0 % |", md[-1])
+            self.assertTrue((at / "out/farm/toy-64.png").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@
 #include "platform/common/pen.h"
 #include "platform/common/overtarget.h"
 #include "platform/common/tiletexels.h"
+#include "platform/common/handles.h"
 #include "platform/common/mapview.h"
 #include "platform/common/relief.h"
 #include "flash/readahead.h"
@@ -162,7 +163,7 @@ static bool huge_has(const void *p)
 	for (int i = 0; i < 64; i++) if (hugeAt[i].p != NULL && (const char *)p >= hugeAt[i].p && (const char *)p < hugeAt[i].p + hugeAt[i].n) { return true; }
 	return false;
 }
-static int lastAsked, lastDone;
+static int lastAsked;
 static bool last_room(int step)
 {
 	if (step == 2 || step == 3) { return false; } /* no picture of the program to pack, none packed already */
@@ -170,7 +171,6 @@ static bool last_room(int step)
 	as3_gc_failBig = step == 0; /* room only after the second */
 	return true;
 }
-static void last_done(void) { lastDone++; }
 static unsigned char *hugeBlock, *hugeSmall; static As3Bytes *hugeSong; static const char *hugeText;
 /* smaller ones as well: 58 KB asked, holes of 47 KB at most, 5 MB free there: the program ended (Super Mario 63, a play
    of 6572 frames, Azahar, 2026-12-22) */
@@ -237,10 +237,9 @@ static TEST_NOINLINE int huge_part(void)
 	as3_gc_failBig = true;
 	hugeLeft = 0;
 	as3_gc_last_hook = last_room;
-	as3_gc_last_done = last_done;
 	hugeSmall = as3_alloc_atomic(300 * 1024);
-	as3_gc_last_hook = NULL; as3_gc_last_done = NULL;
-	if (lastAsked != 11 || lastDone != 1 || hugeSmall[300 * 1024 - 1] != 0) { printf("the last hook: %d, its end: %d\n", lastAsked, lastDone); return 1; }
+	as3_gc_last_hook = NULL;
+	if (lastAsked != 11 || hugeSmall[300 * 1024 - 1] != 0) { printf("the last hook: %d\n", lastAsked); return 1; }
 	return 0;
 }
 static TEST_NOINLINE void scrub_stack(void);

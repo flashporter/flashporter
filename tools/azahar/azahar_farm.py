@@ -102,6 +102,27 @@ def rate_of(game):
     return head(movies[0].read_bytes())[0][2] if movies else 60.0
 
 
+def freezes(log):
+    """the frames in which the game itself stood still for 300 ms or more, and what for: [text]. (The time of the pictures that a test
+    saves is not in them: main_3ds.c dumpMs)"""
+    found = []
+    for m in re.finditer(r"slow frame (\d+): \d+ ms; safe point (\d+), game (\d+),.*?made (\d+) KB.*?avm1 (\d+) enterFrame (\d+) stage (\d+).*?files \d+ in (\d+) ms", log):
+        frame, safe, game, made, avm1, enter, stage, files = map(int, m.groups())
+        if safe + game >= 300:
+            # files are read inside one of the others: taken out of the longest. What is in none of them ran in an event (a click, a
+            # loaded file), or before or after the frame's own work
+            inside = {"enterFrame": max(avm1, enter), "drawing": stage, "events and the rest": max(0, game - max(avm1, enter) - stage)}
+            longest = max(inside, key=inside.get)
+            inside[longest] -= min(files, inside[longest])
+            parts = dict(inside, **{"reading files": files, "collecting": safe})
+            found.append((safe + game, frame, max(parts, key=parts.get), made))
+    if not found:
+        return []
+    found.sort(reverse=True)
+    return ["stood still %d times, %.0f s in all: %s" % (len(found), sum(f[0] for f in found) / 1000, ", ".join(
+        "%.1f s at %d (%s, %d MB made)" % (ms / 1000, frame, why, made / 1024) for ms, frame, why, made in found[:4]))]
+
+
 def longest_play(game):
     """(the longest play there is of the game, its last frame): tests/long.txt, tests/plays/ and what a person played on
     Azahar's card (only read); (None, 0): nobody played it yet"""
@@ -198,6 +219,9 @@ def run_one(at, game, mode, frames, to, stereo, stall, longest, script=None, eve
         for f in folder.glob("screen_*.bmp"):
             Image.open(f).save(to / (f.stem + ".png"))
         sheet(to, folder)
+        for f in folder.glob("seq_top_*.bmp"):  # for tools/pictures/compare_pictures.py farm
+            (to / "frames").mkdir(exist_ok=True)
+            Image.open(f).convert("RGB").save(to / "frames" / (f.stem[-5:] + ".png"))
     except (ImportError, OSError) as e:
         why += " pictures: %s" % e
     return why
@@ -222,6 +246,7 @@ def told(folder, why, seconds):
     slow = [r for r in rows[1:] if float(r[1]) < 0.9 * float(r[2])]
     if slow:  # where: the frames that each line of runtime.log ends at
         bad.append("slow in %d of %d parts, to frame %s" % (len(slow), len(rows) - 1, ", ".join(r[0] for r in slow[:10])))
+    bad += freezes(log)
     return text + ("  !! " + "; ".join(bad) if bad else "  ok")
 
 

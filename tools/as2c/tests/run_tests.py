@@ -3,6 +3,8 @@
 
     python tools/as2c/tests/run_tests.py            all tests
     python tools/as2c/tests/run_tests.py T_Arrays   only these
+    python tools/as2c/tests/run_tests.py --changed  what the changes since the last full run that passed can reach
+                                                    (pick_tests.py; the full run stays the last step of a series)
     python tools/as2c/tests/run_tests.py --3ds      the same tests on the 3DS, in the Azahar emulator
     python tools/as2c/tests/run_tests.py --no-asan  PC: without the address sanitizer (faster build)
     python tools/as2c/tests/run_tests.py --web      the same tests as WebAssembly (Emscripten), run by Node.js
@@ -49,6 +51,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -171,7 +174,15 @@ def embed_files():
     subprocess.run([str(dspenc_tool()), str(raw), "1", "32728", str(song)], check=True, capture_output=True)
 
 
+RUNNING = None  # one_run.py's file
+
+
 def translate():
+    global RUNNING
+    if RUNNING is None:
+        sys.path.insert(0, str(ENGINE / "tools"))
+        from one_run import only_run
+        RUNNING = only_run(ENGINE / "out" / "run_tests.lock", "the tests' build folder")
     # everything of the last test build goes, but not build/translated: translated_survey / translated_check
     # keep the games' generated code there (audit AUD-009: a test run deleted it)
     for old in (WORK.iterdir() if WORK.exists() else ()):
@@ -310,6 +321,46 @@ def inflate_cases():
     return d
 
 
+def checks_by_themselves():
+    """["@name"] of the checks in tests/c that this file does not name: a new check runs without a line here (it was one shared
+    list, and every change that added a check conflicted with every other: twelve pull requests of 2026-12-24). One that needs
+    an argument, another program or several ways is named below."""
+    named = set(re.findall(r'"@(\w+)"', pathlib.Path(__file__).read_text(encoding="utf-8")))
+    found = [n for f in sorted((HERE / "c").glob("checks_*.c")) for n in re.findall(r"(?m)^static int check_(\w+)\(int argc", f.read_text(encoding="utf-8"))]
+    return ["@" + n for n in found if n not in named]
+
+
+def jpeg_cases():
+    """JPEG files made by Pillow, each with the pixels Pillow reads from it (@jpeg, flash/jpeg_decode.inc): <k>.raw is its width,
+    its height, the largest difference allowed, the average one in hundredths, then red, green, blue a pixel. <k>.same: the
+    pixels are those of the case before it, exactly (the same coefficients, sent another way). No .raw: a file to refuse"""
+    import struct
+    from PIL import Image
+    d = WORK / "jpeg_cases"
+    if d.exists():
+        shutil.rmtree(d)
+    d.mkdir(parents=True)
+    w, h = 131, 77  # no whole number of blocks
+    im = Image.new("RGB", (w, h))
+    im.putdata([((x * 2) % 256, (y * 3 + x) % 256, 200 if (x // 16 + y // 16) % 2 else (x * y) % 97) for y in range(h) for x in range(w)])
+    exact, near = (4, 20), (255, 1200)  # near: Pillow blends the colour samples that are fewer than the pixels, the engine repeats them
+    cases = [(im, dict(quality=85, subsampling=0), exact), (im, dict(quality=85, subsampling=0, progressive=True), "same"),
+             (im, dict(quality=80, subsampling=1), near), (im, dict(quality=80, subsampling=1, progressive=True), "same"),
+             (im, dict(quality=60, subsampling=2), near), (im, dict(quality=60, subsampling=2, progressive=True), "same"),
+             (im, dict(quality=60, subsampling=2, restart_marker_blocks=3), "same"),
+             (im, dict(quality=60, subsampling=2, progressive=True, restart_marker_blocks=2), "same"),
+             (im.convert("L"), dict(quality=75), exact), (im.convert("L"), dict(quality=75, progressive=True), "same"),
+             (im.convert("CMYK"), dict(quality=90), None)]
+    for k, (picture, how, allowed) in enumerate(cases):
+        f = d / ("%d.jpg" % k)
+        picture.save(f, "JPEG", **how)
+        if allowed == "same":
+            (d / ("%d.same" % k)).write_bytes(b"")
+        elif allowed is not None:
+            (d / ("%d.raw" % k)).write_bytes(struct.pack("<4i", w, h, *allowed) + Image.open(f).convert("RGB").tobytes())
+    return d
+
+
 def run_pool_checks():
     """runtime checks in a build WITHOUT the address sanitizer: under it the collector's small-block pool is
     off (as3gc.c GC_POOL), and so is its lazy sweep, so bugs of the pool's timing never show in the other
@@ -318,15 +369,28 @@ def run_pool_checks():
     problems = []
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
-    runs = [(exe, ["@pack_dead"]), (exe, ["@pack_urgent"]), (exe, ["@pack_again"]), (exe, ["@big_cheap"]), (exe, ["@sheets"]), (exe, ["@sheet_whole"]), (exe, ["@sheet_small"]), (exe, ["@pack_view"]), (exe, ["@view_temp"]), (exe, ["@pack_part"]), (exe, ["@pack_squares"]), (exe, ["@text_smooth"]), (exe, ["@pack_used"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@save_queue"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]), (exe, ["@str_positions"]), (exe, ["@array_grow"]), (exe, ["@missing_api"]), (exe, ["@bitmap_matrix"]),
+    runs = [(exe, ["@pack_dead"]), (exe, ["@pack_urgent"]), (exe, ["@pack_in_vain"]), (exe, ["@pack_again"]), (exe, ["@big_cheap"]), (exe, ["@sheets"]), (exe, ["@sheets", "fresh"]), (exe, ["@bake_room"]), (exe, ["@sheet_whole"]), (exe, ["@sheet_small"]), (exe, ["@bitmap_store"]), (exe, ["@dispose_at_once"]), (exe, ["@view_store"]), (exe, ["@still_picture"]), (exe, ["@store_rows"]), (exe, ["@gc_pool_holes"]), (exe, ["@gc_last_again"]), (exe, ["@gc_minor_pieces"]), (exe, ["@gc_block_pieces"]), (exe, ["@gc_sorted_room"]), (exe, ["@pack_view"]), (exe, ["@view_temp"]), (exe, ["@pack_part"]), (exe, ["@pack_squares"]), (exe, ["@text_smooth"]), (exe, ["@pack_used"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@save_queue"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]), (exe, ["@list_far"]), (exe, ["@str_positions"]), (exe, ["@short_piece"]), (exe, ["@array_grow"]), (exe, ["@missing_api"]), (exe, ["@bitmap_matrix"]),
             (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@palette_map"]), (exe, ["@gfx_bitmap_triangle"]), (exe, ["@gfx_bitmap_rect"]), (exe, ["@gfx_polygons"]), (exe, ["@gc_float"]), (exe, ["@gfx_triangle_scene"]), (exe, ["@gfx_triangle_far"]), (exe, ["@gfx_triangle_shared"]), (exe, ["@stereo_face"]), (exe, ["@pack_draw"]), (exe, ["@video"]), (exe, ["@stereo_object"]), (exe, ["@gfx_filter_pieces"]), (exe, ["@gfx_filter_still"]),(exe, ["@draw_same"]), (exe, ["@draw_turned"]), (exe, ["@changed_box"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_tiles"]), (exe, ["@stereo_helper"]), (exe, ["@stereo_chain"]), (exe, ["@gfx_canvas_handed"]), (exe, ["@stereo_sheet"]), (exe, ["@stereo_crisp"]), (exe, ["@stereo_stand"]), (exe, ["@stereo_field"]), (exe, ["@field_seams"]), (exe, ["@stereo_picture"]), (exe, ["@stereo_many"]), (exe, ["@relief"]), (exe, ["@relief_shifts"]), (exe, ["@shifted_all"]), (exe, ["@surface_reused"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@mem_largest"]), (exe, ["@embed_many"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_pieces"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_draw_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@gfx_canvas_room_late"]), (exe, ["@gfx_pixel_fills"]), (exe, ["@gfx_canvas_ops"]), (exe, ["@gfx_canvas_faults"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@gfx_filter_gpu"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
-            (exe, ["@ct_small"]), (exe, ["@mask_still"]), (exe, ["@mask_rect"]), (exe, ["@layer_group"]), (exe, ["@tile_texels"]), (exe, ["@half_texels"]), (exe, ["@gfx_offset_draw"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@final_spread"]), (exe, ["@scene_again"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_huge"]), (exe, ["@joined"]), (exe, ["@gc_inside"]), (exe, ["@gc_grow_twice"]), (exe, ["@gc_store_field"]), (exe, ["@gc_exact"]), (exe, ["@gc_nursery_lazy_mark"]), (exe, ["@gc_nursery_untouched"]), (exe, ["@gc_tight"]), (exe, ["@gc_pool_last"]), (exe, ["@gc_dead_indexed_verify"]), (exe, ["@gc_dyn_props_young"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@embed_ahead"]), (exe, ["@embed_soon"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@ripple_budget"]), (exe, ["@ripple_slant"]), (exe, ["@ripple_stack"]), (exe, ["@gpu_samples"]), (exe, ["@gpu_kept"]), (exe, ["@mask_layers"]), (exe, ["@smooth_exact"]), (exe, ["@field_faces"]), (exe, ["@gpu_replace"]), (exe, ["@gpu_fills"]), (exe, ["@matrix_plan"]), (exe, ["@source_box"]), (exe, ["@noise_sparse"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_glyph_tint"]), (exe, ["@gfx_stroke_tiles"]), (exe, ["@gfx_surface_alias"]), (exe, ["@gfx_turned_clip"]), (exe, ["@final_reenter"]), (exe, ["@avm1"]), (exe, ["@avm1", "inc"]), (exe, ["@avm1", "nur"]), (exe, ["@avm1", "nurm"]), (exe, ["@avm1_places"]), (exe, ["@avm1_places", "inc"]), (exe, ["@avm1_places", "nur"]), (exe, ["@avm1_places", "nurm"]), (exe, ["@avm1_control"]), (exe, ["@avm1_ahead"]), (exe, ["@avm1_ahead", "nurm"]), (exe, ["@avm1_control", "nurm"]), (exe, ["@avm1_extra"]), (exe, ["@avm1_extra", "nurm"]), (exe, ["@pica_branches"]), (exe, ["@mouse_left"]), (exe, ["@embed_forget"]), (exe, ["@embed_again"]), (exe, ["@embed_reading"]), (exe, ["@etc1_pica"]), (exe, ["@class_extra"]), (exe, ["@xml_deep"]), (exe, ["@xml_null_list"]), (exe, ["@file_bytes", str(FILES)]), (exe, ["@statics_again"])]
+            (exe, ["@ct_small"]), (exe, ["@mask_still"]), (exe, ["@mask_rect"]), (exe, ["@layer_group"]), (exe, ["@tile_texels"]), (exe, ["@tile_side"]), (exe, ["@file_records"]), (exe, ["@colour_bounds"]), (exe, ["@half_texels"]), (exe, ["@gfx_offset_draw"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@final_spread"]), (exe, ["@scene_again"]), (exe, ["@gc_table_reserve"]), (exe, ["@gc_list_pieces"]), (exe, ["@gfx_canvas_series"]), (exe, ["@gc_pool_pieces"]), (exe, ["@heap_region"]), (exe, ["@gc_huge"]), (exe, ["@joined"]), (exe, ["@gc_inside"]), (exe, ["@gc_grow_twice"]), (exe, ["@gc_store_field"]), (exe, ["@gc_exact"]), (exe, ["@gc_nursery_lazy_mark"]), (exe, ["@gc_nursery_untouched"]), (exe, ["@gc_tight"]), (exe, ["@gc_pool_last"]), (exe, ["@gc_dead_indexed_verify"]), (exe, ["@gc_dyn_props_young"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@embed_ahead"]), (exe, ["@embed_soon"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@ripple_budget"]), (exe, ["@ripple_slant"]), (exe, ["@ripple_stack"]), (exe, ["@gpu_samples"]), (exe, ["@gpu_kept"]), (exe, ["@mask_layers"]), (exe, ["@smooth_exact"]), (exe, ["@field_faces"]), (exe, ["@gpu_replace"]), (exe, ["@gpu_fills"]), (exe, ["@matrix_plan"]), (exe, ["@source_box"]), (exe, ["@noise_sparse"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_glyph_tint"]), (exe, ["@gfx_stroke_tiles"]), (exe, ["@gfx_surface_alias"]), (exe, ["@gfx_turned_clip"]), (exe, ["@final_reenter"]), (exe, ["@avm1"]), (exe, ["@avm1", "inc"]), (exe, ["@avm1", "nur"]), (exe, ["@avm1", "nurm"]), (exe, ["@avm1_places"]), (exe, ["@avm1_places", "inc"]), (exe, ["@avm1_places", "nur"]), (exe, ["@avm1_places", "nurm"]), (exe, ["@avm1_control"]), (exe, ["@avm1_ahead"]), (exe, ["@avm1_ahead", "nurm"]), (exe, ["@avm1_control", "nurm"]), (exe, ["@avm1_extra"]), (exe, ["@avm1_extra", "nurm"]), (exe, ["@pica_branches"]), (exe, ["@mouse_left"]), (exe, ["@embed_forget"]), (exe, ["@embed_again"]), (exe, ["@embed_in_work"]), (exe, ["@embed_second"]), (exe, ["@let_go_pieces"]), (exe, ["@embed_reading"]), (exe, ["@etc1_pica"]), (exe, ["@class_extra"]), (exe, ["@xml_deep"]), (exe, ["@xml_null_list"]), (exe, ["@file_bytes", str(FILES)]), (exe, ["@statics_again"])]
     for name in ("@weak_enum", "@bytes_string", "@xml_text", "@tofixed_zero", "@list_widen_room", "@font_long_name", "@font_fine", "@font_small", "@font_pixels", "@avm1_catch_finally"):
         runs.append((exe, [name]))
+    runs += [(exe, [name]) for name in checks_by_themselves()]
+    jpegs = jpeg_cases()
+    runs.append((exe, ["@jpeg", str(jpegs)]))
+    runs.append((exe, ["@avm1_loads"]))
+    runs.append((exe, ["@avm1_loads", "nurm"]))
+    runs.append((exe, ["@avm1_envelope"]))
+    runs.append((exe, ["@avm1_by_script"]))
+    runs.append((exe, ["@store_many"]))
+    runs.append((exe, ["@final_many"]))
     runs.append((exe, ["@graphics_copy_pool"]))
     runs.append((exe, ["@avm1_broadcaster"]))  # (its own line: the list above grows with nearly every change)
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
+        runs.append((WORK / "as2c_tests.exe", ["@jpeg", str(jpegs)]))
+        runs.append((WORK / "as2c_tests.exe", ["@avm1_loads"]))
+        runs.append((WORK / "as2c_tests.exe", ["@avm1_envelope"]))
+        runs.append((WORK / "as2c_tests.exe", ["@avm1_by_script"]))
         runs.append((WORK / "as2c_tests.exe", ["@embed_reading"]))
         runs.append((WORK / "as2c_tests.exe", ["@gc_young_marking"]))
         runs.append((WORK / "as2c_tests.exe", ["@gc_exact"]))
@@ -340,11 +404,22 @@ def run_pool_checks():
         runs.append((WORK / "as2c_tests.exe", ["@gc_grow_twice"]))  # the freed old place of a moved block (KS-50)
         runs.append((WORK / "as2c_tests.exe", ["@embed_damaged"]))  # pixels past their block (KS-61)
 
-    def check_run(job):
-        exe_, argv = job
+    def check_run(numbered):
+        number, (exe_, argv) = numbered
+        # a data folder of its own, as a case has (run_host_test): @bitmap_store and @view_store wrote the same pictures.tmp at once
+        home = WORK / "runs" / ("check_%d" % number)
+        shutil.rmtree(home, ignore_errors=True)
+        home.mkdir(parents=True)
+        own = dict(env, AS3_TEST_DATA=data_dir(home).as_posix())
+        try:
+            return check_once(exe_, argv, own)
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+
+    def check_once(exe_, argv, own):
         check = " ".join(argv[:1]) + (" (asan)" if exe_ != exe else "")
         try:
-            r = subprocess.run([str(exe_)] + argv, capture_output=True, timeout=120, env=env)
+            r = subprocess.run([str(exe_)] + argv, capture_output=True, timeout=120, env=own)
             out = r.stdout.decode("utf-8", errors="replace") + r.stderr.decode("utf-8", errors="replace")
             if r.returncode != 0 or "ok" not in out:
                 return "%s: exit %d %s" % (check, r.returncode, out.strip()[-400:])
@@ -352,11 +427,11 @@ def run_pool_checks():
             return "%s: timeout" % check
         return None
     with ThreadPoolExecutor(max_workers=jobs_at_once()) as pool:
-        first = list(pool.map(check_run, runs))
+        first = list(pool.map(check_run, enumerate(runs)))
     # one that failed beside the others is asked again alone (some measure a time); said, not hidden
-    for job, problem in zip(runs, first):
+    for number, (job, problem) in enumerate(zip(runs, first)):
         if problem is not None:
-            again = check_run(job)
+            again = check_run((number, job))
             if again is None:
                 print("NOTE %s failed beside the others and passed alone: %s" % (job[1][0], problem[:200]))
             else:
@@ -697,10 +772,10 @@ def build_3ds(tests):
     for d in ("as3", "flash", "game/gen"):
         files += sorted((WORK / d).glob("*.c"))
     files += [WORK / "platform" / "3ds" / "media.c", WORK / "main_3ds.c"]
-    arch = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft"]
+    arch = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-mno-unaligned-access"]
     # -DAS3_CHECK_CASTS: the tests' 3DS run checks casts as the PC does (as3rt.h AS3_ANY_TO), so T_UntypedToClass
     # prints the same there; the compile checks below leave it out and compile the games' 3DS form
-    flags = arch + ["-O2", "-g", "-w", "-D__3DS__", "-DAS3_CHECK_CASTS", "-std=gnu11", "-fwrapv", '-DPORT_DATA_ROOT="sdmc:/3ds/as2c_tests"',
+    flags = arch + ["-O2", "-g", "-w", "-D__3DS__", "-I%s" % (WORK / "as3"), "-DAS3_CHECK_CASTS", "-std=gnu11", "-fwrapv", '-DPORT_DATA_ROOT="sdmc:/3ds/as2c_tests"',
                     "-I%s" % (WORK / "vendor"), "-I%s" % WORK, "-I%s" % (s / "libctru" / "include"),
                     "-I%s" % (s / "portlibs" / "3ds" / "include")] + os.environ.get("PORT_CFLAGS", "").split()
     objs = []
@@ -766,7 +841,7 @@ def gcc_check():
     posix = WORK / "posix_names.c"
     posix.write_text('#include <unistd.h>\n#include "game/game.h"\n', encoding="utf-8")
     files.append(posix)
-    flags =["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-fsyntax-only", "-w", "-D__3DS__",
+    flags =["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-mno-unaligned-access", "-fsyntax-only", "-w", "-D__3DS__", "-I%s" % (WORK / "as3"),
              "-std=gnu11", "-fwrapv", '-DPORT_DATA_ROOT="sdmc:/3ds/as2c_tests"', "-I%s" % (WORK / "vendor"), "-I%s" % WORK,
              "-I%s" % (base / "libctru" / "include"), "-I%s" % (base / "portlibs" / "3ds" / "include")]
     import concurrent.futures
@@ -1082,7 +1157,7 @@ def override_check():
             out = root / "real" / "out" / "T_ScanText.c"
             s = devkitpro()
             cc = s / "devkitARM" / "bin" / ("arm-none-eabi-gcc" + (".exe" if os.name == "nt" else ""))
-            flags = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-fsyntax-only", "-w", "-D__3DS__",
+            flags = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-mno-unaligned-access", "-fsyntax-only", "-w", "-D__3DS__", "-I%s" % (WORK / "as3"),
                      "-std=gnu11", "-fwrapv", "-I%s" % (WORK / "vendor"), "-I%s" % WORK,
                      "-I%s" % (s / "libctru" / "include"), "-I%s" % (s / "portlibs" / "3ds" / "include")]
             r = subprocess.run([str(cc), *flags, str(out)], capture_output=True, text=True, errors="replace")
@@ -1734,6 +1809,18 @@ def main():
     marker.write_text("translate() must not delete build/translated\n", encoding="utf-8")
     report = translate()
     kept = marker.exists()
+    whole = not wanted and not on_3ds and not on_web and ASAN  # its result is kept to compare with (--changed)
+    if "--changed" in args:
+        import pick_tests
+        picked = pick_tests.pick(WORK / "game" / "gen", tests)
+        whole = False
+        if picked is None:
+            print("--changed: no full run has passed yet (%s): all tests" % pick_tests.KEPT)
+            whole = not on_3ds and not on_web and ASAN
+        else:
+            tests, groups, names = picked
+            print("--changed: %d cases, %s; changed: %s" % (len(tests), ", ".join(groups) or "no group", ", ".join(names[:12]) or "no engine code"))
+            wanted = tests + groups or ["nothing"]
     todos = [l.strip() for l in report.splitlines() if l.startswith("      ")]
     if "--3ds-compile" in args:
         # CI: only the devkitARM compile check (the 3DS tests themselves need Azahar, which CI does not have)
@@ -1912,6 +1999,9 @@ def main():
     print("%d of %d test runs passed%s" % (len(keys) - failed, len(keys),
           " ON THE 3DS (Azahar, its log checked for bad memory accesses)" if on_3ds else
           " (PC: %s + collector stress + incremental + nursery (+ marking))" % ("address sanitizer" if ASAN else "no sanitizer")))
+    if whole and not failed:
+        import pick_tests
+        pick_tests.keep(WORK / "game" / "gen")
     sys.exit(1 if failed else 0)
 
 

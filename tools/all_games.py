@@ -131,6 +131,9 @@ def main():
     if not games:
         print("no game to run the steps on")
         return 1
+    sys.path.insert(0, str(ENGINE / "tools"))
+    from one_run import only_run
+    running = only_run(ENGINE / "out" / "all_games.lock", "all_games.py")  # noqa: F841 (held until the end)
     results = []
     lock = threading.Lock()
 
