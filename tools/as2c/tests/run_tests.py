@@ -329,6 +329,7 @@ def run_pool_checks():
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
         runs.append((WORK / "as2c_tests.exe", ["@embed_reading"]))
         runs.append((WORK / "as2c_tests.exe", ["@gc_young_marking"]))
+        runs += [(e, ["@avm1_loads", *how]) for e in (exe, WORK / "as2c_tests.exe") for how in ([], ["nurm"])]
         runs.append((WORK / "as2c_tests.exe", ["@gc_exact"]))
         runs.append((WORK / "as2c_tests.exe", ["@gc_nursery_lazy_mark"]))
         runs.append((WORK / "as2c_tests.exe", ["@gc_dead_indexed_verify"]))
@@ -336,7 +337,6 @@ def run_pool_checks():
         runs.append((WORK / "as2c_tests.exe", ["@avm1_places", "nurm"]))
         runs.append((WORK / "as2c_tests.exe", ["@find_nopage"]))  # find() reading past the index (KS-01)
         runs.append((WORK / "as2c_tests.exe", ["@bytes_self"]))  # memcpy of overlapping ranges (KS-44)
-        runs += [(e, ["@avm1_loads", *how]) for e in (exe, WORK / "as2c_tests.exe") for how in ([], ["nurm"])]
         runs.append((WORK / "as2c_tests.exe", ["@weak_full"]))  # a weak cell's freed target (KS-48)
         runs.append((WORK / "as2c_tests.exe", ["@gc_grow_twice"]))  # the freed old place of a moved block (KS-50)
         runs.append((WORK / "as2c_tests.exe", ["@embed_damaged"]))  # pixels past their block (KS-61)
