@@ -100,6 +100,14 @@ MEMORY_OPS = {"li8": "int", "li16": "int", "li32": "int", "lf32": "Number", "lf6
               "sf32": None, "sf64": None}
 
 
+class SpillFirst(Exception):
+    """what lies on the stack under the test that ends `block` has to be stored before the test (Body.entry_for)"""
+
+    def __init__(self, block):
+        super().__init__(block)
+        self.block = block
+
+
 class Unstructured(Exception):
     """the flow does not fit the structured statements: the body becomes a state machine"""
 
@@ -322,6 +330,7 @@ class Body:
         self.temps = {}              # name -> type text
         self.opaque = None           # the scrambler's false branches (opaque.py)
         self.literals = False        # the second reading: tests on a pushed true or false are jumps too
+        self.spill_ends = set()      # blocks whose test comes after what lies under it on the stack is stored
         self.near_joins = False      # the later tries of structured(): see near_join()
         self.copies_left = 0         # and the statements it may write a second time
         self.local_types = {}        # register -> set of (type, strong)
@@ -408,6 +417,11 @@ class Body:
                     return again
                 tree = self.state_machine(str(e))
                 status = "partial"
+        except SpillFirst as e:
+            other = self.another()
+            other.literals = self.literals
+            other.spill_ends.add(e.block)
+            return self.taken_from(other, other.run())
         except Unstructured as e:
             return self.failed(str(e))
         tree = self.fold_filters(tree)
@@ -434,7 +448,7 @@ class Body:
             try:
                 other.build_blocks()
                 other.run_blocks()
-            except Unstructured:
+            except (Unstructured, SpillFirst):
                 break
             found = {}
             for r in other.local_types:
@@ -458,6 +472,7 @@ class Body:
         for name in ("field_mode", "fields"):
             if name in self.__dict__:
                 setattr(other, name, getattr(self, name))
+        other.spill_ends = set(self.spill_ends)
         return other
 
     def fold_filters(self, seq):
@@ -620,12 +635,14 @@ class Body:
             return None
         other = self.another()
         other.literals = True
-        lines, status, info = other.run()
-        if status != "full":
-            return None
-        self.tree, self.exec = other.tree, other.exec
+        result = other.run()
+        return self.taken_from(other, result) if result[1] == "full" else None
+
+    def taken_from(self, other, result):
+        """another reading of the body in place of this one"""
+        self.tree, self.exec = getattr(other, "tree", None), other.exec
         self.field_inits = getattr(other, "field_inits", {})
-        return lines, status, info
+        return result
 
     def structured(self):
         """structure(), and when a block comes out twice: again with nearer joins, then with small blocks written twice"""
@@ -909,6 +926,16 @@ class Body:
         folded = self.fold(blk, preds)
         if folded is not None:
             return folded, scopes
+        # the paths are written as statements: a call or a store under the test of `f(i++, i < n ? a : b)` would then come
+        # after the test
+        d = preds[0]
+        for p in preds[1:]:
+            d = self.common_dominator(d, p)
+        if d is not None and self.blocks[d].term == "cond" and d not in self.spill_ends:
+            tested = getattr(self.blocks[d].cond, "base", None)
+            for v in self.blocks[d].exit_stack or []:
+                if v.kind not in CONSTANT_KINDS and v.kind != "local" and not self.tested_value(tested, v):
+                    raise SpillFirst(d)
         # through temporaries: every predecessor stores its values before it leaves
         out = []
         for i in range(depth):
@@ -920,8 +947,26 @@ class Body:
             name = self.new_temp("stack", t if all(vtype(v) == t for v in vals) else None)
             for p, v in zip(preds, vals):
                 self.blocks[p].stmts.append(S("%s = %s;" % (name, v.text)))
+                self.test_temp(self.blocks[p], v, name)
             out.append(typed(Value(name, P_ATOM, "temp"), self.temps[name]))
         return out, scopes
+
+    def tested_value(self, base, v):
+        """is v what the test reads, before `convertb`?"""
+        while base is not None and base is not v:
+            base = getattr(base, "conv_of", None)
+        return base is not None
+
+    def test_temp(self, blk, v, name):
+        """`dup; iffalse`: the value the block tests is the one it has just stored in a temporary: test that, so that a
+        call runs once (`if (next() && (x = read()) != null)`)"""
+        base = getattr(blk.cond, "base", None) if blk.term == "cond" else None
+        if not self.tested_value(base, v) or v.kind == "local" or v.kind in CONSTANT_KINDS:
+            return
+        t = typed(Value(name, P_ATOM, "temp"), self.temps[name])
+        c = clone(negate(t) if blk.cond.negated else t)
+        c.base, c.negated = t, blk.cond.negated
+        blk.cond = c
 
     def fold(self, j, preds):
         """the values two paths leave at j, as one ?: expression (ternary, a && b, a || b, a switch index)"""
@@ -1032,6 +1077,8 @@ class Body:
         if blk.test_known:
             ex.pop(last)
         elif blk.term == "cond":
+            if blk.id in self.spill_ends:
+                self.spill(blk, len(ex.stack) - (1 if last.name in ("iftrue", "iffalse") else 2), writes="*")
             blk.cond = self.condition(last)
         elif blk.term == "switch":
             blk.switch_index = ex.pop(last)
