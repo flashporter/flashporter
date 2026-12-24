@@ -433,7 +433,7 @@ static int field_cells(const GpuField *g, float x0, float y0, float x1, float y1
 int Gpu_fieldCells(const GpuField *g, float x0, float y0, float x1, float y1, GpuFieldCell *out, int max)
 {
 	enum { KEPT = 1024, ROOM = 8192 };
-	static struct FieldKept {
+	static AS3_PLAIN struct FieldKept { /* numbers, and the address of the game's own grid: no block */
 		StereoField f;
 		float scale, box[4];
 		int32_t at, count;
@@ -446,7 +446,6 @@ int Gpu_fieldCells(const GpuField *g, float x0, float y0, float x1, float y1, Gp
 		return field_cells(g, x0, y0, x1, y1, out, max);
 	}
 	if (room == NULL) {
-		AS3_SKIP_ROOT_ONCE(kept); /* numbers, and the address of the game's own grid: no block */
 		room = malloc(sizeof *room * ROOM);
 		if (room == NULL) {
 			return field_cells(g, x0, y0, x1, y1, out, max);
@@ -1265,35 +1264,31 @@ static void filter_add_piece(BitmapData *dst, const BitmapData *src, int sx, int
 	}
 }
 
-/* box blur taps: every offset for radius <= 4, else nine bins across the box (kept small: a quad per bin and side) */
-#define FILTER_MAX_TAPS 9
+/* The taps of one pass of a box blur of width b (filters.c blur_box: whole ones, and one that counts in part at each end): every
+   one up to eleven, else nine bins across the box (kept small: a quad per bin and side) */
+#define FILTER_MAX_TAPS 11
+#define FILTER_BINS 9
 typedef struct { int off; float weight; } FilterTap;
-static int filter_taps(int r, FilterTap *taps)
+static int filter_taps(double b, FilterTap *taps)
 {
-	if (r <= 0) {
+	if (!(b > 1)) {
 		return 0;
 	}
-	int total = 2 * r + 1;
-	if (total <= FILTER_MAX_TAPS) {
-		for (int i = 0; i < total; i++) {
-			taps[i].off = i - r;
-			taps[i].weight = 1.0f / (float)total;
-		}
-		return total;
+	if (b > 255) {
+		b = 255;
 	}
-	int n = FILTER_MAX_TAPS, pos = 0;
+	int full = (int)(b * 0.5 - 0.5);
+	double part = b * 0.5 - full - 0.5;
+	int r = part > 0 ? full + 1 : full, total = 2 * r + 1;
+	int n = total <= FILTER_MAX_TAPS ? total : FILTER_BINS, pos = 0;
 	for (int i = 0; i < n; i++) {
-		int end = i == n - 1 ? total : (int)(((long long)(i + 1) * total + n / 2) / n);
-		if (end <= pos) {
-			end = pos + 1;
+		int end = (int)(((long long)(i + 1) * total + n / 2) / n);
+		double weight = end - pos;
+		if (part > 0 && (i == 0 || i == n - 1)) {
+			weight -= 1 - part;
 		}
-		if (end > total) {
-			end = total;
-		}
-		int count = end - pos;
-		int mid = (pos + end - 1) / 2;
-		taps[i].off = mid - r;
-		taps[i].weight = (float)((double)count / (double)total);
+		taps[i].off = (pos + end - 1) / 2 - r;
+		taps[i].weight = (float)(weight / b);
 		pos = end;
 	}
 	return n;
@@ -1301,11 +1296,11 @@ static int filter_taps(int r, FilterTap *taps)
 
 /* horizontal box blur of a w x h surface from src to dst (dst cleared first): clamped at x = 0 and x = w - 1,
    weights multiplied by scale */
-static void filter_hpass(BitmapData *dst, const BitmapData *src, int w, int h, int r, double scale)
+static void filter_hpass(BitmapData *dst, const BitmapData *src, int w, int h, double b, double scale)
 {
 	Gpu_fillRect(dst, Rectangle_new(0, 0, w, h), 0);
 	FilterTap taps[FILTER_MAX_TAPS];
-	int n = filter_taps(r, taps);
+	int n = filter_taps(b, taps);
 	for (int i = 0; i < n; i++) {
 		int k = taps[i].off;
 		double wt = (double)taps[i].weight * scale;
@@ -1330,11 +1325,11 @@ static void filter_hpass(BitmapData *dst, const BitmapData *src, int w, int h, i
 }
 
 /* vertical box blur, clamped at y = 0 and y = h - 1 */
-static void filter_vpass(BitmapData *dst, const BitmapData *src, int w, int h, int r, double scale)
+static void filter_vpass(BitmapData *dst, const BitmapData *src, int w, int h, double b, double scale)
 {
 	Gpu_fillRect(dst, Rectangle_new(0, 0, w, h), 0);
 	FilterTap taps[FILTER_MAX_TAPS];
-	int n = filter_taps(r, taps);
+	int n = filter_taps(b, taps);
 	for (int i = 0; i < n; i++) {
 		int k = taps[i].off;
 		double wt = (double)taps[i].weight * scale;
@@ -1359,19 +1354,19 @@ static void filter_vpass(BitmapData *dst, const BitmapData *src, int w, int h, i
 }
 
 /* blur passes ping-ponging between cur and other; finalScale multiplies the last pass (a shadow's scale) */
-static BitmapData *filter_blur_run(BitmapData *cur, BitmapData *other, int w, int h, int rx, int ry, int passes, double finalScale)
+static BitmapData *filter_blur_run(BitmapData *cur, BitmapData *other, int w, int h, double bx, double by, int passes, double finalScale)
 {
 	for (int p = 0; p < passes; p++) {
-		if (rx > 0) {
-			double sc = p == passes - 1 && ry <= 0 ? finalScale : 1.0;
-			filter_hpass(other, cur, w, h, rx, sc);
+		if (bx > 1) {
+			double sc = p == passes - 1 && !(by > 1) ? finalScale : 1.0;
+			filter_hpass(other, cur, w, h, bx, sc);
 			BitmapData *sw = cur;
 			cur = other;
 			other = sw;
 		}
-		if (ry > 0) {
+		if (by > 1) {
 			double sc = p == passes - 1 ? finalScale : 1.0;
-			filter_vpass(other, cur, w, h, ry, sc);
+			filter_vpass(other, cur, w, h, by, sc);
 			BitmapData *sw = cur;
 			cur = other;
 			other = sw;
@@ -1380,13 +1375,13 @@ static BitmapData *filter_blur_run(BitmapData *cur, BitmapData *other, int w, in
 	return cur;
 }
 
-bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, int32_t rx, int32_t ry, int32_t passes)
+bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, Number blurX, Number blurY, int32_t passes)
 {
 	if (!Gpu_surfaceFilters || target == NULL || !target->gpuSurface || w <= 0 || h <= 0 ||
 		w > target->width || h > target->height) {
 		return false;
 	}
-	if (rx <= 0 && ry <= 0) {
+	if (!(blurX > 1) && !(blurY > 1)) {
 		return true; /* a GPU surface already holds premultiplied pixels: nothing to change */
 	}
 	BitmapData *s1 = filter_scratch(target, 0);
@@ -1396,14 +1391,14 @@ bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, int32_t rx, int32_
 	if (passes < 1) {
 		passes = 1;
 	}
-	BitmapData *res = filter_blur_run(target, s1, w, h, rx, ry, passes, 1.0);
+	BitmapData *res = filter_blur_run(target, s1, w, h, blurX, blurY, passes, 1.0);
 	if (res != target) {
 		filter_image_rect(target, res, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_REPLACE);
 	}
 	return true;
 }
 
-bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, int32_t rx, int32_t ry, int32_t passes,
+bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, Number blurX, Number blurY, int32_t passes,
 	int32_t ox, int32_t oy, Number scale, bool inner, bool knockout, bool hideObject)
 {
 	if (!Gpu_surfaceFilters || target == NULL || !target->gpuSurface || (!inner && knockout) || !isfinite((double)scale) ||
@@ -1425,7 +1420,7 @@ bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, in
 	/* Fast path for crisp black outer DropShadowFilter (no blur, strength*alpha <= 1):
 	 * multiplicative tint (0, 0, 0, scale) produces exact (0, 0, 0, src.a * scale) in one draw,
 	 * avoiding s2 and halving render-target switches. */
-	if (rx <= 0 && ry <= 0 && !inner && !hideObject && (rgb & 0xFFFFFFu) == 0 && scale <= 1.0) {
+	if (!(blurX > 1) && !(blurY > 1) && !inner && !hideObject && (rgb & 0xFFFFFFu) == 0 && scale <= 1.0) {
 		BitmapData *s1 = filter_scratch(target, 0);
 		if (s1 == NULL) {
 			return false;
@@ -1458,8 +1453,8 @@ bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, in
 		}
 	}
 	BitmapData *mask, *free;
-	if (rx > 0 || ry > 0) {
-		mask = filter_blur_run(s1, s2, w, h, rx, ry, passes, (double)scale);
+	if (blurX > 1 || blurY > 1) {
+		mask = filter_blur_run(s1, s2, w, h, blurX, blurY, passes, (double)scale);
 		free = mask == s1 ? s2 : s1;
 	} else {
 		Gpu_fillRect(s2, all, 0);
@@ -2117,14 +2112,141 @@ void Gpu_stageBitmap(BitmapData *bd)
 	}
 }
 
+/* A NEW PICTURE EVERY FRAME. Many games do not paint one canvas again and again but make a new BitmapData each frame, paint it and
+   give it to the same Bitmap: Death vs Monstars' 680x550 (32 copies a frame, 13 ms on the CPU, then 1.5 MB uploaded: 17 fps of
+   30, Azahar, 2026-12-23), the particles of How to Raise a Dragon. Each was seen for one frame only, so none ever became a surface.
+   What is kept per size: the pictures of that size shown for the first time in this frame and in the one before. Were they
+   new ones SERIES_ROWS frames in a row, all of their picture made by drawing calls, then the next new one is a surface at its
+   first draw and gets the very surface of one of the last frame. One of them shown again after all, or a size that is
+   written pixel by pixel (canvasSizes never): not any more.
+   ADAPTATION: a game that keeps the pictures it showed and reads one again later finds it without what was drawn into it.
+   (The pictures are remembered by number and by an address that is not a reference: they may be collected) */
+#define SERIES 4
+#define SERIES_EACH 6
+#define SERIES_ROWS 3
+typedef struct CanvasSeries {
+	int32_t w, h;
+	uint32_t frame; /* the last recorded frame one was shown in */
+	int rows, now, before;
+	bool broken;
+	struct { uintptr_t hidden; uint32_t serial; } last[SERIES_EACH], old[SERIES_EACH];
+} CanvasSeries;
+static CanvasSeries series[SERIES];
+
+static CanvasSeries *series_of(const BitmapData *bd)
+{
+	for (int i = 0; i < SERIES; i++) {
+		if (series[i].w == bd->width && series[i].h == bd->height) {
+			return &series[i];
+		}
+	}
+	return NULL;
+}
+
+static void series_shown(BitmapData *bd)
+{
+	if (bd->width * bd->height < AUTO_MIN_PIXELS || bd == Gpu_screen || bd->gpuView || !Gpu_autoSurfaces || bd->seriesFrame == frameNo) {
+		return;
+	}
+	bool first = bd->seriesFrame == 0;
+	bd->seriesFrame = frameNo;
+	CanvasSeries *s = series_of(bd);
+	if (s == NULL) {
+		if (!first || bd->gen != bd->recGen || bd->recGen == 0) {
+			return;
+		}
+		s = &series[0]; /* the one not seen for the longest time */
+		for (int i = 1; i < SERIES; i++) {
+			s = series[i].frame < s->frame ? &series[i] : s;
+		}
+		memset(s, 0, sizeof *s);
+		s->w = bd->width, s->h = bd->height;
+	}
+	if (s->frame != frameNo) {
+		bool next = frameNo - s->frame <= 2;
+		s->rows = next && !s->broken ? s->rows + 1 : 0;
+		s->broken = false;
+		memcpy(s->old, s->last, sizeof s->old);
+		s->before = next ? s->now : 0;
+		s->now = 0;
+		s->frame = frameNo;
+	}
+	if (!first || (!bd->gpuSurface && bd->gen != bd->recGen)) {
+		s->broken = true;
+		s->rows = 0;
+	} else if (s->now < SERIES_EACH) {
+		s->last[s->now].hidden = AS3_HIDE(bd);
+		s->last[s->now++].serial = bd->serial;
+	}
+}
+
+/* the game disposes of the last picture of such a row and makes the next one after it (Death vs Monstars): the surface stays for
+   that one until the frame ends. Given back it was held for two frames more, while the GPU may read it, and two of 2.2 MB do not
+   fit: 21 fps became 11 (Azahar, 2026-12-24) */
+bool Gpu_seriesNext(const BitmapData *bd)
+{
+	const CanvasSeries *s = bd->gpuAuto && bd->seriesFrame != 0 ? series_of(bd) : NULL;
+	return s != NULL && !s->broken && s->rows >= SERIES_ROWS && frameNo - bd->seriesFrame <= 2;
+}
+
+/* a new bitmap of such a size, at its first draw: true when it is a surface now */
+static bool series_next(BitmapData *bd)
+{
+	CanvasSeries *s = bd->solid && bd->seriesFrame == 0 ? series_of(bd) : NULL;
+	int k = s != NULL ? canvas_size(bd, true) : -1;
+	if (s == NULL || s->rows < SERIES_ROWS || s->broken || frameNo - s->frame > 2 || (k >= 0 && canvasSizes[k].never)) {
+		return false;
+	}
+	bool now = s->frame == frameNo; /* one of this frame was shown already */
+	int n = now ? s->before : s->now;
+	for (int i = 0; i < n; i++) {
+		uintptr_t hidden = now ? s->old[i].hidden : s->last[i].hidden;
+		BitmapData *from = AS3_UNHIDE(BitmapData *, hidden);
+		if (hidden == 0 || !as3_gc_is_live(from) || from->serial != (now ? s->old[i].serial : s->last[i].serial) || !from->gpuSurface || !from->gpuAuto ||
+			from->gpuLost || from->seriesFrame == frameNo || from->width != bd->width || from->height != bd->height) {
+			continue;
+		}
+		bool used = false;
+		for (int j = 0; j < Gpu_list.count && !used; j++) {
+			used = Gpu_list.cmds[j].target == from || Gpu_list.cmds[j].src == from;
+		}
+		if (used) {
+			continue;
+		}
+		bool moved = Gpu_moveSurface != NULL && Gpu_moveSurface(from, bd);
+		from->gpuSurface = from->gpuAuto = from->gpuSeed = from->gpuEarly = from->gpuRoomWait = false;
+		from->cpuState = 0;
+		if (!moved && Gpu_releaseTexture != NULL) {
+			Gpu_releaseTexture(from);
+		}
+		if (now) {
+			s->old[i].hidden = 0;
+		} else {
+			s->last[i].hidden = 0;
+		}
+		if (moved) {
+			becomes_surface(bd);
+		}
+		break;
+	}
+	if (!bd->gpuSurface) {
+		promote(bd);
+	}
+	bd->gpuEarly = bd->gpuSurface;
+	return bd->gpuSurface;
+}
+
 static void canvas_early(BitmapData *self)
 {
 	if (self != NULL && self->gpuAlias != NULL) {
 		alias_own(self);
 	}
 	/* one colour (its first draw), or refused a surface for room at it and waiting since (gpuRoomWait) */
-	if (self == NULL || !self->stageCanvas || self->gpuSurface || !Gpu_autoSurfaces || !Gpu_recording || !(self->solid || self->gpuRoomWait) ||
+	if (self == NULL || self->gpuSurface || !Gpu_autoSurfaces || !Gpu_recording || !(self->solid || self->gpuRoomWait) ||
 		self->gpuView || self->gpuNoAuto || self->ctPending || self == Gpu_screen || self->width * self->height < AUTO_MIN_PIXELS) {
+		return;
+	}
+	if (series_next(self)) {
 		return;
 	}
 	/* A CANVAS REFUSED FOR ROOM TRIES AGAIN. At a new state the last one's surfaces hold the video memory until the
@@ -2134,6 +2256,9 @@ static void canvas_early(BitmapData *self)
 	   frame, once a frame (each refusal probes the video memory and asks for a collection); its CPU pixels are the new
 	   surface's first picture (gpuSeed), so nothing drawn before is lost. */
 	if (!self->solid && self->gpuRoomTried == frameNo) {
+		return;
+	}
+	if (!self->stageCanvas) {
 		return;
 	}
 	int k = canvas_size(self, false);
@@ -2170,6 +2295,7 @@ static void quiet_again(BitmapData *bd)
 
 static void shown(BitmapData *source, int blend, bool toStage)
 {
+	series_shown(source);
 	if (source->gpuNoAuto && !source->gpuSurface && !source->gpuView) {
 		quiet_again(source);
 	}
@@ -2317,13 +2443,39 @@ static bool canvas_now(BitmapData *bd)
 	return true;
 }
 
+/* THE CPU NEEDS A CANVAS'S PIXELS NOW, AND THE SURFACE COULD NOT GIVE THEM (canvas_now: not played early or not read back):
+   it goes back to the CPU, and a canvas of its size is no longer taken early (canvas_early). For a write (Gpu_cpuWrote) it
+   did already. A read went on with the CPU's old copy: a paletteMap over the whole canvas read its first pixels there and the
+   rest from the surface, which the next read had brought back (@gfx_canvas_faults, each third read refused: 43 of 90 frames
+   wrong) */
+static void canvas_refused(BitmapData *bd, const char *why)
+{
+	int k = canvas_size(bd, false);
+	if (k >= 0) {
+		canvasSizes[k].never = true;
+	}
+	/* one taken early had not shown yet that it is painted every frame: it may still do that (Anodyne's state writes its
+	   camera buffer pixel by pixel while it is set up, and then never again: kept on the CPU for good, it was uploaded
+	   every frame and shown unsmoothed) */
+	bool early = bd->gpuEarly;
+	bd->gpuEarly = false;
+	back_to_cpu(bd, why, !early);
+	if (!early) {
+		bd->backTimes += bd->backTimes < 255;
+		bd->backQuiet = 0;
+		bd->backFrame = frameNo;
+		bd->shownGen = bd->gen;
+		bd->shownRec = bd->recGen;
+	}
+}
+
 void Gpu_cpuReads(const BitmapData *bd)
 {
 	if (bd->gpuAlias != NULL && bd->aliasGave) {
 		alias_own((BitmapData *)bd);
 	}
-	if (Gpu_recording && bd->gpuSurface) {
-		canvas_now((BitmapData *)bd);
+	if (Gpu_recording && bd->gpuSurface && !canvas_now((BitmapData *)bd)) {
+		canvas_refused((BitmapData *)bd, "its picture could not be read back");
 	}
 }
 
@@ -2378,23 +2530,7 @@ void Gpu_cpuWrote(BitmapData *bd)
 	if (canvas_write(bd)) {
 		return;
 	}
-	int k = canvas_size(bd, false);
-	if (k >= 0) {
-		canvasSizes[k].never = true;
-	}
-	/* one taken early had not shown yet that it is painted every frame: it may still do that (Anodyne's state writes its
-	   camera buffer pixel by pixel while it is set up, and then never again: kept on the CPU for good, it was uploaded
-	   every frame and shown unsmoothed) */
-	bool early = bd->gpuEarly;
-	bd->gpuEarly = false;
-	back_to_cpu(bd, "written pixel by pixel", !early);
-	if (!early) {
-		bd->backTimes += bd->backTimes < 255;
-		bd->backQuiet = 0;
-		bd->backFrame = frameNo;
-		bd->shownGen = bd->gen;
-		bd->shownRec = bd->recGen;
-	}
+	canvas_refused(bd, "written pixel by pixel");
 }
 
 /* a surface copied or drawn into a CPU bitmap: that one becomes a surface too (the pixels are on the GPU). Not when it
@@ -2573,7 +2709,7 @@ static bool ripple_cut(const Matrix *m, int32_t x, int32_t y, Number sw0, int ro
    Nothing was drawn, and what lies behind the surface showed through (the shore's stones in Kingdom's water). One command
    more, pieces of a white picture in that colour; like = the strips' command */
 enum { HOLES = 256, HOLE_ROWS = 64 };
-static GpuSeg holeNow[HOLES];
+static AS3_PLAIN GpuSeg holeNow[HOLES];
 static int holeCount;
 static void hole_add(const Matrix *m, Number x0, Number x1, int32_t y, int rows, int16_t dx)
 {
@@ -3881,8 +4017,7 @@ static void play_bent(const GpuList *list, const GpuCmd *c, BitmapData *dst, con
 		play_bent_done(c, dst, bent, left, topY, opaque);
 		return;
 	}
-	static GpuFieldCell cells[GPU_FIELD_CELLS];
-	AS3_SKIP_ROOT_ONCE(cells);
+	static AS3_PLAIN GpuFieldCell cells[GPU_FIELD_CELLS];
 	int n = Gpu_fieldCells(g, l, t, r, b, cells, GPU_FIELD_CELLS);
 	float from = INFINITY, to = -INFINITY;
 	for (int i = 0; i < n; i++) {

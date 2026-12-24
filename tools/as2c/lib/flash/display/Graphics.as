@@ -1,8 +1,8 @@
 // flash.display.Graphics written in AS3 (tools/as2c/lib): the drawing commands are kept as paths and
 // drawn when the display list (or BitmapData.draw) draws the object: fills with the even-odd rule, or drawPath's
 // "nonZero" (scan lines through pixel centres), solid / linear / radial gradient / bitmap fills, lines of the
-// given thickness. Curves are flattened into 8 segments.
-// ADAPTATION: no anti-aliasing; joints and caps are square; a bitmap fill repeats.
+// given thickness. Curves are flattened into as many segments as their bend needs (pieces).
+// ADAPTATION: no anti-aliasing; joints and caps are square (a translucent or painted line's: an octagon); a bitmap fill repeats.
 package flash.display
 {
 	import flash.geom.Matrix;
@@ -28,6 +28,9 @@ package flash.display
 		private var _version:int = 0; // counts every change (DisplayObject.drawContent's cache)
 		internal var holder:DisplayObject; // whose drawing it is, once it was measured (DisplayObject.shownLook)
 		private static var _scratchPts:Array = [];
+		private static const IDENTITY:Array = [1, 0, 0, 1, 0, 0];
+		private static var _clearFill:Array = ["solid", 0, 1];
+		private static var _clearLine:Array = [0, 0, 0, _clearFill]; // strokePolygon: a translucent line as one painted with its colour
 		private static var _scratchRect:Rectangle = new Rectangle();
 
 		// the content as a number: changes when a path is added or changed, and when a bitmap fill's
@@ -229,7 +232,7 @@ package flash.display
 				lineChanges();
 			else
 				flush();
-			_line = isNaN(thickness) ? null : [Math.max(1, thickness), color & 0xFFFFFF, alpha];
+			_line = isNaN(thickness) ? null : [Math.max(1, thickness), color & 0xFFFFFF, alpha, null, strokeEdge(thickness)];
 		}
 
 		public function lineGradientStyle(type:String, colors:Array, alphas:Array, ratios:Array, matrix:Matrix = null,
@@ -241,7 +244,7 @@ package flash.display
 			else
 				flush();
 			if (_line != null)
-				_line = [_line[0], 0, 1, gradient(type, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod, focalPointRatio)];
+				_line = [_line[0], 0, 1, gradient(type, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod, focalPointRatio), _line[4]];
 		}
 
 		// (Flash Player 10) the line of the last lineStyle is painted with a bitmap
@@ -256,7 +259,7 @@ package flash.display
 				throw new TypeError("Error #2007: Parameter bitmap must be non-null.", 2007);
 			if (_line != null)
 				_line = [_line[0], 0, 1, ["bitmap", bitmap, matrix == null ? [1, 0, 0, 1, 0, 0] :
-					[matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty], repeat, smooth]];
+					[matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty], repeat, smooth], _line[4]];
 		}
 
 		public function moveTo(x:Number, y:Number):void
@@ -278,13 +281,32 @@ package flash.display
 			_y = y;
 		}
 
+		// into how many straight pieces a curve goes. It was 8 for each: a rounded corner of 4 pixels had 8 edges that nobody sees, a
+		// quarter of a circle of 200 pixels eight corners that everybody sees. (bx, by): the second difference of its points; a piece is
+		// at most BEND beside the curve: `part` of that, divided by the pieces' square. ADAPTATION: in the drawing's own units, since
+		// its place on the stage is not known yet; enlarged ten times it is a pixel off. The rule is the one of NanoVG's and plutovg's
+		// curves (a tolerance instead of a number), not their code
+		private static const BEND:Number = 0.1;
+		private static function pieces(bx:Number, by:Number, part:Number):int
+		{
+			var n:Number = Math.ceil(Math.sqrt(Math.sqrt(bx * bx + by * by) * part / BEND));
+			return n >= 24 ? 24 : n > 2 ? int(n) : 2; // (no number: 2)
+		}
+
+
 		public function curveTo(controlX:Number, controlY:Number, anchorX:Number, anchorY:Number):void
 		{
 			_version++;
+			curve(controlX, controlY, anchorX, anchorY);
+		}
+
+		private function curve(controlX:Number, controlY:Number, anchorX:Number, anchorY:Number):void
+		{
 			start();
 			var x0:Number = _x, y0:Number = _y;
-			for (var i:int = 1; i <= 8; i++) {
-				var t:Number = i / 8, u:Number = 1 - t;
+			var n:int = pieces(x0 - 2 * controlX + anchorX, y0 - 2 * controlY + anchorY, 0.25);
+			for (var i:int = 1; i <= n; i++) {
+				var t:Number = i / n, u:Number = 1 - t;
 				_points.push(u * u * x0 + 2 * u * t * controlX + t * t * anchorX, u * u * y0 + 2 * u * t * controlY + t * t * anchorY);
 			}
 			_x = anchorX;
@@ -296,8 +318,9 @@ package flash.display
 			_version++;
 			start();
 			var x0:Number = _x, y0:Number = _y;
-			for (var i:int = 1; i <= 8; i++) {
-				var t:Number = i / 8, u:Number = 1 - t;
+			var n:int = Math.max(pieces(x0 - 2 * c1x + c2x, y0 - 2 * c1y + c2y, 0.75), pieces(c1x - 2 * c2x + ax, c1y - 2 * c2y + ay, 0.75));
+			for (var i:int = 1; i <= n; i++) {
+				var t:Number = i / n, u:Number = 1 - t;
 				_points.push(u * u * u * x0 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * ax,
 					u * u * u * y0 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * ay);
 			}
@@ -325,15 +348,44 @@ package flash.display
 				drawRect(x, y, width, height);
 				return;
 			}
-			moveTo(x + rx, y);
-			lineTo(x + width - rx, y);
-			curveTo(x + width, y, x + width, y + ry);
-			lineTo(x + width, y + height - ry);
-			curveTo(x + width, y + height, x + width - rx, y + height);
-			lineTo(x + rx, y + height);
-			curveTo(x, y + height, x, y + height - ry);
-			lineTo(x, y + ry);
-			curveTo(x, y, x + rx, y);
+			roundCorners(x, y, x + width, y + height, rx, ry, rx, ry, rx, ry, rx, ry);
+		}
+
+		// each corner with a radius of its own. The path and the two numbers below are OpenFL's (openfl.display.Graphics, MIT,
+		// docs/OPENFL_LICENSE.txt); they are those of mx.utils.GraphicsUtil too
+		public function drawRoundRectComplex(x:Number, y:Number, width:Number, height:Number, topLeftRadius:Number, topRightRadius:Number,
+			bottomLeftRadius:Number, bottomRightRadius:Number):void
+		{
+			_version++;
+			if (width <= 0 || height <= 0)
+				return;
+			var most:Number = 2 * Math.min(width, height);
+			var tl:Number = Math.min(topLeftRadius, most), tr:Number = Math.min(topRightRadius, most);
+			var bl:Number = Math.min(bottomLeftRadius, most), br:Number = Math.min(bottomRightRadius, most);
+			roundCorners(x, y, x + width, y + height, tl, tl, tr, tr, bl, bl, br, br);
+		}
+
+		// a corner is two curves that meet at 45 degrees, as in Flash: one curve alone lies up to 6 % of the radius outside the circle
+		private static const CORNER_ANCHOR:Number = 1 - Math.SQRT1_2;       // 1 - sin 45
+		private static const CORNER_CONTROL:Number = 2 - Math.SQRT2;        // 1 - tan 22.5
+
+		private function roundCorners(l:Number, t:Number, r:Number, b:Number, tlx:Number, tly:Number, trx:Number, try_:Number,
+			blx:Number, bly:Number, brx:Number, bry:Number):void
+		{
+			var a:Number = CORNER_ANCHOR, c:Number = CORNER_CONTROL;
+			moveTo(r, b - bry);
+			curve(r, b - bry * c, r - brx * a, b - bry * a);
+			curve(r - brx * c, b, r - brx, b);
+			lineTo(l + blx, b);
+			curve(l + blx * c, b, l + blx * a, b - bly * a);
+			curve(l, b - bly * c, l, b - bly);
+			lineTo(l, t + tly);
+			curve(l, t + tly * c, l + tlx * a, t + tly * a);
+			curve(l + tlx * c, t, l + tlx, t);
+			lineTo(r - trx, t);
+			curve(r - trx * c, t, r - trx * a, t + try_ * a);
+			curve(r, t + try_ * c, r, t + try_);
+			lineTo(r, b - bry);
 		}
 
 		public function drawCircle(x:Number, y:Number, radius:Number):void
@@ -530,6 +582,52 @@ package flash.display
 			}
 		}
 
+		// ---- scale9Grid: this drawing with its points moved so that an object scaled by sx, sy shows the four corners outside the
+		// grid at their own size (DisplayObject.sliced). Kept until the drawing, the grid or the scale changes ----
+		private var _sliced:Graphics;
+		private var _slicedKey:Array;
+
+		internal function slicedFor(grid:Rectangle, sx:Number, sy:Number):Graphics
+		{
+			var b:Array = boundsShared(); // (flushes: _paths is all of it)
+			if (b == null || !(b[2] > b[0]) || !(b[3] > b[1]))
+				return this;
+			var key:Array = _slicedKey;
+			if (key != null && key[0] == contentKey() && key[1] == sx && key[2] == sy && key[3] == grid.x && key[4] == grid.y &&
+				key[5] == grid.width && key[6] == grid.height)
+				return _sliced;
+			var l:Number = b[0], t:Number = b[1], w:Number = b[2] - l, h:Number = b[3] - t;
+			if (_sliced == null)
+				_sliced = new Graphics();
+			_sliced.copyFrom(this);
+			_slicedKey = [contentKey(), sx, sy, grid.x, grid.y, grid.width, grid.height];
+			for (var p:int = 0; p < _sliced._paths.length; p++) {
+				var pts:Array = _sliced._paths[p][2];
+				for (var i:int = 0; i + 1 < pts.length; i += 2) {
+					var px:Number = pts[i], py:Number = pts[i + 1];
+					if (px != px)
+						continue; // between two subpaths
+					pts[i] = l + slicedPosition(px - l, grid.x - l, grid.width, w, sx) / Math.abs(sx);
+					pts[i + 1] = t + slicedPosition(py - t, grid.y - t, grid.height, h, sy) / Math.abs(sy);
+				}
+			}
+			return _sliced;
+		}
+
+		// where a place of a line of `size` lies when the line is scaled and only its middle part stretches; the two ends shrink
+		// together when there is no room for them (OpenFL's CairoGraphics.toScale9Position, MIT, docs/OPENFL_LICENSE.txt)
+		private static function slicedPosition(pos:Number, start:Number, middle:Number, size:Number, scale:Number):Number
+		{
+			var end:Number = size - middle - start;
+			var center:Number = size * Math.abs(scale) - start - end;
+			var shrink:Number = center < 0 ? (start + end + center) / (start + end) : 1;
+			if (pos <= start)
+				return pos * shrink;
+			if (pos >= start + middle)
+				return center < 0 ? (pos - middle) * shrink : center + pos - middle;
+			return center < 0 ? start * shrink : start + center * (pos - start) / middle;
+		}
+
 		// ---- for DisplayObject -----------------------------------------------------------------------
 		// the bounds, kept until the next change (_version): a display object's width / height asks every frame
 		private var _boundsVersion:int = -1;
@@ -554,28 +652,50 @@ package flash.display
 			return b == null ? null : b.slice();
 		}
 
+		// Flash's getBounds, width and height take half the thickness on each side, the thickness rounded to a whole number first, half to
+		// even, whatever the joints (after OpenFL's Graphics.lineStyle, MIT, docs/OPENFL_LICENSE.txt)
+		private static function strokeEdge(thickness:Number):Number
+		{
+			var whole:Number = Math.floor(thickness + 0.5);
+			if (whole - thickness == 0.5 && whole % 2 != 0)
+				whole--;
+			return Math.max(0, whole) / 2;
+		}
+
+		// DisplayObject sets it while the game asks for bounds: they are Flash's numbers then (strokeEdge), not what the lines cover
+		public static var asked:Boolean = false;
+		private var _askedVersion:int = -1;
+		private var _askedKept:Array;
+
 		// the kept bounds themselves: read them, never change them
 		public function boundsShared():Array
 		{
 			flush();
+			if (asked) {
+				if (_askedVersion != _version) {
+					_askedKept = boundsNow(_askedKept);
+					_askedVersion = _version;
+				}
+				return _askedKept;
+			}
 			if (_boundsVersion != _version) {
-				_boundsKept = boundsNow();
+				_boundsKept = boundsNow(_boundsKept);
 				_boundsVersion = _version;
 			}
 			return _boundsKept;
 		}
 
-		private function boundsNow():Array
+		private function boundsNow(kept:Array):Array
 		{
 			var b:Array = null;
 			for (var p:int = 0; p < _paths.length; p++) {
 				var pts:Array = _paths[p][2];
-				var half:Number = _paths[p][1] != null ? _paths[p][1][0] / 2 : 0;
+				var half:Number = _paths[p][1] == null ? 0 : asked ? _paths[p][1][4] : _paths[p][1][0] / 2;
 				for (var i:int = 0; i + 1 < pts.length; i += 2) {
 					if (isNaN(pts[i]))
 						continue;
 					if (b == null) {
-						b = _boundsKept != null ? _boundsKept : [0, 0, 0, 0];
+						b = kept != null ? kept : [0, 0, 0, 0];
 						b[0] = pts[i] - half;
 						b[1] = pts[i + 1] - half;
 						b[2] = pts[i] + half;
@@ -862,6 +982,15 @@ package flash.display
 			if ((c >>> 24) == 0)
 				return; // an invisible line (lineStyle(0, 0, 0) in Level Up!): plot draws nothing anyway
 			var w:int = Math.max(1, Math.round(line[0] * scale));
+			if (w > 1 && (c >>> 24) != 255) {
+				// its outline filled once. A square of w x w pixels was put at every step along it, one over the other: w times the
+				// work and an alpha of 0.2 looked like a solid colour (T_ClearLine)
+				_clearFill[1] = line[1];
+				_clearFill[2] = line[2];
+				_clearLine[0] = line[0];
+				paintStroke(target, pts, _clearLine, scale, IDENTITY, ct);
+				return;
+			}
 			for (var i:int = 0; i + 3 < pts.length; i += 2) {
 				if (isNaN(pts[i]) || isNaN(pts[i + 2]))
 					continue;
@@ -875,13 +1004,8 @@ package flash.display
 						strokeRuns(target, x0, y0, x1, y1, w, c);
 					continue;
 				}
-				while (true) {
-					if (w == 1)
-						plot(target, x0, y0, c);
-					else
-						for (var oy:int = 0; oy < w; oy++)
-							for (var ox:int = 0; ox < w; ox++)
-								plot(target, x0 - (w >> 1) + ox, y0 - (w >> 1) + oy, c);
+				while (true) { // one pixel wide
+					plot(target, x0, y0, c);
 					if (x0 == x1 && y0 == y1)
 						break;
 					var e2:int = 2 * err;

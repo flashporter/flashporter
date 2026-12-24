@@ -68,8 +68,10 @@ package flash.filters
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
 			needAlpha(target);
-			if (noOp())
+			if (noOp()) {
+				copyUnfiltered(target, source, sourceRect, destPoint);
 				return;
+			}
 			var a:Number = angle * Math.PI / 180;
 			shadow(target, source, sourceRect, destPoint, color, alpha, blurX, blurY, strength, quality,
 				Math.cos(a) * distance, Math.sin(a) * distance, inner, knockout, hideObject);
@@ -91,7 +93,7 @@ package flash.filters
 			return Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(d) + 1);
 		}
 
-		// FilterNative.shadow uses the whole pixel radii, passes, scale and rounded dx, dy
+		// FilterNative.shadow uses the blur widths, passes, scale and rounded dx, dy
 		override public function filterKey(h:Number):Number
 		{
 			if (noOp())
@@ -99,8 +101,8 @@ package flash.filters
 			var a:Number = angle * Math.PI / 180;
 			var ox:Number = Math.floor(Math.cos(a) * distance + 0.5);
 			var oy:Number = Math.floor(Math.sin(a) * distance + 0.5);
-			var rx:int = blurX > 0 ? int(blurX * 0.5) : 0;
-			var ry:int = blurY > 0 ? int(blurY * 0.5) : 0;
+			var rx:Number = blurKey(blurX);
+			var ry:Number = blurKey(blurY);
 			var passes:int = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
 			var sc:Number = strength * alpha;
 			if (!(sc > 0))

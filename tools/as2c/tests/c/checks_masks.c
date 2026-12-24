@@ -105,7 +105,7 @@ static BitmapData *rect_scene(bool gpu, bool rightEye, int *into, int *commands)
 		Bitmap *b = Bitmap_new(photo, "auto", false);
 		((DisplayObject *)b)->x = i * 60 - 20;
 		((DisplayObject *)b)->y = i * 14 - 10;
-		((DisplayObject *)b)->alpha = i == 2 ? 0.5 : 1;
+		((DisplayObject *)b)->_alpha = i == 2 ? 0.5 : 1;
 		DisplayObjectContainer_addChild((DisplayObjectContainer *)(i < 4 ? room : inner), (DisplayObject *)b);
 	}
 	Bitmap *in = Bitmap_new(photo, "auto", false), *cut = Bitmap_new(photo, "auto", false), *off = Bitmap_new(photo, "auto", false);
@@ -167,7 +167,7 @@ static BitmapData *layer_scene(bool gpu, bool grouped, int w, int h, int *into, 
 	Graphics_endFill(cg);
 	((DisplayObject *)cutter)->blendMode = "erase";
 	((DisplayObject *)group)->blendMode = grouped ? "layer" : "normal";
-	((DisplayObject *)group)->alpha = 0.8;
+	((DisplayObject *)group)->_alpha = 0.8;
 	DisplayObjectContainer_addChild((DisplayObjectContainer *)group, (DisplayObject *)dark);
 	DisplayObjectContainer_addChild((DisplayObjectContainer *)group, (DisplayObject *)cutter);
 	DisplayObjectContainer_addChild((DisplayObjectContainer *)all, (DisplayObject *)group);
@@ -273,6 +273,36 @@ static int check_mask_rect(int argc, char **argv)
 	return bad != 0;
 }
 
+/* @file_records: platform/common/handles.h. The driver's part of an open file lies at an address that 8 divides (12 bytes behind the
+   start in the C library: a 64-bit position over the end of a page), and the first files need nothing of malloc */
+static int recordsAsked;
+static void *records_more(size_t n) { recordsAsked++; return malloc(n); }
+static void *records_none(size_t n) { (void)n; return NULL; }
+static int check_file_records(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { OPEN_FILES = RECORDS + 3 };
+	FileRecord *open[OPEN_FILES];
+	for (int i = 0; i < OPEN_FILES; i++) {
+		open[i] = FileRecord_take(24, records_more);
+		if (open[i] == NULL || ((uintptr_t)open[i]->part & 7) != 0) { printf("record %d: the driver's part is at %p\n", i, open[i] != NULL ? (void *)open[i]->part : NULL); return 1; }
+		for (int k = 0; k < 24; k++) if (open[i]->part[k] != 0) { printf("record %d is not clear\n", i); return 1; }
+		memset(open[i]->part, 0xA5, 24);
+		for (int k = 0; k < i; k++) if (open[k] == open[i]) { printf("two files with one record\n"); return 1; }
+	}
+	if (recordsAsked != 3) { printf("%d records from malloc, not 3\n", recordsAsked); return 1; }
+	FileRecord_give(open[5], free);
+	FileRecord *again = FileRecord_take(24, records_none), *large = FileRecord_take(RECORD_ROOM + 1, records_more);
+	if (again != open[5] || again->part[0] != 0) { printf("a record given back is not used again, or not clear\n"); return 1; }
+	if (large == NULL || recordsAsked != 4 || ((uintptr_t)large->part & 7) != 0) { printf("a large part has no record of its own\n"); return 1; }
+	if (FileRecord_take(24, records_none) != NULL) { printf("a record from nowhere\n"); return 1; }
+	FileRecord_give(large, free);
+	for (int i = 0; i < OPEN_FILES; i++) { FileRecord_give(open[i], free); }
+	for (int i = 0; i < RECORDS; i++) if (FileRecord_take(24, records_none) == NULL) { printf("not all came back\n"); return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* platform/common/tiletexels.h: a picture of indices as 8x8 tiles, as one pixel after the other gives it; the rest is left alone */
 static int check_tile_texels(int argc, char **argv)
 {
@@ -298,6 +328,42 @@ static int check_tile_texels(int argc, char **argv)
 		}
 	printf("wrong pictures: %d\n%s\n", wrong, wrong != 0 ? "wrong" : "ok");
 	return wrong != 0;
+}
+
+/* @tile_side: the squares of a still picture: small where it is mostly empty, large where they would save nothing or be too many; the
+   last pixel of a row and of the picture counts */
+static int tile_side_of(int w, int h, int kind)
+{
+	static TileSide look;
+	uint32_t row[256];
+	TileSide_begin(&look, w, h);
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x += 256) {
+			int n = w - x < 256 ? w - x : 256;
+			for (int i = 0; i < n; i++) {
+				int at = x + i;
+				bool on = kind == 0 || (kind == 1 && at / 20 == y / 40 && y % 150 < 40) || (kind == 2 && at == w - 1 && y == h - 1) || (kind == 3 && at % 60 == 0 && y % 60 == 0);
+				row[i] = on ? 0x40FFFFFFu : 0;
+			}
+			TileSide_look(&look, x, y, row, n);
+		}
+	}
+	int seen = 0;
+	for (int i = 0; i < TILESIDE_ACROSS * TILESIDE_ACROSS; i++) { seen += look.seen[2][i]; }
+	return kind == 2 && seen != 1 ? -seen : TileSide_best(&look);
+}
+static int check_tile_side(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const int got[7] = {tile_side_of(157, 653, 0), tile_side_of(157, 653, 1), tile_side_of(500, 500, 2), tile_side_of(1000, 1000, 3), tile_side_of(3000, 100, 2) > 0 ? 1 : 0,
+		tile_side_of(300, 40, 1), tile_side_of(62, 62, 2)};
+	/* full; a few lines; one pixel; everywhere a little; too large to look at (nothing is marked) ... */
+	if (got[0] != 254 || got[1] != 126 || got[2] != 62 || got[3] != 254 || got[4] != 0) {
+		printf("sides %d %d %d %d %d %d %d\n", got[0], got[1], got[2], got[3], got[4], got[5], got[6]);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
 }
 
 /* a pixel of a picture at half its size (platform/common/tiletexels.h TileTexels_mean): the plain sums, a clear pixel adds no colour */

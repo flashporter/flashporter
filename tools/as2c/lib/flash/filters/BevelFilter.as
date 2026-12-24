@@ -1,5 +1,5 @@
-// flash.filters.BevelFilter: a dark inner shadow away from the light and a light one toward it
-// (ADAPTATION: the bevel profile of the Flash Player is not reproduced exactly).
+// flash.filters.BevelFilter: the highlight on the edge the light comes from (angle 0: from the left), the shadow on the one
+// across from it (ADAPTATION: the bevel profile of the Flash Player is not reproduced exactly, and type is always "inner").
 package flash.filters
 {
 	import flash.display.BitmapData;
@@ -59,15 +59,21 @@ package flash.filters
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
 			needAlpha(target);
-			if (noOp())
+			if (noOp()) {
+				copyUnfiltered(target, source, sourceRect, destPoint);
 				return;
+			}
 			var a:Number = angle * Math.PI / 180;
 			var dx:Number = Math.cos(a) * distance, dy:Number = Math.sin(a) * distance;
+			// an inner shadow of (dx, dy) lies on the edge at -(dx, dy): the highlight takes the filter's own offset (they were the
+			// other way round until 2026-12-24; Flash Player 32: angle 45 lights the upper left edge)
 			if (knockout || strength * shadowAlpha > 0)
-				shadow(target, source, sourceRect, destPoint, shadowColor, shadowAlpha, blurX, blurY, strength, quality, dx, dy, true, knockout, false);
+				shadow(target, source, sourceRect, destPoint, shadowColor, shadowAlpha, blurX, blurY, strength, quality, -dx, -dy, true, knockout, false);
+			else
+				copyUnfiltered(target, source, sourceRect, destPoint);
 			if (strength * highlightAlpha > 0)
 				shadow(target, target, new Rectangle(destPoint.x, destPoint.y, sourceRect.width, sourceRect.height),
-					destPoint, highlightColor, highlightAlpha, blurX, blurY, strength, quality, -dx, -dy, true, false, false);
+					destPoint, highlightColor, highlightAlpha, blurX, blurY, strength, quality, dx, dy, true, false, false);
 		}
 
 		override public function padX():int
@@ -84,7 +90,7 @@ package flash.filters
 			return Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(Math.abs(distance)) + 1);
 		}
 
-		// FilterNative.shadow uses the whole pixel radii, passes, scales and rounded dx, dy of both inner shadows
+		// FilterNative.shadow uses the blur widths, passes, scales and rounded dx, dy of both inner shadows
 		override public function filterKey(h:Number):Number
 		{
 			if (noOp())
@@ -93,8 +99,8 @@ package flash.filters
 			var cx:Number = Math.cos(a) * distance, cy:Number = Math.sin(a) * distance;
 			var ox:Number = Math.floor(cx + 0.5), oy:Number = Math.floor(cy + 0.5);
 			var hx:Number = Math.floor(-cx + 0.5), hy:Number = Math.floor(-cy + 0.5);
-			var rx:int = blurX > 0 ? int(blurX * 0.5) : 0;
-			var ry:int = blurY > 0 ? int(blurY * 0.5) : 0;
+			var rx:Number = blurKey(blurX);
+			var ry:Number = blurKey(blurY);
 			var passes:int = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
 			var ss:Number = strength * shadowAlpha, hs:Number = strength * highlightAlpha;
 			if (!(ss > 0))

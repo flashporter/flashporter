@@ -11,8 +11,9 @@
    - a linear gradient: a strip of 256 colours (the CPU's ramp); beyond its ends one colour
    - a radial one: a quarter of its circle as a picture, for the four quarters; around it one colour
    - an opaque line: a rectangle for each segment, an octagon at the corners of a thick one
-   Not taken (the answer is false and nothing is drawn; runtime.log and the PC say why, Gpu_shapesLeft): a translucent line (its
-   pieces would cover each other twice), colour offsets over a bitmap, more triangles than `most`. */
+   - a translucent line, or one painted with a gradient or a picture: its outline, filled once (poly_outline)
+   Not taken (the answer is false and nothing is drawn; runtime.log and the PC say why, Gpu_shapesLeft): colour offsets over a
+   bitmap, more triangles than `most`. */
 
 #define POLY_POINTS 4096 /* numbers of one path (2048 corners) */
 #define POLY_EDGES 800   /* those that the target's rows see, without the ones to its right */
@@ -244,13 +245,15 @@ static bool poly_trapezoid(const PolyEdge *l, const PolyEdge *r, Number y0, Numb
 	return poly_paint(cut[1], n, f);
 }
 
-/* pts: the path in target pixels (NaN between two parts of it), filled where a line crosses it an odd number of times */
-static bool poly_sweep(const Number *pts, uint32_t count, const PolyFill *f)
+/* pts: the path in target pixels (NaN between two parts of it), filled where a line crosses it an odd number of times, or
+   nonZero: where it goes round more often one way than the other */
+static bool poly_sweep(const Number *pts, uint32_t count, const PolyFill *f, bool nonZero)
 {
-	static PolyEdge edge[POLY_EDGES];
-	static Number ys[POLY_EDGES * 2 + 2];
+	static AS3_PLAIN int8_t way[POLY_EDGES]; /* 1: the path goes down along it, -1: up */
+	static AS3_PLAIN PolyEdge edge[POLY_EDGES];
+	static AS3_PLAIN Number ys[POLY_EDGES * 2 + 2];
 	static int16_t by[POLY_EDGES], active[POLY_EDGES]; /* edges by their upper end; those the slab has, left to right */
-	static struct { int16_t l, r; Number y; bool on; } open[POLY_OPEN];
+	static AS3_PLAIN struct { int16_t l, r; Number y; bool on; } open[POLY_OPEN];
 	const Number W = polyTarget->width, H = polyTarget->height, flat = 1e-6;
 	int edges = 0, levels = 0;
 	for (uint32_t s = 0; s < count;) {
@@ -276,6 +279,7 @@ static bool poly_sweep(const Number *pts, uint32_t count, const PolyFill *f)
 			}
 			bool down = ay < by1;
 			Number x0 = down ? ax : bx, y0 = down ? ay : by1, x1 = down ? bx : ax, y1 = down ? by1 : ay;
+			way[edges] = down ? 1 : -1;
 			edge[edges++] = (PolyEdge){x0, y0, y1, (x1 - x0) / (y1 - y0)};
 			ys[levels++] = y0 < 0 ? 0 : y0, ys[levels++] = y1 > H ? H : y1;
 		}
@@ -316,32 +320,10 @@ static bool poly_sweep(const Number *pts, uint32_t count, const PolyFill *f)
 			}
 			next++;
 		}
-		Number mid = (y + yb) / 2;
-		for (int i = 1; i < n; i++) {
-			int16_t e = active[i];
-			Number x = edge_x(&edge[e], mid);
-			int k = i;
-			while (k > 0 && edge_x(&edge[active[k - 1]], mid) > x) {
-				active[k] = active[k - 1], k--;
-			}
-			active[k] = e;
-		}
-		/* two that cross inside the slab: it ends there first */
-		for (int i = 0; i + 1 < n; i++) {
-			const PolyEdge *a = &edge[active[i]], *b = &edge[active[i + 1]];
-			Number top = edge_x(b, y) - edge_x(a, y), low = edge_x(b, yb) - edge_x(a, yb);
-			if (top < -0.02 || low < -0.02) {
-				Number at = y + (yb - y) * (top / (top - low));
-				if (at > y + 0.001 && at < yb - 0.001) {
-					yb = at;
-				}
-			}
-		}
-		if (yb < ys[level]) {
-			if (++splits > 400) {
-				return false;
-			}
-			mid = (y + yb) / 2;
+		/* from left to right in the slab's middle. Two that cross inside the slab: it ends there first, and what lies beside each
+		   other in the shorter one is another question again (asked once, a line that crosses itself had holes) */
+		for (bool again = true; again;) {
+			const Number mid = (y + yb) / 2;
 			for (int i = 1; i < n; i++) {
 				int16_t e = active[i];
 				Number x = edge_x(&edge[e], mid);
@@ -351,16 +333,40 @@ static bool poly_sweep(const Number *pts, uint32_t count, const PolyFill *f)
 				}
 				active[k] = e;
 			}
+			again = false;
+			for (int i = 0; i + 1 < n; i++) {
+				const PolyEdge *a = &edge[active[i]], *b = &edge[active[i + 1]];
+				Number top = edge_x(b, y) - edge_x(a, y), low = edge_x(b, yb) - edge_x(a, yb);
+				if (top < -0.02 || low < -0.02) {
+					Number at = y + (yb - y) * (top / (top - low));
+					if (at > y + 0.001 && at < yb - 0.001) {
+						yb = at, again = true;
+					}
+				}
+			}
+			if (again && ++splits > 400) {
+				polyWhy = POLY_MANY;
+				return false;
+			}
 		}
 		/* the spans that go on between the same two edges grow; the others end here */
 		for (int i = 0; i < opened; i++) {
 			open[i].on = false;
 		}
-		int was = opened;
-		for (int i = 0; i < n; i += 2) {
-			const int16_t to = i + 1 < n ? active[i + 1] : wall;
+		int was = opened, round = 0;
+		int16_t from = wall;
+		for (int i = 0; i < n; i++) {
+			const bool out = round == 0;
+			round = nonZero ? round + way[active[i]] : !round;
+			if (out) {
+				from = active[i];
+			}
+			if (round != 0 && i + 1 < n) {
+				continue; /* (still inside) */
+			}
+			const int16_t to = round == 0 ? active[i] : wall;
 			int k = 0;
-			while (k < was && (open[k].l != active[i] || open[k].r != to)) {
+			while (k < was && (open[k].l != from || open[k].r != to)) {
 				k++;
 			}
 			if (k < was) {
@@ -370,7 +376,7 @@ static bool poly_sweep(const Number *pts, uint32_t count, const PolyFill *f)
 			if (opened == POLY_OPEN) {
 				return false;
 			}
-			open[opened].l = active[i], open[opened].r = to, open[opened].y = y, open[opened].on = true, opened++;
+			open[opened].l = from, open[opened].r = to, open[opened].y = y, open[opened].on = true, opened++;
 		}
 		int left = 0;
 		for (int i = 0; i < opened; i++) {
@@ -457,6 +463,86 @@ static bool poly_stroke(const Number *pts, uint32_t count, Number w, const PolyF
 		before = true, bx = dx, by = dy;
 	}
 	return true;
+}
+
+/* THE OUTLINE OF A LINE: a line whose pixels may be painted once only (translucent, or a picture with clear parts) cannot be a
+   rectangle for each segment, they lie on each other at every corner. Its two sides and its ends are one path, filled by the
+   non-zero rule: along one side, round the end, back along the other. The sides' corners are those of NanoVG's stroke
+   (nvg__calculateJoins, nvg__roundJoin: Mikko Mononen, zlib licence; read in lieff/lvg), written anew: at the outer side of a bend
+   the point where the two sides meet, or an arc for a sharp one; at the inner side their meeting point when both segments are
+   long enough to reach it. DIFFERENT from NanoVG: where they are not, the outline goes through the line's own middle point, so
+   that no piece of it turns the other way round and would be taken away from the line.
+   out: the outline, a NaN pair behind each part. Returns its numbers, -1: more than there is room for */
+static int poly_outline(const Number *pts, uint32_t count, Number w, Number *out, int room)
+{
+	const Number half = w / 2, cut = half * 0.41421356; /* a cap is half an octagon, as the CPU's (Graphics.paintStroke) */
+	const Number arc = 2 * acos(half / (half + 0.25));  /* the step of a round corner: a quarter of a pixel off the circle */
+	int made = 0;
+	for (uint32_t s = 0, e; s < count; s = e + 2) {
+		for (e = s; e < count && !isnan(pts[e]); e += 2) {
+			if (!isfinite(pts[e]) || !isfinite(pts[e + 1])) {
+				return -1;
+			}
+		}
+		for (int side = 0; side < 2; side++) { /* to the last point on the left; then back, again on the left */
+			const int32_t step = side ? -2 : 2;
+			int32_t i = side ? (int32_t)e - 2 : (int32_t)s;
+			const int32_t end = side ? (int32_t)s : (int32_t)e - 2;
+			Number px = 0, py = 0, bx = 0, by = 0, before = 0; /* the point of now; the way to it and how far it was */
+			for (bool first = true; first ? e >= s + 4 : i != end;) {
+				if (first) {
+					px = pts[i], py = pts[i + 1];
+				}
+				/* the next point that is somewhere else */
+				Number dx = 0, dy = 0, len = 0;
+				while (i != end && len < 1e-3) {
+					i += step;
+					dx = pts[i] - px, dy = pts[i + 1] - py;
+					len = sqrt(dx * dx + dy * dy);
+				}
+				if (len < 1e-3) {
+					break;
+				}
+				dx /= len, dy /= len;
+				const Number nx = -dy * half, ny = dx * half; /* to the side */
+				if (made + 80 > room) {
+					return -1;
+				}
+				if (!first) {
+					const Number mx = -by * half, my = bx * half; /* the same for the segment before */
+					const Number cross = bx * dy - by * dx, dot = bx * dx + by * dy, meet = 1 / (1 + dot);
+					if (cross > 0 ? 2 * half * cross * meet <= fmin(before, len) : dot > 0.97) {
+						out[made++] = px + (mx + nx) * meet, out[made++] = py + (my + ny) * meet;
+					} else if (cross > 0) { /* the inner side, and too sharp for its segments */
+						out[made++] = px + mx, out[made++] = py + my, out[made++] = px, out[made++] = py;
+						out[made++] = px + nx, out[made++] = py + ny;
+					} else {
+						const Number turn = fabs(atan2(cross, dot)); /* (straight back: half a turn, not minus half) */
+						int n = (int)ceil(turn / arc);
+						n = n < 1 ? 1 : n > 32 ? 32 : n;
+						for (int k = 0; k <= n; k++) {
+							const Number at = turn * k / n, c = cos(at), q = -sin(at);
+							out[made++] = px + mx * c - my * q, out[made++] = py + mx * q + my * c;
+						}
+					}
+				} else { /* the second half of the cap behind the first point (the first half: the other side's end, below) */
+					out[made++] = px + nx * 0.41421356 - dx * half, out[made++] = py + ny * 0.41421356 - dy * half;
+					out[made++] = px + nx - dx * cut, out[made++] = py + ny - dy * cut;
+				}
+				first = false;
+				px = pts[i], py = pts[i + 1], bx = dx, by = dy, before = len;
+			}
+			if (before > 0) { /* the first half of the cap at this side's end */
+				const Number nx = -by * half, ny = bx * half;
+				out[made++] = px + nx + bx * cut, out[made++] = py + ny + by * cut;
+				out[made++] = px + nx * 0.41421356 + bx * half, out[made++] = py + ny * 0.41421356 + by * half;
+			}
+		}
+		if (made > 0 && !isnan(out[made - 1])) {
+			out[made++] = NAN, out[made++] = NAN;
+		}
+	}
+	return made;
 }
 
 /* the strip of 256 colours of a linear gradient, or a quarter of a radial one's circle (a new picture for other colours: the GPU's list may still read the old one) */
@@ -588,7 +674,7 @@ static bool poly_fill(PolyFill *out, const As3List *fill, const Number m[6], con
 
 static bool polygons(BitmapData *target, As3List *paths, As3List *mList, As3List *ctList, int32_t most)
 {
-	static Number pts[POLY_POINTS];
+	static AS3_PLAIN Number pts[POLY_POINTS], outline[POLY_POINTS];
 	if (target == NULL || paths == NULL || mList == NULL || ctList == NULL || paths->length == 0 || !Gpu_records(target) || target->width < 1 ||
 		target->height < 1) {
 		return false;
@@ -596,10 +682,7 @@ static bool polygons(BitmapData *target, As3List *paths, As3List *mList, As3List
 	/* (the cheap questions first) */
 	for (uint32_t p = 0; p < paths->length; p++) {
 		const As3List *path = any_to_obj(List_get(paths, (int32_t)p));
-		const As3List *fill = path != NULL ? any_to_obj(List_get(path, 0)) : NULL, *at = path != NULL ? any_to_obj(List_get(path, 2)) : NULL;
-		if (fill != NULL && at != NULL && at->length > 0 && isnan(List_getNum(at, 0))) {
-			return false; /* the non-zero rule: poly_sweep knows the even-odd one alone */
-		}
+		const As3List *at = path != NULL ? any_to_obj(List_get(path, 2)) : NULL;
 		if (path == NULL || at == NULL || at->length > POLY_POINTS) {
 			polyWhy = POLY_MANY;
 			return false;
@@ -629,15 +712,25 @@ static bool polygons(BitmapData *target, As3List *paths, As3List *mList, As3List
 		}
 		PolyFill f;
 		memset(&f, 0, sizeof f);
-		if (fill != NULL && (!poly_fill(&f, fill, m, inv, ct) || (f.mul[3] > 0 && !poly_sweep(pts, count, &f)))) {
+		if (fill != NULL && (!poly_fill(&f, fill, m, inv, ct) || (f.mul[3] > 0 && !poly_sweep(pts, count, &f, count > 0 && isnan(pts[0]))))) {
 			return false;
 		}
-		uint32_t color = line != NULL ? argb((uint32_t)any_to_num(List_get(line, 1)), num_at(line, 2), ct) : 0;
-		if ((color >> 24) != 0) {
-			if ((color >> 24) != 255 || line->length > 3) { /* (more than 3: painted with a gradient or a picture) */
-				polyWhy = POLY_LINE;
+		const As3List *paint = line != NULL && line->length > 3 ? any_to_obj(List_get(line, 3)) : NULL; /* a gradient or a picture */
+		uint32_t color = line != NULL && paint == NULL ? argb((uint32_t)any_to_num(List_get(line, 1)), num_at(line, 2), ct) : 0;
+		if (paint != NULL || ((color >> 24) != 0 && (color >> 24) != 255)) {
+			memset(&f, 0, sizeof f);
+			f.kind = FILL_SOLID;
+			if (paint == NULL) {
+				f.src = poly_white(color, f.m, f.mul) ? polyWhite : NULL;
+			}
+			const int n = poly_outline(pts, count, fmax(1, round_as3(num_at(line, 0) * scale)), outline, POLY_POINTS);
+			polyWhy = POLY_LINE;
+			if (n < 0 || (paint != NULL ? !poly_fill(&f, paint, m, inv, ct) : f.src == NULL) ||
+				(f.mul[3] > 0 && !poly_sweep(outline, (uint32_t)n, &f, true))) {
 				return false;
 			}
+			polyWhy = POLY_OTHER;
+		} else if ((color >> 24) != 0) {
 			memset(&f, 0, sizeof f);
 			f.kind = FILL_SOLID;
 			f.src = poly_white(color, f.m, f.mul) ? polyWhite : NULL;

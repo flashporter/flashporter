@@ -1,0 +1,17 @@
+ffff0000 ffff0000
+glow true true ff00ff00 true
+inner glow true true ff00ff00 true
+knockout true true ff00ff00 true
+glow, no blur true true ff00ff00 true
+glow of nothing true true ff00ff00 true
+shadow true true ff00ff00 true
+inner shadow true true ff00ff00 true
+shadow alone true true ff00ff00 true
+bevel true true ff00ff00 true
+bevel of nothing true true ff00ff00 true
+gradient glow true true ff00ff00 true
+gradient bevel true true ff00ff00 true
+blur true true ff00ff00 true
+blur of nothing true true ff00ff00 true
+matrix true true ff00ff00 true
+convolution true true ff00ff00 true

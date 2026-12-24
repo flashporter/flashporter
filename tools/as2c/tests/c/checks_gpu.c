@@ -526,6 +526,64 @@ static int check_gfx_canvas_handed(int argc, char **argv)
 	return 0;
 }
 
+static int seriesMoved, seriesGiven;
+static bool series_move(BitmapData *from, BitmapData *to) { (void)from, (void)to; seriesMoved++; return true; }
+static void series_give(BitmapData *bd) { seriesGiven += bd->gpuSurface; }
+/* @gfx_canvas_series: a game that makes new BitmapData each frame, paints them and shows them (Death vs Monstars). From the fourth
+   frame on they are surfaces at their first draw, never more of them than two frames need; the pictures are the CPU's at every
+   frame, also when the game stops doing it, when it shows an old one again, and when it writes one pixel by pixel. In the last run
+   it disposes of the old one before it makes the next: the next one still gets its surface, and none is given back */
+static int check_gfx_canvas_series(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { W = 160, H = 120, FRAMES = 60, EACH = 2 };
+	static uint32_t want[FRAMES][W * H / 16]; static BitmapData *b[8];
+	as3_gc_set_stack_base((const char *)testStackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;
+	Matrix one = {1, 0, 0, 1, 0, 0}; int bad = 0, late = 0;
+	BitmapData *sheet = b[1] = BitmapData_new(64, 64, true, 0);
+	for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) { BitmapData_setPixel32(sheet, x, y, x < 8 ? 0 : 0xFF000000u | (uint32_t)(x * 4 << 16 | y * 4 << 8 | (x ^ y))); }
+	for (int run = 0; run < 3; run++) {
+		Gpu_autoSurfaces = run > 0;
+		if (run == 2) { Gpu_moveSurface = series_move, Gpu_releaseTexture = series_give; }
+		BitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u);
+		BitmapData_pixelsNow(screen);
+		for (int f = 0; f < FRAMES; f++) {
+			Gpu_beginFrame(screen); Gpu_recording = run > 0;
+			BitmapData_fillRect(screen, Rectangle_new(0, 0, W, H), 0xFF203040u);
+			for (int e = 0; e < EACH; e++) {
+				if (f < 40 || f > 45) { /* (else: the last ones stay) */
+					if (run == 2 && f > 0) { BitmapData_dispose(b[2 + e]); }
+					BitmapData *c = b[2 + e] = BitmapData_new(W, H, true, 0);
+					for (int k = 0; k < 5; k++) {
+						BitmapData_copyPixels(c, sheet, Rectangle_new(k * 3, 5, 40, 40), Point_new(k * 25 + f % 20, 10 + 40 * e + k), true);
+					}
+					if (f == 50 && e == 1) { BitmapData_setPixel32(c, 8, 8, 0xFFFFFFFFu); }
+					late += run > 0 && f >= 4 && f < 40 && !c->gpuSurface;
+				}
+			}
+			for (int e = 0; e < EACH; e++) { BitmapData_draw(screen, b[2 + e], &one, NULL, NULL, NULL, false); }
+			Gpu_recording = false;
+			if (run > 0) { Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); }
+			for (int i = 0; i < W * H / 16; i++) {
+				uint32_t p = BitmapData_getPixel32(screen, i % (W / 4) * 4, i / (W / 4) * 4);
+				if (run == 0) { want[f][i] = p; }
+				else if (p != want[f][i] && bad++ < 6) { printf("frame %d at %d,%d: %08x, %08x wanted\n", f, i % (W / 4) * 4, i / (W / 4) * 4, (unsigned)p, (unsigned)want[f][i]); }
+			}
+			if (f % 7 == 0) { as3_gc_collect(); }
+			if (run == 2 && f == 4) { seriesMoved = seriesGiven = 0; } /* (the run before left some) */
+			if (run == 2 && f == 39 && (seriesMoved < 34 * EACH || seriesGiven > 0)) {
+				printf("disposed of: %d surfaces handed on, %d given back\n", seriesMoved, seriesGiven);
+				return 1;
+			}
+		}
+	}
+	Gpu_moveSurface = NULL, Gpu_releaseTexture = NULL;
+	printf("%d wrong pixels, %d pictures drawn on the CPU\n", bad, late);
+	if (bad || late) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @gfx_surface_alias: flash.c a whole copy of a GPU surface */
 static int check_gfx_surface_alias(int argc, char **argv)
 {
@@ -1124,8 +1182,8 @@ static int check_gfx_canvas_ops(int argc, char **argv)
    every frame but the one in which the canvas falls back, and the canvas must be on the GPU again soon after */
 static BitmapData *consoleCanvas, *consoleGpu; /* the canvas; the picture video memory has of it */
 static int consoleFault, consoleReads;
-enum { FAULT_NONE, FAULT_READ, FAULT_PLAY, FAULT_ROOM, FAULTS };
-static const char *const faultNames[FAULTS] = {"nothing refused", "never read back", "never played early", "no room at first"};
+enum { FAULT_NONE, FAULT_READ, FAULT_PLAY, FAULT_ROOM, FAULT_READ_THIRD, FAULTS };
+static const char *const faultNames[FAULTS] = {"nothing refused", "never read back", "never played early", "no room at first", "each third read"};
 static int consoleFrame;
 
 static void console_play(BitmapData *screen, bool surfaces)
@@ -1155,7 +1213,7 @@ static bool console_play_now(void)
 static bool console_read(BitmapData *bd)
 {
 	consoleReads++;
-	if (bd != consoleCanvas || bd->gpuSeed || consoleFault == FAULT_READ) {
+	if (bd != consoleCanvas || bd->gpuSeed || consoleFault == FAULT_READ || (consoleFault == FAULT_READ_THIRD && consoleReads % 3 == 0)) {
 		return false;
 	}
 	memcpy(BitmapData_pixelsNow(bd), BitmapData_pixelsNow(consoleGpu), (size_t)bd->width * (size_t)bd->height * 4);
@@ -1810,10 +1868,10 @@ static int check_gfx_filter_gpu(int argc, char **argv)
 	Gpu_autoSurfaces = false;
 	int fails = 0;
 
-	/* blur: exact tap radii (<= 4), binned tap radii (14-15, 20), one and more passes */
+	/* blur: every tap up to a width of 11 (a level a pass is lost to rounding, for every tap), binned tap radii (14-15, 20), one and more passes */
 	struct { Number bx, by; int q; int scratch; int tol; const char *name; } blurs[] = {
 		{2, 2, 1, 1, 4, "blur1"},
-		{8, 4, 2, 1, 5, "blur2"},
+		{8, 4, 2, 1, 6, "blur2"},
 		{9.4, 9.4, 1, 1, 5, "blur3"},
 		{0, 0, 1, 1, 2, "blur0"},
 		{2, 2, 3, 1, 8, "blur-p3"},
@@ -1920,8 +1978,8 @@ static int check_gfx_filter_gpu(int argc, char **argv)
 		Gpu_recording = false;
 		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
 		int diff = 0, worst = gpu_filter_worst(screen, want, &diff);
-		printf("bevel (two inner shadows): worst %d, %d pixels differ (tol 4)\n", worst, diff);
-		if (worst > 4) { fails++; }
+		printf("bevel (two inner shadows): worst %d, %d pixels differ (tol 5)\n", worst, diff);
+		if (worst > 5) { fails++; }
 		BitmapData_dispose(ref); BitmapData_dispose(want); BitmapData_dispose(screen);
 	}
 

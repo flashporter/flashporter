@@ -463,17 +463,31 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 			}
 			int32_t fromX = (int32_t)fmax(0, as3_floor(x0)), fromY = (int32_t)fmax(0, as3_floor(y0));
 			int32_t toX = (int32_t)fmin(target->width, ceil(x1)), toY = (int32_t)fmin(target->height, ceil(y1));
-			for (int32_t dy = fromY; dy < toY; dy++)
-				for (int32_t dx = fromX; dx < toX; dx++) {
-					Number ox = dx + 0.5 - tx, oy = dy + 0.5 - ty;
-					int32_t gx = Flash_ifloor((d * ox - c * oy) / det - left), gy = Flash_ifloor((a * oy - b * ox) / det - top);
-					uint32_t al = gx >= 0 && gy >= 0 && gx < gl->w && gy < gl->h ? gl->alpha[gy * gl->w + gx] : 0;
+			/* the glyph's place in whole numbers (32.32 bits), a step for each pixel of the row: two divisions of doubles a pixel were
+			   9 % of the opening of Battle Panic's level (Azahar, 2026-12-24, @font_small) */
+			const Number one = 4294967296.0, stepX = d / det, stepY = -b / det;
+			enum { STEP_MOST = 65536 }; /* (a glyph smaller than this part of a pixel shows nothing) */
+			if (fabs(stepX) > STEP_MOST || fabs(stepY) > STEP_MOST) {
+				toY = fromY;
+			}
+			const int64_t du = (int64_t)floor(stepX * one + 0.5), dv = (int64_t)floor(stepY * one + 0.5);
+			for (int32_t dy = fromY; dy < toY; dy++) {
+				const Number ox = fromX + 0.5 - tx, oy = dy + 0.5 - ty;
+				int64_t u = (int64_t)floor(((d * ox - c * oy) / det - left) * one + 0.5), v = (int64_t)floor(((a * oy - b * ox) / det - top) * one + 0.5);
+				uint32_t *dst = &target->pixels[(size_t)dy * (size_t)target->width + (size_t)fromX];
+				for (int32_t dx = fromX; dx < toX; dx++, dst++, u += du, v += dv) {
+					const uint32_t gx = (uint32_t)(u >> 32), gy = (uint32_t)(v >> 32);
+					const uint32_t al = gx < (uint32_t)gl->w && gy < (uint32_t)gl->h ? gl->alpha[gy * (uint32_t)gl->w + gx] : 0;
 					if (al == 0) {
 						continue;
 					}
-					uint32_t *dst = &target->pixels[dy * target->width + dx];
-					*dst = BitmapData_blendOver(flash_clamp255(al * alphaMul + alphaOff) << 24 | rgb, *dst, target->transparent);
+					if (!have[al]) {
+						srcOf[al] = flash_clamp255(al * alphaMul + alphaOff) << 24 | rgb;
+						have[al] = 1;
+					}
+					*dst = BitmapData_blendOver(srcOf[al], *dst, target->transparent);
 				}
+			}
 			x += gl->advance / 256.0 / part;
 			continue;
 		}
