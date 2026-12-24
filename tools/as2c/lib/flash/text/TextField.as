@@ -462,11 +462,15 @@ package flash.text
 		// can have a style; display "none" leaves out what is in the tag, "block" puts it on lines of its own.
 		public function set htmlText(value:String):void
 		{
-			var was:String = _text;
+			var was:String = _text, from:int = _selBegin, to:int = _selEnd;
 			readHtml(value);
 			_html = value;
-			if (_text != was)
+			if (_text != was) {
 				_selBegin = _selEnd = _text.length; /* (here at its end, as Adobe AIR does) */
+			} else {
+				_selBegin = from; /* the same text again keeps what is selected (recorded in Adobe AIR: swf2es) */
+				_selEnd = to;
+			}
 		}
 
 		public function get styleSheet():StyleSheet { return _sheet; }

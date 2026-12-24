@@ -38,6 +38,10 @@ package {
 			tf.htmlText = "world";
 			trace(sel(tf));
 
+			tf.setSelection(1, 3);
+			tf.htmlText = "world"; // the same text again: kept (as recorded, see below)
+			trace(sel(tf));
+
 			// replaceText: the caret after the new text. An input field with the focus keeps what is selected (both recorded in Adobe
 			// AIR: swf2es, tests/player text-field-selection-moves)
 			tf.text = "hello world again";
