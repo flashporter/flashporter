@@ -51,6 +51,32 @@ static int str_units(const char *s, uint16_t *out)
 	return n;
 }
 
+/* @char_shared: String.fromCharCode of an ASCII letter gives the shared one-letter text, as charAt does: no block for each */
+static int check_char_shared(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	size_t before = as3_allocated;
+	for (int c = 1; c < 128; c++) {
+		const char *s = as3_fromCharCode(c);
+		if (s[0] != (char)c || s[1] != 0 || as3_strlen(s) != 1) {
+			printf("the letter of code %d is wrong\n", c);
+			return 1;
+		}
+	}
+	if (as3_allocated != before) {
+		printf("%lu bytes taken for 127 letters\n", (unsigned long)(as3_allocated - before));
+		return 1;
+	}
+	/* the codes around them as before: U+0000, two and three bytes, a code past 16 bits cut to them */
+	if (strcmp(as3_fromCharCode(0), "\xC0\x80") != 0 || strcmp(as3_fromCharCode(0x80), "\xC2\x80") != 0 ||
+		strcmp(as3_fromCharCode(0x20AC), "\xE2\x82\xAC") != 0 || strcmp(as3_fromCharCode(0x10041), "A") != 0) {
+		printf("a code outside ASCII is wrong\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_str_positions(int argc, char **argv)
 {
 	(void)argc, (void)argv;

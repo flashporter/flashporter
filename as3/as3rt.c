@@ -970,6 +970,7 @@ const char *as3_num_toFixed(Number n, int32_t digits)
 	return as3_strdup(b);
 }
 
+static const char *ascii_char(unsigned char c);
 const char *as3_fromCharCode(int32_t code)
 {
 	char b[5] = {0};
@@ -977,7 +978,7 @@ const char *as3_fromCharCode(int32_t code)
 	if (c == 0) { /* U+0000: C0 80, so the C string does not end there (emit.py cstr) */
 		b[0] = (char)0xC0, b[1] = (char)0x80;
 	} else if (c < 0x80) {
-		b[0] = (char)c;
+		return ascii_char((unsigned char)c); /* the shared one, as charAt gives: no block for each letter of a text put together */
 	} else if (c < 0x800) {
 		b[0] = (char)(0xC0 | (c >> 6)), b[1] = (char)(0x80 | (c & 63));
 	} else {
