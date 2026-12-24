@@ -132,9 +132,11 @@ A check you did not do is a check you must not claim. Go from cheap to expensive
    copy `%APPDATA%/Azahar/sdmc/3ds/<name>/` somewhere first.
 4. Other Azahar windows may be open (the user's, another session's): do not wait for them, `azahar` opens its own
    beside them (the user, 2026-12-22). Never close a window you did not start (no `Stop-Process azahar`, no "kill
-   all"). `port.py azahar`: only one run of YOURS at a time. Several at once, each with its own card and settings, at 64 MB
-   and normal: `python tools/azahar/azahar_farm.py --games a,b --windows 4 --frames 6000 --mode normal,64 --farm DIR --out DIR`
+   all"). `port.py azahar`: only one run of YOURS at a time. Several at once, each with its own card and settings
+   (at 64 MB): `python tools/azahar/azahar_farm.py --games a,b --windows 4 --frames 6000 --mode 64 --farm DIR --out DIR`
    (`--script a.txt,b.txt`, else the game's `tests/long.txt`; 3D on; a table and each run's logs and last screens).
+   Use `--mode 64` alone: a console falls to 64 MB at random, so 64 is the target (the user, 2026-12-24); `--plays` plays the
+   longest recording. The farm writes the limit into the .3dsx: no build of its own.
    LOOK at the whole play before a game is given to the user: `--every 100` puts both screens of every 100th frame into
    `sheet_*.png`. A picture that found no memory is just missing there; the table of speeds does not show it.
 5. Read BOTH logs: `%APPDATA%/Azahar/sdmc/3ds/<name>/runtime.log` (the game: fps, memory, start-up, errors) and
@@ -278,6 +280,7 @@ python tools/all_games.py check build                 every game next to flashpo
 python tools/all_games.py --only kingdom check        some games only
 python tools/all_games.py publish                     commit + push of every game: the USER runs it, never you
 python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
+python tools/as2c/tests/run_tests.py --changed        between changes: only what they can reach (the full run stays the last step)
 python tools/as2c/tests/run_tests.py --web            the same tests as WebAssembly in Node.js (Emscripten)
 python tools/port.py --game ../<name> web             the game for a web browser (guide 5.3)
 python tools/braces.py [--fix]                        braces in C

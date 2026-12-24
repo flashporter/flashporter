@@ -136,6 +136,7 @@ Settings of `"translated"` (all optional):
 | `keep` | classes reached only by a name made at run time (`gen_report.txt` lists such lookups) |
 | `allow_undefined` | names the code calls but no source defines (`gen_report.txt`: "names no source defines"), reached only where Flash Player throws ReferenceError too (Naya's Quest: `init`); `gen` fails on any other |
 | `embedded` | `true`, or a list of names: the SWFs inside the game's code that it plays with `Loader.loadBytes` are translated with the game, their classes, pictures and sounds too (Don't Escape's intro). `swf2game.py` writes `true` for an AS3 game; AVM1 ones are left out |
+| `movies` | `{"address": "path/to/child.swf"}`: the SWFs the game loads with `Loader.load`, or in an AS2 game with `loadMovie` or `MovieClipLoader` (`tools/avm1/README.md`); `swf2game.py` writes those that a zip holds and the code names |
 | `trace` | C function names that log every top-level statement to runtime.log (a slow or hanging line; take it out afterwards) |
 | `like_native` | the scenario pictures must match `tests/golden` (section 4) |
 
@@ -1199,5 +1200,5 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     is the average, so an edge moved by half a pixel is mixed by exactly one half. Count on the PC, look at shapes in Azahar.
 85. **A large shape painted by the CPU.** A shape with many corners, holes, a picture or a gradient went into a layer pixel by pixel:
     72 ms a frame in Shopping Cart Hero 3, 41 ms in Doodle God (Azahar, 2026-12-23). Now any shape is cut into triangles for the
-    GPU (`flash/raster_polygons.h`, test @gfx_polygons), without a setting. What still cannot be (a translucent line, too many
+    GPU (`flash/raster_polygons.h`, test @gfx_polygons), without a setting. What still cannot be (too many
     triangles, a target the GPU does not record) is counted by its reason in runtime.log: `SHAPES PAINTED BY THE CPU`.

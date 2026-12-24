@@ -11,7 +11,6 @@ Kural: oyunların kendi kodu (çevrilen Flixel dahil) değiştirilmez; düzeltme
 | İş | Bilinen |
 | --- | --- |
 | **Fear Less!, FlxTeroids: LINEAR MEMORY FULL** (64 MB) | Koşum başına 8 kez (1 ve 4 MB'lık doku); oyun sürüyor, o doku çizilmiyor. FlxTeroids'in üç döndürülmüş sayfası 3,6'şar MB. |
-| **Birleştirilmiş bloğun başlığı bozuluyor** | Alter (~1443. kare) ve Happy Wheels Azahar'da birer kez çöktü: `mark_end` çöp bir `finalize` çağırıyor. Nedeni bilinmiyor; `JOINED_FRESH` ile uzun koşum gerekiyor. |
 | **`reflect.c` derlenmeyen C üretebiliyor** | Ada göre çağrılan bir işlevin varsayılan değeri geçici değişken isterse (`f(x:int = S + int(g()))`) `_t1` bildirilmiyor [çalıştırıldı]. Bugünkü oyunlarda yok. |
 
 ## 2. Bellek ve hız
@@ -32,6 +31,7 @@ Kural: oyunların kendi kodu (çevrilen Flixel dahil) değiştirilmez; düzeltme
 | Snailiad kare 4369 | 607 ms, oyunun kendi kodunda [eski]. |
 | Toplayıcının işaretlemesi sürerken düşen kareler | Snailiad ortalama 57, o sırada 46–51 fps [eski]. Nedeni ayrılmadı: bariyer mi, adım mı. |
 | Fear Less! tek kare 130 ms | Azahar'da 600–659. kareler, PC'de 1,33 ms [eski]. Kaynağı bulunmadı. |
+| Away3D Sponza ve AWD animasyonu: `enterFrame` 25–27 ms | Stage3D ajanının ölçümü; yük betikte ve sahne grafiğinde, ekran kartında değil. İşlev düzeyinde profil çıkarılmadı. |
 | Yükleme kareleri | Anodyne 2,5 s, LevelUp bölüm başı 3,5 s, Snailiad kayıt 3,6 s [eski]. |
 | citro3d'nin hedef değişiminde önbellek boşaltması | Snailiad profilinde ~%7 [eski]; kaynağı olmadan değiştirilmez. |
 
@@ -58,12 +58,10 @@ Hepsi [çalıştırıldı], ayrıca işaretli olanlar dışında. Bugünkü oyun
 | `EventDispatcher` | Dinleyici tablosu `Object`: `toString` adlı bir olay çakışabilir [eski]. |
 | `SoundMixer.computeSpectrum` | Hep sıfır; [tasarım](plans/AUDIO_SPECTRUM.md) hazır. |
 
-**Eksik API.** Güncel liste `tools/api_registry/flash_api.json` (201 var, 43 kısmi, 23 yok); oyun başına
-`tools/api_report.py`. Ayrıca `BitmapData`: `floodFill`, `compare`,
-`histogram`, `pixelDissolve` [kodda: flash.h'de yok]. 128 HoF oyununda sorulan, motorda olmayan adlar [çalıştırıldı,
-`tools/as2c/faults.py --table`]: `TextField.getCharIndexAtPoint/getCharBoundaries/getXMLText`,
-`Stage.areInaccessibleObjectsUnderPoint` (Decision x3), `XML.settings`, `Event.COPY/CUT/PASTE` (Caravaneer 2), `MouseEvent.movementX/Y`
-(Globe Demo), `Graphics.drawRoundRectComplex` (Scylla), `BitmapData.histogram` (Dead Zed). Çevirici: aynı adlı iki özel namespace [eski].
+**Eksik API.** Güncel liste `tools/api_registry/flash_api.json` (290 var, 59 kısmi, 7 yok); oyun başına
+`tools/api_report.py`. Ayrıca `BitmapData`:
+`pixelDissolve` [kodda: flash.h'de yok]. 128 HoF oyununda sorulan, motorda olmayan adlar [çalıştırıldı,
+`tools/as2c/faults.py --table`]: `TextField.getXMLText`, `XML.settings`, `MouseEvent.movementX/Y` (Globe Demo). Çevirici: aynı adlı iki özel namespace [eski].
 
 - `any.draw(...)`: türü bilinmeyen bir BitmapData'nın `draw`'ı ada göre çağrılınca bulunmuyor (`bitmapDataMethods`).
 - AVM1: `loadBitmap` (yalnız ödül simgeleri) ve `watch` (hazır düğme bileşenleri) yok; 127 oyunun 4'ü ve 2'si adını anıyor.

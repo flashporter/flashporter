@@ -49,6 +49,23 @@ Bir deneme bitince **sonucu ne olursa olsun** buraya bir satır yazılır: ne de
 | 65536 pikselden büyük SWF resmi, ekranın gösterebildiği ayrıntıyla saklanır: en büyük yerleşim ölçüsü × sahne ekranı doldurduğundaki oran | `screen_scale` (export_timeline.py), test `test_large_picture_has_the_screens_detail` | Açılmış toplam [hesap]: Alter 1543 → 589 MB, Icarus Needs 459 → 181, Happy Wheels 319 → 94, Battle Panic 176 → 41 |
 | Programın yaptığı dev resim yarım boyda tutulur; sayfaya bölünmüş resmin zaten o renkte olan yerini doldurmak yazma sayılmaz | `GraphicsRaster.smallOf`, `sheet_plain` (bitmap_sheet.h), testler `@sheet_small`, `@changed_box` | Hack Slash Crawl zindana giriş 489 → 277 ms/kare (Azahar, 64 MB, 3D) |
 | Linear bellek azalınca duran dokular iki kare arasında video belleğine taşınır | `textures_sink` (platform/3ds/gpu.c), `PORT_CFLAGS=-DSINK_TEST` hepsini taşır | Alter 64 MB'ta öndeki yaprakları çizemiyordu, 4,8 MB video belleği boştu. Bozuk resim çıkardı, nedeni: dokunun yalnız dolu satırları ayrılıyordu ve Azahar dokuyu bildirilen boyda sayıp arkasındaki dokuyla karıştırıyor. Bildirilen boyun tamamı ayrılınca 6 koşunun 6'sı doğru. Kopya DMA iledir: `C3D_SyncTextureCopy` eski bir olayla erken dönebilir. Gerçek konsolda denenmedi |
+| Sayfa sonundan taşan tek komutluk erişim hiçbir yerde kalmadı: bizim kodda 4 bayt, C kütüphanesinde açık dosyaların 64 bitlik konumu | `as3/words.h`, `platform/common/handles.h`, testler `@joined`, `@file_records` | Azahar taşan erişimin ikinci yarısını fiziksel komşu sayfaya yazıyor. Dosya "bitmiş" görünüyor (resim boş çıkıyor), ilgisiz bir bloğun ilk 4 baytı siliniyordu. Battle Panic, 64 MB: düzeltmeden sonra 24 koşuda boş resim ve çökme 0 [ölçüldü, Azahar]. `Joined_probe` artık kullanılmıyor (yalnız testte): Azahar'da birleşik blokları kapatıyor, oyun 7 MB boşken bitiyordu. Konsolda denenmedi |
+| Gömülü resmin ikinci kopyası, ilk kopyanın bloğunu yeni resim yapılmadan önce alır; üzerinde çalışılan resim dosyasına geri verilmez | `embed_packed`, `Embed_rest`, test `@embed_second` | Yer kalmayınca resimler boş çıkıyordu |
+| Resimleri bırakan son çarenin kendi listesi küçük parçalarda, "dene" ile istenir | `Embed_letGo`, `as3_gc_tryAs`, test `@let_go_pieces` | 157–275 KB'lık tek tablo, yer açması gereken adımda oyunu bitiriyordu |
+| Birleşik blok, malloc'a 16 tane 8 KB'lık delik bırakır | `JOINED_KEEP`, test `@joined` | Toplayıcının 3 KB'lık listesi yer bulamıyordu (24 koşuda 1) |
+| Paketli resmin parçası, 96 KB'ı aşıp tek seferde yer bulamazsa şeritlerle kopyalanır | `BitmapData_copyPixels`, test `@pack_part` | 165x650'lik, 21 KB'lık resim 419 KB istedi, savaş açılışında oyun bitti (16 koşuda 1) |
+| Yer darlığını PC'de denemek: `AS3_HEAP_KB=<KB>` ile aynı senaryo, sınırsız koşunun resimleriyle karşılaştırılır | battle_panic host | Bir deneme 14 saniye sürüyor; `Embed_letGo` tablosunun oyunu bitirdiği böyle bulundu |
+| Zaman çizelgesi her oyunda ilk gerektiğinde okunur; bellek azalınca oynatılmayanların kareleri bırakılır, istenince yeniden okunur | `SwfTimeline.open`, `SwfCharacter.rest`, test `T_SwfTimeline` | Önceden yalnız AVM1 oyunları böyleydi. Battle Panic: 68 638 yerleşim nesnesi 30 098'e indi, canlı bellek 69,2 → 66,4 MB (PC), resimler aynı |
+| İşaretçi tutmayan büyük sabit tablolar toplayıcının görmediği ayrı bir bölümdedir | `AS3_PLAIN` (as3/plain.h); derleme sonunda `tools/scanned_globals.py` hâlâ taranan büyükleri adıyla yazar | Her kısa toplamada tarama 6,0 → 2,05 ms (Death vs Monstars, Azahar, 64 MB, birer koşu). `AS3_SKIP_ROOT_ONCE` yetmiyordu: tabloyu kullanan işlev hiç çalışmadıysa tablo hep taranıyordu |
+| Büyük tuval için video belleğinde yer açmak: sahneler ve tuvaller A bankasından B'ye taşınır | `targets_shift`, `vram_room` (platform/3ds/gpu.c), `PORT_CFLAGS=-DSHIFT_TEST` hepsini taşır | 4,9 MB boşken 2,2 MB'lık tuval reddediliyordu: 1024x1024'lük dokunun tamamı bellek sınırı içinde kalmak zorunda. Tek başına işe yaramadı (21 → 11 kare), alttaki satırla birlikte yaradı |
+| Her karede yeni yapılan resim (`new BitmapData`), eskisinin GPU yüzeyini devralır; oyun önce eskisini `dispose` etse de | `CanvasSeries`, `Gpu_seriesNext` (flash/gpu.c), test `@gfx_canvas_series` | Death vs Monstars savaşta 21 → 60 kare/sn (Azahar, 64 MB, 3D açık, birer koşu) |
+| Bellek bitince programın yaptığı küçük resimler de paketlenir, büyük kalmadıysa | `BitmapData_packUrgent`, test `@pack_urgent` | Battle Panic: 439 resmin 438'i 256 KB'tan küçüktü, hiçbiri paketlenmiyordu. Oyunda sonucu henüz ölçülmedi |
+| Programın yaptığı resimler bellek bitince SD karta gider (`pictures.tmp`), istenince geri okunur; büyüğü yer yoksa satır satır | `flash/bitmap_store.h`, testler `@bitmap_store`, `@view_store`, `@store_many`, `@store_rows` | Battle Panic: 936 görünüm, silinmiş büyük resimlerin 7 MB'ını tutuyordu |
+| Zaman çizgisinin kareleri nesne listesi yerine bayt olarak durur | `SwfFrames.as`, test `T_SwfTimeline` | Battle Panic (PC): 100 bin liste → 9–16 bin |
+| Havuz bloğu için yer yoksa küçük bloklar heap'in deliklerinden alınır; toplayıcının kendi listeleri, dizini ve bitiricileri küçük parçalardadır | as3gc.c, `flash/pieces.h`, testler `@gc_pool_holes`, `@gc_block_pieces`, `@final_many` | İkiye katlanan tek tablo, bellek azken büyüyemiyordu; ölü resimler listede kalıyordu |
+| Çok boşluklu dizi (`a[100000] = x`) yalnız dolu yerlerini tutar | `as3/list_far.h`, testler `T_ArrayFar`, `@list_far` | — |
+| Üzerinde çalışılan resim paketlenmez, dosyasına verilmez; art arda 8 resim boşuna denenince adım bırakılır | `as3_gc_on_stack`, testler `@embed_in_work`, `@pack_in_vain` | Battle Panic: 1187 resim her adımda boşuna deneniyordu, bir kare 30 s (Azahar) |
+| `dispose` edilen resmin pikselleri toplama beklenmeden geri verilir | `dispose_now`, test `@dispose_at_once` | — |
 
 ### Denendi, geri alındı ya da işe yaramadı
 
@@ -110,6 +127,14 @@ yükleme tek başına), PF-20 (ses ve `Gpu3ds_prepare`).
 | Sahnede olmayan klip, toplayıcı ona ulaşana kadar bekler | Tuttu: oynatılması onu ve çocuklarını canlı sayıyordu. Hack Slash Crawl 787. karede 403 MB → 1500 kare boyunca 28–36 MB (PC) | `MovieClip.advanceAll`; `T_ClipOffStageDead` |
 
 | Ekran kartındaki tuvalin pikselleri tek büyük blok yerine parça parça okunur, blok saklanır | Tuttu: Hack Slash'in 600x450 ana resmi 64 MB'ta artık CPU'ya düşmüyor; ortalama hız %84 (Azahar) | `canvas_write` (platform/3ds/gpu.c) |
+| 64 MB'ta büyük resmin karelerinden boş olanı dokuya gitmez, yarısı boş olan küçük dokuya gider; hiç değişmeyen küçük resim ortak sayfaya konur | Tuttu: Battle Panic savaşı 15 → 30 kare/sn (Azahar, 64 MB) | `TileSide`, `square_side`, testler `@tile_side`, `@still_picture` |
+| Dönmüş resmi CPU'da çizerken kenar denetimini satırın içinde yapmamak; `getColorBoundsRect`'i satır satır aramak; ölçeklenen harfi tam sayıyla adımlamak | Tuttu, pikseller aynı | testler `@draw_turned`, `@colour_bounds`, `@font_small` |
+| Toplayıcının, resim nesnesinde yalnız işaretçi olan alanlara bakması | Tuttu: Battle Panic'te duraklama 105–170 → 32–68 ms (Azahar) | `bitmapRefs`, `tools/tests/test_bitmap_refs.py` |
+| `getObjectsUnderPoint`'in ağacı yukarıdan inmesi: kutusu noktayı içermeyen dalın içine bakılmaz | Tuttu | test `T_UnderPoint` |
+| Eğrinin parça sayısını bükümünden bulmak (24 Aralık, PR 334); yarı saydam çizginin kendi üstüne iki kat binmemesi (PR 325) | Alındı, hızı Azahar'da ayrıca ölçülmedi | `T_CurveSteps`, `@gfx_polygons` |
+| Yaklaşık bulanıklık: geniş olanı küçültülmüş resimde yapmak, CPU'da ve ekran kartında (PR 333, 339) | Alınmadı: PR 303 bulanıklığı Flash Player 32'nin piksellerine getirdi, bunlar yine uzaklaştırır; kazancı ölçülmemişti | — |
+| Toplayıcının yazma engelini ve süpürmesini hızlandırmak (PR 335, 336) | Alınmadı: kazanç küçük, 64 MB'ta seyrek kaybolan sayfalar bulunmadan toplayıcı değişmesin | sonra bakılabilir |
+| Büyük maskeyi CPU'da parça parça kesmek; süzgeci şeritlerin içinde uygulamak | Tuttu: tek parça büyük katman istemez | testler `T_MaskPieces`, `T_BigShadow` |
 
 ## Kendi işimizin hızı
 
@@ -180,6 +205,7 @@ Hepsi ölçüldü; Relic of War (1396 dosya), başka oyun yazılmadıysa.
 
 - `blendMode = "layer"` olan nesne, "erase" ya da "alpha" çocuğu varsa kendi resminde birleşir; yalnız kesilen bölge için yüzey ayrılır (`T_LayerErase`,
   `@layer_group`). Demons vs Fairyland'de kulenin menzili haritadan kesiliyor, siyah görünüyordu.
+- `x += f()` önce `x`'i okur, sonra `f`'yi çağırır (`T_CompoundOrder`): `f` de `x`'i değiştiriyorsa sonuç Flash'takinden farklı çıkıyordu.
 
 ## Hata değil, değiştirme
 
@@ -187,6 +213,10 @@ Ruffle ve ES3'e göre bilerek böyle:
 
 - `Dictionary`'de `d[1]` ile `d["1"]` aynı kayıttır; Array üzerinde `for..in` anahtarı sayıdır.
 - Global `match` boş eşleşmeleri de sayar; `"ab".split(/a*/)` ve `"".split(/.*/)` ES3 gibi davranır. Ruffle burada farklıdır.
+- 24 Aralık'ta PR'ların tartışmalı davranışları Adobe'nin Flash Player 32'sine soruldu: `hitTestPoint(x, y, true)` tam piksele yuvarlar, sağ ve üst
+  kenar içeride, sol ve alt dışarıdadır (`T_HitHoleEdge`); `new MovieClip()` `gotoAndStop`'tan sonra da 0. karededir; `copyColumnFrom` satır yazar
+  (Flash'ın kendi hatası); `appendText` imleci sona alır; `Color.setRGB`'den sonra klip zaman çizelgesinin yerlerini de izlemez (`@avm1_by_script`);
+  `defaultObjectEncoding` 3'tür; `getStackTrace()` eski SWF'lerde null'dur (bu yüzden PR 319 ve 322 alınmadı).
 - `RegExp`'in `\d \w \s`, açgözlü ve tembel tekrar, `$1 $& $$`, `i` katlaması (tam Unicode) `T_RegExp` ile sınandı.
 - Konsolda saat dilimi yoktur: yerel saat UTC'dir (`Date.as`).
 - 120 FPS isteyen oyun ekran turu başına bir kare çalışır; Flixel'in geçen süresi oyun hızını korur.
