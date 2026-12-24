@@ -15,6 +15,7 @@ import math
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 from bytecode import DecodeError, Reader, decode_block, walk
 
@@ -291,6 +292,54 @@ def read_filters(r):
 
 
 skip_filters = read_filters
+
+
+class Filter(NamedTuple):
+    """one filter of a placement, its numbers in the order flash.filters' constructors take them (filter_list)"""
+    kind: int        # 0 shadow, 1 blur, 2 glow, 3 bevel, 4 gradient glow, 5 convolution, 6 colour matrix, 7 gradient bevel
+    numbers: tuple   # 0, 3, 4, 7: distance, angle (degrees), blur x, blur y, strength; 1: blur x, blur y; 2: those and the
+    #                  strength; 5: columns, rows, divisor, bias, the matrix; 6: the 20 of the matrix
+    colors: tuple = ()  # ((0xRRGGBB, alpha 0..1, ratio 0..255), ...); 3: the highlight, then the shadow
+    quality: int = 0
+    flags: int = 0   # 1 inner, 2 knockout, 4 the object itself is not shown, 8 on top; 5: 1 clamp, 2 keep the alpha
+
+
+def filter_list(r):
+    """a FILTERLIST -> (Filter, ...): all eight kinds (read_filters above gives the AVM1 packer five of them)"""
+    def color(ratio=0):
+        rgb, alpha = _read_rgba(r)
+        return rgb, alpha, ratio
+
+    def shape(kind, colors, passes):
+        bx, by = _read_fixed16(r), _read_fixed16(r)
+        numbers = (bx, by) if kind == 2 else (math.degrees(_read_fixed16(r)), _read_fixed16(r), bx, by)
+        numbers = numbers if kind == 2 else (numbers[1], numbers[0], bx, by)
+        strength, f = _read_fixed8(r), r.u8()
+        flags = (1 if f & 0x80 else 0) | (2 if f & 0x40 else 0) | (0 if f & 0x20 else 4) | (8 if passes == 15 and f & 0x10 else 0)
+        return Filter(kind, (*numbers, strength), colors, f & passes, flags)
+    out = []
+    for _ in range(r.u8()):
+        kind = r.u8()
+        if kind in (0, 2):
+            out.append(shape(kind, (color(),), 31))
+        elif kind == 1:
+            out.append(Filter(1, (_read_fixed16(r), _read_fixed16(r)), quality=r.u8() >> 3))
+        elif kind == 3:
+            shadow = color()
+            out.append(shape(3, (color(), shadow), 15))
+        elif kind in (4, 7):
+            stops = [color() for _ in range(r.u8())]
+            out.append(shape(kind, tuple((rgb, alpha, r.u8()) for rgb, alpha, _ in stops), 15))
+        elif kind == 5:
+            w, h = r.u8(), r.u8()
+            numbers = struct.unpack("<%df" % (2 + w * h), r.take(8 + 4 * w * h))
+            c, f = color(), r.u8()
+            out.append(Filter(5, (w, h, *numbers), (c,), 0, (1 if f & 2 else 0) | (2 if f & 1 else 0)))
+        elif kind == 6:
+            out.append(Filter(6, struct.unpack("<20f", r.take(80))))
+        else:
+            raise DecodeError("unknown filter %d" % kind)
+    return tuple(out)
 
 
 def _clip_actions(r, version):

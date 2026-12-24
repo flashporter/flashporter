@@ -59,6 +59,20 @@ def movie():
                       (bytes([visible]) if visible is not None else b""))
     hidden = [seen(1, 0, 1, fx.matrix()), seen(2, 0, 1, fx.matrix(tx=200)), fx.show_frame(), seen(1, 1), fx.show_frame(),
               seen(2, m=fx.matrix(tx=400)), fx.show_frame(), seen(1, 0), fx.show_frame()]
+    # filters of the editor: a green glow from frame 1 on, the object moved under it on frame 2; all other kinds on frame 3; none on 4
+    def fixed(*v):
+        return struct.pack("<%di" % len(v), *(int(x * 65536) for x in v))
+    glow = bytes([1, 2, 0, 255, 0, 255]) + fixed(4, 4) + struct.pack("<hB", 512, 0x21)
+    stops = bytes([2, 255, 0, 0, 0, 0, 0, 255, 255, 0, 255])
+    many = (bytes([7]) + bytes([0, 1, 2, 3, 51]) + fixed(5, 6, 0, 7) + struct.pack("<hB", 256, 0xC2) +
+            bytes([1]) + fixed(3, 2) + bytes([3 << 3]) + bytes([3, 10, 0, 0, 255, 0, 20, 0, 255]) + fixed(1, 2, 0, 3) + struct.pack("<hB", 128, 0x31) +
+            bytes([4]) + stops + fixed(4, 5, 0, 6) + struct.pack("<hB", 256, 0x21) + bytes([5, 3, 1]) + struct.pack("<5f", 2, 1, 0, 2, 0) +
+            bytes([9, 8, 7, 255, 3]) + bytes([6]) + struct.pack("<20f", *[1, 0, 0, 0, 64, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]) +
+            bytes([7]) + stops + fixed(4, 5, 0, 6) + struct.pack("<hB", 256, 0xA1))
+    filters = [fx.tag(70, struct.pack("<HHH", 0x106, 1, 1) + fx.matrix(tx=400, ty=400) + glow), fx.show_frame(),
+               fx.place2(None, 1, fx.matrix(tx=600, ty=400), move=True), fx.show_frame(),
+               fx.tag(70, struct.pack("<HH", 0x101, 1) + many), fx.show_frame(),
+               fx.tag(70, struct.pack("<HH", 0x101, 1) + b"\0"), fx.show_frame()]
     # an embedded video: frame 2 shows its picture 1 (the placement's ratio)
     film = [fx.place2(16, 1, fx.matrix()), fx.show_frame(), fx.tag(26, struct.pack("<BHH", 0x11, 1, 1)), fx.show_frame()]
     blur = bytes([1, 1]) + bytes(9)  # count, BlurFilter, two FIXEDs and flags
@@ -68,7 +82,9 @@ def movie():
     filtered = fx.tag(70, struct.pack("<HHH", 0x306, 1, 1) + fx.matrix() + blur + bytes([8]))
     return fx.swf([fx.place2(13, 3, fx.matrix()), button, fx.sprite(12, [filtered, fx.show_frame()]), fx.place2(11, 1, fx.matrix()),
                    fx.place2(12, 2, fx.matrix()), fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.sprite(2, ball, frames=2), fx.button2(3, states),
-                   fx.sprite(10, still, frames=2), fx.sprite(20, hidden, frames=4), fx.place2(20, 5, fx.matrix(ty=16000)),
+                   fx.sprite(10, still, frames=2),
+                   fx.sprite(20, hidden, frames=4), fx.place2(20, 5, fx.matrix(ty=16000)),
+                   fx.sprite(21, filters, frames=4), fx.place2(21, 6, fx.matrix(ty=20000)),
                    edit_text(5, "hello"), fx.sprite(6, steps, frames=4),
                    fx.sprite(7, [fx.place2(1, 1, fx.matrix(), clip=2), fx.show_frame()]), fx.tag(14, mp3),
                    fx.sprite(8, voice, frames=4), fx.sprite(14, [fx.show_frame()]), fx.sprite(4, panel),

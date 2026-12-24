@@ -271,7 +271,7 @@ package flash.display
 			for (var i:int = 0; i < places.length; i++) {
 				var e:SwfPlace = places[i];
 				var c:SwfCharacter = SwfTimeline.character(e.id);
-				if (e.name != null || c == null || !c.comesBack())
+				if (e.name != null || e.filters != null || c == null || !c.comesBack())
 					return false;
 			}
 			return true;

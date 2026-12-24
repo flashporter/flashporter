@@ -318,8 +318,8 @@ package flash.display
 			if (_c.clips)
 				return false;
 			for (var i:int = 0; i < _shown.length; i++)
-				if (!comesBack((_shown[i] as SwfLive).place.id))
-					return false;
+				if (!comesBack((_shown[i] as SwfLive).place.id) || (_shown[i] as SwfLive).place.filters != null)
+					return false; // (a filter reaches out of the picture's bounds: such a child is not put into one)
 			return true;
 		}
 

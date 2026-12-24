@@ -45,8 +45,15 @@ class Reader:
                 e["name"], e["field"] = self.utf(), self.utf()
             if flags & 4:
                 e["clip"] = self.get("H")
+            if flags & 8:
+                e["blend"] = self.get("B")
             if flags & 16:
                 e["hidden"] = True
+            if flags & 32:
+                e["filters"] = []
+                for _ in range(self.get("B")):
+                    kind, quality, bits, colors, numbers = self.get("5B")
+                    e["filters"].append((kind, quality, bits, [self.get("IfB") for _ in range(colors)], [self.get("f") for _ in range(numbers)]))
             out.append(e)
         return out
 
@@ -536,6 +543,21 @@ class ExportTest(unittest.TestCase):
             self.assertEqual([[(e["matrix"][4], "hidden" in e) for e in f[0]] for f in frames],
                              [[(1.0, True)], [(2.0, True)], [(2.0, False)], [], [(2.0, True)]])
             self.assertEqual([f[1] for f in frames], [[]] * 5)
+
+    def test_filters_and_blend_of_a_buttons_state(self):
+        """DefineButton2: a record can carry filters and a blend mode; the next record is read right after them"""
+        blur = bytes([1, 1]) + struct.pack("<iiB", 3 << 16, 2 << 16, 2 << 3)
+        record = struct.pack("<HH", 1, 1) + fx.matrix() + fx.cxform()
+        body = struct.pack("<HBH", 3, 0, 0) + bytes([0x31]) + record + blur + bytes([8]) + bytes([0x02]) + record + b"\0"
+        with tempfile.TemporaryDirectory() as tmp:
+            swf = Path(tmp) / "t.swf"
+            swf.write_bytes(fx.swf([fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.tag(34, body), fx.place2(3, 1, fx.matrix()), fx.show_frame()]))
+            export_timeline.export(swf, Path(tmp) / "out", warn=self.fail)
+            button = read_timeline(Path(tmp) / "out" / "timeline.bin")[2][3][1]
+            up, over = button.entries()[0], button.entries()[0]
+            self.assertEqual((up["filters"], up["blend"]), ([(1, 2, 0, [], [3.0, 2.0])], 8))
+            self.assertNotIn("filters", over)
+            self.assertNotIn("blend", over)
 
     def test_a_buttons_own_colour(self):
         """DefineButtonCxform (23): over the characters of all states of a DefineButton, which has no colours of its own"""

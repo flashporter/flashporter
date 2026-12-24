@@ -18,5 +18,6 @@ package flash.display
 		public var clipDepth:int; // > 0: it masks the placements above it up to this depth
 		public var blend:int; // PlaceObject3's blend mode, 0: normal
 		public var hidden:Boolean; // PlaceObject3's visible field is 0
+		public var filters:Array; // [BitmapFilter] or null; the same Array for the same filters (SwfTimeline.readFilters)
 	}
 }

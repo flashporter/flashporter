@@ -54,6 +54,8 @@ entries: u16 count, then:
   flags & 4: u16 clip depth (the entry masks the entries above it up to this depth)
   flags & 8: u8 blend mode (PlaceObject3's number: 3 multiply, 4 screen, 8 add, ...)
   flags & 16: hidden (PlaceObject3's visible field is 0): the instance is there with visible = false
+  flags & 32: its filters: u8 count, then each: u8 kind (PlaceObject3's number), u8 quality, u8 flags, u8 colours, u8 numbers;
+              colours: u32 0xRRGGBB, f32 alpha (0..1), u8 ratio; numbers: f32 (tools/avm1/swf.py Filter says which)
 ```
 
 A timeline's frame holds only what changed since the frame before: its entries are the placements that are new or
@@ -74,8 +76,7 @@ in another frame is the same instance. Edit text flags: 1 multiline, 2 word wrap
 
 ## Not carried over
 
-Morph shapes, placement filters and clip actions. The reader skips filter data and retains the
-following blend mode. The AVM1 packer handles clip actions separately (see ../avm1/README.md).
+Clip actions (AS3 movies have none). The AVM1 packer handles clip actions separately (see ../avm1/README.md).
 
 ## Paged pictures
 

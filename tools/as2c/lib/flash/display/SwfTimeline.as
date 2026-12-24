@@ -3,6 +3,15 @@
 // SymbolClass table and hooks attach into Sprite's constructor: a game without a timeline links none of this.
 package flash.display
 {
+	import flash.filters.BevelFilter;
+	import flash.filters.BitmapFilter;
+	import flash.filters.BlurFilter;
+	import flash.filters.ColorMatrixFilter;
+	import flash.filters.ConvolutionFilter;
+	import flash.filters.DropShadowFilter;
+	import flash.filters.GlowFilter;
+	import flash.filters.GradientBevelFilter;
+	import flash.filters.GradientGlowFilter;
 	import flash.geom.ColorTransform;
 	import flash.media.Sound;
 	import flash.media.SoundBackend;
@@ -305,6 +314,8 @@ package flash.display
 				o.blendMode = BLEND_MODES[e.blend];
 			if (e.hidden)
 				o.visible = false;
+			if (e.filters != null)
+				o.filters = ownFilters(e.filters);
 		}
 
 		public static function moveOn(o:DisplayObject, before:SwfPlace, e:SwfPlace):void
@@ -320,6 +331,62 @@ package flash.display
 				o.blendMode = BLEND_MODES[e.blend];
 			if (e.hidden != before.hidden)
 				o.visible = !e.hidden;
+			if (e.filters != before.filters)
+				o.filters = ownFilters(e.filters);
+		}
+
+		// an object's own copies: a program may change them (o.filters[0].blurX)
+		private static function ownFilters(filters:Array):Array
+		{
+			var out:Array = [];
+			for (var i:int = 0; filters != null && i < filters.length; i++)
+				out.push((filters[i] as BitmapFilter).clone());
+			return out;
+		}
+
+		private static var _filterSets:Object; // the filters read so far, by their bytes: a clip that moves under the same
+		// glow has it in each of its places, and one that stays the same is not set again (moveOn)
+
+		private static function readFilters(data:ByteArray):Array
+		{
+			var n:int = data.readUnsignedByte(), key:String = String(n);
+			var out:Array = [];
+			for (var i:int = 0; i < n; i++) {
+				var kind:int = data.readUnsignedByte(), quality:int = data.readUnsignedByte(), flags:int = data.readUnsignedByte();
+				var colors:int = data.readUnsignedByte(), numbers:int = data.readUnsignedByte(), k:int;
+				var color:Array = [], alpha:Array = [], ratio:Array = [], v:Array = [];
+				for (k = 0; k < colors; k++) {
+					color.push(data.readUnsignedInt());
+					alpha.push(data.readFloat());
+					ratio.push(data.readUnsignedByte());
+				}
+				for (k = 0; k < numbers; k++)
+					v.push(data.readFloat());
+				key += "|" + [kind, quality, flags, color, alpha, ratio, v].join(";");
+				var inner:Boolean = (flags & 1) != 0, knockout:Boolean = (flags & 2) != 0;
+				var type:String = (flags & 8) != 0 ? "full" : (inner ? "inner" : "outer");
+				if (kind == 0)
+					out.push(new DropShadowFilter(v[0], v[1], color[0], alpha[0], v[2], v[3], v[4], quality, inner, knockout, (flags & 4) != 0));
+				else if (kind == 1)
+					out.push(new BlurFilter(v[0], v[1], quality));
+				else if (kind == 2)
+					out.push(new GlowFilter(color[0], alpha[0], v[0], v[1], v[2], quality, inner, knockout));
+				else if (kind == 3)
+					out.push(new BevelFilter(v[0], v[1], color[0], alpha[0], color[1], alpha[1], v[2], v[3], v[4], quality, type, knockout));
+				else if (kind == 4)
+					out.push(new GradientGlowFilter(v[0], v[1], color, alpha, ratio, v[2], v[3], v[4], quality, type, knockout));
+				else if (kind == 5)
+					out.push(new ConvolutionFilter(v[0], v[1], v.slice(4), v[2], v[3], (flags & 2) != 0, inner, color[0], alpha[0]));
+				else if (kind == 6)
+					out.push(new ColorMatrixFilter(v));
+				else if (kind == 7)
+					out.push(new GradientBevelFilter(v[0], v[1], color, alpha, ratio, v[2], v[3], v[4], quality, type, knockout));
+			}
+			if (_filterSets == null)
+				_filterSets = {}; // (not where it is declared: see _folders)
+			if (_filterSets[key] == null)
+				_filterSets[key] = out;
+			return _filterSets[key];
 		}
 
 		// (they were compared as texts: 16 numbers written out for every object that fades, a few milliseconds a frame)
@@ -541,6 +608,8 @@ package flash.display
 				if (flags & 8)
 					e.blend = data.readUnsignedByte();
 				e.hidden = (flags & 16) != 0;
+				if (flags & 32)
+					e.filters = readFilters(data);
 				out.push(e);
 			}
 			return out;

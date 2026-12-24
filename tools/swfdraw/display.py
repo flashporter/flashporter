@@ -43,6 +43,7 @@ class Placed:
     blend: int = 0           # PlaceObject3's blend mode (0 and 1: normal)
     blend_set: bool = False
     ratio: int | None = None
+    filters: tuple = ()      # swf.Filter: read for tools/swftimeline, not drawn here
 
 
 @dataclass
@@ -97,7 +98,7 @@ def _tag(tag, dl, n, errors):
     elif code == 26:  # PlaceObject2
         c = _cur(tag)
         f = c.u8()
-        rec = Placed(0, c.u16(), placed_frame=n)
+        rec = Placed(0, c.u16(), placed_frame=n, filters=None)
         rec.char = c.u16() if f & 0x02 else None
         rec.matrix = read_matrix(c) if f & 0x04 else None
         rec.cxform = cxform(*read_cxform(c, True)) if f & 0x08 else None
@@ -110,7 +111,7 @@ def _tag(tag, dl, n, errors):
     elif code == 70:  # PlaceObject3
         c = _cur(tag)
         f = c.u16()
-        rec = Placed(0, c.u16(), placed_frame=n)
+        rec = Placed(0, c.u16(), placed_frame=n, filters=None)
         if f & 0x0800 or (f & 0x1000 and not (f & 2)):  # class name
             c.cstr()
         rec.char = c.u16() if f & 0x0002 else None
@@ -122,8 +123,8 @@ def _tag(tag, dl, n, errors):
             rec.name = c.cstr()
         rec.clip_depth = c.u16() if f & 0x0040 else None
         if f & 0x0100:
-            from swf import skip_filters
-            skip_filters(c)
+            from swf import filter_list
+            rec.filters = filter_list(c)
         if f & 0x0200:  # blend mode
             rec.blend = c.u8()
             rec.blend_set = True
@@ -157,6 +158,7 @@ def _place(dl, rec):
     rec.matrix = IDENTITY if rec.matrix is None else rec.matrix
     rec.cxform = IDENTITY_CX if rec.cxform is None else rec.cxform
     rec.clip_depth = 0 if rec.clip_depth is None else rec.clip_depth
+    rec.filters = rec.filters or ()
     dl[rec.depth] = rec  # hidden placements stay so a later HasVisible=1 Move can show them
 
 
@@ -177,6 +179,8 @@ def _move(dl, rec, move, errors):
             old.clip_depth = rec.clip_depth
         if rec.blend_set:
             old.blend = rec.blend
+        if rec.filters is not None:
+            old.filters = rec.filters
         if rec.name:
             old.name = rec.name
         if rec.visible_set:

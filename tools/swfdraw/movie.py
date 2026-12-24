@@ -19,7 +19,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avm1"))
 
-from swf import decompress, skip_filters, tag_stream, unpremultiply  # noqa: E402
+from swf import decompress, filter_list, tag_stream, unpremultiply  # noqa: E402
 
 import output  # noqa: E402
 import shape  # noqa: E402
@@ -53,6 +53,7 @@ class Movie:
     exports: dict = field(default_factory=dict)     # id -> name
     unsupported: dict = field(default_factory=dict)  # id -> why
     buttons: dict = field(default_factory=dict)     # id -> [(state, char id, depth, matrix, cxform)]
+    button_looks: dict = field(default_factory=dict)  # id -> {number of a record above: (filters, blend mode)} of those with any
     button_cx: dict = field(default_factory=dict)   # id -> cxform of DefineButtonCxform
     tag_bounds: dict = field(default_factory=dict)  # id -> RECT of an unsupported tag
     errors: list = field(default_factory=list)      # (place, message)
@@ -163,7 +164,7 @@ def _define(m, t, place, depth):
     elif code in (7, 34) and len(b) >= 2:  # DefineButton / 2: its records, drawn in display.py
         bid = struct.unpack_from("<H", b, 0)[0]
         try:
-            m.buttons[bid] = _button_records(code, b)
+            m.buttons[bid] = _button_records(code, b, m.button_looks.setdefault(bid, {}))
         except Exception as e:
             m.unsupported[bid] = "%s: %s" % (_tag_name(code), e)
             raise
@@ -188,10 +189,10 @@ def _tag_name(code):
     return swf.TAG_NAMES.get(code, "Tag%d" % code)
 
 
-def _button_records(code, b):
+def _button_records(code, b, looks):
     """[(state, character id, depth, matrix, cxform)] of a DefineButton/2: the
     state flags byte (1 up, 2 over, 4 down, 8 hit test), the character and its
-    placement. The actions after the visual records are not read."""
+    placement; its filters and blend mode go into looks. The actions after the visual records are not read."""
     c = Cursor(b)
     c.u16()
     if code == 34:
@@ -207,10 +208,10 @@ def _button_records(code, b):
         mat = read_matrix(c)
         # DefineButton2 records carry CXFORMWITHALPHA; DefineButton's have none
         cx = cxform(*read_cxform(c, True)) if code == 34 else IDENTITY_CX
-        if code == 34 and state & 0x10:
-            skip_filters(c)
-        if code == 34 and state & 0x20:  # blend mode
-            c.u8()
+        filters = filter_list(c) if code == 34 and state & 0x10 else ()
+        blend = c.u8() if code == 34 and state & 0x20 else 0
+        if filters or blend > 1:
+            looks[len(out)] = (filters, blend)
         out.append((state, ch, place_depth, mat, cx))
     return out
 
