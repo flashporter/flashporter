@@ -6974,7 +6974,8 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 					C3D_TexEnvOpRgb(m5, GPU_TEVOP_RGB_ONE_MINUS_SRC_COLOR, 0, 0);
 					C3D_TexEnvFunc(m5, C3D_Both, GPU_REPLACE);
 					C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_DST_COLOR, GPU_ZERO, GPU_DST_COLOR, GPU_ZERO);
-					C3D_DepthTest(hasDepth, s3d_cmp(c->depthCompare), (GPU_WRITEMASK)(c->colorMask & 0x0F));
+					/* exactly on the first pass: where that wrote its depth, LESS would let nothing of the shadow through */
+					C3D_DepthTest(hasDepth, c->depthMask ? GPU_EQUAL : s3d_cmp(c->depthCompare), (GPU_WRITEMASK)(c->colorMask & 0x0F));
 					s3d_emit_draw(c);
 					C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, s3d_blend_fac(c->blendSrc), s3d_blend_fac(c->blendDst),
 						s3d_blend_fac(c->blendSrc), s3d_blend_fac(c->blendDst));
