@@ -6374,6 +6374,9 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 			}
 			if (bits != 0) {
 				uint32_t clearDepth = (c->clearDepth & 0xFFFFFFu) | (((uint32_t)c->clearStencil & 0xFFu) << 24);
+				if (fb->depthFmt == GPU_RB_DEPTH16) {
+					clearDepth = c->clearDepth >> 8; /* a texture's depth: the fill takes the low 16 bits (0.5 cleared to 1) */
+				}
 				C3D_FrameBufClear(fb, bits, c->clearColor, clearDepth);
 			}
 			continue;
