@@ -6107,8 +6107,21 @@ static Any clip_hit(Avm1 *vm, Any clip, int argc, const Any *args)
 		static As3DynSite objTest;
 		return other.tag == ANY_T_OBJ ? dyn_callv_site(&objTest, AS3_SCOPE_ALL, d, "hitTestObject", 1, &other) : any_bool(false);
 	}
+	/* the point is in _root's space, not the Stage's as the documentation says (Flash 32: avm1_hittest_shape_stale_matrix of
+	   SWFRecomp-CC; IsaacRecomp met it as blood that hurt far from where it lay): _root moved or scaled moves it too */
+	Any top = clip;
+	int guard = 0;
+	for (Any up = Dict_gets(clip.u.p, "_parent"); is_dict(up) && guard++ < 1000; up = Dict_gets(up.u.p, "_parent")) {
+		top = up;
+	}
+	Number x = any_to_num(args[0]), y = any_to_num(args[1]);
+	Any root = display_of(top);
+	if (!isfinite(x) || !isfinite(y) || (root.tag == ANY_T_OBJ && !display_point(root, "localToGlobal", &x, &y))) {
+		return any_bool(false);
+	}
+	Any at[] = {any_num(x), any_num(y), any_bool(argc > 2 && any_to_bool(args[2]))};
 	static As3DynSite pointTest;
-	return dyn_callv_site(&pointTest, AS3_SCOPE_ALL, d, "hitTestPoint", argc > 3 ? 3 : argc, args);
+	return dyn_callv_site(&pointTest, AS3_SCOPE_ALL, d, "hitTestPoint", 3, at);
 }
 
 static Any clip_next_depth(Avm1 *vm, Any clip, int argc, const Any *args)
