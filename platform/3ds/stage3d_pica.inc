@@ -208,7 +208,9 @@ typedef struct {
 	uint64_t hash;
 	int byteLen;
 	uint8_t *bytes;
+	uint32_t lastFrame; /* renderFrame it was last asked for in */
 	DVLB_s *dvlb;
+	u32 *binary; /* the shader binary: dvlb points into it, DVLB_Free leaves it */
 	shaderProgram_s prog;
 	uint8_t attrMask;
 	uint8_t varyMask;
@@ -1637,6 +1639,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	shaderProgramInit(&out->prog);
 	shaderProgramSetVsh(&out->prog, &dvlb->DVLE[0]);
 	out->dvlb = dvlb;
+	out->binary = heapBin;
 	out->attrMask = attrMask;
 	out->varyMask = varyMask;
 	out->maxConst = maxConst;
@@ -1672,6 +1675,30 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 }
 
 static uint8_t s3dVProgMap[256];
+
+static bool s3d_vprog_queued(const S3DVProg *p); /* a recorded draw of this frame uses it (below the queue) */
+
+/* the place of the program not used for longest, emptied; -1: this frame's draws use every one */
+static int s3d_vprog_drop(void)
+{
+	int old = -1;
+	for (int i = 0; i < S3D_MAX_PROGS; i++) {
+		if ((old < 0 || renderFrame - s3dVProgs[i].lastFrame > renderFrame - s3dVProgs[old].lastFrame) && !s3d_vprog_queued(&s3dVProgs[i])) {
+			old = i;
+		}
+	}
+	if (old < 0) {
+		return -1;
+	}
+	S3DVProg *p = &s3dVProgs[old];
+	if (p->valid) {
+		shaderProgramFree(&p->prog);
+		DVLB_Free(p->dvlb);
+		free(p->binary);
+	}
+	free(p->bytes);
+	return old;
+}
 
 static uint64_t s3d_bytes_hash_cached(const As3Bytes *bytes)
 {
@@ -1722,6 +1749,7 @@ static S3DVProg *s3d_get_vprog_h(As3Bytes *bytes, uint64_t h, uint8_t texVary, u
 		S3DVProg *mp = &s3dVProgs[(int)s3dVProgMap[ms] - 1];
 		if (mp->used && mp->hash == h && mp->byteLen == (int)bytes->length &&
 			mp->texVary == texVary && mp->flags == flags) {
+			mp->lastFrame = renderFrame;
 			return mp->valid ? mp : NULL;
 		}
 	}
@@ -1731,6 +1759,7 @@ static S3DVProg *s3d_get_vprog_h(As3Bytes *bytes, uint64_t h, uint8_t texVary, u
 			p->texVary == texVary && p->flags == flags &&
 			memcmp(p->bytes, bytes->data, (size_t)p->byteLen) == 0) {
 			s3dVProgMap[ms] = (uint8_t)(i + 1);
+			p->lastFrame = renderFrame;
 			return p->valid ? p : NULL;
 		}
 	}
@@ -1742,17 +1771,23 @@ static S3DVProg *s3d_get_vprog_h(As3Bytes *bytes, uint64_t h, uint8_t texVary, u
 		}
 	}
 	if (slot < 0) {
-		slot = 0;
-		if (s3dVProgs[slot].valid) {
-			shaderProgramFree(&s3dVProgs[slot].prog);
-			DVLB_Free(s3dVProgs[slot].dvlb);
+		/* always the first place before: the draws recorded with its program were drawn with the new one, and two programs
+		   past the last place took it from each other in every frame, each time compiled again */
+		slot = s3d_vprog_drop();
+		if (slot < 0) {
+			static bool noted;
+			if (!noted) {
+				noted = true;
+				pica_note("Stage3D PICA: more than %d vertex programs in a frame; the CPU draws the rest", S3D_MAX_PROGS);
+			}
+			return NULL;
 		}
-		free(s3dVProgs[slot].bytes);
 		memset(s3dVProgMap, 0, sizeof s3dVProgMap);
 	}
 	S3DVProg *p = &s3dVProgs[slot];
 	memset(p, 0, sizeof *p);
 	p->used = true;
+	p->lastFrame = renderFrame;
 	p->hash = h;
 	p->byteLen = (int)bytes->length;
 	p->bytes = malloc((size_t)p->byteLen);
@@ -5688,6 +5723,17 @@ static bool s3dCmdFullWarned;
 static S3DCmd *s3d_cmd_at(int i)
 {
 	return &s3dCmdBlocks[i / S3D_MAX_CMDS][i % S3D_MAX_CMDS];
+}
+
+static bool s3d_vprog_queued(const S3DVProg *p)
+{
+	for (int i = 0; i < s3dCmdCount; i++) {
+		const S3DCmd *c = s3d_cmd_at(i);
+		if (c->vprog == p || c->vprogShadow2 == p || c->vprogEnvBlend == p) {
+			return true;
+		}
+	}
+	return false;
 }
 
 /* room for `extra` more commands. A back buffer command asks for 1, an RTT one for 32 (RTT commands leave the last places to
