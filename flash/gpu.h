@@ -307,8 +307,8 @@ void Gpu_filterDone(BitmapData *owner);
 void Gpu_filterFree(BitmapData *bd);
 void Gpu_filterSource(BitmapData *bd);
 /* filtered rectangle w x h (top-left of the surface: it is rounded up to a capacity bucket and reused) */
-bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, int32_t rx, int32_t ry, int32_t passes);
-bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, int32_t rx, int32_t ry, int32_t passes,
+bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, Number blurX, Number blurY, int32_t passes);
+bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, Number blurX, Number blurY, int32_t passes,
 	int32_t ox, int32_t oy, Number scale, bool inner, bool knockout, bool hideObject);
 bool Gpu_drawsInto(const BitmapData *self); /* a copy into it may become a command: the screen, a surface, a canvas of the stage */
 /* a copy like the last recorded one becomes a piece of that command (flash/gpu.c); false: the usual way */

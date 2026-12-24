@@ -662,7 +662,7 @@ static inline uint32_t filter_over(uint32_t src, uint32_t dst)
 	return (oa << 24) | (r << 16) | (g << 8) | b;
 }
 
-/* division by 2r+1 is the same for every pixel of a pass: a multiply and a shift, as the
+/* division by the window's width is the same for every pixel of a pass: a multiply and a shift, as the
    console has no divide instruction (a runtime division in the inner loop was the filter's cost) */
 static inline uint64_t div_recip32(int32_t div)
 {
@@ -705,494 +705,244 @@ static const uint8_t *blur_div_table(int32_t div)
 	return blur_div_lut[slot];
 }
 
-static void box_blur_u8_h(uint8_t *dst, const uint8_t *src, int32_t w, int32_t h, int32_t r)
+/* The window of one pass of Flash's box blur of width b, along one axis: the 2 * full + 1 taps in the middle count whole, the
+   next one on each side counts in part, so an even width has two half taps at its ends (blurX 4: 1/2 1 1 1 1/2, over 4; the
+   box of 5 equal taps there made every blur wider and dimmer, 2026-12-24). b <= 1 blurs nothing. After Box.of and FixedBox in
+   swf2es's packages/native/src/render/blur.zig (bebcb2eb0, Apache-2.0: docs/SWF2ES_LICENSE.txt), whose values are those
+   recorded in Adobe AIR; written again for this file in C with integer weights.
+   The weights are whole / div and edge / div. */
+typedef struct {
+	int32_t full;
+	uint32_t whole, edge, div;
+} BlurBox;
+
+static BlurBox blur_box(Number b)
 {
-	int32_t div = 2 * r + 1;
-	const uint8_t *lut = blur_div_table(div);
-	if (lut != NULL) {
-		for (int32_t y = 0; y < h; y++) {
-			const uint8_t *row = src + (size_t)y * (size_t)w;
-			uint8_t *out = dst + (size_t)y * (size_t)w;
-			uint32_t sum = 0;
-			for (int32_t k = -r; k <= r; k++) {
-				int32_t x = k < 0 ? 0 : (k >= w ? w - 1 : k);
-				sum += row[x];
-			}
-			for (int32_t x = 0; x < w; x++) {
-				out[x] = lut[sum];
-				int32_t o = x - r;
-				int32_t i = x + r + 1;
-				if (o < 0) {
-					o = 0;
-				}
-				if (i >= w) {
-					i = w - 1;
-				}
-				sum += (uint32_t)row[i] - (uint32_t)row[o];
-			}
-		}
-		return;
+	BlurBox box = {0, 0, 0, 0};
+	if (!(b > 1)) {
+		return box; /* (NaN too) */
 	}
-	uint64_t recip = div_recip32(div);
+	if (b > 255) {
+		b = 255; /* Flash's largest */
+	}
+	double half = (double)b * 0.5;
+	box.full = (int32_t)(half - 0.5);
+	double part = half - box.full - 0.5;
+	uint32_t unit = b < 16 ? 256 : b < 64 ? 64 : 16; /* a sum times div stays below 2^32: div_by_recip is exact */
+	box.edge = (uint32_t)(part * unit + 0.5);
+	box.whole = unit;
+	while ((box.whole & 1) == 0 && (box.edge & 1) == 0) {
+		box.whole >>= 1;
+		box.edge >>= 1;
+	}
+	box.div = box.whole * (uint32_t)(2 * box.full + 1) + 2 * box.edge;
+	return box;
+}
+
+static inline int32_t blur_at(int32_t i, int32_t n)
+{
+	return i < 0 ? 0 : i >= n ? n - 1 : i;
+}
+
+static inline uint32_t blur_div(uint32_t sum, const uint8_t *lut, uint64_t recip)
+{
+	return lut != NULL ? lut[sum] : div_by_recip(sum, recip);
+}
+
+/* Moving one pixel adds the far tap to the sum and takes the first whole one out, which becomes the near tap. Each loop is
+   compiled for the odd widths (whole 1, edge 0), the even ones (2, 1) and the rest: BLUR_FOR_BOX. */
+#define BLUR_FOR_BOX(loop, ...) \
+	do { \
+		if (box.edge == 0) { \
+			loop(__VA_ARGS__, 1, 0); \
+		} else if (box.whole == 2) { \
+			loop(__VA_ARGS__, 2, 1); \
+		} else { \
+			loop(__VA_ARGS__, box.whole, box.edge); \
+		} \
+	} while (0)
+
+static inline void blur_u8_h_loop(uint8_t *dst, const uint8_t *src, int32_t w, int32_t h, int32_t f, const uint8_t *lut,
+	uint64_t recip, uint32_t whole, uint32_t edge)
+{
 	for (int32_t y = 0; y < h; y++) {
 		const uint8_t *row = src + (size_t)y * (size_t)w;
 		uint8_t *out = dst + (size_t)y * (size_t)w;
-		uint32_t sum = 0;
-		for (int32_t k = -r; k <= r; k++) {
-			int32_t x = k < 0 ? 0 : (k >= w ? w - 1 : k);
-			sum += row[x];
+		uint32_t sum = 0, near = row[0], far = row[blur_at(f + 1, w)];
+		for (int32_t k = -f; k <= f; k++) {
+			sum += row[blur_at(k, w)];
 		}
 		for (int32_t x = 0; x < w; x++) {
-			out[x] = (uint8_t)div_by_recip(sum, recip);
-			int32_t o = x - r;
-			int32_t i = x + r + 1;
-			if (o < 0) {
-				o = 0;
-			}
-			if (i >= w) {
-				i = w - 1;
-			}
-			sum += (uint32_t)row[i] - (uint32_t)row[o];
+			out[x] = (uint8_t)blur_div(whole * sum + edge * (near + far), lut, recip);
+			near = row[blur_at(x - f, w)];
+			sum += far - near;
+			far = row[blur_at(x + f + 2, w)];
 		}
 	}
 }
 
-static void box_blur_u8_v(uint8_t *dst, const uint8_t *src, int32_t w, int32_t h, int32_t r)
+static void box_blur_u8_h(uint8_t *dst, const uint8_t *src, int32_t w, int32_t h, BlurBox box)
 {
-	int32_t div = 2 * r + 1;
-	const uint8_t *lut = blur_div_table(div);
-	if (lut != NULL) {
-		uint32_t *acc = (uint32_t *)malloc((size_t)w * sizeof(uint32_t));
-		if (acc == NULL) {
-			for (int32_t x = 0; x < w; x++) {
-				uint32_t sum = 0;
-				for (int32_t k = -r; k <= r; k++) {
-					int32_t y = k < 0 ? 0 : (k >= h ? h - 1 : k);
-					sum += src[(size_t)y * (size_t)w + (size_t)x];
-				}
-				for (int32_t y = 0; y < h; y++) {
-					dst[(size_t)y * (size_t)w + (size_t)x] = lut[sum];
-					int32_t o = y - r;
-					int32_t i = y + r + 1;
-					if (o < 0) {
-						o = 0;
-					}
-					if (i >= h) {
-						i = h - 1;
-					}
-					sum += (uint32_t)src[(size_t)i * (size_t)w + (size_t)x] - (uint32_t)src[(size_t)o * (size_t)w + (size_t)x];
-				}
-			}
-			return;
-		}
-		memset(acc, 0, (size_t)w * sizeof(uint32_t));
-		for (int32_t k = -r; k <= r; k++) {
-			int32_t y = k < 0 ? 0 : (k >= h ? h - 1 : k);
-			const uint8_t *row = src + (size_t)y * (size_t)w;
-			for (int32_t x = 0; x < w; x++) {
-				acc[x] += row[x];
-			}
-		}
-		for (int32_t y = 0; y < h; y++) {
-			uint8_t *out = dst + (size_t)y * (size_t)w;
-			for (int32_t x = 0; x < w; x++) {
-				out[x] = lut[acc[x]];
-			}
-			int32_t o = y - r;
-			int32_t i = y + r + 1;
-			if (o < 0) {
-				o = 0;
-			}
-			if (i >= h) {
-				i = h - 1;
-			}
-			const uint8_t *orow = src + (size_t)o * (size_t)w;
-			const uint8_t *irow = src + (size_t)i * (size_t)w;
-			for (int32_t x = 0; x < w; x++) {
-				acc[x] += (uint32_t)irow[x] - (uint32_t)orow[x];
-			}
-		}
-		free(acc);
-		return;
-	}
-	uint64_t recip = div_recip32(div);
-	/* rows in order: one running sum per column (striding down a column missed the cache) */
-	uint32_t *acc = (uint32_t *)malloc((size_t)w * sizeof(uint32_t));
-	if (acc == NULL) {
-		for (int32_t x = 0; x < w; x++) {
-			uint32_t sum = 0;
-			for (int32_t k = -r; k <= r; k++) {
-				int32_t y = k < 0 ? 0 : (k >= h ? h - 1 : k);
-				sum += src[(size_t)y * (size_t)w + (size_t)x];
-			}
-			for (int32_t y = 0; y < h; y++) {
-				dst[(size_t)y * (size_t)w + (size_t)x] = (uint8_t)div_by_recip(sum, recip);
-				int32_t o = y - r;
-				int32_t i = y + r + 1;
-				if (o < 0) {
-					o = 0;
-				}
-				if (i >= h) {
-					i = h - 1;
-				}
-				sum += (uint32_t)src[(size_t)i * (size_t)w + (size_t)x] - (uint32_t)src[(size_t)o * (size_t)w + (size_t)x];
-			}
-		}
-		return;
-	}
-	memset(acc, 0, (size_t)w * sizeof(uint32_t));
-	for (int32_t k = -r; k <= r; k++) {
-		int32_t y = k < 0 ? 0 : (k >= h ? h - 1 : k);
-		const uint8_t *row = src + (size_t)y * (size_t)w;
-		for (int32_t x = 0; x < w; x++) {
+	const uint8_t *lut = blur_div_table((int32_t)box.div);
+	uint64_t recip = div_recip32((int32_t)box.div);
+	BLUR_FOR_BOX(blur_u8_h_loop, dst, src, w, h, box.full, lut, recip);
+}
+
+/* The columns' sums, one per column and channel: rows in order (striding down a column missed the cache). Without room for
+   them the picture goes in strips of columns that fit here. */
+#define BLUR_STRIP 32
+
+static inline void blur_u8_v_loop(uint8_t *dst, const uint8_t *src, uint32_t *acc, int32_t w, int32_t x0, int32_t x1, int32_t h,
+	int32_t f, const uint8_t *lut, uint64_t recip, uint32_t whole, uint32_t edge)
+{
+	int32_t n = x1 - x0;
+	memset(acc, 0, (size_t)n * sizeof(uint32_t));
+	src += x0;
+	dst += x0;
+	for (int32_t k = -f; k <= f; k++) {
+		const uint8_t *row = src + (size_t)blur_at(k, h) * (size_t)w;
+		for (int32_t x = 0; x < n; x++) {
 			acc[x] += row[x];
 		}
 	}
 	for (int32_t y = 0; y < h; y++) {
 		uint8_t *out = dst + (size_t)y * (size_t)w;
-		for (int32_t x = 0; x < w; x++) {
-			out[x] = (uint8_t)div_by_recip(acc[x], recip);
+		const uint8_t *near = src + (size_t)blur_at(y - f - 1, h) * (size_t)w;
+		const uint8_t *far = src + (size_t)blur_at(y + f + 1, h) * (size_t)w;
+		const uint8_t *gone = src + (size_t)blur_at(y - f, h) * (size_t)w;
+		for (int32_t x = 0; x < n; x++) {
+			uint32_t in = far[x];
+			out[x] = (uint8_t)blur_div(whole * acc[x] + edge * (near[x] + in), lut, recip);
+			acc[x] += in - gone[x];
 		}
-		int32_t o = y - r;
-		int32_t i = y + r + 1;
-		if (o < 0) {
-			o = 0;
-		}
-		if (i >= h) {
-			i = h - 1;
-		}
-		const uint8_t *orow = src + (size_t)o * (size_t)w;
-		const uint8_t *irow = src + (size_t)i * (size_t)w;
-		for (int32_t x = 0; x < w; x++) {
-			acc[x] += (uint32_t)irow[x] - (uint32_t)orow[x];
-		}
+	}
+}
+
+static void box_blur_u8_v(uint8_t *dst, const uint8_t *src, int32_t w, int32_t h, BlurBox box)
+{
+	const uint8_t *lut = blur_div_table((int32_t)box.div);
+	uint64_t recip = div_recip32((int32_t)box.div);
+	uint32_t strip[BLUR_STRIP];
+	uint32_t *acc = (uint32_t *)malloc((size_t)w * sizeof(uint32_t));
+	int32_t step = acc != NULL ? w : BLUR_STRIP;
+	for (int32_t x = 0; x < w; x += step) {
+		BLUR_FOR_BOX(blur_u8_v_loop, dst, src, acc != NULL ? acc : strip, w, x, x + step < w ? x + step : w, h, box.full, lut, recip);
 	}
 	free(acc);
 }
 
-static void box_blur_argb_h_wide(uint32_t *dst, const uint32_t *src, int32_t w, int32_t h, int32_t r)
+/* Two channels in one 32-bit sum: R in bits 16..31 with B in bits 0..15, and A in bits 16..31 with G in bits 0..15. A 16-bit lane
+   holds 255 * div for a div up to 257; a wider window takes one sum a channel. */
+#define BLUR_LANES 0x00FF00FFu
+#define BLUR_LANES_DIV 257
+
+static inline void blur_argb_h_loop(uint32_t *dst, const uint32_t *src, int32_t w, int32_t h, int32_t f, const uint8_t *lut,
+	uint64_t recip, uint32_t whole, uint32_t edge)
 {
-	int32_t div = 2 * r + 1;
-	uint64_t recip = div_recip32(div);
 	for (int32_t y = 0; y < h; y++) {
 		const uint32_t *row = src + (size_t)y * (size_t)w;
 		uint32_t *out = dst + (size_t)y * (size_t)w;
-		uint32_t sa = 0, sr = 0, sg = 0, sb = 0;
-		for (int32_t k = -r; k <= r; k++) {
-			int32_t x = k < 0 ? 0 : (k >= w ? w - 1 : k);
-			uint32_t c = row[x];
-			sa += c >> 24;
-			sr += (c >> 16) & 255;
-			sg += (c >> 8) & 255;
-			sb += c & 255;
+		uint32_t srb = 0, sag = 0, near = row[0], far = row[blur_at(f + 1, w)];
+		for (int32_t k = -f; k <= f; k++) {
+			uint32_t c = row[blur_at(k, w)];
+			srb += c & BLUR_LANES;
+			sag += (c >> 8) & BLUR_LANES;
 		}
 		for (int32_t x = 0; x < w; x++) {
-			out[x] = (div_by_recip(sa, recip) << 24) | (div_by_recip(sr, recip) << 16) |
-				(div_by_recip(sg, recip) << 8) | div_by_recip(sb, recip);
-			int32_t o = x - r;
-			int32_t i = x + r + 1;
-			if (o < 0) {
-				o = 0;
-			}
-			if (i >= w) {
-				i = w - 1;
-			}
-			uint32_t oc = row[o], ic = row[i];
-			sa += (ic >> 24) - (oc >> 24);
-			sr += ((ic >> 16) & 255) - ((oc >> 16) & 255);
-			sg += ((ic >> 8) & 255) - ((oc >> 8) & 255);
-			sb += (ic & 255) - (oc & 255);
+			uint32_t frb = far & BLUR_LANES, fag = (far >> 8) & BLUR_LANES;
+			uint32_t rb = whole * srb + edge * ((near & BLUR_LANES) + frb), ag = whole * sag + edge * (((near >> 8) & BLUR_LANES) + fag);
+			out[x] = (blur_div(ag >> 16, lut, recip) << 24) | (blur_div(rb >> 16, lut, recip) << 16) |
+				(blur_div(ag & 0xFFFF, lut, recip) << 8) | blur_div(rb & 0xFFFF, lut, recip);
+			near = row[blur_at(x - f, w)];
+			srb += frb - (near & BLUR_LANES);
+			sag += fag - ((near >> 8) & BLUR_LANES);
+			far = row[blur_at(x + f + 2, w)];
 		}
 	}
 }
 
-static void box_blur_argb_v_wide(uint32_t *dst, const uint32_t *src, int32_t w, int32_t h, int32_t r)
+static inline void blur_argb_v_loop(uint32_t *dst, const uint32_t *src, uint32_t *acc, int32_t w, int32_t x0, int32_t x1, int32_t h,
+	int32_t f, const uint8_t *lut, uint64_t recip, uint32_t whole, uint32_t edge)
 {
-	int32_t div = 2 * r + 1;
-	uint64_t recip = div_recip32(div);
-	uint32_t *acc = (uint32_t *)malloc((size_t)w * 4 * sizeof(uint32_t));
-	if (acc == NULL) {
-		for (int32_t x = 0; x < w; x++) {
-			uint32_t sa = 0, sr = 0, sg = 0, sb = 0;
-			for (int32_t k = -r; k <= r; k++) {
-				int32_t y = k < 0 ? 0 : (k >= h ? h - 1 : k);
-				uint32_t c = src[(size_t)y * (size_t)w + (size_t)x];
-				sa += c >> 24;
-				sr += (c >> 16) & 255;
-				sg += (c >> 8) & 255;
-				sb += c & 255;
-			}
-			for (int32_t y = 0; y < h; y++) {
-				dst[(size_t)y * (size_t)w + (size_t)x] = (div_by_recip(sa, recip) << 24) |
-					(div_by_recip(sr, recip) << 16) | (div_by_recip(sg, recip) << 8) | div_by_recip(sb, recip);
-				int32_t o = y - r;
-				int32_t i = y + r + 1;
-				if (o < 0) {
-					o = 0;
-				}
-				if (i >= h) {
-					i = h - 1;
-				}
-				uint32_t oc = src[(size_t)o * (size_t)w + (size_t)x];
-				uint32_t ic = src[(size_t)i * (size_t)w + (size_t)x];
-				sa += (ic >> 24) - (oc >> 24);
-				sr += ((ic >> 16) & 255) - ((oc >> 16) & 255);
-				sg += ((ic >> 8) & 255) - ((oc >> 8) & 255);
-				sb += (ic & 255) - (oc & 255);
-			}
-		}
-		return;
-	}
-	uint32_t *sa = acc, *sr = acc + w, *sg = acc + 2 * (size_t)w, *sb = acc + 3 * (size_t)w;
-	memset(acc, 0, (size_t)w * 4 * sizeof(uint32_t));
-	for (int32_t k = -r; k <= r; k++) {
-		int32_t y = k < 0 ? 0 : (k >= h ? h - 1 : k);
-		const uint32_t *row = src + (size_t)y * (size_t)w;
-		for (int32_t x = 0; x < w; x++) {
-			uint32_t c = row[x];
-			sa[x] += c >> 24;
-			sr[x] += (c >> 16) & 255;
-			sg[x] += (c >> 8) & 255;
-			sb[x] += c & 255;
+	int32_t n = x1 - x0;
+	uint32_t *srb = acc, *sag = acc + n;
+	memset(acc, 0, (size_t)n * 2 * sizeof(uint32_t));
+	src += x0;
+	dst += x0;
+	for (int32_t k = -f; k <= f; k++) {
+		const uint32_t *row = src + (size_t)blur_at(k, h) * (size_t)w;
+		for (int32_t x = 0; x < n; x++) {
+			srb[x] += row[x] & BLUR_LANES;
+			sag[x] += (row[x] >> 8) & BLUR_LANES;
 		}
 	}
 	for (int32_t y = 0; y < h; y++) {
 		uint32_t *out = dst + (size_t)y * (size_t)w;
-		for (int32_t x = 0; x < w; x++) {
-			out[x] = (div_by_recip(sa[x], recip) << 24) | (div_by_recip(sr[x], recip) << 16) |
-				(div_by_recip(sg[x], recip) << 8) | div_by_recip(sb[x], recip);
-		}
-		int32_t o = y - r;
-		int32_t i = y + r + 1;
-		if (o < 0) {
-			o = 0;
-		}
-		if (i >= h) {
-			i = h - 1;
-		}
-		const uint32_t *orow = src + (size_t)o * (size_t)w;
-		const uint32_t *irow = src + (size_t)i * (size_t)w;
-		for (int32_t x = 0; x < w; x++) {
-			uint32_t oc = orow[x], ic = irow[x];
-			sa[x] += (ic >> 24) - (oc >> 24);
-			sr[x] += ((ic >> 16) & 255) - ((oc >> 16) & 255);
-			sg[x] += ((ic >> 8) & 255) - ((oc >> 8) & 255);
-			sb[x] += (ic & 255) - (oc & 255);
-		}
-	}
-	free(acc);
-}
-
-/* Two channels in one 32-bit sum: R in bits 16..31 with B in bits 0..15, and A in bits 16..31 with G in
-   bits 0..15. A 16-bit lane holds the sum of up to 255 values of 0..255 (65025), so radii up to 127 are
-   exact; the sliding window then adds and removes two channels at once (half the work of the old four sums). */
-static void box_blur_argb_h(uint32_t *dst, const uint32_t *src, int32_t w, int32_t h, int32_t r)
-{
-	if (r > 127) {
-		box_blur_argb_h_wide(dst, src, w, h, r);
-		return;
-	}
-	int32_t div = 2 * r + 1;
-	const uint8_t *lut = blur_div_table(div);
-	const uint32_t lanes = 0x00FF00FFu;
-	if (lut != NULL) {
-		for (int32_t y = 0; y < h; y++) {
-			const uint32_t *row = src + (size_t)y * (size_t)w;
-			uint32_t *out = dst + (size_t)y * (size_t)w;
-			uint32_t srb = 0, sag = 0;
-			for (int32_t k = -r; k <= r; k++) {
-				int32_t x = k < 0 ? 0 : (k >= w ? w - 1 : k);
-				uint32_t c = row[x];
-				srb += c & lanes;
-				sag += (c >> 8) & lanes;
-			}
-			for (int32_t x = 0; x < w; x++) {
-				out[x] = ((uint32_t)lut[sag >> 16] << 24) | ((uint32_t)lut[srb >> 16] << 16) |
-					((uint32_t)lut[sag & 0xFFFFu] << 8) | (uint32_t)lut[srb & 0xFFFFu];
-				int32_t o = x - r;
-				int32_t i = x + r + 1;
-				if (o < 0) {
-					o = 0;
-				}
-				if (i >= w) {
-					i = w - 1;
-				}
-				uint32_t oc = row[o], ic = row[i];
-				srb += (ic & lanes) - (oc & lanes);
-				sag += ((ic >> 8) & lanes) - ((oc >> 8) & lanes);
-			}
-		}
-		return;
-	}
-	uint64_t recip = div_recip32(div);
-	for (int32_t y = 0; y < h; y++) {
-		const uint32_t *row = src + (size_t)y * (size_t)w;
-		uint32_t *out = dst + (size_t)y * (size_t)w;
-		uint32_t srb = 0, sag = 0;
-		for (int32_t k = -r; k <= r; k++) {
-			int32_t x = k < 0 ? 0 : (k >= w ? w - 1 : k);
-			uint32_t c = row[x];
-			srb += c & lanes;
-			sag += (c >> 8) & lanes;
-		}
-		for (int32_t x = 0; x < w; x++) {
-			out[x] = (div_by_recip(sag >> 16, recip) << 24) | (div_by_recip(srb >> 16, recip) << 16) |
-				(div_by_recip(sag & 0xFFFFu, recip) << 8) | div_by_recip(srb & 0xFFFFu, recip);
-			int32_t o = x - r;
-			int32_t i = x + r + 1;
-			if (o < 0) {
-				o = 0;
-			}
-			if (i >= w) {
-				i = w - 1;
-			}
-			uint32_t oc = row[o], ic = row[i];
-			srb += (ic & lanes) - (oc & lanes);
-			sag += ((ic >> 8) & lanes) - ((oc >> 8) & lanes);
+		const uint32_t *near = src + (size_t)blur_at(y - f - 1, h) * (size_t)w;
+		const uint32_t *far = src + (size_t)blur_at(y + f + 1, h) * (size_t)w;
+		const uint32_t *gone = src + (size_t)blur_at(y - f, h) * (size_t)w;
+		for (int32_t x = 0; x < n; x++) {
+			uint32_t lo = edge != 0 ? near[x] : 0, hi = far[x], old = gone[x];
+			uint32_t frb = hi & BLUR_LANES, fag = (hi >> 8) & BLUR_LANES;
+			uint32_t rb = whole * srb[x] + edge * ((lo & BLUR_LANES) + frb), ag = whole * sag[x] + edge * (((lo >> 8) & BLUR_LANES) + fag);
+			out[x] = (blur_div(ag >> 16, lut, recip) << 24) | (blur_div(rb >> 16, lut, recip) << 16) |
+				(blur_div(ag & 0xFFFF, lut, recip) << 8) | blur_div(rb & 0xFFFF, lut, recip);
+			srb[x] += frb - (old & BLUR_LANES);
+			sag[x] += fag - ((old >> 8) & BLUR_LANES);
 		}
 	}
 }
 
-static void box_blur_argb_v(uint32_t *dst, const uint32_t *src, int32_t w, int32_t h, int32_t r)
+/* one channel a time, for the widths whose sums do not fit a lane (those above 128, and the ones with a fraction) */
+static void blur_argb_wide(uint32_t *dst, const uint32_t *src, int32_t lines, int32_t lineStep, int32_t n, int32_t step, BlurBox box)
 {
-	if (r > 127) {
-		box_blur_argb_v_wide(dst, src, w, h, r);
+	uint64_t recip = div_recip32((int32_t)box.div);
+	int32_t f = box.full;
+	for (int32_t j = 0; j < lines; j++) {
+		const uint32_t *row = src + (size_t)j * (size_t)lineStep;
+		uint32_t *out = dst + (size_t)j * (size_t)lineStep;
+		for (int32_t i = 0; i < n; i++) {
+			out[(size_t)i * (size_t)step] = 0;
+		}
+		for (int shift = 0; shift < 32; shift += 8) {
+			uint32_t sum = 0, near = (row[0] >> shift) & 255, far = (row[(size_t)blur_at(f + 1, n) * (size_t)step] >> shift) & 255;
+			for (int32_t k = -f; k <= f; k++) {
+				sum += (row[(size_t)blur_at(k, n) * (size_t)step] >> shift) & 255;
+			}
+			for (int32_t i = 0; i < n; i++) {
+				out[(size_t)i * (size_t)step] |= div_by_recip(box.whole * sum + box.edge * (near + far), recip) << shift;
+				near = (row[(size_t)blur_at(i - f, n) * (size_t)step] >> shift) & 255;
+				sum += far - near;
+				far = (row[(size_t)blur_at(i + f + 2, n) * (size_t)step] >> shift) & 255;
+			}
+		}
+	}
+}
+
+static void box_blur_argb_h(uint32_t *dst, const uint32_t *src, int32_t w, int32_t h, BlurBox box)
+{
+	if (box.div > BLUR_LANES_DIV) {
+		blur_argb_wide(dst, src, h, w, w, 1, box);
 		return;
 	}
-	int32_t div = 2 * r + 1;
-	const uint8_t *lut = blur_div_table(div);
-	const uint32_t lanes = 0x00FF00FFu;
-	if (lut != NULL) {
-		uint32_t *acc = (uint32_t *)malloc((size_t)w * 2 * sizeof(uint32_t));
-		if (acc == NULL) {
-			for (int32_t x = 0; x < w; x++) {
-				uint32_t srb = 0, sag = 0;
-				for (int32_t k = -r; k <= r; k++) {
-					int32_t y = k < 0 ? 0 : (k >= h ? h - 1 : k);
-					uint32_t c = src[(size_t)y * (size_t)w + (size_t)x];
-					srb += c & lanes;
-					sag += (c >> 8) & lanes;
-				}
-				for (int32_t y = 0; y < h; y++) {
-					dst[(size_t)y * (size_t)w + (size_t)x] = ((uint32_t)lut[sag >> 16] << 24) |
-						((uint32_t)lut[srb >> 16] << 16) | ((uint32_t)lut[sag & 0xFFFFu] << 8) | (uint32_t)lut[srb & 0xFFFFu];
-					int32_t o = y - r;
-					int32_t i = y + r + 1;
-					if (o < 0) {
-						o = 0;
-					}
-					if (i >= h) {
-						i = h - 1;
-					}
-					uint32_t oc = src[(size_t)o * (size_t)w + (size_t)x];
-					uint32_t ic = src[(size_t)i * (size_t)w + (size_t)x];
-					srb += (ic & lanes) - (oc & lanes);
-					sag += ((ic >> 8) & lanes) - ((oc >> 8) & lanes);
-				}
-			}
-			return;
-		}
-		uint32_t *srb = acc, *sag = acc + w;
-		memset(acc, 0, (size_t)w * 2 * sizeof(uint32_t));
-		for (int32_t k = -r; k <= r; k++) {
-			int32_t y = k < 0 ? 0 : (k >= h ? h - 1 : k);
-			const uint32_t *row = src + (size_t)y * (size_t)w;
-			for (int32_t x = 0; x < w; x++) {
-				uint32_t c = row[x];
-				srb[x] += c & lanes;
-				sag[x] += (c >> 8) & lanes;
-			}
-		}
-		for (int32_t y = 0; y < h; y++) {
-			uint32_t *out = dst + (size_t)y * (size_t)w;
-			for (int32_t x = 0; x < w; x++) {
-				uint32_t rb = srb[x], ag = sag[x];
-				out[x] = ((uint32_t)lut[ag >> 16] << 24) | ((uint32_t)lut[rb >> 16] << 16) |
-					((uint32_t)lut[ag & 0xFFFFu] << 8) | (uint32_t)lut[rb & 0xFFFFu];
-			}
-			int32_t o = y - r;
-			int32_t i = y + r + 1;
-			if (o < 0) {
-				o = 0;
-			}
-			if (i >= h) {
-				i = h - 1;
-			}
-			const uint32_t *orow = src + (size_t)o * (size_t)w;
-			const uint32_t *irow = src + (size_t)i * (size_t)w;
-			for (int32_t x = 0; x < w; x++) {
-				uint32_t oc = orow[x], ic = irow[x];
-				srb[x] += (ic & lanes) - (oc & lanes);
-				sag[x] += ((ic >> 8) & lanes) - ((oc >> 8) & lanes);
-			}
-		}
-		free(acc);
+	const uint8_t *lut = blur_div_table((int32_t)box.div);
+	uint64_t recip = div_recip32((int32_t)box.div);
+	BLUR_FOR_BOX(blur_argb_h_loop, dst, src, w, h, box.full, lut, recip);
+}
+
+static void box_blur_argb_v(uint32_t *dst, const uint32_t *src, int32_t w, int32_t h, BlurBox box)
+{
+	if (box.div > BLUR_LANES_DIV) {
+		blur_argb_wide(dst, src, w, 1, h, w, box);
 		return;
 	}
-	uint64_t recip = div_recip32(div);
+	const uint8_t *lut = blur_div_table((int32_t)box.div);
+	uint64_t recip = div_recip32((int32_t)box.div);
+	uint32_t strip[2 * BLUR_STRIP];
 	uint32_t *acc = (uint32_t *)malloc((size_t)w * 2 * sizeof(uint32_t));
-	if (acc == NULL) {
-		for (int32_t x = 0; x < w; x++) {
-			uint32_t srb = 0, sag = 0;
-			for (int32_t k = -r; k <= r; k++) {
-				int32_t y = k < 0 ? 0 : (k >= h ? h - 1 : k);
-				uint32_t c = src[(size_t)y * (size_t)w + (size_t)x];
-				srb += c & lanes;
-				sag += (c >> 8) & lanes;
-			}
-			for (int32_t y = 0; y < h; y++) {
-				dst[(size_t)y * (size_t)w + (size_t)x] = (div_by_recip(sag >> 16, recip) << 24) |
-					(div_by_recip(srb >> 16, recip) << 16) | (div_by_recip(sag & 0xFFFFu, recip) << 8) |
-					div_by_recip(srb & 0xFFFFu, recip);
-				int32_t o = y - r;
-				int32_t i = y + r + 1;
-				if (o < 0) {
-					o = 0;
-				}
-				if (i >= h) {
-					i = h - 1;
-				}
-				uint32_t oc = src[(size_t)o * (size_t)w + (size_t)x];
-				uint32_t ic = src[(size_t)i * (size_t)w + (size_t)x];
-				srb += (ic & lanes) - (oc & lanes);
-				sag += ((ic >> 8) & lanes) - ((oc >> 8) & lanes);
-			}
-		}
-		return;
-	}
-	uint32_t *srb = acc, *sag = acc + w;
-	memset(acc, 0, (size_t)w * 2 * sizeof(uint32_t));
-	for (int32_t k = -r; k <= r; k++) {
-		int32_t y = k < 0 ? 0 : (k >= h ? h - 1 : k);
-		const uint32_t *row = src + (size_t)y * (size_t)w;
-		for (int32_t x = 0; x < w; x++) {
-			uint32_t c = row[x];
-			srb[x] += c & lanes;
-			sag[x] += (c >> 8) & lanes;
-		}
-	}
-	for (int32_t y = 0; y < h; y++) {
-		uint32_t *out = dst + (size_t)y * (size_t)w;
-		for (int32_t x = 0; x < w; x++) {
-			uint32_t rb = srb[x], ag = sag[x];
-			out[x] = (div_by_recip(ag >> 16, recip) << 24) | (div_by_recip(rb >> 16, recip) << 16) |
-				(div_by_recip(ag & 0xFFFFu, recip) << 8) | div_by_recip(rb & 0xFFFFu, recip);
-		}
-		int32_t o = y - r;
-		int32_t i = y + r + 1;
-		if (o < 0) {
-			o = 0;
-		}
-		if (i >= h) {
-			i = h - 1;
-		}
-		const uint32_t *orow = src + (size_t)o * (size_t)w;
-		const uint32_t *irow = src + (size_t)i * (size_t)w;
-		for (int32_t x = 0; x < w; x++) {
-			uint32_t oc = orow[x], ic = irow[x];
-			srb[x] += (ic & lanes) - (oc & lanes);
-			sag[x] += ((ic >> 8) & lanes) - ((oc >> 8) & lanes);
-		}
+	int32_t step = acc != NULL ? w : BLUR_STRIP;
+	for (int32_t x = 0; x < w; x += step) {
+		BLUR_FOR_BOX(blur_argb_v_loop, dst, src, acc != NULL ? acc : strip, w, x, x + step < w ? x + step : w, h, box.full, lut, recip);
 	}
 	free(acc);
 }
@@ -1233,11 +983,9 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 		int32_t gsx0 = (int32_t)as3_floor(sourceRect.x), gsy0 = (int32_t)as3_floor(sourceRect.y);
 		int32_t gw = (int32_t)sourceRect.width, gh = (int32_t)sourceRect.height;
 		int32_t gdx0 = (int32_t)as3_floor(destPoint.x), gdy0 = (int32_t)as3_floor(destPoint.y);
-		int32_t grx = blurX > 0 ? (int32_t)(blurX * 0.5) : 0;
-		int32_t gry = blurY > 0 ? (int32_t)(blurY * 0.5) : 0;
 		int32_t gpasses = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
 		if (gsx0 == 0 && gsy0 == 0 && gdx0 == 0 && gdy0 == 0 && gw > 0 && gh > 0 &&
-				gw <= target->width && gh <= target->height && Gpu_filterBlur(target, gw, gh, grx, gry, gpasses)) {
+				gw <= target->width && gh <= target->height && Gpu_filterBlur(target, gw, gh, blurX, blurY, gpasses)) {
 			return;
 		}
 	}
@@ -1255,13 +1003,12 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 	if (w <= 0 || h <= 0) {
 		return;
 	}
-	int32_t rx = blurX > 0 ? (int32_t)(blurX * 0.5) : 0;
-	int32_t ry = blurY > 0 ? (int32_t)(blurY * 0.5) : 0;
+	BlurBox bx = blur_box(blurX), by = blur_box(blurY); /* (div 0: no blur along that axis) */
 	int32_t passes = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
 	bool same = source == target;
 	bool identity = same && sx0 == dx0 && sy0 == dy0;
-	/* no blur radius: the two premultiply loops change nothing but their rounding; do it in one pass with no buffers */
-	if (rx == 0 && ry == 0 && (!same || identity)) {
+	/* no blur: the two premultiply loops change nothing but their rounding; do it in one pass with no buffers */
+	if (bx.div == 0 && by.div == 0 && (!same || identity)) {
 		for (int32_t y = 0; y < h; y++) {
 			int32_t sy = sy0 + y, dy = dy0 + y;
 			if (dy < 0 || dy >= target->height) {
@@ -1342,14 +1089,14 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 	}
 	uint32_t *cur = a, *tmp = b;
 	for (int32_t p = 0; p < passes; p++) {
-		if (rx > 0) {
-			box_blur_argb_h(tmp, cur, w, h, rx);
+		if (bx.div > 0) {
+			box_blur_argb_h(tmp, cur, w, h, bx);
 			uint32_t *sw = cur;
 			cur = tmp;
 			tmp = sw;
 		}
-		if (ry > 0) {
-			box_blur_argb_v(tmp, cur, w, h, ry);
+		if (by.div > 0) {
+			box_blur_argb_v(tmp, cur, w, h, by);
 			uint32_t *sw = cur;
 			cur = tmp;
 			tmp = sw;
@@ -1460,14 +1207,12 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 		if (gsx0 == 0 && gsy0 == 0 && gdx0 == 0 && gdy0 == 0 && gw > 0 && gh > 0 &&
 				gw <= target->width && gh <= target->height) {
 			int32_t gox = (int32_t)as3_floor(dx + 0.5), goy = (int32_t)as3_floor(dy + 0.5);
-			int32_t grx = blurX > 0 ? (int32_t)(blurX * 0.5) : 0;
-			int32_t gry = blurY > 0 ? (int32_t)(blurY * 0.5) : 0;
 			int32_t gpasses = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
 			Number gscale = strength * alpha;
 			if (gscale < 0.0) {
 				gscale = 0.0;
 			}
-			if (Gpu_filterShadow(target, gw, gh, color & 0xFFFFFFu, grx, gry, gpasses, gox, goy, gscale, inner, knockout, hideObject)) {
+			if (Gpu_filterShadow(target, gw, gh, color & 0xFFFFFFu, blurX, blurY, gpasses, gox, goy, gscale, inner, knockout, hideObject)) {
 				return;
 			}
 		}
@@ -1487,8 +1232,7 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 		return;
 	}
 	int32_t ox = (int32_t)as3_floor(dx + 0.5), oy = (int32_t)as3_floor(dy + 0.5);
-	int32_t rx = blurX > 0 ? (int32_t)(blurX * 0.5) : 0;
-	int32_t ry = blurY > 0 ? (int32_t)(blurY * 0.5) : 0;
+	BlurBox bx = blur_box(blurX), by = blur_box(blurY); /* (div 0: no blur along that axis) */
 	int32_t passes = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
 	uint32_t rgb = color & 0xFFFFFFu;
 	float scale = (float)(strength * alpha);
@@ -1504,7 +1248,7 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 	}
 	bool identity = source == target && sx0 == dx0 && sy0 == dy0;
 	/* no blur and no shift, in place: the alpha plane is the source's own alpha, so one pass over the pixels does it */
-	if (rx == 0 && ry == 0 && ox == 0 && oy == 0 && identity) {
+	if (bx.div == 0 && by.div == 0 && ox == 0 && oy == 0 && identity) {
 		/* The output colour of this filter is a fixed per-alpha blend of the source colour and the shadow colour:
 		   tables of alphaOut and fixed-point coefficients replace the divisions and branches per pixel. */
 		uint32_t kR[256], kG[256], kB[256], kS[256];
@@ -1680,14 +1424,14 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 	}
 	uint8_t *cur = shA, *tmp = shB;
 	for (int32_t p = 0; p < passes; p++) {
-		if (rx > 0) {
-			box_blur_u8_h(tmp, cur, w, h, rx);
+		if (bx.div > 0) {
+			box_blur_u8_h(tmp, cur, w, h, bx);
 			uint8_t *sw = cur;
 			cur = tmp;
 			tmp = sw;
 		}
-		if (ry > 0) {
-			box_blur_u8_v(tmp, cur, w, h, ry);
+		if (by.div > 0) {
+			box_blur_u8_v(tmp, cur, w, h, by);
 			uint8_t *sw = cur;
 			cur = tmp;
 			tmp = sw;

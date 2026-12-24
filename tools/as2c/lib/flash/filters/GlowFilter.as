@@ -80,13 +80,13 @@ package flash.filters
 			return blurY > 0 ? Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + 1) : 0;
 		}
 
-		// FilterNative.shadow uses the whole pixel radii, passes and scale = strength * alpha
+		// FilterNative.shadow uses the blur widths, passes and scale = strength * alpha
 		override public function filterKey(h:Number):Number
 		{
 			if (noOp())
 				return h * 0.97 + 777.0;
-			var rx:int = blurX > 0 ? int(blurX * 0.5) : 0;
-			var ry:int = blurY > 0 ? int(blurY * 0.5) : 0;
+			var rx:Number = blurKey(blurX);
+			var ry:Number = blurKey(blurY);
 			var passes:int = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
 			var sc:Number = strength * alpha;
 			if (!(sc > 0))

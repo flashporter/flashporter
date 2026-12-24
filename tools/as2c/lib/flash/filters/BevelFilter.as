@@ -84,7 +84,7 @@ package flash.filters
 			return Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(Math.abs(distance)) + 1);
 		}
 
-		// FilterNative.shadow uses the whole pixel radii, passes, scales and rounded dx, dy of both inner shadows
+		// FilterNative.shadow uses the blur widths, passes, scales and rounded dx, dy of both inner shadows
 		override public function filterKey(h:Number):Number
 		{
 			if (noOp())
@@ -93,8 +93,8 @@ package flash.filters
 			var cx:Number = Math.cos(a) * distance, cy:Number = Math.sin(a) * distance;
 			var ox:Number = Math.floor(cx + 0.5), oy:Number = Math.floor(cy + 0.5);
 			var hx:Number = Math.floor(-cx + 0.5), hy:Number = Math.floor(-cy + 0.5);
-			var rx:int = blurX > 0 ? int(blurX * 0.5) : 0;
-			var ry:int = blurY > 0 ? int(blurY * 0.5) : 0;
+			var rx:Number = blurKey(blurX);
+			var ry:Number = blurKey(blurY);
 			var passes:int = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
 			var ss:Number = strength * shadowAlpha, hs:Number = strength * highlightAlpha;
 			if (!(ss > 0))

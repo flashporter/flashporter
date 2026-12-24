@@ -1810,10 +1810,10 @@ static int check_gfx_filter_gpu(int argc, char **argv)
 	Gpu_autoSurfaces = false;
 	int fails = 0;
 
-	/* blur: exact tap radii (<= 4), binned tap radii (14-15, 20), one and more passes */
+	/* blur: every tap up to a width of 11 (a level a pass is lost to rounding, for every tap), binned tap radii (14-15, 20), one and more passes */
 	struct { Number bx, by; int q; int scratch; int tol; const char *name; } blurs[] = {
 		{2, 2, 1, 1, 4, "blur1"},
-		{8, 4, 2, 1, 5, "blur2"},
+		{8, 4, 2, 1, 6, "blur2"},
 		{9.4, 9.4, 1, 1, 5, "blur3"},
 		{0, 0, 1, 1, 2, "blur0"},
 		{2, 2, 3, 1, 8, "blur-p3"},
@@ -1920,8 +1920,8 @@ static int check_gfx_filter_gpu(int argc, char **argv)
 		Gpu_recording = false;
 		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
 		int diff = 0, worst = gpu_filter_worst(screen, want, &diff);
-		printf("bevel (two inner shadows): worst %d, %d pixels differ (tol 4)\n", worst, diff);
-		if (worst > 4) { fails++; }
+		printf("bevel (two inner shadows): worst %d, %d pixels differ (tol 5)\n", worst, diff);
+		if (worst > 5) { fails++; }
 		BitmapData_dispose(ref); BitmapData_dispose(want); BitmapData_dispose(screen);
 	}
 

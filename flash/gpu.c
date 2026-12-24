@@ -1265,35 +1265,31 @@ static void filter_add_piece(BitmapData *dst, const BitmapData *src, int sx, int
 	}
 }
 
-/* box blur taps: every offset for radius <= 4, else nine bins across the box (kept small: a quad per bin and side) */
-#define FILTER_MAX_TAPS 9
+/* The taps of one pass of a box blur of width b (filters.c blur_box: whole ones, and one that counts in part at each end): every
+   one up to eleven, else nine bins across the box (kept small: a quad per bin and side) */
+#define FILTER_MAX_TAPS 11
+#define FILTER_BINS 9
 typedef struct { int off; float weight; } FilterTap;
-static int filter_taps(int r, FilterTap *taps)
+static int filter_taps(double b, FilterTap *taps)
 {
-	if (r <= 0) {
+	if (!(b > 1)) {
 		return 0;
 	}
-	int total = 2 * r + 1;
-	if (total <= FILTER_MAX_TAPS) {
-		for (int i = 0; i < total; i++) {
-			taps[i].off = i - r;
-			taps[i].weight = 1.0f / (float)total;
-		}
-		return total;
+	if (b > 255) {
+		b = 255;
 	}
-	int n = FILTER_MAX_TAPS, pos = 0;
+	int full = (int)(b * 0.5 - 0.5);
+	double part = b * 0.5 - full - 0.5;
+	int r = part > 0 ? full + 1 : full, total = 2 * r + 1;
+	int n = total <= FILTER_MAX_TAPS ? total : FILTER_BINS, pos = 0;
 	for (int i = 0; i < n; i++) {
-		int end = i == n - 1 ? total : (int)(((long long)(i + 1) * total + n / 2) / n);
-		if (end <= pos) {
-			end = pos + 1;
+		int end = (int)(((long long)(i + 1) * total + n / 2) / n);
+		double weight = end - pos;
+		if (part > 0 && (i == 0 || i == n - 1)) {
+			weight -= 1 - part;
 		}
-		if (end > total) {
-			end = total;
-		}
-		int count = end - pos;
-		int mid = (pos + end - 1) / 2;
-		taps[i].off = mid - r;
-		taps[i].weight = (float)((double)count / (double)total);
+		taps[i].off = (pos + end - 1) / 2 - r;
+		taps[i].weight = (float)(weight / b);
 		pos = end;
 	}
 	return n;
@@ -1301,11 +1297,11 @@ static int filter_taps(int r, FilterTap *taps)
 
 /* horizontal box blur of a w x h surface from src to dst (dst cleared first): clamped at x = 0 and x = w - 1,
    weights multiplied by scale */
-static void filter_hpass(BitmapData *dst, const BitmapData *src, int w, int h, int r, double scale)
+static void filter_hpass(BitmapData *dst, const BitmapData *src, int w, int h, double b, double scale)
 {
 	Gpu_fillRect(dst, Rectangle_new(0, 0, w, h), 0);
 	FilterTap taps[FILTER_MAX_TAPS];
-	int n = filter_taps(r, taps);
+	int n = filter_taps(b, taps);
 	for (int i = 0; i < n; i++) {
 		int k = taps[i].off;
 		double wt = (double)taps[i].weight * scale;
@@ -1330,11 +1326,11 @@ static void filter_hpass(BitmapData *dst, const BitmapData *src, int w, int h, i
 }
 
 /* vertical box blur, clamped at y = 0 and y = h - 1 */
-static void filter_vpass(BitmapData *dst, const BitmapData *src, int w, int h, int r, double scale)
+static void filter_vpass(BitmapData *dst, const BitmapData *src, int w, int h, double b, double scale)
 {
 	Gpu_fillRect(dst, Rectangle_new(0, 0, w, h), 0);
 	FilterTap taps[FILTER_MAX_TAPS];
-	int n = filter_taps(r, taps);
+	int n = filter_taps(b, taps);
 	for (int i = 0; i < n; i++) {
 		int k = taps[i].off;
 		double wt = (double)taps[i].weight * scale;
@@ -1359,19 +1355,19 @@ static void filter_vpass(BitmapData *dst, const BitmapData *src, int w, int h, i
 }
 
 /* blur passes ping-ponging between cur and other; finalScale multiplies the last pass (a shadow's scale) */
-static BitmapData *filter_blur_run(BitmapData *cur, BitmapData *other, int w, int h, int rx, int ry, int passes, double finalScale)
+static BitmapData *filter_blur_run(BitmapData *cur, BitmapData *other, int w, int h, double bx, double by, int passes, double finalScale)
 {
 	for (int p = 0; p < passes; p++) {
-		if (rx > 0) {
-			double sc = p == passes - 1 && ry <= 0 ? finalScale : 1.0;
-			filter_hpass(other, cur, w, h, rx, sc);
+		if (bx > 1) {
+			double sc = p == passes - 1 && !(by > 1) ? finalScale : 1.0;
+			filter_hpass(other, cur, w, h, bx, sc);
 			BitmapData *sw = cur;
 			cur = other;
 			other = sw;
 		}
-		if (ry > 0) {
+		if (by > 1) {
 			double sc = p == passes - 1 ? finalScale : 1.0;
-			filter_vpass(other, cur, w, h, ry, sc);
+			filter_vpass(other, cur, w, h, by, sc);
 			BitmapData *sw = cur;
 			cur = other;
 			other = sw;
@@ -1380,13 +1376,13 @@ static BitmapData *filter_blur_run(BitmapData *cur, BitmapData *other, int w, in
 	return cur;
 }
 
-bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, int32_t rx, int32_t ry, int32_t passes)
+bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, Number blurX, Number blurY, int32_t passes)
 {
 	if (!Gpu_surfaceFilters || target == NULL || !target->gpuSurface || w <= 0 || h <= 0 ||
 		w > target->width || h > target->height) {
 		return false;
 	}
-	if (rx <= 0 && ry <= 0) {
+	if (!(blurX > 1) && !(blurY > 1)) {
 		return true; /* a GPU surface already holds premultiplied pixels: nothing to change */
 	}
 	BitmapData *s1 = filter_scratch(target, 0);
@@ -1396,14 +1392,14 @@ bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, int32_t rx, int32_
 	if (passes < 1) {
 		passes = 1;
 	}
-	BitmapData *res = filter_blur_run(target, s1, w, h, rx, ry, passes, 1.0);
+	BitmapData *res = filter_blur_run(target, s1, w, h, blurX, blurY, passes, 1.0);
 	if (res != target) {
 		filter_image_rect(target, res, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_REPLACE);
 	}
 	return true;
 }
 
-bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, int32_t rx, int32_t ry, int32_t passes,
+bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, Number blurX, Number blurY, int32_t passes,
 	int32_t ox, int32_t oy, Number scale, bool inner, bool knockout, bool hideObject)
 {
 	if (!Gpu_surfaceFilters || target == NULL || !target->gpuSurface || (!inner && knockout) || !isfinite((double)scale) ||
@@ -1425,7 +1421,7 @@ bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, in
 	/* Fast path for crisp black outer DropShadowFilter (no blur, strength*alpha <= 1):
 	 * multiplicative tint (0, 0, 0, scale) produces exact (0, 0, 0, src.a * scale) in one draw,
 	 * avoiding s2 and halving render-target switches. */
-	if (rx <= 0 && ry <= 0 && !inner && !hideObject && (rgb & 0xFFFFFFu) == 0 && scale <= 1.0) {
+	if (!(blurX > 1) && !(blurY > 1) && !inner && !hideObject && (rgb & 0xFFFFFFu) == 0 && scale <= 1.0) {
 		BitmapData *s1 = filter_scratch(target, 0);
 		if (s1 == NULL) {
 			return false;
@@ -1458,8 +1454,8 @@ bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, in
 		}
 	}
 	BitmapData *mask, *free;
-	if (rx > 0 || ry > 0) {
-		mask = filter_blur_run(s1, s2, w, h, rx, ry, passes, (double)scale);
+	if (blurX > 1 || blurY > 1) {
+		mask = filter_blur_run(s1, s2, w, h, blurX, blurY, passes, (double)scale);
 		free = mask == s1 ? s2 : s1;
 	} else {
 		Gpu_fillRect(s2, all, 0);
