@@ -806,23 +806,19 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		}
 		zColorReg = 3; /* RESULT_COLOR = receiver light z (PRIMARY_COLOR for the TEV compare) */
 	} else if (projTex) {
-		/* Compute screen-space UV from clip-space position r14 (c94 = (0, 1, 0.5, -1)).
-		 * Divide by r14.w in the vertex shader so regular GPU_TEX_2D works uniformly on
-		 * real 3DS hardware and Azahar without mutating C3D_Tex.param. */
+		/* Screen-space UV from the clip-space position r14 (c94 = (0, 1, 0.5, -1)): (xy + w) / 2, and w beside it. Texture
+		 * unit 0 divides at each pixel (s3d_tex_projected). Divided here, at the corners, the picture was bent inside a large
+		 * triangle, and thrown about when a corner lay behind the eye (w near 0 or below). */
 		uint8_t idSwz = PICA_SWIZZLE(0, 1, 2, 3);
-		PicaOp rcpW = {AGAL_RCP, PICA_DST_TEMP(13), 0x8, PICA_SRC_TEMP(14), PICA_SWIZZLE(3, 3, 3, 3), false, 0, idSwz, false};
 		if (!s3d_emit_bin(pp, AGAL_ADD, PICA_DST_TEMP(12), 0x8, PICA_SRC_TEMP(14), PICA_SWIZZLE(3, 3, 3, 3), false,
 				PICA_SRC_TEMP(14), PICA_SWIZZLE(0, 0, 0, 0), false) ||
 			!s3d_emit_bin(pp, AGAL_ADD, PICA_DST_TEMP(12), 0x4,
 				PICA_SRC_TEMP(14), PICA_SWIZZLE(3, 3, 3, 3), false,
 				PICA_SRC_TEMP(14), PICA_SWIZZLE(1, 1, 1, 1), false) ||
-			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(12), 0xC, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(2, 2, 2, 2), false,
+			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_OUTPUT(1), 0xC, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(2, 2, 2, 2), false,
 				PICA_SRC_TEMP(12), idSwz, false) ||
-			!Pica_programAdd(pp, &rcpW) ||
-			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_OUTPUT(1), 0xC, PICA_SRC_TEMP(12), idSwz, false,
-				PICA_SRC_TEMP(13), PICA_SWIZZLE(0, 0, 0, 0), false) ||
 			!s3d_emit_mov(pp, PICA_DST_OUTPUT(1), 0x3, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(0, 1, 0, 1), false) ||
-			!s3d_emit_mov(pp, PICA_DST_OUTPUT(tc0wReg), 0xF, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(1, 1, 1, 1), false)) {
+			!s3d_emit_mov(pp, PICA_DST_OUTPUT(tc0wReg), 0xF, PICA_SRC_TEMP(14), PICA_SWIZZLE(3, 3, 3, 3), false)) {
 			return false;
 		}
 		/* every declared output is written: a real PICA200 can hang on one that is not (Azahar does not show it) */
@@ -6313,6 +6309,17 @@ static void s3d_proctex_prepare(void)
 	C3D_ProcTexColorLutBind(&s3dProcColorLut);
 }
 
+#define S3D_TEX_TYPE (7u << 28)      /* the field of C3D_Tex.param with the kind of texture: 0 flat */
+#define S3D_TEX_PROJECTED (3u << 28) /* GPU_TEXTURE_MODE(GPU_TEX_PROJECTION): unit 0 divides u and v by TEXCOORD0W at each pixel */
+/* the kind of a flat texture for the next draw on unit 0 (before C3D_TexBind); a cube or shadow texture stays what it is */
+static void s3d_tex_projected(C3D_Tex *t, bool projected)
+{
+	const u32 type = t->param & S3D_TEX_TYPE;
+	if (type == 0 || type == S3D_TEX_PROJECTED) {
+		t->param = (t->param & ~S3D_TEX_TYPE) | (projected ? S3D_TEX_PROJECTED : 0);
+	}
+}
+
 static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt, float eyeOffset, float zConv, const S3DPart *part)
 {
 	if (fb == NULL) {
@@ -6534,6 +6541,9 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 
 		C3D_Tex *t0 = c->rttTex[0] >= 0 ? (s3dRtts[c->rttTex[0]].rt != NULL ? &s3dRtts[c->rttTex[0]].tex : NULL) : c->tex;
 		C3D_Tex *t1 = c->rttTex[1] >= 0 ? (s3dRtts[c->rttTex[1]].rt != NULL ? &s3dRtts[c->rttTex[1]].tex : NULL) : c->tex2;
+		if (t0 != NULL) {
+			s3d_tex_projected(t0, (c->vprog->flags & (S3D_VPROG_PROJTEX | S3D_VPROG_SHADOW)) == S3D_VPROG_PROJTEX);
+		}
 
 		if (c->procTex) {
 			for (int st = 0; st < 6; st++) {
