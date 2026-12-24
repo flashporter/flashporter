@@ -5307,6 +5307,146 @@ Rectangle BitmapData_getColorBoundsRect(const BitmapData *self, uint32_t mask, u
 	return top < 0 ? Rectangle_new(0, 0, 0, 0) : Rectangle_new(left, top, right - left + 1, bottom - top + 1);
 }
 
+/* one row of a picture as Flash reads it: unpremultiplied ARGB, 0 where it is wholly transparent, opaque without an alpha channel */
+static inline uint32_t pixel_seen(const BitmapData *self, uint32_t c)
+{
+	return !self->transparent ? c | 0xFF000000u : c >> 24 == 0 ? 0 : c;
+}
+
+/* compare, histogram: the cases and their order are OpenFL's (openfl.display.BitmapData, MIT, docs/OPENFL_LICENSE.txt); a difference
+   is self - other in 8 bits, as Adobe's reference says (OpenFL takes its size without the sign), and red comes first in a histogram */
+Any BitmapData_compare(BitmapData *self, BitmapData *other)
+{
+	if (other == NULL) {
+		as3_throw(as3_make_error("TypeError", "Error #2007: Parameter otherBitmapData must be non-null.", 2007));
+	}
+	if (self->width != other->width) {
+		return any_num(-3);
+	}
+	if (self->height != other->height) {
+		return any_num(-4);
+	}
+	if (self == other) {
+		return any_num(0);
+	}
+	BITMAP_READ(self);
+	BITMAP_SETTLE(self);
+	BITMAP_READ(other);
+	BITMAP_SETTLE(other);
+	const size_t n = (size_t)self->width * (size_t)self->height;
+	size_t i = 0;
+	while (i < n && pixel_seen(self, self->pixels[i]) == pixel_seen(other, other->pixels[i])) {
+		i++;
+	}
+	if (i == n) {
+		return any_num(0);
+	}
+	BitmapData *out = BitmapData_new(self->width, self->height, true, 0);
+	BITMAP_PIXELS(out);
+	BITMAP_WRITTEN(out);
+	out->solid = false;
+	out->rowsGen = 0;
+	/* (asked for again: making `out` can pack a picture that was not used for a while) */
+	BITMAP_SETTLE(self);
+	BITMAP_SETTLE(other);
+	for (; i < n; i++) {
+		const uint32_t a = pixel_seen(self, self->pixels[i]), b = pixel_seen(other, other->pixels[i]);
+		if (((a ^ b) & 0xFFFFFFu) != 0) {
+			out->pixels[i] = 0xFF000000u | (((a >> 16) - (b >> 16)) & 255u) << 16 | (((a >> 8) - (b >> 8)) & 255u) << 8 | ((a - b) & 255u);
+		} else if (a != b) {
+			out->pixels[i] = ((a >> 24) - (b >> 24)) << 24 | 0xFFFFFFu;
+		}
+	}
+	return any_obj(out);
+}
+
+As3List *BitmapData_histogram(BitmapData *self, const Rectangle *hRect)
+{
+	BITMAP_READ(self);
+	BITMAP_SETTLE(self);
+	const IRect r = clip(hRect != NULL ? *hRect : Rectangle_new(0, 0, self->width, self->height), self->width, self->height);
+	uint32_t count[4][256] = {{0}};
+	for (int32_t y = r.y0; y < r.y1; y++) {
+		const uint32_t *from = pixels_row(self, r, y);
+		for (int32_t x = 0; x < r.x1 - r.x0; x++) {
+			const uint32_t c = pixel_seen(self, from[x]);
+			count[0][(c >> 16) & 255u]++;
+			count[1][(c >> 8) & 255u]++;
+			count[2][c & 255u]++;
+			count[3][c >> 24]++;
+		}
+	}
+	As3List *out = List_filled(4, any_obj(NULL));
+	for (int32_t k = 0; k < 4; k++) {
+		As3List *channel = List_filled(256, any_num(0));
+		List_set(out, k, any_obj(channel));
+		for (int32_t v = 0; v < 256; v++) {
+			List_set(channel, v, any_num(count[k][v]));
+		}
+	}
+	return out;
+}
+
+void BitmapData_floodFill(BitmapData *self, int32_t x, int32_t y, uint32_t color)
+{
+	if (self == NULL || x < 0 || y < 0 || x >= self->width || y >= self->height) {
+		return;
+	}
+	BITMAP_READ(self);
+	BITMAP_SETTLE(self);
+	const int32_t w = self->width, h = self->height;
+	const uint32_t was = self->pixels[(size_t)y * w + x];
+	const uint32_t now = !self->transparent ? color | 0xFF000000u : color >> 24 == 0 ? 0 : color;
+	if (was == now) {
+		return;
+	}
+	BITMAP_PIXELS(self);
+	BITMAP_WRITTEN(self);
+	self->solid = false;
+	self->rowsGen = 0;
+	/* runs of a row, each filled at once; the first pixel of every run above and below it is kept for later. A run is filled
+	   before it is looked at again, so a pixel is kept at most twice (from above and from below): the list never grows past that,
+	   but it starts small (a block of the picture's size is a lot on the console) */
+	uint32_t room = 256, kept = 0;
+	uint32_t *todo = as3_alloc_atomic(room * sizeof *todo);
+	todo[kept++] = (uint32_t)y * (uint32_t)w + (uint32_t)x;
+	while (kept > 0) {
+		const uint32_t at = todo[--kept];
+		const int32_t row = (int32_t)(at / (uint32_t)w);
+		uint32_t *line = self->pixels + (size_t)row * w;
+		int32_t l = (int32_t)(at % (uint32_t)w), r = l;
+		if (line[l] != was) {
+			continue;
+		}
+		while (l > 0 && line[l - 1] == was) {
+			l--;
+		}
+		while (r < w - 1 && line[r + 1] == was) {
+			r++;
+		}
+		for (int32_t i = l; i <= r; i++) {
+			line[i] = now;
+		}
+		for (int32_t next = row - 1; next <= row + 1; next += 2) {
+			if (next < 0 || next >= h) {
+				continue;
+			}
+			const uint32_t *other = self->pixels + (size_t)next * w;
+			for (int32_t i = l; i <= r; i++) {
+				if (other[i] != was || (i > l && other[i - 1] == was)) {
+					continue;
+				}
+				if (kept == room) {
+					uint32_t *more = as3_alloc_atomic((size_t)room * 2 * sizeof *more);
+					memcpy(more, todo, (size_t)kept * sizeof *todo);
+					todo = more, room *= 2;
+				}
+				todo[kept++] = (uint32_t)next * (uint32_t)w + (uint32_t)i;
+			}
+		}
+	}
+}
+
 Point *Point_alloc(Number x, Number y)
 {
 	Point *p = as3_alloc_atomic_young(sizeof *p); /* numbers only: the collector does not scan it */
@@ -5558,6 +5698,22 @@ static Any dyn_getColorBoundsRect(void *self, int argc, const Any *argv)
 	return any_rect(Rectangle_alloc(out.x, out.y, out.width, out.height)); /* (not &out: it is gone after the return) */
 }
 
+static Any dyn_compare(void *self, int argc, const Any *argv)
+{
+	return BitmapData_compare(self, arg_object(argc, argv, 0, "otherBitmapData"));
+}
+
+static Any dyn_histogram(void *self, int argc, const Any *argv)
+{
+	return any_obj(BitmapData_histogram(self, any_to_obj(arg(argc, argv, 0))));
+}
+
+static Any dyn_floodFill(void *self, int argc, const Any *argv)
+{
+	BitmapData_floodFill(self, arg_int(argc, argv, 0), arg_int(argc, argv, 1), arg_uint(argc, argv, 2));
+	return ANY_UNDEF;
+}
+
 static Any dyn_hitTest(void *self, int argc, const Any *argv)
 {
 	const Point *first = arg_object(argc, argv, 0, "firstPoint"), *second = any_to_obj(arg(argc, argv, 3));
@@ -5595,6 +5751,9 @@ static const As3MethodInfo bitmapDataMethods[] = {
 	{"lock", (void *)dyn_nothing, dyn_nothing, false, 0, 0},
 	{"unlock", (void *)dyn_nothing, dyn_nothing, false, 1, 0},
 	{"getColorBoundsRect", (void *)BitmapData_getColorBoundsRect, dyn_getColorBoundsRect, false, 3, 0},
+	{"compare", (void *)BitmapData_compare, dyn_compare, false, 1, 0},
+	{"histogram", (void *)BitmapData_histogram, dyn_histogram, false, 1, 0},
+	{"floodFill", (void *)BitmapData_floodFill, dyn_floodFill, false, 3, 0},
 	{"threshold", (void *)BitmapData_threshold, dyn_threshold, false, 8, 0},
 	{"paletteMap", (void *)BitmapData_paletteMap, dyn_paletteMap, false, 7, 0},
 	{"merge", (void *)BitmapData_merge, dyn_merge, false, 7, 0},

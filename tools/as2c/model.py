@@ -592,7 +592,8 @@ def add_language_builtins(w):
       methods="$ctor(int,int,Boolean=true,uint=4294967295):void applyFilter(BitmapData,Rectangle,Point,*):void "
               "getPixels(Rectangle):ByteArray setPixels(Rectangle,ByteArray):void copyPixelsToByteArray(Rectangle,ByteArray):void "
               "getVector(Rectangle):Vector.<uint> setVector(Rectangle,Vector.<uint>):void "
-              "getColorBoundsRect(uint,uint,Boolean=true):Rectangle")  # emit.py: filter.applyTo
+              "getColorBoundsRect(uint,uint,Boolean=true):Rectangle compare(BitmapData):* histogram(Rectangle=null):Vector.<Vector.<Number>> "
+              "floodFill(int,int,uint):void")  # emit.py: filter.applyTo
     b("Bitmap", fields="bitmapData:BitmapData")
     b("Matrix", fields="a:Number b:Number c:Number d:Number tx:Number ty:Number")
     b("ColorTransform", fields="redMultiplier:Number greenMultiplier:Number blueMultiplier:Number alphaMultiplier:Number redOffset:Number greenOffset:Number blueOffset:Number alphaOffset:Number color:uint")

@@ -691,6 +691,18 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
    (findColor false: is not color); 0, 0, 0, 0 when there is none */
 Rectangle BitmapData_getColorBoundsRect(const BitmapData *self, uint32_t mask, uint32_t color, bool findColor);
 
+/* compare(other): 0 when every pixel is the same, -3 / -4 when the widths / heights differ, else a new transparent
+   BitmapData of the differences: 0 where two pixels are the same, 0xFF and self - other of each colour channel where the
+   colours differ, the alphas' difference and FFFFFF where only the alphas do */
+Any BitmapData_compare(BitmapData *self, BitmapData *otherBitmapData);
+
+/* histogram(hRect = the whole picture): Vector.<Vector.<Number>> of 4: how many pixels have each of the 256 values of
+   red, green, blue, alpha */
+As3List *BitmapData_histogram(BitmapData *self, const Rectangle *hRect);
+
+/* floodFill(x, y, color): the pixel's colour, and that of all its neighbours (left, right, up, down) of the same colour */
+void BitmapData_floodFill(BitmapData *self, int32_t x, int32_t y, uint32_t color);
+
 /* threshold(source, sourceRect, destPoint, operation, threshold, color, mask, copySource): each pixel of the source's
    part, ANDed with mask, is compared with threshold ("<" "<=" ">" ">=" "==" "!="); where it holds the target at
    destPoint gets color, else (copySource) the source's pixel. Gives the number of pixels that were set. */
