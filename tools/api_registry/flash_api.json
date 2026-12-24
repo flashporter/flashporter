@@ -4361,14 +4361,15 @@
     "focusRect": "field",
     "mouseEnabled": "field",
     "needsSoftKeyboard": "field",
-    "tabEnabled": "field",
-    "tabIndex": "field"
+    "tabEnabled": "set",
+    "tabIndex": "set"
    },
    "status": "implemented",
    "tests": [
     "T_MousePick",
     "T_ScanLib",
-    "T_SimpleButton"
+    "T_SimpleButton",
+    "T_StageFocus"
    ],
    "where": [
     "tools/as2c/lib/flash/display/InteractiveObject.as"
@@ -6211,7 +6212,7 @@
     "deviceOrientation": "field",
     "displayState": "field",
     "enterFrame": "method",
-    "focus": "field",
+    "focus": "set",
     "frameRate": "field",
     "fullScreenHeight": "field",
     "fullScreenSourceRect": "field",
@@ -6248,6 +6249,7 @@
     "T_Stage3DCube",
     "T_Stage3DDepth",
     "T_Stage3DTextures",
+    "T_StageFocus",
     "T_StartDrag",
     "T_TextField",
     "T_TimerQueueDelay",

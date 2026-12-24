@@ -4,6 +4,7 @@
 package flash.display
 {
 	import flash.events.Event;
+	import flash.events.FocusEvent;
 	import flash.events.StageVideoAvailabilityEvent;
 	import flash.media.StageVideo;
 	import flash.media.StageVideoAvailability;
@@ -34,7 +35,6 @@ package flash.display
 		public var align:String = "";
 		public var quality:String = "high";
 		public var displayState:String = "normal";
-		public var focus:InteractiveObject;
 		public var stageFocusRect:Boolean = true;
 		public var fullScreenWidth:int = 400;
 		public var fullScreenHeight:int = 240;
@@ -68,6 +68,27 @@ package flash.display
 			// lays itself out by loaderInfo.width did so for nothing (code scan KS-69)
 			loaderInfo.width = width;
 			loaderInfo.height = height;
+		}
+
+		private var _focus:InteractiveObject;
+
+		public function get focus():InteractiveObject
+		{
+			return _focus;
+		}
+
+		// the object that had the focus is told so, then the one that has it now: through their parents, each with the other as
+		// relatedObject; focus is the new one already (as OpenFL's Stage does it: MIT, docs/OPENFL_LICENSE.txt)
+		public function set focus(value:InteractiveObject):void
+		{
+			var was:InteractiveObject = _focus;
+			if (value == was)
+				return;
+			_focus = value;
+			if (was != null)
+				was.dispatchEvent(new FocusEvent(FocusEvent.FOCUS_OUT, true, false, value));
+			if (value != null)
+				value.dispatchEvent(new FocusEvent(FocusEvent.FOCUS_IN, true, false, was));
 		}
 
 		private var window:NativeWindow;

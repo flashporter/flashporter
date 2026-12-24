@@ -24,6 +24,7 @@ package flash.display
 
 	public class SimpleButton extends InteractiveObject
 	{
+		override protected function tabByItself():Boolean { return true; }
 		public var upState:DisplayObject;
 		public var overState:DisplayObject;
 		public var downState:DisplayObject;

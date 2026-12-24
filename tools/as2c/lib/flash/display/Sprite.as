@@ -8,6 +8,7 @@ package flash.display
 	public class Sprite extends DisplayObjectContainer
 	{
 		public var buttonMode:Boolean = false;
+		override protected function tabByItself():Boolean { return buttonMode; }
 		public var useHandCursor:Boolean = true;
 		public var hitArea:Sprite;
 		public var soundTransform:Object;

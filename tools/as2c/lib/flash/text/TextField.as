@@ -773,6 +773,8 @@ package flash.text
 			return stop < 0 ? raw.substring(p) : raw.substring(p, stop);
 		}
 
+		override protected function tabByItself():Boolean { return type == TextFieldType.INPUT; }
+
 		public function get length():int
 		{
 			return _text.length;
