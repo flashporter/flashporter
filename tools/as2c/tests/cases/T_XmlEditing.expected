@@ -1,0 +1,54 @@
+false 2
+after a: <r><a>1</a><n/><b>2</b><c>3</c></r>
+after a list of one: <r><a>1</a><n/><b>2</b><c>3</c><m/></r>
+after null: first: <r><f/><a>1</a><n/><b>2</b><c>3</c><m/></r>
+before b: <r><f/><a>1</a><n/><k/><b>2</b><c>3</c><m/></r>
+before null: last: <r><f/><a>1</a><n/><k/><b>2</b><c>3</c><m/><l/></r>
+not a child: true 0
+index 3 true
+a list: <r><a>1</a><p/><q/><b>2</b><c>3</c></r>
+a text: <r><a>1</a><p/><q/>t &amp; u<b>2</b><c>3</c></r>
+prepend: <r>start<a>1</a><p/><q/>t &amp; u<b>2</b><c>3</c></r>
+2 startt & u
+into text: <s><b/>hi</s>
+into empty: <s><b/></s>
+move c before a: <r><c>3</c><a>1</a><b>2</b></r>
+3 0
+replace name: <r><a>1</a><n>new</n><c>3</c></r>
+replace index: <r>text<n>new</n><c>3</c></r>
+replace none: <r>text<n>new</n><c>3</c></r>
+replace past the end: <r>text<n>new</n><c>3</c><e/></r>
+replace all: <r><only/></r>
+replace several: <r><n/><m/><b/></r>
+a copy goes in: <r><n/><m/><g/></r>
+setChildren: <r><n/></r>
+setChildren list: <r><a>1</a><b>2</b><c>3</c></r>
+setChildren own: <r><b>2</b></r>
+setChildren text: <r>just text</r>
+setChildren empty: <r/>
+4
+2
+normalize: <r>one two<b/></r>
+contains true true false true false
+item text: <r><a>1</a><b>nine &amp; ten</b><c>3</c></r>
+item node: <r><a>1</a><d e="1"/><c>3</c></r>
+past the end, none: <r><a>1</a><d e="1"/><c>3</c><b>again</b></r>
+past the end: <r><a>1</a><d e="1"/><c>3</c><b>again</b><b>more</b></r>
+attributes stay: <r><i id="1">a</i><i id="2">7</i><i>c</i><z/></r>
+through a list: <r><j/><i id="2">7</i><i>c</i><z/></r>
+3 j 2 true true
+setLocalName: <r><renamed>1</renamed><b>2</b><c>3</c></r>
+1118
+untyped: <r><first/><a>1</a><n/><b>2</b><z/></r>
+true undefined
+untyped: <r><first/><a>1</a><n/><b>two</b><z/></r>
+pretty: <r>
+  <a>
+    <b/>
+  </a>
+</r>
+indent 4: <r>
+    <a>
+        <b/>
+    </a>
+</r>

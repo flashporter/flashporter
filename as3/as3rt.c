@@ -7527,6 +7527,20 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 				}
 				return any_str(s);
 			}
+			if (is_xml_list(object)) {
+				if (strcmp(name, "contains") == 0) { return any_bool(XmlList_contains(l, argc > 0 ? argv[0] : ANY_UNDEF)); }
+				if (strcmp(name, "copy") == 0) { return any_obj(XmlList_copy(l)); }
+				if (strcmp(name, "normalize") == 0) { return any_obj(XmlList_normalize(l)); }
+				if (strcmp(name, "hasSimpleContent") == 0) { return any_bool(XmlList_hasSimpleContent(l)); }
+				if (strcmp(name, "hasComplexContent") == 0) { return any_bool(XmlList_hasComplexContent(l)); }
+				static const char *const ofOne[] = {"appendChild", "prependChild", "insertChildAfter", "insertChildBefore", "setChildren", "replace",
+					"setName", "setLocalName", "name", "localName", "nodeKind", "parent", "childIndex"};
+				for (size_t i = 0; l->length == 1 && i < sizeof ofOne / sizeof *ofOne; i++) {
+					if (strcmp(name, ofOne[i]) == 0) { /* a method of XML on a list of one element is that element's (ECMA-357 11.2.2.1) */
+						return dyn_callv_in(scope, LIST_AT(l, 0), name, argc, argv);
+					}
+				}
+			}
 		}
 		if (k == &As3Xml_class) {
 			As3Xml *x = object.u.p;
@@ -7545,11 +7559,22 @@ Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, 
 			if (strcmp(name, "nodeKind") == 0) { return any_str(Xml_nodeKind(x)); }
 			if (strcmp(name, "hasSimpleContent") == 0) { return any_bool(Xml_hasSimpleContent(x)); }
 			if (strcmp(name, "hasComplexContent") == 0) { return any_bool(Xml_hasComplexContent(x)); }
-			if (strcmp(name, "parent") == 0) { return any_obj(x->parentNode); }
+			if (strcmp(name, "parent") == 0) { return x->parentNode != NULL ? any_obj(x->parentNode) : ANY_UNDEF; } /* (undefined in Flash) */
 			if (strcmp(name, "childIndex") == 0) { return any_num(Xml_childIndex(x)); }
 			if (strcmp(name, "hasOwnProperty") == 0 && argc > 0) { return any_bool(Xml_hasOwnProperty(x, any_to_str(argv[0]))); }
 			if (strcmp(name, "text") == 0) { return any_obj(Xml_text(x)); }
 			if (strcmp(name, "setName") == 0 && argc > 0) { Xml_setName(x, any_to_str(argv[0])); return ANY_UNDEF; }
+			if (strcmp(name, "setLocalName") == 0 && argc > 0) { Xml_setLocalName(x, any_to_str(argv[0])); return ANY_UNDEF; }
+			if (strcmp(name, "contains") == 0) { return any_bool(Xml_contains(x, argc > 0 ? argv[0] : ANY_UNDEF)); }
+			if (strcmp(name, "prependChild") == 0 && argc > 0) { return any_obj(Xml_prependChild(x, argv[0])); }
+			if (strcmp(name, "setChildren") == 0 && argc > 0) { return any_obj(Xml_setChildren(x, argv[0])); }
+			if (strcmp(name, "normalize") == 0) { return any_obj(Xml_normalize(x)); }
+			if (strcmp(name, "replace") == 0 && argc > 1) { return any_obj(Xml_replace(x, argv[0], argv[1])); }
+			if (strncmp(name, "insertChild", 11) == 0 && argc > 1) {
+				As3Xml *r = strcmp(name + 11, "After") == 0 ? Xml_insertChildAfter(x, argv[0], argv[1]) :
+					strcmp(name + 11, "Before") == 0 ? Xml_insertChildBefore(x, argv[0], argv[1]) : NULL;
+				return r != NULL ? any_obj(r) : ANY_UNDEF;
+			}
 		}
 		if (k == &As3Closure_class && strcmp(name, "call") == 0) {
 			return callv_this(object, argc > 0 ? argv[0] : ANY_UNDEF, argc > 0 ? argc - 1 : 0, argv + 1);

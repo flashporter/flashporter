@@ -570,8 +570,11 @@ def add_language_builtins(w):
     b("XML", methods="name():String attribute(String):String child(String):XMLList children():XMLList elements(String='*'):XMLList descendants(String='*'):XMLList "
                      "appendChild(*):XML toXMLString():String toString():String parent():XML length():int attributes():XMLList "
                      "copy():XML localName():String text():XMLList hasOwnProperty(String):Boolean childIndex():int setName(String):void "
-                     "nodeKind():String hasSimpleContent():Boolean hasComplexContent():Boolean")
-    b("XMLList", methods="length():int toString():String toXMLString():String attribute(String):String children():XMLList")
+                     "nodeKind():String hasSimpleContent():Boolean hasComplexContent():Boolean "
+                     "insertChildAfter(*,*):XML insertChildBefore(*,*):XML prependChild(*):XML setChildren(*):XML replace(*,*):XML "
+                     "normalize():XML contains(*):Boolean setLocalName(String):void")
+    b("XMLList", methods="length():int toString():String toXMLString():String attribute(String):String children():XMLList "
+                         "contains(*):Boolean copy():XMLList normalize():XMLList hasSimpleContent():Boolean hasComplexContent():Boolean")
     # flash.utils.ByteArray: as3/bytes.c (length = and bytesAvailable / b[i]: emit.py)
     b("ByteArray", fields="length:uint position:uint endian:String objectEncoding:uint",
       methods="readBoolean():Boolean readByte():int readUnsignedByte():uint readShort():int readUnsignedShort():uint readInt():int "

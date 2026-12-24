@@ -621,6 +621,13 @@ class EmitExpressions:
             return E("((Number)%s %s %s)" % (self.paren(na), op, self.paren(nb)), "Number")
         return E("(%s %s %s)" % (na, op, nb), "Number")
 
+    XML_SETTINGS = {"prettyPrinting": ("Boolean", "bool"), "prettyIndent": ("int", "int32_t")}
+
+    def xml_setting(self, n):
+        """XML.prettyPrinting, XML.prettyIndent (as3xml.c): they were properties of the class object that nothing read"""
+        return n.kind == "Member" and n.object.kind == "Name" and n.object.name == "XML" and n.name in self.XML_SETTINGS and \
+            self.lookup_local("XML") is None
+
     def x_Member(self, n):
         if n.object.kind == "Super":
             m = self.w.find(self.cls.extends, n.name)
@@ -632,6 +639,8 @@ class EmitExpressions:
             return e
         if n.object.kind == "Name" and n.object.name == "String" and n.name == "fromCharCode" and self.lookup_local("String") is None:
             return E("as3_fromCharCode_value()", "Function", "Any")
+        if self.xml_setting(n):
+            return E("Xml_" + n.name, *self.XML_SETTINGS[n.name])
         obj = self.expr(n.object)
         name = n.name
         if self.array_member(obj.t, name):
@@ -823,6 +832,9 @@ class EmitExpressions:
             n = fixed
         op = n.op
         target = n.target
+        if op == "=" and self.xml_setting(target):
+            t, ct = self.XML_SETTINGS[target.name]
+            return E("(Xml_%s = %s)" % (target.name, self.conv(self.expr(n.value), t, ct)), t, ct)
         if op == "=" and target.kind == "Name" and self.lookup_local(target.name) is None and target.name != "global" and \
                 target.name not in self.w.classes and self.w.find(self.cls.name, target.name) is None and \
                 self.w.find(self.cls.name, target.name + "=") is None and self.undefined_variable(target.name):
@@ -904,6 +916,16 @@ class EmitExpressions:
             oct_ = obj.ct or self.ctype(obj.t)
             ict = idx.ct or self.ctype(idx.t)
             self.note_computed_member(obj, idx)
+            if oct_ == "As3List *" and obj.t == "XMLList" and ict in NUM_CT:
+                # x.b[0] = v: E4X writes into x (as3xml.c XmlList_setItem); it went into the list x.b had just made, and was lost
+                target_c, name_c = obj.val if obj.kind == "xml_child" else ("NULL", "NULL")
+                made = ""
+                if obj.kind == "xml_child" and not re.fullmatch(r"\w+", target_c):
+                    el = self.new_tmp("As3Xml *")
+                    made, target_c = "%s = %s, " % (el, target_c), el
+                    obj = E("Xml_child(%s, %s)" % (el, name_c), "XMLList")
+                return E("(%sXmlList_setItem(%s, %s, %s, %s, %s))" % (made, target_c, name_c, obj.c, self.conv(idx, "int", "int32_t"),
+                                                                      self.conv(v, "*", "Any")), "*", "Any")
             if oct_ == "As3List *" and ict in NUM_CT:
                 et = self.vector_elem(obj.t)
                 val = self.to_elem(v, et) if et else self.conv(v, "*", "Any")

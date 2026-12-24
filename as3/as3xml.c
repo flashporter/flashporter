@@ -1303,10 +1303,15 @@ static const char *xml_escape(const char *s, bool attr)
 	return sb_done(&out);
 }
 
+/* XML.prettyPrinting and XML.prettyIndent (13.4.3): lines and indents between elements, how many spaces a level */
+bool Xml_prettyPrinting = true;
+int32_t Xml_prettyIndent = 2;
+
 static void xml_write(StrBuf *s, const As3Xml *x, int depth)
 {
 	char indent[64];
-	int n = depth * 2 < 62 ? depth * 2 : 62;
+	int step = Xml_prettyIndent > 0 && Xml_prettyIndent < 63 ? Xml_prettyIndent : 0;
+	int n = !Xml_prettyPrinting ? 0 : depth * step < 62 ? depth * step : 62;
 	memset(indent, ' ', (size_t)n);
 	indent[n] = 0;
 	sb_add(s, indent);
@@ -1348,10 +1353,14 @@ static void xml_write(StrBuf *s, const As3Xml *x, int depth)
 		xml_escape_into(s, x->text, false);
 	} else {
 		for (uint32_t i = 0; i < count; i++) {
-			sb_add(s, "\n");
+			if (Xml_prettyPrinting) {
+				sb_add(s, "\n");
+			}
 			xml_write(s, LIST_AT(x->childList, i).u.p, depth + 1);
 		}
-		sb_add(s, "\n");
+		if (Xml_prettyPrinting) {
+			sb_add(s, "\n");
+		}
 		sb_add(s, indent);
 	}
 	sb_add(s, "</");
@@ -1553,6 +1562,342 @@ As3List *XmlList_child(const As3List *l, const char *name)
 			List_push(out, LIST_AT(c, j));
 	}
 	return out;
+}
+
+/* ---- EDITING (ECMA-357 13.4.4: insertChildAfter, insertChildBefore, prependChild, setChildren, replace, normalize) ---------
+   as2c knew none of these: a call did nothing, or gave null (2026-12-24). Written from the standard's steps, with what Flash is
+   known to do otherwise. ADAPTATION: a node put into an element leaves the parent it had, as appendChild does here (xml_add_node);
+   Flash leaves it in both. */
+
+/* the nodes a value puts into an element: an XML itself, an XMLList its items, anything else a text */
+static As3List *xml_nodes(Any v, bool copy)
+{
+	As3List *out = List_new();
+	bool list = v.tag == ANY_T_OBJ && v.u.p != NULL && as3_is_list_class(((const As3Object *)v.u.p)->klass);
+	for (uint32_t i = 0; list && i < ((const As3List *)v.u.p)->length; i++) {
+		list = is_xml(LIST_AT((const As3List *)v.u.p, i)); /* an Array of anything else is its text, as in Xml_setChild */
+	}
+	uint32_t n = list ? ((const As3List *)v.u.p)->length : 1;
+	for (uint32_t i = 0; i < n; i++) {
+		Any one = list ? LIST_AT((const As3List *)v.u.p, i) : v;
+		if (is_xml(one) && !((const As3Xml *)one.u.p)->attribute) {
+			List_push(out, copy ? any_obj(Xml_copy(one.u.p)) : one);
+			continue;
+		}
+		const char *t = is_xml(one) ? ((const As3Xml *)one.u.p)->text : xml_value_text(one);
+		if (t[0] != 0) {
+			List_push(out, any_obj(xml_text_node(t, NULL)));
+		}
+	}
+	return out;
+}
+
+/* nodes go into x in front of its child `before` (NULL: after the last one) */
+static void xml_insert(As3Xml *x, As3List *nodes, As3Xml *before)
+{
+	for (uint32_t i = 0; i < nodes->length; i++) {
+		for (const As3Xml *up = x; up != NULL; up = up->parentNode) {
+			if (LIST_AT(nodes, i).u.p == (void *)up) {
+				as3_throw(as3_make_error("TypeError", "Error #1118: Illegal cyclical loop between nodes.", 1118));
+			}
+		}
+	}
+	xml_open(x);
+	int32_t at = before != NULL ? List_indexOf(x->childList, any_obj(before)) : -1;
+	while (at >= 0 && at < (int32_t)x->childList->length && List_indexOf(nodes, LIST_AT(x->childList, at)) >= 0) {
+		at++; /* the place is one of the nodes that move: the next one that stays */
+	}
+	before = at >= 0 && at < (int32_t)x->childList->length ? LIST_AT(x->childList, at).u.p : NULL;
+	for (uint32_t i = 0; i < nodes->length; i++) {
+		As3Xml *c = LIST_AT(nodes, i).u.p;
+		xml_detach(c);
+		AS3_STORE_WB(As3Xml *, c->parentNode, x);
+	}
+	if (before == NULL) {
+		for (uint32_t i = 0; i < nodes->length; i++) {
+			xml_push(x, LIST_AT(nodes, i));
+		}
+	} else {
+		List_splice(x->childList, List_indexOf(x->childList, any_obj(before)), 0, nodes);
+	}
+	Xml_retext(x);
+}
+
+static bool xml_takes_children(const As3Xml *x)
+{
+	return x != NULL && x->kind == XML_ELEMENT && !x->attribute;
+}
+
+/* the child of x that `child` names: an XML, or an XMLList of one item; NULL: none */
+static As3Xml *xml_own_child(As3Xml *x, Any child)
+{
+	if (child.tag == ANY_T_OBJ && child.u.p != NULL && as3_is_list_class(((const As3Object *)child.u.p)->klass)) {
+		const As3List *l = child.u.p;
+		child = l->length == 1 ? LIST_AT(l, 0) : ANY_NULL;
+	}
+	if (!is_xml(child) || ((As3Xml *)child.u.p)->parentNode != x || ((As3Xml *)child.u.p)->attribute) {
+		return NULL;
+	}
+	xml_open(x);
+	if (List_indexOf(x->childList, child) >= 0) {
+		return child.u.p;
+	}
+	/* the one text of <s>hi</s>, made by an earlier children() (xml_text_child): the node that stands for it now */
+	const As3Xml *c = child.u.p;
+	As3Xml *first = x->childList->length > 0 ? LIST_AT(x->childList, 0).u.p : NULL;
+	return c->kind == XML_TEXT && first != NULL && first->kind == XML_TEXT ? first : NULL;
+}
+
+As3Xml *Xml_insertChildAfter(As3Xml *x, Any child1, Any child2)
+{
+	if (!xml_takes_children(x)) {
+		return NULL;
+	}
+	xml_open(x);
+	int32_t at = 0;
+	if (child1.tag != ANY_T_NULL && child1.tag != ANY_T_UNDEF) {
+		As3Xml *c = xml_own_child(x, child1);
+		if (c == NULL) {
+			return NULL; /* no child of x: nothing is put, undefined in Flash */
+		}
+		at = List_indexOf(x->childList, any_obj(c)) + 1;
+	}
+	xml_insert(x, xml_nodes(child2, false), at < (int32_t)x->childList->length ? LIST_AT(x->childList, at).u.p : NULL);
+	return x;
+}
+
+As3Xml *Xml_insertChildBefore(As3Xml *x, Any child1, Any child2)
+{
+	if (!xml_takes_children(x)) {
+		return NULL;
+	}
+	As3Xml *c = NULL;
+	if (child1.tag != ANY_T_NULL && child1.tag != ANY_T_UNDEF) {
+		c = xml_own_child(x, child1);
+		if (c == NULL) {
+			return NULL;
+		}
+	}
+	xml_insert(x, xml_nodes(child2, false), c);
+	return x;
+}
+
+As3Xml *Xml_prependChild(As3Xml *x, Any child)
+{
+	if (xml_takes_children(x)) {
+		Xml_insertChildAfter(x, ANY_NULL, child);
+	}
+	return x;
+}
+
+As3Xml *Xml_setChildren(As3Xml *x, Any value)
+{
+	if (!xml_takes_children(x)) {
+		return x;
+	}
+	As3List *nodes = xml_nodes(value, false);
+	xml_open(x);
+	As3List *old = x->childList;
+	for (uint32_t i = 0; i < old->length; i++) {
+		As3Xml *c = LIST_AT(old, i).u.p;
+		if (List_indexOf(nodes, any_obj(c)) < 0) {
+			AS3_STORE_WB(As3Xml *, c->parentNode, NULL);
+		}
+	}
+	x->childList = &xmlNoChildren;
+	x->text = "";
+	for (uint32_t i = 0; i < nodes->length; i++) { /* (x's own children among them have left it already) */
+		As3Xml *c = LIST_AT(nodes, i).u.p;
+		if (c->parentNode == x) {
+			AS3_STORE_WB(As3Xml *, c->parentNode, NULL);
+		}
+	}
+	xml_insert(x, nodes, NULL);
+	return x;
+}
+
+/* replace(name or index, value): value (a copy of it) takes the place of the first child so called, the others of that name go;
+   nothing happens when there is none. An index past the last child puts it at the end. "*": every child */
+As3Xml *Xml_replace(As3Xml *x, Any which, Any value)
+{
+	const char *name = any_to_str(which);
+	if (!xml_takes_children(x) || name == NULL || name[0] == '@') {
+		return x;
+	}
+	As3List *nodes = xml_nodes(value, true);
+	xml_open(x);
+	size_t digits = strspn(name, "0123456789");
+	As3List *gone = List_new();
+	if (digits > 0 && digits < 10 && name[digits] == 0) {
+		uint32_t at = (uint32_t)strtoul(name, NULL, 10);
+		if (at < x->childList->length) {
+			List_push(gone, LIST_AT(x->childList, at));
+		}
+	} else {
+		for (uint32_t i = 0; i < x->childList->length; i++) {
+			const As3Xml *c = LIST_AT(x->childList, i).u.p;
+			if (strcmp(name, "*") == 0 || (c->kind == XML_ELEMENT && strcmp(c->name, name) == 0)) {
+				List_push(gone, LIST_AT(x->childList, i));
+			}
+		}
+		if (gone->length == 0) {
+			return x;
+		}
+	}
+	xml_insert(x, nodes, gone->length > 0 ? LIST_AT(gone, 0).u.p : NULL);
+	for (uint32_t i = 0; i < gone->length; i++) {
+		xml_detach(LIST_AT(gone, i).u.p);
+	}
+	return x;
+}
+
+static bool xml_blank(const char *s)
+{
+	return s[strspn(s, " \t\r\n")] == 0;
+}
+
+/* texts next to each other become one, and a text of white space alone goes (the standard has only the empty ones go) */
+As3Xml *Xml_normalize(As3Xml *x)
+{
+	if (!xml_takes_children(x)) {
+		return x;
+	}
+	if (x->childList->length == 0) {
+		if (xml_blank(x->text)) {
+			x->text = "";
+		}
+		return x;
+	}
+	for (uint32_t i = 0; i < x->childList->length;) {
+		As3Xml *c = LIST_AT(x->childList, i).u.p;
+		if (c->kind != XML_TEXT) {
+			Xml_normalize(c);
+			i++;
+			continue;
+		}
+		while (i + 1 < x->childList->length && ((const As3Xml *)LIST_AT(x->childList, i + 1).u.p)->kind == XML_TEXT) {
+			As3Xml *next = LIST_AT(x->childList, i + 1).u.p;
+			AS3_STORE_WB(const char *, c->text, AS3_CAT(c->text, next->text));
+			xml_detach(next);
+		}
+		if (xml_blank(c->text)) {
+			xml_detach(c);
+		} else {
+			i++;
+		}
+	}
+	Xml_retext(x);
+	return x;
+}
+
+/* x.contains(v): x == v (13.4.4.10), of an XMLList: one of its items is v (13.5.4.8) */
+bool Xml_contains(const As3Xml *x, Any v)
+{
+	return x != NULL && is_xml(v) && any_eq(any_obj((void *)x), v);
+}
+
+bool XmlList_contains(const As3List *l, Any v)
+{
+	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
+		if (Xml_contains(xml_item(l, i), v)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+As3List *XmlList_copy(const As3List *l)
+{
+	As3List *out = List_new();
+	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
+		const As3Xml *x = xml_item(l, i);
+		List_push(out, x != NULL ? any_obj(Xml_copy(x)) : LIST_AT(l, i));
+	}
+	return out;
+}
+
+/* 13.5.4.14: one item answers for itself; else simple when no item is an element */
+bool XmlList_hasSimpleContent(const As3List *l)
+{
+	if (l != NULL && l->length == 1 && xml_item(l, 0) != NULL) {
+		return Xml_hasSimpleContent(xml_item(l, 0));
+	}
+	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
+		const As3Xml *x = xml_item(l, i);
+		if (x != NULL && x->kind == XML_ELEMENT && !x->attribute) {
+			return false;
+		}
+	}
+	return true;
+}
+
+As3List *XmlList_normalize(As3List *l)
+{
+	for (uint32_t i = 0; l != NULL && i < l->length; i++) {
+		Xml_normalize((As3Xml *)xml_item(l, i));
+	}
+	return l;
+}
+
+/* list[i] = v where list is target.name (9.2.1.2 [[Put]]). An XML takes the item's place in its parent; any other value becomes
+   the item's content, its name and attributes stay. Past the end a new child of that name goes behind the last item. The write
+   was lost: it changed the list that target.name had just made. target NULL: a list from elsewhere */
+Any XmlList_setItem(As3Xml *target, const char *name, As3List *l, int32_t i, Any v)
+{
+	if (l == NULL || i < 0) {
+		return v;
+	}
+	bool node = is_xml(v) ? !((const As3Xml *)v.u.p)->attribute
+		: v.tag == ANY_T_OBJ && v.u.p != NULL && as3_is_list_class(((const As3Object *)v.u.p)->klass) &&
+			((const As3List *)v.u.p)->length > 0 && is_xml(LIST_AT((const As3List *)v.u.p, 0));
+	if (i < (int32_t)l->length && is_xml(LIST_AT(l, i))) {
+		As3Xml *item = LIST_AT(l, i).u.p;
+		if (item->attribute) {
+			if (item->parentNode != NULL) {
+				Xml_setAttr(item->parentNode, item->name, any_to_str(v));
+			}
+			AS3_STORE_WB(const char *, item->text, xml_value_text(v));
+			return v;
+		}
+		if (!node && item->kind == XML_ELEMENT) {
+			Xml_setChildren(item, v);
+			return v;
+		}
+		As3Xml *parent = item->parentNode, *c = parent != NULL ? xml_own_child(parent, any_obj(item)) : NULL;
+		As3List *put = xml_nodes(v, false);
+		if (c != NULL && List_indexOf(put, any_obj(c)) < 0) {
+			xml_insert(parent, put, c);
+			xml_detach(c);
+		}
+		if (put->length > 0) {
+			List_set(l, i, LIST_AT(put, 0));
+		}
+		return v;
+	}
+	As3Xml *last = l->length > 0 && is_xml(LIST_AT(l, l->length - 1)) ? LIST_AT(l, l->length - 1).u.p : NULL;
+	if (target == NULL && last != NULL) {
+		target = last->parentNode;
+		name = last->name;
+	}
+	As3List *put = xml_nodes(v, false);
+	if (!node) {
+		As3Xml *e = xml_new(name != NULL ? name : "");
+		put = List_new();
+		List_push(put, any_obj(e));
+		Xml_setChildren(e, v);
+	}
+	if (target != NULL) {
+		As3Xml *before = NULL;
+		if (last != NULL && last->parentNode == target) {
+			int32_t at = List_indexOf(target->childList, any_obj(last)) + 1;
+			before = at > 0 && at < (int32_t)target->childList->length ? LIST_AT(target->childList, at).u.p : NULL;
+		}
+		xml_insert(target, put, before);
+	}
+	for (uint32_t k = 0; k < put->length; k++) {
+		List_push(l, LIST_AT(put, k));
+	}
+	return v;
 }
 
 const char *Xml_toString(const As3Xml *x)

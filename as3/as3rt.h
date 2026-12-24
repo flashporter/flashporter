@@ -1013,7 +1013,25 @@ Any as3_xml_add(Any a, Any b); /* XML or XMLList + XML or XMLList: an XMLList of
 /* E4X list.name: the children of that name of every element of the list */
 As3List *XmlList_child(const As3List *l, const char *name);
 bool Xml_hasOwnProperty(const As3Xml *x, const char *name);
+/* E4X editing (as3xml.c EDITING); NULL from the two inserts: child1 is no child of x (undefined in Flash) */
+As3Xml *Xml_insertChildAfter(As3Xml *x, Any child1, Any child2);
+As3Xml *Xml_insertChildBefore(As3Xml *x, Any child1, Any child2);
+As3Xml *Xml_prependChild(As3Xml *x, Any child);
+As3Xml *Xml_setChildren(As3Xml *x, Any value);
+As3Xml *Xml_replace(As3Xml *x, Any which, Any value); /* which: a name, "*" or an index */
+As3Xml *Xml_normalize(As3Xml *x);
+bool Xml_contains(const As3Xml *x, Any v);
+bool XmlList_contains(const As3List *l, Any v);
+As3List *XmlList_copy(const As3List *l);
+As3List *XmlList_normalize(As3List *l);
+bool XmlList_hasSimpleContent(const As3List *l);
+static inline bool XmlList_hasComplexContent(const As3List *l) { return !XmlList_hasSimpleContent(l); }
+/* as2c: x.name[i] = v (target x, its list l), and list[i] = v (target and name NULL) */
+Any XmlList_setItem(As3Xml *target, const char *name, As3List *l, int32_t i, Any v);
+extern bool Xml_prettyPrinting;   /* XML.prettyPrinting, XML.prettyIndent */
+extern int32_t Xml_prettyIndent;
 static inline void Xml_setName(As3Xml *x, const char *name) { if (x) { x->name = name; } }
+static inline void Xml_setLocalName(As3Xml *x, const char *name) { if (x && x->kind != XML_TEXT) { Xml_setName(x, name); } }
 
 /* ---- ByteArray (embedded files) --------------------------------------------------------------------- */
 extern const As3Class As3Bytes_class;
