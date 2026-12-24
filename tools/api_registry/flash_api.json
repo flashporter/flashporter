@@ -2932,12 +2932,13 @@
    ],
    "members": {
     "Bitmap": "method",
-    "bitmapData": "field",
+    "bitmapData": "set",
     "pixelSnapping": "field",
     "smoothing": "field"
    },
    "status": "implemented",
    "tests": [
+    "T_BitmapSmoothing",
     "T_ContainerBlend",
     "T_EmbedByName",
     "T_EmbedName",
