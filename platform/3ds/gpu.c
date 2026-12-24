@@ -2936,6 +2936,9 @@ static void set_filter(C3D_Tex *tex, bool *state, bool smooth)
 	}
 	C2D_Flush();
 	C3D_TexSetFilter(tex, smooth ? GPU_LINEAR : GPU_NEAREST, smooth ? GPU_LINEAR : GPU_NEAREST);
+	if (tex == boundTex) {
+		C3D_TexBind(0, tex); /* the unit is told of the filter at a bind, and citro2d binds only when the texture changes */
+	}
 	*state = smooth;
 }
 
