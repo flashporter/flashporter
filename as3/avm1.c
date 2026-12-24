@@ -366,6 +366,7 @@ void Avm1_profReport(const Avm1 *vm, void *file)
 typedef struct ClipProperty {
 	const char *key, *field;
 	bool percent;
+	const char *kept; /* where the clip keeps the percent a script gave (scale_percent) */
 	As3DynSite read, write;
 } ClipProperty;
 
@@ -375,10 +376,10 @@ static ClipProperty *display_property(const char *name)
 		return NULL;
 	}
 	static ClipProperty fields[] = {
-		{"_x", "x", false}, {"_y", "y", false},
-		{"_xscale", "scaleX", true}, {"_yscale", "scaleY", true},
-		{"_alpha", "alpha", true}, {"_visible", "visible", false},
-		{"_rotation", "rotation", false}, {"_width", "width", false}, {"_height", "height", false}
+		{"_x", "x", false, NULL}, {"_y", "y", false, NULL},
+		{"_xscale", "scaleX", true, "@xscale"}, {"_yscale", "scaleY", true, "@yscale"},
+		{"_alpha", "alpha", true, NULL}, {"_visible", "visible", false, NULL},
+		{"_rotation", "rotation", false, NULL}, {"_width", "width", false, NULL}, {"_height", "height", false, NULL}
 	};
 	for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; i++) {
 		if (name[1] == fields[i].key[1] && strcmp(name, fields[i].key) == 0) {
@@ -389,6 +390,14 @@ static ClipProperty *display_property(const char *name)
 }
 
 static bool own_member(const As3Dict *d, const char *name, Any *out);
+
+/* _xscale of a clip whose scaleX is `scale`: the very percent a script gave while that is still its scale. 29 / 100 * 100 is
+   28.999999999999996: Math.floor(clip._xscale) was 28, and _xscale == 29 false. (Idea: IsaacRecomp's DisplayObject::cacheSR) */
+static Number scale_percent(const As3Dict *clip, const ClipProperty *dp, Number scale)
+{
+	Any kept = dp->kept != NULL ? Dict_gets(clip, dp->kept) : ANY_UNDEF;
+	return kept.tag == ANY_T_NUM && kept.u.n / 100 == scale ? kept.u.n : scale * 100;
+}
 
 static bool is_bitmap(Any v);
 static Any bitmap_get(Any bitmap, const char *name);
@@ -669,7 +678,7 @@ static Any obj_get(Any object, const char *name)
 			ClipProperty *dp = display_property(name);
 			if (dp != NULL) { /* _x is the display object's x... */
 				Any v = dyn_get_site(&dp->read, AS3_SCOPE_ALL, disp, dp->field);
-				return dp->percent ? any_num(any_to_num(v) * 100) : v;
+				return dp->percent ? any_num(scale_percent(object.u.p, dp, any_to_num(v))) : v;
 			}
 		}
 		if (strcmp(name, "_target") == 0 && is_dict(object) && Dict_has(object.u.p, "_parent")) {
@@ -767,6 +776,7 @@ static void obj_set(Any object, const char *name, Any value)
 				v = any_num((tw >= -2147483648.0 && tw < 2147483648.0 ? (Number)(int32_t)tw : -2147483648.0) / 20);
 			} else {
 				v = any_num(n / 100); /* _xscale, _yscale */
+				Dict_set(object.u.p, any_str(dp->kept), any_num(n));
 			}
 		} else if (dp->key[1] == 'a') {
 			Number steps = n * 256 / 100;
