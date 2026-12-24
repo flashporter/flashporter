@@ -3,7 +3,7 @@
 // object; an instance name becomes a property of the clip; a removed child (also by the code) stays removed.
 // ADAPTATION: a property the code has changed is set again when the timeline itself changes it (Flash gives up
 // that object's placement to the code for good).
-// A frame of the file holds what changed since the frame before (SwfCharacter.frames, taken): the next frame is
+// A frame of the file holds what changed since the frame before (SwfFrames): the next frame is
 // made from the changes alone, any other frame (a jump, going back) from the changes of all frames up to it.
 package flash.display
 {
@@ -39,11 +39,14 @@ package flash.display
 		// ADAPTATION: Flash makes a new object each time a frame places one again. GROW CUBE's late game made 260 a frame so (a
 		// star of two pictures in turn, 108 times; clips of one picture). A thing that is nothing but its character
 		// (SwfCharacter.comesBack) waits here when its frame takes it, by depth, and comes back at that depth. A program that
-		// kept one from getChildAt sees it again where Flash would have put another one like it.
+		// kept one from getChildAt sees it again where Flash would have put another one like it. A picture that waits becomes
+		// the one that is placed (each frame of a morph is a picture here, one object in Flash): so one waits for a depth,
+		// not one for every picture that was ever there (Immortall's smoke: 21000 of them, 13 MB; 2026-12-24)
 		private var _spare:Array; // [SwfLive] by depth, the others behind it (SwfLive.spare)
 		private var _spares:int = 0;
 		private static const SPARES:int = 64; // of one clip
 		public static var cameBack:int = 0; // how many objects were not made again (a test counts them)
+		private var _stream:SwfStream; // of a timeline with a streamed sound
 		private var _changed:Boolean = false; // show() has placed, moved or taken something
 		private var _frame:int = 0; // the frame the children show now (0: none yet)
 		private var _chunks:Array; // [SwfChunk] of the children as they are numbered now
@@ -56,25 +59,14 @@ package flash.display
 			_target = target;
 			_c = c;
 			if (target is MovieClip) {
+				if (c.stream > 0)
+					_stream = new SwfStream(target as MovieClip, c.id, c.stream);
 				(target as MovieClip).setSwfTimeline(c.frames.length, c.labelNames, c.labelFrames, show, c.sceneNames, c.sceneFrames);
 				(target as MovieClip).setSwfDraw(draw, dropPictures);
-				(target as MovieClip).setSwfQuiet(!named(c));
+				(target as MovieClip).setSwfQuiet(!c.frames.named);
 			} else {
 				show(1);
 			}
-		}
-
-		// does a frame of the timeline give an instance a name (the code may reach it)?
-		private static function named(c:SwfCharacter):Boolean
-		{
-			for (var f:int = 0; f < c.frames.length; f++) {
-				var places:Array = c.frames[f];
-				for (var i:int = 0; i < places.length; i++) {
-					if ((places[i] as SwfPlace).name != null)
-						return true;
-				}
-			}
-			return false;
 		}
 
 		// MovieClip.renderTree: true when the clip has drawn its children (some as pictures)
@@ -202,13 +194,24 @@ package flash.display
 			// (a bitmap that is a little larger does: its texture is the same, and the sizes of a run that animates differ by
 			// a few pixels from one picture to the next; so the sizes are rounded up to 16)
 			var made:BitmapData = chunk.picture;
-			if (made != null && made.width >= w && made.height >= h && made.width * made.height <= 2 * w * h + 4096) {
-				made.fillRect(new Rectangle(0, 0, made.width, made.height), 0);
-			} else {
-				if (made != null)
+			var again:Boolean = made != null && made.width >= w && made.height >= h && made.width * made.height <= 2 * w * h + 4096;
+			var pw:int = again ? made.width : Math.ceil(w / 16) * 16, ph:int = again ? made.height : Math.ceil(h / 16) * 16;
+			if (made != null) {
+				if (again)
+					made.fillRect(new Rectangle(0, 0, pw, ph), 0); // (its pixels can go here: asked for below)
+				else
 					made.dispose();
-				made = new BitmapData(Math.ceil(w / 16) * 16, Math.ceil(h / 16) * 16, true, 0);
 			}
+			if (!NativePicture.roomFor(pw, ph)) {
+				if (again)
+					made.dispose();
+				chunk.picture = null;
+				chunk.still = 0;
+				chunk.skip = BACK_OFF;
+				return false;
+			}
+			if (!again)
+				made = new BitmapData(pw, ph, true, 0);
 			_baking = true;
 			var above:String = DisplayObject.blendFromAbove;
 			DisplayObject.blendFromAbove = null;
@@ -248,46 +251,64 @@ package flash.display
 			return sum;
 		}
 
+		// placements are read into one object, which changes places with the one the shown object had (place): playing makes none.
+		// Taken while in use, for an object made meanwhile can be a clip too
+		private static var _read:SwfPlace;
+		private static var _states:Array;
+
 		public function show(frame:int):void
 		{
 			if (frame == _frame)
 				return;
-			var i:int, j:int;
+			var i:int, j:int, at:int;
 			var live:SwfLive;
-			var e:SwfPlace;
-			var gone:Array;
-			var changed:Array;
+			var all:SwfFrames = _c.frames;
+			var e:SwfPlace = _read != null ? _read : new SwfPlace();
+			_read = null;
 			var next:Boolean = frame == _frame + 1 && frame > 1;
 			if (frame == _frame + 1) {
 				// the next frame: its changes
-				gone = _c.taken[frame - 1];
-				for (i = 0; i < gone.length; i++)
-					take(gone[i]);
-				changed = _c.frames[frame - 1];
-				for (j = 0; j < changed.length; j++)
-					place(changed[j]);
+				for (i = 0, j = all.gone(frame - 1); i < j; i++)
+					take(all.goneDepth(frame - 1, i));
+				at = all.first(frame - 1);
+				for (j = all.count(frame - 1); j > 0; j--) {
+					at = all.read(e, at);
+					e = place(e);
+				}
 			} else {
 				// any other frame: what all the frames up to it have placed, kept by depth
-				var state:Array = [];
+				// (where the placement is in the bytes, 0: nothing)
+				var state:Array = _states != null ? _states : [];
+				_states = null;
 				for (var f:int = 0; f < frame; f++) {
-					gone = _c.taken[f];
-					for (i = 0; i < gone.length; i++)
-						state[gone[i]] = null;
-					changed = _c.frames[f];
-					for (j = 0; j < changed.length; j++)
-						state[(changed[j] as SwfPlace).depth] = changed[j];
+					for (i = 0, j = all.gone(f); i < j; i++)
+						state[all.goneDepth(f, i)] = 0;
+					at = all.first(f);
+					for (j = all.count(f); j > 0; j--) {
+						var next1:int = all.head(e, at);
+						state[e.depth] = at;
+						at = next1;
+					}
 				}
 				for (i = _shown.length - 1; i >= 0; i--) {
 					live = _shown[i];
-					e = state[live.place.depth];
-					if (e == null || e.id != live.place.id || e.key != live.place.key)
+					at = int(state[live.place.depth]);
+					if (at > 0)
+						all.head(e, at);
+					if (at == 0 || e.id != live.place.id || e.key != live.place.key)
 						take(live.place.depth);
 				}
 				for (j = 0; j < state.length; j++) {
-					if (state[j] != null)
-						place(state[j]);
+					at = int(state[j]);
+					if (at > 0) {
+						all.read(e, at);
+						e = place(e);
+					}
 				}
+				state.length = 0;
+				_states = state;
 			}
+			_read = e;
 			_frame = frame;
 			if (_c.clips)
 				mask();
@@ -301,9 +322,11 @@ package flash.display
 				for (i = 0; i < heard.length; i++)
 					SwfTimeline.startSound(heard[i][0], heard[i][1], heard[i][2]);
 			}
+			if (_stream != null)
+				_stream.entered(frame, next);
 			// The pictures of the next AHEAD frames. Not after a jump: most clips stop on the frame they start with. Playing on,
 			// the first frame looks at all of them, then only the last is new
-			var last:int = _c.frames.length, to:int = frame + AHEAD;
+			var last:int = all.length, to:int = frame + AHEAD;
 			if (next && (!_looked || to <= last))
 				_c.look(_looked ? to - 1 : frame, to < last ? to : last);
 			_looked = next;
@@ -318,8 +341,8 @@ package flash.display
 			if (_c.clips)
 				return false;
 			for (var i:int = 0; i < _shown.length; i++)
-				if (!comesBack((_shown[i] as SwfLive).place.id))
-					return false;
+				if (!comesBack((_shown[i] as SwfLive).place.id) || (_shown[i] as SwfLive).place.filters != null)
+					return false; // (a filter reaches out of the picture's bounds: such a child is not put into one)
 			return true;
 		}
 
@@ -330,9 +353,11 @@ package flash.display
 			return c != null && c.comesBack();
 		}
 
-		// a placement that is new or changed: the object is made, or moved when it is the same one
-		private function place(e:SwfPlace):void
+		// a placement that is new or changed: the object is made, or moved when it is the same one. e stays with the object; the
+		// next placement can be read into what is returned
+		private function place(e:SwfPlace):SwfPlace
 		{
+			var before:SwfPlace = null;
 			var live:SwfLive = _at[e.depth];
 			if (live != null && (e.id != live.place.id || e.key != live.place.key)) {
 				take(e.depth);
@@ -347,10 +372,11 @@ package flash.display
 				} else {
 					made = SwfTimeline.create(e.id, _target);
 					if (made == null)
-						return;
+						return e;
 					live = new SwfLive();
 					live.object = made;
 				}
+				before = live.place;
 				live.place = e;
 				SwfTimeline.placeOn(made, e);
 				if (e.clipDepth > 0)
@@ -362,11 +388,15 @@ package flash.display
 					if (_target is MovieClip || e.field in _target)
 						_target[e.field] = made;
 				}
-			} else if (live.place != e) {
+			} else if (live.place.at != e.at) {
 				_changed = true;
-				SwfTimeline.moveOn(live.object, live.place, e);
+				before = live.place;
+				SwfTimeline.moveOn(live.object, before, e);
 				live.place = e;
+			} else {
+				return e;
 			}
+			return before != null ? before : new SwfPlace();
 		}
 
 		// the object at a depth goes
@@ -398,10 +428,20 @@ package flash.display
 			if (_spare == null || e.name != null || e.clipDepth > 0)
 				return null;
 			var before:SwfLive = null;
+			var like:SwfLive = null, beforeLike:SwfLive = null;
 			for (var live:SwfLive = _spare[e.depth]; live != null; live = live.spare) {
 				if (live.place.id == e.id)
 					break;
+				if (like == null && becomes(live.place.id, e.id)) {
+					like = live;
+					beforeLike = before;
+				}
 				before = live;
+			}
+			var other:Boolean = live == null;
+			if (other) {
+				live = like;
+				before = beforeLike;
 			}
 			if (live == null)
 				return null;
@@ -413,9 +453,28 @@ package flash.display
 			_spares--;
 			if (live.object.parent != null || live.object.hasListeners())
 				return null; // the program has taken it meanwhile
+			if (other) {
+				var c:SwfCharacter = SwfTimeline.character(e.id);
+				if (c.kind == SwfCharacter.TILED || c.form != SwfCharacter.FORM_MORPH)
+					c.now(); // (as SwfTimeline.create)
+				(live.object as SwfShape).become(c);
+			}
 			live.object.asNew();
 			cameBack++;
 			return live;
+		}
+
+		// two pictures that are the same kind of object (SwfTimeline.create)
+		private static function becomes(id:int, other:int):Boolean
+		{
+			var a:SwfCharacter = SwfTimeline.character(id), b:SwfCharacter = SwfTimeline.character(other);
+			return a != null && b != null && (a.kind == SwfCharacter.PICTURE || a.kind == SwfCharacter.TILED) &&
+				(b.kind == SwfCharacter.PICTURE || b.kind == SwfCharacter.TILED) && madeAs(a) == madeAs(b);
+		}
+
+		private static function madeAs(c:SwfCharacter):int
+		{
+			return c.kind == SwfCharacter.PICTURE && (c.form == SwfCharacter.FORM_TEXT || c.form == SwfCharacter.FORM_MORPH) ? c.form : 0;
 		}
 
 		// a placement masks the ones above it up to its clip depth

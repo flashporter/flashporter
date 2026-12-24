@@ -1,6 +1,6 @@
 8 8 3
 2 first 1 2
-panel:true true true true
+panel:false true true true
 100 40 ball true true
 1 2 first 0
 labels first1,second2 0
@@ -62,3 +62,9 @@ script of frame 1 on 1
 1 false
 1 true
 2 1 true
+records true true
+timelines true 0
+2 second 0 10 1
+1 1 0
+one object 0 1
+20x20 10x10 30x5* 20x20 10x10 30x5* 20x20 10x10 30x5*

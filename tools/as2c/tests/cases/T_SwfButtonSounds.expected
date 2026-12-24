@@ -1,0 +1,17 @@
+over 1
+out 2
+mouseOver 9/0/1
+rollOver -
+mouseDown 9/2/1
+mouseUp 9/1/1
+click -
+rollOut 9/0/2
+rollOver 9/0/1/0.5
+mouseDown 9/2/1/0.5
+dragged off -
+dragged back -
+dragged off -
+released outside -
+rollOver 9/0/1/0.5
+disabled 0
+null true

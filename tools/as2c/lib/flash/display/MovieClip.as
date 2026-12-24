@@ -20,6 +20,7 @@ package flash.display
 		private var _playing:Boolean = true;
 		private var _frame:int = 1;
 		private var _frames:int = 1;
+		private var _onFrame:Boolean = false; // it was given a timeline
 		private var _listed:Boolean = false;
 		// the clips with more than one frame that play: Stage.enterFrame moves them (advanceAll)
 		private static var _moving:Array = [];
@@ -55,7 +56,13 @@ package flash.display
 		}
 
 		// the frame in the current scene
-		public function get currentFrame():int { return _sceneFrom == null || _sceneFrom.length < 2 ? _frame : _frame - _sceneFrom[sceneAt()] + 1; }
+		// (0 for a clip that code makes with new MovieClip(), which has no timeline, also on the stage and after a goto: Flash Player 32)
+		public function get currentFrame():int
+		{
+			if (_frame == 1 && _frames == 1 && !_onFrame && _swfShow == null && Object(this).constructor == MovieClip)
+				return 0;
+			return _sceneFrom == null || _sceneFrom.length < 2 ? _frame : _frame - _sceneFrom[sceneAt()] + 1;
+		}
 		public function get totalFrames():int { return _frames; }
 		public function get framesLoaded():int { return _frames; }
 		public function get isPlaying():Boolean { return _playing; }
@@ -64,8 +71,9 @@ package flash.display
 		public function setTimeline(frames:int):void
 		{
 			_frames = frames > 1 ? frames : 1;
+			_onFrame = true;
 			_frame = 1;
-			_scenes = [new Scene("Scene 1", [], _frames)];
+			_scenes = null;
 			_sceneFrom = [1];
 			moving();
 		}
@@ -76,25 +84,39 @@ package flash.display
 			sceneFrom:Array = null):void
 		{
 			_frames = frames > 1 ? frames : 1;
+			_onFrame = true;
 			_frame = 1;
 			_swfShow = show;
 			_labelNames = labelNames;
 			_labelFrames = labelFrames;
-			// the clip's Scene for code that reads currentScene.labels (Shopping Cart Hero 3's PlayLoop)
+			_scenes = null;
+			_sceneNames = sceneNames;
+			_sceneFrom = sceneFrom != null && sceneFrom.length > 1 ? sceneFrom : ONE_SCENE;
+			show(1);
+			moving();
+		}
+
+		private static const ONE_SCENE:Array = [1];
+		private var _sceneNames:Array;
+
+		// The Scenes, made when somebody asks for one (Shopping Cart Hero 3's PlayLoop reads currentScene.labels): five blocks
+		// for each of the 2000 clips that Battle Panic keeps, and nobody asked. null: a clip the code made
+		private function scenesNow():Array
+		{
+			if (_scenes != null || _sceneFrom == null)
+				return _scenes;
 			_scenes = [];
-			_sceneFrom = sceneFrom != null && sceneFrom.length > 1 ? sceneFrom : [1];
 			for (var s:int = 0; s < _sceneFrom.length; s++) {
 				var from:int = _sceneFrom[s];
 				var end:int = s + 1 < _sceneFrom.length ? _sceneFrom[s + 1] : _frames + 1;
 				var labels:Array = [];
-				for (var li:int = 0; labelNames != null && li < labelNames.length; li++) {
-					if (labelFrames[li] >= from && labelFrames[li] < end)
-						labels.push(new FrameLabel(labelNames[li], labelFrames[li] - from + 1));
+				for (var li:int = 0; _labelNames != null && li < _labelNames.length; li++) {
+					if (_labelFrames[li] >= from && _labelFrames[li] < end)
+						labels.push(new FrameLabel(_labelNames[li], _labelFrames[li] - from + 1));
 				}
-				_scenes.push(new Scene(_sceneFrom.length > 1 ? sceneNames[s] : "Scene 1", labels, end - from));
+				_scenes.push(new Scene(_sceneFrom.length > 1 ? _sceneNames[s] : "Scene 1", labels, end - from));
 			}
-			show(1);
-			moving();
+			return _scenes;
 		}
 
 		// a clip of the timeline with no instance names: nothing in it is reached by the code, so its frame says what it
@@ -224,7 +246,7 @@ package flash.display
 		{
 			var s:int = -1;
 			if (scene != null) {
-				for (var i:int = 0; _scenes != null && i < _scenes.length && s < 0; i++)
+				for (var i:int = 0; scenesNow() != null && i < _scenes.length && s < 0; i++)
 					if ((_scenes[i] as Scene).name == scene)
 						s = i;
 				if (s < 0)
@@ -249,7 +271,7 @@ package flash.display
 
 		private function labelIn(s:int, name:String):int
 		{
-			for each (var label:FrameLabel in (_scenes[s] as Scene).labels)
+			for each (var label:FrameLabel in (scenesNow()[s] as Scene).labels)
 				if (label.name == name)
 					return label.frame;
 			return 0;
@@ -269,7 +291,17 @@ package flash.display
 		}
 
 		public function play():void { _playing = true; moving(); }
-		public function stop():void { _playing = false; moving(); }
+		public function stop():void
+		{
+			_playing = false;
+			moving();
+			if (_swfStream != null)
+				_swfStream.halt();
+		}
+
+		// the streamed sound of its timeline: it ends when the clip stops
+		private var _swfStream:SwfStream;
+		public function setSwfStream(stream:SwfStream):void { _swfStream = stream; }
 		public function nextFrame():void { goTo(_frame < _frames ? _frame + 1 : _frame, false); }
 		public function prevFrame():void { goTo(_frame > 1 ? _frame - 1 : _frame, false); }
 		public function gotoAndStop(frame:Object, scene:String = null):void { goTo(frameOf(frame, scene), false); }
@@ -433,7 +465,7 @@ package flash.display
 		// the FrameLabels of the scene; none: an empty Array, never null
 		public function get currentLabels():Array
 		{
-			return _scenes != null ? currentScene.labels.concat() : [];
+			return scenesNow() != null ? currentScene.labels.concat() : [];
 		}
 
 		public function get currentFrameLabel():String
@@ -449,10 +481,10 @@ package flash.display
 		// a clip the code made has one scene without a name
 		public function get currentScene():Scene
 		{
-			return _scenes != null ? _scenes[sceneAt()] : new Scene("", [], _frames);
+			return scenesNow() != null ? _scenes[sceneAt()] : new Scene("", [], _frames);
 		}
 
-		public function get scenes():Array { return _scenes != null ? _scenes.concat() : [currentScene]; }
+		public function get scenes():Array { return scenesNow() != null ? _scenes.concat() : [currentScene]; }
 		public var trackAsMenu:Boolean = false;
 	}
 }

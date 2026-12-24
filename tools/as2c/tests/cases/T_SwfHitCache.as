@@ -10,7 +10,6 @@ package {
 
     public class T_SwfHitCache {
         public static function run():void {
-            SwfTimeline.deferTimelines = true;
             SwfTimeline.symbolCreate = function(id:int):DisplayObject { return null; };
 
             var outer:Sprite = new Sprite();

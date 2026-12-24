@@ -11,7 +11,9 @@ package {
     import flash.display.SimpleButton;
     import flash.display.Sprite;
     import flash.display.Stage;
+    import flash.display.SwfCharacter;
     import flash.display.SwfClip;
+    import flash.display.SwfPlace;
     import flash.display.SwfTimeline;
     import flash.display.SwfVideo;
     import flash.geom.Rectangle;
@@ -36,7 +38,8 @@ package {
             trace(p.ball.currentScene.labels.length, p.ball.currentScene.labels[0].name,
                 p.ball.currentScene.labels[0].frame, p.ball.currentScene.numFrames);
             // 2026-12-19: a timeline-placed symbol's constructor sees its parent (Hack Slash Crawl's loadbar:
-            // MovieClip(parent).loaderInfo in its constructor); the child is at its depth after the placement
+            // MovieClip(parent).loaderInfo in its constructor); the child is at its depth after the placement.
+            // (its loaderInfo is null here: p is not on the stage yet, T_LoaderInfoOffStage)
             trace(SwfParentCase.seen, p.parent_case == p.getChildAt(7), p.parent_case is SwfParentCase,
                 p.parent_case.parent == p);
             trace(p.ball.x, p.ball.y, p.ball.name, p.ball.parent == p, p.getChildByName("go_btn") == p.go_btn);
@@ -268,6 +271,50 @@ package {
             trace(film.numChildren, film.getChildAt(0) is SwfVideo);
             film.gotoAndStop(2);
             trace(film.currentFrame, film.numChildren, film.getChildAt(0) is SwfVideo);
+            // 2026-12-24: memory is short: the frames of timelines nobody plays go, and come back when they are asked for
+            // (Battle Panic held 30000 placements of clips it had turned into pictures)
+            var again:MovieClip = youngPanel.ball;
+            again.gotoAndStop(1);
+            // 2026-12-24: a timeline's frames stay bytes, and playing them makes no objects (30000 records in Battle Panic)
+            st.gotoAndStop(1);
+            for (n = 0; n < 3; n++)
+                for (var g:int = 1; g <= st.totalFrames; g++)
+                    st.gotoAndStop(g);
+            was = SwfPlace.made;
+            for (n = 0; n < 20; n++)
+                for (g = 1; g <= st.totalFrames; g++)
+                    st.gotoAndStop(g);
+            trace("records", SwfPlace.made - was < 20, SwfPlace.made < 200);
+
+            var here:int = SwfCharacter.openTimelines;
+            DisplayObject.layerFrame += 2;
+            SwfCharacter.urgent();
+            trace("timelines", here > 0, SwfCharacter.openTimelines);
+            var x1:Number = again.getChildAt(0).x;
+            again.gotoAndStop(2);
+            trace(again.currentFrame, again.currentLabel, x1, again.getChildAt(0).x, SwfCharacter.openTimelines);
+            DisplayObject.layerFrame += 2;
+            SwfCharacter.urgent();
+            again.gotoAndStop("first");
+            trace(again.currentFrame, again.numChildren, again.getChildAt(0).x);
+
+            // 2026-12-24: each frame of a morph is a picture of its own here, and a clip kept an object of every one that its frames
+            // took: Immortall's 1900 smoke clips had 21000 of them, 13 MB of a console's 64. One waits for the depth and
+            // becomes the next picture (Flash's morph is one object); its size and its pointer test are the new picture's
+            var turn:MovieClip = SwfTimeline.create(20) as MovieClip;
+            stage.addChild(turn);
+            var one:DisplayObject = turn.getChildAt(0);
+            var seen:Array = [];
+            var others:int = 0;
+            for (n = 0; n < 9; n++) {
+                turn.gotoAndStop(n % 3 + 1);
+                var now:DisplayObject = turn.getChildAt(0);
+                if (now != one)
+                    others++;
+                seen.push(now.width + "x" + now.height + (turn.hitTestPoint(25, 2, true) ? "*" : ""));
+            }
+            trace("one object", others, turn.numChildren);
+            trace(seen.join(" "));
         }
 
         // the alpha of three points of the bitmap after the clip is drawn into it

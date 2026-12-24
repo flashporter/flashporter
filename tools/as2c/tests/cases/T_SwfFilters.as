@@ -15,7 +15,6 @@ package {
     import flash.utils.ByteArray;
     public class T_SwfFilters {
         public static function run():void {
-            SwfTimeline.deferTimelines = true;
             SwfTimeline.symbolCreate = function(id:int):DisplayObject { return null; };
             trace(SwfTimeline.create(13) == null); // a skipped character has no frames
             var button:SimpleButton = SwfTimeline.create(11) as SimpleButton;

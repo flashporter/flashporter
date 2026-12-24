@@ -45,6 +45,15 @@ class Reader:
                 e["name"], e["field"] = self.utf(), self.utf()
             if flags & 4:
                 e["clip"] = self.get("H")
+            if flags & 8:
+                e["blend"] = self.get("B")
+            if flags & 16:
+                e["hidden"] = True
+            if flags & 32:
+                e["filters"] = []
+                for _ in range(self.get("B")):
+                    kind, quality, bits, colors, numbers = self.get("5B")
+                    e["filters"].append((kind, quality, bits, [self.get("IfB") for _ in range(colors)], [self.get("f") for _ in range(numbers)]))
             out.append(e)
         return out
 
@@ -518,6 +527,59 @@ class ExportTest(unittest.TestCase):
             self.assertEqual((kind, picture.get("3f")), (export_timeline.PICTURE, (0.0, 0.0, 1.0)))
             self.assertTrue((Path(tmp) / "out" / "1.argb").exists())
 
+    def test_hidden_placements(self):
+        """PlaceObject3's visible field: the placement stays in the frames, marked; a move that only shows it is a change"""
+        def seen(flags, *rest):
+            return fx.tag(70, struct.pack("<HH", flags, 1) + b"".join(rest))
+        inner = [seen(0x2006, struct.pack("<H", 1), fx.matrix(tx=20), b"\0"), fx.show_frame(), seen(0x0005, fx.matrix(tx=40)), fx.show_frame(),
+                 seen(0x2001, b"\1"), fx.show_frame(), fx.show_frame(), seen(0x2001, b"\0"), fx.show_frame()]
+        with tempfile.TemporaryDirectory() as tmp:
+            swf = Path(tmp) / "t.swf"
+            swf.write_bytes(fx.swf([fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.sprite(2, inner, frames=5), fx.place2(2, 1, fx.matrix()), fx.show_frame()]))
+            export_timeline.export(swf, Path(tmp) / "out", warn=self.fail)
+            clip = read_timeline(Path(tmp) / "out" / "timeline.bin")[2][2][1]
+            self.assertEqual(clip.get("HH"), (5, 0))
+            frames = [clip.frame() for _ in range(5)]
+            self.assertEqual([[(e["matrix"][4], "hidden" in e) for e in f[0]] for f in frames],
+                             [[(1.0, True)], [(2.0, True)], [(2.0, False)], [], [(2.0, True)]])
+            self.assertEqual([f[1] for f in frames], [[]] * 5)
+
+    def test_filters_and_blend_of_a_buttons_state(self):
+        """DefineButton2: a record can carry filters and a blend mode; the next record is read right after them"""
+        blur = bytes([1, 1]) + struct.pack("<iiB", 3 << 16, 2 << 16, 2 << 3)
+        record = struct.pack("<HH", 1, 1) + fx.matrix() + fx.cxform()
+        body = struct.pack("<HBH", 3, 0, 0) + bytes([0x31]) + record + blur + bytes([8]) + bytes([0x02]) + record + b"\0"
+        with tempfile.TemporaryDirectory() as tmp:
+            swf = Path(tmp) / "t.swf"
+            swf.write_bytes(fx.swf([fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.tag(34, body), fx.place2(3, 1, fx.matrix()), fx.show_frame()]))
+            export_timeline.export(swf, Path(tmp) / "out", warn=self.fail)
+            button = read_timeline(Path(tmp) / "out" / "timeline.bin")[2][3][1]
+            up, over = button.entries()[0], button.entries()[0]
+            self.assertEqual((up["filters"], up["blend"]), ([(1, 2, 0, [], [3.0, 2.0])], 8))
+            self.assertNotIn("filters", over)
+            self.assertNotIn("blend", over)
+
+    def test_a_buttons_own_colour(self):
+        """DefineButtonCxform (23): over the characters of all states of a DefineButton, which has no colours of its own"""
+        bits = fx.Bits()  # a CXFORM: no alpha
+        bits.write(1, 1)
+        bits.write(1, 1)
+        bits.write(10, 4)
+        for v in (128, 256, 256, 0, 64, 0):
+            bits.signed(v, 10)
+        rgb = bits.bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            swf = Path(tmp) / "t.swf"
+            swf.write_bytes(fx.swf([fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.button(3, [(9, 1, 1, fx.matrix())]),
+                                    fx.tag(23, struct.pack("<H", 3) + rgb),
+                                    fx.place2(3, 1, fx.matrix()), fx.show_frame()]))
+            export_timeline.export(swf, Path(tmp) / "out", warn=self.fail)
+            button = read_timeline(Path(tmp) / "out" / "timeline.bin")[2][3][1]
+            states = [button.entries() for _ in range(4)]
+            self.assertEqual([len(s) for s in states], [1, 0, 0, 1])
+            for s in (states[0], states[3]):
+                self.assertEqual(s[0]["cx"], (0.5, 1.0, 1.0, 1.0, 0.0, 64.0, 0.0, 0.0))
+
     def test_scenes_of_the_main_timeline(self):
         # two scenes, the second from frame 2 on; frame offsets are EncodedU32 numbers (200 takes two bytes)
         names = fx.tag(86, bytes([3, 0]) + b"Intro\0" + bytes([1]) + "Oyun ğ".encode() + b"\0" + bytes([0xC8, 0x01]) + b"Far\0" + bytes([0]))
@@ -586,6 +648,30 @@ class ExportTest(unittest.TestCase):
             # (frame, sound, flags: 1 stop 2 not while it plays, loops)
             self.assertEqual(events, [(2, 5, 0, 1), (3, 5, 0, 3), (4, 5, 2, 1), (4, 5, 1, 1)])
 
+    def test_sounds_of_a_button(self):
+        """DefineButtonSound (17): the pointer leaves the button (here: no sound), comes onto it (an in and an out point, 3
+        loops), presses it (an envelope of two points) and lets it go (a sound the SWF does not have)"""
+        states = [(1, 1, 1, fx.matrix(), fx.cxform())]
+        mp3 = struct.pack("<HBIh", 9, 0x28, 100, 0) + b"\xff\xfb\x90\x00x"
+        body = struct.pack("<HHHBIIH", 3, 0, 9, 0x07, 1, 2, 3) + struct.pack("<HBB", 9, 0x18, 2) + bytes(16) + struct.pack("<HB", 8, 0)
+        for cut, expected in ((len(body), [(0, 0, 0), (9, 0, 3), (9, 2, 1), (0, 0, 0)]), (len(body) - 1, [(0, 0, 0), (9, 0, 3), (9, 2, 1), (0, 0, 0)]),
+                              (4, None)):
+            with self.subTest(bytes=cut), tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / "a.swf"
+                src.write_bytes(fx.swf([fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.tag(14, mp3), fx.button2(3, states),
+                                        fx.tag(17, body[:cut]), fx.place2(3, 1, fx.matrix()), fx.show_frame()]))
+                sounds = Path(tmp) / "sounds"
+                export_timeline.export(src, Path(tmp) / "out", sounds_dir=sounds)
+                kind, r = read_timeline(Path(tmp) / "out" / "timeline.bin")[2][3]
+                self.assertEqual(kind, export_timeline.BUTTON)
+                self.assertEqual([len(r.entries()) for _ in range(4)], [1, 0, 0, 0])
+                if expected is None:
+                    self.assertEqual(r.at, len(r.data))
+                else:
+                    self.assertEqual([r.get("HBH") for _ in range(4)], expected)
+                    self.assertEqual(r.at, len(r.data))
+                self.assertEqual([f.name for f in sounds.iterdir()], [] if expected is None else ["9.mp3"])
+
     def test_instance_names(self):
         self.assertEqual(export_timeline.field_name("in"), "in")
         self.assertEqual(export_timeline.field_name("lev02"), "lev02")
@@ -625,6 +711,25 @@ class ExportTest(unittest.TestCase):
                 mask = (Path(tmp) / ("1_%d.mask" % col)).read_bytes()
                 self.assertEqual(len(mask), (rw * rh + 7) // 8)
                 self.assertTrue(any(mask))
+
+    def test_streamed_sound(self):
+        """SoundStreamBlock: one file a timeline, and the frame it begins on among the frame's sounds; another codec than MP3: nothing"""
+        block = fx.tag(19, struct.pack("<Hh", 1152, 0) + b"mp3")
+        for codec, events, files in ((2, [(2, 2, 4, 1)], ["stream_2.mp3"]), (1, [], [])):
+            with self.subTest(codec=codec), tempfile.TemporaryDirectory() as tmp:
+                inner = [fx.tag(45, bytes([0, codec << 4]) + struct.pack("<H", 1152)), fx.show_frame(), block, fx.show_frame(), block, fx.show_frame()]
+                src = Path(tmp) / "a.swf"
+                src.write_bytes(fx.swf([fx.sprite(2, inner, frames=3), fx.place2(2, 1, fx.matrix()), fx.show_frame()]))
+                sounds = Path(tmp) / "sounds"
+                export_timeline.export(src, Path(tmp) / "out", sounds_dir=sounds)
+                clip = read_timeline(Path(tmp) / "out" / "timeline.bin")[2][2][1]
+                self.assertEqual(clip.get("HH"), (3, 0))
+                for _ in range(3):
+                    clip.frame()
+                self.assertEqual([clip.get("HHBH") for _ in range(clip.get("H"))], events)
+                self.assertEqual([f.name for f in sounds.iterdir()], files)
+                if files:
+                    self.assertEqual((sounds / files[0]).read_bytes(), b"mp3mp3")
 
     def test_wav_bytes_refuses_a_header_it_cannot_write(self):
         for kw in ({"channels": 0}, {"channels": 3}, {"bits": 12}, {"bits": 0}, {"rate": 0}, {"rate": -8000},

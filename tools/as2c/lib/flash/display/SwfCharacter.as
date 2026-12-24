@@ -39,15 +39,63 @@ package flash.display
 		public var form:int = FORM_SHAPE;
 		public var width:Number = 0;
 		public var height:Number = 0;
-		// TIMELINE: a frame holds what changed since the frame before: frames[i] is [SwfPlace] it places or changes,
-		// taken[i] is [int] the depths it takes away (version 2 of the file, tools/swftimeline/README.md); and the frame
-		// labels. clips: some placement masks the ones above it
-		public var frames:Array;
-		public var taken:Array;
+		// TIMELINE: its frames, and the frame labels. clips: some placement masks the ones above it
+		// (asked for through frames: they can be gone, rest)
+		private var _frames:SwfFrames;
+		private var _asked:int = 0; // DisplayObject.layerFrame of the last time
+		public var at:uint = 0; // where its record stays in the file, and its bytes (offset and end are 0 or another place once it was read)
+		public var size0:uint = 0;
+		private static var _open:Array = []; // the timelines whose frames are here
+
+		public static function get openTimelines():int // (a test asks)
+		{
+			return _open.length;
+		}
+
+		public function get frames():SwfFrames
+		{
+			if (_frames == null && size0 != 0)
+				SwfTimeline.readAgain(this);
+			_asked = DisplayObject.layerFrame;
+			return _frames;
+		}
+
+		public function opened(frames:SwfFrames):void
+		{
+			_frames = frames;
+			_asked = DisplayObject.layerFrame;
+			if (size0 != 0 && frames.length > 1) {
+				_changing = true;
+				_open.push(this);
+				_changing = false;
+			}
+		}
+
+		// THE FRAMES OF TIMELINES NOBODY PLAYS. A game that turns its clips into pictures as a level starts (Battle Panic: 200
+		// clips, 30000 placements) never looks at them again (2026-12-24).
+		// Those not asked for in the last `keep` frames go; asked for again they are read again (readAgain).
+		// true: some went
+		private static function rest(keep:int):Boolean
+		{
+			var n:int = 0;
+			var had:int = _open.length;
+			for (var i:int = 0; i < had; i++) {
+				var c:SwfCharacter = _open[i];
+				if (DisplayObject.layerFrame - c._asked > keep) {
+					c._frames = null;
+				} else {
+					_open[n++] = c;
+				}
+			}
+			_open.length = n;
+			return n < had;
+		}
 		public var linked:Boolean = false; // SwfTimeline.create made an object of the program's own class for it
 		private var _comesBack:int = 0; // 1 yes, 2 no, 0 not asked yet
 		public var clips:Boolean = false;		// the sounds frames start: by frame (0-based), null or [[sound id, flags, loops]]
+		// (BUTTON: null, or for the pointer leaving it, coming onto it, pressing it and letting it go: null or such a sound)
 		public var sounds:Array;
+		public var stream:int = 0; // TIMELINE: the frame its streamed sound begins on (SwfStream), 0: it has none
 		public var labelNames:Array;
 		public var labelFrames:Array;
 		public var sceneNames:Array; // of the main timeline when it has more than one scene, and their first frames
@@ -161,7 +209,7 @@ package flash.display
 				}
 			} else if (kind == TIMELINE) {
 				if (frames.length > 0)
-					placed(frames[0], likely);
+					placedOn(0, likely);
 			} else if (kind == BUTTON) {
 				placed(states[0], likely);
 			}
@@ -198,13 +246,28 @@ package flash.display
 			}
 		}
 
+		private static var _head:SwfPlace;
+		private function placedOn(frame:int, likely:Boolean):void
+		{
+			var all:SwfFrames = frames;
+			if (_head == null)
+				_head = new SwfPlace();
+			var at:int = all.first(frame);
+			for (var i:int = all.count(frame); i > 0; i--) {
+				at = all.head(_head, at);
+				var c:SwfCharacter = SwfTimeline.character(_head.id);
+				if (c != null)
+					c.soon(likely);
+			}
+		}
+
 		// what the frames from..to - 1 (0-based) of this timeline place
 		public function look(from:int, to:int):void
 		{
 			if (_looked == evictions)
 				return;
 			for (var f:int = from; f < to; f++)
-				placed(frames[f], false);
+				placedOn(f, false);
 			if (from <= 1 && to == frames.length)
 				_looked = evictions;
 		}
@@ -265,13 +328,14 @@ package flash.display
 				return true;
 			if (kind != TIMELINE || linked || clips || frames.length != 1 || (sounds != null && sounds[0] != null))
 				return false;
-			var places:Array = frames[0];
-			if (places.length >= 8)
+			var all:SwfFrames = frames;
+			if (all.count(0) >= 8 || all.named || all.filtered)
 				return false;
-			for (var i:int = 0; i < places.length; i++) {
-				var e:SwfPlace = places[i];
+			var e:SwfPlace = new SwfPlace(), at:int = all.first(0);
+			for (var i:int = all.count(0); i > 0; i--) {
+				at = all.head(e, at);
 				var c:SwfCharacter = SwfTimeline.character(e.id);
-				if (e.name != null || c == null || !c.comesBack())
+				if (c == null || !c.comesBack())
 					return false;
 			}
 			return true;
@@ -361,6 +425,8 @@ package flash.display
 			var some:Boolean = SwfTimeline.urgent();
 			if (_changing)
 				return some;
+			if (rest(0))
+				some = true;
 			var n:int = 0;
 			for (var i:int = 0; i < _kept.length; i++) {
 				var c:SwfCharacter = _kept[i];
@@ -387,6 +453,7 @@ package flash.display
 			_now++;
 			if (!low)
 				return;
+			rest(240);
 			var n:int = 0;
 			for (var i:int = 0; i < _kept.length; i++) {
 				var c:SwfCharacter = _kept[i];

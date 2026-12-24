@@ -3,10 +3,20 @@
 // SymbolClass table and hooks attach into Sprite's constructor: a game without a timeline links none of this.
 package flash.display
 {
+	import flash.filters.BevelFilter;
+	import flash.filters.BitmapFilter;
+	import flash.filters.BlurFilter;
+	import flash.filters.ColorMatrixFilter;
+	import flash.filters.ConvolutionFilter;
+	import flash.filters.DropShadowFilter;
+	import flash.filters.GlowFilter;
+	import flash.filters.GradientBevelFilter;
+	import flash.filters.GradientGlowFilter;
 	import flash.geom.ColorTransform;
 	import flash.media.Sound;
 	import flash.media.SoundBackend;
 	import flash.media.SoundChannel;
+	import flash.media.SoundTransform;
 	import flash.text.StaticText;
 	import flash.text.TextField;
 	import flash.utils.getTimer;
@@ -55,7 +65,8 @@ package flash.display
 			}
 			_folders[movie] = folder;
 			_movieCreates[movie] = create;
-			_movieIds.push(idOf);
+			if (idOf != null) // (null, as create: a SWF without linked classes, one an AS2 game loads)
+				_movieIds.push(idOf);
 			if (Sprite.swfAttach == null)
 				Sprite.swfAttach = attach;
 		}
@@ -76,12 +87,13 @@ package flash.display
 			return id;
 		}
 
-		// the sounds frames start (StartSound): the sound's number -> [its channel, the getTimer() it began, ms it lasts]
+		// the sounds that frames (StartSound) and buttons (DefineButtonSound) start: the sound's number -> [its channel, the getTimer() it began, ms it lasts]
 		private static var _voices:Object = {};
 		public static var soundsStarted:int = 0; // how many starts there were (a test counts them)
 
-		// a frame that starts a sound is entered: flags 1 stops the sound, 2 does not start it while it plays
-		public static function startSound(id:int, flags:int, loops:int):void
+		// a frame that starts a sound is entered: flags 1 stops the sound, 2 does not start it while it plays.
+		// transform: a button's own soundTransform
+		public static function startSound(id:int, flags:int, loops:int, transform:SoundTransform = null):void
 		{
 			var voice:Array = _voices[id];
 			if ((flags & 1) != 0) {
@@ -98,14 +110,30 @@ package flash.display
 			if (!SoundBackend.exists(path))
 				path = folder + "sound" + own + ".wav";
 			s.loadEmbedded(path);
-			var channel:SoundChannel = s.play(0, loops - 1);
+			var channel:SoundChannel = s.play(0, loops - 1, transform);
 			soundsStarted++;
 			_voices[id] = [channel, getTimer(), s.length * loops];
 		}
 
-		// The AVM1 player already holds its clip timelines in C. Decode AS3 timelines
-		// only when a button state or a linked symbol needs one.
-		public static var deferTimelines:Boolean = false;
+		public static var streamsStarted:int = 0; // how many times a streamed sound began (a test counts them)
+		public static var streamedFrom:Number = 0; // the milliseconds into it the last one began at
+
+		// the streamed sound of a timeline from here on, or null (SwfStream)
+		public static function startStream(id:int, from:Number):SoundChannel
+		{
+			var s:Sound = new Sound();
+			var path:String = folderOf(id) + "soundstream_" + (id & 0xFFFF) + ".mp3";
+			s.loadEmbedded(path);
+			if (SoundBackend.exists(path) && from >= s.length)
+				return null; // these frames are after its end
+			streamsStarted++;
+			streamedFrom = from;
+			return s.play(from);
+		}
+
+
+		// A timeline is read when it is first shown (character). All of them at once were 13 MB of objects in Battle Panic before
+		// its first frame, half of it never shown (2026-12-24).
 		private static var _source:ByteArray;
 		private static var _videos:Array; // the characters of kind VIDEO
 		private static var _characters:Array; // by character id (the game's own SWF: movie 0)
@@ -128,6 +156,8 @@ package flash.display
 				b.overState = state(c.states[1]);
 				b.downState = state(c.states[2]);
 				b.hitTestState = state(c.states[3]);
+				if (c.sounds != null)
+					b.setSwfSounds(c.sounds, startSound);
 			}
 		}
 
@@ -165,20 +195,34 @@ package flash.display
 				source = _sources[movie];
 			}
 			var c:SwfCharacter = own < set.length ? set[own] : null;
-			if (c != null && c.offset != 0) {
-				if (source != null) {
-					source.position = c.offset;
-					read(source, c);
-				} else {
-					var part:ByteArray = new ByteArray();
-					if (!NativeFile.readPart(folderOf(id) + "timeline.bin", c.offset, part, 0, c.end - c.offset))
-						return null;
-					c.end = part.length;
-					read(part, c);
-				}
-				c.offset = 0;
+			if (c != null && c.offset != 0)
+				open(c, source);
+			return c == null || c.offset != 0 ? null : c; // (its record could not be read)
+		}
+
+		// a timeline whose frames went (SwfCharacter.rest) is asked for them
+		public static function readAgain(c:SwfCharacter):void
+		{
+			var movie:int = c.id >> 16;
+			c.offset = c.at;
+			c.end = c.at + c.size0;
+			open(c, movie == 0 ? _source : _sources[movie]);
+		}
+
+		// a character's record is read: out of the file's bytes, or out of the file
+		private static function open(c:SwfCharacter, source:ByteArray):void
+		{
+			if (source != null) {
+				source.position = c.offset;
+				read(source, c);
+			} else {
+				var part:ByteArray = new ByteArray(); // (urgent let the file's bytes go)
+				if (!NativeFile.readPart(folderOf(c.id) + "timeline.bin", c.offset, part, 0, c.end - c.offset))
+					return;
+				c.end = part.length;
+				read(part, c);
 			}
-			return c;
+			c.offset = 0;
 		}
 
 		// the character will be shown within seconds, or likely some time (SwfCharacter.soon)
@@ -236,8 +280,12 @@ package flash.display
 				c.linked = true;
 				return linked;
 			}
-			if (c.kind == SwfCharacter.BUTTON)
-				return new SimpleButton(state(c.states[0]), state(c.states[1]), state(c.states[2]), state(c.states[3]));
+			if (c.kind == SwfCharacter.BUTTON) {
+				var b:SimpleButton = new SimpleButton(state(c.states[0]), state(c.states[1]), state(c.states[2]), state(c.states[3]));
+				if (c.sounds != null)
+					b.setSwfSounds(c.sounds, startSound);
+				return b;
+			}
 			var clip:MovieClip = new MovieClip();
 			new SwfClip(clip, c);
 			return clip;
@@ -303,6 +351,10 @@ package flash.display
 				o.setOwnColorTransform(e.color);
 			if (e.blend > 0)
 				o.blendMode = BLEND_MODES[e.blend];
+			if (e.hidden)
+				o.visible = false;
+			if (e.filters != null)
+				o.filters = ownFilters(e.filters);
 		}
 
 		public static function moveOn(o:DisplayObject, before:SwfPlace, e:SwfPlace):void
@@ -316,6 +368,64 @@ package flash.display
 				o.setOwnColorTransform(c);
 			if (e.blend != before.blend)
 				o.blendMode = BLEND_MODES[e.blend];
+			if (e.hidden != before.hidden)
+				o.visible = !e.hidden;
+			if (e.filters != before.filters)
+				o.filters = ownFilters(e.filters);
+		}
+
+		// an object's own copies: a program may change them (o.filters[0].blurX)
+		private static function ownFilters(filters:Array):Array
+		{
+			var out:Array = [];
+			for (var i:int = 0; filters != null && i < filters.length; i++)
+				out.push((filters[i] as BitmapFilter).clone());
+			return out;
+		}
+
+		private static var _filterSets:Object; // the filters read so far, by their bytes: a clip that moves under the same
+		// glow has it in each of its places, and one that stays the same is not set again (moveOn)
+
+		public static function readFilters(data:ByteArray):Array
+		{
+			var n:int = data.readUnsignedByte(), key:String = String(n);
+			var out:Array = [];
+			for (var i:int = 0; i < n; i++) {
+				var kind:int = data.readUnsignedByte(), quality:int = data.readUnsignedByte(), flags:int = data.readUnsignedByte();
+				var colors:int = data.readUnsignedByte(), numbers:int = data.readUnsignedByte(), k:int;
+				var color:Array = [], alpha:Array = [], ratio:Array = [], v:Array = [];
+				for (k = 0; k < colors; k++) {
+					color.push(data.readUnsignedInt());
+					alpha.push(data.readFloat());
+					ratio.push(data.readUnsignedByte());
+				}
+				for (k = 0; k < numbers; k++)
+					v.push(data.readFloat());
+				key += "|" + [kind, quality, flags, color, alpha, ratio, v].join(";");
+				var inner:Boolean = (flags & 1) != 0, knockout:Boolean = (flags & 2) != 0;
+				var type:String = (flags & 8) != 0 ? "full" : (inner ? "inner" : "outer");
+				if (kind == 0)
+					out.push(new DropShadowFilter(v[0], v[1], color[0], alpha[0], v[2], v[3], v[4], quality, inner, knockout, (flags & 4) != 0));
+				else if (kind == 1)
+					out.push(new BlurFilter(v[0], v[1], quality));
+				else if (kind == 2)
+					out.push(new GlowFilter(color[0], alpha[0], v[0], v[1], v[2], quality, inner, knockout));
+				else if (kind == 3)
+					out.push(new BevelFilter(v[0], v[1], color[0], alpha[0], color[1], alpha[1], v[2], v[3], v[4], quality, type, knockout));
+				else if (kind == 4)
+					out.push(new GradientGlowFilter(v[0], v[1], color, alpha, ratio, v[2], v[3], v[4], quality, type, knockout));
+				else if (kind == 5)
+					out.push(new ConvolutionFilter(v[0], v[1], v.slice(4), v[2], v[3], (flags & 2) != 0, inner, color[0], alpha[0]));
+				else if (kind == 6)
+					out.push(new ColorMatrixFilter(v));
+				else if (kind == 7)
+					out.push(new GradientBevelFilter(v[0], v[1], color, alpha, ratio, v[2], v[3], v[4], quality, type, knockout));
+			}
+			if (_filterSets == null)
+				_filterSets = {}; // (not where it is declared: see _folders)
+			if (_filterSets[key] == null)
+				_filterSets[key] = out;
+			return _filterSets[key];
 		}
 
 		// (they were compared as texts: 16 numbers written out for every object that fades, a few milliseconds a frame)
@@ -371,12 +481,16 @@ package flash.display
 				c.end = end;
 				if (c.kind == SwfCharacter.TILED && size > 16)
 					c.regions = [];
-				if (deferTimelines && (c.kind == SwfCharacter.TIMELINE || c.kind == SwfCharacter.TILED)) {
+				if (c.kind == SwfCharacter.TIMELINE || c.kind == SwfCharacter.TILED) {
 					if (movie == 0)
 						_source = data;
 					else
 						_sources[movie] = data;
 					c.offset = data.position;
+					if (c.kind == SwfCharacter.TIMELINE) {
+						c.at = c.offset;
+						c.size0 = size;
+					}
 				} else {
 					read(data, c);
 				}
@@ -450,20 +564,8 @@ package flash.display
 					c.labelFrames.push(data.readUnsignedShort());
 					c.labelNames.push(data.readUTF());
 				}
-				c.frames = [];
-				c.taken = [];
-				for (i = 0; i < n; i++) {
-					var changed:Array = places(data, base);
-					c.frames.push(changed);
-					for (var j:int = 0; j < changed.length; j++)
-						if ((changed[j] as SwfPlace).clipDepth > 0)
-							c.clips = true;
-					var gone:Array = [];
-					var m:int = data.readUnsignedShort();
-					for (var k:int = 0; k < m; k++)
-						gone.push(data.readUnsignedShort());
-					c.taken.push(gone);
-				}
+				var frames:SwfFrames = new SwfFrames(data, n, base);
+				c.clips = frames.clips;
 				c.sounds = [];
 				var heard:int = data.readUnsignedShort();
 				for (i = 0; i < n; i++)
@@ -471,6 +573,10 @@ package flash.display
 				for (i = 0; i < heard; i++) {
 					var at:int = data.readUnsignedShort() - 1;
 					var start:Array = [base + data.readUnsignedShort(), data.readUnsignedByte(), data.readUnsignedShort()];
+					if (start[1] & 4) {
+						c.stream = at + 1;
+						continue;
+					}
 					if (c.sounds[at] == null)
 						c.sounds[at] = [];
 					c.sounds[at].push(start);
@@ -483,10 +589,19 @@ package flash.display
 						c.sceneNames.push(data.readUTF());
 					}
 				}
+				c.opened(frames); // (last: from here on they can go again)
 			} else if (c.kind == SwfCharacter.BUTTON) {
 				c.states = [];
 				for (i = 0; i < 4; i++)
 					c.states.push(places(data, base));
+				if (data.position < c.end) {
+					c.sounds = [];
+					for (i = 0; i < 4; i++) {
+						var sound:int = data.readUnsignedShort();
+						var how:Array = [base + sound, data.readUnsignedByte(), data.readUnsignedShort()];
+						c.sounds.push(sound == 0 ? null : how);
+					}
+				}
 			} else if (c.kind == SwfCharacter.VIDEO) {
 				c.base = base + data.readUnsignedShort();
 				c.frameCount = data.readUnsignedShort();
@@ -536,6 +651,9 @@ package flash.display
 					e.clipDepth = data.readUnsignedShort();
 				if (flags & 8)
 					e.blend = data.readUnsignedByte();
+				e.hidden = (flags & 16) != 0;
+				if (flags & 32)
+					e.filters = readFilters(data);
 				out.push(e);
 			}
 			return out;

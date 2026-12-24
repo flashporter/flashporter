@@ -61,6 +61,7 @@ package {
 			trace("after them:", at(root));
 			var made:MovieClip = new MovieClip();
 			trace(made.scenes.length, made.currentScene.numFrames, made.currentFrame, made.currentLabels.length);
+			// (0: a clip that code makes is on no frame, T_NewClipFrame)
 			made.nextScene();
 			trace(made.currentFrame);
 		}

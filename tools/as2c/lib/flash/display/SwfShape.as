@@ -17,6 +17,13 @@ package flash.display
 			_c = c;
 		}
 
+		// SwfClip.again: this object, which waits for its depth, shows another picture from now on
+		public function become(c:SwfCharacter):void
+		{
+			_c = c;
+			dropPictures();
+		}
+
 		// a picture that does not change (DisplayObject.sigOf)
 		override public function sigOf(h:Number):Number
 		{
