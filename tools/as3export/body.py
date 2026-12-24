@@ -100,6 +100,14 @@ MEMORY_OPS = {"li8": "int", "li16": "int", "li32": "int", "lf32": "Number", "lf6
               "sf32": None, "sf64": None}
 
 
+class SpillFirst(Exception):
+    """what lies on the stack under the test that ends `block` has to be stored before the test (Body.entry_for)"""
+
+    def __init__(self, block):
+        super().__init__(block)
+        self.block = block
+
+
 class Unstructured(Exception):
     """the flow does not fit the structured statements: the body becomes a state machine"""
 
@@ -276,20 +284,6 @@ class Exec(MethodEmitter):
                 return "arguments"
         return "_loc%d_" % index
 
-    def op(self, ins, indent):
-        if ins.name in ("callsuper", "callsupervoid"):
-            # the operand is a multiname (MethodEmitter read it as a method index: super.$method156())
-            mn, argc = ins.operands[0][1], ins.operands[1][1]
-            args = [self.pop(ins) for _ in range(argc)][::-1]
-            self.pop(ins)
-            text = "super.%s(%s)" % (self.names.short(mn), ", ".join(a.text for a in args))
-            self.handled += 1
-            if ins.name == "callsupervoid":
-                return [text + ";"]
-            self.stack.append(Value(text, P_MEMBER, "call"))
-            return []
-        return super().op(ins, indent)
-
     def call_property(self, ins, indent):
         """a call with a name computed at run time: obj[name](args)"""
         mn, argc = ins.operands[0][1], ins.operands[1][1]
@@ -322,8 +316,10 @@ class Body:
         self.temps = {}              # name -> type text
         self.opaque = None           # the scrambler's false branches (opaque.py)
         self.literals = False        # the second reading: tests on a pushed true or false are jumps too
+        self.spill_ends = set()      # blocks whose test comes after what lies under it on the stack is stored
         self.near_joins = False      # the later tries of structured(): see near_join()
         self.copies_left = 0         # and the statements it may write a second time
+        self.catch_joins = False     # and region_succ()
         self.local_types = {}        # register -> set of (type, strong)
         self.aliases = {}            # register -> Value (activation / catch scope kept in a register)
         self.plain = set()           # registers that also hold a plain value: declared even when an alias is left
@@ -406,8 +402,13 @@ class Body:
                 again = self.read_again()
                 if again is not None:
                     return again
-                tree = self.state_machine(str(e))
+                tree = self.close_withs(self.state_machine(str(e)), across=False)
                 status = "partial"
+        except SpillFirst as e:
+            other = self.another()
+            other.literals = self.literals
+            other.spill_ends.add(e.block)
+            return self.taken_from(other, other.run())
         except Unstructured as e:
             return self.failed(str(e))
         tree = self.fold_filters(tree)
@@ -434,7 +435,7 @@ class Body:
             try:
                 other.build_blocks()
                 other.run_blocks()
-            except Unstructured:
+            except (Unstructured, SpillFirst):
                 break
             found = {}
             for r in other.local_types:
@@ -458,6 +459,7 @@ class Body:
         for name in ("field_mode", "fields"):
             if name in self.__dict__:
                 setattr(other, name, getattr(self, name))
+        other.spill_ends = set(self.spill_ends)
         return other
 
     def fold_filters(self, seq):
@@ -620,22 +622,56 @@ class Body:
             return None
         other = self.another()
         other.literals = True
-        lines, status, info = other.run()
-        if status != "full":
-            return None
-        self.tree, self.exec = other.tree, other.exec
+        result = other.run()
+        return self.taken_from(other, result) if result[1] == "full" else None
+
+    def taken_from(self, other, result):
+        """another reading of the body in place of this one"""
+        self.tree, self.exec = getattr(other, "tree", None), other.exec
         self.field_inits = getattr(other, "field_inits", {})
-        return lines, status, info
+        return result
 
     def structured(self):
-        """structure(), and when a block comes out twice: again with nearer joins, then with small blocks written twice"""
+        """structure(), and when a block comes out twice: again with nearer joins, then with small blocks written twice,
+        then with the way through a try's catch counted when a join is looked for"""
         first = None
-        for self.near_joins, self.copies_left in ((False, 0), (True, 0), (False, 16), (True, 16)):
+        for self.near_joins, self.copies_left, self.catch_joins in (
+                (False, 0, False), (True, 0, False), (False, 16, False), (True, 16, False),
+                (False, 0, True), (True, 0, True), (False, 16, True), (True, 16, True)):
+            self.ipdoms = {}
             try:
                 return self.structure()
             except Unstructured as e:
                 first = first or e
         raise first
+
+    def close_withs(self, seq, across=True):
+        """the `}` of a `with (o) {` whose body always returns: no popscope of it is reached. across: a `with` may go on
+        into the branches under it (not from one case of the state machine to another)"""
+        opened, out = 0, []
+        for k, node in enumerate(seq):
+            if isinstance(node, S):
+                if node.text.startswith("with (") and node.text.endswith(") {"):
+                    opened += 1
+                elif node.text == "}":
+                    if opened == 0:
+                        # `with (o) { if (a) break; ... }`: the scope is taken off before the jump, which leaves it anyway
+                        rest = seq[k + 1:]
+                        if across and len(rest) == 1 and (isinstance(rest[0], Jump) or getattr(rest[0], "text", "") == "return;"):
+                            continue
+                        raise Unstructured("a with that ends inside a branch")
+                    opened -= 1
+            out.append(node)
+            for name in ("then", "other", "body"):
+                if isinstance(getattr(node, name, None), list):
+                    setattr(node, name, self.close_withs(getattr(node, name), across))
+            if isinstance(node, Switch):
+                node.cases = [(c, self.close_withs(b, across)) for c, b in node.cases]
+            if isinstance(node, Try):
+                node.catches = [(v, t, self.close_withs(b, across)) for v, t, b in node.catches]
+        if opened and not across:
+            raise Unstructured("a with over several states")
+        return out + [S("}") for _ in range(opened)]
 
     def failed(self, why):
         return ["// ERROR: " + why], "failed", {"instructions": len(self.ins)}
@@ -735,12 +771,12 @@ class Body:
                 blk.term = "throw"
             else:
                 blk.term = "fall"
-                nxt = self.next_block(blk)
-                if nxt is None:
-                    raise Unstructured("the code runs off its end")
-                blk.targets = [nxt]
+                blk.targets = [self.next_block(blk)]
             if None in blk.targets:
-                raise Unstructured("a branch past the end")
+                # an error only where the code is reached: the compiler writes `popscope; kill` after a `with` whose
+                # body returns, and leaves out the dead return behind it
+                blk.bad = "the code runs off its end" if blk.term == "fall" else "a branch past the end"
+                blk.term, blk.targets = "bad", []
         # exception handlers: entered from every block of the try range (pseudo edges)
         self.handlers = []
         for k, e in enumerate(self.body.exceptions):
@@ -909,6 +945,16 @@ class Body:
         folded = self.fold(blk, preds)
         if folded is not None:
             return folded, scopes
+        # the paths are written as statements: a call or a store under the test of `f(i++, i < n ? a : b)` would then come
+        # after the test
+        d = preds[0]
+        for p in preds[1:]:
+            d = self.common_dominator(d, p)
+        if d is not None and self.blocks[d].term == "cond" and d not in self.spill_ends:
+            tested = getattr(self.blocks[d].cond, "base", None)
+            for v in self.blocks[d].exit_stack or []:
+                if v.kind not in CONSTANT_KINDS and v.kind != "local" and not self.tested_value(tested, v):
+                    raise SpillFirst(d)
         # through temporaries: every predecessor stores its values before it leaves
         out = []
         for i in range(depth):
@@ -920,8 +966,26 @@ class Body:
             name = self.new_temp("stack", t if all(vtype(v) == t for v in vals) else None)
             for p, v in zip(preds, vals):
                 self.blocks[p].stmts.append(S("%s = %s;" % (name, v.text)))
+                self.test_temp(self.blocks[p], v, name)
             out.append(typed(Value(name, P_ATOM, "temp"), self.temps[name]))
         return out, scopes
+
+    def tested_value(self, base, v):
+        """is v what the test reads, before `convertb`?"""
+        while base is not None and base is not v:
+            base = getattr(base, "conv_of", None)
+        return base is not None
+
+    def test_temp(self, blk, v, name):
+        """`dup; iffalse`: the value the block tests is the one it has just stored in a temporary: test that, so that a
+        call runs once (`if (next() && (x = read()) != null)`)"""
+        base = getattr(blk.cond, "base", None) if blk.term == "cond" else None
+        if not self.tested_value(base, v) or v.kind == "local" or v.kind in CONSTANT_KINDS:
+            return
+        t = typed(Value(name, P_ATOM, "temp"), self.temps[name])
+        c = clone(negate(t) if blk.cond.negated else t)
+        c.base, c.negated = t, blk.cond.negated
+        blk.cond = c
 
     def fold(self, j, preds):
         """the values two paths leave at j, as one ?: expression (ternary, a && b, a || b, a switch index)"""
@@ -1032,6 +1096,8 @@ class Body:
         if blk.test_known:
             ex.pop(last)
         elif blk.term == "cond":
+            if blk.id in self.spill_ends:
+                self.spill(blk, len(ex.stack) - (1 if last.name in ("iftrue", "iffalse") else 2), writes="*")
             blk.cond = self.condition(last)
         elif blk.term == "switch":
             blk.switch_index = ex.pop(last)
@@ -1900,7 +1966,9 @@ class Body:
             f = self.follow[b]
             return [f] if f in nodes and f != h else []
         out = []
-        for s in self.blocks[b].succ:      # not the handlers' pseudo edges: a try is written as one node
+        # not the handlers' pseudo edges: a try is written as one node. But when the try's body always returns, only its
+        # catch goes on (`if (a) { try { return f(); } catch (e) { log(e); } } rest;`): catch_joins, a later attempt
+        for s in self.all_succ(b) if self.catch_joins else self.blocks[b].succ:
             if s == h or s not in nodes:
                 continue
             out.append(s)
@@ -1965,7 +2033,7 @@ class Body:
         self.frames = []
         self.try_done = set()
         tree = self.seq(0, None, first=True)
-        return self.drop_last_return(tree)
+        return self.close_withs(self.drop_last_return(tree))
 
     def drop_last_return(self, seq, arm=False):
         """the end of the method returns anyway: a last `return;`, also at the end of the arms of a last if / try
@@ -1986,6 +2054,15 @@ class Body:
             last.body = self.drop_last_return(last.body, True)
             last.catches = [(v, t, self.drop_last_return(b, True)) for v, t, b in last.catches]
         return seq
+
+    def jump_places(self):
+        """where a `break` or `continue` of the enclosing loops and switches goes; a loop without a place to continue at
+        (emit_loop) has its header here, so that nothing is looked for by going round it"""
+        places = {f["follow"] for f in self.frames if f["kind"] in ("loop", "switch")}
+        for f in self.frames:
+            if f["kind"] == "loop":
+                places.add(f["header"] if f["continue"] is None else f["continue"])
+        return places
 
     def jump_for(self, n):
         loops = [f for f in self.frames if f["kind"] == "loop"]
@@ -2025,7 +2102,7 @@ class Body:
             blk = self.blocks[n]
             tr = self.try_at(n)
             if tr is not None:
-                node, n = self.emit_try(tr)
+                node, n = self.emit_try(tr, stop)
                 out.append(node)
                 continue
             if n in self.body_of and not any(f["kind"] == "loop" and f["header"] == n for f in self.frames):
@@ -2036,7 +2113,10 @@ class Body:
                 # `if (a) { ...; if (b) { x; } else { y; } } else { y; }`: the compiler kept one y; it is written twice,
                 # as the source had it (Doodle God StringUtil.replace)
                 cost = len(blk.stmts) + 1
-                if blk.term not in ("jump", "fall", "return", "throw") or cost > min(6, self.copies_left):
+                # (not the code of a try: the copy would stand outside it, its errors not caught)
+                open_tries = {k for f in self.frames if f["kind"] == "try" for k in f["tries"]}
+                if blk.term not in ("jump", "fall", "return", "throw") or cost > min(6, self.copies_left) \
+                        or not open_tries.issuperset(self.in_try_ranges(n)):
                     raise Unstructured("block %d reached twice" % n)
                 self.copies_left -= cost
             self.emitted.add(n)
@@ -2058,8 +2138,7 @@ class Body:
                     join = self.common_reach(n, blk.targets)
                     # the place both reach is where a break goes: the arm that does not break ends at the enclosing
                     # join (LevelUp GathPlayer.update: `if (a) break; ...` inside a switch case, block reached twice)
-                    exits = {f["follow"] for f in self.frames if f["kind"] in ("loop", "switch")}
-                    exits |= {f["continue"] for f in self.frames if f["kind"] == "loop"}
+                    exits = self.jump_places()
                     if join is not None and stop is not None and join != stop and join in exits:
                         join = stop
                 if join is None:
@@ -2090,8 +2169,7 @@ class Body:
         """the join of a test whose paths meet before the place all of them reach: a `continue` or `break` inside one
         arm makes the loop's own test the common end, and the block both arms still run came out twice (Doodle God
         StringUtil.replace: `if (a) { ...; if (found) { ...; continue; } } rest;`)"""
-        exits = {f["follow"] for f in self.frames if f["kind"] in ("loop", "switch")}
-        exits |= {f["continue"] for f in self.frames if f["kind"] == "loop"}
+        exits = self.jump_places()
         if join is not None and stop is not None and join != stop and self.reaches(stop, join, exits) \
                 and any(self.reaches(t, stop, exits) for t in targets):
             # the join lies behind the enclosing one: that block came out in the arm and again after it (b2World:
@@ -2160,16 +2238,19 @@ class Body:
         width = max(len(g[3]) for g in group)
         return [g for g in group if len(g[3]) == width]
 
-    def emit_try(self, group):
+    def emit_try(self, group, stop=None):
         k0, e0, h0, rng = group[0]
         for k, e, h, r in group:
             self.try_done.add(k)
         inside = set(rng)
         handlers = {g[2] for g in group}
         # where the try goes on: the block both the range and the handlers go to (not a break or continue)
-        jumps = {f["continue"] for f in self.frames if f["kind"] == "loop"}
-        jumps |= {f["follow"] for f in self.frames if f["kind"] in ("loop", "switch")}
+        jumps = self.jump_places()
         hregion = {b.id for b in self.live() if any(self.dominates(h, b.id) for h in handlers)}
+        if stop in hregion and stop not in handlers:
+            # a try whose body always leaves (`do { try { ...; break; } catch ...; i++; } while (i < n)`): only the catch
+            # reaches what follows, which is still what follows
+            hregion = {b for b in hregion if not self.dominates(stop, b)}
         cands = []
         for b in list(inside) + list(hregion):
             if self.blocks[b].dead:
@@ -2190,9 +2271,10 @@ class Body:
                 break
         if cands and after is None:
             raise Unstructured("a try with several exits at block %d" % rng[0])
-        frame = {"kind": "try", "follow": after}
+        frame = {"kind": "try", "follow": after, "tries": {g[0] for g in group}}
         self.frames.append(frame)
         body = self.seq(rng[0], after, first=True)
+        frame["tries"] = set()      # the catch blocks are not under their own try
         catches = []
         for k, e, h, r in group:
             var = self.names.short(e.var_name) if e.var_name else "e"
@@ -2229,7 +2311,10 @@ class Body:
             if lb.term == "cond" and set(lb.targets) == {h, follow} and follow is not None and h != follow \
                     and self.try_at(h) is None:
                 cond = lb.cond if lb.targets[0] == h else negate(lb.cond)
-                frame = {"kind": "loop", "header": h, "continue": l, "follow": follow, "label": label}
+                # statements before the test (`do { try {...} catch ...; i++; } while (i < n)`) are the body's end:
+                # `continue` would go past them
+                frame = {"kind": "loop", "header": h, "continue": l if not lb.stmts else None, "follow": follow,
+                         "label": label}
                 self.frames.append(frame)
                 if l == h:
                     self.emitted.add(h)
@@ -2363,8 +2448,14 @@ class Body:
             nxt = order[pos + 1] if pos + 1 < len(order) else None
             if b == join:
                 body = [Jump("break", label, False)]
+            elif b in self.emitted:
+                # written inside the case that falls into it: only a block that just leaves the switch may be
+                out = self.jump_for(b)
+                if out is None or out.frame is not label:
+                    raise Unstructured("switch case at block %d reached twice" % b)
+                body = [out]
             else:
-                body = self.seq(b, nxt, first=True) if b not in self.emitted else [Jump("break", label, False)]
+                body = self.seq(b, nxt, first=True)
             out_cases.append((texts, body))
         self.frames.pop()
         return Switch(subject if subject is not None else index, out_cases, label), join

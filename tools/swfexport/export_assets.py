@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import swf  # noqa: E402
 import swfvideo  # noqa: E402  (tools/swfexport/swfvideo.py)
 from bytecode import Reader  # noqa: E402
-from swf import Bits, decompress, read_matrix, read_rect, tag_stream  # noqa: E402
+from swf import Bits, decompress, jpeg3_straight, jpeg_and_alpha, read_matrix, read_rect, tag_stream  # noqa: E402
 
 ALL_TYPES = ("image", "sound", "binary", "text", "symbolclass", "video")
 
@@ -37,7 +37,7 @@ ASSET_TAGS = {
     6: "DefineBits", 11: "DefineText", 13: "DefineFontInfo", 14: "DefineSound", 20: "DefineBitsLossless",
     21: "DefineBitsJPEG2", 33: "DefineText2", 35: "DefineBitsJPEG3", 36: "DefineBitsLossless2",
     37: "DefineEditText", 48: "DefineFont2", 62: "DefineFontInfo2", 75: "DefineFont3",
-    87: "DefineBinaryData", 60: "DefineVideoStream", 61: "VideoFrame",
+    87: "DefineBinaryData", 90: "DefineBitsJPEG4", 60: "DefineVideoStream", 61: "VideoFrame",
 }
 
 
@@ -240,7 +240,8 @@ def lossless_rgba(fmt, w, h, raw, alpha):
             for x in range(w):
                 idx = row[x]
                 if idx >= len(colors):
-                    raise ValueError("pixel %d of row %d uses color %d of %d" % (x, y, idx, len(colors)))
+                    out += b"\0\0\0\0" if bpp == 4 else b"\0\0\0\xff"  # (Flash and FFDec: clear, or black)
+                    continue
                 c = colors[idx]
                 out += c if bpp == 4 else c + b"\xff"
     elif fmt == 4:  # 15-bit RGB, 2 bytes a pixel
@@ -343,23 +344,6 @@ def _pillow():
     except ImportError:
         return None
     return Image
-
-
-def jpeg3_straight(rgba):
-    """DefineBitsJPEG3's colours are premultiplied by its alpha; a PNG keeps them straight.
-
-    Each colour is first clamped to its alpha, as Flash Player does for JPEG3 files whose colours
-    are not premultiplied (Ruffle, render/src/utils.rs decode_jpeg), then divided by the alpha with
-    FFDec's arithmetic for JPEG3, floor(c * 255.0 / a) (DefineBitsJPEG3Tag.getImage): c * 255 // a
-    is the same number. An alpha of 0 gives colour 0, as the clamp does in Flash (FFDec writes 255
-    there for a colour above 0; the pixel is invisible either way)."""
-    out = bytearray(rgba)
-    for i in range(0, len(out), 4):
-        a = out[i + 3]
-        if a < 255:
-            for k in range(3):
-                out[i + k] = min(out[i + k], a) * 255 // a if a else 0
-    return bytes(out)
 
 
 def merge_jpeg_alpha(jpeg, alpha):
@@ -532,7 +516,7 @@ class Exporter:
             pass
         self.errors.append(("%s %s%s" % (place, tag_name(t.code), cid), str(e)))
 
-    HANDLERS = ((14, "sound"), (6, "image"), (20, "image"), (21, "image"), (35, "image"), (36, "image"),
+    HANDLERS = ((14, "sound"), (6, "image"), (20, "image"), (21, "image"), (35, "image"), (36, "image"), (90, "image"),
                 (87, "binary"), (11, "text"), (33, "text"), (37, "text"))
     HANDLERS += ((60, "video"), (61, "video"))
 
@@ -545,7 +529,7 @@ class Exporter:
                     self.error(place, t, e)
                 return
 
-    # image: DefineBitsJPEG2/3, DefineBitsLossless/2
+    # image: DefineBitsJPEG2/3/4, DefineBitsLossless/2
     def image(self, t):
         r = Reader(t.body)
         cid = r.u16()
@@ -561,11 +545,14 @@ class Exporter:
             else:
                 notes = ["DefineBits: no JPEGTables in the movie, the image as it is"] + fixes
             self.write("image", cid, image_ext(data), data, t.code, notes)
-        elif t.code == 35:  # DefineBitsJPEG3: the image, then zlib alpha
-            size = r.u32()
-            image, fixes = fix_jpeg(r.take(size))
-            alpha = zlib.decompress(r.take(r.left()))
+        elif t.code in (35, 90):  # DefineBitsJPEG3 / 4: the image, then zlib alpha
+            tag = tag_name(t.code)
+            image, alpha = jpeg_and_alpha(t.code, t.body)
+            image, fixes = fix_jpeg(image)
             ext = image_ext(image)
+            if not alpha:
+                self.write("image", cid, ext, image, t.code, ["%s without alpha: the image as it is" % tag] + fixes)
+                return
             if ext == ".png":
                 try:
                     merged = merge_alpha(image, alpha)
@@ -574,26 +561,27 @@ class Exporter:
                 if merged:
                     w, h, rgba = merged
                     self.write("image", cid, ".png", png_bytes(w, h, rgba), t.code,
-                               ["DefineBitsJPEG3: the alpha merged into the PNG"])
+                               ["%s: the alpha merged into the PNG" % tag])
                     return
             if ext == ".jpg":
                 merged = merge_jpeg_alpha(image, alpha)
                 if merged:
                     w, h, rgba = merged
                     self.write("image", cid, ".png", png_bytes(w, h, rgba), t.code,
-                               ["DefineBitsJPEG3: the alpha merged into the JPEG's pixels (Pillow)"])
+                               ["%s: the alpha merged into the JPEG's pixels (Pillow)" % tag])
                     return
-            self.write("image", cid, ext, image, t.code, ["the image part of DefineBitsJPEG3"] + fixes)
+            self.write("image", cid, ext, image, t.code, ["the image part of %s" % tag] + fixes)
             size = jpeg_size(image) if ext == ".jpg" else None
             if size and len(alpha) == size[0] * size[1]:
                 self.write("image", cid, ".png", png_bytes(size[0], size[1], alpha, color_type=0), t.code,
-                           ["the alpha of DefineBitsJPEG3 as a gray PNG: %s" % (
+                           ["the alpha of %s as a gray PNG: %s" % (
+                               tag,
                                "no Pillow to combine them" if _pillow() is None
                                else "Pillow could not combine them")],
                            part="_alpha")
             else:
                 self.write("image", cid, ".bin", alpha, t.code,
-                           ["the alpha of DefineBitsJPEG3 as it is: its size is not known"], part="_alpha")
+                           ["the alpha of %s as it is: its size is not known" % tag], part="_alpha")
         else:  # DefineBitsLossless / DefineBitsLossless2
             fmt = r.u8()
             w, h = r.u16(), r.u16()

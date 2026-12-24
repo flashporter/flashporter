@@ -267,6 +267,20 @@ class TestPcode(unittest.TestCase):
         self.assertEqual(ins[1].name, "lookupswitch")
         self.assertEqual(ins[1].operands, [("switch", (0, [5, 10]))])
 
+    def test_a_super_call_names_a_multiname(self):
+        # 2026-12-24: callsuper's index was read as a method's: `super.hello()` was listed with the name of
+        # whichever method has that number
+        for opcode in (0x45, 0x4E):
+            ins, errs = disassemble(bytes([opcode, 0x01, 0x02]))
+            self.assertEqual(errs, [])
+            self.assertEqual(ins[0].operands, [("multiname", 1), ("u30", 2)])
+            self.assertIn("#1 pkg::Cls", abcdump.instruction_line(parse(rich_abc()), ins[0]))
+
+    def test_callmethod_takes_a_disp_id(self):
+        ins, errs = disassemble(bytes([0x43, 0x01, 0x00]))
+        self.assertEqual(errs, [])
+        self.assertEqual(ins[0].operands, [("u30", 1), ("u30", 0)])
+
     def test_unknown_opcode_stops(self):
         ins, errs = disassemble(bytes([0xD0, 0xFE, 0x47]))
         self.assertEqual(len(ins), 2)

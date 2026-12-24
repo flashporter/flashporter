@@ -110,7 +110,8 @@ class ErroneousJpegHeaderTest(unittest.TestCase):
         data = swf([
             tag(21, struct.pack("<H", 5) + bad),                                          # DefineBitsJPEG2
             tag(35, struct.pack("<HI", 6, len(bad)) + bad + zlib.compress(b"\xff")),     # DefineBitsJPEG3
-            symbol_class([(5, "game.Pic"), (6, "game.Pic3")]),
+            tag(90, struct.pack("<HIH", 7, len(bad), 0x0100) + bad + zlib.compress(b"\xff")),  # DefineBitsJPEG4
+            symbol_class([(5, "game.Pic"), (6, "game.Pic3"), (7, "game.Pic4")]),
         ])
         self.path = Path(self.tmp.name) / "t.swf"
         self.path.write_bytes(data)
@@ -128,6 +129,10 @@ class ErroneousJpegHeaderTest(unittest.TestCase):
         # the JPEG alone, as before this fix (the alpha is not merged here)
         self.assertEqual(self.e.file_name(6), "6_game.Pic3.jpg")
         self.assertEqual(self.e.file_data(6), self.JPEG)
+
+    def test_jpeg4_is_a_picture_as_jpeg3_is(self):
+        self.assertEqual(self.e.metadata("game.Pic4"), ['[Embed(source="/_assets/7_game.Pic4.jpg")]'])
+        self.assertEqual(self.e.file_data(7), self.JPEG)
 
 
 

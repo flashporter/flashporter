@@ -29,7 +29,7 @@ for sub in ("../swfexport", "../avm1", "../swffont", "../swftimeline"):
 import export_assets as ea  # noqa: E402
 from bytecode import DecodeError, Reader  # noqa: E402
 
-IMAGE_TAGS = (20, 21, 35, 36)
+IMAGE_TAGS = (20, 21, 35, 36, 90)
 SOUND_TAG = 14
 BINARY_TAG = 87
 FONT_TAGS = (48, 75)          # DefineFont2 / DefineFont3 (they carry a name and the outlines)
@@ -158,11 +158,10 @@ class Embeds:
             if t.code == 21:
                 data = t.body[2:]
             else:
-                size = struct.unpack_from("<I", t.body, 2)[0]
-                data = t.body[6:6 + size]
+                data = t.body[8 if t.code == 90 else 6:][:struct.unpack_from("<I", t.body, 2)[0]]
             data = ea.fix_jpeg(data)[0]
             ext = ea.image_ext(data)
-            if t.code == 35 and (ext == ".png" or (ext == ".jpg" and jpeg3_merged(t) is not None)):
+            if t.code in (35, 90) and (ext == ".png" or (ext == ".jpg" and jpeg3_merged(t) is not None)):
                 return self.stem(cid) + ".png"
             return self.stem(cid) + ext
         if kind == "sound":
@@ -303,9 +302,8 @@ def image_png(t):
     if t.code == 21:
         # FFDec writes the JPEG through its JpegFixer: no erroneous header, SOI and EOI in place
         return ea.fix_jpeg(r.take(r.left()))[0]
-    size = r.u32()
-    image = ea.fix_jpeg(r.take(size))[0]
-    alpha = zlib.decompress(r.take(r.left()))
+    image, alpha = ea.jpeg_and_alpha(t.code, t.body)
+    image = ea.fix_jpeg(image)[0]
     ext = ea.image_ext(image)
     if ext == ".png":
         merged = ea.merge_alpha(image, alpha)
@@ -320,14 +318,11 @@ def image_png(t):
 
 
 def jpeg3_merged(t):
-    """(w, h, RGBA) of a DefineBitsJPEG3 whose JPEG and alpha can be merged, or None
+    """(w, h, RGBA) of a DefineBitsJPEG3 or 4 whose JPEG and alpha can be merged, or None
     (no Pillow, a JPEG it cannot read, an alpha of the wrong size or broken data):
     file_name names the file .png exactly when this is not None"""
     try:
-        r = Reader(t.body)
-        r.u16()
-        image = r.take(r.u32())
-        alpha = zlib.decompress(r.take(r.left()))
+        image, alpha = ea.jpeg_and_alpha(t.code, t.body)
     except Exception:  # noqa: BLE001 - broken data: image_png reports it when it is written
         return None
     return ea.merge_jpeg_alpha(image, alpha)

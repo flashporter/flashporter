@@ -19,12 +19,13 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "avm1"))
 
-from swf import decompress, skip_filters, tag_stream, unpremultiply  # noqa: E402
+from swf import decompress, filter_list, tag_stream, unpremultiply  # noqa: E402
 
 import output  # noqa: E402
 import shape  # noqa: E402
 import morph  # noqa: E402
 from swfread import Cursor, IDENTITY_CX, cxform, read_cxform, read_matrix, read_rect  # noqa: E402
+from swf import jpeg3_straight, jpeg_and_alpha  # noqa: E402
 
 
 @dataclass
@@ -53,6 +54,7 @@ class Movie:
     exports: dict = field(default_factory=dict)     # id -> name
     unsupported: dict = field(default_factory=dict)  # id -> why
     buttons: dict = field(default_factory=dict)     # id -> [(state, char id, depth, matrix, cxform)]
+    button_looks: dict = field(default_factory=dict)  # id -> {number of a record above: (filters, blend mode)} of those with any
     button_cx: dict = field(default_factory=dict)   # id -> cxform of DefineButtonCxform
     tag_bounds: dict = field(default_factory=dict)  # id -> RECT of an unsupported tag
     errors: list = field(default_factory=list)      # (place, message)
@@ -70,6 +72,7 @@ UNSUPPORTED_TAGS = {
 }
 # of those, the ones whose body starts id then a RECT: their room is still known
 BOUNDS_TAGS = (11, 33, 37)
+BITMAP_TAGS = (6, 20, 21, 35, 36, 90)  # DefineBits, Lossless, JPEG2, JPEG3, Lossless2, JPEG4
 MAX_SPRITE_DEPTH = 64
 
 
@@ -115,7 +118,7 @@ def _collect(m, tags, place, depth):
 
 def _define(m, t, place, depth):
     code, b = t.code, t.body
-    if not m.pictures and (code in shape.SHAPE_TAGS or code in morph.MORPH_TAGS or code in (6, 20, 36, 21, 35)):
+    if not m.pictures and (code in shape.SHAPE_TAGS or code in morph.MORPH_TAGS or code in BITMAP_TAGS):
         return
     if code in shape.SHAPE_TAGS and len(b) >= 2:
         sid = struct.unpack_from("<H", b, 0)[0]
@@ -146,7 +149,7 @@ def _define(m, t, place, depth):
             m.errors.append((place, "sprite %d nests too deep" % sid))
             return
         m.sprites[sid] = _collect(m, tag_stream(b[4:]), "sprite %d" % sid, depth + 1)
-    elif code in (6, 20, 36, 21, 35) and len(b) >= 2:
+    elif code in BITMAP_TAGS and len(b) >= 2:
         bid = struct.unpack_from("<H", b, 0)[0]
         try:
             m.bitmaps[bid] = _bitmap(code, b, m.jpeg_tables)
@@ -163,7 +166,7 @@ def _define(m, t, place, depth):
     elif code in (7, 34) and len(b) >= 2:  # DefineButton / 2: its records, drawn in display.py
         bid = struct.unpack_from("<H", b, 0)[0]
         try:
-            m.buttons[bid] = _button_records(code, b)
+            m.buttons[bid] = _button_records(code, b, m.button_looks.setdefault(bid, {}))
         except Exception as e:
             m.unsupported[bid] = "%s: %s" % (_tag_name(code), e)
             raise
@@ -188,10 +191,10 @@ def _tag_name(code):
     return swf.TAG_NAMES.get(code, "Tag%d" % code)
 
 
-def _button_records(code, b):
+def _button_records(code, b, looks):
     """[(state, character id, depth, matrix, cxform)] of a DefineButton/2: the
     state flags byte (1 up, 2 over, 4 down, 8 hit test), the character and its
-    placement. The actions after the visual records are not read."""
+    placement; its filters and blend mode go into looks. The actions after the visual records are not read."""
     c = Cursor(b)
     c.u16()
     if code == 34:
@@ -207,10 +210,10 @@ def _button_records(code, b):
         mat = read_matrix(c)
         # DefineButton2 records carry CXFORMWITHALPHA; DefineButton's have none
         cx = cxform(*read_cxform(c, True)) if code == 34 else IDENTITY_CX
-        if code == 34 and state & 0x10:
-            skip_filters(c)
-        if code == 34 and state & 0x20:  # blend mode
-            c.u8()
+        filters = filter_list(c) if code == 34 and state & 0x10 else ()
+        blend = c.u8() if code == 34 and state & 0x20 else 0
+        if filters or blend > 1:
+            looks[len(out)] = (filters, blend)
         out.append((state, ch, place_depth, mat, cx))
     return out
 
@@ -218,7 +221,7 @@ def _button_records(code, b):
 # --- bitmaps -------------------------------------------------------------------
 
 def _bitmap(code, b, jpeg_tables=b""):
-    """A Bitmap of DefineBits, DefineBitsLossless/2 or DefineBitsJPEG2/3 (PNG always;
+    """A Bitmap of DefineBits, DefineBitsLossless/2 or DefineBitsJPEG2/3/4 (PNG always;
     JPEG and GIF through Pillow when it is installed, see _image)."""
     c = Cursor(b)
     bid = c.u16()
@@ -243,16 +246,16 @@ def _bitmap(code, b, jpeg_tables=b""):
         w, h, rgba = _image(image)
     elif code == 21:  # DefineBitsJPEG2: the image as it is (JPEG, PNG or GIF)
         w, h, rgba = _image(c.take(c.left()))
-    else:  # DefineBitsJPEG3: the image, then zlib alpha
-        size = c.u32()
-        image = c.take(size)
-        alpha = zlib.decompress(c.take(c.left()))
+    else:  # DefineBitsJPEG3 / 4: the image, then zlib alpha
+        image, alpha = jpeg_and_alpha(code, b)
         w, h, rgba = _image(image)
-        if len(alpha) != w * h:
-            raise ValueError("alpha of %d bytes for a %dx%d image" % (len(alpha), w, h))
-        px = bytearray(rgba)
-        px[3::4] = alpha
-        rgba = bytes(px)
+        if alpha:
+            if len(alpha) != w * h:
+                raise ValueError("alpha of %d bytes for a %dx%d image" % (len(alpha), w, h))
+            px = bytearray(rgba)
+            px[3::4] = alpha
+            # (a JPEG's colours are multiplied by the alpha; raster.py blends straight ones, and a PNG has those)
+            rgba = jpeg3_straight(px) if _image_ext(image) == "JPEG" else bytes(px)
     return Bitmap(bid, w, h, rgba)
 
 
@@ -277,7 +280,7 @@ def _image(data):
 
 
 def _image_ext(data):
-    if data[:2] == b"\xff\xd8":
+    if data[:2] in (b"\xff\xd8", b"\xff\xd9"):  # (the erroneous header of old files: FF D9 FF D8)
         return "JPEG"
     if data[:3] == b"GIF":
         return "GIF"

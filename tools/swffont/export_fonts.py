@@ -280,7 +280,9 @@ def _layout(r, count):
         "ascent": r.u16(),
         "descent": r.u16(),
         "leading": r.i16(),
-        "advances": [r.i16() for _ in range(count)],
+        # 16 bits: a large one is a wide glyph, not a negative one (Submachine's "#": 34540 of 20480 to the em); only the last
+        # eighth, more than 2.8 em, is taken as a small negative advance
+        "advances": [a - 0x10000 if a >= 0xE000 else a for a in (r.u16() for _ in range(count))],
         "bounds": [read_rect(r) for _ in range(count)],
         "kerning": [],
     }

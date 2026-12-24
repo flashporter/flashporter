@@ -1121,6 +1121,31 @@ class JpegTest(unittest.TestCase):
         self.assertEqual((w, h), (4, 4))
         self.assertEqual([rgba[i * 4 + 3] for i in range(16)], alpha)
 
+    def test_jpeg_alpha_colours(self):
+        """a JPEG's colours are multiplied by its alpha: half-seen white is (128, 128, 128, 128) in the tag, and was drawn grey"""
+        white, grey = _encoded("JPEG", color=(128, 128, 128)), [128] * 16
+        rgba = load(swf([jpeg3(5, white, grey)])).bitmaps[5].rgba
+        self.assertEqual(rgba[3], 128)
+        for v in rgba[:3]:
+            self.assertGreaterEqual(v, 250)
+
+    def test_jpeg4(self):
+        """DefineBitsJPEG4 (90) is DefineBitsJPEG3 with a deblocking strength before the image; it was not read"""
+        jpeg, alpha = _encoded("JPEG"), bytes([0, 64, 128, 255] * 4)
+        want = load(swf([jpeg3(5, jpeg, alpha)])).bitmaps[5]
+        m = load(swf([tag(90, struct.pack("<HIH", 5, len(jpeg), 0x0100) + jpeg + zlib.compress(alpha))]))
+        self.assertFalse(m.errors)
+        self.assertEqual(m.bitmaps[5], want)
+
+    def test_jpeg_without_alpha_data(self):
+        """nothing after the image: an opaque picture"""
+        jpeg = _encoded("JPEG")
+        want = load(swf([jpeg2(5, jpeg)])).bitmaps[5]
+        for code, head in ((35, struct.pack("<HI", 5, len(jpeg))), (90, struct.pack("<HIH", 5, len(jpeg), 0))):
+            m = load(swf([tag(code, head + jpeg)]))
+            self.assertFalse(m.errors)
+            self.assertEqual(m.bitmaps[5], want)
+
     def test_jpeg_bitmap_fill(self):
         m = load(swf([jpeg2(5, _encoded("JPEG")),
                       painted_shape(1, (0, 0, 2000, 2000), bitmap_fill(5, matrix(500, 0, 0, 500)))]))

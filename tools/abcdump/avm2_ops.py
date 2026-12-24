@@ -11,7 +11,8 @@ The operand kinds are "u8" and "u30" (plain numbers), "branch" (a signed
 the index kinds the caller can resolve against an ABC file: "multiname",
 "string", "int", "uint", "double", "namespace", "method", "class",
 "exception". The table follows the AVM2 instruction set (Ruffle's
-swf/src/avm2/opcode.rs and read.rs; the AVM2 overview, appendix A).
+swf/src/avm2/opcode.rs and read.rs; the AVM2 overview, appendix A). callmethod's
+first number is a disp_id of the receiver's class, not a method's index.
 
 An opcode not in the table (or an operand cut off by the end of the code)
 ends the disassembly of that method with an entry in `errors`: the raw bytes
@@ -81,16 +82,16 @@ OPCODES = {
     0x40: ("newfunction", ("method",)),
     0x41: ("call", ("u30",)),
     0x42: ("construct", ("u30",)),
-    0x43: ("callmethod", ("method", "u30")),
+    0x43: ("callmethod", ("u30", "u30")),
     0x44: ("callstatic", ("method", "u30")),
-    0x45: ("callsuper", ("method", "u30")),
+    0x45: ("callsuper", ("multiname", "u30")),
     0x46: ("callproperty", ("multiname", "u30")),
     0x47: ("returnvoid", ()),
     0x48: ("returnvalue", ()),
     0x49: ("constructsuper", ("u30",)),
     0x4A: ("constructprop", ("multiname", "u30")),
     0x4C: ("callproplex", ("multiname", "u30")),
-    0x4E: ("callsupervoid", ("method", "u30")),
+    0x4E: ("callsupervoid", ("multiname", "u30")),
     0x4F: ("callpropvoid", ("multiname", "u30")),
     0x50: ("sxi1", ()),
     0x51: ("sxi8", ()),

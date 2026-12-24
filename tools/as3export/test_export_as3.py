@@ -447,6 +447,39 @@ class TestPackageAndImports(unittest.TestCase):
         self.assertIn("public class Thing extends Sprite", text)
 
 
+class TestTheTestRunsOnce(unittest.TestCase):
+    """2026-12-24, found by exporting made-up programs and running both"""
+
+    def test_the_call_of_an_and_with_an_assignment(self):
+        # if (this.bar() && (x = this.baz()) > 3) { this.foo = 1; }: written `_stack1_ = this.bar(); if (this.bar())`,
+        # so the call ran twice
+        code = bytes.fromhex(
+            "D0 30 D0 460200 76"        # 0: this.bar(), convertb
+            "2A 120B0000 29"            # 7: dup; iffalse 23; pop
+            "D0 460300 73 2A D5"        # 13: x = this.baz(), the value kept
+            "2403 AF"                   # 20: > 3
+            "12050000 D0 2401 6101"     # 23: iffalse 32; this.foo = 1
+            "47")
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertEqual(stats.full, 2, text)
+        self.assertEqual(text.count("this.bar()"), 1, text)
+        self.assertEqual(text.count("this.baz()"), 1, text)
+
+    def test_what_lies_under_a_test_is_evaluated_before_it(self):
+        # this.bar(x++, x > 3 ? (this.foo = 7) : 1): the x++ was written after the test, which then read the old x
+        code = bytes.fromhex(
+            "D0 30 D0"
+            "D1 2A C0 D5"               # 3: x++ as a value
+            "D1 2403 0E060000"          # 7: x, 3; ifngt 20
+            "2401 100A0000"             # 14: 1; jump 30
+            "D0 2407 2A D6 6101 D2 0802"    # 20: this.foo = 7 as a value
+            "4F0202 47")                # 30: this.bar(.., ..)
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertEqual(stats.full, 2, text)
+        self.assertEqual(text.count("_loc1_++"), 1, text)
+        self.assertLess(text.index("_loc1_++"), text.index("if ("), text)
+
+
 class TestCoerceString(unittest.TestCase):
     def test_null_stays_null(self):
         # `var s:String = o.name` is coerce_s: null stays null. Written String(o.name) it was "null", which is true
@@ -708,6 +741,26 @@ class TestRuntimeAndAttributeNames(unittest.TestCase):
         self.assertNotIn("this(", text)
 
 
+class TestWithThatReturns(unittest.TestCase):
+    def test_a_with_whose_body_returns(self):
+        # 2026-12-24: with (o) { return foo; }: the compiler leaves its `popscope; kill` behind the return and no code after
+        # it, and the method was only `ERROR: the code runs off its end`
+        code = bytes.fromhex("D0 30 D0 2A D5 1C"    # with (o)
+                             "6001 48"              # return foo
+                             "1D 0801")             # never reached
+        text, stats = export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)
+        self.assertEqual(stats.full, 2, text)
+        lines = [line.strip() for line in text.split("\n")]
+        at = lines.index("with (_loc1_) {")
+        self.assertEqual(lines[at + 1:at + 3], ["return foo;", "}"], text)
+        self.assertEqual(text.count("{"), text.count("}"), text)
+
+    def test_code_that_runs_off_its_end_is_still_an_error(self):
+        text, stats = export_as3.class_file(parse_base({"foo": [GETLOCAL_0, PUSHSCOPE]}), 0, "Test", None)
+        self.assertEqual(stats.failed, 1)
+        self.assertIn("// ERROR: the code runs off its end", text)
+
+
 class TestStaticThis(unittest.TestCase):
     """register 0 of static code is the class itself: Flex's mx.core.EdgeMetrics has
     `public static const EMPTY:EdgeMetrics = new EdgeMetrics(0, 0, 0, 0)`, which mxmlc compiles to getlocal_0;
@@ -922,6 +975,34 @@ class TestTryCatch(unittest.TestCase):
         self.assertEqual(stats.partial, 0)
 
 
+class TestCallsByNumber(unittest.TestCase):
+    """2026-12-24: the numbers of the calls that are not made by name"""
+
+    def methods(self, code):
+        out = []
+        for engine in ("body", "old"):
+            with unittest.mock.patch.dict(export_as3.CONTEXT, {"engine": engine}):
+                out.append(export_as3.class_file(parse_base({"foo": code}), 0, "Test", None)[0])
+        return out
+
+    def test_super_calls_in_both_engines(self):
+        # super.bar(); return super.baz(7);  (the old engine wrote super.$method2())
+        for text in self.methods([GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, 0x4E, 2, 0,
+                                  GETLOCAL_0, PUSHBYTE, 7, 0x45, 3, 1, RETURNVALUE]):
+            self.assertIn("super.bar();", text)
+            self.assertIn("return super.baz(7);", text)
+
+    def test_callstatic_takes_its_receiver(self):
+        # return 5 + this.m3(7): the receiver stayed on the stack and was taken as the left side of the +
+        for text in self.methods([GETLOCAL_0, PUSHSCOPE, PUSHBYTE, 5, GETLOCAL_0, PUSHBYTE, 7, 0x44, 3, 1, 0xA0,
+                                  RETURNVALUE]):
+            self.assertIn("return 5 + this.$method3(7);", text)
+
+    def test_callmethod_is_no_method_index(self):
+        for text in self.methods([GETLOCAL_0, PUSHSCOPE, GETLOCAL_0, 0x43, 1, 0, RETURNVALUE]):
+            self.assertIn("return this.$disp1();", text)
+
+
 class TestActivation(unittest.TestCase):
     def test_activation_slots_are_named(self):
         # newactivation; ...; activation.slot1 = local2; return activation.slot1
@@ -1060,6 +1141,64 @@ class TestNearJoin(unittest.TestCase):
         self.assertEqual(text.count("_loc3_ = 1;"), 1)
         self.assertIn("continue;", text)
         self.assertEqual(stats.partial, 0)
+
+
+class TestCodeThatWasLost(unittest.TestCase):
+    """2026-12-24, found by exporting made-up programs and running both"""
+
+    def export(self, code, exceptions=()):
+        b = base_abc({"foo": code})
+        b.bodies[1]["exceptions"] = list(exceptions)
+        text, stats = export_as3.class_file(parse(b.build()), 0, "Test", None)
+        self.assertEqual(stats.full, 2, text)
+        return text
+
+    def test_a_case_that_another_one_falls_into(self):
+        # switch (x) { case 0: if (y) break; foo = 1; case 1: foo = 2; break; default: foo = 3; } foo = 4;
+        # the code of case 1 was written at the end of case 0 and `case 1:` got only a `break;`
+        text = self.export(bytes.fromhex(
+            "D0 30 10230000"                    # 0: jump 41
+            "09 D2 12040000 10430000"           # 6: case 0: if (y) break (83)
+            "D0 2401 6101"                      # 16: foo = 1
+            "09 D0 2402 6101 10340000"          # 21: case 1: foo = 2; break
+            "09 D0 2403 6101 102A0000"          # 31: default: foo = 3; break
+            "2400 D1 1A060000 2400 100F0000"    # 41: 0 === x ? 0
+            "2401 D1 1A060000 2401 10020000"    # 54: 1 === x ? 1
+            "2402"                              # 67: 2
+            "1B DAFFFF 02 C1FFFF D0FFFF DAFFFF"     # 69: lookupswitch default 31, 6, 21, 31
+            "D0 2404 6101 47"))                 # 83: foo = 4
+        lines = [line.strip() for line in text.split("\n")]
+        case = lines.index("case 1:")
+        self.assertEqual(lines[case + 1:case + 3], ["this.foo = 2;", "break;"], text)
+        self.assertEqual(lines.count("this.foo = 2;"), 1, text)
+
+    def test_the_step_after_a_try_at_the_end_of_a_loop(self):
+        # do { try { this.bar(); } catch (e) { this.foo = 1; } i++; } while (i < 3): the catch ended in a `continue`, which
+        # goes to the test of a do-while and past the i++: the loop did not end
+        text = self.export(bytes.fromhex(
+            "D0 30 09"
+            "D0 4F0200 10130000"                # 3: this.bar(); jump 30
+            "D0 30 5A00 2A D6 2A 30 2B 6D01"    # 11: the catch
+            "D0 2401 6101 1D 0802"              # 22: this.foo = 1
+            "C201 D1 2403 15DBFFFF 47"),        # 30: i++; if (i < 3) goto 2
+            [(3, 7, 11, 0, 0)])
+        self.assertIn("do\n", text)
+        self.assertIn("_loc1_++;", text)
+        self.assertNotIn("continue;", text)
+
+    def test_the_code_after_a_try_that_returns(self):
+        # if (x) { try { this.bar(); return; } catch (e) { this.foo = 1; } } if (y) { this.foo = 2; } this.baz();
+        # `ERROR: block 7 reached twice, and the body has exception handlers`: the whole method was lost
+        text = self.export(bytes.fromhex(
+            "D0 30 D1 121C0000"                 # 0: if (!x) goto 35
+            "D0 4F0200 47 10130000"             # 7: this.bar(); return; jump 35
+            "D0 30 5A00 2A D6 2A 30 2B 6D01"    # 16: the catch
+            "D0 2401 6101 1D 0802"              # 27: this.foo = 1
+            "D3 12050000 D0 2402 6101"          # 35: if (y) this.foo = 2
+            "D0 4F0300 47"),                    # 45: this.baz()
+            [(7, 12, 16, 0, 0)])
+        for line in ("this.bar();", "return;", "this.foo = 1;", "this.foo = 2;", "this.baz();"):
+            self.assertEqual(text.count(line), 1, text)
 
 
 class TestSharedBlock(unittest.TestCase):

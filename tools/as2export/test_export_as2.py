@@ -76,6 +76,16 @@ class ExportAs2Test(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn('x = "hi";', text)
 
+    def test_constant_pool_longer_than_its_action(self):
+        # 5 Minutes to Kill: the action says 246 bytes, its 65 strings take 324; Flash reads on
+        body = struct.pack("<H", 3) + b"hi\0there\0you\0"
+        code = bytes([0x88]) + struct.pack("<H", len(body) - 6) + body
+        code += assemble.push("x", ("const", 2)) + assemble.op("setVariable")
+        actions, errors = decode_block(code)
+        self.assertEqual(errors, [])
+        self.assertEqual(actions[0].parsed["strings"], ["hi", "there", "you"])
+        self.assertEqual([a.name for a in actions[1:]], ["Push", "SetVariable"])
+
     def test_member_assignment(self):
         code = (assemble.push("obj") + assemble.op("getVariable") +
                 assemble.push("x", "hi") + assemble.op("setMember"))
