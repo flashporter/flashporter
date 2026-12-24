@@ -4,13 +4,17 @@ package flash.display
 	import flash.geom.Matrix;
 	import flash.geom.Point;
 	import flash.geom.Rectangle;
+	import flash.media.SoundTransform;
 
 	public class Sprite extends DisplayObjectContainer
 	{
 		public var buttonMode:Boolean = false;
 		public var useHandCursor:Boolean = true;
 		public var hitArea:Sprite;
-		public var soundTransform:Object;
+		// ADAPTATION: kept and given back, no sound of the object is made louder or softer by it
+		private var _soundTransform:SoundTransform;
+		public function get soundTransform():SoundTransform { return SoundTransform.copyOf(_soundTransform); }
+		public function set soundTransform(value:SoundTransform):void { _soundTransform = SoundTransform.copyOf(value); }
 		private var _graphics:Graphics;
 		// set by the program's SwfSymbols (port.json "timeline"): makes the content of the symbol the object's
 		// class is linked to. Null in a game without a timeline.

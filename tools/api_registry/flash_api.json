@@ -5957,6 +5957,7 @@
    "tests": [
     "T_ContainerBlend",
     "T_SimpleButton",
+    "T_SoundTransformCopies",
     "T_SwfFilters",
     "T_SwfHitCache",
     "T_SwfTimeline"
@@ -6100,7 +6101,7 @@
     "followDrag": "method",
     "graphics": "get",
     "hitArea": "field",
-    "soundTransform": "field",
+    "soundTransform": "set",
     "startDrag": "method",
     "stopDrag": "method",
     "swfAttach": "field",
@@ -6128,6 +6129,7 @@
     "T_SimpleButton",
     "T_SizeFromZeroScale",
     "T_SortSaveMask",
+    "T_SoundTransformCopies",
     "T_StartDrag",
     "T_SwfFilters",
     "T_SwfHitCache",

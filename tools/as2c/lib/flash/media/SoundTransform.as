@@ -14,5 +14,20 @@ package flash.media
 			volume = vol;
 			pan = panning;
 		}
+
+		// what an object's soundTransform gives and takes in Flash: a copy, never the object's own
+		public static function copyOf(t:SoundTransform):SoundTransform
+		{
+			var c:SoundTransform = new SoundTransform();
+			if (t != null) {
+				c.volume = t.volume;
+				c.pan = t.pan;
+				c.leftToLeft = t.leftToLeft;
+				c.leftToRight = t.leftToRight;
+				c.rightToLeft = t.rightToLeft;
+				c.rightToRight = t.rightToRight;
+			}
+			return c;
+		}
 	}
 }

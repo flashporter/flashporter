@@ -53,14 +53,12 @@ package flash.display
 
 		public function get soundTransform():SoundTransform
 		{
-			if (_soundTransform == null)
-				_soundTransform = new SoundTransform();
-			return _soundTransform;
+			return SoundTransform.copyOf(_soundTransform);
 		}
 
 		public function set soundTransform(value:SoundTransform):void
 		{
-			_soundTransform = value;
+			_soundTransform = SoundTransform.copyOf(value);
 		}
 
 		public function get enabled():Boolean
