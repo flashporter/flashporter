@@ -3346,8 +3346,13 @@ BitmapData *Stage3DRender_textureFromByteArray(int32_t width, int32_t height, in
 	return bd;
 }
 
+/* Incremented on every Stage3D buffer upload: the PICA buffer cache skips re-hashing contents
+ * while this generation is unchanged (see s3d_get_vbo / s3d_get_ibo). */
+uint32_t Stage3D_bufferGen = 1;
+
 void Stage3DRender_copyFloats(As3Bytes *dst, int32_t dstAt, As3List *src, int32_t count)
 {
+	Stage3D_bufferGen++;
 	if (dst == NULL || src == NULL || count <= 0 || dstAt < 0) {
 		return;
 	}
@@ -3370,7 +3375,15 @@ void Stage3DRender_copyFloats(As3Bytes *dst, int32_t dstAt, As3List *src, int32_
 	const double *srcD = (src->compact == 2 && src->items != NULL) ? (const double *)(const void *)src->items : NULL;
 	if (dst->pages == NULL && dst->data != NULL && srcD != NULL) {
 		float *out = (float *)(void *)(dst->data + byteAt);
-		for (int32_t i = 0; i < count; i++) {
+		int32_t i = 0;
+		/* 4-wide unrolled double->float conversion (dynamic 200x200 water vertices widen to double). */
+		for (; i + 3 < count; i += 4) {
+			out[i] = (float)srcD[i];
+			out[i + 1] = (float)srcD[i + 1];
+			out[i + 2] = (float)srcD[i + 2];
+			out[i + 3] = (float)srcD[i + 3];
+		}
+		for (; i < count; i++) {
 			out[i] = (float)srcD[i];
 		}
 		return;
@@ -3398,6 +3411,7 @@ void Stage3DRender_copyFloats(As3Bytes *dst, int32_t dstAt, As3List *src, int32_
 
 void Stage3DRender_copyFloatBytes(As3Bytes *dst, int32_t dstAt, As3Bytes *src, uint32_t byteOffset, int32_t count)
 {
+	Stage3D_bufferGen++;
 	if (dst == NULL || src == NULL || count <= 0 || dstAt < 0) {
 		return;
 	}
@@ -3409,6 +3423,12 @@ void Stage3DRender_copyFloatBytes(As3Bytes *dst, int32_t dstAt, As3Bytes *src, u
 	}
 	if ((uint32_t)count > availSrc) {
 		count = (int32_t)availSrc;
+	}
+	/* Dynamic vertex upload from a ByteArray (uploadFromByteArray): both sides are plain flat
+	 * buffers in the common case, so one memmove replaces 256-float chunked copyOut/copyIn. */
+	if (dst->pages == NULL && dst->data != NULL && src->pages == NULL && src->data != NULL) {
+		memmove(dst->data + dstByte, src->data + byteOffset, (size_t)count * 4u);
+		return;
 	}
 	uint8_t tmp[1024];
 	int32_t done = 0;
@@ -3426,6 +3446,7 @@ void Stage3DRender_copyFloatBytes(As3Bytes *dst, int32_t dstAt, As3Bytes *src, u
 
 void Stage3DRender_copyIndices(As3Bytes *dst, int32_t dstAt, As3List *src, int32_t count)
 {
+	Stage3D_bufferGen++;
 	if (dst == NULL || src == NULL || count <= 0 || dstAt < 0) {
 		return;
 	}
@@ -3473,6 +3494,7 @@ void Stage3DRender_copyIndices(As3Bytes *dst, int32_t dstAt, As3List *src, int32
 /* IndexBuffer3D.uploadFromByteArray: vertex numbers of 16 bits, low byte first, whatever the ByteArray's endian */
 void Stage3DRender_copyIndexBytes(As3Bytes *dst, int32_t dstAt, As3Bytes *src, uint32_t byteOffset, int32_t count)
 {
+	Stage3D_bufferGen++;
 	if (dst == NULL || src == NULL || count <= 0 || dstAt < 0) {
 		return;
 	}
@@ -3496,6 +3518,7 @@ void Stage3DRender_copyIndexBytes(As3Bytes *dst, int32_t dstAt, As3Bytes *src, u
 
 void Stage3DRender_copyNumbers(As3List *dst, int32_t dstAt, As3List *src, int32_t count)
 {
+	Stage3D_bufferGen++;
 	if (dst == NULL || src == NULL || count <= 0 || dstAt < 0) {
 		return;
 	}
@@ -3540,6 +3563,223 @@ void Stage3DRender_copyNumbers(As3List *dst, int32_t dstAt, As3List *src, int32_
 	for (int32_t i = 0; i < count; i++) {
 		List_set(dst, dstAt + i, any_num(any_to_num(List_get(src, i))));
 	}
+}
+
+/* Context3D.setProgramConstantsFromVector / Matrix3D copies: dst[dstAt + i] = src[i] for i < count, slots past
+ * either vector's length skipped (Flash's silent clamp). The AS3 loops were serial element-by-element copies
+ * (List_getNum/List_setNum inlined); compact Vector.<Number> pairs (2 = double, 5 = float) copy in bulk. */
+void Stage3DRender_copyConstants(As3List *dst, int32_t dstAt, As3List *src, int32_t count)
+{
+	if (dst == NULL || src == NULL || dstAt < 0 || count <= 0 || (uint32_t)dstAt >= dst->length) {
+		return;
+	}
+	if (count > (int32_t)(dst->length - (uint32_t)dstAt)) {
+		count = (int32_t)(dst->length - (uint32_t)dstAt);
+	}
+	if ((uint32_t)count > src->length) {
+		count = (int32_t)src->length;
+	}
+	if (count <= 0) {
+		return;
+	}
+	if (dst->source == NULL && dst->items != NULL && src->items != NULL) {
+		if (dst->compact == 2 && src->compact == 2) {
+			memcpy((double *)(void *)dst->items + dstAt, src->items, (size_t)count * sizeof(double));
+			return;
+		}
+		if (dst->compact == 5 && src->compact == 5) {
+			memcpy((float *)(void *)dst->items + dstAt, src->items, (size_t)count * sizeof(float));
+			return;
+		}
+		if (dst->compact == 2 && src->compact == 5) {
+			double *d = (double *)(void *)dst->items + dstAt;
+			const float *s = (const float *)(const void *)src->items;
+			for (int32_t i = 0; i < count; i++) {
+				d[i] = (double)s[i];
+			}
+			return;
+		}
+		if (dst->compact == 5 && src->compact == 2) {
+			/* only values that are exactly float32 stay in the float vector: anything else makes List_setNum
+			 * widen the vector to doubles (the store must not lose bits the way a plain cast would) */
+			float *d = (float *)(void *)dst->items + dstAt;
+			const double *s = (const double *)(const void *)src->items;
+			int32_t i = 0;
+			for (; i < count; i++) {
+				if (!list_f32_of(s[i], &d[i])) {
+					break;
+				}
+			}
+			if (i == count) {
+				return;
+			}
+		}
+	}
+	for (int32_t i = 0; i < count; i++) {
+		/* List_getNum, not list_num_fast (float): constants are doubles and must keep every bit */
+		List_setNum(dst, dstAt + i, List_getNum(src, i));
+	}
+}
+
+/* Matrix3D.copyRawDataTo: the 16 numbers of a matrix (src is its 16-slot Vector.<Number>) into
+ * dst[dstAt..dstAt+15]; transpose swaps rows and columns (Away3D uploads its vertex constants that way).
+ * The caller checks that dst has room for the 16 slots. */
+void Stage3DRender_copyMatrixTo(As3List *dst, int32_t dstAt, As3List *src, bool transpose)
+{
+	if (dst == NULL || src == NULL || dstAt < 0 || src->length < 16u || (uint32_t)dstAt > dst->length ||
+		dst->length - (uint32_t)dstAt < 16u) {
+		return;
+	}
+	if (dst->source == NULL && dst->items != NULL && src->items != NULL &&
+		(dst->compact == 2 || dst->compact == 5) && (src->compact == 2 || src->compact == 5)) {
+		const bool f64src = src->compact == 2;
+		const bool f64dst = dst->compact == 2;
+		for (int32_t i = 0; i < 16; i++) {
+			int32_t si = transpose ? ((i & 3) * 4 + (i >> 2)) : i;
+			double n = f64src ? ((const double *)(const void *)src->items)[si] : (double)((const float *)(const void *)src->items)[si];
+			if (f64dst) {
+				((double *)(void *)dst->items)[dstAt + i] = n;
+			} else {
+				float f;
+				if (!list_f32_of(n, &f)) {
+					/* the value needs a double: List_setNum widens the destination vector, as the store does */
+					for (int32_t k = i; k < 16; k++) {
+						int32_t sk = transpose ? ((k & 3) * 4 + (k >> 2)) : k;
+						double nk = f64src ? ((const double *)(const void *)src->items)[sk] : (double)((const float *)(const void *)src->items)[sk];
+						List_setNum(dst, dstAt + k, nk);
+					}
+					return;
+				}
+				((float *)(void *)dst->items)[dstAt + i] = f;
+			}
+		}
+		return;
+	}
+	for (int32_t i = 0; i < 16; i++) {
+		int32_t si = transpose ? ((i & 3) * 4 + (i >> 2)) : i;
+		List_setNum(dst, dstAt + i, List_getNum(src, si));
+	}
+}
+
+/* Matrix3D.append/prepend: out = a * b, column-major 4x4 (out[c*4+r] = sum_k a[k*4+r] * b[c*4+k]).
+ * out may be the same vector as a or b (both are read into locals first). */
+void Stage3DRender_mulMatrix(As3List *out, As3List *a, As3List *b)
+{
+	if (out == NULL || a == NULL || b == NULL || out->length < 16u || a->length < 16u || b->length < 16u) {
+		return;
+	}
+	if (out->source != NULL || out->items == NULL || a->items == NULL || b->items == NULL ||
+		(out->compact != 2 && out->compact != 5) || (a->compact != 2 && a->compact != 5) ||
+		(b->compact != 2 && b->compact != 5)) {
+		for (int32_t i = 0; i < 16; i++) {
+			int32_t c = i / 4, r = i - c * 4;
+			Number v = 0;
+			for (int32_t k = 0; k < 4; k++) {
+				v += List_getNum(a, k * 4 + r) * List_getNum(b, c * 4 + k);
+			}
+			List_setNum(out, i, v);
+		}
+		return;
+	}
+	double av[16], bv[16];
+	for (int32_t i = 0; i < 16; i++) {
+		av[i] = a->compact == 2 ? ((const double *)(const void *)a->items)[i] : (double)((const float *)(const void *)a->items)[i];
+		bv[i] = b->compact == 2 ? ((const double *)(const void *)b->items)[i] : (double)((const float *)(const void *)b->items)[i];
+	}
+	int32_t i = 0;
+	if (out->compact == 2) {
+		double *o = (double *)(void *)out->items;
+		for (; i < 16; i++) {
+			int32_t c = i / 4, r = i - c * 4;
+			o[i] = av[r] * bv[c * 4] + av[4 + r] * bv[c * 4 + 1] + av[8 + r] * bv[c * 4 + 2] + av[12 + r] * bv[c * 4 + 3];
+		}
+		return;
+	}
+	float *fo = (float *)(void *)out->items;
+	for (; i < 16; i++) {
+		int32_t c = i / 4, r = i - c * 4;
+		double v = av[r] * bv[c * 4] + av[4 + r] * bv[c * 4 + 1] + av[8 + r] * bv[c * 4 + 2] + av[12 + r] * bv[c * 4 + 3];
+		float f;
+		if (!list_f32_of(v, &f)) {
+			break;
+		}
+		fo[i] = f;
+	}
+	for (; i < 16; i++) {
+		int32_t c = i / 4, r = i - c * 4;
+		Number v = av[r] * bv[c * 4] + av[4 + r] * bv[c * 4 + 1] + av[8 + r] * bv[c * 4 + 2] + av[12 + r] * bv[c * 4 + 3];
+		List_setNum(out, i, v);
+	}
+}
+
+/* Matrix3D.invert: false when |determinant| < 1e-12 (the matrix stays); otherwise m becomes its inverse.
+ * The cofactor expressions keep the exact left-to-right double operation order of the AS3 source. */
+bool Stage3DRender_invertMatrix(As3List *m)
+{
+	if (m == NULL || m->length < 16u) {
+		return false;
+	}
+	double a[16];
+	const bool direct = m->source == NULL && m->items != NULL && (m->compact == 2 || m->compact == 5);
+	if (direct) {
+		for (int32_t i = 0; i < 16; i++) {
+			a[i] = m->compact == 2 ? ((const double *)(const void *)m->items)[i] : (double)((const float *)(const void *)m->items)[i];
+		}
+	} else {
+		for (int32_t i = 0; i < 16; i++) {
+			a[i] = List_getNum(m, i);
+		}
+	}
+	const double d0 = (a[0] * a[5] - a[4] * a[1]) * (a[10] * a[15] - a[14] * a[11]) -
+		(a[0] * a[9] - a[8] * a[1]) * (a[6] * a[15] - a[14] * a[7]) +
+		(a[0] * a[13] - a[12] * a[1]) * (a[6] * a[11] - a[10] * a[7]) +
+		(a[4] * a[9] - a[8] * a[5]) * (a[2] * a[15] - a[14] * a[3]) -
+		(a[4] * a[13] - a[12] * a[5]) * (a[2] * a[11] - a[10] * a[3]) +
+		(a[8] * a[13] - a[12] * a[9]) * (a[2] * a[7] - a[6] * a[3]);
+	if (fabs(d0) < 1e-12) {
+		return false;
+	}
+	double inv[16];
+	inv[0] = a[5] * a[10] * a[15] - a[5] * a[11] * a[14] - a[9] * a[6] * a[15] + a[9] * a[7] * a[14] + a[13] * a[6] * a[11] - a[13] * a[7] * a[10];
+	inv[4] = -a[4] * a[10] * a[15] + a[4] * a[11] * a[14] + a[8] * a[6] * a[15] - a[8] * a[7] * a[14] - a[12] * a[6] * a[11] + a[12] * a[7] * a[10];
+	inv[8] = a[4] * a[9] * a[15] - a[4] * a[11] * a[13] - a[8] * a[5] * a[15] + a[8] * a[7] * a[13] + a[12] * a[5] * a[11] - a[12] * a[7] * a[9];
+	inv[12] = -a[4] * a[9] * a[14] + a[4] * a[10] * a[13] + a[8] * a[5] * a[14] - a[8] * a[6] * a[13] - a[12] * a[5] * a[10] + a[12] * a[6] * a[9];
+	inv[1] = -a[1] * a[10] * a[15] + a[1] * a[11] * a[14] + a[9] * a[2] * a[15] - a[9] * a[3] * a[14] - a[13] * a[2] * a[11] + a[13] * a[3] * a[10];
+	inv[5] = a[0] * a[10] * a[15] - a[0] * a[11] * a[14] - a[8] * a[2] * a[15] + a[8] * a[3] * a[14] + a[12] * a[2] * a[11] - a[12] * a[3] * a[10];
+	inv[9] = -a[0] * a[9] * a[15] + a[0] * a[11] * a[13] + a[8] * a[1] * a[15] - a[8] * a[3] * a[13] - a[12] * a[1] * a[11] + a[12] * a[3] * a[9];
+	inv[13] = a[0] * a[9] * a[14] - a[0] * a[10] * a[13] - a[8] * a[1] * a[14] + a[8] * a[2] * a[13] + a[12] * a[1] * a[10] - a[12] * a[2] * a[9];
+	inv[2] = a[1] * a[6] * a[15] - a[1] * a[7] * a[14] - a[5] * a[2] * a[15] + a[5] * a[3] * a[14] + a[13] * a[2] * a[7] - a[13] * a[3] * a[6];
+	inv[6] = -a[0] * a[6] * a[15] + a[0] * a[7] * a[14] + a[4] * a[2] * a[15] - a[4] * a[3] * a[14] - a[12] * a[2] * a[7] + a[12] * a[3] * a[6];
+	inv[10] = a[0] * a[5] * a[15] - a[0] * a[7] * a[13] - a[4] * a[1] * a[15] + a[4] * a[3] * a[13] + a[12] * a[1] * a[7] - a[12] * a[3] * a[5];
+	inv[14] = -a[0] * a[5] * a[14] + a[0] * a[6] * a[13] + a[4] * a[1] * a[14] - a[4] * a[2] * a[13] - a[12] * a[1] * a[6] + a[12] * a[2] * a[5];
+	inv[3] = -a[1] * a[6] * a[11] + a[1] * a[7] * a[10] + a[5] * a[2] * a[11] - a[5] * a[3] * a[10] - a[9] * a[2] * a[7] + a[9] * a[3] * a[6];
+	inv[7] = a[0] * a[6] * a[11] - a[0] * a[7] * a[10] - a[4] * a[2] * a[11] + a[4] * a[3] * a[10] + a[8] * a[2] * a[7] - a[8] * a[3] * a[6];
+	inv[11] = -a[0] * a[5] * a[11] + a[0] * a[7] * a[9] + a[4] * a[1] * a[11] - a[4] * a[3] * a[9] - a[8] * a[1] * a[7] + a[8] * a[3] * a[5];
+	inv[15] = a[0] * a[5] * a[10] - a[0] * a[6] * a[9] - a[4] * a[1] * a[10] + a[4] * a[2] * a[9] + a[8] * a[1] * a[6] - a[8] * a[2] * a[5];
+	const double det = a[0] * inv[0] + a[1] * inv[4] + a[2] * inv[8] + a[3] * inv[12];
+	if (direct && m->compact == 2) {
+		double *o = (double *)(void *)m->items;
+		for (int32_t i = 0; i < 16; i++) {
+			o[i] = inv[i] / det;
+		}
+		return true;
+	}
+	int32_t i = 0;
+	if (direct) {
+		float *fo = (float *)(void *)m->items;
+		for (; i < 16; i++) {
+			double v = inv[i] / det;
+			float f;
+			if (!list_f32_of(v, &f)) {
+				break;
+			}
+			fo[i] = f;
+		}
+	}
+	for (; i < 16; i++) {
+		List_setNum(m, i, inv[i] / det);
+	}
+	return true;
 }
 
 static void s3d_render_clear(BitmapData *target, BitmapData *depthTarget, BitmapData *stencilTarget,

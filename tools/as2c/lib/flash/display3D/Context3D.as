@@ -34,9 +34,6 @@ package flash.display3D
 		private var currentProgram:Program3D;
 		private var vertexConstants:Vector.<Number> = new Vector.<Number>(128 * 4);
 		private var fragmentConstants:Vector.<Number> = new Vector.<Number>(64 * 4);
-		private var attributeBuffers:Array = [];
-		private var attributeOffsets:Array = [];
-		private var attributeFormats:Array = [];
 		private var textures:Array = [];
 		private var samplerStates:Array = null; // Program3D.sampledCode's; null: none was ever set
 		private var samplerFixed:Array;
@@ -46,6 +43,7 @@ package flash.display3D
 		private var drawStrides:Array = new Array(8);
 		private var drawTextures:Array = new Array(8);
 		private var drawCubeFaces:Array = new Array(48);
+		private var cubeMask:int = 0; // bit i: textures[i] is a CubeTexture
 		private var matrixScratch:Vector.<Number> = new Vector.<Number>(16);
 		private var blendSource:int = 1; // ONE
 		private var blendDestination:int = 0; // ZERO
@@ -257,6 +255,11 @@ package flash.display3D
 		{
 			var registers:int = numRegisters < 0 ? int(data.length / 4) : numRegisters;
 			var constants:Vector.<Number> = programType == Context3DProgramType.VERTEX ? vertexConstants : fragmentConstants;
+			if (registers > 0 && firstRegister >= 0) {
+				/* one native bulk copy (Stage3DRender.copyConstants) instead of a register-by-register AS3 loop */
+				Stage3DRender.copyConstants(constants, firstRegister * 4, data, registers * 4);
+				return;
+			}
 			for (var i:int = 0; i < registers * 4; i++) {
 				if (firstRegister * 4 + i < constants.length && i < data.length) {
 					constants[firstRegister * 4 + i] = data[i];
@@ -269,6 +272,10 @@ package flash.display3D
 		{
 			var constants:Vector.<Number> = programType == Context3DProgramType.VERTEX ? vertexConstants : fragmentConstants;
 			matrix.copyRawDataTo(matrixScratch, 0, transposedMatrix);
+			if (firstRegister >= 0) {
+				Stage3DRender.copyConstants(constants, firstRegister * 4, matrixScratch, 16);
+				return;
+			}
 			for (var i:int = 0; i < 16; i++) {
 				if (firstRegister * 4 + i < constants.length) {
 					constants[firstRegister * 4 + i] = matrixScratch[i];
@@ -279,18 +286,28 @@ package flash.display3D
 		public function setVertexBufferAt(index:int, buffer:VertexBuffer3D, bufferOffset:int = 0,
 			format:String = "float4"):void
 		{
-			attributeBuffers[index] = buffer;
-			attributeOffsets[index] = bufferOffset;
 			/* 1..4: float1..float4; 5: packed unsigned bytes4 (one 32-bit word, decoded as 4 normalised bytes) */
-			attributeFormats[index] = format == Context3DVertexBufferFormat.FLOAT_1 ? 1 :
+			var fmt:int = format == Context3DVertexBufferFormat.FLOAT_3 ? 3 :
 				format == Context3DVertexBufferFormat.FLOAT_2 ? 2 :
-				format == Context3DVertexBufferFormat.FLOAT_3 ? 3 :
+				format == Context3DVertexBufferFormat.FLOAT_1 ? 1 :
 				format == Context3DVertexBufferFormat.BYTES_4 ? 5 : 4;
+			/* the arrays a draw passes to Stage3DRender are kept up to date here instead of being rebuilt in
+			   every drawTriangles: a vertex buffer's data ByteArray and layout stay the same (uploads copy in) */
+			drawBuffers[index] = buffer == null ? null : buffer.data;
+			drawOffsets[index] = buffer == null ? 0 : bufferOffset;
+			drawFormats[index] = buffer == null ? 0 : fmt;
+			drawStrides[index] = buffer == null ? 0 : buffer.data32PerVertex;
 		}
 
 		public function setTextureAt(sampler:int, texture:TextureBase):void
 		{
 			textures[sampler] = texture;
+			var cube:CubeTexture = texture as CubeTexture;
+			if (cube != null) {
+				cubeMask = cubeMask | (1 << sampler);
+			} else {
+				cubeMask = cubeMask & ~(1 << sampler);
+			}
 		}
 
 		public function setBlendFactors(sourceFactor:String, destinationFactor:String):void
@@ -401,24 +418,28 @@ package flash.display3D
 
 		public function drawTriangles(indexBuffer:IndexBuffer3D, firstIndex:int = 0, numTriangles:int = -1):void
 		{
-			if (target() == null || currentProgram == null || indexBuffer == null) {
+			var tgt:BitmapData = renderTarget != null ? renderTarget : backBuffer;
+			if (tgt == null || currentProgram == null || indexBuffer == null) {
 				return;
 			}
 			if (renderTarget == null) {
 				clearWaiting();
 			}
-			var hasCube:Boolean = false;
+			var dpt:BitmapData = renderTarget != null ? renderDepth : backDepth;
+			var stt:BitmapData = renderTarget != null ? renderStencil : backStencil;
+			var stOn:Boolean = renderTarget != null ? renderStencilEnabled : backStencilEnabled;
+			var hasCube:Boolean = cubeMask != 0;
 			var fragment:ByteArray = samplerStates != null ? currentProgram.sampledCode(samplerStates, samplerFixed) : currentProgram.fragmentCode;
-			for (var i:int = 0; i < 8; i++) {
-				var buffer:VertexBuffer3D = attributeBuffers[i];
-				drawBuffers[i] = buffer == null ? null : buffer.data;
-				drawOffsets[i] = buffer == null ? 0 : attributeOffsets[i];
-				drawFormats[i] = buffer == null ? 0 : attributeFormats[i];
-				drawStrides[i] = buffer == null ? 0 : buffer.data32PerVertex;
+			/* attribute buffers/offsets/formats/strides were filled by setVertexBufferAt; a texture's bitmapData
+			   (or a cube's faces) can be replaced by a later upload, so the sampler slots are refreshed here */
+			var slotCount:int = textures.length;
+			if (slotCount > 8) {
+				slotCount = 8;
+			}
+			for (var i:int = 0; i < slotCount; i++) {
 				var texture:TextureBase = textures[i];
-				var cube:CubeTexture = texture as CubeTexture;
-				if (cube != null) {
-					hasCube = true;
+				if ((cubeMask & (1 << i)) != 0) {
+					var cube:CubeTexture = texture as CubeTexture;
 					for (var f:int = 0; f < 6; f++) {
 						drawCubeFaces[i * 6 + f] = cube.faces[f];
 					}
@@ -428,32 +449,33 @@ package flash.display3D
 				}
 			}
 			var cmask:int = (colorMaskR ? 1 : 0) | (colorMaskG ? 2 : 0) | (colorMaskB ? 4 : 0) | (colorMaskA ? 8 : 0);
-			var stOn:Boolean = targetHasStencil();
 			// a texture rendered to without a depth buffer has no depth test (the hardware backend makes none for it then)
 			var depthOn:Boolean = renderTarget == null || renderStencilEnabled;
+			var sx:int = scissor == null ? -1 : int(scissor.x);
+			var sy:int = scissor == null ? -1 : int(scissor.y);
+			var sw:int = scissor == null ? -1 : int(scissor.width);
+			var sh:int = scissor == null ? -1 : int(scissor.height);
 			if (useHardware) {
-				Stage3DRender.drawTrianglesStencil(target(), depthTarget(), stencilTarget(),
+				Stage3DRender.drawTrianglesStencil(tgt, dpt, stt,
 					currentProgram.vertexCode, fragment,
 					drawBuffers, drawOffsets, drawFormats, drawStrides,
 					vertexConstants, fragmentConstants, drawTextures, hasCube ? drawCubeFaces : null,
 					indexBuffer.data, firstIndex, numTriangles,
 					blendSource, blendDestination, cullFace,
 					depthOn && depthMask, depthOn ? depthCompare : 0, cmask,
-					scissor == null ? -1 : int(scissor.x), scissor == null ? -1 : int(scissor.y),
-					scissor == null ? -1 : int(scissor.width), scissor == null ? -1 : int(scissor.height),
+					sx, sy, sw, sh,
 					stOn ? stencilCompare[0] : 0, stOn ? stencilPass[0] : 0, stOn ? stencilDepthFail[0] : 0, stOn ? stencilStencilFail[0] : 0,
 					stOn ? stencilCompare[1] : 0, stOn ? stencilPass[1] : 0, stOn ? stencilDepthFail[1] : 0, stOn ? stencilStencilFail[1] : 0,
 					stOn ? stencilRef : 0, stOn ? stencilReadMask : 255, stOn ? stencilWriteMask : 255);
 			} else {
-				Stage3DRender.drawTrianglesStencilSoftware(target(), depthTarget(), stencilTarget(),
+				Stage3DRender.drawTrianglesStencilSoftware(tgt, dpt, stt,
 					currentProgram.vertexCode, fragment,
 					drawBuffers, drawOffsets, drawFormats, drawStrides,
 					vertexConstants, fragmentConstants, drawTextures, hasCube ? drawCubeFaces : null,
 					indexBuffer.data, firstIndex, numTriangles,
 					blendSource, blendDestination, cullFace,
 					depthOn && depthMask, depthOn ? depthCompare : 0, cmask,
-					scissor == null ? -1 : int(scissor.x), scissor == null ? -1 : int(scissor.y),
-					scissor == null ? -1 : int(scissor.width), scissor == null ? -1 : int(scissor.height),
+					sx, sy, sw, sh,
 					stOn ? stencilCompare[0] : 0, stOn ? stencilPass[0] : 0, stOn ? stencilDepthFail[0] : 0, stOn ? stencilStencilFail[0] : 0,
 					stOn ? stencilCompare[1] : 0, stOn ? stencilPass[1] : 0, stOn ? stencilDepthFail[1] : 0, stOn ? stencilStencilFail[1] : 0,
 					stOn ? stencilRef : 0, stOn ? stencilReadMask : 255, stOn ? stencilWriteMask : 255);
@@ -561,7 +583,7 @@ package flash.display3D
 			renderStencil = null;
 			currentProgram = null;
 			textures = [];
-			attributeBuffers = [];
+			cubeMask = 0;
 		}
 	}
 }

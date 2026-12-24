@@ -22,6 +22,14 @@ package flash.display3D
 
 		public static function copyNumbers(dst:Vector.<Number>, dstAt:int, src:Vector.<Number>, count:int):void { }
 
+		public static function copyConstants(dst:Vector.<Number>, dstAt:int, src:Vector.<Number>, count:int):void { }
+
+		public static function copyMatrixTo(dst:Vector.<Number>, dstAt:int, src:Vector.<Number>, transpose:Boolean):void { }
+
+		public static function mulMatrix(out:Vector.<Number>, a:Vector.<Number>, b:Vector.<Number>):void { }
+
+		public static function invertMatrix(m:Vector.<Number>):Boolean { return false; }
+
 		public static function copyFloats(dst:ByteArray, dstAt:int, src:Vector.<Number>, count:int):void { }
 
 		public static function copyFloatBytes(dst:ByteArray, dstAt:int, src:ByteArray, byteOffset:uint, count:int):void { }

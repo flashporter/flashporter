@@ -101,6 +101,14 @@ extern void (*Stage3D_hwPresentHook)(BitmapData *backBuffer, Number x, Number y,
 void Stage3DRender_present(BitmapData *backBuffer, Number x, Number y); /* old ABI: slot 0 visible */
 void Stage3DRender_presentSlot(BitmapData *backBuffer, Number x, Number y, bool visible, int32_t slot);
 void Stage3DRender_copyNumbers(As3List *dst, int32_t dstAt, As3List *src, int32_t count);
+/* Context3D.setProgramConstantsFromVector / Matrix3D: dst[dstAt + i] = src[i], skipping past either length */
+void Stage3DRender_copyConstants(As3List *dst, int32_t dstAt, As3List *src, int32_t count);
+/* Matrix3D.copyRawDataTo: 16 matrix numbers into dst[dstAt..dstAt+15], transposed when transpose is true */
+void Stage3DRender_copyMatrixTo(As3List *dst, int32_t dstAt, As3List *src, bool transpose);
+/* Matrix3D.append/prepend: out = a * b (column-major 4x4); out may be the same vector as a or b */
+void Stage3DRender_mulMatrix(As3List *out, As3List *a, As3List *b);
+/* Matrix3D.invert: false when |determinant| < 1e-12; otherwise m becomes its inverse */
+bool Stage3DRender_invertMatrix(As3List *m);
 void Stage3DRender_copyFloats(As3Bytes *dst, int32_t dstAt, As3List *src, int32_t count);
 void Stage3DRender_copyFloatBytes(As3Bytes *dst, int32_t dstAt, As3Bytes *src, uint32_t byteOffset, int32_t count);
 void Stage3DRender_copyIndices(As3Bytes *dst, int32_t dstAt, As3List *src, int32_t count);

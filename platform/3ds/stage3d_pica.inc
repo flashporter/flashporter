@@ -1,4 +1,4 @@
-/* Hardware Stage3D renderer for Nintendo 3DS (PICA200 via citro3d).
+﻿/* Hardware Stage3D renderer for Nintendo 3DS (PICA200 via citro3d).
  * Included at the bottom of platform/3ds/gpu.c so it shares C3D_Tex / scene[] / renderFrame.
  *
  * Architecture (100% game-agnostic):
@@ -18,7 +18,8 @@
 #define S3D_MAX_PROGS 32
 #include "flash/etc1_pica.h"
 #define S3D_MAX_TEX 64
-#define S3D_MAX_BUFS 64
+#define S3D_MAX_BUFS 512
+#define S3D_PROCTEX_MARKER 0xFFFF00FFu /* solid 2x2 magenta texture at sampler fs3 requests procedural noise */
 #define S3D_MAX_RETIRED 128
 #define S3D_MAX_SLOTS 8
 #define S3D_MAX_CONST 95 /* c95 = (eyeOffset, -zConv, maxA0, 0); c93/c94 only reserved when shader uses trig/flipV */
@@ -32,6 +33,9 @@
 #define S3D_VPROG_TEX2 32u   /* terrain splat: TEXCOORD0/1/2 = same varying, o1..o3, TC0W=o4 */
 #define S3D_VPROG_COLOR 128u /* the varying in bits 8..10 goes out as RESULT_COLOR (PRIMARY_COLOR) */
 #define S3D_VPROG_ZFADE 64u  /* depth-fade plan: o<color> = v<texVary>.z (RESULT_COLOR -> PRIMARY_COLOR) */
+#define S3D_VPROG_SHADOW 2048u /* shadow-mapped lit: vary bits 12..14 = shadow varying; TC0 = shadow coords, TC1 = albedo uv */
+#define S3D_VPROG_SHADOW2 0x8000u /* shadow mask pass: TC1 = TC0 + c92 (second PCF tap); bit 15 (free) */
+#define S3D_VPROG_LIGHTENV 0x10000u /* hardware fragment lighting: bits 17..19 = AGAL normal varying index */
 
 /* ---- minimal AGAL bytecode decoder (mirrors flash/stage3d_render.c) ---------------------- */
 
@@ -166,8 +170,18 @@ static int s3d_decode_agal(const uint8_t *d, int len, S3DAgalIn *out, int maxOut
 
 static uint64_t s3d_hash_bytes(const uint8_t *d, int len)
 {
+	/* Called for the fragment and vertex program of every recorded draw (s3d_get_fplan /
+	 * s3d_get_vprog). The cache still memcmp-verifies the bytes, so the hash only has to
+	 * distribute: mix 8 bytes per step instead of one, ~8x fewer loop iterations. */
 	uint64_t h = 14695981039346656037ULL;
-	for (int i = 0; i < len; i++) {
+	int i = 0;
+	for (; i + 8 <= len; i += 8) {
+		uint64_t v;
+		memcpy(&v, d + i, 8);
+		h ^= v;
+		h *= 1099511628211ULL;
+	}
+	for (; i < len; i++) {
 		h ^= d[i];
 		h *= 1099511628211ULL;
 	}
@@ -200,7 +214,7 @@ typedef struct {
 	uint8_t skinMvpBase;
 	uint8_t skinModelBase;
 	uint8_t texVary;
-	uint16_t flags;
+	uint32_t flags;
 	bool zFade; /* RESULT_COLOR output carrying the varying z fade factor */
 } S3DVProg;
 
@@ -237,13 +251,25 @@ static uint8_t s3d_pica_src_reg(uint8_t type, uint8_t idx)
 	}
 }
 
+/* shadowVaryNow: the shadow-mapped lit varying kept in r10 (0xFF none); set by s3d_compile_vsh */
+static uint8_t s3dShadowVaryNow = 0xFF;
+
+static uint8_t s3d_vary_temp(uint8_t idx, uint8_t texVary, uint8_t colVary)
+{
+	if (s3dShadowVaryNow < 8 && idx == s3dShadowVaryNow) {
+		return PICA_DST_TEMP(10);
+	}
+	return idx == texVary ? PICA_DST_TEMP(15) : idx == colVary ? PICA_DST_TEMP(11) : PICA_DST_TEMP(12);
+}
+
 /* colVary: the varying kept in r11 for the vertex colour, 0xFF none */
 static uint8_t s3d_pica_dst_reg(uint8_t type, uint8_t idx, uint8_t texVary, uint8_t colVary)
 {
 	switch (type) {
 	case AGAL_REG_TEMP: return PICA_DST_TEMP(idx);
 	case AGAL_REG_OUTPUT: return PICA_DST_TEMP(14); /* redirected to r14 for z fixup epilogue */
-	case AGAL_REG_VARYING: return idx == texVary ? PICA_DST_TEMP(15) : idx == colVary ? PICA_DST_TEMP(11) : PICA_DST_TEMP(12);
+	case AGAL_REG_VARYING:
+		return s3d_vary_temp(idx, texVary, colVary);
 	default: return PICA_DST_TEMP(12);
 	}
 }
@@ -299,7 +325,62 @@ static bool s3d_emit_bin(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t ma
 	return s3d_emit_bin_idx(pp, agal, dst, mask, s1, swz1, n1, s2, swz2, n2, 0);
 }
 
-static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint16_t flags, S3DVProg *out)
+static bool s3d_emit_un(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t mask,
+	uint8_t s1, uint8_t swz1, bool n1)
+{
+	PicaOp op = {agal, dst, mask, s1, swz1, n1, 0, PICA_SWIZZLE(0, 1, 2, 3), false};
+	return Pica_programAdd(pp, &op);
+}
+
+/* AGAL's rcp, rsq, log and exp work on each component; the PICA's RCP, RSQ, LG2 and EX2 take SRC1's first component and
+   write it to every component of the mask (3dbrew "Shader Instruction Set": DST[i] = 1/SRC1[0] for all i). So
+   `div vt0.xy, vt1.xy, vc4.xy` divided both by vc4.x. One instruction for each source component the mask reads (one for
+   all of them when they read the same one); a source that is the destination is read from r13 first, when a later
+   instruction would read a component an earlier one wrote */
+static bool s3d_emit_scalar(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t mask, uint8_t src, uint8_t swz, bool neg, uint8_t idx)
+{
+	uint8_t sel[4], groups = 0, seen = 0;
+	bool clash = false;
+	for (int i = 0; i < 4; i++) {
+		sel[i] = (uint8_t)((swz >> (6 - 2 * i)) & 3u);
+		if ((mask & (1u << (3 - i))) == 0) {
+			continue;
+		}
+		if ((seen & (1u << sel[i])) == 0) {
+			groups++;
+			seen |= (uint8_t)(1u << sel[i]);
+		}
+	}
+	for (int i = 0; i < 4 && groups > 1; i++) /* component i is written: does another group read it? */
+		if ((mask & (1u << (3 - i))) != 0 && (seen & (1u << i)) != 0 && sel[i] != i) {
+			clash = true;
+		}
+	if (clash && src >= 0x10 && src < 0x20 && dst == src) {
+		if (!s3d_emit_mov(pp, PICA_DST_TEMP(13), 0xF, src, PICA_SWIZZLE(0, 1, 2, 3), false)) {
+			return false;
+		}
+		src = PICA_SRC_TEMP(13);
+	}
+	uint8_t done = 0;
+	for (int i = 0; i < 4; i++) {
+		if ((mask & (1u << (3 - i))) == 0 || (done & (1u << sel[i])) != 0) {
+			continue;
+		}
+		uint8_t part = 0;
+		for (int j = i; j < 4; j++)
+			if ((mask & (1u << (3 - j))) != 0 && sel[j] == sel[i]) {
+				part |= (uint8_t)(1u << (3 - j));
+			}
+		done |= (uint8_t)(1u << sel[i]);
+		PicaOp op = {agal, dst, part, src, PICA_SWIZZLE(sel[i], sel[i], sel[i], sel[i]), neg, 0, PICA_SWIZZLE(0, 1, 2, 3), false, idx};
+		if (!Pica_programAdd(pp, &op)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint32_t flags, S3DVProg *out)
 {
 	S3DAgalIn ins[160];
 	bool isFrag = false;
@@ -314,6 +395,8 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	int curA0Type = -1, curA0Idx = -1, curA0Comp = -1;
 	bool hasRel = false;
 	const uint8_t colVary = (flags & S3D_VPROG_COLOR) != 0 ? (uint8_t)((flags >> 8) & 7u) : 0xFF;
+	const uint8_t shadowVary = (flags & S3D_VPROG_SHADOW) != 0 ? (uint8_t)((flags >> 12) & 7u) : 0xFF;
+	s3dShadowVaryNow = shadowVary;
 	bool usesC93 = false, usesC94 = ((flags & (S3D_VPROG_FLIPV | S3D_VPROG_PROJTEX)) != 0);
 	uint8_t maxRelOff = 0;
 	bool hasSkin = false;
@@ -488,15 +571,17 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		bool ok = true;
 		switch (in->opcode) {
 		case AGAL_MOV:
-		case AGAL_NEG:
-		case AGAL_RCP:
-		case AGAL_RSQ:
-		case AGAL_LOG:
-		case AGAL_EXP: {
+		case AGAL_NEG: {
 			PicaOp op = {in->opcode, d, dm, s1, sw1, false, 0, idSwz, false, relS == 0 ? relIdxMode : 0};
 			ok = Pica_programAdd(pp, &op);
 			break;
 		}
+		case AGAL_RCP:
+		case AGAL_RSQ:
+		case AGAL_LOG:
+		case AGAL_EXP:
+			ok = s3d_emit_scalar(pp, in->opcode, d, dm, s1, sw1, false, relS == 0 ? relIdxMode : 0);
+			break;
 		case AGAL_ADD:
 		case AGAL_SUB:
 		case AGAL_MUL:
@@ -523,21 +608,16 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			}
 			break;
 		case AGAL_DIV:
-			ok = s3d_emit_mov(pp, PICA_DST_TEMP(12), 0xF, s2, sw2, false);
-			if (ok) {
-				PicaOp rcp = {AGAL_RCP, PICA_DST_TEMP(12), 0xF, PICA_SRC_TEMP(12), idSwz, false, 0, idSwz, false};
-				ok = Pica_programAdd(pp, &rcp);
-			}
+			ok = s3d_emit_mov(pp, PICA_DST_TEMP(12), 0xF, s2, sw2, false) &&
+				s3d_emit_scalar(pp, AGAL_RCP, PICA_DST_TEMP(12), dm, PICA_SRC_TEMP(12), idSwz, false, 0);
 			if (ok) {
 				ok = s3d_emit_bin(pp, AGAL_MUL, d, dm, s1, sw1, false, PICA_SRC_TEMP(12), idSwz, false);
 			}
 			break;
-		case AGAL_SQT: {
-			PicaOp rsq = {AGAL_RSQ, PICA_DST_TEMP(12), 0xF, s1, sw1, false, 0, idSwz, false};
-			ok = Pica_programAdd(pp, &rsq) &&
+		case AGAL_SQT:
+			ok = s3d_emit_scalar(pp, AGAL_RSQ, PICA_DST_TEMP(12), dm, s1, sw1, false, 0) &&
 				s3d_emit_bin(pp, AGAL_MUL, d, dm, s1, sw1, false, PICA_SRC_TEMP(12), idSwz, false);
 			break;
-		}
 		case AGAL_FRC: {
 			PicaOp flr = {46, PICA_DST_TEMP(12), 0xF, s1, sw1, false, 0, idSwz, false};
 			ok = Pica_programAdd(pp, &flr) &&
@@ -604,14 +684,11 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			}
 			break;
 		}
-		case AGAL_POW: {
-			PicaOp lg = {AGAL_LOG, PICA_DST_TEMP(12), 0xF, s1, sw1, false, 0, idSwz, false};
-			PicaOp ex = {AGAL_EXP, d, dm, PICA_SRC_TEMP(12), idSwz, false, 0, idSwz, false};
-			ok = Pica_programAdd(pp, &lg) &&
+		case AGAL_POW:
+			ok = s3d_emit_scalar(pp, AGAL_LOG, PICA_DST_TEMP(12), dm, s1, sw1, false, 0) &&
 				s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(12), 0xF, PICA_SRC_TEMP(12), idSwz, false, s2, sw2, false) &&
-				Pica_programAdd(pp, &ex);
+				s3d_emit_scalar(pp, AGAL_EXP, d, dm, PICA_SRC_TEMP(12), idSwz, false, 0);
 			break;
-		}
 		case AGAL_M44:
 		case AGAL_M34:
 		case AGAL_M33: {
@@ -699,7 +776,36 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	bool wantZFade = (flags & S3D_VPROG_ZFADE) != 0;
 	bool zFade = wantZFade && (varyMask & (1u << texVary)) != 0 && !hasRel;
 	uint8_t zColorReg = hasTc0w ? (uint8_t)(((blurOut || triOut) ? 4u : tc0wReg) + 1u) : 1u;
-	if (projTex) {
+	const bool shadowOut = (flags & S3D_VPROG_SHADOW) != 0 && shadowVary != 0xFF && (varyMask & (1u << texVary)) != 0;
+	const uint8_t wantNormVary = (uint8_t)((flags >> 17) & 7u);
+	bool litEnvOut = (flags & S3D_VPROG_LIGHTENV) != 0 && !hasRel && !shadowOut && !zFade && hasTc0w &&
+		!needTex1 && !blurOut && !triOut && (varyMask & (1u << wantNormVary)) != 0;
+	uint8_t litEnvLqReg = 0, litEnvViewReg = 0;
+	if (litEnvOut) {
+		litEnvLqReg = (uint8_t)(zColorReg + (colVary != 0xFF ? 1u : 0u));
+		litEnvViewReg = (uint8_t)(litEnvLqReg + 1u);
+		if (litEnvViewReg > 5u) {
+			litEnvOut = false;
+		}
+	}
+	if (shadowOut) {
+		/* Shadow-mapped lit material: TC0 (unit 0) = light-space coords of the shadow varying (v2 in
+		 * Away3D's shader) for GPU_TEX_SHADOW_2D, TC0W = its z (depth compare); TC1 (unit 1) = albedo uv. */
+		if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(1), 0xF, PICA_SRC_TEMP(10), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+			return false;
+		}
+		if ((flags & S3D_VPROG_SHADOW2) != 0) {
+			/* mask pass: TC1 = TC0 + c92 (second shadow tap, half texel) */
+			if (!s3d_emit_bin(pp, AGAL_ADD, PICA_DST_TEMP(13), 0xF, PICA_SRC_TEMP(10), PICA_SWIZZLE(0, 1, 2, 3), false,
+					PICA_SRC_CONSTANT(92), PICA_SWIZZLE(0, 1, 2, 3), false) ||
+				!s3d_emit_mov(pp, PICA_DST_OUTPUT(2), 0xF, PICA_SRC_TEMP(13), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+				return false;
+			}
+		} else if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(2), 0xF, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+			return false;
+		}
+		zColorReg = 3; /* RESULT_COLOR = receiver light z (PRIMARY_COLOR for the TEV compare) */
+	} else if (projTex) {
 		/* Compute screen-space UV from clip-space position r14 (c94 = (0, 1, 0.5, -1)).
 		 * Divide by r14.w in the vertex shader so regular GPU_TEX_2D works uniformly on
 		 * real 3DS hardware and Azahar without mutating C3D_Tex.param. */
@@ -804,9 +910,33 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			return false;
 		}
 	}
-	if (colVary != 0xFF && ((varyMask & (1u << colVary)) == 0 || zFade ||
+	if (shadowOut && !s3d_emit_mov(pp, PICA_DST_OUTPUT(zColorReg), 0xF, PICA_SRC_TEMP(10), PICA_SWIZZLE(2, 2, 2, 2), false)) {
+		return false;
+	}
+	if (!shadowOut && colVary != 0xFF && ((varyMask & (1u << colVary)) == 0 || zFade ||
 		!s3d_emit_mov(pp, PICA_DST_OUTPUT(zColorReg), 0xF, PICA_SRC_TEMP(colVary == texVary ? 15 : 11), PICA_SWIZZLE(0, 1, 2, 3), false))) {
 		return false;
+	}
+	if (litEnvOut) {
+		/* Hardware fragment lighting (C3D_LightEnv): RESULT_NORMALQUAT = quaternion of the
+		 * normalized view-space normal n; RESULT_VIEW = (0,0,1,0) (no eye-space position here). */
+		uint8_t nSrc = s3d_vary_temp(wantNormVary, texVary, colVary);
+		uint8_t idSwz = PICA_SWIZZLE(0, 1, 2, 3);
+		if (!s3d_emit_bin(pp, AGAL_DP3, PICA_DST_TEMP(2), 0x8, nSrc, idSwz, false, nSrc, idSwz, false) ||
+			!s3d_emit_un(pp, AGAL_RSQ, PICA_DST_TEMP(2), 0x8, PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(2), 0xE, nSrc, idSwz, false, PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_mov(pp, PICA_DST_TEMP(1), 0x8, PICA_SRC_TEMP(2), PICA_SWIZZLE(1, 1, 1, 1), true) ||
+			!s3d_emit_mov(pp, PICA_DST_TEMP(1), 0x4, PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_mov(pp, PICA_DST_TEMP(1), 0x2, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_bin(pp, AGAL_ADD, PICA_DST_TEMP(1), 0x1, PICA_SRC_TEMP(2), PICA_SWIZZLE(2, 2, 2, 2), false,
+				PICA_SRC_CONSTANT(94), PICA_SWIZZLE(1, 1, 1, 1), false) ||
+			!s3d_emit_bin(pp, AGAL_DP4, PICA_DST_TEMP(2), 0x8, PICA_SRC_TEMP(1), idSwz, false, PICA_SRC_TEMP(1), idSwz, false) ||
+			!s3d_emit_un(pp, AGAL_RSQ, PICA_DST_TEMP(2), 0x8, PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_OUTPUT(litEnvLqReg), 0xF, PICA_SRC_TEMP(1), idSwz, false,
+				PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_mov(pp, PICA_DST_OUTPUT(litEnvViewReg), 0xF, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(0, 0, 1, 0), false)) {
+			return false;
+		}
 	}
 	if (!Pica_programEnd(pp)) {
 		return false;
@@ -817,7 +947,20 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	sh.outputs[sh.outputCount].mask = 0xF;
 	sh.outputCount++;
 
-	if (hasTc0w && sh.outputCount + ((blurOut || triOut) ? 4 : (needTex1 ? 3 : 2)) <= PICA_MAX_OUTPUTS) {
+	if (shadowOut && sh.outputCount + 4 <= PICA_MAX_OUTPUTS) {
+		sh.outputs[sh.outputCount].type = RESULT_TEXCOORD0;
+		sh.outputs[sh.outputCount].reg = 1;
+		sh.outputs[sh.outputCount].mask = 0xF;
+		sh.outputCount++;
+		sh.outputs[sh.outputCount].type = RESULT_TEXCOORD1;
+		sh.outputs[sh.outputCount].reg = 2;
+		sh.outputs[sh.outputCount].mask = 0xF;
+		sh.outputCount++;
+		sh.outputs[sh.outputCount].type = RESULT_COLOR;
+		sh.outputs[sh.outputCount].reg = 3;
+		sh.outputs[sh.outputCount].mask = 0xF;
+		sh.outputCount++;
+	} else if (hasTc0w && sh.outputCount + ((blurOut || triOut) ? 4 : (needTex1 ? 3 : 2)) <= PICA_MAX_OUTPUTS) {
 		sh.outputs[sh.outputCount].type = RESULT_TEXCOORD0;
 		sh.outputs[sh.outputCount].reg = 1;
 		sh.outputs[sh.outputCount].mask = 0xF;
@@ -842,13 +985,29 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		sh.outputs[sh.outputCount].mask = 0xF;
 		sh.outputCount++;
 	}
-	if ((zFade || colVary != 0xFF) && sh.outputCount < PICA_MAX_OUTPUTS) {
+	if ((zFade || colVary != 0xFF || shadowOut) && sh.outputCount < PICA_MAX_OUTPUTS) {
+		/* shadowOut: colour table entry was already added above; guard below */
+		if (shadowOut) {
+			goto shadow_out_done;
+		}
 		sh.outputs[sh.outputCount].type = RESULT_COLOR;
 		sh.outputs[sh.outputCount].reg = zColorReg;
 		sh.outputs[sh.outputCount].mask = 0xF;
 		sh.outputCount++;
 	}
 
+	if (litEnvOut && sh.outputCount + 2 <= PICA_MAX_OUTPUTS) {
+		sh.outputs[sh.outputCount].type = RESULT_NORMALQUAT;
+		sh.outputs[sh.outputCount].reg = litEnvLqReg;
+		sh.outputs[sh.outputCount].mask = 0xF;
+		sh.outputCount++;
+		sh.outputs[sh.outputCount].type = RESULT_VIEW;
+		sh.outputs[sh.outputCount].reg = litEnvViewReg;
+		sh.outputs[sh.outputCount].mask = 0xF;
+		sh.outputCount++;
+	}
+
+shadow_out_done:
 	uint32_t bin[1024];
 	uint32_t sz = Pica_writeShader(&sh, bin, sizeof bin);
 	if (sz == 0) {
@@ -889,7 +1048,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	return true;
 }
 
-static S3DVProg *s3d_get_vprog(As3Bytes *bytes, uint8_t texVary, uint16_t flags)
+static S3DVProg *s3d_get_vprog(As3Bytes *bytes, uint8_t texVary, uint32_t flags)
 {
 	if (bytes == NULL || bytes->data == NULL || bytes->length < 7) {
 		return NULL;
@@ -970,6 +1129,7 @@ typedef struct {
 	uint8_t zfadeTargetReg;
 	uint8_t zfadeRangeReg;
 	uint8_t zfadeVaryComp;
+	bool procTex; /* sample fs3 without a bound texture: procedural noise (C3D_ProcTex) */
 	bool depthPack; /* RGBA depth-encode pass: fract(fc0*z) - fract().yzww*fc1 */
 	bool depthProj; /* z = v.z / v.w (DepthMapPass) instead of v.z (SingleObjectDepthPass) */
 	uint8_t depthScaleReg;
@@ -985,10 +1145,15 @@ typedef struct {
 	uint8_t blurScaleComp;
 	bool litApprox; /* Away3D SuperShader: albedo * (ambient+0.5*diffuse) + 0.1*specular */
 	bool litShadowMap; /* shadow-mapped lit material: PCF taps/depth unpack are skipped */
+	uint8_t shadowVary;  /* shadow-mapped lit: varying holding the light-space coords (v<N>.xyz) */
+	uint8_t shadowSampler; /* shadow-mapped lit: texture unit/sampler of the shadow map (fs<N>) */
 	bool litAdd;    /* additive specular constant in TEV stage 1 */
 	uint8_t litAmbientReg;
 	uint8_t litDiffuseReg[4];
 	uint8_t litDiffuseCount;
+	uint8_t litDirReg[4]; /* fc register of each directional light's direction (dp3 <dir>, <normal>) */
+	uint8_t litNormalVary; /* AGAL varying index holding the view-space normal (0xFF none) */
+	uint8_t litEnvLights; /* >0: directional lights captured for the hardware LightEnv path */
 	uint8_t litSpecReg[4];
 	uint8_t litSpecCount;
 	bool hasConstMul;
@@ -1252,6 +1417,26 @@ static void s3d_lit_trace_diff(uint8_t reg, const S3DAgalIn *ins, int before, in
 	}
 }
 
+static int s3d_lit_find_vary(const S3DAgalIn *ins, int upto, uint8_t type, uint8_t idx, int depth)
+{
+	if (type == AGAL_REG_VARYING) {
+		return idx < 8 ? (int)idx : -1;
+	}
+	if (type != AGAL_REG_TEMP || depth <= 0) {
+		return -1;
+	}
+	for (int k = upto - 1; k >= 0; k--) {
+		const S3DAgalIn *op = &ins[k];
+		if (op->dstType == AGAL_REG_TEMP && op->dstIndex == idx) {
+			if (op->opcode != AGAL_MOV && op->opcode != AGAL_NRM) {
+				return -1;
+			}
+			return s3d_lit_find_vary(ins, k, op->srcType[0], op->srcIndex[0], depth - 1);
+		}
+	}
+	return -1;
+}
+
 static void s3d_detect_lit(S3DFragPlan *fp, const S3DAgalIn *ins, int n, int albedoIns)
 {
 	if (fp->projTex || fp->isCube || albedoIns < 0 || n < 8) {
@@ -1296,6 +1481,11 @@ static void s3d_detect_lit(S3DFragPlan *fp, const S3DAgalIn *ins, int n, int alb
 		return;
 	}
 	int diff[4], nd = 0;
+	int dir[4];
+	for (int k = 0; k < 4; k++) {
+		dir[k] = -1;
+	}
+	int normVary = -1;
 	for (int i = 0; i < n && nd < 4; i++) {
 		const S3DAgalIn *dp = &ins[i];
 		if (dp->opcode != AGAL_DP3) {
@@ -1305,6 +1495,16 @@ static void s3d_detect_lit(S3DFragPlan *fp, const S3DAgalIn *ins, int n, int alb
 		bool c1 = dp->srcType[1] == AGAL_REG_CONSTANT;
 		if (!(c0 ^ c1)) {
 			continue;
+		}
+		int dpDir = c0 ? (int)dp->srcIndex[0] : (int)dp->srcIndex[1];
+		int dpVary = -1;
+		if (c0) {
+			dpVary = s3d_lit_find_vary(ins, i, dp->srcType[1], dp->srcIndex[1], 2);
+		} else {
+			dpVary = s3d_lit_find_vary(ins, i, dp->srcType[0], dp->srcIndex[0], 2);
+		}
+		if (normVary < 0 && dpVary >= 0 && dpVary < 8) {
+			normVary = dpVary;
 		}
 		for (int j = i + 1; j < n && j <= i + 8; j++) {
 			const S3DAgalIn *op = &ins[j];
@@ -1327,6 +1527,7 @@ static void s3d_detect_lit(S3DFragPlan *fp, const S3DAgalIn *ins, int n, int alb
 					}
 				}
 				if (!dup) {
+					dir[nd] = dpDir;
 					diff[nd++] = reg;
 				}
 			}
@@ -1415,6 +1616,36 @@ static void s3d_detect_lit(S3DFragPlan *fp, const S3DAgalIn *ins, int n, int alb
 	}
 	if (texCount >= 4 && dp4Count >= 2 && sltCount >= 2) {
 		fp->litShadowMap = true;
+		int albSampler = (int)ins[albedoIns].srcIndex[1];
+		/* The first SLT comparing a varying against the unpacked depth names the shadow varying;
+		 * the sampler of the taps is the shadow map unit. */
+		for (int i = 0; i < n; i++) {
+			if (ins[i].opcode == AGAL_SLT && fp->shadowVary == 0) {
+				if (ins[i].srcType[0] == AGAL_REG_VARYING) {
+					fp->shadowVary = (uint8_t)(ins[i].srcIndex[0] + 1);
+				} else if (ins[i].srcType[1] == AGAL_REG_VARYING) {
+					fp->shadowVary = (uint8_t)(ins[i].srcIndex[1] + 1);
+				}
+			}
+			if (ins[i].opcode == AGAL_TEX && ins[i].srcType[1] == AGAL_REG_SAMPLER && (int)ins[i].srcIndex[1] != albSampler && fp->shadowSampler == 0) {
+				fp->shadowSampler = (uint8_t)(ins[i].srcIndex[1] + 1);
+			}
+		}
+		int scount[8] = {0};
+		for (int i = 0; i < n; i++) {
+			if (ins[i].opcode == AGAL_TEX && ins[i].srcType[1] == AGAL_REG_SAMPLER && ins[i].srcIndex[1] < 8) {
+				scount[ins[i].srcIndex[1]]++;
+			}
+		}
+		int bestS = -1;
+		for (int k = 0; k < 8; k++) {
+			if (scount[k] > 0 && (bestS < 0 || scount[k] > scount[bestS])) {
+				bestS = k;
+			}
+		}
+		if (bestS >= 0) {
+			fp->shadowSampler = (uint8_t)(bestS + 1); /* the PCF tap sampler is the majority TEX unit */
+		}
 	}
 	fp->litAmbientReg = (uint8_t)ambReg;
 	fp->litDiffuseCount = (uint8_t)nd;
@@ -1424,6 +1655,21 @@ static void s3d_detect_lit(S3DFragPlan *fp, const S3DAgalIn *ins, int n, int alb
 	fp->litSpecCount = (uint8_t)ns;
 	for (int i = 0; i < ns; i++) {
 		fp->litSpecReg[i] = (uint8_t)spec[i];
+	}
+	if (normVary >= 0 && normVary < 8 && nd > 0) {
+		bool dirsOk = true;
+		for (int i = 0; i < nd; i++) {
+			if (dir[i] < 0 || dir[i] > 63) {
+				dirsOk = false;
+			}
+		}
+		if (dirsOk) {
+			fp->litNormalVary = (uint8_t)normVary;
+			fp->litEnvLights = (uint8_t)nd;
+			for (int i = 0; i < nd; i++) {
+				fp->litDirReg[i] = (uint8_t)dir[i];
+			}
+		}
 	}
 	fp->hasConstMul = true;
 }
@@ -3164,6 +3410,22 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 			return kept;
 		}
 	}
+	/* Hot-path lookup for repeated draws sharing an unchanged BitmapData (e.g. 400 instanced
+	 * knights): skip BITMAP_READ/SETTLE, pixel materialisation, linearSpaceFree and the two
+	 * cache scans when the exact texture/parameters are already in the cache. */
+	if (bd->pixels != NULL || bd->viewPixels != NULL || bd->solid) {
+		uintptr_t fkey = (uintptr_t)bd;
+		GPU_TEXCOLOR fFmt = s3d_gpu_format(bd);
+		for (int i = 0; i < S3D_MAX_TEX; i++) {
+			S3DTex *fe = &s3dTexCache[i];
+			if (fe->used && !fe->isCube && fe->key == fkey && fe->serial == bd->serial && fe->gen == bd->gen &&
+				fe->gpuFmt == (uint8_t)fFmt && fe->w == bd->width && fe->h == bd->height &&
+				fe->linear == (bool)linear && fe->wrapMode == (uint8_t)wrapMode && fe->mipFilter == (uint8_t)mipFilter) {
+				fe->lastFrame = renderFrame;
+				return &fe->tex;
+			}
+		}
+	}
 	bool isSolidLazy = bd->solid && bd->pixels == NULL;
 	bool isUnpackedView = bd->pixels == NULL && bd->viewPixels != NULL && !bd->viewPacked;
 	if (!isSolidLazy && !isUnpackedView) {
@@ -3410,12 +3672,16 @@ static C3D_Tex *s3d_get_tex_cube(BitmapData *faces[6], bool linear)
 
 /* ---- Linear-memory vertex/index buffer cache --------------------------------------------- */
 
+extern uint32_t Stage3D_bufferGen; /* bumped by every Stage3D vertex/index upload (stage3d_render.c) */
+
 typedef struct {
 	bool used;
 	bool isIndex;
 	uintptr_t key;
 	uint32_t len;
 	uint32_t hash;
+	uint32_t contentHash; /* ibo: hash without firstIndex/count */
+	uint32_t hashGen;     /* Stage3D_bufferGen when hash/contentHash were computed */
 	void *data;
 	void *alt; /* double-buffer for in-place dynamic VBO updates */
 	size_t bytes;
@@ -3425,6 +3691,16 @@ typedef struct {
 } S3DBuf;
 
 static S3DBuf s3dBufs[S3D_MAX_BUFS];
+/* Direct-mapped pointer index into s3dBufs: the 512-entry linear scan per attribute slot / index
+ * buffer was 7 x 512 x hundreds of draws a frame on 400-mesh demos. A stale entry is verified
+ * against used/key/len/hash and simply falls back to the scan. */
+#define S3D_BUF_MAP 1024
+static uint16_t s3dBufMap[S3D_BUF_MAP]; /* slot + 1; 0 = empty */
+static inline uint32_t s3d_buf_map_slot(const void *p)
+{
+	uintptr_t k = (uintptr_t)p;
+	return (uint32_t)(((k >> 4) ^ (k >> 14) ^ (k >> 24)) & (S3D_BUF_MAP - 1u));
+}
 static void *s3dRetired[S3D_MAX_RETIRED];
 static uint32_t s3dRetiredAt[S3D_MAX_RETIRED];
 
@@ -3481,6 +3757,27 @@ static uint32_t s3d_list_hash(const As3List *l)
 	uint32_t len = l->length;
 	uint32_t h = len * 2654435761u;
 	uint32_t step = len > 32 ? len / 32 : 1;
+	/* hot VBO/IBO cache keys are Vector.<Number> of floats (compact 5) or doubled (2): read the
+	 * sampled items straight from the item array instead of a branchy s3d_list_f per sample. */
+	if (l->compact == 5 && l->items != NULL) {
+		const float *f = (const float *)(const void *)l->items;
+		for (uint32_t i = 0; i < len; i += step) {
+			uint32_t bits;
+			memcpy(&bits, &f[i], 4);
+			h = (h ^ bits) * 16777619u;
+		}
+		return h;
+	}
+	if (l->compact == 2 && l->items != NULL) {
+		const double *d = (const double *)(const void *)l->items;
+		for (uint32_t i = 0; i < len; i += step) {
+			float f = (float)d[i];
+			uint32_t bits;
+			memcpy(&bits, &f, 4);
+			h = (h ^ bits) * 16777619u;
+		}
+		return h;
+	}
 	for (uint32_t i = 0; i < len; i += step) {
 		float f = s3d_list_f(l, i);
 		uint32_t bits;
@@ -3534,6 +3831,48 @@ static uint32_t s3d_bytes_hash(const As3Bytes *b)
 	uint32_t len = b->length;
 	uint32_t h = len * 2654435761u;
 	uint32_t nwords = len / 4u;
+	/* Flat ByteArray (vertex/index buffers of translated Away3D geometry): read words straight
+	 * from b->data instead of one As3Bytes_copyOut call per word. */
+	if (b->pages != NULL) {
+		/* Paged large ByteArray (as3/bytes.c: pages of 64 KiB - 64 bytes, word aligned): sample words
+		 * straight from the pages instead of As3Bytes_copyOut per word. */
+		const uint32_t PB = 64u * 1024u - 64u;
+		uint32_t step = nwords > 4096u ? nwords / 256u : 1u;
+		for (uint32_t i = 0; i < nwords; i += step) {
+			uint32_t off = i * 4u;
+			uint32_t pg = off / PB, po = off - pg * PB;
+			uint32_t val = 0;
+			if (b->pages[pg] != NULL) {
+				memcpy(&val, b->pages[pg] + po, 4u);
+			}
+			h = (h ^ val) * 16777619u;
+		}
+		return h;
+	}
+	if (b->pages == NULL && b->data != NULL) {
+		const uint32_t *w = (const uint32_t *)(const void *)b->data;
+		if (nwords <= 4096u) {
+			/* 4 independent FNV chains: index buffers up to 16 KB hashed every draw were a serial
+			 * multiply chain (~34 us in the perelith ibo section); ILP hides the latency. */
+			uint32_t h0 = h, h1 = h ^ 0x9e3779b9u, h2 = h ^ 0x85ebca6bu, h3 = h ^ 0xc2b2ae35u;
+			uint32_t i = 0;
+			for (; i + 3u < nwords; i += 4u) {
+				h0 = (h0 ^ w[i]) * 16777619u;
+				h1 = (h1 ^ w[i + 1u]) * 16777619u;
+				h2 = (h2 ^ w[i + 2u]) * 16777619u;
+				h3 = (h3 ^ w[i + 3u]) * 16777619u;
+			}
+			for (; i < nwords; i++) {
+				h0 = (h0 ^ w[i]) * 16777619u;
+			}
+			return h0 ^ h1 ^ h2 ^ h3;
+		}
+		uint32_t step = nwords / 256u;
+		for (uint32_t i = 0; i < nwords; i += step) {
+			h = (h ^ w[i]) * 16777619u;
+		}
+		return h;
+	}
 	/* a batch of quads (Starling) all of it: one quad moved in it is a change. A mesh of thousands: 256 places */
 	if (nwords <= 4096u) {
 		uint32_t part[128];
@@ -3609,8 +3948,34 @@ static void *s3d_get_vbo(void *p, size_t *outBytes)
 	if (len == 0) {
 		return NULL;
 	}
-	uint32_t h = s3d_buf_hash(p);
 	uintptr_t key = (uintptr_t)p;
+	uint32_t mapAt = s3d_buf_map_slot(p);
+	/* No uploads since the cached hash: the buffer content is unchanged, skip hashing + compare. */
+	if (s3dBufMap[mapAt] != 0) {
+		int mi = (int)s3dBufMap[mapAt] - 1;
+		if (mi >= 0 && mi < S3D_MAX_BUFS) {
+			S3DBuf *mb = &s3dBufs[mi];
+			if (mb->used && !mb->isIndex && mb->key == key && mb->len == len && mb->hashGen == Stage3D_bufferGen) {
+				mb->lastFrame = renderFrame;
+				mb->usedAt[mb->curBuf & 1u] = renderFrame;
+				*outBytes = mb->bytes;
+				return mb->curBuf ? mb->alt : mb->data;
+			}
+		}
+	}
+	uint32_t h = s3d_buf_hash(p);
+	if (s3dBufMap[mapAt] != 0) {
+		int mi = (int)s3dBufMap[mapAt] - 1;
+		if (mi >= 0 && mi < S3D_MAX_BUFS) {
+			S3DBuf *mb = &s3dBufs[mi];
+			if (mb->used && !mb->isIndex && mb->key == key && mb->len == len && mb->hash == h) {
+				mb->lastFrame = renderFrame;
+				mb->usedAt[mb->curBuf & 1u] = renderFrame;
+				*outBytes = mb->bytes;
+				return mb->curBuf ? mb->alt : mb->data;
+			}
+		}
+	}
 	/* The picture is drawn at the frame's end, and the GPU may still read what the last frame drew: a buffer is written again
 	   only when neither needs it. One vertex buffer can be filled several times in a frame (a filter's passes in Starling use
 	   the batches of the scene): the third filling went over the first, not drawn yet, and Samorost's fifth scene had no
@@ -3620,6 +3985,8 @@ static void *s3d_get_vbo(void *p, size_t *outBytes)
 		S3DBuf *b = &s3dBufs[i];
 		if (b->used && !b->isIndex && b->key == key && b->len == len) {
 			if (b->hash == h) {
+				s3dBufMap[mapAt] = (uint16_t)(i + 1);
+				b->hashGen = Stage3D_bufferGen;
 				b->lastFrame = renderFrame;
 				b->usedAt[b->curBuf & 1u] = renderFrame;
 				*outBytes = b->bytes;
@@ -3642,6 +4009,8 @@ static void *s3d_get_vbo(void *p, size_t *outBytes)
 			s3d_copy_buf_floats(mem, p, len);
 			GSPGPU_FlushDataCache(mem, b->bytes);
 			b->hash = h;
+			b->hashGen = Stage3D_bufferGen;
+			s3dBufMap[mapAt] = (uint16_t)(reuseSlot + 1);
 			b->lastFrame = renderFrame;
 			b->usedAt[b->curBuf & 1u] = renderFrame;
 			*outBytes = b->bytes;
@@ -3682,12 +4051,14 @@ static void *s3d_get_vbo(void *p, size_t *outBytes)
 	b->key = key;
 	b->len = len;
 	b->hash = h;
+	b->hashGen = Stage3D_bufferGen;
 	b->data = mem;
 	b->alt = NULL;
 	b->curBuf = 0;
 	b->bytes = bytes;
 	b->lastFrame = renderFrame;
 	b->usedAt[0] = b->usedAt[1] = renderFrame;
+	s3dBufMap[mapAt] = (uint16_t)(slot + 1);
 	*outBytes = bytes;
 	return mem;
 }
@@ -3701,11 +4072,45 @@ static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
 	if ((uint32_t)(firstIndex + count) > ilen) {
 		return NULL;
 	}
-	uint32_t h = s3d_buf_hash(p) ^ (uint32_t)firstIndex ^ ((uint32_t)count << 16);
 	uintptr_t key = (uintptr_t)p;
+	uint32_t mapAt = s3d_buf_map_slot(p);
+	uint32_t ch = 0;
+	bool haveCh = false;
+	if (s3dBufMap[mapAt] != 0) {
+		int mi = (int)s3dBufMap[mapAt] - 1;
+		if (mi >= 0 && mi < S3D_MAX_BUFS) {
+			S3DBuf *mb = &s3dBufs[mi];
+			if (mb->used && mb->isIndex && mb->key == key && mb->len == (uint32_t)count && mb->hashGen == Stage3D_bufferGen) {
+				ch = mb->contentHash;
+				haveCh = true;
+			}
+		}
+	}
+	uint32_t h;
+	if (haveCh) {
+		h = ch ^ (uint32_t)firstIndex ^ ((uint32_t)count << 16);
+	} else {
+		ch = s3d_buf_hash(p);
+		h = ch ^ (uint32_t)firstIndex ^ ((uint32_t)count << 16);
+	}
+	if (s3dBufMap[mapAt] != 0) {
+		int mi = (int)s3dBufMap[mapAt] - 1;
+		if (mi >= 0 && mi < S3D_MAX_BUFS) {
+			S3DBuf *mb = &s3dBufs[mi];
+			if (mb->used && mb->isIndex && mb->key == key && mb->len == (uint32_t)count && mb->hash == h) {
+				mb->hashGen = Stage3D_bufferGen;
+				mb->contentHash = ch;
+				mb->lastFrame = renderFrame;
+				return (uint16_t *)mb->data;
+			}
+		}
+	}
 	for (int i = 0; i < S3D_MAX_BUFS; i++) {
 		S3DBuf *b = &s3dBufs[i];
 		if (b->used && b->isIndex && b->key == key && b->len == (uint32_t)count && b->hash == h) {
+			s3dBufMap[mapAt] = (uint16_t)(i + 1);
+			b->hashGen = Stage3D_bufferGen;
+			b->contentHash = ch;
 			b->lastFrame = renderFrame;
 			return (uint16_t *)b->data;
 		}
@@ -3751,9 +4156,12 @@ static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
 	b->key = key;
 	b->len = (uint32_t)count;
 	b->hash = h;
+	b->hashGen = Stage3D_bufferGen;
+	b->contentHash = ch;
 	b->data = mem;
 	b->bytes = bytes;
 	b->lastFrame = renderFrame;
+	s3dBufMap[mapAt] = (uint16_t)(slot + 1);
 	return mem;
 }
 
@@ -3797,6 +4205,15 @@ typedef struct {
 	float zfadeRange[2]; /* fcR.x (start), fcR.y (scale) */
 	float tevColor[6][4]; /* constant leaves of a general TEV chain */
 	bool depthMask;
+	int8_t shadowRtt;   /* litShadowMap: RTT slot holding the shadow map (-1 none) */
+	S3DVProg *vprogShadow2; /* shadow mask pass (second PCF tap) */
+	bool litEnv;        /* hardware fragment lighting path active for this draw */
+	uint8_t litEnvLights;
+	float litEnvDir[4][4]; /* directional light direction (xyz, w=0) captured from fragment constants */
+	float litEnvCol[4][4]; /* directional light diffuse colour */
+	bool procTex;       /* untextured fs3 draw: sample the procedural noise texture (C3D_ProcTex) */
+	bool procTex2;      /* dual-texture multiply albedo * untextured fs3 noise (C3D_ProcTex) */
+	int8_t cubeRtt;     /* >=0: cube-map draw sampling S3DRttCube */
 	bool fog;           /* this draw's shader had the FogMethod tail */
 	float fogColor[4];  /* fc fog colour (rgb used) */
 	float fogMin, fogInvRange;
@@ -3812,6 +4229,7 @@ typedef struct {
 	uintptr_t key;
 	int w, h;         /* logical Stage3D target size */
 	int texW, texH;   /* allocated power-of-two VRAM texture side */
+	bool shadow;      /* a shadow depth-encode pass draws into this slot: GPU_TEX_SHADOW_2D */
 	uint32_t lastFrame;
 	C3D_Tex tex;
 	C3D_RenderTarget *rt;
@@ -3833,6 +4251,9 @@ static S3DCmd *s3d_cmd_at(int i)
 	return &s3dCmdBlocks[i / S3D_MAX_CMDS][i % S3D_MAX_CMDS];
 }
 
+/* room for `extra` more commands. A back buffer command asks for 1, an RTT one for 32 (RTT commands leave the last places to
+   the back buffer). The back buffer asked for 0: with the queue exactly full that passed, and the command was written one
+   past the end, into a block that was not there (s3dCmdBlocks[1] is NULL until a block is added; past 2048, past the array) */
 static bool s3d_cmd_reserve(int extra)
 {
 	while (s3dCmdCount + extra > s3dCmdCap && s3dCmdBlockCount < S3D_MAX_CMD_BLOCKS) {
@@ -3855,6 +4276,86 @@ static bool s3d_cmd_reserve(int extra)
 static float s3dLastVConst[S3D_MAX_CONST * 4];
 static uint8_t s3dLastVValid[S3D_MAX_CONST];
 static S3DRtt s3dRtts[S3D_MAX_RTT];
+
+/* Direct cube RTT: six RTT slot passes rendered into the six faces of one C3D_Tex cube through
+ * C3D_RenderTargetCreateFromTex (each face gets its own depth target). */
+#define S3D_MAX_CUBE_RTT 2
+typedef struct {
+	bool used;
+	int side;
+	int8_t slot[6];
+	uint32_t lastFrame;
+	C3D_Tex tex;
+	C3D_TexCube cube;
+	void *depthBuf;
+	C3D_FrameBuf faceFb[6];
+} S3DRttCube;
+static S3DRttCube s3dCubeRtts[S3D_MAX_CUBE_RTT];
+static int8_t s3dSlotCube[S3D_MAX_RTT] = {-1, -1, -1, -1, -1, -1, -1, -1};
+static int8_t s3dSlotFace[S3D_MAX_RTT] = {-1, -1, -1, -1, -1, -1, -1, -1};
+static uint32_t s3dCubeFrame;
+
+static int8_t s3d_cube_rtt_for(const int8_t slots[6], int side)
+{
+	for (int g = 0; g < S3D_MAX_CUBE_RTT; g++) {
+		S3DRttCube *cq = &s3dCubeRtts[g];
+		if (cq->used && cq->side == side && memcmp(cq->slot, slots, 6) == 0) {
+			cq->lastFrame = ++s3dCubeFrame;
+			return (int8_t)g;
+		}
+	}
+	int pick = -1;
+	for (int g = 0; g < S3D_MAX_CUBE_RTT; g++) {
+		if (!s3dCubeRtts[g].used) {
+			pick = g;
+			break;
+		}
+		if (pick < 0 || s3dCubeRtts[g].lastFrame < s3dCubeRtts[pick].lastFrame) {
+			pick = g;
+		}
+	}
+	S3DRttCube *cq = &s3dCubeRtts[pick];
+	if (cq->used) {
+		for (int r = 0; r < S3D_MAX_RTT; r++) {
+			if (s3dSlotCube[r] == pick) {
+				s3dSlotCube[r] = -1;
+				s3dSlotFace[r] = -1;
+			}
+		}
+		if (cq->depthBuf != NULL) {
+			vramFree(cq->depthBuf);
+			cq->depthBuf = NULL;
+		}
+		C3D_TexDelete(&cq->tex);
+		memset(cq, 0, sizeof *cq);
+	}
+	C3D_TexInitParams prm = {(u16)side, (u16)side, 0, GPU_RGBA8, GPU_TEX_CUBE_MAP, true}; /* VRAM: C3D_RenderTargetCreateFromTex requires it */
+	if (!C3D_TexInitWithParams(&cq->tex, &cq->cube, prm)) {
+		return -1;
+	}
+	/* One shared depth buffer: faces are rendered one after another, never at the same time.
+	 * (C3D_RenderTargetCreateFromTex rejects cube C3D_Tex because tex->data is NULL for cubes.) */
+	cq->depthBuf = vramAlloc(C3D_CalcDepthBufSize((u32)side, (u32)side, GPU_RB_DEPTH16));
+	if (cq->depthBuf == NULL) {
+		C3D_TexDelete(&cq->tex);
+		memset(cq, 0, sizeof *cq);
+		return -1;
+	}
+	for (int f = 0; f < 6; f++) {
+		memset(&cq->faceFb[f], 0, sizeof cq->faceFb[f]);
+		C3D_FrameBufTex(&cq->faceFb[f], &cq->tex, (GPU_TEXFACE)f, 0);
+		C3D_FrameBufDepth(&cq->faceFb[f], cq->depthBuf, GPU_RB_DEPTH16);
+	}
+	cq->used = true;
+	cq->side = side;
+	memcpy(cq->slot, slots, 6);
+	cq->lastFrame = ++s3dCubeFrame;
+	for (int f = 0; f < 6; f++) {
+		s3dSlotCube[slots[f]] = (int8_t)pick;
+		s3dSlotFace[slots[f]] = (int8_t)f;
+	}
+	return (int8_t)pick;
+}
 static uintptr_t s3dBackKey;
 static int s3dBackW, s3dBackH;
 static C3D_Tex s3dTargetTex[2];
@@ -3932,6 +4433,7 @@ static int s3d_get_rtt_slot(BitmapData *target)
 	}
 	e->allocFailed = false; /* another texture: there may be room now */
 	e->used = true;
+	e->shadow = false;
 	e->sampled = false;
 	e->unsampledStreak = 0;
 	e->key = key;
@@ -3958,7 +4460,8 @@ static bool s3d_ensure_rtt_vram(int r)
 		pica_note("Stage3D PICA: not enough VRAM for RTT slot %d (%dx%d)", r, side, side);
 		return false;
 	}
-	if (!C3D_TexInitVRAM(&e->tex, (u16)side, (u16)side, GPU_RGBA8)) {
+	bool texOk = C3D_TexInitVRAM(&e->tex, (u16)side, (u16)side, GPU_RGBA8); /* depth map as plain colour: light z in rgb */
+	if (!texOk) {
 		e->allocFailed = true;
 		pica_note("Stage3D PICA: failed to allocate %dx%d RTT VRAM texture", side, side);
 		return false;
@@ -3974,7 +4477,11 @@ static bool s3d_ensure_rtt_vram(int r)
 		pica_note("Stage3D PICA: failed to make the RTT render target");
 		return false;
 	}
-	pica_note("Stage3D PICA: hardware RTT slot %d active (%dx%d VRAM)", r, side, side);
+	if (e->shadow) {
+		pica_note("Stage3D PICA: shadow RTT slot %d active (%dx%d VRAM, RGBA8 depth map)", r, side, side);
+	} else {
+		pica_note("Stage3D PICA: hardware RTT slot %d active (%dx%d VRAM)", r, side, side);
+	}
 	return true;
 }
 
@@ -4222,7 +4729,7 @@ static bool s3d_hw_clear(BitmapData *target, BitmapData *depthTarget, BitmapData
 		 * preserving queued RTT draws when the backbuffer clears (and vice versa). */
 		s3d_discard_cmds_for(rtIdx);
 	}
-	if (!s3d_cmd_reserve(rtIdx >= 0 ? 32 : 0)) {
+	if (!s3d_cmd_reserve(rtIdx >= 0 ? 32 : 1)) {
 		return true;
 	}
 	if (rtIdx < 0) {
@@ -4680,7 +5187,7 @@ static bool s3d_try_skin_draw(S3DVProg *vp, int8_t rtIdx, const S3DFragPlan *pre
 		return false;
 	}
 	S3DVProg *vpSkin = s3d_get_skin_vprog();
-	if (vpSkin == NULL || !s3d_cmd_reserve(rtIdx >= 0 ? 32 : 0)) {
+	if (vpSkin == NULL || !s3d_cmd_reserve(rtIdx >= 0 ? 32 : 1)) {
 		return false;
 	}
 	int slot = skinSlot & 7;
@@ -4951,6 +5458,30 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 	}
 	S3DFragPlan prePlan;
 	s3d_get_fplan(fragmentProgram, &prePlan);
+	if (prePlan.litShadowMap) {
+		static bool shNote;
+		if (!shNote) {
+			shNote = true;
+				pica_note("Stage3D PICA: shadow-mapped lit shader: shadow vary v%d, shadow sampler fs%d (TEV depth-map receiver)",
+				(int)prePlan.shadowVary - 1, (int)prePlan.shadowSampler - 1);
+		}
+	}
+	if (prePlan.depthPack && rtIdx >= 0) {
+		S3DRtt *se = &s3dRtts[rtIdx];
+		if (!se->shadow) {
+			se->shadow = true;
+			if (se->rt != NULL) { /* a reused slot held a colour table: make it the shadow map */
+				C3D_RenderTargetDelete(se->rt);
+				se->rt = NULL;
+				C3D_TexDelete(&se->tex);
+				memset(&se->tex, 0, sizeof se->tex);
+				se->texW = 0;
+				se->texH = 0;
+				se->depth = false;
+				se->depthStencil = false;
+			}
+		}
+	}
 	int8_t rttTex0 = -1, rttTex1 = -1;
 	if (prePlan.hasTex && !prePlan.isCube && textures != NULL) {
 		if (prePlan.sampler < (int)textures->length) {
@@ -4976,13 +5507,18 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 			}
 		}
 	}
-	uint16_t vpFlags = (uint16_t)((prePlan.hasTex2 ? S3D_VPROG_TEX1 : 0) |
+	bool litEnvOk = prePlan.litApprox && !prePlan.litShadowMap && prePlan.hasTex && !prePlan.hasTex2 &&
+		!prePlan.projTex && !prePlan.isCube && !prePlan.blurApprox && !prePlan.terrainSplat &&
+		prePlan.litEnvLights >= 1 && prePlan.litEnvLights <= 4;
+	uint32_t vpFlags = (uint32_t)((prePlan.hasTex2 ? S3D_VPROG_TEX1 : 0) |
 		((rttTex0 >= 0 || rttTex1 >= 0) ? S3D_VPROG_FLIPV : 0) |
 		(prePlan.projTex ? S3D_VPROG_PROJTEX : 0) |
 		(prePlan.blurApprox ? (prePlan.blurAxis ? S3D_VPROG_BLUR_Y : S3D_VPROG_BLUR_X) : 0) |
 		(prePlan.terrainSplat ? S3D_VPROG_TEX2 : 0) |
 		(prePlan.vcolor ? S3D_VPROG_COLOR | (uint32_t)prePlan.vcolorVary << 8 : 0) |
-		(prePlan.zfade ? S3D_VPROG_ZFADE : 0));
+		((prePlan.zfade || prePlan.depthPack) ? S3D_VPROG_ZFADE : 0) |
+		((prePlan.litShadowMap && prePlan.shadowVary > 0) ? (S3D_VPROG_SHADOW | ((uint32_t)(prePlan.shadowVary - 1) << 12)) : 0) |
+		(litEnvOk ? (S3D_VPROG_LIGHTENV | ((uint32_t)(prePlan.litNormalVary & 7u) << 17)) : 0));
 	S3DVProg *vp = s3d_get_vprog(vertexProgram, prePlan.texVary, vpFlags);
 	if (vp == NULL) {
 		if (rtIdx >= 0) {
@@ -4993,6 +5529,9 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 			}
 		}
 		return false;
+	}
+	if (litEnvOk && (vp->hasRel || !vp->hasTc0w)) {
+		litEnvOk = false;
 	}
 	int count = triangleCount < 0 ? ((int)s3d_idx_len(indices) - firstIndex) / 3 : triangleCount;
 	if (count <= 0) {
@@ -5028,7 +5567,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		}
 		return true;
 	}
-	if (!s3d_cmd_reserve(rtIdx >= 0 ? 32 : 0)) {
+	if (!s3d_cmd_reserve(rtIdx >= 0 ? 32 : 1)) {
 		return true;
 	}
 	S3DCmd *c = s3d_cmd_at(s3dCmdCount++);
@@ -5039,6 +5578,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 	c->rttTex[1] = rttTex1;
 	s3d_cmd_fill_stencil(c);
 	c->vprog = vp;
+	c->vprogShadow2 = prePlan.litShadowMap ? s3d_get_vprog(vertexProgram, prePlan.texVary, (uint32_t)(vpFlags | S3D_VPROG_SHADOW2)) : NULL;
 	c->ibo = ibo;
 	c->idxCount = idxCount;
 	c->blendSrc = blendSource;
@@ -5116,6 +5656,22 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		}
 	}
 
+	c->shadowRtt = -1;
+	c->litEnv = false;
+	c->litEnvLights = 0;
+	c->procTex = false;
+	c->procTex2 = false;
+	c->cubeRtt = -1;
+	if (prePlan.litShadowMap && textures != NULL) {
+		for (int si = 0; si < (int)textures->length && si < 16; si++) {
+			BitmapData *bds = any_to_obj(List_get(textures, si));
+			int rs = s3d_find_rtt((uintptr_t)bds);
+			if (rs >= 0 && s3dRtts[rs].shadow) {
+				c->shadowRtt = (int8_t)rs;
+				break;
+			}
+		}
+	}
 	c->fplan = prePlan;
 	if (c->fplan.hasKil && c->fplan.hasKilConst && fragmentConstants != NULL) {
 		int at = (int)c->fplan.kilConstReg * 4 + (int)c->fplan.kilConstComp;
@@ -5213,17 +5769,51 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 	if (c->fplan.litApprox && fragmentConstants != NULL) {
 		float light[3] = {0.0f, 0.0f, 0.0f};
 		float spec[3] = {0.0f, 0.0f, 0.0f};
+		bool hwLit = litEnvOk && c->vprog != NULL && (c->vprog->flags & S3D_VPROG_LIGHTENV) != 0 &&
+			!c->vprog->hasRel && c->vprog->hasTc0w;
+		if (hwLit) {
+			int nlit = (int)c->fplan.litEnvLights;
+			bool anyDir = false;
+			for (int i = 0; i < nlit && hwLit; i++) {
+				int da = (int)c->fplan.litDirReg[i] * 4;
+				int ca = (int)c->fplan.litDiffuseReg[i] * 4;
+				if (da < 0 || ca < 0 || da + 2 >= 64 * 4 || ca + 2 >= 64 * 4 ||
+					da + 2 >= (int)fragmentConstants->length || ca + 2 >= (int)fragmentConstants->length) {
+					hwLit = false;
+					break;
+				}
+				for (int k = 0; k < 3; k++) {
+					c->litEnvDir[i][k] = s3d_list_f(fragmentConstants, (uint32_t)(da + k));
+					c->litEnvCol[i][k] = s3d_list_f(fragmentConstants, (uint32_t)(ca + k));
+				}
+				c->litEnvDir[i][3] = 0.0f;
+				c->litEnvCol[i][3] = 1.0f;
+				float dx = c->litEnvDir[i][0], dy = c->litEnvDir[i][1], dz = c->litEnvDir[i][2];
+				if (dx * dx + dy * dy + dz * dz > 1e-8f) {
+					anyDir = true;
+				}
+			}
+			if (!anyDir) {
+				hwLit = false;
+			}
+			if (hwLit) {
+				c->litEnv = true;
+				c->litEnvLights = (uint8_t)nlit;
+			}
+		}
 		int ambAt = (int)c->fplan.litAmbientReg * 4;
 		if (ambAt >= 0 && ambAt + 2 < 64 * 4) {
 			for (int k = 0; k < 3; k++) {
 				light[k] = s3d_list_f(fragmentConstants, (uint32_t)(ambAt + k));
 			}
 		}
-		for (int i = 0; i < (int)c->fplan.litDiffuseCount; i++) {
-			int at = (int)c->fplan.litDiffuseReg[i] * 4;
-			if (at >= 0 && at + 2 < 64 * 4) {
-				for (int k = 0; k < 3; k++) {
-					light[k] += 0.5f * s3d_list_f(fragmentConstants, (uint32_t)(at + k));
+		if (!c->litEnv) {
+			for (int i = 0; i < (int)c->fplan.litDiffuseCount; i++) {
+				int at = (int)c->fplan.litDiffuseReg[i] * 4;
+				if (at >= 0 && at + 2 < 64 * 4) {
+					for (int k = 0; k < 3; k++) {
+						light[k] += 0.5f * s3d_list_f(fragmentConstants, (uint32_t)(at + k));
+					}
 				}
 			}
 		}
@@ -5239,6 +5829,12 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 			c->fconst0[k] = light[k] < 0.0f ? 0.0f : light[k] > 1.0f ? 1.0f : light[k];
 			c->fconst1[k] = spec[k] < 0.0f ? 0.0f : spec[k] > 1.0f ? 1.0f : spec[k];
 		}
+		static bool litEnvDbg;
+		if (!litEnvDbg && !c->litEnv) {
+			litEnvDbg = true;
+			pica_note("Stage3D PICA: lit shader uses the constant approximation (LightEnv plan: %d light(s), normal vary v%d)",
+				(int)c->fplan.litEnvLights, (int)c->fplan.litNormalVary);
+		}
 		c->fconst0[3] = 1.0f;
 		c->fconst1[3] = 0.0f;
 		if (c->fplan.litDiffuseCount > 1 || c->fplan.litSpecCount > 1) {
@@ -5249,11 +5845,21 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 					(int)c->fplan.litDiffuseCount, (int)c->fplan.litSpecCount);
 			}
 		}
+		if (c->litEnv) {
+			static bool envNoted;
+			if (!envNoted) {
+				envNoted = true;
+				pica_note("Stage3D PICA: hardware fragment lighting active (%d directional light(s), C3D_LightEnv)", (int)c->litEnvLights);
+				pica_note("Stage3D PICA: LightEnv light0 dir=(%.3f,%.3f,%.3f) col=(%.3f,%.3f,%.3f) amb=(%.3f,%.3f,%.3f) spec=(%.3f,%.3f,%.3f)",
+					c->litEnvDir[0][0], c->litEnvDir[0][1], c->litEnvDir[0][2], c->litEnvCol[0][0], c->litEnvCol[0][1], c->litEnvCol[0][2],
+					c->fconst0[0], c->fconst0[1], c->fconst0[2], c->fconst1[0], c->fconst1[1], c->fconst1[2]);
+			}
+		}
 		if (c->fplan.litShadowMap) {
 			static bool shadowNoted;
 			if (!shadowNoted) {
 				shadowNoted = true;
-				pica_note("Stage3D PICA: shadow-mapped lit approximation (PCF shadow taps skipped)");
+				pica_note("Stage3D PICA: shadow-mapped lit approximation (albedo*light pass; 2-tap PCF mask pass)");
 			}
 		}
 	}
@@ -5322,17 +5928,40 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 			c->tex = s3d_get_tex2d(face, lin, 0, 0);
 		} else if (c->fplan.isCube && cubeFaces != NULL) {
 			BitmapData *faces[6] = {NULL};
+			int8_t cs[6] = {-1, -1, -1, -1, -1, -1};
+			bool allRtt = true;
 			for (int f = 0; f < 6; f++) {
 				int idx = c->fplan.sampler * 6 + f;
 				if (idx < (int)cubeFaces->length) {
 					faces[f] = any_to_obj(List_get(cubeFaces, idx));
 				}
+				cs[f] = faces[f] != NULL ? (int8_t)s3d_find_rtt((uintptr_t)faces[f]) : -1;
+				if (cs[f] < 0) {
+					allRtt = false;
+				}
 			}
-			c->tex = s3d_get_tex_cube(faces, lin);
+			if (allRtt && !c->fplan.projTex) {
+				int side = s3d_rtt_side(s3dRtts[cs[0]].w, s3dRtts[cs[0]].h);
+				int8_t g = s3d_cube_rtt_for(cs, side);
+				if (g >= 0) {
+					c->cubeRtt = g;
+					c->tex = &s3dCubeRtts[g].tex;
+					if (rtIdx < 0) {
+						for (int f = 0; f < 6; f++) {
+							s3dRtts[cs[f]].sampled = true;
+						}
+					}
+				}
+			}
+			if (c->cubeRtt < 0) {
+				c->tex = s3d_get_tex_cube(faces, lin);
+			}
 		} else if (textures != NULL && c->fplan.sampler < (int)textures->length) {
 			BitmapData *bd = any_to_obj(List_get(textures, c->fplan.sampler));
-			uint32_t mip1 = (c->fplan.sampFlags >> 24) & 0xFu;
-			c->tex = s3d_get_tex2d(bd, lin, wrapMode, mip1);
+			if (bd != NULL && !(c->fplan.sampler == 3 && bd->solid && bd->solidColor == S3D_PROCTEX_MARKER)) {
+				uint32_t mip1 = (c->fplan.sampFlags >> 24) & 0xFu;
+				c->tex = s3d_get_tex2d(bd, lin, wrapMode, mip1);
+			}
 		}
 		if (c->fplan.hasTex2) {
 			if (rttTex1 >= 0) {
@@ -5344,7 +5973,9 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 				uint32_t wrapMode2 = (c->fplan.sampFlags2 >> 20) & 3u;
 				BitmapData *bd2 = any_to_obj(List_get(textures, c->fplan.sampler2));
 				uint32_t mip2 = (c->fplan.sampFlags2 >> 24) & 0xFu;
-				c->tex2 = s3d_get_tex2d(bd2, lin2, wrapMode2, mip2);
+				if (bd2 != NULL && !(c->fplan.sampler2 == 3 && bd2->solid && bd2->solidColor == S3D_PROCTEX_MARKER)) {
+					c->tex2 = s3d_get_tex2d(bd2, lin2, wrapMode2, mip2);
+				}
 			}
 		}
 		if (c->fplan.terrainSplat && textures != NULL) {
@@ -5363,6 +5994,18 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 				c->tex3 = s3d_get_tex2d(bd3, lin3, wrap3, mip3);
 			}
 		}
+	}
+
+	/* fs3 sampled with no texture bound: the PICA procedural noise unit feeds TEV GPU_TEXTURE3. */
+	if (c->fplan.hasTex && !c->fplan.isCube && !c->fplan.projTex && !c->fplan.hasTex2 &&
+		c->fplan.sampler == 3 && c->tex == NULL) {
+		c->procTex = true;
+		c->fplan.procTex = true;
+	}
+	/* Real material: albedo texture (fs0) multiplied by procedural noise from an unbound fs3. */
+	if (c->fplan.hasTex2 && c->fplan.tex2Mul && !c->fplan.isCube && !c->fplan.projTex &&
+		c->fplan.sampler2 == 3 && c->tex2 == NULL && c->tex != NULL) {
+		c->procTex2 = true;
 	}
 
 	if (rtIdx < 0) {
@@ -5424,8 +6067,14 @@ static void s3d_stencil_apply_face(const S3DCmd *c, bool back)
 /* Emits the indexed draw with its stencil test. The PICA200 has one stencil state per draw, so
  * when front and back faces differ and neither is culled, the triangle list is drawn twice: front
  * faces with back-face culling, then back faces with front-face culling (disjoint pixels). */
+static void s3d_fog_apply(const S3DCmd *c); /* defined below */
+
+static void s3d_lit_env_apply(const S3DCmd *c);
+
 static void s3d_emit_draw(const S3DCmd *c)
 {
+	s3d_fog_apply(c);
+	s3d_lit_env_apply(c);
 	bool stActive = s3d_cmd_stencil_active(c);
 	bool faceDiff = c->stencilFrontCompare != c->stencilBackCompare ||
 		c->stencilFrontPass != c->stencilBackPass || c->stencilFrontDepthFail != c->stencilBackDepthFail ||
@@ -5493,19 +6142,191 @@ static void s3d_fog_init(void)
 		(unsigned long)s3dFogIdent.data[0], (unsigned long)s3dFogIdent.data[1]);
 }
 
-static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t matchRt, float eyeOffset, float zConv, const S3DPart *part)
+static C3D_FogLut s3dFogScene;
+static bool s3dFogActive;
+
+/* Visibility table for one fogged draw (Away3D FogMethod), from the constants captured at record
+ * time and the draw's mvp rows in its vertex constants (vconst[8..11] = clip-z row r2,
+ * vconst[12..15] = clip-w row r3):
+ *   fog index i <-> z_agal = i/128       (measured: fog_index = 128*z_agal for m44 vt5; mov op, vt5)
+ *   Away3D's fog coordinate is the interpolated clip z, and the projection rows satisfy
+ *   r2.xyz ~ a * r3.xyz with r2.w = a*r3.w + b  ->  w_clip = b/(z_agal - a)
+ *   clipZ = a*w_clip + b                (covers tilted/rotated cameras whose w is not along z)
+ *   visibility = 1 - sat((clipZ - minDistance) * 1/(maxDistance - minDistance))
+ * Draws whose rows are not proportional (no perspective clip pair) keep the identity table. */
+static bool s3d_fog_build(const S3DCmd *c, C3D_FogLut *lut)
 {
-	if (rt == NULL) {
+	if (!c->fog || c->fogInvRange <= 0.0f || c->vconstCount < 4) {
+		return false;
+	}
+	float r2x = c->vconst[8], r2y = c->vconst[9], r2z = c->vconst[10], r2w = c->vconst[11];
+	float r3x = c->vconst[12], r3y = c->vconst[13], r3z = c->vconst[14], r3w = c->vconst[15];
+	float n3 = r3x * r3x + r3y * r3y + r3z * r3z;
+	float n2 = r2x * r2x + r2y * r2y + r2z * r2z;
+	if (n3 < 1e-8f || n2 < 1e-8f) {
+		return false;
+	}
+	float a = (r2x * r3x + r2y * r3y + r2z * r3z) / n3;
+	float b = r2w - a * r3w;
+	if (fabsf(b) < 1e-6f) {
+		return false;
+	}
+	/* r2.xyz must be parallel to r3.xyz (perspective pair) */
+	float px = r2x - a * r3x, py = r2y - a * r3y, pz = r2z - a * r3z;
+	if (px * px + py * py + pz * pz > 1e-4f * n2) {
+		return false;
+	}
+	float vals[128], data[256];
+	for (int i = 0; i < 128; i++) {
+		float z = (float)i / 128.0f; /* measured on real game shaders: fog_index = 128 * z_agal */
+		float ratio = 0.0f;
+		if (z < 1.0f && fabsf(z - a) > 1e-5f) {
+			float w = b / (z - a);
+			float clipZ = a * w + b;
+			ratio = (clipZ - c->fogMin) * c->fogInvRange;
+			if (ratio < 0.0f) {
+				ratio = 0.0f;
+			} else if (ratio > 1.0f) {
+				ratio = 1.0f;
+			}
+		}
+		vals[i] = 1.0f - ratio;
+	}
+	vals[127] = 1.0f; /* the 2D layer draws at z_agal = 1 (index 128 -> 127): keep it unfogged */
+	for (int i = 0; i < 128; i++) {
+		data[i] = vals[i];
+		data[i + 128] = i < 127 ? vals[i + 1] - vals[i] : 0.0f;
+	}
+	FogLut_FromArray(lut, data);
+	return true;
+}
+
+static void s3d_fog_apply(const S3DCmd *c)
+{
+	if (!s3d_fog_build(c, &s3dFogScene)) {
+		return;
+	}
+	uint32_t ch[3];
+	for (int k = 0; k < 3; k++) {
+		float v = c->fogColor[k];
+		ch[k] = (uint32_t)(v <= 0.0f ? 0.0f : v >= 1.0f ? 255.0f : v * 255.0f + 0.5f);
+	}
+	uint32_t abgr = ch[0] | (ch[1] << 8) | (ch[2] << 16) | 0xFF000000u;
+	/* The mode stays GPU_FOG (never NO_FOG: a switch loses draws on hardware); asserting it here
+	 * also repairs a mode the 2D layer may have reset between frames. */
+	C3D_FogGasMode(GPU_FOG, GPU_PLAIN_DENSITY, false);
+	C3D_FogColor(abgr); /* ABGR8888 */
+	C3D_FogLutBind(&s3dFogScene);
+	s3dFogActive = true;
+}
+
+static C3D_LightEnv s3dLitEnv;
+static C3D_Light s3dLitLights[4];
+static C3D_LightLut s3dLitDiffLut;
+static bool s3dLitEnvInit;
+
+static void s3d_lit_env_apply(const S3DCmd *c)
+{
+	if (!c->litEnv) {
+		C3D_LightEnvBind(NULL);
+		return;
+	}
+	if (!s3dLitEnvInit) {
+		C3D_LightEnvInit(&s3dLitEnv);
+		for (int i = 0; i < 4; i++) {
+			C3D_LightInit(&s3dLitLights[i], &s3dLitEnv);
+			C3D_LightEnable(&s3dLitLights[i], false);
+		}
+		C3D_LightEnvBumpMode(&s3dLitEnv, GPU_BUMP_NOT_USED);
+		C3D_LightEnvAmbient(&s3dLitEnv, 0.0f, 0.0f, 0.0f);
+		{
+			float dl[512];
+			for (int i = 0; i < 256; i++) {
+				dl[i] = (float)i / 255.0f; /* identity N.L ramp */
+				dl[i + 256] = 0.0f;
+			}
+			LightLut_FromArray(&s3dLitDiffLut, dl);
+			C3D_LightEnvLut(&s3dLitEnv, GPU_LUT_D0, GPU_LUTINPUT_LN, false, &s3dLitDiffLut);
+		}
+		static const C3D_Material mtl = {
+			{0.0f, 0.0f, 0.0f}, /* ambient (added by TEV as the fc0 constant) */
+			{1.0f, 1.0f, 1.0f}, /* diffuse */
+			{0.0f, 0.0f, 0.0f}, /* specular0 */
+			{0.0f, 0.0f, 0.0f}, /* specular1 */
+			{0.0f, 0.0f, 0.0f}, /* emission */
+		};
+		C3D_LightEnvMaterial(&s3dLitEnv, &mtl);
+		s3dLitEnvInit = true;
+	}
+	C3D_LightEnvBind(&s3dLitEnv);
+	int nl = (int)c->litEnvLights;
+	if (nl < 1) {
+		nl = 1;
+	}
+	if (nl > 4) {
+		nl = 4;
+	}
+	for (int i = 0; i < 4; i++) {
+		C3D_Light *l = &s3dLitLights[i];
+		if (i < nl) {
+			C3D_LightEnable(l, true);
+			C3D_FVec dir = FVec4_New(-c->litEnvDir[i][0], -c->litEnvDir[i][1], -c->litEnvDir[i][2], 0.0f);
+			C3D_LightPosition(l, &dir);
+			C3D_LightColor(l, c->litEnvCol[i][0], c->litEnvCol[i][1], c->litEnvCol[i][2]);
+			C3D_LightAmbient(l, 0.0f, 0.0f, 0.0f);
+		} else {
+			C3D_LightEnable(l, false);
+		}
+	}
+}
+
+static C3D_ProcTex s3dProcTex;
+static C3D_ProcTexLut s3dProcNoiseLut, s3dProcMapLut;
+static C3D_ProcTexColorLut s3dProcColorLut;
+static bool s3dProcReady;
+
+static void s3d_proctex_prepare(void)
+{
+	if (s3dProcReady) {
+		return;
+	}
+	s3dProcReady = true;
+	float ramp[129];
+	u32 cols[256];
+	for (int i = 0; i < 129; i++) {
+		ramp[i] = i < 128 ? (float)i / 127.0f : 1.0f;
+	}
+	for (int i = 0; i < 256; i++) {
+		cols[i] = 0xFF000000u | ((u32)i << 16) | ((u32)i << 8) | (u32)i;
+	}
+	C3D_ProcTexInit(&s3dProcTex, 0, 255);
+	C3D_ProcTexClamp(&s3dProcTex, GPU_PT_REPEAT, GPU_PT_REPEAT);
+	C3D_ProcTexCombiner(&s3dProcTex, false, GPU_PT_U, GPU_PT_U);
+	C3D_ProcTexShift(&s3dProcTex, GPU_PT_NONE, GPU_PT_NONE);
+	C3D_ProcTexNoiseCoefs(&s3dProcTex, C3D_ProcTex_UV, 0.35f, 16.0f, 0.1f);
+	C3D_ProcTexLodBias(&s3dProcTex, 0.0f);
+	ProcTexLut_FromArray(&s3dProcNoiseLut, ramp);
+	ProcTexLut_FromArray(&s3dProcMapLut, ramp);
+	ProcTexColorLut_Write(&s3dProcColorLut, cols, 0, 256);
+	C3D_ProcTexLutBind(GPU_LUT_NOISE, &s3dProcNoiseLut);
+	C3D_ProcTexLutBind(GPU_LUT_RGBMAP, &s3dProcMapLut);
+	C3D_ProcTexColorLutBind(&s3dProcColorLut);
+}
+
+static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt, float eyeOffset, float zConv, const S3DPart *part)
+{
+	if (fb == NULL) {
 		return;
 	}
 	const bool hasDepth = matchRt < 0 || s3dRtts[matchRt].depth;
-	C3D_FrameDrawOn(rt);
+	C3D_SetFrameBuf(fb);
 	C3D_SetViewport(part != NULL ? (u32)part->viewX : 0, part != NULL ? (u32)part->viewY : 0, (u32)vpW, (u32)vpH);
 	s3d_scissor_none(part);
 	C3D_DepthMap(true, -1.0f, 0.0f);
 	C3D_FragOpMode(GPU_FRAGOPMODE_GL);
 	C3D_ColorLogicOp(GPU_LOGICOP_COPY);
 	C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
+	C3D_LightEnvBind(NULL);
 
 	S3DVProg *lastProg = NULL;
 	float lastEye = 0.0f, lastConv = 0.0f, lastBlur = 0.0f;
@@ -5528,7 +6349,7 @@ static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t mat
 		}
 		if (gpuCmdBufOffset + 0x1000u >= gpuCmdBufSize) {
 			restart_queue();
-			C3D_FrameDrawOn(rt);
+			C3D_SetFrameBuf(fb);
 			C3D_SetViewport(part != NULL ? (u32)part->viewX : 0, part != NULL ? (u32)part->viewY : 0, (u32)vpW, (u32)vpH);
 			s3d_scissor_none(part);
 			C3D_DepthMap(true, -1.0f, 0.0f);
@@ -5553,7 +6374,7 @@ static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t mat
 			}
 			if (bits != 0) {
 				uint32_t clearDepth = (c->clearDepth & 0xFFFFFFu) | (((uint32_t)c->clearStencil & 0xFFu) << 24);
-				C3D_RenderTargetClear(rt, bits, c->clearColor, clearDepth);
+				C3D_FrameBufClear(fb, bits, c->clearColor, clearDepth);
 			}
 			continue;
 		}
@@ -5602,6 +6423,9 @@ static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t mat
 				lastAttrValid = false;
 			}
 			C3D_BindProgram(&c->vprog->prog);
+			if (c->vprog->maxConst <= 92) {
+				C3D_FVUnifSet(GPU_VERTEX_SHADER, 92, 0.001953125f, 0.001953125f, 0.0f, 0.0f);
+			}
 			if (c->vprog->maxConst <= 93) {
 				C3D_FVUnifSet(GPU_VERTEX_SHADER, 93, 0.15915494f, 2.0f, 4.0f, 0.225f);
 			}
@@ -5710,6 +6534,30 @@ static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t mat
 
 		C3D_Tex *t0 = c->rttTex[0] >= 0 ? (s3dRtts[c->rttTex[0]].rt != NULL ? &s3dRtts[c->rttTex[0]].tex : NULL) : c->tex;
 		C3D_Tex *t1 = c->rttTex[1] >= 0 ? (s3dRtts[c->rttTex[1]].rt != NULL ? &s3dRtts[c->rttTex[1]].tex : NULL) : c->tex2;
+
+		if (c->procTex) {
+			for (int st = 0; st < 6; st++) {
+				C3D_TexEnvInit(C3D_GetTexEnv(st));
+			}
+			C3D_TexEnvBufUpdate(C3D_Both, 0);
+			C3D_TexEnv *eP = C3D_GetTexEnv(0);
+			C3D_TexEnvSrc(eP, C3D_Both, GPU_TEXTURE3, 0, 0);
+			C3D_TexEnvFunc(eP, C3D_Both, GPU_REPLACE);
+			/* replicate the red channel (gray ramp from the color LUT) to G/B as well: the PICA procTex
+			 * output seen in Azahar carries the mapped scalar in G while R/B come from the color table. */
+			C3D_TexEnvOpRgb(eP, GPU_TEVOP_RGB_SRC_R, GPU_TEVOP_RGB_SRC_R, GPU_TEVOP_RGB_SRC_R);
+			s3d_proctex_prepare();
+			C3D_ProcTexBind(0, &s3dProcTex);
+			s3d_emit_draw(c);
+			C3D_ProcTexBind(0, NULL); /* mandatory after the draw */
+			static int procNoted;
+			if (procNoted < 2) {
+				procNoted++;
+				pica_note("Stage3D PICA: procedural noise texture bound for untextured fs3 draw (C3D_ProcTex, TEV GPU_TEXTURE3)");
+			}
+			rttDraws++;
+			continue;
+		}
 
 		if (c->fplan.tevChain && (t0 != NULL || !c->fplan.hasTex) && (!c->fplan.hasTex2 || t1 != NULL)) {
 			for (int st = 0; st < 6; st++) {
@@ -5826,13 +6674,21 @@ static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t mat
 			continue;
 		}
 		if (c->fplan.depthPack) {
-			/* ShadowMapPass / SingleObjectDepthPass depth encodes: the shadow-mapped lit plan
-			 * skips PCF shadow lookups, so the packed depth render target is never read; skip the
-			 * fill and log the approximation once. */
+			/* Shadow depth pass: the PICA shadow writer stores the fragment's depth into the
+			 * GPU_TEX_SHADOW_2D target (the light-space mvp is already this pass's vprog). */
+			for (int st = 0; st < 6; st++) {
+				C3D_TexEnvInit(C3D_GetTexEnv(st));
+			}
+			C3D_TexEnvBufUpdate(C3D_Both, 0);
+			/* light z arrives as PRIMARY_COLOR (vertex epilogue) and is stored in RGB */
+			C3D_TexEnv *dp0 = C3D_GetTexEnv(0);
+			C3D_TexEnvSrc(dp0, C3D_Both, GPU_PRIMARY_COLOR, 0, 0);
+			C3D_TexEnvFunc(dp0, C3D_Both, GPU_REPLACE);
+			s3d_emit_draw(c);
 			static bool dpNoted;
 			if (!dpNoted) {
 				dpNoted = true;
-				pica_note("Stage3D PICA: shadow depth-encode pass skipped (shadow lookups approximated)");
+				pica_note("Stage3D PICA: shadow depth pass rendered (RGBA8 depth map, target %d)", (int)matchRt);
 			}
 			continue;
 		}
@@ -5865,6 +6721,44 @@ static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t mat
 			rttDraws++;
 			continue;
 		}
+		if (c->procTex2) {
+			for (int st = 0; st < 6; st++) {
+				C3D_TexEnvInit(C3D_GetTexEnv(st));
+			}
+			C3D_TexEnvBufUpdate(C3D_Both, 0);
+			C3D_Tex *ta = c->rttTex[0] >= 0 ? &s3dRtts[c->rttTex[0]].tex : c->tex;
+			C3D_TexBind(0, ta);
+			C3D_TexEnv *e0 = C3D_GetTexEnv(0);
+			C3D_TexEnvColor(e0, s3d_pack_rgba(c->fconst0));
+			C3D_TexEnvSrc(e0, C3D_RGB, GPU_TEXTURE0, GPU_CONSTANT, 0);
+			C3D_TexEnvFunc(e0, C3D_RGB, GPU_MODULATE);
+			C3D_TexEnvSrc(e0, C3D_Alpha, GPU_TEXTURE0, 0, 0);
+			C3D_TexEnvFunc(e0, C3D_Alpha, GPU_REPLACE);
+			C3D_TexEnvBufUpdate(C3D_Both, GPU_TEV_BUFFER_WRITE_CONFIG(1, 0, 0, 0));
+			C3D_TexEnv *e1 = C3D_GetTexEnv(1);
+			C3D_TexEnvColor(e1, s3d_pack_rgba(c->fconst1));
+			C3D_TexEnvSrc(e1, C3D_RGB, GPU_TEXTURE3, GPU_CONSTANT, 0);
+			C3D_TexEnvFunc(e1, C3D_RGB, GPU_MODULATE);
+			C3D_TexEnvSrc(e1, C3D_Alpha, GPU_CONSTANT, 0, 0);
+			C3D_TexEnvFunc(e1, C3D_Alpha, GPU_REPLACE);
+			C3D_TexEnv *e2 = C3D_GetTexEnv(2);
+			C3D_TexEnvSrc(e2, C3D_RGB, GPU_PREVIOUS_BUFFER, GPU_PREVIOUS, 0);
+			C3D_TexEnvFunc(e2, C3D_RGB, GPU_MODULATE);
+			C3D_TexEnvSrc(e2, C3D_Alpha, GPU_PREVIOUS_BUFFER, 0, 0);
+			C3D_TexEnvFunc(e2, C3D_Alpha, GPU_REPLACE);
+			s3d_proctex_prepare();
+			C3D_ProcTexBind(0, &s3dProcTex);
+			s3d_emit_draw(c);
+			C3D_ProcTexBind(0, NULL);
+			static bool p2Noted;
+			if (!p2Noted) {
+				p2Noted = true;
+				pica_note("Stage3D PICA: dual-texture multiply material: albedo * procedural fs3 noise (C3D_ProcTex)");
+			}
+			rttDraws++;
+			continue;
+		}
+
 		if (c->fplan.hasTex2 && t0 != NULL && t1 != NULL) {
 			for (int st = 0; st < 6; st++) {
 				C3D_TexEnvInit(C3D_GetTexEnv(st));
@@ -5988,7 +6882,15 @@ static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t mat
 		} else if (t0 != NULL) {
 			bool lin = ((c->fplan.sampFlags >> 28) & 0xFu) != 0;
 			uint32_t wrapMode = (c->fplan.sampFlags >> 20) & 3u;
-			if (c->rttTex[0] < 0 && !c->fplan.isCube && c->fplan.hasTex) {
+			if (c->cubeRtt >= 0) {
+				C3D_TexSetFilter(t0, lin ? GPU_LINEAR : GPU_NEAREST, lin ? GPU_LINEAR : GPU_NEAREST);
+				C3D_TexSetWrap(t0, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+				static bool cubeNoted;
+				if (!cubeNoted) {
+					cubeNoted = true;
+					pica_note("Stage3D PICA: cube RTT draw sampling C3D_TexCube faces rendered directly (%d px)", s3dCubeRtts[c->cubeRtt].side);
+				}
+			} else if (c->rttTex[0] < 0 && !c->fplan.isCube && c->fplan.hasTex) {
 				C3D_TexSetFilter(t0, lin ? GPU_LINEAR : GPU_NEAREST, lin ? GPU_LINEAR : GPU_NEAREST);
 				C3D_TexSetWrap(t0, s3d_wrap_u(wrapMode) ? GPU_REPEAT : GPU_CLAMP_TO_EDGE,
 					s3d_wrap_v(wrapMode) ? GPU_REPEAT : GPU_CLAMP_TO_EDGE);
@@ -5999,6 +6901,94 @@ static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t mat
 			}
 			C3D_TexEnvBufUpdate(C3D_Both, 0);
 			C3D_TexEnv *env0 = C3D_GetTexEnv(0);
+			if (c->fplan.litShadowMap && c->shadowRtt >= 0 && c->shadowRtt < S3D_MAX_RTT &&
+				s3dRtts[c->shadowRtt].shadow && s3dRtts[c->shadowRtt].rt != NULL) {
+				/* Pass 1: lit colour (albedo * light constant (+ spec tint)), no shadow yet */
+				C3D_TexBind(1, t0);
+				C3D_TexEnvColor(env0, s3d_pack_rgba(c->fconst0));
+				C3D_TexEnvSrc(env0, C3D_Both, GPU_TEXTURE1, GPU_CONSTANT, 0);
+				C3D_TexEnvFunc(env0, C3D_Both, GPU_MODULATE);
+				if (c->fplan.litApprox && c->fplan.litAdd) {
+					C3D_TexEnv *e1p = C3D_GetTexEnv(1);
+					C3D_TexEnvColor(e1p, s3d_pack_rgba(c->fconst1));
+					C3D_TexEnvSrc(e1p, C3D_Both, GPU_PREVIOUS, GPU_CONSTANT, 0);
+					C3D_TexEnvFunc(e1p, C3D_Both, GPU_ADD);
+				}
+				s3d_emit_draw(c);
+				/* Pass 2: 2-tap shadow mask (TEV compare on the RGBA8 depth map), multiplied in */
+				if (c->vprogShadow2 != NULL) {
+					C3D_BindProgram(&c->vprogShadow2->prog);
+					C3D_FVUnifSet(GPU_VERTEX_SHADER, 92, 0.001953125f, 0.001953125f, 0.0f, 0.0f);
+					if (c->vprogShadow2->maxConst <= 93) {
+						C3D_FVUnifSet(GPU_VERTEX_SHADER, 93, 0.15915494f, 2.0f, 4.0f, 0.225f);
+					}
+					if (c->vprogShadow2->maxConst <= 94) {
+						C3D_FVUnifSet(GPU_VERTEX_SHADER, 94, 0.0f, 1.0f, 0.5f, -1.0f);
+					}
+					int maxA0s = c->vprogShadow2->hasRel ? ((int)c->vprogShadow2->maxConst - 1 - (int)c->vprogShadow2->maxRelOff) : 0;
+					if (maxA0s < 0) {
+						maxA0s = 0;
+					}
+					C3D_FVUnifSet(GPU_VERTEX_SHADER, 95, drawEye, -drawConv, (float)maxA0s, fourth);
+					for (int r = 0; r < c->vconstCount; r++) {
+						const float *fc = &c->vconst[r * 4];
+						C3D_FVUnifSet(GPU_VERTEX_SHADER, r, fc[0], fc[1], fc[2], fc[3]);
+						memcpy(&s3dLastVConst[r * 4], fc, 16);
+						s3dLastVValid[r] = 1;
+					}
+					lastProg = c->vprogShadow2;
+					for (int st = 0; st < 6; st++) {
+						C3D_TexEnvInit(C3D_GetTexEnv(st));
+					}
+					C3D_TexEnvBufUpdate(C3D_Both, 0);
+					C3D_TexBind(0, &s3dRtts[c->shadowRtt].tex);
+					C3D_TexBind(1, &s3dRtts[c->shadowRtt].tex);
+					static const float shBias[4] = {0.04f, 0.04f, 0.04f, 1.0f};
+					C3D_TexEnv *m0 = C3D_GetTexEnv(0);
+					C3D_TexEnvColor(m0, 0xFFFFFFFFu);
+					C3D_TexEnvSrc(m0, C3D_RGB, GPU_PRIMARY_COLOR, GPU_TEXTURE0, 0);
+					C3D_TexEnvFunc(m0, C3D_RGB, GPU_SUBTRACT);
+					C3D_TexEnvScale(m0, C3D_Both, GPU_TEVSCALE_4);
+					C3D_TexEnvSrc(m0, C3D_Alpha, GPU_CONSTANT, 0, 0);
+					C3D_TexEnvFunc(m0, C3D_Alpha, GPU_REPLACE);
+					C3D_TexEnv *m1 = C3D_GetTexEnv(1);
+					C3D_TexEnvColor(m1, s3d_pack_rgba(shBias));
+					C3D_TexEnvSrc(m1, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, 0);
+					C3D_TexEnvFunc(m1, C3D_RGB, GPU_SUBTRACT);
+					C3D_TexEnvScale(m1, C3D_Both, GPU_TEVSCALE_2);
+					C3D_TexEnvBufUpdate(C3D_RGB, GPU_TEV_BUFFER_WRITE_CONFIG(0, 1, 0, 0));
+					C3D_TexEnv *m2 = C3D_GetTexEnv(2);
+					C3D_TexEnvSrc(m2, C3D_RGB, GPU_PRIMARY_COLOR, GPU_TEXTURE1, 0);
+					C3D_TexEnvFunc(m2, C3D_RGB, GPU_SUBTRACT);
+					C3D_TexEnvScale(m2, C3D_Both, GPU_TEVSCALE_4);
+					C3D_TexEnv *m3 = C3D_GetTexEnv(3);
+					C3D_TexEnvColor(m3, s3d_pack_rgba(shBias));
+					C3D_TexEnvSrc(m3, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, 0);
+					C3D_TexEnvFunc(m3, C3D_RGB, GPU_SUBTRACT);
+					C3D_TexEnvScale(m3, C3D_Both, GPU_TEVSCALE_2);
+					C3D_TexEnv *m4 = C3D_GetTexEnv(4);
+					C3D_TexEnvSrc(m4, C3D_RGB, GPU_PREVIOUS, GPU_PREVIOUS_BUFFER, 0);
+					C3D_TexEnvFunc(m4, C3D_RGB, GPU_ADD);
+					C3D_TexEnv *m5 = C3D_GetTexEnv(5);
+					C3D_TexEnvSrc(m5, C3D_Both, GPU_PREVIOUS, 0, 0);
+					C3D_TexEnvOpRgb(m5, GPU_TEVOP_RGB_ONE_MINUS_SRC_COLOR, 0, 0);
+					C3D_TexEnvFunc(m5, C3D_Both, GPU_REPLACE);
+					C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_DST_COLOR, GPU_ZERO, GPU_DST_COLOR, GPU_ZERO);
+					C3D_DepthTest(hasDepth, s3d_cmp(c->depthCompare), (GPU_WRITEMASK)(c->colorMask & 0x0F));
+					s3d_emit_draw(c);
+					C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, s3d_blend_fac(c->blendSrc), s3d_blend_fac(c->blendDst),
+						s3d_blend_fac(c->blendSrc), s3d_blend_fac(c->blendDst));
+					C3D_DepthTest(hasDepth, s3d_cmp(c->depthCompare),
+						(GPU_WRITEMASK)((c->colorMask & 0x0F) | (c->depthMask ? GPU_WRITE_DEPTH : 0)));
+				}
+				static bool shRecvNoted;
+				if (!shRecvNoted) {
+					shRecvNoted = true;
+					pica_note("Stage3D PICA: shadow receiver active (RGBA8 depth map slot %d, 2-tap TEV mask pass)", (int)c->shadowRtt);
+				}
+				rttDraws++;
+				continue;
+			}
 			if (c->fplan.unpremul) {
 				static bool upNoted;
 				if (!upNoted) {
@@ -6081,6 +7071,31 @@ static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t mat
 				rttDraws++;
 				continue;
 			}
+			if (c->litEnv) {
+				/* Hardware fragment lighting: GPU_FRAGMENT_PRIMARY_COLOR = sum(diffuse * N.L) from C3D_LightEnv.
+				 * stage 0: lighting + ambient constant (fc0); stage 1: * albedo; stage 2: + spec tint (fc1). */
+				C3D_TexEnvColor(env0, s3d_pack_rgba(c->fconst0));
+				C3D_TexEnvSrc(env0, C3D_RGB, GPU_FRAGMENT_PRIMARY_COLOR, GPU_CONSTANT, 0);
+				C3D_TexEnvFunc(env0, C3D_RGB, GPU_ADD);
+				C3D_TexEnvSrc(env0, C3D_Alpha, GPU_CONSTANT, 0, 0);
+				C3D_TexEnvFunc(env0, C3D_Alpha, GPU_REPLACE);
+				C3D_TexEnv *envL = C3D_GetTexEnv(1);
+				C3D_TexEnvSrc(envL, C3D_RGB, GPU_PREVIOUS, GPU_TEXTURE0, 0);
+				C3D_TexEnvFunc(envL, C3D_RGB, GPU_MODULATE);
+				C3D_TexEnvSrc(envL, C3D_Alpha, GPU_TEXTURE0, 0, 0);
+				C3D_TexEnvFunc(envL, C3D_Alpha, GPU_REPLACE);
+				if (c->fplan.litApprox && c->fplan.litAdd) {
+					C3D_TexEnv *envS = C3D_GetTexEnv(2);
+					C3D_TexEnvColor(envS, s3d_pack_rgba(c->fconst1));
+					C3D_TexEnvSrc(envS, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, 0);
+					C3D_TexEnvFunc(envS, C3D_RGB, GPU_ADD);
+					C3D_TexEnvSrc(envS, C3D_Alpha, GPU_PREVIOUS, 0, 0);
+					C3D_TexEnvFunc(envS, C3D_Alpha, GPU_REPLACE);
+				}
+				s3d_emit_draw(c);
+				rttDraws++;
+				continue;
+			}
 			if (c->fplan.hasConstMul && !c->fplan.projTex) {
 				C3D_TexEnvColor(env0, s3d_pack_rgba(c->fconst0));
 				C3D_TexEnvSrc(env0, C3D_Both, GPU_TEXTURE0, GPU_CONSTANT, 0);
@@ -6124,7 +7139,7 @@ static void s3d_replay_target(C3D_RenderTarget *rt, int vpW, int vpH, int8_t mat
 
 static void s3d_replay_eye(int eye, float eyeOffset, float zConv)
 {
-	s3d_replay_target(s3dTarget[eye], s3dVpW, s3dVpH, -1, eyeOffset, zConv, NULL);
+	s3d_replay_target(&s3dTarget[eye]->frameBuf, s3dVpW, s3dVpH, -1, eyeOffset, zConv, NULL);
 }
 
 /* PortHooks_bottomStage: the frame's draws once more, into the lower screen's picture at its part and size (sharp: not the top
@@ -6155,11 +7170,36 @@ static void s3d_replay_lower(void)
 	part.boxT = (int)high, part.boxB = (int)high - 240;
 	C3D_FrameBuf kept = lower.target->frameBuf;
 	C3D_FrameBufDepth(&lower.target->frameBuf, s3dTarget[0]->frameBuf.depthBuf, GPU_RB_DEPTH24_STENCIL8);
-	s3d_replay_target(lower.target, vpW, vpH, -1, 0.0f, 0.0f, &part);
+	s3d_replay_target(&lower.target->frameBuf, vpW, vpH, -1, 0.0f, 0.0f, &part);
 	lower.target->frameBuf.depthBuf = kept.depthBuf;
 	lower.target->frameBuf.depthFmt = kept.depthFmt;
 	lower.target->frameBuf.depthMask = kept.depthMask;
 	s3dLowerDrawn = true;
+}
+
+/* Renders every sampled/shadow RTT pass in command order. Non-shadow RTTs receive the eye offset and
+ * zConv of the stereo eye that is about to sample them (the same VRAM target holds the left picture for
+ * the left eye and the right picture for the right eye); shadow maps stay light-space, eye independent. */
+static void s3d_replay_rtts(float eyeOffset, float zConv)
+{
+	bool rttDone[S3D_MAX_RTT] = {false};
+	for (int i = 0; i < s3dCmdCount; i++) {
+		int r = s3d_cmd_at(i)->rtIdx;
+		if (r >= 0 && !rttDone[r] && s3dRtts[r].used && (s3dRtts[r].sampled || s3dRtts[r].shadow)) {
+			rttDone[r] = true;
+			float ex = s3dRtts[r].shadow ? 0.0f : eyeOffset;
+			float zx = s3dRtts[r].shadow ? 0.0f : zConv;
+			if (s3dSlotCube[r] >= 0) {
+				int g = s3dSlotCube[r], f = s3dSlotFace[r];
+				S3DRttCube *cq = (g >= 0 && g < S3D_MAX_CUBE_RTT) ? &s3dCubeRtts[g] : NULL;
+				if (cq != NULL && cq->used && f >= 0 && f < 6) {
+					s3d_replay_target(&cq->faceFb[f], cq->side, cq->side, (int8_t)r, ex, zx, NULL);
+				}
+			} else if (s3d_ensure_rtt_vram(r)) {
+				s3d_replay_target(&s3dRtts[r].rt->frameBuf, s3dRtts[r].texW, s3dRtts[r].texH, (int8_t)r, ex, zx, NULL);
+			}
+		}
+	}
 }
 
 static void s3d_replay_frame(void)
@@ -6192,19 +7232,12 @@ static void s3d_replay_frame(void)
 			}
 		}
 	}
-	/* Render sampled RTTs in chronological pass order before the backbuffer. */
-	bool rttDone[S3D_MAX_RTT] = {false};
+	/* Sampled RTTs are rendered in chronological pass order, for each eye separately under stereo. */
 	bool rttSeen[S3D_MAX_RTT] = {false};
 	for (int i = 0; i < s3dCmdCount; i++) {
 		int r = s3d_cmd_at(i)->rtIdx;
 		if (r >= 0) {
 			rttSeen[r] = true;
-			if (!rttDone[r] && s3dRtts[r].used && s3dRtts[r].sampled) {
-				rttDone[r] = true;
-				if (s3d_ensure_rtt_vram(r)) {
-					s3d_replay_target(s3dRtts[r].rt, s3dRtts[r].texW, s3dRtts[r].texH, (int8_t)r, 0.0f, 0.0f, NULL);
-				}
-			}
 		}
 	}
 	for (int r = 0; r < S3D_MAX_RTT; r++) {
@@ -6233,9 +7266,23 @@ static void s3d_replay_frame(void)
 			}
 		}
 		float sep = foundDepth ? (((float)Stereo_maxShift / 400.0f) * 1.5f) : 0.0f;
+		static bool stereoRttNoted;
+		bool anyRtt = false;
+		for (int r = 0; r < S3D_MAX_RTT; r++) {
+			if (s3dRtts[r].used && (s3dRtts[r].sampled || s3dRtts[r].shadow)) {
+				anyRtt = true;
+			}
+		}
+		if (anyRtt && !stereoRttNoted) {
+			stereoRttNoted = true;
+			pica_note("Stage3D PICA: stereo RTT passes replayed per eye (left/right eye offset %.3f)", sep);
+		}
+		s3d_replay_rtts(-sep, zConv);
 		s3d_replay_eye(0, -sep, zConv);
+		s3d_replay_rtts(sep, zConv);
 		s3d_replay_eye(1, sep, zConv);
 	} else {
+		s3d_replay_rtts(0.0f, 0.0f);
 		s3d_replay_eye(0, 0.0f, 0.0f);
 	}
 	s3dRightDrawn = stereoOn;
@@ -6283,12 +7330,15 @@ static bool s3d_hw_readback(BitmapData *backBuffer, BitmapData *destination)
 	destination->rowsGen = 0;
 	int dw = destination->width, dh = destination->height;
 	int vpW = s3dVpW, vpH = s3dVpH;
-	int tw = s3dTargetTex[0].width;
+	int tw = s3dTargetTex[0].width, th = s3dTargetTex[0].height;
 	for (int y = 0; px != NULL && y < dh; y++) {
 		int sy = dh == vpH ? y : (int)((int64_t)y * vpH / dh);
-		int ty = sy; /* render target memory row 0 is the top row */
-		if (ty < 0) { ty = 0; }
-		if (ty >= vpH) { ty = vpH - 1; }
+		if (sy < 0) { sy = 0; }
+		if (sy >= vpH) { sy = vpH - 1; }
+		/* memory row 0 is the target's top row, and the viewport (0, 0, vpW, vpH) counts from its bottom: the picture is the
+		   last vpH rows, as s3d_composite_to_scene samples it (t from 0 to vpH / th). Read from row 0, a 400x240 back buffer had
+		   the 16 rows above the viewport at its top and lost its own last 16 */
+		int ty = th - vpH + sy;
 		uint32_t py = (uint32_t)ty & 7u;
 		const uint32_t *row = t + (((uint32_t)ty >> 3) * (uint32_t)(tw >> 3) << 6) +
 			(((py & 1u) << 1) | ((py & 2u) << 2) | ((py & 4u) << 3));
