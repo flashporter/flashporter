@@ -1,0 +1,698 @@
+{
+ "accessibility-natives": {
+  "class": "AccessibilityNatives",
+  "frames": 1,
+  "lines": 4,
+  "same": 3
+ },
+ "amf0": {
+  "class": "Amf0",
+  "frames": 1,
+  "lines": 128,
+  "same": 0
+ },
+ "apply-filter": {
+  "class": "ApplyFilter",
+  "frames": 1,
+  "lines": 145,
+  "same": 39
+ },
+ "apply-filter-inner": {
+  "class": "ApplyFilterInner",
+  "frames": 1,
+  "lines": 393,
+  "same": 2
+ },
+ "bevel": {
+  "class": "Bevel",
+  "frames": 1,
+  "lines": 109,
+  "same": 47
+ },
+ "bitmap-encode": {
+  "class": "BitmapEncode",
+  "frames": 1,
+  "lines": 12,
+  "same": 0
+ },
+ "bitmap-lock": {
+  "class": "BitmapLock",
+  "frames": 6,
+  "lines": 5,
+  "same": 5
+ },
+ "bitmap-ops": {
+  "class": "Main",
+  "frames": 1,
+  "lines": 26,
+  "same": 8
+ },
+ "bitmap-pixel-endian": {
+  "class": "Main",
+  "frames": 1,
+  "lines": 14,
+  "same": 14
+ },
+ "bitmap-placement": {
+  "class": "BitmapPlacement",
+  "frames": 1,
+  "lines": 17,
+  "same": 5
+ },
+ "blend-cached-children-antialias": {
+  "class": "BlendCachedChildren",
+  "frames": 2,
+  "lines": 2,
+  "same": 2
+ },
+ "bytearray-multibyte": {
+  "class": "ByteArrayMultibyte",
+  "frames": 1,
+  "lines": 42,
+  "same": 5
+ },
+ "collator-natives": {
+  "class": "CollatorNatives",
+  "frames": 1,
+  "lines": 56,
+  "same": 14
+ },
+ "convolution": {
+  "class": "Convolution",
+  "frames": 1,
+  "lines": 573,
+  "same": 461
+ },
+ "crossing-cones": {
+  "class": "Main",
+  "frames": 2,
+  "lines": 2,
+  "same": 2
+ },
+ "crossing-fills": {
+  "class": "Main",
+  "frames": 3,
+  "lines": 3,
+  "same": 3
+ },
+ "currency-formatter-natives": {
+  "class": "CurrencyFormatterNatives",
+  "frames": 1,
+  "lines": 128,
+  "same": 49
+ },
+ "currency-parse-result-natives": {
+  "class": "CurrencyParseResultNatives",
+  "frames": 1,
+  "lines": 3,
+  "same": 2
+ },
+ "date-time-formatter-natives": {
+  "class": "DateTimeFormatterNatives",
+  "frames": 1,
+  "lines": 321,
+  "same": 95
+ },
+ "detached-transform": {
+  "class": "DetachedTransform",
+  "frames": 2,
+  "lines": 22,
+  "same": 1
+ },
+ "displacement-map": {
+  "class": "DisplacementMap",
+  "frames": 1,
+  "lines": 265,
+  "same": 40
+ },
+ "draw-triangles": {
+  "class": "DrawTriangles",
+  "frames": 2,
+  "lines": 27,
+  "same": 12
+ },
+ "draw-triangles-culling": {
+  "class": "DrawTrianglesCulling",
+  "frames": 3,
+  "lines": 13,
+  "same": 4
+ },
+ "dynamic-sound": {
+  "class": "DynamicSound",
+  "frames": 1,
+  "lines": 11,
+  "same": 7
+ },
+ "element-format": {
+  "class": "ElementFormatTest",
+  "frames": 1,
+  "lines": 14,
+  "same": 4
+ },
+ "empty-child-bounds": {
+  "class": "EmptyChildBounds",
+  "frames": 1,
+  "lines": 47,
+  "same": 37
+ },
+ "event-fields": {
+  "class": "EventFields",
+  "frames": 1,
+  "lines": 213,
+  "same": 0
+ },
+ "events": {
+  "class": "Main",
+  "frames": 2,
+  "lines": 9,
+  "same": 1
+ },
+ "field-autosize-geometry": {
+  "class": "FieldAutosizeGeometry",
+  "frames": 1,
+  "lines": 12,
+  "same": 0
+ },
+ "filter-objects": {
+  "class": "FilterObjects",
+  "frames": 1,
+  "lines": 171,
+  "same": 1
+ },
+ "flip-zero-scale": {
+  "class": "FlipZeroScale",
+  "frames": 1,
+  "lines": 91,
+  "same": 28
+ },
+ "focal-point-ratios": {
+  "class": "FocalPointRatios",
+  "frames": 1,
+  "lines": 18,
+  "same": 0
+ },
+ "font-description-natives": {
+  "class": "FontDescriptionNatives",
+  "frames": 1,
+  "lines": 33,
+  "same": 8
+ },
+ "gradient-filters": {
+  "class": "GradientFilters",
+  "frames": 1,
+  "lines": 97,
+  "same": 40
+ },
+ "group-element": {
+  "class": "GroupElementTest",
+  "frames": 1,
+  "lines": 36,
+  "same": 4
+ },
+ "hit-area-cycle": {
+  "class": "HitAreaCycle",
+  "frames": 3,
+  "lines": 12,
+  "same": 12
+ },
+ "hit-halves": {
+  "class": "HitHalves",
+  "frames": 3,
+  "lines": 6,
+  "same": 0
+ },
+ "legacy-xml": {
+  "class": "LegacyXml",
+  "frames": 1,
+  "lines": 15,
+  "same": 10
+ },
+ "line-bitmaps": {
+  "class": "LineBitmaps",
+  "frames": 1,
+  "lines": 4,
+  "same": 4
+ },
+ "line-close": {
+  "class": "LineClose",
+  "frames": 1,
+  "lines": 37,
+  "same": 10
+ },
+ "line-close-probes": {
+  "class": "LineCloseProbes",
+  "frames": 1,
+  "lines": 19,
+  "same": 8
+ },
+ "line-gradients": {
+  "class": "LineGradients",
+  "frames": 1,
+  "lines": 9,
+  "same": 5
+ },
+ "line-order": {
+  "class": "LineOrder",
+  "frames": 1,
+  "lines": 11,
+  "same": 11
+ },
+ "loader-image-alpha": {
+  "class": "Main",
+  "frames": 3,
+  "lines": 8,
+  "same": 0
+ },
+ "loader-image-formats": {
+  "class": "Main",
+  "frames": 9,
+  "lines": 6,
+  "same": 0
+ },
+ "loads-init": {
+  "class": "Main",
+  "frames": 3,
+  "lines": 10,
+  "same": 0
+ },
+ "locale-id-natives": {
+  "class": "LocaleIDNatives",
+  "frames": 1,
+  "lines": 66,
+  "same": 17
+ },
+ "masks": {
+  "class": "Masks",
+  "frames": 3,
+  "lines": 19,
+  "same": 7
+ },
+ "matrix3d-swf12": {
+  "class": "Matrix3DVersions",
+  "frames": 1,
+  "lines": 5,
+  "same": 0
+ },
+ "matrix3d-swf13": {
+  "class": "Matrix3DVersions",
+  "frames": 1,
+  "lines": 5,
+  "same": 2
+ },
+ "mouse-cursor": {
+  "class": "MouseCursorNatives",
+  "frames": 1,
+  "lines": 51,
+  "same": 19
+ },
+ "mouse-visibility": {
+  "class": "MouseVisibility",
+  "frames": 1,
+  "lines": 4,
+  "same": 4
+ },
+ "native-strings": {
+  "class": "NativeStrings",
+  "frames": 1,
+  "lines": 30,
+  "same": 12
+ },
+ "no-fill-colour": {
+  "class": "NoFillColour",
+  "frames": 3,
+  "lines": 201,
+  "same": 8
+ },
+ "number-formatter-natives": {
+  "class": "NumberFormatterNatives",
+  "frames": 1,
+  "lines": 192,
+  "same": 74
+ },
+ "number-parse-result-natives": {
+  "class": "NumberParseResultNatives",
+  "frames": 1,
+  "lines": 3,
+  "same": 3
+ },
+ "palette-compare": {
+  "class": "PaletteCompare",
+  "frames": 1,
+  "lines": 8,
+  "same": 2
+ },
+ "perlin-noise": {
+  "class": "PerlinNoise",
+  "frames": 1,
+  "lines": 18,
+  "same": 3
+ },
+ "point-at": {
+  "class": "PointAt",
+  "frames": 1,
+  "lines": 48,
+  "same": 0
+ },
+ "refused-arguments": {
+  "class": "RefusedArguments",
+  "frames": 1,
+  "lines": 79,
+  "same": 6
+ },
+ "render-groups": {
+  "class": "RenderGroups",
+  "frames": 5,
+  "lines": 4,
+  "same": 4
+ },
+ "root-added-to-stage": {
+  "class": "RootAddedToStage",
+  "frames": 3,
+  "lines": 3,
+  "same": 3
+ },
+ "rotation-terms": {
+  "class": "RotationTerms",
+  "frames": 2,
+  "lines": 20,
+  "same": 8
+ },
+ "security-domain": {
+  "class": "SecurityDomainNatives",
+  "frames": 1,
+  "lines": 3,
+  "same": 2
+ },
+ "shared-objects": {
+  "class": "Main",
+  "frames": 1,
+  "lines": 55,
+  "same": 16
+ },
+ "short-text-field": {
+  "class": "ShortTextField",
+  "frames": 1,
+  "lines": 18,
+  "same": 2
+ },
+ "size-of-empty": {
+  "class": "SizeOfEmpty",
+  "frames": 1,
+  "lines": 14,
+  "same": 2
+ },
+ "small-natives": {
+  "class": "SmallNatives",
+  "frames": 1,
+  "lines": 44,
+  "same": 12
+ },
+ "sprite-drag-natives": {
+  "class": "SpriteDragNatives",
+  "frames": 1,
+  "lines": 2,
+  "same": 2
+ },
+ "sprite-hit-area": {
+  "class": "SpriteHitArea",
+  "frames": 2,
+  "lines": 8,
+  "same": 7
+ },
+ "sprite-sound": {
+  "class": "SpriteSound",
+  "frames": 1,
+  "lines": 6,
+  "same": 0
+ },
+ "stage-children": {
+  "class": "Main",
+  "frames": 4,
+  "lines": 6,
+  "same": 3
+ },
+ "stage-hits": {
+  "class": "StageHits",
+  "frames": 2,
+  "lines": 7,
+  "same": 4
+ },
+ "string-tools-natives": {
+  "class": "StringToolsNatives",
+  "frames": 1,
+  "lines": 24,
+  "same": 9
+ },
+ "system-natives": {
+  "class": "SystemNatives",
+  "frames": 2,
+  "lines": 41,
+  "same": 1
+ },
+ "system-small-natives": {
+  "class": "SystemSmallNatives",
+  "frames": 4,
+  "lines": 18,
+  "same": 8
+ },
+ "tab-stop-natives": {
+  "class": "TabStopNatives",
+  "frames": 1,
+  "lines": 13,
+  "same": 5
+ },
+ "text-atom-graphic": {
+  "class": "TextAtomGraphicTest",
+  "frames": 1,
+  "lines": 12,
+  "same": 0
+ },
+ "text-autosize-later": {
+  "class": "TextAutoSizeLater",
+  "frames": 3,
+  "lines": 30,
+  "same": 14
+ },
+ "text-autosize-text-later": {
+  "class": "TextAutoSizeTextLater",
+  "frames": 3,
+  "lines": 34,
+  "same": 11
+ },
+ "text-block": {
+  "class": "TextBlockTest",
+  "frames": 1,
+  "lines": 25,
+  "same": 1
+ },
+ "text-boundaries": {
+  "class": "TextBoundaries",
+  "frames": 1,
+  "lines": 71,
+  "same": 12
+ },
+ "text-direction": {
+  "class": "TextDirectionTest",
+  "frames": 1,
+  "lines": 62,
+  "same": 12
+ },
+ "text-dump": {
+  "class": "TextDumpTest",
+  "frames": 1,
+  "lines": 113,
+  "same": 0
+ },
+ "text-element": {
+  "class": "TextElementTest",
+  "frames": 1,
+  "lines": 27,
+  "same": 1
+ },
+ "text-field-markup": {
+  "class": "TextFieldMarkup",
+  "frames": 1,
+  "lines": 18,
+  "same": 5
+ },
+ "text-field-selection-moves": {
+  "class": "TextFieldSelectionMoves",
+  "frames": 1,
+  "lines": 16,
+  "same": 0
+ },
+ "text-fields": {
+  "class": "TextFields",
+  "frames": 1,
+  "lines": 87,
+  "same": 3
+ },
+ "text-justifier": {
+  "class": "TextJustifierTest",
+  "frames": 1,
+  "lines": 74,
+  "same": 0
+ },
+ "text-line": {
+  "class": "TextLineTest",
+  "frames": 1,
+  "lines": 17,
+  "same": 3
+ },
+ "text-line-mirrors": {
+  "class": "TextLineMirrors",
+  "frames": 3,
+  "lines": 50,
+  "same": 1
+ },
+ "text-line-reuse": {
+  "class": "TextLineReuseTest",
+  "frames": 1,
+  "lines": 14,
+  "same": 1
+ },
+ "text-line-validation": {
+  "class": "TextLineValidation",
+  "frames": 1,
+  "lines": 15,
+  "same": 9
+ },
+ "text-metrics": {
+  "class": "TextMetricsTest",
+  "frames": 1,
+  "lines": 43,
+  "same": 2
+ },
+ "text-mirror-direction": {
+  "class": "TextMirrorDirectionTest",
+  "frames": 1,
+  "lines": 36,
+  "same": 10
+ },
+ "text-natives": {
+  "class": "TextNatives",
+  "frames": 1,
+  "lines": 63,
+  "same": 11
+ },
+ "text-snapshot-geometry": {
+  "class": "SnapshotGeometry",
+  "frames": 2,
+  "lines": 93,
+  "same": 0
+ },
+ "text-snapshot-ranges": {
+  "class": "SnapshotRanges",
+  "frames": 2,
+  "lines": 20,
+  "same": 0
+ },
+ "text-snapshot-selection": {
+  "class": "SnapshotSelection",
+  "frames": 4,
+  "lines": 49,
+  "same": 6
+ },
+ "text-snapshot-twins": {
+  "class": "SnapshotTwins",
+  "frames": 2,
+  "lines": 11,
+  "same": 0
+ },
+ "text-spacing": {
+  "class": "TextSpacing",
+  "frames": 1,
+  "lines": 25,
+  "same": 12
+ },
+ "text-tab-alignment": {
+  "class": "TextTabAlignment",
+  "frames": 1,
+  "lines": 32,
+  "same": 5
+ },
+ "three-d": {
+  "class": "ThreeD",
+  "frames": 1,
+  "lines": 66,
+  "same": 8
+ },
+ "three-d-bounds": {
+  "class": "ThreeDBounds",
+  "frames": 3,
+  "lines": 23,
+  "same": 0
+ },
+ "three-d-flip": {
+  "class": "ThreeDFlip",
+  "frames": 7,
+  "lines": 6,
+  "same": 0
+ },
+ "three-d-matrix": {
+  "class": "ThreeDMatrix",
+  "frames": 1,
+  "lines": 23,
+  "same": 1
+ },
+ "three-d-matrix-shared": {
+  "class": "ThreeDMatrixShared",
+  "frames": 1,
+  "lines": 43,
+  "same": 1
+ },
+ "three-d-matrix-silent": {
+  "class": "ThreeDMatrixSilent",
+  "frames": 3,
+  "lines": 4,
+  "same": 0
+ },
+ "three-d-nested-turn": {
+  "class": "ThreeDNestedTurn",
+  "frames": 4,
+  "lines": 3,
+  "same": 0
+ },
+ "three-d-projection": {
+  "class": "ThreeDProjection",
+  "frames": 2,
+  "lines": 3,
+  "same": 0
+ },
+ "three-d-scene": {
+  "class": "ThreeDScene",
+  "frames": 2,
+  "lines": 2,
+  "same": 0
+ },
+ "touch-natives": {
+  "class": "TouchNatives",
+  "frames": 1,
+  "lines": 25,
+  "same": 5
+ },
+ "unpainted-bounds": {
+  "class": "UnpaintedBounds",
+  "frames": 2,
+  "lines": 15,
+  "same": 11
+ },
+ "url-stream-close": {
+  "class": "UrlStreamClose",
+  "frames": 1,
+  "lines": 2,
+  "same": 2
+ },
+ "vector-definitions": {
+  "class": "Main",
+  "frames": 1,
+  "lines": 43,
+  "same": 25
+ },
+ "weak-listeners": {
+  "class": "Main",
+  "frames": 31,
+  "lines": 5,
+  "same": 2
+ }
+}

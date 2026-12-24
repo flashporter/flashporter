@@ -1,0 +1,15 @@
+move (x=6, y=8, w=24, h=10)
+row 30 22 (x=0, y=0, w=30, h=22) (x=0, y=0, w=30, h=22)
+hits true false
+object true true
+ink (x=0, y=0, w=0, h=0)
+point (x=12, y=4, w=0, h=0)
+line (x=5, y=6, w=10, h=10)
+quadratic (x=0, y=0, w=40, h=30)
+cubic (x=0, y=0, w=40, h=30)
+copy (x=0, y=0, w=40, h=30) (x=-10, y=-5, w=50, h=35)
+clear (x=0, y=0, w=0, h=0) (x=0, y=0, w=40, h=30)
+short path (x=10, y=4, w=5, h=6)
+non-finite path (x=-107374182.4, y=2, w=107374204.4, h=10)
+non-finite line (x=-107374182.4, y=5, w=107374182.4, h=3)
+non-finite rectangle (x=-107374182.4, y=6, w=107374187.4, h=4)

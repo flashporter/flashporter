@@ -1,0 +1,55 @@
+same true
+other false
+data [object Object] 0
+size empty 0
+encoding 3 3
+size n 37
+size s 46
+size all 69
+flush flushed
+size after flush 69 4
+cleared 0 0
+setProperty 5
+client true
+root path false
+secure 2134 Error: Error #2134: Cannot create SharedObject.
+outside 2134 Error: Error #2134: Cannot create SharedObject.
+outside nested 2134 Error: Error #2134: Cannot create SharedObject.
+relative 2134 Error: Error #2134: Cannot create SharedObject.
+name a b 2134
+name a~b 2134
+name a%b ok
+name a&b 2134
+name a\b 2134
+name a;b 2134
+name a:b 2134
+name a"b 2134
+name a'b 2134
+name a,b 2134
+name a<b 2134
+name a>b 2134
+name a?b 2134
+name a#b 2134
+name  2134
+name a/b ok
+name a.b ok
+name a-b ok
+name a_b ok
+name a+b ok
+name a@b ok
+name a=b ok
+name a$b ok
+name null 2007
+deleteAll  2014 Error: Error #2014: Feature is not available at this time.
+getDiskUsage  2014 Error: Error #2014: Feature is not available at this time.
+deleteAll / 2014 Error: Error #2014: Feature is not available at this time.
+getDiskUsage / 2014 Error: Error #2014: Feature is not available at this time.
+deleteAll localhost 2014 Error: Error #2014: Feature is not available at this time.
+getDiskUsage localhost 2014 Error: Error #2014: Feature is not available at this time.
+deleteAll other.example 2014 Error: Error #2014: Feature is not available at this time.
+getDiskUsage other.example 2014 Error: Error #2014: Feature is not available at this time.
+deleteAll http://other.example/ 2014 Error: Error #2014: Feature is not available at this time.
+getDiskUsage http://other.example/ 2014 Error: Error #2014: Feature is not available at this time.
+deleteAll null 2007 TypeError: Error #2007: Parameter url must be non-null.
+getDiskUsage null 2007 TypeError: Error #2007: Parameter url must be non-null.
+kept 1 45
