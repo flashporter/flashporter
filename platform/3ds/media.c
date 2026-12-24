@@ -1145,6 +1145,14 @@ static void guard_main(void *arg)
 	}
 }
 
+/* a share of the Old 3DS's system core for this program: the 30 % that cia.rsf's MaxCpu allows, and 50 where it may be more
+   (.3dsx). Above the program's limit a console refuses and Azahar only says yes; both keep the share from before */
+static bool system_core(void)
+{
+	bool some = R_SUCCEEDED(APT_SetAppCpuTimeLimit(30));
+	return R_SUCCEEDED(APT_SetAppCpuTimeLimit(50)) || some;
+}
+
 /* at the first play. Above the game's thread, so that it runs while that thread is busy; on the New 3DS on the fourth
    core (cia.rsf CanAccessCore2), where it takes nothing from the game; else on the game's core (it only reads and queues:
    a few ms in a long frame). Without it the sounds behave as before. */
@@ -1163,7 +1171,7 @@ static void guard_start(void)
 	APT_CheckNew3DS(&isNew);
 	if (isNew) {
 		guard = threadCreate(guard_main, NULL, 16 * 1024, prio, 2, false);
-	} else if (R_SUCCEEDED(APT_SetAppCpuTimeLimit(50))) {
+	} else if (system_core()) {
 		/* the Old 3DS's system core #1 (sm63_3ds music.c): the guard runs through a long game frame there
 		   without taking CPU from the game's own core */
 		guard = threadCreate(guard_main, NULL, 16 * 1024, prio, 1, false);
