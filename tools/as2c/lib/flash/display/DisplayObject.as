@@ -49,8 +49,13 @@ package flash.display
 			if (_mask != null && _mask._maskOwner == this)
 				_mask._maskOwner = null;
 			_mask = value;
-			if (value != null)
-				value._maskOwner = this;
+			if (value == null)
+				return;
+			// a mask masks one object: the one it masked before has none now (OpenFL's test_mask, which Adobe AIR runs as well)
+			var before:DisplayObject = value._maskOwner;
+			if (before != null && before != this && before._mask == value)
+				before._mask = null;
+			value._maskOwner = this;
 		}
 		private var _maskLayer:Boolean = false;
 		// a mask layer of a SWF's timeline (SwfClip, clipDepth): Flash never draws it, also in a frame where nothing
@@ -2195,22 +2200,40 @@ package flash.display
 					return;
 				}
 				if (!(GraphicsRaster.sheets(target) && drawOntoPart(target, m, ct)))
-					renderFiltered(target, m, ct);
+					renderDrawn(target, m, ct);
 				return;
 			}
 			// a blend mode or a clip (they were dropped: audit GFX-03, 2026-11-25): the object drawn into a
 			// clear layer of the target's size, the layer drawn onto the target with them
 			var layer:BitmapData = new BitmapData(target.width, target.height, true, 0);
-			renderFiltered(layer, m, ct);
+			renderDrawn(layer, m, ct);
 			target.draw(layer, null, null, blendMode, clipRect, smoothing);
 			layer.dispose();
+		}
+
+		// the scrollRect of the object that is drawn cuts it as well: it is part of what the object shows, not of where it is (it was
+		// dropped and all of the object drawn, 2026-12-24; OpenFL's test_scrollRect, which Adobe AIR runs as well).
+		// ADAPTATION: not with filters of its own (they are drawn, uncut, as before) nor with a mask
+		private function drawnClipped():Boolean
+		{
+			return scrollRect != null && _mask == null && (filters == null || filters.length == 0);
+		}
+
+		private function renderDrawn(target:BitmapData, m:Matrix, ct:ColorTransform):void
+		{
+			if (drawnClipped())
+				renderClipped(target, m, ct);
+			else
+				renderFiltered(target, m, ct);
 		}
 
 		// into a large picture that has no pixels (flash/bitmap_sheet.h): only the part under the object is made. The bounds have no
 		// filters in them: this object's are added, a child's that reach further are seen at the part's edge (false: draw it whole)
 		private function drawOntoPart(target:BitmapData, m:Matrix, ct:ColorTransform):Boolean
 		{
-			if (!boundsMeasure(0, m.a, m.b, m.c, m.d, m.tx, m.ty))
+			if (drawnClipped())
+				throughRect(0, 0, scrollRect.width, scrollRect.height, m.a, m.b, m.c, m.d, m.tx, m.ty);
+			else if (!boundsMeasure(0, m.a, m.b, m.c, m.d, m.tx, m.ty))
 				return false;
 			var px:int = 2, py:int = 2;
 			var fl:Array = filters;
@@ -2226,7 +2249,7 @@ package flash.display
 			if (part == null)
 				return drawOntoStrips(target, m, ct, l, t, r, b);
 			var x:int = GraphicsRaster.sheetX(), y:int = GraphicsRaster.sheetY();
-			renderFiltered(part, new Matrix(m.a, m.b, m.c, m.d, m.tx - x, m.ty - y), ct);
+			renderDrawn(part, new Matrix(m.a, m.b, m.c, m.d, m.tx - x, m.ty - y), ct);
 			return GraphicsRaster.sheetBack(target, part, x, y);
 		}
 
@@ -2253,7 +2276,10 @@ package flash.display
 				if (part == null)
 					return done; // (the first one: not such a picture)
 				var x0:int = GraphicsRaster.sheetX(), y0:int = GraphicsRaster.sheetY();
-				renderTree(part, new Matrix(m.a, m.b, m.c, m.d, m.tx - x0, m.ty - y0), ct);
+				if (drawnClipped())
+					renderClipped(part, new Matrix(m.a, m.b, m.c, m.d, m.tx - x0, m.ty - y0), ct);
+				else
+					renderTree(part, new Matrix(m.a, m.b, m.c, m.d, m.tx - x0, m.ty - y0), ct);
 				if (!GraphicsRaster.sheetStrip(target, part, x0, y0))
 					return done;
 				part.dispose();
