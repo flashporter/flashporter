@@ -43,7 +43,8 @@ count times: u16 character id, u8 kind, u32 size, then size bytes:
               then u16 count of sounds, each u16 frame (1-based), u16 sound, u8 flags (1 stop it, 2 not while it
               plays), u16 loops (1: once); the main timeline with more than one scene: then u16 count of scenes, each
               u16 first frame (1-based), utf name
-  3 button    entries four times: up, over, down, hit
+  3 button    entries four times: up, over, down, hit; when it has sounds: four times u16 sound (0: none), u8 flags, u16 loops
+              (flags and loops as in a timeline), for the pointer leaving it, coming onto it, pressing it, letting it go
   4 edit text f32 x, y, w, h; utf font; f32 size; u32 ARGB; u8 align; u16 flags; f32 leading; utf text
   6 video     u16 base, u16 frames, u16 width, u16 height: frame n (a placement's ratio) is the character base + n in the
               entries; its pictures are in `<character id>.vid` (video.py describes the file; flash/video_decode.c plays it)
@@ -61,7 +62,8 @@ the ones it takes away. The first frame is relative to an empty one. A frame's w
 without the taken depths, with its entries on top. (Version 1 wrote every placement of every frame: GROW CUBE's
 cube was 835 000 of them, 38 MB in the program; as changes it is 2 700.) A button's four states are whole.
 
-Sounds: the StartSound tags of a sprite's frames (GROW CUBE's effects and music are clips that start them). With
+Sounds: the StartSound tags of a sprite's frames (GROW CUBE's effects and music are clips that start them) and the four of a
+button's DefineButtonSound (flash.display.SimpleButton starts them, in an AVM1 movie too). With
 `sounds_dir` the exporter writes every sound used (MP3 as `<sound id>.mp3`, PCM and ADPCM decoded to
 `<sound id>.wav`; format 0 is native little-endian like format 3); `tools/port.py assets` makes them
 `_swf/sound<id>.dsp`/sources, and the program starts one when its frame is entered (a jump included). MP3, PCM

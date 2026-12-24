@@ -7,6 +7,7 @@ package flash.display
 	import flash.media.Sound;
 	import flash.media.SoundBackend;
 	import flash.media.SoundChannel;
+	import flash.media.SoundTransform;
 	import flash.text.StaticText;
 	import flash.text.TextField;
 	import flash.utils.getTimer;
@@ -76,12 +77,13 @@ package flash.display
 			return id;
 		}
 
-		// the sounds frames start (StartSound): the sound's number -> [its channel, the getTimer() it began, ms it lasts]
+		// the sounds that frames (StartSound) and buttons (DefineButtonSound) start: the sound's number -> [its channel, the getTimer() it began, ms it lasts]
 		private static var _voices:Object = {};
 		public static var soundsStarted:int = 0; // how many starts there were (a test counts them)
 
-		// a frame that starts a sound is entered: flags 1 stops the sound, 2 does not start it while it plays
-		public static function startSound(id:int, flags:int, loops:int):void
+		// a frame that starts a sound is entered: flags 1 stops the sound, 2 does not start it while it plays.
+		// transform: a button's own soundTransform
+		public static function startSound(id:int, flags:int, loops:int, transform:SoundTransform = null):void
 		{
 			var voice:Array = _voices[id];
 			if ((flags & 1) != 0) {
@@ -98,7 +100,7 @@ package flash.display
 			if (!SoundBackend.exists(path))
 				path = folder + "sound" + own + ".wav";
 			s.loadEmbedded(path);
-			var channel:SoundChannel = s.play(0, loops - 1);
+			var channel:SoundChannel = s.play(0, loops - 1, transform);
 			soundsStarted++;
 			_voices[id] = [channel, getTimer(), s.length * loops];
 		}
@@ -128,6 +130,8 @@ package flash.display
 				b.overState = state(c.states[1]);
 				b.downState = state(c.states[2]);
 				b.hitTestState = state(c.states[3]);
+				if (c.sounds != null)
+					b.setSwfSounds(c.sounds, startSound);
 			}
 		}
 
@@ -236,8 +240,12 @@ package flash.display
 				c.linked = true;
 				return linked;
 			}
-			if (c.kind == SwfCharacter.BUTTON)
-				return new SimpleButton(state(c.states[0]), state(c.states[1]), state(c.states[2]), state(c.states[3]));
+			if (c.kind == SwfCharacter.BUTTON) {
+				var b:SimpleButton = new SimpleButton(state(c.states[0]), state(c.states[1]), state(c.states[2]), state(c.states[3]));
+				if (c.sounds != null)
+					b.setSwfSounds(c.sounds, startSound);
+				return b;
+			}
 			var clip:MovieClip = new MovieClip();
 			new SwfClip(clip, c);
 			return clip;
@@ -487,6 +495,14 @@ package flash.display
 				c.states = [];
 				for (i = 0; i < 4; i++)
 					c.states.push(places(data, base));
+				if (data.position < c.end) {
+					c.sounds = [];
+					for (i = 0; i < 4; i++) {
+						var sound:int = data.readUnsignedShort();
+						var how:Array = [base + sound, data.readUnsignedByte(), data.readUnsignedShort()];
+						c.sounds.push(sound == 0 ? null : how);
+					}
+				}
 			} else if (c.kind == SwfCharacter.VIDEO) {
 				c.base = base + data.readUnsignedShort();
 				c.frameCount = data.readUnsignedShort();

@@ -12,6 +12,8 @@
 //   state falls back down -> over -> up, over -> up;
 // * pressed and dragged off it: the over state while the button is held, down again when the pointer comes back, up when it is
 //   released outside. A pointer that was pressed somewhere else does nothing here, unless trackAsMenu;
+// * a button symbol's sounds (DefineButtonSound) start when the pointer comes onto it, presses it, lets it go on it and leaves
+//   it, and not when it is dragged off, back on or released outside (the SWF specification names just those four changes);
 // * the pointer events (ROLL_OVER / ROLL_OUT / MOUSE_DOWN / MOUSE_UP / CLICK, sent to the
 //   button by the platform: platform/flash/flash_port.c) move it between them.
 package flash.display
@@ -37,6 +39,8 @@ package flash.display
 		private var over:Boolean = false;
 		private var pressed:Boolean = false;
 		private var held:Boolean = false; // it was pressed here and dragged off, not released yet
+		private var _sounds:Array; // a button symbol's: SwfCharacter.sounds, or null
+		private var _startSound:Function; // SwfTimeline.startSound (a game without a timeline links none of it)
 
 		public function SimpleButton(upState:DisplayObject = null, overState:DisplayObject = null,
 		                             downState:DisplayObject = null, hitTestState:DisplayObject = null)
@@ -77,6 +81,13 @@ package flash.display
 				pressed = false;
 				letGo();
 			}
+		}
+
+		// the sounds of the button symbol it is made from (SwfTimeline)
+		public function setSwfSounds(sounds:Array, start:Function):void
+		{
+			_sounds = sounds;
+			_startSound = start;
 		}
 
 		// the state drawn now
@@ -177,9 +188,27 @@ package flash.display
 		// button): the state changes before the listeners run, as in Flash Player.
 		override public function dispatchEvent(event:Event):Boolean
 		{
-			if (event is MouseEvent)
+			if (event is MouseEvent) {
+				var was:int = pointerState();
 				pointer((event as MouseEvent).type, (event as MouseEvent).buttonDown);
+				if (_sounds != null)
+					sound(was, pointerState());
+			}
 			return super.dispatchEvent(event);
+		}
+
+		// 0 the pointer is not on it, 1 on it, 2 pressed on it, 3 pressed on it and dragged off
+		private function pointerState():int
+		{
+			return held ? 3 : pressed ? 2 : over ? 1 : 0;
+		}
+
+		private function sound(was:int, now:int):void
+		{
+			var which:int = was == 1 && now == 0 ? 0 : was == 0 && now == 1 ? 1 : was == 1 && now == 2 ? 2 : was == 2 && now == 1 ? 3 : -1;
+			var s:Array = which < 0 ? null : _sounds[which];
+			if (s != null)
+				_startSound(s[0], s[1], s[2], _soundTransform);
 		}
 
 		private function pointer(type:String, pressedNow:Boolean):void

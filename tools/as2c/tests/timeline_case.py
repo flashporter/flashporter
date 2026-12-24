@@ -40,6 +40,9 @@ def movie():
     voice = [fx.tag(15, struct.pack("<HB", 9, 0)), fx.show_frame(), fx.show_frame(),
              fx.tag(15, struct.pack("<HBH", 9, 0x04, 2)), fx.show_frame(), fx.tag(15, struct.pack("<HB", 9, 0x20)),
              fx.show_frame()]
+    # the button's sounds (DefineButtonSound), all number 9: leaving it, twice; coming onto it; pressing it, not while it plays;
+    # letting it go on it, with an envelope of one point, stops it
+    heard = fx.tag(17, struct.pack("<HHBHHBHBHBB", 3, 9, 0x04, 2, 9, 0, 9, 0x10, 9, 0x28, 1) + bytes(8))
     # a frame holds only what changed (tools/swftimeline): depth 1 masks depth 2 and stays still; depth 2 comes on
     # frame 2 (x 100), moves on frame 3 (x 300) and goes on frame 4
     steps = [fx.place2(1, 1, fx.matrix(), clip=2), fx.show_frame(),
@@ -63,7 +66,7 @@ def movie():
                    fx.sprite(10, still, frames=2),
                    edit_text(5, "hello"), fx.sprite(6, steps, frames=4),
                    fx.sprite(7, [fx.place2(1, 1, fx.matrix(), clip=2), fx.show_frame()]), fx.tag(14, mp3),
-                   fx.sprite(8, voice, frames=4), fx.sprite(14, [fx.show_frame()]), fx.sprite(4, panel),
+                   fx.sprite(8, voice, frames=4), fx.sprite(14, [fx.show_frame()]), fx.sprite(4, panel), heard,
                    fx.tag(60, struct.pack("<4H2B", 16, 2, 32, 32, 0, 2)), fx.sprite(17, film, frames=2), fx.place2(17, 4, fx.matrix()),
                    fx.symbol_class([(4, "SwfPanelCase"), (14, "SwfParentCase")]), fx.show_frame(),
                    # the main timeline: three frames in two scenes (T_Scenes)

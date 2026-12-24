@@ -102,6 +102,37 @@ def scene_list(body):
     return sorted(out, key=lambda s: s[0])
 
 
+def sound_info(body, at):
+    """a SOUNDINFO of a tag's body -> ((flags, loops), the byte after it): flags 1 stop the sound, 2 not while it is
+    playing (SyncStop, SyncNoMultiple); loops: how often it plays (1: once)"""
+    info = body[at]
+    at += 1 + (4 if info & 1 else 0) + (4 if info & 2 else 0)
+    loops = 1
+    if info & 4:
+        loops = struct.unpack_from("<H", body, at)[0] if len(body) >= at + 2 else 1
+        at += 2
+    if info & 8 and at < len(body):  # the envelope: its points, 8 bytes each
+        at += 1 + 8 * body[at]
+    return ((1 if info & 0x20 else 0) | (2 if info & 0x10 else 0), max(1, loops)), at
+
+
+def button_sounds(body):
+    """a DefineButtonSound -> (the button's id, [(sound id, flags, loops) or None] for the pointer leaving the button,
+    coming onto it, pressing it and letting it go on it); what is cut short is left out"""
+    bid, at, out = struct.unpack_from("<H", body, 0)[0], 2, [None] * 4
+    for i in range(4):
+        if at + 2 > len(body):
+            break
+        sid = struct.unpack_from("<H", body, at)[0]
+        at += 2
+        if sid:
+            if at >= len(body):
+                break
+            how, at = sound_info(body, at)
+            out[i] = (sid, *how)
+    return bid, out
+
+
 class Swf:
     def __init__(self, path, pictures=True):
         self.m = movie.read_movie(path, pictures)
@@ -116,6 +147,7 @@ class Swf:
         self.exports = {}  # id -> ExportAssets name
         self.scenes = []   # (first frame, name) of the main timeline's scenes: DefineSceneAndFrameLabelData
         self.sounds = {}   # id -> (format, rate, is16, channels, sample_count, raw) of DefineSound
+        self.button_sounds = {}  # button id -> button_sounds() of its DefineButtonSound
         self.errors = []   # malformed tags read past: export() warns about each
         self.placing = {}  # placements that could not be read (states): the same, at the end
         data = Path(path).read_bytes()
@@ -156,6 +188,9 @@ class Swf:
                 is16 = bool((how >> 1) & 1)
                 channels = 2 if (how & 1) else 1
                 self.sounds[sid] = (how >> 4, rate, is16, channels, scount, t.body[7:])
+            elif t.code == 17 and len(t.body) >= 2:
+                bid, heard = button_sounds(t.body)
+                self.button_sounds[bid] = heard
             elif t.code in (56, 76):  # ExportAssets / SymbolClass: a cut tag keeps the names read before the cut
                 names = self.exports if t.code == 56 else self.classes
                 cur = Cursor(t.body)
@@ -207,17 +242,13 @@ class Swf:
         return out
 
     def sound_events(self, char):
-        """[(frame, sound id, flags, loops)] the StartSound tags of a sprite's frames: flags 1 stop the sound, 2 not
-        while it is playing (SyncStop, SyncNoMultiple); loops: how often it plays (1: once)"""
+        """[(frame, sound id, flags, loops)] the StartSound tags of a sprite's frames (sound_info)"""
         out = []
         for n, tags in enumerate(self.frames_of(char), 1):
             for t in tags:
                 if t.code != 15 or len(t.body) < 3:
                     continue
-                sid, info = struct.unpack_from("<HB", t.body, 0)
-                at = 3 + (4 if info & 1 else 0) + (4 if info & 2 else 0)
-                loops = struct.unpack_from("<H", t.body, at)[0] if info & 4 and len(t.body) >= at + 2 else 1
-                out.append((n, sid, (1 if info & 0x20 else 0) | (2 if info & 0x10 else 0), max(1, loops)))
+                out.append((n, struct.unpack_from("<H", t.body, 0)[0], *sound_info(t.body, 2)[0]))
         return out
 
     def button_states(self, char):
@@ -670,15 +701,30 @@ def sound_events(swf, char, used, warn, base=0):
     Supports MP3, ADPCM, and PCM; the numbers of those used are added to `used`."""
     events = []
     for frame, sid, flags, loops in swf.sound_events(char):
-        if sid not in swf.sounds:
-            continue  # a sound the SWF does not define
-        fmt = swf.sounds[sid][0]
-        if fmt not in (RAW_NATIVE, ADPCM, MP3, RAW_LE):
-            warn("  [warn] timeline: sound %d codec (%d) is not carried over" % (sid, fmt))
+        if not carried(swf, sid, used, warn):
             continue
-        used.add(sid)
         events.append(struct.pack(">HHBH", frame, sid + base, flags, min(loops, 0xFFFF)))
     return struct.pack(">H", len(events)) + b"".join(events)
+
+
+def carried(swf, sid, used, warn):
+    """is this sound one the game can play? Then it is added to `used`"""
+    if sid not in swf.sounds:
+        return False  # a sound the SWF does not define
+    fmt = swf.sounds[sid][0]
+    if fmt not in (RAW_NATIVE, ADPCM, MP3, RAW_LE):
+        warn("  [warn] timeline: sound %d codec (%d) is not carried over" % (sid, fmt))
+        return False
+    used.add(sid)
+    return True
+
+
+def button_sound_record(swf, char, used, warn, base=0):
+    """a button's sounds as the file has them: four times u16 sound (0: none), u8 flags, u16 loops; b"" without any"""
+    heard = [s if s is not None and carried(swf, s[0], used, warn) else None for s in swf.button_sounds.get(char, ())]
+    if not any(heard):
+        return b""
+    return b"".join(struct.pack(">HBH", s[0] + base, s[1], min(s[2], 0xFFFF)) if s else bytes(5) for s in heard)
 
 
 def alpha_mask_bytes(rgba):
@@ -889,6 +935,7 @@ def character(job, char):
             count["sprites"] += 1
         elif char in m.buttons:
             data = b"".join(entries(items, base, renamed) for items in swf.button_states(char))
+            data += button_sound_record(swf, char, used, warn, base)
             kind = BUTTON
             count["buttons"] += 1
         elif char in swf.videos:

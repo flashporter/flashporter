@@ -47,6 +47,7 @@ package flash.display
 		public var linked:Boolean = false; // SwfTimeline.create made an object of the program's own class for it
 		private var _comesBack:int = 0; // 1 yes, 2 no, 0 not asked yet
 		public var clips:Boolean = false;		// the sounds frames start: by frame (0-based), null or [[sound id, flags, loops]]
+		// (BUTTON: null, or for the pointer leaving it, coming onto it, pressing it and letting it go: null or such a sound)
 		public var sounds:Array;
 		public var labelNames:Array;
 		public var labelFrames:Array;

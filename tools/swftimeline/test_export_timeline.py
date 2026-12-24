@@ -586,6 +586,30 @@ class ExportTest(unittest.TestCase):
             # (frame, sound, flags: 1 stop 2 not while it plays, loops)
             self.assertEqual(events, [(2, 5, 0, 1), (3, 5, 0, 3), (4, 5, 2, 1), (4, 5, 1, 1)])
 
+    def test_sounds_of_a_button(self):
+        """DefineButtonSound (17): the pointer leaves the button (here: no sound), comes onto it (an in and an out point, 3
+        loops), presses it (an envelope of two points) and lets it go (a sound the SWF does not have)"""
+        states = [(1, 1, 1, fx.matrix(), fx.cxform())]
+        mp3 = struct.pack("<HBIh", 9, 0x28, 100, 0) + b"\xff\xfb\x90\x00x"
+        body = struct.pack("<HHHBIIH", 3, 0, 9, 0x07, 1, 2, 3) + struct.pack("<HBB", 9, 0x18, 2) + bytes(16) + struct.pack("<HB", 8, 0)
+        for cut, expected in ((len(body), [(0, 0, 0), (9, 0, 3), (9, 2, 1), (0, 0, 0)]), (len(body) - 1, [(0, 0, 0), (9, 0, 3), (9, 2, 1), (0, 0, 0)]),
+                              (4, None)):
+            with self.subTest(bytes=cut), tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / "a.swf"
+                src.write_bytes(fx.swf([fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.tag(14, mp3), fx.button2(3, states),
+                                        fx.tag(17, body[:cut]), fx.place2(3, 1, fx.matrix()), fx.show_frame()]))
+                sounds = Path(tmp) / "sounds"
+                export_timeline.export(src, Path(tmp) / "out", sounds_dir=sounds)
+                kind, r = read_timeline(Path(tmp) / "out" / "timeline.bin")[2][3]
+                self.assertEqual(kind, export_timeline.BUTTON)
+                self.assertEqual([len(r.entries()) for _ in range(4)], [1, 0, 0, 0])
+                if expected is None:
+                    self.assertEqual(r.at, len(r.data))
+                else:
+                    self.assertEqual([r.get("HBH") for _ in range(4)], expected)
+                    self.assertEqual(r.at, len(r.data))
+                self.assertEqual([f.name for f in sounds.iterdir()], [] if expected is None else ["9.mp3"])
+
     def test_instance_names(self):
         self.assertEqual(export_timeline.field_name("in"), "in")
         self.assertEqual(export_timeline.field_name("lev02"), "lev02")
