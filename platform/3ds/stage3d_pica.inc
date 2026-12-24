@@ -7146,16 +7146,18 @@ static void s3d_replay_eye(int eye, float eyeOffset, float zConv)
    screen's smaller picture made larger). A picture that was drawn into a texture first (a filter) keeps that texture's size.
    The lower picture has no depth of its own: it borrows the eyes' (all are drawn one after the other) */
 static bool s3dLowerDrawn; /* in this frame */
+static bool s3dLowerFromEye; /* in this frame: too large for that, s3d_composite_to_lower shows the left eye's picture */
 static void s3d_replay_lower(void)
 {
 	s3dLowerDrawn = false;
+	s3dLowerFromEye = false;
 	if (Port_lowerStageW <= 0.0f || Port_lowerStageH <= 0.0f || lower.target == NULL || s3dTarget[0] == NULL ||
 		lower.target->frameBuf.width != s3dTarget[0]->frameBuf.width || lower.target->frameBuf.height > s3dTarget[0]->frameBuf.height) {
 		return;
 	}
 	float z = 320.0f / Port_lowerStageW;
 	float w = (float)s3dBackW * z, h = (float)s3dBackH * z, high = (float)lower.target->frameBuf.height;
-	if (w < 1.0f || h < 1.0f || w > 2048.0f || h > 2048.0f) {
+	if (w < 1.0f || h < 1.0f) {
 		return;
 	}
 	S3DPart part;
@@ -7164,6 +7166,12 @@ static void s3d_replay_lower(void)
 	int vpW = (int)(w + 0.5f), vpH = (int)(h + 0.5f);
 	part.viewX = part.left > 0.0f ? (int)part.left : 0;
 	part.viewY = part.bottom > 0.0f ? (int)part.bottom : 0;
+	/* the PICA's window positions have ten bits: what a larger viewport draws at 1024 lands at 0 again, over the picture. The
+	   part is then taken from the finished picture, softer (Azahar's viewport wrap, 2026-12-02) */
+	if (w > 1024.0f || h > 1024.0f || part.viewX + vpW > 1024 || part.viewY + vpH > 1024) {
+		s3dLowerFromEye = true;
+		return;
+	}
 	part.x = 2.0f * (part.left - (float)part.viewX) / (float)vpW;
 	part.y = 2.0f * (part.bottom - (float)part.viewY) / (float)vpH;
 	part.boxL = 0, part.boxR = 320;
@@ -7208,6 +7216,7 @@ static void s3d_replay_frame(void)
 	s3dComposited[0] = false;
 	s3dComposited[1] = false;
 	s3dLowerDrawn = false;
+	s3dLowerFromEye = false;
 	if (!s3dHasFrame || s3dTarget[0] == NULL || s3dCmdCount <= 0) {
 		for (int r = 0; r < S3D_MAX_RTT; r++) {
 			s3dRtts[r].sampled = false;
@@ -7372,6 +7381,25 @@ static void s3d_hw_present(BitmapData *backBuffer, Number x, Number y, bool visi
 	s3dPresentW = backBuffer->width;
 	s3dPresentH = backBuffer->height;
 	s3dPresentVisible = visible;
+}
+
+/* the finished picture's part on the lower screen, z screen pixels for a stage pixel (s3dLowerFromEye) */
+static void s3d_composite_to_lower(float z)
+{
+	if (!s3dPresentVisible || s3dBackW <= 0 || s3dBackH <= 0) {
+		return;
+	}
+	C3D_Tex *tex = &s3dTargetTex[0];
+	Tex3DS_SubTexture sub = {(u16)s3dVpW, (u16)s3dVpH, 0.0f, (float)s3dVpH / (float)tex->height, (float)s3dVpW / (float)tex->width, 0.0f};
+	C2D_Image img = {tex, &sub};
+	blend(GPUBLEND_REPLACE);
+	C3D_TexBind(0, tex);
+	C2D_DrawImageAt(img, (s3dPresentX - Port_lowerStageX) * z, (s3dPresentY - Port_lowerStageY) * z, 0.5f, NULL,
+		(float)s3dBackW * z / (float)s3dVpW, (float)s3dBackH * z / (float)s3dVpH);
+	C2D_Flush();
+	run.on = false;
+	boundTex = tex;
+	blend(GPUBLEND_NORMAL);
 }
 
 static void s3d_composite_to_scene(int eye)
