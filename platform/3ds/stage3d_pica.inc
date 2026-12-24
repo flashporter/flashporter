@@ -27,7 +27,7 @@
 #define S3D_MAX_RTT 8
 #define S3D_RTT_SIZE 256
 #define S3D_VPROG_TEX1 1u
-#define S3D_VPROG_FLIPV 2u
+#define S3D_VPROG_FLIPV 2u /* v = 1 - v: the texture was drawn into, so its rows go from the bottom */
 #define S3D_VPROG_PROJTEX 4u
 #define S3D_VPROG_BLUR_X 8u  /* 3-tap blur along U: o1=TC0, o2=TC1(-d), o3=TC2(+d), o4=TC0W */
 #define S3D_VPROG_BLUR_Y 16u /* 3-tap blur along V */
@@ -49,6 +49,7 @@
 #define S3D_VPROG_PROBENRM (1ULL << 46) /* LightProbe cubemap diffuse: o1/o3 = TC0/TC0W (world N), o2 = TC1 (albedo UV) */
 #define S3D_VPROG_UVOFF (1ULL << 47)    /* add c92.xy scrolling UV offset to TC1 (e.g. SimpleWaterNormalMethod) */
 #define S3D_VPROG_CUBE (1ULL << 48)     /* Unit 0 samples GPU_TEX_CUBE_MAP -> emit RESULT_TEXCOORD0W (omit on 2D) */
+#define S3D_VPROG_FLIPV1 (1ULL << 49)   /* FLIPV for the second texture (S3D_VPROG_TEX1) */
 
 /* ---- minimal AGAL bytecode decoder (mirrors flash/stage3d_render.c) ---------------------- */
 
@@ -476,7 +477,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		s3dNormVaryNow = colAddVary;
 	}
 	s3dViewVaryNow = (colVary == 0xFF && wantViewVary < 8 && maxTemp < 11) ? wantViewVary : 0xFF;
-	bool usesC93 = false, usesC94 = ((flags & (S3D_VPROG_FLIPV | S3D_VPROG_PROJTEX | S3D_VPROG_LIGHTENV | S3D_VPROG_ZFADE | S3D_VPROG_SHADOW)) != 0);
+	bool usesC93 = false, usesC94 = ((flags & (S3D_VPROG_FLIPV | S3D_VPROG_FLIPV1 | S3D_VPROG_PROJTEX | S3D_VPROG_LIGHTENV | S3D_VPROG_ZFADE | S3D_VPROG_SHADOW)) != 0);
 	uint8_t maxRelOff = 0;
 	bool hasSkin = false;
 	uint8_t skinPosAttr = 0, skinNormAttr = 0xFF, skinIdxAttr = 0, skinWgtAttr = 0, skinUvAttr = 0xFF;
@@ -1277,8 +1278,12 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			}
 		}
 		if (needTex1) {
-			if (flipV) {
-				if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(2), 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+			if ((flags & S3D_VPROG_FLIPV1) != 0) {
+				if (!s3d_emit_mov(pp, PICA_DST_TEMP(12), 0xB, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false) ||
+					!s3d_emit_bin(pp, AGAL_SUB, PICA_DST_TEMP(12), 0x4,
+						PICA_SRC_CONSTANT(94), PICA_SWIZZLE(1, 1, 1, 1), false,
+						PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false) ||
+					!s3d_emit_mov(pp, PICA_DST_OUTPUT(2), 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
 					return false;
 				}
 			} else if ((flags & S3D_VPROG_UVOFF) != 0) {
@@ -1295,11 +1300,8 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			}
 		}
 		if (ambTexOut) {
-			if (flipV) {
-				if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(tc0wReg), 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
-					return false;
-				}
-			} else if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(tc0wReg), 0xF, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+			/* (the ambient texture is an uploaded one always) */
+			if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(tc0wReg), 0xF, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false)) {
 				return false;
 			}
 		} else if (needTc0w) {
@@ -7495,6 +7497,12 @@ static bool s3d_try_skin_draw(S3DVProg *vp, int8_t rtIdx, const S3DFragPlan *pre
 	return true;
 }
 
+/* what a program has to turn over for textures that were drawn into (their S3DRtt, -1: an uploaded one) */
+static uint64_t s3d_flip_flags(int rtt0, int rtt1, bool hasTex2)
+{
+	return (rtt0 >= 0 ? S3D_VPROG_FLIPV : 0) | (hasTex2 && rtt1 >= 0 ? S3D_VPROG_FLIPV1 : 0);
+}
+
 static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData *stencilTarget,
 	As3Bytes *vertexProgram, As3Bytes *fragmentProgram,
 	As3List *attributeBuffers, As3List *attributeOffsets, As3List *attributeFormats, As3List *attributeStrides,
@@ -7741,7 +7749,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		(wantAmbTex ? (S3D_VPROG_AMBTEX | S3D_VPROG_TEX1) : 0ULL) |
 		(wantEnvReflectBump ? (S3D_VPROG_REFLECT | S3D_VPROG_VIEWVARY | ((uint64_t)(prePlan.envViewVary & 7u) << 22)) : 0ULL);
 	uint64_t vpFlags = (uint64_t)((prePlan.hasTex2 ? S3D_VPROG_TEX1 : 0) |
-		((rttTex0 >= 0 || rttTex1 >= 0) ? S3D_VPROG_FLIPV : 0) |
+		s3d_flip_flags(rttTex0, rttTex1, prePlan.hasTex2) |
 		(prePlan.projTex ? S3D_VPROG_PROJTEX : 0) |
 		(prePlan.blurApprox ? (prePlan.blurAxis ? S3D_VPROG_BLUR_Y : S3D_VPROG_BLUR_X) : 0) |
 		(prePlan.terrainSplat ? S3D_VPROG_TEX2 : 0) |
