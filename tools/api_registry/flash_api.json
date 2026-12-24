@@ -3347,6 +3347,7 @@
     "T_DocumentAddedToStage",
     "T_DragMoved",
     "T_Globals",
+    "T_LoaderInfoOffStage",
     "T_MatrixPaths",
     "T_SimpleButton",
     "T_StartDrag",

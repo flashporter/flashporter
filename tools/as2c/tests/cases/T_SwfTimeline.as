@@ -36,7 +36,8 @@ package {
             trace(p.ball.currentScene.labels.length, p.ball.currentScene.labels[0].name,
                 p.ball.currentScene.labels[0].frame, p.ball.currentScene.numFrames);
             // 2026-12-19: a timeline-placed symbol's constructor sees its parent (Hack Slash Crawl's loadbar:
-            // MovieClip(parent).loaderInfo in its constructor); the child is at its depth after the placement
+            // MovieClip(parent).loaderInfo in its constructor); the child is at its depth after the placement.
+            // (its loaderInfo is null here: p is not on the stage yet, T_LoaderInfoOffStage)
             trace(SwfParentCase.seen, p.parent_case == p.getChildAt(7), p.parent_case is SwfParentCase,
                 p.parent_case.parent == p);
             trace(p.ball.x, p.ball.y, p.ball.name, p.ball.parent == p, p.getChildByName("go_btn") == p.go_btn);

@@ -72,6 +72,7 @@ package
 			trace(log.join(","));
 
 			// KS-69
+			stage.addChild(root); // (off the stage loaderInfo is null: T_LoaderInfoOffStage)
 			trace(s.loaderInfo.width, s.loaderInfo.height);
 		}
 	}

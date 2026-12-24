@@ -281,6 +281,8 @@ package flash.display
 			for (var o:DisplayObject = this; o != null; o = o._parent)
 				if (o.loadedBy != null)
 					return o.loadedBy; // (what is in a loaded SWF has the SWF's)
+			if (stage == null)
+				return null; // Flash: only what is on the stage has one (OpenFL's test_loaderInfo, which Adobe AIR runs as well)
 			if (_swfInfo == null)
 				_swfInfo = new LoaderInfo();
 			return _swfInfo;
