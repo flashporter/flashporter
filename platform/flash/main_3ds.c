@@ -33,6 +33,7 @@
 #include "../../flash/media.h"
 #include "../../flash/readahead.h"
 #include "../common/script.h"
+#include "../3ds/dsp_standin.h"
 #include "../3ds/screen3ds.h"
 #include "../3ds/gpu3ds.h"
 #include "../3ds/asynclog.h"
@@ -782,7 +783,8 @@ static void gpu_dump(FILE *log, const GpuList *list, uint32_t frame)
 
 /* The DSP. libctru's ndspInit loads the DSP firmware from sdmc:/3ds/dspfirm.cdc (dumped from a console) and fails without
    it. Azahar runs the DSP in HLE and does not need the firmware, but an Azahar SD card without the file gave a silent game
-   (runtime.log: ndspInit not 0). In Azahar only, a stand-in component is handed to libctru and ndspInit is tried once more.
+   (runtime.log: ndspInit not 0). In Azahar only, a stand-in component (platform/3ds/dsp_standin.h) is handed to libctru and
+   ndspInit is tried once more.
    The emulator is asked with svcGetSystemInfo(0x20000, 0) (Citra's "is this Citra", 1 or 2 in Citra and Azahar); a console
    refuses that call, so a console without the firmware stays silent as before. From the hand-made Lume and Samorost 1
    ports (audio_device.h), where a user log showed the silent start. *retried: the second try was made. */
@@ -793,8 +795,7 @@ static Result sound_start(bool *retried)
 	if (R_FAILED(r)) {
 		s64 emulator = 0;
 		if (R_SUCCEEDED(svcGetSystemInfo(&emulator, 0x20000, 0)) && (emulator == 1 || emulator == 2)) {
-			static const u8 standIn[] = "FlashPorter: stand-in DSP component for Azahar HLE audio";
-			ndspUseComponent(standIn, sizeof standIn, 0xFF, 0xFF);
+			ndspUseComponent(dsp_standin, sizeof dsp_standin, 0xFF, 0xFF);
 			*retried = true;
 			r = ndspInit();
 		}
