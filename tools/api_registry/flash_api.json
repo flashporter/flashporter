@@ -16336,7 +16336,7 @@
     "replaceText": "method",
     "requestKeyboard": "method",
     "restrict": "field",
-    "scrollH": "field",
+    "scrollH": "get",
     "scrollV": "set",
     "selectable": "field",
     "selectionBeginIndex": "get",
@@ -16365,6 +16365,7 @@
     "T_Text",
     "T_TextChars",
     "T_TextField",
+    "T_TextFlashValues",
     "T_TextGrown",
     "T_TextSameAgain"
    ],
