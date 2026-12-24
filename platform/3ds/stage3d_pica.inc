@@ -28,6 +28,7 @@
 #define S3D_VPROG_TEX1 1u
 #define S3D_VPROG_FLIPV 2u
 #define S3D_VPROG_PROJTEX 4u
+#define S3D_VPROG_CUBEDRAWN 0x200000u /* y = -y: the cube's faces were drawn into (s3d_cube_face) */
 #define S3D_VPROG_BLUR_X 8u  /* 3-tap blur along U: o1=TC0, o2=TC1(-d), o3=TC2(+d), o4=TC0W */
 #define S3D_VPROG_BLUR_Y 16u /* 3-tap blur along V */
 #define S3D_VPROG_TEX2 32u   /* terrain splat: TEXCOORD0/1/2 = same varying, o1..o3, TC0W=o4 */
@@ -869,7 +870,12 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		/* Mirror the fragment shader's diffuse varying (r15) to o1 (texcoord0) and r15.z to o5 (texcoord0w).
 		 * libctru's DVLE_GenerateOutmap stores count in outmapData[0] and registers at
 		 * outmapData[reg + 1], so only o0..o5 map into outmapData[1..6]! */
-		if (flipV) {
+		if ((flags & S3D_VPROG_CUBEDRAWN) != 0) {
+			if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(1), 0xB, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false) ||
+				!s3d_emit_mov(pp, PICA_DST_OUTPUT(1), 0x4, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), true)) {
+				return false;
+			}
+		} else if (flipV) {
 			/* Flash render-to-texture has v=0 at top; PICA200 render targets have v=0 at bottom. */
 			if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(1), 0xB, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false) ||
 				!s3d_emit_bin(pp, AGAL_SUB, PICA_DST_OUTPUT(1), 0x4,
@@ -4295,6 +4301,14 @@ static int8_t s3dSlotCube[S3D_MAX_RTT] = {-1, -1, -1, -1, -1, -1, -1, -1};
 static int8_t s3dSlotFace[S3D_MAX_RTT] = {-1, -1, -1, -1, -1, -1, -1, -1};
 static uint32_t s3dCubeFrame;
 
+/* Where the drawn face f of a cube lies. What was drawn has its rows from the bottom, what was uploaded from the top, and a face
+   cannot be turned over as a flat texture's v can. But a look-up with -y instead of y (S3D_VPROG_CUBEDRAWN) turns the four side
+   faces over, and it takes the lower face for the upper one, turned over too. So those two change places. */
+static GPU_TEXFACE s3d_cube_face(int f)
+{
+	return (GPU_TEXFACE)(f == 2 ? 3 : f == 3 ? 2 : f);
+}
+
 static int8_t s3d_cube_rtt_for(const int8_t slots[6], int side)
 {
 	for (int g = 0; g < S3D_MAX_CUBE_RTT; g++) {
@@ -4343,7 +4357,7 @@ static int8_t s3d_cube_rtt_for(const int8_t slots[6], int side)
 	}
 	for (int f = 0; f < 6; f++) {
 		memset(&cq->faceFb[f], 0, sizeof cq->faceFb[f]);
-		C3D_FrameBufTex(&cq->faceFb[f], &cq->tex, (GPU_TEXFACE)f, 0);
+		C3D_FrameBufTex(&cq->faceFb[f], &cq->tex, s3d_cube_face(f), 0);
 		C3D_FrameBufDepth(&cq->faceFb[f], cq->depthBuf, GPU_RB_DEPTH16);
 	}
 	cq->used = true;
@@ -4377,6 +4391,18 @@ static int s3d_find_rtt(uintptr_t key)
 		}
 	}
 	return -1;
+}
+
+/* all six faces of the cube texture of a sampler were drawn into */
+static bool s3d_cube_drawn(As3List *cubeFaces, int sampler)
+{
+	for (int f = 0; f < 6; f++) {
+		int idx = sampler * 6 + f;
+		if (cubeFaces == NULL || idx >= (int)cubeFaces->length || s3d_find_rtt((uintptr_t)any_to_obj(List_get(cubeFaces, idx))) < 0) {
+			return false;
+		}
+	}
+	return true;
 }
 
 static int s3d_rtt_side(int w, int h)
@@ -5507,6 +5533,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 			}
 		}
 	}
+	const bool cubeDrawn = prePlan.hasTex && prePlan.isCube && !prePlan.projTex && s3d_cube_drawn(cubeFaces, prePlan.sampler);
 	bool litEnvOk = prePlan.litApprox && !prePlan.litShadowMap && prePlan.hasTex && !prePlan.hasTex2 &&
 		!prePlan.projTex && !prePlan.isCube && !prePlan.blurApprox && !prePlan.terrainSplat &&
 		prePlan.litEnvLights >= 1 && prePlan.litEnvLights <= 4;
@@ -5514,7 +5541,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		((rttTex0 >= 0 || rttTex1 >= 0) ? S3D_VPROG_FLIPV : 0) |
 		(prePlan.projTex ? S3D_VPROG_PROJTEX : 0) |
 		(prePlan.blurApprox ? (prePlan.blurAxis ? S3D_VPROG_BLUR_Y : S3D_VPROG_BLUR_X) : 0) |
-		(prePlan.terrainSplat ? S3D_VPROG_TEX2 : 0) |
+		(prePlan.terrainSplat ? S3D_VPROG_TEX2 : 0) | (cubeDrawn ? S3D_VPROG_CUBEDRAWN : 0) |
 		(prePlan.vcolor ? S3D_VPROG_COLOR | (uint32_t)prePlan.vcolorVary << 8 : 0) |
 		((prePlan.zfade || prePlan.depthPack) ? S3D_VPROG_ZFADE : 0) |
 		((prePlan.litShadowMap && prePlan.shadowVary > 0) ? (S3D_VPROG_SHADOW | ((uint32_t)(prePlan.shadowVary - 1) << 12)) : 0) |
@@ -5538,7 +5565,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		return true;
 	}
 	int idxCount = count * 3;
-	if (rtIdx < 0 && prePlan.isCube && idxCount == 36 && vp->attrMask == 0x1 && cubeFaces != NULL) {
+	if (rtIdx < 0 && prePlan.isCube && !cubeDrawn /* (their pictures are only in video memory) */ && idxCount == 36 && vp->attrMask == 0x1 && cubeFaces != NULL) {
 		if (s3d_try_queue_skybox_2d(target, vp, attributeBuffers, attributeOffsets, attributeStrides,
 			vertexConstants, cubeFaces, prePlan.sampler, indices, firstIndex,
 			blendSource, blendDestination, cullFace, depthMask, depthCompare, colorMask,
