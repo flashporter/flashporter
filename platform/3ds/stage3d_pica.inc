@@ -6176,11 +6176,11 @@ static bool s3d_fog_build(const S3DCmd *c, C3D_FogLut *lut)
 	if (px * px + py * py + pz * pz > 1e-4f * n2) {
 		return false;
 	}
-	float vals[128], data[256];
-	for (int i = 0; i < 128; i++) {
+	float vals[129], data[256]; /* vals[128]: at the far plane, where the last entry's step leads */
+	for (int i = 0; i < 129; i++) {
 		float z = (float)i / 128.0f; /* measured on real game shaders: fog_index = 128 * z_agal */
 		float ratio = 0.0f;
-		if (z < 1.0f && fabsf(z - a) > 1e-5f) {
+		if (fabsf(z - a) > 1e-5f) {
 			float w = b / (z - a);
 			float clipZ = a * w + b;
 			ratio = (clipZ - c->fogMin) * c->fogInvRange;
@@ -6192,18 +6192,27 @@ static bool s3d_fog_build(const S3DCmd *c, C3D_FogLut *lut)
 		}
 		vals[i] = 1.0f - ratio;
 	}
-	vals[127] = 1.0f; /* the 2D layer draws at z_agal = 1 (index 128 -> 127): keep it unfogged */
 	for (int i = 0; i < 128; i++) {
 		data[i] = vals[i];
-		data[i + 128] = i < 127 ? vals[i + 1] - vals[i] : 0.0f;
+		data[i + 128] = vals[i + 1] - vals[i];
 	}
 	FogLut_FromArray(lut, data);
 	return true;
 }
 
+/* the table of the last fogged draw stays in the unit: what has no fog, the 2D layer included, needs the identity again */
+static void s3d_fog_end(void)
+{
+	if (s3dFogActive) {
+		C3D_FogLutBind(&s3dFogIdent);
+		s3dFogActive = false;
+	}
+}
+
 static void s3d_fog_apply(const S3DCmd *c)
 {
 	if (!s3d_fog_build(c, &s3dFogScene)) {
+		s3d_fog_end();
 		return;
 	}
 	uint32_t ch[3];
@@ -7131,6 +7140,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 		s3d_emit_draw(c);
 		rttDraws++;
 	}
+	s3d_fog_end();
 	if (matchRt >= 0) {
 		(void)rttClears;
 		(void)rttDraws;
