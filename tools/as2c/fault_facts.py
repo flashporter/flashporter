@@ -15,6 +15,7 @@ from parse import Node
 
 EVERY_FRAME = {"ENTER_FRAME", "enterFrame", "EXIT_FRAME", "exitFrame", "FRAME_CONSTRUCTED", "frameConstructed", "RENDER", "render", "TIMER", "timer"}
 SKIP = ("mochi/", "com/google/", "com/newgrounds/", "mx/", "fl/", "net/hires/debug/", "org/flixel/system/debug/")  # not the game's own work, or not in play
+LIST_CALLS = {"push": "more", "unshift": "more", "pop": "less", "shift": "less", "splice": "less"}
 MOST_LOOPS = 3  # nested loops counted at most
 # runs once at the start of something (a level, a menu): slow there is one long frame, not a slow game
 START = re.compile(r"^(init|create|setup|set_?up|load|launch|start|build|new|reset|restart|generate|destroy|dispose|make|on.*(load|complete))", re.I)
@@ -54,6 +55,7 @@ class Function:
     def __init__(self, klass, node):
         self.klass, self.node = klass, node
         self.calls, self.facts, self.listens = [], [], []
+        self.answers = []  # [(event, method)]: what it listens to that does not come every frame (a click, a loaded file)
         self.once = False  # takes itself off at its first call
 
     @property
@@ -70,8 +72,9 @@ class Game:
                     self.classes.setdefault(c.name, []).append(Klass(c, f.rel))
         self.all = [k for ks in self.classes.values() for k in ks]
         for k in self.all:
-            for base in self.classes.get(k.base, []):
-                base.below.append(k)
+            for name in [k.base] + [simple(i) for i in getattr(k.node, "implements", None) or ()]:  # (an interface: who has it)
+                for base in self.classes.get(name, []):
+                    base.below.append(k)
         self.by_method, self.functions = {}, {}
         for k in self.all:
             for name, m in k.methods.items():
@@ -159,11 +162,11 @@ class Reader:
         k = getattr(e, "kind", None)
         if k == "Paren":
             return self.type(e.value)
+        if k == "This":
+            return self.k.name
+        if k == "Super":
+            return self.k.base or "*"
         if k == "Name":
-            if e.name == "this":
-                return self.k.name
-            if e.name == "super":
-                return self.k.base or "*"
             if e.name in self.vars:
                 return self.vars[e.name]
             own = self.field(self.k.name, e.name)
@@ -251,12 +254,13 @@ class Reader:
         if c.kind == "Name":
             if c.name in self.vars:
                 return []
-            return self.g.find(self.k, c.name) if c.name != "super" else [m for b in self.g.classes.get(self.k.base, [])
-                                                                         for m in self.g.find(b, b.name)[:1]]
+            return self.g.find(self.k, c.name)
+        if c.kind == "Super":  # its base's constructor
+            return [m for b in self.g.classes.get(self.k.base, []) for m in self.g.find(b, b.name)[:1]]
         if c.kind != "Member":
             return []
         t = self.type(c.object)
-        if c.object.kind == "Name" and c.object.name == "super":
+        if c.object.kind == "Super":
             return [x.methods[c.name] for b in self.g.classes.get(t, []) for x in self.g.up(b) if c.name in x.methods][:1]
         t = t[6:] if t.startswith("class ") else t
         if t in self.g.classes:
@@ -286,6 +290,10 @@ class Reader:
 
     def call(self, e):
         c, args = e.callee, e.args
+        if c.kind == "Super":
+            for m in self.reached(c):
+                self.goes_to(m)
+            return
         name = c.name if c.kind in ("Name", "Member") else None
         if name is None:
             return
@@ -296,11 +304,15 @@ class Reader:
             to = self.listener(args[1])
             if what in EVERY_FRAME:
                 self.fn.listens += [(what, m) for m in to]
+            else:
+                self.fn.answers += [(what, m) for m in to]
             return
         if name == "setInterval" and args:
             self.fn.listens += [("setInterval", m) for m in self.listener(args[0])]
         if name == "removeEventListener" and len(args) >= 2 and self.ifs == 0 and getattr(args[1], "name", "") == self.fn.node.name:
             self.fn.once = True
+        if c.kind == "Member" and name in LIST_CALLS and getattr(c.object, "name", None) is not None and c.object.name not in self.vars:
+            self.fact("list", self.type(c.object), c.object.name, e.line, value=LIST_CALLS[name])
         self.fact("call", t, name, e.line, [self.type(a) for a in args], [self.value(a) for a in args])
         for m in self.reached(c):
             self.goes_to(m)
@@ -362,7 +374,10 @@ class Reader:
             self.walk([a for a in x.args if a.kind != "FunctionExpr"])
         elif k == "New":
             t = simple(getattr(x.type, "name", "*"))
-            self.fact("new", t, t, x.line, [self.type(a) for a in x.args], [self.value(a) for a in x.args])
+            values = [self.value(a) for a in x.args]
+            if t == "BitmapData":  # as large as an object is: "width", "height" say so
+                values = [getattr(a, "name", None) if v is None and a.kind == "Member" and a.name in ("width", "height") else v for a, v in zip(x.args, values)]
+            self.fact("new", t, t, x.line, [self.type(a) for a in x.args], values)
             for c in self.g.classes.get(t, []):
                 if t in c.methods:
                     self.goes_to(c.methods[t])
@@ -371,6 +386,10 @@ class Reader:
             m = x.target
             m.around = x.around
             t = self.type(m.object) if m.kind == "Member" else self.k.name
+            if m.kind == "Member" and m.name == "length" and hasattr(m.object, "name"):
+                self.fact("list", "*", m.object.name, x.line, value="less")
+            elif m.kind == "Member" or m.name not in self.vars:
+                self.fact("list", "*", m.name, x.line, value="new")
             self.fact("set", t, m.name, x.line, [self.type(x.value)], self.value(x.value) if self.value(x.value) is not None
                       else "settled" if m.name == "filters" and self.settled(x.value) else getattr(x.value, "name", None))
             for c in self.g.classes.get(t.replace("class ", ""), []):

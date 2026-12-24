@@ -31,7 +31,7 @@ def our_flash():
     return flash[0]
 
 
-def found(cfg=None, stage=STAGE, **files):
+def found(cfg=None, stage=STAGE, widest=0, **files):
     world, library = our_flash()
     with tempfile.TemporaryDirectory() as d:
         parsed = []
@@ -42,6 +42,7 @@ def found(cfg=None, stage=STAGE, **files):
             parsed[-1].rel = p.name
         game = Game(parsed, world)
         ctx = Ctx(game, every_frame(game), library, Path(d), cfg or {}, stage)
+        ctx._widest = widest  # (fault_drawing.py: no SWF here)
         for rule in RULES:
             rule(ctx)
         return ctx.found
@@ -49,6 +50,35 @@ def found(cfg=None, stage=STAGE, **files):
 
 def causes(area, level, ds):
     return {d.cause for d in ds if d.area == area and d.level >= level}
+
+
+class Memory(unittest.TestCase):
+    LEVEL = """public class Main extends Sprite { private var bg:Sprite;
+        public function Main() { go.addEventListener("click", begin); } private var go:Sprite;
+        private function begin(e:Event):void { level(); }
+        private function level():void { for (var i:int = 0; i < %d; i++) { bg.addChild(new Bitmap(flat(bg.getChildAt(i)))); } }
+        private function flat(d:DisplayObject):BitmapData { var b:BitmapData = new BitmapData(d.width, d.height); b.draw(d); return b; } }"""
+
+    def test_a_level_made_of_pictures_at_one_click(self):  # Happy Wheels
+        ds = [d for d in found(Main=self.LEVEL % 80) if d.cause == "made at once"]
+        self.assertEqual([(d.function, d.area, d.level) for d in ds], [("Main.begin", "long frames", 2)])
+        self.assertNotIn("made at once", causes("long frames", 1, found(Main=self.LEVEL % 3)))
+
+    def test_a_level_as_large_as_its_drawings(self):
+        few = self.LEVEL.replace("i < %d", "i < bg.numChildren")
+        self.assertNotIn("made at once", causes("long frames", 1, found(Main=few)))
+        self.assertIn("made at once", causes("long frames", 3, found(Main=few, widest=36000000)))  # Happy Wheels' first level
+
+    LIST = """public class Main extends Sprite { private var shots:Array = [];
+        public function Main() { addEventListener("enterFrame", tick); }
+        private function tick(e:Event):void { shots.push(new Sprite()); %s } }"""
+
+    def test_a_list_nothing_is_taken_out_of(self):
+        self.assertIn("only grows", causes("memory", 2, found(Main=self.LIST % "")))
+
+    def test_a_list_that_is_emptied(self):
+        for less in ("if (shots.length > 9) { shots.shift(); }", "if (over) { shots = []; }", "if (over) { shots.length = 0; }", "shots.splice(0, 1);"):
+            self.assertNotIn("only grows", causes("memory", 1, found(Main=self.LIST % less)), less)
 
 
 class Speed(unittest.TestCase):
@@ -64,6 +94,14 @@ class Speed(unittest.TestCase):
         ds = [d for d in found(Main=self.MAIN % "", Bar=self.BAR) if d.cause == "pixels"]
         self.assertEqual([(d.function, d.area) for d in ds], [("Bar.show", "speed")])
         self.assertEqual(ds[0].way, ["ENTER_FRAME", "Main.tick"])
+
+    def test_through_this_super_and_an_interface(self):  # (Happy Wheels' whole level was behind this._level.create())
+        base = "public class Base extends Sprite { protected function tick(e:Event):void { this.shown.show(null); } protected var shown:IShow; }"
+        main = """public class Main extends Base { public function Main() { super(); this.addEventListener("enterFrame", this.tick); }
+            override protected function tick(e:Event):void { super.tick(e); } }"""
+        ds = found(Main=main, Base=base, IShow="public interface IShow { function show(to:BitmapData):void; }",
+                   Bar=self.BAR.replace("class Bar", "class Bar implements IShow"))
+        self.assertEqual([d.way for d in ds if d.cause == "pixels"], [["enterFrame", "Main.tick", "Base.tick"]])
 
     def test_what_no_frame_calls_is_not_told(self):
         self.assertNotIn("CPU picture", causes("speed", 1, found(Main=self.MAIN % "never();", Bar=self.BAR)))
@@ -169,6 +207,16 @@ class Others(unittest.TestCase):
         self.assertEqual(script(pairs % "n += i * j;")["script"]["level"], 1)
 
 
+class Report(unittest.TestCase):
+    def test_the_report_of_a_new_game(self):
+        """swf2game.py asks for the faults before `gen` has made build/translated: an AS1/AS2 movie ended in FileNotFoundError"""
+        import faults
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d) / "build/translated/faults.json"
+            faults.write(file, [])
+            self.assertEqual(faults.read(file), [])
+
+
 class Drawings(unittest.TestCase):
     """fault_drawing.py: what the movie shows without the code's doing (Happy Wheels, You Only Live Once: blurs of the timeline)"""
 
@@ -204,6 +252,27 @@ class Drawings(unittest.TestCase):
 
     def test_none_without_it(self):
         self.assertEqual(self.causes(False, 3), set())
+
+    def test_what_is_left_out_is_told(self):
+        """a tag that nothing here plays or draws was dropped without a word; one that is carried over is not told"""
+        import struct
+        from fault_drawing import scan
+        tag = lambda code, b: struct.pack("<HI", code << 6 | 63, len(b)) + b
+        head = lambda codec: tag(18, bytes([0, codec << 4 | 8]) + struct.pack("<H", 100))
+        plain = tag(15, struct.pack("<HBH", 5, 4, 2)) + head(2) + tag(19, bytes(8))
+        odd = (tag(82, bytes(8)) + tag(56, struct.pack("<HH", 1, 7) + b"Panel\0") + tag(78, struct.pack("<H", 7) + bytes(5)) + tag(71, b"shared.swf\0\1\0" + struct.pack("<HH", 1, 9) + b"x\0") +
+               tag(89, b"Snd\0\0") + tag(15, struct.pack("<HBI", 5, 9, 0) + b"\0") + tag(91, struct.pack("<H", 8) + bytes(3)) + head(1) + tag(19, bytes(8)))
+        for tags, want in ((plain, set()), (odd, {"9-slice scaling", "symbols of another SWF", "sound of a frame", "sound of a timeline", "font not read"})):
+            body = bytes([0]) + struct.pack("<HH", 30 << 8, 1) + tags + tag(1, b"") + tag(0, b"")
+            with tempfile.TemporaryDirectory() as d:
+                p = Path(d) / "m.swf"
+                p.write_bytes(b"FWS" + bytes([9]) + struct.pack("<I", 8 + len(body)) + body)
+                found = scan(p)
+            self.assertEqual({f.cause for f in found}, want)
+            self.assertLessEqual({(f.area, f.level) for f in found}, {("not like Flash", 2)})
+        said = " / ".join(f.text for f in found)
+        for part in ("Panel", "shared.swf", "an envelope (1), an in point (1)"):
+            self.assertIn(part, said)
 
     def test_a_still_one_is_kept(self):
         self.assertEqual(self.causes(True, 1), {("still filters", 2)})

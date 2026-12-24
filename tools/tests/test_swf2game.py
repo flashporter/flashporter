@@ -61,7 +61,7 @@ class Swf2GameTest(unittest.TestCase):
         self.assertTrue((game / "original" / "in.swf").exists())
         doc = (game / "src" / "Movie.as").read_text()
         self.assertIn('[SWF(width="320", height="240", backgroundColor="#0080FF", frameRate="12")]', doc)
-        self.assertIn("SwfTimeline.deferTimelines = true", doc)
+        self.assertNotIn("deferTimelines", doc)  # (every game reads its timelines at their first use)
 
     def test_as3_folder_without_export(self):
         d = self.write(movie([tag(69, b"\x08\x00\x00\x00")]))

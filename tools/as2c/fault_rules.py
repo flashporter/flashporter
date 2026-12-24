@@ -19,6 +19,13 @@ class Ctx:
         self.library = library  # the linked files of tools/as2c/lib
         self.missing, self.trouble, self.noted = [], [], []  # from the Emitter (faults.py)
         self.found = []
+        self.movies, self._widest = (), None
+
+    def widest(self):
+        if self._widest is None:
+            from fault_drawing import widest
+            self._widest = widest(self.movies) if self.movies else 0
+        return self._widest
 
     def say(self, area, level, cause, text, fn=None, line=0, score=0.0):
         way = []
@@ -189,6 +196,72 @@ def large_pictures(ctx):
             mb = w * h * 4 / 1048576.0
             if mb >= 2:
                 ctx.say("memory", 3 if mb >= 6 else 2, "large picture", "new BitmapData(%d, %d): %.1f MB of the console's 44" % (w, h, mb), f, x.line, mb)
+
+
+AT_ONCE_MB = 24  # made by one click, one loaded file, one frame
+
+
+def made_at_once(ctx):
+    """the pictures that ONE event makes, all together: a level that turns its drawings into bitmaps when the player presses start.
+    No line of it looks heavy and none runs every frame. Happy Wheels made 137 MB in that one frame and stood for 11 seconds
+    (Azahar, 2026-12-23). Through every function the event reaches, each counted once a call. A picture as large as
+    an object: a level's scenery taken apart in ROUNDS of them, as large as the game's SWF has it. A size that nothing tells: a quarter of
+    the stage"""
+    w, h = (ctx.stage or (550, 400))[:2]  # (Flash's own size when nobody says one)
+    own = {}
+    for i, _, x in ctx.facts("new"):
+        if ctx.is_a(x.type, "BitmapData"):
+            known = x.type == "BitmapData" and len(x.value) >= 2 and all(isinstance(v, (int, float)) for v in x.value[:2])
+            of_object = x.type == "BitmapData" and x.value[:2] == ["width", "height"]
+            mb = (x.value[0] * x.value[1] if known else max(w * h / 4.0, ctx.widest() / ROUNDS if of_object else 0)) * 4 / 1048576.0
+            own[i] = own.get(i, 0) + mb * (min(x.times, 1000) if x.times is not None else float(ROUNDS) ** min(MOST_LOOPS, x.loops)) * IF ** min(8, x.ifs)
+    if not own:
+        return
+    calls = {i: [(id(m), min(times, 1000) if times is not None else float(ROUNDS) ** min(MOST_LOOPS, loops), ifs) for m, loops, ifs, times in f.calls]
+             for i, f in ctx.game.functions.items()}
+    whole = {}
+
+    def of(i, way):
+        if i in whole:
+            return whole[i]
+        if i in way or len(way) > 60:
+            return 0.0
+        among = {}  # one call reaches one of the methods of that name, not all
+        for m, times, ifs in calls.get(i, ()):
+            f = ctx.game.functions.get(m)
+            if f is not None:
+                key = (f.node.name, times, ifs)
+                among[key] = max(among.get(key, 0.0), of(m, way | {i}) * times * IF ** min(8, ifs))
+        whole[i] = min(1e5, own.get(i, 0.0) + sum(among.values()))
+        return whole[i]
+
+    seen = set()
+    for f in list(ctx.game.functions.values()):
+        for event, m in f.answers:
+            i = id(m)
+            if i in seen or i not in ctx.game.functions:
+                continue
+            seen.add(i)
+            mb = of(i, frozenset())
+            if mb >= AT_ONCE_MB:
+                g = ctx.game.functions[i]
+                ctx.say("long frames", 3 if mb >= 4 * AT_ONCE_MB else 2, "made at once", "%s can make %s MB of pictures in one frame" % (
+                    event, "hundreds of" if mb >= 4 * AT_ONCE_MB else "tens of"), g, g.node.line, min(mb, 1000) / 10)  # (the loops' real length is not known)
+
+
+def grows(ctx):
+    """a list that gets longer while the game plays and that nothing ever shortens or makes anew: what is in it can never be freed. Not
+    seen in the first minute; Immortall ran out of memory after two and a half (Azahar, 2026-12-23)"""
+    less = {x.name for _, _, x in ctx.facts("list") if x.value != "more"}
+    told = set()
+    for i, f, x in ctx.facts("list"):
+        h = ctx.hot.get(i)
+        if x.value != "more" or x.name in less or h is None or h.start or (f.klass.name, x.name) in told:
+            continue
+        told.add((f.klass.name, x.name))
+        ifs = h.ifs + x.ifs
+        ctx.say("memory", 2 if ifs <= 4 else 1, "only grows", "%s gets longer while the game plays, and nothing in the game takes anything out of it" % x.name, f, x.line,
+                (1 + h.loops + x.loops) / (1.0 + 0.3 * ifs))
 
 
 def pictures_of_the_game(ctx):
@@ -383,5 +456,5 @@ def device_fonts(ctx):
         ctx.say("text", 2, "device font", "%s and no embedFonts: the letters come from another font, look whether the texts fit" % x.value[0], f, x.line, 1)
 
 
-RULES = (speed, script, long_loops, waits_in_a_loop, large_pictures, pictures_of_the_game, loads, site_lock, empty_calls, other_classes, missing, translation, keys, pointer,
+RULES = (speed, script, long_loops, waits_in_a_loop, large_pictures, made_at_once, grows, pictures_of_the_game, loads, site_lock, empty_calls, other_classes, missing, translation, keys, pointer,
          typed, small_text, device_fonts)

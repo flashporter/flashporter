@@ -75,7 +75,7 @@ def header(path):
 
 def avm1_document(head):
     """the AS3 document class an AVM1 movie is played from: the stage of the SWF, its timelines deferred to the
-    AVM1 player (SwfTimeline.deferTimelines), and picture(id) for the player's library characters"""
+    AVM1 player, and picture(id) for the player's library characters"""
     rate = ("%g" % head["frameRate"])
     return """package {
 \timport flash.display.DisplayObject;
@@ -85,7 +85,7 @@ def avm1_document(head):
 \t// written by tools/swf2game.py: the stage of the SWF; the movie itself is played by the AVM1 player
 \t[SWF(width="%d", height="%d", backgroundColor="%s", frameRate="%s")]
 \tpublic class %s extends Sprite {
-\t\tpublic function %s() { SwfTimeline.deferTimelines = true; }
+\t\tpublic function %s() { }
 \t\tpublic static function picture(id:int):DisplayObject { return SwfTimeline.create(id); }
 \t}
 }
@@ -116,7 +116,9 @@ def from_zip(path, game, cfg, pack):
     code = ""
     if pack.url:
         cfg["translated"]["url"] = pack.url
-    if "avm1" not in cfg:
+    if "avm1" in cfg:  # (an AS2 game's texts are in its SWF, each ended by a 0)
+        code = swf_reader.decompress((game / cfg["timeline"]).read_bytes(), cfg["timeline"]).decode("latin-1").replace("\0", '"').lower()
+    else:
         code = "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in sorted((game / "original_swf/scripts").rglob("*.as"))).lower()
     movies = {}
     with zipfile.ZipFile(path) as z:

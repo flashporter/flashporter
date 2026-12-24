@@ -88,6 +88,7 @@ def find(ctx, em, failed=(), movies=()):
     """after it: -> [Finding], the worst first. movies: the SWFs whose drawings are looked at too (fault_drawing.py)"""
     ctx.missing = missing_names(em)
     ctx.noted = em.noted
+    ctx.movies = movies
     ctx.trouble = [("file not read", re.sub(r"^.*?([^\\/]+\.as)", r"\1", e, count=1), 3) for e in em.w.errors]
     ctx.trouble += [("translation", "%s:%d not translated: %s" % x, 3) for x in em.todos]
     ctx.trouble += [("translation", "%s:%d nobody defines %s: an error when reached" % x, 2) for x in em.undefined]
@@ -138,6 +139,7 @@ def head(name, found):
 
 
 def write(path, found):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)  # (build/translated of a game that was not generated yet)
     Path(path).write_text(json.dumps([d._asdict() for d in found], indent=1), encoding="utf-8")
 
 
