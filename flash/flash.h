@@ -188,6 +188,11 @@ void Matrix_setTo(Matrix *m, Number a, Number b, Number c, Number d, Number tx, 
 void Matrix_invert(Matrix *m);
 Point *Matrix_transformPoint(const Matrix *m, const Point *p);
 Point *Matrix_deltaTransformPoint(const Matrix *m, const Point *p);
+/* vector3D is the library's Vector3D (AS3: tools/as2c/lib/flash/geom), read and written by its fields' names */
+void Matrix_copyRowTo(const Matrix *m, uint32_t row, Any vector3D);
+void Matrix_copyRowFrom(Matrix *m, uint32_t row, Any vector3D);
+void Matrix_copyColumnTo(const Matrix *m, uint32_t column, Any vector3D);
+void Matrix_copyColumnFrom(Matrix *m, uint32_t column, Any vector3D);
 void Matrix_createBox(Matrix *m, Number scaleX, Number scaleY, Number rotation, Number tx, Number ty);
 
 ColorTransform ColorTransform_new(Number redMultiplier, Number greenMultiplier, Number blueMultiplier,

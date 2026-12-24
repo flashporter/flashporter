@@ -139,6 +139,84 @@ Point *Matrix_deltaTransformPoint(const Matrix *m, const Point *p)
 }
 
 /* scale, then rotate, then move (Flash) */
+/* The rows (a c tx), (b d ty), (0 0 1) and columns (a b 0), (c d 0), (tx ty 1) of a Matrix from and to a Vector3D's x, y, z:
+   Flash Player 11, after OpenFL's Matrix.hx (MIT, docs/OPENFL_LICENSE.txt). w stays, the last row cannot be written. */
+static bool matrix_line_ok(uint32_t line, Any v)
+{
+	if (any_is_null(v)) {
+		as3_throw(as3_make_error("TypeError", "Error #2007: Parameter vector3D must be non-null.", 2007));
+		return false;
+	}
+	if (line > 2) {
+		as3_throw(as3_make_error("ArgumentError", "Error #2004: One of the parameters is invalid.", 2004));
+		return false;
+	}
+	return true;
+}
+
+static void matrix_line_out(Any v, Number x, Number y, Number z)
+{
+	dyn_set(v, "x", any_num(x));
+	dyn_set(v, "y", any_num(y));
+	dyn_set(v, "z", any_num(z));
+}
+
+void Matrix_copyRowTo(const Matrix *m, uint32_t row, Any vector3D)
+{
+	if (!matrix_line_ok(row, vector3D)) {
+		return;
+	}
+	if (row == 0) {
+		matrix_line_out(vector3D, m->a, m->c, m->tx);
+	} else if (row == 1) {
+		matrix_line_out(vector3D, m->b, m->d, m->ty);
+	} else {
+		matrix_line_out(vector3D, 0, 0, 1);
+	}
+}
+
+void Matrix_copyRowFrom(Matrix *m, uint32_t row, Any vector3D)
+{
+	if (!matrix_line_ok(row, vector3D) || row == 2) {
+		return;
+	}
+	Number x = any_to_num(dyn_get(vector3D, "x")), y = any_to_num(dyn_get(vector3D, "y")), z = any_to_num(dyn_get(vector3D, "z"));
+	if (row == 0) {
+		m->a = x, m->c = y, m->tx = z;
+	} else {
+		m->b = x, m->d = y, m->ty = z;
+	}
+}
+
+void Matrix_copyColumnTo(const Matrix *m, uint32_t column, Any vector3D)
+{
+	if (!matrix_line_ok(column, vector3D)) {
+		return;
+	}
+	if (column == 0) {
+		matrix_line_out(vector3D, m->a, m->b, 0);
+	} else if (column == 1) {
+		matrix_line_out(vector3D, m->c, m->d, 0);
+	} else {
+		matrix_line_out(vector3D, m->tx, m->ty, 1);
+	}
+}
+
+void Matrix_copyColumnFrom(Matrix *m, uint32_t column, Any vector3D)
+{
+	if (!matrix_line_ok(column, vector3D)) {
+		return;
+	}
+	Number x = any_to_num(dyn_get(vector3D, "x")), y = any_to_num(dyn_get(vector3D, "y"));
+	if (column == 0) {
+		m->a = x, m->b = y;
+	} else if (column == 1) {
+		m->c = x, m->d = y;
+	} else {
+		m->tx = x, m->ty = y;
+	}
+}
+
 void Matrix_createBox(Matrix *m, Number scaleX, Number scaleY, Number rotation, Number tx, Number ty)
 {
 	Number c = cos(rotation), s = sin(rotation);
