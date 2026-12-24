@@ -324,6 +324,7 @@ class Body:
         self.literals = False        # the second reading: tests on a pushed true or false are jumps too
         self.near_joins = False      # the later tries of structured(): see near_join()
         self.copies_left = 0         # and the statements it may write a second time
+        self.catch_joins = False     # and region_succ()
         self.local_types = {}        # register -> set of (type, strong)
         self.aliases = {}            # register -> Value (activation / catch scope kept in a register)
         self.plain = set()           # registers that also hold a plain value: declared even when an alias is left
@@ -628,9 +629,13 @@ class Body:
         return lines, status, info
 
     def structured(self):
-        """structure(), and when a block comes out twice: again with nearer joins, then with small blocks written twice"""
+        """structure(), and when a block comes out twice: again with nearer joins, then with small blocks written twice,
+        then with the way through a try's catch counted when a join is looked for"""
         first = None
-        for self.near_joins, self.copies_left in ((False, 0), (True, 0), (False, 16), (True, 16)):
+        for self.near_joins, self.copies_left, self.catch_joins in (
+                (False, 0, False), (True, 0, False), (False, 16, False), (True, 16, False),
+                (False, 0, True), (True, 0, True), (False, 16, True), (True, 16, True)):
+            self.ipdoms = {}
             try:
                 return self.structure()
             except Unstructured as e:
@@ -1900,7 +1905,9 @@ class Body:
             f = self.follow[b]
             return [f] if f in nodes and f != h else []
         out = []
-        for s in self.blocks[b].succ:      # not the handlers' pseudo edges: a try is written as one node
+        # not the handlers' pseudo edges: a try is written as one node. But when the try's body always returns, only its
+        # catch goes on (`if (a) { try { return f(); } catch (e) { log(e); } } rest;`): catch_joins, a later attempt
+        for s in self.all_succ(b) if self.catch_joins else self.blocks[b].succ:
             if s == h or s not in nodes:
                 continue
             out.append(s)
@@ -1987,6 +1994,15 @@ class Body:
             last.catches = [(v, t, self.drop_last_return(b, True)) for v, t, b in last.catches]
         return seq
 
+    def jump_places(self):
+        """where a `break` or `continue` of the enclosing loops and switches goes; a loop without a place to continue at
+        (emit_loop) has its header here, so that nothing is looked for by going round it"""
+        places = {f["follow"] for f in self.frames if f["kind"] in ("loop", "switch")}
+        for f in self.frames:
+            if f["kind"] == "loop":
+                places.add(f["header"] if f["continue"] is None else f["continue"])
+        return places
+
     def jump_for(self, n):
         loops = [f for f in self.frames if f["kind"] == "loop"]
         breakable = [f for f in self.frames if f["kind"] in ("loop", "switch")]
@@ -2025,7 +2041,7 @@ class Body:
             blk = self.blocks[n]
             tr = self.try_at(n)
             if tr is not None:
-                node, n = self.emit_try(tr)
+                node, n = self.emit_try(tr, stop)
                 out.append(node)
                 continue
             if n in self.body_of and not any(f["kind"] == "loop" and f["header"] == n for f in self.frames):
@@ -2036,7 +2052,10 @@ class Body:
                 # `if (a) { ...; if (b) { x; } else { y; } } else { y; }`: the compiler kept one y; it is written twice,
                 # as the source had it (Doodle God StringUtil.replace)
                 cost = len(blk.stmts) + 1
-                if blk.term not in ("jump", "fall", "return", "throw") or cost > min(6, self.copies_left):
+                # (not the code of a try: the copy would stand outside it, its errors not caught)
+                open_tries = {k for f in self.frames if f["kind"] == "try" for k in f["tries"]}
+                if blk.term not in ("jump", "fall", "return", "throw") or cost > min(6, self.copies_left) \
+                        or not open_tries.issuperset(self.in_try_ranges(n)):
                     raise Unstructured("block %d reached twice" % n)
                 self.copies_left -= cost
             self.emitted.add(n)
@@ -2058,8 +2077,7 @@ class Body:
                     join = self.common_reach(n, blk.targets)
                     # the place both reach is where a break goes: the arm that does not break ends at the enclosing
                     # join (LevelUp GathPlayer.update: `if (a) break; ...` inside a switch case, block reached twice)
-                    exits = {f["follow"] for f in self.frames if f["kind"] in ("loop", "switch")}
-                    exits |= {f["continue"] for f in self.frames if f["kind"] == "loop"}
+                    exits = self.jump_places()
                     if join is not None and stop is not None and join != stop and join in exits:
                         join = stop
                 if join is None:
@@ -2090,8 +2108,7 @@ class Body:
         """the join of a test whose paths meet before the place all of them reach: a `continue` or `break` inside one
         arm makes the loop's own test the common end, and the block both arms still run came out twice (Doodle God
         StringUtil.replace: `if (a) { ...; if (found) { ...; continue; } } rest;`)"""
-        exits = {f["follow"] for f in self.frames if f["kind"] in ("loop", "switch")}
-        exits |= {f["continue"] for f in self.frames if f["kind"] == "loop"}
+        exits = self.jump_places()
         if join is not None and stop is not None and join != stop and self.reaches(stop, join, exits) \
                 and any(self.reaches(t, stop, exits) for t in targets):
             # the join lies behind the enclosing one: that block came out in the arm and again after it (b2World:
@@ -2160,16 +2177,19 @@ class Body:
         width = max(len(g[3]) for g in group)
         return [g for g in group if len(g[3]) == width]
 
-    def emit_try(self, group):
+    def emit_try(self, group, stop=None):
         k0, e0, h0, rng = group[0]
         for k, e, h, r in group:
             self.try_done.add(k)
         inside = set(rng)
         handlers = {g[2] for g in group}
         # where the try goes on: the block both the range and the handlers go to (not a break or continue)
-        jumps = {f["continue"] for f in self.frames if f["kind"] == "loop"}
-        jumps |= {f["follow"] for f in self.frames if f["kind"] in ("loop", "switch")}
+        jumps = self.jump_places()
         hregion = {b.id for b in self.live() if any(self.dominates(h, b.id) for h in handlers)}
+        if stop in hregion and stop not in handlers:
+            # a try whose body always leaves (`do { try { ...; break; } catch ...; i++; } while (i < n)`): only the catch
+            # reaches what follows, which is still what follows
+            hregion = {b for b in hregion if not self.dominates(stop, b)}
         cands = []
         for b in list(inside) + list(hregion):
             if self.blocks[b].dead:
@@ -2190,9 +2210,10 @@ class Body:
                 break
         if cands and after is None:
             raise Unstructured("a try with several exits at block %d" % rng[0])
-        frame = {"kind": "try", "follow": after}
+        frame = {"kind": "try", "follow": after, "tries": {g[0] for g in group}}
         self.frames.append(frame)
         body = self.seq(rng[0], after, first=True)
+        frame["tries"] = set()      # the catch blocks are not under their own try
         catches = []
         for k, e, h, r in group:
             var = self.names.short(e.var_name) if e.var_name else "e"
@@ -2229,7 +2250,10 @@ class Body:
             if lb.term == "cond" and set(lb.targets) == {h, follow} and follow is not None and h != follow \
                     and self.try_at(h) is None:
                 cond = lb.cond if lb.targets[0] == h else negate(lb.cond)
-                frame = {"kind": "loop", "header": h, "continue": l, "follow": follow, "label": label}
+                # statements before the test (`do { try {...} catch ...; i++; } while (i < n)`) are the body's end:
+                # `continue` would go past them
+                frame = {"kind": "loop", "header": h, "continue": l if not lb.stmts else None, "follow": follow,
+                         "label": label}
                 self.frames.append(frame)
                 if l == h:
                     self.emitted.add(h)
@@ -2363,8 +2387,14 @@ class Body:
             nxt = order[pos + 1] if pos + 1 < len(order) else None
             if b == join:
                 body = [Jump("break", label, False)]
+            elif b in self.emitted:
+                # written inside the case that falls into it: only a block that just leaves the switch may be
+                out = self.jump_for(b)
+                if out is None or out.frame is not label:
+                    raise Unstructured("switch case at block %d reached twice" % b)
+                body = [out]
             else:
-                body = self.seq(b, nxt, first=True) if b not in self.emitted else [Jump("break", label, False)]
+                body = self.seq(b, nxt, first=True)
             out_cases.append((texts, body))
         self.frames.pop()
         return Switch(subject if subject is not None else index, out_cases, label), join
