@@ -51,6 +51,14 @@ def movie():
     # (8 pictures: a clip of fewer is not worth one, and 8 is one run of SwfClip; the first 7 lie on each other)
     still = [fx.place2(1, d, fx.matrix()) for d in range(1, 8)] + [fx.place2(1, 8, fx.matrix(tx=600)), fx.show_frame(),
              fx.place2(None, 8, fx.matrix(tx=1200), move=True), fx.show_frame()]
+    # hidden in the editor (PlaceObject3's visible field): depth 1 is shown from frame 2 on and hidden again on frame 4, depth 2
+    # is hidden all the way and moves on frame 3
+    def seen(depth, visible=None, char=None, m=b""):
+        flags = (0x2000 if visible is not None else 0) | (0x04 if m else 0) | (0x02 if char else 0x01)
+        return fx.tag(70, struct.pack("<HH", flags, depth) + (struct.pack("<H", char) if char else b"") + m +
+                      (bytes([visible]) if visible is not None else b""))
+    hidden = [seen(1, 0, 1, fx.matrix()), seen(2, 0, 1, fx.matrix(tx=200)), fx.show_frame(), seen(1, 1), fx.show_frame(),
+              seen(2, m=fx.matrix(tx=400)), fx.show_frame(), seen(1, 0), fx.show_frame()]
     # an embedded video: frame 2 shows its picture 1 (the placement's ratio)
     film = [fx.place2(16, 1, fx.matrix()), fx.show_frame(), fx.tag(26, struct.pack("<BHH", 0x11, 1, 1)), fx.show_frame()]
     blur = bytes([1, 1]) + bytes(9)  # count, BlurFilter, two FIXEDs and flags
@@ -60,7 +68,7 @@ def movie():
     filtered = fx.tag(70, struct.pack("<HHH", 0x306, 1, 1) + fx.matrix() + blur + bytes([8]))
     return fx.swf([fx.place2(13, 3, fx.matrix()), button, fx.sprite(12, [filtered, fx.show_frame()]), fx.place2(11, 1, fx.matrix()),
                    fx.place2(12, 2, fx.matrix()), fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.sprite(2, ball, frames=2), fx.button2(3, states),
-                   fx.sprite(10, still, frames=2),
+                   fx.sprite(10, still, frames=2), fx.sprite(20, hidden, frames=4), fx.place2(20, 5, fx.matrix(ty=16000)),
                    edit_text(5, "hello"), fx.sprite(6, steps, frames=4),
                    fx.sprite(7, [fx.place2(1, 1, fx.matrix(), clip=2), fx.show_frame()]), fx.tag(14, mp3),
                    fx.sprite(8, voice, frames=4), fx.sprite(14, [fx.show_frame()]), fx.sprite(4, panel),

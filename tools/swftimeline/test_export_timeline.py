@@ -45,6 +45,8 @@ class Reader:
                 e["name"], e["field"] = self.utf(), self.utf()
             if flags & 4:
                 e["clip"] = self.get("H")
+            if flags & 16:
+                e["hidden"] = True
             out.append(e)
         return out
 
@@ -517,6 +519,44 @@ class ExportTest(unittest.TestCase):
             kind, picture = chars[1]
             self.assertEqual((kind, picture.get("3f")), (export_timeline.PICTURE, (0.0, 0.0, 1.0)))
             self.assertTrue((Path(tmp) / "out" / "1.argb").exists())
+
+    def test_hidden_placements(self):
+        """PlaceObject3's visible field: the placement stays in the frames, marked; a move that only shows it is a change"""
+        def seen(flags, *rest):
+            return fx.tag(70, struct.pack("<HH", flags, 1) + b"".join(rest))
+        inner = [seen(0x2006, struct.pack("<H", 1), fx.matrix(tx=20), b"\0"), fx.show_frame(), seen(0x0005, fx.matrix(tx=40)), fx.show_frame(),
+                 seen(0x2001, b"\1"), fx.show_frame(), fx.show_frame(), seen(0x2001, b"\0"), fx.show_frame()]
+        with tempfile.TemporaryDirectory() as tmp:
+            swf = Path(tmp) / "t.swf"
+            swf.write_bytes(fx.swf([fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.sprite(2, inner, frames=5), fx.place2(2, 1, fx.matrix()), fx.show_frame()]))
+            export_timeline.export(swf, Path(tmp) / "out", warn=self.fail)
+            clip = read_timeline(Path(tmp) / "out" / "timeline.bin")[2][2][1]
+            self.assertEqual(clip.get("HH"), (5, 0))
+            frames = [clip.frame() for _ in range(5)]
+            self.assertEqual([[(e["matrix"][4], "hidden" in e) for e in f[0]] for f in frames],
+                             [[(1.0, True)], [(2.0, True)], [(2.0, False)], [], [(2.0, True)]])
+            self.assertEqual([f[1] for f in frames], [[]] * 5)
+
+    def test_a_buttons_own_colour(self):
+        """DefineButtonCxform (23): over the characters of all states of a DefineButton, which has no colours of its own"""
+        bits = fx.Bits()  # a CXFORM: no alpha
+        bits.write(1, 1)
+        bits.write(1, 1)
+        bits.write(10, 4)
+        for v in (128, 256, 256, 0, 64, 0):
+            bits.signed(v, 10)
+        rgb = bits.bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            swf = Path(tmp) / "t.swf"
+            swf.write_bytes(fx.swf([fx.shape_tag(32, 1, (0, 0, 400, 400)), fx.button(3, [(9, 1, 1, fx.matrix())]),
+                                    fx.tag(23, struct.pack("<H", 3) + rgb),
+                                    fx.place2(3, 1, fx.matrix()), fx.show_frame()]))
+            export_timeline.export(swf, Path(tmp) / "out", warn=self.fail)
+            button = read_timeline(Path(tmp) / "out" / "timeline.bin")[2][3][1]
+            states = [button.entries() for _ in range(4)]
+            self.assertEqual([len(s) for s in states], [1, 0, 0, 1])
+            for s in (states[0], states[3]):
+                self.assertEqual(s[0]["cx"], (0.5, 1.0, 1.0, 1.0, 0.0, 64.0, 0.0, 0.0))
 
     def test_scenes_of_the_main_timeline(self):
         # two scenes, the second from frame 2 on; frame offsets are EncodedU32 numbers (200 takes two bytes)

@@ -53,6 +53,7 @@ entries: u16 count, then:
   flags & 2: utf instance name, utf property name (as the translator names it)
   flags & 4: u16 clip depth (the entry masks the entries above it up to this depth)
   flags & 8: u8 blend mode (PlaceObject3's number: 3 multiply, 4 screen, 8 add, ...)
+  flags & 16: hidden (PlaceObject3's visible field is 0): the instance is there with visible = false
 ```
 
 A timeline's frame holds only what changed since the frame before: its entries are the placements that are new or

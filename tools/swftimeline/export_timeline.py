@@ -225,7 +225,9 @@ class Swf:
         out = []
         for bit in (1, 2, 4, 8):
             recs = sorted((r for r in self.m.buttons[char] if r[0] & bit), key=lambda r: r[2])
-            out.append([display.Placed(ch, depth, matrix, cx, placed_frame=1) for _s, ch, depth, matrix, cx in recs])
+            over = self.m.button_cx.get(char, display.IDENTITY_CX)  # DefineButtonCxform
+            out.append([display.Placed(ch, depth, matrix, display.combine_cx(over, cx), placed_frame=1)
+                        for _s, ch, depth, matrix, cx in recs])
         return out
 
     # ---- what is reached, and how large
@@ -521,7 +523,7 @@ def entries(items, base=0, renamed=None):
         a, b, c, d, tx, ty = it.matrix
         rm, gm, bm, am, ra, ga, ba, aa = it.cxform
         plain = (rm, gm, bm, am) == (1, 1, 1, 1) and (ra, ga, ba, aa) == (0, 0, 0, 0)
-        flags = (0 if plain else 1) | (2 if it.name else 0) | (4 if it.clip_depth else 0) | (8 if it.blend > 1 else 0)
+        flags = (0 if plain else 1) | (2 if it.name else 0) | (4 if it.clip_depth else 0) | (8 if it.blend > 1 else 0) | (0 if it.visible else 16)
         out += struct.pack(">3H6fB", it.depth, it.char + base, it.placed_frame, a, b, c, d, tx / 20.0, ty / 20.0, flags)
         if flags & 1:
             out += struct.pack(">8f", rm, gm, bm, am, ra, ga, ba, aa)
@@ -536,8 +538,8 @@ def entries(items, base=0, renamed=None):
 
 def _same(a, b):
     """two placements of one depth that the program need not tell apart"""
-    return (a.char, a.placed_frame, tuple(a.matrix), tuple(a.cxform), a.name, a.clip_depth, a.blend) == \
-           (b.char, b.placed_frame, tuple(b.matrix), tuple(b.cxform), b.name, b.clip_depth, b.blend)
+    return (a.char, a.placed_frame, tuple(a.matrix), tuple(a.cxform), a.name, a.clip_depth, a.blend, a.visible) == \
+           (b.char, b.placed_frame, tuple(b.matrix), tuple(b.cxform), b.name, b.clip_depth, b.blend, b.visible)
 
 
 def frames(states, base=0, renamed=None):

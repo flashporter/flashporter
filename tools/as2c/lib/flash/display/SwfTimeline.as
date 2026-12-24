@@ -303,6 +303,8 @@ package flash.display
 				o.setOwnColorTransform(e.color);
 			if (e.blend > 0)
 				o.blendMode = BLEND_MODES[e.blend];
+			if (e.hidden)
+				o.visible = false;
 		}
 
 		public static function moveOn(o:DisplayObject, before:SwfPlace, e:SwfPlace):void
@@ -316,6 +318,8 @@ package flash.display
 				o.setOwnColorTransform(c);
 			if (e.blend != before.blend)
 				o.blendMode = BLEND_MODES[e.blend];
+			if (e.hidden != before.hidden)
+				o.visible = !e.hidden;
 		}
 
 		// (they were compared as texts: 16 numbers written out for every object that fades, a few milliseconds a frame)
@@ -536,6 +540,7 @@ package flash.display
 					e.clipDepth = data.readUnsignedShort();
 				if (flags & 8)
 					e.blend = data.readUnsignedByte();
+				e.hidden = (flags & 16) != 0;
 				out.push(e);
 			}
 			return out;
