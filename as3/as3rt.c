@@ -472,6 +472,8 @@ static inline int small_num_of(const char *s)
 	return v * SMALL_NUM_SIZE == off ? (int)v : -1;
 }
 
+const char *(*as3_num_text)(Number n) = NULL;
+
 const char *as3_num_str(Number n)
 {
 	/* Number.prototype.toString (ECMA-262 9.8.1): the shortest digits that read back as the same double,
@@ -491,6 +493,12 @@ const char *as3_num_str(Number n)
 	}
 	if (n == 0) {
 		return "0";
+	}
+	if (as3_num_text != NULL) {
+		const char *text = as3_num_text(n);
+		if (text != NULL) {
+			return text;
+		}
 	}
 	/* a whole number below 2^53 is just its digits (what the search below finds, up to 17 snprintf calls) */
 	if (n == as3_floor(n) && fabs(n) < 9007199254740992.0) {

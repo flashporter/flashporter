@@ -257,6 +257,8 @@ enum { AS3_HINT_NONE = 0, AS3_HINT_NUMBER = 1, AS3_HINT_STRING = 2 };
 extern Any (*as3_dict_to_primitive)(Any object, int hint);
 /* an AS2 value as SharedObject writes it (avm1.c); NULL: a movie of AS3, whose values are written as they are */
 extern Any (*as3_saved_form)(Any value);
+/* a number's text where it is not ActionScript 3's (as3/avm1_number.inc); NULL from it: the same as there */
+extern const char *(*as3_num_text)(Number n);
 Number as3_obj_num(const void *object);       /* Number(object): its valueOf(), else its string as a number */
 Number as3_str_num(const char *s);            /* Number(s) */
 Number as3_parseFloat(const char *s);         /* parseFloat(s): the number at the start of s, NaN when none */

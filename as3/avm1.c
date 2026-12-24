@@ -64,6 +64,8 @@ typedef struct Avm1Timeline {
 } Avm1Timeline;
 
 static Avm1 *activeVm = NULL;
+
+#include "avm1_number.inc"
 int Avm1_swfVersion = 0;
 static void activate_up(Avm1Timeline *t);
 static void timeline_set_playing(Avm1Timeline *t, bool play);
@@ -1460,6 +1462,7 @@ Avm1 *Avm1_new(void)
 	Avm1 *vm = as3_alloc(sizeof *vm);
 	as3_dict_to_primitive = avm1_to_primitive;
 	as3_saved_form = avm1_saved_form;
+	as3_num_text = avm1_num_str;
 	AS3_STORE_WB(As3List *, vm->stack, List_new());
 	/* Widen out of compact int16 mode and reserve 64 slots once so frame slices reuse it. */
 	List_push(vm->stack, any_str(""));
