@@ -1,0 +1,12 @@
+parent as hitArea true
+root as hitArea true
+parent as hitTestState true kept in true
+each other's true true
+frame 1
+inner.hitTestPoint false true
+button.hitTestPoint true false true false
+hitTestObject true true false
+button bounds (x=220, y=0, w=30, h=30) holder bounds (x=220, y=0, w=100, h=100)
+under 2 1
+a.hitTestPoint true false
+frame 2

@@ -1,0 +1,87 @@
+scaled size 40 30.15 (x=0, y=0, w=20, h=10.05)
+width set at zero scale 30
+rotated size 20 104.2 62.4
+rotated size -20 104.25 62.4
+half-twip edges 0 0.1
+overflow width -107374182.4 -107374182.4
+overflow transformed width -107374182.4
+format null null null null null null null null null null null null null null null null null null block
+format2 Verdana 14 16711680 true false true http://x _blank center 1 2 3 4
+format3 13 -1 -4 1.5
+align ArgumentError 2008
+display ok null
+nulls null null null
+field 100 100 true 0 false 0 false 16777215 false false dynamic false none true 0 0 false false normal pixel 0 0 null 1 1 1 0
+default Times New Roman 12 0 false false false   left 0 0 0 0 0 0 false false
+html empty 
+html <P ALIGN="LEFT"><FONT FACE="Times New Roman" SIZE="12" COLOR="#000000" LETTERSPACING="0" KERNING="0">abc</FONT></P>
+got Times New Roman 12 0 false left 0
+textColor 3368601 3368601 3368601
+after set true 20 false <P ALIGN="LEFT"><FONT FACE="Times New Roman" SIZE="20" COLOR="#336699" LETTERSPACING="0" KERNING="0"><B>abc</B></FONT></P>
+append abcde true true true
+empty face true Courier Courier
+antialias controls 0.12345679104328156 0.12345679104328156
+antialias controls 400 200
+antialias controls -400 -200
+antialias controls NaN NaN
+font color abc 123456
+font color #g 123456
+font color #0 0
+font color #123456789abcdefa bcdefa
+font color #  -ff ffff01
+font color #0xf 0
+font color #aBq ab
+HTML font size 1.9 1
+HTML font size  +3 3
+HTML font size + 3 20
+HTML font size +003x 23
+HTML font size 0x15 1
+HTML font size 128 127
+HTML font size 2147483654 6
+HTML font size 99999999999999999999999 127
+get range 0 -1,-1 null
+set range 0 -1,-1 ok
+get range 0 0,0 2006
+set range 0 0,0 2006
+get range 0 1,1 2006
+set range 0 1,1 2006
+get range 0 0,1 2006
+set range 0 0,1 2006
+get range 0 3,3 2006
+set range 0 3,3 2006
+get range 0 -1,0 2006
+set range 0 -1,0 2006
+get range 0 0,-1 2006
+set range 0 0,-1 2006
+get range 3 -1,-1 12
+set range 3 -1,-1 ok
+get range 3 0,0 2006
+set range 3 0,0 2006
+get range 3 1,1 null
+set range 3 1,1 ok
+get range 3 0,1 18
+set range 3 0,1 ok
+get range 3 3,3 2006
+set range 3 3,3 2006
+get range 3 -1,0 2006
+set range 3 -1,0 2006
+get range 3 0,-1 18
+set range 3 0,-1 ok
+single-character ranges 10 20 30
+single-character replacement 10 40 30
+dtf Courier 10 65280 <P ALIGN="LEFT"><FONT FACE="Courier" SIZE="10" COLOR="#00FF00" LETTERSPACING="0" KERNING="0">hi</FONT></P>
+set html bold rednextpara&< 18 <P ALIGN="LEFT"><FONT FACE="Courier" SIZE="10" COLOR="#00FF00" LETTERSPACING="0" KERNING="0"><B>bo</B>ld <FONT SIZE="20" COLOR="#FF0000">red<FONT SIZE="10" COLOR="#00FF00">nextpara&amp;&lt;</FONT></FONT></FONT></P>
+multi html one|two|
+newlines a|b|c 5
+type ArgumentError 2008
+autoSize ArgumentError 2008
+antiAliasType ok normal
+gridFitType ok none
+set input true 1193046 true 11259375 true true left false
+rich one|two itund link|dot| <P ALIGN="CENTER"><FONT FACE="Times New Roman" SIZE="12" COLOR="#000000" LETTERSPACING="0" KERNING="0">one</FONT></P><TEXTFORMAT INDENT="3" LEADING="4"><P ALIGN="LEFT"><FONT FACE="Times New Roman" SIZE="12" COLOR="#000000" LETTERSPACING="0" KERNING="0">two <I>it</I><U>und</U> <A HREF="http://a" TARGET="_self"><B><I>link</I></B></A></FONT></P></TEXTFORMAT><LI><FONT FACE="Times New Roman" SIZE="12" COLOR="#000000" LETTERSPACING="0" KERNING="0">dot</FONT></LI>
+partial <TEXTFORMAT LEFTMARGIN="5"><P ALIGN="CENTER"><FONT FACE="Times New Roman" SIZE="12" COLOR="#000000" LETTERSPACING="0" KERNING="0"><A HREF="u" TARGET=""><I><U>on</U></I></A>e</FONT></P></TEXTFORMAT><TEXTFORMAT INDENT="3" LEADING="4"><P ALIGN="LEFT"><FONT FACE="Times New Roman" SIZE="12" COLOR="#000000" LETTERSPACING="0" KERNING="0">two <I>it</I><U>und</U> <A HREF="http://a" TARGET="_self"><B><I>link</I></B></A></FONT></P></TEXTFORMAT><LI><FONT FACE="Times New Roman" SIZE="12" COLOR="#000000" LETTERSPACING="0" KERNING="0">dot</FONT></LI>
+mixed null null null
+reverse RangeError 2006
+past RangeError 2006
+null fmt TypeError 2007
+null text TypeError 2007

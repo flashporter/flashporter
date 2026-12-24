@@ -1,0 +1,18 @@
+normal 3.95 0 0
+normal 4 17 17
+normal 6 17 17
+scale 0.5 9
+scale 2 34
+normal 12 17 17
+scale 0.5 9
+scale 2 34
+normal 30 17 17
+advanced 3.95 0 0
+advanced 4 7 7
+advanced 6 9 9
+scale 0.5 5
+scale 2 18
+advanced 12 15 15
+scale 0.5 8
+scale 2 30
+advanced 30 17 17

@@ -1,0 +1,49 @@
+probe 1,1 010000000 010000000 "b" "b\n"
+probe 1,2 010000000 010000000 "b" "b\n"
+probe 2,1 001000000 001000000 "W" "W"
+probe -1,-1 100000000 100000000 "a" "a"
+probe 9,9 000000001 000000001 "Σ" "Σ"
+probe 99,100 000000001 000000001 "Σ" "Σ"
+probe 8,9 000000001 000000001 "Σ" "Σ"
+probe 0,9 111111111 111111111 "abWcabÉİΣ" "ab\nWc\nab\nÉİΣ"
+probe 0,1 100000000 100000000 "a" "a"
+probe 1,3 011000000 011000000 "bW" "b\nW"
+probe 2,5 001110000 001110000 "Wca" "Wc\na"
+probe 2,6 001111000 001111000 "Wcab" "Wc\nab"
+probe 1,6 011111000 011111000 "bWcab" "b\nWc\nab"
+a 011110000 011110000 "bWca" "b\nWc\na"
+b 011110000 011110000 "bWca" "b\nWc\na"
+b one clear 011010000 011010000 "bWa" "b\nW\na"
+a observes 011010000 011010000 "bWa" "b\nW\na"
+any 0,0 false
+any 1,1 true
+any 1,2 true
+any 5,5 false
+any 2,1 true
+any -1,0 false
+any 99,99 false
+edited 111000000 111000000 "abW" "ab\nW"
+fresh 000000000 000000000 "" ""
+after fresh 000000000 000000000 "" ""
+final 100100001 100100001 "acΣ" "ac\nΣ"
+final range 0,3 true
+final range 1,3 false
+final range 1,4 true
+final range 9,9 true
+final range -2,0 true
+final range 4,8 false
+final range 4,9 true
+child moved 000000001 00001 "Σ" "Σ"
+new parent 0100 0100 "b" "b\n"
+parent removed 0000  "" ""
+parent returned 0100 0100 "b" "b\n"
+fresh offstage 0000 0000 "" ""
+child returned 001000001 001000001 "WΣ" "W\nΣ"
+old parent 0000  "" ""
+normal cells ff55cc99 ff55cc99
+tinted child ff55cc99 ff55cc99
+tinted parent ff55cc99 ff55cc99
+zero alpha 0 0
+negative alpha offset ff55cc99 ff55cc99
+selected mask ffff0000 ffff0000
+cleared mask 0 0

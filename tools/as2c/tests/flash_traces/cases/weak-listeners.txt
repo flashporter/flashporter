@@ -1,0 +1,5 @@
+weak listener true true
+weak listener removed false false
+5, heldClosure 5, heldMethod 5, removed 0, strongClosure 5, strongMethod 5, strongThenWeak 5, weakClosure 5, weakMethod 5, weakThenStrong 5
+15, heldClosure 10, heldMethod 15, removed 0, strongClosure 15, strongMethod 15, strongThenWeak 15, weakClosure 10, weakMethod 10, weakThenStrong 10
+30, heldClosure 10, heldMethod 30, removed 0, strongClosure 30, strongMethod 30, strongThenWeak 30, weakClosure 10, weakMethod 10, weakThenStrong 10
