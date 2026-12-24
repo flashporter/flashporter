@@ -3671,6 +3671,7 @@
     "drawPath": "method",
     "drawRect": "method",
     "drawRoundRect": "method",
+    "drawRoundRectComplex": "method",
     "drawTriangles": "method",
     "endFill": "method",
     "hasPaths": "method",
@@ -3684,7 +3685,8 @@
    },
    "status": "implemented",
    "tests": [
-    "T_GraphicsData"
+    "T_GraphicsData",
+    "T_RoundRect"
    ],
    "where": [
     "tools/as2c/lib/flash/display/Graphics.as"

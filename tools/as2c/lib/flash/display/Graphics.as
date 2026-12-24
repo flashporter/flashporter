@@ -281,10 +281,16 @@ package flash.display
 		public function curveTo(controlX:Number, controlY:Number, anchorX:Number, anchorY:Number):void
 		{
 			_version++;
+			curveIn(8, controlX, controlY, anchorX, anchorY);
+		}
+
+		// a quadratic curve as so many straight pieces
+		private function curveIn(pieces:int, controlX:Number, controlY:Number, anchorX:Number, anchorY:Number):void
+		{
 			start();
 			var x0:Number = _x, y0:Number = _y;
-			for (var i:int = 1; i <= 8; i++) {
-				var t:Number = i / 8, u:Number = 1 - t;
+			for (var i:int = 1; i <= pieces; i++) {
+				var t:Number = i / pieces, u:Number = 1 - t;
 				_points.push(u * u * x0 + 2 * u * t * controlX + t * t * anchorX, u * u * y0 + 2 * u * t * controlY + t * t * anchorY);
 			}
 			_x = anchorX;
@@ -325,15 +331,46 @@ package flash.display
 				drawRect(x, y, width, height);
 				return;
 			}
-			moveTo(x + rx, y);
-			lineTo(x + width - rx, y);
-			curveTo(x + width, y, x + width, y + ry);
-			lineTo(x + width, y + height - ry);
-			curveTo(x + width, y + height, x + width - rx, y + height);
-			lineTo(x + rx, y + height);
-			curveTo(x, y + height, x, y + height - ry);
-			lineTo(x, y + ry);
-			curveTo(x, y, x + rx, y);
+			roundCorners(x, y, x + width, y + height, rx, ry, rx, ry, rx, ry, rx, ry);
+		}
+
+		// each corner with a radius of its own. The path and the two numbers below are OpenFL's (openfl.display.Graphics, MIT,
+		// docs/OPENFL_LICENSE.txt); they are those of mx.utils.GraphicsUtil too
+		public function drawRoundRectComplex(x:Number, y:Number, width:Number, height:Number, topLeftRadius:Number, topRightRadius:Number,
+			bottomLeftRadius:Number, bottomRightRadius:Number):void
+		{
+			_version++;
+			if (width <= 0 || height <= 0)
+				return;
+			var most:Number = 2 * Math.min(width, height);
+			var tl:Number = Math.min(topLeftRadius, most), tr:Number = Math.min(topRightRadius, most);
+			var bl:Number = Math.min(bottomLeftRadius, most), br:Number = Math.min(bottomRightRadius, most);
+			roundCorners(x, y, x + width, y + height, tl, tl, tr, tr, bl, bl, br, br);
+		}
+
+		// a corner is two curves that meet at 45 degrees, as in Flash: one curve alone lies up to 6 % of the radius outside the circle
+		private static const CORNER_ANCHOR:Number = 1 - Math.SQRT1_2;       // 1 - sin 45
+		private static const CORNER_CONTROL:Number = 2 - Math.SQRT2;        // 1 - tan 22.5
+
+		private function roundCorners(l:Number, t:Number, r:Number, b:Number, tlx:Number, tly:Number, trx:Number, try_:Number,
+			blx:Number, bly:Number, brx:Number, bry:Number):void
+		{
+			var a:Number = CORNER_ANCHOR, c:Number = CORNER_CONTROL;
+			// (four pieces for an eighth of a circle are within 0.15 pixels of it up to this radius: as many as the one curve had)
+			var n:int = Math.max(tlx, tly, trx, try_, blx, bly, brx, bry) <= 32 ? 4 : 8;
+			moveTo(r, b - bry);
+			curveIn(n, r, b - bry * c, r - brx * a, b - bry * a);
+			curveIn(n, r - brx * c, b, r - brx, b);
+			lineTo(l + blx, b);
+			curveIn(n, l + blx * c, b, l + blx * a, b - bly * a);
+			curveIn(n, l, b - bly * c, l, b - bly);
+			lineTo(l, t + tly);
+			curveIn(n, l, t + tly * c, l + tlx * a, t + tly * a);
+			curveIn(n, l + tlx * c, t, l + tlx, t);
+			lineTo(r - trx, t);
+			curveIn(n, r - trx * c, t, r - trx * a, t + try_ * a);
+			curveIn(n, r, t + try_ * c, r, t + try_);
+			lineTo(r, b - bry);
 		}
 
 		public function drawCircle(x:Number, y:Number, radius:Number):void
