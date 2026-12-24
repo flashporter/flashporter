@@ -399,27 +399,27 @@ static void host_objects(Avm1 *vm)
 	Avm1_setStage(vm, 550, 400);
 }
 
-/* MovieClipLoader: nothing can be loaded, and its listeners hear so (a movie that waits for the answer goes on) */
-static Any loader_fail(Avm1 *vm, Any thisArg, int argc, const Any *args)
+/* MovieClipLoader: the listeners hear how a load went (a movie that waits for the answer goes on) */
+static void loader_tell(Avm1 *vm, Any loader, const char *event, int argc, const Any *told)
 {
-	Any told[] = {argc > 0 ? args[0] : ANY_UNDEF, any_str("URLNotFound"), any_num(404)}, out;
-	As3List *list = listeners_of(thisArg, false);
+	Any out;
+	As3List *list = listeners_of(loader, false);
 	uint32_t n = list != NULL ? list->length : 0;
 	for (uint32_t i = 0; i <= n; i++) { /* (itself first: a new MovieClipLoader listens to itself) */
-		Any who = i == 0 ? thisArg : i - 1 < list->length ? LIST_AT(list, i - 1) : ANY_NULL;
-		Any fn = who.tag == ANY_T_OBJ ? obj_get(who, "onLoadError") : ANY_UNDEF;
+		Any who = i == 0 ? loader : i - 1 < list->length ? LIST_AT(list, i - 1) : ANY_NULL;
+		Any fn = who.tag == ANY_T_OBJ ? obj_get(who, event) : ANY_UNDEF;
 		if (is_function(fn)) {
-			call_value(vm, fn, who, 3, told, &out);
+			call_value(vm, fn, who, argc, told, &out);
 		}
 	}
-	return ANY_UNDEF;
 }
 
-static Any loader_loadClip(Avm1 *vm, Any thisArg, int argc, const Any *args)
+/* the address is not one of a SWF translated with the game (avm1_load.inc loader_loadClip) */
+static Any loader_fail(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
-	Any later[] = {thisArg, any_str("@fail"), any_num(100), argc > 1 ? args[1] : ANY_UNDEF};
-	timer_add(vm, 4, later, true);
-	return any_bool(true);
+	Any told[] = {argc > 0 ? args[0] : ANY_UNDEF, any_str("URLNotFound"), any_num(404)};
+	loader_tell(vm, thisArg, "onLoadError", 3, told);
+	return ANY_UNDEF;
 }
 
 static void host_class(Avm1 *vm, const char *name, As3Dict *proto)
@@ -453,8 +453,8 @@ static void host_globals(Avm1 *vm)
 	host_class(vm, "LoadVars", vars);
 	As3Dict *loader = Dict_new();
 	Dict_set(loader, any_str("loadClip"), make_native("loadClip", loader_loadClip));
-	Dict_set(loader, any_str("unloadClip"), make_native("unloadClip", host_nothing));
-	Dict_set(loader, any_str("getProgress"), make_native("getProgress", host_nothing));
+	Dict_set(loader, any_str("unloadClip"), make_native("unloadClip", loader_unloadClip));
+	Dict_set(loader, any_str("getProgress"), make_native("getProgress", loader_getProgress));
 	Dict_set(loader, any_str("@fail"), make_native("@fail", loader_fail));
 	Dict_set(loader, any_str("addListener"), make_native("addListener", host_addListener));
 	Dict_set(loader, any_str("removeListener"), make_native("removeListener", host_removeListener));

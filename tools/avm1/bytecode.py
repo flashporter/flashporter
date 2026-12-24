@@ -155,6 +155,20 @@ def _nested(a, data, errors, depth):
     return acts
 
 
+def _whole_pool(data, at, end, n):
+    """the n strings of a constant pool that go on after the length its action says (5 Minutes to Kill: 246 bytes said, 324 used;
+    Flash reads on), and where they end; None when what follows is no text: loaders of hacked games cut theirs on purpose.
+    as3/avm1.c whole_pool is the same"""
+    out = []
+    for _ in range(n):
+        stop = data.find(b"\0", at, end)
+        if stop < 0 or any(c < 32 and c not in (9, 10, 13) for c in data[at:stop]):
+            return None
+        out.append(data[at:stop].decode("utf-8", "replace"))
+        at = stop + 1
+    return out, at
+
+
 def _parse(a, h, r, depth, errors):
     """the payload of a in h (the declared part); nested code from r (after it).
     r is left after everything the action takes."""
@@ -196,6 +210,11 @@ def _parse(a, h, r, depth, errors):
                 for _ in range(n):
                     strings.append(h.cstr())
             except DecodeError as e:
+                whole = _whole_pool(h.data, a.offset + 5, r.end, n)
+                if whole is not None:
+                    strings[:], a.end = whole
+                    a.parsed["trailing"] = 0
+                    return
                 a.parsed["poolMissing"] = n - len(strings)
                 raise DecodeError("%d of %d strings, then %s" % (len(strings), n, e)) from None
             a.parsed["trailing"] = h.left()

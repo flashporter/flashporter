@@ -70,3 +70,32 @@ def write(folder):
     path.write_bytes(data[:frame_count] + struct.pack("<H", 6) + data[frame_count + 2:])
     subprocess.run([sys.executable, str(TOOLS / "avm1/avm1c.py"), str(path), "--native", "--out", str(folder / "actions.inc")],
                    check=True)
+    write_loaded(folder)
+
+
+def write_loaded(folder):
+    """a SWF that a game loads (check_avm1_loads), through avm1c.py --load as tools/port.py does it. _global.log gets a letter from
+    each of its scripts: i its DoInitAction, 1 and 2 its frames, k its sprite 7 (which holds the shape 3; the game's 7 is another
+    one). Frame 1 also attaches "part", sprite 7 by its name in this SWF, and sets own = 5"""
+    def log(letter):
+        at = a.push("_global") + a.op("getVariable") + a.push("log")
+        return at + at + a.op("getMember") + a.push(letter) + a.op("add2") + a.op("setMember")
+
+    def script(*parts):
+        return fx.tag(12, b"".join(parts) + a.op("end"))
+
+    # attachMovie("part", "att", 5): the arguments are pushed last first
+    attach = a.push(5, "att", "part", 3, "this") + a.op("getVariable") + a.push("attachMovie") + a.op("callMethod") + a.op("pop")
+    exports = fx.tag(56, struct.pack("<HH", 1, 7) + b"part\0")
+    data = fx.swf([fx.shape_tag(32, 3, (0, 0, 400, 400)),
+                   fx.sprite(7, [fx.place2(3, 1, fx.matrix()), script(log("k")), fx.show_frame()]), exports,
+                   fx.tag(59, struct.pack("<H", 7) + log("i") + a.op("end")), fx.place2(7, 1, fx.matrix(tx=200)),
+                   script(log("1"), attach, a.push("own", 5) + a.op("setVariable")), fx.show_frame(),
+                   script(log("2"), a.op("stop")), fx.show_frame()])
+    path = folder / "loaded.swf"
+    path.write_bytes(data)
+    gen = folder / "game" / "gen"
+    subprocess.run([sys.executable, str(TOOLS / "avm1/avm1c.py"), str(path), "--load", "1", "parts/loaded.swf", "_swf/movies/loaded/",
+                    "--out", str(gen / "movie_load1.c")], check=True)
+    (gen / "movie_loads.c").write_text('#include "avm1.h"\nextern const Avm1Load avm1_load_1;\n'
+                                       "const Avm1Load *const avm1_loads[] = {&avm1_load_1};\nconst int avm1_loadCount = 1;\n", encoding="utf-8")

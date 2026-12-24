@@ -15,6 +15,7 @@ import math
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 from bytecode import DecodeError, Reader, decode_block, walk
 
@@ -53,6 +54,7 @@ class Timeline:
     events: dict = field(default_factory=dict)  # place index -> [(flags, key or 0, action bytes)]
     filters: dict = field(default_factory=dict)  # place index -> [(kind, color, color2, p8, matrix, flags)]
     sounds: list = field(default_factory=list)  # [(frame, sound_id, flags, loops)]
+    levels: dict = field(default_factory=dict)  # sound index -> its envelope [(44100ths of a second, left, right)], 32768: full
     stream_codec: object = None
     stream_start: int = 0
     stream_blocks: list = field(default_factory=list)
@@ -189,6 +191,38 @@ def _f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
+def jpeg_and_alpha(code, body):
+    """DefineBitsJPEG3 (35) or DefineBitsJPEG4 (90: a deblocking strength before the image, which only Flash's own decoder
+    uses) -> (the image as it is in the tag, its alpha: a byte a pixel). b"" for the alpha when the tag has none: an opaque
+    picture (a PNG or GIF there has its own)"""
+    import zlib
+    r = Reader(body)
+    r.u16()
+    size = r.u32()
+    if code == 90:
+        r.u16()
+    image = r.take(size)
+    rest = r.take(r.left())
+    return image, zlib.decompress(rest) if rest else b""
+
+
+def jpeg3_straight(rgba):
+    """DefineBitsJPEG3's colours are premultiplied by its alpha; a PNG keeps them straight.
+
+    Each colour is first clamped to its alpha, as Flash Player does for JPEG3 files whose colours
+    are not premultiplied (Ruffle, render/src/utils.rs decode_jpeg), then divided by the alpha with
+    FFDec's arithmetic for JPEG3, floor(c * 255.0 / a) (DefineBitsJPEG3Tag.getImage): c * 255 // a
+    is the same number. An alpha of 0 gives colour 0, as the clamp does in Flash (FFDec writes 255
+    there for a colour above 0; the pixel is invisible either way)."""
+    out = bytearray(rgba)
+    for i in range(0, len(out), 4):
+        a = out[i + 3]
+        if a < 255:
+            for k in range(3):
+                out[i + k] = min(out[i + k], a) * 255 // a if a else 0
+    return bytes(out)
+
+
 def unpremultiply(rgba):
     """DefineBitsLossless2 keeps its colours multiplied by alpha; a PNG (and a straight-alpha drawing) keeps them
     straight. FFDec's arithmetic in Java floats, `(int) (c * (255f / a))`, as tools/as3export/embeds.py, so an
@@ -291,6 +325,54 @@ def read_filters(r):
 
 
 skip_filters = read_filters
+
+
+class Filter(NamedTuple):
+    """one filter of a placement, its numbers in the order flash.filters' constructors take them (filter_list)"""
+    kind: int        # 0 shadow, 1 blur, 2 glow, 3 bevel, 4 gradient glow, 5 convolution, 6 colour matrix, 7 gradient bevel
+    numbers: tuple   # 0, 3, 4, 7: distance, angle (degrees), blur x, blur y, strength; 1: blur x, blur y; 2: those and the
+    #                  strength; 5: columns, rows, divisor, bias, the matrix; 6: the 20 of the matrix
+    colors: tuple = ()  # ((0xRRGGBB, alpha 0..1, ratio 0..255), ...); 3: the highlight, then the shadow
+    quality: int = 0
+    flags: int = 0   # 1 inner, 2 knockout, 4 the object itself is not shown, 8 on top; 5: 1 clamp, 2 keep the alpha
+
+
+def filter_list(r):
+    """a FILTERLIST -> (Filter, ...): all eight kinds (read_filters above gives the AVM1 packer five of them)"""
+    def color(ratio=0):
+        rgb, alpha = _read_rgba(r)
+        return rgb, alpha, ratio
+
+    def shape(kind, colors, passes):
+        bx, by = _read_fixed16(r), _read_fixed16(r)
+        numbers = (bx, by) if kind == 2 else (math.degrees(_read_fixed16(r)), _read_fixed16(r), bx, by)
+        numbers = numbers if kind == 2 else (numbers[1], numbers[0], bx, by)
+        strength, f = _read_fixed8(r), r.u8()
+        flags = (1 if f & 0x80 else 0) | (2 if f & 0x40 else 0) | (0 if f & 0x20 else 4) | (8 if passes == 15 and f & 0x10 else 0)
+        return Filter(kind, (*numbers, strength), colors, f & passes, flags)
+    out = []
+    for _ in range(r.u8()):
+        kind = r.u8()
+        if kind in (0, 2):
+            out.append(shape(kind, (color(),), 31))
+        elif kind == 1:
+            out.append(Filter(1, (_read_fixed16(r), _read_fixed16(r)), quality=r.u8() >> 3))
+        elif kind == 3:
+            shadow = color()
+            out.append(shape(3, (color(), shadow), 15))
+        elif kind in (4, 7):
+            stops = [color() for _ in range(r.u8())]
+            out.append(shape(kind, tuple((rgb, alpha, r.u8()) for rgb, alpha, _ in stops), 15))
+        elif kind == 5:
+            w, h = r.u8(), r.u8()
+            numbers = struct.unpack("<%df" % (2 + w * h), r.take(8 + 4 * w * h))
+            c, f = color(), r.u8()
+            out.append(Filter(5, (w, h, *numbers), (c,), 0, (1 if f & 2 else 0) | (2 if f & 1 else 0)))
+        elif kind == 6:
+            out.append(Filter(6, struct.unpack("<20f", r.take(80))))
+        else:
+            raise DecodeError("unknown filter %d" % kind)
+    return tuple(out)
 
 
 def _clip_actions(r, version):
@@ -446,6 +528,11 @@ def _timeline(body, movie, place, version):
             at = 3 + (4 if info & 1 else 0) + (4 if info & 2 else 0)
             loops = struct.unpack_from("<H", b, at)[0] if info & 4 and len(b) >= at + 2 else 1
             flags = (1 if info & 0x20 else 0) | (2 if info & 0x10 else 0)
+            at += 2 if info & 4 else 0
+            if info & 8 and len(b) > at:  # HasEnvelope
+                levels = [struct.unpack_from("<IHH", b, p) for p in range(at + 1, min(at + 1 + 8 * b[at], len(b) - 7), 8)]
+                if levels:
+                    tl.levels[len(tl.sounds)] = levels
             tl.sounds.append((len(tl.frames) + 1, sid, flags, max(1, loops)))
             frame.append(t)
         elif code in (18, 45) and len(b) >= 4:  # SoundStreamHead / SoundStreamHead2

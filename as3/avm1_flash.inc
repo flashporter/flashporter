@@ -489,6 +489,7 @@ static Any transform_put(Any thisArg, const char *name, int kind, int argc, cons
 	if (a[0].tag == ANY_T_OBJ && argc > 0 && is_dict(args[0])) {
 		a[2] = geom_list(args[0], kind);
 		flash_call("setOf", 3, a);
+		taken_by_script(Dict_gets(thisArg.u.p, "@clip"));
 	}
 	return ANY_UNDEF;
 }
@@ -504,6 +505,7 @@ GEOM_METHOD(transform_construct)
 	(void)vm;
 	if (argc > 0 && is_dict(args[0]) && is_dict(thisArg)) {
 		Dict_set(thisArg.u.p, any_str("@of"), display_of(args[0]));
+		Dict_set(thisArg.u.p, any_str("@clip"), args[0]);
 		avm1_everProperty = true;
 	}
 	return ANY_UNDEF;
@@ -602,6 +604,7 @@ static bool shown_get(Any clip, const char *name, Any *out)
 			Dict_set(out->u.p, any_str(PROTO), proto);
 		}
 		Dict_set(out->u.p, any_str("@of"), d);
+		Dict_set(out->u.p, any_str("@clip"), clip);
 		avm1_everProperty = true;
 	} else {
 		*out = dyn_get(d, name);
@@ -643,6 +646,7 @@ static bool shown_set(Any clip, const char *name, Any value)
 		for (int i = 0; of.tag == ANY_T_OBJ && i < 2; i++) {
 			Any ask[] = {of, any_str(parts[i])}, a[] = {d, any_str(parts[i]), flash_call("getOf", 2, ask)};
 			flash_call("setOf", 3, a);
+			taken_by_script(clip);
 		}
 		return of.tag == ANY_T_OBJ;
 	}
@@ -862,9 +866,9 @@ static void flash_clip_methods(As3Dict *proto)
 {
 	static const struct { const char *name; Avm1Native fn; } methods[] = {{"setMask", clip_setMask}, {"getSWFVersion", clip_swfVersion}, {"attachBitmap", clip_attachBitmap},
 		{"getInstanceAtDepth", clip_at_depth}, {"startDrag", clip_startDrag}, {"stopDrag", clip_stopDrag}, {"beginGradientFill", clip_beginGradientFill},
-		{"lineGradientStyle", clip_lineGradientStyle},
+		{"lineGradientStyle", clip_lineGradientStyle}, {"loadMovie", clip_loadMovie}, {"unloadMovie", clip_unloadMovie}, {"@load", clip_loadNow},
 		/* ADAPTATION: no network: what they ask for never comes, and the clip keeps what it has */
-		{"loadMovie", host_nothing}, {"unloadMovie", host_nothing}, {"loadVariables", host_nothing}, {"getURL", host_nothing}};
+		{"loadVariables", host_nothing}, {"getURL", host_nothing}};
 	for (unsigned i = 0; i < sizeof methods / sizeof *methods; i++) {
 		Dict_set(proto, any_str(methods[i].name), make_native(methods[i].name, methods[i].fn));
 	}
