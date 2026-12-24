@@ -76,6 +76,7 @@ static uint32_t finalCap, finalUsed;
 static bool inFinalizer;
 
 uint32_t as3_gc_finalSteps; /* as3.h */
+uint32_t as3_gc_lazyLooks; /* as3.h (outside GC_POOL: the address sanitizer's build links the check too) */
 static inline uint32_t final_hash(uintptr_t key)
 {
 	/* the high bits folded in: blocks a power of two apart differ only there (@final_spread) */
@@ -416,7 +417,6 @@ static uint32_t nurseryLazy; /* nursery chunks left to sweep by the last minor c
    the 6 286 million instructions of 2230 frames went into passing the same swept chunks (PC, 2026-12-24). As MicroPython's
    collector keeps the place before which nothing is free (gc_last_free_atb_index) */
 static uint32_t lazyFrom, lazyFromCls[64];
-uint32_t as3_gc_lazyLooks; /* as3.h */
 static void chunk_gone(uint32_t ci);
 static void nursery_sweep_chunk(struct Chunk *c);
 static void nursery_sweep_cls(int cls);
