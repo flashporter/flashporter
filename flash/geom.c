@@ -162,7 +162,10 @@ void ColorTransform_concat(ColorTransform *t, const ColorTransform *s)
 
 uint32_t ColorTransform_get_color(const ColorTransform *t)
 {
-	return ((uint32_t)t->redOffset & 255) << 16 | ((uint32_t)t->greenOffset & 255) << 8 | ((uint32_t)t->blueOffset & 255);
+	/* the offsets as whole numbers, not cut to 8 bits: one below 0 reaches into the bits above it, as in Flash (OpenFL's
+	   test_color, which Adobe AIR runs as well: offsets -255, 5, 255 are 0xFF0105FF) */
+	return AS3_UINT(t->redOffset) << 16 | AS3_UINT(t->greenOffset) << 8 |
+		AS3_UINT(t->blueOffset);
 }
 
 /* color = c: the multipliers become 0, the offsets the colour (Flash) */

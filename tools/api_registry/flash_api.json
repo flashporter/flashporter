@@ -370,6 +370,7 @@
    "tests": [
     "T_BitmapView",
     "T_BlendModes",
+    "T_ColorTransformColor",
     "T_DynBitmapData",
     "T_Geom",
     "T_LazyBitmap",
