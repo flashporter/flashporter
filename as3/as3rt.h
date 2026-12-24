@@ -133,6 +133,23 @@ static inline Any as3_wb_any(Any a)
 {
 	return as3_wb_any_at(NULL, a);
 }
+/* the barrier for l->items[i] = a: the block written is known (the items' own, or the list's), so its header says what the
+   barrier has to do (as3.h as3_store_field) */
+struct As3List; /* declared here: a struct named first in a parameter list is another type to GCC */
+void as3_list_stored(const struct As3List *l, const void *slot, const void *p);
+static inline Any as3_wb_any_list(const struct As3List *l, const void *slot, Any a)
+{
+#ifdef AS3_GC_PROBE
+	(void)l;
+	return as3_wb_any_at(slot, a);
+#else
+	if (a.tag >= ANY_T_STR && a.u.p != NULL &&
+		(as3_gc_marking || (as3_gc_remembering && (uintptr_t)slot - as3_gc_newStart >= as3_gc_newSize))) {
+		as3_list_stored(l, slot, a.u.p);
+	}
+	return a;
+#endif
+}
 /* field = value with the barrier and the place noted (the nursery); each evaluated once */
 static inline Any as3_store_wb_any(Any *slot, Any value)
 {
@@ -151,7 +168,6 @@ static inline AnyBox any_box_wb(Any a)
    Flixel's FlxTilemap keeps a Rectangle per tile (FlxTilemap._rects): Snailiad's 248 000 of them, 11 MB
    of a 3DS heap that ran out (2026-11-22). */
 #define ANYBOX_T_RECT_IN 15u
-struct As3List; /* declared here: a struct named first in a parameter list is another type to GCC */
 Any list_item_rect(const struct As3List *l, uint32_t i); /* as3rt.c: the Rectangle made, in its place */
 static inline Any list_item(const struct As3List *l, uint32_t i);
 static inline void list_put(struct As3List *l, uint32_t i, Any x);
@@ -538,7 +554,7 @@ static inline void list_put(As3List *l, uint32_t i, Any x)
 		l->items[i].v = (uint64_t)ANYBOX_T_UNDEF_SET << 47;
 		return;
 	}
-	l->items[i] = any_box(as3_wb_any_at(&l->items[i], x));
+	l->items[i] = any_box(as3_wb_any_list(l, &l->items[i], x));
 }
 /* item i becomes a hole (never written: delete a[i], a shorter length) */
 static inline void list_put_hole(As3List *l, uint32_t i)
@@ -741,7 +757,7 @@ static inline Any List_set(As3List *l, int32_t i, Any v)
 				l->items[i].v = (uint64_t)ANYBOX_T_UNDEF_SET << 47;
 				return v;
 			}
-			l->items[i] = any_box(as3_wb_any_at(&l->items[i], v));
+			l->items[i] = any_box(as3_wb_any_list(l, &l->items[i], v));
 			return v;
 		}
 	}

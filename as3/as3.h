@@ -317,7 +317,7 @@ extern uint32_t as3_gc_stress; /* tests: collect every N allocations (0 = off) *
    tools/as2c/emit.py wraps their field stores, as3rt.c its lists, objects, XML, closures). Off by default:
    the translator tests' own main and FLASH_GC_FULL=1 (PC) collect in one piece.
    The rule while as3_gc_marking: a pointer stored into a block (not a local, not a global) is passed to
-   as3_gc_shade first. A block made during the marking is marked at once and scanned before the end (what
+   as3_gc_shade first (unless the store knows the block, and the marking has not reached it: AS3_GC_REACHED). A block made during the marking is marked at once and scanned before the end (what
    is copied into it by memcpy needs nothing). Globals and the stack are scanned again at the end.
    AS3_GC_VERIFY=1 (PC): each incremental collection is checked against a full marking: a block the
    barrier missed is reported by name (a missing barrier). */
@@ -408,6 +408,11 @@ static inline void *as3_store_ptr(void *slot, const void *p)
 /* ... GC_NOTED | GC_FRESH: the next minor collection scans the whole block already. GROW CUBE's timeline stores into the same
    1500 lists and objects again and again: 10 400 noted places in 10 frames, a collection of 12 ms for them (Azahar, 2026-12-18) */
 #define AS3_GC_TOLD 0x0000C000u
+/* GC_MARK: only a store into a block the marking has REACHED needs the shade. One it has not reached yet is scanned when it
+   is, with what was stored; a young one that lives is given to the marking by the minor collection that keeps it (as3gc.c
+   born). Snailiad shaded 582 000 stores in one marking of 243 frames, and 646 of them marked anything: most were into the
+   new nodes of Flixel's collision tree (PC, 2026-12-24). The idea (the parent's colour is asked first) is gc-arena's */
+#define AS3_GC_REACHED 0x80000000u
 static inline void *as3_store_field(const void *obj, void *slot, const void *p)
 {
 	if (p != NULL) {
@@ -415,7 +420,7 @@ static inline void *as3_store_field(const void *obj, void *slot, const void *p)
 			(((const uint32_t *)obj)[-1] & AS3_GC_YOUNG_SLOT) != AS3_GC_YOUNG_SLOT && !(((const uint32_t *)obj)[-1] & AS3_GC_TOLD)) {
 			as3_gc_note_place(slot);
 		}
-		if (as3_gc_marking) {
+		if (as3_gc_marking && (((const uint32_t *)obj)[-1] & AS3_GC_REACHED)) {
 			as3_gc_shade(p);
 		}
 	}

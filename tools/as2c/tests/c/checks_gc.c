@@ -729,6 +729,97 @@ static int check_gc_store_field(int argc, char **argv)
 	return 0;
 }
 
+/* @gc_store_reached: as3.h AS3_GC_REACHED. During a major marking a store shades the block stored only when the marking has
+   reached the block written (an object's field, a list's item). A block that only dead ones were given is freed by that very
+   collection (every store shaded: it lived until the next); one stored into a block reached, not reached yet or young lives */
+As3List *list_new_with(uint32_t n); /* as3rt.c: the items in the list's own block */
+static uintptr_t reachedHidden[4]; /* addresses of dead blocks, hidden (STALE_MASK) */
+static TEST_NOINLINE void reached_make(void **live)
+{
+	void **deadHolder = as3_gc_alloc(64, 0), **deadChild = as3_gc_alloc(64, 0);
+	As3List *deadList = list_new_with(2), *longList = List_new();
+	void **listChild = as3_gc_alloc(64, 0), **longChild = as3_gc_alloc(64, 0);
+	for (int i = 0; i < 40; i++) {
+		List_push(longList, any_num(i + 0.5));
+	}
+	List_push(deadList, any_num(0.5));
+	reachedHidden[0] = (uintptr_t)deadHolder ^ STALE_MASK, reachedHidden[1] = (uintptr_t)deadChild ^ STALE_MASK;
+	reachedHidden[2] = (uintptr_t)deadList ^ STALE_MASK, reachedHidden[3] = (uintptr_t)listChild ^ STALE_MASK;
+	live[1] = longList, live[2] = longChild;
+	((uintptr_t *)longChild)[3] = 0xC5u;
+}
+static TEST_NOINLINE void reached_store(void **live)
+{
+	void **deadHolder = (void **)(reachedHidden[0] ^ STALE_MASK);
+	As3List *deadList = (As3List *)(reachedHidden[2] ^ STALE_MASK);
+	AS3_STORE_FIELD(void *, deadHolder, deadHolder[0], (void *)(reachedHidden[1] ^ STALE_MASK));
+	List_set(deadList, 0, any_raw((void *)(reachedHidden[3] ^ STALE_MASK)));
+	/* live[2] moves into the list, which only live[1] knows: its old place is emptied */
+	List_set(live[1], 7, any_raw(live[2]));
+	live[2] = NULL;
+	/* ... and a chain of new blocks: young -> young -> an old one that nothing else knows any more */
+	void **outer = as3_gc_alloc(64, AS3_GC_NEW), **inner = as3_gc_alloc(64, AS3_GC_NEW);
+	AS3_STORE_FIELD(void *, inner, inner[0], live[3]);
+	AS3_STORE_FIELD(void *, outer, outer[0], inner);
+	AS3_STORE_FIELD(void *, live, live[4], outer);
+	live[3] = NULL;
+}
+static int check_gc_store_reached(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(&markingChain, sizeof markingChain);
+	as3_gc_enabled = true;
+	as3_gc_incremental = true;
+	void **live = as3_gc_alloc(64, 0);
+	reached_make(live);
+	live[3] = as3_gc_alloc(64, 0);
+	((uintptr_t *)live[3])[3] = 0xD5u;
+	chain_blocks(100000); /* work for many steps */
+	live[0] = markingChain;
+	markingChain = live;
+	as3_gc_nursery = as3_gc_remembering = true; /* what was made before is old */
+	scrub_stack();
+	as3_gc_request();
+	if (!as3_gc_marking) {
+		printf("no marking began\n");
+		return 1;
+	}
+	if (argc > 2) { /* "late": live and its list have been reached when the stores come */
+		as3_gc_safe_point();
+	}
+	if (!as3_gc_marking) {
+		printf("the marking ended too soon\n");
+		return 1;
+	}
+	reached_store(live);
+	scrub_stack();
+	as3_gc_verify = true; /* the end is checked against a full marking */
+	while (as3_gc_marking) {
+		as3_gc_safe_point();
+	}
+	if (!as3_gc_doomed((void *)(reachedHidden[1] ^ STALE_MASK)) || !as3_gc_doomed((void *)(reachedHidden[3] ^ STALE_MASK))) {
+		printf("a block that only a dead one was given outlived the collection\n");
+		return 1;
+	}
+	as3_gc_collect();
+	for (int i = 0; i < 40; i++) {
+		as3_gc_safe_point();
+	}
+	for (int i = 0; i < 4000; i++) {
+		memset(as3_gc_alloc(64, 0), 0x55, 64); /* the places of the dead are given to others */
+	}
+	void **longChild = List_get(live[1], 7).u.p, **outer = live[4];
+	if (!as3_gc_is_live(longChild) || ((uintptr_t *)longChild)[3] != 0xC5u || !as3_gc_is_live(outer) || !as3_gc_is_live(outer[0]) ||
+		((uintptr_t *)((void **)outer[0])[0])[3] != 0xD5u) {
+		printf("a block that was only stored while the marking went on was freed\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @gc_exact: AS3_GC_OBJ scans only declared pointer/Any offsets via As3Class.gcRefs, skipping numeric words. */
 static int check_gc_exact(int argc, char **argv)
 {

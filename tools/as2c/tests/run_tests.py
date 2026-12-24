@@ -325,6 +325,7 @@ def run_pool_checks():
         runs.append((exe, [name]))
     runs.append((exe, ["@graphics_copy_pool"]))
     runs.append((exe, ["@avm1_broadcaster"]))  # (its own line: the list above grows with nearly every change)
+    runs += [(exe, ["@gc_store_reached"]), (exe, ["@gc_store_reached", "late"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
         runs.append((WORK / "as2c_tests.exe", ["@embed_reading"]))

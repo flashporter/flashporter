@@ -237,6 +237,7 @@ static inline GcHeader *header_of(const void *p)
 }
 /* as3.h as3_store_field reads the flags as the word right before a block, with these bits */
 _Static_assert(AS3_GC_YOUNG_SLOT == (GC_SMALL | GC_SLOT_LIVE | GC_YOUNG), "as3.h AS3_GC_YOUNG_SLOT: the flags of a young pool block");
+_Static_assert(AS3_GC_REACHED == GC_MARK, "as3.h AS3_GC_REACHED: the flag of a block the major marking reached");
 _Static_assert(offsetof(GcHeader, flags) + sizeof(uint32_t) == HDR, "as3.h as3_store_field: the flags are the header's last word");
 
 void (*as3_gc_report)(const char *line);

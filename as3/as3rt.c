@@ -2458,6 +2458,20 @@ static bool list_items_inside(const As3List *l)
 	return (const char *)l->items == (const char *)l + LIST_INSIDE_AT;
 }
 
+/* as3rt.h as3_wb_any_list: p is about to be stored in the item at slot. As as3_store_field: noted for the next minor
+   collection unless the block written is young or noted already, shaded only when the major marking has reached that block */
+void as3_list_stored(const As3List *l, const void *slot, const void *p)
+{
+	uint32_t flags = ((const uint32_t *)(const void *)(list_items_inside(l) ? (const char *)l : (const char *)l->items))[-1];
+	if (as3_gc_remembering && (uintptr_t)slot - as3_gc_newStart >= as3_gc_newSize &&
+		(flags & AS3_GC_YOUNG_SLOT) != AS3_GC_YOUNG_SLOT && !(flags & AS3_GC_TOLD)) {
+		as3_gc_note_place(slot);
+	}
+	if (as3_gc_marking && (flags & AS3_GC_REACHED)) {
+		as3_gc_shade(p);
+	}
+}
+
 As3List *list_new_with(uint32_t n)
 {
 	if (n == 0 || n > LIST_INSIDE_MAX) {
