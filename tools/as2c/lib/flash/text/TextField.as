@@ -427,7 +427,13 @@ package flash.text
 			spliceRuns(beginIndex, endIndex, newText.length);
 			_scrollV = 1;
 			_scrollH = 0;
-			_selBegin = _selEnd = _text.length;
+			// the caret after the new text; an input field that has the focus keeps its selection (recorded in Adobe AIR: swf2es)
+			if (type != "input" || stage == null || stage.focus != this)
+				_selBegin = _selEnd = Math.min(Math.max(0, beginIndex) + newText.length, _text.length);
+			else {
+				_selBegin = Math.min(_selBegin, _text.length);
+				_selEnd = Math.min(_selEnd, _text.length);
+			}
 			_lines = null;
 			autoSizeNow();
 		}
