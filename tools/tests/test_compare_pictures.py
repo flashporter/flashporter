@@ -206,6 +206,19 @@ class WholePlayTest(unittest.TestCase):
 
 
 class RecordedStage(unittest.TestCase):
+    def test_recording_excludes_both_frame_counters(self):
+        import flash_frames
+        from PIL import ImageChops
+        # The recorder aligns its unscaled stage to the top left, including in a larger client area.
+        w, h = 72, 48
+        stage = pic((w, h), (12, 34, 56), [((0, 0), (1, 2, 3)), ((w - 1, h - 1), (4, 5, 6))])
+        for extra in (0, 10):
+            window = pic((w + extra, h + 2 * flash_frames.STRIP + extra), (0, 0, 250))
+            window.paste(stage, (0, 0))
+            captured = flash_frames.stage_of(window, w, h)
+            self.assertEqual(captured.size, stage.size)
+            self.assertIsNone(ImageChops.difference(captured, stage).getbbox())
+
     def test_a_film_that_fills_the_recorders_higher_stage(self):
         ours = Image.new("RGB", (72, 480), (0, 0, 90))
         ours.paste((255, 200, 0), (0, 240, 72, 300))

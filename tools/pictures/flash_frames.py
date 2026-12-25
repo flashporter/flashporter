@@ -141,9 +141,8 @@ STRIP = 8  # pixels: the number of the picture as a colour below it, and below t
 
 
 def stage_of(window, width, height):
-    """the stage in a picture of the player's window: in its middle when the window is larger (720x576: 16 rows more)"""
-    left, top = max(0, (window.width - width) // 2), max(0, (window.height - height) // 2)
-    return window.crop((left, top, left + width, top + height))
+    """The recorder uses noScale and TL. Both counter strips start below the last movie row."""
+    return window.crop((0, 0, width, height))
 
 
 def recorder(film, width, height, colour, fps, every, after):
