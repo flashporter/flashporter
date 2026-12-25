@@ -1959,6 +1959,10 @@ static inline void agal_sample_lin_4_sse(const AgalTexInfo *ti, __m128 u, __m128
 			_mm_storeu_si128((__m128i *)x0a, x0v);
 			_mm_storeu_si128((__m128i *)y0a, y0v);
 			for (int l = 0; l < 4; l++) {
+				if ((alive & (1 << l)) == 0) { /* taken away by `kil`: it may lie outside (T_Stage3DKilled) */
+					t00[l] = t10[l] = t01[l] = t11[l] = 0u;
+					continue;
+				}
 				const uint32_t *row0 = pix + y0a[l] * w + x0a[l];
 				const uint32_t *row1 = row0 + w;
 				t00[l] = row0[0]; t10[l] = row0[1];

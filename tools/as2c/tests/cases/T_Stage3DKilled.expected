@@ -1,0 +1,4 @@
+clamp linear ff0000 3366cc 3366cc 3366cc
+clamp nearest ff0000 3366cc 3366cc 3366cc
+repeat linear ff0000 3366cc 3366cc 3366cc
+repeat nearest ff0000 3366cc 3366cc 3366cc
