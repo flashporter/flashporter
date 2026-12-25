@@ -389,6 +389,7 @@ void BitmapData_applyDisplacementFilter(BitmapData *self, const BitmapData *sour
 	BITMAP_WRITTEN(self);
 	self->solid = false;
 	BitmapData *src = BitmapData_clone(source);
+	BITMAP_READ(src); /* (a canvas's clone may be a canvas) */
 	BITMAP_PIXELS(src); /* a clone shares its source's pixels until they are asked for */
 	int32_t x0 = (int32_t)as3_floor(sourceRect.x), y0 = (int32_t)as3_floor(sourceRect.y);
 	int32_t w = (int32_t)sourceRect.width, h = (int32_t)sourceRect.height;
@@ -498,6 +499,7 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 	bool cloned = false;
 	if (source == self && ((int32_t)as3_floor(destPoint.x) != x0 || (int32_t)as3_floor(destPoint.y) != y0)) {
 		source = BitmapData_clone(source);
+		BITMAP_READ(source); /* (a canvas's clone may be a canvas) */
 		BITMAP_PIXELS(source); /* a clone shares its source's pixels until they are asked for */
 		cloned = true;
 	}
@@ -834,7 +836,35 @@ static void box_blur_u8_h(uint8_t *dst, const uint8_t *src, int32_t w, int32_t h
    them the picture goes in strips of columns that fit here. */
 #define BLUR_STRIP 32
 
-static inline void blur_u8_v_loop(uint8_t *dst, const uint8_t *src, uint32_t *acc, int32_t w, int32_t x0, int32_t x1, int32_t h,
+/* THE ROWS A BLUR DOWN THE COLUMNS STILL NEEDS, blurred along the row already: 2 * full + 3 of them, in turn. So a pass goes over the
+   picture once, in its own place, and a second picture is not needed (@blur_rows). The picture's row is read before it is written:
+   the window reaches one row further than the one that is made */
+typedef struct {
+	uint8_t *rows;
+	const uint8_t *px;
+	size_t rowBytes, size;
+	int32_t w, count, have;
+	BlurBox bx;
+} BlurRows;
+static void box_blur_u8_h(uint8_t *dst, const uint8_t *src, int32_t w, int32_t h, BlurBox box);
+static void box_blur_argb_h(uint32_t *dst, const uint32_t *src, int32_t w, int32_t h, BlurBox box);
+static const void *blur_row(BlurRows *r, int32_t i)
+{
+	for (; r->have <= i; r->have++) {
+		uint8_t *to = r->rows + (size_t)(r->have % r->count) * r->rowBytes;
+		const uint8_t *from = r->px + (size_t)r->have * r->rowBytes;
+		if (r->bx.div == 0) {
+			memcpy(to, from, r->rowBytes);
+		} else if (r->size == 4) {
+			box_blur_argb_h((uint32_t *)(void *)to, (const uint32_t *)(const void *)from, r->w, 1, r->bx);
+		} else {
+			box_blur_u8_h(to, from, r->w, 1, r->bx);
+		}
+	}
+	return r->rows + (size_t)(i % r->count) * r->rowBytes;
+}
+
+static inline void blur_u8_v_loop(uint8_t *dst, const uint8_t *src, BlurRows *rows, uint32_t *acc, int32_t w, int32_t x0, int32_t x1, int32_t h,
 	int32_t f, const uint8_t *lut, uint64_t recip, uint32_t whole, uint32_t edge)
 {
 	int32_t n = x1 - x0;
@@ -842,16 +872,16 @@ static inline void blur_u8_v_loop(uint8_t *dst, const uint8_t *src, uint32_t *ac
 	src += x0;
 	dst += x0;
 	for (int32_t k = -f; k <= f; k++) {
-		const uint8_t *row = src + (size_t)blur_at(k, h) * (size_t)w;
+		const uint8_t *row = rows != NULL ? (const uint8_t *)blur_row(rows, blur_at(k, h)) : src + (size_t)blur_at(k, h) * (size_t)w;
 		for (int32_t x = 0; x < n; x++) {
 			acc[x] += row[x];
 		}
 	}
 	for (int32_t y = 0; y < h; y++) {
 		uint8_t *out = dst + (size_t)y * (size_t)w;
-		const uint8_t *near = src + (size_t)blur_at(y - f - 1, h) * (size_t)w;
-		const uint8_t *far = src + (size_t)blur_at(y + f + 1, h) * (size_t)w;
-		const uint8_t *gone = src + (size_t)blur_at(y - f, h) * (size_t)w;
+		const uint8_t *near = rows != NULL ? (const uint8_t *)blur_row(rows, blur_at(y - f - 1, h)) : src + (size_t)blur_at(y - f - 1, h) * (size_t)w;
+		const uint8_t *far = rows != NULL ? (const uint8_t *)blur_row(rows, blur_at(y + f + 1, h)) : src + (size_t)blur_at(y + f + 1, h) * (size_t)w;
+		const uint8_t *gone = rows != NULL ? (const uint8_t *)blur_row(rows, blur_at(y - f, h)) : src + (size_t)blur_at(y - f, h) * (size_t)w;
 		for (int32_t x = 0; x < n; x++) {
 			uint32_t in = far[x];
 			out[x] = (uint8_t)blur_div(whole * acc[x] + edge * (near[x] + in), lut, recip);
@@ -868,7 +898,7 @@ static void box_blur_u8_v(uint8_t *dst, const uint8_t *src, int32_t w, int32_t h
 	uint32_t *acc = (uint32_t *)malloc((size_t)w * sizeof(uint32_t));
 	int32_t step = acc != NULL ? w : BLUR_STRIP;
 	for (int32_t x = 0; x < w; x += step) {
-		BLUR_FOR_BOX(blur_u8_v_loop, dst, src, acc != NULL ? acc : strip, w, x, x + step < w ? x + step : w, h, box.full, lut, recip);
+		BLUR_FOR_BOX(blur_u8_v_loop, dst, src, NULL, acc != NULL ? acc : strip, w, x, x + step < w ? x + step : w, h, box.full, lut, recip);
 	}
 	free(acc);
 }
@@ -903,7 +933,7 @@ static inline void blur_argb_h_loop(uint32_t *dst, const uint32_t *src, int32_t 
 	}
 }
 
-static inline void blur_argb_v_loop(uint32_t *dst, const uint32_t *src, uint32_t *acc, int32_t w, int32_t x0, int32_t x1, int32_t h,
+static inline void blur_argb_v_loop(uint32_t *dst, const uint32_t *src, BlurRows *rows, uint32_t *acc, int32_t w, int32_t x0, int32_t x1, int32_t h,
 	int32_t f, const uint8_t *lut, uint64_t recip, uint32_t whole, uint32_t edge)
 {
 	int32_t n = x1 - x0;
@@ -912,7 +942,7 @@ static inline void blur_argb_v_loop(uint32_t *dst, const uint32_t *src, uint32_t
 	src += x0;
 	dst += x0;
 	for (int32_t k = -f; k <= f; k++) {
-		const uint32_t *row = src + (size_t)blur_at(k, h) * (size_t)w;
+		const uint32_t *row = rows != NULL ? (const uint32_t *)blur_row(rows, blur_at(k, h)) : src + (size_t)blur_at(k, h) * (size_t)w;
 		for (int32_t x = 0; x < n; x++) {
 			srb[x] += row[x] & BLUR_LANES;
 			sag[x] += (row[x] >> 8) & BLUR_LANES;
@@ -920,9 +950,9 @@ static inline void blur_argb_v_loop(uint32_t *dst, const uint32_t *src, uint32_t
 	}
 	for (int32_t y = 0; y < h; y++) {
 		uint32_t *out = dst + (size_t)y * (size_t)w;
-		const uint32_t *near = src + (size_t)blur_at(y - f - 1, h) * (size_t)w;
-		const uint32_t *far = src + (size_t)blur_at(y + f + 1, h) * (size_t)w;
-		const uint32_t *gone = src + (size_t)blur_at(y - f, h) * (size_t)w;
+		const uint32_t *near = rows != NULL ? (const uint32_t *)blur_row(rows, blur_at(y - f - 1, h)) : src + (size_t)blur_at(y - f - 1, h) * (size_t)w;
+		const uint32_t *far = rows != NULL ? (const uint32_t *)blur_row(rows, blur_at(y + f + 1, h)) : src + (size_t)blur_at(y + f + 1, h) * (size_t)w;
+		const uint32_t *gone = rows != NULL ? (const uint32_t *)blur_row(rows, blur_at(y - f, h)) : src + (size_t)blur_at(y - f, h) * (size_t)w;
 		for (int32_t x = 0; x < n; x++) {
 			uint32_t lo = edge != 0 ? near[x] : 0, hi = far[x], old = gone[x];
 			uint32_t frb = hi & BLUR_LANES, fag = (hi >> 8) & BLUR_LANES;
@@ -984,15 +1014,55 @@ static void box_blur_argb_v(uint32_t *dst, const uint32_t *src, int32_t w, int32
 	uint32_t *acc = (uint32_t *)malloc((size_t)w * 2 * sizeof(uint32_t));
 	int32_t step = acc != NULL ? w : BLUR_STRIP;
 	for (int32_t x = 0; x < w; x += step) {
-		BLUR_FOR_BOX(blur_argb_v_loop, dst, src, acc != NULL ? acc : strip, w, x, x + step < w ? x + step : w, h, box.full, lut, recip);
+		BLUR_FOR_BOX(blur_argb_v_loop, dst, src, NULL, acc != NULL ? acc : strip, w, x, x + step < w ? x + step : w, h, box.full, lut, recip);
 	}
 	free(acc);
 }
 
-/* one pass over w x h numbers of `size` bytes (4: ARGB, 1: one channel) without a second picture: row by row, then in strips of a few
-   columns, each through a small buffer. The same numbers as the passes from one buffer into another */
+/* `passes` passes over w x h numbers of `size` bytes (4: ARGB, 1: one channel) in their own place, with the rows of BlurRows. false:
+   nothing is done, there is no room for them, or the window is one of blur_argb_wide */
+static bool blur_by_rows(void *px, size_t size, int32_t w, int32_t h, BlurBox bx, BlurBox by, int32_t passes)
+{
+	if (FlashWork_fails || (size == 4 && by.div > BLUR_LANES_DIV)) {
+		return false;
+	}
+	const int32_t count = by.div == 0 ? 1 : 2 * by.full + 3 < h ? 2 * by.full + 3 : h;
+	BlurRows r = {NULL, px, (size_t)w * size, size, w, count, 0, bx};
+	const size_t sums = by.div == 0 ? 0 : (size_t)w * 2 * sizeof(uint32_t);
+	uint32_t *acc = malloc(sums + (size_t)count * r.rowBytes);
+	if (acc == NULL) {
+		return false;
+	}
+	r.rows = (uint8_t *)acc + sums;
+	const BlurBox box = by;
+	const uint8_t *lut = by.div == 0 ? NULL : blur_div_table((int32_t)box.div);
+	const uint64_t recip = by.div == 0 ? 0 : div_recip32((int32_t)box.div);
+	for (int32_t p = 0; p < passes; p++) {
+		r.have = 0;
+		if (by.div == 0) {
+			for (int32_t y = 0; y < h && bx.div > 0; y++) {
+				memcpy((uint8_t *)px + (size_t)y * r.rowBytes, blur_row(&r, y), r.rowBytes);
+			}
+			continue;
+		}
+		if (bx.div > 0 && bx.div <= BLUR_LUT_MAX_DIV) { /* (both tables stay while the rows and the columns take turns) */
+			(void)blur_div_table((int32_t)bx.div);
+			lut = blur_div_table((int32_t)box.div);
+		}
+		if (size == 4) {
+			BLUR_FOR_BOX(blur_argb_v_loop, (uint32_t *)px, (const uint32_t *)px, &r, acc, w, 0, w, h, box.full, lut, recip);
+		} else {
+			BLUR_FOR_BOX(blur_u8_v_loop, (uint8_t *)px, (const uint8_t *)px, &r, acc, w, 0, w, h, box.full, lut, recip);
+		}
+	}
+	free(acc);
+	return true;
+}
+
+/* one pass so without room even for those rows: row by row, then in strips of a few columns, each through a small buffer. The same numbers */
 static void blur_in_place(void *px, size_t size, int32_t w, int32_t h, BlurBox bx, BlurBox by)
 {
+	FlashWork_wholes++;
 	int32_t strip = 8;
 	uint8_t *work = NULL;
 	size_t rowBytes = (size_t)w * size;
@@ -1139,13 +1209,13 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 		return;
 	}
 	size_t n = (size_t)w * (size_t)h;
+	FlashWork_blurred += (uint32_t)n;
 	FlashWork workA = {NULL, false};
 	uint32_t *a = identity && sx0 == 0 && sy0 == 0 && w == target->width && h <= target->height ? target->pixels :
 		FlashWork_take(&workA, n * sizeof(uint32_t));
 	if (a == NULL) {
 		return;
 	}
-	uint32_t *b = FlashWork_fails ? NULL : malloc(n * sizeof(uint32_t));
 	/* Read and premultiply RGB by alpha so transparent pixels do not bleed black halos. */
 	for (int32_t y = 0; y < h; y++) {
 		int32_t sy = sy0 + y;
@@ -1175,7 +1245,13 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 			}
 		}
 	}
-	uint32_t *cur = a, *tmp = b;
+	uint32_t *cur = a, *tmp = NULL, *b = NULL;
+	if (blur_by_rows(a, sizeof *a, w, h, bx, by, passes)) {
+		passes = 0;
+	} else {
+		FlashWork_wholes++;
+		tmp = b = FlashWork_fails ? NULL : malloc(n * sizeof(uint32_t));
+	}
 	if (b == NULL) {
 		for (int32_t p = 0; p < passes; p++) {
 			blur_in_place(cur, sizeof *cur, w, h, bx, by);
@@ -1239,39 +1315,31 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 /* one shadow pixel: the shadow colour with its scaled alpha `sa` (0..255) put with the source pixel s */
 /* Small shadows (menu text, buttons) fit here: no malloc/free and no allocator churn every frame */
 #define SHADOW_SCRATCH_PIXELS (16 * 1024)
-static AS3_PLAIN uint8_t shadow_scratch_a[SHADOW_SCRATCH_PIXELS];
-static AS3_PLAIN uint8_t shadow_scratch_b[SHADOW_SCRATCH_PIXELS];
+static AS3_PLAIN uint8_t shadow_scratch[SHADOW_SCRATCH_PIXELS];
 
 /* the blurred alpha of a source rectangle, in the scratch above or in memory of its own (shadow_plane_give). NULL: no room */
 typedef struct {
 	FlashWork a;
-	uint8_t *b;
 } ShadowPlane;
 
 static void shadow_plane_give(ShadowPlane *p)
 {
 	FlashWork_give(&p->a);
-	free(p->b);
-	p->b = NULL;
 }
 
 static uint8_t *shadow_plane(ShadowPlane *p, const BitmapData *source, int32_t sx0, int32_t sy0, int32_t w, int32_t h, int32_t ox, int32_t oy,
 	bool inner, BlurBox bx, BlurBox by, int32_t passes)
 {
-	*p = (ShadowPlane){{NULL, false}, NULL};
+	*p = (ShadowPlane){{NULL, false}};
 	size_t n = (size_t)w * (size_t)h;
-	uint8_t *shA, *shB;
+	uint8_t *shA;
 	if (n <= SHADOW_SCRATCH_PIXELS) {
-		shA = shadow_scratch_a;
-		shB = shadow_scratch_b;
+		shA = shadow_scratch;
 	} else {
 		shA = FlashWork_take(&p->a, n);
-		shB = FlashWork_fails ? NULL : malloc(n); /* (without it: blur_in_place) */
 		if (shA == NULL) {
-			free(shB);
 			return NULL;
 		}
-		p->b = shB;
 	}
 	/* the alpha plane (inverted for an inner shadow), shifted by ox / oy, directly from the source */
 	for (int32_t y = 0; y < h; y++) {
@@ -1299,28 +1367,12 @@ static uint8_t *shadow_plane(ShadowPlane *p, const BitmapData *source, int32_t s
 			shRow[x] = inner ? (uint8_t)(255u - a) : (uint8_t)a;
 		}
 	}
-	uint8_t *cur = shA, *tmp = shB;
-	if (shB == NULL) {
+	if (!blur_by_rows(shA, sizeof *shA, w, h, bx, by, passes)) {
 		for (int32_t pass = 0; pass < passes; pass++) {
-			blur_in_place(cur, sizeof *cur, w, h, bx, by);
-		}
-		passes = 0;
-	}
-	for (int32_t pass = 0; pass < passes; pass++) {
-		if (bx.div > 0) {
-			box_blur_u8_h(tmp, cur, w, h, bx);
-			uint8_t *sw = cur;
-			cur = tmp;
-			tmp = sw;
-		}
-		if (by.div > 0) {
-			box_blur_u8_v(tmp, cur, w, h, by);
-			uint8_t *sw = cur;
-			cur = tmp;
-			tmp = sw;
+			blur_in_place(shA, sizeof *shA, w, h, bx, by);
 		}
 	}
-	return cur;
+	return shA;
 }
 
 static inline uint32_t shadow_pixel(uint32_t s, uint32_t sa, uint32_t rgb, bool inner, bool knockout, bool hideObject)
@@ -1734,6 +1786,7 @@ void FilterNative_gradient(BitmapData *target, const BitmapData *source, Rectang
 	bool cloned = source == target && (sx0 != dx0 || sy0 != dy0);
 	if (cloned) {
 		source = BitmapData_clone(source);
+		BITMAP_READ(source); /* (a canvas's clone may be a canvas) */
 		BITMAP_PIXELS(source); /* a clone shares its source's pixels until they are asked for */
 	}
 	BITMAP_WRITTEN(target);

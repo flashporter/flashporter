@@ -848,6 +848,8 @@ bool Embed_exists(const char *embedName); /* the image is in the game's files (a
 typedef struct FlashWork { void *p; bool ofGc; } FlashWork;
 void *FlashWork_take(FlashWork *w, size_t bytes);
 void FlashWork_give(FlashWork *w);
+extern uint32_t FlashWork_wholes; /* tests: blurs that took a second picture, or went over the whole one in strips (@blur_rows) */
+extern uint32_t FlashWork_blurred; /* tests: pixels that went through FilterNative_blur (@blur_strips) */
 extern bool FlashWork_fails; /* tests: malloc has no room */
 static inline bool NativePicture_exists(const char *path) { return Embed_exists(path); }
 /* NativePicture.piece: bd is a tile of a larger picture */

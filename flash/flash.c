@@ -853,6 +853,8 @@ bool NativePicture_roomFor(int32_t w, int32_t h)
 }
 
 bool FlashWork_fails; /* flash.h */
+uint32_t FlashWork_wholes; /* flash.h */
+uint32_t FlashWork_blurred; /* flash.h */
 void *FlashWork_take(FlashWork *w, size_t bytes)
 {
 	w->ofGc = false;

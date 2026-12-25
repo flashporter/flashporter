@@ -2051,8 +2051,22 @@ package flash.display
 			if (w <= 0 || h <= 0)
 				return true;
 			var k:int = 1;
-			while (w * h > FILTER_MAX_PIXELS * k * k)
+			// (drawn in strips: the object whole, once for all of them, where the smaller picture loses nothing. Each strip blurred its part
+			// again with the rows around it, 5 of the 15 seconds in which Happy Wheels builds a level: @blur_strips, 2026-12-25)
+			var ww:int = ux1 - ux0, wh:int = uy1 - uy0;
+			while (ww * wh > FILTER_MAX_PIXELS * k * k)
 				k *= 2;
+			var whole:Boolean = _inStrips && least < 1000 && least >= 4 * k;
+			if (whole) {
+				x0 = ux0;
+				y0 = uy0;
+				w = ww;
+				h = wh;
+			} else {
+				k = 1;
+				while (w * h > FILTER_MAX_PIXELS * k * k)
+					k *= 2;
+			}
 			if (k > 1 && least < (k == 2 ? 3 : 4 * k)) // (at half its size a blur of 3 still is one of a pixel and a half, T_BigBlur)
 				return false;
 			// (from a whole pixel of the smaller picture on: an edge on half a pixel is rounded there, one pixel or more beside its place)
@@ -2069,8 +2083,12 @@ package flash.display
 			var bad:Boolean = sigBad;
 			sigBad = wasBad;
 			_ignoreSelfFilter = wasIgnored;
-			key = (((key * 0.97 + fKey) * 0.97 + m.a * 7.1 + m.b * 11.3 + m.c * 13.7 + m.d * 17.9) * 0.97 + m.tx * 1.31 + m.ty * 1.73);
-			key = ((key * 0.97 + x0 * 3.1) * 0.97 + y0 * 5.3) * 0.97 + w * 7.1 + h * 11.3;
+			key = (((key * 0.97 + fKey) * 0.97 + m.a * 7.1 + m.b * 11.3 + m.c * 13.7 + m.d * 17.9) * 0.97);
+			if (whole) // (the same for each strip: where the object is in its own picture)
+				key = (key * 0.97 + Math.round((m.tx - x0) * 256) * 0.31) * 0.97 + Math.round((m.ty - y0) * 256) * 0.53 + offX * 3.7 + offY * 5.9;
+			else
+				key = ((key + m.tx * 1.31 + m.ty * 1.73) * 0.97 + x0 * 3.1) * 0.97 + y0 * 5.3;
+			key = key * 0.97 + w * 7.1 + h * 11.3;
 			// (the kept picture's own scale: what there is room for now is asked only for a new one, @kept_filter)
 			if (!bad && _filterLocBd != null && _filterLocKey == key)
 				k = Math.round(1 / _filterLocScale);

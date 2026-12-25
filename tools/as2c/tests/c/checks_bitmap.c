@@ -1886,6 +1886,37 @@ static int check_filter_no_room(int argc, char **argv)
 	return 0;
 }
 
+/* A blur and a shadow keep the rows their window needs, not a second picture. Without room for one they went over the whole picture in
+   strips of 8 columns, copied out and back: 5 of the 15 seconds in which Happy Wheels builds its level (Azahar, 64 MB, 2026-12-25).
+   Their numbers: @filter_no_room, T_BlurWidths and the others */
+static int check_blur_rows(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	static const Number K[][2] = {{7, 7}, {24, 24}, {4, 100}, {9, 0}, {0, 6}};
+	for (size_t k = 0; k < sizeof K / sizeof K[0]; k++) {
+		for (int kind = 0; kind < 2; kind++) {
+			BitmapData *pic = BitmapData_new(400, 300, true, 0);
+			BitmapData_fillRect(pic, Rectangle_new(50, 50, 200, 100), 0xFF336699);
+			(void)BitmapData_pixelsNow(pic);
+			FlashWork_wholes = 0;
+			Rectangle all = Rectangle_new(0, 0, 400, 300);
+			if (kind == 0) {
+				FilterNative_blur(pic, pic, all, Point_new(0, 0), K[k][0], K[k][1], 3);
+			} else {
+				FilterNative_shadow(pic, pic, all, Point_new(0, 0), 0x112233, 1, K[k][0], K[k][1], 1, 3, 3, 4, false, false, false);
+			}
+			if (FlashWork_wholes != 0) {
+				printf("%s %zu: worked with a second picture\n", kind == 0 ? "blur" : "shadow", k);
+				return 1;
+			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_kept_filter(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -2207,6 +2238,46 @@ static int check_sheet_whole(int argc, char **argv)
 		fails += sheet_differ("the picture", sheet, plain);
 	}
 	if (fails) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @blur_strips: a child under a wide blur in a figure that is drawn into a picture of many strips is blurred once. Each strip blurred its
+   part again, and the rows around it: 38 blurs for five clouds of Happy Wheels' backdrops, 5 of the 15 seconds in which it builds a level
+   (Azahar, 64 MB, 2026-12-25). It looks as one that is blurred at its size */
+static uint32_t small_far(const char *what, const BitmapData *a, const BitmapData *b);
+static int check_blur_strips(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	BitmapData *sheet = BitmapData_new(1700, 700, true, 0), *plain = BitmapData_new(1700, 700, true, 0);
+	(void)BitmapData_pixelsNow(plain);
+	Sprite *figure = sheet_figure();
+	Sprite *cloud = Sprite_new();
+	Graphics *g = Sprite_get_graphics(cloud);
+	Graphics_beginFill(g, 0x3366CC, 1);
+	Graphics_drawRect(g, 4, 3, 9, 14);
+	Graphics_endFill(g);
+	As3List *with = List_new();
+	List_push(with, any_obj(BlurFilter_new(30, 30, 3)));
+	DisplayObject_set_filters((DisplayObject *)cloud, with);
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)figure, (DisplayObject *)cloud);
+	const Matrix m = {40, 0, 0, 30, 20.4, 10.7};
+	FlashWork_blurred = 0;
+	DisplayObject_drawOnto((DisplayObject *)figure, sheet, true, (Matrix *)&m, false, NULL, NULL, NULL, false);
+	const uint32_t strips = FlashWork_blurred;
+	DisplayObject_drawOnto((DisplayObject *)figure, plain, true, (Matrix *)&m, false, NULL, NULL, NULL, false);
+	const uint32_t object = (9 * 40 + 90) * (14 * 30 + 90);
+	printf("blurred in strips: %u thousandths of the object's pixels\n", (unsigned)(strips / (object / 1000)));
+	if (sheet->pixels != NULL || strips == 0 || strips > object / 2) {
+		return 1;
+	}
+	if (small_far("the picture", sheet, plain) > 60) {
 		return 1;
 	}
 	printf("ok\n");
