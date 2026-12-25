@@ -206,6 +206,7 @@ Hepsi ölçüldü; Relic of War (1396 dosya), başka oyun yazılmadıysa.
 | Ortak başlık önceden derlenir; dosya yalnız okuduğu bir başlık değişince derlenir | PC baştan 78 → 28 s, değişiklik yokken 27 → 2,5 s | `port.py` `compile_changed`, `test_port_headers.py` |
 | `gen`'in hızlandırılması | 47 → 23 s | — |
 | Test havuzunun denetimleri aynı anda | 3–5 dk → ~60 s | `run_tests.py pool` |
+| Motor testleri: testlerin kendi tamponları ve ASAN'ın tablosu her toplamada taranmaz, `as3gc.c` testte `/O2`, uzunlar önce, öbür denetimler yanda | Tam koşu ~9 dk 20 s → 3 dk 43 s [ölçüldü, 10 iş]; derleme yalnız 19 s, nesne önbelleği gereksiz | `@test_roots`, `out/test_times.json` |
 | SWF zaman çizgisi süreçlere bölünür, değişmemişse hiç yapılmaz | Burrito Bison `assets` 239–281 → 28,8 s, değişiklik yokken 4,7 s; dosyalar aynı | `export_timeline.export_once` |
 
 ## Çevirici

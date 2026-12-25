@@ -91,7 +91,7 @@ static void order_play(const OrderStep *steps, const bool *left, bool recorded, 
 /* the first pixel that is not the same, -1: none */
 static int order_differs(const OrderStep *steps, const bool *left)
 {
-	static uint32_t want[ORDER_FRAMES * ORDER_W * ORDER_H], got[ORDER_FRAMES * ORDER_W * ORDER_H];
+	static AS3_PLAIN uint32_t want[ORDER_FRAMES * ORDER_W * ORDER_H], got[ORDER_FRAMES * ORDER_W * ORDER_H];
 	order_play(steps, left, false, want);
 	const uint32_t lost = Gpu_readsLost;
 	order_play(steps, left, true, got);

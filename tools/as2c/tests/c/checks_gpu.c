@@ -491,7 +491,7 @@ static int check_gfx_canvas_handed(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	enum { W = 160, H = 120, FRAMES = 150 };
-	static uint32_t want[FRAMES][W * H / 16]; static BitmapData *b[4]; static uint32_t readBack[2][FRAMES];
+	static AS3_PLAIN uint32_t want[FRAMES][W * H / 16]; static BitmapData *b[4]; static uint32_t readBack[2][FRAMES];
 	as3_gc_set_stack_base((const char *)testStackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;
 	Matrix one = {1, 0, 0, 1, 0, 0}; int bad = 0, shape = 0;
 	for (int run = 0; run < 3; run++) { /* 0: on the CPU, 1: room for one surface, 2: for both */
@@ -536,7 +536,7 @@ static void series_give(BitmapData *bd) { seriesGiven += bd->gpuSurface; }
 static int series_run(const int W, const int H)
 {
 	enum { FRAMES = 60, EACH = 2, MOST = 640 * 480 / 16 };
-	static uint32_t want[FRAMES][MOST]; static BitmapData *b[8];
+	static AS3_PLAIN uint32_t want[FRAMES][MOST]; static BitmapData *b[8];
 	as3_gc_set_stack_base((const char *)testStackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;
 	Matrix one = {1, 0, 0, 1, 0, 0}; int bad = 0, late = 0;
 	BitmapData *sheet = b[1] = BitmapData_new(64, 64, true, 0);

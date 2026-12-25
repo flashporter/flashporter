@@ -3186,6 +3186,22 @@ static void scan_globals(void)
 	}
 }
 
+size_t as3_gc_root_bytes(void)
+{
+	size_t bytes = 0;
+	for (int i = 0; i < rootCount; i++) {
+		bytes += (size_t)(roots[i].end - roots[i].start);
+		for (int k = 0; k < holeCount; k++) {
+			const char *from = holes[k].start > roots[i].start ? holes[k].start : roots[i].start;
+			const char *till = holes[k].end < roots[i].end ? holes[k].end : roots[i].end;
+			if (from < till) {
+				bytes -= (size_t)(till - from);
+			}
+		}
+	}
+	return bytes;
+}
+
 static void scan_roots(void)
 {
 	scan_globals();

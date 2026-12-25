@@ -281,6 +281,7 @@ python tools/all_games.py check build                 every game next to flashpo
 python tools/all_games.py --only kingdom check        some games only
 python tools/all_games.py publish                     commit + push of every game: the USER runs it, never you
 python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
+python tools/as2c/tests/run_tests.py @avm1 @gc_      every C check whose name begins so, under a minute: after each engine edit, before --changed
 python tools/as2c/tests/run_tests.py --changed        between changes: only what they can reach (the full run stays the last step)
 python tools/as2c/tests/flash_traces/run_traces.py   programs recorded in Adobe AIR against ours (~3 min; its README; not part of run_tests)
 python tools/as2c/tests/run_tests.py --web            the same tests as WebAssembly in Node.js (Emscripten)

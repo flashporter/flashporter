@@ -384,13 +384,15 @@ static TEST_NOINLINE uintptr_t make_dead_indexed_list(void)
 /* @gc_young_final (as3gc.c youngFinal, 2026-11-27): a young pool block with a finalizer (a BitmapData) that
    points to a big young block (its pixels) dies in a minor collection. Its finalizer must run in that minor,
    before the big block is freed: run later by the lazy sweep of the nursery chunks, it found the pixels freed
-   (mode crashed in pack_now). The finalizer checks that the pixels are still alive. */
+   (mode crashed in pack_now). The finalizer checks that the pixels are still alive. A block that an old address on the stack keeps
+   through the minor dies in the major one: its pixels are off the list by then, but given back only after every finalizer. */
 static int youngFinalBad, youngFinalRan;
+static bool youngFinalMajor;
 static void young_final(void *p)
 {
 	uint32_t *pix = ((void **)p)[0];
 	youngFinalRan++;
-	if (!as3_gc_is_live(pix) || pix[0] != 0xC0FFEEu) { youngFinalBad++; }
+	if ((!youngFinalMajor && !as3_gc_is_live(pix)) || pix[0] != 0xC0FFEEu) { youngFinalBad++; }
 }
 static TEST_NOINLINE void young_final_make(int n)
 {

@@ -5,6 +5,7 @@
 #include <string.h>
 
 void as3_gc_add_root(const void *start, size_t bytes);
+void as3_gc_skip_root(const void *start, size_t bytes);
 
 /* The address sanitizer's own defaults for every PC build made with it (port.py debug, run_tests.py). The collector
  * finds what a function holds by reading the stack; gcc's and clang's sanitizer on Linux put the locals whose address
@@ -29,6 +30,15 @@ const char *__asan_default_options(void)
 #ifdef _WIN32
 #include <windows.h>
 
+#if defined(HOST_ASAN) && defined(_MSC_VER)
+/* the sanitizer's table of the global variables (their addresses, names and sizes: no block of the collector) lies among them: 3 MB in
+   the tests, read at every collection until 2026-12-25. A compiler that names it otherwise: the table is read, as before */
+extern char __asan_globals_start[], __asan_globals_end[];
+char host_no_asan_table[1];
+#pragma comment(linker, "/alternatename:__asan_globals_start=host_no_asan_table")
+#pragma comment(linker, "/alternatename:__asan_globals_end=host_no_asan_table")
+#endif
+
 void host_gc_roots(void)
 {
 	/* every writable section of the .exe: .data (with the zero-filled part) and others */
@@ -40,6 +50,9 @@ void host_gc_roots(void)
 		if (memcmp(s[i].Name, "as3plain", 8) != 0 /* as3/plain.h */ && (s[i].Characteristics & IMAGE_SCN_MEM_WRITE) && !(s[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) {
 			as3_gc_add_root((char *)m + s[i].VirtualAddress, s[i].Misc.VirtualSize);
 		}
+#if defined(HOST_ASAN) && defined(_MSC_VER)
+	as3_gc_skip_root(__asan_globals_start, (size_t)(__asan_globals_end - __asan_globals_start));
+#endif
 }
 #elif defined(__EMSCRIPTEN__)
 /* WebAssembly (platform/web): wasm-ld's bounds of the global variables, initialised and zeroed. The C stack is not

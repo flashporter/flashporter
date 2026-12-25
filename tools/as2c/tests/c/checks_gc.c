@@ -1167,10 +1167,12 @@ static int check_gc_young_final(int argc, char **argv)
 	as3_gc_nursery = as3_gc_remembering = true;
 	young_final_make(64);
 	as3_gc_minor_at_safe_point(); /* they die */
+	const int inMinor = youngFinalRan; /* there, not by a later sweep */
+	youngFinalMajor = true;
 	as3_gc_collect(); /* finishes the lazy sweeps first (mark_begin), before any dead block is given back */
 	for (int i = 0; i < 40; i++) as3_gc_safe_point();
-	printf("%d finalizers ran, %d found their pixels freed\n", youngFinalRan, youngFinalBad);
-	if (youngFinalRan < 32 || youngFinalBad != 0) { return 1; }
+	printf("%d finalizers ran, %d of them in the minor collection, %d found their pixels freed\n", youngFinalRan, inMinor, youngFinalBad);
+	if (inMinor < 32 || youngFinalBad != 0) { return 1; }
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */

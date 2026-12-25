@@ -3,6 +3,8 @@
 
     python tools/as2c/tests/run_tests.py            all tests
     python tools/as2c/tests/run_tests.py T_Arrays   only these
+    python tools/as2c/tests/run_tests.py @avm1      every C check whose name begins so, in a minute (after each engine edit: a check
+                                                    picked by hand misses the one that broke, 2026-12-25)
     python tools/as2c/tests/run_tests.py --changed  what the changes since the last full run that passed can reach
                                                     (pick_tests.py; the full run stays the last step of a series)
     python tools/as2c/tests/run_tests.py --3ds      the same tests on the 3DS, in the Azahar emulator
@@ -45,6 +47,8 @@ from sdmc/3ds/as2c_tests/. The 3DS is a 32-bit ARM: struct layouts, pointer size
 library differ from the PC, so a test can pass on one and fail on the other.
 Exit code 0 = all passed.
 """
+import functools
+import json
 import os
 import pathlib
 import re
@@ -81,6 +85,36 @@ for _s in (sys.stdout, sys.stderr):
         _s.reconfigure(errors="replace")
     except Exception:
         pass
+
+
+TIMES = []  # (seconds, what), printed at the end: a run that takes long says where
+
+
+def timed(what):
+    """a decorator: how long the function took goes to TIMES"""
+    def wrap(f):
+        @functools.wraps(f)
+        def g(*a, **k):
+            start = time.time()
+            try:
+                return f(*a, **k)
+            finally:
+                TIMES.append((time.time() - start, what))
+        return g
+    return wrap
+
+
+AHEAD = {}  # a check begun beside the cases: its future
+
+
+def ahead(checks):
+    """begins these checks now, a few at a time; answer() waits for each. They write folders of their own"""
+    pool = ThreadPoolExecutor(max_workers=3)
+    AHEAD.update({f: pool.submit(f) for f in checks})
+
+
+def answer(check):
+    return AHEAD[check].result() if check in AHEAD else check()
 
 
 def vcvars():
@@ -177,6 +211,7 @@ def embed_files():
 RUNNING = None  # one_run.py's file
 
 
+@timed("translate")
 def translate():
     global RUNNING
     if RUNNING is None:
@@ -249,6 +284,7 @@ def jobs_at_once():
     return int(os.environ.get("PORT_JOBS") or os.cpu_count() or 4)
 
 
+@timed("build")
 def build(asan=None, name="as2c_tests", game_gen=None, main=None, include=()):
     asan = ASAN if asan is None else asan
     files = []
@@ -276,10 +312,13 @@ def build(asan=None, name="as2c_tests", game_gen=None, main=None, include=()):
         # folder's path grew (as2c -> flashporter, 2026-11-27) and the rest of the line was cut off
         log = WORK / ("build.log" if name == "as2c_tests" else name + "_build.log")
         rsp = WORK / (name + "_files.rsp")
-        rsp.write_text("\n".join('"%s"' % f for f in files), encoding="utf-8")
+        # the collector itself optimised: a stress run is almost only the collector, at every allocation (a third less time, the same collections)
+        gc = WORK / "as3" / "as3gc.c"
+        rsp.write_text("\n".join('"%s"' % f for f in files if f != gc), encoding="utf-8")
         bat.write_text("@echo off\ncall \"%s\" >nul\ncl %s /c @\"%s\" /Fo\"%s\\\\\" >\"%s\" 2>&1 || exit /b 1\n"
+                       "cl %s /c \"%s\" /Fo\"%s\\\\\" >>\"%s\" 2>&1 || exit /b 1\n"
                        "link /nologo \"%s\\*.obj\" /OUT:\"%s\" >>\"%s\" 2>&1 || exit /b 1\n%s"
-                       % (vcvars(), flags, rsp, objs, log, objs, exe, log, copy_dll),
+                       % (vcvars(), flags, rsp, objs, log, flags.replace("/Od", "/O2"), gc, objs, log, objs, exe, log, copy_dll),
                        encoding="utf-8")
         r = subprocess.run([str(bat)], cwd=WORK)
     else:
@@ -361,10 +400,11 @@ def jpeg_cases():
     return d
 
 
-def run_pool_checks():
+@timed("run_pool_checks")
+def run_pool_checks(only=()):
     """runtime checks in a build WITHOUT the address sanitizer: under it the collector's small-block pool is
     off (as3gc.c GC_POOL), and so is its lazy sweep, so bugs of the pool's timing never show in the other
-    runs. Returns a list of problems."""
+    runs. only: the beginnings of the names wanted. Returns a list of problems."""
     exe = build(asan=False, name="as2c_pool") if ASAN else WORK / "as2c_tests.exe"
     problems = []
     env = dict(os.environ, FLASH_PACK_CHECK="1")
@@ -382,12 +422,14 @@ def run_pool_checks():
     runs.append((exe, ["@avm1_envelope"]))
     runs.append((exe, ["@avm1_by_script"]))
     runs.append((exe, ["@store_many"]))
+    runs.append((exe, ["@test_roots"]))
     runs.append((exe, ["@final_many"]))
     runs.append((exe, ["@graphics_copy_pool"]))
     runs.append((exe, ["@avm1_broadcaster"]))  # (its own line: the list above grows with nearly every change)
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
         runs.append((WORK / "as2c_tests.exe", ["@jpeg", str(jpegs)]))
+        runs.append((WORK / "as2c_tests.exe", ["@test_roots"]))
         runs.append((WORK / "as2c_tests.exe", ["@avm1_loads"]))
         runs.append((WORK / "as2c_tests.exe", ["@avm1_envelope"]))
         runs.append((WORK / "as2c_tests.exe", ["@avm1_by_script"]))
@@ -403,6 +445,12 @@ def run_pool_checks():
         runs.append((WORK / "as2c_tests.exe", ["@weak_full"]))  # a weak cell's freed target (KS-48)
         runs.append((WORK / "as2c_tests.exe", ["@gc_grow_twice"]))  # the freed old place of a moved block (KS-50)
         runs.append((WORK / "as2c_tests.exe", ["@embed_damaged"]))  # pixels past their block (KS-61)
+
+    if only:
+        runs = [r for r in runs if r[0] == exe and r[1][0].startswith(tuple(only))]
+        print("%d checks: %s" % (len(runs), ", ".join(" ".join(a for a in argv if len(a) < 30) for _, argv in runs)))
+        if not runs:
+            return ["no check has a name that begins with %s" % " or ".join(only)]
 
     def check_run(numbered):
         number, (exe_, argv) = numbered
@@ -436,6 +484,8 @@ def run_pool_checks():
                 print("NOTE %s failed beside the others and passed alone: %s" % (job[1][0], problem[:200]))
             else:
                 problems.append(again)
+    if only:
+        return problems
     # the BitmapData check itself: the impossible state must be caught, or the check proves nothing
     r = subprocess.run([str(exe), "@bitmap_check"], capture_output=True, timeout=120, env=env)
     out = (r.stdout + r.stderr).decode("utf-8", errors="replace")
@@ -449,6 +499,7 @@ def run_pool_checks():
     return problems
 
 
+@timed("standalone_check")
 def standalone_check():
     """as3/ alone: no flash/ source, no game. The AS3 runtime and the collector must compile, link and run;
     the program's class table is the stub of runtime_standalone.c. -> list of problems"""
@@ -494,6 +545,7 @@ def engine_parts():
             and not own.search((ENGINE / "flash" / name).read_text(encoding="utf-8", errors="replace"))}
 
 
+@timed("headers_check")
 def headers_check():
     """model.py add_c_headers: the parsed engine metadata against the C compiler - every prototype it
     found is the real one (a function-pointer assignment of that type) and every field it found is in its
@@ -692,6 +744,7 @@ def run_web(tests):
 def run_host_test(exe, t, mode, extra, number):
     """one test in one mode, in a folder of its own: the tests that write files (File, SharedObject) wrote
     them next to each other, and several runs go at the same time (run_host) -> (key, (out, err, code))"""
+    start = time.time()
     home = WORK / "runs" / ("%s_%d" % (t, number))
     shutil.rmtree(home, ignore_errors=True)
     home.mkdir(parents=True)
@@ -720,23 +773,31 @@ def run_host_test(exe, t, mode, extra, number):
     except subprocess.TimeoutExpired:
         result = ([], "timeout", -1)
     shutil.rmtree(home, ignore_errors=True)
+    TIMES.append((time.time() - start, t + mode))
     return t + mode, result
 
 
+@timed("run_host")
 def run_host(tests):
     """every run (a test in a mode) is its own process in its own folder, several at a time (2026-12-11: one after
     the other it was ~1200 runs on one core of twelve, ~10 minutes; most take 0.3 s, T_Stage3D and T_BlockSizes in
     the collector's stress modes 40-150 s). PORT_JOBS sets how many at a time (default: half the cores). The
-    runs of the stress and nursery modes start first: they are the long ones, and the quick ones fill the gaps."""
+    runs that took longest the last time start first (out/test_times.json), and the quick ones fill the gaps."""
     write_main(tests)
     exe = build()
     jobs = int(os.environ.get("PORT_JOBS") or 0) or max(1, (os.cpu_count() or 2) // 2)
     order = [1, 3, 2, 4, 0]  # HOST_MODES: stress, nursery, incremental, nursery+marking, plain
     work = [(t, *HOST_MODES[m], n) for n, m in enumerate(order) for t in tests]
+    kept = ENGINE / "out" / "test_times.json"
+    took = json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else {}
+    work.sort(key=lambda w: -took.get(w[0] + w[1], 30))  # (a new one: early)
     results = {}
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for key, result in pool.map(lambda w: run_host_test(exe, w[0], w[1], w[2], w[3]), work):
             results[key] = result
+    took.update({w: round(s, 1) for s, w in TIMES if w.startswith("T_")})
+    kept.parent.mkdir(exist_ok=True)
+    kept.write_text(json.dumps(took), encoding="utf-8")
     return results
 
 
@@ -818,6 +879,7 @@ def build_3ds(tests):
     return out
 
 
+@timed("gcc_check")
 def gcc_check():
     """the engine and the generated code through the 3DS compiler (devkitARM GCC, syntax only): what MSVC
     lets pass, GCC may refuse (as3rt.h named `struct As3List` first in a parameter list: another type to
@@ -931,6 +993,7 @@ def run_3ds(tests):
     return results
 
 
+@timed("roots_check")
 def roots_check():
     """as2c --roots (translated games: only what the document class reaches, as mxmlc links it) on
     tests/roots_case: a `dynamic class` used by name and a class named in a string literal stay; a
@@ -957,6 +1020,7 @@ def roots_check():
     return problems
 
 
+@timed("lang_check")
 def lang_check():
     """as2c --lang (port/lang, tools/as2c/lang.py) refuses a table that would do less than it says: an id the code does
     not have, an id whose text in the code is no longer the one source.json has (the source changed), a "whole" of a
@@ -1011,6 +1075,7 @@ int32_t Menu_score(Menu *self, int32_t k)
 """
 
 
+@timed("override_check")
 def override_check():
     """tools/port_override.py (port.py's per-game C function overrides): a function of the generated file
     replaced by port/common or port/<platform> (the platform's first), helpers and includes added, every
@@ -1167,6 +1232,7 @@ def override_check():
     return problems
 
 
+@timed("tools_check")
 def tools_check():
     """the tools must say failure in their exit code (audit F3DS-03/04/05, 2026-11-25): as2c --strict
     with a source that does not parse, translated_check.py with C that does not compile and with no C,
@@ -1590,6 +1656,7 @@ def sync_check():
     return problems
 
 
+@timed("depth_test")
 def depth_test():
     """tools/pictures/relief.py and port.py depth_file: a depth map is used as it is (2026-12-05: no steps), a thing has the range it was
     given though map and colours say the same for it and the wall behind it (2026-12-04, Fear Less!'s monster), and what stands in a
@@ -1741,6 +1808,7 @@ def depth_test():
     return bad
 
 
+@timed("braces_test")
 def braces_test():
     """tools/braces.py: what it finds, what it writes, and the engine's own files"""
     sys.path.insert(0, str(ENGINE / "tools"))
@@ -1766,6 +1834,7 @@ def braces_test():
     return bad + check()
 
 
+@timed("only_check")
 def only_check():
     """as2c --only X: X and what it reaches, a whole program that builds, links and runs.
     Filtering only the written .c left gen.h, reflect.c and the GVT dispatch naming classes that
@@ -1833,6 +1902,18 @@ def main():
         print("FAIL  3ds compile (devkitARM GCC refuses what MSVC took)" if problems
               else "ok    3ds compile (the engine and the generated code through devkitARM GCC)")
         sys.exit(1 if problems else 0)
+    checks = [a for a in wanted if a.startswith("@")]
+    if checks:
+        write_main([])
+        problems = run_pool_checks(checks)
+        for p in problems:
+            print("FAIL  " + p)
+        print("not ok" if problems else "ok: all of them passed (the cases and the full run are still to come)")
+        sys.exit(1 if problems else 0)
+    if not on_3ds and not on_web:
+        groups = (("roots", roots_check), ("roots", lang_check), ("tools", tools_check), ("only", only_check), ("depth", depth_test), ("override", override_check),
+                  ("headers", headers_check), ("standalone", standalone_check))
+        ahead(sorted((f for g, f in groups if not wanted or g in wanted), key=lambda f: f is not tools_check))  # (the longest first)
     results = run_3ds(tests) if on_3ds else run_web(tests) if on_web else run_host(tests)
     failed = 0
     keys = [k for t in tests for k in ([t] if on_3ds else [t, t + " [collector stress]", t + " [incremental]", t + " [nursery]", t + " [nursery+marking]"])]
@@ -1874,7 +1955,7 @@ def main():
             print("ok    braces (every if and else of the engine's C code has them; tools/braces.py)")
     if not on_3ds and (not wanted or "roots" in wanted):
         keys.append("roots")
-        problems = roots_check()
+        problems = answer(roots_check)
         if problems:
             failed += 1
             print("FAIL  roots (as2c --roots, tests/roots_case)")
@@ -1882,7 +1963,7 @@ def main():
                 print("      " + p)
         else:
             print("ok    roots (as2c --roots keeps what is reached, lists computed class lookups)")
-        problems = lang_check()
+        problems = answer(lang_check)
         if problems:
             failed += 1
             print("FAIL  lang (as2c --lang refuses a table that does less than it says)")
@@ -1892,7 +1973,7 @@ def main():
             print("ok    lang (as2c --lang refuses a table that does less than it says)")
     if not on_3ds and (not wanted or "tools" in wanted):
         keys.append("tools")
-        problems = tools_check()
+        problems = answer(tools_check)
         if problems:
             failed += 1
             print("FAIL  tools (exit codes of as2c --strict, translated_check.py, all_games.py --only)")
@@ -1902,7 +1983,7 @@ def main():
             print("ok    tools (as2c --strict, translated_check.py and all_games.py --only report failure)")
     if not on_3ds and (not wanted or "only" in wanted):
         keys.append("only")
-        problems = only_check()
+        problems = answer(only_check)
         if problems:
             failed += 1
             print("FAIL  only (as2c --only output builds, links and runs)")
@@ -1911,7 +1992,7 @@ def main():
         else:
             print("ok    only (as2c --only keeps the classes it reaches: the output links and runs)")
     if not on_3ds and (not wanted or "depth" in wanted):
-        problems = depth_test()
+        problems = answer(depth_test)
         if problems is None:
             print("skip  depth (no numpy)")
         else:
@@ -1923,7 +2004,7 @@ def main():
                 print("ok    depth (tools/pictures/relief.py, port.py depth_file: no steps, things with a range of their own, what stands grows out of the floor)")
     if not on_3ds and (not wanted or "override" in wanted):
         keys.append("override")
-        problems = override_check()
+        problems = answer(override_check)
         if problems:
             failed += 1
             print("FAIL  override (port.py's per-game C function overrides, tools/port_override.py)")
@@ -1943,7 +2024,7 @@ def main():
             print("ok    pool (runtime checks with the collector's pool and its lazy sweep)")
     if not on_3ds and (not wanted or "headers" in wanted):
         keys.append("headers")
-        problems = headers_check()
+        problems = answer(headers_check)
         if problems:
             failed += 1
             print("FAIL  headers (model.py add_c_headers against the C compiler)")
@@ -1953,7 +2034,7 @@ def main():
             print("ok    headers (every engine header read: prototypes and fields match the C)")
     if not on_3ds and (not wanted or "standalone" in wanted):
         keys.append("standalone")
-        problems = standalone_check()
+        problems = answer(standalone_check)
         if problems:
             failed += 1
             print("FAIL  standalone (as3/ alone: no flash/ source, no game)")
@@ -1999,6 +2080,9 @@ def main():
     print("%d of %d test runs passed%s" % (len(keys) - failed, len(keys),
           " ON THE 3DS (Azahar, its log checked for bad memory accesses)" if on_3ds else
           " (PC: %s + collector stress + incremental + nursery (+ marking))" % ("address sanitizer" if ASAN else "no sanitizer")))
+    print("times: " + ", ".join("%s %.0f s" % (w, s) for s, w in TIMES if s >= 1 and not w.startswith("T_")))
+    print("longest cases: " + ", ".join("%s %.0f s" % (w, s) for s, w in sorted((t for t in TIMES if t[1].startswith("T_")), reverse=True)[:12]))
+    print("all cases one after another: %.0f s" % sum(s for s, w in TIMES if w.startswith("T_")))
     if whole and not failed:
         import pick_tests
         pick_tests.keep(WORK / "game" / "gen")
