@@ -860,6 +860,7 @@ typedef struct As3Dict {
 	   cell (any_raw, as3gc.c AS3_GC_WEAK) and the entry goes once the collector cleared it (audit
 	   LSCAN-08, 2026-11-25); weakSweep: as3_gc_runs when the dead entries were last removed */
 	bool weakKeys;
+	uint8_t clipMarks; /* of a movie clip of ActionScript 1 and 2 (avm1.c CLIP_PLACED), asked at every write of _x, _y ... */
 	uint32_t weakSweep;
 } As3Dict;
 
@@ -867,7 +868,7 @@ typedef struct As3Dict {
    emits DICTIONARY_FIELDS for the base layout, Dictionary_class as the superclass and
    Dictionary_ctor for the super() call. The fields repeat As3Dict's, as ARRAY_FIELDS does. */
 #define DICTIONARY_FIELDS AS3_OBJECT_FIELDS const char **keys; Any *values; uint32_t length; uint32_t capacity; \
-	int32_t *buckets; uint32_t bucketCount; Any *keyObjects; bool weakKeys; uint32_t weakSweep;
+	int32_t *buckets; uint32_t bucketCount; Any *keyObjects; bool weakKeys; uint8_t clipMarks; uint32_t weakSweep;
 typedef As3Dict Dictionary;
 extern const As3Class Dictionary_class;
 void Dictionary_ctor(Dictionary *self, bool weakKeys);

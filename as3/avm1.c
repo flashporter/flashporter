@@ -410,12 +410,29 @@ static ClipProperty *display_property(const char *name)
 
 static bool own_member(const As3Dict *d, const char *name, Any *out);
 
+enum { /* As3Dict.clipMarks. They were names in the clip ("@placement", "@byScript", "@skewed"), looked up at every write of _x: Super Mario 63's
+          scripts took 8 % longer (Azahar, 64 MB, 2026-12-25) */
+	CLIP_PLACED = 1,    /* the timeline placed it */
+	CLIP_BY_SCRIPT = 2,
+	CLIP_SKEWED = 4,    /* its matrix is no scale and rotation */
+	CLIP_PERCENT = 8    /* it keeps the percent of a scale (scale_percent) */
+};
+
 /* _xscale of a clip whose scaleX is `scale`: the very percent a script gave while that is still its scale. 29 / 100 * 100 is
-   28.999999999999996: Math.floor(clip._xscale) was 28, and _xscale == 29 false. (Idea: IsaacRecomp's DisplayObject::cacheSR) */
+   28.999999999999996: Math.floor(clip._xscale) was 28, and _xscale == 29 false. (Idea: IsaacRecomp's DisplayObject::cacheSR)
+   A clip that was given only percents that read back by themselves keeps none (scale_keep) */
 static Number scale_percent(const As3Dict *clip, const ClipProperty *dp, Number scale)
 {
-	Any kept = dp->kept != NULL ? Dict_gets(clip, dp->kept) : ANY_UNDEF;
+	Any kept = dp->kept != NULL && (clip->clipMarks & CLIP_PERCENT) != 0 ? Dict_gets(clip, dp->kept) : ANY_UNDEF;
 	return kept.tag == ANY_T_NUM && kept.u.n / 100 == scale ? kept.u.n : scale * 100;
+}
+
+static void scale_keep(As3Dict *clip, const ClipProperty *dp, Number percent)
+{
+	if ((clip->clipMarks & CLIP_PERCENT) != 0 || percent / 100 * 100 != percent) {
+		clip->clipMarks |= CLIP_PERCENT;
+		Dict_set(clip, any_str(dp->kept), any_num(percent));
+	}
 }
 
 static bool is_bitmap(Any v);
@@ -440,15 +457,12 @@ static Any obj_get(Any object, const char *name);
 /* A clip that a script has moved, scaled, turned or faded is the script's from then on: the timeline's later tags for it no longer
    change its place or its colour (Flash; Ruffle: transformed_by_script), until it leaves the timeline. So does one whose colour
    alone was set (Color, Transform.colorTransform): played in Flash Player 32, 2026-12-24. _visible takes nothing over. */
-#define BY_SCRIPT "@byScript"
 static bool avm1_placing = false; /* apply_place writes the timeline's own values */
 
 static void taken_by_script(Any clip)
 {
-	static uint32_t slot;
-	Any placed;
-	if (!avm1_placing && is_dict(clip) && Dict_tryGet(clip.u.p, "@placement", &placed, &slot) && !Dict_has(clip.u.p, BY_SCRIPT)) {
-		Dict_set(clip.u.p, any_str(BY_SCRIPT), any_bool(true));
+	if (!avm1_placing && is_dict(clip) && (((As3Dict *)clip.u.p)->clipMarks & CLIP_PLACED) != 0) {
+		((As3Dict *)clip.u.p)->clipMarks |= CLIP_BY_SCRIPT;
 	}
 }
 
@@ -788,9 +802,9 @@ static void obj_set(Any object, const char *name, Any value)
 		if (value.tag == ANY_T_UNDEF || value.tag == ANY_T_NULL || isnan(any_to_num(value))) {
 			return;
 		}
-		if (is_dict(object) && Dict_gets(object.u.p, "@skewed").tag == ANY_T_BOOL &&
+		if (is_dict(object) && (((As3Dict *)object.u.p)->clipMarks & CLIP_SKEWED) != 0 &&
 			(strcmp(dp->key, "_xscale") == 0 || strcmp(dp->key, "_yscale") == 0 || strcmp(dp->key, "_rotation") == 0)) {
-			Dict_set(object.u.p, any_str("@skewed"), ANY_UNDEF);
+			((As3Dict *)object.u.p)->clipMarks &= (uint8_t)~CLIP_SKEWED;
 			if (strcmp(dp->key, "_rotation") != 0) {
 				dyn_callv(disp, "clearSkew", 0, NULL);
 			}
@@ -811,7 +825,7 @@ static void obj_set(Any object, const char *name, Any value)
 				v = any_num((tw >= -2147483648.0 && tw < 2147483648.0 ? (Number)(int32_t)tw : -2147483648.0) / 20);
 			} else {
 				v = any_num(n / 100); /* _xscale, _yscale */
-				Dict_set(object.u.p, any_str(dp->kept), any_num(n));
+				scale_keep(object.u.p, dp, n);
 			}
 		} else if (dp->key[1] == 'a') {
 			Number steps = n * 256 / 100;
@@ -4481,7 +4495,7 @@ static void update_pose(Avm1 *vm, Any kid, const Avm1Place *pl)
 
 static void apply_place(Any kid, const Avm1Place *place)
 {
-	bool wasPlacing = avm1_placing, mine = !Dict_has(kid.u.p, BY_SCRIPT);
+	bool wasPlacing = avm1_placing, mine = (((As3Dict *)kid.u.p)->clipMarks & CLIP_BY_SCRIPT) == 0;
 	avm1_placing = true;
 	if (place->events != NULL) {
 		Dict_set(kid.u.p, any_str("@events"), any_raw((void *)place));
@@ -4514,14 +4528,14 @@ static void apply_place(Any kid, const Avm1Place *place)
 		obj_set(kid, "_x", any_num(place->x));
 		obj_set(kid, "_y", any_num(place->y));
 		if (place->hasSkew) {
-			Dict_set(kid.u.p, any_str("@skewed"), any_bool(true));
+			((As3Dict *)kid.u.p)->clipMarks |= CLIP_SKEWED;
 			Any disp = display_of(kid);
 			if (disp.tag == ANY_T_OBJ) {
 				Any args[4] = {any_num(place->ma), any_num(place->mb), any_num(place->mc), any_num(place->md)};
 				dyn_callv(disp, "setMatrix2x2", 4, args);
 			}
 		} else {
-			Dict_set(kid.u.p, any_str("@skewed"), ANY_UNDEF);
+			((As3Dict *)kid.u.p)->clipMarks &= (uint8_t)~CLIP_SKEWED;
 			obj_set(kid, "_xscale", any_num(place->sx * 100));
 			obj_set(kid, "_yscale", any_num(place->sy * 100));
 			obj_set(kid, "_rotation", any_num(place->rotation));
@@ -4727,6 +4741,7 @@ static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const A
 	}
 	if (place != NULL) {
 		Dict_set(kid.u.p, any_str("@placement"), any_raw((void *)place));
+		((As3Dict *)kid.u.p)->clipMarks |= CLIP_PLACED;
 		apply_place(kid, place);
 	}
 	if (data != NULL) {
