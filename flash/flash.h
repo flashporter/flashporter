@@ -221,6 +221,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	uint32_t *pixels; /* width*height, row-major, 0xAARRGGBB unpremultiplied */ \
 	uint32_t gen;     /* bumped on every pixel write (GPU texture cache) */ \
 	uint32_t boxFrom, boxTo; /* what changed from gen boxFrom to boxTo is inside box (x0, y0, x1, y1): BitmapData_changedSince */ \
+	uint32_t allGen;  /* the gen at which all of it changed inside another write (BitmapData_changedAll) */ \
 	int16_t box[4]; \
 	void *gpu;        /* platform texture, owned by the GPU backend */ \
 	uint32_t gpuGiven; /* the frame it gave its texture up for others though it was in use (tiletexels.h TileTexels_thrifty) */ \
@@ -316,6 +317,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	uint16_t copyFrames; /* whole copies into it one after the other with nothing else (gpu.c canvas_handed) */ \
 	uint8_t aliasOwned;  /* how often it needed a surface again after it gave its own up */ \
 	bool aliasGave;      /* it gave its surface up for this alias */ \
+	bool aliasNever;     /* it was read after its surface had changed: whole copies into it are made from then on */ \
 	bool gpuRefused;     /* painted every frame, and there was no room for a surface */ \
 	uint8_t cpuState; /* a GPU surface's CPU pixels (flash/gpu.c canvas_now): 0 old, 1 the surface's picture, 2 newer */ \
 	uint32_t cpuEpoch; /* ... Gpu_epoch when the command that puts them back was recorded, 0 none */ \
@@ -398,6 +400,7 @@ void BitmapData_checkAll(const char *where, int step); /* every bitmap of the pa
 #endif
 /* the CPU is about to read bd's pixels: those of a GPU surface are brought up to date first */
 void Gpu_cpuReads(const struct BitmapData *bd);
+bool Gpu_canRead(struct BitmapData *bd);
 /* the same before a write into a whole copy of a GPU surface (gpuAlias) */
 void Gpu_aliasWritten(struct BitmapData *bd);
 /* (every function that reads a SOURCE bitmap's pixels itself asks first, before anything turns the recording off: @canvas_read) */
@@ -604,7 +607,12 @@ void Gpu_sourceWritten(struct BitmapData *bd);
    draws a figure into each of its sheets of 960x960 at each of 62 frames and shows them, 560 ms of uploads a frame (Azahar, 2026-12-23) */
 bool BitmapData_changedSince(const struct BitmapData *bd, uint32_t since, int32_t box[4]);
 void BitmapData_boxSeen(struct BitmapData *bd);
+/* for code that writes a whole picture by itself: its pixels, its own, and every part of it told as changed */
+uint32_t *BitmapData_rewrite(struct BitmapData *bd);
 void BitmapData_changedIn(struct BitmapData *bd, uint32_t before, int32_t x0, int32_t y0, int32_t x1, int32_t y1);
+/* all of it got other pixels inside somebody's write (a copy of a surface is made real when it is written, gpu.c alias_own): what that
+   writer tells afterwards is not all */
+void BitmapData_changedAll(struct BitmapData *bd);
 
 /* new BitmapData(width, height, transparent=true, fillColor=0xFFFFFFFF) */
 BitmapData *BitmapData_new(int32_t width, int32_t height, bool transparent, uint32_t fillColor);

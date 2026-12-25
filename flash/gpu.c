@@ -176,7 +176,16 @@ static void use_right(GpuCmd *c, const BitmapData *source, int W)
    and write. */
 void Gpu_sourceWritten(BitmapData *bd)
 {
-	if (bd->gpuReadFrame != Gpu_frameNo || !Gpu_recording || bd->gpuSurface) {
+	bool onGpu = bd->gpuSurface;
+	if (onGpu && bd->gpuSeed && bd->gpuReadFrame == Gpu_frameNo && Gpu_recording) {
+		/* a surface that nothing was drawn into yet: its picture is its CPU pixels, and a command that reads it reads those when it
+		   is played. Scrolled after it was shown, the earlier show had the scrolled picture (@draw_orders) */
+		onGpu = false;
+		for (int i = 0; i < Gpu_list.count && !onGpu; i++) {
+			onGpu = Gpu_list.cmds[i].target == bd;
+		}
+	}
+	if (bd->gpuReadFrame != Gpu_frameNo || !Gpu_recording || onGpu) {
 		if (bd->gpuReadFrame != Gpu_frameNo) {
 			bd->gpuReadFrame = 0; /* a frame played already: nothing reads it any more */
 		}
@@ -754,7 +763,7 @@ void Gpu_beginFrame(BitmapData *screen)
 
 static void lost(const BitmapData *bd); /* below: an automatic surface the platform could not make */
 static void canvas_early(BitmapData *self); /* below */
-static void alias_own(BitmapData *self); /* below: a whole copy that is drawn into */
+static void alias_own(BitmapData *self, bool cpu); /* below: a whole copy that is drawn into */
 
 static bool active(const BitmapData *self)
 {
@@ -2147,6 +2156,9 @@ static void becomes_surface(BitmapData *self)
 	if (self == NULL || self->gpuSurface || self->width > 1024 || self->height > 1024 || self->width <= 0 || self->height <= 0) {
 		return;
 	}
+	if (self->ctPending) {
+		BitmapData_settleNow(self); /* its first picture is its pixels, and no tint of a CPU picture is left for its draws (@draw_orders) */
+	}
 	self->gpuSurface = true;
 	self->gpuSeed = true;
 	self->gpuAuto = true;
@@ -2182,7 +2194,7 @@ static void becomes_surface(BitmapData *self)
 bool (*Gpu_surfaceRoom)(int w, int h, bool opaque);
 bool (*Gpu_readSurface)(BitmapData *self);
 bool (*Gpu_playNow)(void);
-uint32_t Gpu_playedNow;
+uint32_t Gpu_playedNow, Gpu_readsLost;
 uint32_t Gpu_epoch = 1;
 
 /* promoted only while the platform has a surface slot and the video memory for it: a surface that
@@ -2358,7 +2370,7 @@ static bool series_next(BitmapData *bd)
 static void canvas_early(BitmapData *self)
 {
 	if (self != NULL && self->gpuAlias != NULL) {
-		alias_own(self);
+		alias_own(self, false);
 	}
 	/* one colour (its first draw), or refused a surface for room at it and waiting since (gpuRoomWait) */
 	if (self == NULL || self->gpuSurface || !Gpu_autoSurfaces || !Gpu_recording || !(self->solid || self->gpuRoomWait) ||
@@ -2492,6 +2504,8 @@ static void back_to_cpu(BitmapData *bd, const char *why, bool forever)
 	if (Gpu_readSurface != NULL && bd->gpuSurface && !bd->gpuLost && bd->cpuState == 0) {
 		Gpu_readSurface(bd);
 	}
+	BitmapData_changedAll(bd); /* (its pixels are the surface's now: a writer in the middle of its write tells its own part) */
+	bd->copyFrom = 0;
 	bd->gpuSurface = false;
 	bd->gpuAuto = false;
 	bd->cpuState = 0;
@@ -2641,9 +2655,10 @@ static void canvas_refused(BitmapData *bd, const char *why)
 	   every frame and shown unsmoothed) */
 	bool early = bd->gpuEarly;
 	bd->gpuEarly = false;
+	const bool again = bd->gpuNoAuto && bd->backTimes > 0; /* the CPU's already, a surface only for one copy (follow_source): the same time still */
 	back_to_cpu(bd, why, !early);
 	if (!early) {
-		bd->backTimes += bd->backTimes < 255;
+		bd->backTimes += bd->backTimes < 255 && !again;
 		bd->backQuiet = 0;
 		bd->backFrame = frameNo;
 		bd->shownGen = bd->gen;
@@ -2669,14 +2684,27 @@ static bool canvas_leaves(BitmapData *bd, const char *why)
 	return true;
 }
 
+/* can its picture be had as pixels now? They are read if so */
+bool Gpu_canRead(BitmapData *bd)
+{
+	if (!canvas_now(bd)) {
+		return false;
+	}
+	if (bd->gpuAuto) {
+		canvas_leaves(bd, "read while the stage is drawn");
+	}
+	return true;
+}
+
 void Gpu_cpuReads(const BitmapData *bd)
 {
-	if (bd->gpuAlias != NULL && bd->aliasGave) {
-		alias_own((BitmapData *)bd);
+	if (bd->gpuAlias != NULL) {
+		alias_own((BitmapData *)bd, true);
 	}
 	if (Gpu_recording && bd->gpuSurface) {
 		if (!canvas_now((BitmapData *)bd)) {
 			canvas_refused((BitmapData *)bd, "its picture could not be read back");
+			Gpu_readsLost++;
 		} else if (bd->gpuAuto) {
 			canvas_leaves((BitmapData *)bd, "read while the stage is drawn");
 		}
@@ -2685,10 +2713,7 @@ void Gpu_cpuReads(const BitmapData *bd)
 
 void Gpu_aliasWritten(BitmapData *bd)
 {
-	if (bd->aliasGave) {
-		alias_own(bd);
-	}
-	bd->gpuAlias = NULL;
+	alias_own(bd, true); /* (a writer of every pixel has let go of it first: flash.c settle_drop) */
 }
 
 static bool canvas_write(BitmapData *bd)
@@ -2752,16 +2777,18 @@ static void waits_quiet(BitmapData *bd)
 	bd->shownRec = bd->recGen;
 }
 
+static bool canvas_now(BitmapData *bd); /* below: its pixels as they are now. False: it stays where it is, or this frame's drawings in it were lost (@draw_orders) */
 static void follow_source(BitmapData *self, const BitmapData *source)
 {
 	if (self != NULL && self->gpuNoAuto && self->gpuLostTimes >= LOST_OFTEN && source->gpuAuto && !source->gpuView &&
-		(int64_t)self->width * self->height * 2 >= (int64_t)source->width * source->height) {
+		(int64_t)self->width * self->height * 2 >= (int64_t)source->width * source->height && canvas_now((BitmapData *)source)) {
 		/* no surface can be made for it, and it is as large as the source: both on the CPU. It became a surface here at every copy, was
 		   lost at every play and uploaded each time: two canvases of 720x576 painted from each other, 1.9 MB a frame (Waterlollies,
 		   Azahar, 64 MB, 2026-12-24; @gfx_canvas_pair). A small one does not take the source with it */
 		back_to_cpu((BitmapData *)source, "copied into one without room for a surface", true);
 		waits_quiet((BitmapData *)source);
-	} else if (self != NULL && self->gpuNoAuto && self->backTimes > 0 && frameNo - self->backFrame < BACK_QUIET && source->gpuAuto) {
+	} else if (self != NULL && self->gpuNoAuto && self->backTimes > 0 && frameNo - self->backFrame < BACK_QUIET && source->gpuAuto &&
+		canvas_now((BitmapData *)source)) {
 		back_to_cpu((BitmapData *)source, "copied into one written pixel by pixel", false);
 	} else {
 		becomes_surface(self);
@@ -3324,22 +3351,26 @@ static float alpha_step(float mul)
 	return floorf(mul * 255.0f + 0.0001f) / 255.0f;
 }
 
-/* the commands recorded from index `first` on that draw `source`: its pending colour transform as tint */
-static void defer_tint(const BitmapData *source, int first)
+/* the commands recorded from index `first` on that draw `source`: its pending colour transform as tint. They read `drawn`, the
+   surface source is an alias of (alias_of), or source itself. The tint of an alias was looked for on its surface and lost:
+   Anodyne's darkness of alpha 0 was drawn black over whole rooms (2026-12-25, @draw_orders) */
+static void defer_tint(const BitmapData *source, const BitmapData *drawn, int first)
 {
 	if (source == NULL || !source->ctPending) {
 		return;
 	}
 	for (int i = first; i < Gpu_list.count; i++) {
 		GpuCmd *c = &Gpu_list.cmds[i];
-		if (c->op != GPUCMD_IMAGE || c->src != source || c->deferred) {
+		if (c->op != GPUCMD_IMAGE || c->src != drawn || c->deferred) {
 			continue;
 		}
 		c->tint[3] *= alpha_step(source->ctMul[0]), c->tint[0] *= source->ctMul[1];
 		c->tint[1] *= source->ctMul[2], c->tint[2] *= source->ctMul[3];
 		c->deferred = 1;
 	}
-	((BitmapData *)source)->ctFrame = frameNo;
+	if (drawn == source) { /* (a command that reads the surface keeps its tint whatever becomes of the alias) */
+		((BitmapData *)source)->ctFrame = frameNo;
+	}
 }
 
 uint32_t Gpu_frameNumber(void)
@@ -3431,17 +3462,22 @@ static void canvas_handed(BitmapData *self, BitmapData *source)
 	}
 }
 
-static bool alias_make(BitmapData *self, const BitmapData *source, Rectangle r, Point p, bool mergeAlpha)
+/* tinted: the copied picture is the surface's with a kept tint, which an alias of the surface would lose */
+static bool alias_make(BitmapData *self, const BitmapData *source, Rectangle r, Point p, bool mergeAlpha, bool tinted)
 {
-	if (!Gpu_autoSurfaces || !Gpu_recording || !whole_copy(self, source, r, p, mergeAlpha)) {
+	if (!Gpu_autoSurfaces || !Gpu_recording || self == NULL || self->aliasNever || !whole_copy(self, source, r, p, mergeAlpha)) {
 		return false;
 	}
 	if (self->gpuSurface && self->gpuAuto && !self->gpuLost && !self->gpuView && self != Gpu_screen) {
 		canvas_handed(self, (BitmapData *)source);
 	}
-	if (!source->gpuSurface || active(self)) {
+	/* gpuNoAuto: the CPU wrote into it a moment ago, and would again: each such copy became a surface and was read back (follow_source knows it) */
+	if (!source->gpuSurface || active(self) || tinted || self->gpuNoAuto) {
 		self->gpuAlias = NULL; /* (all of it is copied: nothing of an earlier copy is left) */
 		return false;
+	}
+	if (self->gpuReadFrame != 0) {
+		Gpu_sourceWritten(self); /* what drew it before the copy keeps the picture it had (@draw_orders) */
 	}
 	as3_store_ptr((void *)&self->gpuAlias, (const void *)source);
 	self->aliasSeq = source->drawSeq;
@@ -3463,36 +3499,67 @@ static const BitmapData *alias_of(const BitmapData *bd)
 	if (root->gpuSurface && !root->disposed && bd->aliasSeq == root->drawSeq) {
 		return root;
 	}
-	/* no longer the surface's picture: a surface of its own from now on, filled with the surface as it is */
-	alias_own((BitmapData *)bd);
+	/* no longer the surface's picture: a surface of its own from now on, filled with the surface as it is. ADAPTATION: that is the
+	   newer picture, once; the next whole copy into it is made at once (aliasNever; it was the newer one every time, @alias_late) */
+	((BitmapData *)bd)->aliasNever = true;
+	alias_own((BitmapData *)bd, false);
 	return bd;
 }
 
 /* a whole copy of a surface that is drawn into, read by the CPU, or no longer the surface's picture: it gets a surface of its own,
    with the picture as it is now. (Drawn into as it was, its CPU pixels were those of long ago) */
-static void alias_own(BitmapData *self)
+/* cpu: its pixels are about to be read or written. No surface for that: it was read back and given up in the same breath, and its command
+   stayed in the list (@draw_orders) */
+static void alias_own(BitmapData *self, bool cpu)
 {
 	const BitmapData *root = self->gpuAlias;
-	if (!Gpu_recording) {
+	self->gpuAlias = NULL;
+	if (root->disposed) {
 		return;
 	}
-	self->gpuAlias = NULL;
-	if (!root->gpuSurface || root->disposed) {
-		return;
+	if (self->aliasSeq != root->drawSeq || !root->gpuSurface) {
+		self->aliasNever = true; /* it may get the newer picture, this once (alias_of) */
 	}
 	if (self->aliasGave) {
 		self->aliasGave = false;
 		self->aliasOwned += self->aliasOwned < 255;
 	}
-	BitmapData *target = current_target, *view = current_view;
-	const StereoField *field = Stereo_fieldNow();
-	int32_t dx = Stereo_dx;
-	Stereo_dx = 0;
-	Stereo_field(NULL);
-	copy_record(self, root, Rectangle_new(0, 0, root->width, root->height), Point_new(0, 0), false);
-	Stereo_field(field);
-	Stereo_dx = dx;
-	current_target = target, current_view = view;
+	/* the tint that waits is the copy's: it goes with the picture that is made now, not with the CPU pixels of long ago */
+	const Rectangle all = Rectangle_new(0, 0, root->width, root->height);
+	const bool tinted = self->ctPending, was = Gpu_recording;
+	float mul[4];
+	memcpy(mul, self->ctMul, sizeof mul);
+	self->ctPending = false;
+	if (!cpu && Gpu_recording && root->gpuSurface) {
+		BitmapData *target = current_target, *view = current_view;
+		const StereoField *field = Stereo_fieldNow();
+		const int32_t dx = Stereo_dx;
+		const int first = Gpu_list.count;
+		Stereo_dx = 0;
+		Stereo_field(NULL);
+		const bool made = copy_record(self, root, all, Point_new(0, 0), false) && active(self);
+		Stereo_field(field);
+		Stereo_dx = dx;
+		current_target = target, current_view = view;
+		if (made) {
+			BitmapData_changedAll(self);
+			const float none[4] = {1, 1, 1, 1};
+			Gpu_tintFrom(first, root, tinted ? mul : none); /* (also without: the tint of what is drawn into it next is not this command's, defer_tint) */
+			if (tinted) {
+				self->ctMul[0] = self->ctMul[1] = self->ctMul[2] = self->ctMul[3] = 1;
+			}
+			return;
+		}
+	}
+	/* on the CPU: it is wanted there, nothing is recorded, the surface is the CPU's again, or the copy gets none of its own (it was not made at all, @draw_orders) */
+	Gpu_cpuReads(root);
+	Gpu_recording = false;
+	BitmapData_copyPixels(self, root, all, Point_new(0, 0), false);
+	Gpu_recording = was;
+	memcpy(self->ctMul, mul, sizeof mul);
+	self->ctPending = tinted;
+	self->copyFrom = 0; /* (its writer goes on: not "the very same copy again") */
+	BitmapData_changedAll(self);
 }
 
 void Gpu_tintFrom(int first, const BitmapData *drawn, const float mul[4])
@@ -3511,13 +3578,16 @@ void Gpu_tintFrom(int first, const BitmapData *drawn, const float mul[4])
 bool Gpu_copyPixels(BitmapData *self, const BitmapData *source, Rectangle r, Point p, bool mergeAlpha)
 {
 	int first = Gpu_list.count;
+	const BitmapData *asked = source;
 	source = alias_of(source);
-	if (alias_make(self, source, r, p, mergeAlpha)) {
+	if (alias_make(self, source, r, p, mergeAlpha, asked != NULL && asked->ctPending)) {
 		return true;
 	}
 	bool done = copy_record(self, source, r, p, mergeAlpha);
 	if (done) {
-		defer_tint(source, first);
+		defer_tint(asked, source, first);
+	} else if (asked != NULL && asked->gpuAlias != NULL) {
+		Gpu_cpuReads(asked); /* the CPU makes it, from the copy's own pixels */
 	}
 	if (self != NULL && self->gpuSurface && self->gpuAuto && whole_copy(self, source, r, p, mergeAlpha)) { /* (canvas_handed) */
 		self->copySeq = self->drawSeq;
@@ -3669,7 +3739,7 @@ static bool copy_record(BitmapData *self, const BitmapData *source, Rectangle r,
 		follow_source(self, source);
 	}
 	if (Gpu_recording && source != NULL && (source->gpuSurface || source->gpuView) && !active(self)) {
-		return true; /* e.g. calcFrame of the darkness sprite: drawn from the surface instead */
+		return !Gpu_autoSurfaces || source->gpuView; /* e.g. calcFrame of the darkness sprite: drawn from the surface instead */
 	}
 	if (!active(self)) {
 		return false;
@@ -3772,11 +3842,14 @@ static bool draw_outside(const BitmapData *self, Rectangle part, const Matrix *m
 bool Gpu_draw(BitmapData *self, const BitmapData *source, const Matrix *matrix, const ColorTransform *ct, const char *blend,
 	const Rectangle *clipRect, bool smoothing)
 {
+	const BitmapData *asked = source;
 	source = alias_of(source);
 	int first = Gpu_list.count;
 	bool done = draw_record(self, source, matrix, ct, blend, clipRect, smoothing);
 	if (done) {
-		defer_tint(source, first);
+		defer_tint(asked, source, first);
+	} else if (asked != NULL && asked->gpuAlias != NULL) {
+		Gpu_cpuReads(asked); /* the CPU makes it, from the copy's own pixels */
 	}
 	return done;
 }
@@ -3802,6 +3875,9 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 	/* A camera picture drawn into an ordinary bitmap (FlxBloom: _fx.stamp(FlxG.camera.screen)):
 	   the pixels only exist on the GPU, so that bitmap becomes a GPU surface from now on. */
 	if (Gpu_recording && source != NULL && source->gpuView && self != NULL && !active(self)) {
+		if (self->ctPending) {
+			BitmapData_settleNow(self);
+		}
 		self->gpuSurface = true;
 	}
 	if (Gpu_recording && source == Gpu_screen && self != NULL && self->gpuSurface && Gpu_screen != NULL) {
@@ -5080,10 +5156,80 @@ static void play_image(const GpuCmd *c, BitmapData *dst, const BitmapData *src, 
 	}
 }
 
+/* THE KEPT TINTS BEFORE A LIST IS PLAYED ON THE CPU. A command holds its picture's kept tint already, and the drawing that
+   plays it settled the picture as well: every such draw had its tint twice on the PC (a tint of 0.8 was 0.64: the PC's pictures of
+   Anodyne's darkness, 2026-12-25, @draw_orders). Settled first, a command draws the settled pixels without it, or the pixels
+   as they were with it. The console draws textures and has nothing to settle */
+static void settle_sources(const GpuList *list)
+{
+	const bool was = Gpu_recording;
+	Gpu_recording = list == &Gpu_list; /* (a command recorded before the tint gets the pixels as they were: Gpu_sourceWritten) */
+	for (int i = 0; i < list->count; i++) {
+		const GpuCmd *c = &list->cmds[i];
+		if (c->src != NULL && c->src->ctPending && !c->src->gpuSurface && !c->src->gpuView) {
+			BitmapData_settleNow((BitmapData *)c->src);
+		}
+	}
+	Gpu_recording = was;
+}
+
+#ifndef __3DS__
+/* THE PC HAS NO TEXTURES, so a writer that tells too small a part of what it changed (flash.h BitmapData_changedIn) was right here and
+   wrong on the console: Anodyne showed the floor of the room before in every room (platform/common/relief.c told one pixel of a
+   whole room, Azahar, 2026-12-25). What a texture would hold is kept for the pictures a list draws, and compared */
+#define SHOWN_KEPT 128
+#define SHOWN_LEAST 1024 /* pixels */
+static void texture_told(const BitmapData *bd)
+{
+	static struct { uint32_t serial, gen; int32_t w, h; uint32_t *px; } kept[SHOWN_KEPT];
+	if (bd == NULL || bd->pixels == NULL || bd->gpuSurface || bd->gpuView || bd->serial == 0 || (int64_t)bd->width * bd->height < SHOWN_LEAST) {
+		return;
+	}
+	const size_t row = (size_t)bd->width * sizeof(uint32_t);
+	const uint32_t at = bd->serial % SHOWN_KEPT;
+	const bool same = kept[at].px != NULL && kept[at].serial == bd->serial && kept[at].w == bd->width && kept[at].h == bd->height;
+	if (same && kept[at].gen == bd->gen) {
+		return;
+	}
+	int32_t box[4];
+	if (same && BitmapData_changedSince(bd, kept[at].gen, box)) {
+		for (int32_t y = 0; y < bd->height; y++) {
+			for (int32_t x = 0; x < bd->width; x++) {
+				const size_t i = (size_t)y * (size_t)bd->width + (size_t)x;
+				if ((x < box[0] || x >= box[2] || y < box[1] || y >= box[3]) && bd->pixels[i] != kept[at].px[i]) {
+					as3_report("a picture of %dx%d changed at %d,%d, but its writer told %d,%d to %d,%d only: its texture would stay old (flash.h BitmapData_changedIn)",
+						(int)bd->width, (int)bd->height, (int)x, (int)y, (int)box[0], (int)box[1], (int)box[2], (int)box[3]);
+#ifdef FLASH_BITMAP_CHECK
+					abort();
+#endif
+					x = bd->width, y = bd->height;
+				}
+			}
+		}
+	}
+	if (!same) {
+		free(kept[at].px);
+		kept[at].px = malloc(row * (size_t)bd->height);
+		if (kept[at].px == NULL) {
+			return;
+		}
+	}
+	memcpy(kept[at].px, bd->pixels, row * (size_t)bd->height);
+	kept[at].serial = bd->serial, kept[at].gen = bd->gen, kept[at].w = bd->width, kept[at].h = bd->height;
+	BitmapData_boxSeen((BitmapData *)bd);
+}
+#endif
+
 void Gpu_playSoftwareView(const GpuList *list, BitmapData *dst, const BitmapData *view, bool rightEye, bool surfaces)
 {
 	bool was = Gpu_recording;
 	Gpu_recording = false;
+	settle_sources(list);
+#ifndef __3DS__
+	for (int i = 0; i < list->count; i++) {
+		texture_told(list->cmds[i].src);
+	}
+#endif
 	Flash_workPlayer(true);
 	for (int i = 0; i < list->count; i++) {
 		const GpuCmd *c = &list->cmds[i];
@@ -5116,6 +5262,7 @@ void Gpu_playSoftware(const GpuList *list, BitmapData *dst, bool rightEye)
 {
 	bool was = Gpu_recording;
 	Gpu_recording = false;
+	settle_sources(list);
 	composed = composedImage = NULL;
 	composedAt = -1;
 	BitmapData *copy = NULL;
@@ -5127,6 +5274,7 @@ void Gpu_playSoftwareFiltered(const GpuList *list, BitmapData *dst, bool rightEy
 {
 	bool was = Gpu_recording;
 	Gpu_recording = false;
+	settle_sources(list);
 	BitmapData *copy = NULL;
 	int at = list->filterAt >= 0 && list->filterAt <= list->count ? list->filterAt : list->count;
 	play_into(list, 0, at, dst, NULL, rightEye, &copy);

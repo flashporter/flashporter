@@ -200,10 +200,7 @@ static void compose(const Relief *r, Block *b, int across, int down)
 	if (b->picture == NULL || b->picture->width != w || b->picture->height != h) {
 		b->picture = BitmapData_new(w, h, true, 0);
 	}
-	/* (written, so that the pixels are its own and the GPU asks for them again) */
-	BitmapData_setPixel32(b->picture, 0, 0, 0xFF000000u);
-	BitmapData_setPixel32(b->picture, 0, 0, 0);
-	uint32_t *out = BitmapData_pixelsNow(b->picture);
+	uint32_t *out = BitmapData_rewrite(b->picture);
 	for (int ty = 0; ty < down; ty++)
 		for (int tx = 0; tx < across; tx++) {
 			const int t = b->tiles[ty * across + tx];

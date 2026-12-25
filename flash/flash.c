@@ -759,6 +759,9 @@ void BitmapData_changedIn(BitmapData *bd, uint32_t before, int32_t x0, int32_t y
 	if (x0 >= x1 || y0 >= y1) {
 		x0 = y0 = x1 = y1 = 0; /* nothing, but its gen went on */
 	}
+	if (bd->allGen != 0 && bd->allGen - before - 1 < bd->gen - before) { /* changedAll since */
+		x0 = y0 = 0, x1 = bd->width, y1 = bd->height;
+	}
 	if (before - bd->boxFrom <= bd->boxTo - bd->boxFrom && bd->boxTo != bd->boxFrom) { /* what is known goes on */
 		if (bd->box[2] > bd->box[0] && x1 > x0) {
 			x0 = x0 < bd->box[0] ? x0 : bd->box[0], y0 = y0 < bd->box[1] ? y0 : bd->box[1];
@@ -773,6 +776,11 @@ void BitmapData_changedIn(BitmapData *bd, uint32_t before, int32_t x0, int32_t y
 	bd->boxTo = bd->gen;
 }
 
+void BitmapData_changedAll(BitmapData *bd)
+{
+	bd->allGen = bd->gen;
+}
+
 bool BitmapData_changedSince(const BitmapData *bd, uint32_t since, int32_t box[4])
 {
 	if (bd->boxTo != bd->gen || bd->boxFrom == bd->boxTo || since - bd->boxFrom > bd->boxTo - bd->boxFrom) {
@@ -782,6 +790,16 @@ bool BitmapData_changedSince(const BitmapData *bd, uint32_t since, int32_t box[4
 		box[i] = bd->box[i];
 	}
 	return true;
+}
+
+uint32_t *BitmapData_rewrite(BitmapData *bd)
+{
+	BITMAP_PIXELS(bd);
+	settle_drop(bd);
+	BITMAP_WRITTEN(bd); /* (no changedIn: all of it) */
+	bd->solid = false;
+	bd->copyFrom = 0;
+	return bd->pixels;
 }
 
 /* the texture has all of it now: the next box begins here */
@@ -1015,6 +1033,14 @@ BitmapData *BitmapData_clone(const BitmapData *self)
 	}
 	if (self->ctPending) { /* (without one a packed picture or a view stays as it is: tests @pack_squares) */
 		BITMAP_SETTLE(self);
+	}
+	if (Gpu_recording && Gpu_autoSurfaces && (self->gpuAlias != NULL || (self->gpuSurface && !Gpu_canRead((BitmapData *)self)))) {
+		/* its picture is on the GPU, and what this frame draws into it cannot be played and read back now: the clone held the
+		   picture of an earlier frame (@draw_orders). Else it is read, once: the canvas is the CPU's from then on (@canvas_read) */
+		BitmapData *copy = BitmapData_new(self->width, self->height, self->transparent, 0);
+		copy->aliasNever = true; /* (a clone is made to keep the picture) */
+		BitmapData_copyPixels(copy, self, Rectangle_new(0, 0, self->width, self->height), Point_new(0, 0), false);
+		return copy;
 	}
 	BITMAP_READ(self);
 	if (self->away) {
@@ -2163,6 +2189,7 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 	BitmapData *own = NULL;
 	if (source == self) { /* drawn onto itself: from a copy, as GFX-01 */
 		own = BitmapData_clone(source);
+		BITMAP_READ(own); /* (a canvas's clone may be a canvas) */
 		BITMAP_PIXELS(own); /* a clone shares its source's pixels until they are asked for */
 		source = own;
 	}
@@ -3964,9 +3991,7 @@ void BitmapData_fillRect(BitmapData *self, Rectangle rect, uint32_t color)
 		}
 		self->pixelsShared = false;
 		self->gen++;
-		if (self->gpuAlias != NULL) {
-			Gpu_aliasWritten(self);
-		}
+		self->gpuAlias = NULL;
 		self->recGen++;
 		self->pixels = NULL;
 		self->packed = NULL;
@@ -4242,7 +4267,7 @@ static bool view_copy_gpu(BitmapData *self, const BitmapData *source, Rectangle 
 	}
 	/* a view with a tint (a letter painted with ct.color, below): the root is drawn and the tint goes into the
 	   command. A root of one colour would be recorded as a fill, which takes no tint */
-	if (source->ctPending && (of->solid || of->ctPending)) {
+	if (of->ctPending || (source->ctPending && of->solid)) { /* (the kept tint of the bitmap is not of the view: @draw_orders) */
 		return false;
 	}
 	int32_t sx0 = (int32_t)as3_floor(r.x), sy0 = (int32_t)as3_floor(r.y);
@@ -4388,15 +4413,16 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 	if (source->small != NULL) {
 		Embed_back((BitmapData *)source);
 	}
-	if (copy_as_view(self, source, sourceRect, destPoint, mergeAlpha) ||
-		copy_as_stamp(self, source, sourceRect, destPoint, mergeAlpha)) {
+	const bool own = source->gpuAlias == NULL; /* a copy of a surface has only old pixels to look at (@draw_orders) */
+	if (own && (copy_as_view(self, source, sourceRect, destPoint, mergeAlpha) ||
+		copy_as_stamp(self, source, sourceRect, destPoint, mergeAlpha))) {
 		return;
 	}
 	/* a view drawn: its pixels are made (BITMAP_PIXELS below). Drawing it from the bitmap it looks at instead
 	   (no pixels, that one's texture) showed no tiles and no water on the 3DS, though the PC pictures were
 	   right (2026-11-22): not done. The views that matter are the ones never drawn (pooled objects). */
-	if (view_copy_gpu(self, source, sourceRect, destPoint, mergeAlpha) || copy_into_squares(self, source, sourceRect, destPoint, mergeAlpha) ||
-		(BitmapData_inParts(self) && sheet_copy(self, source, sourceRect, destPoint, mergeAlpha))) {
+	if (own && (view_copy_gpu(self, source, sourceRect, destPoint, mergeAlpha) || copy_into_squares(self, source, sourceRect, destPoint, mergeAlpha) ||
+		(BitmapData_inParts(self) && sheet_copy(self, source, sourceRect, destPoint, mergeAlpha)))) {
 		return;
 	}
 	if (!(self == Gpu_screen || self->gpuView || self->gpuSurface)) {
@@ -4404,6 +4430,16 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 	}
 	if (!(source == Gpu_screen || source->gpuView || source->gpuSurface || source->packed != NULL || source->away || source->gpuAlias != NULL)) {
 		BITMAP_PIXELS(source); /* packed: a GPU copy needs no pixels (its texture is there); an alias of a surface neither */
+	}
+	if (self->ctPending) {
+		/* the picture goes on as something else from here (a surface, a copy of one): its old tint goes with the pixels it was
+		   for, or into them. It stayed and was applied to the new picture (@draw_orders) */
+		if (!mergeAlpha && covers(self, Rectangle_new(destPoint.x, destPoint.y, sourceRect.width, sourceRect.height)) && sourceRect.x >= 0 && sourceRect.y >= 0 &&
+			sourceRect.x + sourceRect.width <= source->width && sourceRect.y + sourceRect.height <= source->height && stereo_target(self) == NULL) {
+			settle_drop(self);
+		} else {
+			BitmapData_settleNow(self);
+		}
 	}
 	if (Gpu_copyPixels(self, source, sourceRect, destPoint, mergeAlpha)) {
 		return;
@@ -4842,6 +4878,9 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
 
 void BitmapData_settleNow(BitmapData *bd)
 {
+	if (bd->gpuAlias != NULL) {
+		Gpu_cpuReads(bd); /* the tint is for the copy's picture, not for the pixels of long ago; it goes with it (gpu.c alias_own) */
+	}
 	BITMAP_PIXELS(bd);
 	if (!bd->ctPending) {
 		return;
@@ -4862,6 +4901,7 @@ void BitmapData_settleNow(BitmapData *bd)
 /* the pending transform is dropped: every pixel is replaced */
 static void settle_drop(BitmapData *bd)
 {
+	bd->gpuAlias = NULL; /* nothing is left of the surface it is a copy of */
 	if (bd->away) { /* nobody reads its pixels again: read later they would lie over the new ones */
 		if (bd->gpuReadFrame != 0) {
 			Gpu_sourceWritten(bd); /* (a command of this frame may still draw it) */

@@ -230,6 +230,9 @@ extern bool (*Gpu_readSurface)(BitmapData *self);
    canvas_now); false: it cannot. NULL: the PC, its reference player does it */
 extern bool (*Gpu_playNow)(void);
 extern uint32_t Gpu_playedNow; /* how often (runtime.log) */
+/* how often a surface could not be read while the stage is drawn (it was shown, then painted on, then read, in one frame): the reader got
+   the picture from before, once; the bitmap is the CPU's from then on */
+extern uint32_t Gpu_readsLost;
 /* platform: is there room for one more automatic GPU surface of w x h pixels (a slot and the video
    memory for it; opaque: it has no transparency)? NULL = always (the PC) */
 extern bool (*Gpu_surfaceRoom)(int w, int h, bool opaque);
