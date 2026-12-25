@@ -26,12 +26,12 @@
    target, as for IMAGE) and read at the nearest pixel; sx, sy, sw, sh are the part of src the triangle shows (inside src).
    Normal blending, tint like IMAGE. Gpu_triangle makes it. */
 enum { GPUCMD_FILL, GPUCMD_IMAGE, GPUCMD_REFLECT, GPUCMD_MOSAIC, GPUCMD_MATRIX, GPUCMD_TRI };
-/* OVERLAY on the GPU is 2 * source * destination: exact where the picture below is darker than
-   half (Flash's overlay multiplies there), too bright above half and too dark when the source is
-   translucent. The PC runner uses Flash's exact formula. */
+/* OVERLAY on the 3DS is HARDLIGHT with the two pictures exchanged, over a copy of the picture below (platform/3ds/gpu.c
+   overlay_now); turned ones and strips are 2 * source * destination: exact where the picture below is darker than half,
+   too bright above. The PC runner uses Flash's exact formula. */
 /* The 3DS (platform/3ds/gpu.c) does LIGHTEN, DARKEN, SUBTRACT, INVERT, ALPHA, ERASE and REPLACE
-   exactly with its blend unit; HARDLIGHT is drawn as OVERLAY there and DIFFERENCE as max(d - s, s - d)
-   cannot be made from one fixed-function pass (d - s is drawn): both need the picture below in a
+   exactly with its blend unit, HARDLIGHT in two draws (one is OVERLAY's: with strips or offsets only); DIFFERENCE as max(d - s, s - d)
+   cannot be made from one fixed-function pass (d - s is drawn): it needs the picture below in a
    shader. The PC reference player uses Flash's formulas for all of them.
    REPLACE: copyPixels without mergeAlpha (the source's pixels, alpha included, replace the target's). */
 enum { GPUBLEND_NORMAL, GPUBLEND_MULTIPLY, GPUBLEND_SCREEN, GPUBLEND_ADD, GPUBLEND_OVERLAY, GPUBLEND_HARDLIGHT,
@@ -217,6 +217,9 @@ typedef struct {
 	int scale;
 } GpuMatrixPlan;
 bool Gpu_matrixPlan(const Number *m, GpuMatrixPlan *p);
+/* What a matrix does with a picture that has transparent places, as one product: every premultiplied channel (r, g, b, a) times
+   k. Returns false if there is nothing to multiply. *whole: that product is all the matrix does (no pass for the colours) */
+bool Gpu_matrixScale(const Number *m, bool transparent, float k[4], bool *whole);
 /* platform: frees the texture of a bitmap being disposed */
 extern void (*Gpu_releaseTexture)(BitmapData *self);
 /* platform: the surface of `from` becomes the one of `to`, a bitmap of the same size, its picture unknown; false: it has none.

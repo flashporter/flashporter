@@ -2135,7 +2135,12 @@ static int currentBlend = -1;
    s * (1 - da) on top, and the alpha. In one draw (GPUBLEND_MULTIPLY, right on the opaque stage) a picture on an empty place
    was black: the grandfather's face in Lume, in a mask's surface (Azahar, 2026-12-22). ADAPTATION: overlay, hardlight, darken,
    subtract and difference are still what they are on an opaque place */
-enum { BLEND_MULTIPLY_FIRST = 100, BLEND_MULTIPLY_REST };
+enum { BLEND_MULTIPLY_FIRST = 100, BLEND_MULTIPLY_REST, BLEND_SCALE /* what is there times the colour drawn, alpha too */, BLEND_HARD_DARK, BLEND_HARD_LIGHT, BLEND_PUT /* the colour drawn, the alpha of before */ };
+/* "hardlight" is "multiply" with 2s where the source is dark and "screen" with 2s - 1 where it is light, channel by channel: two
+   draws, each of which leaves the channels of the other alone (the texel is a - 2sa, or 2sa - a, not below 0: quad()):
+     dark:  d * (1 - (a - 2sa))     light:  (2sa - a) + d * (1 - (2sa - a))
+   In one draw (2 * s * d) all that is light was missing: the white light over Anodyne's GO, the orange haze of its REDSEA
+   (Azahar against the PC, all 1253 rooms, 2026-12-25) */
 
 /* the last quad that went through C2D_DrawImage, for quad_again: what is in citro2d's buffers since is like it */
 static struct { bool on, plain; const C3D_Tex *tex; float tint[4], place[7]; u32 firstAt, vtx, idx; } run;
@@ -2154,6 +2159,14 @@ static void blend(int mode)
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_DST_COLOR, GPU_ONE_MINUS_SRC_ALPHA, GPU_ZERO, GPU_ONE);
 	} else if (mode == BLEND_MULTIPLY_REST) {
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE_MINUS_DST_ALPHA, GPU_ONE, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
+	} else if (mode == BLEND_PUT) {
+		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ZERO, GPU_ONE);
+	} else if (mode == BLEND_HARD_DARK) {
+		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ZERO, GPU_ONE_MINUS_SRC_COLOR, GPU_ZERO, GPU_ONE);
+	} else if (mode == BLEND_HARD_LIGHT) {
+		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE_MINUS_SRC_COLOR, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
+	} else if (mode == BLEND_SCALE) {
+		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ZERO, GPU_SRC_COLOR, GPU_ZERO, GPU_SRC_ALPHA);
 	} else if (mode == GPUBLEND_SCREEN) {
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE_MINUS_DST_COLOR, GPU_ONE, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
 	} else if (mode == GPUBLEND_ADD) { /* (the alphas are added too, as in Flash: T_FilterBlend) */
@@ -2952,7 +2965,9 @@ static inline bool has_offset(const GpuCmd *c)
 static int surfaceForm; /* the texel form that a surface's picture needs for its mode (form_of): made in the combiner, below */
 static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd *c, float dx, const Place *pl)
 {
-	if (!has_offset(c) && surfaceForm == TEXEL_PLAIN) {
+	const bool hard = c->blend == BLEND_HARD_DARK || c->blend == BLEND_HARD_LIGHT;
+	const int form = c->blend == BLEND_PUT ? TEXEL_OVERLAY : surfaceForm;
+	if (!has_offset(c) && form == TEXEL_PLAIN && !hard) {
 		quad_plain(tex, pw, ph, ox, oy, c, dx, pl);
 		return;
 	}
@@ -2977,15 +2992,30 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 		kept[k] = *C3D_GetTexEnv(k);
 	}
 	C3D_TexEnv *first;
-	if (!has_offset(c)) { /* what overlay_px, white_under_px and alpha_white_px make of a texel: + (1 - alpha) * half, or * one; the alpha alone */
-		const float more[3] = {surfaceForm == TEXEL_OVERLAY ? 0.5f : 1, surfaceForm == TEXEL_OVERLAY ? 0.5f : 1, surfaceForm == TEXEL_OVERLAY ? 0.5f : 1};
+	if (hard) { /* 0: p = texel * tint (into the buffer)   1: q = its alpha - p   2: q - p, or p - q   3: * alpha */
+		first = env_next(0, GPU_MODULATE, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PREVIOUS, up);
+		C3D_TexEnvSrc(first, C3D_Alpha, GPU_TEXTURE0, 0, 0);
+		C3D_TexEnvBufUpdate(C3D_RGB, GPU_TEV_BUFFER_WRITE_CONFIG(true, false, false, false));
+		env_alpha(env_next(1, GPU_SUBTRACT, GPU_TEXTURE0, GPU_PREVIOUS, GPU_PREVIOUS, up), 0);
+		if (c->blend == BLEND_HARD_DARK) {
+			env_next(2, GPU_SUBTRACT, GPU_PREVIOUS, GPU_PREVIOUS_BUFFER, GPU_PREVIOUS, up);
+		} else {
+			env_next(2, GPU_SUBTRACT, GPU_PREVIOUS_BUFFER, GPU_PREVIOUS, GPU_PREVIOUS, up);
+		}
+		C3D_TexEnv *faded = env_next(3, GPU_MODULATE, GPU_PREVIOUS, GPU_CONSTANT, GPU_PREVIOUS, alpha);
+		C3D_TexEnvSrc(faded, C3D_Alpha, GPU_PREVIOUS, GPU_CONSTANT, 0);
+		C3D_TexEnvFunc(faded, C3D_Alpha, GPU_MODULATE);
+		C3D_TexEnvColor(faded, C2D_Color32f(alpha[0], alpha[0], alpha[0], alpha[0]));
+		C3D_TexEnvInit(C3D_GetTexEnv(4));
+	} else if (!has_offset(c)) { /* what overlay_px, white_under_px and alpha_white_px make of a texel: + (1 - alpha) * half, or * one; the alpha alone */
+		const float more[3] = {form == TEXEL_OVERLAY ? 0.5f : 1, form == TEXEL_OVERLAY ? 0.5f : 1, form == TEXEL_OVERLAY ? 0.5f : 1};
 		first = env_next(0, GPU_MODULATE, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PREVIOUS, up);
 		C3D_TexEnvSrc(first, C3D_Alpha, GPU_TEXTURE0, 0, 0);
 		C3D_TexEnv *faded = env_next(1, GPU_MODULATE, GPU_PREVIOUS, GPU_CONSTANT, GPU_PREVIOUS, alpha);
 		C3D_TexEnvSrc(faded, C3D_Alpha, GPU_PREVIOUS, GPU_CONSTANT, 0);
 		C3D_TexEnvFunc(faded, C3D_Alpha, GPU_MODULATE);
 		C3D_TexEnvColor(faded, C2D_Color32f(alpha[0], alpha[0], alpha[0], alpha[0]));
-		if (surfaceForm == TEXEL_ALPHA_WHITE) {
+		if (form == TEXEL_ALPHA_WHITE) {
 			env_alpha(env_next(2, GPU_REPLACE, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS, up), 0);
 		} else {
 			C3D_TexEnv *under = env_next(2, GPU_MULTIPLY_ADD, GPU_PREVIOUS, GPU_CONSTANT, GPU_PREVIOUS, more);
@@ -3637,12 +3667,24 @@ static void strips_target(Target *t, float ox, float oy, const GpuCmd *c, const 
    commands of their own were looked up and set up one by one (Kingdom's water, 2026-11-27). shifted: dx is
    the right eye's shift of the command (its strips have their own) */
 static void image_now(const GpuCmd *c, float dx, const Place *pl, int eye, bool shifted);
+static bool overlay_now(const GpuCmd *c, float dx, const Place *pl, int eye);
 static void image(const GpuCmd *c, float dx, const Place *pl, int eye, bool shifted)
 {
 	if (c->src == NULL) {
 		return;
 	}
 	GpuCmd own;
+	if (c->blend == GPUBLEND_OVERLAY && overlay_now(c, dx, pl, eye)) {
+		return;
+	}
+	if (c->blend == GPUBLEND_HARDLIGHT && c->segN == 0 && !has_offset(c)) { /* ADAPTATION: strips and offsets as "overlay", in one draw */
+		own = *c;
+		own.blend = BLEND_HARD_DARK;
+		image(&own, dx, pl, eye, shifted);
+		own.blend = BLEND_HARD_LIGHT;
+		image(&own, dx, pl, eye, shifted);
+		return;
+	}
 	if (eye != 0 && c->right != NULL) { /* a picture in relief (Stereo_picture) */
 		own = Gpu_rightCmd(c);
 		c = &own;
@@ -3771,6 +3813,53 @@ static void image_now(const GpuCmd *c, float dx, const Place *pl, int eye, bool 
 }
 
 static Target copyT;
+static Target *cur; /* the render target in use: switching is expensive, so only on a change */
+
+/* "overlay" is "hardlight" with the two pictures exchanged: the source takes the place of what is below it, and that is
+   drawn over it as "hardlight", from a copy. A source with alpha a is put as s * a + (1 - a) / 2: over the half the picture
+   below comes out as it is, and the blend is linear in s. false (turned, strips, the right eye's bent pictures, no copy):
+   2 * s * d, right where the picture below is darker than half */
+static bool overlay_now(const GpuCmd *c, float dx, const Place *pl, int eye)
+{
+	static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
+	Target *dst = cur;
+	if (dst == NULL || dst->target == NULL || dst->target != drawingInto || copyT.target == NULL || dst->tw > copyT.tw || dst->rows > copyT.rows ||
+		c->segN > 0 || has_offset(c) || c->b != 0 || c->c != 0 || !(c->a > 0) || !(c->d > 0) || (eye != 0 && (c->field != 0 || c->right != NULL))) {
+		return false;
+	}
+	float x0 = pl->ox + (c->a * c->sx + c->tx + dx) * pl->scale, y0 = pl->oy + (c->d * c->sy + c->ty) * pl->scale;
+	float x1 = x0 + c->sw * c->a * pl->scale, y1 = y0 + c->sh * c->d * pl->scale;
+	x0 = fmaxf(x0, 0), y0 = fmaxf(y0, 0), x1 = fminf(x1, (float)dst->tw), y1 = fminf(y1, (float)dst->rows);
+	if (!(x1 > x0) || !(y1 > y0)) {
+		return true;
+	}
+	GpuCmd q = {0};
+	q.op = GPUCMD_IMAGE;
+	q.tint[0] = q.tint[1] = q.tint[2] = q.tint[3] = 1;
+	q.sx = x0, q.sy = y0, q.sw = x1 - x0, q.sh = y1 - y0, q.a = q.d = 1;
+	const bool clipped = clipNow.on, own = surfaceClip;
+	const float cx0 = clipNow.x0, cy0 = clipNow.y0, cx1 = clipNow.x1, cy1 = clipNow.y1;
+	begin(copyT.target);
+	clip_off();
+	q.blend = GPUBLEND_REPLACE;
+	blend(GPUBLEND_REPLACE);
+	quad_target(dst, 0, 0, &q, 0, &plain);
+	begin(dst->target);
+	if (clipped) {
+		scissor(dst, cx0, cy0, cx1 - cx0, cy1 - cy0);
+	}
+	surfaceClip = own;
+	GpuCmd put = *c;
+	put.blend = BLEND_PUT;
+	image(&put, dx, pl, eye, true);
+	q.blend = BLEND_HARD_DARK;
+	blend(BLEND_HARD_DARK);
+	quad_target(&copyT, 0, 0, &q, 0, &plain);
+	q.blend = BLEND_HARD_LIGHT;
+	blend(BLEND_HARD_LIGHT);
+	quad_target(&copyT, 0, 0, &q, 0, &plain);
+	return true;
+}
 
 /* GPUCMD_REFLECT: the camera picture (the view's part of the scene, or a copy of it) drawn through the command's
    matrix, as an image whose source is in view pixels. The source rectangle and the matrix are scaled to
@@ -4021,14 +4110,35 @@ static bool matrix_stages(const GpuMatrixPlan *p)
    own three-step matrix; this is any matrix).
    A matrix that Gpu_matrixPlan knows takes one pass: matrix_stages above. */
 /* the matrix over rectangle x, y, w, h of target `dst` (the scene, or a GPU surface) */
+/* the matrix's product over the whole picture, one fill (Gpu_matrixScale). The alpha row was not done at all: Anodyne's darkness
+   (its sheet's alpha set by a colorTransform) was black instead of 80 % in the first temple and stayed over the street, where
+   its alpha is 0 (a player's report; Azahar, 2026-12-25) */
+static void scale_into(Target *dst, float x, float y, float w, float h, const float k[4])
+{
+	begin(dst->target);
+	scissor(dst, x, y, w, h);
+	room(1);
+	blend(BLEND_SCALE);
+	C2D_DrawRectSolid(x, y, 0.5f, w, h, C2D_Color32f(k[0], k[1], k[2], k[3]));
+	blend(GPUBLEND_NORMAL);
+}
+
 static void color_matrix_into(const GpuList *list, const GpuCmd *c, Target *dst, float x, float y, float w, float h)
 {
 	static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
-	if (copyT.target == NULL || x + w > copyT.tw || y + h > copyT.rows) {
-		return;
-	}
 	const Number *m = list->matrices[c->color];
 	if (w <= 0 || h <= 0) {
+		return;
+	}
+	float product[4];
+	bool whole, scaled = Gpu_matrixScale(m, c->target != NULL && c->target->transparent, product, &whole);
+	if (whole) {
+		if (scaled) {
+			scale_into(dst, x, y, w, h, product);
+		}
+		return;
+	}
+	if (copyT.target == NULL || x + w > copyT.tw || y + h > copyT.rows) {
 		return;
 	}
 	GpuCmd q = {0};
@@ -4103,6 +4213,9 @@ static void color_matrix_into(const GpuList *list, const GpuCmd *c, Target *dst,
 	C2D_SetTintMode(C2D_TintMult);
 	currentBlend = -1;
 	blend(GPUBLEND_NORMAL);
+	if (scaled) {
+		scale_into(dst, x, y, w, h, product);
+	}
 }
 
 static void color_matrix(const GpuList *list, const GpuCmd *c, const PortView *v, int eye)
@@ -4162,7 +4275,6 @@ typedef struct Lazy {
 } Lazy;
 static Lazy lazy[LAZY_MAX];
 static int lazyCount;
-static Target *cur; /* the render target in use: switching is expensive, so only on a change */
 
 static void use_target(Target *t)
 {
@@ -4981,9 +5093,9 @@ void Gpu3ds_prepare(void)
 	}
 	/* copyT (GPUCMD_MATRIX: a copy of the scene): the first time a list has a colour matrix, then
 	   kept at the scene's size (made before the frame: Gpu_list is already recorded) */
-	bool reflects = false; /* a reflection into the scene reads a copy of it too (draw_cmd, KS-10) */
+	bool reflects = false; /* a reflection into the scene reads a copy of it too (draw_cmd, KS-10), and "overlay" (overlay_now) */
 	for (int i = 0; i < Gpu_list.count && !reflects; i++)
-		reflects = Gpu_list.cmds[i].op == GPUCMD_REFLECT && Gpu_list.cmds[i].target == NULL;
+		reflects = (Gpu_list.cmds[i].op == GPUCMD_REFLECT && Gpu_list.cmds[i].target == NULL) || (Gpu_list.cmds[i].op == GPUCMD_IMAGE && Gpu_list.cmds[i].blend == GPUBLEND_OVERLAY);
 	if (copyT.target != NULL || Gpu_list.matrixCount > 0 || reflects) {
 		/* as large as the scene and every surface a matrix goes over */
 		int w = Port_sceneW, h = Port_sceneH;

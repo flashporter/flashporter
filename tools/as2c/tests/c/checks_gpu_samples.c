@@ -634,6 +634,37 @@ static int check_matrix_plan(int argc, char **argv)
 	return 0;
 }
 
+/* @matrix_scale: the product the console multiplies a premultiplied picture with is Flash's colorTransform with multipliers of
+   0..1, the alpha's too (it was left out: Anodyne's darkness at alpha 0.8 and 0 stayed black in Azahar) */
+static int check_matrix_scale(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const struct { Number r, g, b, a, offset; bool transparent, any, whole; } cases[] = {
+		{1, 1, 1, 0.8, 0, true, true, true}, {1, 1, 1, 0, 0, true, true, true}, {0.5, 0.25, 1, 0.5, 0, true, true, true},
+		{1, 1, 1, 0.8, 0, false, false, true}, {0.5, 1, 1, 0.8, 0, false, true, true}, {1, 1, 1, 1, 0, true, false, true},
+		{1, 1, 1, 0.5, 20, true, true, false}, {1.5, 1, 1, 0.5, 0, true, true, false}, {1.5, 1, 1, 1, 0, true, false, false},
+	};
+	for (int i = 0; i < (int)(sizeof cases / sizeof cases[0]); i++) {
+		const Number m[20] = {cases[i].r, 0, 0, 0, cases[i].offset, 0, cases[i].g, 0, 0, 0, 0, 0, cases[i].b, 0, 0, 0, 0, 0, cases[i].a, 0};
+		float k[4];
+		bool whole, any = Gpu_matrixScale(m, cases[i].transparent, k, &whole);
+		if (any != cases[i].any || whole != cases[i].whole) {
+			printf("case %d: any %d whole %d\n", i, any, whole);
+			return 1;
+		}
+		Number alpha = cases[i].transparent ? cases[i].a : 1;
+		const Number want[4] = {whole ? cases[i].r * alpha : alpha, whole ? cases[i].g * alpha : alpha, whole ? cases[i].b * alpha : alpha, alpha};
+		for (int c = 0; c < 4; c++) {
+			if (fabs(k[c] - want[c]) > 1e-6) {
+				printf("case %d channel %d: %f, not %f\n", i, c, k[c], want[c]);
+				return 1;
+			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @noise_sparse: sparse columns must be the dense map at those exact coordinates. */
 static int check_noise_sparse(int argc, char **argv)
 {

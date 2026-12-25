@@ -4528,6 +4528,26 @@ static bool same_place(const GpuCmd *c, const BitmapData *target, const BitmapDa
 	return c->target == target && (target != NULL || c->view == view);
 }
 
+bool Gpu_matrixScale(const Number *m, bool transparent, float k[4], bool *whole)
+{
+	/* (an alpha made of the colours, an offset or more than 1: not done on the console) */
+	double alpha = transparent && m[15] == 0 && m[16] == 0 && m[17] == 0 && m[19] == 0 && m[18] >= 0 && m[18] < 1 ? m[18] : 1;
+	*whole = true;
+	for (int r = 0; r < 3; r++) {
+		for (int c = 0; c < 5; c++) {
+			double v = m[r * 5 + c];
+			*whole = *whole && (c == r ? v >= 0 && v <= 1 : v == 0);
+		}
+	}
+	bool any = alpha != 1;
+	for (int r = 0; r < 3; r++) {
+		k[r] = (float)(*whole ? m[r * 6] * alpha : alpha);
+		any = any || k[r] != 1;
+	}
+	k[3] = (float)alpha;
+	return any;
+}
+
 bool Gpu_matrixPlan(const Number *m, GpuMatrixPlan *p)
 {
 	double w[3] = {0, 0, 0}, at[3][3];
