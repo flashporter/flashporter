@@ -38,6 +38,7 @@ Oyunların kendi maliyeti (değiştirilmez, genel hızlanma düşürür): Snaili
 menüde 650 parçacık ayırır.
 
 - **Vektörden önceden çizilen çok renkli resimler sıkıştırılmıyor.** Battle Panic'te 12.622 resim, 219 MB; paletli paketleme (≤256 renk) toplamı ancak ~%80'e indirir, 4096 pikselden küçüklere de hiç bakılmaz. zlib düzey 1 aynı pikselleri %14–29'a indiriyor (PC'de ölçüldü). Yapılacak: hızlı açılan bir LZ paketi; bellek azken beklemeden paketleme; önce Azahar'da açma süresi.
+- **Sahnesi ekrandan büyük oyunlarda doku ve tuval yükü** (720x480 sahne ekranda 360x240). Waterlollies profili: 1790–1850'de zamanın yarısından çoğu resim açma, küçültme ve dokuya yazma; 3000'de dört 720x480 tuval 4,6 MB doku tutuyor, 600 karede 175 kez video belleği bulunamadı (Azahar, 64 MB) [ölçüldü]. Denenecek sıra: (2) sahne ≤ 0,5 gösterilirken programın okumadığı tuvali yarım çözünürlükte tutmak; (3) `SCREEN_AREA` sınırını (256x256) düşürmek, önce Flash'la karşılaştırarak; (4) sonraki sahnenin dokularını boş zamanda hazırlamak. Kazançlar ÖLÇÜLMEDİ.
 
 ## 3. Flash'tan farklı davrananlar
 

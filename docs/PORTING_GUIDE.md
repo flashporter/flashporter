@@ -940,7 +940,7 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     `largeLo`, the start of the lowest large block, pinned that block and all it pointed to for ever.
     Keep a header's address (never the payload's), or empty the entry (`region_unlist`). Found by
     `@heap_region`.
-26. **One long frame: profile it whole.** Sample Azahar until the frame has ENDED (`azahar_profile.py
+26. **One long frame: profile it whole.** (`--frames FROM-TO` samples only while runtime.log is in that stretch.) Sample Azahar until the frame has ENDED (`azahar_profile.py
     --skip 13 --seconds 45`): a window that stopped early blamed the tile map; the mini map's
     `FlxSprite.play` was 57 % of Snailiad's 11 s. `while (i < n) { if (list[i].name == key) ... i++; }` is
     one call now (`emit.py name_search`, `List_seek_site`), and `split` reads short numbers as it goes.

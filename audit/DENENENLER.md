@@ -72,7 +72,7 @@ Bir deneme bitince **sonucu ne olursa olsun** buraya bir satır yazılır: ne de
 | Yer darlığını PC'de denemek: `AS3_HEAP_KB=<KB>` ile aynı senaryo, sınırsız koşunun resimleriyle karşılaştırılır | battle_panic host | Bir deneme 14 saniye sürüyor; `Embed_letGo` tablosunun oyunu bitirdiği böyle bulundu |
 | Zaman çizelgesi her oyunda ilk gerektiğinde okunur; bellek azalınca oynatılmayanların kareleri bırakılır, istenince yeniden okunur | `SwfTimeline.open`, `SwfCharacter.rest`, test `T_SwfTimeline` | Önceden yalnız AVM1 oyunları böyleydi. Battle Panic: 68 638 yerleşim nesnesi 30 098'e indi, canlı bellek 69,2 → 66,4 MB (PC), resimler aynı |
 | İşaretçi tutmayan büyük sabit tablolar toplayıcının görmediği ayrı bir bölümdedir | `AS3_PLAIN` (as3/plain.h); derleme sonunda `tools/scanned_globals.py` hâlâ taranan büyükleri adıyla yazar | Her kısa toplamada tarama 6,0 → 2,05 ms (Death vs Monstars, Azahar, 64 MB, birer koşu). `AS3_SKIP_ROOT_ONCE` yetmiyordu: tabloyu kullanan işlev hiç çalışmadıysa tablo hep taranıyordu |
-| Büyük tuval için video belleğinde yer açmak: sahneler ve tuvaller B bankasına, yetmezse A'ya taşınır | `VramShift_run` (platform/common/vramroom.h), `targets_shift` (platform/3ds/gpu.c), `@vram_shift`, `PORT_CFLAGS=-DSHIFT_TEST` hepsini taşır | 4,9 MB boşken 2,2 MB'lık tuval reddediliyordu: 1024x1024'lük dokunun tamamı bellek sınırı içinde kalmak zorunda. Tek başına işe yaramadı (21 → 11 kare), alttaki satırla birlikte yaradı |
+| Büyük tuval için video belleğinde yer açmak: sahneler ve tuvaller B bankasına, yetmezse A'ya taşınır; öbür bankada yer bulamayan kendi bankasının başına kayar (Waterlollies: 2,4 MB boşken 1,7 MB'lık tuval sahne boyunca işlemcide kaldı, 21 → 5 kare/sn) | `VramShift_run` (platform/common/vramroom.h), `targets_shift` (platform/3ds/gpu.c), `@vram_shift`, `PORT_CFLAGS=-DSHIFT_TEST` hepsini taşır | 4,9 MB boşken 2,2 MB'lık tuval reddediliyordu: 1024x1024'lük dokunun tamamı bellek sınırı içinde kalmak zorunda. Tek başına işe yaramadı (21 → 11 kare), alttaki satırla birlikte yaradı |
 | Karede çizilecek büyük tuvalin yeri dokular taşınmadan önce ayrılır | `surfaces_promised` (platform/3ds/gpu.c); kendi testi yok | Relic of War'ın 720x480 tuvaline yer bulunuyor, tuval ilk çiziminde yapılana kadar yeri dokular kapıyordu. İki bankaya taşımayla birlikte 53 → 95 % (Azahar, 64 MB) [ölçüldü] |
 | Dokulardan sonra video belleğinde 1 MB kalsın kuralı: tek parça değil, toplam | `VramSink_may` (platform/common/vramroom.h), `@vram_shift` | En büyük parça 930 KB'a inince hiçbir doku taşınamıyor, 2,5 MB boş duruyordu; Hack Slash Crawl karede 300 KB'ı yeniden yüklüyordu. Yalnız bununla ortalama 67 → 70 % (Azahar, 64 MB) [ölçüldü] |
 | Oyunun kendi bitmap'ine çizilen süzgeçli parça kendi boyunda bir ara resim kullanır | `renderFiltered` (DisplayObject.as), `T_FilterLoose` | Hack Slash Crawl'da 64x58'lik parça 600x119'luk katmanda, ekran kartından geri okunarak süzülüyordu: karede 11 → 2,6 ms (Azahar) [ölçüldü] |
@@ -107,6 +107,19 @@ Neyin büyük olduğu oyun oyun ölçülür: AGENTS.md 6.2 adım 9, sonuçlar re
 
 | Ne | Sonuç | Kayıt |
 | --- | --- | --- |
+| Doğrusal ve video belleğinin hiç tam dolmaması (açılışta 16 bayt alınıp geri verilmez) | Tuttu: libctru boş yer listesi boşalınca belleği yeniden kuruyor, tutulan yerleri ikinci kez veriyordu; Waterlollies rastgele karelerde bozuluyordu. Bozulan bloğun kendisi değil, sistemin boş yer listesi gezilince bulundu | `@never_full` |
+| Her GPU karesinin başında bağlı dokuyu bırakmak (`frame_start`) | Tutuldu: citro2d ve citro3d geri verilmiş dokunun adresini hatırlıyordu. Çökmenin asıl nedeni bu değildi | `test_gpu_frame_start.py` |
+| Tuvalin bulanıklığını GPU'da karo karo yapmak (512x128, kenar paylı, üç filtre katmanı) | Tuttu: Waterlollies'te bulanıklık başına ≈120 ms işlemci işi ve her karede geri okuma gitti; dört bulanıklıktan sonra fark en çok 20/255 | `@gfx_canvas_blur` |
+| Tuval bulanıklığında üç 512x128 karoya yer yoksa 256x128, 256x64, 128x64 denemek | Tuttu (`@gfx_canvas_blur`, `room`): yer yokken 720x576'nın bulanıklığı işlemcide 290–340 ms sürüyordu, tek oynayışta 40'a yakın kez; sonraki oynayışta böyle kare kalmadı (Waterlollies, Azahar, 64 MB) [ölçüldü]. |
+| Bırakılan dokuları sonraki GPU karesinin başında silmek (`free_retired`) | Tuttu: iki kare bekletilince sahne değişiminde 8 MB eski doku duruyordu. Prowlies'te çizilemeyen resim 26 -> 0 (Azahar, 64 MB). |
+| Tek renge boyanan büyük resmin beyaz kopyasını yapmamak, rengi komutla vermek | Tuttu (`@gfx_one_colour`): Waterlollies'in 1700. karesinde 29 kopya x 256 KB vardı, çizilemeyen resim 98–477 -> 0. 128x128'e kadar olanlar kopyayla kalır: aynı yığında çizilirler. |
+| Sahnede çok büyütülen küçük şeklin resmini o büyüklükte yapmak (`closeup_scale`) | Tuttu: Prowlies 8300'de Flash'tan fark %8,4 -> %1,9, dosyalar büyümedi. Biçim değiştiren şekiller (morph) dışında. |
+| Kayan süzgeç resmini (`bigBlur`) ancak 8 kare aynı kalınca saklamak | Tuttu (`@gfx_filter_still`): çizgi filmler iki karede bir değişir, saklanan resim her ikinci karede işlemcide yeniden yapılıyordu (littleFoot 218 ms, Waterlollies ≈710 ms) [ölçüldü]. |
+| Büyük resimlere, sahne ekrana sığdırıldığında gösterildiği kadar piksel vermek (`export_timeline.py` `fit`) | Sahne ekranı doldurur gibi hesaplanıyordu (720x595'te ≈1,9 kat piksel). Waterlollies'in resimleri 66 MB'tan 56 MB'a indi; Flash'a göre fark ortada %1,9'dan %2,6'ya çıktı, kenarlarda [ölçüldü]. |
+| Yarım boy resmi çeviricide hazırlamak | Yazılmadı: gönderilen dokunun yalnız %15–25'i yarı boydan küçük gösteriliyor (Waterlollies, Dashkin) [ölçüldü]. |
+| Aynı bulanıklığı koşan ortalamayla yapmak | Geri alındı: yuvarlamadan kesen çizicide fark 20 yerine 48 | — |
+| Bulanıklık ve gölge için iki ara tampon yerine kendi resminde çalışmak (bellek yoksa) | Tuttu: tampon alınamayınca resim sessizce keskin kalıyordu (Dashkin, 64 MB) | `@filter_no_room` |
+| Yer bulamayan tuvali her kopyada yeniden yüzey yapmak | Kaldırıldı: birbirine çizilen iki 720x576 tuvalden biri sığmıyor, her karede kaybedilip 1,9 MB gönderiliyordu; üçüncüden sonra ikisi de işlemcide, gittikçe seyrek yeniden denenir | `@gfx_canvas_pair` |
 | `SwfClip` için 4'lük ya da 16'lık koşum; resmi yapmadan önce 10+ kare beklemek | Daha kötü: 4'lük çok GPU komutu, 16'lık tek tuğla için hepsini yeniden yapıyor, beklerken taramak pişirmekten pahalı. 8'lik koşum + 4 kare kaldı. | rehber hata 76 |
 | Her GPU yüzeyi için komut listesini baştan taramak | Tek geçişte hepsine cevap: SM63 dosya menüsü 314 → 64 ms (Azahar, 3D) | test `@shifted_all` |
 | Hareketsiz filtreli nesneyi bir kez pişirmek | 1948 → 484 komut, dosya menüsü 3 → 32 fps (Azahar, 3D) | test `@gfx_filter_still` |
@@ -158,10 +171,20 @@ yükleme tek başına), PF-20 (ses ve `Gpu3ds_prepare`).
 | Aynı `perlinNoise`'u ikinci kez hesaplamamak | Happy Wheels menüsü 3,4 → 2,2 sn (Azahar) | `@noise_again` |
 | Sahnenin yanında erken oynatılan tuval komutları | Yalnız yüzeylerin komutları oynatılır (`play_now`); tek başına Hack Slash Crawl'u yavaşlattı, `canvas_leaves` ile düzeldi | — |
 | Filtre sınırından (163.840 piksel) büyük nesneyi bulanıklaştırmak: küçük resimde yapıp büyüterek çizmek; renk matrisini tam boyda uygulamak | Tuttu: önceden filtresiz çiziliyordu. The YuYu 400–800: Flash'tan fark %22 → %0,3 (PC). İnce bulanıklık (küçük resmin 4 pikselinden az) alınmaz | `T_BigBlur` |
-| `enterFrame` dinleyen, sahneden ayrılmış ve kimsenin tutmadığı nesneyi listede zayıf tutmak | Tuttu: Waterlollies'in yükleme ekranındaki bitki film boyunca iki 720x576 resme çiziyordu; 64 MB'ta 6600. karede bellek bitiyordu. Sahneye hiç çıkmamış nesne yine tutulur | `T_FrameListenerOffStage` |
+| Zaman çizelgesinin kaldırdığı klibin, toplayıcı karar vermeden başa sarmaması (en çok 60 kare bekler) | Tuttu: Waterlollies'te ölü sahneler başa sarıp yeni parçacık sürüsü kuruyor, onların `Timer`'ı film boyunca her karede ≈45 ms yiyordu | `T_ClipLetGo` |
+| Aynı klibin toplama istemesi (20 kareden sonra), 600 kare beklemesi | Yetmedi: Azahar'da sahne on toplamadan sonra da tutuluyordu (kimin tuttuğu bilinmiyor), yine başa sardı ve karede 67 ms'lik iki `Timer` bıraktı. |
+| Kaldırılan klibin kendi kare betiği varsa sahneye dönmeden başa sarmaması | `T_ClipLetGo`. Betiği olmayan klip eskisi gibi toplamayı bekler. |
+| Bildirilmemiş bir ada (`n = leafs[i]`) her karede kendi çocuğunu yazan sahnenin o adını bir toplama boyunca saymamak | Tuttu (`NativeWeak.globalAside`, `T_ClipLetGo`): sahneyi yalnız bu ad tutuyordu, Waterlollies yedi oynatışın ikisinde 25'ten 2 kareye düşüyordu; sonra altıda altı temiz, toplama 25 ms. Bir kez yazılıp bırakılan ada dokunulmaz. |
+| Bitki sahnesini (Growth) ekrandan kalkınca toplatmak | Yapılmadı: filmin bildirilmemiş `n` değişkeni genel nesneye yazılıyor ve onu tutuyor; Flash'ta da öyle. |
+| `enterFrame` dinleyen, sahneden ayrılmış ve kimsenin tutmadığı nesneyi listede zayıf tutmak | Tuttu: Waterlollies'in yükleme ekranındaki bitki film boyunca iki 720x576 resme çiziyordu; 64 MB'ta 6600. karede bellek bitiyordu. Sahneye hiç çıkmamış nesne yine tutulur. Sahneden ayrıldıktan sonra yeniden dinlemeye başlayan ve sahneye hiç çıkmamış bir kabın içindeki de zayıf tutulur | `T_FrameListenerOffStage` |
 | Saklanan büyük filtre resminin ölçeğini her karede yeniden seçmek | Yanlış: bellek azalıp çoğalınca saklanan resim öbür ölçekle çiziliyordu (The Last of the Dashkin 2600, sahne yarım boy). Ölçek resimle saklanır | `@kept_filter` |
 | Yer kalmayınca renkle paketli resmi açmadan ince karelere çevirmek | Tuttu (C testinde): Battle Panic 864. karede 1,9 MB'lık tek blok istiyordu | `@sheet_format` |
 | Büyük resmin karolarını dönmüş çizerken kenarda soldurmamak | Tuttu: karoların arasından arkadaki renk çizgi olarak görünüyordu (yalnız CPU çizimi) | `@draw_pieces` |
+| Yoğun resim yaprağını sayısıyla değil işiyle seçmek (`@sheet_busy`) | Tuttu: Waterlollies'te 57 → 38 ms [ölçüldü, Azahar 64 MB] |
+| Tuvalleri piksel başına üç baytla, ekranları VRAM'in ikinci yarısının sonunda tutmak (`@surface_px`) | Tuttu: aynı sahnede %38 → %70 hız [ölçüldü, Azahar 64 MB] |
+| Bulanıklık ağırlıklarının toplamını tam 255 yapmak (`@gfx_blur_weights`) | Tuttu: üst üste bulanıklaşan tuval gittikçe parlıyordu |
+| Kopyanın yalnız değişen parçasını almak (`@copy_box`) ve büyük dokunun yalnız değişen 8x8 karolarını yazmak (`@tiles_touched`) | Tuttu: Waterlollies ilk 1860 kare %70 → %78 [ölçüldü, Azahar 64 MB] |
+| Sıkıştırılmış pikselleri tek tek yerine koşu koşu okumak (`Packed_read`) | Tek başına bir şey değiştirmedi (%78 → %78) ama profilde %31'den %5'e indi; kaldı |
 
 ## Kendi işimizin hızı
 
@@ -240,6 +263,25 @@ Hepsi ölçüldü; Relic of War (1396 dosya), başka oyun yazılmadıysa.
 - AVM1: klibin ilk karesi, başlangıç nesnesinden ve `onClipEvent(load)`'dan önce yerleşir (`@avm1_init_size`): "boş nesneye verilen boy ölçeği 0 yapar" kuralıyla You Only Live Once'ın bölümü ekranın altında kalıyordu.
 - Kayıt oynatılırken sesin yeri ve bitişi konsolda da oyunun saatinden gelir (`SoundBackend_byGameClock`, `@sound_clock`): müziği bitince rastgele sayı çeken ImmorTall her koşumda başka yola gidiyordu.
 - Kapanışın kullandığı `catch` değişkeni ve iç işlevler toplayıcıya haber verilerek yazılır (`T_ScanLang`): genç `Error` nesnesi kayboluyordu.
+- Filtrenin boyadığı yer çocukların filtrelerini de sayar (`T_FilterReach`); boyayacak yeri olmayan ay ve güneş ışığı kesik çıkıyordu.
+- AS2 ve AS3 filmlerinin filtreleri aynı yoldan okunur (`filter_list`) ve kurulur (`SwfFilter`). Ayrıyken AS2'de renk geçişli parlama ve eğim ile
+  evrişim hiç yoktu, eğimin türü düşüyordu (littleFoot'un gece tepesi simsiyahtı).
+- Renk geçişli parlama/eğim ile dış, tam ve oyuk eğim C'de (`FilterNative_gradient`), Flash 32'nin verdiği piksellere göre: AS3'teki eskisi hem
+  yavaştı hem iç parlamanın renklerini ters, dış eğimin ışığını yanlış yana koyuyordu (littleFoot'un tepesi 1 → 10–19 kare/sn).
+- Doku, ekranda göründüğünden ince tutulmaz: yarım yetmezse çeyrek (`TileTexels_folds`). Yer kalmayınca son karede çizilenlerden en SON çizilen gider
+  (`TileTexels_goesFirst`); en eskisi gidince her kare hepsi baştan yapılıyordu (ikisi birlikte Prowlies %85 → %89, 5580–5940 arası 5 kare/sn → tam hız).
+- GPU'da yer bulamayan maske sonraki karede yeniden denenir, olmazsa aralık ikiye katlanır (en çok 120 kare); kullanılmayan maske katmanları yer açmak
+  için bırakılır. Her seferinde 120 kare beklemek Prowlies'de kare başına 80–100 ms işlemci çizimiydi (kazanç ÖLÇÜLMEDİ).
+- Düz dikdörtgen maske şeklinden bilinir (`box_of`), resminin piksellerinden değil: kameraya göre büyütülen çerçevenin çizgi köşesi yuvarlak
+  çıkınca maske katmanlarla kesildi (Prowlies 30 → 2 kare/sn).
+- Film karşılaştırması her filmde Flash'ın atladığı kareleri izler (`follow`): bir karelik kayma Waterlollies'te %93 fark gösteriyordu.
+- Filtrelenemeyecek kadar büyük nesne: filtrenin eklediği şey küçük resimde bir kez yapılır; altına, üstüne ya da ("knockout") nesnenin yerine çizilir
+  (`T_BigShadow`). littleFoot'un gece tepesi simsiyahtı. Bulanıklık yarı boyda 3'ten başlar, küçük resim tam pikselden başlar (`T_BigBlur`).
+- Filtre önbelleğinin anahtarı filtrenin bütün ayarlarını söyler; söylemeyen filtre saklanmaz (`BitmapFilter.filterKey` NaN, `T_BigShadow`).
+- Kamera klibi (`_parent`i kendisine göre büyüten görünmez klip) varken resimler onun yaklaştığı kadar büyük yapılır (`test_a_camera_clip_makes_the_others_larger`).
+- SWF'nin harfsiz fontu yalnız bir addır: `_sans`, `_serif`, `_typewriter` bilgisayarın Arial, Times, Courier'inden yapılır (`test_a_font_without_letters_is_the_systems`).
+- Flash kaydının sahnesi filmden 16 satır yüksektir (`flash_frames.py`, sayaç çizgileri): sahne boyunu soran kamera klibi kayıtta 496/480 uzar ya da 8 satır
+  aşağı iner; `compare_pictures.as_recorded` bunu bilir, bizim hatamız değildir. Sahnenin ilk karesi kayıtta kameradan önce çekilir (littleFoot 10500, Dashkin 2500).
 
 ## Hata değil, değiştirme
 
