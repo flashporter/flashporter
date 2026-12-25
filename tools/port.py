@@ -1607,7 +1607,8 @@ def cmd_gen(_a):
         source = avm1_source()
         if source is None or timeline_swf() != source:
             fail("The AVM1 player requires the same SWF for its timeline and action tables")
-        run([sys.executable, ENG / "tools/avm1/avm1c.py", source, "--symbols", "--native", "--split", "200", "--out", tmp / "movie_actions.c"])
+        run([sys.executable, ENG / "tools/avm1/avm1c.py", source, "--symbols", "--native", "--split", "200", "--out", tmp / "movie_actions.c",
+             "--loads", *(swf for _number, _name, swf in movie_list())])
         avm1_loads(tmp)
         avm1_faults(found)
         header = "#define FLASH_AVM1_PLAYER 1\n" + header

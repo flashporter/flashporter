@@ -46,6 +46,24 @@ class PackTests(unittest.TestCase):
         self.assertEqual(labels, ['first', 'second'])
 
 
+class SpellingTests(unittest.TestCase):
+    @staticmethod
+    def movie(version, *words):
+        pool = len(words).to_bytes(2, "little") + b"".join(w.encode() + b"\0" for w in words)
+        return swf.Movie("m.swf", version, 1, 1, 30.0, 1, Timeline(), action_blocks=[("root", b"\x88" + len(pool).to_bytes(2, "little") + pool + b"\0")])
+
+    def test_a_name_in_two_cases_of_two_movies(self):
+        rows = avm1c.spellings([self.movie(6, "tileWidth", "onenterframe", "alike"), self.movie(7, "a.tilewidth")], {"onEnterFrame", "other"})
+        self.assertEqual(rows, [("onEnterFrame", "onenterframe", True, False), ("onenterframe", "onEnterFrame", False, True),
+                                ("tileWidth", "tilewidth", False, False), ("tilewidth", "tileWidth", False, False)])
+
+    def test_the_case_counts_from_swf_7_on(self):
+        self.assertEqual(avm1c.spellings([self.movie(7, "tileWidth", "tilewidth")], set()), [])
+
+    def test_the_player_knows_its_own_names(self):
+        self.assertLessEqual({"onEnterFrame", "_x", "attachMovie", "getBytesLoaded"}, avm1c.player_names())
+
+
 class CStrTests(unittest.TestCase):
     def test_cstr_encodes_none_ascii_nul_quotes_and_utf8(self):
         cases = [

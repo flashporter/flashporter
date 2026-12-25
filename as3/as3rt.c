@@ -615,6 +615,7 @@ static const As3MethodInfo *find_method(const As3Class *klass, const char *name,
 static Any callv_this(Any f, Any thisArg, int argc, const Any *argv);
 
 Any (*as3_dict_to_primitive)(Any object, int hint) = NULL;
+bool (*as3_dict_call)(Any function, Any thisArg, int argc, const Any *argv, Any *out) = NULL;
 Any (*as3_saved_form)(Any value) = NULL;
 
 Any NativeFile_savedForm(Any value)
@@ -6056,6 +6057,10 @@ static Any callv_this(Any f, Any thisArg, int argc, const Any *argv)
 	}
 	As3Closure *c = closure_of(f);
 	if (c == NULL) {
+		Any out = ANY_UNDEF;
+		if (as3_dict_call != NULL && f.tag == ANY_T_OBJ && as3_dict_call(f, thisArg, argc, argv, &out)) {
+			return out;
+		}
 		as3_warn("call of a value that is not a function", any_to_str(f) ? any_to_str(f) : "null");
 		return ANY_UNDEF;
 	}

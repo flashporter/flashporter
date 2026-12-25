@@ -42,6 +42,7 @@ typedef struct Avm1Timeline {
 	bool placed; /* its first frame's children stand there, its scripts have not run (place_first) */
 	bool waits;  /* placed with its parent's first frame: its load event and its scripts run when the parent's do (clip_start) */
 	bool kidsWait; /* some of its children wait so */
+	bool starting; /* its load event runs: frame 1's scripts come after it, before those of a frame it is sent to (clip_start) */
 	bool construct; /* the class of registerClass has not run yet: it does once the first frame's children are there */
 	bool alive, hasEnterEvent, hasOnEnterFrame, hasActiveChild, subtreeActive;
 	struct Avm1Timeline *parent;
@@ -68,19 +69,45 @@ typedef struct Avm1Timeline {
 } Avm1Timeline;
 
 static Avm1 *activeVm = NULL;
+static bool avm1_everText = false;
+static bool avm1_everXml = false; /* the movie made an XML or a node: a member of an ActionScript 3 object may be a node's */
+static bool is_xml_node(Any v);
+static Any xml_node_get(Any node, const char *name);
+static void xml_node_set(Any node, const char *name, Any value);
+static bool xml_method(Any node, const char *name, int argc, const Any *args, Any *out);
+static bool everMouseMove = false; /* an onMouseMove was written, or a clip with onClipEvent(mouseMove) placed */
 
 #include "avm1_number.inc"
 int Avm1_swfVersion = 0;
+const Avm1Spelling *Avm1_spellings = NULL;
+int Avm1_spellingCount = 0;
+bool Avm1_anyCase = false;
 static void activate_up(Avm1Timeline *t);
 static void timeline_set_playing(Avm1Timeline *t, bool play);
 static bool place_has_enter_frame(const Avm1Place *place);
 static void note_enter_frame_slow(As3Dict *d, const char *name);
+static bool is_function(Any v);
+static void lock_root(As3Dict *clip);
+static void text_hears(As3Dict *field, const char *handler);
+
+/* also for the names of an object literal, which may be a class's prototype */
+static inline void note_mouse_move(const char *name)
+{
+	if (name != NULL && name[0] == 'o' && strcmp(name, "onMouseMove") == 0) {
+		everMouseMove = true;
+	}
+}
 
 static inline void note_prop_write(As3Dict *d, const char *name)
 {
+	note_mouse_move(name);
 	if (name != NULL && ((name[0] == 'o' && strcmp(name, "onEnterFrame") == 0) ||
 		(name[0] == '_' && strcmp(name, "__proto__") == 0))) {
 		note_enter_frame_slow(d, name);
+	} else if (name != NULL && name[0] == '_' && strcmp(name, "_lockroot") == 0) {
+		lock_root(d);
+	} else if (avm1_everText && name != NULL && name[0] == 'o' && name[1] == 'n') {
+		text_hears(d, name);
 	}
 }
 
@@ -215,8 +242,6 @@ typedef struct Avm1Prof {
 } Avm1Prof;
 
 static Avm1Prof *activeProf;
-bool avm1_everXml = false;
-static bool avm1_everText = false;
 static bool avm1_everProperty = false; /* Object.addProperty was called */
 
 static uint32_t prof_find_or_add(Avm1Prof *p, const unsigned char *code, uint32_t length, const char *name)
@@ -442,6 +467,7 @@ static bool shown_set(Any clip, const char *name, Any value);
 static bool flash_method(Any object, const char *name, int argc, const Any *args, Any *out);
 static bool text_method(Any tf, const char *name, int argc, const Any *args, Any *out);
 static void flash_globals(Avm1 *vm);
+static void xml_globals(Avm1 *vm);
 static void drag_start(Any clip, bool lock, const Any *box);
 static void drag_stop(Any clip);
 
@@ -468,6 +494,7 @@ static void taken_by_script(Any clip)
 
 static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args, Any *out);
 static Any avm1_to_primitive(Any object, int hint);
+static bool avm1_dict_call(Any fn, Any thisArg, int argc, const Any *args, Any *out);
 static const char *target_path(Any clip)
 {
 	Any parent = obj_get(clip, "_parent");
@@ -534,41 +561,22 @@ static const char *name_of(Any v)
 }
 
 /* a property of an AVM1 object, up its prototype chain (a guard against a cyclic __proto__) */
-static bool text_property_name(const char *name);
-/* the AS2 XML DOM properties of a wrapped E4X node (null/undefined: not one) */
-static Any xml_dom_property(As3Xml *x, const char *name)
+static const char *text_property_name(const char *name);
+/* ActionScript 2 takes any value for a field's autoSize: true is "left", a word in any case, all else "none" (ActionScript 3 throws) */
+static Any auto_size(Any value)
 {
-	if (strcmp(name, "nodeName") == 0) {
-		if (x->kind == XML_TEXT) { /* a text node (X-03): AS2 gives it no name either */
-			return ANY_NULL;
+	static const char *const words[] = {"left", "center", "right"};
+	const char *s = value.tag == ANY_T_STR ? value.u.s : NULL;
+	for (unsigned i = 0; s != NULL && i < sizeof words / sizeof *words; i++) {
+		unsigned k = 0;
+		while (words[i][k] != 0 && (s[k] | 0x20) == words[i][k]) {
+			k++;
 		}
-		return any_str(x->name != NULL ? x->name : "");
-	}
-	if (strcmp(name, "nodeValue") == 0) {
-		return x->text != NULL ? any_str(x->text) : ANY_NULL;
-	}
-	if (strcmp(name, "firstChild") == 0) {
-		return x->childList != NULL && x->childList->length > 0 ? LIST_AT(x->childList, 0) : ANY_NULL;
-	}
-	if (strcmp(name, "lastChild") == 0) {
-		return x->childList != NULL && x->childList->length > 0 ? LIST_AT(x->childList, (int32_t)x->childList->length - 1) : ANY_NULL;
-	}
-	if (strcmp(name, "parentNode") == 0) {
-		return x->parentNode != NULL ? any_obj(x->parentNode) : ANY_NULL;
-	}
-	if (strcmp(name, "childNodes") == 0) {
-		return any_obj(x->childList != NULL ? x->childList : List_new());
-	}
-	if (strcmp(name, "attributes") == 0) {
-		avm1_everXml = true;
-		As3Dict *d = Dict_new();
-		for (uint32_t i = 0; i < x->attrCount; i++) {
-			Dict_set(d, any_str(x->attrNames[i]), any_str(x->attrValues[i]));
+		if (words[i][k] == 0 && s[k] == 0) {
+			return any_str(words[i]);
 		}
-		Dict_set(d, any_str("@xmlowner"), any_obj(x)); /* a write goes to the node (obj_set) */
-		return any_obj(d);
 	}
-	return ANY_UNDEF;
+	return any_str(value.tag == ANY_T_BOOL && any_to_bool(value) ? "left" : "none");
 }
 
 /* Repeated reads of the same constant on clips with the same layout.
@@ -656,11 +664,41 @@ static As3List *property_of(Any object, const char *name)
 	return NULL;
 }
 
+/* Object.watch(name, callback, userData): such a member is kept in PROPS too, as {null, null, vm, value, callback, userData}, so that
+   no write goes past it. ADAPTATION: for (in) and hasOwnProperty do not see it while it is watched */
+enum { WATCH_VALUE = 3, WATCH_CALL, WATCH_DATA, WATCH_SIZE };
+
+/* the value to store: what the callback(name, old, new, userData) gives back. It is not called for what it writes itself */
+static Any watch_ask(As3List *p, Any object, const char *name, Any old, Any value)
+{
+	Any call = LIST_AT(p, WATCH_CALL), out = value;
+	if (call.tag == ANY_T_OBJ) {
+		Any args[] = {any_str(name), old, value, LIST_AT(p, WATCH_DATA)};
+		List_set(p, WATCH_CALL, ANY_NULL);
+		if (!call_value(LIST_AT(p, 2).u.p, call, object, 4, args, &out)) {
+			out = value;
+		}
+		List_set(p, WATCH_CALL, call);
+	}
+	return out;
+}
+
+/* the object's own watch of this name, or NULL */
+static As3List *watch_of(Any object, const char *name)
+{
+	Any props = is_dict(object) ? Dict_gets(object.u.p, PROPS) : ANY_UNDEF, p = is_dict(props) ? Dict_gets(props.u.p, name) : ANY_UNDEF;
+	return p.tag == ANY_T_OBJ && ((As3List *)p.u.p)->length == WATCH_SIZE ? p.u.p : NULL;
+}
+
 static bool property_get(Any object, const char *name, Any *out)
 {
 	As3List *p = property_of(object, name);
 	if (p == NULL) {
 		return false;
+	}
+	if (p->length == WATCH_SIZE) {
+		*out = LIST_AT(p, WATCH_VALUE);
+		return true;
 	}
 	*out = ANY_UNDEF;
 	if (LIST_AT(p, 0).tag == ANY_T_OBJ && !call_value(LIST_AT(p, 2).u.p, LIST_AT(p, 0), object, 0, NULL, out)) {
@@ -675,6 +713,14 @@ static bool property_set(Any object, const char *name, Any value)
 	Any out;
 	if (p == NULL) {
 		return false;
+	}
+	if (p->length == WATCH_SIZE) {
+		if (p != watch_of(object, name)) {
+			return false; /* (a prototype's: the object gets a member of its own) */
+		}
+		List_set(p, WATCH_VALUE, watch_ask(p, object, name, LIST_AT(p, WATCH_VALUE), value));
+		note_prop_write(object.u.p, name);
+		return true;
 	}
 	if (LIST_AT(p, 1).tag == ANY_T_OBJ) { /* (without a setter the value goes nowhere) */
 		call_value(LIST_AT(p, 2).u.p, LIST_AT(p, 1), object, 1, &value, &out);
@@ -712,7 +758,142 @@ static Any object_addProperty(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	return any_bool(true);
 }
 
+/* An AS2 TextField's property (text_property_name); false: none, or no text field. The readers and writers of compiled code
+   (Avm1_getMemberPlainSlow, Avm1_setMemberPlainSlow) ask here too: the compiler needs no list of these names */
+static bool text_get(Any object, const char *name, Any *out)
+{
+	const char *textName = avm1_everText ? text_property_name(name) : NULL;
+	Any tf = textName != NULL ? Dict_gets(object.u.p, "@text") : ANY_UNDEF;
+	if (tf.tag != ANY_T_OBJ) {
+		return false;
+	}
+	*out = dyn_get(tf, textName);
+	return true;
+}
+
+static bool text_set(Any object, const char *name, Any value)
+{
+	const char *textName = avm1_everText ? text_property_name(name) : NULL;
+	Any tf = textName != NULL ? Dict_gets(object.u.p, "@text") : ANY_UNDEF;
+	if (tf.tag != ANY_T_OBJ) {
+		return false;
+	}
+	if (strcmp(textName, "textWidth") == 0 || strcmp(textName, "textHeight") == 0 || strcmp(textName, "length") == 0 ||
+		strncmp(textName, "maxScroll", 9) == 0) {
+		return true; /* read only */
+	}
+	As3List *watch = avm1_everProperty ? watch_of(object, name) : NULL;
+	value = watch != NULL ? watch_ask(watch, object, name, dyn_get(tf, textName), value) : value;
+	if ((value.tag == ANY_T_NULL || value.tag == ANY_T_UNDEF) && (strcmp(textName, "text") == 0 || strcmp(textName, "htmlText") == 0)) {
+		value = any_str(value.tag == ANY_T_NULL ? "null" : Avm1_swfVersion > 0 && Avm1_swfVersion < 7 ? "" : "undefined");
+	}
+	dyn_set(tf, textName, strcmp(name, "autoSize") == 0 ? auto_size(value) : value);
+	return true;
+}
+
+/* _width and _height of a text field are the size of its box: its letters keep their size, unlike a clip's picture (Flash; @avm1_text_size).
+   The field is a clip with the AS3 text in it, and the clip was scaled: Death in Sakkara's captions were pressed together */
+static bool text_resize(Any object, Any shown, const ClipProperty *dp, Number value)
+{
+	bool wide = strcmp(dp->key, "_width") == 0;
+	if (!avm1_everText || !is_dict(object) || (!wide && strcmp(dp->key, "_height") != 0)) {
+		return false;
+	}
+	Any tf = Dict_gets(object.u.p, "@text");
+	if (tf.tag != ANY_T_OBJ) {
+		return false;
+	}
+	Number scale = fabs(any_to_num(dyn_get(shown, wide ? "scaleX" : "scaleY")));
+	if (scale > 0) {
+		dyn_set(tf, dp->field, any_num(value / scale));
+	}
+	return true;
+}
+
+/* the first row of a name in Avm1_spellings; -1: it is always spelled so */
+static int spelling_row(const char *name)
+{
+	int low = 0, high = Avm1_spellingCount;
+	while (low < high) {
+		int middle = (low + high) / 2;
+		if (strcmp(Avm1_spellings[middle].name, name) < 0) {
+			low = middle + 1;
+		} else {
+			high = middle;
+		}
+	}
+	return low < Avm1_spellingCount && strcmp(Avm1_spellings[low].name, name) == 0 ? low : -1;
+}
+
+static Any obj_get_exact(Any object, const char *name);
+static Any var_get_exact(Avm1 *vm, const char *name);
+
+/* the key of `object`, or of what it inherits from, that is `name` in another letter case; NULL: none */
+static const char *key_in_other_case(Any object, const char *name)
+{
+	const int first = tolower((unsigned char)name[0]);
+	if (first == 0 || (first >= '0' && first <= '9')) {
+		return NULL;
+	}
+	int guard = 0;
+	for (; is_dict(object) && guard++ < 1000; object = dict_proto(object.u.p)) {
+		const As3Dict *d = object.u.p;
+		for (uint32_t i = 0; !d->weakKeys && i < d->length; i++) {
+			const char *x = d->keys[i], *y = name;
+			if (x == NULL || tolower((unsigned char)x[0]) != first || d->values[i].tag == ANY_T_UNDEF) {
+				continue;
+			}
+			while (*x != 0 && tolower((unsigned char)*x) == tolower((unsigned char)*y)) {
+				x++, y++;
+			}
+			if (*x == 0 && *y == 0) {
+				return d->keys[i];
+			}
+		}
+	}
+	return NULL;
+}
+
+/* the spelling under which a member of `object` (a variable, when object is undefined) is there; when it is not there under any: the
+   player's own spelling (onenterframe: onEnterFrame), else the name as it is.
+   ADAPTATION: a SWF 7 movie that is loaded into a SWF 6 one, or loads one, finds the other spelling too. */
+static const char *respelled(Avm1 *vm, Any object, const char *name)
+{
+	bool variable = object.tag == ANY_T_UNDEF;
+	if ((variable ? var_get_exact(vm, name) : obj_get_exact(object, name)).tag != ANY_T_UNDEF) {
+		return name;
+	}
+	const char *own = NULL;
+	const int first = spelling_row(name);
+	for (int i = first; i >= 0 && i < Avm1_spellingCount && strcmp(Avm1_spellings[i].name, name) == 0; i++) {
+		const char *other = Avm1_spellings[i].other;
+		if ((variable ? var_get_exact(vm, other) : obj_get_exact(object, other)).tag != ANY_T_UNDEF) {
+			return other;
+		}
+		if (own == NULL && Avm1_spellings[i].otherKnown) {
+			own = other;
+		}
+	}
+	const char *there = key_in_other_case(variable ? any_obj(vm->scope) : object, name); /* a name that no code spells out */
+	if (there == NULL && variable) {
+		there = key_in_other_case(any_obj(vm->global), name);
+	}
+	return there != NULL ? there : own != NULL && !Avm1_spellings[first].known ? own : name;
+}
+
 static Any obj_get(Any object, const char *name)
+{
+	Any v = obj_get_exact(object, name);
+	if (v.tag == ANY_T_UNDEF && Avm1_anyCase && object.tag != ANY_T_UNDEF) {
+		const char *other = respelled(NULL, object, name);
+		if (other != name) {
+			return obj_get_exact(object, other);
+		}
+	}
+	return v;
+}
+
+static Any obj_get_exact(Any object, const char *name)
 {
 	Any self = object;
 	if (activeProf != NULL && activeProf->currentIdx != UINT32_MAX) {
@@ -735,31 +916,16 @@ static Any obj_get(Any object, const char *name)
 		}
 	}
 	if (is_dict(object)) {
-		if (avm1_everText && text_property_name(name)) {
-			Any tf = Dict_gets(object.u.p, "@text");
-			if (tf.tag == ANY_T_OBJ) { /* an AS2 TextField property */
-				return dyn_get(tf, name);
-			}
-		}
 		Any time;
+		if (text_get(object, name, &time)) {
+			return time;
+		}
 		if (sound_time(object.u.p, name, &time)) {
 			return time;
 		}
 	}
-	if (object.tag == ANY_T_OBJ && ((const As3Object *)object.u.p)->klass == &As3Xml_class) {
-		Any v = xml_dom_property(object.u.p, name); /* a node reached from another one */
-		if (v.tag != ANY_T_UNDEF) {
-			return v;
-		}
-	}
-	if (is_dict(object) && strchr("nflpca", name[0])) { /* initials of xml_dom_property names */
-		Any wrapped = Dict_gets(object.u.p, "@xml");
-		if (wrapped.tag == ANY_T_OBJ && ((const As3Object *)wrapped.u.p)->klass == &As3Xml_class) {
-			Any v = xml_dom_property(wrapped.u.p, name);
-			if (v.tag != ANY_T_UNDEF) {
-				return v;
-			}
-		}
+	if (is_xml_node(object)) {
+		return xml_node_get(object, name);
 	}
 	int guard = 0;
 	while (is_dict(object) && guard++ < 1000) {
@@ -785,7 +951,44 @@ static Any obj_get(Any object, const char *name)
 		   a constant set on the class */
 		return dyn_get(object, name);
 	}
+	if (object.tag == ANY_T_STR && strcmp(name, "length") == 0) {
+		return dyn_get(object, name);
+	}
 	return ANY_UNDEF;
+}
+
+/* two children of one clip had the same name: when one gives it up, the other is found under it */
+static bool avm1_everSameName = false;
+
+static bool is_live_clip(Any v)
+{
+	return is_dict(v) && Dict_gets(v.u.p, "@alive").tag != ANY_T_UNDEF;
+}
+
+/* a child is found under its name from now on */
+static void child_named(Any parent, const char *name, Any kid)
+{
+	Any was = Dict_gets(parent.u.p, name);
+	avm1_everSameName |= is_live_clip(was) && was.u.p != kid.u.p;
+	Dict_set(parent.u.p, any_str(as3_strdup(name)), kid);
+}
+
+/* and no longer under this one; a variable of that name stays. -> false: the name stands for nothing now */
+static bool child_unnamed(Any parent, const char *name, Any kid)
+{
+	Any now = Dict_gets(parent.u.p, name), list = Dict_gets(parent.u.p, "@childlist");
+	if (!is_dict(now) || now.u.p != kid.u.p) {
+		return true;
+	}
+	for (int32_t i = avm1_everSameName && list.tag == ANY_T_OBJ ? ((As3List *)list.u.p)->length - 1 : -1; i >= 0; i--) {
+		Any other = LIST_AT((As3List *)list.u.p, i);
+		const char *its = is_live_clip(other) && other.u.p != kid.u.p ? any_to_str(Dict_gets(other.u.p, "_name")) : NULL;
+		if (its != NULL && strcmp(its, name) == 0) {
+			Dict_set(parent.u.p, any_str(as3_strdup(name)), other);
+			return true;
+		}
+	}
+	return false;
 }
 
 static void obj_set(Any object, const char *name, Any value)
@@ -835,31 +1038,48 @@ static void obj_set(Any object, const char *name, Any value)
 		} else {
 			v = dp->percent ? any_num(n / 100) : any_num(n);
 		}
-		dyn_set_site(&dp->write, AS3_SCOPE_ALL, disp, dp->field, v);
+		if (!text_resize(object, disp, dp, n)) {
+			dyn_set_site(&dp->write, AS3_SCOPE_ALL, disp, dp->field, v);
+		}
 		if (dp->key[1] != 'v') {
 			taken_by_script(object);
 		}
 		return;
 	}
-	Any tf = avm1_everText && is_dict(object) && text_property_name(name) ? Dict_gets(object.u.p, "@text") : ANY_UNDEF;
-	if (tf.tag == ANY_T_OBJ) { /* an AS2 TextField property */
-		dyn_set(tf, name, value);
+	if (name[0] == '_' && strcmp(name, "_name") == 0 && is_live_clip(object)) { /* its parent finds it under the new name, not the old one */
+		Any parent = Dict_gets(object.u.p, "_parent");
+		const char *was = any_to_str(Dict_gets(object.u.p, name)), *now = as3_strdup(any_String(value));
+		if (is_dict(parent) && was != NULL && strcmp(was, now) != 0) {
+			if (!child_unnamed(parent, was, object)) {
+				Dict_delete(parent.u.p, was);
+			}
+			child_named(parent, now, object);
+		}
+		Dict_set(object.u.p, any_str(name), any_str(now));
 		return;
 	}
-	if (avm1_everXml && is_dict(object)) {
-		Any owner = Dict_gets(object.u.p, "@xmlowner");
-		if (owner.tag == ANY_T_OBJ && ((const As3Object *)owner.u.p)->klass == &As3Xml_class) {
-			Xml_setAttr(owner.u.p, name, any_String(value)); /* x.attributes.id = "7" is the node's */
-		}
+	if (is_dict(object) && text_set(object, name, value)) {
+		return;
 	}
 	if ((avm1_everProperty && is_dict(object) && property_set(object, name, value)) || shown_set(object, name, value)) {
 		return;
 	}
+	if (Avm1_anyCase && object.tag != ANY_T_UNDEF) {
+		const char *other = respelled(NULL, object, name);
+		if (other != name) {
+			obj_set(object, other, value);
+			return;
+		}
+	}
 	if (is_dict(object)) {
 		Dict_set(object.u.p, any_str(name), value);
 		note_prop_write(object.u.p, name);
+	} else if (is_xml_node(object)) {
+		xml_node_set(object, name, value);
 	} else if (object.tag == ANY_T_OBJ) {
 		dyn_set_in(AS3_SCOPE_ALL, object, name, value);
+	} else if (object.tag == ANY_T_CLASS) { /* Math.snap = function...: a class is an object */
+		dyn_set(object, name, value);
 	}
 }
 
@@ -878,8 +1098,20 @@ static bool obj_has(Any object, const char *name)
 	return object.tag == ANY_T_OBJ && dyn_has(object, any_str(name));
 }
 
-/* one name: the with objects in front of the scope first, then the scopes, then _global */
 static Any var_get1(Avm1 *vm, const char *name)
+{
+	Any v = var_get_exact(vm, name);
+	if (v.tag == ANY_T_UNDEF && Avm1_anyCase) {
+		const char *other = respelled(vm, ANY_UNDEF, name);
+		if (other != name) {
+			return var_get_exact(vm, other);
+		}
+	}
+	return v;
+}
+
+/* one name: the with objects in front of the scope first, then the scopes, then _global */
+static Any var_get_exact(Avm1 *vm, const char *name)
 {
 	if (strcmp(name, "this") == 0) { /* `this` is not a property: the running frame's object */
 		return vm->thisArg;
@@ -968,6 +1200,9 @@ static Any var_get(Avm1 *vm, const char *name)
 /* one name: where it already is (a with object or a scope), else the top scope */
 static void var_set1(Avm1 *vm, const char *name, Any value)
 {
+	if (Avm1_anyCase) {
+		name = respelled(vm, ANY_UNDEF, name);
+	}
 	int guard = 0;
 	for (Any o = any_obj(vm->scope); is_dict(o) && guard++ < 1000; o = dict_proto(o.u.p)) {
 		Any target = Dict_gets(o.u.p, WITH);
@@ -1037,6 +1272,42 @@ static Any object_valueOf(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
 	(void)vm, (void)argc, (void)args;
 	return thisArg;
+}
+
+static Any object_watch(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	const char *name = argc > 0 ? any_to_str(args[0]) : NULL;
+	if (!is_dict(thisArg) || name == NULL || argc < 2 || !is_function(args[1])) {
+		return any_bool(false);
+	}
+	As3List *was = watch_of(thisArg, name);
+	Any props = Dict_gets(thisArg.u.p, PROPS);
+	if (was == NULL && is_dict(props) && Dict_has(props.u.p, name)) {
+		return any_bool(false); /* a member of addProperty: Flash does not watch those either */
+	}
+	Any value = was != NULL ? LIST_AT(was, WATCH_VALUE) : Dict_gets(thisArg.u.p, name);
+	if (!is_dict(props)) {
+		props = any_obj(Dict_new());
+		Dict_set(thisArg.u.p, any_str(PROPS), props);
+	}
+	Any p[WATCH_SIZE] = {ANY_NULL, ANY_NULL, any_raw(vm), value, args[1], argc > 2 ? args[2] : ANY_UNDEF};
+	Dict_set(props.u.p, any_str(name), any_obj(List_of(WATCH_SIZE, p)));
+	Dict_delete(thisArg.u.p, name);
+	avm1_everProperty = true;
+	return any_bool(true);
+}
+
+static Any object_unwatch(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)vm;
+	const char *name = argc > 0 ? any_to_str(args[0]) : NULL;
+	As3List *p = name != NULL ? watch_of(thisArg, name) : NULL;
+	if (p == NULL) {
+		return any_bool(false);
+	}
+	Dict_delete(Dict_gets(thisArg.u.p, PROPS).u.p, name);
+	Dict_set(thisArg.u.p, any_str(name), LIST_AT(p, WATCH_VALUE));
+	return any_bool(true);
 }
 
 static Any object_hasOwn(Avm1 *vm, Any thisArg, int argc, const Any *args)
@@ -1283,100 +1554,6 @@ static Any sound_getPan(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	return thisArg.tag == ANY_T_OBJ ? Dict_gets(thisArg.u.p, "@pan") : any_num(0);
 }
 
-/* the node an AS2 XML wraps. A text without markup (new XML(), new XML("")) is a text node in E4X (XML_AUDIT X-03); AS2's XML
-   is a document that createElement / appendChild build on, so it stays an element without a name holding that text */
-static As3Xml *xml_document(const char *s)
-{
-	As3Xml *x = Xml_parse(s != NULL ? s : "");
-	if (x != NULL && x->kind == XML_TEXT) {
-		As3Xml *d = Xml_parse(NULL); /* an empty element without a name */
-		d->text = x->text;
-		return d;
-	}
-	return x;
-}
-
-/* AS2 XML: a wrapper of an E4X node (flash E4X in C), with the old DOM properties */
-static Any xml_ctor(Avm1 *vm, Any thisArg, int argc, const Any *args)
-{
-	(void)vm;
-	const char *s = argc > 0 ? any_to_str(args[0]) : NULL;
-	if (thisArg.tag == ANY_T_OBJ) {
-		Dict_set(thisArg.u.p, any_str("@xml"), any_obj(xml_document(s)));
-	}
-	return ANY_UNDEF;
-}
-
-static Any xml_parseXML(Avm1 *vm, Any thisArg, int argc, const Any *args)
-{
-	(void)vm;
-	if (thisArg.tag == ANY_T_OBJ && argc > 0) {
-		const char *s = any_to_str(args[0]);
-		Dict_set(thisArg.u.p, any_str("@xml"), any_obj(xml_document(s)));
-	}
-	return ANY_UNDEF;
-}
-
-static Any xml_toString(Avm1 *vm, Any thisArg, int argc, const Any *args)
-{
-	(void)vm, (void)argc, (void)args;
-	Any wrapped = is_dict(thisArg) ? Dict_gets(thisArg.u.p, "@xml") : ANY_UNDEF;
-	if (wrapped.tag != ANY_T_OBJ || ((const As3Object *)wrapped.u.p)->klass != &As3Xml_class) {
-		return any_str("");
-	}
-	return any_str(Xml_toString(wrapped.u.p));
-}
-
-/* a node as an AS2 XML wrapper (the same prototype as new XML()) */
-static Any wrap_xml(Avm1 *vm, As3Xml *x)
-{
-	As3Dict *d = Dict_new();
-	Dict_set(d, any_str("@xml"), any_obj(x));
-	Dict_set(d, any_str(PROTO), any_obj(vm->xmlProto));
-	return any_obj(d);
-}
-
-static As3Xml *xml_arg(Any v)
-{
-	Any wrapped = is_dict(v) ? Dict_get(((As3Dict *)v.u.p), any_str("@xml")) : ANY_UNDEF;
-	return wrapped.tag == ANY_T_OBJ && ((const As3Object *)wrapped.u.p)->klass == &As3Xml_class ? wrapped.u.p : NULL;
-}
-
-static Any xml_createElement(Avm1 *vm, Any thisArg, int argc, const Any *args)
-{
-	(void)thisArg;
-	const char *name = argc > 0 ? any_to_str(args[0]) : NULL;
-	As3Xml *e = Xml_parse("<x/>");
-	if (e != NULL && name != NULL) {
-		Xml_setName(e, as3_strdup(name));
-	}
-	return wrap_xml(vm, e);
-}
-
-static Any xml_appendChild(Avm1 *vm, Any thisArg, int argc, const Any *args)
-{
-	As3Xml *x = xml_arg(thisArg);
-	As3Xml *child = argc > 0 ? xml_arg(args[0]) : NULL;
-	if (x == NULL) {
-		return ANY_UNDEF;
-	}
-	if (child == NULL) { /* a text node or a string: merged into the element's text (and so its nodeValue / toString) */
-		if (argc > 0) {
-			Xml_appendChild(x, args[0]);
-		}
-		return thisArg;
-	}
-	Xml_appendChild(x, any_obj(child));
-	return wrap_xml(vm, child);
-}
-
-static Any xml_cloneNode(Avm1 *vm, Any thisArg, int argc, const Any *args)
-{
-	(void)argc, (void)args; /* shallow or deep: our copy is always deep */
-	As3Xml *x = xml_arg(thisArg);
-	return x != NULL ? wrap_xml(vm, Xml_copy(x)) : ANY_UNDEF;
-}
-
 /* AS2 Color: the colour transform of a movie clip (Color.setTransform / setRGB), kept on the
    display object (DisplayObject.ownColorTransform / setOwnColorTransform: [rMul, gMul, bMul, aMul,
    rOff, gOff, bOff, aOff]). */
@@ -1515,8 +1692,8 @@ static Any color_getRGB(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	return any_num((Number)((r << 16) | (g << 8) | b));
 }
 
-static bool is_function(Any v);
 static void call_handler(Avm1 *vm, Any clip, const char *name);
+static Any flash_call(const char *name, int argc, const Any *args); /* avm1_flash.inc */
 #include "avm1_host.inc"
 
 Any Avm1_nativeFunction(const char *name, Any (*fn)(Avm1 *vm, Any thisArg, int argc, const Any *args))
@@ -1528,6 +1705,7 @@ Avm1 *Avm1_new(void)
 {
 	Avm1 *vm = as3_alloc(sizeof *vm);
 	as3_dict_to_primitive = avm1_to_primitive;
+	as3_dict_call = avm1_dict_call;
 	as3_saved_form = avm1_saved_form;
 	as3_num_text = avm1_num_str;
 	AS3_STORE_WB(As3List *, vm->stack, List_new());
@@ -1600,6 +1778,8 @@ Avm1 *Avm1_new(void)
 	Dict_set(vm->objectProto, any_str("valueOf"), make_native("valueOf", object_valueOf));
 	Dict_set(vm->objectProto, any_str("hasOwnProperty"), make_native("hasOwnProperty", object_hasOwn));
 	Dict_set(vm->objectProto, any_str("addProperty"), make_native("addProperty", object_addProperty));
+	Dict_set(vm->objectProto, any_str("watch"), make_native("watch", object_watch));
+	Dict_set(vm->objectProto, any_str("unwatch"), make_native("unwatch", object_unwatch));
 	Any objectCtor = make_native("Object", object_construct);
 	Dict_set(vm->objectProto, any_str("constructor"), objectCtor);
 	Dict_set(objectCtor.u.p, any_str("registerClass"), make_native("registerClass", object_registerClass));
@@ -1640,18 +1820,6 @@ Avm1 *Avm1_new(void)
 	Dict_set(vm->soundProto, any_str("constructor"), soundCtor);
 	dyn_set(soundCtor, "prototype", any_obj(vm->soundProto));
 	Dict_set(vm->global, any_str("Sound"), soundCtor);
-	/* AS2 XML: a constructor over an E4X node */
-	As3Dict *xmlProto = Dict_new();
-	Dict_set(xmlProto, any_str("parseXML"), make_native("parseXML", xml_parseXML));
-	Dict_set(xmlProto, any_str("toString"), make_native("toString", xml_toString));
-	Dict_set(xmlProto, any_str("createElement"), make_native("createElement", xml_createElement));
-	Dict_set(xmlProto, any_str("appendChild"), make_native("appendChild", xml_appendChild));
-	Dict_set(xmlProto, any_str("cloneNode"), make_native("cloneNode", xml_cloneNode));
-	AS3_STORE_WB(As3Dict *, vm->xmlProto, xmlProto);
-	Any xmlCtor = make_native("XML", xml_ctor);
-	Dict_set(xmlProto, any_str("constructor"), xmlCtor);
-	dyn_set(xmlCtor, "prototype", any_obj(xmlProto));
-	Dict_set(vm->global, any_str("XML"), xmlCtor);
 	/* AS2 Color: the colour transform of a clip (intro films and the castle's shading use it) */
 	AS3_STORE_WB(As3Dict *, vm->colorProto, Dict_new());
 	Dict_set(vm->colorProto, any_str("setTransform"), make_native("setTransform", color_setTransform));
@@ -1678,6 +1846,7 @@ Avm1 *Avm1_new(void)
 	Dict_set(vm->global, any_str("parseInt"), make_native("parseInt", global_parseInt));
 	host_globals(vm);
 	flash_globals(vm);
+	xml_globals(vm);
 	Dict_set(vm->global, any_str("isNaN"), make_native("isNaN", global_isNaN));
 	Dict_set(vm->global, any_str("ASSetPropFlags"), make_native("ASSetPropFlags", global_ASSetPropFlags));
 	As3Dict *broadcaster = Dict_new();
@@ -1688,6 +1857,8 @@ Avm1 *Avm1_new(void)
 	Dict_set(broadcaster, any_str(PROTO), any_obj(vm->objectProto));
 	Dict_set(vm->global, any_str("AsBroadcaster"), any_obj(broadcaster));
 	Dict_set(vm->global, any_str("trace"), make_native("trace", global_trace));
+	Dict_set(vm->global, any_str("NaN"), any_num(NAN));
+	Dict_set(vm->global, any_str("Infinity"), any_num(INFINITY));
 	/* the math functions (the translator inlines the calls; as a value they are as3_math_fn)
 	   and String.fromCharCode */
 	Any math = Dict_gets(vm->global, "Math");
@@ -1699,6 +1870,13 @@ Avm1 *Avm1_new(void)
 			dyn_set(math, funcs[i], as3_math_fn(funcs[i]));
 		}
 		dyn_set(math, "PI", any_num(3.141592653589793));
+		dyn_set(math, "E", any_num(2.718281828459045));
+		dyn_set(math, "LN10", any_num(2.302585092994046));
+		dyn_set(math, "LN2", any_num(0.6931471805599453));
+		dyn_set(math, "LOG10E", any_num(0.4342944819032518));
+		dyn_set(math, "LOG2E", any_num(1.4426950408889634));
+		dyn_set(math, "SQRT1_2", any_num(0.7071067811865476));
+		dyn_set(math, "SQRT2", any_num(1.4142135623730951));
 	}
 	Any numberClass = Dict_gets(vm->global, "Number");
 	if (numberClass.tag == ANY_T_CLASS) { /* Number's constants (AS2 reads them off the class) */
@@ -2046,6 +2224,51 @@ static bool call_super(Avm1 *vm, Any super, const char *name, int argc, const An
 	return call_value(vm, fn, thisArg, argc, args, out);
 }
 
+static bool run_to(Avm1 *vm, uint32_t stop, bool *returned);
+/* run what vm->code is (a compiled body, or its actions) as a script of its own: an error that nobody catches ends it and is told, and
+   the player goes on, as in Flash (@avm1_uncaught). The caller puts its own frame back */
+static bool run_guarded(Avm1 *vm, const Avm1Body *body, bool *returned)
+{
+	int depth = vm->depth, blockDepth = vm->blockDepth;
+	As3Dict *blockClip = vm->blockClip;
+	Avm1Loaded *from = vm->from;
+	Avm1 *running = activeVm;
+	bool inits = vm->drainingInits, queue = vm->drainingQueue, gotos = vm->queueGoto;
+	As3Try t;
+	as3_try_enter(&t);
+	if (setjmp(t.jb) == 0) {
+		bool ok;
+		if (body != NULL) {
+			Any targetClip = base_clip(vm);
+			ok = body->fn(vm, &targetClip, vm->scope, returned);
+		} else {
+			ok = run_to(vm, vm->length, returned);
+		}
+		as3_try_leave();
+		return ok;
+	}
+	static int told;
+	if (told++ < 20) { /* (one that comes every frame fills no log) */
+		const char *text = any_String(t.error);
+		fprintf(stderr, "avm1: uncaught error: %s\n", text);
+		if (as3_problemHook != NULL) {
+			as3_problemHook("script", text);
+		}
+	}
+	vm->depth = depth;
+	vm->blockDepth = blockDepth;
+	AS3_STORE_WB(As3Dict *, vm->blockClip, blockClip);
+	movie_enter(vm, from);
+	activeVm = running;
+	vm->drainingInits = inits;
+	vm->drainingQueue = queue;
+	vm->queueGoto = gotos;
+	vm->superHome = ANY_UNDEF;
+	vm->returnValue = ANY_UNDEF;
+	*returned = true;
+	return true;
+}
+
 static bool call_func(Avm1 *vm, Avm1Func *f, Any fn, Any thisArg, int argc, const Any *args, Any *out)
 {
 	*out = ANY_UNDEF;
@@ -2302,6 +2525,10 @@ static bool call_func(Avm1 *vm, Avm1Func *f, Any fn, Any thisArg, int argc, cons
 		prof->currentIdx = prevIdx;
 		prof->childUs = prevChildUs + dt;
 		prof->childAlloc = prevChildAlloc + da;
+	} else if (as3_tryTop == NULL) { /* called by the player, not by a script */
+		bool ret = false;
+		ok = run_guarded(vm, body, &ret);
+		vm->returned = ret;
 	} else if (body != NULL) {
 		Any targetClip = base_clip(vm);
 		bool ret = false;
@@ -2352,6 +2579,16 @@ static bool call_value(Avm1 *vm, Any fn, Any thisArg, int argc, const Any *args,
 		return true;
 	}
 	return call_func(vm, f, fn, thisArg, argc, args, out);
+}
+
+/* as3rt.h as3_dict_call */
+static bool avm1_dict_call(Any fn, Any thisArg, int argc, const Any *args, Any *out)
+{
+	if (activeVm == NULL || func_of(fn) == NULL) {
+		return false;
+	}
+	call_value(activeVm, fn, thisArg, argc, args, out);
+	return true;
 }
 
 /* ---- running --------------------------------------------------------------------------------- */
@@ -2437,6 +2674,9 @@ bool Avm1_callMethodArgs(Avm1 *vm, Any object, const char *name, int argc, const
 	Any fn = obj_get(object, name);
 	Avm1Func *f = func_of(fn);
 	if (f == NULL) {
+		if (Avm1_anyCase && fn.tag == ANY_T_UNDEF) {
+			name = respelled(NULL, object, name); /* the player's own method: getbytesloaded() */
+		}
 		bool ok;
 		if (function_method(vm, object, name, argc, args, out, &ok)) {
 			return ok;
@@ -2466,7 +2706,6 @@ bool Avm1_callMethodArgs(Avm1 *vm, Any object, const char *name, int argc, const
 	return true;
 }
 
-static Any flash_call(const char *name, int argc, const Any *args); /* avm1_flash.inc */
 
 /* what `new` gives: the object, or the ActionScript 3 one that a player's own class made (avm1_flash.inc) */
 static Any made_by(Any ctor, As3Dict *object, Any result)
@@ -2675,8 +2914,11 @@ Any Avm1_getMemberPlainSlow(Any object, const char *name, uint32_t *hint)
 			}
 			cur = dict_proto(pd);
 		}
-		if ((avm1_everProperty && property_get(object, name, &own)) || shown_get(object, name, &own)) {
+		if (text_get(object, name, &own) || (avm1_everProperty && property_get(object, name, &own)) || shown_get(object, name, &own)) {
 			return own;
+		}
+		if (Avm1_anyCase) {
+			return obj_get(object, name);
 		}
 		if (cur.tag == ANY_T_OBJ) {
 			return dyn_get_in(AS3_SCOPE_ALL, cur, name);
@@ -2702,7 +2944,7 @@ bool Avm1_callMethodPlainSlow(Avm1 *vm, Any object, const char *name, int argc, 
 	if (object.tag == ANY_T_CLASS && object.u.p == vm->mathClass && avm1_call_math(name, argc, args, out)) {
 		return true;
 	}
-	if (is_super(object)) {
+	if (is_super(object) || object.tag == ANY_T_CLASS) { /* (a class: the movie's own Math.snap(...)) */
 		return Avm1_callMethodArgs(vm, object, name, argc, args, out);
 	}
 	if (is_dict(object)) {
@@ -2721,6 +2963,9 @@ bool Avm1_callMethodPlainSlow(Avm1 *vm, Any object, const char *name, int argc, 
 				}
 				cur = dict_proto(pd);
 			}
+		}
+		if (!found && Avm1_anyCase) {
+			return Avm1_callMethodArgs(vm, object, name, argc, args, out);
 		}
 		Avm1Func *f = found ? func_of(fn) : NULL;
 		if (f != NULL) {
@@ -2768,21 +3013,26 @@ void Avm1_setMemberPlainSlow(Any object, const char *name, Any value, uint32_t *
 {
 	if (is_dict(object)) {
 		As3Dict *d = object.u.p;
-		if (avm1_everXml) {
-			Any owner = Dict_gets(d, "@xmlowner");
-			if (owner.tag == ANY_T_OBJ && ((const As3Object *)owner.u.p)->klass == &As3Xml_class) {
-				Xml_setAttr(owner.u.p, name, any_String(value));
-			}
-		}
-		if ((avm1_everProperty && property_set(object, name, value)) || shown_set(object, name, value)) {
+		if (text_set(object, name, value) || (avm1_everProperty && property_set(object, name, value)) || shown_set(object, name, value)) {
 			return;
+		}
+		if (Avm1_anyCase) {
+			const char *other = respelled(NULL, object, name);
+			if (other != name) {
+				obj_set(object, other, value);
+				return;
+			}
 		}
 		Dict_setHint(d, name, value, hint);
 		note_prop_write(d, name);
 	} else if (object.tag == ANY_T_OBJ && as3_is_list_class(((As3Object *)object.u.p)->klass)) {
 		dyn_index_set_in(AS3_SCOPE_ALL, object, any_str(name), value);
+	} else if (is_xml_node(object)) {
+		xml_node_set(object, name, value);
 	} else if (object.tag == ANY_T_OBJ) {
 		dyn_set_in(AS3_SCOPE_ALL, object, name, value);
+	} else if (object.tag == ANY_T_CLASS) {
+		dyn_set(object, name, value);
 	}
 }
 
@@ -2849,12 +3099,12 @@ Any Avm1_getVarPlainSlow(Avm1 *vm, const char *name, uint32_t *hint)
 	if (avm1_everProperty && property_variable(vm, name, &own)) {
 		return own;
 	}
-	return ANY_UNDEF;
+	return Avm1_anyCase ? var_get1(vm, name) : ANY_UNDEF;
 }
 
 void Avm1_setVarPlainSlow(Avm1 *vm, const char *name, Any value, uint32_t *hint)
 {
-	if (!vm->everWith && !avm1_everXml) {
+	if (!vm->everWith) {
 		As3Dict *sd = vm->scope;
 		uint32_t i = *hint;
 		if (!sd->weakKeys && i < sd->length && sd->keys[i] != NULL &&
@@ -2863,6 +3113,9 @@ void Avm1_setVarPlainSlow(Avm1 *vm, const char *name, Any value, uint32_t *hint)
 			note_prop_write(sd, name);
 			return;
 		}
+	}
+	if (Avm1_anyCase) {
+		name = respelled(vm, ANY_UNDEF, name);
 	}
 	int guard = 0;
 	for (Any o = any_obj(vm->scope); is_dict(o) && guard++ < 1000; o = dict_proto(o.u.p)) {
@@ -3040,6 +3293,7 @@ Any Avm1_initObject(Avm1 *vm, int count, const Any *pairs)
 		Any value = pairs[i * 2];
 		const char *key = name_of(pairs[i * 2 + 1]);
 		Dict_set(d, any_str(key), value);
+		note_mouse_move(key);
 	}
 	return any_obj(d);
 }
@@ -3139,6 +3393,15 @@ static bool enumerable(const As3Dict *d, const char *key, Any value)
 {
 	if (key == NULL || key[0] == '@' || strcmp(key, PROTO) == 0 || strcmp(key, "__constructor__") == 0) {
 		return false;
+	}
+	if (key[0] == '_' && Dict_has(d, "@childlist")) { /* a clip's own properties are none of its members (@avm1_clip_forin) */
+		static const char *const own[] = {"_parent", "_root", "_name", "_currentframe", "_totalframes", "_framesloaded", "_url", "_target",
+			"_lockroot", "_droptarget", "_focusrect", "_quality", "_highquality", "_soundbuftime"};
+		for (unsigned i = 0; i < sizeof own / sizeof *own; i++) {
+			if (strcmp(key, own[i]) == 0) {
+				return false;
+			}
+		}
 	}
 	Any marks = Dict_gets(d, DONT_ENUM);
 	if (is_dict(marks) && Dict_has(marks.u.p, key)) {
@@ -3932,6 +4195,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 				Any value = pop(vm);
 				const char *key = name_of(pop(vm));
 				Dict_set(d, any_str(key), value);
+				note_mouse_move(key);
 			}
 			push(vm, any_obj(d));
 			break;
@@ -4359,8 +4623,9 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			break;
 		}
 		default:
-			fprintf(stderr, "avm1: opcode 0x%02X not translated yet\n", op);
-			return false;
+			/* StrictMode, Flash Lite's FSCommand2, or no action at all: Flash steps over what it does not know */
+			fprintf(stderr, "avm1: action 0x%02X stepped over\n", op);
+			break;
 		}
 		vm->at = end;
 	}
@@ -4438,6 +4703,68 @@ static bool place_has_enter_frame(const Avm1Place *place)
 	return false;
 }
 
+/* clip._lockroot = true: _root in it and in all that is in it is this clip, not the movie's (a SWF made to run alone, loaded into
+   another one). Each clip keeps its _root, so the whole branch is told; a clip made later takes its parent's */
+static void lock_branch(Any clip, Any root)
+{
+	Dict_set(clip.u.p, any_str("_root"), root);
+	Any list = Dict_gets(clip.u.p, "@childlist");
+	As3List *kids = list.tag == ANY_T_OBJ ? list.u.p : NULL;
+	for (uint32_t i = 0; kids != NULL && i < kids->length; i++) {
+		Any kid = List_get(kids, (int32_t)i);
+		if (is_dict(kid) && Dict_has(kid.u.p, "@childlist") && !any_to_bool(Dict_gets(kid.u.p, "_lockroot"))) {
+			lock_branch(kid, root);
+		}
+	}
+}
+
+static void lock_root(As3Dict *clip)
+{
+	Any parent = Dict_gets(clip, "_parent");
+	if (Dict_has(clip, "@childlist") && is_dict(parent)) { /* (the movie's own root is its _root in any case) */
+		lock_branch(any_obj(clip), any_to_bool(Dict_gets(clip, "_lockroot")) ? any_obj(clip) : Dict_gets(parent.u.p, "_root"));
+	}
+}
+
+static Any text_heard(void *self, int argc, const Any *argv)
+{
+	Any field = any_obj(self), vm = obj_get(field, "@vm"), type = argc > 0 ? dyn_get(argv[0], "type") : ANY_UNDEF, out;
+	if (vm.tag != ANY_T_RAW || type.tag != ANY_T_STR) {
+		return ANY_UNDEF;
+	}
+	bool changed = strcmp(type.u.s, "change") == 0;
+	Any fn = obj_get(field, changed ? "onChanged" : strcmp(type.u.s, "focusIn") == 0 ? "onSetFocus" : "onKillFocus");
+	if (func_of(fn) != NULL) {
+		/* onChanged gets the field. ADAPTATION: the other two get null, not what had (will have) the focus */
+		Any arg = changed ? field : ANY_NULL;
+		Avm1 *m = vm.u.p;
+		if (m->depth == 0) {
+			m->steps = 0;
+		}
+		call_value(m, fn, field, 1, &arg, &out);
+	}
+	return ANY_UNDEF;
+}
+
+/* a handler of a text field was written: the field on the display list tells of it from then on */
+static void text_hears(As3Dict *field, const char *handler)
+{
+	static const struct { const char *handler, *event, *mark; } all[] = {{"onChanged", "change", "@hearsChange"},
+		{"onSetFocus", "focusIn", "@hearsFocusIn"}, {"onKillFocus", "focusOut", "@hearsFocusOut"}};
+	for (unsigned i = 0; i < sizeof all / sizeof *all; i++) {
+		if (strcmp(handler, all[i].handler) != 0) {
+			continue;
+		}
+		Any tf = Dict_gets(field, "@text");
+		if (tf.tag == ANY_T_OBJ && !Dict_has(field, all[i].mark)) {
+			Dict_set(field, any_str(all[i].mark), any_bool(true));
+			Any args[2] = {any_str(all[i].event), any_fn3(field, (void *)text_heard, text_heard)};
+			dyn_callv(tf, "addEventListener", 2, args);
+		}
+		return;
+	}
+}
+
 static void note_enter_frame_slow(As3Dict *d, const char *name)
 {
 	Avm1Timeline *t = timeline_of(any_obj(d));
@@ -4499,6 +4826,9 @@ static void apply_place(Any kid, const Avm1Place *place)
 	avm1_placing = true;
 	if (place->events != NULL) {
 		Dict_set(kid.u.p, any_str("@events"), any_raw((void *)place));
+		for (int i = 0; i < place->eventCount; i++) {
+			everMouseMove |= (place->events[i].flags & 0x08) != 0;
+		}
 		Avm1Timeline *t = timeline_of(kid);
 		if (t != NULL) {
 			t->place = place;
@@ -4671,10 +5001,16 @@ static void clip_start(Avm1 *vm, Any kid, const Avm1ClipData *data)
 	if (ofClass) { /* its class runs in its first frame (run_frame), before its onLoad */
 		Avm1Clip_gotoAndPlay(vm, kid, 1);
 	}
+	if (t != NULL && !ofClass) { /* it plays from here on: its load event can stop it or send it to another frame (@avm1_load_event) */
+		t->current = 1;
+		timeline_set_playing(t, true);
+		t->starting = true;
+	}
 	clip_event(vm, kid, 1); /* Load */
 	call_handler(vm, kid, "onLoad");
-	if (!ofClass) {
-		Avm1Clip_gotoAndPlay(vm, kid, 1);
+	if (t != NULL && t->starting) {
+		t->starting = false;
+		run_frame(vm, kid, t);
 	}
 }
 
@@ -4732,7 +5068,7 @@ static Any make_child(Avm1 *vm, Any parent, const char *name, int depth, const A
 	Dict_set(kid.u.p, any_str("@depth"), any_num(depth));
 	Dict_set(kid.u.p, any_str("@data"), data != NULL ? any_raw((void *)data) : ANY_NULL);
 	Dict_set(Dict_gets(parent.u.p, "@children").u.p, any_str(depthStatic ? depthKey : as3_strdup(depthKey)), kid);
-	Dict_set(parent.u.p, any_str(as3_strdup(name)), kid);
+	child_named(parent, name, kid);
 	List_push(Dict_gets(parent.u.p, "@childlist").u.p, kid);
 	Any pd = display_of(parent), kd = display_of(kid);
 	if (pd.tag == ANY_T_OBJ && kd.tag == ANY_T_OBJ) {
@@ -4782,7 +5118,7 @@ static void remove_child(Avm1 *vm, Any clip)
 	const char *depthKey = depth_key_str((int)any_to_num(Dict_gets(clip.u.p, "@depth")), depthBuf, &depthStatic);
 	Dict_set(Dict_gets(parent.u.p, "@children").u.p, any_str(depthStatic ? depthKey : as3_strdup(depthKey)), ANY_UNDEF);
 	const char *nm = any_to_str(Dict_gets(clip.u.p, "_name"));
-	if (nm != NULL) {
+	if (nm != NULL && !child_unnamed(parent, nm, clip)) {
 		Dict_set(parent.u.p, any_str(nm), ANY_UNDEF);
 	}
 	call_handler(vm, clip, "onUnload");
@@ -5042,6 +5378,10 @@ static void mouse_now_over(Avm1 *vm, Any owner)
 	}
 }
 
+/* onMouseDown and onMouseUp go to every clip, before the pressed one gets its onPress or onRelease (Flash; Ruffle player.rs): when the
+   press meets a clip they are told from here, and Avm1Movie_mouse, which the platform calls for every press, has nothing left to tell */
+static void mouse_tell(Avm1 *vm, Any clip, bool down);
+
 /* The mouse events of the whole movie, heard at the root's display object, where they bubble to: each goes to one clip
    (mouse_owner). A release counts only on the clip that was pressed. One listener for the movie, not four for every clip. */
 static Any avm1_on_mouse(void *self, int argc, const Any *argv)
@@ -5059,9 +5399,14 @@ static Any avm1_on_mouse(void *self, int argc, const Any *argv)
 		return ANY_UNDEF;
 	}
 	Any owner = mouse_owner(dyn_get(argv[0], "target"));
+	bool down = strcmp(name, "mouseDown") == 0;
+	if (down || strcmp(name, "mouseUp") == 0) {
+		mouse_tell(vm, root, down);
+		vm->mouseTold[down] = true;
+	}
 	if (strcmp(name, "mouseOver") == 0) {
 		mouse_now_over(vm, owner);
-	} else if (strcmp(name, "mouseDown") == 0) {
+	} else if (down) {
 		AS3_STORE_WB_ANY(vm->pressedClip, owner);
 		mouse_fire(vm, owner, "onPress");
 	} else if (strcmp(name, "mouseUp") == 0) {
@@ -5338,17 +5683,35 @@ static Any clip_swapDepths(Avm1 *vm, Any thisArg, int argc, const Any *args)
 	return ANY_UNDEF;
 }
 
-/* the AS2 TextField properties that are the AS3 TextField's, unchanged */
-static bool text_property_name(const char *name)
+/* the AS3 TextField's name for an AS2 TextField property: the same one for most. NULL: not one of them */
+static const char *text_property_name(const char *name)
 {
 	static const char *const names[] = {"text", "htmlText", "border", "background", "wordWrap", "multiline",
-		"autoSize", "selectable", "maxChars", "restrict", "type", "textColor", "embedFonts"};
+		"autoSize", "selectable", "maxChars", "restrict", "type", "textColor", "embedFonts", "backgroundColor", "borderColor", "condenseWhite",
+		"textWidth", "textHeight", "length"};
+	static const char *const others[][2] = {{"scroll", "scrollV"}, {"maxscroll", "maxScrollV"}, {"bottomScroll", "bottomScrollV"},
+		{"hscroll", "scrollH"}, {"maxhscroll", "maxScrollH"}, {"password", "displayAsPassword"}};
 	for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) {
 		if (name[0] == names[i][0] && strcmp(name, names[i]) == 0) {
-			return true;
+			return names[i];
 		}
 	}
-	return false;
+	for (unsigned i = 0; i < sizeof others / sizeof others[0]; i++) {
+		if (name[0] == others[i][0][0] && strcmp(name, others[i][0]) == 0) {
+			return others[i][1];
+		}
+	}
+	return NULL;
+}
+
+/* A text field or a button is a clip here, of its own class: what the movie puts on TextField.prototype or Button.prototype is its
+   (@avm1_text_class). ADAPTATION: those prototypes go on to MovieClip.prototype, where the methods of all three are. */
+static void set_kind(Avm1 *vm, Any kid, const char *kind)
+{
+	Any proto = obj_get(Dict_gets(vm->global, kind), "prototype");
+	if (is_dict(proto)) {
+		Dict_set(kid.u.p, any_str(PROTO), proto);
+	}
 }
 
 /* MovieClip.createTextField(name, depth, x, y, width, height) */
@@ -5366,16 +5729,17 @@ static Any clip_createTextField(Avm1 *vm, Any thisArg, int argc, const Any *args
 	if (tf.tag != ANY_T_OBJ) {
 		return kid;
 	}
-	dyn_set(tf, "x", any_num(any_to_num(args[2])));
-	dyn_set(tf, "y", any_num(any_to_num(args[3])));
 	dyn_set(tf, "width", any_num(any_to_num(args[4])));
 	dyn_set(tf, "height", any_num(any_to_num(args[5])));
 	Any kd = display_of(kid);
-	if (kd.tag == ANY_T_OBJ) {
+	if (kd.tag == ANY_T_OBJ) { /* the clip is at the field's place: _x and _y read it */
+		dyn_set(kd, "x", any_num(any_to_num(args[2])));
+		dyn_set(kd, "y", any_num(any_to_num(args[3])));
 		dyn_callv(kd, "addChild", 1, &tf);
 	}
 	avm1_everText = true;
 	Dict_set(kid.u.p, any_str("@text"), tf); /* the AS2 TextField properties go here */
+	set_kind(vm, kid, "TextField");
 	return kid;
 }
 
@@ -5770,6 +6134,7 @@ static void run_frame_in(Avm1 *vm, Any clip, Avm1Timeline *t)
 			if (tv != NULL) {
 				avm1_everText = true;
 				Dict_set(kid.u.p, any_str("@text"), picture);
+				set_kind(vm, kid, "TextField");
 				if (tv->varName != NULL && tv->varName[0] != 0) {
 					Dict_set(kid.u.p, any_str("@textVar"), any_str(tv->varName));
 					Dict_set(kid.u.p, any_str("@textHtml"), any_bool(tv->isHtml));
@@ -5781,6 +6146,7 @@ static void run_frame_in(Avm1 *vm, Any clip, Avm1Timeline *t)
 		}
 		if (button != NULL) {
 			Dict_set(kid.u.p, any_str("@button"), any_raw((void *)button));
+			set_kind(vm, kid, "Button");
 		}
 	}
 	if (t->hasClipMask) {
@@ -5879,6 +6245,16 @@ static void run_frame_in(Avm1 *vm, Any clip, Avm1Timeline *t)
 						run_init_block(vm, clip, t, b);
 					}
 				}
+			}
+		}
+	}
+	if (queue && t->starting) { /* sent on by its load event: frame 1's scripts are not lost, they run before this frame's */
+		t->starting = false;
+		for (int32_t b = t->first[0]; frame != 1 && b < t->first[1]; b++) {
+			if (t->blockInit == NULL || t->blockInit[b] < 0) {
+				List_push(vm->actionQueue, clip);
+				List_push(vm->actionQueue, any_raw((void *)t->code[b]));
+				List_push(vm->actionQueue, any_num(t->length[b]));
 			}
 		}
 	}
@@ -6060,7 +6436,7 @@ static void run_block(Avm1 *vm, Any clip, const unsigned char *code, uint32_t le
 		prof->childUs = prevChildUs + dt;
 		prof->childAlloc = prevChildAlloc + da;
 	} else {
-		run_to(vm, vm->length, &returned);
+		run_guarded(vm, NULL, &returned);
 	}
 	AS3_STORE_WB(As3Dict *, vm->blockClip, savedBlockClip);
 	vm->blockDepth = savedBlockDepth;
@@ -6506,6 +6882,7 @@ static void clip_timeline_of(Any clip, const Avm1ClipData *data)
 
 #include "avm1_load.inc"
 #include "avm1_flash.inc"
+#include "avm1_xml.inc"
 
 Any Avm1Clip_new(Avm1 *vm, Any parent, const char *name)
 {
@@ -6552,11 +6929,28 @@ static Any clip_setup(Avm1 *vm, As3Dict *clip, Any parent, const char *name, Any
 		Dict_set(proto, any_str("lineTo"), make_native("lineTo", clip_lineTo));
 		Dict_set(proto, any_str("curveTo"), make_native("curveTo", clip_curveTo));
 		Dict_set(proto, any_str("lineStyle"), make_native("lineStyle", clip_lineStyle));
+		/* what a clip answers when nobody set them; not listed by for (in) */
+		As3Dict *hidden = Dict_new();
+		static const char *const yes[] = {"enabled", "useHandCursor"};
+		for (unsigned i = 0; i < sizeof yes / sizeof *yes; i++) {
+			Dict_set(proto, any_str(yes[i]), any_bool(true));
+			Dict_set(hidden, any_str(yes[i]), any_bool(true));
+		}
+		Dict_set(proto, any_str(DONT_ENUM), any_obj(hidden));
 		AS3_STORE_WB(As3Dict *, vm->clipProto, proto);
 		Any ctor = make_native("MovieClip", clip_construct);
 		Dict_set(proto, any_str("constructor"), ctor);
 		dyn_set(ctor, "prototype", any_obj(proto));
 		Dict_set(vm->global, any_str("MovieClip"), ctor);
+		static const char *const kinds[] = {"TextField", "Button"}; /* (set_kind) */
+		for (unsigned i = 0; i < sizeof kinds / sizeof *kinds; i++) {
+			As3Dict *own = Dict_new();
+			Any made = make_native(kinds[i], clip_construct);
+			Dict_set(own, any_str(PROTO), any_obj(proto));
+			Dict_set(own, any_str("constructor"), made);
+			dyn_set(made, "prototype", any_obj(own));
+			Dict_set(vm->global, any_str(kinds[i]), made);
+		}
 		if (vm->url != NULL) {
 			Dict_set(proto, any_str("_url"), any_str(vm->url)); /* the same for every clip: all of them came from this SWF */
 		}
@@ -6797,7 +7191,16 @@ Any Avm1Movie_new(Avm1 *vm, const Avm1ClipData *clips, int count)
 	return root;
 }
 
-void Avm1Movie_mouse(Avm1 *vm, Any clip, bool down)
+void Avm1Movie_mouse(Avm1 *vm, Any root, bool down)
+{
+	bool told = vm->mouseTold[down];
+	vm->mouseTold[down] = false;
+	if (!told) {
+		mouse_tell(vm, root, down);
+	}
+}
+
+static void mouse_tell(Avm1 *vm, Any clip, bool down)
 {
 	if (!is_dict(clip) || Dict_gets(clip.u.p, "@alive").tag == ANY_T_UNDEF) {
 		return;
@@ -6807,11 +7210,34 @@ void Avm1Movie_mouse(Avm1 *vm, Any clip, bool down)
 	clip_event(vm, clip, down ? 0x10 : 0x20);
 	call_handler(vm, clip, down ? "onMouseDown" : "onMouseUp");
 	for (uint32_t i = 0; i < count; i++) {
-		Avm1Movie_mouse(vm, List_get(kids, (int32_t)i), down);
+		mouse_tell(vm, List_get(kids, (int32_t)i), down);
 	}
 	if (Dict_gets(clip.u.p, "_parent").tag != ANY_T_OBJ) { /* the root, after all of its clips */
 		host_tell(vm, "Mouse", down ? "onMouseDown" : "onMouseUp");
 	}
+}
+
+static void movie_mouse_move(Avm1 *vm, Any clip)
+{
+	if (!alive(clip)) {
+		return;
+	}
+	Any list = Dict_gets(clip.u.p, "@childlist");
+	As3List *kids = list.tag == ANY_T_OBJ ? list.u.p : NULL;
+	uint32_t count = kids != NULL ? kids->length : 0;
+	clip_event(vm, clip, 0x08);
+	call_handler(vm, clip, "onMouseMove");
+	for (uint32_t i = 0; i < count; i++) {
+		movie_mouse_move(vm, List_get(kids, (int32_t)i));
+	}
+}
+
+void Avm1Movie_mouseMove(Avm1 *vm, Any root)
+{
+	if (everMouseMove) { /* (most movies never ask, and every clip would be looked at for each move) */
+		movie_mouse_move(vm, root);
+	}
+	host_tell(vm, "Mouse", "onMouseMove");
 }
 
 /* the number of a key in a button's on(keyPress): its character, or one of the keys that write none */

@@ -1049,6 +1049,9 @@ static bool start_document(void)
 		movieVM->movieBytes = avm1_movieBytes;
 		movieVM->url = Flash_game.url;
 		Avm1_swfVersion = avm1_swfVersion;
+		Avm1_spellings = avm1_spellings;
+		Avm1_spellingCount = avm1_spellingCount;
+		Avm1_anyCase = avm1_anyCase;
 		if (avm1_bgColor >= 0) {
 			stageColor = (uint32_t)avm1_bgColor & 0xFFFFFFu;
 			dyn_set(stage, "color", any_num(stageColor));
@@ -1659,6 +1662,13 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		}
 	}
 	const As3Class *display = as3_class_named("DisplayObject");
+#ifdef FLASH_AVM1_PLAYER
+	static Number movedX = FLASH_POINTER_AWAY, movedY = FLASH_POINTER_AWAY;
+	if ((touching || over) && (sx != movedX || sy != movedY)) {
+		movedX = sx, movedY = sy;
+		movieMouse |= 4;
+	}
+#endif
 	if ((touching || over) && display != NULL) {
 		dyn_set(any_class(display), "pointerX", any_num(sx));
 		dyn_set(any_class(display), "pointerY", any_num(sy));
@@ -2601,6 +2611,9 @@ void Flash_frame(void)
 		}
 		movieKeyCount = 0;
 		/* ADAPTATION: stylus contact provides the first hover position. */
+		if (movieMouse & 4) {
+			Avm1Movie_mouseMove(movieVM, movieRoot);
+		}
 		if (movieMouse & 1) {
 			Avm1Movie_mouse(movieVM, movieRoot, true);
 		}

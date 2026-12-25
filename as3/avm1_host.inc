@@ -1,6 +1,6 @@
 /* AVM1's global functions and classes that talk to the world outside the movie (included by avm1.c): setInterval, escape,
    Key, Mouse, Stage, System, LoadVars, LocalConnection. ADAPTATION: a console has no network, so every load fails as it does in a browser that is
-   offline: onData(undefined), then onLoad(false), some frames later. */
+   offline: onData(undefined), then onLoad(false), some frames later; a file that came with the game (port/files) is read. */
 
 /* ---- timers ---------------------------------------------------------------------------------- */
 
@@ -261,10 +261,24 @@ static Any host_load_fails(Avm1 *vm, Any target)
 	return any_bool(target.tag == ANY_T_OBJ);
 }
 
+/* XML.load, LoadVars.load */
 static Any host_load(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
-	(void)argc, (void)args;
-	return host_load_fails(vm, thisArg);
+	Any url = any_str(argc > 0 ? any_String(args[0]) : ""), text = flash_call("gameText", 1, &url);
+	if (text.tag != ANY_T_STR || text.u.s == NULL || !is_dict(thisArg)) {
+		return host_load_fails(vm, thisArg);
+	}
+	obj_set(thisArg, "loaded", any_bool(false));
+	Dict_set(thisArg.u.p, any_str("@bytes"), any_num((Number)strlen(text.u.s)));
+	Any later[] = {thisArg, any_str("onData"), any_num(100), text};
+	timer_add(vm, 4, later, true);
+	return any_bool(true);
+}
+
+static Any host_bytes(Avm1 *vm, Any thisArg, int argc, const Any *args)
+{
+	(void)vm, (void)argc, (void)args;
+	return is_dict(thisArg) ? Dict_gets(thisArg.u.p, "@bytes") : ANY_UNDEF;
 }
 
 static Any host_sendAndLoad(Avm1 *vm, Any thisArg, int argc, const Any *args)
@@ -447,6 +461,8 @@ static void host_globals(Avm1 *vm)
 	Dict_set(vars, any_str("toString"), make_native("toString", loadvars_toString));
 	Dict_set(vars, any_str("onData"), make_native("onData", host_onData));
 	Dict_set(vars, any_str("load"), make_native("load", host_load));
+	Dict_set(vars, any_str("getBytesLoaded"), make_native("getBytesLoaded", host_bytes));
+	Dict_set(vars, any_str("getBytesTotal"), make_native("getBytesTotal", host_bytes));
 	Dict_set(vars, any_str("sendAndLoad"), make_native("sendAndLoad", host_sendAndLoad));
 	Dict_set(vars, any_str("send"), make_native("send", host_false));
 	Dict_set(vars, any_str("addRequestHeader"), make_native("addRequestHeader", host_nothing));

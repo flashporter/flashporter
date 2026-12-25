@@ -15,8 +15,12 @@ package flash.display
 	import flash.geom.Matrix;
 	import flash.geom.Point;
 	import flash.geom.Rectangle;
+	import flash.net.URLLoader;
 	import flash.text.TextField;
 	import flash.text.TextFormat;
+	import flash.text.TextLineMetrics;
+	import flash.xml.Avm1Document;
+	import flash.xml.XMLNode;
 
 	public class Avm1Flash
 	{
@@ -236,6 +240,39 @@ package flash.display
 				t.setTextFormat(f, int(a[0]), int(a[0]) + 1);
 			else
 				t.setTextFormat(f, int(a[0]), int(a[1]));
+		}
+
+		// the text of a file that came with the game; null: it did not
+		public static function gameText(url:String):String
+		{
+			url = URLLoader.gameFile(url.split("?")[0]);
+			var text:String = url != "" && URLLoader.isLocal(url) ? NativeFile.read(url) : null;
+			return text != null && text.charCodeAt(0) == 0xFEFF ? text.substr(1) : text;
+		}
+
+		public static function xmlDocument():Avm1Document
+		{
+			return new Avm1Document();
+		}
+
+		public static function xmlNode(type:int, value:String):XMLNode
+		{
+			return new XMLNode(type, value);
+		}
+
+		// TextFormat.getTextExtent(text, width): [width, height, ascent, descent, textFieldWidth, textFieldHeight]
+		public static function extent(f:TextFormat, text:String, width:Object):Array
+		{
+			var t:TextField = new TextField();
+			t.defaultTextFormat = f;
+			t.multiline = true;
+			if (width != null) {
+				t.width = Number(width);
+				t.wordWrap = true;
+			}
+			t.text = text;
+			var line:TextLineMetrics = t.getLineMetrics(0);
+			return [t.textWidth, t.textHeight, line.ascent, line.descent, width != null ? Number(width) : t.textWidth + 4, t.textHeight + 4];
 		}
 
 		public static function newFormat(t:TextField, f:TextFormat):void

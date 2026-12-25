@@ -15,7 +15,9 @@
 #include "as3.h"
 #include "as3rt.h"
 
-#define AVM1_MAX_STEPS 1000000
+/* Flash stops a script after 15 seconds. ADAPTATION: here it is a number of steps, the same on every machine. The star map of Death in
+   Sakkara needs a little over a million for its 400 stars (@avm1_long_script) */
+#define AVM1_MAX_STEPS 10000000
 
 /* a button's action records (DefineButton2): the conditions are the SWF's ButtonActionCondition bits */
 typedef struct Avm1ButtonData {
@@ -108,6 +110,7 @@ typedef struct Avm1 {
 	As3List *constantPool; /* ActionConstantPool of the frame (Push's constants) */
 	Any superHome;    /* the prototype the next called function was found on, for its super (a super call sets it) */
 	Any pressedClip, overClip; /* the clips the mouse is down on and over (those that take it), else undefined */
+	bool mouseTold[2]; /* this release, this press: every clip's onMouseUp, onMouseDown was called for it */
 	bool returned;
 	int depth;        /* function calls inside each other, stopped at AVM1_MAX_DEPTH */
 	/* the movie being played (Avm1Movie_new): a placed sprite is found here */
@@ -148,7 +151,6 @@ typedef struct Avm1 {
 	const Avm1Sound *sound;
 	As3List *activeSounds;
 	As3Dict *soundProto; /* Sound.prototype */
-	As3Dict *xmlProto;   /* XML.prototype (AS2 XML) */
 	/* the DoInitAction blocks of the frames a running script's goto reached (clip, timeline, block per
 	   entry): Flash runs them once a function call returns or the outermost script ends, before the
 	   queued DoActions */
@@ -236,7 +238,6 @@ Any Avm1_getVarName(Avm1 *vm, const char *name);
 void Avm1_setVarName(Avm1 *vm, const char *name, Any value);
 Any Avm1_getMemberPlainSlow(Any object, const char *name, uint32_t *hint);
 void Avm1_setMemberPlainSlow(Any object, const char *name, Any value, uint32_t *hint);
-extern bool avm1_everXml; /* a movie uses XML: its objects resolve every member through the XML code */
 Any Avm1_getMemberName(Any object, const char *name);
 /* the display object of a movie clip, button or text field (the clip itself is the movie's object: a dict); undefined: none */
 Any Avm1_displayOf(Any clip);
@@ -283,7 +284,7 @@ static inline Any Avm1_getMemberPlain(Any object, const char *name, uint32_t *hi
 }
 static inline void Avm1_setVarPlain(Avm1 *vm, const char *name, Any value, uint32_t *hint)
 {
-	if (!vm->everWith && !avm1_everXml && name[0] != 'o' && name[0] != '_') {
+	if (!vm->everWith && name[0] != 'o' && name[0] != '_') {
 		As3Dict *d = vm->scope;
 		uint32_t i = *hint;
 		if (!d->weakKeys && i < d->length && d->keys[i] != NULL &&
@@ -296,7 +297,7 @@ static inline void Avm1_setVarPlain(Avm1 *vm, const char *name, Any value, uint3
 }
 static inline void Avm1_setMemberPlain(Any object, const char *name, Any value, uint32_t *hint)
 {
-	if (!avm1_everXml && name[0] != 'o' && name[0] != '_' && object.tag == ANY_T_OBJ &&
+	if (name[0] != 'o' && name[0] != '_' && object.tag == ANY_T_OBJ &&
 			((const As3Object *)object.u.p)->klass == &As3Dict_class) {
 		As3Dict *d = object.u.p;
 		uint32_t s = *hint;
@@ -435,6 +436,17 @@ const char *Avm1_nameOf(Any v);
 /* the SWF version of the movie: tools/avm1/avm1c.py writes it (avm1_swfVersion), platform/flash/flash_port.c sets
    it. 0 is not known, which converts as SWF 7 and later do */
 extern int Avm1_swfVersion;
+
+/* Names in more than one letter case. In a movie of SWF 6 or older tileWidth and tilewidth are one name (from SWF 7 on they are two).
+   avm1c.py writes a row for each spelling of such a name and each other spelling of it, sorted by name; the player looks here only
+   when it does not find a name (respelled, avm1.c). No rows: the movie is newer, or it always spells its names alike */
+typedef struct Avm1Spelling {
+	const char *name, *other;
+	bool known, otherKnown; /* one of the player's own names (onEnterFrame): that spelling is the one that is kept */
+} Avm1Spelling;
+extern const Avm1Spelling *Avm1_spellings;
+extern int Avm1_spellingCount;
+extern bool Avm1_anyCase; /* a movie of SWF 6 or older is there: a name that is put together while it runs ("bubble_" + who) is found so too */
 /* SWF 6 and older convert as Flash Player does for them (Ruffle core/src/avm1/value.rs: primitive_as_number,
    as_bool, coerce_to_string): undefined and null are 0 as a number, undefined is "" as a text, and a text is true
    when its number is neither 0 nor NaN. The interpreter (avm1.c run_to) calls these in place of the AS3
@@ -615,6 +627,8 @@ typedef struct Avm1Load {
 void Avm1Movie_setLoads(Avm1 *vm, const Avm1Load *const *loads, int count);
 /* one frame of the root clip (and its children) */
 void Avm1Movie_mouse(Avm1 *vm, Any clip, bool down);
+/* the pointer is somewhere else than in the frame before: onMouseMove, onClipEvent(mouseMove), the listeners of Mouse */
+void Avm1Movie_mouseMove(Avm1 *vm, Any root);
 /* a key went down or up: on(keyPress), onClipEvent(keyDown), the listeners of Key. charCode: 0 when it writes nothing */
 void Avm1Movie_key(Avm1 *vm, Any root, uint32_t keyCode, uint32_t charCode, bool down);
 /* what Stage.width and Stage.height say */
@@ -642,6 +656,9 @@ extern const uint32_t avm1_movieBytes;
 extern const Avm1Program avm1_program;
 extern const double avm1_movieRate;
 extern const int avm1_swfVersion;
+extern const Avm1Spelling avm1_spellings[];
+extern const int avm1_spellingCount;
+extern const bool avm1_anyCase;
 extern const int32_t avm1_bgColor;
 extern const Avm1Load *const avm1_loads[]; /* (tools/port.py avm1_loads) */
 extern const int avm1_loadCount;

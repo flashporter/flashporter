@@ -542,10 +542,25 @@ static Any flash_construct(Avm1 *vm, Any thisArg, int argc, const Any *args)
 /* a method or a member of an ActionScript 3 object that its own dynamic call does not know by that name; false: the plain call */
 static bool flash_method(Any object, const char *name, int argc, const Any *args, Any *out)
 {
+	if (is_xml_node(object)) {
+		return xml_method(object, name, argc, args, out);
+	}
 	if (is_bitmap(object)) {
 		Any a[] = {object, any_str(name), flash_args(argc, args)};
 		*out = flash_call("bitmapCall", 3, a);
 		return out->tag != ANY_T_UNDEF;
+	}
+	if (is_as3(object) && name[0] == 'g' && strcmp(name, "getTextExtent") == 0) { /* TextFormat.getTextExtent(text, width) */
+		static const char *const names[] = {"width", "height", "ascent", "descent", "textFieldWidth", "textFieldHeight"};
+		Any a[] = {object, argc > 0 ? any_str(any_String(args[0])) : any_str(""), argc > 1 ? args[1] : ANY_NULL}, got = flash_call("extent", 3, a);
+		if (got.tag == ANY_T_OBJ) {
+			As3Dict *d = Dict_new();
+			for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+				Dict_set(d, any_str(names[i]), List_get(got.u.p, (int32_t)i));
+			}
+			*out = any_obj(d);
+			return true;
+		}
 	}
 	if (is_as3(object) && name[0] == 'g' && strcmp(name, "getYear") == 0) {
 		*out = any_num(any_to_num(dyn_callv(object, "getFullYear", 0, NULL)) - 1900);

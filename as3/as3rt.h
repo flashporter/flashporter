@@ -265,6 +265,9 @@ const char *as3_obj_str(const void *object);  /* "[object Name]" */
    AVM1 player. */
 enum { AS3_HINT_NONE = 0, AS3_HINT_NUMBER = 1, AS3_HINT_STRING = 2 };
 extern Any (*as3_dict_to_primitive)(Any object, int hint);
+/* the AVM1 player calls one of its functions for this runtime: a method the movie put on String.prototype, the function given to
+   Array.sort. false: the object is no function. NULL with no AVM1 player */
+extern bool (*as3_dict_call)(Any function, Any thisArg, int argc, const Any *argv, Any *out);
 /* an AS2 value as SharedObject writes it (avm1.c); NULL: a movie of AS3, whose values are written as they are */
 extern Any (*as3_saved_form)(Any value);
 /* a number's text where it is not ActionScript 3's (as3/avm1_number.inc); NULL from it: the same as there */

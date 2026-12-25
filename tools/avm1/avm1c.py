@@ -241,6 +241,44 @@ def as1_conversions(lines, version):
     return lines[:at] + [AS1_CONVERSIONS[0] % version] + AS1_CONVERSIONS[1:] + lines[at:]
 
 
+def player_names():
+    """the names the player itself knows (onEnterFrame, _x, getBytesLoaded...): the texts in its C"""
+    names = set()
+    for f in sorted((Path(__file__).resolve().parents[2] / "as3").glob("avm1*")):
+        if f.suffix in (".c", ".inc"):
+            names.update(re.findall(r'"([A-Za-z_$][\w$]*)"', f.read_text(encoding="utf-8", errors="replace")))
+    return names
+
+
+def names_in(movie):
+    """the names a movie's code and its placements can mean: every text its actions push, its functions and their parameters, its clips"""
+    names = set(movie.pushed_strings())
+    for actions in movie.decode()[0].values():
+        for a in swf.walk(actions):
+            names.add(a.parsed.get("name"))
+            names.update(p if isinstance(p, str) else p[1] for p in a.parsed.get("params", []))
+    for timeline in (movie.root, *movie.sprites.values()):
+        names.update(p[4] for p in timeline.places)
+    names.update(name for name, _html in movie.edit_vars.values())
+    parts = {part for n in names if isinstance(n, str) for part in re.split(r"[./]", n)}  # (a.b.c is a path)
+    return {n for n in parts if re.fullmatch(r"[A-Za-z_$][\w$]*", n)}
+
+
+def spellings(movies, known):
+    """[(name, other spelling, is the player's name, the other one is)], sorted: the names that SWF 6 or older movies spell in more than one letter
+    case, or unlike the player (as3/avm1.h Avm1Spelling). Nothing when all the movies are newer: there the case counts."""
+    if not any(0 < m.version < 7 for m in movies):
+        return []
+    groups = {}
+    for n in set().union(*(names_in(m) for m in movies)):
+        groups.setdefault(n.lower(), set()).add(n)
+    for n in known:
+        if n.lower() in groups:
+            groups[n.lower()].add(n)
+    rows = [(n, o, n in known, o in known) for g in groups.values() for n in g for o in g if n != o]
+    return sorted(rows, key=lambda r: (r[0].encode("utf-8"), not r[3], r[1]))
+
+
 def as_load(lines, number, url, folder, size):
     """the tables of a SWF the game loads (port.json "translated": {"movies"}): the same ones, each private to its file, and
     one Avm1Load that names them. The code stays bytes, which the interpreter runs."""
@@ -271,6 +309,7 @@ def main():
     ap.add_argument("--symbols", action="store_true", help="also the exported names")
     ap.add_argument("--load", nargs=3, metavar=("N", "URL", "FOLDER"),
                     help="write it as the SWF number N that the game loads from URL, with its pictures and sounds in FOLDER (Avm1Load)")
+    ap.add_argument("--loads", nargs="*", default=[], metavar="SWF", help="the SWFs the game loads: names spelled in two ways are looked for in them too")
     ap.add_argument("--check", action="store_true", help="test itself on a small SWF it writes")
     a = ap.parse_args()
     if a.check:
@@ -398,6 +437,12 @@ def main():
         out.append("const int avm1_textVarCount = 0;")
     out.append("const uint32_t avm1_movieBytes = %d;" % Path(a.movie).stat().st_size)
     out.append("const int avm1_swfVersion = %d;" % movie.version)
+    movies = [movie, *map(swf.read, a.loads)] if a.out and not a.load else []
+    rows = spellings(movies, player_names())
+    out.append("const Avm1Spelling avm1_spellings[] = {%s};" % (", ".join(
+        "{%s, %s, %s, %s}" % (cstr(n), cstr(o), str(k).lower(), str(ok).lower()) for n, o, k, ok in rows) or "{NULL, NULL, false, false}"))
+    out.append("const int avm1_spellingCount = %d;" % len(rows))
+    out.append("const bool avm1_anyCase = %s;" % str(any(0 < m.version < 7 for m in movies)).lower())
     out.append("const double avm1_movieRate = %r;" % movie.frame_rate)
     out.append("const int32_t avm1_bgColor = %d;" % movie.bg_color)
     expected = Counter(block for _, block in movie.action_blocks)

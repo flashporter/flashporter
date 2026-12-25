@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/as2c"))
 from fault_rules import AREAS, Finding  # noqa: E402
-PLAYER = ("as3/avm1.c", "as3/avm1_host.inc", "as3/avm1_load.inc", "as3/avm1_flash.inc", "tools/as2c/lib/flash/display/Avm1Flash.as", "as3/avm1.h", "as3/as3rt.c", "as3/as3xml.c")
+PLAYER = ("as3/avm1.c", "as3/avm1_host.inc", "as3/avm1_load.inc", "as3/avm1_flash.inc", "as3/avm1_xml.inc", "tools/as2c/lib/flash/display/Avm1Flash.as", "as3/avm1.h", "as3/as3rt.c")
 PLAYER_CLASSES = ("tools/as2c/lib/flash/net/SharedObject.as", "tools/as2c/lib/flash/text/TextField.as")
 # as3/as3rt.c answers Date by the names behind get and set
 DATE = set("Date Day FullYear Hours Milliseconds Minutes Month Seconds Time TimezoneOffset UTCDate UTCDay UTCFullYear UTCHours UTCMilliseconds UTCMinutes UTCMonth UTCSeconds".split())

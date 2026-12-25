@@ -79,9 +79,7 @@ def _allows_no_arguments(cfg, is_v2, parsed):
 SPECIAL_NAMES = frozenset({
     "this", "_global", "_level0", "_target", "_xmouse", "_ymouse",
     "_x", "_y", "_xscale", "_yscale", "_alpha", "_visible", "_rotation", "_width", "_height",
-    "text", "htmlText", "border", "background", "wordWrap", "multiline", "autoSize",
-    "selectable", "maxChars", "restrict", "type", "textColor", "embedFonts", "position",
-    "nodeName", "nodeValue", "firstChild", "lastChild", "parentNode", "childNodes", "attributes",
+    "position",
 })
 
 MAX_FAST_DEPTH = 64

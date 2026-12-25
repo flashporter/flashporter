@@ -207,6 +207,7 @@ static void clip_fill(Avm1 *vm, Any clip, const Avm1Load *load)
 	Avm1Loaded *from = loaded_new(vm, load);
 	AS3_STORE_WB(Avm1Loaded *, t->from, from);
 	Dict_set(clip.u.p, any_str("_url"), any_str(from->url));
+	obj_set(clip, "_visible", any_bool(true)); /* Flash does this; _x, _alpha, _xscale stay as they were (@avm1_loads) */
 	Avm1Clip_gotoAndPlay(vm, clip, 1);
 }
 

@@ -1536,6 +1536,8 @@ static int check_avm1_loads(int argc, char **argv)
 	loadPictureCount = 0;
 	Avm1_setMemberName(any_obj(vm->global), "log", any_str(""));
 	Avm1_setMemberName(box, "old", any_num(1));
+	Avm1_setMemberName(box, "_visible", any_bool(false));
+	Avm1_setMemberName(box, "_alpha", any_num(50));
 	Avm1_newObjectArgs(vm, "MovieClipLoader", 0, NULL, &loader);
 	Avm1_setMemberName(loader, "onLoadStart", Avm1_nativeFunction("onLoadStart", load_start));
 	Avm1_setMemberName(loader, "onLoadProgress", Avm1_nativeFunction("onLoadProgress", load_progress));
@@ -1559,6 +1561,12 @@ static int check_avm1_loads(int argc, char **argv)
 		Avm1_getMemberName(root, "box").u.p != box.u.p || strcmp(any_to_str(Avm1_getMemberName(kid, "_url")), "http://a.com/game/parts/loaded.swf") != 0 ||
 		strcmp(any_to_str(Avm1_getMemberName(root, "_url")), vm->url) != 0) {
 		printf("the clip keeps its place and name and has the loaded timeline and address\n");
+		return 1;
+	}
+	/* a loaded clip shows again, all else of its look stays (Flash Player, asked 2026-12-25: Death in Sakkara hides the clip, loads
+	   the episode into it and never shows it itself) */
+	if (!any_to_bool(Avm1_getMemberName(box, "_visible")) || any_to_num(Avm1_getMemberName(box, "_alpha")) != 50) {
+		printf("a hidden clip is still hidden after a load, or its _alpha is gone\n");
 		return 1;
 	}
 	Any progress, mine, theirs, own[] = {any_str("part"), any_str("mine"), any_num(9)};
