@@ -21,6 +21,7 @@ from PIL import Image, ImageDraw
 SOURCES = ("original_swf", "original", "port/assets")
 SUFFIXES = (".png", ".jpg", ".jpeg", ".gif")
 CELL_W, CELL_H = 260, 200
+INSET = (2, 14)  # where a picture begins in its cell: the name is above it
 
 
 def game_pictures(game):
@@ -48,25 +49,28 @@ def game_pictures(game):
     return out
 
 
-def write_sheets(pictures, out, cols=6, rows=6):
+def fitted(size, cell):
+    """how much larger a picture of this size is on a sheet: small ones up to 4 times, whole pixels; large ones smaller, to fit the cell"""
+    scale = min((cell[0] - 4) / size[0], (cell[1] - 16) / size[1], 4)
+    return int(scale) if scale >= 1 else scale
+
+
+def write_sheets(pictures, out, cols=6, rows=6, cell=(CELL_W, CELL_H)):
     """the pictures on sheets of cols x rows cells; returns the sheet files"""
     out.mkdir(parents=True, exist_ok=True)
     per = cols * rows
     files = []
     for start in range(0, len(pictures), per):
-        sheet = Image.new("RGB", (cols * CELL_W, rows * CELL_H), (255, 0, 255))
+        sheet = Image.new("RGB", (cols * cell[0], rows * cell[1]), (255, 0, 255))
         draw = ImageDraw.Draw(sheet)
         for i, (p, im) in enumerate(pictures[start:start + per]):
-            x, y = (i % cols) * CELL_W, (i // cols) * CELL_H
+            x, y = (i % cols) * cell[0], (i // cols) * cell[1]
             im = im.convert("RGBA")
             im = Image.alpha_composite(Image.new("RGBA", im.size, (128, 128, 128, 255)), im)
-            # small pictures larger (up to 4 times, whole pixels), large ones smaller, to fit the cell
-            scale = min((CELL_W - 4) / im.width, (CELL_H - 16) / im.height, 4)
-            if scale >= 1:
-                scale = int(scale)
+            scale = fitted(im.size, cell)
             im = im.resize((max(1, int(im.width * scale)), max(1, int(im.height * scale))), Image.NEAREST)
-            sheet.paste(im.convert("RGB"), (x + 2, y + 14))
-            draw.rectangle((x, y, x + CELL_W - 1, y + 12), fill=(0, 0, 0))
+            sheet.paste(im.convert("RGB"), (x + INSET[0], y + INSET[1]))
+            draw.rectangle((x, y, x + cell[0] - 1, y + 12), fill=(0, 0, 0))
             draw.text((x + 2, y), p.name[:40], fill=(255, 255, 0))
         path = out / ("sheet_%02d.png" % (start // per))
         sheet.save(path)

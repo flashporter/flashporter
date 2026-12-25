@@ -289,6 +289,7 @@ python tools/braces.py [--fix]                        braces in C
 python tools/runtime_log.py summary|compare LOG [LOG2]  a 3DS runtime.log by state; two runs by the same frames
 python tools/pictures/picture_sheets.py ../<name>     a game's pictures on sheets, to look for words in them
 ```
+python tools/pictures/click_play.py ../<name> OUT 640:360,205 ...  a PC run with presses at stage places, its pictures on sheets
 
 `--mode translated` is accepted everywhere and is the only mode. Heavy runs (all_games, Azahar) take long: one at
 a time, with as many jobs as the computer has free (trap 13).
