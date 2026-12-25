@@ -2816,10 +2816,44 @@ BitmapData *Flash_stagePicture(void)
 
 uint32_t Flash_commandFrame;
 
-/* the value of a path: Class.member.member..., or document.member... from the document class's object (false when a part
-   is missing; quiet: say nothing) */
+/* the same in an AS2 movie: _root, _root.member.member... */
+static bool path_in_movie(const char *path)
+{
+	return strncmp(path, "_root", 5) == 0 && (path[5] == 0 || path[5] == '.');
+}
+
+static bool movie_value(const char *path, Any *out, bool quiet)
+{
+	Any v = ANY_UNDEF;
+#ifdef FLASH_AVM1_PLAYER
+	v = movieRoot;
+#endif
+	bool there = v.tag == ANY_T_OBJ, first = true;
+	char buf[200];
+	snprintf(buf, sizeof buf, "%s", path);
+	for (char *part = strchr(buf, '.'), *next; there && part != NULL; part = next) {
+		part++;
+		next = strchr(part, '.');
+		if (next != NULL) {
+			*next = 0;
+		}
+		there = (first && PortHooks_movieVar(part, &v)) || PortHooks_movieMember(v, part, &v);
+		first = false;
+		if (!there && !quiet) {
+			fprintf(stderr, "script: %s: no %s in the movie\n", path, part);
+		}
+	}
+	*out = v;
+	return there;
+}
+
+/* the value of a path: Class.member.member..., document.member... from the document class's object, or _root.member... in
+   an AS2 movie (false when a part is missing; quiet: say nothing) */
 static bool path_value(const char *path, Any *out, bool quiet)
 {
+	if (path_in_movie(path)) {
+		return movie_value(path, out, quiet);
+	}
 	char buf[200];
 	snprintf(buf, sizeof buf, "%s", path);
 	char *part = buf, *dot = strchr(part, '.');
@@ -3036,7 +3070,12 @@ void Flash_command(const char *command)
 		return;
 	}
 	if (strcmp(verb, "set") == 0) {
-		dyn_set(owner, member, command_value(&rest));
+		Any to = command_value(&rest);
+		if (path_in_movie(path)) {
+			PortHooks_movieSetMember(owner, member, to);
+		} else {
+			dyn_set(owner, member, to);
+		}
 	} else if (strcmp(verb, "call") == 0) {
 		Any args[8];
 		int argc = 0;
@@ -3048,7 +3087,11 @@ void Flash_command(const char *command)
 			}
 			args[argc++] = command_value(&rest);
 		}
-		dyn_callv(owner, member, argc, args);
+		if (!path_in_movie(path)) {
+			dyn_callv(owner, member, argc, args);
+		} else if (!PortHooks_movieCallOn(owner, member, argc, args, NULL)) {
+			fprintf(stderr, "script: call %s: not a function\n", path);
+		}
 	} else {
 		fprintf(stderr, "script: unknown command %s\n", verb);
 	}

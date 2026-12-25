@@ -17,7 +17,8 @@
  *                              steps the person had, so the game does exactly what it did then
  *   <frame> do <command>       a command for the program itself, given to Script_doHook when the
  *                              frame comes (translated Flash programs: platform/flash/flash_port.c
- *                              Flash_command: set / call / ifis / ifnot / log on AS3 names). Tests
+ *                              Flash_command: set / call / ifis / ifnot / log on AS3 names, or on
+ *                              _root.name in an AS2 movie: do set _root.episode 2). Tests
  *                              that drive a game from inside (tests/crawl_translated.py)
  *
  *   <frame> steps 17 16 17     the clock of that frame and the next ones, each as ms since the frame before
