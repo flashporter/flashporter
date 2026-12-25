@@ -1951,6 +1951,25 @@ static bool steps_again(void)
 	return ++times > 3 && last_room_made(4);
 }
 
+/* THE ROUND FOUND NOTHING: a collection and all the steps, and the block went where the last ones go (spare_take). Until a megabyte more is
+   made the next blocks go there at once: Battle Panic collected for each of its pictures of 25 KB, "0 KB made, 1 KB freed", 140 ms every
+   time, 77 s in one frame (Azahar, 64 MB, 2026-12-25, @gc_dry) */
+#define DRY_FOR ((size_t)1 << 20)
+static bool roundDry;
+static size_t roundDryAt;
+static char *last_place(size_t bytes, bool found)
+{
+	char *base = spare_take(bytes, 0, true, 0);
+	if (base != NULL) {
+		memset(base, 0, bytes);
+	}
+	if (found && base != NULL) {
+		roundDry = true;
+		roundDryAt = as3_allocated;
+	}
+	return base;
+}
+
 #ifdef GC_POOL
 /* A SMALL BLOCK ALONE IN A HOLE, when the pool has no room: a chunk needs 16 KB at an address of 16 KB, and a heap in holes below 32 KB has
    none: Battle Panic ended, OUT OF MEMORY for 2184 bytes, with 9.7 MB free (Azahar, 64 MB, 2026-12-24, @gc_pool_holes). Not when the
@@ -2175,6 +2194,10 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 				base = big_room(bytes);
 			}
 		}
+		if (base == NULL && roundDry) {
+			roundDry = as3_allocated - roundDryAt < DRY_FOR;
+			base = roundDry ? last_place(bytes, false) : NULL;
+		}
 		/* THE LAST FORCED COLLECTION FOUND LITTLE, and not much was made since: the pictures out of sight first, a collection only
 		   when that is not enough. Relic of War, full of live objects, collected three times in every frame of a battle, 290 ms
 		   each, for blocks of pictures it reads again and again: one frame a second (Azahar, 64 MB, 2026-12-23) */
@@ -2201,8 +2224,7 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		}
 		for (size_t k = 0; base == NULL && k < sizeof lastSteps / sizeof *lastSteps; k++) {
 			int step = lastSteps[k];
-			if (step == 4 && (base = spare_take(bytes, 0, true, 0)) != NULL) { /* (nothing to write for a block that has room there) */
-				memset(base, 0, bytes);
+			if (step == 4 && (base = last_place(bytes, true)) != NULL) { /* (nothing to write for a block that has room there) */
 				break;
 			}
 			if (!last_room_made(step)) {
@@ -2219,10 +2241,7 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 			give_back_all();
 			base = big_room(bytes);
 		}
-		if (base == NULL && (base = spare_take(bytes, 0, true, 0)) != NULL) {
-			memset(base, 0, bytes);
-		}
-		if (base == NULL) {
+		if (base == NULL && (base = last_place(bytes, true)) == NULL) {
 			out_of_memory(size);
 		}
 	}
@@ -4730,7 +4749,19 @@ void as3_gc_minor_at_safe_point(void)
 	}
 }
 
+bool as3_gc_tell;
+static void collect_now(void);
 void as3_gc_collect(void)
+{
+	const uint32_t runs = as3_gc_runs;
+	const unsigned long since = (unsigned long)(as3_gc_sinceLast / 1024);
+	collect_now();
+	if (as3_gc_tell && as3_gc_runs != runs) {
+		fprintf(stderr, "collection %lu at once: %s; %lu KB made since the last one, %lu KB freed, %lu KB live\n", (unsigned long)as3_gc_runs,
+			as3_gc_cause, since, (unsigned long)as3_gc_lastFreedKB, (unsigned long)as3_gc_lastLiveKB);
+	}
+}
+static void collect_now(void)
 {
 	if (inFinalizer) { /* a finalizer may allocate; it must not collect again (the sweep is running) */
 		return;

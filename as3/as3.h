@@ -315,6 +315,7 @@ void as3_gc_census(void *file); /* diagnosis: the live heap by class / kind / so
 /* why the last collection was done (or ended) at once, in one pause: "no room for a big block", ...;
    "" when it went in pieces as paced */
 extern const char *as3_gc_cause;
+extern bool as3_gc_tell; /* diagnosis (PC, FLASH_GC_LOG): a line for each collection at once, also when a frame has many */
 extern void (*as3_gc_stackHook)(void); /* diagnosis (PC): prints the calls that led to a large allocation (AS3_BIG_ALLOC) */
 extern uint32_t as3_gc_stress; /* tests: collect every N allocations (0 = off) */
 

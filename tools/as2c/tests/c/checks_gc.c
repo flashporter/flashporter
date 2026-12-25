@@ -1692,6 +1692,66 @@ static int check_gc_last_again(int argc, char **argv)
 	return 0;
 }
 
+/* @gc_dry (2026-12-25): the heap is full, nothing is left to give away, and block after block is asked for: the first goes round (a
+   collection, every step) and ends in the other memory, the next ones go there at once. Battle Panic collected for each of its pictures of
+   25 KB, "0 KB made, 1 KB freed", 140 ms every time: a frame of 21 s took 77 s in one run of three (Azahar, 64 MB) */
+static int dryAsked;
+static bool dry_room(int step)
+{
+	(void)step;
+	dryAsked++;
+	return false;
+}
+static int check_gc_dry(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { MANY = 30, BYTES = 15000 };
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	as3_gc_nursery = as3_gc_remembering = false;
+	as3_gc_spare_alloc = huge_take, as3_gc_spare_free = huge_free, as3_gc_spare_has = huge_has;
+	hugeLeft = 9u << 20;
+	as3_gc_last_hook = dry_room;
+	uintptr_t *kept = NULL;
+	as3_gc_add_root(&kept, sizeof kept);
+	const uint32_t before = as3_gc_runs;
+	as3_gc_failBig = true;
+	for (int i = 0; i < MANY; i++) {
+		uintptr_t *p = as3_gc_alloc(BYTES, 0);
+		for (size_t w = 0; w < BYTES / sizeof *p; w++) {
+			if (p[w] != 0) {
+				printf("block %d is not clear\n", i);
+				return 1;
+			}
+		}
+		p[0] = (uintptr_t)kept;
+		p[1] = (uintptr_t)i;
+		kept = p;
+	}
+	const uint32_t few = as3_gc_runs - before;
+	/* after a megabyte the round is worth its time again */
+	for (int i = 0; i < 90; i++) {
+		(void)as3_gc_alloc(BYTES, 0);
+	}
+	const uint32_t later = as3_gc_runs - before;
+	as3_gc_failBig = false;
+	as3_gc_last_hook = NULL;
+	int n = MANY - 1;
+	for (uintptr_t *p = kept; p != NULL; p = (uintptr_t *)p[0], n--) {
+		if (p[1] != (uintptr_t)n) {
+			printf("block %d is another one's\n", n);
+			return 1;
+		}
+	}
+	if (few > 2 || later <= few || dryAsked == 0) {
+		printf("%u collections for %d blocks, then %u; %d steps asked\n", (unsigned)few, MANY, (unsigned)later, dryAsked);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @gc_tight: with little memory free, young blocks take the pool's free slots before the pool grows */
 static uint32_t tight_kb;
 static uint32_t tight_free(void)

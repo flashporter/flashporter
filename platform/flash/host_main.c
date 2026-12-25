@@ -563,6 +563,7 @@ int main(int argc, char **argv)
 			static uint32_t lastRuns;
 			if (gcLog < 0) {
 				gcLog = getenv("FLASH_GC_LOG") != NULL;
+				as3_gc_tell = gcLog;
 			}
 			if (gcLog && as3_gc_runs != lastRuns) {
 				lastRuns = as3_gc_runs;
