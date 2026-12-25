@@ -1346,17 +1346,26 @@ static bool sparse_fill(const Tex *t, const BitmapData *bd, int r, int c, uint32
    two. 8 MB of textures at once were more than there was: a square of the picture was missing, and every five seconds all of
    them were given back and made again to bring the holes together, 400 ms (Azahar, 2026-12-22). No room for four bytes: two */
 uint32_t Gpu3ds_coarse; /* squares made so, since the start */
-static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *pg)
+static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *pg, bool *noWork)
 {
-	static uint32_t *work; /* a whole page, kept */
+	static uint32_t *kept; /* a whole page */
 	static size_t room;
 	size_t need = (size_t)pg->tw * (size_t)pg->th * 4;
+	uint32_t *work = kept, *lent = NULL;
 	if (room < need) {
-		free(work);
+		free(kept);
 		work = malloc(need);
+		kept = work;
 		room = work != NULL ? need : 0;
 	}
+	/* The heap had no hole of 256 KB while linear memory had 3.7 MB: the square was not drawn, every frame, and the log did not say why
+	   (Naya's Quest's arrows, Azahar, 64 MB, 2026-12-25). From there for a moment then (nobody's texture goes for it) */
 	if (work == NULL) {
+		lent = linearAlloc(need);
+		work = lent;
+	}
+	if (work == NULL) {
+		*noWork = true;
 		return false;
 	}
 	static const GPU_TEXCOLOR formats[] = {GPU_RGBA8, GPU_A8, GPU_LA8, GPU_RGB565, GPU_RGBA4};
@@ -1376,6 +1385,7 @@ static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *p
 		}
 		if (!tex_init_as(&pg->tex, pg->tw, pg->th, formats[kind], TileTexels_bytes(kind))) {
 			if (pg->tw < 16 || pg->th < 16 || !tex_init_as(&pg->tex, pg->tw / 2, pg->th / 2, formats[kind], TileTexels_bytes(kind))) {
+				linearFree(lent);
 				return false;
 			}
 			TileTexels_halve(work, across, wide, high);
@@ -1389,6 +1399,7 @@ static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *p
 	for (int y = 0; y < high; y++) {
 		TileTexels_pack((uint8_t *)pg->tex.data + (size_t)y * across * bytes, work + (size_t)y * across * 64, (size_t)wide, kind);
 	}
+	linearFree(lent);
 	return true;
 }
 
@@ -1457,9 +1468,13 @@ static void sparse_upload(Tex *t, BitmapData *bd, bool stale, const int32_t *box
 				bool small = (tight_page(bd) && (t->tight || t->half)) ||
 					(__ctru_linear_heap_size <= SPARSE_TIGHT_HEAP && !BitmapData_still(bd) &&
 						(TileTexels_pushed(bd->gpuGiven, renderFrame) || (renderFrame - t->wrote >= SINK_STILL && linearSpaceFree() < __ctru_linear_heap_size / 4)));
-				bool made = small ? page_small(t, bd, r, c, pg) : tex_init(&pg->tex, pg->tw, pg->th);
-				if (!made && !small && __ctru_linear_heap_size <= SPARSE_TIGHT_HEAP) {
-					small = made = page_small(t, bd, r, c, pg); /* (one the program writes in: until it does) */
+				bool noWork = false;
+				bool made = small ? page_small(t, bd, r, c, pg, &noWork) : tex_init(&pg->tex, pg->tw, pg->th);
+				if (noWork) {
+					small = false;
+					made = tex_init(&pg->tex, pg->tw, pg->th); /* (it is filled where it stands) */
+				} else if (!made && !small && __ctru_linear_heap_size <= SPARSE_TIGHT_HEAP) {
+					small = made = page_small(t, bd, r, c, pg, &noWork); /* (one the program writes in: until it does) */
 				}
 				Gpu3ds_notDrawn += !made;
 				pictureMissed = pictureMissed || !made;

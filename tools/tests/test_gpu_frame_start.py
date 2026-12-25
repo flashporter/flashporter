@@ -30,5 +30,21 @@ class FrameStart(unittest.TestCase):
         self.assertEqual(len(re.findall(r"inRender = true;", GPU)), 1)
 
 
+class SmallTexels(unittest.TestCase):
+    """The picture of a square is put together in 256 KB for a moment. The heap of a console with 64 MB had no such hole while linear memory had
+    3.7 MB: the square was left out of every frame, without a word (Naya's Quest's arrows, Azahar, 2026-12-25)"""
+
+    def test_room_for_a_moment(self):
+        code = body("page_small")
+        self.assertRegex(code, r"work = malloc\(need\);")
+        self.assertRegex(code, r"lent = linearAlloc\(need\);")
+        for left in re.findall(r"\n(.*)\n\t*return (?:false|true);", code)[1:]:
+            self.assertIn("linearFree(lent);", left)
+
+    def test_without_it_the_whole_texture(self):
+        self.assertRegex(body("page_small"), r"\*noWork = true;\n\t*return false;")
+        self.assertRegex(body("sparse_upload"), r"if \(noWork\) \{\s*small = false;\s*made = tex_init\(&pg->tex, pg->tw, pg->th\);")
+
+
 if __name__ == "__main__":
     unittest.main()
