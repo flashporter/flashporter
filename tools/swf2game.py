@@ -40,6 +40,8 @@ sys.path.insert(0, str(HERE / "avm1"))
 import swf as swf_reader  # noqa: E402
 sys.path.insert(1, str(HERE))
 import flashpoint  # noqa: E402
+sys.path.insert(2, str(HERE / "swfedit"))
+import link_imports  # noqa: E402
 
 AVM1_DOCUMENT = "Movie"
 
@@ -111,23 +113,65 @@ def named_in(text, address):
     return ("/" in address and address.lower() in text) or '"%s' % name in text or "/" + name in text
 
 
+def made_in(text, address):
+    """does the code make this file's name of parts? "cell" + n + ".swf": the letters its name begins with and an end that
+    is not a whole name are both there"""
+    name = address.rpartition("/")[2].lower()[:-4]
+    letters = re.match(r"[a-z_-]*", name)[0]
+    return (len(letters) > 1 or name[len(letters):].isdigit()) and '".swf' in text and '"%s"' % letters in re.sub(r'(?<=")[^"a-z_]*/', "", text)
+
+
+def movies_wanted(code, movies, text_of):
+    """the addresses that the code names, or that a movie so found names; text_of(address): that movie's code"""
+    found, todo = [], [code]
+    while todo:
+        text = todo.pop()
+        new = [a for a in movies if a not in found and (named_in(text, a) or ("://" not in a and made_in(text, a)))]
+        found += new
+        todo += [text_of(a) for a in new]
+    return [a for a in movies if a in found]
+
+
+def swf_text(data, name):
+    """the texts of an AS2 movie's code, each ended by a quote"""
+    try:
+        return swf_reader.decompress(data, name).decode("latin-1").replace("\0", '"').lower()
+    except ValueError:  # (no SWF, or a damaged one)
+        return ""
+
+
+def linked(z, name):
+    """the zip's SWF with the fonts, pictures and sounds it imports from another of the zip's SWFs in it (link_imports.py)"""
+    def get(url):
+        end = "/" + url.rpartition("/")[2].lower()
+        near = [n for n in z.namelist() if n.lower().endswith(end)]
+        return z.read(min(near, key=len)) if near else None
+    try:
+        data, left = link_imports.link(z.read(name), get)
+    except (ValueError, IndexError, struct.error):  # (a damaged SWF stays as it is)
+        return z.read(name)
+    for url, what in left:
+        print("swf2game: %s takes %s from %s: not linked" % (name.rpartition("/")[2], what, url), file=sys.stderr)
+    return data
+
+
 def from_zip(path, game, cfg, pack):
     """what the zip knows beside the SWF -> port.json's part, the files in their places"""
     code = ""
     if pack.url:
         cfg["translated"]["url"] = pack.url
     if "avm1" in cfg:  # (an AS2 game's texts are in its SWF, each ended by a 0)
-        code = swf_reader.decompress((game / cfg["timeline"]).read_bytes(), cfg["timeline"]).decode("latin-1").replace("\0", '"').lower()
+        code = swf_text((game / cfg["timeline"]).read_bytes(), cfg["timeline"])
     else:
         code = "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in sorted((game / "original_swf/scripts").rglob("*.as"))).lower()
     movies = {}
     with zipfile.ZipFile(path) as z:
-        for address, name in pack.movies.items():
-            if named_in(code, address):
-                rel = "original/movies/" + re.sub(r"[^\w./-]+", "_", address.partition("://")[2] or address)
-                (game / rel).parent.mkdir(parents=True, exist_ok=True)
-                (game / rel).write_bytes(z.read(name))
-                movies[address] = rel
+        # (an AS3 movie's code is compressed into its classes: only what the game's own scripts name)
+        for address in movies_wanted(code, pack.movies, lambda a: swf_text(z.read(pack.movies[a]), a) if "avm1" in cfg else ""):
+            rel = "original/movies/" + re.sub(r"[^\w./-]+", "_", address.partition("://")[2] or address)
+            (game / rel).parent.mkdir(parents=True, exist_ok=True)
+            (game / rel).write_bytes(linked(z, pack.movies[address]))
+            movies[address] = rel
         for rel, name in pack.files.items():
             to = (game / "port/files" / rel).resolve()
             if (game / "port/files").resolve() in to.parents and not to.exists() and (named_in(code, rel) or "avm1" in cfg):
@@ -152,7 +196,7 @@ def make(swf_path, game, name=None, title=None, force=False, export=True):
         swf_path = game / "original" / re.sub(r"[^\w.-]+", "_", Path(pack.main).name)
         swf_path.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(zip_path) as z:
-            swf_path.write_bytes(z.read(pack.main))
+            swf_path.write_bytes(linked(z, pack.main))
     head = header(swf_path)
     if (game / "port.json").exists() and not force:
         raise FileExistsError("%s exists: give --force to write it again" % (game / "port.json"))

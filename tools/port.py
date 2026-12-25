@@ -1818,6 +1818,7 @@ def _swf_timeline_fonts(swf_paths, families: set, font_chars, font_salt: bytes, 
     # TTF made of them: with those Big Pixel Racing's talks stood line upon line and its HUD was cut at the top (2026-12-22)
     lines = {}
     edits = []  # (the fonts of its SWF by id, a DefineEditText's body)
+    exported, entries = [], {}  # (the fonts of its SWF by id, an id, its name in ExportAssets); (id, that SWF): (font_name, its by_name entry)
     for swf_path in swf_paths:
         if not swf_path.is_file():
             continue
@@ -1828,6 +1829,14 @@ def _swf_timeline_fonts(swf_paths, families: set, font_chars, font_salt: bytes, 
         c.u16()
         fonts, fields = {}, {}
         for tag in et.tag_stream(body[c.pos >> 3:]):
+            if tag.code == 56 and len(tag.body) >= 2:  # ExportAssets: an AS2 script asks for a font by the name it is exported under
+                at = 2
+                for _ in range(struct.unpack_from("<H", tag.body, 0)[0]):
+                    end = tag.body.find(b"\0", at + 2)
+                    if end < 0:
+                        break
+                    exported.append((fonts, struct.unpack_from("<H", tag.body, at)[0], tag.body[at + 2:end].decode("utf-8", "replace").strip()))
+                    at = end + 1
             if tag.code in (10, 48, 75):
                 try:
                     f = et.parse_font_tag(tag.code, tag.body)
@@ -1839,12 +1848,23 @@ def _swf_timeline_fonts(swf_paths, families: set, font_chars, font_salt: bytes, 
                     if fn:
                         ascii_n = sum(1 for g in f.glyphs if g.code is not None and 32 <= g.code < 127)
                         by_name.setdefault(fn, []).append((ascii_n, tag.code, tag.body))
+                        entries[f.id, id(fonts)] = (fn, by_name[fn][-1])
                         has_letters.setdefault(fn, []).append(bool(f.glyphs))
                     if fn and f.layout and f.layout["ascent"] > 0:
                         lines.setdefault(fn, (f.layout["ascent"] / f.em, f.layout["descent"] / f.em))
             elif tag.code == 37 and len(tag.body) >= 2:
                 fields[struct.unpack_from("<H", tag.body, 0)[0]] = tag.body
         edits += [(fonts, ebody) for ebody in fields.values()]
+    coded = set(coded)
+    for fonts, fid, name in exported:
+        fn, entry = entries.get((fid, id(fonts)), (None, None))
+        if fn is not None and name and not re.search(r'[\\/:*?"<>|]', name):
+            coded.add(name)
+            if name != fn:
+                by_name.setdefault(name, []).append(entry)
+                has_letters.setdefault(name, []).append(bool(fonts[fid].glyphs))
+                if fn in lines:
+                    lines.setdefault(name, lines[fn])
     needed = {fn: set() for fn in by_name if fn in coded}  # font_name -> set(sizes)
     for fonts, ebody in edits:
         ec = et.Cursor(ebody)
@@ -2226,6 +2246,8 @@ def assets_translated():
     # Flixel's font: the copy in tools/flixel_src
     named = fonts_by_name(sorted(src.rglob("*.ttf")))
     timelines = [ROOT / CFG["timeline"], *(f for f, _base, _folder in embedded_movies(src))] if CFG.get("timeline") else []
+    if timelines:  # (the SWFs an AS2 game loads have texts and fonts of their own)
+        timelines += [ROOT / path for _url, path in sorted((TCFG.get("movies") or {}).items())]
     swf_names, coded = set().union(*(swf_font_names(swf) for swf in timelines if swf.is_file())), set()
     for ttf in [ENG / "tools/flixel_src/2.55/org/flixel/data/nokiafc22.ttf"] + sorted(src.rglob("*.ttf")):
         stem = "system" if ttf.name == "nokiafc22.ttf" else ttf.stem

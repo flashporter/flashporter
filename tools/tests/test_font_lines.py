@@ -70,6 +70,19 @@ class TestFontLines(unittest.TestCase):
         self.assertEqual(sorted(made[0]), ["Same_14.font", "Same_20.font"])     # the sizes of both
         self.assertEqual(made[0]["Same_14.font"], made[1]["Same_14.font"])      # the letters of the larger one
 
+    def test_an_exported_font_has_that_name_too(self):
+        # Death in Sakkara (2026-12-25): format.font = "Ten Cent Comics" is the name the SWF exports the font "10 Cent Comics" under; an
+        # AS2 script knows no other. Its captions were in the pixel font. The script takes any size
+        square = swf.shape([("M", 0, 0), ("L", 700, 0), ("L", 700, -700), ("L", 0, -700), ("L", 0, 0)])
+        font = swf.define_font2([square] * 94, codes=tuple(range(33, 127)), name="10 Cent", font_id=7)
+        exports = struct.pack("<HH", 2, 7) + b"Ten Cent\0" + struct.pack("<H", 99) + b"a sprite\0"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "a.swf").write_bytes(swf.swf_bytes([(48, font), (37, edit_text(9, 7, 14)), (56, exports)]))
+            with mock.patch.object(port, "ROMFS", tmp), mock.patch.object(port, "BUILD", tmp):
+                port._swf_timeline_fonts([tmp / "a.swf"], set(), [32, 65], b"", Made(), [12, 24])
+            self.assertEqual(sorted(p.name for p in (tmp / "fonts").iterdir()), ["10 Cent_14.font", "Ten Cent_12.font", "Ten Cent_24.font"])
+
     def test_a_font_without_letters_is_the_systems(self):
         # The YuYu, Prowlies, Waterlollies (2026-12-25): "_sans" is in the SWF as a font of no letters, which only names the
         # player's own. A font file made of it had a box for every letter: the film's copyright lines were rows of boxes
