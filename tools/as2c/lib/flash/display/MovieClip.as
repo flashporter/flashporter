@@ -32,6 +32,12 @@ package flash.display
 		private var _isOffStage:Boolean = false;
 		private var _behind:int = 0; // the frames a clip off the stage has not moved while the collector did not know if it lives
 		private static const CATCH_UP:int = 3; // of them at one frame
+		private var _letGo:Boolean = false; // a timeline took it away (timelineLetsGo)
+		private var _deadAt:int = 0; // NativeWeak.surelyAt() when it left the stage; 0: nobody asks any more
+		private static const LET_GO_WAIT:int = 600; // frames, when no collection comes
+		private static const LET_GO_ASK:int = 20; // after so many it asks for one (a quiet scene makes nothing: none came for minutes)
+		private static const ASK_AGAIN:int = 300; // frames between two such questions: a collection costs time too
+		private static var _askIn:int = 0;
 		// a clip of a SWF symbol: what shows a frame's content, the labels, the frame scripts by frame
 		private var _swfShow:Function;
 		private var _swfDraw:Function;
@@ -337,6 +343,8 @@ package flash.display
 		{
 			var mc:MovieClip;
 			var i:int;
+			if (_askIn > 0)
+				_askIn--;
 			// a clip that left the stage goes to the weak list, one that came back to the ordered one
 			var kept:int = 0;
 			for (i = 0; i < _offStage.length; i++) {
@@ -344,7 +352,7 @@ package flash.display
 				if (mc == null || !mc._isOffStage)
 					continue;
 				if (mc.stage != null) {
-					mc._isOffStage = false;
+					mc._isOffStage = mc._letGo = false;
 					_moving.push(mc);
 				} else
 					_offStage[kept++] = _offStage[i];
@@ -390,16 +398,97 @@ package flash.display
 			}
 		}
 
+		// SwfClip: its timeline takes the object away (a call by the code, removeChild, is not this)
+		public static function timelineLetsGo(o:DisplayObject):void
+		{
+			var mc:MovieClip = o as MovieClip;
+			if (mc != null)
+				mc._letGo = true;
+		}
+
+		// ADAPTATION: a scene that a timeline took away and whose own handler writes something of the scene to a name nobody declared is
+		// held by that name alone, for ever or until chance ends it, and draws unseen. The name does not count in one collection
+		// (as3/as3rt.c NativeWeak_globalAside). Only a name that has another object of such a scene than when it was looked at before: one
+		// written once is the program's way to keep a clip (T_ClipLetGo)
+		private static const LOOK_EVERY:int = 60; // frames
+		private static var _lookIn:int = LOOK_EVERY;
+		private static var _lookGap:int = LOOK_EVERY; // twice as long after each collection that was in vain
+		private static var _looked:Object = {}; // name -> NativeWeak's cell of what it was
+		private static var _restless:Object = {}; // the names that were seen to change so
+		public static function lookAtGlobals():void
+		{
+			if (--_lookIn > 0)
+				return;
+			_lookIn = LOOK_EVERY;
+			var all:Object = NativeWeak.globals();
+			if (all == null)
+				return;
+			var some:Boolean = false, aside:Boolean = false;
+			for (var name:String in all) {
+				var by:DisplayObject = all[name] as DisplayObject;
+				if (by == null || by.stage != null) {
+					delete _looked[name];
+					continue;
+				}
+				var was:Object = _looked[name] !== undefined ? NativeWeak.peek(_looked[name]) : all[name];
+				_looked[name] = NativeWeak.cell(by);
+				while (by != null && !(by is MovieClip && (by as MovieClip)._letGo))
+					by = by.parent;
+				if (by == null)
+					continue;
+				some = true;
+				if (was != all[name])
+					_restless[name] = true;
+				if (_restless[name]) {
+					NativeWeak.globalAside(name);
+					aside = true;
+				}
+			}
+			if (!some)
+				_lookGap = LOOK_EVERY;
+			else if (aside) {
+				_lookIn = _lookGap;
+				_lookGap = Math.min(_lookGap * 2, 60 * LOOK_EVERY);
+			}
+		}
+
 		private function leaves():void
 		{
 			_isOffStage = true;
 			_behind = 0;
+			_deadAt = NativeWeak.surelyAt();
 			_offStage.push(NativeWeak.cell(this));
+		}
+
+		// ADAPTATION: a clip that a timeline took away (itself, or with the clip it is in) does not begin again before a collection has
+		// shown that something holds it: in Flash too it is the collector's matter whether a dead scene does. As long as its stay, it
+		// began again at once and made its children anew, and one with a Timer lived for ever (T_ClipLetGo). One with frame scripts
+		// does not begin again before it is on the stage: its code would start the scene once more, seen by nobody
+		private function waitsForCollector():Boolean
+		{
+			if (_deadAt == 0 || _swfShow == null || _frame < _frames)
+				return false;
+			var by:DisplayObject = this;
+			while (by != null && !(by is MovieClip && (by as MovieClip)._letGo))
+				by = by.parent;
+			if (by != null && _scripts != null) {
+				_behind = 0;
+				return true;
+			}
+			if (by == null || _behind >= LET_GO_WAIT || NativeWeak.collections() >= _deadAt) {
+				_deadAt = 0;
+				return false;
+			}
+			if (_behind >= LET_GO_ASK && _askIn <= 0) {
+				_askIn = ASK_AGAIN;
+				NativeWeak.ask();
+			}
+			return true;
 		}
 
 		private function catchUp():void
 		{
-			for (var n:int = 0; n < CATCH_UP && _behind > 0 && _isOffStage && _dueRound != _round; n++) {
+			for (var n:int = 0; n < CATCH_UP && _behind > 0 && _isOffStage && _dueRound != _round && !waitsForCollector(); n++) {
 				_behind--;
 				advance();
 			}

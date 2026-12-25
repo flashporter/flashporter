@@ -12,5 +12,14 @@ package
 		public static function cell(o:Object):* { return null; }
 		public static function peek(cell:*):Object { return null; }
 		public static function reached(o:Object):Boolean { return true; }
+		// the collections so far, and how many there must have been for what is let go now to be known dead
+		public static function collections():int { return 0; }
+		public static function surelyAt():int { return 0; }
+		// a collection is wanted at the next safe point (as3/as3.h as3_gc_asked)
+		public static function ask():void {}
+		// the object that holds what a program writes to names it never declared, null: none was written; one of them does not count
+		// as a reference in a collection at the next safe point, and has its value again if something else held it
+		public static function globals(make:Boolean = false):Object { return null; }
+		public static function globalAside(name:String):void {}
 	}
 }

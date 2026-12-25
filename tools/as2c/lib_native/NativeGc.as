@@ -13,5 +13,9 @@ package
 		// an incremental collection begins (its marking goes on while the test's frames run), and is brought to its end
 		public static function markBegin():void {}
 		public static function markEnd():void {}
+		// a program's object asked for a collection that has not begun (NativeWeak.ask)
+		public static function asked():Boolean { return false; }
+		// the safe point's part of NativeWeak.globalAside
+		public static function globalsAside():void {}
 	}
 }

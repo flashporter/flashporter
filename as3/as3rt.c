@@ -5123,6 +5123,10 @@ void NativeGc_markBegin(void)
 {
 	as3_gc_test_marking(true);
 }
+bool NativeGc_asked(void)
+{
+	return as3_gc_asked;
+}
 void NativeGc_markEnd(void)
 {
 	as3_gc_test_marking(false);
@@ -5789,6 +5793,101 @@ Any NativeWeak_peek(Any cell)
 bool NativeWeak_reached(Any o)
 {
 	return o.tag != ANY_T_OBJ || as3_gc_reached(o.u.p);
+}
+
+int32_t NativeWeak_collections(void)
+{
+	return (int32_t)as3_gc_runs;
+}
+
+void NativeWeak_ask(void)
+{
+	as3_gc_asked = true;
+}
+
+/* A NAME NOBODY DECLARED IS A PLACE ON THE GLOBAL OBJECT, FOR EVER. Waterlollies' plants write `n = leafs[i]` in every frame: the scene
+   was long gone from the timeline, but its own last leaf held it, and it went on drawing two 720x576 canvases to the end of the
+   film, or until a collection came just when `n` was a leaf already taken out (in two of seven plays in Azahar it did not: 25 -> 2
+   fps, 2026-12-25). Such a name is laid aside for one whole collection between two frames: what something else holds is put back */
+#ifdef _MSC_VER
+#define ASIDE_NOINLINE __declspec(noinline)
+#else
+#define ASIDE_NOINLINE __attribute__((noinline))
+#endif
+#define ASIDE_MOST 8
+static const char *asideNames[ASIDE_MOST];
+static int asideCount;
+
+Any NativeWeak_globals(bool make)
+{
+	return make ? as3_global() : globalObject != NULL ? any_obj(globalObject) : ANY_NULL;
+}
+
+static ASIDE_NOINLINE void aside_take(void ***cells)
+{
+	for (int i = 0; i < asideCount; i++) {
+		const Any v = Dict_get(globalObject, any_str(asideNames[i]));
+		cells[i] = NULL;
+		if (v.tag == ANY_T_OBJ && v.u.p != NULL) {
+			cells[i] = as3_gc_alloc(sizeof(void *), AS3_GC_WEAK);
+			*cells[i] = v.u.p;
+			Dict_set(globalObject, any_str(asideNames[i]), ANY_NULL);
+		}
+	}
+}
+
+static void aside_run(void (*collect)(void))
+{
+	void **cells[ASIDE_MOST];
+	if (asideCount == 0 || globalObject == NULL) {
+		return;
+	}
+	aside_take(cells);
+	as3_gc_cause = "a scene held by a name nobody declared";
+	collect();
+	for (int i = 0; i < asideCount; i++) {
+		if (cells[i] != NULL && *cells[i] != NULL) {
+			Dict_set(globalObject, any_str(asideNames[i]), any_obj(*cells[i]));
+		}
+	}
+	asideCount = 0;
+}
+
+static void aside_now(void)
+{
+	aside_run(as3_gc_collect);
+}
+
+/* (the tests' collector may be off, or in the middle of a marking) */
+static void aside_whole(void)
+{
+	as3_gc_test_marking(true);
+	as3_gc_test_marking(false);
+}
+
+void NativeGc_globalsAside(void)
+{
+	as3_gc_test_marking(false);
+	aside_run(aside_whole);
+}
+
+void NativeWeak_globalAside(const char *name)
+{
+	static bool rooted;
+	if (!rooted) {
+		rooted = true;
+		as3_gc_add_root(asideNames, sizeof asideNames);
+	}
+	if (asideCount < ASIDE_MOST) {
+		asideNames[asideCount++] = name;
+		as3_gc_aside = aside_now;
+	}
+}
+
+/* (one that marks now may have reached it already) */
+int32_t NativeWeak_surelyAt(void)
+{
+	return (int32_t)as3_gc_runs + (as3_gc_marking ? 2 : 1);
 }
 
 static Any as3_this_next = {0};

@@ -549,8 +549,10 @@ package flash.display
 
 		private function remove(live:SwfLive):void
 		{
-			if (live.object.parent == _target)
+			if (live.object.parent == _target) {
+				MovieClip.timelineLetsGo(live.object);
 				_target.removeChild(live.object);
+			}
 			var field:String = live.place.field;
 			if (live.place.name != null && (_target is MovieClip || field in _target) && _target[field] == live.object)
 				_target[field] = null;

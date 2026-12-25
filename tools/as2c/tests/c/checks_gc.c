@@ -134,6 +134,74 @@ static void one_page_give(void *p)
 	(void)p;
 	onePageGiven++;
 }
+/* libctru's allocator as it is, its wrong "not set up yet" too (platform/common/never_full.h): a list of the free places in order of
+   address, the first one that fits. Filled to the last byte, it gave out what others held (Waterlollies, 2026-12-25) */
+#include "../../../../platform/common/never_full.h"
+enum { FULL_BYTES = 64 * 1024, FULL_PLACES = 600 };
+static struct { uint32_t at, size; } fullFree[FULL_PLACES];
+static int fullCount;
+static void *full_take(size_t size, size_t align)
+{
+	if (fullCount == 0) {
+		fullFree[0].at = 0x1000, fullFree[0].size = FULL_BYTES;
+		fullCount = 1;
+	}
+	size = (size + align - 1) & ~(align - 1);
+	for (int i = 0; i < fullCount; i++) {
+		uint32_t at = (uint32_t)((fullFree[i].at + align - 1) & ~(align - 1)), waste = at - fullFree[i].at;
+		if (waste > fullFree[i].size || fullFree[i].size - waste < size) {
+			continue;
+		}
+		uint32_t rest = fullFree[i].size - waste - (uint32_t)size;
+		if (waste != 0) {
+			fullFree[i].size = waste;
+			if (rest != 0) {
+				memmove(&fullFree[i + 2], &fullFree[i + 1], (size_t)(fullCount - i - 1) * sizeof fullFree[0]);
+				fullFree[i + 1].at = at + (uint32_t)size, fullFree[i + 1].size = rest;
+				fullCount++;
+			}
+		} else if (rest != 0) {
+			fullFree[i].at += (uint32_t)size, fullFree[i].size = rest;
+		} else {
+			memmove(&fullFree[i], &fullFree[i + 1], (size_t)(fullCount - i - 1) * sizeof fullFree[0]);
+			fullCount--;
+		}
+		return (void *)(uintptr_t)at;
+	}
+	return NULL;
+}
+
+static int check_never_full(int argc, char **argv)
+{
+	(void)argc;
+	(void)argv;
+	static bool held[FULL_BYTES / 128 + 1];
+	NeverFull_hold(full_take);
+	int blocks = 0;
+	for (int i = 0; i < 4 * FULL_BYTES / 128; i++) { /* large ones first, then down to the smallest, as a full memory is filled */
+		size_t size = i < 20 ? 1024 : i < 60 ? 256 : 128;
+		uintptr_t at = (uintptr_t)full_take(size, 128);
+		if (at == 0) {
+			continue;
+		}
+		blocks++;
+		for (size_t k = 0; k < size / 128; k++) {
+			size_t cell = (at - 0x1000) / 128 + k;
+			if (held[cell]) {
+				printf("block %d lies over one that is held\n", blocks);
+				return 1;
+			}
+			held[cell] = true;
+		}
+	}
+	if (blocks < 200) { /* only the first 128 bytes are lost */
+		printf("only %d blocks\n", blocks);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_one_page(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -1682,6 +1750,32 @@ static int check_gc_tight(int argc, char **argv)
 	bool good = grew[0] > 500000 && grew[1] < grew[0] / 2;
 	printf(good ? "ok\n" : "FAILED\n");
 	return !good;
+}
+
+/* 2026-12-24, Waterlollies: something had written over the head of a large block, and the collector called the "finalizer" it found there (a
+   jump to 0x38282838, the texel of a picture). Such a block is named in the log and left alone, the program goes on */
+static int check_gc_broken_head(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	static uintptr_t hidden[6]; /* (complements: no references) */
+	for (int i = 0; i < 6; i++) {
+		hidden[i] = ~(uintptr_t)as3_gc_alloc(200000, AS3_GC_ATOMIC);
+	}
+	memset((char *)~hidden[2] - 24, 0x38, 16); /* (as3gc_internal.h GcBig, before the 8 bytes of GcHeader) */
+	as3_gc_collect();
+	as3_gc_collect();
+	if (as3_gc_brokenHeads != 1) {
+		printf("%u broken blocks found\n", (unsigned)as3_gc_brokenHeads);
+		return 1;
+	}
+	char *p = as3_gc_alloc(200000, AS3_GC_ATOMIC);
+	memset(p, 1, 200000);
+	as3_gc_collect();
+	printf("ok\n");
+	return 0;
 }
 
 /* @gc_verify_nonclass: verify_marks must not dereference non-As3Class* word 0 (avm1/verify_marks fix, 2026-12-13) */

@@ -102,7 +102,8 @@ def movie():
                    fx.sprite(8, voice, frames=4), fx.sprite(14, [fx.show_frame()]), fx.sprite(4, panel), heard,
                    fx.tag(60, struct.pack("<4H2B", 16, 2, 32, 32, 0, 2)), fx.sprite(17, film, frames=2), fx.place2(17, 4, fx.matrix()), fx.place2(20, 5, fx.matrix()),
                    fx.sprite(33, streamed, frames=40), fx.place2(33, 8, fx.matrix(ty=24000)),
-                   fx.symbol_class([(4, "SwfPanelCase"), (14, "SwfParentCase")]), fx.show_frame(),
+                   fx.shape_tag(32, 34, (0, 0, 800, 600)), fx.sprite(35, [fx.place2(34, 1, fx.matrix()), fx.show_frame()]),
+                   fx.symbol_class([(4, "SwfPanelCase"), (14, "SwfParentCase"), (35, "SwfBoxCase")]), fx.show_frame(),
                    # the main timeline: three frames in two scenes (T_Scenes)
                    fx.tag(86, bytes([2, 0]) + b"Intro\0" + bytes([1]) + b"Game\0" + bytes([1, 2]) + b"boss\0"),
                    fx.show_frame(), label("boss"), fx.show_frame()])
@@ -132,6 +133,12 @@ def write(folder):
         swf.write_bytes(movie())
         with mock.patch.object(export_timeline.video, "convert", return_value=b"SVID"):  # (its pictures are not looked at)
             export_timeline.export(swf, folder)
+
+    # The box 34 with round corners in its picture, as its line has them when the picture is made large.
+    pixels = bytearray(bytes([255, 0, 0, 255]) * (40 * 30))
+    for corner in (0, 39, 29 * 40, 30 * 40 - 1):
+        pixels[corner * 4 + 3] = 64
+    (Path(folder) / "34.argb").write_bytes(export_timeline.output.argb_bytes(40, 30, bytes(pixels)))
 
     # One more than the resident set. Distinct colours catch a stale slot.
     for index in range(129):

@@ -133,6 +133,7 @@ package flash.display
 				loadTold = true;
 				loaderInfo.tellLoaded();
 			}
+			MovieClip.lookAtGlobals();
 		}
 
 		// the console's HOME menu / sleep (platform/flash/main_3ds.c Flash_active): Event.DEACTIVATE and

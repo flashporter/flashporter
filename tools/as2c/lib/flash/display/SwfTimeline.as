@@ -3,15 +3,8 @@
 // SymbolClass table and hooks attach into Sprite's constructor: a game without a timeline links none of this.
 package flash.display
 {
-	import flash.filters.BevelFilter;
 	import flash.filters.BitmapFilter;
-	import flash.filters.BlurFilter;
-	import flash.filters.ColorMatrixFilter;
-	import flash.filters.ConvolutionFilter;
-	import flash.filters.DropShadowFilter;
-	import flash.filters.GlowFilter;
-	import flash.filters.GradientBevelFilter;
-	import flash.filters.GradientGlowFilter;
+	import flash.filters.SwfFilter;
 	import flash.geom.ColorTransform;
 	import flash.media.Sound;
 	import flash.media.SoundBackend;
@@ -402,24 +395,7 @@ package flash.display
 				for (k = 0; k < numbers; k++)
 					v.push(data.readFloat());
 				key += "|" + [kind, quality, flags, color, alpha, ratio, v].join(";");
-				var inner:Boolean = (flags & 1) != 0, knockout:Boolean = (flags & 2) != 0;
-				var type:String = (flags & 8) != 0 ? "full" : (inner ? "inner" : "outer");
-				if (kind == 0)
-					out.push(new DropShadowFilter(v[0], v[1], color[0], alpha[0], v[2], v[3], v[4], quality, inner, knockout, (flags & 4) != 0));
-				else if (kind == 1)
-					out.push(new BlurFilter(v[0], v[1], quality));
-				else if (kind == 2)
-					out.push(new GlowFilter(color[0], alpha[0], v[0], v[1], v[2], quality, inner, knockout));
-				else if (kind == 3)
-					out.push(new BevelFilter(v[0], v[1], color[0], alpha[0], color[1], alpha[1], v[2], v[3], v[4], quality, type, knockout));
-				else if (kind == 4)
-					out.push(new GradientGlowFilter(v[0], v[1], color, alpha, ratio, v[2], v[3], v[4], quality, type, knockout));
-				else if (kind == 5)
-					out.push(new ConvolutionFilter(v[0], v[1], v.slice(4), v[2], v[3], (flags & 2) != 0, inner, color[0], alpha[0]));
-				else if (kind == 6)
-					out.push(new ColorMatrixFilter(v));
-				else if (kind == 7)
-					out.push(new GradientBevelFilter(v[0], v[1], color, alpha, ratio, v[2], v[3], v[4], quality, type, knockout));
+				out.push(SwfFilter.make(kind, quality, flags, color, alpha, ratio, v));
 			}
 			if (_filterSets == null)
 				_filterSets = {}; // (not where it is declared: see _folders)
@@ -554,6 +530,8 @@ package flash.display
 							data.readBytes(c.areaBits, 0, (c.areaWidth * c.areaHeight + 7) >> 3);
 						}
 					}
+					if (data.position < c.end) // (export_timeline.py box_of)
+						c.isRect([data.readFloat(), data.readFloat(), data.readFloat(), data.readFloat()]);
 				}
 			} else if (c.kind == SwfCharacter.TIMELINE) {
 				n = data.readUnsignedShort();

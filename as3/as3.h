@@ -289,6 +289,7 @@ extern void *(*as3_gc_joined_alloc)(size_t bytes, bool last);
 /* the platform, when that memory runs short for its own things: the dead blocks that wait to be given back, at once;
    false: there was none */
 bool as3_gc_spare_give(void);
+extern uint32_t as3_gc_brokenHeads; /* large blocks whose head something wrote over: left alone since */
 extern uint32_t as3_gc_spareMade; /* blocks made there so far */
 /* engine: give back what can be made again (caches), called when memory ran out, before the last try */
 extern void (*as3_gc_squeeze_hook)(void);
@@ -443,6 +444,8 @@ static inline void *as3_store_field(const void *obj, void *slot, const void *p)
 void as3_gc_rescan_at_end(void *const *slot);
 /* the platform wants memory back soon (the GPU's video memory): a collection now, or one begun (incremental) */
 void as3_gc_request(void);
+extern void (*as3_gc_aside)(void); /* called once by the next safe point at which no marking goes on (as3rt.c NativeWeak_globalAside) */
+extern bool as3_gc_asked; /* from inside a frame: as3_gc_request at the next safe point (when no marking goes on) */
 extern void (*as3_gc_report)(const char *line); /* platform: where memory errors are written (runtime.log) */
 void as3_gc_check_all(const char *when);        /* AS3_GC_CHECK builds: verify every block now */
 /* a reference the collector must not see (it would keep the block alive): a cache entry */

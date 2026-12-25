@@ -315,6 +315,9 @@ package {
             }
             trace("one object", others, turn.numChildren);
             trace(seen.join(" "));
+            // a mask that is an upright rectangle by its shape is one, whatever its picture's corners are: The Prowlies' frame, made
+            // 2.3 times as large for the camera, had the round corners of its line. Cut by layers: 1.2 s a frame (Azahar, 2026-12-25)
+            trace("box", SwfTimeline.character(34).solidRect());
         }
 
         // the alpha of three points of the bitmap after the clip is drawn into it

@@ -1,5 +1,5 @@
 // One object in the list of those that listen for a broadcast event (DisplayObject.broadcast). It is held weakly when it has only weak
-// listeners, and once it has left the stage: Flash Player's list keeps no object alive.
+// listeners, and once it has left the stage or was in a container off it: Flash Player's list keeps no object alive.
 package flash.display
 {
 	public class BroadcastEntry
@@ -8,7 +8,6 @@ package flash.display
 		private var _held:DisplayObject;
 		private var _cell:*;
 		private var _strong:Boolean = false;
-		private var _wasOn:Boolean = false;
 
 		public function isFor(o:DisplayObject):Boolean
 		{
@@ -24,7 +23,7 @@ package flash.display
 		public function hold(o:DisplayObject, strong:Boolean):void
 		{
 			_strong = strong;
-			keep(o, strong && (!_wasOn || o.stage != null));
+			keep(o, strong && (!o._wasShown || o.stage != null));
 		}
 
 		private function keep(o:DisplayObject, really:Boolean):void
@@ -38,12 +37,14 @@ package flash.display
 		public function onStage(o:DisplayObject):Boolean
 		{
 			if (o.stage != null) {
-				_wasOn = true;
+				o._wasShown = true;
 				if (_strong && _held == null)
 					_held = o;
 				return true;
 			}
-			if (_wasOn && _held != null)
+			if (o._parent != null)
+				o._wasShown = true;
+			if (o._wasShown && _held != null)
 				keep(o, false);
 			return _held != null;
 		}

@@ -896,6 +896,13 @@ bool NativeWeak_same(Any holder, Any listener);
 Any NativeWeak_cell(Any o);
 Any NativeWeak_peek(Any cell);
 bool NativeWeak_reached(Any o);
+int32_t NativeWeak_collections(void);
+int32_t NativeWeak_surelyAt(void);
+void NativeWeak_ask(void);
+Any NativeWeak_globals(bool make);
+void NativeWeak_globalAside(const char *name);
+void NativeGc_globalsAside(void);
+bool NativeGc_asked(void);
 Any any_fn4(const void *self, void *fn, As3Thunk thunk, int32_t length);
 Any as3_new_function(int32_t argc); /* new Function(...args): an empty function; with arguments EvalError #1066 */
 /* `this` of a function expression / local function: the thisArg of f.call / f.apply, else undefined

@@ -348,6 +348,7 @@ package flash.display
 		// the filled rectangle the whole picture is, or null (DisplayObject.solidRect); read once from its pixels
 		private var _solid:Array;
 		private var _solidKnown:Boolean = false;
+		public function isRect(r:Array):void { _solid = r; _solidKnown = true; } // the file says it: no pixels are read
 		public function solidRect():Array
 		{
 			if (_solidKnown)

@@ -2296,6 +2296,33 @@ static void unlist(GcHeader *h)
 	big_of(last)->index = big_of(h)->index;
 }
 
+/* The block at place i of the list has a head that something wrote over: it is said which, with the block before it in memory (the usual
+   writer), and it goes out of the list. Its memory is lost; to call its finalizer or to give it back would end the program */
+uint32_t as3_gc_brokenHeads; /* as3.h */
+static void broken_head(uint32_t i)
+{
+	GcHeader *h = BLOCK(i), *before = NULL;
+	for (uint32_t k = 0; k < blockCount; k++) {
+		if (BLOCK(k) < h && (before == NULL || BLOCK(k) > before)) {
+			before = BLOCK(k);
+		}
+	}
+	uint32_t w[4];
+	memcpy(w, big_of(h), sizeof w);
+	char line[300];
+	snprintf(line, sizeof line, "GC ERROR: the head of a large block (%p) was written over: %08x %08x %08x %08x; the block before it: %p, %u bytes",
+		(void *)payload(h), (unsigned)w[0], (unsigned)w[1], (unsigned)w[2], (unsigned)w[3], before != NULL ? (void *)payload(before) : NULL,
+		before != NULL ? (unsigned)before->size : 0u);
+	if (as3_gc_brokenHeads++ < 8) {
+		report(line);
+	}
+	GcHeader *last = BLOCK(--blockCount);
+	BLOCK(i) = last;
+	if (i < blockCount) {
+		big_of(last)->index = i;
+	}
+}
+
 void as3_free(void *p)
 {
 	if (p == NULL) {
@@ -3761,6 +3788,10 @@ static void mark_end(bool rescan)
 #endif
 	for (uint32_t i = 0; i < blockCount;) {
 		GcHeader *h = BLOCK(i);
+		if (big_of(h)->magic != GC_LIVE) {
+			broken_head(i); /* (the last block is at place i now) */
+			continue;
+		}
 		if (h->flags & GC_MARK) {
 			h->flags &= ~GC_MARK;
 			live += h->size;
@@ -4727,6 +4758,8 @@ void as3_gc_collect(void)
 /* the platform wants memory back soon (the GPU ran short of video memory: dead bitmaps hold textures). In
    pieces when the collection is incremental: begun now if none is going on, else it goes on (the whole at
    once was a 132-413 ms pause in Snailiad's play on the 3DS, 2026-11-22) */
+bool as3_gc_asked;
+void (*as3_gc_aside)(void);
 void as3_gc_request(void)
 {
 	if (!as3_gc_incremental) {
@@ -5263,16 +5296,17 @@ void as3_gc_root_path(const void *klass, void *out)
 			}
 		}
 	}
-	int32_t target = -1;
+	int32_t targets[16], target = -1;
+	uint32_t found = 0;
 	while (qh < qt) {
 		uint32_t i = queue[qh++];
 		GcHeader *h = all[i];
 		if (klass != NULL ? h->size >= sizeof(void *) && *(const void *const *)payload(h) == klass &&
 				(as3_gc_rootPathPick == NULL || as3_gc_rootPathPick(payload(h))) :
 			(h->flags & (as3_gc_rootPathItems ? AS3_GC_ANYS : AS3_GC_ATOMIC)) && h->size >= as3_gc_rootPathSize) {
-			target = (int32_t)i; /* the last one reached: the newest, farthest */
+			targets[found++ % 16] = target = (int32_t)i; /* the last ones reached: the newest, farthest */
 		}
-		if (h->flags & AS3_GC_ATOMIC) {
+		if (h->flags & (AS3_GC_ATOMIC | AS3_GC_WEAK)) { /* (a weak cell holds nothing) */
 			continue;
 		}
 		const uintptr_t *w = (const uintptr_t *)payload(h);
@@ -5306,7 +5340,11 @@ void as3_gc_root_path(const void *klass, void *out)
 		}
 	}
 	char name[96];
-	for (int32_t i = target, depth = 0; i >= 0 && depth < 40; depth++) {
+	for (uint32_t one = 0; one < found && one < 16; one++) {
+	if (found > 1) {
+		fprintf(f, " %lu of %lu:\n", (unsigned long)one + 1, (unsigned long)found);
+	}
+	for (int32_t i = targets[one], depth = 0; i >= 0 && depth < 40; depth++) {
 		{
 			/* the field of the next line's object that holds this one (the reflection tables) */
 			const char *field = NULL;
@@ -5349,6 +5387,7 @@ void as3_gc_root_path(const void *klass, void *out)
 			break;
 		}
 		i = parent[i];
+	}
 	}
 	free(parent), free(queue), free(off), free(rootOf), free(all);
 }
@@ -5454,6 +5493,15 @@ void as3_gc_safe_point(void)
 	as3_gc_remembering = as3_gc_nursery && as3_gc_enabled; /* minor collections go on during a major marking too */
 	if (as3_gc_remembering && (youngBytes >= as3_gc_nurseryBytes || minor_work() >= MINOR_WORK_MAX)) {
 		minor_collect(true); /* the young blocks first: what they free is not counted for the major collection below */
+	}
+	if (as3_gc_aside != NULL && !as3_gc_marking) {
+		void (*now)(void) = as3_gc_aside;
+		as3_gc_aside = NULL;
+		now();
+	}
+	if (as3_gc_asked && !as3_gc_marking) {
+		as3_gc_asked = false;
+		as3_gc_request();
 	}
 	/* collect after as3_gc_threshold new bytes, or after as many new bytes as the last collection
 	   kept alive, whichever is more: a collection costs about as much as the live memory, so this
