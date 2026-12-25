@@ -541,6 +541,13 @@ static int check_tile_folds(int argc, char **argv)
 	(void)argc, (void)argv;
 	int bad = TileTexels_folds(1, 0, 0, 1, 0.5f) != 1 || TileTexels_folds(0.41f, 0, 0, 0.41f, 0.5f) != 2 || TileTexels_folds(0.41f, 0, 0, 1.2f, 0.5f) != 0 ||
 		TileTexels_folds(0, 0.5f, -0.5f, 0, 0.5f) != 2 || TileTexels_folds(0, 0.51f, -0.5f, 0, 0.5f) != 1 || TileTexels_folds(1, 0, 0, 1, 1) != 0;
+	/* A skew can stretch the diagonal past a screen pixel even though both axes fit.
+	   The unit diagonal (1, 1)/sqrt(2) reaches (0.7, 0.3)/sqrt(2), longer than 1/2.
+	   Reflections, a quarter-sized copy and a true rotation at the limit. */
+	bad += TileTexels_folds(0.4f, 0, 0.3f, 0.3f, 1) != 0;
+	bad += TileTexels_folds(-0.4f, 0, 0.3f, 0.3f, 0.5f) != 1;
+	bad += TileTexels_folds(0.3f, 0.4f, -0.4f, 0.3f, 0.5f) != 2;
+	bad += TileTexels_folds(0.3f, 0, 0.1f, 0.3f, 1) != 1;
 	enum { ALL = 12, ROOM = 10 };
 	uint32_t used[ALL] = {0}, turn[ALL] = {0}, turns = 0, made = 0;
 	bool there[ALL] = {false};
@@ -639,6 +646,18 @@ static int check_half_texels(int argc, char **argv)
 				}
 			}
 		}
+	}
+	/* A page can start out opaque and grey. A single coloured translucent texel
+	   anywhere in the filled tiles requires all four bytes. Ignore row padding. */
+	for (int pos = 0; pos < 256; pos++) {
+		uint32_t src[256], dst[130];
+		for (int i = 0; i < 256; i++) {
+			src[i] = i == pos ? 0x32008090u : 0x333333FFu;
+		}
+		bad += TileTexels_kind(src, 2, 1, 2) != ((pos & 64) ? TILETEXELS_GREY : TILETEXELS_FULL);
+		dst[0] = dst[129] = 0xABCDEF01u;
+		TileTexels_pack(dst + 1, src, 2, TILETEXELS_FULL);
+		bad += dst[0] != 0xABCDEF01u || dst[129] != 0xABCDEF01u || memcmp(src, dst + 1, 128 * sizeof(uint32_t)) != 0;
 	}
 	printf("wrong smaller texels: %d\n%s\n", bad, wrong + bad != 0 ? "wrong" : "ok");
 	return wrong + bad != 0;

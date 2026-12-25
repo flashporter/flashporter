@@ -83,8 +83,16 @@ static inline uint32_t TileTexels_mean(uint32_t p0, uint32_t p1, uint32_t p2, ui
    400 ms (Azahar, 64 MB, 2026-12-25) */
 static inline int TileTexels_folds(float a, float b, float c, float d, float scale)
 {
-	const float across = (a * a + b * b) * scale * scale, down = (c * c + d * d) * scale * scale, most = across > down ? across : down;
-	return most <= 0.0625f ? 2 : most <= 0.25f ? 1 : 0;
+	/* For a skew the most stretched direction can lie between the two axes.
+	   M^T M must fit below the squared limit in every direction. Check both
+	   diagonals and the determinant of limit * I - M^T M, without a square root. */
+	const float s = scale * scale;
+	const float across = (a * a + b * b) * s, down = (c * c + d * d) * s;
+	const float dot = (a * c + b * d) * s;
+	if (across <= 0.0625f && down <= 0.0625f && dot * dot <= (0.0625f - across) * (0.0625f - down)) {
+		return 2;
+	}
+	return across <= 0.25f && down <= 0.25f && dot * dot <= (0.25f - across) * (0.25f - down) ? 1 : 0;
 }
 
 /* WHICH TEXTURE GOES WHEN THERE IS NO ROOM: the one not used for the longest time. Of those the last frame drew, all wanted again in this
@@ -121,7 +129,7 @@ static inline void TileTexels_halve(uint32_t *texels, size_t tilesWide, int w, i
 /* SMALLER TEXELS. A texel has four bytes, red << 24 | green << 16 | blue << 8 | alpha, the colour multiplied by the alpha. The shadow
    round a room (black that is more or less clear) needs only its alpha, a grey picture two bytes; the GPU gives the same colours for
    them, no draw is told. A covered picture in 5, 6 and 5 bits and any other in 4 bits each are not the same: the rest is spread
-   over the neighbours (a pattern of 4 x 4), for a console whose memory is full */
+   over the neighbours (ordered dithering, a Bayer pattern of 4 x 4), for a console whose memory is full */
 enum { TILETEXELS_FULL, TILETEXELS_ALPHA, TILETEXELS_GREY, TILETEXELS_COVERED, TILETEXELS_SHORT };
 
 /* the smallest kind that can hold these tiles (w x h of them in a texture tilesWide wide) */
@@ -138,6 +146,9 @@ static inline int TileTexels_kind(const uint32_t *texels, size_t tilesWide, int 
 			last = v;
 			any |= v, all &= v;
 			colours |= (v ^ v << 8) & 0xFFFF0000u; /* red and green, green and blue */
+			if (colours != 0 && (all & 255) != 255) {
+				return TILETEXELS_FULL; /* no later texel can change either fact */
+			}
 		}
 	}
 	return (any & 0xFFFFFF00u) == 0 ? TILETEXELS_ALPHA : colours == 0 ? TILETEXELS_GREY : (all & 255) == 255 ? TILETEXELS_COVERED : TILETEXELS_FULL;
@@ -164,6 +175,10 @@ static inline int TileTexels_thrifty(int kind, uint32_t given, uint32_t now)
 /* n whole tiles as that kind */
 static inline void TileTexels_pack(void *to, const uint32_t *from, size_t tiles, int kind)
 {
+	if (kind == TILETEXELS_FULL) {
+		memcpy(to, from, tiles * 64 * sizeof *from);
+		return;
+	}
 	/* the pattern 0 8 2 10 / 12 4 14 6 / 3 11 1 9 / 15 7 13 5 in the order of a tile's pixels */
 	static const uint8_t spread[16] = {0, 8, 12, 4, 2, 10, 14, 6, 3, 11, 15, 7, 1, 9, 13, 5};
 	uint8_t *a = to;

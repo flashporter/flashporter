@@ -1173,7 +1173,7 @@ static inline int page_high(const Page *pg)
 /* a packed picture's rows for the two below, unpacked a run at a time. Asked for pixel by pixel (Packed_at) they were a third of the
    time of a scene whose large pictures do not all fit (Waterlollies from 1800 on, 120 ms a frame: Azahar, 2026-12-25) */
 #define FILL_ROOM 512
-static uint32_t fillRows[8 * (FILL_ROOM + 2)];
+static AS3_PLAIN uint32_t fillRows[8 * (FILL_ROOM + 2)];
 
 static bool half_fill(const Tex *t, const BitmapData *bd, int r, int c, uint32_t *dst)
 {
@@ -1395,9 +1395,16 @@ static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *p
 		}
 	}
 	size_t bytes = (size_t)TileTexels_bytes(kind) * 64;
-	memset(pg->tex.data, 0, pg->tex.size);
-	for (int y = 0; y < high; y++) {
-		TileTexels_pack((uint8_t *)pg->tex.data + (size_t)y * across * bytes, work + (size_t)y * across * 64, (size_t)wide, kind);
+	/* Only the padding needs clearing. The filled tiles are all overwritten. */
+	uint8_t *out = pg->tex.data;
+	for (int y = 0; y < high; y++, out += across * bytes) {
+		TileTexels_pack(out, work + (size_t)y * across * 64, (size_t)wide, kind);
+		if ((size_t)wide < across) {
+			memset(out + (size_t)wide * bytes, 0, (across - (size_t)wide) * bytes);
+		}
+	}
+	if ((size_t)high * across * bytes < pg->tex.size) {
+		memset(out, 0, pg->tex.size - (size_t)high * across * bytes);
 	}
 	linearFree(lent);
 	return true;
