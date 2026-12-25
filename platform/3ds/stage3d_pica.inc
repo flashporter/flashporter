@@ -36,6 +36,9 @@
 #define S3D_VPROG_SHADOW 2048u /* shadow-mapped lit: vary bits 12..14 = shadow varying; TC0 = shadow coords, TC1 = albedo uv */
 #define S3D_VPROG_SHADOW2 0x8000u /* shadow mask pass: TC1 = TC0 + c92 (second PCF tap); bit 15 (free) */
 #define S3D_VPROG_LIGHTENV 0x10000u /* hardware fragment lighting: bits 17..19 = AGAL normal varying index */
+#define S3D_VPROG_REFLECT 0x100000u /* hardware cubemap reflection: R = 2*dot(N,V)*N - V into TC0/TC0W */
+#define S3D_VPROG_VIEWVARY 0x200000u /* bits 22..24 = AGAL view-direction varying index (LightEnv / Reflect) */
+#define S3D_VPROG_FLIPY 0x2000000u /* negate clip-space y (renders cube RTT faces in cubemap top-down orientation) */
 
 /* ---- minimal AGAL bytecode decoder (mirrors flash/stage3d_render.c) ---------------------- */
 
@@ -251,15 +254,29 @@ static uint8_t s3d_pica_src_reg(uint8_t type, uint8_t idx)
 	}
 }
 
-/* shadowVaryNow: the shadow-mapped lit varying kept in r10 (0xFF none); set by s3d_compile_vsh */
+/* shadowVaryNow/normVaryNow/viewVaryNow: extra varyings kept in r10/r11 (0xFF none); set by s3d_compile_vsh */
 static uint8_t s3dShadowVaryNow = 0xFF;
+static uint8_t s3dNormVaryNow = 0xFF;
+static uint8_t s3dViewVaryNow = 0xFF;
 
 static uint8_t s3d_vary_temp(uint8_t idx, uint8_t texVary, uint8_t colVary)
 {
 	if (s3dShadowVaryNow < 8 && idx == s3dShadowVaryNow) {
 		return PICA_DST_TEMP(10);
 	}
-	return idx == texVary ? PICA_DST_TEMP(15) : idx == colVary ? PICA_DST_TEMP(11) : PICA_DST_TEMP(12);
+	if (idx == texVary) {
+		return PICA_DST_TEMP(15);
+	}
+	if (colVary < 8 && idx == colVary) {
+		return PICA_DST_TEMP(11);
+	}
+	if (s3dNormVaryNow < 8 && idx == s3dNormVaryNow) {
+		return PICA_DST_TEMP(10);
+	}
+	if (s3dViewVaryNow < 8 && idx == s3dViewVaryNow) {
+		return PICA_DST_TEMP(11);
+	}
+	return PICA_DST_TEMP(12);
 }
 
 /* colVary: the varying kept in r11 for the vertex colour, 0xFF none */
@@ -396,8 +413,18 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	bool hasRel = false;
 	const uint8_t colVary = (flags & S3D_VPROG_COLOR) != 0 ? (uint8_t)((flags >> 8) & 7u) : 0xFF;
 	const uint8_t shadowVary = (flags & S3D_VPROG_SHADOW) != 0 ? (uint8_t)((flags >> 12) & 7u) : 0xFF;
+	const uint8_t wantNormVary = (flags & (S3D_VPROG_LIGHTENV | S3D_VPROG_REFLECT)) != 0 ? (uint8_t)((flags >> 17) & 7u) : 0xFF;
+	const uint8_t wantViewVary = (flags & S3D_VPROG_VIEWVARY) != 0 ? (uint8_t)((flags >> 22) & 7u) : 0xFF;
+	uint8_t maxTemp = 0;
+	for (int i = 0; i < n; i++) {
+		if (ins[i].hasDest && ins[i].dstType == AGAL_REG_TEMP && ins[i].dstIndex > maxTemp) {
+			maxTemp = ins[i].dstIndex;
+		}
+	}
 	s3dShadowVaryNow = shadowVary;
-	bool usesC93 = false, usesC94 = ((flags & (S3D_VPROG_FLIPV | S3D_VPROG_PROJTEX)) != 0);
+	s3dNormVaryNow = (shadowVary == 0xFF && wantNormVary < 8 && maxTemp < 10) ? wantNormVary : 0xFF;
+	s3dViewVaryNow = (colVary == 0xFF && wantViewVary < 8 && maxTemp < 11) ? wantViewVary : 0xFF;
+	bool usesC93 = false, usesC94 = ((flags & (S3D_VPROG_FLIPV | S3D_VPROG_PROJTEX | S3D_VPROG_LIGHTENV)) != 0);
 	uint8_t maxRelOff = 0;
 	bool hasSkin = false;
 	uint8_t skinPosAttr = 0, skinIdxAttr = 0, skinWgtAttr = 0, skinUvAttr = 0xFF;
@@ -757,29 +784,32 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	 * (3dbrew; community PICA200 notes, 6.1) warn that writing the same output register/component twice can
 	 * hang or destabilise the PICA vertex pipeline. */
 	if (!s3d_emit_mov(pp, PICA_DST_TEMP(13), 0xF, PICA_SRC_TEMP(14), PICA_SWIZZLE(0, 1, 2, 3), false) ||
-		!s3d_emit_mov(pp, PICA_DST_TEMP(13), 0x2, PICA_SRC_TEMP(14), PICA_SWIZZLE(2, 2, 2, 2), true) ||
+		!s3d_emit_mov(pp, PICA_DST_TEMP(13), (flags & S3D_VPROG_FLIPY) != 0 ? 0x6 : 0x2, PICA_SRC_TEMP(14),
+			(flags & S3D_VPROG_FLIPY) != 0 ? PICA_SWIZZLE(0, 1, 2, 3) : PICA_SWIZZLE(2, 2, 2, 2), true) ||
 		!s3d_emit_mov(pp, PICA_DST_OUTPUT(0), 0xF, PICA_SRC_TEMP(13), PICA_SWIZZLE(0, 1, 2, 3), false)) {
 		return false;
 	}
 	bool projTex = (flags & S3D_VPROG_PROJTEX) != 0;
-	bool hasTc0w = projTex || (varyMask & (1u << texVary)) != 0;
 	bool needTex1 = (flags & S3D_VPROG_TEX1) != 0;
 	bool needTex2 = (flags & S3D_VPROG_TEX2) != 0;
 	bool flipV = (flags & S3D_VPROG_FLIPV) != 0;
 	bool blurX = (flags & S3D_VPROG_BLUR_X) != 0;
 	bool blurY = (flags & S3D_VPROG_BLUR_Y) != 0;
-	bool blurOut = (blurX || blurY) && !projTex && !needTex1 && hasTc0w;
-	bool triOut = needTex2 && !projTex && !needTex1 && !flipV && !(blurX || blurY) && hasTc0w;
+	const bool shadowOut = (flags & S3D_VPROG_SHADOW) != 0 && shadowVary != 0xFF && (varyMask & (1u << texVary)) != 0;
+	bool reflectOut = (flags & S3D_VPROG_REFLECT) != 0 && !projTex && !shadowOut && !needTex1 && !needTex2 &&
+		!(blurX || blurY) && s3dNormVaryNow < 8 && s3dViewVaryNow < 8 && s3dNormVaryNow != s3dViewVaryNow &&
+		(varyMask & (1u << s3dNormVaryNow)) != 0 && (varyMask & (1u << s3dViewVaryNow)) != 0;
+	bool hasTc0w = projTex || reflectOut || (varyMask & (1u << texVary)) != 0;
+	bool blurOut = (blurX || blurY) && !projTex && !reflectOut && !needTex1 && hasTc0w;
+	bool triOut = needTex2 && !projTex && !reflectOut && !needTex1 && !flipV && !(blurX || blurY) && hasTc0w;
 	/* Output registers must be contiguous from o0: the PICA outmap packs enabled output
 	 * registers in order, so sparse o1/o3/o4/o5 would shift TC1/TC2/TC0W on the separable path. */
 	uint8_t tc0wReg = triOut ? 4u : (needTex1 ? 3u : 2u);
 	bool wantZFade = (flags & S3D_VPROG_ZFADE) != 0;
 	bool zFade = wantZFade && (varyMask & (1u << texVary)) != 0 && !hasRel;
 	uint8_t zColorReg = hasTc0w ? (uint8_t)(((blurOut || triOut) ? 4u : tc0wReg) + 1u) : 1u;
-	const bool shadowOut = (flags & S3D_VPROG_SHADOW) != 0 && shadowVary != 0xFF && (varyMask & (1u << texVary)) != 0;
-	const uint8_t wantNormVary = (uint8_t)((flags >> 17) & 7u);
-	bool litEnvOut = (flags & S3D_VPROG_LIGHTENV) != 0 && !hasRel && !shadowOut && !zFade && hasTc0w &&
-		!needTex1 && !blurOut && !triOut && (varyMask & (1u << wantNormVary)) != 0;
+	bool litEnvOut = (flags & S3D_VPROG_LIGHTENV) != 0 && !hasRel && !shadowOut && !reflectOut && !zFade && hasTc0w &&
+		!needTex1 && !blurOut && !triOut && s3dNormVaryNow < 8 && (varyMask & (1u << s3dNormVaryNow)) != 0;
 	uint8_t litEnvLqReg = 0, litEnvViewReg = 0;
 	if (litEnvOut) {
 		litEnvLqReg = (uint8_t)(zColorReg + (colVary != 0xFF ? 1u : 0u));
@@ -827,6 +857,29 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		}
 		/* every declared output is written: a real PICA200 can hang on one that is not (Azahar does not show it) */
 		if (needTex1 && !s3d_emit_mov(pp, PICA_DST_OUTPUT(2), 0xF, PICA_SRC_TEMP(15), idSwz, false)) {
+			return false;
+		}
+	} else if (reflectOut) {
+		/* Hardware cubemap reflection: R = 2 * dot(N, V) * N - V written to TC0 (xy) + TC0W (z). */
+		uint8_t nSrc = s3d_vary_temp(s3dNormVaryNow, texVary, colVary);
+		uint8_t vSrc = s3d_vary_temp(s3dViewVaryNow, texVary, colVary);
+		uint8_t idSwz = PICA_SWIZZLE(0, 1, 2, 3);
+		if (!s3d_emit_bin(pp, AGAL_DP3, PICA_DST_TEMP(12), 0x8, nSrc, idSwz, false, nSrc, idSwz, false) ||
+			!s3d_emit_un(pp, AGAL_RSQ, PICA_DST_TEMP(12), 0x8, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(1), 0xE, nSrc, idSwz, false, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_bin(pp, AGAL_DP3, PICA_DST_TEMP(12), 0x8, vSrc, idSwz, false, vSrc, idSwz, false) ||
+			!s3d_emit_un(pp, AGAL_RSQ, PICA_DST_TEMP(12), 0x8, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(2), 0xE, vSrc, idSwz, false, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_bin(pp, AGAL_DP3, PICA_DST_TEMP(12), 0x8, PICA_SRC_TEMP(1), idSwz, false, PICA_SRC_TEMP(2), idSwz, false) ||
+			!s3d_emit_bin(pp, AGAL_ADD, PICA_DST_TEMP(12), 0x8, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false,
+				PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(13), 0xE, PICA_SRC_TEMP(1), idSwz, false,
+				PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_bin(pp, AGAL_SUB, PICA_DST_TEMP(13), 0xE, PICA_SRC_TEMP(13), idSwz, false,
+				PICA_SRC_TEMP(2), idSwz, false) ||
+			!s3d_emit_mov(pp, PICA_DST_TEMP(13), 0x1, PICA_SRC_TEMP(13), PICA_SWIZZLE(2, 2, 2, 2), false) ||
+			!s3d_emit_mov(pp, PICA_DST_OUTPUT(1), 0xF, PICA_SRC_TEMP(13), idSwz, false) ||
+			!s3d_emit_mov(pp, PICA_DST_OUTPUT(tc0wReg), 0xF, PICA_SRC_TEMP(13), PICA_SWIZZLE(2, 2, 2, 2), false)) {
 			return false;
 		}
 	} else if (hasTc0w && triOut) {
@@ -918,23 +971,35 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		return false;
 	}
 	if (litEnvOut) {
-		/* Hardware fragment lighting (C3D_LightEnv): RESULT_NORMALQUAT = quaternion of the
-		 * normalized view-space normal n; RESULT_VIEW = (0,0,1,0) (no eye-space position here). */
-		uint8_t nSrc = s3d_vary_temp(wantNormVary, texVary, colVary);
+		/* Hardware fragment lighting (C3D_LightEnv): negate N, L, V together so dot(-N, -L) == dot(N, L)
+		 * and dot(-N, -H) == dot(N, H), while moving the short-arc quaternion singularity (n.z == -1)
+		 * from front-facing geometry (Away3D -Z) onto back-facing geometry (+Z). */
+		uint8_t nSrc = s3d_vary_temp(s3dNormVaryNow, texVary, colVary);
 		uint8_t idSwz = PICA_SWIZZLE(0, 1, 2, 3);
-		if (!s3d_emit_bin(pp, AGAL_DP3, PICA_DST_TEMP(2), 0x8, nSrc, idSwz, false, nSrc, idSwz, false) ||
-			!s3d_emit_un(pp, AGAL_RSQ, PICA_DST_TEMP(2), 0x8, PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
-			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(2), 0xE, nSrc, idSwz, false, PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+		if (!s3d_emit_bin(pp, AGAL_DP3, PICA_DST_TEMP(12), 0x8, nSrc, idSwz, false, nSrc, idSwz, false) ||
+			!s3d_emit_un(pp, AGAL_RSQ, PICA_DST_TEMP(12), 0x8, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(2), 0xE, nSrc, idSwz, true, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
 			!s3d_emit_mov(pp, PICA_DST_TEMP(1), 0x8, PICA_SRC_TEMP(2), PICA_SWIZZLE(1, 1, 1, 1), true) ||
 			!s3d_emit_mov(pp, PICA_DST_TEMP(1), 0x4, PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
 			!s3d_emit_mov(pp, PICA_DST_TEMP(1), 0x2, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(0, 0, 0, 0), false) ||
 			!s3d_emit_bin(pp, AGAL_ADD, PICA_DST_TEMP(1), 0x1, PICA_SRC_TEMP(2), PICA_SWIZZLE(2, 2, 2, 2), false,
 				PICA_SRC_CONSTANT(94), PICA_SWIZZLE(1, 1, 1, 1), false) ||
-			!s3d_emit_bin(pp, AGAL_DP4, PICA_DST_TEMP(2), 0x8, PICA_SRC_TEMP(1), idSwz, false, PICA_SRC_TEMP(1), idSwz, false) ||
-			!s3d_emit_un(pp, AGAL_RSQ, PICA_DST_TEMP(2), 0x8, PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+			!s3d_emit_bin(pp, AGAL_DP4, PICA_DST_TEMP(12), 0x8, PICA_SRC_TEMP(1), idSwz, false, PICA_SRC_TEMP(1), idSwz, false) ||
+			!s3d_emit_un(pp, AGAL_RSQ, PICA_DST_TEMP(12), 0x8, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
 			!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_OUTPUT(litEnvLqReg), 0xF, PICA_SRC_TEMP(1), idSwz, false,
-				PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
-			!s3d_emit_mov(pp, PICA_DST_OUTPUT(litEnvViewReg), 0xF, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(0, 0, 1, 0), false)) {
+				PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false)) {
+			return false;
+		}
+		if (s3dViewVaryNow < 8 && (varyMask & (1u << s3dViewVaryNow)) != 0) {
+			uint8_t vSrc = s3d_vary_temp(s3dViewVaryNow, texVary, colVary);
+			if (!s3d_emit_bin(pp, AGAL_DP3, PICA_DST_TEMP(12), 0x8, vSrc, idSwz, false, vSrc, idSwz, false) ||
+				!s3d_emit_un(pp, AGAL_RSQ, PICA_DST_TEMP(12), 0x8, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+				!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(2), 0xE, vSrc, idSwz, true, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+				!s3d_emit_mov(pp, PICA_DST_TEMP(2), 0x1, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(0, 0, 0, 0), false) ||
+				!s3d_emit_mov(pp, PICA_DST_OUTPUT(litEnvViewReg), 0xF, PICA_SRC_TEMP(2), idSwz, false)) {
+				return false;
+			}
+		} else if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(litEnvViewReg), 0xF, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(0, 0, 1, 0), false)) {
 			return false;
 		}
 	}
@@ -1105,6 +1170,9 @@ typedef struct {
 	bool tex2DotBlend; /* tex0 * (fc.w - dot(tex1.rgb, fc.rgb)) + tex1 via split GPU_DOT3_RGB */
 	bool projTex;
 	bool isCube;
+	bool envReflect; /* EnvMapMethod / FresnelEnvMapMethod: cube lookup by R = 2*dot(N,V)*N - V */
+	uint8_t envNormVary;
+	uint8_t envViewVary;
 	bool hasKil;
 	bool hasKilConst; /* alpha cutout: sub.w ft, alpha, fcK.x ; kil ft */
 	uint8_t kilConstReg;
@@ -1153,9 +1221,13 @@ typedef struct {
 	uint8_t litDiffuseCount;
 	uint8_t litDirReg[4]; /* fc register of each directional light's direction (dp3 <dir>, <normal>) */
 	uint8_t litNormalVary; /* AGAL varying index holding the view-space normal (0xFF none) */
+	uint8_t litViewVary;   /* AGAL varying index holding the view direction (0xFF none) */
 	uint8_t litEnvLights; /* >0: directional lights captured for the hardware LightEnv path */
 	uint8_t litSpecReg[4];
 	uint8_t litSpecCount;
+	uint8_t litSpecGlossReg;  /* fc register holding the specular Phong shininess (0xFF none) */
+	uint8_t litSpecGlossComp; /* component (0..3) of litSpecGlossReg */
+	uint8_t litSpecMatReg;    /* fc register holding material specular colour*strength rgb (0xFF none) */
 	bool hasConstMul;
 	bool hasFog; /* Away3D FogMethod tail: sub/mul/sat(v.z) then lerp(colour, fogColor, ratio) */
 	uint8_t fogColorReg; /* fc register: fog colour (rgb) */
@@ -1427,7 +1499,7 @@ static int s3d_lit_find_vary(const S3DAgalIn *ins, int upto, uint8_t type, uint8
 	}
 	for (int k = upto - 1; k >= 0; k--) {
 		const S3DAgalIn *op = &ins[k];
-		if (op->dstType == AGAL_REG_TEMP && op->dstIndex == idx) {
+		if (op->dstType == AGAL_REG_TEMP && op->dstIndex == idx && (op->dstMask & 0x7u) != 0) {
 			if (op->opcode != AGAL_MOV && op->opcode != AGAL_NRM) {
 				return -1;
 			}
@@ -1562,13 +1634,16 @@ static void s3d_detect_lit(S3DFragPlan *fp, const S3DAgalIn *ins, int n, int alb
 		return;
 	}
 	int spec[4], ns = 0;
+	int glossReg = -1, glossComp = 0;
+	int viewVary = -1;
 	for (int i = 0; i < n && ns < 4; i++) {
 		if (ins[i].opcode != AGAL_POW) {
 			continue;
 		}
-		int expReg = -1;
+		int expReg = -1, expComp = 0;
 		if (ins[i].srcType[1] == AGAL_REG_CONSTANT) {
-			expReg = ins[i].srcIndex[1]; /* pow(base, fcExponent) is a rim/Fresnel term, not specular colour */
+			expReg = ins[i].srcIndex[1]; /* pow(base, fcExponent) is a rim/Fresnel or gloss term, not specular colour */
+			expComp = (int)(ins[i].srcSwz[1] & 3u);
 		}
 		for (int j = i + 1; j < n && j <= i + 9; j++) {
 			const S3DAgalIn *op = &ins[j];
@@ -1594,6 +1669,27 @@ static void s3d_detect_lit(S3DFragPlan *fp, const S3DAgalIn *ins, int n, int alb
 				}
 				if (!dup) {
 					spec[ns++] = reg;
+				}
+				if (glossReg < 0 && expReg >= 0) {
+					glossReg = expReg;
+					glossComp = expComp;
+				}
+				if (viewVary < 0) {
+					for (int k = i - 1; k >= 0 && k >= i - 6; k--) {
+						const S3DAgalIn *ad = &ins[k];
+						if (ad->opcode == AGAL_ADD) {
+							for (int s = 0; s < 2; s++) {
+								int vv = s3d_lit_find_vary(ins, k, ad->srcType[s], ad->srcIndex[s], 3);
+								if (vv >= 0 && vv < 8 && vv != normVary) {
+									viewVary = vv;
+									break;
+								}
+							}
+							if (viewVary >= 0) {
+								break;
+							}
+						}
+					}
 				}
 			}
 			break;
@@ -1656,6 +1752,21 @@ static void s3d_detect_lit(S3DFragPlan *fp, const S3DAgalIn *ins, int n, int alb
 	for (int i = 0; i < ns; i++) {
 		fp->litSpecReg[i] = (uint8_t)spec[i];
 	}
+	fp->litSpecGlossReg = glossReg >= 0 ? (uint8_t)glossReg : 0xFFu;
+	fp->litSpecGlossComp = (uint8_t)(glossComp & 3);
+	fp->litSpecMatReg = 0xFFu;
+	if (glossReg >= 0) {
+		for (int i = 0; i < n; i++) {
+			const S3DAgalIn *op = &ins[i];
+			if (op->opcode == AGAL_MUL && (op->dstMask & 0x7u) == 0x7u &&
+				((op->srcType[0] == AGAL_REG_CONSTANT && (int)op->srcIndex[0] == glossReg) ||
+				 (op->srcType[1] == AGAL_REG_CONSTANT && (int)op->srcIndex[1] == glossReg))) {
+				fp->litSpecMatReg = (uint8_t)glossReg;
+				break;
+			}
+		}
+	}
+	fp->litViewVary = (viewVary >= 0 && viewVary < 8) ? (uint8_t)viewVary : 0xFFu;
 	if (normVary >= 0 && normVary < 8 && nd > 0) {
 		bool dirsOk = true;
 		for (int i = 0; i < nd; i++) {
@@ -2801,6 +2912,12 @@ static void s3d_detect_fog(S3DFragPlan *fp, const S3DAgalIn *ins, int n)
 static void s3d_analyze_fsh(As3Bytes *bytes, S3DFragPlan *fp)
 {
 	memset(fp, 0, sizeof *fp);
+	fp->litNormalVary = 0xFFu;
+	fp->litViewVary = 0xFFu;
+	fp->litSpecGlossReg = 0xFFu;
+	fp->litSpecMatReg = 0xFFu;
+	fp->envNormVary = 0xFFu;
+	fp->envViewVary = 0xFFu;
 	if (bytes == NULL || bytes->data == NULL || bytes->length < 7) {
 		return;
 	}
@@ -3027,9 +3144,42 @@ static void s3d_analyze_fsh(As3Bytes *bytes, S3DFragPlan *fp)
 		fp->sampFlags = in->sampFlags;
 		fp->isCube = (((in->sampFlags >> 12) & 0xFu) == 1u);
 		if (fp->isCube && in->srcType[0] == AGAL_REG_TEMP) {
-			/* ADAPTATION: non-skybox cubemap lookup (e.g. EnvMapMethod reflection vector in a temp reg)
-			 * maps cleanly to projective 2D reflection UV on PICA200's fixed-function pipeline. */
-			fp->projTex = true;
+			/* Detect Away3D EnvMapMethod / FresnelEnvMapMethod reflection vector:
+			 *   dp3 t.w, viewDir, normal ; add t.w, t.w, t.w ; mul t.xyz, normal, t.w
+			 *   sub t.xyz, t, viewDir (or sub t, viewDir, t ; neg t) ; tex t, t, fs <cube>
+			 * When both varyings trace cleanly, compute R = 2*dot(N,V)*N - V in the vertex shader
+			 * and sample the hardware cubemap (S3DRttCube / GPU_TEX_CUBE_MAP) directly. */
+			uint8_t tIdx = in->srcIndex[0];
+			int k = pick - 1;
+			if (k >= 0 && ins[k].opcode == AGAL_NEG && ins[k].dstType == AGAL_REG_TEMP && ins[k].dstIndex == tIdx) {
+				k--;
+			}
+			bool foundRefl = false;
+			if (k >= 3 && ins[k].opcode == AGAL_SUB && ins[k].dstType == AGAL_REG_TEMP && ins[k].dstIndex == tIdx &&
+				ins[k - 1].opcode == AGAL_MUL && ins[k - 1].dstType == AGAL_REG_TEMP && ins[k - 1].dstIndex == tIdx) {
+				const S3DAgalIn *subOp = &ins[k];
+				const S3DAgalIn *mulOp = &ins[k - 1];
+				int vSlot = (subOp->srcType[0] == AGAL_REG_TEMP && subOp->srcIndex[0] == tIdx) ? 1 :
+					(subOp->srcType[1] == AGAL_REG_TEMP && subOp->srcIndex[1] == tIdx) ? 0 : -1;
+				int nSlot = (mulOp->srcType[0] == AGAL_REG_TEMP && mulOp->srcIndex[0] == tIdx) ? 1 :
+					(mulOp->srcType[1] == AGAL_REG_TEMP && mulOp->srcIndex[1] == tIdx) ? 0 : -1;
+				if (vSlot >= 0 && nSlot >= 0) {
+					int nVary = s3d_lit_find_vary(ins, k - 1, mulOp->srcType[nSlot], mulOp->srcIndex[nSlot], 4);
+					int vVary = s3d_lit_find_vary(ins, k, subOp->srcType[vSlot], subOp->srcIndex[vSlot], 4);
+					if (nVary >= 0 && nVary < 8 && vVary >= 0 && vVary < 8 && nVary != vVary) {
+						fp->envReflect = true;
+						fp->envNormVary = (uint8_t)nVary;
+						fp->envViewVary = (uint8_t)vVary;
+						fp->hasConstMul = false;
+						foundRefl = true;
+					}
+				}
+			}
+			if (!foundRefl) {
+				/* ADAPTATION: non-skybox cubemap lookup whose normal/view cannot be traced to varyings
+				 * (e.g. tangent-space normal-mapped reflection) falls back to projective 2D reflection UV. */
+				fp->projTex = true;
+			}
 		} else if (!fp->isCube && in->srcType[0] == AGAL_REG_TEMP) {
 			/* Detect projective screen-space texture lookup (e.g. PlanarReflectionMethod):
 			 *   div ft, vProj, vProj.w ; mul ; add ; tex ft, ft, fs */
@@ -4211,9 +4361,12 @@ typedef struct {
 	uint8_t litEnvLights;
 	float litEnvDir[4][4]; /* directional light direction (xyz, w=0) captured from fragment constants */
 	float litEnvCol[4][4]; /* directional light diffuse colour */
+	float litEnvSpec[4][4]; /* directional light specular colour */
+	float litEnvGloss;     /* Phong shininess captured from AGAL pow exponent */
 	bool procTex;       /* untextured fs3 draw: sample the procedural noise texture (C3D_ProcTex) */
 	bool procTex2;      /* dual-texture multiply albedo * untextured fs3 noise (C3D_ProcTex) */
 	int8_t cubeRtt;     /* >=0: cube-map draw sampling S3DRttCube */
+	bool cubeFlipY;     /* drawn into S3DRttCube face with S3D_VPROG_FLIPY */
 	bool fog;           /* this draw's shader had the FogMethod tail */
 	float fogColor[4];  /* fc fog colour (rgb used) */
 	float fogMin, fogInvRange;
@@ -4276,14 +4429,19 @@ static bool s3d_cmd_reserve(int extra)
 static float s3dLastVConst[S3D_MAX_CONST * 4];
 static uint8_t s3dLastVValid[S3D_MAX_CONST];
 static S3DRtt s3dRtts[S3D_MAX_RTT];
+static bool s3dTargetFailed[2];
 
 /* Direct cube RTT: six RTT slot passes rendered into the six faces of one C3D_Tex cube through
  * C3D_RenderTargetCreateFromTex (each face gets its own depth target). */
 #define S3D_MAX_CUBE_RTT 2
 typedef struct {
 	bool used;
+	int reqSide;
 	int side;
 	int8_t slot[6];
+	uint8_t initedMask;
+	uint8_t rrCursor;
+	uint32_t rrFrame;
 	uint32_t lastFrame;
 	C3D_Tex tex;
 	C3D_TexCube cube;
@@ -4299,7 +4457,7 @@ static int8_t s3d_cube_rtt_for(const int8_t slots[6], int side)
 {
 	for (int g = 0; g < S3D_MAX_CUBE_RTT; g++) {
 		S3DRttCube *cq = &s3dCubeRtts[g];
-		if (cq->used && cq->side == side && memcmp(cq->slot, slots, 6) == 0) {
+		if (cq->used && cq->reqSide == side && memcmp(cq->slot, slots, 6) == 0) {
 			cq->lastFrame = ++s3dCubeFrame;
 			return (int8_t)g;
 		}
@@ -4329,13 +4487,36 @@ static int8_t s3d_cube_rtt_for(const int8_t slots[6], int side)
 		C3D_TexDelete(&cq->tex);
 		memset(cq, 0, sizeof *cq);
 	}
-	C3D_TexInitParams prm = {(u16)side, (u16)side, 0, GPU_RGBA8, GPU_TEX_CUBE_MAP, true}; /* VRAM: C3D_RenderTargetCreateFromTex requires it */
+	/* Release the 6 individual 2D RTT targets before allocating the unified VRAM cubemap so
+	 * VRAM is not double-allocated (reclaims ~2.3 MB for 256x256 cubes, keeping stereo eye 1 alive). */
+	for (int f = 0; f < 6; f++) {
+		int r = slots[f];
+		if (r >= 0 && r < S3D_MAX_RTT && s3dRtts[r].rt != NULL) {
+			C3D_RenderTargetDelete(s3dRtts[r].rt);
+			s3dRtts[r].rt = NULL;
+			C3D_TexDelete(&s3dRtts[r].tex);
+			memset(&s3dRtts[r].tex, 0, sizeof s3dRtts[r].tex);
+			s3dRtts[r].texW = 0;
+			s3dRtts[r].texH = 0;
+			s3dRtts[r].depth = false;
+			s3dRtts[r].depthStencil = false;
+		}
+	}
+	/* Re-allow stereo right-eye allocation now that the 6 individual 2D RTT targets were freed. */
+	s3dTargetFailed[1] = false;
+	int allocSide = side;
+	/* Reserve headroom for the second stereo target (512 KB) when choosing cube face resolution. */
+	size_t needBytes = (size_t)allocSide * (size_t)allocSide * 26u + 512u * 1024u;
+	if (allocSide > 128 && !Gpu3ds_vramRoom(needBytes)) {
+		allocSide = 128;
+	}
+	C3D_TexInitParams prm = {(u16)allocSide, (u16)allocSide, 0, GPU_RGBA8, GPU_TEX_CUBE_MAP, true}; /* VRAM: C3D_FrameBufTex requires it */
 	if (!C3D_TexInitWithParams(&cq->tex, &cq->cube, prm)) {
 		return -1;
 	}
 	/* One shared depth buffer: faces are rendered one after another, never at the same time.
 	 * (C3D_RenderTargetCreateFromTex rejects cube C3D_Tex because tex->data is NULL for cubes.) */
-	cq->depthBuf = vramAlloc(C3D_CalcDepthBufSize((u32)side, (u32)side, GPU_RB_DEPTH16));
+	cq->depthBuf = vramAlloc(C3D_CalcDepthBufSize((u32)allocSide, (u32)allocSide, GPU_RB_DEPTH16));
 	if (cq->depthBuf == NULL) {
 		C3D_TexDelete(&cq->tex);
 		memset(cq, 0, sizeof *cq);
@@ -4347,7 +4528,11 @@ static int8_t s3d_cube_rtt_for(const int8_t slots[6], int side)
 		C3D_FrameBufDepth(&cq->faceFb[f], cq->depthBuf, GPU_RB_DEPTH16);
 	}
 	cq->used = true;
-	cq->side = side;
+	cq->reqSide = side;
+	cq->side = allocSide;
+	cq->initedMask = 0;
+	cq->rrCursor = 0;
+	cq->rrFrame = 0;
 	memcpy(cq->slot, slots, 6);
 	cq->lastFrame = ++s3dCubeFrame;
 	for (int f = 0; f < 6; f++) {
@@ -4361,7 +4546,6 @@ static int s3dBackW, s3dBackH;
 static C3D_Tex s3dTargetTex[2];
 static C3D_RenderTarget *s3dTarget[2];
 static int s3dVpW, s3dVpH;
-static bool s3dTargetFailed[2];
 static float s3dPresentX, s3dPresentY;
 static int s3dPresentW, s3dPresentH;
 static bool s3dPresentVisible = true;
@@ -4708,11 +4892,13 @@ static bool s3d_hw_clear(BitmapData *target, BitmapData *depthTarget, BitmapData
 			return false;
 		}
 		rtIdx = (int8_t)r;
-		if ((mask & AGAL_CLEAR_STENCIL) != 0 && !s3d_rtt_enable_stencil(r)) {
-			return true; /* no stencil-capable target: skip this clear cleanly */
-		}
-		if ((mask & AGAL_CLEAR_DEPTH) != 0) {
-			s3d_rtt_enable_depth(r);
+		if (s3dSlotCube[r] < 0) {
+			if ((mask & AGAL_CLEAR_STENCIL) != 0 && !s3d_rtt_enable_stencil(r)) {
+				return true; /* no stencil-capable target: skip this clear cleanly */
+			}
+			if ((mask & AGAL_CLEAR_DEPTH) != 0) {
+				s3d_rtt_enable_depth(r);
+			}
 		}
 	} else {
 		if (!s3d_ensure_target(target->width, target->height)) {
@@ -4742,6 +4928,8 @@ static bool s3d_hw_clear(BitmapData *target, BitmapData *depthTarget, BitmapData
 	c->rtIdx = rtIdx;
 	c->rttTex[0] = -1;
 	c->rttTex[1] = -1;
+	c->shadowRtt = -1;
+	c->cubeRtt = -1;
 	uint32_t r = (uint32_t)(red < 0 ? 0 : red > 1 ? 255 : red * 255.0 + 0.5);
 	uint32_t g = (uint32_t)(green < 0 ? 0 : green > 1 ? 255 : green * 255.0 + 0.5);
 	uint32_t b = (uint32_t)(blue < 0 ? 0 : blue > 1 ? 255 : blue * 255.0 + 0.5);
@@ -4981,6 +5169,8 @@ static bool s3d_try_queue_skybox_2d(BitmapData *target, S3DVProg *vp,
 		c->rtIdx = -1;
 		c->rttTex[0] = -1;
 		c->rttTex[1] = -1;
+		c->shadowRtt = -1;
+		c->cubeRtt = -1;
 		c->vprog = vp2d;
 		s3d_cmd_fill_stencil(c);
 		c->tex = tex;
@@ -5340,13 +5530,15 @@ static bool s3d_try_skin_draw(S3DVProg *vp, int8_t rtIdx, const S3DFragPlan *pre
 	c->rtIdx = rtIdx;
 	c->rttTex[0] = -1;
 	c->rttTex[1] = -1;
+	c->shadowRtt = -1;
+	c->cubeRtt = -1;
 	s3d_cmd_fill_stencil(c);
 	c->vprog = vpSkin;
 	c->ibo = ibo;
 	c->idxCount = idxCount;
 	c->blendSrc = blendSource;
 	c->blendDst = blendDestination;
-	c->cullFace = cullFace;
+	c->cullFace = cullFace; /* The skin vertex program does not use S3D_VPROG_FLIPY. */
 	c->depthMask = depthMask;
 	c->depthCompare = depthCompare;
 	c->colorMask = colorMask;
@@ -5440,11 +5632,13 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 			return false;
 		}
 		rtIdx = (int8_t)r;
-		if (s3d_rec_stencil_active() && !s3d_rtt_enable_stencil(r)) {
-			return true; /* no stencil-capable target: skip this draw cleanly */
-		}
-		if (depthMask || depthCompare != AGAL_CMP_ALWAYS) {
-			s3d_rtt_enable_depth(r);
+		if (s3dSlotCube[r] < 0) {
+			if (s3d_rec_stencil_active() && !s3d_rtt_enable_stencil(r)) {
+				return true; /* no stencil-capable target: skip this draw cleanly */
+			}
+			if (depthMask || depthCompare != AGAL_CMP_ALWAYS) {
+				s3d_rtt_enable_depth(r);
+			}
 		}
 	} else {
 		if (!s3d_ensure_target(target->width, target->height)) {
@@ -5507,6 +5701,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 			}
 		}
 	}
+	bool cubeFlipY = (rtIdx >= 0 && s3dSlotCube[rtIdx] >= 0);
 	bool litEnvOk = prePlan.litApprox && !prePlan.litShadowMap && prePlan.hasTex && !prePlan.hasTex2 &&
 		!prePlan.projTex && !prePlan.isCube && !prePlan.blurApprox && !prePlan.terrainSplat &&
 		prePlan.litEnvLights >= 1 && prePlan.litEnvLights <= 4;
@@ -5518,7 +5713,11 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		(prePlan.vcolor ? S3D_VPROG_COLOR | (uint32_t)prePlan.vcolorVary << 8 : 0) |
 		((prePlan.zfade || prePlan.depthPack) ? S3D_VPROG_ZFADE : 0) |
 		((prePlan.litShadowMap && prePlan.shadowVary > 0) ? (S3D_VPROG_SHADOW | ((uint32_t)(prePlan.shadowVary - 1) << 12)) : 0) |
-		(litEnvOk ? (S3D_VPROG_LIGHTENV | ((uint32_t)(prePlan.litNormalVary & 7u) << 17)) : 0));
+		(litEnvOk ? (S3D_VPROG_LIGHTENV | ((uint32_t)(prePlan.litNormalVary & 7u) << 17) |
+			(prePlan.litViewVary < 8 ? (S3D_VPROG_VIEWVARY | ((uint32_t)(prePlan.litViewVary & 7u) << 22)) : 0u)) : 0u) |
+		(prePlan.envReflect ? (S3D_VPROG_REFLECT | ((uint32_t)(prePlan.envNormVary & 7u) << 17) |
+			S3D_VPROG_VIEWVARY | ((uint32_t)(prePlan.envViewVary & 7u) << 22)) : 0u) |
+		(cubeFlipY ? S3D_VPROG_FLIPY : 0u));
 	S3DVProg *vp = s3d_get_vprog(vertexProgram, prePlan.texVary, vpFlags);
 	if (vp == NULL) {
 		if (rtIdx >= 0) {
@@ -5583,7 +5782,8 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 	c->idxCount = idxCount;
 	c->blendSrc = blendSource;
 	c->blendDst = blendDestination;
-	c->cullFace = cullFace;
+	c->cullFace = (cubeFlipY && cullFace != 0) ? (cullFace == 1 ? 2 : 1) : cullFace;
+	c->cubeFlipY = cubeFlipY;
 	c->depthMask = depthMask;
 	c->depthCompare = depthCompare;
 	c->colorMask = colorMask;
@@ -5799,6 +5999,40 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 			if (hwLit) {
 				c->litEnv = true;
 				c->litEnvLights = (uint8_t)nlit;
+				float matSpec[3] = {1.0f, 1.0f, 1.0f};
+				if (c->fplan.litSpecMatReg != 0xFFu) {
+					int ma = (int)c->fplan.litSpecMatReg * 4;
+					if (ma >= 0 && ma + 2 < 64 * 4 && ma + 2 < (int)fragmentConstants->length) {
+						for (int k = 0; k < 3; k++) {
+							float mv = s3d_list_f(fragmentConstants, (uint32_t)(ma + k));
+							matSpec[k] = mv < 0.0f ? 0.0f : mv > 1.0f ? 1.0f : mv;
+						}
+					}
+				}
+				for (int i = 0; i < nlit; i++) {
+					int sIdx = i < (int)c->fplan.litSpecCount ? i : ((int)c->fplan.litSpecCount > 0 ? 0 : -1);
+					int sa = sIdx >= 0 ? (int)c->fplan.litSpecReg[sIdx] * 4 : -1;
+					if (sa >= 0 && sa + 2 < 64 * 4 && sa + 2 < (int)fragmentConstants->length) {
+						for (int k = 0; k < 3; k++) {
+							float sv = s3d_list_f(fragmentConstants, (uint32_t)(sa + k)) * matSpec[k];
+							c->litEnvSpec[i][k] = sv < 0.0f ? 0.0f : sv > 1.0f ? 1.0f : sv;
+						}
+					} else {
+						c->litEnvSpec[i][0] = c->litEnvSpec[i][1] = c->litEnvSpec[i][2] = 0.0f;
+					}
+					c->litEnvSpec[i][3] = 1.0f;
+				}
+				float gl = 32.0f;
+				if (c->fplan.litSpecGlossReg != 0xFFu) {
+					int ga = (int)c->fplan.litSpecGlossReg * 4 + (int)c->fplan.litSpecGlossComp;
+					if (ga >= 0 && ga < 64 * 4 && ga < (int)fragmentConstants->length) {
+						float gv = s3d_list_f(fragmentConstants, (uint32_t)ga);
+						if (gv >= 1.0f && gv <= 256.0f) {
+							gl = gv;
+						}
+					}
+				}
+				c->litEnvGloss = gl;
 			}
 		}
 		int ambAt = (int)c->fplan.litAmbientReg * 4;
@@ -6222,7 +6456,8 @@ static void s3d_fog_apply(const S3DCmd *c)
 
 static C3D_LightEnv s3dLitEnv;
 static C3D_Light s3dLitLights[4];
-static C3D_LightLut s3dLitDiffLut;
+static C3D_LightLut s3dLitSpecLuts[4];
+static int s3dLitSpecBucket = -1;
 static bool s3dLitEnvInit;
 
 static void s3d_lit_env_apply(const S3DCmd *c)
@@ -6232,32 +6467,32 @@ static void s3d_lit_env_apply(const S3DCmd *c)
 		return;
 	}
 	if (!s3dLitEnvInit) {
+		static const float glossBuckets[4] = {5.0f, 16.0f, 32.0f, 64.0f};
 		C3D_LightEnvInit(&s3dLitEnv);
 		for (int i = 0; i < 4; i++) {
 			C3D_LightInit(&s3dLitLights[i], &s3dLitEnv);
 			C3D_LightEnable(&s3dLitLights[i], false);
+			LightLut_Phong(&s3dLitSpecLuts[i], glossBuckets[i]);
 		}
-		C3D_LightEnvBumpMode(&s3dLitEnv, GPU_BUMP_NOT_USED);
 		C3D_LightEnvAmbient(&s3dLitEnv, 0.0f, 0.0f, 0.0f);
-		{
-			float dl[512];
-			for (int i = 0; i < 256; i++) {
-				dl[i] = (float)i / 255.0f; /* identity N.L ramp */
-				dl[i + 256] = 0.0f;
-			}
-			LightLut_FromArray(&s3dLitDiffLut, dl);
-			C3D_LightEnvLut(&s3dLitEnv, GPU_LUT_D0, GPU_LUTINPUT_LN, false, &s3dLitDiffLut);
-		}
+		C3D_LightEnvClampHighlights(&s3dLitEnv, true);
 		static const C3D_Material mtl = {
 			{0.0f, 0.0f, 0.0f}, /* ambient (added by TEV as the fc0 constant) */
 			{1.0f, 1.0f, 1.0f}, /* diffuse */
-			{0.0f, 0.0f, 0.0f}, /* specular0 */
+			{1.0f, 1.0f, 1.0f}, /* specular0 (modulated per light by C3D_LightSpecular0 + GPU_LUT_D0) */
 			{0.0f, 0.0f, 0.0f}, /* specular1 */
 			{0.0f, 0.0f, 0.0f}, /* emission */
 		};
 		C3D_LightEnvMaterial(&s3dLitEnv, &mtl);
 		s3dLitEnvInit = true;
 	}
+	int bucket = c->litEnvGloss < 12.0f ? 0 : c->litEnvGloss < 24.0f ? 1 : c->litEnvGloss < 48.0f ? 2 : 3;
+	if (bucket != s3dLitSpecBucket) {
+		C3D_LightEnvLut(&s3dLitEnv, GPU_LUT_D0, GPU_LUTINPUT_NH, false, &s3dLitSpecLuts[bucket]);
+		s3dLitSpecBucket = bucket;
+	}
+	/* Re-assert bump mode before bind so citro3d marks the shared LightEnv registers dirty. */
+	C3D_LightEnvBumpMode(&s3dLitEnv, GPU_BUMP_NOT_USED);
 	C3D_LightEnvBind(&s3dLitEnv);
 	int nl = (int)c->litEnvLights;
 	if (nl < 1) {
@@ -6272,7 +6507,9 @@ static void s3d_lit_env_apply(const S3DCmd *c)
 			C3D_LightEnable(l, true);
 			C3D_FVec dir = FVec4_New(-c->litEnvDir[i][0], -c->litEnvDir[i][1], -c->litEnvDir[i][2], 0.0f);
 			C3D_LightPosition(l, &dir);
-			C3D_LightColor(l, c->litEnvCol[i][0], c->litEnvCol[i][1], c->litEnvCol[i][2]);
+			C3D_LightDiffuse(l, c->litEnvCol[i][0], c->litEnvCol[i][1], c->litEnvCol[i][2]);
+			C3D_LightSpecular0(l, c->litEnvSpec[i][0], c->litEnvSpec[i][1], c->litEnvSpec[i][2]);
+			C3D_LightSpecular1(l, 0.0f, 0.0f, 0.0f);
 			C3D_LightAmbient(l, 0.0f, 0.0f, 0.0f);
 		} else {
 			C3D_LightEnable(l, false);
@@ -7072,8 +7309,10 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 				continue;
 			}
 			if (c->litEnv) {
-				/* Hardware fragment lighting: GPU_FRAGMENT_PRIMARY_COLOR = sum(diffuse * N.L) from C3D_LightEnv.
-				 * stage 0: lighting + ambient constant (fc0); stage 1: * albedo; stage 2: + spec tint (fc1). */
+				/* Hardware fragment lighting: GPU_FRAGMENT_PRIMARY_COLOR = sum(diffuse * N.L),
+				 * GPU_FRAGMENT_SECONDARY_COLOR = sum(specular0 * D0(N.H)) from C3D_LightEnv.
+				 * stage 0: lighting + ambient constant (fc0); stage 1: * albedo;
+				 * stage 2: + hardware Blinn-Phong specular (GPU_FRAGMENT_SECONDARY_COLOR). */
 				C3D_TexEnvColor(env0, s3d_pack_rgba(c->fconst0));
 				C3D_TexEnvSrc(env0, C3D_RGB, GPU_FRAGMENT_PRIMARY_COLOR, GPU_CONSTANT, 0);
 				C3D_TexEnvFunc(env0, C3D_RGB, GPU_ADD);
@@ -7086,8 +7325,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 				C3D_TexEnvFunc(envL, C3D_Alpha, GPU_REPLACE);
 				if (c->fplan.litApprox && c->fplan.litAdd) {
 					C3D_TexEnv *envS = C3D_GetTexEnv(2);
-					C3D_TexEnvColor(envS, s3d_pack_rgba(c->fconst1));
-					C3D_TexEnvSrc(envS, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, 0);
+					C3D_TexEnvSrc(envS, C3D_RGB, GPU_PREVIOUS, GPU_FRAGMENT_SECONDARY_COLOR, 0);
 					C3D_TexEnvFunc(envS, C3D_RGB, GPU_ADD);
 					C3D_TexEnvSrc(envS, C3D_Alpha, GPU_PREVIOUS, 0, 0);
 					C3D_TexEnvFunc(envS, C3D_Alpha, GPU_REPLACE);
@@ -7177,23 +7415,53 @@ static void s3d_replay_lower(void)
 	s3dLowerDrawn = true;
 }
 
-/* Renders every sampled/shadow RTT pass in command order. Non-shadow RTTs receive the eye offset and
+/* Renders every sampled/shadow RTT pass in command order. Non-shadow 2D RTTs receive the eye offset and
  * zConv of the stereo eye that is about to sample them (the same VRAM target holds the left picture for
- * the left eye and the right picture for the right eye); shadow maps stay light-space, eye independent. */
-static void s3d_replay_rtts(float eyeOffset, float zConv)
+ * the left eye and the right picture for the right eye); shadow maps and reflection cubemaps are world-
+ * or light-space (eye independent), so they skip the second eye and cubemaps round-robin 2 faces/frame
+ * once all 6 faces have been initialised. */
+static void s3d_replay_rtts(float eyeOffset, float zConv, bool isSecondEye)
 {
 	bool rttDone[S3D_MAX_RTT] = {false};
+	bool cubeAdvanced[S3D_MAX_CUBE_RTT] = {false};
 	for (int i = 0; i < s3dCmdCount; i++) {
 		int r = s3d_cmd_at(i)->rtIdx;
 		if (r >= 0 && !rttDone[r] && s3dRtts[r].used && (s3dRtts[r].sampled || s3dRtts[r].shadow)) {
 			rttDone[r] = true;
-			float ex = s3dRtts[r].shadow ? 0.0f : eyeOffset;
-			float zx = s3dRtts[r].shadow ? 0.0f : zConv;
+			if (isSecondEye && (s3dRtts[r].shadow || s3dSlotCube[r] >= 0)) {
+				continue;
+			}
+			float ex = (s3dRtts[r].shadow || s3dSlotCube[r] >= 0) ? 0.0f : eyeOffset;
+			float zx = (s3dRtts[r].shadow || s3dSlotCube[r] >= 0) ? 0.0f : zConv;
 			if (s3dSlotCube[r] >= 0) {
 				int g = s3dSlotCube[r], f = s3dSlotFace[r];
 				S3DRttCube *cq = (g >= 0 && g < S3D_MAX_CUBE_RTT) ? &s3dCubeRtts[g] : NULL;
 				if (cq != NULL && cq->used && f >= 0 && f < 6) {
-					s3d_replay_target(&cq->faceFb[f], cq->side, cq->side, (int8_t)r, ex, zx, NULL);
+					bool needFace = ((cq->initedMask & (1u << f)) == 0);
+					if (!needFace) {
+						if (!cubeAdvanced[g] && cq->rrFrame != renderFrame) {
+							cq->rrCursor = (uint8_t)((cq->rrCursor + 2u) % 6u);
+							cq->rrFrame = renderFrame;
+							cubeAdvanced[g] = true;
+						}
+						uint8_t f0 = cq->rrCursor;
+						uint8_t f1 = (uint8_t)((f0 + 1u) % 6u);
+						needFace = ((uint8_t)f == f0 || (uint8_t)f == f1);
+					}
+					if (needFace) {
+						bool hasUnflipped = false;
+						for (int j = 0; j < s3dCmdCount; j++) {
+							const S3DCmd *fc = s3d_cmd_at(j);
+							if (fc->rtIdx == r && !fc->isClear && !fc->cubeFlipY) {
+								hasUnflipped = true;
+								break;
+							}
+						}
+						s3d_replay_target(&cq->faceFb[f], cq->side, cq->side, (int8_t)r, ex, zx, NULL);
+						if (!hasUnflipped) {
+							cq->initedMask |= (uint8_t)(1u << f);
+						}
+					}
 				}
 			} else if (s3d_ensure_rtt_vram(r)) {
 				s3d_replay_target(&s3dRtts[r].rt->frameBuf, s3dRtts[r].texW, s3dRtts[r].texH, (int8_t)r, ex, zx, NULL);
@@ -7277,12 +7545,12 @@ static void s3d_replay_frame(void)
 			stereoRttNoted = true;
 			pica_note("Stage3D PICA: stereo RTT passes replayed per eye (left/right eye offset %.3f)", sep);
 		}
-		s3d_replay_rtts(-sep, zConv);
+		s3d_replay_rtts(-sep, zConv, false);
 		s3d_replay_eye(0, -sep, zConv);
-		s3d_replay_rtts(sep, zConv);
+		s3d_replay_rtts(sep, zConv, true);
 		s3d_replay_eye(1, sep, zConv);
 	} else {
-		s3d_replay_rtts(0.0f, 0.0f);
+		s3d_replay_rtts(0.0f, 0.0f, false);
 		s3d_replay_eye(0, 0.0f, 0.0f);
 	}
 	s3dRightDrawn = stereoOn;

@@ -783,6 +783,9 @@ yolu gerçek 3DS donanımı gerektirir. (Bu yüzden Gas'a kadar bump gibi ertele
 - PICA200 sabit işlevli donanım olduğundan 400×240 3DS ekranında gözle ayırt edilemeyecek kadar yakın kalite gerçekçidir; ancak piksel-birebir %100 aynılık (örn. 2048×2048 çok örnekli PCF gölge, HDR float kırpması, keyfî piksel döngüleri) her sahnede aynı hızda mümkün değildir.
 - Aşama 1 ve mevcut GC/UI/`RegExp`/ASCII iyileştirmeleri tüm Flash oyunlarına (2D + 3D + AVM1); Stage3D/Cube/RTT/LightEnv işleri tüm Stage3D oyunlarına (Away3D, Starling vb.) yarar.
 - Yukarıdaki performans sayıları Azahar 2126.2 ölçümleridir; gerçek 3DS donanımı ve PC yazılım referansının eksikleri (stencil, çoklu bağlam, sezgisel çizim atlamaları) ayrı doğrulama gerektirir.
+- **Hedef bellek / konsol sınıfı:** Konsol rastgele 64 MB bölgeye düşebildiği için (`AGENTS.md` 6.2 adım 8) gerçek cihaza gitmeden önce `PORT_CFLAGS=-DPORT_SIM_LEFT_KB=56328` / `azahar_farm.py --mode 64` ile 64 MB sınırı (ve Old 3DS vs. New 3DS farkı) test edilmelidir.
+- **`dispose()` ve sahne geçişi sızıntı denetimi:** `Texture.dispose()`, `VertexBuffer3D.dispose()`, `IndexBuffer3D.dispose()`, `Program3D.dispose()` çağrılarının `s3dTexCache` / `s3dBufs` / `s3dVProgs` / `s3dRtts` içindeki VRAM ve linear belleği sızdırmadan serbest bıraktığı çok-sahnelli oyunlar (Starling vb.) için doğrulanmalıdır.
+- **Ekran oranı (`400×240`) ve etkileşimli kontroller:** Away3D örnekleri `550×400` / `800×600` oranında ve fare/sürükleme odaklıdır; gerçek oynanış ve çoklu sahne için alt ekran dokunmatik + Circle Pad eşlemesi ayrıca doğrulanır.
 
 ---
 
