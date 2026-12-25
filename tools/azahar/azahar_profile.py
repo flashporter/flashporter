@@ -17,6 +17,7 @@ import argparse
 import bisect
 import collections
 import json
+import re
 import os
 import socket
 import subprocess
@@ -130,6 +131,8 @@ def main():
     ap.add_argument("--script", help="autotest script (default: the game's play script)")
     ap.add_argument("--skip", type=float, default=20)
     ap.add_argument("--seconds", type=float, default=30)
+    ap.add_argument("--frames", metavar="FROM-TO", help="instead of --skip and --seconds: while the game is between these frames (runtime.log"
+                    " tells its frame about once in 60)")
     ap.add_argument("--rate", type=float, default=100, help="samples a second")
     ap.add_argument("--port", type=int, default=24689)
     ap.add_argument("--top", type=int, default=40)
@@ -137,6 +140,9 @@ def main():
                     " abort, breakpoint) and print where, with the return addresses found on the stack")
     ap.add_argument("--lines", metavar="FUNCTION", help="also: the source lines of this function where the samples were")
     a = ap.parse_args()
+    first, last = (int(v) for v in a.frames.split("-")) if a.frames else (0, 0)
+    if a.frames:
+        a.skip, a.seconds = 540, 300
     if a.game:
         game = Path(a.game).resolve()
         cfg = json.loads((game / "port.json").read_text())
@@ -167,6 +173,21 @@ def main():
         cmd += ["-Azahar", os.path.expandvars(cfg["azahar_exe"])]
     if script is not None:
         cmd += ["-ScriptFile", str(script)]
+    log = Path(sd_root) / "3ds" / data_dir / "runtime.log"
+    started = time.time()
+
+    def frame_now():
+        """the last frame that this run's log tells of"""
+        try:
+            if log.stat().st_mtime < started:
+                return 0
+            with open(log, "rb") as f:
+                f.seek(max(0, log.stat().st_size - 20000))
+                seen = re.findall(rb"^(?:frames| *slow frame) (\d+)", f.read(), re.M)
+        except OSError:
+            return 0
+        return max(map(int, seen)) if seen else 0
+
     shot_log = ENG / "out" / "azahar_profile_shot.log"
     shot_log.parent.mkdir(parents=True, exist_ok=True)
     with open(shot_log, "w", encoding="utf-8") as out:
@@ -205,13 +226,17 @@ def main():
                     shown += 1
             g.send("D")
             return
-        time.sleep(a.skip)
+        waited = time.time() + a.skip
+        while time.time() < waited and (not a.frames or frame_now() < first):
+            time.sleep(0.2 if a.frames else max(0, waited - time.time()))
         self_count = collections.Counter()
         pair_count = collections.Counter()
         places = collections.Counter()
         n = 0
         end = time.time() + a.seconds
         while time.time() < end:
+            if a.frames and n % 20 == 0 and frame_now() >= last:
+                break
             time.sleep(1.0 / a.rate)
             g.interrupt()
             regs = g.send("g")

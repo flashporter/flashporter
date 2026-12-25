@@ -369,7 +369,6 @@ def later(script, frames, to):
     return to
 
 
-FILM_NEAR = 0.05  # a picture that differs less is of the same frame
 FILM_SKIPS = 250  # more frames of ours than the last picture of Flash
 
 
@@ -406,36 +405,69 @@ def follow(theirs, ours, start):
     return found
 
 
-def moved(pairs, most=10):
-    """(right, down): how far theirs lies from ours in [(theirs, ours)], the same for all of them (a recording whose window was larger
-    than the stage: 8 rows down). What most of the pictures say; (0, 0) when they do not agree"""
-    import numpy as np
-    from collections import Counter
-    votes = Counter()
-    for a, b in pairs:
-        a, b = (np.asarray(p.convert("L"), dtype=np.int16) for p in (a, b))
-        if a.shape != b.shape or a.std() < 8:
-            continue
-        inner = a[most:-most, most:-most]
-        off = {(x, y): float(np.abs(inner - b[most - y:b.shape[0] - most - y, most - x:b.shape[1] - most - x]).mean())
-               for x in range(-most, most + 1) for y in range(-most, most + 1)}
-        best = min(off, key=lambda at: (off[at], abs(at[0]) + abs(at[1])))
-        votes[best if off[best] < off[0, 0] * 0.7 else (0, 0)] += 1
-    if not votes:
-        return 0, 0
-    at, count = votes.most_common(1)[0]
-    return at if count * 2 > sum(votes.values()) else (0, 0)
+RECORDED_MORE = 16  # rows: flash_frames.py's stage is so much higher than the film's (its two STRIPs)
 
 
-def common(a, b, at):
-    """what both show of the stage, when a lies `at` from b"""
-    x, y = at
-    w, h = a.size
-    return (a.crop((max(0, x), max(0, y), w + min(0, x), h + min(0, y))),
-            b.crop((max(0, -x), max(0, -y), w - max(0, x), h - max(0, y))))
+def as_recorded(a, b, high):
+    """b, our picture of a stage of `high` rows, as the film recorded in a would have made it. A film with a camera clip asks the stage for
+    its height and fills it: in the recorder that is 16 rows more, and all it shows is so much higher from the top on (Prowlies: 22 %
+    of the pixels differed, 0 % so, 2026-12-25), or it goes by the stage's middle only and lies 8 rows lower (the Dashkin's end). The
+    nearest one of the three: not each scene has such a clip"""
+    from PIL import Image
+    w, h = b.size
+    more = b.resize((w, round(h * (high + RECORDED_MORE) / high)), Image.BILINEAR).crop((0, 0, w, h))
+    rows = round(h * RECORDED_MORE / 2 / high)
+    lower = b.copy()
+    lower.paste(a.crop((0, 0, w, rows)), (0, 0))  # (what was above our stage nobody knows)
+    lower.paste(b.crop((0, 0, w, h - rows)), (0, rows))
+    return min((b, more, lower), key=lambda p: score(a, p)[0])
 
 
-def cmd_film(game, exe, at, script, md, most=24):
+ON_AZAHAR = 3  # frames: so near a picture of Flash one of Azahar must be
+
+
+def on_top(picture):
+    """a picture of the whole stage as the top screen has it (as high as the screen, in the middle), at half its size"""
+    from PIL import Image
+    w, h = picture.size
+    small = min(400 / w, 240 / h)
+    screen = Image.new("RGB", (400, 240))
+    fit = picture.convert("RGB").resize((round(w * small), round(h * small)), Image.BOX)
+    screen.paste(fit, ((400 - fit.width) // 2, (240 - fit.height) // 2))
+    return screen.resize((200, 120), Image.BOX)
+
+
+def nearest(at_ours, frame, far=ON_AZAHAR):
+    """of {picture of Flash: our frame} the picture whose frame is nearest to `frame`, None when none is within `far`"""
+    n = min(at_ours, key=lambda n: (abs(at_ours[n] - frame), n), default=None)
+    return n if n is not None and abs(at_ours[n] - frame) <= far else None
+
+
+def film_on_azahar(name, run, theirs, at_ours, md, most=24):
+    """the pictures of azahar_farm.py's run against Flash's. The PC run told which of our frames each picture of Flash is, and
+    left its script in out/compare/film_NAME_at.txt: the farm must have played that one (a click some frames later is not the same film
+    some frames later)"""
+    from PIL import Image
+    rows = []
+    for f in sorted((run / "frames").glob("*.png")):
+        n = nearest(at_ours, int(f.stem))
+        if n is not None:
+            a, b = on_top(Image.open(theirs[n])), Image.open(f).convert("RGB").crop((0, 0, 400, 240)).resize((200, 120), Image.BOX)
+            b = as_recorded(a, b, Image.open(theirs[n]).height)
+            s, mask = score(a, b)
+            rows.append((s, n, a, b, mask))
+    if not rows:
+        print("%s: no picture of Azahar near one of Flash" % name)
+        return
+    sheet([pair(a, b, mask, "%d  flash | azahar  %.1f%%" % (n, 100 * s)) for s, n, a, b, mask in worst(rows, most)], OUT / "film" / (name + "_azahar.png"))
+    shares = sorted(r[0] for r in rows)
+    middle, top = 100 * shares[len(shares) // 2], 100 * shares[-1]
+    md += ["", "Azahar: %d pictures, middle %.1f %%, most %.1f %%, out/compare/film/%s_azahar.png" % (len(rows), middle, top, name), "",
+           "| frame | differs in Azahar |", "|---|---|"] + ["| %d | %.1f %% |" % (r[1], 100 * r[0]) for r in rows]
+    print("%-28s %3d pictures, flash/azahar middle %.1f%%, most %.1f%% at %d" % (name, len(rows), middle, top, max(rows, key=lambda r: r[0])[1]), flush=True)
+
+
+def cmd_film(game, exe, at, script, md, most=24, farm=None):
     from PIL import Image
     name = game.name
     theirs = {int(f.stem): f for f in sorted(at.glob("[0-9]*.png"))}
@@ -467,40 +499,26 @@ def cmd_film(game, exe, at, script, md, most=24):
     # so many frames earlier or later that both take their pictures of the same frame
     rest = -shift if FILM_APART - shift + min_event(script) > 0 else -(shift % every) or -every
     ahead = shift + rest
-    code = run(exe, game, out, numbers[-1] + ahead + 1, every, script=later(base, rest, OUT / ("film_%s_at.txt" % name)))
-    rows = []
-    for n in numbers:
-        f = out / ("frame_%05d_stage.png" % (n + ahead))
-        if f.exists():
-            a, b = Image.open(theirs[n]).convert("RGB"), Image.open(f).convert("RGB")
-            s, mask = score(a, b)
-            rows.append((s, n, a, b, mask))
-    if rows and sorted(x[0] for x in rows)[len(rows) * 3 // 4] > FILM_NEAR:
-        # every frame of ours, small, and the nearest one to each picture
-        import numpy as np
-        from concurrent.futures import ThreadPoolExecutor
-        tiny = lambda f: np.asarray(Image.open(f).convert("RGB").resize((64, 48), Image.BOX), dtype=np.int16)  # noqa: E731
-        run(exe, game, out, numbers[-1] + ahead + 2 * FILM_SKIPS, 1, script=later(base, rest, OUT / ("film_%s_at.txt" % name)))
-        all_ours = sorted(out.glob("frame_*_stage.png"))
+    # every frame of ours, small, and the nearest one to each picture: Flash leaves frames of a film out here and there (Waterlollies: a
+    # tenth of its pictures were another moment, 93 % of one differed, 2026-12-25)
+    import numpy as np
+    from concurrent.futures import ThreadPoolExecutor
+    tiny = lambda f: np.asarray(Image.open(f).convert("RGB").resize((64, 48), Image.BOX), dtype=np.int16)  # noqa: E731
+    code = run(exe, game, out, numbers[-1] + ahead + 2 * FILM_SKIPS, 1, script=later(base, rest, OUT / ("film_%s_at.txt" % name)))
+    all_ours = sorted(out.glob("frame_*_stage.png"))
+    rows, at_ours = [], {}
+    if all_ours:
         with ThreadPoolExecutor(8) as pool:
             ours = dict(zip((int(f.name[6:11]) for f in all_ours), pool.map(tiny, all_ours)))
         at_ours = follow({n: tiny(theirs[n]) for n in numbers}, ours, ahead)
-        rows = []
         for n, k in sorted(at_ours.items()):
             a, b = Image.open(theirs[n]).convert("RGB"), Image.open(out / ("frame_%05d_stage.png" % k)).convert("RGB")
+            b = as_recorded(a, b, a.height)
             s, mask = score(a, b)
             rows.append((s, n, a, b, mask))
         apart = [at_ours[n] - n - ahead for n in at_ours]
         print("%s: followed; Flash was %d frames late to %d early" % (name, -min(apart), max(apart)), flush=True)
         shutil.rmtree(out, ignore_errors=True)  # (some GB)
-    likest = sorted(rows, key=lambda r: r[0])[len(rows) // 8:]
-    at_theirs = moved([(a, b) for _, _, a, b, _ in likest[::max(1, len(rows) // 12)]])
-    if at_theirs != (0, 0):
-        print("%s: the recording lies %d right, %d down" % (name, *at_theirs), flush=True)
-        for i, (_, n, a, b, _) in enumerate(rows):
-            a, b = common(a, b, at_theirs)
-            s, mask = score(a, b)
-            rows[i] = (s, n, a, b, mask)
     md += ["| film | pictures | middle share that differs | most | sheet |", "|---|---|---|---|---|"]
     if not rows:
         print("%s: no pictures (exit %s)" % (name, code))
@@ -508,7 +526,9 @@ def cmd_film(game, exe, at, script, md, most=24):
     sheet([pair(a, b, mask, "%s frame %d  flash | pc  %.1f%%" % (name, n, 100 * s)) for s, n, a, b, mask in worst(rows, most)], OUT / "film" / (name + ".png"))
     shares = sorted(r[0] for r in rows)
     md.append("| %s | %d | %.1f %% | %.1f %% | out/compare/film/%s.png |" % (name, len(rows), 100 * shares[len(shares) // 2], 100 * shares[-1], name))
-    md += ["", "| frame | differs |", "|---|---|"] + ["| %d | %.1f %% |" % (r[1], 100 * r[0]) for r in rows]
+    md += ["", "| frame | differs | Flash is ahead by |", "|---|---|---|"] + ["| %d | %.1f %% | %d |" % (r[1], 100 * r[0], at_ours[r[1]] - r[1] - ahead) for r in rows]
+    if farm is not None:
+        film_on_azahar(name, farm, theirs, at_ours, md)
     print("%-28s %3d pictures, flash/pc middle %.1f%%, most %.1f%% at %d" % (
         name, len(rows), 100 * shares[len(shares) // 2], 100 * shares[-1], max(rows, key=lambda r: r[0])[1]), flush=True)
 
@@ -613,6 +633,7 @@ def main():
     ap.add_argument("--frames", type=int, default=0, help="eyes: how long (0: 400 more than the script)")
     ap.add_argument("--every", type=int, default=100, help="eyes: a picture each so many frames")
     ap.add_argument("--at", type=pathlib.Path, help="farm: the --out folder of azahar_farm.py; film: flash_frames.py's")
+    ap.add_argument("--farm", type=pathlib.Path, help="film: also a run of azahar_farm.py with --script out/compare/film_NAME_at.txt (the folder with frames/)")
     a = ap.parse_args()
     only = [x for x in a.only.split(",") if x]
     if a.mode == "farm":
@@ -629,7 +650,7 @@ def main():
             ap.error("film needs --only GAME, --at and --script")
         md = ["# A film: the real Flash Player against the PC", ""]
         for d, exe in games(only, ("_host_port" + HOST_EXE, "_host" + HOST_EXE)):
-            cmd_film(d, exe, a.at.resolve(), pathlib.Path(a.script).resolve(), md)
+            cmd_film(d, exe, a.at.resolve(), pathlib.Path(a.script).resolve(), md, farm=a.farm.resolve() if a.farm else None)
             (OUT / "film").mkdir(parents=True, exist_ok=True)
             (OUT / "film" / (d.name + ".md")).write_text("\n".join(md) + "\n", encoding="utf-8")
         return

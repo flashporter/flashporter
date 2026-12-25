@@ -205,25 +205,39 @@ class WholePlayTest(unittest.TestCase):
 
 
 
-class Moved(unittest.TestCase):
-    def pictures(self, x, y):
-        import numpy as np
-        from PIL import Image
-        rng = np.random.default_rng(3)
-        for _ in range(5):
-            big = Image.fromarray(rng.integers(0, 255, (12, 16, 3)).astype(np.uint8)).resize((184, 144), Image.BICUBIC)
-            yield big.crop((12 - x, 12 - y, 172 - x, 132 - y)), big.crop((12, 12, 172, 132))
+class RecordedStage(unittest.TestCase):
+    def test_a_film_that_fills_the_recorders_higher_stage(self):
+        ours = Image.new("RGB", (72, 480), (0, 0, 90))
+        ours.paste((255, 200, 0), (0, 240, 72, 300))
+        theirs = Image.new("RGB", (72, 480), (0, 0, 90))
+        theirs.paste((255, 200, 0), (0, 248, 72, 310))  # (496 / 480 as high)
+        self.assertGreater(cp.score(theirs, ours)[0], 0.03)
+        self.assertLess(cp.score(theirs, cp.as_recorded(theirs, ours, 480))[0], 0.001)
+        self.assertIs(cp.as_recorded(ours, ours, 480), ours)  # (a scene without a camera)
+        lower = Image.new("RGB", (72, 480), (0, 0, 90))
+        lower.paste((255, 200, 0), (0, 248, 72, 308))
+        self.assertEqual(cp.score(lower, cp.as_recorded(lower, ours, 480))[0], 0)
 
-    def test_a_recording_that_lies_lower(self):
-        for at in ((0, 8), (-3, 2), (0, 0)):
-            pairs = list(self.pictures(*at))
-            self.assertEqual(cp.moved(pairs), at)
-            for a, b in pairs:
-                a, b = cp.common(a, b, at)
-                self.assertEqual((a.size, cp.score(a, b)[0]), (b.size, 0))
+    def test_the_rows_are_the_recorders(self):
+        import flash_frames
+        self.assertEqual(cp.RECORDED_MORE, 2 * flash_frames.STRIP)
 
 
 class Follow(unittest.TestCase):
+    def test_a_picture_of_azahar_finds_that_of_flash(self):
+        at_ours = {0: 10, 100: 112, 200: 205}
+        self.assertEqual(cp.nearest(at_ours, 110), 100)
+        self.assertEqual(cp.nearest(at_ours, 205), 200)
+        self.assertIsNone(cp.nearest(at_ours, 150))
+        self.assertIsNone(cp.nearest({}, 1))
+
+    def test_the_stage_on_the_top_screen(self):
+        from PIL import Image
+        stage = Image.new("RGB", (720, 480), (200, 100, 50))  # 360x240 of 400x240: 20 black on both sides
+        seen = cp.on_top(stage)
+        self.assertEqual(seen.size, (200, 120))
+        self.assertEqual([seen.getpixel((x, 60)) for x in (5, 15, 185, 195)], [(0, 0, 0), (200, 100, 50), (200, 100, 50), (0, 0, 0)])
+
     def test_frames_left_out_are_followed(self):
         import numpy as np
         rng = np.random.default_rng(1)
