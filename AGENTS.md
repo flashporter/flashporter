@@ -289,8 +289,8 @@ python tools/port.py --game ../<name> web             the game for a web browser
 python tools/braces.py [--fix]                        braces in C
 python tools/runtime_log.py summary|compare LOG [LOG2]  a 3DS runtime.log by state; two runs by the same frames
 python tools/pictures/picture_sheets.py ../<name>     a game's pictures on sheets, to look for words in them
-```
 python tools/pictures/click_play.py ../<name> OUT 640:360,205 ...  a PC run with presses at stage places, its pictures on sheets
+```
 
 `--mode translated` is accepted everywhere and is the only mode. Heavy runs (all_games, Azahar) take long: one at
 a time, with as many jobs as the computer has free (trap 13).
@@ -373,6 +373,8 @@ Each of these cost an agent time (dates in the items). When something looks like
 18. **Nothing changes on disk while all_games runs.** A file changed mid-run goes into the games built after it and not
     into the ones before: the result belongs to neither version and the run must start again (2026-12-19). Finish your
     edits first, or stop the run, change, and start it again.
+19. **A script that edits several files goes through `tools/edits.py`**: all of the edits fit, or no file is touched. One that
+    stopped at its second file left half a fix in the tree (2026-12-25). `--tests` applies only the test (the tree where it must fail).
 
 **What the user decided (keep to it)**
 - Menus and buttons go on the lower screen, never over the game above.
