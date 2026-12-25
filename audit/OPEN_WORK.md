@@ -68,7 +68,12 @@ Hepsi [çalıştırıldı], ayrıca işaretli olanlar dışında. Bugünkü oyun
 `tools/as2c/faults.py --table`]: `TextField.getXMLText`, `XML.settings`, `MouseEvent.movementX/Y` (Globe Demo). Çevirici: aynı adlı iki özel namespace [eski].
 
 - `any.draw(...)`: türü bilinmeyen bir BitmapData'nın `draw`'ı ada göre çağrılınca bulunmuyor (`bitmapDataMethods`).
-- AVM1: `loadBitmap` (yalnız ödül simgeleri) ve `watch` (hazır düğme bileşenleri) yok; 127 oyunun 4'ü ve 2'si adını anıyor.
+- AVM1: `loadBitmap` (yalnız ödül simgeleri) yok; 127 oyunun 4'ü adını anıyor.
+- AVM1: `Selection.setFocus` ve `getFocus` bir şey yapmıyor (263 filmin 39'u `setFocus`'u anıyor); odak verilirse düğmelerin harfleri alana yazılır, önce o düşünülmeli. `onScroller`, `onMouseWheel`, `__resolve` de yok.
+- Death in Sakkara: bütün bölümlerin panelleri PC'de açıldı (oyunun kendi nextCell'iyle atlanarak, baştan sona oynanarak değil); kasa ve yıldız haritası sonuna kadar, kovalamaca, tünel ve konuşma kısmen oynandı (PC ve Azahar 64 MB). Kalan: kovalamacanın ve tünelin sonu; yıldız haritası açılırken tek karede 2,5 s donma, kovalamaca açılırken 0,8 s (Azahar).
+- `ImportAssets` ile başka SWF'ten alınan sprite'lar bağlanmıyor (yalnız yazı tipleri): Gateway'in `r*.swf` odaları `shared_assets.swf`'ten, Bubble Struggle igrica.swf'ten alıyor [SWF'lerden okundu].
+- AS2 `XMLNode.prototype` yok: oyunun oraya eklediği işlevler kaybolur (`TextField` ve `Button`da vardı, `@avm1_text_class`) [koddan okundu].
+- AVM1: `Object.watch` ile izlenen üyeyi `for (in)` ve `hasOwnProperty` görmüyor.
 - `flash_traces` kayıtlarının gösterdiği, henüz yapılmayanlar: `transform.matrix3D` hep null, `local3DToGlobal`, `pointAt`; AMF0; `BitmapData.encode`;
   `SharedObject.size`; `Graphics.readGraphicsData`; süzgeç değerlerinin sınırları (blur 0–255, quality 0–15); `scrollRect`'in `width`'i değiştirmesi;
   `drawTriangles`'ta elenen üçgenin sınıra sayılması; eski XML'in hata kodları [çalıştırıldı].
