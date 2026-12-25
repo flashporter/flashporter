@@ -1,0 +1,18 @@
+0 255 102 51 ff6633
+ff6633
+0.5 (redMultiplier=0, greenMultiplier=0, blueMultiplier=0, alphaMultiplier=0.5, redOffset=255, greenOffset=102, blueOffset=51, alphaOffset=0)
+2 3 15 1 (a=2, b=0, c=0, d=3, tx=15, ty=1)
+25 21 15 (x=17, y=4) (x=2, y=3)
+0.5 -12.5 true true false
+(a=1, b=0, c=0, d=1, tx=0, ty=0)
+(a=2, b=0, c=0, d=2, tx=3, ty=4)
+(a=1, b=2, c=3, d=4, tx=5, ty=6)
+flash.geom::Matrix flash.geom::ColorTransform
+true false true false true
+true false false false
+false true
+40 255
+20 true
+102
+6
+TypeError 1034

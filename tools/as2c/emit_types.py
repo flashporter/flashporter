@@ -360,6 +360,10 @@ class EmitTypes:
             return "any_point"   # {Number x, y}: no class header in C
         if base == "Rectangle":
             return "any_rect"    # {Number x, y, width, height}
+        if base == "Matrix":
+            return "any_matrix"
+        if base == "ColorTransform":
+            return "any_colorTransform"
         if base in self.HAS_KLASS or self.game_class(base) or (base + "_class") in self.w.cnames:
             return "any_obj"
         ci = self.w.classes.get(base)

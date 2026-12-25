@@ -866,20 +866,20 @@ static void amf_value(AmfWriter *w, Any v, int depth)
 		return;
 	}
 	case ANY_T_STR: amf_u8(b, AMF_STRING); amf_string(w, v.u.s); return;
-	case ANY_T_POINT: case ANY_T_RECT: {
-		/* flash.geom.Point / Rectangle: their x, y (width, height) */
+	case ANY_T_POINT: case ANY_T_RECT: case ANY_T_MATRIX: case ANY_T_COLOR: {
+		/* flash.geom's: their Numbers */
 		amf_u8(b, AMF_OBJECT);
 		if (amf_object_ref(w, v)) {
 			return;
 		}
-		bool rect = v.tag == ANY_T_RECT;
+		int count;
+		const char *const *keys = as3_geom_names(v.tag, &count);
 		const Number *n = v.u.p;
-		amf_u29(b, 0x03 | ((rect ? 4u : 2u) << 4));
+		amf_u29(b, 0x03 | ((uint32_t)count << 4));
 		amf_string(w, "");
-		static const char *const keys[] = {"x", "y", "width", "height"};
-		for (int i = 0; i < (rect ? 4 : 2); i++)
+		for (int i = 0; i < count; i++)
 			amf_string(w, keys[i]);
-		for (int i = 0; i < (rect ? 4 : 2); i++)
+		for (int i = 0; i < count; i++)
 			amf_value(w, any_num(n[i]), depth + 1);
 		return;
 	}

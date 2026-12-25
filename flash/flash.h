@@ -92,6 +92,11 @@ static inline void ColorTransform_ctor(ColorTransform *self, Number redMultiplie
 void *any_to_Point(Any value);
 void *any_to_Rectangle(Any value);
 void *any_to_ColorTransform(Any value);
+/* `value as Point`: NULL when it is something else */
+void *any_as_Point(Any value);
+void *any_as_Rectangle(Any value);
+void *any_as_Matrix(Any value);
+void *any_as_ColorTransform(Any value);
 /* `new Point(x, y)` / `new Rectangle(...)` kept as an object reference (code translated by as2c) */
 Point *Point_alloc(Number x, Number y);
 /* flash.display.Bitmap: only the holder of a BitmapData (what `new EmbeddedImage()` gives) */

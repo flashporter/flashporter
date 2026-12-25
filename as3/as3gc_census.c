@@ -44,7 +44,7 @@ static size_t field_bytes(char type, uint16_t size)
 	case 'a': return 16;
 	case 'P': return 16;
 	case 'R': return 32;
-	case 'v': return size;
+	case 'M': case 'T': case 'v': return size;
 	default: return sizeof(void *);
 	}
 }
@@ -188,7 +188,7 @@ void as3_gc_census(void *out)
 					continue; /* static */
 				}
 				int kind = fd->type == 'a' ? 0 : fd->type == 'n' ? 1 :
-					(fd->type == 's' || fd->type == 'o' || fd->type == 'p' || fd->type == 'q' || fd->type == 'r' || fd->type == 'K') ? 2 :
+					(fd->type == 's' || fd->type == 'o' || fd->type == 'p' || fd->type == 'q' || fd->type == 'm' || fd->type == 't' || fd->type == 'r' || fd->type == 'K') ? 2 :
 					(fd->type == 'i' || fd->type == 'u' || fd->type == 'b') ? 3 : (fd->type == 'P' || fd->type == 'R' || fd->type == 'v') ? 4 : 5;
 				byKind[kind] += field_bytes(fd->type, fd->size);
 				cntKind[kind]++;

@@ -2226,6 +2226,10 @@ const char *any_to_str_slow(Any a)
 		const Number *r = a.u.p;
 		return AS3_CAT("(x=", as3_num_str(r[0]), ", y=", as3_num_str(r[1]), ", w=", as3_num_str(r[2]), ", h=", as3_num_str(r[3]), ")");
 	}
+	case ANY_T_MATRIX: case ANY_T_COLOR: {
+		Any text;
+		return As3_geomCall(a, "toString", 0, NULL, &text) ? text.u.s : "[object]";
+	}
 	case ANY_T_RAW: return "[object]";
 	case ANY_T_NULL: return NULL; /* String(null) is "null", but a null String variable stays null */
 	default: return "undefined";
@@ -2486,6 +2490,8 @@ const char *any_qualifiedClassName(Any a)
 	case ANY_T_CLASS: return class_full_name(a.u.p);
 	case ANY_T_POINT: return "flash.geom::Point";
 	case ANY_T_RECT: return "flash.geom::Rectangle";
+	case ANY_T_MATRIX: return "flash.geom::Matrix";
+	case ANY_T_COLOR: return "flash.geom::ColorTransform";
 	default: return any_className(a);
 	}
 }
@@ -2502,6 +2508,8 @@ const char *any_className(Any a)
 	case ANY_T_CLASS: return ((const As3Class *)a.u.p)->name;
 	case ANY_T_POINT: return "Point";
 	case ANY_T_RECT: return "Rectangle";
+	case ANY_T_MATRIX: return "Matrix";
+	case ANY_T_COLOR: return "ColorTransform";
 	case ANY_T_RAW: return "Object";
 	/* Flash names undefined's type "void" (getQualifiedClassName() and getQualifiedClassName(undefined));
 	   it was "null" */
@@ -5624,6 +5632,10 @@ bool as3_is_value(Any value, Any classValue)
 	if (n != NULL && strcmp(n, "Class") == 0) {
 		return value.tag == ANY_T_CLASS;
 	}
+	if (k != NULL && any_is_geom(value)) { /* no class of its own: by the name */
+		const char *name = ((const As3Class *)k)->name;
+		return name != NULL && strcmp(name, any_className(value)) == 0;
+	}
 	if (k == NULL || value.tag != ANY_T_OBJ) {
 		return false;
 	}
@@ -6395,10 +6407,14 @@ static Any field_read(const As3FieldInfo *f, void *base)
 	case 'B': return *(void **)p ? any_obj(List_fromArray(*(void **)p)) : ANY_NULL;
 	case 'p': return any_point(*(void **)p);
 	case 'q': return any_rect(*(void **)p);
+	case 'm': return any_matrix(*(void **)p);
+	case 't': return any_colorTransform(*(void **)p);
 	case 'r': return any_raw(*(void **)p);
 	/* a struct stored in place: its address is the value */
 	case 'P': return any_point(p);
 	case 'R': return any_rect(p);
+	case 'M': return any_matrix(p);
+	case 'T': return any_colorTransform(p);
 	case 'v': return any_raw(p);
 	default: return ANY_UNDEF;
 	}
@@ -6422,10 +6438,11 @@ static bool field_value_ok(const As3FieldInfo *f, Any v, void *o)
 	if (f->as3type == NULL) {
 		return true;
 	}
-	if (f->type == 'P' || f->type == 'p' || f->type == 'R' || f->type == 'q') {
-		bool isPoint = f->type == 'P' || f->type == 'p';
-		if (v.tag == (isPoint ? ANY_T_POINT : ANY_T_RECT)) {
-			return as3_type_named(f->as3type, isPoint ? "Point" : "Rectangle");
+	int tag = f->type == 'P' || f->type == 'p' ? ANY_T_POINT : f->type == 'R' || f->type == 'q' ? ANY_T_RECT :
+		f->type == 'M' || f->type == 'm' ? ANY_T_MATRIX : f->type == 'T' || f->type == 't' ? ANY_T_COLOR : 0;
+	if (tag != 0) {
+		if (v.tag == tag) {
+			return as3_type_named(f->as3type, any_className(v));
 		}
 		if (v.tag != ANY_T_OBJ || o == NULL) {
 			return false;
@@ -6463,7 +6480,7 @@ static void field_shown(const As3FieldInfo *f, const void *base)
 			as3_shown_in(base);
 		}
 		break;
-	case 'o': case 'r': case 'p': case 'q': case 'v':
+	case 'o': case 'r': case 'p': case 'q': case 'm': case 't': case 'v':
 		as3_shown_in(base);
 		break;
 	default:
@@ -6492,7 +6509,7 @@ static void field_write_now(const As3FieldInfo *f, void *base, Any v)
 	case 's': AS3_STORE_WB(const char *, *(const char **)p, any_coerce_str(v)); break;
 	case 'K': AS3_STORE_WB(const void *, *(const void **)p, any_to_classref(v)); break;
 	case 'o': case 'r': AS3_STORE_WB(void *, *(void **)p, any_to_obj(v)); break;
-	case 'p': case 'q': {
+	case 'p': case 'q': case 'm': case 't': {
 		if (v.tag != ANY_T_NULL && v.tag != ANY_T_UNDEF && !field_value_ok(f, v, any_to_obj(v))) {
 			as3_throw(as3_make_error("TypeError", "Error #1034: Type Coercion failed", 1034));
 			break;
@@ -6507,7 +6524,7 @@ static void field_write_now(const As3FieldInfo *f, void *base, Any v)
 		break;
 	}
 	case 'a': AS3_STORE_WB_ANY(*(Any *)p, v); break;
-	case 'v': case 'P': case 'R': {
+	case 'v': case 'P': case 'R': case 'M': case 'T': {
 		void *o = any_to_obj(v);
 		if (o != NULL) {
 			if (!field_value_ok(f, v, o)) {
@@ -6749,11 +6766,21 @@ static bool proto_find(const As3Class *k, const char *name, Any *out)
 	return false;
 }
 
-/* Point / Rectangle members: the structs are plain Numbers in the order x, y, width, height */
+const char *const *as3_geom_names(int tag, int *count)
+{
+	static const char *const box[] = {"x", "y", "width", "height"};
+	static const char *const matrix[] = {"a", "b", "c", "d", "tx", "ty"};
+	static const char *const color[] = {"redMultiplier", "greenMultiplier", "blueMultiplier", "alphaMultiplier",
+		"redOffset", "greenOffset", "blueOffset", "alphaOffset"};
+	*count = tag == ANY_T_POINT ? 2 : tag == ANY_T_RECT ? 4 : tag == ANY_T_MATRIX ? 6 : tag == ANY_T_COLOR ? 8 : 0;
+	return tag == ANY_T_MATRIX ? matrix : tag == ANY_T_COLOR ? color : box;
+}
+
+/* a member of a geometry value: the structs are plain Numbers */
 static Number *struct_member(Any object, const char *name)
 {
-	static const char *const names[] = {"x", "y", "width", "height"};
-	int count = object.tag == ANY_T_POINT ? 2 : object.tag == ANY_T_RECT ? 4 : 0;
+	int count;
+	const char *const *names = as3_geom_names(object.tag, &count);
 	for (int i = 0; i < count; i++)
 		if (strcmp(name, names[i]) == 0) {
 			return (Number *)object.u.p + i;
@@ -6780,6 +6807,9 @@ static bool struct_getter(Any object, const char *name, Any *out)
 	if (object.tag == ANY_T_POINT && strcmp(name, "length") == 0) {
 		*out = any_num(sqrt(r[0] * r[0] + r[1] * r[1]));
 		return true;
+	}
+	if (object.tag == ANY_T_COLOR && strcmp(name, "color") == 0) {
+		return As3_geomCall(object, "get color", 0, NULL, out);
 	}
 	if (object.tag != ANY_T_RECT) {
 		return false;
@@ -6915,7 +6945,7 @@ Any dyn_get_in(const As3Class *scope, Any object, const char *name)
 static Any get_in(As3DynSite *getterSite, const As3Class *scope, Any object, const char *name)
 {
 	bool isClass;
-	if (object.tag == ANY_T_POINT || object.tag == ANY_T_RECT || object.tag == ANY_T_RAW) {
+	if (any_is_geom(object) || object.tag == ANY_T_RAW) {
 		Number *m = struct_member(object, name);
 		int edge = m == NULL ? rect_edge(object, name) : -1;
 		if (edge >= 0) {
@@ -7102,7 +7132,7 @@ Any dyn_set(Any object, const char *name, Any value)
 Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
 {
 	bool isClass;
-	if (object.tag == ANY_T_POINT || object.tag == ANY_T_RECT || object.tag == ANY_T_RAW) {
+	if (any_is_geom(object) || object.tag == ANY_T_RAW) {
 		Number *m = struct_member(object, name);
 		if (m != NULL) {
 			*m = any_to_num(value);
@@ -7115,6 +7145,9 @@ Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
 			} else {
 				r[edge] = v - r[edge - 2];
 			}
+		} else if (object.tag == ANY_T_COLOR && strcmp(name, "color") == 0) {
+			Any none;
+			As3_geomCall(object, "set color", 1, &value, &none);
 		} else {
 			as3_warn("no such member (write) on an engine struct", name);
 		}
@@ -7494,14 +7527,14 @@ static Any list_each(As3List *l, char kind, Any callback, Any thisObject)
 Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, const Any *argv)
 {
 	bool isClass;
-	if ((object.tag == ANY_T_POINT || object.tag == ANY_T_RECT) && argc == 0 && strcmp(name, "toString") == 0) {
+	if (any_is_geom(object) && argc == 0 && strcmp(name, "toString") == 0) {
 		return any_str(any_to_str(object)); /* o.toString() of a Point / Rectangle held as an Object (KS-03) */
 	}
 	Any geom;
-	if ((object.tag == ANY_T_POINT || object.tag == ANY_T_RECT) && As3_geomCall(object, name, argc, argv, &geom)) {
+	if (any_is_geom(object) && As3_geomCall(object, name, argc, argv, &geom)) {
 		return geom;
 	}
-	if (object.tag == ANY_T_POINT || object.tag == ANY_T_RECT || object.tag == ANY_T_RAW) {
+	if (any_is_geom(object) || object.tag == ANY_T_RAW) {
 		as3_warn("method call by name on an engine struct (not supported)", name);
 		return ANY_UNDEF;
 	}
@@ -8059,7 +8092,7 @@ bool dyn_has_in(const As3Class *scope, Any object, Any name)
 {
 	const char *n = any_to_str(name);
 	bool isClass;
-	if (object.tag == ANY_T_POINT || object.tag == ANY_T_RECT || object.tag == ANY_T_RAW) {
+	if (any_is_geom(object) || object.tag == ANY_T_RAW) {
 		return n != NULL && struct_member(object, n) != NULL;
 	}
 	const As3Class *k = class_of(object, &isClass);

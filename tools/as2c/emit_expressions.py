@@ -309,6 +309,13 @@ class EmitExpressions:
     def x_Postfix(self, n):
         return self.incdec(n.value, n.op, prefix=False, node=n)
 
+    def as_struct(self, v, tn):
+        """a value as a Point *, Rectangle *, Matrix * or ColorTransform *, NULL when it is something else (T_IsRectangle)"""
+        vct = v.ct or self.ctype(v.t)
+        if vct in (tn, tn + " *", "const " + tn + " *") or self.value_base(vct) == tn:
+            return self.conv(v, tn, tn + " *")
+        return "((%s *)any_as_%s(%s))" % (tn, tn, self.conv(v, "*", "Any"))
+
     def x_TypeOp(self, n):
         v = self.expr(n.value)
         tn = n.type.name if n.type.kind == "Name" else None
@@ -340,8 +347,7 @@ class EmitExpressions:
             if tn == "Class":  # a class value (LoaderMax.contentDisplayClass is Class)
                 return E("(%s.tag == ANY_T_CLASS)" % self.paren(self.conv(v, "*", "Any")), "Boolean")
             if tn in VALUE_STRUCTS:
-                # ADAPTATION: Point/Rectangle objects carry no class in C: any non-null object passes
-                return E("(%s != NULL)" % self.conv(v, "*ptr", "void *"), "Boolean")
+                return E("(%s != NULL)" % self.as_struct(v, tn), "Boolean")
             if tn in self.w.classes and self.w.classes[tn].interface:
                 return E("as3_is_%s(%s)" % (tn, self.inst(v)), "Boolean")
             if tn in self.w.classes:
@@ -354,9 +360,8 @@ class EmitExpressions:
         if tn in self.w.classes and self.w.classes[tn].interface:
             return E("as3_as_%s(%s)" % (tn, self.inst(v)), tn, tn + " *")
         if tn in VALUE_STRUCTS or (tn in self.w.classes and self.w.classes[tn].engine and not self.w.classes[tn].builtin and (tn + "_class") not in self.w.cnames):
-            vct = v.ct or self.ctype(v.t)
-            if tn in VALUE_STRUCTS and (vct == "Any" or self.value_base(vct) is not None):
-                return E(self.conv(v, tn, tn + " *"), tn, tn + " *")
+            if tn in VALUE_STRUCTS:
+                return E(self.as_struct(v, tn), tn, tn + " *")
             return E("((%s *)%s)" % (tn, self.conv(v, "*ptr", "void *")), tn, tn + " *")  # no class object in C: a plain cast
         if tn in self.w.classes and not self.w.classes[tn].builtin:
             return E("AS3_AS(%s, %s)" % (self.inst(v), tn), tn, tn + " *")

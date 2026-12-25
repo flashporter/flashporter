@@ -23,6 +23,8 @@ enum {
 	/* engine structs WITHOUT a class header: the tag says what the pointer is */
 	ANY_T_POINT, /* Point / FlxPoint: {Number x, y} */
 	ANY_T_RECT,  /* Rectangle / FlxRect: {Number x, y, width, height} */
+	ANY_T_MATRIX, /* Matrix: {Number a, b, c, d, tx, ty} */
+	ANY_T_COLOR, /* ColorTransform: {Number redMultiplier ... alphaOffset} */
 	ANY_T_RAW,   /* anything else (BitmapData, FlxAnim...): can be passed around, has no members by name */
 };
 
@@ -90,8 +92,10 @@ static inline AnyBox any_box(Any a)
 /* AN ITEM SET TO undefined: a list item that was written with undefined ([undefined, 42], a[i] = undefined)
    is this, never the zero bits of a hole (an index never written, `length = 10`, delete a[i]): for in and
    for each go over the first and skip the second, as Flash does (audit LSCAN-11, 2026-11-25). It reads as
-   undefined; the collector does not take it for a pointer (tags 4..9 only). */
+   undefined; the collector does not take it for a pointer (ANYBOX_IS_PTR). */
 #define ANYBOX_T_UNDEF_SET 14u
+/* the top bits of a boxed item (v >> 47) are the tag of a value with a pointer: ANY_T_STR up to ANY_T_RAW */
+#define ANYBOX_IS_PTR(top) ((top) - ANY_T_STR <= (uint64_t)(ANY_T_RAW - ANY_T_STR))
 static inline Any any_unbox(AnyBox b)
 {
 	Any a = {0};
@@ -168,6 +172,10 @@ static inline Any any_obj(const void *p) { Any a = {.tag = p ? ANY_T_OBJ : ANY_T
 static inline Any any_class(const void *klass) { Any a = {.tag = klass ? ANY_T_CLASS : ANY_T_NULL}; a.u.n = 0; a.u.p = (void *)klass; return a; }
 static inline Any any_point(const void *p) { Any a = {.tag = p ? ANY_T_POINT : ANY_T_NULL}; a.u.n = 0; a.u.p = (void *)p; return a; }
 static inline Any any_rect(const void *p) { Any a = {.tag = p ? ANY_T_RECT : ANY_T_NULL}; a.u.n = 0; a.u.p = (void *)p; return a; }
+static inline Any any_matrix(const void *p) { Any a = {.tag = p ? ANY_T_MATRIX : ANY_T_NULL}; a.u.n = 0; a.u.p = (void *)p; return a; }
+static inline Any any_colorTransform(const void *p) { Any a = {.tag = p ? ANY_T_COLOR : ANY_T_NULL}; a.u.n = 0; a.u.p = (void *)p; return a; }
+/* a Point, Rectangle, Matrix or ColorTransform: Numbers without a class */
+static inline bool any_is_geom(Any a) { return a.tag >= ANY_T_POINT && a.tag <= ANY_T_COLOR; }
 static inline Any any_raw(const void *p) { Any a = {.tag = p ? ANY_T_RAW : ANY_T_NULL}; a.u.n = 0; a.u.p = (void *)p; return a; }
 
 static inline bool any_is_null(Any a) { return a.tag <= ANY_T_NULL; } /* x == null is true for undefined too */
@@ -1495,7 +1503,9 @@ void as3_warn_report(FILE *out); /* the warnings so far, most seen first (nothin
    comes from the getter (NULL: no property of its own) */
 typedef Any (*As3NativeGet)(const void *object, const char *name);
 /* a method of a Point or a Rectangle held as an untyped value (flash/geom.c); false: it has none of that name */
-bool As3_geomCall(Any object, const char *name, int argc, const Any *argv, Any *out);
+bool As3_geomCall(Any object, const char *name, int argc, const Any *argv, Any *out); /* also "get color" and "set color" */
+/* the names of its Numbers, in the struct's order; count 0: not such a value */
+const char *const *as3_geom_names(int tag, int *count);
 void as3_native_class(const As3Class *klass, As3NativeGet get); /* once, before an instance is read */
 bool as3_is_native_class(const As3Class *klass);
 Any as3_native_get(const As3Class *klass, const void *object, const char *name);

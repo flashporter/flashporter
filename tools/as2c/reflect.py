@@ -136,7 +136,7 @@ def emit_reflect(em):
                 if code is None:
                     # how the value is boxed decides what the run time may do with it: only
                     # objects with a class header can be asked for members by name
-                    box = {"any_obj": "o", "any_point": "p", "any_rect": "q", "any_raw": "r"}
+                    box = {"any_obj": "o", "any_point": "p", "any_rect": "q", "any_matrix": "m", "any_colorTransform": "t", "any_raw": "r"}
                     count = w.count_field(ci.name, m.name) if ci.engine else None
                     if ct in ("As3Callback0", "As3Callback2", "As3AnimCallback"):
                         code = "F"  # {void *self; fn}: read as a Function value
@@ -147,8 +147,8 @@ def emit_reflect(em):
                     elif ct in ("As3Array", "As3Array *"):
                         code = "A" if ct == "As3Array" else "B"
                     elif ct in VALUE_STRUCTS or (ct in w.ctypedefs and not ct.endswith("*")):
-                        # a struct stored in place: P = point, R = rectangle, v = anything else
-                        code = {"any_point": "P", "any_rect": "R"}.get(em.box_fn(ct), "v")
+                        # a struct stored in place: P = point, R = rectangle, M = matrix, T = color transform, v = anything else
+                        code = {"any_point": "P", "any_rect": "R", "any_matrix": "M", "any_colorTransform": "T"}.get(em.box_fn(ct), "v")
                         size = "sizeof(%s)" % ct
                     elif ct.endswith(" *") and not ct[:-2].rstrip().endswith("*"):
                         code = box[em.box_fn(ct[:-2].replace("const ", "").replace("struct ", "").strip())]
@@ -156,7 +156,7 @@ def emit_reflect(em):
                         code = "r"  # pointer to pointer (a C array): opaque
                     else:
                         continue
-                as3type = cstr(m.type) if code in ("P", "R", "v", "p", "q") and getattr(m, "type", None) else "NULL"
+                as3type = cstr(m.type) if code in ("P", "R", "M", "T", "v", "p", "q", "m", "t") and getattr(m, "type", None) else "NULL"
                 if m.static:
                     if ci.engine:
                         continue

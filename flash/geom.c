@@ -3,6 +3,7 @@
  * (tools/as2c/model.py derive_builtin_methods: Class_method(Class *self, ...)). */
 #include <string.h>
 #include "flash.h"
+#include "filters.h"
 
 /* ---- Point ---------------------------------------------------------------------------------- */
 
@@ -325,12 +326,76 @@ static bool rectangle_call(Rectangle *r, const char *name, int argc, const Any *
 	return true;
 }
 
+static bool matrix_call(Matrix *m, const char *name, int argc, const Any *argv, Any *out)
+{
+	Number n[6];
+	for (int i = 0; i < 6; i++) {
+		n[i] = geom_num(argc, argv, i);
+	}
+	*out = ANY_UNDEF;
+	if (strcmp(name, "clone") == 0) {
+		*out = any_matrix(Matrix_clone(m));
+	} else if (strcmp(name, "toString") == 0) {
+		*out = any_str(Matrix_toString(m));
+	} else if (strcmp(name, "identity") == 0) {
+		Matrix_identity(m);
+	} else if (strcmp(name, "translate") == 0) {
+		Matrix_translate(m, n[0], n[1]);
+	} else if (strcmp(name, "scale") == 0) {
+		Matrix_scale(m, n[0], n[1]);
+	} else if (strcmp(name, "rotate") == 0) {
+		Matrix_rotate(m, n[0]);
+	} else if (strcmp(name, "concat") == 0) {
+		Matrix_concat(m, geom_arg(argc, argv, 0, ANY_T_MATRIX));
+	} else if (strcmp(name, "copyFrom") == 0) {
+		Matrix_copyFrom(m, geom_arg(argc, argv, 0, ANY_T_MATRIX));
+	} else if (strcmp(name, "setTo") == 0) {
+		Matrix_setTo(m, n[0], n[1], n[2], n[3], n[4], n[5]);
+	} else if (strcmp(name, "invert") == 0) {
+		Matrix_invert(m);
+	} else if (strcmp(name, "transformPoint") == 0) {
+		*out = any_point(Matrix_transformPoint(m, geom_arg(argc, argv, 0, ANY_T_POINT)));
+	} else if (strcmp(name, "deltaTransformPoint") == 0) {
+		*out = any_point(Matrix_deltaTransformPoint(m, geom_arg(argc, argv, 0, ANY_T_POINT)));
+	} else if (strcmp(name, "createBox") == 0) {
+		Matrix_createBox(m, n[0], n[1], n[2], n[3], n[4]);
+	} else if (strcmp(name, "createGradientBox") == 0) {
+		Matrix_createGradientBox(m, n[0], n[1], n[2], n[3], n[4]);
+	} else {
+		return false;
+	}
+	return true;
+}
+
+static bool color_call(ColorTransform *t, const char *name, int argc, const Any *argv, Any *out)
+{
+	*out = ANY_UNDEF;
+	if (strcmp(name, "get color") == 0) {
+		*out = any_num(ColorTransform_get_color(t));
+	} else if (strcmp(name, "set color") == 0) {
+		ColorTransform_set_color(t, AS3_UINT(geom_num(argc, argv, 0)));
+	} else if (strcmp(name, "concat") == 0) {
+		ColorTransform_concat(t, geom_arg(argc, argv, 0, ANY_T_COLOR));
+	} else if (strcmp(name, "toString") == 0) {
+		*out = any_str(ColorTransform_toString(t));
+	} else {
+		return false;
+	}
+	return true;
+}
+
 bool As3_geomCall(Any object, const char *name, int argc, const Any *argv, Any *out)
 {
 	if (object.u.p == NULL) {
 		return false;
 	}
-	return object.tag == ANY_T_POINT ? point_call(object.u.p, name, argc, argv, out) : rectangle_call(object.u.p, name, argc, argv, out);
+	switch (object.tag) {
+	case ANY_T_POINT: return point_call(object.u.p, name, argc, argv, out);
+	case ANY_T_RECT: return rectangle_call(object.u.p, name, argc, argv, out);
+	case ANY_T_MATRIX: return matrix_call(object.u.p, name, argc, argv, out);
+	case ANY_T_COLOR: return color_call(object.u.p, name, argc, argv, out);
+	default: return false;
+	}
 }
 
 /* ---- objects of the classes that extend these ---------------------------------------------- */
@@ -357,4 +422,33 @@ void *any_to_Rectangle(Any value)
 void *any_to_ColorTransform(Any value)
 {
 	return struct_inside(value, &ColorTransform_class);
+}
+
+/* `value as Point`: known by the value's tag, or an object of a class that extends it */
+static void *struct_as(Any value, int tag, const As3Class *klass)
+{
+	if (value.tag == tag) {
+		return value.u.p;
+	}
+	return value.tag == ANY_T_OBJ && value.u.p != NULL && as3_is(value.u.p, klass) ? struct_inside(value, klass) : NULL;
+}
+
+void *any_as_Point(Any value)
+{
+	return struct_as(value, ANY_T_POINT, &Point_class);
+}
+
+void *any_as_Rectangle(Any value)
+{
+	return struct_as(value, ANY_T_RECT, &Rectangle_class);
+}
+
+void *any_as_Matrix(Any value)
+{
+	return struct_as(value, ANY_T_MATRIX, &Matrix_class);
+}
+
+void *any_as_ColorTransform(Any value)
+{
+	return struct_as(value, ANY_T_COLOR, &ColorTransform_class);
 }

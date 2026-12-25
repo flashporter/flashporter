@@ -2890,10 +2890,10 @@ NO_ASAN static void scan(const char *start, const char *end)
 	for (; (const char *)(w + 1) <= end; w++) {
 		uintptr_t v = *w;
 #if UINTPTR_MAX > 0xFFFFFFFFu
-		/* a boxed pointer (as3rt.h AnyBox, tags 4..9 at bit 47) in a block scanned word by word: a short list
+		/* a boxed pointer (as3rt.h AnyBox, ANYBOX_IS_PTR) in a block scanned word by word: a short list
 		   keeps its items inside its own block (as3rt.c list_new_with). On a 32-bit console the low word of
 		   the box is the pointer itself */
-		if ((v >> 47) - 4u <= 5u) {
+		if (ANYBOX_IS_PTR((uint64_t)v >> 47)) {
 			v &= ((uintptr_t)1 << 47) - 1;
 		}
 #endif
@@ -2932,8 +2932,7 @@ NO_ASAN static void scan_anys(const char *start, size_t bytes)
 			continue; /* a Number */
 		}
 		uint32_t t = (uint32_t)(b >> 47);
-		/* ANY_T_STR 4, OBJ 5, CLASS 6, POINT 7, RECT 8, RAW 9 (as3rt.h) */
-		if (t < 4 || t > 9) {
+		if (!ANYBOX_IS_PTR((uint64_t)t)) {
 			continue;
 		}
 		uintptr_t v = (uintptr_t)(b & (((uint64_t)1 << 47) - 1));
@@ -3353,7 +3352,7 @@ NO_ASAN static bool probe_points_young(GcHeader *h)
 		for (size_t i = 0; i < h->size / sizeof *items; i++) {
 			uint64_t b = items[i];
 			uint32_t tag = (uint32_t)(b >> 47);
-			if ((b >> 51) || tag < 4 || tag > 9) {
+			if ((b >> 51) || !ANYBOX_IS_PTR((uint64_t)tag)) {
 				continue;
 			}
 			uintptr_t v = (uintptr_t)(b & ANYBOX_PTR);
@@ -3371,7 +3370,7 @@ NO_ASAN static bool probe_points_young(GcHeader *h)
 	for (size_t i = 0; i < n; i++) {
 		uintptr_t v = w[i];
 #if UINTPTR_MAX > 0xFFFFFFFFu
-		if ((v >> 47) - 4u <= 5u) {
+		if (ANYBOX_IS_PTR((uint64_t)v >> 47)) {
 			v &= ((uintptr_t)1 << 47) - 1;
 		}
 #endif
@@ -3459,7 +3458,7 @@ NO_ASAN static void probe_kind(GcHeader *h)
 			if (b == 0) {
 				probeAnysZero++;
 			}
-			if ((b >> 51) || t < 4 || t > 9) {
+			if ((b >> 51) || !ANYBOX_IS_PTR((uint64_t)t)) {
 				probeAnysNumbers++;
 				continue;
 			}
@@ -3480,7 +3479,7 @@ NO_ASAN static void probe_kind(GcHeader *h)
 	for (size_t i = 0; i < n; i++) {
 		uintptr_t v = w[i];
 #if UINTPTR_MAX > 0xFFFFFFFFu
-		if ((v >> 47) - 4u <= 5u) {
+		if (ANYBOX_IS_PTR((uint64_t)v >> 47)) {
 			v &= ((uintptr_t)1 << 47) - 1;
 		}
 #endif
@@ -3903,7 +3902,7 @@ static void verify_marks(void)
 			for (size_t k = 0; k < missedParent->size / sizeof(uintptr_t); k++) {
 				uintptr_t v = w[k];
 #if UINTPTR_MAX > 0xFFFFFFFFu
-				if ((v >> 47) - 4u <= 5u) {
+				if (ANYBOX_IS_PTR((uint64_t)v >> 47)) {
 					v &= ((uintptr_t)1 << 47) - 1;
 				}
 #endif
@@ -5314,7 +5313,7 @@ void as3_gc_root_path(const void *klass, void *out)
 			int32_t bi;
 			uintptr_t v = w[k];
 #if UINTPTR_MAX > 0xFFFFFFFFu
-			if ((v >> 47) - 4u <= 5u) { /* a boxed pointer (a list's items: as3rt.h AnyBox), as scan() reads it */
+			if (ANYBOX_IS_PTR((uint64_t)v >> 47)) { /* a boxed pointer (a list's items: as3rt.h AnyBox), as scan() reads it */
 				v &= ((uintptr_t)1 << 47) - 1;
 			}
 #endif
