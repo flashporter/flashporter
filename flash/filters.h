@@ -83,6 +83,9 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle sourceRect, Point destPoint,
 	uint32_t color, Number alpha, Number blurX, Number blurY, Number strength, int32_t quality,
 	Number dx, Number dy, bool inner, bool knockout, bool hideObject);
+void FilterNative_gradient(BitmapData *target, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	struct As3List *colors, struct As3List *alphas, struct As3List *ratios, Number blurX, Number blurY, Number strength, int32_t quality,
+	Number dx, Number dy, bool bevel, int32_t place, bool knockout);
 
 /* Platform hook: run fn over rows [0, rows) possibly split across cores
    (fn(ctx, y0, y1) for disjoint ranges); NULL = single thread. */

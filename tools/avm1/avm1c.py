@@ -96,7 +96,7 @@ def place_text(pl, records, label, emit, out, opacity, blend=0, clip_depth=0, fi
             rows.append("{%d, %d, %s, %d}" % (flags, key, code, len(block)))
         out.append("static const Avm1Event %s[] = {%s};" % (label, ", ".join(rows)))
     flt_label = "NULL"
-    filters_key = None if filters is None else tuple(tuple(tuple(v) if isinstance(v, list) else v for v in f) for f in filters)
+    filters_key = None if filters is None else tuple(filters)
     if filters is not None and tables is not None and filters_key in tables:
         flt_label = tables[filters_key]
     elif filters is not None:
@@ -104,13 +104,10 @@ def place_text(pl, records, label, emit, out, opacity, blend=0, clip_depth=0, fi
         if tables is not None:
             tables[filters_key] = flt_label
         frows = []
-        for fi, (kind, c1, c2, p8, mat20, fl) in enumerate(filters):
-            mname = "NULL"
-            if mat20 is not None:
-                mname = "fmat_%s_%d" % (label, fi)
-                out.append("static const float %s[20] = {%s};" % (mname, ", ".join(_cfloat(v) for v in mat20)))
-            pstr = ", ".join(_cfloat(v) for v in p8)
-            frows.append("{%d, 0x%Xu, 0x%Xu, {%s}, %s, %d}" % (kind, c1, c2, pstr, mname, fl))
+        for fi, one in enumerate(filters):  # (its colours, three numbers each, then its numbers: SwfFilter.make)
+            values = [float(v) for c in one.colors for v in c] + [float(v) for v in one.numbers]
+            out.append("static const float %s_%d[] = {%s};" % (flt_label, fi, ", ".join(_cfloat(v) for v in values)))
+            frows.append("{%d, %d, %d, %d, %d, %s_%d}" % (one.kind, one.quality, one.flags, len(one.colors), len(one.numbers), flt_label, fi))
         out.append("static const Avm1Filter %s[] = {%s};" % (flt_label, ", ".join(frows) or "{0}"))  # none, but a list: the move takes the filters away
     return "{%d, %d, %d, %s, %.12g, %.12g, %.12g, %.12g, %.12g, %d, %s, %d, %d, %d, %d, %d, %.12g, %.12g, %.12g, %.12g, %s, %d, %d, %s}" % (
         f, d, i, cstr(n), x, y, sx, sy, angle, mat is not None, label if records else "NULL", len(records),

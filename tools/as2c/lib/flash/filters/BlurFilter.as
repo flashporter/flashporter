@@ -29,12 +29,17 @@ package flash.filters
 
 		override public function padX():int
 		{
-			return blurX > 0 ? Math.min(64, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality))) : 0;
+			return blurX > 0 ? Math.min(REACH_MOST, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality))) : 0;
 		}
 
 		override public function padY():int
 		{
-			return blurY > 0 ? Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality))) : 0;
+			return blurY > 0 ? Math.min(REACH_MOST, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality))) : 0;
+		}
+
+		override public function isNoOp():Boolean
+		{
+			return !(blurX > 1) && !(blurY > 1);
 		}
 
 		override public function filterKey(h:Number):Number

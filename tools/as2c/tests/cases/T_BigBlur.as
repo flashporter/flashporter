@@ -48,6 +48,28 @@ package
 			var small:BitmapData = new BitmapData(720, 480, false, 0);
 			small.draw(over);
 			trace(at(small, 104, 240, 255, 0), at(small, 95, 240, 0, 0));
+			// one of 5 is seen (2026-12-25: the shadow behind the Dashkin and littleFoot's far grass had hard edges)
+			for each (var fine:int in [3, 5, 8]) {
+				t.filters = [new BlurFilter(fine, fine, 1)];
+				small.fillRect(small.rect, 0);
+				small.setPixel(5, 5, 1); // (a picture that has its pixels, as the stage: not drawn in strips)
+				small.draw(over);
+				trace(fine, at(small, 99, 240, 128 - 128 / fine, 40), at(small, 100, 240, 128 + 128 / fine, 40), at(small, 100 + fine, 240, 255, 4), at(small, 98 - fine, 240, 0, 4));
+			}
+			// and of one that is larger than the picture
+			var wide:Sprite = new Sprite();
+			var round:Sprite = new Sprite();
+			round.addChild(wide);
+			wide.graphics.beginFill(0x0000FF);
+			wide.graphics.drawRect(100, -200, 1200, 900);
+			wide.graphics.endFill();
+			for each (fine in [3, 5, 8]) {
+				wide.filters = [new BlurFilter(fine, fine, 1)];
+				small.fillRect(small.rect, 0);
+				small.setPixel(5, 5, 1); // (a picture that has its pixels, as the stage: not drawn in strips)
+				small.draw(round);
+				trace("wide", fine, at(small, 99, 240, 128 - 128 / fine, 40), at(small, 100, 240, 128 + 128 / fine, 40), at(small, 100 + fine, 240, 255, 4), at(small, 98 - fine, 240, 0, 4));
+			}
 			// a colour matrix, alone and after a blur (The Last of the Dashkin: scenes that fill the stage were bright, 2026-12-24): blue
 			// becomes a quarter of it plus 20; a line of one pixel stays one where nothing blurs it
 			var dark:ColorMatrixFilter = new ColorMatrixFilter([1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0.25, 0, 20, 0, 0, 0, 1, 0]);

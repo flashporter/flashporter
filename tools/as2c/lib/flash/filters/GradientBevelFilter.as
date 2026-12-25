@@ -2,8 +2,7 @@
 // read `distance` along `angle` and against it; the difference picks the gradient's ratio: 128 where
 // both are equal, toward 0 (the first colour, the highlight) where the alpha against the angle is
 // higher, toward 255 (the last colour, the shadow) where the alpha along it is higher.
-// ADAPTATION: a box blur as in BevelFilter, offsets are rounded to whole pixels, and the Flash
-// Player's exact kernel is not reproduced (pixels may differ slightly from Flash).
+// ADAPTATION: offsets are rounded to whole pixels. The pixels are those of Flash Player 32 (T_GradientFilters).
 package flash.filters
 {
 	import flash.display.BitmapData;
@@ -41,6 +40,26 @@ package flash.filters
 			this.knockout = knockout;
 		}
 
+		override public function filterKey(h:Number):Number
+		{
+			return gradientKey(h * 0.97 + 23.0, [distance, angle, blurX, blurY, strength, quality], colors, alphas, ratios, type, knockout);
+		}
+
+		override public function sigKey(h:Number):Number
+		{
+			return filterKey(h);
+		}
+
+		override public function shadowAlone(r:Number):BitmapFilter
+		{
+			return new GradientBevelFilter(distance * r, angle, colors, alphas, ratios, blurX * r, blurY * r, strength, quality, type, true);
+		}
+
+		override public function aloneAt():int
+		{
+			return typeAt(type, knockout);
+		}
+
 		override public function clone():BitmapFilter
 		{
 			return new GradientBevelFilter(distance, angle, colors == null ? null : colors.concat(),
@@ -48,25 +67,22 @@ package flash.filters
 				blurX, blurY, strength, quality, type, knockout);
 		}
 
+		override public function padX():int
+		{
+			return type == "inner" ? 0 : reachOf(blurX, distance, quality);
+		}
+
+		override public function padY():int
+		{
+			return type == "inner" ? 0 : reachOf(blurY, distance, quality);
+		}
+
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
 			needAlpha(target);
-			var w:int = sourceRect.width, h:int = sourceRect.height;
-			var src:Vector.<uint> = read(source, sourceRect);
-			var plane:Vector.<uint> = alphaPlane(src, w, h, false, blurX, blurY, quality);
 			var a:Number = angle * Math.PI / 180;
-			var ox:int = Math.round(Math.cos(a) * distance), oy:int = Math.round(Math.sin(a) * distance);
-			var out:Vector.<uint> = new Vector.<uint>(w * h);
-			for (var y:int = 0; y < h; y++)
-				for (var x:int = 0; x < w; x++) {
-					var i:int = y * w + x;
-					var against:Number = planeAt(plane, w, h, x - ox, y - oy, 0);
-					var along:Number = planeAt(plane, w, h, x + ox, y + oy, 0);
-					var v:Number = Math.max(0, Math.min(255, 128 + (along - against) * strength / 2));
-					var g:uint = gradientAt(colors, alphas, ratios, v);
-					out[i] = gradientPut(src[i], g, type, knockout);
-				}
-			write(target, out, w, h, destPoint);
+			FilterNative.gradient(target, source, sourceRect, destPoint, colors, alphas, ratios, blurX, blurY, strength, quality,
+				Math.cos(a) * distance, Math.sin(a) * distance, true, type == "inner" ? 0 : type == "outer" ? 1 : 2, knockout);
 		}
 	}
 }

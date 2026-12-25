@@ -39,6 +39,26 @@ package flash.filters
 			this.knockout = knockout;
 		}
 
+		override public function filterKey(h:Number):Number
+		{
+			return gradientKey(h * 0.97 + 29.0, [distance, angle, blurX, blurY, strength, quality], colors, alphas, ratios, type, knockout);
+		}
+
+		override public function sigKey(h:Number):Number
+		{
+			return filterKey(h);
+		}
+
+		override public function shadowAlone(r:Number):BitmapFilter
+		{
+			return new GradientGlowFilter(distance * r, angle, colors, alphas, ratios, blurX * r, blurY * r, strength, quality, type, true);
+		}
+
+		override public function aloneAt():int
+		{
+			return typeAt(type, knockout);
+		}
+
 		override public function clone():BitmapFilter
 		{
 			return new GradientGlowFilter(distance, angle, colors == null ? null : colors.concat(),
@@ -46,26 +66,22 @@ package flash.filters
 				blurX, blurY, strength, quality, type, knockout);
 		}
 
+		override public function padX():int
+		{
+			return type == "inner" ? 0 : reachOf(blurX, distance, quality);
+		}
+
+		override public function padY():int
+		{
+			return type == "inner" ? 0 : reachOf(blurY, distance, quality);
+		}
+
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
 			needAlpha(target);
-			var w:int = sourceRect.width, h:int = sourceRect.height;
-			var src:Vector.<uint> = read(source, sourceRect);
-			var inner:Boolean = type == "inner";
-			var plane:Vector.<uint> = alphaPlane(src, w, h, inner, blurX, blurY, quality);
 			var a:Number = angle * Math.PI / 180;
-			var ox:int = Math.round(Math.cos(a) * distance), oy:int = Math.round(Math.sin(a) * distance);
-			var out:Vector.<uint> = new Vector.<uint>(w * h);
-			for (var y:int = 0; y < h; y++)
-				for (var x:int = 0; x < w; x++) {
-					var i:int = y * w + x;
-					var v:Number = Math.min(255, planeAt(plane, w, h, x - ox, y - oy, inner ? 255 : 0) * strength);
-					// the gradient's last ratio is where the object is solid, its first where the glow fades
-					// out (outside the object; for an inner glow, at the object's edge)
-					var g:uint = gradientAt(colors, alphas, ratios, inner ? 255 - v : v);
-					out[i] = gradientPut(src[i], g, type, knockout);
-				}
-			write(target, out, w, h, destPoint);
+			FilterNative.gradient(target, source, sourceRect, destPoint, colors, alphas, ratios, blurX, blurY, strength, quality,
+				Math.cos(a) * distance, Math.sin(a) * distance, false, type == "inner" ? 0 : type == "outer" ? 1 : 2, knockout);
 		}
 	}
 }

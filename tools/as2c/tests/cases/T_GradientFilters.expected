@@ -1,0 +1,25 @@
+glow_inner_0 as Flash
+gbevel_inner_0 as Flash
+bevel_inner_0 as Flash
+glow_inner_1 as Flash
+gbevel_inner_1 as Flash
+bevel_inner_1 as Flash
+glow_outer_0 as Flash
+gbevel_outer_0 as Flash
+bevel_outer_0 as Flash
+glow_outer_1 as Flash
+gbevel_outer_1 as Flash
+bevel_outer_1 as Flash
+glow_full_0 as Flash
+gbevel_full_0 as Flash
+bevel_full_0 as Flash
+glow_full_1 as Flash
+gbevel_full_1 as Flash
+bevel_full_1 as Flash
+glow_shift as Flash
+gbevel_strong as Flash
+gbevel_near as Flash
+bevel_strong as Flash
+false ffff0000
+true ffff0000
+true ffff0000

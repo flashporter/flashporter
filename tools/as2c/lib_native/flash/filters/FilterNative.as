@@ -17,5 +17,9 @@ package flash.filters
 		public static function shadow(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point,
 			color:uint, alpha:Number, blurX:Number, blurY:Number, strength:Number, quality:int,
 			dx:Number, dy:Number, inner:Boolean, knockout:Boolean, hideObject:Boolean):void {}
+		// a gradient glow or (bevel) a gradient bevel; place 0: inner, 1: outer, 2: full
+		public static function gradient(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point,
+			colors:Array, alphas:Array, ratios:Array, blurX:Number, blurY:Number, strength:Number, quality:int,
+			dx:Number, dy:Number, bevel:Boolean, place:int, knockout:Boolean):void {}
 	}
 }

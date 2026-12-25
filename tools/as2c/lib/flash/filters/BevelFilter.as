@@ -1,5 +1,6 @@
 // flash.filters.BevelFilter: the highlight on the edge the light comes from (angle 0: from the left), the shadow on the one
-// across from it (ADAPTATION: the bevel profile of the Flash Player is not reproduced exactly, and type is always "inner").
+// across from it (ADAPTATION: the bevel profile of the Flash Player is not reproduced exactly). An "outer" and a "full" one are
+// a GradientBevelFilter of the two colours.
 package flash.filters
 {
 	import flash.display.BitmapData;
@@ -39,6 +40,16 @@ package flash.filters
 			this.knockout = knockout;
 		}
 
+		override public function shadowAlone(r:Number):BitmapFilter
+		{
+			return new BevelFilter(distance * r, angle, highlightColor, highlightAlpha, shadowColor, shadowAlpha, blurX * r, blurY * r, strength, quality, type, true);
+		}
+
+		override public function aloneAt():int
+		{
+			return typeAt(type, knockout);
+		}
+
 		override public function clone():BitmapFilter
 		{
 			return new BevelFilter(distance, angle, highlightColor, highlightAlpha, shadowColor, shadowAlpha, blurX, blurY, strength, quality, type, knockout);
@@ -63,12 +74,17 @@ package flash.filters
 				copyUnfiltered(target, source, sourceRect, destPoint);
 				return;
 			}
+			if (type != "inner" || knockout) {
+				new GradientBevelFilter(distance, angle, [shadowColor, shadowColor, highlightColor, highlightColor], [shadowAlpha, 0, 0, highlightAlpha],
+					[0, 128, 128, 255], blurX, blurY, strength, quality, type, knockout).applyTo(target, source, sourceRect, destPoint);
+				return;
+			}
 			var a:Number = angle * Math.PI / 180;
 			var dx:Number = Math.cos(a) * distance, dy:Number = Math.sin(a) * distance;
 			// an inner shadow of (dx, dy) lies on the edge at -(dx, dy): the highlight takes the filter's own offset (they were the
 			// other way round until 2026-12-24; Flash Player 32: angle 45 lights the upper left edge)
-			if (knockout || strength * shadowAlpha > 0)
-				shadow(target, source, sourceRect, destPoint, shadowColor, shadowAlpha, blurX, blurY, strength, quality, -dx, -dy, true, knockout, false);
+			if (strength * shadowAlpha > 0)
+				shadow(target, source, sourceRect, destPoint, shadowColor, shadowAlpha, blurX, blurY, strength, quality, -dx, -dy, true, false, false);
 			else
 				copyUnfiltered(target, source, sourceRect, destPoint);
 			if (strength * highlightAlpha > 0)
@@ -80,14 +96,14 @@ package flash.filters
 		{
 			if (type == "inner" || noOp())
 				return 0;
-			return Math.min(64, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(Math.abs(distance)) + 1);
+			return reachOf(blurX, distance, quality);
 		}
 
 		override public function padY():int
 		{
 			if (type == "inner" || noOp())
 				return 0;
-			return Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(Math.abs(distance)) + 1);
+			return reachOf(blurY, distance, quality);
 		}
 
 		// FilterNative.shadow uses the blur widths, passes, scales and rounded dx, dy of both inner shadows
@@ -119,6 +135,7 @@ package flash.filters
 			h = h * 0.97 + rx * 3.1;
 			h = h * 0.97 + ry * 5.3;
 			h = h * 0.97 + passes * 17.0;
+			h = h * 0.97 + (type == "inner" ? 11.0 : type == "outer" ? 13.0 : 17.0);
 			return h * 0.97 + (knockout ? 19.0 : 0.0);
 		}
 
@@ -130,7 +147,7 @@ package flash.filters
 
 		override public function gpuScratch():int
 		{
-			return 2;
+			return type == "inner" ? 2 : -1;
 		}
 	}
 }

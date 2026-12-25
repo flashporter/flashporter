@@ -814,6 +814,7 @@ static void flash_globals(Avm1 *vm)
 	}
 	static const struct { const char *package, *name; } classes[] = {{"display", "BitmapData"}, {"geom", "Point"}, {"geom", "Rectangle"}, {"geom", "Matrix"},
 		{"geom", "ColorTransform"}, {"geom", "Transform"}, {"filters", "BlurFilter"}, {"filters", "GlowFilter"}, {"filters", "DropShadowFilter"}, {"filters", "BevelFilter"},
+		{"filters", "GradientGlowFilter"}, {"filters", "GradientBevelFilter"}, {"filters", "ConvolutionFilter"},
 		{"filters", "ColorMatrixFilter"}};
 	Any flash = any_obj(Dict_new());
 	for (unsigned i = 0; i < sizeof classes / sizeof *classes; i++) {

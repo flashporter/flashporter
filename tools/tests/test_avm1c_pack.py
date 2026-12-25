@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "avm1"))
 
 import avm1c
+import swf
 from swf import Tag, Timeline
 
 
@@ -119,16 +120,17 @@ class PlaceTextTests(unittest.TestCase):
 
         out = []
         filters = [
-            (1, 0x12345678, 0x9ABCDEF0, (0.5, 1.0), None, 3),
-            (2, 0, 0, (), (1.5,) + (0.0,) * 19, 1),
+              swf.Filter(1, (0.5, 1.0), quality=3),
+            swf.Filter(3, (4.0, 45.0, 5.0, 6.0, 1.0), ((0xFFFFFF, 1.0, 0), (0x123456, 0.5, 0)), 1, 2),
         ]
         self.assertEqual(
             avm1c.place_text((0, 0, 0, None, (1, 1, 1, 2, 0, 0)), [], 'ev', emit, out, None, filters=filters),
             '{0, 0, 0, NULL, 0, 0, 1.41421356237, 2.2360679775, 45, 1, NULL, 0, 0, 0, 0, 1, 1, 1, 1, 2, flt_ev, 2, 0, NULL}',
         )
         self.assertEqual(out, [
-            'static const float fmat_ev_1[20] = {1.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};',
-            'static const Avm1Filter flt_ev[] = {{1, 0x12345678u, 0x9ABCDEF0u, {0.5f, 1.0f}, NULL, 3}, {2, 0x0u, 0x0u, {}, fmat_ev_1, 1}};',
+            'static const float flt_ev_0[] = {0.5f, 1.0f};',
+            'static const float flt_ev_1[] = {16777215.0f, 1.0f, 0.0f, 1193046.0f, 0.5f, 0.0f, 4.0f, 45.0f, 5.0f, 6.0f, 1.0f};',
+            'static const Avm1Filter flt_ev[] = {{1, 3, 0, 0, 2, flt_ev_0}, {3, 1, 2, 2, 5, flt_ev_1}};',
         ])
 
 

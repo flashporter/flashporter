@@ -72,14 +72,14 @@ package flash.filters
 		{
 			if (inner || noOp())
 				return 0;
-			return blurX > 0 ? Math.min(64, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality)) + 1) : 0;
+			return blurX > 0 ? Math.min(REACH_MOST, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality)) + 1) : 0;
 		}
 
 		override public function padY():int
 		{
 			if (inner || noOp())
 				return 0;
-			return blurY > 0 ? Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + 1) : 0;
+			return blurY > 0 ? Math.min(REACH_MOST, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + 1) : 0;
 		}
 
 		// FilterNative.shadow uses the blur widths, passes and scale = strength * alpha
@@ -111,8 +111,13 @@ package flash.filters
 
 		override public function shadowAlone(r:Number):BitmapFilter
 		{
-			return inner || knockout ? null :
-				new DropShadowFilter(0, 0, color, alpha, blurX * r, blurY * r, strength, quality, false, false, true);
+			var hole:Boolean = inner || knockout;
+			return new DropShadowFilter(0, 0, color, alpha, blurX * r, blurY * r, strength, quality, inner, hole, !hole);
+		}
+
+		override public function aloneAt():int
+		{
+			return knockout ? INSTEAD : inner ? ABOVE : BELOW;
 		}
 
 		override public function gpuScratch():int

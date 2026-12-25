@@ -68,6 +68,7 @@ package flash.display
 			value._maskOwner = this;
 		}
 		private var _maskLayer:Boolean = false;
+		internal var _wasShown:Boolean = false; // it heard a broadcast event on the stage or in a container: from then on no list of listeners holds it off the stage
 		// a mask layer of a SWF's timeline (SwfClip, clipDepth): Flash never draws it, also in a frame where nothing
 		// lies in its range (it masks nothing then, and was drawn like any shape: GROW CUBE's black slab)
 		public function setMaskLayer():void { _maskLayer = true; }
@@ -361,7 +362,7 @@ package flash.display
 
 		// a new event of this type to every object that listens for it (a snapshot of the list). Flash Player's list keeps no object
 		// alive: one that left the stage hears it until the collector frees it (T_FrameListenerOffStage, 2026-12-24). ADAPTATION: one
-		// that never was on the stage is kept, for our collector runs far more often than Flash's; and while an incremental collection
+		// that never was on the stage or in a container is kept, for our collector runs far more often than Flash's; and while an incremental collection
 		// marks, an object off the stage that it has not reached waits, as a playing clip does (MovieClip.advanceAll), and catches up
 		public static function broadcast(type:String):void
 		{
@@ -1318,7 +1319,10 @@ package flash.display
 			if (scrollRect == null) {
 				if (!boundsMeasure(0, m.a, m.b, m.c, m.d, m.tx, m.ty))
 					return;
-				l = Math.max(l, measL), t = Math.max(t, measT), r = Math.min(r, measR), bo = Math.min(bo, measB);
+				_reachX = _reachY = 0;
+				filterReach(0, 0); // (and what the filters in it paint around it)
+				l = Math.max(l, measL - _reachX), t = Math.max(t, measT - _reachY);
+				r = Math.min(r, measR + _reachX), bo = Math.min(bo, measB + _reachY);
 			}
 			var x0:int = Math.floor(l), y0:int = Math.floor(t), x1:int = Math.ceil(r), y1:int = Math.ceil(bo);
 			if (x1 <= x0 || y1 <= y0)
@@ -1625,12 +1629,20 @@ package flash.display
 				renderTree(target, m, ct);
 				return;
 			}
-			if (px > 64)
-				px = 64;
-			if (py > 64)
-				py = 64;
+			// what the children's filters paint outside of them is a part of the picture (the Dashkin's moon lost its glow, T_FilterReach)
+			var ownX:int = px, ownY:int = py;
+			_reachX = _reachY = 0;
+			filterReach(0, 0);
+			px = Math.min(BitmapFilter.REACH_MOST, Math.max(px, _reachX));
+			py = Math.min(BitmapFilter.REACH_MOST, Math.max(py, _reachY));
 			if (!boundsMeasure(0, m.a, m.b, m.c, m.d, m.tx, m.ty))
 				return;
+			// (so far only where the picture still is one of those made at full size)
+			if ((px > 64 || py > 64) && (measR - measL + 2 * px + 2) * (measB - measT + 2 * py + 2) > FILTER_MAX_PIXELS) {
+				px = Math.min(px, 64);
+				py = Math.min(py, 64);
+			}
+			var kidX:int = Math.max(0, px - ownX), kidY:int = Math.max(0, py - ownY); // (the children's part of it)
 			var ux0:int = Math.floor(measL) - px;
 			var uy0:int = Math.floor(measT) - py;
 			var ux1:int = Math.ceil(measR) + px;
@@ -1642,8 +1654,7 @@ package flash.display
 			if (w * h > FILTER_MAX_PIXELS && bigBlur(target, m, ct, fl, n, ux0, uy0, ux1, uy1, px, py, fKey))
 				return;
 			if (w * h > FILTER_MAX_PIXELS && _inStrips) { // (the strip's edge is not the picture's: never filtered up to it)
-				bigShadow(target, m, ct, fl, n, live, fKey);
-				renderTree(target, m, ct);
+				renderWithShadow(target, m, ct, fl, n, live, fKey);
 				return;
 			}
 			if (w * h > FILTER_MAX_PIXELS) {
@@ -1656,8 +1667,7 @@ package flash.display
 				clipped = true;
 				if (w <= 0 || h <= 0 || w * h > FILTER_MAX_PIXELS) {
 					if (w > 0 && h > 0)
-						bigShadow(target, m, ct, fl, n, live, fKey);
-					renderTree(target, m, ct);
+						renderWithShadow(target, m, ct, fl, n, live, fKey);
 					return;
 				}
 			}
@@ -1686,10 +1696,10 @@ package flash.display
 				if (clipped) {
 					key = (((key * 0.97 + ux0 * 3.1) * 0.97 + uy0 * 5.3) * 0.97 + w * 7.1) * 0.97 + h * 11.3;
 				} else {
-					cux0 = Math.floor(measL);
-					cuy0 = Math.floor(measT);
-					cw = Math.ceil(measR) - cux0;
-					ch = Math.ceil(measB) - cuy0;
+					cux0 = Math.floor(measL) - kidX;
+					cuy0 = Math.floor(measT) - kidY;
+					cw = Math.ceil(measR) + kidX - cux0;
+					ch = Math.ceil(measB) + kidY - cuy0;
 					if (cw > 0 && ch > 0 && cw * ch <= FILTER_CACHE_MAX_PIXELS) {
 						sox = m.tx - cux0;
 						soy = m.ty - cuy0;
@@ -1847,7 +1857,7 @@ package flash.display
 					renderAlone(_filterSrcBd, new Matrix(m.a, m.b, m.c, m.d, sox, soy));
 					_filterSrcKey = srcKey;
 				}
-				buf.copyPixels(_filterSrcBd, new Rectangle(0, 0, cw, ch), new Point(px, py), null, null, true);
+				buf.copyPixels(_filterSrcBd, new Rectangle(0, 0, cw, ch), new Point(px - kidX, py - kidY), null, null, true);
 			} else {
 				renderAlone(buf, new Matrix(m.a, m.b, m.c, m.d, offX, offY));
 			}
@@ -1911,6 +1921,8 @@ package flash.display
 				maxW = PIECE_H;
 				maxH = wide;
 			}
+			if ((w > maxW && maxW < 2 * px + 32) || (h > maxH && maxH < 2 * py + 32))
+				return false; // (nothing of a piece would be its own)
 			var y:int = 0;
 			while (y < h) {
 				var top:int = y > py ? y - py : 0;
@@ -2005,8 +2017,8 @@ package flash.display
 		// object's present matrix and colour transform
 		// The blur of an object that is too large to be filtered at its size (FILTER_MAX_PIXELS), also where only a part of it is in the
 		// target: on GPU surfaces while it changes, else in a picture of half or a quarter of its size, drawn back large and smooth, kept
-		// while nothing changes. ADAPTATION: a blur hides what the smaller picture has lost; one too fine for that (under 4 of its pixels)
-		// is not taken (false). A colour matrix looks at one pixel only: beside a blur it is taken in the small picture, alone at full size where
+		// while nothing changes. ADAPTATION: a blur hides what the smaller picture has lost; one too fine for that (under 4 of its pixels,
+		// at half the size under 3 of the object's: such a stage is shown at about half its size anyway) is not taken (false). A colour matrix looks at one pixel only: beside a blur it is taken in the small picture, alone at full size where
 		// there is room for it. Other filters are not. The YuYu's title was drawn sharp, the Dashkin's scenes bright (T_BigBlur, 2026-12-24)
 		private function bigBlur(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int,
 			ux0:int, uy0:int, ux1:int, uy1:int, px:int, py:int, fKey:Number):Boolean
@@ -2035,8 +2047,14 @@ package flash.display
 			var k:int = 1;
 			while (w * h > FILTER_MAX_PIXELS * k * k)
 				k *= 2;
-			if (k > 1 && least < 4 * k)
+			if (k > 1 && least < (k == 2 ? 3 : 4 * k)) // (at half its size a blur of 3 still is one of a pixel and a half, T_BigBlur)
 				return false;
+			// (from a whole pixel of the smaller picture on: an edge on half a pixel is rounded there, one pixel or more beside its place)
+			var offX:int = ((x0 % k) + k) % k, offY:int = ((y0 % k) + k) % k;
+			x0 -= offX;
+			y0 -= offY;
+			w += offX;
+			h += offY;
 			var wasBad:Boolean = sigBad;
 			var wasIgnored:DisplayObject = _ignoreSelfFilter;
 			sigBad = false;
@@ -2053,9 +2071,15 @@ package flash.display
 			else {
 				if (least == 1000 && w * h <= FILTER_WHOLE_MAX_PIXELS && NativePicture.roomFor(w, h))
 					k = 1;
-				var still:Boolean = !bad && _filterLocSeen == key;
-				_filterLocSeen = key;
-				if (!still) {
+				// (standing still for FILTER_STILL frames, one object a frame, as in renderFiltered: a cartoon is drawn anew in every
+				// second frame, and the picture kept after one equal frame was made on the CPU each time, 218 ms: littleFoot, 2026-12-25)
+				if (bad || _filterNowKey != key) {
+					_filterNowKey = key;
+					_filterNowSince = layerFrame;
+				}
+				if (layerFrame - _filterNowSince >= FILTER_STILL && _filterMade != layerFrame) {
+					_filterMade = layerFrame;
+				} else {
 					var need:int = gpuFilterNeed(target, fl, n);
 					var tx0:int = Math.max(x0, 0), ty0:int = Math.max(y0, 0);
 					if (need >= 0 && renderFilteredGpu(target, m, ct, fl, n, tx0, ty0, Math.min(x0 + w, target.width) - tx0,
@@ -2089,11 +2113,9 @@ package flash.display
 			return true;
 		}
 
-		// The shadow or outer glow of an object that is too large to be filtered (FILTER_MAX_PIXELS): the shadow alone, made
-		// once in a small picture when the object is the same for a second time, and drawn below the object at its size. The
-		// object itself stays sharp. Lume's key ring and wires fill the stage and had no shadow at all (2026-12-22;
-		// T_BigShadow). ADAPTATION: a changing object has none while it changes, and only one filter is taken
-		private function bigShadow(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int, live:int, fKey:Number):void
+		// an object that is too large to be filtered, and what its filter adds: below it, on it, or alone where the filter leaves the
+		// object out (knockout: the hill of littleFoot's night was black in front of all, 2026-12-25)
+		private function renderWithShadow(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int, live:int, fKey:Number):void
 		{
 			var f:BitmapFilter = null;
 			for (var i:int = 0; i < n; i++) {
@@ -2101,6 +2123,21 @@ package flash.display
 				if (one != null && !one.isNoOp())
 					f = one;
 			}
+			var at:int = live == 1 ? f.aloneAt() : BitmapFilter.BELOW;
+			if (at != BitmapFilter.ABOVE)
+				bigShadow(target, m, ct, f, live, fKey, at);
+			if (at != BitmapFilter.INSTEAD)
+				renderTree(target, m, ct);
+			if (at == BitmapFilter.ABOVE)
+				bigShadow(target, m, ct, f, live, fKey, at);
+		}
+
+		// What the filter of an object that is too large to be filtered (FILTER_MAX_PIXELS) adds, a shadow, a glow, a bevel: that
+		// alone, made once in a small picture when the object is the same for a second time (at once where nothing else is seen of the
+		// object), and drawn at its size. The object itself stays sharp. Lume's key ring and wires fill the stage and had no
+		// shadow at all (2026-12-22; T_BigShadow). ADAPTATION: a changing object has none while it changes, and only one filter is taken
+		private function bigShadow(target:BitmapData, m:Matrix, ct:ColorTransform, f:BitmapFilter, live:int, fKey:Number, at:int):void
+		{
 			var scale:Number = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) / _rootScale;
 			if (live != 1 || f.shadowAlone(1) == null || !(scale > 0) || !boundsMeasure(0, 1, 0, 0, 1, 0, 0))
 				return;
@@ -2118,14 +2155,14 @@ package flash.display
 			sigBad = wasBad;
 			_flatSelf = wasFlat;
 			_ignoreSelfFilter = wasIgnored;
-			if (bad)
+			if (bad && at != BitmapFilter.INSTEAD)
 				return;
 			key = (((key * 0.97 + fKey) * 0.97 + l * 3.1) * 0.97 + t * 5.3) * 0.97 + lw * 7.1 + lh * 11.3;
 			// r: the small picture's pixels for one of the stage's
 			var r:Number = Math.min(1, Math.sqrt(SHADOW_MAX_PIXELS / (lw * scale * lh * scale)));
 			var s:Number = scale * r;
-			if (_filterLocBd == null || _filterLocKey != key || s < _filterLocScale * 0.8 || s > _filterLocScale * 1.25) {
-				if (_filterLocSeen != key && !_inStrips) { // (strips: drawn into a picture once, and the next strip has it as well)
+			if (bad || _filterLocBd == null || _filterLocKey != key || s < _filterLocScale * 0.8 || s > _filterLocScale * 1.25) {
+				if (_filterLocSeen != key && !_inStrips && at != BitmapFilter.INSTEAD) { // (strips: drawn into a picture once, and the next strip has it as well)
 					_filterLocSeen = key;
 					_filterLocBd = null;
 					return;

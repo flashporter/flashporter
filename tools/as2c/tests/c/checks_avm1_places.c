@@ -1746,12 +1746,18 @@ static int check_avm1_extra(int argc, char **argv)
 	static const Avm1Sound testSnd = {tl_sound_load, test_sound_play, test_sound_stop, test_sound_setVolume, test_sound_setPan, test_sound_finished, test_sound_position};
 	static const Avm1SoundEvent sndEvs[] = {{1, 3, 2, 1}, {2, 3, 2, 1}, {2, 3, 1, 1}};
 	static const float identityMat[20] = {1,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,1,0};
+	/* (a gradient bevel: littleFoot's hill was black, the kind was left out, 2026-12-25; its colours, then its numbers) */
+	static const float blurOf[] = {4, 6};
+	static const float bevelOf[] = {0x0066CC, 1, 0, 0x000033, 0.5f, 255, 6, 208, 34, 5, 0.25f};
+	static const float plainOf[] = {0xFFFFFF, 1, 0, 0x112233, 0.5f, 0, 3, 45, 4, 5, 1};
 	static const Avm1Filter flts[] = {
-		{1, 0, 0, {4.0f, 6.0f, 2.0f, 0, 0, 0, 0, 0}, NULL, 16},
-		{6, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}, identityMat, 0}
+		{1, 2, 0, 0, 2, blurOf},
+		{6, 0, 0, 0, 20, identityMat},
+		{7, 1, 11, 2, 5, bevelOf},
+		{3, 1, 2, 2, 5, plainOf}
 	};
 	static const Avm1Place fltPlaces[] = {
-		{1, 1, 7, "glowy", 0, 0, 1, 1, 0, 1, NULL, 0, 0, 0, 0, 0, 1, 0, 0, 1, flts, 2}
+		{1, 1, 7, "glowy", 0, 0, 1, 1, 0, 1, NULL, 0, 0, 0, 0, 0, 1, 0, 0, 1, flts, 4}
 	};
 	static const int32_t ffirst[] = {0, 0, 0};
 	static const unsigned char *fcodes[] = {NULL};
@@ -1767,8 +1773,22 @@ static int check_avm1_extra(int argc, char **argv)
 	Any glowy = Dict_get(sroot.u.p, any_str("glowy"));
 	Any gdisp = glowy.tag == ANY_T_OBJ ? Dict_gets(glowy.u.p, "@display") : ANY_UNDEF;
 	Any gflts = gdisp.tag == ANY_T_OBJ ? dyn_get(gdisp, "filters") : ANY_UNDEF;
-	if (gflts.tag != ANY_T_OBJ || ((As3List *)gflts.u.p)->length != 2) {
+	if (gflts.tag != ANY_T_OBJ || ((As3List *)gflts.u.p)->length != 4) {
 		printf("PlaceObject3 filters not applied (%d)\n", gflts.tag == ANY_T_OBJ ? (int)((As3List *)gflts.u.p)->length : -1);
+		return 1;
+	}
+	Any gblur = List_get(gflts.u.p, 0), ggrad = List_get(gflts.u.p, 2), gbevel = List_get(gflts.u.p, 3);
+	Any gcolors = dyn_get(ggrad, "colors");
+	if (any_to_num(dyn_get(gblur, "blurY")) != 6 || any_to_num(dyn_get(gblur, "quality")) != 2 ||
+		!any_to_bool(dyn_get(ggrad, "knockout")) || strcmp(any_to_str(dyn_get(ggrad, "type")), "full") != 0 ||
+		any_to_num(dyn_get(ggrad, "angle")) != 208 || any_to_num(dyn_get(ggrad, "blurX")) != 34 ||
+		gcolors.tag != ANY_T_OBJ || any_to_num(List_get(gcolors.u.p, 1)) != 0x33) {
+		printf("a placed gradient bevel is not the file's\n");
+		return 1;
+	}
+	if (!any_to_bool(dyn_get(gbevel, "knockout")) || strcmp(any_to_str(dyn_get(gbevel, "type")), "outer") != 0 ||
+		any_to_num(dyn_get(gbevel, "highlightColor")) != 0xFFFFFF || any_to_num(dyn_get(gbevel, "shadowAlpha")) != 0.5) {
+		printf("a placed bevel has not its kind, knockout and colours\n");
 		return 1;
 	}
 	Avm1Movie_advance(sv, sroot);

@@ -989,6 +989,51 @@ static void box_blur_argb_v(uint32_t *dst, const uint32_t *src, int32_t w, int32
 	free(acc);
 }
 
+/* one pass over w x h numbers of `size` bytes (4: ARGB, 1: one channel) without a second picture: row by row, then in strips of a few
+   columns, each through a small buffer. The same numbers as the passes from one buffer into another */
+static void blur_in_place(void *px, size_t size, int32_t w, int32_t h, BlurBox bx, BlurBox by)
+{
+	int32_t strip = 8;
+	uint8_t *work = NULL;
+	size_t rowBytes = (size_t)w * size;
+	for (; strip > 0 && work == NULL; strip = work == NULL ? strip / 2 : strip) {
+		size_t two = (size_t)strip * (size_t)h * size * 2;
+		work = malloc(two > rowBytes ? two : rowBytes);
+		if (work != NULL) {
+			break;
+		}
+	}
+	if (work == NULL) {
+		return;
+	}
+	for (int32_t y = 0; y < h && bx.div > 0; y++) {
+		uint8_t *row = (uint8_t *)px + (size_t)y * rowBytes;
+		if (size == 4) {
+			box_blur_argb_h((uint32_t *)(void *)work, (const uint32_t *)(const void *)row, w, 1, bx);
+		} else {
+			box_blur_u8_h(work, row, w, 1, bx);
+		}
+		memcpy(row, work, rowBytes);
+	}
+	for (int32_t x = 0; x < w && by.div > 0; x += strip) {
+		int32_t n = w - x < strip ? w - x : strip;
+		size_t bytes = (size_t)n * size;
+		uint8_t *out = work + bytes * (size_t)h, *at = (uint8_t *)px + (size_t)x * size;
+		for (int32_t y = 0; y < h; y++) {
+			memcpy(work + (size_t)y * bytes, at + (size_t)y * rowBytes, bytes);
+		}
+		if (size == 4) {
+			box_blur_argb_v((uint32_t *)(void *)out, (const uint32_t *)(const void *)work, n, h, by);
+		} else {
+			box_blur_u8_v(out, work, n, h, by);
+		}
+		for (int32_t y = 0; y < h; y++) {
+			memcpy(at + (size_t)y * rowBytes, out + (size_t)y * bytes, bytes);
+		}
+	}
+	free(work);
+}
+
 /* exact (num / alpha) for num <= 65152 with a 32-bit reciprocal (the 3DS has no divide instruction;
    the unpremultiply loops divided by the alpha three times a pixel for every translucent edge pixel) */
 static uint32_t alpha_recip[256];
@@ -1094,13 +1139,13 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 		return;
 	}
 	size_t n = (size_t)w * (size_t)h;
-	uint32_t *a = malloc(n * sizeof(uint32_t));
-	uint32_t *b = malloc(n * sizeof(uint32_t));
-	if (a == NULL || b == NULL) {
-		free(a);
-		free(b);
+	FlashWork workA = {NULL, false};
+	uint32_t *a = identity && sx0 == 0 && sy0 == 0 && w == target->width && h <= target->height ? target->pixels :
+		FlashWork_take(&workA, n * sizeof(uint32_t));
+	if (a == NULL) {
 		return;
 	}
+	uint32_t *b = FlashWork_fails ? NULL : malloc(n * sizeof(uint32_t));
 	/* Read and premultiply RGB by alpha so transparent pixels do not bleed black halos. */
 	for (int32_t y = 0; y < h; y++) {
 		int32_t sy = sy0 + y;
@@ -1131,6 +1176,12 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 		}
 	}
 	uint32_t *cur = a, *tmp = b;
+	if (b == NULL) {
+		for (int32_t p = 0; p < passes; p++) {
+			blur_in_place(cur, sizeof *cur, w, h, bx, by);
+		}
+		passes = 0;
+	}
 	for (int32_t p = 0; p < passes; p++) {
 		if (bx.div > 0) {
 			box_blur_argb_h(tmp, cur, w, h, bx);
@@ -1181,7 +1232,7 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 			}
 		}
 	}
-	free(a);
+	FlashWork_give(&workA);
 	free(b);
 }
 
@@ -1190,6 +1241,87 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 #define SHADOW_SCRATCH_PIXELS (16 * 1024)
 static AS3_PLAIN uint8_t shadow_scratch_a[SHADOW_SCRATCH_PIXELS];
 static AS3_PLAIN uint8_t shadow_scratch_b[SHADOW_SCRATCH_PIXELS];
+
+/* the blurred alpha of a source rectangle, in the scratch above or in memory of its own (shadow_plane_give). NULL: no room */
+typedef struct {
+	FlashWork a;
+	uint8_t *b;
+} ShadowPlane;
+
+static void shadow_plane_give(ShadowPlane *p)
+{
+	FlashWork_give(&p->a);
+	free(p->b);
+	p->b = NULL;
+}
+
+static uint8_t *shadow_plane(ShadowPlane *p, const BitmapData *source, int32_t sx0, int32_t sy0, int32_t w, int32_t h, int32_t ox, int32_t oy,
+	bool inner, BlurBox bx, BlurBox by, int32_t passes)
+{
+	*p = (ShadowPlane){{NULL, false}, NULL};
+	size_t n = (size_t)w * (size_t)h;
+	uint8_t *shA, *shB;
+	if (n <= SHADOW_SCRATCH_PIXELS) {
+		shA = shadow_scratch_a;
+		shB = shadow_scratch_b;
+	} else {
+		shA = FlashWork_take(&p->a, n);
+		shB = FlashWork_fails ? NULL : malloc(n); /* (without it: blur_in_place) */
+		if (shA == NULL) {
+			free(shB);
+			return NULL;
+		}
+		p->b = shB;
+	}
+	/* the alpha plane (inverted for an inner shadow), shifted by ox / oy, directly from the source */
+	for (int32_t y = 0; y < h; y++) {
+		int32_t py = y - oy;
+		uint8_t *shRow = shA + (size_t)y * (size_t)w;
+		if (py < 0 || py >= h) {
+			memset(shRow, inner ? 255 : 0, (size_t)w);
+			continue;
+		}
+		int32_t sy = sy0 + py;
+		if (sy < 0 || sy >= source->height) {
+			memset(shRow, inner ? 255 : 0, (size_t)w);
+			continue;
+		}
+		const uint32_t *srcRow = source->pixels + (size_t)sy * (size_t)source->width;
+		for (int32_t x = 0; x < w; x++) {
+			int32_t px = x - ox;
+			uint32_t a = 0;
+			if (px >= 0 && px < w) {
+				int32_t sx = sx0 + px;
+				if (sx >= 0 && sx < source->width) {
+					a = srcRow[sx] >> 24;
+				}
+			}
+			shRow[x] = inner ? (uint8_t)(255u - a) : (uint8_t)a;
+		}
+	}
+	uint8_t *cur = shA, *tmp = shB;
+	if (shB == NULL) {
+		for (int32_t pass = 0; pass < passes; pass++) {
+			blur_in_place(cur, sizeof *cur, w, h, bx, by);
+		}
+		passes = 0;
+	}
+	for (int32_t pass = 0; pass < passes; pass++) {
+		if (bx.div > 0) {
+			box_blur_u8_h(tmp, cur, w, h, bx);
+			uint8_t *sw = cur;
+			cur = tmp;
+			tmp = sw;
+		}
+		if (by.div > 0) {
+			box_blur_u8_v(tmp, cur, w, h, by);
+			uint8_t *sw = cur;
+			cur = tmp;
+			tmp = sw;
+		}
+	}
+	return cur;
+}
 
 static inline uint32_t shadow_pixel(uint32_t s, uint32_t sa, uint32_t rgb, bool inner, bool knockout, bool hideObject)
 {
@@ -1400,12 +1532,13 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 		return;
 	}
 	size_t n = (size_t)w * (size_t)h;
+	FlashWork copyWork = {NULL, false};
 	uint32_t *srcCopy = NULL;
 	/* in place with another source rectangle: keep a copy of the original source pixels; elsewhere
 	   the source can be read where it is (most calls filter a bitmap in place at its own origin) */
 	bool direct = source != target || (sx0 == dx0 && sy0 == dy0);
 	if (!direct) {
-		srcCopy = malloc(n * sizeof(uint32_t));
+		srcCopy = FlashWork_take(&copyWork, n * sizeof(uint32_t));
 		if (srcCopy == NULL) {
 			return;
 		}
@@ -1423,61 +1556,11 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 			}
 		}
 	}
-	uint8_t *shA, *shB;
-	bool shScratch = n <= SHADOW_SCRATCH_PIXELS;
-	if (shScratch) {
-		shA = shadow_scratch_a;
-		shB = shadow_scratch_b;
-	} else {
-		shA = malloc(n);
-		shB = malloc(n);
-		if (shA == NULL || shB == NULL) {
-			free(srcCopy);
-			free(shA);
-			free(shB);
-			return;
-		}
-	}
-	/* the alpha plane (inverted for an inner shadow), shifted by ox / oy, directly from the source */
-	for (int32_t y = 0; y < h; y++) {
-		int32_t py = y - oy;
-		uint8_t *shRow = shA + (size_t)y * (size_t)w;
-		if (py < 0 || py >= h) {
-			memset(shRow, inner ? 255 : 0, (size_t)w);
-			continue;
-		}
-		int32_t sy = sy0 + py;
-		if (sy < 0 || sy >= source->height) {
-			memset(shRow, inner ? 255 : 0, (size_t)w);
-			continue;
-		}
-		const uint32_t *srcRow = source->pixels + (size_t)sy * (size_t)source->width;
-		for (int32_t x = 0; x < w; x++) {
-			int32_t px = x - ox;
-			uint32_t a = 0;
-			if (px >= 0 && px < w) {
-				int32_t sx = sx0 + px;
-				if (sx >= 0 && sx < source->width) {
-					a = srcRow[sx] >> 24;
-				}
-			}
-			shRow[x] = inner ? (uint8_t)(255u - a) : (uint8_t)a;
-		}
-	}
-	uint8_t *cur = shA, *tmp = shB;
-	for (int32_t p = 0; p < passes; p++) {
-		if (bx.div > 0) {
-			box_blur_u8_h(tmp, cur, w, h, bx);
-			uint8_t *sw = cur;
-			cur = tmp;
-			tmp = sw;
-		}
-		if (by.div > 0) {
-			box_blur_u8_v(tmp, cur, w, h, by);
-			uint8_t *sw = cur;
-			cur = tmp;
-			tmp = sw;
-		}
+	ShadowPlane plane;
+	uint8_t *cur = shadow_plane(&plane, source, sx0, sy0, w, h, ox, oy, inner, bx, by, passes);
+	if (cur == NULL) {
+		FlashWork_give(&copyWork);
+		return;
 	}
 	for (int32_t y = 0; y < h; y++) {
 		int32_t ty = dy0 + y;
@@ -1548,9 +1631,152 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 			}
 		}
 	}
-	free(srcCopy);
-	if (!shScratch) {
-		free(shA);
-		free(shB);
+	FlashWork_give(&copyWork);
+	shadow_plane_give(&plane);
+}
+
+/* ---- the gradient filters (GradientGlowFilter, GradientBevelFilter, and BevelFilter outside the object) ----
+   As Flash Player 32 paints them (T_GradientFilters): the glow's place in the gradient is the blurred alpha, inside the object as
+   well as outside; the bevel's is 128 and half the difference of the blurred alpha `(dx, dy)` ahead and behind. They were AS3 loops
+   over Vectors: 850 ms a frame for the hill of littleFoot's night in Azahar (2026-12-25). */
+static double gradient_at(As3List *of, uint32_t i, double without)
+{
+	return of != NULL && i < of->length ? any_to_num(List_get(of, (int32_t)i)) : without;
+}
+
+static uint32_t gradient_stop(As3List *colors, As3List *alphas, uint32_t i)
+{
+	double a = gradient_at(alphas, i, 1);
+	a = a > 0 ? (a < 1 ? a : 1) : 0;
+	return ((uint32_t)(a * 255 + 0.5) << 24) | ((uint32_t)(int64_t)any_to_num(List_get(colors, (int32_t)i)) & 0xFFFFFFu);
+}
+
+/* the gradient's 256 colours; between two stops Flash mixes them as they are, not times their alpha */
+static void gradient_table(uint32_t out[256], As3List *colors, As3List *alphas, As3List *ratios)
+{
+	uint32_t n = colors != NULL ? colors->length : 0, i = 0;
+	if (n == 0) {
+		memset(out, 0, 256 * sizeof *out);
+		return;
+	}
+	double r0 = 0, r1 = gradient_at(ratios, 0, 0);
+	uint32_t c0 = gradient_stop(colors, alphas, 0), c1 = c0;
+	for (int32_t v = 0; v < 256; v++) {
+		while (i < n && v > r1) {
+			i++;
+			c0 = c1;
+			r0 = r1;
+			if (i < n) {
+				r1 = gradient_at(ratios, i, i * 255.0 / (n - 1));
+				c1 = gradient_stop(colors, alphas, i);
+			}
+		}
+		if (i == 0 || i == n || r1 <= r0) {
+			out[v] = c1;
+			continue;
+		}
+		float t = (float)((v - r0) / (r1 - r0));
+		uint32_t res = 0;
+		for (int32_t s = 0; s < 32; s += 8) {
+			res |= (uint32_t)((float)((c0 >> s) & 255) * (1 - t) + (float)((c1 >> s) & 255) * t + 0.5f) << s;
+		}
+		out[v] = res;
+	}
+}
+
+static inline uint32_t gradient_fade(uint32_t c, uint32_t by)
+{
+	return (((c >> 24) * by + 127) / 255 << 24) | (c & 0xFFFFFFu);
+}
+
+/* the gradient's colour g with the object's pixel s */
+static inline uint32_t gradient_pixel(uint32_t s, uint32_t g, int32_t place, bool knockout)
+{
+	uint32_t al = s >> 24;
+	if (place == 1) {
+		return al == 255 ? (knockout ? 0 : s) : al == 0 ? g : knockout ? gradient_fade(g, 255 - al) : filter_over(s, g);
+	}
+	if (place == 2) {
+		return knockout ? g : filter_over(g, s);
+	}
+	if (knockout) {
+		return al == 0 ? 0 : gradient_fade(g, al);
+	}
+	uint32_t ga = g >> 24, inv = 255 - ga;
+	if (ga == 0 || al == 0) {
+		return s;
+	}
+	uint32_t r = (((g >> 16) & 255) * ga + ((s >> 16) & 255) * inv + 127) / 255;
+	uint32_t gr = (((g >> 8) & 255) * ga + ((s >> 8) & 255) * inv + 127) / 255;
+	uint32_t b = ((g & 255) * ga + (s & 255) * inv + 127) / 255;
+	return (al << 24) | (r << 16) | (gr << 8) | b;
+}
+
+void FilterNative_gradient(BitmapData *target, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	As3List *colors, As3List *alphas, As3List *ratios, Number blurX, Number blurY, Number strength, int32_t quality,
+	Number dx, Number dy, bool bevel, int32_t place, bool knockout)
+{
+	if (target == NULL || source == NULL) {
+		return;
+	}
+	FLASH_PROF(FLASH_PROF_FILTER, target, source);
+	BITMAP_READ(source);
+	BITMAP_SETTLE(source);
+	BITMAP_SETTLE(target);
+	BITMAP_PIXELS(source);
+	BITMAP_PIXELS(target);
+	int32_t sx0 = (int32_t)as3_floor(sourceRect.x), sy0 = (int32_t)as3_floor(sourceRect.y);
+	int32_t w = (int32_t)sourceRect.width, h = (int32_t)sourceRect.height;
+	int32_t dx0 = (int32_t)as3_floor(destPoint.x), dy0 = (int32_t)as3_floor(destPoint.y);
+	if (w <= 0 || h <= 0) {
+		return;
+	}
+	bool cloned = source == target && (sx0 != dx0 || sy0 != dy0);
+	if (cloned) {
+		source = BitmapData_clone(source);
+		BITMAP_PIXELS(source); /* a clone shares its source's pixels until they are asked for */
+	}
+	BITMAP_WRITTEN(target);
+	target->solid = false;
+	filtered_by_cpu(target);
+	int32_t ox = (int32_t)as3_floor(dx + 0.5), oy = (int32_t)as3_floor(dy + 0.5);
+	int32_t passes = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
+	uint32_t table[256], at[511]; /* at: the colour of a blurred alpha (glow, from 255 on) or of a difference of two, -255..255 (bevel) */
+	gradient_table(table, colors, alphas, ratios);
+	float scale = strength > 0 ? (float)strength : 0;
+	for (int32_t d = -255; d <= 255; d++) {
+		float v = bevel ? 128 + (float)d * scale * 0.5f : (float)d * scale;
+		at[d + 255] = table[v >= 255 ? 255 : v > 0 ? (int32_t)v : 0];
+	}
+	ShadowPlane plane;
+	uint8_t *px = shadow_plane(&plane, source, sx0, sy0, w, h, bevel ? 0 : ox, bevel ? 0 : oy, false, blur_box(blurX), blur_box(blurY), passes);
+	for (int32_t y = 0; px != NULL && y < h; y++) {
+		int32_t ty = dy0 + y, sy = sy0 + y;
+		if (ty < 0 || ty >= target->height) {
+			continue;
+		}
+		uint32_t *outRow = target->pixels + (size_t)ty * (size_t)target->width;
+		const uint32_t *srcRow = sy >= 0 && sy < source->height ? source->pixels + (size_t)sy * (size_t)source->width : NULL;
+		const uint8_t *row = px + (size_t)y * (size_t)w;
+		const uint8_t *ahead = y + oy >= 0 && y + oy < h ? px + (size_t)(y + oy) * (size_t)w : NULL;
+		const uint8_t *behind = y - oy >= 0 && y - oy < h ? px + (size_t)(y - oy) * (size_t)w : NULL;
+		int32_t x1 = w < target->width - dx0 ? w : target->width - dx0;
+		for (int32_t x = dx0 < 0 ? -dx0 : 0; x < x1; x++) {
+			int32_t d;
+			if (bevel) {
+				int32_t xa = x + ox, xb = x - ox;
+				d = (ahead != NULL && xa >= 0 && xa < w ? ahead[xa] : 0) - (behind != NULL && xb >= 0 && xb < w ? behind[xb] : 0);
+			} else {
+				d = row[x];
+			}
+			int32_t sx = sx0 + x;
+			uint32_t s = srcRow != NULL && sx >= 0 && sx < source->width ? srcRow[sx] : 0;
+			uint32_t res = gradient_pixel(s, at[d + 255], place, knockout);
+			outRow[dx0 + x] = target->transparent ? res : res | 0xFF000000u;
+		}
+	}
+	shadow_plane_give(&plane);
+	if (cloned) {
+		BitmapData_dispose((BitmapData *)source);
 	}
 }

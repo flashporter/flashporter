@@ -82,7 +82,7 @@ package flash.filters
 			if (inner || noOp())
 				return 0;
 			var d:Number = Math.abs(Math.cos(angle * Math.PI / 180) * distance);
-			return Math.min(64, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(d) + 1);
+			return Math.min(REACH_MOST, Math.ceil(blurX * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(d) + 1);
 		}
 
 		override public function padY():int
@@ -90,7 +90,7 @@ package flash.filters
 			if (inner || noOp())
 				return 0;
 			var d:Number = Math.abs(Math.sin(angle * Math.PI / 180) * distance);
-			return Math.min(64, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(d) + 1);
+			return Math.min(REACH_MOST, Math.ceil(blurY * 0.5) * Math.max(1, Math.min(3, quality)) + Math.ceil(d) + 1);
 		}
 
 		// FilterNative.shadow uses the blur widths, passes, scale and rounded dx, dy
@@ -128,8 +128,14 @@ package flash.filters
 
 		override public function shadowAlone(r:Number):BitmapFilter
 		{
-			return inner || knockout || hideObject ? null :
-				new DropShadowFilter(distance * r, angle, color, alpha, blurX * r, blurY * r, strength, quality, false, false, true);
+			// (an outer shadow below the object is whole, one instead of it has its hole)
+			var hole:Boolean = inner || knockout;
+			return new DropShadowFilter(distance * r, angle, color, alpha, blurX * r, blurY * r, strength, quality, inner, hole, !hole);
+		}
+
+		override public function aloneAt():int
+		{
+			return knockout || hideObject ? INSTEAD : inner ? ABOVE : BELOW;
 		}
 
 		override public function gpuScratch():int

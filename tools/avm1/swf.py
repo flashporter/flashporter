@@ -316,46 +316,6 @@ def _read_fixed8(r):
     return struct.unpack("<h", r.take(2))[0] / 256.0
 
 
-def read_filters(r):
-    """Read a FILTERLIST, returning parsed filter tuples for supported kinds."""
-    out = []
-    for _ in range(r.u8()):
-        kind = r.u8()
-        if kind == 0:  # DropShadowFilter
-            color, alpha = _read_rgba(r)
-            bx, by = _read_fixed16(r), _read_fixed16(r)
-            ang = math.degrees(_read_fixed16(r))
-            dist, strg, fl = _read_fixed16(r), _read_fixed8(r), r.u8()
-            out.append((0, color, 0, [dist, ang, bx, by, strg, alpha, float(fl & 0x1F), 0.0], None, fl))
-        elif kind == 1:  # BlurFilter
-            bx, by, fl = _read_fixed16(r), _read_fixed16(r), r.u8()
-            out.append((1, 0, 0, [bx, by, float(fl >> 3), 0.0, 0.0, 0.0, 0.0, 0.0], None, fl))
-        elif kind == 2:  # GlowFilter
-            color, alpha = _read_rgba(r)
-            bx, by, strg, fl = _read_fixed16(r), _read_fixed16(r), _read_fixed8(r), r.u8()
-            out.append((2, color, 0, [alpha, bx, by, strg, float(fl & 0x1F), 0.0, 0.0, 0.0], None, fl))
-        elif kind == 3:  # BevelFilter
-            scol, salpha = _read_rgba(r)
-            hcol, halpha = _read_rgba(r)
-            bx, by = _read_fixed16(r), _read_fixed16(r)
-            ang = math.degrees(_read_fixed16(r))
-            dist, strg, fl = _read_fixed16(r), _read_fixed8(r), r.u8()
-            out.append((3, hcol, scol, [dist, ang, halpha, salpha, bx, by, strg, float(fl & 0x0F)], None, fl))
-        elif kind == 6:  # ColorMatrixFilter
-            mat = list(struct.unpack("<20f", r.take(80)))
-            out.append((6, 0, 0, [0.0] * 8, mat, 0))
-        elif kind in (4, 7):  # gradient glow / bevel: RGBA and ratio per stop
-            r.take(5 * r.u8() + 19)
-        elif kind == 5:  # convolution: divisor, bias, kernel, default RGBA, flags
-            r.take(13 + 4 * r.u8() * r.u8())
-        else:
-            raise DecodeError("unknown filter %d" % kind)
-    return out
-
-
-skip_filters = read_filters
-
-
 class Filter(NamedTuple):
     """one filter of a placement, its numbers in the order flash.filters' constructors take them (filter_list)"""
     kind: int        # 0 shadow, 1 blur, 2 glow, 3 bevel, 4 gradient glow, 5 convolution, 6 colour matrix, 7 gradient bevel
@@ -367,7 +327,7 @@ class Filter(NamedTuple):
 
 
 def filter_list(r):
-    """a FILTERLIST -> (Filter, ...): all eight kinds (read_filters above gives the AVM1 packer five of them)"""
+    """a FILTERLIST -> (Filter, ...): all eight kinds, for ActionScript 3 and AVM1 timelines alike"""
     def color(ratio=0):
         rgb, alpha = _read_rgba(r)
         return rgb, alpha, ratio
@@ -437,7 +397,7 @@ def _placement(t, movie, tl, place, version):
     filters = None
     if t.code == 70:
         if f & 0x0100:
-            filters = read_filters(r)
+            filters = filter_list(r)
         if f & 0x0200:
             blend = r.u8()
         for flag in (0x0400, 0x2000):  # cache, visible

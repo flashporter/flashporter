@@ -506,13 +506,10 @@ typedef struct Avm1Event {
 	uint32_t length;
 } Avm1Event;
 
-typedef struct Avm1Filter {
-	uint8_t kind; /* 0: DropShadow, 1: Blur, 2: Glow, 3: Bevel, 6: ColorMatrix */
-	uint32_t color;
-	uint32_t color2;
-	float p[8];
-	const float *matrix;
-	uint8_t flags;
+typedef struct Avm1Filter { /* tools/avm1/swf.py Filter; flash.filters.SwfFilter makes the object */
+	uint8_t kind, quality, flags;
+	uint8_t colors, numbers; /* how many of each are in v: the colours first, three values each (RGB, alpha, ratio) */
+	const float *v;
 } Avm1Filter;
 
 typedef struct Avm1Place {

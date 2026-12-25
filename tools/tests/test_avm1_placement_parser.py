@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "avm1"))
-from swf import Reader, Tag, Timeline, _clip_actions, _placement  # noqa: E402
+from swf import Filter, Reader, Tag, Timeline, _clip_actions, _placement  # noqa: E402
 
 
 class _Bits:
@@ -115,7 +115,7 @@ class _MovieStub:
 
 
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
-BLUR = (1, 0, 0, [0.0] * 8, None, 0)
+BLUR = Filter(1, (0.0, 0.0))
 LABEL_ACTIONS = bytes([0x96, 0]) + b'label' + bytes([0, 0, 0])
 STOP = bytes([0x07])
 
@@ -168,7 +168,7 @@ class PlacementParserTests(unittest.TestCase):
         tl = Timeline()
         _placement(Tag(70, 0, body), _MovieStub(6), tl, 0, 6)
         self.assertEqual(tl.places, [(1, 4, 7, 'clip', (1.0, 0.0, 0.0, 1.0, 10.0, -5.0))])
-        self.assertEqual(tl.filters, {0: [BLUR]})
+        self.assertEqual(tl.filters, {0: (BLUR,)})
         self.assertEqual(tl.blends, {0: 5})
         self.assertEqual(tl.clips, {0: 9})
         self.assertEqual(tl.opacity, {0: 192})

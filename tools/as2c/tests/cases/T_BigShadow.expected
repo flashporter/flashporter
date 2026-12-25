@@ -4,3 +4,15 @@ dark white ff0000
 between
 white
 dark dark white
+ffffff ffffff ffffff white white true
+ffffff ffffff ffffff dark white false
+0 0 ffffff dark dark false
+ff00 ff00
+ff ff
+inner 0
+outer ff0000
+ff0000
+0
+true ff0000 ffffff
+true ff0000 ffffff
+true ff0000 ffffff

@@ -152,6 +152,7 @@
     "T_BitmapSmoothing",
     "T_ContainerBlend",
     "T_EmbedByName",
+    "T_EmbedClass",
     "T_EmbedName",
     "T_EmbedOpaque",
     "T_EmbedShared",
@@ -162,6 +163,7 @@
     "T_LayerErase",
     "T_LoaderNames",
     "T_LoadPng",
+    "T_MaskAllOrNothing",
     "T_Outline",
     "T_PaletteImage"
    ],
@@ -302,6 +304,7 @@
     "T_AuditOrder",
     "T_Avm1Flash",
     "T_BevelLight",
+    "T_BigBlur",
     "T_BigShadow",
     "T_BitmapBulk",
     "T_BitmapCompare",
@@ -330,10 +333,14 @@
     "T_EmbedShared",
     "T_EvalOnce",
     "T_FastPaths",
+    "T_FilterBlend",
+    "T_FilterLoose",
+    "T_FilterReach",
     "T_FiltersCopied",
     "T_FilterValues",
     "T_Flash",
     "T_FullNameBesideLocal",
+    "T_GradientFilters",
     "T_GraphicsData",
     "T_GraphicsGradientFill",
     "T_GraphicsPathMethods",
@@ -342,10 +349,12 @@
     "T_HitHoleEdge",
     "T_HtmlTextRuns",
     "T_LayerErase",
+    "T_LayerMask",
     "T_LayersLetGo",
     "T_LazyBitmap",
     "T_LineStyleInFill",
     "T_LoadPng",
+    "T_MaskAllOrNothing",
     "T_MaskPieces",
     "T_NurseryBitmap",
     "T_Outline",
@@ -370,12 +379,14 @@
     "T_StrokePixels",
     "T_SwfFilterList",
     "T_SwfFilters",
+    "T_SwfHitCache",
     "T_SwfTiles",
     "T_SwfTimeline",
     "T_Text",
     "T_TextEngine",
     "T_TextField",
-    "T_TextGrown"
+    "T_TextGrown",
+    "T_ThresholdMask"
    ],
    "where": [
     "flash/flash.c"
@@ -459,6 +470,7 @@
     "T_NullArguments",
     "T_ScanStruct",
     "T_ScanText",
+    "T_ThresholdMask",
     "T_ValueSubclass"
    ],
    "where": [
@@ -880,6 +892,7 @@
     "T_DrawUntyped",
     "T_DrawWithQuality",
     "T_FastPaths",
+    "T_FilterLoose",
     "T_Flash",
     "T_Geom",
     "T_GraphicsGradientFill",
@@ -1317,7 +1330,9 @@
     "tilemapdemo"
    ],
    "members": {
+    "asked": "method",
     "frameEnd": "method",
+    "globalsAside": "method",
     "markBegin": "method",
     "markEnd": "method",
     "memoryTaken": "method",
@@ -1325,7 +1340,9 @@
    },
    "status": "implemented",
    "tests": [
+    "T_ClipLetGo",
     "T_ClipOffStageDead",
+    "T_FrameListenerOffStage",
     "T_NurseryBitmap",
     "T_NurseryCards",
     "T_NurseryStores"
@@ -1679,15 +1696,22 @@
     "tilemapdemo"
    ],
    "members": {
+    "ask": "method",
     "cell": "method",
+    "collections": "method",
     "get": "method",
+    "globalAside": "method",
+    "globals": "method",
     "hold": "method",
     "peek": "method",
     "reached": "method",
-    "same": "method"
+    "same": "method",
+    "surelyAt": "method"
    },
    "status": "implemented",
-   "tests": [],
+   "tests": [
+    "T_ClipLetGo"
+   ],
    "where": [
     "tools/as2c/lib_native/NativeWeak.as"
    ]
@@ -1797,6 +1821,7 @@
     "T_Flash",
     "T_FullNameBesideLocal",
     "T_Geom",
+    "T_GradientFilters",
     "T_IndexOfObject",
     "T_IsClassValue",
     "T_JsonPoint",
@@ -1815,6 +1840,7 @@
     "T_ScanRaster",
     "T_ScanStruct",
     "T_StopAllClips",
+    "T_ThresholdMask",
     "T_UnderPoint",
     "T_ValuePtr",
     "T_With"
@@ -2066,6 +2092,7 @@
     "T_Flash",
     "T_Geom",
     "T_GeomFlashValues",
+    "T_GradientFilters",
     "T_IndexOfObject",
     "T_IsClassValue",
     "T_JsonPoint",
@@ -3531,6 +3558,7 @@
     "gradient": "method",
     "make": "method",
     "newFormat": "method",
+    "placedFilter": "method",
     "setOf": "method"
    },
    "status": "implemented",
@@ -3612,6 +3640,7 @@
     "T_BitmapSmoothing",
     "T_ContainerBlend",
     "T_EmbedByName",
+    "T_EmbedClass",
     "T_EmbedName",
     "T_EmbedOpaque",
     "T_EmbedShared",
@@ -3782,6 +3811,78 @@
     "tools/as2c/lib/flash/display/BlendMode.as"
    ]
   },
+  "flash.display.BroadcastEntry": {
+   "games": [
+    "anodyne",
+    "away3dadvancedfractaltreedemo",
+    "away3dadvancedmultipasssponzademo",
+    "away3dadvancedshallowwaterdemo",
+    "away3dadvancedterraindemo",
+    "away3dbasicfire",
+    "away3dbasicload3ds",
+    "away3dbasicparticles",
+    "away3dbasicshading",
+    "away3dbasicskybox",
+    "away3dbasicspritesheetanimation",
+    "away3dbasicstereo",
+    "away3dbasictweening3d",
+    "away3dbasicuvanimation",
+    "away3dbasicview",
+    "away3dintermediateglobe",
+    "away3dintermediatehead",
+    "away3dintermediatelightprobes",
+    "away3dintermediatemd5animation",
+    "away3dintermediatemonsterheadshading",
+    "away3dintermediatemouseinteraction",
+    "away3dintermediateonkbaawdanimation",
+    "away3dintermediateparticleexplosions",
+    "away3dintermediateparticletrails",
+    "away3dintermediateperelithknightmd2",
+    "away3dintermediateplanarreflections",
+    "away3dintermediatepolarbearawdanimation",
+    "away3dintermediaterealtimeenvmap",
+    "away3dintermediatespritesheetanimation",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "sm63",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "behind": "field",
+    "hold": "method",
+    "isFor": "method",
+    "object": "method",
+    "onStage": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/display/BroadcastEntry.as"
+   ]
+  },
   "flash.display.CapsStyle": {
    "games": [
     "anodyne",
@@ -3932,6 +4033,7 @@
     "adoptingParentClass": "field",
     "adoptingStage": "field",
     "alpha": "set",
+    "asMask": "field",
     "asNew": "method",
     "bakeBudget": "field",
     "bakeOff": "field",
@@ -3967,6 +4069,7 @@
     "getRect": "method",
     "globalToLocal": "method",
     "height": "set",
+    "hitShapeAt": "method",
     "hitTestFromParent": "method",
     "hitTestLocal": "method",
     "hitTestObject": "method",
@@ -4044,6 +4147,8 @@
     "T_BigShadow",
     "T_DocumentAddedToStage",
     "T_DragMoved",
+    "T_FilterLoose",
+    "T_FilterReach",
     "T_FrameLabelEvent",
     "T_Globals",
     "T_HitBoxKept",
@@ -4381,6 +4486,7 @@
     "beginGradientFill": "method",
     "bounds": "method",
     "boundsShared": "method",
+    "boxOnto": "method",
     "clear": "method",
     "contentKey": "method",
     "copyFrom": "method",
@@ -4949,6 +5055,7 @@
     "filterSource": "method",
     "maskDone": "method",
     "maskLayer": "method",
+    "measured": "method",
     "pointsAdd": "method",
     "pointsBox": "method",
     "pointsClear": "method",
@@ -4967,6 +5074,7 @@
     "shownChildren": "method",
     "shownKept": "method",
     "shownKind": "method",
+    "shownScale": "method",
     "smallDrawn": "method",
     "smallOf": "method",
     "stageBitmap": "method",
@@ -6057,6 +6165,7 @@
     "gotoAndPlay": "method",
     "gotoAndStop": "method",
     "isPlaying": "get",
+    "lookAtGlobals": "method",
     "nextFrame": "method",
     "nextScene": "method",
     "play": "method",
@@ -6071,11 +6180,13 @@
     "setSwfTimeline": "method",
     "setTimeline": "method",
     "stop": "method",
+    "timelineLetsGo": "method",
     "totalFrames": "get",
     "trackAsMenu": "field"
    },
    "status": "implemented",
    "tests": [
+    "T_ClipLetGo",
     "T_ClipOffStage",
     "T_ClipOffStageDead",
     "T_Display",
@@ -6171,6 +6282,7 @@
     "gen": "method",
     "load": "method",
     "now": "method",
+    "piece": "method",
     "pngDeflated": "method",
     "pngRows": "method",
     "recorded": "method",
@@ -7265,6 +7377,7 @@
    "members": {
     "Sprite": "method",
     "buttonMode": "field",
+    "dropTarget": "get",
     "followDrag": "method",
     "graphics": "get",
     "hitArea": "field",
@@ -7283,6 +7396,7 @@
     "T_AuditSwitchAdd",
     "T_Avm1Flash",
     "T_BigShadow",
+    "T_ClipLetGo",
     "T_ClipOffStage",
     "T_ContainerBlend",
     "T_Display",
@@ -7292,11 +7406,15 @@
     "T_DynAccessorOver",
     "T_EngineNames",
     "T_FastPaths",
+    "T_FilterLoose",
+    "T_FilterReach",
     "T_FiltersCopied",
     "T_FrameLabelEvent",
+    "T_FrameListenerOffStage",
     "T_FullNameBesideLocal",
     "T_GameFolderUrl",
     "T_Globals",
+    "T_GradientFilters",
     "T_GraphicsHitTest",
     "T_HitBoxKept",
     "T_HitHoleEdge",
@@ -7443,6 +7561,7 @@
     "T_AuditLoaderTimer",
     "T_AuditSwitchAdd",
     "T_Camera",
+    "T_ClipLetGo",
     "T_ClipOffStage",
     "T_ClipOffStageDead",
     "T_Display",
@@ -7452,6 +7571,7 @@
     "T_FileReferenceList",
     "T_FlashSystem",
     "T_FrameLabelEvent",
+    "T_FrameListenerOffStage",
     "T_FrameScriptGoto",
     "T_GameFolderUrl",
     "T_Globals",
@@ -8032,6 +8152,7 @@
     "frames": "get",
     "height": "field",
     "id": "field",
+    "isRect": "method",
     "kind": "field",
     "labelFrames": "field",
     "labelNames": "field",
@@ -11861,6 +11982,7 @@
     "T_AuditLoaderTimer",
     "T_AuditSwitchAdd",
     "T_Camera",
+    "T_ClipLetGo",
     "T_Display",
     "T_EventCloneFields",
     "T_Events",
@@ -11868,6 +11990,7 @@
     "T_FileReferenceList",
     "T_FlashLib",
     "T_FrameLabelEvent",
+    "T_FrameListenerOffStage",
     "T_FrameScriptGoto",
     "T_FullScreenEvent",
     "T_GameFolderUrl",
@@ -14508,7 +14631,9 @@
    "status": "implemented",
    "tests": [
     "T_ApplyFilterOther",
-    "T_BevelLight"
+    "T_BevelLight",
+    "T_BigShadow",
+    "T_GradientFilters"
    ],
    "where": [
     "tools/as2c/lib/flash/filters/BevelFilter.as"
@@ -14574,31 +14699,30 @@
     "tilemapdemo"
    ],
    "members": {
-    "alphaPlane": "method",
+    "BELOW": "const",
+    "REACH_MOST": "const",
+    "aloneAt": "method",
     "applyTo": "method",
-    "boxBlur": "method",
     "clone": "method",
-    "fade": "method",
     "filterKey": "method",
     "gpuScratch": "method",
-    "gradientAt": "method",
-    "gradientPut": "method",
+    "gradientKey": "method",
     "isNoOp": "method",
-    "over": "method",
     "padX": "method",
     "padY": "method",
-    "planeAt": "method",
     "read": "method",
     "shadow": "method",
     "shadowAlone": "method",
     "sigKey": "method",
+    "typeAt": "method",
     "write": "method"
    },
    "status": "implemented",
    "tests": [
     "T_ApplyFilterOther",
     "T_BlurKernel",
-    "T_FiltersCopied"
+    "T_FiltersCopied",
+    "T_GradientFilters"
    ],
    "where": [
     "tools/as2c/lib/flash/filters/BitmapFilter.as"
@@ -14814,7 +14938,9 @@
     "T_ApplyFilterOther",
     "T_BitmapThreshold",
     "T_BlurKernel",
-    "T_EvalOnce"
+    "T_EvalOnce",
+    "T_FilterBlend",
+    "T_FilterReach"
    ],
    "where": [
     "tools/as2c/lib/flash/filters/BlurFilter.as"
@@ -14969,6 +15095,7 @@
    "status": "partial",
    "tests": [
     "T_ApplyFilterOther",
+    "T_BigShadow",
     "T_FilterValues"
    ],
    "where": [
@@ -15205,6 +15332,7 @@
     "blur": "method",
     "colorMatrix": "method",
     "displacement": "method",
+    "gradient": "method",
     "shadow": "method"
    },
    "status": "implemented",
@@ -15290,6 +15418,8 @@
     "T_ApplyFilterOther",
     "T_BigShadow",
     "T_BlurKernel",
+    "T_FilterLoose",
+    "T_FilterReach",
     "T_FiltersCopied",
     "T_FilterValues",
     "T_LayersLetGo",
@@ -15374,7 +15504,9 @@
    },
    "status": "implemented",
    "tests": [
-    "T_ApplyFilterOther"
+    "T_ApplyFilterOther",
+    "T_BigShadow",
+    "T_GradientFilters"
    ],
    "where": [
     "tools/as2c/lib/flash/filters/GradientBevelFilter.as"
@@ -15455,7 +15587,8 @@
    },
    "status": "implemented",
    "tests": [
-    "T_ApplyFilterOther"
+    "T_ApplyFilterOther",
+    "T_GradientFilters"
    ],
    "where": [
     "tools/as2c/lib/flash/filters/GradientGlowFilter.as"
@@ -15532,6 +15665,74 @@
    "tests": [],
    "where": [
     "tools/as2c/lib/flash/filters/ShaderFilter.as"
+   ]
+  },
+  "flash.filters.SwfFilter": {
+   "games": [
+    "anodyne",
+    "away3dadvancedfractaltreedemo",
+    "away3dadvancedmultipasssponzademo",
+    "away3dadvancedshallowwaterdemo",
+    "away3dadvancedterraindemo",
+    "away3dbasicfire",
+    "away3dbasicload3ds",
+    "away3dbasicparticles",
+    "away3dbasicshading",
+    "away3dbasicskybox",
+    "away3dbasicspritesheetanimation",
+    "away3dbasicstereo",
+    "away3dbasictweening3d",
+    "away3dbasicuvanimation",
+    "away3dbasicview",
+    "away3dintermediateglobe",
+    "away3dintermediatehead",
+    "away3dintermediatelightprobes",
+    "away3dintermediatemd5animation",
+    "away3dintermediatemonsterheadshading",
+    "away3dintermediatemouseinteraction",
+    "away3dintermediateonkbaawdanimation",
+    "away3dintermediateparticleexplosions",
+    "away3dintermediateparticletrails",
+    "away3dintermediateperelithknightmd2",
+    "away3dintermediateplanarreflections",
+    "away3dintermediatepolarbearawdanimation",
+    "away3dintermediaterealtimeenvmap",
+    "away3dintermediatespritesheetanimation",
+    "bigpixelracing",
+    "blockscometh",
+    "canabalt",
+    "collisionsdemo",
+    "ezplatformer",
+    "fearless",
+    "flxbloom",
+    "flxblur",
+    "flxcollisions",
+    "flxinvaders",
+    "flxteroids",
+    "growcube",
+    "helloworld",
+    "kingdom",
+    "levelup",
+    "microputt",
+    "mode",
+    "nayasquest",
+    "particlesdemo",
+    "pathfinding",
+    "replaydemo",
+    "robotwantskitty",
+    "savedemo",
+    "sm63",
+    "snailiad",
+    "splitscreen",
+    "tilemapdemo"
+   ],
+   "members": {
+    "make": "method"
+   },
+   "status": "implemented",
+   "tests": [],
+   "where": [
+    "tools/as2c/lib/flash/filters/SwfFilter.as"
    ]
   },
   "flash.geom.Matrix3D": {
@@ -18486,7 +18687,8 @@
    "status": "partial",
    "tests": [
     "T_Camera",
-    "T_NetStream"
+    "T_NetStream",
+    "T_SizeOfEmpty"
    ],
    "where": [
     "tools/as2c/lib/flash/media/Video.as"
@@ -22697,10 +22899,12 @@
     "T_TextColorKept",
     "T_TextField",
     "T_TextFlashValues",
+    "T_TextFormatWhole",
     "T_TextGrown",
     "T_TextSameAgain",
     "T_TextSnapshot",
-    "T_TextStartAs"
+    "T_TextStartAs",
+    "T_TextTurnedSize"
    ],
    "where": [
     "tools/as2c/lib/flash/text/TextField.as"
@@ -23017,6 +23221,7 @@
     "T_TextColorKept",
     "T_TextField",
     "T_TextFlashValues",
+    "T_TextFormatWhole",
     "T_TextGrown",
     "T_TextSameAgain",
     "T_TextStartAs"

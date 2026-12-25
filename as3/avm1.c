@@ -2452,6 +2452,8 @@ bool Avm1_callMethodArgs(Avm1 *vm, Any object, const char *name, int argc, const
 	return true;
 }
 
+static Any flash_call(const char *name, int argc, const Any *args); /* avm1_flash.inc */
+
 /* what `new` gives: the object, or the ActionScript 3 one that a player's own class made (avm1_flash.inc) */
 static Any made_by(Any ctor, As3Dict *object, Any result)
 {
@@ -4551,54 +4553,12 @@ static void apply_place(Any kid, const Avm1Place *place)
 				As3List *fl = List_new();
 				for (int i = 0; i < place->filterCount; i++) {
 					const Avm1Filter *f = &place->filters[i];
-					Any item = ANY_UNDEF;
-					if (f->kind == 0) {
-						const As3Class *cls = as3_class_named("DropShadowFilter");
-						if (cls != NULL) {
-							Any a[9] = {any_num(f->p[0]), any_num(f->p[1]), any_num(f->color), any_num(f->p[5]),
-								any_num(f->p[2]), any_num(f->p[3]), any_num(f->p[4]), any_num((int)f->p[6]),
-								any_bool((f->flags & 0x80) != 0)};
-							item = as3_newv(cls, 9, a);
-							if (item.tag == ANY_T_OBJ) {
-								dyn_set(item, "knockout", any_bool((f->flags & 0x40) != 0));
-								dyn_set(item, "hideObject", any_bool((f->flags & 0x20) == 0));
-							}
-						}
-					} else if (f->kind == 1) {
-						const As3Class *cls = as3_class_named("BlurFilter");
-						if (cls != NULL) {
-							Any a[3] = {any_num(f->p[0]), any_num(f->p[1]), any_num((int)f->p[2])};
-							item = as3_newv(cls, 3, a);
-						}
-					} else if (f->kind == 2) {
-						const As3Class *cls = as3_class_named("GlowFilter");
-						if (cls != NULL) {
-							Any a[7] = {any_num(f->color), any_num(f->p[0]), any_num(f->p[1]), any_num(f->p[2]),
-								any_num(f->p[3]), any_num((int)f->p[4]), any_bool((f->flags & 0x80) != 0)};
-							item = as3_newv(cls, 7, a);
-							if (item.tag == ANY_T_OBJ) {
-								dyn_set(item, "knockout", any_bool((f->flags & 0x40) != 0));
-							}
-						}
-					} else if (f->kind == 3) {
-						const As3Class *cls = as3_class_named("BevelFilter");
-						if (cls != NULL) {
-							Any a[10] = {any_num(f->p[0]), any_num(f->p[1]), any_num(f->color), any_num(f->p[2]),
-								any_num(f->color2), any_num(f->p[3]), any_num(f->p[4]), any_num(f->p[5]),
-								any_num(f->p[6]), any_num((int)f->p[7])};
-							item = as3_newv(cls, 10, a);
-						}
-					} else if (f->kind == 6 && f->matrix != NULL) {
-						const As3Class *cls = as3_class_named("ColorMatrixFilter");
-						if (cls != NULL) {
-							As3List *m = List_new();
-							for (int k = 0; k < 20; k++) {
-								List_push(m, any_num(f->matrix[k]));
-							}
-							Any ma = any_obj(m);
-							item = as3_newv(cls, 1, &ma);
-						}
+					As3List *values = List_new();
+					for (int k = 0; k < f->colors * 3 + f->numbers; k++) {
+						List_push(values, any_num(f->v[k]));
 					}
+					Any a[5] = {any_num(f->kind), any_num(f->quality), any_num(f->flags), any_num(f->colors), any_obj(values)};
+					Any item = flash_call("placedFilter", 5, a);
 					if (item.tag == ANY_T_OBJ) {
 						List_push(fl, item);
 					}

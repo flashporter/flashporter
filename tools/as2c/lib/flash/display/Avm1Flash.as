@@ -5,8 +5,12 @@ package flash.display
 	import flash.filters.BevelFilter;
 	import flash.filters.BlurFilter;
 	import flash.filters.ColorMatrixFilter;
+	import flash.filters.ConvolutionFilter;
 	import flash.filters.DropShadowFilter;
 	import flash.filters.GlowFilter;
+	import flash.filters.GradientBevelFilter;
+	import flash.filters.GradientGlowFilter;
+	import flash.filters.SwfFilter;
 	import flash.geom.ColorTransform;
 	import flash.geom.Matrix;
 	import flash.geom.Point;
@@ -24,6 +28,11 @@ package flash.display
 		private static function yes(a:Array, i:int, other:Boolean):Boolean
 		{
 			return i < a.length && a[i] !== undefined ? Boolean(a[i]) : other;
+		}
+
+		private static function text(a:Array, i:int, other:String):String
+		{
+			return i < a.length && a[i] is String ? a[i] : other;
 		}
 
 		private static function any(a:Array, i:int):Object
@@ -81,6 +90,18 @@ package flash.display
 				d.transform.matrix = matrix(a);
 		}
 
+		// a filter the timeline placed: its colours (RGB, alpha, ratio of each), then its numbers
+		public static function placedFilter(kind:int, quality:int, flags:int, colors:int, values:Array):Object
+		{
+			var color:Array = [], alpha:Array = [], ratio:Array = [];
+			for (var i:int = 0; i < colors; i++) {
+				color.push(uint(values[3 * i]));
+				alpha.push(values[3 * i + 1]);
+				ratio.push(values[3 * i + 2]);
+			}
+			return SwfFilter.make(kind, quality, flags, color, alpha, ratio, values.slice(3 * colors));
+		}
+
 		// new flash.x.Name(a...); null: no such class
 		public static function make(name:String, a:Array):Object
 		{
@@ -99,7 +120,16 @@ package flash.display
 						yes(a, 8, false), yes(a, 9, false), yes(a, 10, false));
 				case "BevelFilter":
 					return new BevelFilter(num(a, 0, 4), num(a, 1, 45), uint(num(a, 2, 0xFFFFFF)), num(a, 3, 1), uint(num(a, 4, 0)), num(a, 5, 1), num(a, 6, 4), num(a, 7, 4),
-						num(a, 8, 1), int(num(a, 9, 1)));
+						num(a, 8, 1), int(num(a, 9, 1)), text(a, 10, "inner"), yes(a, 11, false));
+				case "GradientGlowFilter":
+					return new GradientGlowFilter(num(a, 0, 4), num(a, 1, 45), any(a, 2) as Array, any(a, 3) as Array, any(a, 4) as Array, num(a, 5, 4), num(a, 6, 4),
+						num(a, 7, 1), int(num(a, 8, 1)), text(a, 9, "inner"), yes(a, 10, false));
+				case "GradientBevelFilter":
+					return new GradientBevelFilter(num(a, 0, 4), num(a, 1, 45), any(a, 2) as Array, any(a, 3) as Array, any(a, 4) as Array, num(a, 5, 4), num(a, 6, 4),
+						num(a, 7, 1), int(num(a, 8, 1)), text(a, 9, "inner"), yes(a, 10, false));
+				case "ConvolutionFilter":
+					return new ConvolutionFilter(num(a, 0, 0), num(a, 1, 0), any(a, 2) as Array, num(a, 3, 1), num(a, 4, 0), yes(a, 5, true), yes(a, 6, true),
+						uint(num(a, 7, 0)), num(a, 8, 0));
 				case "ColorMatrixFilter":
 					return new ColorMatrixFilter(any(a, 0) as Array);
 				case "TextFormat":

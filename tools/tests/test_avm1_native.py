@@ -292,7 +292,7 @@ class ReplacedKeeps(unittest.TestCase):
 
     def timeline(self):
         tl = swf.Timeline()
-        blur = [(1, 0, 0, (4, 4, 1, 0, 0, 0, 0, 0), None, 0)]
+        blur = [swf.Filter(1, (4.0, 4.0), quality=1)]
         dark = (0.5, 0.5, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0)
         tl.places = [(1, 1, 5, None, (1, 0, 0, 1, 10, 20)), (2, 1, 6, None, None), (3, 1, -1, None, (1, 0, 0, 1, 30, 20)),
                      (4, 1, 7, None, None), (5, 1, -1, None, None), (6, 1, 8, None, None), (7, 1, 0, None, None),
@@ -331,7 +331,7 @@ class ReplacedKeeps(unittest.TestCase):
         tl.places = [(1, 1, 5, None, (1, 0, 0, 1, 0, 0)), (2, 1, -1, None, None), (1, 2, 6, None, (1, 0, 0, 1, 0, 0))]
         tl.moves = {1}
         tl.opacity, tl.cxforms, tl.blends = {1: 100}, {1: red}, {1: 3}
-        tl.filters = {1: [(1, 0, 0, (4, 4, 1, 0, 0, 0, 0, 0), None, 0)]}
+        tl.filters = {1: [swf.Filter(1, (4.0, 4.0), quality=1)]}
         full = avm1c.complete(tl)
         self.assertEqual((full.opacity[0], full.cxforms[0][:3], full.blends[0], full.filters[0]), (256, (1, 1, 1), 1, []))
         self.assertEqual(avm1c.coloured_places(full.places, full.cxforms), {0, 1})
