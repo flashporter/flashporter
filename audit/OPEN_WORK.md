@@ -20,7 +20,7 @@ Kural: oyunların kendi kodu (çevrilen Flixel dahil) değiştirilmez; düzeltme
 | Küçük blokların 8 baytlık başlığı | 3–5 MB [tahmin]; toplayıcının çekirdeği değişir. |
 | Kingdom gerçek konsolda 30 fps | Karesi ~16,5 ms'ydi; motor kazançlarından sonra ölçülmedi. Önce gerçek 3DS kaydı gerekir. |
 | Snailiad dünya kurulumu (kare 2833) | Azahar'da 10,0 s [eski]. Kalan: mini haritada ada göre arama (türsüz dizi), 954.512 sayılık CSV. Yön: çevirici dizinin eleman türünü çıkarsın. |
-| SM63 bölümde kare işi 17–21 ms | Azahar, 3D açık: 32/32 fps, ama 8 ms hedefinin üstünde. Dağınık: betik ~15,6 ms (en büyük tek işlev %6). Tek seferlik uzun kareler: dosya menüsü 0,9 s, bölüm girişi 0,43 + 0,32 s, 870. karedeki ilk CPU filtresi 0,33 s. |
+| SM63 bölümde kare işi 17–21 ms | Azahar, 3D açık: 32/32 fps, ama 8 ms hedefinin üstünde. 23 Aralık sürümünden ~1 ms uzun (15,5 → 16,4; hız %91 → %96), tek nedeni yok. Dağınık: betik ~15,6 ms (en büyük tek işlev %6). Tek seferlik uzun kareler: dosya menüsü 0,9 s, bölüm girişi 0,43 + 0,32 s, 870. karedeki ilk CPU filtresi 0,33 s. |
 | Alter, Hack Slash Crawl, Happy Wheels: kalan yavaşlık | Azahar, 64 MB. Alter: %83, sokağın sonunda kare işi 47 ms (bütçe 41,7), düz dağılmış: adla alan okuma, zaman çizgisi okuma; bölüm açılışı 4,4 sn. Hack Slash Crawl: yalnız karakter seçme ekranı 57 ms (resim ve yazılar her karede yeniden). Happy Wheels: bölüm kurulumu 8,7 sn (zemin tek dev resme çizilir: 7052 çizim, 16,7 milyon nokta), menü bulutları 2,2 sn. |
 | Hack Slash Crawl'da kare işi ~29 ms | Azahar, 64 MB: dövüşte ~18 ms oyun + ~11 ms ekran kartı, hız %84; bölüm başında 400–440. kareler ~290 ms. |
 | Tuvale yazarken bütün tuval okunup yükleniyor | `canvas_write`: yalnız değişen kutu yetmeli; ~9 ms [tahmin]. |
@@ -38,6 +38,7 @@ Oyunların kendi maliyeti (değiştirilmez, genel hızlanma düşürür): Snaili
 menüde 650 parçacık ayırır.
 
 - **Vektörden önceden çizilen çok renkli resimler sıkıştırılmıyor.** Battle Panic'te 12.622 resim, 219 MB; paletli paketleme (≤256 renk) toplamı ancak ~%80'e indirir, 4096 pikselden küçüklere de hiç bakılmaz. zlib düzey 1 aynı pikselleri %14–29'a indiriyor (PC'de ölçüldü). Yapılacak: hızlı açılan bir LZ paketi; bellek azken beklemeden paketleme; önce Azahar'da açma süresi.
+- **Bütün animasyon karelerini tek olayda resme çeviren oyun, bellek doluyken uzun donuyor.** Battle Panic savaşa girerken 21,9 s (kare 864, 272 MB resim, 64 MB, Azahar, 2026-12-25); profil dağınık: sıkıştırma/açma ~%22, dosya ~%14, çizim ve bulanıklık ~%15, toplama ~%9. Toplamaları seyreltmek tek başına yetmez: PC'de (AS3_HEAP_KB=50000) 135 toplamanın yalnız 34'ü az buldu. Yapılacak: aynı resmin karede kaç kez boşaltılıp geri okunduğunu say; biten resmi yapılır yapılmaz sıkıştırmayı dene. FLASH_GC_LOG=1 artık kare içindeki her toplamayı da yazar.
 - **Sahnesi ekrandan büyük oyunlarda doku ve tuval yükü** (720x480 sahne ekranda 360x240). Waterlollies profili: 1790–1850'de zamanın yarısından çoğu resim açma, küçültme ve dokuya yazma; 3000'de dört 720x480 tuval 4,6 MB doku tutuyor, 600 karede 175 kez video belleği bulunamadı (Azahar, 64 MB) [ölçüldü]. Denenecek sıra: (2) sahne ≤ 0,5 gösterilirken programın okumadığı tuvali yarım çözünürlükte tutmak; (3) `SCREEN_AREA` sınırını (256x256) düşürmek, önce Flash'la karşılaştırarak; (4) sonraki sahnenin dokularını boş zamanda hazırlamak. Kazançlar ÖLÇÜLMEDİ.
 
 ## 3. Flash'tan farklı davrananlar
@@ -46,6 +47,10 @@ Hepsi [çalıştırıldı], ayrıca işaretli olanlar dışında. Bugünkü oyun
 
 | Yer | Fark |
 | --- | --- |
+| `BitmapData.scroll`, aynı karede gösterilmiş ve üstüne çizilmiş GPU yüzeyinde | Önceki gösterim kaymış resmi alabiliyor (rastgele sıralarda seyrek, oranı ölçülmedi); kare ortasında yüzey okunamıyor. `@draw_orders` kaydırmayı bu yüzden denemiyor. |
+| Aynı karede gösterilen, sonra üstüne çizilen, sonra okunan GPU yüzeyi | Okuyan, çizimden önceki resmi alıyor; bir kez, sonra o bitmap işlemcide kalır (`Gpu_readsLost`; 100.000 rastgele sırada 2) [çalıştırıldı]. |
+| Saydam GPU yüzeyine renk kaydırması (ColorTransform offset) | Konsolda alfa ile çarpılmıyor [kodda]; PC oynatıcısı doğru hesaplıyor. |
+| SM63 yükleme ekranı | Sayaç Flash'ta kalın, bizde ince. |
 | `RegExp` | Desen içindeki `(?i)` bayrağı desteklenmiyor. (`split(/(\d)/, 2)` Flash'ta da böyle.) |
 | `Date` | `new Date(null)` şimdiyi veriyor (0 olmalı). `new Date(2000, NaN)` geçerli çıkıyor. Geçersiz tarihte `getTimezoneOffset()` 0. `2000-13-45T99:00` kabul ediliyor. |
 | `XML` | `XML.ignoreWhitespace` gibi ayarlar yok. `x.b[0] = "9"` ağacı değiştirmiyor. Çok öğeli liste XML'e sessizce çevriliyor. `contains`, `insertChildAfter`, `replace`, `descendants` yok ya da işe yaramıyor. |

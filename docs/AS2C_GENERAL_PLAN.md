@@ -69,8 +69,8 @@ Drawing
    Rechecking Snailiad's actual "GAME SAVED." frame remains outstanding.
    [Audit verification](../../flixel-3ds/audit/AUDIT_VERDICT.md#verification)
 10. FlxBloom GPU vs CPU ~2 % at square edges (the glow samples half a pixel apart); KingdomGen's
-    water reflection a little lighter on the 3DS; hardlight and difference are approximations on
-    the 3DS GPU.
+    water reflection a little lighter on the 3DS; difference is an approximation on
+    the 3DS GPU (hardlight and overlay are exact since 2026-12-25).
 
 Converter
 11. A binary operator's operands with effects: Number operands keep AS3's order (2026-11-21);
@@ -481,8 +481,10 @@ because their draws are recorded (flash/gpu.c) and played by the GPU (platform/3
     (GPUBLEND_REPLACE), and only normal/multiply/screen/add/overlay existed: the CPU blend now has
     lighten, darken, difference, subtract, invert, alpha, erase (layer = normal); the GPU records
     every mode; the 3DS does lighten (MAX), darken (MIN + white-under texels), subtract, invert
-    (alpha-white texels), alpha, erase and replace exactly; hardlight = overlay and difference =
-    d - s stay approximations there (need the picture below in a shader). getPixel32 of an alpha 0
+    (alpha-white texels), alpha, erase and replace exactly; difference =
+    d - s stays an approximation there (needs the picture below in a shader). hardlight is exact in two
+    draws (what darkens, what lightens), overlay is hardlight with the two pictures exchanged, over a copy
+    of the picture below (platform/3ds/gpu.c, overlay_now; turned ones and strips stay 2 * s * d). getPixel32 of an alpha 0
     pixel is 0 (Flash keeps pixels premultiplied). Test: T_BlendModes.
   - Same family in as2c (null Strings): `null == 0` was true (null is only == undefined): now
     as3_str_eq_num; `<` `>` on Strings used strcmp, which crashed on null: as3_str_compare (numbers

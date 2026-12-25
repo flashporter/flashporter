@@ -264,7 +264,7 @@ collector stress, and runs every scenario.
   Without a speed limit the emulator's file and sound waits show false seconds: a long frame counts only with `--speed 100`.
 * A play by names, not by points: `FLASH_PLAY=<file>` with the PC runner (`click startButton`, `until Global level 2`; the
   commands are at the top of `platform/host/movieplay.c`). It writes `<out>/play.txt`, an ordinary script.
-* Environment of the PC runner for one question: `FLASH_CLOCK=<seconds since 1970>` (the wall clock at the start),
+* Environment of the PC runner for one question: `FLASH_CLOCK=<seconds since 1970>` (the wall clock at the start), `FLASH_MEMORY=<bytes>` (what `System.totalMemory` says),
   `STAGE3D_TRACE=<first draw>:<count>` (what each Stage3D draw gets), `FLASH_BITMAPS=1` (the live bitmaps at the end),
   `FLASH_DUMP_BITMAPS=<w>x<h>` (those of one size as pictures in the out folder).
 
@@ -964,7 +964,9 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     code that fills its pixels through `BitmapData_pixelsNow` must clear that (`pixels_to_replace`,
     `BITMAP_WRITTEN` + `solid = false`). The part unpacked from a palette image kept the mark: a light beam
     became one stretched column as soon as something trusted it (`flash.h BitmapData_rowsUniform`, tests
-    `@pack_same`, `@rows_uniform`).
+    `@pack_same`, `@rows_uniform`). Code that writes a whole picture itself takes its pixels from `BitmapData_rewrite`:
+    a texture is told which part changed, and what is not told stays old on the console only (Anodyne's floor was the
+    room before's). The PC says it: "its writer told ... only: its texture would stay old".
 31. **An average of 60 fps can still stutter: read the `slow frame` lines.** Each one has its upload, and
     with `PORT_CFLAGS=-DPROF_EVERY=1` its drawing time by kind. KingdomGen's were the tile map buffer drawn
     anew and uploaded (240 KB), and the ripple map with its strips ten times a second.

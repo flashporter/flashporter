@@ -84,6 +84,8 @@ Bir deneme bitince **sonucu ne olursa olsun** buraya bir satır yazılır: ne de
 | Çok boşluklu dizi (`a[100000] = x`) yalnız dolu yerlerini tutar | `as3/list_far.h`, testler `T_ArrayFar`, `@list_far` | — |
 | Üzerinde çalışılan resim paketlenmez, dosyasına verilmez; art arda 8 resim boşuna denenince adım bırakılır | `as3_gc_on_stack`, testler `@embed_in_work`, `@pack_in_vain` | Battle Panic: 1187 resim her adımda boşuna deneniyordu, bir kare 30 s (Azahar) |
 | `dispose` edilen resmin pikselleri toplama beklenmeden geri verilir | `dispose_now`, test `@dispose_at_once` | — |
+| Bulanıklık ikinci bir tam resim istemez, yalnız penceresinin satırlarını tutar | `blur_by_rows`, test `@blur_rows` | Bellek kazandırır; Happy Wheels'ı hızlandırmadı |
+| Yer arama turu (toplama + bütün adımlar) hiçbir şey bulamadıysa sonraki 1 MB boyunca bloklar doğrudan son yere gider | `last_place`, test `@gc_dry` | Battle Panic'te 25 KB'lık her resim için bir toplama yapılıyordu ("0 KB yeni, 1 KB boşaldı", 140 ms) |
 
 ### Denendi, geri alındı ya da işe yaramadı
 
@@ -108,6 +110,9 @@ Neyin büyük olduğu oyun oyun ölçülür: AGENTS.md 6.2 adım 9, sonuçlar re
 | Ne | Sonuç | Kayıt |
 | --- | --- | --- |
 | Doğrusal ve video belleğinin hiç tam dolmaması (açılışta 16 bayt alınıp geri verilmez) | Tuttu: libctru boş yer listesi boşalınca belleği yeniden kuruyor, tutulan yerleri ikinci kez veriyordu; Waterlollies rastgele karelerde bozuluyordu. Bozulan bloğun kendisi değil, sistemin boş yer listesi gezilince bulundu | `@never_full` |
+| "hardlight"i iki çizimle, "overlay"i alttaki resmin kopyası üstünden tam yapmak (gpu.c `overlay_now`) | Tuttu: Anodyne'ın 1253 odasında PC ile fark GO 27,6 → 1,4, REDSEA 6,2 → 1,0, CLIFF 3,7 → 1,2, WINDMILL 2,6 → 1,2; hız aynı (ortalama %92,8 ve %92,5; Azahar, 3D, dokuz pencere) | Döndürülmüş ve şerit çizimler eski yaklaşık yolda |
+| Küçük dokulu karenin 256 KB'lık geçici tamponu (gpu.c `page_small`): önce `malloc`, yoksa doğrusal bellekten ödünç, o da yoksa tam doku | Tuttu: Naya's Quest'in denetim ekranındaki oklar Azahar'da (64 MB) her karede eksikti, günlük nedenini yazmıyordu; heap'te 256 KB'lık delik yoktu, doğrusal bellekte 3,7 MB boştu. Test: `test_gpu_frame_start` SmallTexels |
+| `_xscale` yüzdesini yalnız geri okununca değişen değerlerde klipte tutmak (avm1.c `scale_keep`) | Hız kazancı görülmedi (SM63 kare işi 16,5 ve 16,4 ms, Azahar 64 MB); klip başına bir ad eksik, kaldı. Test: `@avm1_scale_kept` |
 | Her GPU karesinin başında bağlı dokuyu bırakmak (`frame_start`) | Tutuldu: citro2d ve citro3d geri verilmiş dokunun adresini hatırlıyordu. Çökmenin asıl nedeni bu değildi | `test_gpu_frame_start.py` |
 | Tuvalin bulanıklığını GPU'da karo karo yapmak (512x128, kenar paylı, üç filtre katmanı) | Tuttu: Waterlollies'te bulanıklık başına ≈120 ms işlemci işi ve her karede geri okuma gitti; dört bulanıklıktan sonra fark en çok 20/255 | `@gfx_canvas_blur` |
 | Tuval bulanıklığında üç 512x128 karoya yer yoksa 256x128, 256x64, 128x64 denemek | Tuttu (`@gfx_canvas_blur`, `room`): yer yokken 720x576'nın bulanıklığı işlemcide 290–340 ms sürüyordu, tek oynayışta 40'a yakın kez; sonraki oynayışta böyle kare kalmadı (Waterlollies, Azahar, 64 MB) [ölçüldü]. |
@@ -126,6 +131,8 @@ Neyin büyük olduğu oyun oyun ölçülür: AGENTS.md 6.2 adım 9, sonuçlar re
 | Aynı filtre yüzeyini birkaç nesnede kullanmak | Sağ göz ve alt ekran için komutlar sırayla yeniden oynatılmalı; yoksa her düğmede aynı resim çıkar | test `@surface_reused` |
 | 3D'yi ilk derinlikte açmak | Video belleği o ana dek doluyor, sağ göz hiç açılmıyor: `Stereo_wanted` baştan verilir | — |
 | Yarı saydam şeklin satırlarını saklamak (son 16 şekil) | Aynı kare iki kez, durağan şekil her kare hesaplıyordu; SM63 şekil çizimi 0,8–0,9 → 0,1 ms/kare (Azahar) | test `@gfx_stroke_tiles` |
+| Çizimleri rastgele sırayla bir kaydederek, bir düz işlemcide yapıp resimleri karşılaştırmak | Tuttu: iki kez uygulanan renk (0,8 x 0,8), kopyaya geçen renk, kaybolan çizim, geç okunan kopya bulundu ve merkezden kapandı; 12.000 sıra temiz (PC). Testin kendisi yüzey kopyalarını (takma ad) kapatıyordu, o sınıfı gizledi: açılınca 1.500 sırada 5 hata (kopyanın rengi kayboluyor, eski pikselleri okunuyor; Anodyne'ın ilk tapınağı PC'de karanlıktı); hepsi `alias_own`'da kapandı, 100.000'den fazla sıra temiz | `@draw_orders`, `@alias_late`, `settle_sources`, `Gpu_canRead` |
+| Konsolun renk matrisinde alfa satırı | Atılıyordu: Anodyne tapınakta ve çıkışta simsiyahtı; yalnız çarpan ise tek dolgu oldu (Azahar) | `Gpu_matrixScale`, `@matrix_scale` |
 | Stage3D'nin arka tamponunu gösterildiği boyda çizmek; derinlik tamponunu yalnız kullanan hedefe vermek | Samorost 950x750 yerine 304x240: kazancı ayrı ölçülmedi | `s3d_update_backbuffer` |
 | Bütün sahneyi tek Stage3D resmi yapan oyunda sağ gözü yeniden çizmek yerine sol resmi derinlik haritasıyla eğmek | Kaldı: sağ göz bir ızgara çizimine indi, GPU işi 3D açıkken kare başına ~1,1 ms (Azahar) | `PortHooks_stage3dShape`, `Stereo_field` |
 | Bir karede birkaç kez doldurulan tepe tamponunu iki kopyayla idare etmek | Yanlış resim: çizim kare sonunda, üçüncü doldurma birinciyi eziyordu (Samorost'un arka planı yoktu). Her doldurmanın yeri ayrı | `s3d_get_vbo` |
@@ -184,6 +191,7 @@ yükleme tek başına), PF-20 (ses ve `Gpu3ds_prepare`).
 | Tuvalleri piksel başına üç baytla, ekranları VRAM'in ikinci yarısının sonunda tutmak (`@surface_px`) | Tuttu: aynı sahnede %38 → %70 hız [ölçüldü, Azahar 64 MB] |
 | Bulanıklık ağırlıklarının toplamını tam 255 yapmak (`@gfx_blur_weights`) | Tuttu: üst üste bulanıklaşan tuval gittikçe parlıyordu |
 | Kopyanın yalnız değişen parçasını almak (`@copy_box`) ve büyük dokunun yalnız değişen 8x8 karolarını yazmak (`@tiles_touched`) | Tuttu: Waterlollies ilk 1860 kare %70 → %78 [ölçüldü, Azahar 64 MB] |
+| Şerit şerit çizilen büyük resimde bulanık nesneyi bir kez, küçültülmüş olarak bulanıklaştırıp bütün şeritlerde kullanmak (`@blur_strips`) | Tuttu: Happy Wheels'ın bölüm kuran karesinde filtre ≈6000 → 1426 ms [ölçüldü, Azahar 64 MB]. Eski motor bu bulanıklıkları bellek yetmeyince sessizce atlıyordu, hızlı görünmesi bundandı |
 | Sıkıştırılmış pikselleri tek tek yerine koşu koşu okumak (`Packed_read`) | Tek başına bir şey değiştirmedi (%78 → %78) ama profilde %31'den %5'e indi; kaldı |
 
 ## Kendi işimizin hızı
