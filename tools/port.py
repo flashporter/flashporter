@@ -2660,6 +2660,7 @@ def cmd_run(a, overrides=True):
     out = ROOT / a.out if a.out else OUT
     out.mkdir(parents=True, exist_ok=True)
     a.run_started = time.time() - 2  # pictures older than this are not this run's (file times are coarse)
+    a.saves = {f.name: f.read_bytes() for f in out.iterdir() if f.is_file() and f.suffix not in (".png", ".csv", ".log", ".txt")}
     cmd = [host_exe(overrides), "--assets", ROMFS, "--out", out, "--frames", a.frames, "--png-every", a.png_every]
     script = default_script(a)
     if script:
@@ -2691,6 +2692,9 @@ def gc_stress_check(a):
     out = BUILD / "gc_stress"
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
+    # the saves the normal run began with: a language chosen there weeks ago made Level Up!'s two pictures differ (2026-12-25)
+    for name, data in a.saves.items():
+        (out / name).write_bytes(data)
     cmd = [host_exe(), "--assets", ROMFS, "--out", out, "--frames", a.frames, "--png-every", "0", "--gc-stress", "500"]
     script = default_script(a)
     if script:
@@ -2713,6 +2717,7 @@ def gc_stress_check(a):
 
 def cmd_check(a):
     os.environ.setdefault("FLASH_CLOCK", str(int(time.time())))  # the same time of day in both runs (host_main.c)
+    os.environ.setdefault("FLASH_MEMORY", str(32 << 20))  # and the same System.totalMemory, which some games show
     cmd_gen(a)
     cmd_rules(a)
     cmd_assets(a)

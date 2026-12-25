@@ -5139,8 +5139,12 @@ void NativeGc_markEnd(void)
 {
 	as3_gc_test_marking(false);
 }
+Number As3_memoryShown = -1;
 Number NativeGc_memoryUsed(void)
 {
+	if (As3_memoryShown >= 0) {
+		return As3_memoryShown;
+	}
 	return (Number)as3_gc_lastLiveKB * 1024 + (Number)as3_gc_sinceLast;
 }
 Number NativeGc_memoryTaken(void)

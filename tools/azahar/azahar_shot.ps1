@@ -74,6 +74,9 @@ $mine = @(Get-CimInstance Win32_Process -Filter "Name='azahar.exe'" | Where-Obje
 # stopped before (audit DER-07, 2026-11-25). This script stops only the process it starts ($proc).
 if ($mine.Count -gt 0) { throw "This game is already running in Azahar (pid $($mine[0].ProcessId)), not started by this run: not touching it. Close it, then retry." }
 Copy-Item $cfg $bak -Force
+# The debugger's door is only ever opened by a run with -GdbStub. One that was stopped before it put the settings back left it open, every
+# later backup had it so, and the player's own Azahar opened with it (2026-12-25): what is put back has it shut.
+(Get-Content $bak) -replace '^use_gdbstub\\default=false$', 'use_gdbstub\default=true' -replace '^use_gdbstub=true$', 'use_gdbstub=false' | Set-Content $bak -Encoding utf8
 # an autotest.txt that was there before is put back afterwards (audit DER-08); one this run wrote is removed
 $autotest = "$data\autotest.txt"
 $autotestBak = $null

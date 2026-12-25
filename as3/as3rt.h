@@ -330,6 +330,7 @@ void NativeGc_markBegin(void);
 void NativeGc_markEnd(void);
 /* flash.system.System's memory numbers, in bytes */
 Number NativeGc_memoryUsed(void);
+extern Number As3_memoryShown; /* what System.totalMemory says instead (host_main.c FLASH_MEMORY); below 0: the truth */
 Number NativeGc_memoryTaken(void);
 /* files for the AS3 library (tools/as2c/lib_native/NativeFile.as): the game's own files (Embed_root) and
    its saved data (As3_dataRoot: the console's folder of the game, set by the platform) */

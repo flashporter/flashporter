@@ -19,6 +19,7 @@ import collections
 import json
 import re
 import os
+import shutil
 import socket
 import subprocess
 import time
@@ -122,6 +123,36 @@ def name_of(table, a):
     return names[i] if i >= 0 else "?%08x" % a
 
 
+class saves_kept:
+    """The saves of the game's folder on the card are put aside for the run and back afterwards. A run that was stopped in the middle left
+    its copy: the next one puts that back first (a script had written over Super Mario 63's save, 2026-12-25)"""
+
+    def __init__(self, sd, kept):
+        self.sd, self.kept = sd, kept
+
+    def put_back(self):
+        for f in self.sd.glob("*.sol*"):
+            f.unlink()
+        for f in self.kept.glob("*.sol*"):
+            shutil.copy2(f, self.sd / f.name)
+        shutil.rmtree(self.kept)
+
+    def __enter__(self):
+        if (self.kept / "all").exists():
+            self.put_back()
+        elif self.kept.exists():
+            shutil.rmtree(self.kept)
+        if self.sd.exists():
+            self.kept.mkdir(parents=True)
+            for f in self.sd.glob("*.sol*"):
+                shutil.copy2(f, self.kept / f.name)
+            (self.kept / "all").touch()  # (without it the copying itself was stopped: the card has them)
+
+    def __exit__(self, *why):
+        if self.kept.exists():
+            self.put_back()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--game", help="the game folder (port.json); or --product and --elf")
@@ -190,6 +221,8 @@ def main():
 
     shot_log = ENG / "out" / "azahar_profile_shot.log"
     shot_log.parent.mkdir(parents=True, exist_ok=True)
+    saves = saves_kept(log.parent, ENG / "out" / "azahar_profile_saves" / data_dir)
+    saves.__enter__()
     with open(shot_log, "w", encoding="utf-8") as out:
         shot = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)
     try:
@@ -226,8 +259,9 @@ def main():
                     shown += 1
             g.send("D")
             return
+        # (from a line of the log before the first frame on: one endless frame writes none, and it was over when its number was seen)
         waited = time.time() + a.skip
-        while time.time() < waited and (not a.frames or frame_now() < first):
+        while time.time() < waited and (not a.frames or frame_now() <= max(0, first - 60)):
             time.sleep(0.2 if a.frames else max(0, waited - time.time()))
         self_count = collections.Counter()
         pair_count = collections.Counter()
@@ -274,6 +308,7 @@ def main():
             pass
     finally:
         shot.wait()
+        saves.__exit__()
     print("%d samples over %.0f s (%s)" % (n, a.seconds, name))
     print("self time:")
     for f, c in self_count.most_common(a.top):

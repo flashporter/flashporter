@@ -442,6 +442,12 @@ int main(int argc, char **argv)
 	/* the same random numbers as the 3DS program under a test script (main_3ds.c): PC and Azahar
 	   pictures of one script can be compared (tools/pictures/compare_pictures.py azahar) */
 	Math_random_seed(Script_random >= 0 ? (uint32_t)Script_random : 1u); /* a recorded play: its own seed (script.h) */
+	/* FLASH_MEMORY=<bytes>: what System.totalMemory says. A collector run more often leaves another number, and Away3D's demos write
+	   it on the screen: port.py check took it for a fault (2026-12-25) */
+	const char *memory = getenv("FLASH_MEMORY");
+	if (memory != NULL && memory[0] != 0) {
+		As3_memoryShown = atof(memory);
+	}
 	/* FLASH_CLOCK=<seconds since 1970>: the wall clock at the start, so two runs show the same time of day (port.py check: a
 	   demo with an alarm clock differed when a minute ended between its two runs, 2026-12-22) */
 	const char *wall = getenv("FLASH_CLOCK");
