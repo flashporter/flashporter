@@ -45,7 +45,7 @@ VERSION = 2  # 2: a sprite's frame holds what it changed (frames()); 1 held ever
 NOTHING, PICTURE, SPRITE, BUTTON, EDITTEXT, TILED, VIDEO = range(7)
 # a picture's last byte: what Flash made of the character (StaticText, MorphShape), or FORM_HIT: a shape that is never seen and
 # is there for the mouse, its picture only says where it is
-FORM_TEXT, FORM_MORPH, FORM_HIT = 1, 2, 3
+FORM_SHAPE, FORM_TEXT, FORM_MORPH, FORM_HIT = 0, 1, 2, 3
 # or FORM_AREA, also after a paged picture's cells: where the pointer is on the shape, when its picture does not say it (hit_area)
 FORM_AREA = 4
 AREA_SIDE = 256  # at most so many cells wide or high
@@ -53,7 +53,7 @@ FONT_TAGS = (10, 48, 75)
 LARGE_AREA = 1024 * 512  # any export: larger ones are tiles too, as is a side over 1024, which no texture of the console has
 # (Monster Evolution's grounds are 5400x1687: 9 MB in one block, and 40 MB read in one frame, 2026-12-22)
 TILE_AREA = 256 * 256  # compact: a larger picture is tiles, so no block is over 256 KB (at 64 MB Lume had 12 MB free and no 440 KB hole)
-MAX_SCALE = 3.0  # a picture is drawn at the largest scale it is placed with, at least 1, at most this
+MAX_SCALE = 3.0  # a picture is drawn at the largest scale it is placed with, at least 1, at most this (a small shape: closeup_scale)
 SCREEN_AREA = 256 * 256  # ADAPTATION: a picture of more pixels has only those the 3DS's screen can show (screen_scale)
 
 
@@ -135,6 +135,7 @@ def button_sounds(body):
 
 class Swf:
     def __init__(self, path, pictures=True):
+        self.path = path
         self.m = movie.read_movie(path, pictures)
         self.samples = {cid: (cid, 0) for cid in self.m.morphshapes}
         self.videos = {}   # id -> video.swfvideo.Stream
@@ -281,9 +282,43 @@ class Swf:
         """the characters the code can make by itself: `new Symbol()`, attachMovie"""
         return [cid for cid in self.m.exports if cid in self.m.sprites or cid in self.m.buttons]
 
+    def cameras(self):
+        """the sprites whose code makes their parent larger until they fill the stage: the virtual camera of drawn films, a frame of
+        the stage's size that lies over the scene, not seen. No placement says how large the scene becomes: The Prowlies at the River
+        is seen at 4.9 times its size, from pictures made for once (2026-12-25)"""
+        out = set()
+        for cid, frames_ in self.m.sprites.items():
+            code = b"".join(t.body for tags in frames_ for t in tags if t.code == 12)
+            if all(name + b"\0" in code for name in (b"_parent", b"_visible")) and (b"_xscale\0" in code or b"matrix\0" in code):
+                out.add(cid)
+        named = {name: cid for cid, name in self.classes.items() if cid in self.m.sprites}
+        if named:
+            sys.path.insert(0, str(HERE.parent / "abcdump"))
+            import abcdump
+            for block in abcdump.abc_blocks(self.path):
+                if block.error:
+                    continue
+                try:
+                    abc = abcdump.parse(block.data)
+                except Exception:  # (a block that cannot be read: its classes are no cameras)
+                    continue
+                for i, inst in enumerate(abc.instances):
+                    cid = named.get(abc.multiname(inst.name).replace("::", "."))
+                    if cid is None:
+                        continue
+                    said = set()
+                    for m in [inst.init] + [t.method for t in inst.traits if t.method is not None]:
+                        body = abc.methods[m].body
+                        for ins in abcdump.disassemble(abc.bodies[body].code)[0] if body is not None else ():
+                            said.update(abc.multiname(v).split("::")[-1] for k, v in ins.operands if k == "multiname")
+                    if {"parent", "visible"} <= said and ({"matrix", "invert"} <= said or "scaleX" in said):
+                        out.add(cid)
+        return out
+
     def reach(self):
         """{character id: the largest scale it is placed with} from the root, the linked sprites and the linked buttons"""
         best, self.places = {}, {}
+        cameras = self.cameras()
         todo = [(0, 1.0)] + [(cid, 1.0) for cid in self.linked()]
         while todo:
             char, scale = todo.pop()
@@ -298,9 +333,13 @@ class Swf:
                 continue
             largest = {}
             for items in lists:
+                near = 1.0  # how much larger a camera among them makes them all
+                for it in items if cameras else ():
+                    if it.char in cameras:
+                        near = max(near, 1 / max(0.02, math.hypot(*it.matrix[:2])))
                 for it in items:
                     a, b, c, d = it.matrix[:4]
-                    size = min(64.0, scale * max(math.hypot(a, b), math.hypot(c, d)))
+                    size = min(64.0, scale * near * max(math.hypot(a, b), math.hypot(c, d)))
                     if it.char not in largest or size > largest[it.char]:
                         largest[it.char] = size
                     self.places.setdefault(char, set()).add((it.char, bool(it.clip_depth)))
@@ -345,6 +384,24 @@ def only_for_the_mouse(shape):
 def all_filled(shape):
     solid = lambda p: p and shapes.Paint("solid")
     return dataclasses.replace(shape, paths=[dataclasses.replace(p, fill=solid(p.fill), line=solid(p.line)) for p in shape.paths])
+
+
+def box_of(shape):
+    """the upright rectangle that all a shape's fills are, in pixels -> f32 left, top, right, bottom, else b"". What a mask of it cuts
+    (Flash: neither a colour nor a line counts there): its picture tells it only at some scales, by its edges"""
+    filled = [path for path in shape.paths if path.fill is not None]
+    if len(filled) != 1 or len(filled[0].contours) != 1:
+        return b""
+    points = [tuple(p) for p in filled[0].contours[0]]
+    if len(points) > 1 and points[0] == points[-1]:
+        points.pop()
+    # (a point in the middle of a side is none of its corners)
+    corners = [p for i, p in enumerate(points) for a, b in [(points[i - 1], points[(i + 1) % len(points)])]
+               if not (a[0] == p[0] == b[0] or a[1] == p[1] == b[1])]
+    xs, ys = {x for x, _ in corners}, {y for _, y in corners}
+    if len(corners) != 4 or len(set(corners)) != 4 or len(xs) != 2 or len(ys) != 2 or corners[0][0] == corners[2][0] or corners[0][1] == corners[2][1]:
+        return b""
+    return struct.pack(">4f", min(xs) / 20, min(ys) / 20, max(xs) / 20, max(ys) / 20)
 
 
 def hit_area(shape, bitmaps, scale):
@@ -835,7 +892,7 @@ def stub(swf_path, base):
 
 def screen_scale(swf, char, scale, reached, fit):
     """the scale of a picture that is larger than SCREEN_AREA at `scale`: the largest it is placed with (`reached`; at least
-    half, the code may enlarge it) times `fit`, the pixels of the screen for one of the stage when the stage fills it.
+    half, the code may enlarge it) times `fit`, the pixels of the screen for one of the stage.
     Alter's ground, 2024x1446 pixels, is placed at 0.75 on a stage of 700x500: 12 MB for 230 thousand pixels seen"""
     if char in swf.m.shapes:
         left, right, top, bottom = swf.m.shapes[char].bounds
@@ -845,6 +902,18 @@ def screen_scale(swf, char, scale, reached, fit):
     if area * scale * scale <= SCREEN_AREA:
         return scale
     return min(scale, max(0.5, reached) * fit)
+
+
+def closeup_scale(swf, char, scale, reached, fit):
+    """the scale of a small shape that is placed far larger than MAX_SCALE: the pixels the screen shows of it, not over SCREEN_AREA (nor 512 wide).
+    A face of 15 pixels at 25 times its size filled the screen from 45 of them ("The Prowlies at the River", 2026-12-25).
+    A bitmap has no more detail than its own pixels"""
+    shape = swf.m.shapes.get(char)
+    if shape is None or reached * fit <= scale or any(p is not None and p.kind == "bitmap" for path in shape.paths for p in (path.fill, path.line)):
+        return scale
+    left, right, top, bottom = shape.bounds
+    area = (right - left) * (bottom - top) / 400.0
+    return max(scale, min(reached * fit, math.sqrt(SCREEN_AREA / max(1e-9, area)), 10240 / max(1, right - left, bottom - top)))
 
 
 def drawable(swf, char, scale):
@@ -950,7 +1019,8 @@ def prepared(swf_path, base, out_dir, compact, whole, renamed, screen, stage):
         if char in m.shapes:
             m.shapes[char] = all_filled(m.shapes[char])
     shown_in = stage or (m.width, m.height)
-    fit = max(screen[0] / max(1, shown_in[0]), screen[1] / max(1, shown_in[1]))
+    # (the whole stage is seen: platform/flash/flash_port.c Flash_fit. The larger of the two gave Waterlollies, 720x595, twice the pixels)
+    fit = min(screen[0] / max(1, shown_in[0]), screen[1] / max(1, shown_in[1]))
     return swf, reached, fit, base, Path(out_dir), compact, whole, renamed
 
 
@@ -1037,11 +1107,13 @@ def character(job, char):
                     scale = min(1.0, 3072 / max(1, width, height),
                                 math.sqrt(2097152 / max(1, width * height)))
                 elif cid not in whole:
-                    scale = screen_scale(swf, char, scale, reached[char], fit)
+                    scale = closeup_scale(swf, char, screen_scale(swf, char, scale, reached[char], fit), reached[char], fit)
                 scale = drawable(swf, char, scale)
                 picture = shape_picture(swf, char, scale, 1 if compact else 4)
                 if char in m.shapes:
                     form = hit_area(m.shapes[char], m.bitmaps, scale)
+                    box = box_of(m.shapes[char])
+                    form = (form or struct.pack(">B", FORM_SHAPE)) + box if box else form
                 elif 0 in picture[4][3::4]:  # a placed bitmap: Flash makes a filled rectangle of it
                     form = struct.pack(">BfHHB", FORM_AREA, scale, picture[2], picture[3], 1)
             else:

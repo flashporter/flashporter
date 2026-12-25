@@ -70,6 +70,32 @@ class TestFontLines(unittest.TestCase):
         self.assertEqual(sorted(made[0]), ["Same_14.font", "Same_20.font"])     # the sizes of both
         self.assertEqual(made[0]["Same_14.font"], made[1]["Same_14.font"])      # the letters of the larger one
 
+    def test_a_font_without_letters_is_the_systems(self):
+        # The YuYu, Prowlies, Waterlollies (2026-12-25): "_sans" is in the SWF as a font of no letters, which only names the
+        # player's own. A font file made of it had a box for every letter: the film's copyright lines were rows of boxes
+        font = swf.define_font2([], codes=(), name="_sans", font_id=7)
+        movie = swf.swf_bytes([(48, font), (37, edit_text(9, 7, 15))])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "a.swf").write_bytes(movie)
+            (tmp / "fonts").mkdir()
+            (tmp / "fonts" / "_sans_15.font").write_bytes(b"of an older build")
+            (tmp / "fonts" / "_sans_serif_15.font").write_bytes(b"another font")
+            families = set()
+            with mock.patch.object(port, "ROMFS", tmp), mock.patch.object(port, "BUILD", tmp), \
+                    mock.patch.object(port, "_find_system_ttf", lambda name: None):
+                port._swf_timeline_fonts([tmp / "a.swf"], families, [32, 65], b"", Made(), [])
+            self.assertEqual([p.name for p in (tmp / "fonts").iterdir()], ["_sans_serif_15.font"])
+            self.assertEqual(families, set())
+            # with the font Flash takes for that name at hand: made of it (the lines were in the pixel font, too wide for their fields)
+            arial = port._find_system_ttf("arial")
+            if arial is not None:
+                self.assertEqual(port._find_system_ttf("_sans"), arial)
+                with mock.patch.object(port, "ROMFS", tmp), mock.patch.object(port, "BUILD", tmp):
+                    port._swf_timeline_fonts([tmp / "a.swf"], families, [32, 65], b"", Made(), [])
+                self.assertIn("_sans", families)
+                self.assertTrue((tmp / "fonts" / "_sans_15.font").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -76,6 +76,13 @@ flash.display.SwfStream plays it while the clip plays (the AVM1 player has its o
 Character 0 is the root timeline. `key` is the frame that placed the instance: the same depth, character and key
 in another frame is the same instance. Edit text flags: 1 multiline, 2 word wrap, 4 password, 8 selectable,
 16 html, 32 embedded font, 64 border, 128 bold, 256 italic, 512 read only.
+A picture is made as large as the largest scale its character is placed with (`Swf.reach`). A camera clip (an invisible clip whose
+script scales its parent so that the clip fills the stage) makes all that is placed in the same frame nearer: `Swf.cameras` finds one
+by its script, and `reach` counts its scale in.
+
+A picture larger than 256x256 on the stage is made at the size the screen shows it (`screen_scale`). A small shape that is placed far larger than
+`MAX_SCALE` gets the detail of that close-up, up to the same area (`closeup_scale`). A mask that is a plain upright box is known as one
+(`box_of`), so it cuts by a clip rectangle and needs no layer.
 
 ## Not carried over
 

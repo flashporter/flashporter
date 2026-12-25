@@ -1748,6 +1748,9 @@ _SYS_FONTS = {
     "courier new": "cour.ttf",
     "tahoma": "tahoma.ttf",
     "georgia": "georgia.ttf",
+    "_sans": "arial.ttf",  # (what Flash takes for its own three names on Windows)
+    "_serif": "times.ttf",
+    "_typewriter": "cour.ttf",
 }
 
 
@@ -1809,6 +1812,7 @@ def _swf_timeline_fonts(swf_paths, families: set, font_chars, font_salt: bytes, 
     import export_timeline as et
     import ttf as swf_ttf
     by_name = {}  # font_name -> [(ascii_count, code, body)]
+    has_letters = {}  # font_name -> [has it a glyph?] for each of them
     # font_name -> (ascent, descent) for a size of 1. A line of text is as high as the SWF's font says, not as its letters or the
     # TTF made of them: with those Big Pixel Racing's talks stood line upon line and its HUD was cut at the top (2026-12-22)
     lines = {}
@@ -1834,6 +1838,7 @@ def _swf_timeline_fonts(swf_paths, families: set, font_chars, font_salt: bytes, 
                     if fn:
                         ascii_n = sum(1 for g in f.glyphs if g.code is not None and 32 <= g.code < 127)
                         by_name.setdefault(fn, []).append((ascii_n, tag.code, tag.body))
+                        has_letters.setdefault(fn, []).append(bool(f.glyphs))
                     if fn and f.layout and f.layout["ascent"] > 0:
                         lines.setdefault(fn, (f.layout["ascent"] / f.em, f.layout["descent"] / f.em))
             elif tag.code == 37 and len(tag.body) >= 2:
@@ -1865,6 +1870,16 @@ def _swf_timeline_fonts(swf_paths, families: set, font_chars, font_salt: bytes, 
             continue
         cands = sorted(by_name.get(fn, []), key=lambda x: x[0], reverse=True)
         ttf_path = None
+        if cands and not any(has_letters.get(fn, ())):
+            # it only names a font of the player's ("_sans"): made of the computer's own, else none, and text.c takes its font for a
+            # name without a file. A file made of the SWF's has a box for every letter (The YuYu's copyright lines, 2026-12-25)
+            ttf_path = _find_system_ttf(fn)
+            cands = []
+        if ttf_path is None and fn in has_letters and not any(has_letters[fn]):
+            for old in (ROMFS / "fonts").glob("*.font"):
+                if re.fullmatch(re.escape(fn) + r"_\d+\.font", old.name):
+                    old.unlink()
+            continue
         if cands and cands[0][0] >= 90:
             try:
                 ttf_bytes = swf_ttf.from_define_font(cands[0][1], cands[0][2])
@@ -2911,7 +2926,7 @@ def cmd_build(_a):
     rsp = work / "objects.rsp"
     rsp.write_text("\n".join('"%s"' % o for o in objects) + "\n")
     # every block of the linear memory watched (platform/3ds/linearcheck.c)
-    watch = ["-Wl,--wrap=%s" % f for f in ("linearAlloc", "linearMemAlign", "linearFree")] if "-DPORT_LINEAR_CHECK" in flags else []
+    watch = ["-Wl,--wrap=%s" % f for f in ("linearAlloc", "linearMemAlign", "linearFree")] if any(f.startswith("-DPORT_LINEAR_CHECK") for f in flags) else []
     run([cc, *arch, "-specs=3dsx.specs", *watch, "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps", "-Wl,--wrap=C3D_UpdateUniforms", "-Wl,--wrap=malloc", "-Wl,--wrap=_calloc_r", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
          "-lcitro2d", "-lcitro3d", "-lctru", "-lm", "-o", elf])
     from scanned_globals import scanned

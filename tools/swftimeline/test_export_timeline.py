@@ -261,6 +261,24 @@ class ExportTest(unittest.TestCase):
                 self.assertIn(b"\xff", hit[12:])  # painted, for the test of the pointer
                 self.assertNotEqual(hit, seen)
 
+    def test_a_rectangle_is_known_by_its_shape(self):
+        # 2026-12-25, a mask with a line around it: its large picture has round corners, and was no rectangle any more
+        Paint, Path_, Shape = export_timeline.shapes.Paint, export_timeline.shapes.Path, export_timeline.shapes.Shape
+
+        def told(*paths):
+            data = export_timeline.box_of(Shape(1, (0, 400, 0, 200), [Path_(**p) for p in paths]))
+            return struct.unpack(">4f", data) if data else None
+        box = [(0, 0), (400, 0), (400, 200), (0, 200), (0, 0)]
+        fill, line = Paint("solid"), Paint("solid")
+        self.assertEqual(told({"fill": fill, "contours": [box]}), (0, 0, 20, 10))
+        self.assertEqual(told({"fill": fill, "contours": [box]}, {"line": line, "width": 20, "contours": [box]}), (0, 0, 20, 10))
+        # it starts in the middle of a side, and goes the other way round
+        self.assertEqual(told({"fill": fill, "contours": [[(200, 0), (0, 0), (0, 200), (400, 200), (400, 0), (200, 0)]]}), (0, 0, 20, 10))
+        self.assertIsNone(told({"fill": fill, "contours": [[(0, 0), (400, 0), (0, 200), (0, 0)]]}))
+        self.assertIsNone(told({"fill": fill, "contours": [[(0, 0), (400, 0), (390, 200), (0, 200), (0, 0)]]}))
+        self.assertIsNone(told({"fill": fill, "contours": [box, [(100, 50), (200, 50), (200, 100), (100, 50)]]}))
+        self.assertIsNone(told({"line": line, "width": 20, "contours": [box]}))
+
     def test_the_transparent_part_of_a_fill_is_the_shape_for_the_mouse(self):
         # Flash: the pointer is on a shape where it is filled, with whatever colour. The pieces of Lume's puzzle, a picture that is
         # 84 % transparent, could be touched on their thin lines only (2026-12-22)
@@ -313,7 +331,7 @@ class ExportTest(unittest.TestCase):
                 middle = lambda c: pictures[c][3::4][5 * 20 + 9]
                 self.assertEqual([middle(c) for c in (7, 8, 9, 10)], [255, 128, 128, 255])
                 _, _, chars = read_timeline(out / "timeline.bin")
-                self.assertEqual(len(chars[10][1].data[chars[10][1].at:]), 12)  # (an ordinary picture: not form 3, which is never drawn)
+                self.assertEqual(chars[10][1].data[chars[10][1].at + 12], export_timeline.FORM_SHAPE)  # (an ordinary picture: not form 3, which is never drawn)
 
     def test_exported_sprite_outside_root(self):
         # AS2 attachMovie can create a symbol that no display tag places.
@@ -410,13 +428,38 @@ class ExportTest(unittest.TestCase):
                 stage = export_timeline.Swf(path).m
                 export_timeline.export(path, tmp, warn=self.fail, **more)
                 record = read_timeline(Path(tmp) / "timeline.bin")[2][1][1]
-            return round(record.get("3f")[2] / max(400 / stage.width, more.get("screen", (400, 240))[1] / stage.height), 2)
+            fits.append(min(400 / stage.width, more.get("screen", (400, 240))[1] / stage.height))
+            return round(record.get("3f")[2] / fits[-1], 2)
+        fits = []
+        def fit3(side):
+            return side * fits[-1]  # pixels of the picture for a scale of 1 on the screen
         self.assertEqual(size(1000, 800, 0.75), 0.75)     # what is seen of it
         self.assertEqual(size(1000, 800, 0.1), 0.5)       # the code may make it larger
         self.assertEqual(size(1000, 800, 0.75, screen=(400, 480)), 0.75)
         fit = size(200, 200, 1.0)                         # a small one stays as it was: scale 1
         self.assertGreater(fit, 1.0)
         self.assertEqual(size(1000, 800, 0.75, whole={1}), fit)     # a language's copy has the size of the original
+        # 2026-12-25, The Prowlies at the River: a face of 15 pixels shown at 25 times its size had the pixels of 3 times
+        self.assertAlmostEqual(size(15, 20, 25.0), 25.0, delta=0.5)  # those of the screen
+        self.assertAlmostEqual(size(70, 70, 25.0) * fit3(70), 256, delta=2)  # not over 256x256 of them
+
+    def test_a_camera_clip_makes_the_others_larger(self):
+        # 2026-12-25, The Prowlies at the River: a clip of the stage's size lies over the scene at a fifth of its size, and its
+        # code makes the parent so large that the clip fills the stage. The scene's pictures had the pixels for scale 1
+        def size(code, camera, by_frame=False):
+            scene = [fx.shape_tag(32, 1, (0, 0, 20000, 16000)), fx.shape_tag(32, 2, (0, 0, 11000, 8000)),
+                     fx.sprite(3, [fx.place2(2, 1), *code, fx.show_frame()]), fx.place2(1, 1, fx.matrix(1.0, d=1.0))]
+            if by_frame:  # (the scene is gone when the camera comes)
+                scene += [fx.show_frame(), fx.tag(28, struct.pack("<H", 1))]
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "film.swf"
+                path.write_bytes(fx.swf([*scene, fx.place2(3, 5, fx.matrix(camera, d=camera)), fx.show_frame()]))
+                return export_timeline.Swf(path).reach()[1]
+        does = fx.tag(12, b"\x88\x1e\x00\x03\x00_parent\0_xscale\0_visible\0\0")
+        self.assertAlmostEqual(size([does], 0.25), 4.0, 3)
+        self.assertAlmostEqual(size([does], 2.0), 1.0, 3)    # it goes away from the scene: as large as it is placed
+        self.assertAlmostEqual(size([], 0.25), 1.0, 3)       # a clip like any other
+        self.assertAlmostEqual(size([does], 0.25, by_frame=True), 1.0, 3)
 
     def test_embedded_movies(self):
         # the SWFs in a game's code share its timeline: their ids are above its own, their documents are there too
