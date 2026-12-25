@@ -75,7 +75,7 @@ package flash.geom
 
 		public function get pixelBounds():Rectangle
 		{
-			return _o.getBounds(_o.stage);
+			return _o.getBounds(_o.nativeStage());
 		}
 	}
 }

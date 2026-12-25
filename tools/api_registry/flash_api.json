@@ -466,11 +466,13 @@
     "T_ColorTransformColor",
     "T_DynBitmapData",
     "T_Geom",
+    "T_IsRectangle",
     "T_LazyBitmap",
     "T_NullArguments",
     "T_ScanStruct",
     "T_ScanText",
     "T_ThresholdMask",
+    "T_UntypedMatrix",
     "T_ValueSubclass"
    ],
    "where": [
@@ -711,6 +713,7 @@
     "T_NullThrow",
     "T_NumberPrecision",
     "T_ObjectProtoToString",
+    "T_OwnStageGetter",
     "T_PreSwitchThrow",
     "T_PrintJob",
     "T_ProxyClass",
@@ -897,6 +900,7 @@
     "T_Geom",
     "T_GraphicsGradientFill",
     "T_GraphicsStrokeFill",
+    "T_IsRectangle",
     "T_LazyBitmap",
     "T_MatrixPaths",
     "T_MatrixVector3D",
@@ -906,7 +910,8 @@
     "T_StrokePixels",
     "T_SwfFilters",
     "T_Text",
-    "T_TextGrown"
+    "T_TextGrown",
+    "T_UntypedMatrix"
    ],
    "where": [
     "flash/flash.c"
@@ -1824,6 +1829,7 @@
     "T_GradientFilters",
     "T_IndexOfObject",
     "T_IsClassValue",
+    "T_IsRectangle",
     "T_JsonPoint",
     "T_LazyBitmap",
     "T_ListToXmlCheck",
@@ -1842,6 +1848,7 @@
     "T_StopAllClips",
     "T_ThresholdMask",
     "T_UnderPoint",
+    "T_UntypedMatrix",
     "T_ValuePtr",
     "T_With"
    ],
@@ -1852,6 +1859,9 @@
   "QName": {
    "games": [
     "bigpixelracing",
+    "blockscometh",
+    "kingdom",
+    "microputt",
     "snailiad"
    ],
    "members": {
@@ -2095,6 +2105,7 @@
     "T_GradientFilters",
     "T_IndexOfObject",
     "T_IsClassValue",
+    "T_IsRectangle",
     "T_JsonPoint",
     "T_LayersLetGo",
     "T_LazyBitmap",
@@ -2394,6 +2405,12 @@
     "away3dbasicload3ds",
     "away3dbasicparticles",
     "away3dbasicshading",
+    "away3dbasicskybox",
+    "away3dbasicspritesheetanimation",
+    "away3dbasicstereo",
+    "away3dbasictweening3d",
+    "away3dbasicuvanimation",
+    "away3dbasicview",
     "away3dintermediateglobe",
     "away3dintermediatehead",
     "away3dintermediatelightprobes",
@@ -2565,6 +2582,7 @@
     "T_SoundTransformCopies",
     "T_Text",
     "T_TextCharPlaces",
+    "T_UntypedMatrix",
     "T_UntypedToClass",
     "T_UriNull",
     "T_With",
@@ -2584,8 +2602,20 @@
   "URICodec": {
    "games": [
     "anodyne",
+    "away3dadvancedfractaltreedemo",
     "away3dadvancedmultipasssponzademo",
+    "away3dadvancedshallowwaterdemo",
+    "away3dadvancedterraindemo",
+    "away3dbasicfire",
     "away3dbasicload3ds",
+    "away3dbasicparticles",
+    "away3dbasicshading",
+    "away3dbasicskybox",
+    "away3dbasicspritesheetanimation",
+    "away3dbasicstereo",
+    "away3dbasictweening3d",
+    "away3dbasicuvanimation",
+    "away3dbasicview",
     "away3dintermediateglobe",
     "away3dintermediatehead",
     "away3dintermediatelightprobes",
@@ -2593,6 +2623,8 @@
     "away3dintermediatemonsterheadshading",
     "away3dintermediatemouseinteraction",
     "away3dintermediateonkbaawdanimation",
+    "away3dintermediateparticleexplosions",
+    "away3dintermediateparticletrails",
     "away3dintermediateperelithknightmd2",
     "away3dintermediateplanarreflections",
     "away3dintermediatepolarbearawdanimation",
@@ -2641,8 +2673,20 @@
   "URIError": {
    "games": [
     "anodyne",
+    "away3dadvancedfractaltreedemo",
     "away3dadvancedmultipasssponzademo",
+    "away3dadvancedshallowwaterdemo",
+    "away3dadvancedterraindemo",
+    "away3dbasicfire",
     "away3dbasicload3ds",
+    "away3dbasicparticles",
+    "away3dbasicshading",
+    "away3dbasicskybox",
+    "away3dbasicspritesheetanimation",
+    "away3dbasicstereo",
+    "away3dbasictweening3d",
+    "away3dbasicuvanimation",
+    "away3dbasicview",
     "away3dintermediateglobe",
     "away3dintermediatehead",
     "away3dintermediatelightprobes",
@@ -2650,6 +2694,8 @@
     "away3dintermediatemonsterheadshading",
     "away3dintermediatemouseinteraction",
     "away3dintermediateonkbaawdanimation",
+    "away3dintermediateparticleexplosions",
+    "away3dintermediateparticletrails",
     "away3dintermediateperelithknightmd2",
     "away3dintermediateplanarreflections",
     "away3dintermediatepolarbearawdanimation",
@@ -4093,6 +4139,7 @@
     "mouseX": "get",
     "mouseY": "get",
     "name": "field",
+    "nativeStage": "method",
     "opaqueBackground": "field",
     "ownColorTransform": "method",
     "ownFilters": "field",
@@ -4268,6 +4315,7 @@
    "status": "implemented",
    "tests": [
     "T_MousePick",
+    "T_OwnStageGetter",
     "T_UnderPoint"
    ],
    "where": [
@@ -6196,6 +6244,7 @@
     "T_LoaderEmbedded",
     "T_NewClipFrame",
     "T_OwnLoadEvents",
+    "T_OwnStageGetter",
     "T_PrivateByName",
     "T_QualifiedName",
     "T_Rf_try_catch",
@@ -7420,6 +7469,7 @@
     "T_HitHoleEdge",
     "T_HitMasked",
     "T_HitNoPlace",
+    "T_IsRectangle",
     "T_LayerErase",
     "T_LayersLetGo",
     "T_LoaderInfoOffStage",
@@ -7455,7 +7505,8 @@
     "T_TextSnapshot",
     "T_TouchPoint",
     "T_UncaughtError",
-    "T_UnderPoint"
+    "T_UnderPoint",
+    "T_UntypedMatrix"
    ],
    "where": [
     "tools/as2c/lib/flash/display/Sprite.as"
@@ -7584,6 +7635,7 @@
     "T_NetStream",
     "T_NullArguments",
     "T_OwnLoadEvents",
+    "T_OwnStageGetter",
     "T_ScanLib",
     "T_SimpleButton",
     "T_SimpleButtonPointer",
@@ -12000,6 +12052,7 @@
     "T_MadeSound",
     "T_MethodValue",
     "T_OwnLoadEvents",
+    "T_OwnStageGetter",
     "T_QualifiedName",
     "T_RemoveChildrenRange",
     "T_ScanLib",

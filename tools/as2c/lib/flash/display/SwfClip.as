@@ -407,12 +407,12 @@ package flash.display
 				return;
 			_changed = true;
 			live.object.mask = null;
-			var mine:Boolean = live.object.parent == _target;
+			var mine:Boolean = live.object._parent == _target;
 			remove(live);
 			_shown.splice(_shown.indexOf(live), 1);
 			_at[depth] = null;
 			// (an object the program gave a listener or put somewhere else is the program's)
-			if (mine && _spares < SPARES && live.place.name == null && live.place.clipDepth == 0 && live.object.parent == null &&
+			if (mine && _spares < SPARES && live.place.name == null && live.place.clipDepth == 0 && live.object._parent == null &&
 					!live.object.hasListeners() && comesBack(live.place.id)) {
 				if (_spare == null)
 					_spare = [];
@@ -451,7 +451,7 @@ package flash.display
 				before.spare = live.spare;
 			live.spare = null;
 			_spares--;
-			if (live.object.parent != null || live.object.hasListeners())
+			if (live.object._parent != null || live.object.hasListeners())
 				return null; // the program has taken it meanwhile
 			if (other) {
 				var c:SwfCharacter = SwfTimeline.character(e.id);
@@ -533,7 +533,7 @@ package flash.display
 			var below:int = -1;
 			for (i = 0; i < n; i++) {
 				other = _shown[i];
-				if (other.object.parent != _target)
+				if (other.object._parent != _target)
 					continue;
 				var index:int = _target.getChildIndex(other.object);
 				if (other.place.depth > depth) {
@@ -549,7 +549,7 @@ package flash.display
 
 		private function remove(live:SwfLive):void
 		{
-			if (live.object.parent == _target) {
+			if (live.object._parent == _target) {
 				MovieClip.timelineLetsGo(live.object);
 				_target.removeChild(live.object);
 			}

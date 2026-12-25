@@ -300,7 +300,7 @@ package flash.display
 			for (var o:DisplayObject = this; o != null; o = o._parent)
 				if (o.loadedBy != null)
 					return o.loadedBy; // (what is in a loaded SWF has the SWF's)
-			if (stage == null)
+			if (nativeStage() == null)
 				return null; // Flash: only what is on the stage has one (OpenFL's test_loaderInfo, which Adobe AIR runs as well)
 			if (_swfInfo == null)
 				_swfInfo = new LoaderInfo();
@@ -578,6 +578,12 @@ package flash.display
 		}
 
 		public function get stage():Stage
+		{
+			return nativeStage();
+		}
+
+		// the same for the library itself: a game's class may have a `stage` of its own, which Flash Player never asks (T_OwnStageGetter)
+		public final function nativeStage():Stage
 		{
 			var o:DisplayObject = this;
 			while (o._parent != null)
@@ -1166,7 +1172,7 @@ package flash.display
 				return false; // no place touches nothing (Super Mario 63's title: its Star Coins ask where a missing player is)
 			if (shapeFlag) {
 				// (the shapes of what is in no display list are never hit, nor the Stage's own: Flash Player 32, T_HitOffStage)
-				var top:Stage = stage;
+				var top:Stage = nativeStage();
 				return top != null && top != this && hitShapeAt(x, y);
 			}
 			concatenatedNow();

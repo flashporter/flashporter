@@ -217,9 +217,9 @@ package flash.display
 					over = true;
 				}
 			} else if (type == MouseEvent.ROLL_OUT || type == MouseEvent.MOUSE_OUT) {
-				if (pressed && pressedNow && !trackAsMenu && stage != null) {
+				if (pressed && pressedNow && !trackAsMenu && nativeStage() != null) {
 					if (!held)
-						stage.addEventListener(MouseEvent.MOUSE_UP, releasedOutside);
+						nativeStage().addEventListener(MouseEvent.MOUSE_UP, releasedOutside);
 					held = true;
 				}
 				over = held;
@@ -236,8 +236,8 @@ package flash.display
 
 		private function letGo():void
 		{
-			if (held && stage != null)
-				stage.removeEventListener(MouseEvent.MOUSE_UP, releasedOutside);
+			if (held && nativeStage() != null)
+				nativeStage().removeEventListener(MouseEvent.MOUSE_UP, releasedOutside);
 			held = false;
 		}
 

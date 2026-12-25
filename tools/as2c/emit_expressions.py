@@ -1212,7 +1212,7 @@ class EmitExpressions:
             return self.x_Call(Node("Call", n.line, callee=Node("Member", n.line, object=item, name=callee.name), args=n.args))
         if callee.kind == "Name":
             name = callee.name
-            if self.lookup_local(name) is None and w.find(self.cls.name, name) is None:
+            if getattr(callee, "full", False) or (self.lookup_local(name) is None and w.find(self.cls.name, name) is None):
                 if name in self.GLOBAL_FUNCS or name in w.classes or name.startswith("Vector.<"):
                     return self.global_call(name, n)
                 if name in ("hasOwnProperty", "propertyIsEnumerable", "toString", "toLocaleString", "valueOf") \

@@ -115,8 +115,6 @@ def package_functions(files):
             if not getattr(c, "fn_name", None):
                 decl(c)
         targets = {n: k for n, k in member_of.items() if n not in declared}
-        if not targets:
-            continue
 
         def dotted(n):
             if n.kind == "Name":
@@ -132,11 +130,11 @@ def package_functions(files):
             if not isinstance(v, Node):
                 return None
             name = v.name if v.kind in ("Name", "Member") else None
-            if name not in targets:
-                return None
+            if name not in (targets if v.kind == "Name" else member_of):
+                return None  # (its full name also where the file has something of the same name: T_FullFunctionBesideOwn)
             if v.kind == "Member" and (name not in packages or not packages[name] or dotted(v) != packages[name] + "." + name):
                 return None
-            return Node("Member", v.line, object=Node("Name", v.line, name=targets[name][0]), name=targets[name][1])
+            return Node("Member", v.line, object=Node("Name", v.line, name=member_of[name][0]), name=member_of[name][1])
 
         def walk(x):
             if isinstance(x, list):
@@ -151,9 +149,7 @@ def package_functions(files):
                     walk(v)
             elif isinstance(x, Node):
                 if x.kind == "VarDecl":
-                    x.decls = [(dn, dt, Node("Member", di.line, object=Node("Name", di.line, name=targets[di.name][0]), name=targets[di.name][1])
-                                if isinstance(di, Node) and di.kind == "Name" and di.name in targets else di)
-                               for (dn, dt, di) in x.decls]
+                    x.decls = [(dn, dt, swap(di) or di) for (dn, dt, di) in x.decls]
                 for attr, v in list(x.__dict__.items()):
                     if attr in ("kind", "line"):
                         continue

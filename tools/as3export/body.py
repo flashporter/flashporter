@@ -593,7 +593,10 @@ class Body:
     field_mode = None      # "ctor" or "cinit"
 
     def take_field_inits(self, tree):
+        """what the constructor sets first, up to the first statement that stays in it. What reads one of its own names (a
+        parameter, a variable a function in it uses) stays: a field's initialiser does not see them"""
         self.field_inits = {}
+        own = set(self.args[4][1:]) | {self.names.short(t.name) for t in self.body.traits} | {"arguments"}
         out = []
         moving = True
         for k, node in enumerate(tree):
@@ -606,11 +609,16 @@ class Body:
                 value = node.meta[2].text
                 # a function expression (several lines) stays in the constructor: it is indented as a statement
                 if target in self.fields and target not in self.field_inits and "\n" not in value and not any(
-                        x in value for x in ("_loc", "_tmp", "_stack", "param", "activation")):
+                        x in value for x in ("_loc", "_tmp", "_stack", "param", "activation")) and not own.intersection(
+                        re.findall(r"(?<![\w$.])[\w$]+", value)):
                     self.field_inits[target] = value
                     continue
-            if self.field_mode == "cinit" and moving:
-                moving = False
+                # (a variable set to a parameter or a constant, as a compiler does with the parameters a function uses: nothing
+                # the fields could see)
+                if self.field_mode == "ctor" and target not in self.fields and re.fullmatch(r"[\w$]+", value):
+                    out.append(node)
+                    continue
+            moving = False
             out.append(node)
         return out
 

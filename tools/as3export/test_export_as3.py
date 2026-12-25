@@ -322,6 +322,34 @@ class TestClassFile(unittest.TestCase):
         self.assertEqual(stats.failed, 0, text)
         self.assertLess(text.index("var second"), text.index("var first"), text)
 
+    def test_a_constructors_own_assignments_stay_in_it(self):
+        # 2026-12-25: `this.first = speed` (a parameter with a name of its own, or a copy of one: Demons vs Fairyland's Soldat, whose
+        # constructor calls super() last) became the field's initialiser, where there is no such name: no soldier could be made.
+        # What comes after a statement that stays is not moved in front of it either (`second = first + 1`)
+        INITPROPERTY, FINDPROPERTY, ADD, GETLOCAL_1 = 0x68, 0x5E, 0xA0, 0xD1
+        b = AbcBuilder()
+        zero, first, second = (b.qname(0, b.string(n)) for n in ("zero", "first", "second"))
+        int_name = b.qname(0, b.string("int"))
+        name = b.qname(0, b.string("Test"))
+        m_ctor = b.method(params=(int_name,), param_names=(b.string("speed"),), flags=0x80)
+        b.body(m_ctor, [GETLOCAL_0, PUSHSCOPE,
+                        FINDPROPERTY, zero, PUSHBYTE, 1, INITPROPERTY, zero,
+                        FINDPROPERTY, first, GETLOCAL_1, INITPROPERTY, first,
+                        FINDPROPERTY, second, GETLOCAL_0, GETPROPERTY, first, PUSHBYTE, 1, ADD, INITPROPERTY, second, RETURNVOID], locals_=2)
+        m_init = b.method()
+        b.body(m_init, [RETURNVOID], locals_=1)
+        b.instance(name, init=m_ctor, traits=[("slot", zero, 1, int_name, None), ("slot", first, 2, int_name, None),
+                                              ("slot", second, 3, int_name, None)])
+        b.klass(init=m_init)
+        b.script(m_init)
+        text, stats = export_as3.class_file(parse(b.build()), 0, "Test", None)
+        self.assertEqual(stats.failed, 0, text)
+        self.assertIn("function Test(speed:int)", text)
+        self.assertIn("var zero:int = 1;", text)
+        self.assertIn("var first:int;", text)
+        self.assertIn("var second:int;", text)
+        self.assertLess(text.index("first = speed;"), text.index("second = "), text)
+
     def test_field_initialiser_wins_over_trait_default(self):
         # 2026-12-19: a field with both a trait default (null) and an initialiser in the constructor before
         # super() (Shopping Cart Hero 3's Cow: mCow = new cow(); mCow.getChildByName...; super(...)): the

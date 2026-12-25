@@ -440,7 +440,7 @@ package flash.text
 			_scrollV = 1;
 			_scrollH = 0;
 			// the caret after the new text; an input field that has the focus keeps its selection (recorded in Adobe AIR: swf2es)
-			if (type != "input" || stage == null || stage.focus != this) {
+			if (type != "input" || nativeStage() == null || nativeStage().focus != this) {
 				_selBegin = _selEnd = Math.min(Math.max(0, beginIndex) + newText.length, _text.length);
 			} else {
 				_selBegin = Math.min(_selBegin, _text.length);
@@ -1339,7 +1339,7 @@ package flash.text
 		// the platform sends a key event to stage.focus (platform/flash/flash_port.c key_event)
 		private function keyDown(e:KeyboardEvent):void
 		{
-			if (type != TextFieldType.INPUT || stage == null || stage.focus != this)
+			if (type != TextFieldType.INPUT || nativeStage() == null || nativeStage().focus != this)
 				return;
 			var code:int = int(e.keyCode);
 			if (code == 8) { // BACKSPACE
@@ -1481,10 +1481,10 @@ package flash.text
 
 		private function mouseDown(e:MouseEvent):void
 		{
-			if (stage == null)
+			if (nativeStage() == null)
 				return;
 			if (type == TextFieldType.INPUT)
-				stage.focus = this; // as Flash: a click on an input field focuses it
+				nativeStage().focus = this; // as Flash: a click on an input field focuses it
 			if (selectable || type == TextFieldType.INPUT) {
 				_selBegin = _selEnd = _anchor = indexUnder(e.localX, e.localY);
 				_dragging = true;

@@ -23,7 +23,7 @@ package flash.display
 		public function hold(o:DisplayObject, strong:Boolean):void
 		{
 			_strong = strong;
-			keep(o, strong && (!o._wasShown || o.stage != null));
+			keep(o, strong && (!o._wasShown || o.nativeStage() != null));
 		}
 
 		private function keep(o:DisplayObject, really:Boolean):void
@@ -36,7 +36,7 @@ package flash.display
 		// false: it is off the stage and only held weakly, so it may be dead
 		public function onStage(o:DisplayObject):Boolean
 		{
-			if (o.stage != null) {
+			if (o.nativeStage() != null) {
 				o._wasShown = true;
 				if (_strong && _held == null)
 					_held = o;

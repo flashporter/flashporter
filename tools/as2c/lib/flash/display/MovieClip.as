@@ -351,7 +351,7 @@ package flash.display
 				mc = NativeWeak.peek(_offStage[i]) as MovieClip;
 				if (mc == null || !mc._isOffStage)
 					continue;
-				if (mc.stage != null) {
+				if (mc.nativeStage() != null) {
 					mc._isOffStage = mc._letGo = false;
 					_moving.push(mc);
 				} else
@@ -361,7 +361,7 @@ package flash.display
 			var there:int = _moving.length;
 			for (i = 0; i < _moving.length && i < there; i++) {
 				mc = _moving[i] as MovieClip;
-				if (mc.stage == null) {
+				if (mc.nativeStage() == null) {
 					mc.leaves();
 					_moving.splice(i, 1);
 					i--;
@@ -391,7 +391,7 @@ package flash.display
 			// what they made is off the stage too: not in the list that holds its clips
 			for (i = _moving.length - 1; i >= there; i--) {
 				mc = _moving[i] as MovieClip;
-				if (mc.stage == null) {
+				if (mc.nativeStage() == null) {
 					mc.leaves();
 					_moving.splice(i, 1);
 				}
@@ -426,14 +426,14 @@ package flash.display
 			var some:Boolean = false, aside:Boolean = false;
 			for (var name:String in all) {
 				var by:DisplayObject = all[name] as DisplayObject;
-				if (by == null || by.stage != null) {
+				if (by == null || by.nativeStage() != null) {
 					delete _looked[name];
 					continue;
 				}
 				var was:Object = _looked[name] !== undefined ? NativeWeak.peek(_looked[name]) : all[name];
 				_looked[name] = NativeWeak.cell(by);
 				while (by != null && !(by is MovieClip && (by as MovieClip)._letGo))
-					by = by.parent;
+					by = by._parent;
 				if (by == null)
 					continue;
 				some = true;
@@ -470,7 +470,7 @@ package flash.display
 				return false;
 			var by:DisplayObject = this;
 			while (by != null && !(by is MovieClip && (by as MovieClip)._letGo))
-				by = by.parent;
+				by = by._parent;
 			if (by != null && _scripts != null) {
 				_behind = 0;
 				return true;

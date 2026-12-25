@@ -30,12 +30,12 @@ package flash.display
 		{
 			if (!next || !_clip.isPlaying)
 				halt();
-			if (_on || frame < _from || !_clip.isPlaying || _clip.stage == null)
+			if (_on || frame < _from || !_clip.isPlaying || _clip.nativeStage() == null)
 				return;
 			_on = true;
 			// (a clip is made before it is on the stage: its first frame's sound begins with the second)
 			var late:int = frame - _from;
-			_channel = SwfTimeline.startStream(_id, late <= 1 ? 0 : late * 1000 / _clip.stage.frameRate);
+			_channel = SwfTimeline.startStream(_id, late <= 1 ? 0 : late * 1000 / _clip.nativeStage().frameRate);
 		}
 
 		public function halt():void

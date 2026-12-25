@@ -154,7 +154,7 @@ package flash.display
 
 		private function underDrag():DisplayObject
 		{
-			var top:Stage = stage;
+			var top:Stage = nativeStage();
 			if (top == null || DisplayObject.pointerX <= -10000 || DisplayObject.pointerY <= -10000)
 				return null;
 			var under:Array = top.getObjectsUnderPoint(new Point(DisplayObject.pointerX, DisplayObject.pointerY));
@@ -172,7 +172,7 @@ package flash.display
 			if (DisplayObject.pointerX <= -10000 || DisplayObject.pointerY <= -10000)
 				return null;
 			var p:Point = new Point(DisplayObject.pointerX, DisplayObject.pointerY);
-			return parent != null ? parent.globalToLocal(p) : p;
+			return _parent != null ? _parent.globalToLocal(p) : p;
 		}
 
 		public static function followDrag():void
