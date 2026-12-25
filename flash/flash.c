@@ -4414,7 +4414,21 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 		Embed_back((BitmapData *)source);
 	}
 	const bool own = source->gpuAlias == NULL; /* a copy of a surface has only old pixels to look at (@draw_orders) */
-	if (own && (copy_as_view(self, source, sourceRect, destPoint, mergeAlpha) ||
+	/* A large buffer painted pixel by pixel, copied for display and then cleared
+	   (Waterlollies). A view forces a copy on clear. Promoting only the destination
+	   makes Gpu_sourceWritten take a full snapshot instead. Keep the two CPU
+	   buffers for copy_changed while those pixel writes continue. */
+	const bool pixelCopy = own && Gpu_recording && Gpu_autoSurfaces && source->pixelFrame == Gpu_frameNo &&
+		!source->gpuSurface && !self->gpuSurface && !self->gpuView && self != Gpu_screen && self != source &&
+		!mergeAlpha && destPoint.x == 0 && destPoint.y == 0 && sourceRect.x == 0 && sourceRect.y == 0 &&
+		sourceRect.width == self->width && sourceRect.height == self->height &&
+		self->width == source->width && self->height == source->height && (int64_t)self->width * self->height >= 65536;
+	if (pixelCopy) {
+		self->shownChanged = 0;
+		self->backQuiet = 0;
+		self->gpuRoomWait = false;
+	}
+	if (own && !pixelCopy && (copy_as_view(self, source, sourceRect, destPoint, mergeAlpha) ||
 		copy_as_stamp(self, source, sourceRect, destPoint, mergeAlpha))) {
 		return;
 	}
@@ -4525,9 +4539,20 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 		/* the very same copy again, neither bitmap changed since: the pixels would be the same. Flixel
 		   copies a sprite's frame into framePixels every frame (calcFrame); the new gen made the 3DS hash
 		   (or upload) the texture again at every draw: 10 % of Level Up!'s frame (2026-11-21) */
-		if (self->copyFrom == source->serial && source->serial != 0 && self->copyFromGen == source->gen && self->copyGen == self->gen &&
+		if (self->copyFrom == source->serial && source->serial != 0 && self->copyGen == self->gen &&
 			memcmp(self->copyKey, key, sizeof key) == 0) {
-			return;
+			if (self->copyFromGen == source->gen) {
+				return;
+			}
+			/* Same full-size pixel buffer, same destination contents. Its last
+			   clear and the new dots are both in the box. A missing generation
+			   (or another reader having consumed the box) means a full copy. */
+			int32_t box[4];
+			if (pixelCopy && BitmapData_changedSince(source, self->copyFromGen, box) &&
+				box[2] > box[0] && box[3] > box[1]) {
+				sourceRect = Rectangle_new(box[0], box[1], box[2] - box[0], box[3] - box[1]);
+				destPoint = Point_new(box[0], box[1]);
+			}
 		}
 	} else {
 		BITMAP_SETTLE(self);
@@ -4541,6 +4566,9 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 		self->copyFromGen = source->gen;
 		self->copyGen = self->gen;
 		memcpy(self->copyKey, key, sizeof key);
+		if (pixelCopy && source->gpu == NULL && source->gpuHalf == NULL) {
+			BitmapData_boxSeen((BitmapData *)source); /* start tracking the next copy */
+		}
 	} else {
 		self->copyFrom = 0;
 	}
@@ -5623,6 +5651,9 @@ static inline bool bounds_counts(const BoundsAsk *q, uint32_t p)
 static inline uint32_t bounds_eight(const BoundsAsk *q, const uint32_t *p)
 {
 	const uint32_t A = q->always, M = q->mask, C = q->color;
+	if (C == 0) { /* Empty alpha: test the mask once for the entire group. */
+		return ((p[0] | p[1] | p[2] | p[3] | p[4] | p[5] | p[6] | p[7]) | A) & M;
+	}
 	return (((p[0] | A) & M) ^ C) | (((p[1] | A) & M) ^ C) | (((p[2] | A) & M) ^ C) | (((p[3] | A) & M) ^ C) |
 		(((p[4] | A) & M) ^ C) | (((p[5] | A) & M) ^ C) | (((p[6] | A) & M) ^ C) | (((p[7] | A) & M) ^ C);
 }
