@@ -1,0 +1,5 @@
+false true <display_name />
+true English <display_name>English</display_name>
+true b 2
+<list><display_name>English</display_name><b /></list>
+<list><display_name /><b /></list>

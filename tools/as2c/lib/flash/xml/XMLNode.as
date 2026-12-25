@@ -25,6 +25,26 @@ package flash.xml
 		public function get firstChild():XMLNode { return childNodes.length > 0 ? childNodes[0] : null; }
 		public function get lastChild():XMLNode { return childNodes.length > 0 ? childNodes[childNodes.length - 1] : null; }
 
+		// ADAPTATION: in Flash these are plain variables, and a program that sets one makes the node's children by it: the children are a
+		// list here, so the node takes the place of the first (last) one, or of all of them when it is null (T_XmlNodeFirst)
+		public function set firstChild(node:XMLNode):void { setEnd(node, 0); }
+		public function set lastChild(node:XMLNode):void { setEnd(node, childNodes.length - 1); }
+
+		private function setEnd(node:XMLNode, at:int):void
+		{
+			if (node == null) {
+				while (childNodes.length > 0)
+					(childNodes[0] as XMLNode).removeNode();
+				return;
+			}
+			var old:XMLNode = childNodes.length > 0 ? childNodes[at] : null;
+			if (old == node)
+				return;
+			insertBefore(node, old);
+			if (old != null)
+				old.removeNode();
+		}
+
 		// a node that is in a tree leaves its place there
 		public function appendChild(node:XMLNode):void
 		{
@@ -36,6 +56,9 @@ package flash.xml
 		{
 			if (before != null && before.parentNode != this || node == before)
 				return;
+			for (var up:XMLNode = this; up != null; up = up.parentNode)
+				if (up == node)
+					return; // a node does not go into itself
 			node.removeNode();
 			var last:XMLNode = before != null ? before.previousSibling : lastChild;
 			childNodes.splice(before != null ? childNodes.indexOf(before) : childNodes.length, 0, node);
