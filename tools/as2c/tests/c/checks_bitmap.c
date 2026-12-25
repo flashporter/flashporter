@@ -901,6 +901,71 @@ static int check_changed_box(int argc, char **argv)
 	return 0;
 }
 
+/* @copy_box: a whole picture copied over one that is nearly the same tells only the part where they differ (BitmapData_changedSince):
+   Waterlollies copies its 720x480 canvas of a few hundred dots into the one it shows at every frame, and all of it was uploaded, 52 ms
+   (Azahar, 2026-12-25). Opaque and transparent ones, the whole and a part at another place; every pixel is still the source's */
+static int check_copy_box(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 720, H = 480 };
+	int bad = 0;
+	for (int k = 0; k < 24; k++) {
+		const bool from = k & 1, to = k & 2, part = k & 4;
+		BitmapData *a = BitmapData_new(W, H, from, 0), *b = BitmapData_new(W, H, to, 0);
+		uint32_t *pa = BitmapData_pixelsNow(a);
+		(void)BitmapData_pixelsNow(b);
+		a->solid = b->solid = false;
+		for (int i = 0; i < W * H; i++) {
+			pa[i] = (from ? (uint32_t)(i % 5 * 60) << 24 : 0xFF000000u) | (uint32_t)(i * 7919) >> 8;
+		}
+		const Rectangle r = part ? Rectangle_new(40, 30, 500, 300) : Rectangle_new(0, 0, W, H);
+		const Point p = part ? Point_new(11, 90) : Point_new(0, 0);
+		BitmapData_copyPixels(b, a, r, p, false);
+		BitmapData_boxSeen(b); /* as after an upload */
+		const uint32_t since = b->gen;
+		int32_t want[4] = {W, H, 0, 0};
+		for (int j = 0; j < k / 8 * 5; j++) { /* (none the first time) */
+			const int x = 200 + box_of(150), y = 100 + box_of(90);
+			BitmapData_setPixel32(a, x, y, 0xFF000001u + (uint32_t)j * 0x10203u);
+			const int u = x - (int)r.x + (int)p.x, v = y - (int)r.y + (int)p.y;
+			want[0] = u < want[0] ? u : want[0], want[1] = v < want[1] ? v : want[1];
+			want[2] = u + 1 > want[2] ? u + 1 : want[2], want[3] = v + 1 > want[3] ? v + 1 : want[3];
+		}
+		if (k < 8) {
+			want[0] = want[1] = want[2] = want[3] = 0;
+			BitmapData_setPixel32(a, 0, 0, BitmapData_getPixel32(a, 0, 0)); /* written, and the same */
+		}
+		BitmapData_copyPixels(b, a, r, p, false);
+		int32_t box[4] = {0, 0, W, H};
+		const bool told = b->gen == since || BitmapData_changedSince(b, since, box);
+		if (b->gen == since) {
+			box[0] = box[1] = box[2] = box[3] = 0;
+		}
+		int wrong = 0;
+		if (!from && to) { /* else blended or cut: the same rows either way, looked at in this case and the plain ones */
+			for (int y = 0; y < (int)r.height; y++) {
+				for (int x = 0; x < (int)r.width; x++) {
+					wrong += BitmapData_getPixel32(b, (int)p.x + x, (int)p.y + y) != BitmapData_getPixel32(a, (int)r.x + x, (int)r.y + y);
+				}
+			}
+		}
+		const bool blended = from && !to; /* (a transparent source on an opaque picture) */
+		if (wrong > 0 || (!blended && (!told || memcmp(box, want, sizeof box) != 0))) {
+			printf("%s to %s%s: told %d,%d..%d,%d, changed %d,%d..%d,%d, %d wrong\n", from ? "transparent" : "opaque", to ? "transparent" : "opaque",
+				part ? ", a part" : "", (int)box[0], (int)box[1], (int)box[2], (int)box[3], (int)want[0], (int)want[1], (int)want[2], (int)want[3], wrong);
+			bad++;
+		}
+		BitmapData_dispose(a), BitmapData_dispose(b);
+	}
+	if (bad > 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @draw_turned: a turned, smoothed draw on the CPU (flash.c draw_turned) against the same numbers worked out in doubles here: at most
    3 of 255 steps apart in each channel times its alpha; with and without a colour transform, a clip, an opaque source and target */
 static void turned_exact(const BitmapData *s, Number x, Number y, Number out[4])
@@ -1771,6 +1836,56 @@ static int check_bake_room(int argc, char **argv)
 /* @kept_filter (2026-12-24, DisplayObject.bigBlur): the filtered picture of a large object is kept while memory comes and goes. It was
    made at full size with room and at half without, and the kept one was drawn with the scale of the other case: The Last of the
    Dashkin showed the whole scene at half its size in the corner of the screen (Azahar, 64 MB, frame 2600). */
+/* 2026-12-24, The Last of the Dashkin: the grass in front of a scene was sharp in Azahar with 64 MB and soft on the PC. A blur asked malloc
+   for two buffers of the picture's size, and without them it left the picture as it was, without a word; a shadow was not there. */
+static int check_filter_no_room(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 301, H = 203 };
+	static const struct { Number bx, by; int q, sx, sy, dx, dy; } K[] = {{24, 24, 1, 0, 0, 0, 0}, {5, 0, 2, 0, 0, 0, 0}, {0, 7.5, 3, 0, 0, 0, 0},
+		{200, 180, 2, 0, 0, 0, 0}, {1.25, 1.25, 1, 0, 0, 0, 0}, {9, 6, 2, 7, 3, 2, 11}, {40, 300, 1, 0, 0, 0, 0}};
+	int fails = 0;
+	for (size_t k = 0; k < sizeof K / sizeof K[0]; k++) {
+		for (int kind = 0; kind < 2; kind++) { /* a blur, a shadow */
+			BitmapData *pic[2];
+			for (int i = 0; i < 2; i++) {
+				pic[i] = BitmapData_new(W, H, true, 0);
+				uint32_t *px = BitmapData_pixelsNow(pic[i]);
+				for (int at = 0; at < W * H; at++) {
+					int x = at % W, y = at / W;
+					px[at] = x > 60 && x < 200 && y > 50 && (x / 9 + y / 7) % 3 != 0 ? (uint32_t)(at % 5 == 0 ? 0x80 : 0xFF) << 24 | (uint32_t)(x * 8 % 256) << 16 | (uint32_t)(y % 256) : 0;
+				}
+				as3_gc_failOver = i == 0 || kind == 1 || k == 5 ? 0 : 70000; /* (5: from another place, it needs one buffer) */
+				Rectangle all = Rectangle_new(K[k].sx, K[k].sy, W, H);
+				Point to = Point_new(K[k].dx, K[k].dy);
+				FlashWork_fails = i != 0; /* (malloc has none, the collector finds some) */
+				if (kind == 0) {
+					FilterNative_blur(pic[i], pic[i], all, to, K[k].bx, K[k].by, K[k].q);
+				} else {
+					FilterNative_shadow(pic[i], pic[i], all, to, 0x112233, 1, K[k].bx, K[k].by, 1, K[k].q, 3, 4, false, false, false);
+				}
+				FlashWork_fails = 0;
+				as3_gc_failOver = 0;
+			}
+			int n = 0;
+			for (int at = 0; at < W * H; at++) {
+				n += pic[0]->pixels[at] != pic[1]->pixels[at];
+			}
+			if (n != 0) {
+				printf("%s %zu: %d pixels differ without room\n", kind == 0 ? "blur" : "shadow", k, n);
+				fails++;
+			}
+		}
+	}
+	if (fails != 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_kept_filter(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -2759,7 +2874,8 @@ static int check_sheet_format(int argc, char **argv)
 
 /* @sheet_busy (2026-12-24): flash/bitmap_sheet.h: a sheet without pixels that the program draws into in every frame is opened when there
    is room: the squares under each drawing were unpacked and packed again, a quarter of Hack Slash Crawl's 57 ms a frame while a
-   character is chosen. One that is filled within a few frames, or drawn into now and then, stays as it is. */
+   character is chosen. One that is filled within a few frames, or drawn into now and then, stays as it is. One that is copied
+   as a whole a few times every fifteen frames is a canvas too (Waterlollies' plant, off the stage, plays so while the collector marks) */
 static int check_sheet_busy(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -2769,7 +2885,8 @@ static int check_sheet_busy(int argc, char **argv)
 	BitmapData_packing = BitmapData_lazyPixels = true;
 	BitmapData_sheets = true;
 	BitmapData *busy = BitmapData_new(960, 960, true, 0), *rare = BitmapData_new(960, 960, true, 0), *once = BitmapData_new(960, 960, true, 0);
-	BitmapData *figure = BitmapData_new(60, 54, true, 0xFF336699u);
+	BitmapData *figure = BitmapData_new(60, 54, true, 0xFF336699u), *whole = BitmapData_new(960, 960, true, 0), *from = BitmapData_new(960, 960, true, 0);
+	BitmapData_copyPixels(from, figure, Rectangle_new(0, 0, 60, 54), Point_new(100, 100), true);
 	int early = 0;
 	for (int frame = 0; frame < 200; frame++) {
 		Gpu_frameNo++;
@@ -2778,15 +2895,18 @@ static int check_sheet_busy(int argc, char **argv)
 		if (frame % 30 == 0) {
 			BitmapData_copyPixels(rare, figure, Rectangle_new(0, 0, 60, 54), Point_new(frame, 40), true);
 		}
+		for (int k = 0; frame % 15 == 0 && k < 3; k++) {
+			BitmapData_copyPixels(whole, from, Rectangle_new(0, 0, 960, 960), Point_new(0, k + frame), true);
+		}
 		for (int k = 0; frame == 0 && k < 100; k++) {
 			BitmapData_copyPixels(once, figure, Rectangle_new(0, 0, 60, 54), Point_new(k % 10 * 70, k / 10 * 70), true);
 		}
 	}
 	BitmapData_sheets = false;
 	const bool right = BitmapData_getPixel32(busy, 640, 60) == 0xFF336699u && BitmapData_getPixel32(busy, 640, 10) == 0;
-	printf("drawn into in every frame: pixels %d (within ten frames %d), right %d; now and then: %d; in one frame: %d\n", busy->pixels != NULL, early, right,
-		rare->pixels != NULL, once->pixels != NULL);
-	if (busy->pixels == NULL || early != 0 || !right || rare->pixels != NULL || once->pixels != NULL) {
+	printf("drawn into in every frame: pixels %d (within ten frames %d), right %d; now and then: %d; in one frame: %d; copied as a whole: %d\n", busy->pixels != NULL, early, right,
+		rare->pixels != NULL, once->pixels != NULL, whole->pixels != NULL);
+	if (whole->pixels == NULL || busy->pixels == NULL || early != 0 || !right || rare->pixels != NULL || once->pixels != NULL) {
 		return 1;
 	}
 	printf("ok\n");

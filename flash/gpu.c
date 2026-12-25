@@ -585,17 +585,25 @@ static void filter_age(void);
 #define MASK_LARGEST_W 512
 #define MASK_LARGEST_H 256
 #define MASK_IDLE 300    /* frames without use: it gives its video memory back */
-#define MASK_AGAIN 120   /* frames until it is tried again after there was no room */
+#define MASK_AGAIN 120   /* frames at most until it is tried again after there was no room. The first time in the next one: the console makes
+                            room between two frames for what found none. Then twice as many each time */
+#define MASK_UNUSED 3    /* frames without use: it gives its memory back when another one finds none */
 static bool active(const BitmapData *self);
 bool Gpu_maskLayers;
 Number Gpu_shownScale = 1;
 static BitmapData *maskLayer[MASK_LAYERS];
-static uint32_t maskIdle[MASK_LAYERS], maskRefused;
-static bool maskTaken[MASK_LAYERS]; /* in this frame */
+static uint32_t maskIdle[MASK_LAYERS], maskRefused, maskWait;
+static bool maskTaken[MASK_LAYERS], maskMade[MASK_LAYERS]; /* in this frame */
 static void mask_drop(int k)
 {
 	BitmapData_dispose(maskLayer[k]);
 	maskLayer[k] = NULL;
+}
+
+static void mask_refused(void)
+{
+	maskWait = maskWait == 0 ? 1 : maskWait * 2 < MASK_AGAIN ? maskWait * 2 : MASK_AGAIN;
+	maskRefused = maskWait;
 }
 
 static void mask_age(void)
@@ -603,9 +611,13 @@ static void mask_age(void)
 	for (int k = 0; k < MASK_LAYERS; k++) {
 		maskIdle[k] = maskTaken[k] ? 0 : maskIdle[k] + 1;
 		maskTaken[k] = false;
+		if (maskMade[k] && maskLayer[k] != NULL && !maskLayer[k]->gpuLost) {
+			maskWait = 0;
+		}
+		maskMade[k] = false;
 		if (maskLayer[k] != NULL && (maskIdle[k] > MASK_IDLE || maskLayer[k]->gpuLost)) {
 			if (maskLayer[k]->gpuLost) {
-				maskRefused = MASK_AGAIN;
+				mask_refused();
 			}
 			mask_drop(k);
 		}
@@ -650,8 +662,13 @@ BitmapData *Gpu_maskLayer(const BitmapData *target, int w, int h)
 	if (fits < 0) {
 		/* (its texture has sides of powers of two anyway; the rows past the height take no memory there) */
 		int nw = mask_side(w), nh = (h + 31) & ~31;
-		if (Gpu_surfaceRoom != NULL && !Gpu_surfaceRoom(nw, nh)) {
-			maskRefused = MASK_AGAIN;
+		if (Gpu_surfaceRoom != NULL && !Gpu_surfaceRoom(nw, nh, false)) {
+			for (int i = 0; i < MASK_LAYERS; i++) {
+				if (maskLayer[i] != NULL && !maskTaken[i] && maskIdle[i] >= MASK_UNUSED) {
+					mask_drop(i);
+				}
+			}
+			mask_refused();
 			return NULL;
 		}
 		if (bd != NULL) {
@@ -660,6 +677,7 @@ BitmapData *Gpu_maskLayer(const BitmapData *target, int w, int h)
 		bd = BitmapData_new(nw, nh, true, 0);
 		bd->gpuSurface = true;
 		maskLayer[k] = bd;
+		maskMade[k] = true;
 	}
 	maskTaken[k] = true;
 	Gpu_fillRect(bd, Rectangle_new(0, 0, w, h), 0);
@@ -1110,7 +1128,7 @@ BitmapData *Gpu_filterLayer(const BitmapData *target, int w, int h)
 		if (slot < 0) {
 			return NULL; /* every surface in use by a nested filter */
 		}
-		if (Gpu_surfaceRoom != NULL && !Gpu_surfaceRoom(cw, ch)) {
+		if (Gpu_surfaceRoom != NULL && !Gpu_surfaceRoom(cw, ch, false)) {
 			return NULL;
 		}
 		if (filterPool[slot].bd != NULL) {
@@ -1292,6 +1310,26 @@ static int filter_taps(double b, FilterTap *taps)
 		taps[i].weight = (float)(weight / b);
 		pos = end;
 	}
+	/* in whole steps of 1/255, as the console draws them, and 255 of them: 0.1 + 0.8 + 0.1 became 26 + 204 + 26, and a canvas blurred
+	   again and again grew brighter (Waterlollies, 2026-12-25). What is over or missing goes to the middle one and
+	   to pairs beside it, one each: both sides stay alike */
+	int whole[FILTER_MAX_TAPS], left = 255;
+	const int mid = n / 2;
+	for (int i = 0; i < n; i++) {
+		whole[i] = (int)(taps[i].weight * 255.0f + 0.499f);
+		left -= whole[i];
+	}
+	const int one = left < 0 ? -1 : 1;
+	if ((left & 1) != 0) {
+		whole[mid] += one;
+		left -= one;
+	}
+	for (int k = 1; left != 0; k = k < mid ? k + 1 : 1) {
+		whole[mid - k] += one, whole[mid + k] += one;
+		left -= 2 * one;
+	}
+	for (int i = 0; i < n; i++)
+		taps[i].weight = (float)whole[i] / 255.0f;
 	return n;
 }
 
@@ -1376,6 +1414,86 @@ static BitmapData *filter_blur_run(BitmapData *cur, BitmapData *other, int w, in
 	return cur;
 }
 
+static void replace_rect(BitmapData *dst, const BitmapData *src, int sx, int sy, int w, int h, int dx, int dy)
+{
+	filter_image_rect(dst, src, sx, sy, w, h, dx, dy, w, h, 1.0f, GPUBLEND_REPLACE);
+}
+
+/* how far a pixel looks to a side in one pass (filter_taps) */
+static int filter_reach(double b)
+{
+	if (!(b > 1)) {
+		return 0;
+	}
+	b = b > 255 ? 255 : b;
+	int full = (int)(b * 0.5 - 0.5);
+	return b * 0.5 - full - 0.5 > 0 ? full + 1 : full;
+}
+
+/* A BLUR OF A CANVAS IN PLACE, IN TILES: trails, a picture of the stage's size blurred a little again and again (BitmapData.applyFilter). No
+   filter surface is that large, so the canvas was read back, blurred by the CPU (120 ms for 720x576, Azahar) and sent up whole. Each tile is
+   put together with a margin as wide as the blur reaches, blurred, and its middle put back. The margins above and to the left were written
+   by then: `kept` has them as they were, one row of strips from the row of tiles above and one that this row leaves, and the last tile's
+   right edge. ADAPTATION: each tap rounds to 1/255, as every blur on the GPU.
+   Smaller tiles where three large ones find no room: 300 ms on the CPU, in every fifth frame, for want of 768 KB of video memory
+   (Waterlollies, Azahar, 64 MB, 2026-12-25) */
+static const struct { int w, h; } CANVAS_TILES[] = {{512, 128}, {256, 128}, {256, 64}, {128, 64}};
+#define CANVAS_REACH 16
+static bool canvas_blur(BitmapData *canvas, int w, int h, double bx, double by, int passes)
+{
+	const int rx = filter_reach(bx) * passes, ry = filter_reach(by) * passes;
+	if (rx > CANVAS_REACH || ry > CANVAS_REACH) {
+		return false;
+	}
+	BitmapData *layer[3] = {NULL, NULL, NULL};
+	int tileW = 0, cw = 0, ch = 0, cols = 0;
+	for (size_t k = 0; k < sizeof CANVAS_TILES / sizeof CANVAS_TILES[0] && layer[2] == NULL; k++) {
+		tileW = CANVAS_TILES[k].w, cw = tileW - 2 * rx, ch = CANVAS_TILES[k].h - 2 * ry, cols = (w + cw - 1) / cw;
+		if (2 * cols * ry > CANVAS_TILES[k].h) {
+			continue;
+		}
+		for (int i = 0; i < 3; i++) {
+			layer[i] = Gpu_filterLayer(canvas, tileW, CANVAS_TILES[k].h);
+			if (layer[i] == NULL) {
+				while (i-- > 0) {
+					filter_release(layer[i]);
+				}
+				break;
+			}
+		}
+	}
+	if (layer[2] == NULL) {
+		return false;
+	}
+	BitmapData *const tile = layer[0], *const other = layer[1], *const kept = layer[2];
+	const int edgeAt = tileW - rx; /* in `kept`: the right edge of the tile before; the strips lie to its left */
+	for (int row = 0, y0 = 0; y0 < h; row++, y0 += ch) {
+		const int y1 = y0 + ch < h ? y0 + ch : h, top = y0 > 0 ? ry : 0, low = y1 + ry < h ? y1 + ry : h;
+		for (int col = 0, x0 = 0; x0 < w; col++, x0 += cw) {
+			const int x1 = x0 + cw < w ? x0 + cw : w, left = x0 > 0 ? rx : 0, right = x1 + rx < w ? x1 + rx : w;
+			const int tw = left + right - x0, th = top + low - y0;
+			replace_rect(tile, canvas, x0, y0, right - x0, low - y0, left, top);
+			replace_rect(tile, kept, edgeAt, 0, left, th, 0, 0);
+			const int above = ((row + 1) & 1) * cols, here = (row & 1) * cols;
+			if (top > 0) {
+				replace_rect(tile, kept, 0, (above + col) * ry, x1 - x0, ry, left, 0);
+				replace_rect(tile, kept, 0, (above + col + 1) * ry, right - x1, ry, left + x1 - x0, 0);
+			}
+			if (right > x1) {
+				replace_rect(kept, tile, left + x1 - x0 - rx, 0, rx, th, edgeAt, 0);
+			}
+			if (low > y1) {
+				replace_rect(kept, tile, left, top + y1 - y0 - ry, x1 - x0, ry, 0, (here + col) * ry);
+			}
+			const BitmapData *res = filter_blur_run(tile, other, tw, th, bx, by, passes, 1.0);
+			replace_rect(canvas, res, left, top, x1 - x0, y1 - y0, x0, y0);
+		}
+	}
+	for (int i = 0; i < 3; i++)
+		filter_release(layer[i]);
+	return true;
+}
+
 bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, Number blurX, Number blurY, int32_t passes)
 {
 	if (!Gpu_surfaceFilters || target == NULL || !target->gpuSurface || w <= 0 || h <= 0 ||
@@ -1385,12 +1503,12 @@ bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, Number blurX, Numb
 	if (!(blurX > 1) && !(blurY > 1)) {
 		return true; /* a GPU surface already holds premultiplied pixels: nothing to change */
 	}
-	BitmapData *s1 = filter_scratch(target, 0);
-	if (s1 == NULL) {
-		return false;
-	}
 	if (passes < 1) {
 		passes = 1;
+	}
+	BitmapData *s1 = filter_scratch(target, 0);
+	if (s1 == NULL) {
+		return canvas_blur(target, w, h, blurX, blurY, passes);
 	}
 	BitmapData *res = filter_blur_run(target, s1, w, h, blurX, blurY, passes, 1.0);
 	if (res != target) {
@@ -2061,7 +2179,7 @@ static void becomes_surface(BitmapData *self)
 #define AUTO_MIN_PIXELS 16384
 #define REPAINT_MIN_PIXELS 65536 /* 256 KB to upload: ~6 ms */
 #define REPAINT_FRAMES 60
-bool (*Gpu_surfaceRoom)(int w, int h);
+bool (*Gpu_surfaceRoom)(int w, int h, bool opaque);
 bool (*Gpu_readSurface)(BitmapData *self);
 bool (*Gpu_playNow)(void);
 uint32_t Gpu_playedNow;
@@ -2077,7 +2195,7 @@ uint32_t Gpu_epoch = 1;
    promoted once the memory is there (the refusal asks for a collection). */
 static void promote(BitmapData *source)
 {
-	if (Gpu_surfaceRoom != NULL && !Gpu_surfaceRoom((int)source->width, (int)source->height)) {
+	if (Gpu_surfaceRoom != NULL && !Gpu_surfaceRoom((int)source->width, (int)source->height, !source->transparent)) {
 		source->shownChanged = 0;
 		source->gpuRefused = true; /* (canvas_handed) */
 		return;
@@ -2282,6 +2400,7 @@ bool Gpu_canvasFirst(BitmapData *self)
    of a change of map; kept on the CPU for good, the rest of the play was drawn there, 24-29 ms a frame (3DS,
    2026-12-03) */
 #define BACK_QUIET 60
+#define LOST_OFTEN 3 /* so many times without room for a surface: it stays on the CPU (lost) */
 static void quiet_again(BitmapData *bd)
 {
 	if (bd->backTimes == 0 || bd->shownFrame == frameNo) {
@@ -2624,9 +2743,25 @@ void Gpu_cpuWrote(BitmapData *bd)
 /* a surface copied or drawn into a CPU bitmap: that one becomes a surface too (the pixels are on the GPU). Not when it
    was written pixel by pixel a moment ago: it would be turned back by the next write, every frame again (Anodyne's
    fade: 64 times in a second). Then the source comes to the CPU instead, until it is drawn somewhere else */
+static void waits_quiet(BitmapData *bd)
+{
+	bd->backTimes += bd->backTimes < 255;
+	bd->backQuiet = 0;
+	bd->backFrame = frameNo;
+	bd->shownGen = bd->gen;
+	bd->shownRec = bd->recGen;
+}
+
 static void follow_source(BitmapData *self, const BitmapData *source)
 {
-	if (self != NULL && self->gpuNoAuto && self->backTimes > 0 && frameNo - self->backFrame < BACK_QUIET && source->gpuAuto) {
+	if (self != NULL && self->gpuNoAuto && self->gpuLostTimes >= LOST_OFTEN && source->gpuAuto && !source->gpuView &&
+		(int64_t)self->width * self->height * 2 >= (int64_t)source->width * source->height) {
+		/* no surface can be made for it, and it is as large as the source: both on the CPU. It became a surface here at every copy, was
+		   lost at every play and uploaded each time: two canvases of 720x576 painted from each other, 1.9 MB a frame (Waterlollies,
+		   Azahar, 64 MB, 2026-12-24; @gfx_canvas_pair). A small one does not take the source with it */
+		back_to_cpu((BitmapData *)source, "copied into one without room for a surface", true);
+		waits_quiet((BitmapData *)source);
+	} else if (self != NULL && self->gpuNoAuto && self->backTimes > 0 && frameNo - self->backFrame < BACK_QUIET && source->gpuAuto) {
 		back_to_cpu((BitmapData *)source, "copied into one written pixel by pixel", false);
 	} else {
 		becomes_surface(self);
@@ -2642,8 +2777,12 @@ static void lost(const BitmapData *bd)
 		b->gpuLost = false;
 		/* not for good: once a collection gave memory back it becomes a surface again. A third time
 		   it stays on the CPU: the slots are held by live bitmaps, and each new try cost a collection */
-		bool forever = ++b->gpuLostTimes >= 3;
+		b->gpuLostTimes += b->gpuLostTimes < 255;
+		bool forever = b->gpuLostTimes >= LOST_OFTEN;
 		back_to_cpu(b, "no GPU surface could be made", forever);
+		if (forever) {
+			waits_quiet(b); /* (and tries again when it was only painted for long enough: quiet_again) */
+		}
 		if (!forever) {
 			Gpu_wantCollect = true;
 		}
@@ -3652,6 +3791,8 @@ static bool offsets_on_gpu(const ColorTransform *ct, int blend)
 		ct->greenMultiplier >= 0 && ct->greenMultiplier <= 1 && ct->blueMultiplier >= 0 && ct->blueMultiplier <= 1 &&
 		ct->alphaMultiplier >= 0 && ct->alphaMultiplier <= 1;
 }
+
+bool Gpu_offsetsDrawn(const ColorTransform *ct, const char *blend) { return offsets_on_gpu(ct, Gpu_blendOf(blend)); }
 
 static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix *matrix, const ColorTransform *ct,
 	const char *blend, const Rectangle *clipRect, bool smoothing)

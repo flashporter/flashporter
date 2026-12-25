@@ -10,6 +10,7 @@ bool Gpu3ds_init(void);
 void Gpu3ds_prepare(void);
 extern bool Gpu3ds_wantLower; /* before Gpu3ds_prepare: something is drawn into the lower screen's own picture */
 bool Gpu3ds_vramRoom(size_t bytes);
+void Gpu3ds_vramAtEnd(size_t bytes, void *hold[2]);
 void *Gpu3ds_vramSteer(size_t bytes);
 /* inside C3D_FrameBegin/End: plays the list recorded by the last Port_frame.
    game = true: into the scene textures (left eye, and right eye when Port_stereo).
@@ -51,6 +52,7 @@ extern uint32_t Gpu3ds_parks, Gpu3ds_unparks; /* surfaces moved to linear memory
 extern uint32_t Gpu3ds_sinks, Gpu3ds_sinksFreed, Gpu3ds_coarse; /* textures moved to video memory, and given up there (gpu.c textures_sink) */
 /* automatic surfaces refused by Gpu_surfaceRoom (gpu.c surface_room): no two slots open, no video memory; runtime.log */
 extern uint32_t Gpu3ds_refusedSlots, Gpu3ds_refusedVram;
+void Gpu3ds_surfaceReport(char *out, size_t size); /* the surfaces in video memory: KB, texture size, frames since their last use */
 int Gpu3ds_openSlots(void); /* surface slots without an owner */
 /* the largest block of video memory that can be had now, in either bank and in each (gpu.c, platform/common/memprobe.h):
    with vramSpaceFree, whether the free memory is in one piece. Runs on the main thread only (VRAM is taken there) */

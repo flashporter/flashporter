@@ -145,8 +145,9 @@ static void host_release_texture(BitmapData *bd)
 	}
 }
 static uint32_t vramFullFrom, vramFullTo; /* FLASH_VRAM_FULL=<from>-<to>: no room in those frames (a collection that came late) */
-static bool host_surface_room(int w, int h)
+static bool host_surface_room(int w, int h, bool opaque)
 {
+	(void)opaque; /* (counted with four bytes a pixel: a little less room than the console has) */
 	vram_count();
 	bool full = Flash_commandFrame >= vramFullFrom && Flash_commandFrame <= vramFullTo && vramFullTo != 0;
 	if (full || vramUsed + vram_bytes(w, h) > vramBudget) {

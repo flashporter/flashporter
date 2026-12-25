@@ -322,6 +322,41 @@ static int check_file_records(int argc, char **argv)
 	return 0;
 }
 
+/* platform/common/tiletexels.h TileTexels_shows: which tiles of a square are written again, against each of their pixels asked one by one
+   (a square has a pixel of its neighbours around it and repeats the picture's edge) */
+static int check_tiles_touched(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const int w = 61, h = 45;
+	int bad = 0, shown = 0;
+	uint32_t seed = 9;
+	for (int k = 0; k < 400; k++) {
+		int32_t v[4];
+		for (int i = 0; i < 4; i++) {
+			seed = seed * 1103515245u + 12345u;
+			v[i] = (int32_t)((seed >> 9) % (uint32_t)(i & 1 ? h : w));
+		}
+		const int32_t box[4] = {v[0] < v[2] ? v[0] : v[2], v[1] < v[3] ? v[1] : v[3], (v[0] < v[2] ? v[2] : v[0]) + 1, (v[1] < v[3] ? v[3] : v[1]) + 1};
+		for (int ty = -1; ty < h + 16; ty += 8) {
+			for (int tx = -1; tx < w + 16; tx += 8) {
+				bool any = false;
+				for (int i = 0; i < 64; i++) {
+					const int x = tx + (i & 7), y = ty + (i >> 3), px = x < 0 ? 0 : x < w ? x : w - 1, py = y < 0 ? 0 : y < h ? y : h - 1;
+					any = any || (px >= box[0] && px < box[2] && py >= box[1] && py < box[3]);
+				}
+				bad += any != TileTexels_shows(box, tx, ty, w, h);
+				shown += any;
+			}
+		}
+	}
+	if (bad > 0 || shown < 1000) {
+		printf("%d wrong, %d shown\n", bad, shown);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* platform/common/tiletexels.h: a picture of indices as 8x8 tiles, as one pixel after the other gives it; the rest is left alone */
 static int check_tile_texels(int argc, char **argv)
 {
@@ -492,6 +527,50 @@ static int check_tile_side(int argc, char **argv)
 	/* full; a few lines; one pixel; everywhere a little; too large to look at (nothing is marked) ... */
 	if (got[0] != 254 || got[1] != 126 || got[2] != 62 || got[3] != 254 || got[4] != 0) {
 		printf("sides %d %d %d %d %d %d %d\n", got[0], got[1], got[2], got[3], got[4], got[5], got[6]);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @tile_folds: how small a picture's texture may be (TileTexels_folds): never fewer texels than pixels, and which textures go when a few of
+   the last frame drew are wanted again and two more came (TileTexels_goesFirst): 10 with room for 10, two are made, not one after the
+   other all of them (Prowlies: 1.3 MB a frame, Azahar, 64 MB) */
+static int check_tile_folds(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	int bad = TileTexels_folds(1, 0, 0, 1, 0.5f) != 1 || TileTexels_folds(0.41f, 0, 0, 0.41f, 0.5f) != 2 || TileTexels_folds(0.41f, 0, 0, 1.2f, 0.5f) != 0 ||
+		TileTexels_folds(0, 0.5f, -0.5f, 0, 0.5f) != 2 || TileTexels_folds(0, 0.51f, -0.5f, 0, 0.5f) != 1 || TileTexels_folds(1, 0, 0, 1, 1) != 0;
+	enum { ALL = 12, ROOM = 10 };
+	uint32_t used[ALL] = {0}, turn[ALL] = {0}, turns = 0, made = 0;
+	bool there[ALL] = {false};
+	for (int i = 2; i < ALL; i++) {
+		there[i] = true, used[i] = 1, turn[i] = ++turns;
+	}
+	for (uint32_t frame = 2; frame <= 2; frame++) {
+		for (int i = 0; i < ALL; i++) {
+			int held = 0, goes = -1;
+			for (int k = 0; k < ALL; k++) {
+				held += there[k];
+				if (there[k] && frame > used[k] && (goes < 0 || TileTexels_goesFirst(frame - used[k], turn[k], frame - used[goes], turn[goes]))) {
+					goes = k;
+				}
+			}
+			if (!there[i]) {
+				if (held == ROOM && goes < 0) {
+					continue; /* (all of them are drawn in this frame: it is left out) */
+				}
+				if (held == ROOM) {
+					there[goes] = false;
+				}
+				there[i] = true;
+				made++;
+			}
+			used[i] = frame, turn[i] = ++turns;
+		}
+	}
+	printf("wrong sizes %d, made in the frame: %u\n", bad, (unsigned)made);
+	if (bad || made > 2) {
 		return 1;
 	}
 	printf("ok\n");

@@ -442,15 +442,27 @@ static char *malloc_end(void)
 #ifdef PORT_LINEAR_CHECK
 void LinearCheck_all(const char *when, uint32_t by);
 void LinearCheck_huge(const void *p);
-static void *hugeMade; /* (its header is written after huge_alloc) */
+void LinearCheck_byCollector(void);
+#define HUGE_MADE(p) LinearCheck_huge(p)
+#else
+#define HUGE_MADE(p) ((void)0)
 #endif
+#include "platform/common/never_full.h"
+static void *vram_a_align(size_t size, size_t align)
+{
+	return vramMemAlignAt(size, align, VRAM_ALLOC_A);
+}
+
 static void *huge_alloc(size_t bytes, size_t back, bool last)
 {
 	if (!last) {
 		size_t left = bytes < LINEAR_SMALL_BLOCK ? LINEAR_LEFT_SMALL : LINEAR_LEFT_MIN;
-		return linearSpaceFree() + back >= bytes + left ? linearAlloc(bytes) : NULL;
+		void *early = linearSpaceFree() + back >= bytes + left ? linearAlloc(bytes) : NULL;
+		HUGE_MADE(early);
+		return early;
 	}
 	void *p = Gpu3ds_linearAlloc(bytes);
+	HUGE_MADE(p);
 	static int said;
 	if (p != NULL && said++ >= 20) {
 		return p;
@@ -459,9 +471,6 @@ static void *huge_alloc(size_t bytes, size_t back, bool last)
 	snprintf(line, sizeof line, "a block of %lu KB found no room in the heap: %s", (unsigned long)(bytes / 1024),
 		p != NULL ? "in linear memory" : "nor in linear memory");
 	note(line);
-#ifdef PORT_LINEAR_CHECK
-	hugeMade = p;
-#endif
 	return p;
 }
 
@@ -545,6 +554,9 @@ static void spare_free(void *p)
 			note("the system did not take or give back the pages of a block of the heap's holes: some memory is lost, no more such blocks");
 		}
 	} else {
+#ifdef PORT_LINEAR_CHECK
+		LinearCheck_byCollector();
+#endif
 		linearFree(p);
 	}
 }
@@ -767,7 +779,21 @@ static u64 end_frame(u32 begunAt)
 /* a screen's target in the bank of video memory where it does not take the room of a large canvas (gpu.c) */
 static C3D_RenderTarget *screen_new(gfxScreen_t screen, gfx3dSide_t side)
 {
-	void *hold = Gpu3ds_vramSteer(240 * (screen == GFX_TOP ? 400 : 320) * 4);
+	const size_t bytes = 240 * (screen == GFX_TOP ? 400 : 320) * 4;
+	if (side == GFX_LEFT) { /* at the start, with all of video memory free */
+		void *holds[2];
+		Gpu3ds_vramAtEnd(bytes, holds);
+		C3D_RenderTarget *last = Screen3ds_target(screen, side);
+		for (int i = 0; i < 2; i++) {
+			if (holds[i] != NULL) {
+				vramFree(holds[i]);
+			}
+		}
+		if (last != NULL) {
+			return last;
+		}
+	}
+	void *hold = Gpu3ds_vramSteer(bytes);
 	C3D_RenderTarget *t = Screen3ds_target(screen, side);
 	if (hold != NULL) {
 		vramFree(hold);
@@ -899,6 +925,8 @@ int main(void)
 	Flash_profClock = clock_us;
 	Flash_partsClock = clock_us; /* runtime.log "game parts": four clock reads a frame */
 
+	NeverFull_hold(linearMemAlign); /* before anything else takes some */
+	NeverFull_hold(vram_a_align);
 	gfxInitDefault();
 	osSetSpeedupEnable(true); /* New 3DS: 804 MHz + L2 cache */
 	mkdir("sdmc:/3ds", 0777);
@@ -1293,10 +1321,6 @@ int main(void)
 				}
 #ifdef PORT_LINEAR_CHECK
 				LinearCheck_all("between two frames", 0);
-				if (hugeMade != NULL) {
-					LinearCheck_huge(hugeMade);
-					hugeMade = NULL;
-				}
 #endif
 				as3_gc_safe_point();
 				BitmapData_packIdle(); /* flash.h: the last list was played, its pixels are not needed now */
@@ -1586,8 +1610,10 @@ int main(void)
 							(unsigned long)(vramSpaceFree() / 1024),
 							(unsigned long)(vramAny / 1024), (unsigned long)(vramA / 1024), (unsigned long)(vramB / 1024), tex);
 						/* a canvas left on the CPU: was it refused a surface, and why (gpu.c surface_room) */
-						fprintf(rlog, "   surfaces: %d slots open; refused since the last line: %lu for slots, %lu for video memory\n",
-							Gpu3ds_openSlots(), (unsigned long)Gpu3ds_refusedSlots, (unsigned long)Gpu3ds_refusedVram);
+						char held[700];
+						Gpu3ds_surfaceReport(held, sizeof held);
+						fprintf(rlog, "   surfaces: %d slots open; refused since the last line: %lu for slots, %lu for video memory; in it now:%s\n",
+							Gpu3ds_openSlots(), (unsigned long)Gpu3ds_refusedSlots, (unsigned long)Gpu3ds_refusedVram, held);
 						Gpu3ds_refusedSlots = Gpu3ds_refusedVram = 0;
 					}
 					{ /* sound: plays, failures, and what the DSP plays now (platform/3ds/media.c) */

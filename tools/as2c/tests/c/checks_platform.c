@@ -533,10 +533,14 @@ static bool shift_play_fits(void *with)
 static bool shift_play_move(void *with, int i, int to)
 {
 	ShiftPlay *p = with;
-	char *from = p->bank[!to], *into = p->bank[to], *first = strchr(from, 'a' + i);
+	if (to == 2) { to = strchr(p->bank[1], 'a' + i) != NULL; } /* towards the start of its own bank */
+	else if (strchr(p->bank[to], 'a' + i) != NULL) { return false; }
+	char *into = p->bank[to], *first = strchr(into, 'a' + i);
+	const bool own = first != NULL;
+	if (!own) { first = strchr(p->bank[!to], 'a' + i); }
 	if (first == NULL) { return false; }
 	int cells = (int)strspn(first, (char[]){(char)('a' + i), 0}), hole = shift_hole(into, cells);
-	if (hole < 0) { return false; }
+	if (hole < 0 || (own && into + hole > first)) { return false; }
 	memset(into + hole, 'a' + i, (size_t)cells), memset(first, '.', (size_t)cells);
 	p->moves++;
 	return true;
@@ -548,9 +552,12 @@ static int check_vram_shift(int argc, char **argv)
 		{"##########..............", "........aaaa.b......c...", 16, 0},  /* Relic of War: only bank B can become free */
 		{"......aaaa..............", "####....................", 21, 0},  /* Death vs Monstars: bank A */
 		{"############............", "aaaa########....b.......", 16, 0},  /* no way */
+		/* Waterlollies: 2.4 MB free, the canvas of 1.7 MB got none, for a whole scene; bank B takes two of the three layers in the way,
+		   and the third stood in the middle of bank A (2026-12-25) */
+		{"####........aabbcc......", "###################.....", 14, 0},
 	};
-	const bool want[] = {true, true, false};
-	for (int k = 0; k < 3; k++) {
+	const bool want[] = {true, true, false, true};
+	for (int k = 0; k < 4; k++) {
 		const VramShift s = {3, shift_play_move, shift_play_fits, &play[k]};
 		if (VramShift_run(&s) != want[k] || shift_play_fits(&play[k]) != want[k]) {
 			printf("play %d: %s | %s after %d moves\n", k, play[k].bank[0], play[k].bank[1], play[k].moves);

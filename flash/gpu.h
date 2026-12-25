@@ -75,6 +75,7 @@ typedef struct GpuCmd {
 } GpuCmd;
 /* while true, the commands recorded are the top screen's only (PortHooks_upperOnly, platform/flash/port_hooks.h) */
 extern bool Gpu_upperOnly;
+bool Gpu_offsetsDrawn(const ColorTransform *ct, const char *blend); /* a draw with these needs no layer made by the CPU */
 typedef struct GpuSeg {
 	float sx, sy, sw, sh;  /* the piece of src */
 	float a, b;            /* its source x axis (the command's a, b): a piece stretched to its place on the target */
@@ -230,8 +231,8 @@ extern bool (*Gpu_readSurface)(BitmapData *self);
 extern bool (*Gpu_playNow)(void);
 extern uint32_t Gpu_playedNow; /* how often (runtime.log) */
 /* platform: is there room for one more automatic GPU surface of w x h pixels (a slot and the video
-   memory for it)? NULL = always (the PC) */
-extern bool (*Gpu_surfaceRoom)(int w, int h);
+   memory for it; opaque: it has no transparency)? NULL = always (the PC) */
+extern bool (*Gpu_surfaceRoom)(int w, int h, bool opaque);
 void BitmapData_flushDisposed(void);
 /* hooks used by flash.c / filters.c; return true when the call was recorded
    (or must be skipped) instead of rasterised */

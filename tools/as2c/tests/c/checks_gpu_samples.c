@@ -229,9 +229,11 @@ static int check_gfx_offset_draw(int argc, char **argv)
 /* @mask_layers: a masked picture put together from two GPU surfaces (Gpu_maskLayer) is the one the CPU makes; a surface is
    given out once in a frame; none for a target that is not recorded, for something too large, after there was no room, or
    when the platform has it off; unused ones go */
-static bool mask_no_room(int w, int h)
+static int maskAsked;
+static bool mask_no_room(int w, int h, bool opaque)
 {
-	(void)w, (void)h;
+	(void)w, (void)h, (void)opaque;
+	maskAsked++;
 	return false;
 }
 
@@ -347,15 +349,29 @@ static int check_mask_layers(int argc, char **argv)
 	}
 	Gpu_surfaceRoom = NULL;
 	Gpu_beginFrame(screen);
-	if (Gpu_maskLayer(screen, 31, 21) != NULL) {
-		printf("tried again at once\n");
+	/* the console makes room between two frames: 120 frames were waited, Prowlies' masks on the CPU, 100 ms each (Azahar, 2026-12-25) */
+	BitmapData *small = Gpu_maskLayer(screen, 31, 21);
+	if (small == NULL) {
+		printf("not tried again in the next frame\n");
 		return 1;
 	}
+	/* never any room: asked less and less often; what nobody uses gives its room back for it */
+	Gpu_surfaceRoom = mask_no_room;
+	maskAsked = 0;
+	for (int f = 0; f < 600; f++) {
+		Gpu_beginFrame(screen);
+		if (Gpu_maskLayer(screen, 300, 200) != NULL) {
+			printf("a large layer though there is no room\n");
+			return 1;
+		}
+	}
+	int asked = maskAsked;
+	Gpu_surfaceRoom = NULL;
 	for (int f = 0; f < 130; f++) {
 		Gpu_beginFrame(screen);
 	}
-	if (Gpu_maskLayer(screen, 31, 21) == NULL) {
-		printf("never tried again\n");
+	if (asked < 5 || asked > 20 || Gpu_maskLayer(screen, 31, 21) == small) {
+		printf("asked %d times for room in 600 frames, or an unused layer kept its own\n", asked);
 		return 1;
 	}
 	Gpu_recording = false;

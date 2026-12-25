@@ -41,18 +41,25 @@ static bool sheet_ready(const BitmapData *bd)
 }
 
 /* a sheet that the program draws into frame after frame is no sheet but a canvas: it gets its pixels when there is room for them and
-   more (@sheet_busy: Hack Slash Crawl draws the chosen character into one, 25 % of its 57 ms went into the squares) */
+   more (@sheet_busy: Hack Slash Crawl draws the chosen character into one, 25 % of its 57 ms went into the squares). Or one whose
+   whole picture went through the squares SHEET_WORK times: two canvases of 720x576, copied as a whole in some frames and still for
+   fifteen, had no thirty frames in a row (Waterlollies, half of 85 ms) */
 #define SHEET_BUSY 30
+#define SHEET_WORK 12
+#define SHEET_WORK_REST 240 /* frames without a drawing: counted anew */
 static bool sheet_busy(BitmapData *bd)
 {
 	if (bd->sheetFrame != Gpu_frameNo) {
 		bd->sheetDays = Gpu_frameNo - bd->sheetFrame > 4 ? 0 : (uint8_t)(bd->sheetDays + 1);
+		bd->sheetWork = Gpu_frameNo - bd->sheetFrame > SHEET_WORK_REST ? 0 : bd->sheetWork;
 		bd->sheetFrame = Gpu_frameNo;
 	}
-	if (bd->sheetDays < SHEET_BUSY || bd->isSmall || (int64_t)bd->width * bd->height > SHEET_ALWAYS || !as3_gc_enabled) {
+	const bool worked = bd->sheetWork / SHEET_WORK >= (uint32_t)bd->width * (uint32_t)bd->height;
+	if ((bd->sheetDays < SHEET_BUSY && !worked) || bd->isSmall || (int64_t)bd->width * bd->height > SHEET_ALWAYS || !as3_gc_enabled) {
 		return false;
 	}
-	bd->sheetDays = 0; /* (no room: asked again after as many frames) */
+	bd->sheetDays = 0; /* (no room: asked again after as many frames, or half the work) */
+	bd->sheetWork /= 2;
 	void *room = as3_gc_try((size_t)bd->width * (size_t)bd->height * sizeof(uint32_t), true), *more = room != NULL ? as3_gc_try(2u << 20, true) : NULL;
 	const bool open = more != NULL;
 	if (more != NULL) {
@@ -255,6 +262,7 @@ bool BitmapData_sheetBack(BitmapData *self, BitmapData *part, int32_t x, int32_t
 	}
 	const uint32_t *px = part->pixels;
 	const int32_t w = part->width, h = part->height, W = self->width;
+	self->sheetWork += self->sheetWork < 1u << 30 ? (uint32_t)w * (uint32_t)h : 0;
 	/* a drawing that reached the part's edge may go on beyond it */
 	for (int32_t j = 0; whole && j < h; j++) {
 		const bool rim = (j == 0 && y > 0) || (j == h - 1 && y + h < self->height);

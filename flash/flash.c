@@ -852,6 +852,28 @@ bool NativePicture_roomFor(int32_t w, int32_t h)
 	return roomPx != NULL;
 }
 
+bool FlashWork_fails; /* flash.h */
+void *FlashWork_take(FlashWork *w, size_t bytes)
+{
+	w->ofGc = false;
+	w->p = FlashWork_fails || (as3_gc_failOver != 0 && bytes > as3_gc_failOver) ? NULL : malloc(bytes);
+	if (w->p == NULL) {
+		w->p = as3_gc_try(bytes, true);
+		w->ofGc = w->p != NULL;
+	}
+	return w->p;
+}
+
+void FlashWork_give(FlashWork *w)
+{
+	if (w->ofGc) {
+		as3_gc_drop(w->p);
+	} else {
+		free(w->p);
+	}
+	w->p = NULL;
+}
+
 /* flash.h BITMAP_PIXELS: the pixels made now, every one the fill colour */
 uint32_t *BitmapData_pixelsNow(const BitmapData *cbd)
 {
@@ -1477,6 +1499,38 @@ uint32_t BitmapData_blendOver(uint32_t src, uint32_t dst, bool dstTransparent)
 	return over(src, dst, dstTransparent);
 }
 
+/* A large plain copy looks for the part where the two differ and writes only that: a canvas made anew each frame and copied whole into the
+   one that is shown was uploaded whole, 1.5 MB and 52 ms a frame, for a few hundred dots (Waterlollies, Azahar, 2026-12-25; @copy_box).
+   Two pictures that differ everywhere cost two pixels a row. force: what an opaque one has for alpha */
+#define COPY_LOOKS_FROM (128 * 128) /* pixels; platform/3ds/gpu.c PART_LEAST */
+static bool copy_changed(uint32_t *restrict d, const uint32_t *restrict s, int32_t w, uint32_t force, int32_t *left, int32_t *right)
+{
+	int32_t from = 0, to = w;
+	while (from + 4 <= to && ((d[from] ^ (s[from] | force)) | (d[from + 1] ^ (s[from + 1] | force)) | (d[from + 2] ^ (s[from + 2] | force)) |
+		(d[from + 3] ^ (s[from + 3] | force))) == 0) {
+		from += 4;
+	}
+	while (from < to && d[from] == (s[from] | force)) {
+		from++;
+	}
+	if (from == to) {
+		return false;
+	}
+	while (d[to - 1] == (s[to - 1] | force)) {
+		to--;
+	}
+	if (force == 0) {
+		memcpy(d + from, s + from, (size_t)(to - from) * sizeof *d);
+	} else {
+		for (int32_t i = from; i < to; i++) {
+			d[i] = s[i] | force;
+		}
+	}
+	*left = from < *left ? from : *left;
+	*right = to > *right ? to : *right;
+	return true;
+}
+
 static void BitmapData_copyPixels_impl(BitmapData *self, const BitmapData *source, Rectangle sourceRect,
 	Point destPoint, bool mergeAlpha)
 {
@@ -1484,7 +1538,8 @@ static void BitmapData_copyPixels_impl(BitmapData *self, const BitmapData *sourc
 	BITMAP_PIXELS(source);
 	const uint32_t before = self->gen;
 	BITMAP_WRITTEN(self);
-	{
+	const bool looks = !mergeAlpha && self != source && sourceRect.width * sourceRect.height >= COPY_LOOKS_FROM;
+	if (!looks) {
 		const IRect to = clip((Rectangle){destPoint.x - 1, destPoint.y - 1, sourceRect.width + 3, sourceRect.height + 3}, self->width, self->height);
 		BitmapData_changedIn(self, before, to.x0, to.y0, to.x1, to.y1);
 	}
@@ -1507,6 +1562,9 @@ static void BitmapData_copyPixels_impl(BitmapData *self, const BitmapData *sourc
 	if (dx0 + w > self->width) { w = self->width - dx0; }
 	if (dy0 + h > self->height) { h = self->height - dy0; }
 	if (w <= 0 || h <= 0) {
+		if (looks) {
+			BitmapData_changedIn(self, before, 0, 0, 0, 0);
+		}
 		return;
 	}
 	uint32_t force = source->transparent ? 0 : 0xFF000000u;
@@ -1516,6 +1574,22 @@ static void BitmapData_copyPixels_impl(BitmapData *self, const BitmapData *sourc
 	bool same = self == source;
 	if (!same && !mergeAlpha && w == self->width && h == self->height && BitmapData_rowsUniform(source)) {
 		self->rowsGen = self->gen + 1; /* (the writing below raises gen no more) */
+	}
+	if (looks) {
+		int32_t left = w, right = 0, top = h, low = 0;
+		for (int32_t j = 0; j < h; j++) {
+			if (copy_changed(&self->pixels[(dy0 + j) * self->width + dx0], &source->pixels[(sy0 + j) * source->width + sx0], w,
+				self->transparent ? force : 0xFF000000u, &left, &right)) {
+				top = j < top ? j : top;
+				low = j + 1;
+			}
+		}
+		if (low > 0) {
+			BitmapData_changedIn(self, before, dx0 + left, dy0 + top, dx0 + right, dy0 + low);
+		} else {
+			BitmapData_changedIn(self, before, 0, 0, 0, 0);
+		}
+		return;
 	}
 	bool upward = same && dy0 > sy0, leftward = same && dy0 == sy0 && dx0 > sx0;
 	for (int32_t jj = 0; jj < h; jj++) {
@@ -3112,13 +3186,14 @@ BitmapData *NativePicture_decodeJpeg(const As3Bytes *bytes)
 		}
 		return jpg_decode_bytes((const uint8_t *)bytes->data, (size_t)bytes->length);
 	}
-	uint8_t *tmp = malloc((size_t)bytes->length);
+	FlashWork work;
+	uint8_t *tmp = FlashWork_take(&work, (size_t)bytes->length);
 	if (tmp == NULL) {
 		return NULL;
 	}
 	As3Bytes_copyOut(bytes, 0, tmp, bytes->length);
 	BitmapData *bd = jpg_decode_bytes(tmp, (size_t)bytes->length);
-	free(tmp);
+	FlashWork_give(&work);
 	return bd;
 }
 
@@ -4189,6 +4264,7 @@ static bool view_copy_gpu(BitmapData *self, const BitmapData *source, Rectangle 
 
 /* the alpha of `of` with white colours, made once while `of` stays as it is: what a view of it painted one
    colour is drawn from (the colour is the tint), so it is uploaded once whatever the colour */
+#define WHITE_MASK_MOST (128 * 128) /* pixels: a larger picture drawn in one colour has none */
 static BitmapData *white_mask(BitmapData *of)
 {
 	if (of->whiteMask != NULL && of->whiteGen == of->gen) {
@@ -4717,9 +4793,10 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
 	bool upward = same && dy0 > sy0, leftward = same && dy0 == sy0 && dx0 > sx0;
 	/* the target as its own mask: its alphas read before any is written (a copy of them), else a pixel
 	   read the alpha this copy had just written there (audit DS-06, 2026-11-26) */
+	FlashWork maskWork = {NULL, false};
 	uint8_t *maskCopy = NULL;
 	if (alphaBitmap == self && alphaBitmap->transparent) {
-		maskCopy = malloc((size_t)w * (size_t)h);
+		maskCopy = FlashWork_take(&maskWork, (size_t)w * (size_t)h);
 		if (maskCopy != NULL) {
 			for (int32_t j = 0; j < h; j++)
 				for (int32_t i = 0; i < w; i++)
@@ -4758,7 +4835,7 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
 			}
 		}
 	}
-	free(maskCopy);
+	FlashWork_give(&maskWork);
 }
 
 void BitmapData_settleNow(BitmapData *bd)
@@ -5018,17 +5095,22 @@ void BitmapData_draw(BitmapData *self, const BitmapData *source, const Matrix *m
 	/* draw() with ct.color in a recorded frame: the white copy of the source with the colour as the tint (paint_view
 	   does the same for copies). The GPU has no colour offsets, so the whole picture went through a layer made on the
 	   CPU: 4 ms a frame for one turned 60x56 key hint (Naya's Quest; T: @gfx_glyph_tint). ADAPTATION: as
-	   paint_view, an alphaOffset of up to 1 is left out */
+	   paint_view, an alphaOffset of up to 1 is left out. The copy is for small pictures: a large one keeps its own texture and has the
+	   colour as its command's offset (T: @gfx_one_colour) */
 	ColorTransform tint;
 	if (colorTransform != NULL && colorTransform != &tint && Gpu_records(self) && one_colour_transform(colorTransform) &&
 		source != NULL && source != self && source != Gpu_screen && !source->gpuView && !source->gpuSurface && !source->gpuAuto &&
 		source->gpuAlias == NULL && !source->disposed && source->width > 0 && source->height > 0 &&
 		!(Stereo_twins && source->stereoTwin != NULL) && source != Stereo_left && source != Stereo_right) {
-		BITMAP_PIXELS(source);
-		BITMAP_SETTLE(source);
-		tint = ColorTransform_new(colorTransform->redOffset / 255.0, colorTransform->greenOffset / 255.0,
-			colorTransform->blueOffset / 255.0, colorTransform->alphaMultiplier, 0, 0, 0, 0);
-		source = white_mask((BitmapData *)source);
+		tint = *colorTransform;
+		tint.alphaOffset = 0;
+		if ((int64_t)source->width * source->height <= WHITE_MASK_MOST || !Gpu_offsetsDrawn(&tint, blendMode)) {
+			BITMAP_PIXELS(source);
+			BITMAP_SETTLE(source);
+			tint = ColorTransform_new(colorTransform->redOffset / 255.0, colorTransform->greenOffset / 255.0,
+				colorTransform->blueOffset / 255.0, colorTransform->alphaMultiplier, 0, 0, 0, 0);
+			source = white_mask((BitmapData *)source);
+		}
 		colorTransform = &tint;
 	}
 	/* Drawing a solid opaque bitmap with an axis-aligned positive scale is a fillRect: keeps lazy

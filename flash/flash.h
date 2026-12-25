@@ -249,6 +249,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	bool partsOnly;   /* such a one, drawn into in parts: there was no room for its pixels (BitmapData_inParts) */ \
 	uint8_t sheetDays; /* the frames in a row it was drawn into in parts (BitmapData_inParts) */ \
 	uint32_t sheetFrame; /* ... the last of them */ \
+	uint32_t sheetWork; /* the pixels unpacked and packed again for that */ \
 	bool gpuWhole;    /* drawn smoothed once: its 3DS texture is not split into power-of-two pieces (seams) */ \
 	uint8_t stage3dFormat; /* Stage3D texture format tag: 0 RGBA8, 1 RGB565, 2 RGBA4 */ \
 	bool stage3dMipmap; /* Stage3D texture asked for a mip chain (uploadFromBitmapData miplevel > 0) */ \
@@ -837,6 +838,12 @@ static inline void NativePicture_soon(const char *path, bool likely) { Embed_soo
 void Embed_now(const char *embedName); /* it is placed in this frame and will be asked for when the frame is drawn: another core may read it till then */
 static inline void NativePicture_now(const char *path) { Embed_now(path); }
 bool Embed_exists(const char *embedName); /* the image is in the game's files (a missing one: false) */
+/* A LARGE BUFFER FOR A MOMENT (a filter's, a mask's): malloc's, else the collector makes room for it. FlashWork_give gives it back.
+   NULL: no room at all. (malloc alone finds none in the heap of a console with 64 MB: blurs and shadows were left out, @filter_no_room) */
+typedef struct FlashWork { void *p; bool ofGc; } FlashWork;
+void *FlashWork_take(FlashWork *w, size_t bytes);
+void FlashWork_give(FlashWork *w);
+extern bool FlashWork_fails; /* tests: malloc has no room */
 static inline bool NativePicture_exists(const char *path) { return Embed_exists(path); }
 /* NativePicture.piece: bd is a tile of a larger picture */
 static inline void NativePicture_piece(BitmapData *bd) { if (bd != NULL) { bd->piece = true; } }

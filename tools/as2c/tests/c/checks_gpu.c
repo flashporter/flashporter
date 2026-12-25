@@ -486,7 +486,7 @@ static int check_gfx_stroke_tiles(int argc, char **argv)
    CPU at every frame: also when the copy is drawn into after all, shown again with nothing new, read, or written pixel by pixel */
 static BitmapData *handedA, *handedB;
 static int handedRoom;
-static bool handed_room(int w, int h) { (void)w, (void)h; return (int)handedA->gpuSurface + (int)handedB->gpuSurface < handedRoom; }
+static bool handed_room(int w, int h, bool opaque) { (void)w, (void)h, (void)opaque; return (int)handedA->gpuSurface + (int)handedB->gpuSurface < handedRoom; }
 static int check_gfx_canvas_handed(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -1335,9 +1335,9 @@ static bool console_read(BitmapData *bd)
 	memcpy(BitmapData_pixelsNow(bd), BitmapData_pixelsNow(consoleGpu), (size_t)bd->width * (size_t)bd->height * 4);
 	return true;
 }
-static bool console_room(int w, int h)
+static bool console_room(int w, int h, bool opaque)
 {
-	(void)w, (void)h;
+	(void)w, (void)h, (void)opaque;
 	return consoleFault != FAULT_ROOM || consoleFrame > 12;
 }
 
@@ -1426,9 +1426,9 @@ static int check_gfx_canvas_faults(int argc, char **argv)
    draw, and every frame changes it once in a way the GPU cannot record: neither path took it any more, and the game's
    canvas was drawn on the CPU for good (Kingdom after a game over: 60 -> 5 fps, 2026-12-10) */
 static bool roomOpen;
-static bool test_room(int w, int h)
+static bool test_room(int w, int h, bool opaque)
 {
-	(void)w, (void)h;
+	(void)w, (void)h, (void)opaque;
 	return roomOpen;
 }
 static int check_gfx_canvas_room_late(int argc, char **argv)
@@ -1490,6 +1490,59 @@ static int check_gfx_canvas_room_late(int argc, char **argv)
 	}
 	printf("the canvas refused at its first draw: a surface from frame %d; wrong pictures %d\n", first, wrong);
 	if (first == 0 || first > 2 || wrong) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @gfx_canvas_pair: two canvases painted from each other in every frame, and video memory for one only (Waterlollies' plant: two of
+   720x576). The one without room became a surface at every copy out of the other and was lost at every play, and was uploaded each
+   time, 1.9 MB a frame, long after the plant had left the stage. After three such times both are the CPU's, and they try again
+   later, each time twice as late */
+static int check_gfx_canvas_pair(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	enum { W = 160, H = 120, FRAMES = 300 };
+	BitmapData *screen = BitmapData_new(W, H, false, 0xFF000000u), *man = BitmapData_new(8, 8, true, 0xFF00FF00u);
+	BitmapData *a = BitmapData_new(W, H, false, 0xFF000000u), *b = BitmapData_new(W, H, false, 0xFF000000u);
+	BitmapData *ca = BitmapData_new(W, H, false, 0xFF000000u), *cb = BitmapData_new(W, H, false, 0xFF000000u);
+	BitmapData_pixelsNow(screen), BitmapData_pixelsNow(a), BitmapData_pixelsNow(b);
+	BitmapData_setPixel32(man, 1, 1, 0xFF0000FFu);
+	Gpu_autoSurfaces = true;
+	Gpu_playNow = test_no_play;
+	const Matrix one = {1, 0, 0, 1, 0, 0};
+	const Rectangle all = Rectangle_new(0, 0, W, H);
+	int lostTimes = 0, late = 0, wrong = 0;
+	for (int f = 1; f <= FRAMES; f++) {
+		const Point at = Point_new(f * 7 % 150, f * 3 % 110);
+		BitmapData_copyPixels(cb, ca, all, Point_new(0, 0), false); /* (nothing is recorded now: the CPU's pictures) */
+		BitmapData_copyPixels(cb, man, Rectangle_new(0, 0, 8, 8), at, true);
+		BitmapData_copyPixels(ca, cb, all, Point_new(0, 1), false);
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		BitmapData_copyPixels(b, a, all, Point_new(0, 0), false);
+		BitmapData_copyPixels(b, man, Rectangle_new(0, 0, 8, 8), at, true);
+		BitmapData_copyPixels(a, b, all, Point_new(0, 1), false);
+		if (f < 60) { /* then it is off the stage, and goes on */
+			BitmapData_draw(screen, a, &one, NULL, NULL, NULL, false);
+		}
+		Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+		if (a->gpuSurface && b->gpuSurface) { /* the platform had no room for the second */
+			b->gpuLost = true;
+			lostTimes++;
+			late += f > FRAMES / 2;
+		}
+		for (int i = 0; i < W * H; i++) {
+			wrong += BitmapData_getPixel32(a, i % W, i / W) != BitmapData_getPixel32(ca, i % W, i / W);
+		}
+	}
+	printf("no room for the second of a pair: %d times in %d frames, %d of them in the later half; %d pixels wrong\n", lostTimes, FRAMES, late, wrong);
+	if (lostTimes > 12 || late > 3 || wrong != 0) {
 		return 1;
 	}
 	printf("ok\n");
@@ -1782,6 +1835,32 @@ static int still_frame(Sprite *s, int n)
 	}
 	return surfaces;
 }
+/* one too large to be filtered at its size (bigBlur), drawn anew in every second frame as in most cartoons: it never stands still.
+   littleFoot's meadow was made on the CPU in every second frame, 218 ms each (Azahar, 2026-12-25) */
+static int still_large(void)
+{
+	Sprite *s = pieces_scene(700, 460), *parent = Sprite_new();
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)parent, (DisplayObject *)s);
+	As3List *filters = List_new();
+	List_push(filters, any_obj(BlurFilter_new(10, 10, 1)));
+	dyn_set(any_obj(s), "filters", any_obj(filters));
+	int onCpu = 0, late = 0;
+	for (int n = 0; n < 44; n++) {
+		if (n < 24 && n % 2 == 0) {
+			Graphics *g = Sprite_get_graphics(s);
+			Graphics_beginFill(g, 0x112233u * (uint32_t)(n + 1) & 0xFFFFFF, 1);
+			Graphics_drawRect(g, 20 + n, 40, 9, 9);
+			Graphics_endFill(g);
+		}
+		int c = still_frame(parent, 0);
+		onCpu += n < 24 && c == 0;
+		late += n >= 40 ? c : 0;
+	}
+	if (onCpu != 0 || late != 0) {
+		printf("a large one drawn in every second frame: %d of 24 frames without the GPU; standing still: %d surface commands\n", onCpu, late);
+	}
+	return onCpu != 0 || late != 0;
+}
 static int check_gfx_filter_still(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -1805,6 +1884,9 @@ static int check_gfx_filter_still(int argc, char **argv)
 		late += n >= 20 && n < 30 ? c : 0;
 		changed += n >= 32 ? c : 0;
 	}
+	if (still_large() != 0) {
+		return 1;
+	}
 	Gpu_surfaceFilters = was;
 	printf("commands on filter surfaces: frames 1-4 %d, 20-29 %d, while it changes %d\n", first, late, changed);
 	if (first == 0 || late != 0 || changed == 0) {
@@ -1815,8 +1897,34 @@ static int check_gfx_filter_still(int argc, char **argv)
 }
 
 /* room for a surface of 256x256 at most (no video memory for a larger one) */
-static bool only_small(int w, int h)
+/* platform/common/surface_px.h: a large canvas without transparency has three bytes a pixel, and is read back as it was */
+#include "../../../../platform/common/surface_px.h"
+static int check_surface_px(int argc, char **argv)
 {
+	(void)argc, (void)argv;
+	const int large = SurfacePx_bytes(true, 1024, 584), clear = SurfacePx_bytes(false, 1024, 584), little = SurfacePx_bytes(true, 256, 128);
+	if (large != 3 || clear != 4 || little != 4) {
+		printf("bytes %d %d %d\n", large, clear, little);
+		return 1;
+	}
+	/* two canvases of 720x576, the screens (top, right eye, bottom) and the scene in two banks of 3 MB */
+	const size_t canvas = (size_t)1024 * 584 * 3, bank = (size_t)3 << 20;
+	if (canvas + (240 * 400 * 2 + 240 * 320) * 4 > bank || canvas + (size_t)512 * 248 * 4 > bank) {
+		printf("two canvases do not fit\n");
+		return 1;
+	}
+	const uint8_t tiles[9] = {1, 2, 3, 0x30, 0x20, 0x10, 0, 0, 255};
+	if (SurfacePx_read3(tiles, 0) != 0xFF030201u || SurfacePx_read3(tiles, 1) != 0xFF102030u || SurfacePx_read3(tiles, 2) != 0xFFFF0000u) {
+		printf("a pixel is read wrong\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+static bool only_small(int w, int h, bool opaque)
+{
+	(void)opaque;
 	return w <= 256 && h <= 256;
 }
 
@@ -1866,7 +1974,7 @@ static int check_gfx_filter_pieces(int argc, char **argv)
 	for (int f = 0; f < 6; f++) { /* the surfaces of before are given back */
 		Gpu_beginFrame(large);
 	}
-	bool (*room)(int, int) = Gpu_surfaceRoom;
+	bool (*room)(int, int, bool) = Gpu_surfaceRoom;
 	Gpu_surfaceRoom = only_small;
 	BitmapData *tight = pieces_shown(700, 200, false, &b);
 	Gpu_surfaceRoom = room;
@@ -1961,6 +2069,173 @@ static int gpu_filter_worst(const BitmapData *got, const BitmapData *want, int *
 	}
 	if (diffPixels != NULL) { *diffPixels = diff; }
 	return worst;
+}
+
+/* 2026-12-25, Waterlollies: the parts of a blur are drawn with weights of 1/255, and 0.1 + 0.8 + 0.1 came to 256 of them: a canvas blurred
+   again and again grew brighter (23 % after 60 blurs, Azahar). The weights as the console rounds them (C2D_Color32f) are looked at in the
+   commands of one blur, across and down: each pass must add up to 255 */
+static int check_gfx_blur_weights(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	const bool wasFilters = Gpu_surfaceFilters;
+	Gpu_surfaceFilters = true;
+	int bad = 0, looked = 0;
+	for (int b = 5; b <= 160; b++) { /* quarters of a pixel */
+		BitmapData *screen = BitmapData_new(64, 64, false, 0xFF000000u);
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		BitmapData *layer = Gpu_filterLayer(screen, 64, 64);
+		const int from = Gpu_list.count;
+		const bool done = layer != NULL && Gpu_filterBlur(layer, 64, 64, b / 4.0, 1, 1);
+		/* every piece that covers the middle column of the picture once */
+		int sum = 0;
+		for (int i = from; done && i < Gpu_list.count; i++) {
+			const GpuCmd *c = &Gpu_list.cmds[i];
+			if (c->blend == GPUBLEND_PLUS && c->tx <= 32 && c->tx + c->sw * c->a > 32) {
+				sum += (int)(c->tint[3] * 255.0f + 0.5f);
+			}
+		}
+		Gpu_recording = false;
+		looked += sum > 0;
+		if (sum > 0 && sum != 255) {
+			if (bad++ < 4) {
+				printf("a blur of %g: the weights come to %d of 255\n", b / 4.0, sum);
+			}
+		}
+	}
+	Gpu_surfaceFilters = wasFilters;
+	if (bad != 0 || looked < 120) {
+		printf("%d wrong, %d looked at\n", bad, looked);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* 2026-12-24, Waterlollies: a canvas of the stage's size blurred by a pixel every few frames (trails) came back to the CPU for it, 120 ms,
+   and went up again whole. It stays a surface and is blurred there in tiles, each with what lay round it before (gpu.c canvas_blur) */
+static int blurRoom; /* the largest filter surface there is room for, in pixels; 0: any */
+static bool blur_room(int w, int h, bool opaque)
+{
+	(void)opaque;
+	return blurRoom == 0 || w * h <= blurRoom || w * h > 512 * 128; /* (the canvas itself has its place) */
+}
+
+static int check_gfx_canvas_blur(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	/* room 2026-12-25: with too little video memory for three tiles of 512x128 it was the CPU's again, 300 ms (Azahar, 64 MB) */
+	static const struct { int w, h; Number bx, by; int q, tol; bool clear; int room; } K[] = {{720, 576, 1.25, 1.25, 1, 7, false, 128 * 64}, {720, 576, 1.25, 1.25, 1, 7, true, 256 * 64},
+		{720, 300, 4, 4, 2, 12, true, 256 * 128}, {720, 576, 1.25, 1.25, 1, 7, false}, {720, 300, 4, 4, 2, 12, true},
+		{530, 131, 0, 5, 1, 5, false}, {1000, 200, 6, 1, 1, 5, true}, {640, 480, 9, 9, 3, 22, false}}; /* (four blurs one after the other: each pass rounds; with weights the console can draw. Rounded one by one they were 13, 13, 3, 6 and 23 off) */
+	bool wasFilters = Gpu_surfaceFilters, wasAuto = Gpu_autoSurfaces;
+	Gpu_surfaceFilters = Gpu_autoSurfaces = true;
+	int bad = 0;
+	for (size_t k = 0; k < sizeof K / sizeof K[0]; k++) {
+		const int W = K[k].w, H = K[k].h;
+		blurRoom = K[k].room, Gpu_surfaceRoom = blur_room;
+		BitmapData *screen = BitmapData_new(W, H, false, 0xFF000000u), *pic = BitmapData_new(W, H, true, 0);
+		BitmapData_pixelsNow(screen);
+		uint32_t *px = BitmapData_pixelsNow(pic);
+		pic->solid = false;
+		for (int i = 0; i < W * H; i++) {
+			const int x = i % W, y = i / W;
+			px[i] = (x / 11 + y / 7) % 4 == 0 ? 0xFF000000u | (uint32_t)(x * 3 & 255) << 16 | (uint32_t)(y * 5 & 255) << 8 | (uint32_t)((x ^ y) & 255) : 0;
+		}
+		BitmapData *c = BitmapData_new(W, H, K[k].clear, K[k].clear ? 0 : 0xFF406080u), *cpu = BitmapData_new(W, H, K[k].clear, K[k].clear ? 0 : 0xFF406080u);
+		BitmapData_pixelsNow(c), BitmapData_pixelsNow(cpu);
+		Gpu_stageBitmap(c);
+		Rectangle all = Rectangle_new(0, 0, W, H);
+		Point origin = Point_new(0, 0);
+		int surface = 0, far = 0, early = 0;
+		for (int f = 1; f <= 12; f++) {
+			Gpu_recording = false;
+			BitmapData_copyPixels(cpu, pic, all, origin, true);
+			if (f % 3 == 0) {
+				FilterNative_blur(cpu, cpu, all, origin, K[k].bx, K[k].by, K[k].q);
+			}
+			Gpu_beginFrame(screen);
+			Gpu_recording = true;
+			const uint32_t played = Gpu_playedNow;
+			BitmapData_copyPixels(c, pic, all, origin, true);
+			if (f % 3 == 0) {
+				FilterNative_blur(c, c, all, origin, K[k].bx, K[k].by, K[k].q);
+			}
+			early += f > 4 ? (int)(Gpu_playedNow - played) : 0;
+			surface += f > 4 && c->gpuSurface;
+			Matrix one = {1, 0, 0, 1, 0, 0};
+			BitmapData_fillRect(screen, all, 0xFF000000u);
+			BitmapData_draw(screen, c, &one, NULL, NULL, NULL, false);
+			Gpu_recording = false;
+			Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+			BitmapData *want = BitmapData_new(W, H, false, 0xFF000000u);
+			BitmapData_draw(want, cpu, &one, NULL, NULL, NULL, false);
+			const int d = f > 4 ? gpu_filter_worst(screen, want, NULL) : 0;
+			far = d > far ? d : far;
+			BitmapData_dispose(want);
+		}
+		const bool ok = surface == 8 && early == 0 && far <= K[k].tol;
+		printf("%dx%d blur %g,%g x%d room %d: a surface in %d of 8 frames, played early %d, most off by %d%s\n", W, H, (double)K[k].bx, (double)K[k].by, K[k].q, K[k].room,
+			surface, early, far, ok ? "" : "  <-- BAD");
+		bad += !ok;
+		BitmapData_dispose(c), BitmapData_dispose(cpu), BitmapData_dispose(pic), BitmapData_dispose(screen);
+	}
+	Gpu_surfaceRoom = NULL;
+	Gpu_surfaceFilters = wasFilters, Gpu_autoSurfaces = wasAuto;
+	if (bad != 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* 2026-12-25, Waterlollies: a scene that fades in one colour had a white copy of each of its pictures, 29 of 256 KB each in one frame, and as
+   many textures: a hundred pictures were not drawn for want of memory (Azahar, 64 MB). A large one is drawn from its own texture,
+   the colour as the command's offset (BitmapData_draw); small ones keep the copy, which lets them share a batch */
+static int check_gfx_one_colour(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	static const struct { int side; Number r, g, b, a, more; const char *blend; bool copy; } K[] = {{256, 20, 90, 160, 1, 0, NULL, false}, {256, 0, 0, 0, 0.5, 0, NULL, false},
+		{200, 255, 255, 255, 0.25, 1, "normal", false}, {256, 40, 30, 20, 1, 0, "add", false}, {32, 20, 90, 160, 1, 0, NULL, true}};
+	int bad = 0;
+	for (size_t k = 0; k < sizeof K / sizeof K[0]; k++) {
+		const int S = K[k].side;
+		BitmapData *screen = BitmapData_new(300, 300, false, 0xFF000000u), *want = BitmapData_new(300, 300, false, 0xFF000000u), *pic = BitmapData_new(S, S, true, 0);
+		BitmapData_pixelsNow(screen), BitmapData_pixelsNow(want);
+		uint32_t *px = BitmapData_pixelsNow(pic);
+		pic->solid = false;
+		for (int i = 0; i < S * S; i++) {
+			const int x = i % S, y = i / S;
+			px[i] = (x / 9 + y / 5) % 3 == 0 ? 0 : (uint32_t)(y % 7 == 0 ? 128 : 255) << 24 | (uint32_t)(x * 3 & 255) << 16 | (uint32_t)(y * 5 & 255) << 8 | 77u;
+		}
+		const ColorTransform ct = ColorTransform_new(0, 0, 0, K[k].a, K[k].r, K[k].g, K[k].b, K[k].more), same = ColorTransform_new(0, 0, 0, K[k].a, K[k].r, K[k].g, K[k].b, 0);
+		Matrix at = {1, 0, 0, 1, 12, 7};
+		const Rectangle all = Rectangle_new(0, 0, 300, 300);
+		BitmapData_fillRect(want, all, 0xFF406080u);
+		BitmapData_draw(want, pic, &at, &same, K[k].blend, NULL, false);
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		BitmapData_fillRect(screen, all, 0xFF406080u);
+		BitmapData_draw(screen, pic, &at, &ct, K[k].blend, NULL, false);
+		Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+		const int off = gpu_filter_worst(screen, want, NULL);
+		const bool ok = off <= 2 && (pic->whiteMask != NULL) == K[k].copy;
+		printf("%dx%d in %g,%g,%g * %g %s: a copy %d, most off by %d%s\n", S, S, (double)K[k].r, (double)K[k].g, (double)K[k].b, (double)K[k].a,
+			K[k].blend != NULL ? K[k].blend : "-", pic->whiteMask != NULL, off, ok ? "" : "  <-- BAD");
+		bad += !ok;
+	}
+	if (bad != 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
 }
 
 static int check_gfx_filter_gpu(int argc, char **argv)

@@ -902,6 +902,7 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 	s->usedMs = osGetTime();
 	vo->streamed = s->data == NULL;
 	if (vo->streamed) {
+		vo->endMs = s->usedMs; /* (the room made for its last buffers is not its first ones: giveOne_now) */
 		for (int i = 0; i < 2; i++)
 			for (uint32_t c = 0; c < s->channels; c++)
 				if (vo->buf[i][c] == NULL && (vo->buf[i][c] = Gpu3ds_linearAlloc(BUF_BYTES)) == NULL) {

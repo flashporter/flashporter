@@ -77,6 +77,24 @@ static inline uint32_t TileTexels_mean(uint32_t p0, uint32_t p1, uint32_t p2, ui
 	return ((a + 2) / 4) << 24 | ((r + a / 2) / a) << 16 | ((g + a / 2) / a) << 8 | (b + a / 2) / a;
 }
 
+/* HOW OFTEN A PICTURE CAN BE HALVED and still have a texel for each pixel of the screen it is shown on: 0, 1 or 2 times. a..d: its matrix,
+   scale: the screen's. The camera of Prowlies makes pictures 2.3 times as large as the stage, on a screen half the stage: 98 tiles of
+   256 x 256 at a fifth of their size. At half their size they were 6.3 MB, had no room together and were made again in every frame,
+   400 ms (Azahar, 64 MB, 2026-12-25) */
+static inline int TileTexels_folds(float a, float b, float c, float d, float scale)
+{
+	const float across = (a * a + b * b) * scale * scale, down = (c * c + d * d) * scale * scale, most = across > down ? across : down;
+	return most <= 0.0625f ? 2 : most <= 0.25f ? 1 : 0;
+}
+
+/* WHICH TEXTURE GOES WHEN THERE IS NO ROOM: the one not used for the longest time. Of those the last frame drew, all wanted again in this
+   one, the one it drew last: that is needed latest. The first in turn went before, then the next was missing, and so on: all of them
+   were made again in every frame for want of room for one. ages in frames, turns: the order of the drawing */
+static inline bool TileTexels_goesFirst(uint32_t age, uint32_t turn, uint32_t otherAge, uint32_t otherTurn)
+{
+	return age != otherAge ? age > otherAge : age < 2 && turn > otherTurn;
+}
+
 /* THE SAME TEXTURE AT HALF ITS WIDTH AND HEIGHT, in place: w x h of its tiles are filled, tilesWide lie in a row (more than one).
    Four texels that follow each other in a tile are a square of 2 x 2 (Morton order), so a tile becomes sixteen texels in a row, and
    four tiles one. The colours are multiplied by the alpha already: the plain mean. What lies beside the filled ones
@@ -109,11 +127,15 @@ enum { TILETEXELS_FULL, TILETEXELS_ALPHA, TILETEXELS_GREY, TILETEXELS_COVERED, T
 /* the smallest kind that can hold these tiles (w x h of them in a texture tilesWide wide) */
 static inline int TileTexels_kind(const uint32_t *texels, size_t tilesWide, int w, int h)
 {
-	uint32_t any = 0, all = 0xFFFFFFFFu, colours = 0;
+	uint32_t any = 0, all = 0xFFFFFFFFu, colours = 0, last = texels[0] + 1; /* (a texel like the one before says nothing new) */
 	for (int y = 0; y < h; y++) {
 		const uint32_t *t = texels + (size_t)y * tilesWide * 64;
 		for (int i = 0; i < w * 64; i++) {
 			uint32_t v = t[i];
+			if (v == last) {
+				continue;
+			}
+			last = v;
 			any |= v, all &= v;
 			colours |= (v ^ v << 8) & 0xFFFF0000u; /* red and green, green and blue */
 		}
@@ -146,7 +168,22 @@ static inline void TileTexels_pack(void *to, const uint32_t *from, size_t tiles,
 	static const uint8_t spread[16] = {0, 8, 12, 4, 2, 10, 14, 6, 3, 11, 15, 7, 1, 9, 13, 5};
 	uint8_t *a = to;
 	uint16_t *d = to;
+	size_t same = 0; /* the texels from here on that need no look: 16 of one colour are what the 16 of that colour before them became */
+	const size_t bytes = (size_t)TileTexels_bytes(kind) * 16;
 	for (size_t i = 0; i < tiles * 64; i++) {
+		if ((i & 15) == 0) {
+			const uint32_t one = from[i];
+			uint32_t other = 0;
+			for (int k = 1; k < 16; k++) {
+				other |= from[i + (size_t)k] ^ one;
+			}
+			if (other == 0 && same != 0 && from[i - 1] == one) {
+				memcpy(a + i / 16 * bytes, a + (i / 16 - 1) * bytes, bytes);
+				i += 15;
+				continue;
+			}
+			same = other == 0;
+		}
 		uint32_t v = from[i], r = v >> 24, g = (v >> 16) & 255, b = (v >> 8) & 255, alpha = v & 255, s = spread[i & 15];
 		switch (kind) {
 		case TILETEXELS_ALPHA:
@@ -232,6 +269,16 @@ static inline int TileSide_best(const TileSide *l)
 		}
 	}
 	return tileSides[best];
+}
+
+/* does the 8x8 tile whose first pixel is (tx, ty) of a picture of w x h show a pixel of box (x0, y0, x1, y1)? A tile that reaches past
+   the picture repeats its edge (platform/3ds/gpu.c sparse_fill). Only such tiles of a square are written again: a square of 256x256 is
+   256 KB, and a few dots that fly over four of them were 1 MB and 37 ms a frame (Waterlollies, Azahar, 2026-12-25; test @tiles_touched) */
+static inline bool TileTexels_shows(const int32_t box[4], int tx, int ty, int w, int h)
+{
+	const int left = tx < 0 ? 0 : tx < w ? tx : w - 1, right = tx + 7 < 0 ? 0 : tx + 7 < w ? tx + 7 : w - 1;
+	const int top = ty < 0 ? 0 : ty < h ? ty : h - 1, low = ty + 7 < 0 ? 0 : ty + 7 < h ? ty + 7 : h - 1;
+	return box[0] <= right && box[2] > left && box[1] <= low && box[3] > top;
 }
 
 #endif
