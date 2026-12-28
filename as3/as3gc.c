@@ -905,6 +905,8 @@ static void pool_init(void)
 /* No chunk could be had although the memory was collected for one: until the pool grows again its blocks go into malloc's holes one by one
    (as3_gc_alloc), without another collection for each */
 static bool poolDry;
+static bool poolLastDry;
+static size_t poolLastDryAt;
 static size_t holesLeft; /* ... so many bytes of them: some of the free memory stays for the collector's own lists and for larger blocks */
 #define HOLES_KEEP_KB 3072u
 static bool holes_open(void)
@@ -913,10 +915,59 @@ static bool holes_open(void)
 	holesLeft = kb > HOLES_KEEP_KB ? (size_t)(kb - HOLES_KEEP_KB) * 1024u : 0;
 	return poolDry = holesLeft > 0;
 }
-/* a new chunk of class `cls`, its slots on the free list (the nursery's when `nursery`) */
-static bool pool_grow(int cls, bool nursery)
+static char *spare_take(size_t bytes, size_t back, bool last, size_t least);
+static void *aligned_chunk_spare(void)
 {
-	char *data = as3_gc_failPool ? NULL : aligned_chunk();
+	if (as3_gc_failPool || as3_gc_spare_alloc == NULL) {
+		return NULL;
+	}
+	if (superCount == superCap) {
+		uint32_t cap = superCap ? superCap * 2 : 16;
+		Super *grown = realloc(supers, cap * sizeof *grown);
+		if (grown == NULL) {
+			return NULL;
+		}
+		supers = grown, superCap = cap;
+	}
+	uint32_t count = 4; /* 64 KB (< LINEAR_SMALL_BLOCK so linear keeps its 2 MB GPU reserve) */
+	char *base = NULL;
+	while (count >= 1) {
+		char *p = spare_take(CHUNK_BYTES * count, 0, false, 0);
+		if (p != NULL) {
+			if (((uintptr_t)p & (CHUNK_BYTES - 1u)) == 0) {
+				base = p;
+				break;
+			}
+			spare_put(p);
+			return NULL;
+		}
+		if (count == 1) {
+			break;
+		}
+		count /= 2;
+	}
+	if (base == NULL) {
+		return NULL;
+	}
+	const uint32_t all = (1u << count) - 1u;
+	supers[superCount].base = base;
+	supers[superCount].all = all;
+	supers[superCount].count = count;
+	supers[superCount].tail = false;
+	supers[superCount].freeMask = all & ~1u;
+	superCount++;
+	if ((uintptr_t)base < poolLo) {
+		poolLo = (uintptr_t)base;
+	}
+	if ((uintptr_t)base + SUPER_SIZE(supers[superCount - 1]) > poolHi) {
+		poolHi = (uintptr_t)base + SUPER_SIZE(supers[superCount - 1]);
+	}
+	pool_range_grew();
+	return base;
+}
+
+static bool pool_grow_data(int cls, bool nursery, char *data)
+{
 	if (data == NULL) {
 		return false;
 	}
@@ -965,7 +1016,14 @@ static bool pool_grow(int cls, bool nursery)
 	}
 	as3_gc_poolFreeBytes += (size_t)c->slots * c->slot;
 	poolDry = false;
+	poolLastDry = false;
 	return true;
+}
+
+/* a new chunk of class `cls`, its slots on the free list (the nursery's when `nursery`) */
+static bool pool_grow(int cls, bool nursery)
+{
+	return pool_grow_data(cls, nursery, as3_gc_failPool ? NULL : aligned_chunk());
 }
 
 /* a zeroed small block of `size` bytes (payload), or NULL when no chunk could be made */
@@ -1940,6 +1998,9 @@ static const int lastSteps[] = {3, 0, 2, 2, 2, 1, 4, 4, 4, 4, 4, 4}; /* (4: the 
    first, without a collection before it (@gc_last_again). Battle Panic packed one picture ten thousand times in a frame of 115 s (Azahar,
    64 MB, 2026-12-24) */
 #define STEPS_WINDOW ((size_t)4 << 20)
+#define DRY_FOR ((size_t)1 << 20)
+static bool step4Dry;
+static size_t step4DryAt;
 static bool steps_again(void)
 {
 	static size_t windowAt;
@@ -1948,13 +2009,26 @@ static bool steps_again(void)
 		windowAt = as3_allocated;
 		times = 0;
 	}
-	return ++times > 3 && last_room_made(4);
+	if (++times <= 3) {
+		return false;
+	}
+	if (step4Dry) {
+		if (as3_allocated - step4DryAt < DRY_FOR) {
+			return false;
+		}
+		step4Dry = false;
+	}
+	if (last_room_made(4)) {
+		return true;
+	}
+	step4Dry = true;
+	step4DryAt = as3_allocated;
+	return false;
 }
 
 /* THE ROUND FOUND NOTHING: a collection and all the steps, and the block went where the last ones go (spare_take). Until a megabyte more is
    made the next blocks go there at once: Battle Panic collected for each of its pictures of 25 KB, "0 KB made, 1 KB freed", 140 ms every
    time, 77 s in one frame (Azahar, 64 MB, 2026-12-25, @gc_dry) */
-#define DRY_FOR ((size_t)1 << 20)
 static bool roundDry;
 static size_t roundDryAt;
 static char *last_place(size_t bytes, bool found)
@@ -1996,11 +2070,19 @@ static char *hole_for(size_t size)
 static GcHeader *pool_last(size_t size, bool young, char **alone)
 {
 	GcHeader *s = NULL;
+	bool step4Empty = false;
 	for (size_t k = 0; s == NULL && *alone == NULL && k < sizeof lastSteps / sizeof *lastSteps; k++) {
-		if (!last_room_made(lastSteps[k])) {
+		int step = lastSteps[k];
+		if (step == 4 && step4Empty) {
 			continue;
 		}
-		if (lastSteps[k] == 4) { /* (their blocks went back at once) */
+		if (!last_room_made(step)) {
+			if (step == 4) {
+				step4Empty = true;
+			}
+			continue;
+		}
+		if (step == 4) { /* (their blocks went back at once) */
 			give_back_all();
 			if ((s = pool_alloc(size, young && as3_gc_remembering)) != NULL) {
 				break;
@@ -2014,8 +2096,20 @@ static GcHeader *pool_last(size_t size, bool young, char **alone)
 			*alone = hole_for(size);
 		}
 	}
-	if (s == NULL && *alone == NULL && (*alone = big_calloc(BIGX + HDR + size + TAIL)) == NULL) { /* (the last bytes, whatever they were kept for) */
-		out_of_memory(size);
+	if (s == NULL && *alone == NULL) {
+		pool_init();
+		int cls = classOf8[(HDR + size + 7) / 8];
+		if (pool_grow_data(cls, false, aligned_chunk_spare())) {
+			s = pool_alloc(size, false);
+		}
+	}
+	if (s == NULL && *alone == NULL) {
+		*alone = big_calloc(BIGX + HDR + size + TAIL); /* (the last bytes, whatever they were kept for) */
+		if (*alone == NULL) {
+			out_of_memory(size);
+		}
+		poolLastDry = true;
+		poolLastDryAt = as3_allocated;
 	}
 	return s;
 }
@@ -2045,6 +2139,13 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		}
 		if (s == NULL && (poolDry || tryOnly) && (base = hole_for(size)) == NULL && tryOnly) {
 			return NULL;
+		}
+		if (s == NULL && base == NULL && poolLastDry) {
+			if (as3_allocated - poolLastDryAt < (256u << 10)) {
+				base = blockCount < blockCap || blocks_room(false) ? big_calloc(BIGX + HDR + size + TAIL) : NULL;
+			} else {
+				poolLastDry = false;
+			}
 		}
 		if (s == NULL && base == NULL && steps_again()) {
 			give_back_all();
@@ -2222,12 +2323,19 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 			give_back_all();
 			base = big_room(bytes);
 		}
+		bool step4Empty = false;
 		for (size_t k = 0; base == NULL && k < sizeof lastSteps / sizeof *lastSteps; k++) {
 			int step = lastSteps[k];
 			if (step == 4 && (base = last_place(bytes, true)) != NULL) { /* (nothing to write for a block that has room there) */
 				break;
 			}
+			if (step == 4 && step4Empty) {
+				continue;
+			}
 			if (!last_room_made(step)) {
+				if (step == 4) {
+					step4Empty = true;
+				}
 				continue;
 			}
 			if (step == 4) {

@@ -80,7 +80,7 @@ u32 __stacksize__ = 1024 * 1024;
    the pictures are packed every game has 38 MB of heap or more, and Fear Less!, whose sheets take 10 MB of textures,
    had 1.8 MB of linear memory: 24 (22 games played for 5000 frames, 2026-12-03). */
 #ifndef PORT_LINEAR_HEAP_KB /* PORT_CFLAGS=-DPORT_LINEAR_HEAP_KB=4096: a small one, to test what happens when it is full (gpu.c linear_give) */
-#define PORT_LINEAR_HEAP_KB (24 * 1024)
+#define PORT_LINEAR_HEAP_KB (32 * 1024)
 #endif
 u32 __ctru_linear_heap_size = PORT_LINEAR_HEAP_KB * 1024;
 
@@ -475,7 +475,8 @@ static void *huge_alloc(size_t bytes, size_t back, bool last)
 {
 	if (!last) {
 		size_t left = bytes < LINEAR_SMALL_BLOCK ? LINEAR_LEFT_SMALL : LINEAR_LEFT_MIN;
-		void *early = linearSpaceFree() + back >= bytes + left ? linearAlloc(bytes) : NULL;
+		size_t align = (bytes >= 16384u && (bytes & 16383u) == 0) ? 16384u : 128u;
+		void *early = linearSpaceFree() + back >= bytes + left ? linearMemAlign(bytes, align) : NULL;
 		HUGE_MADE(early);
 		return early;
 	}
