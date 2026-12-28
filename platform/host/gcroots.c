@@ -65,9 +65,15 @@ void host_gc_roots(void)
 }
 #else
 extern char __data_start[], _end[];
+#ifdef __ELF__
+extern char __start_as3plain[], __stop_as3plain[]; /* as3/plain.h (the linker makes these names for a section called as3plain) */
+#endif
 
 void host_gc_roots(void)
 {
 	as3_gc_add_root(__data_start, (size_t)(_end - __data_start));
+#ifdef __ELF__
+	as3_gc_skip_root(__start_as3plain, (size_t)(__stop_as3plain - __start_as3plain)); /* (it lies between them) */
+#endif
 }
 #endif

@@ -8,7 +8,8 @@
  * for ever in the games that have none. These lie in a section of their own that the collector never sees, from the start.
  *
  * Only for zero-filled tables. A pointer to a block kept in one does not keep the block alive: the block is freed under it. The PC
- * builds leave them out as well (MSVC), so that the tests see such a mistake. tools/port.py names large tables that are still read.
+ * builds leave them out as well (MSVC, and gcc and clang on Linux), so that the tests see such a mistake. tools/port.py names large
+ * tables that are still read.
  */
 #ifndef FLASHPORTER_PLAIN_H
 #define FLASHPORTER_PLAIN_H
@@ -19,6 +20,8 @@
 #elif defined(_MSC_VER) && !defined(__clang__)
 #pragma section("as3plain", read, write)
 #define AS3_PLAIN __declspec(allocate("as3plain"))
+#elif defined(__ELF__) /* Linux: platform/host/gcroots.c leaves the section out. (The program's file holds its zeros) */
+#define AS3_PLAIN __attribute__((section("as3plain")))
 #else
 #define AS3_PLAIN
 #endif
