@@ -40,6 +40,23 @@
 #include "../3ds/plays.h"
 #include "../common/playlog.h"
 
+typedef struct {
+	u64 total, peak;
+	uint32_t count, over;
+	uint32_t drawFrame, uploadKB, commands, gameFrame;
+} RenderBudget;
+
+static void render_report(FILE *out, RenderBudget *b)
+{
+	if (b->count != 0) {
+		fprintf(out, "   render budget: %lu of %lu over 8 ms, total %.2f ms max %.2f ms"
+			" at draw frame %lu upload %lu KB commands %lu, game frame %lu\n", (unsigned long)b->over,
+			(unsigned long)b->count, b->total * (1000.0 / SYSCLOCK_ARM11), b->peak * (1000.0 / SYSCLOCK_ARM11),
+			(unsigned long)b->drawFrame, (unsigned long)b->uploadKB, (unsigned long)b->commands, (unsigned long)b->gameFrame);
+		memset(b, 0, sizeof *b);
+	}
+}
+
 /* a speed line in runtime.log every this many Flash frames: 60 under a test script; every 600 when a person plays (its
    ~10 lines of numbers are ~1 ms of one frame), with the drawing profile in every 150th frame instead of every 30th.
    The slow frames have their line either way */
@@ -127,6 +144,7 @@ static FILE *rlog;
    of memory in Mare Carelina, reached only by playing, 2026-11-22). */
 static FILE *recFile;
 static uint32_t gameFrame; /* the frame that runs (problem) */
+#include "platform/common/framepace.h"
 static uint32_t slowFrames, slowLongest; /* of the whole play (the log's last line) */
 
 /* something went wrong: in runtime.log, and with the recorded play */
@@ -760,6 +778,21 @@ static const char *state_text(void)
 	return text;
 }
 
+/* Batching keeps per-frame logging and disk writes out of playback.
+   Frame numbers refer to the newly submitted frame, starting at zero. */
+static void pace_report(FILE *log, FramePace *p, uint32_t frames)
+{
+	if (log && p->count) {
+		char text[FRAME_PACE_SAMPLES * 12 + 1];
+		int at = 0;
+		for (unsigned i = 0; i < p->count; i++) {
+			at += snprintf(text + at, sizeof text - (size_t)at, " %lu", (unsigned long)p->ms[i]);
+		}
+		fprintf(log, "   flash intervals from %lu ms:%s\n", (unsigned long)(frames - p->count), text);
+	}
+	p->count = 0;
+}
+
 static u64 end_frame(u32 begunAt)
 {
 	(void)begunAt;
@@ -1068,9 +1101,12 @@ int main(void)
 	   Infectonator's 89 pictures took 380 s, and its play read as 68 % of the speed (Azahar, 2026-12-23) */
 	u64 dumpMs = 0;
 	uint32_t dumpedFrame = 0xffffffffu;
+	FramePace pace = {0};
+	bool paceInterrupted = false;
 	bool recorded = false; /* GPU path: a frame was recorded and not played yet */
 	u64 playSum = 0;
 	u64 lastPlayMs = 0; /* the GPU play of the last loop (slow frame lines) */
+	RenderBudget budget = {0};
 	u64 playPart[4] = {0}; /* gpu play: prepare, wait (C3D_FrameBegin), render (uploads + commands), present + end */
 	u64 beginWait = 0, screenWait = 0; /* the two waits in "wait": for the GPU's last frame (C3D_FrameBegin), for the screen */
 	double gpuDrawSum = 0, gpuDrawMax = 0; /* the GPU's own time per frame (citro3d C3D_GetDrawingTime: from the queue's start to its end) */
@@ -1081,6 +1117,7 @@ int main(void)
 		aheadTick();
 		if (appWasAway && !autotest) {
 			appWasAway = false;
+			paceInterrupted = true;
 			Gpu_sceneForget();
 			u64 wake = osGetTime();
 			As3_dateStart = (int64_t)(wake - 2208988800000ULL) - As3_fixedClockMs; /* the time of day went on */
@@ -1108,6 +1145,7 @@ int main(void)
 			Screen3ds_dump(GFX_BOTTOM, GFX_LEFT, path);
 			dumpPendingSet = false;
 			dumpMs = osGetTime() - dumpStart;
+			paceInterrupted = true;
 			statStart += dumpMs;
 			dumpedFrame = frames; /* the frame made now: the card is still writing, and its first file or sound waits for it */
 		}
@@ -1246,6 +1284,7 @@ int main(void)
 				}
 				if (scripted.away) { /* a recorded play: the HOME menu was open here */
 					scripted.away = false;
+					paceInterrupted = true;
 					As3_dateStart = Script_date - As3_fixedClockMs;
 					Flash_active(false);
 					Flash_active(true);
@@ -1410,8 +1449,8 @@ int main(void)
 				   30 fps Flixel's elapsed is cut at maxElapsed: the game slows down), with where the time went:
 				   the safe point (collection steps, packing), the game itself, the GPU's play of the last one.
 				   The 60-frame lines only show a window's longest game part (2026-11-26: Snailiad slowed down
-				   while jumping and falling, and the window lines could not say which frames). At most 6 a
-				   window. */
+				   while jumping and falling, and the window lines could not say which frames). After 20 lines in one
+				   window keep only stalls of at least 100 ms. */
 				/* (the line is written at the next frame, when the whole time of this one is known: its safe
 				   point and game parts are kept, its GPU play is lastPlayMs then) */
 				static u64 lastStart, lastSafe, lastGame;
@@ -1437,7 +1476,7 @@ int main(void)
 						slowLongest = (uint32_t)took;
 					}
 				}
-				if (took >= 34 && slowLines < 20 && rlog != NULL && lastFrame > 2) {
+				if (FramePace_detail(took, slowLines) && rlog != NULL && lastFrame > 2) {
 					slowLines++;
 					fprintf(rlog, "   slow frame %lu: %llu ms; safe point %llu, game %llu, gpu play %llu ms; %lu commands; upload %lu KB; made %lu KB; %s%s%s\n",
 						lastFrame, (unsigned long long)took, (unsigned long long)lastSafe, (unsigned long long)lastGame,
@@ -1492,8 +1531,9 @@ int main(void)
 				gameSum += t1 - t0;
 			}
 			renderSum += t2 - t1;
-			if (t1 - t0 > gameMax && frames != dumpedFrame) {
+			if ((t1 - t0 > gameMax || frames % STAT_FRAMES == 0) && frames != dumpedFrame) {
 				gameMax = t1 - t0;
+				budget.gameFrame = frames;
 			}
 			frames++;
 			if (frames % STAT_FRAMES == 0 && rlog != NULL) {
@@ -1580,6 +1620,7 @@ int main(void)
 				Gpu3ds_restartWaitTicks = 0;
 				Gpu3ds_targetSwitches = 0;
 				playSum = playUpload = 0;
+				render_report(rlog, &budget);
 				memset(playPart, 0, sizeof playPart);
 				/* the drawing calls inside "game" (flash.h FLASH_PROF): fill copy draw colour filter noise shape */
 				fprintf(rlog, "   drawing ms/frame: fill %.1f copy %.1f draw %.1f colour %.1f filter %.1f noise %.1f shape %.1f\n",
@@ -1649,7 +1690,22 @@ int main(void)
 			begunAt = C3D_FrameCounter(0);
 			u64 p2 = osGetTime();
 			if (recorded) {
+				/* Count only a newly recorded list. Repeating the previous screen
+				   while waiting for a Flash tick must not lower the mean. */
+				u64 startDraw = svcGetSystemTick();
 				Gpu3ds_render(&Gpu_list, true, Flash_bottomView()); /* the game's own lower screen, if any */
+				u64 ticks = svcGetSystemTick() - startDraw;
+				budget.count++;
+				budget.over += ticks > (u64)SYSCLOCK_ARM11 * 8 / 1000;
+				budget.total += ticks;
+				if (ticks > budget.peak) {
+					budget.peak = ticks;
+					/* frames was advanced before rendering. Use the same zero-based
+					   frame as the input script and the slow frame lines. */
+					budget.drawFrame = frames - 1;
+					budget.uploadKB = Gpu3ds_uploadedBytes / 1024;
+					budget.commands = (uint32_t)Gpu_list.count;
+				}
 				playUpload += Gpu3ds_uploadedBytes;
 			}
 			recorded = false;
@@ -1698,6 +1754,15 @@ int main(void)
 		end_frame(begunAt);
 		}
 
+		/* Measure when a new frame is submitted, not when its CPU work
+		   starts. Ignore repeated presents while waiting for a Flash tick. */
+		if (run && rlog) {
+			FramePace_add(&pace, osGetTime(), paceInterrupted);
+			paceInterrupted = false;
+			if (pace.count == FRAME_PACE_SAMPLES) {
+				pace_report(rlog, &pace, frames);
+			}
+		}
 		if (run && dumpEvery && frames >= 1 && frames - 1 >= dumpFrom && frames - 1 <= dumpTo &&
 			(frames - 1 - dumpFrom) % dumpEvery == 0) {
 			dumpPending = frames - 1;
@@ -1728,6 +1793,7 @@ int main(void)
 				if (Script_checks > 0) { /* (before the line the PC tools wait for) */
 					fprintf(rlog, "replay: %lu of %lu checks different\n", (unsigned long)Script_differs, (unsigned long)Script_checks);
 				}
+				pace_report(rlog, &pace, frames);
 				as3_gc_big_holders(UINT32_MAX); /* whose the large blocks are */
 				fprintf(rlog, "FROZEN at frame %lu (screens written)\n", (unsigned long)frames);
 				fflush(rlog);
@@ -1737,6 +1803,8 @@ int main(void)
 
 	NativeFile_settle();
 	if (rlog != NULL) {
+		pace_report(rlog, &pace, frames);
+		render_report(rlog, &budget);
 		fprintf(rlog, "the game was left at frame %lu: %lu frames of 34 ms or more, the longest %lu ms\n", (unsigned long)frames,
 			(unsigned long)slowFrames, (unsigned long)slowLongest);
 	}

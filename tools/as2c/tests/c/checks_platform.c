@@ -1,5 +1,40 @@
 /* @ checks: platform/common and platform/3ds pieces that run on the PC. Each is `run_tests.py @name`; its return value is the program's exit code. */
 
+#include "platform/common/framepace.h"
+
+/* End-to-end gaps between new Flash frames, including the last stall of
+   a busy window and the first frame after a window has been flushed. */
+static int check_frame_pace(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	/* Ordinary 34-50 ms frames can use up the log quota before a cut. */
+	if (FramePace_detail(33, 0) || !FramePace_detail(34, 19) ||
+		FramePace_detail(50, 20) || !FramePace_detail(100, 20) ||
+		!FramePace_detail(253, 59)) {
+		return 3;
+	}
+	FramePace p = {0};
+	uint64_t now = 1000;
+	for (unsigned i = 0; i < 60; i++) {
+		now += i == 59 ? 345 : 40;
+		FramePace_add(&p, now, false);
+	}
+	if (p.count != 60 || p.ms[0] != 0 || p.ms[20] != 40 || p.ms[59] != 345) {
+		return 1;
+	}
+	p.count = 0;
+	FramePace_add(&p, now + 170, false);
+	FramePace_add(&p, now + 2170, true);
+	FramePace_add(&p, now + 2210, false);
+	FramePace_add(&p, 4, false);
+	FramePace_add(&p, 45, false);
+	if (p.count != 5 || p.ms[0] != 170 || p.ms[1] != 0 || p.ms[2] != 40 || p.ms[3] != 0 || p.ms[4] != 41) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @pen */
 static int check_pen(int argc, char **argv)
 {

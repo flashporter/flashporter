@@ -30,6 +30,111 @@ def window(frame, state, fps, game, gpu, free=40000, lowest=18000, new=False):
         "new " if new else "", state, frame, fps, game, int(game * 3), gpu, free, lowest)
 
 
+class FrameIntervals(unittest.TestCase):
+    lines = ("   flash intervals from 0 ms: 0 40 99 100\n"
+             "   flash intervals from 4 ms: 210 40 120\n")
+
+    def test_intervals_cover_late_stalls_and_cross_block_runs(self):
+        capped = "   slow frame 1: 40 ms; safe point 1, game 4, gpu play 35 ms\n" * 20
+        log = runtime_log.parse(capped + self.lines)
+        p = runtime_log.summary(log)["intervals"]
+        self.assertEqual((p["count"], p["at_least_100"], p["at_least_200"]), (6, 3, 1))
+        self.assertEqual((p["peak_ms"], p["peak_frame"], p["longest_run"]), (210, 4, 2))
+        self.assertFalse(runtime_log.gap_issues(log, 6, 211))
+        self.assertTrue(runtime_log.gap_issues(log, 6, 210))
+
+    def test_missing_intervals_cannot_pass_as_smooth(self):
+        for text in ("", self.lines * 2, self.lines.replace("from 4", "from 5"),
+                     self.lines.replace("210", "0"), self.lines.replace("120", ""),
+                     self.lines.replace("40 99", "40 x"), self.lines.replace("from 0", "from 1")):
+            with self.subTest(text=text):
+                self.assertTrue(runtime_log.gap_issues(runtime_log.parse(text), 6, 1000))
+        self.assertIsNone(runtime_log.summary(runtime_log.parse(""))["intervals"])
+
+    def test_interrupted_gap_breaks_a_run(self):
+        log = runtime_log.parse(self.lines.replace("210", "0"))
+        p = runtime_log.summary(log)["intervals"]
+        self.assertEqual((p["excluded"], p["count"], p["longest_run"]), (1, 5, 1))
+
+
+class PeakGuard(unittest.TestCase):
+    @staticmethod
+    def sample(frame=60, state="Film", over=1, peak=14, total=160, game=3):
+        return window(frame, state, 25, game, 16) + (
+            "   render budget: %d of 60 over 8 ms, total %.2f ms max %.2f ms\n" % (over, total, peak))
+
+    def test_absolute_budget_is_independent_of_averages(self):
+        first = self.sample(over=0, peak=8, game=2).replace("of 60", "of 59")
+        end = self.sample(120, over=0, peak=8, game=2)
+        self.assertEqual(runtime_log.budget_issues(runtime_log.parse(first + end), 120), [])
+        for bad in ("", first, first * 2, first + end.replace("of 60", "of 59"),
+                    first + end.replace("max 8.00", "max 8.01"), first + end.replace("0 of", "1 of"),
+                    first + end.replace("max 6 ", "max 9 "), first + end.replace("120 ", "180 ", 1)):
+            with self.subTest(log=bad):
+                self.assertTrue(runtime_log.budget_issues(runtime_log.parse(bad), 120))
+
+    def test_absolute_budget_command(self):
+        import contextlib
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "runtime.log"
+            args = ["summary", str(path), "--check-8ms", "60", "--json"]
+            for peak, expected in ((8, 0), (9, 1)):
+                path.write_text(self.sample(over=0, peak=peak, game=2).replace("of 60", "of 59"))
+                with contextlib.redirect_stdout(io.StringIO()) as text:
+                    self.assertEqual(runtime_log.main(args), expected)
+                self.assertEqual(bool(json.loads(text.getvalue())["budget_issues"]), bool(expected))
+
+    def test_peak_frames_are_independent_and_optional(self):
+        first = self.sample().rstrip() + " at draw frame 11 upload 345 KB commands 102, game frame 37\n"
+        log = runtime_log.parse(first + self.sample(120))
+        self.assertEqual(log["windows"][0].get("draw_frame"), 11)
+        self.assertEqual(log["windows"][0]["game_frame"], 37)
+        self.assertEqual(log["windows"][0]["peak_upload_kb"], 345)
+        self.assertEqual(log["windows"][0]["peak_commands"], 102)
+        self.assertNotIn("draw_frame", log["windows"][1])
+        self.assertEqual(log["draws"][0], log["draws"][1])
+
+    def test_faster_mean_cannot_hide_a_worse_peak(self):
+        before = runtime_log.parse(self.sample())
+        after = runtime_log.parse(self.sample(over=3, peak=25, total=120, game=4))
+        issues = runtime_log.peak_issues(before, after)
+        for metric in ("game_max", "render_max", "over_8ms"):
+            self.assertTrue(any(metric in msg for msg in issues), issues)
+
+    def test_another_scene_cannot_hide_a_new_stall(self):
+        before = runtime_log.parse(self.sample(peak=50) + self.sample(120))
+        after = runtime_log.parse(self.sample(peak=30) + self.sample(120, peak=15))
+        self.assertIn("120", " ".join(runtime_log.peak_issues(before, after)))
+        self.assertEqual([], runtime_log.peak_issues(after, after))
+
+    def test_incomplete_and_unmatched_samples_fail_closed(self):
+        raw = self.sample()
+        old = runtime_log.parse(raw)
+        for other in ("", window(60, "Film", 25, 3, 16), self.sample(120), self.sample(state="Other"),
+                      raw.replace("of 60 over", "of 59 over"), raw + raw, raw + "LINEAR MEMORY FULL: 1 KB\n"):
+            self.assertTrue(runtime_log.peak_issues(old, runtime_log.parse(other)), other)
+
+    def test_new_spills_and_fallbacks_cannot_pass_on_better_timings(self):
+        raw = self.sample()
+        for message in ("no room for a block: 32 pictures the program made went to the card (not: 8 in work)",
+                        "GPU: a 720x576 bitmap (13) is drawn on the CPU again (no GPU surface could be made)",
+                        "GPU: no video memory for a 256x256 canvas"):
+            before = runtime_log.parse(raw)
+            after = runtime_log.parse(self.sample(peak=11) + message + "\n")
+            self.assertTrue(runtime_log.peak_issues(before, after), message)
+            self.assertEqual(runtime_log.peak_issues(after, after), [])
+
+    def test_cli_rejects_regression_only_on_request(self):
+        import contextlib
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()):
+            paths = [Path(root) / name for name in ("old", "new")]
+            for path, peak in zip(paths, (10, 40)):
+                path.write_text(self.sample(peak=peak))
+            args = ["compare", *map(str, paths), "--json"]
+            self.assertEqual(runtime_log.main(args), 0)
+            self.assertEqual(runtime_log.main(args + ["--check-peaks"]), 1)
+
+
 def slow(frame, ms, safe, game, gpu):
     return ("   slow frame %d: %d ms; safe point %d, game %d, gpu play %d ms; 120 commands; upload 4 KB; made 30 KB; PlayState\n"
             % (frame, ms, safe, game, gpu))
@@ -75,6 +180,16 @@ class ParseTest(unittest.TestCase):
 
 
 class SummaryTest(unittest.TestCase):
+    def test_draw_budget_counts_new_frames_only(self):
+        first = window(60, "Film", 25, 1, 16) + "   render budget: 1 of 59 over 8 ms, total 118.00 ms max 31.25 ms\n"
+        last = window(120, "Film", 25, 1, 16) + "   render budget: 2 of 60 over 8 ms, total 120.00 ms max 10.00 ms\n"
+        result = runtime_log.summary(runtime_log.parse(first + last))
+        self.assertEqual(result["draw_budget"], {"frames": 119, "over_8ms": 3, "mean_ms": 2.0, "max_ms": 31.25})
+        self.assertIsNone(runtime_log.summary(runtime_log.parse(window(60, "Film", 25, 1, 16)))["draw_budget"])
+        output = io.StringIO()
+        runtime_log.print_summary(result, output)
+        self.assertIn("3 of 119 over 8 ms", output.getvalue())
+
     def test_by_state_and_slow_parts(self):
         text = make_log(windows=[window(60, "MenuState", 60.0, 2.0, 15.0), window(120, "PlayState", 30.0, 20.0, 12.0, free=38000),
                                  window(180, "PlayState", 28.0, 24.0, 14.0, free=36000, lowest=17000)],

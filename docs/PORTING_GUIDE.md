@@ -287,8 +287,38 @@ For gameplay speed, measure normal play or set `realtime 1` in a test script: a 
 one Flash frame per screen frame with a fixed game clock (reproducible pictures, not speed). Compare
 `flash fps` with the stage's frame rate, read `screen fps` separately, and look at the frame peaks even
 when the average is near the target. Record start-up and in-game windows separately.
+
+For playback stalls, measure the time between submissions of new Flash frames. Use a real-time
+replay without intermediate screenshots. With `freeze 2400`, run
+`python tools/runtime_log.py summary runtime.log --check-gaps 2400 100`.
+This example expects 2,400 intervals from frames 0 through 2,400 and fails if any lasts at least
+100 ms. Choose a threshold appropriate to the animation. The summary also counts gaps of 200 ms
+or longer and consecutive gaps of 100 ms or longer. Use the frame number at the end of each gap
+to look up the work that preceded submission. Repeated refreshes of the same Flash frame do not
+end a gap. The measurement stops at submission, so the display's physical scanout is outside it.
+Startup, capture, suspend and clock discontinuities leave zero markers. Only the initial zero is
+accepted by the continuity check. The detailed slow-frame log can omit spikes after its line limit.
+
 `python tools/runtime_log.py summary <runtime.log>` lists the speed lines by game state, the slow frames
 with their largest part and the problem lines; `compare <before> <after>` puts two runs side by side by the same frames.
+Use `python tools/runtime_log.py compare before/runtime.log after/runtime.log --check-peaks` with the same
+script, capture length, emulator speed and memory settings. It checks each interval's maximum game time,
+maximum draw time and count of new frames over 8 ms. Exit status 1 also flags missing or mismatched windows
+and increases in runtime problems, pictures written to the card, CPU fallbacks or video memory refusals.
+Repeat close results to distinguish timing noise from a reproducible regression.
+
+Check the absolute budget separately with `python tools/runtime_log.py summary after/runtime.log --check-8ms 2400`.
+Replace 2400 with the scripted length, a positive multiple of 60. The first window reports 59 draws, then 60
+per window. A single over-budget draw fails even when the printed maximum rounds to 8.00 ms. Game peaks
+have whole-millisecond precision. Keep draw and game frame numbers separate when locating a stall.
+
+For saved top screens, run
+`python tools/pictures/compare_pictures.py sequence --pc PC --before before/frames --after after/frames --frames 2400 --every 100`.
+Use the same script and interval for all three captures. This example checks frames 0 through 2300 in steps of
+100 against one fixed PC reference. Exit status 1 flags any increase in the share of pixels differing by more
+than 16 in any RGB channel. Exit status 2 flags invalid or missing samples. Use `--max-increase-pp` to specify
+a tolerance in percentage points. Verify parity with Flash separately and inspect the scene around each peak.
+
 A large `gpu play` / `render`: the line `gpu play ms/screen frame` shows how much of `render` is the CPU
 waiting for the GPU (queue restarts: only a frame that nearly fills the vertex or command buffer, normally 0); the rest is the CPU writing the draws. `gpu_prof 1` in the test script
 adds a line `gpu play CPU` with that CPU time by eye (left, right with 3D) and kind (`strips`: images with

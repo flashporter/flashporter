@@ -3,7 +3,14 @@
 
     python tools/runtime_log.py summary runtime.log
     python tools/runtime_log.py compare before/runtime.log after/runtime.log
+    python tools/runtime_log.py compare before/runtime.log after/runtime.log --check-peaks
+    python tools/runtime_log.py summary runtime.log --check-8ms 2400
     (--json: the same as JSON)
+
+--check-peaks exits with status 1 on unmatched windows, more reported problems, more spills to the
+card, CPU fallbacks or video-memory refusals, or any increase
+in a window's maximum game time, maximum render time or count of draws over 8 ms. Repeat noisy
+measurements under the same emulator settings and input script before attributing a change.
 
 runtime.log is written by platform/flash/main_3ds.c in sdmc:/3ds/<name>/ (Azahar: %APPDATA%/Azahar/sdmc/3ds/<name>/;
 a console: the SD card). Its speed line comes every STAT_FRAMES Flash frames (60 under a test script, 600 when a person
@@ -49,6 +56,8 @@ WINDOW = re.compile(
     r"^frames (?P<frame>\d+)\s+flash fps (?P<fps>[\d.]+) \(of (?P<of>[\d.]+)\)\s+screen fps (?P<screen>[\d.]+)"
     r"\s+game avg (?P<game>[\d.]+) ms max (?P<gmax>\d+)\s+render\+upload avg (?P<render>[\d.]+) ms"
     r"\s+gpu play avg (?P<gpu>[\d.]+) ms.*?free (?P<free>\d+) KB \(linear (?P<linear>\d+) KB, lowest (?P<lowest>\d+) KB\)")
+BUDGET = re.compile(r"^\s+render budget: (?P<over>\d+) of (?P<frames>\d+) over 8 ms, total (?P<total>[\d.]+) ms max (?P<peak>[\d.]+) ms")
+INTERVALS = re.compile(r"^\s*flash intervals from ([0-9]{1,10}) ms:((?: [0-9]{1,10}){1,60})\s*$")
 SLOW = re.compile(r"^\s+slow frame (?P<frame>\d+): (?P<ms>\d+) ms; safe point (?P<safe>\d+), game (?P<game>\d+), gpu play (?P<gpu>\d+) ms")
 END = re.compile(r"^the game was left at frame (?P<frame>\d+): (?P<slow>\d+) frames of 34 ms or more, the longest (?P<longest>\d+) ms")
 PROBLEMS = ("CRASH", "PROBLEM", "OUT OF MEMORY", "LINEAR MEMORY FULL", "GC ERROR", "SLOW CARD")
@@ -69,7 +78,8 @@ def read(path):
 def parse(text):
     """-> dict: header (title, autotest, target fps, startup ms), windows, slow frames, problems, end line"""
     log = {"title": None, "built": None, "new3ds": None, "autotest": None, "target_fps": None, "drawing_on": None,
-           "startup_ms": None, "windows": [], "slow": [], "problems": [], "end": None}
+           "startup_ms": None, "windows": [], "draws": [], "interval_ms": [], "interval_errors": [], "slow": [], "problems": [], "end": None,
+           "pressure": {"pictures_written_to_card": 0, "cpu_fallbacks": 0, "vram_refusals": 0}}
     state = "no state"
     for line in text.splitlines():
         m = HEADER.match(line)
@@ -97,6 +107,22 @@ def parse(text):
                 "render_avg": float(m["render"]), "gpu_play": float(m["gpu"]), "free_kb": int(m["free"]),
                 "linear_kb": int(m["linear"]), "linear_lowest_kb": int(m["lowest"])})
             continue
+        m = BUDGET.match(line)
+        if m:
+            log["draws"].append((int(m["over"]), int(m["frames"]), float(m["total"]), float(m["peak"])))
+            spot = re.match(r" at draw frame (\d+) upload (\d+) KB commands (\d+), game frame (\d+)", line[m.end():])
+            if spot and len(log["draws"]) == len(log["windows"]):
+                fields = ("draw_frame", "peak_upload_kb", "peak_commands", "game_frame")
+                log["windows"][-1].update(zip(fields, map(int, spot.groups())))
+            continue
+        if line.lstrip().startswith("flash intervals "):
+            m = INTERVALS.match(line)
+            at = len(log["interval_ms"])
+            if not m or int(m[1]) != at:
+                log["interval_errors"].append("invalid or non-contiguous interval block at frame %d" % at)
+            else:
+                log["interval_ms"].extend(map(int, m[2].split()))
+            continue
         m = SLOW.match(line)
         if m:
             log["slow"].append({k: int(m[k]) for k in ("frame", "ms", "safe", "game", "gpu")})
@@ -105,6 +131,12 @@ def parse(text):
         if m:
             log["end"] = {"frame": int(m["frame"]), "slow": int(m["slow"]), "longest_ms": int(m["longest"])}
             continue
+        spill = re.match(r"^no room for a block: (\d+) pictures the program made went to the card", line)
+        if spill:
+            log["pressure"]["pictures_written_to_card"] += int(spill[1])
+        if line.startswith("GPU"):
+            log["pressure"]["cpu_fallbacks"] += int("drawn on the CPU again" in line)
+            log["pressure"]["vram_refusals"] += int("no video memory" in line)
         if line.startswith(PROBLEMS):
             log["problems"].append(line.strip()[:300])
     return log
@@ -151,6 +183,41 @@ def by_state(windows):
             for s, ws in out.items()}
 
 
+def frame_intervals(log):
+    """End-to-end gaps between Flash frame submissions, including waits for the next tick."""
+    values = log.get("interval_ms", [])
+    if not values:
+        return None
+    count = over = severe = peak = peak_frame = run = longest = 0
+    for frame, ms in enumerate(values):
+        count += ms > 0
+        over += ms >= 100
+        severe += ms >= 200
+        run = run + 1 if ms >= 100 else 0
+        longest = max(longest, run)
+        if ms > peak:
+            peak, peak_frame = ms, frame
+    return {"count": count, "excluded": len(values) - count - int(values[0] == 0),
+            "at_least_100": over, "at_least_200": severe, "longest_run": longest,
+            "peak_ms": peak, "peak_frame": peak_frame}
+
+
+def gap_issues(log, intervals, threshold):
+    """A freeze at frame N supplies N intervals from submissions 0 through N."""
+    values = log["interval_ms"]
+    issues = list(log["interval_errors"])
+    if intervals <= 0 or threshold <= 0:
+        return ["expected a positive interval count and threshold"]
+    if len(values) != intervals + 1 or not values or values[0] != 0:
+        issues.append("expected submissions 0 through %d with an initial zero" % intervals)
+    if any(ms == 0 for ms in values[1:]):
+        issues.append("interrupted interval: record without screenshots or suspend")
+    for frame, ms in enumerate(values):
+        if ms >= threshold:
+            issues.append("frame %d: %d ms since previous submission" % (frame, ms))
+    return issues
+
+
 def summary(log):
     """-> dict of the figures the summary prints"""
     slow = log["slow"]
@@ -162,7 +229,7 @@ def summary(log):
             tally[part] += 1
         else:
             mixed += 1
-    notes = []
+    notes = list(log.get("interval_errors", []))
     if log["autotest"] == 1:
         notes.append("autotest=1: without `realtime 1` in the script, flash fps is the test's clock, not the game's speed (audit PF-01)")
     capped = capped_windows(log)
@@ -171,7 +238,11 @@ def summary(log):
                      "have no line; the end line has the full count" % (len(capped), SLOW_LINES_MAX))
     if log["end"] is None:
         notes.append("no end line: the game did not close normally (still running, crashed, or the log was copied early)")
-    return {"title": log["title"], "built": log["built"], "autotest": log["autotest"], "new3ds": log["new3ds"], "target_fps": log["target_fps"],
+    draws = log["draws"]
+    n = sum(row[1] for row in draws)
+    budget = {"frames": n, "over_8ms": sum(row[0] for row in draws),
+              "mean_ms": round(sum(row[2] for row in draws) / n, 3), "max_ms": max(row[3] for row in draws)} if n else None
+    return {"intervals": frame_intervals(log), "draw_budget": budget, "title": log["title"], "built": log["built"], "autotest": log["autotest"], "new3ds": log["new3ds"], "target_fps": log["target_fps"],
             "drawing_on": log["drawing_on"], "startup_ms": log["startup_ms"], "window_frames": window_size(log),
             "states": by_state(log["windows"]), "slow_lines": len(slow),
             "slow_largest_part": {PART_NAMES[p]: n for p, n in tally.items()}, "slow_mixed": mixed,
@@ -234,6 +305,12 @@ def print_summary(s, out=sys.stdout):
     w("%s, built %s  (autotest=%s, new3ds=%s, %s fps, drawing on the %s, startup %s ms, a speed line every %s frames)\n" % (
         s["title"] or "(no title line)", s["built"] or "?", _num(s["autotest"]), _num(s["new3ds"]), _num(s["target_fps"]), s["drawing_on"] or "?",
         _num(s["startup_ms"]), _num(s["window_frames"])))
+    if s.get("intervals"):
+        w("Flash submission gaps: {count} measured, {excluded} excluded, {at_least_100} >=100 ms, "
+          "{at_least_200} >=200 ms, longest run >=100 ms: {longest_run}, "
+          "peak {peak_ms} ms at frame {peak_frame}\n".format(**s["intervals"]))
+    if s["draw_budget"]:
+        w("render (new frames only): {over_8ms} of {frames} over 8 ms, mean {mean_ms} ms, max {max_ms} ms\n".format(**s["draw_budget"]))
     if s["states"]:
         w("\nstate                         windows  frames        flash fps (min)   game avg  max   gpu play  free KB min  linear lowest KB\n")
         for name, f in s["states"].items():
@@ -257,6 +334,56 @@ def print_summary(s, out=sys.stdout):
             w("   ... %d more\n" % (len(s["problems"]) - 20))
     for n in s["notes"]:
         w("NOTE: %s\n" % n)
+
+
+def budget_issues(log, frames):
+    """Every reported game update and new draw in a fixed-length scripted run."""
+    windows, draws = log["windows"], log["draws"]
+    if frames <= 0 or frames % 60 or len(windows) != frames // 60 or len(draws) != len(windows):
+        return ["expected one complete measurement per 60 scripted frames"]
+    issues = []
+    for index, (window, draw) in enumerate(zip(windows, draws)):
+        end = (index + 1) * 60
+        over, count, total, peak = draw
+        # The first report precedes playback of the 60th list. Subsequent
+        # reports include that pending list and 59 new ones.
+        if window["frame"] != end or count != (59 if index == 0 else 60):
+            issues.append("incomplete measurement to frame %d" % end)
+        if over or peak > 8 or total > 8 * count:
+            issues.append("to frame %d: render max %g ms, %d over 8 ms" % (end, peak, over))
+        if window["game_max"] > 8:
+            issues.append("to frame %d: game max %d ms" % (end, window["game_max"]))
+    return issues
+
+
+def peak_issues(before, after):
+    """Strict repeat of the same scripted windows. Do not average away a local stall."""
+    issues = []
+    for field in ("title", "new3ds", "autotest", "target_fps", "drawing_on"):
+        if before[field] != after[field]:
+            issues.append("different " + field)
+    if len(after["problems"]) > len(before["problems"]):
+        issues.append("more runtime problems")
+    for key, count in before["pressure"].items():
+        if after["pressure"][key] > count:
+            issues.append("%s %d -> %d" % (key, count, after["pressure"][key]))
+    for label, log in (("before", before), ("after", after)):
+        frames = [row["frame"] for row in log["windows"]]
+        if not frames or frames != sorted(set(frames)) or len(frames) != len(log["draws"]):
+            return issues + [label + " has incomplete or repeated windows"]
+    if len(before["windows"]) != len(after["windows"]):
+        return issues + ["different window counts"]
+    for a, b, old, new in zip(before["windows"], after["windows"], before["draws"], after["draws"]):
+        frame = a["frame"]
+        if (any(a[k] != b[k] for k in ("state", "frame", "of")) or old[1] != new[1]
+                or any(not row[1] or row[0] > row[1] for row in (old, new))):
+            issues.append("unmatched measurements at frame %d" % frame)
+            continue
+        for metric, x, y in (("game_max", a["game_max"], b["game_max"]),
+                             ("render_max", old[3], new[3]), ("over_8ms", old[0], new[0])):
+            if y > x:
+                issues.append("to frame %d %s %g -> %g" % (frame, metric, x, y))
+    return issues
 
 
 def print_compare(c, out=sys.stdout):
@@ -291,18 +418,42 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("summary", help="one runtime.log by state, its slow frames and problems")
     p.add_argument("log")
+    p.add_argument("--check-gaps", nargs=2, type=int, metavar=("INTERVALS", "MS"),
+                   help="fail on missing intervals or submission gaps at or above MS (realtime replay without screenshots)")
+    p.add_argument("--check-8ms", type=int, dest="budget_frames", metavar="FRAMES",
+                   help="fail on a peak over 8 ms or missing scripted windows (multiple of 60)")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("compare", help="two runtime.logs by the same frames")
     p.add_argument("before")
     p.add_argument("after")
+    p.add_argument("--check-peaks", action="store_true", help="fail on a worse or unmatched timing window")
     p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "summary":
-        s = summary(parse(read(a.log)))
+        data = parse(read(a.log))
+        s = summary(data)
+        if a.check_gaps is not None:
+            s["gap_issues"] = gap_issues(data, *a.check_gaps)
+        if a.budget_frames is not None:
+            s["budget_issues"] = budget_issues(data, a.budget_frames)
         print(json.dumps(s, indent=2)) if a.json else print_summary(s)
+        issues = s.get("budget_issues", []) + s.get("gap_issues", [])
+        if issues:
+            if not a.json:
+                for issue in issues:
+                    print("CHECK:", issue)
+            return 1
     else:
-        c = compare(parse(read(a.before)), parse(read(a.after)))
+        before, after = parse(read(a.before)), parse(read(a.after))
+        c = compare(before, after)
+        if a.check_peaks:
+            c["peak_issues"] = peak_issues(before, after)
         print(json.dumps(c, indent=2)) if a.json else print_compare(c)
+        if a.check_peaks and c["peak_issues"]:
+            if not a.json:
+                for issue in c["peak_issues"]:
+                    print("CHECK:", issue)
+            return 1
     return 0
 
 
