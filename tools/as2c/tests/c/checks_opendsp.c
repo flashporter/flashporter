@@ -1,12 +1,13 @@
 /* @opendsp: the DSP program for a console without a dumped one (platform/3ds/opendsp.c) comes out of the runtime's own
    inflater as it went in: the CRC-32 of upstream's file. Its layout and SHA-256: tools/tests/test_opendsp.py */
-#ifndef _MSC_VER /* (it has no .incbin, and is not what builds for the console) */
+#if !defined(_MSC_VER) && !defined(__EMSCRIPTEN__) /* (no .incbin in these, and neither builds for the console) */
+#define OPENDSP_CHECKED
 #include "platform/3ds/opendsp.c"
 #endif
 static int check_opendsp(int argc, char **argv)
 {
 	(void)argc, (void)argv;
-#ifndef _MSC_VER
+#ifdef OPENDSP_CHECKED
 	uint8_t *image = OpenDsp_unpack();
 	if (image == NULL) {
 		printf("it does not unpack to %d bytes\n", OPENDSP_BYTES);

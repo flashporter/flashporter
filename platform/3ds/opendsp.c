@@ -4,7 +4,7 @@
 
 /* 60 KB of the program instead of 217: it is unpacked only on a console without the dumped firmware. The licence is in every
    program that holds it: its second condition asks for that. (The folder is found through -I, as an #include is) */
-__asm__(".section .rodata.opendsp, \"a\"\n"
+__asm__(".pushsection .rodata.opendsp, \"a\"\n"
 	".balign 4\n"
 	".globl opendsp_packed\n"
 	"opendsp_packed:\n"
@@ -14,7 +14,7 @@ __asm__(".section .rodata.opendsp, \"a\"\n"
 	".incbin \"vendor/opendsp/LICENSE\"\n"
 	".byte 0\n"
 	".balign 4\n"
-	".text\n");
+	".popsection\n");
 extern const uint8_t opendsp_packed[], opendsp_packed_end[];
 
 uint8_t *OpenDsp_unpack(void)
