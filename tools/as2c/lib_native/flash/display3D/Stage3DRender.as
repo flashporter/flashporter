@@ -42,6 +42,8 @@ package flash.display3D
 
 		public static function drawToBitmapData(backBuffer:BitmapData, destination:BitmapData):Boolean { return false; }
 
+		public static function disposeResource(key:Object, kind:int):void { }
+
 		/* uncompressed texture upload from a ByteArray: format 0 BGRA, 1 BGR_PACKED (565),
 		 * 2 BGRA_PACKED (4444), 5 RGBA_HALF_FLOAT; returns a BitmapData or null when unsupported */
 		public static function textureFromByteArray(width:int, height:int, format:int, data:ByteArray, byteOffset:int):BitmapData { return null; }

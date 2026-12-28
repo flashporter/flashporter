@@ -3,6 +3,7 @@ package flash.display3D.textures
 {
 	import flash.display.BitmapData;
 	import flash.display3D.Context3DTextureFormat;
+	import flash.display3D.Stage3DRender;
 	import flash.events.Event;
 	import flash.events.EventDispatcher;
 	import flash.utils.TimerQueue;
@@ -56,6 +57,9 @@ package flash.display3D.textures
 
 		public function dispose():void
 		{
+			if (bitmapData != null) {
+				Stage3DRender.disposeResource(bitmapData, 1);
+			}
 			bitmapData = null;
 			depthBuffer = null;
 			stencilBuffer = null;

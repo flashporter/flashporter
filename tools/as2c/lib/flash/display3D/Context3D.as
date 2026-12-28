@@ -574,6 +574,7 @@ package flash.display3D
 
 		public function dispose():void
 		{
+			Stage3DRender.disposeResource(backBuffer, 3);
 			disposed = true;
 			backBuffer = null;
 			backDepth = null;

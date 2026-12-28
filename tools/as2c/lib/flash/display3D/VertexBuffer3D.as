@@ -31,6 +31,9 @@ package flash.display3D
 
 		public function dispose():void
 		{
+			if (data != null) {
+				Stage3DRender.disposeResource(data, 0);
+			}
 			data = null;
 		}
 	}

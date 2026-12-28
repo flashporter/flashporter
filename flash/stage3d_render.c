@@ -2929,6 +2929,14 @@ bool (*Stage3D_hwDrawHook)(BitmapData *target, BitmapData *depthTarget, BitmapDa
 	int32_t stencilRef, int32_t stencilReadMask, int32_t stencilWriteMask);
 bool (*Stage3D_hwHasBackBufferHook)(const BitmapData *backBuffer);
 bool (*Stage3D_hwReadBackHook)(BitmapData *backBuffer, BitmapData *destination);
+void (*Stage3D_hwDisposeHook)(const void *key, int32_t kind);
+
+void Stage3DRender_disposeResource(void *key, int32_t kind)
+{
+	if (Stage3D_hwDisposeHook != NULL) {
+		Stage3D_hwDisposeHook(key, kind);
+	}
+}
 
 static void stage3d_present_impl(BitmapData *backBuffer, Number x, Number y, bool visible, int32_t slot)
 {

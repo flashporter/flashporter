@@ -88,6 +88,9 @@ extern bool (*Stage3D_hwDrawHook)(BitmapData *target, BitmapData *depthTarget, B
 extern bool (*Stage3D_hwHasBackBufferHook)(const BitmapData *backBuffer);
 /* Optional hardware read-back for Context3D.drawToBitmapData: returns true when it filled destination. */
 extern bool (*Stage3D_hwReadBackHook)(BitmapData *backBuffer, BitmapData *destination);
+/* Optional hardware resource disposal notification (kind: 0 buffer, 1 texture/RTT, 2 program, 3 context). */
+extern void (*Stage3D_hwDisposeHook)(const void *key, int32_t kind);
+void Stage3DRender_disposeResource(void *key, int32_t kind);
 
 /* Context3D.present: the platform composites the back buffer into the stage picture at (x, y), the
  * Stage3D's place (Flash draws the 3D content behind the display list), when visible is true.
