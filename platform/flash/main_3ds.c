@@ -1436,6 +1436,9 @@ int main(void)
 			   third of its time (a file costs 5-13 ms in Azahar) */
 			if (lastGameMs * 3 < (u64)period) {
 				Embed_readAhead();
+				if (Flash_gpu && osGetTime() - tSafe < 4) {
+					Gpu3ds_prefetch();
+				}
 			}
 			/* the drawing profile (flash.h FLASH_PROF) reads the system tick twice per drawing call, an SVC:
 			   Kingdom makes ~1600 calls a frame. Every PROF_EVERY-th frame only, scaled up in the log. */
@@ -1735,6 +1738,13 @@ int main(void)
 						int ah = 0, am = 0;
 						size_t ab = 0;
 						aheadStats(&ah, &am, &ab);
+						if (Embed_delivered) {
+							fprintf(rlog, "   worker files adopted: %lu\n", (unsigned long)Embed_delivered);
+						}
+						if (Gpu3ds_prepared || Gpu3ds_discarded) {
+							fprintf(rlog, "   staged pages: %lu completed, %lu used, %lu discarded\n",
+								(unsigned long)Gpu3ds_prepared, (unsigned long)Gpu3ds_taken, (unsigned long)Gpu3ds_discarded);
+						}
 						if (ah + am > 0) {
 							fprintf(rlog, "   read ahead: %d taken ready, %d not ready, %lu KB held\n", ah, am, (unsigned long)(ab / 1024));
 						}

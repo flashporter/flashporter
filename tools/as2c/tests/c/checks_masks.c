@@ -451,6 +451,56 @@ static int check_tile_thrift(int argc, char **argv)
 		for (int i = 0; i < SHOWN; i++) { small += size[i] == 2; }
 		if (late != 0 || (room == SHOWN * FULL && small != 0)) { bad++; printf("room %d: %d made anew, %d small\n", room, late, small); }
 	}
+	/* Even at two bytes per pixel a short loop may still be larger than memory.
+	   At least half the reads must hit. Do not evict last frame's pictures or
+	   keep a picture that has been idle for a second ahead of the loop. */
+	uint32_t last[SHOWN] = {0};
+	int misses = 0;
+	for (uint32_t frame = 1; frame <= 210; frame++) {
+		const int want = (int)(frame % SHOWN);
+		if (last[want] == 0) {
+			int victim = -1, held = 0;
+			for (int j = 0; j < SHOWN; j++) {
+				if (last[j] == 0) {
+					continue;
+				}
+				held++;
+				if (victim < 0 || TileTexels_goesFirst(frame - last[j], 0, frame - last[victim], 0)) {
+					victim = j;
+				}
+			}
+			if (held >= 5) {
+				last[victim] = 0;
+			}
+			misses += frame > 70;
+		}
+		last[want] = frame;
+	}
+	/* Three old 64 KiB allocations separated by live data cannot satisfy
+	   a request for 128 KiB. A cold exact fit should win before a larger
+	   block, independent of traversal order. Age wraps at UINT32_MAX. */
+	const uint32_t ages[] = {300, 200, 100, 59, 122, 76, 84};
+	const size_t kib[] = {64, 64, 64, 128, 256, 128, 128};
+	for (int reverse = 0; reverse <= 1; reverse++) {
+		size_t held = 0;
+		uint32_t age = 0;
+		int choice = -1;
+		for (int n = 0; n < 7; n++) {
+			int i = reverse ? 6 - n : n;
+			uint32_t seen = 12u - ages[i];
+			if (TileTexels_betterFit(128, 60, kib[i], 12u - seen, held, age)) {
+				held = kib[i];
+				age = 12u - seen;
+				choice = i;
+			}
+		}
+		bad += choice != 6;
+	}
+	bad += TileTexels_betterFit(128, 60, 256, 59, 0, 0);
+	bad += !TileTexels_betterFit(128, 60, 128, 60, 0, 0);
+	bad += TileTexels_betterFit(128, 60, 64, 300, 0, 0);
+	printf("loop reloads: %d of 140\n", misses);
+	bad += misses > 70 || !TileTexels_goesFirst(25, 1, 2, 2) || TileTexels_goesFirst(1, 2, 3, 1);
 	bad += TileTexels_thrifty(TILETEXELS_ALPHA, 5, 6) != TILETEXELS_ALPHA || TileTexels_thrifty(TILETEXELS_FULL, 5, 5 + TILETEXELS_SOON) != TILETEXELS_FULL;
 	printf("wrong: %d\n%s\n", bad, bad != 0 ? "wrong" : "ok");
 	return bad != 0;

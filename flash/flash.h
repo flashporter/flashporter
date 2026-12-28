@@ -607,6 +607,8 @@ void Gpu_sourceWritten(struct BitmapData *bd);
    draws a figure into each of its sheets of 960x960 at each of 62 frames and shows them, 560 ms of uploads a frame (Azahar, 2026-12-23) */
 bool BitmapData_changedSince(const struct BitmapData *bd, uint32_t since, int32_t box[4]);
 void BitmapData_boxSeen(struct BitmapData *bd);
+/* Refine x0 and x1 for the eight rows from y, if the last copy is the only change. */
+bool BitmapData_copyBand(const struct BitmapData *bd, uint32_t since, int32_t y, int32_t box[4]);
 /* for code that writes a whole picture by itself: its pixels, its own, and every part of it told as changed */
 uint32_t *BitmapData_rewrite(struct BitmapData *bd);
 void BitmapData_changedIn(struct BitmapData *bd, uint32_t before, int32_t x0, int32_t y0, int32_t x1, int32_t y1);

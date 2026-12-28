@@ -8,6 +8,8 @@
 bool Gpu3ds_init(void);
 /* every frame BEFORE C3D_FrameBegin: makes the scene textures fit the game picture (Port_sceneW/H) */
 void Gpu3ds_prepare(void);
+void Gpu3ds_prefetch(void);
+extern uint32_t Gpu3ds_prepared, Gpu3ds_taken, Gpu3ds_discarded;
 extern bool Gpu3ds_wantLower; /* before Gpu3ds_prepare: something is drawn into the lower screen's own picture */
 bool Gpu3ds_vramRoom(size_t bytes);
 void Gpu3ds_vramAtEnd(size_t bytes, void *hold[2]);

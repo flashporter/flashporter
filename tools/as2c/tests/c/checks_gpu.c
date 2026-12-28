@@ -1431,6 +1431,38 @@ static bool test_room(int w, int h, bool opaque)
 	(void)w, (void)h, (void)opaque;
 	return roomOpen;
 }
+/* @gfx_clone_canvas: a large opaque back buffer cloned before the front is put on stage.
+   Taking it after two repaints sends its first pictures through CPU strips and then a full upload. */
+static int check_gfx_clone_canvas(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_lazyPixels = BitmapData_packing = true;
+	Gpu_autoSurfaces = true;
+	Gpu_surfaceRoom = test_room;
+	BitmapData *screen = BitmapData_new(400, 240, false, 0);
+	Gpu_beginFrame(screen);
+	Gpu_recording = true;
+	for (int i = 0; i < 6; i++) {
+		int w = i == 4 ? 96 : 640;
+		BitmapData *front = BitmapData_new(w, 512, i == 3, 0xff112233);
+		BitmapData *back = BitmapData_clone(front);
+		if (i != 2) {
+			Gpu_stageBitmap(front);
+		}
+		if (i == 5) {
+			back = BitmapData_new(w, 512, false, 0xff112233);
+		}
+		roomOpen = i != 1;
+		bool parts = BitmapData_inParts(back);
+		if (back->gpuSurface != (i == 0) || (i == 0 && parts) || front->gpuSurface) {
+			printf("clone %d: surface %d, in parts %d\n", i, back->gpuSurface, parts);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_gfx_canvas_room_late(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -1911,6 +1943,25 @@ static int check_surface_px(int argc, char **argv)
 	const size_t canvas = (size_t)1024 * 584 * 3, bank = (size_t)3 << 20;
 	if (canvas + (240 * 400 * 2 + 240 * 320) * 4 > bank || canvas + (size_t)512 * 248 * 4 > bank) {
 		printf("two canvases do not fit\n");
+		return 1;
+	}
+	/* A full row of a Morton tile can skip conversion only when all
+	   eight alphas vanish, even when hidden RGB is nonzero. */
+	uint32_t tile[64];
+	for (int i = 0; i < 64; i++) {
+		tile[i] = 0x11223300u;
+	}
+	for (unsigned i = 0; i < 64; i++) {
+		tile[i] |= 1;
+		if (SurfacePx_transparent8(tile) != ((i & 42u) != 0)) {
+			printf("wrong transparent row at %u\n", i);
+			return 1;
+		}
+		tile[i] &= ~255u;
+	}
+	if (SurfacePx_pieceRows(32768, 60, 4000000) != 16 ||
+		SurfacePx_pieceRows(32768, 60, 100000) != 2 || SurfacePx_pieceRows(2048, 1, 4000000) != 1) {
+		printf("wrong readback chunk size\n");
 		return 1;
 	}
 	const uint8_t tiles[9] = {1, 2, 3, 0x30, 0x20, 0x10, 0, 0, 255};

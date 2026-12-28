@@ -44,6 +44,29 @@ static int check_pixel_buffer(int argc, char **argv)
 	if (wrong || wide || copies > 2) {
 		return 1;
 	}
+	/* A pair that ran out of video memory. The source stays on the CPU.
+	   Retrying just the destination turns the next clear into a snapshot. */
+	a->gpuNoAuto = b->gpuNoAuto = true;
+	a->backTimes = b->backTimes = 1;
+	b->gpuLostTimes = 3;
+	int alone = 0;
+	for (int f = 0; f < 95; f++) {
+		Gpu_beginFrame(screen);
+		Gpu_recording = true;
+		const Rectangle mark = Rectangle_new(f, 8, 4, 4);
+		BitmapData_fillRect(a, mark, 0xFF5533CCu);
+		BitmapData_copyPixels(b, a, all, Point_new(0, 0), false);
+		BitmapData_fillRect(a, mark, 0);
+		BitmapData_draw(screen, b, &one, NULL, NULL, NULL, false);
+		Gpu_recording = false;
+		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);
+		alone += b->gpuSurface && !a->gpuSurface;
+		wrong += BitmapData_getPixel32(screen, f, 8) != 0xFF5533CCu;
+	}
+	printf("after losing surfaces: %d mixed frames, %d wrong pixels\n", alone, wrong);
+	if (alone || wrong) {
+		return 1;
+	}
 	printf("ok\n");
 	return 0;
 }

@@ -1145,6 +1145,22 @@ static int check_copy_box(int argc, char **argv)
 		}
 		BitmapData_dispose(a), BitmapData_dispose(b);
 	}
+	/* Two corners can change without touching any of the rows between
+	   them. A later write or a missed generation invalidates this answer. */
+	BitmapData *src = BitmapData_new(W, H, true, 0), *dst = BitmapData_new(W, H, true, 0);
+	BitmapData_pixelsNow(src), BitmapData_pixelsNow(dst);
+	BitmapData_setPixel32(src, 0, 0, 0xFFFFFFFFu);
+	BitmapData_setPixel32(src, W - 1, H - 1, 0xFFAA3300u);
+	const uint32_t gen = dst->gen;
+	BitmapData_copyPixels(dst, src, Rectangle_new(0, 0, W, H), Point_new(0, 0), false);
+	int32_t band[4] = {0, 0, W, H};
+	bad += !BitmapData_copyBand(dst, gen, -1, band) || band[0] != 0 || band[2] != 1;
+	bad += !BitmapData_copyBand(dst, gen, H - 3, band) || band[0] != W - 1 || band[2] != W;
+	bad += !BitmapData_copyBand(dst, gen, 250, band) || band[2] > band[0];
+	bad += BitmapData_copyBand(dst, gen - 1, 250, band);
+	BitmapData_setPixel32(dst, 500, 251, 0xFF000000u);
+	bad += BitmapData_copyBand(dst, gen, 250, band);
+	BitmapData_dispose(src), BitmapData_dispose(dst);
 	if (bad > 0) {
 		return 1;
 	}

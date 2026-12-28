@@ -1030,7 +1030,9 @@ void BitmapData_fromEmbed(BitmapData *self, const char *embedName)
 BitmapData *BitmapData_clone(const BitmapData *self)
 {
 	if (BITMAP_ONE_COLOUR(self) && !self->ctPending) { /* never used: the copy is only its colour as well */
-		return BitmapData_new(self->width, self->height, self->transparent, self->lazyColor);
+		BitmapData *copy = BitmapData_new(self->width, self->height, self->transparent, self->lazyColor);
+		Gpu_solidClone(self, copy);
+		return copy;
 	}
 	if (self->ctPending) { /* (without one a packed picture or a view stays as it is: tests @pack_squares) */
 		BITMAP_SETTLE(self);
@@ -1555,8 +1557,38 @@ static bool copy_changed(uint32_t *restrict d, const uint32_t *restrict s, int32
 			d[i] = s[i] | force;
 		}
 	}
-	*left = from < *left ? from : *left;
-	*right = to > *right ? to : *right;
+	*left = from;
+	*right = to;
+	return true;
+}
+
+/* The most recent large copies, one changed span per row. No bitmap
+   pointers are retained. A collision or a missed upload falls back to
+   the rectangle covering all the changes. */
+enum { COPY_ROWS = 1024, COPY_SLOTS = 2 };
+typedef struct {
+	uint32_t serial, before, after;
+	int16_t x[COPY_ROWS][2];
+} CopyRows;
+static AS3_PLAIN CopyRows copyRows[COPY_SLOTS];
+
+bool BitmapData_copyBand(const BitmapData *bd, uint32_t since, int32_t y, int32_t box[4])
+{
+	const CopyRows *rows = &copyRows[bd->serial % COPY_SLOTS];
+	if (!bd->serial || rows->serial != bd->serial || rows->before != since || rows->after != bd->gen ||
+		bd->height > COPY_ROWS || y < -7 || y >= bd->height + 8) {
+		return false;
+	}
+	const int first = y < 0 ? 0 : y < bd->height ? y : bd->height - 1;
+	const int end = y + 8 < bd->height ? y + 8 : bd->height;
+	int l = bd->width, r = 0;
+	for (int j = first; j < end; j++) {
+		if (rows->x[j][1] > 0) {
+			l = rows->x[j][0] < l ? rows->x[j][0] : l;
+			r = rows->x[j][1] > r ? rows->x[j][1] : r;
+		}
+	}
+	box[0] = l, box[2] = r;
 	return true;
 }
 
@@ -1606,9 +1638,23 @@ static void BitmapData_copyPixels_impl(BitmapData *self, const BitmapData *sourc
 	}
 	if (looks) {
 		int32_t left = w, right = 0, top = h, low = 0;
+		CopyRows *rows = NULL;
+		if (self->height <= COPY_ROWS && self->width <= INT16_MAX && self->serial &&
+			self->gen == before + 1 && self->allGen != self->gen) {
+			rows = &copyRows[self->serial % COPY_SLOTS];
+			rows->serial = self->serial, rows->before = before, rows->after = self->gen;
+			memset(rows->x, 0, (size_t)self->height * sizeof rows->x[0]);
+		}
 		for (int32_t j = 0; j < h; j++) {
+			int32_t first = w, end = 0;
 			if (copy_changed(&self->pixels[(dy0 + j) * self->width + dx0], &source->pixels[(sy0 + j) * source->width + sx0], w,
-				self->transparent ? force : 0xFF000000u, &left, &right)) {
+				self->transparent ? force : 0xFF000000u, &first, &end)) {
+				if (rows != NULL) {
+					rows->x[dy0 + j][0] = (int16_t)(dx0 + first);
+					rows->x[dy0 + j][1] = (int16_t)(dx0 + end);
+				}
+				left = first < left ? first : left;
+				right = end > right ? end : right;
 				top = j < top ? j : top;
 				low = j + 1;
 			}
@@ -4611,14 +4657,23 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 	   (Waterlollies). A view forces a copy on clear. Promoting only the destination
 	   makes Gpu_sourceWritten take a full snapshot instead. Keep the two CPU
 	   buffers for copy_changed while those pixel writes continue. */
-	const bool pixelCopy = own && Gpu_recording && Gpu_autoSurfaces && source->pixelFrame == Gpu_frameNo &&
+	/* After a pair ran out of video memory the displayed member can qualify
+	   for a surface again on its own. If the source is still CPU-only, the
+	   next clear would snapshot the entire source (1.3 MB every frame,
+	   Waterlollies, Azahar 64 MB, 2026-12-26). Keep repeated full copies on
+	   the CPU together until either the source or the way it is drawn changes. */
+	const bool cpuPair = self->gpuLostTimes > 0 && source->gpuNoAuto && source->backTimes > 0 &&
+		source->pixels != NULL && self->pixels != NULL && self->copyFrom == source->serial && source->serial != 0;
+	const bool pixelCopy = own && Gpu_recording && Gpu_autoSurfaces && (source->pixelFrame == Gpu_frameNo || cpuPair) &&
 		!source->gpuSurface && !self->gpuSurface && !self->gpuView && self != Gpu_screen && self != source &&
 		!mergeAlpha && destPoint.x == 0 && destPoint.y == 0 && sourceRect.x == 0 && sourceRect.y == 0 &&
 		sourceRect.width == self->width && sourceRect.height == self->height &&
 		self->width == source->width && self->height == source->height && (int64_t)self->width * self->height >= 65536;
 	if (pixelCopy) {
 		self->shownChanged = 0;
-		self->backQuiet = 0;
+		if (source->pixelFrame == Gpu_frameNo) {
+			self->backQuiet = 0;
+		}
 		self->gpuRoomWait = false;
 	}
 	if (own && !pixelCopy && (copy_as_view(self, source, sourceRect, destPoint, mergeAlpha) ||

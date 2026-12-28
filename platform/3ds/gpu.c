@@ -154,6 +154,7 @@ typedef struct Page {
 	bool ok;               /* (a sparse picture's) its texture is that of the last upload; no texture: nothing to see in it */
 	bool parted;           /* (...) not ok, but only what is in part (x0, y0, x1, y1 of the picture) differs from its texture */
 	int32_t part[4];
+	uint32_t partFrom; /* last upload before this page became stale */
 	uint32_t seen;         /* (...) renderFrame it was last wanted in */
 	uint32_t turn;         /* (...) and when in it (drawTurn) */
 	uint8_t tries;         /* how often in a row it found none */
@@ -182,7 +183,7 @@ typedef struct Tex {
 	uint32_t hashA, hashB;
 	uint8_t differed, unhashed; /* seen_before() */
 	int form;              /* the texel form (TEXEL_ ... ): how the pixels were converted */
-	bool narrow;           /* every row one colour: one NARROW px wide column, stretched (rows_uniform) */
+	uint8_t narrow;        /* 1: uniform rows, 2: uniform except for the two edge pixels */
 	struct Tex *prev, *next; /* texList: every live texture, for sweep_idle */
 	BitmapData *owner;     /* the bitmap whose bd->gpu this is (cleared with it: release_texture) */
 	uint32_t usedFrame;    /* renderFrame it was last drawn in */
@@ -616,6 +617,43 @@ static bool give_texture(uint32_t idle)
 	return true;
 }
 
+static void release_page(Tex *of, Page *pg)
+{
+	tex_count(of, -1);
+	C3D_TexDelete(&pg->tex);
+	memset(&pg->tex, 0, sizeof pg->tex);
+	pg->ok = pg->smooth = false;
+	tex_count(of, +1);
+}
+
+/* The linear heap cannot join free space on opposite sides of a live
+   allocation. Reclaim one cold block of the right size before evicting
+   entire textures, including pages we might draw again this frame. */
+static bool give_fitting_page(size_t bytes)
+{
+	Tex *owner = NULL;
+	Page *best = NULL;
+	for (Tex *t = texList; t != NULL; t = t->next) {
+		if (t->usedFrame == renderFrame) {
+			continue;
+		}
+		for (int i = 0; t->sparse && i < t->cols * t->rows; i++) {
+			Page *pg = &t->page[i];
+			if (pg->tex.data && !in_vram(pg->tex.data) &&
+				TileTexels_betterFit(bytes, ROOM_IDLE, pg->tex.size, renderFrame - pg->seen,
+					best ? best->tex.size : 0, best ? renderFrame - best->seen : 0)) {
+				best = pg;
+				owner = t;
+			}
+		}
+	}
+	if (best == NULL) {
+		return false;
+	}
+	release_page(owner, best);
+	return true;
+}
+
 /* a page of a large picture that has not been seen for `idle` frames */
 static bool give_page(uint32_t idle)
 {
@@ -635,16 +673,60 @@ static bool give_page(uint32_t idle)
 	if (idle < ROOM_IDLE) {
 		given_in_use(of->owner);
 	}
-	tex_count(of, -1);
-	C3D_TexDelete(&oldest->tex);
-	memset(&oldest->tex, 0, sizeof oldest->tex);
-	oldest->ok = oldest->smooth = false;
-	tex_count(of, +1);
+	release_page(of, oldest);
 	return true;
+}
+
+/* Speculative work owns its allocation, never an entry in texList.
+   It can be discarded even while a frame is being built. Once handed
+   to a Page the texture belongs to that page alone. */
+typedef struct {
+	C3D_Tex tex;
+	const char *name;
+	uint32_t epoch, seen;
+	int w, h, x, y, wide, high, row;
+	bool full;
+} Prepared;
+static Prepared pending[2];
+static uint32_t lastMiss;
+static unsigned preparedMisses;
+/* The existing conversion scratch can hold a pending page until the
+   next synchronous conversion. It never needs a second allocation. */
+static uint32_t *pageScratch;
+static size_t pageRoom;
+uint32_t Gpu3ds_prepared, Gpu3ds_taken, Gpu3ds_discarded;
+
+static bool discard_prepared(Prepared *p)
+{
+	bool held = p->tex.data != NULL;
+	if (held) {
+		C3D_TexDelete(&p->tex);
+	}
+	if (p->name) {
+		Gpu3ds_discarded++;
+		lastMiss = Gpu_frameNo;
+		if (preparedMisses < 4) {
+			preparedMisses++;
+		}
+	}
+	memset(p, 0, sizeof *p);
+	return held;
+}
+static bool drop_prepared(void)
+{
+	for (int i = 1; i >= 0; i--) {
+		if (discard_prepared(&pending[i])) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool linear_give(void)
 {
+	if (drop_prepared()) {
+		return true;
+	}
 	/* the program's huge blocks (as3.h as3_gc_spare_alloc), the dead ones first. One may be dead that no collection has
 	   found yet: one collection is asked for after each that was made, not one at every shortage */
 	if (as3_gc_spare_give()) {
@@ -783,11 +865,22 @@ static bool tex_init_as(C3D_Tex *tex, int w, int h, GPU_TEXCOLOR format, int tex
 	if (triangleTexture && !tri_room(bytes)) {
 		return false; /* (no giving back of the others' textures for this, and no note) */
 	}
-	while (!C3D_TexInit(tex, (u16)w, (u16)h, format))
+	bool tryPage = !triangleTexture && bytes >= 32 * 1024 && bytes <= 256 * 1024;
+	while (!C3D_TexInit(tex, (u16)w, (u16)h, format)) {
+		if (!triangleTexture && drop_prepared()) {
+			continue;
+		}
+		if (tryPage && linearSpaceFree() >= bytes) {
+			tryPage = false;
+			if (give_fitting_page(bytes)) {
+				continue;
+			}
+		}
 		if (!linear_give() && !give_last_frames()) {
 			linear_failed(bytes, "texture");
 			return false;
 		}
+	}
 	return true;
 }
 static bool tex_init(C3D_Tex *tex, int w, int h)
@@ -903,10 +996,17 @@ static bool rows_uniform(const BitmapData *bd)
 
 /* rows_uniform of a PACKED bitmap (flash.h): every row one index. Without it a packed gradient got a
    full-width texture: 0.8 MB more of the 3DS's linear memory in Snailiad, 80 KB left (2026-11-23) */
-static bool rows_uniform_packed(const BitmapData *bd)
+static int rows_uniform_packed(const BitmapData *bd)
 {
-	if (bd->width < 64 || bd->width > PAGE || bd->height > PAGE || bd->packed == NULL || (bd->packed[0] & PACKED_SQUARES) != 0) {
-		return false;
+	if (bd->width < 64 || bd->width > PAGE || bd->height > PAGE || bd->packed == NULL) {
+		return 0;
+	}
+	if (bd->packed[0] & PACKED_SQUARES) {
+		PackedPixels p = Packed_open(bd->packed, bd->width);
+		if (!p.ix || p.patch || (bd->packed[0] & (PACKED_FINE | PACKED_HELD))) {
+			return 0;
+		}
+		return TileTexels_rowStrip(p.ix, bd->width, bd->height, p.pal, p.first);
 	}
 	const uint8_t *ix = (const uint8_t *)(bd->packed + 1 + bd->packed[0]);
 	for (int y = 0; y < bd->height; y++) {
@@ -1138,6 +1238,10 @@ static int square_side(const BitmapData *bd)
 	if (bd->pixels == NULL) {
 		from = Packed_open(bd->packed, bd->width);
 	}
+	if (bd->pixels || (from.ix && !from.patch)) {
+		TileSide_probe(&look, bd->pixels, from.ix, from.pal, from.first);
+		return TileSide_best(&look);
+	}
 	for (int32_t y = 0; y < bd->height && bd->width <= TILESIDE_LARGEST && bd->height <= TILESIDE_LARGEST; y++) {
 		uint32_t part[256];
 		for (int32_t x = 0; x < bd->width; x += 256) {
@@ -1189,6 +1293,9 @@ static bool half_fill(const Tex *t, const BitmapData *bd, int r, int c, uint32_t
 	}
 	uint32_t force = bd->transparent ? 0 : 0xFF000000u, lastP = 0, lastV = texel_of(t->form, 0, bd->transparent);
 	const int folds = t->half, by = 1 << folds, most = by - 1;
+	if (packed && from.ix != NULL && !from.patch && t->form == TEXEL_PLAIN && x0 >= 0 && y0 >= 0) {
+		return TileTexels_foldIndex(dst, pg->tw, from.ix, bd->width, bd->height, from.pal, from.first, x0, y0, wide, high, by, force);
+	}
 	const int begin = x0 < 0 ? 0 : x0 << folds, end = (x0 + wide) << folds < bd->width ? (x0 + wide) << folds : bd->width;
 	const int room = FILL_ROOM * folds; /* (two rows of a half, four of a quarter that are twice as long) */
 	const bool runs = packed && begin < end && end - begin <= room;
@@ -1256,14 +1363,37 @@ static bool sparse_fill(const Tex *t, const BitmapData *bd, int r, int c, uint32
 	if (packed) {
 		from = Packed_open(bd->packed, bd->width);
 	}
+	if (packed && from.ix && !from.patch && t->form == TEXEL_PLAIN && box == NULL) {
+		if (dst == NULL && from.first && bd->transparent) {
+			return TileSide_indexInk(from.ix, from.pal, from.first, t->w, x0 < 0 ? 0 : x0, y0 < 0 ? 0 : y0,
+				toX < t->w ? toX : t->w, toY < t->h ? toY : t->h);
+		}
+		if (dst && (from.first || x0 < 0 || y0 < 0 || toX > t->w || toY > t->h)) {
+			TileTexels_palettePage(dst, pg->tw, from.ix, t->w, t->h, from.pal, from.first,
+				bd->packed[0] & ~PACKED_SQUARES, x0, y0, toX - x0, toY - y0, bd->transparent ? 0 : 0xFF000000u);
+			return true;
+		}
+	}
 	/* one palette: whole tiles from its indices, the border's pixel by pixel */
 	bool indexed = packed && Packed_onePalette(&from);
 	for (uint32_t i = 0; indexed && i < bd->packed[0] && i < 256; i++)
 		texel[i] = texel_of(t->form, from.pal[i], bd->transparent);
+	if (dst == NULL && t->form == TEXEL_PLAIN && bd->transparent && (!packed || indexed)) {
+		return TileTexels_ink(bd->pixels, from.ix, texel, t->w, t->h, x0, y0, toX, toY);
+	}
 	uint32_t lastP = 0, lastV = texel_of(t->form, 0, bd->transparent);
 	const int bx = x0 < 0 ? 0 : x0, ex = toX < t->w ? toX : t->w;
 	const bool runs = packed && !indexed && bx < ex && ex - bx <= FILL_ROOM;
 	for (int ty = y0; ty < toY; ty += 8) {
+		int32_t band[4];
+		const int32_t *changed = box;
+		if (box != NULL && BitmapData_copyBand(bd, pg->partFrom, ty, band)) {
+			if (band[2] <= band[0]) {
+				continue;
+			}
+			band[1] = box[1], band[3] = box[3];
+			changed = band;
+		}
 		const uint32_t *base = bd->pixels;
 		size_t stride = (size_t)t->w;
 		int byY = 0, byX = 0;
@@ -1278,7 +1408,7 @@ static bool sparse_fill(const Tex *t, const BitmapData *bd, int r, int c, uint32
 		}
 		for (int tx = x0; tx < toX; tx += 8) {
 			uint32_t *tile = dst == NULL ? NULL : dst + (((size_t)((ty - y0) >> 3) * tilesWide + (size_t)((tx - x0) >> 3)) << 6);
-			if (box != NULL && !TileTexels_shows(box, tx, ty, t->w, t->h)) {
+			if (changed != NULL && !TileTexels_shows(changed, tx, ty, t->w, t->h)) {
 				continue;
 			}
 			if (indexed && dst != NULL && tx >= 0 && ty >= 0 && tx + 8 <= toX && ty + 8 <= toY && tx + 8 <= t->w && ty + 8 <= t->h) {
@@ -1341,6 +1471,159 @@ static bool sparse_fill(const Tex *t, const BitmapData *bd, int r, int c, uint32
 	return dst != NULL;
 }
 
+/* A spare GPU texture is optional. Never reserve a linear block near
+   the threshold where the renderer switches to smaller texture pages. */
+static bool prepared_room(void)
+{
+	return linearSpaceFree() >= __ctru_linear_heap_size / 2 + (1024u << 10);
+}
+
+static bool still_pending(const char *name)
+{
+	BitmapData view;
+	for (int j = 0; j < 12; j++) {
+		if (Embed_pending(j, &view) && view.embedName == name) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void finish_strip(Prepared *p, const BitmapData *view, PackedPixels from)
+{
+	const int wide = p->wide, high = p->high, w = p->w, h = p->h;
+	const int row = p->row;
+	uint32_t *out = p->tex.data ? p->tex.data : pageScratch;
+	if (!view->pixels && wide < 256) {
+		for (int y = row; y < row + 32 && y < high; y += 8) {
+			memset(out + y * 256 + wide * 8, 0, (size_t)(256 - wide) * 32);
+		}
+	}
+	p->row = TileTexels_stage(out, 256, view->pixels, from.ix, w, h, from.pal, from.first,
+		view->pixels ? 0 : view->packed[0] & ~PACKED_SQUARES, p->x, p->y, wide, high, row, 0);
+	if (!p->full && TileTexels_kind(out + row * 256, 32, wide / 8, (p->row - row) / 8) == TILETEXELS_FULL) {
+		p->full = true;
+	}
+	if (p->row == high) {
+		if (high < 256) {
+			memset(out + high * 256, 0, (size_t)(256 - high) * 1024);
+		}
+		Gpu3ds_prepared++;
+	}
+}
+
+/* One 32-line strip in a frame with slack. Only prebuild the most
+   common 256-square RGBA layout. All other shapes, colours, scales
+   and clip-dependent layouts keep the normal allocation path. */
+void Gpu3ds_prefetch(void)
+{
+	const bool spare = prepared_room();
+	for (int i = 0; i < 2; i++) {
+		Prepared *p = &pending[i];
+		if (p->name && (p->epoch != Embed_epoch || Gpu_frameNo - p->seen > 60 || (p->tex.data && !spare) || !still_pending(p->name))) {
+			discard_prepared(p);
+		}
+	}
+	if (__ctru_linear_heap_size > SPARSE_TIGHT_HEAP || (!spare && pageRoom < (256u << 10))) {
+		return;
+	}
+	for (int j = 0; j < 12; j++) {
+		BitmapData view;
+		if (!Embed_pending(j, &view) || !view.transparent || view.width < 127 || view.height < 127) {
+			continue;
+		}
+		PackedPixels from = {0};
+		if (!view.pixels) {
+			from = Packed_open(view.packed, view.width);
+			if (!from.ix || from.patch) {
+				continue;
+			}
+		}
+		const int w = view.width, h = view.height;
+		const bool one = w <= 256 && h <= 256;
+		int wide = one ? w + 1 : w + 2, high = one ? h + 1 : h + 2;
+		wide = wide >= 256 ? 256 : (wide + 7) & ~7;
+		high = high >= 256 ? 256 : (high + 7) & ~7;
+		Prepared *p = NULL;
+		for (int i = 0; i < 2; i++) {
+			if (pending[i].name == view.embedName) {
+				p = &pending[i];
+				break;
+			}
+			if (!pending[i].name && (spare || i == 0)) {
+				p = &pending[i];
+			}
+		}
+		if (!p || (p->name && p->row >= p->high)) {
+			continue;
+		}
+		if (!p->name) {
+			/* Stop speculating when recent requests were all wasted.
+			   Retry one after the timeline has advanced a full horizon. */
+			if (preparedMisses >= 4 && Gpu_frameNo - lastMiss < 60) {
+				return;
+			}
+			if (!view.pixels && !TileTexels_needsRGBA(from.ix, w, h, from.pal, from.first,
+					one ? 0 : -1, one ? 0 : -1, wide, high)) {
+				continue;
+			}
+			if (spare && !C3D_TexInit(&p->tex, 256, 256, GPU_RGBA8)) {
+				return;
+			}
+			p->name = view.embedName;
+			p->full = !view.pixels; /* the indexed proof above saw colour and alpha */
+			p->epoch = Embed_epoch, p->seen = Gpu_frameNo;
+			p->w = w, p->h = h, p->x = p->y = one ? 0 : -1;
+			p->wide = wide, p->high = high;
+		}
+		finish_strip(p, &view, from);
+		return;
+	}
+}
+
+static bool take_prepared(const Tex *t, const BitmapData *bd, int r, int c, Page *pg)
+{
+	if (!bd->embedName || !bd->transparent || bd->gen != bd->embedGen || t->half || t->form != TEXEL_PLAIN ||
+		triangleTexture || TileTexels_pushed(bd->gpuGiven, renderFrame) || pg->tw != 256 || pg->th != 256) {
+		return false;
+	}
+	for (int i = 0; i < 2; i++) {
+		Prepared *p = &pending[i];
+		if (p->epoch == Embed_epoch && p->name == bd->embedName && p->full && p->row > 0 &&
+			p->w == t->w && p->h == t->h && p->x == t->colX[c] - pg->xo && p->y == t->rowY[r] - pg->yo &&
+			p->wide == page_wide(pg) && p->high == page_high(pg)) {
+			if (p->row < p->high) {
+				PackedPixels from = {0};
+				if (!bd->pixels) {
+					if (!bd->packed) {
+						return false;
+					}
+					from = Packed_open(bd->packed, bd->width);
+					if (!from.ix || from.patch) {
+						return false;
+					}
+				}
+				while (p->row < p->high) {
+					finish_strip(p, bd, from);
+				}
+			}
+			if (p->tex.data) {
+				pg->tex = p->tex;
+			} else {
+				if (!C3D_TexInit(&pg->tex, 256, 256, GPU_RGBA8)) {
+					return false;
+				}
+				memcpy(pg->tex.data, pageScratch, 256u << 10);
+			}
+			memset(p, 0, sizeof *p);
+			preparedMisses = 0;
+			Gpu3ds_taken++;
+			return true;
+		}
+	}
+	return false;
+}
+
 /* On a console that gives 64 MB (SPARSE_TIGHT_HEAP) a page of a picture from a file, which will not change, has the smallest texels that
    can hold it (tiletexels.h): of Lume's rooms the shadow and the light round them are one byte a texel instead of four, the walls
    two. 8 MB of textures at once were more than there was: a square of the picture was missing, and every five seconds all of
@@ -1348,15 +1631,98 @@ static bool sparse_fill(const Tex *t, const BitmapData *bd, int r, int c, uint32
 uint32_t Gpu3ds_coarse; /* squares made so, since the start */
 static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *pg, bool *noWork)
 {
-	static uint32_t *kept; /* a whole page */
-	static size_t room;
+	static const GPU_TEXCOLOR formats[] = {GPU_RGBA8, GPU_A8, GPU_LA8, GPU_RGB565, GPU_RGBA4};
+	if (take_prepared(t, bd, r, c, pg)) {
+		return true;
+	}
+	/* Decide from the source, then stream to the final allocation.
+	   A failed allocation keeps the existing smaller-format retries. */
+	if (!t->half && t->form == TEXEL_PLAIN && pg->tw * pg->th >= 4096) {
+		const int x0 = t->colX[c] - pg->xo, y0 = t->rowY[r] - pg->yo;
+		const int w = page_wide(pg), h = page_high(pg);
+		const uint32_t force = bd->transparent ? 0 : 0xff000000u;
+		if (bd->pixels != NULL) {
+			int full = TileTexels_rawKind(bd->pixels, t->w, t->h, x0, y0, w, h, force);
+			int kind = TileTexels_thrifty(full, bd->gpuGiven, renderFrame);
+			if (tex_init_as(&pg->tex, pg->tw, pg->th, formats[kind], TileTexels_bytes(kind))) {
+				pg->coarse = full != kind;
+				TileTexels_rawPage(pg->tex.data, pg->tw, pg->th, bd->pixels, t->w, t->h, x0, y0, w, h, force, kind);
+				return true;
+			}
+		} else if (bd->packed != NULL && (bd->packed[0] & PACKED_SQUARES)) {
+			PackedPixels p = Packed_open(bd->packed, bd->width);
+			uint32_t count = bd->packed[0] & ~PACKED_SQUARES;
+			if (p.ix && p.first && !p.patch && count <= (uint32_t)(w * h / 4) &&
+				TileTexels_greyPalette(p.pal, count, force) && TileTexels_hasLight(p.ix, t->w, t->h, p.pal, p.first, x0, y0, w, h, force) &&
+				tex_init_as(&pg->tex, pg->tw, pg->th, GPU_LA8, 2)) {
+				uint16_t *dst = pg->tex.data;
+				if (w < pg->tw) {
+					for (int y = 0; y < h; y += 8) {
+						memset(dst + y * pg->tw + w * 8, 0, (size_t)(pg->tw - w) * 16);
+					}
+				}
+				if (h < pg->th) {
+					memset(dst + h * pg->tw, 0, (size_t)(pg->th - h) * pg->tw * 2);
+				}
+				TileTexels_greyPage(dst, pg->tw, p.ix, t->w, t->h, p.pal, p.first, count, x0, y0, w, h, force);
+				return true;
+			}
+		}
+	}
+	/* Pack indexed 16-bit pages directly, including grey and opaque
+	   pages that have never been evicted. Keep the usual allocation fallback. */
+	if (!t->half && bd->pixels == NULL && bd->packed != NULL && bd->packed[0] <= 256 &&
+		pg->tw * pg->th >= 16384) {
+		PackedPixels from = Packed_open(bd->packed, bd->width);
+		if (Packed_onePalette(&from)) {
+			uint32_t palette[256];
+			const int n = (int)bd->packed[0], x0 = t->colX[c] - pg->xo, y0 = t->rowY[r] - pg->yo;
+			for (int i = 0; i < n; i++) {
+				palette[i] = texel_of(t->form, from.pal[i], bd->transparent);
+			}
+			const int full = TileTexels_indexKind(from.ix, bd->width, bd->height, x0, y0, page_wide(pg), page_high(pg), palette, n);
+			const int kind = TileTexels_thrifty(full, bd->gpuGiven, renderFrame);
+			if ((kind == TILETEXELS_GREY || kind == TILETEXELS_COVERED || kind == TILETEXELS_SHORT) &&
+				tex_init_as(&pg->tex, pg->tw, pg->th, formats[kind], 2)) {
+				static AS3_PLAIN TileTexelsTable table;
+				TileTexels_useTable(&table, palette, n, kind);
+				TileTexels_indexShort(pg->tex.data, pg->tw, pg->th, from.ix, bd->width, bd->height, x0, y0, page_wide(pg), page_high(pg), table.lut);
+				pg->coarse = kind != full;
+				return true;
+			}
+		}
+	}
+	/* A full-colour page can go straight into its texture. The ordinary
+	   path below still tries the smaller formats if allocation fails. */
+	if (!t->half && t->form == TEXEL_PLAIN && bd->transparent && bd->pixels == NULL && bd->packed &&
+		!TileTexels_pushed(bd->gpuGiven, renderFrame) && pg->tw * pg->th >= 4096) {
+		PackedPixels p = Packed_open(bd->packed, bd->width);
+		const int w = page_wide(pg), h = page_high(pg);
+		if (p.ix && !p.patch && TileTexels_needsRGBA(p.ix, t->w, t->h, p.pal, p.first,
+				t->colX[c] - pg->xo, t->rowY[r] - pg->yo, w, h) && tex_init(&pg->tex, pg->tw, pg->th)) {
+			uint32_t *dst = pg->tex.data;
+			if (w < pg->tw) {
+				for (int y = 0; y < h; y += 8) {
+					memset(dst + y * pg->tw + w * 8, 0, (size_t)(pg->tw - w) * 32);
+				}
+			}
+			if (h < pg->th) {
+				memset(dst + h * pg->tw, 0, (size_t)(pg->th - h) * pg->tw * 4);
+			}
+			sparse_fill(t, bd, r, c, pg->tex.data, NULL);
+			return true;
+		}
+	}
+	if (pending[0].name && !pending[0].tex.data) {
+		discard_prepared(&pending[0]);
+	}
 	size_t need = (size_t)pg->tw * (size_t)pg->th * 4;
-	uint32_t *work = kept, *lent = NULL;
-	if (room < need) {
-		free(kept);
+	uint32_t *work = pageScratch, *lent = NULL;
+	if (pageRoom < need) {
+		free(pageScratch);
 		work = malloc(need);
-		kept = work;
-		room = work != NULL ? need : 0;
+		pageScratch = work;
+		pageRoom = work != NULL ? need : 0;
 	}
 	/* The heap had no hole of 256 KB while linear memory had 3.7 MB: the square was not drawn, every frame, and the log did not say why
 	   (Naya's Quest's arrows, Azahar, 64 MB, 2026-12-25). From there for a moment then (nobody's texture goes for it) */
@@ -1368,7 +1734,6 @@ static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *p
 		*noWork = true;
 		return false;
 	}
-	static const GPU_TEXCOLOR formats[] = {GPU_RGBA8, GPU_A8, GPU_LA8, GPU_RGB565, GPU_RGBA4};
 	sparse_fill(t, bd, r, c, work, NULL);
 	int wide = page_wide(pg) >> 3, high = page_high(pg) >> 3;
 	size_t across = (size_t)pg->tw >> 3;
@@ -1428,6 +1793,7 @@ static void sparse_upload(Tex *t, BitmapData *bd, bool stale, const int32_t *box
 				pg->parted = false;
 			} else if (pg->ok) {
 				pg->parted = true;
+				pg->partFrom = bd->gpuGen;
 				memcpy(pg->part, box, sizeof pg->part);
 			} else { /* (not seen since the last time: both) */
 				pg->part[0] = box[0] < pg->part[0] ? box[0] : pg->part[0], pg->part[1] = box[1] < pg->part[1] ? box[1] : pg->part[1];
@@ -1600,6 +1966,19 @@ static bool squares_wanted(const BitmapData *bd, int64_t whole)
 		__ctru_linear_heap_size <= SPARSE_TIGHT_HEAP && linearSpaceFree() < (size_t)whole + __ctru_linear_heap_size / 2);
 }
 
+/* A large contiguous request can fail with megabytes free in smaller holes.
+   Try it once, then let texture_upload_now split it before throwing away
+   textures that the same frame will have to upload again. */
+static bool texture_page_init(Page *pg, bool narrow)
+{
+	if (!triangleTexture && !narrow && !squaresOnly && __ctru_linear_heap_size <= SPARSE_TIGHT_HEAP &&
+		(size_t)pg->tw * pg->th * 4 >= SPARSE_TIGHT_BYTES &&
+		linearSpaceFree() >= (size_t)pg->tw * pg->th * 4) {
+		return C3D_TexInit(&pg->tex, (u16)pg->tw, (u16)pg->th, GPU_RGBA8);
+	}
+	return tex_init(&pg->tex, pg->tw, pg->th);
+}
+
 #define EMPTY_MOST (256 * 1024) /* bytes of a texture with nothing in them */
 #define PART_LEAST (128 * 128) /* pixels; smaller ones are written whole */
 static Tex *texture_upload_now(BitmapData *bd, int form)
@@ -1633,7 +2012,7 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 	bool part = t != NULL && bd->gpuGen != bd->gen && !t->narrow && !t->half && t->form == form && t->w == bd->width && t->h == bd->height &&
 		(int64_t)bd->width * bd->height >= PART_LEAST && BitmapData_changedSince(bd, bd->gpuGen, box) &&
 		(t->sparse || (int64_t)(box[2] - box[0]) * (box[3] - box[1]) * 2 <= (int64_t)bd->width * bd->height);
-	bool narrow = part ? false : (t == NULL || bd->gpuGen != bd->gen) ? (fromPacked ? rows_uniform_packed(bd) : rows_uniform(bd)) : t->narrow;
+	int narrow = part ? 0 : (t == NULL || bd->gpuGen != bd->gen) ? (fromPacked ? rows_uniform_packed(bd) : rows_uniform(bd)) : t->narrow;
 	/* drawn smoothed: one texture, no seams (see PAGE); a small one, always smoothed until now, among others like it */
 	if (wantSmooth ? (bd->width > SMOOTH_LARGEST || bd->height > SMOOTH_LARGEST || (t != NULL && !t->edge)) : (t != NULL && t->edge)) {
 		bd->gpuWhole = true;
@@ -1700,7 +2079,14 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 		int side = SPARSE_SIDE;
 		if (sparse) {
 			/* (the smallest for one that was pushed out: they fit into holes, where 128 KB in one piece pushed out the next picture again) */
-			side = (tight || tight_page(bd)) && !TileTexels_pushed(bd->gpuGiven, renderFrame) ? square_side(bd) : SPARSE_SIDE;
+			if (tight || tight_page(bd)) {
+				int window = TileSide_window(bd->width, bd->height, wantBox, one);
+				if (window) {
+					side = window;
+				} else if (!TileTexels_pushed(bd->gpuGiven, renderFrame)) {
+					side = square_side(bd);
+				}
+			}
 			one = one && side == SPARSE_SIDE;
 			side = one ? PAGE / 4 : side;
 			cols = (bd->width + side - 1) / side, rows = (bd->height + side - 1) / side;
@@ -1743,7 +2129,7 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 				if (foldH > 0 && c > 0) {
 					continue;
 				}
-				if (!tex_init(&pg->tex, pg->tw, pg->th)) {
+				if (!texture_page_init(pg, narrow)) {
 					for (int i = 0; i < r * cols + c; i++)
 						C3D_TexDelete(&t->page[i].tex);
 					free(t);
@@ -1806,7 +2192,11 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 		from = Packed_open(bd->packed, bd->width);
 		one = Packed_onePalette(&from);
 	}
-	if (bd->gpuGen != bd->gen && fromPacked && (one || t->narrow)) {
+	/* The same palette conversion as sparse pages, also for atlased pictures.
+	   A local palette used to expand a row to ARGB, then convert every pixel
+	   again. Only full uploads here. Leave the atlas padding untouched. */
+	const bool local = from.ix && from.first && !from.patch && form == TEXEL_PLAIN && !part;
+	if (bd->gpuGen != bd->gen && fromPacked && (one || local || t->narrow)) {
 		/* 8x8 Morton tiles from the palette: each colour converted once */
 		const uint8_t *ix = from.ix;
 		uint32_t texel[256];
@@ -1819,24 +2209,35 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 			for (int y = 0; y < bd->height; y++) {
 				uint32_t py = (uint32_t)y & 7;
 				uint32_t mortonY = ((py & 1) << 1) | ((py & 2) << 2) | ((py & 4) << 3);
-				uint32_t v = one ? texel[ix[(size_t)y * (size_t)bd->width]] : texel_of(form, Packed_at(&from, 0, y), bd->transparent);
+				uint32_t v = one ? texel[ix[(size_t)y * (size_t)bd->width]] : texel_of(form, Packed_at(&from, 1, y), bd->transparent);
 				uint32_t *tile = dst + (((uint32_t)y >> 3) << 6) + mortonY;
-				for (int lx = 0; lx < NARROW; lx++)
+				for (int lx = 0; lx < NARROW; lx++) {
 					tile[mortonX[lx]] = v;
+				}
+				if (t->narrow == 2) {
+					tile[mortonX[0]] = texel_of(form, Packed_at(&from, 0, y), bd->transparent);
+					tile[mortonX[7]] = texel_of(form, Packed_at(&from, bd->width - 1, y), bd->transparent);
+				}
 			}
 			t->hashed = false;
 			bd->gpuGen = bd->gen;
 			Gpu3ds_uploadedBytes += (uint32_t)(NARROW * bd->height * 4);
 			return t;
 		}
-		for (int r = 0; r < t->rows && one; r++)
+		for (int r = 0; r < t->rows; r++) {
 			for (int c = 0; c < t->cols; c++) {
 				const Page *pg = &t->page[r * t->cols + c];
 				size_t wide = (size_t)pg->tw >> 3;
-				TileTexels_picture((uint32_t *)tex_of(t, r * t->cols + c)->data + (((size_t)(pg->yo >> 3) * wide + (size_t)(pg->xo >> 3)) << 6),
-					wide, ix + (size_t)t->rowY[r] * (size_t)bd->width + (size_t)t->colX[c], (size_t)bd->width,
-					t->colX[c + 1] - t->colX[c], t->rowY[r + 1] - t->rowY[r], texel);
+				uint32_t *dst = (uint32_t *)tex_of(t, r * t->cols + c)->data + (((size_t)(pg->yo >> 3) * wide + (size_t)(pg->xo >> 3)) << 6);
+				int x = t->colX[c], y = t->rowY[r], w = t->colX[c + 1] - x, h = t->rowY[r + 1] - y;
+				if (local) {
+					TileTexels_palettePage(dst, pg->tw, ix, bd->width, bd->height, from.pal, from.first,
+						bd->packed[0] & ~PACKED_SQUARES, x, y, w, h, bd->transparent ? 0 : 0xFF000000u);
+				} else {
+					TileTexels_picture(dst, wide, ix + (size_t)y * bd->width + x, (size_t)bd->width, w, h, texel);
+				}
 			}
+		}
 		t->hashed = false; /* the hash is of 32-bit pixels: made again at the next upload from them */
 		bd->gpuGen = bd->gen;
 		Gpu3ds_uploadedBytes += (uint32_t)(bd->width * bd->height * 4);
@@ -2097,7 +2498,9 @@ static bool tex_rows(C3D_Tex *tex, int tw, int th, int rows, int px, bool vram)
 	} else {
 		linearFree(tex->data);
 	}
-	tex->data = vram ? vram_alloc(bytes, (size_t)tw * th * px) : Gpu3ds_linearAlloc(bytes);
+	/* Parking an idle surface is optional. A fragmented heap may have
+	   no suitable hole even after evicting every live texture. */
+	tex->data = vram ? vram_alloc(bytes, (size_t)tw * th * px) : linearAlloc(bytes);
 	if (tex->data == NULL) {
 		return false;
 	}
@@ -2554,7 +2957,6 @@ static inline uint32_t unpremul(uint32_t x, uint32_t a)
 /* Gpu_readSurface: called while the game runs, between two frames of the GPU (C3D_SyncTextureCopy waits for the last
    one to end). ~1 ms for 160x180 */
 static bool play_early(void);
-#define READ_PIECE (64u * 1024)
 #define READ_KEPT (32u * 1024)
 static uint32_t *readKept; /* one row of tiles of the widest texture, 32 KB, taken at the start: a read back is never without memory */
 static bool read_surface(BitmapData *bd)
@@ -2570,8 +2972,12 @@ static bool read_surface(BitmapData *bd)
 	/* rows of tiles, some at a time: in one piece it needed 2 MB of linear memory for a canvas of 600x450. Without them the canvas
 	   became a CPU bitmap, and every draw into it was the CPU's (Hack Slash Crawl, 64 MB, 2026-12-23) */
 	const uint32_t rowBytes = (uint32_t)s->tw * 8 * (uint32_t)s->px;
-	uint32_t atOnce = rowBytes < READ_PIECE ? READ_PIECE / rowBytes : 1; /* rows of tiles */
+	uint32_t atOnce = SurfacePx_pieceRows(rowBytes, ((uint32_t)bd->height + 7) >> 3, linearSpaceFree());
 	uint32_t *t = linearAlloc(atOnce * rowBytes);
+	while (t == NULL && atOnce > 1) {
+		atOnce >>= 1;
+		t = linearAlloc(atOnce * rowBytes);
+	}
 	if (t == NULL && rowBytes <= READ_KEPT) {
 		atOnce = 1;
 		t = readKept;
@@ -2601,6 +3007,11 @@ static bool read_surface(BitmapData *bd)
 			continue;
 		}
 		for (int x = 0; x < bd->width; x++) {
+			if (bd->transparent && !(x & 7) && x + 8 <= bd->width && SurfacePx_transparent8(row + ((x >> 3) << 6))) {
+				memset(out + x, 0, 8 * sizeof *out);
+				x += 7;
+				continue;
+			}
 			uint32_t v = row[((x >> 3) << 6) + mortonX[x & 7]], a = v & 255; /* r g b a, premultiplied */
 			if (a == 255 || !bd->transparent) {
 				out[x] = 0xFF000000u | v >> 8;
@@ -2869,7 +3280,7 @@ static void quad_plain(C3D_Tex *tex, int pw, int ph, float ox, float oy, const G
 	float u = c->sx - ox, v = c->sy - oy;
 	Tex3DS_SubTexture sub = {(u16)c->sw, (u16)c->sh, u / pw, 1.0f - v / ph, (u + c->sw) / pw, 1.0f - (v + c->sh) / ph};
 	if (quadNarrow) { /* one colour per row: the middle column */
-		sub.left = sub.right = 0.5f / pw;
+		sub.left = sub.right = 3.5f / pw;
 	} else if (quadInset) {
 		sub.left += TURNED_INSET / pw, sub.right -= TURNED_INSET / pw;
 		sub.top -= TURNED_INSET / ph, sub.bottom += TURNED_INSET / ph;
@@ -3327,7 +3738,21 @@ static void quad_tex(Tex *t, const GpuCmd *c, float dx, const Place *pl)
 					quadClampB = 1.0f - ((float)pg->yo + pageH - 0.5f) / (float)pg->th;
 				}
 			}
-			quad(tex, pg->tw, pg->th, px0 - (float)pg->xo, py0 - (float)pg->yo, &piece, dx, pl);
+			if (t->narrow == 2) {
+				/* Keep the outer pixels and their bilinear neighbours at
+				   original scale. Stretch only the identical middle. */
+				const float cut[4] = {0, 2, t->w - 2, t->w};
+				for (int i = 0; i < 3; i++) {
+					float left = fmaxf(x0, cut[i]), right = fminf(x1, cut[i + 1]);
+					if (right > left) {
+						quadNarrow = i == 1;
+						piece.sx = left, piece.sw = right - left;
+						quad(tex, pg->tw, pg->th, i == 2 ? t->w - NARROW : 0, 0, &piece, dx, pl);
+					}
+				}
+			} else {
+				quad(tex, pg->tw, pg->th, px0 - (float)pg->xo, py0 - (float)pg->yo, &piece, dx, pl);
+			}
 			quadNarrow = quadInset = quadSmoothClamp = quadEdge = quadShared = false;
 		}
 }
@@ -4145,33 +4570,22 @@ static void scale_into(Target *dst, float x, float y, float w, float h, const fl
 	blend(GPUBLEND_NORMAL);
 }
 
-static void color_matrix_into(const GpuList *list, const GpuCmd *c, Target *dst, float x, float y, float w, float h)
+static void color_matrix_tile(const GpuList *list, const GpuCmd *c, Target *dst, float x, float y, float w, float h)
 {
 	static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
 	const Number *m = list->matrices[c->color];
-	if (w <= 0 || h <= 0) {
-		return;
-	}
-	float product[4];
-	bool whole, scaled = Gpu_matrixScale(m, c->target != NULL && c->target->transparent, product, &whole);
-	if (whole) {
-		if (scaled) {
-			scale_into(dst, x, y, w, h, product);
-		}
-		return;
-	}
-	if (copyT.target == NULL || x + w > copyT.tw || y + h > copyT.rows) {
-		return;
-	}
 	GpuCmd q = {0};
 	q.op = GPUCMD_IMAGE;
 	q.tint[0] = q.tint[1] = q.tint[2] = q.tint[3] = 1;
 	q.sx = x, q.sy = y, q.sw = w, q.sh = h, q.a = q.d = 1;
-	/* the picture so far -> copyT (same place) */
+	/* Copy this rectangle to the origin of the reusable scratch target. */
+	q.tx = -x, q.ty = -y;
 	begin(copyT.target);
 	blend(GPUBLEND_REPLACE);
 	quad_target(dst, 0, 0, &q, 0, &plain);
-	/* copyT -> the picture, one channel at a time */
+	/* Apply the matrix back at the original position. */
+	q.sx = q.sy = 0;
+	q.tx = x, q.ty = y;
 	begin(dst->target);
 	scissor(dst, x, y, w, h);
 	blend(GPUBLEND_REPLACE);
@@ -4235,6 +4649,33 @@ static void color_matrix_into(const GpuList *list, const GpuCmd *c, Target *dst,
 	C2D_SetTintMode(C2D_TintMult);
 	currentBlend = -1;
 	blend(GPUBLEND_NORMAL);
+}
+
+static void color_matrix_into(const GpuList *list, const GpuCmd *c, Target *dst, float x, float y, float w, float h)
+{
+	const Number *m = list->matrices[c->color];
+	if (w <= 0 || h <= 0) {
+		return;
+	}
+	float product[4];
+	bool whole, scaled = Gpu_matrixScale(m, c->target != NULL && c->target->transparent, product, &whole);
+	if (whole) {
+		if (scaled) {
+			scale_into(dst, x, y, w, h, product);
+		}
+		return;
+	}
+	if (copyT.target == NULL) {
+		return;
+	}
+	/* A colour matrix only reads the pixel it replaces. Even a small
+	   scratch buffer works: finish each disjoint tile before reusing it. */
+	for (float top = y; top < y + h; top += copyT.rows) {
+		float rows = fminf(y + h - top, copyT.rows);
+		for (float left = x; left < x + w; left += copyT.tw) {
+			color_matrix_tile(list, c, dst, left, top, fminf(x + w - left, copyT.tw), rows);
+		}
+	}
 	if (scaled) {
 		scale_into(dst, x, y, w, h, product);
 	}
@@ -4704,12 +5145,25 @@ static bool sink_page(C3D_Tex *tex)
 	return true;
 }
 
+/* A surface that was refused gets another chance only after the game
+   changes and shows it again. A large one needs more than SINK_LEAVE
+   in one bank. Do not immediately fill the gap we just made for it.
+   Only optional moves wait, ordinary allocations are still available. */
+static uint32_t sinkWait;
+static bool sink_waiting(void)
+{
+	return sinkWait != 0 && Gpu_frameNo - sinkWait < 4;
+}
+
 /* A TEXTURE JUST MADE MOVES AT ONCE while linear memory is short, before anything draws with it. textures_sink works between two frames
    only, so all that one frame shows had to lie in linear memory first: Hack Slash Crawl's inventory with a tip over it wants 10 MB,
    and the panel behind the texts was missing, in another run the tip's (Azahar, 64 MB, 2026-12-24). Inside a frame the GPU stands still
    (C3D_FrameBegin stopped its queue, which is empty: splits), and sink_free takes only what no command of this frame reads */
 static void sink_new(const BitmapData *bd, int form, C3D_Tex *tex)
 {
+	if (sink_waiting()) {
+		return;
+	}
 #ifndef SINK_TEST
 	if (linearSpaceFree() >= __ctru_linear_heap_size / 4) {
 		return;
@@ -4809,6 +5263,9 @@ static void coarse_again(void)
 
 static void textures_sink(void)
 {
+	if (sink_waiting()) {
+		return;
+	}
 	size_t heap = __ctru_linear_heap_size;
 #ifdef SINK_TEST
 	const bool always = true;
@@ -4985,11 +5442,16 @@ static void surfaces_promised(void)
 		if (largest == NULL) {
 			return;
 		}
-		/* (a small one finds its room at its draw; another of the same size is made there too) */
-		if (most >= SINK_LEAVE / 4 && Gpu3ds_openSlots() > 0 && vram_make_room((uint32_t)most, target_extent(largest->width, largest->height, !largest->transparent))) {
-			(void)surface_of(largest, true);
+		/* Several layers often have identical dimensions. Reserving only
+		   one lets ordinary textures split the remaining hole before
+		   playback. A successful reservation removes that bitmap from
+		   the next search. On failure advance to a smaller size. */
+		if (most < SINK_LEAVE / 4 || Gpu3ds_openSlots() <= 0) {
+			return;
 		}
-		below = most;
+		bool made = vram_make_room((uint32_t)most, target_extent(largest->width, largest->height, !largest->transparent)) &&
+			surface_of(largest, true) != NULL;
+		below = made ? most + 1 : most;
 	}
 }
 
@@ -5007,6 +5469,9 @@ static void surfaces_prepare(void)
 		static uint32_t noRoom, noRoomFrame;
 		if (noRoom != vramWanted || renderFrame - noRoomFrame >= 60) {
 			bool room = vram_make_room(vramWanted, vramWantedExtent);
+			if (room && vramWanted > SINK_LEAVE) {
+				sinkWait = Gpu_frameNo;
+			}
 			if (!room) {
 				vram_map();
 			}
@@ -5116,23 +5581,23 @@ void Gpu3ds_prepare(void)
 				break;
 			}
 	}
-	/* copyT (GPUCMD_MATRIX: a copy of the scene): the first time a list has a colour matrix, then
-	   kept at the scene's size (made before the frame: Gpu_list is already recorded) */
+	/* Prepare the shared scratch target before playback, while allocations are safe. */
 	bool reflects = false; /* a reflection into the scene reads a copy of it too (draw_cmd, KS-10), and "overlay" (overlay_now) */
 	for (int i = 0; i < Gpu_list.count && !reflects; i++)
 		reflects = (Gpu_list.cmds[i].op == GPUCMD_REFLECT && Gpu_list.cmds[i].target == NULL) || (Gpu_list.cmds[i].op == GPUCMD_IMAGE && Gpu_list.cmds[i].blend == GPUBLEND_OVERLAY);
 	if (copyT.target != NULL || Gpu_list.matrixCount > 0 || reflects) {
-		/* as large as the scene and every surface a matrix goes over */
-		int w = Port_sceneW, h = Port_sceneH;
-		for (int i = 0; i < Gpu_list.count; i++) {
-			const GpuCmd *c = &Gpu_list.cmds[i];
-			if (c->op == GPUCMD_MATRIX && c->target != NULL) {
-				w = c->target->width > w ? c->target->width : w;
-				h = c->target->height > h ? c->target->height : h;
-			}
+		/* Only reflections and overlays need the entire scene. Growing to
+		   the largest bitmap for a matrix could discard a working target
+		   when VRAM was fragmented, silently dropping the filter. */
+		if (reflects && (copyT.target == NULL || pow2(Port_sceneW, 64) > copyT.tw || rows_of(Port_sceneH) > copyT.rows)) {
+			target_make(&copyT, Port_sceneW, Port_sceneH, false);
 		}
-		if (copyT.target == NULL || pow2(w, 64) > copyT.tw || rows_of(h) > copyT.rows) {
-			target_make(&copyT, w > copyT.tw ? w : copyT.tw, h > copyT.rows - 8 ? h : copyT.rows - 8, false);
+		if (copyT.target == NULL && Gpu_list.matrixCount > 0) {
+			for (int size = 256; size >= 64; size /= 2) {
+				if (target_make(&copyT, size, size, false)) {
+					break;
+				}
+			}
 		}
 	}
 }

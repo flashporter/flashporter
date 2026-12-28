@@ -2238,10 +2238,42 @@ static int canvas_size(const BitmapData *bd, bool add)
 	return -1;
 }
 
+/* A double buffer can be cloned before its front is handed to a Bitmap. Remember only
+   serial numbers, never keep a BitmapData alive. An unrelated sheet of the same size
+   must still go through strips (@gfx_clone_canvas). */
+#define CANVAS_PAIRS 8
+static struct { uint32_t front, back; bool onStage; } canvasPairs[CANVAS_PAIRS];
+void Gpu_solidClone(const BitmapData *front, const BitmapData *back)
+{
+	static unsigned next;
+	if (Gpu_autoSurfaces && !front->transparent && front->width <= 1024 && front->height <= 1024 &&
+		(int64_t)front->width * front->height >= SHEET_LEAST && back != NULL) {
+		unsigned i = next++ % CANVAS_PAIRS;
+		canvasPairs[i].front = front->serial;
+		canvasPairs[i].back = back->serial;
+		canvasPairs[i].onStage = front->stageCanvas;
+	}
+}
+
+static bool back_buffer(const BitmapData *bd)
+{
+	for (int i = 0; i < CANVAS_PAIRS; i++) {
+		if (canvasPairs[i].onStage && canvasPairs[i].back == bd->serial) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void Gpu_stageBitmap(BitmapData *bd)
 {
 	if (bd != NULL) {
 		bd->stageCanvas = true;
+		for (int i = 0; i < CANVAS_PAIRS; i++) {
+			if (canvasPairs[i].front == bd->serial) {
+				canvasPairs[i].onStage = true;
+			}
+		}
 	}
 }
 
@@ -2391,11 +2423,13 @@ static void canvas_early(BitmapData *self)
 	if (!self->solid && self->gpuRoomTried == frameNo) {
 		return;
 	}
-	if (!self->stageCanvas) {
+	const bool pair = !self->stageCanvas && self->solid && !self->transparent && Gpu_surfaceRoom != NULL &&
+		(int64_t)self->width * self->height >= SHEET_LEAST && back_buffer(self);
+	if (!self->stageCanvas && !pair) {
 		return;
 	}
 	int k = canvas_size(self, false);
-	if (k >= 0 && !canvasSizes[k].never) {
+	if (k >= 0 ? !canvasSizes[k].never : pair) {
 		self->gpuRoomTried = frameNo;
 		promote(self);
 		self->gpuEarly = self->gpuSurface;
