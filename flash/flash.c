@@ -2,6 +2,7 @@
 #include "../as3/as3rt.h" /* As3FieldInfo: the reflection of BitmapData below */
 #include "gpu.h"
 #include "readahead.h"
+#include "filters.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h> /* getenv */
@@ -2160,6 +2161,140 @@ static bool draw_turned(BitmapData *self, const BitmapData *source, const Matrix
 	return true;
 }
 
+/* One source, independent destination rows. The caller prepares the
+   interpolation tables and collects counters only after both jobs finish. */
+typedef struct {
+	BitmapData *target;
+	const BitmapData *source;
+	Matrix matrix;
+	IRect bounds;
+	const int32_t *fxs;
+	int32_t from, to, maxY, lastX;
+	uint32_t force;
+	bool intoAlpha, over;
+	NativeBlendMode mode;
+	const CtRun *ct;
+	uint32_t looked[2];
+} SmoothRows;
+
+static void smooth_rows(void *ctx, int32_t begin, int32_t end)
+{
+	SmoothRows *job = ctx;
+	BitmapData *self = job->target;
+	const BitmapData *source = job->source;
+	const Matrix m = job->matrix;
+	const IRect c = job->bounds;
+	const int32_t *fxs = job->fxs;
+	const int32_t from = job->from, to = job->to, maxY = job->maxY, lastX = job->lastX;
+	const uint32_t force = job->force;
+	const bool intoAlpha = job->intoAlpha, over_ = job->over;
+	const NativeBlendMode mode = job->mode;
+	const int32_t height = c.y1 - c.y0;
+	const int32_t first = begin == 0 ? 0 : height / 2, endRow = end == 2 ? height : height / 2;
+	uint32_t looked = 0;
+	const float perColumn = (float)(m.a / 65536.0);
+	for (int32_t y = c.y0 + first; y < c.y0 + endRow; y++) {
+		Number syf = (y + 0.5 - m.ty) / m.d - 0.5;
+		if (syf + 0.5 < 0 || syf + 0.5 >= source->height) {
+			continue;
+		}
+		int32_t fy = (int32_t)as3_floor(syf * 65536.0);
+		fy = fy < 0 ? 0 : fy > maxY ? maxY : fy;
+		int32_t y0 = fy >> 16, y1 = y0 + 1 < source->height ? y0 + 1 : y0;
+		uint32_t wy = ((uint32_t)fy >> 8) & 255;
+		const uint32_t *row0 = &source->pixels[y0 * source->width], *row1 = &source->pixels[y1 * source->width];
+		uint32_t *drow = &self->pixels[y * self->width];
+		/* the source columns up to runEnd are one colour in both rows, from the one that was looked at on */
+		int32_t runEnd = -1, have = -2;
+		uint32_t haveRb = 0, haveG = 0; /* column `have`: both rows mixed by wy, 8.8 bits a channel (opaque pixels) */
+		for (int32_t x = from; x < to; x++) {
+			looked++;
+			int32_t fx = fxs[x - c.x0];
+			int32_t x0 = fx >> 16, x1 = x0 < lastX ? x0 + 1 : x0;
+			if (over_) { /* what most pixels of a drawing are: nothing, or inside an area of one colour */
+				uint32_t one = row0[x0];
+				if (x0 > runEnd && row1[x0] == one) {
+					runEnd = x0;
+					while (runEnd < lastX && row0[runEnd + 1] == one && row1[runEnd + 1] == one) { runEnd++; }
+				}
+				one |= force;
+				if (x1 <= runEnd && (one >> 24 == 0 || one >> 24 == 255)) {
+					int32_t more = 0; /* the pixels after this one that are the same */
+					if (runEnd == lastX) {
+						more = to - 1 - x;
+					} else if (runEnd - x0 > 1) { /* (about so many at this scale, then back to the last one that is) */
+						const float about = (float)((runEnd << 16) - fx) * perColumn;
+						more = about < (float)(to - 1 - x) ? (int32_t)about : to - 1 - x;
+						while (more > 0 && fxs[x + more - c.x0] >> 16 >= runEnd) { more--; }
+					}
+					if (one != 0 && one >> 24 == 255) {
+						for (uint32_t *d = &drow[x], *end = d + more; d <= end; d++) { *d = one; }
+					}
+					x += more;
+					continue;
+				}
+			}
+			uint32_t p00 = row0[x0] | force, p10 = row0[x1] | force, p01 = row1[x0] | force, p11 = row1[x1] | force;
+			uint32_t any = p00 | p10 | p01 | p11, all = p00 & p10 & p01 & p11;
+			if (over_ && any >> 24 == 0) {
+				continue;
+			}
+			uint32_t wx = ((uint32_t)fx >> 8) & 255;
+			uint32_t sp;
+			if (all >> 24 == 255) {
+				/* all four opaque: plain interpolation per channel, first down the columns (two channels at once, and the
+				   right column is the next pixel's left one), then across: the same sum as of the four weights */
+				uint32_t leftRb = haveRb, leftG = haveG;
+				if (have != x0) {
+					leftRb = (p00 & 0xFF00FFu) * (256 - wy) + (p01 & 0xFF00FFu) * wy;
+					leftG = ((p00 >> 8) & 255) * (256 - wy) + ((p01 >> 8) & 255) * wy;
+				}
+				haveRb = (p10 & 0xFF00FFu) * (256 - wy) + (p11 & 0xFF00FFu) * wy;
+				haveG = ((p10 >> 8) & 255) * (256 - wy) + ((p11 >> 8) & 255) * wy;
+				have = x1;
+				uint32_t r = ((leftRb >> 16) * (256 - wx) + (haveRb >> 16) * wx) >> 16;
+				uint32_t g = (leftG * (256 - wx) + haveG * wx) >> 16;
+				uint32_t b = ((leftRb & 0xFFFF) * (256 - wx) + (haveRb & 0xFFFF) * wx) >> 16;
+				sp = 0xFF000000u | (r << 16) | (g << 8) | b;
+			} else {
+				/* interpolate with colours weighted by their alpha (premultiplied) */
+				uint32_t w00 = (256 - wx) * (256 - wy), w10 = wx * (256 - wy), w01 = (256 - wx) * wy, w11 = wx * wy; /* sum = 65536 */
+				uint32_t a00 = p00 >> 24, a10 = p10 >> 24, a01 = p01 >> 24, a11 = p11 >> 24;
+				uint32_t a00w = a00 * w00, a10w = a10 * w10, a01w = a01 * w01, a11w = a11 * w11;
+				uint32_t aw = (a00w + a10w + a01w + a11w) >> 8; /* alpha * 256 */
+				if (aw == 0) {
+					if (mode != BLEND_REPLACE) {
+						continue;
+					}
+					sp = 0;
+				} else {
+					uint32_t k00 = a00w >> 8, k10 = a10w >> 8, k01 = a01w >> 8, k11 = a11w >> 8;
+					uint32_t r, g, b;
+					if ((any ^ all) << 8 == 0 && k00 + k10 + k01 + k11 == aw) { /* one colour, only the alpha differs: an edge */
+						r = (p00 >> 16) & 255, g = (p00 >> 8) & 255, b = p00 & 255;
+					} else {
+						uint32_t inv = recip32_fast(aw);
+						r = div_by(((p00 >> 16) & 255) * k00 + ((p10 >> 16) & 255) * k10 + ((p01 >> 16) & 255) * k01 + ((p11 >> 16) & 255) * k11, aw, inv);
+						g = div_by(((p00 >> 8) & 255) * k00 + ((p10 >> 8) & 255) * k10 + ((p01 >> 8) & 255) * k01 + ((p11 >> 8) & 255) * k11, aw, inv);
+						b = div_by((p00 & 255) * k00 + (p10 & 255) * k10 + (p01 & 255) * k01 + (p11 & 255) * k11, aw, inv);
+					}
+					uint32_t a = aw >> 8;
+					sp = ((a > 255 ? 255 : a) << 24) | ((r > 255 ? 255 : r) << 16) | ((g > 255 ? 255 : g) << 8) | (b > 255 ? 255 : b);
+				}
+			}
+			if (over_) {
+				draw_over(&drow[x], sp, intoAlpha);
+				continue;
+			}
+			if (job->ct) {
+				sp = ct_pixel(job->ct, sp);
+			}
+			drow[x] = blend(mode, sp, drow[x], self->transparent);
+		}
+	}
+	job->looked[begin] = looked;
+}
+
 static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, const Matrix *matrix,
 	const ColorTransform *colorTransform, NativeBlendMode mode, const Rectangle *clipRect, bool smoothing)
 {
@@ -2283,106 +2418,19 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 		int32_t from = c.x0, to = c.x1;
 		while (from < to && fxs[from - c.x0] < 0) { from++; }
 		while (to > from && fxs[to - 1 - c.x0] < 0) { to--; }
-		const float perColumn = (float)(m.a / 65536.0);
-		for (int32_t y = c.y0; y < c.y1; y++) {
-			Number syf = (y + 0.5 - m.ty) / m.d - 0.5;
-			if (syf + 0.5 < 0 || syf + 0.5 >= source->height) {
-				continue;
+		SmoothRows job = {self, source, m, c, fxs, from, to, maxY, lastX, force, intoAlpha,
+			over_, mode, colorTransform ? &ct : NULL, {0, 0}};
+		if (FlashParallel_split && over_ && self->pixels != source->pixels &&
+			(int64_t)(to - from) * (c.y1 - c.y0) >= 32768) {
+			if (recip25[1] == 0) {
+				recip25_init();
 			}
-			int32_t fy = (int32_t)as3_floor(syf * 65536.0);
-			fy = fy < 0 ? 0 : fy > maxY ? maxY : fy;
-			int32_t y0 = fy >> 16, y1 = y0 + 1 < source->height ? y0 + 1 : y0;
-			uint32_t wy = ((uint32_t)fy >> 8) & 255;
-			const uint32_t *row0 = &source->pixels[y0 * source->width], *row1 = &source->pixels[y1 * source->width];
-			uint32_t *drow = &self->pixels[y * self->width];
-			/* the source columns up to runEnd are one colour in both rows, from the one that was looked at on */
-			int32_t runEnd = -1, have = -2;
-			uint32_t haveRb = 0, haveG = 0; /* column `have`: both rows mixed by wy, 8.8 bits a channel (opaque pixels) */
-			for (int32_t x = from; x < to; x++) {
-				BitmapData_smoothLooked++;
-				int32_t fx = fxs[x - c.x0];
-				int32_t x0 = fx >> 16, x1 = x0 < lastX ? x0 + 1 : x0;
-				if (over_) { /* what most pixels of a drawing are: nothing, or inside an area of one colour */
-					uint32_t one = row0[x0];
-					if (x0 > runEnd && row1[x0] == one) {
-						runEnd = x0;
-						while (runEnd < lastX && row0[runEnd + 1] == one && row1[runEnd + 1] == one) { runEnd++; }
-					}
-					one |= force;
-					if (x1 <= runEnd && (one >> 24 == 0 || one >> 24 == 255)) {
-						int32_t more = 0; /* the pixels after this one that are the same */
-						if (runEnd == lastX) {
-							more = to - 1 - x;
-						} else if (runEnd - x0 > 1) { /* (about so many at this scale, then back to the last one that is) */
-							const float about = (float)((runEnd << 16) - fx) * perColumn;
-							more = about < (float)(to - 1 - x) ? (int32_t)about : to - 1 - x;
-							while (more > 0 && fxs[x + more - c.x0] >> 16 >= runEnd) { more--; }
-						}
-						if (one != 0 && one >> 24 == 255) {
-							for (uint32_t *d = &drow[x], *end = d + more; d <= end; d++) { *d = one; }
-						}
-						x += more;
-						continue;
-					}
-				}
-				uint32_t p00 = row0[x0] | force, p10 = row0[x1] | force, p01 = row1[x0] | force, p11 = row1[x1] | force;
-				uint32_t any = p00 | p10 | p01 | p11, all = p00 & p10 & p01 & p11;
-				if (over_ && any >> 24 == 0) {
-					continue;
-				}
-				uint32_t wx = ((uint32_t)fx >> 8) & 255;
-				uint32_t sp;
-				if (all >> 24 == 255) {
-					/* all four opaque: plain interpolation per channel, first down the columns (two channels at once, and the
-					   right column is the next pixel's left one), then across: the same sum as of the four weights */
-					uint32_t leftRb = haveRb, leftG = haveG;
-					if (have != x0) {
-						leftRb = (p00 & 0xFF00FFu) * (256 - wy) + (p01 & 0xFF00FFu) * wy;
-						leftG = ((p00 >> 8) & 255) * (256 - wy) + ((p01 >> 8) & 255) * wy;
-					}
-					haveRb = (p10 & 0xFF00FFu) * (256 - wy) + (p11 & 0xFF00FFu) * wy;
-					haveG = ((p10 >> 8) & 255) * (256 - wy) + ((p11 >> 8) & 255) * wy;
-					have = x1;
-					uint32_t r = ((leftRb >> 16) * (256 - wx) + (haveRb >> 16) * wx) >> 16;
-					uint32_t g = (leftG * (256 - wx) + haveG * wx) >> 16;
-					uint32_t b = ((leftRb & 0xFFFF) * (256 - wx) + (haveRb & 0xFFFF) * wx) >> 16;
-					sp = 0xFF000000u | (r << 16) | (g << 8) | b;
-				} else {
-					/* interpolate with colours weighted by their alpha (premultiplied) */
-					uint32_t w00 = (256 - wx) * (256 - wy), w10 = wx * (256 - wy), w01 = (256 - wx) * wy, w11 = wx * wy; /* sum = 65536 */
-					uint32_t a00 = p00 >> 24, a10 = p10 >> 24, a01 = p01 >> 24, a11 = p11 >> 24;
-					uint32_t a00w = a00 * w00, a10w = a10 * w10, a01w = a01 * w01, a11w = a11 * w11;
-					uint32_t aw = (a00w + a10w + a01w + a11w) >> 8; /* alpha * 256 */
-					if (aw == 0) {
-						if (mode != BLEND_REPLACE) {
-							continue;
-						}
-						sp = 0;
-					} else {
-						uint32_t k00 = a00w >> 8, k10 = a10w >> 8, k01 = a01w >> 8, k11 = a11w >> 8;
-						uint32_t r, g, b;
-						if ((any ^ all) << 8 == 0 && k00 + k10 + k01 + k11 == aw) { /* one colour, only the alpha differs: an edge */
-							r = (p00 >> 16) & 255, g = (p00 >> 8) & 255, b = p00 & 255;
-						} else {
-							uint32_t inv = recip32_fast(aw);
-							r = div_by(((p00 >> 16) & 255) * k00 + ((p10 >> 16) & 255) * k10 + ((p01 >> 16) & 255) * k01 + ((p11 >> 16) & 255) * k11, aw, inv);
-							g = div_by(((p00 >> 8) & 255) * k00 + ((p10 >> 8) & 255) * k10 + ((p01 >> 8) & 255) * k01 + ((p11 >> 8) & 255) * k11, aw, inv);
-							b = div_by((p00 & 255) * k00 + (p10 & 255) * k10 + (p01 & 255) * k01 + (p11 & 255) * k11, aw, inv);
-						}
-						uint32_t a = aw >> 8;
-						sp = ((a > 255 ? 255 : a) << 24) | ((r > 255 ? 255 : r) << 16) | ((g > 255 ? 255 : g) << 8) | (b > 255 ? 255 : b);
-					}
-				}
-				if (over_) {
-					draw_over(&drow[x], sp, intoAlpha);
-					continue;
-				}
-				if (colorTransform) {
-					sp = ct_pixel(&ct, sp);
-				}
-				drow[x] = blend(mode, sp, drow[x], self->transparent);
-			}
+			(void)recip32_fast(2);
+			FlashParallel_split(smooth_rows, &job, 2);
+		} else {
+			smooth_rows(&job, 0, 2);
 		}
+		BitmapData_smoothLooked += job.looked[0] + job.looked[1];
 		free(fxs);
 		if (own != NULL) {
 			BitmapData_dispose(own);

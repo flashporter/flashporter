@@ -33,6 +33,7 @@
 #include "../../flash/media.h"
 #include "../../flash/sound_backend.h"
 #include "../../flash/readahead.h"
+#include "../../flash/filters.h"
 #include "../common/script.h"
 #include "../3ds/screen3ds.h"
 #include "../3ds/gpu3ds.h"
@@ -138,6 +139,71 @@ void __wrap___system_allocateHeaps(void)
 }
 
 static FILE *rlog;
+
+/* Synchronous row jobs only. No GC, I/O, or GPU calls on the helper.
+   Core two is available to applications on New hardware. The file
+   reader retains its own queue and never blocks a join on an SD read. */
+typedef void (*PixelJob)(void *, int32_t, int32_t);
+static struct {
+	Thread thread;
+	LightEvent start, done;
+	PixelJob fn;
+	void *ctx;
+	int32_t rows;
+} pixels;
+
+static void pixel_worker(void *unused)
+{
+	(void)unused;
+	for (;;) {
+		LightEvent_Wait(&pixels.start);
+		if (!pixels.fn) {
+			return;
+		}
+		pixels.fn(pixels.ctx, pixels.rows / 2, pixels.rows);
+		LightEvent_Signal(&pixels.done);
+	}
+}
+
+static void pixel_split(PixelJob fn, void *ctx, int32_t rows)
+{
+	pixels.fn = fn;
+	pixels.ctx = ctx;
+	pixels.rows = rows;
+	LightEvent_Signal(&pixels.start);
+	fn(ctx, 0, rows / 2);
+	LightEvent_Wait(&pixels.done);
+	pixels.ctx = NULL;
+}
+
+static void pixel_begin(void)
+{
+	bool available = false;
+	APT_CheckNew3DS(&available);
+	if (!available) {
+		return;
+	}
+	s32 priority = 0x30;
+	svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
+	LightEvent_Init(&pixels.start, RESET_ONESHOT);
+	LightEvent_Init(&pixels.done, RESET_ONESHOT);
+	pixels.thread = threadCreate(pixel_worker, NULL, 24 * 1024, priority, 2, false);
+	if (pixels.thread) {
+		FlashParallel_split = pixel_split;
+	}
+}
+
+static void pixel_end(void)
+{
+	if (pixels.thread) {
+		FlashParallel_split = NULL;
+		pixels.fn = NULL;
+		LightEvent_Signal(&pixels.start);
+		threadJoin(pixels.thread, UINT64_MAX);
+		threadFree(pixels.thread);
+		pixels.thread = NULL;
+	}
+}
 
 /* A RECORDED PLAY (platform/3ds/plays.h): without autotest.txt the input and the clock of every frame are kept, with the
    save files the play began with. A problem a person met once is then played again as often as needed (Snailiad: out
@@ -970,6 +1036,7 @@ int main(void)
 		gfxExit();
 		return 1;
 	}
+	pixel_begin();
 	aheadInit(); /* the workers read the pictures a SWF's timeline tells ahead (flash/readahead.c) */
 	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
 	C2D_Init(GPU3DS_MAX_OBJECTS);
@@ -1826,6 +1893,7 @@ int main(void)
 		}
 		fclose(rlog);
 	}
+	pixel_end();
 	aheadExit();
 	Video_exit();
 	Media3ds_settle();
