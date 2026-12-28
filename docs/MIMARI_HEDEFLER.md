@@ -32,7 +32,7 @@ A gap runs from one new Flash frame submission to the next. It includes pacing a
 
 **Visual status remains open.** All 265 PC top-screen samples matched the earlier PC output. In the separate 100-frame Azahar sampling pass, the mismatch against the same PC reference increased in 20 of 147 and 10 of 114 samples respectively. The largest increases were at 2800 and 8300. Preserve these cases. A correct conversion kernel alone cannot guarantee the renderer chose the same source, texture format or fallback.
 
-See the [trial log](../audit/DENENENLER.md), [open issues](../audit/OPEN_WORK.md) and [runtime log guide](../audit/RUNTIME_LOG.md). These measurements cover two films in Azahar. Other games and physical devices still need validation.
+See the [trial log](../audit/DENENENLER.md), [open issues](../audit/OPEN_WORK.md) and [runtime log guide](../audit/RUNTIME_LOG.md). These measurements cover two films in Azahar. Other games and physical devices still need validation. The trial log confirms the interval and gap counts, the peak gaps, frame 4811 and the 7537 file and GPU times. The percentiles, the latest busiest 10 s, the peak draws, the 2704 figures, the earlier 7537 gap, the 7683 game time and upload and the two worst mismatch frames are recorded only here. The raw logs are not in the repository, so keep them with the next replay.
 
 ## 2. Existing architecture and constraints
 
@@ -41,18 +41,19 @@ See the [trial log](../audit/DENENENLER.md), [open issues](../audit/OPEN_WORK.md
 | Layer | Current responsibility | Constraint for changes |
 | --- | --- | --- |
 | [Timeline exporter](../tools/swftimeline/export_timeline.py) | Produces shared timeline and image data | Derive hints from content. Keep game names and specific frame numbers out of decisions. |
-| [SwfClip](../tools/as2c/lib/flash/display/SwfClip.as), [SwfCharacter](../tools/as2c/lib/flash/display/SwfCharacter.as) | Look ahead up to 50 frames, extending the range by at most four at a time. Predict nested placements and reduced grids. | Playback determines the actual object, transform and visible cells. The lookahead is a prediction. |
-| [File worker](../flash/readahead.c), [image cache](../flash/flash.c) | Read and decompress files, then hand off eligible buffers through `aheadOffer` and `Embed_accept`. | File slots, queued image names and decoded buffers have different owners and limits. Charge each live allocation once. |
-| [Display list](../flash/gpu.c), [3DS renderer](../platform/3ds/gpu.c) | Record and replay draws. `Gpu3ds_prefetch` can prepare 32-row strips in two slots for eligible 256-square RGBA pages. | Only the renderer can publish a texture, change a mapping or retire a GPU allocation. |
-| [Frame loop](../platform/flash/main_3ds.c), [filters](../flash/filters.c), [tile jobs](../platform/common/tilejobs.h) | A helper on New 3DS hardware shares pixel calculations. The caller waits for both bands. | Keep the serial fallback. Concurrent work within a frame can still block submission. |
+| [SwfClip](../tools/as2c/lib/flash/display/SwfClip.as), [SwfCharacter](../tools/as2c/lib/flash/display/SwfCharacter.as) | Look ahead up to 50 frames, extending the range by at most four per played frame. A jump restarts it. Predict nested placements and reduced grids. | Playback determines the actual object, transform and visible cells. The lookahead is a prediction. |
+| [AVM1 player](../as3/avm1.c) | `look_ahead` also covers 50 frames, but names all of them at the first played frame and one new frame after that. `tell_likely` names the next scene of a clip that stands still. | It feeds the same image queue. A change to the queue has to serve both players. |
+| [File worker](../flash/readahead.c), [image cache](../flash/flash.c) | Read and decompress files, then hand off eligible buffers of up to 1 MiB unpacked through `aheadOffer` and `Embed_accept`. | On New 3DS hardware the worker has core two, below the pixel helper's priority. On Old 3DS hardware it shares the game's core. File slots, queued image names and decoded buffers have different owners and limits. Charge each live allocation once. |
+| [Display list](../flash/gpu.c), [3DS renderer](../platform/3ds/gpu.c) | Record and replay draws. `Gpu3ds_prefetch` can prepare 32-row strips in two slots for eligible 256-square RGBA pages. It runs only where the linear heap is 16 MB or less, as on a 64 MB console. | Only the renderer can publish a texture, change a mapping or retire a GPU allocation. |
+| [Frame loop](../platform/flash/main_3ds.c), [filters](../flash/filters.c), [tile jobs](../platform/common/tilejobs.h) | A helper on New 3DS hardware, also on core two, shares pixel calculations: large texture pages, blurs, smoothed draws and colour matrices. The caller waits for both bands. | Keep the serial fallback. Concurrent work within a frame can still block submission. |
 
 ### 2.2 Configuration and framework boundaries
 
-[Schema validation](../tools/game_schema.py) protects existing `port.json` files. Keep unknown fields as warnings. A new optional timeline index must work without a per-game switch or migration. Version the index independently. Keep input, state and lower-screen customization in the existing hooks and layer configuration. Preserve the existing Flixel defaults while moving implicit assumptions about buttons, cursors and library discovery behind explicit interfaces when touched.
+[Schema validation](../tools/game_schema.py) protects existing `port.json` files. Keep unknown top-level fields as warnings. An unknown key inside `3ds.touch` is an error today. A new optional timeline index must work without a per-game switch or migration. Version the index independently. Keep input, state and lower-screen customization in the existing hooks and layer configuration. Preserve the existing Flixel defaults while moving implicit assumptions about buttons, cursors and library discovery behind explicit interfaces when touched.
 
 ### 2.3 API evidence and execution boundaries
 
-The [registry builder](../tools/api_registry/build.py) combines definitions, the missing API inventory, generated reports and test references. Keep `implemented`, `partial`, `stub`, `unsupported` and `platform-limited` distinct in the [compatibility report](../tools/api_report.py). Require a behavior test before promoting a stub. Preserve diagnostics for unsupported operations. Prediction must never run ActionScript, dispatch events, start sound, advance random state or trigger saves. Keep the AS3 runtime and collector usable without the Flash layer.
+The [registry builder](../tools/api_registry/build.py) combines definitions, the missing API inventory, generated reports and test references. Keep `implemented`, `partial`, `stub`, `unsupported` and `platform-limited` distinct in [flash_api.json](../tools/api_registry/flash_api.json), where the `api` test checks the evidence for each. The [compatibility report](../tools/api_report.py) does not read those statuses yet. It lists the missing API inventory and each game's generated report. Require a behavior test before promoting a stub. Preserve diagnostics for unsupported operations. Prediction must never run ActionScript, dispatch events, start sound, advance random state or trigger saves. Keep the AS3 runtime and collector usable without the Flash layer.
 
 ### 2.4 BitmapData state and cache validity
 
@@ -60,7 +61,7 @@ Keep this table aligned with `BitmapData_check` in [flash.c](../flash/flash.c) a
 
 | State | Invariant or required action |
 | --- | --- |
-| Storage | Width and height are nonnegative. At most one of `pixels`, `packed` and `viewPixels` is present. ETC1 storage excludes those three and a solid fill. A lazy bitmap can have no CPU buffer. |
+| Storage | Width and height are nonnegative. At most one of `pixels`, `packed` and `viewPixels` is present. ETC1 storage excludes those three and a solid fill. A lazy bitmap can have no CPU buffer, nor can one whose pixels were given back (`away`). With the collector on, every block a bitmap names is still live. |
 | Views and ownership | `viewOf` and `viewPixels` agree. `viewPacked` requires a view. Keep referenced storage live. Detach shared storage before mutation. |
 | Tracking | Nonzero `pack.slot` and `viewSlot` point back to this bitmap at slot minus one. Moving a list entry also updates its owner. |
 | CPU and GPU access | For `gpuAuto`, `cpuState` is 0 for stale, 1 for synchronized or 2 for newer CPU data. Use the existing read, settle, materialize and write paths. Preserve deferred colour transforms and copy-on-write. |
@@ -68,11 +69,11 @@ Keep this table aligned with `BitmapData_check` in [flash.c](../flash/flash.c) a
 
 ### 2.5 Compiler maintenance · Adım C
 
-Keep evaluation order and write barriers explicit when migrating optimizations in [emit_opt.py](../tools/as2c/emit_opt.py) from C text to typed nodes. The earlier structural `push_rect` attempt lost the Level Up! case. Reproduce it and establish ordered temporaries before retrying. Cover nested functions, dynamic lookups, XML and Boolean conversions before retiring a text pass. Compare emitted C and behavior for each migration. Split files when dependencies shrink. Prepare these tests independently. Integrate specialization at step 11.
+Keep evaluation order and write barriers explicit when migrating optimizations in [emit_opt.py](../tools/as2c/emit_opt.py) from C text to typed nodes. The earlier structural `push_rect` attempt lost the Level Up! case. Reproduce it and establish ordered temporaries before retrying. Replacing `bool_sites` with a structural `conv` caught one of its five places, and making `conv` keep its source broke `T_NullAsLocal`. Both were taken back. Cover nested functions, dynamic lookups, XML and Boolean conversions before retiring a text pass. Compare emitted C and behavior for each migration. Split files when dependencies shrink. Prepare these tests independently. Integrate specialization at step 11.
 
 ## 3. One request from prediction to display
 
-Add a bounded request table shared by the timeline, file worker, bitmap cache and renderer. Each stage retains ownership of its own storage. The table connects their decisions and accounts for outstanding work. Ordinary games can submit the same requests from a known asset dependency or a repeated draw without a timeline index.
+Add a bounded request table shared by the timeline, file worker, bitmap cache and renderer. Each stage retains ownership of its own storage. The table connects their decisions and accounts for outstanding work. Today each stage has a list of its own, keyed by file path or picture name: the worker's `Slot` states, `soonList` and the two `Prepared` strips. None records a consumer, a deadline or a playback epoch. Ordinary games can submit the same requests from a known asset dependency or a repeated draw without a timeline index.
 
 - **Identity.** Key the source by asset and content generation. Key each derivative by the inputs that affect its pixels, including grid level, cell, format, scale, sampling and alpha handling. Share a source read across variants. Merge equivalent requests and promote the earliest live deadline.
 - **Consumers.** Record the clip instance, playback epoch, first required frame, expected last use and confidence for each consumer. On seek, branch or restart, detach obsolete consumers. Keep shared work if another consumer still needs it. Track playback changes separately from bitmap mutation and cache eviction.
@@ -83,7 +84,7 @@ Add a bounded request table shared by the timeline, file worker, bitmap cache an
 
 ## 4. Eleven architecture changes for games and films
 
-These are proposals. Each heading names a subsystem in the rollout order of section 5. The examples below are observations from the trial log and open issues in section 1. They identify workloads to reproduce. Their timings belong to different builds.
+These are proposals. Each heading names a subsystem in the rollout order of section 5. The examples below are observations from the trial log and open issues in section 1. They identify workloads to reproduce. Their timings belong to different builds. **In the tree** marks the part of a design that main already has. Extend it instead of building a second one.
 
 The exporter supplies possible future uses. AVM1, AS3 and the live display list supply actual demand. Both feed the same resource manager. It requests memory and schedules jobs. The scene graph selects what needs updating. The render graph preserves the order in which results become visible. The frame loop budgets optional work and the profiler observes every handoff. A game without an exported timeline still uses the other systems.
 
@@ -93,13 +94,17 @@ The exporter supplies possible future uses. AVM1, AS3 and the live display list 
 
 **Design.** Add fixed-size event buffers to the frame loop, worker and renderer. Record monotonic time, frame, thread, request, generation, parent operation, byte count and reason. Correlate script, collection, allocation, decode, conversion, submission and completion. Use per-thread spans to separate work from waits and show which dependency delayed presentation. Record unknown causes and dropped records explicitly. Never infer a device execution time from a CPU wait alone.
 
+**In the tree.** `runtime.log` has every submission interval, slow frames split into safe point, game and GPU play, collector phases, uploads, worker and strip counters and the largest free video memory block per bank. No line names a request, an eviction or the reason for a wait.
+
 Use numeric IDs and preallocated storage on the hot path. Export after playback or at a controlled diagnostic point. Extend [runtime_log.py](../tools/runtime_log.py) to report each slow interval with the blocking request, its previous eviction and the earliest point it could have started. Compare tracing on and off before using a profile as a timing baseline.
 
 ### 4.2 Dirty flags and generation tracking
 
-**Problem.** A translation can trigger repeated geometry work. Conversely, editing a shared bitmap through an alias can leave an apparently unchanged object with stale cached pixels. SM63 showed the value of reusing stable shape rows. The engine needs a common way to decide when reuse is correct.
+**Problem.** A translation can trigger repeated geometry work. Conversely, editing a shared bitmap through an alias can leave an apparently unchanged object with stale cached pixels. SM63 showed the value of reusing stable shape rows. The engine has two ways to decide when reuse is correct, and they do not share their answer.
 
-**Design.** Extend the existing bitmap generation in `BITMAP_WRITTEN`. Track local transform, geometry, content, filter and child-list revisions separately in the display layer. A flag schedules pending work. A revision identifies the value a cache consumed. Store only the revisions needed by each cache and measure the cost on small objects before expanding object layouts.
+**In the tree.** Writes to a display object's place or content are logged by `as3_shown`. `DisplayObject` turns the log into two stamps, `_movedAt` and `_insideAt`, so hit boxes and container outlines survive a pure translation. Filtered, masked and run pictures use `sigOf` instead. It walks the subtree at every draw and mixes what it finds into one floating-point number. For a `Bitmap` that number holds the pixel generation and size but not which bitmap it is, so two pictures with equal generation and size look the same to it.
+
+**Design.** Extend the existing bitmap generation in `BITMAP_WRITTEN` and the two display stamps. Pair a generation with the bitmap's `serial`. Track local transform, geometry, content, filter and child-list revisions separately in the display layer. A flag schedules pending work. A revision identifies the value a cache consumed. Store only the revisions needed by each cache and measure the cost on small objects before expanding object layouts.
 
 | Change | Recompute | Keep if still valid |
 | --- | --- | --- |
@@ -117,9 +122,11 @@ Route script setters, timeline placement, native writes and shared views through
 
 Workers consume immutable job descriptions and produce private buffers. Publish completions through a bounded queue. Only the owning thread changes live Flash objects. A worker must never wait on the renderer while the renderer waits on that worker. Use the same state transitions for a serial fallback.
 
-The file worker has 96 slots, a 2 MiB ready-data policy, a 1 MiB file eligibility limit and a 45-frame retention interval. The image queue has 192 entries. A 50-frame prediction can outlive an unrefreshed entry. Test that sequence before blaming it for a particular miss. Increasing all limits would also increase peak memory.
+The file worker has 96 slots, a 2 MiB ready-data policy, a 1 MiB file eligibility limit and a retention interval of 45 passes of the screen loop. `aheadTick` runs once per pass, not once per Flash frame. At 60 Hz that is 0.75 s, about 19 frames of a 25 fps film, while a 50-frame prediction reaches 2 s ahead. The image queue has 192 entries. Imminent ones expire after 64 Flash frames when the queue or its memory is full and after 3,600 otherwise. Each call of `Embed_readAhead` asks the worker for the next six unread images and so refreshes them. Frames whose predecessor took a third of the period or more make no such call. A long busy stretch can therefore drop files that are still needed. Test that sequence before blaming it for a particular miss. Increasing all limits would also increase peak memory.
 
-Serve current demand first. Rank remaining reads by time left after estimated downstream work. Refresh deadlines as the window advances. Reserve decoded bytes before admission, keep I/O outside queue locks and transfer each buffer to the cache once. On a full queue displace distant speculation first. Trace ineligible, unpredicted, rejected, queued, in-flight, expired and evicted misses separately.
+**In the tree.** The worker reads and unpacks outside its lock, takes a more urgent priority for a file already queued, can cancel a read and gives each buffer to the cache once. The 2 MiB limit is checked before a read and charged after it, so one unpacked file can exceed it. A full slot table drops the entry that has gone unwanted longest, whatever its priority.
+
+Serve current demand first. Rank remaining reads by time left after estimated downstream work. Refresh deadlines as the window advances. Reserve decoded bytes before admission. On a full queue displace distant speculation first. Trace ineligible, unpredicted, rejected, queued, in-flight, expired and evicted misses separately.
 
 ### 4.4 Dependency graph for scenes and dynamic assets
 
@@ -127,7 +134,7 @@ Serve current demand first. Rank remaining reads by time left after estimated do
 
 **Design.** Represent clip placements, images, masks, filters and sound data as dependencies with first-use windows. Share repeated nodes by asset identity. Label mandatory and speculative edges separately. A sound dependency can request data only. Playback and events remain under script control. A branch change removes obsolete edges without cancelling shared assets.
 
-Generate a compact, versioned index of first and last uses, nested placements, masks, filter margins and candidate grid cells. Walk persistent placements and bound cycles. Stop at uncertain script-controlled branches. Stream the next windows from the index. Validate the content hash and fall back to runtime prediction on missing or stale data.
+`timeline.bin` already carries a version and each frame's placements, but no use windows. Generate a compact, versioned index of first and last uses, nested placements, masks, filter margins and candidate grid cells. Walk persistent placements and bound cycles. Stop at uncertain script-controlled branches. Stream the next windows from the index. Validate the content hash and fall back to runtime prediction on missing or stale data.
 
 First compare predictions with the actual draws without changing scheduling. Measure missed dependencies, unused bytes and lead time by resource type. Reconcile the predicted transform and clip with the live display list before selecting a variant. In an interactive scene, cancel predictions for paths the player left and protect the new visible set immediately.
 
@@ -136,6 +143,8 @@ First compare predictions with the actual draws without changing scheduling. Mea
 **Problem.** A transition can have enough free memory in total and still fail to fit the next surface. Long-lived textures interleaved with scratch buffers make the largest free block unpredictable. In Battle Panic a single event also generated a large set of images. No allocator can make an unbounded live set fit.
 
 **Design.** Use the existing pools in [as3gc.c](../as3/as3gc.c) for managed objects. Instrument allocation size, alignment, lifetime and failure reason before changing a size class. Introduce each native allocator separately and replay the same trace against the old policy.
+
+**In the tree.** Filter surfaces come from a pool of size buckets (`filterPool`). Small pictures share texture pages. Freed textures wait for the next GPU frame and targets for two. `VramShift_run` closes holes between surfaces, `linear_compact` rebuilds scattered textures, `textures_sink` moves still ones to video memory and `surfaces_promised` reserves the surfaces of 256 KiB or more that a frame will draw. `BitmapData_packIdle` packs at the safe point within a pixel budget. The largest free block is found by probing, for the log and after a failure, not tracked.
 
 | Allocation | Policy | Safe reuse point |
 | --- | --- | --- |
@@ -157,9 +166,11 @@ Reclaim finished scratch, abandoned requests, distant predictions and then unpin
 
 **Design.** Keep the three `cpuState` values in section 2.4. Track pending transfers separately by source revision, region and completion token. After a GPU write, sample the GPU copy directly when allowed. For a CPU read, resolve preceding writes in command order and fetch the required current pixels. Preserve a snapshot for earlier consumers before destructive writes. If an exact mid-frame read cannot be served, select the ordered software path before recording the affected sequence.
 
+**In the tree.** A CPU bitmap's texture receives only its changed tiles (`BitmapData_changedSince`). `Gpu_sourceWritten` keeps a copy for draws recorded before a write. `canvas_write` still reads back and sends the whole canvas. [Open issues](../audit/OPEN_WORK.md) lists the rare read that gets the picture from before a draw.
+
 Extend the existing changed-tile path and `canvas_write`. Merge dirty rectangles, expand to tile and sampling boundaries and compare expected partial and full costs. Unknown coverage forces a full update. Clear only regions confirmed uploaded for the matching revision. Check readback values as well as final screenshots.
 
-Extend the strip path one format at a time. Split CPU conversion into disjoint tile-aligned bands with immutable sources and reserved scratch space. Yield between bands when visible work arrives. Keep cache flushes, GPU commands and final publication on the rendering thread. Bound pending upload bytes separately from CPU scratch. Measure worker join time, transfer time and first-use waits individually.
+Extend the strip path one format at a time. Conversion at first use already splits large pages into two tile-aligned bands (`TileJob_run`), but the frame waits for both. For work ahead of use, split CPU conversion into disjoint tile-aligned bands with immutable sources and reserved scratch space. Yield between bands when visible work arrives. Keep cache flushes, GPU commands and final publication on the rendering thread. Bound pending upload bytes separately from CPU scratch. Measure worker join time, transfer time and first-use waits individually.
 
 Verify each variant byte for byte against the serial path, including edge tiles, clipping, transparency and reduced pages. Recheck mappings after eviction. If a conversion cannot be interrupted safely, estimate its whole cost before starting it as background work.
 
@@ -169,7 +180,7 @@ Verify each variant byte for byte against the serial path, including edge tiles,
 
 **Design.** Give the frame loop a common queue of optional chunks with estimated duration, earliest use, resource requirements and cancellation point. Run required input, script, audio and visible work in the original order. Admit only jobs with satisfied prerequisites. Break ties by least spare time, then age. Reserve progress for memory safety. Promote indispensable collection to mandatory work and report the overrun when necessary.
 
-The current loop checks the previous game time against one third of the frame period and the elapsed safe-point time against 4 ms before GPU preparation. A quiet frame can precede a cut. Estimate the next submission deadline from the playback clock and measure elapsed work with a monotonic timer.
+The current loop checks the previous game time against one third of the frame period and the elapsed safe-point time against 4 ms before GPU preparation. The first check also gates `Embed_readAhead`, so busy frames request no upcoming files either. The collector paces its own marking, with a limit of 8 ms a step, and knows nothing of the other two. A quiet frame can precede a cut. Estimate the next submission deadline from the playback clock and measure elapsed work with a monotonic timer.
 
 > Optional time = max(0, time to submission − estimated remaining mandatory work − safety margin)
 
@@ -181,27 +192,31 @@ At 30 fps the period is about 33.3 ms. If 12 ms have elapsed, 13 ms of mandatory
 
 **Problem.** A single moving sprite can cause repeated traversal of stable siblings. An off-stage clip can retain images or continue receiving events. Visibility, reachability and playback state have different meanings in Flash.
 
+**In the tree.** Containers keep the outline of their content and of the children that stand still. `getObjectsUnderPoint` skips branches whose box misses the point. `SwfClip` draws a run of unchanged children as one picture. Drawing still walks the rest of the visible tree in every frame.
+
 **Design.** Start at [DisplayObjectContainer](../tools/as2c/lib/flash/display/DisplayObjectContainer.as) and [MovieClip](../tools/as2c/lib/flash/display/MovieClip.as). Deduplicate changed roots. Update world transforms from parent to child, then aggregate bounds from child to parent. Track mask dependencies across branches. Invalidate both previous and new screen extents on a move. Reuse local draw commands only if revisions, ordering and render context agree.
 
 Flush pending changes before synchronous bounds, coordinate or hit queries. A spatial index can narrow hit candidates after profiling, but must preserve depth order and exact masked tests. Keep timeline events, listener lifetimes and script execution independent of culling. Fall back to a full traversal on unknown dependencies or when updating most nodes costs more than rebuilding.
 
 ### 4.9 Render graph and filter reuse
 
-**Problem.** Happy Wheels repeated blur work across strips. Waterlollies showed a costly pair of shadows. Executing each draw independently hides shared inputs, required ordering and the last use of temporary surfaces.
+**Problem.** Happy Wheels repeated blur work across strips. Waterlollies showed a costly pair of shadows. Both have since been reduced: `bigBlur` blurs an object once for all strips, and large blurs and shadows run in two bands. Executing each draw independently still hides shared inputs, required ordering and the last use of temporary surfaces.
 
 **Design.** Build a bounded list of passes from the existing recorder in [flash/gpu.c](../flash/gpu.c). Declare each pass’s input revisions, destination, write bounds, required margins and dependencies. For a masked shadow, resolve the source and mask in Flash order, compute the required alpha coverage, blur it, apply the shadow parameters and composite at the original depth. Derive the actual sequence from the recorded operations. Other filter chains can require another order.
 
 Preserve read-after-write, write-after-read and write-after-write ordering. Destination-dependent blending, readback and uncertain aliases require ordering barriers. Reuse intermediate storage only for non-overlapping lifetimes after completion. Parallelize independent CPU passes first. Fuse passes or move work to the GPU only after testing rounding, premultiplied alpha and clipping. Keep an ordered replay path for unsupported chains or graph overflow.
 
-Audit the existing `_filterLocKey` in [DisplayObject](../tools/as2c/lib/flash/display/DisplayObject.as). Capture the source subtree and mask generations, filter chain and parameters, bounds, pixel alignment, transform, scale, clip, colour and blend dependencies. Include destination state if the result depends on it. Bypass reuse for untracked mutations or live readback. Charge retained surfaces to the same memory budget as textures.
+Audit the existing `_filterKey`, `_filterSrcKey` and `_filterLocKey` in [DisplayObject](../tools/as2c/lib/flash/display/DisplayObject.as). All three are built on `sigOf` (section 4.2). Capture the source subtree and mask generations, filter chain and parameters, bounds, pixel alignment, transform, scale, clip, colour and blend dependencies. Include destination state if the result depends on it. Bypass reuse for untracked mutations or live readback. Charge retained surfaces to the same memory budget as textures.
 
-For a cache miss, split only operations with known input margins. Give each band the neighbouring pixels required by all passes. Compare shadows, blur edges, transparent pixels and masks with serial output. A moving child or changed mask must invalidate the result before the next draw, even if the parent did not move.
+The [trial log](../audit/DENENENLER.md) records that faster approximate blurs were declined because they moved the pixels away from Flash Player 32.
+
+For a cache miss, split only operations with known input margins, as `blur_bands` does. Give each band the neighbouring pixels required by all passes. Compare shadows, blur edges, transparent pixels and masks with serial output. A moving child or changed mask must invalidate the result before the next draw, even if the parent did not move.
 
 ### 4.10 Allocation-aware garbage collection
 
 **Problem.** A burst of temporary objects can trigger collection at the same time as image preparation. Repeating a collection that recovered little space can add a pause without satisfying a native texture allocation.
 
-**Design.** The collector already has young objects, minor collections, incremental marking and lazy sweeping. Measure allocations since the previous safe point, survival, reclaimed bytes, dirty cards, marking backlog and pause duration by phase. Feed these estimates to the scheduler. Begin useful work before projected exhaustion. Bound interruptible marking and sweep work, estimate indivisible phases as a whole and retain emergency collection when safety requires it.
+**Design.** The collector already has young objects, minor collections, incremental marking and lazy sweeping. It also paces its marking by free memory and by what a frame allocates, and begins earlier after memory ran short. The frame loop waits longer after a forced collection that freed little. Collector changes are held back in the [trial log](../audit/DENENENLER.md) until the rare lost pages at 64 MB are explained, so begin with measurements. Measure allocations since the previous safe point, survival, reclaimed bytes, dirty cards, marking backlog and pause duration by phase. Feed these estimates to the scheduler. Bound interruptible marking and sweep work, estimate indivisible phases as a whole and retain emergency collection when safety requires it.
 
 Identify which allocator failed before asking the collector for space. A fragmented VRAM bank requires renderer action. Keep managed references rooted across pending jobs and release them on completion or cancellation at a safe point. Preserve write barriers, weak references, finalizer ordering and AVM1 and AS3 reachability. Keep the collector independent of Flash by exposing counters and a work allowance through the runtime.
 
@@ -209,15 +224,15 @@ Identify which allocator failed before asking the collector for space. A fragmen
 
 **Problem.** In the recorded SM63 profile, script time was spread over many functions. The largest accounted for about 6% of the work. Repeated dynamic lookup, indexing and conversion across the generated program are candidates to measure.
 
-**Design.** Build on [emit_types.py](../tools/as2c/emit_types.py), [emit_expressions.py](../tools/as2c/emit_expressions.py) and the migration in section 2.5. Carry the receiver type, nullability, element type, evaluation order, side effects and reference-store obligations on typed nodes. Start with proven field reads, then vector indexing, guarded calls and writes. For each site report the proof or why dynamic dispatch remains necessary.
+**Design.** Build on [emit_types.py](../tools/as2c/emit_types.py), [emit_expressions.py](../tools/as2c/emit_expressions.py) and the migration in section 2.5. Carry the receiver type, nullability, element type, evaluation order, side effects and reference-store obligations on typed nodes. A field of a typed receiver is already a direct C access and an untyped one remembers its last class per site (`As3DynSite`). `Vector.<T>` types its reads, but its items live in the same `As3List` as those of an `Array`. Only pure number loops read the list directly (`hoist_num_lists`, a text pass). `E` in [emit_base.py](../tools/as2c/emit_base.py) carries the AS3 type, C type and kind of an expression, not nullability, order or effects. Start with field reads whose receiver type can be proven, then vector indexing, guarded calls and writes. For each site report the proof or why dynamic dispatch remains necessary.
 
-For `enemies[i].x += speed`, evaluate the receiver and index once. Direct access requires a proven layout and field semantics. Preserve bounds, null errors, numeric coercion, getters, setters and overrides. Use the generic operation when evidence is insufficient, including mixed arrays, dynamic properties and AVM1 prototype changes. Test AVM1 separately before applying any equivalent specialization there. Compare generated code size and memory as well as script time.
+For `enemies[i].x += speed`, evaluate the receiver and index once, as `stable_target` does now. Direct access requires a proven layout and field semantics. Preserve bounds, null errors, numeric coercion, getters, setters and overrides. Use the generic operation when evidence is insufficient, including mixed arrays, dynamic properties and AVM1 prototype changes. Test AVM1 separately before applying any equivalent specialization there. Compare generated code size and memory as well as script time.
 
 ## 5. Implementation order and regression tests
 
 Use the numbered rows as the default integration order. The dependency column lists the earlier steps whose behavior the change relies on. Section 4 uses the same numbers. Prepare isolated tests in advance. Introduce one policy at a time, keep an internal switch for comparisons and retain the previous safe path until the evidence in the last column and section 6 passes.
 
-**First delivery, steps 1–4.** Trace real demand and prove identity before changing which resources are requested. Run predictions without affecting playback. Test asynchronous jobs with fixed caps. Keep speculative scheduling disabled by default until step 7.
+**First delivery, steps 1–4.** Trace real demand and prove identity before changing which resources are requested. Run predictions without affecting playback. Test asynchronous jobs with fixed caps. Keep new speculative scheduling disabled by default until step 7. The read-ahead and strip preparation in main stay as the baseline.
 
 **Transition work, steps 5–7.** Establish which allocations can coexist, then prove which copies are current, then enable optional jobs under one budget. Compare each policy independently on the complete films.
 
@@ -227,7 +242,7 @@ Use the numbered rows as the default integration order. The dependency column li
 | --- | --- | --- | --- |
 | 1 | Unexplained pauses → profiler | — | Correlate prediction, queue, read, decode, allocation, eviction, upload, draw and retirement by request and frame. Report lost records and tracing overhead. Explain each blocking read at 7537 and compare 4811 with 7683. |
 | 2 | Stale results or redundant work → versioned invalidation | 1 | Move a parent, edit a shared bitmap, replace a mask, reuse an ID and force wraparound. Compare with full recomputation. A pure translation must keep valid local geometry. |
-| 3 | Duplicate or late loads → resource manager and file jobs | 1, 2 | Exercise the 45/50-frame boundary, saturation, promotion, duplicate consumers, stale completion, failed decode and retry. Verify one buffer owner and bounded memory after repeated cuts. |
+| 3 | Duplicate or late loads → resource manager and file jobs | 1, 2 | Exercise the 45-pass expiry against the 50-frame lookahead, saturation, promotion, duplicate consumers, stale completion, failed decode and retry. Verify one buffer owner and bounded memory after repeated cuts. |
 | 4 | Missing scene inputs → dependency index and live hints | 3 | Replay nested loops, seeks, restart, a scripted branch and an absent index. Match the original event, input and sound sequence. Record prediction coverage without altering draws. |
 | 5 | Allocation failures → pools and reservations | 1, 3 | Replay fragmented banks, alternating large and small surfaces, pinned pages and a delayed GPU completion. Reproduce the allocation sequence at 7440. No live overwrite, leaked reservation or retry loop. |
 | 6 | Redundant transfers and stale reads → residency and strips | 2, 3, 5 | Force cancellation between strips, mutation before publication, worker off/on and a cold cache. Require identical pixels and no stale result. Recheck 2704, 4080, 4811, 7537 and 7683 with surrounding frames. Exercise draw, write, scroll and read in one frame. Verify exact pixels and fewer transferred bytes for a small edit. |
@@ -243,7 +258,7 @@ Use the numbered rows as the default integration order. The dependency column li
 
 ### 6.1 Focused checks
 
-Run from the engine root. Use explicit `--check` prefixes in PowerShell. Keep an empty selection an error. Extend the [transition checks](../tools/as2c/tests/c/checks_transitions.c) and the log and image tests for the new failure cases in section 5. These commands cover existing checks only.
+Run from the engine root. Use explicit `--check` prefixes in PowerShell. Keep an empty selection an error. Extend the [transition checks](../tools/as2c/tests/c/checks_transitions.c) and the log and image tests for the new failure cases in section 5. These commands cover existing checks only. The file worker is compiled for the 3DS alone and every call to it is empty on the PC, so no check here runs its slots, limits or expiry. Step 3 needs a host build of it first.
 
 ```powershell
 python tools/as2c/tests/run_tests.py --check transition_ --check soon_ --check frame_pace --check bitmap_matrix --check vram_shift
