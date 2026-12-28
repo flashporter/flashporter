@@ -4,3 +4,4 @@
 *.3dsx -text
 *.mp3 -text
 *.ttf -text
+*.deflate -text

@@ -156,7 +156,7 @@ def sources(platform, overrides=False):
                   ENG / "platform/web/web_saves.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c"]
     else:
         files += [ENG / "platform/flash/main_3ds.c", ENG / "platform/3ds/media.c", ENG / "platform/3ds/gpu.c",
-                  ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/handles.c", ENG / "platform/3ds/onepage.c", ENG / "platform/3ds/linearcheck.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
+                  ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/handles.c", ENG / "platform/3ds/onepage.c", ENG / "platform/3ds/linearcheck.c", ENG / "platform/3ds/plays.c", ENG / "platform/3ds/opendsp.c", ENG / "platform/common/playlog.c"]
     return files
 
 
@@ -3208,13 +3208,6 @@ def cmd_deploy(a):
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dest / src.name)
     print("deployed", dest / src.name)
-    dsp = dest / "dspfirm.cdc"
-    if not dsp.exists():
-        if any(k in str(sd).lower() for k in ("azahar", "citra")):
-            dsp.write_bytes(bytes(0x8000))  # emulators accept any file (HLE audio)
-            print("created placeholder", dsp)
-        else:
-            print("NOTE: %s is missing: no sound until you copy your console's DSP firmware dump there" % dsp)
 
 
 def cmd_azahar(a):

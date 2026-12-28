@@ -35,6 +35,7 @@
 #include "../../flash/readahead.h"
 #include "../../flash/filters.h"
 #include "../common/script.h"
+#include "../3ds/opendsp.h"
 #include "../3ds/screen3ds.h"
 #include "../3ds/gpu3ds.h"
 #include "../3ds/asynclog.h"
@@ -923,23 +924,26 @@ static void gpu_dump(FILE *log, const GpuList *list, uint32_t frame)
 	fflush(log);
 }
 
-/* The DSP. libctru's ndspInit loads the DSP firmware from sdmc:/3ds/dspfirm.cdc (dumped from a console) and fails without
-   it. Azahar runs the DSP in HLE and does not need the firmware, but an Azahar SD card without the file gave a silent game
-   (runtime.log: ndspInit not 0). In Azahar only, a stand-in component is handed to libctru and ndspInit is tried once more.
-   The emulator is asked with svcGetSystemInfo(0x20000, 0) (Citra's "is this Citra", 1 or 2 in Citra and Azahar); a console
-   refuses that call, so a console without the firmware stays silent as before. From the hand-made Lume and Samorost 1
-   ports (audio_device.h), where a user log showed the silent start. *retried: the second try was made. */
-static Result sound_start(bool *retried)
+/* The DSP. libctru's ndspInit loads the DSP firmware from sdmc:/3ds/dspfirm.cdc (dumped from a console) and fails without it:
+   every game was silent until its player had dumped the file. Then OpenDSP takes its place (platform/3ds/opendsp.h), on a
+   console and in Azahar. The dumped one comes first: that is what the games were made with. Azahar emulates the DSP without
+   the program in it, but since 2026-11-29 it refuses a component that a console would refuse. The line of text that stood
+   here for it is refused, and so is the file of zeros that `port.py deploy` wrote: OpenDSP is taken there too.
+   *own: OpenDSP was tried */
+static Result sound_start(bool *own)
 {
 	Result r = ndspInit();
-	*retried = false;
+	*own = false;
 	if (R_FAILED(r)) {
-		s64 emulator = 0;
-		if (R_SUCCEEDED(svcGetSystemInfo(&emulator, 0x20000, 0)) && (emulator == 1 || emulator == 2)) {
-			static const u8 standIn[] = "FlashPorter: stand-in DSP component for Azahar HLE audio";
-			ndspUseComponent(standIn, sizeof standIn, 0xFF, 0xFF);
-			*retried = true;
+		uint8_t *image = OpenDsp_unpack();
+		if (image != NULL) {
+			*own = true;
+			ndspUseComponent(image, OPENDSP_BYTES, 0xFF, 0xFF);
 			r = ndspInit();
+			if (R_FAILED(r)) {
+				ndspUseComponent(NULL, 0, 0, 0);
+				free(image);
+			}
 		}
 	}
 	return r;
@@ -963,7 +967,7 @@ static const char *show_keyboard(const char *initial, int32_t maxChars, const ch
 	return as3_strdup(text);
 }
 
-/* No sound because the DSP firmware dump is not on the card: the player is told once, in the system's own message box
+/* No sound because the DSP firmware dump is not on the card and OpenDSP did not start either (sound_start): the player is told once, in the system's own message box
    (an applet, like the keyboard), and the game goes on without sound. Before, only runtime.log said so, which a player
    does not read. Super Mario 63 3DS (Rena-Studios/sm63_3ds) says it on its lower screen at every start. Once per card:
    a file in the game's folder remembers it (delete it to be told again). Not in a test run: nobody is there to press OK. */
@@ -1054,8 +1058,8 @@ int main(void)
 	/* the GPU path (flash_port.h): the frame is recorded and played by the GPU (platform/3ds/gpu.c);
 	   without video memory the stage is drawn on the CPU as before */
 	Flash_gpu = Gpu3ds_init();
-	bool ndspStandIn = false;
-	Result ndspRes = sound_start(&ndspStandIn);
+	bool ndspOwn = false;
+	Result ndspRes = sound_start(&ndspOwn);
 	if (R_SUCCEEDED(ndspRes)) {
 		ndspSetOutputMode(NDSP_OUTPUT_STEREO);
 	}
@@ -1120,7 +1124,7 @@ int main(void)
 	APT_CheckNew3DS(&isNew3ds);
 	if (rlog) {
 		fprintf(rlog, "%s (translated Flixel); built " __DATE__ " " __TIME__ "; new3ds=%d; ndspInit 0x%08lX (0 = sound ok)%s; autotest=%d\n",
-			Flash_game.title, isNew3ds, (unsigned long)ndspRes, ndspStandIn ? " (no dspfirm.cdc: Azahar stand-in)" : "", autotest);
+			Flash_game.title, isNew3ds, (unsigned long)ndspRes, ndspOwn ? " (dspfirm.cdc missing or refused: OpenDSP)" : "", autotest);
 		fprintf(rlog, "document %s, stage %dx%d, %.0f fps, drawing on the %s\n", Flash_game.document, Flash_game.width,
 			Flash_game.height, (double)Flash_game.frameRate, Flash_gpu ? "GPU" : "CPU");
 		/* How the console started us and which memory layout it chose: the same .cia was given the 64 MB region at
