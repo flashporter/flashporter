@@ -5401,6 +5401,11 @@ int32_t NativePicture_gen(const BitmapData *bd)
 	return bd != NULL ? (int32_t)bd->gen : 0;
 }
 
+int32_t NativePicture_serial(const BitmapData *bd)
+{
+	return bd != NULL ? (int32_t)bd->serial : 0;
+}
+
 bool NativePicture_recorded(const BitmapData *bd)
 {
 	return Gpu_recording && bd != NULL && bd != Gpu_screen && (bd->gpuSurface || bd->gpuView);

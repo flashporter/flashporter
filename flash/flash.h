@@ -912,6 +912,7 @@ int32_t NativePicture_solidEdges(const BitmapData *bd);
    games ended for SwfClip's (Azahar, 64 MB, 2026-12-24; T: @bake_room) */
 bool NativePicture_roomFor(int32_t w, int32_t h);
 int32_t NativePicture_gen(const BitmapData *bd); /* changes whenever its pixels change (bd->gen) */
+int32_t NativePicture_serial(const BitmapData *bd); /* which picture it is: two of them can have the same gen (bd->serial) */
 /* `(new Graphic).bitmapData.width` without decoding the pixels. */
 int32_t Embed_bitmapWidth(const char *embedName);
 /* `new EmbeddedTextFile` (a .txt/.csv/.fgr embedded with mimeType="application/octet-stream"):

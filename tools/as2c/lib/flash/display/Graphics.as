@@ -26,6 +26,8 @@ package flash.display
 		private var _y:Number = 0;
 		private var _nonZero:Boolean = false; // the rule of the path being made (drawPath's winding)
 		private var _version:int = 0; // counts every change (DisplayObject.drawContent's cache)
+		private static var _made:int = 0;
+		internal var lookId:int = ++_made; // which drawing it is: another one can have been changed as often (DisplayObject.sigOf, T_KeptPicture)
 		internal var holder:DisplayObject; // whose drawing it is, once it was measured (DisplayObject.shownLook)
 		private static var _scratchPts:Array = [];
 		private static const IDENTITY:Array = [1, 0, 0, 1, 0, 0];
