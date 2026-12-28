@@ -12,6 +12,7 @@ package flash.display
 		override protected function tabByItself():Boolean { return buttonMode; }
 		public var useHandCursor:Boolean = true;
 		public var hitArea:Sprite;
+		override internal function mouseArea():DisplayObject { return hitArea != null ? hitArea : super.mouseArea(); }
 		// ADAPTATION: kept and given back, no sound of the object is made louder or softer by it
 		private var _soundTransform:SoundTransform;
 		public function get soundTransform():SoundTransform { return SoundTransform.copyOf(_soundTransform); }

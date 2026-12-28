@@ -73,6 +73,8 @@ Hepsi [çalıştırıldı], ayrıca işaretli olanlar dışında. Bugünkü oyun
 - Death in Sakkara: bütün bölümlerin panelleri PC'de açıldı (oyunun kendi nextCell'iyle atlanarak, baştan sona oynanarak değil); kasa ve yıldız haritası sonuna kadar, kovalamaca, tünel ve konuşma kısmen oynandı (PC ve Azahar 64 MB). Kalan: kovalamacanın ve tünelin sonu; yıldız haritası açılırken tek karede 2,5 s donma, kovalamaca açılırken 0,8 s (Azahar).
 - `ImportAssets` ile başka SWF'ten alınan sprite'lar bağlanmıyor (yalnız yazı tipleri): Gateway'in `r*.swf` odaları `shared_assets.swf`'ten, Bubble Struggle igrica.swf'ten alıyor [SWF'lerden okundu].
 - AS2 `XMLNode.prototype` yok: oyunun oraya eklediği işlevler kaybolur (`TextField` ve `Button`da vardı, `@avm1_text_class`) [koddan okundu].
+- AVM1: `tabEnabled`, `tabIndex` ve `trackAsMenu` okunmuyor [koddan okundu].
+- `Sprite.hitArea`: etkileşimli çocuklar farelerini korur sayıldı, Flash kaydı yok (`T_HitArea`).
 - AVM1: `Object.watch` ile izlenen üyeyi `for (in)` ve `hasOwnProperty` görmüyor.
 - `flash_traces` kayıtlarının gösterdiği, henüz yapılmayanlar: `transform.matrix3D` hep null, `local3DToGlobal`, `pointAt`; AMF0; `BitmapData.encode`;
   `SharedObject.size`; `Graphics.readGraphicsData`; süzgeç değerlerinin sınırları (blur 0–255, quality 0–15); `scrollRect`'in `width`'i değiştirmesi;
