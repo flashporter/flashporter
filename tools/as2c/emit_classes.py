@@ -107,6 +107,8 @@ class EmitClasses:
         # setjmp/longjmp (s_Try): a local changed in the try body and read after the jump must not live
         # only in a register
         vol = "volatile " if node is not None and node.body is not None and self.has_try(node.body) else ""
+        if not vol and any("List_getNum(" in line or "List_setNum(" in line for line in body):
+            body = self.hoist_num_lists(body)
         for name, variants in self.fn_locals.items():
             for typ, cname in variants:
                 ct = self.ctype(typ)

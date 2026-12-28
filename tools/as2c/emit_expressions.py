@@ -967,7 +967,7 @@ class EmitExpressions:
                 if ict not in INT_KEY_CT and not et:
                     # a Number or uint key on an Array: List_setN (list_index_get)
                     return E("List_setN(%s, %s, %s)" % (obj.c, self.conv(idx, "Number", "Number"), val), "*", "Any")
-                if v.ct in NUM_CT and (et == "Number" or (et is None and ict in INT_KEY_CT)):
+                if (v.ct or self.ctype(v.t)) in NUM_CT and (et == "Number" or (et is None and ict in INT_KEY_CT)):
                     return E("List_setNum(%s, %s, %s)" % (obj.c, self.conv(idx, "int", "int32_t"), self.conv(v, "Number", "Number")), "Number", "Number")
                 return E("List_set(%s, %s, %s)" % (obj.c, self.conv(idx, "int", "int32_t"), val), "*", "Any")
             if oct_ in ("As3Array", "As3Array *"):

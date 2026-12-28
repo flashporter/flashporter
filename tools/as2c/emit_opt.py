@@ -164,3 +164,213 @@ class EmitOptimize:
             else:
                 k = EmitOptimize.find_outside_quotes(line, head, k + 1)
         return line
+
+    PURE_LOOP_FNS = frozenset({
+        "List_getNum", "List_setNum",
+        "AS3_INT", "AS3_UINT", "AS3_NN",
+        "fabs", "fabsf", "sqrt", "sqrtf", "sin", "cos", "tan",
+        "asin", "acos", "atan", "atan2", "floor", "ceil", "round",
+        "fmin", "fmax", "pow", "exp", "log", "isnan", "isfinite",
+        "as3_round", "as3_mod",
+        # C keywords and cast-like tokens that can precede "("
+        "if", "else", "while", "for", "switch", "sizeof", "return",
+    })
+    _CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+    _LIST_CALL_RE = re.compile(r"\b(List_getNum|List_setNum)\(")
+    _EXPR_RE = re.compile(r"^(?:self->)?[A-Za-z_]\w*$")
+    _TEMP_RE = re.compile(r"^_t\d+$")
+
+    @classmethod
+    def _strip_c_strings(cls, line):
+        """replace string/char literals and /* */ comments with spaces so regexes never match inside them"""
+        out = []
+        i, n, quote = 0, len(line), None
+        while i < n:
+            ch = line[i]
+            if quote:
+                if ch == "\\" and i + 1 < n:
+                    out.append("  ")
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                out.append(" ")
+                i += 1
+            elif ch == "/" and i + 1 < n and line[i + 1] == "*":
+                end = line.find("*/", i + 2)
+                if end < 0:
+                    out.append(" " * (n - i))
+                    break
+                out.append(" " * (end + 2 - i))
+                i = end + 2
+            elif ch in "\"'":
+                quote = ch
+                out.append(" ")
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+        return "".join(out)
+
+    @classmethod
+    def _resolve_list_arg(cls, line, call_start, arg0):
+        """resolve arg0 of List_getNum/List_setNum to a plain local or self->field,
+        following a same-line ordered temporary (`_t7 = vertices, ..., List_getNum(_t7, ...)`)"""
+        a = arg0.strip()
+        if cls._TEMP_RE.match(a):
+            prefix = line[:call_start]
+            m = re.search(r"(?<![A-Za-z0-9_])%s\s*=\s*((?:self->)?[A-Za-z_]\w*)\s*," % re.escape(a), prefix)
+            if m is None or cls._TEMP_RE.match(m.group(1)):
+                return None
+            return m.group(1)
+        if cls._EXPR_RE.match(a) and not cls._TEMP_RE.match(a):
+            return a
+        return None
+
+    def _hoist_loop_block(self, block, ind):
+        """hoist numeric As3List views (As3NumRo/As3NumRw) out of one pure while/for loop block.
+        Returns rewritten lines or None if the loop is not eligible."""
+        reads = []
+        writes = []
+        calls = []  # (line_idx, match_start, fn_name, resolved_expr)
+        for li, raw in enumerate(block):
+            clean = self._strip_c_strings(raw)
+            if re.search(r"\b(goto|setjmp|longjmp)\b", clean):
+                return None
+            for cm in self._CALL_RE.finditer(clean):
+                if cm.group(1) not in self.PURE_LOOP_FNS:
+                    return None
+            pos = 0
+            while True:
+                lm = self._LIST_CALL_RE.search(raw, pos)
+                if lm is None:
+                    break
+                fn = lm.group(1)
+                arg_start = lm.end()
+                end = self.closing(raw, arg_start)
+                if end < 0:
+                    return None
+                args = self.split_args(raw[arg_start:end - 1])
+                if len(args) < 2:
+                    return None
+                expr = self._resolve_list_arg(raw, lm.start(), args[0])
+                if expr is None:
+                    if fn == "List_setNum":
+                        return None  # unknown written list could alias any hoisted list
+                else:
+                    calls.append((li, lm.start(), fn, expr))
+                    if fn == "List_setNum":
+                        if expr not in writes:
+                            writes.append(expr)
+                    else:
+                        if expr not in reads:
+                            reads.append(expr)
+                pos = lm.end()
+        if not calls:
+            return None
+        # Reject any candidate whose variable/pointer itself is reassigned or has its address taken.
+        all_exprs = list(dict.fromkeys(writes + reads))
+        mutated = set()
+        for raw in block:
+            clean = self._strip_c_strings(raw)
+            for expr in all_exprs:
+                if re.search(r"(?<![A-Za-z0-9_>])%s\s*(?:=(?!=)|\+\+|--|\+=|-=|\*=|/=|%%=|&=|\|=|\^=|<<=|>>=)" % re.escape(expr), clean):
+                    mutated.add(expr)
+                if re.search(r"&\s*%s\b" % re.escape(expr), clean):
+                    mutated.add(expr)
+        if any(w in mutated for w in writes):
+            return None  # a written list is reassigned inside the loop; abort to keep alias guards exact
+        ro_list = [r for r in reads if r not in writes and r not in mutated]
+        rw_list = [w for w in writes if w not in mutated]
+        if not ro_list and not rw_list:
+            return None
+        rw_map = {expr: "_nw%d" % idx for idx, expr in enumerate(rw_list)}
+        ro_map = {expr: "_nr%d" % idx for idx, expr in enumerate(ro_list)}
+        # Build view declarations right before the loop inside a scoped block.
+        inner = ind + "\t"
+        decls = [ind + "{"]
+        for idx, expr in enumerate(rw_list):
+            vname = rw_map[expr]
+            if idx == 0:
+                decls.append("%sAs3NumRw %s = List_numRw(%s);" % (inner, vname, expr))
+            else:
+                cond = " && ".join("%s != %s" % (expr, prev) for prev in rw_list[:idx])
+                decls.append("%sAs3NumRw %s = (%s) ? List_numRw(%s) : List_numRwAliased();" % (inner, vname, cond, expr))
+        for expr in ro_list:
+            vname = ro_map[expr]
+            if rw_list:
+                cond = " && ".join("%s != %s" % (expr, w) for w in rw_list)
+                decls.append("%sconst As3NumRo %s = (%s) ? List_numRo(%s) : (As3NumRo){NULL, 0, 0};" % (inner, vname, cond, expr))
+            else:
+                decls.append("%sconst As3NumRo %s = List_numRo(%s);" % (inner, vname, expr))
+        # Rewrite List_getNum / List_setNum calls in reverse offset order per line.
+        by_line = {}
+        for li, start, fn, expr in calls:
+            if expr in rw_map or expr in ro_map:
+                by_line.setdefault(li, []).append((start, fn, expr))
+        # Single read-only list in a compact loop (e.g. BoundingVolumeBase.fromGeometry):
+        # unswitch float32 vs double outside the loop so GCC -O2 keeps zero compact branches inside.
+        if len(ro_list) == 1 and not rw_list and len(block) <= 45:
+            def rewrite_typed(rep_fn):
+                res = []
+                for li, raw in enumerate(block):
+                    line = raw
+                    for start, fn, expr in sorted(by_line.get(li, ()), key=lambda x: x[0], reverse=True):
+                        line = line[:start] + rep_fn + line[start + len(fn) + 1:]
+                    res.append("\t\t" + line)
+                return res
+            out_u = decls + [
+                "%sif (_nr0.compact == 5) {" % inner,
+                "%s\tconst float *_nf0 = (const float *)_nr0.items;" % inner,
+                "%s\tconst uint32_t _nl0 = _nr0.length;" % inner,
+            ] + rewrite_typed("List_f32Get(_nf0, _nl0, ") + [
+                "%s} else if (_nr0.compact == 2) {" % inner,
+                "%s\tconst double *_nd0 = (const double *)_nr0.items;" % inner,
+                "%s\tconst uint32_t _nl0 = _nr0.length;" % inner,
+            ] + rewrite_typed("List_f64Get(_nd0, _nl0, ") + [
+                "%s} else {" % inner,
+            ] + ["\t\t" + raw for raw in block] + [
+                "%s}" % inner,
+                ind + "}",
+            ]
+            return out_u
+        rewritten = []
+        for li, raw in enumerate(block):
+            line = raw
+            for start, fn, expr in sorted(by_line.get(li, ()), key=lambda x: x[0], reverse=True):
+                if fn == "List_setNum":
+                    rep = "List_rwSet(&%s, " % rw_map[expr]
+                elif expr in rw_map:
+                    rep = "List_rwGet(%s, " % rw_map[expr]
+                else:
+                    rep = "List_roGet(%s, " % ro_map[expr]
+                line = line[:start] + rep + line[start + len(fn) + 1:]
+            rewritten.append("\t" + line)
+        return decls + rewritten + [ind + "}"]
+
+    def hoist_num_lists(self, lines):
+        """hoist register-resident As3NumRo/As3NumRw views out of pure numeric while/for loops
+        (as3/as3rt.h). Scans top-down so nested pure loops hoist once at the outermost eligible loop."""
+        out = []
+        i, n = 0, len(lines)
+        while i < n:
+            m = re.match(r"^(\t+)(?:while|for) \(.*\) \{$", lines[i])
+            if m is not None:
+                ind = m.group(1)
+                close = ind + "}"
+                end = -1
+                for j in range(i + 1, n):
+                    if lines[j] == close:
+                        end = j
+                        break
+                if end > i:
+                    block = lines[i:end + 1]
+                    if any("List_getNum(" in l or "List_setNum(" in l for l in block):
+                        hoisted = self._hoist_loop_block(block, ind)
+                        if hoisted is not None:
+                            out.extend(hoisted)
+                            i = end + 1
+                            continue
+            out.append(lines[i])
+            i += 1
+        return out

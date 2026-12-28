@@ -710,16 +710,23 @@ static inline void *List_getObj(const As3List *l, int32_t i)
    Vector.<Number> / Array math loops such as skeletal skinning and particle updates).
    Fast path targets compact==2 (atomic unboxed double array) to keep ARM11 hot loops L1 I-cache resident;
    boxed/sparse/short lists fall through to the out-of-line slow helpers. */
-Number List_getNumSlow(const As3List *l, int32_t i);
-Number List_setNumSlow(As3List *l, int32_t i, Number n);
+#if defined(__GNUC__)
+#define AS3_LIKELY(x) __builtin_expect(!!(x), 1)
+#define AS3_COLD __attribute__((cold))
+#else
+#define AS3_LIKELY(x) (x)
+#define AS3_COLD
+#endif
+Number List_getNumSlow(const As3List *l, int32_t i) AS3_COLD;
+Number List_setNumSlow(As3List *l, int32_t i, Number n) AS3_COLD;
 static inline Number List_getNum(const As3List *l, int32_t i)
 {
-	if (l != NULL && (uint32_t)i < l->length) {
-		if (l->compact == 2) {
-			return ((const double *)(const void *)l->items)[i];
-		}
+	if (AS3_LIKELY(l != NULL && (uint32_t)i < l->length)) {
 		if (l->compact == 5) {
 			return (Number)((const float *)(const void *)l->items)[i];
+		}
+		if (l->compact == 2) {
+			return ((const double *)(const void *)l->items)[i];
 		}
 	}
 	return List_getNumSlow(l, i);
@@ -727,7 +734,7 @@ static inline Number List_getNum(const As3List *l, int32_t i)
 Any List_setSlow(As3List *l, int32_t i, Any v);
 static inline Number List_setNum(As3List *l, int32_t i, Number n)
 {
-	if (l != NULL && (uint32_t)i < l->length && l->source == NULL) {
+	if (AS3_LIKELY(l != NULL && (uint32_t)i < l->length && l->source == NULL)) {
 		if (l->compact == 2) {
 			((double *)(void *)l->items)[i] = n;
 			return n;
@@ -741,6 +748,85 @@ static inline Number List_setNum(As3List *l, int32_t i, Number n)
 		}
 	}
 	return List_setNumSlow(l, i, n);
+}
+/* Loop-hoisted views for pure numeric Vector.<Number>/Array loops (tools/as2c/emit_opt.py).
+   Keeping items/length/compact in local registers avoids reloading As3List fields across every
+   indexed read/write inside hot loops (skinning, bounding volumes, fluid/particle updates). */
+typedef struct {
+	const void *items;
+	uint32_t length;
+	uint8_t compact; /* 2 = double*, 5 = float*, 0 = slow fallback */
+} As3NumRo;
+static inline As3NumRo List_numRo(const As3List *l)
+{
+	As3NumRo r = {NULL, 0, 0};
+	if (l != NULL && (l->compact == 2 || l->compact == 5)) {
+		r.items = l->items;
+		r.length = l->length;
+		r.compact = l->compact;
+	}
+	return r;
+}
+static inline Number List_roGet(As3NumRo r, const As3List *l, int32_t i)
+{
+	if (AS3_LIKELY((uint32_t)i < r.length)) {
+		if (r.compact == 5) {
+			return (Number)((const float *)r.items)[i];
+		}
+		return ((const double *)r.items)[i];
+	}
+	return List_getNumSlow(l, i);
+}
+static inline Number List_f32Get(const float *f, uint32_t len, const As3List *l, int32_t i)
+{
+	if (AS3_LIKELY((uint32_t)i < len)) {
+		return (Number)f[i];
+	}
+	return List_getNumSlow(l, i);
+}
+static inline Number List_f64Get(const double *d, uint32_t len, const As3List *l, int32_t i)
+{
+	if (AS3_LIKELY((uint32_t)i < len)) {
+		return d[i];
+	}
+	return List_getNumSlow(l, i);
+}
+typedef struct {
+	double *d;       /* NULL = not compact-2 yet; (double *)(uintptr_t)1 = aliased sentinel */
+	uint32_t length;
+} As3NumRw;
+static inline As3NumRw List_numRw(As3List *l)
+{
+	As3NumRw w = {NULL, 0};
+	if (l != NULL && l->compact == 2 && l->source == NULL) {
+		w.d = (double *)(void *)l->items;
+		w.length = l->length;
+	}
+	return w;
+}
+static inline As3NumRw List_numRwAliased(void)
+{
+	As3NumRw w = {(double *)(uintptr_t)1, 0};
+	return w;
+}
+static inline Number List_rwGet(As3NumRw w, const As3List *l, int32_t i)
+{
+	if (AS3_LIKELY((uint32_t)i < w.length)) {
+		return w.d[i];
+	}
+	return List_getNumSlow(l, i);
+}
+static inline Number List_rwSet(As3NumRw *w, As3List *l, int32_t i, Number n)
+{
+	if (AS3_LIKELY((uint32_t)i < w->length)) {
+		w->d[i] = n;
+		return n;
+	}
+	Number r = List_setNumSlow(l, i, n);
+	if (w->d != (double *)(uintptr_t)1) {
+		*w = List_numRw(l);
+	}
+	return r;
 }
 /* `l[i] = new Rectangle(x, y, w, h)` as a statement (as2c): the rectangle kept in the item when it can be */
 void List_setNewRect(As3List *l, int32_t i, Number x, Number y, Number w, Number h);
