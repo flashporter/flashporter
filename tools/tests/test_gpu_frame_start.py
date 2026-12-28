@@ -10,6 +10,9 @@ from pathlib import Path
 GPU = (Path(__file__).resolve().parents[2] / "platform/3ds/gpu.c").read_text(encoding="utf-8")
 
 
+JOBS = (Path(__file__).resolve().parents[2] / "platform/common/tilejobs.h").read_text(encoding="utf-8")
+
+
 def body(name):
     at = re.search(r"^(?:static )?\w+ %s\([^;]*?\)\n\{\n(.*?)^\}" % name, GPU, re.S | re.M)
     return re.sub(r"/\*.*?\*/", "", at.group(1), flags=re.S)
@@ -81,8 +84,14 @@ class FrameStart(unittest.TestCase):
 
     def test_direct_pages_do_not_need_an_expanded_copy(self):
         direct = body("page_small").split("if (pending[0].name")[0]
-        for method in ("TileTexels_rawKind(", "TileTexels_rawPage(", "TileTexels_greyPage("):
-            self.assertIn(method, direct)
+        self.assertIn("TileTexels_rawKind(", direct)
+        self.assertIn(".raw = bd->pixels", direct)
+        self.assertIn(".grey = true", direct)
+        self.assertGreaterEqual(direct.count("TileJob_run(&job, FlashParallel_split)"), 3)
+        self.assertIn("TileTexels_rawPage(out,", JOBS)
+        self.assertIn("TileTexels_writePage(j->grey ? NULL", JOBS)
+        self.assertIn("j->grey ? (uint16_t *)j->dst + base", JOBS)
+        self.assertNotIn("malloc(", JOBS)
         self.assertIn("!p.patch", direct)
         self.assertIn("!t->half", direct)
 
@@ -132,7 +141,11 @@ class SmallTexels(unittest.TestCase):
         self.assertIn("TileTexels_indexKind(", page)
         self.assertIn("TILETEXELS_GREY", page)
         self.assertIn("TILETEXELS_COVERED", page)
-        self.assertIn("TileTexels_indexShort(", page)
+        indexed = page.split("TileTexels_useTable(", 1)[1].split("return true;", 1)[0]
+        self.assertIn(".dst = pg->tex.data", indexed)
+        self.assertIn(".lut = table.lut", indexed)
+        self.assertIn("TileJob_run(&job, FlashParallel_split)", indexed)
+        self.assertIn("TileTexels_indexShort((uint16_t *)j->dst + base", JOBS)
 
     def test_rgba_proof_writes_directly(self):
         page = body("page_small")

@@ -32,6 +32,81 @@ static void transition_reverse(void (*fn)(void *, int32_t, int32_t), void *ctx, 
 	fn(ctx, 0, rows / 2);
 }
 
+#include "platform/common/tilejobs.h"
+
+/* The two jobs can finish in either order. Compare the entire texture,
+   including unused margins, border pixels and the dither phase. */
+static int check_transition_tiles(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { TW = 256, TH = 256, W = 251, H = 225, HIGH = 232, WIDE = 256 };
+	static uint32_t a[TW * TH], b[TW * TH], raw[W * H], pal[256];
+	static uint16_t lut[256][16];
+	static uint8_t ix[W * H];
+	for (unsigned i = 0; i < 256; i++) {
+		pal[i] = i * 0x31071a99u;
+		for (unsigned j = 0; j < 16; j++) {
+			lut[i][j] = (uint16_t)(i * 97u + j);
+		}
+	}
+	for (int i = 0; i < W * H; i++) {
+		ix[i] = (uint8_t)(i ^ (i >> 7));
+		raw[i] = pal[ix[i]];
+	}
+	uint32_t first[64];
+	for (int i = 0; i < 64; i++) {
+		first[i] = (uint32_t)i * 4;
+	}
+	for (int k = 0; k < 12; k++) {
+		memset(a, 91, sizeof a);
+		memcpy(b, a, sizeof b);
+		TileJob j = {.dst = b, .tw = TW, .th = TH, .w = W, .h = H, .wide = WIDE,
+			.high = HIGH, .x = -1, .y = -1, .ix = ix, .pal = pal, .count = 256};
+		if (k < 2 || k >= 9) {
+			j.raw = raw;
+			const int kinds[] = {TILETEXELS_FULL, TILETEXELS_SHORT, TILETEXELS_ALPHA, TILETEXELS_GREY, TILETEXELS_COVERED};
+			j.kind = kinds[k >= 9 ? k - 7 : k];
+			TileTexels_rawPage(a, TW, TH, raw, W, H, -1, -1, WIDE, HIGH, 0, j.kind);
+		} else if (k == 2) {
+			j.lut = lut;
+			TileTexels_indexShort((uint16_t *)a, TW, TH, ix, W, H, -1, -1, WIDE, HIGH, lut);
+		} else if (k == 3) {
+			j.grey = true;
+			TileTexels_greyPage((uint16_t *)a, TW, ix, W, H, pal, NULL, 256, -1, -1, WIDE, HIGH, 0);
+		} else if (k == 4) {
+			TileTexels_palettePage(a, TW, ix, W, H, pal, NULL, 256, -1, -1, WIDE, HIGH, 0);
+		} else {
+			if (k >= 7) {
+				/* Local palettes change on both axes, including inside the
+				   first and last 8-row groups of a band. */
+				j.first = first;
+				for (int i = 0; i < W * H; i++) {
+					ix[i] &= 3;
+				}
+			}
+			j.by = k == 5 || k == 7 ? 2 : 4;
+			j.x = j.y = 0;
+			j.wide = 256 / j.by;
+			j.high = 232 / j.by + (j.by == 2 ? 4 : 6);
+			TileTexels_foldIndex(a, TW, ix, W, H, pal, j.first, 0, 0, j.wide, j.high, j.by, 0);
+		}
+		transition_jobs = 0;
+		TileJob_run(&j, transition_reverse);
+		if (transition_jobs != 1 || memcmp(a, b, sizeof a)) {
+			printf("different texture or no split at %d\n", k);
+			return 1;
+		}
+		memset(b, 91, sizeof b);
+		TileJob_run(&j, NULL);
+		if (memcmp(a, b, sizeof a)) {
+			printf("different texture without worker at %d\n", k);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* The lower half writes first, including the row just below the join.
    No output from it may enter the other half's source window. */
 static int check_transition_pixels(int argc, char **argv)

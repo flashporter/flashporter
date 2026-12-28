@@ -34,7 +34,8 @@ uint32_t Gpu3ds_uploadedBytes; /* texture bytes uploaded this frame (speed log) 
 
 #include "gpu_profile.h"
 #include "../common/memprobe.h"
-#include "../common/tiletexels.h"
+#include "../common/tilejobs.h"
+#include "../../flash/filters.h"
 #include "../common/vramroom.h"
 
 /* newlib's fminf and fmaxf ask fpclassify for both numbers (function calls, ~3% of a frame of many quads in Azahar);
@@ -1294,7 +1295,13 @@ static bool half_fill(const Tex *t, const BitmapData *bd, int r, int c, uint32_t
 	uint32_t force = bd->transparent ? 0 : 0xFF000000u, lastP = 0, lastV = texel_of(t->form, 0, bd->transparent);
 	const int folds = t->half, by = 1 << folds, most = by - 1;
 	if (packed && from.ix != NULL && !from.patch && t->form == TEXEL_PLAIN && x0 >= 0 && y0 >= 0) {
-		return TileTexels_foldIndex(dst, pg->tw, from.ix, bd->width, bd->height, from.pal, from.first, x0, y0, wide, high, by, force);
+		if (!dst) {
+			return TileTexels_foldIndex(NULL, pg->tw, from.ix, bd->width, bd->height, from.pal, from.first, x0, y0, wide, high, by, force);
+		}
+		TileJob job = {.dst = dst, .tw = pg->tw, .w = bd->width, .h = bd->height, .x = x0, .y = y0,
+			.wide = wide, .high = high, .ix = from.ix, .pal = from.pal, .first = from.first, .by = by, .force = force};
+		TileJob_run(&job, FlashParallel_split);
+		return true;
 	}
 	const int begin = x0 < 0 ? 0 : x0 << folds, end = (x0 + wide) << folds < bd->width ? (x0 + wide) << folds : bd->width;
 	const int room = FILL_ROOM * folds; /* (two rows of a half, four of a quarter that are twice as long) */
@@ -1369,8 +1376,10 @@ static bool sparse_fill(const Tex *t, const BitmapData *bd, int r, int c, uint32
 				toX < t->w ? toX : t->w, toY < t->h ? toY : t->h);
 		}
 		if (dst && (from.first || x0 < 0 || y0 < 0 || toX > t->w || toY > t->h)) {
-			TileTexels_palettePage(dst, pg->tw, from.ix, t->w, t->h, from.pal, from.first,
-				bd->packed[0] & ~PACKED_SQUARES, x0, y0, toX - x0, toY - y0, bd->transparent ? 0 : 0xFF000000u);
+			TileJob job = {.dst = dst, .tw = pg->tw, .w = t->w, .h = t->h, .x = x0, .y = y0, .wide = toX - x0,
+				.high = toY - y0, .ix = from.ix, .pal = from.pal, .first = from.first, .count = bd->packed[0] & ~PACKED_SQUARES,
+				.force = bd->transparent ? 0 : 0xFF000000u};
+			TileJob_run(&job, FlashParallel_split);
 			return true;
 		}
 	}
@@ -1646,7 +1655,9 @@ static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *p
 			int kind = TileTexels_thrifty(full, bd->gpuGiven, renderFrame);
 			if (tex_init_as(&pg->tex, pg->tw, pg->th, formats[kind], TileTexels_bytes(kind))) {
 				pg->coarse = full != kind;
-				TileTexels_rawPage(pg->tex.data, pg->tw, pg->th, bd->pixels, t->w, t->h, x0, y0, w, h, force, kind);
+				TileJob job = {.dst = pg->tex.data, .tw = pg->tw, .th = pg->th, .raw = bd->pixels, .w = t->w, .h = t->h,
+					.x = x0, .y = y0, .wide = w, .high = h, .force = force, .kind = kind};
+				TileJob_run(&job, FlashParallel_split);
 				return true;
 			}
 		} else if (bd->packed != NULL && (bd->packed[0] & PACKED_SQUARES)) {
@@ -1664,7 +1675,9 @@ static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *p
 				if (h < pg->th) {
 					memset(dst + h * pg->tw, 0, (size_t)(pg->th - h) * pg->tw * 2);
 				}
-				TileTexels_greyPage(dst, pg->tw, p.ix, t->w, t->h, p.pal, p.first, count, x0, y0, w, h, force);
+				TileJob job = {.dst = dst, .tw = pg->tw, .ix = p.ix, .w = t->w, .h = t->h, .pal = p.pal, .first = p.first,
+					.count = count, .x = x0, .y = y0, .wide = w, .high = h, .force = force, .grey = true};
+				TileJob_run(&job, FlashParallel_split);
 				return true;
 			}
 		}
@@ -1686,7 +1699,9 @@ static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *p
 				tex_init_as(&pg->tex, pg->tw, pg->th, formats[kind], 2)) {
 				static AS3_PLAIN TileTexelsTable table;
 				TileTexels_useTable(&table, palette, n, kind);
-				TileTexels_indexShort(pg->tex.data, pg->tw, pg->th, from.ix, bd->width, bd->height, x0, y0, page_wide(pg), page_high(pg), table.lut);
+				TileJob job = {.dst = pg->tex.data, .tw = pg->tw, .th = pg->th, .ix = from.ix, .w = bd->width, .h = bd->height,
+					.x = x0, .y = y0, .wide = page_wide(pg), .high = page_high(pg), .lut = table.lut};
+				TileJob_run(&job, FlashParallel_split);
 				pg->coarse = kind != full;
 				return true;
 			}

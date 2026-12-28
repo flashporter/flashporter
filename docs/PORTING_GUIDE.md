@@ -297,7 +297,21 @@ or longer and consecutive gaps of 100 ms or longer. Use the frame number at the 
 to look up the work that preceded submission. Repeated refreshes of the same Flash frame do not
 end a gap. The measurement stops at submission, so the display's physical scanout is outside it.
 Startup, capture, suspend and clock discontinuities leave zero markers. Only the initial zero is
-accepted by the continuity check. The detailed slow-frame log can omit spikes after its line limit.
+accepted by the continuity check. After 20 slow-frame lines per window, the detailed log
+still reports work periods of at least 100 ms. That period starts at the safe point, so it can
+differ from the interval between submissions. The two measurements overlap.
+
+For a scene cut, compare the same frame and its neighbours in both runs. Look at file time
+within the stage, the draw and uploaded bytes, and any urgent collection. The drawing profile
+samples only some frames by default. A diagnostic build with `PORT_CFLAGS=-DPROF_EVERY=1`
+can separate software drawing from filtering. Use the ordinary build for the timing comparison.
+
+On New hardware a helper on core two shares large software draws, blur passes and texture
+conversion. It reads immutable inputs and writes disjoint rows. Blur bands use a snapshot at
+their join, and each conversion band begins at a whole eight-row PICA tile. Allocation and GPU
+submission stay on the rendering thread. The single-thread fallback uses the same kernels.
+Run `python tools/as2c/tests/run_tests.py --check transition_` to check reduced-grid priority,
+the row boundary and the resulting pixels with the lower band processed first.
 
 `python tools/runtime_log.py summary <runtime.log>` lists the speed lines by game state, the slow frames
 with their largest part and the problem lines; `compare <before> <after>` puts two runs side by side by the same frames.
