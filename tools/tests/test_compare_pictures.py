@@ -23,6 +23,41 @@ def pic(size, colour=(0, 0, 0), pixels=()):
     return image
 
 
+class SequenceTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.args = ["--frames", "201", "--every", "100"]
+        for name in ("pc", "before", "after"):
+            folder = root / name
+            folder.mkdir()
+            self.args.extend(["--" + name, str(folder)])
+            for frame in (0, 100, 200):
+                filename = "frame_%05d_top.png" % frame if name == "pc" else "%05d.png" % frame
+                pic((10, 10)).save(folder / filename)
+        self.before = root / "before"
+        self.after = root / "after"
+
+    def run_check(self, expected, *options):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cp.sequence_main(self.args + list(options)), expected)
+        return output.getvalue()
+
+    def test_one_worse_frame_is_not_hidden_by_an_improvement(self):
+        pic((10, 10), (255, 0, 0)).save(self.before / "00000.png")
+        pic((10, 10), pixels=[((3, 1), (0, 17, 0))]).save(self.after / "00200.png")
+        self.assertIn("frame 200", self.run_check(1))
+        self.run_check(0, "--max-increase-pp", "1")
+
+    def test_missing_or_resized_sample_fails(self):
+        self.run_check(0)
+        pic((9, 10)).save(self.after / "00100.png")
+        self.assertIn("frame 100", self.run_check(2))
+        (self.before / "00000.png").unlink()
+        self.assertIn("frame 0", self.run_check(2))
+
+
 class PictureMetricsTest(unittest.TestCase):
     def check(self, got, want):
         for key, value in want.items():

@@ -24,6 +24,10 @@ a run without crashes does not show (run in the engine folder):
                                                              line on stdout, exit 0 pass, 1 differ, 2 size differs;
                                                              on a failure DIR/N.json (and DIR/N.png, the pair)
 
+    sequence --pc DIR --before DIR --after DIR --frames N --every K [--max-increase-pp P]
+        Check saved Azahar frames/ folders against one PC run at 0, K, ... below N. Exit 1 if any
+        sample gets worse by more than P percentage points (default 0), 2 for incomplete input.
+
 Each game runs its own test script (tests/play_translated.txt, else tests/play.txt). Output:
 out/compare/<mode>/<game>.png (pictures: left | right | difference in red) and
 out/compare/<mode>.md (one row per game, the share of pixels that differ clearly).
@@ -622,7 +626,45 @@ def report_main(argv=None):
     return code
 
 
+def sequence_main(argv=None):
+    """Check two Azahar frames/ folders against the same PC top-screen sequence."""
+    from PIL import Image
+    ap = argparse.ArgumentParser(prog="compare_pictures.py sequence", description=sequence_main.__doc__)
+    for name in ("pc", "before", "after"):
+        ap.add_argument("--" + name, required=True, type=pathlib.Path)
+    ap.add_argument("--frames", type=int, required=True, help="PC frame count (exclusive end, starting at 0)")
+    ap.add_argument("--every", type=int, required=True, help="the capture interval in both runs")
+    ap.add_argument("--max-increase-pp", type=float, default=0,
+                    help="allowed increase in different pixels, in percentage points per frame (default 0)")
+    args = ap.parse_args(argv)
+    if args.frames <= 0 or args.every <= 0 or not 0 <= args.max_increase_pp <= 100:
+        ap.error("positive frame count and interval required, tolerance must be between 0 and 100")
+    checked = worse = missing = 0
+    for i in range(0, args.frames, args.every):
+        capture = "%05d.png" % i
+        try:
+            with Image.open(args.pc / ("frame_%05d_top.png" % i)) as pc, \
+                    Image.open(args.before / capture) as before, Image.open(args.after / capture) as after:
+                if not pc.size == before.size == after.size:
+                    raise ValueError("different image sizes: %s, %s, %s" % (pc.size, before.size, after.size))
+                old = score(pc, before)[1].histogram()[255]
+                new = score(pc, after)[1].histogram()[255]
+                pixels = pc.width * pc.height
+        except (OSError, ValueError) as error:
+            print("frame %d: %s" % (i, error))
+            missing += 1
+            continue
+        checked += 1
+        if 100 * (new - old) / pixels > args.max_increase_pp:
+            print("frame %d: %.5f%% -> %.5f%%" % (i, 100 * old / pixels, 100 * new / pixels))
+            worse += 1
+    print("%d checked, %d over tolerance, %d missing or invalid" % (checked, worse, missing))
+    return 2 if missing else int(worse > 0)
+
+
 def main():
+    if sys.argv[1:2] == ["sequence"]:
+        sys.exit(sequence_main(sys.argv[2:]))
     if sys.argv[1:2] == ["report"]:
         sys.exit(report_main(sys.argv[2:]))
     ap = argparse.ArgumentParser()
