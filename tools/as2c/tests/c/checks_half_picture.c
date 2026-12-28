@@ -1,0 +1,52 @@
+/* A prefiltered image may only replace an opaque-transform stage draw.
+   Shear, zoom and readback must still use the original picture. */
+static int check_half_picture(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	Number scale = Gpu_shownScale;
+	SwfCharacter *pic = SwfCharacter_new(), *half = SwfCharacter_new();
+	pic->kind = 1;
+	pic->width = 420;
+	pic->height = 320;
+	pic->scale = 1;
+	pic->_picture = BitmapData_new(420, 320, true, 0xFF82A1E0u);
+	half->_picture = BitmapData_new(210, 160, true, 0xFF82A1E0u);
+	pic->_half = half;
+	SwfShape *s = SwfShape_new(pic);
+	BitmapData *stage = BitmapData_new(720, 480, false, 0);
+	int fails = 0;
+	for (int pass = 0; pass < 7; pass++) {
+		Gpu_beginFrame(stage);
+		DisplayObject_layersBegin();
+		DisplayObject_layerTarget = pass == 2 ? NULL : stage;
+		Gpu_shownScale = pass == 1 ? 1 : 0.5;
+		pic->halfSize = pass != 4;
+		Matrix m = {1, 0, pass == 3 ? 0.3 : 0, 1, pass == 5 ? 750 : 10, 20};
+		ColorTransform ct = {1, 1, 1, 1, 0, 0, 0, 20};
+		pic->_drawn = half->_drawn = -1;
+		Gpu_recording = true;
+		SwfShape_renderContent(s, stage, &m, pass == 6 ? &ct : NULL);
+		Gpu_recording = false;
+		DisplayObject_layerTarget = NULL;
+		int found = 0, original = 0;
+		for (int i = 0; i < Gpu_list.count; i++) {
+			const GpuCmd *cmd = &Gpu_list.cmds[i];
+			found += cmd->src == half->_picture && cmd->a == 2 && cmd->d == 2 && cmd->tx == 10 && cmd->ty == 20;
+			original += cmd->src == pic->_picture;
+		}
+		// An alpha offset can bake a new source before recording the command.
+		if (found != (pass == 0) || (pass != 6 && original != (pass != 0 && pass != 5)) ||
+				(pic->_drawn == DisplayObject_layerFrame) != (pass != 0 && pass != 5) ||
+				(half->_drawn == DisplayObject_layerFrame) != (pass == 0)) {
+			printf("pass %d half %d full %d commands %d\n", pass, found, original, Gpu_list.count);
+			fails++;
+		}
+	}
+	Gpu_shownScale = scale;
+	if (fails) {
+		printf("%d wrong half selections\n", fails);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}

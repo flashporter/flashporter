@@ -60,7 +60,16 @@ package flash.display
 							_filters = [];
 						}
 						_filtered.push(at);
-						_filters.push(SwfTimeline.readFilters(data));
+						// Index the record without building its colour arrays, filters
+						// or string key until the placement is actually read. Each
+						// colour has RGB, alpha and ratio (4 + 4 + 1 bytes).
+						_filters.push(null);
+						for (var left:int = data.readUnsignedByte(); left > 0; left--) {
+							data.position += 3; // kind, quality, flags
+							var colours:int = data.readUnsignedByte();
+							var numbers:int = data.readUnsignedByte();
+							data.position += colours * 9 + numbers * 4;
+						}
 						_after.push(data.position - start);
 					}
 				}
@@ -159,6 +168,8 @@ package flash.display
 			e.filters = null;
 			if (flags & 32) {
 				k = find(_filtered, at);
+				if (_filters[k] == null)
+					_filters[k] = SwfTimeline.readFilters(b);
 				e.filters = _filters[k];
 				return _after[k];
 			}

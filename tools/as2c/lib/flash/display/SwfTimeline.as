@@ -519,6 +519,17 @@ package flash.display
 				}
 				if (data.position < c.end) {
 					c.form = data.readUnsignedByte();
+					if (c.kind == SwfCharacter.TILED && (c.form & 128) != 0) {
+						c.quarter = true;
+						c.halfSize = (c.form & 64) != 0;
+						c.halfTiles = (c.form & 32) != 0;
+						c.form &= 31;
+					} else if (c.kind == SwfCharacter.PICTURE && (c.form & 128) != 0) {
+						c.halfSize = true;
+						c.form &= 127;
+						c.width = data.readUnsignedShort();
+						c.height = data.readUnsignedShort();
+					}
 					if (c.form == SwfCharacter.FORM_TEXT) {
 						c.text = data.readUTF();
 					} else if (c.form == SwfCharacter.FORM_AREA) {

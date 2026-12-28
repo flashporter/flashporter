@@ -95,6 +95,16 @@ package {
             for (k = 0; k < 9; k++)
                 SwfCharacter.sweep(true);
             trace(a.picture() == shown, a.picture().width == shown.width);
+            // A fast scene change under pressure can fill the heap before
+            // the normal eight sweeps. Keep a recent frame, retire a cold one.
+            shown = a.picture();
+            SwfCharacter.sweep(true, true);
+            if (a.picture() != shown)
+                trace("pressure dropped a picture in use");
+            for (k = 0; k < 3; k++)
+                SwfCharacter.sweep(true, true);
+            if (a.picture() == shown)
+                trace("pressure retained stale picture");
         }
     }
 }

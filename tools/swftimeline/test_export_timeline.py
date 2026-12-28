@@ -517,6 +517,124 @@ class ExportTest(unittest.TestCase):
             self.assertEqual(read_timeline(Path(tmp) / "timeline.bin")[2][1][0], 1)
             self.assertEqual([p.name for p in Path(tmp).glob("*.argb")], ["1.argb"])
 
+    def test_half_rgba(self):
+        # Right and bottom edge texels repeat. Weight colours by alpha.
+        raw = bytes([255, 0, 0, 0, 0, 255, 0, 255, 17, 45, 39, 37,
+                     0, 0, 255, 255, 255, 0, 0, 0, 17, 45, 39, 37])
+        self.assertEqual(export_timeline.half_rgba(3, 2, raw),
+                         (2, 1, bytes([0, 128, 128, 128, 17, 45, 39, 37])))
+
+    def test_half_picture(self):
+        data = fx.swf([fx.shape_tag(32, 1, (0, 0, 8400, 6400)),
+                       fx.place2(1, 1, fx.matrix()), fx.show_frame()], 14400, 9600)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "half.swf"
+            path.write_bytes(data)
+            export_timeline.export(path, tmp, warn=self.fail, screen=(720, 480))
+            kind, r = read_timeline(Path(tmp) / "timeline.bin")[2][1]
+            self.assertEqual(kind, 1)
+            r.get("3f")
+            self.assertEqual(r.get("B") & 128, 128)
+            self.assertEqual(r.get("HH"), (420, 320))
+            head = (Path(tmp) / "1_h.argb").read_bytes()
+            self.assertEqual((struct.unpack_from("<I", head)[0] & 0xffffff, struct.unpack_from("<I", head, 4)[0]), (210, 160))
+
+    def test_distant_tiles(self):
+        data = fx.swf([fx.shape_tag(32, 1, (0, 0, 20480, 10240)),
+                       fx.place2(1, 1, fx.matrix()), fx.show_frame()], 8000, 4800)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiled.swf"
+            path.write_bytes(data)
+            export_timeline.export(path, tmp, warn=self.fail, compact=True)
+            kind, r = read_timeline(Path(tmp) / "timeline.bin")[2][1]
+            self.assertEqual(kind, 5)
+            self.assertEqual(r.get("3fHH"), (0, 0, 1, 1024, 512))
+            for i in range(8):
+                self.assertEqual(r.get("BBHH"), (0, 0, 256, 256))
+            self.assertEqual(r.get("B") & 128, 128)
+            header = (Path(tmp) / "1.argb").read_bytes()
+            self.assertEqual((struct.unpack_from("<I", header)[0] & 0xffffff, struct.unpack_from("<I", header, 4)[0]), (256, 128))
+
+    def test_half_grid_for_dense_medium_pictures(self):
+        data = fx.swf([fx.shape_tag(32, 1, (0, 0, 40960, 20480)),
+                       fx.place2(1, 1, fx.matrix()), fx.show_frame()], 8000, 4800)
+        for w, h in [(1130, 317), (1080, 725)]:
+            rgba = bytes((5, 30, 70, 255)) * (w * h)
+            with self.subTest(size=(w, h)), tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                    export_timeline, "shape_picture", return_value=(0, 0, w, h, rgba)):
+                path = Path(tmp) / "zoom.swf"
+                path.write_bytes(data)
+                export_timeline.export(path, tmp, warn=self.fail, compact=True)
+                kind, r = read_timeline(Path(tmp) / "timeline.bin")[2][1]
+                self.assertEqual(kind, 5)
+                self.assertEqual(r.get("3fHH")[3:], (w, h))
+                for i in range(((w + 255) // 256) * ((h + 255) // 256)):
+                    r.get("BBHH")
+                self.assertEqual(r.get("B") & 160, 160)
+                self.assertEqual(len(list(Path(tmp).glob("1_h_*.argb"))),
+                                 ((w + 511) // 512) * ((h + 511) // 512))
+                self.assertTrue((Path(tmp) / "1_0.argb").exists())
+
+    def test_half_grid_respects_density_and_size_limits(self):
+        data = fx.swf([fx.shape_tag(32, 1, (0, 0, 40960, 20480)),
+                       fx.place2(1, 1, fx.matrix()), fx.show_frame()], 8000, 4800)
+        # Four occupied pages, fewer than half occupied, and over six megapixels of ink.
+        for cols, rows, ink_rows in [(4, 2, 1), (5, 5, 2), (13, 8, 8)]:
+            w, h = cols * 256, rows * 256
+            rgba = bytes((5, 30, 70, 255)) * (w * ink_rows * 256) + bytes(w * (rows - ink_rows) * 1024)
+            with self.subTest(size=(w, h)), tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                    export_timeline, "shape_picture", return_value=(0, 0, w, h, rgba)):
+                path = Path(tmp) / "limited.swf"
+                path.write_bytes(data)
+                export_timeline.export(path, tmp, warn=self.fail, compact=True)
+                self.assertTrue((Path(tmp) / "1_0.argb").exists())
+                self.assertFalse((Path(tmp) / "1.argb").exists())
+                self.assertFalse(list(Path(tmp).glob("1_h_*.argb")))
+
+    def test_distant_empty_pages_do_not_consume_the_pixel_budget(self):
+        # Eleven by nine cells exceed six megapixels. Only six rows have ink.
+        w, h = 11 * 256, 9 * 256
+        data = fx.swf([fx.shape_tag(32, 1, (0, 0, 40960, 20480)),
+                       fx.place2(1, 1, fx.matrix()), fx.show_frame()], 8000, 4800)
+        rgba = bytes((5, 30, 70, 255)) * (w * 6 * 256) + bytes(w * 3 * 256 * 4)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                export_timeline, "shape_picture", return_value=(0, 0, w, h, rgba)):
+            path = Path(tmp) / "zoom.swf"
+            path.write_bytes(data)
+            export_timeline.export(path, tmp, warn=self.fail, compact=True)
+            kind, r = read_timeline(Path(tmp) / "timeline.bin")[2][1]
+            self.assertEqual(kind, 5)
+            self.assertEqual(r.get("3fHH")[3:], (w, h))
+            for i in range(99):
+                self.assertEqual(r.get("BBHH")[2:], (256, 256) if i < 66 else (0, 0))
+            self.assertEqual(r.get("B") & 160, 160)
+            self.assertTrue((Path(tmp) / "1_h_0.argb").exists())
+            self.assertTrue((Path(tmp) / "1_65.argb").exists())
+
+    def test_distant_companion(self):
+        data = fx.swf([fx.shape_tag(32, 1, (0, 0, 40960, 20480)),
+                       fx.place2(1, 1, fx.matrix()), fx.show_frame()], 8000, 4800)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "wide.swf"
+            path.write_bytes(data)
+            export_timeline.export(path, tmp, warn=self.fail, compact=True)
+            kind, r = read_timeline(Path(tmp) / "timeline.bin")[2][1]
+            self.assertEqual(kind, 5)
+            self.assertEqual(r.get("3fHH"), (0, 0, 1, 2048, 1024))
+            for i in range(32):
+                r.get("BBHH")
+            self.assertEqual(r.get("B") & 224, 224)
+            self.assertEqual(len(list(Path(tmp).glob("1_h_*.argb"))), 8)
+            block = (Path(tmp) / "1_h_7.argb").read_bytes()
+            self.assertEqual((struct.unpack_from("<I", block)[0] & 0xffffff, struct.unpack_from("<I", block, 4)[0]), (256, 256))
+            header = (Path(tmp) / "1_h.argb").read_bytes()
+            self.assertEqual((struct.unpack_from("<I", header)[0] & 0xffffff, struct.unpack_from("<I", header, 4)[0]), (256, 128))
+
+    def test_distant_alpha(self):
+        # One opaque blue texel and fifteen transparent red ones. Red never bleeds.
+        pixels = bytes([0, 0, 255, 255] + [255, 0, 0, 0] * 15)
+        self.assertEqual(export_timeline.quarter_rgba(4, 4, pixels), (1, 1, bytes([0, 0, 255, 16])))
+
     def test_compact_large_shape(self):
         data = fx.swf([fx.shape_tag(32, 1, (0, 0, 20480, 5120)),
                        fx.place2(1, 1, fx.matrix()), fx.show_frame()], 8000, 4800)
@@ -533,7 +651,7 @@ class ExportTest(unittest.TestCase):
                 self.assertEqual(struct.unpack_from("<I", header)[0] & 0xffffff, 256)
             (Path(tmp) / "other.argb").write_bytes(b"")  # (not a name of ours)
             export_timeline.export(path, tmp, warn=self.fail)
-            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["1.argb", "large.swf", "other.argb", "timeline.bin"])
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["1.argb", "1_h.argb", "large.swf", "other.argb", "timeline.bin"])
             self.assertEqual(read_timeline(Path(tmp) / "timeline.bin")[2][1][0], 1)
             header = (Path(tmp) / "1.argb").read_bytes()
             self.assertEqual(struct.unpack_from("<I", header)[0] & 0xffffff, 1024)

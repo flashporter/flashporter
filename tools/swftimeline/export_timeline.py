@@ -50,6 +50,7 @@ FORM_SHAPE, FORM_TEXT, FORM_MORPH, FORM_HIT = 0, 1, 2, 3
 FORM_AREA = 4
 AREA_SIDE = 256  # at most so many cells wide or high
 FONT_TAGS = (10, 48, 75)
+HALF_AREA = 96 * 1024  # prefilter large stage pictures before their first upload
 LARGE_AREA = 1024 * 512  # any export: larger ones are tiles too, as is a side over 1024, which no texture of the console has
 # (Monster Evolution's grounds are 5400x1687: 9 MB in one block, and 40 MB read in one frame, 2026-12-22)
 TILE_AREA = 256 * 256  # compact: a larger picture is tiles, so no block is over 256 KB (at 64 MB Lume had 12 MB free and no 440 KB hole)
@@ -832,6 +833,49 @@ def alpha_mask_bytes(rgba):
     return bytes(out)
 
 
+def half_rgba(w, h, rgba):
+    """TileTexels_mean, including its repeated last row and column and straight alpha."""
+    sw, sh = (w + 1) // 2, (h + 1) // 2
+    np = output.np
+    if np is not None:
+        pixels = np.frombuffer(rgba, dtype=np.uint8).reshape(h, w, 4)
+        if w % 2 or h % 2:
+            pixels = np.pad(pixels, ((0, h % 2), (0, w % 2), (0, 0)), mode="edge")
+        block = pixels.reshape(sh, 2, sw, 2, 4).astype(np.uint32)
+        alpha = block[..., 3:]
+        total = alpha.sum((1, 3), dtype=np.uint32)
+        rgb = (alpha * block[..., :3]).sum((1, 3), dtype=np.uint32)
+        pic = np.empty((sh, sw, 4), dtype=np.uint8)
+        pic[..., :3] = (rgb + total // 2) // np.maximum(1, total)
+        pic[..., 3:] = (total + 2) // 4
+        return sw, sh, pic.tobytes()
+    pic = bytearray()
+    for y in range(0, h, 2):
+        for x in range(0, w, 2):
+            i = (y * w + x) * 4
+            dx, dy = 4 if x + 1 < w else 0, w * 4 if y + 1 < h else 0
+            group = (i, i + dx, i + dy, i + dx + dy)
+            total = sum(rgba[j + 3] for j in group)
+            for c in range(3):
+                pic.append((sum(rgba[j + c] * rgba[j + 3] for j in group) + total // 2) // max(1, total))
+            pic.append((total + 2) // 4)
+    return sw, sh, bytes(pic)
+
+
+def quarter_rgba(w, h, rgba):
+    """Two alpha-weighted box reductions. Pad to a full group of four so the
+    placement stays at the original top left with exactly four times the scale."""
+    from PIL import Image
+    src = Image.frombytes("RGBA", (w, h), bytes(rgba))
+    if (w | h) & 3:
+        padded = Image.new("RGBA", ((w + 3) & ~3, (h + 3) & ~3))
+        padded.paste(src)
+        src = padded
+    for _ in range(2):
+        src = src.resize((src.width // 2, src.height // 2), Image.Resampling.BOX)
+    return src.width, src.height, src.tobytes()
+
+
 def tile_region(w, h, rgba):
     """Keep only the painted part of a page. None represents a transparent page."""
     if w <= 0 or h <= 0 or len(rgba) != w * h * 4:
@@ -991,7 +1035,7 @@ def export(swf_path, out_dir, warn=print, sounds_dir=None, compact=False, whole=
         stage = stage or size
     # what an earlier run wrote and this one did not (a picture that is tiles now) goes: it stayed in the game's package
     for old in out_dir.iterdir():
-        if old.name not in written and re.fullmatch(r"\d+(_\d+)?\.(argb|mask|vid)", old.name):
+        if old.name not in written and re.fullmatch(r"\d+(_\d+)?\.(argb|mask|vid)|\d+_h(_\d+)?\.argb", old.name):
             old.unlink()
     (out_dir / "timeline.bin").write_bytes(MAGIC + struct.pack(">BHHH", VERSION, *stage, len(records)) + b"".join(records))
     return count
@@ -1147,11 +1191,49 @@ def character(job, char):
                                 written.update((dst.name, mask_dst.name))
                                 mask_dst.write_bytes(alpha_mask_bytes(pixels))
                             index += 1
+                    # The original pages are still used for detail, masks and pixel access.
+                    # Keep the overview within one hardware texture and skip sparse maps.
+                    # Empty cells have no original page to reduce. Charging their entire area
+                    # forced the GPU to resample many occupied pages on the same zoom frame.
+                    occupied = sum(regions[i:i + 2] != bytes(2) for i in range(2, len(regions), 6))
+                    page_pixels = min(w * h, occupied * 256 * 256)
+                    if (w * h >= 4 * TILE_AREA and max(w, h) <= 4096 and page_pixels <= 6 * 1024 * 1024
+                            and occupied >= max(8, index // 2)):
+                        small = out_dir / ("%d.argb" % cid)
+                        quarter = quarter_rgba(w, h, rgba)
+                        small.write_bytes(output.argb_bytes(*quarter))
+                        written.add(small.name)
+                        flags = 128 | 32
+                        # A zoom would otherwise switch from the overview to many full
+                        # pages in one frame. Four adjacent cells share a half-scale page.
+                        page = 0
+                        for y in range(0, h, 512):
+                            bh = min(512, h - y)
+                            for x in range(0, w, 512):
+                                bw = min(512, w - x)
+                                block = b"".join(rgba[a:a + bw * 4] for a in
+                                                 range((y * w + x) * 4, ((y + bh) * w + x) * 4, w * 4))
+                                dst = out_dir / ("%d_h_%d.argb" % (cid, page))
+                                dst.write_bytes(output.argb_bytes(*half_rgba(bw, bh, block)))
+                                written.add(dst.name)
+                                page += 1
+                        if quarter[0] * quarter[1] >= HALF_AREA:
+                            companion = out_dir / ("%d_h.argb" % cid)
+                            companion.write_bytes(output.argb_bytes(*half_rgba(*quarter)))
+                            written.add(companion.name)
+                            flags |= 64
+                        form = bytes([(form[0] if form else FORM_SHAPE) | flags]) + form[1:]
                     data += regions + form
                 else:
                     written.add("%d.argb" % cid)
                     (out_dir / ("%d.argb" % cid)).write_bytes(output.argb_bytes(w, h, rgba))
                     kind = PICTURE
+                    if (HALF_AREA <= w * h <= LARGE_AREA and max(w, h) <= 1024 and cid not in whole
+                            and (not form or form[0] in (FORM_SHAPE, FORM_AREA, FORM_MORPH))):
+                        small = out_dir / ("%d_h.argb" % cid)
+                        small.write_bytes(output.argb_bytes(*half_rgba(w, h, rgba)))
+                        written.add(small.name)
+                        form = struct.pack(">BHH", (form[0] if form else FORM_SHAPE) | 128, w, h) + form[1:]
                     data += form
                 count["pictures"] += 1
     except MemoryError:  # (not the character's fault: export_movie makes it again)

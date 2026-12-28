@@ -11,6 +11,26 @@ package flash.display
 	{
 		private var _c:SwfCharacter;
 
+		// TileTexels.folds, including shear: no direction of the picture stretches
+		// beyond one screen pixel for the chosen reduction.
+		private static function distant(target:BitmapData, m:Matrix, limit:Number):Boolean
+		{
+			// The stage shrinks when presented. An intermediate render target
+			// has its own pixel grid, even when the stage is shown at half size.
+			// Only a recorded surface is eligible for the GPU's reduction.
+			var scale:Number = GraphicsRaster.shownScale();
+			if (target != DisplayObject.layerTarget) {
+				if (scale <= 0 || scale >= 1 || !NativePicture.recorded(target))
+					return false;
+				scale = 1;
+			}
+			var s:Number = scale * scale;
+			var x:Number = limit - (m.a * m.a + m.b * m.b) * s;
+			var y:Number = limit - (m.c * m.c + m.d * m.d) * s;
+			var dot:Number = (m.a * m.c + m.b * m.d) * s;
+			return scale > 0 && x >= 0 && y >= 0 && dot * dot <= x * y;
+		}
+
 		public function SwfShape(c:SwfCharacter)
 		{
 			super();
@@ -74,8 +94,47 @@ package flash.display
 					if (cx0 + rx0 <= 0 || cy0 + ry0 <= 0 || cx0 - rx0 >= target.width || cy0 - ry0 >= target.height)
 						return;
 				}
+				if (_c.halfSize && !asMask && (ct == null || ct.alphaOffset == 0) && distant(target, mx, 0.25)) {
+					var reduced:BitmapData = _c.halfPicture();
+					if (reduced != null && reduced.width == Math.ceil(_c.width / 2) && reduced.height == Math.ceil(_c.height / 2)) {
+						target.draw(reduced, new Matrix(mx.a * 2, mx.b * 2, mx.c * 2, mx.d * 2, mx.tx, mx.ty), ct, drawBlend(), null, true);
+						return;
+					}
+				}
 				target.draw(_c.picture(), mx, ct, drawBlend(), null, true);
 				return;
+			}
+			// ADAPTATION: use one prefiltered picture only for a distant recorded draw.
+			// Loading over a hundred pages and reducing them all in the first frame
+			// stalled Waterlollies for 944 ms (Azahar, 64 MB, 2026-12-26).
+			if (_c.quarter && !asMask && (ct == null || ct.alphaOffset == 0) && distant(target, mx, 0.0625)) {
+				var cxFar:Number = mx.tx + (_c.width * mx.a + _c.height * mx.c) * 0.5;
+				var cyFar:Number = mx.ty + (_c.width * mx.b + _c.height * mx.d) * 0.5;
+				var rxFar:Number = (_c.width * Math.abs(mx.a) + _c.height * Math.abs(mx.c)) * 0.5;
+				var ryFar:Number = (_c.width * Math.abs(mx.b) + _c.height * Math.abs(mx.d)) * 0.5;
+				if (cxFar + rxFar <= 0 || cyFar + ryFar <= 0 || cxFar - rxFar >= target.width || cyFar - ryFar >= target.height)
+					return;
+				if (_c.halfSize && distant(target, mx, 0.015625)) {
+					var eighth:BitmapData = _c.halfPicture();
+					if (eighth != null && eighth.width == Math.ceil(_c.width / 8) && eighth.height == Math.ceil(_c.height / 8)) {
+						target.draw(eighth, new Matrix(mx.a * 8, mx.b * 8, mx.c * 8, mx.d * 8, mx.tx, mx.ty), ct, drawBlend(), null, true);
+						return;
+					}
+				}
+				var small:BitmapData = _c.picture();
+				if (small != null && small.width == Math.ceil(_c.width / 4) && small.height == Math.ceil(_c.height / 4)) {
+					target.draw(small, new Matrix(mx.a * 4, mx.b * 4, mx.c * 4, mx.d * 4, mx.tx, mx.ty), ct, drawBlend(), null, true);
+					return;
+				}
+			}
+			// The intermediate grid has its own tile indices, dimensions and cache.
+			var grid:SwfCharacter = _c;
+			if (_c.halfTiles && !asMask && (ct == null || ct.alphaOffset == 0) && distant(target, mx, 0.25)) {
+				grid = _c.halfGrid();
+				mx.a *= 2;
+				mx.b *= 2;
+				mx.c *= 2;
+				mx.d *= 2;
 			}
 			// Reject in destination space before loading. Project both axes so
 			// that rotations and negative scales keep all visible corners.
@@ -84,48 +143,48 @@ package flash.display
 				var sx0:Number = -ox / mx.a, sx1:Number = (target.width - ox) / mx.a;
 				var sy0:Number = -oy / mx.d, sy1:Number = (target.height - oy) / mx.d;
 				var minX:int = Math.max(0, Math.floor(sx0 < sx1 ? sx0 : sx1));
-				var maxX:int = Math.min(_c.width, Math.ceil(sx0 > sx1 ? sx0 : sx1));
+				var maxX:int = Math.min(grid.width, Math.ceil(sx0 > sx1 ? sx0 : sx1));
 				var minY:int = Math.max(0, Math.floor(sy0 < sy1 ? sy0 : sy1));
-				var maxY:int = Math.min(_c.height, Math.ceil(sy0 > sy1 ? sy0 : sy1));
+				var maxY:int = Math.min(grid.height, Math.ceil(sy0 > sy1 ? sy0 : sy1));
 				if (maxX <= minX || maxY <= minY)
 					return;
 				var colStart:int = (minX >> 8) << 8, colEnd:int = ((maxX - 1) >> 8) << 8;
 				var rowStart:int = (minY >> 8) << 8, rowEnd:int = ((maxY - 1) >> 8) << 8;
-				var cols:int = (_c.width + 255) >> 8;
+				var cols:int = (grid.width + 255) >> 8;
 				for (var rowA:int = rowStart; rowA <= rowEnd; rowA += 256) {
 					var rowOff:int = (rowA >> 8) * cols;
 					for (var colA:int = colStart; colA <= colEnd; colA += 256) {
 						var idxA:int = rowOff + (colA >> 8);
 						var leftA:int = colA, topA:int = rowA;
-						if (_c.regions != null) {
-							var extA:int = _c.regions[idxA * 2 + 1];
+						if (grid.regions != null) {
+							var extA:int = grid.regions[idxA * 2 + 1];
 							if (extA == 0)
 								continue;
-							var offA:int = _c.regions[idxA * 2];
+							var offA:int = grid.regions[idxA * 2];
 							leftA += offA >> 8;
 							topA += offA & 255;
 						}
 						mx.tx = ox + leftA * mx.a;
 						mx.ty = oy + topA * mx.d;
-						target.draw(_c.tile(idxA), mx, ct, drawBlend(), null, true);
+						target.draw(grid.tile(idxA), mx, ct, drawBlend(), null, true);
 					}
 				}
 				return;
 			}
 			var index:int = 0;
-			for (var row:int = 0; row < _c.height; row += 256) {
-				var rowHeight:int = Math.min(256, _c.height - row);
-				for (var col:int = 0; col < _c.width; col += 256) {
-					var w:int = Math.min(256, _c.width - col);
+			for (var row:int = 0; row < grid.height; row += 256) {
+				var rowHeight:int = Math.min(256, grid.height - row);
+				for (var col:int = 0; col < grid.width; col += 256) {
+					var w:int = Math.min(256, grid.width - col);
 					var h:int = rowHeight;
 					var left:int = col, top:int = row;
-					if (_c.regions != null) {
-						var extent:int = _c.regions[index * 2 + 1];
+					if (grid.regions != null) {
+						var extent:int = grid.regions[index * 2 + 1];
 						if (extent == 0) {
 							index++;
 							continue;
 						}
-						var offset:int = _c.regions[index * 2];
+						var offset:int = grid.regions[index * 2];
 						left += offset >> 8;
 						top += offset & 255;
 						w = extent & 511;
@@ -140,7 +199,7 @@ package flash.display
 					if (cx + rx > 0 && cy + ry > 0 && cx - rx < target.width && cy - ry < target.height) {
 						mx.tx = tx;
 						mx.ty = ty;
-						target.draw(_c.tile(index), mx, ct, drawBlend(), null, true);
+						target.draw(grid.tile(index), mx, ct, drawBlend(), null, true);
 					}
 					index++;
 				}

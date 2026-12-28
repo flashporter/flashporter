@@ -102,6 +102,21 @@ The early 16-byte variant has no cropping records. Its cells use the full area.
 The cells can be followed by form 4 of a picture (above).
 
 The index in _swf/<id>_<index>.argb starts at zero and counts empty cells too.
+For a single picture with bit 7 set in the form byte, two u16 values after
+that byte give the original width and height. The usual form payload follows.
+The file `<id>_h.argb` holds a half-size copy for distant stage draws.
+A densely tiled picture can also have a quarter-size image named `<id>.argb`.
+For these tiled records, bit 6 together with bit 7 adds `<id>_h.argb` at
+one eighth of the original dimensions. Bit 5 with bit 7 marks a second
+tile grid at half resolution, named `<id>_h_<index>.argb`. Each 256-pixel
+cell covers 512 original pixels, without cropping. These files use the same
+alpha-weighted 2x2 reduction as the GPU upload, repeating odd edges.
+Bit 7 of the tiled form byte indicates the quarter-size image. The lower six bits keep
+the form. Older records without the bit keep their tiled drawing path.
+The stage can use the smaller image when no axis or diagonal stretches four
+source pixels beyond one screen pixel. The original pages and masks remain
+available for zooming, bitmap drawing and pointer tests.
+
 The exporter keeps a transparent texel around painted regions where available.
 The renderer applies the same offsets to drawing and hit testing. Bounds use
 the original raster dimensions even when no tiles have been requested.

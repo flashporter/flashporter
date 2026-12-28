@@ -2645,8 +2645,12 @@ void Flash_frame(void)
 		OverTarget_keep(&overTarget, stage);
 		const As3Class *swf = as3_class_named("SwfCharacter");
 		if (swf != NULL) {
-			Any low = any_bool(memory_low());
-			dyn_callv(any_class(swf), "sweep", 1, &low);
+			/* Large scenes can consume the last few MiB before another sweep.
+			   Start releasing the cold timeline pictures while marking can
+			   still finish incrementally, without forcing a full collection. */
+			bool pressure = as3_gc_free_kb != NULL && as3_gc_free_kb() < 12u * 1024u;
+			Any args[2] = {any_bool(pressure || memory_low()), any_bool(pressure)};
+			dyn_callv(any_class(swf), "sweep", 2, args);
 		}
 	}
 	Stereo_dx = 0; /* a throw out of a draw skips its Stereo_leave */

@@ -28,6 +28,11 @@ package flash.display
 		public var offset:uint = 0;
 		// Cropped pages: byte offsets and 9-bit dimensions packed separately.
 		public var regions:Array;
+		public var halfSize:Boolean = false; // A companion at half the scale of picture(), including a tiled overview.
+		public var halfTiles:Boolean = false;
+		private var _half:SwfCharacter;
+		private var _reduced:Boolean = false;
+		public var quarter:Boolean = false; // TILED: also has a prefiltered picture at 1/4 scale
 		public var kind:int;
 		// VIDEO: its frame n is the character base + n (tools/swftimeline), frameCount of them; width, height
 		public var base:int = 0;
@@ -199,14 +204,24 @@ package flash.display
 				_likely = evictions;
 			else
 				_told = evictions;
+			if (halfSize && (_half == null || _half._picture == null))
+				NativePicture.soon(files() + "_h", true);
+			if (halfTiles && GraphicsRaster.shownScale() <= 0.5)
+				halfGrid().soon(likely);
 			if (kind == PICTURE) {
 				if (_picture == null)
 					NativePicture.soon(files(), likely);
 			} else if (kind == TILED) {
+				if (quarter && _picture == null)
+					NativePicture.soon(files(), likely);
 				var n:int = ((int(width) + 255) >> 8) * ((int(height) + 255) >> 8);
 				for (var i:int = 0; i < n; i++) {
-					if (away(i))
-						NativePicture.soon(files() + "_" + i, likely);
+					// A large grid usually shows only a few of its pages. Leave
+					// room for placed pictures from the next scene. At stage
+					// scale the reduced grid itself can be the placed picture.
+					// Preserve its priority while full-size pages stay optional.
+					if (away(i) && (regions == null || int(regions[i * 2 + 1]) != 0))
+						NativePicture.soon(files() + "_" + i, likely || (n > 8 && !_reduced));
 				}
 			} else if (kind == TIMELINE) {
 				if (frames.length > 0)
@@ -226,13 +241,17 @@ package flash.display
 		// 120 of them, 1 to 2 seconds (Azahar, 2026-12-22): the other core begins now, at the last one
 		public function now():void
 		{
+			if (halfSize && (_half == null || _half._picture == null))
+				NativePicture.now(files() + "_h");
+			if (halfTiles && GraphicsRaster.shownScale() <= 0.5)
+				halfGrid().now();
 			if (kind == PICTURE) {
 				if (_picture == null)
 					NativePicture.now(files());
 			} else if (kind == TILED) {
 				var n:int = ((int(width) + 255) >> 8) * ((int(height) + 255) >> 8);
 				for (var i:int = 0; i < n; i++) {
-					if (away(i))
+					if (away(i) && (regions == null || int(regions[i * 2 + 1]) != 0))
 						NativePicture.now(files() + "_" + i);
 				}
 			}
@@ -390,7 +409,29 @@ package flash.display
 		// (SwfTimeline.addMovie), named by the id in that SWF
 		private function files():String
 		{
-			return SwfTimeline.folderOf(id) + (id & 0xFFFF);
+			var path:String = SwfTimeline.folderOf(id) + (id & 0xFFFF);
+			return _reduced ? path + "_h" : path;
+		}
+
+		// Give each resolution its own entry in the ordinary picture eviction list.
+		public function halfGrid():SwfCharacter
+		{
+			if (_half == null) {
+				_half = new SwfCharacter();
+				_half.id = id;
+				_half._reduced = true;
+			}
+			if (halfTiles && _half.width == 0) {
+				_half.kind = TILED;
+				_half.width = Math.ceil(width / 2);
+				_half.height = Math.ceil(height / 2);
+			}
+			return _half;
+		}
+
+		public function halfPicture():BitmapData
+		{
+			return halfGrid().picture();
 		}
 
 		public function picture():BitmapData
@@ -450,16 +491,20 @@ package flash.display
 			return some;
 		}
 
-		public static function sweep(low:Boolean):void
+		public static function sweep(low:Boolean, pressure:Boolean = false):void
 		{
 			_now++;
 			if (!low)
 				return;
-			rest(240);
+			// Heavy transitions can allocate a whole scene in less than
+			// eight sweeps. Retire unused pictures before a forced collection
+			// has to spill live canvases to the card. Retain recent frames.
+			var stale:int = pressure ? 2 : STALE;
+			rest(pressure ? 64 : 240);
 			var n:int = 0;
 			for (var i:int = 0; i < _kept.length; i++) {
 				var c:SwfCharacter = _kept[i];
-				if (_now - c._shown > STALE && !c._rests) {
+				if (_now - c._shown > stale && !c._rests) {
 					c._rests = NativePicture.rest(c._picture);
 					if (!c._rests) {
 						c._picture = null;
@@ -471,6 +516,10 @@ package flash.display
 			if (n < _kept.length) {
 				_kept.length = n;
 				evictions++;
+			}
+			if (pressure) {
+				while (pixels > 0 && evict(32)) {
+				}
 			}
 			while (pixels > 3145728 / 2)
 				if (!evict())

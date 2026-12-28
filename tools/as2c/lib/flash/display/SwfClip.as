@@ -324,16 +324,26 @@ package flash.display
 			}
 			if (_stream != null)
 				_stream.entered(frame, next);
-			// The pictures of the next AHEAD frames. Not after a jump: most clips stop on the frame they start with. Playing on,
-			// the first frame looks at all of them, then only the last is new
-			var last:int = all.length, to:int = frame + AHEAD;
-			if (next && (!_looked || to <= last))
-				_c.look(_looked ? to - 1 : frame, to < last ? to : last);
-			_looked = next;
+			// Open upcoming character records gradually. A jump discards the
+			// old range. Playback still opens the current frame synchronously.
+			if (!next) {
+				_lookTo = 0;
+			} else {
+				var from:int = _lookTo > frame ? _lookTo : frame;
+				var to:int = frame + AHEAD;
+				if (to > from + LOOK_BATCH)
+					to = from + LOOK_BATCH;
+				if (to > all.length)
+					to = all.length;
+				if (from < to)
+					_c.look(from, to);
+				_lookTo = to;
+			}
 		}
 
 		private static const AHEAD:int = 50;
-		private var _looked:Boolean = false;
+		private static const LOOK_BATCH:int = 4;
+		private var _lookTo:int = 0;
 
 		// are the things shown now all ones that never change by themselves?
 		private function onlyPictures():Boolean
