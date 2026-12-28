@@ -129,6 +129,7 @@ static Any clip_duplicate(Avm1 *vm, Any thisArg, int argc, const Any *args);
 static void goto_run_frame(Avm1 *vm, Any clip, Avm1Timeline *t);
 static void fade_start(Avm1 *vm, const Avm1SoundEvent *ev, int voice);
 static void drain_actions(Avm1 *vm);
+static void drain_kids(Avm1 *vm);
 static Any object_registerClass(Avm1 *vm, Any thisArg, int argc, const Any *args);
 static void drain_inits(Avm1 *vm);
 static void queue_init_block(Avm1 *vm, Any clip, Avm1Timeline *t, int32_t b);
@@ -1759,6 +1760,8 @@ Avm1 *Avm1_new(void)
 	AS3_STORE_WB(As3List *, vm->boundTexts, List_new());
 	AS3_STORE_WB(As3List *, vm->actionQueue, List_new());
 	AS3_STORE_WB(As3List *, vm->initQueue, List_new());
+	AS3_STORE_WB(As3List *, vm->kidsQueue, List_new());
+	vm->drainingKids = false;
 	vm->drainingInits = false;
 	vm->queueGoto = false;
 	vm->drainingQueue = false;
@@ -2628,6 +2631,9 @@ bool Avm1_callFunctionArgs(Avm1 *vm, const char *name, int argc, const Any *args
 			return call_super(vm, sup, NULL, argc, args, out); /* super(args) */
 		}
 	}
+	/* AS1/AS2: calling a function that does not exist "fails silently" and the script goes on (Flash MX: The Definitive
+	   Guide, Function Call Operator; 9.6 Function Availability). SM63 relies on it: e.g. a GoldCoin with bounce calls
+	   bouncefunction() on frame 1, missing there, and the frame's next DoAction block makes it. */
 	/* A method invoked by name must receive the target clip, not
 	   the activation dictionary of the enclosing function. */
 	Any receiver = any_obj(vm->scope);
@@ -5018,6 +5024,21 @@ static void clip_start(Avm1 *vm, Any kid, const Avm1ClipData *data)
 static void start_kids(Avm1 *vm, Any clip, Avm1Timeline *t)
 {
 	As3List *list = Dict_gets(clip.u.p, "@childlist").u.p;
+	if (vm->depth > 0 && vm->kidsQueue != NULL) {
+		/* a clip attached by a running script: the children its first frame placed wait until the outermost script is done.
+		   SM63: the room art (BackGFX, attached first) places TippingLogs and FallingLogs whose frame 1 attaches their
+		   collision platform into Course.BPlatforms, which the same script attaches just after the art: inside the
+		   attachMovie call BPlatforms is not there yet, the logs stayed without their platform and with _rotation undefined
+		   (Char.xspeed became NaN). */
+		bool queued = false;
+		for (uint32_t i = 0; i < vm->kidsQueue->length && !queued; i++) {
+			queued = LIST_AT(vm->kidsQueue, i).tag == ANY_T_OBJ && LIST_AT(vm->kidsQueue, i).u.p == clip.u.p;
+		}
+		if (!queued) {
+			List_push(vm->kidsQueue, clip);
+		}
+		return;
+	}
 	while (t->kidsWait) {
 		t->kidsWait = false;
 		for (uint32_t i = 0; i < list->length; i++) {
@@ -6272,7 +6293,14 @@ static void run_frame_in(Avm1 *vm, Any clip, Avm1Timeline *t)
 		}
 		return;
 	}
-	for (int32_t b = t->first[frame - 1]; b < t->first[frame] && frame == t->current; b++) {
+	/* Every DoAction block of the frame that was entered runs, also when a block sent this clip to another frame on the way:
+	   Flash's goto takes effect at once (_currentframe is the new one) and the frame's remaining blocks still run. SM63's
+	   GoldCoins with bounce need it: frame 1 calls bouncefunction() (not there yet: a call of a missing function fails
+	   silently in AS1/AS2), then GotoFrame, and the frame's next block is the one that makes bouncefunction. */
+	for (int32_t b = t->first[frame - 1]; b < t->first[frame]; b++) {
+		if (Dict_gets(clip.u.p, "@alive").tag == ANY_T_UNDEF) {
+			break; /* a block removed this clip */
+		}
 		if (t->blockInit != NULL && t->blockInit[b] >= 0) {
 			run_init_block(vm, clip, t, b);
 			continue;
@@ -6346,6 +6374,27 @@ static void goto_run_frame(Avm1 *vm, Any clip, Avm1Timeline *t)
 	vm->queueGoto = false;
 }
 
+/* the waiting children of the clips a running script attached: their frame 1 scripts start now that no script runs */
+static void drain_kids(Avm1 *vm)
+{
+	if (vm->drainingKids || vm->depth != 0 || vm->kidsQueue == NULL || vm->kidsQueue->length == 0) {
+		return;
+	}
+	vm->drainingKids = true;
+	for (uint32_t i = 0; i < vm->kidsQueue->length; i++) {
+		Any clip = LIST_AT(vm->kidsQueue, i);
+		if (!is_dict(clip) || Dict_gets(clip.u.p, "@alive").tag == ANY_T_UNDEF) {
+			continue;
+		}
+		Avm1Timeline *t = timeline_of(clip);
+		if (t != NULL && t->kidsWait) {
+			start_kids(vm, clip, t); /* (depth is 0 now: the children run; what they attach in turn is queued behind) */
+		}
+	}
+	List_setLength(vm->kidsQueue, 0, ANY_UNDEF);
+	vm->drainingKids = false;
+}
+
 /* the DoActions that gotos queued, in the order they were asked for (one queued now runs too) */
 static void drain_actions(Avm1 *vm)
 {
@@ -6354,6 +6403,7 @@ static void drain_actions(Avm1 *vm)
 	}
 	if (vm->depth == 0) {
 		drain_inits(vm);
+		drain_kids(vm);
 	}
 	if (vm->drainingQueue || vm->depth != 0 || vm->actionQueue == NULL || vm->actionQueue->length == 0) {
 		return;
@@ -7003,6 +7053,7 @@ void Avm1Clip_setTimeline(Any clip, int frameCount, const int32_t *frameFirst,
 		return;
 	}
 	Avm1Timeline *t = as3_alloc(sizeof *t);
+	memset(t, 0, sizeof *t); /* the collector hands out used blocks: placed, waits, kidsWait, starting... must start false */
 	t->count = frameCount;
 	t->displayed = 0;
 	t->current = 1;

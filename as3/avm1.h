@@ -182,6 +182,10 @@ typedef struct Avm1 {
 	As3List *actionQueue;
 	bool queueGoto;     /* set around a goto's run_frame: its DoActions go to actionQueue */
 	bool drainingQueue; /* actionQueue is being run: a script that ends inside does not run it again */
+	/* the clips a running script attached (attachMovie...) whose first frame placed children: those children's frame 1
+	   scripts wait here and start once the outermost script is done (Flash: the attaching script goes on first) */
+	As3List *kidsQueue;
+	bool drainingKids;
 	/* the clip of the action block that run_block is running, and the vm depth it runs at: once that
 	   clip is removed (a goto past its frames, removeMovieClip), Flash ends the block's remaining
 	   actions. removals counts the clips removed so far, so a block checks only after one. */
