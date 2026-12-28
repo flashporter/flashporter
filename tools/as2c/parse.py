@@ -52,14 +52,20 @@ TOKEN_RE = re.compile(r"""
 """, re.S | re.X)
 
 
-class Tok:
-    # t: id kw num str punct regex xmlraw eof; nl: a newline came before it; ws: a space, newline or comment came
-    # before it (the text of an XML literal keeps its spaces); src: (file, line) in an `include`d file, whose
-    # tokens take the line of the include itself (Parser.with_includes)
-    __slots__ = ("t", "v", "line", "nl", "ws", "src")
+# an XML literal's comment, CDATA section and processing instruction: their text as it is
+XML_RAW = (("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>"))
+# what an XML literal can begin with (`<{name}>`, `<>` too)
+XML_START_RE = re.compile(r"<[^\W\d]|<[{>]")
 
-    def __init__(self, t, v, line, nl, ws=False):
-        self.t, self.v, self.line, self.nl, self.ws = t, v, line, nl, ws
+
+class Tok:
+    # t: id kw num str punct regex xmlraw xml xmlpart xmlattr eof (xmlpart, xmlattr: the text of an XML literal up to an
+    # {expression}, which is an attribute's value or not; xml: up to its end); nl: a newline came before it; src: (file, line) in an
+    # `include`d file, whose tokens take the line of the include itself (Parser.with_includes)
+    __slots__ = ("t", "v", "line", "nl", "src")
+
+    def __init__(self, t, v, line, nl):
+        self.t, self.v, self.line, self.nl = t, v, line, nl
         self.src = None
 
     def __repr__(self):
@@ -79,20 +85,84 @@ def section_name(inner):
     return "_" + name if name[0].isdigit() else name
 
 
+def scan_xml(src, i, state):
+    """the text of an XML literal from src[i] up to its next {expression} or its end, as it is written: its quotes, `//`, `#`
+    and letters are not AS3's. state: [open elements, "" | "open" | "close" (the tag that i is in)], changed.
+    -> the index behind the text, or -1: not a literal, or one without an end"""
+    n = len(src)
+    while i < n:
+        c = src[i]
+        if c == "{":
+            return i
+        if state[1]:
+            if c in "\"'":
+                i = src.find(c, i + 1)
+                if i < 0:
+                    return -1
+            elif c == ">":
+                if state[1] == "close":
+                    state[0] -= 1
+                elif src[i - 1] != "/":
+                    state[0] += 1
+                state[1] = ""
+                if state[0] <= 0:
+                    return i + 1
+            elif c == "<":
+                return -1
+        elif c == "<":
+            for opener, closer in XML_RAW:
+                if src.startswith(opener, i):
+                    end = src.find(closer, i + len(opener))
+                    if end < 0:
+                        return -1
+                    i = end + len(closer) - 1
+                    break
+            else:
+                state[1] = "close" if src.startswith("</", i) else "open"
+        i += 1
+    return -1
+
+
+def value_ends(tok):
+    """can a value end with this token? `/` and `<` behind it are operators, else they begin a regular expression, an XML literal.
+    `++` / `--` too: a postfix one ends a value (`i++ / 2`: code scan KS-26), and a regular expression cannot follow a prefix one"""
+    return tok is not None and (tok.t in ("id", "num", "str", "regex", "xml") or
+                                tok.v in (")", "]", "}", "this", "super", "true", "false", "null", "++", "--"))
+
+
 def tokenize(src, filename="?"):
     """-> (tokens, comments). comments: list of (line, text, own_line)"""
     # a non-breaking space in a decompiled source is a space (Away3D's Sound3D.as:52, AwayStats.as:639)
     src = src.replace("\xa0", " ")
-    gap = [False]  # a space, newline or comment since the last token
-
-    class Tokens(list):
-        def append(self, tok):
-            tok.ws, gap[0] = gap[0], False
-            list.append(self, tok)
-
-    toks, comments = Tokens(), []
+    toks, comments = [], []
     i, line, nl, n = 0, 1, True, len(src)
+    literals = []  # the XML literals that i is in an {expression} of: [open elements, tag, open braces]
     while i < n:
+        if literals and src[i] in "{}":
+            literals[-1][2] += 1 if src[i] == "{" else -1
+        at_xml = literals and src[i] == "}" and literals[-1][2] == 0
+        if at_xml or (src[i] == "<" and XML_START_RE.match(src, i) and not value_ends(toks[-1] if toks else None)
+                      and not (toks and toks[-1].v in ("new", ">", ">>", ">>>"))):  # (new <int>[1, 2] is a Vector)
+            if at_xml:
+                toks.append(Tok("punct", "}", line, nl))
+                i += 1
+                state = literals.pop()
+            else:
+                state = [0, "", 0]
+            end = scan_xml(src, i, state)
+            if end >= 0:
+                goes_on = state[0] > 0 or state[1]
+                text = src[i:end]
+                kind = "xml" if not goes_on else "xmlattr" if state[1] and text.rstrip().endswith("=") else "xmlpart"
+                toks.append(Tok(kind, text, line, nl))
+                nl = False
+                line += src.count("\n", i, end)
+                i = end
+                if goes_on:
+                    literals.append(state)
+                continue
+            if at_xml:
+                raise ParseError("%s:%d: unterminated XML literal" % (filename, line))
         if src.startswith("§§", i):
             # FFDec's own operations where it could not write AS3: §§push(x) / §§pop() (the AVM2 operand
             # stack across statements), §§newclass(C, Base) (a script's class definition): one name
@@ -116,7 +186,7 @@ def tokenize(src, filename="?"):
             i += 1
             continue
         raw_end = -1
-        for opener, closer in (("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")):
+        for opener, closer in XML_RAW:
             if src.startswith(opener, i):
                 raw_end = src.find(closer, i + len(opener))
                 raw_end = n if raw_end < 0 else raw_end + len(closer)  # unterminated: the rest (the literal fails)
@@ -135,8 +205,6 @@ def tokenize(src, filename="?"):
         if m:
             k = m.lastgroup
             text = m.group()
-            if k in ("ws", "nl", "lc", "bc"):
-                gap[0] = True  # (Tok.ws of the next token)
             if k == "ws":
                 pass
             elif k == "nl":
@@ -160,15 +228,7 @@ def tokenize(src, filename="?"):
             continue
         if src[i] == "/":
             # a regular expression literal, if a value cannot end here
-            prev = toks[-1] if toks else None
-            # `++` / `--` too: a postfix one ends a value (`i++ / 2`: code scan KS-26), and a regular
-            # expression cannot follow a prefix one
-            value_before = prev is not None and (prev.t in ("id", "num", "str", "regex") or
-                                                 prev.v in (")", "]", "}", "this", "super", "true", "false", "null", "++", "--"))
-            # `</` closes an XML literal's element (<a><b/></a>): never a regular expression (a regex
-            # cannot follow `<` directly in AS3 code, `a < /x/` has a space and is not used)
-            close_tag = prev is not None and prev.v == "<" and i > 0 and src[i - 1] == "<"
-            if not value_before and not close_tag:
+            if not value_ends(toks[-1] if toks else None):
                 j = i + 1
                 in_class = False
                 while j < n and (src[j] != "/" or in_class) and src[j] != "\n":
@@ -223,6 +283,7 @@ class Parser:
         self.toks = self.with_includes(self.toks, filename, ())
         self.p = 0
         self.no_in = False
+        self.configs = []  # the CONFIG:: names that the declaration being read stands under (config_items)
 
     def with_includes(self, toks, filename, outer):
         """`include "file"`: the Flash compiler reads the file's text in its place. The path counts from the file
@@ -307,6 +368,8 @@ class Parser:
     def static_statement(self, c, body):
         """statements in a class body (outside any function) run once when the class is set up, in source
         order: all of them go into ONE "$static" function (static_init calls it)"""
+        for name in reversed(self.configs):
+            body = Node("Block", body.line, body=[Node("ConfigBlock", body.line, name=name, body=body)], end_line=body.end_line)
         for m in c.members:
             if m.kind == "Function" and m.name == "$static":
                 m.body.body.extend(body.body)
@@ -369,10 +432,37 @@ class Parser:
         f.included = self.included
         return f
 
-    def block_items(self, f, top=False):
-        while not self.at("}") and self.tok.t != "eof":
+    def at_config(self):
+        return self.tok.t == "id" and self.tok.v == "CONFIG" and self.peek().v == "::"
+
+    def config_items(self, node, lists, items):
+        """`CONFIG::name { ... }` or `CONFIG::name` before one declaration, outside a function: items(once) reads what it holds
+        into node, and each class, function and variable of it gets `config`, the names it stands under (model.py drop_unset)"""
+        self.p += 2
+        name = self.name_any()
+        self.configs.append(name)
+        had = {k: len(getattr(node, k)) for k in lists}
+        if self.accept("{"):
+            items(False)
+            self.expect("}")
+        else:
+            items(True)
+        self.configs.pop()
+        for k, count in had.items():
+            for x in getattr(node, k)[count:]:
+                if x.name != "$static":  # (its statements stand in ConfigBlocks: static_statement)
+                    x.config = (name,) + getattr(x, "config", ())
+
+    def block_items(self, f, top=False, once=False):
+        begin = self.p
+        while not self.at("}") and self.tok.t != "eof" and not (once and self.p > begin):
             if top and self.at("package"):
                 return
+            # (behind a class at the top of a file a block may hold the script's statements: a declaration is told by its word)
+            if self.at_config() and (not (top and f.classes) or self.peek(4 if self.peek(3).v == "{" else 3).v in
+                                     MODIFIERS | {"class", "interface", "import"}):
+                self.config_items(f, ("classes", "functions", "vars"), lambda one: self.block_items(f, top, one))
+                continue
             if self.accept("import"):
                 name = [self.name_any()]
                 while self.accept("."):
@@ -523,7 +613,17 @@ class Parser:
             else:
                 break
         self.expect("{")
-        while not self.accept("}"):
+        self.class_items(c)
+        self.expect("}")
+        c.end_line = self.toks[self.p - 1].line
+        return c
+
+    def class_items(self, c, once=False):
+        begin = self.p
+        while not self.at("}") and not (once and self.p > begin):
+            if self.at_config():
+                self.config_items(c, ("members",), lambda one: self.class_items(c, one))
+                continue
             if self.accept(";"):
                 continue
             if self.accept("import"):  # import inside a class body (AS3 allows it; Away3D FP11 SegmentSet.as, OBJParser.as)
@@ -555,8 +655,6 @@ class Parser:
                 self.static_statement(c, Node("Block", line, body=[st], end_line=self.tok.line))
             else:
                 self.fail("unexpected %r in class %s" % (self.tok.v, c.name))
-        c.end_line = self.toks[self.p - 1].line
-        return c
 
     def type_name(self):
         if self.accept("*"):
@@ -657,8 +755,10 @@ class Parser:
             name = self.name_any()
             if self.at("{"):
                 return Node("ConfigBlock", line, name=name, body=self.block())
-            self.expect(";")
-            return Node("Empty", line)
+            if self.accept(";"):
+                return Node("Empty", line)
+            st = self.statement()  # CONFIG::debug trace(1);
+            return Node("ConfigBlock", line, name=name, body=Node("Block", line, body=[st], end_line=st.line))
         if v == "{":
             return self.block()
         if v == ";":
@@ -1053,8 +1153,13 @@ class Parser:
                     # var f = function g(n) { ... g(n - 1) ... }: g is known inside it only, as a variable of it
                     fn.body.body.insert(0, Node("VarDecl", line, decls=[(fn.name, "Function", Node("SelfFunction", line))], const=True))
                 return Node("FunctionExpr", line, function=fn)
+        if t.t in ("xml", "xmlpart", "xmlattr"):
+            return self.xml_literal()
         if t.t == "xmlraw":
-            if self.peek().v == "<":
+            after = self.p
+            while self.toks[after].t == "xmlraw":
+                after += 1
+            if self.toks[after].t.startswith("xml"):
                 # an XML literal that starts with a processing instruction or a comment: <?xml version="1.0"?><a/>
                 return self.xml_literal()
             # a literal that is one comment, CDATA section or processing instruction (an XML object of that kind)
@@ -1096,8 +1201,8 @@ class Parser:
                 finally:
                     self.no_in = saved_no_in
                 return Node("Object", line, items=items)
-            if t.v == "<":
-                return self.xml_literal()
+            if t.v == "<" and XML_START_RE.match(t.v + self.peek().v):
+                self.fail("unterminated XML literal")
             if t.v == "@":  # @attr inside a filter: .(@name == "x")
                 self.p += 1
                 return Node("Attr", line, object=None, name=self.name_any())
@@ -1119,73 +1224,32 @@ class Parser:
         return items
 
     def xml_literal(self):
-        """XmlLit(text): only simple literals such as <root/> or <a b="c"></a> (token based)"""
+        """XmlLit(text) or, with {expressions}, XmlLit(pieces[[text, expression, is an attribute's value]], tail). The text is as
+        the source has it (scan_xml): made of tokens, it lost its line breaks, stopped the parse at an apostrophe, `#` or `é`,
+        and was cut at `//` (T_XmlLiteralText)"""
         line = self.tok.line
-        depth = 0
-        parts = []
-        prev = None
-        in_tag = False
-        words = ("id", "kw", "num", "str")
-        while True:
-            t = self.tok
-            if t.t == "eof":
-                self.fail("unterminated XML literal")
+        text, pieces = "", []
+        while self.tok.t == "xmlraw":  # what stands before the element: <?xml version="1.0"?>, <!-- ... -->
+            text += self.tok.v
             self.p += 1
-            if t.t == "xmlraw":
-                parts.append(t.v)  # <![CDATA[...]]>, <!-- ... -->, <?...?>: as it is
-                prev = None
-                continue
-            if t.v == "{" and t.t != "str":
-                # E4X: {expression} in an element's content or as an attribute value, its value put in when
-                # the literal is made (Snailiad's save: <savex>{param1}</savex>; it was kept as text)
-                parts.append(self.assign())
-                self.expect("}")
-                prev = None
-                continue
-            if prev is not None and prev.t in words and t.t in words:
-                parts.append(" ")  # the tokens lost the spaces: <map name="m"> must not become <mapname="m">
-            elif t.ws and not in_tag and parts and parts[-1] != ">" and t.v != "<":
-                parts.append(" ")  # text between tags keeps its spaces: <a>Hello, world!</a> (T_AuditLang)
-            if t.v == "<":
-                in_tag = True
-            elif t.v == ">":
-                in_tag = False
-            prev = t
-            parts.append(t.raw if hasattr(t, "raw") else t.v)
-            if t.v == "<" and self.tok.v == "/":
-                depth -= 1
-                while not self.at(">"):
-                    if self.tok.v == "{" and self.tok.t != "str":
-                        # </{expr}>: an expression too, evaluated where it stands (audit LSCAN-06)
-                        self.p += 1
-                        parts.append(self.assign())
-                        self.expect("}")
-                        continue
-                    parts.append(self.tok.v)
-                    self.p += 1
-                parts.append(">")
-                self.p += 1
-                if depth == 0:
-                    break
-            elif t.v == "<":
-                depth += 1
-            elif t.v == "/" and self.tok.v == ">":
-                parts.append(">")
-                self.p += 1
-                depth -= 1
-                if depth == 0:
-                    break
-        if any(isinstance(p, Node) for p in parts):
-            # text and expressions in turn: an expression right after `=` is an attribute value
-            pieces, text = [], ""
-            for p in parts:
-                if isinstance(p, Node):
-                    pieces.append([text, p, text.endswith("=")])  # a list: names.py rewrites a Name in place
-                    text = ""
-                else:
-                    text += p
+        while self.tok.t != "xml":
+            # E4X: {expression} in an element's content or as an attribute value, its value put in when the literal is made
+            # (Snailiad's save: <savex>{param1}</savex>; it was kept as text)
+            is_attr = self.tok.t == "xmlattr"
+            text += self.tok.v
+            self.p += 1
+            self.expect("{")
+            saved, self.no_in = self.no_in, False
+            value = self.expression()
+            self.no_in = saved
+            self.expect("}")
+            pieces.append([text, value, is_attr])  # a list: names.py rewrites a Name in place
+            text = ""
+        text += self.tok.v
+        self.p += 1
+        if pieces:
             return Node("XmlLit", line, text=None, pieces=pieces, tail=text)
-        return Node("XmlLit", line, text="".join(parts))
+        return Node("XmlLit", line, text=text)
 
 
 def parse_file(path):
