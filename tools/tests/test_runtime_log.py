@@ -175,8 +175,10 @@ class ParseTest(unittest.TestCase):
                      'free %lu KB (linear %lu KB, lowest %lu KB)', '"   slow frame %lu: %llu ms; safe point %llu, game %llu, gpu play %llu ms;',
                      '"the game was left at frame %lu: %lu frames of 34 ms or more, the longest %lu ms\\n"',
                      '"document %s, stage %dx%d, %.0f fps, drawing on the %s\\n"', 'new3ds=%d; ndspInit 0x%08lX (0 = sound ok)%s; autotest=%d\\n"',
-                     'slowLines < 20', 'slowLines = 0;'):
+                     'FramePace_detail(took, slowLines)', 'slowLines = 0;'):
             self.assertIn(part, c, part)
+        pace = (src.parents[1] / "common/framepace.h").read_text(encoding="utf-8", errors="replace")
+        self.assertIn("return workMs >= 100 || (workMs >= 34 && lines < %d);" % runtime_log.SLOW_LINES_MAX, pace)
 
 
 class SummaryTest(unittest.TestCase):

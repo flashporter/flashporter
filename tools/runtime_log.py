@@ -28,8 +28,8 @@ What it does NOT tell you:
 - Under a test script without `realtime 1`, every screen loop runs one Flash frame, so `flash fps` is the test's clock,
   not the game's speed (audit/RUNTIME_LOG.md PF-01). The summary says so when the log has autotest=1.
 - `gpu play` includes the wait for the screen: a 30 fps game shows ~30 ms there at 60 Hz (PF-02). It is not GPU cost.
-- main_3ds.c writes at most 20 slow frame lines a speed window (the count starts again with every window); the
-  last line ("the game was left at frame ...") has the full count.
+- After 20 slow frame lines in a speed window main_3ds.c writes only those of 100 ms or more (the count starts again
+  with every window); the last line ("the game was left at frame ...") has the full count.
 - The part named for a slow frame is the largest of the three the line gives, not a proven cause.
 - Azahar is not the console (AGENTS.md 6.2.7): say "Azahar" for an emulator's log.
 - "built" is when main_3ds.c was last compiled; port.py compiles only changed files, so the same stamp in two logs
@@ -46,7 +46,9 @@ import sys
 from pathlib import Path
 
 MAX_BYTES = 64 * 1024 * 1024  # a log of hours of play is a few MB
-SLOW_LINES_MAX = 20  # main_3ds.c: slowLines < 20, set to 0 again when frames % STAT_FRAMES == 0
+# framepace.h FramePace_detail: lines < 20 (a frame of 100 ms or more has its line anyway); main_3ds.c sets the count to 0 again
+# when frames % STAT_FRAMES == 0
+SLOW_LINES_MAX = 20
 
 HEADER = re.compile(r"^(?P<title>.*) \(translated Flixel\); built (?P<built>.*?); new3ds=(?P<new3ds>\d+);.*autotest=(?P<autotest>\d+)")
 DOCUMENT = re.compile(r"^document (?P<doc>\S+), stage (?P<w>\d+)x(?P<h>\d+), (?P<fps>[\d.]+) fps, drawing on the (?P<on>\w+)")
@@ -149,7 +151,7 @@ def window_size(log):
 
 
 def capped_windows(log):
-    """the speed windows that got SLOW_LINES_MAX slow frame lines: main_3ds.c writes no more in a window.
+    """the speed windows that got SLOW_LINES_MAX slow frame lines: after them main_3ds.c writes only the frames of 100 ms or more.
     A line written in the frames of window k (frames k*S .. k*S+S-1) names the frame before, so its window is
     (frame + 1) // S; S is the speed lines' distance, else 60 under a test script and 600 when a person plays."""
     size = window_size(log) or {1: 60, 0: 600}.get(log["autotest"])
@@ -234,7 +236,7 @@ def summary(log):
         notes.append("autotest=1: without `realtime 1` in the script, flash fps is the test's clock, not the game's speed (audit PF-01)")
     capped = capped_windows(log)
     if capped:
-        notes.append("%d window(s) got the %d slow frame lines main_3ds.c writes in a window: their later slow frames "
+        notes.append("%d window(s) got the %d slow frame lines main_3ds.c writes in a window: their later slow frames under 100 ms "
                      "have no line; the end line has the full count" % (len(capped), SLOW_LINES_MAX))
     if log["end"] is None:
         notes.append("no end line: the game did not close normally (still running, crashed, or the log was copied early)")
