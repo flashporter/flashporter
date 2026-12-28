@@ -1838,8 +1838,8 @@ static BitmapData *pieces_shown(int w, int h, bool whole, bool *took)
 	List_push(filters, any_obj(blur));
 	Matrix m = {1, 0, 0, 1, 0, 0};
 	int need = AS3_INT(any_to_num(dyn_callv(any_obj(blur), "gpuScratch", 0, NULL)));
-	*took = whole ? DisplayObject_filteredPiece((DisplayObject *)s, stage, &m, NULL, filters, 1, 3, 5, w, h, 0, 0, w, h, need)
-	              : DisplayObject_renderFilteredGpu((DisplayObject *)s, stage, &m, NULL, filters, 1, 3, 5, w, h, 8, 8, need);
+	*took = whole ? DisplayObject_filteredPiece((DisplayObject *)s, stage, &m, NULL, filters, 1, 3, 5, w, h, 0, 0, w, h, need, 1)
+	              : DisplayObject_renderFilteredGpu((DisplayObject *)s, stage, &m, NULL, filters, 1, 3, 5, w, h, 8, 8, need, 1);
 	Gpu_recording = false;
 	DisplayObject_layerTarget = NULL;
 	Gpu_playSoftware(&Gpu_list, stage, false);
@@ -1892,6 +1892,112 @@ static int still_large(void)
 		printf("a large one drawn in every second frame: %d of 24 frames without the GPU; standing still: %d surface commands\n", onCpu, late);
 	}
 	return onCpu != 0 || late != 0;
+}
+/* A persistent stage blur must not switch an entire backdrop to the CPU after eight frames. */
+/* A directional glow stack and a single medium blur, shown below half scale.
+   Do not spend the first frame baking a CPU cache before anything has repeated. */
+static int check_stage_first_filter(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const bool filtersOn = Gpu_surfaceFilters;
+	const Number scale = Gpu_shownScale;
+	int missing = 0;
+	Gpu_surfaceFilters = true;
+	Gpu_shownScale = 0.4;
+	BitmapData *stage = BitmapData_new(720, 595, false, 0);
+	for (int pass = 0; pass < 3; pass++) {
+		Sprite *s = pass == 2 ? pieces_scene(180, 89) : pieces_scene(185, 132);
+		As3List *filters = List_new();
+		if (pass == 0) {
+			List_push(filters, any_obj(GlowFilter_new(0xFF0000, 1, 0, 12, 1, 1, false, false)));
+			List_push(filters, any_obj(GlowFilter_new(0xFFFFFF, 1, 0, 8, 1, 1, false, false)));
+		} else if (pass == 2) {
+			List_push(filters, any_obj(GlowFilter_new(0xFFFFFF, 1, 0, 35, 1, 2, false, false)));
+			List_push(filters, any_obj(DropShadowFilter_new(0, 0, 0, 1, 0, 100, 1, 1, false, false, false)));
+		} else {
+			List_push(filters, any_obj(BlurFilter_new(5, 5, 1)));
+		}
+		DisplayObject_set_filters((DisplayObject *)s, filters);
+		Gpu_beginFrame(stage);
+		DisplayObject_layersBegin();
+		DisplayObject_layerTarget = stage;
+		Gpu_recording = true;
+		Matrix m = {1, 0, 0, 1, 0, 0};
+		DisplayObject_renderFiltered((DisplayObject *)s, stage, &m, NULL);
+		Gpu_recording = false;
+		DisplayObject_layerTarget = NULL;
+		bool drawn = false;
+		for (int j = 0; j < Gpu_list.count; j++) {
+			const GpuCmd *cmd = &Gpu_list.cmds[j];
+			drawn |= (!cmd->target || cmd->target == stage) && cmd->src && cmd->src->gpuScratch;
+		}
+		if (!drawn) {
+			printf("filter %d baked on first use\n", pass);
+			missing++;
+		}
+	}
+	Gpu_shownScale = scale;
+	Gpu_surfaceFilters = filtersOn;
+	if (missing) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+static int check_stage_blur(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	bool was = Gpu_surfaceFilters;
+	Number scale = Gpu_shownScale;
+	Gpu_surfaceFilters = true;
+	Gpu_shownScale = 0.4;
+	BitmapData *stage = BitmapData_new(720, 595, false, 0);
+	int fails = 0;
+	for (int pass = 0; pass < 3; pass++) {
+		Sprite *s = pieces_scene(pass == 1 ? 280 : 720, pass == 1 ? 330 : 595), *parent = Sprite_new();
+		DisplayObjectContainer_addChild((DisplayObjectContainer *)parent, (DisplayObject *)s);
+		As3List *filters = List_new();
+		if (pass == 2) {
+			const Number half[20] = {0.5, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 1, 0};
+			As3List *matrix = List_new();
+			for (int i = 0; i < 20; i++) {
+				List_push(matrix, any_num(half[i]));
+			}
+			List_push(filters, any_obj(ColorMatrixFilter_new(matrix)));
+		} else {
+			List_push(filters, any_obj(BlurFilter_new(12, 12, 1)));
+		}
+		dyn_set(any_obj(s), "filters", any_obj(filters));
+		for (int n = 0; n < 16; n++) {
+			Gpu_beginFrame(stage);
+			DisplayObject_layersBegin();
+			DisplayObject_layerTarget = stage;
+			Gpu_recording = true;
+			Matrix m = {1, 0, 0, 1, 0, 0};
+			DisplayObjectContainer_renderTree((DisplayObjectContainer *)parent, stage, &m, NULL);
+			Gpu_recording = false;
+			DisplayObject_layerTarget = NULL;
+			int surfaces = 0, scaled = 0;
+			for (int i = 0; i < Gpu_list.count; i++) {
+				const GpuCmd *cmd = &Gpu_list.cmds[i];
+				surfaces += cmd->target != stage && cmd->target != NULL;
+				scaled += (cmd->target == stage || !cmd->target) && cmd->src && cmd->src->gpuScratch &&
+					cmd->a > 1 && cmd->d == cmd->a;
+			}
+			if (!surfaces || (!pass && scaled != 1)) {
+				printf("stage blur %d, frame %d missing scaled GPU draw\n", pass, n);
+				fails++;
+			}
+		}
+	}
+	Gpu_shownScale = scale;
+	Gpu_surfaceFilters = was;
+	if (fails) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
 }
 static int check_gfx_filter_still(int argc, char **argv)
 {

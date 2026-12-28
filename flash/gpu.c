@@ -1057,7 +1057,7 @@ bool Gpu_fillBlend(BitmapData *self, Rectangle rect, uint32_t color)
 
 static struct {
 	BitmapData *bd;
-	int capW, capH;   /* surface capacity: power-of-two sides (64..512), reused across small size changes */
+	int capW, capH;   /* reusable capacity, including a short last band of rows */
 	bool busy;
 	uint32_t idle;
 } filterPool[FILTER_LAYERS];
@@ -1117,7 +1117,7 @@ BitmapData *Gpu_filterLayer(const BitmapData *target, int w, int h)
 			slot = k;
 			break;
 		}
-		if (filterPool[k].bd != NULL && !filterPool[k].busy && filterPool[k].capW >= cw && filterPool[k].capH >= ch &&
+		if (filterPool[k].bd != NULL && !filterPool[k].busy && filterPool[k].capW >= cw && filterPool[k].capH >= h &&
 				(fallback < 0 || (filterPool[k].capW + filterPool[k].capH < filterPool[fallback].capW + filterPool[fallback].capH))) {
 			fallback = k;
 		}
@@ -1140,7 +1140,12 @@ BitmapData *Gpu_filterLayer(const BitmapData *target, int w, int h)
 			return NULL; /* every surface in use by a nested filter */
 		}
 		if (Gpu_surfaceRoom != NULL && !Gpu_surfaceRoom(cw, ch, false)) {
-			return NULL;
+			/* A 185-row filter may fit when 256 rows do not (rows_of on 3DS).
+			   Prefer the normal bucket for sharing across changing sizes. */
+			if (ch < 256 || h > ch * 3 / 4 || !Gpu_surfaceRoom(cw, ch * 3 / 4, false)) {
+				return NULL;
+			}
+			ch = ch * 3 / 4;
 		}
 		if (filterPool[slot].bd != NULL) {
 			filter_drop(slot);

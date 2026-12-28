@@ -18,6 +18,8 @@ package flash.display
 	import flash.events.UncaughtErrorEvents;
 	import flash.filters.BitmapFilter;
 	import flash.filters.BlurFilter;
+	import flash.filters.GlowFilter;
+	import flash.filters.DropShadowFilter;
 	import flash.filters.ColorMatrixFilter;
 	import flash.geom.Point;
 	import flash.utils.Dictionary;
@@ -1657,7 +1659,9 @@ package flash.display
 				return;
 			var w:int = ux1 - ux0, h:int = uy1 - uy0;
 			var clipped:Boolean = false;
-			if (w * h > FILTER_MAX_PIXELS && bigBlur(target, m, ct, fl, n, ux0, uy0, ux1, uy1, px, py, fKey))
+			var soft:int = live >= 2 && w * h >= 49152 && target == layerTarget && GraphicsRaster.shownScale() > 0 && GraphicsRaster.shownScale() <= 0.5 ?
+				softStep(fl, n) : 1;
+			if ((soft > 1 || w * h > FILTER_MAX_PIXELS) && bigBlur(target, m, ct, fl, n, ux0, uy0, ux1, uy1, px, py, fKey, soft))
 				return;
 			if (w * h > FILTER_MAX_PIXELS && _inStrips) { // (the strip's edge is not the picture's: never filtered up to it)
 				renderWithShadow(target, m, ct, fl, n, live, fKey);
@@ -1679,6 +1683,23 @@ package flash.display
 			}
 			// can the GPU surfaces take these filters on this target? (scratch surfaces needed, -1: CPU only)
 			var gpuNeedNow:int = gpuFilterNeed(target, fl, n);
+			// A single medium stage blur or a stack of glows can take several
+			// frames to bake on the CPU. Keep the original sampling scale and
+			// let the existing software path handle a refused surface.
+			var singleBlur:Boolean = n == 1 && fl[0] is BlurFilter;
+			// Large stacks already use bigBlur when suitable. A stack left at
+			// full size needs all three surfaces in one 256-square bucket.
+			var stageBlur:Boolean = gpuNeedNow > 0 && w * h >= 16384 && (singleBlur || (w <= PIECE_SMALL && h <= PIECE_SMALL)) &&
+				target == layerTarget && GraphicsRaster.shownScale() > 0 && GraphicsRaster.shownScale() <= 0.5;
+			if (stageBlur) {
+				for (var effect:int = 0; effect < n; effect++) {
+					if (!(fl[effect] is BlurFilter) && !(fl[effect] is GlowFilter) &&
+							!(fl[effect] is DropShadowFilter && n > 1)) {
+						stageBlur = false;
+						break;
+					}
+				}
+			}
 			// Compute a translation-invariant key (content + 2x2 matrix + filters) so moving or fading
 			// filtered objects reuse _filterBd without re-running the filters.
 			var key:Number = NaN;
@@ -1764,7 +1785,7 @@ package flash.display
 									_filterNowKey = locKey;
 									_filterNowSince = layerFrame;
 								}
-								mayBake = layerFrame - _filterNowSince >= FILTER_STILL && _filterMade != layerFrame;
+								mayBake = !stageBlur && layerFrame - _filterNowSince >= FILTER_STILL && _filterMade != layerFrame;
 								if (mayBake)
 									_filterMade = layerFrame;
 							}
@@ -1815,10 +1836,10 @@ package flash.display
 			// picture with a computable key builds its usual CPU cache once first (`_filterBd`), as on the CPU path;
 			// changing keys or unmeasurable contents then take the GPU surfaces.
 			var gpuOk:Boolean = gpuNeedNow >= 0;
-			if (gpuOk && key == key && _filterBd == null && keepNow)
+			if (gpuOk && !stageBlur && key == key && _filterBd == null && keepNow)
 				gpuOk = false;
 			// a clipped one whose picture changed and then stays the same gets its cache again, one object a frame
-			if (gpuOk && keepNow && clipped) {
+			if (gpuOk && !stageBlur && keepNow && clipped) {
 				if (_filterNowKey != key) {
 					_filterNowKey = key;
 					_filterNowSince = layerFrame;
@@ -1901,12 +1922,12 @@ package flash.display
 		private static var _smallUntil:int = 0;
 
 		private function renderFilteredGpu(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int,
-			ux0:int, uy0:int, w:int, h:int, px:int, py:int, need:int):Boolean
+			ux0:int, uy0:int, w:int, h:int, px:int, py:int, need:int, step:int = 1):Boolean
 		{
 			if (_smallPieces > 0 && layerFrame >= _smallUntil)
 				_smallPieces = 0;
 			if (_smallPieces == 0) {
-				if (renderInPieces(target, m, ct, fl, n, ux0, uy0, w, h, px, py, need, PIECE_W))
+				if (renderInPieces(target, m, ct, fl, n, ux0, uy0, w, h, px, py, need, PIECE_W, step))
 					return true;
 				// no video memory for three surfaces of that size: smaller ones, for a while (Big Pixel Racing with the 3D
 				// picture on: its outlines went to the CPU, 100 to 450 ms a frame; Azahar with 64 MB, 2026-12-22)
@@ -1915,11 +1936,11 @@ package flash.display
 				_smallPieces = 1;
 				_smallUntil = layerFrame + SMALL_FRAMES;
 			}
-			return renderInPieces(target, m, ct, fl, n, ux0, uy0, w, h, px, py, need, PIECE_SMALL);
+			return renderInPieces(target, m, ct, fl, n, ux0, uy0, w, h, px, py, need, PIECE_SMALL, step);
 		}
 
 		private function renderInPieces(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int,
-			ux0:int, uy0:int, w:int, h:int, px:int, py:int, need:int, wide:int):Boolean
+			ux0:int, uy0:int, w:int, h:int, px:int, py:int, need:int, wide:int, step:int = 1):Boolean
 		{
 			// a high narrow area fits a surface of the same size turned round
 			var maxW:int = wide, maxH:int = PIECE_H;
@@ -1940,8 +1961,9 @@ package flash.display
 					var x1:int = left + maxW >= w ? w : left + maxW - px;
 					var pw:int = (x1 + px < w ? x1 + px : w) - left;
 					// (a piece beyond the target shows nothing)
-					if (ux0 + x1 > 0 && uy0 + y1 > 0 && ux0 + x < target.width && uy0 + y < target.height &&
-						!filteredPiece(target, m, ct, fl, n, ux0 + left, uy0 + top, pw, ph, x - left, y - top, x1 - x, y1 - y, need))
+					if (ux0 + x1 * step > 0 && uy0 + y1 * step > 0 && ux0 + x * step < target.width && uy0 + y * step < target.height &&
+						!filteredPiece(target, m, ct, fl, n, ux0 + left * step, uy0 + top * step, pw, ph,
+							(x - left) * step, (y - top) * step, (x1 - x) * step, (y1 - y) * step, need, step))
 						return false;
 					x = x1;
 				}
@@ -1952,7 +1974,7 @@ package flash.display
 
 		// one piece: the tree and its filters over pw x ph at (x0, y0) of the target; its part (sx, sy, sw, sh) is shown
 		private function filteredPiece(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int, x0:int, y0:int,
-			pw:int, ph:int, sx:int, sy:int, sw:int, sh:int, need:int):Boolean
+			pw:int, ph:int, sx:int, sy:int, sw:int, sh:int, need:int, step:int):Boolean
 		{
 			var gbuf:BitmapData = GraphicsRaster.filterLayer(target, pw, ph);
 			if (gbuf == null)
@@ -1966,7 +1988,10 @@ package flash.display
 			_ct = null;
 			// the tree is drawn straight into the GPU filter layer: its pictures stay on the GPU (a moving
 			// picture is not rasterized again on the CPU every frame through _filterSrcBd, 96 ms at frame 720)
-			renderAlone(gbuf, new Matrix(m.a, m.b, m.c, m.d, m.tx - x0, m.ty - y0));
+			var local:Matrix = new Matrix(m.a, m.b, m.c, m.d, m.tx - x0, m.ty - y0);
+			if (step > 1)
+				local.scale(1 / step, 1 / step);
+			renderAlone(gbuf, local);
 			alpha = savedAlphaG;
 			_ct = savedCtG;
 			// scratch surfaces only now: nested filtered children have given theirs back (VRAM was short with
@@ -1980,7 +2005,9 @@ package flash.display
 					if (f != null && !f.isNoOp())
 						f.applyTo(gbuf, gbuf, gArea, gOrigin);
 				}
-				if (sx == 0 && sy == 0 && sw == pw && sh == ph)
+				if (step > 1)
+					target.draw(gbuf, new Matrix(step, 0, 0, step, x0, y0), ct, drawBlend(), new Rectangle(x0 + sx, y0 + sy, sw, sh), true);
+				else if (sx == 0 && sy == 0 && sw == pw && sh == ph)
 					drawFilteredPic(target, gbuf, x0, y0, pw, ph, ct);
 				else if (plainCt(ct) && isPlain(drawBlend()))
 					target.copyPixels(gbuf, new Rectangle(sx, sy, sw, sh), new Point(x0 + sx, y0 + sy), null, null, true);
@@ -2021,13 +2048,77 @@ package flash.display
 
 		// the locally baked filtered picture (renderFiltered): bitmap pixels -> local space -> target, with the
 		// object's present matrix and colour transform
+		private static function softStep(fl:Array, n:int):int
+		{
+			// ADAPTATION: a blur followed only by wide glows, shown at half size or less.
+			// In an animated stack the leading blur can reach zero before the glows.
+			// For a fine symmetric blur, scale only the width beyond the centre sample.
+			// This keeps it active as it crosses two pixels during a fade.
+			// A zero axis is intentional for a directional blur. A full-size stack needs three
+			// large surfaces or 750 ms on the CPU (Waterlollies, Azahar, 2026-12-26).
+			var step:int = 0;
+			for (var i:int = 0; i < n; i++) {
+				var f:BitmapFilter = fl[i] as BitmapFilter;
+				if (f == null || f.isNoOp())
+					continue;
+				if (step == 0 && f is GlowFilter) {
+					var firstGlow:GlowFilter = f as GlowFilter;
+					// Keep the fractional edge of a symmetric glow as it fades.
+					if ((firstGlow.blurX < 3 || firstGlow.blurY < 3) &&
+							(firstGlow.blurX != firstGlow.blurY || firstGlow.blurX <= 1))
+						return 1;
+					step = 2;
+				} else if (step == 0) {
+					var blur:BlurFilter = f as BlurFilter;
+					if (blur == null || ((blur.blurX != blur.blurY || blur.blurX <= 1) &&
+							((blur.blurX != 0 && blur.blurX <= 2) || (blur.blurY != 0 && blur.blurY <= 2))) ||
+							(blur.blurX == 0 && blur.blurY == 0))
+						return 1;
+					// A multi-pass blur retains two samples per axis at quarter scale.
+					var wide:Number = blur.quality >= 2 ? 8 : 16;
+					step = blur.blurX >= wide && blur.blurY >= wide ? 4 : 2;
+				} else {
+					var glow:GlowFilter = f as GlowFilter;
+					// At half resolution three pixels still give the glow a 1.5 pixel kernel.
+					// A zero-radius glow can still tint the source. Keep the pass with
+					// its original strength instead of promoting the entire stack.
+					if (glow == null || ((glow.blurX != 0 || glow.blurY != 0) && (glow.blurX < 3 || glow.blurY < 3)))
+						return 1;
+					if (glow.blurX < 16 || glow.blurY < 16)
+						step = 2;
+				}
+			}
+			return step;
+		}
+
+		private static function smallerFilter(f:BitmapFilter, k:int):BitmapFilter
+		{
+			var blur:BlurFilter = f as BlurFilter;
+			if (blur != null) {
+				if (blur.blurX == blur.blurY && blur.blurX > 1 && blur.blurX < 3) {
+					var narrow:Number = 1 + (blur.blurX - 1) / 4;
+					return new BlurFilter(narrow, narrow, blur.quality);
+				}
+				return new BlurFilter(blur.blurX / k, blur.blurY / k, blur.quality);
+			}
+			var glow:GlowFilter = f as GlowFilter;
+			if (glow != null) {
+				var gx:Number = glow.blurX / k, gy:Number = glow.blurY / k;
+				if (glow.blurX == glow.blurY && glow.blurX > 1 && glow.blurX < 3)
+					gx = gy = 1 + (glow.blurX - 1) / (k * k);
+				return new GlowFilter(glow.color, glow.alpha, gx, gy,
+					glow.strength, glow.quality, glow.inner, glow.knockout);
+			}
+			return f;
+		}
+
 		// The blur of an object that is too large to be filtered at its size (FILTER_MAX_PIXELS), also where only a part of it is in the
 		// target: on GPU surfaces while it changes, else in a picture of half or a quarter of its size, drawn back large and smooth, kept
 		// while nothing changes. ADAPTATION: a blur hides what the smaller picture has lost; one too fine for that (under 4 of its pixels,
 		// at half the size under 3 of the object's: such a stage is shown at about half its size anyway) is not taken (false). A colour matrix looks at one pixel only: beside a blur it is taken in the small picture, alone at full size where
-		// there is room for it. Other filters are not. The YuYu's title was drawn sharp, the Dashkin's scenes bright (T_BigBlur, 2026-12-24)
+		// there is room for it. Only softStep also takes glows. The YuYu's title was drawn sharp, the Dashkin's scenes bright (T_BigBlur, 2026-12-24)
 		private function bigBlur(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int,
-			ux0:int, uy0:int, ux1:int, uy1:int, px:int, py:int, fKey:Number):Boolean
+			ux0:int, uy0:int, ux1:int, uy1:int, px:int, py:int, fKey:Number, soft:int):Boolean
 		{
 			var least:Number = 1000;
 			for (var i:int = 0; i < n; i++) {
@@ -2036,7 +2127,7 @@ package flash.display
 					continue;
 				var blur:BlurFilter = f as BlurFilter;
 				if (blur == null) {
-					if (!(f is ColorMatrixFilter))
+					if (soft == 1 && !(f is ColorMatrixFilter))
 						return false;
 					continue;
 				}
@@ -2067,7 +2158,13 @@ package flash.display
 				while (w * h > FILTER_MAX_PIXELS * k * k)
 					k *= 2;
 			}
-			if (k > 1 && least < (k == 2 ? 3 : 4 * k)) // (at half its size a blur of 3 still is one of a pixel and a half, T_BigBlur)
+			if (soft > 1) {
+				if (k > soft)
+					return false;
+				k = soft;
+			}
+			// Restrict the lower threshold to the small stage stack selected above.
+			if (k > 1 && least < (k == 2 ? (soft == 2 ? 1 : 3) : soft == 4 ? 8 : 4 * k))
 				return false;
 			// (from a whole pixel of the smaller picture on: an edge on half a pixel is rounded there, one pixel or more beside its place)
 			var offX:int = ((x0 % k) + k) % k, offY:int = ((y0 % k) + k) % k;
@@ -2093,7 +2190,7 @@ package flash.display
 			if (!bad && _filterLocBd != null && _filterLocKey == key)
 				k = Math.round(1 / _filterLocScale);
 			else {
-				if (least == 1000 && w * h <= FILTER_WHOLE_MAX_PIXELS && NativePicture.roomFor(w, h))
+				if (soft == 1 && least == 1000 && w * h <= FILTER_WHOLE_MAX_PIXELS && NativePicture.roomFor(w, h))
 					k = 1;
 				// (standing still for FILTER_STILL frames, one object a frame, as in renderFiltered: a cartoon is drawn anew in every
 				// second frame, and the picture kept after one equal frame was made on the CPU each time, 218 ms: littleFoot, 2026-12-25)
@@ -2101,16 +2198,65 @@ package flash.display
 					_filterNowKey = key;
 					_filterNowSince = layerFrame;
 				}
-				if (layerFrame - _filterNowSince >= FILTER_STILL && _filterMade != layerFrame) {
+				var need:int = gpuFilterNeed(target, fl, n);
+				var stageBlur:Boolean = need >= 0 && soft == 1 && !whole && n == 1 && least < 1000 && k > 1 &&
+					w * h >= 65536 * k * k && target == layerTarget && GraphicsRaster.shownScale() > 0 && GraphicsRaster.shownScale() <= 0.5;
+				// Keep the scale of the cached path for large backdrops. Share overlap between
+				// neighbouring pieces, with one extra tap for bilinear sampling.
+				if (stageBlur && k == 2) {
+					// ADAPTATION: fit a broad backdrop in one surface when at least four
+					// blur samples remain. A second pass over the same tree missed the frame budget.
+					var stride:int = least >= 12 && GraphicsRaster.shownScale() <= 0.42 &&
+						w < 3 * PIECE_SMALL && h < 3 * PIECE_SMALL && (w > 2 * PIECE_SMALL || h > 2 * PIECE_SMALL) ? 3 : k;
+					var reduced:Array = [smallerFilter(fl[0] as BitmapFilter, stride)];
+					if (renderFilteredGpu(target, m, ct, reduced, 1, x0, y0, Math.ceil(w / stride), Math.ceil(h / stride),
+							Math.ceil(px / stride) + 1, Math.ceil(py / stride) + 1, need, stride))
+						return true;
+				}
+				// An alpha-preserving colour matrix needs no additional scratch surfaces.
+				// Keep a stage-sized one on the same GPU path after the stillness
+				// threshold. Baking it then also forces its filtered children to the CPU.
+				var stageColor:Boolean = need == 0 && !whole && n == 1 && fl[0] is ColorMatrixFilter &&
+					target == layerTarget && w * h > FILTER_MAX_PIXELS && GraphicsRaster.shownScale() > 0 &&
+					GraphicsRaster.shownScale() <= 0.5;
+				if (!stageBlur && !stageColor && layerFrame - _filterNowSince >= FILTER_STILL && _filterMade != layerFrame) {
 					_filterMade = layerFrame;
 				} else {
-					var need:int = gpuFilterNeed(target, fl, n);
 					var tx0:int = Math.max(x0, 0), ty0:int = Math.max(y0, 0);
-					if (need >= 0 && renderFilteredGpu(target, m, ct, fl, n, tx0, ty0, Math.min(x0 + w, target.width) - tx0,
+					if (soft == 1 && need >= 0 && renderFilteredGpu(target, m, ct, fl, n, tx0, ty0, Math.min(x0 + w, target.width) - tx0,
 							Math.min(y0 + h, target.height) - ty0, px, py, need))
 						return true;
 				}
 				var sw:int = Math.ceil(w / k), sh:int = Math.ceil(h / k);
+				if (soft > 1 && sw < PIECE_SMALL && sh < PIECE_SMALL) {
+					var scratch:int = gpuFilterNeed(target, fl, n);
+					if (scratch >= 0) {
+						var small:Array = [];
+						for (i = 0; i < n; i++) {
+							f = fl[i] as BitmapFilter;
+							if (f != null && !f.isNoOp())
+								small.push(smallerFilter(f, k));
+						}
+						// One extra cleared texel for smoothing. If VRAM is full use the same scale below.
+						if (filteredPiece(target, m, ct, small, small.length, x0, y0, sw + 1, sh + 1, 0, 0, w, h, scratch, k))
+							return true;
+						// ADAPTATION: with only 128-square surfaces left, keep a soft
+						// stack on the GPU if a third-scale copy still fits. The
+						// original half-size CPU path remains the last resort.
+						if (k == 2 && (sw >= 128 || sh >= 128) && w <= 381 && h <= 381 &&
+								GraphicsRaster.shownScale() <= 0.42) {
+							var third:Array = [];
+							for (i = 0; i < n; i++) {
+								f = fl[i] as BitmapFilter;
+								if (f != null && !f.isNoOp())
+									third.push(smallerFilter(f, 3));
+							}
+							if (filteredPiece(target, m, ct, third, third.length, x0, y0, Math.ceil(w / 3) + 1,
+									Math.ceil(h / 3) + 1, 0, 0, w, h, scratch, 3))
+								return true;
+						}
+					}
+				}
 				if (_filterLocBd == null || _filterLocBd.width != sw || _filterLocBd.height != sh)
 					_filterLocBd = new BitmapData(sw, sh, true, 0);
 				var all:Rectangle = new Rectangle(0, 0, sw, sh);
@@ -2125,9 +2271,7 @@ package flash.display
 					f = fl[i] as BitmapFilter;
 					if (f == null || f.isNoOp())
 						continue;
-					blur = f as BlurFilter;
-					if (blur != null)
-						f = new BlurFilter(blur.blurX / k, blur.blurY / k, blur.quality);
+					f = smallerFilter(f, k);
 					f.applyTo(_filterLocBd, _filterLocBd, all, new Point(0, 0));
 				}
 				_filterLocKey = bad ? NaN : key;
