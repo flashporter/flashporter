@@ -1986,6 +1986,8 @@ def port_files(font_text, sound_jobs):
                 shutil.copy2(f, raw)
         elif suffix in (".mp3", ".wav"):
             sound_jobs.append((f, rel))
+        elif suffix == ".atf":
+            copy_atf_asset(f, ROMFS / rel)
         else:
             dst = ROMFS / rel
             if not dst.exists() or dst.read_bytes() != f.read_bytes():
@@ -1995,6 +1997,30 @@ def port_files(font_text, sound_jobs):
                 font_text.append(f.read_text(encoding="utf-8", errors="replace"))
         n += 1
     return n
+
+
+def copy_atf_asset(src_file, dst_file, made=None):
+    """Copy an .atf file to romfs, transcoding JPEG-XR+LZMA DXT ATF (formats 2/4/12/13, 2D or cubemap)
+    into hardware-native ETC1/ETC1A4 ATF via tools/atf/atf.py."""
+    raw = src_file.read_bytes()
+    sys.path.insert(0, str(ENG / "tools/atf"))
+    import atf as atf_mod
+    if atf_mod.needs_transcode(raw):
+        need = (made.stale(dst_file, src_file) if made is not None else True)
+        if not need and dst_file.exists():
+            try:
+                need = atf_mod.needs_transcode(dst_file.read_bytes()[:32])
+            except OSError:
+                need = True
+        if need:
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            out = atf_mod.transcode(raw)
+            dst_file.write_bytes(out)
+            print("  atf transcode: %s (%d -> %d KB)" % (src_file.name, len(raw) // 1024, len(out) // 1024))
+    else:
+        if (made.stale(dst_file, src_file) if made is not None else (not dst_file.exists() or dst_file.read_bytes() != raw)):
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_file, dst_file)
 
 
 def assets_translated():
@@ -2083,7 +2109,9 @@ def assets_translated():
                 counts["sounds"] += 1
             elif f.name in code:
                 dst = ROMFS / rel
-                if made.stale(dst, f):
+                if suffix == ".atf":
+                    copy_atf_asset(f, dst, made)
+                elif made.stale(dst, f):
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(f, dst)
                 if suffix in (".xml", ".json", ".txt", ".csv", ".ini") and f.stat().st_size < 2_000_000:
@@ -2132,7 +2160,9 @@ def assets_translated():
             counts["sounds"] += 1
         else:
             dst = ROMFS / name
-            if made.stale(dst, f):
+            if suffix == ".atf":
+                copy_atf_asset(f, dst, made)
+            elif made.stale(dst, f):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, dst)
             if suffix in (".xml", ".json", ".txt", ".csv", ".ini") and f.stat().st_size < 2_000_000:

@@ -41,6 +41,20 @@ def header(data):
     return data[at] & 127, 1 << data[at + 1], 1 << data[at + 2], data[at + 3], data[7] if new else 0, at + 4
 
 
+def is_cubemap(data):
+    if len(data) < 10 or data[:3] != b"ATF":
+        return False
+    at = 12 if data[6] == 255 else 6
+    return bool(data[at] & 0x80)
+
+
+def needs_transcode(data):
+    if len(data) < 10 or data[:3] != b"ATF":
+        return False
+    at = 12 if data[6] == 255 else 6
+    return (data[at] & 127) in DXT1_JXR + DXT5_JXR
+
+
 def _blocks(data, at, count, wide):
     out = []
     for _ in range(count):
@@ -127,6 +141,55 @@ def read(data):
     return Image.fromarray(px.transpose(0, 2, 1, 3, 4).reshape(h, w, 4).copy(), "RGBA")
 
 
+def read_cube(data):
+    """Decode all 6 faces of a cubemap DXT1/DXT5 JPEG-XR+LZMA ATF -> [PIL.Image RGBA x 6]."""
+    fmt, w, h, mips, version, at = header(data)
+    if not is_cubemap(data) or w != h or w < 4 or mips < 1:
+        raise ValueError("not a supported cubemap ATF (%d, %dx%d, mips=%d)" % (fmt, w, h, mips))
+    alpha = fmt in DXT5_JXR
+    if fmt not in DXT5_JXR + DXT1_JXR:
+        raise ValueError("cubemap ATF format %d is not read here" % fmt)
+    wide = 4 if version else 3
+    dxt_blocks = 4 if alpha else 2
+    blocks_per_mip = dxt_blocks + 6 + (2 if version >= 3 else 0)
+    pos = at
+    face_parts = []
+    for _face in range(6):
+        mip0 = None
+        for m in range(mips):
+            parts = []
+            for _b in range(blocks_per_mip):
+                size = int.from_bytes(data[pos:pos + wide], "big")
+                pos += wide
+                if pos + size > len(data):
+                    raise ValueError("the cubemap ATF ends inside a block")
+                parts.append(data[pos:pos + size])
+                pos += size
+            if m == 0:
+                mip0 = parts[:dxt_blocks]
+        face_parts.append(mip0)
+    jobs = []
+    for parts in face_parts:
+        jobs.append((parts[-1], "Bgr565", w // 4, h // 2))
+        if alpha:
+            jobs.append((parts[1], "Gray8", w // 4, h // 2))
+    pixels = _jxr(jobs)
+    n = (w // 4) * (h // 4)
+    out = []
+    step = 2 if alpha else 1
+    for i, parts in enumerate(face_parts):
+        ends = np.frombuffer(pixels[i * step], "<u2").reshape(2, n)
+        rgb = _colours(ends, np.frombuffer(_unlzma(parts[-2], n * 4), "<u4"))
+        if alpha:
+            a = _alphas(np.frombuffer(pixels[i * step + 1], np.uint8).reshape(2, n),
+                        np.frombuffer(_unlzma(parts[0], n * 6), np.uint8).reshape(n, 6))
+        else:
+            a = np.full((n, 16), 255, np.uint8)
+        px = np.concatenate([rgb, a[:, :, None]], 2).reshape(h // 4, w // 4, 4, 4, 4)
+        out.append(Image.fromarray(px.transpose(0, 2, 1, 3, 4).reshape(h, w, 4).copy(), "RGBA"))
+    return out
+
+
 def _half(px, base, weight):
     """one half of every block: px (n, 8, 3), its colour (n, 3) -> (error, table, index of every pixel)"""
     n = len(px)
@@ -203,6 +266,41 @@ def write(picture, size=1024):
         level += 1
     head = bytes([RAW_COMPRESSED_ALPHA if alpha else RAW_COMPRESSED, w.bit_length() - 1, h.bit_length() - 1, level])
     return b"ATF" + bytes(3) + bytes([255, 3]) + (len(head) + len(body)).to_bytes(4, "big") + head + body
+
+
+def write_cube(faces, size=256):
+    """6 PIL images -> a cubemap ATF of ETC1 blocks (version 3, 4 GPU slots per mip per face)."""
+    if len(faces) != 6:
+        raise ValueError("a cubemap needs 6 faces")
+    w = min(faces[0].size[0], size)
+    if w & (w - 1) or w < 8:
+        raise ValueError("cubemap side %d must be a power of 2 >= 8" % w)
+    nothing = bytes(4)
+    levels = 0
+    s = w
+    while s >= 8:
+        levels += 1
+        s >>= 1
+    body = bytearray()
+    for face in faces:
+        im = face.convert("RGBA")
+        if im.size != (w, w):
+            im = im.resize((w, w), Image.Resampling.BOX)
+        for lv in range(levels):
+            side = w >> lv
+            cur = im if side == w else im.resize((side, side), Image.Resampling.BOX)
+            px = np.asarray(cur)
+            blocks = etc1(px[:, :, :3])
+            body += nothing * 2 + len(blocks).to_bytes(4, "big") + blocks + nothing
+    head = bytes([0x80 | RAW_COMPRESSED, w.bit_length() - 1, w.bit_length() - 1, levels])
+    return b"ATF" + bytes(3) + bytes([255, 3]) + (len(head) + len(body)).to_bytes(4, "big") + head + bytes(body)
+
+
+def transcode(data, max_2d=1024, max_cube=256):
+    """Transcode a JPEG-XR+LZMA DXT ATF (2D or cubemap) into ETC1/ETC1A4 ATF."""
+    if is_cubemap(data):
+        return write_cube(read_cube(data), size=max_cube)
+    return write(read(data), size=max_2d)
 
 
 def main():
