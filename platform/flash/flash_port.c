@@ -369,11 +369,23 @@ static BitmapData *bottomShot;
 static uint32_t portPointerAt;
 static Number portPointerX, portPointerY;
 static bool portPointerDown;
+static int portWheelDelta;
+static bool stage2dLowerOnly;
 
 void PortHooks_pointer(Number x, Number y, bool down)
 {
 	portPointerAt = PortHooks_frame; /* (bottom_frame counted this frame before drawing; the next Flash_input comes before the next count) */
 	portPointerX = x, portPointerY = y, portPointerDown = down;
+}
+
+void PortHooks_wheel(int delta)
+{
+	portWheelDelta += delta;
+}
+
+void PortHooks_stage2dLowerOnly(bool on)
+{
+	stage2dLowerOnly = on;
 }
 
 /* the Circle Pad (Flash_circle) */
@@ -401,11 +413,22 @@ void PortHooks_bottomStage(Number x, Number y, Number w, Number h)
 {
 	if (w <= 0 || h <= 0) {
 		Port_lowerStageW = Port_lowerStageH = 0;
+		Port_lowerStageSkip3d = false;
 		return;
 	}
 	Port_lowerStageX = (float)x, Port_lowerStageY = (float)y, Port_lowerStageW = (float)w, Port_lowerStageH = (float)h;
 	Port_lowerStageColor = 0xFF000000u | stageColor;
+	Port_lowerStageSkip3d = false;
 	bottomClear = true;
+}
+
+void PortHooks_bottomStage2d(Number x, Number y, Number w, Number h)
+{
+	PortHooks_bottomStage(x, y, w, h);
+	if (w > 0 && h > 0) {
+		Port_lowerStageColor = 0xFF141820u;
+		Port_lowerStageSkip3d = true;
+	}
 }
 
 /* ---- PortHooks_lens. The sizes are the lower screen's: a part of the stage w wide is shown 320 / w times as large */
@@ -908,6 +931,7 @@ int Port_windowX, Port_windowY, Port_windowW, Port_windowH;
 float Port_mirrorScale, Port_mirrorX, Port_mirrorY;
 float Port_lowerStageX, Port_lowerStageY, Port_lowerStageW, Port_lowerStageH;
 uint32_t Port_lowerStageColor = 0xFF000000u;
+bool Port_lowerStageSkip3d;
 bool PortHooks_upperOnly;
 /* the PC draws the stage's part on the lower screen again (Flash_bottom), without the top screen's only draws */
 static bool lowerPass;
@@ -1326,7 +1350,8 @@ static char areaDown[64];
    was when the touch began. stageKept: the last touch was one, the mouse stays where it ended */
 static struct Area stageArea;
 static bool stageTouch, stageKept;
-static int stylusX, stylusY; /* where the stylus is on the lower screen while it touches (PortHooks_map) */
+static int stylusX, stylusY; /* where the stylus is on the lower screen while it touches (PortHooks_map, PortHooks_stylus) */
+static bool stylusDown;
 /* PortHooks_key: the keys of the game's own lower screen, of its last picture */
 enum { MAX_OWN_KEYS = 8 };
 static uint32_t ownKeys[MAX_OWN_KEYS];
@@ -1499,6 +1524,7 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 	static bool ownTouch, touched; /* (a touch that began on another kind of lower screen is not one of this) */
 	bool begins = touching && !touched;
 	touched = touching;
+	stylusDown = touching;
 	stylusX = touchX, stylusY = touchY;
 	if (!touching || !bottomOwn) {
 		ownTouch = false, areaDown[0] = 0, stageTouch = false;
@@ -1724,6 +1750,26 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		}
 	}
 	cursor_hide(touching || over);
+	if (portWheelDelta != 0) {
+		int d = portWheelDelta;
+		portWheelDelta = 0;
+		Number wx = pointerSet ? pen.x : Flash_stageW / 2.0;
+		Number wy = pointerSet ? pen.y : Flash_stageH / 2.0;
+		Any wt = mouse_target(wx, wy);
+		if (wt.tag != ANY_T_OBJ) {
+			wt = stage;
+		}
+		if (wt.tag == ANY_T_OBJ) {
+			Any local = dyn_callv(wt, "globalToLocal", 1, (Any[]){any_point(Point_alloc(wx, wy))});
+			Any lx = local.tag == ANY_T_OBJ || local.tag == ANY_T_POINT ? dyn_get(local, "x") : any_num(wx);
+			Any ly = local.tag == ANY_T_OBJ || local.tag == ANY_T_POINT ? dyn_get(local, "y") : any_num(wy);
+			Any ev = make("MouseEvent", 5, (Any[]){any_str("mouseWheel"), any_bool(true), any_bool(false), lx, ly});
+			dyn_set(ev, "stageX", any_num(wx));
+			dyn_set(ev, "stageY", any_num(wy));
+			dyn_set(ev, "delta", any_num((Number)d));
+			dyn_callv(wt, "dispatchEvent", 1, &ev);
+		}
+	}
 	if (touching) {
 		lastX = sx, lastY = sy;
 	}
@@ -1875,7 +1921,14 @@ static void gpu_stage(void)
 	bool beyond = view_beyond();
 	BitmapData_fillRect(stagePicture, Rectangle_new(0, 0, stagePicture->width, stagePicture->height), 0xFF000000u | stageColor);
 	stage3d_composite(); /* Stage3D content is behind the display list */
-	render_into(stagePicture, 1, -part.x, -part.y);
+	{
+		bool wasLower = Gpu_lowerOnly;
+		if (stage2dLowerOnly) {
+			Gpu_lowerOnly = true;
+		}
+		render_into(stagePicture, 1, -part.x, -part.y);
+		Gpu_lowerOnly = wasLower;
+	}
 	draw_over(stagePicture);
 	Gpu_recording = false;
 	/* the scene is the stage at the size the top screen shows it (never larger than the stage): every
@@ -1943,6 +1996,7 @@ static void bottom_frame(void)
 		bottomView->gpuView = true;
 	}
 	Port_lowerStageW = Port_lowerStageH = 0; /* (PortHooks_bottomStage, every frame) */
+	Port_lowerStageSkip3d = false;
 	if (bottomClear && (!Flash_gpu || Flash_gpuReference)) { /* (the view needs nothing: what is recorded into it this frame is all it shows) */
 		BitmapData_fillRect(bottomPicture, Rectangle_new(0, 0, FLASH_BOTTOM_W, FLASH_BOTTOM_H), 0);
 	}
@@ -1987,10 +2041,12 @@ BitmapData *Flash_bottom(void)
 		BitmapData_fillRect(bottomShot, Rectangle_new(0, 0, FLASH_BOTTOM_W, FLASH_BOTTOM_H), Port_lowerStageColor);
 		/* the stage drawn again at that size, as the 3DS does (sharp), without the top screen's only draws */
 		lowerPass = true;
-		for (int i = 0; i < STAGE3D_MAX_LAYERS; i++) {
-			if (stage3dLayers[i].buffer != NULL && stage3dLayers[i].visible) {
-				Matrix m = {z, 0, 0, z, (stage3dLayers[i].x - Port_lowerStageX) * z, (stage3dLayers[i].y - Port_lowerStageY) * z};
-				BitmapData_draw(bottomShot, stage3dLayers[i].buffer, &m, NULL, NULL, NULL, true);
+		if (!Port_lowerStageSkip3d) {
+			for (int i = 0; i < STAGE3D_MAX_LAYERS; i++) {
+				if (stage3dLayers[i].buffer != NULL && stage3dLayers[i].visible) {
+					Matrix m = {z, 0, 0, z, (stage3dLayers[i].x - Port_lowerStageX) * z, (stage3dLayers[i].y - Port_lowerStageY) * z};
+					BitmapData_draw(bottomShot, stage3dLayers[i].buffer, &m, NULL, NULL, NULL, true);
+				}
 			}
 		}
 		render_into(bottomShot, z, -Port_lowerStageX * z, -Port_lowerStageY * z);
@@ -2029,6 +2085,17 @@ void PortHooks_bar(BitmapData *dst, int x, int y, int w, int h, Number value, Nu
 	if (fill > 0) {
 		PortHooks_rect(dst, x + 2, y + 2, fill, h - 4, color);
 	}
+}
+
+bool PortHooks_stylus(int *x, int *y)
+{
+	if (x != NULL) {
+		*x = stylusX;
+	}
+	if (y != NULL) {
+		*y = stylusY;
+	}
+	return stylusDown;
 }
 
 bool PortHooks_touchArea(int x, int y, int w, int h, const char *label)
@@ -2807,7 +2874,9 @@ BitmapData *Flash_stagePicture(void)
 	}
 	BitmapData_fillRect(stagePicture, Rectangle_new(0, 0, Flash_stageW, Flash_stageH), 0xFF000000u | stageColor);
 	stage3d_composite(); /* Stage3D content is behind the display list */
-	render_into(stagePicture, 1, 0, 0);
+	if (!stage2dLowerOnly) {
+		render_into(stagePicture, 1, 0, 0);
+	}
 	draw_over(stagePicture);
 	return stagePicture;
 }

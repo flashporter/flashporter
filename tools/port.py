@@ -1489,6 +1489,9 @@ def document_of(src):
     if doc is None and timeline_swf() and (BUILD / "swf_symbols").is_dir():
         # the document class written for a SWF that links none (as2c_command, symbols.root_source)
         doc = swf_document(BUILD / "swf_symbols")
+    st = PCFG.get("stage")
+    if doc is not None and isinstance(st, list) and len(st) == 2:
+        doc = (doc[0], int(st[0]), int(st[1]), doc[3], doc[4])
     return doc
 
 

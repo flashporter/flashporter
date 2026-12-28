@@ -488,6 +488,7 @@ int Gpu_fieldCells(const GpuField *g, float x0, float y0, float x1, float y1, Gp
 }
 
 bool Gpu_upperOnly;
+bool Gpu_lowerOnly;
 
 static GpuCmd *push(void)
 {
@@ -523,6 +524,7 @@ static GpuCmd *push(void)
 	c->target = current_target;
 	c->view = current_view;
 	c->upper = Gpu_upperOnly;
+	c->lowerOnly = Gpu_lowerOnly;
 	c->tint[0] = c->tint[1] = c->tint[2] = c->tint[3] = 1;
 	return c;
 }
@@ -5270,6 +5272,9 @@ void Gpu_playSoftwareView(const GpuList *list, BitmapData *dst, const BitmapData
 			continue;
 		}
 		if (c->view != view || dst == NULL) { /* (NULL: only the surfaces, play_now) */
+			continue;
+		}
+		if (c->lowerOnly && view == NULL) {
 			continue;
 		}
 		play_one(list, c, dst, src, rightEye, false);

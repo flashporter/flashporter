@@ -4540,6 +4540,9 @@ static void play(const GpuList *list, int eye)
 			if (c->view != v->buffer) {
 				continue;
 			}
+			if (c->lowerOnly) {
+				continue;
+			}
 			if (s3dHasFrame && !s3dComposited[eye] && vi == 0 && c->op != GPUCMD_FILL) {
 				s3d_composite_to_scene(eye);
 			}
@@ -5311,7 +5314,7 @@ static void lower_stage(const GpuList *list)
 	const BitmapData *buffer = Port_views[0].buffer;
 	lazyCount = 0;
 	playAgain = true;
-	bool behind = s3dLowerDrawn;
+	bool behind = s3dLowerDrawn || Port_lowerStageSkip3d;
 	bool again = Gpu_anyReused(list); /* a filter's surface holds the last object's picture (Super Mario 63's file menu showed
 		one name on every button, 2026-12-22) */
 	cur = NULL;
@@ -5394,7 +5397,7 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 	bool lowerStage = Port_lowerStageW > 0 && Port_lowerStageH > 0;
 	if (bottomView != NULL && lower.target != NULL && !lower.fresh && !Gpu3ds_showSurfaces && !lowerStage && lower_same(list, bottomView)) {
 		Gpu3ds_lowerKept++;
-	} else if (bottomView != NULL && lower.target != NULL && lowerStage && s3dHasFrame && !s3dLowerDrawn && !lower.fresh) {
+	} else if (bottomView != NULL && lower.target != NULL && lowerStage && !Port_lowerStageSkip3d && s3dHasFrame && !s3dLowerDrawn && !lower.fresh) {
 		Gpu3ds_lowerKept++; /* no Stage3D frame came: its part of the picture, and what lies on it, stays */
 	} else if (bottomView != NULL && lower.target != NULL) {
 		static const Place plain = {0, 0, 1, {1, 1, 1, 1}};

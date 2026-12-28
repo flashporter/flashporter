@@ -33,6 +33,8 @@ extern float Port_mirrorScale, Port_mirrorX, Port_mirrorY;
 extern float Port_lowerStageX, Port_lowerStageY, Port_lowerStageW, Port_lowerStageH;
 /* what is around the stage there when that part goes past its edges: the stage's colour (0xAARRGGBB) */
 extern uint32_t Port_lowerStageColor;
+/* when true, PortHooks_bottomStage2d skips replaying Stage3D onto the lower screen and shows only the 2D display list */
+extern bool Port_lowerStageSkip3d;
 /* a line in the start-up log (3DS: runtime.log, PC: the console) */
 void Port_note(const char *text);
 #endif
