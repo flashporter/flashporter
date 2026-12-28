@@ -2083,7 +2083,7 @@ def assets_translated():
                     while ek < len(eparts) and eparts[ek] == "..":
                         eparts[ek] = "_up"
                         ek += 1
-                    symbol_embeds["/".join(eparts)] = symbol.group(1)
+                    symbol_embeds.setdefault("/".join(eparts), set()).add(symbol.group(1))
     stubs = embedded_stubs(src)
     for root in roots:
         for f in sorted(root.rglob("*")):
@@ -2094,9 +2094,15 @@ def assets_translated():
             f = own_asset(rel, stubs.get(f, f))
             suffix = f.suffix.lower()
             if suffix == ".swf" and rel.as_posix() in symbol_embeds:
-                dst = ROMFS / (str(rel) + ".argb")
-                if made.stale(dst, f):
-                    extract_swf_symbol(f, symbol_embeds[rel.as_posix()], dst)
+                syms = sorted(symbol_embeds[rel.as_posix()])
+                for sym in syms:
+                    dst = ROMFS / ("%s__%s.argb" % (str(rel), sym))
+                    if made.stale(dst, f):
+                        extract_swf_symbol(f, sym, dst)
+                if len(syms) == 1:
+                    dst = ROMFS / (str(rel) + ".argb")
+                    if made.stale(dst, f):
+                        extract_swf_symbol(f, syms[0], dst)
             if suffix in (".png", ".jpg", ".jpeg", ".gif"):
                 dst = ROMFS / (str(rel) + ".argb")
                 swz_on = bool(CFG.get("3ds", {}).get("swizzle_textures"))
@@ -2124,7 +2130,8 @@ def assets_translated():
     # generated code lists every one it embeds.
     ups = set()
     for c in sorted((TR / "game" / "gen").glob("*.c")):
-        ups.update(re.findall(r'"((?:_up/)+[^"]+)"', c.read_text(encoding="utf-8", errors="replace")))
+        for raw_up in re.findall(r'"((?:_up/)+[^"]+)"', c.read_text(encoding="utf-8", errors="replace")):
+            ups.add(raw_up.split("#", 1)[0])
     for name in sorted(ups):
         parts = name.split("/")
         k = 0
@@ -2145,9 +2152,15 @@ def assets_translated():
             continue
         suffix = f.suffix.lower()
         if suffix == ".swf" and name in symbol_embeds:
-            dst = ROMFS / (name + ".argb")
-            if made.stale(dst, f):
-                extract_swf_symbol(f, symbol_embeds[name], dst)
+            syms = sorted(symbol_embeds[name])
+            for sym in syms:
+                dst = ROMFS / ("%s__%s.argb" % (name, sym))
+                if made.stale(dst, f):
+                    extract_swf_symbol(f, sym, dst)
+            if len(syms) == 1:
+                dst = ROMFS / (name + ".argb")
+                if made.stale(dst, f):
+                    extract_swf_symbol(f, syms[0], dst)
         if suffix in (".png", ".jpg", ".jpeg", ".gif"):
             dst = ROMFS / (name + ".argb")
             swz_on = bool(CFG.get("3ds", {}).get("swizzle_textures"))

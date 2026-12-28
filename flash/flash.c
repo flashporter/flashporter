@@ -6246,12 +6246,39 @@ Any Flash_embed_object(const char *embedName)
 			return s;
 		}
 		/* an embedded SWF whose symbol the asset step packed as a picture (port.py
-		   extract_swf_symbol): the Sprite the AS3 code casts it to */
-		if (dot != NULL && (!strcmp(dot, ".swf") || !strcmp(dot, ".SWF")) && Embed_exists(embedName)) {
+		   extract_swf_symbol): "path.swf" or "path.swf#Symbol" -> the Sprite the AS3 code casts it to */
+		const char *hash = strchr(embedName, '#');
+		char symBuf[512];
+		const char *picName = NULL;
+		if (hash != NULL) {
+			size_t baseLen = (size_t)(hash - embedName);
+			size_t symLen = strlen(hash + 1);
+			if (baseLen >= 4 && (!strncmp(embedName + baseLen - 4, ".swf", 4) || !strncmp(embedName + baseLen - 4, ".SWF", 4))) {
+				if (baseLen + 2 + symLen < sizeof symBuf) {
+					memcpy(symBuf, embedName, baseLen);
+					symBuf[baseLen] = '_';
+					symBuf[baseLen + 1] = '_';
+					memcpy(symBuf + baseLen + 2, hash + 1, symLen + 1);
+					if (Embed_exists(symBuf)) {
+						picName = symBuf;
+					}
+				}
+				if (picName == NULL && baseLen < sizeof symBuf) {
+					memcpy(symBuf, embedName, baseLen);
+					symBuf[baseLen] = '\0';
+					if (Embed_exists(symBuf)) {
+						picName = symBuf;
+					}
+				}
+			}
+		} else if (dot != NULL && (!strcmp(dot, ".swf") || !strcmp(dot, ".SWF")) && Embed_exists(embedName)) {
+			picName = embedName;
+		}
+		if (picName != NULL) {
 			const As3Class *sprite = as3_class_named("Sprite");
 			const As3Class *bitmap = as3_class_named("Bitmap");
 			if (sprite != NULL && bitmap != NULL) {
-				Any picture = as3_newv(bitmap, 1, (Any[]){any_raw(Embed_bitmapData(embedName))});
+				Any picture = as3_newv(bitmap, 1, (Any[]){any_raw(Embed_bitmapData(picName))});
 				Any container = as3_newv(sprite, 0, NULL);
 				dyn_callv(container, "addChild", 1, (Any[]){picture});
 				return container;

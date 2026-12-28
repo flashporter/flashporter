@@ -324,13 +324,17 @@ class EmitClasses:
         # embeds
         for m in ci.members.values():
             if m.kind == "field" and m.embed:
+                epath = self.embed_path(ci, m.embed[0])
+                sym = m.embed[2] if len(m.embed) > 2 else None
+                if sym and epath.lower().endswith(".swf"):
+                    epath = "%s#%s" % (epath, sym)
                 if ci.interface:
-                    hm.append("#define %s_%s %s" % (name, scid(m), cstr(self.embed_path(ci, m.embed[0]))))
+                    hm.append("#define %s_%s %s" % (name, scid(m), cstr(epath)))
                 else:
                     # one array per embed: `cls == SomeClass.Embedded` compares addresses, and two copies
                     # of the same string literal need not have the same address
                     hm.append("extern const char %s_%s[];" % (name, scid(m)))
-                    c.append("const char %s_%s[] = %s;" % (name, scid(m), cstr(self.embed_path(ci, m.embed[0]))))
+                    c.append("const char %s_%s[] = %s;" % (name, scid(m), cstr(epath)))
         if ci.interface:
             return [], h
         # struct

@@ -214,13 +214,14 @@ class World:
                     if meta.name == "Embed":
                         embed = meta.args.get("source") or meta.args.get("")
                         mime = meta.args.get("mimeType")
+                        symbol = meta.args.get("symbol")
                         if embed is None:
                             # Flex refuses an [Embed] without a file. The emitter crashed on it, and without
                             # --strict as2c still exited 0 with a classes.c that lacked the class (code scan
                             # KS-25): an error of the source, the field left a plain variable (null)
                             self.source_errors.append("%s:%d: [Embed] without a source file (field %s)" % (getattr(file, "path", file), m.line, m.name))
                             continue
-                        embed = (embed, mime)
+                        embed = (embed, mime, symbol)
                 add_member(ci, member_key(ci, m.name, static), Member(ci, m.name, "field", m.type, static, m, m.const, embed))
             else:
                 if m.name in (node.name, getattr(node, "simple", None)):  # a renamed class (main -> main_) keeps its constructor
