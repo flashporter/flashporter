@@ -2061,26 +2061,23 @@ const char *as3_str_replace(const char *s, Any pattern, Any with)
 	if (pat[0] == 0 && !fn) { /* "abc".replace("", "-") is "-abc" (it was "abc": code scan KS-34) */
 		return AS3_CAT(w, s);
 	}
+	const char *hit = strstr(s, pat);
+	if (hit == NULL) {
+		return s;
+	}
 	StrBuf out = {0};
 	const char *p = s;
-	for (;;) {
-		const char *hit = strstr(p, pat); /* an empty pattern is found at 0: the function gets ("", 0, s) */
-		if (hit == NULL) {
-			break;
-		}
-		sb_addn(&out, p, (size_t)(hit - p));
-		if (fn) {
-			/* Flash calls the function with (match, index, whole String); its result is the text */
-			Any args[3] = { any_str(pat), any_num((Number)char_of(s, (int32_t)(hit - s))), any_str(s) };
-			Any r = any_callv(with, 3, args);
-			const char *t = r.tag == ANY_T_NULL ? "null" : any_to_str(r);
-			sb_add(&out, t != NULL ? t : "");
-		} else {
-			sb_add(&out, w); /* a String pattern's replacement is literal (Ruffle: no $ substitution) */
-		}
-		p = hit + strlen(pat);
-		break; /* a String pattern is not global */
+	sb_addn(&out, p, (size_t)(hit - p));
+	if (fn) {
+		/* Flash calls the function with (match, index, whole String); its result is the text */
+		Any args[3] = { any_str(pat), any_num((Number)char_of(s, (int32_t)(hit - s))), any_str(s) };
+		Any r = any_callv(with, 3, args);
+		const char *t = r.tag == ANY_T_NULL ? "null" : any_to_str(r);
+		sb_add(&out, t != NULL ? t : "");
+	} else {
+		sb_add(&out, w); /* a String pattern's replacement is literal (Ruffle: no $ substitution) */
 	}
+	p = hit + strlen(pat);
 	sb_add(&out, p);
 	return sb_done(&out);
 }
@@ -3414,6 +3411,17 @@ const char *List_join(const As3List *l, const char *sep)
 	if (l == NULL || l->length == 0) {
 		return "";
 	}
+	if (l->length == 1) {
+		Any a = LIST_AT(l, 0);
+		if (a.tag <= ANY_T_NULL) {
+			return "";
+		}
+		if (a.tag == ANY_T_STR) {
+			return a.u.s ? a.u.s : "";
+		}
+		const char *one = any_to_str(a);
+		return one ? one : "";
+	}
 	if (sep == NULL) { /* join(null): "null" between the items, as Flash (audit AUD-035) */
 		sep = "null";
 	}
@@ -4036,16 +4044,33 @@ As3List *as3_str_split(const char *s, const char *sep, int32_t limit)
 	/* the pieces counted first: the list is made once at its size, and each piece (a string, never a short
 	   number) is written into it directly. Through List_push (growth, boxing, the compact-list checks) a
 	   CSV's million pieces were a fifth of Snailiad's world setup in Azahar (2026-11-26). */
+	bool noSep = false;
 	uint32_t pieces = 1;
 	if (k == 1) {
-		for (const char *q = s; *q; q++)
+		for (const char *q = s; *q; q++) {
 			pieces += *q == sep[0];
+		}
+		noSep = pieces == 1;
 	} else {
-		for (const char *q = s; (q = strstr(q, sep)) != NULL && (int32_t)pieces < limit; q += k)
-			pieces++;
+		const char *first = strstr(s, sep);
+		if (first == NULL) {
+			noSep = true;
+		} else {
+			pieces = 2;
+			for (const char *q = first + k; (q = strstr(q, sep)) != NULL && (int32_t)pieces < limit; q += k) {
+				pieces++;
+			}
+		}
 	}
 	if (limit >= 0 && (int32_t)pieces > limit) {
 		pieces = (uint32_t)limit;
+	}
+	if (noSep && limit >= 1) {
+		list_widen(out);
+		list_reserve(out, 1);
+		out->items[0] = any_box(as3_wb_any_at(&out->items[0], any_str(s)));
+		out->length = 1;
+		return out;
 	}
 	list_widen(out);
 	list_reserve(out, pieces);
