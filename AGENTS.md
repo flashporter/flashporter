@@ -39,10 +39,10 @@ Read the guide section your task needs before you start it.
    `tools/`, `as3/`, `flash/` or `platform/`. A change only one game needs goes in that game's `port/` (section 4).
 3. **A translator or engine bug gets a test first.** Add a case in `tools/as2c/tests/cases` (`T_Name.as` +
    `T_Name.expected`), or, for the Flash layer, the GPU or the collector, a C check (`tools/as2c/tests/c/checks_*.c`,
-   run as `@name`, listed in `run_tests.py`, like `@pack_part`). Run it: it must FAIL before your fix and PASS after
+   run with `run_tests.py --check name`, like `--check pack_part`. PowerShell drops unquoted `@name`). Run it: it must FAIL before your fix and PASS after
    it. Say both in your report.
 4. **Before an engine change is called done, run both checks, and both must pass:**
-   `python tools/as2c/tests/run_tests.py` (all tests) and `python tools/all_games.py check build` (every game; jobs:
+   `python tools/as2c/tests/run_tests.py --all` (all tests) and `python tools/all_games.py check build` (every game; jobs:
    trap 13). They take long, so they run ONCE, at the end of a series of changes, not after each one:
    - while a new game is being ported: only that game's `check`, `build` and Azahar runs, until it is playable and
      fast enough; more engine fixes always follow before then (the user, 2026-12-18).
@@ -190,7 +190,7 @@ record --where 3ds --result pass|fail --by <who> --note "..."` (`show` lists wha
    must PASS. Then run all tests (rule 4). Never "fix" a test by changing its `.expected` to the wrong output.
 5. A test of one of the Python tools (`tools/port.py`, `game_sync.py`...): a `unittest` file in `tools/tests/`
    (see `test_port_state.py`), run with `python -m unittest discover tools/tests`.
-6. On the console too: `python tools/as2c/tests/run_tests.py --3ds` runs the same tests in Azahar.
+6. On the console too: `python tools/as2c/tests/run_tests.py --all --3ds` runs the same tests in Azahar.
 
 **7.2 A game's test scripts** (`../<name>/tests/`)
 - `play.txt`: the input of a PC run, one line per event: `<frame> btn A down`, `<frame> btn A up`,
@@ -280,11 +280,11 @@ python tools/port.py --game ../<name> lang-scan      the text ids for port/lang 
 python tools/all_games.py check build                 every game next to flashporter (--jobs: trap 13)
 python tools/all_games.py --only kingdom check        some games only
 python tools/all_games.py publish                     commit + push of every game: the USER runs it, never you
-python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
-python tools/as2c/tests/run_tests.py @avm1 @gc_      every C check whose name begins so, under a minute: after each engine edit, before --changed
+python tools/as2c/tests/run_tests.py --all            translator tests (all must pass)
+python tools/as2c/tests/run_tests.py --check avm1 --check gc_   every C check whose name begins so, under a minute: after each engine edit, before --changed
 python tools/as2c/tests/run_tests.py --changed        between changes: only what they can reach (the full run stays the last step)
 python tools/as2c/tests/flash_traces/run_traces.py   programs recorded in Adobe AIR against ours (~3 min; its README; not part of run_tests)
-python tools/as2c/tests/run_tests.py --web            the same tests as WebAssembly in Node.js (Emscripten)
+python tools/as2c/tests/run_tests.py --all --web      the same tests as WebAssembly in Node.js (Emscripten)
 python tools/port.py --game ../<name> web             the game for a web browser (guide 5.3)
 python tools/braces.py [--fix]                        braces in C
 python tools/runtime_log.py summary|compare LOG [LOG2]  a 3DS runtime.log by state; two runs by the same frames

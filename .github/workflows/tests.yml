@@ -32,7 +32,7 @@ jobs:
       - name: run_tests.py
         # -u: unbuffered, so an error (stderr) stands in the log after the line of the check that raised it, not
         # above the whole buffered list (a failure here showed only "exit code 1" after its last ok line)
-        run: python -u tools/as2c/tests/run_tests.py
+        run: python -u tools/as2c/tests/run_tests.py --all
       - name: Python tool tests
         # the unittest files of the Python tools (port.py, plays, controls, pictures, AVM1...), AGENTS.md 7.1.5;
         # they read and write only temporary folders and need no compiler
@@ -50,7 +50,7 @@ jobs:
           python -u tools/avm1/avm1c.py --check
 
   web:
-    # the same tests built with Emscripten to WebAssembly and run by Node.js (run_tests.py --web): the web build's runtime
+    # the same tests built with Emscripten to WebAssembly and run by Node.js (run_tests.py --all --web): the web build's runtime
     # (tools/port.py web), with Binaryen's spill-pointers pass that the collector needs there
     runs-on: ubuntu-latest
     steps:
@@ -64,8 +64,8 @@ jobs:
           actions-cache-folder: emsdk-cache
       - name: Pillow and NumPy
         run: python -m pip install pillow numpy
-      - name: run_tests.py --web
-        run: python -u tools/as2c/tests/run_tests.py --web
+      - name: run_tests.py --all --web
+        run: python -u tools/as2c/tests/run_tests.py --all --web
 
   three-ds-compile:
     runs-on: ubuntu-latest

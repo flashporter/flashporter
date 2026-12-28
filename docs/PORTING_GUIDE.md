@@ -434,7 +434,7 @@ The same translated game also builds for a web browser, with [Emscripten](https:
 python tools/port.py --game ../mygame check        generate the C files and convert the assets first
 python tools/port.py --game ../mygame web          build/translated/web/index.html (+ index.js, index.wasm, index.data)
 python -m http.server -d ../mygame/build/translated/web     then open http://localhost:8000
-python tools/as2c/tests/run_tests.py --web          the tests as WebAssembly, run by Node.js
+python tools/as2c/tests/run_tests.py --all --web    the tests as WebAssembly, run by Node.js
 ```
 
 The folder is the whole game: a web server serves it as it is (a page opened as a file cannot read `index.data`).
@@ -480,9 +480,9 @@ write a level you really reached. Put what is not verified into `status.notes`.
   the Flash layer (`flash/`, `tools/as2c/lib`, `lib_native`) or the platform (`platform/`), and run it
   again. Never a rule for one game.
 * A translator bug gets a new small test in `tools/as2c/tests/cases` FIRST (it fails before the fix);
-  then `python tools/as2c/tests/run_tests.py` (all must pass) and `tools/all_games.py check build deploy`.
+  then `python tools/as2c/tests/run_tests.py --all` (all must pass) and `tools/all_games.py check build deploy`.
 * A deviation from Flash needs an `ADAPTATION:` comment with the reason.
-* Run the same tests in Azahar, not only on the PC (`run_tests.py --3ds`): the PC has gigabytes of
+* Run the same tests in Azahar, not only on the PC (`run_tests.py --all --3ds`): the PC has gigabytes of
   memory, the 3DS about 100 MB.
 * `tools/azahar/azahar_shot.ps1` accepts `-Unthrottled`, `-DoneText "..."` (stop when the log has that line)
   and `-StallSeconds N` (stop when the log stops growing), for reproducible frame and trace tests.

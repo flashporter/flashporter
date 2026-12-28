@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """as2c regression tests: small ActionScript classes with the output Flash Player prints.
 
-    python tools/as2c/tests/run_tests.py            all tests
+    python tools/as2c/tests/run_tests.py --all      all tests (an explicit choice is required)
     python tools/as2c/tests/run_tests.py T_Arrays   only these
     python tools/as2c/tests/run_tests.py @avm1      every C check whose name begins so, in a minute (after each engine edit: a check
                                                     picked by hand misses the one that broke, 2026-12-25)
     python tools/as2c/tests/run_tests.py --changed  what the changes since the last full run that passed can reach
                                                     (pick_tests.py; the full run stays the last step of a series)
-    python tools/as2c/tests/run_tests.py --3ds      the same tests on the 3DS, in the Azahar emulator
-    python tools/as2c/tests/run_tests.py --no-asan  PC: without the address sanitizer (faster build)
-    python tools/as2c/tests/run_tests.py --web      the same tests as WebAssembly (Emscripten), run by Node.js
+    python tools/as2c/tests/run_tests.py --all --3ds    the same tests on the 3DS, in the Azahar emulator
+    python tools/as2c/tests/run_tests.py --all --no-asan  PC: without the address sanitizer (faster build)
+    python tools/as2c/tests/run_tests.py --all --web    the same tests as WebAssembly (Emscripten), run by Node.js
 
 Every test is checked four ways, a test passes only if all of them are clean:
   PC, address sanitizer   any read/write outside a block or into freed memory stops the test
@@ -47,6 +47,7 @@ from sdmc/3ds/as2c_tests/. The 3DS is a 32-bit ARM: struct layouts, pointer size
 library differ from the PC, so a test can pass on one and fail on the other.
 Exit code 0 = all passed.
 """
+import argparse
 import functools
 import json
 import os
@@ -248,7 +249,7 @@ def translate():
 def write_main(tests):
     """build/test_main.c: the C tests of c/ (prelude.c, checks_*.c, main.c) joined into one program, with
     the values only Python knows (RELIEF_MAP, the files' folders), the table of the @ checks (every
-    `static int check_NAME(int argc, char **argv)` of c/checks_*.c is `run_tests.py @NAME`) and run_case,
+    `static int check_NAME(int argc, char **argv)` of c/checks_*.c is `run_tests.py --check NAME`) and run_case,
     which runs a translated test case by its name"""
     import avm1_case
     avm1_case.write(WORK)
@@ -1864,13 +1865,41 @@ def only_check():
     return []
 
 
+def selection(argv):
+    # In PowerShell an unquoted @name is array splatting. An undefined variable
+    # passes no arguments at all. Validate the scope before touching build/.
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="Choose test names, --check PREFIX, --changed or --all.")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--all", action="store_true", help="run the full suite")
+    scope.add_argument("--changed", action="store_true", help="use the last passing full run")
+    scope.add_argument("--3ds-compile", dest="compile_only", action="store_true")
+    scope.add_argument("--check", action="append", metavar="PREFIX", help="C check prefix without @ (repeatable)")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--3ds", dest="on_3ds", action="store_true")
+    target.add_argument("--web", action="store_true")
+    parser.add_argument("--no-asan", action="store_true")
+    parser.add_argument("names", nargs="*", metavar="NAME", help="case, group or quoted '@prefix'")
+    opts = parser.parse_args(argv)
+    if opts.names and (opts.all or opts.changed or opts.compile_only or opts.check):
+        parser.error("choose names or one scope option")
+    if opts.check:
+        opts.names = ["@" + name for name in opts.check]
+    if not (opts.names or opts.all or opts.changed or opts.compile_only):
+        parser.error("no tests selected. Use --check tile_thrift, T_Xml, --changed or explicitly --all")
+    if any(name.startswith("@") for name in opts.names):
+        if not all(re.fullmatch(r"@\w+", name) for name in opts.names):
+            parser.error("choose only C checks with --check PREFIX or quoted '@prefix'")
+        if opts.web or opts.on_3ds:
+            parser.error("C checks run on the host")
+    return opts
+
+
 def main():
-    args = sys.argv[1:]
-    on_3ds = "--3ds" in args
-    on_web = "--web" in args
+    args = selection(sys.argv[1:])
+    on_3ds, on_web = args.on_3ds, args.web
     global ASAN
-    ASAN = "--no-asan" not in args
-    wanted = [a for a in args if not a.startswith("--")]
+    ASAN = not args.no_asan
+    wanted = args.names
     tests = sorted(p.stem for p in CASES.glob("T_*.as") if not wanted or p.stem in wanted)
     # build/translated (translated_survey / translated_check) must outlive the test build (AUD-009)
     marker = WORK / "translated" / "run_tests_keeps_this"
@@ -1878,20 +1907,19 @@ def main():
     marker.write_text("translate() must not delete build/translated\n", encoding="utf-8")
     report = translate()
     kept = marker.exists()
-    whole = not wanted and not on_3ds and not on_web and ASAN  # its result is kept to compare with (--changed)
-    if "--changed" in args:
+    whole = args.all and not on_3ds and not on_web and ASAN  # its result is kept to compare with (--changed)
+    if args.changed:
         import pick_tests
         picked = pick_tests.pick(WORK / "game" / "gen", tests)
         whole = False
         if picked is None:
-            print("--changed: no full run has passed yet (%s): all tests" % pick_tests.KEPT)
-            whole = not on_3ds and not on_web and ASAN
+            sys.exit("--changed needs a baseline (%s). Run --all explicitly to create it." % pick_tests.KEPT)
         else:
             tests, groups, names = picked
             print("--changed: %d cases, %s; changed: %s" % (len(tests), ", ".join(groups) or "no group", ", ".join(names[:12]) or "no engine code"))
             wanted = tests + groups or ["nothing"]
     todos = [l.strip() for l in report.splitlines() if l.startswith("      ")]
-    if "--3ds-compile" in args:
+    if args.compile_only:
         # CI: only the devkitARM compile check (the 3DS tests themselves need Azahar, which CI does not have)
         problems = gcc_check()
         if problems is None:
