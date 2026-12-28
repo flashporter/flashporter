@@ -842,6 +842,12 @@ static inline BitmapData *NativePicture_load(const char *path) { return Embed_bi
    in one frame: 120 of 166 ms in Azahar (2026-12-18). True: a file was read */
 void Embed_ahead(const char *embedName);
 bool Embed_readAhead(void);
+/* A worker can hand over one complete native picture. True transfers the
+   malloc block. Borrowed views are valid only until the next cache change. */
+bool Embed_accept(const char *name, void *data, size_t bytes);
+bool Embed_pending(int index, BitmapData *view);
+extern uint32_t Embed_delivered; /* files from the worker taken without a copy */
+extern uint32_t Embed_epoch; /* invalidates retained texture keys on restart */
 static inline void NativePicture_ahead(const char *path) { Embed_ahead(path); }
 /* a picture that will be shown within seconds (SwfClip.look: the timeline's next frames): read before those of Embed_ahead,
    in the order asked, and kept until it is shown (Embed_cacheBytes at most in all, beside the cache). Lume's rooms read 70 to

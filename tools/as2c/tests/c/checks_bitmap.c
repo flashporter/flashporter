@@ -459,6 +459,170 @@ static bool soon_file(const char *name, const void *bytes, size_t n)
 	}
 	return ok;
 }
+/* A completed worker read has one owner, even when the cache is squeezed
+   before the bitmap is shown. No file exists for these names. */
+static int check_soon_offer(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	const uint32_t files[3][8] = {
+		{1, 1, 0xffabcde1},
+		{0x40000001, 1, 1, 0xffabcde2, 0},
+		{0xc0000001, 1, 1, PACKED_SQUARES | 1, 1, 1, 0, 0xffabcde3}
+	};
+	const size_t lengths[3] = {12, 17, 33};
+	uint32_t reads = Flash_fileReads;
+	for (int i = 0; i < 3; i++) {
+		char name[32];
+		snprintf(name, sizeof name, "offer_%d", i);
+		Embed_soon(name, false);
+		uint32_t *data = calloc(9, 4);
+		memcpy(data, files[i], sizeof files[i]);
+		if (Embed_accept(name, data, lengths[i] - 1) || !Embed_accept(name, data, lengths[i]) ||
+			Embed_accept(name, data, lengths[i])) {
+			return 1;
+		}
+		BitmapData view;
+		if (!Embed_pending(0, &view) || (i == 0 ? view.pixels : view.packed) != data + (i == 2 ? 3 : 2)) {
+			return 1;
+		}
+		BitmapData *bd = Embed_bitmapData(name);
+		if (BitmapData_getPixel32(bd, 0, 0) != 0xffabcde1u + i || Embed_pending(0, &view) || Flash_fileReads != reads) {
+			return 1;
+		}
+	}
+	Embed_soon("offer_drop", false);
+	uint32_t *raw = malloc(12);
+	memcpy(raw, files[0], 12);
+	if (!Embed_accept("offer_drop", raw, 12)) {
+		return 1;
+	}
+	as3_gc_squeeze_hook();
+	BitmapData unused;
+	if (Embed_pending(0, &unused)) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+static uint32_t scene_free_kb(void);
+static int check_soon_overtaken(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	const uint32_t raw[] = {1, 1, 0xffaabbcc};
+	if (!soon_file("overtaken", raw, sizeof raw)) {
+		return 1;
+	}
+	Flash_squeezeVideos();
+	as3_gc_squeeze_hook();
+	as3_gc_free_kb = scene_free_kb;
+	Embed_soon("overtaken", false);
+	BitmapData *bd = Embed_bitmapData("overtaken");
+	uint32_t reads = Flash_fileReads;
+	bool repeated = Embed_readAhead();
+	soon_file("overtaken", NULL, 0);
+	if (BitmapData_getPixel32(bd, 0, 0) != raw[2] || repeated || Flash_fileReads != reads) {
+		printf("picture read again after its draw\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+static uint32_t scene_free_kb(void)
+{
+	return 16384;
+}
+
+/* Memory pressure must not prevent a later scene from preparing images
+   when the heap has recovered. Keep the permanent image cache off. */
+static int check_soon_resume(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	const uint32_t raw[] = {1, 1, 0xFF114455u};
+	if (!soon_file("scene_resume", raw, sizeof raw)) {
+		return 1;
+	}
+	Flash_squeezeVideos();
+	as3_gc_squeeze_hook();
+	as3_gc_free_kb = scene_free_kb;
+	Embed_soon("scene_resume", false);
+	Embed_readAhead();
+	uint32_t reads = Flash_fileReads;
+	BitmapData *pic = Embed_bitmapData("scene_resume");
+	bool loaded = Flash_fileReads == reads;
+	soon_file("scene_resume", NULL, 0);
+	if (!loaded || BitmapData_getPixel32(pic, 0, 0) != raw[2]) {
+		printf("preload still off with 16 MB free\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* A timeline can leave enough unseen files behind to fill the whole queue.
+   After the lookahead horizon the next scene must get a slot, not wait
+   for each of the old files to be read on successive frames. */
+static int check_soon_expiry(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	uint32_t old = Gpu_frameNo;
+	const uint32_t raw[] = {1, 1, 0xFF114455u};
+	if (!soon_file("scene_next", raw, sizeof raw)) {
+		return 1;
+	}
+	for (int k = 0; k < 192; k++) {
+		char name[64];
+		snprintf(name, sizeof name, "offscreen_%d", k);
+		Embed_soon(name, false);
+	}
+	Gpu_frameNo += 120;
+	Embed_soon("scene_next", false);
+	Embed_readAhead();
+	uint32_t reads = Flash_fileReads;
+	BitmapData *pic = Embed_bitmapData("scene_next");
+	bool loaded = Flash_fileReads == reads;
+	Gpu_frameNo = old;
+	soon_file("scene_next", NULL, 0);
+	if (!loaded || BitmapData_getPixel32(pic, 0, 0) != raw[2]) {
+		printf("new scene had to read its image in the draw frame\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+/* A byte limit below this picture makes a permanent copy impossible.
+   Reading just the header a second time loses the worker's ready file. */
+static int check_embed_direct(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const uint32_t raw[] = {2, 1, 0xFF224466u, 0xFF987654u};
+	if (!soon_file("scene_direct", raw, sizeof raw)) {
+		return 1;
+	}
+	size_t keep = Embed_cacheBytes;
+	Embed_cacheBytes = 4;
+	BitmapData_packing = true;
+	uint32_t start = Flash_fileReads;
+	BitmapData *first = Embed_bitmapData("scene_direct");
+	uint32_t initial = Flash_fileReads - start;
+	uint32_t reads = Flash_fileReads;
+	BitmapData *again = Embed_bitmapData("scene_direct");
+	uint32_t extra = Flash_fileReads - reads;
+	Embed_cacheBytes = keep;
+	soon_file("scene_direct", NULL, 0);
+	if (initial != 1 || extra != 1 || BitmapData_getPixel32(first, 0, 0) != raw[2] || BitmapData_getPixel32(again, 1, 0) != raw[3]) {
+		printf("uncacheable image took %u then %u reads\n", (unsigned)initial, (unsigned)extra);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_embed_soon(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -539,6 +703,28 @@ static int check_embed_soon(int argc, char **argv)
 	}
 	for (int i = 0; i < 2; i++) {
 		soon_file(names[i], NULL, 0);
+	}
+	/* Releasing the bitmap copy does not invalidate a cached file.
+	   Repeated restores must not seek, inflate or change its generation. */
+	for (int k = 0; k < 2; k++) {
+		const char *name = k ? "rest_raw" : "rest_packed";
+		if (!soon_file(name, k ? raw : pal, 37)) {
+			return 1;
+		}
+		BitmapData *pic = Embed_bitmapData(name);
+		uint32_t generation = pic->gen, files = Flash_fileReads;
+		pic->gpu = &rest;
+		for (int i = 0; i < 2; i++) {
+			bad += !Embed_rest(pic);
+			bad += BitmapData_getPixel32(pic, 1, 0) != (k ? px[1] : 0xff445566u);
+			bad += pic->gen != generation || pic->embedGen != generation || pic->away;
+		}
+		pic->gpu = NULL;
+		soon_file(name, NULL, 0);
+		if (Flash_fileReads != files) {
+			printf("cached %s restored with %u reads\n", name, (unsigned)(Flash_fileReads - files));
+			bad++;
+		}
 	}
 	printf("read %d ahead; files read to make those %u, a and d %u; pixels %d\n", reads, (unsigned)made, (unsigned)later, right);
 	if (bad || reads != 3 || made != 0 || later != 2 || !right) { /* (d: its header, then its pixels) */

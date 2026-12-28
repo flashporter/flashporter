@@ -22,6 +22,8 @@ bool aheadRunning(void);
 void aheadWant(const char *path, int prio);
 /* it has been read */
 bool aheadReady(const char *path);
+/* Transfer a ready file directly to the image queue without waiting. */
+bool aheadOffer(const char *path, const char *name);
 /* ready, failed or not queued any more (false while queued or loading): Embed_readAhead waits for this */
 bool aheadSettled(const char *path);
 /* the first n bytes of one that is ready; it stays */

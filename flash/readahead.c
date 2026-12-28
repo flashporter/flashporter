@@ -316,6 +316,28 @@ void aheadWant(const char *path, int prio)
 	lockGive(&lock);
 }
 
+extern bool Embed_accept(const char *name, void *data, size_t bytes);
+bool aheadOffer(const char *path, const char *name)
+{
+	if (!started) {
+		return false;
+	}
+	lockTake(&lock);
+	Slot *s = find(path);
+	/* No allocation or I/O while the worker is locked. On rejection the
+	   original file stays ready for the normal stream decoder. */
+	bool ok = s && s->state == READY && Embed_accept(name, s->data, s->size);
+	if (ok) {
+		held -= s->size;
+		s->data = NULL;
+		s->size = 0;
+		s->state = FREE;
+		hits++;
+	}
+	lockGive(&lock);
+	return ok;
+}
+
 bool aheadReady(const char *path)
 {
 	if (!started || path == NULL) {
@@ -481,6 +503,7 @@ void aheadInit(void) {}
 void aheadExit(void) {}
 bool aheadRunning(void) { return false; }
 void aheadWant(const char *path, int prio) { (void)path, (void)prio; }
+bool aheadOffer(const char *path, const char *name) { (void)path, (void)name; return false; }
 bool aheadReady(const char *path) { (void)path; return false; }
 bool aheadSettled(const char *path) { (void)path; return true; }
 bool aheadPeek(const char *path, void *to, size_t n) { (void)path, (void)to, (void)n; return false; }
