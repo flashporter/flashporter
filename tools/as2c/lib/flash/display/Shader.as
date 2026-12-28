@@ -1,6 +1,4 @@
-// flash.display.Shader: a Pixel Bender program. ADAPTATION: there is no Pixel Bender on the console:
-// the byte code is kept, `data` holds the inputs and parameters the program sets, and nothing runs it
-// (ShaderFilter leaves the picture as it is, ShaderJob does nothing).
+// flash.display.Shader: a Pixel Bender program (.pbj bytecode + ShaderData parameters/inputs).
 package flash.display
 {
 	import flash.utils.ByteArray;
@@ -15,6 +13,11 @@ package flash.display
 		{
 			data = new ShaderData(code);
 			_byteCode = code;
+		}
+
+		public function get byteCode():ByteArray
+		{
+			return _byteCode;
 		}
 
 		public function set byteCode(code:ByteArray):void

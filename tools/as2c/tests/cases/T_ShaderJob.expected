@@ -1,0 +1,6 @@
+aot true 1 0 0 -1 16.5 31.5 18 33 -1
+interp false true
+linear 16 0 5 10 15
+bitmap true ff3232cc 80e05020
+filter 4 ff3232cc 80e05020 ff000000
+filter_aot true 204000 204080

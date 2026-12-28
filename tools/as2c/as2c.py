@@ -475,8 +475,50 @@ def main():
     header += em.emit_interface_checks()
     refl, no_thunk = emit_reflect(em)
     (out / "reflect.c").write_text("\n".join(refl) + "\n", encoding="utf-8", newline="\n")
+    # AOT-compile any embedded Pixel Bender (.pbj) bytecode assets into pbj_aot.c
+    import pbj2c
+    pbj_entries = []
+    pbj_seen_paths = set()
+    for ci in sorted(w.classes.values(), key=lambda c: c.name):
+        if ci.engine or ci.file is None:
+            continue
+        embed_sources = []
+        for m in ci.members.values():
+            if m.kind == "field" and m.embed:
+                embed_sources.append(m.embed[0])
+        for mt in (getattr(ci.node, "meta", None) or ()):
+            if mt.name == "Embed" and mt.args.get("source"):
+                embed_sources.append(mt.args["source"])
+        for raw_src in embed_sources:
+            if not raw_src:
+                continue
+            if raw_src.startswith(("/", "\\")):
+                rel_p = em.real_case(raw_src.lstrip("/\\"))
+                cand = src / rel_p
+            else:
+                base_dir = pathlib.Path(ci.file.path).parent
+                cand = (base_dir / raw_src).resolve()
+                if not cand.is_file():
+                    rel_p = em.embed_path(ci, raw_src)
+                    cand = src / rel_p
+            try:
+                key = str(cand.resolve())
+            except OSError:
+                continue
+            if key in pbj_seen_paths or not cand.is_file():
+                continue
+            pbj_seen_paths.add(key)
+            try:
+                data = cand.read_bytes()
+            except OSError:
+                continue
+            if pbj2c.is_pbj(data):
+                pbj_entries.append((data, em.embed_path(ci, raw_src)))
+    pbj_c = pbj2c.emit_aot_c(pbj_entries) if pbj_entries else None
+    if pbj_c is not None:
+        (out / "pbj_aot.c").write_text(pbj_c, encoding="utf-8", newline="\n")
     names = sorted(ci.name for ci in w.classes.values() if not ci.engine and not ci.interface)
-    (out / "classes.c").write_text("\n".join(emit_class_table(em, names)) + "\n", encoding="utf-8", newline="\n")
+    (out / "classes.c").write_text("\n".join(emit_class_table(em, names, has_pbj_aot=(pbj_c is not None))) + "\n", encoding="utf-8", newline="\n")
     header += ["", "#endif"]
     (out / "gen.h").write_text("\n".join(header) + "\n", encoding="utf-8", newline="\n")
 

@@ -1044,6 +1044,7 @@ TR_GAME_H = """/* written by tools/port.py: a game translated with its own Flixe
 #include "flash/flash.h"
 #include "flash/text.h"
 #include "flash/stage3d.h"
+#include "flash/pbj.h"
 #include "flash/filters.h"
 #include "flash/sound_backend.h"
 #include "gen/gen.h"

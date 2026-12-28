@@ -3,7 +3,7 @@
 
     python tools/as2c/tests/run_tests.py --all      all tests (an explicit choice is required)
     python tools/as2c/tests/run_tests.py T_Arrays   only these
-    python tools/as2c/tests/run_tests.py @avm1      every C check whose name begins so, in a minute (after each engine edit: a check
+    python tools/as2c/tests/run_tests.py --check avm1   every C check whose name begins so, in a minute (after each engine edit: a check
                                                     picked by hand misses the one that broke, 2026-12-25)
     python tools/as2c/tests/run_tests.py --changed  what the changes since the last full run that passed can reach
                                                     (pick_tests.py; the full run stays the last step of a series)
@@ -241,7 +241,7 @@ def translate():
     report = (gen / "gen_report.txt").read_text(encoding="utf-8")
     (WORK / "game" / "game.h").write_text(
         "/* as2c tests */\n#ifndef GAME_H\n#define GAME_H\n#include \"../as3/as3rt.h\"\n#include \"../as3/avm1.h\"\n#include \"../flash/flash.h\"\n"
-        "#include \"../flash/text.h\"\n#include \"../flash/stage3d.h\"\n#include \"../flash/filters.h\"\n#include \"../flash/sound_backend.h\"\n"
+        "#include \"../flash/text.h\"\n#include \"../flash/stage3d.h\"\n#include \"../flash/pbj.h\"\n#include \"../flash/filters.h\"\n#include \"../flash/sound_backend.h\"\n"
         "#include \"gen/gen.h\"\n#endif\n", encoding="utf-8")
     return report
 
@@ -1850,7 +1850,7 @@ def only_check():
         return ["as2c --only T_Arrays failed: " + (r.stderr or r.stdout)[-400:]]
     (d / "game.h").write_text(
         "#ifndef GAME_H\n#define GAME_H\n#include \"../as3/as3rt.h\"\n#include \"../flash/flash.h\"\n"
-        "#include \"../flash/text.h\"\n#include \"../flash/stage3d.h\"\n#include \"../flash/filters.h\"\n#include \"../flash/sound_backend.h\"\n"
+        "#include \"../flash/text.h\"\n#include \"../flash/stage3d.h\"\n#include \"../flash/pbj.h\"\n#include \"../flash/filters.h\"\n#include \"../flash/sound_backend.h\"\n"
         "#include \"gen/gen.h\"\n#endif\n", encoding="utf-8")
     gen_h = (d / "gen" / "gen.h").read_text(encoding="utf-8")
     init = "T_Arrays_static_init(); " if "void T_Arrays_static_init(void);" in gen_h else ""

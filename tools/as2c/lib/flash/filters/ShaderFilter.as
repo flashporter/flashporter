@@ -1,9 +1,10 @@
-// flash.filters.ShaderFilter: a filter made by a Pixel Bender Shader. ADAPTATION: no Pixel Bender on the
-// console (flash.display.Shader): the picture is left as it is.
+// flash.filters.ShaderFilter: applies a Pixel Bender Shader to a BitmapData via the engine's
+// PBJ runtime / AOT-compiled C kernels (flash/pbj.c, tools/as2c/pbj2c.py).
 package flash.filters
 {
 	import flash.display.BitmapData;
 	import flash.display.Shader;
+	import flash.display.ShaderJobNative;
 	import flash.geom.Point;
 	import flash.geom.Rectangle;
 
@@ -22,12 +23,38 @@ package flash.filters
 
 		override public function clone():BitmapFilter
 		{
-			return new ShaderFilter(shader);
+			var f:ShaderFilter = new ShaderFilter(shader);
+			f.leftExtension = leftExtension;
+			f.topExtension = topExtension;
+			f.rightExtension = rightExtension;
+			f.bottomExtension = bottomExtension;
+			return f;
+		}
+
+		override public function padX():int
+		{
+			var m:int = leftExtension > rightExtension ? leftExtension : rightExtension;
+			return m > 0 ? (m < REACH_MOST ? m : REACH_MOST) : 0;
+		}
+
+		override public function padY():int
+		{
+			var m:int = topExtension > bottomExtension ? topExtension : bottomExtension;
+			return m > 0 ? (m < REACH_MOST ? m : REACH_MOST) : 0;
 		}
 
 		override public function applyTo(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point):void
 		{
-			target.copyPixels(source, sourceRect, destPoint, null, null, false);
+			if (target == null || source == null || sourceRect == null || destPoint == null)
+				return;
+			if (shader == null || shader.byteCode == null)
+			{
+				copyUnfiltered(target, source, sourceRect, destPoint);
+				return;
+			}
+			ShaderJobNative.runFilter(shader.byteCode, shader.data, target, source,
+				int(sourceRect.x), int(sourceRect.y), int(sourceRect.width), int(sourceRect.height),
+				int(destPoint.x), int(destPoint.y));
 		}
 	}
 }

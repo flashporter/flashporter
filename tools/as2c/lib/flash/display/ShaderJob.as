@@ -1,7 +1,8 @@
-// flash.display.ShaderJob: runs a Shader over data. ADAPTATION: no Pixel Bender (see Shader): start()
-// does nothing but report the job as done (ShaderEvent.COMPLETE is not sent).
+// flash.display.ShaderJob: runs a Pixel Bender Shader over a Vector.<Number>, ByteArray, or BitmapData
+// via the engine's PBJ runtime / AOT-compiled C kernels (flash/pbj.c, tools/as2c/pbj2c.py).
 package flash.display
 {
+	import flash.events.Event;
 	import flash.events.EventDispatcher;
 
 	public class ShaderJob extends EventDispatcher
@@ -22,7 +23,16 @@ package flash.display
 
 		public function start(waitForCompletion:Boolean = false):void
 		{
+			progress = 0;
+			if (shader != null && shader.byteCode != null && target != null)
+			{
+				ShaderJobNative.run(shader.byteCode, shader.data, target, width, height);
+			}
 			progress = 1;
+			if (!waitForCompletion)
+			{
+				dispatchEvent(new Event(Event.COMPLETE));
+			}
 		}
 
 		public function cancel():void
