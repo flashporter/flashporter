@@ -1,0 +1,19 @@
+.out outpos position
+.out outcol color
+
+.entry vmain
+.proc vmain
+	mov r0, c94.zzzz
+	rcp r1.x, r0.xxxx
+	rsq r1.y, r1.xxxx
+	lg2 r1.z, r1.xxxx
+	ex2 r1.w, r1.zzzz
+	flr r2, r1
+	sge r3, c94.yyyy, r0
+	slt r4, c94.xxxx, r0
+	mova a0.x, c94.xxxx
+	mov r2, c0[a0.x]
+	mov outpos, v0
+	mov outcol, r2
+	end
+.end
