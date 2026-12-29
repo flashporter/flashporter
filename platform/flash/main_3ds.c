@@ -1707,7 +1707,7 @@ int main(void)
 					memset(Gpu_shapesLeft, 0, sizeof Gpu_shapesLeft);
 				}
 				if (Gpu3ds_notDrawn > 0) {
-					fprintf(rlog, "   pictures not drawn for want of memory: %lu in %d frames; %s\n", (unsigned long)Gpu3ds_notDrawn, STAT_FRAMES, Gpu3ds_fullText);
+					fprintf(rlog, "   pictures not drawn for want of memory: %lu in %lu frames; %s\n", (unsigned long)Gpu3ds_notDrawn, (unsigned long)STAT_FRAMES, Gpu3ds_fullText);
 				}
 				Gpu3ds_notDrawn = 0;
 				Gpu3ds_fullText[0] = '\0';
