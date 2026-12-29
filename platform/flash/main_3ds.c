@@ -1038,7 +1038,14 @@ int main(void)
 	}
 	pixel_begin();
 	aheadInit(); /* the workers read the pictures a SWF's timeline tells ahead (flash/readahead.c) */
-	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
+	/* Stage3D multi-pass / instanced scenes (e.g. PerelithKnightMD2, Sponza) can exceed the 256 KB
+	 * default command buffer and stall ARM11 in mid-frame queue restarts; size proportionally to linear heap. */
+	{
+		size_t cmdBufSize = linearSpaceFree() > 16u * 1024u * 1024u
+			? (C3D_DEFAULT_CMDBUF_SIZE * 4u)
+			: (C3D_DEFAULT_CMDBUF_SIZE * 2u);
+		C3D_Init(cmdBufSize);
+	}
 	C2D_Init(GPU3DS_MAX_OBJECTS);
 	C2D_Prepare();
 	C3D_RenderTarget *top = screen_new(GFX_TOP, GFX_LEFT);

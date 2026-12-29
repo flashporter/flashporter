@@ -4919,6 +4919,7 @@ static bool play_early(void)
 }
 
 static void s3d_pica_hw_init(void);
+static void s3d_prepare_targets(void);
 static void s3d_replay_frame(void);
 static void s3d_composite_to_scene(int eye);
 static bool s3dHasFrame;
@@ -5551,6 +5552,7 @@ void Gpu3ds_prepare(void)
 	/* render targets are deleted only here, outside a frame: C3D_RenderTargetDelete inside one is a
 	   panic (svcBreak in citro3d's renderqueue.c; Mode in Azahar, 2026-11-27) */
 	free_retired_targets();
+	s3d_prepare_targets();
 	if (Gpu3ds_wantLower && lower.target == NULL && Gpu3ds_vramRoom(target_bytes(320, 240, false))) {
 		target_make(&lower, 320, 240, false);
 	}
