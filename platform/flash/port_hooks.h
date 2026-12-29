@@ -128,6 +128,10 @@ const StereoField *Port_stage3dShape(void); /* (the platform's) */
    wanted (from PortHooks_drawBottom); a frame without a call gives the mouse back to the stylus. A stylus on the stage
    comes first. */
 void PortHooks_pointer(Number x, Number y, bool down);
+/* Continuous analog mouse-drag driven by a stick (sx, sy in -1..1, y up): starts a drag at the centre of
+   [minX..maxX, minY..maxY], advances by (sx, -sy) * speed each frame, and seamlessly releases and re-anchors
+   at the centre near the bounds so 360-degree camera orbit never hits an edge. Yields automatically to stylus touch. */
+void PortHooks_dragStick(Number sx, Number sy, Number speed, Number minX, Number minY, Number maxX, Number maxY);
 /* the Circle Pad's position in this frame: x to the right, y up, each -1..1 (a recorded play keeps it: script.h stick).
    Its four directions are buttons too (CPAD_*, port.json keys); this is for a game that wants how far it is pushed */
 void PortHooks_circle(Number *x, Number *y);

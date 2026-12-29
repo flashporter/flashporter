@@ -2098,6 +2098,66 @@ bool PortHooks_stylus(int *x, int *y)
 	return stylusDown;
 }
 
+static bool stickDragging, stickReanchor;
+static Number stickX, stickY;
+static uint32_t stickLastFrame;
+
+void PortHooks_dragStick(Number sx, Number sy, Number speed, Number minX, Number minY, Number maxX, Number maxY)
+{
+	if (PortHooks_frame <= 1u || PortHooks_frame < stickLastFrame) {
+		stickDragging = false;
+		stickReanchor = false;
+	}
+	stickLastFrame = PortHooks_frame;
+	if (stylusDown) {
+		if (stickDragging) {
+			PortHooks_pointer(stickX, stickY, false);
+			stickDragging = false;
+		}
+		stickReanchor = false;
+		return;
+	}
+	Number mag2 = sx * sx + sy * sy;
+	bool active = mag2 > 0.0225; /* deadzone radius 0.15 */
+	Number cx = (minX + maxX) * 0.5;
+	Number cy = (minY + maxY) * 0.5;
+	if (!active) {
+		if (stickDragging) {
+			PortHooks_pointer(stickX, stickY, false);
+			stickDragging = false;
+		}
+		stickReanchor = false;
+		return;
+	}
+	if (stickReanchor || !stickDragging) {
+		stickX = cx;
+		stickY = cy;
+		PortHooks_pointer(stickX, stickY, true);
+		stickDragging = true;
+		stickReanchor = false;
+		return;
+	}
+	Number nx = stickX + sx * speed;
+	Number ny = stickY - sy * speed;
+	Number padX = (maxX - minX) * 0.08;
+	Number padY = (maxY - minY) * 0.08;
+	if (padX < 12.0) {
+		padX = 12.0;
+	}
+	if (padY < 12.0) {
+		padY = 12.0;
+	}
+	if (nx < minX + padX || nx > maxX - padX || ny < minY + padY || ny > maxY - padY) {
+		PortHooks_pointer(stickX, stickY, false);
+		stickDragging = false;
+		stickReanchor = true;
+		return;
+	}
+	stickX = nx;
+	stickY = ny;
+	PortHooks_pointer(stickX, stickY, true);
+}
+
 bool PortHooks_touchArea(int x, int y, int w, int h, const char *label)
 {
 	if (areaCount >= MAX_AREAS || label == NULL || strlen(label) >= sizeof areas[0].label) {
