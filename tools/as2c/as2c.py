@@ -492,15 +492,37 @@ def main():
         for raw_src in embed_sources:
             if not raw_src:
                 continue
+            cand = None
             if raw_src.startswith(("/", "\\")):
-                rel_p = em.real_case(raw_src.lstrip("/\\"))
-                cand = src / rel_p
+                stripped = raw_src.lstrip("/\\")
+                rel_p = em.real_case(stripped)
+                c0 = src / rel_p
+                if c0.is_file():
+                    cand = c0
+                else:
+                    for lib_dir in libraries:
+                        lc = (lib_dir / stripped).resolve()
+                        if lc.is_file():
+                            cand = lc
+                            break
             else:
                 base_dir = pathlib.Path(ci.file.path).parent
-                cand = (base_dir / raw_src).resolve()
-                if not cand.is_file():
+                c0 = (base_dir / raw_src).resolve()
+                if c0.is_file():
+                    cand = c0
+                else:
                     rel_p = em.embed_path(ci, raw_src)
-                    cand = src / rel_p
+                    c1 = src / rel_p
+                    if c1.is_file():
+                        cand = c1
+                    else:
+                        for lib_dir in libraries:
+                            lc = (lib_dir / rel_p).resolve()
+                            if lc.is_file():
+                                cand = lc
+                                break
+            if cand is None:
+                continue
             try:
                 key = str(cand.resolve())
             except OSError:
