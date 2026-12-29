@@ -219,6 +219,82 @@ static bool noise_again(BitmapData *self, const NoiseAsked *asked)
 	return true;
 }
 
+typedef struct {
+	BitmapData *self;
+	const Turbulence *T;
+	const TurbAxis *cols;
+	size_t columns;
+	uint32_t numOctaves;
+	double fy;
+	int64_t tileH;
+	bool stitch, fractalNoise, grayScale;
+	int channels[4];
+	int32_t first, step;
+	const Point *offsets;
+	uint32_t offsetCount;
+} PerlinRowsJob;
+
+static void perlin_rows(void *ctx, int32_t y0, int32_t y1)
+{
+	const PerlinRowsJob *j = (const PerlinRowsJob *)ctx;
+	BitmapData *self = j->self;
+	const Turbulence *T = j->T;
+	const TurbAxis *cols = j->cols;
+	const size_t columns = j->columns;
+	const uint32_t numOctaves = j->numOctaves;
+	const bool stitch = j->stitch, fractalNoise = j->fractalNoise, grayScale = j->grayScale;
+	const int32_t first = j->first, step = j->step;
+	double *sum = malloc(columns * sizeof *sum + 1);
+	uint8_t *line = malloc(columns * 4 + 1);
+	if (sum == NULL || line == NULL) {
+		free(sum);
+		free(line);
+		return;
+	}
+	TurbAxis rows[32];
+	for (int32_t y = y0; y < y1; y++) {
+		for (uint32_t o = 0; o < numOctaves; o++) {
+			double v = (y + (o < j->offsetCount ? j->offsets[o].y : 0)) * j->fy * (double)(1ull << o);
+			int64_t span = j->tileH * ((int64_t)1 << o);
+			rows[o] = stitch && j->tileH > 0 ? turb_axis_stitch(T, v, false, PerlinN + span, span) : turb_axis(T, v, false);
+		}
+		const TurbAxis *col = cols;
+		if (numOctaves == 1 && grayScale && !fractalNoise && !j->channels[3] && step > 1) {
+			uint32_t *out = self->pixels + (size_t)y * self->width;
+			for (int32_t x = first; x < self->width; x += step, col++) {
+				double value = fabs(turb_noise2(T, 0, col, rows)) * 255;
+				uint32_t grey = value > 255 ? 255 : (uint32_t)(value + 0.5);
+				out[x] = 0xFF000000u | (grey * 0x010101u);
+			}
+			continue;
+		}
+		const uint8_t *made[4] = {NULL, NULL, NULL, NULL};
+		int chan = 0;
+		for (int c = 0; c < 4; c++) {
+			if (grayScale ? c != 0 && c != 3 : !j->channels[c]) {
+				continue;
+			}
+			if (c == 3 && (!j->channels[3] || !self->transparent)) {
+				continue;
+			}
+			turb_row(T, chan, cols, columns, numOctaves, rows, fractalNoise, sum, line + (size_t)c * columns);
+			made[c] = line + (size_t)c * columns;
+			chan++;
+		}
+		if (grayScale) {
+			made[1] = made[2] = made[0];
+		}
+		uint32_t *out = self->pixels + (size_t)y * (size_t)self->width;
+		size_t k = 0;
+		for (int32_t x = first; x < self->width; x += step, k++) {
+			out[x] = (made[3] != NULL ? (uint32_t)made[3][k] << 24 : 0xFF000000u) | (made[0] != NULL ? (uint32_t)made[0][k] << 16 : 0) |
+				(made[1] != NULL ? (uint32_t)made[1][k] << 8 : 0) | (made[2] != NULL ? made[2][k] : 0);
+		}
+	}
+	free(sum);
+	free(line);
+}
+
 void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32_t numOctaves, int32_t randomSeed,
 	bool stitch, bool fractalNoise, uint32_t channelOptions, bool grayScale, const Point *offsets, uint32_t offsetCount)
 {
@@ -287,13 +363,8 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 		numOctaves = 8;
 	}
 	size_t columns = (size_t)((self->width - first + step - 1) / step);
-	TurbAxis *cols = malloc(sizeof(TurbAxis) * (columns * numOctaves + 1)), rows[32];
-	double *sum = malloc(columns * sizeof *sum + 1);
-	uint8_t *line = malloc(columns * 4 + 1); /* a row of each channel */
-	if (cols == NULL || sum == NULL || line == NULL) {
-		free(cols);
-		free(sum);
-		free(line);
+	TurbAxis *cols = malloc(sizeof(TurbAxis) * (columns * numOctaves + 1));
+	if (cols == NULL) {
 		return;
 	}
 	for (uint32_t o = 0; o < numOctaves; o++) {
@@ -306,51 +377,15 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 				: turb_axis(&T, v, true);
 		}
 	}
-	for (int32_t y = 0; y < self->height; y++) {
-		for (uint32_t o = 0; o < numOctaves; o++) {
-			double v = (y + (o < offsetCount ? offsets[o].y : 0)) * fy * (double)(1ull << o);
-			int64_t span = tileH * ((int64_t)1 << o);
-			rows[o] = stitch && tileH > 0 ? turb_axis_stitch(&T, v, false, PerlinN + span, span) : turb_axis(&T, v, false);
-		}
-		const TurbAxis *col = cols;
-		/* A one-octave grey map without an alpha channel has one result per sample.
-		   Preserve the dense path's double arithmetic and truncation. */
-		if (numOctaves == 1 && grayScale && !fractalNoise && !channels[3] && step > 1) {
-			uint32_t *out = self->pixels + (size_t)y * self->width;
-			for (int32_t x = first; x < self->width; x += step, col++) {
-				double value = fabs(turb_noise2(&T, 0, col, rows)) * 255;
-				uint32_t grey = value > 255 ? 255 : (uint32_t)(value + 0.5);
-				out[x] = 0xFF000000u | (grey * 0x010101u);
-			}
-			continue;
-		}
-		const uint8_t *made[4] = {NULL, NULL, NULL, NULL};
-		/* Flash numbers the noise channels in the order the selected channels are visited: a bitmap with
-		   only green selected uses channel 0's gradients, not channel 1's */
-		int chan = 0;
-		for (int c = 0; c < 4; c++) {
-			if (grayScale ? c != 0 && c != 3 : !channels[c]) {
-				continue;
-			}
-			if (c == 3 && (!channels[3] || !self->transparent)) {
-				continue;
-			}
-			turb_row(&T, chan, cols, columns, numOctaves, rows, fractalNoise, sum, line + (size_t)c * columns);
-			made[c] = line + (size_t)c * columns;
-			chan++;
-		}
-		if (grayScale) {
-			made[1] = made[2] = made[0];
-		}
-		uint32_t *out = self->pixels + (size_t)y * (size_t)self->width;
-		size_t k = 0;
-		for (int32_t x = first; x < self->width; x += step, k++) {
-			out[x] = (made[3] != NULL ? (uint32_t)made[3][k] << 24 : 0xFF000000u) | (made[0] != NULL ? (uint32_t)made[0][k] << 16 : 0) |
-				(made[1] != NULL ? (uint32_t)made[1][k] << 8 : 0) | (made[2] != NULL ? made[2][k] : 0);
-		}
+	PerlinRowsJob job = {
+		self, &T, cols, columns, numOctaves, fy, tileH, stitch, fractalNoise, grayScale,
+		{channels[0], channels[1], channels[2], channels[3]}, first, step, offsets, offsetCount
+	};
+	if (FlashParallel_split != NULL && self->height >= 32 && (size_t)columns * (size_t)self->height >= 32768) {
+		FlashParallel_split(perlin_rows, &job, self->height);
+	} else {
+		perlin_rows(&job, 0, self->height);
 	}
-	free(sum);
-	free(line);
 	free(cols);
 	if (keeps) {
 		lastNoise.cell = as3_gc_alloc(sizeof(void *), AS3_GC_WEAK);
@@ -652,17 +687,22 @@ static inline int filt_bitlen32(uint32_t x)
 	if (x >= 2u) { x >>= 1; b += 1; }
 	return b;
 }
-static inline uint32_t filt_recip32(uint32_t d)
+static inline void filt_prepare_recip(void)
 {
-	if (d <= 1) {
-		return 0xFFFFFFFFu;
-	}
 	if (!filt_recip_ready) {
 		for (uint32_t i = 128; i < 256; i++) {
 			filt_recip_seed[i] = (uint32_t)(0x80000000ull / ((uint64_t)(i << 8) + 128u));
 		}
 		filt_recip_ready = true;
 	}
+}
+
+static inline uint32_t filt_recip32(uint32_t d)
+{
+	if (d <= 1) {
+		return 0xFFFFFFFFu;
+	}
+	filt_prepare_recip();
 	int b = filt_bitlen32(d);
 	if (b > 15) {
 		return 0xFFFFFFFFu / d;
@@ -1368,22 +1408,24 @@ static void shadow_plane_give(ShadowPlane *p)
 	FlashWork_give(&p->a);
 }
 
-static uint8_t *shadow_plane(ShadowPlane *p, const BitmapData *source, int32_t sx0, int32_t sy0, int32_t w, int32_t h, int32_t ox, int32_t oy,
-	bool inner, BlurBox bx, BlurBox by, int32_t passes)
+/* Build the entire mask before the first blur. Workers only read settled
+   source pixels. No bitmap calls, allocation or publication on the worker. */
+typedef struct {
+	const BitmapData *source;
+	uint8_t *mask;
+	int32_t left, top, width, height, ox, oy;
+	bool inner;
+} ShadowAlpha;
+
+static void shadow_alpha_rows(void *ctx, int32_t from, int32_t to)
 {
-	*p = (ShadowPlane){{NULL, false}};
-	size_t n = (size_t)w * (size_t)h;
-	uint8_t *shA;
-	if (n <= SHADOW_SCRATCH_PIXELS) {
-		shA = shadow_scratch;
-	} else {
-		shA = FlashWork_take(&p->a, n);
-		if (shA == NULL) {
-			return NULL;
-		}
-	}
+	const ShadowAlpha *job = ctx;
+	const BitmapData *source = job->source;
+	uint8_t *shA = job->mask;
+	const int32_t sx0 = job->left, sy0 = job->top, w = job->width, h = job->height, ox = job->ox, oy = job->oy;
+	const bool inner = job->inner;
 	/* the alpha plane (inverted for an inner shadow), shifted by ox / oy, directly from the source */
-	for (int32_t y = 0; y < h; y++) {
+	for (int32_t y = from; y < to; y++) {
 		int32_t py = y - oy;
 		uint8_t *shRow = shA + (size_t)y * (size_t)w;
 		if (py < 0 || py >= h) {
@@ -1407,6 +1449,28 @@ static uint8_t *shadow_plane(ShadowPlane *p, const BitmapData *source, int32_t s
 			}
 			shRow[x] = inner ? (uint8_t)(255u - a) : (uint8_t)a;
 		}
+	}
+}
+
+static uint8_t *shadow_plane(ShadowPlane *p, const BitmapData *source, int32_t sx0, int32_t sy0, int32_t w, int32_t h, int32_t ox, int32_t oy,
+	bool inner, BlurBox bx, BlurBox by, int32_t passes)
+{
+	*p = (ShadowPlane){{NULL, false}};
+	size_t n = (size_t)w * (size_t)h;
+	uint8_t *shA;
+	if (n <= SHADOW_SCRATCH_PIXELS) {
+		shA = shadow_scratch;
+	} else {
+		shA = FlashWork_take(&p->a, n);
+		if (shA == NULL) {
+			return NULL;
+		}
+	}
+	ShadowAlpha alphaJob = {source, shA, sx0, sy0, w, h, ox, oy, inner};
+	if (FlashParallel_split && n >= 32768 && h > 1) {
+		FlashParallel_split(shadow_alpha_rows, &alphaJob, h);
+	} else {
+		shadow_alpha_rows(&alphaJob, 0, h);
 	}
 	if (!blur_by_rows(shA, sizeof *shA, w, h, bx, by, passes)) {
 		for (int32_t pass = 0; pass < passes; pass++) {
@@ -1459,6 +1523,97 @@ static inline uint32_t shadow_pixel(uint32_t s, uint32_t sa, uint32_t rgb, bool 
 		return s;
 	}
 	return filter_over(s, (sa << 24) | rgb);
+}
+
+typedef struct {
+	BitmapData *target;
+	const BitmapData *source;
+	const uint8_t *mask, *lut;
+	const uint32_t *copy;
+	int32_t sx0, sy0, dx0, dy0, width;
+	uint32_t rgb;
+	bool inner, knockout, hideObject, identity;
+} ShadowBlend;
+
+static void shadow_blend_rows(void *ctx, int32_t from, int32_t to)
+{
+	const ShadowBlend *job = ctx;
+	BitmapData *target = job->target;
+	const BitmapData *source = job->source;
+	const uint8_t *cur = job->mask, *lut = job->lut;
+	const uint32_t *srcCopy = job->copy;
+	const int32_t sx0 = job->sx0, sy0 = job->sy0, dx0 = job->dx0, dy0 = job->dy0, w = job->width;
+	const uint32_t rgb = job->rgb;
+	const bool inner = job->inner, knockout = job->knockout, hideObject = job->hideObject, identity = job->identity;
+	for (int32_t y = from; y < to; y++) {
+		int32_t ty = dy0 + y;
+		if (ty < 0 || ty >= target->height) {
+			continue;
+		}
+		uint32_t *outRow = target->pixels + (size_t)ty * (size_t)target->width;
+		const uint8_t *shRow = cur + (size_t)y * (size_t)w;
+		const uint32_t *copyRow = srcCopy != NULL ? srcCopy + (size_t)y * (size_t)w : NULL;
+		int32_t sy = sy0 + y;
+		const uint32_t *srcRow = NULL;
+		if (copyRow == NULL && sy >= 0 && sy < source->height) {
+			srcRow = source->pixels + (size_t)sy * (size_t)source->width;
+		}
+		for (int32_t x = 0; x < w; x++) {
+			int32_t tx = dx0 + x;
+			if (tx < 0 || tx >= target->width) {
+				continue;
+			}
+			uint32_t s;
+			if (copyRow != NULL) {
+				s = copyRow[x];
+			} else {
+				int32_t sx = sx0 + x;
+				s = (srcRow != NULL && sx >= 0 && sx < source->width) ? srcRow[sx] : 0;
+			}
+			uint32_t al = s >> 24;
+			uint32_t res;
+			if (!inner && !knockout && !hideObject) {
+				if (al == 255 && identity) {
+					continue; /* the shadow goes under an opaque source: nothing changes */
+				}
+				uint32_t sa = lut[shRow[x]];
+				if (al == 0) {
+					res = (sa << 24) | rgb;
+				} else if (sa == 0 || al == 255) {
+					res = s;
+				} else {
+					res = filter_over(s, (sa << 24) | rgb);
+				}
+			} else if (inner && !knockout) {
+				if (target->transparent && al == 0 && identity) {
+					continue; /* the inner shadow is drawn inside the source only: transparent stays */
+				}
+				uint32_t sa = lut[shRow[x]];
+				uint32_t ia = (sa * al) / 255u;
+				if (ia == 0) {
+					res = s;
+				} else if (ia == 255) {
+					res = (255u << 24) | rgb;
+				} else if (al == 255) {
+					uint32_t inv = 255u - sa;
+					uint32_t r = (((rgb >> 16) & 255u) * sa + ((s >> 16) & 255u) * inv + 127u) / 255u;
+					uint32_t g = (((rgb >> 8) & 255u) * sa + ((s >> 8) & 255u) * inv + 127u) / 255u;
+					uint32_t b = ((rgb & 255u) * sa + (s & 255u) * inv + 127u) / 255u;
+					res = 0xFF000000u | (r << 16) | (g << 8) | b;
+				} else {
+					res = filter_over((ia << 24) | rgb, s);
+				}
+			} else {
+				res = shadow_pixel(s, lut[shRow[x]], rgb, inner, knockout, hideObject);
+			}
+			if (!target->transparent) {
+				res |= 0xFF000000u;
+			}
+			if (!identity || res != s) {
+				outRow[tx] = res;
+			}
+		}
+	}
 }
 
 void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle sourceRect, Point destPoint,
@@ -1655,74 +1810,14 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 		FlashWork_give(&copyWork);
 		return;
 	}
-	for (int32_t y = 0; y < h; y++) {
-		int32_t ty = dy0 + y;
-		if (ty < 0 || ty >= target->height) {
-			continue;
-		}
-		uint32_t *outRow = target->pixels + (size_t)ty * (size_t)target->width;
-		const uint8_t *shRow = cur + (size_t)y * (size_t)w;
-		const uint32_t *copyRow = srcCopy != NULL ? srcCopy + (size_t)y * (size_t)w : NULL;
-		int32_t sy = sy0 + y;
-		const uint32_t *srcRow = NULL;
-		if (copyRow == NULL && sy >= 0 && sy < source->height) {
-			srcRow = source->pixels + (size_t)sy * (size_t)source->width;
-		}
-		for (int32_t x = 0; x < w; x++) {
-			int32_t tx = dx0 + x;
-			if (tx < 0 || tx >= target->width) {
-				continue;
-			}
-			uint32_t s;
-			if (copyRow != NULL) {
-				s = copyRow[x];
-			} else {
-				int32_t sx = sx0 + x;
-				s = (srcRow != NULL && sx >= 0 && sx < source->width) ? srcRow[sx] : 0;
-			}
-			uint32_t al = s >> 24;
-			uint32_t res;
-			if (!inner && !knockout && !hideObject) {
-				if (al == 255 && identity) {
-					continue; /* the shadow goes under an opaque source: nothing changes */
-				}
-				uint32_t sa = lut[shRow[x]];
-				if (al == 0) {
-					res = (sa << 24) | rgb;
-				} else if (sa == 0 || al == 255) {
-					res = s;
-				} else {
-					res = filter_over(s, (sa << 24) | rgb);
-				}
-			} else if (inner && !knockout) {
-				if (target->transparent && al == 0 && identity) {
-					continue; /* the inner shadow is drawn inside the source only: transparent stays */
-				}
-				uint32_t sa = lut[shRow[x]];
-				uint32_t ia = (sa * al) / 255u;
-				if (ia == 0) {
-					res = s;
-				} else if (ia == 255) {
-					res = (255u << 24) | rgb;
-				} else if (al == 255) {
-					uint32_t inv = 255u - sa;
-					uint32_t r = (((rgb >> 16) & 255u) * sa + ((s >> 16) & 255u) * inv + 127u) / 255u;
-					uint32_t g = (((rgb >> 8) & 255u) * sa + ((s >> 8) & 255u) * inv + 127u) / 255u;
-					uint32_t b = ((rgb & 255u) * sa + (s & 255u) * inv + 127u) / 255u;
-					res = 0xFF000000u | (r << 16) | (g << 8) | b;
-				} else {
-					res = filter_over((ia << 24) | rgb, s);
-				}
-			} else {
-				res = shadow_pixel(s, lut[shRow[x]], rgb, inner, knockout, hideObject);
-			}
-			if (!target->transparent) {
-				res |= 0xFF000000u;
-			}
-			if (!identity || res != s) {
-				outRow[tx] = res;
-			}
-		}
+	ShadowBlend blend = {target, source, cur, lut, srcCopy, sx0, sy0, dx0, dy0, w, rgb, inner, knockout, hideObject, identity};
+	/* Only an exact in-place mapping or a detached input copy proves that
+	   writing the lower half cannot affect reads in the upper half. */
+	if (FlashParallel_split && (identity || srcCopy != NULL) && n >= 32768 && h > 1) {
+		filt_prepare_recip(); /* both threads must see a read-only table */
+		FlashParallel_split(shadow_blend_rows, &blend, h);
+	} else {
+		shadow_blend_rows(&blend, 0, h);
 	}
 	FlashWork_give(&copyWork);
 	shadow_plane_give(&plane);

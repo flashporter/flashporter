@@ -126,6 +126,110 @@ static int check_transition_tiles(int argc, char **argv)
 	return 0;
 }
 
+/* Compare against a scalar quarter-step matrix, including shifted self
+   copies. Oversized rectangles may split only the rows that can be written. */
+static int transition_matrix_rows;
+static void transition_matrix_split(void (*fn)(void *, int32_t, int32_t), void *ctx, int32_t rows)
+{
+	transition_matrix_rows += rows;
+	transition_reverse(fn, ctx, rows);
+}
+
+static int check_transition_matrix(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 97, H = 59 };
+	static uint32_t before[W * H], want[W * H];
+	Number m[20] = {1, -.5, .25, .5, -30, 0, .5, .5, 0, 20, -.25, 0, 1, 0, -1, .25, 0, 0, .75, 4};
+	for (int k = 0; k < 8; k++) {
+		bool transparent = !(k & 1);
+		BitmapData *src = BitmapData_new(W, H, transparent, 0);
+		BitmapData *dst = k & 2 ? src : BitmapData_new(W, H, transparent, 0);
+		BitmapData_pixelsNow(src);
+		BitmapData_pixelsNow(dst);
+		for (int i = 0; i < W * H; i++) {
+			uint32_t p = i % 29 < 19 ? 0x00113344u : (i + 1u) * 0xBCD3137u;
+			before[i] = src->pixels[i] = transparent ? p : p | 0xFF000000u;
+			want[i] = dst->pixels[i] = src == dst ? before[i] : 0xFF101211u;
+		}
+		int x = k & 4 ? -9 : 2, y = k & 4 ? 6 : -3;
+		int dx = k == 7 ? 3 * W : k & 1 ? x : -4, dy = k & 1 ? y : 4;
+		int rows = 0;
+		for (int j = 0; j < 2 * H; j++) {
+			bool seen = false;
+			for (int i = 0; i < W + 7; i++) {
+				if ((unsigned)(i+x) >= W || (unsigned)(i+dx) >= W ||
+					(unsigned)(j+y) >= H || (unsigned)(j+dy) >= H) {
+					continue;
+				}
+				seen = true;
+				uint32_t p = before[(j+y) * W + i+x];
+				int c[4] = {(p >> 16) & 255, (p >> 8) & 255, p & 255, p >> 24};
+				uint32_t out = 0;
+				for (int r = 0; r < 4; r++) {
+					Number v = m[5*r+4];
+					for (int t = 0; t < 4; t++) {
+						v += m[5*r+t] * c[t];
+					}
+					uint32_t value = v < 0 ? 0 : v >= 255 ? 255 : (uint32_t)(v + .5);
+					out |= value << (r == 3 ? 24 : 16 - 8*r);
+				}
+				want[(j+dy) * W + i+dx] = transparent ? out : out | 0xFF000000u;
+			}
+			rows += seen;
+		}
+		transition_matrix_rows = 0;
+		FlashParallel_split = transition_matrix_split;
+		BitmapData_applyColorMatrixFilter(dst, src, Rectangle_new(x, y, W+7, 2*H), Point_new(dx, dy), m);
+		FlashParallel_split = NULL;
+		int different = memcmp(dst->pixels, want, sizeof want) != 0;
+		if (different || transition_matrix_rows != rows) {
+			printf("matrix %d mismatch %d dispatched %d expected %d\n", k, different, transition_matrix_rows, rows);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* The blur already splits. The shifted alpha and final in-place blend must
+   also use disjoint rows, even without a blur or with clipped input. */
+static int check_transition_shadow(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 305, H = 243 };
+	BitmapData *ref = BitmapData_new(W, H, true, 0);
+	BitmapData *pic = BitmapData_new(W, H, true, 0);
+	BitmapData_pixelsNow(ref);
+	BitmapData_pixelsNow(pic);
+	for (int k = 0; k < 8; k++) {
+		for (int i = 0; i < W * H; i++) {
+			uint32_t value = i % 5 == 0 ? 0 : i % 3 == 0 ? 0xFF221100u : (i + 1u) * 0x157CA799u;
+			ref->pixels[i] = pic->pixels[i] = value;
+		}
+		transition_jobs = 0;
+		int left = k & 1 ? -17 : 3, top = k & 2 ? 5 : -6;
+		Rectangle rect = Rectangle_new(left, top, W, H);
+		for (int split = 0; split < 2; split++) {
+			BitmapData *p = split ? pic : ref;
+			FlashParallel_split = split ? transition_reverse : NULL;
+			FilterNative_shadow(p, p, rect, Point_new(left, top), 0x661133, 0.87, k & 4 ? 16.7 : 0,
+				k & 4 ? 8 : 0, 1.25, 3, k == 6 ? 350 : k & 1 ? -9 : 1, -2, k & 1, k & 2, k & 4);
+			FlashParallel_split = NULL;
+		}
+		if (transition_jobs < (k & 4 ? 5 : 2) || memcmp(ref->pixels, pic->pixels, W * H * 4)) {
+			printf("shadow %d jobs %d mismatch %d\n", k, transition_jobs, memcmp(ref->pixels, pic->pixels, W * H * 4) != 0);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* The lower half writes first, including the row just below the join.
    No output from it may enter the other half's source window. */
 static int check_transition_pixels(int argc, char **argv)
