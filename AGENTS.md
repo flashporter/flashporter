@@ -171,10 +171,26 @@ A check you did not do is a check you must not claim. Go from cheap to expensive
    Tell the user each block left with its size [measured] and its cause; `FLASH_BITMAPS=1` with `run` lists the live
    bitmaps by size at the end.
 
-**6.3 The real 3DS**: only a person can do it. Ask the user; give them the `.3dsx`/`.cia` from `release/` and tell
-them what to look at. Their logs come back as `runtime.log` and `plays/` from the card (`plays.py --sd E:\`).
-What they report can be kept with the exact file it was about: `python tools/build_evidence.py --game ../<name>
-record --where 3ds --result pass|fail --by <who> --note "..."` (`show` lists what the current build was tried on).
+**6.3 The real 3DS**:
+- **Wi-Fi Dev Loop (`tools/devloop.py` + `tools/devloop_run.py`, adapted from KClough/devloop-3ds):** When the user has
+  `/3ds/devloop.3dsx` open on their real 3DS (same Wi-Fi network), any agent can test on real hardware automatically:
+  1. Check connectivity first: `python tools/devloop.py ping` (if unpaired, ask the user for the console's IP and
+     pairing code and run `python tools/devloop.py pair <ip> <code>`; never commit or log the IP/code).
+  2. Run a scripted hardware test: `python tools/devloop_run.py --game ../<name> --frames 180` (or `--script FILE`,
+     `--manual`, `--wait 240`, `--clean-remote`). It compiles ONLY `platform/flash/main_3ds.c` with `-DDEVLOOP` into
+     `build/translated/3ds/<name>-devloop.3dsx` (NEVER touching `release/<name>.3dsx`), sends it to
+     `/3ds/<name>-devloop.3dsx`, runs it, auto-exits after `freeze N` back to `/3ds/devloop.3dsx`, and fetches
+     `runtime.log`, `stderr.txt`, `screen_top.bmp`, `screen_bottom.bmp` (plus `crash.txt` + `addr2line` on crash).
+  3. Watchdog (`platform/3ds/devloop_watchdog.h`): if a `-DDEVLOOP` test build freezes or crashes, it writes
+     `/3ds/devloop.froze` + `crash.txt` and restarts the console. If `play` reports `FROZE`/`CRASHED` or times out,
+     do NOT blindly retry — ask the user to reopen Dev Loop, fetch `/3ds/devloop.froze` and `runtime.log`/`crash.txt`,
+     remove `/3ds/devloop.froze` after reading, and fix the cause first.
+  4. Never ship `-DDEVLOOP` in `release/` builds, never delete `/3ds/devloop.3dsx`, `/3ds/devloop.key`, or
+     `/3ds/devloop.ids`, and never run two `devloop` sessions concurrently.
+- **Manual SD card / evidence:** When Dev Loop is not open, give the user the `.3dsx`/`.cia` from `release/` and tell
+  them what to look at; their logs come back as `runtime.log` and `plays/` from the card (`plays.py --sd E:\`).
+  What was tested on hardware can be recorded with: `python tools/build_evidence.py --game ../<name>
+  record --where 3ds --result pass|fail --by <who> --note "..."` (`show` lists what the current build was tried on).
 
 ## 7. How to write tests
 
@@ -290,6 +306,8 @@ python tools/braces.py [--fix]                        braces in C
 python tools/runtime_log.py summary|compare LOG [LOG2]  a 3DS runtime.log by state; two runs by the same frames
 python tools/pictures/picture_sheets.py ../<name>     a game's pictures on sheets, to look for words in them
 python tools/pictures/click_play.py ../<name> OUT 640:360,205 ...  a PC run with presses at stage places, its pictures on sheets
+python tools/devloop.py ping|pair|put|get|rm|run|play|allow|install  Wi-Fi Dev Loop receiver on a real 3DS
+python tools/devloop_run.py --game ../<name> [--frames N|--script F|--manual] [--clean-remote]  -DDEVLOOP build + real 3DS test + logs & screens
 ```
 
 `--mode translated` is accepted everywhere and is the only mode. Heavy runs (all_games, Azahar) take long: one at

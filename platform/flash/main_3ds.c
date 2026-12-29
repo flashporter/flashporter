@@ -40,6 +40,13 @@
 #include "../3ds/asynclog.h"
 #include "../3ds/plays.h"
 #include "../common/playlog.h"
+#ifdef DEVLOOP
+#include "../3ds/devloop_return.h"
+#include "../3ds/devloop_watchdog.h"
+#ifndef DEVLOOP_WATCHDOG_SEC
+#define DEVLOOP_WATCHDOG_SEC 60
+#endif
+#endif
 
 typedef struct {
 	u64 total, peak;
@@ -155,6 +162,9 @@ static struct {
 static void pixel_worker(void *unused)
 {
 	(void)unused;
+#ifdef DEVLOOP
+	devloop_thread("pixels");
+#endif
 	for (;;) {
 		LightEvent_Wait(&pixels.start);
 		if (!pixels.fn) {
@@ -258,6 +268,9 @@ static void save_wake(void)
 static void saves_main(void *arg)
 {
 	(void)arg;
+#ifdef DEVLOOP
+	devloop_thread("saves");
+#endif
 	for (;;) {
 		LightEvent_Wait(&saveWake);
 		NativeFile_settle();
@@ -715,7 +728,9 @@ static uint32_t read_buttons(void)
 /* a crash (data abort, prefetch abort, undefined instruction) is written to runtime.log with the
    program counter and the return address: arm-none-eabi-addr2line -f -e build/translated/3ds/<name>.elf
    <pc> <lr> names the function. The handler runs on its own stack (a stack overflow is one cause). */
+#ifndef DEVLOOP
 static AS3_PLAIN u8 crashStack[16 * 1024] __attribute__((aligned(8)));
+#endif
 
 /* crash.txt, opened at the start through the FS service itself: the handler writes there first. Its
    fprintf / fclose of runtime.log go through newlib, which may be what broke: Snailiad's crash
@@ -773,6 +788,17 @@ static void crash_file_write(ERRF_ExceptionInfo *e, CpuRegisters *r)
 	crashFile = 0;
 }
 
+#ifdef DEVLOOP
+static void devloop_save_log(void)
+{
+	if (devloop_dog.crashed) {
+		crash_file_write(&devloop_dog.crash.data.excep, &devloop_dog.crash.data.regs);
+	}
+	PlayLog_flush();
+	AsyncLog_crash();
+	saves_crash();
+}
+#else
 static void on_crash(ERRF_ExceptionInfo *e, CpuRegisters *r)
 {
 	crash_file_write(e, r);
@@ -786,6 +812,7 @@ static void on_crash(ERRF_ExceptionInfo *e, CpuRegisters *r)
 	saves_crash();
 	svcExitProcess();
 }
+#endif
 
 static uint32_t dumpEvery, dumpFrom, dumpTo = 0xffffffffu;
 static uint32_t gpuDumpAt; /* autotest "gpu_dump N": the recorded commands of game frame N into runtime.log */
@@ -1029,6 +1056,9 @@ int main(void)
 	NeverFull_hold(vram_a_align);
 	gfxInitDefault();
 	osSetSpeedupEnable(true); /* New 3DS: 804 MHz + L2 cache */
+#ifdef DEVLOOP
+	devloop_return();
+#endif
 	mkdir("sdmc:/3ds", 0777);
 	mkdir(PORT_DATA_ROOT, 0777);
 	if (R_FAILED(romfsInit())) {
@@ -1120,7 +1150,11 @@ int main(void)
 		}
 	}
 	crash_file_open();
+#ifdef DEVLOOP
+	devloop_watchdog(Flash_game.title, DEVLOOP_WATCHDOG_SEC, devloop_save_log);
+#else
 	threadOnException(on_crash, crashStack + sizeof crashStack, WRITE_DATA_TO_HANDLER_STACK);
+#endif
 	as3_gc_report = note;
 	Flash_noteHook = note;
 	bool isNew3ds = false;
@@ -1210,6 +1244,9 @@ int main(void)
 			awayLogPending = true; /* logged with the next frame's clock */
 		}
 		AsyncLog_alive(frames);
+#ifdef DEVLOOP
+		devloop_alive();
+#endif
 		if (dumpPendingSet) {
 			u64 dumpStart = osGetTime();
 			gspWaitForVBlank();
@@ -1858,11 +1895,24 @@ int main(void)
 			dumpEvery = 0;
 		}
 		if (frozen && ++frozenFrames == 4) {
+#ifdef DEVLOOP
+			devloop_alive();
+#endif
 			Screen3ds_dump(GFX_TOP, GFX_LEFT, PORT_DATA_ROOT "/screen_top.bmp");
+#ifdef DEVLOOP
+			devloop_alive();
+#endif
 			if (Port_stereo) {
 				Screen3ds_dump(GFX_TOP, GFX_RIGHT, PORT_DATA_ROOT "/screen_top_right.bmp");
+#ifdef DEVLOOP
+				devloop_alive();
+#endif
 			}
 			Screen3ds_dump(GFX_BOTTOM, GFX_LEFT, PORT_DATA_ROOT "/screen_bottom.bmp");
+#ifdef DEVLOOP
+			devloop_alive();
+#endif
+#if !defined(DEVLOOP) || defined(DEVLOOP_CENSUS)
 			{
 				/* what the heap is made of at that frame (as3.h as3_gc_census), 32-bit sizes */
 				FILE *cf = fopen(PORT_DATA_ROOT "/census.txt", "w");
@@ -1874,15 +1924,21 @@ int main(void)
 					fclose(cf);
 				}
 			}
+#endif
 			if (rlog) {
 				if (Script_checks > 0) { /* (before the line the PC tools wait for) */
 					fprintf(rlog, "replay: %lu of %lu checks different\n", (unsigned long)Script_differs, (unsigned long)Script_checks);
 				}
 				pace_report(rlog, &pace, frames);
+#if !defined(DEVLOOP) || defined(DEVLOOP_CENSUS)
 				as3_gc_big_holders(UINT32_MAX); /* whose the large blocks are */
+#endif
 				fprintf(rlog, "FROZEN at frame %lu (screens written)\n", (unsigned long)frames);
 				fflush(rlog);
 			}
+#ifdef DEVLOOP
+			break;
+#endif
 		}
 	}
 
