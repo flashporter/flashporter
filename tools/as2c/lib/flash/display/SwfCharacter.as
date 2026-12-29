@@ -257,6 +257,34 @@ package flash.display
 			}
 		}
 
+		// The exact clipped grid is known at draw time. Reorder only existing
+		// requests and leave the first cold tile for the caller. Bound both
+		// the scan and the number of path strings created on a busy frame.
+		public function promoteVisible(left:int, right:int, top:int, bottom:int, cols:int):int
+		{
+			var count:int = 0, visited:int = 0;
+			var first:Boolean = true;
+			var prefix:String = null;
+			for (var y:int = top; y <= bottom; y++) {
+				for (var x:int = left; x <= right; x++) {
+					if (++visited > 24 || count >= 6)
+						return count;
+					var cell:int = y * cols + x;
+					if (!away(cell) || (regions != null && int(regions[cell * 2 + 1]) == 0))
+						continue;
+					if (first) {
+						first = false;
+						continue;
+					}
+					if (prefix == null)
+						prefix = files() + "_";
+					NativePicture.promote(prefix + cell);
+					count++;
+				}
+			}
+			return count;
+		}
+
 		private static function placed(places:Array, likely:Boolean):void
 		{
 			for (var i:int = 0; i < places.length; i++) {

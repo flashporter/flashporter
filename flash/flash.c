@@ -2654,12 +2654,20 @@ static bool embed_size_ok(uint32_t w, uint32_t h)
    worker thread: nothing of the collector, nothing shared. The same block back: not deflated, or not enough memory */
 uint8_t *Embed_unpackFile(uint8_t *file, size_t *size, void *work)
 {
+	EmbedUnpack info;
+	return Embed_unpackWith(file, size, work, malloc, &info);
+}
+
+uint8_t *Embed_unpackWith(uint8_t *file, size_t *size, void *work, void *(*take)(size_t), EmbedUnpack *info)
+{
+	*info = (EmbedUnpack){UNPACK_INVALID, 0};
 	uint32_t head[3], sizes[2];
 	if (*size < sizeof head) {
 		return file;
 	}
 	memcpy(head, file, sizeof head);
 	if ((head[0] & EMBED_DEFLATE) == 0) {
+		info->reason = UNPACK_PLAIN;
 		return file;
 	}
 	size_t at = 8;
@@ -2670,14 +2678,21 @@ uint8_t *Embed_unpackFile(uint8_t *file, size_t *size, void *work)
 		return file;
 	}
 	memcpy(sizes, file + at, sizeof sizes);
-	if (sizes[0] > *size - at - sizeof sizes || sizes[1] > ((size_t)1 << 21)) {
+	if (sizes[0] > *size - at - sizeof sizes) {
 		return file;
 	}
-	uint8_t *out = malloc(at + sizes[1]);
+	if (sizes[1] > ((size_t)1 << 21)) {
+		info->reason = UNPACK_LIMIT;
+		return file;
+	}
+	info->wanted = at + sizes[1];
+	uint8_t *out = take(info->wanted);
 	if (out == NULL) {
+		info->reason = UNPACK_NO_ROOM;
 		return file;
 	}
 	if (!as3_inflate_apart(work, file + at + sizeof sizes, sizes[0], out + at, sizes[1])) {
+		info->reason = UNPACK_DECODE;
 		free(out);
 		return file;
 	}
@@ -2685,6 +2700,7 @@ uint8_t *Embed_unpackFile(uint8_t *file, size_t *size, void *work)
 	head[0] &= ~EMBED_DEFLATE;
 	memcpy(out, head, sizeof head[0]);
 	free(file);
+	info->reason = UNPACK_DONE;
 	*size = at + sizes[1];
 	return out;
 }
@@ -2884,22 +2900,27 @@ void Flash_fileDone(uint64_t since)
 	Flash_fileReads++;
 }
 
-static bool embed_read_file(const char *embedName, EmbedImage *e, uint32_t *(*pixelsFor)(EmbedImage *, void *), void *arg);
-static bool embed_read(const char *embedName, EmbedImage *e, uint32_t *(*pixelsFor)(EmbedImage *, void *), void *arg)
+static bool embed_read_file(const char *embedName, EmbedImage *e, uint32_t *(*pixelsFor)(EmbedImage *, void *), void *arg, bool readyOnly);
+static bool embed_read_mode(const char *embedName, EmbedImage *e, uint32_t *(*pixelsFor)(EmbedImage *, void *), void *arg, bool readyOnly)
 {
 	uint64_t t0 = Flash_fileClock();
 	e->reading++;
-	bool ok = embed_read_file(embedName, e, pixelsFor, arg);
+	bool ok = embed_read_file(embedName, e, pixelsFor, arg, readyOnly);
 	e->reading--;
 	Flash_fileDone(t0);
 	return ok;
+}
+
+static bool embed_read(const char *embedName, EmbedImage *e, uint32_t *(*pixelsFor)(EmbedImage *, void *), void *arg)
+{
+	return embed_read_mode(embedName, e, pixelsFor, arg, false);
 }
 
 /* A picture's file is opened to see what kind it is, and often again at once to read it that way: the second time takes the file
    the first one left (on the console each opening costs a millisecond, and what was read ahead is there only once) */
 static FILE *embedLeft;
 static char embedLeftPath[512];
-static FILE *embed_open(const char *path)
+static FILE *embed_open(const char *path, bool readyOnly)
 {
 	FILE *f = embedLeft;
 	embedLeft = NULL;
@@ -2910,7 +2931,7 @@ static FILE *embed_open(const char *path)
 		}
 		aheadClose(f);
 	}
-	return aheadOpen(path);
+	return readyOnly ? aheadOpenReady(path) : aheadOpen(path);
 }
 static void embed_leave(FILE *f, const char *path)
 {
@@ -2920,11 +2941,14 @@ static void embed_leave(FILE *f, const char *path)
 
 /* opens the file and reads the size into e; px != NULL: also the pixels (n = width * height of them) */
 static bool embed_read_body(FILE *f, const char *path, const uint32_t header[2], EmbedImage *e, uint32_t *(*pixelsFor)(EmbedImage *, void *), void *arg);
-static bool embed_read_file(const char *embedName, EmbedImage *e, uint32_t *(*pixelsFor)(EmbedImage *, void *), void *arg)
+static bool embed_read_file(const char *embedName, EmbedImage *e, uint32_t *(*pixelsFor)(EmbedImage *, void *), void *arg, bool readyOnly)
 {
 	char path[512];
 	as3_embed_path(path, sizeof path, embedName, ".argb");
-	FILE *f = embed_open(path);
+	FILE *f = embed_open(path, readyOnly);
+	if (readyOnly && f == NULL) {
+		return false; /* a lost prediction is not evidence of a missing asset */
+	}
 	uint32_t header[2] = {0, 0};
 	if (f == NULL || fread(header, sizeof header, 1, f) != 1) {
 		if (f == NULL) {
@@ -3077,19 +3101,24 @@ static uint32_t *pixels_cache(EmbedImage *e, void *arg)
 /* reads a palette image's packed block ([colours][the colours][a byte a pixel], flash.h) into `into` (bytes
    of it), or into a malloc block when into == NULL; e gets its size. Only a cold draw supplies raw, to
    take a non-palette picture immediately when there is no space in the image cache. */
-static uint32_t *embed_read_packed_file(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes, BitmapData **raw);
-static uint32_t *embed_read_packed(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes, BitmapData **raw)
+static uint32_t *embed_read_packed_file(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes, BitmapData **raw, bool readyOnly);
+static uint32_t *embed_read_packed_mode(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes, BitmapData **raw, bool readyOnly)
 {
 	uint64_t t0 = Flash_fileClock();
-	uint32_t *block = embed_read_packed_file(embedName, e, into, intoBytes, raw);
+	uint32_t *block = embed_read_packed_file(embedName, e, into, intoBytes, raw, readyOnly);
 	Flash_fileDone(t0);
 	return block;
 }
-static uint32_t *embed_read_packed_file(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes, BitmapData **raw)
+static uint32_t *embed_read_packed(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes, BitmapData **raw)
+{
+	return embed_read_packed_mode(embedName, e, into, intoBytes, raw, false);
+}
+
+static uint32_t *embed_read_packed_file(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes, BitmapData **raw, bool readyOnly)
 {
 	char path[512];
 	as3_embed_path(path, sizeof path, embedName, ".argb");
-	FILE *f = embed_open(path);
+	FILE *f = embed_open(path, readyOnly);
 	uint32_t header[3] = {0, 0, 0};
 	if (f == NULL || fread(header, sizeof(uint32_t), 2, f) != 2) {
 		if (f != NULL) {
@@ -3478,6 +3507,24 @@ void Embed_ahead(const char *embedName)
 	}
 }
 
+bool NativePicture_visibleAhead(void)
+{
+#ifdef PORT_VISIBLE_AHEAD
+	return aheadRunning();
+#else
+	return false;
+#endif
+}
+
+void NativePicture_promote(const char *name)
+{
+	if (NativePicture_visibleAhead()) {
+		char path[512];
+		as3_embed_path(path, sizeof path, name, ".argb");
+		aheadPromote(path);
+	}
+}
+
 void Embed_now(const char *embedName)
 {
 	if (!aheadRunning()) {
@@ -3529,6 +3576,16 @@ void Embed_soon(const char *embedName, bool likely)
 	/* A squeeze disables long-lived copies. Short-lived timeline requests
 	   can still be queued: soon_read checks headroom before loading. */
 	EmbedImage *e = !BitmapData_packing || (embedCacheOff && as3_gc_free_kb == NULL) ? NULL : embed_entry(embedName);
+	if (e != NULL && e->soon == SOON_ASKED && e->likely && likely) {
+		/* A second clip still wants this prediction. Its original age is stale. */
+		for (int i = soonCount - 1; i >= 0 && soonList[i]->likely; i--) {
+			if (soonList[i] == e) {
+				soonSince[i] = Gpu_frameNo;
+				break;
+			}
+		}
+		return;
+	}
 	if (e != NULL && e->soon != 0 && e->likely && !likely) { /* it comes now */
 		int i = soon_likely(), k = i;
 		while (soonList[k] != e) {
@@ -3543,8 +3600,17 @@ void Embed_soon(const char *embedName, bool likely)
 		(as3_gc_enabled && embed_live(e) != NULL)) {
 		return;
 	}
-	if (!likely && soonCount == SOON) {
-		soon_expire(64);
+	if (soonCount == SOON) {
+		/* Reclaim only abandoned, unread guesses here. Ready data still
+		   belongs to its consumer. The worker has its own expiry policy. */
+		for (int k = soonCount - 1; k >= 0 && soonList[k]->likely; k--) {
+			if (soonList[k]->soon == SOON_ASKED && Gpu_frameNo - soonSince[k] > 64) {
+				soon_drop(k);
+			}
+		}
+		if (!likely) {
+			soon_expire(64);
+		}
 	}
 	int i = likely ? soonCount : soon_likely();
 	if (soonCount == SOON) {
@@ -3635,9 +3701,9 @@ static bool soon_read(bool readyOnly)
 		}
 		as3_gc_squeeze_hook = embed_cache_drop;
 		if (word & EMBED_PALETTE) {
-			e->packed = embed_read_packed(e->name, e, NULL, 0, NULL);
+			e->packed = embed_read_packed_mode(e->name, e, NULL, 0, NULL, aheadRunning());
 		} else if (word != 0) {
-			embed_read(e->name, e, pixels_soon, NULL);
+			embed_read_mode(e->name, e, pixels_soon, NULL, aheadRunning());
 		}
 		if (next >= soonCount || soonList[next] != e) {
 			return true; /* memory ran out: the list went (embed_cache_drop); what was read is kept as any other */
@@ -3650,6 +3716,14 @@ static bool soon_read(bool readyOnly)
 	}
 	soon_drop(next);
 	return true;
+}
+
+/* A ready raw stream is consumable once. Check the half-cache bound
+   after reading its header without opening it again for the pixels. */
+static uint32_t *pixels_idle(EmbedImage *e, void *arg)
+{
+	size_t bytes = (size_t)e->width * e->height * sizeof(uint32_t);
+	return embedCacheBytes + bytes <= Embed_cacheBytes / 2 ? pixels_cache(e, arg) : NULL;
 }
 
 bool Embed_readAhead(void)
@@ -3677,17 +3751,21 @@ bool Embed_readAhead(void)
 		if (e == NULL || e->missing || e->pixels != NULL || e->packed != NULL) {
 			continue;
 		}
-		if (aheadRunning()) { /* the workers read it: leave it for a frame when it is ready */
+		const bool readyOnly = aheadRunning();
+		if (readyOnly) { /* the workers read it: leave it for a frame when it is ready */
 			char path[512];
 			as3_embed_path(path, sizeof path, name, ".argb");
 			if (!aheadSettled(path)) {
 				aheadNext--;
 				return false;
 			}
+			if (!aheadReady(path)) {
+				return false; /* expired, refused or failed. Demand can retry. */
+			}
 		}
 		/* as Embed_bitmapData keeps it: a palette image packed, another one as its pixels */
 		if (BitmapData_packing && !(e->sized && !e->palette)) {
-			uint32_t *fresh = embed_read_packed(name, e, NULL, 0, NULL);
+			uint32_t *fresh = embed_read_packed_mode(name, e, NULL, 0, NULL, readyOnly);
 			if (fresh != NULL) {
 				if (e->packedBytes <= EMBED_CACHE_ONE && embedCacheBytes + e->packedBytes <= Embed_cacheBytes / 2) {
 					as3_gc_squeeze_hook = embed_cache_drop;
@@ -3703,11 +3781,14 @@ bool Embed_readAhead(void)
 			}
 		}
 		if (!e->sized) {
+			if (readyOnly) {
+				return embed_read_mode(name, e, pixels_idle, NULL, true);
+			}
 			embed_read(name, e, NULL, NULL);
 		}
 		if (e->sized && !e->missing && (size_t)e->width * e->height * 4u <= EMBED_CACHE_ONE &&
 			embedCacheBytes + (size_t)e->width * e->height * 4u <= Embed_cacheBytes / 2) {
-			embed_read(name, e, pixels_cache, NULL);
+			embed_read_mode(name, e, pixels_cache, NULL, readyOnly);
 		}
 		return true;
 	}

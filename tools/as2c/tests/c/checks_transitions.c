@@ -24,6 +24,25 @@ static int check_transition_grid(int argc, char **argv)
 	return 0;
 }
 
+/* Only the bounded visible tile range may be promoted. Never enqueue
+   an extra read for the first page, which the caller is about to consume. */
+static int check_transition_visible(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	SwfCharacter *c = SwfCharacter_new();
+	c->kind = 5;
+	c->id = 415;
+	c->width = 1152;
+	c->height = 774;
+	if (SwfCharacter_promoteVisible(c, 1, 3, 0, 1, 5) != 5 ||
+		SwfCharacter_promoteVisible(c, 1, 1, 1, 1, 5) != 0 ||
+		SwfCharacter_promoteVisible(c, 0, 4, 0, 3, 5) != 6) {
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
 static int transition_jobs;
 static void transition_reverse(void (*fn)(void *, int32_t, int32_t), void *ctx, int32_t rows)
 {

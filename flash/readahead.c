@@ -41,6 +41,7 @@ typedef struct {
 	char path[PATH_LEN];
 	State state;
 	bool cancel;   /* let go while a thread was reading it */
+	bool visible;
 	int prio;
 	unsigned order; /* when it was first wanted */
 	unsigned seen;  /* the frame it was last wanted */
@@ -104,7 +105,8 @@ static Slot *nextJob(void)
 	for (int i = 0; i < SLOTS; i++) {
 		Slot *s = &slots[i];
 		if (s->state == QUEUED && (best == NULL || s->prio < best->prio ||
-			(s->prio == best->prio && (s->prio == LOAD_FRAME ? s->order > best->order : s->order < best->order)))) {
+			(s->prio == best->prio && (s->visible != best->visible ? s->visible :
+				s->prio == LOAD_FRAME ? s->order > best->order : s->order < best->order)))) {
 			best = s;
 		}
 	}
@@ -278,15 +280,18 @@ void aheadWant(const char *path, int prio)
 	Slot *s = find(path);
 	if (s == NULL) {
 		/* a free slot, or else the one that has waited longest unwanted */
-		for (int i = 0; i < SLOTS && s == NULL; i++) {
-			if (slots[i].state == FREE) {
-				s = &slots[i];
-			}
-		}
-		for (int i = 0; i < SLOTS && s == NULL; i++) {
+		unsigned oldest = 0;
+		for (int i = 0; i < SLOTS; i++) {
 			Slot *o = &slots[i];
-			if (o->state != LOADING && o->seen != frameNo && (s == NULL || o->seen < s->seen)) {
+			if (o->state == FREE) {
 				s = o;
+				break;
+			}
+			/* Do not stop at the first stale slot. Unsigned age also handles wrap. */
+			unsigned age = frameNo - o->seen;
+			if (o->state != LOADING && age > oldest) {
+				s = o;
+				oldest = age;
 			}
 		}
 		if (s != NULL && s->state != FREE) {
@@ -295,6 +300,7 @@ void aheadWant(const char *path, int prio)
 		if (s != NULL && s->state == FREE) {
 			strcpy(s->path, path);
 			s->state = QUEUED;
+			s->visible = false;
 			s->cancel = false;
 			s->prio = prio;
 			s->order = orderNo++;
@@ -314,6 +320,21 @@ void aheadWant(const char *path, int prio)
 		}
 	}
 	lockGive(&lock);
+}
+
+bool aheadPromote(const char *path)
+{
+	if (!started || path == NULL) {
+		return false;
+	}
+	lockTake(&lock);
+	Slot *s = find(path);
+	bool queued = s && s->state == QUEUED && s->prio == LOAD_FRAME && s->seen == frameNo;
+	if (queued && !s->visible) {
+		s->visible = true;
+	}
+	lockGive(&lock);
+	return queued;
 }
 
 extern bool Embed_accept(const char *name, void *data, size_t bytes);
@@ -377,7 +398,7 @@ bool aheadPeek(const char *path, void *to, size_t n)
 	return ready;
 }
 
-bool aheadTake(const char *path, void **data, size_t *size)
+static bool takeFile(const char *path, void **data, size_t *size, bool readyOnly)
 {
 	if (!started || path == NULL) {
 		return false;
@@ -385,6 +406,12 @@ bool aheadTake(const char *path, void **data, size_t *size)
 	for (;;) {
 		lockTake(&lock);
 		Slot *s = find(path);
+		/* Test and transfer under the same lock. A speculative probe must
+		   leave an in-flight, queued or failed request to its owner. */
+		if (readyOnly && (s == NULL || s->state != READY)) {
+			lockGive(&lock);
+			return false;
+		}
 		if (s != NULL && s->state == LOADING && !s->cancel) {
 			lockGive(&lock);
 			nap();
@@ -410,6 +437,11 @@ bool aheadTake(const char *path, void **data, size_t *size)
 	}
 }
 
+bool aheadTake(const char *path, void **data, size_t *size)
+{
+	return takeFile(path, data, size, false);
+}
+
 void aheadTick(void)
 {
 	if (!started) {
@@ -419,6 +451,7 @@ void aheadTick(void)
 	frameNo++;
 	for (int i = 0; i < SLOTS; i++) {
 		Slot *s = &slots[i];
+		s->visible = false;
 		if (s->state != FREE && frameNo - s->seen > KEEP_FRAMES) {
 			letGo(s);
 		}
@@ -448,11 +481,11 @@ static struct {
 	void *data;
 } open_[OPEN];
 
-FILE *aheadOpen(const char *path)
+static FILE *openFile(const char *path, bool readyOnly)
 {
 	void *data = NULL;
 	size_t size = 0;
-	if (path != NULL && aheadTake(path, &data, &size)) {
+	if (path != NULL && takeFile(path, &data, &size, readyOnly)) {
 		FILE *f = NULL;
 		for (int i = 0; i < OPEN && f == NULL; i++) {
 			if (open_[i].f == NULL && (f = fmemopen(data, size, "rb")) != NULL) {
@@ -465,12 +498,25 @@ FILE *aheadOpen(const char *path)
 		}
 		free(data);
 	}
+	if (readyOnly) {
+		return NULL;
+	}
 	FILE *f = path != NULL ? fopen(path, "rb") : NULL;
 	if (f != NULL) {
 		/* the C library asks the system for 1 KB at a time, and each question costs as much as some KB more do */
 		setvbuf(f, NULL, _IOFBF, 32768);
 	}
 	return f;
+}
+
+FILE *aheadOpen(const char *path)
+{
+	return openFile(path, false);
+}
+
+FILE *aheadOpenReady(const char *path)
+{
+	return openFile(path, true);
 }
 
 void aheadClose(FILE *f)
@@ -502,6 +548,7 @@ void aheadStats(int *h, int *m, size_t *b)
 void aheadInit(void) {}
 void aheadExit(void) {}
 bool aheadRunning(void) { return false; }
+bool aheadPromote(const char *path) { (void)path; return false; }
 void aheadWant(const char *path, int prio) { (void)path, (void)prio; }
 bool aheadOffer(const char *path, const char *name) { (void)path, (void)name; return false; }
 bool aheadReady(const char *path) { (void)path; return false; }
@@ -510,7 +557,12 @@ bool aheadPeek(const char *path, void *to, size_t n) { (void)path, (void)to, (vo
 bool aheadTake(const char *path, void **data, size_t *size) { (void)path, (void)data, (void)size; return false; }
 void aheadTick(void) {}
 void aheadForget(void) {}
-FILE *aheadOpen(const char *path) { return path != NULL ? fopen(path, "rb") : NULL; }
+FILE *aheadOpenReady(const char *path) { (void)path; return NULL; }
+FILE *aheadOpen(const char *path)
+{
+	FILE *f = path != NULL ? fopen(path, "rb") : NULL;
+	return f;
+}
 void aheadClose(FILE *f) { if (f != NULL) { fclose(f); } }
 void aheadStats(int *h, int *m, size_t *b) { if (h) { *h = 0; } if (m) { *m = 0; } if (b) { *b = 0; } }
 

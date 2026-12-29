@@ -151,6 +151,8 @@ package flash.display
 				var colStart:int = (minX >> 8) << 8, colEnd:int = ((maxX - 1) >> 8) << 8;
 				var rowStart:int = (minY >> 8) << 8, rowEnd:int = ((maxY - 1) >> 8) << 8;
 				var cols:int = (grid.width + 255) >> 8;
+				if ((colEnd != colStart || rowEnd != rowStart) && NativePicture.visibleAhead())
+					grid.promoteVisible(colStart >> 8, colEnd >> 8, rowStart >> 8, rowEnd >> 8, cols);
 				for (var rowA:int = rowStart; rowA <= rowEnd; rowA += 256) {
 					var rowOff:int = (rowA >> 8) * cols;
 					for (var colA:int = colStart; colA <= colEnd; colA += 256) {

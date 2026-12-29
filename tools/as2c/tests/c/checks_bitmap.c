@@ -595,6 +595,56 @@ static int check_soon_expiry(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+/* An abandoned queue of speculative pages must not suppress every later
+   prediction. Do not consume a current request or its ready pixels. */
+static int check_soon_rollover(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	const uint32_t raw[] = {1, 1, 0xff5a4884u};
+	if (!soon_file("still_ready", raw, sizeof raw) || !soon_file("later_page", raw, sizeof raw) ||
+		!soon_file("renewed_guess", raw, sizeof raw) || !soon_file("age64", raw, sizeof raw)) {
+		return 1;
+	}
+	uint32_t saved = Gpu_frameNo;
+	Gpu_frameNo = UINT32_MAX - 50;
+	Embed_soon("still_ready", true);
+	Embed_readAhead();
+	Embed_soon("renewed_guess", true);
+	for (int i = 2; i < 191; i++) {
+		char name[48];
+		snprintf(name, sizeof name, "abandoned_page_%d", i);
+		Embed_soon(name, true);
+	}
+	Gpu_frameNo++;
+	Embed_soon("age64", true);
+	Gpu_frameNo += 64;
+	Embed_soon("renewed_guess", true);
+	Embed_soon("later_page", true);
+	Embed_readAhead();
+	Embed_readAhead();
+	Embed_readAhead();
+	uint32_t reads = Flash_fileReads;
+	BitmapData *a = Embed_bitmapData("still_ready");
+	BitmapData *b = Embed_bitmapData("later_page");
+	BitmapData *c = Embed_bitmapData("renewed_guess");
+	BitmapData *d = Embed_bitmapData("age64");
+	int failed = reads != Flash_fileReads || BitmapData_getPixel32(c, 0, 0) != raw[2] ||
+		BitmapData_getPixel32(d, 0, 0) != raw[2] || BitmapData_getPixel32(a, 0, 0) != raw[2] ||
+		BitmapData_getPixel32(b, 0, 0) != raw[2];
+	Gpu_frameNo = saved;
+	soon_file("still_ready", NULL, 0);
+	soon_file("later_page", NULL, 0);
+	soon_file("renewed_guess", NULL, 0);
+	soon_file("age64", NULL, 0);
+	if (failed) {
+		printf("stale speculation displaced a ready page or blocked new work\n");
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
 /* A byte limit below this picture makes a permanent copy impossible.
    Reading just the header a second time loses the worker's ready file. */
 static int check_embed_direct(int argc, char **argv)
@@ -623,6 +673,12 @@ static int check_embed_direct(int argc, char **argv)
 	return 0;
 }
 
+static void *no_unpack_room(size_t bytes)
+{
+	(void)bytes;
+	return NULL;
+}
+
 static int check_embed_soon(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -648,13 +704,20 @@ static int check_embed_soon(int argc, char **argv)
 	memcpy(copy, pal, 37);
 	size_t size = 37;
 	void *work = malloc(as3_inflate_work());
-	copy = Embed_unpackFile(copy, &size, work);
+	EmbedUnpack info;
+	uint8_t *refused = Embed_unpackWith(copy, &size, work, no_unpack_room, &info);
+	bad += refused != copy || size != 37 || memcmp(copy, pal, size) ||
+		info.reason != UNPACK_NO_ROOM || info.wanted != 24;
+	copy = Embed_unpackWith(copy, &size, work, malloc, &info);
+	bad += info.reason != UNPACK_DONE || info.wanted != 24;
+	bad += Embed_unpackWith(copy, &size, work, malloc, &info) != copy || info.reason != UNPACK_PLAIN;
 	bad += size != 24 || !soon_file(names[4], copy, size); /* (e: a as the worker thread leaves it) */
 	free(copy);
 	copy = malloc(30);
 	memcpy(copy, pal, 30);
 	size = 30;
-	uint8_t *same = Embed_unpackFile(copy, &size, work); /* cut short: as it was */
+	uint8_t *same = Embed_unpackWith(copy, &size, work, malloc, &info);
+	bad += info.reason != UNPACK_INVALID; /* cut short: as it was */
 	bad += same != copy || size != 30;
 	free(same), free(work);
 	printf("files: %d wrong\n", bad);
