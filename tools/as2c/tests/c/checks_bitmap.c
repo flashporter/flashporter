@@ -1778,6 +1778,88 @@ static int check_pack_in_vain(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+/* Waterlollies 7690: once the waiting allocation fits, leave the other sheets alone.
+   As in pack_urgent, the hook restores the heap for packed rows and the next retry. */
+static TEST_NOINLINE int fit_ask(void)
+{
+	as3_gc_failBig = true;
+	unsigned char *p = as3_alloc_atomic(234580);
+	as3_gc_failBig = false;
+	for (size_t i = 0; i < 234580; ++i) {
+		if (p[i] != 0) {
+			return 1;
+		}
+	}
+	return 0;
+}
+static int check_pack_fit(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = BitmapData_packing = true;
+	as3_gc_add_root(urgentPicture, sizeof urgentPicture);
+	urgent_make();
+	scrub_stack();
+	as3_gc_last_hook = urgent_room;
+	int bad = fit_ask();
+	as3_gc_last_hook = NULL;
+	if (bad || urgentPacked != 1) {
+		printf("bad block %d, %u packed for one request\n", bad, (unsigned)urgentPacked);
+		return 1;
+	}
+	for (int k = 0; k < URGENT_KINDS; ++k) {
+		for (int i = 0; i < URGENT_W * URGENT_H; ++i) {
+			int x = i % URGENT_W, y = i / URGENT_W;
+			if (BitmapData_getPixel32(urgentPicture[k], x, y) != urgent_pixel(k, x, y)) {
+				printf("picture %d changed at %d\n", k, i);
+				return 1;
+			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* Releasing enough bytes need not create a usable span. The normal end-of-batch
+   retry must still run. The next request must not inherit the earlier fit. */
+static bool fit_refused_room(int step)
+{
+	if (step != 2) {
+		return false;
+	}
+	as3_gc_failBig = false;
+	as3_gc_failOver = 200000;
+	urgentPacked = BitmapData_packUrgent();
+	as3_gc_failOver = 0;
+	return true;
+}
+static int check_pack_no_fit(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = BitmapData_packing = true;
+	as3_gc_add_root(urgentPicture, sizeof urgentPicture);
+	urgent_make();
+	scrub_stack();
+	as3_gc_last_hook = urgent_room;
+	int bad = fit_ask();
+	if (bad || urgentPacked != 1) {
+		return 1;
+	}
+	scrub_stack();
+	as3_gc_last_hook = fit_refused_room;
+	bad = fit_ask();
+	as3_gc_last_hook = NULL;
+	if (bad || urgentPacked != 3) {
+		printf("bad retry %d, %u packed after a refused fit\n", bad, (unsigned)urgentPacked);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_pack_urgent(int argc, char **argv)
 {
 	(void)argc, (void)argv;

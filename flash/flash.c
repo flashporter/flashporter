@@ -670,7 +670,9 @@ uint32_t BitmapData_packUrgent(void)
 			inVain = 0;
 			packed++;
 			BitmapData_sheets = BitmapData_sheets || size == 0;
-			as3_gc_drop(old); /* (else the collection takes it) */
+			if (as3_gc_dropForRequest(old)) {
+				break; /* one real fit, before another sheet or a new packing spare */
+			}
 			if (urgentSpare == NULL) {
 				urgentSpare = as3_gc_try(URGENT_SPARE, true);
 			}

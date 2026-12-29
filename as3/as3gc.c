@@ -1392,6 +1392,14 @@ static bool maybe_named(uintptr_t lo, uintptr_t hi)
 	}
 	return false;
 }
+/* A large allocation may be waiting for step 2. Only a successful allocation
+   can end a batch early. The ordinary retry still handles the other banks. */
+static struct {
+	size_t bytes, released;
+	unsigned attempts;
+	char *base;
+} packingFor;
+
 static bool last_room_made(int step)
 {
 	if (as3_gc_last_hook == NULL || lastInside || !as3_gc_enabled || inFinalizer) {
@@ -1406,6 +1414,21 @@ static bool last_room_made(int step)
 	lastInside = false;
 	lastTop = NULL;
 	return made;
+}
+
+static bool last_for_block(int step, size_t bytes, char **base)
+{
+	if (step != 2 || lastInside) {
+		return last_room_made(step);
+	}
+	packingFor.bytes = bytes;
+	packingFor.released = 0;
+	packingFor.attempts = 0;
+	bool made = last_room_made(step);
+	*base = packingFor.base;
+	packingFor.base = NULL;
+	packingFor.bytes = 0;
+	return made || *base != NULL;
 }
 
 /* as3.h */
@@ -1491,7 +1514,10 @@ static char *big_room(size_t bytes)
 		memset(base, 0, bytes);
 	}
 #endif
-	return base != NULL ? base : joined_take(bytes, true);
+	if (base == NULL) {
+		base = joined_take(bytes, true);
+	}
+	return base;
 }
 
 /* After a collection made for a block malloc could not give: sweep the whole pool now (it is swept a
@@ -2308,7 +2334,10 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		}
 		if (base == NULL && as3_gc_enabled && forcedPoor && as3_gc_sinceLast < FORCED_AGAIN) {
 			for (size_t k = 0; base == NULL && k < sizeof lastSteps / sizeof *lastSteps; k++) {
-				if (lastSteps[k] != 4 && last_room_made(lastSteps[k])) {
+				if (lastSteps[k] != 4 && last_for_block(lastSteps[k], bytes, &base)) {
+					if (base != NULL) {
+						break;
+					}
 					give_back_all();
 					base = big_room(bytes);
 				}
@@ -2332,11 +2361,14 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 			if (step == 4 && step4Empty) {
 				continue;
 			}
-			if (!last_room_made(step)) {
+			if (!last_for_block(step, bytes, &base)) {
 				if (step == 4) {
 					step4Empty = true;
 				}
 				continue;
+			}
+			if (base != NULL) {
+				break;
 			}
 			if (step == 4) {
 				give_back_all();
@@ -2611,24 +2643,49 @@ void *as3_gc_grow(void *p, size_t size)
 }
 
 /* as3.h */
-void as3_gc_drop(void *p)
+static size_t drop_block(void *p)
 {
 	if (p == NULL) {
-		return;
+		return 0;
 	}
 	GcHeader *h = header_of(p);
 	if (!is_live(h)) {
 		bad_pointer("as3_gc_drop", p, CALLER());
 	}
 	if ((h->flags & (GC_SMALL_FLAG | (uint32_t)AS3_GC_WEAK)) != 0 || as3_gc_marking || big_of(h)->finalize != NULL) {
-		return;
+		return 0;
 	}
+	const size_t bytes = BIGX + HDR + h->size + TAIL;
 	nursery_forget(h);
 	as3_gc_sinceLast = as3_gc_sinceLast > h->size ? as3_gc_sinceLast - h->size : 0;
 	as3_str_epoch++;
 	big_of(h)->magic = GC_DEAD;
 	unlist(h);
 	GIVE_BACK(h);
+	return bytes;
+}
+
+void as3_gc_drop(void *p)
+{
+	(void)drop_block(p);
+}
+
+bool as3_gc_dropForRequest(void *p)
+{
+	size_t bytes = drop_block(p);
+	if (bytes == 0 || packingFor.bytes == 0 || packingFor.base != NULL || packingFor.attempts >= 4) {
+		return false;
+	}
+	/* Avoid a heap search per small sheet. Adjacent holes may coalesce. Never
+	   count a deferred drop, or assume that free space belongs to one bank. */
+	packingFor.released += bytes;
+	if (packingFor.released < packingFor.bytes) {
+		return false;
+	}
+	packingFor.released = 0;
+	packingFor.attempts++;
+	packingFor.base = big_calloc(packingFor.bytes);
+	return packingFor.base != NULL;
 }
 
 size_t as3_gc_size(const void *p)
