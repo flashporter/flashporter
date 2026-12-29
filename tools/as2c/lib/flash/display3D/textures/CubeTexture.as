@@ -105,7 +105,8 @@ package flash.display3D.textures
 					if (pos + faceBytes > data.length) { return; }
 					var pic0:BitmapData = Stage3DRender.textureFromByteArray(w, h, 0, data, pos);
 					if (pic0 != null) {
-						faces[f0] = pic0;
+						/* Adobe ATF cubemaps store faces in [-X,+X,-Y,+Y,-Z,+Z] order; Stage3D uses [+X,-X,+Y,-Y,+Z,-Z]. */
+						faces[f0 ^ 1] = pic0;
 						Stage3DRender.setTextureMeta(pic0, 0, false);
 					}
 					pos += faceBytes;
@@ -150,7 +151,8 @@ package flash.display3D.textures
 										etc = Stage3DRender.textureFromETC1(mw, mh, data, pos);
 									}
 									if (etc != null) {
-										faces[face] = etc;
+										/* Adobe ATF cubemaps store faces in [-X,+X,-Y,+Y,-Z,+Z] order; Stage3D uses [+X,-X,+Y,-Y,+Z,-Z]. */
+										faces[face ^ 1] = etc;
 										Stage3DRender.setTextureMeta(etc, 0, false);
 									}
 								}
