@@ -447,7 +447,44 @@ def main(argv=None):
     p.add_argument("after")
     p.add_argument("--check-peaks", action="store_true", help="fail on a worse or unmatched timing window")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("trace", help="read a diagnostic frame trace separately from runtime.log")
+    p.add_argument("path")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--legacy", action="store_true", help="extract partial historic measurements from a text log")
+    p.add_argument("--worker", help="join the matching file worker trace")
+    p.add_argument("--assets", help="resolve image tags against the matching game assets")
+    p.add_argument("--against", help="compare this capture with a matching baseline trace")
+    p.add_argument("--strict", action="store_true", help="fail on loss or malformed events")
     a = ap.parse_args(argv)
+    if a.cmd == "trace":
+        if __package__:
+            from . import frame_trace
+        else:
+            import frame_trace
+        if a.assets and (a.legacy or a.against):
+            ap.error("--assets requires one main trace")
+        if a.worker and (a.legacy or a.against):
+            ap.error("--worker requires one main trace")
+        if a.legacy:
+            if a.against:
+                ap.error("legacy records cannot be compared as complete traces")
+            for line in read(a.path).splitlines():
+                row = frame_trace.legacy(line.strip())
+                if row:
+                    print(json.dumps(row))
+            return int(a.strict)
+        report = frame_trace.read(a.path)
+        if a.worker:
+            report = frame_trace.join_worker(report, frame_trace.read(a.worker))
+        if a.assets:
+            report = frame_trace.link_images(report, a.assets)
+        if a.against:
+            report = frame_trace.compare(frame_trace.read(a.against), report)
+        if a.json:
+            print(json.dumps(report, indent=2))
+        else:
+            frame_trace.describe(report)
+        return int(bool(report["issues"]) and (a.strict or "header" not in report))
     if a.cmd == "summary":
         data = parse(read(a.log))
         s = summary(data)

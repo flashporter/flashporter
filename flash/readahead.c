@@ -4,6 +4,7 @@
    (2026-12-19): FlashPorter's pictures are .argb files, opened by embed_read_file /
    embed_read_packed_file through aheadOpen(), and the raw file goes into the slot. */
 #include "readahead.h"
+#include "../platform/common/frame_trace.h"
 #include "../as3/as3.h"
 #include <stdint.h>
 #include <stdlib.h>
@@ -31,6 +32,9 @@ static void nap(void) { svcSleepThread(1000 * 1000); }
 #define KEEP_FRAMES 45
 /* one worker: it reads a file and unpacks it (Embed_unpackFile: 7 ms of 9 for a page of a large picture, Lume) */
 #define WORKERS 1
+#if defined(PORT_FRAME_TRACE) && WORKERS != 1
+#error Allocate one frame trace ring per reader
+#endif
 #define WORKER_STACK (32 * 1024)
 /* what a LOAD_IDLE file may take of the budget, at most, with what is held */
 #define IDLE_ROOM ((256u << 10) + 65536)
@@ -44,6 +48,11 @@ typedef struct {
 	bool visible;
 	int prio;
 	unsigned order; /* when it was first wanted */
+#ifdef PORT_FRAME_TRACE
+	/* Published under the queue lock. No worker reads the main ring or its clock state. */
+	uint64_t (*traceClock)(void);
+	uint32_t traceFrame, tracePass;
+#endif
 	unsigned seen;  /* the frame it was last wanted */
 	void *data;
 	size_t size;
@@ -98,6 +107,43 @@ static bool readFile(const char *path, void **data, size_t *size)
 
 static void letGo(Slot *s);
 
+#ifdef PORT_FRAME_TRACE
+/* The tag groups likely matches only. The slot and order, never this hash,
+   identify a specific request. Do not write paths or allocate under lock. */
+static uint32_t pathTag(const char *p)
+{
+	uint32_t tag = 2166136261u;
+	while (p && *p) {
+		tag = (tag ^ (unsigned char)*p++) * 16777619u;
+	}
+	return tag ? tag : 1;
+}
+
+enum { DROP_AGE = 1, DROP_FORGET, DROP_SLOT, DROP_ROOM };
+
+static void traceDiscard(const Slot *s, unsigned reason)
+{
+	if (s->state == LOADING && s->cancel) {
+		return;
+	}
+	if (reason == DROP_ROOM) {
+		/* makeRoom runs on the reader. No access to main-thread state. */
+		if (s->traceClock) {
+			Ft_worker.pass = s->tracePass;
+			uint64_t tick = s->traceClock();
+			uint32_t id = Ft_begin(&Ft_worker, tick, s->traceFrame, FT_DISCARD, 0,
+				s->order + 1, (uint32_t)(s - slots) + 1, s->size, reason);
+			Ft_end(&Ft_worker, tick, s->traceFrame, id, FT_OK, pathTag(s->path));
+		}
+		return;
+	}
+	FT_START(drop, FT_DISCARD, s->order + 1, (uint32_t)(s - slots) + 1, s->size, reason);
+	FT_STOP(drop, FT_OK, pathTag(s->path));
+}
+#else
+#define traceDiscard(slot, reason) ((void)0)
+#endif
+
 /* the next one to read: the soonest needed, then the first wanted */
 static Slot *nextJob(void)
 {
@@ -129,6 +175,7 @@ static bool makeRoom(const Slot *s)
 	if (v == NULL) {
 		return false;
 	}
+	traceDiscard(v, DROP_ROOM);
 	letGo(v);
 	return true;
 }
@@ -164,12 +211,50 @@ static void worker(void *arg)
 		}
 		void *data = NULL;
 		size_t size = 0;
+#ifdef PORT_FRAME_TRACE
+		/* LOADING pins the slot. The queue may change priority or cancel, but never
+		   replaces its order, pass, clock or frame until this worker publishes. */
+		uint32_t job = 0, io = 0;
+		if (s->traceClock) {
+			Ft_worker.pass = s->tracePass;
+			job = Ft_begin(&Ft_worker, s->traceClock(), s->traceFrame, FT_WORKER, 0,
+				s->order + 1, (uint32_t)(s - slots) + 1, 0, 0);
+			io = Ft_begin(&Ft_worker, s->traceClock(), s->traceFrame, FT_WORKER_IO,
+				job, s->order + 1, (uint32_t)(s - slots) + 1, 0, 0);
+		}
+#endif
 		bool ok = readFile(path, &data, &size);
+#ifdef PORT_FRAME_TRACE
+		if (io) {
+			Ft_end(&Ft_worker, s->traceClock(), s->traceFrame, io, ok ? FT_OK : FT_FAILED, size);
+		}
+#endif
 		size_t n = strlen(path);
 		if (ok && work != NULL && n > 5 && strcmp(path + n - 5, ".argb") == 0) {
+#ifdef PORT_FRAME_TRACE
+			uint32_t unpack = job ? Ft_begin(&Ft_worker, s->traceClock(), s->traceFrame, FT_UNPACK,
+				job, s->order + 1, (uint32_t)(s - slots) + 1, size, 0) : 0;
+			EmbedUnpack info;
+			data = Embed_unpackWith(data, &size, work, malloc, &info);
+			if (unpack) {
+				/* A successful read may still deliver compressed bytes. Keep
+				   the decode outcome independent of the later file handoff. */
+				bool decoded = info.reason == UNPACK_PLAIN || info.reason == UNPACK_DONE;
+				FtEvent end = {s->traceClock(), 0, s->traceFrame, 0, unpack, 0,
+					info.reason, info.wanted, FT_END, size, decoded ? FT_OK : FT_FAILED};
+				Ft_put(&Ft_worker, end);
+			}
+#else
 			data = Embed_unpackFile(data, &size, work);
+#endif
 		}
 		lockTake(&lock);
+#ifdef PORT_FRAME_TRACE
+		if (job) {
+			Ft_end(&Ft_worker, s->traceClock(), s->traceFrame, job,
+				s->cancel ? FT_CANCELLED : ok ? FT_OK : FT_FAILED, size);
+		}
+#endif
 		if (s->cancel) {
 			free(data);
 			s->state = FREE;
@@ -295,6 +380,7 @@ void aheadWant(const char *path, int prio)
 			}
 		}
 		if (s != NULL && s->state != FREE) {
+			traceDiscard(s, DROP_SLOT);
 			letGo(s);
 		}
 		if (s != NULL && s->state == FREE) {
@@ -304,13 +390,28 @@ void aheadWant(const char *path, int prio)
 			s->cancel = false;
 			s->prio = prio;
 			s->order = orderNo++;
+#ifdef PORT_FRAME_TRACE
+			s->traceClock = Ft_main.active && !Ft_main.recovery && !Ft_main.peak ? Ft_main.clock : NULL;
+			s->traceFrame = Ft_main.frame;
+			s->tracePass = Ft_main.ring.pass;
+			FT_START(ftRequest, FT_REQUEST, s->order + 1, (uint32_t)(s - slots) + 1, 0, prio);
+			FT_STOP(ftRequest, FT_OK, pathTag(path));
+#endif
 			s->data = NULL;
 			s->size = 0;
 		} else {
+			FT_START(reject, FT_REJECT, 0, 0, 0, prio);
+			FT_STOP(reject, FT_FAILED, pathTag(path));
 			s = NULL;
 		}
 	}
 	if (s != NULL) {
+#ifdef PORT_FRAME_TRACE
+		if (s->cancel || prio < s->prio) {
+			FT_START(renew, FT_RENEW, s->order + 1, (uint32_t)(s - slots) + 1, s->size, prio);
+			FT_STOP(renew, FT_OK, pathTag(path));
+		}
+#endif
 		s->seen = frameNo;
 		if (s->state == LOADING && s->cancel) {
 			s->cancel = false; /* wanted again while a worker was finishing its old cancellation */
@@ -331,7 +432,9 @@ bool aheadPromote(const char *path)
 	Slot *s = find(path);
 	bool queued = s && s->state == QUEUED && s->prio == LOAD_FRAME && s->seen == frameNo;
 	if (queued && !s->visible) {
+		FT_START(promote, FT_RENEW, s->order + 1, (uint32_t)(s - slots) + 1, 0, 0x80000000u);
 		s->visible = true;
+		FT_STOP(promote, FT_OK, pathTag(path));
 	}
 	lockGive(&lock);
 	return queued;
@@ -347,7 +450,10 @@ bool aheadOffer(const char *path, const char *name)
 	Slot *s = find(path);
 	/* No allocation or I/O while the worker is locked. On rejection the
 	   original file stays ready for the normal stream decoder. */
+	FT_START(offer, FT_OFFER, s ? s->order + 1 : 0, s ? (uint32_t)(s - slots) + 1 : 0,
+		s ? s->size : 0, s ? s->state : FREE);
 	bool ok = s && s->state == READY && Embed_accept(name, s->data, s->size);
+	FT_STOP(offer, ok ? FT_OK : FT_FAILED, pathTag(path));
 	if (ok) {
 		held -= s->size;
 		s->data = NULL;
@@ -403,6 +509,9 @@ static bool takeFile(const char *path, void **data, size_t *size, bool readyOnly
 	if (!started || path == NULL) {
 		return false;
 	}
+#ifdef PORT_FRAME_TRACE
+	FtScope wait = {0, 0};
+#endif
 	for (;;) {
 		lockTake(&lock);
 		Slot *s = find(path);
@@ -413,11 +522,18 @@ static bool takeFile(const char *path, void **data, size_t *size, bool readyOnly
 			return false;
 		}
 		if (s != NULL && s->state == LOADING && !s->cancel) {
+#ifdef PORT_FRAME_TRACE
+			if (Ft_main.active && !Ft_main.recovery && !wait.id) {
+				wait = Ft_start(FT_HANDOFF, s->order + 1, (uint32_t)(s - slots) + 1, 0, 0);
+			}
+#endif
 			lockGive(&lock);
 			nap();
 			continue;
 		}
 		bool ok = s != NULL && s->state == READY;
+		FT_STOP(wait, ok ? FT_OK : FT_FAILED, ok ? s->size : 0);
+		FT_START(ftTake, FT_DELIVERY, s ? s->order + 1 : 0, s ? (uint32_t)(s - slots) + 1 : 0, ok ? s->size : 0, s ? s->state : FREE);
 		if (ok) {
 			*data = s->data;
 			*size = s->size;
@@ -433,6 +549,7 @@ static bool takeFile(const char *path, void **data, size_t *size, bool readyOnly
 			}
 		}
 		lockGive(&lock);
+		FT_STOP(ftTake, ok ? FT_OK : FT_FAILED, pathTag(path));
 		return ok;
 	}
 }
@@ -453,6 +570,7 @@ void aheadTick(void)
 		Slot *s = &slots[i];
 		s->visible = false;
 		if (s->state != FREE && frameNo - s->seen > KEEP_FRAMES) {
+			traceDiscard(s, DROP_AGE);
 			letGo(s);
 		}
 	}
@@ -467,6 +585,7 @@ void aheadForget(void)
 	lockTake(&lock);
 	for (int i = 0; i < SLOTS; i++) {
 		if (slots[i].state != FREE && slots[i].seen != frameNo) {
+			traceDiscard(&slots[i], DROP_FORGET);
 			letGo(&slots[i]);
 		}
 	}
@@ -501,7 +620,9 @@ static FILE *openFile(const char *path, bool readyOnly)
 	if (readyOnly) {
 		return NULL;
 	}
+	FT_START(ftOpen, FT_OPEN, 0, 0, 0, 0);
 	FILE *f = path != NULL ? fopen(path, "rb") : NULL;
+	FT_STOP(ftOpen, f ? FT_OK : FT_FAILED, pathTag(path));
 	if (f != NULL) {
 		/* the C library asks the system for 1 KB at a time, and each question costs as much as some KB more do */
 		setvbuf(f, NULL, _IOFBF, 32768);
@@ -560,7 +681,9 @@ void aheadForget(void) {}
 FILE *aheadOpenReady(const char *path) { (void)path; return NULL; }
 FILE *aheadOpen(const char *path)
 {
+	FT_START(ftOpen, FT_OPEN, 0, 0, 0, 0);
 	FILE *f = path != NULL ? fopen(path, "rb") : NULL;
+	FT_STOP(ftOpen, f ? FT_OK : FT_FAILED, 0);
 	return f;
 }
 void aheadClose(FILE *f) { if (f != NULL) { fclose(f); } }

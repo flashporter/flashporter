@@ -61,6 +61,11 @@ extern bool Script_record;
 /* "gpu_prof 1": the 3DS GPU player measures its CPU time by eye and kind of work (runtime.log line
    "gpu play CPU"). Off by default: the measuring itself costs about 1 ms a frame (KingdomGen, Azahar) */
 extern bool Script_gpuProf;
+#ifdef PORT_FRAME_TRACE
+/* "frame_trace FIRST LAST BUILD INPUT" selects an inclusive zero-based frame range.
+   BUILD and INPUT are nonzero experiment identifiers assigned by the runner. */
+extern uint32_t Script_traceFirst, Script_traceLast, Script_traceBuild, Script_traceInput, Script_recovery, Script_peak;
+#endif
 
 extern int64_t Script_date;    /* "date N": As3_dateStart; < 0 = not set */
 /* the game's state as a number (flash_port.h Flash_stateHash), compared at `check` lines; NULL: not compared */

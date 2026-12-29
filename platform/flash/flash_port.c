@@ -2,6 +2,7 @@
 #include "../common/pen.h"
 #include "../common/overtarget.h"
 #include "flash_port.h"
+#include "../common/frame_trace.h"
 #include "port_hooks.h"
 #include "../../flash/stage3d.h"
 #include "../../flash/media.h"
@@ -2626,7 +2627,9 @@ static bool memory_low(void)
 static bool let_go_step(int step);
 static bool let_go_of_pictures(int step)
 {
+	FT_START(ftReclaim, FT_RECLAIM, 0, 0, 0, step);
 	const bool made = let_go_step(step);
+	FT_STOP(ftReclaim, made ? FT_OK : FT_FAILED, 0);
 	BITMAP_CHECK_ALL("the end of step", step);
 	return made;
 }
@@ -2732,6 +2735,7 @@ void Flash_frame(void)
 	}
 	part_mark(FLASH_PART_BEGIN);
 #ifdef FLASH_AVM1_PLAYER
+	FT_START(ftAvm, FT_AVM1, 0, 0, 0, 0);
 	/* ADAPTATION: a 60 Hz presentation can span more ticks than the original movie. */
 	movieTime += avm1_movieRate;
 	while (documentRate > 0 && movieTime >= documentRate) {
@@ -2755,17 +2759,25 @@ void Flash_frame(void)
 	}
 	movie_sound_sweep();
 	list_movie_buttons();
+	FT_STOP(ftAvm, FT_OK, 0);
 	part_mark(FLASH_PART_AVM1);
 #endif
+	FT_START(ftEnter, FT_ENTER, 0, 0, 0, 0);
 	dyn_callv(stage, "enterFrame", 0, NULL);
+	FT_STOP(ftEnter, FT_OK, 0);
 	part_mark(FLASH_PART_ENTER);
+	FT_START(ftWindow, FT_WINDOW, 0, 0, 0, 0);
 	window_update();
+	FT_STOP(ftWindow, FT_OK, 0);
 	part_mark(FLASH_PART_WINDOW);
 	if (Flash_gpu) {
 		Gpu_recording = false;
+		FT_START(ftStage, FT_STAGE, 0, 0, 0, 0);
 		gpu_stage();
+		FT_STOP(ftStage, FT_OK, 0);
 	}
 	part_mark(FLASH_PART_STAGE);
+	FT_START(ftAfter, FT_AFTER, 0, 0, 0, 0);
 	bottom_frame();
 	/* between frames: SOUND_COMPLETE of the sounds that ended (flash.media.SoundChannel, when the program has it) */
 	const As3Class *channel = as3_class_named("SoundChannel");
@@ -2778,6 +2790,7 @@ void Flash_frame(void)
 		Gpu_pruneCopies();
 		Gpu_pruneFills();
 	}
+	FT_STOP(ftAfter, FT_OK, 0);
 	part_mark(FLASH_PART_AFTER);
 }
 

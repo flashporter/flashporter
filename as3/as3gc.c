@@ -29,6 +29,9 @@
 #include "as3.h"
 #include "as3rt.h"
 #include "as3gc_internal.h"
+#ifdef PORT_FRAME_TRACE
+#include "../platform/common/frame_trace.h"
+#endif
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1508,6 +1511,9 @@ static char *big_calloc(size_t bytes)
 static char *joined_take(size_t bytes, bool last);
 static char *big_room(size_t bytes)
 {
+#ifdef PORT_FRAME_TRACE
+	FT_START(ftRetry, FT_HEAP_RETRY, 0, 0, bytes, 0);
+#endif
 	char *base = big_calloc(bytes);
 #ifdef GC_POOL
 	if (base == NULL && (base = region_run(bytes)) != NULL) {
@@ -1517,6 +1523,9 @@ static char *big_room(size_t bytes)
 	if (base == NULL) {
 		base = joined_take(bytes, true);
 	}
+#ifdef PORT_FRAME_TRACE
+	FT_STOP(ftRetry, base ? FT_OK : FT_FAILED, base ? bytes : 0);
+#endif
 	return base;
 }
 
@@ -2304,6 +2313,9 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		base = big_calloc(bytes);
 	}
 	if (base == NULL) {
+#ifdef PORT_FRAME_TRACE
+		FT_START(ftRecovery, FT_HEAP_RECOVERY, 0, 0, bytes, size);
+#endif
 		reserve_give_up();
 		/* First what is no work: the reserve just given up, the pictures whose packed form is still there, the dead of the last
 		   collection that wait to be swept, and a moment after a collection the caches as well: it could free only what was made since.
@@ -2384,6 +2396,9 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		if (base == NULL && (base = last_place(bytes, true)) == NULL) {
 			out_of_memory(size);
 		}
+#ifdef PORT_FRAME_TRACE
+		FT_STOP(ftRecovery, base ? FT_OK : FT_FAILED, base ? bytes : 0);
+#endif
 	}
 	GcHeader *h;
 #ifdef GC_POOL
@@ -2684,7 +2699,13 @@ bool as3_gc_dropForRequest(void *p)
 	}
 	packingFor.released = 0;
 	packingFor.attempts++;
+#ifdef PORT_FRAME_TRACE
+	FT_START(ftFit, FT_HEAP_RETRY, 0, 0, packingFor.bytes, 1);
+#endif
 	packingFor.base = big_calloc(packingFor.bytes);
+#ifdef PORT_FRAME_TRACE
+	FT_STOP(ftFit, packingFor.base ? FT_OK : FT_FAILED, packingFor.base ? packingFor.bytes : 0);
+#endif
 	return packingFor.base != NULL;
 }
 
@@ -4936,7 +4957,13 @@ void as3_gc_collect(void)
 {
 	const uint32_t runs = as3_gc_runs;
 	const unsigned long since = (unsigned long)(as3_gc_sinceLast / 1024);
+#ifdef PORT_FRAME_TRACE
+	FT_START(ftSync, FT_SYNC_COLLECTION, 0, 0, 0, as3_gc_marking ? 1 : 0);
+#endif
 	collect_now();
+#ifdef PORT_FRAME_TRACE
+	FT_STOP(ftSync, as3_gc_runs != runs ? FT_OK : FT_CANCELLED, as3_gc_runs != runs ? as3_gc_lastFreedKB : 0);
+#endif
 	if (as3_gc_tell && as3_gc_runs != runs) {
 		fprintf(stderr, "collection %lu at once: %s; %lu KB made since the last one, %lu KB freed, %lu KB live\n", (unsigned long)as3_gc_runs,
 			as3_gc_cause, since, (unsigned long)as3_gc_lastFreedKB, (unsigned long)as3_gc_lastLiveKB);

@@ -981,6 +981,18 @@ void Flash_workToCpu(const BitmapData *bd);
 void Flash_workFrame(void);
 void Flash_workPlayer(bool begins);
 #if defined(__GNUC__) && !defined(__clang__)
+#ifdef PORT_FRAME_TRACE
+#include "../platform/common/frame_trace.h"
+static inline void flash_filter_end(FtScope *s)
+{
+	FT_STOP(*s, FT_OK, 0);
+}
+#define FLASH_FILTER_TRACE(k) FtScope _filterTrace __attribute__((cleanup(flash_filter_end))) = \
+	(Ft_main.active && ((k) == FLASH_PROF_FILTER || (Ft_main.peak && ((k) == FLASH_PROF_COPY || (k) == FLASH_PROF_DRAW))) ? \
+		Ft_start((k) == FLASH_PROF_FILTER ? FT_FILTER : (k) == FLASH_PROF_COPY ? FT_COPY : FT_BLIT, 0, 0, 0, __LINE__) : (FtScope){0, 0});
+#else
+#define FLASH_FILTER_TRACE(k)
+#endif
 typedef struct FlashProf { int kind; uint64_t t0; const BitmapData *target, *source; } FlashProf;
 static inline void flash_prof_end(FlashProf *p)
 {
@@ -991,7 +1003,7 @@ static inline void flash_prof_end(FlashProf *p)
 		Flash_profDepth = 0;
 	}
 }
-#define FLASH_PROF(k, target, source) FlashProf _prof __attribute__((cleanup(flash_prof_end))) = { \
+#define FLASH_PROF(k, target, source) FLASH_FILTER_TRACE(k) FlashProf _prof __attribute__((cleanup(flash_prof_end))) = { \
 	(Flash_profClock != NULL && Flash_profDepth++ == 0) ? (k) : -1, Flash_profClock != NULL ? Flash_profClock() : 0, (target), (source)}
 #else
 #define FLASH_PROF(k, target, source) ((void)(Flash_workKind = (k)))

@@ -2,6 +2,7 @@
 #include "../as3/as3rt.h" /* As3FieldInfo: the reflection of BitmapData below */
 #include "gpu.h"
 #include "readahead.h"
+#include "../platform/common/frame_trace.h"
 #include "filters.h"
 #include <errno.h>
 #include <stdio.h>
@@ -2805,8 +2806,25 @@ typedef struct EmbedImage {
 	uint8_t soon; /* SOON_ASKED, SOON_READY (Embed_soon), or 0 */
 	uint8_t reading; /* its file is being read, into `pixels` perhaps: they stay (embed_cache_drop) */
 	bool likely;
+#ifdef PORT_FRAME_TRACE
+	uint32_t imageTag, hintFrame, hintState;
+#endif
 	struct EmbedImage *next, *bucket;
 } EmbedImage;
+/* Keep the last transition even if it precedes the selected trace window.
+   Image tags correlate names within a build, never confer ownership. */
+/* Append only. Old captures use 5 for any dropped entry. */
+enum { HINT_ASKED = 1, HINT_LIKELY, HINT_SHOWN, HINT_SQUEEZE, HINT_DROPPED, HINT_REFUSED,
+	HINT_EXPIRED, HINT_STALE, HINT_SUPERSEDED, HINT_BUDGET, HINT_UNAVAILABLE, HINT_PEEK_FAILED, HINT_CACHE_MISS };
+#ifdef PORT_FRAME_TRACE
+static void image_hint(EmbedImage *e, uint32_t state)
+{
+	e->hintFrame = Ft_main.frame + 1;
+	e->hintState = state;
+}
+#else
+#define image_hint(e, state) ((void)0)
+#endif
 static EmbedImage *embedImages;
 /* by name: a SWF's timeline names a thousand pictures and more, and each show looked through them all */
 #define EMBED_BUCKETS 512
@@ -2845,6 +2863,7 @@ static void embed_cache_drop(void)
 	embedCacheBytes = 0;
 	embedCacheOff = true;
 	for (int i = 0; i < soonCount; i++) {
+		image_hint(soonList[i], HINT_SQUEEZE);
 		soonList[i]->soon = 0;
 	}
 	soonCount = 0, soonBytes = 0;
@@ -2877,6 +2896,9 @@ static EmbedImage *embed_entry(const char *embedName)
 		free(e);
 		return NULL;
 	}
+#ifdef PORT_FRAME_TRACE
+	e->imageTag = hash ? hash : 1;
+#endif
 	strcpy(e->name, embedName);
 	e->next = embedImages;
 	embedImages = e;
@@ -2905,7 +2927,12 @@ static bool embed_read_mode(const char *embedName, EmbedImage *e, uint32_t *(*pi
 {
 	uint64_t t0 = Flash_fileClock();
 	e->reading++;
+#ifdef PORT_FRAME_TRACE
+	uint32_t hint = e->hintFrame;
+#endif
+	FT_START(ftRead, FT_READ, e->imageTag, Embed_epoch, 0, 0x80000000u | (e->hintState << 1) | (pixelsFor != NULL));
 	bool ok = embed_read_file(embedName, e, pixelsFor, arg, readyOnly);
+	FT_STOP(ftRead, ok ? FT_OK : FT_FAILED, hint);
 	e->reading--;
 	Flash_fileDone(t0);
 	return ok;
@@ -3105,7 +3132,12 @@ static uint32_t *embed_read_packed_file(const char *embedName, EmbedImage *e, ui
 static uint32_t *embed_read_packed_mode(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes, BitmapData **raw, bool readyOnly)
 {
 	uint64_t t0 = Flash_fileClock();
+#ifdef PORT_FRAME_TRACE
+	uint32_t hint = e->hintFrame;
+#endif
+	FT_START(ftPacked, FT_PACKED, e->imageTag, Embed_epoch, intoBytes, 0x80000000u | (e->hintState << 1) | (into != NULL));
 	uint32_t *block = embed_read_packed_file(embedName, e, into, intoBytes, raw, readyOnly);
+	FT_STOP(ftPacked, block || (raw && *raw) ? FT_OK : FT_UNKNOWN, hint);
 	Flash_fileDone(t0);
 	return block;
 }
@@ -3295,9 +3327,11 @@ static uint32_t *pixels_soon(EmbedImage *e, void *arg)
 }
 
 /* place i of the list goes (its block too, if it was not taken) */
-static void soon_drop(int i)
+static void soon_drop(int i, uint32_t reason)
 {
 	EmbedImage *e = soonList[i];
+	(void)reason;
+	image_hint(e, reason);
 	if (e->soon == SOON_READY) {
 		soonBytes -= soon_bytes(e);
 		embed_release(e);
@@ -3312,7 +3346,7 @@ static void soon_shown(EmbedImage *e)
 {
 	for (int i = 0; e->soon != 0 && i < soonCount; i++) {
 		if (soonList[i] == e) {
-			soon_drop(i);
+			soon_drop(i, HINT_SHOWN);
 			return;
 		}
 	}
@@ -3566,7 +3600,7 @@ static void soon_expire(uint32_t age)
 {
 	for (int i = soonCount - 1; i >= 0; i--) {
 		if (!soonList[i]->likely && Gpu_frameNo - soonSince[i] > age) {
-			soon_drop(i);
+			soon_drop(i, HINT_EXPIRED);
 		}
 	}
 }
@@ -3581,6 +3615,7 @@ void Embed_soon(const char *embedName, bool likely)
 		for (int i = soonCount - 1; i >= 0 && soonList[i]->likely; i--) {
 			if (soonList[i] == e) {
 				soonSince[i] = Gpu_frameNo;
+				image_hint(e, HINT_LIKELY);
 				break;
 			}
 		}
@@ -3593,6 +3628,7 @@ void Embed_soon(const char *embedName, bool likely)
 		}
 		memmove(&soonList[i + 1], &soonList[i], (size_t)(k - i) * sizeof *soonList);
 		memmove(&soonSince[i + 1], &soonSince[i], (size_t)(k - i) * sizeof *soonSince);
+		image_hint(e, HINT_ASKED);
 		soonList[i] = e, soonSince[i] = Gpu_frameNo, e->likely = false;
 		return;
 	}
@@ -3605,7 +3641,7 @@ void Embed_soon(const char *embedName, bool likely)
 		   belongs to its consumer. The worker has its own expiry policy. */
 		for (int k = soonCount - 1; k >= 0 && soonList[k]->likely; k--) {
 			if (soonList[k]->soon == SOON_ASKED && Gpu_frameNo - soonSince[k] > 64) {
-				soon_drop(k);
+				soon_drop(k, HINT_STALE);
 			}
 		}
 		if (!likely) {
@@ -3615,12 +3651,14 @@ void Embed_soon(const char *embedName, bool likely)
 	int i = likely ? soonCount : soon_likely();
 	if (soonCount == SOON) {
 		if (i == soonCount) {
+			image_hint(e, HINT_REFUSED);
 			return;
 		}
-		soon_drop(soonCount - 1);
+		soon_drop(soonCount - 1, HINT_SUPERSEDED);
 	}
 	memmove(&soonList[i + 1], &soonList[i], (size_t)(soonCount - i) * sizeof *soonList);
 	memmove(&soonSince[i + 1], &soonSince[i], (size_t)(soonCount - i) * sizeof *soonSince);
+	image_hint(e, likely ? HINT_LIKELY : HINT_ASKED);
 	e->soon = SOON_ASKED, e->likely = likely;
 	soonList[i] = e, soonSince[i] = Gpu_frameNo;
 	soonCount++;
@@ -3650,7 +3688,7 @@ static bool soon_read(bool readyOnly)
 	/* no room: the likely ones that were read go, the last first, for one that comes now (or for the game) */
 	for (int i = soonCount - 1; i >= 0 && soonBytes >= room && soonList[i]->likely && (soonBytes > room + EMBED_CACHE_ONE * 4 || (next < soonCount && !soonList[next]->likely)); i--) {
 		if (soonList[i]->soon == SOON_READY) {
-			soon_drop(i);
+			soon_drop(i, HINT_BUDGET);
 		}
 	}
 	/* Keep the worker busy even when there is no room for a second
@@ -3675,7 +3713,7 @@ static bool soon_read(bool readyOnly)
 		/* A refused or expired request must not turn an idle poll into a
 		   blocking read. The normal bitmap loader can still read it. */
 		if (!readyOnly && aheadSettled(path)) {
-			soon_drop(next);
+			soon_drop(next, HINT_UNAVAILABLE);
 			return true;
 		}
 		return false;
@@ -3688,7 +3726,7 @@ static bool soon_read(bool readyOnly)
 		uint32_t word = 0;
 		if (!aheadPeek(path, &word, sizeof word)) {
 			if (aheadRunning()) {
-				soon_drop(next);
+				soon_drop(next, HINT_PEEK_FAILED);
 				return true;
 			}
 			FILE *f = fopen(path, "rb");
@@ -3714,7 +3752,7 @@ static bool soon_read(bool readyOnly)
 			return true;
 		}
 	}
-	soon_drop(next);
+	soon_drop(next, HINT_CACHE_MISS);
 	return true;
 }
 
