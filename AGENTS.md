@@ -67,6 +67,21 @@ Read the guide section your task needs before you start it.
     A real 3DS is never "verified" unless a person ran it there. Do not say "fixed" when you only built it. Mark
     every number as measured or estimated, and say "Azahar", never "3DS", for what the emulator showed.
 13. **Downloads need the user's yes**, and deleting anything the user made needs the user's yes.
+14. **Verify existing behavior before proposing an architecture goal.** Apply this to recommendations in chat,
+    plans and implementation work. Read [the trials](audit/DENENENLER.md), [open issues](audit/OPEN_WORK.md)
+    and [architecture goals](docs/MIMARI_HEDEFLER.md). Run `python -B tools/architecture_scan/scan.py` from the
+    repository root. Reuse a report from the same review while the source is unchanged. Follow the
+    [scanner guide](tools/architecture_scan/README.md) to compare an earlier inventory and revisit affected callers.
+    - Record the revision and source digest with the review. Search alternative names and follow the real path
+      from caller to implementation, including build flags, platform fallbacks, bundled code and relevant tests.
+      Inspect prior attempts and reversions. A keyword hit, a passing isolated test or an empty search cannot
+      establish end-to-end behavior. Mark unresolved claims as unknown.
+    - In the proposal cite the current implementation, caller and evidence. State what already works, the remaining
+      gap, which component would make a different decision, why a past failure is avoidable and how to verify it.
+      For a retry name the changed assumption and the regression case. Keep working mechanisms as the baseline.
+    - Do not propose existing behavior as new work. Keep a cross-system goal separate from its experiments.
+      Close a duplicate proposal without closing the wider goal until its acceptance criteria are covered.
+      Keep reports outside the checkout. The scan grants no permission for wider tests or game builds.
 
 ## 4. How to add something to ONE game (the `port/` folder)
 
@@ -272,6 +287,7 @@ with `abcdump` before you trust it, and fix the reading in as2c (with a test), n
 
 ## 9. Before you say you are done
 
+- [ ] For an architecture proposal, rule 14 is satisfied and the remaining gap is explicit.
 - [ ] `run_tests.py` passed (when you changed the engine or translator), with the count.
 - [ ] `all_games.py check build`: 0 failures (when you changed the engine or translator; once, at the end, rule 4).
 - [ ] Before it goes to the console: an Azahar run with 64 MB simulated, and the big blocks listed (6.2 steps 8-9).
