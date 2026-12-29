@@ -2969,6 +2969,36 @@ package flash.display
 			return now;
 		}
 
+		// A Bitmap can change source without changing dimensions, smoothing or
+		// pixel generation. A cached ancestor cannot infer that from sigOf().
+		// Walk the same parent / button-state chain as the bounds tracker.
+		internal function bitmapSourceChanged():void
+		{
+			for (var p:DisplayObject = this; p != null; p = p.over()) {
+				if (p._keeps)
+					p.forgetBitmapLayers();
+				// A sibling used as a mask also contributes to its owner's layer.
+				if (p._maskOwner != null && p._maskOwner._keeps)
+					p._maskOwner.forgetBitmapLayers();
+			}
+		}
+
+		private function forgetBitmapLayers():void
+		{
+			if (_keptFrame == layerFrame) {
+				// Commands already recorded can still read these pictures.
+				dropLayers();
+			} else {
+				// Reuse the storage, never the previous pixels.
+				_clipMade = NaN;
+				_filterKey = NaN;
+				_filterSrcKey = NaN;
+				_filterLocKey = NaN;
+			}
+			_filterLocSeen = NaN;
+			_filterNowKey = NaN;
+		}
+
 		// was nothing written since `stamp` that can move this object's bounds: only numbers of objects that are neither above nor
 		// inside it, or contents of others? (the numbers go round: differences)
 		private function boxHolds(stamp:uint):Boolean

@@ -2264,6 +2264,66 @@ static int check_blur_rows(int argc, char **argv)
 	return 0;
 }
 
+/* Same-size, same-generation bitmaps, one filter above the bitmap.
+   Translation alone must reuse the local layer. A swap or alias write must
+   show fresh pixels even though the filtered container did not change. */
+static int check_bitmap_filter_swap(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 48, H = 45 };
+	BitmapData *red = BitmapData_new(W, H, false, 0xFFFF0000u);
+	BitmapData *blue = BitmapData_new(W, H, false, 0xFF0000FFu);
+	Bitmap *leaf = Bitmap_new(red, "auto", false);
+	Bitmap *alias = Bitmap_new(blue, "auto", false);
+	Sprite *box = Sprite_new(), *holder = Sprite_new();
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)box, (DisplayObject *)leaf);
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)holder, (DisplayObject *)box);
+	As3List *filters = List_new();
+	List_push(filters, any_obj(BlurFilter_new(3, 3, 1)));
+	DisplayObject_set_filters((DisplayObject *)box, filters);
+	BitmapData *area = BitmapData_new(96, 96, false, 0);
+	const uint32_t want[] = {0xFF0000, 0xFF0000, 0xFF0000, 0x0000FF, 0x00FF00, 0xFF0000};
+	BitmapData *saved = NULL;
+	uint32_t revision = 0;
+	for (int i = 0; i < 6; i++) {
+		DisplayObject_layerFrame++;
+		if (i == 1) {
+			Bitmap_set_bitmapData(leaf, red);
+		} else if (i == 3) {
+			if (red->gen != blue->gen) {
+				printf("different generations\n");
+				return 1;
+			}
+			Bitmap_set_bitmapData(leaf, blue);
+		} else if (i == 4) {
+			BitmapData_fillRect(Bitmap_get_bitmapData(alias), Rectangle_new(0, 0, W, H), 0xFF00FF00u);
+		} else if (i == 5) {
+			Bitmap_set_bitmapData(leaf, red);
+		}
+		int x = i >= 2 ? 19 : 9;
+		Matrix m = {1, 0, 0, 1, x, 10};
+		BitmapData_fillRect(area, Rectangle_new(0, 0, 96, 96), 0);
+		BitmapData_pixelsNow(area);
+		DisplayObject_drawOnto((DisplayObject *)holder, area, true, &m, false, NULL, NULL, NULL, false);
+		uint32_t got = BitmapData_getPixel(area, x + W / 2, 10 + H / 2);
+		if (got != want[i] || !box->_filterBd) {
+			printf("pass %d expected %06x got %06x cached %d\n", i, (unsigned)want[i], (unsigned)got, box->_filterBd != NULL);
+			return 1;
+		}
+		if (i == 0) {
+			saved = box->_filterBd;
+			revision = saved->gen;
+		} else if (i <= 2 && (saved != box->_filterBd || revision != saved->gen)) {
+			printf("unnecessary rebuild at pass %d\n", i);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_kept_filter(int argc, char **argv)
 {
 	(void)argc, (void)argv;
