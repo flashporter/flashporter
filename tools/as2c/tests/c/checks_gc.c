@@ -1694,6 +1694,98 @@ static int check_gc_last_again(int argc, char **argv)
 	return 0;
 }
 
+/* A forced collection that found little is useful evidence for the next failure.
+   After a productive collection it must no longer trigger emergency packing first. */
+static unsigned poorPacks;
+static bool poor_room(int step)
+{
+	if (step != 2) {
+		return false;
+	}
+	poorPacks++;
+	as3_gc_failBig = false;
+	return true;
+}
+static TEST_NOINLINE void poor_discard(void)
+{
+	for (int i = 0; i < 24; ++i) {
+		(void)as3_alloc_atomic(256u << 10);
+	}
+}
+static int check_gc_poor_reset(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	as3_gc_nursery = as3_gc_remembering = false;
+	as3_gc_collect();
+	as3_gc_last_hook = poor_room;
+	for (int i = 0; i < 3; ++i) {
+		if (i == 2) {
+			poor_discard();
+			scrub_stack();
+			as3_gc_collect();
+			if (as3_gc_lastFreedKB < 3072) {
+				printf("only %u KB recovered\n", (unsigned)as3_gc_lastFreedKB);
+				return 1;
+			}
+		}
+		uint32_t before = as3_gc_runs;
+		as3_gc_failBig = true;
+		unsigned char *p = as3_alloc_atomic(256u << 10);
+		as3_gc_failBig = false;
+		if (poorPacks != (unsigned)i + 1 || (as3_gc_runs != before) != (i != 1) || p[0] || p[(256u << 10) - 1]) {
+			printf("request %d, %u packs, %u collections\n", i, poorPacks, (unsigned)(as3_gc_runs - before));
+			return 1;
+		}
+	}
+	as3_gc_last_hook = NULL;
+	printf("ok\n");
+	return 0;
+}
+
+/* A recent poor result still applies, but a sheet cannot give back its
+   pixels during marking. Finish marking before packing or discarding files. */
+static unsigned premature;
+static bool marking_room(int step)
+{
+	if (as3_gc_marking && (step == 2 || step == 1)) {
+		premature++;
+		return false;
+	}
+	return poor_room(step);
+}
+static int check_gc_pack_marking(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	as3_gc_nursery = as3_gc_remembering = false;
+	as3_gc_collect();
+	as3_gc_last_hook = marking_room;
+	as3_gc_failBig = true;
+	(void)as3_alloc_atomic(256u << 10);
+	as3_gc_incremental = true;
+	as3_gc_request();
+	if (!as3_gc_marking || poorPacks != 1 || as3_gc_lastFreedKB >= 3072) {
+		printf("expected marking after a poor collection\n");
+		return 1;
+	}
+	uint32_t before = as3_gc_runs;
+	as3_gc_failBig = true;
+	unsigned char *p = as3_alloc_atomic(256u << 10);
+	as3_gc_failBig = false;
+	as3_gc_last_hook = NULL;
+	if (premature || poorPacks != 2 || as3_gc_runs != before + 1 || p[0] || p[(256u << 10) - 1]) {
+		printf("%u premature calls, %u completed packs, %u collections\n", premature, poorPacks, (unsigned)(as3_gc_runs - before));
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @gc_dry (2026-12-25): the heap is full, nothing is left to give away, and block after block is asked for: the first goes round (a
    collection, every step) and ends in the other memory, the next ones go there at once. Battle Panic collected for each of its pictures of
    25 KB, "0 KB made, 1 KB freed", 140 ms every time: a frame of 21 s took 77 s in one run of three (Azahar, 64 MB) */

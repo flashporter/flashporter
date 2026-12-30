@@ -2346,6 +2346,12 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		}
 		if (base == NULL && as3_gc_enabled && forcedPoor && as3_gc_sinceLast < FORCED_AGAIN) {
 			for (size_t k = 0; base == NULL && k < sizeof lastSteps / sizeof *lastSteps; k++) {
+				/* Keep cheap releases, then finish the active mark. Packing
+				   cannot drop pixels yet and returning pictures to files
+				   would force collection itself. Retry the full ladder below. */
+				if (lastSteps[k] == 2 && as3_gc_marking) {
+					break;
+				}
 				if (lastSteps[k] != 4 && last_for_block(lastSteps[k], bytes, &base)) {
 					if (base != NULL) {
 						break;
@@ -4066,6 +4072,13 @@ static void mark_end(bool rescan)
 	as3_gc_runs++;
 	as3_str_epoch++;
 	as3_gc_lastFreedKB = (uint32_t)(freed / 1024);
+	/* A productive full cycle supersedes the old forced result. Otherwise
+	   sinceLast resets while forcedPoor survives across scenes, so the
+	   next failed request can run all three urgent packing batches even
+	   during marking, when drop_block cannot release a single sheet. */
+	if (as3_gc_lastFreedKB >= FORCED_LITTLE_KB) {
+		forcedPoor = false;
+	}
 	as3_gc_lastLiveKB = (uint32_t)(live / 1024);
 	uint32_t floatKB = rescan ? (uint32_t)((oldMade - cycleOldAt) / 1024) : 0;
 	as3_gc_lastFloatKB = floatKB;
