@@ -2816,7 +2816,7 @@ typedef struct EmbedImage {
 /* Append only. Old captures use 5 for any dropped entry. */
 enum { HINT_ASKED = 1, HINT_LIKELY, HINT_SHOWN, HINT_SQUEEZE, HINT_DROPPED, HINT_REFUSED,
 	HINT_EXPIRED, HINT_STALE, HINT_SUPERSEDED, HINT_BUDGET, HINT_UNAVAILABLE, HINT_PEEK_FAILED, HINT_CACHE_MISS,
-	HINT_RENEWED_PENDING, HINT_RENEWED_READY };
+	HINT_RENEWED_PENDING, HINT_RENEWED_READY, HINT_EXPIRED_PENDING, HINT_EXPIRED_READY };
 #ifdef PORT_FRAME_TRACE
 static void image_hint(EmbedImage *e, uint32_t state)
 {
@@ -3623,7 +3623,7 @@ static void soon_expire(uint32_t age)
 		}
 		uint32_t elapsed = Gpu_frameNo - soonSince[i];
 		if (elapsed > age) {
-			soon_drop(i, HINT_EXPIRED);
+			soon_drop(i, soonList[i]->soon == SOON_READY ? HINT_EXPIRED_READY : HINT_EXPIRED_PENDING);
 		} else if (elapsed > Gpu_frameNo - soonOldest) {
 			soonOldest = soonSince[i];
 		}

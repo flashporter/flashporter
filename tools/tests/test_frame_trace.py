@@ -146,7 +146,8 @@ class FrameTrace(unittest.TestCase):
 
     def test_image_hint_identifies_the_decision_before_the_window(self):
         for index, label in enumerate(("expired", "stale_prediction", "superseded", "budget", "unavailable",
-                                       "peek_failed", "cache_miss", "renewed_pending", "renewed_ready"), 7):
+                                       "peek_failed", "cache_miss", "renewed_pending", "renewed_ready",
+                                       "expired_pending", "expired_ready"), 7):
             r = self.report(capture(record(1, 0, 19, detail=0x80000000 | index << 1, req=71),
                                     record(2, 4, 0, 1, size=6)))
             self.assertEqual((r["spans"][0]["hint_state"], r["spans"][0]["hint_frame"]), (label, 5))
