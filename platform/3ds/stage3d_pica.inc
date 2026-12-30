@@ -1849,7 +1849,14 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 					PICA_SRC_CONSTANT(92), PICA_SWIZZLE(3, 3, 3, 3), false)) ||
 				!s3d_emit_un(pp, AGAL_RSQ, PICA_DST_TEMP(12), 0x8, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
 				!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(2), 0xE, nSrc, idSwz, true, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 0, 0, 0), false) ||
-				!s3d_emit_mov(pp, PICA_DST_TEMP(1), 0x8, PICA_SRC_TEMP(2), PICA_SWIZZLE(1, 1, 1, 1), true) ||
+				/* a normal of exactly (0,0,1), as the side of a box has, is no turn at all and was lit from its other side:
+				 * 1/256 more in x makes it half a turn there and changes nothing anyone sees elsewhere (1/4, 1/16, 1/256) */
+				!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(1), 0x8, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(2, 2, 2, 2), false,
+					PICA_SRC_CONSTANT(94), PICA_SWIZZLE(2, 2, 2, 2), false) ||
+				!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(1), 0x8, PICA_SRC_TEMP(1), idSwz, false, PICA_SRC_TEMP(1), idSwz, false) ||
+				!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(1), 0x8, PICA_SRC_TEMP(1), idSwz, false, PICA_SRC_TEMP(1), idSwz, false) ||
+				!s3d_emit_bin(pp, AGAL_SUB, PICA_DST_TEMP(1), 0x8, PICA_SRC_TEMP(1), idSwz, false,
+					PICA_SRC_TEMP(2), PICA_SWIZZLE(1, 1, 1, 1), false) ||
 				!s3d_emit_mov(pp, PICA_DST_TEMP(1), 0x4, PICA_SRC_TEMP(2), PICA_SWIZZLE(0, 0, 0, 0), false) ||
 				!s3d_emit_mov(pp, PICA_DST_TEMP(1), 0x2, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(0, 0, 0, 0), false) ||
 				!s3d_emit_bin(pp, AGAL_ADD, PICA_DST_TEMP(1), 0x1, PICA_SRC_TEMP(2), PICA_SWIZZLE(2, 2, 2, 2), false,
