@@ -371,8 +371,9 @@ python tools/home/home_art.py --sheet sheet.png ../anodyne ../mode  the icons an
 
 A .cia is installed on the console (FBI) and starts from the HOME menu. It holds the same program and data as the
 .3dsx and uses the same SD folder: saves go from one to the other. On a New 3DS it asks for 124 MB, 804 MHz and the L2
-cache, on an Old 3DS for 64 MB ([tools/home/cia.rsf](../tools/home/cia.rsf)). The sound still needs `dspfirm.cdc` on the card.
-Azahar supports the fallback component only with HLE audio. For LLE audio install the DSP firmware from your console first or the emulator may hang or crash.
+cache, on an Old 3DS for 64 MB ([tools/home/cia.rsf](../tools/home/cia.rsf)). The sound uses `dspfirm.cdc`
+on the card when it is there, else [OpenDSP](../vendor/opendsp/README.md), in Azahar too. LLE audio in Azahar without the dumped
+file has not been tried with OpenDSP.
 Its title number is made from `name` in port.json: do not change that name after a release (`"3ds": {"cia": {"unique_id",
 "product_code"}` set them by hand; the tests look for two games with one number).
 

@@ -838,7 +838,7 @@ def build_3ds(tests):
     # -DAS3_CHECK_CASTS: the tests' 3DS run checks casts as the PC does (as3rt.h AS3_ANY_TO), so T_UntypedToClass
     # prints the same there; the compile checks below leave it out and compile the games' 3DS form
     flags = arch + ["-O2", "-g", "-w", "-D__3DS__", "-I%s" % (WORK / "as3"), "-DAS3_CHECK_CASTS", "-std=gnu11", "-fwrapv", '-DPORT_DATA_ROOT="sdmc:/3ds/as2c_tests"',
-                    "-I%s" % (WORK / "vendor"), "-I%s" % WORK, "-I%s" % (s / "libctru" / "include"),
+                    "-I%s" % (WORK / "vendor"), "-I%s" % WORK, "-Wa,-I%s" % WORK, "-I%s" % (s / "libctru" / "include"),
                     "-I%s" % (s / "portlibs" / "3ds" / "include")] + os.environ.get("PORT_CFLAGS", "").split()
     objs = []
     with open(WORK / "build_3ds.log", "w") as log:
