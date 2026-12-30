@@ -140,8 +140,10 @@ package
 				frames(stage, 30);
 				NativeGc.globalsAside();
 			}
+			// (while a marking that has not reached it goes on, its handler waits and then catches up three frames at most
+			// (DisplayObject.broadcast): in 10 frames it was not always called 10 times)
 			grew = 0;
-			frames(stage, 10);
+			frames(stage, 40);
 			trace("held by the program as well:", grew >= 10, NativeWeak.globals()["leaf20"] != null);
 
 			// taken away by the code: it plays on at once, as before
