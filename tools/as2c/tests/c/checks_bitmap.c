@@ -595,6 +595,103 @@ static int check_soon_expiry(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+/* A clip can announce the same imminent page as another clip. At age 65,
+   only the page confirmed two frames ago should keep its former priority.
+   A speculative hint must not keep an abandoned imminent page alive. */
+static int check_soon_renew(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	uint32_t saved = Gpu_frameNo;
+	Gpu_frameNo = UINT32_MAX - 40;
+	const char *names[] = {"confirmed_ready", "confirmed_waiting", "abandoned", "weak_only", "promoted"};
+	for (int i = 0; i < 5; i++) {
+		Embed_soon(names[i], i == 4);
+	}
+	uint32_t *ready = malloc(12);
+	ready[0] = ready[1] = 1;
+	ready[2] = 0xFF13579Bu;
+	if (!Embed_accept(names[0], ready, 12)) {
+		free(ready);
+		return 1;
+	}
+	for (int i = 5; i < 192; i++) {
+		char name[48];
+		snprintf(name, sizeof name, "old_imminent_%d", i);
+		Embed_soon(name, false);
+	}
+	Gpu_frameNo += 63;
+	Embed_soon(names[0], false);
+	Embed_soon(names[1], false);
+	Embed_soon(names[3], true);
+	Embed_soon(names[4], false);
+	Gpu_frameNo += 2;
+	Embed_soon("fresh_after_cut", false);
+	BitmapData view;
+	bool kept = Embed_pending(0, &view) && view.pixels == ready + 2 && view.pixels[0] == 0xFF13579Bu;
+	unsigned accepted = 0;
+	for (int i = 0; i < 5; i++) {
+		uint32_t *data = malloc(12);
+		data[0] = data[1] = 1;
+		data[2] = 0xFF000010u + i;
+		if (Embed_accept(names[i], data, 12)) {
+			accepted |= 1u << i;
+		} else {
+			free(data);
+		}
+	}
+	bool ordered = Embed_pending(1, &view) && view.pixels[0] == 0xFF000011u &&
+		Embed_pending(2, &view) && view.pixels[0] == 0xFF000014u;
+	Gpu_frameNo = saved;
+	as3_gc_squeeze_hook();
+	if (!kept || !ordered || accepted != ((1u << 1) | (1u << 4))) {
+		printf("imminent renewal: kept %d ordered %d accepted %u expected 18\n", kept, ordered, accepted);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
+/* A renewal may leave the oldest page behind the queue head. Idle expiry
+   must still find that page, including after a wrap of the frame counter. */
+static int check_soon_renew_idle(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	as3_gc_free_kb = scene_free_kb;
+	uint32_t saved = Gpu_frameNo;
+	Gpu_frameNo = UINT32_MAX - 120;
+	for (int i = 0; i < 2; i++) {
+		const char *name = i ? "idle_old" : "idle_live";
+		Embed_soon(name, false);
+		uint32_t *data = malloc(12);
+		data[0] = data[1] = 1;
+		data[2] = 0xFF223344u + i;
+		if (!Embed_accept(name, data, 12)) {
+			free(data);
+			return 1;
+		}
+	}
+	Gpu_frameNo += 3599;
+	Embed_soon("idle_live", false);
+	Gpu_frameNo++;
+	Embed_readAhead();
+	BitmapData view;
+	bool boundary = Embed_pending(1, &view) && view.pixels[0] == 0xFF223345u;
+	Gpu_frameNo++;
+	Embed_readAhead();
+	bool live = Embed_pending(0, &view) && view.pixels[0] == 0xFF223344u;
+	bool stale = Embed_pending(1, &view);
+	Gpu_frameNo = saved;
+	as3_gc_squeeze_hook();
+	if (!boundary || !live || stale) {
+		printf("idle expiry: boundary %d live %d stale %d\n", boundary, live, stale);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
 /* An abandoned queue of speculative pages must not suppress every later
    prediction. Do not consume a current request or its ready pixels. */
 static int check_soon_rollover(int argc, char **argv)

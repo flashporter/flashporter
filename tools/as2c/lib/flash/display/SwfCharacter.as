@@ -190,7 +190,12 @@ package flash.display
 		}
 
 		// THE NEXT FRAMES' PICTURES: a film or a room shows many at once, and each is a file (SwfClip.look). They are told
-		// here before their frame comes (NativePicture.soon). Once each, until a page is dropped: it may be one of these.
+		// here before their frame comes (NativePicture.soon). A second placement
+		// can outlive an earlier queue entry even without a display eviction.
+		// Suppress repeats only while the remaining 64-frame allowance covers
+		// the full 50-frame lookahead (SwfClip.AHEAD). Never poll from a timer.
+		// Reuse the two notification stamps. Speculation is still once
+		// per eviction, even when a prior imminent notice has aged out.
 		private static var evictions:uint = 1;
 		private var _told:uint = 0;
 		private var _likely:uint = 0;
@@ -198,12 +203,18 @@ package flash.display
 
 		public function soon(likely:Boolean = false):void
 		{
-			if (_told == evictions || (likely && _likely == evictions))
-				return;
-			if (likely)
+			if (likely) {
+				if (_likely == evictions)
+					return;
 				_likely = evictions;
-			else
-				_told = evictions;
+			} else {
+				var notice:uint = NativePicture.hintStamp(_told, evictions);
+				if (notice == 0)
+					return;
+				// Stamp before descending into nested clips (including cycles).
+				_told = notice;
+				_likely = evictions;
+			}
 			if (halfSize && (_half == null || _half._picture == null))
 				NativePicture.soon(files() + "_h", true);
 			if (halfTiles && GraphicsRaster.shownScale() <= 0.5)
@@ -312,12 +323,13 @@ package flash.display
 		// what the frames from..to - 1 (0-based) of this timeline place
 		public function look(from:int, to:int):void
 		{
-			if (_looked == evictions)
+			var notice:uint = NativePicture.hintStamp(_looked, evictions);
+			if (notice == 0)
 				return;
 			for (var f:int = from; f < to; f++)
 				placedOn(f, false);
 			if (from <= 1 && to == frames.length)
-				_looked = evictions;
+				_looked = notice;
 		}
 
 		// Collision can keep testing a page after its colour texture is evicted.

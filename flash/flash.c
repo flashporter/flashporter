@@ -2815,7 +2815,8 @@ typedef struct EmbedImage {
    Image tags correlate names within a build, never confer ownership. */
 /* Append only. Old captures use 5 for any dropped entry. */
 enum { HINT_ASKED = 1, HINT_LIKELY, HINT_SHOWN, HINT_SQUEEZE, HINT_DROPPED, HINT_REFUSED,
-	HINT_EXPIRED, HINT_STALE, HINT_SUPERSEDED, HINT_BUDGET, HINT_UNAVAILABLE, HINT_PEEK_FAILED, HINT_CACHE_MISS };
+	HINT_EXPIRED, HINT_STALE, HINT_SUPERSEDED, HINT_BUDGET, HINT_UNAVAILABLE, HINT_PEEK_FAILED, HINT_CACHE_MISS,
+	HINT_RENEWED_PENDING, HINT_RENEWED_READY };
 #ifdef PORT_FRAME_TRACE
 static void image_hint(EmbedImage *e, uint32_t state)
 {
@@ -2833,7 +2834,8 @@ static size_t embedCacheBytes;
 /* the pictures of Embed_soon, in their order, the likely ones last: asked for, or read and waiting for their show */
 enum { SOON = 192, SOON_ASKED = 1, SOON_READY = 2 };
 static EmbedImage *soonList[SOON];
-static uint32_t soonSince[SOON]; /* frame requested, including files still waiting for the worker */
+static uint32_t soonSince[SOON]; /* last confirmation, including files still waiting for the worker */
+static uint32_t soonOldest; /* lower bound on imminent request dates, refreshed by expiry */
 static int soonCount;
 static size_t soonBytes;
 static bool embedCacheOff; /* memory ran out once: images are read again each time, not kept */
@@ -3541,6 +3543,19 @@ void Embed_ahead(const char *embedName)
 	}
 }
 
+uint32_t NativePicture_hintStamp(uint32_t previous, uint32_t evictions)
+{
+	/* One tick per recorded frame. A display eviction advances past the
+	   entire coalescing window even within a frame. Reserve zero for an
+	   unseen character. At wrap, err toward one earlier notification. */
+	enum { SLACK = 64 - 50 }; /* soon_expire pressure age minus SwfClip.AHEAD */
+	uint32_t stamp = Gpu_frameNo + evictions * (SLACK + 2u);
+	if (previous && stamp - previous <= SLACK) {
+		return 0;
+	}
+	return stamp ? stamp : UINT32_MAX;
+}
+
 bool NativePicture_visibleAhead(void)
 {
 #ifdef PORT_VISIBLE_AHEAD
@@ -3598,9 +3613,19 @@ static int soon_likely(void)
    little more than the timeline's 50 frames before reclaiming slots. */
 static void soon_expire(uint32_t age)
 {
+	/* Renewing the first entry does not move it. A later entry can now
+	   be older. Track the next idle sweep here, without polling every slot
+	   on every frame. Removal or renewal may cause an early sweep only. */
+	soonOldest = Gpu_frameNo;
 	for (int i = soonCount - 1; i >= 0; i--) {
-		if (!soonList[i]->likely && Gpu_frameNo - soonSince[i] > age) {
+		if (soonList[i]->likely) {
+			continue;
+		}
+		uint32_t elapsed = Gpu_frameNo - soonSince[i];
+		if (elapsed > age) {
 			soon_drop(i, HINT_EXPIRED);
+		} else if (elapsed > Gpu_frameNo - soonOldest) {
+			soonOldest = soonSince[i];
 		}
 	}
 }
@@ -3610,13 +3635,19 @@ void Embed_soon(const char *embedName, bool likely)
 	/* A squeeze disables long-lived copies. Short-lived timeline requests
 	   can still be queued: soon_read checks headroom before loading. */
 	EmbedImage *e = !BitmapData_packing || (embedCacheOff && as3_gc_free_kb == NULL) ? NULL : embed_entry(embedName);
-	if (e != NULL && e->soon == SOON_ASKED && e->likely && likely) {
-		/* A second clip still wants this prediction. Its original age is stale. */
-		for (int i = soonCount - 1; i >= 0 && soonList[i]->likely; i--) {
-			if (soonList[i] == e) {
-				soonSince[i] = Gpu_frameNo;
-				image_hint(e, HINT_LIKELY);
-				break;
+	if (e != NULL && e->soon && e->likely == likely) {
+		/* Keep the original queue position and buffer. A fresh imminent
+		   placement can renew a waiting or ready page. A guess cannot
+		   extend an imminent request or retain a speculative ready page. */
+		if (!likely || e->soon == SOON_ASKED) {
+			for (int i = likely ? soonCount - 1 : 0; i >= 0 && i < soonCount && soonList[i]->likely == likely;
+					i += likely ? -1 : 1) {
+				if (soonList[i] == e) {
+					soonSince[i] = Gpu_frameNo;
+					image_hint(e, likely ? HINT_LIKELY :
+						(e->soon == SOON_READY ? HINT_RENEWED_READY : HINT_RENEWED_PENDING));
+					break;
+				}
 			}
 		}
 		return;
@@ -3659,6 +3690,9 @@ void Embed_soon(const char *embedName, bool likely)
 	memmove(&soonList[i + 1], &soonList[i], (size_t)(soonCount - i) * sizeof *soonList);
 	memmove(&soonSince[i + 1], &soonSince[i], (size_t)(soonCount - i) * sizeof *soonSince);
 	image_hint(e, likely ? HINT_LIKELY : HINT_ASKED);
+	if (soonCount == 0) {
+		soonOldest = Gpu_frameNo;
+	}
 	e->soon = SOON_ASKED, e->likely = likely;
 	soonList[i] = e, soonSince[i] = Gpu_frameNo;
 	soonCount++;
@@ -3678,7 +3712,7 @@ static bool soon_read(bool readyOnly)
 		most = (size_t)2 << 20;
 	}
 	room = room < most ? room : most;
-	if (soonBytes >= room || Gpu_frameNo - soonSince[0] > 3600) {
+	if (soonBytes >= room || Gpu_frameNo - soonOldest > 3600) {
 		soon_expire(soonBytes >= room ? 64 : 3600);
 	}
 	int next = 0;

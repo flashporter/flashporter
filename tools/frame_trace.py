@@ -103,7 +103,7 @@ def decode(raw):
             if span["name"] in ("packed_lookup", "read") and span["detail"] & 0x80000000:
                 states = ("unobserved", "asked", "likely", "shown", "squeeze", "dropped", "refused",
                           "expired", "stale_prediction", "superseded", "budget", "unavailable",
-                          "peek_failed", "cache_miss")
+                          "peek_failed", "cache_miss", "renewed_pending", "renewed_ready")
                 state = (span["detail"] & 0x7fffffff) >> 1
                 span["detail"] &= 1
                 span["image_tag"] = span["request"]

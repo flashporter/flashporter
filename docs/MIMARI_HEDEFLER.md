@@ -1,6 +1,6 @@
 # FlashPorter architecture goals
 
-**29 December 2026 · Engineering plan for the shared runtime**
+**30 December 2026 · Engineering plan for the shared runtime**
 
 The first priority is to keep a film or game moving through a scene change at its own Flash frame rate. Track the longest wait for a new frame, how often it happens and whether several waits occur together. Keep 8 ms as a long-term target for drawing. At 25 fps the whole frame has 40 ms and at 32 fps it has 31.25 ms. Input, scripts, audio, resource preparation and presentation share that time.
 
@@ -16,6 +16,19 @@ The first priority is to keep a film or game moving through a scene change at it
 | D. Update and draw only what changed | What can be reused while preserving every script read, event and view? | §4.2, §4.6, §4.8–4.9 |
 | E. Preserve Flash semantics through compilation | What can the compiler prove and which operations must stay dynamic? | §2.5, §4.11 |
 | F. Preserve contiguous memory across scene changes | Which allocation fits now, what would it displace, and when can the space safely return? | §4.5, §4.6, §4.10 |
+
+### Which goals have evidence of a benefit?
+
+| Goal | Evidence so far | Still required |
+| --- | --- | --- |
+| A · Measurement | Captured the longest game call. The matrix took 145 ms at 7440. A file operation took 314 ms at 7701. | Link worker and GPU waits to the same submission. Check overhead and physical hardware. |
+| B · Resource lifetime | Tests cover imminent renewal under pressure, queue order, nonblocking optional handoff and release of stale entries. | Seven of fourteen lookups at Prowlies 7537 opened files. Ownership from prediction to last GPU reader remains open. |
+| C · Scheduling | The visible-tile trial saw gaps of at least 200 ms rise from three to five. It stays off by default. | Verify a shared time budget against mandatory work and the following scene. |
+| D · Display and reuse | Fixed stale colour after a bitmap swap at equal size and generation. A clipped matrix test now sends 52 rows instead of 118. | Show less drawing and transfer across whole scenes with equivalent pixels. |
+| E · Compiler | Inspected existing paths and risks. No compiler cause established for these stalls. | A measured bottleneck and a switchable experiment preserving observable behaviour. |
+| F · Memory | A controlled case packed one sheet instead of four when the actual allocation succeeded. Refusal still follows normal recovery. | Distinguish fragmentation from shortage in actual games and reproduce a gain under matched conditions. |
+
+Acceptance requires fewer long gaps over full playback with preserved pictures, sound and input. Both films still exceed the 100 ms threshold. See §5.3–5.4 for conditions and counts.
 
 ### A. Follow a frame across the entire engine
 
@@ -54,6 +67,8 @@ The first priority is to keep a film or game moving through a scene change at it
 **Responsibility.** Each allocator remains responsible for its own addresses. The shared runtime records demand across the managed heap, linear memory and both VRAM banks. B identifies the last owner and reader. F decides what fits, which span must remain available and which recovery action can satisfy that demand. C decides when optional work can run. The renderer confirms GPU completion. An expired reservation never authorizes recycling a block still in use.
 
 **Completion criterion.** At unchanged capacity and quality, reproduce a placement failure on the current path. Demonstrate a safe alternative that serves the same required work and reduces stalls or emergency recovery through repeated transitions. Verify the improvement on an independent workload without increasing reloads, memory pressure elsewhere, missing pixels or audio failures. Keep unresolved cases visible by memory domain and request size. The evidence in §4.5 establishes a recurring problem. It does not yet establish how much can be prevented.
+
+**Four decisions to implement.** §3.1 defines how long demand remains valid, §3.2 selects a rendering path, §3.3 shares remaining time and §3.4 protects the last usable span. See §5–6 for order and rollback criteria.
 
 ### How the goals work together
 
@@ -141,12 +156,66 @@ Keep evaluation order and write barriers explicit when migrating optimizations i
 
 **Proposed link between existing queues.** Keep the worker’s `Slot`, the image cache’s `soonList` and the renderer’s two `Prepared` slots as owners of their respective state. File names, priorities and local ages already support reuse. Add bounded records linking these entries to each consumer, its deadline and its playback epoch. First observe the current decisions. Only a verified link may later affect cancellation or promotion. A game without an exported timeline can register demand from a known dependency or a repeated draw.
 
-- **Identity.** Key the source by asset and content generation. Key each derivative by the inputs that affect its pixels, including grid level, cell, format, scale, sampling and alpha handling. Share a source read across variants. Merge equivalent requests and promote the earliest live deadline.
+- **Identity.** Key the source by asset and content generation. Key each derivative by the inputs that affect its pixels, including grid level, cell, format, scale, sampling and alpha handling. Share a read only across variants with identical source bytes. Merge equivalent requests and promote the earliest live deadline.
 - **Consumers.** Record the clip instance, playback epoch, first required frame, expected last use and confidence for each consumer. On seek, branch or restart, detach obsolete consumers. Keep shared work if another consumer still needs it. Track playback changes separately from bitmap mutation and cache eviction.
 - **Publication.** Relate the existing stages from first hint or live demand to read, decode, conversion and residency. A validated hit can bypass work. The [prepared page check](../platform/3ds/gpu.c#L1616) already tests `Embed_epoch`. This cache epoch does not identify which clips still need the page after a branch. Check the destination, source generation and remaining consumers before publishing. Keep partial results private. Release cancelled reservations once and permit retry on actual demand. Keep existing GPU retirement rules.
 - **Miss.** The current display list is authoritative. Promote work in flight, take over unstarted work when safe or use the existing correct synchronous path. Record the blocking reason and time. Never drop a layer, lower quality, skip script execution, delay input or insert a loading pause to make a metric look better.
 
 **Example.** Suppose a transition needs 150 ms of divisible preparation over 50 earlier frames. That requires 3 ms per frame on average. Work backwards from first use to reserve time for conversion, upload and any required GPU synchronization, then derive the latest safe read start. Check that old and new scenes fit together. If the job cannot fit, report the deficit as time, bytes or contiguous space. Moving the same stall to an earlier frame fails the goal.
+
+### 3.1 When must a resource be ready? · B, A
+
+**Current decision.** [SwfClip](../tools/as2c/lib/flash/display/SwfClip.as#L339) announces upcoming placements through [SwfCharacter](../tools/as2c/lib/flash/display/SwfCharacter.as#L324). [Embed_soon](../flash/flash.c#L3633) distinguishes imminent and speculative requests. Promotion resets age. A repeated imminent request now renews a waiting or ready entry in place. A speculative hint cannot extend its lifetime. [Expiry](../flash/flash.c#L3614) can reclaim even ready imminent entries under pressure. Prowlies 9530 opened 30 files. The last hints for 18 expired at 9459. The 71 frames elapsed after eviction. The 106,901 µs spent in those 18 lookups set no guaranteed saving.
+
+**Proposed shared record.** Start by observing the bounded table described in §3. Leave the bytes in the existing queues. Assign each field a producer and a decision it can inform.
+
+| Producer | Fields | Decision |
+| --- | --- | --- |
+| Timeline or actual consumer | Playback epoch, expected first and last use, last confirmation, confidence | Select the earliest live demand. Leave unknown times unset. |
+| Asset cache | Asset identity, content generation, tile, format, readers | Share identical source reads. Keep different pixel results separate. |
+| File worker | Request and slot generation, remaining read and decode work, ready bytes | Take over useful work or cancel at a safe handoff. |
+| Renderer | Completed rows, remaining transfer, last GPU reader | Use a valid page or finish missing work. Wait for GPU completion before release. |
+| Memory owner and trace | Bank, alignment, charged bytes, measured preparation cost | Estimate when preparation should start and whether two revisions can coexist. |
+
+**Limit of the first change.** The §4.3 checks cover a repeated imminent hint. They do not yet track its consumer across playback epochs. If there was no repeat, increasing the expiry threshold does not test renewal. If the engine discovered demand early and then forgot it, retain the use time without retaining the pixels and retry close enough to demand to cover preparation cost. Keep worker passes separate from Flash frame numbers. Preserve on-demand loading for dynamic content with unknown timing. A full table must not lose a mandatory reader.
+
+**Acceptance.** As in the priority trial, a reorder can speed up one scene and delay another. At fixed capacity compare 7537 and 9530, two consumers, a seek and a return. Reduce opens and waits at demand without increasing wasted bytes, reloads in the next scene or severe stalls.
+
+### 3.2 Which decision selected the expensive rendering path? · D, A, F
+
+**Two workloads at the same frame.** The five Waterlollies submission gaps at 7440 were 42, 52, 775, 513 and 41 ms. The 513 ms run spent 144,838 µs in a single matrix call. Six calls in the 41 ms run totalled 59 µs. The decision behind this difference remains unknown. [Surface selection](../tools/as2c/lib/flash/display/DisplayObject.as#L1924) already supports tiled drawing, a conditional retry with smaller pieces and a [large colour matrix exception](../tools/as2c/lib/flash/display/DisplayObject.as#L2219).
+
+**Decision sequence.** Track the same object and content revision from filter entry to the final draw command. Record each exit reason before changing selection.
+
+1. Was the cached result valid? Identify changes in the source, mask, scale, clipping, filter sequence or target. Did a stillness threshold select a new CPU bake?
+2. Was GPU execution eligible? Separate unsupported semantics, target type, [matrix command exhaustion](../flash/gpu.c#L1943), insufficient overlap and scratch refusal. Record requested dimensions, simultaneous surfaces and the first failed piece.
+3. Vary only the first decision that failed. If space was limiting, compare existing piece sizes at identical scale. If earlier pieces already emitted commands, prevent duplicate contributions. Retain the correct fallback when the full result cannot be produced.
+4. If CPU execution is required, measure identical input rectangles, pixel formats and effect parameters. Share an intermediate only after validating every input, reader and revision.
+
+**Acceptance.** Reproduce both selections at 7440. Measure the persistently expensive filter at 7683 separately. Compare the first and final outputs with nested masks, translucent edges, a refused surface and a same-frame pixel write. Reject shifting CPU cost into GPU waits, dropping an effect or lowering scale.
+
+### 3.3 What can start before the next submission? · C, B, F
+
+The [3DS frame loop](../platform/flash/main_3ds.c#L1529) checks the previous update and checks time again before GPU preparation. A [read batch](../flash/flash.c#L3801) may attempt six items in one call. [Preparation](../platform/3ds/gpu.c#L1543) uses two slots and row strips. At [page consumption](../platform/3ds/gpu.c#L1657), [take_prepared](../platform/3ds/gpu.c#L1609) can finish every remaining strip. A started page may still block a draw.
+
+**Proposed decision.** Have the frame loop read a common clock before each step. Deduct outstanding mandatory work and a margin from time remaining. Each queue reports the cost, space requirement and latest start time of its next bounded piece. Start the most urgent eligible piece that fits both limits. Measure again before the next piece. With uncertain estimates, preserve mandatory work and defer new speculation. Avoid counting parallel file work again as a main-thread wait.
+
+**Worked example.** At 25 fps, a 40 ms period with 5 ms of game work, 8 ms of drawing, 4 ms of audio and other obligations and a 5 ms margin leaves at most 18 ms for optional work initially. If the first item takes 12 ms, at most 6 ms remain. A non-interruptible 7 ms speculative job waits. Exclude already elapsed game time from outstanding obligations. These numbers are illustrative. At 32 fps the period is 31.25 ms.
+
+**First experiment.** Exhaust slack after the first file poll. Verify that the second item waits, mandatory demand succeeds and the queue resumes in the next suitable frame without a catch-up burst. Repeat after one texture strip. Inspect the 188.70 ms draw at 7171 with 5,184 KiB uploaded. Measure conversion, transfer and waits separately. Count bytes prepared, used and discarded. Roll back if mandatory work is delayed or a new stall appears in the next scene.
+
+### 3.4 When should the last usable span be protected? · F, B, C
+
+**Separate two decisions.** A [real allocation retry](../as3/as3gc.c#L2688) during [urgent packing](../flash/flash.c#L674) can avoid unnecessary compression. This leaves the earlier layout decision unexplained. Record memory history from the start. Require the evidence in §4.5.3 before the first live trial changing admission for one optional request.
+
+1. **Describe demand.** Report the use interval, alignment, charged size including overhead and eligible banks of a surface or audio buffer. Assess the managed heap, linear memory and both VRAM banks separately. Exclude pages with outstanding GPU readers.
+2. **Replay the decision.** Suppose a 1 MiB aligned span is needed soon. Would a small allocation really split the last usable span? Replay mandatory allocations alone as a control. If deferral cannot help, leave the scheduler unchanged. Distinguish shortage, alignment, fragmentation and unexplained failure.
+3. **Choose the smallest intervention.** If only optional work causes the conflict, defer it until it fits. If mandatory work also creates a split, try the first-placement experiment in §4.5.4. An address the allocator cannot select is a simulation result. Avoid new fixed pools and moving live blocks.
+4. **Release protection.** Clear temporary holds on cancellation, scene change or successful allocation. Timeout cannot free a buffer still being read. Record stranded space and other work delayed by wrong predictions.
+
+**Acceptance.** Reproduce an actual failed demand at fixed capacity. Retain `@pack_fit` and `@pack_no_fit`. With delayed GPU completion, audio demand, repeated cuts and return to an earlier scene, compare urgent recovery time, largest aligned spans, reloads and final live bytes. Require an independent workload to reproduce a gain before changing general placement policy.
+
+**Source review for §3.1–3.4.** `16b1ea9395bd81c1d8e9e5111f344abefedbaa39` with working changes, 1,590 source files and 278,975 lines. Source digest `b3bf4550de07e0082faf18ea778b1ef8ee9f599d79a0d2b516a05648c32bbeba`. All four proposals apply to the shared engine. Film names and frame numbers identify measurements and regression cases only.
 
 ## 4. Evidence and experiments for the six architecture goals
 
@@ -168,7 +237,7 @@ Keep evaluation order and write barriers explicit when migrating optimizations i
 
 **First difference to prove.** In [the existing report](../tools/runtime_log.py), link one submission to a blocked consumer, its outstanding request and the work that released it. A background read that finished without blocking must not increase attributed wait. Test two overlapping reads with only one on the path to that submission. Keep the ordinary timing run separate. Use numeric IDs, preallocated buffers and deferred export.
 
-**Existing instruments.** [FLASH_WORK](../flash/work.h) and [speed_check.py](../tools/speed_check.py) count PC work and estimate costs. [AS3_ALLOC_STATS](../as3/allocstats.c#L73) aggregates by source site in the [host report](../platform/flash/host_main.c#L716). [GPU timers](../platform/3ds/gpu_profile.h) are [sampled](../platform/flash/main_3ds.c#L1304) over the last 60 frames of a normal window or controlled by the test script. Preserve [gpu_samples](../tools/as2c/tests/c/checks_gpu_samples.c#L12). Separate estimates, sampled timings and complete intervals.
+**Existing instruments.** [FLASH_WORK](../flash/work.h) and [speed_check.py](../tools/speed_check.py) count PC work and estimate costs. [AS3_ALLOC_STATS](../as3/allocstats.c#L73) aggregates by source site in the [host report](../platform/flash/host_main.c#L716). [GPU timers](../platform/3ds/gpu_profile.h) are [sampled](../platform/flash/main_3ds.c#L1307) over the last 60 frames of a normal window or controlled by the test script. Preserve [gpu_samples](../tools/as2c/tests/c/checks_gpu_samples.c#L12). Separate estimates, sampled timings and complete intervals.
 
 **Logging can block.** The [64 KiB log](../platform/flash/main_3ds.c#L1153) uses [AsyncLog](../platform/3ds/asynclog.c#L158). A full buffer can [drain on the calling thread](../platform/3ds/asynclog.c#L119). Setup failure can fall back to ordinary file I/O. Keep existing logs and play recordings intact. Test the proposed trace with a slow sink and a full buffer. Require an explicit loss count and no producer-side file write. Measure drain time before attributing any stall to logging.
 
@@ -224,7 +293,7 @@ For each new diagnostic question, extend an existing event or register a new one
 
 **Archive check · preserving the worst frame.** Of the 109 logs in section 1.2, 89 had timing windows. In 35 the peak game update reached at least one second. In 23 of those 35 even the largest detailed `game` field was below one second. Excluding files with incomplete slow-frame lines leaves 19 of 31. Happy Wheels K0346 reported 8,551 ms in the first 600-frame window and at most 17 ms in the detailed rows. The watchdog reported six seconds without progress at frame 340. The exact peak frame cannot be inferred from that warning.
 
-**Confirmed reporting discrepancy.** The [writer](../platform/flash/main_3ds.c#L1648) uses [FramePace_detail](../platform/common/framepace.h#L19). After 20 detail lines, work of 34–99 ms no longer qualifies but 100 ms or more still does. [frame_pace](../tools/as2c/tests/c/checks_platform.c#L11) already checks this. The [reader’s warning](../tools/runtime_log.py#L235) still states that all later slow frames lack detail. Extend [the reader tests](../tools/tests/test_runtime_log.py#L215) with 20 ordinary lines followed by a 100 ms entry. Require the later entry to survive and the warning to distinguish possible omissions from known loss. Test a truncated tail separately. Do not infer the writer version from a count of 20.
+**Reader correction.** The [writer](../platform/flash/main_3ds.c#L1651) uses [FramePace_detail](../platform/common/framepace.h#L19). After 20 detail lines, work of 34–99 ms no longer qualifies but 100 ms or more still does. [frame_pace](../tools/as2c/tests/c/checks_platform.c#L11) already checks this. The [reader’s warning](../tools/runtime_log.py#L235) now distinguishes possible omissions at 34–99 ms from a confirmed difference against a complete end count. [The reader test](../tools/tests/test_runtime_log.py#L232) keeps a 100 ms entry after 20 ordinary lines and covers equal counts, missing detail and a truncated ending.
 
 ### 4.2 Close identity gaps in display cache keys
 
@@ -248,25 +317,37 @@ Route script setters, timeline placement, native writes and shared views through
 
 **Where it failed.** [Choosing the filter scale again on every frame](../audit/DENENENLER.md#L256) allowed fluctuating free memory to change the interpretation of an already rendered image. At frame 2600 of The Last of the Dashkin the scene appeared at half size. Storing the scale with the image fixed that case.
 
-**What changes.** Each cache records which inputs produced its result. A memory policy may evict that result or request another variant. It may never reinterpret the existing pixels. Keep [kept_filter](../tools/as2c/tests/c/checks_bitmap.c#L2327) and [T_HitBoxKept](../tools/as2c/tests/cases/T_HitBoxKept.as). `@bitmap_filter_swap` checks equal-size replacement, an alias write and translation. `@bitmap_mask_swap` changes a sibling mask within one frame and verifies the first output remains intact.
+**What changes.** Each cache records which inputs produced its result. A memory policy may evict that result or request another variant. It may never reinterpret the existing pixels. Keep [kept_filter](../tools/as2c/tests/c/checks_bitmap.c#L2424) and [T_HitBoxKept](../tools/as2c/tests/cases/T_HitBoxKept.as). `@bitmap_filter_swap` checks equal-size replacement, an alias write and translation. `@bitmap_mask_swap` changes a sibling mask within one frame and verifies the first output remains intact.
 
 **Control the swap test.** [Assigning bitmapData](../tools/as2c/lib/flash/display/Bitmap.as#L29) resets smoothing even for the same image. [T_BitmapSmoothing](../tools/as2c/tests/cases/T_BitmapSmoothing.as#L16) covers that behavior. Keep smoothing false, match dimensions and generations, and vary identity and pixel content. Repeat with the original object as a control. A changed smoothing flag could hide a cache failure. For Battle Panic K0364, separate backing-store reuse from actual writes (§4.6).
 
 ### 4.3 Track demand across the file worker, image cache and renderer
 
+**Latest observation and next experiment.** At 9530 the last hint for 18 of 30 images expired at 9459. See §5.4. The 71 frames measure time from expiry to demand, not age at eviction. `soon_expire` checks the age of imminent entries (`likely == false`), including ready buffers. Speculative entries follow a separate reclamation path. The last hint proves neither worker completion nor which limit was active. Do not simply raise the 64-frame threshold.
+
+1. Link the first and last renewal, predicted use, last consumer, occupancy and byte pressure to the same request. Keep the worker clock separate from Flash frames.
+2. At fixed capacity replay normal playback, a seek and an image shared by two clips. Record the current decision first. Vary only renewal timing for requests with a known use time and a live consumer. Never protect a cancelled branch.
+3. Compare opens and waits at demand, wasted resident bytes, reloads in the next scene and the longest gaps. Reject a gain that displaces another required request or increases memory pressure.
+
 **Problem.** Lume once reloaded an entire room because the visible set exceeded a fixed tile count. A file queue cannot see that a decoded image is expensive to reconstruct or still referenced by a recorded draw.
 
-**Proposed change.** Connect [worker slots](../flash/readahead.c#L359), [image requests](../flash/flash.c#L3517) and [prepared pages](../platform/3ds/gpu.c#L1543) in observation mode using section 3. Keep the existing paths for priority, cancellation and handoff. When two clips need the same file, leaving one clip should detach its demand while the other retains its place. A late result after the last cancellation must release its bytes exactly once. Test those two decisions before changing the victim order.
+**Proposed change.** Connect [worker slots](../flash/readahead.c#L359), [image requests](../flash/flash.c#L3519) and [prepared pages](../platform/3ds/gpu.c#L1543) in observation mode using section 3. Keep the existing paths for priority, cancellation and handoff. When two clips need the same file, leaving one clip should detach its demand while the other retains its place. A late result after the last cancellation must release its bytes exactly once. Test those two decisions before changing the victim order.
 
 **Ownership constraint.** A worker produces private bytes. Only the owning thread changes live Flash objects. Reuse the existing handoff and serial fallback. Check the consumer and generation again at publication. If the decoded size is unknown, cap the work or decline speculation. Account for compressed input and decoded output during overlap and transfer each charge with its buffer.
 
 The file worker has 96 slots, a 2 MiB ready-data policy and a 1 MiB on-disk file limit. `aheadTick` advances once per screen-loop pass. An unrefreshed slot survives age 45 and expires on pass 46 (about 0.77 s at 60 Hz). A loading slot is marked for cancellation. Renewing the request before completion clears that flag. The 50-frame lookahead spans 2 s at 25 fps.
 
-The 192-entry image queue uses `Gpu_frameNo`. At capacity, unread predictions without a refresh for more than 64 frames can now yield a slot. Repeating a prediction refreshes its age. This sweep preserves ready buffers. Under slot or byte pressure, expiry can remove imminent entries older than 64 frames. Otherwise the age check runs when the head is older than 3,600 frames. Neither threshold is a guaranteed lifetime. With the worker running, `soon_read(false)` examines at most six positions starting at the first unread entry. Ready entries and speculative entries skipped under memory pressure still consume positions. A call can refresh fewer than six files. Trace actual refreshes before attributing a missing file to expiry.
+The 192-entry image queue uses `Gpu_frameNo`. At capacity, unread predictions without a refresh for more than 64 frames can now yield a slot. Repeating an unread speculative prediction refreshes its age. Only that speculative sweep preserves ready buffers by construction. Under slot or byte pressure, expiry can remove imminent entries older than 64 frames. Otherwise scan when the oldest possible imminent age exceeds 3,600 frames. A renewed head no longer hides an older entry behind it. Neither threshold is a guaranteed lifetime. With the worker running, `soon_read(false)` examines at most six positions starting at the first unread entry. Ready entries and speculative entries skipped under memory pressure still consume positions. A call can refresh fewer than six files. Trace actual refreshes before attributing a missing file to expiry.
 
 **In the tree.** The [worker](../flash/readahead.c#L183) reads and unpacks outside its lock. Cancellation can discard the result after a read without interrupting the file call. `LOAD_IDLE` requires 320 KiB of headroom. For other requests [makeRoom](../flash/readahead.c#L162) may release ready data when the 2 MiB threshold is reached. Charging actual size after decoding allows an overshoot. A full [slot table](../flash/readahead.c#L359) separately now selects the oldest unrefreshed slot that is not being loaded. The old search stopped at the first eligible slot and could discard a newer request. Test byte pressure and slot pressure independently.
 
 **Separate experiments.** First trace misses as unpredicted, rejected, queued, in flight, expired or evicted. Hold capacity and ordering constant while testing shared ownership. If an imminent request is still displaced, compare the current selection with the least urgent eligible consumer group using time left after decode and conversion. Change byte admission in a separate trial. Preserve the serial path and prevent circular waits.
+
+**First change · renewal.** `@soon_renew` showed that an imminent ready entry and a pending one, both confirmed at age 63, disappeared at 65 under slot pressure. `@soon_renew_idle` showed that the renewed head also disappeared without pressure. `Embed_soon` now preserves position and storage on repeated imminent requests. Each expiry sweep keeps a bound on the oldest remaining imminent age. A speculative hint cannot protect an abandoned imminent entry. The 64 and 3,600 frame limits are unchanged.
+
+**Timeline.** `@transition_revisit` showed that the old `SwfCharacter.look` and `soon` guards could suppress another placement until a display eviction. Coalesce repeat notices for 14 frames. Once the 50-frame lookahead no longer fits within the 64-frame allowance, a later placement can announce demand again. `@transition_horizon` covers ages 14 and 15, a speculative notice and counter wrap. No timer renews abandoned work. Reuse `_told` and `_looked` so the object layout stays unchanged. An eviction advances the stamp beyond the coalescing window even within a frame. Check the cost of revisiting branches and how often a repeat reaches the queue. This does not identify a particular clip or guarantee that the worker still has the bytes.
+
+**Source check.** `16b1ea9395bd81c1d8e9e5111f344abefedbaa39` plus working changes, digest `d132d2cc31f31b2a263d0d0d02031daa438d89f11a2fb55d957c47edfbb25354`. Only the independent Stage3D implementation and its test changed since the matrix scan.
 
 #### 4.3.1 Deciding which request should survive
 
@@ -282,7 +363,7 @@ The 192-entry image queue uses `Gpu_frameNo`. At capacity, unread predictions wi
 
 **Problem.** Reading the next image alone may leave its mask, child clip or filtered surface unprepared. In a game the next room can change on the last input event.
 
-**In the tree.** [SwfClip](../tools/as2c/lib/flash/display/SwfClip.as#L326) advances a bounded window. [SwfCharacter](../tools/as2c/lib/flash/display/SwfCharacter.as#L199) already follows nested uses and reduced grids. [AVM1](../as3/avm1.c#L5932) also predicts placements, including likely activity in stopped clips. [Placement records](../tools/swftimeline/export_timeline.py#L630) carry timing and transforms. Deferred filter parsing already avoids constructing every future filter.
+**In the tree.** [SwfClip](../tools/as2c/lib/flash/display/SwfClip.as#L326) advances a bounded window. [SwfCharacter](../tools/as2c/lib/flash/display/SwfCharacter.as#L204) already follows nested uses and reduced grids. [AVM1](../as3/avm1.c#L5932) also predicts placements, including likely activity in stopped clips. [Placement records](../tools/swftimeline/export_timeline.py#L630) carry timing and transforms. Deferred filter parsing already avoids constructing every future filter.
 
 **Conditional extension.** Compare the existing hints to actual first use by mask, child, filter margin and visible cell. Separate a missing hint from one lost after dispatch (§4.3) or started too late (§4.7). Only recurring predictable omissions justify an extra use-window index alongside `timeline.bin`. First derive one missing dependency in memory. Serialize it only if the benefit exceeds scan, storage and load costs. Validate content and version. Use current lookahead on stale or absent data. Bound cycles and stop at unknown script branches. Sound hints may request bytes only.
 
@@ -314,7 +395,7 @@ First compare predictions with the actual draws without changing scheduling. Mea
 | Shared pictures and filters | [Small images share pages](../platform/3ds/gpu.c#L397). [filterPool](../flash/gpu.c#L1116) reuses suitable idle surfaces. [move_surface](../platform/3ds/gpu.c#L3083) can hand a matching target to another bitmap. | A target handoff has size, format and ordering conditions. It cannot establish that an ordinary texture page can change owners. Keep [surface_reused](../tools/as2c/tests/c/checks_stereo.c#L367). |
 | Linear texture memory | On an eligible failure in the 32–256 KiB range with sufficient free bytes, [tex_init_as](../platform/3ds/gpu.c#L866) can [release a fitting idle page](../platform/3ds/gpu.c#L634) and retry `C3D_TexInit`. [Retirement](../platform/3ds/gpu.c#L570) delays freeing replaced textures until the next GPU frame. | The allocator chooses the next address. Check which block is returned and whether the evicted page must immediately be rebuilt. The 2–4 MiB requests below lie outside this specific rule. Keep [tile_thrift](../tools/as2c/tests/c/checks_masks.c#L465). |
 | VRAM | [Bank selection](../platform/3ds/gpu.c#L2449) protects space for large canvases. [VramShift_run](../platform/3ds/gpu.c#L5409) moves surfaces. [surfaces_promised](../platform/3ds/gpu.c#L5457) reserves large targets from the command list. [Target retirement](../platform/3ds/gpu.c#L2668) is separate. | Compare the promised surfaces with actual readers across two frames. Free spans in separate banks cannot be added together to satisfy one allocation. Keep `vram_shift`. |
-| Recovery | [Idle packing](../flash/flash.c#L540), `linear_give`, `linear_compact`, `textures_sink` and [forced collection backoff](../platform/flash/main_3ds.c#L1496) already respond to pressure. | Did they actually satisfy the same pending request? Count bytes copied, displaced reads and latency through the next scene. |
+| Recovery | [Idle packing](../flash/flash.c#L540), `linear_give`, `linear_compact`, `textures_sink` and [forced collection backoff](../platform/flash/main_3ds.c#L1499) already respond to pressure. | Did they actually satisfy the same pending request? Count bytes copied, displaced reads and latency through the next scene. |
 
 **Preserve the allocator guard.** [NeverFull_hold](../platform/flash/main_3ds.c#L1083) runs for linear memory and VRAM bank A. [The failure record](../platform/common/never_full.h) describes six failures in 30 Waterlollies runs when an empty free list let the library issue occupied addresses again. Preserve the 16-byte hold and the alignment gap it relies on. Exclude them from usable capacity. Run [never_full](../tools/as2c/tests/c/checks_gc.c#L174) and check that near exhaustion a new allocation never overlaps live data. Keep the unresolved 64 MB page loss in §4.10 separate.
 
@@ -416,7 +497,7 @@ Count each original demand once and report its retries, cumulative blocked time 
 
 **First difference to prove.** Preserve the three `cpuState` values in §2.4. With [draw_orders](../tools/as2c/tests/c/checks_draw_orders.c#L114), isolate the [reported stale read](../audit/OPEN_WORK.md) from transfer cost. Require the old draw to see the old pixels and the script to read all preceding writes in order. Fall back to ordered software execution when exact readback cannot be guaranteed. Only then trial a smaller replacement for one known edit. Record readback and upload bytes separately.
 
-**Existing test boundary.** [canvas_read](../tools/as2c/tests/c/checks_gpu.c#L633) already compares multiple readers and target configurations. [store_rows](../tools/as2c/tests/c/checks_bitmap.c#L3019) exercises [recovery in strips](../flash/bitmap_store.h#L303) when a whole image cannot fit. Extend these cases with a pending draw and a mutation between recovery and publication. Distinguish a changed pixel from a changed storage representation.
+**Existing test boundary.** [canvas_read](../tools/as2c/tests/c/checks_gpu.c#L633) already compares multiple readers and target configurations. [store_rows](../tools/as2c/tests/c/checks_bitmap.c#L3116) exercises [recovery in strips](../flash/bitmap_store.h#L303) when a whole image cannot fit. Extend these cases with a pending draw and a mutation between recovery and publication. Distinguish a changed pixel from a changed storage representation.
 
 Extend the existing changed-tile path and `canvas_write`. Merge dirty rectangles, expand to tile and sampling boundaries and compare expected partial and full costs. Unknown coverage forces a full update. Clear only regions confirmed uploaded for the matching revision. Check readback values as well as final screenshots.
 
@@ -438,7 +519,7 @@ Verify each variant byte for byte against the serial path, including edge tiles,
 
 **Problem.** Reads, uploads and collection can each appear affordable in isolation yet overrun a frame together. Uncontrolled catch-up work can move a pause into the next scene.
 
-**In the tree.** The [frame loop](../platform/flash/main_3ds.c#L1524) already runs idle packing, checks whether the previous update took less than one third of the period before `Embed_readAhead` and requires under 4 ms elapsed at the safe point before GPU preparation. Direct `Embed_ahead` and `Embed_now` requests still reach the worker separately. Preserve urgent requests and expiry refreshes when optional work stops. [GC pacing](../as3/as3gc.c#L5712) remains independent until §4.10 clears its safety conditions.
+**In the tree.** The [frame loop](../platform/flash/main_3ds.c#L1527) already runs idle packing, checks whether the previous update took less than one third of the period before `Embed_readAhead` and requires under 4 ms elapsed at the safe point before GPU preparation. Direct `Embed_ahead` and `Embed_now` requests still reach the worker separately. Preserve urgent requests and expiry refreshes when optional work stops. [GC pacing](../as3/as3gc.c#L5712) remains independent until §4.10 clears its safety conditions.
 
 **Distinguish CPU ownership and time.** [Bundled job code](../vendor/engine/platform/jobs_backend.h#L98) has a worker claim. No caller of that API was found in the shared Flash execution path. On supported hardware [pixel_split](../platform/flash/main_3ds.c#L179) signals the helper, executes part locally and waits. The [file worker](../flash/readahead.c#L299) is launched separately. Measure contention and join time before changing thread policy. Holding a worker slot says nothing about how much of the current frame is left.
 
@@ -454,7 +535,7 @@ At 30 fps the period is about 33.3 ms. If 12 ms have elapsed, 13 ms of mandatory
 
 **What worked.** [Strip preparation](../audit/DENENENLER.md#L156) allowed a partially prepared page to finish on demand. A border test went from 64 incorrect texels to zero after clamping. In a [combined trial](../audit/DENENENLER.md#L158), counts of draws over 8 ms fell from 1,454 to 1,397 and from 432 to 430. These figures describe an intermediate build.
 
-**Where it failed.** In that same trial the draw peaks rose from 157.94 to 160.14 ms and from 134.49 to 142.30 ms. The counters reported only 19 prepared pages used per film. Multiple changes landed together, so neither the hit rate nor a single cause follows from those counts. The [current loop](../platform/flash/main_3ds.c#L1528) gates two tasks with a previous-frame estimate. It cannot reserve the remaining time for all mandatory work.
+**Where it failed.** In that same trial the draw peaks rose from 157.94 to 160.14 ms and from 134.49 to 142.30 ms. The counters reported only 19 prepared pages used per film. Multiple changes landed together, so neither the hit rate nor a single cause follows from those counts. The [current loop](../platform/flash/main_3ds.c#L1531) gates two tasks with a previous-frame estimate. It cannot reserve the remaining time for all mandatory work.
 
 **What changes.** Trial a shared clock budget with fixed cache and reservation settings. Measure started, consumed and discarded work in bytes and microseconds. Recheck remaining slack after every chunk. Pair [frame pacing checks](../tools/as2c/tests/c/checks_platform.c#L7) with an overload and recovery test. Reject a lower mean if repeat runs show a worse peak or a new stall cluster.
 
@@ -484,7 +565,7 @@ Flush pending changes before synchronous bounds, coordinate or hit queries. A sp
 
 ### 4.9 Verify when two passes can share an intermediate result
 
-**In the tree.** [bigBlur](../tools/as2c/lib/flash/display/DisplayObject.as#L2120) already avoids repeating a blur for each strip. [blur_bands](../flash/filters.c#L1063) splits suitable CPU work. [Filter keys](../tools/as2c/lib/flash/display/DisplayObject.as#L1714) and [temporary surfaces](../flash/gpu.c#L1116) already provide reuse. Two shadows in one frame may have different inputs. Equal buffer dimensions prove only that storage could fit.
+**In the tree.** [bigBlur](../tools/as2c/lib/flash/display/DisplayObject.as#L2120) already avoids repeating a blur for each strip. [blur_bands](../flash/filters.c#L1091) splits suitable CPU work. [Filter keys](../tools/as2c/lib/flash/display/DisplayObject.as#L1714) and [temporary surfaces](../flash/gpu.c#L1116) already provide reuse. Two shadows in one frame may have different inputs. Equal buffer dimensions prove only that storage could fit.
 
 **Shadow processing.** At Waterlollies 7683 a narrow capture separated eight filter calls. Two shadows took 28,988 and 95,997 µs. Earlier row splitting covered the blur. The same worker now also builds the shifted alpha plane at 32,768 pixels or more. For the final blend, only an exact in-place mapping or a separate input copy qualifies. Initialize the shared reciprocal table before dispatch. The serial fallback remains available. `@transition_shadow` compares every pixel with the lower half processed first in eight cases. It does not measure hardware timing.
 
@@ -506,7 +587,7 @@ For a cache miss, split only operations with known input margins, as `blur_bands
 
 **Where it failed.** An older low-memory path silently omitted effects, invalidating its timing as a visual baseline. [Approximate blur proposals](../audit/DENENENLER.md#L242) were declined because they risked drifting from Flash Player 32. Their speedup was never measured. [Playing canvas commands early](../audit/DENENENLER.md#L248) alone slowed Hack Slash Crawl because repeated GPU waits were costly. [canvas_leaves](../flash/gpu.c#L2713) lets eligible canvases switch to the CPU after a mid-frame read.
 
-**What changes.** Require explicit input revisions, destination dependencies and last readers for each pass. First preserve the serial calculation and share only identical intermediates. Use [blur_strips](../tools/as2c/tests/c/checks_bitmap.c#L2658) with two shadows, nested masks, forced memory pressure and readback. Compare pass counts, effect presence, pixels and temporary bytes before changing execution order.
+**What changes.** Require explicit input revisions, destination dependencies and last readers for each pass. First preserve the serial calculation and share only identical intermediates. Use [blur_strips](../tools/as2c/tests/c/checks_bitmap.c#L2755) with two shadows, nested masks, forced memory pressure and readback. Compare pass counts, effect presence, pixels and temporary bytes before changing execution order.
 
 **Archive check · Stage3D attribution.** At Sponza 224 the log reported 10,487 ms of game work and 18.41 ms of measured draw work. Separate scene preparation, native Stage3D work, command recording and GPU waits before proposing a pass change. The draw counter alone cannot account for all 3D work. Compare this demo within its own backend.
 
@@ -514,7 +595,7 @@ For a cache miss, split only operations with known input margins, as `blur_bands
 
 **Problem.** A burst of temporary objects can trigger collection at the same time as image preparation. Repeating a collection that recovered little space can add a pause without satisfying a native texture allocation.
 
-**In the tree.** The collector has young objects, minor collections, incremental marking and lazy sweeping. [Safe-point pacing](../as3/as3gc.c#L5712) already considers growth and free space. [The frame loop](../platform/flash/main_3ds.c#L1496) increases the interval between repeated forced collections and can skip an unproductive one. Keep those decisions as the control. The existing counters cannot by themselves tell which phase made a specific failed allocation succeed.
+**In the tree.** The collector has young objects, minor collections, incremental marking and lazy sweeping. [Safe-point pacing](../as3/as3gc.c#L5712) already considers growth and free space. [The frame loop](../platform/flash/main_3ds.c#L1499) increases the interval between repeated forced collections and can skip an unproductive one. Keep those decisions as the control. The existing counters cannot by themselves tell which phase made a specific failed allocation succeed.
 
 **Recovery already has stages.** The [hook registration](../platform/flash/flash_port.c#L989) connects [collector retries](../as3/as3gc.c#L2031) to [image recovery](../platform/flash/flash_port.c#L2628). A [failed large allocation](../as3/as3gc.c#L2347) can skip an unproductive search independently of the frame-loop delay. Preserve [gc_dry](../tools/as2c/tests/c/checks_gc.c#L1697). Record phase order, skipped attempts, and the domain of the final allocation. Credit recovery only when the original request fits.
 
@@ -554,16 +635,20 @@ For `enemies[i].x += speed`, evaluate the receiver and index once, as `stable_ta
 
 ## 5. Delivery milestones and regression experiments
 
-**Delivery order.** Build one working path across the engine before expanding any subsystem. The table below orders individual experiments. Its dependencies refer to evidence and interfaces. A rejected policy does not block the next milestone if the existing path supplies the required behavior.
+**Delivery order.** Start A and F by following the same request from first hint to first draw and allocation outcome. Link P01 and P07 with P02–P03, extending P04–P08 as needed. Report overhead, losses and unknowns. Retain §4.1.3 requirements for retiring probes. The order below governs changes to engine decisions. Numbers 1–12 are stable references to evidence and experiments. If a hypothesis fails and the current path meets the requirement, keep it and proceed.
 
-| Milestone | Goals and steps | Exit evidence |
-| --- | --- | --- |
-| 1. Explain one transition | A + F · 1–2 | Trace one request through a miss, retry and first draw. Reconcile allocation outcomes. Mark missing events. Extend P04–P08 as relevant, retaining all §4.1.3 requirements for retiring old probes. |
-| 2. Keep shared resources valid | B and D · 3–4, correctness part of 6 | Two consumers, one cancellation and one mutation produce the expected old and new pixels with no leaked charge. Verify CPU reads before moving any work earlier. |
-| 3. Verify memory placement | F with A and B · 5 | Separate optional conflicts from mandatory placement failures. Test one change at fixed capacity. Retain the baseline if the gain fails independent validation. |
-| 4. Protect playback under pressure | C with F · transfer part of 6, 7–8 | Optional work respects both available time and contiguous space. Test a cut, a seek and a repeated loop. Any earlier transfer must reduce blocking across the full run without loss of quality. |
-| 5. Reduce repeated work | D and E · 9–11 | Match reference behavior first. Demonstrate a reduction in traversal, rendering or measured script cost on the path being changed. Compare one optimization at a time. |
-| 6. Reassess collection | F, C · 12, conditional | After page loss is fixed, verify whether collection still delays the original allocation. Retain current policy if the remaining delay lies elsewhere. |
+**First decision after the replays.** Start with why the expensive path was selected. At matched inputs and fixed capacities, capture both a fast and a slow occurrence. For 7440 record the existing filter eligibility, surface refusal and CPU fallback decisions. For 7537 and 9530 record which predicted tiles survived, when a required read took over and which pixels were uploaded. Use the same program and instrumentation in both runs. Separate results by path, input area, cache state and available contiguous space. A different path at the same frame is evidence about selection, not a timing comparison of that operation. Then change one decision and run the same scene plus the complete film. Reject a faster local result if severe gaps, consecutive stalls or correctness regress. Defer compiler work until a measured bottleneck warrants it.
+
+| Order and decision | Goal and experiment | Expected benefit and risk | Evidence to proceed |
+| --- | --- | --- | --- |
+| 1. Resource lifetime and use time | §3.1 · B, A · 1–4, read order in 6 | Very high potential, medium risk | When one consumer seeks away the other receives the data. An earlier draw retains old pixels and a later read sees the edit. No leak or double release. |
+| 2. Rendering path selection | §3.2 · D, A · 1, 3, correctness in 6 | Very high potential, medium risk | Identify the first refusal or recomputation decision at matched inputs. Preserve output within existing surface limits. Defer placement changes to phase 4 if space is limiting. |
+| 3. Shared time budget | §3.3 · C, B · 7, then 8 | High potential, medium risk | Stop after one poll or strip under the same memory policy. Preserve mandatory work, seeks, loops and recovery from overload. Test new predictions separately. |
+| 4. Contiguous space and placement | §3.4 · F, B, C · 5 and transfer in 6 | Very high potential, high risk | Test one deferral decision, then first placement if needed. Keep capacity fixed. Leave policies disabled without independent workload validation. |
+| 5. Render reuse | D · 9–10 | High potential, high risk | Demonstrate less traversal, drawing or transfer for one valid branch or intermediate. Match recomputation after mutation. |
+| 6. Compiler specialization | E · 11 | Unknown benefit, high risk | Start only with a measured script bottleneck. Match generic and specialized behavior. |
+
+Benefit and risk are prioritization estimates. Before budgeting, complete recording and simulation in experiment 5 and read safety in experiment 6. Hold allocation policy and transfer sizes fixed in experiment 7 to isolate scheduling from placement. Experiment 12 is conditional and outside the sequence. After verifying a fix for the 64 MB page loss, check whether collection still delays the original request before considering it.
 
 **Safe rollout.** Keep the original path selectable until the relevant checks below and in §6 pass. Switch one policy at a time. A measurement path can ship independently of a policy change. Broader validation still follows the approval rule in §6.3.
 
@@ -583,7 +668,7 @@ For `enemies[i].x += speed`, evaluate the receiver and index once, as `stable_ta
 | 4 | §4.3 · Retain shared demand across cancellation | 1–3 | Extend the [threaded worker harness](../tools/tests/test_readahead.py). Check ages 45 and 46, renewal during cancellation, a full table where the first eligible slot is newer than the oldest and six positions containing skipped entries. Exercise the 50-frame lookahead, promotion, duplicate consumers, stale completion, failed decode and retry. Verify one buffer owner and bounded memory after repeated cuts. |
 | 5 | §4.5 · Test admission and placement separately | 2–4 | Replay fragmented banks, alternating large and small surfaces, pinned pages and delayed GPU completion. Reproduce the allocation sequence at 7440. Test required work alone even when 5A finds no optional conflict. No live overwrite, leaked reservation or retry loop. Keep guards intact. Count stranded bytes, audio failures and heap fallback. Check the next scene for reloads, missing pixels and longer gaps. Gate 5B on §4.5.4. |
 | 6 | §4.6 · Verify read order and shrink one canvas transfer | 3–4, also 5 for transfers | Force cancellation between strips, mutation before publication, worker off/on and a cold cache. Require identical pixels and no stale result. Recheck 2704, 4080, 4811, 7537 and 7683 with surrounding frames. Exercise draw, write, scroll and read in one frame. Verify exact pixels and fewer transferred bytes for a small edit. |
-| 7 | §4.7 · Recheck slack after a file poll | 1, 4–6 | Simulate a clock jump, an expensive frame following a cheap one, overload and recovery. Verify mandatory work runs, queues remain bounded and optional work resumes without a burst. |
+| 7 | §4.7 · Recheck slack after a file poll | 1, 4, simulation in 5, read order in 6 | Simulate a clock jump, an expensive frame following a cheap one, overload and recovery. Verify mandatory work runs, queues remain bounded and optional work resumes without a burst. |
 | 8 | §4.4 · Prove a missing dependency before indexing | 4, 7 | Replay nested loops, seeks, restart, a scripted branch and an absent index. Match the original event, input and sound sequence. Record prediction coverage without altering draws. Enable hints only after a bounded trial shows a net gain with no new stalls. |
 | 9 | §4.8 · Reduce measured validation visits | 1, 3 | Move one child in a large static tree, reparent it and query a masked hit immediately. Match full traversal for bounds, hits, events and pixels. Count nodes visited and rebuilt. |
 | 10 | §4.9 · Prove one intermediate is identical | 3, 5, 6, 9 | Replay nested masks, two shadows, translucent edges, target changes and forced overflow. Compare serial pixels, pass count and peak scratch. Mutating an input must invalidate the next result. |
@@ -602,7 +687,7 @@ The inventory at `fb7713339cebe0d9b77ba3fc72daaaeeaa6c33a2`, `source_sha256` = `
 
 **B and D before moving work.** Force a 129th buffer and 33rd texture retirement with the final GPU reader delayed in [Stage3D](../platform/3ds/stage3d_pica.inc). Check the immediate release paths on full queues against [queue completion](https://github.com/devkitPro/citro3d/blob/master/source/renderqueue.c). This is an unverified risk. As in [Addressables](https://docs.unity3d.com/Packages/com.unity.addressables@1.21/manual/AddressableAssetsAsyncOperationHandle.html), distinguish detaching one consumer from finishing the operation. Instrument a bounded read before [Gpu_cpuReads](../flash/gpu.c#L2740). Compare its intersection with the modified area as in [Ruffle](https://github.com/ruffle-rs/ruffle/blob/master/core/src/bitmap/bitmap_data.rs). Preserve full synchronization for aliases and unknown bounds until equivalence is proven.
 
-**C and E.** [The frame loop](../platform/flash/main_3ds.c#L1526) already rechecks time before GPU work. Step 7 tests the remaining gap inside [the batch of up to six](../flash/flash.c#L3767). Expire the budget after item one, preserve required reads and measure the next scene. Distinguish a ready poll from a [blocking handoff](../flash/readahead.c#L507), also a risk in [Godot](https://docs.godotengine.org/en/stable/tutorials/io/background_loading.html). Step 11 compares decisions before altering generated code. Preserve branches and exceptions as explicit inputs as in [Ruffle AVM2](https://github.com/ruffle-rs/ruffle/blob/master/core/src/avm2/optimizer.rs). Require all five sites and observable behavior, including GC barriers.
+**C and E.** [The frame loop](../platform/flash/main_3ds.c#L1529) already rechecks time before GPU work. Step 7 tests the remaining gap inside [the batch of up to six](../flash/flash.c#L3801). Expire the budget after item one, preserve required reads and measure the next scene. Distinguish a ready poll from a [blocking handoff](../flash/readahead.c#L507), also a risk in [Godot](https://docs.godotengine.org/en/stable/tutorials/io/background_loading.html). Step 11 compares decisions before altering generated code. Preserve branches and exceptions as explicit inputs as in [Ruffle AVM2](https://github.com/ruffle-rs/ruffle/blob/master/core/src/avm2/optimizer.rs). Require all five sites and observable behavior, including GC barriers.
 
 ### 5.2 What the first implementation establishes
 
@@ -630,8 +715,48 @@ The inventory at `fb7713339cebe0d9b77ba3fc72daaaeeaa6c33a2`, `source_sha256` = `
 | Prowlies `a7a3a97a` | 11,340 | 29 | 5 | 285 ms (9530) | 149.76 ms |
 | Waterlollies `0f742a94` | 14,700 | 57 | 6 | 529 ms (7789) | 137.69 ms |
 | Waterlollies `32b9980c`, profile every frame | 14,700 | 59 | 4 | 323 ms (7683) | 113.09 ms |
+| Waterlollies `3fdd1b89`, parallel shadow rows | 14,700 | 59 | 4 | 775 ms (7440) | 130.58 ms |
+| Waterlollies `1b99614d`, peak capture | 14,700 | 59 | 4 | 513 ms (7440) | 137.19 ms |
+| Prowlies `c1798f3b`, peak capture | 11,340 | 31 | 2 | 285 ms (9530) | 164.49 ms |
+| Waterlollies `88afd888`, matrix trial | 14,700 | 58 | 6 | 278 ms (7683) | 188.70 ms |
+| Prowlies `13adddf4`, matrix trial | 11,340 | 31 | 2 | 302 ms (9530) | 157.00 ms |
 
-**Next decision.** In `32b9980c` the 26 recorded recoveries contained no urgent packing. At 7690 a different 235,872-byte request took 64,814 µs including 55,146 µs in synchronous collection. This does not exercise the early fit. The 7683 slow line has 128.7 ms in filters inside 216 ms of game time. Investigate that path before tuning the collector. The queue builds matched 115 and 148 previous host top-screen samples with the same assets. No whole-film pixel guarantee, hardware result or release speedup follows. Require a controlled repeat with matching source, unchanged bank capacities and an actual packing event before declaring a recovery win.
+**Decision at the earlier checkpoint.** In `32b9980c` the 26 recorded recoveries contained no urgent packing. At 7690 a different 235,872-byte request took 64,814 µs including 55,146 µs in synchronous collection. This does not exercise the early fit. The 7683 slow line has 128.7 ms in filters inside 216 ms of game time. Investigate that path before tuning the collector. The queue builds matched 115 and 148 previous host top-screen samples with the same assets. No whole-film pixel guarantee, hardware result or release speedup follows. Require a controlled repeat with matching source, unchanged bank capacities and an actual packing event before declaring a recovery win.
+
+### 5.4 Separate the longest game call, draw and submission gap
+
+**A · What the earlier window missed.** At 7683 the two shadow calls fell from 28,988 and 95,997 µs to 19,382 and 70,172 µs in two captures. But the largest gap rose from 323 to 775 ms. At 7440 the game used 695 ms, made 12,196 KiB and entered urgent recovery. A faster filter did not establish smoother playback. `peak_trace` now retains the longest completed main-thread game call without choosing a window in advance. The two peak runs covered frames 1–14699 and 1–11339 with zero lost records for their winners. They omit worker history and GPU playback. The separate submission log covers the complete run. `compare --check-peaks` checks coverage, counts at 100 and 200 ms, consecutive long gaps and the maximum when interval data is present.
+
+**D and F · Waterlollies.** Frame 7440 again led at 513 ms. The 463,272 µs game call contains 217,359 µs across 48 bitmap draws, 144,838 µs in one colour matrix, 54,653 µs collecting and 34,529 µs across ten copies. These are exclusive times. There were no recorded file reads. At 7701 one file operation occupied 314 of 320 game ms. The largest draw was elsewhere, at 6079 with 1,804 KiB uploaded. Keep the three paths separate. For 7440, verify surface size and why the pass ran on the CPU before changing the GPU eligibility rules. For 7701, distinguish card access, decoding and memory recovery inside the file call. For 6079, capture the conversion and transfer costs before changing residency.
+
+**B and C · Prowlies.** The longest game call was 157,734 µs at 7537. Fourteen packed lookups accounted for 115,094 µs outside their children. Seven opened files. The one handoff took 8,075 µs. Three of the six likely tiles still required an open and three were ready. Worker history is absent in this mode. The largest gap at 9530 included 29 file operations taking 127 ms and 130 ms of GPU playback including waits. The maximum draw was at 4080 with seven commands and 1,518 KiB uploaded. Trace the path of each required tile from prediction to consumption. Extra predictions or a larger queue alone cannot establish readiness.
+
+**Change under test.** The CPU colour matrix already used fixed-point tables and parallel rows. Clip both rectangles before a shifted self-copy, group the four outputs for each input byte and fold the rounding bias into one table. Reuse only the preceding identical ARGB result in the same row. No surface survives the call. `@transition_matrix` formerly dispatched 118 rows for 52 writable rows. Eight cases check every output pixel, clipping, opacity, reversed bands and shifted copies. The separate PC kernel comparison matched 160 generated inputs. Keep the independent checks on the following scene and both films.
+
+**Evidence limits.** Diagnostic Azahar builds use `PORT_FRAME_TRACE` and per-frame profiling in the peak runs. The mean draw times were 3.155 and 1.661 ms. There were 1,372 and 399 draws over 8 ms. On the PC, 263 stage and 263 top-screen samples matched the earlier build with the same assets before the matrix change. These samples do not cover every frame, Flash Player, hardware timing, audio or input parity. Concurrent edits and scheduling prevent a controlled attribution across builds.
+
+**Review snapshot.** Revision `16b1ea9395bd81c1d8e9e5111f344abefedbaa39` with working changes, 1,589 source files and 278,763 lines, digest `56ea0b1c1e9d77fc66be341496c8f0256702a2b20a0da09ab0ac14e98c3db93f`. The change from the preceding scan is confined to `flash/filters.c`. Separate Stage3D changes since the peak runs are outside the scope of these checks.
+
+**Full replay after the CPU change.** Waterlollies `88afd888` measured 41 ms at 7440. Six calls at the matrix entry totalled just 59 µs. The previous single expensive call did not recur. This run cannot quantify the CPU change. The worst draw moved to 7171, with 5,184 KiB uploaded across a frame with 99 commands. Although the longest gap fell to 278 ms, six intervals reached 200 ms, up from four. The two adjacent long gaps remain. Do not promote this as a playback win. Reproduce both paths with the same build, recording the reason a filter stayed on the GPU or fell back, then compare the same input rectangle on the CPU. The existing stage-colour exception already protects some large matrices after eight still frames. Verify surface eligibility and refusals before expanding it.
+
+**Prowlies `13adddf4`.** The maximum gap increased from 285 to 302 ms at 9530. The two counts stayed at 31 and 2. The detailed line covers 269 ms of work, a different interval. The 30 tagged lookups opened files. Their last hints were expired for 18, superseded for 11 and refused for one. All 18 expiry events were at 9459, 71 frames before consumption. The associated lookups totalled 106,901 µs including child calls. The worker history before the window is unknown. At 7537 game work rose from 158 to 242 ms while GPU playback went from 88 to 11 ms. Fewer reads alone do not establish a win. Both comparisons failed `--check-peaks`. They used different capture modes and builds, so they flag regressions for reproduction without identifying a causal change.
+
+Both host films completed. The new build matched all 526 sampled PNGs against the previous build, 263 stage and 263 top-screen images including the final samples. This tests regression against that build, with no independent Flash reference. Both diagnostic programs were built with identical Stage3D source (`9703d0d3` prefix). Later independent edits are outside these runs. Neither film passed the 100 ms gap check. The table records one full run per build. The three paired repeats required by §6.2 are outstanding.
+
+### 5.5 Repeated imminent demand at fixed capacity
+
+The queue and the timeline changes in §4.3 passed the focused renewal cases. One trial grew each character by two counters. In Waterlollies it changed 16 of 296 host PNG samples. The first difference in the random sequence appeared at step 105 with a matching clock. Discard that layout. The cause of the sequence change remains uncertain. Reusing the existing fields restored all 526 sampled PC images against the matrix build (every 100 frames plus the final frame, top and stage). This is a regression check against that build.
+
+| Diagnostic Azahar build | Intervals | ≥100 / ≥200 ms, previous → current | Longest interval, ms | Draws >8 ms | Maximum draw, ms |
+| --- | ---: | --- | --- | --- | --- |
+| Prowlies `567fc3bb` | 11,340 | 31 / 2 → 27 / 2 | 302 → 279 at 9530 | 417 → 407 | 157 → 136.09 |
+| Waterlollies `a501086b` | 14,700 | 58 / 6 → 56 / 4 | 278 → 234 at 5171 | 1,426 → 1,340 | 188.70 → 116.70 |
+
+Both detailed trace pairs decoded without loss. At 9530 all 30 tagged requests still opened files. The same 18 expired at 9459 (104,158 µs inclusive in the later lookups), 11 were superseded and one was refused. At 7440 collection took 19,865 µs and six filter entries took 104 µs outside children. The 5171 game call went from 8 to 182 ms, including 11 ms of file work in the new run. The Prowlies window ending at 8160 went from 27.28 to 95.32 ms maximum draw. Both peak comparisons and both 100 ms gates failed. Repeat these windows before attributing the changes. Each build had one full run at 64 MB and 100% speed. Other runtime changes and scheduling preclude a causal comparison.
+
+**AVM1 boundary.** [tell_places](../as3/avm1.c#L5903) checks an ID bit before [movie_soon](../platform/flash/flash_port.c#L63) can reach `SwfCharacter`. [Two bitmaps](../as3/avm1.h#L137) keep speculation and imminent placements separate until the [periodic reset](../as3/avm1.c#L7448) at 500 advances. In an isolated host replay, IDs 2794, 2795 and 2802 were announced at host step 9393, requested at 9443, suppressed at 9453 and requested again at 9503. The two placement records were 60 timeline frames apart (10075 and 10135). All 230 host PNGs matched. This establishes suppression on PC. The mapping to individual Azahar opens is unproven. Before changing this policy, reproduce a 60-frame revisit with the real callback, a nested cycle, a stopped clip and a speculative repeat. Preserve the once-only callback contract in [avm1_ahead](../tools/as2c/tests/c/checks_avm1_places.c#L607) for existing clients. Test renewal for consumers that explicitly accept it. Measure the number of forwarded requests, actual handoffs and opens at fixed capacities.
+
+**Review.** `16b1ea9395bd81c1d8e9e5111f344abefedbaa39` with working changes, 1,590 source files, 279,249 lines, digest `bd83c7ab9487dc6d300f5d94f53298a78917fe019be36ef361a00a127dd74dd2`. Eight source changes since the priority review cover the queue, timeline bridge, decoder and tests.
 
 ## 6. How to decide whether playback improved
 
@@ -639,13 +764,15 @@ The inventory at `fb7713339cebe0d9b77ba3fc72daaaeeaa6c33a2`, `source_sha256` = `
 
 Run from the engine root with explicit `--check` prefixes. Keep empty selections invalid. Preserve [the transition checks](../tools/as2c/tests/c/checks_transitions.c). The [PC and web implementation](../flash/readahead.c#L667) uses ordinary file open and close. It does not run the 3DS queue. Host image tests and Python source checks therefore cannot establish threaded expiry, cancellation or blocking time. The [pthread fixture](../tools/tests/readahead/worker.c) exercises actual queue code with controlled decoding. It cannot measure 3DS scheduling.
 
-For §4.5 also preserve the [heap and exhaustion checks](../tools/as2c/tests/c/checks_gc.c) and [page selection](../tools/as2c/tests/c/checks_masks.c#L465). The commands below run existing checks. They cannot validate the proposed trace replay, cross-queue admission or suballocator. Add a failing focused case before a runtime fix and keep it after the change.
+For §4.5 also preserve the [heap and exhaustion checks](../tools/as2c/tests/c/checks_gc.c) and [page selection](../tools/as2c/tests/c/checks_masks.c#L465). The commands below run existing checks. The replay tool checks supplied histories in a single bank. Complete game allocation histories, cross-queue admission and a suballocator remain unverified. Add a failing focused case before a runtime fix and keep it after the change.
 
 ```powershell
 python tools/as2c/tests/run_tests.py --check transition_ --check soon_ --check frame_pace --check bitmap_matrix --check vram_shift
 python tools/as2c/tests/run_tests.py --check never_full --check heap_region --check gc_tight --check gc_pool_holes --check joined --check tile_thrift --check surface_reused --check one_page --check mem_largest
 python tools/as2c/tests/run_tests.py --check gpu_samples --check scene_again --check canvas_read --check store_rows --check avm1_ahead
-python -m unittest tools.tests.test_runtime_log tools.tests.test_gpu_frame_start tools.tests.test_compare_pictures
+python tools/as2c/tests/run_tests.py --check bitmap_filter_swap --check bitmap_mask_swap --check pack_fit --check pack_no_fit
+python -B -m unittest tools.tests.test_runtime_log tools.tests.test_gpu_frame_start tools.tests.test_compare_pictures
+python -B -m unittest tools.tests.test_frame_trace tools.tests.test_trace_export tools.tests.test_probe_history tools.tests.test_readahead tools.tests.test_memory_replay tools.tests.test_run_selection
 ```
 
 ### 6.2 Timing pass
@@ -657,6 +784,8 @@ Use the actual log paths with the [log analyzer](../tools/runtime_log.py). The 1
 ```powershell
 python tools/runtime_log.py summary Waterlollies.log --check-gaps 14700 100
 python tools/runtime_log.py summary Prowlies.log --check-gaps 11340 100
+python tools/runtime_log.py compare before/Waterlollies.log after/Waterlollies.log --check-peaks
+python tools/runtime_log.py compare before/Prowlies.log after/Prowlies.log --check-peaks
 ```
 
 Report section 1 metrics per run, effective Flash fps, longest consecutive stalls, blocking reads, conversion and wait times, uploaded bytes and memory peaks. Compare the same scene windows as well as whole-film totals. Investigate any worse peak or new cluster before enabling a change. Repeat ambiguous runs and retain the evidence. A gain in one film cannot cancel a regression in the other.

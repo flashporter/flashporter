@@ -1,3 +1,132 @@
+/* Two playbacks of the same short timeline share its character. A later
+   placement must reach the image queue even if no page has been evicted
+   from the display list since the first look. */
+static int check_transition_revisit(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	uint32_t saved = Gpu_frameNo;
+	As3List *old = SwfTimeline__characters;
+	SwfCharacter *picture = SwfCharacter_new();
+	picture->kind = 1;
+	picture->id = 0;
+	SwfTimeline__characters = List_new();
+	List_push(SwfTimeline__characters, any_obj(picture));
+	SwfCharacter *clip = SwfCharacter_new();
+	clip->kind = 2;
+	As3Bytes *bytes = As3Bytes_new();
+	/* Empty frame followed by one unfiltered placement of character 0. */
+	for (int i = 0; i < 39; i++) {
+		As3Bytes_writeByte(bytes, i == 5 ? 1 : 0);
+	}
+	bytes->position = 0;
+	SwfCharacter_opened(clip, SwfFrames_new(bytes, 2, 0));
+	Gpu_frameNo = UINT32_MAX - 25;
+	SwfCharacter_look(clip, 1, 2);
+	uint32_t *first = malloc(12);
+	first[0] = first[1] = 1;
+	first[2] = 0xff123457u;
+	if (!Embed_accept("_swf/0", first, 12)) {
+		free(first);
+		printf("missing initial placement\n");
+		return 1;
+	}
+	for (int i = 1; i < 192; i++) {
+		char name[40];
+		snprintf(name, sizeof name, "old_scene_%d", i);
+		Embed_soon(name, false);
+	}
+	Gpu_frameNo += 63;
+	SwfCharacter_look(clip, 1, 2);
+	Gpu_frameNo += 2;
+	Embed_soon("next_scene", false);
+	BitmapData view;
+	bool kept = Embed_pending(0, &view) && view.pixels == first + 2 && view.pixels[0] == 0xff123457u;
+	/* With no further placement, the same buffer must eventually leave.
+	   Another look can now recover it without a global cache flush. */
+	Gpu_frameNo += 3601;
+	Embed_readAhead();
+	bool stale = Embed_pending(0, &view);
+	SwfCharacter_look(clip, 1, 2);
+	uint32_t *second = malloc(12);
+	second[0] = second[1] = 1;
+	second[2] = 0xff123457u;
+	bool retried = Embed_accept("_swf/0", second, 12);
+	if (!retried) {
+		free(second);
+	}
+	SwfTimeline__characters = old;
+	Gpu_frameNo = saved;
+	as3_gc_squeeze_hook();
+	if (!kept || stale || !retried) {
+		printf("timeline revisit: kept %d stale %d retried %d\n", kept, stale, retried);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
+/* The 50-frame lookahead still fits exactly at age 14. At 15 the
+   earlier notice expires before a future placement can use it. */
+static int check_transition_horizon(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	uint32_t saved = Gpu_frameNo;
+	/* Zero is reserved. Even if the computed stamp wraps exactly to
+	   zero, collapse a duplicate but allow an eviction in this frame. */
+	Gpu_frameNo = UINT32_MAX - 15;
+	uint32_t first = NativePicture_hintStamp(0, 1);
+	if (!first || NativePicture_hintStamp(first, 1) || !NativePicture_hintStamp(first, 2)) {
+		Gpu_frameNo = saved;
+		printf("zero stamp or lost same-frame eviction\n");
+		return 1;
+	}
+	Gpu_frameNo = UINT32_MAX - 10;
+	SwfCharacter *pages[3];
+	for (int i = 0; i < 3; i++) {
+		pages[i] = SwfCharacter_new();
+		pages[i]->kind = 1;
+		pages[i]->id = i + 1;
+		SwfCharacter_soon(pages[i], false);
+	}
+	for (int i = 3; i < 192; i++) {
+		char name[48];
+		snprintf(name, sizeof name, "horizon_%d", i);
+		Embed_soon(name, false);
+	}
+	Gpu_frameNo += 14;
+	SwfCharacter_soon(pages[0], false);
+	Gpu_frameNo++;
+	SwfCharacter_soon(pages[1], false);
+	SwfCharacter_soon(pages[2], true);
+	Gpu_frameNo += 50;
+	Embed_soon("horizon_next", false);
+	unsigned accepted = 0;
+	for (int i = 0; i < 3; i++) {
+		char name[32];
+		snprintf(name, sizeof name, "_swf/%d", i + 1);
+		uint32_t *data = malloc(12);
+		data[0] = data[1] = 1;
+		data[2] = 0xffd0c0b0u + i;
+		if (Embed_accept(name, data, 12)) {
+			accepted |= 1u << i;
+		} else {
+			free(data);
+		}
+	}
+	Gpu_frameNo = saved;
+	if (accepted) {
+		as3_gc_squeeze_hook();
+	}
+	if (accepted != 2) {
+		printf("only the later imminent placement should remain: got %u\n", accepted);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
 /* A reduced grid can be the next actual draw, even with more than eight cells.
    It must not wait behind a full-resolution speculative rendering. */
 static int check_transition_grid(int argc, char **argv)

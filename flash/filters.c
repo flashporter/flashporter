@@ -482,8 +482,30 @@ typedef struct {
    conversion per channel per pixel; Q12 is well below one 8-bit step for 8-bit channels */
 #define CM_SHIFT 12 /* the most: a matrix with large numbers takes fewer (cm_shift), its sums stay in 32 bits */
 static int cm_shift;
-static AS3_PLAIN int32_t cm_prod[16][256];
-static int32_t cm_offset[4];
+static AS3_PLAIN int32_t cm_prod[4][256][4];
+
+/* The same translation applies to both rectangles. Clip once before a
+   shifted self-copy, and give the workers only rows with writable pixels. */
+static int32_t cm_clip(int32_t *src, int32_t *dst, int32_t size, int32_t srcSize, int32_t dstSize)
+{
+	int64_t skip = *src < *dst ? -(int64_t)*src : -(int64_t)*dst;
+	if (skip < 0) {
+		skip = 0;
+	}
+	int64_t end = (int64_t)srcSize - *src;
+	if ((int64_t)dstSize - *dst < end) {
+		end = (int64_t)dstSize - *dst;
+	}
+	if (size < end) {
+		end = size;
+	}
+	if (end <= skip) {
+		return 0;
+	}
+	*src = (int32_t)(*src + skip);
+	*dst = (int32_t)(*dst + skip);
+	return (int32_t)(end - skip);
+}
 
 static void color_matrix_rows(void *ctx, int32_t j0, int32_t j1)
 {
@@ -491,29 +513,27 @@ static void color_matrix_rows(void *ctx, int32_t j0, int32_t j1)
 	BitmapData *self = c->self;
 	const BitmapData *source = c->source;
 	int shift = cm_shift;
+	uint32_t opaque = self->transparent ? 0 : 0xFF000000u;
 	for (int32_t j = j0; j < j1; j++) {
-		int32_t sy = c->y0 + j, dy = c->dyo + j;
-		if (sy < 0 || sy >= source->height || dy < 0 || dy >= self->height) {
-			continue;
-		}
+		const uint32_t *src = source->pixels + (c->y0 + j) * source->width + c->x0;
+		uint32_t *dst = self->pixels + (c->dyo + j) * self->width + c->dxo;
+		/* A matrix depends only on the input pixel. Keep one result per
+		   row, even when writing in place. Include RGB at zero alpha. */
+		uint32_t last = ~src[0], result = 0;
 		for (int32_t i = 0; i < c->w; i++) {
-			int32_t sx = c->x0 + i, dx = c->dxo + i;
-			if (sx < 0 || sx >= source->width || dx < 0 || dx >= self->width) {
-				continue;
+			uint32_t p = src[i];
+			if (p != last) {
+				last = p;
+				const int32_t *red = cm_prod[0][(p >> 16) & 255], *green = cm_prod[1][(p >> 8) & 255];
+				const int32_t *blue = cm_prod[2][p & 255], *alpha = cm_prod[3][p >> 24];
+				uint32_t out[4];
+				for (int r = 0; r < 4; r++) {
+					int32_t v = (red[r] + green[r] + blue[r] + alpha[r]) >> shift;
+					out[r] = v <= 0 ? 0 : v >= 255 ? 255 : (uint32_t)v;
+				}
+				result = opaque | out[3] << 24 | out[0] << 16 | out[1] << 8 | out[2];
 			}
-			uint32_t p = source->pixels[sy * source->width + sx];
-			uint32_t c0 = (p >> 16) & 255, c1 = (p >> 8) & 255, c2 = p & 255, c3 = p >> 24;
-			uint32_t out[4];
-			for (int r = 0; r < 4; r++) {
-				int32_t v = cm_prod[r * 4][c0] + cm_prod[r * 4 + 1][c1] + cm_prod[r * 4 + 2][c2] +
-					cm_prod[r * 4 + 3][c3] + cm_offset[r];
-				v = (v + ((1 << shift) >> 1)) >> shift;
-				out[r] = v <= 0 ? 0 : v >= 255 ? 255 : (uint32_t)v;
-			}
-			if (!self->transparent) {
-				out[3] = 255;
-			}
-			self->pixels[dy * self->width + dx] = out[3] << 24 | out[0] << 16 | out[1] << 8 | out[2];
+			dst[i] = result;
 		}
 	}
 }
@@ -529,10 +549,16 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 	self->solid = false;
 	int32_t x0 = (int32_t)as3_floor(sourceRect.x), y0 = (int32_t)as3_floor(sourceRect.y);
 	int32_t w = (int32_t)sourceRect.width, h = (int32_t)sourceRect.height;
+	int32_t dx = (int32_t)as3_floor(destPoint.x), dy = (int32_t)as3_floor(destPoint.y);
+	w = cm_clip(&x0, &dx, w, source->width, self->width);
+	h = cm_clip(&y0, &dy, h, source->height, self->height);
+	if (w == 0 || h == 0) {
+		return;
+	}
 	/* the filter applied from a bitmap onto itself at another place: the rows (split between threads too)
 	   read pixels already written; from a copy (audit GFX-01, 2026-11-25) */
 	bool cloned = false;
-	if (source == self && ((int32_t)as3_floor(destPoint.x) != x0 || (int32_t)as3_floor(destPoint.y) != y0)) {
+	if (source == self && (dx != x0 || dy != y0)) {
 		source = BitmapData_clone(source);
 		BITMAP_READ(source); /* (a canvas's clone may be a canvas) */
 		BITMAP_PIXELS(source); /* a clone shares its source's pixels until they are asked for */
@@ -567,18 +593,20 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 			float v = fit == 0.0f ? 0.0f : fm[k] * fit * (float)(1 << cm_shift);
 			qm[k] = (int32_t)(v >= 0 ? v + 0.5f : v - 0.5f);
 		}
-		for (int r = 0; r < 4; r++) {
-			for (int k = 0; k < 4; k++) {
-				for (int c = 0; c < 256; c++) {
-					cm_prod[r * 4 + k][c] = qm[r * 5 + k] * c;
+		/* Group all four outputs for each input byte. Fold the constant
+		   term and the original rounding bias into just the red table. */
+		for (int k = 0; k < 4; k++) {
+			for (int c = 0; c < 256; c++) {
+				for (int r = 0; r < 4; r++) {
+					int32_t bias = k == 0 ? qm[r * 5 + 4] + ((1 << cm_shift) >> 1) : 0;
+					cm_prod[k][c][r] = qm[r * 5 + k] * c + bias;
 				}
 			}
-			cm_offset[r] = qm[r * 5 + 4];
 		}
 		memcpy(lastM, fm, sizeof fm);
 		prodValid = true;
 	}
-	ColorMatrixRows job = {self, source, x0, y0, w, (int32_t)as3_floor(destPoint.x), (int32_t)as3_floor(destPoint.y)};
+	ColorMatrixRows job = {self, source, x0, y0, w, dx, dy};
 	if (FlashParallel_split != NULL && h >= 32) {
 		FlashParallel_split(color_matrix_rows, &job, h);
 	} else {

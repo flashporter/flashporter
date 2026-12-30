@@ -858,6 +858,7 @@ void Embed_soon(const char *embedName, bool likely); /* likely: some time; after
 static inline void NativePicture_soon(const char *path, bool likely) { Embed_soon(path, likely); }
 void Embed_now(const char *embedName); /* it is placed in this frame and will be asked for when the frame is drawn: another core may read it till then */
 static inline void NativePicture_now(const char *path) { Embed_now(path); }
+uint32_t NativePicture_hintStamp(uint32_t previous, uint32_t evictions); /* SwfCharacter repeat suppression only */
 bool NativePicture_visibleAhead(void);
 void NativePicture_promote(const char *path);
 bool Embed_exists(const char *embedName); /* the image is in the game's files (a missing one: false) */
