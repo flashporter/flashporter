@@ -3,6 +3,12 @@
 Read this whole file before you change anything. It is short on purpose. When a rule here and your own idea
 disagree, the rule wins. When you are not sure, STOP and ask the user; do not guess.
 
+**Scene stalls · read rule 15 before editing.** The [two-film handoff](docs/MIMARI_HEDEFLER.md)
+covers the next investigation (§1) and failed playback checks (§5.11). The 30 December results are
+diagnostic evidence. The shared engine still has long stalls. For a continuation, first distinguish
+blocking reads from worker activity at Prowlies 7537 and use 9530 as a control. Never tune engine policy to
+a game or frame number. This note grants no permission to resume a stopped task or expand test scope.
+
 ## 1. What this is
 
 **FlashPorter** (folder `flashporter`) puts Flash (ActionScript 3) games on the Nintendo 3DS. It does not rewrite a
@@ -82,6 +88,26 @@ Read the guide section your task needs before you start it.
     - Do not propose existing behavior as new work. Keep a cross-system goal separate from its experiments.
       Close a duplicate proposal without closing the wider goal until its acceptance criteria are covered.
       Keep reports outside the checkout. The scan grants no permission for wider tests or game builds.
+15. **For a performance fix, prove the decision and the outcome separately.**
+    - Start with the working diff, rule 14 and the last failed comparison. Preserve inherited changes.
+      Before editing, state the slow operation, its caller, why it ran then, whether the previous result was
+      valid, and what observation would disprove the diagnosis. If unknown, use the existing trace to check
+      that fact first. A missing event proves nothing. Keep the investigation tied to the user's symptom.
+    - Reproduce one defect with a failing test (rule 3). Change one shared decision at fixed input, capacity
+      and quality. Test the case where the work is required too. Before adding a subsystem, demonstrate
+      why the current owner or a smaller interface change cannot distinguish the two cases.
+    - Compare like builds and inputs. Check neighboring frames, the next scene and the full authorized
+      replay for displaced work. Report new stalls and regressions alongside gains. Keep draw time, game
+      time and submission gaps separate. Investigate a regression before stacking another optimization.
+      Isolate or withdraw your own failed experiment without discarding anyone else's changes.
+    - For the two-film investigation use §§5.11–5.12 and 6 of the [plan](docs/MIMARI_HEDEFLER.md).
+      Run the documented `--check-gaps` and `--check-peaks` checks on matched logs and retain failures.
+      Different builds run once each locate candidates. Require paired repeats and separate visual checks
+      before claiming improvement. Keep broader tests and builds within the user's approved scope.
+    - Record one line per trial in [the trial log](audit/DENENENLER.md) with build IDs, the decision tested,
+      result, regression and reason to keep or reject it. In the handoff distinguish a passing defect test,
+      measured playback, and visual coverage. Mark failed or missing checks open. A plan, scan or new
+      diagnostic alone does not count as a performance fix.
 
 ## 4. How to add something to ONE game (the `port/` folder)
 
@@ -288,6 +314,7 @@ with `abcdump` before you trust it, and fix the reading in as2c (with a test), n
 ## 9. Before you say you are done
 
 - [ ] For an architecture proposal, rule 14 is satisfied and the remaining gap is explicit.
+- [ ] For a performance claim, rule 15 is satisfied. The comparison covers regressions and states what remains unverified.
 - [ ] `run_tests.py` passed (when you changed the engine or translator), with the count.
 - [ ] `all_games.py check build`: 0 failures (when you changed the engine or translator; once, at the end, rule 4).
 - [ ] Before it goes to the console: an Azahar run with 64 MB simulated, and the big blocks listed (6.2 steps 8-9).
