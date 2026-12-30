@@ -6054,11 +6054,25 @@ static float s3d_list_f(const As3List *l, uint32_t i)
 	return (float)any_to_num(list_item(l, i));
 }
 
+/* The step between the words a large buffer's hash samples. A step that is a multiple of the vertex's size lands on the same
+   component every time (200x200 positions: 120000 words, a step of 468, only x was read and a height map whose y changed kept
+   its old copy). A step with no factor up to 13 goes round all the components of a vertex of up to 16 floats. It is at most
+   22 smaller, so the samples stay about as many; a step that would be 1 reads every word, a few thousand at most. */
+static inline uint32_t s3d_hash_step(uint32_t words, uint32_t samples)
+{
+	uint32_t step = words / samples;
+	while (step > 1u && (step % 2u == 0u || step % 3u == 0u || step % 5u == 0u || step % 7u == 0u || step % 11u == 0u ||
+			step % 13u == 0u)) {
+		step--;
+	}
+	return step > 0u ? step : 1u;
+}
+
 static uint32_t s3d_list_hash(const As3List *l)
 {
 	uint32_t len = l->length;
 	uint32_t h = len * 2654435761u;
-	uint32_t step = len > 32 ? len / 32 : 1;
+	uint32_t step = len > 32 ? s3d_hash_step(len, 32u) : 1;
 	/* hot VBO/IBO cache keys are Vector.<Number> of floats (compact 5) or doubled (2): read the
 	 * sampled items straight from the item array instead of a branchy s3d_list_f per sample. */
 	if (l->compact == 5 && l->items != NULL) {
@@ -6139,7 +6153,7 @@ static uint32_t s3d_bytes_hash(const As3Bytes *b)
 		/* Paged large ByteArray (as3/bytes.c: pages of 64 KiB - 64 bytes, word aligned): sample words
 		 * straight from the pages instead of As3Bytes_copyOut per word. */
 		const uint32_t PB = 64u * 1024u - 64u;
-		uint32_t step = nwords > 4096u ? nwords / 256u : 1u;
+		uint32_t step = nwords > 4096u ? s3d_hash_step(nwords, 256u) : 1u;
 		for (uint32_t i = 0; i < nwords; i += step) {
 			uint32_t off = i * 4u;
 			uint32_t pg = off / PB, po = off - pg * PB;
@@ -6169,7 +6183,7 @@ static uint32_t s3d_bytes_hash(const As3Bytes *b)
 			}
 			return h0 ^ h1 ^ h2 ^ h3;
 		}
-		uint32_t step = nwords / 256u;
+		uint32_t step = s3d_hash_step(nwords, 256u);
 		for (uint32_t i = 0; i < nwords; i += step) {
 			h = (h ^ w[i]) * 16777619u;
 		}
@@ -6187,7 +6201,7 @@ static uint32_t s3d_bytes_hash(const As3Bytes *b)
 		}
 		return h;
 	}
-	uint32_t step = nwords / 256u;
+	uint32_t step = s3d_hash_step(nwords, 256u);
 	for (uint32_t i = 0; i < nwords; i += step) {
 		uint32_t bits = 0;
 		As3Bytes_copyOut((As3Bytes *)b, i * 4u, &bits, 4u);
