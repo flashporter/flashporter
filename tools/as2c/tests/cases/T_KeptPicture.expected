@@ -1,0 +1,8 @@
+bitmap filter ffff0000 ff0000ff ffff0000
+shape filter ffff0000 ff0000ff
+sprite filter ffff0000 ff0000ff
+text filter ffff0000 ff0000ff
+bitmap mask ffff0000 ff0000ff ffff0000
+shape mask ffff0000 ff0000ff
+sprite mask ffff0000 ff0000ff
+text mask ffff0000 ff0000ff

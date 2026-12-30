@@ -77,7 +77,7 @@ package flash.media
 		{
 			look();
 			if (_shown != null)
-				h = h * 0.97 + NativePicture.gen(_shown) * 1.13 + (smoothing ? 17.0 : 0.0);
+				h = (h * 0.97 + NativePicture.serial(_shown) * 1.61803) * 0.97 + NativePicture.gen(_shown) * 1.13 + (smoothing ? 17.0 : 0.0);
 			return sigBase(h);
 		}
 	}

@@ -86,7 +86,7 @@ package flash.display
 		override public function sigOf(h:Number):Number
 		{
 			if (_graphics != null)
-				h = h * 0.97 + _graphics.contentKey() * 1.13 + 3.7;
+				h = (h * 0.97 + _graphics.lookId * 1.61803) * 0.97 + _graphics.contentKey() * 1.13 + 3.7;
 			return sigBase(h);
 		}
 	}

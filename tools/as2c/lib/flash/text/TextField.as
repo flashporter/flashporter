@@ -1638,6 +1638,8 @@ package flash.text
 		// drawn letter by letter, compared with its texture and copied in every frame, also one that never changes: 18% of
 		// the time in GROW CUBE's late game (azahar_profile.py, 2026-12-17)
 		private var _look:int = 0;
+		private static var _made:int = 0;
+		private var _lookId:int = ++_made; // which text it is: another one can have changed as often (T_KeptPicture)
 		private var _wasLines:Array; // (a new Array when the text, its font or its width has changed: layout)
 		private var _was:TextFormat;
 		private var _wasBox:Array;
@@ -1645,7 +1647,7 @@ package flash.text
 		// the filter cache's key too (DisplayObject.renderFiltered): a text that did not change keeps its filtered picture
 		override public function sigOf(h:Number):Number
 		{
-			return sigBase(h * 0.97 + contentCacheKey() * 1.13 + 5.7);
+			return sigBase((h * 0.97 + _lookId * 1.61803) * 0.97 + contentCacheKey() * 1.13 + 5.7);
 		}
 
 		override public function contentCacheKey():int
