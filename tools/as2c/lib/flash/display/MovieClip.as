@@ -477,8 +477,8 @@ package flash.display
 				_behind = 0;
 				return true;
 			}
-			// a collection while advanceAll took it off its list says nothing: advanceAll's own variables held it (the last clip of
-			// each group on the PC, two or three in the web build). One after that call counts
+			// a collection while advanceAll took it off its list says nothing: advanceAll's own variables held it. One after that
+			// call counts
 			if (by != null && _deadAt < 0) {
 				if (_behind <= 1)
 					return true;

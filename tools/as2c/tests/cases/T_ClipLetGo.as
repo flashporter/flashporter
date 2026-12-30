@@ -65,8 +65,9 @@ package
 		{
 			var stage:Stage = new Stage();
 			played(stage);
-			// (a few may be held by a pointer left on the C stack when a collection ran: T_ClipOffStageDead. 2026-12-31: one of every five on
-			// the PC and two or three in the web build were held by advanceAll itself, by a collection while it took them off its list)
+			// (a few may be held by a pointer left on the C stack when a collection ran: T_ClipOffStageDead. 2026-12-31: one of every five was
+			// held by advanceAll itself: by a collection while it took them off its list, and in the web build by the pointers that its look
+			// at the clips off the stage left on the C stack in every frame)
 			trace("began again after they were taken away:", began > 45 ? began - 40 : "none");
 
 			held = scene();

@@ -994,6 +994,7 @@ Any NativeWeak_get(Any holder);
 bool NativeWeak_same(Any holder, Any listener);
 Any NativeWeak_cell(Any o);
 Any NativeWeak_peek(Any cell);
+void NativeWeak_lookedAt(void);
 bool NativeWeak_reached(Any o);
 int32_t NativeWeak_collections(void);
 int32_t NativeWeak_surelyAt(void);
