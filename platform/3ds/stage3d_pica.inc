@@ -443,6 +443,27 @@ static bool s3d_emit_scalar(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t
 	return true;
 }
 
+/* the constant registers an operation's second source takes */
+static int s3d_matrix_rows(uint32_t opcode)
+{
+	return opcode == AGAL_M44 ? 4 : opcode == AGAL_M34 || opcode == AGAL_M33 ? 3 : 1;
+}
+
+/* the operations below that put an index register (vc[va0.x + n]) into their instruction, for source s */
+static bool s3d_takes_index(uint32_t opcode, int s)
+{
+	switch (opcode) {
+	case AGAL_MOV: case AGAL_NEG: case AGAL_RCP: case AGAL_RSQ: case AGAL_LOG: case AGAL_EXP:
+	case AGAL_ADD: case AGAL_SUB: case AGAL_MUL: case AGAL_MIN: case AGAL_MAX:
+	case AGAL_DP3: case AGAL_DP4: case AGAL_SGE: case AGAL_SLT:
+		return true;
+	case AGAL_M44: case AGAL_M34: case AGAL_M33:
+		return s == 1;
+	default:
+		return false;
+	}
+}
+
 static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint64_t flags, S3DVProg *out)
 {
 	S3DAgalIn ins[160];
@@ -826,8 +847,14 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		for (int s = 0; s < 2; s++) {
 			if (ops >= s + 2 && !in->isSampler && in->rel[s + 1]) {
 				hasRel = true;
-				if (in->relOff[s] > maxRelOff) {
-					maxRelOff = in->relOff[s];
+				/* the last register an index of 0 reaches: a matrix has 3 or 4 */
+				int last = in->relOff[s] + (s == 1 ? s3d_matrix_rows(in->opcode) - 1 : 0);
+				if (last >= S3D_MAX_CONST) {
+					pica_note("S3D vsh fail: rel offset %d at %d", last, i);
+					return false;
+				}
+				if (last > maxRelOff) {
+					maxRelOff = (uint8_t)last;
 				}
 				if (in->relRegType[s] == AGAL_REG_TEMP && in->srcIndex[s] < 12 &&
 					(writtenTemp[in->srcIndex[s]] & (1u << (in->relComp[s] & 3u))) == 0) {
@@ -909,6 +936,10 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		if (relS >= 0) {
 			if (in->srcType[relS] != AGAL_REG_CONSTANT || in->relRegType[relS] == AGAL_REG_CONSTANT) {
 				pica_note("S3D vsh fail: rel type at %d", i);
+				return false;
+			}
+			if (!s3d_takes_index(in->opcode, relS)) { /* (div, sat... read vc[n] without the index) */
+				pica_note("S3D vsh fail: rel op=%lu at %d", (unsigned long)in->opcode, i);
 				return false;
 			}
 			if (in->relRegType[relS] == AGAL_REG_ATTRIBUTE && in->srcIndex[relS] < 8) {
@@ -1177,10 +1208,11 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			}
 			uint8_t dotDst = matAliasesDst ? PICA_DST_TEMP(12) : d;
 			for (int r = 0; r < rows && ok; r++) {
-				uint8_t mReg = s3d_pica_src_reg(in->srcType[1], (uint8_t)(in->srcIndex[1] + r));
+				/* (with an index register srcIndex is that register's number) */
+				uint8_t mReg = relS == 1 ? PICA_SRC_CONSTANT(in->relOff[1] + r) : s3d_pica_src_reg(in->srcType[1], (uint8_t)(in->srcIndex[1] + r));
 				uint8_t bit = (uint8_t)(1u << (3 - r));
 				if ((dm & bit) != 0) {
-					ok = s3d_emit_bin(pp, dotOp, dotDst, bit, mReg, idSwz, false, srcVec, srcVecSwz, false);
+					ok = s3d_emit_bin_idx(pp, dotOp, dotDst, bit, mReg, idSwz, false, srcVec, srcVecSwz, false, relIdxMode);
 				}
 			}
 			if (ok && matAliasesDst) {
