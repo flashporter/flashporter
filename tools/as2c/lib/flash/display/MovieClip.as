@@ -35,7 +35,8 @@ package flash.display
 		private var _behind:int = 0; // the frames a clip off the stage has not moved while the collector did not know if it lives
 		private static const CATCH_UP:int = 3; // of them at one frame
 		private var _letGo:Boolean = false; // a timeline took it away (timelineLetsGo)
-		private var _deadAt:int = 0; // NativeWeak.surelyAt() when it left the stage; 0: nobody asks any more
+		private var _deadAt:int = 0; // the collection (NativeWeak.surelyAt()) that shows whether it is held; 0: nobody asks any more; -1: it left just now
+		private static var _sureAt:int = 0; // NativeWeak.surelyAt() at the end of the last advanceAll
 		private static const LET_GO_WAIT:int = 600; // frames, when no collection comes
 		private static const LET_GO_ASK:int = 20; // after so many it asks for one (a quiet scene makes nothing: none came for minutes)
 		private static const ASK_AGAIN:int = 300; // frames between two such questions: a collection costs time too
@@ -398,6 +399,7 @@ package flash.display
 					_moving.splice(i, 1);
 				}
 			}
+			_sureAt = NativeWeak.surelyAt();
 		}
 
 		// SwfClip: its timeline takes the object away (a call by the code, removeChild, is not this)
@@ -458,7 +460,7 @@ package flash.display
 		{
 			_isOffStage = true;
 			_behind = 0;
-			_deadAt = NativeWeak.surelyAt();
+			_deadAt = -1;
 			_offStage.push(NativeWeak.cell(this));
 		}
 
@@ -476,6 +478,13 @@ package flash.display
 			if (by != null && _scripts != null) {
 				_behind = 0;
 				return true;
+			}
+			// a collection while advanceAll took it off its list says nothing: advanceAll's own variables held it (the last clip of
+			// each group on the PC, two or three in the web build). One after that call counts
+			if (by != null && _deadAt < 0) {
+				if (_behind <= 1)
+					return true;
+				_deadAt = _sureAt;
 			}
 			if (by == null || _behind >= LET_GO_WAIT || NativeWeak.collections() >= _deadAt) {
 				_deadAt = 0;
