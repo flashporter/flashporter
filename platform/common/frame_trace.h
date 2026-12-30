@@ -162,6 +162,11 @@ static inline void Ft_stop(FtScope scope, uint32_t result, uint32_t bytes)
 	FtScope name = {0, 0}; \
 	if (Ft_main.active) { name = Ft_start(kind, request, generation, bytes, detail); }
 #define FT_STOP(name, result, bytes) do { if ((name).id) { Ft_stop(name, result, bytes); } } while (0)
+/* (for __attribute__((cleanup)): flash.h FLASH_FILTER_TRACE) */
+static inline void Ft_scope_end(FtScope *scope)
+{
+	FT_STOP(*scope, FT_OK, 0);
+}
 #else
 #define FT_START(name, kind, request, generation, bytes, detail) ((void)0)
 #define FT_STOP(name, result, bytes) ((void)0)
