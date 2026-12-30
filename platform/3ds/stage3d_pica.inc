@@ -27,7 +27,7 @@
 #define S3D_MAX_RTT 8
 #define S3D_RTT_SIZE 256
 #define S3D_VPROG_TEX1 1u
-#define S3D_VPROG_FLIPV 2u
+#define S3D_VPROG_FLIPV 2u /* v = 1 - v: the texture was drawn into, so its rows go from the bottom */
 #define S3D_VPROG_PROJTEX 4u
 #define S3D_VPROG_BLUR_X 8u  /* 3-tap blur along U: o1=TC0, o2=TC1(-d), o3=TC2(+d), o4=TC0W */
 #define S3D_VPROG_BLUR_Y 16u /* 3-tap blur along V */
@@ -37,6 +37,9 @@
 #define S3D_VPROG_SHADOW 2048u /* shadow-mapped lit: vary bits 12..14 = shadow varying; TC0 = shadow coords, TC1 = albedo uv */
 #define S3D_VPROG_SHADOW2 0x8000u /* shadow mask pass: TC1 = TC0 + c92 (second PCF tap); bit 15 (free) */
 #define S3D_VPROG_LIGHTENV 0x10000u /* hardware fragment lighting: bits 17..19 = AGAL normal varying index */
+/* an attribute of BYTES_4: the unit loads 0..255, a program of AGAL reads 0..1 */
+#define S3D_VPROG_BYTES(slot) (1ULL << (56 + (slot)))
+#define S3D_VPROG_BYTES_ALL (0xFFULL << 56)
 #define S3D_VPROG_REFLECT 0x100000u /* hardware cubemap reflection: R = 2*dot(N,V)*N - V into TC0/TC0W */
 #define S3D_VPROG_VIEWVARY 0x200000u /* bits 22..24 = AGAL view-direction varying index (LightEnv / Reflect) */
 #define S3D_VPROG_FLIPY 0x2000000ULL /* negate clip-space y (renders cube RTT faces in cubemap top-down orientation) */
@@ -56,6 +59,11 @@
 #define S3D_VPROG_SH1PASS (1ULL << 53)  /* unified 1-pass non-bump lit + Unit 1 shadow map (TC1=shUV, COLOR=shZ) */
 #define S3D_VPROG_SKYBOX (1ULL << 54)   /* clamp clip z to (1 - c92.x) * w so real PICA200 f24 never far-clips skybox corners */
 #define S3D_VPROG_DEPTHPACK (1ULL << 55) /* shadow depth pass: o<color> = sat(v<texVary>.z) via c94 (immune to c92/rel-idx) */
+#define S3D_VPROG_FLIPV1 (1ULL << 30)   /* FLIPV for the second texture (S3D_VPROG_TEX1) */
+_Static_assert((S3D_VPROG_BYTES_ALL & (S3D_VPROG_BUMP | S3D_VPROG_POINTPOS | S3D_VPROG_TANLIT | S3D_VPROG_AMBTEX | S3D_VPROG_PROBENRM |
+	S3D_VPROG_UVOFF | S3D_VPROG_CUBE | S3D_VPROG_SHCLIP | S3D_VPROG_SHFULL | S3D_VPROG_SHQX |
+	S3D_VPROG_SHQY | S3D_VPROG_SH1PASS | S3D_VPROG_SKYBOX | S3D_VPROG_DEPTHPACK)) == 0,
+	"two flags of a vertex program share a bit");
 
 /* ---- minimal AGAL bytecode decoder (mirrors flash/stage3d_render.c) ---------------------- */
 
@@ -277,10 +285,14 @@ static uint8_t s3d_pica_swz(uint8_t agalSwz)
 	return s;
 }
 
+/* the temporary register that holds an attribute of bytes divided by 255, 0xFF: the attribute is read itself (set by
+   s3d_bytes_prologue) */
+static uint8_t s3dByteTemp[S3D_MAX_SLOTS] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
 static uint8_t s3d_pica_src_reg(uint8_t type, uint8_t idx)
 {
 	switch (type) {
-	case AGAL_REG_ATTRIBUTE: return PICA_SRC_VERTEX_ATTR(idx);
+	case AGAL_REG_ATTRIBUTE: return idx < S3D_MAX_SLOTS && s3dByteTemp[idx] != 0xFF ? PICA_SRC_TEMP(s3dByteTemp[idx]) : PICA_SRC_VERTEX_ATTR(idx);
 	case AGAL_REG_CONSTANT: return PICA_SRC_CONSTANT(idx);
 	case AGAL_REG_TEMP: return PICA_SRC_TEMP(idx);
 	case AGAL_REG_VARYING: return PICA_SRC_TEMP(8 + (idx & 3)); /* unreachable in vsh normally */
@@ -409,6 +421,28 @@ static bool s3d_emit_un(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t mas
 	return Pica_programAdd(pp, &op);
 }
 
+/* Divides the attributes of bytes by 255 (c92.z) into temporary registers, none of `taken`. The unit has no normalized
+   attributes: GPU_UNSIGNED_BYTE gives 0..255. false: no register is free. */
+static bool s3d_bytes_prologue(PicaProgram *pp, uint64_t flags, uint16_t taken)
+{
+	memset(s3dByteTemp, 0xFF, sizeof s3dByteTemp);
+	int t = 11;
+	for (int slot = 0; slot < S3D_MAX_SLOTS; slot++) {
+		if ((flags & S3D_VPROG_BYTES(slot)) == 0) {
+			continue;
+		}
+		while (t >= 0 && (taken >> t & 1u) != 0) {
+			t--;
+		}
+		if (t < 0 || !s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(t), 0xF, PICA_SRC_CONSTANT(92), PICA_SWIZZLE(2, 2, 2, 2), false,
+				PICA_SRC_VERTEX_ATTR(slot), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+			return false;
+		}
+		s3dByteTemp[slot] = (uint8_t)t--;
+	}
+	return true;
+}
+
 /* AGAL's rcp, rsq, log and exp work on each component; the PICA's RCP, RSQ, LG2 and EX2 take SRC1's first component and
    write it to every component of the mask (3dbrew "Shader Instruction Set": DST[i] = 1/SRC1[0] for all i). So
    `div vt0.xy, vt1.xy, vc4.xy` divided both by vc4.x. One instruction for each source component the mask reads (one for
@@ -531,7 +565,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		s3dNormVaryNow = colAddVary;
 	}
 	s3dViewVaryNow = (colVary == 0xFF && wantViewVary < 8 && maxTemp < 11) ? wantViewVary : 0xFF;
-	bool usesC93 = false, usesC94 = ((flags & (S3D_VPROG_FLIPV | S3D_VPROG_PROJTEX | S3D_VPROG_LIGHTENV | S3D_VPROG_ZFADE | S3D_VPROG_DEPTHPACK | S3D_VPROG_SHADOW)) != 0);
+	bool usesC93 = false, usesC94 = ((flags & (S3D_VPROG_FLIPV | S3D_VPROG_FLIPV1 | S3D_VPROG_PROJTEX | S3D_VPROG_LIGHTENV | S3D_VPROG_ZFADE | S3D_VPROG_DEPTHPACK | S3D_VPROG_SHADOW)) != 0);
 	uint8_t maxRelOff = 0;
 	bool hasSkin = false;
 	uint8_t skinPosAttr = 0, skinNormAttr = 0xFF, skinIdxAttr = 0, skinWgtAttr = 0, skinUvAttr = 0xFF;
@@ -928,6 +962,22 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 				}
 			}
 		}
+	}
+
+	uint16_t takenTemps = initMask; /* what the program reads or writes, and r8..r11 that hold a varying */
+	for (int r = 0; r < 16; r++) {
+		takenTemps |= (uint16_t)(writtenTemp[r] != 0 ? 1u << r : 0u);
+	}
+	for (int v = 0; v < 8; v++) {
+		takenTemps |= (uint16_t)(1u << (s3d_vary_temp((uint8_t)v, texVary, colVary) - PICA_DST_TEMP(0)));
+	}
+	if ((flags & S3D_VPROG_BYTES_ALL) != 0 && (hasRel || firstMaxConst > 92)) {
+		pica_note("S3D vsh fail: c92 is taken, no place for the bytes' scale"); /* (an index register reaches any) */
+		return false;
+	}
+	if (!s3d_bytes_prologue(pp, flags, takenTemps)) {
+		pica_note("S3D vsh fail: no register for the bytes");
+		return false;
 	}
 
 	/* Track varying outputs: AGAL v0..v7 -> o1..o8 (mapped to texcoord0..2 / color). */
@@ -1624,8 +1674,12 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			}
 		}
 		if (needTex1) {
-			if (flipV) {
-				if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(2), 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+			if ((flags & S3D_VPROG_FLIPV1) != 0) {
+				if (!s3d_emit_mov(pp, PICA_DST_TEMP(12), 0xB, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false) ||
+					!s3d_emit_bin(pp, AGAL_SUB, PICA_DST_TEMP(12), 0x4,
+						PICA_SRC_CONSTANT(94), PICA_SWIZZLE(1, 1, 1, 1), false,
+						PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false) ||
+					!s3d_emit_mov(pp, PICA_DST_OUTPUT(2), 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
 					return false;
 				}
 			} else if ((flags & S3D_VPROG_UVOFF) != 0) {
@@ -1642,11 +1696,8 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			}
 		}
 		if (ambTexOut) {
-			if (flipV) {
-				if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(tc0wReg), 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
-					return false;
-				}
-			} else if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(tc0wReg), 0xF, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+			/* (the ambient texture is an uploaded one always) */
+			if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(tc0wReg), 0xF, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false)) {
 				return false;
 			}
 		} else if (needTc0w) {
@@ -8555,6 +8606,12 @@ static void s3d_copy_vconst_range(S3DCmd *c, As3List *vertexConstants, int fromR
 	}
 }
 
+/* what a program has to turn over for textures that were drawn into (their S3DRtt, -1: an uploaded one) */
+static uint64_t s3d_flip_flags(int rtt0, int rtt1, bool hasTex2)
+{
+	return (rtt0 >= 0 ? S3D_VPROG_FLIPV : 0) | (hasTex2 && rtt1 >= 0 ? S3D_VPROG_FLIPV1 : 0);
+}
+
 static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData *stencilTarget,
 	As3Bytes *vertexProgram, As3Bytes *fragmentProgram,
 	As3List *attributeBuffers, As3List *attributeOffsets, As3List *attributeFormats, As3List *attributeStrides,
@@ -8879,7 +8936,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		((wantAmbTex || wantSpecTex) ? (S3D_VPROG_AMBTEX | S3D_VPROG_TEX1) : 0ULL) |
 		(wantEnvReflectBump ? (S3D_VPROG_REFLECT | S3D_VPROG_VIEWVARY | ((uint64_t)(prePlan.envViewVary & 7u) << 22)) : 0ULL);
 	uint64_t vpFlagsBase = (uint64_t)((prePlan.hasTex2 ? S3D_VPROG_TEX1 : 0) |
-		((rttTex0 >= 0 || rttTex1 >= 0) ? S3D_VPROG_FLIPV : 0) |
+		s3d_flip_flags(rttTex0, rttTex1, prePlan.hasTex2) |
 		(prePlan.projTex ? S3D_VPROG_PROJTEX : 0) |
 		(prePlan.blurApprox ? (prePlan.blurAxis ? S3D_VPROG_BLUR_Y : S3D_VPROG_BLUR_X) : 0) |
 		(prePlan.terrainSplat ? S3D_VPROG_TEX2 : 0) |
@@ -8896,6 +8953,17 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 	uint64_t vpHash = (vertexProgram != NULL && vertexProgram->data != NULL && vertexProgram->length >= 7) ?
 		s3d_bytes_hash_cached(vertexProgram) : 0ULL;
 	S3DVProg *vp = s3d_get_vprog_h(vertexProgram, vpHash, prePlan.texVary, vpFlags);
+	uint64_t byteFlags = 0; /* (only of the attributes it reads: another program's may still be set) */
+	for (int i = 0; vp != NULL && attributeFormats != NULL && i < S3D_MAX_SLOTS; i++) {
+		if ((vp->attrMask & (1u << i)) != 0 && i < (int)attributeFormats->length && (int)any_to_num(List_get(attributeFormats, i)) == 5) {
+			byteFlags |= S3D_VPROG_BYTES(i);
+		}
+	}
+	if (byteFlags != 0) {
+		vpFlagsBase |= byteFlags; /* (the variants for shadows and flat clouds are made from it) */
+		vpFlags |= byteFlags;
+		vp = s3d_get_vprog_h(vertexProgram, vpHash, prePlan.texVary, vpFlags);
+	}
 	if (vp == NULL) {
 		if (rtIdx >= 0) {
 			static int rttFailLogged = 0;
@@ -9574,7 +9642,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 				ebTex = s3d_get_tex_cube(faces, true);
 			}
 			if (ebTex != NULL) {
-				uint64_t ebFlags = (uint64_t)(S3D_VPROG_REFLECT | ((uint32_t)(c->fplan.envNormVary & 7u) << 17) |
+				uint64_t ebFlags = byteFlags | (uint64_t)(S3D_VPROG_REFLECT | ((uint32_t)(c->fplan.envNormVary & 7u) << 17) |
 					S3D_VPROG_VIEWVARY | ((uint32_t)(c->fplan.envViewVary & 7u) << 22)) |
 					(cubeFlipY ? S3D_VPROG_FLIPY : 0ULL) |
 					(c->fplan.envHasTbn ? (S3D_VPROG_TBN | ((uint64_t)(c->fplan.envTbnVary[0] & 7u) << 33) |
@@ -9630,8 +9698,10 @@ static float s3d_finite(float v)
 
 static void s3d_set_c92(float x, float y, float z)
 {
-	/* c92.w is always 1e-6f (denominator / RSQ / LOG safety floor for real PICA200). */
-	C3D_FVUnifSet(GPU_VERTEX_SHADER, 92, s3d_finite(x), s3d_finite(y), s3d_finite(z), 1e-6f);
+	/* c92.w is always 1e-6f (denominator / RSQ / LOG safety floor for real PICA200), c92.z the scale of a byte
+	 * (s3d_bytes_prologue): no program reads the z its caller gives. */
+	(void)z;
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, 92, s3d_finite(x), s3d_finite(y), 1.0f / 255.0f, 1e-6f);
 	s3dLastVValid[92] = 0;
 }
 
