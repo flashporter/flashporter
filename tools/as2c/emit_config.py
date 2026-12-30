@@ -34,15 +34,26 @@ def config_number(v):
     return ("(%r)" % x if math.copysign(1, x) < 0 else repr(x)), x != 0
 
 
+def config_on(config, name):
+    """is the constant true: does what stands under CONFIG::name belong to the program"""
+    v = config.get(name, "false")
+    num = config_number(v)
+    return v not in ("false", "") and (num is None or num[1])
+
+
+def drop_unset(f, config):
+    """takes the classes, functions and variables out of a parsed file that stand under a CONFIG:: constant that is not true
+    (parse.py config_items); `CONFIG::a const X = 1; CONFIG::b const X = 2;` leaves one X"""
+    def kept(nodes):
+        return [x for x in nodes if all(config_on(config, name) for name in getattr(x, "config", ()))]
+    f.classes, f.functions, f.vars = kept(f.classes), kept(f.functions), kept(f.vars)
+    for c in f.classes:
+        c.members = kept(c.members)
+
+
 class EmitConfig:
     def s_ConfigBlock(self, n, ind):
-        v = self.w.config.get(n.name, "false")
-        if v == "false" or v == "":
-            return []
-        num = config_number(v)
-        if num is not None and not num[1]:
-            return []
-        return self.block_lines(n.body, ind)
+        return self.block_lines(n.body, ind) if config_on(self.w.config, n.name) else []
 
     def x_Config(self, n):
         v = self.w.config.get(n.name, "false")

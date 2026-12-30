@@ -68,6 +68,7 @@ Hepsi [çalıştırıldı], ayrıca işaretli olanlar dışında. Bugünkü oyun
 `tools/as2c/faults.py --table`]: `TextField.getXMLText`, `XML.settings`, `MouseEvent.movementX/Y` (Globe Demo). Çevirici: aynı adlı iki özel namespace [eski].
 
 - `any.draw(...)`: türü bilinmeyen bir BitmapData'nın `draw`'ı ada göre çağrılınca bulunmuyor (`bitmapDataMethods`).
+- Çevirici: `<>a<b/></>` iki değil bir öğe sayılıyor; `ñ` gibi harfli adlar, `ad::["x"]`, `(ifade)::ad`, `*::ad`, `.(@ad::x == y)`, `.(@["x"])` ve `[Ad(a=B.C)]` ayrıştırmayı durduruyor [çalıştırıldı].
 - AVM1: `loadBitmap` (yalnız ödül simgeleri) yok; 127 oyunun 4'ü adını anıyor.
 - AVM1: `Selection.setFocus` ve `getFocus` bir şey yapmıyor (263 filmin 39'u `setFocus`'u anıyor); odak verilirse düğmelerin harfleri alana yazılır, önce o düşünülmeli. `onScroller`, `onMouseWheel`, `__resolve` de yok.
 - Death in Sakkara: bütün bölümlerin panelleri PC'de açıldı (oyunun kendi nextCell'iyle atlanarak, baştan sona oynanarak değil); kasa ve yıldız haritası sonuna kadar, kovalamaca, tünel ve konuşma kısmen oynandı (PC ve Azahar 64 MB). Kalan: kovalamacanın ve tünelin sonu; yıldız haritası açılırken tek karede 2,5 s donma, kovalamaca açılırken 0,8 s (Azahar).

@@ -259,7 +259,7 @@ listed here.)
 | `arr[i++] += 5` changed i twice (T_Arrays) | `a op= b` was written as `a = a op b` | `stable_target`: object / index with side effects go into temporaries first (also for `++`) |
 | `Array.NUMERIC` missing, `parseInt("0x1F")` was 0 (T_Arrays, T_Numbers) | not in the model / runtime | model.py Array constants, as3.h parseInt with hex |
 | E4X filter `list.(@id == "y")` (T_Xml) | not translated | emit.py `x_Filter`: a loop before the statement |
-| `<map name="m">` became `<mapname="m">` (T_Xml) | XML literals were rebuilt from tokens without spaces | parse.py `xml_literal` puts a space between two words |
+| `<map name="m">` became `<mapname="m">` (T_Xml) | XML literals were rebuilt from tokens without spaces | the literal is the source's own text (parse.py `scan_xml`, T_XmlLiteralText) |
 | NO enemies, chests or doors in any room (T_Xml2) | `map.*` / `child("*")` returned nothing | as3rt.c `Xml_child` treats `*` as every element |
 | conveyor/thin-floor tiles crashed (T_Callbacks) | a STATIC function (or one with `*` parameters) given to the engine as a callback was called as `fn(self, a, b)`: arguments shifted | callbacks go through trampolines (`as3_to_callback`) unless the method's C signature is exactly the callback's (`callback_fits`) |
 | `send_property_to(light, "base_x_scale", ...)` did nothing (T_Classes: Box) | the member name only exists as a string | a string literal equal to a member name of any class is added to the reflection names |

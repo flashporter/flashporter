@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 
+from emit_config import drop_unset
 from parse import parse_file, ParseError
 
 # FFDec's local names (_loc3_, param1) and its operand stack (§§push): a source it wrote
@@ -170,6 +171,7 @@ class World:
                 continue
             try:
                 f = parse_file(path)
+                drop_unset(f, self.config)
                 included.update(os.path.normcase(os.path.abspath(p)) for p in f.included)
             except (ParseError, RecursionError) as e:
                 f = str(e)

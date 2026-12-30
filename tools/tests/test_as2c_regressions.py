@@ -404,6 +404,17 @@ class As2cRegressions(unittest.TestCase):
         self.assertEqual(res.stdout.strip(), "Stray.as:2: unexpected '}'", res.stderr)
 
 
+    def test_config_constants_outside_functions(self):
+        # CONFIG::name before a member or a class, or around several (T_ConfigMembers has the false ones): true keeps them
+        source = ("package { CONFIG::a class One { } CONFIG::b class One { }\n"
+                  "class C { CONFIG::a { var x:int; CONFIG::b var both:int; } CONFIG::b const X:int = 2; CONFIG::a const X:int = 1; } }")
+        code = ("import sys; sys.path.insert(0, %r); import parse, emit_config\n"
+                "f = parse.Parser(%r, 't').parse_file(); emit_config.drop_unset(f, {'a': 'true', 'b': 'false'})\n"
+                "print([c.name for c in f.classes], [m.name for m in f.classes[1].members], f.classes[1].members[1].init.text)\n"
+                ) % (str(AS2C), source)
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.stdout.strip(), "['One', 'C'] ['x', 'X'] 1", res.stderr)
+
     def test_this_in_static_code_is_the_class(self):
         # `this` in a static method or a static initializer: mxmlc refuses it (error 1042), but bytecode
         # reconstructed by a decompiler has it (FFDec wrote mx.core.EdgeMetrics's
