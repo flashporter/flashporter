@@ -20,6 +20,8 @@ void aheadExit(void);
 bool aheadRunning(void);
 /* read it ahead; a path already wanted keeps its place, with the lower prio */
 void aheadWant(const char *path, int prio);
+/* Promote only an existing current-frame job until the next screen tick. */
+bool aheadPromote(const char *path);
 /* it has been read */
 bool aheadReady(const char *path);
 /* Transfer a ready file directly to the image queue without waiting. */
@@ -37,11 +39,16 @@ void aheadTick(void);
 void aheadForget(void);
 /* fopen(path, "rb"), from memory if it was read ahead; close with aheadClose() */
 FILE *aheadOpen(const char *path);
+/* Optional work consumes only a ready memory stream. Never wait or reopen on disk. */
+FILE *aheadOpenReady(const char *path);
 void aheadClose(FILE *f);
 /* how many files were taken ready and how many were not, and bytes held */
 void aheadStats(int *hits, int *misses, size_t *held);
 
 /* flash.c: a .argb file's bytes, unpacked on the worker's thread (work: as3_inflate_work() bytes of its own) */
+enum UnpackReason { UNPACK_NONE, UNPACK_PLAIN, UNPACK_DONE, UNPACK_INVALID, UNPACK_LIMIT, UNPACK_NO_ROOM, UNPACK_DECODE };
+typedef struct { enum UnpackReason reason; size_t wanted; } EmbedUnpack;
+uint8_t *Embed_unpackWith(uint8_t *file, size_t *size, void *work, void *(*take)(size_t), EmbedUnpack *info);
 uint8_t *Embed_unpackFile(uint8_t *file, size_t *size, void *work);
 
 #endif

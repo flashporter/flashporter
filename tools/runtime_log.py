@@ -28,8 +28,8 @@ What it does NOT tell you:
 - Under a test script without `realtime 1`, every screen loop runs one Flash frame, so `flash fps` is the test's clock,
   not the game's speed (audit/RUNTIME_LOG.md PF-01). The summary says so when the log has autotest=1.
 - `gpu play` includes the wait for the screen: a 30 fps game shows ~30 ms there at 60 Hz (PF-02). It is not GPU cost.
-- main_3ds.c writes at most 20 slow frame lines a speed window (the count starts again with every window); the
-  last line ("the game was left at frame ...") has the full count.
+- After 20 slow lines per speed window, current writers keep frames of at least 100 ms. Older logs may differ.
+  Only a complete end line gives the total number of slow frames.
 - The part named for a slow frame is the largest of the three the line gives, not a proven cause.
 - Azahar is not the console (AGENTS.md 6.2.7): say "Azahar" for an emulator's log.
 - "built" is when main_3ds.c was last compiled; port.py compiles only changed files, so the same stamp in two logs
@@ -46,7 +46,7 @@ import sys
 from pathlib import Path
 
 MAX_BYTES = 64 * 1024 * 1024  # a log of hours of play is a few MB
-SLOW_LINES_MAX = 20  # main_3ds.c: slowLines < 20, set to 0 again when frames % STAT_FRAMES == 0
+SLOW_LINES_MAX = 20  # FramePace_detail quota for ordinary slow lines, reset each STAT_FRAMES
 
 HEADER = re.compile(r"^(?P<title>.*) \(translated Flixel\); built (?P<built>.*?); new3ds=(?P<new3ds>\d+);.*autotest=(?P<autotest>\d+)")
 DOCUMENT = re.compile(r"^document (?P<doc>\S+), stage (?P<w>\d+)x(?P<h>\d+), (?P<fps>[\d.]+) fps, drawing on the (?P<on>\w+)")
@@ -149,7 +149,7 @@ def window_size(log):
 
 
 def capped_windows(log):
-    """the speed windows that got SLOW_LINES_MAX slow frame lines: main_3ds.c writes no more in a window.
+    """Speed windows that reached the detail quota. Later long frames can still have a line.
     A line written in the frames of window k (frames k*S .. k*S+S-1) names the frame before, so its window is
     (frame + 1) // S; S is the speed lines' distance, else 60 under a test script and 600 when a person plays."""
     size = window_size(log) or {1: 60, 0: 600}.get(log["autotest"])
@@ -234,8 +234,12 @@ def summary(log):
         notes.append("autotest=1: without `realtime 1` in the script, flash fps is the test's clock, not the game's speed (audit PF-01)")
     capped = capped_windows(log)
     if capped:
-        notes.append("%d window(s) got the %d slow frame lines main_3ds.c writes in a window: their later slow frames "
-                     "have no line; the end line has the full count" % (len(capped), SLOW_LINES_MAX))
+        notes.append("%d window(s) reached the %d-line detail quota. Later 34-99 ms frames may lack detail. "
+                     "Current writers retain frames of at least 100 ms. Older logs may differ."
+                     % (len(capped), SLOW_LINES_MAX))
+    if log["end"] and log["end"]["slow"] > len(slow):
+        notes.append("The end line counts %d more slow frame(s) than the parsed details."
+                     % (log["end"]["slow"] - len(slow)))
     if log["end"] is None:
         notes.append("no end line: the game did not close normally (still running, crashed, or the log was copied early)")
     draws = log["draws"]
@@ -362,6 +366,21 @@ def peak_issues(before, after):
     for field in ("title", "new3ds", "autotest", "target_fps", "drawing_on"):
         if before[field] != after[field]:
             issues.append("different " + field)
+    # Recorded work can be faster while submission stalls on a queue or a
+    # repeat. Keep legacy comparisons possible when neither log has intervals.
+    if any(log["interval_ms"] or log["interval_errors"] for log in (before, after)):
+        old_gaps, new_gaps = frame_intervals(before), frame_intervals(after)
+        for label, log in (("before", before), ("after", after)):
+            values = log["interval_ms"]
+            if (log["interval_errors"] or len(values) < 2 or values[0] != 0 or 0 in values[1:]
+                    or (log["windows"] and len(values) <= log["windows"][-1]["frame"])):
+                issues.append(label + " incomplete submission coverage")
+        if len(before["interval_ms"]) != len(after["interval_ms"]):
+            issues.append("different submission coverage")
+        elif old_gaps and new_gaps:
+            for field in ("peak_ms", "at_least_100", "at_least_200", "longest_run"):
+                if new_gaps[field] > old_gaps[field]:
+                    issues.append("submission %s %d -> %d" % (field, old_gaps[field], new_gaps[field]))
     if len(after["problems"]) > len(before["problems"]):
         issues.append("more runtime problems")
     for key, count in before["pressure"].items():
@@ -428,7 +447,44 @@ def main(argv=None):
     p.add_argument("after")
     p.add_argument("--check-peaks", action="store_true", help="fail on a worse or unmatched timing window")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("trace", help="read a diagnostic frame trace separately from runtime.log")
+    p.add_argument("path")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--legacy", action="store_true", help="extract partial historic measurements from a text log")
+    p.add_argument("--worker", help="join the matching file worker trace")
+    p.add_argument("--assets", help="resolve image tags against the matching game assets")
+    p.add_argument("--against", help="compare this capture with a matching baseline trace")
+    p.add_argument("--strict", action="store_true", help="fail on loss or malformed events")
     a = ap.parse_args(argv)
+    if a.cmd == "trace":
+        if __package__:
+            from . import frame_trace
+        else:
+            import frame_trace
+        if a.assets and (a.legacy or a.against):
+            ap.error("--assets requires one main trace")
+        if a.worker and (a.legacy or a.against):
+            ap.error("--worker requires one main trace")
+        if a.legacy:
+            if a.against:
+                ap.error("legacy records cannot be compared as complete traces")
+            for line in read(a.path).splitlines():
+                row = frame_trace.legacy(line.strip())
+                if row:
+                    print(json.dumps(row))
+            return int(a.strict)
+        report = frame_trace.read(a.path)
+        if a.worker:
+            report = frame_trace.join_worker(report, frame_trace.read(a.worker))
+        if a.assets:
+            report = frame_trace.link_images(report, a.assets)
+        if a.against:
+            report = frame_trace.compare(frame_trace.read(a.against), report)
+        if a.json:
+            print(json.dumps(report, indent=2))
+        else:
+            frame_trace.describe(report)
+        return int(bool(report["issues"]) and (a.strict or "header" not in report))
     if a.cmd == "summary":
         data = parse(read(a.log))
         s = summary(data)

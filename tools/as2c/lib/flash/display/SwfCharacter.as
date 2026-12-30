@@ -190,7 +190,12 @@ package flash.display
 		}
 
 		// THE NEXT FRAMES' PICTURES: a film or a room shows many at once, and each is a file (SwfClip.look). They are told
-		// here before their frame comes (NativePicture.soon). Once each, until a page is dropped: it may be one of these.
+		// here before their frame comes (NativePicture.soon). A second placement
+		// can outlive an earlier queue entry even without a display eviction.
+		// Suppress repeats only while the remaining 64-frame allowance covers
+		// the full 50-frame lookahead (SwfClip.AHEAD). Never poll from a timer.
+		// Reuse the two notification stamps. Speculation is still once
+		// per eviction, even when a prior imminent notice has aged out.
 		private static var evictions:uint = 1;
 		private var _told:uint = 0;
 		private var _likely:uint = 0;
@@ -198,23 +203,40 @@ package flash.display
 
 		public function soon(likely:Boolean = false):void
 		{
-			if (_told == evictions || (likely && _likely == evictions))
-				return;
-			if (likely)
+			announce(likely, false);
+		}
+
+		// A repeated placement confirms imminent pages. Sending the whole
+		// speculative grid again can evict unrelated upcoming requests.
+		public function announce(likely:Boolean, repeat:Boolean):void
+		{
+			if (likely) {
+				if (_likely == evictions)
+					return;
 				_likely = evictions;
-			else
-				_told = evictions;
-			if (halfSize && (_half == null || _half._picture == null))
+			} else {
+				var notice:uint = NativePicture.hintStamp(_told, evictions);
+				if (notice == 0)
+					return;
+				// Stamp before descending into nested clips (including cycles).
+				_told = notice;
+				_likely = evictions;
+			}
+			if (!repeat && halfSize && (_half == null || _half._picture == null))
 				NativePicture.soon(files() + "_h", true);
 			if (halfTiles && GraphicsRaster.shownScale() <= 0.5)
-				halfGrid().soon(likely);
+				halfGrid().announce(likely, repeat);
 			if (kind == PICTURE) {
 				if (_picture == null)
 					NativePicture.soon(files(), likely);
 			} else if (kind == TILED) {
-				if (quarter && _picture == null)
+				// Placement alone does not establish distant scale. Preserve
+				// the first prediction, then renew only a sampled overview.
+				if (quarter && _picture == null && (!repeat || _drawn != 0))
 					NativePicture.soon(files(), likely);
 				var n:int = ((int(width) + 255) >> 8) * ((int(height) + 255) >> 8);
+				if (repeat && n > 8 && !_reduced)
+					return;
 				for (var i:int = 0; i < n; i++) {
 					// A large grid usually shows only a few of its pages. Leave
 					// room for placed pictures from the next scene. At stage
@@ -257,6 +279,34 @@ package flash.display
 			}
 		}
 
+		// The exact clipped grid is known at draw time. Reorder only existing
+		// requests and leave the first cold tile for the caller. Bound both
+		// the scan and the number of path strings created on a busy frame.
+		public function promoteVisible(left:int, right:int, top:int, bottom:int, cols:int):int
+		{
+			var count:int = 0, visited:int = 0;
+			var first:Boolean = true;
+			var prefix:String = null;
+			for (var y:int = top; y <= bottom; y++) {
+				for (var x:int = left; x <= right; x++) {
+					if (++visited > 24 || count >= 6)
+						return count;
+					var cell:int = y * cols + x;
+					if (!away(cell) || (regions != null && int(regions[cell * 2 + 1]) == 0))
+						continue;
+					if (first) {
+						first = false;
+						continue;
+					}
+					if (prefix == null)
+						prefix = files() + "_";
+					NativePicture.promote(prefix + cell);
+					count++;
+				}
+			}
+			return count;
+		}
+
 		private static function placed(places:Array, likely:Boolean):void
 		{
 			for (var i:int = 0; i < places.length; i++) {
@@ -284,12 +334,13 @@ package flash.display
 		// what the frames from..to - 1 (0-based) of this timeline place
 		public function look(from:int, to:int):void
 		{
-			if (_looked == evictions)
+			var notice:uint = NativePicture.hintStamp(_looked, evictions);
+			if (notice == 0)
 				return;
 			for (var f:int = from; f < to; f++)
 				placedOn(f, false);
 			if (from <= 1 && to == frames.length)
-				_looked = evictions;
+				_looked = notice;
 		}
 
 		// Collision can keep testing a page after its colour texture is evicted.

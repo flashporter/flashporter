@@ -34,6 +34,7 @@ uint32_t Gpu3ds_uploadedBytes; /* texture bytes uploaded this frame (speed log) 
 
 #include "gpu_profile.h"
 #include "../common/memprobe.h"
+#include "../common/frame_trace.h"
 #include "../common/tilejobs.h"
 #include "../../flash/filters.h"
 #include "../common/vramroom.h"
@@ -760,6 +761,7 @@ static void linear_compact(void)
 	if (!linearScattered || (last != 0 && renderFrame - last < COMPACT_EVERY)) {
 		return;
 	}
+	FT_START(ftCompact, FT_COMPACT, 0, 0, 0, linearSpaceFree());
 	linearScattered = false;
 	last = renderFrame;
 	Gpu3ds_compactions++;
@@ -771,6 +773,7 @@ static void linear_compact(void)
 		tex_forget(t);
 		free_tex(t);
 	}
+	FT_STOP(ftCompact, FT_OK, linearSpaceFree());
 }
 
 extern u32 __ctru_linear_heap_size;
@@ -867,7 +870,14 @@ static bool tex_init_as(C3D_Tex *tex, int w, int h, GPU_TEXCOLOR format, int tex
 		return false; /* (no giving back of the others' textures for this, and no note) */
 	}
 	bool tryPage = !triangleTexture && bytes >= 32 * 1024 && bytes <= 256 * 1024;
-	while (!C3D_TexInit(tex, (u16)w, (u16)h, format)) {
+	FT_START(ftAlloc, FT_ALLOC, 0, 0, bytes, format);
+	for (;;) {
+		FT_START(ftAttempt, FT_ALLOC_ATTEMPT, 0, 0, bytes, 128);
+		bool made = C3D_TexInit(tex, (u16)w, (u16)h, format);
+		FT_STOP(ftAttempt, made ? FT_OK : FT_FAILED, made ? tex->size : 0);
+		if (made) {
+			break;
+		}
 		if (!triangleTexture && drop_prepared()) {
 			continue;
 		}
@@ -878,10 +888,14 @@ static bool tex_init_as(C3D_Tex *tex, int w, int h, GPU_TEXCOLOR format, int tex
 			}
 		}
 		if (!linear_give() && !give_last_frames()) {
+			FT_START(ftPressure, FT_PRESSURE, 0, 0, bytes, linearSpaceFree());
 			linear_failed(bytes, "texture");
+			FT_STOP(ftPressure, FT_UNKNOWN, 0);
+			FT_STOP(ftAlloc, FT_FAILED, 0);
 			return false;
 		}
 	}
+	FT_STOP(ftAlloc, FT_OK, tex->size);
 	return true;
 }
 static bool tex_init(C3D_Tex *tex, int w, int h)
@@ -1091,6 +1105,7 @@ static Tex *texture_upload(BitmapData *bd, int form)
 	int was = prof_to(PROF_UPLOAD);
 	const uint32_t before = Gpu3ds_uploadedBytes;
 	const Tex *had = bd->gpu;
+	FT_START(ftUpload, FT_UPLOAD, bd->serial, bd->gen, 0, form);
 	Tex *t = texture_upload_now(bd, form);
 	for (int i = 0; t != NULL && t != had && !t->sparse && i < tex_own(t); i++) {
 		sink_new(bd, form, &t->page[i].tex);
@@ -1098,6 +1113,7 @@ static Tex *texture_upload(BitmapData *bd, int form)
 	if (Gpu3ds_uploadedBytes != before) {
 		upload_noted(bd, Gpu3ds_uploadedBytes - before);
 	}
+	FT_STOP(ftUpload, t ? FT_OK : FT_FAILED, Gpu3ds_uploadedBytes - before);
 	prof_to(was);
 	return t;
 }
@@ -4919,6 +4935,7 @@ static bool play_early(void)
 }
 
 static void s3d_pica_hw_init(void);
+static void s3d_prepare_targets(void);
 static void s3d_replay_frame(void);
 static void s3d_composite_to_scene(int eye);
 static bool s3dHasFrame;
@@ -5551,6 +5568,7 @@ void Gpu3ds_prepare(void)
 	/* render targets are deleted only here, outside a frame: C3D_RenderTargetDelete inside one is a
 	   panic (svcBreak in citro3d's renderqueue.c; Mode in Azahar, 2026-11-27) */
 	free_retired_targets();
+	s3d_prepare_targets();
 	if (Gpu3ds_wantLower && lower.target == NULL && Gpu3ds_vramRoom(target_bytes(320, 240, false))) {
 		target_make(&lower, 320, 240, false);
 	}

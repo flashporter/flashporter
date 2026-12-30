@@ -180,6 +180,12 @@ def sheet(folder, seq):
         whole.save(folder / ("sheet_%d.png" % (part // 48 + 1)))
 
 
+def collect_logs(folder, to):
+    for f in ("runtime.log", "stderr.txt", "crash.txt", "frame_trace.bin", "frame_worker.bin"):
+        if (folder / f).is_file():
+            shutil.copy2(folder / f, to / f)
+
+
 def run_one(at, game, mode, frames, to, stereo, stall, longest, script=None, every=0):
     name, data = names(game)
     shutil.rmtree(to, ignore_errors=True)
@@ -230,9 +236,7 @@ def run_one(at, game, mode, frames, to, stereo, stall, longest, script=None, eve
     finally:
         p.kill()
         p.wait()
-    for f in ("runtime.log", "stderr.txt", "crash.txt"):
-        if (folder / f).exists():
-            shutil.copy2(folder / f, to / f)
+    collect_logs(folder, to)
     try:
         from PIL import Image
         for f in folder.glob("screen_*.bmp"):

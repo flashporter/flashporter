@@ -2,6 +2,7 @@
 #include "../common/pen.h"
 #include "../common/overtarget.h"
 #include "flash_port.h"
+#include "../common/frame_trace.h"
 #include "port_hooks.h"
 #include "../../flash/stage3d.h"
 #include "../../flash/media.h"
@@ -61,7 +62,12 @@ static Any movie_picture(int id)
 
 static void movie_soon(int id, bool likely)
 {
-	SwfTimeline_soon(id, likely);
+	SwfTimeline_soon(id, likely, false);
+}
+
+static void movie_renew(int id)
+{
+	SwfTimeline_soon(id, false, true);
 }
 
 typedef struct MovieVoice {
@@ -1082,6 +1088,7 @@ static bool start_document(void)
 		}
 		movieVM->picture = movie_picture;
 		movieVM->soon = movie_soon;
+		movieVM->renewSoon = movie_renew; /* SwfCharacter.soon coalesces imminent placements. */
 		movieVM->keyDown = movie_key;
 		movieVM->sound = &movieSound;
 		Avm1Movie_ownMouse(true);
@@ -2098,6 +2105,66 @@ bool PortHooks_stylus(int *x, int *y)
 	return stylusDown;
 }
 
+static bool stickDragging, stickReanchor;
+static Number stickX, stickY;
+static uint32_t stickLastFrame;
+
+void PortHooks_dragStick(Number sx, Number sy, Number speed, Number minX, Number minY, Number maxX, Number maxY)
+{
+	if (PortHooks_frame <= 1u || PortHooks_frame < stickLastFrame) {
+		stickDragging = false;
+		stickReanchor = false;
+	}
+	stickLastFrame = PortHooks_frame;
+	if (stylusDown) {
+		if (stickDragging) {
+			PortHooks_pointer(stickX, stickY, false);
+			stickDragging = false;
+		}
+		stickReanchor = false;
+		return;
+	}
+	Number mag2 = sx * sx + sy * sy;
+	bool active = mag2 > 0.0225; /* deadzone radius 0.15 */
+	Number cx = (minX + maxX) * 0.5;
+	Number cy = (minY + maxY) * 0.5;
+	if (!active) {
+		if (stickDragging) {
+			PortHooks_pointer(stickX, stickY, false);
+			stickDragging = false;
+		}
+		stickReanchor = false;
+		return;
+	}
+	if (stickReanchor || !stickDragging) {
+		stickX = cx;
+		stickY = cy;
+		PortHooks_pointer(stickX, stickY, true);
+		stickDragging = true;
+		stickReanchor = false;
+		return;
+	}
+	Number nx = stickX + sx * speed;
+	Number ny = stickY - sy * speed;
+	Number padX = (maxX - minX) * 0.08;
+	Number padY = (maxY - minY) * 0.08;
+	if (padX < 12.0) {
+		padX = 12.0;
+	}
+	if (padY < 12.0) {
+		padY = 12.0;
+	}
+	if (nx < minX + padX || nx > maxX - padX || ny < minY + padY || ny > maxY - padY) {
+		PortHooks_pointer(stickX, stickY, false);
+		stickDragging = false;
+		stickReanchor = true;
+		return;
+	}
+	stickX = nx;
+	stickY = ny;
+	PortHooks_pointer(stickX, stickY, true);
+}
+
 bool PortHooks_touchArea(int x, int y, int w, int h, const char *label)
 {
 	if (areaCount >= MAX_AREAS || label == NULL || strlen(label) >= sizeof areas[0].label) {
@@ -2566,7 +2633,9 @@ static bool memory_low(void)
 static bool let_go_step(int step);
 static bool let_go_of_pictures(int step)
 {
+	FT_START(ftReclaim, FT_RECLAIM, 0, 0, 0, step);
 	const bool made = let_go_step(step);
+	FT_STOP(ftReclaim, made ? FT_OK : FT_FAILED, 0);
 	BITMAP_CHECK_ALL("the end of step", step);
 	return made;
 }
@@ -2672,6 +2741,7 @@ void Flash_frame(void)
 	}
 	part_mark(FLASH_PART_BEGIN);
 #ifdef FLASH_AVM1_PLAYER
+	FT_START(ftAvm, FT_AVM1, 0, 0, 0, 0);
 	/* ADAPTATION: a 60 Hz presentation can span more ticks than the original movie. */
 	movieTime += avm1_movieRate;
 	while (documentRate > 0 && movieTime >= documentRate) {
@@ -2695,17 +2765,25 @@ void Flash_frame(void)
 	}
 	movie_sound_sweep();
 	list_movie_buttons();
+	FT_STOP(ftAvm, FT_OK, 0);
 	part_mark(FLASH_PART_AVM1);
 #endif
+	FT_START(ftEnter, FT_ENTER, 0, 0, 0, 0);
 	dyn_callv(stage, "enterFrame", 0, NULL);
+	FT_STOP(ftEnter, FT_OK, 0);
 	part_mark(FLASH_PART_ENTER);
+	FT_START(ftWindow, FT_WINDOW, 0, 0, 0, 0);
 	window_update();
+	FT_STOP(ftWindow, FT_OK, 0);
 	part_mark(FLASH_PART_WINDOW);
 	if (Flash_gpu) {
 		Gpu_recording = false;
+		FT_START(ftStage, FT_STAGE, 0, 0, 0, 0);
 		gpu_stage();
+		FT_STOP(ftStage, FT_OK, 0);
 	}
 	part_mark(FLASH_PART_STAGE);
+	FT_START(ftAfter, FT_AFTER, 0, 0, 0, 0);
 	bottom_frame();
 	/* between frames: SOUND_COMPLETE of the sounds that ended (flash.media.SoundChannel, when the program has it) */
 	const As3Class *channel = as3_class_named("SoundChannel");
@@ -2718,6 +2796,7 @@ void Flash_frame(void)
 		Gpu_pruneCopies();
 		Gpu_pruneFills();
 	}
+	FT_STOP(ftAfter, FT_OK, 0);
 	part_mark(FLASH_PART_AFTER);
 }
 

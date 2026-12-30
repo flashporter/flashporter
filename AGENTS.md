@@ -3,6 +3,12 @@
 Read this whole file before you change anything. It is short on purpose. When a rule here and your own idea
 disagree, the rule wins. When you are not sure, STOP and ask the user; do not guess.
 
+**Scene stalls · read rule 15 before editing.** The [two-film handoff](docs/MIMARI_HEDEFLER.md)
+covers the next investigation (§1) and failed playback checks (§5.11). The 30 December results are
+diagnostic evidence. The shared engine still has long stalls. For a continuation, first distinguish
+blocking reads from worker activity at Prowlies 7537 and use 9530 as a control. Never tune engine policy to
+a game or frame number. This note grants no permission to resume a stopped task or expand test scope.
+
 ## 1. What this is
 
 **FlashPorter** (folder `flashporter`) puts Flash (ActionScript 3) games on the Nintendo 3DS. It does not rewrite a
@@ -67,6 +73,41 @@ Read the guide section your task needs before you start it.
     A real 3DS is never "verified" unless a person ran it there. Do not say "fixed" when you only built it. Mark
     every number as measured or estimated, and say "Azahar", never "3DS", for what the emulator showed.
 13. **Downloads need the user's yes**, and deleting anything the user made needs the user's yes.
+14. **Verify existing behavior before proposing an architecture goal.** Apply this to recommendations in chat,
+    plans and implementation work. Read [the trials](audit/DENENENLER.md), [open issues](audit/OPEN_WORK.md)
+    and [architecture goals](docs/MIMARI_HEDEFLER.md). Run `python -B tools/architecture_scan/scan.py` from the
+    repository root. Reuse a report from the same review while the source is unchanged. Follow the
+    [scanner guide](tools/architecture_scan/README.md) to compare an earlier inventory and revisit affected callers.
+    - Record the revision and source digest with the review. Search alternative names and follow the real path
+      from caller to implementation, including build flags, platform fallbacks, bundled code and relevant tests.
+      Inspect prior attempts and reversions. A keyword hit, a passing isolated test or an empty search cannot
+      establish end-to-end behavior. Mark unresolved claims as unknown.
+    - In the proposal cite the current implementation, caller and evidence. State what already works, the remaining
+      gap, which component would make a different decision, why a past failure is avoidable and how to verify it.
+      For a retry name the changed assumption and the regression case. Keep working mechanisms as the baseline.
+    - Do not propose existing behavior as new work. Keep a cross-system goal separate from its experiments.
+      Close a duplicate proposal without closing the wider goal until its acceptance criteria are covered.
+      Keep reports outside the checkout. The scan grants no permission for wider tests or game builds.
+15. **For a performance fix, prove the decision and the outcome separately.**
+    - Start with the working diff, rule 14 and the last failed comparison. Preserve inherited changes.
+      Before editing, state the slow operation, its caller, why it ran then, whether the previous result was
+      valid, and what observation would disprove the diagnosis. If unknown, use the existing trace to check
+      that fact first. A missing event proves nothing. Keep the investigation tied to the user's symptom.
+    - Reproduce one defect with a failing test (rule 3). Change one shared decision at fixed input, capacity
+      and quality. Test the case where the work is required too. Before adding a subsystem, demonstrate
+      why the current owner or a smaller interface change cannot distinguish the two cases.
+    - Compare like builds and inputs. Check neighboring frames, the next scene and the full authorized
+      replay for displaced work. Report new stalls and regressions alongside gains. Keep draw time, game
+      time and submission gaps separate. Investigate a regression before stacking another optimization.
+      Isolate or withdraw your own failed experiment without discarding anyone else's changes.
+    - For the two-film investigation use §§5.11–5.12 and 6 of the [plan](docs/MIMARI_HEDEFLER.md).
+      Run the documented `--check-gaps` and `--check-peaks` checks on matched logs and retain failures.
+      Different builds run once each locate candidates. Require paired repeats and separate visual checks
+      before claiming improvement. Keep broader tests and builds within the user's approved scope.
+    - Record one line per trial in [the trial log](audit/DENENENLER.md) with build IDs, the decision tested,
+      result, regression and reason to keep or reject it. In the handoff distinguish a passing defect test,
+      measured playback, and visual coverage. Mark failed or missing checks open. A plan, scan or new
+      diagnostic alone does not count as a performance fix.
 
 ## 4. How to add something to ONE game (the `port/` folder)
 
@@ -171,10 +212,26 @@ A check you did not do is a check you must not claim. Go from cheap to expensive
    Tell the user each block left with its size [measured] and its cause; `FLASH_BITMAPS=1` with `run` lists the live
    bitmaps by size at the end.
 
-**6.3 The real 3DS**: only a person can do it. Ask the user; give them the `.3dsx`/`.cia` from `release/` and tell
-them what to look at. Their logs come back as `runtime.log` and `plays/` from the card (`plays.py --sd E:\`).
-What they report can be kept with the exact file it was about: `python tools/build_evidence.py --game ../<name>
-record --where 3ds --result pass|fail --by <who> --note "..."` (`show` lists what the current build was tried on).
+**6.3 The real 3DS**:
+- **Wi-Fi Dev Loop (`tools/devloop.py` + `tools/devloop_run.py`, adapted from KClough/devloop-3ds):** When the user has
+  `/3ds/devloop.3dsx` open on their real 3DS (same Wi-Fi network), any agent can test on real hardware automatically:
+  1. Check connectivity first: `python tools/devloop.py ping` (if unpaired, ask the user for the console's IP and
+     pairing code and run `python tools/devloop.py pair <ip> <code>`; never commit or log the IP/code).
+  2. Run a scripted hardware test: `python tools/devloop_run.py --game ../<name> --frames 180` (or `--script FILE`,
+     `--manual`, `--wait 240`, `--clean-remote`). It compiles ONLY `platform/flash/main_3ds.c` with `-DDEVLOOP` into
+     `build/translated/3ds/<name>-devloop.3dsx` (NEVER touching `release/<name>.3dsx`), sends it to
+     `/3ds/<name>-devloop.3dsx`, runs it, auto-exits after `freeze N` back to `/3ds/devloop.3dsx`, and fetches
+     `runtime.log`, `stderr.txt`, `screen_top.bmp`, `screen_bottom.bmp` (plus `crash.txt` + `addr2line` on crash).
+  3. Watchdog (`platform/3ds/devloop_watchdog.h`): if a `-DDEVLOOP` test build freezes or crashes, it writes
+     `/3ds/devloop.froze` + `crash.txt` and restarts the console. If `play` reports `FROZE`/`CRASHED` or times out,
+     do NOT blindly retry — ask the user to reopen Dev Loop, fetch `/3ds/devloop.froze` and `runtime.log`/`crash.txt`,
+     remove `/3ds/devloop.froze` after reading, and fix the cause first.
+  4. Never ship `-DDEVLOOP` in `release/` builds, never delete `/3ds/devloop.3dsx`, `/3ds/devloop.key`, or
+     `/3ds/devloop.ids`, and never run two `devloop` sessions concurrently.
+- **Manual SD card / evidence:** When Dev Loop is not open, give the user the `.3dsx`/`.cia` from `release/` and tell
+  them what to look at; their logs come back as `runtime.log` and `plays/` from the card (`plays.py --sd E:\`).
+  What was tested on hardware can be recorded with: `python tools/build_evidence.py --game ../<name>
+  record --where 3ds --result pass|fail --by <who> --note "..."` (`show` lists what the current build was tried on).
 
 ## 7. How to write tests
 
@@ -256,6 +313,8 @@ with `abcdump` before you trust it, and fix the reading in as2c (with a test), n
 
 ## 9. Before you say you are done
 
+- [ ] For an architecture proposal, rule 14 is satisfied and the remaining gap is explicit.
+- [ ] For a performance claim, rule 15 is satisfied. The comparison covers regressions and states what remains unverified.
 - [ ] `run_tests.py` passed (when you changed the engine or translator), with the count.
 - [ ] `all_games.py check build`: 0 failures (when you changed the engine or translator; once, at the end, rule 4).
 - [ ] Before it goes to the console: an Azahar run with 64 MB simulated, and the big blocks listed (6.2 steps 8-9).
@@ -290,6 +349,8 @@ python tools/braces.py [--fix]                        braces in C
 python tools/runtime_log.py summary|compare LOG [LOG2]  a 3DS runtime.log by state; two runs by the same frames
 python tools/pictures/picture_sheets.py ../<name>     a game's pictures on sheets, to look for words in them
 python tools/pictures/click_play.py ../<name> OUT 640:360,205 ...  a PC run with presses at stage places, its pictures on sheets
+python tools/devloop.py ping|pair|put|get|rm|run|play|allow|install  Wi-Fi Dev Loop receiver on a real 3DS
+python tools/devloop_run.py --game ../<name> [--frames N|--script F|--manual] [--clean-remote]  -DDEVLOOP build + real 3DS test + logs & screens
 ```
 
 `--mode translated` is accepted everywhere and is the only mode. Heavy runs (all_games, Azahar) take long: one at

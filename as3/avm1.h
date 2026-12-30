@@ -132,10 +132,14 @@ typedef struct Avm1 {
 	const char *url; /* _url of the movie (port.json "translated": {"url"}); NULL: not known */
 	Any (*picture)(int id); /* optional leaf or button from the SWF library */
 	/* optional: `picture` will be asked for this one within the next AVM1_AHEAD frames (its file can be read by then), or,
-	   likely, whenever a clip that stands still goes on. An id is told once in AVM1_TOLD frames of the movie */
+	   likely, whenever a clip that stands still goes on. By default each kind is told once per AVM1_TOLD
+	   advances. With renewSoon, imminent repeats are coalesced only within one advance. */
 	void (*soon)(int id, bool likely);
 	uint8_t *soonTold; /* a bit for each id, then the same for the likely ones */
 	int soonAge;
+	void (*renewSoon)(int id); /* optional, renew imminent pages without reissuing guesses */
+	uint8_t *soonVisited; /* cycle guard for this advance only, when renewing */
+	bool soonDirty;
 	As3List *timers;  /* setInterval, setTimeout (avm1_host.inc) */
 	int32_t timerId;
 	struct {

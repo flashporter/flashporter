@@ -26,6 +26,9 @@ package flash.display
 		public static function soon(path:String, likely:Boolean):void {}
 		// flash.h Embed_now: one that this frame placed
 		public static function now(path:String):void {}
+		public static function hintStamp(previous:uint, evictions:uint):uint { return 0; }
+		public static function visibleAhead():Boolean { return false; }
+		public static function promote(path:String):void {}
 		// flash.h Embed_rest: the pixels go, its texture stays. false: it has none, nothing changed
 		public static function rest(bd:BitmapData):Boolean { return false; }
 		// flash.h NativePicture_recorded: drawing into bd is recorded as GPU commands (its pixels are not shown)

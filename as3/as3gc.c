@@ -29,6 +29,9 @@
 #include "as3.h"
 #include "as3rt.h"
 #include "as3gc_internal.h"
+#ifdef PORT_FRAME_TRACE
+#include "../platform/common/frame_trace.h"
+#endif
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1392,6 +1395,14 @@ static bool maybe_named(uintptr_t lo, uintptr_t hi)
 	}
 	return false;
 }
+/* A large allocation may be waiting for step 2. Only a successful allocation
+   can end a batch early. The ordinary retry still handles the other banks. */
+static struct {
+	size_t bytes, released;
+	unsigned attempts;
+	char *base;
+} packingFor;
+
 static bool last_room_made(int step)
 {
 	if (as3_gc_last_hook == NULL || lastInside || !as3_gc_enabled || inFinalizer) {
@@ -1406,6 +1417,21 @@ static bool last_room_made(int step)
 	lastInside = false;
 	lastTop = NULL;
 	return made;
+}
+
+static bool last_for_block(int step, size_t bytes, char **base)
+{
+	if (step != 2 || lastInside) {
+		return last_room_made(step);
+	}
+	packingFor.bytes = bytes;
+	packingFor.released = 0;
+	packingFor.attempts = 0;
+	bool made = last_room_made(step);
+	*base = packingFor.base;
+	packingFor.base = NULL;
+	packingFor.bytes = 0;
+	return made || *base != NULL;
 }
 
 /* as3.h */
@@ -1485,13 +1511,22 @@ static char *big_calloc(size_t bytes)
 static char *joined_take(size_t bytes, bool last);
 static char *big_room(size_t bytes)
 {
+#ifdef PORT_FRAME_TRACE
+	FT_START(ftRetry, FT_HEAP_RETRY, 0, 0, bytes, 0);
+#endif
 	char *base = big_calloc(bytes);
 #ifdef GC_POOL
 	if (base == NULL && (base = region_run(bytes)) != NULL) {
 		memset(base, 0, bytes);
 	}
 #endif
-	return base != NULL ? base : joined_take(bytes, true);
+	if (base == NULL) {
+		base = joined_take(bytes, true);
+	}
+#ifdef PORT_FRAME_TRACE
+	FT_STOP(ftRetry, base ? FT_OK : FT_FAILED, base ? bytes : 0);
+#endif
+	return base;
 }
 
 /* After a collection made for a block malloc could not give: sweep the whole pool now (it is swept a
@@ -2278,6 +2313,9 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		base = big_calloc(bytes);
 	}
 	if (base == NULL) {
+#ifdef PORT_FRAME_TRACE
+		FT_START(ftRecovery, FT_HEAP_RECOVERY, 0, 0, bytes, size);
+#endif
 		reserve_give_up();
 		/* First what is no work: the reserve just given up, the pictures whose packed form is still there, the dead of the last
 		   collection that wait to be swept, and a moment after a collection the caches as well: it could free only what was made since.
@@ -2308,7 +2346,16 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		}
 		if (base == NULL && as3_gc_enabled && forcedPoor && as3_gc_sinceLast < FORCED_AGAIN) {
 			for (size_t k = 0; base == NULL && k < sizeof lastSteps / sizeof *lastSteps; k++) {
-				if (lastSteps[k] != 4 && last_room_made(lastSteps[k])) {
+				/* Keep cheap releases, then finish the active mark. Packing
+				   cannot drop pixels yet and returning pictures to files
+				   would force collection itself. Retry the full ladder below. */
+				if (lastSteps[k] == 2 && as3_gc_marking) {
+					break;
+				}
+				if (lastSteps[k] != 4 && last_for_block(lastSteps[k], bytes, &base)) {
+					if (base != NULL) {
+						break;
+					}
 					give_back_all();
 					base = big_room(bytes);
 				}
@@ -2332,11 +2379,14 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 			if (step == 4 && step4Empty) {
 				continue;
 			}
-			if (!last_room_made(step)) {
+			if (!last_for_block(step, bytes, &base)) {
 				if (step == 4) {
 					step4Empty = true;
 				}
 				continue;
+			}
+			if (base != NULL) {
+				break;
 			}
 			if (step == 4) {
 				give_back_all();
@@ -2352,6 +2402,9 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		if (base == NULL && (base = last_place(bytes, true)) == NULL) {
 			out_of_memory(size);
 		}
+#ifdef PORT_FRAME_TRACE
+		FT_STOP(ftRecovery, base ? FT_OK : FT_FAILED, base ? bytes : 0);
+#endif
 	}
 	GcHeader *h;
 #ifdef GC_POOL
@@ -2611,24 +2664,55 @@ void *as3_gc_grow(void *p, size_t size)
 }
 
 /* as3.h */
-void as3_gc_drop(void *p)
+static size_t drop_block(void *p)
 {
 	if (p == NULL) {
-		return;
+		return 0;
 	}
 	GcHeader *h = header_of(p);
 	if (!is_live(h)) {
 		bad_pointer("as3_gc_drop", p, CALLER());
 	}
 	if ((h->flags & (GC_SMALL_FLAG | (uint32_t)AS3_GC_WEAK)) != 0 || as3_gc_marking || big_of(h)->finalize != NULL) {
-		return;
+		return 0;
 	}
+	const size_t bytes = BIGX + HDR + h->size + TAIL;
 	nursery_forget(h);
 	as3_gc_sinceLast = as3_gc_sinceLast > h->size ? as3_gc_sinceLast - h->size : 0;
 	as3_str_epoch++;
 	big_of(h)->magic = GC_DEAD;
 	unlist(h);
 	GIVE_BACK(h);
+	return bytes;
+}
+
+void as3_gc_drop(void *p)
+{
+	(void)drop_block(p);
+}
+
+bool as3_gc_dropForRequest(void *p)
+{
+	size_t bytes = drop_block(p);
+	if (bytes == 0 || packingFor.bytes == 0 || packingFor.base != NULL || packingFor.attempts >= 4) {
+		return false;
+	}
+	/* Avoid a heap search per small sheet. Adjacent holes may coalesce. Never
+	   count a deferred drop, or assume that free space belongs to one bank. */
+	packingFor.released += bytes;
+	if (packingFor.released < packingFor.bytes) {
+		return false;
+	}
+	packingFor.released = 0;
+	packingFor.attempts++;
+#ifdef PORT_FRAME_TRACE
+	FT_START(ftFit, FT_HEAP_RETRY, 0, 0, packingFor.bytes, 1);
+#endif
+	packingFor.base = big_calloc(packingFor.bytes);
+#ifdef PORT_FRAME_TRACE
+	FT_STOP(ftFit, packingFor.base ? FT_OK : FT_FAILED, packingFor.base ? packingFor.bytes : 0);
+#endif
+	return packingFor.base != NULL;
 }
 
 size_t as3_gc_size(const void *p)
@@ -3988,6 +4072,13 @@ static void mark_end(bool rescan)
 	as3_gc_runs++;
 	as3_str_epoch++;
 	as3_gc_lastFreedKB = (uint32_t)(freed / 1024);
+	/* A productive full cycle supersedes the old forced result. Otherwise
+	   sinceLast resets while forcedPoor survives across scenes, so the
+	   next failed request can run all three urgent packing batches even
+	   during marking, when drop_block cannot release a single sheet. */
+	if (as3_gc_lastFreedKB >= FORCED_LITTLE_KB) {
+		forcedPoor = false;
+	}
 	as3_gc_lastLiveKB = (uint32_t)(live / 1024);
 	uint32_t floatKB = rescan ? (uint32_t)((oldMade - cycleOldAt) / 1024) : 0;
 	as3_gc_lastFloatKB = floatKB;
@@ -4879,7 +4970,13 @@ void as3_gc_collect(void)
 {
 	const uint32_t runs = as3_gc_runs;
 	const unsigned long since = (unsigned long)(as3_gc_sinceLast / 1024);
+#ifdef PORT_FRAME_TRACE
+	FT_START(ftSync, FT_SYNC_COLLECTION, 0, 0, 0, as3_gc_marking ? 1 : 0);
+#endif
 	collect_now();
+#ifdef PORT_FRAME_TRACE
+	FT_STOP(ftSync, as3_gc_runs != runs ? FT_OK : FT_CANCELLED, as3_gc_runs != runs ? as3_gc_lastFreedKB : 0);
+#endif
 	if (as3_gc_tell && as3_gc_runs != runs) {
 		fprintf(stderr, "collection %lu at once: %s; %lu KB made since the last one, %lu KB freed, %lu KB live\n", (unsigned long)as3_gc_runs,
 			as3_gc_cause, since, (unsigned long)as3_gc_lastFreedKB, (unsigned long)as3_gc_lastLiveKB);

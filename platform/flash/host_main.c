@@ -16,6 +16,7 @@
 #include "port_hooks.h" /* PortHooks_movieVar: FLASH_WATCH */
 #include "../../as3/as3rt.h" /* as3_warn_report */
 #include "../common/script.h"
+#include "../common/frame_capture.h"
 #include <sys/stat.h>
 #include <time.h> /* clock: FLASH_GC_BENCH */
 #ifdef _WIN32
@@ -481,7 +482,17 @@ int main(int argc, char **argv)
 	uint64_t cmdSum = 0;
 	int cmdMax = 0;
 	NativeFile_wake = save_wake;
+#ifdef PORT_FRAME_TRACE
+	Ft_capture(Script_traceBuild ? host_now_us : NULL, Script_traceFirst, Script_traceLast);
+	Ft_main.recovery = Script_recovery;
+	if (Script_peak) {
+		Ft_peak();
+	}
+#endif
 	for (uint32_t frame = 0; frame < frames; frame++) {
+#ifdef PORT_FRAME_TRACE
+		Ft_frame(frame, frame);
+#endif
 		if (!profile && profileFrom >= 0 && frame == (uint32_t)profileFrom) {
 			host_profile_start();
 			profile = true;
@@ -511,7 +522,9 @@ int main(int argc, char **argv)
 		Flash_circle(input.circleX, input.circleY);
 		Flash_input(input.buttons, input.touching, input.touchX, input.touchY);
 		uint64_t frameUs = host_now_us();
+		FT_START(ftStage, FT_FRAME, 0, 0, 0, 0);
 		Flash_frame();
+		FT_STOP(ftStage, FT_OK, 0);
 		clockMs += as3_waitedTake(); /* (a loop of the program waited: main_3ds.c) */
 		frameUs = host_now_us() - frameUs;
 		if (slowMs > 0 && frameUs >= (uint64_t)slowMs * 1000u) {
@@ -560,9 +573,15 @@ int main(int argc, char **argv)
 				vramRefused = 0;
 			}
 		}
+		FT_START(ftSafe, FT_SAFE, 0, 0, 0, 0);
+		FT_START(ftGc, FT_COLLECT, 0, 0, 0, 0);
 		as3_gc_safe_point();
+		FT_STOP(ftGc, FT_OK, 0);
 		BitmapData_packIdle(); /* flash.h: idle pixel art kept with a palette */
+		FT_STOP(ftSafe, FT_OK, 0);
+		FT_START(ftAhead, FT_READAHEAD, 0, 0, 0, 0);
 		Embed_readAhead(); /* flash.h: a file the game will likely need (the 3DS: in a frame with time to spare) */
+		FT_STOP(ftAhead, FT_OK, 0);
 		{
 			/* FLASH_GC_LOG=1: a line per collection (live memory over the run, as the 3DS runtime.log has) */
 			static int gcLog = -1;
@@ -723,6 +742,16 @@ int main(int argc, char **argv)
 		/* platform/host/media.c: how many sounds were started (none: are its sounds packed?) */
 		printf("sounds played: %d\n", HostMedia_plays(""));
 	}
+#ifdef PORT_FRAME_TRACE
+	if (Script_traceBuild) {
+		char capture[1024];
+		int n = snprintf(capture, sizeof capture, "%s/frame_trace.bin", out);
+		if (n < 0 || n >= (int)sizeof capture || !Ft_export(&Ft_main.ring, 0, capture, FT_HOST, Script_traceBuild, Script_traceInput, 0, 0, 0)) {
+			fprintf(stderr, "frame trace export failed\n");
+			return 1;
+		}
+	}
+#endif
 	as3_warn_report(stderr); /* the missing APIs and untranslated places met, most seen first */
 	return 0;
 }

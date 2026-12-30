@@ -858,6 +858,9 @@ void Embed_soon(const char *embedName, bool likely); /* likely: some time; after
 static inline void NativePicture_soon(const char *path, bool likely) { Embed_soon(path, likely); }
 void Embed_now(const char *embedName); /* it is placed in this frame and will be asked for when the frame is drawn: another core may read it till then */
 static inline void NativePicture_now(const char *path) { Embed_now(path); }
+uint32_t NativePicture_hintStamp(uint32_t previous, uint32_t evictions); /* SwfCharacter repeat suppression only */
+bool NativePicture_visibleAhead(void);
+void NativePicture_promote(const char *path);
 bool Embed_exists(const char *embedName); /* the image is in the game's files (a missing one: false) */
 /* A LARGE BUFFER FOR A MOMENT (a filter's, a mask's): malloc's, else the collector makes room for it. FlashWork_give gives it back.
    NULL: no room at all. (malloc alone finds none in the heap of a console with 64 MB: blurs and shadows were left out, @filter_no_room) */
@@ -980,6 +983,18 @@ void Flash_workToCpu(const BitmapData *bd);
 void Flash_workFrame(void);
 void Flash_workPlayer(bool begins);
 #if defined(__GNUC__) && !defined(__clang__)
+#ifdef PORT_FRAME_TRACE
+#include "../platform/common/frame_trace.h"
+static inline void flash_filter_end(FtScope *s)
+{
+	FT_STOP(*s, FT_OK, 0);
+}
+#define FLASH_FILTER_TRACE(k) FtScope _filterTrace __attribute__((cleanup(flash_filter_end))) = \
+	(Ft_main.active && ((k) == FLASH_PROF_FILTER || (Ft_main.peak && ((k) == FLASH_PROF_COPY || (k) == FLASH_PROF_DRAW))) ? \
+		Ft_start((k) == FLASH_PROF_FILTER ? FT_FILTER : (k) == FLASH_PROF_COPY ? FT_COPY : FT_BLIT, 0, 0, 0, __LINE__) : (FtScope){0, 0});
+#else
+#define FLASH_FILTER_TRACE(k)
+#endif
 typedef struct FlashProf { int kind; uint64_t t0; const BitmapData *target, *source; } FlashProf;
 static inline void flash_prof_end(FlashProf *p)
 {
@@ -990,7 +1005,7 @@ static inline void flash_prof_end(FlashProf *p)
 		Flash_profDepth = 0;
 	}
 }
-#define FLASH_PROF(k, target, source) FlashProf _prof __attribute__((cleanup(flash_prof_end))) = { \
+#define FLASH_PROF(k, target, source) FLASH_FILTER_TRACE(k) FlashProf _prof __attribute__((cleanup(flash_prof_end))) = { \
 	(Flash_profClock != NULL && Flash_profDepth++ == 0) ? (k) : -1, Flash_profClock != NULL ? Flash_profClock() : 0, (target), (source)}
 #else
 #define FLASH_PROF(k, target, source) ((void)(Flash_workKind = (k)))

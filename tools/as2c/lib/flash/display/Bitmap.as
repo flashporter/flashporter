@@ -28,6 +28,8 @@ package flash.display
 		// runs as well); a game that wants it sets it after
 		public function set bitmapData(value:BitmapData):void
 		{
+			if (_bitmapData !== value)
+				bitmapSourceChanged();
 			_bitmapData = value;
 			smoothing = false;
 		}

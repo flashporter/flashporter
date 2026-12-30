@@ -83,6 +83,46 @@ static int check_mask_still(int argc, char **argv)
 
 /* @mask_shown: on a screen that shows the stage smaller, a masked picture is put together as large as the screen shows it, in one piece, with
    surfaces and, where there is no room for them, on the CPU (DisplayObject.clipAsShown) */
+/* A bitmap mask can be a sibling. Its owner's saved composite is not on
+   the mask's parent chain. Never rewrite a layer read earlier this frame. */
+static int check_bitmap_mask_swap(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	BitmapData *shown = BitmapData_new(48, 48, true, 0xFFFFFFFFu);
+	BitmapData *hidden = BitmapData_new(48, 48, true, 0);
+	BitmapData *area = BitmapData_new(96, 96, false, 0);
+	Bitmap *picture = Bitmap_new(BitmapData_new(48, 48, false, 0xFF00FF00u), "auto", false);
+	Bitmap *mask = Bitmap_new(shown, "auto", false);
+	Sprite *all = Sprite_new();
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)all, (DisplayObject *)picture);
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)all, (DisplayObject *)mask);
+	DisplayObject_set_cacheAsBitmap((DisplayObject *)picture, true);
+	DisplayObject_set_cacheAsBitmap((DisplayObject *)mask, true);
+	DisplayObject_set_mask((DisplayObject *)picture, (DisplayObject *)mask);
+	BitmapData *first = NULL;
+	for (int pass = 0; pass < 4; ++pass) {
+		if (pass != 1) {
+			DisplayObject_layerFrame++;
+		}
+		Bitmap_set_bitmapData(mask, pass % 2 ? hidden : shown);
+		BitmapData_fillRect(area, Rectangle_new(0, 0, 96, 96), 0);
+		BitmapData_pixelsNow(area);
+		DisplayObject_drawOnto((DisplayObject *)all, area, true, NULL, false, NULL, NULL, NULL, false);
+		if (!pass) {
+			first = picture->_clipBd;
+		}
+		uint32_t got = BitmapData_getPixel(area, 24, 24);
+		if (!first || got != (pass % 2 ? 0u : 0x00FF00u) || BitmapData_getPixel(first, 24, 24) != 0x00FF00u) {
+			printf("mask pass %d got %06x kept %d\n", pass, (unsigned)got, first != NULL);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_mask_shown(int argc, char **argv)
 {
 	(void)argc, (void)argv;

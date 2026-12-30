@@ -94,6 +94,23 @@ class PeakGuard(unittest.TestCase):
         self.assertNotIn("draw_frame", log["windows"][1])
         self.assertEqual(log["draws"][0], log["draws"][1])
 
+    def test_peak_gate_catches_submission_stalls_and_partial_logs(self):
+        def sample(times):
+            values = [0, *times]
+            lines = ("   flash intervals from %d ms: %s\n" % (i, " ".join(map(str, values[i:i + 60])))
+                     for i in range(0, len(values), 60))
+            return runtime_log.parse(self.sample() + "".join(lines))
+        baseline = sample([300, 40, 100] + [40] * 57)
+        self.assertFalse(runtime_log.peak_issues(baseline, baseline))
+        for times, label in (([301, 40, 100], "peak_ms"), ([250, 40, 220], "at_least_200"),
+                             ([250, 100, 40], "longest_run"), ([210, 120, 120], "at_least_100"),
+                             ([210, 0, 120], "coverage")):
+            issues = runtime_log.peak_issues(baseline, sample(times + [40] * 57))
+            self.assertIn(label, " ".join(issues))
+        for missing in (runtime_log.parse(self.sample()), sample([40] * 59)):
+            self.assertTrue(runtime_log.peak_issues(baseline, missing))
+            self.assertTrue(runtime_log.peak_issues(missing, baseline))
+
     def test_faster_mean_cannot_hide_a_worse_peak(self):
         before = runtime_log.parse(self.sample())
         after = runtime_log.parse(self.sample(over=3, peak=25, total=120, game=4))
@@ -212,11 +229,26 @@ class SummaryTest(unittest.TestCase):
         self.assertFalse(any("PF-01" in n for n in s["notes"]))
         self.assertTrue(any("no end line" in n for n in s["notes"]))
 
-    def test_twenty_slow_lines_is_the_cap(self):
-        s = runtime_log.summary(runtime_log.parse(make_log(slows=[slow(i, 40, 0, 30, 5) for i in range(20)], tail=end(100, 57, 90))))
-        self.assertTrue(any("1 window(s) got the 20 slow frame lines" in n for n in s["notes"]))
+    def test_quota_keeps_long_frames_and_reports_only_known_loss(self):
+        lines = [slow(i, 40, 0, 30, 5) for i in range(3, 23)] + [slow(23, 100, 0, 95, 5)]
+        for tail, missing in [(end(60, 21, 100), False), (end(60, 22, 100), True),
+                              (end(60, 22, 100)[:26], False)]:
+            with self.subTest(tail=tail):
+                log = runtime_log.parse(make_log(slows=lines, tail=tail))
+                self.assertEqual(log["slow"][-1]["ms"], 100)
+                report = runtime_log.summary(log)
+                self.assertEqual(report["slow_lines"], 21)
+                notes = " ".join(report["notes"])
+                self.assertIn("34-99 ms", notes)
+                self.assertIn("100 ms", notes)
+                self.assertEqual("1 more slow frame(s)" in notes, missing)
+                self.assertEqual("no end line" in notes, log["end"] is None)
 
-    def test_the_cap_is_twenty_lines_a_window(self):
+    def test_twenty_slow_lines_reach_the_detail_quota(self):
+        s = runtime_log.summary(runtime_log.parse(make_log(slows=[slow(i, 40, 0, 30, 5) for i in range(20)], tail=end(100, 57, 90))))
+        self.assertTrue(any("1 window(s) reached the 20-line detail quota" in n for n in s["notes"]))
+
+    def test_the_quota_resets_each_window(self):
         """main_3ds.c counts the slow frame lines again in every speed window: 30 lines in 3 windows are all there"""
         windows = [window(600 * (k + 1), "PlayState", 30.0, 10.0, 20.0) for k in range(3)]
         slows = [slow(f, 40, 0, 30, 5) for k in range(3) for f in range(600 * k + 100, 600 * k + 110)]

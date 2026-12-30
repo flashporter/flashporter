@@ -1,3 +1,132 @@
+/* Two playbacks of the same short timeline share its character. A later
+   placement must reach the image queue even if no page has been evicted
+   from the display list since the first look. */
+static int check_transition_revisit(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	uint32_t saved = Gpu_frameNo;
+	As3List *old = SwfTimeline__characters;
+	SwfCharacter *picture = SwfCharacter_new();
+	picture->kind = 1;
+	picture->id = 0;
+	SwfTimeline__characters = List_new();
+	List_push(SwfTimeline__characters, any_obj(picture));
+	SwfCharacter *clip = SwfCharacter_new();
+	clip->kind = 2;
+	As3Bytes *bytes = As3Bytes_new();
+	/* Empty frame followed by one unfiltered placement of character 0. */
+	for (int i = 0; i < 39; i++) {
+		As3Bytes_writeByte(bytes, i == 5 ? 1 : 0);
+	}
+	bytes->position = 0;
+	SwfCharacter_opened(clip, SwfFrames_new(bytes, 2, 0));
+	Gpu_frameNo = UINT32_MAX - 25;
+	SwfCharacter_look(clip, 1, 2);
+	uint32_t *first = malloc(12);
+	first[0] = first[1] = 1;
+	first[2] = 0xff123457u;
+	if (!Embed_accept("_swf/0", first, 12)) {
+		free(first);
+		printf("missing initial placement\n");
+		return 1;
+	}
+	for (int i = 1; i < 192; i++) {
+		char name[40];
+		snprintf(name, sizeof name, "old_scene_%d", i);
+		Embed_soon(name, false);
+	}
+	Gpu_frameNo += 63;
+	SwfCharacter_look(clip, 1, 2);
+	Gpu_frameNo += 2;
+	Embed_soon("next_scene", false);
+	BitmapData view;
+	bool kept = Embed_pending(0, &view) && view.pixels == first + 2 && view.pixels[0] == 0xff123457u;
+	/* With no further placement, the same buffer must eventually leave.
+	   Another look can now recover it without a global cache flush. */
+	Gpu_frameNo += 3601;
+	Embed_readAhead();
+	bool stale = Embed_pending(0, &view);
+	SwfCharacter_look(clip, 1, 2);
+	uint32_t *second = malloc(12);
+	second[0] = second[1] = 1;
+	second[2] = 0xff123457u;
+	bool retried = Embed_accept("_swf/0", second, 12);
+	if (!retried) {
+		free(second);
+	}
+	SwfTimeline__characters = old;
+	Gpu_frameNo = saved;
+	as3_gc_squeeze_hook();
+	if (!kept || stale || !retried) {
+		printf("timeline revisit: kept %d stale %d retried %d\n", kept, stale, retried);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
+/* The 50-frame lookahead still fits exactly at age 14. At 15 the
+   earlier notice expires before a future placement can use it. */
+static int check_transition_horizon(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	uint32_t saved = Gpu_frameNo;
+	/* Zero is reserved. Even if the computed stamp wraps exactly to
+	   zero, collapse a duplicate but allow an eviction in this frame. */
+	Gpu_frameNo = UINT32_MAX - 15;
+	uint32_t first = NativePicture_hintStamp(0, 1);
+	if (!first || NativePicture_hintStamp(first, 1) || !NativePicture_hintStamp(first, 2)) {
+		Gpu_frameNo = saved;
+		printf("zero stamp or lost same-frame eviction\n");
+		return 1;
+	}
+	Gpu_frameNo = UINT32_MAX - 10;
+	SwfCharacter *pages[3];
+	for (int i = 0; i < 3; i++) {
+		pages[i] = SwfCharacter_new();
+		pages[i]->kind = 1;
+		pages[i]->id = i + 1;
+		SwfCharacter_soon(pages[i], false);
+	}
+	for (int i = 3; i < 192; i++) {
+		char name[48];
+		snprintf(name, sizeof name, "horizon_%d", i);
+		Embed_soon(name, false);
+	}
+	Gpu_frameNo += 14;
+	SwfCharacter_soon(pages[0], false);
+	Gpu_frameNo++;
+	SwfCharacter_soon(pages[1], false);
+	SwfCharacter_soon(pages[2], true);
+	Gpu_frameNo += 50;
+	Embed_soon("horizon_next", false);
+	unsigned accepted = 0;
+	for (int i = 0; i < 3; i++) {
+		char name[32];
+		snprintf(name, sizeof name, "_swf/%d", i + 1);
+		uint32_t *data = malloc(12);
+		data[0] = data[1] = 1;
+		data[2] = 0xffd0c0b0u + i;
+		if (Embed_accept(name, data, 12)) {
+			accepted |= 1u << i;
+		} else {
+			free(data);
+		}
+	}
+	Gpu_frameNo = saved;
+	if (accepted) {
+		as3_gc_squeeze_hook();
+	}
+	if (accepted != 2) {
+		printf("only the later imminent placement should remain: got %u\n", accepted);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
 /* A reduced grid can be the next actual draw, even with more than eight cells.
    It must not wait behind a full-resolution speculative rendering. */
 static int check_transition_grid(int argc, char **argv)
@@ -21,6 +150,66 @@ static int check_transition_grid(int argc, char **argv)
 		return 1;
 	}
 	printf("ok\n");
+	return 0;
+}
+
+/* A repeated placement says nothing about the transform. Do not keep
+   refreshing a distant overview when the clip has never sampled it.
+   The first prediction and a previously drawn overview still qualify. */
+static int check_transition_overview(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	uint32_t saved = Gpu_frameNo;
+	unsigned got = 0;
+	for (int i = 0; i < 3; i++) {
+		SwfCharacter *c = SwfCharacter_new();
+		c->id = 200 + i;
+		c->kind = 5;
+		c->quarter = true;
+		c->width = c->height = 768;
+		c->_drawn = i == 2 ? 1 : 0;
+		Gpu_frameNo = 100;
+		SwfCharacter_announce(c, false, i != 0);
+		char path[48];
+		snprintf(path, sizeof path, "_swf/%d", 200 + i);
+		uint32_t *data = malloc(12);
+		data[0] = data[1] = 1;
+		data[2] = 0xff00ff00u;
+		if (Embed_accept(path, data, 12)) {
+			got |= 1u << i;
+		} else {
+			free(data);
+		}
+	}
+	Gpu_frameNo = saved;
+	if (got) {
+		as3_gc_squeeze_hook();
+	}
+	if (got != 5) {
+		printf("overview admission %u, expected 5\n", got);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
+/* Only the bounded visible tile range may be promoted. Never enqueue
+   an extra read for the first page, which the caller is about to consume. */
+static int check_transition_visible(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	SwfCharacter *c = SwfCharacter_new();
+	c->kind = 5;
+	c->id = 415;
+	c->width = 1152;
+	c->height = 774;
+	if (SwfCharacter_promoteVisible(c, 1, 3, 0, 1, 5) != 5 ||
+		SwfCharacter_promoteVisible(c, 1, 1, 1, 1, 5) != 0 ||
+		SwfCharacter_promoteVisible(c, 0, 4, 0, 3, 5) != 6) {
+		return 1;
+	}
+	puts("ok");
 	return 0;
 }
 
@@ -104,6 +293,207 @@ static int check_transition_tiles(int argc, char **argv)
 		}
 	}
 	printf("ok\n");
+	return 0;
+}
+
+/* Compare against a scalar quarter-step matrix, including shifted self
+   copies. Oversized rectangles may split only the rows that can be written. */
+static int transition_matrix_rows;
+static void transition_matrix_split(void (*fn)(void *, int32_t, int32_t), void *ctx, int32_t rows)
+{
+	transition_matrix_rows += rows;
+	transition_reverse(fn, ctx, rows);
+}
+
+static int check_transition_matrix(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 97, H = 59 };
+	static uint32_t before[W * H], want[W * H];
+	Number m[20] = {1, -.5, .25, .5, -30, 0, .5, .5, 0, 20, -.25, 0, 1, 0, -1, .25, 0, 0, .75, 4};
+	for (int k = 0; k < 8; k++) {
+		bool transparent = !(k & 1);
+		BitmapData *src = BitmapData_new(W, H, transparent, 0);
+		BitmapData *dst = k & 2 ? src : BitmapData_new(W, H, transparent, 0);
+		BitmapData_pixelsNow(src);
+		BitmapData_pixelsNow(dst);
+		for (int i = 0; i < W * H; i++) {
+			uint32_t p = i % 29 < 19 ? 0x00113344u : (i + 1u) * 0xBCD3137u;
+			before[i] = src->pixels[i] = transparent ? p : p | 0xFF000000u;
+			want[i] = dst->pixels[i] = src == dst ? before[i] : 0xFF101211u;
+		}
+		int x = k & 4 ? -9 : 2, y = k & 4 ? 6 : -3;
+		int dx = k == 7 ? 3 * W : k & 1 ? x : -4, dy = k & 1 ? y : 4;
+		int rows = 0;
+		for (int j = 0; j < 2 * H; j++) {
+			bool seen = false;
+			for (int i = 0; i < W + 7; i++) {
+				if ((unsigned)(i+x) >= W || (unsigned)(i+dx) >= W ||
+					(unsigned)(j+y) >= H || (unsigned)(j+dy) >= H) {
+					continue;
+				}
+				seen = true;
+				uint32_t p = before[(j+y) * W + i+x];
+				int c[4] = {(p >> 16) & 255, (p >> 8) & 255, p & 255, p >> 24};
+				uint32_t out = 0;
+				for (int r = 0; r < 4; r++) {
+					Number v = m[5*r+4];
+					for (int t = 0; t < 4; t++) {
+						v += m[5*r+t] * c[t];
+					}
+					uint32_t value = v < 0 ? 0 : v >= 255 ? 255 : (uint32_t)(v + .5);
+					out |= value << (r == 3 ? 24 : 16 - 8*r);
+				}
+				want[(j+dy) * W + i+dx] = transparent ? out : out | 0xFF000000u;
+			}
+			rows += seen;
+		}
+		transition_matrix_rows = 0;
+		FlashParallel_split = transition_matrix_split;
+		BitmapData_applyColorMatrixFilter(dst, src, Rectangle_new(x, y, W+7, 2*H), Point_new(dx, dy), m);
+		FlashParallel_split = NULL;
+		int different = memcmp(dst->pixels, want, sizeof want) != 0;
+		if (different || transition_matrix_rows != rows) {
+			printf("matrix %d mismatch %d dispatched %d expected %d\n", k, different, transition_matrix_rows, rows);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* The blur already splits. The shifted alpha and final in-place blend must
+   also use disjoint rows, even without a blur or with clipped input. */
+static int check_transition_shadow(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 305, H = 243 };
+	BitmapData *ref = BitmapData_new(W, H, true, 0);
+	BitmapData *pic = BitmapData_new(W, H, true, 0);
+	BitmapData_pixelsNow(ref);
+	BitmapData_pixelsNow(pic);
+	for (int k = 0; k < 8; k++) {
+		for (int i = 0; i < W * H; i++) {
+			uint32_t value = i % 5 == 0 ? 0 : i % 3 == 0 ? 0xFF221100u : (i + 1u) * 0x157CA799u;
+			ref->pixels[i] = pic->pixels[i] = value;
+		}
+		transition_jobs = 0;
+		int left = k & 1 ? -17 : 3, top = k & 2 ? 5 : -6;
+		Rectangle rect = Rectangle_new(left, top, W, H);
+		for (int split = 0; split < 2; split++) {
+			BitmapData *p = split ? pic : ref;
+			FlashParallel_split = split ? transition_reverse : NULL;
+			FilterNative_shadow(p, p, rect, Point_new(left, top), 0x661133, 0.87, k & 4 ? 16.7 : 0,
+				k & 4 ? 8 : 0, 1.25, 3, k == 6 ? 350 : k & 1 ? -9 : 1, -2, k & 1, k & 2, k & 4);
+			FlashParallel_split = NULL;
+		}
+		/* At offset 350 the whole mask lies outside the 305-pixel image.
+		   Only extraction and blending remain for that uniform plane. */
+		if (transition_jobs != ((k & 4) && k != 6 ? 5 : 2) || memcmp(ref->pixels, pic->pixels, W * H * 4)) {
+			printf("shadow %d jobs %d mismatch %d\n", k, transition_jobs, memcmp(ref->pixels, pic->pixels, W * H * 4) != 0);
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* The middle of an otherwise constant image can be far smaller than the
+   backing surface. Include the full reach of every pass, also when a
+   cropped row still has the original image pitch. The low-memory strip
+   path is an independent, uncropped reference. */
+static int check_transition_sparse_blur(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 389, H = 271 };
+	BitmapData *ref = BitmapData_new(W, H, true, 0);
+	BitmapData *pic = BitmapData_new(W, H, true, 0);
+	BitmapData_pixelsNow(ref);
+	BitmapData_pixelsNow(pic);
+	for (int i = 0; i < 16; i++) {
+		bool shadow = (i & 1) != 0, wide = (i & 4) != 0;
+		int left = (i & 8) ? 0 : 67, top = (i & 8) ? H - 37 : 25;
+		int right = left + (wide ? 232 : 33), bottom = wide ? H : top + 32;
+		for (int y = 0; y < H; y++) {
+			for (int x = 0; x < W; x++) {
+				uint32_t color = x >= left && x < right && y >= top && y < bottom ?
+					(uint32_t)(y * W + x + 1) * 0xF3953D81u : 0x00123456u;
+				ref->pixels[y * W + x] = pic->pixels[y * W + x] = color;
+			}
+		}
+		transition_jobs = 0;
+		Rectangle area = Rectangle_new(0, 0, W, H);
+		for (int fast = 0; fast < 2; fast++) {
+			BitmapData *p = fast ? pic : ref;
+			FlashWork_fails = !fast;
+			FlashParallel_split = fast ? transition_reverse : NULL;
+			Number bx = (i & 2) ? 8 : 13.75, by = (i & 8) && (i & 2) ? 0 : 7.5;
+			if (shadow) {
+				FilterNative_shadow(p, p, area, Point_new(0, 0), 0xC04411, 0.75, bx, by,
+					1.15, 3, -5, 3, (i & 2) != 0, false, false);
+			} else {
+				FilterNative_blur(p, p, area, Point_new(0, 0), bx, by, 3);
+			}
+			FlashWork_fails = false;
+			FlashParallel_split = NULL;
+		}
+		/* Only the large central case needs two parallel blur bands.
+		   Shadow extraction and blending still each visit the whole image. */
+		int jobs = (shadow ? 2 : 0) + (wide && !(i & 8) ? 3 : 0);
+		int diff = memcmp(ref->pixels, pic->pixels, W * H * sizeof(uint32_t));
+		if (diff || transition_jobs != jobs) {
+			printf("sparse blur %d jobs %d expected %d mismatch %d\n", i, transition_jobs, jobs, diff != 0);
+			return 1;
+		}
+	}
+	puts("ok");
+	return 0;
+}
+
+/* Independent horizontal mask reference. Check both ends of long
+   transparent and opaque runs, including partial end taps and clamping. */
+static int check_transition_mask_runs(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 331, H = 117 };
+	BitmapData *pic = BitmapData_new(W, H, true, 0);
+	BitmapData_pixelsNow(pic);
+	static const int radius[] = {0, 3, 13, 11};
+	static const int whole[] = {2, 1, 1, 4};
+	static const int edge[] = {1, 0, 0, 3};
+	static const Number width[] = {2, 7, 27, 24.5};
+	for (int k = 0; k < 4; k++) {
+		uint8_t a[W];
+		for (int x = 0; x < W; x++) {
+			a[x] = x < 70 || x >= 205 ? 255 : x == 131 ? 17 : x == 203 ? 128 : 0;
+		}
+		for (int i = 0; i < W * H; i++) {
+			pic->pixels[i] = (uint32_t)a[i % W] << 24;
+		}
+		FilterNative_shadow(pic, pic, Rectangle_new(0, 0, W, H), Point_new(0, 0),
+			0x445566, 1, width[k], 0, 1, 1, 0, 0, false, false, true);
+		for (int x = 0; x < W; x++) {
+			int sum = 0, div = 0, r = radius[k] + 1;
+			for (int d = -r; d <= r; d++) {
+				int i = x + d, weight = d == -r || d == r ? edge[k] : whole[k];
+				sum += weight * a[i < 0 ? 0 : i >= W ? W - 1 : i];
+				div += weight;
+			}
+			if (pic->pixels[(H - 1) * W + x] != (((uint32_t)(sum / div) << 24) | 0x445566u)) {
+				printf("mask %d mismatch at %d\n", k, x);
+				return 1;
+			}
+		}
+	}
+	puts("ok");
 	return 0;
 }
 

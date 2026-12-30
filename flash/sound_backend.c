@@ -8,6 +8,7 @@
 #include "../as3/as3rt.h"
 #include "media.h"
 #include "sound_backend.h"
+#include "../platform/common/frame_trace.h"
 
 /* the backend's settings (media.h): music on, full volume; the platform changes them */
 bool FlashMediaBackend_musicEnabled = true;
@@ -31,7 +32,13 @@ static AS3_PLAIN Number backendLength[BACKEND_SOUNDS];
 int32_t SoundBackend_load(const char *embedName)
 {
 	Number length = 0;
+#if !defined(__3DS__) && !defined(_3DS)
+	FT_START(ftLoad, FT_MEDIA_LOAD, 0, 0, 0, 0);
+#endif
 	int id = FlashMediaBackend_load(embedName, &length);
+#if !defined(__3DS__) && !defined(_3DS)
+	FT_STOP(ftLoad, id < 0 ? FT_FAILED : FT_OK, id < 0 ? 0 : (uint32_t)id);
+#endif
 	if (id >= 0 && id < BACKEND_SOUNDS) {
 		backendLength[id] = length;
 	}
@@ -163,7 +170,13 @@ static ClockedVoice *clocked_of(int32_t voice)
 
 int32_t SoundBackend_play(int32_t sound, Number startTimeMs, int32_t loops, Number volume, Number pan)
 {
+#if !defined(__3DS__) && !defined(_3DS)
+	FT_START(ftPlay, FT_MEDIA_PLAY, (uint32_t)sound + 1, 0, 0, 0);
+#endif
 	const int32_t voice = sound < 0 ? -1 : FlashMediaBackend_play(sound, startTimeMs, loops, volume, pan);
+#if !defined(__3DS__) && !defined(_3DS)
+	FT_STOP(ftPlay, voice < 0 ? FT_FAILED : FT_OK, voice < 0 ? 0 : (uint32_t)voice);
+#endif
 	if (voice >= 0 && SoundBackend_byGameClock) {
 		const Number length = SoundBackend_length(sound), from = startTimeMs > 0 && startTimeMs < length ? startTimeMs : 0;
 		clocked[nextClocked] = (ClockedVoice){voice + 1, loops, as3_getTimer() - from, length};

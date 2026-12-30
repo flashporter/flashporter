@@ -73,6 +73,9 @@ uint32_t (*Script_stateFn)(void);
 uint32_t Script_checks, Script_differs, Script_differsAt;
 bool Script_realtime;
 bool Script_gpuProf, Script_record;
+#ifdef PORT_FRAME_TRACE
+uint32_t Script_traceFirst, Script_traceLast, Script_traceBuild, Script_traceInput, Script_recovery, Script_peak;
+#endif
 void (*Script_doHook)(const char *command);
 void (*Script_clockHook)(int32_t clockMs);
 
@@ -137,6 +140,9 @@ int Script_load(const char *path)
 	Script_date = -1;
 	Script_realtime = false;
 	Script_gpuProf = false;
+#ifdef PORT_FRAME_TRACE
+	Script_traceFirst = Script_traceLast = Script_traceBuild = Script_traceInput = Script_recovery = Script_peak = 0;
+#endif
 	Script_record = false;
 	bool sorted = true;
 	while (read_line(f, &lineBuf, &lineCap)) {
@@ -172,6 +178,23 @@ int Script_load(const char *path)
 			Script_record = u != 0;
 			continue;
 		}
+#ifdef PORT_FRAME_TRACE
+		if (!strncmp(line, "frame_trace ", 12) || !strncmp(line, "heap_trace ", 11) || !strncmp(line, "peak_trace ", 11)) {
+			unsigned first, last, build, input;
+			char extra;
+			bool recovery = line[0] == 'h';
+			if (sscanf(line + (line[0] == 'f' ? 12 : 11), "%u%u%u%u %c", &first, &last, &build, &input, &extra) == 4 &&
+				first <= last && build && input) {
+				Script_recovery = recovery;
+				Script_peak = line[0] == 'p';
+				Script_traceFirst = first;
+				Script_traceLast = last;
+				Script_traceBuild = build;
+				Script_traceInput = input;
+			}
+			continue;
+		}
+#endif
 		if (sscanf(line, "gpu_prof %u", &u) == 1) {
 			Script_gpuProf = u != 0;
 			continue;

@@ -219,11 +219,11 @@ package flash.display
 		}
 
 		// the character will be shown within seconds, or likely some time (SwfCharacter.soon)
-		public static function soon(id:int, likely:Boolean):void
+		public static function soon(id:int, likely:Boolean, repeat:Boolean):void
 		{
 			var c:SwfCharacter = character(id);
 			if (c != null)
-				c.soon(likely);
+				c.announce(likely, repeat);
 		}
 
 		// parent: the container the timeline places the object in. A linked class's constructor sees it as its

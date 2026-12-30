@@ -595,6 +595,209 @@ static int check_soon_expiry(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+/* A clip can announce the same imminent page as another clip. At age 65,
+   only the page confirmed two frames ago should keep its former priority.
+   A speculative hint must not keep an abandoned imminent page alive. */
+static int check_soon_renew(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	uint32_t saved = Gpu_frameNo;
+	Gpu_frameNo = UINT32_MAX - 40;
+	const char *names[] = {"confirmed_ready", "confirmed_waiting", "abandoned", "weak_only", "promoted"};
+	for (int i = 0; i < 5; i++) {
+		Embed_soon(names[i], i == 4);
+	}
+	uint32_t *ready = malloc(12);
+	ready[0] = ready[1] = 1;
+	ready[2] = 0xFF13579Bu;
+	if (!Embed_accept(names[0], ready, 12)) {
+		free(ready);
+		return 1;
+	}
+	for (int i = 5; i < 192; i++) {
+		char name[48];
+		snprintf(name, sizeof name, "old_imminent_%d", i);
+		Embed_soon(name, false);
+	}
+	Gpu_frameNo += 63;
+	Embed_soon(names[0], false);
+	Embed_soon(names[1], false);
+	Embed_soon(names[3], true);
+	Embed_soon(names[4], false);
+	Gpu_frameNo += 2;
+	Embed_soon("fresh_after_cut", false);
+	BitmapData view;
+	bool kept = Embed_pending(0, &view) && view.pixels == ready + 2 && view.pixels[0] == 0xFF13579Bu;
+	unsigned accepted = 0;
+	for (int i = 0; i < 5; i++) {
+		uint32_t *data = malloc(12);
+		data[0] = data[1] = 1;
+		data[2] = 0xFF000010u + i;
+		if (Embed_accept(names[i], data, 12)) {
+			accepted |= 1u << i;
+		} else {
+			free(data);
+		}
+	}
+	bool ordered = Embed_pending(1, &view) && view.pixels[0] == 0xFF000011u &&
+		Embed_pending(2, &view) && view.pixels[0] == 0xFF000014u;
+	Gpu_frameNo = saved;
+	as3_gc_squeeze_hook();
+	if (!kept || !ordered || accepted != ((1u << 1) | (1u << 4))) {
+		printf("imminent renewal: kept %d ordered %d accepted %u expected 18\n", kept, ordered, accepted);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
+/* A placed shape can stay clipped or offstage past the lookahead.
+   Refresh only an existing imminent entry at placement, even when
+   there is no worker or the file has already been delivered. */
+static int check_soon_placed(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	uint32_t saved = Gpu_frameNo;
+	Gpu_frameNo = UINT32_MAX - 54;
+	for (int i = 0; i < 192; i++) {
+		char name[32];
+		snprintf(name, sizeof name, "placement_%d", i);
+		Embed_soon(name, i == 191);
+	}
+	uint32_t *data = malloc(12);
+	data[0] = data[1] = 1;
+	data[2] = 0xffdead12u;
+	if (!Embed_accept("placement_0", data, 12)) {
+		free(data);
+		return 1;
+	}
+	Gpu_frameNo += 50;
+	Embed_now("placement_0");
+	Embed_now("placement_1");
+	Embed_now("placement_191");
+	Embed_now("not_queued");
+	Gpu_frameNo += 16;
+	Embed_soon("new_scene", false);
+	Gpu_frameNo += 11;
+	BitmapData view;
+	bool kept = Embed_pending(0, &view) && view.pixels == data + 2 && view.pixels[0] == 0xffdead12u;
+	uint32_t reads = Flash_fileReads;
+	unsigned accepted = 0;
+	const char *names[] = {"placement_1", "placement_2", "placement_191", "not_queued"};
+	for (int i = 0; i < 4; i++) {
+		uint32_t *block = malloc(12);
+		block[0] = block[1] = 1;
+		block[2] = 0xff123456u;
+		if (Embed_accept(names[i], block, 12)) {
+			accepted |= 1u << i;
+		} else {
+			free(block);
+		}
+	}
+	bool hit = kept && BitmapData_getPixel32(Embed_bitmapData("placement_0"), 0, 0) == 0xffdead12u &&
+		reads == Flash_fileReads;
+	Gpu_frameNo = saved;
+	as3_gc_squeeze_hook();
+	if (!hit || accepted != 1) {
+		printf("placed hit %d accepted %u expected 1\n", hit, accepted);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
+/* A renewal may leave the oldest page behind the queue head. Idle expiry
+   must still find that page, including after a wrap of the frame counter. */
+static int check_soon_renew_idle(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	as3_gc_free_kb = scene_free_kb;
+	uint32_t saved = Gpu_frameNo;
+	Gpu_frameNo = UINT32_MAX - 120;
+	for (int i = 0; i < 2; i++) {
+		const char *name = i ? "idle_old" : "idle_live";
+		Embed_soon(name, false);
+		uint32_t *data = malloc(12);
+		data[0] = data[1] = 1;
+		data[2] = 0xFF223344u + i;
+		if (!Embed_accept(name, data, 12)) {
+			free(data);
+			return 1;
+		}
+	}
+	Gpu_frameNo += 3599;
+	Embed_soon("idle_live", false);
+	Gpu_frameNo++;
+	Embed_readAhead();
+	BitmapData view;
+	bool boundary = Embed_pending(1, &view) && view.pixels[0] == 0xFF223345u;
+	Gpu_frameNo++;
+	Embed_readAhead();
+	bool live = Embed_pending(0, &view) && view.pixels[0] == 0xFF223344u;
+	bool stale = Embed_pending(1, &view);
+	Gpu_frameNo = saved;
+	as3_gc_squeeze_hook();
+	if (!boundary || !live || stale) {
+		printf("idle expiry: boundary %d live %d stale %d\n", boundary, live, stale);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
+/* An abandoned queue of speculative pages must not suppress every later
+   prediction. Do not consume a current request or its ready pixels. */
+static int check_soon_rollover(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	const uint32_t raw[] = {1, 1, 0xff5a4884u};
+	if (!soon_file("still_ready", raw, sizeof raw) || !soon_file("later_page", raw, sizeof raw) ||
+		!soon_file("renewed_guess", raw, sizeof raw) || !soon_file("age64", raw, sizeof raw)) {
+		return 1;
+	}
+	uint32_t saved = Gpu_frameNo;
+	Gpu_frameNo = UINT32_MAX - 50;
+	Embed_soon("still_ready", true);
+	Embed_readAhead();
+	Embed_soon("renewed_guess", true);
+	for (int i = 2; i < 191; i++) {
+		char name[48];
+		snprintf(name, sizeof name, "abandoned_page_%d", i);
+		Embed_soon(name, true);
+	}
+	Gpu_frameNo++;
+	Embed_soon("age64", true);
+	Gpu_frameNo += 64;
+	Embed_soon("renewed_guess", true);
+	Embed_soon("later_page", true);
+	Embed_readAhead();
+	Embed_readAhead();
+	Embed_readAhead();
+	uint32_t reads = Flash_fileReads;
+	BitmapData *a = Embed_bitmapData("still_ready");
+	BitmapData *b = Embed_bitmapData("later_page");
+	BitmapData *c = Embed_bitmapData("renewed_guess");
+	BitmapData *d = Embed_bitmapData("age64");
+	int failed = reads != Flash_fileReads || BitmapData_getPixel32(c, 0, 0) != raw[2] ||
+		BitmapData_getPixel32(d, 0, 0) != raw[2] || BitmapData_getPixel32(a, 0, 0) != raw[2] ||
+		BitmapData_getPixel32(b, 0, 0) != raw[2];
+	Gpu_frameNo = saved;
+	soon_file("still_ready", NULL, 0);
+	soon_file("later_page", NULL, 0);
+	soon_file("renewed_guess", NULL, 0);
+	soon_file("age64", NULL, 0);
+	if (failed) {
+		printf("stale speculation displaced a ready page or blocked new work\n");
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
 /* A byte limit below this picture makes a permanent copy impossible.
    Reading just the header a second time loses the worker's ready file. */
 static int check_embed_direct(int argc, char **argv)
@@ -623,6 +826,12 @@ static int check_embed_direct(int argc, char **argv)
 	return 0;
 }
 
+static void *no_unpack_room(size_t bytes)
+{
+	(void)bytes;
+	return NULL;
+}
+
 static int check_embed_soon(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -648,13 +857,20 @@ static int check_embed_soon(int argc, char **argv)
 	memcpy(copy, pal, 37);
 	size_t size = 37;
 	void *work = malloc(as3_inflate_work());
-	copy = Embed_unpackFile(copy, &size, work);
+	EmbedUnpack info;
+	uint8_t *refused = Embed_unpackWith(copy, &size, work, no_unpack_room, &info);
+	bad += refused != copy || size != 37 || memcmp(copy, pal, size) ||
+		info.reason != UNPACK_NO_ROOM || info.wanted != 24;
+	copy = Embed_unpackWith(copy, &size, work, malloc, &info);
+	bad += info.reason != UNPACK_DONE || info.wanted != 24;
+	bad += Embed_unpackWith(copy, &size, work, malloc, &info) != copy || info.reason != UNPACK_PLAIN;
 	bad += size != 24 || !soon_file(names[4], copy, size); /* (e: a as the worker thread leaves it) */
 	free(copy);
 	copy = malloc(30);
 	memcpy(copy, pal, 30);
 	size = 30;
-	uint8_t *same = Embed_unpackFile(copy, &size, work); /* cut short: as it was */
+	uint8_t *same = Embed_unpackWith(copy, &size, work, malloc, &info);
+	bad += info.reason != UNPACK_INVALID; /* cut short: as it was */
 	bad += same != copy || size != 30;
 	free(same), free(work);
 	printf("files: %d wrong\n", bad);
@@ -1778,6 +1994,88 @@ static int check_pack_in_vain(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+/* Waterlollies 7690: once the waiting allocation fits, leave the other sheets alone.
+   As in pack_urgent, the hook restores the heap for packed rows and the next retry. */
+static TEST_NOINLINE int fit_ask(void)
+{
+	as3_gc_failBig = true;
+	unsigned char *p = as3_alloc_atomic(234580);
+	as3_gc_failBig = false;
+	for (size_t i = 0; i < 234580; ++i) {
+		if (p[i] != 0) {
+			return 1;
+		}
+	}
+	return 0;
+}
+static int check_pack_fit(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = BitmapData_packing = true;
+	as3_gc_add_root(urgentPicture, sizeof urgentPicture);
+	urgent_make();
+	scrub_stack();
+	as3_gc_last_hook = urgent_room;
+	int bad = fit_ask();
+	as3_gc_last_hook = NULL;
+	if (bad || urgentPacked != 1) {
+		printf("bad block %d, %u packed for one request\n", bad, (unsigned)urgentPacked);
+		return 1;
+	}
+	for (int k = 0; k < URGENT_KINDS; ++k) {
+		for (int i = 0; i < URGENT_W * URGENT_H; ++i) {
+			int x = i % URGENT_W, y = i / URGENT_W;
+			if (BitmapData_getPixel32(urgentPicture[k], x, y) != urgent_pixel(k, x, y)) {
+				printf("picture %d changed at %d\n", k, i);
+				return 1;
+			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* Releasing enough bytes need not create a usable span. The normal end-of-batch
+   retry must still run. The next request must not inherit the earlier fit. */
+static bool fit_refused_room(int step)
+{
+	if (step != 2) {
+		return false;
+	}
+	as3_gc_failBig = false;
+	as3_gc_failOver = 200000;
+	urgentPacked = BitmapData_packUrgent();
+	as3_gc_failOver = 0;
+	return true;
+}
+static int check_pack_no_fit(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = BitmapData_packing = true;
+	as3_gc_add_root(urgentPicture, sizeof urgentPicture);
+	urgent_make();
+	scrub_stack();
+	as3_gc_last_hook = urgent_room;
+	int bad = fit_ask();
+	if (bad || urgentPacked != 1) {
+		return 1;
+	}
+	scrub_stack();
+	as3_gc_last_hook = fit_refused_room;
+	bad = fit_ask();
+	as3_gc_last_hook = NULL;
+	if (bad || urgentPacked != 3) {
+		printf("bad retry %d, %u packed after a refused fit\n", bad, (unsigned)urgentPacked);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 static int check_pack_urgent(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -2113,6 +2411,66 @@ static int check_blur_rows(int argc, char **argv)
 				printf("%s %zu: worked with a second picture\n", kind == 0 ? "blur" : "shadow", k);
 				return 1;
 			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* Same-size, same-generation bitmaps, one filter above the bitmap.
+   Translation alone must reuse the local layer. A swap or alias write must
+   show fresh pixels even though the filtered container did not change. */
+static int check_bitmap_filter_swap(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 48, H = 45 };
+	BitmapData *red = BitmapData_new(W, H, false, 0xFFFF0000u);
+	BitmapData *blue = BitmapData_new(W, H, false, 0xFF0000FFu);
+	Bitmap *leaf = Bitmap_new(red, "auto", false);
+	Bitmap *alias = Bitmap_new(blue, "auto", false);
+	Sprite *box = Sprite_new(), *holder = Sprite_new();
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)box, (DisplayObject *)leaf);
+	DisplayObjectContainer_addChild((DisplayObjectContainer *)holder, (DisplayObject *)box);
+	As3List *filters = List_new();
+	List_push(filters, any_obj(BlurFilter_new(3, 3, 1)));
+	DisplayObject_set_filters((DisplayObject *)box, filters);
+	BitmapData *area = BitmapData_new(96, 96, false, 0);
+	const uint32_t want[] = {0xFF0000, 0xFF0000, 0xFF0000, 0x0000FF, 0x00FF00, 0xFF0000};
+	BitmapData *saved = NULL;
+	uint32_t revision = 0;
+	for (int i = 0; i < 6; i++) {
+		DisplayObject_layerFrame++;
+		if (i == 1) {
+			Bitmap_set_bitmapData(leaf, red);
+		} else if (i == 3) {
+			if (red->gen != blue->gen) {
+				printf("different generations\n");
+				return 1;
+			}
+			Bitmap_set_bitmapData(leaf, blue);
+		} else if (i == 4) {
+			BitmapData_fillRect(Bitmap_get_bitmapData(alias), Rectangle_new(0, 0, W, H), 0xFF00FF00u);
+		} else if (i == 5) {
+			Bitmap_set_bitmapData(leaf, red);
+		}
+		int x = i >= 2 ? 19 : 9;
+		Matrix m = {1, 0, 0, 1, x, 10};
+		BitmapData_fillRect(area, Rectangle_new(0, 0, 96, 96), 0);
+		BitmapData_pixelsNow(area);
+		DisplayObject_drawOnto((DisplayObject *)holder, area, true, &m, false, NULL, NULL, NULL, false);
+		uint32_t got = BitmapData_getPixel(area, x + W / 2, 10 + H / 2);
+		if (got != want[i] || !box->_filterBd) {
+			printf("pass %d expected %06x got %06x cached %d\n", i, (unsigned)want[i], (unsigned)got, box->_filterBd != NULL);
+			return 1;
+		}
+		if (i == 0) {
+			saved = box->_filterBd;
+			revision = saved->gen;
+		} else if (i <= 2 && (saved != box->_filterBd || revision != saved->gen)) {
+			printf("unnecessary rebuild at pass %d\n", i);
+			return 1;
 		}
 	}
 	printf("ok\n");

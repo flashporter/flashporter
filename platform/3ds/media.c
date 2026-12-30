@@ -24,6 +24,7 @@
 #include <string.h>
 #include "../../flash/media.h"
 #include "gpu3ds.h"
+#include "../common/frame_trace.h"
 void as3_gc_skip_root(const void *start, size_t bytes); /* as3/as3gc.c */
 
 #define MAX_SOUNDS 512 /* distinct sound files (Anodyne has 147; 48 left every later one silent) */
@@ -420,7 +421,9 @@ static bool sound_prepare(LoadedSound *s)
 		}
 	}
 	if (ok && needData) {
+		FT_START(ftBuffer, FT_SOUND_BUFFER, 0, 0, s->dataSize, 0);
 		uint8_t *data = Gpu3ds_linearAlloc(s->dataSize);
+		FT_STOP(ftBuffer, data ? FT_OK : FT_FAILED, data ? s->dataSize : 0);
 		if (data != NULL && fseek(f, s->adpcm ? (long)s->dataOffset : 0, SEEK_SET) == 0 &&
 			fread(data, 1, s->dataSize, f) == s->dataSize) {
 			DSP_FlushDataCache(data, (u32)s->dataSize);
@@ -1203,9 +1206,13 @@ void Media3ds_frame(void)
 
 int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 {
+	FT_START(ftLoad, FT_MEDIA_LOAD, 0, 0, 0, 0);
+	FT_START(ftLock, FT_MEDIA_LOCK, 0, 0, 0, 0);
 	media_lock();
+	FT_STOP(ftLock, FT_OK, 0);
 	int id = load_now(embedName, lengthMs);
 	media_unlock();
+	FT_STOP(ftLoad, id < 0 ? FT_FAILED : FT_OK, id < 0 ? 0 : (uint32_t)id);
 	return id;
 }
 
@@ -1234,13 +1241,17 @@ bool Media3ds_giveOne(void)
 
 int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Number volume, Number pan)
 {
+	FT_START(ftPlay, FT_MEDIA_PLAY, (uint32_t)soundId + 1, 0, 0, MAX_VOICES);
+	FT_START(ftLock, FT_MEDIA_LOCK, 0, 0, 0, 0);
 	media_lock();
+	FT_STOP(ftLock, FT_OK, 0);
 	polled();
 	int v = play_now(soundId, startTimeMs, loops, volume, pan);
 	if (v >= 0) {
 		guard_start();
 	}
 	media_unlock();
+	FT_STOP(ftPlay, v < 0 ? FT_FAILED : FT_OK, v < 0 ? 0 : (uint32_t)v);
 	return v;
 }
 
