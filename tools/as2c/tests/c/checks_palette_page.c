@@ -4,8 +4,8 @@ static int check_palette_page(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	enum { W = 309, H = 269, N = ((W + 31) / 32) * ((H + 31) / 32) };
-	static uint32_t first[N], pal[256 * N], dst[256 * 256];
-	static uint8_t ix[W * H];
+	static AS3_PLAIN uint32_t first[N], pal[256 * N], dst[256 * 256];
+	static AS3_PLAIN uint8_t ix[W * H];
 	static const int spread[8] = {0, 1, 4, 5, 16, 17, 20, 21};
 	int bad = 0;
 	for (unsigned i = 0; i < N * 256; i++) {
@@ -29,7 +29,7 @@ static int check_palette_page(int argc, char **argv)
 					x0, y0, wide, high, force);
 				/* A partial upload is never visible. Completing strips in idle
 				   passes must reproduce the original image including borders. */
-				static uint32_t staged[256 * 256];
+				static AS3_PLAIN uint32_t staged[256 * 256];
 				memset(staged, 0x55, sizeof staged);
 				for (int offset = 0; offset < high;) {
 					int next = TileTexels_stage(staged, 256, NULL, ix, W, H, pal, n >= 2 ? first : NULL,
@@ -73,7 +73,7 @@ static int check_palette_page(int argc, char **argv)
 	}
 	/* All palette entries are grey. Check the direct LA8 path against
 	   the expanded page for both local and global palettes. */
-	static uint16_t grey[256 * 256];
+	static AS3_PLAIN uint16_t grey[256 * 256];
 	for (unsigned i = 0; i < N * 256; i++) {
 		pal[i] = ((i * 37u) << 24) | (((i / 3) & 255) * 0x010101u);
 	}

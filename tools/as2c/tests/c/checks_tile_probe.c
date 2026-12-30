@@ -4,8 +4,8 @@ static int check_tile_probe(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	enum { W = 521, H = 273, N = ((W + 31) / 32) * ((H + 31) / 32) };
-	static uint32_t first[N], pal[4 * N], pixels[W * H];
-	static uint8_t ix[W * H];
+	static AS3_PLAIN uint32_t first[N], pal[4 * N], pixels[W * H];
+	static AS3_PLAIN uint8_t ix[W * H];
 	for (int z = 0; z < 3; z++) {
 		for (int k = 0; k < N; k++) {
 			first[k] = 4 * k;

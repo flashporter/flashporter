@@ -49,7 +49,8 @@ class Stage3dPicaRegressions(unittest.TestCase):
         self.assertIn("!s3dRightEyeDone ? (2560u * 1024u) : (1024u * 1024u)", tex)
         self.assertIn("Gpu3ds_vramRoom((size_t)totalBytes + vramReserve)", tex)
         # Dynamic textures whose gen changes must demote out of VRAM so updates never stall on DMA.
-        self.assertIn("e->gen != bd->gen && e->inVram", tex)
+        # (and one drawn in this frame already gets another copy: stage3d3ds/case_texture_twice.c)
+        self.assertIn("e->gen != bd->gen && (e->inVram || e->lastFrame == renderFrame)", tex)
         self.assertIn("forceLinear = true", tex)
 
         eye = fn_body("s3d_ensure_target_eye")

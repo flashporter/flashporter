@@ -95,7 +95,7 @@ def main(argv=None):
     ap.add_argument("--do", default=[], dest="commands", action="append", metavar="'frame command'")
     ap.add_argument("--keys", default=[], action="append", metavar="from-to:BUTTON,...")
     ap.add_argument("--timeout", type=int, default=110)
-    a = ap.parse_args(argv)
+    a = ap.parse_intermixed_args(argv)  # (presses after an option: parse_args of Python 3.10 to 3.12 refuses them)
     stage = tuple(int(n) for n in a.stage.split("x"))
     presses = [(f, *(on_stage(x, y, stage) if sheet else (x, y))) for f, x, y, sheet in a.presses]
     try:

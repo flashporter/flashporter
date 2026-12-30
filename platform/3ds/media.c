@@ -551,7 +551,7 @@ static int fromPcm_now(FlashPcmRead read, void *from, uint32_t samples, int chan
 			break;
 		}
 		s->samples = samples / step;
-		s->dataBytes = s->samples * 2;
+		s->dataBytes = (s->samples * 2 + 3) & ~3u; /* the DSP reads a buffer from a multiple of 4 (play_now) */
 		s->dataSize = (size_t)s->dataBytes * (size_t)channels;
 		if (s->samples == 0 || (s->data = Gpu3ds_linearAlloc(s->dataSize)) != NULL) {
 			break;
@@ -592,6 +592,15 @@ static int fromPcm_now(FlashPcmRead read, void *from, uint32_t samples, int chan
 	return id;
 }
 
+/* The DSP goes from the old volume to the new one within a DSP frame, by their difference as a signed 16-bit number with 15
+   bits after the point: a rise of exactly 1.0 is -1.0 there, and the sound was up to twice as loud for ~5 ms when a mute was
+   switched off (as Azahar's DSP emulation has it). One step below 1 the difference is right. */
+static float mix_volume(Number volume)
+{
+	const float most = 32767.0f / 32768.0f;
+	return volume > most && volume <= 1 ? most : (float)volume;
+}
+
 static void apply_mix(int voice)
 {
 	Voice *vo = &voices[voice];
@@ -601,7 +610,7 @@ static void apply_mix(int voice)
 	if (pan < -1) { pan = -1; }
 	if (pan > 1) { pan = 1; }
 	/* SoundTransform.pan: -1 left .. 1 right, linear like Flash */
-	float left = (float)(volume * (pan > 0 ? 1 - pan : 1)), right = (float)(volume * (pan < 0 ? 1 + pan : 1));
+	float left = mix_volume(volume * (pan > 0 ? 1 - pan : 1)), right = mix_volume(volume * (pan < 0 ? 1 + pan : 1));
 	for (int c = 0; c < vo->nch; c++) {
 		float mix[12] = {0};
 		if (vo->nch == 1) {
@@ -929,6 +938,10 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 	}
 	if (s->adpcm) { /* ADAPTATION: a .dsp starts at a saved decoder state: up to 896 samples (27 ms) early */
 		start -= start % (s->ctxStep * 14);
+	} else {
+		/* the DSP reads a buffer from the multiple of 4 at or below its address: an odd sample would begin there anyway, and
+		   the buffer end one sample early (as Azahar's DSP emulation has it) */
+		start &= ~1u;
 	}
 	vo->gen++;
 	vo->seq = ++playSeq;
@@ -1149,6 +1162,14 @@ static void guard_main(void *arg)
 	}
 }
 
+/* a share of the Old 3DS's system core for this program: the 30 % that cia.rsf's MaxCpu allows, and 50 where it may be more
+   (.3dsx). Above the program's limit a console refuses and Azahar only says yes; both keep the share from before */
+static bool system_core(void)
+{
+	bool some = R_SUCCEEDED(APT_SetAppCpuTimeLimit(30));
+	return R_SUCCEEDED(APT_SetAppCpuTimeLimit(50)) || some;
+}
+
 /* at the first play. Above the game's thread, so that it runs while that thread is busy; on the New 3DS on the fourth
    core (cia.rsf CanAccessCore2), where it takes nothing from the game; else on the game's core (it only reads and queues:
    a few ms in a long frame). Without it the sounds behave as before. */
@@ -1167,7 +1188,7 @@ static void guard_start(void)
 	APT_CheckNew3DS(&isNew);
 	if (isNew) {
 		guard = threadCreate(guard_main, NULL, 16 * 1024, prio, 2, false);
-	} else if (R_SUCCEEDED(APT_SetAppCpuTimeLimit(50))) {
+	} else if (system_core()) {
 		/* the Old 3DS's system core #1 (sm63_3ds music.c): the guard runs through a long game frame there
 		   without taking CPU from the game's own core */
 		guard = threadCreate(guard_main, NULL, 16 * 1024, prio, 1, false);

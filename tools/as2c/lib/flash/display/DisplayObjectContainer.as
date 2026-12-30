@@ -66,8 +66,31 @@ package flash.display
 		// and an input text take it, and what is behind anything else gets it (avm1.c Avm1Movie_ownMouse; @avm1_extra)
 		public static var takesMouse:Function = null;
 
+		// (object) -> the object whose shape takes the mouse for it, or null: the hitArea of an AS2 movie's clip (avm1.c)
+		public static var areaOf:Function = null;
+
+		// Sprite.hitArea
+		internal function mouseArea():DisplayObject
+		{
+			return areaOf == null ? null : areaOf(this) as DisplayObject;
+		}
+
 		public function mouseTargetAt(x:Number, y:Number):InteractiveObject
 		{
+			// with a hit area its shape, seen or not, stands for the object's own drawing and pictures (T_HitArea). The interactive
+			// children keep their own mouse; in an AS2 movie what is inside a clip that acts as a button gets none
+			var area:DisplayObject = mouseArea();
+			if (area != null) {
+				if (mouseChildren && takesMouse == null) {
+					for (var k:int = _children.length - 1; k >= 0; k--) {
+						var inside:InteractiveObject = _children[k] is InteractiveObject ? pickChild(_children[k], x, y) : null;
+						if (inside != null)
+							return inside;
+					}
+				}
+				passedUp = area.hitShapeAt(x, y);
+				return passedUp && mouseEnabled ? this : null;
+			}
 			// ActionScript 3 asks the interactive children first and the shapes and bitmaps after them, whatever their depths
 			// (Ruffle's mouse_pick_avm2): a picture that lies over a button does not take its click (Burrito Bison's menu). In
 			// ActionScript 1 (takesMouse) the depths alone count

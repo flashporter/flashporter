@@ -1047,6 +1047,42 @@ static bool check_avm1_pick(void)
 	return true;
 }
 
+/* clip.hitArea = another clip: its shape takes the mouse in place of the clip's own, seen or not, as soon as the clip has a mouse
+   handler. It was a name nobody read: the clip answered where it is drawn */
+static bool check_avm1_hit_area(void)
+{
+	Avm1 *vm = Avm1_new();
+	Any root = Avm1Clip_new(vm, ANY_UNDEF, "root"), kids[2];
+	static const char *const names[] = {"button", "area"};
+	Any top = Dict_gets(root.u.p, "@display");
+	for (int i = 0; i < 2; i++) {
+		kids[i] = Avm1Clip_new(vm, root, names[i]);
+		Any display = Dict_gets(kids[i].u.p, "@display"), g = dyn_get(display, "graphics"), red = any_num(0xFF0000);
+		dyn_callv(g, "beginFill", 1, &red);
+		dyn_callv(g, "drawRect", 4, (Any[]){any_num(i * 50), any_num(0), any_num(20), any_num(20)});
+		dyn_callv(g, "endFill", 0, NULL);
+		dyn_callv(top, "addChild", 1, &display);
+	}
+	Avm1_storeMember(kids[1], any_str("_visible"), any_bool(false));
+	Avm1_storeMember(kids[0], any_str("hitArea"), kids[1]);
+	Any button = Dict_gets(kids[0].u.p, "@display");
+	Avm1Movie_ownMouse(true);
+	Any without = dyn_callv(top, "mouseTargetAt", 2, (Any[]){any_num(60), any_num(5)}); /* (no handler: no button) */
+	Avm1_storeMember(kids[0], any_str("onPress"), Dict_get(vm->global, any_str("MovieClip")));
+	Any in = dyn_callv(top, "mouseTargetAt", 2, (Any[]){any_num(60), any_num(5)});
+	Any own = dyn_callv(top, "mouseTargetAt", 2, (Any[]){any_num(5), any_num(5)});
+	Avm1_storeMember(kids[0], any_str("hitArea"), ANY_UNDEF);
+	Any again = dyn_callv(top, "mouseTargetAt", 2, (Any[]){any_num(5), any_num(5)});
+	Avm1Movie_ownMouse(false);
+	if (without.tag == ANY_T_OBJ || in.tag != ANY_T_OBJ || in.u.p != button.u.p || own.tag == ANY_T_OBJ || again.tag != ANY_T_OBJ ||
+		again.u.p != button.u.p) {
+		printf("hitArea: no handler %d, in the area %d, on the clip itself %d, without hitArea %d; expected 0 1 0 1\n",
+			without.tag == ANY_T_OBJ, in.tag == ANY_T_OBJ, own.tag == ANY_T_OBJ, again.tag == ANY_T_OBJ);
+		return false;
+	}
+	return true;
+}
+
 /* a button's own actions run in the clip that holds the button: gotoAndStop("main") moves that clip, and a label is found
    whatever its letters' size (Bubble Spinner's "Start game" did nothing, 2026-12-22) */
 static bool check_avm1_button_clip(void)
@@ -1744,7 +1780,7 @@ static int check_avm1_extra(int argc, char **argv)
 	if (!check_avm1_forin()) {
 		return 1;
 	}
-	if (!check_avm1_button_clip() || !check_avm1_pick() || !check_avm1_function_clip() || !check_avm1_field_variable() || !check_avm1_depths() || !check_avm1_clip_text() || !check_avm1_host() || !check_avm1_functions() || !check_avm1_listeners() || !check_avm1_save_object() || !check_avm1_properties()) {
+	if (!check_avm1_button_clip() || !check_avm1_pick() || !check_avm1_hit_area() || !check_avm1_function_clip() || !check_avm1_field_variable() || !check_avm1_depths() || !check_avm1_clip_text() || !check_avm1_host() || !check_avm1_functions() || !check_avm1_listeners() || !check_avm1_save_object() || !check_avm1_properties()) {
 		return 1;
 	}
 	Avm1 *vm = Avm1_new();

@@ -156,7 +156,7 @@ def sources(platform, overrides=False):
                   ENG / "platform/web/web_saves.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c"]
     else:
         files += [ENG / "platform/flash/main_3ds.c", ENG / "platform/3ds/media.c", ENG / "platform/3ds/gpu.c",
-                  ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/handles.c", ENG / "platform/3ds/onepage.c", ENG / "platform/3ds/linearcheck.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
+                  ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/handles.c", ENG / "platform/3ds/onepage.c", ENG / "platform/3ds/linearcheck.c", ENG / "platform/3ds/plays.c", ENG / "platform/3ds/opendsp.c", ENG / "platform/common/playlog.c"]
     return files
 
 
@@ -2962,6 +2962,8 @@ def cmd_icon(_a):
 
 # the console's processor; no access that is not aligned (as3/words.h says why). The tests build with the same (run_tests.py)
 CONSOLE_ARCH = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-mno-unaligned-access"]
+# where the assembler finds an .incbin (platform/3ds/opendsp.c): devkitARM's gcc 16.1 does not hand it the -I of the compiler
+CONSOLE_ASSEMBLER = "-Wa,-I%s" % ENG
 
 
 def cmd_build(_a):
@@ -2978,7 +2980,8 @@ def cmd_build(_a):
     flags = arch + ["-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation", "-Wno-override-init",
                     "-ffunction-sections", "-fdata-sections", "-D__3DS__", "-std=gnu11", "-fwrapv",
                     f'-DPORT_DATA_ROOT="{data_root}"',
-                    f"-I{ENG / 'vendor'}", *["-I%s" % d for d in include_roots()], f"-I{s / 'libctru/include'}", f"-I{s / 'portlibs/3ds/include'}"]
+                    f"-I{ENG / 'vendor'}", *["-I%s" % d for d in include_roots()], CONSOLE_ASSEMBLER,
+                    f"-I{s / 'libctru/include'}", f"-I{s / 'portlibs/3ds/include'}"]
     if CFG.get("3ds", {}).get("float32_vectors"):
         flags.append("-DAS3_FLOAT32_VECTORS")
     flags += os.environ.get("PORT_CFLAGS", "").split()  # e.g. -DAS3_GC_CHECK (memory checks, see as3/as3gc.c)
@@ -3208,13 +3211,6 @@ def cmd_deploy(a):
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dest / src.name)
     print("deployed", dest / src.name)
-    dsp = dest / "dspfirm.cdc"
-    if not dsp.exists():
-        if any(k in str(sd).lower() for k in ("azahar", "citra")):
-            dsp.write_bytes(bytes(0x8000))  # emulators accept any file (HLE audio)
-            print("created placeholder", dsp)
-        else:
-            print("NOTE: %s is missing: no sound until you copy your console's DSP firmware dump there" % dsp)
 
 
 def cmd_azahar(a):

@@ -44,5 +44,7 @@ package flash.display
 		public static function roomFor(w:int, h:int):Boolean { return true; }
 		// flash.h NativePicture_gen: changes whenever the pixels change
 		public static function gen(bd:BitmapData):int { return 0; }
+		// flash.h NativePicture_serial: no two pictures have the same one
+		public static function serial(bd:BitmapData):int { return 0; }
 	}
 }

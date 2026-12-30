@@ -5339,10 +5339,27 @@ static Any avm1_takes_mouse(void *self, int argc, const Any *argv)
 	return any_bool(is_dict(mouse_owner(argv[0])));
 }
 
+/* the display object of clip.hitArea, another clip whose shape, seen or not, takes the mouse for a clip that acts as a button */
+static Any hit_area(Any clip)
+{
+	Any area = obj_get(clip, "hitArea");
+	Any display = is_dict(area) && alive(area) ? Dict_gets(area.u.p, DISPLAY) : ANY_UNDEF;
+	return display.tag == ANY_T_OBJ && button_mode(clip) ? display : ANY_NULL;
+}
+
+/* DisplayObjectContainer.areaOf */
+static Any avm1_area_of(void *self, int argc, const Any *argv)
+{
+	(void)self;
+	Any clip = argc > 0 && argv[0].tag == ANY_T_OBJ && dyn_has(argv[0], any_str("@avm1clip")) ? obj_get(argv[0], "@avm1clip") : ANY_UNDEF;
+	return is_dict(clip) ? hit_area(clip) : ANY_NULL;
+}
+
 void Avm1Movie_ownMouse(bool on)
 {
 	const As3Class *container = as3_class_named("DisplayObjectContainer");
 	if (container != NULL) {
+		dyn_set(any_class(container), "areaOf", on ? any_fn3(NULL, (void *)avm1_area_of, avm1_area_of) : ANY_NULL);
 		dyn_set(any_class(container), "takesMouse", on ? any_fn3(NULL, (void *)avm1_takes_mouse, avm1_takes_mouse) : ANY_NULL);
 	}
 }
@@ -5453,7 +5470,7 @@ static void list_buttons(Any clip, const char *path, Any stage, void (*found)(co
 		return;
 	}
 	if (button_mode(clip)) {
-		Any box = dyn_callv(disp, "getBounds", 1, &stage);
+		Any area = hit_area(clip), box = dyn_callv(area.tag == ANY_T_OBJ ? area : disp, "getBounds", 1, &stage);
 		if (box.tag != ANY_T_UNDEF && box.tag != ANY_T_NULL && any_to_num(dyn_get(box, "width")) > 0) {
 			found(path, "", any_to_num(dyn_get(box, "x")), any_to_num(dyn_get(box, "y")), any_to_num(dyn_get(box, "width")), any_to_num(dyn_get(box, "height")));
 		}

@@ -71,10 +71,11 @@ package flash.display
 		}
 
 		// a picture while its BitmapData's pixels stay the same (NativePicture.gen changes on every write)
+		// and it is the same one: another picture can have been written as often (T_KeptPicture)
 		override public function sigOf(h:Number):Number
 		{
 			if (_bitmapData != null)
-				h = h * 0.97 + NativePicture.gen(_bitmapData) * 1.13 + _bitmapData.width * 3.7 +
+				h = (h * 0.97 + NativePicture.serial(_bitmapData) * 1.61803) * 0.97 + NativePicture.gen(_bitmapData) * 1.13 + _bitmapData.width * 3.7 +
 					_bitmapData.height * 5.3 + (smoothing ? 17.0 : 0.0);
 			return sigBase(h);
 		}

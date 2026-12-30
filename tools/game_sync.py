@@ -97,7 +97,7 @@ def readme(cfg, name, title, programs):
     text = ["# %s" % title, "", "**%s**%s on the Nintendo 3DS. The game's own ActionScript, translated to C with "
             "[FlashPorter](https://github.com/flashporter/flashporter)." % (title, " by " + by if by else ""), "",
             "## Play", "", "Copy `%s.3dsx` to `SD:/3ds/` and start it from the Homebrew Launcher, or install `%s.cia` with FBI and start it "
-            "from the HOME menu (the release page has a QR code for FBI's Remote Install). Sound needs `SD:/3ds/dspfirm.cdc` (dumped from your own console). Saves go to `SD:/3ds/%s/`."
+            "from the HOME menu (the release page has a QR code for FBI's Remote Install). Saves go to `SD:/3ds/%s/`."
             % (name, name, name), "", "START + SELECT leaves the game.", "",
             "## Build", "", "```", "python engine/tools/port.py build        release/%s.3dsx" % name,
             "python engine/tools/port.py cia          release/%s.cia (needs makerom and bannertool)" % name, "```", "",
@@ -109,7 +109,9 @@ def readme(cfg, name, title, programs):
             "`port/` holds what the 3DS needs beyond the translated game (the lower screen, 3D depth, touch menus, a menu that has no "
             "sense without a mouse): whole generated functions replaced, in `port/common`, `port/3ds` or `port/pc`, and `port/assets` "
             "for a replaced picture or data file. The [porting guide](https://github.com/flashporter/flashporter/blob/main/docs/PORTING_GUIDE.md#71-replacing-a-generated-function-for-one-game-port-overrides) "
-            "explains the format and the `as2c-base` hash.", "", "## Source", "", "Original game: %s" % (cfg.get("original_repo") or "see original/") + "."]
+            "explains the format and the `as2c-base` hash.", "", "## Source", "", "Original game: %s" % (cfg.get("original_repo") or "see original/") + ".", "",
+            "On a console without `SD:/3ds/dspfirm.cdc` the sound is played by [OpenDSP](https://github.com/Cellenseres/OpenDSP) "
+            "(Cellenseres, BSD 2-Clause: `engine/vendor/opendsp/LICENSE`)."]
     if not programs:
         text += ["", "No license came with the original game: the rights are its authors'."]
     return "\n".join(text) + "\n"
