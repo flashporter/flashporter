@@ -342,6 +342,18 @@ static bool s3d_emit_mov(PicaProgram *pp, uint8_t dst, uint8_t mask, uint8_t src
 	return Pica_programAdd(pp, &op);
 }
 
+static bool s3d_emit_bin(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t mask,
+	uint8_t s1, uint8_t swz1, bool n1, uint8_t s2, uint8_t swz2, bool n2);
+
+/* The vertex colour in output o. The PICA takes the absolute value of a colour below 0, so a dark place shone: it is 0 here,
+   which Flash's picture comes to in the end. (Above 1 it is 1 at the corner already; that stays.) Uses r12. */
+static bool s3d_emit_colour(PicaProgram *pp, uint8_t o, uint8_t src, uint8_t swz)
+{
+	const uint8_t id = PICA_SWIZZLE(0, 1, 2, 3);
+	return s3d_emit_bin(pp, AGAL_SUB, PICA_DST_TEMP(12), 0xF, src, id, false, src, id, false) &&
+		s3d_emit_bin(pp, AGAL_MAX, PICA_DST_OUTPUT(o), 0xF, PICA_SRC_TEMP(12), id, false, src, swz, false);
+}
+
 static bool s3d_emit_bin_idx(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t mask,
 	uint8_t s1, uint8_t swz1, bool n1, uint8_t s2, uint8_t swz2, bool n2, uint8_t idx)
 {
@@ -1670,7 +1682,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			}
 		}
 	}
-	if (shadowOut && !s3d_emit_mov(pp, PICA_DST_OUTPUT(zColorReg), 0xF, PICA_SRC_TEMP(10), PICA_SWIZZLE(2, 2, 2, 2), false)) {
+	if (shadowOut && !s3d_emit_colour(pp, zColorReg, PICA_SRC_TEMP(10), PICA_SWIZZLE(2, 2, 2, 2))) {
 		return false;
 	}
 	if (!shadowOut && colVary != 0xFF) {
@@ -1681,10 +1693,10 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		if (colAddVary < 8 && s3dNormVaryNow == colAddVary && (varyMask & (1u << colAddVary)) != 0) {
 			if (!s3d_emit_bin(pp, AGAL_ADD, PICA_DST_TEMP(13), 0xF, cSrc, PICA_SWIZZLE(0, 1, 2, 3), false,
 					PICA_SRC_TEMP(10), PICA_SWIZZLE(0, 1, 2, 3), false) ||
-				!s3d_emit_mov(pp, PICA_DST_OUTPUT(zColorReg), 0xF, PICA_SRC_TEMP(13), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+				!s3d_emit_colour(pp, zColorReg, PICA_SRC_TEMP(13), PICA_SWIZZLE(0, 1, 2, 3))) {
 				return false;
 			}
-		} else if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(zColorReg), 0xF, cSrc, PICA_SWIZZLE(0, 1, 2, 3), false)) {
+		} else if (!s3d_emit_colour(pp, zColorReg, cSrc, PICA_SWIZZLE(0, 1, 2, 3))) {
 			return false;
 		}
 	}
