@@ -885,6 +885,19 @@ static inline void blur_u8_h_loop(uint8_t *dst, const uint8_t *src, int32_t w, i
 			sum += row[blur_at(k, w)];
 		}
 		for (int32_t x = 0; x < w; x++) {
+			/* The two extreme sums prove that every central sample has
+			   the same alpha. While both edges agree, the running sum
+			   cannot change. Resume at the first unequal incoming tap. */
+			if ((sum == 0 || sum == 255u * (uint32_t)(2 * f + 1)) && near == far &&
+					near == (sum ? 255u : 0u)) {
+				do {
+					out[x++] = (uint8_t)near;
+					far = row[blur_at(x + f + 1, w)];
+				} while (x < w && far == near);
+				if (x == w) {
+					break;
+				}
+			}
 			out[x] = (uint8_t)blur_div(whole * sum + edge * (near + far), lut, recip);
 			near = row[blur_at(x - f, w)];
 			sum += far - near;
@@ -910,7 +923,7 @@ static void box_blur_u8_h(uint8_t *dst, const uint8_t *src, int32_t w, int32_t h
 typedef struct {
 	uint8_t *rows;
 	const uint8_t *px;
-	size_t rowBytes, size;
+	size_t rowBytes, size, pitch; /* packed window and physical source stride */
 	int32_t w, count, have;
 	BlurBox bx;
 	int32_t first, end, savedFirst, savedEnd;
@@ -923,7 +936,7 @@ static const void *blur_row(BlurRows *r, int32_t i)
 	for (; r->have <= i; r->have++) {
 		uint8_t *to = r->rows + (size_t)(r->have % r->count) * r->rowBytes;
 		const uint8_t *from = r->saved && r->have >= r->savedFirst && r->have < r->savedEnd ?
-			r->saved + (size_t)(r->have - r->savedFirst) * r->rowBytes : r->px + (size_t)r->have * r->rowBytes;
+			r->saved + (size_t)(r->have - r->savedFirst) * r->rowBytes : r->px + (size_t)r->have * r->pitch;
 		if (r->bx.div == 0) {
 			memcpy(to, from, r->rowBytes);
 		} else if (r->size == 4) {
@@ -950,7 +963,7 @@ static inline void blur_u8_v_loop(uint8_t *dst, const uint8_t *src, BlurRows *ro
 		}
 	}
 	for (int32_t y = first; y < end; y++) {
-		uint8_t *out = dst + (size_t)y * (size_t)w;
+		uint8_t *out = dst + (size_t)y * (rows ? rows->pitch / sizeof *dst : (size_t)w);
 		const uint8_t *near = rows != NULL ? (const uint8_t *)blur_row(rows, blur_at(y - f - 1, h)) : src + (size_t)blur_at(y - f - 1, h) * (size_t)w;
 		const uint8_t *far = rows != NULL ? (const uint8_t *)blur_row(rows, blur_at(y + f + 1, h)) : src + (size_t)blur_at(y + f + 1, h) * (size_t)w;
 		const uint8_t *gone = rows != NULL ? (const uint8_t *)blur_row(rows, blur_at(y - f, h)) : src + (size_t)blur_at(y - f, h) * (size_t)w;
@@ -1039,7 +1052,7 @@ static inline void blur_argb_v_loop(uint32_t *dst, const uint32_t *src, BlurRows
 		}
 	}
 	for (int32_t y = first; y < end; y++) {
-		uint32_t *out = dst + (size_t)y * (size_t)w;
+		uint32_t *out = dst + (size_t)y * (rows ? rows->pitch / sizeof *dst : (size_t)w);
 		const uint32_t *near = rows != NULL ? (const uint32_t *)blur_row(rows, blur_at(y - f - 1, h)) : src + (size_t)blur_at(y - f - 1, h) * (size_t)w;
 		const uint32_t *far = rows != NULL ? (const uint32_t *)blur_row(rows, blur_at(y + f + 1, h)) : src + (size_t)blur_at(y + f + 1, h) * (size_t)w;
 		const uint32_t *gone = rows != NULL ? (const uint32_t *)blur_row(rows, blur_at(y - f, h)) : src + (size_t)blur_at(y - f, h) * (size_t)w;
@@ -1104,6 +1117,64 @@ static void blur_bands(void *ctx, int32_t from, int32_t to)
 	}
 }
 
+static inline uint32_t blur_value(const uint8_t *row, int32_t x, size_t size)
+{
+	return size == 1 ? row[x] : ((const uint32_t *)(const void *)row)[x];
+}
+
+/* A constant border stays constant outside the combined reach of all
+   passes. Find that reach in the shifted mask or premultiplied image,
+   before any writes. A crop edge inside the image is still constant
+   when read by the last pass, so clamping there gives the same taps. */
+static bool blur_window(uint8_t **start, size_t size, int32_t *width, int32_t *height, BlurBox bx, BlurBox by, int32_t passes)
+{
+	int32_t w = *width, h = *height;
+	size_t pitch = (size_t)w * size;
+	const uint8_t *px = *start;
+	uint32_t base = blur_value(px, 0, size);
+	int32_t top = 0, bottom = h, left = w, right = 0;
+	int32_t rx = bx.div ? passes * (bx.full + 1) : 0;
+	int32_t ry = by.div ? passes * (by.full + 1) : 0;
+	while (top < bottom) {
+		const uint8_t *row = px + (size_t)top * pitch;
+		if (blur_value(row, 0, size) != base || memcmp(row, row + size, pitch - size)) {
+			break;
+		}
+		top++;
+	}
+	if (top == bottom) {
+		return false;
+	}
+	while (bottom > top + 1) {
+		const uint8_t *row = px + (size_t)(bottom - 1) * pitch;
+		if (blur_value(row, 0, size) != base || memcmp(row, row + size, pitch - size)) {
+			break;
+		}
+		bottom--;
+	}
+	for (int32_t y = top; y < bottom && (left > rx || right < w - rx); y++) {
+		const uint8_t *row = px + (size_t)y * pitch;
+		int32_t x = 0;
+		while (x < left && blur_value(row, x, size) == base) {
+			x++;
+		}
+		left = x;
+		x = w;
+		while (x > right && blur_value(row, x - 1, size) == base) {
+			x--;
+		}
+		right = x;
+	}
+	left = left > rx ? left - rx : 0;
+	right = right < w - rx ? right + rx : w;
+	top = top > ry ? top - ry : 0;
+	bottom = bottom < h - ry ? bottom + ry : h;
+	*start += (size_t)top * pitch + (size_t)left * size;
+	*width = right - left;
+	*height = bottom - top;
+	return true;
+}
+
 /* `passes` passes over w x h numbers of `size` bytes (4: ARGB, 1: one channel) in their own place, with the rows of BlurRows. false:
    nothing is done, there is no room for them */
 static bool blur_by_rows(void *px, size_t size, int32_t w, int32_t h, BlurBox bx, BlurBox by, int32_t passes)
@@ -1111,8 +1182,14 @@ static bool blur_by_rows(void *px, size_t size, int32_t w, int32_t h, BlurBox bx
 	if (FlashWork_fails) {
 		return false;
 	}
+	const size_t pitch = (size_t)w * size;
+	uint8_t *start = px;
+	if ((size_t)w * h >= 32768 && !blur_window(&start, size, &w, &h, bx, by, passes)) {
+		return true;
+	}
+	px = start;
 	const int32_t count = by.div == 0 ? 1 : 2 * by.full + 3 < h ? 2 * by.full + 3 : h;
-	BlurRows r = {NULL, px, (size_t)w * size, size, w, count, 0, bx, 0, h, 0, 0, NULL};
+	BlurRows r = {NULL, px, (size_t)w * size, size, pitch, w, count, 0, bx, 0, h, 0, 0, NULL};
 	const size_t sums = by.div == 0 ? 0 : (size_t)w * 2 * sizeof(uint32_t);
 	uint32_t *acc = malloc(sums + (size_t)count * r.rowBytes);
 	if (acc == NULL) {
@@ -1152,12 +1229,19 @@ static bool blur_by_rows(void *px, size_t size, int32_t w, int32_t h, BlurBox bx
 		r.have = 0;
 		if (by.div == 0) {
 			for (int32_t y = 0; y < h && bx.div > 0; y++) {
-				memcpy((uint8_t *)px + (size_t)y * r.rowBytes, blur_row(&r, y), r.rowBytes);
+				memcpy((uint8_t *)px + (size_t)y * pitch, blur_row(&r, y), r.rowBytes);
 			}
 			continue;
 		}
 		if (saved) {
-			memcpy(saved, (uint8_t *)px + (size_t)(middle - radius) * r.rowBytes, overlap);
+			const uint8_t *join = start + (size_t)(middle - radius) * pitch;
+			if (pitch == r.rowBytes) {
+				memcpy(saved, join, overlap);
+			} else {
+				for (int32_t y = 0; y < 2 * radius; y++) {
+					memcpy(saved + (size_t)y * r.rowBytes, join + (size_t)y * pitch, r.rowBytes);
+				}
+			}
 			FlashParallel_split(blur_bands, &job, 2);
 		} else {
 			blur_bands(&job, 0, 1);

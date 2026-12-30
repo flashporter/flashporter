@@ -391,12 +391,109 @@ static int check_transition_shadow(int argc, char **argv)
 				k & 4 ? 8 : 0, 1.25, 3, k == 6 ? 350 : k & 1 ? -9 : 1, -2, k & 1, k & 2, k & 4);
 			FlashParallel_split = NULL;
 		}
-		if (transition_jobs < (k & 4 ? 5 : 2) || memcmp(ref->pixels, pic->pixels, W * H * 4)) {
+		/* At offset 350 the whole mask lies outside the 305-pixel image.
+		   Only extraction and blending remain for that uniform plane. */
+		if (transition_jobs != ((k & 4) && k != 6 ? 5 : 2) || memcmp(ref->pixels, pic->pixels, W * H * 4)) {
 			printf("shadow %d jobs %d mismatch %d\n", k, transition_jobs, memcmp(ref->pixels, pic->pixels, W * H * 4) != 0);
 			return 1;
 		}
 	}
 	printf("ok\n");
+	return 0;
+}
+
+/* The middle of an otherwise constant image can be far smaller than the
+   backing surface. Include the full reach of every pass, also when a
+   cropped row still has the original image pitch. The low-memory strip
+   path is an independent, uncropped reference. */
+static int check_transition_sparse_blur(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 389, H = 271 };
+	BitmapData *ref = BitmapData_new(W, H, true, 0);
+	BitmapData *pic = BitmapData_new(W, H, true, 0);
+	BitmapData_pixelsNow(ref);
+	BitmapData_pixelsNow(pic);
+	for (int i = 0; i < 16; i++) {
+		bool shadow = (i & 1) != 0, wide = (i & 4) != 0;
+		int left = (i & 8) ? 0 : 67, top = (i & 8) ? H - 37 : 25;
+		int right = left + (wide ? 232 : 33), bottom = wide ? H : top + 32;
+		for (int y = 0; y < H; y++) {
+			for (int x = 0; x < W; x++) {
+				uint32_t color = x >= left && x < right && y >= top && y < bottom ?
+					(uint32_t)(y * W + x + 1) * 0xF3953D81u : 0x00123456u;
+				ref->pixels[y * W + x] = pic->pixels[y * W + x] = color;
+			}
+		}
+		transition_jobs = 0;
+		Rectangle area = Rectangle_new(0, 0, W, H);
+		for (int fast = 0; fast < 2; fast++) {
+			BitmapData *p = fast ? pic : ref;
+			FlashWork_fails = !fast;
+			FlashParallel_split = fast ? transition_reverse : NULL;
+			Number bx = (i & 2) ? 8 : 13.75, by = (i & 8) && (i & 2) ? 0 : 7.5;
+			if (shadow) {
+				FilterNative_shadow(p, p, area, Point_new(0, 0), 0xC04411, 0.75, bx, by,
+					1.15, 3, -5, 3, (i & 2) != 0, false, false);
+			} else {
+				FilterNative_blur(p, p, area, Point_new(0, 0), bx, by, 3);
+			}
+			FlashWork_fails = false;
+			FlashParallel_split = NULL;
+		}
+		/* Only the large central case needs two parallel blur bands.
+		   Shadow extraction and blending still each visit the whole image. */
+		int jobs = (shadow ? 2 : 0) + (wide && !(i & 8) ? 3 : 0);
+		int diff = memcmp(ref->pixels, pic->pixels, W * H * sizeof(uint32_t));
+		if (diff || transition_jobs != jobs) {
+			printf("sparse blur %d jobs %d expected %d mismatch %d\n", i, transition_jobs, jobs, diff != 0);
+			return 1;
+		}
+	}
+	puts("ok");
+	return 0;
+}
+
+/* Independent horizontal mask reference. Check both ends of long
+   transparent and opaque runs, including partial end taps and clamping. */
+static int check_transition_mask_runs(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 331, H = 117 };
+	BitmapData *pic = BitmapData_new(W, H, true, 0);
+	BitmapData_pixelsNow(pic);
+	static const int radius[] = {0, 3, 13, 11};
+	static const int whole[] = {2, 1, 1, 4};
+	static const int edge[] = {1, 0, 0, 3};
+	static const Number width[] = {2, 7, 27, 24.5};
+	for (int k = 0; k < 4; k++) {
+		uint8_t a[W];
+		for (int x = 0; x < W; x++) {
+			a[x] = x < 70 || x >= 205 ? 255 : x == 131 ? 17 : x == 203 ? 128 : 0;
+		}
+		for (int i = 0; i < W * H; i++) {
+			pic->pixels[i] = (uint32_t)a[i % W] << 24;
+		}
+		FilterNative_shadow(pic, pic, Rectangle_new(0, 0, W, H), Point_new(0, 0),
+			0x445566, 1, width[k], 0, 1, 1, 0, 0, false, false, true);
+		for (int x = 0; x < W; x++) {
+			int sum = 0, div = 0, r = radius[k] + 1;
+			for (int d = -r; d <= r; d++) {
+				int i = x + d, weight = d == -r || d == r ? edge[k] : whole[k];
+				sum += weight * a[i < 0 ? 0 : i >= W ? W - 1 : i];
+				div += weight;
+			}
+			if (pic->pixels[(H - 1) * W + x] != (((uint32_t)(sum / div) << 24) | 0x445566u)) {
+				printf("mask %d mismatch at %d\n", k, x);
+				return 1;
+			}
+		}
+	}
+	puts("ok");
 	return 0;
 }
 
