@@ -53,6 +53,10 @@ jobs:
     # the same tests built with Emscripten to WebAssembly and run by Node.js (run_tests.py --all --web): the web build's runtime
     # (tools/port.py web), with Binaryen's spill-pointers pass that the collector needs there
     runs-on: ubuntu-latest
+    env:
+      # T_Stage3D [collector stress] is slow in WebAssembly: on a slow runner it passed the 300 s of run_tests.py in some runs and was
+      # ended there, with the same code that passed in others (2026-12-30)
+      PORT_TEST_TIMEOUT: "600"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
