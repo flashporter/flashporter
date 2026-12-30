@@ -640,6 +640,117 @@ static int check_avm1_ahead(int argc, char **argv)
 	return !good;
 }
 
+/* Repeated imminent placements must reach the real image queue after a
+   ready entry expires. Two placements in one step and a cyclic sprite
+   must still be visited once. Stop before the cyclic sprite is created. */
+static void soon_forward(int id, bool likely)
+{
+	soon_note(id, likely);
+	SwfTimeline_soon(id, likely, false);
+}
+
+static void soon_renew_picture(int id)
+{
+	soon_note(id, false);
+	SwfTimeline_soon(id, false, true);
+}
+
+static int check_avm1_ahead_revisit(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { FRAMES = 400 };
+	static int32_t first[FRAMES + 1];
+	static const unsigned char stop[] = {0x07};
+	static const unsigned char *const code[] = {stop};
+	static const uint32_t length[] = {1};
+	static const Avm1Place places[] = {
+		{.frame = 60, .depth = 1, .id = 1}, {.frame = 60, .depth = 2, .id = 1},
+		{.frame = 120, .depth = 3, .id = 1}, {.frame = 305, .depth = 4, .id = 1},
+		{.frame = 360, .depth = 5, .id = 2}, {.frame = 361, .depth = 6, .id = 2}};
+	static const Avm1Place nested[] = {{.frame = 1, .depth = 1, .id = 2}, {.frame = 1, .depth = 2, .id = 3}};
+	static const int32_t kidFirst[] = {0, 0};
+	for (int f = 320; f <= FRAMES; f++) {
+		first[f] = 1;
+	}
+	const Avm1ClipData clips[] = {
+		{.id = 0, .frameCount = FRAMES, .frameFirst = first, .code = code, .length = length, .places = places, .placeCount = 6},
+		{.id = 2, .frameCount = 1, .frameFirst = kidFirst, .places = nested, .placeCount = 2}};
+	uint32_t saved = Gpu_frameNo;
+	BitmapData_packing = true;
+	As3List *old = SwfTimeline__characters;
+	SwfCharacter *picture = SwfCharacter_new();
+	/* A small overview is imminent. The nine full-size pages are
+	   guesses and must not be resubmitted with each confirmation. */
+	picture->kind = 5;
+	picture->quarter = true;
+	picture->_drawn = 1; /* this overview was used by an earlier scene */
+	picture->width = picture->height = 768;
+	picture->id = 1;
+	SwfTimeline__characters = List_new();
+	List_push(SwfTimeline__characters, ANY_UNDEF);
+	List_push(SwfTimeline__characters, any_obj(picture));
+	Avm1 *vm = Avm1_new();
+	vm->soon = soon_forward;
+	vm->renewSoon = soon_renew_picture;
+	vm->picture = soon_picture;
+	soonCount = shownEarly = 0;
+	Gpu_frameNo = soonFrame = 1;
+	Any movie = Avm1Movie_new(vm, clips, 2);
+	bool accepted = false, expired = false, retried = false;
+	for (soonFrame = 2; soonFrame <= 370; soonFrame++) {
+		Gpu_frameNo = soonFrame;
+		Avm1Movie_advance(vm, movie);
+		if (soonFrame == 11 || soonFrame == 256) {
+			uint32_t *data = malloc(12);
+			data[0] = data[1] = 1;
+			data[2] = 0xff112233u;
+			bool ok = Embed_accept("_swf/1", data, 12);
+			if (!ok) {
+				free(data);
+			}
+			if (soonFrame == 11) {
+				accepted = ok;
+			} else {
+				retried = ok;
+			}
+		}
+		if (soonFrame == 140) {
+			for (int i = 0; i < 192; i++) {
+				char name[32];
+				snprintf(name, sizeof name, "prev_%d", i);
+				Embed_soon(name, false);
+			}
+			BitmapData view;
+			expired = !Embed_pending(0, &view);
+		}
+		if (soonFrame == 210) {
+			Embed_soon("after_cut", false);
+		}
+	}
+	uint32_t *guess = malloc(12);
+	guess[0] = guess[1] = 1;
+	guess[2] = 0xff00abcd;
+	bool flooded = Embed_accept("_swf/1_0", guess, 12);
+	if (!flooded) {
+		free(guess);
+	}
+	bool ok = accepted && expired && retried && !flooded && soonCount == 6 && !shownEarly;
+	static const int at[] = {10, 70, 255, 310, 311, 320};
+	for (int i = 0; i < soonCount && i < 6; i++) {
+		ok = ok && soonIds[i] == (i < 3 ? 1 : 3) && soonLikely[i] == (i == 5) &&
+			soonAt[i] >= at[i] && soonAt[i] <= at[i] + (i == 5 ? 16 : 1);
+	}
+	SwfTimeline__characters = old;
+	Gpu_frameNo = saved;
+	as3_gc_squeeze_hook();
+	if (!ok) {
+		printf("accepted %d expired %d retried %d guesses reissued %d notices %d early %d\n", accepted, expired, retried, flooded, soonCount, shownEarly);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
 /* @avm1_control: frame numbers in GotoFrame are zero-based, stack arguments are one-based. */
 static int check_avm1_control(int argc, char **argv)
 {

@@ -153,6 +153,47 @@ static int check_transition_grid(int argc, char **argv)
 	return 0;
 }
 
+/* A repeated placement says nothing about the transform. Do not keep
+   refreshing a distant overview when the clip has never sampled it.
+   The first prediction and a previously drawn overview still qualify. */
+static int check_transition_overview(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	uint32_t saved = Gpu_frameNo;
+	unsigned got = 0;
+	for (int i = 0; i < 3; i++) {
+		SwfCharacter *c = SwfCharacter_new();
+		c->id = 200 + i;
+		c->kind = 5;
+		c->quarter = true;
+		c->width = c->height = 768;
+		c->_drawn = i == 2 ? 1 : 0;
+		Gpu_frameNo = 100;
+		SwfCharacter_announce(c, false, i != 0);
+		char path[48];
+		snprintf(path, sizeof path, "_swf/%d", 200 + i);
+		uint32_t *data = malloc(12);
+		data[0] = data[1] = 1;
+		data[2] = 0xff00ff00u;
+		if (Embed_accept(path, data, 12)) {
+			got |= 1u << i;
+		} else {
+			free(data);
+		}
+	}
+	Gpu_frameNo = saved;
+	if (got) {
+		as3_gc_squeeze_hook();
+	}
+	if (got != 5) {
+		printf("overview admission %u, expected 5\n", got);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
 /* Only the bounded visible tile range may be promoted. Never enqueue
    an extra read for the first page, which the caller is about to consume. */
 static int check_transition_visible(int argc, char **argv)

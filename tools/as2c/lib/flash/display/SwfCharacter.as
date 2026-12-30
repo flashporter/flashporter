@@ -203,6 +203,13 @@ package flash.display
 
 		public function soon(likely:Boolean = false):void
 		{
+			announce(likely, false);
+		}
+
+		// A repeated placement confirms imminent pages. Sending the whole
+		// speculative grid again can evict unrelated upcoming requests.
+		public function announce(likely:Boolean, repeat:Boolean):void
+		{
 			if (likely) {
 				if (_likely == evictions)
 					return;
@@ -215,17 +222,21 @@ package flash.display
 				_told = notice;
 				_likely = evictions;
 			}
-			if (halfSize && (_half == null || _half._picture == null))
+			if (!repeat && halfSize && (_half == null || _half._picture == null))
 				NativePicture.soon(files() + "_h", true);
 			if (halfTiles && GraphicsRaster.shownScale() <= 0.5)
-				halfGrid().soon(likely);
+				halfGrid().announce(likely, repeat);
 			if (kind == PICTURE) {
 				if (_picture == null)
 					NativePicture.soon(files(), likely);
 			} else if (kind == TILED) {
-				if (quarter && _picture == null)
+				// Placement alone does not establish distant scale. Preserve
+				// the first prediction, then renew only a sampled overview.
+				if (quarter && _picture == null && (!repeat || _drawn != 0))
 					NativePicture.soon(files(), likely);
 				var n:int = ((int(width) + 255) >> 8) * ((int(height) + 255) >> 8);
+				if (repeat && n > 8 && !_reduced)
+					return;
 				for (var i:int = 0; i < n; i++) {
 					// A large grid usually shows only a few of its pages. Leave
 					// room for placed pictures from the next scene. At stage

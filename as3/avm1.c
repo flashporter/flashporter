@@ -1770,6 +1770,9 @@ Avm1 *Avm1_new(void)
 	vm->soon = NULL;
 	vm->soonTold = NULL;
 	vm->soonAge = 0;
+	vm->renewSoon = NULL;
+	vm->soonVisited = NULL;
+	vm->soonDirty = false;
 	vm->classes = NULL;
 	vm->movieBytes = 1; /* a complete in-memory fixture without a file */
 	vm->fsCommand = NULL;
@@ -5903,15 +5906,24 @@ static int first_place(const Avm1Place *places, int count, int frame)
 static void tell_places(Avm1 *vm, const Avm1Place *places, int count, int from, int to, bool likely)
 {
 	uint8_t *told = vm->soonTold + (likely ? AVM1_IDS / 8 : 0);
+	uint8_t *visited = !likely && vm->renewSoon ? vm->soonVisited : told;
 	for (int i = first_place(places, count, from); i < count && places[i].frame <= to; i++) {
 		int id = places[i].pictureId ? places[i].pictureId : places[i].id;
-		if (id <= 0 || id >= AVM1_IDS || (told[id >> 3] & (1u << (id & 7))) != 0) {
+		if (id <= 0 || id >= AVM1_IDS || (visited[id >> 3] & (1u << (id & 7))) != 0) {
 			continue;
 		}
-		told[id >> 3] |= (uint8_t)(1u << (id & 7));
+		uint8_t bit = (uint8_t)(1u << (id & 7));
+		bool repeat = (told[id >> 3] & bit) != 0;
+		if (visited != told) {
+			visited[id >> 3] |= bit;
+			vm->soonDirty = true;
+		}
+		told[id >> 3] |= bit;
 		const Avm1ClipData *data = id < vm->librarySize ? vm->library[id] : NULL;
 		if (data != NULL) {
 			tell_places(vm, data->places, data->placeCount, 1, 1, likely);
+		} else if (repeat && vm->renewSoon != NULL) {
+			vm->renewSoon(id);
 		} else {
 			vm->soon(id, likely);
 		}
@@ -5923,6 +5935,10 @@ static void tell_ahead(Avm1 *vm, const Avm1Timeline *t, int from, int to, bool l
 	if (vm->soonTold == NULL) {
 		vm->soonTold = as3_alloc_atomic(AVM1_IDS / 4);
 		memset(vm->soonTold, 0, AVM1_IDS / 4);
+	}
+	if (!likely && vm->renewSoon && !vm->soonVisited) {
+		vm->soonVisited = as3_alloc_atomic(AVM1_IDS / 8);
+		memset(vm->soonVisited, 0, AVM1_IDS / 8);
 	}
 	tell_places(vm, t->places, t->placeCount, from, to, likely);
 }
@@ -7448,6 +7464,13 @@ bool Avm1Movie_advance(Avm1 *vm, Any movie)
 	if (++vm->soonAge >= AVM1_TOLD && vm->soonTold != NULL) { /* (what was told may have been let go since) */
 		vm->soonAge = 0;
 		memset(vm->soonTold, 0, AVM1_IDS / 4);
+	}
+	if (vm->soonDirty) {
+		/* Keep the cycle guard for the entire advance. The display layer
+		   handles repeats across advances using its own eviction clock.
+		   Never turn speculative guesses into periodic requests. */
+		memset(vm->soonVisited, 0, AVM1_IDS / 8);
+		vm->soonDirty = false;
 	}
 	Avm1Timeline *root = vm->soon != NULL && vm->soonAge % 16 == 0 ? timeline_of(movie) : NULL;
 	if (root != NULL) {

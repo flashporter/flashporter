@@ -62,7 +62,12 @@ static Any movie_picture(int id)
 
 static void movie_soon(int id, bool likely)
 {
-	SwfTimeline_soon(id, likely);
+	SwfTimeline_soon(id, likely, false);
+}
+
+static void movie_renew(int id)
+{
+	SwfTimeline_soon(id, false, true);
 }
 
 typedef struct MovieVoice {
@@ -1083,6 +1088,7 @@ static bool start_document(void)
 		}
 		movieVM->picture = movie_picture;
 		movieVM->soon = movie_soon;
+		movieVM->renewSoon = movie_renew; /* SwfCharacter.soon coalesces imminent placements. */
 		movieVM->keyDown = movie_key;
 		movieVM->sound = &movieSound;
 		Avm1Movie_ownMouse(true);
