@@ -6028,6 +6028,23 @@ Any NativeWeak_peek(Any cell)
 	return p != NULL ? any_obj(p) : ANY_NULL;
 }
 
+#ifdef _MSC_VER
+#define STACK_NOINLINE __declspec(noinline)
+#else
+#define STACK_NOINLINE __attribute__((noinline))
+#endif
+
+/* Who looks through its cells leaves pointers to the objects on the C stack. A later call that lies over them without writing there
+   shows them to the collector as its own: the last one looked at was kept by the look itself, in every frame (the web build, whose
+   functions have room for every pointer on the stack: T_ClipLetGo). The part of the stack below the caller is written over. */
+STACK_NOINLINE void NativeWeak_lookedAt(void)
+{
+	volatile uintptr_t old[2048 / sizeof(uintptr_t)];
+	for (size_t i = 0; i < sizeof old / sizeof old[0]; i++) {
+		old[i] = 0;
+	}
+}
+
 bool NativeWeak_reached(Any o)
 {
 	return o.tag != ANY_T_OBJ || as3_gc_reached(o.u.p);
@@ -6047,11 +6064,6 @@ void NativeWeak_ask(void)
    was long gone from the timeline, but its own last leaf held it, and it went on drawing two 720x576 canvases to the end of the
    film, or until a collection came just when `n` was a leaf already taken out (in two of seven plays in Azahar it did not: 25 -> 2
    fps, 2026-12-25). Such a name is laid aside for one whole collection between two frames: what something else holds is put back */
-#ifdef _MSC_VER
-#define ASIDE_NOINLINE __declspec(noinline)
-#else
-#define ASIDE_NOINLINE __attribute__((noinline))
-#endif
 #define ASIDE_MOST 8
 static const char *asideNames[ASIDE_MOST];
 static int asideCount;
@@ -6061,7 +6073,7 @@ Any NativeWeak_globals(bool make)
 	return make ? as3_global() : globalObject != NULL ? any_obj(globalObject) : ANY_NULL;
 }
 
-static ASIDE_NOINLINE void aside_take(void ***cells)
+static STACK_NOINLINE void aside_take(void ***cells)
 {
 	for (int i = 0; i < asideCount; i++) {
 		const Any v = Dict_get(globalObject, any_str(asideNames[i]));

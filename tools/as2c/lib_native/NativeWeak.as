@@ -11,6 +11,8 @@ package
 		// to store it keeps it alive. reached(): it is known to live (as3/as3.h as3_gc_reached)
 		public static function cell(o:Object):* { return null; }
 		public static function peek(cell:*):Object { return null; }
+		// after a look through many cells, by the caller of the function that looked: nothing on the C stack still points to them
+		public static function lookedAt():void {}
 		public static function reached(o:Object):Boolean { return true; }
 		// the collections so far, and how many there must have been for what is let go now to be known dead
 		public static function collections():int { return 0; }

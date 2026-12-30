@@ -129,6 +129,7 @@ package flash.display
 				Stage3D.makeAsked();
 			}
 			MovieClip.advanceAll();
+			NativeWeak.lookedAt();
 			Sprite.followDrag();
 			DisplayObject.broadcast(Event.ENTER_FRAME);
 			DisplayObject.broadcast(Event.FRAME_CONSTRUCTED);
