@@ -652,6 +652,62 @@ static int check_soon_renew(int argc, char **argv)
 	return 0;
 }
 
+/* A placed shape can stay clipped or offstage past the lookahead.
+   Refresh only an existing imminent entry at placement, even when
+   there is no worker or the file has already been delivered. */
+static int check_soon_placed(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_packing = true;
+	uint32_t saved = Gpu_frameNo;
+	Gpu_frameNo = UINT32_MAX - 54;
+	for (int i = 0; i < 192; i++) {
+		char name[32];
+		snprintf(name, sizeof name, "placement_%d", i);
+		Embed_soon(name, i == 191);
+	}
+	uint32_t *data = malloc(12);
+	data[0] = data[1] = 1;
+	data[2] = 0xffdead12u;
+	if (!Embed_accept("placement_0", data, 12)) {
+		free(data);
+		return 1;
+	}
+	Gpu_frameNo += 50;
+	Embed_now("placement_0");
+	Embed_now("placement_1");
+	Embed_now("placement_191");
+	Embed_now("not_queued");
+	Gpu_frameNo += 16;
+	Embed_soon("new_scene", false);
+	Gpu_frameNo += 11;
+	BitmapData view;
+	bool kept = Embed_pending(0, &view) && view.pixels == data + 2 && view.pixels[0] == 0xffdead12u;
+	uint32_t reads = Flash_fileReads;
+	unsigned accepted = 0;
+	const char *names[] = {"placement_1", "placement_2", "placement_191", "not_queued"};
+	for (int i = 0; i < 4; i++) {
+		uint32_t *block = malloc(12);
+		block[0] = block[1] = 1;
+		block[2] = 0xff123456u;
+		if (Embed_accept(names[i], block, 12)) {
+			accepted |= 1u << i;
+		} else {
+			free(block);
+		}
+	}
+	bool hit = kept && BitmapData_getPixel32(Embed_bitmapData("placement_0"), 0, 0) == 0xffdead12u &&
+		reads == Flash_fileReads;
+	Gpu_frameNo = saved;
+	as3_gc_squeeze_hook();
+	if (!hit || accepted != 1) {
+		printf("placed hit %d accepted %u expected 1\n", hit, accepted);
+		return 1;
+	}
+	puts("ok");
+	return 0;
+}
+
 /* A renewal may leave the oldest page behind the queue head. Idle expiry
    must still find that page, including after a wrap of the frame counter. */
 static int check_soon_renew_idle(int argc, char **argv)

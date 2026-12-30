@@ -2877,7 +2877,7 @@ void Flash_squeezeVideos(void)
 	as3_gc_squeeze_hook = embed_cache_drop;
 }
 
-static EmbedImage *embed_entry(const char *embedName)
+static EmbedImage *embed_lookup(const char *embedName, bool create)
 {
 	uint32_t hash = 2166136261u;
 	for (const char *c = embedName; *c != 0; c++) {
@@ -2888,6 +2888,9 @@ static EmbedImage *embed_entry(const char *embedName)
 		if (strcmp(e->name, embedName) == 0) {
 			return e;
 		}
+	}
+	if (!create) {
+		return NULL;
 	}
 	EmbedImage *e = calloc(1, sizeof *e);
 	if (e == NULL) {
@@ -2907,6 +2910,11 @@ static EmbedImage *embed_entry(const char *embedName)
 	e->bucket = *bucket;
 	*bucket = e;
 	return e;
+}
+
+static EmbedImage *embed_entry(const char *embedName)
+{
+	return embed_lookup(embedName, true);
 }
 
 /* the time spent reading files of the game (pictures, fonts) and how many (flash.h Flash_fileUs) */
@@ -3574,13 +3582,33 @@ void NativePicture_promote(const char *name)
 	}
 }
 
+static void soon_confirm(EmbedImage *e)
+{
+	bool likely = e->likely;
+	for (int i = likely ? soonCount - 1 : 0; i >= 0 && i < soonCount && soonList[i]->likely == likely;
+			i += likely ? -1 : 1) {
+		if (soonList[i] == e) {
+			soonSince[i] = Gpu_frameNo;
+			image_hint(e, likely ? HINT_LIKELY :
+				(e->soon == SOON_READY ? HINT_RENEWED_READY : HINT_RENEWED_PENDING));
+			break;
+		}
+	}
+}
+
 void Embed_now(const char *embedName)
 {
-	if (!aheadRunning()) {
+	bool worker = aheadRunning();
+	if (!worker && !soonCount) {
 		return;
 	}
-	EmbedImage *e = embed_entry(embedName);
-	if (e == NULL || e->missing || e->pixels != NULL || e->packed != NULL || (as3_gc_enabled && embed_live(e) != NULL)) {
+	EmbedImage *e = embed_lookup(embedName, worker);
+	/* First visible use can occur well after placement. Confirm before the ready-buffer and worker early returns.
+	   A grid also reports optional tiles here. Do not promote those. */
+	if (e && e->soon && !e->likely) {
+		soon_confirm(e);
+	}
+	if (!worker || e == NULL || e->missing || e->pixels != NULL || e->packed != NULL || (as3_gc_enabled && embed_live(e) != NULL)) {
 		return;
 	}
 	char path[512];
@@ -3640,15 +3668,7 @@ void Embed_soon(const char *embedName, bool likely)
 		   placement can renew a waiting or ready page. A guess cannot
 		   extend an imminent request or retain a speculative ready page. */
 		if (!likely || e->soon == SOON_ASKED) {
-			for (int i = likely ? soonCount - 1 : 0; i >= 0 && i < soonCount && soonList[i]->likely == likely;
-					i += likely ? -1 : 1) {
-				if (soonList[i] == e) {
-					soonSince[i] = Gpu_frameNo;
-					image_hint(e, likely ? HINT_LIKELY :
-						(e->soon == SOON_READY ? HINT_RENEWED_READY : HINT_RENEWED_PENDING));
-					break;
-				}
-			}
+			soon_confirm(e);
 		}
 		return;
 	}
