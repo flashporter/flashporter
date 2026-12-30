@@ -985,11 +985,7 @@ void Flash_workPlayer(bool begins);
 #if defined(__GNUC__) && !defined(__clang__)
 #ifdef PORT_FRAME_TRACE
 #include "../platform/common/frame_trace.h"
-static inline void flash_filter_end(FtScope *s)
-{
-	FT_STOP(*s, FT_OK, 0);
-}
-#define FLASH_FILTER_TRACE(k) FtScope _filterTrace __attribute__((cleanup(flash_filter_end))) = \
+#define FLASH_FILTER_TRACE(k) FtScope _filterTrace __attribute__((cleanup(Ft_scope_end))) = \
 	(Ft_main.active && ((k) == FLASH_PROF_FILTER || (Ft_main.peak && ((k) == FLASH_PROF_COPY || (k) == FLASH_PROF_DRAW))) ? \
 		Ft_start((k) == FLASH_PROF_FILTER ? FT_FILTER : (k) == FLASH_PROF_COPY ? FT_COPY : FT_BLIT, 0, 0, 0, __LINE__) : (FtScope){0, 0});
 #else
