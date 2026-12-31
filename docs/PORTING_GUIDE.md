@@ -204,6 +204,12 @@ wait 500 ms for 20 frames at 40 a second: one late frame, and they stayed shut (
 null, as on a computer without them. The servers old games name are gone and their addresses can be anybody's by now. A game that needs
 them says `"network": true` or `"capture": true` in port.json's `3ds`.
 
+**A film.** `"film": true` in port.json's `3ds` (`swf2game.py` writes it for what Flashpoint keeps under "theatre"): made to be
+watched, its buttons (play, a scene, pause) do the same whenever they are pressed. Its frames are made ahead of the screen beside those
+buttons too, so a slow frame is not seen (`platform/3ds/framelead.h`). Without it only the scenes in which the program listens to nothing
+are made ahead. Never for a game: there it matters when something is pressed, and the player would press at a picture that is up to
+a second old. `FLASH_HEARS=1` on the PC tells what a program listens to, and from which frame on.
+
 **A portrait game over both screens.** `"screens": "tall"` in port.json's `3ds`: the stage (at most 400x480) is shown 1:1,
 its last 240 rows on the lower screen and the rest above (The Blocks Cometh, 320x480: half its size before). The stylus is the
 mouse in the lower part; a button in the upper part needs a key. 3D is only in the upper part: keep what moves between the

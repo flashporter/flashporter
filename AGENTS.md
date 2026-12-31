@@ -3,11 +3,11 @@
 Read this whole file before you change anything. It is short on purpose. When a rule here and your own idea
 disagree, the rule wins. When you are not sure, STOP and ask the user; do not guess.
 
-**Scene stalls · read rule 15 before editing.** The [two-film handoff](docs/MIMARI_HEDEFLER.md)
-covers the next investigation (§1) and failed playback checks (§5.11). The 30 December results are
-diagnostic evidence. The shared engine still has long stalls. For a continuation, first distinguish
-blocking reads from worker activity at Prowlies 7537 and use 9530 as a control. Never tune engine policy to
-a game or frame number. This note grants no permission to resume a stopped task or expand test scope.
+**Scene stalls · read rule 15 before editing.** Films are made ahead of the screen and shown from a queue
+([goals §4.12](docs/MIMARI_HEDEFLER.md), results §5.13). Read the `made ahead:` line of the runtime log before you look at a single
+slow frame: a `slow frame` line is what the program took, `flash intervals` is what the viewer saw. After a change in the queue look at
+pictures of a `realtime 1` run too, the timing log says nothing about them. Never tune engine policy to a game or frame number. This
+note grants no permission to resume a stopped task or expand test scope.
 
 ## 1. What this is
 
