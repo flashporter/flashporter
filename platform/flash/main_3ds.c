@@ -41,6 +41,7 @@
 #include "../3ds/opendsp.h"
 #include "../3ds/screen3ds.h"
 #include "../3ds/gpu3ds.h"
+#include "../3ds/gpuwait.h"
 #include "../3ds/asynclog.h"
 #include "../3ds/plays.h"
 #include "../common/playlog.h"
@@ -249,12 +250,14 @@ static void problem(const char *kind, const char *text)
 	Plays_problem(gameFrame, kind, text);
 }
 
+extern gxCmdQueue_s __C3D_Context; /* (citro3d's queue is the first thing in its context: platform/3ds/gpu.c copy_now) */
+
 /* called by the log's thread: the game's loop stands still. Its thread is not writing the recording then (a game that
    goes on in this very moment could break one line of it) */
 static void stuck(uint32_t frame, int seconds)
 {
-	char text[80];
-	snprintf(text, sizeof text, "no new frame for %d s after frame %lu", seconds, (unsigned long)frame);
+	char text[140];
+	GpuWait_stuckLine(text, sizeof text, &__C3D_Context, seconds, (unsigned long)frame);
 	problem("stuck", text);
 }
 
@@ -336,6 +339,10 @@ static void apt_hook(APT_HookType type, void *param)
 {
 	(void)param;
 	if (type == APTHOOK_ONSUSPEND || type == APTHOOK_ONSLEEP) {
+		/* the last frame may still be on the GPU. citro3d waits for it before the HOME menu, but not before sleep; the
+		   system then stops a job in the middle, and its end never comes (CitroGX, "HOME and the lid"). At most 250 ms:
+		   a GPU that stands still must not keep the lid from working */
+		gxCmdQueueWait(&__C3D_Context, SYSCLOCK_ARM11 / 4);
 		u64 start = svcGetSystemTick();
 		Lead_pause(true);
 		AsyncLog_away(true);
