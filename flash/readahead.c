@@ -28,8 +28,13 @@ static void nap(void) { svcSleepThread(1000 * 1000); }
 #define BUDGET (2u << 20)
 /* the largest file a worker reads: larger pictures are left to the game's thread */
 #define LARGEST (1u << 20)
-/* frames a file stays ready without being wanted again */
-#define KEEP_FRAMES 45
+/* frames a file stays ready without being wanted again: longer than the timeline looks ahead (SwfClip.AHEAD, 50). At 45 each picture that was asked for
+   in time was thrown away a few frames before it was shown (littleFoot's backdrops, 2027-01-01) */
+#define KEEP_FRAMES 64
+/* ... and a small one, which takes next to nothing: mostly a picture that found no room to be unpacked, so it is unpacked where it is shown, and
+   must not be read from the card there as well */
+#define KEEP_SMALL_FRAMES 900
+#define KEEP_SMALL (16u << 10)
 /* one worker: it reads a file and unpacks it (Embed_unpackFile: 7 ms of 9 for a page of a large picture, Lume) */
 #define WORKERS 1
 #if defined(PORT_FRAME_TRACE) && WORKERS != 1
@@ -159,13 +164,14 @@ static Slot *nextJob(void)
 	return best;
 }
 
-/* the budget is spent: a ready one needed later than s (or no longer wanted) makes room for it */
+/* the budget is spent: a ready one needed later than s makes room for it. Among equals the one asked for first is shown first: s waits for it
+   (what is not wanted any more goes by itself, aheadTick, aheadForget) */
 static bool makeRoom(const Slot *s)
 {
 	Slot *v = NULL;
 	for (int i = 0; i < SLOTS; i++) {
 		Slot *o = &slots[i];
-		if (o->state != READY || (o->prio <= s->prio && o->seen == frameNo)) {
+		if (o->state != READY || o->prio <= s->prio) {
 			continue;
 		}
 		if (v == NULL || o->seen < v->seen || (o->seen == v->seen && o->prio > v->prio)) {
@@ -569,7 +575,8 @@ void aheadTick(void)
 	for (int i = 0; i < SLOTS; i++) {
 		Slot *s = &slots[i];
 		s->visible = false;
-		if (s->state != FREE && frameNo - s->seen > KEEP_FRAMES) {
+		const unsigned keep = s->state == READY && s->size <= KEEP_SMALL ? KEEP_SMALL_FRAMES : KEEP_FRAMES;
+		if (s->state != FREE && frameNo - s->seen > keep) {
 			traceDiscard(s, DROP_AGE);
 			letGo(s);
 		}

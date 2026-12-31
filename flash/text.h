@@ -34,6 +34,8 @@ typedef struct NativeTextField {
 } NativeTextField;
 
 extern const char *TextField_fontRoot;
+void TextField_fontAhead(const char *name, int size); /* foresee.h: a font that a text will need, read in the background */
+void TextField_fontTick(void); /* once in a frame with time to spare: one that was read becomes a font */
 NativeTextFormat NativeTextFormat_new(const char *font, Number size, uint32_t color, const char *align);
 NativeTextField *NativeTextField_new(void);
 void NativeTextField_set_text(NativeTextField *t, const char *text);

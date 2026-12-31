@@ -971,11 +971,12 @@ extern int Flash_profDepth;
    Flash_profSitesText writes the costliest ones and clears the table (flash.c). */
 void Flash_profSite(int kind, const BitmapData *target, const BitmapData *source, uint64_t us);
 /* files of the game read (pictures, fonts): microseconds and how many, added up (the platform reads the change of a
-   slow frame: was it reading?). Flash_fileClock() before, Flash_fileDone(that) after a read */
+   slow frame: was it reading?). Flash_fileClock() before, Flash_fileDone(that, the file's name) after a read */
 extern uint64_t Flash_fileUs;
 extern uint32_t Flash_fileReads;
 uint64_t Flash_fileClock(void);
-void Flash_fileDone(uint64_t since);
+void Flash_fileDone(uint64_t since, const char *name);
+extern char Flash_slowFiles[160]; /* " name ms," for each that took 20 ms or more, until the platform empties it */
 void Flash_profSitesText(char *out, size_t n, double frames);
 /* flash/work.h: the work that is slow on the console, counted on the PC (FLASH_WORK=1, tools/speed_check.py) */
 extern bool Flash_workOn;

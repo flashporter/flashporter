@@ -2,6 +2,8 @@
 #include "../as3/as3rt.h" /* As3FieldInfo: the reflection of BitmapData below */
 #include "gpu.h"
 #include "readahead.h"
+#include "foresee.h"
+#include "text.h"
 #include "../platform/common/frame_trace.h"
 #include "filters.h"
 #include <errno.h>
@@ -2645,6 +2647,7 @@ const char *Embed_root = "assets";
 #define EMBED_CACHE_BYTES ((size_t)6u << 20)
 size_t Embed_cacheBytes = EMBED_CACHE_BYTES; /* flash.h: the platform may make it smaller */
 #define EMBED_CACHE_ONE ((size_t)256u << 10) /* larger images are not kept */
+#define EMBED_SOON_ONE ((size_t)3u << 20) /* nor read before they are shown: a sheet of Fear Less! has 2.2 MB unpacked, 80 ms (1 MB until 2027-01-01) */
 /* the width word's flags (tools/port.py): run-length coded pixels; a PALETTE image (its colours, then a byte
    a pixel: the PACKED form of flash.h, loaded so when packing is on); written by a converter that tries
    the palette */
@@ -2700,7 +2703,7 @@ uint8_t *Embed_unpackWith(uint8_t *file, size_t *size, void *work, void *(*take)
 	if (sizes[0] > *size - at - sizeof sizes) {
 		return file;
 	}
-	if (sizes[1] > ((size_t)1 << 21)) {
+	if (sizes[1] > EMBED_SOON_ONE) {
 		info->reason = UNPACK_LIMIT;
 		return file;
 	}
@@ -2942,10 +2945,16 @@ uint64_t Flash_fileClock(void)
 {
 	return as3_gc_now_us != NULL ? as3_gc_now_us() : 0;
 }
-void Flash_fileDone(uint64_t since)
+char Flash_slowFiles[160];
+void Flash_fileDone(uint64_t since, const char *name)
 {
 	if (as3_gc_now_us != NULL) {
-		Flash_fileUs += as3_gc_now_us() - since;
+		const uint64_t took = as3_gc_now_us() - since;
+		Flash_fileUs += took;
+		if (took >= 20000) {
+			const size_t at = strlen(Flash_slowFiles);
+			snprintf(Flash_slowFiles + at, sizeof Flash_slowFiles - at, " %s %u,", name, (unsigned)(took / 1000));
+		}
 	}
 	Flash_fileReads++;
 }
@@ -2962,7 +2971,7 @@ static bool embed_read_mode(const char *embedName, EmbedImage *e, uint32_t *(*pi
 	bool ok = embed_read_file(embedName, e, pixelsFor, arg, readyOnly);
 	FT_STOP(ftRead, ok ? FT_OK : FT_FAILED, hint);
 	e->reading--;
-	Flash_fileDone(t0);
+	Flash_fileDone(t0, embedName);
 	return ok;
 }
 
@@ -3166,7 +3175,7 @@ static uint32_t *embed_read_packed_mode(const char *embedName, EmbedImage *e, ui
 	FT_START(ftPacked, FT_PACKED, e->imageTag, Embed_epoch, intoBytes, 0x80000000u | (e->hintState << 1) | (into != NULL));
 	uint32_t *block = embed_read_packed_file(embedName, e, into, intoBytes, raw, readyOnly);
 	FT_STOP(ftPacked, block || (raw && *raw) ? FT_OK : FT_UNKNOWN, hint);
-	Flash_fileDone(t0);
+	Flash_fileDone(t0, embedName);
 	return block;
 }
 static uint32_t *embed_read_packed(const char *embedName, EmbedImage *e, uint32_t *into, size_t intoBytes, BitmapData **raw)
@@ -3212,7 +3221,7 @@ static uint32_t *embed_read_packed_file(const char *embedName, EmbedImage *e, ui
 		return NULL;
 	}
 	size_t bytes = squares ? squares_bytes(e->width, e->height, header[2]) : (1 + (size_t)header[2]) * sizeof(uint32_t) + n;
-	if (into == NULL && bytes > (e->soon == SOON_ASKED ? 4 * EMBED_CACHE_ONE : EMBED_CACHE_ONE)) { /* not kept: read straight into its bitmap (embed_packed) */
+	if (into == NULL && bytes > (e->soon == SOON_ASKED ? EMBED_SOON_ONE : EMBED_CACHE_ONE)) { /* not kept: read straight into its bitmap (embed_packed) */
 		e->packedBytes = bytes;
 		embed_leave(f, path);
 		return NULL;
@@ -3289,7 +3298,7 @@ static size_t soon_bytes(const EmbedImage *e)
    Validate before taking ownership. No calls into the allocator here. */
 bool Embed_accept(const char *name, void *data, size_t bytes)
 {
-	if (!data || !name || bytes < 12 || bytes > 4 * EMBED_CACHE_ONE + 12) {
+	if (!data || !name || bytes < 12 || bytes > EMBED_SOON_ONE + 12) {
 		return false;
 	}
 	uint32_t *p = data;
@@ -3303,7 +3312,7 @@ bool Embed_accept(const char *name, void *data, size_t bytes)
 		return false;
 	}
 	size_t need = squares ? squares_bytes(w, h, count) : palette ? (1 + count) * 4 + n : n * 4;
-	if (need > 4 * EMBED_CACHE_ONE || bytes != need + (squares ? 12 : 8) ||
+	if (need > EMBED_SOON_ONE || bytes != need + (squares ? 12 : 8) ||
 		(squares && (p[3] != (PACKED_SQUARES | count) || p[4] != w || p[5] != h))) {
 		return false;
 	}
@@ -3351,7 +3360,7 @@ static uint32_t *pixels_soon(EmbedImage *e, void *arg)
 {
 	(void)arg;
 	size_t bytes = (size_t)e->width * e->height * sizeof(uint32_t);
-	return e->pixels = bytes <= 4 * EMBED_CACHE_ONE ? malloc(bytes) : NULL;
+	return e->pixels = bytes <= EMBED_SOON_ONE ? malloc(bytes) : NULL;
 }
 
 /* place i of the list goes (its block too, if it was not taken) */
@@ -3452,6 +3461,7 @@ static BitmapData *embed_packed(const char *embedName, EmbedImage *e)
 
 BitmapData *Embed_bitmapData(const char *embedName)
 {
+	Foresee_picture(embedName);
 	/* "/assets/gfx/bunny.png" -> <root>/assets/gfx/bunny.png.argb */
 	EmbedImage *e = embed_entry(embedName);
 	if (e == NULL || e->missing) {
@@ -3838,6 +3848,7 @@ static uint32_t *pixels_idle(EmbedImage *e, void *arg)
 
 bool Embed_readAhead(void)
 {
+	TextField_fontTick();
 	if (soonCount > 0 && soon_read(false)) {
 		/* Several small files can be ready together at a scene cut.
 		   Drain a bounded batch without starting extra synchronous reads. */
@@ -6138,6 +6149,13 @@ Rectangle BitmapData_getColorBoundsRect(const BitmapData *self, uint32_t mask, u
 	if (self == NULL || self->width <= 0 || self->height <= 0) {
 		return Rectangle_new(0, 0, 0, 0);
 	}
+	FT_START(trace, FT_COLOUR_BOUNDS, self->serial, self->gen, 0, 0);
+	const bool ink = mask == 0xFF000000u && color == 0 && !findColor && self->transparent; /* where is anything at all? */
+	Rectangle known;
+	if (ink && Gpu_inkBounds(self, &known)) {
+		FT_STOP(trace, FT_OK, 0);
+		return known;
+	}
 	BITMAP_SETTLE(self);
 	BITMAP_READ(self);
 	const BoundsAsk ask = {self->transparent ? 0 : 0xFF000000u, mask, color, findColor};
@@ -6147,6 +6165,10 @@ Rectangle BitmapData_getColorBoundsRect(const BitmapData *self, uint32_t mask, u
 		top++;
 	}
 	if (top == self->height) {
+		FT_STOP(trace, FT_OK, 0);
+		if (ink) {
+			Gpu_inkRead(self, Rectangle_new(0, 0, 0, 0));
+		}
 		return Rectangle_new(0, 0, 0, 0);
 	}
 	int32_t right = bounds_last(&ask, self->pixels + (size_t)top * (size_t)w, left, w);
@@ -6158,8 +6180,12 @@ Rectangle BitmapData_getColorBoundsRect(const BitmapData *self, uint32_t mask, u
 		left = bounds_first(&ask, row, 0, left);
 		right = bounds_last(&ask, row, right + 1, w);
 	}
+	FT_STOP(trace, FT_OK, 0);
 	if (right == 0 && bottom == 0) {
 		return Rectangle_new(0, 0, 0, 0); /* the one pixel at the origin alone: Flash gives nothing (Flash Player 32) */
+	}
+	if (ink) {
+		Gpu_inkRead(self, Rectangle_new(left, top, right - left + 1, bottom - top + 1));
 	}
 	return Rectangle_new(left, top, right - left + 1, bottom - top + 1);
 }
