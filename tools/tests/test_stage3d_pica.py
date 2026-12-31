@@ -25,7 +25,7 @@ class Stage3dPicaRegressions(unittest.TestCase):
         """Replacing large procedural VBOs (e.g. FractalTree regenerate) must evict stale
         linear buffers instead of failing linearAlloc and falling back to CPU software draw."""
         vbo = fn_body("s3d_get_vbo_entry")
-        ibo = fn_body("s3d_get_ibo")
+        ibo = fn_body("s3d_find_ibo")
         self.assertIn("s3d_linear_alloc_buf(bytes)", vbo)
         self.assertIn("s3d_linear_alloc_buf(bytes)", ibo)
 
