@@ -1,11 +1,13 @@
 # as2c: ActionScript 3 -> C translator
 
 It writes C (`As3Class`, `SUPER()`, `Class_method(self, ...)`, virtual calls through `GameVT`)
-plus the dynamic parts of AS3 through the runtime `as3/as3rt.h` (`Any`, `As3List`, `As3Dict`,
-`As3Xml`, `dyn_get`...). Every class the document class reaches is translated, the game's own
-Flixel included (any version) when the game has one; `flash.*` is the AS3 library in `lib/` plus the C
-in `flash/`. Used by every game of `games.txt`, with Flixel or without it (docs/PORTING_GUIDE.md,
-docs/AS2C_GENERAL_PLAN.md).
+plus the dynamic parts of ActionScript 3 through the runtime `as3/as3rt.h` (`Any`, `As3List`, `As3Dict`,
+`As3Xml`, `dyn_get`...). Every class the document class reaches is translated, with the framework the
+game brings (Flixel of any version, Away3D, another library or none); `flash.*` is the AS3 library in
+`lib/` plus the C in `flash/`. How a game is ported: docs/PORTING_GUIDE.md.
+
+An ActionScript 1 or 2 movie is not translated from source: `tools/avm1` compiles its actions, with this
+tool's C writer, and `as3/avm1.c` plays them. Its document class and `flash.*` are translated here.
 
 ## The one rule
 
@@ -160,7 +162,7 @@ from port.json and writes `generated/game/gen`; `generated/game/gen/gen_report.t
 classes not linked, names no source defines and run-time class lookups. By hand:
 
 ```
-python tools/as2c/as2c.py --src <AS3 root> --library <an AS3 library, e.g. the game's own org/flixel> --out <folder> \
+python tools/as2c/as2c.py --src <AS3 root> --library <an AS3 library of the game, e.g. org/flixel or away3d> --out <folder> \
     [--roots <document class> ...] [--only <class> ...] [--skip <regex of files not to translate> ...] [--strict]
 ```
 
@@ -379,8 +381,7 @@ a Flixel Keyboard can both be used. What is there, roughly:
   the frame.
 * `dyn_get` on an untyped value finds the member by name; each call site remembers the last class
   and slot (`As3DynSite`), so a loop over objects of one class is fast, mixed classes are slower.
-* `with` and getters that are overridden as fields are not supported; they are reported as
-  `AS2C_TODO`. Function expressions and local functions are closures (emit.py setup_env /
+* What the translator cannot do is reported as `AS2C_TODO` (`gen_report.txt`). Function expressions and local functions are closures (emit.py setup_env /
   emit_nested, test T_Closures); `this` inside one is the thisArg of `call` / `apply`
   (as3_take_this), undefined on a plain call, as in AVM2; names without `this.` still find the
   method's object. `arguments` counts the values actually passed in the method and tested
@@ -390,8 +391,9 @@ a Flixel Keyboard can both be used. What is there, roughly:
 * Strings are UTF-8 inside; positions count UTF-16 units as AS3 does (a character outside the
   Basic Multilingual Plane is two, T_Utf16).
 * ADAPTATIONs of the library (Flash cannot be matched there): the clip of a rotated mask is its
-  bounding box; MovieClip frame scripts of a loaded SWF do not run; Pixel Bender shaders keep the
-  picture; JPEG / GIF through Loader give an empty MovieClip; AMF3 externalizable objects and Date
-  are not written; on the 3DS GPU, hardlight = overlay and difference = d - s are approximations.
+  bounding box; a SWF through Loader plays only when port.json names it (`embedded`, `movies`: it is
+  translated with the game); a Pixel Bender shader runs as a program (ShaderJob, flash/pbj.c), not as a
+  blend mode; a Date in AMF is its time in milliseconds; on the 3DS GPU subtract and difference are exact
+  only on an opaque place.
 * A class reached only by a name built at run time ("Lev" + "el1") is left out, as mxmlc does;
   `gen_report.txt` lists such lookups and port.json `"translated": {"keep": [...]}` adds it.

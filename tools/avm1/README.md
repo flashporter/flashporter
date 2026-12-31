@@ -25,23 +25,22 @@ nothing about the VM's support for a particular opcode, display object or API.
 
 Each timeline has a 1-based frame number and a sorted array of placements. Positive character IDs
 place an instance, zero removes it and -1 updates an existing depth. Moves keep the instance's state.
-The bridge represents the matrix as position, scales and rotation. Independent skew is lost.
+The matrix of a place is kept whole, skew included, until a script writes a scale or a rotation.
 The VM finds the first record of a frame by binary search. Frame scripts, initializers, button scripts
 and clip events share identical byte arrays. The event flags, key and instance scope remain separate.
 
-The reader skips the eight SWF filter formats to find the fields that follow them. Filters themselves
-are not rendered. A clip action record includes the key byte in its length for KeyPress. A DefineButton2
+A script's filters (`clip.filters`, `flash.filters.*`) are the display object's own (`as3/avm1_flash.inc`). A clip action record includes the key byte in its length for KeyPress. A DefineButton2
 action offset starts at the offset field itself.
 
 The VM dispatches Load, EnterFrame and mouse press and release actions. Button conditions
 and named mouse handlers also use the AS3 listener bridge. Frame jumps can use frame numbers,
 labels or stack values. The interpreter rebuilds placements across skipped frames without
-executing each skipped frame script. Clip paths, scope chains and event handling remain partial.
+executing each skipped frame script.
 GetURL and GetURL2 pass FSCommand through to the host and leave external URLs closed.
 
-## Experimental player
+## The player
 
-Set `avm1.player` to true, and point both `avm1.source` and `timeline` at the same local SWF.
+`python tools/swf2game.py movie.swf ../<name>` writes a game folder with all of this. By hand: set `avm1.player` to true, and point both `avm1.source` and `timeline` at the same local SWF.
 Use a translated Sprite document with the original dimensions and frame rate. The document
 exposes picture(id:int) through SwfTimeline.create(id)
 so that the interpreter can own playback and reuse the display library. See the adjacent
@@ -52,8 +51,9 @@ The optional `avm1.compact` flag defaults to false. It disables supersampling fo
 and exports large pictures as 256-pixel pages. The exporter limits exceptionally
 large shapes to 3,072 pixels per side and approximately two million pixels in total.
 Static text uses its own rendering path. Regenerate assets after
-changing the flag. Expect visual differences at high magnification. Missing morphs, audio,
-incomplete AS2 APIs and resource limits can still prevent a title from running.
+changing the flag. Expect visual differences at high magnification. An AS2 API that is not there yet and
+the console's 64 MB can still keep a title from running: `python tools/port.py --game ../<name> faults` names
+both from the code alone.
 
 ## Rules worth knowing
 
@@ -100,7 +100,8 @@ changing the target clip, object construction, key enumeration and host commands
 
 ## Compiled actions
 
-The regular player generation step passes `--native` to avm1c. It selects
+The regular player generation step passes `--native` to avm1c. Functions, frame scripts and handlers
+are compiled whole; what cannot be compiled whole stays with the interpreter, which uses
 up to 255 frequently repeated action sequences per movie. AS2C emits C
 temporaries and shares dynamic addition and equality with AS3. Property and
 variable resolution still use AVM1 scope and prototype rules. Each original

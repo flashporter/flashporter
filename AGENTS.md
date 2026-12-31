@@ -11,14 +11,20 @@ a game or frame number. This note grants no permission to resume a stopped task 
 
 ## 1. What this is
 
-**FlashPorter** (folder `flashporter`) puts Flash (ActionScript 3) games on the Nintendo 3DS. It does not rewrite a
-game by hand: the translator `as2c` (`tools/as2c`) turns the game's own ActionScript, with its own Flixel when it has one, into C, line
-by line. That C runs on a runtime: `as3/` (the language), `flash/` + `tools/as2c/lib` + `tools/as2c/lib_native` (the
-Flash API), `platform/` (the PC runner and the 3DS).
+**FlashPorter** (folder `flashporter`) puts Flash games on the Nintendo 3DS. It does not rewrite a game by hand:
+- ActionScript 3: the translator `as2c` (`tools/as2c`) turns the game's own code, with the framework it brings (Flixel,
+  Away3D, another library or none), into C, line by line.
+- ActionScript 1 and 2: `tools/avm1` compiles the SWF's own actions to C; the player `as3/avm1.c` runs them.
+- A game built on the Flash timeline, in any ActionScript: `tools/swftimeline` carries its clips, buttons and sounds over.
+- Stage3D (Away3D) is drawn by the 3DS's GPU (`platform/3ds/stage3d_pica.inc`). Starling is put off until the user asks.
+
+That C runs on a runtime: `as3/` (the language), `flash/` + `tools/as2c/lib` + `tools/as2c/lib_native` (the
+Flash API), `platform/` (the PC runner, the 3DS and the web).
 
 Each game is a folder next to this one (`../<name>`, for example `../anodyne`), and a git repository of its own.
 
-More detail: `docs/PORTING_GUIDE.md` (how to port, section by section) and `docs/AS2C_GENERAL_PLAN.md` (history).
+More detail: `docs/PORTING_GUIDE.md` (how to port, section by section), `audit/OPEN_WORK.md` (what is open);
+`docs/AS2C_GENERAL_PLAN.md` is history only.
 Read the guide section your task needs before you start it.
 
 ## 2. Where you may write: the one table to remember
@@ -222,6 +228,10 @@ A check you did not do is a check you must not claim. Go from cheap to expensive
      `build/translated/3ds/<name>-devloop.3dsx` (NEVER touching `release/<name>.3dsx`), sends it to
      `/3ds/<name>-devloop.3dsx`, runs it, auto-exits after `freeze N` back to `/3ds/devloop.3dsx`, and fetches
      `runtime.log`, `stderr.txt`, `screen_top.bmp`, `screen_bottom.bmp` (plus `crash.txt` + `addr2line` on crash).
+     The test build has its own folder `/3ds/<name>-devloop/`: the player's saves and logs stay as they are.
+     Writes to the card can get slow (measured: 1 KB in 7.7 s; the cause is unknown), also inside the game (`SLOW CARD` in
+     runtime.log): the upload stops by itself then. Do not call a stall of such a run the game's. Games over 100 MB (Anodyne,
+     SM63) stay out of runs of many games: alone, for a question only the console answers (the user, 2026-12-31).
   3. Watchdog (`platform/3ds/devloop_watchdog.h`): if a `-DDEVLOOP` test build freezes or crashes, it writes
      `/3ds/devloop.froze` + `crash.txt` and restarts the console. If `play` reports `FROZE`/`CRASHED` or times out,
      do NOT blindly retry — ask the user to reopen Dev Loop, fetch `/3ds/devloop.froze` and `runtime.log`/`crash.txt`,

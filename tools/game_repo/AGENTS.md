@@ -2,8 +2,8 @@
 
 <!-- written by FlashPorter (tools/game_repo/AGENTS.md); the next sync writes it again: change it there -->
 
-This is **@TITLE@** for the Nintendo 3DS, translated line by line from its Flash (ActionScript 3) source by
-FlashPorter. The engine and the translator live in the `flashporter` folder next to this one (`../flashporter`).
+This is **@TITLE@** for the Nintendo 3DS, made from the Flash game's own code by
+FlashPorter (ActionScript 3 translated line by line, ActionScript 1/2 compiled from the SWF). The engine and the translator live in the `flashporter` folder next to this one (`../flashporter`).
 Read `../flashporter/AGENTS.md` before you change anything: its rules apply here too.
 
 ## Where you may write in this folder

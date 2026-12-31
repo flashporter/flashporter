@@ -1,14 +1,19 @@
-# Porting a Flash (ActionScript 3) game to the Nintendo 3DS with FlashPorter
+# Porting a Flash game to the Nintendo 3DS with FlashPorter
 
 Read this file from top to bottom before you touch anything. Follow the steps in order.
 
-The method is **translation, not rewriting**: the game's untouched ActionScript is translated line by
-line TOGETHER WITH ITS OWN FRAMEWORK into C by `tools/as2c`: its own Flixel (1.x, 2.35, 2.55 or a changed
-copy) or none. Most steps below name Flixel because most games use it; section 2 says what differs for a game
-without Flixel and for one built on the SWF's timeline.
+The method is **translation, not rewriting**. What a game is made of decides the way:
+
+| The game | The way | More |
+|---|---|---|
+| ActionScript 3 | `tools/as2c` translates its untouched code line by line into C, TOGETHER WITH THE FRAMEWORK IT BRINGS: Flixel (any version, also a changed copy), Away3D, another library, or none | section 2 |
+| ActionScript 1 or 2 | the SWF's own actions are compiled to C and played by the AVM1 player (`as3/avm1.c`); there is no source to translate | section 2, [tools/avm1/README.md](../tools/avm1/README.md) |
+| Built on the Flash timeline, in any ActionScript | the SWF's sprites, buttons, texts and sounds are carried over as well (`"timeline"`) | section 2, [tools/swftimeline/README.md](../tools/swftimeline/README.md) |
+| Stage3D (Away3D) | the code as above; its AGAL programs and textures go to the 3DS's GPU | [audit/plans/STAGE3D.md](../audit/plans/STAGE3D.md) |
+
 `flash.*` (the Flash Player API) comes from `tools/as2c/lib` (AS3) and `flash/` (C). No game code is
 written by hand: a wrong result is fixed in the translator, the runtime or the Flash layer, for every
-game at once.
+game at once. Where a step below names Flixel (`FlxG`, a Flixel button), it is about games that use it.
 
 **Contents:** [1. The folders](#1-the-folders) · [2. A new game](#2-a-new-game) ·
 [3. Controls and screens](#3-controls-and-screens) ·
@@ -32,22 +37,24 @@ game at once.
 
 ```
 flashporter/           THE TRANSLATOR AND ITS RUNTIME. The only place where engine files are edited.
-  tools/as2c/          the ActionScript -> C translator (README.md there), its tests (tests/)
+  tools/as2c/          the ActionScript 3 -> C translator (README.md there), its tests (tests/)
+  tools/avm1/          the reader and compiler of ActionScript 1/2 movies; tools/swftimeline/ carries a timeline over
   tools/as2c/lib/      flash.* written in AS3 (display list, events, text, sound, filters)
   tools/as2c/lib_native/  AS3 declarations of C functions that the library calls
   tools/flixel_src/    the official Flixel 2.55, for games written against it without a copy of their own
-  as3/                 the AS3 language runtime (Array, String, Object, XML, the memory collector)
+  as3/                 the language runtime (Array, String, Object, XML, the memory collector) and the AS1/AS2 player (avm1.c)
   flash/               flash.* in C (BitmapData, Matrix, text, sound) + the GPU display list
   platform/flash/      the Flash Player's part: stage, input, frames (flash_port.c), PC and 3DS main
-  platform/3ds/        the 3DS player of the display list (gpu.c), sound (media.c)
+  platform/3ds/        the 3DS player of the display list (gpu.c) and of Stage3D (stage3d_pica.inc), sound (media.c)
   platform/host/       the PC runner's sound, profiler and stack roots
-  tools/               port.py (one game), all_games.py (every game), Azahar helpers
-  docs/                this guide, the plan (AS2C_GENERAL_PLAN.md)
-  audit/               dated audit records and their evidence
+  tools/               port.py (one game), all_games.py (every game), swf2game.py (a new game), Azahar and Dev Loop helpers
+  docs/                this guide, frame traces (FRAME_TRACE.md), architecture goals, history (AS2C_GENERAL_PLAN.md)
+  audit/               open work, trials and plans (in Turkish)
 
 <game>/                ONE GAME, next to flashporter, and a repository of its own (section 5.2).
-  original/            the original .as files and assets (never edit)
-  original_swf/        the published SWF decompiled again (FFDec), when there is one: scripts/ is what gets translated
+  original/            the original .as files and assets, or the published SWF (never edit)
+  original_swf/        the published AS3 SWF decompiled, when there is one: scripts/ is what gets translated
+  src/                 AS1/AS2 games: the small document class around the player (Movie.as)
   port.json            name, title, settings (section 2); what belongs to one console is in its section ("3ds")
   port/                functions replaced by hand: common/, 3ds/, pc/ (section 7.1)
   home/3ds/            the icon and the banner of the HOME menu and their art.json (section 5.0)
@@ -61,8 +68,8 @@ flashporter/           THE TRANSLATOR AND ITS RUNTIME. The only place where engi
 ```
 
 The translated program is the game's main and only version since 2026-12-05. The hand ports of 22 games (`game/`, their
-engine copies, their last .3dsx) were taken out of the folders then; they are in `../_native_backup/`. The folders were
-renamed the same day: `<name>` became `<name>`, because another console can follow (a Wii port gets `port/wii`,
+engine copies, their last .3dsx) were taken out of the folders then; they are in `../_native_backup/`. The folders lost
+their `-3ds` ending, because another console can follow (a Wii port gets `port/wii`,
 `home/wii`, a "wii" section in port.json and a `platform/wii` here). Kingdom's hand port followed the same day
 (`../_native_backup/kingdom_hand_2026-12-05.zip`): no game folder holds a hand port any more. What is left of them is
 data: the approved pictures in `tests/golden` (section 4); controls and the top-screen window are in port.json.
@@ -71,7 +78,7 @@ data: the approved pictures in `tests/golden` (section 4); controls and the top-
 
 ## 2. A new game
 
-When all there is is one published SWF, `python tools/swf2game.py THE.swf ../<name>` writes the folder: the SWF in
+When all there is is one published SWF (or a Flashpoint zip), `python tools/swf2game.py THE.swf ../<name>` writes the folder: the SWF in
 `original/`, and a `port.json` for its kind. An AS3 movie has its code exported with `tools/as3export` into
 `original_swf/scripts`; an AS1/AS2 movie is played by the AVM1 player from a small document class (`src/Movie.as`)
 that holds the stage of the SWF. `port.py gen`, `assets`, `host` and `run` then build and run it as below. The
@@ -81,15 +88,15 @@ section).
 1. Make the folder `../<name>` with the original in `original/` (sources and assets) and, when the
    published SWF differs from the sources, the SWF decompiled with FFDec into `original_swf/`
    (mistake 8): `ffdec-cli -exportembed -export script ../<name>/original_swf <the.swf>` writes `scripts/` and
-   `scripts/_assets/`. Our own `tools/as3export` is for reading a SWF's code, not for this: its text does not translate
-   yet (AGENTS.md section 8.1).
+   `scripts/_assets/`. Our own `tools/as3export`, which `swf2game.py` uses, writes the same layout and translated as well on
+   six games; a game that already has FFDec's text keeps it (AGENTS.md section 8.1).
 2. Write `port.json`:
 
 ```json
 {
   "name": "mygame",
   "title": "My Game",
-  "description": "My Game (Flixel) for Nintendo 3DS",
+  "description": "My Game for Nintendo 3DS",
   "author": "...",
   "original_repo": "author/mygame",
   "asset_root": "original/src",
@@ -163,14 +170,21 @@ translate), every class left out and every run-time class lookup. 0 TODOs is the
 
 **A game without Flixel** (plain `flash.*`, for example `../nayasquest`) works the same way, with these differences:
 
-4. `port.json` has no `hooks`. The keys come from the key codes the game's code reads (`port.py controls`).
-5. Only SWF: put it in `original/`, decompile it into `original_swf/`, and set `"asset_root": "original_swf/scripts"`.
-   An `[Embed]` of a symbol in a game's sources is still an empty MovieClip: check that before porting such a game.
-7. A game built on the SWF's timeline (levels, buttons and named instances placed in the Flash editor; for example
-   `../microputt`): add `"timeline": "original/<game>.swf"` to port.json. `assets` then writes `assets/_swf/`
-   (`tools/swftimeline`, its README says what is carried over) and `gen` the class table `SwfSymbols`. Shapes are
-   pictures there: they blur when scaled far beyond their placed size. A game whose pointer acts on a click usually
-   wants `"3ds": {"touch": {"click_on_release": ["*"]}}`: drag to aim, lift to click.
+* `port.json` has no `hooks`. The keys come from the key codes the game's code reads (`port.py controls`).
+* Only SWF: put it in `original/`, decompile it into `original_swf/`, and set `"asset_root": "original_swf/scripts"`.
+* A game built on the SWF's timeline (levels, buttons and named instances placed in the Flash editor; for example
+  `../microputt`): add `"timeline": "original/<game>.swf"` to port.json. `assets` then writes `assets/_swf/`
+  (`tools/swftimeline`, its README says what is carried over) and `gen` the class table `SwfSymbols`. Shapes are
+  pictures there: they blur when scaled far beyond their placed size. A game whose pointer acts on a click usually
+  wants `"3ds": {"touch": {"click_on_release": ["*"]}}`: drag to aim, lift to click.
+
+**An ActionScript 1 or 2 game** (for example `../sm63`): `swf2game.py` writes all of it. `port.json` has
+`"avm1": {"player": true, "source": "original/<game>.swf"}` and the same file as `"timeline"`. `gen` compiles the actions,
+`tools/avm1/README.md` says how to look into a running movie. The hooks of section 7.2 work for it too (`PortHooks_movieDepth`).
+
+**An Away3D game** (the `../away3d*` demos): nothing special in `port.json` but its libraries (`"libraries"`). What the 3DS's GPU
+cannot do as the PC does, and which demos are slow or run out of 64 MB, is in the Stage3D plan and in OPEN_WORK.
+
 6. Make it part of the set: add the folder name to `games.txt`, write `home/3ds/art.json` from the game's own art, then
    `port.py icon` and `port.py sync`. Creating its GitHub repository is the user's job; ask whether the game's rights allow
    publishing it.
@@ -403,7 +417,7 @@ python tools/plays.py --game ../mygame keep 12 death_loop      -> tests/plays/de
 ```
 
 `replay` says whether each problem happened again, and whether the game went the same way: once a second the recording
-has a number for the state (the random numbers taken, Flixel's state class), and the first frame where it differs is
+has a number for the state (the random numbers taken, in a Flixel game its state class), and the first frame where it differs is
 told. A build with other game code may go another way; the PC does not have the console's memory, sound or GPU, so a
 problem of those may need `--azahar` or the console. `check` plays everything in `tests/plays` again: no crash and no
 error nobody caught (`# expect-uncaught <text>` in its play.txt names one that Flash throws too).
@@ -419,7 +433,7 @@ Never close an Azahar window that you did not start.
 python tools/all_games.py check build deploy
 ```
 
-does the same for every game next to flashporter (a folder with port.json and a Flixel game's ActionScript).
+does the same for every game next to flashporter (those of `games.txt`).
 Run it after every change here: every game must pass.
 
 Four games at a time (`--jobs N`), the biggest first: 8 minutes for 23 games after an engine change (2026-12-04; one after the

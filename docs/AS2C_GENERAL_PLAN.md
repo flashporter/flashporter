@@ -1,22 +1,30 @@
-# as2c for any ActionScript 3: plan, state and history
+# FlashPorter: history
 
-Goal (2026-11-19): as2c translates **any AS3 code, Flixel included**; only `flash.*` (the Flash
-Player API) is native C or the AS3 library in tools/as2c/lib. A game's own (changed) Flixel is
-translated as it is, so there is no game-specific code and no Flixel version is special. How to use
-it: docs/PORTING_GUIDE.md and tools/as2c/README.md.
+This is a HISTORY: what was done and found, by date, from 2026-11-19 to 2026-11-27. For today:
 
-The repository (FlashPorter, first named as2c) was split out of flixel-3ds on 2026-11-27 (last
-section of the history). The history before
-that describes the shared folder, where the same tool also had a "native" mode onto a hand-written C
-Flixel (flixel/, game/port.c, sync-engine, FlixelExt...): none of that is in FlashPorter.
+| You want | Read |
+|---|---|
+| what FlashPorter is and which games it plays | [README](../README.md) |
+| how to port a game | [PORTING_GUIDE.md](PORTING_GUIDE.md) |
+| what is open | [audit/OPEN_WORK.md](../audit/OPEN_WORK.md) |
+| what was tried, kept or taken back | [audit/DENENENLER.md](../audit/DENENENLER.md): read it before you propose a memory or speed change |
+| where the architecture goes | [MIMARI_HEDEFLER.md](MIMARI_HEDEFLER.md) |
 
-**Current priority (2026-11-25):** make the existing translated AS3 ports work correctly and
-run smoothly on 3DS. Wii and general converter extensions are deferred. AS2/AVM1 was deferred then;
-since then an AS2-only SWF runs on the interpreter in `as3/avm1.c` (port.json `"avm1"`, `tools/avm1`), and
-what it does not cover yet is in tools/avm1/README.md. Games without Flixel (plain `flash.*`) and games
-built on the SWF's timeline are ported as well (PORTING_GUIDE.md section 2).
+The goal of 2026-11-19 was that as2c translates **any ActionScript 3 code, its framework included**, with only `flash.*` (the
+Flash Player API) as native C or as the AS3 library in tools/as2c/lib: no game-specific code, no special Flixel version. That
+is how it works now. What came after these pages:
 
-## State (2026-11-23)
+* games without Flixel and games built on the SWF's timeline (Naya's Quest, Microputt, Big Pixel Racing, Grow Cube);
+* ActionScript 1 and 2: their actions compiled to C, a player in `as3/avm1.c` (Super Mario 63, Flashpoint games);
+* Stage3D on the 3DS's GPU: 28 Away3D demos ([plan](../audit/plans/STAGE3D.md)); Starling is put off;
+* a new game from one SWF or zip (`tools/swf2game.py`), with a scan for what will be slow or missing;
+* a web build, 3D depth, languages, recorded plays, runs on a real 3DS over Wi-Fi (Dev Loop).
+
+FlashPorter (first named as2c) was split out of flixel-3ds on 2026-11-27 (last section). The pages before that describe the
+shared folder, where the same tool also had a "native" mode onto a hand-written C Flixel (flixel/, game/port.c, sync-engine,
+FlixelExt...): none of that is in FlashPorter.
+
+## How it stood on 2026-11-23
 
 * All 23 Flixel games of the folder (Flixel 1.x, 1.37, 2.35, 2.55, the flixel.org demos with the
   official 2.55 in tools/flixel_src) are translated with their own Flixel: 0 AS2C_TODO, no hand
@@ -38,10 +46,7 @@ built on the SWF's timeline are ported as well (PORTING_GUIDE.md section 2).
   [porting guide](PORTING_GUIDE.md) (mistakes 6, 9, 13). This verification record does not include a
   translated-game gameplay and performance run on real hardware.
 
-## Open (the engine's list of 2026-11-23; the history below keeps what was open at each date)
-
-The current list of all open work is [audit/OPEN_WORK.md](../audit/OPEN_WORK.md); what was tried and taken back is in
-[audit/DENENENLER.md](../audit/DENENENLER.md): read it before you propose a memory or speed change.
+## What was open on 2026-11-23 (not today's list: that is audit/OPEN_WORK.md)
 
 Memory
 1. Headerless small blocks: the 8-byte header of ~600 000-1 000 000 small blocks (~3-5 MB on the
@@ -123,7 +128,7 @@ by line.
 # History (oldest first)
 
 Each section is what was done and found on its date. "Next" and "open" lines inside it are what
-was open THEN; the current list is "Open" above.
+was open THEN; the current list is audit/OPEN_WORK.md.
 
 ## The start (2026-11-19)
 

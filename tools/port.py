@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FlashPorter: a Flash game translated with its own Flixel (any version) to the 3DS. Run it in the flashporter folder,
+"""FlashPorter: a Flash game's own code, with the framework it brings, on the 3DS. Run it in the flashporter folder,
 for a game folder next to it (its ActionScript, assets and port.json):
 
   python tools/port.py --game ../<name> inspect-swf  audit an AVM1 source without generating a game
@@ -1037,7 +1037,7 @@ def swf_document(src):
     return None
 
 
-TR_GAME_H = """/* written by tools/port.py: a game translated with its own Flixel */
+TR_GAME_H = """/* written by tools/port.py: a translated game */
 #ifndef GAME_H
 #define GAME_H
 #include "as3/as3rt.h"
@@ -1576,7 +1576,7 @@ def cmd_lang_scan(_a):
 
 
 def cmd_gen(_a):
-    """translated mode: the game and its own Flixel -> generated/game/gen (as2c)"""
+    """the game and the framework it brings -> generated/game/gen (as2c)"""
     src, libraries = tr_sources()
     gen = TR / "game/gen"
     gen.mkdir(parents=True, exist_ok=True)
@@ -3024,7 +3024,7 @@ def cmd_build(_a):
     Image.open(icon_src).convert("RGB").resize((48, 48), Image.NEAREST).save(icon)
     Image.open(icon).resize((24, 24), Image.BOX).save(work / "icon24.png")
     smdh = work / f"{NAME}.smdh"
-    run([exe(s / "tools/bin/smdhtool"), "--create", TITLE, CFG.get("description", "Flixel game for Nintendo 3DS"),
+    run([exe(s / "tools/bin/smdhtool"), "--create", TITLE, CFG.get("description", "Flash game for Nintendo 3DS"),
          CFG.get("author", "as2c"), icon, smdh, work / "icon24.png"])
     out = ROOT / "release" / f"{NAME}.3dsx"
     out.parent.mkdir(exist_ok=True)
