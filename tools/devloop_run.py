@@ -32,8 +32,14 @@ import devloop  # noqa: E402
 import port  # noqa: E402
 
 
+def test_data_root():
+    """the test build's own folder on the card: a run neither reads nor writes the player's saves, and its first step, the removal
+    of an older run's files, does not take the player's runtime.log (it was the game's own folder, 2026-12-30)"""
+    return port.DATA_ROOT.rstrip("/") + "-devloop"
+
+
 def card_data_root():
-    root = port.DATA_ROOT
+    root = test_data_root()
     if root.startswith("sdmc:"):
         root = root[5:]
     if not root.startswith("/3ds/"):
@@ -60,7 +66,7 @@ def build_devloop(watchdog_sec=60, rebuild=False):
     flags = list(port.CONSOLE_ARCH) + [
         "-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation", "-Wno-override-init",
         "-ffunction-sections", "-fdata-sections", "-D__3DS__", "-std=gnu11", "-fwrapv",
-        f'-DPORT_DATA_ROOT="{port.DATA_ROOT}"',
+        f'-DPORT_DATA_ROOT="{test_data_root()}"',
         "-DDEVLOOP", f"-DDEVLOOP_WATCHDOG_SEC={int(watchdog_sec)}",
         f"-I{port.ENG / 'vendor'}",
         *["-I%s" % d for d in port.include_roots()],
@@ -104,6 +110,9 @@ def build_devloop(watchdog_sec=60, rebuild=False):
     port.run([port.exe(s / "tools/bin/3dsxtool"), elf, out, f"--smdh={smdh}", f"--romfs={port.ROMFS}"])
     print("BUILT DEVLOOP %s (%.1f KB)" % (out, out.stat().st_size / 1024))
     return out, elf
+
+
+TRACES = ("frame_trace.bin", "frame_worker.bin")  # a build with -DPORT_FRAME_TRACE (docs/FRAME_TRACE.md)
 
 
 def try_rm(card_path):
@@ -170,7 +179,7 @@ def main():
     remote_3dsx = f"/3ds/{port.NAME}-devloop.3dsx"
 
     # Remove stale artifacts so we never misread an older run's files
-    for fname in ("runtime.log", "stderr.txt", "crash.txt", "screen_top.bmp", "screen_top_right.bmp", "screen_bottom.bmp", "census.txt"):
+    for fname in ("runtime.log", "stderr.txt", "crash.txt", "screen_top.bmp", "screen_top_right.bmp", "screen_bottom.bmp", "census.txt", *TRACES):
         try_rm(f"{card_data}/{fname}")
 
     tmp_script = None
@@ -202,7 +211,7 @@ def main():
     rc = 1
     try:
         rc = devloop.play(str(out_3dsx), remote_3dsx, puts, gets, a.wait)
-        for opt in ("crash.txt", "screen_top_right.bmp", "census.txt"):
+        for opt in ("crash.txt", "screen_top_right.bmp", "census.txt", *TRACES):
             try_get(f"{card_data}/{opt}", str(out_dir / opt))
     finally:
         if tmp_script is not None:

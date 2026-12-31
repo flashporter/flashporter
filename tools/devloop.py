@@ -55,13 +55,39 @@ def setting(name):
         raise Refused('not paired yet: devloop.py pair <address> <code>') from None
 
 
+PIECE = 1 << 16
+
+
+def crawls(rates):
+    """the speeds of an upload, one for each ten seconds or so: it was fast, and has been under an eighth of that for a minute.
+    Seen on a real 3DS (2026-12-31): a 169 MB game went out for 34 minutes; with it on the card 2 MB took 59.9 s to write, with
+    it removed 2.7 s, and 1.9 s to read both times. Why is unknown: the card had 10 GB free"""
+    return len(rates) > 6 and max(rates[-6:]) < max(rates) / 8
+
+
 def ask(cmd, path='', data=b'', timeout=30, host=None, key=None):
     host = host or os.environ.get('DEVLOOP_HOST') or setting('host').decode()
     key, p = key or setting('key'), path.encode()
     with socket.create_connection((host, PORT), timeout=5) as s:
         s.settimeout(timeout)
         s.sendall(key.ljust(32, b'\0') + cmd.encode() + bytes(3) + struct.pack('<II', len(p), len(data)) + p)
-        s.sendall(data)
+        t = since = time.time()
+        told, sent, rates = 0, 0, []
+        for at in range(0, len(data), PIECE):  # in pieces: a stop shows after one timeout, not after the whole file's
+            s.settimeout(min(timeout, 120))
+            s.sendall(data[at:at + PIECE])
+            done = min(at + PIECE, len(data))
+            now = time.time()
+            if len(data) > 256 * PIECE and (done * 10 // len(data) > told or now - since >= 10):
+                told = done * 10 // len(data)
+                print(f'  {done * 100 // len(data)} % of {len(data) >> 20} MB, {done / 1024 / max(now - t, .001):.0f} KB/s; '
+                      f'the last {now - since:.0f} s {(done - sent) / 1024 / max(now - since, .001):.0f} KB/s', flush=True)
+                rates.append((done - sent) / max(now - since, .001))
+                since, sent = now, done
+                if crawls(rates):
+                    raise Refused(f'{path}: stopped at {done * 100 // len(data)} %: the card takes {rates[-1] / 1024:.0f} KB/s, '
+                                  f'it took {max(rates) / 1024:.0f}. Time a small file with put before anything is measured in a game')
+        s.settimeout(timeout)
 
         def take(n):
             b = bytearray()
