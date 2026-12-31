@@ -256,6 +256,7 @@ typedef struct {
 	uint8_t tanLightConst[8]; /* indexed by AGAL varying 0..7: vc reg of object-space light dir/pos */
 	bool tanLightIsPos[8];    /* true: sub tmp, vcPos, vaPos ; m33 vLight, tmp, TBN */
 	uint8_t texVary;
+	uint16_t scroll[2]; /* the constant that is added to the texture's place in x and y, its number in vconst; 0xFFFF: none */
 	uint64_t flags;
 	bool zFade; /* RESULT_COLOR output carrying the varying z fade factor */
 	bool hasLitEnv; /* vertex shader actually emitted RESULT_NORMALQUAT + RESULT_VIEW */
@@ -510,6 +511,56 @@ static bool s3d_takes_index(uint32_t opcode, int s)
 		return s == 1;
 	default:
 		return false;
+	}
+}
+
+/* Which constants move the texture, dp4 v0.x, va1, vc5 (a row of Away3D's uvTransform) or add v0, va1, vc5: only ones that a
+ * single instruction reads, so that nothing else changes with them. */
+static void s3d_find_scroll(const S3DAgalIn *ins, const bool *live, int n, uint8_t texVary, uint16_t scroll[2])
+{
+	scroll[0] = scroll[1] = 0xFFFFu;
+	uint8_t reads[S3D_MAX_CONST + 4] = {0};
+	for (int i = 0; i < n; i++) {
+		if (!live[i]) {
+			continue;
+		}
+		const int ops = s3d_agal_ops(ins[i].opcode);
+		for (int k = 0; k < 2 && ops >= k + 2; k++) {
+			if (ins[i].rel[k + 1]) {
+				return; /* (it may read any) */
+			}
+			if (ins[i].srcType[k] == AGAL_REG_CONSTANT) {
+				const int rows = k == 1 ? s3d_matrix_rows(ins[i].opcode) : 1;
+				for (int r = ins[i].srcIndex[k]; r < ins[i].srcIndex[k] + (rows > 1 ? rows : 1) && r < S3D_MAX_CONST; r++) {
+					reads[r] = reads[r] < 2 ? reads[r] + 1 : 2;
+				}
+			}
+		}
+	}
+	uint8_t writes[2] = {0};
+	for (int i = 0; i < n; i++) {
+		const S3DAgalIn *in = &ins[i];
+		if (!live[i] || !in->hasDest || in->dstType != AGAL_REG_VARYING || in->rel[0] || in->dstIndex != texVary) {
+			continue;
+		}
+		for (int k = 0; k < 2; k++) {
+			if ((in->dstMask >> k & 1) == 0) {
+				continue;
+			}
+			writes[k]++;
+			const int at = in->opcode == AGAL_ADD && in->srcType[0] == AGAL_REG_CONSTANT ? 0 : 1;
+			const uint8_t reg = in->srcIndex[at];
+			const bool row = in->opcode == AGAL_DP4 && in->srcType[0] == AGAL_REG_ATTRIBUTE && in->srcSwz[0] == 0xE4u && in->srcSwz[1] == 0xE4u;
+			if ((row || in->opcode == AGAL_ADD) && in->srcType[at] == AGAL_REG_CONSTANT && reg < S3D_MAX_CONST && reads[reg] == 1) {
+				scroll[k] = (uint16_t)(reg * 4 + (row ? 3 : in->srcSwz[at] >> (2 * k) & 3));
+			}
+		}
+	}
+	for (int k = 0; k < 2; k++) {
+		scroll[k] = writes[k] == 1 ? scroll[k] : 0xFFFFu;
+	}
+	if (scroll[0] == scroll[1]) { /* one number for both: only good if the texture repeats both ways */
+		scroll[0] = scroll[1] = 0xFFFFu;
 	}
 }
 
@@ -2078,6 +2129,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	out->attrMask = attrMask;
 	out->varyMask = varyMask;
 	out->maxConst = maxConst;
+	s3d_find_scroll(ins, liveIns, n, texVary, out->scroll);
 	out->hasTc0w = hasTex;
 	out->hasRel = hasRel;
 	out->maxRelOff = maxRelOff;
@@ -8740,6 +8792,27 @@ static void s3d_copy_vconst_range(S3DCmd *c, As3List *vertexConstants, int fromR
 	}
 }
 
+/* A texture that has scrolled for minutes: the GPU counts the texels in 16 bits, and after texel 32768 all pixels read the same
+ * column (a streak); long before that the 24-bit coordinate is coarser than a texel. Whole repeats are taken off the constant that
+ * scrolls it, which changes nothing in the picture. Not where the fragment program makes other places of the coordinate. */
+static void s3d_shorten_scroll(S3DCmd *c)
+{
+	const S3DFragPlan *f = &c->fplan;
+	if (!f->hasTex || f->isCube || f->projTex || f->terrainSplat || f->procTex || f->blurApprox) {
+		return;
+	}
+	for (int k = 0; k < 2; k++) {
+		const uint32_t one = f->sampFlags >> 20 & 3u, two = f->hasTex2 ? f->sampFlags2 >> 20 & 3u : one, bump = f->litNormalSampler >= 0 ? f->litNormalSampFlags >> 20 & 3u : one,
+			ambient = f->litAmbientSampler >= 0 ? f->litAmbientSampFlags >> 20 & 3u : one;
+		const bool repeats = k == 0 ? s3d_wrap_u(one) && s3d_wrap_u(two) && s3d_wrap_u(bump) && s3d_wrap_u(ambient) :
+			s3d_wrap_v(one) && s3d_wrap_v(two) && s3d_wrap_v(bump) && s3d_wrap_v(ambient);
+		const uint32_t at = c->vprog->scroll[k];
+		if (repeats && at < (uint32_t)c->vconstCount * 4u && fabsf(c->vconst[at]) >= 8.0f) {
+			c->vconst[at] -= floorf(c->vconst[at]);
+		}
+	}
+}
+
 /* what a program has to turn over for textures that were drawn into (their S3DRtt, -1: an uploaded one) */
 static uint64_t s3d_flip_flags(int rtt0, int rtt1, bool hasTex2)
 {
@@ -9264,6 +9337,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		}
 	}
 	c->fplan = prePlan;
+	s3d_shorten_scroll(c);
 	c->projScale[0] = 0.5f;
 	c->projScale[1] = 0.5f;
 	if (c->fplan.projTex && c->fplan.projScaleReg != 0xFFu && fragmentConstants != NULL) {
