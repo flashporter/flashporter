@@ -1,3 +1,46 @@
+/* @half_first: of a picture and its copy at half the size the one that the screen will show is read first: the copy on a stage that is seen at half its size or
+   less. The large one was "certain" and the copy "likely" everywhere, so littleFoot's backdrops of 346 KB were read ahead of the 86 KB that are drawn (2027-01-01) */
+static int check_half_first(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const Number scale = Gpu_shownScale;
+	const bool packing = BitmapData_packing;
+	BitmapData_packing = true;
+	int fails = 0;
+	for (int small = 0; small < 2; small++) {
+		SwfCharacter *pic = SwfCharacter_new();
+		pic->id = 9100 + small;
+		pic->kind = 1;
+		pic->width = 420, pic->height = 320, pic->scale = 1;
+		pic->halfSize = true;
+		Gpu_shownScale = small ? 0.5 : 1;
+		SwfCharacter_announce(pic, false, false);
+		for (int half = 0; half < 2; half++) {
+			uint32_t *data = malloc(12);
+			data[0] = data[1] = 1;
+			data[2] = 0xFF000001u + (uint32_t)(small * 16 + half);
+			if (!Embed_accept(half ? AS3_CAT(SwfCharacter_files(pic), "_h") : SwfCharacter_files(pic), data, 12)) {
+				free(data);
+				printf("%s: the %s was not asked for\n", small ? "seen at half" : "seen as it is", half ? "copy" : "picture");
+				fails++;
+			}
+		}
+		BitmapData view;
+		const uint32_t first = Embed_pending(small, &view) ? view.pixels[0] : 0; /* (the first turn's one is before it) */
+		if (first != (small ? 0xFF000012u : 0xFF000001u)) {
+			printf("%s: first %08X\n", small ? "seen at half" : "seen as it is", (unsigned)first);
+			fails++;
+		}
+	}
+	as3_gc_squeeze_hook();
+	Gpu_shownScale = scale;
+	BitmapData_packing = packing;
+	if (!fails) {
+		printf("ok\n");
+	}
+	return fails;
+}
+
 /* A prefiltered image may only replace an opaque-transform stage draw.
    Shear, zoom and readback must still use the original picture. */
 static int check_half_picture(int argc, char **argv)

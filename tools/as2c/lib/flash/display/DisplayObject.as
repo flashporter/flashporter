@@ -406,8 +406,12 @@ package flash.display
 		public static var pointerX:Number = -10000;
 		public static var pointerY:Number = -10000;
 
+		// the program has asked where the pointer is since it was set to false (Stage.nativeHearsInput)
+		public static var pointerRead:Boolean = false;
+
 		public function get mouseX():Number
 		{
+			pointerRead = true;
 			var px:Number = pointerX <= -10000 ? 0 : pointerX;
 			var py:Number = pointerY <= -10000 ? 0 : pointerY;
 			return globalToLocal(new Point(px, py)).x;
@@ -415,6 +419,7 @@ package flash.display
 
 		public function get mouseY():Number
 		{
+			pointerRead = true;
 			var px:Number = pointerX <= -10000 ? 0 : pointerX;
 			var py:Number = pointerY <= -10000 ? 0 : pointerY;
 			return globalToLocal(new Point(px, py)).y;
@@ -510,10 +515,14 @@ package flash.display
 					blendFromAbove = null;
 					blendDone = this;
 					var place:Matrix = new Matrix(m.a, m.b, m.c, m.d, m.tx - px, m.ty - py);
+					var stepOut:int = _filterStep;
+					if (target == layerTarget)
+						_filterStep = 1; // (the stage's own pixels: a filter in here is one on the stage)
 					if (alone)
 						drawContent(own, place, null);
 					else
 						renderTree(own, place, null);
+					_filterStep = stepOut;
 					blendFromAbove = above;
 					blendDone = done;
 					var cut:Boolean = over && (x > x0 || y > y0 || x + sw < x1 || y + sh < y1) &&
@@ -1495,8 +1504,12 @@ package flash.display
 						continue;
 					}
 					var px:int = x0 + x - l, py:int = y0 + y - t;
+					var stepOut:int = _filterStep;
+					if (target == layerTarget)
+						_filterStep = 1;
 					renderTree(below, new Matrix(cm[0], cm[1], cm[2], cm[3], cm[4] - px, cm[5] - py), ct);
 					maskOnto(above, new Matrix(maskM[0], maskM[1], maskM[2], maskM[3], maskM[4] - px, maskM[5] - py));
+					_filterStep = stepOut;
 					below.draw(above, null, null, "alpha", new Rectangle(0, 0, pw, ph), false);
 					GraphicsRaster.maskDone(above); // (only below is shown: the next mask draws its shape here)
 					target.draw(below, new Matrix(1, 0, 0, 1, px, py), null, null, new Rectangle(x0 + x, y0 + y, sw, sh), true);
@@ -1552,6 +1565,7 @@ package flash.display
 		private static var _flatSelf:Boolean = false;
 		private var _filterBd:BitmapData;
 		private static const FILTER_STILL:int = 8;
+		private static const FILTER_AT_ONCE:int = 16384; // pixels: a smaller picture is filtered on the CPU when it is first seen
 		private static const SHADOW_MAX_PIXELS:int = 40960;
 		private static var _rootScale:Number = 1; // the stage's scale in renderRoot (filters are measured in the stage's pixels)
 		private static var _filterMade:int = -1;
@@ -1690,7 +1704,7 @@ package flash.display
 			// Large stacks already use bigBlur when suitable. A stack left at
 			// full size needs all three surfaces in one 256-square bucket.
 			var stageBlur:Boolean = gpuNeedNow > 0 && w * h >= 16384 && (singleBlur || (w <= PIECE_SMALL && h <= PIECE_SMALL)) &&
-				target == layerTarget && GraphicsRaster.shownScale() > 0 && GraphicsRaster.shownScale() <= 0.5;
+				onStage(target) && GraphicsRaster.shownScale() > 0 && GraphicsRaster.shownScale() <= 0.5;
 			if (stageBlur) {
 				for (var effect:int = 0; effect < n; effect++) {
 					if (!(fl[effect] is BlurFilter) && !(fl[effect] is GlowFilter) &&
@@ -1746,6 +1760,7 @@ package flash.display
 			// the object's matrix, instead of filtering the whole tree again every frame. The bake is made again
 			// when the scale has changed by more than a quarter, so a long zoom is only a few bakes.
 			var keepNow:Boolean = (key == key && w * h <= FILTER_CACHE_MAX_PIXELS && _filterFrame != layerFrame);
+			var asked:Boolean = false, stillNow:Boolean = false; // (whether it has been the same for FILTER_STILL frames was asked, and is)
 			if (!clipped && !bad) {
 				// (a GPU-capable target takes the GPU surfaces below until the object, its own matrix aside, has been the
 				// same for FILTER_STILL frames; then one object a frame is baked. Super Mario 63's file menu: buttons that
@@ -1788,6 +1803,8 @@ package flash.display
 								mayBake = !stageBlur && layerFrame - _filterNowSince >= FILTER_STILL && _filterMade != layerFrame;
 								if (mayBake)
 									_filterMade = layerFrame;
+								asked = true;
+								stillNow = mayBake;
 							}
 							if (mayBake && bw0 * bh0 >= FILTER_LOCAL_MIN_PIXELS) {
 								if ((_filterLocBd != null && _filterLocKey == locKey) || _filterLocSeen == locKey || gpuNeedNow >= 0) {
@@ -1832,14 +1849,17 @@ package flash.display
 					}
 				}
 			}
-			// GPU path (prototype): changing filters of a recorded target run as commands on GPU surfaces. A
-			// picture with a computable key builds its usual CPU cache once first (`_filterBd`), as on the CPU path;
-			// changing keys or unmeasurable contents then take the GPU surfaces.
+			// GPU path (prototype): changing filters of a recorded target run as commands on GPU surfaces. A small
+			// picture with a computable key builds its usual CPU cache at once (`_filterBd`), as on the CPU path; a larger one
+			// when it has stayed the same for FILTER_STILL frames, one object a frame: a cartoon has a new object in every
+			// frame, and each made its cache once (16 ms a frame for 306x134: littleFoot, Azahar, 2026-12-31, @new_filter)
 			var gpuOk:Boolean = gpuNeedNow >= 0;
-			if (gpuOk && !stageBlur && key == key && _filterBd == null && keepNow)
+			if (gpuOk && !stageBlur && key == key && _filterBd == null && keepNow && w * h < FILTER_AT_ONCE)
 				gpuOk = false;
-			// a clipped one whose picture changed and then stays the same gets its cache again, one object a frame
-			if (gpuOk && !stageBlur && keepNow && clipped) {
+			if (gpuOk && !stageBlur && keepNow && asked) {
+				if (stillNow)
+					gpuOk = false;
+			} else if (gpuOk && !stageBlur && keepNow) {
 				if (_filterNowKey != key) {
 					_filterNowKey = key;
 					_filterNowSince = layerFrame;
@@ -1920,10 +1940,27 @@ package flash.display
 		private static const SMALL_FRAMES:int = 60;
 		private static var _smallPieces:int = 0; // 1: pieces of PIECE_SMALL until the layerFrame _smallUntil
 		private static var _smallUntil:int = 0;
+		private static var _filterStep:int = 0; // pixels of the stage for one of the filter layer that is drawn into now; 0: none, or not known
+
+		// what is drawn into target is on the stage in this frame: straight, or in the layer of a filter or a mask there (@blur_nested)
+		private static function onStage(target:BitmapData):Boolean { return target == layerTarget || _filterStep > 0; }
 
 		private function renderFilteredGpu(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int,
 			ux0:int, uy0:int, w:int, h:int, px:int, py:int, need:int, step:int = 1):Boolean
 		{
+			var k:int = step == 1 && w * h >= 4096 ? blurStep(target, fl, n, w * h) : 1;
+			if (k > 1) {
+				var less:Array = [];
+				for (var i:int = 0; i < n; i++) {
+					var f:BitmapFilter = fl[i] as BitmapFilter;
+					if (f != null && !f.isNoOp())
+						less.push(smallerFilter(f, k));
+				}
+				var ox:int = ((ux0 % k) + k) % k, oy:int = ((uy0 % k) + k) % k; // (from a whole pixel of the smaller picture on)
+				if (renderFilteredGpu(target, m, ct, less, less.length, ux0 - ox, uy0 - oy, Math.ceil((w + ox) / k) + 1, Math.ceil((h + oy) / k) + 1,
+						Math.ceil(px / k) + 1, Math.ceil(py / k) + 1, need, k))
+					return true;
+			}
 			if (_smallPieces > 0 && layerFrame >= _smallUntil)
 				_smallPieces = 0;
 			if (_smallPieces == 0) {
@@ -1937,6 +1974,36 @@ package flash.display
 				_smallUntil = layerFrame + SMALL_FRAMES;
 			}
 			return renderInPieces(target, m, ct, fl, n, ux0, uy0, w, h, px, py, need, PIECE_SMALL, step);
+		}
+
+		// ADAPTATION: WHAT IS FILTERED ON THE STAGE IS NOT MADE FINER THAN THE SCREEN SHOWS IT. Where the stage is seen at half its size or less, half
+		// the width and height has a pixel for each of the screen's, and an object that is only blurred, by 16 pixels and more, has four samples left at a
+		// quarter. The GPU fills a layer for each sample and each step: a quarter of the pixels, or a sixteenth. The YuYu's blurs took 88 ms a frame of a New
+		// 3DS's GPU [estimated], which Azahar does not show (platform/common/gpu_cost.h; @blur_shown, 2026-12-31). A fine outline (a blur under 3), a bevel and what lies inside stay as they are
+		private static function blurStep(target:BitmapData, fl:Array, n:int, area:int):int
+		{
+			if ((target != layerTarget && _filterStep != 1) || !(GraphicsRaster.shownScale() > 0) || GraphicsRaster.shownScale() > 0.5)
+				return 1;
+			var step:int = 0;
+			for (var i:int = 0; i < n; i++) {
+				var f:BitmapFilter = fl[i] as BitmapFilter;
+				if (f == null || f.isNoOp())
+					continue;
+				var blur:BlurFilter = f as BlurFilter, glow:GlowFilter = f as GlowFilter, shadow:DropShadowFilter = f as DropShadowFilter;
+				if (blur == null && glow == null && shadow == null && !(f is ColorMatrixFilter))
+					return 1;
+				// (the object itself is seen as well: a small one keeps its edges, and the blur beside it is made smaller alone, gpu.c filter_soft_run)
+				if (blur == null && (area < 49152 || (glow != null && glow.inner) || (shadow != null && shadow.inner)))
+					return 1;
+				var bx:Number = blur != null ? blur.blurX : glow != null ? glow.blurX : shadow != null ? shadow.blurX : 0;
+				var by:Number = blur != null ? blur.blurY : glow != null ? glow.blurY : shadow != null ? shadow.blurY : 0;
+				if ((bx > 1 && bx < 3) || (by > 1 && by < 3))
+					return 1;
+				var most:int = blur != null && bx >= 16 && by >= 16 ? 4 : 2;
+				if (step == 0 || most < step)
+					step = most;
+			}
+			return step == 0 ? 1 : step;
 		}
 
 		private function renderInPieces(target:BitmapData, m:Matrix, ct:ColorTransform, fl:Array, n:int,
@@ -1979,6 +2046,8 @@ package flash.display
 			var gbuf:BitmapData = GraphicsRaster.filterLayer(target, pw, ph);
 			if (gbuf == null)
 				return false;
+			var stepOut:int = _filterStep;
+			_filterStep = target == layerTarget ? step : stepOut * step; // (a filter inside this one is drawn into this layer)
 			var gArea:Rectangle = new Rectangle(0, 0, pw, ph);
 			var gOrigin:Point = new Point(0, 0);
 			gbuf.fillRect(gArea, 0);
@@ -1998,13 +2067,17 @@ package flash.display
 			// every level holding its two scratch surfaces while its tree was drawn)
 			var gs1:BitmapData = need >= 1 ? GraphicsRaster.filterLayer(target, pw, ph) : null;
 			var gs2:BitmapData = need >= 2 && gs1 != null ? GraphicsRaster.filterLayer(target, pw, ph) : null;
+			var stepIn:int = _filterStep;
+			_filterStep = stepOut;
 			if ((need == 0 || (gs1 != null && (need < 2 || gs2 != null))) &&
 					GraphicsRaster.filterAttach(gbuf, gs1, gs2)) {
+				GraphicsRaster.filterStep(stepIn);
 				for (var i:int = 0; i < n; i++) {
 					var f:BitmapFilter = fl[i] as BitmapFilter;
 					if (f != null && !f.isNoOp())
 						f.applyTo(gbuf, gbuf, gArea, gOrigin);
 				}
+				GraphicsRaster.filterStep(0);
 				if (step > 1)
 					target.draw(gbuf, new Matrix(step, 0, 0, step, x0, y0), ct, drawBlend(), new Rectangle(x0 + sx, y0 + sy, sw, sh), true);
 				else if (sx == 0 && sy == 0 && sw == pw && sh == ph)
@@ -2109,6 +2182,10 @@ package flash.display
 				return new GlowFilter(glow.color, glow.alpha, gx, gy,
 					glow.strength, glow.quality, glow.inner, glow.knockout);
 			}
+			var shadow:DropShadowFilter = f as DropShadowFilter;
+			if (shadow != null)
+				return new DropShadowFilter(shadow.distance / k, shadow.angle, shadow.color, shadow.alpha, shadow.blurX / k, shadow.blurY / k,
+					shadow.strength, shadow.quality, shadow.inner, shadow.knockout, shadow.hideObject);
 			return f;
 		}
 
@@ -2190,8 +2267,6 @@ package flash.display
 			if (!bad && _filterLocBd != null && _filterLocKey == key)
 				k = Math.round(1 / _filterLocScale);
 			else {
-				if (soft == 1 && least == 1000 && w * h <= FILTER_WHOLE_MAX_PIXELS && NativePicture.roomFor(w, h))
-					k = 1;
 				// (standing still for FILTER_STILL frames, one object a frame, as in renderFiltered: a cartoon is drawn anew in every
 				// second frame, and the picture kept after one equal frame was made on the CPU each time, 218 ms: littleFoot, 2026-12-25)
 				if (bad || _filterNowKey != key) {
@@ -2200,7 +2275,7 @@ package flash.display
 				}
 				var need:int = gpuFilterNeed(target, fl, n);
 				var stageBlur:Boolean = need >= 0 && soft == 1 && !whole && n == 1 && least < 1000 && k > 1 &&
-					w * h >= 65536 * k * k && target == layerTarget && GraphicsRaster.shownScale() > 0 && GraphicsRaster.shownScale() <= 0.5;
+					w * h >= 65536 * k * k && onStage(target) && GraphicsRaster.shownScale() > 0 && GraphicsRaster.shownScale() <= 0.5;
 				// Keep the scale of the cached path for large backdrops. Share overlap between
 				// neighbouring pieces, with one extra tap for bilinear sampling.
 				if (stageBlur && k == 2) {
@@ -2213,13 +2288,10 @@ package flash.display
 							Math.ceil(px / stride) + 1, Math.ceil(py / stride) + 1, need, stride))
 						return true;
 				}
-				// An alpha-preserving colour matrix needs no additional scratch surfaces.
-				// Keep a stage-sized one on the same GPU path after the stillness
-				// threshold. Baking it then also forces its filtered children to the CPU.
-				var stageColor:Boolean = need == 0 && !whole && n == 1 && fl[0] is ColorMatrixFilter &&
-					target == layerTarget && w * h > FILTER_MAX_PIXELS && GraphicsRaster.shownScale() > 0 &&
-					GraphicsRaster.shownScale() <= 0.5;
-				if (!stageBlur && !stageColor && layerFrame - _filterNowSince >= FILTER_STILL && _filterMade != layerFrame) {
+				// On a stage seen at half its size or less the GPU goes on with it when it stands still: it fills few pixels, and to make the kept
+				// picture (and all filtered things in it) on the processor was a frame of 100 to 190 ms at the start of each scene (@blur_nested)
+				var stays:Boolean = need >= 0 && !whole && onStage(target) && GraphicsRaster.shownScale() > 0 && GraphicsRaster.shownScale() <= 0.5;
+				if (!stays && layerFrame - _filterNowSince >= FILTER_STILL && _filterMade != layerFrame) {
 					_filterMade = layerFrame;
 				} else {
 					var tx0:int = Math.max(x0, 0), ty0:int = Math.max(y0, 0);
@@ -2227,6 +2299,9 @@ package flash.display
 							Math.min(y0 + h, target.height) - ty0, px, py, need))
 						return true;
 				}
+				// (asked only here, when the picture is made: the question takes the block, @colour_large)
+				if (soft == 1 && least == 1000 && w * h <= FILTER_WHOLE_MAX_PIXELS && NativePicture.roomFor(w, h))
+					k = 1;
 				var sw:int = Math.ceil(w / k), sh:int = Math.ceil(h / k);
 				if (soft > 1 && sw < PIECE_SMALL && sh < PIECE_SMALL) {
 					var scratch:int = gpuFilterNeed(target, fl, n);
@@ -2325,6 +2400,7 @@ package flash.display
 			_ignoreSelfFilter = wasIgnored;
 			if (bad && at != BitmapFilter.INSTEAD)
 				return;
+			var alone:Number = ((key * 0.97 + l * 3.1) * 0.97 + t * 5.3) * 0.97 + lw * 7.1 + lh * 11.3; // (the object without its filter)
 			key = (((key * 0.97 + fKey) * 0.97 + l * 3.1) * 0.97 + t * 5.3) * 0.97 + lw * 7.1 + lh * 11.3;
 			// r: the small picture's pixels for one of the stage's
 			var r:Number = Math.min(1, Math.sqrt(SHADOW_MAX_PIXELS / (lw * scale * lh * scale)));
@@ -2342,7 +2418,22 @@ package flash.display
 				var wasAlpha:Number = alpha, wasCt:Array = _ct;
 				alpha = 1;
 				_ct = null;
-				renderAlone(pic, new Matrix(s, 0, 0, s, px - l * s, py - t * s));
+				// the same object for a second time, only its filter has changed (a glow that grows): the object is drawn into a
+				// picture of its own, with some room for a wider filter, and each filter runs on a copy (@shadow_source)
+				alone = alone * 0.97 + s * 19.7;
+				var again:Boolean = !bad && _filterSrcKey == alone;
+				if (!again) {
+					_filterSrcKey = bad ? NaN : alone;
+					_filterSrcBd = null;
+				} else if (_filterSrcBd == null && NativePicture.roomFor(w + 16, h + 16)) {
+					_filterSrcBd = new BitmapData(w + 16, h + 16, true, 0);
+					renderAlone(_filterSrcBd, new Matrix(s, 0, 0, s, px + 8 - l * s, py + 8 - t * s));
+				}
+				if (again && _filterSrcBd != null)
+					pic.copyPixels(_filterSrcBd, new Rectangle(0, 0, _filterSrcBd.width, _filterSrcBd.height),
+						new Point((w - _filterSrcBd.width) >> 1, (h - _filterSrcBd.height) >> 1));
+				else
+					renderAlone(pic, new Matrix(s, 0, 0, s, px - l * s, py - t * s));
 				alpha = wasAlpha;
 				_ct = wasCt;
 				small.applyTo(pic, pic, new Rectangle(0, 0, w, h), new Point(0, 0));
@@ -2417,6 +2508,7 @@ package flash.display
 		{
 			layerUsed = 0;
 			_cuts = 0;
+			_filterStep = 0;
 			layerFrame++;
 			bakeBudget = BAKES_PER_FRAME;
 		}
