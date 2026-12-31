@@ -262,6 +262,7 @@ typedef struct {
 	bool hasLitEnv; /* vertex shader actually emitted RESULT_NORMALQUAT + RESULT_VIEW */
 	bool hasBump;   /* vertex shader actually emitted full TBN quaternion (+world/+obj space) */
 	bool hasSh1Pass; /* unified 1-pass non-bump lit + Unit 1 shadow receiver active */
+	uint16_t instructions; /* of the program, for runtime.log */
 	bool hasTrig;    /* live vertex shader uses AGAL SIN/COS (e.g. particle oscillation/rotation) */
 } S3DVProg;
 
@@ -2108,6 +2109,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	out->hasLitEnv = litEnvOut;
 	out->hasBump = bumpOut;
 	out->hasSh1Pass = sh1Pass && litEnvOut;
+	out->instructions = (uint16_t)sh.program.codeCount;
 	out->hasTrig = usesC93;
 	out->valid = true;
 	return true;
@@ -10064,7 +10066,7 @@ static void s3d_draw_elements(const S3DCmd *c, bool lit)
 	s3dCounts.mixed += c->blendDst != 0;
 	s3dCounts.lit += lit && c->litEnv;
 	s3dCounts.triangles += triangles;
-	s3dCounts.work += (uint64_t)triangles * (c->vprog != NULL && c->vprog->dvlb != NULL ? c->vprog->dvlb->codeSize : 0u);
+	s3dCounts.work += (uint64_t)triangles * (c->vprog != NULL ? c->vprog->instructions : 0u);
 	C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
 }
 
