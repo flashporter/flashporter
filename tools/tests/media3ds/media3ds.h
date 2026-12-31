@@ -21,7 +21,8 @@ void ndspChnSetInterp(int id, ndspInterpType type) { (void)id, (void)type; }
 void ndspChnSetRate(int id, float rate) { (void)id, (void)rate; }
 void ndspChnSetFormat(int id, u16 format) { (void)id, (void)format; }
 void ndspChnSetAdpcmCoefs(int id, u16 coefs[16]) { (void)id, (void)coefs; }
-void ndspChnSetPaused(int id, bool paused) { (void)id, (void)paused; }
+static bool paused[DSP_CHANNELS];
+void ndspChnSetPaused(int id, bool on) { paused[id] = on; }
 void ndspChnSetMix(int id, float mix[12]) { memcpy(told[id].mix, mix, sizeof told[id].mix); }
 bool ndspChnIsPlaying(int id) { return told[id].added > 0; }
 u32 ndspChnGetSamplePos(int id) { (void)id; return 0; }

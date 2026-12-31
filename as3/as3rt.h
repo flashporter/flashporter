@@ -353,6 +353,8 @@ extern void (*NativeFile_wake)(void);                /* something waits; NULL: e
 extern void (*NativeFile_guard)(int lock, bool take); /* two locks (0: the list, 1: the files); NULL: one thread */
 bool NativeFile_writeWaiting(void); /* writes one file; false: nothing waits */
 void NativeFile_settle(void);       /* all of them (the program is left or suspended) */
+void NativeFile_scan(void);         /* the platform, at the start: which saves there are, so that none is looked for in vain */
+extern uint32_t NativeFile_opened;  /* files of the data folder that were opened to be read (tests, diagnosis) */
 bool NativeFile_unsaved(void);      /* something waits or is being written now */
 /* saves read and written in the game's own thread: microseconds and how many, added up (a slow frame: was it a save?) */
 extern uint64_t NativeFile_frameUs;

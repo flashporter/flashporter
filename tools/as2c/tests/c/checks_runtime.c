@@ -260,6 +260,69 @@ static int check_save_old(int argc, char **argv)
 }
 
 /* @save_queue: as3rt.c NativeFile_writeData, NativeFile_writeWaiting */
+/* @save_memory: a save that was written or read in this run is read from memory: the read waits for no write and opens no file, and a file that the folder has not
+   is known not to be there. The game waited for its own writes and opened up to three files for each SharedObject.getLocal: 1.0 s in one frame of Snailiad, 0.5 s where LevelUp's level
+   begins (Azahar, 2026-12-31) */
+static int check_save_memory(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	int bad = 0;
+	#define IS(c) do { if (!(c)) { printf("%d: %s (%u files opened)\n", __LINE__, #c, (unsigned)NativeFile_opened); bad++; } } while (0)
+	As3_dataRoot = ".";
+	remove("./as2c_mem.sol"), remove("./as2c_mem2.sol");
+	{ FILE *f = fopen("./as2c_mem2.sol", "wb"); if (f) { fputs("two", f); fclose(f); } }
+	NativeFile_wake = save_wake;
+	IS(NativeFile_writeData("as2c_mem", "first"));
+	NativeFile_opened = 0;
+	const char *r = NativeFile_readData("as2c_mem");
+	IS(r != NULL && strcmp(r, "first") == 0 && NativeFile_unsaved() && NativeFile_opened == 0); /* (its write still waits) */
+	IS(NativeFile_dataSize("as2c_mem") == 5 && NativeFile_unsaved() && NativeFile_opened == 0);
+	As3Bytes *b = NativeFile_readDataBytes("as2c_mem");
+	IS(b != NULL && b->length == 5 && As3Bytes_get(b, 4) == 't' && NativeFile_opened == 0);
+	while (NativeFile_writeWaiting()) {}
+	r = NativeFile_readData("as2c_mem2");
+	IS(r != NULL && strcmp(r, "two") == 0 && NativeFile_opened > 0);
+	NativeFile_opened = 0;
+	r = NativeFile_readData("as2c_mem2");
+	IS(r != NULL && strcmp(r, "two") == 0 && NativeFile_opened == 0);
+	IS(NativeFile_deleteData("as2c_mem2"));
+	NativeFile_opened = 0;
+	IS(NativeFile_readData("as2c_mem2") == NULL && NativeFile_dataSize("as2c_mem2") == -1 && NativeFile_opened == 0);
+	/* bytes that are no text are not given as one */
+	b = As3Bytes_new();
+	As3Bytes_set_length(b, 3);
+	As3Bytes_set(b, 0, 'a'), As3Bytes_set(b, 1, 0), As3Bytes_set(b, 2, 255);
+	IS(NativeFile_writeDataBytes("as2c_mem", b));
+	b = NativeFile_readDataBytes("as2c_mem");
+	IS(b != NULL && b->length == 3 && As3Bytes_get(b, 2) == 255);
+	while (NativeFile_writeWaiting()) {}
+	/* the folder is looked through once: what it has not is not looked for, whatever the case of its name (the card's file system does not tell them apart) */
+	{ FILE *f = fopen("./as2c_Case.sol", "wb"); if (f) { fputs("case", f); fclose(f); } }
+	NativeFile_scan();
+	NativeFile_opened = 0;
+	IS(NativeFile_readData("as2c_never") == NULL && NativeFile_readDataLegacy("as2c/never") == NULL && NativeFile_dataSize("as2c_never2") == -1 && NativeFile_opened == 0);
+	r = NativeFile_readData("as2c_Case");
+	IS(r != NULL && strcmp(r, "case") == 0 && NativeFile_opened > 0);
+	NativeFile_opened = 0;
+	(void)NativeFile_readData("as2c_case");
+	IS(NativeFile_opened > 0); /* (the file system decides) */
+	IS(NativeFile_writeData("as2c_never", "now"));
+	r = NativeFile_readData("as2c_never");
+	IS(r != NULL && strcmp(r, "now") == 0);
+	/* a write that failed is not told as if it had been made */
+	while (NativeFile_writeWaiting()) {}
+	IS(system("mkdir as2c_never.sol.new") == 0);
+	IS(NativeFile_writeData("as2c_never", "lost"));
+	while (NativeFile_writeWaiting()) {}
+	r = NativeFile_readData("as2c_never");
+	IS(r != NULL && strcmp(r, "now") == 0);
+	IS(system("rmdir as2c_never.sol.new") == 0);
+	NativeFile_deleteData("as2c_never"), NativeFile_deleteData("as2c_mem"), NativeFile_deleteData("as2c_Case");
+	if (bad) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 static int check_save_queue(int argc, char **argv)
 {
 	(void)argc, (void)argv;

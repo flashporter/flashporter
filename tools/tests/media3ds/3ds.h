@@ -67,14 +67,19 @@ static inline void __dmb(void) {}
 static inline Thread threadCreate(void (*f)(void *), void *arg, size_t stack, int prio, int core, bool detached)
 {
 	(void)f, (void)arg, (void)stack, (void)prio, (void)core, (void)detached;
+#ifdef MEDIA3DS_READER_IS_THE_CASE /* (the case does the reader's steps itself: case_no_wait.c) */
+	return (Thread)(uintptr_t)8;
+#else
 	return NULL;
+#endif
 }
 static inline Result threadJoin(Thread t, u64 ns) { (void)t, (void)ns; return 0; }
 static inline void threadFree(Thread t) { (void)t; }
 static inline Handle threadGetHandle(Thread t) { (void)t; return 0; }
 static inline Result svcGetThreadPriority(s32 *prio, Handle h) { (void)h; *prio = 0x30; return 0; }
 static inline Result svcSetThreadPriority(Handle h, s32 prio) { (void)h, (void)prio; return 0; }
-static inline void svcSleepThread(s64 ns) { (void)ns; }
+static int sleeps;
+static inline void svcSleepThread(s64 ns) { (void)ns, sleeps++; }
 static inline Result APT_CheckNew3DS(bool *out) { *out = false; return 0; }
 static inline Result APT_SetAppCpuTimeLimit(u32 percent) { (void)percent; return -1; }
 #define SYSCLOCK_ARM11 268111856

@@ -15,8 +15,8 @@
  * (ndspAdpcmData), so it never depends on what the DSP kept from the previous buffer.
  *
  * Loading a .dsp reads nothing: its header and coefficients are in one list (romfs/_made/sounds.idx, tools/port.py
- * sounds_index). The rest of the file comes before the sound is played first: a short sound is read by the reader
- * thread, one after the other while the game goes on (Media3ds_frame), any other when it is played (dsp_ready). Anodyne
+ * sounds_index). The rest of the file is read by the reader thread: a short sound's one after the other while the game goes on
+ * (Media3ds_frame), any other's when it is played (sound_ask), and the game goes on then too. Anodyne
  * makes its 147 sounds at the start: reading 5 MB of them took a third of that wait (2026-12-04). */
 #include <3ds.h>
 #include "platform/3ds/clock3ds.h"
@@ -64,6 +64,11 @@ typedef struct LoadedSound {
 	/* in linear memory (channel c at data + c * dataBytes for .dsp), NULL when streamed */
 	uint8_t *data;
 	size_t dataSize;   /* the bytes of data (also after they were given back: Media3ds_giveOne), 0 = always streamed */
+	/* what the reader thread reads for it (READ_*), into memory that the game's thread took: the decoder states, and its data */
+	volatile int io;
+	uint16_t *ioCtx;
+	uint8_t *ioData;
+	bool wanted;       /* a voice waits for it: before those that are only read ahead */
 	u64 usedMs;        /* clock_ms when it was last played or stopped */
 } LoadedSound;
 
@@ -87,26 +92,61 @@ typedef struct Voice {
 	u64 endMs;         /* clock_ms when it was stopped last */
 	volatile int io[2];
 	uint32_t ioFrame[2], ioFrames[2], ioFirst[2], ioCount[2];
+	uint32_t ioSeq[2]; /* the order in which its parts were asked for: they go to the DSP in it */
+	bool waits;        /* the sound's file is not read yet: nothing of it is with the DSP */
+	bool ready, go;    /* (under cueLock) its first part is with the DSP; it is to be heard */
+	bool left;         /* stopped while the reader is at its file: the reader closes it, then the place is free */
 	uint32_t gen;      /* a handle is gen * MAX_VOICES + slot: a reused slot leaves old handles stale */
 	uint32_t seq;      /* play order: the oldest voice is taken when all are busy */
+	uint32_t begun;    /* the frame that began it (cueFrame) */
+	bool ending;       /* the program has stopped it in a frame that is not on the screen yet (the cues below) */
+	volatile bool over; /* ... and now that frame is: silent, its place is to be given back */
 } Voice;
 
-/* SD reads of streamed sounds on a thread of their own. A stream buffer (~1 s) was read on the game's
-   thread, 18 KB a channel at once, when the DSP had finished the other one: ~3.6 % of Snailiad's play
-   in Azahar's profile, a wait of several ms every second on the console (2026-11-26). Now the game's
-   thread asks (READ_ASKED), the reader (lower priority: it runs while the game's thread waits for the
-   screen) reads it (READ_BUSY -> READ_DONE), and the next poll queues it to the DSP. The first two
-   buffers of a sound are read at once, as before (it starts playing at once). */
-enum { READ_NONE, READ_ASKED, READ_BUSY, READ_DONE };
+/* THE SOUND FILES ARE THE READER THREAD'S. The game's thread says what is to be heard and goes on; it opens no file, reads nothing and waits for no
+   read. The reader reads what is asked for (READ_ASKED -> READ_BUSY), gives it to the DSP itself and starts the sound. Until 2026-11-26 all of it was read on the game's
+   thread, until 2026-12-31 what a sound needs to start: one that was played for the first time held Anodyne for 0.6 and 1.4 s (Azahar), and its scene's
+   opening took 6.2 s on a real New 3DS. ADAPTATION: a sound whose file was not read yet begins some ms after Flash's; its position counts from then.
+   No lock is held while a file is read: mediaLock only while the state changes hands. The reader's priority is below the game's thread for what is read
+   ahead, above it while a sound that is to be heard waits for it (reader_wake). */
+enum { READ_NONE, READ_ASKED, READ_BUSY };
 static Voice voices[MAX_VOICES];
 static Thread reader;
 static LightEvent readerWake;
 static LightLock readerLock;
 static volatile bool readerStop;
 static void read_slot(Voice *vo, int i);
-static bool poll_voice(int voice, bool later);
+static bool poll_voice(int voice);
 static void stop_now(int voice);
-static uint32_t playSeq;
+static void media_lock(void);
+static void media_unlock(void);
+static uint32_t playSeq, ioSeqs;
+
+/* THE CUES: what the program does with a sound in a frame that is made ahead of the screen (framelead.h) is heard when that
+   frame is shown. The sound is made ready at once (its file is read, its buffers are with the DSP) and stands still;
+   the thread that shows the frame lets it go: a few NDSP calls, no file, no memory, no wait for the game's thread. */
+enum { CUE_START, CUE_STOP, CUE_MIX, CUES = 2048, CUES_A_FRAME = 256 };
+typedef struct Cue {
+	uint32_t frame;
+	int kind, voice; /* voice: a handle */
+	float volume, pan;
+} Cue;
+static Cue cues[CUES];
+static volatile uint32_t cueHead, cueTail;
+static volatile bool cueOn;
+static uint32_t cueFrame;
+static LightLock cueLock; /* a voice's channels are given back, or a cue is done */
+
+static bool cue(int kind, int voice, Number volume, Number pan)
+{
+	if (!cueOn || cueTail - cueHead >= CUES) {
+		return false;
+	}
+	cues[cueTail % CUES] = (Cue){cueFrame, kind, voice, (float)volume, (float)pan};
+	__dmb();
+	cueTail++;
+	return true;
+}
 
 /* The guard: the sounds go on through a long frame. Every part after a sound's first two is queued by the game's thread,
    when it polls (FlashMediaBackend_finished, every frame). A frame that takes longer than the two queued parts last
@@ -114,8 +154,8 @@ static uint32_t playSeq;
    play: the music stopped until the frame was over (Snailiad's world set-up frame takes 10 s in Azahar, OPEN_WORK).
    Super Mario 63 3DS (Rena-Studios/sm63_3ds, music.c) refills its music from a thread that the DSP wakes, above the
    game's thread and on a core of its own: the same here, only while the game's thread has not polled for GUARD_AFTER_MS.
-   The DSP's callback (every DSP frame, ~5 ms) only looks at the clock; the thread does a poll_voice of every voice,
-   reading what it needs itself. Every public function below takes mediaLock, so the guard and the game's thread are
+   The DSP's callback (every DSP frame, ~5 ms) only looks at the clock; the thread does a poll_voice of every voice, and
+   the reader thread reads what they ask for. Every public function below takes mediaLock, so the guard and the game's thread are
    never in this file at once. */
 #define GUARD_AFTER_MS 250 /* well inside the shortest queued part (0.74 s) */
 #define GUARD_EVERY_MS 100
@@ -126,63 +166,86 @@ static volatile bool guardStop;
 static volatile u64 lastPollMs, lastGuardMs;
 uint32_t Media_guardTurns; /* diagnostics for runtime.log: the guard's polls */
 
-/* the one sound the reader thread reads ahead (Media3ds_frame): all its memory and its file are the game thread's */
-static struct {
-	volatile int io; /* READ_* */
-	int sound;
-	FILE *file;
-	uint16_t *ctx;
-	uint8_t *data;
-	size_t ctxBytes, dataBytes;
-	bool ok;
-} ahead;
 
-/* the reader's own priority: below the game's thread, so it reads while that thread waits. The guard raises it to its own
-   when the reader holds a slot the guard needs (take_asked): in a long frame the game's thread never waits, so the reader
-   would not finish that slot until the frame is over, and the music would stop as before. The reader lowers itself again
-   once that slot is read. */
-static s32 readerPrio;
+/* diagnostics for runtime.log */
+uint32_t Media_playCalls, Media_playFailed, Media_playStolen, Media_loadFailed, Media_readAhead, Media_readLate;
+int Media_lastFail;
+static AS3_PLAIN LoadedSound sounds[MAX_SOUNDS]; /* (malloc's and linear memory) */
+static int soundCount;
+static bool channelUsed[CHANNELS];
+
+static s32 readerPrio, readerHigh; /* below the game's thread, and above it */
 static bool readerRaised; /* under readerLock */
+
+static void read_sound(LoadedSound *s);
+static void sound_there(LoadedSound *s);
+static void reader_through(int v, int i);
+
+/* what is read next: a sound that a voice waits for, then the parts of the sounds that play, oldest first, then what is only read ahead.
+   Under readerLock. -> the sound, or the voice and its slot; false: nothing is asked for. *urgent: something of it is to be heard */
+static bool reader_next(LoadedSound **sound, int *voice, int *slot, bool *urgent)
+{
+	LoadedSound *later = NULL;
+	*sound = NULL, *voice = -1, *urgent = true;
+	for (int i = 0; i < soundCount; i++) {
+		if (sounds[i].io == READ_ASKED) {
+			if (sounds[i].wanted) {
+				*sound = &sounds[i];
+				return true;
+			}
+			later = later == NULL ? &sounds[i] : later;
+		}
+	}
+	for (int v = 0; v < MAX_VOICES; v++) {
+		for (int i = 0; i < 2; i++) {
+			if (voices[v].io[i] == READ_ASKED && (*voice < 0 || (int32_t)(voices[v].ioSeq[i] - voices[*voice].ioSeq[*slot]) < 0)) {
+				*voice = v, *slot = i;
+			}
+		}
+	}
+	*urgent = *voice >= 0;
+	*sound = *voice >= 0 ? NULL : later;
+	return *voice >= 0 || later != NULL;
+}
+
+/* one thing that was asked for. false: nothing was */
+static bool reader_step(void)
+{
+	LoadedSound *s;
+	int v, i = 0;
+	bool urgent;
+	LightLock_Lock(&readerLock);
+	const bool any = reader_next(&s, &v, &i, &urgent);
+	if (any && s != NULL) {
+		s->io = READ_BUSY;
+	} else if (any) {
+		voices[v].io[i] = READ_BUSY;
+	}
+	const bool lower = readerRaised && !urgent; /* nothing that is to be heard waits any more: below the game's thread again */
+	readerRaised = readerRaised && !lower;
+	LightLock_Unlock(&readerLock);
+	if (lower) {
+		svcSetThreadPriority(CUR_THREAD_HANDLE, readerPrio);
+	}
+	if (!any) {
+		return false;
+	}
+	if (s != NULL) {
+		read_sound(s);
+		sound_there(s);
+	} else {
+		read_slot(&voices[v], i);
+		reader_through(v, i);
+	}
+	return true;
+}
 
 static void reader_main(void *arg)
 {
 	(void)arg;
 	while (!readerStop) {
 		LightEvent_Wait(&readerWake);
-		for (bool any = true; any && !readerStop;) {
-			any = false;
-			for (int v = 0; v < MAX_VOICES; v++)
-				for (int i = 0; i < 2; i++) {
-					LightLock_Lock(&readerLock);
-					Voice *vo = &voices[v];
-					bool mine = vo->io[i] == READ_ASKED;
-					if (mine) {
-						vo->io[i] = READ_BUSY;
-					}
-					LightLock_Unlock(&readerLock);
-					if (!mine) {
-						continue;
-					}
-					read_slot(vo, i);
-					LightLock_Lock(&readerLock);
-					vo->io[i] = READ_DONE;
-					bool lower = readerRaised;
-					readerRaised = false;
-					LightLock_Unlock(&readerLock);
-					if (lower) { /* the slot the guard waited for is read: below the game's thread again */
-						svcSetThreadPriority(CUR_THREAD_HANDLE, readerPrio);
-					}
-					any = true;
-				}
-			if (!any && ahead.io == READ_ASKED) { /* only when no playing sound waits */
-				__dmb();
-				ahead.io = READ_BUSY;
-				ahead.ok = fread(ahead.ctx, 1, ahead.ctxBytes, ahead.file) == ahead.ctxBytes &&
-					fread(ahead.data, 1, ahead.dataBytes, ahead.file) == ahead.dataBytes;
-				__dmb(); /* what was read before that it was */
-				ahead.io = READ_DONE;
-				any = true;
-			}
+		while (!readerStop && reader_step()) {
 		}
 	}
 }
@@ -193,35 +256,47 @@ static bool reader_start(void)
 		return true;
 	}
 	LightEvent_Init(&readerWake, RESET_ONESHOT);
-	LightLock_Init(&readerLock);
 	s32 prio = 0x30;
 	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
 	readerPrio = prio + 1 < 0x3F ? prio + 1 : 0x3F;
+	readerHigh = prio - 1 >= 0x18 ? prio - 1 : 0x18;
 	reader = threadCreate(reader_main, NULL, 16 * 1024, readerPrio, -2, false);
 	return reader != NULL;
 }
 
-/* the voice's reads are over (its file may be closed): an asked one is dropped, a busy one waited for */
-static void reader_forget(Voice *vo)
+/* something was asked for. urgent: it is to be heard, and the game's thread may be busy for a long time: the reader goes before it. It mostly
+   waits for the card, so it takes little from the game */
+static void reader_wake(bool urgent)
 {
-	for (int i = 0; i < 2; i++) {
-		LightLock_Lock(&readerLock);
-		if (vo->io[i] == READ_ASKED || vo->io[i] == READ_DONE) {
-			vo->io[i] = READ_NONE;
-		}
-		LightLock_Unlock(&readerLock);
-		while (vo->io[i] == READ_BUSY)
-			svcSleepThread(100000); /* 0.1 ms */
-		vo->io[i] = READ_NONE;
+	LightLock_Lock(&readerLock);
+	const bool raise = urgent && !readerRaised;
+	readerRaised = readerRaised || urgent;
+	LightLock_Unlock(&readerLock);
+	if (raise) {
+		svcSetThreadPriority(threadGetHandle(reader), readerHigh);
 	}
+	LightEvent_Signal(&readerWake);
 }
 
-/* diagnostics for runtime.log */
-uint32_t Media_playCalls, Media_playFailed, Media_playStolen, Media_loadFailed, Media_readAhead;
-int Media_lastFail;
-static AS3_PLAIN LoadedSound sounds[MAX_SOUNDS]; /* (malloc's and linear memory) */
-static int soundCount;
-static bool channelUsed[CHANNELS];
+static bool voice_busy(const Voice *vo)
+{
+	return vo->left || vo->io[0] == READ_BUSY || vo->io[1] == READ_BUSY;
+}
+
+/* the voice's reads are over: an asked one is dropped. One that goes on is not waited for: the reader closes the file then */
+static void reader_forget(Voice *vo)
+{
+	LightLock_Lock(&readerLock);
+	for (int i = 0; i < 2; i++) {
+		if (vo->io[i] == READ_BUSY) {
+			vo->left = true;
+		} else {
+			vo->io[i] = READ_NONE;
+		}
+	}
+	LightLock_Unlock(&readerLock);
+}
+
 
 static uint32_t rd32(const uint8_t *p)
 {
@@ -315,78 +390,6 @@ static void ctx_put(LoadedSound *s, uint16_t *ctx)
 	s->ctx[1] = ctx + (size_t)s->ctxCount * 4;
 }
 
-/* the sound read ahead is there: `wait` for it, or only look */
-static void ahead_take(bool wait)
-{
-	while (wait && (ahead.io == READ_ASKED || ahead.io == READ_BUSY))
-		svcSleepThread(100000); /* 0.1 ms */
-	if (ahead.io != READ_DONE) {
-		return;
-	}
-	__dmb();
-	LoadedSound *s = &sounds[ahead.sound];
-	if (ahead.ok) {
-		DSP_FlushDataCache(ahead.data, (u32)ahead.dataBytes);
-		s->data = ahead.data;
-		ctx_put(s, ahead.ctx);
-		Media_readAhead++;
-	} else { /* as if never asked: dsp_ready */
-		linearFree(ahead.data);
-		free(ahead.ctx);
-	}
-	fclose(ahead.file);
-	ahead.file = NULL;
-	ahead.io = READ_NONE;
-}
-
-static void guard_stop(void);
-void Media3ds_settle(void)
-{
-	guard_stop();
-	ahead_take(true);
-}
-
-static int aheadNext; /* every sound before it had its turn */
-static void frame_now(void)
-{
-	ahead_take(false);
-	if (ahead.io != READ_NONE) {
-		return;
-	}
-	while (aheadNext < soundCount) {
-		LoadedSound *s = &sounds[aheadNext];
-		if (!s->adpcm || s->asked || s->ctx[0] != NULL || s->dataSize == 0) {
-			aheadNext++;
-			continue;
-		}
-		if (!reader_start()) {
-			return;
-		}
-		s->asked = true;
-		ahead.sound = aheadNext++;
-		ahead.ctxBytes = ctx_bytes(s);
-		ahead.dataBytes = s->dataSize;
-		ahead.ctx = malloc(ahead.ctxBytes + 8);
-		ahead.data = linearAlloc(s->dataSize); /* (no room made here: a sound that may never be played) */
-		ahead.file = ahead.ctx != NULL && ahead.data != NULL ? sound_fopen(s->path) : NULL;
-		if (ahead.file == NULL || fseek(ahead.file, (long)(32 + 32 * s->channels), SEEK_SET) != 0) {
-			if (ahead.file != NULL) {
-				fclose(ahead.file);
-				ahead.file = NULL;
-			}
-			if (ahead.data != NULL) {
-				linearFree(ahead.data);
-			}
-			free(ahead.ctx);
-			return;
-		}
-		__dmb();
-		ahead.io = READ_ASKED;
-		LightEvent_Signal(&readerWake);
-		return;
-	}
-}
-
 /* a sound whose data is small enough to keep in linear memory (the rest are streamed) */
 static bool wants_data(const LoadedSound *s)
 {
@@ -394,47 +397,114 @@ static bool wants_data(const LoadedSound *s)
 		s->dataSize <= 2 * BUF_BYTES * (size_t)s->channels;
 }
 
-/* before a sound plays: its decoder states and, when it fits, its data; one file open for both.
-   false: the decoder states cannot be read */
-static bool sound_prepare(LoadedSound *s)
+/* the reader: a sound's decoder states and its data, one file open for both */
+static void read_sound(LoadedSound *s)
 {
-	if (ahead.io != READ_NONE && &sounds[ahead.sound] == s) {
-		ahead_take(true);
+	FILE *f = sound_fopen(s->path);
+	bool ok = f != NULL;
+	if (ok && s->ioCtx != NULL) {
+		const size_t bytes = ctx_bytes(s);
+		ok = fseek(f, (long)(32 + 32 * s->channels), SEEK_SET) == 0 && fread(s->ioCtx, 1, bytes, f) == bytes;
 	}
-	bool needCtx = s->adpcm && s->ctx[0] == NULL;
-	bool needData = wants_data(s);
-	if (!needCtx && !needData) {
+	if (s->ioCtx != NULL && !ok) {
+		free(s->ioCtx);
+		s->ioCtx = NULL;
+	}
+	if (s->ioData != NULL) {
+		if (ok && fseek(f, s->adpcm ? (long)s->dataOffset : 0, SEEK_SET) == 0 && fread(s->ioData, 1, s->dataSize, f) == s->dataSize) {
+			DSP_FlushDataCache(s->ioData, (u32)s->dataSize);
+		} else {
+			linearFree(s->ioData);
+			s->ioData = NULL;
+		}
+	}
+	if (f != NULL) {
+		fclose(f);
+	}
+}
+
+/* what a sound needs before a part of it can be played: nothing more */
+static bool sound_here(const LoadedSound *s)
+{
+	return (!s->adpcm || s->ctx[0] != NULL) && !wants_data(s);
+}
+
+/* asks the reader for a sound's file, with memory for it. wanted: a voice waits for it, so room is made in the linear memory; else it is read ahead
+   for a sound that may never be played, and takes only what is free. False: no memory for the decoder states (or, read ahead, for all of it) */
+static bool sound_ask(LoadedSound *s, bool wanted)
+{
+	if (s->io != READ_NONE) {
+		s->wanted = s->wanted || wanted;
+		if (wanted && reader != NULL) {
+			reader_wake(true);
+		}
 		return true;
 	}
-	FILE *f = sound_fopen(s->path);
-	if (f == NULL) {
-		return !needCtx; /* data missing: streamed instead (as sound_back) */
+	if (s->adpcm && s->ctx[0] == NULL && (s->ioCtx = malloc(ctx_bytes(s) + 8)) == NULL) {
+		return false;
 	}
-	bool ok = true;
-	if (needCtx) {
-		size_t bytes = ctx_bytes(s);
-		uint16_t *ctx = malloc(bytes + 8);
-		ok = ctx != NULL && fseek(f, (long)(32 + 32 * s->channels), SEEK_SET) == 0 && fread(ctx, 1, bytes, f) == bytes;
-		if (ok) {
-			ctx_put(s, ctx);
-		} else {
-			free(ctx);
-		}
-	}
-	if (ok && needData) {
+	if (wants_data(s) || (!wanted && s->data == NULL && s->dataSize != 0)) {
 		FT_START(ftBuffer, FT_SOUND_BUFFER, 0, 0, s->dataSize, 0);
-		uint8_t *data = Gpu3ds_linearAlloc(s->dataSize);
-		FT_STOP(ftBuffer, data ? FT_OK : FT_FAILED, data ? s->dataSize : 0);
-		if (data != NULL && fseek(f, s->adpcm ? (long)s->dataOffset : 0, SEEK_SET) == 0 &&
-			fread(data, 1, s->dataSize, f) == s->dataSize) {
-			DSP_FlushDataCache(data, (u32)s->dataSize);
-			s->data = data;
-		} else if (data != NULL) {
-			linearFree(data);
+		s->ioData = wanted ? Gpu3ds_linearAlloc(s->dataSize) : linearAlloc(s->dataSize);
+		FT_STOP(ftBuffer, s->ioData ? FT_OK : FT_FAILED, s->ioData ? s->dataSize : 0);
+		if (s->ioData == NULL && !wanted) {
+			free(s->ioCtx);
+			s->ioCtx = NULL;
+			return false;
 		}
 	}
-	fclose(f);
-	return ok;
+	s->wanted = wanted;
+	const bool thread = reader_start();
+	__dmb();
+	s->io = READ_ASKED;
+	if (thread) {
+		reader_wake(wanted);
+	} else {
+		s->io = READ_BUSY;
+		read_sound(s);
+		sound_there(s);
+	}
+	return true;
+}
+
+static void guard_stop(void);
+void Media3ds_settle(void)
+{
+	guard_stop();
+	for (bool any = reader != NULL; any;) {
+		any = false;
+		for (int i = 0; i < soundCount; i++) {
+			any = any || sounds[i].io != READ_NONE;
+		}
+		for (int v = 0; v < MAX_VOICES; v++) {
+			any = any || voices[v].io[0] == READ_ASKED || voices[v].io[1] == READ_ASKED || voice_busy(&voices[v]);
+		}
+		if (any) {
+			svcSleepThread(100000); /* 0.1 ms */
+		}
+	}
+}
+
+static int aheadNext; /* every sound before it had its turn */
+static void frame_now(void)
+{
+	if (aheadNext > 0 && sounds[aheadNext - 1].io != READ_NONE) {
+		return; /* one after the other */
+	}
+	while (aheadNext < soundCount) {
+		LoadedSound *s = &sounds[aheadNext];
+		if (!s->adpcm || s->asked || s->io != READ_NONE || s->ctx[0] != NULL || s->dataSize == 0) {
+			aheadNext++;
+			continue;
+		}
+		if (!reader_start()) {
+			return;
+		}
+		s->asked = true;
+		aheadNext++;
+		(void)sound_ask(s, false);
+		return;
+	}
 }
 
 static int load_now(const char *embedName, Number *lengthMs)
@@ -637,6 +707,14 @@ static void refreshMix_now(void)
 static void read_slot(Voice *vo, int i)
 {
 	LoadedSound *s = &sounds[vo->sound];
+	if (vo->file == NULL && (vo->file = sound_fopen(s->path)) == NULL) { /* silence, and its end */
+		for (int c = 0; c < vo->nch; c++) {
+			memset(vo->buf[i][c], 0, BUF_BYTES);
+			DSP_FlushDataCache(vo->buf[i][c], BUF_BYTES);
+		}
+		vo->eof = true;
+		return;
+	}
 	if (s->adpcm) {
 		for (int c = 0; c < vo->nch; c++) {
 			fseek(vo->file, (long)(s->dataOffset + (uint32_t)c * s->dataBytes + vo->ioFrame[i] * 8), SEEK_SET);
@@ -690,9 +768,45 @@ static void queue_slot(Voice *vo, int i)
 	vo->queued[i] = true;
 }
 
-/* queues the next part of the sound in slot i (every channel); a streamed part read by the reader
-   thread when `later` (queued by the poll that finds it read). false at the end of the sound. */
-static bool fill(int v, int i, bool later)
+/* the first part of the voice is with the DSP: it is heard now, or when the frame that started it is shown (Media3ds_shown), whatever is later.
+   Both channels of a stereo sound start together */
+static void voice_ready(Voice *vo)
+{
+	LightLock_Lock(&cueLock);
+	if (!vo->ready) {
+		vo->ready = true;
+		for (int c = 0; c < vo->nch && vo->go; c++) {
+			ndspChnSetPaused(vo->chn[c], false);
+		}
+	}
+	LightLock_Unlock(&cueLock);
+}
+
+/* the reader is through with a slot: to the DSP with it. A voice that was stopped meanwhile only gives its place back */
+static void reader_through(int v, int i)
+{
+	media_lock();
+	Voice *vo = &voices[v];
+	LightLock_Lock(&readerLock);
+	vo->io[i] = READ_NONE;
+	const bool left = vo->left;
+	vo->left = false;
+	LightLock_Unlock(&readerLock);
+	if (left) {
+		if (vo->file != NULL) {
+			fclose(vo->file);
+			vo->file = NULL;
+		}
+	} else if (vo->used) {
+		queue_slot(vo, i);
+		voice_ready(vo);
+	}
+	media_unlock();
+}
+
+/* queues the next part of the sound in slot i (every channel); a streamed part goes over the reader thread, which queues it
+   when it is read. false at the end of the sound. */
+static bool fill(int v, int i)
 {
 	Voice *vo = &voices[v];
 	LoadedSound *s = &sounds[vo->sound];
@@ -727,27 +841,73 @@ static bool fill(int v, int i, bool later)
 	}
 	vo->ioFirst[i] = first, vo->ioCount[i] = count;
 	vo->next = first + count;
-	if (vo->streamed && later && reader_start()) {
+	if (vo->streamed && reader_start()) {
 		LightLock_Lock(&readerLock);
+		vo->ioSeq[i] = ++ioSeqs;
 		vo->io[i] = READ_ASKED;
 		LightLock_Unlock(&readerLock);
-		LightEvent_Signal(&readerWake);
+		reader_wake(true);
 		return true;
 	}
-	if (vo->streamed) {
+	if (vo->streamed) { /* (no thread) */
 		read_slot(vo, i);
 	}
 	queue_slot(vo, i);
 	return true;
 }
 
+/* the voice's sound can be played: its first two parts */
+static void voice_begin(int v)
+{
+	Voice *vo = &voices[v];
+	const LoadedSound *s = &sounds[vo->sound];
+	vo->waits = false;
+	vo->streamed = s->data == NULL;
+	if ((s->adpcm && s->ctx[0] == NULL) || (s->made && s->data == NULL) || (vo->streamed && vo->buf[0][0] == NULL)) {
+		vo->eof = true; /* its file could not be read: over */
+		Media_playFailed++;
+		Media_lastFail = vo->sound;
+		return;
+	}
+	fill(v, 0);
+	if (vo->queued[0]) {
+		voice_ready(vo);
+	}
+	fill(v, 1);
+}
+
+/* the reader is through with a sound's file: every voice that waited for it begins */
+static void sound_there(LoadedSound *s)
+{
+	media_lock();
+	if (s->ioCtx != NULL) {
+		ctx_put(s, s->ioCtx);
+	}
+	if (s->ioData != NULL) {
+		s->data = s->ioData;
+	}
+	*(s->wanted ? &Media_readLate : &Media_readAhead) += 1;
+	s->ioCtx = NULL, s->ioData = NULL;
+	s->wanted = false;
+	__dmb();
+	s->io = READ_NONE;
+	for (int v = 0; v < MAX_VOICES; v++) {
+		if (voices[v].used && voices[v].waits && &sounds[voices[v].sound] == s) {
+			voice_begin(v);
+		}
+	}
+	media_unlock();
+}
+
 static void release_channels(Voice *vo)
 {
+	LightLock_Lock(&cueLock);
 	for (int c = 0; c < vo->nch; c++) {
 		ndspChnWaveBufClear(vo->chn[c]);
 		channelUsed[vo->chn[c]] = false;
 	}
 	vo->nch = 0;
+	LightLock_Unlock(&cueLock);
 }
 
 /* linear memory is short (gpu.c linear_give): the memory of the sound played longest ago, or the stream buffers of a
@@ -772,7 +932,7 @@ static bool giveOne_now(void)
 	}
 	for (int v = 0; v < MAX_VOICES; v++) {
 		Voice *vo = &voices[v];
-		if (vo->used || now - vo->endMs < GIVE_AFTER_MS) {
+		if (vo->used || voice_busy(vo) || now - vo->endMs < GIVE_AFTER_MS) {
 			continue;
 		}
 		bool any = false;
@@ -810,7 +970,7 @@ static int slot_of_handle(int voice)
 static bool room_for(int channels, int *slotOut)
 {
 	int v = 0;
-	while (v < MAX_VOICES && voices[v].used) {
+	while (v < MAX_VOICES && (voices[v].used || voice_busy(&voices[v]))) {
 		v++;
 	}
 	if (v == MAX_VOICES) {
@@ -854,18 +1014,38 @@ static int steal_victim(void)
 /* a free voice and its channels: finished voices first, then the oldest playing sound that is neither
    music nor a loop (sm63_3ds sfx.c: with all voices busy the oldest one is played over). false: only
    music and loops are left, the sound cannot play. */
+uint32_t Media3ds_roomWaits;
 static bool make_room(int channels, int *slotOut)
 {
 	if (room_for(channels, slotOut)) {
 		return true;
 	}
 	for (int v = 0; v < MAX_VOICES; v++) {
-		if (voices[v].used && poll_voice(v, true)) {
+		if (voices[v].used && (voices[v].over || poll_voice(v))) {
 			stop_now(v);
 			if (room_for(channels, slotOut)) {
 				return true;
 			}
 		}
+	}
+	/* one that the program has stopped already, in a frame that is not on the screen yet: it is heard until then. The frames that wait
+	   are shown meanwhile, so nobody sees this wait */
+	for (int ms = 0; ms < 4000; ms += 2) {
+		bool ending = false;
+		for (int v = 0; v < MAX_VOICES; v++) {
+			if (voices[v].used && voices[v].over) {
+				stop_now(v);
+				if (room_for(channels, slotOut)) {
+					return true;
+				}
+			}
+			ending = ending || (voices[v].used && voices[v].ending);
+		}
+		if (!ending || !cueOn) {
+			break;
+		}
+		svcSleepThread(2000000);
+		Media3ds_roomWaits += 2;
 	}
 	while (true) {
 		int victim = steal_victim();
@@ -890,7 +1070,7 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 	}
 	LoadedSound *s = &sounds[soundId];
 	AS3_SKIP_ROOT_ONCE(voices);
-	if (!sound_prepare(s)) {
+	if (!sound_here(s) && !sound_ask(s, true)) { /* (without the reader thread it is there now) */
 		Media_playFailed++;
 		Media_lastFail = soundId;
 		return -1;
@@ -913,7 +1093,7 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 		}
 	Voice *vo = &voices[v];
 	s->usedMs = clock_ms();
-	vo->streamed = s->data == NULL;
+	vo->streamed = s->data == NULL && s->ioData == NULL;
 	if (vo->streamed) {
 		vo->endMs = s->usedMs; /* (the room made for its last buffers is not its first ones: giveOne_now) */
 		for (int i = 0; i < 2; i++)
@@ -923,12 +1103,6 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 					Media_lastFail = soundId;
 					return -1;
 				}
-		vo->file = sound_fopen(s->path);
-		if (vo->file == NULL) {
-			Media_playFailed++;
-			Media_lastFail = soundId;
-			return -1;
-		}
 	}
 	uint32_t start = 0;
 	if (startTimeMs > 0) {
@@ -969,12 +1143,18 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 	vo->eof = false;
 	vo->queued[0] = vo->queued[1] = false;
 	vo->io[0] = vo->io[1] = READ_NONE;
+	vo->ending = vo->over = false;
+	vo->begun = cueFrame;
 	vo->used = true;
+	vo->waits = s->io != READ_NONE;
+	vo->ready = vo->go = false;
 	apply_mix(v);
-	fill(v, 0, false);
-	for (int c = 0; c < vo->nch; c++)
-		ndspChnSetPaused(vo->chn[c], false);
-	fill(v, 1, vo->streamed); /* streamed: start on the first part, the reader brings the second */
+	if (!cue(CUE_START, handle_of(v), 0, 0)) {
+		vo->go = true;
+	}
+	if (!vo->waits) { /* (else the reader begins it: sound_there) */
+		voice_begin(v);
+	}
 	return handle_of(v);
 }
 
@@ -984,9 +1164,9 @@ static void stop_now(int voice)
 		return;
 	}
 	Voice *vo = &voices[voice];
-	reader_forget(vo); /* no read of its file goes on */
+	reader_forget(vo);
 	release_channels(vo);
-	if (vo->file != NULL) {
+	if (vo->file != NULL && !vo->left) {
 		fclose(vo->file);
 		vo->file = NULL;
 	}
@@ -1012,7 +1192,7 @@ static Number position_now(int voice)
 	}
 	/* the buffers the DSP finished are counted first: right after a buffer change the position read
 	   before the frame's poll was one buffer behind (743 ms in a streamed sound: audit OT-06) */
-	poll_voice(voice, true);
+	poll_voice(voice);
 	Voice *vo = &voices[voice];
 	if (!vo->used || vo->nch == 0) {
 		return 0;
@@ -1025,60 +1205,26 @@ static Number position_now(int voice)
 	return s->samples && s->rate ? (pos % s->samples) * 1000.0 / s->rate : 0;
 }
 
-/* the guard (below) reads a slot that was asked of the reader thread itself: the reader runs only while the game's thread
-   waits, so during a long frame it never would. -> false when the reader is reading one of this voice's slots now
-   (its file is the reader's until then; the reader is raised to finish it, and the next turn takes it) */
-static bool take_asked(Voice *vo)
-{
-	bool mine[2] = {false, false};
-	LightLock_Lock(&readerLock);
-	bool busy = vo->io[0] == READ_BUSY || vo->io[1] == READ_BUSY;
-	for (int i = 0; i < 2 && !busy; i++)
-		if (vo->io[i] == READ_ASKED) {
-			vo->io[i] = READ_BUSY;
-			mine[i] = true;
-		}
-	if (busy && !readerRaised && reader != NULL) { /* the reader finishes it above the game's thread (readerPrio) */
-		s32 prio = readerPrio;
-		svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-		readerRaised = R_SUCCEEDED(svcSetThreadPriority(threadGetHandle(reader), prio));
-	}
-	LightLock_Unlock(&readerLock);
-	if (busy) {
-		return false;
-	}
-	for (int i = 0; i < 2; i++)
-		if (mine[i]) {
-			read_slot(vo, i);
-			vo->io[i] = READ_DONE; /* queued below, as the reader's would be */
-		}
-	return true;
-}
 
-/* the slots the DSP is done with get the next part (both channels of a stereo sound end together); a part the reader
-   thread has read goes to the DSP (in slot order: the earlier part first). later: the next part's SD read is left to
-   the reader thread (the game's thread); else read here (the guard). -> the voice has nothing left to play */
-static bool poll_voice(int voice, bool later)
+/* the slots the DSP is done with get the next part (both channels of a stereo sound end together): from memory at once, of a file
+   over the reader thread. -> the voice has nothing left to play */
+static bool poll_voice(int voice)
 {
 	if (voice < 0 || voice >= MAX_VOICES || !voices[voice].used) {
 		return true;
 	}
 	Voice *vo = &voices[voice];
-	if (!later && vo->streamed && !take_asked(vo)) {
-		return false; /* the reader has its file: the guard's next turn */
+	if (vo->waits) {
+		return false;
 	}
 	for (int i = 0; i < 2; i++) {
-		if (vo->io[i] == READ_DONE) {
-			vo->io[i] = READ_NONE;
-			queue_slot(vo, i);
-		}
 		bool done = vo->queued[i];
 		for (int c = 0; c < vo->nch && done; c++)
 			done = vo->wbuf[i][c].status == NDSP_WBUF_DONE;
 		if (done) {
 			vo->consumed += vo->wbuf[i][0].nsamples;
 			vo->queued[i] = false;
-			fill(voice, i, later);
+			fill(voice, i);
 		}
 	}
 	return !vo->queued[0] && !vo->queued[1] && vo->io[0] == READ_NONE && vo->io[1] == READ_NONE;
@@ -1089,9 +1235,9 @@ static bool poll_voice(int voice, bool later)
    between two reports: the DSP decodes it) */
 static void report_now(char *out, size_t size)
 {
-	int n = snprintf(out, size, "sound: %lu plays, %lu failed, %lu played over, %lu files missing, %lu of %d read ahead, %lu guard polls; playing:",
+	int n = snprintf(out, size, "sound: %lu plays, %lu failed, %lu played over, %lu files missing, %lu of %d read ahead, %lu when played, %lu guard polls; playing:",
 		(unsigned long)Media_playCalls, (unsigned long)Media_playFailed, (unsigned long)Media_playStolen, (unsigned long)Media_loadFailed,
-		(unsigned long)Media_readAhead, soundCount, (unsigned long)Media_guardTurns);
+		(unsigned long)Media_readAhead, soundCount, (unsigned long)Media_readLate, (unsigned long)Media_guardTurns);
 	for (int v = 0; v < MAX_VOICES && n > 0 && (size_t)n < size; v++) {
 		Voice *vo = &voices[v];
 		if (!vo->used || vo->nch == 0) {
@@ -1112,6 +1258,8 @@ static void media_lock(void)
 {
 	if (!mediaLockReady) { /* (the game's thread is the first: the guard starts from play) */
 		RecursiveLock_Init(&mediaLock);
+		LightLock_Init(&cueLock);
+		LightLock_Init(&readerLock);
 		mediaLockReady = true;
 	}
 	RecursiveLock_Lock(&mediaLock);
@@ -1177,7 +1325,7 @@ static void guard_main(void *arg)
 			bool any = false;
 			for (int v = 0; v < MAX_VOICES; v++)
 				if (voices[v].used && voices[v].nch > 0) {
-					poll_voice(v, false);
+					poll_voice(v);
 					any = true;
 				}
 			if (any) {
@@ -1241,12 +1389,70 @@ static void guard_stop(void)
 	guard = NULL;
 }
 
+/* the frames from this one on are made ahead of the screen (on), or shown at once again */
+void Media3ds_lead(bool on, uint32_t frame)
+{
+	AS3_SKIP_ROOT_ONCE(cues);
+	cueFrame = frame;
+	cueOn = on;
+}
+
+/* is there room for the cues of one more frame? */
+bool Media3ds_cueRoom(void)
+{
+	return cueTail - cueHead < CUES - CUES_A_FRAME;
+}
+
+/* does a sound from before this frame go on? */
+bool Media3ds_goesOn(uint32_t frame)
+{
+	for (int v = 0; v < MAX_VOICES; v++) {
+		if (voices[v].used && !voices[v].ending && !voices[v].over && (int32_t)(voices[v].begun - frame) < 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* this frame is on the screen: the thread that shows the frames */
+void Media3ds_shown(uint32_t frame)
+{
+	while (cueHead != cueTail) {
+		__dmb();
+		const Cue *q = &cues[cueHead % CUES];
+		if ((int32_t)(q->frame - frame) > 0) {
+			break;
+		}
+		LightLock_Lock(&cueLock);
+		const int v = slot_of_handle(q->voice);
+		if (v >= 0 && !voices[v].over) {
+			Voice *vo = &voices[v];
+			if (q->kind == CUE_MIX) {
+				vo->volume = q->volume, vo->pan = q->pan;
+				apply_mix(v);
+			} else {
+				vo->go = q->kind == CUE_START;
+				for (int c = 0; c < vo->nch && vo->ready; c++) { /* (one that is still read is started by voice_ready) */
+					ndspChnSetPaused(vo->chn[c], q->kind == CUE_STOP);
+				}
+				vo->over = q->kind == CUE_STOP;
+			}
+		}
+		LightLock_Unlock(&cueLock);
+		cueHead++;
+	}
+}
+
 void Media3ds_frame(void)
 {
 	/* names, paths, malloc and linear memory: no block (as3gc.c). Here, not at the first sound: a program without one had
 	   its 240 KB scanned at every minor collection, 1.5 ms of 3 (Azahar, 2026-12-17) */
 	game_lock();
 	polled();
+	for (int v = 0; v < MAX_VOICES; v++)
+		if (voices[v].used && voices[v].over) {
+			stop_now(v);
+		}
 	frame_now();
 	game_unlock();
 }
@@ -1307,7 +1513,10 @@ void FlashMediaBackend_stop(int voice)
 	game_lock();
 	int v = slot_of_handle(voice);
 	if (v >= 0) {
-		stop_now(v);
+		voices[v].ending = cue(CUE_STOP, voice, 0, 0);
+		if (!voices[v].ending) {
+			stop_now(v);
+		}
 	}
 	game_unlock();
 }
@@ -1315,7 +1524,9 @@ void FlashMediaBackend_stop(int voice)
 void FlashMediaBackend_setTransform(int voice, Number volume, Number pan)
 {
 	game_lock();
-	setTransform_now(slot_of_handle(voice), volume, pan);
+	if (!cue(CUE_MIX, voice, volume, pan)) {
+		setTransform_now(slot_of_handle(voice), volume, pan);
+	}
 	game_unlock();
 }
 
@@ -1334,7 +1545,7 @@ bool FlashMediaBackend_finished(int voice)
 	game_lock();
 	polled();
 	int v = slot_of_handle(voice);
-	bool over = v < 0 ? true : poll_voice(v, true);
+	bool over = v < 0 ? true : poll_voice(v);
 	game_unlock();
 	return over;
 }
