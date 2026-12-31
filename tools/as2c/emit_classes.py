@@ -97,13 +97,22 @@ class EmitClasses:
         if m.name == "$ctor":
             body += self.class_embed_lines(ci)
         body = [self.push_rect(line) if "any_rect(Rectangle_alloc(" in line else line for line in body]
+        stackDecls = []
+        if node is not None and node.body is not None and not self.has_try(node.body):
+            # (after a longjmp a variable that changed is undefined: a function with try keeps its objects)
+            names = [(cname, typ) for variants in self.fn_locals.values() for typ, cname in variants if typ in VALUE_STRUCTS]
+            hoisted = "\n".join(self.hoisted)
+            names = [(c, t) for c, t in names if not re.search(r"\b%s\b" % re.escape(c), hoisted)]
+            stackDecls, body = self.stack_locals(body, names)
+            body = [self.stack_arguments(line) if "_alloc(" in line or "Point" in line or "_clone(" in line or "as3_copy(" in line
+                    or "Rectangle_" in line else line for line in body]
         if any("Xml_child" in line for line in body):
             body = [self.xml_lists(line) for line in body]
             text = "\n".join(body)
             self.hoisted = [h for h in self.hoisted if not (g := re.search(r"\b(_t\d+);$", h)) or re.search(r"\b%s\b" % g.group(1), text)]
         siteDecls, body = self.site_caches(body, self.dyn_seq)
         self.dyn_seq += len(siteDecls)
-        decls = list(siteDecls)
+        decls = list(siteDecls) + stackDecls
         # setjmp/longjmp (s_Try): a local changed in the try body and read after the jump must not live
         # only in a register
         vol = "volatile " if node is not None and node.body is not None and self.has_try(node.body) else ""

@@ -80,6 +80,140 @@ class EmitOptimize:
             return line
         return "%sList_pushNewRect(%s, %s);" % (m.group(1), m.group(2), ", ".join(args))
 
+    # the maker of an object of a VALUE_STRUCTS class -> the C function that gives the same as a value (flash/flash.h)
+    STACK_MAKERS = {"Point_alloc": "Point_new", "Rectangle_alloc": "Rectangle_new",
+                    **{n: "value_" + n for n in ("Point_add", "Point_subtract", "Point_clone", "Point_interpolate", "Point_polar",
+                                                "Rectangle_clone", "Rectangle_intersection", "Rectangle_union", "Matrix_clone",
+                                                "Matrix_transformPoint", "Matrix_deltaTransformPoint")}}
+    # engine functions that only look at (or change) such an object during the call: none keeps the pointer or gives it back
+    STACK_USERS = {"%s_%s" % (c, n) for c, names in (
+        ("Point", "add subtract clone interpolate get_length equals offset setTo copyFrom normalize distance toString"),
+        ("Rectangle", "clone intersection union isEmpty setEmpty copyFrom setTo offset offsetPoint equals inflate inflatePoint "
+                      "containsPoint containsRect intersects contains toString get_right get_bottom get_left get_top "
+                      "get_topLeft get_bottomRight get_size set_right set_bottom set_left set_top set_topLeft set_bottomRight set_size"),
+        ("Matrix", "clone transformPoint deltaTransformPoint identity translate scale rotate concat copyFrom setTo invert "
+                   "createBox createGradientBox toString"),
+        ("ColorTransform", "concat get_color toString"),
+        ("BitmapData", "draw colorTransform")) for n in names.split()} | {n for n in STACK_MAKERS.values() if n.startswith("value_")}
+    STACK_CAST = r"\((?:const )?(?:Point|Rectangle|Matrix|ColorTransform) \*\)"
+
+    def argument_of(self, line, at):
+        """the function whose argument begins at line[at] (`f(a, <at>...`), or None"""
+        opened, quote, j = [], None, 0
+        while j < at:
+            ch = line[j]
+            if quote:
+                if ch == "\\":
+                    j += 1
+                elif ch == quote:
+                    quote = None
+            elif ch in "\"'":
+                quote = ch
+            elif ch in "([{":
+                opened.append(j)
+            elif ch in ")]}":
+                if not opened:
+                    return None
+                opened.pop()
+            j += 1
+        if quote or not opened or line[opened[-1]] != "(" or not re.search(r"(?:\(|, )$", line[:at]):
+            return None
+        m = re.search(r"(\w+)$", line[:opened[-1]])
+        return m.group(1) if m is not None else None
+
+    def stack_value(self, call):
+        """the C text of the value for `Point_alloc(...)`, `Matrix_clone(...)`, `as3_copy((Matrix[]){...}, sizeof(Matrix))`: (type,
+        value), or None. The whole text has to be the one call"""
+        m = re.match(r"(\w+)\(", call)
+        if m is None or self.closing(call, m.end()) != len(call):
+            return None
+        if m.group(1) in self.STACK_MAKERS:
+            name = self.STACK_MAKERS[m.group(1)]
+            typ = "Point" if name.endswith("ransformPoint") else name.replace("value_", "").split("_")[0]
+            return typ, name + call[m.end() - 1:]
+        m = re.match(r"as3_copy\(\((Matrix|ColorTransform)\[\]\)\{(.*)\}, sizeof\(\1\)\)$", call)
+        if m is None:
+            return None
+        return m.group(1), "(%s)%s" % (m.group(1), m.group(2)) if m.group(2).startswith("{") else m.group(2)
+
+    def stack_arguments(self, line):
+        """`Point_distance(p, (const Point *)Point_alloc(1, 1))`: the object nobody can see after the call is made on the C stack;
+        `(Matrix_transformPoint(m, p))->x`: only the number is asked for"""
+        k = 0
+        pattern = re.compile(r"(%s)?((?:%s|as3_copy)\()" % (self.STACK_CAST, "|".join(self.STACK_MAKERS)))
+        while True:
+            m = pattern.search(line, k)
+            if m is None:
+                return line
+            k = m.start(2) + 1
+            if m.start() > 0 and (line[m.start() - 1].isalnum() or line[m.start() - 1] == "_"):
+                continue
+            end = self.closing(line, m.end())
+            if end < 0:
+                continue
+            field = re.match(r"\)->(\w+)(?!\w|\()", line[end:])
+            if field is not None and re.search(r"(?<![&\w])\($", line[:m.start()]) and not re.match(r" *([-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--", line[end + field.end():]):
+                made = self.stack_value(line[m.start(2):end])
+                if made is not None:
+                    value = "(%s)%s" % made if made[1].startswith("{") else made[1]
+                    line = line[:m.start()] + value + ")." + field.group(1) + line[end + field.end():]
+                    continue
+            if line[end:end + 1] not in (",", ")") or self.argument_of(line, m.start()) not in self.STACK_USERS:
+                continue
+            made = self.stack_value(line[m.start(2):end])
+            if made is not None:
+                new = "(%s[]){%s}" % made
+                line = line[:m.start(2)] + new + line[end:]
+                k = m.start(2) + len(made[0]) + 4
+
+    def stack_locals(self, body, names):
+        """`var p:Point = new Point(x, y)` of a function that never hands p on (only its fields, and calls that look at it): the
+        object is a C variable instead of a block of the collector's memory. names: the C names of the function's locals of
+        these types -> the class. Text, not the tree: whatever a line does with the name that is not listed here keeps the
+        object where it was. -> (declarations, body) (T_StackStructs)"""
+        decls = []
+        for name, typ in names:
+            word = re.compile(r"(?<![\w.])%s\b" % re.escape(name))
+            made, ok = {}, True
+            for i, line in enumerate(body):
+                rest = 0
+                m = re.match(r"(\t+)%s = (.*);$" % re.escape(name), line)
+                if m is not None:
+                    value = self.stack_value(m.group(2))
+                    if value is not None and value[0] == typ:
+                        made[i] = "%s%s = %s, %s = &%s;" % (m.group(1), name + "_onStack", value[1], name, name + "_onStack")
+                    elif m.group(2) != "NULL":
+                        ok = False
+                        break
+                    rest = m.start(2)
+                for u in word.finditer(line, rest):
+                    if not self.stack_use(line, u.start(), u.end()):
+                        ok = False
+                        break
+                if not ok:
+                    break
+            if ok and made:
+                decls.append("\t%s %s_onStack;" % (typ, name))
+                body = [made.get(i, line) for i, line in enumerate(body)]
+        return decls, body
+
+    def stack_use(self, line, a, b):
+        """line[a:b], the name of a local, is used so that nothing can keep the pointer"""
+        before, after = line[:a], line[b:]
+        if re.match(r" [!=]= NULL\b", after) and re.search(r"[(!&|,?:=] ?$", before):
+            return True
+        if re.match(r"->\w+(?!\w|\()", after):
+            return not before.endswith("&")
+        m = re.search(r"AS3_NN\(\w+ \*, $", before)
+        if m is not None and re.match(r"\)->\w+(?!\w|\()", after):
+            return not re.search(r"&\(*$", before[:m.start()])
+        if before.endswith("(*") and after.startswith(")"):
+            return not re.search(r"[&\w]$", before[:-2])
+        if after[:1] not in (",", ")"):
+            return False
+        m = re.search(self.STACK_CAST + "$", before)
+        return self.argument_of(line, m.start() if m is not None else a) in self.STACK_USERS
+
     def xml_lists(self, line):
         """`x.child(n)[i]`, `x.children().length()`, and an XMLList used as its one element: the list is made for one look
         at it, so the element or the number is asked for at once (as3rt.h Xml_childAt, Xml_childCount; T_XmlLists).

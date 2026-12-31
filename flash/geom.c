@@ -7,9 +7,11 @@
 
 /* ---- Point ---------------------------------------------------------------------------------- */
 
+static Point *kept_point(Point p) { return Point_alloc(p.x, p.y); }
+
 Number Point_get_length(const Point *p) { return sqrt(p->x * p->x + p->y * p->y); }
-Point *Point_add(const Point *p, const Point *v) { return Point_alloc(p->x + v->x, p->y + v->y); }
-Point *Point_subtract(const Point *p, const Point *v) { return Point_alloc(p->x - v->x, p->y - v->y); }
+Point *Point_add(const Point *p, const Point *v) { return kept_point(value_Point_add(p, v)); }
+Point *Point_subtract(const Point *p, const Point *v) { return kept_point(value_Point_subtract(p, v)); }
 Point *Point_clone(const Point *p) { return Point_alloc(p->x, p->y); }
 bool Point_equals(const Point *p, const Point *v) { return v != NULL && p->x == v->x && p->y == v->y; }
 void Point_offset(Point *p, Number dx, Number dy) { p->x += dx, p->y += dy; }
@@ -35,12 +37,12 @@ Number Point_distance(const Point *a, const Point *b)
 /* f = 1: pt1, f = 0: pt2 (Flash) */
 Point *Point_interpolate(const Point *pt1, const Point *pt2, Number f)
 {
-	return Point_alloc(pt2->x + (pt1->x - pt2->x) * f, pt2->y + (pt1->y - pt2->y) * f);
+	return kept_point(value_Point_interpolate(pt1, pt2, f));
 }
 
 Point *Point_polar(Number len, Number angle)
 {
-	return Point_alloc(len * cos(angle), len * sin(angle));
+	return kept_point(value_Point_polar(len, angle));
 }
 
 /* ---- Rectangle ------------------------------------------------------------------------------ */
@@ -89,27 +91,39 @@ bool Rectangle_intersects(const Rectangle *r, const Rectangle *s)
 	return s->x < r->x + r->width && r->x < s->x + s->width && s->y < r->y + r->height && r->y < s->y + s->height;
 }
 
-Rectangle *Rectangle_intersection(const Rectangle *r, const Rectangle *s)
+Rectangle value_Rectangle_intersection(const Rectangle *r, const Rectangle *s)
 {
 	if (!Rectangle_intersects(r, s)) {
-		return Rectangle_alloc(0, 0, 0, 0);
+		return Rectangle_new(0, 0, 0, 0);
 	}
 	Number x0 = fmax(r->x, s->x), y0 = fmax(r->y, s->y);
 	Number x1 = fmin(r->x + r->width, s->x + s->width), y1 = fmin(r->y + r->height, s->y + s->height);
-	return Rectangle_alloc(x0, y0, x1 - x0, y1 - y0);
+	return Rectangle_new(x0, y0, x1 - x0, y1 - y0);
+}
+
+Rectangle value_Rectangle_union(const Rectangle *r, const Rectangle *s)
+{
+	if (Rectangle_isEmpty(r)) {
+		return *s;
+	}
+	if (Rectangle_isEmpty(s)) {
+		return *r;
+	}
+	Number x0 = fmin(r->x, s->x), y0 = fmin(r->y, s->y);
+	Number x1 = fmax(r->x + r->width, s->x + s->width), y1 = fmax(r->y + r->height, s->y + s->height);
+	return Rectangle_new(x0, y0, x1 - x0, y1 - y0);
+}
+
+Rectangle *Rectangle_intersection(const Rectangle *r, const Rectangle *s)
+{
+	Rectangle v = value_Rectangle_intersection(r, s);
+	return Rectangle_clone(&v);
 }
 
 Rectangle *Rectangle_union(const Rectangle *r, const Rectangle *s)
 {
-	if (Rectangle_isEmpty(r)) {
-		return Rectangle_clone(s);
-	}
-	if (Rectangle_isEmpty(s)) {
-		return Rectangle_clone(r);
-	}
-	Number x0 = fmin(r->x, s->x), y0 = fmin(r->y, s->y);
-	Number x1 = fmax(r->x + r->width, s->x + s->width), y1 = fmax(r->y + r->height, s->y + s->height);
-	return Rectangle_alloc(x0, y0, x1 - x0, y1 - y0);
+	Rectangle v = value_Rectangle_union(r, s);
+	return Rectangle_clone(&v);
 }
 
 /* ---- Matrix --------------------------------------------------------------------------------- */
@@ -133,12 +147,12 @@ void Matrix_invert(Matrix *m)
 
 Point *Matrix_transformPoint(const Matrix *m, const Point *p)
 {
-	return Point_alloc(m->a * p->x + m->c * p->y + m->tx, m->b * p->x + m->d * p->y + m->ty);
+	return kept_point(value_Matrix_transformPoint(m, p));
 }
 
 Point *Matrix_deltaTransformPoint(const Matrix *m, const Point *p)
 {
-	return Point_alloc(m->a * p->x + m->c * p->y, m->b * p->x + m->d * p->y);
+	return kept_point(value_Matrix_deltaTransformPoint(m, p));
 }
 
 /* The rows (a c tx), (b d ty), (0 0 1) and columns (a b 0), (c d 0), (tx ty 1) of a Matrix from and to a Vector3D's x, y, z:

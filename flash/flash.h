@@ -114,6 +114,28 @@ typedef struct NativeBitmap {
 NativeBitmap *NativeBitmap_new(struct BitmapData *bitmapData);
 Rectangle *Rectangle_alloc(Number x, Number y, Number w, Number h);
 /* flash.geom methods: flash/geom.c */
+/* The methods that give a new object, as a value: as2c uses these where nobody keeps the object, so no memory is asked for
+   (tools/as2c/emit_opt.py stack_locals, stack_arguments). "value_" in front: a name Point_... would be a method of Point in AS3. The object ones below are made of them. */
+static inline Point value_Point_add(const Point *p, const Point *v) { return (Point){p->x + v->x, p->y + v->y}; }
+static inline Point value_Point_subtract(const Point *p, const Point *v) { return (Point){p->x - v->x, p->y - v->y}; }
+static inline Point value_Point_clone(const Point *p) { return *p; }
+static inline Point value_Point_interpolate(const Point *pt1, const Point *pt2, Number f)
+{
+	return (Point){pt2->x + (pt1->x - pt2->x) * f, pt2->y + (pt1->y - pt2->y) * f};
+}
+static inline Point value_Point_polar(Number len, Number angle) { return (Point){len * cos(angle), len * sin(angle)}; }
+static inline Rectangle value_Rectangle_clone(const Rectangle *r) { return *r; }
+Rectangle value_Rectangle_intersection(const Rectangle *r, const Rectangle *s);
+Rectangle value_Rectangle_union(const Rectangle *r, const Rectangle *s);
+static inline Matrix value_Matrix_clone(const Matrix *m) { return *m; }
+static inline Point value_Matrix_transformPoint(const Matrix *m, const Point *p)
+{
+	return (Point){m->a * p->x + m->c * p->y + m->tx, m->b * p->x + m->d * p->y + m->ty};
+}
+static inline Point value_Matrix_deltaTransformPoint(const Matrix *m, const Point *p)
+{
+	return (Point){m->a * p->x + m->c * p->y, m->b * p->x + m->d * p->y};
+}
 Number Point_get_length(const Point *p);
 Point *Point_add(const Point *p, const Point *v);
 Point *Point_subtract(const Point *p, const Point *v);
