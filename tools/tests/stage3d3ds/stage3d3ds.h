@@ -257,12 +257,17 @@ void C3D_SetBufInfo(C3D_BufInfo *i) { now.buf = *i; }
 /* AFTER STAGE 0 A STAGE READS TWO COLOURS OF THE VERTEX, THE LIGHTS AND THE TEXTURES, not three: a New 3DS put the result of the stage
    before in the place of the third in 1613 of 1620 squares of a test, an emulator does not (CitroGX, EstebanPdN, "Brown soil").
    What a case prints is a fault (host_cc.py) */
+static bool tev_three_outside(const C3D_TexEnv *e)
+{
+	const bool three = e->funcRgb == GPU_INTERPOLATE || e->funcRgb == GPU_MULTIPLY_ADD || e->funcRgb == GPU_ADD_MULTIPLY;
+	return three && e->srcRgb[0] <= GPU_TEXTURE3 && e->srcRgb[1] <= GPU_TEXTURE3 && e->srcRgb[2] <= GPU_TEXTURE3;
+}
+
 static void tev_rule(const C3D_TexEnv env[6])
 {
 	for (int stage = 1; stage < 6; stage++) {
 		const C3D_TexEnv *e = &env[stage];
-		const bool three = e->funcRgb == GPU_INTERPOLATE || e->funcRgb == GPU_MULTIPLY_ADD || e->funcRgb == GPU_ADD_MULTIPLY;
-		if (three && e->srcRgb[0] <= GPU_TEXTURE3 && e->srcRgb[1] <= GPU_TEXTURE3 && e->srcRgb[2] <= GPU_TEXTURE3) {
+		if (tev_three_outside(e)) {
 			printf("draw %d stage %d reads three colours from outside: %d %d %d\n", drawCount, stage, e->srcRgb[0], e->srcRgb[1], e->srcRgb[2]);
 		}
 	}
