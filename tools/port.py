@@ -1140,7 +1140,7 @@ BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", 
                 "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"]
 
 
-def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, languages=(), url=None, clock=None, network=False, capture=False):
+def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, languages=(), url=None, clock=None, network=False, capture=False, film=False):
     """generated/game/flash_game.c: Flash_game (platform/flash/flash_port.h)"""
     lines = ["/* written by tools/port.py --mode translated from the [SWF] metadata and port.json: do not edit */",
              '#include "platform/flash/flash_port.h"', ""]
@@ -1179,11 +1179,11 @@ def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, scr
         # port/lang: code, name, ..., NULL (flash_port.h Flash_game.languages)
         lines.append("static const char *const languages[] = {%s, NULL};" % ", ".join(
             "%s, %s" % (c_string(code), c_string(name)) for code, name in languages))
-    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s};' % (
+    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s};' % (
         title.replace('"', "'"), doc, w, h, color, float(fps), key_ref, focus_c, "clickOnRelease" if release else "NULL",
         "false" if touch.get("cursor", True) else "true", "true" if screens == "tall" else "false",
         "languages" if languages else "NULL", c_string(url) if url else "NULL", "true" if clock else "false",
-        "true" if network else "false", "true" if capture else "false"))
+        "true" if network else "false", "true" if capture else "false", "true" if film else "false"))
     return "\n".join(lines) + "\n"
 
 
@@ -1414,6 +1414,27 @@ def timeline_swf():
     return swf
 
 
+def timeline_tools():
+    """the converter's version: a sum over its files (export_timeline._key, what export_once compares)"""
+    sys.path.insert(0, str(ENG / "tools/swftimeline"))
+    import export_timeline
+    return export_timeline._key().hexdigest()
+
+
+def timeline_noted(book):
+    """the timeline's pictures are this converter's now"""
+    book.parent.mkdir(parents=True, exist_ok=True)
+    book.write_text(timeline_tools(), encoding="utf-8")
+
+
+def timeline_age(book):
+    """None, or a line for the build: the pictures in assets/ are not this converter's (or nothing says whose they are)"""
+    if book.is_file() and book.read_text(encoding="utf-8") == timeline_tools():
+        return None
+    return ("WARNING: the timeline's pictures in assets/ were made by another version of the converter: slower or missing ones are possible. "
+            "Run  python tools/port.py --game <the game> assets  and build again")
+
+
 def export_entries(src):
     """the classes tools/as3export wrote for the top-level code of a DoABC's entry script (summary.json "entries"),
     which the written document class runs first; [] for sources not exported by it"""
@@ -1637,7 +1658,7 @@ def cmd_gen(_a):
         keys = list(keys) + [("START", 32, None, None), ("START", 13, None, None)]
     # the top-screen window: port.json "3ds": {"focus"}
     focus = PCFG.get("focus")
-    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, PCFG.get("touch"), PCFG.get("screens"), [(c, n) for c, n, _t in lang_tables()], game_url(), PCFG.get("clock"), PCFG.get("network"), PCFG.get("capture")))
+    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, PCFG.get("touch"), PCFG.get("screens"), [(c, n) for c, n, _t in lang_tables()], game_url(), PCFG.get("clock"), PCFG.get("network"), PCFG.get("capture"), PCFG.get("film")))
     report = gen / "gen_report.txt"
     todo = sum(f.read_text(encoding="utf-8", errors="replace").count("AS2C_TODO(\"") for f in gen.glob("*.c"))
     print("gen: %d files, document %s %dx%d, %d AS2C_TODO%s" % (len(new), doc[0], doc[1], doc[2], todo,
@@ -2203,6 +2224,7 @@ def assets_translated():
                                                      compact=CFG.get("avm1", {}).get("compact", False), whole=whole, more=embedded,
                                                      screen=(400, 480 if PCFG.get("screens") == "tall" else 240),
                                                      renamed={base: symbols.new_names(folder) for base, folder in sources.items()})
+        timeline_noted(BUILD / "timeline_tools.txt")
         for snd in sorted(list(tl_sounds.glob("*.mp3")) + list(tl_sounds.glob("*.wav"))) if tl_sounds.is_dir() else []:
             sound_jobs.append((snd, "_swf/sound" + snd.name))
             counts["sounds"] += 1
@@ -2802,7 +2824,12 @@ def cmd_check(a):
             for line in report:
                 print("OVERRIDE (%s, not in check) %s" % (plat, line))
     cmd_host(a, False)
-    err = cmd_run(a, False)
+    asked = BUILD / "files.log"
+    os.environ["FLASH_FILES_LOG"] = str(asked)
+    try:
+        err = cmd_run(a, False)
+    finally:
+        del os.environ["FLASH_FILES_LOG"]
     # platform/host/media.c has the 3DS's 24 voices: running out means sounds that ended were not given
     # back (every game's effects stopped after a while on the 3DS, 2026-11-21)
     if "voices kept after their sound ended" in err:
@@ -2820,6 +2847,10 @@ def cmd_check(a):
     import plays
     plays.use(sys.modules[__name__])
     plays.check_tests()
+    import foresee
+    # (a film's timeline tells its pictures itself)
+    logs = [] if CFG.get("3ds", {}).get("film") else [asked, *sorted((BUILD / "plays").glob("*/files.log"))]
+    print("foresee: %d scenes of pictures and fonts that the game will be ready for (assets/foresee.txt)" % foresee.write(logs, ROMFS / "foresee.txt"))
     print("CHECK OK. Now LOOK at the pictures in out/ : a run that does not crash can still draw nothing.")
 
 
@@ -3005,6 +3036,8 @@ def cmd_build(_a):
     rsp.write_text("\n".join('"%s"' % o for o in objects) + "\n")
     # every block of the linear memory watched (platform/3ds/linearcheck.c)
     watch = ["-Wl,--wrap=%s" % f for f in ("linearAlloc", "linearMemAlign", "linearFree")] if any(f.startswith("-DPORT_LINEAR_CHECK") for f in flags) else []
+    if "-DPORT_GPU_COST" in flags:  # what each frame would cost the console's GPU (platform/common/gpu_cost.h)
+        watch += ["-Wl,--wrap=%s" % f for f in ("C3D_DrawElements", "C3D_TexBind", "C3D_FrameBegin", "C3D_FrameEnd")]
     run([cc, *arch, "-specs=3dsx.specs", *watch, "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps", "-Wl,--wrap=C3D_UpdateUniforms", "-Wl,--wrap=malloc", "-Wl,--wrap=_calloc_r", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
          "-lcitro2d", "-lcitro3d", "-lctru", "-lm", "-o", elf])
     from scanned_globals import scanned
@@ -3030,6 +3063,9 @@ def cmd_build(_a):
     out.parent.mkdir(exist_ok=True)
     run([exe(s / "tools/bin/3dsxtool"), elf, out, f"--smdh={smdh}", f"--romfs={ROMFS}"])
     print("BUILT %s (%.1f KB)" % (out, out.stat().st_size / 1024))
+    old = timeline_age(BUILD / "timeline_tools.txt") if timeline_swf() else None
+    if old:
+        print(old)
 
 
 # ---------------------------------------------------------------------------- web
