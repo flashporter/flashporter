@@ -2927,6 +2927,7 @@ bool (*Stage3D_hwDrawHook)(BitmapData *target, BitmapData *depthTarget, BitmapDa
 	int32_t stencilFrontCompare, int32_t stencilFrontPass, int32_t stencilFrontDepthFail, int32_t stencilFrontStencilFail,
 	int32_t stencilBackCompare, int32_t stencilBackPass, int32_t stencilBackDepthFail, int32_t stencilBackStencilFail,
 	int32_t stencilRef, int32_t stencilReadMask, int32_t stencilWriteMask);
+uint32_t Stage3D_cpuDraws; /* draws that the hook refused, so the CPU made them (runtime.log) */
 bool (*Stage3D_hwHasBackBufferHook)(const BitmapData *backBuffer);
 bool (*Stage3D_hwReadBackHook)(BitmapData *backBuffer, BitmapData *destination);
 void (*Stage3D_hwDisposeHook)(const void *key, int32_t kind);
@@ -3879,6 +3880,7 @@ static void s3d_render_draw(BitmapData *target, BitmapData *depthTarget, BitmapD
 		stencilRef, stencilReadMask, stencilWriteMask)) {
 		return;
 	}
+	Stage3D_cpuDraws += useHooks && Stage3D_hwDrawHook != NULL;
 	const AgalProgram *vertex = agal_cached(vertexProgram);
 	const AgalProgram *fragment = agal_cached(fragmentProgram);
 	if (vertex == NULL || fragment == NULL || vertex->code == NULL || fragment->code == NULL) {

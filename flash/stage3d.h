@@ -85,6 +85,7 @@ extern bool (*Stage3D_hwDrawHook)(BitmapData *target, BitmapData *depthTarget, B
 	int32_t stencilFrontCompare, int32_t stencilFrontPass, int32_t stencilFrontDepthFail, int32_t stencilFrontStencilFail,
 	int32_t stencilBackCompare, int32_t stencilBackPass, int32_t stencilBackDepthFail, int32_t stencilBackStencilFail,
 	int32_t stencilRef, int32_t stencilReadMask, int32_t stencilWriteMask);
+extern uint32_t Stage3D_cpuDraws; /* draws that Stage3D_hwDrawHook refused, so the CPU made them */
 extern bool (*Stage3D_hwHasBackBufferHook)(const BitmapData *backBuffer);
 /* Optional hardware read-back for Context3D.drawToBitmapData: returns true when it filled destination. */
 extern bool (*Stage3D_hwReadBackHook)(BitmapData *backBuffer, BitmapData *destination);

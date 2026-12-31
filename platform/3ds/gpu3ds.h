@@ -91,5 +91,6 @@ extern uint32_t Gpu3ds_diag[4];
    costs about 1 ms a frame */
 extern bool Gpu3ds_profiling;
 void Gpu3ds_profReport(char *out, size_t size);
+void Gpu3ds_stage3dReport(char *out, size_t size, uint32_t frames); /* what Stage3D gave the GPU since the last call; "" for nothing */
 
 #endif

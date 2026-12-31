@@ -1864,6 +1864,13 @@ int main(void)
 					beginWait = screenWait = 0;
 					gpuDrawSum = gpuDrawMax = 0, gpuDrawN = 0;
 				}
+				{ /* (after "GPU drawing": the measured time it belongs to) */
+					char s3d[400];
+					Gpu3ds_stage3dReport(s3d, sizeof s3d, (uint32_t)STAT_FRAMES);
+					if (s3d[0] != '\0') {
+						fprintf(rlog, "   stage3d/frame: %s\n", s3d);
+					}
+				}
 				if (Gpu3ds_profiling || !autotest) { /* the player's CPU time by eye and kind (platform/3ds/gpu.c) */
 					char gp[700];
 					Gpu3ds_profReport(gp, sizeof gp);

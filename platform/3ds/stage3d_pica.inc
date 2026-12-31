@@ -17,6 +17,7 @@
 #define S3D_MAX_CMDS 256
 #define S3D_MAX_PROGS 96
 #include "flash/etc1_pica.h"
+#include "platform/3ds/s3dcount.h"
 #define S3D_MAX_TEX 256
 #define S3D_TEX_KEPT 64 /* more places than these only for textures in use now */
 #define S3D_MAX_BUFS 512
@@ -5441,6 +5442,22 @@ static bool s3d_tex_aside(S3DTex *e)
 	e->key = 0; /* nobody's: not found again */
 	return true;
 }
+static S3DCounts s3dCounts; /* since the last report */
+
+static void s3d_flush_tex(C3D_Tex *tex)
+{
+	C3D_TexFlush(tex);
+	s3dCounts.textures++;
+	s3dCounts.textureBytes += (uint32_t)tex->size;
+}
+
+static void s3d_flush_buffer(const void *data, size_t bytes)
+{
+	GSPGPU_FlushDataCache(data, (u32)bytes);
+	s3dCounts.buffers++;
+	s3dCounts.bufferBytes += (uint32_t)bytes;
+}
+
 
 static C3D_Tex *s3d_get_tex_etc(BitmapData *bd, bool linear, uint32_t wrapMode)
 {
@@ -5507,7 +5524,7 @@ static C3D_Tex *s3d_get_tex_etc(BitmapData *bd, bool linear, uint32_t wrapMode)
 			noted = true;
 			pica_note("Stage3D PICA: ETC1 textures go to the GPU compressed");
 		}
-		C3D_TexFlush(&e->tex);
+		s3d_flush_tex(&e->tex);
 	}
 	e = &s3dTexCache[slot];
 	C3D_TexSetFilter(&e->tex, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
@@ -5641,7 +5658,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 					s3d_upload_face((u8 *)e->tex.data, e->tex.width, e->tex.height, bd, curFmt);
 					bd->texDirtyValid = false;
 				}
-				C3D_TexFlush(&e->tex);
+				s3d_flush_tex(&e->tex);
 				e->gen = bd->gen;
 			}
 			if (e->linear != linear || e->wrapMode != (uint8_t)wrapMode || e->mipFilter != (uint8_t)mipFilter) {
@@ -5729,7 +5746,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 				return NULL;
 			}
 			s3d_upload_mip_chain(&e->tex, (u8 *)e->tex.data, tw, th, maxLv, bd, wantFmt);
-			C3D_TexFlush(&e->tex);
+			s3d_flush_tex(&e->tex);
 		}
 	} else {
 		bool preSwz = wantFmt == GPU_RGBA8 && !isSolidLazy &&
@@ -5737,7 +5754,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 		if (!preSwz) {
 			s3d_upload_mip_chain(&e->tex, (u8 *)e->tex.data, tw, th, maxLv, bd, wantFmt);
 		}
-		C3D_TexFlush(&e->tex);
+		s3d_flush_tex(&e->tex);
 	}
 	if (bd->texDirtyValid) {
 		bd->texDirtyValid = false;
@@ -5846,7 +5863,7 @@ static C3D_Tex *s3d_get_tex_cube(BitmapData *faces[6], bool linear)
 			}
 		}
 	}
-	C3D_TexFlush(&e->tex);
+	s3d_flush_tex(&e->tex);
 	C3D_TexSetFilter(&e->tex, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
 	C3D_TexSetWrap(&e->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
 	e->used = true;
@@ -6322,7 +6339,7 @@ static void *s3d_get_vbo_entry(void *p, size_t *outBytes, S3DBuf **outBuf)
 			b->curBuf ^= 1u;
 			float *mem = (float *)(b->curBuf ? b->alt : b->data);
 			s3d_copy_buf_floats(mem, p, len);
-			GSPGPU_FlushDataCache(mem, b->bytes);
+			s3d_flush_buffer(mem, b->bytes);
 			b->hash = h;
 			b->hashGen = Stage3D_bufferGen;
 			b->hasBounds = false;
@@ -6370,7 +6387,7 @@ static void *s3d_get_vbo_entry(void *p, size_t *outBytes, S3DBuf **outBuf)
 		return NULL;
 	}
 	s3d_copy_buf_floats(mem, p, len);
-	GSPGPU_FlushDataCache(mem, bytes);
+	s3d_flush_buffer(mem, bytes);
 	b->used = true;
 	b->isIndex = false;
 	b->key = key;
@@ -6517,7 +6534,7 @@ static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
 			mem[i] = idx >= 0 && idx < 65536 ? (uint16_t)idx : 0;
 		}
 	}
-	GSPGPU_FlushDataCache(mem, bytes);
+	s3d_flush_buffer(mem, bytes);
 	b->used = true;
 	b->isIndex = true;
 	b->key = key;
@@ -10040,6 +10057,17 @@ static bool s3dPendingDraws;
 
 static bool s3dStencilWasOn = true;
 
+static void s3d_draw_elements(const S3DCmd *c, bool lit)
+{
+	const uint32_t triangles = (uint32_t)c->idxCount / 3u;
+	s3dCounts.draws++;
+	s3dCounts.mixed += c->blendDst != 0;
+	s3dCounts.lit += lit && c->litEnv;
+	s3dCounts.triangles += triangles;
+	s3dCounts.work += (uint64_t)triangles * (c->vprog != NULL && c->vprog->dvlb != NULL ? c->vprog->dvlb->codeSize : 0u);
+	C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+}
+
 static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 {
 	if (c->ibo == NULL || c->idxCount <= 0) {
@@ -10062,10 +10090,10 @@ static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 		s3dStencilWasOn = true;
 		C3D_CullFace(GPU_CULL_FRONT_CCW); /* keep front (clockwise) faces */
 		s3d_stencil_apply_face(c, false);
-		C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+		s3d_draw_elements(c, allowLitEnv);
 		C3D_CullFace(GPU_CULL_BACK_CCW); /* keep back faces */
 		s3d_stencil_apply_face(c, true);
-		C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+		s3d_draw_elements(c, allowLitEnv);
 		return;
 	}
 	if (stActive) {
@@ -10075,7 +10103,7 @@ static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 		C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
 		s3dStencilWasOn = false;
 	}
-	C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+	s3d_draw_elements(c, allowLitEnv);
 }
 
 static void s3d_emit_draw(const S3DCmd *c)
@@ -13828,4 +13856,12 @@ static void s3d_pica_hw_init(void)
 	Stage3D_hwPresentHook = s3d_hw_present;
 	Stage3D_hwReadBackHook = s3d_hw_readback;
 	Stage3D_hwDisposeHook = s3d_hw_dispose;
+}
+
+/* the runtime.log's line on Stage3D (s3dcount.h), "" when it drew nothing since the last one */
+void Gpu3ds_stage3dReport(char *out, size_t size, uint32_t frames)
+{
+	S3DCounts_report(&s3dCounts, frames, Stage3D_cpuDraws, out, size);
+	memset(&s3dCounts, 0, sizeof s3dCounts);
+	Stage3D_cpuDraws = 0;
 }
