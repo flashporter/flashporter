@@ -17,6 +17,7 @@
 #define S3D_MAX_CMDS 256
 #define S3D_MAX_PROGS 96
 #include "flash/etc1_pica.h"
+#include "platform/3ds/indexorder.h"
 #define S3D_MAX_TEX 256
 #define S3D_TEX_KEPT 64 /* more places than these only for textures in use now */
 #define S3D_MAX_BUFS 512
@@ -5880,6 +5881,9 @@ typedef struct {
 	uint32_t lastFrame;
 	uint32_t curBuf;
 	uint32_t usedAt[2]; /* renderFrame in which data and alt were last drawn */
+	uint32_t madeAt;    /* ibo: renderFrame in which it was made */
+	bool inOrder;       /* ibo: a draw needs the triangles in the order the game gave them */
+	bool ordered;       /* ibo: s3d_order_indices looked at it */
 	bool hasBounds;
 	uint8_t boundOff;
 	uint8_t boundStride;
@@ -6430,7 +6434,7 @@ static bool s3d_vbo_bounds(S3DBuf *b, const void *vboPtr, uint8_t off, uint8_t s
 	return true;
 }
 
-static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
+static uint16_t *s3d_find_ibo(void *p, int firstIndex, int count, S3DBuf **found)
 {
 	if (p == NULL || count <= 0 || firstIndex < 0) {
 		return NULL;
@@ -6468,6 +6472,7 @@ static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
 				mb->hashGen = Stage3D_bufferGen;
 				mb->contentHash = ch;
 				mb->lastFrame = renderFrame;
+				*found = mb;
 				return (uint16_t *)mb->data;
 			}
 		}
@@ -6479,6 +6484,7 @@ static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
 			b->hashGen = Stage3D_bufferGen;
 			b->contentHash = ch;
 			b->lastFrame = renderFrame;
+			*found = b;
 			return (uint16_t *)b->data;
 		}
 	}
@@ -6527,9 +6533,66 @@ static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
 	b->contentHash = ch;
 	b->data = mem;
 	b->bytes = bytes;
-	b->lastFrame = renderFrame;
+	b->lastFrame = b->madeAt = renderFrame;
+	b->inOrder = b->ordered = false;
+	*found = b;
 	s3dBufMap[mapAt] = (uint16_t)(slot + 1);
 	return mem;
+}
+
+/* anyOrder: the draw's picture does not depend on which of its triangles comes first */
+static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count, bool anyOrder)
+{
+	S3DBuf *b = NULL;
+	uint16_t *data = s3d_find_ibo(p, firstIndex, count, &b);
+	if (data != NULL && !anyOrder && !b->inOrder) {
+		if (b->ordered) { /* made again as the game gave it; the draws before may still read this one */
+			s3d_retire(b->data);
+			b->used = false;
+			data = s3d_find_ibo(p, firstIndex, count, &b);
+		}
+		if (data != NULL) {
+			b->inOrder = true;
+		}
+	}
+	return data;
+}
+
+/* The triangles of a mesh that has been drawn for a while are put into the order that the GPU's memory of corners likes
+ * (indexorder.h): one mesh a frame, once each, and only where it saves a twentieth of the vertex program's runs. Called when no
+ * recorded command names a buffer.
+ * ADAPTATION: of two triangles of one mesh at exactly the same depth, another one may be in front. */
+enum { S3D_ORDER_AFTER = 30, S3D_ORDER_LEAST = 300, S3D_ORDER_MOST = 196608 };
+static void s3d_order_indices(void)
+{
+	for (int i = 0; i < S3D_MAX_BUFS; i++) {
+		S3DBuf *b = &s3dBufs[i];
+		if (!b->used || !b->isIndex || b->inOrder || b->ordered || renderFrame - b->lastFrame > 1 || renderFrame - b->madeAt < S3D_ORDER_AFTER ||
+			b->len < S3D_ORDER_LEAST || b->len > S3D_ORDER_MOST || b->len % 3 != 0) {
+			continue;
+		}
+		b->ordered = true;
+		uint16_t *better = linearSpaceFree() > b->bytes + (1u << 20) ? (uint16_t *)linearAlloc(b->bytes) : NULL;
+		if (better == NULL) {
+			return;
+		}
+		const uint32_t runs = IndexOrder_runs((const uint16_t *)b->data, b->len, INDEX_ORDER_CACHE);
+		const bool made = IndexOrder_make((const uint16_t *)b->data, better, b->len);
+		const uint32_t fewer = made ? IndexOrder_runs(better, b->len, INDEX_ORDER_CACHE) : 0;
+		if (runs == 0 || fewer == 0 || fewer > runs - runs / 20) {
+			linearFree(better);
+			return;
+		}
+		GSPGPU_FlushDataCache(better, b->bytes);
+		s3d_retire(b->data);
+		b->data = better;
+		static int noted;
+		if (noted < 5) {
+			noted++;
+			pica_note("Stage3D PICA: %lu triangles ordered, %lu corners in place of %lu", (unsigned long)(b->len / 3), (unsigned long)fewer, (unsigned long)runs);
+		}
+		return;
+	}
 }
 
 /* ---- Per-frame recorded Stage3D command queue -------------------------------------------- */
@@ -8818,13 +8881,15 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		return true;
 	}
 	int idxCount = count * 3;
+	const bool anyOrder = !s3d_rec_stencil_active() && (blendDestination == 0 ? depthMask && (depthCompare == AGAL_CMP_LESS || depthCompare == AGAL_CMP_LESS_EQUAL) :
+		blendDestination == 1 && !depthMask && (blendSource == 1 || blendSource == 4));
 	if (prePlan.hasTex && blendDestination == 1 && (blendSource == 1 || blendSource == 4) &&
 		!(prePlan.litEnvLights > 0 && s3dCmdCount < 512) &&
 		attributeBuffers != NULL && attributeBuffers->length > 0) {
 		/* ADAPTATION: MultiPassMaterial secondary additive light passes re-draw the exact same
 		 * opaque mesh; keep hardware-lit additive passes up to 512 commands (supports multi-light
 		 * architectural scenes such as Sponza's torch PointLights). */
-		uint16_t *probeIbo = s3d_get_ibo(indices, firstIndex, idxCount);
+		uint16_t *probeIbo = s3d_get_ibo(indices, firstIndex, idxCount, anyOrder);
 		void *buf0 = any_to_obj(List_get(attributeBuffers, 0));
 		size_t b0Bytes = 0;
 		void *probeVbo0 = buf0 != NULL ? s3d_get_vbo(buf0, &b0Bytes) : NULL;
@@ -9143,7 +9208,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 			return true;
 		}
 	}
-	uint16_t *ibo = s3d_get_ibo(indices, firstIndex, idxCount);
+	uint16_t *ibo = s3d_get_ibo(indices, firstIndex, idxCount, anyOrder);
 	if (ibo == NULL) {
 		static int iboFail = 0;
 		if (iboFail < 3) {
@@ -13523,6 +13588,7 @@ static void s3d_replay_frame(void)
 	}
 	s3dCmdCount = 0;
 	s3d_opaque_reset();
+	s3d_order_indices();
 }
 
 /* Hardware drawToBitmapData: replay the queued frame in a GPU frame of its own (as play_early does
