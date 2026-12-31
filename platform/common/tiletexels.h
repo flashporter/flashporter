@@ -969,10 +969,17 @@ static inline int tileside_texels(int pixels)
 /* A partial view can touch four large pages just to show their corners.
    Count the border and the rounded last page too. Require a quarter less
    work and limit the number of draws and the size of the page table.
-   Zero leaves the existing transparency-based layout in charge. */
-static inline int TileSide_window(int w, int h, const float *box, bool one)
+   Zero leaves the existing transparency-based layout in charge.
+   sheet: the drawing itself asks for a piece of the picture (TileSide_sheet). The next one asks for another piece, but the squares
+   stay: the first tile of 32x32 cut Naya's Quest's sheet of 640x960 into squares of 126, its tiles lay across their edges and on
+   many textures, and a frame's drawing took 16 ms instead of 7 (Azahar, 64 MB, 2026-12-31, @tile_window) */
+static inline bool TileSide_sheet(int w, int h, float sw, float sh, int pieces)
 {
-	if (box == NULL || w < 32 || h < 32 || w > TILESIDE_LARGEST || h > TILESIDE_LARGEST ||
+	return pieces > 0 || sw * sh < (float)w * (float)h * 0.5f;
+}
+static inline int TileSide_window(int w, int h, const float *box, bool one, bool sheet)
+{
+	if (sheet || box == NULL || w < 32 || h < 32 || w > TILESIDE_LARGEST || h > TILESIDE_LARGEST ||
 			(box[2] - box[0]) * (box[3] - box[1]) > (float)(w * h) * 0.65f) {
 		return 0;
 	}

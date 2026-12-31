@@ -1277,6 +1277,7 @@ static int square_side(const BitmapData *bd)
 
 static uint32_t texSerials;
 static bool wantSmooth; /* the picture is drawn smoothed (image_now) */
+static bool wantSheet; /* the command asks for a piece of the picture (tiletexels.h TileSide_sheet) */
 static const float *wantBox; /* the part of the picture that is drawn: x0, y0, x1, y1 in its pixels; NULL: all of it */
 
 /* the pixels of a sparse picture's page (with the border: the picture's own edge goes on past it, as a clamped texture's); dst NULL: only looks whether there are any.
@@ -2111,7 +2112,7 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 		if (sparse) {
 			/* (the smallest for one that was pushed out: they fit into holes, where 128 KB in one piece pushed out the next picture again) */
 			if (tight || tight_page(bd)) {
-				int window = TileSide_window(bd->width, bd->height, wantBox, one);
+				int window = TileSide_window(bd->width, bd->height, wantBox, one, wantSheet);
 				if (window) {
 					side = window;
 				} else if (!TileTexels_pushed(bd->gpuGiven, renderFrame)) {
@@ -4276,8 +4277,9 @@ static void image_now(const GpuCmd *c, float dx, const Place *pl, int eye, bool 
 		}
 		wantSmooth = c->smooth != 0;
 		wantBox = look ? box : NULL;
+		wantSheet = TileSide_sheet(c->src->width >> half, c->src->height >> half, c->sw, c->sh, c->segN);
 		Tex *t = half > 0 ? texture_half(c->src, form_of(c->blend), half) : texture_as(c->src, form_of(c->blend));
-		wantBox = NULL, wantSmooth = false;
+		wantBox = NULL, wantSmooth = wantSheet = false;
 		if (t != NULL) {
 			for (int i = 0; i < n; i++) {
 				if (c->segN > 0) { /* the first one puts the texture and the state in place, the others follow it */
