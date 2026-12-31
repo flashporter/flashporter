@@ -55,6 +55,55 @@ static int check_gfx_tint_settle(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @half_place: flash/gpu.c off_the_edge: no pixel of a recorded upright picture lies exactly between two texels, where the 3DS
+   takes either (2026-12-31), and the PC's picture is the one that the draw without recording gives */
+static int check_half_place(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const Number scales[] = {1, 0.5, 2, 0.25, 1.5, 0.75, 3, 0.625, 1.25}, places[] = {10, 10.5, 10.25, 9.75, -3.5, 10.125, 7.875};
+	BitmapData *src = BitmapData_new(16, 16, true, 0);
+	for (int i = 0; i < 256; i++) {
+		BitmapData_setPixel32(src, i % 16, i / 16, 0xFF000000u | (uint32_t)(i * 900001));
+	}
+	int bad = 0;
+	for (int s = 0; s < 9; s++) {
+		for (int k = 0; k < 7 * 7; k++) {
+			for (int clipped = 0; clipped < 2; clipped++) {
+				const Matrix m = {scales[s], 0, 0, scales[s], places[k % 7], places[k / 7]};
+				const Rectangle clip = Rectangle_new(0, 0, 60, 60);
+				BitmapData *now = BitmapData_new(64, 64, true, 0xFF203040u), *screen = BitmapData_new(64, 64, true, 0xFF203040u);
+				BitmapData_draw(now, src, &m, NULL, NULL, clipped ? &clip : NULL, false);
+				Gpu_beginFrame(screen);
+				Gpu_recording = true;
+				BitmapData_draw(screen, src, &m, NULL, NULL, clipped ? &clip : NULL, false);
+				Gpu_recording = false;
+				Gpu_playSoftware(&Gpu_list, screen, false);
+				int differ = 0, between = 0;
+				for (int i = 0; i < 64 * 64; i++) {
+					differ += BitmapData_getPixel32(now, i % 64, i / 64) != BitmapData_getPixel32(screen, i % 64, i / 64);
+				}
+				const GpuCmd *c = &Gpu_list.cmds[0];
+				for (int i = 0; i < 64 && Gpu_list.count == 1; i++) {
+					const double u = (i + 0.5 - c->tx) / c->a, v = (i + 0.5 - c->ty) / c->d;
+					between += (u > -0.001 && u < 16.001 && fabs(u - floor(u + 0.5)) < 0.001) + (v > -0.001 && v < 16.001 && fabs(v - floor(v + 0.5)) < 0.001);
+				}
+				if (Gpu_list.count != 1 || differ > 0 || between > 0) {
+					if (bad++ < 8) {
+						printf("scale %g at %g, %g%s: %d commands, %d pixels differ, %d pixels between two texels\n", (double)scales[s], (double)m.tx, (double)m.ty,
+							clipped ? ", clipped" : "", Gpu_list.count, differ, between);
+					}
+				}
+			}
+		}
+	}
+	if (bad > 0) {
+		printf("%d of 882 draws\n", bad);
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @bake_idle: flash/gpu.c bakePool: a layer unused for 60 frames goes (code scan KS-59) */
 static int check_bake_idle(int argc, char **argv)
 {
