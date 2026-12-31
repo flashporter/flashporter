@@ -140,10 +140,11 @@ package
 				frames(stage, 30);
 				NativeGc.globalsAside();
 			}
-			// (while a marking that has not reached it goes on, its handler waits and then catches up three frames at most
-			// (DisplayObject.broadcast): in 10 frames it was not always called 10 times)
+			// (its handler waits while a marking that has not reached it goes on (DisplayObject.broadcast). These frames are quiet: a step
+			// at every 97th allocation, [nursery+marking], took 382 of them in the web build before its marking was over)
 			grew = 0;
-			frames(stage, 40);
+			for (i = 0; i < 1000 && grew < 10; i++)
+				frames(stage, 1);
 			trace("held by the program as well:", grew >= 10, NativeWeak.globals()["leaf20"] != null);
 
 			// taken away by the code: it plays on at once, as before
