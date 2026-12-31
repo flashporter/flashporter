@@ -6,6 +6,24 @@
 #define S3D_VPROG_BYTES(slot) 0
 #endif
 
+/* the PICA200's numbers have 16 bits of fraction: what is below is cut off (3dbrew, "GPU/Shader Instruction Set") */
+static double cut(double v)
+{
+	int e;
+	double m = frexp(v, &e);
+	return v == 0 ? 0 : ldexp(floor(ldexp(m, 17)), e - 17);
+}
+
+/* a colour of bytes that a program hands on as it is: the chip cuts it to 8 bits at each corner */
+static int levels_lost(double scale)
+{
+	int lost = 0;
+	for (int level = 0; level < 256; level++) {
+		lost += (int)floor(fmin(cut(level * cut(scale)), 1) * 255) != level;
+	}
+	return lost;
+}
+
 int main(void)
 {
 	int wrong = 0;
@@ -37,6 +55,10 @@ int main(void)
 		c->attrFmt[0] = 3, c->attrFmt[1] = 5, c->attrOff[1] = 3;
 		c->attrStride[0] = c->attrStride[1] = sizeof vertices[0] / 4;
 		replay(-1);
+		if (levels_lost(draws[0].c[92][2]) != 0) {
+			printf("way %d: %d of 256 levels of a colour change on the chip\n", way, levels_lost(draws[0].c[92][2]));
+			wrong++;
+		}
 		for (int v = 0; v < 2; v++) {
 			PicaUnit u;
 			pica_vertex(&u, &draws[0], v);
