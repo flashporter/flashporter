@@ -1578,6 +1578,99 @@ static int check_colour_bounds(int argc, char **argv)
 	return 0;
 }
 
+/* @ink_bounds: a canvas on the GPU that is painted, asked where it has something, and cleared there (a particle effect): the answer
+   is Flash's or a pixel larger on a side, the picture is the same, and the canvas is read back only when the answer is not certain
+   (Waterlollies: 23 of the 53 ms of a frame, Azahar, 2026-12-31) */
+static int check_ink_bounds(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	static BitmapData *canvas[2], *screen[2], *fly[2], *fade[1];
+	as3_gc_add_root(canvas, sizeof canvas), as3_gc_add_root(screen, sizeof screen), as3_gc_add_root(fly, sizeof fly), as3_gc_add_root(fade, sizeof fade);
+	fly[0] = BitmapData_new(12, 9, true, 0), fly[1] = BitmapData_new(30, 30, true, 0), fade[0] = BitmapData_new(200, 120, true, 0x80000000u);
+	for (int i = 0; i < 20; i++) {
+		BitmapData_setPixel32(fly[0], 3 + i % 5, 2 + i / 5, 0xFF3060C0u + (uint32_t)i);
+		BitmapData_setPixel32(fly[1], i + 5, 29 - i, 0xFFC06030u);
+	}
+	for (int k = 0; k < 2; k++) {
+		canvas[k] = BitmapData_new(200, 120, true, 0), screen[k] = BitmapData_new(200, 120, false, 0xFF102030u);
+		BitmapData_pixelsNow(screen[k]);
+	}
+	uint32_t seed = 77, sureReads = 0;
+	int sure = 0, wide = 0;
+	for (int f = 0; f < 400; f++) {
+		const int kind = f < 60 ? 0 : f % 40; /* mostly particles; now and then something else */
+		const uint32_t before = seed, played = Gpu_playedNow;
+		Rectangle box[2];
+		uint32_t reads = 0;
+		for (int k = 0; k < 2; k++) { /* 0: on the CPU, 1: on the GPU */
+			BitmapData *c = canvas[k];
+			seed = before;
+			Gpu_autoSurfaces = k == 1;
+			if (k == 1) {
+				Gpu_beginFrame(screen[1]);
+			}
+			Gpu_recording = k == 1;
+			const int flies = f % 17 == 0 ? 0 : 1 + f % 9;
+			for (int i = 0; i < flies; i++) {
+				seed = seed * 1103515245u + 12345u;
+				Matrix m = {1, 0, 0, 1, (Number)(seed >> 8 & 255) - 20 + (seed >> 16 & 3) * 0.25 + 0.1, (Number)(seed >> 20 & 127) - 8};
+				if (kind == 7) {
+					m.b = 0.5, m.c = -0.5;
+				}
+				BitmapData_draw(c, fly[i % 2], &m, NULL, kind == 9 ? "add" : NULL, NULL, false);
+			}
+			if (kind == 11) {
+				BitmapData_fillRect(c, Rectangle_new(40, 30, 90, 60), 0); /* a part of it only */
+			} else if (kind == 13) {
+				BitmapData_setPixel32(c, 150, 100, 0xFFFFFFFFu);
+			} else if (kind == 15) {
+				BitmapData_draw(c, fade[0], NULL, NULL, "erase", NULL, false);
+			} else if (kind == 17) {
+				BitmapData_fillRect(c, Rectangle_new(190, 3, 6, 4), 0xFF00FF00u);
+			}
+			BitmapData_draw(screen[k], c, NULL, NULL, NULL, NULL, false);
+			const uint32_t at = Gpu_playedNow;
+			box[k] = BitmapData_getColorBoundsRect(c, 0xFF000000u, 0, false);
+			reads = k == 1 ? Gpu_playedNow - at : 0;
+			BitmapData_fillRect(c, box[k], 0);
+			if (kind == 21) {
+				box[k] = BitmapData_getColorBoundsRect(c, 0xFF000000u, 0, false); /* asked twice: nothing is left */
+			}
+			Gpu_recording = false;
+			if (k == 1) {
+				Gpu_playSoftwareView(&Gpu_list, screen[1], NULL, false, true);
+			}
+		}
+		(void)played;
+		const Rectangle a = box[0], b = box[1];
+		const bool same = a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+		if (!same && (a.width == 0 || b.x > a.x || b.y > a.y || b.x < a.x - 1 || b.y < a.y - 1 || b.x + b.width < a.x + a.width || b.y + b.height < a.y + a.height ||
+			b.x + b.width > a.x + a.width + 1 || b.y + b.height > a.y + a.height + 1)) {
+			printf("frame %d (%d): %g,%g %gx%g on the CPU, %g,%g %gx%g on the GPU\n", f, kind, a.x, a.y, a.width, a.height, b.x, b.y, b.width, b.height);
+			return 1;
+		}
+		wide += !same;
+		for (int i = 0; i < 200 * 120; i++) {
+			if (screen[0]->pixels[i] != screen[1]->pixels[i]) {
+				printf("frame %d (%d): pixel %d,%d is %08X, not %08X\n", f, kind, i % 200, i / 200, (unsigned)screen[1]->pixels[i], (unsigned)screen[0]->pixels[i]);
+				return 2;
+			}
+		}
+		if (f > 20 && kind != 7 && kind != 11 && kind != 13 && kind != 15 && kind != 14 && kind != 12 && kind != 16 && kind != 8) {
+			sure++, sureReads += reads;
+		}
+	}
+	printf("%d frames that are certain, %u read back, %d boxes a pixel larger, %u answers\n", sure, (unsigned)sureReads, wide, (unsigned)Gpu_inkAnswers);
+	if (!canvas[1]->gpuSurface || sure < 250 || sureReads > 5) {
+		return 3;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @pack_same: flash.c copyPixels: a packed source's whole copy again */
 static int check_pack_same(int argc, char **argv)
 {

@@ -7,6 +7,7 @@
    2026-12-22). */
 #ifndef TILETEXELS_H
 #define TILETEXELS_H
+#include "../../as3/words.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -71,10 +72,45 @@ static inline uint32_t TileTexels_mean(uint32_t p0, uint32_t p1, uint32_t p2, ui
 	if (a == 0) {
 		return 0;
 	}
+	/* One colour that is more and less clear, as a soft light or a shadow: its mean is that colour, exactly. The console's processor has no
+	   division: the three below were 12 to 15 ms for a glow of 510x367 at a quarter (littleFoot's night, Azahar, 2026-12-31) */
+	if ((((p0 ^ p1) | (p0 ^ p2) | (p0 ^ p3)) & 0xFFFFFFu) == 0) {
+		return ((a + 2) / 4) << 24 | (p0 & 0xFFFFFFu);
+	}
 	uint32_t r = ((p0 >> 16) & 255) * a0 + ((p1 >> 16) & 255) * a1 + ((p2 >> 16) & 255) * a2 + ((p3 >> 16) & 255) * a3;
 	uint32_t g = ((p0 >> 8) & 255) * a0 + ((p1 >> 8) & 255) * a1 + ((p2 >> 8) & 255) * a2 + ((p3 >> 8) & 255) * a3;
 	uint32_t b = (p0 & 255) * a0 + (p1 & 255) * a1 + (p2 & 255) * a2 + (p3 & 255) * a3;
 	return ((a + 2) / 4) << 24 | ((r + a / 2) / a) << 16 | ((g + a / 2) / a) << 8 | (b + a / 2) / a;
+}
+
+/* how many of n bytes (one at least) are like the first. By whole words at their own addresses: the console's compiler makes no other
+   access to a word (as3/words.h), a memcpy from anywhere was a call for every sixteen pixels */
+static inline int TileTexels_run(const uint8_t *p, int n)
+{
+	const uint32_t one = *p * 0x01010101u;
+	int i = 1;
+	while (i < n && ((uintptr_t)(p + i) & 3)) {
+		if (p[i] != *p) {
+			return i;
+		}
+		i++;
+	}
+	while (i + 4 <= n) {
+		uint32_t four;
+#ifdef __GNUC__
+		memcpy(&four, __builtin_assume_aligned(p + i, 4), 4);
+#else
+		memcpy(&four, p + i, 4);
+#endif
+		if (four != one) {
+			break;
+		}
+		i += 4;
+	}
+	while (i < n && p[i] == *p) {
+		i++;
+	}
+	return i;
 }
 
 /* A fresh plain texture needs no page for transparent pixels. Check in
@@ -109,17 +145,8 @@ static inline bool TileTexels_ink(const uint32_t *argb, const uint8_t *ix, const
 			if (texel[*p] & 255) {
 				return true;
 			}
-			const uint32_t clear = *p * 0x01010101u;
-			while (n >= 16) {
-				uint32_t run[4];
-				memcpy(run, p, sizeof run);
-				if (run[0] != clear || run[1] != clear || run[2] != clear || run[3] != clear) {
-					break;
-				}
-				n -= 16;
-				p += 16;
-			}
-			for (; n > 0; n--, p++) {
+			const int same = TileTexels_run(p, n);
+			for (n -= same, p += same; n > 0; n--, p++) {
 				if (texel[*p] & 255) {
 					return true;
 				}
@@ -253,22 +280,14 @@ static inline void TileTexels_greyPage(uint16_t *dst, int tw, const uint8_t *ix,
 }
 
 /* A 4x4 group of reduced texels is contiguous in Morton order.
-   One comparison per four source indices, with no unaligned loads. */
+   One comparison per four source indices (as3_load4: a memcpy from any address is a call on the console). */
 static inline bool TileTexels_sameIndex(const uint8_t *src, int stride, int side)
 {
 	const uint32_t one = *src * 0x01010101u;
 	for (int y = 0; y < side; y++) {
-		uint32_t row[4];
 		const uint8_t *s = src + (size_t)y * stride;
-		memcpy(row, s, 8);
-		if (row[0] != one || row[1] != one) {
+		if (as3_load4(s) != one || as3_load4(s + 4) != one || (side == 16 && (as3_load4(s + 8) != one || as3_load4(s + 12) != one))) {
 			return false;
-		}
-		if (side == 16) {
-			memcpy(row + 2, s + 8, 8);
-			if (row[2] != one || row[3] != one) {
-				return false;
-			}
 		}
 	}
 	return true;
@@ -819,9 +838,7 @@ static inline void TileTexels_indexShort(uint16_t *out, int tw, int th, const ui
 			const uint32_t one = rows[0][sx] * 0x01010101u;
 			uint32_t other = 0;
 			for (int j = 0; j < 8 && !other; j++) {
-				uint32_t pair[2];
-				memcpy(pair, rows[j] + sx, sizeof pair);
-				other = (pair[0] ^ one) | (pair[1] ^ one);
+				other = (as3_load4(rows[j] + sx) ^ one) | (as3_load4(rows[j] + sx + 4) ^ one);
 			}
 			if (!other) {
 				const uint16_t *same = lut[rows[0][sx]];
@@ -845,6 +862,54 @@ static inline void TileTexels_indexShort(uint16_t *out, int tw, int th, const ui
 	}
 	if (high < th) {
 		memset(out, 0, (size_t)(th - high) * (size_t)tw * sizeof *out);
+	}
+}
+
+/* the same for texels of alpha alone (a silhouette, a shadow): one byte each, `alpha` for every index. wide and high are whole tiles */
+static inline void TileTexels_indexAlpha(uint8_t *out, int tw, int th, const uint8_t *src, int w, int h,
+	int x0, int y0, int wide, int high, const uint8_t alpha[256])
+{
+	static const uint8_t spread[8] = {0, 1, 4, 5, 16, 17, 20, 21};
+	for (int y = 0; y < high; y += 8) {
+		const uint8_t *rows[8];
+		for (int j = 0; j < 8; j++) {
+			int sy = y + y0 + j;
+			rows[j] = src + (size_t)(sy < 0 ? 0 : sy < h ? sy : h - 1) * (size_t)w;
+		}
+		for (int x = 0; x < wide; x += 8, out += 64) {
+			int sx = x + x0;
+			if (sx < 0 || sx + 8 > w) {
+				for (int i = 0; i < 8; i++) {
+					int k = sx + i < 0 ? 0 : sx + i < w ? sx + i : w - 1;
+					for (int j = 0; j < 8; j++) {
+						out[spread[i] + spread[j] * 2] = alpha[rows[j][k]];
+					}
+				}
+				continue;
+			}
+			const uint32_t one = rows[0][sx] * 0x01010101u;
+			uint32_t other = 0;
+			for (int j = 0; j < 8 && !other; j++) {
+				other = (as3_load4(rows[j] + sx) ^ one) | (as3_load4(rows[j] + sx + 4) ^ one);
+			}
+			if (!other) {
+				memset(out, alpha[rows[0][sx]], 64);
+				continue;
+			}
+			for (int j = 0; j < 8; j++) {
+				const uint8_t *s = rows[j] + sx;
+				uint8_t *d = out + spread[j] * 2;
+				d[0] = alpha[s[0]], d[1] = alpha[s[1]], d[4] = alpha[s[2]], d[5] = alpha[s[3]];
+				d[16] = alpha[s[4]], d[17] = alpha[s[5]], d[20] = alpha[s[6]], d[21] = alpha[s[7]];
+			}
+		}
+		if (wide < tw) {
+			memset(out, 0, (size_t)(tw - wide) * 8);
+			out += (tw - wide) * 8;
+		}
+	}
+	if (high < th) {
+		memset(out, 0, (size_t)(th - high) * (size_t)tw);
 	}
 }
 
@@ -920,15 +985,7 @@ static inline bool TileSide_indexInk(const uint8_t *ix, const uint32_t *pal, con
 			if (p[row[x]] >> 24) {
 				return true;
 			}
-			const uint32_t clear = row[x] * 0x01010101u;
-			for (; x + 16 <= end; x += 16) {
-				uint32_t run[4];
-				memcpy(run, row + x, sizeof run);
-				if (run[0] != clear || run[1] != clear || run[2] != clear || run[3] != clear) {
-					break;
-				}
-			}
-			for (; x < end; x++) {
+			for (x += TileTexels_run(row + x, end - x); x < end; x++) {
 				if (p[row[x]] >> 24) {
 					return true;
 				}
@@ -938,22 +995,39 @@ static inline bool TileSide_indexInk(const uint8_t *ix, const uint32_t *pal, con
 	return false;
 }
 
-/* The same occupancy map as TileSide_look. A dense 594x451 image used to
-   expand every row merely to choose its page size, before conversion. */
+/* The same occupancy map as TileSide_look, without unpacking a row. Between two edges of any of the three sizes a row belongs to one square
+   of each: such a piece is looked at once for all of them, and not at all when the three are known to be painted. Each size had a look of
+   its own, and one hill's shape of 481x491, new in every frame, took 13 ms before its first texel (littleFoot, Azahar, 2026-12-31) */
 static inline void TileSide_probe(TileSide *l, const uint32_t *pixels, const uint8_t *ix, const uint32_t *pal, const uint32_t *first)
 {
 	if (l->w > TILESIDE_LARGEST || l->h > TILESIDE_LARGEST) {
 		return;
 	}
-	for (int k = 0; k < TILESIDE_SIZES; k++) {
-		const int side = tileSides[k];
-		for (int y = 0; y < l->h; y += side) {
-			const int bottom = y + side < l->h ? y + side : l->h;
-			for (int x = 0; x < l->w; x += side) {
-				const int right = x + side < l->w ? x + side : l->w;
-				l->seen[k][y / side * TILESIDE_ACROSS + x / side] = pixels ?
-					TileTexels_ink(pixels, NULL, NULL, l->w, l->h, x, y, right, bottom) :
-					TileSide_indexInk(ix, pal, first, l->w, x, y, right, bottom);
+	struct { int16_t from, to; uint8_t at[TILESIDE_SIZES]; } piece[TILESIDE_SIZES * TILESIDE_ACROSS];
+	int pieces = 0;
+	for (int x = 0; x < l->w; pieces++) {
+		int next = l->w;
+		for (int k = 0; k < TILESIDE_SIZES; k++) {
+			const int at = x / tileSides[k], end = (at + 1) * tileSides[k];
+			piece[pieces].at[k] = (uint8_t)at;
+			next = end < next ? end : next;
+		}
+		piece[pieces].from = (int16_t)x, piece[pieces].to = (int16_t)next;
+		x = next;
+	}
+	for (int y = 0; y < l->h; y++) {
+		uint8_t *seen[TILESIDE_SIZES];
+		for (int k = 0; k < TILESIDE_SIZES; k++) {
+			seen[k] = l->seen[k] + y / tileSides[k] * TILESIDE_ACROSS;
+		}
+		for (int i = 0; i < pieces; i++) {
+			uint8_t *a = seen[0] + piece[i].at[0], *b = seen[1] + piece[i].at[1], *c = seen[2] + piece[i].at[2];
+			if (*a & *b & *c) {
+				continue;
+			}
+			if (pixels ? TileTexels_ink(pixels, NULL, NULL, l->w, l->h, piece[i].from, y, piece[i].to, y + 1) :
+				TileSide_indexInk(ix, pal, first, l->w, piece[i].from, y, piece[i].to, y + 1)) {
+				*a = *b = *c = 1;
 			}
 		}
 	}

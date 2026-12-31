@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "filters.h" /* GPUCMD_MATRIX on the PC: BitmapData_applyColorMatrixFilter */
 #include <math.h>
+#include "../platform/common/frame_trace.h"
 
 /* newlib's fminf and fmaxf ask fpclassify for both numbers (function calls, ~3% of a frame of many quads in Azahar);
    no number here is NaN */
@@ -490,6 +491,9 @@ int Gpu_fieldCells(const GpuField *g, float x0, float y0, float x1, float y1, Gp
 bool Gpu_upperOnly;
 bool Gpu_lowerOnly;
 
+static uint32_t frameNo;
+#include "ink_bounds.h"
+
 static GpuCmd *push(void)
 {
 	if (Gpu_list.count == Gpu_list.cap) {
@@ -720,6 +724,7 @@ static void quarter_age(void);
 void Gpu_beginFrame(BitmapData *screen)
 {
 	frameNo++;
+	ink_frame();
 	Flash_workFrame();
 	mask_age();
 	filter_age();
@@ -1430,6 +1435,62 @@ static BitmapData *filter_blur_run(BitmapData *cur, BitmapData *other, int w, in
 	return cur;
 }
 
+/* a surface's rectangle drawn at another size, smoothed, over what was there */
+static void filter_resize(BitmapData *dst, const BitmapData *src, int sw, int sh, int dw, int dh)
+{
+	const int before = Gpu_list.count;
+	filter_image_rect(dst, src, 0, 0, sw, sh, 0, 0, dw, dh, 1.0f, GPUBLEND_REPLACE);
+	if (Gpu_list.count > before) {
+		Gpu_list.cmds[Gpu_list.count - 1].smooth = 1;
+	}
+}
+
+/* half as large: each pixel is the mean of four. What lies beside an odd edge is cleared first (a surface is larger than its picture) */
+static void filter_half(BitmapData *dst, BitmapData *src, int *w, int *h)
+{
+	if ((*w & 1) != 0 && *w < src->width) {
+		Gpu_fillRect(src, Rectangle_new(*w, 0, 1, *h + 1), 0);
+	}
+	if ((*h & 1) != 0 && *h < src->height) {
+		Gpu_fillRect(src, Rectangle_new(0, *h, *w + 1, 1), 0);
+	}
+	*w = (*w + 1) / 2, *h = (*h + 1) / 2;
+	filter_resize(dst, src, 2 * *w, 2 * *h, *w, *h);
+}
+
+/* ADAPTATION: A BLUR ON THE STAGE IS NOT MADE FINER THAN THE SCREEN SHOWS IT (DisplayObject.blurStep has the same for an object that is only
+   blurred). Each sample of a blur is a whole layer for the GPU, up to eleven for a pass along one axis: Waterlollies' glowing scenes at 7680 to 7950 took 130 ms a frame
+   of a New 3DS's GPU [estimated, platform/common/gpu_cost.h], which Azahar does not show (2026-12-31). Where the stage is seen at half its size or
+   less, the picture is halved first, or quartered when at least four samples remain along both axes, blurred there, and drawn back to its size. The object that a glow
+   belongs to is not touched. T: @glow_shown */
+int Gpu_filterStep;
+static int soft_step(int w, int h, double bx, double by)
+{
+	if (Gpu_filterStep < 1 || !(Gpu_shownScale > 0) || Gpu_shownScale > 0.5 || (int64_t)w * h < 4096 || (bx > 1 && bx < 3) || (by > 1 && by < 3)) {
+		return 1;
+	}
+	/* (a layer that has a pixel for two of the stage's already: halved again only where four samples remain) */
+	const int least = Gpu_filterStep == 1 ? 1 : 2, most = bx * Gpu_filterStep >= 16 && by * Gpu_filterStep >= 16 ? 4 : 2;
+	return Gpu_filterStep >= most ? 1 : most / least;
+}
+static BitmapData *filter_soft_run(BitmapData *cur, BitmapData *other, int w, int h, double bx, double by, int passes, double finalScale)
+{
+	const int step = soft_step(w, h, bx, by);
+	if (step == 1) {
+		return filter_blur_run(cur, other, w, h, bx, by, passes, finalScale);
+	}
+	int sw = w, sh = h;
+	for (int k = 1; k < step; k *= 2) {
+		filter_half(other, cur, &sw, &sh);
+		BitmapData *done = cur;
+		cur = other, other = done;
+	}
+	BitmapData *small = filter_blur_run(cur, other, sw, sh, bx / step, by / step, passes, finalScale);
+	other = small == cur ? other : cur;
+	filter_resize(other, small, sw, sh, sw * step, sh * step);
+	return other;
+}
+
 static void replace_rect(BitmapData *dst, const BitmapData *src, int sx, int sy, int w, int h, int dx, int dy)
 {
 	filter_image_rect(dst, src, sx, sy, w, h, dx, dy, w, h, 1.0f, GPUBLEND_REPLACE);
@@ -1526,7 +1587,7 @@ bool Gpu_filterBlur(BitmapData *target, int32_t w, int32_t h, Number blurX, Numb
 	if (s1 == NULL) {
 		return canvas_blur(target, w, h, blurX, blurY, passes);
 	}
-	BitmapData *res = filter_blur_run(target, s1, w, h, blurX, blurY, passes, 1.0);
+	BitmapData *res = filter_soft_run(target, s1, w, h, blurX, blurY, passes, 1.0);
 	if (res != target) {
 		filter_image_rect(target, res, 0, 0, w, h, 0, 0, w, h, 1.0f, GPUBLEND_REPLACE);
 	}
@@ -1589,7 +1650,7 @@ bool Gpu_filterShadow(BitmapData *target, int32_t w, int32_t h, uint32_t rgb, Nu
 	}
 	BitmapData *mask, *free;
 	if (blurX > 1 || blurY > 1) {
-		mask = filter_blur_run(s1, s2, w, h, blurX, blurY, passes, (double)scale);
+		mask = filter_soft_run(s1, s2, w, h, blurX, blurY, passes, (double)scale);
 		free = mask == s1 ? s2 : s1;
 	} else {
 		Gpu_fillRect(s2, all, 0);
@@ -2545,6 +2606,7 @@ static void back_to_cpu(BitmapData *bd, const char *why, bool forever)
 	if (Gpu_readSurface != NULL && bd->gpuSurface && !bd->gpuLost && bd->cpuState == 0) {
 		Gpu_readSurface(bd);
 	}
+	ink_forget(bd);
 	BitmapData_changedAll(bd); /* (its pixels are the surface's now: a writer in the middle of its write tells its own part) */
 	bd->copyFrom = 0;
 	bd->gpuSurface = false;
@@ -2623,6 +2685,7 @@ static bool play_now(void)
 	} else {
 		Gpu_playSoftwareView(&Gpu_list, NULL, NULL, false, true);
 	}
+	ink_fold();
 	int keep = 0;
 	int first[CLIPS];
 	for (int k = 0; k < clipDepth; k++) {
@@ -2646,6 +2709,7 @@ static bool play_now(void)
 		Gpu_list.cmds[i].view = Gpu_list.cmds[i].target = Gpu_list.cmds[i].src = Gpu_list.cmds[i].right = NULL;
 	}
 	Gpu_list.count = keep;
+	ink_listCut(keep);
 	Gpu_list.filterAt = -1;
 	if (stays == 0) { /* (else those that stay name their matrices, strips and shapes by number) */
 		Gpu_list.matrixCount = 0;
@@ -2667,10 +2731,10 @@ static bool canvas_now(BitmapData *bd)
 	for (int i = 0; i < Gpu_list.count && !drawn; i++)
 		drawn = Gpu_list.cmds[i].target == bd;
 	if (!bd->gpuSeed || drawn) { /* (a surface not drawn into yet: its CPU pixels are its picture) */
-		if (bd->gpuLost || (drawn && !play_now()) || bd->gpuLost) {
-			return false;
-		}
-		if (Gpu_readSurface != NULL && !Gpu_readSurface(bd)) {
+		FT_START(trace, FT_CANVAS_READ, bd->serial, bd->gen, (uint32_t)bd->width * (uint32_t)bd->height * 4, drawn);
+		const bool read = !(bd->gpuLost || (drawn && !play_now()) || bd->gpuLost) && (Gpu_readSurface == NULL || Gpu_readSurface(bd));
+		FT_STOP(trace, read ? FT_OK : FT_FAILED, 0);
+		if (!read) {
 			return false;
 		}
 	}
@@ -2797,6 +2861,7 @@ void Gpu_cpuWrote(BitmapData *bd)
 	if (!Gpu_recording || bd == NULL || !bd->gpuAuto || !bd->gpuSurface) {
 		return;
 	}
+	ink_forget(bd);
 	if (canvas_now(bd) && canvas_leaves(bd, "written while the stage is drawn")) {
 		return;
 	}
@@ -3901,7 +3966,8 @@ static bool offsets_on_gpu(const ColorTransform *ct, int blend)
 {
 	bool oneColour = ct->redMultiplier == 0 && ct->greenMultiplier == 0 && ct->blueMultiplier == 0 && ct->redOffset >= 0 && ct->greenOffset >= 0 && ct->blueOffset >= 0;
 	return (ct->alphaOffset == 0 || (ct->alphaOffset < 0 && oneColour)) &&
-		(blend == GPUBLEND_NORMAL || blend == GPUBLEND_ADD || blend == GPUBLEND_MULTIPLY || blend == GPUBLEND_SCREEN) && ct->redMultiplier >= 0 && ct->redMultiplier <= 1 &&
+		(blend == GPUBLEND_NORMAL || blend == GPUBLEND_ADD || blend == GPUBLEND_MULTIPLY || blend == GPUBLEND_SCREEN || blend == GPUBLEND_SUBTRACT ||
+		blend == GPUBLEND_LIGHTEN || blend == GPUBLEND_DIFFERENCE) && ct->redMultiplier >= 0 && ct->redMultiplier <= 1 &&
 		ct->greenMultiplier >= 0 && ct->greenMultiplier <= 1 && ct->blueMultiplier >= 0 && ct->blueMultiplier <= 1 &&
 		ct->alphaMultiplier >= 0 && ct->alphaMultiplier <= 1;
 }
@@ -4494,7 +4560,9 @@ void Gpu_pruneCopies(void)
 	}
 	if (keep < Gpu_list.count) {
 		memset(cmds + keep, 0, sizeof *cmds * (size_t)(Gpu_list.count - keep));
+		ink_fold();
 		Gpu_list.count = keep;
+		ink_listCut(keep);
 		tail.at = -1;
 	}
 }
@@ -4708,7 +4776,9 @@ void Gpu_pruneFills(void)
 	}
 	if (keep < Gpu_list.count) {
 		memset(cmds + keep, 0, sizeof *cmds * (size_t)(Gpu_list.count - keep));
+		ink_fold();
 		Gpu_list.count = keep;
+		ink_listCut(keep);
 		tail.at = -1;
 	}
 }
@@ -5486,6 +5556,9 @@ void NativePicture_clipEnd(void)
 	if (keep < Gpu_list.count) {
 		memset(Gpu_list.cmds + keep, 0, sizeof *Gpu_list.cmds * (size_t)(Gpu_list.count - keep));
 		Gpu_list.count = keep;
+	}
+	if (clips[clipDepth].target != NULL) {
+		ink_forget(clips[clipDepth].target); /* (its last commands were cut or taken away) */
 	}
 	clips[clipDepth].target = clips[clipDepth].view = NULL;
 }

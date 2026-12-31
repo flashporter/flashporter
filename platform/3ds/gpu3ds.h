@@ -51,6 +51,9 @@ extern uint32_t Gpu3ds_lowerKept; /* frames whose lower screen was the last one'
 void *Gpu3ds_linearAlloc(size_t bytes);
 extern uint32_t Gpu3ds_gaveTextures, Gpu3ds_gaveSounds, Gpu3ds_compactions; /* given back for that so far; textures put together (runtime.log) */
 extern uint32_t Gpu3ds_parks, Gpu3ds_unparks; /* surfaces moved to linear memory and back (gpu.c surfaces_prepare) */
+#ifdef PORT_GPU_COST
+double Gpu3ds_costLeft(void); /* ms that the console's GPU would still need [estimated] (gpu.c) */
+#endif
 extern uint32_t Gpu3ds_sinks, Gpu3ds_sinksFreed, Gpu3ds_coarse; /* textures moved to video memory, and given up there (gpu.c textures_sink) */
 /* automatic surfaces refused by Gpu_surfaceRoom (gpu.c surface_room): no two slots open, no video memory; runtime.log */
 extern uint32_t Gpu3ds_refusedSlots, Gpu3ds_refusedVram;
@@ -63,6 +66,13 @@ void Gpu3ds_vramLargest(size_t *any, size_t *bankA, size_t *bankB);
 bool Media3ds_giveOne(void);
 /* media.c, once a frame: the short sounds not played yet are read one after the other, by the reader thread */
 void Media3ds_frame(void);
+/* before each frame of the program. on: it is made ahead of the screen (framelead.h), what the program does with a sound is heard when
+   that frame is shown; and this frame is on the screen now (any thread) */
+void Media3ds_lead(bool on, uint32_t frame);
+void Media3ds_shown(uint32_t frame);
+bool Media3ds_cueRoom(void); /* for one more frame */
+extern uint32_t Media3ds_roomWaits; /* ms that the program waited for a sound to end on the screen, since the log cleared it */
+bool Media3ds_goesOn(uint32_t frame); /* a sound from before this frame */
 void Media3ds_settle(void); /* the reader thread reads nothing ahead any more (the end) */
 void Gpu3ds_textureReport(char *out, size_t size); /* the live textures (linear memory) by size, the 8 largest */
 void Gpu3ds_uploadReport(char *out, size_t size, uint32_t frames); /* the pictures that were uploaded most since the last call */

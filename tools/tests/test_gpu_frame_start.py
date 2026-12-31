@@ -127,7 +127,8 @@ class SmallTexels(unittest.TestCase):
         start = GPU.index("one = Packed_onePalette(&from);", GPU.index("bool one = false; /* packed"))
         end = GPU.index("static uint32_t *line;", start)
         code = GPU[start:end]
-        self.assertIn("TileTexels_palettePage(", code)
+        self.assertIn(".first = from.first", code)  # the palettes of the squares go along
+        self.assertIn("TileJob_run(&job, FlashParallel_split)", code)
         self.assertIn("from.first && !from.patch", code)
         self.assertIn("form == TEXEL_PLAIN", code)
 

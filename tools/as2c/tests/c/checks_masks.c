@@ -680,12 +680,15 @@ static int check_half_texels(int argc, char **argv)
 	(void)argc, (void)argv;
 	uint32_t seed = 1;
 	int wrong = 0;
-	for (int i = 0; i < 200000; i++) {
+	for (int i = 0; i < 250000; i++) {
 		uint32_t p[4], a = 0, r = 0, g = 0, b = 0;
 		for (int k = 0; k < 4; k++) {
 			seed = seed * 1664525u + 1013904223u;
 			uint32_t v = seed ^ seed >> 13;
 			p[k] = i % 4 == 0 ? v | 0xFF000000u : i % 4 == 1 ? (k > 0 ? p[0] : v) : i % 4 == 2 && k < 2 ? v & 0xFFFFFFu : v;
+			if (i >= 200000) { /* (one colour, each pixel as clear as it likes: a soft light's edge; every eighth pixel of another colour) */
+				p[k] = k == 0 || (v & 7) == 0 ? v : (p[0] & 0xFFFFFFu) | (i % 8 == 0 ? (v >> 30) << 24 : v & 0xFF000000u);
+			}
 			uint32_t pa = p[k] >> 24;
 			a += pa, r += ((p[k] >> 16) & 255) * pa, g += ((p[k] >> 8) & 255) * pa, b += (p[k] & 255) * pa;
 		}

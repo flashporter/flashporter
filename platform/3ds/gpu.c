@@ -38,6 +38,7 @@ uint32_t Gpu3ds_uploadedBytes; /* texture bytes uploaded this frame (speed log) 
 #include "../common/tilejobs.h"
 #include "../../flash/filters.h"
 #include "../common/vramroom.h"
+#include "../common/vrampromise.h"
 
 /* newlib's fminf and fmaxf ask fpclassify for both numbers (function calls, ~3% of a frame of many quads in Azahar);
    no number here is NaN */
@@ -1025,11 +1026,9 @@ static int rows_uniform_packed(const BitmapData *bd)
 	}
 	const uint8_t *ix = (const uint8_t *)(bd->packed + 1 + bd->packed[0]);
 	for (int y = 0; y < bd->height; y++) {
-		const uint8_t *row = ix + (size_t)y * (size_t)bd->width;
-		for (int x = 1; x < bd->width; x++)
-			if (row[x] != row[0]) {
-				return false;
-			}
+		if (TileTexels_run(ix + (size_t)y * (size_t)bd->width, bd->width) < bd->width) {
+			return false;
+		}
 	}
 	return true;
 }
@@ -1702,7 +1701,7 @@ static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *p
 	/* Pack indexed 16-bit pages directly, including grey and opaque
 	   pages that have never been evicted. Keep the usual allocation fallback. */
 	if (!t->half && bd->pixels == NULL && bd->packed != NULL && bd->packed[0] <= 256 &&
-		pg->tw * pg->th >= 16384) {
+		pg->tw * pg->th >= 4096) {
 		PackedPixels from = Packed_open(bd->packed, bd->width);
 		if (Packed_onePalette(&from)) {
 			uint32_t palette[256];
@@ -1712,6 +1711,18 @@ static bool page_small(const Tex *t, const BitmapData *bd, int r, int c, Page *p
 			}
 			const int full = TileTexels_indexKind(from.ix, bd->width, bd->height, x0, y0, page_wide(pg), page_high(pg), palette, n);
 			const int kind = TileTexels_thrifty(full, bd->gpuGiven, renderFrame);
+			if (kind == TILETEXELS_ALPHA && tex_init_as(&pg->tex, pg->tw, pg->th, GPU_A8, 1)) {
+				/* (it was expanded to four bytes a texel, looked through and packed again: a hill's dark shape of 481x491, another one in
+				   every frame of littleFoot's night) */
+				uint8_t alpha[256];
+				for (int i = 0; i < n; i++) {
+					alpha[i] = (uint8_t)palette[i];
+				}
+				TileJob job = {.dst = pg->tex.data, .tw = pg->tw, .th = pg->th, .ix = from.ix, .w = bd->width, .h = bd->height,
+					.x = x0, .y = y0, .wide = page_wide(pg), .high = page_high(pg), .alpha = alpha};
+				TileJob_run(&job, FlashParallel_split);
+				return true;
+			}
 			if ((kind == TILETEXELS_GREY || kind == TILETEXELS_COVERED || kind == TILETEXELS_SHORT) &&
 				tex_init_as(&pg->tex, pg->tw, pg->th, formats[kind], 2)) {
 				static AS3_PLAIN TileTexelsTable table;
@@ -1874,7 +1885,9 @@ static void sparse_upload(Tex *t, BitmapData *bd, bool stale, const int32_t *box
 					(__ctru_linear_heap_size <= SPARSE_TIGHT_HEAP && !BitmapData_still(bd) &&
 						(TileTexels_pushed(bd->gpuGiven, renderFrame) || (renderFrame - t->wrote >= SINK_STILL && linearSpaceFree() < __ctru_linear_heap_size / 4)));
 				bool noWork = false;
+				FT_START(ftPage, FT_UPLOAD, bd->serial, (uint32_t)(r * t->cols + c), (uint32_t)(pg->tw * pg->th), 0x100u | (uint32_t)t->half << 4 | (uint32_t)small);
 				bool made = small ? page_small(t, bd, r, c, pg, &noWork) : tex_init(&pg->tex, pg->tw, pg->th);
+				FT_STOP(ftPage, made ? FT_OK : FT_FAILED, made ? pg->tex.size : 0);
 				if (noWork) {
 					small = false;
 					made = tex_init(&pg->tex, pg->tw, pg->th); /* (it is filled where it stands) */
@@ -2013,6 +2026,81 @@ static bool texture_page_init(Page *pg, bool narrow)
 
 #define EMPTY_MOST (256 * 1024) /* bytes of a texture with nothing in them */
 #define PART_LEAST (128 * 128) /* pixels; smaller ones are written whole */
+#define UPLOAD_SHARED 16384 /* pixels: fewer are done before the helper is awake */
+/* the rows begin..end of a picture's changed box, as 8x8 Morton tiles: memory row 0 = top (t = 1), premultiplied. No two rows write the
+   same texel, so the pixel helper takes some of them: one 306x134 picture that a filter made anew in every frame took 9 to 18 ms
+   (littleFoot, Azahar, 2026-12-31) */
+typedef struct {
+	Tex *t;
+	const BitmapData *bd;
+	const int32_t *box;
+	const PackedPixels *from; /* a packed picture: unpacked a row at a time into `line`, by one thread */
+	uint32_t *line;
+	int form;
+	bool part;
+} RowsJob;
+static void rows_upload(void *ctx, int32_t begin, int32_t end)
+{
+	const RowsJob *j = ctx;
+	Tex *t = j->t;
+	const BitmapData *bd = j->bd;
+	const int32_t *box = j->box;
+	const int form = j->form;
+	const bool part = j->part;
+	for (int y = box[1] + begin, r = 0; y < box[1] + end; y++) {
+		const uint32_t *src = j->line;
+		if (j->from != NULL) {
+			Packed_read(j->from, box[0] & ~7, y, box[2] - (box[0] & ~7), 1, j->line + (box[0] & ~7), bd->width);
+		} else {
+			src = &bd->pixels[y * bd->width];
+		}
+		while (y >= t->rowY[r + 1])
+			r++;
+		int ly = y - t->rowY[r];
+		uint32_t py = (uint32_t)ly & 7;
+		uint32_t mortonY = ((py & 1) << 1) | ((py & 2) << 2) | ((py & 4) << 3);
+		for (int c = 0; c < t->cols; c++) {
+			Page *pg = &t->page[r * t->cols + c];
+			uint32_t *dst = (uint32_t *)tex_of(t, r * t->cols + c)->data;
+			uint32_t tileRow = ((uint32_t)(ly + pg->yo) >> 3) * (uint32_t)(pg->tw >> 3) + (uint32_t)(pg->xo >> 3);
+			const int x0 = t->colX[c], x1 = t->colX[c + 1] < box[2] ? t->colX[c + 1] : box[2];
+			int x = x0;
+			if (part && box[0] > x0) { /* (whole tiles from the left) */
+				const int skip = (box[0] - x0) >> 3;
+				x += skip << 3, tileRow += (uint32_t)skip;
+			}
+			if (x >= x1) {
+				continue;
+			}
+			const uint32_t firstTile = tileRow - ((uint32_t)(x - x0) >> 3);
+			if (form == TEXEL_PLAIN) {
+				/* the 8 pixels of a tile's row together: their places in it are fixed (mortonX). 240 KB of a tile
+				   map drawn anew took 7 ms pixel by pixel (KingdomGen, every 32 px of riding, 2026-12-03) */
+				uint32_t *tile = dst + ((size_t)tileRow << 6) + mortonY, force = bd->transparent ? 0 : 0xFF000000u;
+				for (; x + 8 <= x1; x += 8, tile += 64) {
+					const uint32_t *s = src + x;
+					uint32_t p0 = s[0] | force, p1 = s[1] | force, p2 = s[2] | force, p3 = s[3] | force;
+					tile[0] = plain_px(p0), tile[1] = plain_px(p1), tile[4] = plain_px(p2), tile[5] = plain_px(p3);
+					p0 = s[4] | force, p1 = s[5] | force, p2 = s[6] | force, p3 = s[7] | force;
+					tile[16] = plain_px(p0), tile[17] = plain_px(p1), tile[20] = plain_px(p2), tile[21] = plain_px(p3);
+				}
+				if (x >= x1) {
+					continue;
+				}
+			}
+			uint32_t lastP = src[x], lastV = texel_of(form, lastP, bd->transparent);
+			for (; x < x1; x++) {
+				uint32_t p = src[x];
+				if (p != lastP) { /* runs of equal pixels convert once */
+					lastP = p, lastV = texel_of(form, p, bd->transparent);
+				}
+				uint32_t lx = (uint32_t)(x - x0);
+				dst[((firstTile + (lx >> 3)) << 6) + mortonY + mortonX[lx & 7]] = lastV;
+			}
+		}
+	}
+}
+
 static Tex *texture_upload_now(BitmapData *bd, int form)
 {
 	Tex *t = bd->gpu;
@@ -2263,8 +2351,9 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 				uint32_t *dst = (uint32_t *)tex_of(t, r * t->cols + c)->data + (((size_t)(pg->yo >> 3) * wide + (size_t)(pg->xo >> 3)) << 6);
 				int x = t->colX[c], y = t->rowY[r], w = t->colX[c + 1] - x, h = t->rowY[r + 1] - y;
 				if (local) {
-					TileTexels_palettePage(dst, pg->tw, ix, bd->width, bd->height, from.pal, from.first,
-						bd->packed[0] & ~PACKED_SQUARES, x, y, w, h, bd->transparent ? 0 : 0xFF000000u);
+					TileJob job = {.dst = dst, .tw = pg->tw, .ix = ix, .w = bd->width, .h = bd->height, .pal = from.pal, .first = from.first,
+						.count = bd->packed[0] & ~PACKED_SQUARES, .x = x, .y = y, .wide = w, .high = h, .force = bd->transparent ? 0 : 0xFF000000u};
+					TileJob_run(&job, FlashParallel_split);
 				} else {
 					TileTexels_picture(dst, wide, ix + (size_t)y * bd->width + x, (size_t)bd->width, w, h, texel);
 				}
@@ -2310,57 +2399,11 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 				return t;
 			}
 		}
-		for (int y = box[1], r = 0; y < box[3]; y++) {
-			const uint32_t *src = line;
-			if (fromPacked) {
-				Packed_read(&from, box[0] & ~7, y, box[2] - (box[0] & ~7), 1, line + (box[0] & ~7), bd->width);
-			} else {
-				src = &bd->pixels[y * bd->width];
-			}
-			while (y >= t->rowY[r + 1])
-				r++;
-			int ly = y - t->rowY[r];
-			uint32_t py = (uint32_t)ly & 7;
-			uint32_t mortonY = ((py & 1) << 1) | ((py & 2) << 2) | ((py & 4) << 3);
-			for (int c = 0; c < t->cols; c++) {
-				Page *pg = &t->page[r * t->cols + c];
-				uint32_t *dst = (uint32_t *)tex_of(t, r * t->cols + c)->data;
-				uint32_t tileRow = ((uint32_t)(ly + pg->yo) >> 3) * (uint32_t)(pg->tw >> 3) + (uint32_t)(pg->xo >> 3);
-				const int x0 = t->colX[c], x1 = t->colX[c + 1] < box[2] ? t->colX[c + 1] : box[2];
-				int x = x0;
-				if (part && box[0] > x0) { /* (whole tiles from the left) */
-					const int skip = (box[0] - x0) >> 3;
-					x += skip << 3, tileRow += (uint32_t)skip;
-				}
-				if (x >= x1) {
-					continue;
-				}
-				const uint32_t firstTile = tileRow - ((uint32_t)(x - x0) >> 3);
-				if (form == TEXEL_PLAIN) {
-					/* the 8 pixels of a tile's row together: their places in it are fixed (mortonX). 240 KB of a tile
-					   map drawn anew took 7 ms pixel by pixel (KingdomGen, every 32 px of riding, 2026-12-03) */
-					uint32_t *tile = dst + ((size_t)tileRow << 6) + mortonY, force = bd->transparent ? 0 : 0xFF000000u;
-					for (; x + 8 <= x1; x += 8, tile += 64) {
-						const uint32_t *s = src + x;
-						uint32_t p0 = s[0] | force, p1 = s[1] | force, p2 = s[2] | force, p3 = s[3] | force;
-						tile[0] = plain_px(p0), tile[1] = plain_px(p1), tile[4] = plain_px(p2), tile[5] = plain_px(p3);
-						p0 = s[4] | force, p1 = s[5] | force, p2 = s[6] | force, p3 = s[7] | force;
-						tile[16] = plain_px(p0), tile[17] = plain_px(p1), tile[20] = plain_px(p2), tile[21] = plain_px(p3);
-					}
-					if (x >= x1) {
-						continue;
-					}
-				}
-				uint32_t lastP = src[x], lastV = texel_of(form, lastP, bd->transparent);
-				for (; x < x1; x++) {
-					uint32_t p = src[x];
-					if (p != lastP) { /* runs of equal pixels convert once */
-						lastP = p, lastV = texel_of(form, p, bd->transparent);
-					}
-					uint32_t lx = (uint32_t)(x - x0);
-					dst[((firstTile + (lx >> 3)) << 6) + mortonY + mortonX[lx & 7]] = lastV;
-				}
-			}
+		RowsJob job = {t, bd, box, fromPacked ? &from : NULL, line, form, part};
+		if (FlashParallel_split != NULL && !fromPacked && (int64_t)(box[2] - box[0]) * (box[3] - box[1]) >= UPLOAD_SHARED) {
+			FlashParallel_split(rows_upload, &job, box[3] - box[1]);
+		} else {
+			rows_upload(&job, 0, box[3] - box[1]);
 		}
 		if (part || fromPacked) {
 			t->hashed = false; /* the hash is of all 32-bit pixels: made again at the next whole upload from them */
@@ -2518,9 +2561,14 @@ void *Gpu3ds_vramSteer(size_t bytes)
 	return hold;
 }
 
+static VramPromises promises; /* what surface_room said yes to since the last drawn frame (platform/common/vrampromise.h) */
+
 static bool tex_rows(C3D_Tex *tex, int tw, int th, int rows, int px, bool vram)
 {
 	const GPU_TEXCOLOR format = px == 3 ? GPU_RGB8 : GPU_RGBA8;
+	if (vram) {
+		(void)VramPromises_give(&promises, (uint32_t)tw * (uint32_t)rows * (uint32_t)px, vramFree);
+	}
 	if (!(vram ? C3D_TexInitVRAM(tex, (u16)tw, 8, format) : C3D_TexInit(tex, (u16)tw, 8, format))) {
 		return false;
 	}
@@ -2561,7 +2609,7 @@ int Gpu3ds_openSlots(void)
 static bool sink_free(uint32_t idle);
 static bool surface_room(int w, int h, bool opaque)
 {
-	if (Gpu3ds_openSlots() < 2) {
+	if (Gpu3ds_openSlots() - promises.count < 2) {
 		Gpu3ds_refusedSlots++;
 		Gpu_wantCollect = true; /* dead bitmaps may hold slots */
 		return false;
@@ -2584,7 +2632,9 @@ static bool surface_room(int w, int h, bool opaque)
 		vram_wanted(w, h, opaque);
 		return false;
 	}
-	vramFree(probe);
+	if (!VramPromises_keep(&promises, probe, target_bytes(w, h, opaque))) {
+		vramFree(probe);
+	}
 	return true;
 }
 static int currentBlend = -1;
@@ -2716,7 +2766,8 @@ static bool target_new(Target *n, int tw, int th, int rows, int px)
 	   first: libcitro3d.a, 2026-11-25). The linear-heap fallback that was here could never make a
 	   render target: it took a block of the linear heap for nothing and said "went to linear memory"
 	   (Split Screen's 320x312 surface, Kingdom's 320x192, audit PF-06). */
-	if (!tex_rows(&n->tex, tw, th, rows, px, true)) {
+	/* (a surface that must exist goes before the room promised to others) */
+	if (!tex_rows(&n->tex, tw, th, rows, px, true) && (VramPromises_drop(&promises, vramFree) == 0 || !tex_rows(&n->tex, tw, th, rows, px, true))) {
 		return false;
 	}
 	C3D_TexSetFilter(&n->tex, GPU_NEAREST, GPU_NEAREST);
@@ -2831,6 +2882,108 @@ static void clip_off(void)
 	C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
 }
 
+#ifdef PORT_GPU_COST /* PORT_CFLAGS=-DPORT_GPU_COST: runtime.log says what each frame would cost the console's GPU [estimated], and the program waits for it as long:
+	an emulator's GPU is done at once, so a film that is too much for the console's never stood still there */
+#include "../common/gpu_cost.h"
+static GpuCost gpuCost;
+static uint32_t costFrame; /* the frame that is drawn */
+static const C3D_Tex *costTex; /* what texture unit 0 has: citro2d binds the next one only after it has drawn */
+void __real_C3D_TexBind(int unit, C3D_Tex *tex);
+void __wrap_C3D_TexBind(int unit, C3D_Tex *tex);
+void __wrap_C3D_TexBind(int unit, C3D_Tex *tex)
+{
+	costTex = unit == 0 ? tex : costTex;
+	__real_C3D_TexBind(unit, tex);
+}
+void __real_C3D_DrawElements(GPU_Primitive_t primitive, int count, int type, const void *indices);
+void __wrap_C3D_DrawElements(GPU_Primitive_t primitive, int count, int type, const void *indices);
+void __wrap_C3D_DrawElements(GPU_Primitive_t primitive, int count, int type, const void *indices)
+{
+	const u16 *idx = indices;
+	if (buffers_known() && type == C3D_UNSIGNED_SHORT && idx >= __C2Di_Context.idx && idx + count <= __C2Di_Context.idx + __C2Di_Context.idxSize) {
+		static const u8 bits[] = {32, 24, 16, 16, 16, 16, 16, 8, 8, 8, 4, 4, 4, 8};
+		const int texel = costTex != NULL && (unsigned)costTex->fmt < sizeof bits ? bits[costTex->fmt] : 32;
+		const float tw = costTex != NULL ? costTex->width : 0, th = costTex != NULL ? costTex->height : 0;
+		const int vram = costTex != NULL && (uintptr_t)costTex->data >= OS_VRAM_VADDR && (uintptr_t)costTex->data < OS_VRAM_VADDR + OS_VRAM_SIZE;
+		float right = 1024, low = 1024;
+		if (drawingInto != NULL) { /* (its frame buffer is turned for a screen) */
+			right = drawingInto->linked ? drawingInto->frameBuf.height : drawingInto->frameBuf.width;
+			low = drawingInto->linked ? drawingInto->frameBuf.width : drawingInto->frameBuf.height;
+		}
+		const float x0 = clipNow.on ? clipNow.x0 : 0, y0 = clipNow.on ? clipNow.y0 : 0;
+		const float x1 = clipNow.on ? fminf(clipNow.x1, right) : right, y1 = clipNow.on ? fminf(clipNow.y1, low) : low;
+		gpuCost.draws++, costFrame = Gpu_frameNo;
+		for (int q = 0; q + 6 <= count; q += 6) { /* (0 2 1, 1 2 3 or alike: the four corners are the smallest four numbers) */
+			u16 first = idx[q];
+			for (int k = 1; k < 6; k++) {
+				first = idx[q + k] < first ? idx[q + k] : first;
+			}
+			float x[4], y[4], u[4], v[4];
+			for (int k = 0; k < 4; k++) {
+				const float *p = __C2Di_Context.vtx + (size_t)(first + k) * 8;
+				x[k] = p[0], y[k] = p[1], u[k] = p[3] * tw, v[k] = p[4] * th;
+			}
+			GpuCost_quad(&gpuCost, x, y, u, v, x0, y0, x1, y1, texel, vram);
+		}
+	}
+	__real_C3D_DrawElements(primitive, count, type, indices);
+}
+static double costBusyUntil; /* ms: the console's GPU would be at the frames handed to it until then */
+static float costHanded;     /* of the frame that is counted now: what was handed over already (a frame can be ended in its middle) */
+double Gpu3ds_costLeft(void)
+{
+	return costBusyUntil - (double)svcGetSystemTick() / CPU_TICKS_PER_MSEC;
+}
+void __real_C3D_FrameEnd(u8 flags);
+void __wrap_C3D_FrameEnd(u8 flags);
+void __wrap_C3D_FrameEnd(u8 flags)
+{
+	const float all = GpuCost_ms(&gpuCost);
+	const double left = Gpu3ds_costLeft();
+	costBusyUntil += (left < 0 ? -left : 0) + (all - costHanded) + 1; /* (1 ms: the pictures' way to the screens, two or three jobs) */
+	costHanded = all;
+	__real_C3D_FrameEnd(flags);
+}
+bool __real_C3D_FrameBegin(u8 flags);
+bool __wrap_C3D_FrameBegin(u8 flags);
+bool __wrap_C3D_FrameBegin(u8 flags) /* (waits for the GPU's last frame) */
+{
+	for (double left; (left = Gpu3ds_costLeft()) > 0;) {
+		svcSleepThread((s64)(left * 1e6) + 1000);
+	}
+	return __real_C3D_FrameBegin(flags);
+}
+/* the frame that was drawn last, in tenths of a ms, sixty a line; then a new one begins */
+static void cost_frame(void)
+{
+	static char line[60 * 6 + 60];
+	static int n, at;
+	static GpuCost sum;
+	if (gpuCost.draws == 0) {
+		return;
+	}
+	if (n == 0) {
+		at = snprintf(line, sizeof line, "   gpu cost [estimated, 0.1 ms] to frame %lu:", (unsigned long)Gpu_frameNo + 59);
+	}
+	at += snprintf(line + at, sizeof line - (size_t)at, " %d", (int)(GpuCost_ms(&gpuCost) * 10 + 0.5f));
+	if (GpuCost_ms(&gpuCost) > 30) {
+		char heavy[120];
+		snprintf(heavy, sizeof heavy, "   gpu cost of frame %lu: %.0f ms [estimated], %.0f K pixels, %lu draws", (unsigned long)costFrame, (double)GpuCost_ms(&gpuCost), gpuCost.pixels / 1000,
+			(unsigned long)gpuCost.draws);
+		Port_note(heavy);
+	}
+	sum.pixels += gpuCost.pixels, sum.linearKB += gpuCost.linearKB, sum.vramKB += gpuCost.vramKB;
+	sum.triangles += gpuCost.triangles, sum.vertices += gpuCost.vertices, sum.draws += gpuCost.draws;
+	gpuCost = (GpuCost){0}, costHanded = 0;
+	if (++n == 60) {
+		Port_note(line);
+		snprintf(line, sizeof line, "   gpu cost a frame: %.0f K pixels, %.0f KB of texels from the linear heap, %.0f from video memory, %lu quads in %lu draws: %.1f ms [estimated]",
+			sum.pixels / 60e3, sum.linearKB / 60, sum.vramKB / 60, (unsigned long)sum.triangles / 120, (unsigned long)sum.draws / 60, (double)GpuCost_ms(&sum) / 60);
+		Port_note(line);
+		n = 0, sum = (GpuCost){0};
+	}
+}
+#endif
 static void begin(C3D_RenderTarget *target)
 {
 	int was = prof_to(PROF_BEGIN);
@@ -5460,7 +5613,7 @@ static bool vram_make_room(uint32_t bytes, uint32_t extent)
    when there is room for it (surface_room), but the surface was made at its first draw, and between the two the textures took the
    room: Relic of War's 720x480 canvas was refused three times and drawn on the CPU from then on, 60 -> 16 fps (Azahar, 64 MB,
    2026-12-24). One that finds no room is refused at its draw as before */
-static void surfaces_promised(void)
+static void surfaces_promised(int64_t least)
 {
 	int64_t below = INT64_MAX;
 	for (;;) {
@@ -5484,7 +5637,7 @@ static void surfaces_promised(void)
 		   one lets ordinary textures split the remaining hole before
 		   playback. A successful reservation removes that bitmap from
 		   the next search. On failure advance to a smaller size. */
-		if (most < SINK_LEAVE / 4 || Gpu3ds_openSlots() <= 0) {
+		if (most < least || Gpu3ds_openSlots() <= 0) {
 			return;
 		}
 		bool made = vram_make_room((uint32_t)most, target_extent(largest->width, largest->height, !largest->transparent)) &&
@@ -5502,6 +5655,10 @@ static void surfaces_prepare(void)
 	while (park_one(NULL, PARK_TEST))
 		;
 #endif
+	/* what was promised while the frame was recorded is made first, small ones too: its room is not given to anything else */
+	if (VramPromises_drop(&promises, vramFree) > 0) {
+		surfaces_promised(1);
+	}
 	if (vramWanted != 0) {
 		/* a size that could not be helped is not tried in every frame: it would send the textures out again and again */
 		static uint32_t noRoom, noRoomFrame;
@@ -5518,7 +5675,7 @@ static void surfaces_prepare(void)
 		}
 		vramWanted = 0;
 	}
-	surfaces_promised();
+	surfaces_promised(SINK_LEAVE / 4);
 	/* the parked ones this frame draws into. None parked (most frames): no look at the frame's commands */
 	bool anyParked = false;
 	for (int k = 0; k < MAX_SURFACES && !anyParked; k++)
@@ -5571,6 +5728,9 @@ bool Gpu3ds_wantLower; /* the game has a lower screen of its own: only then its 
 
 void Gpu3ds_prepare(void)
 {
+#ifdef PORT_GPU_COST
+	cost_frame();
+#endif
 	/* render targets are deleted only here, outside a frame: C3D_RenderTargetDelete inside one is a
 	   panic (svcBreak in citro3d's renderqueue.c; Mode in Azahar, 2026-11-27) */
 	free_retired_targets();

@@ -858,6 +858,11 @@ bool GraphicsRaster_filterAttach(BitmapData *owner, BitmapData *s1, BitmapData *
 	return Gpu_filterAttach(owner, s1, s2);
 }
 
+void GraphicsRaster_filterStep(int32_t step)
+{
+	Gpu_filterStep = step;
+}
+
 void GraphicsRaster_filterDone(BitmapData *owner)
 {
 	Gpu_filterDone(owner);

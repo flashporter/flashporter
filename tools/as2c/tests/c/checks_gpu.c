@@ -1893,6 +1893,53 @@ static int still_large(void)
 	}
 	return onCpu != 0 || late != 0;
 }
+/* @new_filter: a cartoon puts a new object on the stage in every frame. Its filtered picture was made on the CPU "once" for
+   each of them: 16 ms in every frame for 306x134 pixels (littleFoot's moon, Azahar, 2026-12-31). A small picture is still
+   made at once: the CPU is quicker than the surfaces. One that stays is made on the CPU after FILTER_STILL frames */
+static int check_new_filter(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const bool filtersOn = Gpu_surfaceFilters;
+	Gpu_surfaceFilters = true;
+	int fails = 0;
+	for (int pass = 0; pass < 6; pass++) {
+		const bool small = pass == 4, stays = pass == 5;
+		Sprite *parent = Sprite_new(), *s = NULL;
+		int without = 0, late = 0;
+		for (int n = 0; n < 30; n++) {
+			if (s == NULL || !stays) {
+				if (s != NULL) {
+					DisplayObjectContainer_removeChild((DisplayObjectContainer *)parent, (DisplayObject *)s);
+				}
+				s = small ? pieces_scene(90, 70) : pieces_scene(280 + n % 3, 134);
+				DisplayObjectContainer_addChild((DisplayObjectContainer *)parent, (DisplayObject *)s);
+				As3List *filters = List_new();
+				if (pass & 1) {
+					List_push(filters, any_obj(GlowFilter_new(0xFFFFFF, 1, 9, 9, 1, 1, false, false)));
+				} else {
+					List_push(filters, any_obj(BlurFilter_new(9, 9, 1)));
+				}
+				if (pass == 2 || pass == 3) {
+					List_push(filters, any_obj(DropShadowFilter_new(4, 45, 0, 1, 4, 4, 1, 1, false, false, false)));
+				}
+				DisplayObject_set_filters((DisplayObject *)s, filters);
+			}
+			const int surfaces = still_frame(parent, 0);
+			without += surfaces == 0;
+			late += n >= 20 && surfaces != 0;
+		}
+		if (small ? without != 30 : stays ? late != 0 || without == 30 : without != 0) {
+			printf("pass %d: %d of 30 frames without the GPU, %d late ones with it\n", pass, without, late);
+			fails++;
+		}
+	}
+	Gpu_surfaceFilters = filtersOn;
+	if (fails != 0) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
 /* A persistent stage blur must not switch an entire backdrop to the CPU after eight frames. */
 /* A directional glow stack and a single medium blur, shown below half scale.
    Do not spend the first frame baking a CPU cache before anything has repeated. */

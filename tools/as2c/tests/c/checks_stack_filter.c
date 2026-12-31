@@ -52,12 +52,12 @@ static int check_stack_filter(int argc, char **argv)
 		for (int j = 0; j < Gpu_list.count; j++) {
 			const GpuCmd *c = &Gpu_list.cmds[j];
 			surfaces += c->target && c->target->gpuScratch;
-			if (c->src && c->a == step && c->d == step) {
+			if (c->src && c->target == NULL && c->a == step && c->d == step) { /* (what the stage shows) */
 				small++;
 				scratch += c->src->gpuScratch;
 			}
 		}
-		Gpu_playSoftware(&Gpu_list, stage, false);
+		Gpu_playSoftwareView(&Gpu_list, stage, NULL, false, true); /* (in order: Gpu_playSoftware makes a chain of surfaces again for each that reads it) */
 		uint32_t center = BitmapData_getPixel(stage, 310, 230), edge = BitmapData_getPixel(stage, 178, 230);
 		printf("pass %d small %d center %06x edge %06x\n", pass, small, center, edge);
 		fails += (pass == 8 && !surfaces) || scratch != small || small != (pass == -1 || pass == 0 || pass == 3 || pass == 4 || pass == 5 || pass >= 7) || center != 0xFF0000 || !edge || BitmapData_getPixel(stage, 10, 10);
