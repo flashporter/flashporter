@@ -9910,7 +9910,11 @@ static bool s3d_setup_attribs(C3D_AttrInfo *attr, C3D_BufInfo *buf, const S3DCmd
 	 * (0xC=4B, 0xD=8B, 0xE=12B, 0xF=16B) to sum to EXACTLY strideBytes; omitting trailing
 	 * padding (e.g. 44B out of Away3D's 52B CompactSubGeometry) hangs real 3DS on Frame 0
 	 * while Azahar/Citra ignores it. Pack attributes sharing (vbo, strideBytes) into one
-	 * 16-byte-aligned stream with leading, middle, AND trailing padding to strideBytes. */
+	 * 16-byte-aligned stream with middle AND trailing padding to strideBytes.
+	 * NO STREAM BEGINS WITH PADDING: a model of the Twilight Princess port whose vertices began with 12
+	 * unread bytes got the normals and texture coordinates of other vertices on a console, right in
+	 * an emulator (CitroGX, EstebanPdN, "Faults and their causes"). The stream begins at its first
+	 * attribute instead, and the bytes before it are the end of the vertex before. */
 	bool done[S3D_MAX_SLOTS] = {false};
 	for (int i = 0; i < count; i++) {
 		if (done[i]) {
@@ -9936,7 +9940,8 @@ static bool s3d_setup_attribs(C3D_AttrInfo *attr, C3D_BufInfo *buf, const S3DCmd
 		bool canPack = true;
 		u64 perm = 0;
 		int nib = 0;
-		int cursor = 0;
+		const int first = items[grp[0]].offBytes;
+		int cursor = first;
 		for (int a = 0; a < gn; a++) {
 			const S3DAttrSlot *it = &items[grp[a]];
 			if (it->offBytes < cursor || !s3d_emit_pad_nibs(it->offBytes - cursor, &perm, &nib) || nib >= 12) {
@@ -9947,29 +9952,19 @@ static bool s3d_setup_attribs(C3D_AttrInfo *attr, C3D_BufInfo *buf, const S3DCmd
 			nib++;
 			cursor = it->offBytes + it->sizeBytes;
 		}
-		if (canPack && !s3d_emit_pad_nibs(items[i].strideBytes - cursor, &perm, &nib)) {
+		if (canPack && !s3d_emit_pad_nibs(items[i].strideBytes - (cursor - first), &perm, &nib)) {
 			canPack = false;
 		}
 		if (canPack && nib > 0 && nib <= 12 && buf->bufCount < 12) {
-			BufInfo_Add(buf, items[i].vbo, (ptrdiff_t)items[i].strideBytes, nib, perm);
+			BufInfo_Add(buf, (const char *)items[i].vbo + first, (ptrdiff_t)items[i].strideBytes, nib, perm);
 		} else {
 			for (int a = 0; a < gn; a++) {
 				if (buf->bufCount >= 12) {
 					return false;
 				}
 				const S3DAttrSlot *it = &items[grp[a]];
-				u64 fp = 0;
-				int fn = 0;
-				if (s3d_emit_pad_nibs(it->offBytes, &fp, &fn) && fn < 12) {
-					fp |= ((u64)(unsigned int)it->loader << (fn * 4));
-					fn++;
-					if (s3d_emit_pad_nibs(it->strideBytes - (it->offBytes + it->sizeBytes), &fp, &fn)) {
-						BufInfo_Add(buf, it->vbo, (ptrdiff_t)it->strideBytes, fn, fp);
-						continue;
-					}
-				}
-				fp = (u64)(unsigned int)it->loader;
-				fn = 1;
+				u64 fp = (u64)(unsigned int)it->loader;
+				int fn = 1;
 				const void *ptr = (const char *)it->vbo + (size_t)it->offBytes;
 				if (s3d_emit_pad_nibs(it->strideBytes - it->sizeBytes, &fp, &fn)) {
 					BufInfo_Add(buf, ptr, (ptrdiff_t)it->strideBytes, fn, fp);
