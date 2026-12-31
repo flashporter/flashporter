@@ -216,6 +216,14 @@ void Gpu::write(unsigned number, u32 value, unsigned mask) {
         descriptors_[registers_[DescriptorIndex]++ & 127] = value;
         return;
     }
+    if (number >= 0x0B0 && number < 0x0B8) { // FlashPorter: a table of the procedural texture.
+        const u32 at = registers_[0x0AF];
+        if ((at >> 8 & 15) == 3) {
+            made_[at & 127] = value;
+        }
+        registers_[0x0AF] = (at & ~255u) | ((at + 1) & 255);
+        return;
+    }
     if (number >= FogData && number < FogData + 8) {
         fog_[registers_[FogIndex]++ & 127] = value;
         return;

@@ -146,6 +146,22 @@ void Gpu::raster(const Corner& a, const Corner& b0, const Corner& c0) {
         lacks("a draw on a part of the pixels");
     }
 
+    // FlashPorter: of the procedural texture only its alpha is here, without noise.
+    const bool made = registers_[TextureUnits] >> 10 & 1;
+    const unsigned madeFrom = registers_[TextureUnits] >> 8 & 3;
+    if (made) {
+        for (const u32 at : kStage) {
+            for (unsigned i = 0; i < 3; ++i) {
+                if ((registers_[at] >> 4 * i & 15) == 6 && (registers_[at + 1] >> 4 * i & 15) < 2) {
+                    lacks("the colors of the procedural texture");
+                }
+            }
+        }
+        if ((registers_[0x0A8] >> 14 & 3) != 1) {
+            lacks("a procedural texture with noise, or without an alpha of its own");
+        }
+    }
+
     const int scale = int(targetScale());
     int low[2]{0, 0}, high[2]{int(t.width) * scale - 1, int(t.height) * scale - 1};
     int hole[4]{0, 0, -1, -1};
@@ -263,6 +279,10 @@ void Gpu::raster(const Corner& a, const Corner& b0, const Corner& c0) {
                 if (units[u].most || units[u].smoothNear != units[u].smoothFar) {
                     levels[u] = level(u, w, px, py);
                 }
+            }
+            if (made) {
+                const unsigned from = madeFrom > 2 ? 0 : kUv[madeFrom];
+                f.made = madeAlpha(at(from, w) / over, at(from + 1, w) / over);
             }
             fragment(t, f, units, uv, levels);
         }
@@ -452,6 +472,46 @@ Color Gpu::sample(const Texture& t, float u, float v, float level) const {
 
 // ---- Combiners ----
 
+// FlashPorter: citro2d hands its tint's strength, and the shape of a circle, to the combiners this way.
+u8 Gpu::madeAlpha(float u, float v) const {
+    const u32 mode = registers_[0x0A8];
+    const auto clamp = [](unsigned how, float c) {
+        c = std::fabs(c);
+        const float part = c - std::floor(c);
+        switch (how) {
+        case 0:
+            return c > 1 ? 0.f : c;
+        case 1:
+            return std::min(c, 1.f);
+        case 2:
+            return part;
+        case 3:
+            return int(c) & 1 ? 1 - part : part;
+        default:
+            return c > 0.5f ? 1.f : 0.f;
+        }
+    };
+    u = clamp(mode & 7, u), v = clamp(mode >> 3 & 7, v);
+    float at = 0;
+    switch (mode >> 10 & 15) {
+    case 0: at = u; break;
+    case 1: at = u * u; break;
+    case 2: at = v; break;
+    case 3: at = v * v; break;
+    case 4: at = (u + v) / 2; break;
+    case 5: at = (u * u + v * v) / 2; break;
+    case 6: at = std::min(std::sqrt(u * u + v * v), 1.f); break;
+    case 7: at = std::min(u, v); break;
+    case 8: at = std::max(u, v); break;
+    default: at = std::min(((u + v) / 2 + std::sqrt(u * u + v * v)) / 2, 1.f); break;
+    }
+    at *= 128;
+    const unsigned entry = std::min(unsigned(at), 127u);
+    const u32 word = made_[entry];
+    const int change = int(word >> 12 & 0xFFF) - (word >> 23 & 1 ? 0x1000 : 0);
+    return byte(int((float(word & 0xFFF) + float(change) * (at - float(entry))) / 4095 * 255));
+}
+
 void Gpu::combine(Fragment& f) const {
     Color previous{0, 0, 0, 0}, buffer{0, 0, 0, 0};
     const auto color = [](u32 v) { return Color{u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24)}; };
@@ -472,6 +532,8 @@ void Gpu::combine(Fragment& f) const {
             case 4:
             case 5:
                 return f.texel[n - 3];
+            case 6:
+                return Color{0, 0, 0, f.made};
             case 13:
                 return buffer;
             case 14:

@@ -88,6 +88,7 @@ struct Fragment {
     unsigned draw;
     int x, y;
     float depth;
+    u8 made; // FlashPorter: the alpha of the procedural texture.
     Color primary, texel[3], stage[6], result; // result includes fog. It precedes the blend.
     Fate fate;
 };
@@ -143,6 +144,7 @@ private:
     Color texel(const Texture& t, unsigned level, int x, int y, unsigned fine) const;
     void combine(Fragment& f) const;
     void fog(Fragment& f) const;
+    u8 madeAlpha(float u, float v) const; // FlashPorter: the procedural texture's alpha.
     Color blend(Color source, Color old) const;
     void fill(u32 start, u32 end, u32 value, u32 control);
     void transfer(u32 from, u32 to, u32 size, u32 toSize, u32 flags);
@@ -162,6 +164,7 @@ private:
     std::array<u32, 4096> code_{};
     std::array<u32, 128> descriptors_{};
     std::array<u32, 128> fog_{};
+    std::array<u32, 128> made_{}; // FlashPorter: the alpha map of the procedural texture.
     u32 packet_[4]{};
     unsigned packed_{}, fixedPacked_{};
     std::vector<std::array<float, 4>> pending_; // Attributes of an immediate draw.

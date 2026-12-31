@@ -25,6 +25,12 @@ void chip_write(uint32_t reg, uint32_t value)
 	gpu->write(reg, value);
 }
 
+// a job of the GSP's queue (libctru, gx.c): a command list, a fill, a transfer or a copy
+bool chip_job(const uint32_t words[8])
+{
+	return gpu->job(*reinterpret_cast<const uint32_t(*)[8]>(words));
+}
+
 // what the draws needed and this GPU lacks, and the rules of the caches that they broke: "" for nothing
 const char *chip_wrong(void)
 {
