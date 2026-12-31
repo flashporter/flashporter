@@ -77,7 +77,8 @@ static inline Result svcSetThreadPriority(Handle h, s32 prio) { (void)h, (void)p
 static inline void svcSleepThread(s64 ns) { (void)ns; }
 static inline Result APT_CheckNew3DS(bool *out) { *out = false; return 0; }
 static inline Result APT_SetAppCpuTimeLimit(u32 percent) { (void)percent; return -1; }
-u64 osGetTime(void);
+#define SYSCLOCK_ARM11 268111856
+u64 svcGetSystemTick(void);
 void *linearAlloc(size_t size);
 void linearFree(void *mem);
 #endif

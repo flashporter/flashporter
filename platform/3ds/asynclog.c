@@ -1,5 +1,6 @@
 #include "asynclog.h"
 #include <3ds.h>
+#include "platform/3ds/clock3ds.h"
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,11 +75,11 @@ static void writer_main(void *arg)
 {
 	(void)arg;
 	u32 seen = 0;
-	u64 since = osGetTime();
+	u64 since = clock_ms();
 	bool told = false;
 	for (;;) {
 		LightEvent_WaitTimeout(&wake, 1000000000LL);
-		u64 now = osGetTime();
+		u64 now = clock_ms();
 		if (aliveLoops != seen || isAway || aliveLoops == 0) {
 			seen = aliveLoops;
 			since = now;

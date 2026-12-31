@@ -19,6 +19,7 @@
  * thread, one after the other while the game goes on (Media3ds_frame), any other when it is played (dsp_ready). Anodyne
  * makes its 147 sounds at the start: reading 5 MB of them took a third of that wait (2026-12-04). */
 #include <3ds.h>
+#include "platform/3ds/clock3ds.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,7 +64,7 @@ typedef struct LoadedSound {
 	/* in linear memory (channel c at data + c * dataBytes for .dsp), NULL when streamed */
 	uint8_t *data;
 	size_t dataSize;   /* the bytes of data (also after they were given back: Media3ds_giveOne), 0 = always streamed */
-	u64 usedMs;        /* osGetTime when it was last played or stopped */
+	u64 usedMs;        /* clock_ms when it was last played or stopped */
 } LoadedSound;
 
 typedef struct Voice {
@@ -83,7 +84,7 @@ typedef struct Voice {
 	uint32_t consumed; /* samples played to the end of their buffer (from the start position on) */
 	bool queued[2];
 	/* a streamed slot read by the reader thread (READ_*): what to read, and how far it is */
-	u64 endMs;         /* osGetTime when it was stopped last */
+	u64 endMs;         /* clock_ms when it was stopped last */
 	volatile int io[2];
 	uint32_t ioFrame[2], ioFrames[2], ioFirst[2], ioCount[2];
 	uint32_t gen;      /* a handle is gen * MAX_VOICES + slot: a reused slot leaves old handles stale */
@@ -521,7 +522,7 @@ static int fromPcm_now(FlashPcmRead read, void *from, uint32_t samples, int chan
 		return -1;
 	}
 	int id = -1;
-	u64 now = osGetTime();
+	u64 now = clock_ms();
 	for (int i = 0; i < soundCount; i++) {
 		if (!sounds[i].made || sound_playing(i)) {
 			continue;
@@ -753,7 +754,7 @@ static void release_channels(Voice *vo)
    voice that plays nothing (GIVE_AFTER_MS after its end) */
 static bool giveOne_now(void)
 {
-	u64 now = osGetTime();
+	u64 now = clock_ms();
 	LoadedSound *oldest = NULL;
 	for (int i = 0; i < soundCount; i++) {
 		LoadedSound *s = &sounds[i];
@@ -911,7 +912,7 @@ static int play_now(int soundId, Number startTimeMs, int32_t loops, Number volum
 			chn[got++] = c;
 		}
 	Voice *vo = &voices[v];
-	s->usedMs = osGetTime();
+	s->usedMs = clock_ms();
 	vo->streamed = s->data == NULL;
 	if (vo->streamed) {
 		vo->endMs = s->usedMs; /* (the room made for its last buffers is not its first ones: giveOne_now) */
@@ -990,7 +991,7 @@ static void stop_now(int voice)
 		vo->file = NULL;
 	}
 	if (vo->used) {
-		vo->endMs = sounds[vo->sound].usedMs = osGetTime();
+		vo->endMs = sounds[vo->sound].usedMs = clock_ms();
 	}
 	vo->used = false;
 }
@@ -1121,17 +1122,42 @@ static void media_unlock(void)
 	RecursiveLock_Unlock(&mediaLock);
 }
 
+/* the time the game's thread spent in here, its waits for the lock too (main_3ds.c: the slow frame's line). The files of the
+   sounds were in no counter: Anodyne stood still for 6.2 s on a real New 3DS where its scene opens, 0.2 s in Azahar, and the
+   log named 0.13 s of it (2026-12-31) */
+uint64_t Media3ds_frameUs;
+uint32_t Media3ds_frameCalls;
+static int gameDepth; /* (making room in the linear memory calls giveOne from inside a load) */
+static u64 gameSince;
+static void game_lock(void)
+{
+	u64 since = svcGetSystemTick();
+	media_lock();
+	if (gameDepth++ == 0) {
+		gameSince = since;
+		Media3ds_frameCalls++;
+	}
+}
+
+static void game_unlock(void)
+{
+	if (--gameDepth == 0) {
+		Media3ds_frameUs += (uint64_t)((double)(svcGetSystemTick() - gameSince) * (1000000.0 / SYSCLOCK_ARM11));
+	}
+	media_unlock();
+}
+
 /* the game's thread polled the sounds */
 static void polled(void)
 {
-	lastPollMs = osGetTime();
+	lastPollMs = clock_ms();
 }
 
 /* NDSP's thread, every DSP frame: only a look at the clock */
 static void guard_callback(void *data)
 {
 	(void)data;
-	u64 now = osGetTime();
+	u64 now = clock_ms();
 	if (now - lastPollMs >= GUARD_AFTER_MS && now - lastGuardMs >= GUARD_EVERY_MS) {
 		lastGuardMs = now;
 		LightEvent_Signal(&guardWake);
@@ -1147,7 +1173,7 @@ static void guard_main(void *arg)
 			break;
 		}
 		media_lock();
-		if (osGetTime() - lastPollMs >= GUARD_AFTER_MS) { /* (the game's thread may have polled since the signal) */
+		if (clock_ms() - lastPollMs >= GUARD_AFTER_MS) { /* (the game's thread may have polled since the signal) */
 			bool any = false;
 			for (int v = 0; v < MAX_VOICES; v++)
 				if (voices[v].used && voices[v].nch > 0) {
@@ -1219,44 +1245,44 @@ void Media3ds_frame(void)
 {
 	/* names, paths, malloc and linear memory: no block (as3gc.c). Here, not at the first sound: a program without one had
 	   its 240 KB scanned at every minor collection, 1.5 ms of 3 (Azahar, 2026-12-17) */
-	media_lock();
+	game_lock();
 	polled();
 	frame_now();
-	media_unlock();
+	game_unlock();
 }
 
 int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 {
 	FT_START(ftLoad, FT_MEDIA_LOAD, 0, 0, 0, 0);
 	FT_START(ftLock, FT_MEDIA_LOCK, 0, 0, 0, 0);
-	media_lock();
+	game_lock();
 	FT_STOP(ftLock, FT_OK, 0);
 	int id = load_now(embedName, lengthMs);
-	media_unlock();
+	game_unlock();
 	FT_STOP(ftLoad, id < 0 ? FT_FAILED : FT_OK, id < 0 ? 0 : (uint32_t)id);
 	return id;
 }
 
 int FlashMediaBackend_fromPcm(FlashPcmRead read, void *from, uint32_t samples, int channels, uint32_t rate, Number *lengthMs)
 {
-	media_lock();
+	game_lock();
 	int id = fromPcm_now(read, from, samples, channels, rate, lengthMs);
-	media_unlock();
+	game_unlock();
 	return id;
 }
 
 void FlashMediaBackend_refreshMix(void)
 {
-	media_lock();
+	game_lock();
 	refreshMix_now();
-	media_unlock();
+	game_unlock();
 }
 
 bool Media3ds_giveOne(void)
 {
-	media_lock();
+	game_lock();
 	bool gave = giveOne_now();
-	media_unlock();
+	game_unlock();
 	return gave;
 }
 
@@ -1264,58 +1290,58 @@ int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Numbe
 {
 	FT_START(ftPlay, FT_MEDIA_PLAY, (uint32_t)soundId + 1, 0, 0, MAX_VOICES);
 	FT_START(ftLock, FT_MEDIA_LOCK, 0, 0, 0, 0);
-	media_lock();
+	game_lock();
 	FT_STOP(ftLock, FT_OK, 0);
 	polled();
 	int v = play_now(soundId, startTimeMs, loops, volume, pan);
 	if (v >= 0) {
 		guard_start();
 	}
-	media_unlock();
+	game_unlock();
 	FT_STOP(ftPlay, v < 0 ? FT_FAILED : FT_OK, v < 0 ? 0 : (uint32_t)v);
 	return v;
 }
 
 void FlashMediaBackend_stop(int voice)
 {
-	media_lock();
+	game_lock();
 	int v = slot_of_handle(voice);
 	if (v >= 0) {
 		stop_now(v);
 	}
-	media_unlock();
+	game_unlock();
 }
 
 void FlashMediaBackend_setTransform(int voice, Number volume, Number pan)
 {
-	media_lock();
+	game_lock();
 	setTransform_now(slot_of_handle(voice), volume, pan);
-	media_unlock();
+	game_unlock();
 }
 
 Number FlashMediaBackend_position(int voice)
 {
-	media_lock();
+	game_lock();
 	polled();
 	int v = slot_of_handle(voice);
 	Number ms = v >= 0 ? position_now(v) : 0;
-	media_unlock();
+	game_unlock();
 	return ms;
 }
 
 bool FlashMediaBackend_finished(int voice)
 {
-	media_lock();
+	game_lock();
 	polled();
 	int v = slot_of_handle(voice);
 	bool over = v < 0 ? true : poll_voice(v, true);
-	media_unlock();
+	game_unlock();
 	return over;
 }
 
 void Media3ds_report(char *out, size_t size)
 {
-	media_lock();
+	game_lock();
 	report_now(out, size);
-	media_unlock();
+	game_unlock();
 }

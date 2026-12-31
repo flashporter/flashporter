@@ -3,6 +3,7 @@
 #include "asynclog.h"
 #include "../common/playlog.h"
 #include <3ds.h>
+#include "platform/3ds/clock3ds.h"
 #include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
@@ -150,9 +151,9 @@ bool Plays_slowCard(uint32_t ms)
 /* a new folder; false: not there, or only after so long that the card is a slow one */
 static bool new_folder(const char *path)
 {
-	u64 t = osGetTime();
+	u64 t = clock_ms();
 	bool made = mkdir(path, 0777) == 0;
-	return !Plays_slowCard((uint32_t)(osGetTime() - t)) && made;
+	return !Plays_slowCard((uint32_t)(clock_ms() - t)) && made;
 }
 
 /* the highest number that a name in dir begins with; 0: none */

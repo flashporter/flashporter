@@ -32,7 +32,8 @@ void ndspChnWaveBufAdd(int id, ndspWaveBuf *buf)
 	told[id].queued[told[id].added++ & 1] = buf;
 }
 Result DSP_FlushDataCache(const void *address, u32 size) { (void)address, (void)size; return 0; }
-u64 osGetTime(void) { return 1000; }
+static u64 tickNow = SYSCLOCK_ARM11, tickStep; /* one second; a case may let it go on at each look */
+u64 svcGetSystemTick(void) { return tickNow += tickStep; }
 /* as the console's: a block starts at a multiple of 16 */
 void *linearAlloc(size_t size) { return aligned_alloc(16, (size + 15) & ~(size_t)15); }
 void linearFree(void *mem) { free(mem); }
