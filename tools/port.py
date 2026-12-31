@@ -1435,6 +1435,13 @@ def timeline_age(book):
             "Run  python tools/port.py --game <the game> assets  and build again")
 
 
+def timeline_warning():
+    """timeline_age for the game that is built; None where there is no converter to compare with (a game's own engine/)"""
+    if not timeline_swf() or not (ENG / "tools/swftimeline/export_timeline.py").is_file():
+        return None
+    return timeline_age(BUILD / "timeline_tools.txt")
+
+
 def export_entries(src):
     """the classes tools/as3export wrote for the top-level code of a DoABC's entry script (summary.json "entries"),
     which the written document class runs first; [] for sources not exported by it"""
@@ -3063,7 +3070,7 @@ def cmd_build(_a):
     out.parent.mkdir(exist_ok=True)
     run([exe(s / "tools/bin/3dsxtool"), elf, out, f"--smdh={smdh}", f"--romfs={ROMFS}"])
     print("BUILT %s (%.1f KB)" % (out, out.stat().st_size / 1024))
-    old = timeline_age(BUILD / "timeline_tools.txt") if timeline_swf() else None
+    old = timeline_warning()
     if old:
         print(old)
 
