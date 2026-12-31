@@ -444,6 +444,7 @@ void BitmapData_packIdle(void);
    draws the sheets of a dungeon, 960x960 each, in one frame: OUT OF MEMORY at the sixth with 64 MB (Azahar, 2026-12-23; T: @pack_urgent) */
 uint32_t BitmapData_packUrgent(void);
 extern uint32_t BitmapData_smoothLooked; /* tests: pixels of smoothed drawings that were looked at one by one */
+extern uint32_t BitmapData_turnedLooked; /* tests: the same of turned drawings without smoothing */
 extern uint32_t BitmapData_fineRows; /* tests: rows of squares counted or written (packed_fine.h) */
 /* before that: pictures that were unpacked to be drawn or read, whose packed form is still there and right, lose their pixels: at
    once, without a file or any work. Happy Wheels draws its level's 56 pictures of 256x256 into its backdrops: 14 MB of pixels that

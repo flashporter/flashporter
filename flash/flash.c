@@ -971,6 +971,7 @@ uint32_t *BitmapData_pixelsNow(const BitmapData *cbd)
 }
 
 uint32_t BitmapData_smoothLooked;
+uint32_t BitmapData_turnedLooked;
 
 /* flash.h BITMAP_OWN: views look at bd's pixels, and bd is about to be written: bd gets a copy of its own,
    the views keep the block as it was */
@@ -2539,6 +2540,23 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 			BitmapData_dispose(own);
 		}
 		return;
+	}
+	if (!smoothing && source->transparent && mode == BLEND_NORMAL && colorTransform == NULL && !source->gpuSurface && !source->gpuView &&
+		source->gpuAlias == NULL && (int64_t)source->width * source->height <= 2 * (int64_t)(c.x1 - c.x0) * (c.y1 - c.y0)) {
+		/* only where the picture has something: an empty pixel changes nothing. Naya's Quest turns 1,536 letters, each in a picture of
+		   16 times its size: 3.1 of the 3.9 s of its first frame (Azahar, 2026-12-30; T: @draw_turned_plain) */
+		Rectangle full = BitmapData_getColorBoundsRect(source, 0xFF000000u, 0, false);
+		if (full.width == 0) { /* nothing, or the one pixel at the origin, for which Flash gives nothing */
+			full = (Rectangle){0, 0, 1, 1};
+		}
+		const Number left = m.a * full.x + m.c * full.y + m.tx, top = m.b * full.x + m.d * full.y + m.ty;
+		const Number dx = m.a * full.width, dy = m.b * full.width, ex = m.c * full.height, ey = m.d * full.height;
+		const IRect part = clip((Rectangle){left + fmin(0, dx) + fmin(0, ex) - 1, top + fmin(0, dy) + fmin(0, ey) - 1, fabs(dx) + fabs(ex) + 3,
+			fabs(dy) + fabs(ey) + 3}, self->width, self->height);
+		c = (IRect){c.x0 > part.x0 ? c.x0 : part.x0, c.y0 > part.y0 ? c.y0 : part.y0, c.x1 < part.x1 ? c.x1 : part.x1, c.y1 < part.y1 ? c.y1 : part.y1};
+	}
+	if (!smoothing && c.x1 > c.x0 && c.y1 > c.y0) {
+		BitmapData_turnedLooked += (uint32_t)((c.x1 - c.x0) * (c.y1 - c.y0));
 	}
 	Number ia = inv.a, ib = inv.b, ic = inv.c, id = inv.d;
 	for (int32_t y = c.y0; y < c.y1; y++)

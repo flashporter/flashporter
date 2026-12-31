@@ -1167,6 +1167,49 @@ static int check_smooth_same(int argc, char **argv)
 	return 0;
 }
 
+/* @draw_turned_plain: a turned draw without smoothing against the same formula worked out here for every pixel, of small things in
+   large empty pictures (Naya's Quest turns 1,536 letters, each in a picture of 16 times its size: 3.1 s of its start, Azahar,
+   2026-12-30); and how many pixels were looked at */
+static int check_draw_turned_plain(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_turnedLooked = 0;
+	uint32_t shown = 0, all = 0, seed = 7;
+	for (int k = 0; k < 120; k++) {
+		BitmapData *s = BitmapData_new(64 + k % 5, 60, k % 10 != 9, 0), *d = BitmapData_new(70, 66, k % 4 != 3, k % 4 == 3 ? 0xFF305070u : 0);
+		const int w = k % 6 == 0 ? 1 : 9 + k % 4, h = k % 6 == 0 ? 1 : 14, x0 = k % 6 == 0 ? 0 : k * 7 % 50, y0 = k % 6 == 0 ? 0 : k * 11 % 44;
+		for (int i = 0; i < w * h && k % 12 != 7; i++) { /* k % 6 == 0: the one pixel at the origin; 7: nothing at all */
+			seed = seed * 1103515245u + 12345u;
+			BitmapData_setPixel32(s, x0 + i % w, y0 + i / w, i % 5 == 1 ? 0 : i % 5 == 2 ? (seed & 0xFFFFFFu) | 0x90000000u : seed | 0xFF000000u);
+		}
+		const Number turn = 0.3 + k * 0.41, size = k % 3 == 0 ? 1 : 0.6 + k % 7 * 0.23;
+		Matrix m = {cos(turn) * size, sin(turn) * size, -sin(turn) * size, cos(turn) * size * (k % 5 == 4 ? -1 : 1), k % 9 + 12.3, k % 7 + 9.7}, inv = m;
+		Matrix_invert(&inv);
+		Rectangle clipTo = Rectangle_new(9, 7, 45, 41);
+		BitmapData_draw(d, s, &m, NULL, NULL, k % 8 == 5 ? &clipTo : NULL, false);
+		all += (uint32_t)(d->width * d->height);
+		for (int y = 0; y < d->height; y++) {
+			for (int x = 0; x < d->width; x++) {
+				const Number px = x + 0.5 - m.tx, py = y + 0.5 - m.ty;
+				const int32_t sx = (int32_t)floor(inv.a * px + inv.c * py), sy = (int32_t)floor(inv.b * px + inv.d * py);
+				const bool in = sx >= 0 && sy >= 0 && sx < s->width && sy < s->height && (k % 8 != 5 || (x >= 9 && x < 54 && y >= 7 && y < 48));
+				const uint32_t p = in ? BitmapData_getPixel32(s, sx, sy) : 0, got = BitmapData_getPixel32(d, x, y);
+				if (p >> 24 == 0 ? got != (d->transparent ? 0 : 0xFF305070u) : (d->transparent || p >> 24 == 255) && got != p) {
+					printf("draw %d, pixel %d %d: %08x, not %08x\n", k, x, y, (unsigned)got, (unsigned)p);
+					return 1;
+				}
+				shown += p >> 24 != 0;
+			}
+		}
+	}
+	printf("%u of %u pixels show something, %u looked at\n", (unsigned)shown, (unsigned)all, (unsigned)BitmapData_turnedLooked);
+	if (shown < 5000 || BitmapData_turnedLooked > all / 4) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @draw_same: flash/flash.c BitmapData_draw on the CPU */
 static int check_draw_same(int argc, char **argv)
 {
