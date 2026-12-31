@@ -11,6 +11,7 @@ const char *chip_wrong(void);
 #define SIDE 64
 static u32 screen[SIDE * SIDE] __attribute__((aligned(128))), screenDepth[SIDE * SIDE] __attribute__((aligned(128)));
 static u32 nextAddress;
+static u32 paintWide = SIDE, paintHigh = SIDE; /* the target's size */
 
 /* a block of this computer's memory at an address of the console's; -> the address */
 static u32 mapped(const void *bytes, size_t size)
@@ -172,7 +173,7 @@ static void paint(const Drawn *d, u32 color, u32 depth)
 	chip_write(0x112, 15), chip_write(0x113, 15), chip_write(0x114, 3), chip_write(0x115, 3);
 	chip_write(0x116, 3), chip_write(0x117, 2);
 	chip_write(0x11C, depth >> 3), chip_write(0x11D, color >> 3);
-	chip_write(0x11E, 1u << 24 | (SIDE - 1u) << 12 | SIDE);
+	chip_write(0x11E, 1u << 24 | (paintHigh - 1u) << 12 | paintWide);
 	chip_write(0x25E, 3u << 8);
 	chip_write(0x25F, 1);
 	chip_write(0x22F, 1);

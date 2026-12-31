@@ -24,6 +24,7 @@ float Port_lowerStageX, Port_lowerStageY, Port_lowerStageW, Port_lowerStageH;
 uint32_t Port_lowerStageColor = 0xFF000000u;
 bool Port_lowerStageSkip3d;
 const StereoField *Port_stage3dShape(void) { return NULL; }
+Stage3DLook Port_stage3dLook(void) { return (Stage3DLook){0, 0, 0}; }
 void Port_note(const char *text) { if (getenv("NOTES") != NULL) { printf("%s\n", text); } }
 bool Media3ds_giveOne(void) { return false; }
 /* what a game's generated code gives the engine */

@@ -336,6 +336,18 @@ const StereoField *Port_stage3dShape(void)
 	return stage3dBent ? &stage3dShape : NULL;
 }
 
+static Stage3DLook stage3dLook;
+
+void PortHooks_stage3dLook(Number corners, Number glow, Number threshold)
+{
+	stage3dLook = (Stage3DLook){(float)corners, (float)glow, (float)threshold};
+}
+
+Stage3DLook Port_stage3dLook(void)
+{
+	return stage3dLook;
+}
+
 /* after the background clear, before the display list is drawn over it */
 static void stage3d_composite(void)
 {

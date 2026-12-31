@@ -5103,6 +5103,7 @@ static bool s3dHasFrame;
 static bool s3dLowerDrawn, s3dLowerFromEye;
 static void s3d_composite_to_lower(float z);
 const StereoField *Port_stage3dShape(void); /* flash_port.c (port_hooks.h) */
+Stage3DLook Port_stage3dLook(void);
 static bool s3dComposited[2];
 
 static void play(const GpuList *list, int eye)

@@ -685,6 +685,8 @@ errors name the override's own lines. `generated/` and the AS3 sources stay as t
   part is drawn again from the stage's own draws (Stage3D too), so it is sharp, not an enlarged copy.
 * `PortHooks_stage3dShape(field)`: a game that is ONE Stage3D picture (Starling) gets its depth from a grid of shifts
   (`Stereo_field`, `Relief_shifts` reads one from `port/depth/<name>@<rows>.png`): the right eye is the left picture bent.
+* `PortHooks_stage3dLook(corners, glow, threshold)`: a Stage3D game's finished picture gets darker corners (ambient occlusion) and
+  light around bright places (bloom) on the console. Flash shows neither: only for a game that gains by it, and measure it (each eye pays).
 * `PortHooks_layer(object, &depth)` is asked before each wrapped draw (a sprite, text, button, tile map): -1 out of the
   screen, 0 on it, +1 far away; return false for what the lower screen shows already. Nothing else is needed:
   `port.json` `"layers"` names the generated functions to wrap, e.g.

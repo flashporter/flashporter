@@ -38,6 +38,7 @@ static int splits;
 static u32 __C3D_Context[4096]; /* (nothing is known of it here: the file then keeps to citro3d's own calls) */
 static const uint8_t mortonX[8] = {0, 1, 4, 5, 16, 17, 20, 21};
 const StereoField *Port_stage3dShape(void);
+Stage3DLook Port_stage3dLook(void);
 bool Gpu3ds_vramRoom(size_t bytes);
 void *Gpu3ds_linearAlloc(size_t bytes);
 static int pow2(int v, int least)
@@ -68,6 +69,8 @@ static void quad_plain(C3D_Tex *tex, int pw, int ph, float ox, float oy, const G
 
 /* ---- the rest of the program ---- */
 const StereoField *Port_stage3dShape(void) { return NULL; }
+static Stage3DLook wantedLook;
+Stage3DLook Port_stage3dLook(void) { return wantedLook; }
 uint32_t Stage3D_bufferGen;
 const As3Class As3Bytes_class;
 bool Gpu3ds_vramRoom(size_t bytes) { (void)bytes; return true; }
