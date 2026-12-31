@@ -239,6 +239,65 @@ void __wrap_C3D_UpdateUniforms(GPU_SHADER_TYPE type)
 	}
 }
 
+/* A REGISTER WRITTEN IN THE COMMAND LIST. libctru does each through two calls and a loop, for one word as for a thousand: a third
+   of the work of a frame whose pictures change the blend mode (tools/tests/gpu_pictures/case_words.c). The same words here, one
+   register at once (port.py links with --wrap=GPUCMD_Add) */
+void __real_GPUCMD_Add(u32 header, const u32 *param, u32 paramlength);
+void __wrap_GPUCMD_Add(u32 header, const u32 *param, u32 paramlength);
+void __wrap_GPUCMD_Add(u32 header, const u32 *param, u32 paramlength)
+{
+	const u32 at = gpuCmdBufOffset;
+	if (paramlength == 1 && param != NULL && gpuCmdBuf != NULL && at + 2 <= gpuCmdBufSize) {
+		u32 *to = gpuCmdBuf + at;
+		to[0] = param[0], to[1] = header;
+		gpuCmdBufOffset = at + 2;
+		return;
+	}
+	__real_GPUCMD_Add(header, param, paramlength);
+}
+
+/* ANOTHER BLEND MODE ALONE. For it citro3d writes all of its "effect" again: depth, stencil, alpha test, culling, 38 words, of
+   which one register has changed. In the list where all of it was written before, that register is enough. What the effect looks
+   like inside is citro3d's own (a prebuilt library): it is compared as words with what it was, and the one that changed has to be
+   the one that stood in the blend register. A new list (a frame, C3D_FrameSplit, the return from the HOME menu) gets everything */
+static bool effectKnown; /* frame_start, restart_queue: not yet */
+#define EFFECT_WORDS 16 /* (no less than citro3d's C3D_Effect; what lies behind it in its context may change: then all is written) */
+void __real_C3Di_EffectBind(const void *effect);
+void __wrap_C3Di_EffectBind(const void *effect);
+void __wrap_C3Di_EffectBind(const void *effect)
+{
+	static struct { const void *effect; const u32 *list; u32 at, blend, words[EFFECT_WORDS]; } last;
+	u32 now[EFFECT_WORDS];
+	memcpy(now, effect, sizeof now);
+	if (effectKnown && last.effect == effect && last.list == gpuCmdBuf && last.at <= gpuCmdBufOffset && last.blend != 0) {
+		int changed = 0, which = 0;
+		for (int i = 0; i < EFFECT_WORDS; i++) {
+			if (now[i] != last.words[i]) {
+				changed++, which = i;
+			}
+		}
+		if (changed == 1 && last.words[which] == last.blend && now[which] != 0) {
+			last.words[which] = last.blend = now[which];
+			last.at = gpuCmdBufOffset;
+			GPUCMD_AddWrite(GPUREG_BLEND_FUNC, now[which]);
+			return;
+		}
+	}
+	const u32 from = gpuCmdBufOffset;
+	__real_C3Di_EffectBind(effect);
+	effectKnown = true;
+	last.effect = effect, last.list = gpuCmdBuf, last.at = gpuCmdBufOffset, last.blend = 0;
+	memcpy(last.words, now, sizeof now);
+	/* what went into the blend register: a write is its value, its header, and the values of the registers behind it */
+	for (u32 i = from; i + 1 < gpuCmdBufOffset;) {
+		const u32 header = gpuCmdBuf[i + 1], more = header >> 20 & 0xFF;
+		if ((header & 0xFFFF) == GPUREG_BLEND_FUNC && more == 0) {
+			last.blend = gpuCmdBuf[i];
+		}
+		i += (2 + more + 1) & ~1u;
+	}
+}
+
 /* two independent 32-bit hashes of the pixels (and of `transparent`, which changes the texels):
    comparing them costs a small part of a conversion and upload (Morton order, premultiply, flush) */
 static void pixel_hash(const BitmapData *bd, uint32_t *ha, uint32_t *hb)
@@ -2863,6 +2922,7 @@ static void restart_queue(void)
 	run.on = false;
 	C3D_FrameEnd(0);
 	C3D_FrameBegin(0);
+	effectKnown = false;
 	Gpu3ds_restartWaitTicks += svcGetSystemTick() - t;
 	prof_to(was);
 	splits = 0;
@@ -5043,6 +5103,7 @@ static void surface_seen(const GpuList *list, int i, int eye)
 static void frame_start(void)
 {
 	free_retired();
+	effectKnown = false;
 	static C3D_Tex none;
 	if (none.data == NULL && C3D_TexInit(&none, 8, 8, GPU_RGBA8)) {
 		memset(none.data, 0, none.size);

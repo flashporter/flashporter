@@ -21,6 +21,8 @@ from test_pica_pictures import CXX, compile_gpu  # noqa: E402
 ROOT = host_cc.ROOT
 CASES = Path(__file__).resolve().parent / "gpu_pictures"
 CONSOLE = ROOT / "tools/tests/console3ds"
+# (as tools/port.py links the player)
+WRAPS = ["-Wl,--wrap=" + name for name in ("C3D_UpdateUniforms", "GPUCMD_Add", "C3Di_EffectBind")]
 INCLUDES = [CASES, *(CONSOLE / lib / "include" for lib in ("libctru", "citro3d", "citro2d")), ROOT / "as3", ROOT / "flash"]
 
 
@@ -50,7 +52,7 @@ class GpuPictures(unittest.TestCase):
     def test_cases(self):
         with tempfile.TemporaryDirectory() as d:
             flags = ["-w", *(x for i in INCLUDES for x in ("-I", str(i))), *compile_player(d), *compile_gpu(d),
-                     "-Wl,--wrap=C3D_UpdateUniforms", "-lstdc++"]  # (the wrap: as tools/port.py links it)
+                     *WRAPS, "-lstdc++"]
             found = host_cc.problems(CASES, d, flags=flags)
         self.assertTrue(found)
         for name, wrong in found.items():
