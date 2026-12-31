@@ -17,6 +17,8 @@ package flash.display
 	public dynamic class MovieClip extends Sprite
 	{
 		public var enabled:Boolean = true;
+		public var nativeIsMovie:Boolean = false; // the AVM1 player's root: it hears these for the movie (as3/avm1.c)
+		private static const MOVIE_HEARS:Array = ["mouseDown", "mouseUp", "mouseOver", "mouseOut"];
 		private var _playing:Boolean = true;
 		private var _frame:int = 1;
 		private var _frames:int = 1;
@@ -583,5 +585,10 @@ package flash.display
 
 		public function get scenes():Array { return scenesNow() != null ? _scenes.concat() : [currentScene]; }
 		public var trackAsMenu:Boolean = false;
+
+		override public function nativeHears(own:Array = null):String
+		{
+			return super.nativeHears(nativeIsMovie ? MOVIE_HEARS : own);
+		}
 	}
 }

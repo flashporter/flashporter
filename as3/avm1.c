@@ -1338,10 +1338,13 @@ static Any make_native(const char *name, Avm1Native fn)
 	return any_obj(d);
 }
 
+static bool keyRead; /* Avm1Movie_hears */
+
 /* Key.isDown(code): the platform says whether that key is down */
 static Any key_isDown(Avm1 *vm, Any thisArg, int argc, const Any *args)
 {
 	(void)thisArg;
+	keyRead = true;
 	if (argc < 1 || vm->keyDown == NULL) {
 		return any_bool(false);
 	}
@@ -7073,6 +7076,9 @@ static Any clip_setup(Avm1 *vm, As3Dict *clip, Any parent, const char *name, Any
 				Any args[2] = { any_str(HEARD[i]), any_fn3(d.u.p, (void *)avm1_on_mouse, avm1_on_mouse) };
 				dyn_callv(d, "addEventListener", 2, args);
 			}
+			if (parent.tag != ANY_T_OBJ) {
+				dyn_set(d, "nativeIsMovie", any_bool(true)); /* those four are the player's (MovieClip.nativeHears; Avm1Movie_hears asks the movie) */
+			}
 		}
 	}
 	return any_obj(clip);
@@ -7322,6 +7328,63 @@ void Avm1Movie_mouseMove(Avm1 *vm, Any root)
 		movie_mouse_move(vm, root);
 	}
 	host_tell(vm, "Mouse", "onMouseMove");
+}
+
+/* clip events that the player causes: mouse down, up, move, key down, up, the mouse on the clip, keyPress (SWF19 ClipEventFlags) */
+#define PLAYER_EVENTS (0x08u | 0x10u | 0x20u | 0x40u | 0x80u | (uint32_t)MOUSE_FLAGS | 0x20000u)
+
+static const char *clip_hears(Any clip)
+{
+	if (!alive(clip)) {
+		return NULL;
+	}
+	Any disp = Dict_gets(clip.u.p, DISPLAY);
+	const bool shown = disp.tag != ANY_T_OBJ || any_to_bool(dyn_get(disp, "visible"));
+	if (shown && button_mode(clip)) {
+		return "button";
+	}
+	Any events = Dict_gets(clip.u.p, "@events");
+	if (events.tag == ANY_T_RAW) {
+		const Avm1Place *place = events.u.p;
+		for (int i = 0; i < place->eventCount; i++) {
+			if (place->events[i].flags & PLAYER_EVENTS & ~(uint32_t)MOUSE_FLAGS) { /* (these come to a hidden clip too) */
+				return "onClipEvent";
+			}
+		}
+	}
+	static const char *const handlers[] = {"onMouseDown", "onMouseUp", "onMouseMove", "onKeyDown", "onKeyUp"};
+	for (unsigned i = 0; i < sizeof handlers / sizeof *handlers; i++) {
+		if (is_function(obj_get(clip, handlers[i]))) {
+			return handlers[i];
+		}
+	}
+	Any list = shown ? Dict_gets(clip.u.p, "@childlist") : ANY_UNDEF;
+	As3List *kids = list.tag == ANY_T_OBJ ? list.u.p : NULL;
+	for (uint32_t i = 0; kids != NULL && i < kids->length; i++) {
+		const char *what = clip_hears(List_get(kids, (int32_t)i));
+		if (what != NULL) {
+			return what;
+		}
+	}
+	return NULL;
+}
+
+const char *Avm1Movie_hears(Avm1 *vm, Any root)
+{
+	const bool read = keyRead;
+	keyRead = false;
+	if (read) {
+		return "Key.isDown";
+	}
+	static const char *const hosts[] = {"Key", "Mouse"};
+	for (int i = 0; i < 2; i++) {
+		Any host = Dict_gets(vm->global, hosts[i]);
+		Any list = is_dict(host) ? broadcaster_list(host) : ANY_UNDEF;
+		if (list.tag == ANY_T_OBJ && ((As3List *)list.u.p)->length > 0) {
+			return hosts[i];
+		}
+	}
+	return clip_hears(root);
 }
 
 /* the number of a key in a button's on(keyPress): its character, or one of the keys that write none */

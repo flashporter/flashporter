@@ -93,6 +93,14 @@ package flash.text
 			addEventListener(MouseEvent.MOUSE_UP, mouseUp);
 		}
 
+		// the four listeners above are in every field: they do something in one that takes text (EventDispatcher.nativeHears)
+		private static const OWN:Array = ["keyDown", "mouseDown", "mouseMove", "mouseUp"];
+
+		override public function nativeHears(own:Array = null):String
+		{
+			return type == "input" ? "text" : super.nativeHears(OWN);
+		}
+
 		// SwfTimeline.textField: this new field is as `t`, one of the same character that nobody else has: the text is not
 		// read as HTML and laid out again each time a clip comes back to its frame (Big Pixel Racing's looping clips:
 		// 16% of its game code, 2026-12-22)

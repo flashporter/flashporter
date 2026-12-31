@@ -13,7 +13,7 @@ KINDS = ("end", "stage", "safe", "read", "submit", "queue_wait", "draw", "alloca
          "open", "allocation_attempt", "pressure", "request", "worker", "worker_io", "unpack", "delivery",
          "media_load", "media_play", "media_lock", "heap_fallback", "sound_buffer",
          "offer", "renew", "discard", "reject",
-         "heap_recovery", "heap_retry", "reclaim", "forced_collection", "sync_collection", "filter", "copy_pixels", "draw_pixels")
+         "heap_recovery", "heap_retry", "reclaim", "forced_collection", "sync_collection", "filter", "copy_pixels", "draw_pixels", "canvas_read", "colour_bounds")
 RESULTS = ("ok", "failed", "cancelled", "unknown")
 MAX_BYTES = 16 * 1024 * 1024
 

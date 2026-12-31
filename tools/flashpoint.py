@@ -24,6 +24,7 @@ NOT_LOADED = (".html", ".htm", ".js", ".css", ".php", ".aspx", ".ico", ".ds_stor
 @dataclass
 class Pack:
     title: str = ""
+    film: bool = False  # in Flashpoint's library of animations ("theatre")
     main: str = None
     url: str = None
     movies: dict = field(default_factory=dict)
@@ -32,22 +33,22 @@ class Pack:
 
 
 def launch(path):
-    """-> (title, launch command) from Flashpoint's database, ("", "") without it"""
+    """-> (title, launch command, library) from Flashpoint's database, ("", "", "") without it"""
     db = Path(path).resolve().parents[1] / "flashpoint.sqlite"
     if not db.is_file():
-        return "", ""
+        return "", "", ""
     con = sqlite3.connect("file:%s?mode=ro" % db.as_posix().replace("?", "%3f").replace("#", "%23"), uri=True)
     try:
-        row = con.execute("select g.title, d.launchCommand, g.launchCommand from game_data d join game g on g.id = d.gameId "
+        row = con.execute("select g.title, d.launchCommand, g.launchCommand, g.library from game_data d join game g on g.id = d.gameId "
                           "where d.path like ? limit 1", ("%" + Path(path).name,)).fetchone()
         if row is None:  # an older or newer zip of the game: its name begins with the game's id
             row = con.execute("select title, launchCommand, (select launchCommand from game_data where gameId = game.id and "
-                              "launchCommand <> '' limit 1) from game where id = ?", (Path(path).name[:36],)).fetchone()
+                              "launchCommand <> '' limit 1), library from game where id = ?", (Path(path).name[:36],)).fetchone()
     except sqlite3.Error:
-        return "", ""
+        return "", "", ""
     finally:
         con.close()
-    return (row[0] or "", row[1] or row[2] or "") if row else ("", "")
+    return (row[0] or "", row[1] or row[2] or "", row[3] or "") if row else ("", "", "")
 
 
 def address(name):
@@ -63,8 +64,8 @@ def plain(url):
 
 
 def read(path):
-    title, command = launch(path)
-    p = Pack(title=title)
+    title, command, library = launch(path)
+    p = Pack(title=title, film=library == "theatre")
     with zipfile.ZipFile(path) as z:
         size = {i.filename: i.file_size for i in z.infolist() if not i.is_dir() and address(i.filename)}
         movies = {n for n in size if n.lower().endswith(".swf")}

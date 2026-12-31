@@ -26,6 +26,7 @@
 
 #include "../host/png.inc"
 #include "../../flash/gpu.h" /* Gpu_list: the commands of a frame (last line) */
+#include "../../flash/foresee.h"
 #include "../../flash/sound_backend.h" /* SoundBackend_skipSong */
 #include "../host/media.h" /* HostMedia_made, HostMedia_plays */
 
@@ -42,6 +43,23 @@ static void trace_row(FILE *trace, uint32_t frame)
 	Any s = PortHooks_state();
 	const char *state = s.tag == ANY_T_OBJ ? any_className(s) : "";
 	fprintf(trace, "%u,%d,%s,%g\n", frame, as3_getTimer(), state ? state : "", PortHooks_score());
+}
+
+/* diagnosis: FLASH_HEARS=1 -> from which frame on the program would notice the player, and by what (Flash_hears; the 3DS makes
+   the frames between ahead of the screen: platform/3ds/framelead.h) */
+static void print_hears(uint32_t frame)
+{
+	static int on = -1;
+	static const char *before = "";
+	if (on < 0) {
+		on = getenv("FLASH_HEARS") != NULL;
+	}
+	const char *now = on ? Flash_hears() : before;
+	now = now == NULL ? "nothing" : now;
+	if (strcmp(now, before) != 0) {
+		fprintf(stderr, "hears from frame %u on: %s\n", frame, now);
+		before = now;
+	}
 }
 
 /* diagnosis: FLASH_DUMP_BITMAPS=960x960 -> the live bitmaps of that size at the end, as pictures in the out folder */
@@ -424,6 +442,7 @@ int main(int argc, char **argv)
 	static char fontRoot[512];
 	snprintf(fontRoot, sizeof fontRoot, "%s/fonts", Embed_root);
 	TextField_fontRoot = fontRoot;
+	Foresee_record(getenv("FLASH_FILES_LOG")); /* tools/port.py check: assets/foresee.txt is made of it */
 	Script_doHook = Flash_command; /* the script's `do` lines (tests that drive the game by AS3 names) */
 	Script_clockHook = host_script_clock;
 	As3_fixedClockMs = 0;
@@ -520,6 +539,7 @@ int main(int argc, char **argv)
 			Flash_active(true);
 		}
 		Flash_circle(input.circleX, input.circleY);
+		print_hears(frame);
 		Flash_input(input.buttons, input.touching, input.touchX, input.touchY);
 		uint64_t frameUs = host_now_us();
 		FT_START(ftStage, FT_FRAME, 0, 0, 0, 0);

@@ -34,6 +34,7 @@
 #include "../../flash/media.h"
 #include "../../flash/sound_backend.h"
 #include "../../flash/readahead.h"
+#include "../../flash/foresee.h"
 #include "../../flash/filters.h"
 #include "../common/script.h"
 #include "../common/frame_capture.h"
@@ -150,6 +151,9 @@ void __wrap___system_allocateHeaps(void)
 
 static FILE *rlog;
 
+#include "platform/common/rowshare.h"
+#include "platform/3ds/framelead.h"
+
 /* Synchronous row jobs only. No GC, I/O, or GPU calls on the helper.
    Core two is available to applications on New hardware. The file
    reader retains its own queue and never blocks a join on an SD read. */
@@ -157,9 +161,8 @@ typedef void (*PixelJob)(void *, int32_t, int32_t);
 static struct {
 	Thread thread;
 	LightEvent start, done;
-	PixelJob fn;
-	void *ctx;
-	int32_t rows;
+	RowShare job; /* (the game does what the helper has not taken: its core may be busy) */
+	volatile bool quit;
 } pixels;
 
 static void pixel_worker(void *unused)
@@ -170,23 +173,28 @@ static void pixel_worker(void *unused)
 #endif
 	for (;;) {
 		LightEvent_Wait(&pixels.start);
-		if (!pixels.fn) {
+		if (pixels.quit) {
 			return;
 		}
-		pixels.fn(pixels.ctx, pixels.rows / 2, pixels.rows);
-		LightEvent_Signal(&pixels.done);
+		while (RowShare_step(&pixels.job)) {
+			if (RowShare_done(&pixels.job)) {
+				LightEvent_Signal(&pixels.done);
+			}
+		}
 	}
 }
 
 static void pixel_split(PixelJob fn, void *ctx, int32_t rows)
 {
-	pixels.fn = fn;
-	pixels.ctx = ctx;
-	pixels.rows = rows;
+	RowShare_open(&pixels.job, fn, ctx, rows);
+	lead_giveWay = true; /* (framelead.h: no picture is packed meanwhile) */
 	LightEvent_Signal(&pixels.start);
-	fn(ctx, 0, rows / 2);
-	LightEvent_Wait(&pixels.done);
-	pixels.ctx = NULL;
+	while (RowShare_step(&pixels.job)) {
+	}
+	while (!RowShare_done(&pixels.job)) { /* (a part the helper is at; the event may be of an earlier job) */
+		LightEvent_Wait(&pixels.done);
+	}
+	lead_giveWay = false;
 }
 
 static void pixel_begin(void)
@@ -210,7 +218,7 @@ static void pixel_end(void)
 {
 	if (pixels.thread) {
 		FlashParallel_split = NULL;
-		pixels.fn = NULL;
+		pixels.quit = true;
 		LightEvent_Signal(&pixels.start);
 		threadJoin(pixels.thread, UINT64_MAX);
 		threadFree(pixels.thread);
@@ -225,6 +233,7 @@ static FILE *recFile;
 static uint32_t gameFrame; /* the frame that runs (problem) */
 #include "platform/common/framepace.h"
 static uint32_t slowFrames, slowLongest; /* of the whole play (the log's last line) */
+
 
 /* something went wrong: in runtime.log, and with the recorded play */
 static void problem(const char *kind, const char *text)
@@ -290,6 +299,7 @@ static void saves_start(void)
 	if (threadCreate(saves_main, NULL, 16 * 1024, prio > 0x19 ? prio - 1 : prio, -2, true) != NULL) {
 		NativeFile_guard = save_guard;
 		NativeFile_wake = save_wake;
+		NativeFile_scan();
 	}
 }
 
@@ -327,6 +337,7 @@ static void apt_hook(APT_HookType type, void *param)
 	(void)param;
 	if (type == APTHOOK_ONSUSPEND || type == APTHOOK_ONSLEEP) {
 		u64 start = svcGetSystemTick();
+		Lead_pause(true);
 		AsyncLog_away(true);
 		fflush(stderr);
 		PlayLog_flush(); /* the HOME menu may close the program: the recording so far is on the card */
@@ -343,6 +354,7 @@ static void apt_hook(APT_HookType type, void *param)
 		awayTicks.saves = svcGetSystemTick() - synced;
 		appWasAway = true;
 	} else if (type == APTHOOK_ONRESTORE || type == APTHOOK_ONWAKEUP) {
+		Lead_pause(false);
 		AsyncLog_away(false);
 	}
 }
@@ -843,6 +855,7 @@ static void read_dump_settings(void)
 	}
 	fclose(f);
 	if (dumpEvery) {
+		lead.single = true;
 		gfxSetDoubleBuffering(GFX_TOP, false);
 		gfxSetDoubleBuffering(GFX_BOTTOM, false);
 	}
@@ -1132,10 +1145,13 @@ int main(void)
 
 	Embed_root = "romfs:";
 	TextField_fontRoot = "romfs:/fonts";
+	Foresee_open("romfs:/foresee.txt"); /* what the first scene asks for is read from now on */
 	As3_dataRoot = PORT_DATA_ROOT;
 
 	bool autotest = Script_load(PORT_DATA_ROOT "/autotest.txt") >= 0;
 	SoundBackend_byGameClock = autotest;
+	Screen3ds_shown = Lead_shown;
+	Flash_lentHook = Lead_lent;
 	if (autotest) {
 		read_dump_settings();
 	}
@@ -1252,6 +1268,14 @@ int main(void)
 	uint32_t dumpedFrame = 0xffffffffu;
 	FramePace pace = {0};
 	bool paceInterrupted = false;
+	/* THE FRAMES MADE AHEAD OF THE SCREEN (platform/3ds/framelead.h): from the frame after which the program does not listen to the player */
+	const char *hears = "the start";
+	u64 pressedAt = 0;         /* when the player last did something that a film would notice, and in which frame */
+	uint32_t pressedFrame = 0, pressBegan = 0;
+	bool pressAnswered = true;
+	double leadWaited = 0; /* ms that a loop of the program waited in the frame before (as3_waitedTake) */
+	u64 lastRun = 0;
+	uint32_t paceFrames = 0;
 	bool recorded = false; /* GPU path: a frame was recorded and not played yet */
 	u64 playSum = 0;
 	u64 lastPlayMs = 0; /* the GPU play of the last loop (slow frame lines) */
@@ -1289,6 +1313,7 @@ int main(void)
 		devloop_alive();
 #endif
 		if (dumpPendingSet) {
+			Lead_drain(); /* the picture of this very frame, as it comes out of the queue */
 			u64 dumpStart = clock_ms();
 			gspWaitForVBlank();
 			char path[96];
@@ -1381,7 +1406,24 @@ int main(void)
 		if (Flash_game.frameClock || (autotest && !Script_realtime)) {
 			clockMs += waited; /* (else it is the real clock, which goes on by itself) */
 		}
-		if (autotest && !Script_realtime) {
+		/* ADAPTATION: what the player presses in a film while its frames are made ahead is seen a moment later, or, when the
+		   sounds of the scene end with it (it was another scene), at once, without the frames that waited. When they go on (a menu
+		   with music), the film is shown at once while the player goes on pressing. */
+		enum { FILM_ANSWERS = 10, FILM_QUIET_MS = 3000 };
+		const bool pressing = !pressAnswered && clock_ms() - pressedAt < FILM_QUIET_MS;
+		const bool ahead = hears == NULL || (Flash_game.film && (!pressing || (lead.on && frames - pressedFrame < FILM_ANSWERS)));
+		const LeadStep step = Lead_step(Flash_gpu && !frozen && frames > 2 && ahead && (!autotest || Script_realtime), Port_stereo,
+			hears == NULL ? FRAMEQUEUE_LENGTH : LEAD_PRESSED,
+			(double)lastRun + period, free_memory_kb, top, topRight, bottom);
+		SoundBackend_byGameClock = autotest || step != LEAD_OFF; /* a sound is where the frame that is made now has it */
+		leadWaited += waited;
+		if (step != LEAD_OFF) {
+			run = step == LEAD_MAKE;
+			due = hold = 0;
+			if (run) { /* the program's time goes on by its frames, not by the clock */
+				clockMs += period + (Flash_game.frameClock ? 0 : leadWaited);
+			}
+		} else if (autotest && !Script_realtime) {
 			run = !frozen; /* one Flash frame per screen frame: the same frames as the PC runner */
 		} else if (frozen) {
 			run = false;
@@ -1533,13 +1575,12 @@ int main(void)
 				FT_STOP(ftGc, FT_OK, 0);
 				BitmapData_packIdle(); /* flash.h: the last list was played, its pixels are not needed now */
 			}
-			/* READ AHEAD (flash.h Embed_readAhead): a file the game will likely need, in a frame whose game took under a
-			   third of its time (a file costs 5-13 ms in Azahar) */
-			if (lastGameMs * 3 < (u64)period) {
+			/* READ AHEAD (flash.h Embed_readAhead): the files the game will likely need (readahead.h: in which frames) */
+			if (ReadAhead_now(aheadRunning(), (double)lastGameMs, period)) {
 				FT_START(ftAhead, FT_READAHEAD, 0, 0, 0, 0);
 				Embed_readAhead();
 				FT_STOP(ftAhead, FT_OK, 0);
-				if (Flash_gpu && clock_ms() - tSafe < 4) {
+				if (Flash_gpu && ReadAhead_now(false, (double)lastGameMs, period) && clock_ms() - tSafe < 4) {
 					FT_START(ftPrefetch, FT_PREPARE, 0, 0, 0, 1);
 					Gpu3ds_prefetch();
 					FT_STOP(ftPrefetch, FT_OK, 0);
@@ -1554,6 +1595,16 @@ int main(void)
 			if (early && rlog) {
 				fprintf(rlog, "frame %lu: input\n", (unsigned long)frames);
 				fflush(rlog);
+			}
+			lastRun = t0;
+			Media3ds_lead(step == LEAD_MAKE, frames);
+			if (hears != NULL && (buttons != 0 || touching)) {
+				if (frames - pressedFrame >= FILM_ANSWERS) {
+					pressBegan = frames;
+					pressAnswered = false;
+				}
+				pressedAt = t0;
+				pressedFrame = frames;
 			}
 			Flash_circle(padX, padY);
 			Flash_input(buttons, touching, tx, ty);
@@ -1575,6 +1626,15 @@ int main(void)
 			}
 			if (!Flash_gpu) {
 				as3_gc_safe_point();
+			}
+			enum { HEARS_EVERY = 8 };
+			if (frames % HEARS_EVERY == HEARS_EVERY - 1) {
+				const char *now = Flash_hears();
+				if (rlog != NULL && (now == NULL || hears == NULL ? now != hears : strcmp(now, hears) != 0)) {
+					fprintf(rlog, "%s from frame %lu on%s%s\n", now == NULL ? "made ahead of the screen" : Flash_game.film ? "a film with buttons" : "shown at once", (unsigned long)frames + 1,
+						now == NULL ? "" : ": the program listens to the player, ", now == NULL ? "" : now);
+				}
+				hears = now;
 			}
 			u64 t1 = clock_ms();
 			lastGameMs = t1 - t0;
@@ -1636,7 +1696,7 @@ int main(void)
 				static unsigned long lastFrame, lastCommands, lastMade;
 				static uint64_t madeSum;
 				static int slowLines;
-				static char lastDraw[160], lastParts[208];
+				static char lastDraw[160], lastParts[384];
 				static uint64_t partsSeen[FLASH_PARTS];
 				if (frames % STAT_FRAMES == 0) {
 					slowLines = 0;
@@ -1696,6 +1756,11 @@ int main(void)
 					(Flash_fileUs - fileUsSeen) / 1000.0, (unsigned long)(NativeFile_frameOps - saveOpsSeen),
 					(NativeFile_frameUs - saveUsSeen) / 1000.0, (unsigned long)(Media3ds_frameCalls - soundCallsSeen),
 					(Media3ds_frameUs - soundUsSeen) / 1000.0);
+				if (Flash_slowFiles[0] != 0) {
+					const size_t at = strlen(lastParts);
+					snprintf(lastParts + at, sizeof lastParts - at, "; slow files:%s", Flash_slowFiles);
+					Flash_slowFiles[0] = 0;
+				}
 				soundUsSeen = Media3ds_frameUs;
 				soundCallsSeen = Media3ds_frameCalls;
 				fileUsSeen = Flash_fileUs;
@@ -1739,6 +1804,7 @@ int main(void)
 					fprintf(rlog, "   lower screen: %.1f ms/frame\n", Flash_bottomUs / 1000.0 / PROF_FRAMES); /* (timed in those frames only) */
 				}
 				Flash_bottomUs = 0;
+				Lead_report(rlog);
 				if (Stereo_wanted) { /* the game has depth (its port/ overrides): the right eye's largest shift now */
 					fprintf(rlog, "   3d: slider shift %ld px, right eye %s\n", (long)Stereo_maxShift, Port_stereo ? "on" : "off");
 				}
@@ -1874,7 +1940,9 @@ int main(void)
 			}
 		}
 
-		if (Flash_gpu) {
+		if (step == LEAD_WAIT) { /* enough frames wait for the screen */
+			Media3ds_frame();
+		} else if (Flash_gpu) {
 			/* the recorded frame on the GPU: canvases, the stage picture, then both screens */
 			u64 p0 = clock_ms();
 			Gpu3ds_wantLower = Flash_bottomView() != NULL || Gpu3ds_showSurfaces;
@@ -1887,6 +1955,7 @@ int main(void)
 			FT_STOP(ftBegin, FT_OK, 0);
 			begunAt = C3D_FrameCounter(0);
 			u64 p2 = clock_ms();
+			const uint32_t keptBefore = Gpu3ds_sceneKept;
 			if (recorded) {
 				/* Count only a newly recorded list. Repeating the previous screen
 				   while waiting for a Flash tick must not lower the mean. */
@@ -1910,9 +1979,29 @@ int main(void)
 			}
 			recorded = false;
 			u64 p3 = clock_ms();
-			Gpu3ds_present(top, Port_stereo ? topRight : top, bottom, false, Flash_bottomView() == NULL && !Gpu3ds_showSurfaces);
+			const bool mirror = Flash_bottomView() == NULL && !Gpu3ds_showSurfaces;
+			/* (a window may have moved over the same scene) */
+			const bool same = step == LEAD_MAKE && mirror && !Port_windowed && Gpu3ds_sceneKept != keptBefore;
+			if (!same) {
+				Gpu3ds_present(top, Port_stereo ? topRight : top, bottom, false, mirror);
+			}
 			Media3ds_frame();
-			u64 vsync = end_frame(begunAt);
+			u64 vsync = 0;
+			if (step == LEAD_MAKE) {
+				Lead_submit(frames - 1, period + leadWaited, same, top, topRight, bottom);
+			} else {
+				vsync = end_frame(begunAt);
+			}
+			leadWaited = 0;
+			if (run && !pressAnswered && frames - pressBegan <= 2 * FILM_ANSWERS && !Media3ds_goesOn(pressBegan)) {
+				pressAnswered = true;
+				if (lead.on) {
+					const u32 left = Lead_skip();
+					if (rlog != NULL) {
+						fprintf(rlog, "the press in frame %lu led to another scene: %lu frames that waited are not shown\n", (unsigned long)pressBegan, (unsigned long)left);
+					}
+				}
+			}
 			u64 p4 = clock_ms();
 			lastPlayMs = p4 - p0;
 			playSum += p4 - p0;
@@ -1956,11 +2045,21 @@ int main(void)
 
 		/* Measure when a new frame is submitted, not when its CPU work
 		   starts. Ignore repeated presents while waiting for a Flash tick. */
-		if (run && rlog) {
+		if (run && step == LEAD_OFF && rlog) {
 			FramePace_add(&pace, clock_ms(), paceInterrupted);
 			paceInterrupted = false;
+			paceFrames = frames;
 			if (pace.count == FRAME_PACE_SAMPLES) {
-				pace_report(rlog, &pace, frames);
+				pace_report(rlog, &pace, paceFrames);
+			}
+		}
+		/* a frame made ahead counts when it is shown */
+		for (u32 shownFrame, shownMs; rlog && Lead_next(&shownFrame, &shownMs);) {
+			FramePace_add(&pace, shownMs, paceInterrupted);
+			paceInterrupted = false;
+			paceFrames = shownFrame + 1;
+			if (pace.count == FRAME_PACE_SAMPLES) {
+				pace_report(rlog, &pace, paceFrames);
 			}
 		}
 		if (run && dumpEvery && frames >= 1 && frames - 1 >= dumpFrom && frames - 1 <= dumpTo &&
@@ -1972,7 +2071,7 @@ int main(void)
 			note("DUMPS DONE");
 			dumpEvery = 0;
 		}
-		if (frozen && ++frozenFrames == 4) {
+		if (frozen && step == LEAD_OFF && ++frozenFrames == 4) {
 			AsyncLog_away(true); /* the screens and the report may take seconds: the game does not hang */
 #ifdef DEVLOOP
 			devloop_alive();
@@ -2011,7 +2110,7 @@ int main(void)
 				if (Script_checks > 0) { /* (before the line the PC tools wait for) */
 					fprintf(rlog, "replay: %lu of %lu checks different\n", (unsigned long)Script_differs, (unsigned long)Script_checks);
 				}
-				pace_report(rlog, &pace, frames);
+				pace_report(rlog, &pace, paceFrames);
 #if !defined(DEVLOOP) || defined(DEVLOOP_CENSUS)
 				as3_gc_big_holders(UINT32_MAX); /* whose the large blocks are */
 #endif
@@ -2027,8 +2126,9 @@ int main(void)
 	}
 
 	NativeFile_settle();
+	Lead_exit();
 	if (rlog != NULL) {
-		pace_report(rlog, &pace, frames);
+		pace_report(rlog, &pace, paceFrames);
 		render_report(rlog, &budget);
 		fprintf(rlog, "the game was left at frame %lu: %lu frames of 34 ms or more, the longest %lu ms\n", (unsigned long)frames,
 			(unsigned long)slowFrames, (unsigned long)slowLongest);

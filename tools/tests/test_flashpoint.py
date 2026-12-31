@@ -16,13 +16,13 @@ ID = "12345678-1234-1234-1234-123456789abc"
 
 
 class FlashpointTest(unittest.TestCase):
-    def pack(self, files, command="", data_command="", name=ID + "-1.zip", known=None):
+    def pack(self, files, command="", data_command="", name=ID + "-1.zip", known=None, library="arcade"):
         root = Path(tempfile.mkdtemp())
         (root / "Games").mkdir()
         con = sqlite3.connect(root / "flashpoint.sqlite")
-        con.execute("create table game (id, title, launchCommand)")
+        con.execute("create table game (id, title, launchCommand, library)")
         con.execute("create table game_data (gameId, path, launchCommand)")
-        con.execute("insert into game values (?, 'The Game', ?)", (ID, command))
+        con.execute("insert into game values (?, 'The Game', ?, ?)", (ID, command, library))
         con.execute("insert into game_data values (?, ?, ?)", (ID, known or name, data_command))
         con.commit()
         con.close()
@@ -43,6 +43,10 @@ class FlashpointTest(unittest.TestCase):
         self.assertEqual(p.movies, {"http://hacked.com/the_hacked.swf": "content/hacked.com/the_hacked.swf", "part.swf": "content/www.a.com/games/part.swf"})
         self.assertEqual(p.files, {"data/level.xml": "content/www.a.com/games/data/level.xml"})
         self.assertEqual(p.elsewhere, ["content/x.com/ad.png"])
+
+    def test_an_animation_is_a_film(self):
+        self.assertTrue(flashpoint.read(self.pack(self.FILES, library="theatre")).film)
+        self.assertFalse(flashpoint.read(self.pack(self.FILES)).film)
 
     def test_a_page_names_its_movie(self):
         files = dict(self.FILES, **{"content/www.a.com/play.html": b'<embed src="games/THE.swf">'})

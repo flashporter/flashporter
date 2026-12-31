@@ -113,6 +113,16 @@ package flash.display
 		// when invalidate() was called since the last frame (audit AUD-040: the last two were never sent)
 		private var loadTold:Boolean = false; // the SWF's own load events went out (after its first frame)
 
+		// could the player do something now that the program would notice: a listener or a button on the stage, or the program
+		// has asked for the pointer since the last question. null: it goes on in the same way whatever the player does, so
+		// it may be made ahead of the screen (platform/3ds/framelead.h)
+		public function nativeHearsInput():String
+		{
+			var read:Boolean = DisplayObject.pointerRead;
+			DisplayObject.pointerRead = false;
+			return read ? "pointer" : nativeHears();
+		}
+
 		public function enterFrame():void
 		{
 			if (Stage3D.waiting) {

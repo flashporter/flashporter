@@ -76,6 +76,9 @@ typedef struct FlashGame {
 	/* port.json "network", "capture": the game may open sockets (flash/net_socket.c); it may use the console's cameras and
 	   microphone (flash/capture.c). Without them it is told that there are none */
 	bool network, capture;
+	/* port.json "film": true: made to be watched; what the player can press in it (play, a scene, pause) does the same whenever it
+	   is pressed. Its frames are made ahead of the screen beside its buttons too (platform/3ds/framelead.h) */
+	bool film;
 } FlashGame;
 extern const FlashGame Flash_game;
 /* the default: D-pad -> arrow keys, A -> X, B -> C, X -> Z, Y -> SPACE, L -> SHIFT, R -> CONTROL,
@@ -118,6 +121,13 @@ void Flash_fitBottom(Number *scale, Number *ox, Number *oy);
 /* the game's state as a number, the same on the PC and the 3DS: the random numbers taken so far and the class of
    the state. A replay compares it once a second (platform/common/script.h `check`) */
 uint32_t Flash_stateHash(void);
+/* could the player do something now that the program would notice: what it is ("button", "mouseMove", "Key.isDown"). NULL: whatever the
+   player does, the program goes on in the same way, so its frames may be made ahead of the screen (platform/3ds/framelead.h). A look at
+   the whole display list: not in every frame */
+const char *Flash_hears(void);
+/* memory has run out: what the platform has borrowed of it for frames that wait goes back first. all: also what is in use, once those
+   frames have been shown (NULL: it has borrowed none) */
+extern bool (*Flash_lentHook)(bool all);
 /* PC: the AS1/2 movie's root clip (undefined: the game is no such movie). platform/host/movieplay.c */
 Any Flash_movieRoot(void);
 bool Flash_value(const char *path, Any *out); /* Class.member.member... or document.member...; false: a part is missing */
