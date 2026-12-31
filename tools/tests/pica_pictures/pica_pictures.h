@@ -106,13 +106,14 @@ static void paint_textures(const Drawn *d)
 			continue;
 		}
 		on |= 1u << i;
-		chip_write(first[i], 0);
+		chip_write(first[i], t->border);
 		chip_write(first[i] + 1, (u32)t->width << 16 | t->height);
 		chip_write(first[i] + 2, d->texParam[i]);
 		chip_write(first[i] + 3, (u32)t->minLevel << 24 | (u32)t->maxLevel << 16);
 		chip_write(first[i] + 4, mapped(t->data, t->size * 2) >> 3);
 		chip_write(type[i], t->fmt);
 	}
+	chip_write(0x08B, d->shadowParam);
 	chip_write(0x080, 0x11000u | on); /* (and the texture cache is emptied) */
 }
 
@@ -164,7 +165,7 @@ static void paint(const Drawn *d, u32 color, u32 depth)
 	chip_write(0x066, (u32)d->scissor[2] << 16 | (u32)d->scissor[1]);
 	chip_write(0x067, (u32)(d->scissor[4] - 1) << 16 | ((u32)(d->scissor[3] - 1) & 0xFFFF));
 	chip_write(0x08F, d->lit ? 1 : 0);
-	chip_write(0x100, 0x00E40100);
+	chip_write(0x100, 0x00E40100 | (u32)d->fragOp);
 	chip_write(0x101, (u32)d->blend[0] | (u32)d->blend[1] << 8 | (u32)d->blend[2] << 16 | (u32)d->blend[3] << 20 | (u32)d->blend[4] << 24 | (u32)d->blend[5] << 28);
 	chip_write(0x104, (d->alphaTest ? 1u : 0u) | (u32)d->alphaFunc << 4 | (u32)d->alphaRef << 8);
 	chip_write(0x105, 0);

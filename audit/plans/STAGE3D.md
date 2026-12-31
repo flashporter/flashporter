@@ -407,6 +407,11 @@ Kurulu devkitPro başlıklarıyla kontrol: `C3D_FogGasMode`, `C3D_FogLutBind`, `
   yazmaması; sıradaki kesin yol: GPU_TEX_SHADOW_2D/FRAGOPMODE_SHADOW'dan bağımsız olarak
   gölgeyi normal RGBA8 hedefe derinlik olarak yazıp alıcıda düz 2D örnekleyip TEV ile
   karşılaştırmak.
+  **Gölge birimi yeniden yazıldı (31 Aralık 2026, `PORT_CFLAGS=-DPORT_S3D_GPU_SHADOW=1`, varsayılan kapalı):** yukarıdaki
+  denemenin "hedefe hiç yazmıyor" sonucu kanıtlanmış değildi: temiz harita (0xFFFFFFFF) *ışıklıdır* (en uzak derinlik, gölge
+  baytı 255), yani zorlanmış TC deneyinin beyazı beklenen değerdi; haritayı düz RGBA8 okuyunca kırmızı kanal derinlik değil
+  gölge baytıdır ve hep 255 kalır; harita V ekseninde de ters okunuyordu. Yeni yol yazılım PICA200 ile sınandı
+  (`tools/tests/pica_pictures/case_shadow_map.c`). Azahar'da ve konsolda henüz çalıştırılmadı.
   **Gölge yedek yolu çalıştı (24 Aralık 2026):** shadow RTT'si düz RGBA8 depth map
   (`C3D_TexInitVRAM`); depth pass (`depthPack`) artık `GPU_FRAGOPMODE_SHADOW` değil, vertex
   epiloğu (`S3D_VPROG_ZFADE` yeniden kullanımı: RESULT_COLOR = varyan z) + TEV

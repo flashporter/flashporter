@@ -102,7 +102,8 @@ typedef struct {
 	/* for a picture of it (tools/tests/pica_pictures) */
 	int blend[6], cull, writes, scissor[5];
 	bool fogOn;
-	u32 fogColor, texParam[3];
+	u32 fogColor, texParam[3], shadowParam;
+	int fragOp;
 } Drawn;
 typedef struct { C3D_ClearBits bits; u32 color, depth; const C3D_FrameBuf *target; } Cleared;
 static Drawn now, draws[256];
@@ -161,6 +162,13 @@ static bool tex_init(C3D_Tex *t, u16 w, u16 h, GPU_TEXCOLOR format, int levels)
 bool C3D_TexInit(C3D_Tex *t, u16 w, u16 h, GPU_TEXCOLOR format) { return tex_init(t, w, h, format, 0); }
 bool C3D_TexInitMipmap(C3D_Tex *t, u16 w, u16 h, GPU_TEXCOLOR format) { return tex_init(t, w, h, format, 1); }
 bool C3D_TexInitVRAM(C3D_Tex *t, u16 w, u16 h, GPU_TEXCOLOR format) { return tex_init(t, w, h, format, 0); }
+bool C3D_TexInitShadow(C3D_Tex *t, u16 w, u16 h)
+{
+	const bool made = tex_init(t, w, h, GPU_RGBA8, 0);
+	t->param = GPU_TEXTURE_MODE((u32)GPU_TEX_SHADOW_2D) | 1u << 20;
+	return made;
+}
+void C3D_TexShadowParams(bool perspective, float bias) { now.shadowParam = ((u32)(bias * 16777216.0f) & ~1u) | (perspective ? 0u : 1u); }
 bool C3D_TexInitWithParams(C3D_Tex *t, C3D_TexCube *cube, C3D_TexInitParams p) { (void)cube; return tex_init(t, p.width, p.height, p.format, p.maxLevel); }
 u32 C3D_TexCalcTotalSize(u32 size, int maxLevel) { return maxLevel ? size * 2 : size; }
 int C3D_TexCalcMaxLevel(u32 width, u32 height)
@@ -226,7 +234,7 @@ bool C3D_FrameDrawOn(C3D_RenderTarget *t) { now.target = &t->frameBuf; return tr
 void C3D_SetViewport(u32 x, u32 y, u32 w, u32 h) { now.viewport[0] = x, now.viewport[1] = y, now.viewport[2] = w, now.viewport[3] = h; }
 void C3D_SetScissor(GPU_SCISSORMODE m, u32 l, u32 t, u32 r, u32 b) { now.scissor[0] = m, now.scissor[1] = (int)l, now.scissor[2] = (int)t, now.scissor[3] = (int)r, now.scissor[4] = (int)b; }
 void C3D_DepthMap(bool z, float scale, float offset) { (void)z, (void)scale, (void)offset; }
-void C3D_FragOpMode(GPU_FRAGOPMODE m) { (void)m; }
+void C3D_FragOpMode(GPU_FRAGOPMODE m) { now.fragOp = m; }
 void C3D_ColorLogicOp(GPU_LOGICOP op) { (void)op; }
 void C3D_StencilTest(bool on, GPU_TESTFUNC f, int ref, int in, int out) { (void)on, (void)f, (void)ref, (void)in, (void)out; }
 void C3D_StencilOp(GPU_STENCILOP s, GPU_STENCILOP d, GPU_STENCILOP p) { (void)s, (void)d, (void)p; }

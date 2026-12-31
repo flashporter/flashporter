@@ -1,6 +1,6 @@
 // A software model of the PICA200 for tests and pictures on a computer.
 // It reads the same command lists, memory layouts and vertex programs as the console.
-// It has no fragment lighting, procedural texture, geometry program, gas or shadow mode.
+// It has no fragment lighting, procedural texture, geometry program or gas. FlashPorter: its shadow maps have no soft edges.
 #ifndef CITROGX_HOST_PICA_HPP
 #define CITROGX_HOST_PICA_HPP
 
@@ -142,6 +142,8 @@ private:
     Texture texture(unsigned unit);
     Color sample(const Texture& t, float u, float v, float level) const;
     Color texel(const Texture& t, unsigned level, int x, int y, unsigned fine) const;
+    Color light(const Texture& t, float u, float v, float distance) const;
+    void shade(const Target& t, Fragment& f);
     void combine(Fragment& f) const;
     void fog(Fragment& f) const;
     u8 madeAlpha(float u, float v) const; // FlashPorter: the procedural texture's alpha.

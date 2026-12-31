@@ -29,6 +29,7 @@ enum : unsigned {
     ViewportOrigin = 0x068,
     DepthMode = 0x06D,
     TextureUnits = 0x080,
+    ShadowCompare = 0x08B,
     Lighting0 = 0x08F,
     CombinerUpdate = 0x0E0,
     FogColor = 0x0E1,

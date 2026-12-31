@@ -26,7 +26,7 @@ typedef enum { GPU_ZERO, GPU_ONE, GPU_SRC_COLOR, GPU_ONE_MINUS_SRC_COLOR, GPU_DS
 typedef enum { GPU_BLEND_ADD } GPU_BLENDEQUATION;
 typedef enum { GPU_CULL_NONE, GPU_CULL_FRONT_CCW, GPU_CULL_BACK_CCW } GPU_CULLMODE;
 typedef enum { GPU_LOGICOP_COPY = 3 } GPU_LOGICOP;
-typedef enum { GPU_FRAGOPMODE_GL } GPU_FRAGOPMODE;
+typedef enum { GPU_FRAGOPMODE_GL, GPU_FRAGOPMODE_SHADOW = 3 } GPU_FRAGOPMODE;
 typedef enum { GPU_SCISSOR_DISABLE, GPU_SCISSOR_NORMAL = 3 } GPU_SCISSORMODE;
 typedef enum { GPU_RGBA8, GPU_RGB8, GPU_RGBA5551, GPU_RGB565, GPU_RGBA4, GPU_LA8, GPU_HILO8, GPU_L8, GPU_A8, GPU_LA4, GPU_L4,
 	GPU_A4, GPU_ETC1, GPU_ETC1A4 } GPU_TEXCOLOR;
@@ -83,7 +83,7 @@ typedef struct {
 	GPU_TEXCOLOR fmt;
 	size_t size;
 	u16 width, height;
-	u32 param;
+	u32 param, border;
 	u8 maxLevel, minLevel;
 } C3D_Tex;
 typedef struct { void *data[6]; } C3D_TexCube;
@@ -100,6 +100,8 @@ typedef struct { u32 data[256]; } C3D_FogLut; /* (128 on the console: the steps 
 bool C3D_TexInit(C3D_Tex *tex, u16 width, u16 height, GPU_TEXCOLOR format);
 bool C3D_TexInitMipmap(C3D_Tex *tex, u16 width, u16 height, GPU_TEXCOLOR format);
 bool C3D_TexInitVRAM(C3D_Tex *tex, u16 width, u16 height, GPU_TEXCOLOR format);
+bool C3D_TexInitShadow(C3D_Tex *tex, u16 width, u16 height);
+void C3D_TexShadowParams(bool perspective, float bias);
 bool C3D_TexInitWithParams(C3D_Tex *tex, C3D_TexCube *cube, C3D_TexInitParams p);
 u32 C3D_TexCalcTotalSize(u32 size, int maxLevel);
 int C3D_TexCalcMaxLevel(u32 width, u32 height);

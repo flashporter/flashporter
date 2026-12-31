@@ -98,7 +98,7 @@ struct Gpu::Target {
 struct Gpu::Texture {
     u32 address, width, height;
     unsigned format, bits, wrapS, wrapT, least, most;
-    bool on, projected, smoothNear, smoothFar, smoothLevels;
+    bool on, projected, compares, smoothNear, smoothFar, smoothLevels;
     float bias;
     Color border;
 };
@@ -133,8 +133,11 @@ void Gpu::raster(const Corner& a, const Corner& b0, const Corner& c0) {
         lacks("render targets in 32 x 32 blocks");
     }
     const unsigned fogMode = registers_[CombinerUpdate] & 7, pixels = registers_[PixelMask] >> 8 & 3;
-    if (fogMode == 7 || registers_[ColorOperation] & 3) {
-        lacks("gas or shadow output");
+    if (fogMode == 7 || (registers_[ColorOperation] & 3) == 1) {
+        lacks("gas output");
+    }
+    if ((registers_[ColorOperation] & 3) == 3 && t.format) {
+        lacks("a shadow map that is not RGBA8");
     }
     if (fogMode == 1) {
         lacks("linear fog");
@@ -276,6 +279,10 @@ void Gpu::raster(const Corner& a, const Corner& b0, const Corner& c0) {
                     divide = at(Texture0W, w);
                 }
                 uv[u][0] = s / divide, uv[u][1] = r / divide;
+                if (units[u].compares) { // (the level's place holds the distance that is compared)
+                    levels[u] = std::abs(at(Texture0W, w) * back);
+                    continue;
+                }
                 if (units[u].most || units[u].smoothNear != units[u].smoothFar) {
                     levels[u] = level(u, w, px, py);
                 }
@@ -305,8 +312,12 @@ Gpu::Texture Gpu::texture(unsigned unit) {
     t.smoothNear = how >> 1 & 1, t.smoothFar = how >> 2 & 1, t.smoothLevels = how >> 24 & 1;
     const unsigned kind = unit ? 0 : how >> 28 & 7;
     t.projected = kind == 3;
-    if (t.on && kind && kind != 3) {
-        lacks("a cube or shadow texture");
+    t.compares = kind == 2;
+    if (t.on && kind && kind != 2 && kind != 3) {
+        lacks("a cube texture");
+    }
+    if (t.on && t.compares && (t.format || !(registers_[ShadowCompare] & 1))) {
+        lacks("a shadow texture with a perspective, or not RGBA8");
     }
     t.bias = float(signExtend(levels & 0x1FFF, 13)) / 256;
     t.most = levels >> 16 & 15, t.least = levels >> 24 & 15;
@@ -468,6 +479,48 @@ Color Gpu::sample(const Texture& t, float u, float v, float level) const {
         r = one(unsigned(level + 0.5f));
     }
     return {u8(r[0]), u8(r[1]), u8(r[2]), u8(r[3])};
+}
+
+// FlashPorter: a texel of a shadow map: 24 bits of depth, and in the byte of red how much light its edge lets through.
+static u32 mapDepth(Color c) {
+    return u32(c.a) | u32(c.b) << 8 | u32(c.g) << 16;
+}
+
+// How much light comes past the map: the mean of the four texels around the place.
+Color Gpu::light(const Texture& t, float u, float v, float distance) const {
+    const int bias = int(registers_[ShadowCompare] & 0xFFFFFE);
+    const u32 z = u32(std::max(0, int(double(std::min(distance, 1.f)) * 0xFFFFFF) - bias));
+    const float x = u * float(t.width) - 0.5f, y = v * float(t.height) - 0.5f;
+    const float fx = std::floor(x), fy = std::floor(y), partX = x - fx, partY = y - fy;
+    const auto past = [&](int i, int j) {
+        const Color c = texel(t, 0, int(fx) + i, int(fy) + j, 1);
+        return mapDepth(c) > z ? float(c.r) : 0.f;
+    };
+    const float low = past(0, 0) + (past(1, 0) - past(0, 0)) * partX, high = past(0, 1) + (past(1, 1) - past(0, 1)) * partX;
+    const u8 sum = byte(int(low + (high - low) * partY + 0.5f));
+    return {sum, sum, sum, sum};
+}
+
+// FlashPorter: write one pixel of a shadow map: the nearest depth stays. No other test and no blend takes part.
+void Gpu::shade(const Target& t, Fragment& f) {
+    const u32 pixel = tiledPixel(u32(f.x), t.height - 1 - u32(f.y), t.width), at = t.color + pixel * 4;
+    u8 bytes[4];
+    memory_.load(0, at, bytes, 4);
+    const u32 z = u32(double(f.depth) * 0xFFFFFF);
+    if (f.result.g) {
+        lacks("the soft edge of a shadow map");
+    }
+    if (z < mapDepth(unpack(0, bytes))) {
+        bytes[0] = u8(z), bytes[1] = u8(z >> 8), bytes[2] = u8(z >> 16);
+        memory_.store(0, at, bytes, 4);
+        ++counters_.written;
+        f.fate = Fate::Written;
+    } else {
+        f.fate = Fate::Depth;
+    }
+    if (onFragment) {
+        onFragment(f);
+    }
 }
 
 // ---- Combiners ----
@@ -726,9 +779,14 @@ void Gpu::fragment(const Target& t, Fragment& f, const Texture (&units)[3], cons
     ++counters_.fragments;
     for (unsigned u = 0; u < 3; ++u) {
         f.texel[u] =
-            units[u].on ? sample(units[u], uv[u][0], uv[u][1], levels[u]) : Color{0, 0, 0, 255};
+            !units[u].on        ? Color{0, 0, 0, 255}
+            : units[u].compares ? light(units[u], uv[u][0], uv[u][1], levels[u])
+                                : sample(units[u], uv[u][0], uv[u][1], levels[u]);
     }
     combine(f);
+    if ((registers_[ColorOperation] & 3) == 3) {
+        return shade(t, f);
+    }
     if ((registers_[CombinerUpdate] & 7) == 5) {
         fog(f);
     }
