@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Pictures of platform/3ds/stage3d_pica.inc without a console and without an emulator: every pica_pictures/case_*.c is compiled
-with it and with a PICA200 in software (vendor/pica_host), and looks at the pixels. What such a run cannot show: its speed, and the
+with it and with a PICA200 in software (tools/tests/pica_host), and looks at the pixels. What such a run cannot show: its speed, and the
 lights for each pixel, the procedural texture and cube textures, which that GPU does not have (it says so).
 
     python -m unittest discover tools/tests
@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import host_cc  # noqa: E402
 
 CASES = Path(__file__).resolve().parent / "pica_pictures"
-GPU = host_cc.ROOT / "vendor/pica_host"
+GPU = host_cc.ROOT / "tools/tests/pica_host"
 CXX = shutil.which("g++") or shutil.which("g++", path=str(host_cc.MSYS))
 
 

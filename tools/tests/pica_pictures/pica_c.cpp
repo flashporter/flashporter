@@ -1,5 +1,5 @@
-// vendor/pica_host (C++) for the cases, which are C: one GPU, its memory and its registers.
-#include "vendor/pica_host/pica.hpp"
+// tools/tests/pica_host (C++) for the cases, which are C: one GPU, its memory and its registers.
+#include "tools/tests/pica_host/pica.hpp"
 
 #include <cstdio>
 

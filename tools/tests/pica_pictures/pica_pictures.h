@@ -1,6 +1,6 @@
 /* THE PICTURE OF A STAGE3D DRAW, on this computer: stage3d3ds.h runs platform/3ds/stage3d_pica.inc and writes down what it tells
    citro3d. paint() makes of that the register writes that citro3d would send (3dbrew, "GPU/Internal Registers"; citro3d's
-   source) and gives them to a PICA200 in software (vendor/pica_host). `screen` then holds what the console's memory would. */
+   source) and gives them to a PICA200 in software (tools/tests/pica_host). `screen` then holds what the console's memory would. */
 #include "tools/tests/stage3d3ds/stage3d3ds.h"
 
 void chip_open(void);
