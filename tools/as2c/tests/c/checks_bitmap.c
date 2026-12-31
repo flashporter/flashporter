@@ -3503,6 +3503,72 @@ static int check_sheet_format(int argc, char **argv)
 	return 0;
 }
 
+/* @sheet_clone (2026-12-30): a clone of a large packed picture looks at that one's block. Drawn into when there is no room for its pixels it
+   is written in parts as a packed picture is (@sheet_format), and the picture it was made of stays as it was. Big Pixel Racing clones its
+   city of 2880x2321 and copies the start line onto it: 26 MB asked in one piece, the end at the second race (Azahar, 64 MB). Of few
+   colours (a byte a pixel) and of fine squares */
+static int check_sheet_clone(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	BitmapData *figure = BitmapData_new(40, 30, true, 0);
+	BitmapData_fillRect(figure, Rectangle_new(5, 5, 20, 20), 0xFF336699u);
+	for (int fine = 0; fine < 2; fine++) {
+		BitmapData *city = BitmapData_new(1200, 900, false, 0xFFFFFFFFu);
+		uint32_t *px = BitmapData_pixelsNow(city);
+		for (int32_t k = 0; k < 1200 * 900; k++) {
+			px[k] = 0xFF000000u | (uint32_t)((k * 7 + k / 1200 * 13) % 200) * 0x010203u;
+		}
+		city->solid = false;
+		BITMAP_WRITTEN(city);
+		for (int i = 0; i < 100000 && city->packed == NULL; i++) {
+			BitmapData_packIdle();
+		}
+		if (city->packed == NULL || (city->packed[0] & PACKED_FINE) != 0) {
+			printf("not packed by its colours\n");
+			return 1;
+		}
+		if (fine) { /* (drawn into itself, without room: @sheet_format) */
+			as3_gc_failOver = 1000000;
+			BitmapData_copyPixels(city, figure, Rectangle_new(0, 0, 40, 30), Point_new(700, 100), true);
+			as3_gc_failOver = 0;
+			if (city->packed == NULL || (city->packed[0] & PACKED_FINE) == 0) {
+				printf("no fine squares\n");
+				return 1;
+			}
+		}
+		BitmapData *copy = BitmapData_clone(city);
+		if (copy->viewPixels != city->packed) {
+			printf("the clone does not look at the packed block\n");
+			return 1;
+		}
+		as3_gc_failOver = 1000000;
+		BitmapData_copyPixels(copy, figure, Rectangle_new(0, 0, 40, 30), Point_new(333, 444), true);
+		as3_gc_failOver = 0;
+		if (copy->pixels != NULL || copy->packed == NULL || copy->viewPixels != NULL) {
+			printf("fine %d: not written in parts\n", fine);
+			return 1;
+		}
+		for (int32_t y = 0; y < 900; y++) {
+			for (int32_t x = 0; x < 1200; x++) {
+				const int32_t k = y * 1200 + x;
+				const uint32_t was = fine && x >= 705 && x < 725 && y >= 105 && y < 125 ? 0xFF336699u :
+					0xFF000000u | (uint32_t)((k * 7 + k / 1200 * 13) % 200) * 0x010203u;
+				const bool drawn = x >= 338 && x < 358 && y >= 449 && y < 469;
+				if (BitmapData_getPixel32(city, x, y) != was || BitmapData_getPixel32(copy, x, y) != (drawn ? 0xFF336699u : was)) {
+					printf("fine %d: wrong at %d,%d\n", fine, (int)x, (int)y);
+					return 1;
+				}
+			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @sheet_busy (2026-12-24): flash/bitmap_sheet.h: a sheet without pixels that the program draws into in every frame is opened when there
    is room: the squares under each drawing were unpacked and packed again, a quarter of Hack Slash Crawl's 57 ms a frame while a
    character is chosen. One that is filled within a few frames, or drawn into now and then, stays as it is. One that is copied
