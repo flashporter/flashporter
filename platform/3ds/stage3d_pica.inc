@@ -10040,6 +10040,58 @@ static bool s3dPendingDraws;
 
 static bool s3dStencilWasOn = true;
 
+/* ---- what the pixel unit reads -----------------------------------------------------------------
+ * citro3d lets the GPU read the picture before every pixel it writes. An opaque draw does not need that: it writes all four
+ * components and mixes none. For those the read is turned off (GPUREG_COLORBUFFER_READ), as CitroGX does (src/material.cpp
+ * accessOf, MIT). A change of it needs the pixel cache written back and emptied; opaque draws stand together (s3d_sort_run), so
+ * there are few. PORT_CFLAGS=-DS3D_READ_ALWAYS: citro3d's way, to compare on a console. */
+static bool s3dBlendReads, s3dWritesPart, s3dReadsNow = true;
+static bool s3dFrameNew = true; /* citro3d sets the picture's registers, the reads too, at the next draw */
+
+static bool s3d_factor_reads(GPU_BLENDFACTOR f)
+{
+	return f == GPU_DST_COLOR || f == GPU_ONE_MINUS_DST_COLOR || f == GPU_DST_ALPHA || f == GPU_ONE_MINUS_DST_ALPHA || f == GPU_SRC_ALPHA_SATURATE;
+}
+
+static void s3d_alpha_blend(GPU_BLENDFACTOR source, GPU_BLENDFACTOR destination, GPU_BLENDFACTOR sourceAlpha, GPU_BLENDFACTOR destinationAlpha)
+{
+	s3dBlendReads = destination != GPU_ZERO || destinationAlpha != GPU_ZERO || s3d_factor_reads(source) || s3d_factor_reads(sourceAlpha);
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, source, destination, sourceAlpha, destinationAlpha);
+}
+
+static void s3d_depth_test(bool on, GPU_TESTFUNC function, GPU_WRITEMASK mask)
+{
+	s3dWritesPart = (mask & GPU_WRITE_COLOR) != 0 && (mask & GPU_WRITE_COLOR) != GPU_WRITE_COLOR;
+	C3D_DepthTest(on, function, mask);
+}
+
+static void s3d_set_frame(C3D_FrameBuf *fb)
+{
+	C3D_SetFrameBuf(fb);
+	s3dFrameNew = s3dReadsNow = true;
+}
+
+static void s3d_reads(bool reads)
+{
+	if (reads != s3dReadsNow) {
+		s3dReadsNow = reads;
+		GPUCMD_AddWrite(GPUREG_FRAMEBUFFER_FLUSH, 1);
+		GPUCMD_AddWrite(GPUREG_FRAMEBUFFER_INVALIDATE, 1);
+		GPUCMD_AddWrite(GPUREG_COLORBUFFER_READ, reads ? 0xF : 0);
+	}
+}
+
+static void s3d_draw_elements(const S3DCmd *c)
+{
+#ifndef S3D_READ_ALWAYS
+	if (!s3dFrameNew) {
+		s3d_reads(s3dBlendReads || s3dWritesPart);
+	}
+#endif
+	C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+	s3dFrameNew = false;
+}
+
 static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 {
 	if (c->ibo == NULL || c->idxCount <= 0) {
@@ -10062,10 +10114,10 @@ static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 		s3dStencilWasOn = true;
 		C3D_CullFace(GPU_CULL_FRONT_CCW); /* keep front (clockwise) faces */
 		s3d_stencil_apply_face(c, false);
-		C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+		s3d_draw_elements(c);
 		C3D_CullFace(GPU_CULL_BACK_CCW); /* keep back faces */
 		s3d_stencil_apply_face(c, true);
-		C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+		s3d_draw_elements(c);
 		return;
 	}
 	if (stActive) {
@@ -10075,7 +10127,7 @@ static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 		C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
 		s3dStencilWasOn = false;
 	}
-	C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+	s3d_draw_elements(c);
 }
 
 static void s3d_emit_draw(const S3DCmd *c)
@@ -10738,12 +10790,12 @@ static void s3d_emit_env_blend(const S3DCmd *c, bool hasDepth, float drawEye, fl
 	C3D_TexEnvFunc(e0, C3D_RGB, GPU_REPLACE);
 	C3D_TexEnvSrc(e0, C3D_Alpha, GPU_CONSTANT, 0, 0);
 	C3D_TexEnvFunc(e0, C3D_Alpha, GPU_REPLACE);
-	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ZERO, GPU_ONE);
-	C3D_DepthTest(hasDepth, GPU_LEQUAL, (GPU_WRITEMASK)(c->colorMask & 0x0F));
+	s3d_alpha_blend(GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ZERO, GPU_ONE);
+	s3d_depth_test(hasDepth, GPU_LEQUAL, (GPU_WRITEMASK)(c->colorMask & 0x0F));
 	s3d_emit_draw_ex(c, false, true);
-	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, s3d_blend_fac(c->blendSrc), s3d_blend_fac(c->blendDst),
+	s3d_alpha_blend(s3d_blend_fac(c->blendSrc), s3d_blend_fac(c->blendDst),
 		s3d_blend_fac(c->blendSrc), s3d_blend_fac(c->blendDst));
-	C3D_DepthTest(hasDepth, s3d_cmp(c->depthCompare),
+	s3d_depth_test(hasDepth, s3d_cmp(c->depthCompare),
 		(GPU_WRITEMASK)((c->colorMask & 0x0F) | (c->depthMask ? GPU_WRITE_DEPTH : 0)));
 }
 
@@ -11092,7 +11144,7 @@ static void s3d_flush_shadow_masks(C3D_FrameBuf *fb, int vpW, int vpH, const S3D
 		}
 		if (gpuCmdBufOffset + 0x1000u >= gpuCmdBufSize) {
 			restart_queue();
-			C3D_SetFrameBuf(fb);
+			s3d_set_frame(fb);
 			C3D_SetViewport(part != NULL ? (u32)part->viewX : 0, part != NULL ? (u32)part->viewY : 0, (u32)vpW, (u32)vpH);
 			s3d_scissor_none(part);
 			C3D_DepthMap(true, -1.0f, 0.0f);
@@ -11158,7 +11210,7 @@ static void s3d_flush_shadow_masks(C3D_FrameBuf *fb, int vpW, int vpH, const S3D
 			C3D_TexEnvSrc(m5, C3D_Alpha, GPU_CONSTANT, 0, 0);
 			C3D_TexEnvFunc(m5, C3D_Alpha, GPU_REPLACE);
 			C3D_AlphaTest(false, GPU_ALWAYS, 0);
-			C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_DST_COLOR, GPU_ZERO, GPU_DST_COLOR, GPU_ZERO);
+			s3d_alpha_blend(GPU_DST_COLOR, GPU_ZERO, GPU_DST_COLOR, GPU_ZERO);
 			s3d_set_c92(0.001953125f, 0.001953125f, 0.0f);
 		}
 		if (c->shadowRtt != curShRtt) {
@@ -11246,7 +11298,7 @@ static void s3d_flush_shadow_masks(C3D_FrameBuf *fb, int vpW, int vpH, const S3D
 			curDepthBias = wantBias;
 		}
 		if (cm != curColorMask || wantCmp != curDepthCmp) {
-			C3D_DepthTest(hasDepth, (GPU_TESTFUNC)wantCmp, (GPU_WRITEMASK)cm);
+			s3d_depth_test(hasDepth, (GPU_TESTFUNC)wantCmp, (GPU_WRITEMASK)cm);
 			curColorMask = cm;
 			curDepthCmp = wantCmp;
 		}
@@ -11295,7 +11347,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 		return;
 	}
 	const bool hasDepth = matchRt < 0 || s3dRtts[matchRt].depth;
-	C3D_SetFrameBuf(fb);
+	s3d_set_frame(fb);
 	C3D_SetViewport(part != NULL ? (u32)part->viewX : 0, part != NULL ? (u32)part->viewY : 0, (u32)vpW, (u32)vpH);
 	s3d_scissor_none(part);
 	C3D_DepthMap(true, -1.0f, 0.0f);
@@ -11412,7 +11464,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 		}
 		if (gpuCmdBufOffset + 0x1000u >= gpuCmdBufSize) {
 			restart_queue();
-			C3D_SetFrameBuf(fb);
+			s3d_set_frame(fb);
 			C3D_SetViewport(part != NULL ? (u32)part->viewX : 0, part != NULL ? (u32)part->viewY : 0, (u32)vpW, (u32)vpH);
 			s3d_scissor_none(part);
 			C3D_DepthMap(true, -1.0f, 0.0f);
@@ -11452,7 +11504,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 				if (s3dPendingDraws) {
 					if (inRender && ++splits >= SPLIT_BUDGET) {
 						restart_queue();
-						C3D_SetFrameBuf(fb);
+						s3d_set_frame(fb);
 						C3D_SetViewport(part != NULL ? (u32)part->viewX : 0, part != NULL ? (u32)part->viewY : 0, (u32)vpW, (u32)vpH);
 						s3d_scissor_none(part);
 						C3D_DepthMap(true, -1.0f, 0.0f);
@@ -11612,9 +11664,9 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 		uint32_t depthKey = (hasDepth ? (1u << 16) : 0u) | ((uint32_t)(c->depthCompare & 0xFF) << 8) | (uint32_t)writeMask;
 		if (!stStateValid || depthKey != stDepthKey) {
 			if (hasDepth) {
-				C3D_DepthTest(true, s3d_cmp(c->depthCompare), writeMask);
+				s3d_depth_test(true, s3d_cmp(c->depthCompare), writeMask);
 			} else {
-				C3D_DepthTest(false, GPU_ALWAYS, (GPU_WRITEMASK)(writeMask & GPU_WRITE_COLOR));
+				s3d_depth_test(false, GPU_ALWAYS, (GPU_WRITEMASK)(writeMask & GPU_WRITE_COLOR));
 			}
 			stDepthKey = depthKey;
 		}
@@ -11630,8 +11682,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 		}
 		uint32_t blendKey = ((uint32_t)(c->blendSrc & 0xFF) << 8) | (uint32_t)(c->blendDst & 0xFF);
 		if (!stStateValid || blendKey != stBlendKey) {
-			C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD,
-				s3d_blend_fac(c->blendSrc), s3d_blend_fac(c->blendDst),
+			s3d_alpha_blend(s3d_blend_fac(c->blendSrc), s3d_blend_fac(c->blendDst),
 				s3d_blend_fac(c->blendSrc), s3d_blend_fac(c->blendDst));
 			stBlendKey = blendKey;
 		}
@@ -12872,6 +12923,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 	s3d_lit_env_unbind();
 	s3d_tex_bind(1, NULL);
 	s3d_tex_bind(2, NULL);
+	s3d_reads(true); /* (what is drawn after knows nothing of it) */
 	s3d_fog_reset();
 	if (matchRt >= 0) {
 		(void)rttClears;
@@ -13512,7 +13564,7 @@ static void s3d_replay_frame(void)
 	}
 	C3D_TexEnvBufUpdate(C3D_Both, 0);
 	C3D_TexEnvBufColor(0);
-	C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_ALL);
+	s3d_depth_test(false, GPU_ALWAYS, GPU_WRITE_ALL);
 	C3D_AlphaTest(false, GPU_ALWAYS, 0);
 	C3D_CullFace(GPU_CULL_NONE);
 	C2D_Prepare();
