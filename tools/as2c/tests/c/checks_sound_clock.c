@@ -11,7 +11,7 @@ static int check_sound_clock(int argc, char **argv)
 	const int32_t was = As3_fixedClockMs;
 	char got[200];
 	int n = 0;
-	static int16_t samples[22050]; /* one second */
+	static AS3_PLAIN int16_t samples[22050]; /* one second */
 	As3Bytes *b = As3Bytes_new();
 	for (int i = 0; i < 22050; i++) {
 		As3Bytes_writeShort(b, samples[i]);

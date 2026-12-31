@@ -547,6 +547,21 @@ def engine_parts():
 
 
 @timed("headers_check")
+def gcc_only_part(text):
+    """the lines between `#if defined(__GNUC__) && !defined(__clang__)` and its own #else or #endif"""
+    out, depth = [], 0
+    for line in text.splitlines():
+        if depth == 0:
+            depth = int(line.strip() == "#if defined(__GNUC__) && !defined(__clang__)")
+            continue
+        if re.match(r"\s*#\s*if", line):
+            depth += 1
+        elif re.match(r"\s*#\s*endif", line) or depth == 1 and re.match(r"\s*#\s*el", line):
+            depth -= 1
+        out.append(line)
+    return "\n".join(out)
+
+
 def headers_check():
     """model.py add_c_headers: the parsed engine metadata against the C compiler - every prototype it
     found is the real one (a function-pointer assignment of that type) and every field it found is in its
@@ -581,9 +596,11 @@ def headers_check():
                 problems.append("%s: struct %s is not read" % (path.name, rest.group(1)))
     lines = ['#include "%s"' % path.relative_to(ENGINE).as_posix() for path in headers] + ["#include <stddef.h>", "",
              "void headers_check(void)", "{"]
+    # what a header has for GCC alone (__attribute__((cleanup))) is not in this configuration
+    gcc_only = gcc_only_part("\n".join(p.read_text(encoding="utf-8") for p in headers))
     for name, p in sorted(w.cprotos.items()):
         if name in w.cnames or "..." in [q[0] for q in p.params] or "fnptr" in [q[0] for q in p.params] \
-                or name in ("flash_prof_end",):  # GCC only (__attribute__((cleanup))): not in this configuration
+                or re.search(r"\b%s\(" % re.escape(name), gcc_only):
             continue  # a macro of the name, varargs, or a function-pointer parameter: not checked this way
         params = ", ".join("%s %s" % (ct, pn or ("a%d" % i)) for i, (ct, pn) in enumerate(p.params)) or "void"
         lines.append("\t%s (*const chk_%s)(%s) = %s; (void)chk_%s;" % (p.c_ret, name, params, name, name))
@@ -592,7 +609,7 @@ def headers_check():
         types = ", ".join(ct for ct, _pn in p.params) or "void"
         lines.append("\t(void)_Generic(%s, %s (*)(%s): 0);" % (name, p.c_ret, types))
     for s, fields in sorted(w.cfields.items()):
-        if s == "FlashProf":  # GCC only (flash.h __attribute__((cleanup))): not in this configuration
+        if re.search(r"\}\s*%s;" % re.escape(s), gcc_only):
             continue
         for f in sorted(fields):
             lines.append("\t(void)offsetof(%s, %s);" % (s, f))

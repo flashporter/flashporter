@@ -5,9 +5,9 @@ static int check_index_short(int argc, char **argv)
 	(void)argc, (void)argv;
 	enum { W = 49, H = 29, SIDE = 32 };
 	static const uint8_t spread[8] = {0, 1, 4, 5, 16, 17, 20, 21};
-	static uint8_t src[W * H];
-	static uint32_t rgba[SIDE * SIDE], palette[256];
-	static uint16_t lut[256][16], got[SIDE * SIDE], want[SIDE * SIDE];
+	static AS3_PLAIN uint8_t src[W * H];
+	static AS3_PLAIN uint32_t rgba[SIDE * SIDE], palette[256];
+	static AS3_PLAIN uint16_t lut[256][16], got[SIDE * SIDE], want[SIDE * SIDE];
 	int bad = 0;
 	for (uint32_t i = 0; i < 256; i++) {
 		palette[i] = i * 0x01010101u;
@@ -65,7 +65,7 @@ static int check_index_short(int argc, char **argv)
 	}
 	/* Direct ARGB conversion must match the expanded page, including
 	   clipped borders, dithering phase and the otherwise unused padding. */
-	static uint32_t raw[W * H], direct[SIDE * SIDE], staged[SIDE * SIDE];
+	static AS3_PLAIN uint32_t raw[W * H], direct[SIDE * SIDE], staged[SIDE * SIDE];
 	for (unsigned mode = 0; mode < 6; mode++) {
 		uint32_t force = mode == 5 ? 0xFF000000u : 0;
 		for (unsigned i = 0; i < W * H; i++) {

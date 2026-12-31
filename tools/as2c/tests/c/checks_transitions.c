@@ -229,9 +229,9 @@ static int check_transition_tiles(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	enum { TW = 256, TH = 256, W = 251, H = 225, HIGH = 232, WIDE = 256 };
-	static uint32_t a[TW * TH], b[TW * TH], raw[W * H], pal[256];
+	static AS3_PLAIN uint32_t a[TW * TH], b[TW * TH], raw[W * H], pal[256];
 	static uint16_t lut[256][16];
-	static uint8_t ix[W * H];
+	static AS3_PLAIN uint8_t ix[W * H];
 	for (unsigned i = 0; i < 256; i++) {
 		pal[i] = i * 0x31071a99u;
 		for (unsigned j = 0; j < 16; j++) {
@@ -311,7 +311,7 @@ static int check_transition_matrix(int argc, char **argv)
 	as3_gc_set_stack_base((const char *)testStackBase + 256);
 	host_gc_roots();
 	enum { W = 97, H = 59 };
-	static uint32_t before[W * H], want[W * H];
+	static AS3_PLAIN uint32_t before[W * H], want[W * H];
 	Number m[20] = {1, -.5, .25, .5, -30, 0, .5, .5, 0, 20, -.25, 0, 1, 0, -1, .25, 0, 0, .75, 4};
 	for (int k = 0; k < 8; k++) {
 		bool transparent = !(k & 1);

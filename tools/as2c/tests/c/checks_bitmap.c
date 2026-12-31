@@ -2178,7 +2178,7 @@ static int check_pack_urgent(int argc, char **argv)
 				return 1;
 			}
 	as3_gc_collect();
-	static uint32_t part[70 * 50];
+	static AS3_PLAIN uint32_t part[70 * 50];
 	PackedPixels from = Packed_open(urgentPicture[4]->packed, URGENT_W);
 	if (Packed_onePalette(&from)) { /* (the console's textures: gpu.c) */
 		printf("a picture of squares passes for one with a palette\n");

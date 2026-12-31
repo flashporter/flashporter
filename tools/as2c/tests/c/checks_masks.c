@@ -403,8 +403,8 @@ static int check_tile_texels(int argc, char **argv)
 	(void)argc, (void)argv;
 	enum { W = 45, H = 27, WIDE = 8, HIGH = 5 };
 	static const uint8_t spread[8] = {0, 1, 4, 5, 16, 17, 20, 21};
-	static uint8_t src[W * H];
-	static uint32_t texel[256], got[WIDE * HIGH * 64], want[WIDE * HIGH * 64];
+	static AS3_PLAIN uint8_t src[W * H];
+	static AS3_PLAIN uint32_t texel[256], got[WIDE * HIGH * 64], want[WIDE * HIGH * 64];
 	for (int i = 0; i < 256; i++)
 		texel[i] = 0x01020304u * (uint32_t)i + 7;
 	int wrong = 0;
@@ -435,7 +435,7 @@ static int check_tile_halve(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	enum { WIDE = 8, HIGH = 4 };
-	static uint32_t was[WIDE * HIGH * 64], got[WIDE * HIGH * 64];
+	static AS3_PLAIN uint32_t was[WIDE * HIGH * 64], got[WIDE * HIGH * 64];
 	int wrong = 0;
 	for (int w = 1; w <= WIDE; w++) {
 		for (int h = 1; h <= HIGH; h++) {
