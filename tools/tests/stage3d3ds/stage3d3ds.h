@@ -6,6 +6,7 @@
    The vertex unit is written from 3dbrew ("GPU/Shader Instruction Set") and picasso's manual. It stops at what a console
    gets wrong though an emulator may not: two different input registers in one instruction (picasso's manual, "Command
    Reference"). */
+#pragma once
 #include <malloc.h>
 #ifdef _WIN32 /* (its malloc is aligned to 16 already) */
 #define aligned_alloc(alignment, size) malloc(size)
@@ -98,6 +99,10 @@ typedef struct {
 	float fog[256]; /* the fog table: what is seen of the picture at each depth, then the step to the next */
 	bool lit;
 	C3D_Light light[8];
+	/* for a picture of it (tools/tests/pica_pictures) */
+	int blend[6], cull, writes, scissor[5];
+	bool fogOn;
+	u32 fogColor, texParam[3];
 } Drawn;
 typedef struct { C3D_ClearBits bits; u32 color, depth; const C3D_FrameBuf *target; } Cleared;
 static Drawn now, draws[256];
@@ -178,13 +183,18 @@ void *C3D_TexGetImagePtr(C3D_Tex *t, void *data, int level, u32 *size) /* one be
 	return (char *)data + at;
 }
 void *C3D_Tex2DGetImagePtr(C3D_Tex *t, int level, u32 *size) { (void)level; if (size) { *size = (u32)t->size; } return t->data; }
-void C3D_TexSetFilter(C3D_Tex *t, GPU_TEXTURE_FILTER_PARAM mag, GPU_TEXTURE_FILTER_PARAM min) { (void)t, (void)mag, (void)min; }
-void C3D_TexSetFilterMipmap(C3D_Tex *t, GPU_TEXTURE_FILTER_PARAM filter) { (void)t, (void)filter; }
-void C3D_TexSetWrap(C3D_Tex *t, GPU_TEXTURE_WRAP_PARAM s, GPU_TEXTURE_WRAP_PARAM u) { (void)t, (void)s, (void)u; }
+/* the parameter register of a texture unit (3dbrew, GPUREG_TEXUNIT0_PARAM) */
+void C3D_TexSetFilter(C3D_Tex *t, GPU_TEXTURE_FILTER_PARAM mag, GPU_TEXTURE_FILTER_PARAM min) { t->param = (t->param & ~6u) | (u32)mag << 1 | (u32)min << 2; }
+void C3D_TexSetFilterMipmap(C3D_Tex *t, GPU_TEXTURE_FILTER_PARAM filter) { t->param = (t->param & ~(1u << 24)) | (u32)filter << 24; }
+void C3D_TexSetWrap(C3D_Tex *t, GPU_TEXTURE_WRAP_PARAM s, GPU_TEXTURE_WRAP_PARAM u) { t->param = (t->param & ~0x3300u) | (u32)s << 12 | (u32)u << 8; }
 void C3D_TexGenerateMipmap(C3D_Tex *t, GPU_TEXFACE face) { (void)t, (void)face; }
 void C3D_TexFlush(C3D_Tex *t) { (void)t; }
 void C3D_TexDelete(C3D_Tex *t) { linearFree(t->data); t->data = NULL; }
-void C3D_TexBind(int unit, C3D_Tex *t) { now.tex[unit] = t; }
+void C3D_TexBind(int unit, C3D_Tex *t)
+{
+	now.tex[unit] = t;
+	now.texParam[unit] = t != NULL ? t->param : 0; /* (citro3d copies the texture's settings here) */
+}
 C3D_RenderTarget *C3D_RenderTargetCreateFromTex(C3D_Tex *t, GPU_TEXFACE face, int level, int depthFmt)
 {
 	(void)face, (void)level;
@@ -214,18 +224,18 @@ void C3D_FrameEnd(u8 flags) { (void)flags; }
 void C3D_FrameSplit(u8 flags) { (void)flags; }
 bool C3D_FrameDrawOn(C3D_RenderTarget *t) { now.target = &t->frameBuf; return true; }
 void C3D_SetViewport(u32 x, u32 y, u32 w, u32 h) { now.viewport[0] = x, now.viewport[1] = y, now.viewport[2] = w, now.viewport[3] = h; }
-void C3D_SetScissor(GPU_SCISSORMODE m, u32 l, u32 t, u32 r, u32 b) { (void)m, (void)l, (void)t, (void)r, (void)b; }
+void C3D_SetScissor(GPU_SCISSORMODE m, u32 l, u32 t, u32 r, u32 b) { now.scissor[0] = m, now.scissor[1] = (int)l, now.scissor[2] = (int)t, now.scissor[3] = (int)r, now.scissor[4] = (int)b; }
 void C3D_DepthMap(bool z, float scale, float offset) { (void)z, (void)scale, (void)offset; }
 void C3D_FragOpMode(GPU_FRAGOPMODE m) { (void)m; }
 void C3D_ColorLogicOp(GPU_LOGICOP op) { (void)op; }
 void C3D_StencilTest(bool on, GPU_TESTFUNC f, int ref, int in, int out) { (void)on, (void)f, (void)ref, (void)in, (void)out; }
 void C3D_StencilOp(GPU_STENCILOP s, GPU_STENCILOP d, GPU_STENCILOP p) { (void)s, (void)d, (void)p; }
-void C3D_CullFace(GPU_CULLMODE m) { (void)m; }
-void C3D_DepthTest(bool on, GPU_TESTFUNC f, GPU_WRITEMASK mask) { (void)mask; now.depthFunc = on ? f : GPU_ALWAYS; }
+void C3D_CullFace(GPU_CULLMODE m) { now.cull = m; }
+void C3D_DepthTest(bool on, GPU_TESTFUNC f, GPU_WRITEMASK mask) { now.writes = mask, now.depthFunc = on ? f : GPU_ALWAYS; }
 void C3D_AlphaTest(bool on, GPU_TESTFUNC f, int ref) { now.alphaTest = on, now.alphaFunc = f, now.alphaRef = ref; }
 void C3D_AlphaBlend(GPU_BLENDEQUATION c, GPU_BLENDEQUATION a, GPU_BLENDFACTOR sc, GPU_BLENDFACTOR dc, GPU_BLENDFACTOR sa, GPU_BLENDFACTOR da)
 {
-	(void)c, (void)a, (void)sc, (void)dc, (void)sa, (void)da;
+	now.blend[0] = c, now.blend[1] = a, now.blend[2] = sc, now.blend[3] = dc, now.blend[4] = sa, now.blend[5] = da;
 }
 void AttrInfo_Init(C3D_AttrInfo *i) { memset(i, 0, sizeof *i); }
 int AttrInfo_AddLoader(C3D_AttrInfo *i, int reg, GPU_FORMATS format, int count)
@@ -283,8 +293,8 @@ void C3D_TexEnvBufUpdate(int mode, int mask)
 }
 void C3D_TexEnvBufColor(u32 color) { (void)color; }
 void FogLut_FromArray(C3D_FogLut *lut, const float data[256]) { memcpy(lut->data, data, sizeof lut->data); } /* (kept as floats here) */
-void C3D_FogGasMode(GPU_FOGMODE f, GPU_GASMODE g, bool flip) { (void)f, (void)g, (void)flip; }
-void C3D_FogColor(u32 color) { (void)color; }
+void C3D_FogGasMode(GPU_FOGMODE f, GPU_GASMODE g, bool flip) { (void)g, (void)flip; now.fogOn = f == GPU_FOG; }
+void C3D_FogColor(u32 color) { now.fogColor = color; }
 void C3D_FogLutBind(C3D_FogLut *lut) { memcpy(now.fog, lut->data, sizeof now.fog); }
 void C3D_LightEnvInit(C3D_LightEnv *e) { memset(e, 0, sizeof *e); }
 void C3D_LightEnvBind(C3D_LightEnv *e) { now.lit = e != NULL; }
