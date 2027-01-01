@@ -225,6 +225,11 @@ screens at depth 0.
   classes (`"*"`: always) a touch is only OVER things and the click comes when it ends; slide off to change your mind. For
   menus that show a price or a tip under the mouse and act on `justPressed` (Fear Less!'s upgrades were bought before the
   price could be read). Not where the player draws, drags or holds the button.
+* **The stylus aims, L or R shoots.** `"touch": {"aim": ["PlayState"]}` (`"*"`: always; an AS1/AS2 game has no `FlxG.state`, so `"*"`)
+  with `["L", 65536]` and `["R", 65536]` in `"keys"`: the stylus only moves the mouse, and the button presses it where the
+  stylus is, as often as the player likes. A short tap in one place is still a click, for the menus. Without it a touch is
+  the mouse button held down, and a console button does nothing until the stylus is gone. For games that aim with the
+  mouse; not where the player draws or drags with it.
 * The mouse arrow is never drawn (the game goes on believing that it is: FlxButton needs `FlxG.mouse.visible`). A cursor
   picture of the game's own is shown while something touches the screen; `"touch": {"cursor": false}` hides it too.
 * `"keys"` in port.json's `3ds`: a list of `[button, key code, state, label]`. Buttons: A B X Y L R UP DOWN LEFT

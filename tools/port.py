@@ -1162,13 +1162,20 @@ def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, scr
         focus_c = '{"%s", "%s", %d}' % (focus["state"], focus["object"], int(focus.get("dy", 0)))
     touch = touch or {}
     for k in touch:
-        if k not in ("click_on_release", "cursor"):
-            fail("port.json 3ds.touch: unknown setting %s (click_on_release, cursor)" % k)
+        if k not in ("click_on_release", "aim", "cursor"):
+            fail("port.json 3ds.touch: unknown setting %s (click_on_release, aim, cursor)" % k)
     release = touch.get("click_on_release") or []
     if isinstance(release, str) or not all(isinstance(s, str) for s in release):
         fail('port.json 3ds.touch.click_on_release: a list of FlxState class names, or ["*"]')
     if release:
         lines.append("static const char *const clickOnRelease[] = {%s, NULL};" % ", ".join('"%s"' % s for s in release))
+    aim = touch.get("aim") or []
+    if isinstance(aim, str) or not all(isinstance(s, str) for s in aim):
+        fail('port.json 3ds.touch.aim: a list of FlxState class names, or ["*"]')
+    if aim and not any(k[1] == 65536 and (len(k) < 4 or k[3] is None) for k in keys or []):
+        fail('port.json 3ds.touch.aim: no button is the mouse button, so nothing could be shot: add ["L", 65536] and ["R", 65536] to 3ds.keys')
+    if aim:
+        lines.append("static const char *const aimStates[] = {%s, NULL};" % ", ".join('"%s"' % s for s in aim))
     if screens not in (None, "tall"):
         fail('port.json 3ds.screens: "tall" (a portrait stage over both screens) or nothing')
     if screens == "tall" and not (w <= 400 and 240 < h <= 480):
@@ -1179,11 +1186,11 @@ def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, scr
         # port/lang: code, name, ..., NULL (flash_port.h Flash_game.languages)
         lines.append("static const char *const languages[] = {%s, NULL};" % ", ".join(
             "%s, %s" % (c_string(code), c_string(name)) for code, name in languages))
-    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s};' % (
+    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s};' % (
         title.replace('"', "'"), doc, w, h, color, float(fps), key_ref, focus_c, "clickOnRelease" if release else "NULL",
         "false" if touch.get("cursor", True) else "true", "true" if screens == "tall" else "false",
         "languages" if languages else "NULL", c_string(url) if url else "NULL", "true" if clock else "false",
-        "true" if network else "false", "true" if capture else "false", "true" if film else "false"))
+        "true" if network else "false", "true" if capture else "false", "true" if film else "false", "aimStates" if aim else "NULL"))
     return "\n".join(lines) + "\n"
 
 

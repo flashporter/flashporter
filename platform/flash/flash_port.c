@@ -1231,10 +1231,9 @@ static void mouse_over(Any now, Number x, Number y, bool down)
 	}
 }
 
-/* is a touch that begins now a click when it ends (port.json "touch")? */
-static bool click_on_release(void)
+/* is the game's state one of these classes ("*": always; port.json "touch")? */
+static bool state_among(const char *const *n)
 {
-	const char *const *n = Flash_game.clickOnRelease;
 	if (n == NULL) {
 		return false;
 	}
@@ -1705,7 +1704,12 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		}
 		sx = pen.x, sy = pen.y;
 	} else {
-		touching = Pen_step(&pen, touching, sx, sy, began && click_on_release());
+		if (pen.aims || (began && state_among(Flash_game.aim))) {
+			/* (a line with a label is a button of the game's, not the trigger) */
+			touching = Pen_aim(&pen, touching, sx, sy, mouseButton && label == NULL, 6 / s);
+		} else {
+			touching = Pen_step(&pen, touching, sx, sy, began && state_among(Flash_game.clickOnRelease));
+		}
 		over = pen.phase == PEN_OVER;
 		if (pen.phase != PEN_UP || wasPen) {
 			sx = pen.x, sy = pen.y;
