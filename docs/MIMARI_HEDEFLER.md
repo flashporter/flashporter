@@ -124,7 +124,7 @@ For each new diagnostic question, extend an existing event or register a new one
 
 | Area | What the engine already does | Limit to test |
 | --- | --- | --- |
-| Managed heap | [Two-ended heap](../as3/as3gc.c#L558), [poolTight](../as3/as3gc.c#L207), [joined pages](../platform/common/joined.h#L112) and small recovery allocations | Does a linear fallback leave enough space for sound, textures and the next recovery list? Preserve `heap_region`, `gc_tight`, `gc_pool_holes` and `joined`. |
+| Managed heap | [One heap of pages](../platform/common/pages.h), [poolTight](../as3/as3gc.c#L207) and small recovery allocations | Does a linear fallback leave enough space for sound, textures and the next recovery list? Preserve `pages`, `pages_malloc` and `gc_tight`. |
 | Shared pictures and filters | [Small images share pages](../platform/3ds/gpu.c#L397). [filterPool](../flash/gpu.c#L1116) reuses suitable idle surfaces. [move_surface](../platform/3ds/gpu.c#L3083) can hand a matching target to another bitmap. | A target handoff has size, format and ordering conditions. It cannot establish that an ordinary texture page can change owners. Keep [surface_reused](../tools/as2c/tests/c/checks_stereo.c#L367). |
 | Linear texture memory | On an eligible failure in the 32–256 KiB range with sufficient free bytes, [tex_init_as](../platform/3ds/gpu.c#L866) can [release a fitting idle page](../platform/3ds/gpu.c#L634) and retry `C3D_TexInit`. [Retirement](../platform/3ds/gpu.c#L570) delays freeing replaced textures until the next GPU frame. | The allocator chooses the next address. Check which block is returned and whether the evicted page must immediately be rebuilt. The 2–4 MiB requests below lie outside this specific rule. Keep [tile_thrift](../tools/as2c/tests/c/checks_masks.c#L465). |
 | VRAM | [Bank selection](../platform/3ds/gpu.c#L2449) protects space for large canvases. [VramShift_run](../platform/3ds/gpu.c#L5409) moves surfaces. [surfaces_promised](../platform/3ds/gpu.c#L5457) reserves large targets from the command list. [Target retirement](../platform/3ds/gpu.c#L2668) is separate. | Compare the promised surfaces with actual readers across two frames. Free spans in separate banks cannot be added together to satisfy one allocation. Keep `vram_shift`. |
@@ -299,7 +299,7 @@ For §4.5 also preserve the [heap and exhaustion checks](../tools/as2c/tests/c/c
 
 ```powershell
 python tools/as2c/tests/run_tests.py --check transition_ --check soon_ --check frame_pace --check bitmap_matrix --check vram_shift
-python tools/as2c/tests/run_tests.py --check never_full --check heap_region --check gc_tight --check gc_pool_holes --check joined --check tile_thrift --check surface_reused --check one_page --check mem_largest
+python tools/as2c/tests/run_tests.py --check never_full --check pages --check gc_tight --check tile_thrift --check surface_reused --check one_page --check mem_largest
 python tools/as2c/tests/run_tests.py --check gpu_samples --check scene_again --check canvas_read --check store_rows --check avm1_ahead
 python tools/as2c/tests/run_tests.py --check bitmap_filter_swap --check bitmap_mask_swap --check pack_fit --check pack_no_fit --check gc_poor_reset --check gc_pack_marking
 python -B -m unittest tools.tests.test_runtime_log tools.tests.test_gpu_frame_start tools.tests.test_compare_pictures
