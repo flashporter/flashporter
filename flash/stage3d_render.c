@@ -3358,13 +3358,25 @@ BitmapData *Stage3DRender_textureFromByteArray(int32_t width, int32_t height, in
 	return bd;
 }
 
-/* Incremented on every Stage3D buffer upload: the PICA buffer cache skips re-hashing contents
- * while this generation is unchanged (see s3d_get_vbo / s3d_get_ibo). */
-uint32_t Stage3D_bufferGen = 1;
+/* Incremented on every Stage3D buffer upload, and kept for the buffer it went to: the PICA buffer cache does not look at the
+ * contents again while nothing was written into them (see s3d_buf_known). */
+uint32_t Stage3D_bufferGen = 1, Stage3D_bufferFilled[STAGE3D_BUFFER_PLACES];
+uint8_t Stage3D_bufferDynamic[STAGE3D_BUFFER_PLACES];
+
+static void stage3d_buffer_filled(const void *buffer)
+{
+	Stage3D_bufferFilled[Stage3D_bufferPlace(buffer)] = ++Stage3D_bufferGen;
+}
+
+void Stage3DRender_bufferMade(As3Bytes *buffer, bool dynamic)
+{
+	stage3d_buffer_filled(buffer); /* (its address may have been another's) */
+	Stage3D_bufferDynamic[Stage3D_bufferPlace(buffer)] = dynamic;
+}
 
 void Stage3DRender_copyFloats(As3Bytes *dst, int32_t dstAt, As3List *src, int32_t count)
 {
-	Stage3D_bufferGen++;
+	stage3d_buffer_filled(dst);
 	if (dst == NULL || src == NULL || count <= 0 || dstAt < 0) {
 		return;
 	}
@@ -3423,7 +3435,7 @@ void Stage3DRender_copyFloats(As3Bytes *dst, int32_t dstAt, As3List *src, int32_
 
 void Stage3DRender_copyFloatBytes(As3Bytes *dst, int32_t dstAt, As3Bytes *src, uint32_t byteOffset, int32_t count)
 {
-	Stage3D_bufferGen++;
+	stage3d_buffer_filled(dst);
 	if (dst == NULL || src == NULL || count <= 0 || dstAt < 0) {
 		return;
 	}
@@ -3458,7 +3470,7 @@ void Stage3DRender_copyFloatBytes(As3Bytes *dst, int32_t dstAt, As3Bytes *src, u
 
 void Stage3DRender_copyIndices(As3Bytes *dst, int32_t dstAt, As3List *src, int32_t count)
 {
-	Stage3D_bufferGen++;
+	stage3d_buffer_filled(dst);
 	if (dst == NULL || src == NULL || count <= 0 || dstAt < 0) {
 		return;
 	}
@@ -3506,7 +3518,7 @@ void Stage3DRender_copyIndices(As3Bytes *dst, int32_t dstAt, As3List *src, int32
 /* IndexBuffer3D.uploadFromByteArray: vertex numbers of 16 bits, low byte first, whatever the ByteArray's endian */
 void Stage3DRender_copyIndexBytes(As3Bytes *dst, int32_t dstAt, As3Bytes *src, uint32_t byteOffset, int32_t count)
 {
-	Stage3D_bufferGen++;
+	stage3d_buffer_filled(dst);
 	if (dst == NULL || src == NULL || count <= 0 || dstAt < 0) {
 		return;
 	}
@@ -3530,7 +3542,7 @@ void Stage3DRender_copyIndexBytes(As3Bytes *dst, int32_t dstAt, As3Bytes *src, u
 
 void Stage3DRender_copyNumbers(As3List *dst, int32_t dstAt, As3List *src, int32_t count)
 {
-	Stage3D_bufferGen++;
+	stage3d_buffer_filled(dst);
 	if (dst == NULL || src == NULL || count <= 0 || dstAt < 0) {
 		return;
 	}

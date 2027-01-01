@@ -30,6 +30,8 @@ package flash.display3D
 
 		public static function invertMatrix(m:Vector.<Number>):Boolean { return false; }
 
+		public static function bufferMade(buffer:ByteArray, dynamic_:Boolean):void { }
+
 		public static function copyFloats(dst:ByteArray, dstAt:int, src:Vector.<Number>, count:int):void { }
 
 		public static function copyFloatBytes(dst:ByteArray, dstAt:int, src:ByteArray, byteOffset:uint, count:int):void { }
