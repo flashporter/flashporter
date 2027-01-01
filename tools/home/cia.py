@@ -87,6 +87,28 @@ def call(cmd):
         raise CiaError("%s failed: %s" % (Path(str(cmd[0])).name, (r.stdout + r.stderr).strip()[-800:]))
 
 
+def banner_sound(own, out):
+    """the banner's sound: the game's home/3ds/banner.wav (home_art.py makes it), else half a second of silence, since a banner
+    must have one. The HOME menu plays 16 bits, both channels, at most 3 seconds; it is silent about anything else, so that is
+    an error here"""
+    if not Path(own).exists():
+        with wave.open(str(out), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(32728)
+            w.writeframes(bytes(16364 * 4))
+        return
+    try:
+        with wave.open(str(own), "rb") as w:
+            is_ok = w.getnchannels() == 2 and w.getsampwidth() == 2 and 0 < w.getnframes() <= 3 * w.getframerate()
+    except (wave.Error, EOFError) as e:
+        raise CiaError("%s: %s" % (own, e))
+    if not is_ok:
+        raise CiaError("%s: 16 bits, stereo and at most 3 seconds, or the HOME menu does not play it (port.py icon makes it from "
+                       "art.json's \"sound\")" % own)
+    shutil.copyfile(own, out)
+
+
 def make(out, elf, smdh, romfs, banner_png, work, name, title, author, cfg):
     """out: <name>.cia, or <name>.cxi (the program without the installer's wrapping)"""
     makerom, bannertool = find_tool("makerom"), find_tool("bannertool")
@@ -99,11 +121,7 @@ def make(out, elf, smdh, romfs, banner_png, work, name, title, author, cfg):
     work = Path(work)
     icon, bnr, wav, spec = work / "home.smdh", work / "banner.bnr", work / "banner.wav", work / "cia.rsf"
     home_smdh(smdh, icon, title, author)
-    with wave.open(str(wav), "wb") as w:  # a banner must have a sound: half a second of silence
-        w.setnchannels(2)
-        w.setsampwidth(2)
-        w.setframerate(32728)
-        w.writeframes(bytes(16364 * 4))
+    banner_sound(Path(banner_png).with_suffix(".wav"), wav)
     call([bannertool, "makebanner", "-i", banner_png, "-a", wav, "-o", bnr])
     spec.write_text(rsf(uid, code, title, romfs), encoding="utf-8")
     out = Path(out)
