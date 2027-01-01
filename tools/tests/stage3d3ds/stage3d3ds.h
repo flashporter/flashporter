@@ -68,6 +68,7 @@ static void quad_plain(C3D_Tex *tex, int pw, int ph, float ox, float oy, const G
 /* ---- the rest of the program ---- */
 const StereoField *Port_stage3dShape(void) { return NULL; }
 uint32_t Stage3D_bufferGen;
+uint32_t Stage3D_cpuDraws;
 const As3Class As3Bytes_class;
 bool Gpu3ds_vramRoom(size_t bytes) { (void)bytes; return true; }
 void *Gpu3ds_linearAlloc(size_t bytes) { return linearAlloc(bytes); }
