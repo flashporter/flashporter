@@ -410,7 +410,7 @@ assets under ASCII names for it (`safe_romfs` in port.py, mistake 83). The `.3ds
 A play leaves in `plays/<number>/`: `play.txt` (the recording), the `.sol` files it began with, the log files (moved
 there when the game starts the next time; until then they are in the data folder) and, when something went wrong,
 `problem.txt` with a line for each thing and its frame: `crash`, `error` (an AS3 error nobody caught), `memory`, `stuck`
-(no new frame for 6 s) or `marked`: the player pressed L + R + SELECT because something looked or sounded wrong.
+(no new frame for 6 s; it says so when the GPU has not finished a job: then look at what was drawn, not for a loop in the game) or `marked`: the player pressed L + R + SELECT because something looked or sounded wrong.
 Nothing is deleted, however many plays there are; who needs the room deletes old folders by hand. The logs of a run without a folder (a test
 script's) go to `logs/<number>_runtime.log` beside it, also before `port.py azahar` starts the next one.
 
