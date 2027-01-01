@@ -529,11 +529,24 @@ static int check_gfx_canvas_handed(int argc, char **argv)
 static int seriesMoved, seriesGiven;
 static bool series_move(BitmapData *from, BitmapData *to) { (void)from, (void)to; seriesMoved++; return true; }
 static void series_give(BitmapData *bd) { seriesGiven += bd->gpuSurface; }
+/* a figure as beginBitmapFill and drawRect put it there, every other one mirrored */
+static void series_figure(BitmapData *to, BitmapData *sheet, int x, int y, bool mirrored)
+{
+	const double m[6] = {mirrored ? -1 : 1, 0, 0, 1, x, y}, ident[6] = {1, 0, 0, 1, 0, 0}, ct[8] = {1, 1, 1, 1, 0, 0, 0, 0};
+	const double pts[10] = {x, y, x + 64, y, x + 64, y + 64, x, y + 64, x, y};
+	As3List *fill = List_new();
+	List_push(fill, any_str("bitmap"));
+	List_push(fill, any_obj(sheet));
+	List_push(fill, any_obj(num_list(m, 6)));
+	List_push(fill, any_bool(true));
+	List_push(fill, any_bool(false));
+	GraphicsRaster_fillPolygon(to, num_list(pts, 10), fill, num_list(ident, 6), num_list(ct, 8));
+}
 /* @gfx_canvas_series: a game that makes new BitmapData each frame, paints them and shows them (Death vs Monstars). From the fourth
    frame on they are surfaces at their first draw, never more of them than two frames need; the pictures are the CPU's at every
    frame, also when the game stops doing it, when it shows an old one again, and when it writes one pixel by pixel. In the last run
    it disposes of the old one before it makes the next: the next one still gets its surface, and none is given back */
-static int series_run(const int W, const int H)
+static int series_run(const int W, const int H, const bool fills)
 {
 	enum { FRAMES = 60, EACH = 2, MOST = 640 * 480 / 16 };
 	static AS3_PLAIN uint32_t want[FRAMES][MOST]; static BitmapData *b[8];
@@ -554,6 +567,10 @@ static int series_run(const int W, const int H)
 					if (run == 2 && f > 0) { BitmapData_dispose(b[2 + e]); }
 					BitmapData *c = b[2 + e] = BitmapData_new(W, H, true, 0);
 					for (int k = 0; k < 5; k++) {
+						if (fills) {
+							series_figure(c, sheet, k * 25 + f % 20, 10 + 40 * e + k, k % 2 != 0);
+							continue;
+						}
 						BitmapData_copyPixels(c, sheet, Rectangle_new(k * 3, 5, 40, 40), Point_new(k * 25 + f % 20, 10 + 40 * e + k), true);
 					}
 					if (f == 50 && e == 1) { BitmapData_setPixel32(c, 8, 8, 0xFFFFFFFFu); }
@@ -586,7 +603,9 @@ static int check_gfx_canvas_series(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	BitmapData_packing = true;
-	if (series_run(160, 120) != 0 || series_run(640, 480) != 0) { return 1; }
+	/* (true: painted with bitmap fills. How to Raise a Dragon's whole picture stayed on the CPU for four of them a frame: each was counted as
+	   a write that the GPU cannot do, because its target was not on the GPU, 2027-01-01) */
+	if (series_run(160, 120, false) != 0 || series_run(640, 480, false) != 0 || series_run(160, 120, true) != 0) { return 1; }
 	printf("ok\n");
 	return 0;
 }

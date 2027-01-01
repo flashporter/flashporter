@@ -181,7 +181,7 @@ def sheet(folder, seq):
 
 
 def collect_logs(folder, to):
-    for f in ("runtime.log", "stderr.txt", "crash.txt", "frame_trace.bin", "frame_worker.bin"):
+    for f in ("runtime.log", "stderr.txt", "crash.txt", "frame_trace.bin", "frame_worker.bin", "jobs.bin"):
         if (folder / f).is_file():
             shutil.copy2(folder / f, to / f)
 

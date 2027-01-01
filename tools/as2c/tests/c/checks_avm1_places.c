@@ -140,6 +140,30 @@ static int check_avm1_places(int argc, char **argv)
 			return 1;
 		}
 	}
+	for (int i = 0; i < 2; i++) { /* bodies whose stack has no fixed depth (avm1_case.py no_fixed_depth), compiled and interpreted */
+		As3Dict *of = i == 0 ? root.u.p : plain.u.p;
+		const Number digits = any_to_num(Dict_gets(of, "aotIn"));
+		if ((digits != 136 && digits != 631) || digits != any_to_num(Dict_gets(root.u.p, "aotIn")) || any_to_num(Dict_gets(of, "aotPairs")) != 36 ||
+			strcmp(any_to_str(Dict_gets(of, "aotBreak")), "b") != 0 || any_to_num(Dict_gets(of, "aotCounted")) != 10 ||
+			any_to_num(Dict_gets(of, "aotUnder")) != 7 || any_to_num(Dict_gets(of, "aotSwapped")) != 9 || any_to_num(Dict_gets(of, "aotTwice")) != 25) {
+			printf("%s: for..in %g, two of them %g, left at '%s', counted call %g, under a branch %g, swapped %g, twice %g\n", i == 0 ? "compiled" : "interpreted",
+				digits, any_to_num(Dict_gets(of, "aotPairs")), any_to_str(Dict_gets(of, "aotBreak")), any_to_num(Dict_gets(of, "aotCounted")),
+				any_to_num(Dict_gets(of, "aotUnder")), any_to_num(Dict_gets(of, "aotSwapped")), any_to_num(Dict_gets(of, "aotTwice")));
+			return 1;
+		}
+	}
+	static const struct { const char *name, *want; } rare[] = { /* avm1_case.py rare_actions */
+		{"aotDeleted", "true"}, {"aotGone", "undefined"}, {"aotAgain", "false"}, {"aotInt", "-7"}, {"aotCodes", "8429"}, {"aotLetters", "\xc3\xa9" "ll2" "\xcf\x80"},
+		{"aotPath", "_level0"}, {"aotNoPath", "undefined"}, {"aotNames", "3"}, {"aotKin", "5"}, {"aotCast", "5"}, {"aotNoCast", "true"}, {"aotEnd", "1"},
+		/* try_actions */ {"tryA", "af"}, {"tryReturn", "5"}, {"tryNotes", "r"}, {"tryDeep", "deep!"}, {"tryOut", "f2gdeep"}, {"trySum", "204"},
+		{"tryTimes", "4"}, {"tryDeepSum", "4"}, {"tryBag", "33"}, {"withOnce", "2"}, {"withNone", "undefined"}, {"tryEnd", "1"}};
+	for (size_t i = 0; i < sizeof rare / sizeof *rare; i++) {
+		const char *compiled = any_to_str(Dict_gets(root.u.p, rare[i].name)), *interpreted = any_to_str(Dict_gets(plain.u.p, rare[i].name));
+		if (strcmp(compiled, rare[i].want) != 0 || strcmp(interpreted, rare[i].want) != 0) {
+			printf("%s: compiled %s, interpreted %s, not %s\n", rare[i].name, compiled, interpreted, rare[i].want);
+			return 1;
+		}
+	}
 	vm->thisArg = root;
 	vm->scope = root.u.p;
 	static const unsigned char target_x[] = {0x8b,6,0,'c','h','i','l','d',0,0x96,7,0,0,0,7,0,0,0,0,0x22,0};

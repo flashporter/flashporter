@@ -22,6 +22,13 @@ bool aheadRunning(void);
 void aheadWant(const char *path, int prio);
 /* Promote only an existing current-frame job until the next screen tick. */
 bool aheadPromote(const char *path);
+/* the same; token: whose it is, for aheadNextReady */
+void aheadWantFor(const char *path, int prio, void *token);
+/* the files with a token that are there: the next place after `from` (-1: the first), -1: no more. aheadLeave: that one waits there until it is opened, it is not told
+   again. aheadForgetTokens: their owners are gone */
+int aheadNextReady(int from, void **token);
+void aheadLeave(int place);
+void aheadForgetTokens(void);
 /* it has been read */
 bool aheadReady(const char *path);
 /* Transfer a ready file directly to the image queue without waiting. */
@@ -35,6 +42,7 @@ bool aheadPeek(const char *path, void *to, size_t n);
 bool aheadTake(const char *path, void **data, size_t *size);
 /* once a frame: what has not been wanted for a while is let go */
 void aheadTick(void);
+int aheadState(const char *path); /* 0 not in the table, 1 waits, 2 being read, 3 there, 4 failed */
 /* lets go of all that was not wanted on this frame */
 void aheadForget(void);
 /* fopen(path, "rb"), from memory if it was read ahead; close with aheadClose() */
@@ -59,5 +67,16 @@ enum UnpackReason { UNPACK_NONE, UNPACK_PLAIN, UNPACK_DONE, UNPACK_INVALID, UNPA
 typedef struct { enum UnpackReason reason; size_t wanted; } EmbedUnpack;
 uint8_t *Embed_unpackWith(uint8_t *file, size_t *size, void *work, void *(*take)(size_t), EmbedUnpack *info);
 uint8_t *Embed_unpackFile(uint8_t *file, size_t *size, void *work);
+
+/* the PC has no reader: a test puts one here */
+typedef struct AheadInstead {
+	void (*want)(const char *path, int prio, void *token);
+	int (*state)(const char *path);
+	int (*nextReady)(int from, void **token);
+	void (*leave)(int place);
+	bool (*offer)(const char *path, const char *name);
+	bool (*peek)(const char *path, void *to, size_t n);
+} AheadInstead;
+extern const AheadInstead *aheadInstead;
 
 #endif

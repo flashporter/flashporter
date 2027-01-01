@@ -100,11 +100,6 @@ static void pack_dead_make(int n)
 #define STALE_MASK ((uintptr_t)0x5A5A5A5Au)
 static uintptr_t staleRoot[4];
 static void **markingChain;
-/* @heap_region (as3gc.c the two-ended heap): a fake heap, its malloc limit and the end of malloc's memory */
-static char *regionLimit, *regionMallocEnd;
-static bool regionLocked; static int regionUnlocked;
-static void region_lock(bool take) { regionLocked = take; }
-static char *region_malloc_end(void) { if (as3_gc_malloc_lock != NULL && !regionLocked) { regionUnlocked++; } return regionMallocEnd; }
 /* small blocks on a chain from markingChain, n of them (in a function: no pointer to them stays on the caller's stack) */
 static void chain_blocks(int n) { for (int i = 0; i < n; i++) { void **b = as3_gc_alloc(64, 0); b[0] = markingChain; markingChain = b; } }
 /* @final_reenter: a finalizer that asks for a collection (it must not run one inside the sweep) */
@@ -125,26 +120,6 @@ static void test_sound_setPan(int voice, Number p) { (void)voice, (void)p; }
 static bool test_sound_finished(int voice) { (void)voice; return soundFinishedFlag; }
 static Number test_sound_position(int voice) { (void)voice; return soundPosValue; }
 static Number test_sound_length(int sound) { return sound == 3 ? 2000 : 0; }
-static unsigned char *regionBig; /* @heap_region: a large block in the region; the pointers to it stay in this call's frame */
-static TEST_NOINLINE int region_big(size_t freeBytes, char *regionTop)
-{
-	enum { MB = 1 << 20 };
-	as3_gc_failBig = true;
-	as3_gc_add_root(&regionBig, sizeof regionBig);
-	regionBig = as3_alloc(MB);
-	if ((char *)regionBig < regionLimit || (char *)regionBig >= regionTop) { printf("the large block is not in the region\n"); return 1; }
-	for (int i = 0; i < MB; i++) if (regionBig[i] != 0) { printf("the large block is not zeroed\n"); return 1; }
-	memset(regionBig, 0xA5, MB);
-	if (as3_gc_region_free_bytes() >= freeBytes) { printf("the region's free superblocks did not go down\n"); return 1; }
-	for (int i = 0; i < 3; i++) as3_gc_collect();
-	as3_gc_failBig = false;
-	chain_blocks(20000); /* the pool takes others, not the block's */
-	if (!as3_gc_is_live(regionBig)) { printf("the large block was freed\n"); return 1; }
-	for (int i = 0; i < MB; i++) if (regionBig[i] != 0xA5) { printf("the large block was written over at %d\n", i); return 1; }
-	regionBig = as3_gc_grow(regionBig, 2 * MB);
-	for (int i = 0; i < 2 * MB; i++) if (regionBig[i] != (i < MB ? 0xA5 : 0)) { printf("the grown block is wrong at %d\n", i); return 1; }
-	return 0;
-}
 /* @gc_huge: the platform's other memory: pieces of malloc's, counted; hugeLeft: how many bytes it has */
 static size_t hugeLeft; static int hugeHeld; static struct { char *p; size_t n; } hugeAt[64];
 static void *huge_take(size_t n, size_t back, bool last)

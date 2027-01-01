@@ -228,10 +228,12 @@ package flash.display
 			if (!again)
 				made = new BitmapData(pw, ph, true, 0);
 			_baking = true;
+			NativePicture.keepBegin();
 			var above:String = DisplayObject.blendFromAbove;
 			DisplayObject.blendFromAbove = null;
 			_target.renderRange(made, new Matrix(sx, 0, 0, sy, -chunk.ox * sx, -chunk.oy * sy), null, from, to);
 			DisplayObject.blendFromAbove = above;
+			NativePicture.keepEnd(5, pw * ph, to - from);
 			_baking = false;
 			chunk.picture = made;
 			chunk.ready = true;
@@ -396,7 +398,7 @@ package flash.display
 				if (live != null) {
 					made = live.object;
 				} else {
-					made = SwfTimeline.create(e.id, _target);
+					made = SwfTimeline.createPlaced(e, _target);
 					if (made == null)
 						return e;
 					live = new SwfLive();

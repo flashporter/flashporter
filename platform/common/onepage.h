@@ -3,7 +3,7 @@
    The libraries write two words with one instruction (strd) into small records of theirs, also at addresses that 8 does not divide:
    libctru's linearMemAlign its record of a block (address and size, 12 bytes behind the start), the C library's _Balloc and __i2b
    their numbers. Over the end of a page the console looks both pages up; Azahar goes on in the real memory behind the first one, and
-   the pages of the heap change places (joined.h). The size of a texture became the first word of a block that had nothing to do with
+   the pages of the heap change places (pages.h). The size of a texture became the first word of a block that had nothing to do with
    it, which the collector took for a function: Battle Panic ended there in one run of 192 (Azahar, 64 MB, 2026-12-24).
    The files' records had the same fault (handles.h). So no block starts within the last bytes of a page and goes on in the next. */
 #pragma once

@@ -41,6 +41,46 @@ static int check_half_first(int argc, char **argv)
 	return fails;
 }
 
+/* @picture_gone: a picture that was shown and has neither pixels nor a texture any more is asked for again before its frame, as a new one. The character still held it, so
+   the timeline took it to be there, and the game's thread read it from the card when it was drawn: 1500 pictures in three films (2027-01-01) */
+static int check_picture_gone(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	const bool packing = BitmapData_packing;
+	BitmapData_packing = true;
+	int fails = 0;
+	for (int kind = 0; kind < 3; kind++) { /* it is there; its pixels went, its texture is there; both went */
+		SwfCharacter *pic = SwfCharacter_new();
+		pic->id = 9200 + kind;
+		pic->kind = 1;
+		pic->width = 64, pic->height = 64, pic->scale = 1;
+		pic->_picture = BitmapData_new(64, 64, true, 0xFF82A1E0u);
+		pic->_picture->away = kind > 0;
+		static int texture;
+		pic->_picture->gpu = kind == 1 ? (void *)&texture : NULL;
+		SwfCharacter_announce(pic, false, false);
+		uint32_t *data = malloc(12);
+		data[0] = data[1] = 1;
+		data[2] = 0xFF000001u;
+		const bool asked = Embed_accept(SwfCharacter_files(pic), data, 12);
+		if (!asked) {
+			free(data);
+		}
+		if (asked != (kind == 2)) {
+			printf("kind %d: %s\n", kind, asked ? "asked for" : "not asked for");
+			fails++;
+		}
+		pic->_picture->gpu = NULL;
+		pic->_picture->away = false;
+	}
+	as3_gc_squeeze_hook = as3_gc_squeeze_hook;
+	BitmapData_packing = packing;
+	if (!fails) {
+		printf("ok\n");
+	}
+	return fails;
+}
+
 /* A prefiltered image may only replace an opaque-transform stage draw.
    Shear, zoom and readback must still use the original picture. */
 static int check_half_picture(int argc, char **argv)

@@ -11,6 +11,7 @@
 #define FLASHPORTER_FLASH_H
 #include "../as3/as3.h"
 #include "../as3/as3rt.h" /* Any: the filter of BitmapData_applyFilter */
+#include "../platform/common/joblog.h"
 
 /* ---- flash.geom ------------------------------------------------------- */
 
@@ -266,6 +267,13 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	bool isSmall;     /* it is such a one itself */ \
 	bool piece;       /* a tile of a larger picture (SwfCharacter.tile): at its edge another one begins, it does not fade there */ \
 	uint32_t viewSeen; /* flash/bitmap_store.h: the look in which a view still looked at its block */ \
+	struct BitmapRecipe *recipe; /* what was drawn into it since it was new (flash/bitmap_recipe.h), true while gen is recipeGen */ \
+	uint32_t recipeAt; /* ... or its place + 1 in the file of recipes */ \
+	uint32_t recipeGen; \
+	uint32_t inFile; /* the recipe it was painted from as a source (bitmap_recipe.h madeOpen); 0: none */ \
+	struct RecipeSource *inRecipes; /* ... and its place in others' recipes */ \
+	uint32_t drawnGen; /* gen + 1 when it was last drawn from (flash/bitmap_recipe.h) */ \
+	uint32_t storeBack; /* Gpu_frameNo + 1 when it came back from there last; 0: never */ \
 	uint32_t store, storeGen; /* its place in the file of flash/bitmap_store.h (0: none), and the gen it was written with */ \
 	bool texDirtyValid; /* Stage3D dynamic texture: a changed rectangle is recorded (texDirtyX/Y/W/H) */ \
 	int32_t texDirtyX, texDirtyY, texDirtyW, texDirtyH; \
@@ -601,7 +609,22 @@ extern void (*BitmapData_viewHook)(const struct BitmapData *bd); /* diagnosis: a
    commands take a copy of its pixels as they are now (flash/gpu.c Gpu_sourceWritten). They read the bitmap
    when played, after the write, and so drew its later pixels (audit GFX-02). */
 void Gpu_sourceWritten(struct BitmapData *bd);
-#define BITMAP_WRITTEN(bd) do { if ((bd)->gpuReadFrame != 0) Gpu_sourceWritten(bd); BITMAP_OWN(bd); (bd)->gen++; if ((bd)->gpuAlias != NULL) Gpu_aliasWritten(bd); if ((bd)->gpuAuto && ((bd)->cpuState != 2 || (bd)->cpuEpoch != Gpu_epoch)) Gpu_cpuWrote(bd); BITMAP_CHECK(bd, "WRITTEN"); } while (0)
+/* ... and the same for the recipes it is in (flash/bitmap_recipe.h) */
+void BitmapData_recipeSource(struct BitmapData *bd);
+/* a filter of a picture that nobody has looked at: true when it is done once somebody does. more: what the filter's function takes after the point */
+enum { RECIPE_BLUR, RECIPE_SHADOW, RECIPE_MATRIX };
+bool BitmapData_recipeFilter(struct BitmapData *self, const struct BitmapData *source, int filter, Rectangle r, Point at, const Number *more, int mores);
+/* a vector shape the same way: raster.c's path as numbers, and the picture it is filled with (NULL: none); and the painting of it later on */
+bool BitmapData_recipeReady(const struct BitmapData *self);
+bool BitmapData_recipeShape(struct BitmapData *self, struct BitmapData *picture, const Number *n, int count);
+void GraphicsRaster_paintShape(struct BitmapData *target, struct BitmapData *picture, const Number *n, int count);
+extern uint32_t BitmapData_measured; /* pictures painted only because their bounds were asked for */
+extern bool BitmapData_recipes;
+extern uint32_t BitmapData_recipesMade, BitmapData_recipesPainted, BitmapData_boundsKnown; /* copies kept as recipes, recipes painted, bounds that were known */
+/* as a game starts, when As3_dataRoot is set: the bounds learned the last time (bounds.bin), if this program wrote them: program, bytes: its code */
+void BitmapData_boundsBegin(const void *program, size_t bytes);
+void BitmapData_boundsKeep(void); /* what was learned since to the file: now and then, and at the end */
+#define BITMAP_WRITTEN(bd) do { if ((bd)->inRecipes != NULL) BitmapData_recipeSource(bd); if ((bd)->gpuReadFrame != 0) Gpu_sourceWritten(bd); BITMAP_OWN(bd); (bd)->gen++; if ((bd)->gpuAlias != NULL) Gpu_aliasWritten(bd); if ((bd)->gpuAuto && ((bd)->cpuState != 2 || (bd)->cpuEpoch != Gpu_epoch)) Gpu_cpuWrote(bd); BITMAP_CHECK(bd, "WRITTEN"); } while (0)
 
 /* The part of a picture that writers changed since its gen was `since`; false: not known, all of it. A writer that knows its rectangle
    tells it (changedIn, right after it: before is the gen it found). A texture gets that part only (platform/3ds/gpu.c): Hack Slash Crawl
@@ -915,6 +938,11 @@ int32_t NativePicture_solidEdges(const BitmapData *bd);
    a collection? The block is kept for it until the frame ends. No: the slower way. Such a picture must never end the program: two
    games ended for SwfClip's (Azahar, 64 MB, 2026-12-24; T: @bake_room) */
 bool NativePicture_roomFor(int32_t w, int32_t h);
+/* neither its pixels nor a texture of it is left (Embed_rest, and the texture went after that): a draw reads its file again */
+static inline bool NativePicture_gone(const BitmapData *bd) { return bd->away && bd->gpu == NULL && bd->gpuHalf == NULL; }
+/* platform/common/joblog.h: how long the library takes for a copy that it keeps (diagnosis, else nothing) */
+static inline void NativePicture_keepBegin(void) { JobLog_keepBegin(); }
+static inline void NativePicture_keepEnd(int32_t which, int32_t pixels, int32_t parts) { JobLog_keepEnd(which, pixels, parts); }
 int32_t NativePicture_gen(const BitmapData *bd); /* changes whenever its pixels change (bd->gen) */
 int32_t NativePicture_serial(const BitmapData *bd); /* which picture it is: two of them can have the same gen (bd->serial) */
 /* `(new Graphic).bitmapData.width` without decoding the pixels. */
@@ -950,6 +978,7 @@ enum { STORE_IN_WORK, STORE_SMALL, STORE_NO_FILE, STORE_WHYS };
 extern uint32_t BitmapData_storeLeft[STORE_WHYS]; /* the last call: how many stayed, and why */
 void BitmapData_storeBegin(void);
 extern uint32_t BitmapData_storeWrites; /* tests: pictures written so far */
+extern uint32_t BitmapData_storeSeeks; /* tests (@store_stays): moves in their file so far, to read */
 extern bool Embed_noScratch; /* tests (@embed_again) */
 /* diagnosis: the bitmaps of the lists above by what keeps their pixels in memory, a line each given to `say` */
 void Bitmap_report(void (*say)(const char *line));

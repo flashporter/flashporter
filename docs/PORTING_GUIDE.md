@@ -981,9 +981,16 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     17-34 MB free: no hole of 1-1.9 MB (a tilemap's `_rects`, a collector list). At an OUT OF MEMORY the
     3DS runtime.log now has the heap map (`platform/flash/main_3ds.c` heap_map): the holes by size, the
     largest ones with what is beside them (P pool, B large block, ? other C memory) and a picture of the
-    heap. It showed the pool's 256 KB superblocks cut into every hole the large blocks left. Since then
-    the heap is TWO-ENDED (`as3.h as3_gc_heap_region`): superblocks from the top down, malloc from the
-    bottom up, newlib's limit (`fake_heap_end`) moved with the pool (test `@heap_region`). The nursery
+    heap. Since 2027-01-01 there is ONE HEAP OF PAGES (`platform/common/pages.h`, `pages_malloc.h`, test `@pages`):
+    every block of 4 KB or more, the pool's chunks, the engine's and the libraries' `malloc` too, has addresses of its
+    own and any free 4 KB pages under them, so there are no holes; malloc has the small blocks alone. The line
+    `large blocks in pages:` says what is free there. A rule that looks for "one piece" in malloc's memory, or puts a block there
+    when no page is free, is wrong since then: it only makes the holes again. WHO ONLY WANTS TO KNOW WHETHER THERE IS ROOM asks
+    `as3_gc_room(bytes)` (`@gc_room`) and never takes a block to drop it again: while a marking goes on a dropped block stays, so the question
+    used up the room it asked about (Battle Panic: 288 MB of questions in one frame).
+    PICTURES NOBODY HAS LOOKED AT (`flash/bitmap_recipe.h`) keep the steps that made them, not the pixels. A new function that writes into a
+    BitmapData from C is right without doing anything (it paints the picture first), but each picture made that way is painted even if it is
+    never shown: give it a step there and a line in `@recipe_ways`. `painted only to be measured` in stderr.txt says that a game found one. The nursery
     does not help here: nothing moves, it only frees young blocks sooner. The collector's own lists grow
     through `gc_table_grow` (the reserve, then a 1 MB table reserve, then a logged OUT OF MEMORY),
     never a silent `abort()` (`@gc_table_reserve`).
@@ -1003,8 +1010,7 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     time: the pictures must stay the same). Less memory than one frame draws cannot be helped.
 25. **The collector scans its own variables.** A global that holds a block's address keeps the block alive:
     `largeLo`, the start of the lowest large block, pinned that block and all it pointed to for ever.
-    Keep a header's address (never the payload's), or empty the entry (`region_unlist`). Found by
-    `@heap_region`.
+    Keep a header's address (never the payload's), or empty the entry, or keep the table out of the scan (`AS3_PLAIN`).
 26. **One long frame: profile it whole.** (`--frames FROM-TO` samples only while runtime.log is in that stretch.) Sample Azahar until the frame has ENDED (`azahar_profile.py
     --skip 13 --seconds 45`): a window that stopped early blamed the tile map; the mini map's
     `FlxSprite.play` was 57 % of Snailiad's 11 s. `while (i < n) { if (list[i].name == key) ... i++; }` is
@@ -1243,8 +1249,7 @@ word used as a key (LevelUp's level names, given to the codex) is not translated
     What the engine does by itself when a block does not fit, in this order, each with a line `no room for a block: ...` in
     runtime.log: the SWF's pictures out of sight are read again later; the large pictures the program made are packed
     (`BitmapData_packUrgent`, test @pack_urgent), and from then on a new large one gets no pixels for a small drawing
-    (`flash/bitmap_sheet.h`, test @sheets); neighbouring blocks of the small blocks' pool are joined (`platform/common/joined.h`, test
-    @joined). `OUT OF MEMORY` after these lines says why each large picture was left ("in work", "hardly smaller", "no room for it").
+    (`flash/bitmap_sheet.h`, test @sheets). `OUT OF MEMORY` after these lines says why each large picture was left ("in work", "hardly smaller", "no room for it").
 83. **A file name with a byte over 127 is not found in a .cia's ROMFS** (Naya's Quest on the real 3DS, 2026-12-19). makerom
     on Linux (v0.19.0) writes a UTF-8 name's byte count as its UTF-16 length (`oschar.c` uses `os_strlen`), so its
     RomFS entry for `_assets/59_§6_menu_mp3$….mp3.dsp` has a different name length than libctru looks for; the

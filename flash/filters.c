@@ -620,6 +620,9 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 void BitmapData_applyColorMatrixFilter(BitmapData *self, const BitmapData *source, Rectangle sourceRect,
 	Point destPoint, const Number matrix[20])
 {
+	if (BitmapData_recipeFilter(self, source, RECIPE_MATRIX, sourceRect, destPoint, matrix, 20)) {
+		return;
+	}
 	FLASH_PROF(FLASH_PROF_FILTER, self, source);
 	BITMAP_SETTLE(source);
 	BITMAP_SETTLE(self);
@@ -630,6 +633,7 @@ void BitmapData_applyColorMatrixFilter(BitmapData *self, const BitmapData *sourc
 	if (self == Gpu_screen && Gpu_screenFilter(self)) {
 		return;
 	}
+	JOB_SCOPE(JOB_MATRIX, sourceRect.width * sourceRect.height, 1);
 	BITMAP_READ(source);
 	BitmapData_applyColorMatrixFilter_impl(self, source, sourceRect, destPoint, matrix);
 	/* stereo mirror (see flash.c): a full-buffer in-place filter on the left
@@ -1339,6 +1343,10 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 			return;
 		}
 	}
+	if (BitmapData_recipeFilter(target, source, RECIPE_BLUR, sourceRect, destPoint, (const Number[]){blurX, blurY, quality}, 3)) {
+		filtered_by_cpu(target);
+		return;
+	}
 	FLASH_PROF(FLASH_PROF_FILTER, target, source);
 	BITMAP_READ(source);
 	BITMAP_SETTLE(source);
@@ -1402,6 +1410,7 @@ void FilterNative_blur(BitmapData *target, const BitmapData *source, Rectangle s
 		return;
 	}
 	size_t n = (size_t)w * (size_t)h;
+	JOB_SCOPE(JOB_BLUR, n, passes);
 	FlashWork_blurred += (uint32_t)n;
 	FlashWork workA = {NULL, false};
 	uint32_t *a = identity && sx0 == 0 && sy0 == 0 && w == target->width && h <= target->height ? target->pixels :
@@ -1752,6 +1761,11 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 			}
 		}
 	}
+	if (BitmapData_recipeFilter(target, source, RECIPE_SHADOW, sourceRect, destPoint,
+			(const Number[]){color, alpha, blurX, blurY, strength, quality, dx, dy, inner, knockout, hideObject}, 11)) {
+		filtered_by_cpu(target);
+		return;
+	}
 	FLASH_PROF(FLASH_PROF_FILTER, target, source);
 	BITMAP_READ(source);
 	BITMAP_SETTLE(source);
@@ -1770,6 +1784,7 @@ void FilterNative_shadow(BitmapData *target, const BitmapData *source, Rectangle
 	int32_t ox = (int32_t)as3_floor(dx + 0.5), oy = (int32_t)as3_floor(dy + 0.5);
 	BlurBox bx = blur_box(blurX), by = blur_box(blurY); /* (div 0: no blur along that axis) */
 	int32_t passes = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
+	JOB_SCOPE(JOB_SHADOW, w * h, passes);
 	uint32_t rgb = color & 0xFFFFFFu;
 	float scale = (float)(strength * alpha);
 	if (scale < 0.0f) {
@@ -2094,6 +2109,7 @@ void FilterNative_gradient(BitmapData *target, const BitmapData *source, Rectang
 	int32_t passes = quality < 1 ? 1 : (quality > 15 ? 15 : quality);
 	uint32_t table[256], at[511]; /* at: the colour of a blurred alpha (glow, from 255 on) or of a difference of two, -255..255 (bevel) */
 	gradient_table(table, colors, alphas, ratios);
+	JOB_SCOPE(JOB_GRADIENT, w * h, passes);
 	float scale = strength > 0 ? (float)strength : 0;
 	for (int32_t d = -255; d <= 255; d++) {
 		float v = bevel ? 128 + (float)d * scale * 0.5f : (float)d * scale;

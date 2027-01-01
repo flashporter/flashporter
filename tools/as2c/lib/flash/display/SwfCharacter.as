@@ -224,12 +224,12 @@ package flash.display
 			}
 			// (the one that the screen will show comes first: the copy, on a stage seen at half its size or less, @half_first)
 			var copyFirst:Boolean = kind == PICTURE && halfSize && GraphicsRaster.shownScale() > 0 && GraphicsRaster.shownScale() <= 0.5;
-			if ((!repeat || copyFirst) && halfSize && (_half == null || _half._picture == null))
+			if ((!repeat || copyFirst) && halfSize && (_half == null || lost(_half._picture)))
 				NativePicture.soon(files() + "_h", !copyFirst || likely);
 			if (halfTiles && GraphicsRaster.shownScale() <= 0.5)
 				halfGrid().announce(likely, repeat);
 			if (kind == PICTURE) {
-				if (_picture == null && !(repeat && copyFirst))
+				if (lost(_picture) && !(repeat && copyFirst))
 					NativePicture.soon(files(), copyFirst || likely);
 			} else if (kind == TILED) {
 				// Placement alone does not establish distant scale. Preserve
@@ -255,22 +255,25 @@ package flash.display
 			}
 		}
 
+		// it was never read, or nothing of it is left but the object (@picture_gone)
+		private static function lost(picture:BitmapData):Boolean { return picture == null || NativePicture.gone(picture); }
+
 		// the tile must be read before it is shown
 		private function away(i:int):Boolean
 		{
-			return (slots == null || int(slots[i]) == 0) && (resting == null || resting[i] == null);
+			return (slots == null || int(slots[i]) == 0) && (resting == null || lost(resting[i]));
 		}
 
 		// An object of it was made: its pictures are read when the frame is drawn, one after another. A new room of Lume has 50 to
 		// 120 of them, 1 to 2 seconds (Azahar, 2026-12-22): the other core begins now, at the last one
 		public function now():void
 		{
-			if (halfSize && (_half == null || _half._picture == null))
+			if (halfSize && (_half == null || lost(_half._picture)))
 				NativePicture.now(files() + "_h");
 			if (halfTiles && GraphicsRaster.shownScale() <= 0.5)
 				halfGrid().now();
 			if (kind == PICTURE) {
-				if (_picture == null && !(halfSize && GraphicsRaster.shownScale() > 0 && GraphicsRaster.shownScale() <= 0.5))
+				if (lost(_picture) && !(halfSize && GraphicsRaster.shownScale() > 0 && GraphicsRaster.shownScale() <= 0.5))
 					NativePicture.now(files());
 			} else if (kind == TILED) {
 				var n:int = ((int(width) + 255) >> 8) * ((int(height) + 255) >> 8);

@@ -1,6 +1,7 @@
 """Whole-body AVM1-to-C compiler (B2): compiles ActionScript 1/2 bodies into C."""
 import math
 import re
+from collections import Counter
 import sys
 from pathlib import Path
 
@@ -12,18 +13,20 @@ if str(_TOOLS / "avm1") not in sys.path:
 import bytecode
 
 SUPPORTED_OPS = frozenset({
-    0x00, 0x04, 0x05, 0x06, 0x07,
-    0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x17,
-    0x1C, 0x1D, 0x20, 0x21, 0x22, 0x23, 0x25, 0x26, 0x29, 0x2A,
-    0x30, 0x33, 0x34, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F,
-    0x40, 0x41, 0x42, 0x43, 0x44, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F,
+    0x00, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+    0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x17, 0x18,
+    0x1C, 0x1D, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x2C,
+    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F,
+    0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F,
     0x50, 0x51, 0x52, 0x53, 0x54, 0x55,
-    0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
-    0x81, 0x83, 0x87, 0x88, 0x8B, 0x8C, 0x8E, 0x94, 0x96, 0x99, 0x9A, 0x9B, 0x9D, 0x9F,
+    0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+    0x81, 0x83, 0x87, 0x88, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x94, 0x96, 0x99, 0x9A, 0x9B, 0x9D, 0x9E, 0x9F,
 })
+# what they take or leave is known only when they run: for..in's names, StartDrag's box, the interfaces of a class
+STACK_OPS = frozenset({0x27, 0x2C, 0x46, 0x55})
 
 DISALLOW_NO_LOCAL_BASE = frozenset({
-    0x20, 0x3B, 0x3C, 0x41, 0x8B, 0x8F, 0x94, 0x9B,
+    0x20, 0x3B, 0x3C, 0x41, 0x8B, 0x8F, 0x94, 0x9B, 0x9E,
 })
 
 
@@ -56,7 +59,7 @@ def _allows_no_arguments(cfg, is_v2, parsed):
         acts = blk["actions"]
         pools = blk["act_pools"]
         for idx, a in enumerate(acts):
-            if a.code in (0x8E, 0x9B, 0x8F, 0x94):
+            if a.code in (0x8E, 0x9B, 0x8F, 0x94, 0x46, 0x9E):
                 return False
             if a.code in (0x1C, 0x1D):
                 if idx == 0 or acts[idx - 1].code != 0x96:
@@ -82,6 +85,12 @@ SPECIAL_NAMES = frozenset({
     "position",
 })
 
+# two operands -> one value, one operand -> one value (_bin_expr, _unary_expr)
+BINARY_OPS = frozenset({
+    0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x13, 0x21, 0x29, 0x2B, 0x3A, 0x3F, 0x47, 0x48, 0x49, 0x54,
+    0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
+})
+UNARY_OPS = frozenset({0x12, 0x14, 0x18, 0x30, 0x31, 0x32, 0x33, 0x36, 0x37, 0x44, 0x45, 0x4A, 0x4B, 0x50, 0x51})
 MAX_FAST_DEPTH = 64
 MAX_STATIC_CALL_ARGS = 16
 MAX_STATIC_INIT_ARGS = 32
@@ -112,7 +121,7 @@ def _pop_delta_push_items(act, actions_by_off):
     c = act.code
     if c == 0x96:
         return (0, len(act.parsed.get("values", ())), ())
-    if c in (0x00, 0x88):
+    if c in (0x00, 0x08, 0x09, 0x28, 0x88, 0x8A, 0x8F):
         return (0, 0, ())
     if c in (0x04, 0x05, 0x06, 0x07, 0x81, 0x83, 0x8C, 0x34):
         return (0, 1 if c == 0x34 else 0, ())
@@ -124,7 +133,7 @@ def _pop_delta_push_items(act, actions_by_off):
     if c == 0x9D:
         t = act.end + act.parsed["offset"]
         return (1, 0, (act.end, t))
-    if c in (0x3E, 0x17, 0x20, 0x25, 0x26, 0x3B, 0x41, 0x9F, 0x2A, 0x94):
+    if c in (0x3E, 0x17, 0x20, 0x25, 0x26, 0x3B, 0x41, 0x8D, 0x9E, 0x9F, 0x2A, 0x94):
         if c == 0x3B or c == 0x44:
             return (1, 1, ())
         return (1, 0, ())
@@ -134,28 +143,51 @@ def _pop_delta_push_items(act, actions_by_off):
         return (1, 2, ())
     if c == 0x4D:
         return (2, 2, ())
-    if c in (0x12, 0x14, 0x30, 0x33, 0x44, 0x4A, 0x4B, 0x50, 0x51):
+    if c in UNARY_OPS:
         return (1, 1, ())
     if c in (0x1C,):
         return (1, 1, ())
-    if c in (0x1D, 0x3C):
+    if c in (0x1D, 0x3C, 0x69):
         return (2, 0, ())
-    if c in (0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x13, 0x21, 0x29,
-             0x3F, 0x47, 0x48, 0x49, 0x4E, 0x54, 0x60, 0x61, 0x62, 0x63, 0x64,
-             0x65, 0x66, 0x67, 0x68):
+    if c == 0x4E or c in BINARY_OPS:
         return (2, 1, ())
     if c == 0x22:
         return (2, 1, ())
     if c == 0x9A:
         return (2, 0, ())
-    if c in (0x15, 0x23, 0x4F):
-        return (3, 1 if c == 0x15 else 0, ())
+    if c in (0x15, 0x23, 0x24, 0x35, 0x4F):
+        return (3, 1 if c in (0x15, 0x35) else 0, ())
     if c in (0x9B, 0x8E):
         has_name = bool(act.parsed.get("name"))
         return (0, 0 if has_name else 1, ())
-    if c == 0x55:
-        return None  # Enumerate2 has dynamic push count
+    if c in STACK_OPS:
+        return None
     return "DYNAMIC"
+
+
+TRY_PARTS = ("try", "catch", "finally")
+
+
+def _try_parts(a):
+    """a Try's parts that hold something: [(name, place in the body, length, actions)]"""
+    at = a.offset + 3 + len(a.data)
+    sizes = [int.from_bytes(a.data[i:i + 2], "little") for i in (1, 3, 5)]
+    return [(name, at + sum(sizes[:k]), sizes[k], a.parsed[name]) for k, name in enumerate(TRY_PARTS) if sizes[k] > 0]
+
+
+def _leaps(a):
+    """where the branches out of a Try's parts go (break and continue), as places in the body that holds the Try"""
+    out = set()
+    for _, at, length, actions in _try_parts(a):
+        for b in actions:
+            if b.code in (0x99, 0x9D) and "offset" in b.parsed:
+                to = [b.end + b.parsed["offset"]]
+            elif b.code == 0x8F and "try" in b.parsed:
+                to = _leaps(b)
+            else:
+                continue
+            out.update(at + t for t in to if not 0 <= t <= length)
+    return sorted(out)
 
 
 def _analyze_cfg(actions, body_len, init_pool):
@@ -163,7 +195,7 @@ def _analyze_cfg(actions, body_len, init_pool):
     by_off = {a.offset: a for a in actions}
     starts = set(by_off)
     if actions and any(
-        "truncated" in a.parsed or "pushIncomplete" in a.parsed or a.code not in SUPPORTED_OPS
+        "truncated" in a.parsed or "pushIncomplete" in a.parsed or a.code not in SUPPORTED_OPS or (a.code == 0x8F and "try" not in a.parsed)
         for a in actions
     ):
         return None
@@ -180,6 +212,12 @@ def _analyze_cfg(actions, body_len, init_pool):
                 if a.end not in starts:
                     return None
                 leaders.add(a.end)
+        elif a.code == 0x8F:
+            for t in _leaps(a):
+                if 0 <= t < body_len:
+                    if t not in starts:
+                        return None
+                    leaders.add(t)
     # Build linear basic blocks
     sorted_offs = [a.offset for a in actions]
     idx_map = {off: i for i, off in enumerate(sorted_offs)}
@@ -195,7 +233,7 @@ def _analyze_cfg(actions, body_len, init_pool):
                 break
             b_acts.append(a)
             i += 1
-            if a.code in (0x00, 0x3E, 0x2A, 0x99, 0x9D):
+            if a.code in (0x00, 0x3E, 0x2A, 0x99, 0x9D) or (a.code == 0x8F and _leaps(a)):
                 break
         last = b_acts[-1]
         succs = []
@@ -209,10 +247,13 @@ def _analyze_cfg(actions, body_len, init_pool):
                 succs.append(t)
             if last.end < body_len:
                 succs.append(last.end)
-        elif last.code not in (0x00, 0x3E, 0x2A) and last.end < body_len:
-            if last.end not in starts:
-                return None
-            succs.append(last.end)
+        elif last.code not in (0x00, 0x3E, 0x2A):
+            if last.end < body_len:
+                if last.end not in starts:
+                    return None
+                succs.append(last.end)
+            if last.code == 0x8F:
+                succs += [t for t in _leaps(last) if 0 <= t < body_len and t not in succs]
         # A final If can jump back and still exit on its false edge.
         falls_out = last.end == body_len and last.code not in (0x00, 0x3E, 0x2A, 0x99)
         blk = {"offset": b_off, "actions": b_acts, "succs": succs, "is_back_target": False,
@@ -283,8 +324,8 @@ def _simulate_fast_mode(cfg, body_len):
                 # Return pops 1 if present (or returns undef at depth 0)
                 sp = max(0, sp - 1)
                 consts = consts[:sp]
-            elif c == 0x55:
-                return None  # Enumerate2 requires dynamic stack
+            elif c in STACK_OPS:
+                return None
             elif c in (0x3D, 0x52, 0x40, 0x53, 0x42, 0x43):
                 # Variable pop count determined by top (after name/obj if applicable)
                 if c in (0x3D, 0x40, 0x52, 0x53):
@@ -328,9 +369,7 @@ def _simulate_fast_mode(cfg, body_len):
                     sp -= 2
                     sp += 2
                     consts.extend([c1, c0])
-                elif c in (0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x13, 0x21, 0x29,
-                           0x3F, 0x47, 0x48, 0x49, 0x54, 0x60, 0x61, 0x62, 0x63, 0x64,
-                           0x65, 0x66, 0x67, 0x68):
+                elif c in BINARY_OPS:
                     sp -= 2
                     consts = consts[:sp]
                     sp += 1
@@ -355,43 +394,90 @@ def _simulate_fast_mode(cfg, body_len):
     return (max_depth, in_depth)
 
 
+def _header(code):
+    """the operands of a call on top of its arguments (with the count itself), else None"""
+    return {0x3D: 2, 0x40: 2, 0x52: 3, 0x53: 3, 0x42: 1, 0x43: 1}.get(code)
+
+
+def _plan_runs(actions):
+    """A block cut into runs whose stack use is known: [(fixed, first, behind the last, operands taken from before it, deepest, left at
+    its end)].
+    fixed False: one action alone that goes through the stack (for..in's names, a call whose number of arguments is worked out)."""
+    runs = []
+    i = 0
+    while i < len(actions):
+        first, known, under, deepest = i, [], 0, 0
+
+        def take(n):
+            nonlocal under
+            if len(known) < n:
+                under += n - len(known)
+                known[:0] = [None] * (n - len(known))
+            got = known[len(known) - n:]
+            del known[len(known) - n:]
+            return got
+
+        while i < len(actions):
+            a = actions[i]
+            c = a.code
+            header = _header(c)
+            if c in STACK_OPS or len(known) + len(a.parsed.get("values", ())) >= MAX_FAST_DEPTH:
+                break
+            if header is not None:
+                count = known[-header] if len(known) >= header else None
+                if not isinstance(count, int) or not 0 <= count <= (MAX_STATIC_INIT_ARGS if c in (0x42, 0x43) else MAX_STATIC_CALL_ARGS):
+                    break
+                take(header + count * (2 if c == 0x43 else 1))
+                known.append(None)
+            elif c == 0x96:
+                known.extend(_const_int_val(kind, val) for kind, val in a.parsed["values"])
+            elif c == 0x3E:
+                take(1)
+            elif c == 0x4C:
+                top = take(1)[0]
+                known.extend([top, top])
+            elif c == 0x4D:
+                known.extend(reversed(take(2)))
+            elif c == 0x87:
+                known.append(take(1)[0])
+            else:
+                pops, pushes, _ = _pop_delta_push_items(a, None)
+                take(pops)
+                known.extend([None] * pushes)
+            # (what is taken later from before the run lies under everything: counted in at the end)
+            deepest = max(deepest, len(known) - under)
+            i += 1
+        if i > first:
+            runs.append((True, first, i, under, deepest + under, len(known)))
+        if i < len(actions) and (i == first or actions[i].code in STACK_OPS or _header(actions[i].code) is not None):
+            runs.append((False, i, i + 1, 0, 0, 0))
+            i += 1
+    return runs
+
+
+def _why_interpreted(info):
+    """why a body is not compiled, for the report"""
+    if info["errs"]:
+        return "cannot be read"
+    other = {bytecode.name(a.code) for a in info["actions"] if a.code not in SUPPORTED_OPS}
+    if other:
+        return ", ".join(sorted(other))
+    if info["cfg"] is None:
+        return "a jump into an action"
+    return info.get("why", "takes operands that it did not push")
+
+
 def _check_dynamic_entry_ok(cfg):
-    """Reject entry-underflowing code fragments (such as test_native_calls_and_branch)."""
-    blocks = cfg["blocks"]
-    if not blocks:
+    """False: a piece of code that takes operands it did not push (test_native_calls_and_branch). Counted as the C takes them: the
+    older count forgot what lay under an array or an object that is made, and such bodies were interpreted (2027-01-01)."""
+    if not cfg["blocks"]:
         return True
-    sp = 0
-    for a in blocks[0]["actions"]:
-        c = a.code
-        if c == 0x96:
-            sp += len(a.parsed["values"])
-        elif c == 0x3E:
-            sp = max(0, sp - 1)
-        elif c in (0x3D, 0x40, 0x52, 0x53):
-            need = 3 if c in (0x52, 0x53) else 2
-            if sp < need:
-                return False
-            # Conservative minimum check; exact argc is checked at runtime
-            sp = max(0, sp - need) + 1
-        elif c in (0x42, 0x43):
-            if sp < 1:
-                return False
-            sp = 1
-        elif c == 0x55:
-            if sp < 1:
-                return False
-            return True
-        else:
-            info = _pop_delta_push_items(a, None)
-            if info in (None, "DYNAMIC"):
-                return True
-            pops, pushes, _ = info
-            if sp < pops:
-                return False
-            sp = sp - pops + pushes
-        if c in (0x99, 0x9D):
-            break
-    return True
+    actions = cfg["blocks"][0]["actions"]
+    runs = _plan_runs(actions)
+    fixed, _, _, under, _, left = runs[0]
+    if not fixed or under > 0:
+        return False
+    return len(runs) == 1 or left >= (_header(actions[runs[1][1]].code) or 1)
 
 
 def _push_offset(act):
@@ -431,8 +517,10 @@ def _const_int(tok):
 
 class _Emitter:
     def __init__(self, body_idx, abs_off, body_len, actions, cfg, is_fast, max_depth, in_depths,
-                 child_map, func_defs, shard_decls, pool_counter, hint_counter, split=False):
+                 child_map, func_defs, shard_decls, pool_counter, hint_counter, split=False, part=False):
         self.body_idx = body_idx
+        self.part = part  # of a Try: a branch out of it goes on in the body around it
+        self.tries = 0
         self.split = split
         self.abs_off = abs_off
         self.body_len = body_len
@@ -456,6 +544,12 @@ class _Emitter:
         self.checked_reg = -1
         self.max_reg = -1
         self.step_acc = 0
+
+    def _to_stack(self, sp_ref):
+        """the end of a run in a body without a fixed depth: what it leaves goes to the machine's stack"""
+        for k, d in enumerate(sp_ref[2]):
+            self.lines.append("Avm1_push(vm, %s);" % (d if d is not None else "s%d" % k))
+        sp_ref[:] = [0, [], []]
 
     def _hint(self):
         idx = self.hint_counter[0]
@@ -496,6 +590,12 @@ class _Emitter:
         tok = sp_ref[1].pop()
         deferred = sp_ref[2].pop()
         return (deferred if deferred is not None else "s%d" % slot, tok)
+
+    def _leave_block(self, sp_ref):
+        if self.is_fast:
+            self._flush_deferred(sp_ref)
+        else:
+            self._to_stack(sp_ref)
 
     def _flush_deferred(self, sp_ref):
         for k, d in enumerate(sp_ref[2]):
@@ -601,6 +701,10 @@ class _Emitter:
             return "Avm1_bitOp(%d, %s, %s)" % (code, a_expr, b_expr)
         if code == 0x54:
             return "Avm1_instanceOf(%s, %s)" % (a_expr, b_expr)
+        if code == 0x2B:
+            return "Avm1_castTo(%s, %s)" % (a_expr, b_expr)
+        if code == 0x3A:
+            return "Avm1_deleteMember(%s, %s)" % (a_expr, b_expr)
         raise ValueError(code)
 
     def _unary_expr(self, code, a_expr):
@@ -614,9 +718,15 @@ class _Emitter:
             return "any_num(any_to_num(%s) + 1)" % a_expr
         if code == 0x51:
             return "any_num(any_to_num(%s) - 1)" % a_expr
-        if code == 0x14:
+        if code == 0x18:
+            return "any_num(AS3_INT(any_to_num(%s)))" % a_expr
+        if code in (0x32, 0x36):
+            return "Avm1_codeOf(any_String(%s))" % a_expr
+        if code == 0x45:
+            return "Avm1_targetPath(%s)" % a_expr
+        if code in (0x14, 0x31):
             return "any_num(as3_strlen(any_String(%s)))" % a_expr
-        if code == 0x33:
+        if code in (0x33, 0x37):
             return "any_str(as3_fromCharCode(AS3_INT(any_to_num(%s)) & 65535))" % a_expr
         if code == 0x30:
             return "Avm1_random(%s)" % a_expr
@@ -668,6 +778,38 @@ class _Emitter:
                                 % ("" if self.split else "static ", c_idx))
         return c_idx
 
+    def _emit_try(self, a):
+        """ActionTry: its parts are compiled bodies, avm1.c Avm1_try runs them; then a branch that left one of them goes on here"""
+        parts = []
+        found = {name: self.child_map[(self.abs_off + at, length)] for name, at, length, _ in _try_parts(a)}
+        for name in TRY_PARTS:
+            parts.append("avm1_b_%d" % found[name] if name in found else "NULL")
+            if name in found:
+                self.shard_decls.append("%sbool avm1_b_%d(Avm1 *vm, Any *targetClip, As3Dict *baseScope, bool *returned);"
+                                        % ("" if self.split else "static ", found[name]))
+        var = a.parsed["catchVar"]
+        register = var if isinstance(var, int) else -1
+        if register >= 0:
+            self._reg_check(register)
+        dname = "avm1_td_%d_%d" % (self.body_idx, self.tries)
+        self.tries += 1
+        self.shard_decls.append("static const Avm1TryDef %s = {%s, %d, %s, {%s}, {0, 0, 0}, {0, 0, 0}};" % (
+            dname, "true" if a.parsed["flags"] & 1 else "false", register, "NULL" if register >= 0 else cstr(var), ", ".join(parts)))
+        self.lines += ["{ bool _tr = false;", "  if (!Avm1_try(vm, &%s, targetClip, &_tr)) { return false; }" % dname,
+                       "  if (_tr) { *returned = true; return true; } }"]
+        self._gone_check()
+        leaps = _leaps(a)
+        for t in leaps:
+            if 0 <= t < self.body_len:
+                self.lines += ["if (vm->leap == %du) {" % (self.abs_off + t + 1), "\tvm->leap = 0;", "\tgoto L_%d;" % t, "}"]
+        if any(not 0 <= t < self.body_len for t in leaps):
+            self.lines += ["if (vm->leap != 0) {", "\t*returned = false;", "\treturn true;", "}"]
+
+    def _leave_body(self, t, tab):
+        """a branch to a place outside the body"""
+        if self.part and t != self.body_len:
+            self.lines.append("%svm->leap = %du;" % (tab, self.abs_off + t + 1))
+
     def _with_lines(self, c_idx, obj_expr):
         return [
             "{ Any _w = %s;" % obj_expr,
@@ -680,7 +822,7 @@ class _Emitter:
             "  } }",
         ]
 
-    def _emit_fast_block(self, blk):
+    def _emit_block_head(self, blk):
         b_off = blk["offset"]
         self.checked_reg = -1
         self.lines.append("L_%d:;" % b_off)
@@ -688,10 +830,14 @@ class _Emitter:
             self.lines.append("if (vm->steps > AVM1_MAX_STEPS) {")
             self.lines.append("\treturn false;")
             self.lines.append("}")
-        sp = self.in_depths[b_off]
+
+    def _emit_fast_block(self, blk):
+        self._emit_block_head(blk)
+        self._emit_run(blk["actions"], blk["act_pools"], self.in_depths[blk["offset"]], blk["falls_out"])
+
+    def _emit_run(self, actions, pools, sp, falls_out):
+        """actions one after the other, their operands in the C variables s0, s1...; sp: how many of them hold something at the start"""
         sp_ref = [sp, [None] * sp, [None] * sp]
-        actions = blk["actions"]
-        pools = blk["act_pools"]
         ai = 0
         while ai < len(actions):
             a = actions[ai]
@@ -703,11 +849,12 @@ class _Emitter:
                 t = nxt.end + nxt.parsed["offset"]
                 self.step_acc += 2
                 self._flush_steps()
-                self._flush_deferred(sp_ref)
+                self._leave_block(sp_ref)
                 self.lines.append("if (!any_to_bool(%s)) {" % cond_expr)
                 if 0 <= t < self.body_len:
                     self.lines.append("\tgoto L_%d;" % t)
                 else:
+                    self._leave_body(t, "\t")
                     for k in range(sp_ref[0]):
                         self.lines.append("\tAvm1_push(vm, s%d);" % k)
                     self.lines.append("\tgoto L_exit_fall;")
@@ -796,16 +943,14 @@ class _Emitter:
                 i_expr, _ = self._pop_fast_expr(sp_ref)
                 t_expr, _ = self._pop_fast_expr(sp_ref)
                 self.lines.append("Avm1_storeProperty(vm, *targetClip, %s, %s, %s);" % (t_expr, i_expr, v_expr))
-            elif c in (0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x13, 0x21, 0x29,
-                       0x3F, 0x47, 0x48, 0x49, 0x54, 0x60, 0x61, 0x62, 0x63, 0x64,
-                       0x65, 0x66, 0x67, 0x68):
+            elif c in BINARY_OPS:
                 b_expr, _ = self._pop_fast_expr(sp_ref)
                 a_expr, _ = self._pop_fast_expr(sp_ref)
                 self._push_fast(self._bin_expr(c, a_expr, b_expr), sp_ref)
-            elif c in (0x12, 0x14, 0x30, 0x33, 0x44, 0x4A, 0x4B, 0x50, 0x51):
+            elif c in UNARY_OPS:
                 a_expr, _ = self._pop_fast_expr(sp_ref)
                 self._push_fast(self._unary_expr(c, a_expr), sp_ref)
-            elif c == 0x15:
+            elif c in (0x15, 0x35):
                 cnt, _ = self._pop_fast_expr(sp_ref)
                 idx, _ = self._pop_fast_expr(sp_ref)
                 s_e, _ = self._pop_fast_expr(sp_ref)
@@ -897,6 +1042,13 @@ class _Emitter:
                 push_e = self._emit_define_func(a)
                 if push_e is not None:
                     self._push_fast(push_e, sp_ref)
+            elif c == 0x8F:
+                self._flush_steps(guard=True)
+                if _leaps(a):
+                    self._leave_block(sp_ref)
+                else:
+                    self._flush_deferred(sp_ref)
+                self._emit_try(a)
             elif c == 0x94:
                 obj_expr, _ = self._pop_fast_expr(sp_ref)
                 self._flush_steps(guard=True)
@@ -905,6 +1057,29 @@ class _Emitter:
                 self._flush_steps(guard=True)
                 self._flush_deferred(sp_ref)
                 self.lines.append("Avm1_stepFrame(vm, *targetClip, %d);" % (1 if c == 0x04 else -1))
+                self._gone_check()
+            elif c == 0x09:
+                self.lines.append("Avm1_stopSounds(vm);")
+            elif c in (0x08, 0x8A):
+                pass  # (ToggleQuality, WaitForFrame: one quality here, and every frame is loaded)
+            elif c == 0x8D:
+                self._pop_fast_expr(sp_ref)
+            elif c == 0x28:
+                self.lines.append("Avm1_stopDrag(*targetClip);")
+            elif c == 0x24:
+                d_expr, _ = self._pop_fast_expr(sp_ref)
+                n_expr, _ = self._pop_fast_expr(sp_ref)
+                s_expr, _ = self._pop_fast_expr(sp_ref)
+                self.lines.append("Avm1_cloneSprite(vm, *targetClip, %s, %s, %s);" % (s_expr, n_expr, d_expr))
+            elif c == 0x69:
+                super_expr, _ = self._pop_fast_expr(sp_ref)
+                sub_expr, _ = self._pop_fast_expr(sp_ref)
+                self.lines.append("Avm1_extends(vm, %s, %s);" % (sub_expr, super_expr))
+            elif c == 0x9E:
+                f_expr, _ = self._pop_fast_expr(sp_ref)
+                self._flush_steps(guard=True)
+                self._flush_deferred(sp_ref)
+                self.lines.append("Avm1_callFrame(vm, *targetClip, %s);" % f_expr)
                 self._gone_check()
             elif c in (0x06, 0x07):
                 self.lines.append("Avm1_setPlaying(*targetClip, %s);" % ("true" if c == 0x06 else "false"))
@@ -948,10 +1123,11 @@ class _Emitter:
             elif c == 0x99:
                 t = a.end + a.parsed["offset"]
                 self._flush_steps()
-                self._flush_deferred(sp_ref)
+                self._leave_block(sp_ref)
                 if 0 <= t < self.body_len:
                     self.lines.append("goto L_%d;" % t)
                 else:
+                    self._leave_body(t, "")
                     for k in range(sp_ref[0]):
                         self.lines.append("Avm1_push(vm, s%d);" % k)
                     self.lines.append("goto L_exit_fall;")
@@ -960,11 +1136,12 @@ class _Emitter:
                 cond_expr, _ = self._pop_fast_expr(sp_ref)
                 t = a.end + a.parsed["offset"]
                 self._flush_steps()
-                self._flush_deferred(sp_ref)
+                self._leave_block(sp_ref)
                 self.lines.append("if (any_to_bool(%s)) {" % cond_expr)
                 if 0 <= t < self.body_len:
                     self.lines.append("\tgoto L_%d;" % t)
                 else:
+                    self._leave_body(t, "\t")
                     for k in range(sp_ref[0]):
                         self.lines.append("\tAvm1_push(vm, s%d);" % k)
                     self.lines.append("\tgoto L_exit_fall;")
@@ -973,193 +1150,88 @@ class _Emitter:
             else:
                 raise ValueError("Unsupported opcode 0x%02X" % c)
         # Normal block fallthrough: materialize any deferred slots before next label or exit
-        last = actions[-1]
-        if blk["falls_out"]:
+        if falls_out:
             self._flush_steps()
             self._flush_deferred(sp_ref)
             for k in range(sp_ref[0]):
                 self.lines.append("Avm1_push(vm, s%d);" % k)
             self.lines.append("*returned = false;")
             self.lines.append("return true;")
+        elif not self.is_fast:
+            self._flush_steps()
+            if actions[-1].code not in (0x00, 0x3E, 0x2A):
+                self._to_stack(sp_ref)
         elif self.step_acc > 0 or any(sp_ref[2]):
             self._flush_steps()
             self._flush_deferred(sp_ref)
 
-    def _emit_dyn_block(self, blk):
-        b_off = blk["offset"]
-        self.checked_reg = -1
-        self.lines.append("L_%d:;" % b_off)
-        if blk["is_back_target"]:
-            self.lines.append("if (vm->steps > AVM1_MAX_STEPS) {")
+    def _emit_stack_action(self, a, pool):
+        """an action whose operands cannot be counted before it runs: they go through the machine's own stack"""
+        c = a.code
+        self.step_acc += 1
+        if c == 0x55:
+            self.lines.append("Avm1_enumerate2(vm, Avm1_takeOperand(vm));")
+        elif c == 0x46:
+            self.lines.append("Avm1_enumerate2(vm, Avm1_loadVariable(vm, Avm1_takeOperand(vm)));")
+        elif c == 0x27:
+            self.lines.append("Avm1_startDrag(vm, *targetClip);")
+        elif c == 0x2C:
+            self.lines.append("Avm1_implements(vm);")
+        elif c == 0x3D:
+            self._flush_steps(guard=True)
+            self.lines.append("if (!Avm1_callFunction(vm)) {")
             self.lines.append("\treturn false;")
             self.lines.append("}")
-        actions = blk["actions"]
-        pools = blk["act_pools"]
-        for a, pool in zip(actions, pools):
-            c = a.code
-            self.step_acc += 1
-            if c == 0x96:
-                ioffs = _push_offset(a)
-                for (kind, val), roff in zip(a.parsed["values"], ioffs):
-                    expr, _, _ = self._emit_push_value(kind, val, self.abs_off + roff, pool)
-                    self.lines.append("Avm1_push(vm, %s);" % expr)
-            elif c == 0x00:
-                self._flush_steps()
-                self.lines.append("*returned = true;")
-                self.lines.append("return true;")
-            elif c == 0x3E:
-                self._flush_steps()
-                self.lines.append("AS3_STORE_WB_ANY(vm->returnValue, Avm1_takeOperand(vm));")
-                self.lines.append("*returned = true;")
-                self.lines.append("return true;")
-            elif c == 0x2A:
-                self._flush_steps()
-                self.lines.append("as3_throw(Avm1_takeOperand(vm));")
-                self.lines.append("return true;")
-            elif c == 0x17:
-                self.lines.append("Avm1_takeOperand(vm);")
-            elif c == 0x4C:
-                self.lines.append("Avm1_push(vm, Avm1_top(vm));")
-            elif c == 0x4D:
-                self.lines.append("{ Any _a = Avm1_takeOperand(vm), _b = Avm1_takeOperand(vm); Avm1_push(vm, _a); Avm1_push(vm, _b); }")
-            elif c == 0x87:
-                reg = a.parsed["register"]
-                self._reg_check(reg)
-                self.lines.append("AS3_STORE_WB_ANY(regs[%d], Avm1_top(vm));" % reg)
-            elif c == 0x88:
-                self._emit_const_pool(a)
-            elif c == 0x1C:
-                self.lines.append("Avm1_push(vm, Avm1_loadVariable(vm, Avm1_takeOperand(vm)));")
-            elif c == 0x1D:
-                self.lines.append("{ Any _v = Avm1_takeOperand(vm), _k = Avm1_takeOperand(vm); Avm1_storeVariable(vm, _k, _v); }")
-            elif c == 0x4E:
-                self.lines.append("{ Any _k = Avm1_takeOperand(vm), _o = Avm1_takeOperand(vm); Avm1_push(vm, Avm1_loadMember(_o, _k)); }")
-            elif c == 0x4F:
-                self.lines.append("{ Any _v = Avm1_takeOperand(vm), _k = Avm1_takeOperand(vm), _o = Avm1_takeOperand(vm); Avm1_storeMember(_o, _k, _v); }")
-            elif c == 0x22:
-                self.lines.append("{ Any _i = Avm1_takeOperand(vm), _t = Avm1_takeOperand(vm); Avm1_push(vm, Avm1_loadProperty(vm, *targetClip, _t, _i)); }")
-            elif c == 0x23:
-                self.lines.append("{ Any _v = Avm1_takeOperand(vm), _i = Avm1_takeOperand(vm), _t = Avm1_takeOperand(vm); Avm1_storeProperty(vm, *targetClip, _t, _i, _v); }")
-            elif c in (0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x13, 0x21, 0x29,
-                       0x3F, 0x47, 0x48, 0x49, 0x54, 0x60, 0x61, 0x62, 0x63, 0x64,
-                       0x65, 0x66, 0x67, 0x68):
-                self.lines.append("{ Any _b = Avm1_takeOperand(vm), _a = Avm1_takeOperand(vm); Avm1_push(vm, %s); }"
-                                  % self._bin_expr(c, "_a", "_b"))
-            elif c in (0x12, 0x14, 0x30, 0x33, 0x44, 0x4A, 0x4B, 0x50, 0x51):
-                self.lines.append("{ Any _a = Avm1_takeOperand(vm); Avm1_push(vm, %s); }"
-                                  % self._unary_expr(c, "_a"))
-            elif c == 0x15:
-                self.lines.append("{ Any _c = Avm1_takeOperand(vm), _i = Avm1_takeOperand(vm), _s = Avm1_takeOperand(vm); "
-                                  "Avm1_push(vm, Avm1_extract(_s, _i, _c)); }")
-            elif c == 0x34:
-                self.lines.append("Avm1_push(vm, any_num(as3_getTimerPolled(vm->steps)));")
-            elif c == 0x3B:
-                self.lines.append("Avm1_push(vm, Avm1_delete2(vm, Avm1_nameOf(Avm1_takeOperand(vm))));")
-            elif c == 0x3C:
-                self.lines.append("{ Any _v = Avm1_takeOperand(vm), _k = Avm1_takeOperand(vm); Avm1_defineLocal(vm, Avm1_nameOf(_k), _v); }")
-            elif c == 0x41:
-                self.lines.append("Avm1_defineLocal2(vm, Avm1_nameOf(Avm1_takeOperand(vm)));")
-            elif c == 0x55:
-                self.lines.append("Avm1_enumerate2(vm, Avm1_takeOperand(vm));")
-            elif c == 0x3D:
-                self._flush_steps(guard=True)
-                self.lines.append("if (!Avm1_callFunction(vm)) {")
-                self.lines.append("\treturn false;")
-                self.lines.append("}")
-                self._gone_check()
-            elif c == 0x52:
-                self._flush_steps(guard=True)
-                self.lines.append("if (!Avm1_callMethod(vm)) {")
-                self.lines.append("\treturn false;")
-                self.lines.append("}")
-                self._gone_check()
-            elif c in (0x40, 0x53):
-                self._flush_steps(guard=True)
-                recv = "Avm1_takeOperand(vm)" if c == 0x53 else "ANY_UNDEF"
-                call = ("Avm1_newMethodArgs(vm, _r, _m, _n, _a, &_o)" if c == 0x53
-                        else "Avm1_newObjectArgs(vm, Avm1_nameOf(_m), _n, _a, &_o)")
-                self.lines.append("{ Any _m = Avm1_takeOperand(vm), _r = %s; int _n = (int)any_to_num(Avm1_takeOperand(vm)); "
-                                  "if (_n < 0 || (uint32_t)_n > vm->stack->length - vm->stackBase) { return false; } "
-                                  "Any _sm[8], *_a = _n > 8 ? as3_alloc(sizeof(Any) * (size_t)_n) : _n ? _sm : NULL; "
-                                  "for (int _i = 0; _i < _n; _i++) { _a[_i] = Avm1_takeOperand(vm); } "
-                                  "Any _o; if (!%s) { return false; } Avm1_push(vm, _o); }" % (recv, call))
-            elif c in (0x42, 0x43):
-                self.lines.append("{ int _n = (int)any_to_num(Avm1_takeOperand(vm)); int _want = %d * _n; "
-                                  "if (_n < 0 || (uint32_t)_want > vm->stack->length - vm->stackBase) { return false; } "
-                                  "Any _sm[16], *_a = _want > 16 ? as3_alloc(sizeof(Any) * (size_t)_want) : _want ? _sm : NULL; "
-                                  "for (int _i = 0; _i < _want; _i++) { _a[_i] = Avm1_takeOperand(vm); } "
-                                  "Avm1_push(vm, %s); }"
-                                  % (2 if c == 0x43 else 1, "Avm1_initObject(vm, _n, _a)" if c == 0x43 else "Avm1_initArray(_n, _a)"))
-            elif c in (0x9B, 0x8E):
-                self._flush_steps()
-                push_e = self._emit_define_func(a)
-                if push_e is not None:
-                    self.lines.append("Avm1_push(vm, %s);" % push_e)
-            elif c == 0x94:
-                self.lines.append("{ Any _wo = Avm1_takeOperand(vm);")
-                self._flush_steps(guard=True)
-                self.lines.extend("  " + x for x in self._with_lines(self._emit_with(a), "_wo"))
-                self.lines.append("}")
-            elif c in (0x04, 0x05):
-                self._flush_steps(guard=True)
-                self.lines.append("Avm1_stepFrame(vm, *targetClip, %d);" % (1 if c == 0x04 else -1))
-                self._gone_check()
-            elif c in (0x06, 0x07):
-                self.lines.append("Avm1_setPlaying(*targetClip, %s);" % ("true" if c == 0x06 else "false"))
-            elif c == 0x81:
-                self._flush_steps(guard=True)
-                self.lines.append("Avm1_gotoFrame(vm, *targetClip, %d, false);" % (1 + a.parsed["frame"]))
-                self._gone_check()
-            elif c == 0x8C:
-                self._flush_steps(guard=True)
-                self.lines.append("Avm1_gotoLabel(vm, *targetClip, %s);" % cstr(a.parsed["label"]))
-                self._gone_check()
-            elif c == 0x9F:
-                self._flush_steps(guard=True)
-                play = "true" if a.parsed["setPlaying"] else "false"
-                bias = a.parsed["frame"] or 0
-                self.lines.append("Avm1_gotoFrame2(vm, *targetClip, Avm1_takeOperand(vm), %s, %d);" % (play, bias))
-                self._gone_check()
-            elif c == 0x8B:
-                self.lines.append("Avm1_setTarget(vm, targetClip, baseScope, any_str(%s));" % cstr(a.parsed["target"]))
-            elif c == 0x20:
-                self.lines.append("Avm1_setTarget(vm, targetClip, baseScope, Avm1_takeOperand(vm));")
-            elif c == 0x25:
-                self.lines.append("Avm1_removeSprite(vm, *targetClip, Avm1_takeOperand(vm));")
-            elif c == 0x26:
-                # (any_String): not the SWF 6 macro, as above
-                self.lines.append("as3_trace((any_String)(Avm1_takeOperand(vm)));")
-            elif c == 0x83:
-                self.lines.append("Avm1_getURL(vm, %s, %s);" % (cstr(a.parsed["url"]), cstr(a.parsed["target"])))
-            elif c == 0x9A:
-                self.lines.append("{ Any _t = Avm1_takeOperand(vm), _u = Avm1_takeOperand(vm); Avm1_getURL2(vm, _u, _t, %d); }" % a.parsed.get("flags", 0))
-            elif c == 0x99:
-                t = a.end + a.parsed["offset"]
-                self._flush_steps()
-                if 0 <= t < self.body_len:
-                    self.lines.append("goto L_%d;" % t)
-                else:
-                    self.lines.append("goto L_exit_fall;")
-                    self.used_exit_fall = True
-            elif c == 0x9D:
-                t = a.end + a.parsed["offset"]
-                self._flush_steps()
-                self.lines.append("if (any_to_bool(Avm1_takeOperand(vm))) {")
-                if 0 <= t < self.body_len:
-                    self.lines.append("\tgoto L_%d;" % t)
-                else:
-                    self.lines.append("\tgoto L_exit_fall;")
-                    self.used_exit_fall = True
-                self.lines.append("}")
-            else:
-                raise ValueError("Unsupported opcode 0x%02X" % c)
-        last = actions[-1]
-        if blk["falls_out"]:
+            self._gone_check()
+        elif c == 0x52:
+            self._flush_steps(guard=True)
+            self.lines.append("if (!Avm1_callMethod(vm)) {")
+            self.lines.append("\treturn false;")
+            self.lines.append("}")
+            self._gone_check()
+        elif c in (0x40, 0x53):
+            self._flush_steps(guard=True)
+            recv = "Avm1_takeOperand(vm)" if c == 0x53 else "ANY_UNDEF"
+            call = ("Avm1_newMethodArgs(vm, _r, _m, _n, _a, &_o)" if c == 0x53
+                    else "Avm1_newObjectArgs(vm, Avm1_nameOf(_m), _n, _a, &_o)")
+            self.lines.append("{ Any _m = Avm1_takeOperand(vm), _r = %s; int _n = (int)any_to_num(Avm1_takeOperand(vm)); "
+                              "if (_n < 0 || (uint32_t)_n > vm->stack->length - vm->stackBase) { return false; } "
+                              "Any _sm[8], *_a = _n > 8 ? as3_alloc(sizeof(Any) * (size_t)_n) : _n ? _sm : NULL; "
+                              "for (int _i = 0; _i < _n; _i++) { _a[_i] = Avm1_takeOperand(vm); } "
+                              "Any _o; if (!%s) { return false; } Avm1_push(vm, _o); }" % (recv, call))
+        elif c in (0x42, 0x43):
+            self.lines.append("{ int _n = (int)any_to_num(Avm1_takeOperand(vm)); int _want = %d * _n; "
+                              "if (_n < 0 || (uint32_t)_want > vm->stack->length - vm->stackBase) { return false; } "
+                              "Any _sm[16], *_a = _want > 16 ? as3_alloc(sizeof(Any) * (size_t)_want) : _want ? _sm : NULL; "
+                              "for (int _i = 0; _i < _want; _i++) { _a[_i] = Avm1_takeOperand(vm); } "
+                              "Avm1_push(vm, %s); }"
+                              % (2 if c == 0x43 else 1, "Avm1_initObject(vm, _n, _a)" if c == 0x43 else "Avm1_initArray(_n, _a)"))
+        elif c == 0x96:
+            for (kind, val), roff in zip(a.parsed["values"], _push_offset(a)):
+                expr, _, _ = self._emit_push_value(kind, val, self.abs_off + roff, pool)
+                self.lines.append("Avm1_push(vm, %s);" % expr)
+        else:
+            raise ValueError("Unsupported opcode 0x%02X" % c)
+
+    def _emit_mixed_block(self, blk):
+        """A block of a body whose stack has no fixed depth where blocks meet (for..in gives as many names as there are). Inside
+        a block the depth is known: what a run of actions takes from before it is taken first, what it leaves is pushed at its end,
+        and between them it is the C of a fixed body. Every operand went through the stack before: half of a frame of Monster
+        Evolution's battle, whose hit tests are for..in loops (Azahar, 2027-01-01)."""
+        self._emit_block_head(blk)
+        runs = _plan_runs(blk["actions"])
+        for fixed, i, j, under, _, _ in runs:
+            if not fixed:
+                self._emit_stack_action(blk["actions"][i], blk["act_pools"][i])
+                continue
+            for k in reversed(range(under)):
+                self.lines.append("s%d = Avm1_takeOperand(vm);" % k)
+            self._emit_run(blk["actions"][i:j], blk["act_pools"][i:j], under, blk["falls_out"] and j == len(blk["actions"]))
+        if not runs[-1][0]:
             self._flush_steps()
-            self.lines.append("*returned = false;")
-            self.lines.append("return true;")
-        elif self.step_acc > 0:
-            self._flush_steps()
+            if blk["falls_out"]:
+                self.lines.append("*returned = false;")
+                self.lines.append("return true;")
 
     def _gone_check(self):
         """After a call, a goto or a removal: once the running block's clip is removed, Flash runs none of
@@ -1178,7 +1250,7 @@ class _Emitter:
             if self.is_fast:
                 self._emit_fast_block(blk)
             else:
-                self._emit_dyn_block(blk)
+                self._emit_mixed_block(blk)
         used_labels = set()
         for line in self.lines:
             m = re.match(r"^\t*goto L_(\d+);$", line)
@@ -1199,7 +1271,7 @@ class _Emitter:
                 out.append("\tif ((unsigned)%d >= (unsigned)rc) {" % self.max_reg)
                 out.append("\t\treturn false;")
                 out.append("\t}")
-        if self.is_fast and self.max_depth > 0:
+        if self.max_depth > 0:
             body_text = "\n".join(kept_lines)
             used_slots = {int(s) for s in re.findall(r'(?:^|[^\w"])s(\d+)\b', body_text)}
             slots = ", ".join("s%d = ANY_UNDEF" % k for k in range(self.max_depth) if k in used_slots)
@@ -1213,12 +1285,8 @@ class _Emitter:
             out.append("\t" + line)
         if self.used_exit_fall:
             out.append("L_exit_fall:;")
-            if self.is_fast:
-                out.append("\t*returned = false;")
-                out.append("\treturn true;")
-            else:
-                out.append("\t*returned = false;")
-                out.append("\treturn true;")
+            out.append("\t*returned = false;")
+            out.append("\treturn true;")
         out.append("}")
         return out
 
@@ -1231,6 +1299,7 @@ def _collect_bodies(unique, stream):
         discovered.append((block_off, len(u), None, None))  # top-level block
         block_off += len(u)
     all_bodies = {}  # (abs_off, length) -> dict
+    parts = set()  # of a Try
     queue = list(discovered)
     while queue:
         abs_off, blen, init_pool, fn_meta = queue.pop(0)
@@ -1268,6 +1337,11 @@ def _collect_bodies(unique, stream):
                     if p_pool is _MIXED:
                         p_pool = None
                     queue.append((c_off, c_len, p_pool, None))
+            elif a.code == 0x8F and "try" in a.parsed:
+                p_pool = act_pools.get(a.offset, _MIXED)
+                for _, at, length, _ in _try_parts(a):
+                    parts.add((abs_off + at, length))
+                    queue.append((abs_off + at, length, None if p_pool is _MIXED else p_pool, None))
         no_local_scope = False
         no_arguments = False
         if cfg is not None and fn_meta is not None:
@@ -1284,6 +1358,8 @@ def _collect_bodies(unique, stream):
             "no_arguments": no_arguments,
             "errs": bool(errs),
         }
+    for key, b in all_bodies.items():
+        b["part"] = key in parts
     return sorted(all_bodies.values(), key=lambda b: (b["offset"], b["length"]))
 
 
@@ -1306,14 +1382,15 @@ def compile_whole_bodies(unique, stream, array, seq_compiler, split=0):
             fast_cnt += 1
             compiled.append(info)
         elif _check_dynamic_entry_ok(cfg):
-            info["mode"] = "dyn"
-            info["max_depth"], info["in_depths"] = 0, {}
+            info["mode"] = "mixed"
+            info["max_depth"] = max(run[4] for blk in cfg["blocks"] for run in _plan_runs(blk["actions"]))
+            info["in_depths"] = {}
             dyn_cnt += 1
             compiled.append(info)
         else:
             fallback.append(info)
 
-    # a With runs its body through its compiled body: keep only bodies whose With bodies are compiled too
+    # a With and a Try run their bodies through compiled bodies: keep only those whose own are compiled too
     changed = True
     while changed:
         changed = False
@@ -1328,9 +1405,13 @@ def compile_whole_bodies(unique, stream, array, seq_compiler, split=0):
                     if w_len > 0 and (w_off, w_len) not in compiled_keys:
                         ok = False
                         break
+                elif a.code == 0x8F and any((b["offset"] + at, length) not in compiled_keys for _, at, length, _ in _try_parts(a)):
+                    ok = False
+                    break
             if ok:
                 keep.append(b)
             else:
+                b["why"] = "a With or a Try whose body is not compiled"
                 fallback.append(b)
                 changed = True
         compiled = keep
@@ -1343,7 +1424,7 @@ def compile_whole_bodies(unique, stream, array, seq_compiler, split=0):
         func_defs = []
         em = _Emitter(i, b["offset"], b["length"], b["actions"], b["cfg"], b["mode"] == "fast",
                       b["max_depth"], b["in_depths"], body_idx_map, func_defs, shard_decls, pool_counter, hint_counter,
-                      split=split > 0)
+                      split=split > 0, part=b["part"])
         fn_name = "avm1_b_%d" % i
         fn_lines = em.emit(fn_name, "" if split > 0 else "static")
         body_funcs.append((i, fn_name, shard_decls, func_defs, fn_lines))
@@ -1413,6 +1494,8 @@ def compile_whole_bodies(unique, stream, array, seq_compiler, split=0):
     hints_expr = "avm1_hints" if hint_count > 0 else "NULL"
     out.append("const Avm1Program avm1_program = {avm1_source, %s, %s, %d, %s, %d, %s, %d};" % (
         sites_expr, seqs_expr, len(stream), bodies_expr, len(compiled), hints_expr, hint_count))
-    print("AS2C: %d AOT bodies (%d fast, %d dynamic), %d fallback, %d sequences (%d covered)" % (
+    print("AS2C: %d AOT bodies (%d of a fixed depth, %d with the stack between their blocks), %d fallback, %d sequences (%d covered)" % (
         len(compiled), fast_cnt, dyn_cnt, len(fallback), num_seqs, covered))
+    for why, n in Counter(map(_why_interpreted, fallback)).most_common():
+        print("AS2C: %d interpreted: %s" % (n, why))
     return (out, shards)

@@ -2233,7 +2233,7 @@ static bool call_super(Avm1 *vm, Any super, const char *name, int argc, const An
 	return call_value(vm, fn, thisArg, argc, args, out);
 }
 
-static bool run_to(Avm1 *vm, uint32_t stop, bool *returned);
+static bool run_to(Avm1 *vm, uint32_t stop, bool part, bool *returned);
 /* run what vm->code is (a compiled body, or its actions) as a script of its own: an error that nobody catches ends it and is told, and
    the player goes on, as in Flash (@avm1_uncaught). The caller puts its own frame back */
 static bool run_guarded(Avm1 *vm, const Avm1Body *body, bool *returned)
@@ -2251,7 +2251,7 @@ static bool run_guarded(Avm1 *vm, const Avm1Body *body, bool *returned)
 			Any targetClip = base_clip(vm);
 			ok = body->fn(vm, &targetClip, vm->scope, returned);
 		} else {
-			ok = run_to(vm, vm->length, returned);
+			ok = run_to(vm, vm->length, false, returned);
 		}
 		as3_try_leave();
 		return ok;
@@ -3807,6 +3807,198 @@ const char *Avm1_nameOf(Any v)
 	return name_of(v);
 }
 
+static bool run_to(Avm1 *vm, uint32_t stop, bool part, bool *returned);
+
+static bool try_part(Avm1 *vm, const Avm1TryDef *def, int k, Any *targetClip, bool *returned)
+{
+	*returned = false;
+	if (def->part[k] != NULL) {
+		return def->part[k](vm, targetClip, vm->scope, returned);
+	}
+	if (def->start[k] == def->stop[k]) {
+		return true;
+	}
+	vm->at = def->start[k];
+	return run_to(vm, def->stop[k], true, returned);
+}
+
+/* what the machine was at a Try, for after an error from deeper calls */
+typedef struct TryState {
+	uint32_t base, stack, length;
+	Any *registers;
+	int registerCount, depth;
+	As3Dict *scope;
+	Any self;
+	As3List *pool;
+	const unsigned char *code;
+} TryState;
+
+static void try_restore(Avm1 *vm, const TryState *s)
+{
+	vm->stackBase = s->base;
+	if (vm->stack->length > s->stack) {
+		List_setLength(vm->stack, s->stack, ANY_UNDEF);
+	}
+	AS3_STORE_WB(Any *, vm->registers, s->registers);
+	vm->registerCount = s->registerCount;
+	AS3_STORE_WB(As3Dict *, vm->scope, s->scope);
+	AS3_STORE_WB_ANY(vm->thisArg, s->self);
+	AS3_STORE_WB(As3List *, vm->constantPool, s->pool);
+	vm->code = s->code;
+	vm->length = s->length;
+	vm->depth = s->depth;
+	vm->leap = 0;
+}
+
+/* avm1.h. An error of the catch part, and one that nothing here catches, go on after the finally part */
+bool Avm1_try(Avm1 *vm, const Avm1TryDef *def, Any *targetClip, bool *returned)
+{
+	const TryState was = {vm->stackBase, vm->stack->length, vm->length, vm->registers, vm->registerCount, vm->depth, vm->scope, vm->thisArg,
+		vm->constantPool, vm->code};
+	volatile bool failed = false;
+	bool ok = true, inside = false;
+	Any error = ANY_UNDEF;
+	As3Try t;
+	vm->leap = 0;
+	as3_try_enter(&t);
+	if (setjmp(t.jb) == 0) {
+		ok = try_part(vm, def, 0, targetClip, &inside);
+		as3_try_leave();
+	} else {
+		try_restore(vm, &was);
+		failed = true;
+		error = t.error;
+	}
+	if (failed && def->catches) {
+		if (def->catchRegister >= 0) {
+			if (def->catchRegister < vm->registerCount) {
+				AS3_STORE_WB_ANY(vm->registers[def->catchRegister], error);
+			}
+		} else {
+			var_set(vm, def->catchName, error);
+		}
+		as3_try_enter(&t);
+		if (setjmp(t.jb) == 0) {
+			ok = try_part(vm, def, 1, targetClip, &inside);
+			as3_try_leave();
+			failed = false;
+		} else {
+			try_restore(vm, &was);
+			failed = true;
+			ok = true;
+			inside = false;
+			error = t.error;
+		}
+	}
+	if (!ok) {
+		return false;
+	}
+	const uint32_t leap = vm->leap;
+	bool last = false;
+	vm->leap = 0;
+	if (!try_part(vm, def, 2, targetClip, &last)) {
+		return false;
+	}
+	if (vm->leap == 0) {
+		vm->leap = leap;
+	}
+	if (failed) {
+		as3_throw(error);
+	}
+	*returned = inside || last;
+	return true;
+}
+
+/* ---- one action each, as the interpreter and the compiled bodies have it ---- */
+
+Any Avm1_castTo(Any ctor, Any object)
+{
+	return Avm1_instanceOf(object, ctor).u.b ? object : ANY_NULL;
+}
+
+Any Avm1_deleteMember(Any object, Any name)
+{
+	const char *n = name_of(name);
+	return any_bool(is_dict(object) && n != NULL && Dict_has(object.u.p, n) && Dict_delete(object.u.p, n));
+}
+
+Any Avm1_codeOf(const char *s)
+{
+	const Number code = as3_str_charCodeAt(s, 0);
+	return any_num(code == code ? code : 0);
+}
+
+Any Avm1_targetPath(Any clip)
+{
+	return timeline_of(clip) != NULL ? any_str(target_path(clip)) : ANY_UNDEF;
+}
+
+void Avm1_stopSounds(Avm1 *vm)
+{
+	stop_all_sounds(vm);
+}
+
+void Avm1_extends(Avm1 *vm, Any sub, Any superClass)
+{
+	As3Dict *proto = Dict_new();
+	Any superProto = obj_get(superClass, "prototype");
+	Dict_set(proto, any_str(PROTO), superProto.tag == ANY_T_OBJ ? superProto : any_obj(vm->objectProto));
+	Dict_set(proto, any_str("__constructor__"), superClass);
+	if (sub.tag == ANY_T_OBJ) {
+		obj_set(sub, "prototype", any_obj(proto));
+	}
+}
+
+void Avm1_cloneSprite(Avm1 *vm, Any targetClip, Any source, Any name, Any depth)
+{
+	Any clip = target_of(vm, source, targetClip);
+	Any args[2] = {name, any_num(Avm1_as1Num(depth) + PLACED_DEPTH)};
+	if (is_dict(clip)) {
+		clip_duplicate(vm, clip, 2, args);
+	}
+}
+
+void Avm1_callFrame(Avm1 *vm, Any targetClip, Any which)
+{
+	Avm1Timeline *t = timeline_of(targetClip);
+	const int frame = t != NULL ? frame_of(t, which) : 0;
+	if (t != NULL && t->code != NULL && frame >= 1 && frame <= t->count) {
+		for (int32_t b = t->first[frame - 1]; b < t->first[frame]; b++) {
+			run_block(vm, targetClip, t->code[b], t->length[b]);
+		}
+	}
+}
+
+void Avm1_startDrag(Avm1 *vm, Any targetClip)
+{
+	Any clip = target_of(vm, pop(vm), targetClip);
+	const bool lock = any_to_bool(pop(vm)), in = any_to_num(pop(vm)) != 0;
+	Any box[4];
+	for (int i = 3; in && i >= 0; i--) {
+		box[i] = pop(vm);
+	}
+	drag_start(clip, lock, in ? box : NULL);
+}
+
+void Avm1_stopDrag(Any targetClip)
+{
+	drag_stop(targetClip);
+}
+
+void Avm1_implements(Avm1 *vm)
+{
+	Any ctor = pop(vm);
+	const int n = (int)Avm1_as1Num(pop(vm));
+	As3List *list = List_new();
+	for (int i = 0; i < n && i < 256; i++) {
+		List_push(list, pop(vm));
+	}
+	Any proto = obj_get(ctor, "prototype");
+	if (is_dict(proto)) {
+		Dict_set(proto.u.p, any_str("@interfaces"), any_obj(list));
+	}
+}
+
 /* runs this frame's code from vm->at to stop (or the block's end). *returned: a Return or End
    ended the frame. Used for the whole block and for the bodies of With and Try. */
 /* the clip of the running action block was removed: Flash runs none of the block's remaining actions
@@ -3816,8 +4008,10 @@ bool Avm1_blockGone(const Avm1 *vm)
 	return vm->blockClip != NULL && vm->depth == vm->blockDepth && Dict_gets(vm->blockClip, "@alive").tag == ANY_T_UNDEF;
 }
 
-static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
+/* part: of a Try; a branch out of it goes on in vm->leap */
+static bool run_to(Avm1 *vm, uint32_t stop, bool part, bool *returned)
 {
+	const uint32_t from = part ? vm->at : 0;
 	uint32_t removals = vm->removals;
 	As3Dict *baseScope = vm->scope;
 	Any targetClip = base_clip(vm);
@@ -3836,7 +4030,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			sites = program->sites + offset;
 		}
 	}
-	while (vm->at < stop && vm->at < vm->length) {
+	while (vm->at >= from && vm->at < stop && vm->at < vm->length) {
 		if (vm->removals != removals) {
 			removals = vm->removals;
 			if (Avm1_blockGone(vm)) {
@@ -3898,17 +4092,11 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			break;
 		}
 		case 0x27: { /* StartDrag: target, lock, constrained, then bottom, right, top, left */
-			Any clip = target_of(vm, pop(vm), targetClip);
-			bool lock = any_to_bool(pop(vm)), in = any_to_num(pop(vm)) != 0;
-			Any box[4];
-			for (int i = 3; in && i >= 0; i--) {
-				box[i] = pop(vm);
-			}
-			drag_start(clip, lock, in ? box : NULL);
+			Avm1_startDrag(vm, targetClip);
 			break;
 		}
 		case 0x28: /* EndDrag */
-			drag_stop(targetClip);
+			Avm1_stopDrag(targetClip);
 			break;
 		case 0x25: /* RemoveSprite */
 			Avm1_removeSprite(vm, targetClip, pop(vm));
@@ -4342,20 +4530,21 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			vm->at = bodyStart;
 			Any object = pop(vm);
 			if (object.tag == ANY_T_NULL || object.tag == ANY_T_UNDEF) {
-				vm->at = bodyEnd; /* Flash: with (null) runs nothing */
+				end = bodyEnd; /* Flash: with (null) runs nothing */
 				break;
 			}
 			As3Dict *saved = Avm1_withEnter(vm, object);
-			bool returned = false;
-			bool ok = run_to(vm, bodyEnd, &returned);
+			bool inside = false;
+			bool ok = run_to(vm, bodyEnd, false, &inside);
 			Avm1_withLeave(vm, saved);
 			if (!ok) {
 				return false;
 			}
-			if (returned) {
+			if (inside) {
+				*returned = true;
 				return true;
 			}
-			vm->at = bodyEnd;
+			end = bodyEnd; /* (the record's own end is before the body, which ran once more) */
 			break;
 		}
 		case 0x8F: { /* Try: flags, sizes, catch variable, then the three bodies */
@@ -4385,122 +4574,22 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 				vm->at = (uint32_t)(nul - (const char *)vm->code) + 1;
 				catchVar = any_str(name);
 			}
-			uint32_t tryStart = vm->at, catchStart = tryStart + trySize;
-			uint32_t finallyStart = catchStart + catchSize, after = finallyStart + finallySize;
+			const uint32_t body = vm->at, caught = body + trySize, last = caught + catchSize, after = last + finallySize;
 			if (after > vm->length) {
 				return false;
 			}
-			As3Try t;
-			bool ok = true, returned = false;
-			uint32_t tryBase = vm->stackBase, tryStackLen = vm->stack->length;
-			Any *tryRegs = vm->registers;
-			int tryRegCount = vm->registerCount;
-			As3Dict *tryScope = vm->scope;
-			Any tryThis = vm->thisArg;
-			As3List *tryPool = vm->constantPool;
-			const unsigned char *tryCode = vm->code;
-			uint32_t tryLength = vm->length;
-			int tryDepth = vm->depth;
-			/* the interpreter's state as it was at the Try, after a throw from deeper calls */
-#define AVM1_TRY_RESTORE() do { \
-				vm->stackBase = tryBase; \
-				if (vm->stack->length > tryStackLen) { \
-					List_setLength(vm->stack, tryStackLen, ANY_UNDEF); \
-				} \
-				AS3_STORE_WB(Any *, vm->registers, tryRegs); \
-				vm->registerCount = tryRegCount; \
-				AS3_STORE_WB(As3Dict *, vm->scope, tryScope); \
-				AS3_STORE_WB_ANY(vm->thisArg, tryThis); \
-				AS3_STORE_WB(As3List *, vm->constantPool, tryPool); \
-				vm->code = tryCode; \
-				vm->length = tryLength; \
-				vm->depth = tryDepth; \
-			} while (0)
-			as3_try_enter(&t);
-			if (setjmp(t.jb) == 0) {
-				vm->at = tryStart;
-				ok = run_to(vm, catchStart, &returned);
-				as3_try_leave();
-			} else {
-				AVM1_TRY_RESTORE();
-				/* the thrown value is t.error; the try has been taken off the stack */
-				if ((flags & 1) == 0) { /* no catch block: finally, then the error goes on */
-					if (finallySize > 0) {
-						bool fret = false;
-						vm->at = finallyStart;
-						if (!run_to(vm, after, &fret)) {
-							return false;
-						}
-					}
-					as3_throw(t.error);
-					return true; /* not reached */
-				}
-				Any e = t.error;
-				if (catchVar.tag == ANY_T_NUM) {
-					int reg = (int)Avm1_as1Num(catchVar);
-					if (reg >= 0 && reg < vm->registerCount) {
-						AS3_STORE_WB_ANY(vm->registers[reg], e);
-					}
-				} else {
-					var_set(vm, name_of(catchVar), e);
-				}
-				returned = false;
-				/* a throw inside catch must still run finally, then rethrow */
-				bool catchThrew = false;
-				Any catchError = ANY_UNDEF;
-				As3Try tc;
-				as3_try_enter(&tc);
-				if (setjmp(tc.jb) == 0) {
-					vm->at = catchStart;
-					ok = run_to(vm, finallyStart, &returned);
-					as3_try_leave();
-				} else {
-					AVM1_TRY_RESTORE();
-					catchThrew = true;
-					catchError = tc.error;
-					ok = true;
-					returned = false;
-				}
-				if (!ok) {
-					return false;
-				}
-				if (finallySize > 0) {
-					bool fret = false;
-					vm->at = finallyStart;
-					if (!run_to(vm, after, &fret)) {
-						return false;
-					}
-					if (fret) {
-						returned = true;
-					}
-				}
-				if (catchThrew) {
-					as3_throw(catchError);
-				}
-				if (returned) {
-					return true;
-				}
-				vm->at = after;
-				break;
-			}
-#undef AVM1_TRY_RESTORE
-			if (!ok) {
+			const Avm1TryDef def = {(flags & 1) != 0, catchVar.tag == ANY_T_NUM ? (int)catchVar.u.n : -1, catchVar.tag == ANY_T_STR ? name_of(catchVar) : NULL,
+				{NULL, NULL, NULL}, {body, caught, last}, {caught, last, after}};
+			bool inside = false;
+			if (!Avm1_try(vm, &def, &targetClip, &inside)) {
 				return false;
 			}
-			if (finallySize > 0) {
-				bool fret = false;
-				vm->at = finallyStart;
-				if (!run_to(vm, after, &fret)) {
-					return false;
-				}
-				if (fret) {
-					returned = true;
-				}
-			}
-			if (returned) {
+			if (inside) {
+				*returned = true;
 				return true;
 			}
-			vm->at = after;
+			end = vm->leap != 0 ? vm->leap - 1 : after; /* (the record's own end is before the parts, which ran once more) */
+			vm->leap = 0;
 			break;
 		}
 		case 0x87: /* StoreRegister: reads the top of the stack, does not pop it (Ruffle pops and pushes back) */
@@ -4543,7 +4632,7 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			as3_trace(any_String(pop(vm)));
 			break;
 		case 0x09: /* StopSounds */
-			stop_all_sounds(vm);
+			Avm1_stopSounds(vm);
 			break;
 		case 0x08: /* ToggleQuality: the console draws at one quality */
 			break;
@@ -4563,77 +4652,44 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 			push(vm, Avm1_extract(s, index, count));
 			break;
 		}
-		case 0x32: case 0x36: { /* CharToAscii / MBCharToAscii: the code of the first character, 0 for "" */
-			Number code = as3_str_charCodeAt(Avm1_as1Str(pop(vm)), 0);
-			push(vm, any_num(code == code ? code : 0));
+		case 0x32: case 0x36: /* CharToAscii / MBCharToAscii: the code of the first character, 0 for "" */
+			push(vm, Avm1_codeOf(Avm1_as1Str(pop(vm))));
 			break;
-		}
 		case 0x37: /* MBAsciiToChar: as AsciiToChar */
 			push(vm, any_str(as3_fromCharCode(AS3_INT(Avm1_as1Num(pop(vm))) & 65535)));
 			break;
 		case 0x3A: { /* Delete: object, name: an own member of the object */
-			const char *n = name_of(pop(vm));
-			Any object = pop(vm);
-			push(vm, any_bool(is_dict(object) && n != NULL && Dict_has(object.u.p, n) && Dict_delete(object.u.p, n)));
+			Any name = pop(vm), object = pop(vm);
+			push(vm, Avm1_deleteMember(object, name));
 			break;
 		}
 		case 0x46: /* Enumerate: the names of the variable named on the stack */
 			Avm1_enumerate2(vm, var_get(vm, name_of(pop(vm))));
 			break;
-		case 0x45: { /* TargetPath: a clip's _level0.a.b, undefined for anything else */
-			Any clip = pop(vm);
-			push(vm, timeline_of(clip) != NULL ? any_str(target_path(clip)) : ANY_UNDEF);
+		case 0x45: /* TargetPath: a clip's _level0.a.b, undefined for anything else */
+			push(vm, Avm1_targetPath(pop(vm)));
 			break;
-		}
 		case 0x2B: { /* CastOp: the object when it is an instance of the class, else null */
 			Any object = pop(vm), ctor = pop(vm);
-			push(vm, Avm1_instanceOf(object, ctor).u.b ? object : ANY_NULL);
+			push(vm, Avm1_castTo(ctor, object));
 			break;
 		}
-		case 0x2C: { /* ImplementsOp: the class, the count, the interfaces (instanceof finds them) */
-			Any ctor = pop(vm);
-			int n = (int)Avm1_as1Num(pop(vm));
-			As3List *list = List_new();
-			for (int i = 0; i < n && i < 256; i++) {
-				List_push(list, pop(vm));
-			}
-			Any proto = obj_get(ctor, "prototype");
-			if (is_dict(proto)) {
-				Dict_set(proto.u.p, any_str("@interfaces"), any_obj(list));
-			}
+		case 0x2C: /* ImplementsOp: the class, the count, the interfaces (instanceof finds them) */
+			Avm1_implements(vm);
 			break;
-		}
 		case 0x69: { /* Extends: the subclass, then the superclass */
 			Any superClass = pop(vm), sub = pop(vm);
-			As3Dict *proto = Dict_new();
-			Any superProto = obj_get(superClass, "prototype");
-			Dict_set(proto, any_str(PROTO), superProto.tag == ANY_T_OBJ ? superProto : any_obj(vm->objectProto));
-			Dict_set(proto, any_str("__constructor__"), superClass);
-			if (sub.tag == ANY_T_OBJ) {
-				obj_set(sub, "prototype", any_obj(proto));
-			}
+			Avm1_extends(vm, sub, superClass);
 			break;
 		}
 		case 0x24: { /* CloneSprite: the source, the new name, the depth (+16384, as duplicateMovieClip writes) */
 			Any depth = pop(vm), name = pop(vm), source = pop(vm);
-			Any clip = target_of(vm, source, targetClip);
-			Any args[2] = {name, any_num(Avm1_as1Num(depth) + PLACED_DEPTH)};
-			if (is_dict(clip)) {
-				clip_duplicate(vm, clip, 2, args);
-			}
+			Avm1_cloneSprite(vm, targetClip, source, name, depth);
 			break;
 		}
-		case 0x9E: { /* Call: runs a frame's actions (by number or label) of the target clip, which stays */
-			Any which = pop(vm);
-			Avm1Timeline *t = timeline_of(targetClip);
-			int frame = t != NULL ? frame_of(t, which) : 0;
-			if (t != NULL && t->code != NULL && frame >= 1 && frame <= t->count) {
-				for (int32_t b = t->first[frame - 1]; b < t->first[frame]; b++) {
-					run_block(vm, targetClip, t->code[b], t->length[b]);
-				}
-			}
+		case 0x9E: /* Call: runs a frame's actions (by number or label) of the target clip, which stays */
+			Avm1_callFrame(vm, targetClip, pop(vm));
 			break;
-		}
 		default:
 			/* StrictMode, Flash Lite's FSCommand2, or no action at all: Flash steps over what it does not know */
 			fprintf(stderr, "avm1: action 0x%02X stepped over\n", op);
@@ -4641,7 +4697,8 @@ static bool run_to(Avm1 *vm, uint32_t stop, bool *returned)
 		}
 		vm->at = end;
 	}
-	if (vm->at > stop) {
+	if (vm->at > stop || vm->at < from) {
+		vm->leap = part ? vm->at + 1 : 0;
 		vm->at = stop; /* a jump out of the body: it ends there */
 	}
 	return true;
@@ -4661,7 +4718,7 @@ bool Avm1_run(Avm1 *vm, const unsigned char *code, uint32_t length)
 	As3Dict *baseScope = vm->scope;
 	Avm1 *savedVm = activeVm;
 	activeVm = vm;
-	bool ok = run_to(vm, length, &returned);
+	bool ok = run_to(vm, length, false, &returned);
 	activeVm = savedVm;
 	AS3_STORE_WB(As3Dict *, vm->scope, baseScope);
 	if (!ok) {
@@ -6507,7 +6564,7 @@ static void run_block(Avm1 *vm, Any clip, const unsigned char *code, uint32_t le
 		uint64_t t0 = as3_gc_now_us ? as3_gc_now_us() : 0;
 		size_t a0 = as3_allocated;
 		uint32_t s0 = vm->steps, cs0 = vm->compiledSteps;
-		run_to(vm, vm->length, &returned);
+		run_to(vm, vm->length, false, &returned);
 		uint64_t dt = (as3_gc_now_us ? as3_gc_now_us() : 0) - t0;
 		uint64_t da = as3_allocated >= a0 ? (uint64_t)(as3_allocated - a0) : 0;
 		if (idx != UINT32_MAX) {

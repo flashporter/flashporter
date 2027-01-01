@@ -226,6 +226,19 @@ package flash.display
 				c.announce(likely, repeat);
 		}
 
+		// the object of a placement: a linked class's constructor sees its place too (DisplayObjectContainer.adoptTimeline)
+		public static function createPlaced(e:SwfPlace, parent:DisplayObjectContainer):DisplayObject
+		{
+			var waiting:SwfPlace = DisplayObjectContainer.arriving;
+			DisplayObjectContainer.arriving = e;
+			try {
+				return create(e.id, parent);
+			} finally {
+				DisplayObjectContainer.arriving = waiting;
+			}
+			return null;
+		}
+
 		// parent: the container the timeline places the object in. A linked class's constructor sees it as its
 		// parent (DisplayObject.adoptingParent; Flash attaches a timeline's object before its constructor runs;
 		// 2026-12-19: Hack Slash Crawl's loadbar read MovieClip(parent).loaderInfo in its constructor)
@@ -291,7 +304,7 @@ package flash.display
 			var s:Sprite = new Sprite();
 			for (var i:int = 0; i < places.length; i++) {
 				var e:SwfPlace = places[i];
-				var o:DisplayObject = create(e.id, s);
+				var o:DisplayObject = createPlaced(e, s);
 				if (o == null)
 					continue;
 				placeOn(o, e);

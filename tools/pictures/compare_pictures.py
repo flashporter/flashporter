@@ -472,6 +472,14 @@ def film_on_azahar(name, run, theirs, at_ours, md, most=24):
 
 
 def cmd_film(game, exe, at, script, md, most=24, farm=None):
+    """compare_film, and every picture of ours (some GB) is gone afterwards, however it ended"""
+    try:
+        compare_film(game, exe, at, script, md, most, farm)
+    finally:
+        shutil.rmtree(OUT / "tmp" / ("film_" + game.name), ignore_errors=True)
+
+
+def compare_film(game, exe, at, script, md, most, farm):
     from PIL import Image
     name = game.name
     theirs = {int(f.stem): f for f in sorted(at.glob("[0-9]*.png"))}
@@ -522,7 +530,6 @@ def cmd_film(game, exe, at, script, md, most=24, farm=None):
             rows.append((s, n, a, b, mask))
         apart = [at_ours[n] - n - ahead for n in at_ours]
         print("%s: followed; Flash was %d frames late to %d early" % (name, -min(apart), max(apart)), flush=True)
-        shutil.rmtree(out, ignore_errors=True)  # (some GB)
     md += ["| film | pictures | middle share that differs | most | sheet |", "|---|---|---|---|---|"]
     if not rows:
         print("%s: no pictures (exit %s)" % (name, code))

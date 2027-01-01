@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -310,6 +311,22 @@ class Follow(unittest.TestCase):
         theirs[500] = rng.integers(0, 255, (48, 64, 3)).astype(np.int16)  # (drawn wrong by us: like none)
         found = cp.follow(theirs, film, 7)
         self.assertEqual(found, {n: n + 7 - late(n) for n in theirs})
+
+
+class FilmFolder(unittest.TestCase):
+    def test_a_stopped_comparison_leaves_none_of_our_pictures(self):
+        """every frame of ours is drawn for it: a run that was stopped left 5.5 GB (2027-01-01)"""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "tmp" / "film_game"
+
+            def stopped(*_a):
+                folder.mkdir(parents=True)
+                (folder / "frame_00000_stage.png").write_bytes(b"x")
+                raise KeyboardInterrupt
+            with mock.patch.object(cp, "OUT", Path(tmp)), mock.patch.object(cp, "compare_film", stopped):
+                with self.assertRaises(KeyboardInterrupt):
+                    cp.cmd_film(Path("game"), None, None, None, [])
+            self.assertFalse(folder.exists())
 
 
 if __name__ == "__main__":

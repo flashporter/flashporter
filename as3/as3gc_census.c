@@ -226,20 +226,3 @@ char as3_gc_memory_kind(const void *p, size_t n)
 	return '?';
 }
 
-#ifndef GC_POOL
-/* no pool (the check builds, the address sanitizer): no superblocks, so no region; malloc keeps the whole heap */
-void as3_gc_heap_region(char *top, char **mallocLimit, char *(*mallocTop)(void))
-{
-	(void)top, (void)mallocLimit, (void)mallocTop;
-}
-
-size_t as3_gc_region_bytes(void)
-{
-	return 0;
-}
-
-size_t as3_gc_region_free_bytes(void)
-{
-	return 0;
-}
-#endif

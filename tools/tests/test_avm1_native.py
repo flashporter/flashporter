@@ -115,6 +115,23 @@ class Native(unittest.TestCase):
         self.assertIn("Avm1_callFunctionArgs", generated)
         self.assertNotIn("avm1_sites", tables)
 
+    def test_for_in_keeps_its_operands_in_c_variables(self):
+        """The stack has no fixed depth where the blocks of a for..in meet; inside a block it has. Every operand of such a body went
+        through the stack (Monster Evolution, 2027-01-01)"""
+        sys.path.insert(0, str(TOOLS / "as2c"))
+        sys.path.insert(0, str(TOOLS / "as2c/tests"))
+        from avm1_case import each_name
+        from emit_avm1 import compile_movie
+        body = (asm.push("total") + asm.push("total") + asm.op("getVariable") + asm.push_register(1) + asm.push("hp") + asm.op("getMember")
+                + asm.op("add2") + asm.op("setVariable"))
+        outer = asm.define_function2("sum", [("o", 1)], each_name(1, 2, body) + asm.push(1) + asm.op("return"), registers=3)
+        generated = "\n".join(compile_movie([outer], lambda name, data: []))
+        code = next(part for part in generated.split("static bool ") if "Avm1_enumerate2" in part)
+        self.assertEqual(code.count("Avm1_push("), 1, code)  # (the object that is gone through)
+        self.assertIn('Avm1_getMemberPlain(', code)
+        self.assertIn('Avm1_setVarPlain(vm, "total"', code)
+        self.assertNotIn("Avm1_loadVariable", code)
+
     def test_whole_body_try_fallback(self):
         sys.path.insert(0, str(TOOLS / "as2c"))
         from emit_avm1 import compile_movie

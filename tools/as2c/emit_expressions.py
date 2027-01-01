@@ -767,7 +767,7 @@ class EmitExpressions:
     def x_Descend(self, n):
         obj = self.expr(n.object)
         if self.is_proxy(obj):  # p..name: its getDescendants
-            return E("as3_proxyDescendants(%s, %s)" % (self.conv(obj, "*", "Any"), cstr(n.name)), "*", "Any")
+            return E("as3_proxyDescendants(%s, %s)" % (self.conv(obj, "*", "Any"), cstr("*" if n.name == "@" else n.name)), "*", "Any")
         return E("Xml_descendants(%s, %s)" % (self.conv(obj, "XML"), cstr(n.name)), "XMLList")
 
     def x_Filter(self, n):

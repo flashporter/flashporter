@@ -231,8 +231,20 @@ package flash.display
 
 		// a timeline-placed symbol joins its container while its constructor is made (DisplayObject.adoptingParent,
 		// SwfTimeline.create): no events until SwfClip.insert puts it at its depth
+		// its constructor sees its place too (arriving): Demons vs Fairyland's tiles work out their centre there, and its
+		// buttons keep the x and y they read. It was 0,0: the towers' soldiers stood in the corner, no tower shot (2027-01-01)
+		internal static var arriving:SwfPlace;
+
 		internal function adoptTimeline(child:DisplayObject):void
 		{
+			var e:SwfPlace = arriving;
+			arriving = null;
+			if (e != null) {
+				child.x = e.tx;
+				child.y = e.ty;
+				// (past the class's own setters: its constructor has not made what they use)
+				child.placeEarly(e.a, e.b, e.c, e.d);
+			}
 			_children.push(child);
 			childListChanged();
 			child._parent = this;

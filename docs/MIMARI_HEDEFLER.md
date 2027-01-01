@@ -1,20 +1,40 @@
 # FlashPorter architecture goals
 
-**30 December 2026 · Engineering plan for the shared runtime**
+**2 January 2027 · Engineering plan for the shared runtime**
 
-**Priority.** Keep scene changes moving at the original Flash rate. Reduce gaps ≥200 ms first, then ≥100 ms. Track 8 ms separately as a long-term draw target. Both films still fail the playback checks. Latest peak gaps were 267 ms in Prowlies and 241 ms in Waterlollies (§5.11).
+**Priority.** More games first. The next architectural faults are looked for in games that are not translated yet, not in further work on the ones that are (§1.1). Within a game: no gap of a second or more after the first start, then none ≥200 ms, then ≥100 ms. 8 ms for a draw stays the long-term target. The films hold their pace in Azahar (§5.13).
 
 ## 1. Current work
 
-**What ended the stalls of the films.** The engine makes the frames ahead of the screen and shows them from a queue at the film's own pace (§4.12, measured in §5.13). Single operations are no longer the first place to look for a film that stalls. Look at the `made ahead:` line first: did frames wait, how many, and what limited them?
-
-**What the queue does not solve.** A game that reads the player on every frame cannot run ahead. Its long frames still need the questions below and §4.1–4.11.
+**Where it stands.** Films: the frames are made ahead of the screen and wait in a queue (§4.12, §5.13). Look at the `made ahead:` line first. Games that read the player cannot run ahead. Three shared causes were found behind their long frames, each in one game and each true for all: memory in holes (§4.14), a question that used up its own answer (§4.14), and pictures painted that nobody would see (§4.15). The results are in §5.15.
 
 | Order | Decision to check | What would settle it |
 | --- | --- | --- |
-| 1 · Real console | Do the films hold their pace on a New 3DS and on an old one? §5.14 only estimates the GPU. | The Dev Loop log of one whole film on each: gaps, `made ahead:`, sound against picture by ear. |
-| 2 · Packed size | A painted scene packs to about 250 KB a frame, so 10 MB hold about 30 frames there. | A coder that also looks at the picture before it, measured on the same frames for size and time. |
-| 3 · Images (B, C) | Was the page never predicted, refused, still loading, evicted or required for the first time? | Follow the same page, scale and version from notice to first draw. Only for games outside the queue. |
+| 1 · More games | Which cause comes back in a second and a third game? | The intake of §1.1 for each new game. |
+| 2 · Real console | Do the heap of pages, pictures as steps and the films' queue hold on a New 3DS and an old one? Nothing of §4.12–4.15 was tried there. | The Dev Loop log of Battle Panic and of one whole film: system calls of the heap, gaps, `made ahead:`, leaving the program. |
+| 3 · Drawing | Battle Panic's long frames are a half to a fifth of what they were and its speed over the whole play did not move (§5.15). What is the drawing waiting for? | The time of `gpu play` by kind of command, in a battle and not in a loading. |
+| 4 · Collections | About a third of what is left of a loading frame (1.2–1.8 of 3.6–6.1 s) is collections at once. Were they needed, and what did each free? | `PORT_GC_TELL` on the same frame: the cause, the bytes wanted, the bytes freed. |
+| 5 · Packed size | Pictures drawn from vectors have more than 256 colours and are kept unpacked; a painted scene takes about 250 KB a frame of the queue. | A fast coder on the same pixels: size, and the time to unpack in Azahar. |
+
+### 1.1 What a new game adds to this plan
+
+The engine has no rule for one game. So a fault counts here when it is the engine's, and its cure is tried on every game. For each new game, before anything is changed:
+
+1. **Play it, and keep the recording.** The recorded play is the test from then on. Play long enough to reach the second level: Battle Panic's longest frame was there.
+2. **Read the log's own lines first.** `slow frame` (what part took the time), `collections at once`, `OUT OF MEMORY` and the heap map, `LINEAR MEMORY FULL`, `painted only to be measured` in stderr.txt, `made ahead:` for a film.
+3. **Name the cause by what it is in the engine**, never by the game: "a masked object makes two layers", not "the beam of level two".
+4. **Look for it in the games that are here.** In one game it is a fault to fix. In two or more the owner lacks a fact or there are two owners: then the architecture is the question, by the table below.
+5. **Write down what was not it.** A wrong cause costs the next one a day ([trial log](../audit/DENENENLER.md)).
+
+Signs that several small faults are one large one, as they showed up so far:
+
+| Sign | What it was |
+| --- | --- |
+| A rule for an exception, and another for its exception | Regions, joined holes, reserves and a second pool all worked around one thing: free memory in holes. One heap of pages took the place of them all. |
+| The memory counters say "much made" and the game made little | The engine asked for room by taking it. |
+| The same work is done again a moment later, somewhere else | Pictures packed, written to the card and read again, of which a level showed one in six. |
+| A cure helps one game and the next one finds the same wall | Lazy pictures knew `draw` alone. Masks, filters, clips and shapes each broke the chain again until every step had its place in one list. |
+| The cost moves to another frame | Single operations of the films, for two weeks. |
 
 ### Five questions for each slow frame (A)
 
@@ -34,6 +54,8 @@
 | The result was required and current state justified the work. | Measure the unavoidable part separately. Compare the existing fast and fallback paths on equivalent inputs. Optimize only the measured operation. |
 | The owner cannot distinguish two cases requiring different decisions. | Show both cases and the missing fact, its producer and lifetime. Check existing stamps, hooks and readers first. Extend the smallest shared interface that can carry the fact. |
 | The trace cannot tell these cases apart. | Keep the cause open. Reuse §4.1 instrumentation and fill only the missing observation. Do not change policy on this evidence. |
+| Two owners keep rules for the same thing, and each is right alone. | Give it one owner and take the other's rules out. A rule kept beside its successor makes the old fault again (§4.14). |
+| A list names the cases that are covered, and a new game brings one that is not. | Make the uncovered case right and slow by itself, have it counted in the log, and keep one check with a line for each case (§4.15, `@recipe_ways`). |
 
 Before proposing a new subsystem, show why the existing owner and a narrower interface correction both fail the same regression case. Record the rejected alternative, affected callers, correctness constraints and rollback. Close a local defect separately from the wider goal.
 
@@ -66,7 +88,7 @@ Keep this table aligned with `BitmapData_check` in [flash.c](../flash/flash.c) a
 
 | State | Invariant or required action |
 | --- | --- |
-| Storage | Width and height are nonnegative. At most one of `pixels`, `packed` and `viewPixels` is present. ETC1 storage excludes those three and a solid fill. A lazy bitmap can have no CPU buffer, nor can one whose pixels were given back (`away`). With the collector on, every block a bitmap names is still live. |
+| Storage | Width and height are nonnegative. At most one of `pixels`, `packed` and `viewPixels` is present. ETC1 storage excludes those three and a solid fill. A lazy bitmap can have no CPU buffer, nor can one whose pixels were given back or not painted yet (`away`, §4.15). With the collector on, every block a bitmap names is still live. |
 | Views and ownership | `viewOf` and `viewPixels` agree. `viewPacked` requires a view. Keep referenced storage live. Detach shared storage before mutation. |
 | Tracking | Nonzero `pack.slot` and `viewSlot` point back to this bitmap at slot minus one. Moving a list entry also updates its owner. |
 | CPU and GPU access | For `gpuAuto`, `cpuState` is 0 for stale, 1 for synchronized or 2 for newer CPU data. Use the existing read, settle, materialize and write paths. Preserve deferred colour transforms and copy-on-write. |
@@ -85,7 +107,8 @@ Keep [compiler passes](../tools/as2c/emit_opt.py) unchanged for this investigati
 | C. Schedule work against the next frame | How much optional work can run before required work is due? | §4.3–4.4, §4.7, §4.10 |
 | D. Update and draw only what changed | What can be reused while preserving every script read, event and view? | §4.2, §4.6, §4.8–4.9 |
 | E. Preserve Flash semantics through compilation | What can the compiler prove and which operations must stay dynamic? | §2.5, §4.11 |
-| F. Preserve contiguous memory across scene changes | Which allocation fits now, what would it displace, and when can the space safely return? | §4.5, §4.6, §4.10 |
+| F. Preserve contiguous memory across scene changes | Which allocation fits now, what would it displace, and when can the space safely return? The program's heap has one answer now (§4.14); linear memory and VRAM have not. | §4.5, §4.6, §4.10, §4.14 |
+| G. Make nothing before somebody needs it | Will these pixels be looked at, and can what made them be kept instead? | §4.15 |
 
 ## 4. Existing mechanisms and lessons
 
@@ -124,17 +147,17 @@ For each new diagnostic question, extend an existing event or register a new one
 
 | Area | What the engine already does | Limit to test |
 | --- | --- | --- |
-| Managed heap | [Two-ended heap](../as3/as3gc.c#L558), [poolTight](../as3/as3gc.c#L207), [joined pages](../platform/common/joined.h#L112) and small recovery allocations | Does a linear fallback leave enough space for sound, textures and the next recovery list? Preserve `heap_region`, `gc_tight`, `gc_pool_holes` and `joined`. |
-| Shared pictures and filters | [Small images share pages](../platform/3ds/gpu.c#L397). [filterPool](../flash/gpu.c#L1116) reuses suitable idle surfaces. [move_surface](../platform/3ds/gpu.c#L3083) can hand a matching target to another bitmap. | A target handoff has size, format and ordering conditions. It cannot establish that an ordinary texture page can change owners. Keep [surface_reused](../tools/as2c/tests/c/checks_stereo.c#L367). |
-| Linear texture memory | On an eligible failure in the 32–256 KiB range with sufficient free bytes, [tex_init_as](../platform/3ds/gpu.c#L866) can [release a fitting idle page](../platform/3ds/gpu.c#L634) and retry `C3D_TexInit`. [Retirement](../platform/3ds/gpu.c#L570) delays freeing replaced textures until the next GPU frame. | The allocator chooses the next address. Check which block is returned and whether the evicted page must immediately be rebuilt. The 2–4 MiB requests below lie outside this specific rule. Keep [tile_thrift](../tools/as2c/tests/c/checks_masks.c#L465). |
-| VRAM | [Bank selection](../platform/3ds/gpu.c#L2449) protects space for large canvases. [VramShift_run](../platform/3ds/gpu.c#L5409) moves surfaces. [surfaces_promised](../platform/3ds/gpu.c#L5457) reserves large targets from the command list. [Target retirement](../platform/3ds/gpu.c#L2668) is separate. | Compare the promised surfaces with actual readers across two frames. Free spans in separate banks cannot be added together to satisfy one allocation. Keep `vram_shift`. |
-| Recovery | [Idle packing](../flash/flash.c#L540), `linear_give`, `linear_compact`, `textures_sink` and [forced collection backoff](../platform/flash/main_3ds.c#L1499) already respond to pressure. | Did they actually satisfy the same pending request? Count bytes copied, displaced reads and latency through the next scene. |
+| Managed heap | [One heap of pages](../platform/common/pages.h) (§4.14), [poolTight](../as3/as3gc.c#L196) and small recovery allocations | Does a linear fallback leave enough space for sound, textures and the next recovery list? Preserve `pages`, `pages_malloc` and `gc_tight`. |
+| Shared pictures and filters | [Small images share pages](../platform/3ds/gpu.c). [filterPool](../flash/gpu.c) reuses suitable idle surfaces. [move_surface](../platform/3ds/gpu.c#L3245) can hand a matching target to another bitmap. | A target handoff has size, format and ordering conditions. It cannot establish that an ordinary texture page can change owners. Keep [surface_reused](../tools/as2c/tests/c/checks_stereo.c#L367). |
+| Linear texture memory | On an eligible failure in the 32–256 KiB range with sufficient free bytes, [tex_init_as](../platform/3ds/gpu.c#L867) can [release a fitting idle page](../platform/3ds/gpu.c) and retry `C3D_TexInit`. [Retirement](../platform/3ds/gpu.c) delays freeing replaced textures until the next GPU frame. | The allocator chooses the next address. Check which block is returned and whether the evicted page must immediately be rebuilt. The 2–4 MiB requests below lie outside this specific rule. Keep [tile_thrift](../tools/as2c/tests/c/checks_masks.c#L465). |
+| VRAM | [Bank selection](../platform/3ds/gpu.c) protects space for large canvases. [VramShift_run](../platform/3ds/gpu.c) moves surfaces. [surfaces_promised](../platform/3ds/gpu.c#L5624) reserves large targets from the command list. [Target retirement](../platform/3ds/gpu.c) is separate. | Compare the promised surfaces with actual readers across two frames. Free spans in separate banks cannot be added together to satisfy one allocation. Keep `vram_shift`. |
+| Recovery | [Idle packing](../flash/flash.c), `linear_give`, `linear_compact`, `textures_sink` and [forced collection backoff](../platform/flash/main_3ds.c) already respond to pressure. | Did they actually satisfy the same pending request? Count bytes copied, displaced reads and latency through the next scene. |
 
-**Preserve the allocator guard.** [NeverFull_hold](../platform/flash/main_3ds.c#L1083) runs for linear memory and VRAM bank A. [The failure record](../platform/common/never_full.h) describes six failures in 30 Waterlollies runs when an empty free list let the library issue occupied addresses again. Preserve the 16-byte hold and the alignment gap it relies on. Exclude them from usable capacity. Run [never_full](../tools/as2c/tests/c/checks_gc.c#L174) and check that near exhaustion a new allocation never overlaps live data. Keep the unresolved 64 MB page loss in §4.10 separate.
+**Preserve the allocator guard.** [NeverFull_hold](../platform/flash/main_3ds.c) runs for linear memory and VRAM bank A. [The failure record](../platform/common/never_full.h) describes six failures in 30 Waterlollies runs when an empty free list let the library issue occupied addresses again. Preserve the 16-byte hold and the alignment gap it relies on. Exclude them from usable capacity. Run [never_full](../tools/as2c/tests/c/checks_gc.c#L174) and check that near exhaustion a new allocation never overlaps live data. Keep the unresolved 64 MB page loss in §4.10 separate.
 
-**What worked.** [Reassembling scattered heap pages](../audit/DENENENLER.md#L42) let SM63 reach frame 6000 in a 64 MB Azahar replay that had stopped at 4117. [Restricting best-fit eviction](../audit/DENENENLER.md#L153) to fragmentation protected busy pages and excluded the wrong memory domain. Keep these as separate mechanisms. A heap improvement cannot guarantee a VRAM allocation.
+**What worked.** [Reassembling scattered heap pages](../audit/DENENENLER.md) let SM63 reach frame 6000 in a 64 MB Azahar replay that had stopped at 4117. (Its code is gone: in the heap of pages there is nothing to reassemble, §4.14.) [Restricting best-fit eviction](../audit/DENENENLER.md) to fragmentation protected busy pages and excluded the wrong memory domain. Keep these as separate mechanisms. A heap improvement cannot guarantee a VRAM allocation.
 
-**Where it failed.** At [Waterlollies 2773](../audit/DENENENLER.md#L135), 3,976 KiB was free but the largest block was 446 KiB. Broad splitting avoided allocation failures yet the draw peak reached 160.28 ms. [Reserving VRAM down to 64 KiB](../audit/DENENENLER.md#L159) cleared a warning but Prowlies 4080 reached 184.35 ms and mismatch at 10300 rose by 10.18 percentage points. The 256 KiB threshold was restored. The warning alone did not reveal the downstream cost or the cause of the image difference.
+**Where it failed.** At [Waterlollies 2773](../audit/DENENENLER.md), 3,976 KiB was free but the largest block was 446 KiB. Broad splitting avoided allocation failures yet the draw peak reached 160.28 ms. [Reserving VRAM down to 64 KiB](../audit/DENENENLER.md) cleared a warning but Prowlies 4080 reached 184.35 ms and mismatch at 10300 rose by 10.18 percentage points. The 256 KiB threshold was restored. The warning alone did not reveal the downstream cost or the cause of the image difference.
 
 The [replay checker](../tools/memory_replay.py) validates supplied histories for one bank. Keep capacity, alignment and quality fixed. Reproduce the original sequence with optional work on and off. A snapshot alone cannot explain the earlier placement decision.
 
@@ -155,8 +178,8 @@ Count each original demand once and report its retries, cumulative blocked time 
 | 4.7 · Optional work | A previous-frame estimate already gates preparation. Only 19 prepared pages were used per film in one mixed trial. Check actual use and time spent before expanding it. |
 | 4.8 · Tree traversal | Detached clips kept advancing. Test reparenting, immediate hits, event order and masks before skipping a branch. |
 | 4.9 · Render reuse | Dropping effects invalidated a low-memory comparison. Approximate blur was never validated. Preserve exact pixels and both views. |
-| 4.10 · Collection | Earlier collection cannot merge separated holes. Keep changes to collector pacing, barriers and sweep on hold until the rare 64 MB page loss is reproduced and its fix verified. |
-| 4.11 · Compiler | See §2.5. No compiler cause has been demonstrated for these stalls. |
+| 4.10 · Collection | A large block needs no hole any more (§4.14), so a collection for one is a sign that memory is short, not cut up. An old word on the stack can keep a dead clip alive for some frames: its script runs on, and a replay with random numbers goes another way (`as3_gc_root_path` names the holder). Keep changes to collector pacing, barriers and sweep on hold until the rare 64 MB page loss is reproduced and its fix verified. |
+| 4.11 · Compiler | See §2.5. Reads and writes of untyped values know their place, a text that a loop walks is measured once, and every ActionScript 1/2 action is compiled. What is left for a game like Alter is spread thin: fields found by name, the reading of the timeline. |
 
 ### 4.12 Finished frames wait for the screen
 
@@ -196,6 +219,44 @@ Count each original demand once and report its retries, cumulative blocked time 
 | The next scene of a game | `flash/foresee.h`, `tools/foresee.py` | `port.py check` writes the order in which its plays ask for pictures and fonts to `assets/foresee.txt`. The first file of a scene tells the reader the files of the next one. No game rule, no later answer to a press. |
 
 **Rule.** The game's thread waits for no file that it can do without in this frame. Before a claim about a film's playback on the console, run it once with `PORT_GPU_COST`.
+
+### 4.14 One heap of pages, and a question that takes nothing
+
+**Why.** Battle Panic had 14 MB free and no room for 2 MB. Free memory was in holes, the collector was asked to make room that it could not make, and it ran again and again.
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| The heap | `platform/common/pages.h`, `pages_malloc.h`, `platform/3ds/onepage.c` | Every block of 4 KB or more, the collector's, the engine's and the libraries', has addresses of its own and any free pages under them. Small blocks fill the addresses from the bottom, large ones from the top. malloc has the small blocks alone. |
+| The question | `as3_gc_room` in `as3/as3gc.c`, `Pages_room` | Would a block of this size find room? Answered from the map of the pages. |
+| Numbers that look like addresses | `as3_alloc_atomic`, `AS3_PLAIN` | The collector reads its roots conservatively. Tables of numbers lie where it does not look, or one of them keeps a large block alive for ever. |
+
+**Rules.**
+
+* No second place for large blocks, no hole kept open for one, no reserve cut out of the heap. Each of these was there, and each made holes again beside the pages.
+* Who only wants to know asks. Who takes a block uses it. A dropped block stays while a marking goes on.
+* Checks: `@pages` (the answer and the block agree in 4,000 random steps, also when the system refuses), `@pages_malloc`, `@gc_room`.
+
+**Not known.** The real console's limit on the number of memory pieces, the time of its system call, and whether leaving the program puts everything back (`Pages_end`).
+
+### 4.15 A picture is the steps that made it until somebody looks
+
+**Why.** Many games draw every frame of every clip into a picture before they play. Battle Panic prepares about 10,000 and shows about 1,700 in a whole play. All were painted, measured, packed and written to the card.
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| The steps | `flash/bitmap_recipe.h` | draw, copy, copy through a mask, fill, colour transform, blur, shadow, colour matrix, vector shape. A new picture keeps them in place of its pixels. |
+| Its sources | `RecipeSource` | A file of the SWF by name, a picture that is steps itself by its place in `recipes.tmp`, or a picture that has not changed since it was drawn from before. What changes is copied first. |
+| The bounds | `BitmapData_boundsBegin`, `bounds.bin` | `getColorBoundsRect` of such a picture is known from the last start of the same program. |
+| The look | `Embed_back` | The first reader of its pixels paints it, with the very functions that the game called. |
+
+**Rules.**
+
+* A way that has no step paints first. That is always right and only not free, so no game can be wrong because of a missing step.
+* A new way to write into a picture gets a step and a line in `@recipe_ways`. `@recipe_same` plays 300 random lives of pictures with and without steps and compares every pixel.
+* Two calls that look alike are two steps. `copyPixels` with `mergeAlpha` onto an empty picture is not a plain copy: a half clear colour moves by one.
+* The first start learns and may be slow. The file is not shipped with a game and no run is added to the build (decided 2027-01-01).
+
+**Limits.** Pictures over 512x512, text and the gradient filters have no step. Six levels of pictures made of pictures, then the next one is painted.
 
 ## 5. Evidence behind the decisions
 
@@ -289,17 +350,44 @@ Azahar, 64 MB, 100 % speed, whole films, `PORT_CFLAGS=-DPORT_GPU_COST`, 2026-12-
 * The counts of frames come from runs that were cut at the time limit, the same length before and after. The gaps come from whole films.
 * An Old 3DS has the same GPU, but its processor and its one core for the game are not looked at here.
 
+### 5.15 Battle Panic, and nine games beside it
+
+Azahar, 64 MB, the whole recorded play of 15,360 frames, 1–2 January 2027. Two runs for each column from the second on, and no other work on the computer for the last one. The bounds were known except in the first two columns.
+
+| | At the start | Heap of pages | Only `draw` as a step | Every step, and `as3_gc_room` |
+| --- | --- | --- | --- | --- |
+| Game's frame in the middle | 119 ms | 24–25 ms | 18–21 ms | 15.8–17.1 ms |
+| Loading, frames 240–299 | not compared | 85 s | 22 s | 12.5 s |
+| Entering the battle, frame 714 | not compared | not compared | 10–12 s | 5.6–6.1 s |
+| The second level, frame 4424 | not compared | not compared | 17–22 s | 3.6–4.1 s |
+| Memory asked for, frames 4380–4439 | not compared | 890 MB | 790 MB (frame 4424 alone) | 41–53 MB |
+| Speed over the play | not compared | 76–82 % | 76–82 % | 75–78 % |
+
+* The speed did not move. The long frames are loading, the speed is the drawing between them: `gpu play` takes 183 to 221 s of the 417 to 471 s that the slow frames take together.
+* The first start still takes about 100 s to load.
+* `as3_gc_room` alone halved the memory asked for (678–706 to 386–402 MB at the second level) and took the frame from 19–22 to 15–17 s.
+* Nine other games on the same plays: no slowdown that came back in a second run, no picture changed by the engine, no OUT OF MEMORY. Level Up! plays differently in every run, so its pictures say nothing. 56 games translate, pass their PC test and build.
+* Nothing of it was tried on a real console.
+
+**What went wrong on the way.**
+
+* Times taken while other games were being built were worthless: reading files took 4.6 s in place of 1.3. A timing run has the computer for itself. Bytes and counts can be trusted even then.
+* One run said that Alter had become a third slower in its heavy frames. Four more said that nothing had changed. One run is no proof, for good news and for bad.
+* A shop in Burrito Bison looked different with the new engine. Two runs of the OLD engine differed by as much. Before the change is blamed, the old build is compared with itself.
+* Two causes were believed and were not it: rounding of block sizes, and bounds under another key at the second start. An experiment of some minutes settled each.
+
 ## 6. How to decide whether playback improved
 
 ### 6.1 Focused checks
 
-Run from the engine root with explicit `--check` prefixes. Keep empty selections invalid. Preserve [the transition checks](../tools/as2c/tests/c/checks_transitions.c). The [PC and web implementation](../flash/readahead.c#L667) uses ordinary file open and close. It does not run the 3DS queue. Host image tests and Python source checks therefore cannot establish threaded expiry, cancellation or blocking time. The [pthread fixture](../tools/tests/readahead/worker.c) exercises actual queue code with controlled decoding. It cannot measure 3DS scheduling.
+Run from the engine root with explicit `--check` prefixes. Keep empty selections invalid. Preserve [the transition checks](../tools/as2c/tests/c/checks_transitions.c). The [PC and web implementation](../flash/readahead.c) uses ordinary file open and close. It does not run the 3DS queue. Host image tests and Python source checks therefore cannot establish threaded expiry, cancellation or blocking time. The [pthread fixture](../tools/tests/readahead/worker.c) exercises actual queue code with controlled decoding. It cannot measure 3DS scheduling.
 
-For §4.5 also preserve the [heap and exhaustion checks](../tools/as2c/tests/c/checks_gc.c) and [page selection](../tools/as2c/tests/c/checks_masks.c#L465). The commands below run existing checks. The replay tool checks supplied histories in a single bank. Complete game allocation histories, cross-queue admission and a suballocator remain unverified. Add a failing focused case before a runtime fix and keep it after the change.
+For §4.5 also preserve the [heap and exhaustion checks](../tools/as2c/tests/c/checks_gc.c) and [page selection](../tools/as2c/tests/c/checks_masks.c). The commands below run existing checks. The replay tool checks supplied histories in a single bank. Complete game allocation histories, cross-queue admission and a suballocator remain unverified. Add a failing focused case before a runtime fix and keep it after the change.
 
 ```powershell
 python tools/as2c/tests/run_tests.py --check transition_ --check soon_ --check frame_pace --check bitmap_matrix --check vram_shift
-python tools/as2c/tests/run_tests.py --check never_full --check heap_region --check gc_tight --check gc_pool_holes --check joined --check tile_thrift --check surface_reused --check one_page --check mem_largest
+python tools/as2c/tests/run_tests.py --check recipe --check store_stays --check colour_bounds --check gc_room --check pages
+python tools/as2c/tests/run_tests.py --check never_full --check gc_tight --check tile_thrift --check surface_reused --check one_page --check mem_largest
 python tools/as2c/tests/run_tests.py --check gpu_samples --check scene_again --check canvas_read --check store_rows --check avm1_ahead
 python tools/as2c/tests/run_tests.py --check bitmap_filter_swap --check bitmap_mask_swap --check pack_fit --check pack_no_fit --check gc_poor_reset --check gc_pack_marking
 python -B -m unittest tools.tests.test_runtime_log tools.tests.test_gpu_frame_start tools.tests.test_compare_pictures
@@ -337,4 +425,4 @@ python tools/pictures/compare_pictures.py sequence --pc PC --before BEFORE/frame
 
 1. Preserve pixels, playback order, controls and sound throughout. Resolve the existing image regressions before claiming visual parity.
 2. Eliminate gaps of 200 ms or longer in both complete replays. Then eliminate gaps of 100 ms or longer and check frame pacing against each film’s own period. Continue tracking the worst draw against 8 ms.
-3. Keep initial Azahar measurements limited to these two films. After visual review and approval for broader testing, follow the [porting guide](PORTING_GUIDE.md) for full tests, all-game builds, interactive cases and hardware verification. Report the actual coverage with every result.
+3. Keep Azahar measurements of a change to the films limited to the two films of §5.11 first. After visual review and approval for broader testing, follow the [porting guide](PORTING_GUIDE.md) for full tests, all-game builds, interactive cases and hardware verification. Report the actual coverage with every result.
