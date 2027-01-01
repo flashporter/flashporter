@@ -389,6 +389,10 @@ python tools/home/home_art.py --sheet sheet.png ../anodyne ../mode  the icons an
 [tools/home/home_art.py](../tools/home/home_art.py). Pictures that are not in `original/` go into `home/3ds/` too. Without an
 `art.json` the icon is cut out of a picture of `check` (often a poor one) and there is no banner, so no .cia.
 
+`"sound": {"file": "original/start.mp3", "from": 0.5, "seconds": 2}` in `art.json`: what the HOME menu plays when the installed
+game is chosen, a part of one of the game's own sounds (3 seconds at most, once). `icon` writes `home/3ds/banner.wav` with ffmpeg,
+`cia` puts it in. Without it the menu stays silent.
+
 A .cia is installed on the console (FBI) and starts from the HOME menu. It holds the same program and data as the
 .3dsx and uses the same SD folder: saves go from one to the other. On a New 3DS it asks for 124 MB, 804 MHz and the L2
 cache, on an Old 3DS for 64 MB ([tools/home/cia.rsf](../tools/home/cia.rsf)). The sound uses `dspfirm.cdc`

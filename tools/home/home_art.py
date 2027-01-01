@@ -17,18 +17,27 @@ in pixels of the picture; "at" is the CENTRE of the thing. Colours are "#rrggbb"
 
 pic, text and rects also take "outline": "#color" and "shadow": "#color" (with "shadow_by": [dx, dy]).
 A top-level "frame" is the colour of the banner's edge. The banner's corners are round and transparent.
+
+A top-level "sound" is what the HOME menu plays when the installed game is chosen: {"file": "original/start.mp3", "from": 0.5,
+"seconds": 2}: a part of one of the game's own sounds (from: its start, else 0; seconds: 3 at most, else what there is of
+3). It is played once. home/3ds/banner.wav is made from it with ffmpeg; without it the menu stays silent.
 """
 import argparse
 import json
+import shutil
+import subprocess
 import sys
+import wave
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageFont
 
 TOOLS = Path(__file__).resolve().parents[1]
 FONT = TOOLS / "flixel_src/2.55/org/flixel/data/nokiafc22.ttf"
 ICON, BANNER = (48, 48), (256, 128)
 KINDS = ("fill", "pic", "text", "rects", "map")
+SOUND_RATE, SOUND_MOST = 32728, 3  # the sound processor's rate; the HOME menu plays no longer sound
 
 
 def rgba(c):
@@ -160,8 +169,36 @@ def card(im, edge):
     return out
 
 
+def sound(spec, game, out):
+    """art.json's "sound" -> banner.wav: 16 bits and both channels also for a mono sound (the menu stays silent with one channel),
+    its last tenth of a second fades out, so that a part cut out of a song does not end with a click"""
+    unknown = sorted(set(spec) - {"file", "from", "seconds"})
+    if unknown or "file" not in spec:
+        raise ValueError("art.json sound: file, from, seconds%s" % (", not " + ", ".join(unknown) if unknown else ""))
+    source, start, seconds = game / spec["file"], spec.get("from", 0), spec.get("seconds", SOUND_MOST)
+    if not source.is_file():
+        raise ValueError("art.json sound: %s is not there" % source)
+    if start < 0 or not 0 < seconds <= SOUND_MOST:
+        raise ValueError("art.json sound: from 0 on, and more than 0 and at most %d seconds" % SOUND_MOST)
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise ValueError("art.json sound: ffmpeg is not on PATH")
+    r = subprocess.run([ffmpeg, "-loglevel", "error", "-ss", str(start), "-t", str(seconds), "-i", str(source), "-vn", "-f", "s16le",
+                        "-acodec", "pcm_s16le", "-ac", "2", "-ar", str(SOUND_RATE), "-"], capture_output=True)
+    data = np.frombuffer(r.stdout[:int(seconds * SOUND_RATE) * 4], "<i2").reshape(-1, 2).astype(np.float64)
+    if r.returncode or not data.any():
+        raise ValueError("art.json sound: nothing to hear in %s from %s s on %s" % (source, start, r.stderr.decode(errors="replace")[-300:]))
+    fade = min(len(data), SOUND_RATE // 10)
+    data[len(data) - fade:] *= np.linspace(1, 0, fade)[:, None]
+    with wave.open(str(out), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(SOUND_RATE)
+        w.writeframes(data.round().astype("<i2").tobytes())
+
+
 def make(game):
-    """home/3ds/art.json -> icon.png and banner.png. False when the game has no art.json"""
+    """home/3ds/art.json -> icon.png, banner.png and, when it names a sound, banner.wav. False when the game has no art.json"""
     game = Path(game)
     home = game / "home/3ds"
     spec = home / "art.json"
@@ -173,6 +210,8 @@ def make(game):
         raise ValueError("%s: the icon is not filled (start with a fill or a picture)" % spec)
     icon.convert("RGB").save(home / "icon.png")
     card(compose(art["banner"], BANNER, game), art.get("frame", "#ffffff")).save(home / "banner.png")
+    if "sound" in art:
+        sound(art["sound"], game, home / "banner.wav")
     return True
 
 
