@@ -45,6 +45,7 @@
 #define S3D_VPROG_VIEWVARY 0x200000u /* bits 22..24 = AGAL view-direction varying index (LightEnv / Reflect) */
 #define S3D_VPROG_FLIPY 0x2000000ULL /* negate clip-space y (renders cube RTT faces in cubemap top-down orientation) */
 #define S3D_VPROG_COLADD 0x4000000ULL /* bits 27..29 = second particle colour varying added to colVary -> RESULT_COLOR */
+#define S3D_VPROG_EXTENT (1ULL << 31) /* TEXCOORD0.xy * c92.xy: the picture fills that part of its texture */
 #define S3D_VPROG_TBN (1ULL << 32) /* 3-varying TBN matrix: bits 33..35 = vA, 36..38 = vB, 39..41 = vC */
 #define S3D_VPROG_BUMP (1ULL << 42) /* full TBN->quaternion + +V output for hardware GPU_BUMP_AS_BUMP */
 #define S3D_VPROG_POINTPOS (1ULL << 43) /* keep unnormalized view/worldPos in RESULT_VIEW for positional PointLights */
@@ -945,7 +946,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		}
 	}
 	/* c92: the scale or place of these (s3d_set_c92) */
-	const bool usesC92 = (flags & (S3D_VPROG_SHADOW2 | S3D_VPROG_PROJTEX | S3D_VPROG_TEX2 | S3D_VPROG_ZFADE | S3D_VPROG_UVOFF)) != 0;
+	const bool usesC92 = (flags & (S3D_VPROG_SHADOW2 | S3D_VPROG_PROJTEX | S3D_VPROG_TEX2 | S3D_VPROG_ZFADE | S3D_VPROG_UVOFF | S3D_VPROG_EXTENT)) != 0;
 	uint8_t constLimit = usesC92 ? 92 : usesC93 ? 93 : (usesC94 ? 94 : 95);
 	if (hasRel && firstMaxConst < constLimit) {
 		firstMaxConst = constLimit;
@@ -971,6 +972,9 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	}
 	for (int v = 0; v < 8; v++) {
 		takenTemps |= (uint16_t)(1u << (s3d_vary_temp((uint8_t)v, texVary, colVary) - PICA_DST_TEMP(0)));
+	}
+	if ((flags & S3D_VPROG_EXTENT) != 0 && firstMaxConst > 92) {
+		return false; /* c92 is the program's own (s3d_hw_draw asks for it without, then) */
 	}
 	if ((flags & S3D_VPROG_BYTES_ALL) != 0 && (hasRel || firstMaxConst > 92)) {
 		pica_note("S3D vsh fail: c92 is taken, no place for the bytes' scale"); /* (an index register reaches any) */
@@ -1666,6 +1670,13 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 				!s3d_emit_bin(pp, AGAL_SUB, PICA_DST_TEMP(12), 0x4,
 					PICA_SRC_CONSTANT(94), PICA_SWIZZLE(1, 1, 1, 1), false,
 					PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false) ||
+				!s3d_emit_mov(pp, PICA_DST_OUTPUT(1), 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+				return false;
+			}
+		} else if ((flags & S3D_VPROG_EXTENT) != 0) {
+			if (!s3d_emit_mov(pp, PICA_DST_TEMP(12), 0xF, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false) ||
+				!s3d_emit_bin(pp, AGAL_MUL, PICA_DST_TEMP(12), 0xC, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false,
+					PICA_SRC_CONSTANT(92), PICA_SWIZZLE(0, 1, 2, 3), false) ||
 				!s3d_emit_mov(pp, PICA_DST_OUTPUT(1), 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
 				return false;
 			}
@@ -5028,6 +5039,7 @@ typedef struct {
 	bool inVram;      /* texture lives in fast PICA200 VRAM (static textures) */
 	uint8_t mipFilter; /* sampler flags bits 24..27: 0 none, 1 nearest, 2 linear */
 	bool solid;
+	bool whole;       /* one texel for each pixel of a picture whose size is no power of two (S3D_VPROG_EXTENT) */
 } S3DTex;
 
 static S3DTex s3dTexCache[S3D_MAX_TEX];
@@ -5147,11 +5159,11 @@ static void s3d_swizzle_argb(u8 *dst, int w, int h, const uint32_t *src, GPU_TEX
 	}
 }
 
-static void s3d_upload_face(u8 *dst, int tw, int th, const BitmapData *bd, GPU_TEXCOLOR fmt);
+static void s3d_upload_face(u8 *dst, int tw, int th, const BitmapData *bd, GPU_TEXCOLOR fmt, bool whole);
 
-static void s3d_upload_mip_chain(C3D_Tex *tex, u8 *base, int tw, int th, int maxLevel, const BitmapData *bd, GPU_TEXCOLOR fmt)
+static void s3d_upload_mip_chain(C3D_Tex *tex, u8 *base, int tw, int th, int maxLevel, const BitmapData *bd, GPU_TEXCOLOR fmt, bool whole)
 {
-	s3d_upload_face(base, tw, th, bd, fmt);
+	s3d_upload_face(base, tw, th, bd, fmt, whole);
 	if (maxLevel <= 0) {
 		return;
 	}
@@ -5159,7 +5171,7 @@ static void s3d_upload_mip_chain(C3D_Tex *tex, u8 *base, int tw, int th, int max
 		int mw = tw >> 1, mh = th >> 1;
 		for (int lv = 1; lv <= maxLevel && mw >= 8 && mh >= 8; lv++, mw >>= 1, mh >>= 1) {
 			u8 *ldst = (u8 *)C3D_TexGetImagePtr(tex, base, lv, NULL);
-			s3d_upload_face(ldst, mw, mh, bd, fmt);
+			s3d_upload_face(ldst, mw, mh, bd, fmt, false);
 		}
 		return;
 	}
@@ -5230,7 +5242,17 @@ static GPU_TEXCOLOR s3d_gpu_format(const BitmapData *bd)
 	return GPU_RGBA8;
 }
 
-static void s3d_upload_face_rect(u8 *dst, int tw, int th, const BitmapData *bd, GPU_TEXCOLOR fmt,
+/* which of a picture's `size` rows or columns place `at` of a texture's `room` shows. `whole`: each has a place of its own and the
+   last one fills the rest, so that the edge is what Flash's clamp finds there; else, or without room, they spread over all */
+static int s3d_picture_at(int at, int size, int room, bool whole)
+{
+	if (whole && size <= room) {
+		return at < size ? at : size - 1;
+	}
+	return (int)((int64_t)at * size / room);
+}
+
+static void s3d_upload_face_rect(u8 *dst, int tw, int th, const BitmapData *bd, GPU_TEXCOLOR fmt, bool whole,
 	int tx0, int tx1, int ty0, int ty1)
 {
 	bool wide = fmt == GPU_RGBA8;
@@ -5252,12 +5274,12 @@ static void s3d_upload_face_rect(u8 *dst, int tw, int th, const BitmapData *bd, 
 	uint32_t *d32 = (uint32_t *)dst;
 	uint16_t *d16 = (uint16_t *)dst;
 	for (int ty = ty0; ty < ty1; ty++) {
-		int sy = (int)((int64_t)(th - 1 - ty) * sh / th);
+		int sy = s3d_picture_at(th - 1 - ty, sh, th, whole);
 		const uint32_t *srow = src + sy * stride;
 		int tileY = (ty >> 3) * tilesX;
 		int ly = ty & 7;
 		for (int tx = tx0; tx < tx1; tx++) {
-			int sx = (int)((int64_t)tx * sw / tw);
+			int sx = s3d_picture_at(tx, sw, tw, whole);
 			uint32_t c = srow[sx];
 			uint32_t r = (c >> 16) & 255u, g = (c >> 8) & 255u, b = c & 255u, a = (c >> 24) & 255u;
 			uint32_t idx = (uint32_t)((tileY + (tx >> 3)) << 6) | s3d_morton_xy((uint32_t)(tx & 7), (uint32_t)ly);
@@ -5270,7 +5292,7 @@ static void s3d_upload_face_rect(u8 *dst, int tw, int th, const BitmapData *bd, 
 	}
 }
 
-static void s3d_upload_face(u8 *dst, int tw, int th, const BitmapData *bd, GPU_TEXCOLOR fmt)
+static void s3d_upload_face(u8 *dst, int tw, int th, const BitmapData *bd, GPU_TEXCOLOR fmt, bool whole)
 {
 	if (bd->solid && bd->pixels == NULL) {
 		bool wide = fmt == GPU_RGBA8;
@@ -5292,15 +5314,15 @@ static void s3d_upload_face(u8 *dst, int tw, int th, const BitmapData *bd, GPU_T
 		}
 		return;
 	}
-	s3d_upload_face_rect(dst, tw, th, bd, fmt, 0, tw, 0, th);
+	s3d_upload_face_rect(dst, tw, th, bd, fmt, whole, 0, tw, 0, th);
 }
 
 /* Only the 8x8 tiles whose sampled source pixels intersect the recorded dirty rectangle. */
-static void s3d_upload_dirty_rect(u8 *dst, int tw, int th, BitmapData *bd, GPU_TEXCOLOR fmt)
+static void s3d_upload_dirty_rect(u8 *dst, int tw, int th, BitmapData *bd, GPU_TEXCOLOR fmt, bool whole)
 {
 	if (!bd->texDirtyValid || bd->texDirtyW <= 0 || bd->texDirtyH <= 0 ||
 		(bd->solid && bd->pixels == NULL)) {
-		s3d_upload_face(dst, tw, th, bd, fmt);
+		s3d_upload_face(dst, tw, th, bd, fmt, whole);
 		return;
 	}
 	static bool dirtyNoted;
@@ -5313,14 +5335,14 @@ static void s3d_upload_dirty_rect(u8 *dst, int tw, int th, BitmapData *bd, GPU_T
 	int dx1 = dx0 + bd->texDirtyW, dy1 = dy0 + bd->texDirtyH;
 	int tx0 = tw, tx1 = 0, ty0 = th, ty1 = 0;
 	for (int tx = 0; tx < tw; tx++) {
-		int sx = (int)((int64_t)tx * sw / tw);
+		int sx = s3d_picture_at(tx, sw, tw, whole);
 		if (sx >= dx0 && sx < dx1) {
 			if (tx < tx0) { tx0 = tx; }
 			if (tx + 1 > tx1) { tx1 = tx + 1; }
 		}
 	}
 	for (int ty = 0; ty < th; ty++) {
-		int sy = (int)((int64_t)(th - 1 - ty) * sh / th);
+		int sy = s3d_picture_at(th - 1 - ty, sh, th, whole);
 		if (sy >= dy0 && sy < dy1) {
 			if (ty < ty0) { ty0 = ty; }
 			if (ty + 1 > ty1) { ty1 = ty + 1; }
@@ -5335,7 +5357,7 @@ static void s3d_upload_dirty_rect(u8 *dst, int tw, int th, BitmapData *bd, GPU_T
 	ty1 = (ty1 + 7) & ~7;
 	if (tx1 > tw) { tx1 = tw; }
 	if (ty1 > th) { ty1 = th; }
-	s3d_upload_face_rect(dst, tw, th, bd, fmt, tx0, tx1, ty0, ty1);
+	s3d_upload_face_rect(dst, tw, th, bd, fmt, whole, tx0, tx1, ty0, ty1);
 }
 
 /* Build-time pre-swizzled RGBA8 texture companion (<embed>.swz, written by tools/port.py when
@@ -5532,11 +5554,12 @@ static C3D_Tex *s3d_get_tex_etc(BitmapData *bd, bool linear, uint32_t wrapMode)
 static uint16_t s3dTexMap[128]; /* place in s3dTexCache + 1, 0: none */
 static bool s3dRightEyeDone;
 
-static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode, uint32_t mipFilter, int maxSide)
+static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode, uint32_t mipFilter, int maxSide, bool whole)
 {
 	if (bd == NULL || bd->width < 1 || bd->height < 1) {
 		return NULL;
 	}
+	whole = whole && !bd->stage3dMipmap && ((bd->width & (bd->width - 1)) != 0 || (bd->height & (bd->height - 1)) != 0);
 	if (bd->etc != NULL) {
 		C3D_Tex *kept = s3d_get_tex_etc(bd, linear, wrapMode);
 		if (kept != NULL) {
@@ -5554,7 +5577,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 			if (me->used && !me->isCube && me->key == fkey && me->serial == bd->serial && me->gen == bd->gen &&
 				me->srcFmt == bd->stage3dFormat && (!me->mip || bd->stage3dMipmap) &&
 				me->w == bd->width && me->h == bd->height &&
-				me->linear == (bool)linear && me->wrapMode == (uint8_t)wrapMode && me->mipFilter == (uint8_t)mipFilter) {
+				me->linear == (bool)linear && me->wrapMode == (uint8_t)wrapMode && me->mipFilter == (uint8_t)mipFilter && me->whole == whole) {
 				me->lastFrame = renderFrame;
 				return &me->tex;
 			}
@@ -5564,7 +5587,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 			if (fe->used && !fe->isCube && fe->key == fkey && fe->serial == bd->serial && fe->gen == bd->gen &&
 				fe->srcFmt == bd->stage3dFormat && (!fe->mip || bd->stage3dMipmap) &&
 				fe->w == bd->width && fe->h == bd->height &&
-				fe->linear == (bool)linear && fe->wrapMode == (uint8_t)wrapMode && fe->mipFilter == (uint8_t)mipFilter) {
+				fe->linear == (bool)linear && fe->wrapMode == (uint8_t)wrapMode && fe->mipFilter == (uint8_t)mipFilter && fe->whole == whole) {
 				fe->lastFrame = renderFrame;
 				s3dTexMap[tms] = (uint16_t)(i + 1);
 				return &fe->tex;
@@ -5608,7 +5631,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 	bool forceLinear = false;
 	for (int i = 0; i < s3dTexTop; i++) {
 		S3DTex *e = &s3dTexCache[i];
-		if (e->used && !e->isCube && e->key == key && e->w == bd->width && e->h == bd->height) {
+		if (e->used && !e->isCube && e->key == key && e->w == bd->width && e->h == bd->height && e->whole == whole) {
 			if (e->serial != bd->serial) {
 				/* The pointer was reused by a new BitmapData: the cached pixels belong to the old one. */
 				s3d_tex_free(e);
@@ -5632,13 +5655,13 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 			GPU_TEXCOLOR curFmt = (GPU_TEXCOLOR)e->gpuFmt;
 			if (e->gen != bd->gen) {
 				if (bd->texDirtyValid && !e->mip && bd->stage3dFormat == (uint8_t)(curFmt == GPU_RGB565 ? 1 : curFmt == GPU_RGBA4 ? 2 : 0)) {
-					s3d_upload_dirty_rect((u8 *)e->tex.data, e->tex.width, e->tex.height, bd, curFmt);
+					s3d_upload_dirty_rect((u8 *)e->tex.data, e->tex.width, e->tex.height, bd, curFmt, whole);
 					bd->texDirtyValid = false;
 				} else if (e->mip) {
-					s3d_upload_mip_chain(&e->tex, (u8 *)e->tex.data, e->tex.width, e->tex.height, e->tex.maxLevel, bd, curFmt);
+					s3d_upload_mip_chain(&e->tex, (u8 *)e->tex.data, e->tex.width, e->tex.height, e->tex.maxLevel, bd, curFmt, whole);
 					bd->texDirtyValid = false;
 				} else {
-					s3d_upload_face((u8 *)e->tex.data, e->tex.width, e->tex.height, bd, curFmt);
+					s3d_upload_face((u8 *)e->tex.data, e->tex.width, e->tex.height, bd, curFmt, whole);
 					bd->texDirtyValid = false;
 				}
 				C3D_TexFlush(&e->tex);
@@ -5711,7 +5734,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 	if (usedVram) {
 		u8 *stage = (u8 *)linearAlloc(totalBytes);
 		if (stage != NULL) {
-			s3d_upload_mip_chain(&e->tex, stage, tw, th, maxLv, bd, wantFmt);
+			s3d_upload_mip_chain(&e->tex, stage, tw, th, maxLv, bd, wantFmt, whole);
 			GSPGPU_FlushDataCache(stage, totalBytes);
 			dma_now(stage, e->tex.data, totalBytes);
 			linearFree(stage);
@@ -5728,14 +5751,14 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 					(C3D_TexInitParams){(u16)tw, (u16)th, maxLv, wantFmt, GPU_TEX_2D, false})) {
 				return NULL;
 			}
-			s3d_upload_mip_chain(&e->tex, (u8 *)e->tex.data, tw, th, maxLv, bd, wantFmt);
+			s3d_upload_mip_chain(&e->tex, (u8 *)e->tex.data, tw, th, maxLv, bd, wantFmt, whole);
 			C3D_TexFlush(&e->tex);
 		}
 	} else {
-		bool preSwz = wantFmt == GPU_RGBA8 && !isSolidLazy &&
+		bool preSwz = wantFmt == GPU_RGBA8 && !isSolidLazy && !whole &&
 			s3d_load_swz(&e->tex, bd, tw, th, wantMip);
 		if (!preSwz) {
-			s3d_upload_mip_chain(&e->tex, (u8 *)e->tex.data, tw, th, maxLv, bd, wantFmt);
+			s3d_upload_mip_chain(&e->tex, (u8 *)e->tex.data, tw, th, maxLv, bd, wantFmt, whole);
 		}
 		C3D_TexFlush(&e->tex);
 	}
@@ -5763,6 +5786,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 	e->inVram = usedVram;
 	e->mipFilter = (uint8_t)mipFilter;
 	e->solid = isSolidLazy;
+	e->whole = whole;
 	e->lastFrame = renderFrame;
 	s3dTexMap[tms] = (uint16_t)(slot + 1);
 	return &e->tex;
@@ -5770,7 +5794,20 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 
 static C3D_Tex *s3d_get_tex2d(BitmapData *bd, bool linear, uint32_t wrapMode, uint32_t mipFilter)
 {
-	return s3d_get_tex2d_lim(bd, linear, wrapMode, mipFilter, 512);
+	return s3d_get_tex2d_lim(bd, linear, wrapMode, mipFilter, 512, false);
+}
+
+/* the part of its texture that a picture fills (S3D_VPROG_EXTENT): 1 along a side where it was spread */
+static void s3d_tex_extent(const C3D_Tex *tex, float extent[2])
+{
+	extent[0] = extent[1] = 1.0f;
+	for (int i = 0; i < s3dTexTop && tex != NULL; i++) {
+		const S3DTex *e = &s3dTexCache[i];
+		if (&e->tex == tex && e->whole && !e->solid) {
+			extent[0] = e->w < (int)tex->width ? (float)e->w / (float)tex->width : 1.0f;
+			extent[1] = e->h < (int)tex->height ? (float)e->h / (float)tex->height : 1.0f;
+		}
+	}
 }
 
 static C3D_Tex *s3d_get_tex_cube(BitmapData *faces[6], bool linear)
@@ -5813,7 +5850,7 @@ static C3D_Tex *s3d_get_tex_cube(BitmapData *faces[6], bool linear)
 							BITMAP_READ(faces[f]);
 							BITMAP_SETTLE(faces[f]);
 							BitmapData_pixelsNow(faces[f]);
-							s3d_upload_face((u8 *)e->cube.data[f], side, side, faces[f], cubeFmt);
+							s3d_upload_face((u8 *)e->cube.data[f], side, side, faces[f], cubeFmt, false);
 							GSPGPU_FlushDataCache(e->cube.data[f], (size_t)side * (size_t)side * (cubeFmt == GPU_RGBA8 ? 4u : 2u));
 						}
 					}
@@ -5841,7 +5878,7 @@ static C3D_Tex *s3d_get_tex_cube(BitmapData *faces[6], bool linear)
 				BITMAP_READ(faces[f]);
 				BITMAP_SETTLE(faces[f]);
 				BitmapData_pixelsNow(faces[f]);
-				s3d_upload_face((u8 *)e->cube.data[f], side, side, faces[f], cubeFmt);
+				s3d_upload_face((u8 *)e->cube.data[f], side, side, faces[f], cubeFmt, false);
 				GSPGPU_FlushDataCache(e->cube.data[f], (size_t)side * (size_t)side * (cubeFmt == GPU_RGBA8 ? 4u : 2u));
 			}
 		}
@@ -6608,6 +6645,7 @@ typedef struct {
 	bool fog;           /* this draw's shader had the FogMethod tail */
 	float fogColor[4];  /* fc fog colour (rgb used) */
 	float fogMin, fogInvRange;
+	float texExtent[2]; /* S3D_VPROG_EXTENT: the part of the texture that the picture fills */
 	float vconst[S3D_MAX_CONST * 4]; /* kept last so draw recording only zeroes up to vconst */
 } S3DCmd;
 
@@ -7652,7 +7690,7 @@ static bool s3d_try_queue_skybox_2d(BitmapData *target, S3DVProg *vp,
 			continue;
 		}
 		BitmapData *bd = any_to_obj(List_get(cubeFaces, idx));
-		C3D_Tex *tex = s3d_get_tex2d_lim(bd, true, 0, 0, 256);
+		C3D_Tex *tex = s3d_get_tex2d_lim(bd, true, 0, 0, 256, false);
 		if (tex == NULL) {
 			continue;
 		}
@@ -9083,6 +9121,18 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 			S3D_VPROG_VIEWVARY | ((uint32_t)(prePlan.envViewVary & 7u) << 22)) : 0u) |
 		(cubeFlipY ? S3D_VPROG_FLIPY : 0ULL)) | tbnFlags | tanFlags | extraLitFlags |
 		(usePointPos ? S3D_VPROG_POINTPOS : 0ULL) | (prePlan.isCube ? S3D_VPROG_CUBE : 0ULL);
+	/* A picture whose size is no power of two (RectangleTexture, Starling's textures) lies in its texture pixel for pixel, and its
+	   coordinates are made that much smaller. Only where the program has nothing but a picture and a colour: the others share c92 or
+	   read the coordinate again; and only with clamp, the GPU repeats the whole texture */
+	BitmapData *wholeOf = NULL;
+	const uint64_t plain = S3D_VPROG_COLOR | 7u << 8 | S3D_VPROG_COLADD | 7u << 27 | S3D_VPROG_FLIPY;
+	if (prePlan.hasTex && sh1Flags == 0 && (vpFlagsBase & ~plain) == 0 && rttTex0 < 0 && (prePlan.sampFlags >> 20 & 3u) == 0 &&
+		!(prePlan.vcolor && prePlan.vcolorVary == prePlan.texVary) && textures != NULL && prePlan.sampler < (int)textures->length) {
+		wholeOf = any_to_obj(List_get(textures, prePlan.sampler));
+		if (wholeOf != NULL && !wholeOf->stage3dMipmap && ((wholeOf->width & (wholeOf->width - 1)) != 0 || (wholeOf->height & (wholeOf->height - 1)) != 0)) {
+			vpFlagsBase |= S3D_VPROG_EXTENT;
+		}
+	}
 	uint64_t vpFlags = vpFlagsBase | sh1Flags;
 	uint64_t vpHash = (vertexProgram != NULL && vertexProgram->data != NULL && vertexProgram->length >= 7) ?
 		s3d_bytes_hash_cached(vertexProgram) : 0ULL;
@@ -9096,6 +9146,10 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 	if (byteFlags != 0) {
 		vpFlagsBase |= byteFlags; /* (the variants for shadows and flat clouds are made from it) */
 		vpFlags |= byteFlags;
+		vp = s3d_get_vprog_h(vertexProgram, vpHash, prePlan.texVary, vpFlags);
+	}
+	if (vp == NULL && (vpFlagsBase & S3D_VPROG_EXTENT) != 0) { /* (no constant left for it) */
+		vpFlagsBase &= ~S3D_VPROG_EXTENT, vpFlags &= ~S3D_VPROG_EXTENT;
 		vp = s3d_get_vprog_h(vertexProgram, vpHash, prePlan.texVary, vpFlags);
 	}
 	if (vp == NULL) {
@@ -9669,7 +9723,8 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 			BitmapData *bd = any_to_obj(List_get(textures, c->fplan.sampler));
 			if (bd != NULL && !(c->fplan.sampler == 3 && bd->solid && bd->solidColor == S3D_PROCTEX_MARKER)) {
 				uint32_t mip1 = (c->fplan.sampFlags >> 24) & 0xFu;
-				c->tex = s3d_get_tex2d(bd, lin, wrapMode, mip1);
+				c->tex = s3d_get_tex2d_lim(bd, lin, wrapMode, mip1, 512, (c->vprog->flags & S3D_VPROG_EXTENT) != 0);
+				s3d_tex_extent(c->tex, c->texExtent);
 			}
 		}
 		if (c->fplan.hasTex2) {
@@ -10046,6 +10101,10 @@ static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 		return;
 	}
 	s3dPendingDraws = true;
+	const bool extent = c->vprog != NULL && (c->vprog->flags & S3D_VPROG_EXTENT) != 0;
+	if (extent) {
+		s3d_set_c92(c->texExtent[0], c->texExtent[1], 0.0f);
+	}
 	if (allowFog) {
 		s3d_fog_apply(c);
 	}
@@ -10066,6 +10125,9 @@ static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 		C3D_CullFace(GPU_CULL_BACK_CCW); /* keep back faces */
 		s3d_stencil_apply_face(c, true);
 		C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+		if (extent) {
+			s3d_set_c92(0.001953125f, 0.001953125f, 0.0f); /* what the others expect there */
+		}
 		return;
 	}
 	if (stActive) {
@@ -10076,6 +10138,9 @@ static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 		s3dStencilWasOn = false;
 	}
 	C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+	if (extent) {
+		s3d_set_c92(0.001953125f, 0.001953125f, 0.0f); /* what the others expect there */
+	}
 }
 
 static void s3d_emit_draw(const S3DCmd *c)
