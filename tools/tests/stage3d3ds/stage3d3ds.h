@@ -206,8 +206,10 @@ void C3D_FrameBufTex(C3D_FrameBuf *fb, C3D_Tex *t, GPU_TEXFACE face, int level)
 }
 void C3D_SetFrameBuf(C3D_FrameBuf *fb) { now.target = fb; }
 u32 C3D_CalcDepthBufSize(u32 width, u32 height, int fmt) { return width * height * (fmt == GPU_RB_DEPTH16 ? 2u : 4u); }
-void *vramAlloc(size_t size) { return malloc(size); }
-void vramFree(void *mem) { free(mem); }
+static bool vramFull;
+static int vramBlocks; /* given out and not back */
+void *vramAlloc(size_t size) { vramBlocks += !vramFull; return vramFull ? NULL : malloc(size); }
+void vramFree(void *mem) { vramBlocks -= mem != NULL; free(mem); }
 void C3D_FrameBufDepth(C3D_FrameBuf *fb, void *depth, int fmt) { fb->depthBuf = depth, fb->depthFmt = fmt; }
 bool C3D_FrameBegin(u8 flags) { (void)flags; return true; }
 void C3D_FrameEnd(u8 flags) { (void)flags; }
