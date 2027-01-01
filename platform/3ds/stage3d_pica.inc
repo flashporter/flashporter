@@ -11887,20 +11887,25 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 					C3D_TexEnvColor(s2, env0Col);
 					C3D_TexEnvSrc(s2, C3D_RGB, GPU_FRAGMENT_PRIMARY_COLOR, GPU_PREVIOUS, GPU_CONSTANT);
 					C3D_TexEnvOpRgb(s2, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_ONE_MINUS_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR);
-					if (unitSh1) { /* (compared already: the two stages before have only the picture's alpha to pass on) */
-						C3D_TexEnvInit(s0);
-						C3D_TexEnvInit(s1);
-						C3D_TexEnvSrc(s0, C3D_Alpha, GPU_TEXTURE1, 0, 0);
-						C3D_TexEnvFunc(s0, C3D_Alpha, GPU_REPLACE);
-						C3D_TexEnvSrc(s2, C3D_RGB, GPU_FRAGMENT_PRIMARY_COLOR, GPU_TEXTURE0, GPU_CONSTANT);
-						C3D_TexEnvOpRgb(s2, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR);
-					}
 					C3D_TexEnvFunc(s2, C3D_RGB, GPU_MULTIPLY_ADD);
 					if (c->litDiffScale > 1u) {
 						C3D_TexEnvScale(s2, C3D_RGB, GPU_TEVSCALE_2);
 					}
 					C3D_TexEnvSrc(s2, C3D_Alpha, GPU_PREVIOUS, 0, 0);
 					C3D_TexEnvFunc(s2, C3D_Alpha, GPU_REPLACE);
+					if (unitSh1) { /* compared already: the first stage does all of it, and the next two hand it on */
+						C3D_TexEnvInit(s0);
+						C3D_TexEnvInit(s1);
+						C3D_TexEnvInit(s2);
+						C3D_TexEnvColor(s0, env0Col);
+						C3D_TexEnvSrc(s0, C3D_RGB, GPU_FRAGMENT_PRIMARY_COLOR, GPU_TEXTURE0, GPU_CONSTANT);
+						C3D_TexEnvFunc(s0, C3D_RGB, GPU_MULTIPLY_ADD);
+						if (c->litDiffScale > 1u) {
+							C3D_TexEnvScale(s0, C3D_RGB, GPU_TEVSCALE_2);
+						}
+						C3D_TexEnvSrc(s0, C3D_Alpha, GPU_TEXTURE1, 0, 0);
+						C3D_TexEnvFunc(s0, C3D_Alpha, GPU_REPLACE);
+					}
 					C3D_TexEnv *s3 = C3D_GetTexEnv(3);
 					C3D_TexEnvSrc(s3, C3D_RGB, GPU_PREVIOUS, unitSh1 ? GPU_TEXTURE1 : GPU_TEXTURE0, 0);
 					C3D_TexEnvFunc(s3, C3D_RGB, GPU_MODULATE);
@@ -12001,7 +12006,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 				lastTevMode = tevMode;
 				lastTevEnv0Col = env0Col;
 			} else if (env0Col != lastTevEnv0Col) {
-				C3D_TexEnvColor(C3D_GetTexEnv(useSh1 ? 2 : 0), env0Col);
+				C3D_TexEnvColor(C3D_GetTexEnv(useSh1 && !unitSh1 ? 2 : 0), env0Col);
 				lastTevEnv0Col = env0Col;
 			}
 			s3d_emit_draw(c);
