@@ -26,6 +26,16 @@
 #define S3D_MAX_LIGHTS 8
 #define S3D_MAX_CONST 95 /* c95 = (eyeOffset, -zConv, maxA0, 0); c93/c94 only reserved when shader uses trig/flipV */
 #define S3D_MAX_RTT 8
+/* 1: a shadow map is drawn and read by the GPU's own shadow unit (PORT_CFLAGS=-DPORT_S3D_GPU_SHADOW=1): 24 bits of distance and
+   four compared texels, where the way without it has 8 bits, a colour, and two. It wants no depth buffer of its own.
+   Off until a console has shown it: a first try in December 2026 drew no shadow in Azahar (audit/plans/STAGE3D.md). */
+#ifndef PORT_S3D_GPU_SHADOW
+#define PORT_S3D_GPU_SHADOW 0
+#endif
+static bool s3dGpuShadow = PORT_S3D_GPU_SHADOW;
+/* how much nearer to the light a point is taken before it is compared, or a slope would shade itself with the texel beside it: a
+   texel's depth on a slope of 45 degrees, where the map sees as wide as deep. 0.004 of the range with a map of 512x512 */
+#define S3D_SHADOW_BIAS(side) (2.0f / (float)(side))
 #define S3D_RTT_SIZE 256
 #define S3D_VPROG_TEX1 1u
 #define S3D_VPROG_FLIPV 2u /* v = 1 - v: the texture was drawn into, so its rows go from the bottom */
@@ -365,6 +375,17 @@ static bool s3d_emit_colour(PicaProgram *pp, uint8_t o, uint8_t src, uint8_t swz
 	const uint8_t id = PICA_SWIZZLE(0, 1, 2, 3);
 	return s3d_emit_bin(pp, AGAL_SUB, PICA_DST_TEMP(12), 0xF, src, id, false, src, id, false) &&
 		s3d_emit_bin(pp, AGAL_MAX, PICA_DST_OUTPUT(o), 0xF, PICA_SRC_TEMP(12), id, false, src, swz, false);
+}
+
+/* what a shadow is compared with, the point's distance from the light: to texture unit 0's third coordinate (no less than 0, as the
+   unit drops the sign), or as a colour for the combiners */
+static bool s3d_emit_light_z(PicaProgram *pp, uint8_t o)
+{
+	if (s3dGpuShadow) {
+		return s3d_emit_bin(pp, AGAL_MAX, PICA_DST_OUTPUT(o), 0xF, PICA_SRC_CONSTANT(94), PICA_SWIZZLE(0, 0, 0, 0), false,
+			PICA_SRC_TEMP(10), PICA_SWIZZLE(2, 2, 2, 2), false);
+	}
+	return s3d_emit_colour(pp, o, PICA_SRC_TEMP(10), PICA_SWIZZLE(2, 2, 2, 2));
 }
 
 static bool s3d_emit_bin_idx(PicaProgram *pp, uint32_t agal, uint8_t dst, uint8_t mask,
@@ -1434,8 +1455,10 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	}
 	if (sh1Pass) {
 		/* Unified 1-pass non-bump lit + Unit 1 shadow map:
-		 * o1 = TC0 (albedo UV), o2 = TC1 (shadow map UV), [o3 = TC2 (specMap UV)], o<zColorReg> = COLOR (shadow Z). */
-		if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(1), 0xF, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+		 * o1 = TC0 (albedo UV), o2 = TC1 (shadow map UV), [o3 = TC2 (specMap UV)], o<zColorReg> = COLOR (shadow Z).
+		 * With the GPU's shadow unit, which is texture unit 0, the first two change places and the Z is TC0W. */
+		const uint8_t albedoOut = PICA_DST_OUTPUT(s3dGpuShadow ? 2 : 1), mapOut = PICA_DST_OUTPUT(s3dGpuShadow ? 1 : 2);
+		if (!s3d_emit_mov(pp, albedoOut, 0xF, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false)) {
 			return false;
 		}
 		if ((flags & S3D_VPROG_SHCLIP) != 0) {
@@ -1446,7 +1469,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 						PICA_SRC_TEMP(10), PICA_SWIZZLE(0, 1, 2, 3), false,
 						PICA_SRC_CONSTANT(94), PICA_SWIZZLE(ox, oy, 0, 0), false) ||
 					!s3d_emit_mov(pp, PICA_DST_TEMP(12), 0x3, PICA_SRC_TEMP(10), PICA_SWIZZLE(0, 1, 2, 3), false) ||
-					!s3d_emit_mov(pp, PICA_DST_OUTPUT(2), 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+					!s3d_emit_mov(pp, mapOut, 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
 					return false;
 				}
 			} else {
@@ -1457,7 +1480,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 						PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false,
 						PICA_SRC_CONSTANT(94), PICA_SWIZZLE(2, 2, 2, 2), false) ||
 					!s3d_emit_mov(pp, PICA_DST_TEMP(12), 0x3, PICA_SRC_TEMP(10), PICA_SWIZZLE(0, 1, 2, 3), false) ||
-					!s3d_emit_mov(pp, PICA_DST_OUTPUT(2), 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+					!s3d_emit_mov(pp, mapOut, 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
 					return false;
 				}
 			}
@@ -1466,14 +1489,14 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 				!s3d_emit_bin(pp, AGAL_SUB, PICA_DST_TEMP(12), 0x4,
 					PICA_SRC_CONSTANT(94), PICA_SWIZZLE(1, 1, 1, 1), false,
 					PICA_SRC_TEMP(10), PICA_SWIZZLE(0, 1, 2, 3), false) ||
-				!s3d_emit_mov(pp, PICA_DST_OUTPUT(2), 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
+				!s3d_emit_mov(pp, mapOut, 0xF, PICA_SRC_TEMP(12), PICA_SWIZZLE(0, 1, 2, 3), false)) {
 				return false;
 			}
 		}
 		if (ambTexOut && !s3d_emit_mov(pp, PICA_DST_OUTPUT(tc0wReg), 0xF, PICA_SRC_TEMP(15), PICA_SWIZZLE(0, 1, 2, 3), false)) {
 			return false;
 		}
-		if (!s3d_emit_mov(pp, PICA_DST_OUTPUT(zColorReg), 0xF, PICA_SRC_TEMP(10), PICA_SWIZZLE(2, 2, 2, 2), false)) {
+		if (s3dGpuShadow ? !s3d_emit_light_z(pp, zColorReg) : !s3d_emit_mov(pp, PICA_DST_OUTPUT(zColorReg), 0xF, PICA_SRC_TEMP(10), PICA_SWIZZLE(2, 2, 2, 2), false)) {
 			return false;
 		}
 	} else if (shadowOut) {
@@ -1734,7 +1757,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 			}
 		}
 	}
-	if (shadowOut && !s3d_emit_colour(pp, zColorReg, PICA_SRC_TEMP(10), PICA_SWIZZLE(2, 2, 2, 2))) {
+	if (shadowOut && !s3d_emit_light_z(pp, zColorReg)) {
 		return false;
 	}
 	if (!shadowOut && colVary != 0xFF) {
@@ -1990,7 +2013,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		sh.outputs[sh.outputCount].reg = 2;
 		sh.outputs[sh.outputCount].mask = 0xF;
 		sh.outputCount++;
-		sh.outputs[sh.outputCount].type = RESULT_COLOR;
+		sh.outputs[sh.outputCount].type = s3dGpuShadow ? RESULT_TEXCOORD0W : RESULT_COLOR;
 		sh.outputs[sh.outputCount].reg = 3;
 		sh.outputs[sh.outputCount].mask = 0xF;
 		sh.outputCount++;
@@ -2022,7 +2045,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 		}
 	}
 	if ((sh1Pass || zFade || colVary != 0xFF) && !shadowOut && sh.outputCount < PICA_MAX_OUTPUTS) {
-		sh.outputs[sh.outputCount].type = RESULT_COLOR;
+		sh.outputs[sh.outputCount].type = sh1Pass && s3dGpuShadow ? RESULT_TEXCOORD0W : RESULT_COLOR;
 		sh.outputs[sh.outputCount].reg = zColorReg;
 		sh.outputs[sh.outputCount].mask = 0xF;
 		sh.outputCount++;
@@ -6920,6 +6943,24 @@ static bool s3d_ensure_rtt_vram(int r)
 			if (!Gpu3ds_vramRoom((size_t)trySide * (size_t)trySide * 4u)) {
 				continue;
 			}
+			if (s3dGpuShadow) { /* (no depth buffer: the shadow unit compares with the map itself) */
+				if (!C3D_TexInitShadow(&e->tex, (u16)trySide, (u16)trySide)) {
+					continue;
+				}
+				C3D_TexSetFilter(&e->tex, GPU_LINEAR, GPU_LINEAR);
+				C3D_TexSetWrap(&e->tex, GPU_CLAMP_TO_BORDER, GPU_CLAMP_TO_BORDER);
+				e->tex.border = 0xFFFFFFFFu; /* beside the map there is light */
+				e->rt = C3D_RenderTargetCreateFromTex(&e->tex, GPU_TEXFACE_2D, 0, -1);
+				if (e->rt != NULL) {
+					e->texW = trySide;
+					e->texH = trySide;
+					pica_note("Stage3D PICA: shadow RTT slot %d active (%dx%d VRAM, shadow unit)", r, trySide, trySide);
+					return true;
+				}
+				C3D_TexDelete(&e->tex);
+				memset(&e->tex, 0, sizeof e->tex);
+				continue;
+			}
 			if (!C3D_TexInitVRAM(&e->tex, (u16)trySide, (u16)trySide, GPU_RGBA8)) {
 				continue;
 			}
@@ -6981,7 +7022,7 @@ static bool s3d_rtt_enable_depth(int r)
 	if (!s3d_ensure_rtt_vram(r)) {
 		return false;
 	}
-	if (e->depth) {
+	if (e->depth || (e->shadow && s3dGpuShadow)) {
 		return true;
 	}
 	if (!Gpu3ds_vramRoom((size_t)e->texW * (size_t)e->texH * 2u)) {
@@ -9037,6 +9078,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 	bool wantSh1Pass = rtIdx < 0 && blendDestination == 0 && depthMask && litEnvOk && !wantBump &&
 		!wantProbe && !wantAmbTex && !wantEnvReflectBump && prePlan.hasTex && prePlan.litShadowMap &&
 		prePlan.shadowVary > 0 && shadowRttPre >= 0 && !prePlan.litFresnelDiffuse && count > 2 &&
+		!(s3dGpuShadow && s3dRtts[shadowRttPre].allocFailed) &&
 		(!prePlan.litTangentLights || canTanFast);
 	uint64_t sh1Flags = 0ULL;
 	if (wantSh1Pass) {
@@ -11122,38 +11164,44 @@ static void s3d_flush_shadow_masks(C3D_FrameBuf *fb, int vpW, int vpH, const S3D
 				C3D_TexEnvInit(C3D_GetTexEnv(st));
 			}
 			C3D_TexEnvBufUpdate(C3D_Both, 0);
-			static const float shBias[4] = {0.020f, 0.020f, 0.020f, 1.0f};
-			C3D_TexEnv *m0 = C3D_GetTexEnv(0);
-			C3D_TexEnvColor(m0, 0xFFFFFFFFu);
-			C3D_TexEnvSrc(m0, C3D_RGB, GPU_PRIMARY_COLOR, GPU_TEXTURE0, 0);
-			C3D_TexEnvOpRgb(m0, GPU_TEVOP_RGB_SRC_R, GPU_TEVOP_RGB_SRC_R, 0);
-			C3D_TexEnvFunc(m0, C3D_RGB, GPU_SUBTRACT);
-			C3D_TexEnvScale(m0, C3D_Both, GPU_TEVSCALE_4);
-			C3D_TexEnvSrc(m0, C3D_Alpha, GPU_CONSTANT, 0, 0);
-			C3D_TexEnvFunc(m0, C3D_Alpha, GPU_REPLACE);
-			C3D_TexEnv *m1 = C3D_GetTexEnv(1);
-			C3D_TexEnvColor(m1, s3d_pack_rgba(shBias));
-			C3D_TexEnvSrc(m1, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, 0);
-			C3D_TexEnvFunc(m1, C3D_RGB, GPU_SUBTRACT);
-			C3D_TexEnvScale(m1, C3D_Both, GPU_TEVSCALE_4);
-			C3D_TexEnvBufUpdate(C3D_RGB, GPU_TEV_BUFFER_WRITE_CONFIG(0, 1, 0, 0));
-			C3D_TexEnv *m2 = C3D_GetTexEnv(2);
-			C3D_TexEnvSrc(m2, C3D_RGB, GPU_PRIMARY_COLOR, GPU_TEXTURE1, 0);
-			C3D_TexEnvOpRgb(m2, GPU_TEVOP_RGB_SRC_R, GPU_TEVOP_RGB_SRC_R, 0);
-			C3D_TexEnvFunc(m2, C3D_RGB, GPU_SUBTRACT);
-			C3D_TexEnvScale(m2, C3D_Both, GPU_TEVSCALE_4);
-			C3D_TexEnv *m3 = C3D_GetTexEnv(3);
-			C3D_TexEnvColor(m3, s3d_pack_rgba(shBias));
-			C3D_TexEnvSrc(m3, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, 0);
-			C3D_TexEnvFunc(m3, C3D_RGB, GPU_SUBTRACT);
-			C3D_TexEnvScale(m3, C3D_Both, GPU_TEVSCALE_4);
-			C3D_TexEnv *m4 = C3D_GetTexEnv(4);
-			C3D_TexEnvSrc(m4, C3D_RGB, GPU_PREVIOUS, GPU_PREVIOUS_BUFFER, 0);
-			C3D_TexEnvFunc(m4, C3D_RGB, GPU_ADD);
-			C3D_TexEnvScale(m4, C3D_RGB, GPU_TEVSCALE_4);
+			if (!s3dGpuShadow) {
+				static const float shBias[4] = {0.020f, 0.020f, 0.020f, 1.0f};
+				C3D_TexEnv *m0 = C3D_GetTexEnv(0);
+				C3D_TexEnvColor(m0, 0xFFFFFFFFu);
+				C3D_TexEnvSrc(m0, C3D_RGB, GPU_PRIMARY_COLOR, GPU_TEXTURE0, 0);
+				C3D_TexEnvOpRgb(m0, GPU_TEVOP_RGB_SRC_R, GPU_TEVOP_RGB_SRC_R, 0);
+				C3D_TexEnvFunc(m0, C3D_RGB, GPU_SUBTRACT);
+				C3D_TexEnvScale(m0, C3D_Both, GPU_TEVSCALE_4);
+				C3D_TexEnvSrc(m0, C3D_Alpha, GPU_CONSTANT, 0, 0);
+				C3D_TexEnvFunc(m0, C3D_Alpha, GPU_REPLACE);
+				C3D_TexEnv *m1 = C3D_GetTexEnv(1);
+				C3D_TexEnvColor(m1, s3d_pack_rgba(shBias));
+				C3D_TexEnvSrc(m1, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, 0);
+				C3D_TexEnvFunc(m1, C3D_RGB, GPU_SUBTRACT);
+				C3D_TexEnvScale(m1, C3D_Both, GPU_TEVSCALE_4);
+				C3D_TexEnvBufUpdate(C3D_RGB, GPU_TEV_BUFFER_WRITE_CONFIG(0, 1, 0, 0));
+				C3D_TexEnv *m2 = C3D_GetTexEnv(2);
+				C3D_TexEnvSrc(m2, C3D_RGB, GPU_PRIMARY_COLOR, GPU_TEXTURE1, 0);
+				C3D_TexEnvOpRgb(m2, GPU_TEVOP_RGB_SRC_R, GPU_TEVOP_RGB_SRC_R, 0);
+				C3D_TexEnvFunc(m2, C3D_RGB, GPU_SUBTRACT);
+				C3D_TexEnvScale(m2, C3D_Both, GPU_TEVSCALE_4);
+				C3D_TexEnv *m3 = C3D_GetTexEnv(3);
+				C3D_TexEnvColor(m3, s3d_pack_rgba(shBias));
+				C3D_TexEnvSrc(m3, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, 0);
+				C3D_TexEnvFunc(m3, C3D_RGB, GPU_SUBTRACT);
+				C3D_TexEnvScale(m3, C3D_Both, GPU_TEVSCALE_4);
+				C3D_TexEnv *m4 = C3D_GetTexEnv(4);
+				C3D_TexEnvSrc(m4, C3D_RGB, GPU_PREVIOUS, GPU_PREVIOUS_BUFFER, 0);
+				C3D_TexEnvFunc(m4, C3D_RGB, GPU_ADD);
+				C3D_TexEnvScale(m4, C3D_RGB, GPU_TEVSCALE_4);
+			}
 			C3D_TexEnv *m5 = C3D_GetTexEnv(5);
 			C3D_TexEnvSrc(m5, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, GPU_CONSTANT);
 			C3D_TexEnvOpRgb(m5, GPU_TEVOP_RGB_ONE_MINUS_SRC_COLOR, GPU_TEVOP_RGB_ONE_MINUS_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR);
+			if (s3dGpuShadow) { /* (unit 0 has compared: 1 in the light, 0 in the shadow) */
+				C3D_TexEnvSrc(m5, C3D_RGB, GPU_TEXTURE0, GPU_CONSTANT, GPU_CONSTANT);
+				C3D_TexEnvOpRgb(m5, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_ONE_MINUS_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR);
+			}
 			C3D_TexEnvFunc(m5, C3D_RGB, GPU_MULTIPLY_ADD);
 			C3D_TexEnvSrc(m5, C3D_Alpha, GPU_CONSTANT, 0, 0);
 			C3D_TexEnvFunc(m5, C3D_Alpha, GPU_REPLACE);
@@ -11162,8 +11210,11 @@ static void s3d_flush_shadow_masks(C3D_FrameBuf *fb, int vpW, int vpH, const S3D
 			s3d_set_c92(0.001953125f, 0.001953125f, 0.0f);
 		}
 		if (c->shadowRtt != curShRtt) {
+			if (s3dGpuShadow) {
+				C3D_TexShadowParams(false, S3D_SHADOW_BIAS(s3dRtts[c->shadowRtt].texW));
+			}
 			C3D_TexBind(0, &s3dRtts[c->shadowRtt].tex);
-			C3D_TexBind(1, &s3dRtts[c->shadowRtt].tex);
+			C3D_TexBind(1, s3dGpuShadow ? NULL : &s3dRtts[c->shadowRtt].tex);
 			float pcf = s3dRtts[c->shadowRtt].texW > 0 ? (1.0f / (float)s3dRtts[c->shadowRtt].texW) : 0.001953125f;
 			s3d_set_c92(pcf, pcf, 0.0f);
 			curShRtt = c->shadowRtt;
@@ -11295,6 +11346,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 		return;
 	}
 	const bool hasDepth = matchRt < 0 || s3dRtts[matchRt].depth;
+	const bool gpuMap = s3dGpuShadow && matchRt >= 0 && s3dRtts[matchRt].shadow;
 	C3D_SetFrameBuf(fb);
 	C3D_SetViewport(part != NULL ? (u32)part->viewX : 0, part != NULL ? (u32)part->viewY : 0, (u32)vpW, (u32)vpH);
 	s3d_scissor_none(part);
@@ -11480,7 +11532,8 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 				if (fb->depthFmt == GPU_RB_DEPTH16) {
 					clearDepth = c->clearDepth >> 8; /* a texture's depth: the fill takes the low 16 bits (0.5 cleared to 1) */
 				}
-				C3D_FrameBufClear(fb, bits, c->clearColor, clearDepth);
+				/* (a map of the shadow unit: the farthest distance, and no shadow) */
+				C3D_FrameBufClear(fb, bits, gpuMap ? 0xFFFFFFFFu : c->clearColor, clearDepth);
 			}
 			continue;
 		}
@@ -11640,6 +11693,31 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 		C3D_Tex *t0 = c->rttTex[0] >= 0 ? (s3dRtts[c->rttTex[0]].rt != NULL ? &s3dRtts[c->rttTex[0]].tex : NULL) : c->tex;
 		C3D_Tex *t1 = c->rttTex[1] >= 0 ? (s3dRtts[c->rttTex[1]].rt != NULL ? &s3dRtts[c->rttTex[1]].tex : NULL) : c->tex2;
 
+		if (gpuMap) {
+			/* The shadow unit keeps the nearest depth of the position, whatever the program makes of it, where the combiners'
+			   green is 0. Its map is this target, and nothing else of the pixel is used. */
+			for (int st = 0; st < 6; st++) {
+				C3D_TexEnvInit(C3D_GetTexEnv(st));
+			}
+			C3D_TexEnvBufUpdate(C3D_Both, 0);
+			C3D_TexEnv *none = C3D_GetTexEnv(0);
+			C3D_TexEnvSrc(none, C3D_Both, GPU_CONSTANT, 0, 0);
+			C3D_TexEnvFunc(none, C3D_Both, GPU_REPLACE);
+			C3D_TexEnvColor(none, 0);
+			C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+			C3D_AlphaTest(false, GPU_ALWAYS, 0);
+			C3D_FragOpMode(GPU_FRAGOPMODE_SHADOW);
+			s3d_emit_draw(attrC);
+			C3D_FragOpMode(GPU_FRAGOPMODE_GL);
+			stStateValid = false;
+			lastTevMode = 0;
+			static bool unitNoted;
+			if (!unitNoted) {
+				unitNoted = true;
+				pica_note("Stage3D PICA: shadow map drawn by the shadow unit (target %d)", (int)matchRt);
+			}
+			continue;
+		}
 		if (c92IsDepth && !c->fplan.depthPack) {
 			if (c->vprog != NULL && c->vprog->maxConst <= 92) {
 				s3d_set_c92(0.001953125f, 0.001953125f, 0.0f);
@@ -11691,7 +11769,17 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 			uint32_t wrapMode = (c->fplan.sampFlags >> 20) & 3u;
 			uint32_t samp0Key = (c->cubeRtt >= 0 ? 0x100u : 0u) | (c->rttTex[0] >= 0 ? 0x200u : 0u) |
 				(c->fplan.isCube ? 0x400u : 0u) | (lin ? 0x10u : 0u) | wrapMode;
-			if (t0 != boundTex0 || samp0Key != boundTex0Samp) {
+			bool useSh1 = c->sh1Pass && c->shadowRtt >= 0 && c->shadowRtt < S3D_MAX_RTT &&
+				s3dRtts[c->shadowRtt].shadow && s3dRtts[c->shadowRtt].rt != NULL;
+			const bool unitSh1 = useSh1 && s3dGpuShadow; /* the map on unit 0, the picture on unit 1 */
+			const int t0Unit = unitSh1 ? 1 : 0;
+			if (unitSh1 && (boundTex0 != &s3dRtts[c->shadowRtt].tex || boundTex0Samp != 0x800u)) {
+				C3D_TexShadowParams(false, S3D_SHADOW_BIAS(s3dRtts[c->shadowRtt].texW));
+				C3D_TexBind(0, &s3dRtts[c->shadowRtt].tex);
+				boundTex0 = &s3dRtts[c->shadowRtt].tex;
+				boundTex0Samp = 0x800u;
+			}
+			if (t0 != (unitSh1 ? boundTex1 : boundTex0) || samp0Key != (unitSh1 ? boundTex1Samp : boundTex0Samp)) {
 				if (c->cubeRtt >= 0) {
 					C3D_TexSetFilter(t0, lin ? GPU_LINEAR : GPU_NEAREST, lin ? GPU_LINEAR : GPU_NEAREST);
 					C3D_TexSetWrap(t0, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
@@ -11700,13 +11788,16 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 					C3D_TexSetWrap(t0, s3d_wrap_u(wrapMode) ? GPU_REPEAT : GPU_CLAMP_TO_EDGE,
 						s3d_wrap_v(wrapMode) ? GPU_REPEAT : GPU_CLAMP_TO_EDGE);
 				}
-				C3D_TexBind(0, t0);
-				boundTex0 = t0;
-				boundTex0Samp = samp0Key;
+				C3D_TexBind(t0Unit, t0);
+				if (unitSh1) {
+					boundTex1 = t0;
+					boundTex1Samp = samp0Key;
+				} else {
+					boundTex0 = t0;
+					boundTex0Samp = samp0Key;
+				}
 			}
-			bool useSh1 = c->sh1Pass && c->shadowRtt >= 0 && c->shadowRtt < S3D_MAX_RTT &&
-				s3dRtts[c->shadowRtt].shadow && s3dRtts[c->shadowRtt].rt != NULL;
-			C3D_Tex *wantT1 = useSh1 ? &s3dRtts[c->shadowRtt].tex :
+			C3D_Tex *wantT1 = unitSh1 ? NULL : useSh1 ? &s3dRtts[c->shadowRtt].tex :
 				(c->litBump && c->normalTex != NULL) ? c->normalTex : NULL;
 			uint32_t samp1Key = 0;
 			if (wantT1 != NULL) {
@@ -11733,7 +11824,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 						s3d_set_c92(c->normalUvOff[0], c->normalUvOff[1], 0.0f);
 					}
 				}
-			} else if (boundTex1 != NULL) {
+			} else if (boundTex1 != NULL && !unitSh1) {
 				s3d_tex_bind(1, NULL);
 				boundTex1 = NULL;
 				boundTex1Samp = 0xFFFFFFFFu;
@@ -11802,8 +11893,21 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 					}
 					C3D_TexEnvSrc(s2, C3D_Alpha, GPU_PREVIOUS, 0, 0);
 					C3D_TexEnvFunc(s2, C3D_Alpha, GPU_REPLACE);
+					if (unitSh1) { /* compared already: the first stage does all of it, and the next two hand it on */
+						C3D_TexEnvInit(s0);
+						C3D_TexEnvInit(s1);
+						C3D_TexEnvInit(s2);
+						C3D_TexEnvColor(s0, env0Col);
+						C3D_TexEnvSrc(s0, C3D_RGB, GPU_FRAGMENT_PRIMARY_COLOR, GPU_TEXTURE0, GPU_CONSTANT);
+						C3D_TexEnvFunc(s0, C3D_RGB, GPU_MULTIPLY_ADD);
+						if (c->litDiffScale > 1u) {
+							C3D_TexEnvScale(s0, C3D_RGB, GPU_TEVSCALE_2);
+						}
+						C3D_TexEnvSrc(s0, C3D_Alpha, GPU_TEXTURE1, 0, 0);
+						C3D_TexEnvFunc(s0, C3D_Alpha, GPU_REPLACE);
+					}
 					C3D_TexEnv *s3 = C3D_GetTexEnv(3);
-					C3D_TexEnvSrc(s3, C3D_RGB, GPU_PREVIOUS, GPU_TEXTURE0, 0);
+					C3D_TexEnvSrc(s3, C3D_RGB, GPU_PREVIOUS, unitSh1 ? GPU_TEXTURE1 : GPU_TEXTURE0, 0);
 					C3D_TexEnvFunc(s3, C3D_RGB, GPU_MODULATE);
 					C3D_TexEnvSrc(s3, C3D_Alpha, GPU_PREVIOUS, 0, 0);
 					C3D_TexEnvFunc(s3, C3D_Alpha, GPU_REPLACE);
@@ -11902,7 +12006,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 				lastTevMode = tevMode;
 				lastTevEnv0Col = env0Col;
 			} else if (env0Col != lastTevEnv0Col) {
-				C3D_TexEnvColor(C3D_GetTexEnv(useSh1 ? 2 : 0), env0Col);
+				C3D_TexEnvColor(C3D_GetTexEnv(useSh1 && !unitSh1 ? 2 : 0), env0Col);
 				lastTevEnv0Col = env0Col;
 			}
 			s3d_emit_draw(c);
