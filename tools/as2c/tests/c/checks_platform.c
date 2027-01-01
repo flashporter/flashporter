@@ -63,6 +63,38 @@ static int check_pen(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+/* @pen_aim: the stylus moves the mouse, a button presses it, a short tap is a click. A digit: the stylus is there; the
+   sign after it: + the button is held, . it is not */
+static int check_pen_aim(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const struct { const char *name, *touch, *want; } t[] = {
+		{"aim and shoot twice", "1.2.2+2+3.3+3.-.-.", "o1o2D2D2o3D3o3.3.3"},
+		{"a tap", "4.4.-.-.", "o4o4D4.4"},
+		{"a tap one frame long", "4.-.-.", "o4D4.4"},
+		{"a long touch", "4.4.4.4.4.4.4.4.4.-.-.", "o4o4o4o4o4o4o4o4o4.4.4"},
+		{"a quick move", "1.5.-.-.", "o1o5.5.5"},
+		{"there and back", "1.5.1.-.-.", "o1o5o1.1.1"},
+		{"the button was the click", "1.1+1.-.-.", "o1D1o1.1.1"},
+		{"the stylus goes, the button stays", "1.2+-+-+-.", "o1D2D2D2.2"},
+		{"the button is held already", "3+3+4+4.-.", "D3D3D4o4.4"},
+		{"tap, and again at once", "1.-.2.2.-.-.", "o1D1.1o2D2.2"}};
+	int bad = 0;
+	for (int k = 0; k < (int)(sizeof t / sizeof t[0]); k++) {
+		Pen pen = {0}; char got[64]; int n = 0;
+		for (const char *c = t[k].touch; *c; c += 2) {
+			bool down = Pen_aim(&pen, *c != '-', *c - '0', 7, c[1] == '+', 2);
+			got[n++] = down ? 'D' : pen.phase == PEN_OVER ? 'o' : '.';
+			got[n++] = (char)('0' + (int)pen.x);
+		}
+		got[n] = 0;
+		if (strcmp(got, t[k].want) != 0) { printf("%s: %s instead of %s\n", t[k].name, got, t[k].want); bad++; }
+	}
+	if (bad) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
 /* @mem_largest: platform/common/memprobe.h against a first-fit allocator of fixed holes (free memory in pieces) */
 static size_t memHoles[4];
 static int memHoleCount, memTries;

@@ -79,6 +79,9 @@ typedef struct FlashGame {
 	/* port.json "film": true: made to be watched; what the player can press in it (play, a scene, pause) does the same whenever it
 	   is pressed. Its frames are made ahead of the screen beside its buttons too (platform/3ds/framelead.h) */
 	bool film;
+	/* port.json "touch": {"aim"}: the classes of FlxG.state in which the stylus only moves the mouse and a console button (a key
+	   line with FLASH_KEY_MOUSE) presses it (platform/common/pen.h Pen_aim), as clickOnRelease; NULL = none */
+	const char *const *aim;
 } FlashGame;
 extern const FlashGame Flash_game;
 /* the default: D-pad -> arrow keys, A -> X, B -> C, X -> Z, Y -> SPACE, L -> SHIFT, R -> CONTROL,

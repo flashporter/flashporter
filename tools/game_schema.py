@@ -129,11 +129,11 @@ def validate(cfg):
                     errors.append("3ds.touch: an object")
                 else:
                     for k in touch:
-                        if k not in ("click_on_release", "cursor"):
-                            errors.append("3ds.touch.%s: unknown (click_on_release, cursor)" % k)
-                    rel = touch.get("click_on_release")
-                    if rel is not None and not _str_list(rel):
-                        errors.append('3ds.touch.click_on_release: a list of state class names, or ["*"]')
+                        if k not in ("click_on_release", "aim", "cursor"):
+                            errors.append("3ds.touch.%s: unknown (click_on_release, aim, cursor)" % k)
+                    for k in ("click_on_release", "aim"):
+                        if touch.get(k) is not None and not _str_list(touch[k]):
+                            errors.append('3ds.touch.%s: a list of state class names, or ["*"]' % k)
                     if "cursor" in touch and not isinstance(touch["cursor"], bool):
                         errors.append("3ds.touch.cursor: true or false")
             if p.get("screens") not in (None, "tall"):
@@ -160,5 +160,5 @@ def describe():
             "  layers: [{file, function, stereo?}]: the generated draw functions wrapped for PortHooks_layer",
             "  config: {CONFIG::name: value}; translated: src, libraries (a list) or the old flixel, skip, trace, keep, document, like_native",
             "  translated: src, libraries (or the old flixel) (paths); skip, trace, keep (lists); document: class, width, height, color, frameRate",
-            "  3ds: keys [[button, key code, state?, label?]]; touch: click_on_release, cursor; screens: \"tall\"; focus: {state, object, dy?}",
+            "  3ds: keys [[button, key code, state?, label?]]; touch: click_on_release, aim, cursor; screens: \"tall\"; focus: {state, object, dy?}",
             "  a key this module does not know is a warning, not an error"]
