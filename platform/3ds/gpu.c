@@ -37,6 +37,7 @@ uint32_t Gpu3ds_uploadedBytes; /* texture bytes uploaded this frame (speed log) 
 #include "../common/frame_trace.h"
 #include "../common/tilejobs.h"
 #include "../../flash/filters.h"
+#include "../common/smoothscene.h"
 #include "../common/vramroom.h"
 #include "../common/vrampromise.h"
 
@@ -2449,6 +2450,12 @@ typedef struct Target {
 } Target;
 
 static Target scene[2];
+/* the scene's own size and the views in it: Port_scene* and Port_views, or twice that (../common/smoothscene.h). Made in
+   Gpu3ds_prepare; what is drawn into the scene reads these, never the Port_ ones */
+bool Gpu3ds_smooth;       /* gpu3ds.h */
+static bool smoothGone;   /* its video memory was wanted for something else: the plain scene from then on */
+static int sceneTimes = 1, sceneW, sceneH;
+static PortView sceneView[PORT_MAX_VIEWS];
 static Target small; /* the scene at 1/stride size while a mosaic is drawn (GPUCMD_MOSAIC) */
 static Target lower; /* the lower screen's picture (320x240), kept between frames */
 #define MAX_SURFACES 32 /* (16 before parking: video memory ran out first anyway) */
@@ -4158,8 +4165,8 @@ static void tri_cmd(const GpuCmd *c, float dx, const Place *pl)
 static const PortView *view_of(const BitmapData *buffer)
 {
 	for (int i = 0; i < Port_viewCount; i++)
-		if (Port_views[i].buffer == buffer) {
-			return &Port_views[i];
+		if (sceneView[i].buffer == buffer) {
+			return &sceneView[i];
 		}
 	return NULL;
 }
@@ -4651,7 +4658,7 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 		color_matrix_surface(&Gpu_list, c, s);
 	} else if (c->op == GPUCMD_REFLECT && Port_viewCount > 0) {
 		/* the camera picture (the first view's part of the scene) into the surface */
-		const PortView *v = &Port_views[0];
+		const PortView *v = &sceneView[0];
 		blend(GPUBLEND_NORMAL);
 		reflect_from(&scene[eye], c, v->x, v->y, v->scale, 0, &plain);
 	}
@@ -5105,6 +5112,7 @@ static void s3d_prepare_targets(void);
 static void s3d_replay_frame(void);
 static void s3d_composite_to_scene(int eye);
 static bool s3dHasFrame;
+static C3D_RenderTarget *s3dTarget[2];
 static bool s3dLowerDrawn, s3dLowerFromEye;
 static void s3d_composite_to_lower(float z);
 const StereoField *Port_stage3dShape(void); /* flash_port.c (port_hooks.h) */
@@ -5159,7 +5167,7 @@ static void play(const GpuList *list, int eye)
 		scene[eye].fresh = false;
 	}
 	for (int vi = 0; vi < Port_viewCount; vi++) {
-		const PortView *v = &Port_views[vi];
+		const PortView *v = &sceneView[vi];
 		Place pl = {v->x, v->y, v->scale, {v->tint[0], v->tint[1], v->tint[2], v->tint[3]}};
 		if (vi == 1) { /* what the first camera filled stays, but for the surfaces painted more than once */
 			lazyCount = 0;
@@ -5654,6 +5662,27 @@ static void surfaces_promised(int64_t least)
 	}
 }
 
+/* the scene's size for this frame, and the views in it. (play_early prepares a second time, before the frame's own views are there) */
+static void scene_size(void)
+{
+	const bool other = smoothGone || Port_windowed || Port_tall || Port_stereo || s3dHasFrame || s3dTarget[0] != NULL;
+	const int times = SmoothScene_times(Gpu3ds_smooth, other, Port_sceneW, Port_sceneH);
+	if (times != sceneTimes) {
+		Gpu_sceneForget();
+	}
+	sceneTimes = times, sceneW = Port_sceneW * times, sceneH = Port_sceneH * times;
+	for (int i = 0; i < Port_viewCount; i++) {
+		sceneView[i] = SmoothScene_view(Port_views[i], times);
+	}
+}
+
+static void smooth_give_up(void)
+{
+	smoothGone = true;
+	scene_size();
+	Port_note("GPU: no video memory for a scene of twice the size: the edges are not smoothed from now on");
+}
+
 static void surfaces_prepare(void)
 {
 #ifdef SHIFT_TEST
@@ -5678,7 +5707,11 @@ static void surfaces_prepare(void)
 			if (!room) {
 				vram_map();
 			}
-			noRoom = room ? 0 : vramWanted;
+			const bool gives = !room && sceneTimes > 1; /* (the scene is made smaller below: the next frame asks again) */
+			if (gives) {
+				smooth_give_up();
+			}
+			noRoom = room || gives ? 0 : vramWanted;
 			noRoomFrame = renderFrame;
 		}
 		vramWanted = 0;
@@ -5753,13 +5786,18 @@ void Gpu3ds_prepare(void)
 	if (Port_sceneW <= 0 || Port_sceneH <= 0) {
 		return;
 	}
-	bool made = target_make(&scene[0], Port_sceneW, Port_sceneH, false);
+	scene_size();
+	bool made = target_make(&scene[0], sceneW, sceneH, false);
+	if (!made && sceneTimes > 1) {
+		smooth_give_up();
+		made = target_make(&scene[0], sceneW, sceneH, false);
+	}
 	if (!made) { /* the game's canvases that nobody draws now, then the right eye, give up their room: the screen would stand still */
-		(void)Gpu3ds_vramRoom(target_bytes(Port_sceneW, Port_sceneH, false));
-		made = target_make(&scene[0], Port_sceneW, Port_sceneH, false);
+		(void)Gpu3ds_vramRoom(target_bytes(sceneW, sceneH, false));
+		made = target_make(&scene[0], sceneW, sceneH, false);
 		if (!made && scene[1].target != NULL) {
 			target_free(&scene[1]);
-			made = target_make(&scene[0], Port_sceneW, Port_sceneH, false);
+			made = target_make(&scene[0], sceneW, sceneH, false);
 		}
 	}
 	if (!made) {
@@ -5769,12 +5807,14 @@ void Gpu3ds_prepare(void)
 			said = true;
 			char vram[120], line[200];
 			vram_text(vram, sizeof vram);
-			snprintf(line, sizeof line, "GPU: the %dx%d scene texture could not be made (%s)", Port_sceneW, Port_sceneH, vram);
+			snprintf(line, sizeof line, "GPU: the %dx%d scene texture could not be made (%s)", sceneW, sceneH, vram);
 			Port_note(line);
 		}
 	}
-	if (Port_stereo || scene[1].target != NULL) {
-		target_make(&scene[1], Port_sceneW, Port_sceneH, false);
+	if (sceneTimes > 1) {
+		target_free(&scene[1]); /* (of no use now, and 2 MB at this size) */
+	} else if (Port_stereo || scene[1].target != NULL) {
+		target_make(&scene[1], sceneW, sceneH, false);
 	}
 	/* `small` (GPUCMD_MOSAIC: the scene, at most 400x240, at half size or less): made the first time
 	   a list has a mosaic, here because a render target must not be made inside a frame */
@@ -5796,8 +5836,8 @@ void Gpu3ds_prepare(void)
 		/* Only reflections and overlays need the entire scene. Growing to
 		   the largest bitmap for a matrix could discard a working target
 		   when VRAM was fragmented, silently dropping the filter. */
-		if (reflects && (copyT.target == NULL || pow2(Port_sceneW, 64) > copyT.tw || rows_of(Port_sceneH) > copyT.rows)) {
-			target_make(&copyT, Port_sceneW, Port_sceneH, false);
+		if (reflects && (copyT.target == NULL || pow2(sceneW, 64) > copyT.tw || rows_of(sceneH) > copyT.rows)) {
+			target_make(&copyT, sceneW, sceneH, false);
 		}
 		if (copyT.target == NULL && Gpu_list.matrixCount > 0) {
 			for (int size = 256; size >= 64; size /= 2) {
@@ -6165,7 +6205,8 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 	if (scene[0].target == NULL) {
 		return;
 	}
-	float w = (float)Port_sceneW, h = (float)Port_sceneH;
+	/* the picture's size; the scene has `times` as many pixels on each axis */
+	float w = (float)Port_sceneW, h = (float)Port_sceneH, times = (float)sceneTimes;
 	/* no C2D_TargetClear needed: the screens have no depth buffer (see screen_target in main.c) and
 	   every screen starts with a full black rectangle below, so nothing old can stay */
 	/* the right eye only when it is a target of its own: the translated runtime passes the top screen twice
@@ -6186,20 +6227,15 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 			float ww = (float)Port_windowW, wh = (float)Port_windowH;
 			show(eye, (float)Port_windowX, (float)Port_windowY, ww, wh, middle(400, ww), middle(240, wh), 1, 400);
 		} else {
-			float sx = 400.0f / w, sy = 240.0f / h;
 			if (!stretch) {
-				if (sx > sy) { sx = sy; }
-				/* a picture that is a little smaller than the screen is shown 1:1 (sharp pixels) */
-				if (sx > 1.0f && sx < 2.0f) {
-					sx = 1.0f;
-				}
-				show(eye, 0, 0, w, h, middle(400, w * sx), middle(240, h * sx), sx, 400);
+				const float s = SmoothScene_fit(w, h);
+				show(eye, 0, 0, w * times, h * times, middle(400, w * s), middle(240, h * s), s / times, 400);
 			} else {
 				/* fill the screen: the two axes may be scaled differently */
 				static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
 				GpuCmd c;
 				memset(&c, 0, sizeof c);
-				c.sw = w, c.sh = h, c.a = sx, c.d = sy;
+				c.sw = w * times, c.sh = h * times, c.a = 400.0f / c.sw, c.d = 240.0f / c.sh;
 				c.tint[0] = c.tint[1] = c.tint[2] = c.tint[3] = 1;
 				c.smooth = true;
 				blend(GPUBLEND_REPLACE);
@@ -6210,7 +6246,7 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 	begin(bottom);
 	if (mirror) { /* PORT_BOTTOM_MIRROR: the game picture again (once drawn: KS-64) */
 		if (!scene[0].fresh) {
-			show(0, 0, 0, w, h, Port_mirrorX, Port_mirrorY, Port_mirrorScale, 320);
+			show(0, 0, 0, w * times, h * times, Port_mirrorX, Port_mirrorY, Port_mirrorScale / times, 320);
 		} else {
 			C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, C2D_Color32(0, 0, 0, 255));
 		}

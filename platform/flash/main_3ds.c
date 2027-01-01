@@ -1154,6 +1154,7 @@ int main(void)
 	/* the GPU path (flash_port.h): the frame is recorded and played by the GPU (platform/3ds/gpu.c);
 	   without video memory the stage is drawn on the CPU as before */
 	Flash_gpu = Gpu3ds_init();
+	Gpu3ds_smooth = Flash_game.smooth;
 	bool ndspOwn = false;
 	Result ndspRes = sound_start(&ndspOwn);
 	if (R_SUCCEEDED(ndspRes)) {
