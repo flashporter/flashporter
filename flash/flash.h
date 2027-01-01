@@ -716,6 +716,8 @@ typedef struct StereoField {
 	                               one pixel wide became two dim ones, and two pieces that touch let what is behind them through (dark
 	                               lines on a wall of tiles). A picture under one shift (no perX, perY) stays exactly as it is */
 } StereoField;
+/* what is added to a Stage3D game's finished picture on the console (platform/flash/port_hooks.h PortHooks_stage3dLook): 0 to 1 each */
+typedef struct Stage3DLook { float corners, glow, threshold; } Stage3DLook;
 void Stereo_field(const StereoField *field); /* (copied, but not its grid) */
 const StereoField *Stereo_fieldNow(void);    /* NULL: none */
 /* A FACE OF A 3D SCENE (Papervision3D draws each as a bitmap fill of a Graphics): the bitmap fills begun until Stereo_face(NULL)

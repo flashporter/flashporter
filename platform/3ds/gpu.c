@@ -2824,11 +2824,14 @@ u64 Gpu3ds_restartWaitTicks; /* time in restart_queue: the CPU waiting for the G
 
 /* citro2d's vertex and index buffers: the start of them in its context (prebuilt library, no header). Used only when
    buffers_known() found the sizes given to C2D_Init in their places; else every quad goes through C2D_DrawImage. */
+#ifndef C2D_BUFFERS_AT /* (tools/tests/gpu_pictures/player.h: another place where a pointer has 64 bits) */
+#define C2D_BUFFERS_AT 0x500
+#endif
 typedef struct C2dBuffers {
-	u8 before[0x500];
+	u8 before[C2D_BUFFERS_AT];
 	float *vtx; /* 8 floats a vertex: x y z, u v, 0 tintBlend, colour; 4 vertices a quad: left top, right top, left bottom, right bottom */
 	u16 *idx;
-	u32 vtxSize, vtxPos, idxSize, idxPos;
+	size_t vtxSize, vtxPos, idxSize, idxPos;
 } C2dBuffers;
 extern C2dBuffers __C2Di_Context;
 static bool buffers_known(void)
@@ -5100,6 +5103,7 @@ static bool s3dHasFrame;
 static bool s3dLowerDrawn, s3dLowerFromEye;
 static void s3d_composite_to_lower(float z);
 const StereoField *Port_stage3dShape(void); /* flash_port.c (port_hooks.h) */
+Stage3DLook Port_stage3dLook(void);
 static bool s3dComposited[2];
 
 static void play(const GpuList *list, int eye)

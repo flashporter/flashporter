@@ -123,6 +123,11 @@ void PortHooks_lensPart(Number *x, Number *y, Number *w, Number *h);
    It stays until it is changed. NULL: none, a 3D scene is drawn for each eye */
 void PortHooks_stage3dShape(const StereoField *shape);
 const StereoField *Port_stage3dShape(void); /* (the platform's) */
+/* Two effects on a Stage3D game's finished picture that it does not have itself, on the console only (the PC and Flash show the game as
+   it is): corners lose light (ambient occlusion), and what is brighter than `threshold` shines on what is around it (bloom). Each
+   0 (none) to 1; it stays until it is changed. For a game whose picture gains by it: it costs GPU time in every frame and for each eye */
+void PortHooks_stage3dLook(Number corners, Number glow, Number threshold);
+Stage3DLook Port_stage3dLook(void); /* (the platform's) */
 /* The mouse, moved by the game's port/ (a pad that aims): in the NEXT frame it is at this stage point, a hover (down = false)
    or with its button down (mouseDown when it goes down, mouseUp and click when it comes up). Call it every frame it is
    wanted (from PortHooks_drawBottom); a frame without a call gives the mouse back to the stylus. A stylus on the stage

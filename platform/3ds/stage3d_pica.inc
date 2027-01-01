@@ -12879,9 +12879,12 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 	}
 }
 
+#include "stage3d_look.inc"
+
 static void s3d_replay_eye(int eye, float eyeOffset, float zConv, int stereoEye)
 {
 	s3d_replay_target(&s3dTarget[eye]->frameBuf, s3dVpW, s3dVpH, -1, eyeOffset, zConv, NULL, stereoEye);
+	s3d_look(&s3dTarget[eye]->frameBuf, &s3dTargetTex[eye], s3dVpW, s3dVpH);
 }
 
 /* PortHooks_bottomStage: the frame's draws once more, into the lower screen's picture at its part and size (sharp: not the top
@@ -13780,6 +13783,7 @@ static void s3d_hw_dispose(const void *key, int32_t kind)
 			}
 			memset(&s3dRtts[r], 0, sizeof s3dRtts[r]);
 		}
+		look_free();
 		for (int e = 0; e < 2; e++) {
 			if (s3dTarget[e] != NULL) {
 				if (e == 1) {
