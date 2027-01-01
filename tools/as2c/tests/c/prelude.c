@@ -89,8 +89,10 @@ static void pack_dead_make(int n)
 
 #if defined(_MSC_VER)
 #define TEST_NOINLINE __declspec(noinline)
+#define TEST_NO_ASAN __declspec(no_sanitize_address)
 #else
 #define TEST_NOINLINE __attribute__((noinline))
+#define TEST_NO_ASAN __attribute__((no_sanitize_address))
 #endif
 /* @gc_young_marking (as3gc.c deadIndexed, 2026-11-27): a minor collection frees a big young block while a
    major marking goes on. The marking's address index still lists it, and find() reads its header: its memory
@@ -243,8 +245,9 @@ static int huge_blocks(void)
 /* @final_full (code scan KS-49): finalizers that ran */
 static int finalsRun;
 static void count_final(void *p) { (void)p; finalsRun++; }
-/* the stack below the caller zeroed: pointers a returned function left there (the scan is conservative) */
-static TEST_NOINLINE void scrub_stack(void) { volatile char pad[32768]; for (int i = 0; i < (int)sizeof pad; i++) pad[i] = 0; }
+/* the stack below the caller zeroed: pointers a returned function left there (the scan is conservative). Not under the sanitizer: its frame
+   left a strip below the caller as it was, and the probe of @gc_exact was found there */
+static TEST_NOINLINE TEST_NO_ASAN void scrub_stack(void) { volatile char pad[32768]; for (int i = 0; i < (int)sizeof pad; i++) pad[i] = 0; }
 /* @bake_idle (code scan KS-59): a frame that bakes one layer (a draw with colour offsets); the layer's address, hidden */
 static TEST_NOINLINE uintptr_t bake_one_hidden(void)
 {
