@@ -10040,13 +10040,17 @@ static bool s3dPendingDraws;
 
 static bool s3dStencilWasOn = true;
 
-/* ---- what the pixel unit reads -----------------------------------------------------------------
- * citro3d lets the GPU read the picture before every pixel it writes. An opaque draw does not need that: it writes all four
- * components and mixes none. For those the read is turned off (GPUREG_COLORBUFFER_READ), as CitroGX does (src/material.cpp
- * accessOf, MIT). A change of it needs the pixel cache written back and emptied; opaque draws stand together (s3d_sort_run), so
- * there are few. PORT_CFLAGS=-DS3D_READ_ALWAYS: citro3d's way, to compare on a console. */
-static bool s3dBlendReads, s3dWritesPart, s3dReadsNow = true;
-static bool s3dFrameNew = true; /* citro3d sets the picture's registers, the reads too, at the next draw */
+/* ---- what the pixel unit reads and writes ------------------------------------------------------
+ * citro3d lets the GPU read and write the picture and the depths around every pixel. An opaque draw does not need the picture
+ * under it: it writes all four components and mixes none. A draw without a depth test needs no depths (Starling's pictures, a
+ * sky), and one that only tests them writes none. What is not needed is turned off (GPUREG_COLORBUFFER_READ and the three after
+ * it), as CitroGX does (src/material.cpp accessOf, MIT). A change needs the pixel cache written back and emptied; draws of a kind
+ * stand together (s3d_sort_run), so there are few. PORT_CFLAGS=-DS3D_READ_ALWAYS: citro3d's way, to compare on a console. */
+static bool s3dBlendReads, s3dDepthTests = true;
+static GPU_WRITEMASK s3dWrites = GPU_WRITE_ALL;
+static u8 s3dDepthBits; /* citro3d's setting for the target's depths: 0 without, 2, or 3 with a stencil */
+static u8 s3dAccess[4]; /* the registers now: the picture read, written, the depths read, written */
+static bool s3dFrameNew = true; /* citro3d sets the picture's registers, these too, at the next draw */
 
 static bool s3d_factor_reads(GPU_BLENDFACTOR f)
 {
@@ -10061,31 +10065,49 @@ static void s3d_alpha_blend(GPU_BLENDFACTOR source, GPU_BLENDFACTOR destination,
 
 static void s3d_depth_test(bool on, GPU_TESTFUNC function, GPU_WRITEMASK mask)
 {
-	s3dWritesPart = (mask & GPU_WRITE_COLOR) != 0 && (mask & GPU_WRITE_COLOR) != GPU_WRITE_COLOR;
+	s3dWrites = mask;
+	s3dDepthTests = on && function != GPU_ALWAYS;
 	C3D_DepthTest(on, function, mask);
 }
 
 static void s3d_set_frame(C3D_FrameBuf *fb)
 {
 	C3D_SetFrameBuf(fb);
-	s3dFrameNew = s3dReadsNow = true;
+	s3dFrameNew = true;
+	s3dDepthBits = fb->depthBuf != NULL ? fb->depthMask : 0;
+	s3dAccess[0] = s3dAccess[1] = 0xF;
+	s3dAccess[2] = s3dAccess[3] = s3dDepthBits;
 }
 
-static void s3d_reads(bool reads)
+static void s3d_access(u8 colorRead, u8 colorWrite, u8 depthRead, u8 depthWrite)
 {
-	if (reads != s3dReadsNow) {
-		s3dReadsNow = reads;
+	const u8 want[4] = {colorRead, colorWrite, depthRead, depthWrite};
+	if (memcmp(want, s3dAccess, sizeof want) != 0) {
 		GPUCMD_AddWrite(GPUREG_FRAMEBUFFER_FLUSH, 1);
 		GPUCMD_AddWrite(GPUREG_FRAMEBUFFER_INVALIDATE, 1);
-		GPUCMD_AddWrite(GPUREG_COLORBUFFER_READ, reads ? 0xF : 0);
+		for (u32 i = 0; i < 4; i++) {
+			if (want[i] != s3dAccess[i]) {
+				GPUCMD_AddWrite(GPUREG_COLORBUFFER_READ + i, want[i]);
+			}
+		}
+		memcpy(s3dAccess, want, sizeof want);
 	}
+}
+
+/* all of it, for what is drawn by others */
+static void s3d_access_all(void)
+{
+	s3d_access(0xF, 0xF, s3dDepthBits, s3dDepthBits);
 }
 
 static void s3d_draw_elements(const S3DCmd *c)
 {
 #ifndef S3D_READ_ALWAYS
 	if (!s3dFrameNew) {
-		s3d_reads(s3dBlendReads || s3dWritesPart);
+		const u32 color = (u32)s3dWrites & GPU_WRITE_COLOR;
+		const bool reads = color != 0 && (s3dBlendReads || color != GPU_WRITE_COLOR);
+		const bool writesDepth = ((u32)s3dWrites & GPU_WRITE_DEPTH) != 0 || s3dStencilWasOn; /* (the stencil lies with the depths) */
+		s3d_access(reads ? 0xF : 0, color != 0 ? 0xF : 0, writesDepth || s3dDepthTests ? s3dDepthBits : 0, writesDepth ? s3dDepthBits : 0);
 	}
 #endif
 	C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
@@ -12923,7 +12945,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 	s3d_lit_env_unbind();
 	s3d_tex_bind(1, NULL);
 	s3d_tex_bind(2, NULL);
-	s3d_reads(true); /* (what is drawn after knows nothing of it) */
+	s3d_access_all(); /* (what is drawn after knows nothing of it) */
 	s3d_fog_reset();
 	if (matchRt >= 0) {
 		(void)rttClears;

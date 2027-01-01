@@ -99,6 +99,7 @@ typedef struct {
 	bool lit;
 	C3D_Light light[8];
 	bool noRead; /* the GPU does not read the picture under it */
+	bool noWrite, noDepthRead, noDepthWrite;
 	bool mixes; /* the picture under it is in what it writes */
 } Drawn;
 typedef struct { C3D_ClearBits bits; u32 color, depth; const C3D_FrameBuf *target; } Cleared;
@@ -206,7 +207,7 @@ void C3D_FrameBufTex(C3D_FrameBuf *fb, C3D_Tex *t, GPU_TEXFACE face, int level)
 	(void)face, (void)level;
 	fb->colorBuf = t->data, fb->width = t->width, fb->height = t->height;
 }
-void C3D_SetFrameBuf(C3D_FrameBuf *fb) { now.noRead = false; now.target = fb; }
+void C3D_SetFrameBuf(C3D_FrameBuf *fb) { now.noRead = now.noWrite = now.noDepthRead = now.noDepthWrite = false; now.target = fb; }
 u32 C3D_CalcDepthBufSize(u32 width, u32 height, int fmt) { return width * height * (fmt == GPU_RB_DEPTH16 ? 2u : 4u); }
 void *vramAlloc(size_t size) { return malloc(size); }
 void vramFree(void *mem) { free(mem); }
@@ -245,20 +246,22 @@ int BufInfo_Add(C3D_BufInfo *i, const void *data, ptrdiff_t stride, int attribs,
 }
 void C3D_SetAttrInfo(C3D_AttrInfo *i) { now.attr = *i; }
 void C3D_SetBufInfo(C3D_BufInfo *i) { now.buf = *i; }
-static u32 cacheCare; /* 1 written back, 2 emptied since the last change */
+static u32 cacheCare; /* 1 written back, 2 emptied since the last draw */
 void GPUCMD_AddWrite(u32 reg, u32 value) /* (a macro over GPUCMD_Add in libctru) */
 {
 	if (reg == GPUREG_FRAMEBUFFER_FLUSH || reg == GPUREG_FRAMEBUFFER_INVALIDATE) {
 		cacheCare |= reg == GPUREG_FRAMEBUFFER_FLUSH ? 1 : 2;
-	} else if (reg == GPUREG_COLORBUFFER_READ) {
+	} else if (reg >= GPUREG_COLORBUFFER_READ && reg < GPUREG_COLORBUFFER_READ + 4) {
 		if (cacheCare != 3) {
 			printf("the reads are changed and the pixel cache keeps what it had\n");
 		}
-		now.noRead = value == 0, cacheCare = 0;
+		bool *const part[4] = {&now.noRead, &now.noWrite, &now.noDepthRead, &now.noDepthWrite};
+		*part[reg - GPUREG_COLORBUFFER_READ] = value == 0;
 	}
 }
 void C3D_DrawElements(GPU_Primitive_t p, int count, int type, const void *indices)
 {
+	cacheCare = 0;
 	(void)p, (void)type;
 	now.count = count, now.indices = indices;
 	for (int i = 0; i < lightCount && i < 8; i++) {
