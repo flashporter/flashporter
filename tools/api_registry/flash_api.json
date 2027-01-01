@@ -10569,6 +10569,7 @@
    "members": {
     "addETC1Level": "method",
     "atfUnsupported": "method",
+    "bufferMade": "method",
     "clear": "method",
     "clearStencil": "method",
     "clearStencilSoftware": "method",

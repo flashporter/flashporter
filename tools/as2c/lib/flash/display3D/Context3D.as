@@ -178,12 +178,12 @@ package flash.display3D
 
 		public function createVertexBuffer(numVertices:int, data32PerVertex:int, bufferUsage:String = "staticDraw"):VertexBuffer3D
 		{
-			return new VertexBuffer3D(numVertices, data32PerVertex);
+			return new VertexBuffer3D(numVertices, data32PerVertex, bufferUsage);
 		}
 
 		public function createIndexBuffer(numIndices:int, bufferUsage:String = "staticDraw"):IndexBuffer3D
 		{
-			return new IndexBuffer3D(numIndices);
+			return new IndexBuffer3D(numIndices, bufferUsage);
 		}
 
 		public function createTexture(width:int, height:int, format:String, optimizeForRenderToTexture:Boolean,

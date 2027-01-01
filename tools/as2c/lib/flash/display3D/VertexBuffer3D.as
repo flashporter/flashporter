@@ -11,12 +11,13 @@ package flash.display3D
 		public var numVertices:int;
 		public var data32PerVertex:int;
 
-		public function VertexBuffer3D(numVertices:int, data32PerVertex:int)
+		public function VertexBuffer3D(numVertices:int, data32PerVertex:int, bufferUsage:String = "staticDraw")
 		{
 			this.numVertices = numVertices;
 			this.data32PerVertex = data32PerVertex;
 			data = new ByteArray();
 			data.length = numVertices * data32PerVertex * 4;
+			Stage3DRender.bufferMade(data, bufferUsage == Context3DBufferUsage.DYNAMIC_DRAW);
 		}
 
 		public function uploadFromVector(source:Vector.<Number>, startVertex:int, numVertices:int):void

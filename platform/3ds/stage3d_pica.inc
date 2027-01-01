@@ -5864,8 +5864,6 @@ static C3D_Tex *s3d_get_tex_cube(BitmapData *faces[6], bool linear)
 
 /* ---- Linear-memory vertex/index buffer cache --------------------------------------------- */
 
-extern uint32_t Stage3D_bufferGen; /* bumped by every Stage3D vertex/index upload (stage3d_render.c) */
-
 typedef struct {
 	bool used;
 	bool isIndex;
@@ -5874,6 +5872,7 @@ typedef struct {
 	uint32_t hash;
 	uint32_t contentHash; /* ibo: hash without firstIndex/count */
 	uint32_t hashGen;     /* Stage3D_bufferGen when hash/contentHash were computed */
+	bool dynamic;         /* made with Context3DBufferUsage.DYNAMIC_DRAW: the game will fill it again and again */
 	void *data;
 	void *alt; /* double-buffer for in-place dynamic VBO updates */
 	size_t bytes;
@@ -5891,12 +5890,28 @@ static S3DBuf s3dBufs[S3D_MAX_BUFS];
 /* Direct-mapped pointer index into s3dBufs: the 512-entry linear scan per attribute slot / index
  * buffer was 7 x 512 x hundreds of draws a frame on 400-mesh demos. A stale entry is verified
  * against used/key/len/hash and simply falls back to the scan. */
-#define S3D_BUF_MAP 1024
+#define S3D_BUF_MAP STAGE3D_BUFFER_PLACES
 static uint16_t s3dBufMap[S3D_BUF_MAP]; /* slot + 1; 0 = empty */
 static inline uint32_t s3d_buf_map_slot(const void *p)
 {
-	uintptr_t k = (uintptr_t)p;
-	return (uint32_t)(((k >> 4) ^ (k >> 14) ^ (k >> 24)) & (S3D_BUF_MAP - 1u));
+	return Stage3D_bufferPlace(p);
+}
+/* the copy of buffer `p` as it is now: nothing was written into it since. NULL: there is none, or its contents have to be looked
+   at. count 0: any part of the indices (what belongs to the whole buffer is valid) */
+static S3DBuf *s3d_buf_known(const void *p, bool isIndex, uint32_t count)
+{
+	const uint32_t at = s3d_buf_map_slot(p), filled = Stage3D_bufferFilled[at];
+	S3DBuf *b = s3dBufMap[at] != 0 ? &s3dBufs[s3dBufMap[at] - 1] : NULL;
+	if (b != NULL && b->used && b->isIndex == isIndex && b->key == (uintptr_t)p && b->hashGen >= filled && (count == 0 || b->len == count)) {
+		return b;
+	}
+	for (int i = 0; i < S3D_MAX_BUFS; i++) { /* (two buffers in one place of the map) */
+		b = &s3dBufs[i];
+		if (b->used && b->isIndex == isIndex && b->key == (uintptr_t)p && b->hashGen >= filled && (count == 0 || b->len == count)) {
+			return b;
+		}
+	}
+	return NULL;
 }
 static void *s3dRetired[S3D_MAX_RETIRED];
 static uint32_t s3dRetiredAt[S3D_MAX_RETIRED];
@@ -6128,70 +6143,40 @@ static inline bool s3d_buf_is_bytes(const void *p)
 	return p != NULL && ((const As3Object *)p)->klass == &As3Bytes_class;
 }
 
+/* all of it: an upload may have changed any word. It is asked for once after an upload (s3d_buf_known), not for each draw */
 static uint32_t s3d_bytes_hash(const As3Bytes *b)
 {
-	uint32_t len = b->length;
-	uint32_t h = len * 2654435761u;
-	uint32_t nwords = len / 4u;
-	/* Flat ByteArray (vertex/index buffers of translated Away3D geometry): read words straight
-	 * from b->data instead of one As3Bytes_copyOut call per word. */
-	if (b->pages != NULL) {
-		/* Paged large ByteArray (as3/bytes.c: pages of 64 KiB - 64 bytes, word aligned): sample words
-		 * straight from the pages instead of As3Bytes_copyOut per word. */
-		const uint32_t PB = 64u * 1024u - 64u;
-		uint32_t step = nwords > 4096u ? nwords / 256u : 1u;
-		for (uint32_t i = 0; i < nwords; i += step) {
-			uint32_t off = i * 4u;
-			uint32_t pg = off / PB, po = off - pg * PB;
-			uint32_t val = 0;
-			if (b->pages[pg] != NULL) {
-				memcpy(&val, b->pages[pg] + po, 4u);
-			}
-			h = (h ^ val) * 16777619u;
-		}
-		return h;
+	const uint32_t nwords = b->length / 4u;
+	uint32_t h = b->length * 2654435761u;
+	if ((b->length & 3u) != 0) { /* (the last of an odd number of indices) */
+		uint32_t rest = 0;
+		As3Bytes_copyOut((As3Bytes *)b, nwords * 4u, &rest, b->length & 3u);
+		h ^= rest * 2246822519u;
 	}
 	if (b->pages == NULL && b->data != NULL) {
 		const uint32_t *w = (const uint32_t *)(const void *)b->data;
-		if (nwords <= 4096u) {
-			/* 4 independent FNV chains: index buffers up to 16 KB hashed every draw were a serial
-			 * multiply chain (~34 us in the perelith ibo section); ILP hides the latency. */
-			uint32_t h0 = h, h1 = h ^ 0x9e3779b9u, h2 = h ^ 0x85ebca6bu, h3 = h ^ 0xc2b2ae35u;
-			uint32_t i = 0;
-			for (; i + 3u < nwords; i += 4u) {
-				h0 = (h0 ^ w[i]) * 16777619u;
-				h1 = (h1 ^ w[i + 1u]) * 16777619u;
-				h2 = (h2 ^ w[i + 2u]) * 16777619u;
-				h3 = (h3 ^ w[i + 3u]) * 16777619u;
-			}
-			for (; i < nwords; i++) {
-				h0 = (h0 ^ w[i]) * 16777619u;
-			}
-			return h0 ^ h1 ^ h2 ^ h3;
+		/* 4 independent FNV chains: index buffers up to 16 KB hashed every draw were a serial
+		 * multiply chain (~34 us in the perelith ibo section); ILP hides the latency. */
+		uint32_t h0 = h, h1 = h ^ 0x9e3779b9u, h2 = h ^ 0x85ebca6bu, h3 = h ^ 0xc2b2ae35u;
+		uint32_t i = 0;
+		for (; i + 3u < nwords; i += 4u) {
+			h0 = (h0 ^ w[i]) * 16777619u;
+			h1 = (h1 ^ w[i + 1u]) * 16777619u;
+			h2 = (h2 ^ w[i + 2u]) * 16777619u;
+			h3 = (h3 ^ w[i + 3u]) * 16777619u;
 		}
-		uint32_t step = nwords / 256u;
-		for (uint32_t i = 0; i < nwords; i += step) {
-			h = (h ^ w[i]) * 16777619u;
+		for (; i < nwords; i++) {
+			h0 = (h0 ^ w[i]) * 16777619u;
 		}
-		return h;
+		return h0 ^ h1 ^ h2 ^ h3;
 	}
-	/* a batch of quads (Starling) all of it: one quad moved in it is a change. A mesh of thousands: 256 places */
-	if (nwords <= 4096u) {
-		uint32_t part[128];
-		for (uint32_t i = 0; i < nwords; i += 128u) {
-			uint32_t n = nwords - i < 128u ? nwords - i : 128u;
-			As3Bytes_copyOut((As3Bytes *)b, i * 4u, part, n * 4u);
-			for (uint32_t k = 0; k < n; k++) {
-				h = (h ^ part[k]) * 16777619u;
-			}
+	uint32_t part[128];
+	for (uint32_t i = 0; i < nwords; i += 128u) {
+		const uint32_t n = nwords - i < 128u ? nwords - i : 128u;
+		As3Bytes_copyOut((As3Bytes *)b, i * 4u, part, n * 4u);
+		for (uint32_t k = 0; k < n; k++) {
+			h = (h ^ part[k]) * 16777619u;
 		}
-		return h;
-	}
-	uint32_t step = nwords / 256u;
-	for (uint32_t i = 0; i < nwords; i += step) {
-		uint32_t bits = 0;
-		As3Bytes_copyOut((As3Bytes *)b, i * 4u, &bits, 4u);
-		h = (h ^ bits) * 16777619u;
 	}
 	return h;
 }
@@ -6255,23 +6240,19 @@ static void *s3d_get_vbo_entry(void *p, size_t *outBytes, S3DBuf **outBuf)
 	}
 	uintptr_t key = (uintptr_t)p;
 	uint32_t mapAt = s3d_buf_map_slot(p);
-	/* No uploads since the cached hash: the buffer content is unchanged, skip hashing + compare. */
-	if (s3dBufMap[mapAt] != 0) {
-		int mi = (int)s3dBufMap[mapAt] - 1;
-		if (mi >= 0 && mi < S3D_MAX_BUFS) {
-			S3DBuf *mb = &s3dBufs[mi];
-			if (mb->used && !mb->isIndex && mb->key == key && mb->len == len && mb->hashGen == Stage3D_bufferGen) {
-				mb->lastFrame = renderFrame;
-				mb->usedAt[mb->curBuf & 1u] = renderFrame;
-				*outBytes = mb->bytes;
-				if (outBuf != NULL) {
-					*outBuf = mb;
-				}
-				return mb->curBuf ? mb->alt : mb->data;
-			}
+	S3DBuf *known = s3d_buf_known(p, false, len);
+	if (known != NULL) {
+		known->lastFrame = renderFrame;
+		known->usedAt[known->curBuf & 1u] = renderFrame;
+		*outBytes = known->bytes;
+		if (outBuf != NULL) {
+			*outBuf = known;
 		}
+		return known->curBuf ? known->alt : known->data;
 	}
-	uint32_t h = s3d_buf_hash(p);
+	/* one that the game fills again and again is a new one each time: its copy costs as much as a look at it */
+	const bool dynamic = Stage3D_bufferDynamic[mapAt] != 0;
+	uint32_t h = dynamic ? Stage3D_bufferFilled[mapAt] * 2654435761u : s3d_buf_hash(p);
 	if (s3dBufMap[mapAt] != 0) {
 		int mi = (int)s3dBufMap[mapAt] - 1;
 		if (mi >= 0 && mi < S3D_MAX_BUFS) {
@@ -6373,6 +6354,7 @@ static void *s3d_get_vbo_entry(void *p, size_t *outBytes, S3DBuf **outBuf)
 	GSPGPU_FlushDataCache(mem, bytes);
 	b->used = true;
 	b->isIndex = false;
+	b->dynamic = dynamic;
 	b->key = key;
 	b->len = len;
 	b->hash = h;
@@ -6441,25 +6423,9 @@ static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
 	}
 	uintptr_t key = (uintptr_t)p;
 	uint32_t mapAt = s3d_buf_map_slot(p);
-	uint32_t ch = 0;
-	bool haveCh = false;
-	if (s3dBufMap[mapAt] != 0) {
-		int mi = (int)s3dBufMap[mapAt] - 1;
-		if (mi >= 0 && mi < S3D_MAX_BUFS) {
-			S3DBuf *mb = &s3dBufs[mi];
-			if (mb->used && mb->isIndex && mb->key == key && mb->len == (uint32_t)count && mb->hashGen == Stage3D_bufferGen) {
-				ch = mb->contentHash;
-				haveCh = true;
-			}
-		}
-	}
-	uint32_t h;
-	if (haveCh) {
-		h = ch ^ (uint32_t)firstIndex ^ ((uint32_t)count << 16);
-	} else {
-		ch = s3d_buf_hash(p);
-		h = ch ^ (uint32_t)firstIndex ^ ((uint32_t)count << 16);
-	}
+	const S3DBuf *known = s3d_buf_known(p, true, 0);
+	const uint32_t ch = known != NULL ? known->contentHash : s3d_buf_hash(p);
+	const uint32_t h = ch ^ (uint32_t)firstIndex ^ ((uint32_t)count << 16);
 	if (s3dBufMap[mapAt] != 0) {
 		int mi = (int)s3dBufMap[mapAt] - 1;
 		if (mi >= 0 && mi < S3D_MAX_BUFS) {
@@ -6520,6 +6486,7 @@ static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
 	GSPGPU_FlushDataCache(mem, bytes);
 	b->used = true;
 	b->isIndex = true;
+	b->dynamic = Stage3D_bufferDynamic[mapAt] != 0;
 	b->key = key;
 	b->len = (uint32_t)count;
 	b->hash = h;

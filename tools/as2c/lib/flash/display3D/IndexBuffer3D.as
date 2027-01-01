@@ -9,11 +9,12 @@ package flash.display3D
 		public var data:ByteArray;
 		public var numIndices:int;
 
-		public function IndexBuffer3D(numIndices:int)
+		public function IndexBuffer3D(numIndices:int, bufferUsage:String = "staticDraw")
 		{
 			this.numIndices = numIndices;
 			data = new ByteArray();
 			data.length = numIndices * 2;
+			Stage3DRender.bufferMade(data, bufferUsage == Context3DBufferUsage.DYNAMIC_DRAW);
 		}
 
 		public function uploadFromVector(source:Vector.<uint>, startOffset:int, count:int):void

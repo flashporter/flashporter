@@ -67,7 +67,10 @@ static void quad_plain(C3D_Tex *tex, int pw, int ph, float ox, float oy, const G
 
 /* ---- the rest of the program ---- */
 const StereoField *Port_stage3dShape(void) { return NULL; }
-uint32_t Stage3D_bufferGen;
+uint32_t Stage3D_bufferGen, Stage3D_bufferFilled[STAGE3D_BUFFER_PLACES];
+uint8_t Stage3D_bufferDynamic[STAGE3D_BUFFER_PLACES];
+/* what an upload does (flash/stage3d_render.c) */
+__attribute__((unused)) static void filled(const void *buffer) { Stage3D_bufferFilled[Stage3D_bufferPlace(buffer)] = ++Stage3D_bufferGen; }
 const As3Class As3Bytes_class;
 bool Gpu3ds_vramRoom(size_t bytes) { (void)bytes; return true; }
 void *Gpu3ds_linearAlloc(size_t bytes) { return linearAlloc(bytes); }
