@@ -2275,6 +2275,7 @@ typedef struct {
 	uint8_t kilConstReg;
 	uint8_t kilConstComp;
 	bool tevChain; /* general straight-line TEV chain (textures + constants via MOV/ADD/SUB/MUL/SAT) */
+	bool texAlone; /* the program is a texture as it is */
 	uint8_t tevStageCount;
 	uint8_t tevFunc[6];    /* 0 replace, 1 mul, 2 add, 3 sub leaf-prev, 4 sub prev-leaf, 5 add leaf * prev.a (the alpha stays), 6 the leaf itself */
 	uint8_t tevLeaf[6];    /* 0 constant, 1 texture0, 2 texture1, 3 the vertex colour, 4 what the stage before made */
@@ -3813,6 +3814,7 @@ static bool s3d_detect_tev_chain(S3DFragPlan *fp, const S3DAgalIn *ins, int n, b
 	if (textures == 0) {
 		return false; /* the other plans know the ones without a texture */
 	}
+	fp->texAlone = !ch.begun && ch.out.kind == CHAIN_TEXTURE && ch.out.swz == 0xE4u;
 	if (ch.out.kind != CHAIN_PREVIOUS && (ch.begun || ch.out.kind != CHAIN_TEXTURE || (exact && ch.out.swz == 0xE4u) ||
 		!s3d_chain_stage(&ch, &made, 0, ch.out, 0xE4u, 0))) {
 		return false; /* (a texture as it is: the plain plan) */
@@ -8819,6 +8821,7 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 	}
 	int idxCount = count * 3;
 	if (prePlan.hasTex && blendDestination == 1 && (blendSource == 1 || blendSource == 4) &&
+		!prePlan.tevChain && !prePlan.texAlone && /* (drawn as they are written: a glow, a light map, not a light pass) */
 		!(prePlan.litEnvLights > 0 && s3dCmdCount < 512) &&
 		attributeBuffers != NULL && attributeBuffers->length > 0) {
 		/* ADAPTATION: MultiPassMaterial secondary additive light passes re-draw the exact same
