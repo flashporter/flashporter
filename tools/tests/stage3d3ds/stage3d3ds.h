@@ -123,12 +123,21 @@ Result GSPGPU_InvalidateDataCache(const void *address, u32 size) { (void)address
 /* the binary as libctru's shbin.c reads it: "DVLB", the number of entries, their offsets, then "DVLP" */
 DVLB_s *DVLB_ParseFile(u32 *data, u32 size)
 {
-	(void)size;
 	const u32 *dvlp = data + 2 + data[1];
 	DVLB_s *b = calloc(1, sizeof *b);
 	b->code = dvlp + dvlp[2] / 4, b->codeSize = dvlp[3];
 	b->desc = dvlp + dvlp[4] / 4, b->descSize = dvlp[5];
 	programsLive++;
+	/* every program the renderer makes, for tools/tests/test_stage3d3ds.py (vendor/pica_rules): into programs/, when it is there */
+	static int made;
+	const char *from = strstr(__BASE_FILE__, "case_");
+	char name[96];
+	snprintf(name, sizeof name, "programs/%.40s.%d", from != NULL ? from : "case", made++);
+	FILE *f = fopen(name, "wb");
+	if (f != NULL) {
+		fwrite(data, 1, size, f);
+		fclose(f);
+	}
 	return b;
 }
 void DVLB_Free(DVLB_s *dvlb) { free(dvlb); programsLive--; }
@@ -143,6 +152,9 @@ void C3D_BindProgram(shaderProgram_s *p) { now.program = p->dvlb; }
 void C3D_FVUnifSet(GPU_SHADER_TYPE type, int id, float x, float y, float z, float w)
 {
 	(void)type;
+	if (!isfinite(x) || !isfinite(y) || !isfinite(z) || !isfinite(w)) { /* (stops a console) */
+		printf("constant %d is not a number: %g %g %g %g\n", id, x, y, z, w);
+	}
 	now.c[id][0] = x, now.c[id][1] = y, now.c[id][2] = z, now.c[id][3] = w;
 }
 static bool tex_init(C3D_Tex *t, u16 w, u16 h, GPU_TEXCOLOR format, int levels)
@@ -242,8 +254,28 @@ int BufInfo_Add(C3D_BufInfo *i, const void *data, ptrdiff_t stride, int attribs,
 }
 void C3D_SetAttrInfo(C3D_AttrInfo *i) { now.attr = *i; }
 void C3D_SetBufInfo(C3D_BufInfo *i) { now.buf = *i; }
+/* AFTER STAGE 0 A STAGE READS TWO COLOURS OF THE VERTEX, THE LIGHTS AND THE TEXTURES, not three: a New 3DS put the result of the stage
+   before in the place of the third in 1613 of 1620 squares of a test, an emulator does not (CitroGX, EstebanPdN, "Brown soil").
+   What a case prints is a fault (host_cc.py) */
+static bool tev_three_outside(const C3D_TexEnv *e)
+{
+	const bool three = e->funcRgb == GPU_INTERPOLATE || e->funcRgb == GPU_MULTIPLY_ADD || e->funcRgb == GPU_ADD_MULTIPLY;
+	return three && e->srcRgb[0] <= GPU_TEXTURE3 && e->srcRgb[1] <= GPU_TEXTURE3 && e->srcRgb[2] <= GPU_TEXTURE3;
+}
+
+static void tev_rule(const C3D_TexEnv env[6])
+{
+	for (int stage = 1; stage < 6; stage++) {
+		const C3D_TexEnv *e = &env[stage];
+		if (tev_three_outside(e)) {
+			printf("draw %d stage %d reads three colours from outside: %d %d %d\n", drawCount, stage, e->srcRgb[0], e->srcRgb[1], e->srcRgb[2]);
+		}
+	}
+}
+
 void C3D_DrawElements(GPU_Primitive_t p, int count, int type, const void *indices)
 {
+	tev_rule(now.env);
 	(void)p, (void)type;
 	now.count = count, now.indices = indices;
 	for (int i = 0; i < lightCount && i < 8; i++) {
