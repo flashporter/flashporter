@@ -5880,6 +5880,7 @@ typedef struct {
 	uint32_t lastFrame;
 	uint32_t curBuf;
 	uint32_t usedAt[2]; /* renderFrame in which data and alt were last drawn */
+	uint32_t stamp, filledAt; /* another number for each filling, and the renderFrame of it */
 	bool hasBounds;
 	uint8_t boundOff;
 	uint8_t boundStride;
@@ -5888,6 +5889,12 @@ typedef struct {
 } S3DBuf;
 
 static S3DBuf s3dBufs[S3D_MAX_BUFS];
+static void s3d_buf_filled(S3DBuf *b)
+{
+	static uint32_t stamp;
+	b->stamp = ++stamp;
+	b->filledAt = renderFrame;
+}
 /* Direct-mapped pointer index into s3dBufs: the 512-entry linear scan per attribute slot / index
  * buffer was 7 x 512 x hundreds of draws a frame on 400-mesh demos. A stale entry is verified
  * against used/key/len/hash and simply falls back to the scan. */
@@ -6323,6 +6330,7 @@ static void *s3d_get_vbo_entry(void *p, size_t *outBytes, S3DBuf **outBuf)
 			float *mem = (float *)(b->curBuf ? b->alt : b->data);
 			s3d_copy_buf_floats(mem, p, len);
 			GSPGPU_FlushDataCache(mem, b->bytes);
+			s3d_buf_filled(b);
 			b->hash = h;
 			b->hashGen = Stage3D_bufferGen;
 			b->hasBounds = false;
@@ -6371,6 +6379,7 @@ static void *s3d_get_vbo_entry(void *p, size_t *outBytes, S3DBuf **outBuf)
 	}
 	s3d_copy_buf_floats(mem, p, len);
 	GSPGPU_FlushDataCache(mem, bytes);
+	s3d_buf_filled(b);
 	b->used = true;
 	b->isIndex = false;
 	b->key = key;
@@ -6518,6 +6527,7 @@ static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
 		}
 	}
 	GSPGPU_FlushDataCache(mem, bytes);
+	s3d_buf_filled(b);
 	b->used = true;
 	b->isIndex = true;
 	b->key = key;
@@ -6531,6 +6541,13 @@ static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
 	s3dBufMap[mapAt] = (uint16_t)(slot + 1);
 	return mem;
 }
+
+#ifdef PORT_S3D_VRAM_MESHES
+#include "stage3d_meshes.inc"
+#else
+#define s3d_mesh_at(from) (from)
+#define s3d_mesh_frame() ((void)0)
+#endif
 
 /* ---- Per-frame recorded Stage3D command queue -------------------------------------------- */
 
@@ -9897,7 +9914,7 @@ static bool s3d_setup_attribs(C3D_AttrInfo *attr, C3D_BufInfo *buf, const S3DCmd
 		}
 		items[count].slot = s;
 		items[count].loader = loader;
-		items[count].vbo = c->vbo[s];
+		items[count].vbo = s3d_mesh_at(c->vbo[s]);
 		items[count].offBytes = offBytes;
 		items[count].sizeBytes = sizeBytes;
 		items[count].strideBytes = strideBytes;
@@ -10062,10 +10079,10 @@ static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 		s3dStencilWasOn = true;
 		C3D_CullFace(GPU_CULL_FRONT_CCW); /* keep front (clockwise) faces */
 		s3d_stencil_apply_face(c, false);
-		C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+		C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, s3d_mesh_at(c->ibo));
 		C3D_CullFace(GPU_CULL_BACK_CCW); /* keep back faces */
 		s3d_stencil_apply_face(c, true);
-		C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+		C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, s3d_mesh_at(c->ibo));
 		return;
 	}
 	if (stActive) {
@@ -10075,7 +10092,7 @@ static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 		C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
 		s3dStencilWasOn = false;
 	}
-	C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+	C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, s3d_mesh_at(c->ibo));
 }
 
 static void s3d_emit_draw(const S3DCmd *c)
@@ -13424,6 +13441,7 @@ static void s3d_replay_frame(void)
 		s3dHeavyScene = false;
 	}
 	s3d_update_backbuffer(s3dBackW, s3dBackH, Port_sceneScale);
+	s3d_mesh_frame();
 	/* with a shape both eyes' pictures are made from one (s3d_composite_to_scene) */
 	for (int r = 0; r < S3D_MAX_RTT; r++) {
 		s3dRtts[r].eyeFixed = false;
