@@ -79,6 +79,9 @@ typedef struct FlashGame {
 	/* port.json "film": true: made to be watched; what the player can press in it (play, a scene, pause) does the same whenever it
 	   is pressed. Its frames are made ahead of the screen beside its buttons too (platform/3ds/framelead.h) */
 	bool film;
+	/* port.json "smooth": true: the 3DS draws the upper screen's picture at twice its size and shows the mean of four pixels for
+	   each (platform/common/smoothscene.h): smooth edges for a game that draws shapes while it runs. Nothing on the PC */
+	bool smooth;
 } FlashGame;
 extern const FlashGame Flash_game;
 /* the default: D-pad -> arrow keys, A -> X, B -> C, X -> Z, Y -> SPACE, L -> SHIFT, R -> CONTROL,

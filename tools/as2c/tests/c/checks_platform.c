@@ -607,3 +607,44 @@ static int check_vram_shift(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 }
+
+#include "platform/common/smoothscene.h"
+
+/* @smooth_scene: the scene at twice its size (port.json "smooth"): when, where the views land in it, and that the picture on the screen
+   keeps its place and size whatever the scene's size is. Player_03's Run draws its tunnel as shapes on a stage of 550x400, 330x240 on
+   the screen: without it every edge is a stair */
+static int check_smooth_scene(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const struct { bool wanted, other; int w, h, times; } when[] = {
+		{true, false, 330, 240, 2}, {true, false, 400, 240, 2}, {true, false, 512, 512, 2},
+		{false, false, 330, 240, 1}, {true, true, 330, 240, 1}, {true, false, 513, 240, 1}, {true, false, 320, 513, 1}, {true, false, 0, 0, 1}};
+	for (int i = 0; i < (int)(sizeof when / sizeof when[0]); i++) {
+		const int times = SmoothScene_times(when[i].wanted, when[i].other, when[i].w, when[i].h);
+		if (times != when[i].times) {
+			printf("case %d: %d times\n", i, times);
+			return 1;
+		}
+	}
+	static const struct { float w, h, shown; } fit[] = {{330, 240, 1}, {400, 240, 1}, {320, 200, 1}, {200, 120, 2}, {160, 144, 1}, {500, 240, 0.8f}, {320, 480, 0.5f}};
+	const PortView v = {NULL, 3, 5, 0.6f, 330, 240, {1, 0.5f, 1, 1}};
+	const float stageX = 275, stageY = 100;
+	for (int i = 0; i < (int)(sizeof fit / sizeof fit[0]); i++) {
+		const float s = SmoothScene_fit(fit[i].w, fit[i].h);
+		if (s != fit[i].shown) {
+			printf("%.0fx%.0f: shown at %.3f\n", fit[i].w, fit[i].h, s);
+			return 1;
+		}
+		for (int times = 1; times <= 2; times++) { /* stage -> scene -> screen */
+			const PortView t = SmoothScene_view(v, times);
+			const float x = (t.x + stageX * t.scale) * (s / times), y = (t.y + stageY * t.scale) * (s / times);
+			if (fabsf(x - (v.x + stageX * v.scale) * s) > 1e-3f || fabsf(y - (v.y + stageY * v.scale) * s) > 1e-3f ||
+				t.w != v.w * times || t.h != v.h * times || t.tint[1] != v.tint[1]) {
+				printf("%d times: a point of the stage is at %.2f, %.2f\n", times, x, y);
+				return 1;
+			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}

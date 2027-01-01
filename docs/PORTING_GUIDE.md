@@ -210,6 +210,13 @@ buttons too, so a slow frame is not seen (`platform/3ds/framelead.h`). Without i
 are made ahead. Never for a game: there it matters when something is pressed, and the player would press at a picture that is up to
 a second old. `FLASH_HEARS=1` on the PC tells what a program listens to, and from which frame on.
 
+**Smooth edges.** `"smooth": true` in port.json's `3ds`: the upper screen's picture is drawn at twice its size and each pixel shown is
+the mean of four (`platform/common/smoothscene.h`). Flash smooths the edges of what it draws, the 3DS's GPU does not: this is for a game
+that draws filled shapes, 3D faces or turned pictures while it runs, on a stage of about the screen's size. Not for pixel art. It takes
+2 MB of video memory and four times the pixels, so look at the speed on a console first. Off by itself while the 3D slider is up, in a 1:1
+window, on a "tall" stage and with Stage3D; for good when a canvas of the game finds no room (runtime.log says so). The PC's pictures do
+not show it.
+
 **A portrait game over both screens.** `"screens": "tall"` in port.json's `3ds`: the stage (at most 400x480) is shown 1:1,
 its last 240 rows on the lower screen and the rest above (The Blocks Cometh, 320x480: half its size before). The stylus is the
 mouse in the lower part; a button in the upper part needs a key. 3D is only in the upper part: keep what moves between the
