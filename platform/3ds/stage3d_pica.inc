@@ -68,6 +68,20 @@ _Static_assert((S3D_VPROG_BYTES_ALL & (S3D_VPROG_BUMP | S3D_VPROG_POINTPOS | S3D
 
 /* ---- minimal AGAL bytecode decoder (mirrors flash/stage3d_render.c) ---------------------- */
 
+/* Textures and buffers in linear memory are not written back from the processor's cache one by one: the GPU runs nothing of a
+ * frame before C3D_FrameEnd(0), which writes the whole linear heap back (gpu.c, above texture_upload_now). A call for each was a
+ * trip to the GSP service for every batch of a Starling game, 26 us for 4 KB (CitroGX's book, chapter 2, on a New 3DS). Only what
+ * goes by DMA (dma_now) is still written back at once.
+ * PORT_CFLAGS=-DS3D_FLUSH_EACH: the old way, to compare on a console. */
+static void s3d_written(const void *data, size_t bytes)
+{
+#ifdef S3D_FLUSH_EACH
+	GSPGPU_FlushDataCache(data, (u32)bytes);
+#else
+	(void)data, (void)bytes;
+#endif
+}
+
 typedef struct {
 	uint32_t opcode;
 	uint8_t dstType, dstIndex, dstMask;
@@ -5507,7 +5521,7 @@ static C3D_Tex *s3d_get_tex_etc(BitmapData *bd, bool linear, uint32_t wrapMode)
 			noted = true;
 			pica_note("Stage3D PICA: ETC1 textures go to the GPU compressed");
 		}
-		C3D_TexFlush(&e->tex);
+		s3d_written(e->tex.data, e->tex.size);
 	}
 	e = &s3dTexCache[slot];
 	C3D_TexSetFilter(&e->tex, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
@@ -5641,7 +5655,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 					s3d_upload_face((u8 *)e->tex.data, e->tex.width, e->tex.height, bd, curFmt);
 					bd->texDirtyValid = false;
 				}
-				C3D_TexFlush(&e->tex);
+				s3d_written(e->tex.data, e->tex.size);
 				e->gen = bd->gen;
 			}
 			if (e->linear != linear || e->wrapMode != (uint8_t)wrapMode || e->mipFilter != (uint8_t)mipFilter) {
@@ -5729,7 +5743,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 				return NULL;
 			}
 			s3d_upload_mip_chain(&e->tex, (u8 *)e->tex.data, tw, th, maxLv, bd, wantFmt);
-			C3D_TexFlush(&e->tex);
+			s3d_written(e->tex.data, e->tex.size);
 		}
 	} else {
 		bool preSwz = wantFmt == GPU_RGBA8 && !isSolidLazy &&
@@ -5737,7 +5751,7 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 		if (!preSwz) {
 			s3d_upload_mip_chain(&e->tex, (u8 *)e->tex.data, tw, th, maxLv, bd, wantFmt);
 		}
-		C3D_TexFlush(&e->tex);
+		s3d_written(e->tex.data, e->tex.size);
 	}
 	if (bd->texDirtyValid) {
 		bd->texDirtyValid = false;
@@ -6322,7 +6336,7 @@ static void *s3d_get_vbo_entry(void *p, size_t *outBytes, S3DBuf **outBuf)
 			b->curBuf ^= 1u;
 			float *mem = (float *)(b->curBuf ? b->alt : b->data);
 			s3d_copy_buf_floats(mem, p, len);
-			GSPGPU_FlushDataCache(mem, b->bytes);
+			s3d_written(mem, b->bytes);
 			b->hash = h;
 			b->hashGen = Stage3D_bufferGen;
 			b->hasBounds = false;
@@ -6370,7 +6384,7 @@ static void *s3d_get_vbo_entry(void *p, size_t *outBytes, S3DBuf **outBuf)
 		return NULL;
 	}
 	s3d_copy_buf_floats(mem, p, len);
-	GSPGPU_FlushDataCache(mem, bytes);
+	s3d_written(mem, bytes);
 	b->used = true;
 	b->isIndex = false;
 	b->key = key;
@@ -6517,7 +6531,7 @@ static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
 			mem[i] = idx >= 0 && idx < 65536 ? (uint16_t)idx : 0;
 		}
 	}
-	GSPGPU_FlushDataCache(mem, bytes);
+	s3d_written(mem, bytes);
 	b->used = true;
 	b->isIndex = true;
 	b->key = key;
@@ -7596,7 +7610,7 @@ static bool s3d_try_queue_skybox_2d(BitmapData *target, S3DVProg *vp,
 			for (int i = 0; i < SKY_VERTS; i++) {
 				skyIbo[i] = (uint16_t)i;
 			}
-			GSPGPU_FlushDataCache(skyIbo, (size_t)SKY_VERTS * sizeof(uint16_t));
+			s3d_written(skyIbo, (size_t)SKY_VERTS * sizeof(uint16_t));
 		}
 		/* Subdivide each skybox triangle into SKY_SUB x SKY_SUB sub-triangles so huge cube faces
 		 * crossing w = 0 never overflow real PICA200's fixed-point rasterizer guard band at corners. */
@@ -7630,7 +7644,7 @@ static bool s3d_try_queue_skybox_2d(BitmapData *target, S3DVProg *vp,
 			}
 			skyFaceCnt[f] = at - skyFaceOff[f];
 		}
-		GSPGPU_FlushDataCache(skyVbo, (size_t)SKY_VERTS * 5u * sizeof(float));
+		s3d_written(skyVbo, (size_t)SKY_VERTS * 5u * sizeof(float));
 		skyVboKey = (uintptr_t)posList;
 		skyIboKey = (uintptr_t)indices;
 		skyVboHash = vh;
@@ -8599,7 +8613,7 @@ static bool s3d_try_skin_draw(S3DVProg *vp, int8_t rtIdx, const S3DFragPlan *pre
 			}
 		}
 	}
-	GSPGPU_FlushDataCache(out, (u32)((size_t)need * sizeof(float)));
+	s3d_written(out, (u32)((size_t)need * sizeof(float)));
 	S3DCmd *c = s3d_cmd_at(s3dCmdCount++);
 	memset(c, 0, offsetof(S3DCmd, vconst));
 	c->isClear = false;
@@ -10952,7 +10966,7 @@ static bool s3d_shadow_subdiv_quad(const S3DCmd *c, const S3DVProg *vp, bool isD
 				gridIbo[w++] = i01;
 			}
 		}
-		GSPGPU_FlushDataCache(gridIbo, (u32)((size_t)NI * sizeof(uint16_t)));
+		s3d_written(gridIbo, (u32)((size_t)NI * sizeof(uint16_t)));
 	}
 	if (gridVbo[slot] == NULL || totalFloats > gridCapFloats[slot]) {
 		float *nv = (float *)linearAlloc((size_t)NV * (size_t)totalFloats * sizeof(float));
@@ -10986,7 +11000,7 @@ static bool s3d_shadow_subdiv_quad(const S3DCmd *c, const S3DVProg *vp, bool isD
 				}
 			}
 		}
-		GSPGPU_FlushDataCache(gridVbo[slot], (u32)((size_t)NV * (size_t)totalFloats * sizeof(float)));
+		s3d_written(gridVbo[slot], (u32)((size_t)NV * (size_t)totalFloats * sizeof(float)));
 		memcpy(cachedCorners[slot], corners, cornerBytes);
 		memcpy(cachedBounds[slot], bounds, sizeof bounds);
 		cachedMask[slot] = mask;
