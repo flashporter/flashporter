@@ -5620,6 +5620,14 @@ static C3D_Tex *s3d_get_tex2d_lim(BitmapData *bd, bool linear, uint32_t wrapMode
 				slot = i;
 				break;
 			}
+			if (e->solid && !isSolidLazy) {
+				/* of one colour until now: its texture has 8 x 8 texels, and the picture needs its own size */
+				if (!s3d_tex_aside(e)) {
+					s3d_tex_free(e);
+					slot = i;
+				}
+				break;
+			}
 			if (e->gen != bd->gen && (e->inVram || e->lastFrame == renderFrame)) {
 				/* Dynamic texture: from now on in linear RAM, so updates never stall on DMA. */
 				forceLinear = true;
