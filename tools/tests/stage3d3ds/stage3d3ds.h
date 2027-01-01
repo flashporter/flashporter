@@ -57,7 +57,8 @@ static void pica_note(const char *format, ...)
 }
 static void copy_now(const void *from, void *to, size_t bytes) { memcpy(to, from, bytes); }
 static void dma_now(const void *from, void *to, size_t bytes) { memcpy(to, from, bytes); }
-static void restart_queue(void) {}
+static int restarts; /* lists ended in the middle of a picture */
+static void restart_queue(void) { restarts++; }
 static void blend(int mode) { (void)mode; }
 static void quad_plain(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd *c, float dx, const Place *pl)
 {
