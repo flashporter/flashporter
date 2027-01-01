@@ -135,7 +135,9 @@ static bool font_read_file(Font *f, const char *name, int size);
 static bool font_read(Font *f, const char *name, int size)
 {
 	uint64_t t0 = Flash_fileClock();
+	JOB_ENTER(job);
 	bool ok = font_read_file(f, name, size);
+	JOB_LEAVE(job, JOB_FONT, size, f->glyphCount, 0, !ok);
 	Flash_fileDone(t0, name);
 	if (ok && !fontsAhead) {
 		Foresee_font(name, size);

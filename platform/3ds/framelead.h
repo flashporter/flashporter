@@ -275,7 +275,9 @@ static void lead_main(void *arg)
 		const int entry = (int)(n % FRAMEQUEUE_LENGTH);
 		const u64 began = svcGetSystemTick();
 		if (work == FQ_PACK) {
+			JOB_BEGIN(jobPack);
 			const bool ok = lead_pack(&lead.set[FrameQueue_at(&lead.q, n)->set], entry);
+			JOB_END(jobPack, JOB_PACK, 1, 0, 0, !ok);
 			LightLock_Lock(&lead.lock);
 			if (!ok) {
 				lead_pages_free(entry);
@@ -292,7 +294,9 @@ static void lead_main(void *arg)
 			LightLock_Unlock(&lead.lock);
 			LightEvent_Signal(&lead.moved);
 		} else if (work == FQ_UNPACK) {
+			JOB_BEGIN(jobShow);
 			lead_unpack(&lead.set[into], entry);
+			JOB_END(jobShow, JOB_SHOW, 1, 0, 0, 0);
 			LightLock_Lock(&lead.lock);
 			lead_pages_free(entry);
 			FrameQueue_unpacked(&lead.q, n);
@@ -623,6 +627,13 @@ static void Lead_submit(uint32_t frame, double ms, bool same, C3D_RenderTarget *
 }
 
 /* the frames that wait belong to a scene that the player has left */
+#ifdef PORT_JOB_LOG
+static u32 Lead_waiting(void)
+{
+	return lead.on ? FrameQueue_count(&lead.q) : 0;
+}
+#endif
+
 static u32 Lead_skip(void)
 {
 	LightLock_Lock(&lead.lock);

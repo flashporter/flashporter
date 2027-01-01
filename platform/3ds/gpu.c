@@ -1886,7 +1886,11 @@ static void sparse_upload(Tex *t, BitmapData *bd, bool stale, const int32_t *box
 						(TileTexels_pushed(bd->gpuGiven, renderFrame) || (renderFrame - t->wrote >= SINK_STILL && linearSpaceFree() < __ctru_linear_heap_size / 4)));
 				bool noWork = false;
 				FT_START(ftPage, FT_UPLOAD, bd->serial, (uint32_t)(r * t->cols + c), (uint32_t)(pg->tw * pg->th), 0x100u | (uint32_t)t->half << 4 | (uint32_t)small);
+				JOB_ENTER(jobPage);
 				bool made = small ? page_small(t, bd, r, c, pg, &noWork) : tex_init(&pg->tex, pg->tw, pg->th);
+				if (small) {
+					JOB_LEAVE(jobPage, JOB_PAGE, page_wide(pg) * page_high(pg), made ? pg->tex.size : 0, t->half | (bd->pixels == NULL ? 16 : 0), !made);
+				}
 				FT_STOP(ftPage, made ? FT_OK : FT_FAILED, made ? pg->tex.size : 0);
 				if (noWork) {
 					small = false;
@@ -1903,6 +1907,9 @@ static void sparse_upload(Tex *t, BitmapData *bd, bool stale, const int32_t *box
 				pg->failed = made ? 0 : renderFrame + 1;
 				pg->tries = made ? 0 : pg->tries < SPARSE_TRIES ? pg->tries + 1 : SPARSE_TRIES;
 				if (!made) {
+#ifdef PORT_JOB_LOG
+					JobLog_depth -= !small;
+#endif
 					continue;
 				}
 				pg->smooth = false;
@@ -1916,6 +1923,7 @@ static void sparse_upload(Tex *t, BitmapData *bd, bool stale, const int32_t *box
 				}
 				memset(pg->tex.data, 0, pg->tex.size);
 				sparse_fill(t, bd, r, c, (uint32_t *)pg->tex.data, NULL);
+				JOB_LEAVE(jobPage, JOB_PAGE, page_wide(pg) * page_high(pg), pg->tex.size, t->half | (bd->pixels == NULL ? 16 : 0) | 32, 0);
 				Gpu3ds_uploadedBytes += pg->tex.size;
 				pg->ok = true;
 				sink_new(bd, t->form, &pg->tex);
