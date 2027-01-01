@@ -9830,7 +9830,9 @@ static void s3d_set_c92(float x, float y, float z)
 	/* c92.w is always 1e-6f (denominator / RSQ / LOG safety floor for real PICA200), c92.z the scale of a byte
 	 * (s3d_bytes_prologue): no program reads the z its caller gives. */
 	(void)z;
-	C3D_FVUnifSet(GPU_VERTEX_SHADER, 92, s3d_finite(x), s3d_finite(y), 1.0f / 255.0f, 1e-6f);
+	/* 1/255, a little above it: the chip's numbers have 16 bits of fraction, 1/255 cut to them is too small, 255 times it is
+	   0.99999 and a colour is cut to 8 bits: white became 254 and every level lost one (found by CitroGX, EstebanPdN) */
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, 92, s3d_finite(x), s3d_finite(y), 0x1.0102p-8f, 1e-6f);
 	s3dLastVValid[92] = 0;
 }
 
