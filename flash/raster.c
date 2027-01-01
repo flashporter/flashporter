@@ -1455,42 +1455,64 @@ static bool triangle_map(const Number bi[6], const Number inv[6], Number m[6])
 	return true;
 }
 
+#define RECT_NEAR 1e-3
 /* A RECTANGLE FILLED WITH A BITMAP, upright and with nothing of it beyond the bitmap when the fill repeats: one picture
    (BitmapData.draw with a clip), not pixels. Time 4 Cat composes its frame in a 640x480 bitmap and shows it with
    beginBitmapFill, drawRect: every pixel of it was written by the CPU at every frame, and the bitmap itself stayed on the
-   CPU as well, for nothing the GPU knew showed it (219 ms a frame in Azahar, 2026-12-23; T: @gfx_bitmap_rect).
-   draw false: only asks. */
-static bool bitmap_rect(BitmapData *target, const Path *p, bool draw)
+   CPU as well, for nothing the GPU knew showed it (219 ms a frame in Azahar, 2026-12-23; T: @gfx_bitmap_rect). m: where the
+   bitmap's picture is that the rectangle shows; mirrored ones have a negative m[0] or m[3] */
+static bool bitmap_rect_map(const BitmapData *target, const Path *p, Number m[6])
 {
 	const Fill *f = &p->f;
-	if (f->kind != FILL_BITMAP || f->bitmap == NULL || f->tilted || !Gpu_records(target) || f->bitmap == target || !is_rect(p->pts, p->count)) {
+	if (f->kind != FILL_BITMAP || f->bitmap == NULL || f->tilted || f->bitmap == target || !is_rect(p->pts, p->count)) {
 		return false;
 	}
 	if (p->ct[4] != 0 || p->ct[5] != 0 || p->ct[6] != 0 || p->ct[7] != 0) {
 		return false; /* (as the triangles) */
 	}
-	Number m[6];
-	if (!triangle_map(f->fi, p->inv, m) || fabs(m[1]) > 1e-9 || fabs(m[2]) > 1e-9 || !(m[0] > 0) || !(m[3] > 0)) {
+	if (!triangle_map(f->fi, p->inv, m) || fabs(m[1]) > 1e-9 || fabs(m[2]) > 1e-9 || fabs(m[0]) < 1e-9 || fabs(m[3]) < 1e-9) {
 		return false;
 	}
-	Number x0 = fmin(p->pts[0], p->pts[4]), x1 = fmax(p->pts[0], p->pts[4]);
-	Number y0 = fmin(p->pts[1], p->pts[5]), y1 = fmax(p->pts[1], p->pts[5]);
-	/* the bitmap's own rectangle in the target */
-	Number bx1 = m[4] + m[0] * f->bitmap->width, by1 = m[5] + m[3] * f->bitmap->height;
-	const Number near = 1e-3;
-	if (f->repeat && (x0 < m[4] - near || y0 < m[5] - near || x1 > bx1 + near || y1 > by1 + near)) {
-		return false; /* it is there more than once */
+	if (!f->repeat) {
+		return true;
+	}
+	/* the copy that the rectangle's first corner lies in; all of the rectangle must */
+	for (int a = 0; a < 2; a++) {
+		const Number from = fmin(p->pts[a], p->pts[4 + a]), to = fmax(p->pts[a], p->pts[4 + a]);
+		const Number k = m[a * 3], size = fabs(k) * (a == 0 ? f->bitmap->width : f->bitmap->height);
+		Number first = k > 0 ? m[4 + a] : m[4 + a] - size;
+		first += floor((from - first + RECT_NEAR) / size) * size;
+		if (to > first + size + RECT_NEAR) {
+			return false; /* more than one is seen */
+		}
+		m[4 + a] = k > 0 ? first : first + size;
+	}
+	return true;
+}
+
+/* draw false: only asks */
+static bool bitmap_rect(BitmapData *target, const Path *p, bool draw)
+{
+	const Fill *f = &p->f;
+	Number m[6];
+	if (!Gpu_records(target) || !bitmap_rect_map(target, p, m)) {
+		return false;
 	}
 	if (!draw) {
 		return true;
 	}
+	Number x0 = fmin(p->pts[0], p->pts[4]), x1 = fmax(p->pts[0], p->pts[4]);
+	Number y0 = fmin(p->pts[1], p->pts[5]), y1 = fmax(p->pts[1], p->pts[5]);
+	/* the bitmap's own rectangle in the target */
+	const Number ex = m[4] + m[0] * f->bitmap->width, ey = m[5] + m[3] * f->bitmap->height;
+	const Number bx0 = fmin(m[4], ex), by0 = fmin(m[5], ey), bx1 = fmax(m[4], ex), by1 = fmax(m[5], ey), near = RECT_NEAR;
 	Matrix to = {m[0], 0, 0, m[3], m[4], m[5]};
 	ColorTransform tint = {.redMultiplier = p->ct[0], .greenMultiplier = p->ct[1], .blueMultiplier = p->ct[2], .alphaMultiplier = p->ct[3]};
 	bool plain = p->ct[0] == 1 && p->ct[1] == 1 && p->ct[2] == 1 && p->ct[3] == 1;
 	/* the pixels whose middle is inside, as the scan lines count them */
 	Number cx0 = ceil(x0 - 0.5), cy0 = ceil(y0 - 0.5);
 	Rectangle clip = Rectangle_new(cx0, cy0, ceil(x1 - 0.5) - cx0, ceil(y1 - 0.5) - cy0);
-	bool whole = x0 <= m[4] + near && y0 <= m[5] + near && x1 >= bx1 - near && y1 >= by1 - near;
+	bool whole = x0 <= bx0 + near && y0 <= by0 + near && x1 >= bx1 - near && y1 >= by1 - near;
 	if (whole || (clip.width > 0 && clip.height > 0)) {
 		BitmapData_draw(target, (BitmapData *)f->bitmap, &to, plain ? NULL : &tint, NULL, whole ? NULL : &clip, f->smooth);
 	}
@@ -1800,26 +1822,22 @@ bool GraphicsRaster_strokeLine(BitmapData *target, int32_t x0, int32_t y0, int32
 	return true;
 }
 
-void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *fillList, As3List *mList, As3List *ctList)
+static void polygon_paint(BitmapData *target, Path *path)
 {
-	FLASH_PROF(FLASH_PROF_SHAPE, target, NULL);
-	if (target == NULL || ptsList == NULL || fillList == NULL || mList == NULL || ctList == NULL) {
+	Number filled[6];
+	const bool picture = bitmap_rect_map(target, path, filled);
+	if (picture) {
+		(void)Gpu_canvasFirst(target); /* (the first thing drawn into a canvas may be a fill) */
+	}
+	if (blended_runs(target, path, true) || bitmap_triangle(target, path, true) || bitmap_rect(target, path, true) ||
+		blended_rect(target, path, true)) {
 		return;
 	}
-	Path path;
-	if (!read_path(&path, ptsList, fillList, mList, ctList)) {
-		return;
-	}
-	if (blended_runs(target, &path, true) || bitmap_triangle(target, &path, true) || bitmap_rect(target, &path, true) ||
-		blended_rect(target, &path, true)) {
-		free_path(&path);
-		return;
-	}
-	Number *pts = path.pts;
-	uint32_t count = path.count;
-	Number minY = path.minY, maxY = path.maxY;
-	Fill f = path.f;
-	Number *inv = path.inv, *ct = path.ct;
+	Number *pts = path->pts;
+	uint32_t count = path->count;
+	Number minY = path->minY, maxY = path->maxY;
+	Fill f = path->f;
+	Number *inv = path->inv, *ct = path->ct;
 	/* a gradient rectangle along one axis: on the GPU when the target is recorded (a GPU surface: its CPU pixels
 	   are not the picture, so nothing is settled for it); else on the CPU below, counted as a write the GPU can
 	   record (recGen), so that a bitmap painted so every frame can become a GPU surface (flash/gpu.c shown) */
@@ -1844,22 +1862,87 @@ void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *f
 		minY = INFINITY;
 	}
 	if (minY <= maxY) {
-		scan_fill(target, &path);
+		scan_fill(target, path);
 	}
-	if (grRect) {
+	if (grRect || picture) { /* (a canvas that is not on the GPU yet: this is no reason to keep it from it) */
 		target->recGen += target->gen - gen0;
 	}
-	if (target->gen != gen0 && path.minY <= path.maxY) {
+	if (target->gen != gen0 && path->minY <= path->maxY) {
 		Number x0 = INFINITY, x1 = -INFINITY;
 		for (uint32_t i = 0; i + 1 < count; i += 2) {
 			x0 = pts[i] < x0 ? pts[i] : x0, x1 = pts[i] > x1 ? pts[i] : x1;
 		}
 		const Number w = target->width, h = target->height;
 		if (x0 <= x1) {
-			BitmapData_changedIn(target, gen0, (int32_t)fmax(0, fmin(x0 - 1, w)), (int32_t)fmax(0, fmin(path.minY - 1, h)),
-				(int32_t)fmax(0, fmin(x1 + 2, w)), (int32_t)fmax(0, fmin(path.maxY + 2, h)));
+			BitmapData_changedIn(target, gen0, (int32_t)fmax(0, fmin(x0 - 1, w)), (int32_t)fmax(0, fmin(path->minY - 1, h)),
+				(int32_t)fmax(0, fmin(x1 + 2, w)), (int32_t)fmax(0, fmin(path->maxY + 2, h)));
 		}
 	}
 	free(grColors);
+}
+
+/* A SHAPE AS NUMBERS, for the recipe of a picture that nobody has looked at (flash/bitmap_recipe.h): all of a Path but the picture it is filled with */
+enum { SHAPE_HEAD = 37, SHAPE_MOST = 600 };
+static bool shape_keep(BitmapData *target, const Path *p)
+{
+	static AS3_PLAIN Number v[SHAPE_MOST];
+	const Fill *f = &p->f;
+	const size_t count = SHAPE_HEAD + p->count + 3u * (size_t)f->stops;
+	if (count > SHAPE_MOST || f->tilted || (f->kind == FILL_BITMAP && f->bitmap == NULL) || !BitmapData_recipeReady(target)) {
+		return false;
+	}
+	const Number head[11] = {f->kind, f->repeat, f->smooth, f->rgb, f->alpha, f->stops, f->spread, f->linearRGB, f->focal, p->minY, p->maxY};
+	Number *to = v;
+	memcpy(to, head, sizeof head), to += 11;
+	memcpy(to, f->fi, sizeof f->fi), to += 6;
+	memcpy(to, p->inv, sizeof p->inv), to += 6;
+	memcpy(to, p->m, sizeof p->m), to += 6;
+	memcpy(to, p->ct, sizeof p->ct), to += 8;
+	memcpy(to, p->pts, p->count * sizeof *to), to += p->count;
+	for (int32_t i = 0; i < f->stops; i++) {
+		*to++ = f->colors[i], *to++ = f->alphas[i], *to++ = f->ratios[i];
+	}
+	return BitmapData_recipeShape(target, (BitmapData *)f->bitmap, v, (int)count);
+}
+
+/* flash.h */
+void GraphicsRaster_paintShape(BitmapData *target, BitmapData *picture, const Number *v, int count)
+{
+	Path p;
+	memset(&p, 0, sizeof p);
+	Fill *f = &p.f;
+	f->kind = (int)v[0], f->repeat = v[1] != 0, f->smooth = v[2] != 0, f->rgb = (uint32_t)v[3], f->alpha = v[4], f->stops = (int32_t)v[5], f->spread = (int)v[6];
+	f->linearRGB = v[7] != 0, f->focal = v[8], p.minY = v[9], p.maxY = v[10];
+	f->bitmap = picture;
+	memcpy(f->fi, v + 11, sizeof f->fi), memcpy(p.inv, v + 17, sizeof p.inv), memcpy(p.m, v + 23, sizeof p.m), memcpy(p.ct, v + 29, sizeof p.ct);
+	p.count = (uint32_t)(count - SHAPE_HEAD - 3 * f->stops);
+	const size_t stops = (size_t)f->stops + 1;
+	Number *own = malloc((p.count + 2 * stops) * sizeof *own + stops * sizeof(uint32_t)); /* (the painting may write into its points) */
+	if (own == NULL) {
+		return;
+	}
+	p.pts = own, f->alphas = own + p.count, f->ratios = f->alphas + stops, f->colors = (uint32_t *)(f->ratios + stops);
+	memcpy(own, v + SHAPE_HEAD, p.count * sizeof *own);
+	const Number *stop = v + SHAPE_HEAD + p.count;
+	for (int32_t i = 0; i < f->stops; i++, stop += 3) {
+		f->colors[i] = (uint32_t)stop[0], f->alphas[i] = stop[1], f->ratios[i] = stop[2];
+	}
+	polygon_paint(target, &p);
+	free(own);
+}
+
+void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *fillList, As3List *mList, As3List *ctList)
+{
+	FLASH_PROF(FLASH_PROF_SHAPE, target, NULL);
+	if (target == NULL || ptsList == NULL || fillList == NULL || mList == NULL || ctList == NULL) {
+		return;
+	}
+	Path path;
+	if (!read_path(&path, ptsList, fillList, mList, ctList)) {
+		return;
+	}
+	if (!shape_keep(target, &path)) {
+		polygon_paint(target, &path);
+	}
 	free_path(&path);
 }

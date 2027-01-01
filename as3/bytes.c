@@ -1776,8 +1776,8 @@ static uint32_t deflate_hash(const uint8_t *p)
 }
 
 /* the deflate stream of in[0..n) into out (cap bytes), after `start` bytes already there; its end, or 0
-   when it does not fit */
-static uint32_t deflate_fixed(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t start, uint32_t cap)
+   when it does not fit (also for the PC program's pictures: platform/host/png.inc) */
+uint32_t as3_deflate_fixed(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t start, uint32_t cap)
 {
 	int32_t *head = malloc(DEFLATE_HASH * sizeof(int32_t));
 	int32_t *prev = malloc(DEFLATE_WINDOW * sizeof(int32_t));
@@ -1853,7 +1853,7 @@ static void compress_stored(As3Bytes *b, bool zlib)
 		out[o++] = 0x01;
 	}
 	/* Huffman-coded when that is smaller (it leaves room for the 4 bytes of Adler-32) */
-	uint32_t end = n > 0 ? deflate_fixed((const uint8_t *)in, n, out, o, storedLen - (zlib ? 4 : 0)) : 0;
+	uint32_t end = n > 0 ? as3_deflate_fixed((const uint8_t *)in, n, out, o, storedLen - (zlib ? 4 : 0)) : 0;
 	if (end > 0 && end + (zlib ? 4 : 0) < storedLen) {
 		o = end;
 		if (zlib) {

@@ -1,5 +1,5 @@
-/* PNG writer without libpng (the Windows host build has none): RGB, 8 bit,
-   zlib stored blocks. Pixel data is identical to the libpng writer's. */
+/* PNG writer without libpng (the Windows host build has none): RGB, 8 bit, packed by the engine's own deflate (stored when that is
+   no smaller): a film compared picture by picture left 5.5 GB of stored ones on the disk (2027-01-01) */
 static uint32_t png_crc(const uint8_t *p, size_t n, uint32_t crc)
 {
 	static uint32_t table[256];
@@ -53,7 +53,11 @@ static void write_png(const char *path, const BitmapData *bd)
 	uint32_t a = 1, b = 0;
 	for (size_t i = 0; i < rawLen; i++)
 		a = (a + raw[i]) % 65521, b = (b + a) % 65521;
-	for (size_t off = 0; off < rawLen; off += 65535) {
+	const uint32_t end = as3_deflate_fixed(raw, (uint32_t)rawLen, z, 2, (uint32_t)(2 + rawLen));
+	if (end > 0) {
+		q = z + end;
+	}
+	for (size_t off = 0; end == 0 && off < rawLen; off += 65535) {
 		uint32_t n = rawLen - off > 65535 ? 65535 : (uint32_t)(rawLen - off);
 		*q++ = off + n >= rawLen;
 		*q++ = (uint8_t)n, *q++ = (uint8_t)(n >> 8), *q++ = (uint8_t)~n, *q++ = (uint8_t)(~n >> 8);

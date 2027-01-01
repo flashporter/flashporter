@@ -453,36 +453,16 @@ static int check_gc_huge(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
-/* @joined (2026-12-23): platform/common/joined.h: many holes of the heap as one block. The system is played here: a page is given
-   to it, taken from it, and written over when it is gone. And as3gc.c asks for such a block before it stops the game to collect */
-#include "platform/common/joined.h"
+/* THE PLAYED SYSTEM for @pages: a page is given to it, taken from it, and written over when it is gone */
 enum { JH_PAGES = 4096 };
-static unsigned char *jhHeap; /* a heap of 8 MB with holes of 200 KB at most, then 8 MB of addresses nobody uses */
+static unsigned char *jhHeap; /* a heap of 8 MB, then 8 MB of addresses nobody uses */
 static bool jhThere[2 * JH_PAGES];
-static int jhLeft, jhCalls, jhNo; /* pages the system has to give; calls so far; the call it says no to */
-static struct { size_t at, n; bool used; } jhHole[40];
-static void *jh_take(size_t n)
-{
-	for (int i = 0; i < 40; i++) {
-		if (!jhHole[i].used && n <= jhHole[i].n) { jhHole[i].used = true; memset(jhHeap + jhHole[i].at, 0x11, n); return jhHeap + jhHole[i].at; }
-	}
-	return NULL;
-}
-static void jh_give(void *p)
-{
-	for (int i = 0; i < 40; i++) {
-		if (jhHeap + jhHole[i].at == (unsigned char *)p) {
-			for (size_t k = 0; k < jhHole[i].n / 4096 + 1; k++) if (!jhThere[jhHole[i].at / 4096 + k]) { printf("a hole without its pages went back to malloc\n"); exit(1); }
-			jhHole[i].used = false;
-			return;
-		}
-	}
-	printf("a wrong hole given back\n"); exit(1);
-}
+static int jhLeft, jhCalls, jhNo; /* pages the system has to give; calls so far; the call it says no to (negative: and to all after it) */
+static bool jh_no(void) { jhCalls++; return jhCalls == jhNo || (jhNo < 0 && jhCalls >= -jhNo); }
 static bool jh_unmap(uintptr_t at, size_t n)
 {
 	size_t k = (at - (uintptr_t)jhHeap) / 4096;
-	if (++jhCalls == jhNo) { return false; }
+	if (jh_no()) { return false; }
 	for (size_t i = 0; i < n / 4096; i++) { if (!jhThere[k + i]) { printf("a page given back twice\n"); exit(1); } jhThere[k + i] = false; jhLeft++; }
 	memset((void *)at, 0xEE, n);
 	return true;
@@ -490,163 +470,381 @@ static bool jh_unmap(uintptr_t at, size_t n)
 static bool jh_map(uintptr_t at, size_t n)
 {
 	size_t k = (at - (uintptr_t)jhHeap) / 4096;
-	if (++jhCalls == jhNo || jhLeft < (int)(n / 4096)) { return false; }
+	if (jh_no() || jhLeft < (int)(n / 4096)) { return false; }
 	for (size_t i = 0; i < n / 4096; i++) { if (jhThere[k + i]) { printf("a page there already\n"); exit(1); } jhThere[k + i] = true; jhLeft--; }
 	memset((void *)at, 0x5C, n); /* (what was in them before: Azahar does not clear them, 2026-12-23) */
 	return true;
 }
 static void jh_begin(void)
 {
-	memset(&joined, 0, sizeof joined);
 	for (int i = 0; i < 2 * JH_PAGES; i++) jhThere[i] = i < JH_PAGES;
 	jhLeft = jhCalls = jhNo = 0;
-	for (int i = 0; i < 40; i++) { jhHole[i].at = (size_t)i * 209000 + 8; jhHole[i].n = (size_t)(60 + (i * 37) % 141) * 1024; jhHole[i].used = false; }
-	joined.sys = (JoinedSystem){jh_take, jh_give, jh_unmap, jh_map, (uintptr_t)jhHeap + JH_PAGES * 4096u, (uintptr_t)jhHeap + 2 * JH_PAGES * 4096u, NULL};
 }
-static int jh_used(void) { int n = 0; for (int i = 0; i < 40; i++) n += jhHole[i].used; return n; }
-static bool jh_whole(void) { for (int i = 0; i < JH_PAGES; i++) if (!jhThere[i]) { return false; } return jhLeft == 0; }
-static void *jh_joined(size_t bytes, bool last) { (void)last; return Joined_alloc(bytes, AS3_GC_JOINED_ALIGN); }
-static bool jh_has(const void *p) { return Joined_has(p); }
-/* four bytes at any address: as the console reads them, and as Azahar does (the half behind a page's end is another page's) */
-static uint32_t jh_read4(uintptr_t at) { uint32_t v; memcpy(&v, (const void *)at, 4); return v; }
-static uint32_t jh_read4_wrong(uintptr_t at) { return (at & 4095) > 4092 ? (jh_read4(at) & 0xFFFFu) | 0xEEEE0000u : jh_read4(at); }
-static int joined_probe(void)
+
+/* @pages (2027-01-01): platform/common/pages.h: large blocks of pages, any free page does for any of them. The pages lie in the
+   second half of the heap at the start */
+#include "platform/common/pages.h"
+static char *pgLine, *pgEnd; /* malloc's memory may grow to the line, and ends there now */
+static char *pg_end(void) { return pgEnd; }
+static uint32_t pgOwn;
+enum { PG_FROM = JH_PAGES / 2 }; /* the blocks' addresses begin in the middle of the heap */
+/* n: pages for blocks: three quarters lie there already, the rest is above malloc's memory */
+static void pg_begin(int n)
 {
 	jh_begin();
-	joined.sys.read4 = jh_read4;
-	if (!Joined_probe() || jh_used() != 0 || !jh_whole()) { printf("the look at the pages: a right system was refused, or a hole was kept: %d\n", jh_used()); return 1; }
-	void *p = Joined_alloc(1 << 20, 4096);
-	if (p == NULL) { printf("no block after the look at the pages\n"); return 1; }
-	Joined_free(p);
-	/* pages that cannot change places: no block, and the hole whose pages came back in another order is never used again */
-	jh_begin();
-	joined.sys.read4 = jh_read4_wrong;
-	if (Joined_probe() || Joined_alloc(1 << 20, 4096) != NULL) { printf("a block where a write over a page's end changes another page\n"); return 1; }
-	if (jh_used() != 1 || !jh_whole()) { printf("the hole of the look: %d kept\n", jh_used()); return 1; }
-	for (int no = 1; no < 12; no++) { /* the system says no at any call (jh_give looks that no hole without its pages goes back) */
-		jh_begin();
-		joined.sys.read4 = jh_read4;
-		jhNo = no;
-		const bool said = Joined_probe();
-		if (said != (jhCalls < no)) { printf("the look at the pages with call %d refused\n", no); return 1; }
+	const int own = n * 3 / 4;
+	for (int i = PG_FROM + own; i < JH_PAGES; i++) { jhThere[i] = false; }
+	pgLine = (char *)jhHeap + PG_FROM * 4096;
+	pgEnd = pgLine - (size_t)(n - own) * 4096;
+	Pages_begin(&(PagesSystem){jh_unmap, jh_map, (uintptr_t)pgLine, (uintptr_t)jhHeap + 2 * JH_PAGES * 4096u, (uintptr_t)pgLine + (size_t)own * 4096, &pgLine, pg_end});
+	pgOwn = (uint32_t)own;
+}
+/* all of malloc's memory is there, up to the line */
+static bool pg_malloc_whole(void)
+{
+	for (size_t i = 0; i < (size_t)(pgLine - (char *)jhHeap) / 4096; i++) if (!jhThere[i]) { printf("page %u of malloc's is not there\n", (unsigned)i); return false; }
+	return true;
+}
+static void *Pages_alloc(size_t bytes, size_t align) { void *p = Pages_take(bytes, align, PAGES_LEAVE); if (p != NULL) { memset(p, 0, bytes); } return p; }
+enum { PAGE_NONE, PAGE_FREE, PAGE_FIRST, PAGE_ON };
+static int pg_kind(uint32_t i) { return bit_at(pages.open, i) ? (bit_at(pages.none, i) ? PAGE_NONE : PAGE_FREE) : bit_at(pages.first, i) ? PAGE_FIRST : PAGE_ON; }
+/* the counts are the pages' */
+static bool pg_right(void)
+{
+	uint32_t n[4] = {0};
+	for (uint32_t i = 0; i < pages.count; i++) {
+		n[pg_kind(i)]++;
+		if ((pg_kind(i) != PAGE_NONE) != jhThere[PG_FROM + i]) { printf("page %u is not what it is said to be\n", (unsigned)i); return false; }
 	}
+	if (n[PAGE_FREE] != pages.free || n[PAGE_FIRST] + n[PAGE_ON] != pages.held || ((pages.held + pages.free + pages.spare != pages.taken + pgOwn || (int)pages.spare != jhLeft || !pg_malloc_whole())) || pgLine < pgEnd) {
+		printf("free %u of %u, in blocks %u of %u, spare %u, taken %u\n", (unsigned)pages.free, (unsigned)n[PAGE_FREE], (unsigned)pages.held, (unsigned)(n[PAGE_FIRST] + n[PAGE_ON]),
+			(unsigned)pages.spare, (unsigned)pages.taken);
+		return false;
+	}
+	return true;
+}
+enum { PG_MANY = 150 };
+static unsigned char *pgBlock[PG_MANY];
+static size_t pgBytes[PG_MANY];
+/* many blocks come, go and grow: each keeps what is in it */
+static int pg_mixed(int from)
+{
+	uint32_t seed = 12345u + (uint32_t)(from < 0 ? -from : from);
+	memset(pgBlock, 0, sizeof pgBlock);
+	pg_begin(2300); /* (6144 addresses) */
+	jhNo = from;
+	for (int turn = 0; turn < 4000; turn++) {
+		seed = seed * 1103515245u + 12345u;
+		const int i = (int)(seed >> 16) % PG_MANY;
+		seed = seed * 1103515245u + 12345u;
+		const size_t bytes = 16384 + (seed >> 8) % (turn % 50 == 0 ? 900000 : 90000);
+		const uint32_t no = pages.refused;
+		const bool room = Pages_room(bytes, turn % 2 ? 16384 : 4096, PAGES_LEAVE); /* (what it is asked, and nothing is moved for the answer) */
+		if (pgBlock[i] != NULL) {
+			for (size_t k = 0; k < pgBytes[i]; k += 1000) if (pgBlock[i][k] != (unsigned char)(i + 1)) { printf("block %d has another one's bytes\n", i); return 1; }
+			if (turn % 3 == 0 && Pages_grow(pgBlock[i], bytes)) {
+				pgBytes[i] = bytes;
+				memset(pgBlock[i], i + 1, pgBytes[i]);
+			} else {
+				Pages_free(pgBlock[i]);
+				pgBlock[i] = NULL;
+			}
+		} else if ((pgBlock[i] = Pages_alloc(bytes, turn % 2 ? 16384 : 4096)) != NULL) {
+			if (turn % 2 && ((uintptr_t)pgBlock[i] & 16383) != ((uintptr_t)0)) { printf("not at the address asked for\n"); return 1; }
+			for (size_t k = 0; k < bytes; k++) if (pgBlock[i][k] != 0) { printf("a block is not clear\n"); return 1; }
+			pgBytes[i] = bytes;
+			memset(pgBlock[i], i + 1, bytes);
+			if (!room) { printf("a block of %u bytes, and there was no room said (turn %d)\n", (unsigned)bytes, turn); return 1; }
+		} else if (pages.refused == no && room) {
+			printf("room for %u bytes, and no block (turn %d)\n", (unsigned)bytes, turn);
+			return 1;
+		} else if (pages.refused == no && pages.free + pages.spare > bytes / 4096 + 80) {
+			printf("%u pages free, and no addresses side by side for %u (turn %d)\n", (unsigned)(pages.free + pages.spare), (unsigned)(bytes / 4096), turn);
+			return 1;
+		}
+		if (turn % 7 == 0) { /* malloc wants some more, and gives some back */
+			const size_t want = 100 + (seed >> 9) % 30000;
+			if ((size_t)(pgLine - pgEnd) >= want || (Pages_give(want) && (size_t)(pgLine - pgEnd) >= want)) { pgEnd += want; }
+			if (turn % 70 == 0) { pgEnd = pgLine - (pgLine - pgEnd > 1 << 20 ? pgLine - pgEnd : 1 << 20); }
+		}
+		if (turn % 100 == 0 && !pg_right()) { return 1; }
+	}
+	if (from != 0 && pages.refused == 0) { printf("the system was never refused\n"); return 1; }
+	if (from == 0) { /* the program ends with blocks in use: all lies where it was */
+		Pages_end();
+		const int line = (int)((pgLine - (char *)jhHeap) / 4096) + (int)pages.taken;
+		for (int i = 0; i < 2 * JH_PAGES; i++) if (jhThere[i] != (i < PG_FROM + (int)pgOwn)) { printf("at the end page %d is %d (line %d)\n", i, jhThere[i], line); return 1; }
+		return jhLeft != 0;
+	}
+	for (int i = 0; i < PG_MANY; i++) if (pgBlock[i] != NULL) { Pages_free(pgBlock[i]); }
+	while (Pages_give(0)) { }
+	if (!pg_right() || pages.held != 0 || (from > 0 && pages.taken > 1)) { printf("not everything went back\n"); return 1; }
 	return 0;
 }
-static unsigned char *jhBlock;
-static TEST_NOINLINE int joined_gc(void)
+/* the small blocks from the bottom of the addresses, the large ones from the top, so that neither cuts up the other's places (Battle Panic: 10 MB
+   free, no 64 pages side by side); and the other's half is used before a block is refused */
+static int pg_addresses(void)
 {
-	as3_gc_failBig = true;
-	uint32_t runs = as3_gc_runs;
-	jhBlock = as3_alloc_atomic(1500 * 1024);
-	as3_gc_failBig = false;
-	if (!Joined_has(jhBlock) || as3_gc_runs != runs) { printf("no joined block for the program, or the game stopped for a collection: %d, %d\n", Joined_has(jhBlock), (int)(as3_gc_runs - runs)); return 1; }
-	for (int i = 0; i < 1500 * 1024; i++) if (jhBlock[i] != 0) { printf("the block is not clear at %d\n", i); return 1; }
-	unsigned char *small = NULL; /* one under the least size, asked for the last time */
-	as3_gc_failBig = as3_gc_failPool = true;
-	small = as3_alloc_atomic(20000);
-	as3_gc_failBig = as3_gc_failPool = false;
-	if (!Joined_has(small)) { printf("no joined block of 20000 bytes at the last time\n"); return 1; }
-	as3_gc_drop(small);
-	memset(jhBlock, 0xA5, 1500 * 1024);
-	for (int i = 0; i < 3; i++) as3_gc_collect();
-	if (!as3_gc_is_live(jhBlock) || jhBlock[1500 * 1024 - 1] != 0xA5) { printf("the block was freed\n"); return 1; }
-	as3_gc_drop(jhBlock); jhBlock = NULL;
-	if (joined.held != 0 || jh_used() != 0 || !jh_whole()) { printf("the block's pages did not go back\n"); return 1; }
+	pg_begin(2300);
+	uintptr_t small = 0, large = UINTPTR_MAX;
+	for (int i = 0; i < 30; i++) {
+		uintptr_t a = (uintptr_t)Pages_alloc(50 * 4096, 4096), b = (uintptr_t)Pages_alloc(16384, 16384);
+		if (a == 0 || b == 0) { printf("no room at %d\n", i); return 1; }
+		large = a < large ? a : large;
+		small = b > small ? b : small;
+	}
+	if (small >= large) { printf("a small block lies among the large ones\n"); return 1; }
+	int n = 0;
+	while (Pages_alloc(20 * 4096, 4096) != NULL) { n++; }
+	if (pages.free + pages.spare > 30 || !pg_right()) { printf("%u pages free after %d blocks\n", (unsigned)(pages.free + pages.spare), n); return 1; }
 	return 0;
 }
-/* the pool's small blocks: no chunk in one piece, so it grows from the holes, without a collection (2026-12-24) */
-static uintptr_t **jhMany;
-/* too little free for the pool to take holes: that is not asked again for each block (the platform counts malloc's thousands of holes:
-   half of a frame of 30 s, Battle Panic, Azahar, 2026-12-24) */
-static uint32_t jhAsked;
-static uint32_t jh_little(void) { jhAsked++; return 1000; }
-static TEST_NOINLINE int joined_refused(void)
+static void *pg_alloc(size_t bytes) { return Pages_alloc(bytes, (bytes & 16383) == 0 ? 16384 : 4096); }
+static bool pg_room(size_t bytes) { return Pages_room(bytes, (bytes & 16383) == 0 ? 16384 : 4096, PAGES_LEAVE); }
+/* the collector's large blocks: there, and no collection for one while there is memory, in whatever pages */
+static TEST_NOINLINE int pg_gc(void)
 {
-	enum { MANY = 3000 };
-	uint32_t (*before)(void) = as3_gc_free_kb;
-	const size_t most = as3_gc_poolMost;
-	as3_gc_collect();
-	as3_gc_free_kb = jh_little;
-	as3_gc_poolMost = 1;
-	jhAsked = 0;
-	for (int i = 0; i < MANY; i++) { (void)as3_gc_try(1500 + (size_t)(i % 5) * 100, true); }
-	as3_gc_free_kb = before;
-	as3_gc_poolMost = most;
-	if (jhAsked > MANY / 10) { printf("the free memory was counted %u times for %d blocks\n", (unsigned)jhAsked, MANY); return 1; }
-	return 0;
-}
-static TEST_NOINLINE int joined_pool(void)
-{
-	enum { MANY = 40000 };
-	as3_gc_collect(); /* (more than 4 MB made since the last one: a collection comes first) */
-	jhMany = as3_gc_alloc(MANY * sizeof *jhMany, 0);
-	const size_t most = as3_gc_poolMost;
+	static unsigned char *kept[PG_MANY];
+	as3_gc_add_root(kept, sizeof kept);
+	pg_begin(1024 + 64); /* 4 MB, and what stays with malloc */
+	memset(pgBlock, 0, sizeof pgBlock); /* (old addresses in a global keep what is there now) */
+	as3_gc_spare_free = Pages_free, as3_gc_spare_has = Pages_has;
+	as3_gc_paged_alloc = pg_alloc, as3_gc_paged_grow = Pages_grow, as3_gc_paged_has = Pages_has;
 	const uint32_t runs = as3_gc_runs;
-	as3_gc_poolMost = 1;
-	int inside = 0;
-	for (int i = 0; i < MANY; i++) {
-		uintptr_t *p = as3_gc_alloc(40, 0);
-		if (p[0] != 0 || p[4] != 0) { printf("a small block of the holes is not clear\n"); return 1; }
-		p[0] = (uintptr_t)(i + 1);
-		AS3_STORE_WB(uintptr_t *, jhMany[i], p);
-		inside += Joined_has(p);
+	int n = 0;
+	for (; n < 100; n++) { /* 3.2 MB */
+		AS3_STORE_WB(unsigned char *, kept[n], as3_alloc_atomic(32000));
+		if (!Pages_has(kept[n])) { printf("block %d is malloc's\n", n); return 1; }
 	}
-	if (inside < MANY / 2 || as3_gc_runs != runs) { printf("%d of %d small blocks in the holes, %d collections\n", inside, MANY, (int)(as3_gc_runs - runs)); return 1; }
-	as3_gc_collect();
-	for (int i = 0; i < MANY; i++) if (jhMany[i][0] != (uintptr_t)(i + 1)) { printf("small block %d is another one's\n", i); return 1; }
-	if (joined_refused()) { return 1; } /* (the pool is full of kept blocks) */
-	as3_gc_poolMost = most;
-	jhMany = NULL;
+	for (int i = 0; i < n; i += 2) { as3_gc_drop(kept[i]); kept[i] = NULL; } /* every other one: no hole over 32 KB */
+	unsigned char *large = as3_alloc_atomic(1500 * 1024);
+	if (!Pages_has(large) || as3_gc_runs != runs) { printf("no room for a large block in the pages of many: there %d, %d collections\n", Pages_has(large), (int)(as3_gc_runs - runs)); return 1; }
+	for (int i = 0; i < 1500 * 1024; i++) if (large[i] != 0) { printf("the large block is not clear\n"); return 1; }
+	as3_gc_drop(large);
+	/* the pool's small blocks are in chunks of pages: what a few that live leave is there for a large one */
+	for (int i = 0; i < n; i++) { kept[i] = NULL; }
+	scrub_stack();
+	as3_gc_collect(); as3_gc_collect(); (void)as3_gc_spare_give();
+	static uintptr_t *few[PG_MANY];
+	as3_gc_add_root(few, sizeof few);
+	for (int i = 0; i < 24000; i++) { /* ~1.5 MB, one of 400 is kept */
+		uintptr_t *b = as3_gc_alloc(40, 0);
+		if (i % 400 == 0) { AS3_STORE_WB(uintptr_t *, few[i / 400], b); b[0] = (uintptr_t)i; }
+	}
+	int there = 0; /* (the first ones may lie in chunks of before) */
+	for (int i = 0; i < 60; i++) { there += Pages_has(few[i]); }
+	if (there < 30) { printf("%d of 60 small blocks in pages\n", there); return 1; }
+	as3_gc_collect(); as3_gc_collect(); (void)as3_gc_spare_give();
+	const uint32_t before = as3_gc_runs;
+	large = as3_alloc_atomic(2700 * 1024);
+	if (!Pages_has(large) || as3_gc_runs - before > 2) { printf("no room beside a few small blocks: %u pages held\n", (unsigned)pages.held); return 1; }
+	for (int i = 0; i < 24000; i += 400) { if (few[i / 400][0] != (uintptr_t)i) { printf("small block %d is another one's\n", i); return 1; } }
+	as3_gc_drop(large);
+	/* a list grows from malloc's small one into the pages, and on there */
+	unsigned char *list = as3_gc_alloc(6000, 0);
+	AS3_STORE_WB(unsigned char *, kept[0], list);
+	for (size_t size = 6000, next; size < 800000; size = next) {
+		memset(list, 7, size);
+		next = size * 3 / 2;
+		list = as3_gc_grow(list, next);
+		AS3_STORE_WB(unsigned char *, kept[0], list);
+		for (size_t k = 0; k < next; k++) if (list[k] != (k < size ? 7 : 0)) { printf("byte %lu of a grown block is %d\n", (unsigned long)k, list[k]); return 1; }
+		if (next > 20000 && !Pages_has(list)) { printf("a grown block is malloc's\n"); return 1; }
+	}
+	/* every page in use: a small block that may be refused is, and does not go to malloc, which it would fill with holes */
+	static void *chain;
+	as3_gc_add_root(&chain, sizeof chain);
+	int tries = 0;
+	for (void **b; tries < 6000 && (b = as3_gc_try(2000, false)) != NULL; tries++) { /* (12 MB, of 4 that there are) */
+		AS3_STORE_WB(void *, b[0], chain);
+		chain = b;
+	}
+	if (tries >= 6000) { printf("small blocks went on in malloc's memory when no page was free\n"); return 1; }
+	for (void **b = chain, **next; b != NULL; b = next) { next = b[0]; b[0] = NULL; } /* (an old word on the stack keeps one of them, not all) */
+	chain = NULL;
+	memset(kept, 0, sizeof kept), memset(few, 0, sizeof few);
+	list = large = NULL;
+	scrub_stack();
+	for (int i = 0; i < 3; i++) as3_gc_collect();
+	(void)as3_gc_spare_give();
+	if (pages.held > 300 || !pg_right()) {
+		for (uint32_t i = 0; i < pages.count; i++) if (pg_kind(i) == PAGE_FIRST) { printf("%u:%u ", (unsigned)i, (unsigned)pages_of(i)); }
+		printf("%u pages kept by the dead\n", (unsigned)pages.held);
+		return 1;
+	}
 	return 0;
 }
-static int check_joined(int argc, char **argv)
+static int check_pages(int argc, char **argv)
 {
 	(void)argc, (void)argv;
-	unsigned char *raw = malloc((2 * JH_PAGES + 1) * 4096u);
-	jhHeap = (unsigned char *)(((uintptr_t)raw + 4095) & ~(uintptr_t)4095);
-	jh_begin();
-	unsigned char *a = Joined_alloc(1 << 20, 4096), *b = Joined_alloc(700 * 1024 + 5, 65536);
-	if (a == NULL || b == NULL || ((uintptr_t)b & 65535) != 0 || !Joined_has(a) || !Joined_has(b + 700 * 1024) || Joined_has(jhHeap)) { printf("two blocks were not made\n"); return 1; }
-	for (int i = 0; i < 1 << 20; i++) if (a[i] != 0) { printf("not clear at %d\n", i); return 1; }
-	memset(a, 1, 1 << 20); memset(b, 2, 700 * 1024 + 5);
-	if (a[(1 << 20) - 1] != 1 || b[0] != 2) { printf("the two share a place\n"); return 1; }
-	int held = jh_used();
-	if (Joined_alloc(7u << 20, 4096) != NULL || jh_used() != held) { printf("more than there is was given, or its holes were kept\n"); return 1; }
-	Joined_free(a);
-	unsigned char *c = Joined_alloc(900 * 1024, 4096); /* into a's place */
-	if (c == NULL || memcmp(b, b + 1, 700 * 1024) != 0) { printf("the place of a freed block is not used again\n"); return 1; }
-	Joined_free(b); Joined_free(c);
-	if (joined.held != 0 || jh_used() != 0 || !jh_whole()) { printf("not everything went back\n"); return 1; }
-	/* blocks until there is no more: malloc still has room for small ones. The holes went to the last KB, and the collector's own lists
-	   found no 3 KB: OUT OF MEMORY in one run of Battle Panic in ten (Azahar, 64 MB, 2026-12-24) */
-	jh_begin();
-	int filled = 0;
-	for (size_t size = 1 << 20; size >= 12 * 1024; size /= 2) {
-		while (Joined_alloc(size, 4096) != NULL) { filled++; }
+	unsigned char *raw = malloc((2 * JH_PAGES + 64) * 4096u);
+	jhHeap = (unsigned char *)(((uintptr_t)raw + 65535) & ~(uintptr_t)65535);
+	/* (0: never refused; n: call n alone; -n: that one and all after it) */
+	for (int no = 0; no < 60; no = no == 0 ? 1 : no + 7) {
+		if (pg_mixed(no) || (no > 0 && pg_mixed(-no))) { printf("(call %d refused)\n", no); return 1; }
 	}
-	int small = 0;
-	while (small < 12 && joined.sys.take(8192) != NULL) { small++; }
-	if (filled < 4 || small < 12) { printf("%d joined blocks left room for %d small ones\n", filled, small); return 1; }
-	/* the system says no, at any of its calls: no block, and the heap is whole or a hole is lost, never touched */
-	for (int no = 1; no < 40; no++) {
-		jh_begin();
-		jhNo = no;
-		void *p = Joined_alloc(1 << 20, 4096);
-		int calls = jhCalls;
-		if (p == NULL && (jh_used() != 0 || !jh_whole() || !joined.off)) { printf("no at call %d: %d holes kept\n", no, jh_used()); return 1; }
-		if (p != NULL && no <= calls) { printf("a block although call %d failed\n", no); return 1; }
-		if (p != NULL) { Joined_free(p); }
-	}
-	if (joined_probe()) { return 1; }
-	jh_begin();
+	if (pg_addresses()) { return 1; }
+	/* 15 MB of addresses, 2 MB of memory: what every second block leaves is enough for one of half of it */
+	pg_begin(512 + 64);
+	int n = 0;
+	while (n < PG_MANY && (pgBlock[n] = Pages_alloc(20000, 4096)) != NULL) { n++; }
+	if (n != 512 / 5) { printf("%d blocks of 5 pages in 512\n", n); return 1; }
+	for (int i = 0; i < n; i += 2) { Pages_free(pgBlock[i]); }
+	const uint32_t room = pages.free + pages.spare;
+	if (Pages_alloc((size_t)room * 4096, 4096) == NULL || !pg_right()) { printf("%u free pages, and no block of them\n", (unsigned)room); return 1; }
+	if (Pages_alloc(4096, 4096) != NULL) { printf("a page more than there are\n"); return 1; }
 	as3_gc_set_stack_base((const char *)testStackBase + 256);
 	host_gc_roots();
-	as3_gc_add_root(&jhBlock, sizeof jhBlock);
 	as3_gc_enabled = true;
-	as3_gc_joined_alloc = jh_joined; as3_gc_spare_free = Joined_free; as3_gc_spare_has = jh_has;
-	if (joined_gc()) { return 1; }
-	as3_gc_add_root(&jhMany, sizeof jhMany);
-	if (joined_pool()) { return 1; }
+	if (pg_gc()) { return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @gc_room: ASKING FOR ROOM TAKES NONE. "Is there room for this picture's pixels?" was a block taken and dropped again; while a marking goes on a dropped block
+   stays until its end, so each question took what it asked about, and the next one heard no: 288 MB of questions in one frame of Battle Panic (Azahar,
+   64 MB, 2027-01-01) */
+static int check_gc_room(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static void *many[3000];
+	unsigned char *raw = malloc((2 * JH_PAGES + 64) * 4096u);
+	jhHeap = (unsigned char *)(((uintptr_t)raw + 65535) & ~(uintptr_t)65535);
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(many, sizeof many);
+	as3_gc_enabled = true;
+	pg_begin(1024 + 64); /* 4 MB, and what stays with malloc */
+	as3_gc_spare_free = Pages_free, as3_gc_spare_has = Pages_has;
+	as3_gc_paged_alloc = pg_alloc, as3_gc_paged_grow = Pages_grow, as3_gc_paged_has = Pages_has;
+	as3_gc_paged_room = pg_room;
+	for (int marking = 0; marking < 2; marking++) {
+		const size_t made = as3_allocated;
+		const uint32_t held = pages.held, runs = as3_gc_runs, since = (uint32_t)as3_gc_sinceLast;
+		as3_gc_marking = marking != 0; /* (as in the middle of one) */
+		int yes = 0;
+		for (int i = 0; i < 50; i++) { yes += as3_gc_room(2u << 20); }
+		const bool most = as3_gc_room(6u << 20);
+		as3_gc_marking = false;
+		if (yes != 50 || most || pages.held != held || as3_allocated != made || as3_gc_runs != runs || (uint32_t)as3_gc_sinceLast != since) {
+			printf("%s: room for 2 MB of 4 was there %d of 50 times, for 6 MB %d; %u pages more held, %u KB made, %u collections\n", marking ? "while marking" : "at rest", yes, most,
+				(unsigned)(pages.held - held), (unsigned)((as3_allocated - made) / 1024), (unsigned)(as3_gc_runs - runs));
+			return 1;
+		}
+	}
+	/* and the answer is what a block gets */
+	for (size_t size = 40000; size < (5u << 20); size = size * 5 / 4) {
+		const bool said = as3_gc_room(size);
+		void *p = as3_gc_try(size, true);
+		if (said != (p != NULL)) { printf("room for %u bytes: said %d, a block %d\n", (unsigned)size, said, p != NULL); return 1; }
+		as3_gc_drop(p);
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @pages_malloc (2027-01-01): platform/common/pages_malloc.h: the whole program's large blocks. malloc is the PC's, and counted */
+#include "platform/common/pages_malloc.h"
+static int pmReal, pmLocked;
+static void *pm_take(size_t n) { void *p = malloc(n); pmReal += p != NULL; return p; }
+static void pm_give(void *p) { pmReal -= p != NULL; free(p); }
+static size_t pm_size(void *p) { return ((size_t *)p)[-1]; }
+static void *pm_take_sized(size_t n) { size_t *p = pm_take(n + 16); if (p == NULL) { return NULL; } p[1] = n; return p + 2; }
+static void pm_give_sized(void *p) { pm_give(p != NULL ? (size_t *)p - 2 : NULL); }
+static void *pm_resize(void *p, size_t n) { size_t *q = realloc((size_t *)p - 2, n + 16); q[1] = n; return q + 2; }
+static void *pm_aligned(size_t align, size_t n) { (void)align, (void)n; return NULL; }
+static void pm_lock(bool take) { pmLocked += take ? 1 : -1; if (pmLocked < 0 || pmLocked > 3) { printf("the lock is held %d times\n", pmLocked); exit(1); } }
+static bool pm_is(const unsigned char *p, size_t n, unsigned char v) { for (size_t i = 0; i < n; i++) if (p[i] != v) { return false; } return true; }
+static int check_pages_malloc(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	unsigned char *raw = malloc((2 * JH_PAGES + 64) * 4096u);
+	jhHeap = (unsigned char *)(((uintptr_t)raw + 65535) & ~(uintptr_t)65535);
+	pagesReal = (PagesReal){pm_take_sized, pm_give_sized, pm_resize, pm_aligned, pm_size, pm_lock};
+	memset(&pages, 0, sizeof pages);
+	unsigned char *early = PagesMalloc_malloc(40000); /* before there are pages */
+	if (early == NULL || pmReal != 1) { printf("a block before the start\n"); return 1; }
+	memset(early, 9, 40000);
+	pg_begin(512 + 64); /* 2 MB */
+	unsigned char *small = PagesMalloc_malloc(1000), *large = PagesMalloc_calloc(100, 1000);
+	if (pmReal != 2 || Pages_has(small) || !Pages_has(large) || !pm_is(large, 100000, 0)) { printf("a small block is malloc's and a large one the pages': %d\n", pmReal); return 1; }
+	memset(small, 3, 1000), memset(large, 4, 100000);
+	/* from malloc to the pages, on there, smaller there, and back */
+	small = PagesMalloc_realloc(small, 50000);
+	if (!Pages_has(small) || pmReal != 1 || !pm_is(small, 1000, 3)) { printf("a block that grew large\n"); return 1; }
+	memset(small, 3, 50000);
+	small = PagesMalloc_realloc(small, 300000);
+	if (!Pages_has(small) || !pm_is(small, 50000, 3) || !pm_is(large, 100000, 4)) { printf("a large block that grew\n"); return 1; }
+	memset(small, 3, 300000);
+	const uint32_t held = pages.held;
+	small = PagesMalloc_realloc(small, 20000);
+	if (!Pages_has(small) || pages.held >= held - 60 || !pm_is(small, 20000, 3)) { printf("a block made smaller holds %u pages\n", (unsigned)pages.held); return 1; }
+	small = PagesMalloc_realloc(small, 500);
+	if (Pages_has(small) || pmReal != 2 || !pm_is(small, 500, 3)) { printf("a block made small\n"); return 1; }
+	early = PagesMalloc_realloc(early, 60000);
+	if (!Pages_has(early) || pmReal != 1 || !pm_is(early, 40000, 9)) { printf("the block of before the start\n"); return 1; }
+	/* all pages in use: who cannot make room (the C library's callers, the collector's lists) still gets what was kept for malloc, a while */
+	unsigned char *all[100];
+	int n = 0, few = 0;
+	while (n < 99 && (all[n] = Pages_alloc(65536, 4096)) != NULL) { n++; }
+	while (Pages_alloc(4096, 4096) != NULL) { }
+	while (few < 20 && PagesMalloc_malloc(8200) != NULL) { few++; }
+	if (few < 10 || pages_gap() < 8) { printf("%d blocks of 8 KB when all is full, %u pages left for malloc\n", few, (unsigned)pages_gap()); return 1; }
+	for (uint32_t i = 0; i < pages.count; i++) { if (pg_kind(i) == PAGE_FIRST && pages_at(i) != (uintptr_t)large && pages_at(i) != (uintptr_t)early) { Pages_free((void *)pages_at(i)); } }
+	(void)all;
+	/* more than the pages have is not malloc's either, and a block that cannot grow stays; too large a number is none */
+	if (PagesMalloc_malloc(3u << 20) != NULL || PagesMalloc_realloc(small, 3u << 20) != NULL || pmReal != 1 || !pm_is(small, 500, 3) ||
+		PagesMalloc_realloc(large, 3u << 20) != NULL || !pm_is(large, 100000, 4) || PagesMalloc_calloc(SIZE_MAX / 2, 3) != NULL) { printf("a block there are no pages for\n"); return 1; }
+	/* the system says no: no block, and the next one is there when it says yes again */
+	jhNo = -1;
+	unsigned char *more = PagesMalloc_malloc(pages.free * 4096u + 4096);
+	if (more != NULL || !pg_right()) { printf("a block without the system\n"); return 1; }
+	jhNo = 0;
+	if ((more = PagesMalloc_malloc(1200u << 10)) == NULL) { printf("no block after the system said no once\n"); return 1; }
+	PagesMalloc_free(NULL);
+	PagesMalloc_free(more), PagesMalloc_free(early), PagesMalloc_free(small);
+	if (PagesMalloc_realloc(large, 0) != NULL) { printf("a block of nothing\n"); return 1; }
+	while (PagesMalloc_room(0)) { }
+	if (pmReal != 0 || pmLocked != 0 || !pg_right() || pages.held != 0 || pages.taken > 1) { printf("not everything went back: %d of malloc, %u pages, lock %d\n", pmReal, (unsigned)pages.held, pmLocked); return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @num_str (2027-01-01): a number's text is the shortest that reads back as it, found with three tries at most. It was looked for from one
+   digit on, with a snprintf and a strtod each, 17 of them for 0.1 + 0.2: a seventh of a level's loading (Battle Panic, Azahar) */
+static int check_num_str(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const Number some[] = {0.1, 0.5, 1.25, 0.1 + 0.2, 1.0 / 3, 2.0 / 3, 123456.789, 1e21, 1.5e21, 1e-6, 1e-7, 1.3e-7, 5e-324, 2.5e-310, 2.2250738585072014e-308, 1.7976931348623157e308,
+		9007199254740993.0, 0.30000000000000004, 4.35, 100.01, 299.99999999999994, 1e-5, 123456789012345680000.0};
+	uint64_t seed = 88172645463325252ull;
+	const uint32_t before = as3_num_tries;
+	uint32_t made = 0;
+	for (int i = 0; i < 60000; i++) {
+		seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17;
+		Number n;
+		if (i < (int)(sizeof some / sizeof *some)) {
+			n = some[i];
+		} else if (i % 3 == 0) {
+			memcpy(&n, &seed, sizeof n); /* any bits */
+		} else if (i % 3 == 1) {
+			n = (Number)(seed % 2000000u) / 1000.0 - 1000; /* as in games: a few digits behind the point */
+		} else {
+			n = (Number)(seed % 100000u) * 0.017453292519943295;
+		}
+		if (n != n || n - n != 0 || n == as3_floor(n)) { continue; }
+		const char *s = as3_num_str(n);
+		char e[40], want[24], got[400];
+		int p = 0, k = 0, g = 0;
+		for (; p <= 16; p++) { snprintf(e, sizeof e, "%.*e", p, fabs(n)); if (strtod(e, NULL) == fabs(n)) { break; } }
+		for (const char *q = e; *q != 0 && *q != 'e'; q++) if (*q >= '0' && *q <= '9') { want[k++] = *q; }
+		for (const char *q = s; *q != 0 && *q != 'e'; q++) if (*q >= '0' && *q <= '9' && (g > 0 || *q != '0')) { got[g++] = *q; }
+		while (k > 1 && want[k - 1] == '0') { k--; }
+		while (g > 1 && got[g - 1] == '0') { g--; }
+		if (strtod(s, NULL) != n || g != k || memcmp(want, got, (size_t)k) != 0) { printf("%.17g is written %s, not with the digits of %s\n", n, s, e); return 1; }
+		made++;
+	}
+	if (as3_num_tries - before > made * 3 + 400) { printf("%u tries for %u numbers\n", (unsigned)(as3_num_tries - before), (unsigned)made); return 1; }
 	printf("ok\n");
 	return 0;
 }
@@ -710,80 +908,6 @@ static int check_gc_float(int argc, char **argv)
 	return 0;
 }
 
-/* @heap_region: as3gc.c the two-ended heap: superblocks from the top down, malloc's limit following (Snailiad's NEW GAME, 2026-12-03) */
-static int check_heap_region(int argc, char **argv)
-{
-	(void)argc, (void)argv;
-	as3_gc_set_stack_base((const char *)testStackBase + 256);
-	host_gc_roots();
-	as3_gc_add_root(&markingChain, sizeof markingChain);
-	as3_gc_enabled = true;
-	enum { MB = 1 << 20 };
-	char *heap = malloc(16 * MB);
-	regionMallocEnd = heap; /* malloc's memory ends at the bottom: the region may grow down to it */
-	as3_gc_malloc_lock = region_lock;
-	char *top = heap + 16 * MB;
-	as3_gc_heap_region(top, &regionLimit, region_malloc_end);
-	char *regionTop = regionLimit; /* the top, rounded down to a superblock */
-	if (regionTop > top || regionTop < top - 256 * 1024) { printf("the region's top %p is not the heap's %p\n", (void *)regionTop, (void *)top); return 1; }
-	chain_blocks(60000); /* ~4 MB of 64-byte blocks: superblocks of their own */
-	size_t taken = as3_gc_region_bytes();
-	if (regionUnlocked != 0 || regionLocked) { printf("malloc's end was read %d times without its lock, held now: %d\n", regionUnlocked, regionLocked); return 1; }
-	if (taken < 2 * MB) { printf("the region took %lu KB, not the pool's superblocks\n", (unsigned long)(taken / 1024)); return 1; }
-	if (regionLimit != regionTop - taken) { printf("malloc's limit %p is not the region's bottom %p\n", (void *)regionLimit, (void *)(regionTop - taken)); return 1; }
-	int inRegion = 0, n = 0;
-	for (void **b = markingChain; b != NULL; b = b[0], n++)
-		inRegion += (char *)b >= regionLimit && (char *)b < regionTop;
-	if (inRegion < n / 2) { printf("%d of %d blocks in the region\n", inRegion, n); return 1; }
-	markingChain = NULL; /* all dead: their superblocks go back, the bottom ones to malloc */
-	scrub_stack();
-	as3_gc_collect();
-	as3_gc_collect();
-	as3_gc_collect();
-	size_t after = as3_gc_region_bytes();
-	if (after >= taken) { printf("the region kept %lu KB of %lu KB after the blocks died\n", (unsigned long)(after / 1024), (unsigned long)(taken / 1024)); return 1; }
-	if (regionLimit != regionTop - after) { printf("malloc's limit did not follow the bottom up\n"); return 1; }
-	/* no room below the region (malloc's memory reaches it): the pool takes from malloc, as before */
-	regionMallocEnd = regionLimit;
-	chain_blocks(60000);
-	n = 0;
-	for (void **b = markingChain; b != NULL; b = b[0], n++)
-		if (!as3_gc_is_live(b)) { printf("block %d is not live\n", n); return 1; }
-	if (n != 60000) { printf("%d blocks, not 60000\n", n); return 1; }
-	/* malloc has no room for a large block: the region's free superblocks between the used ones (region_run) */
-	markingChain = NULL;
-	scrub_stack();
-	for (int i = 0; i < 3; i++) as3_gc_collect();
-	regionMallocEnd = heap;
-	chain_blocks(60000);
-	void **second = markingChain; /* lower superblocks: they stay, the ones above them die */
-	(void)second;
-	{
-		void **top_ = markingChain;
-		int kept = 0;
-		void **b = top_;
-		while (b != NULL && kept < 2000) b = b[0], kept++; /* the last 2000 made live on */
-		if (b != NULL) { b[0] = NULL; }
-	}
-	second = NULL;
-	scrub_stack();
-	for (int i = 0; i < 3; i++) as3_gc_collect();
-	size_t freeBytes = as3_gc_region_free_bytes();
-	if (freeBytes < 2 * MB) { printf("%lu KB free in the region, 2 MB or more expected\n", (unsigned long)(freeBytes / 1024)); return 1; }
-	if (region_big(freeBytes, regionTop) != 0) { return 1; }
-	regionBig = NULL;
-	scrub_stack();
-	for (int i = 0; i < 3; i++) as3_gc_collect();
-	markingChain = NULL;
-	scrub_stack();
-	for (int i = 0; i < 4; i++) as3_gc_collect();
-	as3_gc_safe_point();
-	if (as3_gc_region_bytes() - as3_gc_region_free_bytes() > MB) { char mt[400]; as3_gc_memory_text(mt, sizeof mt); puts(mt); printf("the region kept %lu KB at the end, %lu KB of them free\n", (unsigned long)(as3_gc_region_bytes() / 1024), (unsigned long)(as3_gc_region_free_bytes() / 1024)); return 1; }
-	printf("ok\n");
-	return 0;
-	return 3; /* not ended above: as before the split, as an unknown name */
-}
-
 /* @gc_table_reserve: as3gc.c gc_table_grow: a collector table that cannot grow while the reserve is held (Snailiad's new game, Azahar, 2026-12-02) */
 static int check_gc_table_reserve(int argc, char **argv)
 {
@@ -813,36 +937,6 @@ static int check_gc_table_reserve(int argc, char **argv)
 	printf("ok\n");
 	return 0;
 	return 3; /* not ended above: as before the split, as an unknown name */
-}
-
-/* a chain of n blocks in markingChain with 40 blocks on each link, and whether all of it is right after collections */
-static void make_fans(int n)
-{
-	void **head = NULL;
-	for (int i = 0; i < n; i++) {
-		void **b = as3_gc_alloc(42 * sizeof(void *), 0);
-		b[0] = head, b[1] = (void *)(uintptr_t)i;
-		head = b;
-		markingChain = (void *)head;
-		for (int k = 0; k < 40; k++) {
-			uint32_t *leaf = as3_gc_alloc(4 * sizeof(void *), 0);
-			leaf[0] = (uint32_t)(i * 40 + k);
-			AS3_STORE_WB(void *, b[2 + k], leaf);
-		}
-	}
-}
-
-static bool fans_right(int n)
-{
-	int seen = 0;
-	for (void **b = markingChain; b != NULL; b = b[0], seen++) {
-		int i = n - 1 - seen;
-		if (!as3_gc_is_live(b) || (int)(uintptr_t)b[1] != i) { printf("link %d is wrong\n", i); return false; }
-		for (int k = 0; k < 40; k++)
-			if (!as3_gc_is_live(b[2 + k]) || *(uint32_t *)b[2 + k] != (uint32_t)(i * 40 + k)) { printf("leaf %d of link %d is wrong\n", k, i); return false; }
-	}
-	if (seen != n) { printf("%d links, not %d\n", seen, n); }
-	return seen == n;
 }
 
 /* @gc_list_pieces: the collector's lists when the heap has no large piece: Happy Wheels' marking list could not grow to 512 KB
@@ -998,33 +1092,6 @@ static int check_gc_sorted_room(int argc, char **argv)
 	return 0;
 }
 
-/* @gc_pool_pieces: the pool in a heap of holes: several chunks in one piece while there is room for them (it took lone ones only,
-   each beside a hole of its size: Immortall, Azahar, 2026-12-23), and nothing in the last bytes of a piece */
-static int check_gc_pool_pieces(int argc, char **argv)
-{
-	(void)argc, (void)argv;
-	as3_gc_set_stack_base((const char *)testStackBase + 256);
-	host_gc_roots();
-	as3_gc_add_root(&markingChain, sizeof markingChain);
-	as3_gc_enabled = true;
-	char text[400];
-	unsigned long poolKB = 0, supersHeld = 0;
-	as3_gc_poolMost = 100u * 1024u; /* no room for 256 or 128 KB: 64 */
-	make_fans(4000);
-	as3_gc_memory_text(text, sizeof text);
-	const char *pool = strstr(text, "pool ");
-	if (pool == NULL || sscanf(pool, "pool %lu KB in %lu superblocks", &poolKB, &supersHeld) != 2) { puts(text); return 1; }
-	if (supersHeld * 40 > poolKB) { printf("%lu KB in %lu pieces: too small ones\n", poolKB, supersHeld); return 1; }
-	as3_gc_poolMost = 16u * 1024u; /* only lone chunks: the bytes after them are malloc's */
-	make_fans(4000);
-	as3_gc_collect();
-	as3_gc_collect();
-	as3_gc_poolMost = 0;
-	if (!fans_right(4000)) { return 1; }
-	printf("ok\n");
-	return 0;
-}
-
 /* @final_full: as3gc.c final_put when its table cannot grow (code scan KS-49) */
 static int check_final_full(int argc, char **argv)
 {
@@ -1073,6 +1140,10 @@ static int check_final_many(int argc, char **argv)
 	return 0;
 }
 
+static char *spreadAt, *spreadFrom, *spreadTo;
+static void *spread_take(size_t n) { char *p = spreadAt; if ((size_t)(spreadTo - p) < n + 16384) { return NULL; } spreadAt += (n + 16383) & ~(size_t)16383; memset(p, 0, n); return p; }
+static bool spread_has(const void *p) { return (const char *)p >= spreadFrom && (const char *)p < spreadTo; }
+static void spread_give(void *p) { (void)p; }
 /* @final_spread: as3gc.c final_hash: blocks of one size lie at a fixed distance. With a power of two (BitmapData grown
    to a 256-byte slot) the hash used few places of its table and each look-up passed hundreds of others: the first
    frame of Naya's Quest took 34 s instead of 4 (Azahar, 2026-12-21) */
@@ -1083,9 +1154,8 @@ static int check_final_spread(int argc, char **argv)
 	static void *made[N];
 	/* the console's heap: the pool's chunks one after another (malloc's on the PC lie anywhere) */
 	char *heap = malloc(HEAP);
-	regionMallocEnd = heap;
-	as3_gc_malloc_lock = region_lock;
-	as3_gc_heap_region(heap + HEAP, &regionLimit, region_malloc_end);
+	spreadAt = (char *)(((uintptr_t)heap + 16383) & ~(uintptr_t)16383), spreadFrom = heap, spreadTo = heap + HEAP;
+	as3_gc_paged_alloc = spread_take, as3_gc_paged_has = spread_has, as3_gc_spare_has = spread_has, as3_gc_spare_free = spread_give;
 	for (int size = 104; size <= 504; size += 8) {
 		if (size > 128 && size < 232) {
 			size = 232;
@@ -1590,61 +1660,6 @@ static int check_gc_pool_last(int argc, char **argv)
 	bool good = poolLastAsked == 6; /* steps 3, 0, 2, 2, 2, 1 */
 	printf(good ? "ok\n" : "asked %d times\n", poolLastAsked);
 	return !good;
-}
-
-/* @gc_pool_holes (2026-12-24): no chunk of 16 KB for the pool, but smaller holes: the small blocks go into those one by one, with one
-   collection and nothing given away. Battle Panic ended, OUT OF MEMORY for 2184 bytes, with 9.7 MB free in holes below 32 KB (Azahar,
-   64 MB) */
-static int check_gc_pool_holes(int argc, char **argv)
-{
-	(void)argc, (void)argv;
-	enum { MANY = 4000 };
-	as3_gc_set_stack_base((const char *)testStackBase + 256);
-	host_gc_roots();
-	as3_gc_add_root(&tightRoots, sizeof tightRoots);
-	as3_gc_enabled = true;
-	as3_gc_nursery = as3_gc_remembering = false;
-	tightRoots = as3_gc_alloc(MANY * sizeof *tightRoots, 0);
-	as3_gc_last_hook = pool_last_room;
-	poolLastAsked = 0;
-	const uint32_t before = as3_gc_runs;
-	for (int turn = 0; turn < 3; turn++) { /* the second: every other one is made again after a collection; the third: the pool has room again */
-		for (int i = 0; i < MANY; i++) {
-			if (turn > 0 && i % 2 == 0) {
-				continue;
-			}
-			as3_gc_failPool = turn < 2;
-			uintptr_t *p = as3_gc_alloc(i % 3 == 0 ? 2184 : 48, 0);
-			for (int k = 0; k < 6; k++) {
-				if (p[k] != 0) {
-					printf("not zeroed\n");
-					return 1;
-				}
-			}
-			p[0] = (uintptr_t)(i + 1);
-			p[1] = (uintptr_t)(i > 0 ? tightRoots[i - 1] : NULL);
-			AS3_STORE_WB(uintptr_t *, tightRoots[i], p);
-		}
-		if (turn == 0 && as3_gc_runs - before > 2) {
-			printf("%u collections\n", (unsigned)(as3_gc_runs - before));
-			return 1;
-		}
-		as3_gc_failPool = false;
-		as3_gc_collect();
-		for (int i = 0; i < MANY; i++) {
-			if (tightRoots[i][0] != (uintptr_t)(i + 1) || as3_gc_size(tightRoots[i]) != (i % 3 == 0 ? 2184u : 48u)) {
-				printf("turn %d: block %d is another one's\n", turn, i);
-				return 1;
-			}
-		}
-	}
-	as3_gc_last_hook = NULL;
-	if (poolLastAsked != 0) {
-		printf("pictures were given away %d times\n", poolLastAsked);
-		return 1;
-	}
-	printf("ok\n");
-	return 0;
 }
 
 /* @gc_last_again (2026-12-24): every other block finds no room, and the first steps give a little each time: soon the step that gives much

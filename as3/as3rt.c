@@ -507,6 +507,7 @@ static inline int small_num_of(const char *s)
 }
 
 const char *(*as3_num_text)(Number n) = NULL;
+uint32_t as3_num_tries; /* as3rt.h */
 
 const char *as3_num_str(Number n)
 {
@@ -554,7 +555,10 @@ const char *as3_num_str(Number n)
 	}
 	char e[40], digits[24], b[48];
 	Number a = fabs(n);
-	for (int p = 0; p <= 16; p++) {
+	/* 15 digits are enough for every number that a text of 15 digits or fewer stands for, and then they ARE that text, with zeros after it (they go
+	   below); else 16 or 17. (A number under 2.3e-308 has fewer digits than 15 in it: from one on.) @num_str */
+	for (int p = a < 2.2250738585072014e-308 ? 0 : 14; p <= 16; p++) {
+		as3_num_tries++;
 		snprintf(e, sizeof e, "%.*e", p, a);
 		if (strtod(e, NULL) == a) {
 			break;
@@ -1479,9 +1483,7 @@ const char *sb_done(const StrBuf *b)
 	return b->p != NULL ? b->p : "";
 }
 
-static const char *ascii_char(unsigned char c)
-{
-	static const char table[128][2] = {
+const char as3_asciiChars[128][2] = {
 		{0,0},{1,0},{2,0},{3,0},{4,0},{5,0},{6,0},{7,0},
 		{8,0},{9,0},{10,0},{11,0},{12,0},{13,0},{14,0},{15,0},
 		{16,0},{17,0},{18,0},{19,0},{20,0},{21,0},{22,0},{23,0},
@@ -1498,8 +1500,11 @@ static const char *ascii_char(unsigned char c)
 		{104,0},{105,0},{106,0},{107,0},{108,0},{109,0},{110,0},{111,0},
 		{112,0},{113,0},{114,0},{115,0},{116,0},{117,0},{118,0},{119,0},
 		{120,0},{121,0},{122,0},{123,0},{124,0},{125,0},{126,0},{127,0},
-	};
-	return c < 128 ? table[c] : "";
+};
+
+static const char *ascii_char(unsigned char c)
+{
+	return c < 128 ? as3_asciiChars[c] : "";
 }
 
 /* a short piece of a text (2 to 7 bytes), the same String for the same bytes while it is remembered: a game that asks
@@ -1604,6 +1609,69 @@ Number as3_str_charCodeAt(const char *s, int32_t i)
 	/* a surrogate pair: its high unit, or its low one */
 	uint32_t c = wide_code(p) - 0x10000u;
 	return half ? 0xDC00u + (c & 0x3FF) : 0xD800u + (c >> 10);
+}
+
+/* as3rt.h As3Text. `must`: a null text throws, as AS3_NN does */
+int32_t Text_measure(As3Text *t, bool must)
+{
+	if (t->s == NULL) {
+		if (must) {
+			as3_null_error();
+		}
+		return 0;
+	}
+	const int32_t n = as3_strlen(t->s);
+	const StrInfo *f = n >= 64 ? str_info(t->s) : NULL; /* (known already: a loop in a loop must not read a long text again) */
+	t->ascii = f != NULL ? f->ascii : ascii_run(t->s, n) == n;
+	t->units = n;
+	return n;
+}
+
+Number Text_codeSlow(As3Text *t, int32_t i, bool must)
+{
+	const int32_t n = t->units >= 0 ? t->units : Text_measure(t, must);
+	if (i < 0 || i >= n) {
+		return NAN;
+	}
+	if (t->ascii) {
+		return (unsigned char)t->s[i];
+	}
+	if (i < t->atUnits || i - t->atUnits > 64 || i - t->shared > 64) {
+		/* far from the last one: str_info's own place may be nearer, and it is told of this one for the next loop over the text */
+		bool half;
+		const int32_t b = byte_of_half(t->s, i, &half);
+		t->shared = i;
+		if (half) {
+			return as3_str_charCodeAt(t->s, i);
+		}
+		t->atUnits = i, t->atByte = b;
+	}
+	const unsigned char *p = (const unsigned char *)t->s + t->atByte;
+	int32_t left = i - t->atUnits;
+	while (left > 0) {
+		const int32_t wide = p[0] >= 0xF0 ? 2 : 1;
+		if (wide > left) { /* the low half of a pair */
+			return 0xDC00u + ((wide_code(p) - 0x10000u) & 0x3FF);
+		}
+		left -= wide;
+		p++;
+		while ((p[0] & 0xC0) == 0x80) {
+			p++;
+		}
+		t->atUnits += wide, t->atByte = (int32_t)(p - (const unsigned char *)t->s);
+	}
+	if (p[0] < 0x80) { return p[0]; }
+	if (p[0] < 0xE0) { return ((p[0] & 0x1F) << 6) | (p[1] & 0x3F); }
+	if (p[0] < 0xF0) { return ((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F); }
+	return 0xD800u + ((wide_code(p) - 0x10000u) >> 10);
+}
+
+const char *Text_atSlow(As3Text *t, int32_t i, bool must)
+{
+	if (t->units < 0) {
+		(void)Text_measure(t, must);
+	}
+	return Text_plain(t, i) ? as3_asciiChars[(unsigned char)t->s[i]] : as3_str_charAt(t->s, i);
 }
 
 /* the next UTF-16 unit of a UTF-8 text (the low half of a pair is kept in *low), -1 at its end */
@@ -5371,7 +5439,7 @@ Number NativeGc_memoryUsed(void)
 }
 Number NativeGc_memoryTaken(void)
 {
-	Number used = NativeGc_memoryUsed(), taken = (Number)as3_gc_region_bytes();
+	Number used = NativeGc_memoryUsed(), taken = as3_gc_paged_alloc != NULL ? (Number)as3_gc_pool_bytes() : 0;
 	return taken > used ? taken : used;
 }
 /* as3rt.h: the wall clock of a recorded play */
@@ -7359,7 +7427,16 @@ Any dyn_set(Any object, const char *name, Any value)
 	return dyn_set_in(AS3_SCOPE_ALL, object, name, value);
 }
 
+static Any set_in(As3DynSite *site, const As3Class *scope, Any object, const char *name, Any value);
+static void site_learn(As3DynSite *site, const As3Class *k, const void *hit);
 Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
+{
+	return set_in(NULL, scope, object, name, value);
+}
+
+/* site: the place of the program (dyn_set_site), told of the field or the setter that the object's class has; or NULL. Alter writes
+   640 times a frame by name, each was looked for anew (2027-01-01) */
+static Any set_in(As3DynSite *site, const As3Class *scope, Any object, const char *name, Any value)
 {
 	bool isClass;
 	if (any_is_geom(object) || object.tag == ANY_T_RAW) {
@@ -7450,7 +7527,11 @@ Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
 	}
 	if (!none) {
 		const As3FieldInfo *f = find_field(k, name, isClass, scope);
+		const bool kept = site != NULL && !isClass && plain_instance(k);
 		if (f != NULL) {
+			if (kept) {
+				site_learn(site, k, f);
+			}
 			field_write(f, object.u.p, value);
 			return value;
 		}
@@ -7458,6 +7539,9 @@ Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
 		snprintf(accessor, sizeof accessor, "set_%s", name);
 		const As3MethodInfo *s = find_method(k, accessor, scope, isClass);
 		if (s != NULL && s->thunk != NULL) {
+			if (kept) {
+				site->setKlass = k, site->set = s->thunk;
+			}
 			s->thunk(isClass ? NULL : object.u.p, 1, &value);
 			return value;
 		}
@@ -7670,7 +7754,18 @@ Any dyn_set_site(As3DynSite *site, const As3Class *scope, Any object, const char
 		}
 		return Dict_sets(d, name, value);
 	}
-	return dyn_set_in(scope, object, name, value);
+	if (object.tag == ANY_T_OBJ && object.u.p != NULL) {
+		const As3Class *k = ((As3Object *)object.u.p)->klass;
+		if (k != NULL && (k == site->klass || site_recall(site, k))) {
+			field_write(site->hit, object.u.p, value);
+			return value;
+		}
+		if (k != NULL && k == site->setKlass) {
+			site->set(object.u.p, 1, &value);
+			return value;
+		}
+	}
+	return set_in(site, scope, object, name, value);
 }
 
 /* A String's method on an untyped value (entity.etype.substr(0, 3), each against each in Hack Slash Crawl): up to twelve names were

@@ -103,6 +103,7 @@ typedef struct Avm1 {
 	/* the running frame (saved and restored around a function call) */
 	const unsigned char *code;
 	uint32_t at, length;
+	uint32_t leap;    /* (Avm1TryDef) */
 	Any thisArg;
 	Any baseClip;     /* the clip the running code was written in: what its bare gotoAndStop, stop, play and _x act on */
 	Any returnValue;
@@ -434,6 +435,28 @@ void Avm1_defineLocal2(Avm1 *vm, const char *name);
 Any Avm1_instanceOf(Any object, Any ctor);
 Any Avm1_typeOf(Any v);
 void Avm1_enumerate2(Avm1 *vm, Any object);
+/* ActionTry: its try, catch and finally parts, each a compiled body, or (NULL) the actions from start to stop of the running code.
+   A branch out of a part (break, continue) leaves its target in vm->leap: the place in the code + 1, 0 = none */
+typedef struct Avm1TryDef {
+	bool catches;
+	int catchRegister;     /* -1: the variable catchName takes the error */
+	const char *catchName;
+	Avm1BodyFn part[3];
+	uint32_t start[3], stop[3];
+} Avm1TryDef;
+bool Avm1_try(Avm1 *vm, const Avm1TryDef *def, Any *targetClip, bool *returned);
+/* one action each, for the interpreter and the compiled bodies alike (emit_avm1_body.py) */
+Any Avm1_castTo(Any ctor, Any object);
+Any Avm1_deleteMember(Any object, Any name);
+Any Avm1_codeOf(const char *s);
+Any Avm1_targetPath(Any clip);
+void Avm1_stopSounds(Avm1 *vm);
+void Avm1_extends(Avm1 *vm, Any sub, Any superClass);
+void Avm1_cloneSprite(Avm1 *vm, Any targetClip, Any source, Any name, Any depth);
+void Avm1_callFrame(Avm1 *vm, Any targetClip, Any which);
+void Avm1_startDrag(Avm1 *vm, Any targetClip); /* (their operands from the stack) */
+void Avm1_stopDrag(Any targetClip);
+void Avm1_implements(Avm1 *vm);
 void Avm1_removeSprite(Avm1 *vm, Any targetClip, Any target);
 void Avm1_getURL(Avm1 *vm, const char *url, const char *target);
 void Avm1_getURL2(Avm1 *vm, Any url, Any target, int flags); /* loadMovie(url, target), loadMovieNum(url, 0) too: avm1_load.inc */

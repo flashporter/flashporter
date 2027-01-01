@@ -65,8 +65,9 @@ def write(folder):
         + a.op("end")
     )
     aot_tag = fx.tag(12, aot_code)
+    stack_tag = fx.tag(12, no_fixed_depth()) + fx.tag(12, rare_actions()) + fx.tag(12, try_actions())
     mark = fx.tag(12, a.push("ok", 4) + a.op("pushDuplicate") + a.op("add") + a.op("setVariable") + a.op("end"))
-    data = fx.swf([fx.sprite(7, [stop, mark, fx.show_frame()]), place, aot_tag, fx.show_frame(),
+    data = fx.swf([fx.sprite(7, [stop, mark, fx.show_frame()]), place, aot_tag, stack_tag, fx.show_frame(),
                    move, stop, fx.show_frame(), fx.tag(28, struct.pack("<H", 1)), fx.show_frame(),
                    place, fx.show_frame(), move, fx.show_frame(), fx.show_frame()])
     path = folder / "actions.swf"
@@ -76,6 +77,170 @@ def write(folder):
     subprocess.run([sys.executable, str(TOOLS / "avm1/avm1c.py"), str(path), "--native", "--out", str(folder / "actions.inc")],
                    check=True)
     write_loaded(folder)
+
+
+def each_name(register, name_in, body, after=b""):
+    """for (name_in in register) body, as Flash's compiler writes it: the names on the stack, a null under them"""
+    head = a.store_register(name_in) + a.push(None) + a.op("equals2")
+    loop = head + a.if_(len(body) + 5) + body
+    return a.push_register(register) + a.op("enumerate2") + loop + a.jump(-(len(loop) + 5)) + after
+
+
+def no_fixed_depth():
+    """Bodies whose stack has no fixed depth where blocks meet (emit_avm1_body.py _emit_mixed_block): for..in, one in another, one
+    that is left in the middle, a call with a worked out number of arguments, operands that lie under a branch"""
+    def call(name, count=1):
+        return a.push(count, name) + a.op("callFunction")
+
+    def keep(register):
+        return a.store_register(register) + a.op("pop")
+
+    item = a.push_register(1) + a.push_register(3) + a.op("getMember")
+    digits = (a.push(0) + keep(2)
+              + each_name(1, 3, a.push_register(2) + a.push(10) + a.op("multiply") + item + call("sumTo") + a.op("add2") + keep(2))
+              + a.push_register(2) + a.op("return"))
+    inner = each_name(1, 4, a.push_register(2) + item + a.push_register(1) + a.push_register(4) + a.op("getMember") + a.op("multiply")
+                      + a.op("add2") + keep(2))
+    pairs = a.push(0) + keep(2) + each_name(1, 3, inner) + a.push_register(2) + a.op("return")
+    drain = a.push(None) + a.op("equals2") + a.op("not")
+    drain += a.if_(-(len(drain) + 5))
+    found = a.push_register(3) + keep(2) + drain
+    leave = a.push_register(2) + a.op("return")
+    test = item + a.push(2) + a.op("equals2") + a.op("not")
+    first = a.push("none") + keep(2) + each_name(1, 3, test + a.if_(len(found) + len(leave)) + found + leave, leave)
+    bag = a.push("bag") + a.op("getVariable")
+    more = a.push(4) + a.op("add2")
+    return (a.push("bag", "a", 1, "b", 2, "c", 3, 3) + a.op("initObject") + a.op("setVariable") + a.push("one", 1) + a.op("setVariable")
+            + a.define_function2("digitsIn", [("o", 1)], digits, registers=5) + a.define_function2("pairsIn", [("o", 1)], pairs, registers=5)
+            + a.define_function2("twoIn", [("o", 1)], first, registers=5)
+            + a.push("aotIn") + bag + call("digitsIn") + a.op("setVariable")
+            + a.push("aotPairs") + bag + call("pairsIn") + a.op("setVariable")
+            + a.push("aotBreak") + bag + call("twoIn") + a.op("setVariable")
+            + a.push("aotCounted", 4, "one") + a.op("getVariable") + a.push("sumTo") + a.op("callFunction") + a.op("setVariable")
+            + a.push("aotUnder", 3, False) + a.if_(len(more)) + more + a.op("setVariable")
+            + a.push(9, "aotSwapped", True) + a.if_(0) + a.op("stackSwap") + a.op("setVariable")
+            + a.push("aotTwice", 5, True) + a.if_(0) + a.op("pushDuplicate") + a.op("multiply") + a.op("setVariable")
+            + a.op("end"))
+
+
+def rare_actions():
+    """Actions that Super Mario 63, which the compiler was written for, does not use: one of them in a body, and the whole body was
+    interpreted (26 of You Only Live Once's, 62 of Death in Sakkara's; 2027-01-01)"""
+    def raw(code):
+        return bytes([code])
+
+    def variable(name):
+        return a.push(name) + a.op("getVariable")
+
+    names = (a.push(0) + a.store_register(2) + a.op("pop") + a.push("bag") + raw(0x46))
+    body = a.push_register(2) + a.op("increment") + a.store_register(2) + a.op("pop")
+    loop = a.push(None) + a.op("equals2") + a.if_(len(body) + 5)
+    names += loop + body + a.jump(-(len(loop) + len(body) + 5)) + a.push_register(2) + a.op("return")
+    return (a.push("few", "a", 1, 1) + a.op("initObject") + a.op("setVariable")
+            + a.push("aotDeleted") + variable("few") + a.push("a") + raw(0x3A) + a.op("setVariable")
+            + a.push("aotGone") + variable("few") + a.push("a") + a.op("getMember") + a.op("typeof") + a.op("setVariable")
+            + a.push("aotAgain") + variable("few") + a.push("a") + raw(0x3A) + a.op("setVariable")
+            + a.push("aotInt", -7.75) + raw(0x18) + a.op("setVariable")
+            + a.push("aotCodes", "A") + raw(0x32) + a.push("\u20ac") + raw(0x36) + a.op("add2") + a.push("") + raw(0x32) + a.op("add2") + a.op("setVariable")
+            + a.push("aotLetters", "h\u00e9llo", 2, 3) + raw(0x35) + a.push("h\u00e9") + raw(0x31) + a.op("add2") + a.push(960) + raw(0x37) + a.op("add2")
+            + a.op("setVariable")
+            + a.push("aotPath") + variable("this") + raw(0x45) + a.op("setVariable") + a.push("aotNoPath", 5) + raw(0x45) + a.op("typeof") + a.op("setVariable")
+            + a.define_function2("namesOfBag", [], names, registers=5) + a.push("aotNames", 0, "namesOfBag") + a.op("callFunction") + a.op("setVariable")
+            + a.define_function("Base", [], b"") + a.define_function("Sub", [], b"") + variable("Sub") + variable("Base") + raw(0x69)
+            + variable("Base") + a.push("prototype") + a.op("getMember") + a.push("k", 5) + a.op("setMember")
+            + a.push("kin", 0, "Sub") + a.op("newObject") + a.op("setVariable") + a.push("aotKin") + variable("kin") + a.push("k") + a.op("getMember") + a.op("setVariable")
+            + a.push("aotCast") + variable("Base") + variable("kin") + raw(0x2B) + a.push("k") + a.op("getMember") + a.op("setVariable")
+            + a.push("aotNoCast") + variable("Base") + variable("few") + raw(0x2B) + a.push(None) + a.op("strictEquals") + a.op("setVariable")
+            + a.op("stopSounds") + raw(0x08) + b"\x8a\x03\x00\x01\x00\x01" + a.push(1) + b"\x8d\x01\x00\x01" + raw(0x28)
+            + a.push("aotEnd", 1) + a.op("setVariable") + a.op("end"))
+
+
+def link(items):
+    """code with places: bytes as they are, ("at", name) a place, ("jump"/"if", name) a branch to it, ("try", variable or register,
+    body, catch or None, finally or None) with such lists in it"""
+    def flat(items):
+        for it in items:
+            if isinstance(it, bytes) or it[0] in ("at", "jump", "if"):
+                yield it
+                continue
+            _, var, *parts = it
+            parts = [None if p is None else list(flat(p)) for p in parts]
+            sizes = [sum(size(x) for x in p or ()) for p in parts]
+            flags = (1 if parts[1] is not None else 0) | (2 if parts[2] is not None else 0) | (4 if isinstance(var, int) else 0)
+            name = bytes([var]) if isinstance(var, int) else var.encode() + b"\0"
+            yield a.op_with(0x8F, struct.pack("<BHHH", flags, *sizes) + name)
+            for p in parts:
+                yield from p or ()
+
+    def size(it):
+        return len(it) if isinstance(it, bytes) else 0 if it[0] == "at" else 5
+
+    items, places, at = list(flat(items)), {}, 0
+    for it in items:
+        if not isinstance(it, bytes) and it[0] == "at":
+            places[it[1]] = at
+        at += size(it)
+    out = b""
+    for it in items:
+        if isinstance(it, bytes):
+            out += it
+        elif it[0] != "at":
+            out += (a.jump if it[0] == "jump" else a.if_)(places[it[1]] - len(out) - 5)
+    return out
+
+
+def try_actions():
+    """try: what is thrown here and deeper, into a variable and a register, a return, an error of the catch block, break and continue
+    out of it, in a for..in, one in another; and with, whose body ran twice in the interpreter (2027-01-01)"""
+    def get(name):
+        return a.push(name) + a.op("getVariable")
+
+    def put(name, value):
+        return a.push(name) + value + a.op("setVariable")
+
+    def add(name, value):
+        return put(name, get(name) + value + a.op("add2"))
+
+    def throw(text):
+        return a.push(text) + a.op("throw")
+
+    def call(name):
+        return a.push(0, name) + a.op("callFunction")
+
+    def is_(name, n):
+        return get(name) + a.push(n) + a.op("equals2")
+
+    returns = link([("try", "e", [a.push(5) + a.op("return")], [b""], [add("tryNotes", a.push("r"))]), a.push(6) + a.op("return")])
+    in_register = link([("try", 1, [call("thrower")], [a.push_register(1) + a.push("!") + a.op("add2") + a.op("return")], None), a.push(0) + a.op("return")])
+    drain = a.push(None) + a.op("equals2")
+    return link([
+        put("tryNotes", a.push("")), put("tryA", a.push("")),
+        ("try", "e", [throw("a"), put("tryA", a.push("never"))], [add("tryA", get("e"))], [add("tryA", a.push("f"))]),
+        a.define_function("thrower", [], throw("deep")), a.define_function("returns", [], returns),
+        a.define_function2("inRegister", [], in_register, registers=3),
+        put("tryReturn", call("returns")), put("tryDeep", call("inRegister")),
+        # the error of a catch block goes through its finally to the try around it
+        put("tryOut", a.push("")),
+        ("try", "x", [("try", "e", [throw("1")], [throw("2")], [add("tryOut", a.push("f"))]), add("tryOut", a.push("never"))], [add("tryOut", get("x"))], None),
+        # without a catch block
+        ("try", "x", [("try", "e", [call("thrower")], None, [add("tryOut", a.push("g"))])], [add("tryOut", get("x"))], None),
+        put("i", a.push(0)), put("trySum", a.push(0)), put("tryTimes", a.push(0)),
+        ("at", "loop"), is_("i", 9), ("if", "done"), add("i", a.push(1)),
+        ("try", "e", [is_("i", 2), ("if", "loop"), is_("i", 4), ("if", "done"), add("trySum", get("i"))], [b""], [add("tryTimes", a.push(1))]),
+        add("trySum", a.push(100)), ("jump", "loop"), ("at", "done"),
+        # the same, two try deep
+        put("i", a.push(0)), put("tryDeepSum", a.push(0)),
+        ("at", "loop2"), is_("i", 9), ("if", "done2"), add("i", a.push(1)),
+        ("try", "e", [("try", "e", [is_("i", 2), ("if", "loop2"), is_("i", 4), ("if", "done2")], [b""], None), add("tryDeepSum", get("i"))], [b""], None),
+        ("jump", "loop2"), ("at", "done2"),
+        put("tryBag", a.push(0)), get("bag"), a.op("enumerate2"),
+        ("at", "names"), a.store_register(0), drain, ("if", "end"),
+        ("try", "e", [add("tryBag", a.push(1)), call("thrower")], [add("tryBag", a.push(10))], None),
+        ("jump", "names"), ("at", "end"),
+        put("held", a.push("m", 1, 1) + a.op("initObject")), get("held"),
+        b"\x94\x02\x00" + struct.pack("<H", len(add("m", a.push(1)))) + add("m", a.push(1)),
+        put("withOnce", get("held") + a.push("m") + a.op("getMember")), put("withNone", get("m") + a.op("typeof")),
+        put("tryEnd", a.push(1)), a.op("end")])
 
 
 def write_loaded(folder):

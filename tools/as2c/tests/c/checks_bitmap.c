@@ -407,6 +407,7 @@ static int check_embed_damaged(int argc, char **argv)
 	return 3; /* not ended above: as before the split, as an unknown name */
 }
 
+#include "flash/readahead.h"
 /* @embed_ahead: flash.h Embed_ahead / Embed_readAhead: the pictures told are read one a call, then the list is done;
    a picture read ahead is made without reading its file again (Microputt's score card read 17 in one frame, 2026-12-18) */
 static int check_embed_ahead(int argc, char **argv)
@@ -459,6 +460,129 @@ static bool soon_file(const char *name, const void *bytes, size_t n)
 	}
 	return ok;
 }
+/* @soon_reader: every picture that was told is told to the reader at once, and one whose file takes long keeps none of the others waiting. The list told the first six
+   names and waited for the first of them (2027-01-01) */
+#define PRETEND 64
+static struct { char path[200]; void *token; uint32_t *data; bool left, failed; } pretend[PRETEND];
+static int pretendCount;
+static int pretend_find(const char *path)
+{
+	for (int i = 0; i < pretendCount; i++) {
+		if (strcmp(pretend[i].path, path) == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+static void pretend_want(const char *path, int prio, void *token)
+{
+	(void)prio;
+	if (pretend_find(path) < 0 && pretendCount < PRETEND) {
+		snprintf(pretend[pretendCount].path, sizeof pretend[0].path, "%s", path);
+		pretend[pretendCount].data = NULL, pretend[pretendCount].left = pretend[pretendCount].failed = false;
+		pretend[pretendCount++].token = token;
+	}
+}
+static int pretend_state(const char *path)
+{
+	const int i = pretend_find(path);
+	return i < 0 ? 0 : pretend[i].failed ? 4 : pretend[i].data != NULL ? 3 : 1;
+}
+static int pretend_next(int from, void **token)
+{
+	for (int i = from + 1; i < pretendCount; i++) {
+		if (pretend[i].data != NULL && !pretend[i].left) {
+			*token = pretend[i].token;
+			return i;
+		}
+	}
+	return -1;
+}
+static void pretend_leave(int i)
+{
+	pretend[i].left = true;
+}
+static bool pretend_offer(const char *path, const char *name)
+{
+	const int i = pretend_find(path);
+	if (i < 0 || pretend[i].data == NULL || !Embed_accept(name, pretend[i].data, 12)) {
+		return false;
+	}
+	pretend[i].data = NULL;
+	return true;
+}
+static bool pretend_peek(const char *path, void *to, size_t n)
+{
+	const int i = pretend_find(path);
+	if (i < 0 || pretend[i].data == NULL) {
+		return false;
+	}
+	memcpy(to, pretend[i].data, n);
+	return true;
+}
+
+static int check_soon_reader(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	static const AheadInstead reader = {pretend_want, pretend_state, pretend_next, pretend_leave, pretend_offer, pretend_peek};
+	BitmapData_packing = true;
+	enum { N = 40, PACKED = 7 };
+	char name[40];
+	int bad = 0;
+	pretendCount = 0;
+	aheadInstead = &reader;
+	for (int i = 0; i < N; i++) {
+		snprintf(name, sizeof name, "told_%d", i);
+		Embed_soon(name, false);
+	}
+	Embed_readAhead();
+	if (pretendCount != N) {
+		printf("the reader was told %d of %d\n", pretendCount, N);
+		bad++;
+	}
+	for (int i = 1; i < pretendCount; i++) { /* all but the first are there; one found no room to be unpacked */
+		uint32_t *data = malloc(12);
+		data[0] = i == PACKED ? 1 | 0x10000000u : 1, data[1] = 1, data[2] = 0xFF000000u + (uint32_t)i;
+		pretend[i].data = data;
+	}
+	for (int i = 0; i < 4; i++) {
+		Gpu_frameNo++;
+		Embed_readAhead();
+	}
+	int there = 0;
+	for (int i = 0; i < N; i++) {
+		BitmapData view;
+		there += Embed_pending(i, &view);
+	}
+	if (there != N - 2) {
+		printf("%d pictures were taken, not %d\n", there, N - 2);
+		bad++;
+	}
+	if (pretendCount == N && pretend[PACKED].data == NULL) {
+		printf("the packed file was taken and lost\n");
+		bad++;
+	}
+	/* the first one's file could not be read: it leaves the list, and no file is opened for it here. Asked for again it is told again, so it was off the list */
+	pretend[0].failed = true;
+	const uint32_t reads = Flash_fileReads;
+	Gpu_frameNo += 20;
+	Embed_readAhead();
+	pretend[0].path[0] = 0;
+	const int before = pretendCount;
+	Embed_soon("told_0", false);
+	Embed_readAhead();
+	if (Flash_fileReads != reads || pretendCount != before + 1) {
+		printf("a file that the reader could not read: %u opened, told again %d times\n", (unsigned)(Flash_fileReads - reads), pretendCount - before);
+		bad++;
+	}
+	aheadInstead = NULL;
+	as3_gc_squeeze_hook();
+	if (!bad) {
+		printf("ok\n");
+	}
+	return bad;
+}
+
 /* A completed worker read has one owner, even when the cache is squeezed
    before the bitmap is shown. No file exists for these names. */
 static int check_soon_offer(int argc, char **argv)
@@ -3299,12 +3423,70 @@ static int check_store_many(int argc, char **argv)
 	return 0;
 }
 
-/* @store_rows (2026-12-24, flash/bitmap_store.h store_back_rows): a canvas of 800x600 in many colours is on the card, and no block of its
-   size is left: it comes back in rows of squares, as what is copied from and as what is copied onto */
 static uint32_t rows_colour(int which, int32_t x, int32_t y)
 {
 	return 0xFF000000u | (((uint32_t)(y * 800 + x) + (uint32_t)which * 77u) * 2654435761u >> 8);
 }
+/* @store_stays (2027-01-01): the pictures a program uses in every frame came back from the card and went there again in the next frame: 50 of them
+   a frame, 70 ms each, 4 s of a frame of 4.4 (Hack Slash Crawl, Azahar, 64 MB). One that came back stays a while, the others go first; and a
+   picture of many rows is read on, not looked for row by row */
+static int check_store_stays(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	enum { USED = 10, FRAMES = 100, SIDE = 100 };
+	static BitmapData *used[USED], *others[FRAMES], *wide;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_add_root(used, sizeof used);
+	as3_gc_add_root(others, sizeof others);
+	as3_gc_add_root(&wide, sizeof wide);
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	BitmapData_storeBegin();
+	for (int i = 0; i < USED; i++) {
+		used[i] = BitmapData_new(SIDE, SIDE, true, 0);
+		for (int k = 0; k < SIDE * SIDE; k++) { BitmapData_setPixel32(used[i], k % SIDE, k / SIDE, rows_colour(i, k % SIDE, k / SIDE)); }
+	}
+	scrub_stack();
+	if (BitmapData_storeUrgent(64 << 20) < USED) { printf("the pictures did not go to the card\n"); return 1; }
+	for (int i = 0; i < USED; i++) { (void)BitmapData_pixelsNow(used[i]); }
+	const uint32_t frame = Gpu_frameNo;
+	int again = 0, gone = 0;
+	for (int f = 0; f < FRAMES; f++) {
+		Gpu_frameNo++;
+		others[f] = BitmapData_new(SIDE, SIDE, true, 0); /* made, and not looked at again */
+		for (int k = 0; k < SIDE * SIDE; k++) { BitmapData_setPixel32(others[f], k % SIDE, k / SIDE, rows_colour(f + 50, k % SIDE, k / SIDE)); }
+		scrub_stack();
+		gone += (int)BitmapData_storeUrgent(SIDE * SIDE * 4 * 2); /* (a little more than there is to go) */
+		for (int i = 0; i < USED; i++) {
+			again += used[i]->away;
+			if (BitmapData_pixelsNow(used[i])[SIDE + 7] != rows_colour(i, 7, 1)) { printf("picture %d came back as another\n", i); return 1; }
+		}
+	}
+	if (gone < FRAMES / 2 || again > FRAMES / 10) { printf("%d pictures went, %d times one that is used in every frame\n", gone, again); return 1; }
+	/* nothing else is left: some of them go after all */
+	(void)BitmapData_storeUrgent(64 << 20);
+	again = 0;
+	for (int i = 0; i < USED; i++) { again += used[i]->away; }
+	if (again == 0) { printf("none of the used ones goes when there is nothing else\n"); return 1; }
+	Gpu_frameNo = frame;
+	wide = BitmapData_new(900, 900, true, 0);
+	for (int k = 0; k < 900 * 900; k++) { BitmapData_setPixel32(wide, k % 900, k / 900, 0xFF000000u + (uint32_t)((k % 900 / 30 + k / 900 / 30) % 7)); }
+	BITMAP_WRITTEN(wide);
+	scrub_stack();
+	(void)BitmapData_packUrgent();
+	if (wide->packed == NULL || (wide->packed[0] & PACKED_FINE) == 0) { printf("not packed in rows of squares\n"); return 1; }
+	(void)BitmapData_storeUrgent(64 << 20);
+	const uint32_t before = BitmapData_storeSeeks;
+	if (!wide->away || BitmapData_getPixel32(wide, 50, 60) != 0xFF000000u + (50 / 30 + 60 / 30) % 7 || BitmapData_getPixel32(wide, 899, 899) != 0xFF000000u + (29 + 29) % 7) { printf("the wide one is not as it was\n"); return 1; }
+	if (BitmapData_storeSeeks - before > 8) { printf("%u moves in the file for one picture\n", (unsigned)(BitmapData_storeSeeks - before)); return 1; }
+	BitmapData_storeBegin();
+	printf("ok\n");
+	return 0;
+}
+
+/* @store_rows (2026-12-24, flash/bitmap_store.h store_back_rows): a canvas of 800x600 in many colours is on the card, and no block of its
+   size is left: it comes back in rows of squares, as what is copied from and as what is copied onto */
 static int check_store_rows(int argc, char **argv)
 {
 	(void)argc, (void)argv;

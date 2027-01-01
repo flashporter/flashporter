@@ -204,9 +204,67 @@ def norm_sig(sig):
     return re.sub(r"\s*([(),*\[\]])\s*", r"\1", s)
 
 
+# the faster forms of tools/as2c/emit_opt.py (untyped_reads, hoist_texts) -> what they stand for
+FAST_READS = {
+    "dyn_index_n": "dyn_index_in({0}, {1}, any_num({2}))",
+    "dyn_index_num": "any_to_num(dyn_index_in({0}, {1}, any_num({2})))",
+    "dyn_length": "dyn_get_site({0}, {1}, {2}, \"length\")",
+    "dyn_length_num": "any_to_num(dyn_get_site({0}, {1}, {2}, \"length\"))",
+    "dyn_num_site": "any_to_num(dyn_get_site({0}, {1}, {2}, {3}))",
+}
+FAST_TEXTS = {"Text_length": "as3_strlen", "Text_code": "as3_str_charCodeAt", "Text_at": "as3_str_charAt"}
+
+
+def _arguments(s, i):
+    """(the arguments of the call whose "(" is before s[i], the place behind its ")")"""
+    args, depth, quote, start = [], 0, None, i
+    while i < len(s):
+        ch = s[i]
+        if quote:
+            if ch == "\\":
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                return args + [s[start:i].strip()], i + 1
+            depth -= 1
+        elif ch == "," and depth == 0:
+            args.append(s[start:i].strip())
+            start = i + 1
+        i += 1
+    return args, i
+
+
+def plain_form(s):
+    """a generated function as the translator wrote it before its faster forms: they say the same, so an override written against the
+    plain one still replaces the same function"""
+    s = re.sub(r"\s+", " ", s).strip()
+    while True:
+        m = re.search(r"\{ ((?:As3Text _tx\d+ = \{\w+, -1, false, 0, 0, 0\}; )+)", s)
+        if m is None:
+            break
+        _, end = _arguments(s, m.start() + 1)
+        inner = s[m.end():end - 1].strip()
+        for view, text in re.findall(r"As3Text (_tx\d+) = \{(\w+),", m.group(1)):
+            inner = re.sub(r"\b(Text_length|Text_code|Text_at)(NN)?\(&%s\b" % view, lambda a, text=text: "%s(%s" % (
+                FAST_TEXTS[a.group(1)], "AS3_NN(const char *, %s)" % text if a.group(2) else text), inner)
+        s = s[:m.start()] + inner + s[end:]
+    while True:
+        m = re.search(r"\b(%s)\(" % "|".join(FAST_READS), s)
+        if m is None:
+            return s
+        args, end = _arguments(s, m.end())
+        s = s[:m.start()] + FAST_READS[m.group(1)].format(*args) + s[end:]
+
+
 def base_hash(item):
-    """the hash of a generated function (its text without the differences of white space)"""
-    return hashlib.sha1(re.sub(r"\s+", " ", item.text).strip().encode("utf-8")).hexdigest()[:12]
+    """the hash of a generated function (its text without the differences of white space and of the faster forms)"""
+    return hashlib.sha1(plain_form(item.text).encode("utf-8")).hexdigest()[:12]
 
 
 def line_of(text, offset):

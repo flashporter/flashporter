@@ -1018,6 +1018,12 @@ static void xml_descend(const As3Xml *x, const char *name, As3List *out)
 As3List *Xml_descendants(const As3Xml *x, const char *name)
 {
 	As3List *out = List_new();
+	if (name != NULL && strcmp(name, "@") == 0) { /* x..@name (parse.py): the attributes of x itself count too */
+		if (x != NULL) {
+			List_push(out, any_obj((void *)x));
+		}
+		name = "*";
+	}
 	xml_descend(x, name, out);
 	return out;
 }

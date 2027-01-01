@@ -459,6 +459,7 @@ def main():
                 continue
             header += h + [""]
             if c and not a.faults_only:
+                c = [em.untyped_reads(line) if "dyn_" in line else line for text in c for line in text.split("\n")]
                 (out / class_file_name(ci.name, w.classes)).write_text("\n".join(c) + "\n", encoding="utf-8", newline="\n")
                 count += 1
     found = faults.find(noted, em, failed, a.faults_swf) if faults else []

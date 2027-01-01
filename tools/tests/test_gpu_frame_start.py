@@ -41,10 +41,12 @@ class FrameStart(unittest.TestCase):
 
     def test_ready_queue_does_not_reopen_failed_worker_reads(self):
         flash = (Path(__file__).resolve().parents[2] / "flash/flash.c").read_text(encoding="utf-8")
-        read = flash.split("static bool soon_read(", 1)[1].split("\n}", 1)[0]
-        self.assertIn("aheadRunning() && !aheadReady(path)", read)
+        # (what it does is tried by the C check @soon_reader: here only that the reader's way has no opening of its own)
+        read = flash.split("static bool soon_deliver(", 1)[1].split("\n}", 1)[0]
+        self.assertNotIn("fopen(", read)
+        self.assertIn("soon_fill(e, word, true)", read)
         self.assertLess(read.index("aheadOffer("), read.index("aheadPeek("))
-        self.assertIn("if (aheadRunning())", read.split("!aheadPeek(", 1)[-1])
+        self.assertIn("return soon_deliver(room)", flash.split("static bool soon_read(", 1)[1].split("fopen(", 1)[0])
 
     def test_partial_pages_are_finished_before_use_and_misses_back_off(self):
         take = body("take_prepared")

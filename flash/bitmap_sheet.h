@@ -60,11 +60,8 @@ static bool sheet_busy(BitmapData *bd)
 	}
 	bd->sheetDays = 0; /* (no room: asked again after as many frames, or half the work) */
 	bd->sheetWork /= 2;
-	void *room = as3_gc_try((size_t)bd->width * (size_t)bd->height * sizeof(uint32_t), true), *more = room != NULL ? as3_gc_try(2u << 20, true) : NULL;
-	const bool open = more != NULL;
-	if (more != NULL) {
-		as3_gc_drop(more);
-	}
+	void *room = as3_gc_try((size_t)bd->width * (size_t)bd->height * sizeof(uint32_t), true); /* (really taken: 2 MB more are to be left beside it) */
+	const bool open = room != NULL && as3_gc_room(2u << 20);
 	if (room != NULL) {
 		as3_gc_drop(room);
 	}
@@ -76,6 +73,20 @@ static bool sheet_busy(BitmapData *bd)
 }
 
 static void sheet_refine(BitmapData *bd);
+
+/* is there room for bd's pixels? If there is none, and not a moment after a collection: after one (as its pixels would do) */
+static bool room_or_collect(const BitmapData *bd)
+{
+	const size_t bytes = (size_t)bd->width * (size_t)bd->height * sizeof(uint32_t);
+	if (as3_gc_room(bytes)) {
+		return true;
+	}
+	if (as3_gc_sinceLast < (1u << 20)) {
+		return false;
+	}
+	as3_gc_collect();
+	return as3_gc_room(bytes);
+}
 
 /* a clone of a packed picture (BitmapData_clone) looks at the whole of that one's block. No room for its pixels: the block is its own from
    here on, as if it had been packed itself; a block that two hold is never written (@sheet_clone: Big Pixel Racing, 26 MB for a start line
@@ -94,14 +105,7 @@ static void sheet_of_view(BitmapData *bd)
 	if (!could) {
 		return;
 	}
-	const size_t bytes = (size_t)bd->width * (size_t)bd->height * sizeof(uint32_t);
-	void *room = as3_gc_try(bytes, true);
-	if (room == NULL && as3_gc_sinceLast >= (1u << 20)) {
-		as3_gc_collect();
-		room = as3_gc_try(bytes, true);
-	}
-	if (room != NULL) {
-		as3_gc_drop(room);
+	if (room_or_collect(bd)) {
 		return;
 	}
 	as3_store_ptr((void **)&bd->packed, block);
@@ -118,14 +122,7 @@ static void sheet_format(BitmapData *bd)
 	if (bd == NULL || bd->packed == NULL || !as3_gc_enabled || sheet_can(bd) || !sheet_could(bd)) {
 		return;
 	}
-	const size_t bytes = (size_t)bd->width * (size_t)bd->height * sizeof(uint32_t);
-	void *room = as3_gc_try(bytes, true);
-	if (room == NULL && as3_gc_sinceLast >= (1u << 20)) {
-		as3_gc_collect();
-		room = as3_gc_try(bytes, true);
-	}
-	if (room != NULL) {
-		as3_gc_drop(room);
+	if (room_or_collect(bd)) {
 		return;
 	}
 	sheet_refine(bd);
@@ -145,13 +142,7 @@ bool BitmapData_inParts(const BitmapData *bd)
 	if (sheet_ready(bd) || !as3_gc_enabled) {
 		return sheet_ready(bd) && !sheet_busy((BitmapData *)bd);
 	}
-	const size_t bytes = (size_t)bd->width * (size_t)bd->height * sizeof(uint32_t);
-	void *room = as3_gc_try(bytes, true);
-	if (room == NULL && as3_gc_sinceLast >= (1u << 20)) { /* (a collection just now found no room either) */
-		as3_gc_collect(); /* (as its pixels would do) */
-		room = as3_gc_try(bytes, true);
-	}
-	if (room == NULL) {
+	if (!room_or_collect(bd)) {
 		if (bd->stageCanvas || (int64_t)bd->width * bd->height < SHEET_LEAST) {
 			((BitmapData *)bd)->partsOnly = true;
 		} else {
@@ -159,7 +150,6 @@ bool BitmapData_inParts(const BitmapData *bd)
 		}
 		return true;
 	}
-	as3_gc_drop(room);
 	return false;
 }
 
@@ -479,9 +469,7 @@ static int32_t sheet_strip(const BitmapData *self)
 	int32_t rows = (int32_t)(most / self->width) & ~(FINE_SIDE - 1);
 	/* (no higher than there is room for: half a MB is a lot once a whole picture has found none, @store_rows) */
 	while (rows > FINE_SIDE) {
-		void *room = as3_gc_try((size_t)self->width * (size_t)rows * sizeof(uint32_t), true);
-		if (room != NULL) {
-			as3_gc_drop(room);
+		if (as3_gc_room((size_t)self->width * (size_t)rows * sizeof(uint32_t))) {
 			return rows;
 		}
 		rows = (rows / 2) & ~(FINE_SIDE - 1);

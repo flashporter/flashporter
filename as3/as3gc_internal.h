@@ -99,10 +99,8 @@ typedef struct Super {
 	uint32_t freeMask; /* bit k: chunk k is free */
 	uint32_t all;      /* its chunks: SUPER_CHUNKS of them, or fewer (a heap of holes: aligned_chunk) */
 	uint8_t count;     /* how many */
-	bool tail;         /* the last one ends POOL_TAIL bytes early */
 } Super;
 #define SUPER_SIZE(s) (CHUNK_BYTES * (s).count)
-#define POOL_TAIL 16u
 #endif
 
 /* AS3_GC_CHECK (a test build: PORT_CFLAGS=-DAS3_GC_CHECK python tools/port.py build):

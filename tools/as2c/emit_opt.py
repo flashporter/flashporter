@@ -165,6 +165,39 @@ class EmitOptimize:
                 k = EmitOptimize.find_outside_quotes(line, head, k + 1)
         return line
 
+    @classmethod
+    def untyped_reads(cls, line):
+        """untyped[n], untyped.length and a Number read by name, in the forms that look for an Array or a Number field first
+        (as3/as3rt.h dyn_index_n, dyn_length, dyn_num_site)"""
+        at = 0
+        while True:
+            m = re.compile(r"\b(dyn_index_in|dyn_get_site)\(").search(cls._strip_c_strings(line), at)
+            if m is None:
+                return line
+            at = m.end()
+            end = cls.closing(line, at)
+            args = cls.split_args(line[at:end - 1]) if end > 0 else []
+            new = None
+            if m.group(1) == "dyn_index_in" and len(args) == 3 and args[2].strip().startswith("any_num("):
+                key = args[2].strip()
+                if cls.closing(key, len("any_num(")) == len(key):
+                    new = ("dyn_index_n(", "dyn_index_num(", ", ".join([args[0], args[1].strip(), key[len("any_num("):-1]]))
+            elif m.group(1) == "dyn_get_site" and len(args) == 4:
+                if args[3].strip() == '"length"':
+                    new = ("dyn_length(", "dyn_length_num(", ", ".join(a.strip() for a in args[:3]))
+                else:
+                    new = ("dyn_get_site(", "dyn_num_site(", line[at:end - 1])
+            if new is None:
+                continue
+            value, number, inner = new
+            head = "any_to_num("
+            if line.endswith(head, 0, m.start()) and not re.search(r"\w$", line[:m.start() - len(head)]) and line[end:end + 1] == ")":
+                line = line[:m.start() - len(head)] + number + inner + ")" + line[end + 1:]
+                at = m.start() - len(head) + len(number)
+            else:
+                line = line[:m.start()] + value + inner + ")" + line[end:]
+                at = m.start() + len(value)
+
     PURE_LOOP_FNS = frozenset({
         "List_getNum", "List_setNum",
         "AS3_INT", "AS3_UINT", "AS3_NN",
@@ -347,6 +380,54 @@ class EmitOptimize:
                 line = line[:start] + rep + line[start + len(fn) + 1:]
             rewritten.append("\t" + line)
         return decls + rewritten + [ind + "}"]
+
+    _TEXT_RE = re.compile(r"\b(as3_strlen|as3_str_charCodeAt|as3_str_charAt)\((?:AS3_NN\(const char \*, ([A-Za-z_]\w*)\)|([A-Za-z_]\w*)(?=[,)]))")
+    _TEXT_NAMES = {"as3_strlen": "Text_length", "as3_str_charCodeAt": "Text_code", "as3_str_charAt": "Text_at"}
+
+    def hoist_texts(self, lines):
+        """a loop that asks a text for its length or a letter of it, and does not change the variable that holds it (a local or a
+        parameter): the text is measured once for the whole loop (as3/as3rt.h As3Text). The outermost loop that leaves the variable
+        alone. Not in a function with try, nor for a variable that lives outside the C function (_env->, self->)."""
+        out, seq, i = [], 0, 0
+        lines = list(lines)
+        while i < len(lines):
+            m = re.match(r"^(\t+)(?:(?:while|for) \(.*\{|do \{)$", lines[i])
+            end = -1
+            if m is not None:
+                end = next((j for j in range(i + 1, len(lines)) if re.match(m.group(1) + r"\}", lines[j])), -1)
+            if end > i:
+                block = lines[i:end + 1]
+                clean = [self._strip_c_strings(raw) for raw in block]
+                names = dict.fromkeys(a.group(2) or a.group(3) for c in clean for a in self._TEXT_RE.finditer(c))
+                views = {}
+                for v in names:
+                    changed = re.compile(r"(?<![\w>.])%s\s*(?:=(?!=)|\+\+|--)|&\s*%s\b" % (v, v))
+                    if not any(changed.search(c) for c in clean):
+                        seq += 1
+                        views[v] = "_tx%d" % seq
+                if views:
+                    def asked(a):
+                        v = a.group(2) or a.group(3)
+                        if v not in views:
+                            return None
+                        return "%s%s(&%s" % (self._TEXT_NAMES[a.group(1)], "NN" if a.group(2) else "", views[v])
+                    for k, c in enumerate(clean):
+                        line = block[k]
+                        for a in reversed(list(self._TEXT_RE.finditer(c))):
+                            new = asked(a)
+                            if new is not None:
+                                line = line[:a.start()] + new + line[a.end():]
+                        block[k] = "\t" + line
+                    ind = m.group(1)
+                    lines[i:end + 1] = [ind + "{"] + ["%s\tAs3Text %s = {%s, -1, false, 0, 0, 0};" % (ind, t, v) for v, t in views.items()] + block + [ind + "}"]
+                    out.extend(lines[i:i + 1 + len(views)])
+                    i += 1 + len(views)  # (the loop itself is looked at again: another variable may be left alone by a loop in it)
+                    out.append(lines[i])
+                    i += 1
+                    continue
+            out.append(lines[i])
+            i += 1
+        return out
 
     def hoist_num_lists(self, lines):
         """hoist register-resident As3NumRo/As3NumRw views out of pure numeric while/for loops

@@ -35,6 +35,44 @@
 #include "../../flash/sound_backend.h"
 #include "../../flash/readahead.h"
 #include "../../flash/foresee.h"
+#include "../common/joblog.h"
+#ifdef PORT_JOB_LOG
+JobRecord JobLog_ring[JOB_RING];
+uint32_t JobLog_head, JobLog_now, JobLog_depth;
+uint64_t JobLog_keeps[8];
+int JobLog_keepAt;
+uint64_t JobLog_us(void)
+{
+	return svcGetSystemTick() * 1000 / (SYSCLOCK_ARM11 / 1000);
+}
+/* between two frames: what is complete goes to the file. all: also a few (the end) */
+static void joblog_write(bool all)
+{
+	static FILE *out;
+	static uint32_t tail;
+	static JobRecord some[1024];
+	if (out == NULL && (out = fopen(PORT_DATA_ROOT "/jobs.bin", "wb")) == NULL) {
+		return;
+	}
+	while (all || JobLog_head - tail >= 1024) {
+		uint32_t n = 0;
+		while (n < 1024 && __atomic_load_n(&JobLog_ring[tail % JOB_RING].seq, __ATOMIC_ACQUIRE) == tail + 1) {
+			some[n++] = JobLog_ring[tail++ % JOB_RING];
+		}
+		if (n == 0) {
+			if (JobLog_head - tail > JOB_RING) {
+				tail = JobLog_head - JOB_RING / 2; /* (lost: the numbers tell) */
+				continue;
+			}
+			break;
+		}
+		fwrite(some, sizeof *some, n, out);
+	}
+	if (all) {
+		fflush(out);
+	}
+}
+#endif
 #include "../../flash/filters.h"
 #include "../common/script.h"
 #include "../common/frame_capture.h"
@@ -153,6 +191,7 @@ static FILE *rlog;
 
 #include "platform/common/rowshare.h"
 #include "platform/3ds/framelead.h"
+#include "platform/3ds/onepage.h"
 
 /* Synchronous row jobs only. No GC, I/O, or GPU calls on the helper.
    Core two is available to applications on New hardware. The file
@@ -176,11 +215,13 @@ static void pixel_worker(void *unused)
 		if (pixels.quit) {
 			return;
 		}
+		JOB_BEGIN(jobHelp);
 		while (RowShare_step(&pixels.job)) {
 			if (RowShare_done(&pixels.job)) {
 				LightEvent_Signal(&pixels.done);
 			}
 		}
+		JOB_END(jobHelp, JOB_HELP, 0, 0, 0, 0);
 	}
 }
 
@@ -381,6 +422,9 @@ extern char *fake_heap_start, *fake_heap_end;
 #define MAP_CELL (512u << 10)
 static void heap_map(void)
 {
+	char said[700];
+	Heap3ds_say(said, sizeof said);
+	note(said);
 	extern char *__malloc_sbrk_base;
 	extern void *__malloc_av_[];
 	char *p = __malloc_sbrk_base, *top = __malloc_av_[2];
@@ -407,6 +451,10 @@ static void heap_map(void)
 	size_t cellBytes = MAP_CELL;
 	while ((size_t)(top - start) / cellBytes >= CELLS)
 		cellBytes *= 2;
+	/* the other C memory by the size of its blocks: a size tells whose they are */
+	enum { SIZES = 512, SHOWN = 14 };
+	static AS3_PLAIN struct { uint32_t size, count; } other[SIZES];
+	memset(other, 0, sizeof other);
 	char *prev = NULL;
 	size_t prevSize = 0;
 	char prevKind = '?';
@@ -429,6 +477,12 @@ static void heap_map(void)
 		}
 		if (inUse) {
 			used[k] += size;
+			for (uint32_t i = 0, at = (uint32_t)(size / 8) % SIZES; k == 2 && i < 64; i++, at = (at + 1) % SIZES) {
+				if (other[at].count == 0 || other[at].size == size) {
+					other[at].size = (uint32_t)size, other[at].count++;
+					break;
+				}
+			}
 		} else {
 			int bk = 0;
 			while (bk < BUCKETS - 1 && size >= edge[bk])
@@ -455,6 +509,20 @@ static void heap_map(void)
 	snprintf(line, sizeof line, "heap map: in use pool %lu KB, large blocks %lu KB, other %lu KB; top chunk %lu KB%s",
 		(unsigned long)(used[0] / 1024), (unsigned long)(used[1] / 1024), (unsigned long)(used[2] / 1024),
 		(unsigned long)(topSize / 1024), lost ? " (the walk lost its way: what follows is partial)" : "");
+	note(line);
+	int at = snprintf(line, sizeof line, "   other C memory (KB: blocks x bytes):");
+	for (int n = 0; n < SHOWN && at < (int)sizeof line - 32; n++) {
+		int most = 0;
+		for (int i = 1; i < SIZES; i++) {
+			most = (uint64_t)other[i].size * other[i].count > (uint64_t)other[most].size * other[most].count ? i : most;
+		}
+		if (other[most].count == 0) {
+			break;
+		}
+		at += snprintf(line + at, sizeof line - (size_t)at, " %lu: %lux%lu", (unsigned long)((uint64_t)other[most].size * other[most].count / 1024), (unsigned long)other[most].count,
+			(unsigned long)other[most].size);
+		other[most].count = 0, other[most].size = 0;
+	}
 	note(line);
 	snprintf(line, sizeof line, "   free holes: <16K %lu (%lu KB), <64K %lu (%lu KB), <256K %lu (%lu KB), <1M %lu (%lu KB), <2M %lu (%lu KB), >=2M %lu (%lu KB)",
 		(unsigned long)count[0], (unsigned long)(bytes[0] / 1024), (unsigned long)count[1], (unsigned long)(bytes[1] / 1024),
@@ -518,28 +586,18 @@ static void heap_report(void)
 	struct mallinfo mi = mallinfo();
 	char line[300];
 	char *top = sbrk(0);
-	/* fake_heap_end is the bottom of the pool's region (the two-ended heap): the KB between are free for either */
-	snprintf(line, sizeof line, "heap: arena %lu KB, in use %lu KB, free inside %lu KB, top %p of %p..%p (%lu KB never taken); pool region %lu KB above",
+	/* fake_heap_end is malloc's line (platform/common/pages.h): the KB under it are free for either */
+	snprintf(line, sizeof line, "heap: arena %lu KB, in use %lu KB, free inside %lu KB, top %p of %p..%p (%lu KB never taken)",
 		(unsigned long)(mi.arena / 1024), (unsigned long)(mi.uordblks / 1024), (unsigned long)(mi.fordblks / 1024), (void *)top,
-		(void *)fake_heap_start, (void *)fake_heap_end, (unsigned long)((size_t)(fake_heap_end - top) / 1024),
-		(unsigned long)(as3_gc_region_bytes() / 1024));
+		(void *)fake_heap_start, (void *)fake_heap_end, (unsigned long)((size_t)(fake_heap_end - top) / 1024));
 	note(line);
 	heap_map();
+	as3_gc_pool_report(note);
 	Bitmap_report(note);
 	stack_report();
 }
 
-/* newlib's malloc lock (as3.h as3_gc_malloc_lock): its sbrk calls run with it */
-static void malloc_lock(bool take)
-{
-	if (take) {
-		__malloc_lock(_REENT);
-	} else {
-		__malloc_unlock(_REENT);
-	}
-}
-
-/* where malloc's memory ends now (the two-ended heap, as3.h as3_gc_heap_region) */
+/* where malloc's memory ends now */
 static char *malloc_end(void)
 {
 	return sbrk(0);
@@ -589,9 +647,6 @@ static void *huge_alloc(size_t bytes, size_t back, bool last)
 	return p;
 }
 
-/* A BLOCK MADE OF THE HEAP'S HOLES (platform/common/joined.h; as3.h as3_gc_joined_alloc) */
-#include "platform/common/joined.h"
-#define JOINED_LEFT_MIN ((size_t)3 << 20) /* so much stays free, or a collection comes first */
 static bool pages_unmap(uintptr_t at, size_t bytes)
 {
 	u32 out = 0;
@@ -605,69 +660,37 @@ static bool pages_map(uintptr_t at, size_t bytes)
 }
 
 static uint64_t clock_us(void);
+/* ONE HEAP OF PAGES for every block of a page or more (platform/3ds/onepage.c, platform/common/pages.h; as3.h as3_gc_paged_alloc): all the addresses
+   but malloc's first MALLOC_MOST, up to a little under the main thread's stack (the end of the system's heap addresses, 0x10000000) */
+#define MALLOC_MOST ((uintptr_t)16 << 20) /* more than its small blocks ever were: 1 to 3 MB */
+static void pages_begin(void)
+{
+	const uintptr_t start = ((uintptr_t)malloc_end() + MALLOC_MOST + 0xfffu) & ~(uintptr_t)0xfffu, end = (uintptr_t)fake_heap_end, to = 0x0fe00000u;
+	if (start < end && to > end) {
+		fake_heap_end = (char *)start;
+		Heap3ds_pages(&(PagesSystem){pages_unmap, pages_map, start, to, end, &fake_heap_end, malloc_end});
+		as3_gc_paged_alloc = Heap3ds_take, as3_gc_paged_grow = Heap3ds_grow, as3_gc_paged_room = Heap3ds_room, as3_gc_paged_has = Heap3ds_has, as3_gc_paged_free = Heap3ds_open;
+	}
+}
+
+static uint64_t clock_us(void);
 static uint32_t free_memory_kb(void);
-static void joined_begin(void)
-{
-	extern u32 __ctru_heap;
-	/* (no probe: nothing here goes over the end of a page with one instruction any more: as3/words.h for our code, platform/common/handles.h
-	   for the C library's. The probe turned joined blocks off in Azahar, and Battle Panic ended there with 7 MB free, 2026-12-24) */
-	/* from the end of the heap to a little under the main thread's stack (the end of the system's heap addresses, 0x10000000) */
-	joined.sys = (JoinedSystem){malloc, free, pages_unmap, pages_map, (__ctru_heap + __ctru_heap_size + 0x1fffu) & ~(uintptr_t)0xfffu, 0x0fe00000u, NULL};
-	if (joined.sys.from >= joined.sys.to) {
-		joined.off = true;
-	} else {
-		(void)Joined_probe(); /* (said in main, when there is a runtime.log) */
-	}
-}
-
-static void *joined_alloc(size_t bytes, bool last)
-{
-	/* the count looks at every hole of the heap, 8 % of the opening of Battle Panic's level: not again while the last one less all that was
-	   made since leaves enough (2026-12-24) */
-	static size_t counted, at;
-	const size_t made = as3_gc_sinceLast >= at ? as3_gc_sinceLast - at : SIZE_MAX;
-	if (!last && (made >= counted || counted - made < bytes + JOINED_LEFT_MIN)) {
-		counted = (size_t)free_memory_kb() * 1024, at = as3_gc_sinceLast;
-		if (counted < bytes + JOINED_LEFT_MIN) {
-			return NULL;
-		}
-	}
-	bool off = joined.off;
-	uint64_t began = clock_us();
-	void *p = Joined_alloc(bytes, AS3_GC_JOINED_ALIGN);
-	static int said;
-	if (joined.off != off) {
-		note("the system gave no pages for a block of the heap's holes: not asked again");
-	} else if (p != NULL && said < 20) {
-		said++;
-		char line[120];
-		snprintf(line, sizeof line, "a block of %lu KB was made of the heap's holes (%lu us, %lu KB in such blocks now)", (unsigned long)(bytes / 1024),
-			(unsigned long)(clock_us() - began), (unsigned long)(joined.held / 1024));
-		note(line);
-	}
-	return p;
-}
-
 static bool in_linear(const void *p)
 {
 	extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
 	return (u32)(uintptr_t)p - __ctru_linear_heap < __ctru_linear_heap_size;
 }
 
-/* the two places outside malloc: linear memory and the joined blocks */
+/* the two places outside malloc: linear memory and the pages */
 static bool spare_has(const void *p)
 {
-	return in_linear(p) || Joined_has(p);
+	return in_linear(p) || Heap3ds_has(p);
 }
 
 static void spare_free(void *p)
 {
-	if (Joined_has(p)) {
-		const bool off = joined.off;
-		Joined_free(p);
-		if (joined.off != off) {
-			note("the system did not take or give back the pages of a block of the heap's holes: some memory is lost, no more such blocks");
-		}
+	if (Heap3ds_has(p)) {
+		Heap3ds_give(p);
 	} else {
 #ifdef PORT_LINEAR_CHECK
 		LinearCheck_byCollector();
@@ -679,8 +702,7 @@ static void spare_free(void *p)
 static uint32_t free_memory_kb(void)
 {
 	struct mallinfo mi = mallinfo();
-	/* the pool's region at the top of the heap is not malloc's: mallinfo does not count it */
-	size_t used = (size_t)mi.uordblks + as3_gc_region_bytes() - as3_gc_region_free_bytes();
+	size_t used = (size_t)mi.uordblks + Heap3ds_held(); /* (mallinfo does not count the pages) */
 	return used < __ctru_heap_size ? (uint32_t)((__ctru_heap_size - used) / 1024) : 0;
 }
 
@@ -1089,12 +1111,7 @@ int main(void)
 	as3_gc_spare_alloc = huge_alloc; /* as3.h: the place of the huge blocks */
 	as3_gc_spare_free = spare_free;
 	as3_gc_spare_has = spare_has;
-	joined_begin();
-	as3_gc_joined_alloc = joined_alloc;
-	/* the two-ended heap (as3.h): the pool's superblocks from the top of the heap down, malloc below them;
-	   newlib's sbrk reads fake_heap_end at every call, so the line moves with the pool */
-	as3_gc_malloc_lock = malloc_lock;
-	as3_gc_heap_region(fake_heap_end, &fake_heap_end, malloc_end);
+	pages_begin();
 	Flash_profClock = clock_us;
 	Flash_partsClock = clock_us; /* runtime.log "game parts": four clock reads a frame */
 
@@ -1172,9 +1189,6 @@ int main(void)
 
 	PlayLog_line("# game built " __DATE__ " " __TIME__); /* (a replay on another build may go another way) */
 	rlog = AsyncLog_open(PORT_DATA_ROOT "/runtime.log", 64 * 1024);
-	if (joined.off) {
-		note("pages cannot change places here (an emulator: platform/common/joined.h Joined_probe): no blocks of the heap's holes");
-	}
 	AsyncLog_onStuck(6, stuck);
 	saves_start();
 	signal(SIGABRT, on_abort);
@@ -1234,6 +1248,7 @@ int main(void)
 	Script_doHook = Flash_command; /* autotest `do` lines (platform/common/script.h) */
 	Script_clockHook = script_clock;
 	As3_fixedClockMs = 0;
+	BitmapData_boundsBegin((const void *)0x00100000, (size_t)((uintptr_t)__exidx_end - 0x00100000u)); /* (the program's code, from its start) */
 	if (!Flash_init(Flash_game.document, Flash_game.width, Flash_game.height, Flash_game.color, Flash_game.frameRate)) {
 		note("could not start the document class");
 		Screen3ds_fatal("The game could not start (see runtime.log).");
@@ -1611,8 +1626,14 @@ int main(void)
 			if (early) {
 				note("frame: enterFrame");
 			}
+#ifdef PORT_JOB_LOG
+			joblog_write(false);
+			JobLog_now = frames;
+#endif
 			FT_START(ftStage, FT_FRAME, 0, 0, 0, 0);
+			JOB_BEGIN(jobFrame);
 			Flash_frame();
+			JOB_END(jobFrame, JOB_FRAME, free_memory_kb(), linearSpaceFree() / 1024, Lead_waiting(), 0);
 			FT_STOP(ftStage, FT_OK, 0);
 			{
 				/* the least linear memory left so far (runtime.log): how much of it the game really needs */
@@ -1793,6 +1814,14 @@ int main(void)
 				   frames it was twice as large at 30 fps, the screen's wait counted as GPU (audit PF-03) */
 				u64 t = clock_ms();
 				fprintf(rlog, "in %s\n", state_text());
+#ifdef PORT_GC_TELL
+				{
+					static int maps;
+					if (++maps % 5 == 4) {
+						heap_report();
+					}
+				}
+#endif
 				fprintf(rlog, "frames %lu  flash fps %.1f (of %.0f)  screen fps %.1f  game avg %.1f ms max %llu  render+upload avg %.1f ms  gpu play avg %.1f ms  commands %d (pieces %d, lower kept %lu, scene kept %lu)  free %lu KB (linear %lu KB, lowest %lu KB)  gc runs %lu last %lu ms  minor %lu last %lu ms (kept %lu KB, freed %lu KB)\n",
 					(unsigned long)frames, STAT_FRAMES * 1000.0 / (double)(t - statStart), (double)Flash_frameRate(),
 					loops * 1000.0 / (double)(t - statStart), gameSum / (double)STAT_FRAMES, (unsigned long long)gameMax, renderSum / (double)STAT_FRAMES,
@@ -1962,6 +1991,7 @@ int main(void)
 				u64 startDraw = svcGetSystemTick();
 				FT_START(ftDraw, FT_DRAW, 0, 0, 0, 0);
 				Gpu3ds_render(&Gpu_list, true, Flash_bottomView()); /* the game's own lower screen, if any */
+				JOB_NOTE(JOB_PLAY, (svcGetSystemTick() - startDraw) * 1000 / (SYSCLOCK_ARM11 / 1000), Gpu3ds_uploadedBytes / 1024, Gpu_list.count, 0);
 				FT_STOP(ftDraw, FT_OK, Gpu3ds_uploadedBytes);
 				u64 ticks = svcGetSystemTick() - startDraw;
 				budget.count++;
@@ -2115,6 +2145,9 @@ int main(void)
 				as3_gc_big_holders(UINT32_MAX); /* whose the large blocks are */
 #endif
 				fprintf(rlog, "FROZEN at frame %lu (screens written)\n", (unsigned long)frames);
+#ifdef PORT_JOB_LOG
+				joblog_write(true);
+#endif
 				fflush(rlog);
 			}
 			AsyncLog_away(false);

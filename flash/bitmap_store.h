@@ -22,10 +22,11 @@ static AS3_PLAIN void *slotPiece[SLOT_PIECES];
 #define SLOT(i) (((StoreSlot *)slotPiece[(i) / SLOT_PIECE])[(i) % SLOT_PIECE])
 static uint32_t storeCount, storeEnd, storeAt; /* storeEnd: the file's bytes; storeAt: where the next look begins */
 static FILE *storeFile;
+static long storePlace = -1; /* store_at */
 static bool storeOff; /* no file could be made, or the card is full */
 enum { STORE_PIXELS = 1, STORE_BLOCK, STORE_FINE };
 enum { STORE_ROUND = 4096, STORE_MOST = 256 << 20, STORE_LEAST = 2048 };
-uint32_t BitmapData_storeWrites; /* flash.h (tests) */
+uint32_t BitmapData_storeWrites, BitmapData_storeSeeks; /* flash.h (tests) */
 uint32_t BitmapData_storeLeft[STORE_WHYS]; /* flash.h */
 
 static void store_path(char *path, size_t size)
@@ -43,6 +44,7 @@ void BitmapData_storeBegin(void)
 		storeFile = NULL;
 	}
 	remove(path);
+	storePlace = -1;
 	storeOff = false;
 }
 
@@ -130,6 +132,7 @@ static bool store_write(BitmapData *bd, int kind, size_t bytes)
 	if (slot == 0 || fseek(storeFile, (long)SLOT(slot - 1).at, SEEK_SET) != 0) {
 		return false;
 	}
+	storePlace = -1;
 	const uint32_t head[2] = {(uint32_t)kind, (uint32_t)bytes};
 	bool ok = fwrite(head, sizeof head, 1, storeFile) == 1;
 	if (bd->pixels == NULL && bd->viewPixels != NULL) { /* a view: its own part, a few pixels at a time */
@@ -225,7 +228,15 @@ static uint32_t store_views_away(size_t want, size_t *made, bool all)
 	return gone;
 }
 
-static uint32_t store_pictures_away(size_t want, size_t *made)
+/* ONE THAT CAME BACK STAYS so many frames: somebody works with it, and the next frame would read it again (@store_stays). What the GPU drew is not
+   all that is in use: a game that puts its pictures together with BitmapData draws on sheets nobody shows yet */
+enum { STORE_STAYS = 300 };
+static bool store_used(const BitmapData *bd)
+{
+	return bd->storeBack != 0 && Gpu_frameNo + 1 - bd->storeBack < STORE_STAYS;
+}
+
+static uint32_t store_pictures_away(size_t want, size_t *made, bool all)
 {
 	uint32_t gone = 0;
 	store_views();
@@ -235,7 +246,7 @@ static uint32_t store_pictures_away(size_t want, size_t *made)
 		if (store_never(bd) || bd->viewPixels != NULL) {
 			continue;
 		}
-		if (store_in_work(bd)) {
+		if (store_in_work(bd) || (!all && store_used(bd))) {
 			BitmapData_storeLeft[STORE_IN_WORK]++;
 			continue; /* (not one that was drawn just now, nor one that is worked on) */
 		}
@@ -291,9 +302,30 @@ uint32_t BitmapData_storeUrgent(size_t want)
 	   gives nothing by itself) */
 	for (int round = 0; round < 2 && made < want; round++) {
 		gone += store_views_away(want, &made, round > 0);
-		gone += store_pictures_away(want, &made);
+		gone += store_pictures_away(want, &made, false);
+		if (made < (want + 7) / 8) { /* hardly anything but what is in use: a little of that, not all at once */
+			gone += store_pictures_away((want + 7) / 8, &made, true);
+		}
 	}
 	return gone;
+}
+
+/* READING ON costs nothing, each move in the file throws the buffer away: 60 rows of a sheet were 120 moves, 70 ms. Where the file stands after a
+   read; -1: somewhere else (making a block may send other pictures to the file, or read them) */
+static bool store_at(long at)
+{
+	if (storePlace != at) {
+		BitmapData_storeSeeks++;
+		storePlace = fseek(storeFile, at, SEEK_SET) == 0 ? at : -1;
+	}
+	return storePlace == at;
+}
+
+static bool store_read(long at, void *to, size_t bytes)
+{
+	const bool ok = store_at(at) && fread(to, 1, bytes, storeFile) == bytes;
+	storePlace = ok ? at + (long)bytes : -1;
+	return ok;
 }
 
 /* A LARGE PICTURE IN PIXELS THAT FINDS NO ROOM IN ONE PIECE comes back as rows of squares (flash.h PACKED_FINE), none larger than a strip
@@ -309,7 +341,7 @@ static uint32_t *store_back_rows(const BitmapData *bd, long at)
 		const int32_t high = H - y < FINE_SIDE ? H - y : FINE_SIDE;
 		const size_t n = (size_t)W * (size_t)high;
 		/* (a block asked for in between can send others to the file: its place is set each time) */
-		if (fseek(storeFile, at + (long)((size_t)y * (size_t)W * sizeof *px), SEEK_SET) != 0 || fread(px, sizeof *px, n, storeFile) != n) {
+		if (!store_read(at + (long)((size_t)y * (size_t)W * sizeof *px), px, n * sizeof *px)) {
 			return NULL;
 		}
 		uint32_t *row = as3_alloc_atomic((size_t)fine_row(px, W, high, 0, NULL) * sizeof *row);
@@ -326,18 +358,18 @@ static void store_back(BitmapData *bd)
 	uint32_t head[2] = {0, 0};
 	const StoreSlot s = SLOT(bd->store - 1); /* (a copy: making the blocks may send others to the file, and the table may move) */
 	uint32_t *made = NULL;
-	bool ok = storeFile != NULL && fseek(storeFile, (long)s.at, SEEK_SET) == 0 && fread(head, sizeof head, 1, storeFile) == 1;
+	bool ok = storeFile != NULL && store_read((long)s.at, head, sizeof head);
 	if (ok && head[0] == STORE_FINE) {
 		const int32_t rows = (bd->height + FINE_SIDE - 1) >> FINE_SHIFT;
 		long at = (long)s.at + (long)sizeof head;
 		made = fine_table(bd->width, bd->height, false);
 		for (int32_t r = 0; ok && r < rows; r++) {
 			uint32_t words = 0;
-			ok = fseek(storeFile, at, SEEK_SET) == 0 && fread(&words, sizeof words, 1, storeFile) == 1 && words > 1 && words * sizeof words <= s.room;
+			ok = store_read(at, &words, sizeof words) && words > 1 && words * sizeof words <= s.room;
 			if (ok) {
 				uint32_t *row = as3_alloc_atomic(words * sizeof(uint32_t));
 				row[0] = words;
-				ok = fseek(storeFile, at + (long)sizeof words, SEEK_SET) == 0 && fread(row + 1, sizeof *row, words - 1, storeFile) == words - 1;
+				ok = store_read(at + (long)sizeof words, row + 1, (words - 1) * sizeof *row);
 				fine_set_row(made, r, row);
 				at += (long)(words * sizeof words);
 			}
@@ -350,7 +382,7 @@ static void store_back(BitmapData *bd)
 			head[0] = STORE_FINE;
 			made = store_back_rows(bd, at);
 		} else {
-			ok = fseek(storeFile, at, SEEK_SET) == 0 && fread(made, 1, head[1], storeFile) == head[1];
+			ok = store_read(at, made, head[1]);
 		}
 	}
 	if (!ok || made == NULL) {
@@ -358,6 +390,7 @@ static void store_back(BitmapData *bd)
 		store_release(bd);
 		return; /* (one colour) */
 	}
+	bd->storeBack = Gpu_frameNo + 1;
 	as3_store_ptr((void **)(head[0] == STORE_PIXELS ? &bd->pixels : &bd->packed), made);
 	pack_note(bd); /* (one that was a view is in that list for the first time) */
 }

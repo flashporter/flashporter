@@ -31,6 +31,8 @@ package flash.display
 		public static function promote(path:String):void {}
 		// flash.h Embed_rest: the pixels go, its texture stays. false: it has none, nothing changed
 		public static function rest(bd:BitmapData):Boolean { return false; }
+		// flash.h NativePicture_gone: its texture went as well: it will be read from its file when it is drawn
+		public static function gone(bd:BitmapData):Boolean { return false; }
 		// flash.h NativePicture_recorded: drawing into bd is recorded as GPU commands (its pixels are not shown)
 		public static function recorded(bd:BitmapData):Boolean { return false; }
 		// flash.h NativePicture_clipBegin, clipEnd: what is recorded between them is cut to the rectangle
@@ -42,6 +44,10 @@ package flash.display
 		public static function solidEdges(bd:BitmapData):int { return -1; }
 		// flash.h NativePicture_roomFor: a picture that only saves time asks first
 		public static function roomFor(w:int, h:int):Boolean { return true; }
+		// platform/common/joblog.h (diagnosis): around the making of a copy that is kept. which: 1 a filtered object, 2 a large one
+		// (bigBlur), 3 a shadow alone, 4 what is masked, 5 the children of a clip
+		public static function keepBegin():void {}
+		public static function keepEnd(which:int, pixels:int, parts:int):void {}
 		// flash.h NativePicture_gen: changes whenever the pixels change
 		public static function gen(bd:BitmapData):int { return 0; }
 		// flash.h NativePicture_serial: no two pictures have the same one
