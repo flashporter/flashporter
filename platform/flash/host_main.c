@@ -535,6 +535,7 @@ int main(int argc, char **argv)
 		if (input.away) {
 			input.away = false;
 			As3_dateStart = Script_date - As3_fixedClockMs;
+			Flash_keepSaves(); /* (main_3ds.c apt_hook) */
 			Flash_active(false);
 			Flash_active(true);
 		}
@@ -741,6 +742,7 @@ int main(int argc, char **argv)
 		as3_gc_lastLiveKB, as3_gc_lastFreedKB);
 	printf("nursery: %u minor collections, the last kept %u KB, freed %u KB\n", as3_gc_minors, as3_gc_lastMinorKeptKB,
 		as3_gc_lastMinorFreedKB);
+	Flash_keepSaves();
 	NativeFile_settle();
 	/* the GPU commands a frame (what the 3DS records and plays; 0 with --cpu 1) */
 	printf("gpu commands a frame: avg %.0f, max %d\n", frames ? (double)cmdSum / frames : 0.0, cmdMax);
