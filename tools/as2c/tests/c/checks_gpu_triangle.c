@@ -427,6 +427,17 @@ static int check_gfx_bitmap_rect(int argc, char **argv)
 	fails += rect_case("beyond the bitmap", beyond, at, plainCt, false, true);
 	fails += rect_case("beyond, repeats", beyond, at, plainCt, true, false);
 	fails += rect_case("turned", whole, turned, plainCt, false, false);
+	/* a figure that looks the other way: the fill is mirrored at the rectangle's edge, which shows the next copy of it (How to Raise a
+	   Dragon, 2027-01-01) */
+	const double mirrored[6] = {-1, 0, 0, 1, 4, 3}, mirrored2[6] = {-2, 0, 0, 2, 4, 3}, upside[6] = {1, 0, 0, -1, 4, 3}, further[6] = {1, 0, 0, 1, -28, 35};
+	const double inPlace[6] = {-1, 0, 0, 1, 20, 3};
+	fails += rect_case("mirrored, the copy beside it", whole, mirrored, plainCt, true, true);
+	fails += rect_case("mirrored at 2x", large, mirrored2, plainCt, true, true);
+	fails += rect_case("a part of it mirrored", part, mirrored, plainCt, true, true);
+	fails += rect_case("upside down", whole, upside, plainCt, true, true);
+	fails += rect_case("two copies further", whole, further, plainCt, true, true);
+	fails += rect_case("mirrored in its place", whole, inPlace, plainCt, false, true);
+	fails += rect_case("mirrored, over two copies", beyond, mirrored, plainCt, true, false);
 	fails += rect_case("colour offsets", whole, at, offCt, false, false);
 	fails += blended_case(0.4, 1) + blended_case(1, 1) + blended_case(0, 0);
 	if (fails) {

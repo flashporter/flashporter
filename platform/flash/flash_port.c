@@ -2653,6 +2653,9 @@ static bool memory_low(void)
 	if (as3_gc_free_kb() < LOW_KB) {
 		return true;
 	}
+	if (as3_gc_paged_alloc != NULL) { /* (no holes there: as3.h) */
+		return false;
+	}
 	void *hole = malloc(HOLE);
 	free(hole);
 	return hole == NULL;
@@ -2739,6 +2742,7 @@ void Flash_frame(void)
 	enum { KEEP_FRAMES = 300 };
 	if (sweeps % KEEP_FRAMES == KEEP_FRAMES - 1) {
 		keep_saves();
+		BitmapData_boundsKeep();
 	}
 	if (++sweeps % SWEEP_FRAMES == 0) {
 		OverTarget_keep(&overTarget, stage);

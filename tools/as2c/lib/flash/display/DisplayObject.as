@@ -261,6 +261,13 @@ package flash.display
 		public static var adoptingInfo:LoaderInfo;
 		public static var adoptingInfoClass:Class;
 
+		internal function placeEarly(a:Number, b:Number, c:Number, d:Number):void
+		{
+			scaleX = Math.sqrt(a * a + b * b);
+			scaleY = a * d - b * c < 0 ? -Math.sqrt(c * c + d * d) : Math.sqrt(c * c + d * d);
+			turn(Math.atan2(b, a) * 180 / Math.PI);
+		}
+
 		public function DisplayObject()
 		{
 			_instances++;
@@ -619,6 +626,11 @@ package flash.display
 		}
 
 		public function set rotation(value:Number):void
+		{
+			turn(value);
+		}
+
+		private function turn(value:Number):void
 		{
 			_skew = false;
 			value = value % 360;
@@ -1375,7 +1387,10 @@ package flash.display
 				}
 				return;
 			}
+			var cutsWere:int = _cuts;
+			var recorded:Boolean = target == layerTarget || NativePicture.recorded(target); // (a command reads the pixels later: no layer that is free again at once)
 			var content:BitmapData = _mask != null ? cutLayer(w, h) : layerOf(w, h);
+			NativePicture.keepBegin();
 			content.fillRect(area, 0);
 			renderTree(content, new Matrix(cm[0], cm[1], cm[2], cm[3], cm[4] - x0, cm[5] - y0), ct);
 			var shown:BitmapData = content;
@@ -1392,14 +1407,18 @@ package flash.display
 					_clipMade = key;
 					_clipFrame = layerFrame;
 				} else {
-					shown = layerOf(w, h);
+					shown = recorded ? layerOf(w, h) : cutLayer(w, h);
 				}
-				shown.fillRect(new Rectangle(0, 0, w + 1, h + 1), 0);
+				// (into a picture of the program's: all of it cleared, so that it is a new one and need not be painted before somebody
+				// looks at it, flash/bitmap_recipe.h)
+				shown.fillRect(recorded ? new Rectangle(0, 0, w + 1, h + 1) : new Rectangle(0, 0, shown.width, shown.height), 0);
 				shown.copyPixels(content, area, origin, maskLayer, origin, false);
-				_cuts -= 2;
+				NativePicture.keepEnd(4, w * h, 1);
+				_cuts = cutsWere;
 				showClip(target, shown, x0, y0, w, h);
 				return;
 			}
+			NativePicture.keepEnd(4, w * h, 0);
 			target.copyPixels(shown, area, new Point(x0, y0), null, null, true);
 		}
 
@@ -1822,6 +1841,7 @@ package flash.display
 										var lCt:Array = _ct;
 										alpha = 1;
 										_ct = null;
+										NativePicture.keepBegin();
 										renderAlone(_filterLocBd, new Matrix(sBake, 0, 0, sBake, px - bl * sBake, py - bt * sBake));
 										alpha = lAlpha;
 										_ct = lCt;
@@ -1830,6 +1850,7 @@ package flash.display
 											if (f != null && !f.isNoOp())
 												f.applyTo(_filterLocBd, _filterLocBd, locArea, locOrigin);
 										}
+										NativePicture.keepEnd(1, bw * bh, n);
 										_filterLocKey = locKey;
 										_filterLocScale = sBake;
 										_filterLocBl = bl;
@@ -2339,6 +2360,7 @@ package flash.display
 				var wasAlpha:Number = alpha, wasCt:Array = _ct;
 				alpha = 1;
 				_ct = null;
+				NativePicture.keepBegin();
 				renderAlone(_filterLocBd, new Matrix(m.a / k, m.b / k, m.c / k, m.d / k, (m.tx - x0) / k, (m.ty - y0) / k));
 				alpha = wasAlpha;
 				_ct = wasCt;
@@ -2349,6 +2371,7 @@ package flash.display
 					f = smallerFilter(f, k);
 					f.applyTo(_filterLocBd, _filterLocBd, all, new Point(0, 0));
 				}
+				NativePicture.keepEnd(2, sw * sh, n);
 				_filterLocKey = bad ? NaN : key;
 				_filterLocScale = 1 / k;
 			}
@@ -2414,6 +2437,7 @@ package flash.display
 				var small:BitmapFilter = f.shadowAlone(r);
 				var px:int = small.padX(), py:int = small.padY();
 				var w:int = Math.ceil(lw * s) + 2 * px, h:int = Math.ceil(lh * s) + 2 * py;
+				NativePicture.keepBegin();
 				var pic:BitmapData = new BitmapData(w, h, true, 0);
 				var wasAlpha:Number = alpha, wasCt:Array = _ct;
 				alpha = 1;
@@ -2437,6 +2461,7 @@ package flash.display
 				alpha = wasAlpha;
 				_ct = wasCt;
 				small.applyTo(pic, pic, new Rectangle(0, 0, w, h), new Point(0, 0));
+				NativePicture.keepEnd(3, w * h, again ? 1 : 2);
 				_filterLocBd = pic;
 				_filterLocKey = key;
 				_filterLocScale = s;

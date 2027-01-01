@@ -4,6 +4,7 @@
    (2026-12-19): FlashPorter's pictures are .argb files, opened by embed_read_file /
    embed_read_packed_file through aheadOpen(), and the raw file goes into the slot. */
 #include "readahead.h"
+#include "../platform/common/joblog.h"
 #include "../platform/common/frame_trace.h"
 #include "../as3/as3.h"
 #include <stdint.h>
@@ -22,8 +23,8 @@ static void lockTake(Lock *l) { LightLock_Lock(l); }
 static void lockGive(Lock *l) { LightLock_Unlock(l); }
 static void nap(void) { svcSleepThread(1000 * 1000); }
 
-#define SLOTS 96
-#define PATH_LEN 512
+#define SLOTS 224 /* the list of pictures (flash.c SOON, 192) at once, and what else is wanted */
+#define PATH_LEN 192
 /* what may wait in memory (raw .argb files, usually under 100 KB; the largest in the games 1 MB) */
 #define BUDGET (2u << 20)
 /* the largest file a worker reads: larger pictures are left to the game's thread */
@@ -48,6 +49,9 @@ typedef enum { FREE, QUEUED, LOADING, READY, FAILED } State;
 
 typedef struct {
 	char path[PATH_LEN];
+	uint32_t hash; /* of the path */
+	void *token;   /* whose it is (aheadWantFor) */
+	bool left;     /* that one knows that it is here (aheadLeave) */
 	State state;
 	bool cancel;   /* let go while a thread was reading it */
 	bool visible;
@@ -229,7 +233,9 @@ static void worker(void *arg)
 				job, s->order + 1, (uint32_t)(s - slots) + 1, 0, 0);
 		}
 #endif
+		JOB_BEGIN(jobRead);
 		bool ok = readFile(path, &data, &size);
+		JOB_END(jobRead, JOB_READ, size, 0, 0, !ok);
 #ifdef PORT_FRAME_TRACE
 		if (io) {
 			Ft_end(&Ft_worker, s->traceClock(), s->traceFrame, io, ok ? FT_OK : FT_FAILED, size);
@@ -251,7 +257,12 @@ static void worker(void *arg)
 				Ft_put(&Ft_worker, end);
 			}
 #else
+#ifdef PORT_JOB_LOG
+			const size_t jobFile = size;
+#endif
+			JOB_BEGIN(jobUnpack);
 			data = Embed_unpackFile(data, &size, work);
+			JOB_END(jobUnpack, JOB_UNPACK, size, jobFile, 0, size == jobFile);
 #endif
 		}
 		lockTake(&lock);
@@ -335,10 +346,20 @@ bool aheadRunning(void)
 	return started;
 }
 
+static uint32_t pathHash(const char *p)
+{
+	uint32_t h = 2166136261u;
+	while (*p != 0) {
+		h = (h ^ (unsigned char)*p++) * 16777619u;
+	}
+	return h;
+}
+
 static Slot *find(const char *path)
 {
+	const uint32_t hash = pathHash(path);
 	for (int i = 0; i < SLOTS; i++) {
-		if (slots[i].state != FREE && strcmp(slots[i].path, path) == 0) {
+		if (slots[i].state != FREE && slots[i].hash == hash && strcmp(slots[i].path, path) == 0) {
 			return &slots[i];
 		}
 	}
@@ -348,6 +369,7 @@ static Slot *find(const char *path)
 /* with the lock held */
 static void letGo(Slot *s)
 {
+	JOB_NOTE(JOB_DROP, JobLog_name(s->path), s->size, 32 + (int)s->state, 1);
 	if (s->state == LOADING) {
 		s->cancel = true;
 		return;
@@ -360,9 +382,15 @@ static void letGo(Slot *s)
 	s->size = 0;
 	s->state = FREE;
 	s->cancel = false;
+	s->token = NULL;
 }
 
 void aheadWant(const char *path, int prio)
+{
+	aheadWantFor(path, prio, NULL);
+}
+
+void aheadWantFor(const char *path, int prio, void *token)
 {
 	if (!started || path == NULL || strlen(path) >= PATH_LEN) {
 		return;
@@ -391,6 +419,9 @@ void aheadWant(const char *path, int prio)
 		}
 		if (s != NULL && s->state == FREE) {
 			strcpy(s->path, path);
+			s->hash = pathHash(path);
+			s->token = NULL;
+			s->left = false;
 			s->state = QUEUED;
 			s->visible = false;
 			s->cancel = false;
@@ -419,6 +450,9 @@ void aheadWant(const char *path, int prio)
 		}
 #endif
 		s->seen = frameNo;
+		if (token != NULL) {
+			s->token = token;
+		}
 		if (s->state == LOADING && s->cancel) {
 			s->cancel = false; /* wanted again while a worker was finishing its old cancellation */
 		}
@@ -469,6 +503,54 @@ bool aheadOffer(const char *path, const char *name)
 	}
 	lockGive(&lock);
 	return ok;
+}
+
+int aheadNextReady(int from, void **token)
+{
+	int at = -1;
+	if (!started) {
+		return at;
+	}
+	lockTake(&lock);
+	for (int i = from + 1; i < SLOTS && at < 0; i++) {
+		if (slots[i].state == READY && slots[i].token != NULL && !slots[i].left) {
+			*token = slots[i].token;
+			at = i;
+		}
+	}
+	lockGive(&lock);
+	return at;
+}
+
+void aheadLeave(int place)
+{
+	lockTake(&lock);
+	slots[place].left = true;
+	lockGive(&lock);
+}
+
+void aheadForgetTokens(void)
+{
+	if (!started) {
+		return;
+	}
+	lockTake(&lock);
+	for (int i = 0; i < SLOTS; i++) {
+		slots[i].token = NULL;
+	}
+	lockGive(&lock);
+}
+
+int aheadState(const char *path)
+{
+	if (!started || path == NULL) {
+		return 0;
+	}
+	lockTake(&lock);
+	const Slot *s = find(path);
+	const int state = s != NULL ? (int)s->state : 0;
+	lockGive(&lock);
+	return state;
 }
 
 bool aheadReady(const char *path)
@@ -675,13 +757,29 @@ void aheadStats(int *h, int *m, size_t *b)
 
 void aheadInit(void) {}
 void aheadExit(void) {}
-bool aheadRunning(void) { return false; }
+const AheadInstead *aheadInstead;
+bool aheadRunning(void) { return aheadInstead != NULL; }
+void aheadWantFor(const char *path, int prio, void *token)
+{
+	if (aheadInstead != NULL) {
+		aheadInstead->want(path, prio, token);
+	}
+}
+int aheadNextReady(int from, void **token) { return aheadInstead != NULL ? aheadInstead->nextReady(from, token) : -1; }
+void aheadLeave(int place)
+{
+	if (aheadInstead != NULL) {
+		aheadInstead->leave(place);
+	}
+}
+void aheadForgetTokens(void) {}
 bool aheadPromote(const char *path) { (void)path; return false; }
 void aheadWant(const char *path, int prio) { (void)path, (void)prio; }
-bool aheadOffer(const char *path, const char *name) { (void)path, (void)name; return false; }
+bool aheadOffer(const char *path, const char *name) { return aheadInstead != NULL && aheadInstead->offer(path, name); }
 bool aheadReady(const char *path) { (void)path; return false; }
+int aheadState(const char *path) { return aheadInstead != NULL ? aheadInstead->state(path) : 0; }
 bool aheadSettled(const char *path) { (void)path; return true; }
-bool aheadPeek(const char *path, void *to, size_t n) { (void)path, (void)to, (void)n; return false; }
+bool aheadPeek(const char *path, void *to, size_t n) { return aheadInstead != NULL && aheadInstead->peek(path, to, n); }
 bool aheadTake(const char *path, void **data, size_t *size) { (void)path, (void)data, (void)size; return false; }
 void aheadTick(void) {}
 void aheadForget(void) {}
