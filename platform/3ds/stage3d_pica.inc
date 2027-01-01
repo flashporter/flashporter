@@ -261,6 +261,7 @@ typedef struct {
 	bool hasLitEnv; /* vertex shader actually emitted RESULT_NORMALQUAT + RESULT_VIEW */
 	bool hasBump;   /* vertex shader actually emitted full TBN quaternion (+world/+obj space) */
 	bool hasSh1Pass; /* unified 1-pass non-bump lit + Unit 1 shadow receiver active */
+	uint16_t instructions; /* of the program, for runtime.log */
 	bool hasTrig;    /* live vertex shader uses AGAL SIN/COS (e.g. particle oscillation/rotation) */
 } S3DVProg;
 
@@ -2107,6 +2108,7 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	out->hasLitEnv = litEnvOut;
 	out->hasBump = bumpOut;
 	out->hasSh1Pass = sh1Pass && litEnvOut;
+	out->instructions = (uint16_t)sh.program.codeCount;
 	out->hasTrig = usesC93;
 	out->valid = true;
 	return true;
@@ -10040,12 +10042,74 @@ static bool s3dPendingDraws;
 
 static bool s3dStencilWasOn = true;
 
+/* ---- the GPU's time for each draw (s3dtimes.h) ---- */
+#ifdef PORT_S3D_DRAW_TIMES
+#include "platform/3ds/s3dtimes.h"
+static S3DTimes s3dTimes;
+static int s3dTimesEye;
+
+/* what was given to the GPU is done by now, its time is read */
+static void s3d_times_restart(void)
+{
+	restart_queue();
+	S3DTimes_took(&s3dTimes, C3D_GetDrawingTime());
+}
+
+static void s3d_times_begin(void)
+{
+	if (!S3DTimes_begin(&s3dTimes, PORT_S3D_DRAW_TIMES)) {
+		return;
+	}
+	restart_queue();
+	for (int i = 0; i < 8; i++) { /* a list that does nothing */
+		GPUCMD_AddWrite(GPUREG_FRAMEBUFFER_FLUSH, 1);
+		restart_queue();
+		const float ms = C3D_GetDrawingTime();
+		if (i == 0 || ms < s3dTimes.empty) {
+			s3dTimes.empty = ms;
+		}
+	}
+}
+
+static void s3d_times_end(void)
+{
+	if (!s3dTimes.on) {
+		return;
+	}
+	s3d_times_restart();
+	s3dTimes.on = false;
+	char line[256];
+	for (int i = 0; S3DTimes_line(&s3dTimes, i, line, sizeof line); i++) {
+		Port_note(line);
+	}
+}
+
+static void s3d_times_drawn(const S3DCmd *c, const S3DVProg *program, int kind)
+{
+	int number = -1; /* its place in the queue; what is drawn of a copy of a command has none */
+	for (int i = 0; s3dTimes.on && i < s3dCmdCount && number < 0; i++) {
+		number = s3d_cmd_at(i) == c ? i : -1;
+	}
+	S3DTimes_drawn(&s3dTimes, (S3DTime){.command = (int16_t)number, .target = c->rtIdx, .kind = (uint8_t)kind, .eye = (uint8_t)s3dTimesEye,
+		.instructions = program != NULL ? program->instructions : 0, .lights = c->litEnv ? c->litEnvLights : 0,
+		.triangles = c->isClear ? 0 : (uint32_t)c->idxCount / 3u});
+}
+#define S3D_ALONE s3dTimes.waits /* the draw before must be finished first */
+#else
+#define s3d_times_restart() restart_queue()
+#define s3d_times_drawn(c, program, kind) ((void)0)
+#define s3d_times_begin() ((void)0)
+#define s3d_times_end() ((void)0)
+#define S3D_ALONE false
+#endif
+
 static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 {
 	if (c->ibo == NULL || c->idxCount <= 0) {
 		return;
 	}
 	s3dPendingDraws = true;
+	s3d_times_drawn(c, allowLitEnv || allowFog ? c->vprog : c->vprogShadow2, !allowLitEnv && !allowFog ? S3DTIMES_SHADOW : c->blendDst != 0 ? S3DTIMES_MIXED : S3DTIMES_OPAQUE);
 	if (allowFog) {
 		s3d_fog_apply(c);
 	}
@@ -11090,8 +11154,8 @@ static void s3d_flush_shadow_masks(C3D_FrameBuf *fb, int vpW, int vpH, const S3D
 			!s3dRtts[c->shadowRtt].shadow || s3dRtts[c->shadowRtt].rt == NULL || c->vprogShadow2 == NULL) {
 			continue;
 		}
-		if (gpuCmdBufOffset + 0x1000u >= gpuCmdBufSize) {
-			restart_queue();
+		if (gpuCmdBufOffset + 0x1000u >= gpuCmdBufSize || S3D_ALONE) {
+			s3d_times_restart();
 			C3D_SetFrameBuf(fb);
 			C3D_SetViewport(part != NULL ? (u32)part->viewX : 0, part != NULL ? (u32)part->viewY : 0, (u32)vpW, (u32)vpH);
 			s3d_scissor_none(part);
@@ -11410,8 +11474,8 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 			boundTex0Samp = boundTex1Samp = boundTex2Samp = 0xFFFFFFFFu;
 			lastTevMode = 0;
 		}
-		if (gpuCmdBufOffset + 0x1000u >= gpuCmdBufSize) {
-			restart_queue();
+		if (gpuCmdBufOffset + 0x1000u >= gpuCmdBufSize || S3D_ALONE) {
+			s3d_times_restart();
 			C3D_SetFrameBuf(fb);
 			C3D_SetViewport(part != NULL ? (u32)part->viewX : 0, part != NULL ? (u32)part->viewY : 0, (u32)vpW, (u32)vpH);
 			s3d_scissor_none(part);
@@ -11481,6 +11545,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 					clearDepth = c->clearDepth >> 8; /* a texture's depth: the fill takes the low 16 bits (0.5 cleared to 1) */
 				}
 				C3D_FrameBufClear(fb, bits, c->clearColor, clearDepth);
+				s3d_times_drawn(c, NULL, S3DTIMES_CLEAR);
 			}
 			continue;
 		}
@@ -12881,6 +12946,9 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 
 static void s3d_replay_eye(int eye, float eyeOffset, float zConv, int stereoEye)
 {
+#ifdef PORT_S3D_DRAW_TIMES
+	s3dTimesEye = eye;
+#endif
 	s3d_replay_target(&s3dTarget[eye]->frameBuf, s3dVpW, s3dVpH, -1, eyeOffset, zConv, NULL, stereoEye);
 }
 
@@ -12970,8 +13038,8 @@ static void s3d_flush_gpu_pass(void)
 	if (!s3dPendingDraws) {
 		return;
 	}
-	if (inRender && ++splits >= SPLIT_BUDGET) {
-		restart_queue();
+	if (S3D_ALONE || (inRender && ++splits >= SPLIT_BUDGET)) {
+		s3d_times_restart();
 	} else {
 		C3D_FrameSplit(0);
 	}
@@ -13424,6 +13492,7 @@ static void s3d_replay_frame(void)
 		s3dHeavyScene = false;
 	}
 	s3d_update_backbuffer(s3dBackW, s3dBackH, Port_sceneScale);
+	s3d_times_begin();
 	/* with a shape both eyes' pictures are made from one (s3d_composite_to_scene) */
 	for (int r = 0; r < S3D_MAX_RTT; r++) {
 		s3dRtts[r].eyeFixed = false;
@@ -13492,6 +13561,7 @@ static void s3d_replay_frame(void)
 	/* Flush the Stage3D PICA command batch before switching back to citro2d so VRAM
 	 * color/depth writebacks finish cleanly before s3dTargetTex is sampled in 2D. */
 	s3d_flush_gpu_pass();
+	s3d_times_end();
 
 	/* Restore Citro2D GPU state cleanly before play() draws the 2D display list.
 	 * C2D_Prepare() does NOT unbind C3D_LightEnv, disable texture units 1/2, or reset
