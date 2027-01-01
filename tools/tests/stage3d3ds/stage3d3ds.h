@@ -117,7 +117,8 @@ void linearFree(void *mem) /* what the GPU would still read there is something e
 }
 u32 linearSpaceFree(void) { return 32u << 20; }
 u32 vramSpaceFree(void) { return 4u << 20; }
-Result GSPGPU_FlushDataCache(const void *address, u32 size) { (void)address, (void)size; return 0; }
+static int flushes; /* calls of the GSP service to write the cache back */
+Result GSPGPU_FlushDataCache(const void *address, u32 size) { (void)address, (void)size; flushes++; return 0; }
 Result GSPGPU_InvalidateDataCache(const void *address, u32 size) { (void)address, (void)size; return 0; }
 
 /* the binary as libctru's shbin.c reads it: "DVLB", the number of entries, their offsets, then "DVLP" */
@@ -182,7 +183,7 @@ void C3D_TexSetFilter(C3D_Tex *t, GPU_TEXTURE_FILTER_PARAM mag, GPU_TEXTURE_FILT
 void C3D_TexSetFilterMipmap(C3D_Tex *t, GPU_TEXTURE_FILTER_PARAM filter) { (void)t, (void)filter; }
 void C3D_TexSetWrap(C3D_Tex *t, GPU_TEXTURE_WRAP_PARAM s, GPU_TEXTURE_WRAP_PARAM u) { (void)t, (void)s, (void)u; }
 void C3D_TexGenerateMipmap(C3D_Tex *t, GPU_TEXFACE face) { (void)t, (void)face; }
-void C3D_TexFlush(C3D_Tex *t) { (void)t; }
+void C3D_TexFlush(C3D_Tex *t) { (void)t; flushes++; }
 void C3D_TexDelete(C3D_Tex *t) { linearFree(t->data); t->data = NULL; }
 void C3D_TexBind(int unit, C3D_Tex *t) { now.tex[unit] = t; }
 C3D_RenderTarget *C3D_RenderTargetCreateFromTex(C3D_Tex *t, GPU_TEXFACE face, int level, int depthFmt)
