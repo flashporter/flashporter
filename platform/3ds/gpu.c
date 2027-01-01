@@ -36,6 +36,7 @@ uint32_t Gpu3ds_uploadedBytes; /* texture bytes uploaded this frame (speed log) 
 #include "../common/memprobe.h"
 #include "../common/frame_trace.h"
 #include "../common/tilejobs.h"
+#include "../common/premul.h"
 #include "../../flash/filters.h"
 #include "../common/vramroom.h"
 #include "../common/vrampromise.h"
@@ -908,18 +909,7 @@ static bool tex_init(C3D_Tex *tex, int w, int h)
 static inline uint32_t tex_px(uint32_t p, bool transparent)
 {
 	uint32_t a = transparent ? p >> 24 : 255;
-	uint32_t rr = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
-	if (a == 0) {
-		return 0;
-	}
-	if (a != 255) {
-		/* (v*a + 127) / 255 without a divide (ARM11 has none); exact for all 8-bit v, a */
-		uint32_t t;
-		t = rr * a + 127, rr = (t + (t >> 8) + 1) >> 8;
-		t = g * a + 127, g = (t + (t >> 8) + 1) >> 8;
-		t = b * a + 127, b = (t + (t >> 8) + 1) >> 8;
-	}
-	return rr << 24 | g << 16 | b << 8 | a;
+	return a == 255 ? p << 8 | 255 : a == 0 ? 0 : premul_texel(p);
 }
 
 /* tex_px of a pixel that has its alpha (an opaque bitmap's: 0xFF set); most are opaque or empty */
