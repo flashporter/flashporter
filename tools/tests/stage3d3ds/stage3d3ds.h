@@ -120,6 +120,59 @@ u32 vramSpaceFree(void) { return 4u << 20; }
 Result GSPGPU_FlushDataCache(const void *address, u32 size) { (void)address, (void)size; return 0; }
 Result GSPGPU_InvalidateDataCache(const void *address, u32 size) { (void)address, (void)size; return 0; }
 
+/* The video memory as two banks of 3 MB, for a case that sets twoBanks; else each block is the PC's own. As in libctru a block that
+   may lie in both goes to the one with more room, the first at a tie. */
+static bool twoBanks;
+char hostVideo[6 << 20] __attribute__((aligned(128)));
+static struct { size_t at, size; } videoBlocks[64];
+static size_t video_used(int bank)
+{
+	size_t sum = 0;
+	for (int i = 0; i < 64; i++) {
+		sum += videoBlocks[i].size != 0 && (int)(videoBlocks[i].at / (3 << 20)) == bank ? videoBlocks[i].size : 0;
+	}
+	return sum;
+}
+static void *video_in(size_t size, int bank)
+{
+	size_t at = (size_t)bank * (3 << 20);
+	size = (size + 127) & ~(size_t)127;
+	for (int i = 0; i < 64; i++) { /* (past each block that is in the way, from the first again) */
+		if (videoBlocks[i].size != 0 && at < videoBlocks[i].at + videoBlocks[i].size && videoBlocks[i].at < at + size) {
+			at = videoBlocks[i].at + videoBlocks[i].size, i = -1;
+		}
+	}
+	for (int i = 0; i < 64 && at + size <= (size_t)(bank + 1) * (3 << 20); i++) {
+		if (videoBlocks[i].size == 0) {
+			videoBlocks[i].at = at, videoBlocks[i].size = size;
+			return hostVideo + at;
+		}
+	}
+	return NULL;
+}
+void *vramAllocAt(size_t size, vramAllocPos bank)
+{
+	if (!twoBanks) {
+		return malloc(size);
+	}
+	const int first = bank == VRAM_ALLOC_ANY ? video_used(0) > video_used(1) : bank == VRAM_ALLOC_B;
+	void *p = video_in(size, first);
+	return p == NULL && bank == VRAM_ALLOC_ANY ? video_in(size, !first) : p;
+}
+void *vramAlloc(size_t size) { return vramAllocAt(size, VRAM_ALLOC_ANY); }
+void vramFree(void *mem)
+{
+	if (!twoBanks) {
+		free(mem);
+		return;
+	}
+	for (int i = 0; i < 64; i++) {
+		if (videoBlocks[i].size != 0 && hostVideo + videoBlocks[i].at == (char *)mem) {
+			videoBlocks[i].size = 0;
+		}
+	}
+}
+
 /* the binary as libctru's shbin.c reads it: "DVLB", the number of entries, their offsets, then "DVLP" */
 DVLB_s *DVLB_ParseFile(u32 *data, u32 size)
 {
@@ -155,8 +208,26 @@ static bool tex_init(C3D_Tex *t, u16 w, u16 h, GPU_TEXCOLOR format, int levels)
 }
 bool C3D_TexInit(C3D_Tex *t, u16 w, u16 h, GPU_TEXCOLOR format) { return tex_init(t, w, h, format, 0); }
 bool C3D_TexInitMipmap(C3D_Tex *t, u16 w, u16 h, GPU_TEXCOLOR format) { return tex_init(t, w, h, format, 1); }
-bool C3D_TexInitVRAM(C3D_Tex *t, u16 w, u16 h, GPU_TEXCOLOR format) { return tex_init(t, w, h, format, 0); }
-bool C3D_TexInitWithParams(C3D_Tex *t, C3D_TexCube *cube, C3D_TexInitParams p) { (void)cube; return tex_init(t, p.width, p.height, p.format, p.maxLevel); }
+bool C3D_TexInitVRAM(C3D_Tex *t, u16 w, u16 h, GPU_TEXCOLOR format)
+{
+	const bool made = tex_init(t, w, h, format, 0);
+	if (made && twoBanks) {
+		free(t->data);
+		t->data = vramAlloc(t->size);
+	}
+	return made && t->data != NULL;
+}
+static C3D_TexCube *cubeMade;
+bool C3D_TexInitWithParams(C3D_Tex *t, C3D_TexCube *cube, C3D_TexInitParams p)
+{
+	if (cube != NULL && twoBanks) { /* (each face is a block of its own) */
+		for (int i = 0; i < 6; i++) {
+			cube->data[i] = vramAlloc((size_t)p.width * p.height * 4);
+		}
+		cubeMade = cube;
+	}
+	return tex_init(t, p.width, p.height, p.format, p.maxLevel);
+}
 u32 C3D_TexCalcTotalSize(u32 size, int maxLevel) { return maxLevel ? size * 2 : size; }
 int C3D_TexCalcMaxLevel(u32 width, u32 height)
 {
@@ -183,17 +254,41 @@ void C3D_TexSetFilterMipmap(C3D_Tex *t, GPU_TEXTURE_FILTER_PARAM filter) { (void
 void C3D_TexSetWrap(C3D_Tex *t, GPU_TEXTURE_WRAP_PARAM s, GPU_TEXTURE_WRAP_PARAM u) { (void)t, (void)s, (void)u; }
 void C3D_TexGenerateMipmap(C3D_Tex *t, GPU_TEXFACE face) { (void)t, (void)face; }
 void C3D_TexFlush(C3D_Tex *t) { (void)t; }
-void C3D_TexDelete(C3D_Tex *t) { linearFree(t->data); t->data = NULL; }
+void C3D_TexDelete(C3D_Tex *t)
+{
+	if ((char *)t->data >= hostVideo && (char *)t->data < hostVideo + sizeof hostVideo) {
+		vramFree(t->data);
+	} else {
+		linearFree(t->data);
+	}
+	t->data = NULL;
+}
 void C3D_TexBind(int unit, C3D_Tex *t) { now.tex[unit] = t; }
+u32 C3D_CalcDepthBufSize(u32 width, u32 height, int fmt) { return width * height * (fmt == GPU_RB_DEPTH16 ? 2u : 4u); }
 C3D_RenderTarget *C3D_RenderTargetCreateFromTex(C3D_Tex *t, GPU_TEXFACE face, int level, int depthFmt)
 {
 	(void)face, (void)level;
 	C3D_RenderTarget *r = calloc(1, sizeof *r);
 	r->frameBuf.colorBuf = t->data, r->frameBuf.width = t->width, r->frameBuf.height = t->height;
 	r->frameBuf.depthFmt = depthFmt;
+	if (twoBanks && depthFmt >= 0) { /* citro3d: the other bank first, then the picture's own */
+		const bool second = (char *)t->data >= hostVideo + sizeof hostVideo / 2;
+		const size_t size = C3D_CalcDepthBufSize(t->width, t->height, depthFmt);
+		r->frameBuf.depthBuf = vramAllocAt(size, second ? VRAM_ALLOC_A : VRAM_ALLOC_B);
+		if (r->frameBuf.depthBuf == NULL) {
+			r->frameBuf.depthBuf = vramAllocAt(size, second ? VRAM_ALLOC_B : VRAM_ALLOC_A);
+		}
+		r->ownsDepth = true;
+	}
 	return r;
 }
-void C3D_RenderTargetDelete(C3D_RenderTarget *t) { free(t); }
+void C3D_RenderTargetDelete(C3D_RenderTarget *t)
+{
+	if (t->ownsDepth) {
+		vramFree(t->frameBuf.depthBuf);
+	}
+	free(t);
+}
 void C3D_RenderTargetClear(C3D_RenderTarget *t, C3D_ClearBits bits, u32 color, u32 depth)
 {
 	C3D_FrameBufClear(&t->frameBuf, bits, color, depth);
@@ -201,13 +296,10 @@ void C3D_RenderTargetClear(C3D_RenderTarget *t, C3D_ClearBits bits, u32 color, u
 void C3D_FrameBufClear(C3D_FrameBuf *fb, C3D_ClearBits bits, u32 color, u32 depth) { clears[clearCount++ & 63] = (Cleared){bits, color, depth, fb}; }
 void C3D_FrameBufTex(C3D_FrameBuf *fb, C3D_Tex *t, GPU_TEXFACE face, int level)
 {
-	(void)face, (void)level;
-	fb->colorBuf = t->data, fb->width = t->width, fb->height = t->height;
+	(void)level;
+	fb->colorBuf = twoBanks && cubeMade != NULL ? cubeMade->data[face] : t->data, fb->width = t->width, fb->height = t->height;
 }
 void C3D_SetFrameBuf(C3D_FrameBuf *fb) { now.target = fb; }
-u32 C3D_CalcDepthBufSize(u32 width, u32 height, int fmt) { return width * height * (fmt == GPU_RB_DEPTH16 ? 2u : 4u); }
-void *vramAlloc(size_t size) { return malloc(size); }
-void vramFree(void *mem) { free(mem); }
 void C3D_FrameBufDepth(C3D_FrameBuf *fb, void *depth, int fmt) { fb->depthBuf = depth, fb->depthFmt = fmt; }
 bool C3D_FrameBegin(u8 flags) { (void)flags; return true; }
 void C3D_FrameEnd(u8 flags) { (void)flags; }
