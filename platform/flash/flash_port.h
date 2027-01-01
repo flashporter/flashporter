@@ -134,6 +134,9 @@ bool Flash_value(const char *path, Any *out); /* Class.member.member... or docum
 void Flash_frame(void);
 /* the console's HOME menu or sleep (false) and the return (true): Event.DEACTIVATE / ACTIVATE */
 void Flash_active(bool on);
+/* the saves that changed and that the game leaves to Flash's end (SharedObject.keep) are written. It runs AS3 code: only
+   between two frames. Flash_frame calls it now and then; the platform calls it when the program ends or may be ended */
+void Flash_keepSaves(void);
 /* stage.frameRate now: a program may change it while it runs (Flixel: FlxG.flashFramerate = 60), and
    the Flash Player then plays that many frames a second */
 Number Flash_frameRate(void);

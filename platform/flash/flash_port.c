@@ -2600,12 +2600,7 @@ static void part_mark(int k)
 	partAt = now;
 }
 
-/* ADAPTATION: a language chosen on the lower screen starts the game again at once, in the same program, where
-   Flash has no languages to choose. The game's texts, its data files and pictures in that language (as3_embed_path)
-   are read again as at a start; the saves are files and stay. Between two frames, never inside one: what the old
-   start's objects hold is let go with them (the collector takes them; no game code runs between) */
-/* the saves that changed and that the game leaves to Flash's end (SharedObject.keep) */
-static void keep_saves(void)
+void Flash_keepSaves(void)
 {
 	const As3Class *saves = as3_class_named("SharedObject");
 	if (saves != NULL) {
@@ -2613,10 +2608,14 @@ static void keep_saves(void)
 	}
 }
 
+/* ADAPTATION: a language chosen on the lower screen starts the game again at once, in the same program, where
+   Flash has no languages to choose. The game's texts, its data files and pictures in that language (as3_embed_path)
+   are read again as at a start; the saves are files and stay. Between two frames, never inside one: what the old
+   start's objects hold is let go with them (the collector takes them; no game code runs between) */
 static void restart_game(void)
 {
 	restartWanted = false;
-	keep_saves();
+	Flash_keepSaves();
 	const As3Class *mixer = as3_class_named("SoundMixer");
 	if (mixer != NULL) {
 		dyn_callv(any_class(mixer), "stopAll", 0, NULL); /* the old start's sounds: no object will stop them later */
@@ -2738,7 +2737,7 @@ void Flash_frame(void)
 	static uint32_t sweeps;
 	enum { KEEP_FRAMES = 300 };
 	if (sweeps % KEEP_FRAMES == KEEP_FRAMES - 1) {
-		keep_saves();
+		Flash_keepSaves();
 	}
 	if (++sweeps % SWEEP_FRAMES == 0) {
 		OverTarget_keep(&overTarget, stage);

@@ -332,6 +332,16 @@ static volatile struct {
 	u64 flush, logs, saves;
 } awayTicks;
 
+/* aptMainLoop is the main loop's own, between two frames. The software keyboard calls it too, in the middle of one */
+static bool betweenFrames;
+static bool main_loop(void)
+{
+	betweenFrames = true;
+	const bool on = aptMainLoop();
+	betweenFrames = false;
+	return on;
+}
+
 static void apt_hook(APT_HookType type, void *param)
 {
 	(void)param;
@@ -347,6 +357,9 @@ static void apt_hook(APT_HookType type, void *param)
 		u64 flushed = svcGetSystemTick();
 		AsyncLog_sync();
 		u64 synced = svcGetSystemTick();
+		if (betweenFrames) {
+			Flash_keepSaves(); /* nobody may come back: the battery, the card taken out */
+		}
 		NativeFile_settle();
 		awayTicks.sleep = type == APTHOOK_ONSLEEP;
 		awayTicks.flush = flushed - start;
@@ -1287,7 +1300,7 @@ int main(void)
 	u64 playUpload = 0;    /* bytes of CPU pixels uploaded to textures */
 
 	const char *leftBy = "the system: closed from the HOME menu or switched off"; /* (aptMainLoop said no) */
-	while (aptMainLoop()) {
+	while (main_loop()) {
 		aheadTick();
 		if (appWasAway && !autotest) {
 			appWasAway = false;
@@ -2125,6 +2138,7 @@ int main(void)
 		}
 	}
 
+	Flash_keepSaves(); /* (closed from the HOME menu: the program comes here too) */
 	NativeFile_settle();
 	Lead_exit();
 	if (rlog != NULL) {
