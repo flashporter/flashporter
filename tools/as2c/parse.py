@@ -1044,8 +1044,8 @@ class Parser:
                     e = Node("Index", t.line, object=e, index=nm) if isinstance(nm, Node) else Node("Member", t.line, object=e, name=nm)
             elif t.v == "..":
                 self.p += 1
-                if self.accept("@"):  # x..@name: the attribute of every descendant
-                    e = Node("Attr", t.line, object=Node("Descend", t.line, object=e, name="*"),
+                if self.accept("@"):  # x..@name: the attribute of x and of every descendant ("@": x too)
+                    e = Node("Attr", t.line, object=Node("Descend", t.line, object=e, name="@"),
                              name=self.e4x_name(attribute=True))
                 else:  # x..name, x..* (every descendant), x..ns::name
                     nm = self.e4x_name()

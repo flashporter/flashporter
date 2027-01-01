@@ -272,6 +272,7 @@ extern bool (*as3_dict_call)(Any function, Any thisArg, int argc, const Any *arg
 extern Any (*as3_saved_form)(Any value);
 /* a number's text where it is not ActionScript 3's (as3/avm1_number.inc); NULL from it: the same as there */
 extern const char *(*as3_num_text)(Number n);
+extern uint32_t as3_num_tries; /* tests (@num_str): texts tried for fractions so far */
 Number as3_obj_num(const void *object);       /* Number(object): its valueOf(), else its string as a number */
 Number as3_str_num(const char *s);            /* Number(s) */
 Number as3_parseFloat(const char *s);         /* parseFloat(s): the number at the start of s, NaN when none */
@@ -368,6 +369,28 @@ Any NativeFile_bytesOfHex(const char *s, int32_t at, int32_t count);
 const char *as3_str_charAt(const char *s, int32_t i);
 Number as3_str_charCodeAt(const char *s, int32_t i);
 int32_t as3_str_localeCompare(const char *s, const char *other); /* Flash: UTF-16 unit difference */
+/* A text that a loop walks and does not change (tools/as2c/emit_opt.py hoist_texts): measured once, at the first look, and a
+   letter of an ASCII text is its byte. `while (i < s.length) s.charCodeAt(i)` looked for the length and the place again at every
+   letter: 44 % of the half second that Snailiad's saved game took to be read in Azahar (2027-01-01).
+   ...NN: the text is asked through a null check in Flash's place (#1009); without it null has no letters */
+typedef struct As3Text {
+	const char *s;
+	int32_t units;            /* -1: not measured yet */
+	bool ascii;
+	int32_t atUnits, atByte;  /* not ASCII: a letter found before; the next one is looked for from here */
+	int32_t shared;           /* ... and the last one that str_info was told of */
+} As3Text;
+int32_t Text_measure(As3Text *t, bool must);
+Number Text_codeSlow(As3Text *t, int32_t i, bool must);
+const char *Text_atSlow(As3Text *t, int32_t i, bool must);
+extern const char as3_asciiChars[128][2];
+static inline int32_t Text_length(As3Text *t) { return t->units >= 0 ? t->units : Text_measure(t, false); }
+static inline int32_t Text_lengthNN(As3Text *t) { return t->units >= 0 ? t->units : Text_measure(t, true); }
+static inline bool Text_plain(const As3Text *t, int32_t i) { return t->ascii && (uint32_t)i < (uint32_t)t->units; }
+static inline Number Text_code(As3Text *t, int32_t i) { return Text_plain(t, i) ? (unsigned char)t->s[i] : Text_codeSlow(t, i, false); }
+static inline Number Text_codeNN(As3Text *t, int32_t i) { return Text_plain(t, i) ? (unsigned char)t->s[i] : Text_codeSlow(t, i, true); }
+static inline const char *Text_at(As3Text *t, int32_t i) { return Text_plain(t, i) ? as3_asciiChars[(unsigned char)t->s[i]] : Text_atSlow(t, i, false); }
+static inline const char *Text_atNN(As3Text *t, int32_t i) { return Text_plain(t, i) ? as3_asciiChars[(unsigned char)t->s[i]] : Text_atSlow(t, i, true); }
 int32_t as3_str_indexOf(const char *s, const char *what, Number from);
 int32_t as3_str_lastIndexOf(const char *s, const char *what, Number from);
 const char *as3_str_substr(const char *s, Number start, Number len);
@@ -1364,6 +1387,9 @@ const As3Class *as3_builtin_class(const char *name);
 typedef struct As3DynSite {
 	const As3Class *klass;
 	const void *hit;
+	/* a write: the class whose setter that name was. (The fields are klass and hit, for a read and a write alike) */
+	const As3Class *setKlass;
+	Any (*set)(void *self, int argc, const Any *argv);
 	/* a plain Object (As3Dict) there: the place of the name in its keys last time. Objects made by one
 	   literal ({name: .., current: 0, last: 0}: Flixel's key map, read for every key every frame) keep
 	   their keys in one order, so the next lookup is one comparison, not a search (2026-11-23) */
@@ -1411,6 +1437,57 @@ static inline bool dyn_bool_site(As3DynSite *site, const As3Class *scope, Any ob
 		}
 	}
 	return any_to_bool(dyn_get_site_slow(site, scope, object, name));
+}
+/* x[n], x untyped and n a number (`rows[y][x]`), and x.length: nearly always an Array's, which is asked first. Every such read went
+   by way of an Any for the key, the kinds of object there are and the text "length": a fifth of Drop Dead's frame with its figures
+   in pieces, most of it in Graphics.as (Azahar, 2027-01-01) */
+static inline const As3List *any_list(Any a)
+{
+	return a.tag == ANY_T_OBJ && a.u.p != NULL && ((const As3Object *)a.u.p)->klass == &As3List_class ? (const As3List *)a.u.p : NULL;
+}
+static inline Any dyn_index_n(const As3Class *scope, Any object, Number n)
+{
+	const As3List *l = any_list(object);
+	if (l != NULL && n >= 0 && n < (Number)l->length) {
+		const int32_t i = (int32_t)n;
+		if ((Number)i == n) {
+			return List_get(l, i);
+		}
+	}
+	return dyn_index_in(scope, object, any_num(n));
+}
+/* the same where a Number is wanted */
+static inline Number dyn_index_num(const As3Class *scope, Any object, Number n)
+{
+	const As3List *l = any_list(object);
+	if (l != NULL && n >= 0 && n < (Number)l->length) {
+		const int32_t i = (int32_t)n;
+		if ((Number)i == n) {
+			return List_getNum(l, i);
+		}
+	}
+	return any_to_num(dyn_index_in(scope, object, any_num(n)));
+}
+static inline Any dyn_length(As3DynSite *site, const As3Class *scope, Any object)
+{
+	const As3List *l = any_list(object);
+	return l != NULL ? any_num(List_length(l)) : dyn_get_site(site, scope, object, "length");
+}
+static inline Number dyn_length_num(As3DynSite *site, const As3Class *scope, Any object)
+{
+	const As3List *l = any_list(object);
+	return l != NULL ? (Number)List_length(l) : any_to_num(dyn_get_site(site, scope, object, "length"));
+}
+/* any_to_num(o.name): a plain Number field is read as it is */
+static inline Number dyn_num_site(As3DynSite *site, const As3Class *scope, Any object, const char *name)
+{
+	if (object.tag == ANY_T_OBJ && object.u.p != NULL && site->klass != NULL && ((As3Object *)object.u.p)->klass == site->klass) {
+		const As3FieldInfo *f = (const As3FieldInfo *)site->hit;
+		if (f->type == 'n' && f->address == NULL) {
+			return *(const Number *)(const void *)((const char *)object.u.p + f->offset);
+		}
+	}
+	return any_to_num(dyn_get_site(site, scope, object, name));
 }
 /* the search `while (i < n) { if (list[i].name == key) ... i++; }` (as2c name_search): the first index from i on,
    below n, whose item may match; n when none does. An item that is not an object with a plain String field of that

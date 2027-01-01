@@ -109,6 +109,8 @@ class EmitClasses:
         vol = "volatile " if node is not None and node.body is not None and self.has_try(node.body) else ""
         if not vol and any("List_getNum(" in line or "List_setNum(" in line for line in body):
             body = self.hoist_num_lists(body)
+        if not vol and any("as3_str" in line for line in body):
+            body = self.hoist_texts(body)
         for name, variants in self.fn_locals.items():
             for typ, cname in variants:
                 ct = self.ctype(typ)
