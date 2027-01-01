@@ -289,13 +289,18 @@ class EmitOptimize:
         # Build view declarations right before the loop inside a scoped block.
         inner = ind + "\t"
         decls = [ind + "{"]
+        # Two written names of one list: a write through either may grow it and move its items, and a view refreshes only
+        # itself, so the other would go on writing the old items (40 increments of a[0] while b[j] grew the same Vector: 4
+        # kept). Then no written list keeps a view, not only the later names.
+        if len(rw_list) > 1:
+            distinct = " && ".join("%s != %s" % (a, b) for k, a in enumerate(rw_list) for b in rw_list[:k])
+            decls.append("%sconst bool _nwd = %s;" % (inner, distinct))
         for idx, expr in enumerate(rw_list):
             vname = rw_map[expr]
-            if idx == 0:
+            if len(rw_list) == 1:
                 decls.append("%sAs3NumRw %s = List_numRw(%s);" % (inner, vname, expr))
             else:
-                cond = " && ".join("%s != %s" % (expr, prev) for prev in rw_list[:idx])
-                decls.append("%sAs3NumRw %s = (%s) ? List_numRw(%s) : List_numRwAliased();" % (inner, vname, cond, expr))
+                decls.append("%sAs3NumRw %s = _nwd ? List_numRw(%s) : List_numRwAliased();" % (inner, vname, expr))
         for expr in ro_list:
             vname = ro_map[expr]
             if rw_list:
