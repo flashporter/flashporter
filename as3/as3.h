@@ -251,19 +251,8 @@ extern uint32_t (*as3_gc_now_ms)(void);
 extern uint32_t (*as3_gc_free_kb)(void);
 extern size_t as3_gc_poolFreeBytes; /* bytes in free slots of the pool */
 extern void (*as3_gc_oom_hook)(void); /* platform: more about the heap, written before an OUT OF MEMORY ends the program */
-/* THE TWO-ENDED HEAP (as3gc.c): the platform gives the top of its heap, the variable that limits malloc's growth
-   (the 3DS: newlib's sbrk reads fake_heap_end at every call) and how to read the end of malloc's memory now
-   (sbrk(0)), before the first allocation. The pool's superblocks then come from the top down and malloc's
-   memory from the bottom up: the two no longer cut each other's holes. as3_gc_region_bytes: what the pool
-   took that way (malloc's own counts, mallinfo, do not include it). */
-void as3_gc_heap_region(char *top, char **mallocLimit, char *(*mallocTop)(void));
-/* platform: malloc's own lock taken (true) and given back, around the look at mallocTop and the move of the limit: another
-   thread's malloc (flash/readahead.c, on a core of its own on the New 3DS) could grow between the two, into the superblock
-   just taken. NULL where only one thread allocates */
-extern void (*as3_gc_malloc_lock)(bool take);
 extern uint32_t as3_gc_finalSteps; /* tests (@final_spread): places of the finalizer table passed over in look-ups */
-size_t as3_gc_region_bytes(void);
-size_t as3_gc_region_free_bytes(void); /* of them, superblocks nothing is in (a large block can take them: region_run) */
+size_t as3_gc_pool_bytes(void); /* the memory of the pool's chunks */
 /* the platform's heap map (that hook): what malloc'd memory [p, p + n) holds, 'P' the collector's pool, 'B' one
    of its large blocks, '?' other C memory */
 char as3_gc_memory_kind(const void *p, size_t n);
@@ -282,14 +271,19 @@ char as3_gc_memory_kind(const void *p, size_t n);
 extern void *(*as3_gc_spare_alloc)(size_t bytes, size_t back, bool last);
 extern void (*as3_gc_spare_free)(void *p);
 extern bool (*as3_gc_spare_has)(const void *p);
-/* A block made of many holes of the heap (platform/common/joined.h; may stay NULL): after the third place, before a collection at
-   once (last false: only while much stays free) and again after it (last true). Given back through as3_gc_spare_free, known by
-   as3_gc_spare_has. AS3_GC_JOINED_MIN: a smaller one is not worth it, unless it is asked for the last time: Battle Panic ended for
-   64152 bytes with 13 MB free (Azahar, 64 MB, 2026-12-24, @joined). At an address of AS3_GC_JOINED_ALIGN: the pool grows from it too */
-#define AS3_GC_JOINED_ALIGN ((size_t)16 * 1024)
-#define AS3_GC_JOINED_MIN ((size_t)64 * 1024)
-#define AS3_GC_JOINED_LAST ((size_t)8 * 1024)
-extern void *(*as3_gc_joined_alloc)(size_t bytes, bool last);
+/* THE LARGE BLOCKS IN PAGES (platform/common/pages.h; may stay NULL): a block of AS3_GC_PAGED_MIN or more goes there and not to malloc,
+   whose free memory is cut into holes by such blocks. alloc: clear, whole pieces of 16 KB at an address of 16 KB, NULL: no room. Given back through
+   as3_gc_spare_free, known by as3_gc_spare_has. grow: the block where it is, false: not there. free: the
+   free memory that is in no hole. The pool's chunks are such blocks as well: each goes back alone */
+#define AS3_GC_PAGED_MIN ((size_t)4096) /* a page: what the pool has no chunks for. From 16 KB on, pictures of 4 to 16 KB left malloc with 14 of
+   its 17 MB free in holes (Battle Panic) */
+extern void *(*as3_gc_paged_alloc)(size_t bytes);
+extern bool (*as3_gc_paged_grow)(void *p, size_t bytes);
+extern bool (*as3_gc_paged_room)(size_t bytes); /* would alloc get one? */
+extern bool (*as3_gc_paged_has)(const void *p);
+extern size_t (*as3_gc_paged_free)(void);
+/* the pool's chunks by the size of their slots, and how full they are, for runtime.log */
+void as3_gc_pool_report(void (*say)(const char *line));
 /* the platform, when that memory runs short for its own things: the dead blocks that wait to be given back, at once;
    false: there was none */
 bool as3_gc_spare_give(void);
@@ -303,6 +297,9 @@ extern void (*as3_gc_squeeze_hook)(void);
 extern bool (*as3_gc_last_hook)(int step);
 /* for step 2: a block (atomic: of numbers), or NULL when there is no room (never a collection, never OUT OF MEMORY) */
 void *as3_gc_try(size_t size, bool atomic);
+/* would as3_gc_try get a block of so many bytes? Nothing is taken for the answer. Who only wants to know asks here: a block taken and dropped stays
+   until a marking ends (@gc_room) */
+bool as3_gc_room(size_t size);
 void *as3_gc_tryAs(size_t size, unsigned flags); /* the same, with as3_gc_alloc's flags */
 /* inside the hook: did the stack or a register hold an address in from .. to when the block was asked for? What a function
    that waits for the block works on must stay */
@@ -369,8 +366,7 @@ extern bool as3_gc_nursery;        /* the platform: young blocks and minor colle
 extern bool as3_gc_failTables;     /* tests (@weak_full, @final_full): the weak and finalizer tables cannot grow */
 extern bool as3_gc_tablesNeedReserve; /* tests (@gc_table_reserve): the collector's tables cannot grow while any of its reserves (the reserve, the table reserve) is held: both must be given up */
 extern size_t as3_gc_tableMost;     /* tests (@gc_list_pieces): the largest piece of memory a collector's list gets; 0: no limit */
-extern size_t as3_gc_poolMost;      /* tests (@gc_pool_pieces): the largest piece malloc has for the pool; 0: no limit */
-extern bool as3_gc_failBig;         /* tests (@heap_region): malloc has no room for a large block */
+extern bool as3_gc_failBig;         /* tests: malloc has no room for a large block */
 extern size_t as3_gc_failOver;      /* tests (@sheets): nor for one of more than this many bytes; 0: no such limit */
 extern bool as3_gc_failPool;        /* tests (@gc_pool_last): the pool finds no room to grow */
 extern bool as3_gc_noPageIndex;    /* tests (run_tests.py @find_nopage): the marking without its page index */
@@ -663,6 +659,7 @@ bool as3_inflate_into(const uint8_t *in, size_t inLen, uint8_t *out, size_t outL
 bool as3_inflate_read(size_t (*read)(void *arg, uint8_t *to, size_t n), void *arg, uint8_t *out, size_t outLen);
 /* the same on a thread beside the main one, which brings its own as3_inflate_work() bytes */
 size_t as3_inflate_work(void);
+uint32_t as3_deflate_fixed(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t start, uint32_t cap);
 bool as3_inflate_apart(void *work, const uint8_t *in, size_t inLen, uint8_t *out, size_t outLen);
 void as3_gc_test_marking(bool begin); /* tests: an incremental collection begins / is brought to its end now */
 bool as3_gc_reached(const void *p); /* no marking goes on, or this one has reached the object p (it lives); false: not known

@@ -3,7 +3,7 @@
    The C library took each record from malloc and put the driver's part 12 bytes behind its start, so the 64-bit position in it
    (romfs: record + 28, the card: record + 20) lay at an address that 8 does not divide. The driver writes it with one instruction
    (strd). Over the end of a page the console looks both pages up; Azahar goes on in the real memory behind the first one. There the
-   pages of the heap change places (joined.h): the upper half of the position stayed what it had been, the file was at its end before
+   pages of the heap change places (pages.h): the upper half of the position stayed what it had been, the file was at its end before
    its first byte, and a picture came out empty; and the four bytes that were written cleared the start of a block that had nothing to
    do with it (Battle Panic, 64 MB, 2026-12-24).
    Here a record is no part of the heap, so a file can also be opened when malloc has nothing left. */

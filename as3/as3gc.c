@@ -170,6 +170,8 @@ void as3_gc_register_kind(const As3Class *klass)
 
 uint32_t (*as3_gc_now_ms)(void); /* platform: a clock in ms, for as3_gc_lastMs (may stay NULL) */
 uint32_t (*as3_gc_free_kb)(void);
+void *(*as3_gc_paged_alloc)(size_t bytes); /* as3.h */
+bool (*as3_gc_paged_has)(const void *p);
 void (*as3_gc_oom_hook)(void);
 void (*as3_gc_squeeze_hook)(void);
 /* collect between frames below this much free memory, inside a frame below LOW_FREE_IN_FRAME_KB (looked
@@ -542,9 +544,6 @@ static uint32_t superCap;
 
 static void *aligned_block(size_t bytes)
 {
-	if (as3_gc_poolMost && bytes > as3_gc_poolMost) {
-		return NULL;
-	}
 #if defined(_WIN32)
 	return _aligned_malloc(bytes, CHUNK_BYTES);
 #elif defined(__3DS__) || defined(_3DS)
@@ -555,201 +554,14 @@ static void *aligned_block(size_t bytes)
 #endif
 }
 
-/* THE TWO-ENDED HEAP (as3.h as3_gc_heap_region): the pool's superblocks come from the top of the heap down,
-   malloc's blocks (the large ones, the program's C memory) from the bottom up, and the line between them
-   moves. Taken from malloc, the 256 KB superblocks went into the holes the large blocks left and cut them
-   up: Snailiad's NEW GAME had 17-34 MB free and no room for 1 MB (the heap map: pool and large blocks
-   side by side over the whole heap, Azahar, 2026-12-02). The region holds superblocks only: a new one is
-   a free one of the region (the highest: the bottom one frees first) or the one below its bottom, while
-   that stays above malloc's top; malloc's limit (newlib's sbrk: fake_heap_end) follows the bottom down, and
-   up again when the bottom superblocks are given back. Without a region (the PC) or when the region has no
-   room: malloc, as before. */
-#define REGION_MAX_FREE 2048u
-static char *regionTop, *regionFloor;  /* the region is [regionFloor, regionTop) */
-static char **regionMallocLimit;       /* the platform's malloc limit, kept at regionFloor */
-static char *(*regionMallocTop)(void); /* where malloc's memory ends now */
-static AS3_PLAIN char *regionFree[REGION_MAX_FREE]; /* the region's superblocks given back, above its bottom */
-static uint32_t regionFreeCount;
-
-void as3_gc_heap_region(char *top, char **mallocLimit, char *(*mallocTop)(void))
-{
-	top = (char *)((uintptr_t)top & ~(uintptr_t)(SUPER_BYTES - 1));
-	regionTop = regionFloor = top;
-	regionMallocLimit = mallocLimit, regionMallocTop = mallocTop;
-	regionFreeCount = 0;
-	if (regionMallocLimit != NULL) {
-		*regionMallocLimit = regionFloor;
-	}
-}
-
-size_t as3_gc_region_bytes(void)
-{
-	return (size_t)(regionTop - regionFloor);
-}
-
-/* entry i taken out; the place left is emptied: the array is in the globals the collector scans, and an old address in
-   it, the inside of a large block now (region_run), kept that block alive for ever (@heap_region) */
-static void region_unlist(uint32_t i)
-{
-	regionFree[i] = regionFree[--regionFreeCount];
-	regionFree[regionFreeCount] = NULL;
-}
-
-static void *region_take(void)
-{
-	if (regionTop == NULL) {
-		return NULL;
-	}
-	if (regionFreeCount > 0) { /* the highest: the ones near the bottom free first and give the line back */
-		uint32_t best = 0;
-		for (uint32_t i = 1; i < regionFreeCount; i++)
-			if (regionFree[i] > regionFree[best]) {
-				best = i;
-			}
-		char *p = regionFree[best];
-		region_unlist(best);
-		return p;
-	}
-	char *below = regionFloor - SUPER_BYTES;
-	if (as3_gc_malloc_lock != NULL) {
-		as3_gc_malloc_lock(true);
-	}
-	bool room = below < regionFloor && regionMallocTop != NULL && below >= regionMallocTop();
-	if (room) {
-		regionFloor = below;
-		if (regionMallocLimit != NULL) {
-			*regionMallocLimit = regionFloor;
-		}
-	}
-	if (as3_gc_malloc_lock != NULL) {
-		as3_gc_malloc_lock(false);
-	}
-	return room ? below : NULL;
-}
-
-static bool region_has(const void *p)
-{
-	return regionTop != NULL && (const char *)p >= regionFloor && (const char *)p < regionTop;
-}
-
-static void region_give(char *p)
-{
-	if (p != regionFloor) {
-		if (regionFreeCount < REGION_MAX_FREE) {
-			regionFree[regionFreeCount++] = p;
-			return;
-		}
-		/* (no room to list it: it stays the pool's, unused) */
-		return;
-	}
-	regionFloor += SUPER_BYTES;
-	for (bool moved = true; moved;) { /* the free ones that are now the bottom go back to malloc too */
-		moved = false;
-		for (uint32_t i = 0; i < regionFreeCount; i++)
-			if (regionFree[i] == regionFloor) {
-				region_unlist(i);
-				regionFloor += SUPER_BYTES;
-				moved = true;
-				break;
-			}
-	}
-	if (regionMallocLimit != NULL) {
-		*regionMallocLimit = regionFloor;
-	}
-}
-
-/* A LARGE BLOCK IN THE REGION. When a world dies the pool's superblocks between the few that stay are free, but they are
-   above the line: malloc cannot use them, and a block of 1 MB found no room with 20 MB of them there. A large block
-   malloc has no room for takes the free superblocks that lie next to each other (whole ones: up to 256 KB of it is
-   unused, so only then). big_give_back gives them back one by one. */
-static uint32_t region_index(const char *p)
-{
-	uint32_t i = 0;
-	while (i < regionFreeCount && regionFree[i] != p)
-		i++;
-	return i;
-}
-
-static uint32_t supers_for(size_t bytes)
-{
-	return (uint32_t)((bytes + SUPER_BYTES - 1) / SUPER_BYTES);
-}
-
 static bool blocks_room(bool must);
-static char *region_run(size_t bytes)
-{
-	if (!blocks_room(false)) { /* (as in big_calloc) */
-		return NULL;
-	}
-	uint32_t need = supers_for(bytes);
-	char *best = NULL;
-	for (uint32_t i = 0; i < regionFreeCount; i++) { /* the lowest run: the pool keeps to the top */
-		char *p = regionFree[i];
-		if (best != NULL && p > best) {
-			continue;
-		}
-		uint32_t n = 1;
-		while (n < need && region_index(p + (size_t)n * SUPER_BYTES) < regionFreeCount)
-			n++;
-		if (n == need) {
-			best = p;
-		}
-	}
-	for (uint32_t n = 0; best != NULL && n < need; n++)
-		region_unlist(region_index(best + (size_t)n * SUPER_BYTES));
-	return best;
-}
-
-size_t as3_gc_region_free_bytes(void)
-{
-	return (size_t)regionFreeCount * SUPER_BYTES;
-}
-
 static bool spare_has(const void *p);
 static bool spare_put(void *p);
-static char *joined_take(size_t bytes, bool last);
-
-/* A SUPERBLOCK MADE OF THE HEAP'S HOLES (as3_gc_joined_alloc), when malloc has not one chunk in one piece. Without it each few frames
-   ended in a collection at once, for the pool had no room with megabytes free in small holes: Battle Panic's battle, 170 ms every
-   tenth frame with 8 MB free (Azahar, 64 MB, 2026-12-24, @joined). After a refusal it is asked again only when more was made */
-#define JOINED_ASK_AGAIN ((size_t)256 << 10)
-#define JOINED_POOL_AFTER ((size_t)4 << 20) /* more made since the last collection: a collection first, it gives more than that */
-#define JOINED_POOL_KEEP_KB 5120u /* ... and so much stays free for the pictures: without the two a level's loading stood still for 43 s */
-static char *joined_super(uint32_t *count)
-{
-	static size_t refusedAt;
-	static uint32_t refusedRun;
-	static bool refused;
-	if (refused && refusedRun == as3_gc_runs && as3_allocated - refusedAt < JOINED_ASK_AGAIN) {
-		return NULL;
-	}
-	if (as3_gc_sinceLast > JOINED_POOL_AFTER) {
-		return NULL;
-	}
-	/* (too little free is a refusal as well: the platform's count walks malloc's holes, thousands of them then. Asked for each row of
-	   each picture that was packed it was half of a frame of 30 s: Battle Panic, Azahar, 2026-12-24, @joined_refused) */
-	const bool enough = as3_gc_free_kb == NULL || as3_gc_free_kb() >= JOINED_POOL_KEEP_KB;
-	for (uint32_t n = SUPER_CHUNKS; enough && CHUNK_BYTES * n >= AS3_GC_JOINED_MIN; n /= 2) {
-		char *p = joined_take(CHUNK_BYTES * n, false);
-		if (p != NULL) {
-			refused = false;
-			*count = n;
-			return p;
-		}
-	}
-	refused = true;
-	refusedAt = as3_allocated;
-	refusedRun = as3_gc_runs;
-	return NULL;
-}
+static char *paged_take(size_t bytes);
 
 static void free_super(void *p)
 {
 	if (spare_put(p)) {
-		return;
-	}
-	if (region_has(p)) {
-		region_give(p);
 		return;
 	}
 #if defined(_WIN32)
@@ -770,6 +582,15 @@ static inline uint32_t bits_set(uint32_t v)
 static void pool_range_grew(void);
 static void *aligned_chunk(void)
 {
+	if (as3_gc_paged_alloc != NULL) { /* each chunk by itself: a superblock of 256 KB was kept by the last 16 KB in use (@pages) */
+		char *p = paged_take(CHUNK_BYTES);
+		if (p != NULL) {
+			poolLo = (uintptr_t)p < poolLo ? (uintptr_t)p : poolLo;
+			poolHi = (uintptr_t)p + CHUNK_BYTES > poolHi ? (uintptr_t)p + CHUNK_BYTES : poolHi;
+			pool_range_grew();
+		}
+		return p;
+	}
 	/* the FULLEST superblock with a free chunk: the emptier ones get emptier and go back to the system
 	   whole (release_empty_supers), where a large block can use the memory. Taking the first one with a
 	   free chunk kept the chunks spread over all of them: Snailiad's title held 7 superblocks with 5 MB
@@ -797,25 +618,12 @@ static void *aligned_chunk(void)
 		}
 		supers = grown, superCap = cap;
 	}
-	/* no room for a whole superblock (the free memory is in holes of less than 1 MB: Snailiad on the
-	   3DS, 10 MB free, OUT OF MEMORY for 24 bytes, 2026-11-22): as many chunks in one piece as there is room for, down to one,
-	   and POOL_TAIL bytes less than whole chunks: malloc's own word before the next block then has room in front of the next
-	   16 KB line. With whole chunks no two could stand side by side, and each lone chunk left a hole of its own size: 518 of
-	   them held 9 of Immortall's 37 MB, and it ran out of memory (Azahar, 2026-12-23, @gc_pool_pieces) */
+	/* (no room for a whole one: as many chunks as there is room for) */
 	uint32_t count = SUPER_CHUNKS;
-	bool tail = false;
-	char *base = region_take(); /* the two-ended heap: from the top (above) */
-	if (base == NULL) {
-		base = aligned_block(SUPER_BYTES);
-	}
+	char *base = aligned_block(SUPER_BYTES);
 	while (base == NULL && count > 1) {
 		count /= 2;
-		tail = true;
-		base = aligned_block(CHUNK_BYTES * count - POOL_TAIL);
-	}
-	if (base == NULL) {
-		base = joined_super(&count);
-		tail = false;
+		base = aligned_block(CHUNK_BYTES * count);
 	}
 	if (base == NULL) {
 		return NULL;
@@ -824,7 +632,6 @@ static void *aligned_chunk(void)
 	supers[superCount].base = base;
 	supers[superCount].all = all;
 	supers[superCount].count = count;
-	supers[superCount].tail = tail;
 	supers[superCount].freeMask = all & ~1u;
 	superCount++;
 	if ((uintptr_t)base < poolLo) {
@@ -837,18 +644,12 @@ static void *aligned_chunk(void)
 	return base;
 }
 
-/* the bytes of a chunk the pool may use: the last one of a piece from a heap of holes ends POOL_TAIL early */
-static size_t chunk_room(const char *data)
-{
-	for (uint32_t i = 0; i < superCount; i++)
-		if (supers[i].tail && data == supers[i].base + SUPER_SIZE(supers[i]) - CHUNK_BYTES) {
-			return CHUNK_BYTES - POOL_TAIL;
-		}
-	return CHUNK_BYTES;
-}
-
 static void free_chunk_memory(void *p)
 {
+	if (as3_gc_paged_has != NULL && as3_gc_paged_has(p)) {
+		(void)spare_put(p);
+		return;
+	}
 	for (uint32_t i = 0; i < superCount; i++)
 		if ((char *)p >= supers[i].base && (char *)p < supers[i].base + SUPER_SIZE(supers[i])) {
 			supers[i].freeMask |= 1u << (uint32_t)(((char *)p - supers[i].base) / CHUNK_BYTES);
@@ -871,6 +672,9 @@ static void release_empty_supers(uint32_t keep)
 			continue;
 		}
 		i++;
+	}
+	if (as3_gc_paged_alloc != NULL) {
+		return; /* (single chunks: the range stays as wide as it was) */
 	}
 	poolLo = UINTPTR_MAX, poolHi = 0;
 	for (uint32_t i = 0; i < superCount; i++) {
@@ -905,19 +709,6 @@ static void pool_init(void)
 	}
 }
 
-/* No chunk could be had although the memory was collected for one: until the pool grows again its blocks go into malloc's holes one by one
-   (as3_gc_alloc), without another collection for each */
-static bool poolDry;
-static bool poolLastDry;
-static size_t poolLastDryAt;
-static size_t holesLeft; /* ... so many bytes of them: some of the free memory stays for the collector's own lists and for larger blocks */
-#define HOLES_KEEP_KB 3072u
-static bool holes_open(void)
-{
-	const uint32_t kb = as3_gc_free_kb != NULL ? as3_gc_free_kb() : UINT32_MAX / 1024u;
-	holesLeft = kb > HOLES_KEEP_KB ? (size_t)(kb - HOLES_KEEP_KB) * 1024u : 0;
-	return poolDry = holesLeft > 0;
-}
 static char *spare_take(size_t bytes, size_t back, bool last, size_t least);
 static void *aligned_chunk_spare(void)
 {
@@ -956,7 +747,6 @@ static void *aligned_chunk_spare(void)
 	supers[superCount].base = base;
 	supers[superCount].all = all;
 	supers[superCount].count = count;
-	supers[superCount].tail = false;
 	supers[superCount].freeMask = all & ~1u;
 	superCount++;
 	if ((uintptr_t)base < poolLo) {
@@ -995,7 +785,7 @@ static bool pool_grow_data(int cls, bool nursery, char *data)
 	}
 	c->data = data;
 	c->slot = classSize[cls];
-	c->slots = (uint32_t)(chunk_room(data) / c->slot);
+	c->slots = (uint32_t)(CHUNK_BYTES / c->slot);
 	c->used = 0;
 	c->recip = (uint32_t)((((uint64_t)1 << 32) + c->slot - 1) / c->slot);
 	c->cls = (uint8_t)cls;
@@ -1018,8 +808,6 @@ static bool pool_grow_data(int cls, bool nursery, char *data)
 		list[cls] = h;
 	}
 	as3_gc_poolFreeBytes += (size_t)c->slots * c->slot;
-	poolDry = false;
-	poolLastDry = false;
 	return true;
 }
 
@@ -1282,14 +1070,16 @@ static char *spare_take(size_t bytes, size_t back, bool last, size_t least)
 #endif
 }
 
-void *(*as3_gc_joined_alloc)(size_t bytes, bool last); /* as3.h */
-static char *joined_take(size_t bytes, bool last)
+bool (*as3_gc_paged_grow)(void *p, size_t bytes);
+bool (*as3_gc_paged_room)(size_t bytes);
+size_t (*as3_gc_paged_free)(void);
+static char *paged_take(size_t bytes)
 {
 #ifdef AS3_GC_CHECK
-	(void)bytes, (void)last;
+	(void)bytes;
 	return NULL;
 #else
-	char *p = as3_gc_joined_alloc != NULL && bytes >= (last ? AS3_GC_JOINED_LAST : AS3_GC_JOINED_MIN) && blocks_room(false) ? as3_gc_joined_alloc(bytes, last) : NULL;
+	char *p = as3_gc_paged_alloc != NULL && bytes >= AS3_GC_PAGED_MIN && blocks_room(false) ? as3_gc_paged_alloc(bytes) : NULL;
 	spareHeld += p != NULL;
 	return p;
 #endif
@@ -1330,18 +1120,11 @@ static void big_give_back(GcHeader *h)
 	if (spare_put(base)) {
 		return;
 	}
-#ifdef GC_POOL
-	if (region_has(base)) {
-		for (uint32_t n = supers_for(BIGX + HDR + h->size + TAIL); n > 0; n--)
-			region_give(base + (size_t)(n - 1) * SUPER_BYTES);
-		return;
-	}
-#endif
 	free(base);
 }
 #endif
 
-void (*as3_gc_malloc_lock)(bool take); /* as3.h */
+static size_t askedFor; /* the block that as3_gc_alloc looks for now (as3_gc_tell) */
 bool (*as3_gc_last_hook)(int step); /* as3.h */
 static bool lastInside;
 static bool tryOnly; /* as3_gc_try */
@@ -1504,25 +1287,23 @@ static bool blocks_room(bool must)
 /* (a block the index has no room for is one there is no room for: what is done to make some comes next, as for the block itself) */
 static char *big_calloc(size_t bytes)
 {
-	return !blocks_room(false) || as3_gc_failBig || (as3_gc_failOver != 0 && bytes > as3_gc_failOver) || over_limit(bytes) ? NULL : calloc(1, bytes);
+	if (!blocks_room(false) || as3_gc_failBig || (as3_gc_failOver != 0 && bytes > as3_gc_failOver) || over_limit(bytes)) {
+		return NULL;
+	}
+	char *p = paged_take(bytes);
+	if (p == NULL && as3_gc_paged_alloc != NULL && bytes >= AS3_GC_PAGED_MIN) {
+		return NULL; /* (malloc has no other memory, and it would be cut up) */
+	}
+	return p != NULL ? p : calloc(1, bytes);
 }
 
 /* a big block from wherever there is room now; clear */
-static char *joined_take(size_t bytes, bool last);
 static char *big_room(size_t bytes)
 {
 #ifdef PORT_FRAME_TRACE
 	FT_START(ftRetry, FT_HEAP_RETRY, 0, 0, bytes, 0);
 #endif
 	char *base = big_calloc(bytes);
-#ifdef GC_POOL
-	if (base == NULL && (base = region_run(bytes)) != NULL) {
-		memset(base, 0, bytes);
-	}
-#endif
-	if (base == NULL) {
-		base = joined_take(bytes, true);
-	}
 #ifdef PORT_FRAME_TRACE
 	FT_STOP(ftRetry, base ? FT_OK : FT_FAILED, base ? bytes : 0);
 #endif
@@ -1637,6 +1418,9 @@ static uint32_t tableReserveHeld;
 /* one piece more, up to all of them (at a safe point): the table reserve first */
 static void reserve_take(void)
 {
+	if (as3_gc_paged_free != NULL && as3_gc_paged_free() < 2u * RESERVE_BYTES) {
+		return; /* (what little is free is the program's: taken from it, it ran short at once again) */
+	}
 	if (tableReserveHeld < TABLE_RESERVE_BYTES / TABLE_RESERVE_PIECE) {
 		if ((tableReserve[tableReserveHeld] = malloc(TABLE_RESERVE_PIECE)) != NULL) {
 			tableReserveHeld++;
@@ -1904,12 +1688,13 @@ static bool burst_without_room(void)
 	if (as3_gc_sinceLast < sinceSafePoint) {
 		sinceSafePoint = 0; /* a collection since */
 	}
-	if (regionTop == NULL || regionMallocTop == NULL || as3_gc_sinceLast - sinceSafePoint < FRAME_BURST) {
+	if (as3_gc_sinceLast - sinceSafePoint < FRAME_BURST) {
 		return false;
 	}
-	char *end = regionMallocTop();
-	size_t room = end < regionFloor ? (size_t)(regionFloor - end) : 0;
-	return room + as3_gc_region_free_bytes() < ROOM_LEFT_MIN;
+	if (as3_gc_paged_free != NULL) {
+		return as3_gc_paged_free() < ROOM_LEFT_MIN;
+	}
+	return false;
 }
 #else
 static bool burst_without_room(void)
@@ -2080,26 +1865,6 @@ static char *last_place(size_t bytes, bool found)
 }
 
 #ifdef GC_POOL
-/* A SMALL BLOCK ALONE IN A HOLE, when the pool has no room: a chunk needs 16 KB at an address of 16 KB, and a heap in holes below 32 KB has
-   none: Battle Panic ended, OUT OF MEMORY for 2184 bytes, with 9.7 MB free (Azahar, 64 MB, 2026-12-24, @gc_pool_holes). Not when the
-   blocks' index has no room for it */
-static char *hole_for(size_t size)
-{
-	const size_t bytes = BIGX + HDR + size + TAIL;
-	if (!poolDry && !tryOnly) {
-		return NULL;
-	}
-	if (poolDry && holesLeft < bytes) {
-		poolDry = false;
-		return NULL;
-	}
-	char *base = blockCount < blockCap || blocks_room(false) ? big_calloc(bytes) : NULL;
-	if (base != NULL && poolDry) {
-		holesLeft -= bytes;
-	}
-	return base;
-}
-
 /* no room for the pool either: the pictures go for a small block as they do for a large one. Before 2026-12-23 the program ended here with
    megabytes of pictures that could have been read again. A block of the pool, or NULL and *alone: in a hole */
 static GcHeader *pool_last(size_t size, bool young, char **alone)
@@ -2127,9 +1892,6 @@ static GcHeader *pool_last(size_t size, bool young, char **alone)
 		as3_gc_collect();
 		give_back_all();
 		s = pool_alloc(size, young && as3_gc_remembering);
-		if (s == NULL && holes_open()) {
-			*alone = hole_for(size);
-		}
 	}
 	if (s == NULL && *alone == NULL) {
 		pool_init();
@@ -2143,8 +1905,6 @@ static GcHeader *pool_last(size_t size, bool young, char **alone)
 		if (*alone == NULL) {
 			out_of_memory(size);
 		}
-		poolLastDry = true;
-		poolLastDryAt = as3_allocated;
 	}
 	return s;
 }
@@ -2172,24 +1932,15 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		if (s == NULL && rush()) {
 			s = pool_alloc(size, young && as3_gc_remembering);
 		}
-		if (s == NULL && (poolDry || tryOnly) && (base = hole_for(size)) == NULL && tryOnly) {
+		if (s == NULL && tryOnly) {
 			return NULL;
 		}
-		if (s == NULL && base == NULL && poolLastDry) {
-			if (as3_allocated - poolLastDryAt < (256u << 10)) {
-				base = blockCount < blockCap || blocks_room(false) ? big_calloc(BIGX + HDR + size + TAIL) : NULL;
-			} else {
-				poolLastDry = false;
-			}
-		}
-		if (s == NULL && base == NULL && steps_again()) {
+		askedFor = lastInside ? askedFor : size;
+		if (s == NULL && steps_again()) {
 			give_back_all();
 			s = pool_alloc(size, young && as3_gc_remembering);
-			if (s == NULL && holes_open()) {
-				base = hole_for(size);
-			}
 		}
-		if (s == NULL && base == NULL) {
+		if (s == NULL) {
 			reserve_give_up();
 			if (as3_gc_enabled) {
 				as3_gc_cause = "no room for a pool chunk";
@@ -2197,11 +1948,8 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 			}
 			give_back_all();
 			s = pool_alloc(size, young && as3_gc_remembering);
-			if (s == NULL) {
-				base = holes_open() ? hole_for(size) : NULL;
-			}
 		}
-		if (s == NULL && base == NULL) {
+		if (s == NULL) {
 			s = pool_last(size, young, &base);
 		}
 		if (base != NULL) {
@@ -2290,24 +2038,13 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		give_back_dead(UINT32_MAX);
 		base = big_calloc(bytes);
 	}
-#ifdef GC_POOL
-	if (base == NULL && (base = region_run(bytes)) != NULL) { /* the pool's free superblocks */
-		memset(base, 0, bytes);
-	}
-#endif
 	/* a large one there too before a collection at once, while much stays free: the pages of a large ByteArray
 	   (bytes.c) would stop the game for one each */
 	if (base == NULL && (base = spare_take(bytes, 0, false, AS3_GC_SPARE_MIN)) != NULL) {
 		memset(base, 0, bytes);
 	}
-	if (base == NULL) { /* the heap's holes put together (it is clear) */
-		base = joined_take(bytes, false);
-	}
 	if (base == NULL && tryOnly) {
-		base = joined_take(bytes, true);
-		if (base == NULL) {
-			return NULL;
-		}
+		return NULL;
 	}
 	if (base == NULL && rush()) {
 		base = big_calloc(bytes);
@@ -2316,6 +2053,7 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 #ifdef PORT_FRAME_TRACE
 		FT_START(ftRecovery, FT_HEAP_RECOVERY, 0, 0, bytes, size);
 #endif
+		askedFor = lastInside ? askedFor : bytes;
 		reserve_give_up();
 		/* First what is no work: the reserve just given up, the pictures whose packed form is still there, the dead of the last
 		   collection that wait to be swept, and a moment after a collection the caches as well: it could free only what was made since.
@@ -2468,6 +2206,38 @@ void *as3_gc_try(size_t size, bool atomic)
 	return as3_gc_tryAs(size, atomic ? AS3_GC_ATOMIC : 0);
 }
 
+/* as3.h */
+bool as3_gc_room(size_t size)
+{
+	const size_t bytes = BIGX + HDR + size + TAIL;
+	if (as3_gc_paged_room != NULL && bytes >= AS3_GC_PAGED_MIN) {
+		if (!as3_gc_failBig && (as3_gc_failOver == 0 || bytes <= as3_gc_failOver) && blocks_room(false)) {
+			if (as3_gc_paged_room(bytes)) {
+				return true;
+			}
+			if (deadCount > 0) { /* (the dead first, as a block would do) */
+				give_back_dead(UINT32_MAX);
+				if (as3_gc_paged_room(bytes)) {
+					return true;
+				}
+			}
+		}
+	}
+	/* no pages to ask: the memory alone, which is no block of the collector's and goes back at once, also in the middle of a marking */
+	char *base = spare_take(bytes, 0, false, AS3_GC_SPARE_MIN);
+	if (base == NULL && as3_gc_paged_room == NULL && (base = big_calloc(bytes)) == NULL) {
+		give_back_dead(UINT32_MAX);
+		base = big_calloc(bytes);
+	}
+	if (base == NULL) {
+		return false;
+	}
+	if (!spare_put(base)) {
+		free(base);
+	}
+	return true;
+}
+
 static void unlist(GcHeader *h)
 {
 	blockCount--;
@@ -2600,7 +2370,7 @@ void *as3_gc_grow(void *p, size_t size)
 	}
 #if !defined(AS3_GC_CHECK)
 #ifdef GC_POOL
-	bool small = (h->flags & GC_SMALL) != 0 || region_has(big_of(h)) || spare_has(big_of(h)); /* (not malloc's to grow) */
+	bool small = (h->flags & GC_SMALL) != 0 || spare_has(big_of(h)); /* (not malloc's to grow) */
 #else
 	bool small = spare_has(big_of(h));
 #endif
@@ -2609,7 +2379,9 @@ void *as3_gc_grow(void *p, size_t size)
 		/* into the huge blocks' place, or on in it: the old memory goes back at once */
 		size_t back = spare_has(big_of(h)) ? BIGX + HDR + old + TAIL : 0;
 		char *base = spare_take(BIGX + HDR + size + TAIL, back, false, AS3_GC_HUGE);
-		if (base != NULL) {
+		if (base == NULL && as3_gc_paged_has != NULL && as3_gc_paged_has(big_of(h)) && as3_gc_paged_grow(big_of(h), BIGX + HDR + size + TAIL)) {
+			base = (char *)big_of(h);
+		} else if (base != NULL || (base = paged_take(BIGX + HDR + size + TAIL)) != NULL) {
 			memcpy(base, big_of(h), BIGX + HDR + old);
 			big_give_back(h);
 		} else if (!small) {
@@ -3867,7 +3639,7 @@ static GC_NOINLINE void build_index(void)
 	cycleSortedMs = now_ms();
 	if (sortedCount > 0) {
 		lowest = (uintptr_t)SORTED(0); /* its header, not its payload: these are globals, and the collector scans those: the block at the lowest
-		                                  address, and all it points to, was never freed (@heap_region, 2026-12-03) */
+		                                  address, and all it points to, was never freed (2026-12-03) */
 		const GcHeader *top = SORTED(sortedCount - 1);
 		highest = (uintptr_t)top + top->size + HDR + 1; /* (its payload's address by itself stayed in the caller's frame, where the scan of the
 		                                                   stack found it: this block was never freed, @font_pixels) */
@@ -4196,7 +3968,6 @@ static void verify_marks(void)
 bool as3_gc_nursery;            /* as3.h: the platform turns it on */
 bool as3_gc_noPageIndex;        /* as3.h: a test of find() without the page index (its malloc failed) */
 size_t as3_gc_tableMost;       /* as3.h: tests: the largest piece of memory a collector's list gets */
-size_t as3_gc_poolMost;        /* as3.h: tests: the largest piece malloc has for the pool */
 bool as3_gc_failTables;         /* as3.h: tests: the weak cell list and the finalizer table cannot grow */
 bool as3_gc_tablesNeedReserve; /* as3.h: tests: the collector's tables cannot grow while a reserve is held */
 bool as3_gc_remembering;        /* as3.h: nursery on and no major marking: stores are noted */
@@ -4964,11 +4735,33 @@ void as3_gc_minor_at_safe_point(void)
 	}
 }
 
+#ifdef PORT_GC_TELL
+bool as3_gc_tell = true;
+#else
 bool as3_gc_tell;
+#endif
+/* (diagnosis) the largest piece that malloc gives now, to 4 KB */
+static size_t largest_piece(void)
+{
+	size_t lo = 0, hi = (size_t)16 << 20;
+	while (hi - lo > 4096) {
+		const size_t mid = lo + (hi - lo) / 2;
+		void *volatile p = malloc(mid); /* (volatile: else the compiler leaves both calls out) */
+		if (p != NULL) {
+			free(p);
+			lo = mid;
+		} else {
+			hi = mid;
+		}
+	}
+	return lo;
+}
 static void collect_now(void);
 void as3_gc_collect(void)
 {
 	const uint32_t runs = as3_gc_runs;
+	const double tellMs = as3_gc_tell ? now_ms() : 0;
+	const unsigned long tellFree = as3_gc_tell && as3_gc_free_kb != NULL ? (unsigned long)as3_gc_free_kb() : 0;
 	const unsigned long since = (unsigned long)(as3_gc_sinceLast / 1024);
 #ifdef PORT_FRAME_TRACE
 	FT_START(ftSync, FT_SYNC_COLLECTION, 0, 0, 0, as3_gc_marking ? 1 : 0);
@@ -4978,8 +4771,9 @@ void as3_gc_collect(void)
 	FT_STOP(ftSync, as3_gc_runs != runs ? FT_OK : FT_CANCELLED, as3_gc_runs != runs ? as3_gc_lastFreedKB : 0);
 #endif
 	if (as3_gc_tell && as3_gc_runs != runs) {
-		fprintf(stderr, "collection %lu at once: %s; %lu KB made since the last one, %lu KB freed, %lu KB live\n", (unsigned long)as3_gc_runs,
-			as3_gc_cause, since, (unsigned long)as3_gc_lastFreedKB, (unsigned long)as3_gc_lastLiveKB);
+		fprintf(stderr, "collection %lu at once: %s; %lu KB made since the last one, %lu KB freed, %lu KB live; %lu bytes wanted, free %lu KB before, %lu KB after, largest piece %lu KB, %.0f ms\n",
+			(unsigned long)as3_gc_runs, as3_gc_cause, since, (unsigned long)as3_gc_lastFreedKB, (unsigned long)as3_gc_lastLiveKB, (unsigned long)askedFor, tellFree,
+			(unsigned long)(as3_gc_free_kb != NULL ? as3_gc_free_kb() : 0), (unsigned long)(largest_piece() / 1024), now_ms() - tellMs);
 	}
 }
 static void collect_now(void)
@@ -5461,7 +5255,7 @@ void as3_gc_big_holders(size_t least)
 			}
 		}
 		for (uint32_t i = 0; i < n; i++) {
-			if (all[i]->flags & AS3_GC_ATOMIC) {
+			if ((all[i]->flags & (AS3_GC_ATOMIC | AS3_GC_WEAK)) != 0) {
 				continue;
 			}
 			const uintptr_t *w = (const uintptr_t *)payload(all[i]);
@@ -5694,7 +5488,7 @@ void as3_gc_why_alive(const void *klass, void *out)
 		GcHeader *from = NULL;
 		for (uint32_t i = 0; i < allCount && from == NULL; i++) {
 			GcHeader *h = all[i];
-			if (h == target || (h->flags & AS3_GC_ATOMIC)) {
+			if (h == target || (h->flags & (AS3_GC_ATOMIC | AS3_GC_WEAK)) != 0) {
 				continue;
 			}
 			if (refers(payload(h), payload(h) + h->size, target, &off)) {
@@ -5876,6 +5670,83 @@ void as3_gc_safe_point(void)
    the dead ones not given back yet, the pool's superblocks (chunks in use, chunks free inside them, free
    slots, chunks not swept yet) and the collector's own tables. Snailiad in Mare Carelina on the 3DS ran
    out with 70 MB live in a 99 MB heap (2026-11-22): this says where the other 29 MB were. */
+size_t as3_gc_pool_bytes(void)
+{
+#ifdef GC_POOL
+	return (size_t)chunkCount * CHUNK_BYTES;
+#else
+	return 0;
+#endif
+}
+
+/* as3.h: where the pool's free slots are */
+void as3_gc_pool_report(void (*say)(const char *line))
+{
+#ifdef GC_POOL
+	static uint32_t many[64], young[64], liveKB[64], roomKB[64], sparse[64], pagesEmpty[64];
+	uint32_t full[5] = {0}, unswept = 0;
+	memset(many, 0, sizeof many), memset(young, 0, sizeof young), memset(liveKB, 0, sizeof liveKB);
+	memset(roomKB, 0, sizeof roomKB), memset(sparse, 0, sizeof sparse), memset(pagesEmpty, 0, sizeof pagesEmpty);
+	for (uint32_t i = 0; i < chunkCount; i++) {
+		const Chunk *c = chunks[i];
+		uint32_t live = 0, used = 0;
+		for (uint32_t s = 0; s < c->slots; s++) {
+			if (((const GcHeader *)(c->data + (size_t)s * c->slot))->flags & GC_SLOT_LIVE) {
+				live++;
+				for (uint32_t at = s * c->slot; at < (s + 1) * c->slot; at += 1024u) {
+					used |= 1u << (at / 4096u);
+				}
+				used |= 1u << (((s + 1) * c->slot - 1u) / 4096u);
+			}
+		}
+		unswept += c->unswept;
+		many[c->cls]++, young[c->cls] += c->nursery;
+		liveKB[c->cls] += live * c->slot, roomKB[c->cls] += (c->slots - live) * c->slot;
+		sparse[c->cls] += live * 4u < c->slots;
+		for (uint32_t k = 0; k < CHUNK_BYTES / 4096u; k++) {
+			pagesEmpty[c->cls] += (used >> k & 1u) == 0;
+		}
+		full[c->slots > 0 ? live * 4u / c->slots : 0]++;
+	}
+	char line[200];
+	{ /* the large blocks by size, and what whole pages cost them */
+		static const uint32_t upTo[] = {8192, 16384, 32768, 131072, UINT32_MAX};
+		uint32_t n[5] = {0}, kb[5] = {0}, lost[5] = {0};
+		for (uint32_t i = 0; i < blockCount; i++) {
+			const GcHeader *h = BLOCK(i);
+			if ((h->flags & GC_SMALL) != 0) {
+				continue;
+			}
+			const uint32_t bytes = (uint32_t)(BIGX + HDR + h->size + TAIL);
+			int k = 0;
+			while (bytes > upTo[k]) {
+				k++;
+			}
+			n[k]++, kb[k] += bytes / 16u, lost[k] += ((bytes + 4095u) / 4096u * 4096u - bytes) / 16u;
+		}
+		int at = snprintf(line, sizeof line, "   large blocks up to 8, 16, 32, 128 KB and over:");
+		for (int k = 0; k < 5; k++) {
+			at += snprintf(line + at, sizeof line - (size_t)at, " %lu of %lu KB (%lu KB lost)", (unsigned long)n[k], (unsigned long)(kb[k] / 64u), (unsigned long)(lost[k] / 64u));
+		}
+		say(line);
+	}
+	uint32_t empty = 0;
+	for (int k = 0; k < classCount; k++) {
+		empty += pagesEmpty[k];
+		if (many[k] > 8) {
+			snprintf(line, sizeof line, "   slots of %lu: %lu chunks (%lu young), live %lu KB, free %lu KB, under a quarter full %lu, pages of 4 KB with nothing live %lu",
+				(unsigned long)classSize[k], (unsigned long)many[k], (unsigned long)young[k], (unsigned long)(liveKB[k] / 1024), (unsigned long)(roomKB[k] / 1024), (unsigned long)sparse[k], (unsigned long)pagesEmpty[k]);
+			say(line);
+		}
+	}
+	snprintf(line, sizeof line, "   pool: %lu chunks (%lu unswept); full to 0-25 %%: %lu, 25-50: %lu, 50-75: %lu, 75-100: %lu, all: %lu; %lu KB in pages with nothing live", (unsigned long)chunkCount, (unsigned long)unswept,
+		(unsigned long)full[0], (unsigned long)full[1], (unsigned long)full[2], (unsigned long)full[3], (unsigned long)full[4], (unsigned long)empty * 4);
+	say(line);
+#else
+	(void)say;
+#endif
+}
+
 void as3_gc_memory_text(char *out, size_t n)
 {
 	size_t bigBytes = 0, deadBytes = 0;
@@ -5891,7 +5762,7 @@ void as3_gc_memory_text(char *out, size_t n)
 		(size_t)finalMade * sizeof(FinalEntry) + (size_t)weakCount * sizeof(GcHeader *) + (size_t)freshCap * sizeof *fresh +
 		(size_t)pageCount * sizeof *pageFirst;
 #ifdef GC_POOL
-	size_t superBytes = 0, freeChunks = 0;
+	size_t superBytes = as3_gc_paged_alloc != NULL ? (size_t)chunkCount * CHUNK_BYTES : 0, freeChunks = 0;
 	uint32_t unswept = 0;
 	for (uint32_t i = 0; i < superCount; i++) {
 		superBytes += SUPER_SIZE(supers[i]);

@@ -3045,7 +3045,7 @@ def cmd_build(_a):
     watch = ["-Wl,--wrap=%s" % f for f in ("linearAlloc", "linearMemAlign", "linearFree")] if any(f.startswith("-DPORT_LINEAR_CHECK") for f in flags) else []
     if "-DPORT_GPU_COST" in flags:  # what each frame would cost the console's GPU (platform/common/gpu_cost.h)
         watch += ["-Wl,--wrap=%s" % f for f in ("C3D_DrawElements", "C3D_TexBind", "C3D_FrameBegin", "C3D_FrameEnd")]
-    run([cc, *arch, "-specs=3dsx.specs", *watch, "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps", "-Wl,--wrap=C3D_UpdateUniforms", "-Wl,--wrap=malloc", "-Wl,--wrap=_calloc_r", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
+    run([cc, *arch, "-specs=3dsx.specs", *watch, "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps", "-Wl,--wrap=C3D_UpdateUniforms", "-Wl,--wrap=malloc", "-Wl,--wrap=_calloc_r", "-Wl,--wrap=_realloc_r", "-Wl,--wrap=_free_r", "-Wl,--wrap=__libctru_exit", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
          "-lcitro2d", "-lcitro3d", "-lctru", "-lm", "-o", elf])
     from scanned_globals import scanned
     nm = subprocess.run([str(cc).replace("gcc", "nm"), "-S", str(elf)], capture_output=True, text=True, errors="replace").stdout
