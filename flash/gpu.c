@@ -3974,6 +3974,26 @@ static bool offsets_on_gpu(const ColorTransform *ct, int blend)
 
 bool Gpu_offsetsDrawn(const ColorTransform *ct, const char *blend) { return offsets_on_gpu(ct, Gpu_blendOf(blend)); }
 
+/* WHERE AN UPRIGHT PICTURE LIES WITHOUT A PIXEL THAT IS EXACTLY BETWEEN TWO TEXELS. At x = 10.5, or at half its size, the middle of
+   every pixel is on the edge of a texel. The PC takes the texel that begins there; the 3DS takes the one or the other, pixel by
+   pixel (gpu.c middle, Canabalt on a New 3DS), and counts the edge of a picture in on its left and out at its top: a sprite at
+   (10.5, 10.5) was a pixel further left than on the PC, and not further up. -> the place that gives the PC's picture on both: a
+   whole pixel for a picture of its own size (flash.c BitmapData_draw rounds so), else 1/16 of a pixel less, the smallest step the
+   3DS knows. Only where all edges are whole eighths of a pixel: there it can move no other edge across a pixel's middle */
+static float off_the_edge(Number scale, Number at, bool ownSize)
+{
+	if (ownSize) {
+		return (float)as3_floor(at + 0.5);
+	}
+	const Number s8 = scale * 8, a8 = at * 8;
+	if (s8 != as3_floor(s8) || a8 != as3_floor(a8) || s8 > 65536 || fabs(a8) > 65536 * 8) {
+		return (float)at;
+	}
+	/* (in eighths: the texels' edges lie at a8 + k * s8, the pixels' middles at 8 * n + 4) */
+	const int32_t s = (int32_t)s8, step = s % 8 == 0 ? 8 : s % 4 == 0 ? 4 : s % 2 == 0 ? 2 : 1;
+	return (float)(((int32_t)a8 - 4) % step == 0 ? at - 1.0 / 16 : at);
+}
+
 static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix *matrix, const ColorTransform *ct,
 	const char *blend, const Rectangle *clipRect, bool smoothing)
 {
@@ -4147,6 +4167,9 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 	c->sx = (float)srcPart.x, c->sy = (float)srcPart.y; /* the clipped part (KS-53), else the whole */
 	c->sw = (float)srcPart.width, c->sh = (float)srcPart.height;
 	c->a = (float)m.a, c->b = (float)m.b, c->c = (float)m.c, c->d = (float)m.d, c->tx = (float)m.tx, c->ty = (float)m.ty;
+	if (!smoothing && m.b == 0 && m.c == 0 && m.a > 0 && m.d > 0) {
+		c->tx = off_the_edge(m.a, m.tx, clipRect == NULL && m.a == 1 && m.d == 1), c->ty = off_the_edge(m.d, m.ty, clipRect == NULL && m.a == 1 && m.d == 1);
+	}
 	if (ct) {
 		c->tint[0] = (float)ct->redMultiplier, c->tint[1] = (float)ct->greenMultiplier;
 		c->tint[2] = (float)ct->blueMultiplier, c->tint[3] = (float)ct->alphaMultiplier;
