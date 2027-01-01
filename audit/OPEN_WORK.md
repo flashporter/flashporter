@@ -25,12 +25,20 @@ Kural: oyunların kendi kodu (çevrilen Flixel dahil) değiştirilmez; düzeltme
 | Hack Slash Crawl'da kare işi ~29 ms | Azahar, 64 MB: dövüşte ~18 ms oyun + ~11 ms ekran kartı, hız %84; bölüm başında 400–440. kareler ~290 ms. |
 | Tuvale yazarken bütün tuval okunup yükleniyor | `canvas_write`: yalnız değişen kutu yetmeli; ~9 ms [tahmin]. |
 | Lume'da bulmaca ilk açılırken duraksama | 0,75–0,9 s, neredeyse hepsi 40–70 resim dosyasının açılması; anahtar bulmacası 1,8 s, 1,2 s'si işlemcide maskeli ve süzgeçli resim (Azahar, 64 MB). |
-| Big Pixel Racing başlığı ~6,5 fps | Azahar, 64 MB; yarış 24,5–27 fps. |
+| Big Pixel Racing başlığı ~6,5 fps, rakipli yarış 18–20 fps | Azahar, 64 MB; boş yolda 27 fps. Rakiplerle betik ~17 ms, ekran kartı ~17 ms; yarışın ilk saniyelerinde bellek yetmediği için bazı resimler çizilmiyor. |
 | Snailiad kare 4369 | 607 ms, oyunun kendi kodunda [eski]. |
 | Toplayıcının işaretlemesi sürerken düşen kareler | Snailiad ortalama 57, o sırada 46–51 fps [eski]. Nedeni ayrılmadı: bariyer mi, adım mı. |
 | Fear Less! tek kare 130 ms | Azahar'da 600–659. kareler, PC'de 1,33 ms [eski]. Kaynağı bulunmadı. |
 | Away3D Sponza ve AWD animasyonu: `enterFrame` 25–27 ms | Stage3D ajanının ölçümü; yük betikte ve sahne grafiğinde, ekran kartında değil. İşlev düzeyinde profil çıkarılmadı. |
-| Yükleme kareleri | Anodyne 2,5 s, LevelUp bölüm başı 3,5 s, Snailiad kayıt 3,6 s [eski]. |
+| Away3D, 64 MB'ta (Azahar) belleği yetmeyen demolar: Globe, Onkba AWD, Monster Head, Perelith Knight, Realtime EnvMap açılışta; Sponza ~180., Polar Bear ~120. karede | 30–31 Aralık 2026 uzun kayıtları. Gerçek New 3DS'te (Dev Loop, ~80 MB boş) yalnız Onkba düştü (~240. kare) |
+| Away3D, gerçek New 3DS'te yavaş olanlar: Perelith Knight %18, Monster Head %28, Realtime EnvMap %39, Sponza %45, Shallow Water %48, Planar Reflections %52 (Azahar'da %100), Mouse Interaction %72 | Aynı kayıtlar; Mouse Interaction'ın son karesi konsolda ve Azahar'da siyah: kamera mı döndü, resim mi yok, bakılmadı |
+| Oyuncuyu her karede dinleyen oyunlar kuyruktan yararlanmaz | Kuyruk yalnız filmde ve programın hiçbir girişi fark edemeyeceği karelerde açılır. Ara sahne bile dinleyici bıraktıysa kapalı kalır; `FLASH_HEARS=1` (PC) hangi dinleyicinin tuttuğunu yazar. |
+| Kuyruğun paketi boyanmış sahnede büyük | Kare başına ~250 KB, 10 MB'a ~30–40 kare. Yön: bir önceki resme bakan kodlayıcı; aynı karelerde boyut ve süre ölçülmeli. |
+| Önceden okunan büyük resme tek parça yer yok | İşçi 200–350 KB bulamayınca (`unpack: no_room`) resim sıkışık kalır, gösterilirken oyunun iş parçacığında açılır (14–27 ms). Yarı boy kopyası olan resimde görülmüyor. Yön: işçiye ayrılmış yer |
+| İç parlama ve iç gölge, çerçevesini tam dolduran nesnenin kenarında yok | GPU yolunda süzgeç katmanı tam nesne kadar; dışarıda boş piksel olmadığı için kenar parlamıyor (`GlowFilter.padX`: iç süzgeçte 0). Düz dikdörtgenle görüldü (`@glow_shown`, tür 3), Flash ile karşılaştırılmadı |
+| Sahne kurulumu, oyunun kendi kodu | Dosya payı gitti (`flash/foresee.h`), kalan kod: LevelUp 1016 ~1,8 s, Anodyne 11 ~630 ms (174 ses nesnesi, 4,5 MB), Snailiad 163/713 300–390 ms (Azahar, %100 hız). Yön: PC örnekleyicisiyle hangi işlevler |
+| SM63 410: 124 dosya hâlâ sahnede okunuyor, 193 ms | 3 MB boş bellek; önceden okunana yer kalmıyor [ölçüldü, Azahar] |
+| Bitey ve Waterlollies: PC ile konsol resmi bir piksel kayık | Bütün resim kayık: Bitey'de (1,1), Waterlollies'te yalnız yatay [ölçüldü, Azahar]. Kuyrukla ve kuyruksuz aynı. Nedeni bilinmiyor. |
 | citro3d'nin hedef değişiminde önbellek boşaltması | Snailiad profilinde ~%7 [eski]; kaynağı olmadan değiştirilmez. |
 
 Oyunların kendi maliyeti (değiştirilmez, genel hızlanma düşürür): Snailiad karede 20 çarpışma ağacı kurar; Kingdom karede
@@ -96,6 +104,8 @@ Hepsi [çalıştırıldı], ayrıca işaretli olanlar dışında. Bugünkü oyun
 ## 5. Yazıldı, gerçek 3DS'te ya da kendi hata durumunda denenmedi
 
 - HOME menüsü ve uyku sırasında ses; ses akışı tamponu hataları.
+- Biten karelerin kuyruğu (`framelead.h`): gerçek New ve Old 3DS'te hiç çalıştırılmadı. Bakılacaklar: filmin hızı, sesle resmin birlikteliği (kulakla),
+  HOME menüsü ve uykudan dönüş, 3D açıkken üç takımla hız. Old 3DS'te gösteren iş parçacığı oyunla aynı çekirdektedir, paketleme oyunun süresinden gider.
 - İki oyun karesi arasına düşen tuş basışları; tuş eşlemesi değişirken bırakılan tuş.
 - Doku ayrılamayınca ne olduğu; 3D'de sağ gözün güncel kareyi görmesi.
 - Nursery'nin (genç nesne alanı) New ve Old 3DS'teki hızı; Old 3DS için daha küçüğü.

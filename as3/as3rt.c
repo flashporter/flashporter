@@ -4748,6 +4748,7 @@ static bool read_part(const char *path, uint32_t at, As3Bytes *into, uint32_t of
 }
 
 static void save_known(const char *path); /* below */
+uint32_t NativeFile_opened;
 uint64_t NativeFile_frameUs;
 uint32_t NativeFile_frameOps;
 static uint64_t save_clock(void)
@@ -4761,6 +4762,99 @@ static void save_timed(uint64_t since)
 	}
 	NativeFile_frameOps++;
 }
+/* WHAT THE SAVES SAY, IN MEMORY. No other program writes them while this one runs, so a save that was written or read once is known: reading it again
+   waits for no write in the background and opens no file (@save_memory). The game's thread alone touches this. text: it was written or read as a text (a read as bytes
+   may have what no text has); there false: the file does not exist. Large ones are not kept */
+#define KEPT_SAVES 96
+#define KEPT_LARGEST (128 * 1024)
+#define KEPT_BYTES (512 * 1024)
+static struct {
+	char *path;
+	char *data; /* malloc; NULL with there: it exists, its content is not known */
+	size_t size;
+	bool there, text;
+} keptSaves[KEPT_SAVES];
+static int keptCount;
+static size_t keptBytes;
+static bool keptAll; /* every save there was at the start is listed (NativeFile_scan) */
+
+static bool same_file(const char *a, const char *b) /* (the card's file system does not tell large letters from small ones) */
+{
+	while (*a != 0 && tolower((unsigned char)*a) == tolower((unsigned char)*b)) {
+		a++, b++;
+	}
+	return *a == *b;
+}
+
+static int kept_at(const char *path)
+{
+	for (int i = 0; i < keptCount; i++) {
+		if (strcmp(keptSaves[i].path, path) == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/* data NULL: there or not, no more is known */
+static void kept_put(const char *path, const char *data, size_t size, bool there, bool text)
+{
+	AS3_SKIP_ROOT_ONCE(keptSaves); /* (all of it from malloc) */
+	int i = kept_at(path);
+	if (i < 0) {
+		if (keptCount == KEPT_SAVES) {
+			keptAll = keptAll && !there; /* (one that is there is not listed: the others can not be told from it) */
+			return;
+		}
+		const size_t n = strlen(path) + 1;
+		char *own = malloc(n);
+		if (own == NULL) {
+			keptAll = false;
+			return;
+		}
+		memcpy(own, path, n);
+		i = keptCount++;
+		keptSaves[i].path = own, keptSaves[i].data = NULL, keptSaves[i].size = 0;
+	}
+	keptBytes -= keptSaves[i].size;
+	free(keptSaves[i].data);
+	keptSaves[i].data = NULL, keptSaves[i].size = 0, keptSaves[i].there = there, keptSaves[i].text = text;
+	if (data != NULL && size <= KEPT_LARGEST && keptBytes + size <= KEPT_BYTES && (keptSaves[i].data = malloc(size + 1)) != NULL) {
+		memcpy(keptSaves[i].data, data, size);
+		keptSaves[i].data[size] = 0;
+		keptSaves[i].size = size, keptBytes += size;
+	}
+}
+
+static bool save_failed(const char *path);
+/* what is known of a file: -1 nothing, 0 it is not there, 1 *data is what it says */
+static int kept_look(const char *path, bool asText, const char **data, size_t *size)
+{
+	const int i = kept_at(path);
+	if (i >= 0) {
+		if (save_failed(path)) {
+			return -1; /* (the card has what it had before that write) */
+		}
+		if (!keptSaves[i].there) {
+			return 0;
+		}
+		if (keptSaves[i].data == NULL || (asText && !keptSaves[i].text)) {
+			return -1;
+		}
+		*data = keptSaves[i].data, *size = keptSaves[i].size;
+		return 1;
+	}
+	if (!keptAll) {
+		return -1;
+	}
+	for (int k = 0; k < keptCount; k++) {
+		if (keptSaves[k].there && same_file(keptSaves[k].path, path)) {
+			return -1;
+		}
+	}
+	return 0;
+}
+
 static const char *data_read_file(const char *name, bool legacy);
 static const char *data_read(const char *name, bool legacy)
 {
@@ -4771,9 +4865,21 @@ static const char *data_read(const char *name, bool legacy)
 }
 static const char *data_read_file(const char *name, bool legacy)
 {
-	NativeFile_settle();
 	char path[600];
 	data_path(path, sizeof path, name, legacy);
+	const char *data = NULL;
+	size_t size = 0;
+	const int known = kept_look(path, true, &data, &size);
+	if (known == 0) {
+		return NULL;
+	}
+	if (known > 0) {
+		char *copy = as3_alloc_atomic(size + 1);
+		memcpy(copy, data, size + 1);
+		return copy;
+	}
+	NativeFile_settle();
+	NativeFile_opened++;
 	const char *text = read_whole(path);
 	if (text == NULL) {
 		/* a write stopped between its two renames (power off): the previous file is <name>.sol.old */
@@ -4783,6 +4889,7 @@ static const char *data_read_file(const char *name, bool legacy)
 	} else if (!legacy) {
 		save_known(path);
 	}
+	kept_put(path, text, text != NULL ? strlen(text) : 0, text != NULL, true);
 	return text;
 }
 
@@ -4799,12 +4906,36 @@ const char *NativeFile_readData(const char *name)
 	return data_read(name, false);
 }
 
+/* the saves there are, looked for once: a name that is not among them needs no look at the card */
+void NativeFile_scan(void)
+{
+	const char *names = NativeFile_dataNames();
+	keptAll = true;
+	while (names != NULL && *names != 0) {
+		const char *end = strchr(names, '\n');
+		const size_t n = end != NULL ? (size_t)(end - names) : strlen(names);
+		char name[400], path[600];
+		if (n < sizeof name) {
+			memcpy(name, names, n);
+			name[n] = 0;
+			data_path(path, sizeof path, name, false);
+			if (kept_at(path) < 0) {
+				kept_put(path, NULL, 0, true, false);
+			}
+		} else {
+			keptAll = false;
+		}
+		names = end != NULL ? end + 1 : NULL;
+	}
+}
+
 /* a file of the data folder, open to be read (the previous one when a write was stopped, as data_read_file) */
 static FILE *data_open(const char *name)
 {
 	NativeFile_settle();
 	char path[600], old[620];
 	data_path(path, sizeof path, name, false);
+	NativeFile_opened++;
 	FILE *f = open_file(path);
 	if (f == NULL) {
 		snprintf(old, sizeof old, "%s.old", path);
@@ -4816,13 +4947,33 @@ static FILE *data_open(const char *name)
 As3Bytes *NativeFile_readDataBytes(const char *name)
 {
 	uint64_t t0 = save_clock();
-	As3Bytes *b = file_bytes(data_open(name));
+	char path[600];
+	data_path(path, sizeof path, name, false);
+	const char *data = NULL;
+	size_t size = 0;
+	const int known = kept_look(path, false, &data, &size);
+	As3Bytes *b = NULL;
+	if (known > 0) {
+		b = As3Bytes_new();
+		As3Bytes_set_length(b, (uint32_t)size);
+		As3Bytes_copyIn(b, 0, data, (uint32_t)size);
+	} else if (known < 0) {
+		b = file_bytes(data_open(name));
+	}
 	save_timed(t0);
 	return b;
 }
 
 int32_t NativeFile_dataSize(const char *name)
 {
+	char path[600];
+	data_path(path, sizeof path, name, false);
+	const char *data = NULL;
+	size_t size = 0;
+	const int known = kept_look(path, false, &data, &size);
+	if (known >= 0) {
+		return known == 0 ? -1 : (int32_t)size;
+	}
 	FILE *f = data_open(name);
 	if (f == NULL) {
 		return -1;
@@ -5003,7 +5154,19 @@ bool NativeFile_unsaved(void)
 	return saveBusy;
 }
 
+/* did the last write of this file in the background fail? */
+static bool save_failed(const char *path)
+{
+	for (int i = 0; i < saveCount; i++) {
+		if (strcmp(saves[i].path, path) == 0) {
+			return saves[i].failed;
+		}
+	}
+	return false;
+}
+
 static bool write_data(const char *name, const char *text, size_t size);
+static bool writeRaw; /* what is written are bytes, perhaps no text */
 bool NativeFile_writeData(const char *name, const char *text)
 {
 	uint64_t t0 = save_clock();
@@ -5023,7 +5186,9 @@ bool NativeFile_writeDataBytes(const char *name, As3Bytes *bytes)
 		As3Bytes_copyOut(bytes, 0, copy, (uint32_t)n);
 	}
 	uint64_t t0 = save_clock();
+	writeRaw = true;
 	bool ok = write_data(name, copy, n);
+	writeRaw = false;
 	save_timed(t0);
 	free(copy);
 	return ok;
@@ -5054,6 +5219,7 @@ static bool write_data(const char *name, const char *text, size_t size)
 			save_guard(0, false);
 			free(before);
 			NativeFile_wake();
+			kept_put(path, text, size, true, memchr(text, 0, size) == NULL && !writeRaw);
 			return true;
 		}
 	}
@@ -5061,6 +5227,9 @@ static bool write_data(const char *name, const char *text, size_t size)
 	save_guard(1, true);
 	bool ok = write_file(path, text, size);
 	save_guard(1, false);
+	if (ok) {
+		kept_put(path, text, size, true, memchr(text, 0, size) == NULL && !writeRaw);
+	}
 	if (at < saveCount) {
 		saves[at].failed = !ok;
 	} else if (ok && NativeFile_wake != NULL && saveCount < SAVES) {
@@ -5082,7 +5251,9 @@ bool NativeFile_deleteData(const char *name)
 	char old[620];
 	snprintf(old, sizeof old, "%s.old", path);
 	bool hadOld = remove(old) == 0; /* else readData would bring it back */
-	return remove(path) == 0 || hadOld;
+	const bool gone = remove(path) == 0;
+	kept_put(path, NULL, 0, false, false);
+	return gone || hadOld;
 }
 
 /* SharedObject's text form of a ByteArray: its bytes as lower-case hex digits, at once. The AS3 loop made a

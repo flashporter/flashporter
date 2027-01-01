@@ -1167,6 +1167,49 @@ static int check_smooth_same(int argc, char **argv)
 	return 0;
 }
 
+/* @draw_turned_plain: a turned draw without smoothing against the same formula worked out here for every pixel, of small things in
+   large empty pictures (Naya's Quest turns 1,536 letters, each in a picture of 16 times its size: 3.1 s of its start, Azahar,
+   2026-12-30); and how many pixels were looked at */
+static int check_draw_turned_plain(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData_turnedLooked = 0;
+	uint32_t shown = 0, all = 0, seed = 7;
+	for (int k = 0; k < 120; k++) {
+		BitmapData *s = BitmapData_new(64 + k % 5, 60, k % 10 != 9, 0), *d = BitmapData_new(70, 66, k % 4 != 3, k % 4 == 3 ? 0xFF305070u : 0);
+		const int w = k % 6 == 0 ? 1 : 9 + k % 4, h = k % 6 == 0 ? 1 : 14, x0 = k % 6 == 0 ? 0 : k * 7 % 50, y0 = k % 6 == 0 ? 0 : k * 11 % 44;
+		for (int i = 0; i < w * h && k % 12 != 7; i++) { /* k % 6 == 0: the one pixel at the origin; 7: nothing at all */
+			seed = seed * 1103515245u + 12345u;
+			BitmapData_setPixel32(s, x0 + i % w, y0 + i / w, i % 5 == 1 ? 0 : i % 5 == 2 ? (seed & 0xFFFFFFu) | 0x90000000u : seed | 0xFF000000u);
+		}
+		const Number turn = 0.3 + k * 0.41, size = k % 3 == 0 ? 1 : 0.6 + k % 7 * 0.23;
+		Matrix m = {cos(turn) * size, sin(turn) * size, -sin(turn) * size, cos(turn) * size * (k % 5 == 4 ? -1 : 1), k % 9 + 12.3, k % 7 + 9.7}, inv = m;
+		Matrix_invert(&inv);
+		Rectangle clipTo = Rectangle_new(9, 7, 45, 41);
+		BitmapData_draw(d, s, &m, NULL, NULL, k % 8 == 5 ? &clipTo : NULL, false);
+		all += (uint32_t)(d->width * d->height);
+		for (int y = 0; y < d->height; y++) {
+			for (int x = 0; x < d->width; x++) {
+				const Number px = x + 0.5 - m.tx, py = y + 0.5 - m.ty;
+				const int32_t sx = (int32_t)floor(inv.a * px + inv.c * py), sy = (int32_t)floor(inv.b * px + inv.d * py);
+				const bool in = sx >= 0 && sy >= 0 && sx < s->width && sy < s->height && (k % 8 != 5 || (x >= 9 && x < 54 && y >= 7 && y < 48));
+				const uint32_t p = in ? BitmapData_getPixel32(s, sx, sy) : 0, got = BitmapData_getPixel32(d, x, y);
+				if (p >> 24 == 0 ? got != (d->transparent ? 0 : 0xFF305070u) : (d->transparent || p >> 24 == 255) && got != p) {
+					printf("draw %d, pixel %d %d: %08x, not %08x\n", k, x, y, (unsigned)got, (unsigned)p);
+					return 1;
+				}
+				shown += p >> 24 != 0;
+			}
+		}
+	}
+	printf("%u of %u pixels show something, %u looked at\n", (unsigned)shown, (unsigned)all, (unsigned)BitmapData_turnedLooked);
+	if (shown < 5000 || BitmapData_turnedLooked > all / 4) {
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
+
 /* @draw_same: flash/flash.c BitmapData_draw on the CPU */
 static int check_draw_same(int argc, char **argv)
 {
@@ -1531,6 +1574,99 @@ static int check_colour_bounds(int argc, char **argv)
 		}
 	}
 	if (bad != 0 || some < 300) { printf("%d boxes wrong, %d looked for\n", bad, some); return 1; }
+	printf("ok\n");
+	return 0;
+}
+
+/* @ink_bounds: a canvas on the GPU that is painted, asked where it has something, and cleared there (a particle effect): the answer
+   is Flash's or a pixel larger on a side, the picture is the same, and the canvas is read back only when the answer is not certain
+   (Waterlollies: 23 of the 53 ms of a frame, Azahar, 2026-12-31) */
+static int check_ink_bounds(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	static BitmapData *canvas[2], *screen[2], *fly[2], *fade[1];
+	as3_gc_add_root(canvas, sizeof canvas), as3_gc_add_root(screen, sizeof screen), as3_gc_add_root(fly, sizeof fly), as3_gc_add_root(fade, sizeof fade);
+	fly[0] = BitmapData_new(12, 9, true, 0), fly[1] = BitmapData_new(30, 30, true, 0), fade[0] = BitmapData_new(200, 120, true, 0x80000000u);
+	for (int i = 0; i < 20; i++) {
+		BitmapData_setPixel32(fly[0], 3 + i % 5, 2 + i / 5, 0xFF3060C0u + (uint32_t)i);
+		BitmapData_setPixel32(fly[1], i + 5, 29 - i, 0xFFC06030u);
+	}
+	for (int k = 0; k < 2; k++) {
+		canvas[k] = BitmapData_new(200, 120, true, 0), screen[k] = BitmapData_new(200, 120, false, 0xFF102030u);
+		BitmapData_pixelsNow(screen[k]);
+	}
+	uint32_t seed = 77, sureReads = 0;
+	int sure = 0, wide = 0;
+	for (int f = 0; f < 400; f++) {
+		const int kind = f < 60 ? 0 : f % 40; /* mostly particles; now and then something else */
+		const uint32_t before = seed, played = Gpu_playedNow;
+		Rectangle box[2];
+		uint32_t reads = 0;
+		for (int k = 0; k < 2; k++) { /* 0: on the CPU, 1: on the GPU */
+			BitmapData *c = canvas[k];
+			seed = before;
+			Gpu_autoSurfaces = k == 1;
+			if (k == 1) {
+				Gpu_beginFrame(screen[1]);
+			}
+			Gpu_recording = k == 1;
+			const int flies = f % 17 == 0 ? 0 : 1 + f % 9;
+			for (int i = 0; i < flies; i++) {
+				seed = seed * 1103515245u + 12345u;
+				Matrix m = {1, 0, 0, 1, (Number)(seed >> 8 & 255) - 20 + (seed >> 16 & 3) * 0.25 + 0.1, (Number)(seed >> 20 & 127) - 8};
+				if (kind == 7) {
+					m.b = 0.5, m.c = -0.5;
+				}
+				BitmapData_draw(c, fly[i % 2], &m, NULL, kind == 9 ? "add" : NULL, NULL, false);
+			}
+			if (kind == 11) {
+				BitmapData_fillRect(c, Rectangle_new(40, 30, 90, 60), 0); /* a part of it only */
+			} else if (kind == 13) {
+				BitmapData_setPixel32(c, 150, 100, 0xFFFFFFFFu);
+			} else if (kind == 15) {
+				BitmapData_draw(c, fade[0], NULL, NULL, "erase", NULL, false);
+			} else if (kind == 17) {
+				BitmapData_fillRect(c, Rectangle_new(190, 3, 6, 4), 0xFF00FF00u);
+			}
+			BitmapData_draw(screen[k], c, NULL, NULL, NULL, NULL, false);
+			const uint32_t at = Gpu_playedNow;
+			box[k] = BitmapData_getColorBoundsRect(c, 0xFF000000u, 0, false);
+			reads = k == 1 ? Gpu_playedNow - at : 0;
+			BitmapData_fillRect(c, box[k], 0);
+			if (kind == 21) {
+				box[k] = BitmapData_getColorBoundsRect(c, 0xFF000000u, 0, false); /* asked twice: nothing is left */
+			}
+			Gpu_recording = false;
+			if (k == 1) {
+				Gpu_playSoftwareView(&Gpu_list, screen[1], NULL, false, true);
+			}
+		}
+		(void)played;
+		const Rectangle a = box[0], b = box[1];
+		const bool same = a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+		if (!same && (a.width == 0 || b.x > a.x || b.y > a.y || b.x < a.x - 1 || b.y < a.y - 1 || b.x + b.width < a.x + a.width || b.y + b.height < a.y + a.height ||
+			b.x + b.width > a.x + a.width + 1 || b.y + b.height > a.y + a.height + 1)) {
+			printf("frame %d (%d): %g,%g %gx%g on the CPU, %g,%g %gx%g on the GPU\n", f, kind, a.x, a.y, a.width, a.height, b.x, b.y, b.width, b.height);
+			return 1;
+		}
+		wide += !same;
+		for (int i = 0; i < 200 * 120; i++) {
+			if (screen[0]->pixels[i] != screen[1]->pixels[i]) {
+				printf("frame %d (%d): pixel %d,%d is %08X, not %08X\n", f, kind, i % 200, i / 200, (unsigned)screen[1]->pixels[i], (unsigned)screen[0]->pixels[i]);
+				return 2;
+			}
+		}
+		if (f > 20 && kind != 7 && kind != 11 && kind != 13 && kind != 15 && kind != 14 && kind != 12 && kind != 16 && kind != 8) {
+			sure++, sureReads += reads;
+		}
+	}
+	printf("%d frames that are certain, %u read back, %d boxes a pixel larger, %u answers\n", sure, (unsigned)sureReads, wide, (unsigned)Gpu_inkAnswers);
+	if (!canvas[1]->gpuSurface || sure < 250 || sureReads > 5) {
+		return 3;
+	}
 	printf("ok\n");
 	return 0;
 }
@@ -2135,7 +2271,7 @@ static int check_pack_urgent(int argc, char **argv)
 				return 1;
 			}
 	as3_gc_collect();
-	static uint32_t part[70 * 50];
+	static AS3_PLAIN uint32_t part[70 * 50];
 	PackedPixels from = Packed_open(urgentPicture[4]->packed, URGENT_W);
 	if (Packed_onePalette(&from)) { /* (the console's textures: gpu.c) */
 		printf("a picture of squares passes for one with a palette\n");
@@ -3496,6 +3632,72 @@ static int check_sheet_format(int argc, char **argv)
 			if (BitmapData_getPixel32(canvas, x, y) != BitmapData_getPixel32(same, x, y)) {
 				printf("wrong at %d,%d\n", (int)x, (int)y);
 				return 1;
+			}
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* @sheet_clone (2026-12-30): a clone of a large packed picture looks at that one's block. Drawn into when there is no room for its pixels it
+   is written in parts as a packed picture is (@sheet_format), and the picture it was made of stays as it was. Big Pixel Racing clones its
+   city of 2880x2321 and copies the start line onto it: 26 MB asked in one piece, the end at the second race (Azahar, 64 MB). Of few
+   colours (a byte a pixel) and of fine squares */
+static int check_sheet_clone(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	as3_gc_enabled = true;
+	BitmapData_packing = BitmapData_lazyPixels = true;
+	BitmapData *figure = BitmapData_new(40, 30, true, 0);
+	BitmapData_fillRect(figure, Rectangle_new(5, 5, 20, 20), 0xFF336699u);
+	for (int fine = 0; fine < 2; fine++) {
+		BitmapData *city = BitmapData_new(1200, 900, false, 0xFFFFFFFFu);
+		uint32_t *px = BitmapData_pixelsNow(city);
+		for (int32_t k = 0; k < 1200 * 900; k++) {
+			px[k] = 0xFF000000u | (uint32_t)((k * 7 + k / 1200 * 13) % 200) * 0x010203u;
+		}
+		city->solid = false;
+		BITMAP_WRITTEN(city);
+		for (int i = 0; i < 100000 && city->packed == NULL; i++) {
+			BitmapData_packIdle();
+		}
+		if (city->packed == NULL || (city->packed[0] & PACKED_FINE) != 0) {
+			printf("not packed by its colours\n");
+			return 1;
+		}
+		if (fine) { /* (drawn into itself, without room: @sheet_format) */
+			as3_gc_failOver = 1000000;
+			BitmapData_copyPixels(city, figure, Rectangle_new(0, 0, 40, 30), Point_new(700, 100), true);
+			as3_gc_failOver = 0;
+			if (city->packed == NULL || (city->packed[0] & PACKED_FINE) == 0) {
+				printf("no fine squares\n");
+				return 1;
+			}
+		}
+		BitmapData *copy = BitmapData_clone(city);
+		if (copy->viewPixels != city->packed) {
+			printf("the clone does not look at the packed block\n");
+			return 1;
+		}
+		as3_gc_failOver = 1000000;
+		BitmapData_copyPixels(copy, figure, Rectangle_new(0, 0, 40, 30), Point_new(333, 444), true);
+		as3_gc_failOver = 0;
+		if (copy->pixels != NULL || copy->packed == NULL || copy->viewPixels != NULL) {
+			printf("fine %d: not written in parts\n", fine);
+			return 1;
+		}
+		for (int32_t y = 0; y < 900; y++) {
+			for (int32_t x = 0; x < 1200; x++) {
+				const int32_t k = y * 1200 + x;
+				const uint32_t was = fine && x >= 705 && x < 725 && y >= 105 && y < 125 ? 0xFF336699u :
+					0xFF000000u | (uint32_t)((k * 7 + k / 1200 * 13) % 200) * 0x010203u;
+				const bool drawn = x >= 338 && x < 358 && y >= 449 && y < 469;
+				if (BitmapData_getPixel32(city, x, y) != was || BitmapData_getPixel32(copy, x, y) != (drawn ? 0xFF336699u : was)) {
+					printf("fine %d: wrong at %d,%d\n", fine, (int)x, (int)y);
+					return 1;
+				}
 			}
 		}
 	}

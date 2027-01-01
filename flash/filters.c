@@ -2012,6 +2012,56 @@ static inline uint32_t gradient_pixel(uint32_t s, uint32_t g, int32_t place, boo
 	return (al << 24) | (r << 16) | (gr << 8) | b;
 }
 
+typedef struct {
+	BitmapData *target;
+	const BitmapData *source;
+	const uint8_t *plane;
+	const uint32_t *at; /* 511 colours */
+	int32_t sx0, sy0, dx0, dy0, width, height, ox, oy, place;
+	bool bevel, knockout;
+} GradientBlend;
+
+static void gradient_blend_rows(void *ctx, int32_t from, int32_t to)
+{
+	const GradientBlend *job = ctx;
+	BitmapData *target = job->target;
+	const BitmapData *source = job->source;
+	const uint8_t *px = job->plane;
+	const uint32_t *at = job->at;
+	const int32_t sx0 = job->sx0, dx0 = job->dx0, w = job->width, h = job->height, ox = job->ox, oy = job->oy, place = job->place;
+	const bool bevel = job->bevel, knockout = job->knockout, transparent = target->transparent;
+	for (int32_t y = from; y < to; y++) {
+		int32_t ty = job->dy0 + y, sy = job->sy0 + y;
+		if (ty < 0 || ty >= target->height) {
+			continue;
+		}
+		uint32_t *outRow = target->pixels + (size_t)ty * (size_t)target->width;
+		const uint32_t *srcRow = sy >= 0 && sy < source->height ? source->pixels + (size_t)sy * (size_t)source->width : NULL;
+		const uint8_t *row = px + (size_t)y * (size_t)w;
+		const uint8_t *ahead = y + oy >= 0 && y + oy < h ? px + (size_t)(y + oy) * (size_t)w : NULL;
+		const uint8_t *behind = y - oy >= 0 && y - oy < h ? px + (size_t)(y - oy) * (size_t)w : NULL;
+		int32_t x1 = w < target->width - dx0 ? w : target->width - dx0;
+		for (int32_t x = dx0 < 0 ? -dx0 : 0; x < x1; x++) {
+			int32_t sx = sx0 + x;
+			uint32_t s = srcRow != NULL && sx >= 0 && sx < source->width ? srcRow[sx] : 0;
+			uint32_t res;
+			if (place == 0 && s >> 24 == 0) {
+				res = knockout ? 0 : s; /* (inside the object only) */
+			} else {
+				int32_t d;
+				if (bevel) {
+					int32_t xa = x + ox, xb = x - ox;
+					d = (ahead != NULL && xa >= 0 && xa < w ? ahead[xa] : 0) - (behind != NULL && xb >= 0 && xb < w ? behind[xb] : 0);
+				} else {
+					d = row[x];
+				}
+				res = gradient_pixel(s, at[d + 255], place, knockout);
+			}
+			outRow[dx0 + x] = transparent ? res : res | 0xFF000000u;
+		}
+	}
+}
+
 void FilterNative_gradient(BitmapData *target, const BitmapData *source, Rectangle sourceRect, Point destPoint,
 	As3List *colors, As3List *alphas, As3List *ratios, Number blurX, Number blurY, Number strength, int32_t quality,
 	Number dx, Number dy, bool bevel, int32_t place, bool knockout)
@@ -2051,29 +2101,14 @@ void FilterNative_gradient(BitmapData *target, const BitmapData *source, Rectang
 	}
 	ShadowPlane plane;
 	uint8_t *px = shadow_plane(&plane, source, sx0, sy0, w, h, bevel ? 0 : ox, bevel ? 0 : oy, false, blur_box(blurX), blur_box(blurY), passes);
-	for (int32_t y = 0; px != NULL && y < h; y++) {
-		int32_t ty = dy0 + y, sy = sy0 + y;
-		if (ty < 0 || ty >= target->height) {
-			continue;
-		}
-		uint32_t *outRow = target->pixels + (size_t)ty * (size_t)target->width;
-		const uint32_t *srcRow = sy >= 0 && sy < source->height ? source->pixels + (size_t)sy * (size_t)source->width : NULL;
-		const uint8_t *row = px + (size_t)y * (size_t)w;
-		const uint8_t *ahead = y + oy >= 0 && y + oy < h ? px + (size_t)(y + oy) * (size_t)w : NULL;
-		const uint8_t *behind = y - oy >= 0 && y - oy < h ? px + (size_t)(y - oy) * (size_t)w : NULL;
-		int32_t x1 = w < target->width - dx0 ? w : target->width - dx0;
-		for (int32_t x = dx0 < 0 ? -dx0 : 0; x < x1; x++) {
-			int32_t d;
-			if (bevel) {
-				int32_t xa = x + ox, xb = x - ox;
-				d = (ahead != NULL && xa >= 0 && xa < w ? ahead[xa] : 0) - (behind != NULL && xb >= 0 && xb < w ? behind[xb] : 0);
-			} else {
-				d = row[x];
-			}
-			int32_t sx = sx0 + x;
-			uint32_t s = srcRow != NULL && sx >= 0 && sx < source->width ? srcRow[sx] : 0;
-			uint32_t res = gradient_pixel(s, at[d + 255], place, knockout);
-			outRow[dx0 + x] = target->transparent ? res : res | 0xFF000000u;
+	if (px != NULL) {
+		GradientBlend blend = {target, source, px, at, sx0, sy0, dx0, dy0, w, h, ox, oy, place, bevel, knockout};
+		/* (as the shadow's: only in place, or from a copy, no half writes what the other one reads) */
+		if (FlashParallel_split && (cloned || source == target) && (size_t)w * (size_t)h >= 32768 && h > 1) {
+			filt_prepare_recip();
+			FlashParallel_split(gradient_blend_rows, &blend, h);
+		} else {
+			gradient_blend_rows(&blend, 0, h);
 		}
 	}
 	shadow_plane_give(&plane);

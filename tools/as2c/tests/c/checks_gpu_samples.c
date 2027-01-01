@@ -191,12 +191,15 @@ static int check_gfx_offset_draw(int argc, char **argv)
 	for (int i = 0; i < 63; i++) {
 		BitmapData_setPixel32(s, i % 9, i / 9, i % 5 == 0 ? 0 : (uint32_t)(i % 7 == 0 ? 0x80 : 0xFF) << 24 | (uint32_t)(i * 263167) % 0xFFFFFFu);
 	}
-	const struct { ColorTransform ct; const char *blend; bool gpu; } want[8] = {
+	const struct { ColorTransform ct; const char *blend; bool gpu; } want[11] = {
 		{ColorTransform_new(1, 1, 1, 1, 60, 60, 60, 0), NULL, true}, {ColorTransform_new(0.5, 0.6, 0.7, 0.5, 40, -30, 0, 0), NULL, true},
 		{ColorTransform_new(1, 0.2, 1, 1, -90, -20, 0, 0), "add", true}, {ColorTransform_new(1, 1, 1, 1, 60, 0, 0, -40), NULL, false},
 		{ColorTransform_new(1.5, 1, 1, 1, 60, 0, 0, 0), NULL, false}, {ColorTransform_new(1, 1, 1, 1, 60, 0, 0, 0), "overlay", false},
-		{ColorTransform_new(0, 0, 0, 0.8, 1, 1, 1, -100), "multiply", true}, {ColorTransform_new(1, 1, 1, 1, 60, 0, 0, 0), "multiply", true}};
-	for (int f = 0; f < 8; f++) {
+		{ColorTransform_new(0, 0, 0, 0.8, 1, 1, 1, -100), "multiply", true}, {ColorTransform_new(1, 1, 1, 1, 60, 0, 0, 0), "multiply", true},
+		/* a blurred strip in one colour taken away: the green lines of Waterlollies' credits stayed blue (Azahar, 2026-12-31) */
+		{ColorTransform_new(0, 0, 0, 1, 0, 0, 255, 0), "subtract", true}, {ColorTransform_new(0.5, 0.6, 0.7, 0.8, 40, 30, 0, 0), "lighten", true},
+		{ColorTransform_new(1, 0.5, 1, 1, -40, 0, 20, 0), "difference", true}};
+	for (int f = 0; f < 11; f++) {
 		BitmapData *screen = BitmapData_new(32, 32, false, 0xFF335577u), *cpu = BitmapData_new(32, 32, false, 0xFF335577u);
 		Matrix m = Matrix_new();
 		m.a = 1.5, m.b = 0.25, m.c = -0.25, m.d = 1.5, m.tx = 5 + f, m.ty = 4;

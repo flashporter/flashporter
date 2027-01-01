@@ -45,6 +45,15 @@ void aheadClose(FILE *f);
 /* how many files were taken ready and how many were not, and bytes held */
 void aheadStats(int *hits, int *misses, size_t *held);
 
+/* is this the frame for Embed_readAhead (flash.h)? Where the game's thread reads the files, only one with time to spare: the last one
+   took under a third of its time. With a worker always: to ask it and to take what it has unpacked costs next to nothing. The heavy
+   scenes, whose every frame is over that third, got none of their pictures ahead, and the game's thread read each one itself when
+   it was shown, 5 to 9 ms a frame (littleFoot, Azahar, 2026-12-31) */
+static inline bool ReadAhead_now(bool worker, double gameMs, double period)
+{
+	return worker || gameMs * 3 < period;
+}
+
 /* flash.c: a .argb file's bytes, unpacked on the worker's thread (work: as3_inflate_work() bytes of its own) */
 enum UnpackReason { UNPACK_NONE, UNPACK_PLAIN, UNPACK_DONE, UNPACK_INVALID, UNPACK_LIMIT, UNPACK_NO_ROOM, UNPACK_DECODE };
 typedef struct { enum UnpackReason reason; size_t wanted; } EmbedUnpack;

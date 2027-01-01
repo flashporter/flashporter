@@ -20,6 +20,7 @@ nobody caught. That it does exactly what it did when it was recorded is told but
 A play of an older build of the game may go another way than it did: `replay` says from which frame on.
 """
 import argparse
+import os
 import re
 import shutil
 import sys
@@ -114,7 +115,8 @@ def run_pc(folder, frame_limit=None, name="play"):
     script = out / "play.txt"
     script.write_text(text)
     r = port.subprocess.run([str(x) for x in (port.host_exe(True), "--assets", port.ROMFS, "--out", out, "--frames", frames, "--png-every", "0",
-                             "--script", script)], cwd=port.ROOT, capture_output=True, text=True, errors="replace")
+                             "--script", script)], cwd=port.ROOT, capture_output=True, text=True, errors="replace",
+                            env=dict(os.environ, FLASH_FILES_LOG=str(out / "files.log")))  # what it asked for: tools/foresee.py
     same = re.search(r"^replay: (.*)$", r.stdout or "", re.M)
     picture = out / ("frame_%05d_top.png" % (frames - 1))
     return {"crashed": r.returncode != 0, "code": r.returncode, "errors": errors_of(r.stderr or ""), "same": same.group(1) if same else "",

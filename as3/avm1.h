@@ -652,6 +652,9 @@ bool Avm1Movie_pointOn(Any root, Any clip, Number *x, Number *y);
 /* diagnosis: calls `found` for every visible clip that takes the mouse, with its path and its box on the stage */
 void Avm1Movie_buttons(Any root, void (*found)(const char *path, const char *text, Number x, Number y, Number w, Number h));
 bool Avm1Movie_advance(Avm1 *vm, Any movie);
+/* could the player do something now that the movie would notice: a shown button or clip with a mouse or key handler, a listener of Key
+   or Mouse, or Key.isDown was asked since the last question. NULL: no (flash_port.h Flash_hears) */
+const char *Avm1Movie_hears(Avm1 *vm, Any root);
 
 /* the movie, generated (tools/avm1/avm1c.py; avm1_program: tools/as2c/emit_avm1_body.py). Declared here so that the
    generated definitions, which include this header, are checked against what the player reads (flash_port.c). */

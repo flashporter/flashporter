@@ -77,9 +77,44 @@ static bool sheet_busy(BitmapData *bd)
 
 static void sheet_refine(BitmapData *bd);
 
+/* a clone of a packed picture (BitmapData_clone) looks at the whole of that one's block. No room for its pixels: the block is its own from
+   here on, as if it had been packed itself; a block that two hold is never written (@sheet_clone: Big Pixel Racing, 26 MB for a start line
+   on its city) */
+static void sheet_of_view(BitmapData *bd)
+{
+	const BitmapData *of = bd != NULL ? (const BitmapData *)bd->viewOf : NULL;
+	if (of == NULL || bd->viewPixels == NULL || !bd->viewPacked || !as3_gc_enabled || bd->packed != NULL || bd->viewX != 0 || bd->viewY != 0 ||
+		bd->viewStride != bd->width || of->width != bd->width || of->height != bd->height) {
+		return;
+	}
+	uint32_t *block = bd->viewPixels;
+	bd->viewPixels = NULL;
+	const bool could = sheet_could(bd);
+	bd->viewPixels = block;
+	if (!could) {
+		return;
+	}
+	const size_t bytes = (size_t)bd->width * (size_t)bd->height * sizeof(uint32_t);
+	void *room = as3_gc_try(bytes, true);
+	if (room == NULL && as3_gc_sinceLast >= (1u << 20)) {
+		as3_gc_collect();
+		room = as3_gc_try(bytes, true);
+	}
+	if (room != NULL) {
+		as3_gc_drop(room);
+		return;
+	}
+	as3_store_ptr((void **)&bd->packed, block);
+	bd->viewPixels = NULL;
+	bd->viewOf = NULL;
+	bd->viewPacked = false;
+	pack_note(bd);
+}
+
 /* packed some other way (few colours: a byte a pixel) and no room for its pixels: it gets fine squares, to be written in parts (@sheet_format) */
 static void sheet_format(BitmapData *bd)
 {
+	sheet_of_view(bd);
 	if (bd == NULL || bd->packed == NULL || !as3_gc_enabled || sheet_can(bd) || !sheet_could(bd)) {
 		return;
 	}

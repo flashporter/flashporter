@@ -181,6 +181,7 @@ package flash.display
 			var s:Sprite = _drag;
 			if (s == null)
 				return;
+			DisplayObject.pointerRead = true;
 			var p:Point = s._dragPointer();
 			if (p == null)
 				return;

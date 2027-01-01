@@ -2,23 +2,23 @@
 
 **30 December 2026 · Engineering plan for the shared runtime**
 
-**Priority.** Keep scene changes moving at the original Flash rate. Reduce gaps ≥200 ms first, then ≥100 ms. Track 8 ms separately as a long-term draw target. Both films still fail the playback checks. Latest peak gaps were 267 ms in Prowlies and 241 ms in Waterlollies (§5.11).
+**Priority.** Keep scene changes moving at the original Flash rate. Reduce gaps ≥200 ms first, then ≥100 ms. Track 8 ms separately as a long-term draw target. Before the queue of finished frames the longest gaps were 267 ms in Prowlies and 241 ms in Waterlollies (§5.11). With it the whole films had none over 60 ms in Azahar (§5.13). A real console is not measured yet.
 
 ## 1. Current work
 
-**Why stalls remain.** We optimized individual operations before checking whether their results were needed on that frame. A preload can displace a ready page. Packing can consume time before any memory becomes reusable. At Prowlies 9530, removing 18 reopens still left 130 ms of GPU playback. At Waterlollies 7683, filters took 88.8 ms and the frame uploaded 2,068 KB. Whether any filter or upload repeated unchanged work remains open.
+**What ended the stalls of the films.** The engine makes the frames ahead of the screen and shows them from a queue at the film's own pace (§4.12, measured in §5.13). Single operations are no longer the first place to look for a film that stalls. Look at the `made ahead:` line first: did frames wait, how many, and what limited them?
 
-**Start with file reads at Prowlies 7537.** The last run logged 127 ms of file work and 88 ms of GPU playback beside a 267 ms gap. Do not add them. The file counter runs from the end of the previous game call to the end of this one, so it includes reads made by the previous frame's drawing. It also counts decoding, fonts and waits for the worker. GPU playback includes waits for the GPU and the screen. An earlier [capture of 7537](../audit/DENENENLER.md#L399) held 157.7 ms of game time with seven opens in fourteen lookups. Identify which requests actually blocked the frame before changing the queue. Use film names and frames only to reproduce the shared engine behavior.
+**What the queue does not solve.** A game that reads the player on every frame cannot run ahead. Its long frames still need the questions below and §4.1–4.11.
 
 **The two films use different players.** Tests and the trial log show Prowlies in the [AVM1 player](../as3/avm1.c) and Waterlollies in [SwfClip](../tools/as2c/lib/flash/display/SwfClip.as). Confirm it with the `avm1` field of the game parts line, which should be zero in Waterlollies. Both share display objects, filters, the image queue and the renderer. A change in one player cannot move the other film's numbers, so a shared rule needs a case on both paths.
 
 | Order | Decision to check | What would settle it |
 | --- | --- | --- |
-| 1 · Images (B, C) | Was the page never predicted, refused, still loading, evicted or required for the first time? | Follow the same page, scale and version from notice to first draw. Separate worker reads from synchronous opens. Compare 9530 and 9443. Retest two consumers, a seek and displaced pages at 5452. |
-| 2 · Drawing (D, B) | Did the shadow need recomputing? Did its pixels need uploading? | Trace the decision in `DisplayObject.renderFiltered`, where a kept result, a first CPU copy, a bake or the GPU is chosen. A trace of the passes comes too late. Compare Waterlollies 7683 with 8389 only if both took the same path. Repeat unchanged, change one input and read back in three separate runs, since a readback moves a canvas to the CPU. Check source, mask, transform, bounds and parameters. Measure passes and bytes separately. |
-| 3 · Memory (F, C) | Could the action free a suitable span in time? | Reproduce the sizes and layout at 5164 and 7859. Record the bank, pins, marking, actual releases, retry result and later reads. Classify with §4.5. |
+| 1 · Real console | Do the films hold their pace on a New 3DS and on an old one? §5.14 only estimates the GPU. | The Dev Loop log of one whole film on each: gaps, `made ahead:`, sound against picture by ear. |
+| 2 · Packed size | A painted scene packs to about 250 KB a frame, so 10 MB hold about 30 frames there. | A coder that also looks at the picture before it, measured on the same frames for size and time. |
+| 3 · Images (B, C) | Was the page never predicted, refused, still loading, evicted or required for the first time? | Follow the same page, scale and version from notice to first draw. Only for games outside the queue. |
 
-**What the trace cannot answer yet.** Row 1 would end in “unknown” with today's records (§4.1):
+**What the trace cannot answer yet.** Row 3 would end in “unknown” with today's records (§4.1):
 
 - No event marks a page that was already shown and then dropped, by `SwfCharacter` or by the renderer. “Evicted” and “needed for the first time” look alike.
 - An ordinary read does not clear the last queue state. In a host test a page read at frame 100 was still reported as expired at frame 300. The last hint counts only for the first read after it.
@@ -52,13 +52,13 @@ These come from reading the engine at `62954d4`. None has been tried on the film
 | Proposal | What the code does now | What would reject it |
 | --- | --- | --- |
 | 1. Record three facts before the next capture: page read, page dropped and the last worker outcome. | See the list above. | The new records add measurable time to an ordinary frame, or 7537 can be explained without them. |
-| 2. Let requests to the worker, and their renewal, pass the one-third gate. | Only `soon_read` sends predicted pages to the worker, inside `Embed_readAhead`, behind the [gate](../platform/flash/main_3ds.c#L1535). Slots keep ageing on every screen pass. After a slow update the worker is idle when it is needed most. | Requests at the slow frames were already queued in time, or more reads compete with required ones. |
-| 3. Run optional work after submission, or in screen passes where no Flash frame is due. | Collection steps, idle packing, `Embed_readAhead` and `Gpu3ds_prefetch` all run [before the due frame](../platform/flash/main_3ds.c#L1529). Below 60 fps the loop has passes without a Flash frame, and none of this work uses them. | The safe point is a small part of the recurring gaps. Input latency, sound feeding or the Old 3DS worker suffers. |
-| 4. Compare cache inputs exactly. | `sigOf` folds position, scale and change counts into one weighted sum. Moving a child from (173, 0) to (0, 131) under a filter keeps the sum, and the child stays drawn at its old place [measured on the PC]. | An exact comparison costs more than the draws it saves. The wrong picture still needs a fix. |
-| 5. After a failed texture, check whether it fits before the next recovery step. | One failure arms a collection, moves to VRAM, eviction of the largest textures and `linear_compact`. None asks whether the [failed request](../platform/3ds/gpu.c#L783) would fit now. | The steps rarely run together, or one step is never enough. |
-| 6. Upload only the written part of a canvas and drop surface passes that nothing reads. | [`canvas_write`](../flash/gpu.c#L2760) records a replacement of the whole canvas for one pixel. A blurred object outside a rectangular mask left 74 surface commands and none on the stage [measured on the PC]. | Neither occurs in the two films. Count both on the PC first. |
-| 7. Show a new filtered object from the GPU first and make the CPU copy later, one per frame. | The first draw of a filter with a computable key goes to the CPU, except for the large stage blurs of `stageBlur`. A still mask is made again on the CPU at its ninth equal draw, with no limit per frame. | The trace shows other causes at 7683, such as a refused surface. |
-| 8. List exported pictures above the handoff limit. | The exporter allows 1024×512 pixels, 2 MiB unpacked. `Embed_accept` refuses more than 1 MiB, so such a page is read again when it is drawn. | No such file is used near a recurring gap. |
+| 2. Run optional work after submission, or in screen passes where no Flash frame is due. | Collection steps, idle packing, `Embed_readAhead` and `Gpu3ds_prefetch` all run [before the due frame](../platform/flash/main_3ds.c#L1574). Below 60 fps the loop has passes without a Flash frame, and none of this work uses them. | The safe point is a small part of the recurring gaps. Input latency, sound feeding or the Old 3DS worker suffers. |
+| 3. Compare cache inputs exactly. | `sigOf` folds position, scale and change counts into one weighted sum. Moving a child from (173, 0) to (0, 131) under a filter keeps the sum, and the child stays drawn at its old place [measured on the PC]. | An exact comparison costs more than the draws it saves. The wrong picture still needs a fix. |
+| 4. After a failed texture, check whether it fits before the next recovery step. | One failure arms a collection, moves to VRAM, eviction of the largest textures and `linear_compact`. None asks whether the [failed request](../platform/3ds/gpu.c#L784) would fit now. | The steps rarely run together, or one step is never enough. |
+| 5. Upload only the written part of a canvas and drop surface passes that nothing reads. | [`canvas_write`](../flash/gpu.c#L2824) records a replacement of the whole canvas for one pixel. A blurred object outside a rectangular mask left 74 surface commands and none on the stage [measured on the PC]. | Neither occurs in the two films. Count both on the PC first. |
+| 6. List exported pictures above the handoff limit. | The exporter allows 1024×512 pixels, 2 MiB unpacked. `Embed_accept` refuses more than 1 MiB, so such a page is read again when it is drawn. | No such file is used near a recurring gap. |
+
+Two more are in the engine since 31 December. Requests to the worker pass the one-third gate ([`ReadAhead_now`](../flash/readahead.h)). A new filtered object of 16,384 pixels or more is drawn by the GPU first and gets its kept CPU picture after eight equal frames, one object a frame ([`FILTER_AT_ONCE`](../tools/as2c/lib/flash/display/DisplayObject.as)).
 
 Before proposing a new subsystem, show why the existing owner and a narrower interface correction both fail the same regression case. Record the rejected alternative, affected callers, correctness constraints and rollback. Close a local defect separately from the wider goal.
 
@@ -153,16 +153,16 @@ For each new diagnostic question, extend an existing event or register a new one
 | Area | What the engine already does | Limit to test |
 | --- | --- | --- |
 | Managed heap | [Two-ended heap](../as3/as3gc.c#L558), [poolTight](../as3/as3gc.c#L207), [joined pages](../platform/common/joined.h#L112) and small recovery allocations | Does a linear fallback leave enough space for sound, textures and the next recovery list? Preserve `heap_region`, `gc_tight`, `gc_pool_holes` and `joined`. The collector also holds 5 MB of reserves and refills them in 256 KB pieces between frames. Include them in any replay. |
-| Shared pictures and filters | [Small images share pages](../platform/3ds/gpu.c#L397). [filterPool](../flash/gpu.c#L1116) reuses suitable idle surfaces. [move_surface](../platform/3ds/gpu.c#L3083) can hand a matching target to another bitmap. | A target handoff has size, format and ordering conditions. It cannot establish that an ordinary texture page can change owners. `gfx_canvas_handed` and `gfx_canvas_series` test the handoff policy. The renderer's own conditions have no running test. [surface_reused](../tools/as2c/tests/c/checks_stereo.c#L367) tests something else, a surface painted twice for the second view. |
-| Linear texture memory | On an eligible failure in the 32–256 KiB range with sufficient free bytes, [tex_init_as](../platform/3ds/gpu.c#L866) can [release a fitting idle page](../platform/3ds/gpu.c#L634) and retry `C3D_TexInit`. [Retirement](../platform/3ds/gpu.c#L570) delays freeing replaced textures until the next GPU frame. | The allocator chooses the next address. Check which block is returned and whether the evicted page must immediately be rebuilt. At 64 MB whole textures of 512 KiB and more are tried once and then cut into squares. The command buffer grew from 256 to 512 KiB for every game in `3bd35f8`. Check on which side of it each build of §5.11 lies. Keep [tile_thrift](../tools/as2c/tests/c/checks_masks.c#L465). |
-| VRAM | [Bank selection](../platform/3ds/gpu.c#L2449) protects space for large canvases. [VramShift_run](../platform/3ds/gpu.c#L5413) moves surfaces. [surfaces_promised](../platform/3ds/gpu.c#L5461) reserves large targets from the command list. [Target retirement](../platform/3ds/gpu.c#L2668) is separate. | Compare the promised surfaces with actual readers across two frames. Free spans in separate banks cannot be added together to satisfy one allocation. Keep `vram_shift`. |
-| Recovery | [Idle packing](../flash/flash.c#L540), `linear_give`, `linear_compact`, `textures_sink` and [forced collection backoff](../platform/flash/main_3ds.c#L1503) already respond to pressure. Idle packing goes by age and runs without pressure. A heap block without room walks [twelve steps](../as3/as3gc.c#L2031): packing again, dropping kept filter, mask and timeline pictures not yet drawn in this frame, packing, returning files and writing pictures to the card. | Did they actually satisfy the same pending request? Count bytes copied, displaced reads and latency through the next scene. |
+| Shared pictures and filters | [Small images share pages](../platform/3ds/gpu.c#L398). [filterPool](../flash/gpu.c#L1121) reuses suitable idle surfaces. [move_surface](../platform/3ds/gpu.c#L3237) can hand a matching target to another bitmap. | A target handoff has size, format and ordering conditions. It cannot establish that an ordinary texture page can change owners. `gfx_canvas_handed` and `gfx_canvas_series` test the handoff policy. The renderer's own conditions have no running test. [surface_reused](../tools/as2c/tests/c/checks_stereo.c#L367) tests something else, a surface painted twice for the second view. |
+| Linear texture memory | On an eligible failure in the 32–256 KiB range with sufficient free bytes, [tex_init_as](../platform/3ds/gpu.c#L867) can [release a fitting idle page](../platform/3ds/gpu.c#L635) and retry `C3D_TexInit`. [Retirement](../platform/3ds/gpu.c#L571) delays freeing replaced textures until the next GPU frame. | The allocator chooses the next address. Check which block is returned and whether the evicted page must immediately be rebuilt. At 64 MB whole textures of 512 KiB and more are tried once and then cut into squares. The command buffer grew from 256 to 512 KiB for every game in `3bd35f8`. Check on which side of it each build of §5.11 lies. Keep [tile_thrift](../tools/as2c/tests/c/checks_masks.c#L465). |
+| VRAM | [Bank selection](../platform/3ds/gpu.c#L2493) protects space for large canvases. [VramShift_run](../platform/3ds/gpu.c#L5568) moves surfaces. [surfaces_promised](../platform/3ds/gpu.c#L5616) reserves large targets from the command list. [Target retirement](../platform/3ds/gpu.c#L2719) is separate. | Compare the promised surfaces with actual readers across two frames. Free spans in separate banks cannot be added together to satisfy one allocation. Keep `vram_shift`. |
+| Recovery | [Idle packing](../flash/flash.c#L542), `linear_give`, `linear_compact`, `textures_sink` and [forced collection backoff](../platform/flash/main_3ds.c#L1548) already respond to pressure. Idle packing goes by age and runs without pressure. A heap block without room walks [twelve steps](../as3/as3gc.c#L2031): packing again, dropping kept filter, mask and timeline pictures not yet drawn in this frame, packing, returning files and writing pictures to the card. | Did they actually satisfy the same pending request? Count bytes copied, displaced reads and latency through the next scene. |
 
-**Preserve the allocator guard.** [NeverFull_hold](../platform/flash/main_3ds.c#L1087) runs for linear memory and VRAM bank A. [The failure record](../platform/common/never_full.h) describes six failures in 30 Waterlollies runs when an empty free list let the library issue occupied addresses again. Preserve the 16-byte hold and the alignment gap it relies on. Exclude them from usable capacity. Run [never_full](../tools/as2c/tests/c/checks_gc.c#L174) and check that near exhaustion a new allocation never overlaps live data. Keep the unresolved 64 MB page loss in §4.10 separate.
+**Preserve the allocator guard.** [NeverFull_hold](../platform/flash/main_3ds.c#L1101) runs for linear memory and VRAM bank A. [The failure record](../platform/common/never_full.h) describes six failures in 30 Waterlollies runs when an empty free list let the library issue occupied addresses again. Preserve the 16-byte hold and the alignment gap it relies on. Exclude them from usable capacity. Run [never_full](../tools/as2c/tests/c/checks_gc.c#L174) and check that near exhaustion a new allocation never overlaps live data. Keep the unresolved 64 MB page loss in §4.10 separate.
 
-**What worked.** [Reassembling scattered heap pages](../audit/DENENENLER.md#L42) let SM63 reach frame 6000 in a 64 MB Azahar replay that had stopped at 4117. [Restricting best-fit eviction](../audit/DENENENLER.md#L153) to fragmentation protected busy pages and excluded the wrong memory domain. Keep these as separate mechanisms. A heap improvement cannot guarantee a VRAM allocation.
+**What worked.** [Reassembling scattered heap pages](../audit/DENENENLER.md#L42) let SM63 reach frame 6000 in a 64 MB Azahar replay that had stopped at 4117. [Restricting best-fit eviction](../audit/DENENENLER.md#L154) to fragmentation protected busy pages and excluded the wrong memory domain. Keep these as separate mechanisms. A heap improvement cannot guarantee a VRAM allocation.
 
-**Where it failed.** At [Waterlollies 2773](../audit/DENENENLER.md#L135), 3,976 KiB was free but the largest block was 446 KiB. Broad splitting avoided allocation failures yet the draw peak reached 160.28 ms. [Reserving VRAM down to 64 KiB](../audit/DENENENLER.md#L159) cleared a warning but Prowlies 4080 reached 184.35 ms and mismatch at 10300 rose by 10.18 percentage points. The 256 KiB threshold was restored. The warning alone did not reveal the downstream cost or the cause of the image difference.
+**Where it failed.** At [Waterlollies 2773](../audit/DENENENLER.md#L136), 3,976 KiB was free but the largest block was 446 KiB. Broad splitting avoided allocation failures yet the draw peak reached 160.28 ms. [Reserving VRAM down to 64 KiB](../audit/DENENENLER.md#L160) cleared a warning but Prowlies 4080 reached 184.35 ms and mismatch at 10300 rose by 10.18 percentage points. The 256 KiB threshold was restored. The warning alone did not reveal the downstream cost or the cause of the image difference.
 
 The [replay checker](../tools/memory_replay.py) validates supplied histories for one bank. For linear memory a recorder exists in [linearcheck.c](../platform/3ds/linearcheck.c). With `-DPORT_LINEAR_CHECK=2` it keeps the last 8,192 takes and releases of every owner with address, size and caller, and leaves the layout unchanged. It lacks failed requests, alignment, frame numbers and an export. Keep capacity, alignment and quality fixed. Reproduce the original sequence with optional work on and off. A snapshot alone cannot explain the earlier placement decision.
 
@@ -183,8 +183,47 @@ Count each original demand once and report its retries, cumulative blocked time 
 | 4.7 · Optional work | A previous-frame estimate already gates preparation. It covers the game call only and leaves out the safe point and GPU playback. Only 19 prepared pages were used per film in one mixed trial. With two slots, eight frames per page and no reduced pages this is close to what the design allows. Check actual use and time spent before expanding it. |
 | 4.8 · Tree traversal | Detached clips kept advancing. Test reparenting, immediate hits, event order and masks before skipping a branch. |
 | 4.9 · Render reuse | Dropping effects invalidated a low-memory comparison. The faster blurs of PR 333 and 339 were declined. Other approximations are in use: nine samples at most per GPU pass and reduced scale on small stages, checked by `gfx_filter_gpu` and `stack_filter`. CPU and GPU pixels differ, so require exact pixels within one path and a picture check when the path changes. Preserve both views. |
-| 4.10 · Collection | Earlier collection cannot merge separated holes. Keep changes to collector pacing, barriers and sweep on hold until the rare 64 MB page loss is reproduced and its fix verified. Its only record is [one clause](../audit/DENENENLER.md#L243) without a game, frame or test. `one_page`, `weak_full_young`, `gc_live_gone`, `mark_lost` and `never_full` cover rare losses fixed around that time. Repeat those runs first. If nothing is lost, the hold has no open case left. |
+| 4.10 · Collection | Earlier collection cannot merge separated holes. Keep changes to collector pacing, barriers and sweep on hold until the rare 64 MB page loss is reproduced and its fix verified. Its only record is [one clause](../audit/DENENENLER.md#L248) without a game, frame or test. `one_page`, `weak_full_young`, `gc_live_gone`, `mark_lost` and `never_full` cover rare losses fixed around that time. Repeat those runs first. If nothing is lost, the hold has no open case left. |
 | 4.11 · Compiler | See §2.5. No compiler cause has been demonstrated for these stalls. |
+
+### 4.12 Finished frames wait for the screen
+
+**Why.** Two weeks of work on single operations moved stalls from one frame to another. The load is real: a film draws a new scene in one frame, and that frame costs more than its time. The frames around it cost far less. So the program runs ahead of the screen while it can, the finished pictures wait in a queue, and a thread shows them at the film's own pace. A heavy frame then takes frames out of the queue instead of time on the screen.
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| Rules of the queue | `platform/common/framequeue.h` | Which picture is shown, packed, unpacked or dropped now. No console calls, so the PC checks it (`@framequeue`). |
+| Pace | `FrameQueue_show` in `framequeue.h` | When the program is behind and less than 1.5 s of pictures wait, each picture stays up to a third longer: the missing time is spread over many frames. Later the pictures go up to 20 % faster until the sound is reached, and the change of speed is eased. |
+| Picture coder | `platform/common/framecode.h` | Packs a finished screen without loss (`@framecode`). |
+| Buffers and the showing thread | `platform/3ds/framelead.h` | Four raw sets in 2D, three in 3D, the rest packed in 32 KB pages of the heap: 5 MB while more than 6 MB stay free, up to 10 MB only while 13 MB do. The thread packs in slices and shows a due frame between two of them. It rests while the game wants the same core for its helper, but not when the next picture has to be unpacked soon (`FrameQueue_mayRest`). |
+| Work shared by two cores | `platform/common/rowshare.h` | A job over rows is cut into parts and each core takes the next one, so the game never waits for a helper whose core is busy with packing. |
+| Sound | `platform/3ds/media.c`, `Media3ds_lead` | A sound is made ready with its frame and let go when that frame is shown. |
+| Who may run ahead | `Flash_hears` in `platform/flash/flash_port.c`, `nativeHears` in the library | Nothing in the program can notice the player now. Any listener for input, a visible button, an input text, a network answer or a port hook closes the queue. |
+| A film | `"3ds": {"film": true}` in `port.json` | Its buttons (scene, pause) do not close the queue. `swf2game.py` sets it from Flashpoint's "theatre" library. |
+
+**Limits.**
+
+* The queue helps while the average frame is cheaper than its time. A stretch that stays over it for longer than what waits still slows down. `made ahead:` in the runtime log gives the least and most frames that waited.
+* It takes memory that the program does not need now and gives it back when the program is short (`Lead_lent`).
+* What the player presses in a film is answered a moment later. When the press led to another scene, the frames that waited are not shown (`Lead_skip`).
+* A game that reads the player all the time gets nothing from the queue. Its long frames still need §4.1–4.11.
+
+**How to check it.** The queue is on only with `realtime 1` in the script, in timing runs and in picture runs. The timing log says nothing about the pictures: in the first full run every picture lay on its side and every number was good. Look at pictures of a `realtime 1` run each time this part changes. After a skipped press the frame numbers of `flash intervals` run ahead by the frames that were not shown, so compare the interval, not only its number.
+
+### 4.13 The console's GPU, and what the game does not wait for
+
+**Azahar does not show the GPU's time.** It draws with the PC's graphics card and reports 0.3 ms for every frame. Kingdom took 21 ms on a New 3DS. A film can be smooth in Azahar and stand still on the console.
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| Cost of a frame | `platform/common/gpu_cost.h`, `PORT_CFLAGS=-DPORT_GPU_COST` | Counts pixels, triangles, vertices and texels in the draws. `runtime.log` gives the estimate for each frame, and the program waits as long as the console's GPU would. Diagnosis only, never a release. |
+| Filters as fine as the screen | `DisplayObject.blurStep`, `filter_soft_run` in `flash/gpu.c` | A stage seen at half its size or less gets its filters at half the width and height, a wide blur at a quarter. Each sample of a blur is a whole layer for the GPU. |
+| Sounds | `platform/3ds/media.c` | Only the reader thread opens and reads sound files. A start returns at once, and the reader starts the sound when it is there. |
+| Saves | `NativeFile_scan`, `keptSaves` in `as3/as3rt.c` | What was written or read once is read from memory. A save that the folder has not is not looked for. |
+| Fonts | `font_open` in `flash/text.c` | A font's file is read in one piece and its letters point into it. |
+| The next scene of a game | `flash/foresee.h`, `tools/foresee.py` | `port.py check` writes the order in which its plays ask for pictures and fonts to `assets/foresee.txt`. The first file of a scene tells the reader the files of the next one. No game rule, no later answer to a press. |
+
+**Rule.** The game's thread waits for no file that it can do without in this frame. Before a claim about a film's playback on the console, run it once with `PORT_GPU_COST`.
 
 ## 5. Evidence behind the decisions
 
@@ -240,11 +279,49 @@ These shares measure excess time in the final run. Potential savings remain unkn
 
 **Source review.** `62954d4875031eefa914b0b9e3fa4425080cefbe` from a clean Linux checkout, 1,590 sources, 279,809 lines. Digest `648cbe73f9f01e9142a23789ab2e1128d61ee1658c76821bf206f01a66087013`.
 
+### 5.13 The queue of finished frames, whole films
+
+Azahar, 64 MB, 100 % speed, each film from its first frame to its last, 2026-12-31. A gap is the time between two pictures on the screen, not the time that the program took. "Before" was measured only for two films.
+
+| Film | Own interval | Frames | Before: over 60 / 100 / 200 ms, longest | Now: over 60 ms | Now: longest | Most behind the sound |
+| --- | --- | --- | --- | --- | --- | --- |
+| Prowlies at the River | 32 ms | 11299 | 101 / 29 / 2, 267 ms | 0 | 43 ms | 3 ms |
+| Waterlollies | 40 ms | 14677 | 318 / 61 / 2, 241 ms | 0 | 54 ms | 284 ms |
+| Last of the Dashkin | 40 ms | 8252 | not measured | 0 | 54 ms | 267 ms |
+| Bitey of Brackenwood | 33 ms | 7639 | not measured | 0 | 37 ms | 0 ms |
+| The YuYu | 33 ms | 7637 | not measured | 0 | 34 ms | 0 ms |
+| littleFoot | 32 ms | 12201 | not measured | 0 | 58 ms | 563 ms |
+
+* The first six intervals of each run, while the film opens, are left out. Prowlies has one of 90 ms among them.
+* One frame of all is more than 45 % longer than its film's own interval (littleFoot, frame 11111). Up to 1 % of the frames of three films are 10 to 45 % longer: the pace is eased there on purpose.
+* The runs differ a little. The run before this one had eight gaps of 60 to 78 ms in Waterlollies at 3077: the queue had run empty there once before without a gap. That place is made cheaper now (`flash/ink_bounds.h`: 53 to 29 ms a frame). littleFoot's 11088 to 11111 is the next one with little to spare.
+* The program itself still takes up to 411 ms for a frame. The queue hides it, it does not remove it.
+* "Behind the sound": the sounds are let go with their frame, so sound and picture stay together. The number is how far the film as a whole ran behind its clock before it caught up.
+* Not measured: a real New or Old 3DS, the HOME menu and sleep in the middle of a film, sound against picture by ear.
+
+### 5.14 The films with a GPU as slow as the console's
+
+Azahar, 64 MB, 100 % speed, whole films, `PORT_CFLAGS=-DPORT_GPU_COST`, 2026-12-31. The program waits for the GPU as long as `gpu_cost.h` estimates for a New 3DS. This is an estimate in an emulator, no measurement of the console.
+
+| Film | Own interval | Gaps over 45 % longer | Longest | Frames whose GPU time alone is over the interval, before / now |
+| --- | --- | --- | --- | --- |
+| Prowlies at the River | 32 ms | 0 | 35 ms | 0 / 0 |
+| Waterlollies | 40 ms | 0 | 54 ms | not counted at the start, 374 after the first rule / 16 |
+| Last of the Dashkin | 40 ms | 0 | 53 ms | 736 / 39 |
+| Bitey of Brackenwood | 33 ms | 0 | 36 ms | 0 / 0 |
+| The YuYu | 33 ms | 0 | 34 ms | 352 / 0 |
+| littleFoot | 32 ms | 0 (11 before the fixes below) | 43 ms (92) | 1323 / 176 |
+
+* littleFoot had 11 gaps at 11073 to 11108, the processor's and not the GPU's. A frame trace showed two causes. Pictures read ahead that found no room to be unpacked were let go after 45 frames and read again from the card where they were shown (16 to 23 ms): small files stay for 900 frames now. The glows of the night, new ones in every frame, were halved twice with three divisions a pixel (12 to 15 ms): one colour that is more and less clear needs none, with the same result. The six frames traced went from 272 to 211 ms together.
+* One clean run was no proof: after those two fixes the gap came back in one play of four. The film's pictures had been converted before the converter made half-size copies. With the copies five plays in a row had none, and the queue came to that place with 24 to 37 frames, not 0 to 18. Repeat a film whose queue runs to zero, and run `port.py assets` when `build` warns.
+* The counts of frames come from runs that were cut at the time limit, the same length before and after. The gaps come from whole films.
+* An Old 3DS has the same GPU, but its processor and its one core for the game are not looked at here.
+
 ## 6. How to decide whether playback improved
 
 ### 6.1 Focused checks
 
-Run from the engine root with explicit `--check` prefixes. Each start builds all tests again, so give all prefixes in one command. A run without any match fails. One wrong prefix beside a valid one is ignored without a message. Compare the printed list with the command. Preserve [the transition checks](../tools/as2c/tests/c/checks_transitions.c). The [PC and web implementation](../flash/readahead.c#L667) uses ordinary file open and close. It does not run the 3DS queue. Host image tests and Python source checks therefore cannot establish threaded expiry, cancellation or blocking time. The [pthread fixture](../tools/tests/readahead/worker.c) exercises actual queue code with controlled decoding. It cannot measure 3DS scheduling.
+Run from the engine root with explicit `--check` prefixes. Each start builds all tests again, so give all prefixes in one command. A run without any match fails. One wrong prefix beside a valid one is ignored without a message. Compare the printed list with the command. Preserve [the transition checks](../tools/as2c/tests/c/checks_transitions.c). The [PC and web implementation](../flash/readahead.c#L674) uses ordinary file open and close. It does not run the 3DS queue. Host image tests and Python source checks therefore cannot establish threaded expiry, cancellation or blocking time. The [pthread fixture](../tools/tests/readahead/worker.c) exercises actual queue code with controlled decoding. It cannot measure 3DS scheduling.
 
 For §4.5 also preserve the [heap and exhaustion checks](../tools/as2c/tests/c/checks_gc.c) and [page selection](../tools/as2c/tests/c/checks_masks.c#L465). The commands below run existing checks. The replay tool checks supplied histories in a single bank. Complete game allocation histories, cross-queue admission and a suballocator remain unverified. Add a failing focused case before a runtime fix and keep it after the change.
 

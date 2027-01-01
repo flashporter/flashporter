@@ -1422,7 +1422,10 @@ static void inflate_quick(Inflate *s, const Huff *lit, const Huff *dist)
 		}
 		const uint8_t *from = out - d;
 		uint8_t *end = out + len;
-		if (d >= 4) {
+		if (len >= 32 && d >= len) { /* (rows alike: a picture in one colour. Word by word it was 9 cycles a byte, littleFoot, 2026-12-31) */
+			memcpy(out, from, len);
+			out = end;
+		} else if (d >= 4) {
 			do { /* (up to three bytes too many: OUT_ROOM) */
 				as3_store4(out, as3_load4(from));
 				out += 4;

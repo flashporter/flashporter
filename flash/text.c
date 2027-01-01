@@ -3,6 +3,8 @@
  * from the same TTF files the SWF embeds. ADAPTATION: Flash's own text
  * rasteriser and exact line metrics are approximated by the TTF metrics. */
 #include "text.h"
+#include "readahead.h"
+#include "foresee.h"
 #include <math.h>
 #include <string.h> /* memset */
 
@@ -25,6 +27,7 @@ typedef struct Font {
 	Number part; /* 1; else this font is the glyphs of a file of another size, to be drawn so large (font_scaled) */
 	Glyph *glyphs; /* from the .font file: format 1 is the 95 ASCII glyphs, format 2 the ones the text needs */
 	int glyphCount;
+	bool ahead; /* no text has asked for it yet (TextField_fontTick) */
 	struct Font *next;
 } Font;
 
@@ -44,11 +47,66 @@ static const char *font_file(const char *name)
 	return name;
 }
 
+/* A FONT'S FILE IN ONE PIECE. Its letters were read one by one, four small reads and a block of memory for each of several hundred: 100 to 150 ms
+   when a text of a new size came (Anodyne's title, Azahar, 2027-01-01). The piece stays, the letters' pixels are in it (fonts are never let go; not the collector's
+   memory, whose blocks may move). in NULL: from the piece; else there was no memory for it, and the letters are read one by one */
+typedef struct FontIn {
+	const uint8_t *at, *end;
+	FILE *in;
+} FontIn;
+
+static bool font_take(FontIn *f, void *to, size_t n)
+{
+	if (f->in != NULL) {
+		return fread(to, n, 1, f->in) == 1;
+	}
+	if ((size_t)(f->end - f->at) < n) {
+		return false;
+	}
+	memcpy(to, f->at, n);
+	f->at += n;
+	return true;
+}
+
+static bool font_open(FontIn *f, const char *path)
+{
+	*f = (FontIn){0};
+	void *data = NULL;
+	size_t size = 0;
+	if (aheadTake(path, &data, &size)) {
+		f->at = data, f->end = f->at + size;
+		return true;
+	}
+	FILE *in = fopen(path, "rb");
+	if (in == NULL) {
+		return false;
+	}
+	const long end = fseek(in, 0, SEEK_END) == 0 ? ftell(in) : 0;
+	rewind(in);
+	uint8_t *piece = end > 0 ? malloc((size_t)end) : NULL;
+	if (piece == NULL || fread(piece, (size_t)end, 1, in) != 1) {
+		free(piece);
+		rewind(in);
+		f->in = in;
+		return true;
+	}
+	fclose(in);
+	f->at = piece, f->end = piece + end;
+	return true;
+}
+
+static void font_close(FontIn *f)
+{
+	if (f->in != NULL) {
+		fclose(f->in);
+	}
+}
+
 /* one glyph entry after its code point: 5 header bytes then w*h alpha bytes */
-static bool glyph_read(Glyph *gl, FILE *in, bool fine)
+static bool glyph_read(Glyph *gl, FontIn *in, bool fine)
 {
 	uint8_t g[5], part = 0;
-	if (fread(g, 1, 1, in) != 1 || (fine && fread(&part, 1, 1, in) != 1) || fread(g + 1, 4, 1, in) != 1) {
+	if (!font_take(in, g, 1) || (fine && !font_take(in, &part, 1)) || !font_take(in, g + 1, 4)) {
 		return false;
 	}
 	gl->advance = (uint16_t)(g[0] << 8 | part);
@@ -56,40 +114,54 @@ static bool glyph_read(Glyph *gl, FILE *in, bool fine)
 	gl->h = g[2];
 	gl->xoff = (int8_t)g[3];
 	gl->yoff = (int8_t)g[4];
-	gl->alpha = as3_alloc_atomic((size_t)(gl->w * gl->h) + 1); /* (not scanned: pixels that look like an address kept dead pictures) */
-	return !(gl->w && gl->h) || fread(gl->alpha, (size_t)(gl->w * gl->h), 1, in) == 1;
+	const size_t n = (size_t)gl->w * gl->h;
+	if (in->in == NULL) {
+		if ((size_t)(in->end - in->at) < n) {
+			return false;
+		}
+		gl->alpha = (uint8_t *)in->at;
+		in->at += n;
+		return true;
+	}
+	gl->alpha = as3_alloc_atomic(n + 1); /* (not scanned: pixels that look like an address kept dead pictures) */
+	return n == 0 || font_take(in, gl->alpha, n);
 }
 
 /* read <root>/<name>_<size>.font into f: false when there is no such file (or it is broken).
    format 2 (tools/port.py convert_font): magic, version, ascent, descent, line height, count,
    then count x {code point, glyph}; format 1 (older assets): ascent, descent, line height, 95 ASCII glyphs */
+static bool fontsAhead; /* a font is made that no text has asked for yet (TextField_fontTick) */
 static bool font_read_file(Font *f, const char *name, int size);
 static bool font_read(Font *f, const char *name, int size)
 {
 	uint64_t t0 = Flash_fileClock();
 	bool ok = font_read_file(f, name, size);
-	Flash_fileDone(t0);
+	Flash_fileDone(t0, name);
+	if (ok && !fontsAhead) {
+		Foresee_font(name, size);
+	}
 	return ok;
 }
 static bool font_read_file(Font *f, const char *name, int size)
 {
 	char path[512];
 	snprintf(path, sizeof path, "%s/%s_%d.font", TextField_fontRoot, name, size);
-	FILE *in = fopen(path, "rb");
-	if (in == NULL) {
+	FontIn file, *in = &file;
+	if (!font_open(in, path)) {
 		return false;
 	}
+	const uint8_t *start = in->at;
 	f->glyphCount = 0;
 	uint32_t magic = 0;
-	if (fread(&magic, sizeof magic, 1, in) != 1) {
-		fclose(in);
+	if (!font_take(in, &magic, sizeof magic)) {
+		font_close(in);
 		return false;
 	}
 	if (magic == FONT_MAGIC) {
 		uint32_t version = 0, count = 0;
 		int32_t header[3];
-		bool ok = fread(&version, sizeof version, 1, in) == 1 && (version == FONT_VERSION || version == FONT_VERSION_FINE) &&
-			fread(header, sizeof header, 1, in) == 1 && fread(&count, sizeof count, 1, in) == 1 &&
+		bool ok = font_take(in, &version, sizeof version) && (version == FONT_VERSION || version == FONT_VERSION_FINE) &&
+			font_take(in, header, sizeof header) && font_take(in, &count, sizeof count) &&
 			count <= FONT_MAX_GLYPHS;
 		if (ok) {
 			f->ascent = header[0];
@@ -98,24 +170,25 @@ static bool font_read_file(Font *f, const char *name, int size)
 			f->glyphs = as3_alloc((count ? count : 1) * sizeof *f->glyphs);
 			for (uint32_t c = 0; c < count; c++) {
 				Glyph *gl = &f->glyphs[c];
-				if (fread(&gl->code, sizeof gl->code, 1, in) != 1 || !glyph_read(gl, in, version == FONT_VERSION_FINE)) {
+				if (!font_take(in, &gl->code, sizeof gl->code) || !glyph_read(gl, in, version == FONT_VERSION_FINE)) {
 					ok = false;
 					break;
 				}
 				f->glyphCount = (int)c + 1;
 			}
 		}
-		fclose(in);
+		font_close(in);
 		return ok;
 	}
 	/* format 1: the header begins at the file start */
-	if (fseek(in, 0, SEEK_SET) != 0) {
-		fclose(in);
+	if (in->in != NULL && fseek(in->in, 0, SEEK_SET) != 0) {
+		font_close(in);
 		return false;
 	}
+	in->at = start;
 	int32_t header[3];
-	if (fread(header, sizeof header, 1, in) != 1) {
-		fclose(in);
+	if (!font_take(in, header, sizeof header)) {
+		font_close(in);
 		return false;
 	}
 	f->ascent = header[0];
@@ -130,7 +203,7 @@ static bool font_read_file(Font *f, const char *name, int size)
 		}
 		f->glyphCount = c + 1;
 	}
-	fclose(in);
+	font_close(in);
 	return true;
 }
 
@@ -250,6 +323,9 @@ static Font *font_get(const char *name, int size)
 		}
 	if (found == NULL) {
 		found = font_load(name, size);
+	} else if (found->ahead) {
+		found->ahead = false;
+		Foresee_font(name, size); /* (the next scene is told when the first of this one is asked for, also when it was there) */
 	}
 	if (askedLen < sizeof lastAsked) {
 		memcpy(lastAsked, asked, askedLen + 1);
@@ -268,6 +344,7 @@ static Font *font_load(const char *name, int size)
 	f->part = 1;
 	f->glyphs = NULL;
 	f->glyphCount = 0;
+	f->ahead = false;
 	/* not there: the same font at the nearest size, else Flixel's system font. Flash draws a text whose
 	   font is missing with a device font: it is still seen. Here it was drawn with no glyphs at all
 	   (Level Up!'s system_18, a "Times New Roman" default, Snailiad's fonts under file names: no text,
@@ -281,6 +358,56 @@ static Font *font_load(const char *name, int size)
 	f->next = fonts;
 	fonts = f;
 	return f;
+}
+
+/* the fonts that a text will need (foresee.c). The reader on the other core takes the file, then it is a font at once: its letters are only pointed at */
+#define FONTS_AHEAD 16
+#define FONTS_LEAVE_KB 8192 /* so much stays free: a font is never let go again */
+static struct { char name[64]; int size; } fontNext[FONTS_AHEAD];
+static int fontNexts;
+
+void TextField_fontAhead(const char *name, int size)
+{
+	name = font_file(name);
+	if (!aheadRunning() || fontNexts == FONTS_AHEAD || strlen(name) >= sizeof fontNext[0].name) {
+		return;
+	}
+	for (int i = 0; i < fontNexts; i++) {
+		if (fontNext[i].size == size && strcmp(fontNext[i].name, name) == 0) {
+			return;
+		}
+	}
+	strcpy(fontNext[fontNexts].name, name);
+	fontNext[fontNexts++].size = size;
+}
+
+void TextField_fontTick(void)
+{
+	if (fontNexts == 0) {
+		return;
+	}
+	const char *name = fontNext[0].name;
+	const int size = fontNext[0].size;
+	bool there = false;
+	for (Font *f = fonts; f != NULL && !there; f = f->next) {
+		there = f->size == size && strcmp(f->name, name) == 0;
+	}
+	char path[512];
+	snprintf(path, sizeof path, "%s/%s_%d.font", TextField_fontRoot, name, size);
+	if (!there && aheadRunning() && (as3_gc_free_kb == NULL || as3_gc_free_kb() > FONTS_LEAVE_KB)) {
+		if (aheadReady(path)) {
+			fontsAhead = true;
+			font_load(name, size)->ahead = true;
+			fontsAhead = false;
+		} else {
+			aheadWant(path, LOAD_LATER);
+			if (!aheadSettled(path)) {
+				return; /* being read */
+			}
+		}
+	}
+	fontNexts--;
+	memmove(fontNext, fontNext + 1, (size_t)fontNexts * sizeof *fontNext);
 }
 
 NativeTextFormat NativeTextFormat_new(const char *font, Number size, uint32_t color, const char *align)

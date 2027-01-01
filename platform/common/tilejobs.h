@@ -12,6 +12,7 @@ typedef struct {
 	const uint32_t *raw, *pal, *first;
 	const uint8_t *ix;
 	const uint16_t (*lut)[16];
+	const uint8_t *alpha;
 	uint32_t count, force;
 	int by, kind;
 	bool grey;
@@ -30,6 +31,8 @@ static inline void TileJob_rows(void *ctx, int32_t from, int32_t to)
 		TileTexels_rawPage(out, j->tw, th, j->raw, j->w, j->h, j->x, top, j->wide, high, j->force, j->kind);
 	} else if (j->lut) {
 		TileTexels_indexShort((uint16_t *)j->dst + base, j->tw, th, j->ix, j->w, j->h, j->x, top, j->wide, high, j->lut);
+	} else if (j->alpha) {
+		TileTexels_indexAlpha((uint8_t *)j->dst + base, j->tw, th, j->ix, j->w, j->h, j->x, top, j->wide, high, j->alpha);
 	} else if (j->by) {
 		TileTexels_foldIndex((uint32_t *)j->dst + base, j->tw, j->ix, j->w, j->h, j->pal, j->first,
 			j->x, top, j->wide, high, j->by, j->force);

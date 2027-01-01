@@ -12,7 +12,7 @@ from azahar import azahar_farm
 class TraceExport(unittest.TestCase):
     def test_scripted_freeze_drains_before_completion_marker(self):
         src = (ROOT / "platform/flash/main_3ds.c").read_text(encoding="utf-8")
-        freeze = src[src.index("if (frozen && ++frozenFrames"):src.index('"FROZEN at frame')]
+        freeze = src[src.index("if (frozen && step == LEAD_OFF && ++frozenFrames"):src.index('"FROZEN at frame')]
         self.assertIn("trace_finish(isNew3ds)", freeze)
         finish = src.split("static void trace_finish(bool isNew3ds)", 1)[1].split("\n}", 1)[0]
         self.assertLess(finish.index("aheadExit()"), finish.index("Ft_export(&Ft_worker"))

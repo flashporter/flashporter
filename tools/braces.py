@@ -1,4 +1,4 @@
-"""Every `if` and `else` of the C code has braces (AGENTS.md rule 11).
+"""Every `if` and `else` of the C code has braces (AGENTS.md rule 5).
 
     python tools/braces.py                 the engine's C files (as3, flash, platform, vendor): lists those without
     python tools/braces.py --fix [FILE..]  writes the braces

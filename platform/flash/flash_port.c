@@ -396,6 +396,7 @@ void PortHooks_stage2dLowerOnly(bool on)
 
 /* the Circle Pad (Flash_circle) */
 static float circleX, circleY;
+static bool hooksAsked; /* a game's port/ has read the buttons, the Circle Pad or the stylus itself (Flash_hears) */
 
 void Flash_circle(float x, float y)
 {
@@ -404,11 +405,13 @@ void Flash_circle(float x, float y)
 
 void PortHooks_circle(Number *x, Number *y)
 {
+	hooksAsked = true;
 	*x = circleX, *y = circleY;
 }
 
 bool PortHooks_held(uint32_t button)
 {
+	hooksAsked = true;
 	return (lastButtons & button) != 0;
 }
 
@@ -987,6 +990,7 @@ static Any make(const char *name, int argc, const Any *argv)
 }
 
 static bool let_go_of_pictures(int step);
+bool (*Flash_lentHook)(bool all);
 bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint32_t color, Number frameRate)
 {
 	/* a Flash program never frees memory itself: the collector is always on (as3/as3gc.c) */
@@ -1522,6 +1526,30 @@ static void cursor_hide(bool touching)
 		hidden = hide;
 		dyn_set(cursor, "alpha", any_num(hide ? 0 : alpha));
 	}
+}
+
+const char *Flash_hears(void)
+{
+	if (areaCount > 0 || Flash_bottomView() != NULL) {
+		return "the lower screen";
+	}
+	const bool asked = hooksAsked;
+	hooksAsked = false;
+	if (asked) {
+		return "the buttons";
+	}
+	if (Flash_game.network || Flash_game.capture) { /* what comes from outside is an answer to now as well */
+		return "the network";
+	}
+	Any what = dyn_callv(stage, "nativeHearsInput", 0, NULL);
+	if (what.tag == ANY_T_STR) {
+		return what.u.s;
+	}
+#ifdef FLASH_AVM1_PLAYER
+	return Avm1Movie_hears(movieVM, movieRoot);
+#else
+	return NULL;
+#endif
 }
 
 void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
@@ -2096,6 +2124,7 @@ void PortHooks_bar(BitmapData *dst, int x, int y, int w, int h, Number value, Nu
 
 bool PortHooks_stylus(int *x, int *y)
 {
+	hooksAsked = true;
 	if (x != NULL) {
 		*x = stylusX;
 	}
@@ -2634,7 +2663,8 @@ static bool let_go_step(int step);
 static bool let_go_of_pictures(int step)
 {
 	FT_START(ftReclaim, FT_RECLAIM, 0, 0, 0, step);
-	const bool made = let_go_step(step);
+	const bool lent = Flash_lentHook != NULL && Flash_lentHook(step == 4); /* (that one writes pictures on the card) */
+	const bool made = let_go_step(step) || lent;
 	FT_STOP(ftReclaim, made ? FT_OK : FT_FAILED, 0);
 	BITMAP_CHECK_ALL("the end of step", step);
 	return made;

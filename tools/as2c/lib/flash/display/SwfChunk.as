@@ -13,5 +13,6 @@ package flash.display
 		public var ready:Boolean = false; // it shows the children as they are now
 		public var ox:Number = 0; // the picture's top left corner in the clip's space
 		public var oy:Number = 0;
+		public var less:Number = 1; // the picture's pixels for one of the clip's scale: 0.5 where the screen shows no more (SwfClip.bake)
 	}
 }

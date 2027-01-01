@@ -66,6 +66,12 @@ package flash.display
 			_soundTransform = SoundTransform.kept(value);
 		}
 
+		// a button shows the pointer on it without any listener (EventDispatcher.nativeHears)
+		override public function nativeHears(own:Array = null):String
+		{
+			return _enabled && mouseEnabled && hitTestState != null ? "button" : super.nativeHears(own);
+		}
+
 		public function get enabled():Boolean
 		{
 			return _enabled;

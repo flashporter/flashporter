@@ -54,6 +54,7 @@ package flash.display
 		// scratch surfaces of a filter layer (up to two, by the filters' gpuScratch)
 		public static function filterAttach(owner:BitmapData, s1:BitmapData, s2:BitmapData):Boolean { return false; }
 		public static function filterDone(owner:BitmapData):void {}
+		public static function filterStep(step:int):void {}
 		public static function filterFree(bd:BitmapData):void {}
 		// keep a cached filter source picture on the CPU (flash/gpu.c Gpu_filterSource)
 		public static function filterSource(bd:BitmapData):void {}

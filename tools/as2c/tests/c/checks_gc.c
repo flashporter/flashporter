@@ -175,7 +175,7 @@ static int check_never_full(int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	static bool held[FULL_BYTES / 128 + 1];
+	static AS3_PLAIN bool held[FULL_BYTES / 128 + 1];
 	NeverFull_hold(full_take);
 	int blocks = 0;
 	for (int i = 0; i < 4 * FULL_BYTES / 128; i++) { /* large ones first, then down to the smallest, as a full memory is filled */
@@ -205,7 +205,7 @@ static int check_never_full(int argc, char **argv)
 static int check_one_page(int argc, char **argv)
 {
 	(void)argc, (void)argv;
-	static char room[5 * ONE_PAGE];
+	static AS3_PLAIN char room[5 * ONE_PAGE];
 	static const size_t sizes[] = {1, 8, 20, 28, 64, 65, 5000};
 	char *page = room + (ONE_PAGE - ((uintptr_t)room & (ONE_PAGE - 1)));
 	for (size_t s = 0; s < sizeof sizes / sizeof *sizes; s++) {

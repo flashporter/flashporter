@@ -405,7 +405,7 @@ static int check_relief_shifts(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	enum { W = 160, H = 20 };
-	static float all[W * H];
+	static AS3_PLAIN float all[W * H];
 	int bad = 0;
 	for (int again = 0; again < 3; again++) {
 		all[0] = 77;
@@ -436,7 +436,7 @@ static int check_field_seams(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	enum { COLS = 37, ROWS = 25 };
-	static float grid[ROWS * COLS];
+	static AS3_PLAIN float grid[ROWS * COLS];
 	static GpuFieldCell cell[GPU_FIELD_CELLS];
 	int bad = 0, least = GPU_FIELD_CELLS;
 	for (int way = 0; way < 4; way++) {
@@ -503,7 +503,7 @@ static int check_stereo_field(int argc, char **argv)
 		BitmapData_setPixel32(half, i % 50, i / 50, 0xFF000000u + (uint32_t)(i / 50) * 512 + (uint32_t)(i % 50) * 2);
 		BitmapData_setPixel32(rest, i % 50, i / 50, 0xFF000000u + (uint32_t)(i / 50) * 512 + (uint32_t)(i % 50 + 50) * 2);
 	}
-	static float grid[ROWS * COLS];
+	static AS3_PLAIN float grid[ROWS * COLS];
 	for (int i = 0; i < ROWS * COLS; i++) { /* a ridge that leans, nearer in its middle */
 		grid[i] = 5 - 1.5f * (float)(5 - abs(i % COLS - 5)) + 0.5f * (float)(i / COLS);
 	}

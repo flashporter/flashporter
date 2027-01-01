@@ -48,7 +48,7 @@ from pathlib import Path
 MAX_BYTES = 64 * 1024 * 1024  # a log of hours of play is a few MB
 SLOW_LINES_MAX = 20  # FramePace_detail quota for ordinary slow lines, reset each STAT_FRAMES
 
-HEADER = re.compile(r"^(?P<title>.*) \(translated Flixel\); built (?P<built>.*?); new3ds=(?P<new3ds>\d+);.*autotest=(?P<autotest>\d+)")
+HEADER = re.compile(r"^(?P<title>.*) \((?:FlashPorter|translated Flixel)\); built (?P<built>.*?); new3ds=(?P<new3ds>\d+);.*autotest=(?P<autotest>\d+)")
 DOCUMENT = re.compile(r"^document (?P<doc>\S+), stage (?P<w>\d+)x(?P<h>\d+), (?P<fps>[\d.]+) fps, drawing on the (?P<on>\w+)")
 STARTUP = re.compile(r"^startup (?P<ms>\d+) ms")
 STATE = re.compile(r"^in (?:new )?(?P<state>.+?)\s*$")

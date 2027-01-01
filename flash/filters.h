@@ -42,6 +42,7 @@ Number GraphicsRaster_shownScale(void);
 BitmapData *GraphicsRaster_filterLayer(BitmapData *target, int32_t w, int32_t h);
 bool GraphicsRaster_filterAttach(BitmapData *owner, BitmapData *s1, BitmapData *s2);
 void GraphicsRaster_filterDone(BitmapData *owner);
+void GraphicsRaster_filterStep(int32_t step);
 void GraphicsRaster_filterFree(BitmapData *bd);
 void GraphicsRaster_filterSource(BitmapData *bd);
 bool GraphicsRaster_strokeLine(BitmapData *target, int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t color);

@@ -1,13 +1,14 @@
 /* An indexed page sent again in RGBA4 must be identical to the two-step
    upload, including clamped edges, the dither pattern and row padding. */
+#include "platform/common/tilejobs.h"
 static int check_index_short(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	enum { W = 49, H = 29, SIDE = 32 };
 	static const uint8_t spread[8] = {0, 1, 4, 5, 16, 17, 20, 21};
-	static uint8_t src[W * H];
-	static uint32_t rgba[SIDE * SIDE], palette[256];
-	static uint16_t lut[256][16], got[SIDE * SIDE], want[SIDE * SIDE];
+	static AS3_PLAIN uint8_t src[W * H];
+	static AS3_PLAIN uint32_t rgba[SIDE * SIDE], palette[256];
+	static AS3_PLAIN uint16_t lut[256][16], got[SIDE * SIDE], want[SIDE * SIDE];
 	int bad = 0;
 	for (uint32_t i = 0; i < 256; i++) {
 		palette[i] = i * 0x01010101u;
@@ -53,6 +54,18 @@ static int check_index_short(int argc, char **argv)
 					}
 				}
 				bad += TileTexels_indexKind(src, W, H, x0, y0, 24, 24, palette, 256) != TileTexels_kind(rgba, 4, 3, 3);
+				static AS3_PLAIN uint8_t thin[SIDE * SIDE], thinWant[SIDE * SIDE];
+				uint8_t alpha[256];
+				for (int i = 0; i < 256; i++) {
+					alpha[i] = (uint8_t)palette[i];
+				}
+				memset(thin, 0xEE, sizeof thin);
+				TileTexels_pack(thinWant, rgba, SIDE * SIDE / 64, TILETEXELS_ALPHA);
+				/* (in two parts, as the two cores do it) */
+				TileJob job = {.dst = thin, .tw = SIDE, .th = SIDE, .ix = src, .w = W, .h = H, .x = x0, .y = y0, .wide = 24, .high = 24, .alpha = alpha};
+				TileJob_rows(&job, 1, 3);
+				TileJob_rows(&job, 0, 1);
+				bad += memcmp(thin, thinWant, sizeof thin) != 0;
 				for (int kind = TILETEXELS_GREY; kind <= TILETEXELS_SHORT; kind++) {
 					memset(got, 0xEE, sizeof got);
 					TileTexels_shortTable(lut, palette, 256, kind);
@@ -65,7 +78,7 @@ static int check_index_short(int argc, char **argv)
 	}
 	/* Direct ARGB conversion must match the expanded page, including
 	   clipped borders, dithering phase and the otherwise unused padding. */
-	static uint32_t raw[W * H], direct[SIDE * SIDE], staged[SIDE * SIDE];
+	static AS3_PLAIN uint32_t raw[W * H], direct[SIDE * SIDE], staged[SIDE * SIDE];
 	for (unsigned mode = 0; mode < 6; mode++) {
 		uint32_t force = mode == 5 ? 0xFF000000u : 0;
 		for (unsigned i = 0; i < W * H; i++) {

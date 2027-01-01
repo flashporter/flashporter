@@ -26,11 +26,13 @@ package flash.display
 		private static const BAKE_MIN:int = 8; // children: fewer are not worth a picture
 		private static const CHUNK:int = 8; // children: a run with one clip that moves is walked whole, so it is short
 		private static const BAKE_MAX:int = 600 * 600; // pixels of one picture
+		private static const BAKE_SHOWN_MAX:int = 32768; // of one at full size on a stage that is seen at half its size or less (bake)
 		private static const EMPTY:int = 3; // a picture this many times as large as what is drawn in it is mostly nothing: not made
 		private static const EMPTY_SMALL:int = 64 * 64; // pixels: so small a one is made all the same
 		private static const PAYS:int = 16; // draws a picture must serve to have been worth it
 		private static const BACK_OFF:int = 30; // draws before a run that is not a picture is looked at again
 		public static var bakes:int = 0; // how many pictures were made (a test counts them)
+		public static var bakedPixels:int = 0; // and how large they were together
 
 		private var _target:Sprite;
 		private var _c:SwfCharacter;
@@ -102,12 +104,12 @@ package flash.display
 			for (k = 0; k < count; k++) {
 				var chunk:SwfChunk = _chunks[k];
 				var from:int = k * CHUNK, to:int = Math.min(n, from + CHUNK);
-				if (!picture(chunk, from, to, sx, sy)) {
+				if (!picture(chunk, from, to, sx, sy, target == DisplayObject.layerTarget)) {
 					_target.renderRange(target, m, ct, from, to);
 					continue;
 				}
 				// the picture, at the clip's place: its pixels are sx, sy to a unit of the clip's space
-				mx.a = m.a / sx; mx.b = m.b / sx; mx.c = m.c / sy; mx.d = m.d / sy;
+				mx.a = m.a / (sx * chunk.less); mx.b = m.b / (sx * chunk.less); mx.c = m.c / (sy * chunk.less); mx.d = m.d / (sy * chunk.less);
 				mx.tx = m.a * chunk.ox + m.c * chunk.oy + m.tx;
 				mx.ty = m.b * chunk.ox + m.d * chunk.oy + m.ty;
 				target.draw(chunk.picture, mx, ct, _target.drawBlend(), null, true);
@@ -126,7 +128,7 @@ package flash.display
 		}
 
 		// is the run from..to a picture now? Made when it has looked the same for STILL draws
-		private function picture(chunk:SwfChunk, from:int, to:int, sx:Number, sy:Number):Boolean
+		private function picture(chunk:SwfChunk, from:int, to:int, sx:Number, sy:Number, onStage:Boolean):Boolean
 		{
 			if (chunk.skip > 0) {
 				chunk.skip--;
@@ -163,11 +165,11 @@ package flash.display
 			}
 			if (DisplayObject.bakeBudget <= 0)
 				return false; // the picture is made in one of the next frames; the children are drawn as they are till then
-			return bake(chunk, from, to, sx, sy);
+			return bake(chunk, from, to, sx, sy, onStage);
 		}
 
 		// the children drawn into a picture of their own: one pixel of room around them
-		private function bake(chunk:SwfChunk, from:int, to:int, sx:Number, sy:Number):Boolean
+		private function bake(chunk:SwfChunk, from:int, to:int, sx:Number, sy:Number, onStage:Boolean):Boolean
 		{
 			var b:Array = _target.rangeBounds(from, to);
 			var w:int = 0, h:int = 0;
@@ -186,6 +188,19 @@ package flash.display
 				chunk.still = 0; // nothing to draw, or too large: it is walked, and looked at again later
 				chunk.skip = BACK_OFF;
 				return false;
+			}
+			// ADAPTATION: a large picture of the stage is not made finer than the screen shows it. The processor paints it, in one frame:
+			// at half the size a quarter of the work, and of the texture (@children_large)
+			chunk.less = 1;
+			var shown:Number = GraphicsRaster.shownScale();
+			if (onStage && shown > 0 && shown <= 0.5 && w * h > BAKE_SHOWN_MAX) {
+				chunk.less = 0.5;
+				sx *= 0.5;
+				sy *= 0.5;
+				left = Math.floor(b[0] * sx);
+				top = Math.floor(b[1] * sy);
+				w = Math.ceil(b[2] * sx) - left + 2;
+				h = Math.ceil(b[3] * sy) - top + 2;
 			}
 			chunk.ox = (left - 1) / sx;
 			chunk.oy = (top - 1) / sy;
@@ -223,6 +238,7 @@ package flash.display
 			chunk.served = 0;
 			DisplayObject.bakeBudget--;
 			bakes++;
+			bakedPixels += pw * ph;
 			return true;
 		}
 

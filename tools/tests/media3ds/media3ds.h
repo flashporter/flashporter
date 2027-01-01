@@ -21,7 +21,8 @@ void ndspChnSetInterp(int id, ndspInterpType type) { (void)id, (void)type; }
 void ndspChnSetRate(int id, float rate) { (void)id, (void)rate; }
 void ndspChnSetFormat(int id, u16 format) { (void)id, (void)format; }
 void ndspChnSetAdpcmCoefs(int id, u16 coefs[16]) { (void)id, (void)coefs; }
-void ndspChnSetPaused(int id, bool paused) { (void)id, (void)paused; }
+static bool paused[DSP_CHANNELS];
+void ndspChnSetPaused(int id, bool on) { paused[id] = on; }
 void ndspChnSetMix(int id, float mix[12]) { memcpy(told[id].mix, mix, sizeof told[id].mix); }
 bool ndspChnIsPlaying(int id) { return told[id].added > 0; }
 u32 ndspChnGetSamplePos(int id) { (void)id; return 0; }
@@ -32,7 +33,8 @@ void ndspChnWaveBufAdd(int id, ndspWaveBuf *buf)
 	told[id].queued[told[id].added++ & 1] = buf;
 }
 Result DSP_FlushDataCache(const void *address, u32 size) { (void)address, (void)size; return 0; }
-u64 osGetTime(void) { return 1000; }
+static u64 tickNow = SYSCLOCK_ARM11, tickStep; /* one second; a case may let it go on at each look */
+u64 svcGetSystemTick(void) { return tickNow += tickStep; }
 /* as the console's: a block starts at a multiple of 16 */
 void *linearAlloc(size_t size) { return aligned_alloc(16, (size + 15) & ~(size_t)15); }
 void linearFree(void *mem) { free(mem); }

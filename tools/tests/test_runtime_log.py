@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runtime_log  # noqa: E402
 
-HEADER = ("Canabalt (translated Flixel); built Dec 16 2026 10:00:00; new3ds=1; ndspInit 0x00000000 (0 = sound ok); autotest=%d\n"
+HEADER = ("Canabalt (FlashPorter); built Dec 16 2026 10:00:00; new3ds=1; ndspInit 0x00000000 (0 = sound ok); autotest=%d\n"
           "document Canabalt, stage 480x160, 30 fps, drawing on the GPU\n"
           "startup 812 ms, free memory 40000 KB (heap 30000 KB, linear heap 24576 KB of which free 20000 KB, application region 124000 KB)\n")
 
@@ -28,6 +28,14 @@ def window(frame, state, fps, game, gpu, free=40000, lowest=18000, new=False):
             "gc runs 2 last 4 ms  minor 10 last 1 ms (kept 12 KB, freed 300 KB)\n"
             "   gpu play ms/screen frame: prepare 0.1 wait 10.0 render 2.0\n") % (
         "new " if new else "", state, frame, fps, game, int(game * 3), gpu, free, lowest)
+
+
+class Header(unittest.TestCase):
+    def test_the_first_line_of_a_new_and_of_an_old_log(self):
+        """until 2026-12-31 every game called itself "translated Flixel", also those without Flixel: the kept logs still do"""
+        old = HEADER.replace("(FlashPorter)", "(translated Flixel)")
+        for text in (HEADER, old):
+            self.assertEqual(runtime_log.HEADER.match((text % 1).splitlines()[0])["title"], "Canabalt")
 
 
 class FrameIntervals(unittest.TestCase):

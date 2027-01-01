@@ -213,12 +213,17 @@ static int check_transition_visible(int argc, char **argv)
 	return 0;
 }
 
+#include "platform/common/rowshare.h"
+
 static int transition_jobs;
 static void transition_reverse(void (*fn)(void *, int32_t, int32_t), void *ctx, int32_t rows)
 {
 	transition_jobs++;
-	fn(ctx, rows / 2, rows);
-	fn(ctx, 0, rows / 2);
+	/* (as many parts as the console's helper and the game share, the last one first: platform/common/rowshare.h) */
+	const int32_t parts = rows < ROWSHARE_PARTS ? rows : ROWSHARE_PARTS;
+	for (int32_t n = parts - 1; n >= 0; n--) {
+		fn(ctx, (int32_t)((int64_t)rows * n / parts), (int32_t)((int64_t)rows * (n + 1) / parts));
+	}
 }
 
 #include "platform/common/tilejobs.h"
@@ -229,9 +234,9 @@ static int check_transition_tiles(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	enum { TW = 256, TH = 256, W = 251, H = 225, HIGH = 232, WIDE = 256 };
-	static uint32_t a[TW * TH], b[TW * TH], raw[W * H], pal[256];
+	static AS3_PLAIN uint32_t a[TW * TH], b[TW * TH], raw[W * H], pal[256];
 	static uint16_t lut[256][16];
-	static uint8_t ix[W * H];
+	static AS3_PLAIN uint8_t ix[W * H];
 	for (unsigned i = 0; i < 256; i++) {
 		pal[i] = i * 0x31071a99u;
 		for (unsigned j = 0; j < 16; j++) {
@@ -311,7 +316,7 @@ static int check_transition_matrix(int argc, char **argv)
 	as3_gc_set_stack_base((const char *)testStackBase + 256);
 	host_gc_roots();
 	enum { W = 97, H = 59 };
-	static uint32_t before[W * H], want[W * H];
+	static AS3_PLAIN uint32_t before[W * H], want[W * H];
 	Number m[20] = {1, -.5, .25, .5, -30, 0, .5, .5, 0, 20, -.25, 0, 1, 0, -1, .25, 0, 0, .75, 4};
 	for (int k = 0; k < 8; k++) {
 		bool transparent = !(k & 1);
@@ -397,6 +402,129 @@ static int check_transition_shadow(int argc, char **argv)
 			printf("shadow %d jobs %d mismatch %d\n", k, transition_jobs, memcmp(ref->pixels, pic->pixels, W * H * 4) != 0);
 			return 1;
 		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+static As3List *numbers_of(int n, const double *v)
+{
+	As3List *l = List_new();
+	for (int i = 0; i < n; i++) {
+		List_push(l, any_num(v[i]));
+	}
+	return l;
+}
+
+/* The gradient filters: the same pixels when the rows are split, in place, from another place and from another picture (that one is
+   not split: its rows may be the target's). littleFoot's hill, 306x134, took 16 ms in every frame (Azahar, 2026-12-31) */
+static int check_transition_gradient(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	as3_gc_set_stack_base((const char *)testStackBase + 256);
+	host_gc_roots();
+	enum { W = 306, H = 134 };
+	BitmapData *ref = BitmapData_new(W, H, true, 0), *pic = BitmapData_new(W, H, true, 0), *from = BitmapData_new(W, H, true, 0);
+	BitmapData_pixelsNow(ref);
+	BitmapData_pixelsNow(pic);
+	BitmapData_pixelsNow(from);
+	static const double cols[3] = {26316, 39372, 51}, als[3] = {1, 0, 1}, ras[3] = {0, 128, 255};
+	As3List *colors = numbers_of(3, cols), *alphas = numbers_of(3, als), *ratios = numbers_of(3, ras);
+	for (int k = 0; k < 36; k++) {
+		for (int i = 0; i < W * H; i++) {
+			const int x = i % W, y = i / W;
+			const uint32_t value = y * 3 < x ? 0 : (x + y) % 7 != 0 ? 0xFF221100u : (i + 1u) * 0x157CA799u;
+			ref->pixels[i] = pic->pixels[i] = from->pixels[i] = value;
+		}
+		const int place = k % 3, way = k / 12;
+		const bool bevel = k / 3 % 2 != 0, knockout = k / 6 % 2 != 0;
+		transition_jobs = 0;
+		for (int split = 0; split < 2; split++) {
+			BitmapData *p = split ? pic : ref;
+			FlashParallel_split = split ? transition_reverse : NULL;
+			FilterNative_gradient(p, way == 2 ? from : p, Rectangle_new(way == 1 ? 9 : 0, way == 1 ? -4 : 0, W, H), Point_new(0, 0),
+				colors, alphas, ratios, 14, 6, 1.4, 1, 5, -3, bevel, place, knockout);
+			FlashParallel_split = NULL;
+		}
+		const bool same = memcmp(ref->pixels, pic->pixels, W * H * sizeof(uint32_t)) == 0;
+		/* (the alpha, the blur's bands, and the colours but for another picture) */
+		if (!same || transition_jobs != (way == 2 ? 2 : 3)) {
+			printf("gradient %d jobs %d %s\n", k, transition_jobs, same ? "the same" : "different");
+			return 1;
+		}
+	}
+	printf("ok\n");
+	return 0;
+}
+
+/* An object too large to be filtered at its size, seen only through a filter that changes in every frame (littleFoot's hill): the
+   object is drawn once, the filter runs on a copy; what is shown is what a new object with that filter shows */
+static Sprite *hill_of(As3List *filters)
+{
+	Sprite *s = pieces_scene(730, 320);
+	DisplayObject_set_filters((DisplayObject *)s, filters);
+	return s;
+}
+static As3List *hill_filter(int n)
+{
+	static const double cols[3] = {26316, 39372, 51}, als[3] = {1, 0, 1}, ras[3] = {0, 128, 255};
+	As3List *filters = List_new();
+	List_push(filters, any_obj(GradientBevelFilter_new(7 - n, 204 + 9 * n, numbers_of(3, cols), numbers_of(3, als), numbers_of(3, ras),
+		33 + 4 * n, 5 + 3 * n, 0.8, 1, "inner", true)));
+	return filters;
+}
+static void hill_shown(Sprite *s, BitmapData *on)
+{
+	Matrix m = {1, 0, 0, 1, -4, 20};
+	DisplayObject_layersBegin();
+	BitmapData_fillRect(on, Rectangle_new(0, 0, on->width, on->height), 0xFF66AA22u);
+	DisplayObject_renderFiltered((DisplayObject *)s, on, &m, NULL);
+}
+static int check_shadow_source(int argc, char **argv)
+{
+	(void)argc, (void)argv;
+	BitmapData *a = BitmapData_new(720, 360, false, 0), *b = BitmapData_new(720, 360, false, 0), *kept = NULL;
+	Sprite *s = hill_of(hill_filter(0));
+	int fails = 0;
+	for (int n = 0; n < 5; n++) {
+		DisplayObject_set_filters((DisplayObject *)s, hill_filter(n));
+		hill_shown(s, a);
+		hill_shown(hill_of(hill_filter(n)), b);
+		BitmapData_pixelsNow(a);
+		BitmapData_pixelsNow(b);
+		if (memcmp(a->pixels, b->pixels, (size_t)a->width * (size_t)a->height * sizeof(uint32_t)) != 0) {
+			printf("filter %d: not what a new object shows\n", n);
+			fails++;
+		}
+		BitmapData *now = ((DisplayObject *)s)->_filterSrcBd;
+		if (n >= 1 && (now == NULL || (n >= 2 && now != kept))) {
+			printf("filter %d: the object was drawn again\n", n);
+			fails++;
+		}
+		kept = now;
+	}
+	/* the object itself changes: another picture */
+	Graphics *g = Sprite_get_graphics(s);
+	Graphics_beginFill(g, 0x112233, 1);
+	Graphics_drawRect(g, 300, 100, 90, 90);
+	Graphics_endFill(g);
+	memcpy(b->pixels, a->pixels, (size_t)a->width * (size_t)a->height * sizeof(uint32_t));
+	DisplayObject_set_filters((DisplayObject *)s, hill_filter(3));
+	hill_shown(s, a);
+	BitmapData_pixelsNow(a);
+	Sprite *other = hill_of(hill_filter(3));
+	g = Sprite_get_graphics(other);
+	Graphics_beginFill(g, 0x112233, 1);
+	Graphics_drawRect(g, 300, 100, 90, 90);
+	Graphics_endFill(g);
+	hill_shown(other, b);
+	BitmapData_pixelsNow(b);
+	if (memcmp(a->pixels, b->pixels, (size_t)a->width * (size_t)a->height * sizeof(uint32_t)) != 0) {
+		printf("a changed object: its old picture\n");
+		fails++;
+	}
+	if (fails != 0) {
+		return 1;
 	}
 	printf("ok\n");
 	return 0;

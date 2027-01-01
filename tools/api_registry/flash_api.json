@@ -5098,6 +5098,7 @@
     "fillPolygon": "method",
     "filterAttach": "method",
     "filterDone": "method",
+    "filterStep": "method",
     "filterFree": "method",
     "filterLayer": "method",
     "filterSource": "method",

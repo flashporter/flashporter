@@ -236,6 +236,11 @@ extern bool (*Gpu_readSurface)(BitmapData *self);
    canvas_now); false: it cannot. NULL: the PC, its reference player does it */
 extern bool (*Gpu_playNow)(void);
 extern uint32_t Gpu_playedNow; /* how often (runtime.log) */
+/* the part of a canvas on the GPU that is not empty, from what was drawn into it since the last answer that was read (flash/ink_bounds.h).
+   False: it has to be read; tell Gpu_inkRead what came out */
+bool Gpu_inkBounds(const BitmapData *bd, Rectangle *box);
+void Gpu_inkRead(const BitmapData *bd, Rectangle box);
+extern uint32_t Gpu_inkAnswers;
 /* how often a surface could not be read while the stage is drawn (it was shown, then painted on, then read, in one frame): the reader got
    the picture from before, once; the bitmap is the CPU's from then on */
 extern uint32_t Gpu_readsLost;
@@ -318,6 +323,9 @@ extern bool Gpu_surfaceFilters;
 BitmapData *Gpu_filterLayer(const BitmapData *target, int w, int h);
 bool Gpu_filterAttach(BitmapData *owner, BitmapData *s1, BitmapData *s2);
 void Gpu_filterDone(BitmapData *owner);
+/* how many pixels of the stage a pixel of the filter surfaces is, for the filters that follow (0: not on the stage picture, or not known).
+   DisplayObject.filteredPiece says it; the blurs of glows and shadows are made as fine as the screen shows them (gpu.c filter_soft_run) */
+extern int Gpu_filterStep;
 void Gpu_filterFree(BitmapData *bd);
 void Gpu_filterSource(BitmapData *bd);
 /* filtered rectangle w x h (top-left of the surface: it is rounded up to a capacity bucket and reused) */

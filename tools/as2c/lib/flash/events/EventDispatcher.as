@@ -183,6 +183,23 @@ package flash.events
 			return list != null && list.length > 0;
 		}
 
+		// what the player can do that this object would notice now, or null (Stage.nativeHearsInput). own: the kinds of which
+		// kind that the class itself has added (TextField)
+		private static const INPUT:Array = ["keyDown", "keyUp", "mouseDown", "mouseMove", "mouseUp", "click", "doubleClick", "mouseOver",
+			"mouseOut", "rollOver", "rollOut", "mouseWheel", "touchBegin", "touchMove", "touchEnd", "touchTap"];
+
+		public function nativeHears(own:Array = null):String
+		{
+			if (_listeners == null)
+				return null;
+			for (var i:int = 0; i < INPUT.length; i++) {
+				var list:Array = _listeners[INPUT[i]];
+				if (list != null && list.length > (own != null && own.indexOf(INPUT[i]) >= 0 ? 1 : 0))
+					return INPUT[i];
+			}
+			return null;
+		}
+
 		// was a listener ever added to it
 		public function hasListeners():Boolean
 		{

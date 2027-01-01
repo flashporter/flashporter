@@ -147,7 +147,8 @@ Number SoundBackend_length(int32_t sound)
 	return sound >= 0 && sound < BACKEND_SOUNDS ? backendLength[sound] : 0;
 }
 
-/* the voices of a play from a file (SoundBackend_byGameClock); one that is not here is asked of the backend */
+/* the voices of a play from a file, or of frames made ahead of the screen (SoundBackend_byGameClock); one that is not here is
+   asked of the backend. Written down in any case: it may be turned on while a sound plays */
 bool SoundBackend_byGameClock;
 enum { CLOCKED = 32, FOR_EVER = 9999 }; /* more than a backend has voices; platform/3ds/media.c LOOP_FOREVER */
 typedef struct ClockedVoice {
@@ -160,9 +161,9 @@ static int nextClocked;
 
 static ClockedVoice *clocked_of(int32_t voice)
 {
-	for (int i = 0; SoundBackend_byGameClock && i < CLOCKED; i++) {
+	for (int i = 0; i < CLOCKED; i++) {
 		if (clocked[i].voice == voice + 1 && clocked[i].length > 0) {
-			return &clocked[i];
+			return SoundBackend_byGameClock ? &clocked[i] : NULL;
 		}
 	}
 	return NULL;
@@ -177,7 +178,7 @@ int32_t SoundBackend_play(int32_t sound, Number startTimeMs, int32_t loops, Numb
 #if !defined(__3DS__) && !defined(_3DS)
 	FT_STOP(ftPlay, voice < 0 ? FT_FAILED : FT_OK, voice < 0 ? 0 : (uint32_t)voice);
 #endif
-	if (voice >= 0 && SoundBackend_byGameClock) {
+	if (voice >= 0) {
 		const Number length = SoundBackend_length(sound), from = startTimeMs > 0 && startTimeMs < length ? startTimeMs : 0;
 		clocked[nextClocked] = (ClockedVoice){voice + 1, loops, as3_getTimer() - from, length};
 		nextClocked = (nextClocked + 1) % CLOCKED;

@@ -93,16 +93,23 @@ static void Screen3ds_draw(Screen3ds *s, float x, float y, float scale, bool smo
 	C2D_DrawImageAt(s->image, x, y, 0.5f, NULL, scale, scale);
 }
 
+#define SCREEN3DS_TRANSFER (GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) | \
+	GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) | \
+	GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
+
+/* citro3d copies this target to the screen at the end of each frame */
+static void Screen3ds_output(C3D_RenderTarget *t, gfxScreen_t screen, gfx3dSide_t side)
+{
+	C3D_RenderTargetSetOutput(t, screen, side, SCREEN3DS_TRANSFER);
+}
+
 /* a screen's render target without a depth buffer: on a real 3DS a depth buffer still held the Homebrew
    Launcher's values and threw the game's pixels away (docs/PORTING_GUIDE.md, mistake 9) */
 static C3D_RenderTarget *Screen3ds_target(gfxScreen_t screen, gfx3dSide_t side)
 {
 	C3D_RenderTarget *t = C3D_RenderTargetCreate(240, screen == GFX_TOP ? 400 : 320, GPU_RB_RGBA8, -1);
 	if (t != NULL) {
-		C3D_RenderTargetSetOutput(t, screen, side,
-			GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-			GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
-			GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+		Screen3ds_output(t, screen, side);
 	}
 	return t;
 }
@@ -120,11 +127,16 @@ static void Screen3ds_fatal(const char *message)
 	}
 }
 
+/* another framebuffer than libctru's is on the screen (framelead.h Lead_shown; NULL: libctru's own) */
+static const u8 *(*Screen3ds_shown)(gfxScreen_t screen, gfx3dSide_t side);
+
 /* what a screen REALLY shows (its framebuffer) as a 24-bit BMP (port.py azahar --freeze, compare_pictures.py) */
 static void Screen3ds_dump(gfxScreen_t screen, gfx3dSide_t side, const char *path)
 {
 	u16 fw = 0, fh = 0; /* the framebuffer is the screen turned by 90 degrees: fw = 240 rows */
 	const u8 *fb = gfxGetFramebuffer(screen, side, &fw, &fh);
+	const u8 *other = Screen3ds_shown != NULL ? Screen3ds_shown(screen, side) : NULL;
+	fb = other != NULL ? other : fb;
 	GSPGPU_FramebufferFormat fmt = gfxGetScreenFormat(screen);
 	int bpp = fmt == GSP_RGBA8_OES ? 4 : fmt == GSP_BGR8_OES ? 3 : 2;
 	int w = fh, h = fw;

@@ -111,6 +111,52 @@ static void full_table(void)
 	aheadExit();
 }
 
+/* A small file that is ready stays ready for longer than the others: a picture of 3 KB that found no room to be unpacked (200 KB) was let go
+   after 45 frames, and the game's thread read it from the card again when it was shown, 16 to 23 ms (littleFoot, Azahar, 2026-12-31) */
+static void small_stays(void)
+{
+	aheadInit();
+	aheadWant("a.argb", LOAD_NOW);
+	wait_for_job(5);
+	publish(5);
+	while (!aheadReady("a.argb")) {
+		sched_yield();
+	}
+	for (int i = 0; i < 300; i++) {
+		aheadTick();
+	}
+	assert(aheadReady("a.argb"));
+	lockTake(&lock);
+	find("a.argb")->size = 100000; /* (as a large one: the bytes are not looked at) */
+	held += 100000 - 5;
+	lockGive(&lock);
+	aheadTick();
+	assert(!aheadReady("a.argb"));
+	aheadExit();
+}
+
+/* The budget is spent: a picture asked for earlier is shown earlier, so it does not go for one that was asked for later with the same priority. It
+   did: littleFoot's backdrops were read, thrown away and read again by the game's thread, 25 ms each (11065, 11073, 11106; Azahar, 2027-01-01) */
+static void earlier_stays(void)
+{
+	aheadInit();
+	aheadWant("a.argb", LOAD_LATER);
+	wait_for_job(6);
+	publish(6);
+	while (!aheadReady("a.argb")) {
+		sched_yield();
+	}
+	for (int i = 0; i < 10; i++) {
+		aheadTick();
+	}
+	lockTake(&lock);
+	Slot later = {.prio = LOAD_LATER, .seen = frameNo}, now = {.prio = LOAD_NOW, .seen = frameNo};
+	assert(!makeRoom(&later) && find("a.argb")->state == READY);
+	assert(makeRoom(&now) && !find("a.argb"));
+	lockGive(&lock);
+	aheadExit();
+}
+
 int main(void)
 {
 	Ft_capture(now, 0, 0);
@@ -137,7 +183,7 @@ int main(void)
 	free(data);
 	aheadWant("b.argb", LOAD_LATER);
 	wait_for_job(2);
-	for (int i = 0; i < 45; i++) {
+	for (int i = 0; i < 64; i++) { /* (the timeline asks 50 frames before a picture is shown: SwfClip.AHEAD) */
 		aheadTick();
 	}
 	lockTake(&lock);
@@ -175,6 +221,8 @@ int main(void)
 	assert(Ft_export(&Ft_main.ring, 0, "main.bin", FT_3DS, 4, 5, 0, 0, 2));
 	assert(Ft_export(&Ft_worker, 1, "worker.bin", FT_3DS, 4, 5, 0, 0, 2));
 	full_table();
+	small_stays();
+	earlier_stays();
 	/* Sparse recovery mode must keep a rare failure even after many
 	   thousands of ordinary draw and frame calls. */
 	Ft_capture(now, 10, 14700);

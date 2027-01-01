@@ -160,6 +160,8 @@ def from_zip(path, game, cfg, pack):
     code = ""
     if pack.url:
         cfg["translated"]["url"] = pack.url
+    if pack.film:
+        cfg["3ds"] = {"film": True}
     if "avm1" in cfg:  # (an AS2 game's texts are in its SWF, each ended by a 0)
         code = swf_text((game / cfg["timeline"]).read_bytes(), cfg["timeline"])
     else:

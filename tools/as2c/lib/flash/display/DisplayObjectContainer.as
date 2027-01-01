@@ -69,6 +69,18 @@ package flash.display
 		// (object) -> the object whose shape takes the mouse for it, or null: the hitArea of an AS2 movie's clip (avm1.c)
 		public static var areaOf:Function = null;
 
+		// ... or something in it (EventDispatcher.nativeHears)
+		override public function nativeHears(own:Array = null):String
+		{
+			var what:String = super.nativeHears(own);
+			for (var i:int = 0; what == null && i < _children.length; i++) {
+				var c:DisplayObject = _children[i] as DisplayObject;
+				if (c.visible)
+					what = c.nativeHears();
+			}
+			return what;
+		}
+
 		// Sprite.hitArea
 		internal function mouseArea():DisplayObject
 		{

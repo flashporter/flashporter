@@ -403,8 +403,8 @@ static int check_tile_texels(int argc, char **argv)
 	(void)argc, (void)argv;
 	enum { W = 45, H = 27, WIDE = 8, HIGH = 5 };
 	static const uint8_t spread[8] = {0, 1, 4, 5, 16, 17, 20, 21};
-	static uint8_t src[W * H];
-	static uint32_t texel[256], got[WIDE * HIGH * 64], want[WIDE * HIGH * 64];
+	static AS3_PLAIN uint8_t src[W * H];
+	static AS3_PLAIN uint32_t texel[256], got[WIDE * HIGH * 64], want[WIDE * HIGH * 64];
 	for (int i = 0; i < 256; i++)
 		texel[i] = 0x01020304u * (uint32_t)i + 7;
 	int wrong = 0;
@@ -435,7 +435,7 @@ static int check_tile_halve(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	enum { WIDE = 8, HIGH = 4 };
-	static uint32_t was[WIDE * HIGH * 64], got[WIDE * HIGH * 64];
+	static AS3_PLAIN uint32_t was[WIDE * HIGH * 64], got[WIDE * HIGH * 64];
 	int wrong = 0;
 	for (int w = 1; w <= WIDE; w++) {
 		for (int h = 1; h <= HIGH; h++) {
@@ -680,12 +680,15 @@ static int check_half_texels(int argc, char **argv)
 	(void)argc, (void)argv;
 	uint32_t seed = 1;
 	int wrong = 0;
-	for (int i = 0; i < 200000; i++) {
+	for (int i = 0; i < 250000; i++) {
 		uint32_t p[4], a = 0, r = 0, g = 0, b = 0;
 		for (int k = 0; k < 4; k++) {
 			seed = seed * 1664525u + 1013904223u;
 			uint32_t v = seed ^ seed >> 13;
 			p[k] = i % 4 == 0 ? v | 0xFF000000u : i % 4 == 1 ? (k > 0 ? p[0] : v) : i % 4 == 2 && k < 2 ? v & 0xFFFFFFu : v;
+			if (i >= 200000) { /* (one colour, each pixel as clear as it likes: a soft light's edge; every eighth pixel of another colour) */
+				p[k] = k == 0 || (v & 7) == 0 ? v : (p[0] & 0xFFFFFFu) | (i % 8 == 0 ? (v >> 30) << 24 : v & 0xFF000000u);
+			}
 			uint32_t pa = p[k] >> 24;
 			a += pa, r += ((p[k] >> 16) & 255) * pa, g += ((p[k] >> 8) & 255) * pa, b += (p[k] & 255) * pa;
 		}

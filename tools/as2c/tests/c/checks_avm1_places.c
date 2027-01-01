@@ -608,7 +608,7 @@ static int check_avm1_ahead(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	enum { FRAMES = 200 };
-	static int32_t first[FRAMES + 1];
+	static AS3_PLAIN int32_t first[FRAMES + 1];
 	static const unsigned char stop[] = {0x07};
 	static const unsigned char *const code[] = {stop};
 	static const uint32_t length[] = {1};
@@ -659,7 +659,7 @@ static int check_avm1_ahead_revisit(int argc, char **argv)
 {
 	(void)argc, (void)argv;
 	enum { FRAMES = 400 };
-	static int32_t first[FRAMES + 1];
+	static AS3_PLAIN int32_t first[FRAMES + 1];
 	static const unsigned char stop[] = {0x07};
 	static const unsigned char *const code[] = {stop};
 	static const uint32_t length[] = {1};
