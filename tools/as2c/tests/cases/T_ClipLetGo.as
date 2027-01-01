@@ -65,8 +65,10 @@ package
 		{
 			var stage:Stage = new Stage();
 			played(stage);
-			// (a few may be held by a pointer left on the C stack when a collection ran: T_ClipOffStageDead)
-			trace("began again after they were taken away:", began > 50 ? began - 40 : "none");
+			// (a few may be held by a pointer left on the C stack when a collection ran: T_ClipOffStageDead. 2026-12-31: one of every five was
+			// held by advanceAll itself: by a collection while it took them off its list, and in the web build by the pointers that its look
+			// at the clips off the stage left on the C stack in every frame)
+			trace("began again after they were taken away:", began > 45 ? began - 40 : "none");
 
 			held = scene();
 			stage.addChild(held);
@@ -138,8 +140,11 @@ package
 				frames(stage, 30);
 				NativeGc.globalsAside();
 			}
+			// (its handler waits while a marking that has not reached it goes on (DisplayObject.broadcast). These frames are quiet: a step
+			// at every 97th allocation, [nursery+marking], took 382 of them in the web build before its marking was over)
 			grew = 0;
-			frames(stage, 10);
+			for (i = 0; i < 1000 && grew < 10; i++)
+				frames(stage, 1);
 			trace("held by the program as well:", grew >= 10, NativeWeak.globals()["leaf20"] != null);
 
 			// taken away by the code: it plays on at once, as before
