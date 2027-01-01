@@ -103,7 +103,7 @@ def build_devloop(watchdog_sec=60, rebuild=False):
     port.run([
         cc, *port.CONSOLE_ARCH, "-specs=3dsx.specs", *watch,
         "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps",
-        "-Wl,--wrap=C3D_UpdateUniforms", "-Wl,--wrap=malloc", "-Wl,--wrap=_calloc_r", "-Wl,--wrap=_realloc_r", "-Wl,--wrap=_free_r", "-Wl,--wrap=__libctru_exit",
+        "-Wl,--wrap=C3D_UpdateUniforms", "-Wl,--wrap=GPUCMD_Add", "-Wl,--wrap=C3Di_EffectBind", "-Wl,--wrap=malloc", "-Wl,--wrap=_calloc_r", "-Wl,--wrap=_realloc_r", "-Wl,--wrap=_free_r", "-Wl,--wrap=__libctru_exit",
         f"@{devloop_rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
         "-lcitro2d", "-lcitro3d", "-lctru", "-lm", "-o", elf,
     ])
