@@ -6705,12 +6705,45 @@ typedef struct {
 	C3D_Tex tex;
 	C3D_TexCube cube;
 	void *depthBuf;
+	void *depthOther; /* for the faces that lie in depthBuf's bank */
 	C3D_FrameBuf faceFb[6];
 } S3DRttCube;
 static S3DRttCube s3dCubeRtts[S3D_MAX_CUBE_RTT];
 static int8_t s3dSlotCube[S3D_MAX_RTT] = {-1, -1, -1, -1, -1, -1, -1, -1};
 static int8_t s3dSlotFace[S3D_MAX_RTT] = {-1, -1, -1, -1, -1, -1, -1, -1};
 static uint32_t s3dCubeFrame;
+
+/* The video memory is two banks that work at the same time, and a drawn pixel uses its colour and its depth: they belong apart.
+   citro3d does that for the depth buffer that it makes itself (C3D_RenderTargetCreateFromTex); these are for the others. */
+static vramAllocPos s3d_bank(const void *at)
+{
+	return (uintptr_t)at < (uintptr_t)OS_VRAM_VADDR + OS_VRAM_SIZE / 2 ? VRAM_ALLOC_A : VRAM_ALLOC_B;
+}
+
+/* a picture without anything in it yet goes to the other bank than `depth`, when that has room */
+static void s3d_bank_apart(C3D_Tex *tex, const void *depth)
+{
+	if (depth == NULL || tex->data == NULL || s3d_bank(tex->data) != s3d_bank(depth)) {
+		return;
+	}
+	void *other = vramAllocAt(tex->size, (vramAllocPos)(s3d_bank(depth) ^ VRAM_ALLOC_ANY));
+	if (other != NULL) {
+		vramFree(tex->data);
+		tex->data = other;
+	}
+}
+
+static void s3d_cube_depth_free(S3DRttCube *cq)
+{
+	if (cq->depthBuf != NULL) {
+		vramFree(cq->depthBuf);
+		cq->depthBuf = NULL;
+	}
+	if (cq->depthOther != NULL) {
+		vramFree(cq->depthOther);
+		cq->depthOther = NULL;
+	}
+}
 
 static int8_t s3d_cube_rtt_for(const int8_t slots[6], int side)
 {
@@ -6739,10 +6772,7 @@ static int8_t s3d_cube_rtt_for(const int8_t slots[6], int side)
 				s3dSlotFace[r] = -1;
 			}
 		}
-		if (cq->depthBuf != NULL) {
-			vramFree(cq->depthBuf);
-			cq->depthBuf = NULL;
-		}
+		s3d_cube_depth_free(cq);
 		C3D_TexDelete(&cq->tex);
 		memset(cq, 0, sizeof *cq);
 	}
@@ -6773,9 +6803,10 @@ static int8_t s3d_cube_rtt_for(const int8_t slots[6], int side)
 	if (!C3D_TexInitWithParams(&cq->tex, &cq->cube, prm)) {
 		return -1;
 	}
-	/* One shared depth buffer: faces are rendered one after another, never at the same time.
+	/* One shared depth buffer for a bank: faces are rendered one after another, never at the same time.
 	 * (C3D_RenderTargetCreateFromTex rejects cube C3D_Tex because tex->data is NULL for cubes.) */
-	cq->depthBuf = vramAlloc(C3D_CalcDepthBufSize((u32)allocSide, (u32)allocSide, GPU_RB_DEPTH16));
+	const u32 depthBytes = C3D_CalcDepthBufSize((u32)allocSide, (u32)allocSide, GPU_RB_DEPTH16);
+	cq->depthBuf = vramAlloc(depthBytes);
 	if (cq->depthBuf == NULL) {
 		C3D_TexDelete(&cq->tex);
 		memset(cq, 0, sizeof *cq);
@@ -6784,7 +6815,12 @@ static int8_t s3d_cube_rtt_for(const int8_t slots[6], int side)
 	for (int f = 0; f < 6; f++) {
 		memset(&cq->faceFb[f], 0, sizeof cq->faceFb[f]);
 		C3D_FrameBufTex(&cq->faceFb[f], &cq->tex, (GPU_TEXFACE)f, 0);
-		C3D_FrameBufDepth(&cq->faceFb[f], cq->depthBuf, GPU_RB_DEPTH16);
+		/* libctru puts the six faces into both banks by turns: 32 KB more are a depth buffer in the other one */
+		const bool same = s3d_bank(cq->faceFb[f].colorBuf) == s3d_bank(cq->depthBuf);
+		if (same && cq->depthOther == NULL) {
+			cq->depthOther = vramAllocAt(depthBytes, (vramAllocPos)(s3d_bank(cq->depthBuf) ^ VRAM_ALLOC_ANY));
+		}
+		C3D_FrameBufDepth(&cq->faceFb[f], same && cq->depthOther != NULL ? cq->depthOther : cq->depthBuf, GPU_RB_DEPTH16);
 	}
 	cq->used = true;
 	cq->reqSide = side;
@@ -7199,6 +7235,9 @@ static bool s3d_ensure_target_eye(int eye, int w, int h)
 			pica_note("Stage3D PICA: failed to allocate %dx%d VRAM texture", tw, th);
 			return false;
 		}
+	}
+	if (eye == 1) {
+		s3d_bank_apart(&s3dTargetTex[1], s3dTarget[0] != NULL ? s3dTarget[0]->frameBuf.depthBuf : NULL);
 	}
 	C3D_TexSetFilter(&s3dTargetTex[eye], GPU_LINEAR, GPU_LINEAR);
 	C3D_TexSetWrap(&s3dTargetTex[eye], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
@@ -13724,9 +13763,7 @@ static void s3d_hw_dispose(const void *key, int32_t kind)
 								s3dSlotFace[j] = -1;
 							}
 						}
-						if (s3dCubeRtts[g].depthBuf != NULL) {
-							vramFree(s3dCubeRtts[g].depthBuf);
-						}
+						s3d_cube_depth_free(&s3dCubeRtts[g]);
 						C3D_TexDelete(&s3dCubeRtts[g].tex);
 						memset(&s3dCubeRtts[g], 0, sizeof s3dCubeRtts[g]);
 					}
@@ -13764,9 +13801,7 @@ static void s3d_hw_dispose(const void *key, int32_t kind)
 		}
 		for (int g = 0; g < S3D_MAX_CUBE_RTT; g++) {
 			if (s3dCubeRtts[g].used) {
-				if (s3dCubeRtts[g].depthBuf != NULL) {
-					vramFree(s3dCubeRtts[g].depthBuf);
-				}
+				s3d_cube_depth_free(&s3dCubeRtts[g]);
 				C3D_TexDelete(&s3dCubeRtts[g].tex);
 				memset(&s3dCubeRtts[g], 0, sizeof s3dCubeRtts[g]);
 			}

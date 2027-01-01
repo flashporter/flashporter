@@ -72,7 +72,12 @@ void linearFree(void *mem);
 u32 linearSpaceFree(void);
 Result GSPGPU_FlushDataCache(const void *address, u32 size);
 Result GSPGPU_InvalidateDataCache(const void *address, u32 size);
+extern char hostVideo[6 << 20]; /* the video memory of a case that asks for its two banks (stage3d3ds.h, twoBanks) */
+#define OS_VRAM_VADDR ((uintptr_t)hostVideo)
+#define OS_VRAM_SIZE (6u << 20)
+typedef enum { VRAM_ALLOC_A = 1, VRAM_ALLOC_B = 2, VRAM_ALLOC_ANY = 3 } vramAllocPos;
 void *vramAlloc(size_t size);
+void *vramAllocAt(size_t size, vramAllocPos bank);
 void vramFree(void *mem);
 u32 vramSpaceFree(void);
 extern u32 gpuCmdBufOffset, gpuCmdBufSize;
@@ -89,7 +94,7 @@ typedef struct {
 typedef struct { void *data[6]; } C3D_TexCube;
 typedef struct { u16 width, height; u8 maxLevel; GPU_TEXCOLOR format; GPU_TEXTURE_MODE_PARAM type; bool onVram; } C3D_TexInitParams;
 typedef struct { void *colorBuf, *depthBuf; u16 width, height; int colorFmt, depthFmt; bool block32; u8 colorMask, depthMask; } C3D_FrameBuf;
-typedef struct C3D_RenderTarget { C3D_FrameBuf frameBuf; } C3D_RenderTarget;
+typedef struct C3D_RenderTarget { C3D_FrameBuf frameBuf; bool ownsDepth; } C3D_RenderTarget;
 typedef enum { C3D_CLEAR_COLOR = 1, C3D_CLEAR_DEPTH = 2, C3D_CLEAR_ALL = 3 } C3D_ClearBits;
 typedef enum { C3D_RGB = 1, C3D_Alpha = 2, C3D_Both = 3 } C3D_TexEnvMode;
 typedef struct { int srcRgb[3], srcAlpha[3], opRgb[3], opAlpha[3], funcRgb, funcAlpha, scaleRgb, scaleAlpha; u32 color; } C3D_TexEnv;
