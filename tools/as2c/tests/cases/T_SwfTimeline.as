@@ -42,6 +42,7 @@ package {
             // (its loaderInfo is null here: p is not on the stage yet, T_LoaderInfoOffStage)
             trace(SwfParentCase.seen, p.parent_case == p.getChildAt(7), p.parent_case is SwfParentCase,
                 p.parent_case.parent == p);
+            trace("at", SwfParentCase.seenAt == p.parent_case.x + "," + p.parent_case.y + "," + p.parent_case.scaleX, SwfParentCase.seenAt != "0,0,1");
             trace(p.ball.x, p.ball.y, p.ball.name, p.ball.parent == p, p.getChildByName("go_btn") == p.go_btn);
             var ball:MovieClip = p.ball;
             trace(ball.currentFrame, ball.totalFrames, ball.currentLabel, ball.getChildAt(0).x);
