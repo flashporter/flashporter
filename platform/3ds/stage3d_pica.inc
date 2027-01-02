@@ -262,6 +262,9 @@ typedef struct {
 	bool hasBump;   /* vertex shader actually emitted full TBN quaternion (+world/+obj space) */
 	bool hasSh1Pass; /* unified 1-pass non-bump lit + Unit 1 shadow receiver active */
 	bool hasTrig;    /* live vertex shader uses AGAL SIN/COS (e.g. particle oscillation/rotation) */
+#ifdef PORT_S3D_CULL_RUNS
+	uint8_t posMatrices, posAt[2]; /* op = va0 through so many matrices at these constants; 0: computed in another way */
+#endif
 } S3DVProg;
 
 static S3DVProg s3dVProgs[S3D_MAX_PROGS];
@@ -513,6 +516,9 @@ static bool s3d_takes_index(uint32_t opcode, int s)
 	}
 }
 
+#ifdef PORT_S3D_CULL_RUNS
+static int s3d_runs_program(const S3DAgalIn *ins, int n, uint8_t at[2]); /* stage3d_runs.inc */
+#endif
 static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint64_t flags, S3DVProg *out)
 {
 	S3DAgalIn ins[160];
@@ -2108,6 +2114,9 @@ static bool s3d_compile_vsh(const uint8_t *bytes, int len, uint8_t texVary, uint
 	out->hasBump = bumpOut;
 	out->hasSh1Pass = sh1Pass && litEnvOut;
 	out->hasTrig = usesC93;
+#ifdef PORT_S3D_CULL_RUNS
+	out->posMatrices = (uint8_t)s3d_runs_program(ins, n, out->posAt);
+#endif
 	out->valid = true;
 	return true;
 }
@@ -5880,6 +5889,7 @@ typedef struct {
 	uint32_t lastFrame;
 	uint32_t curBuf;
 	uint32_t usedAt[2]; /* renderFrame in which data and alt were last drawn */
+	uint32_t stamp; /* another number for each filling (the hash of a large one reads 256 places of it) */
 	bool hasBounds;
 	uint8_t boundOff;
 	uint8_t boundStride;
@@ -5888,6 +5898,7 @@ typedef struct {
 } S3DBuf;
 
 static S3DBuf s3dBufs[S3D_MAX_BUFS];
+static uint32_t s3dBufStamp;
 /* Direct-mapped pointer index into s3dBufs: the 512-entry linear scan per attribute slot / index
  * buffer was 7 x 512 x hundreds of draws a frame on 400-mesh demos. A stale entry is verified
  * against used/key/len/hash and simply falls back to the scan. */
@@ -6325,6 +6336,7 @@ static void *s3d_get_vbo_entry(void *p, size_t *outBytes, S3DBuf **outBuf)
 			GSPGPU_FlushDataCache(mem, b->bytes);
 			b->hash = h;
 			b->hashGen = Stage3D_bufferGen;
+			b->stamp = ++s3dBufStamp;
 			b->hasBounds = false;
 			s3dBufMap[mapAt] = (uint16_t)(reuseSlot + 1);
 			b->lastFrame = renderFrame;
@@ -6377,6 +6389,7 @@ static void *s3d_get_vbo_entry(void *p, size_t *outBytes, S3DBuf **outBuf)
 	b->len = len;
 	b->hash = h;
 	b->hashGen = Stage3D_bufferGen;
+	b->stamp = ++s3dBufStamp;
 	b->data = mem;
 	b->alt = NULL;
 	b->curBuf = 0;
@@ -6524,6 +6537,7 @@ static uint16_t *s3d_get_ibo(void *p, int firstIndex, int count)
 	b->len = (uint32_t)count;
 	b->hash = h;
 	b->hashGen = Stage3D_bufferGen;
+	b->stamp = ++s3dBufStamp;
 	b->contentHash = ch;
 	b->data = mem;
 	b->bytes = bytes;
@@ -6608,6 +6622,7 @@ typedef struct {
 	bool fog;           /* this draw's shader had the FogMethod tail */
 	float fogColor[4];  /* fc fog colour (rgb used) */
 	float fogMin, fogInvRange;
+	uint32_t runs;      /* the parts of its mesh (stage3d_runs.inc); 0: drawn whole */
 	float vconst[S3D_MAX_CONST * 4]; /* kept last so draw recording only zeroes up to vconst */
 } S3DCmd;
 
@@ -6685,6 +6700,25 @@ static bool s3d_cmd_reserve(int extra)
 	}
 	return true;
 }
+#ifdef PORT_S3D_CULL_RUNS
+#include "stage3d_runs.inc"
+#else
+static void s3d_draw_elements(const S3DCmd *c)
+{
+	C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+}
+#endif
+
+/* c95, for the end of every vertex program: the shift of x and the place without one (two eyes), the last index register, and the
+   shift of y or a blur's step */
+static void s3d_set_c95(float eye, float conv, int maxA0, float fourth)
+{
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, 95, eye, conv, (float)maxA0, fourth);
+#ifdef PORT_S3D_CULL_RUNS
+	s3dClipShift[0] = eye, s3dClipShift[1] = conv, s3dClipShift[2] = fourth;
+#endif
+}
+
 static float s3dLastVConst[S3D_MAX_CONST * 4];
 static uint8_t s3dLastVValid[S3D_MAX_CONST];
 static S3DRtt s3dRtts[S3D_MAX_RTT];
@@ -9226,6 +9260,11 @@ static bool s3d_hw_draw(BitmapData *target, BitmapData *depthTarget, BitmapData 
 		c->attrFmt[i] = (uint8_t)(fmt < 1 ? 1 : fmt > 5 ? 5 : fmt);
 		c->attrStride[i] = (uint8_t)any_to_num(List_get(attributeStrides, i));
 	}
+#ifdef PORT_S3D_CULL_RUNS
+	const uint32_t iboSlot = s3dBufMap[s3d_buf_map_slot(indices)];
+	c->runs = s3d_runs_record(vp, vboBuf0, c->vbo[0], c->attrOff[0], c->attrStride[0], c->attrFmt[0],
+		iboSlot != 0 && s3dBufs[iboSlot - 1].data == ibo ? &s3dBufs[iboSlot - 1] : NULL, ibo, idxCount);
+#endif
 	if (blendDestination == 0 && c->vbo[0] != NULL && c->ibo != NULL) {
 		s3d_opaque_mark(rtIdx, c->vbo[0], c->ibo);
 	}
@@ -10062,10 +10101,10 @@ static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 		s3dStencilWasOn = true;
 		C3D_CullFace(GPU_CULL_FRONT_CCW); /* keep front (clockwise) faces */
 		s3d_stencil_apply_face(c, false);
-		C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+		s3d_draw_elements(c);
 		C3D_CullFace(GPU_CULL_BACK_CCW); /* keep back faces */
 		s3d_stencil_apply_face(c, true);
-		C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+		s3d_draw_elements(c);
 		return;
 	}
 	if (stActive) {
@@ -10075,7 +10114,7 @@ static void s3d_emit_draw_ex(const S3DCmd *c, bool allowLitEnv, bool allowFog)
 		C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
 		s3dStencilWasOn = false;
 	}
-	C3D_DrawElements(GPU_TRIANGLES, c->idxCount, C3D_UNSIGNED_SHORT, c->ibo);
+	s3d_draw_elements(c);
 }
 
 static void s3d_emit_draw(const S3DCmd *c)
@@ -10715,7 +10754,7 @@ static void s3d_emit_env_blend(const S3DCmd *c, bool hasDepth, float drawEye, fl
 	if (maxA0e < 0) {
 		maxA0e = 0;
 	}
-	C3D_FVUnifSet(GPU_VERTEX_SHADER, 95, s3d_finite(drawEye), s3d_finite(-drawConv), (float)maxA0e, s3d_finite(fourth));
+	s3d_set_c95(s3d_finite(drawEye), s3d_finite(-drawConv), maxA0e, s3d_finite(fourth));
 	for (int r = 0; r < c->vconstCount; r++) {
 		const float *fc = &c->vconst[r * 4];
 		float sf[4] = {s3d_finite(fc[0]), s3d_finite(fc[1]), s3d_finite(fc[2]), s3d_finite(fc[3])};
@@ -11010,6 +11049,7 @@ static bool s3d_shadow_subdiv_quad(const S3DCmd *c, const S3DVProg *vp, bool isD
 	}
 	subCmd->ibo = gridIbo;
 	subCmd->idxCount = NI;
+	subCmd->runs = 0;
 	return true;
 }
 
@@ -11198,7 +11238,7 @@ static void s3d_flush_shadow_masks(C3D_FrameBuf *fb, int vpW, int vpH, const S3D
 			float sEye = part != NULL ? part->x : eyeOffset;
 			float sConv = part != NULL ? 0.0f : zConv;
 			float sFourth = part != NULL ? part->y : 0.0f;
-			C3D_FVUnifSet(GPU_VERTEX_SHADER, 95, sEye, -sConv, (float)maxA0s, sFourth);
+			s3d_set_c95(sEye, -sConv, maxA0s, sFourth);
 			*lastProg = c->vprogShadow2;
 		}
 		int shVcN = ((int)c->vprogShadow2->maxConst < c->vconstCount) ? (int)c->vprogShadow2->maxConst : c->vconstCount;
@@ -11527,7 +11567,7 @@ static void s3d_replay_target(C3D_FrameBuf *fb, int vpW, int vpH, int8_t matchRt
 			if (maxA0 < 0) {
 				maxA0 = 0;
 			}
-			C3D_FVUnifSet(GPU_VERTEX_SHADER, 95, s3d_finite(drawEye), s3d_finite(-drawConv), (float)maxA0, s3d_finite(fourth));
+			s3d_set_c95(s3d_finite(drawEye), s3d_finite(-drawConv), maxA0, s3d_finite(fourth));
 			lastProg = c->vprog;
 			lastEye = drawEye;
 			lastConv = drawConv;
@@ -13407,6 +13447,9 @@ static void s3d_replay_frame(void)
 			break;
 		}
 	}
+#ifdef PORT_S3D_CULL_RUNS
+	s3d_runs_note();
+#endif
 	s3d_prepare_cascade_shadows();
 	s3d_coalesce_additive_lights();
 	s3d_fold_zfade_fog();
@@ -13756,6 +13799,9 @@ static void s3d_hw_dispose(const void *key, int32_t kind)
 			}
 		}
 		memset(s3dBufMap, 0, sizeof s3dBufMap);
+#ifdef PORT_S3D_CULL_RUNS
+		s3d_runs_free();
+#endif
 		for (int i = 0; i < s3dTexTop; i++) {
 			if (s3dTexCache[i].used) {
 				C3D_TexDelete(&s3dTexCache[i].tex);
@@ -13822,6 +13868,9 @@ static void s3d_pica_hw_init(void)
 	AS3_SKIP_ROOT_ONCE(s3dVProgs);
 	AS3_SKIP_ROOT_ONCE(s3dLastVConst);
 	AS3_SKIP_ROOT_ONCE(s3dRetiredTex);
+#ifdef PORT_S3D_CULL_RUNS
+	AS3_SKIP_ROOT_ONCE(s3dRuns);
+#endif
 	Stage3D_hwClearHook = s3d_hw_clear;
 	Stage3D_hwDrawHook = s3d_hw_draw;
 	Stage3D_hwHasBackBufferHook = s3d_hw_has_backbuffer;
